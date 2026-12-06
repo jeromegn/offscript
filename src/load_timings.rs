@@ -1,8 +1,8 @@
 //! Load-phase timings and resident memory, printed to stderr when
-//! `FERROSCRIPT_LOAD_TIMINGS` is set (docs/lazy-compilation.md): each mark
+//! `OFFSCRIPT_LOAD_TIMINGS` is set (docs/lazy-compilation.md): each mark
 //! reports the time since the previous one and the process's resident memory
 //! split into anonymous and file-backed pages (mapped native code is
-//! file-backed, shared and reclaimable), plus the peak. `FERROSCRIPT_LOAD_CPU`
+//! file-backed, shared and reclaimable), plus the peak. `OFFSCRIPT_LOAD_CPU`
 //! reports wall/user/sys time and minor faults without memory inspection.
 use std::sync::Mutex;
 use std::time::Instant;
@@ -37,12 +37,12 @@ impl Resources {
 
 /// Whether marks are printed.
 pub fn enabled() -> bool {
-    memory_enabled() || std::env::var_os("FERROSCRIPT_LOAD_CPU").is_some()
+    memory_enabled() || std::env::var_os("OFFSCRIPT_LOAD_CPU").is_some()
 }
 
 /// Whether to inspect mappings and allocator statistics as well as timing.
 pub fn memory_enabled() -> bool {
-    std::env::var_os("FERROSCRIPT_LOAD_TIMINGS").is_some()
+    std::env::var_os("OFFSCRIPT_LOAD_TIMINGS").is_some()
 }
 
 /// `(RssAnon, RssFile, VmHWM)` in KiB, from `/proc/self/status`.
@@ -81,7 +81,7 @@ pub fn mark(phase: &str) {
     let now = Instant::now();
     let current = Resources::now();
     eprintln!(
-        "ferroscript-load {phase:<18} {:9.3} ms total {:9.3} ms user {:8.3} ms sys {:8.3} ms minor faults {}",
+        "offscript-load {phase:<18} {:9.3} ms total {:9.3} ms user {:8.3} ms sys {:8.3} ms minor faults {}",
         (now - *last).as_secs_f64() * 1e3,
         (now - *begin).as_secs_f64() * 1e3,
         (current.user_us - resources.user_us) as f64 / 1e3,
@@ -91,7 +91,7 @@ pub fn mark(phase: &str) {
     if memory_enabled() {
         let (anon, file, peak) = resident();
         eprintln!(
-            "ferroscript-load {phase:<18} {:9.1} ms  total {:9.1} ms  rss anon {:7.1} MiB file {:6.1} MiB  peak {:7.1} MiB",
+            "offscript-load {phase:<18} {:9.1} ms  total {:9.1} ms  rss anon {:7.1} MiB file {:6.1} MiB  peak {:7.1} MiB",
             (now - *last).as_secs_f64() * 1e3,
             (now - *begin).as_secs_f64() * 1e3,
             anon as f64 / 1024.0,
@@ -99,7 +99,7 @@ pub fn mark(phase: &str) {
             peak as f64 / 1024.0
         );
         if let Some([allocated, active, resident, metadata, retained]) = crate::native_allocator::memory_statistics() {
-            eprintln!("ferroscript-load allocator bytes: allocated={allocated} active={active} resident={resident} metadata={metadata} retained_virtual={retained}");
+            eprintln!("offscript-load allocator bytes: allocated={allocated} active={active} resident={resident} metadata={metadata} retained_virtual={retained}");
         }
         snapshot(phase);
     }
@@ -116,7 +116,7 @@ fn snapshot(phase: &str) {
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicUsize, Ordering};
     static INDEX: AtomicUsize = AtomicUsize::new(0);
-    let Some(directory) = std::env::var_os("FERROSCRIPT_LOAD_SMAPS_DIR") else { return };
+    let Some(directory) = std::env::var_os("OFFSCRIPT_LOAD_SMAPS_DIR") else { return };
     let result = (|| -> std::io::Result<()> {
         let directory = std::path::PathBuf::from(directory);
         std::fs::create_dir_all(&directory)?;
@@ -132,12 +132,12 @@ fn snapshot(phase: &str) {
         std::fs::write(directory.join(format!("{index:03}.phase")), phase)?;
         // Untimed read-again upper bounds between phase snapshots. Referenced
         // includes writes and shared-page activity; it is not a read counter.
-        if std::env::var_os("FERROSCRIPT_LOAD_CLEAR_REFS").is_some() {
+        if std::env::var_os("OFFSCRIPT_LOAD_CLEAR_REFS").is_some() {
             std::fs::write("/proc/self/clear_refs", "1")?;
         }
         Ok(())
     })();
-    if let Err(error) = result { eprintln!("ferroscript-load smaps: {error}"); }
+    if let Err(error) = result { eprintln!("offscript-load smaps: {error}"); }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -146,7 +146,7 @@ fn snapshot(_: &str) {}
 /// Reports a measured quantity.
 pub fn note(text: &str) {
     if enabled() {
-        eprintln!("ferroscript-load {text}");
+        eprintln!("offscript-load {text}");
     }
 }
 

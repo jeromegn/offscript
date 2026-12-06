@@ -89,7 +89,7 @@ transfer, and stream/timer/message callback error and rejection reporting.
 Node 24.16.0 lacks global HTML error/rejection interfaces and treats Encoding
 wrappers as ordinary cloneable objects; those required engine assertions run
 conditionally with the same checked-in stdout. Node's supported stream transfer
-is also conditionally excluded from its oracle run: Ferroscript must reject it.
+is also conditionally excluded from its oracle run: Offscript must reject it.
 Detached decoder inputs correctly count as empty input in both engines.
 
 ## Repeated public selections
@@ -242,7 +242,7 @@ private-clone unit test were checked after adding the last clone-brand cases.
 | agents.py check --path . | 120 s | Passed | agent-check.log |
 
 The corpus commands were exactly the requested
-`FERROSCRIPT_TIER_THRESHOLD=2 FERROSCRIPT_CHECK_ENCODE=1 scripts/agent-cargo.sh test --lib -- tier0_js_corpus --ignored --nocapture`
+`OFFSCRIPT_TIER_THRESHOLD=2 OFFSCRIPT_CHECK_ENCODE=1 scripts/agent-cargo.sh test --lib -- tier0_js_corpus --ignored --nocapture`
 and the same with threshold inf. No runner, adapter, protected ledger, gate or
 agent script changed. No new Rust integration test binary was added. Downloaded
 suite sources remain under target/; the added regression and shims are original.
@@ -407,7 +407,7 @@ The compiler allocation review removed generation of discarded web/codec bodies 
 Full gate command, inside the required 24 GiB/no-swap scope with a 1,800 s timeout:
 
 ```sh
-python3 scripts/perf-gate.py --ferro target/standalone-size/fixed-delivery --reference target/standalone-size/before-web --output target/standalone-size/gate-delivery.json
+python3 scripts/perf-gate.py --offscript target/standalone-size/fixed-delivery --reference target/standalone-size/before-web --output target/standalone-size/gate-delivery.json
 ```
 
 No budgets or gate code changed. The gate exits 1: 30 of 54 metrics fail (the six workloads' compile time, instructions, bytes, faults and compile RSS). Every printed metric follows; [gate.json](../benchmarks/web-builtins/standalone-size-results/gate.json) preserves raw samples/configuration and [gate.txt](../benchmarks/web-builtins/standalone-size-results/gate.txt) preserves stdout.
@@ -500,7 +500,7 @@ at e759facc. Whole-program compilation now defaults to `names`.
 
 `JavascriptOptions::web_linking: WebLinking` has three values:
 `Names` (default), `Conservative`, and `All`. The CLI spelling is
-`ferroscript compile input.js --web-linking names|conservative|all -o out.wasm`.
+`offscript compile input.js --web-linking names|conservative|all -o out.wasm`.
 The flag applies to whole-program JavaScript compilation, including checked
 TypeScript compiled as JavaScript and bundled ES modules. A custom target uses
 `Scripts::options(JavascriptOptions { web_linking: WebLinking::Names, ..Default::default() })`.
@@ -612,7 +612,7 @@ Both commands ran unchanged, with default budgets, in foreground 24 GiB/no-swap 
 **0b99f196 reference**
 
 ```sh
-python3 scripts/perf-gate.py --ferro target/web-names/names-final --reference target/standalone-size/before-web --output target/web-names/gate-before-final.json
+python3 scripts/perf-gate.py --offscript target/web-names/names-final --reference target/standalone-size/before-web --output target/web-names/gate-before-final.json
 ```
 
 ```text
@@ -675,7 +675,7 @@ ok   crypto.run_peak_rss_kib             31,692.00 ->    31,720.00 (+0.1%)
 **origin/main 3f7dae8b reference**
 
 ```sh
-python3 scripts/perf-gate.py --ferro target/web-names/names-final --reference target/web-names/origin-main-3f7dae8b --output target/web-names/gate-main.json
+python3 scripts/perf-gate.py --offscript target/web-names/names-final --reference target/web-names/origin-main-3f7dae8b --output target/web-names/gate-main.json
 ```
 
 ```text

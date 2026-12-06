@@ -1,4 +1,4 @@
-use ferroscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
+use offscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
 
 #[test]
 fn object_to_locale_string_delegates_to_the_current_to_string_method() {

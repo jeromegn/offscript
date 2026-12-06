@@ -1,8 +1,8 @@
 # Profiling tier-0 JavaScript with perf
 
-On Linux x86-64, set `FERROSCRIPT_TIER0_PROFILE_DIR` to an existing writable
+On Linux x86-64, set `OFFSCRIPT_TIER0_PROFILE_DIR` to an existing writable
 directory before starting the process. The linked runtime includes a sample
-token in each interpreter frame. Ferroscript's `runtime_config()` also enables
+token in each interpreter frame. Offscript's `runtime_config()` also enables
 Wasmtime's perf map. An embedder using a custom Wasmtime configuration should
 select `ProfilingStrategy::PerfMap` on its engine.
 
@@ -16,9 +16,9 @@ separate directory for each recording and keep its catalog and perf map with
 out=$(mktemp -d)
 cat examples/tier0/profile-shim.js examples/tier0/profile-page.js > "$out/workload.js"
 
-FERROSCRIPT_TIER0_PROFILE_DIR="$out" FERROSCRIPT_TIER_THRESHOLD=inf \
+OFFSCRIPT_TIER0_PROFILE_DIR="$out" OFFSCRIPT_TIER_THRESHOLD=inf \
   perf record -e cpu-clock:u -F 499 --call-graph dwarf,16384 \
-  -o "$out/perf.data" -- target/test262/ferroscript run --tiered "$out/workload.js"
+  -o "$out/perf.data" -- target/test262/offscript run --tiered "$out/workload.js"
 
 python3 scripts/tier0-profile.py "$out/perf.data" "$out"/tier0-*.jsonl
 ```
@@ -52,10 +52,10 @@ installs two independently compiled script units in one Store. Its shim and
 page use separate URLs, and the page calls both leaf functions.
 
 ```sh
-FERROSCRIPT_AGENT_BUILD_MEMORY_MAX=20G \
+OFFSCRIPT_AGENT_BUILD_MEMORY_MAX=20G \
   scripts/agent-cargo.sh build --example tier0_profile_browser
 out=$(mktemp -d)
-FERROSCRIPT_TIER0_PROFILE_DIR="$out" \
+OFFSCRIPT_TIER0_PROFILE_DIR="$out" \
   perf record -e cpu-clock:u -F 499 --call-graph dwarf,16384 \
   -o "$out/perf.data" -- target/test262/examples/tier0_profile_browser
 python3 scripts/tier0-profile.py "$out/perf.data" "$out"/tier0-*.jsonl
@@ -110,7 +110,7 @@ function is first registered.
 
 The profiling switch is read when the runtime is configured and participates
 in the runtime and unit cache identities. Turn it off by leaving
-`FERROSCRIPT_TIER0_PROFILE_DIR` unset. With profiling off, the generated
+`OFFSCRIPT_TIER0_PROFILE_DIR` unset. With profiling off, the generated
 interpreter has its original signature and calling path.
 
 With profiling on, a call or resumption reads the descriptor, checks a small
@@ -128,7 +128,7 @@ allocates its tables in the offline process.
 
 Compared with `500fd353` using the test262-profile CLI, on CPU 2 of the
 shared Ryzen 9 7950X host. Each microbenchmark ran 30 million iterations
-with `--tiered` and `FERROSCRIPT_TIER_THRESHOLD=inf`. Numbers are medians
+with `--tiered` and `OFFSCRIPT_TIER_THRESHOLD=inf`. Numbers are medians
 from five alternating passes with warmed caches and the equivalent
 zero-iteration run subtracted. The call benchmark assigns the return value
 of a trivial identity function each iteration.

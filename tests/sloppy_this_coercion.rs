@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn sloppy_calls_box_primitive_receivers_without_touching_strict_or_lexical_this() {

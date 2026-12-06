@@ -6149,7 +6149,7 @@
           "key": [
             "built-ins/Function/internals/Construct/derived-return-val-realm.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6168,7 +6168,7 @@
           "key": [
             "built-ins/Function/internals/Construct/derived-return-val-realm.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6187,7 +6187,7 @@
           "key": [
             "built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6206,7 +6206,7 @@
           "key": [
             "built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6225,7 +6225,7 @@
           "key": [
             "language/eval-code/direct/new.target-arrow.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6244,7 +6244,7 @@
           "key": [
             "language/eval-code/direct/new.target-arrow.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6263,7 +6263,7 @@
           "key": [
             "language/eval-code/direct/super-call-arrow.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6282,7 +6282,7 @@
           "key": [
             "language/eval-code/direct/super-call-arrow.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6301,7 +6301,7 @@
           "key": [
             "language/expressions/call/tco-non-eval-function-dynamic.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6320,7 +6320,7 @@
           "key": [
             "language/expressions/call/tco-non-eval-function.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6339,7 +6339,7 @@
           "key": [
             "language/expressions/call/tco-non-eval-global.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6358,7 +6358,7 @@
           "key": [
             "language/expressions/call/tco-non-eval-with.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6377,7 +6377,7 @@
           "key": [
             "language/expressions/class/elements/fields-run-once-on-double-super.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "unsupported-compiler",
@@ -6388,7 +6388,7 @@
           "key": [
             "language/expressions/class/elements/fields-run-once-on-double-super.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "unsupported-compiler",
@@ -6399,7 +6399,7 @@
           "key": [
             "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6418,7 +6418,7 @@
           "key": [
             "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6437,7 +6437,7 @@
           "key": [
             "language/statements/class/elements/private-field-visible-to-direct-eval.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6456,7 +6456,7 @@
           "key": [
             "language/statements/class/elements/private-field-visible-to-direct-eval.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6475,7 +6475,7 @@
           "key": [
             "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6494,7 +6494,7 @@
           "key": [
             "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6513,7 +6513,7 @@
           "key": [
             "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6532,7 +6532,7 @@
           "key": [
             "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6551,7 +6551,7 @@
           "key": [
             "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6570,7 +6570,7 @@
           "key": [
             "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6589,7 +6589,7 @@
           "key": [
             "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6608,7 +6608,7 @@
           "key": [
             "language/statements/class/elements/private-method-visible-to-direct-eval.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6627,7 +6627,7 @@
           "key": [
             "language/statements/class/elements/private-method-visible-to-direct-eval.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6646,7 +6646,7 @@
           "key": [
             "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6665,7 +6665,7 @@
           "key": [
             "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6684,7 +6684,7 @@
           "key": [
             "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6703,7 +6703,7 @@
           "key": [
             "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6722,7 +6722,7 @@
           "key": [
             "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6741,7 +6741,7 @@
           "key": [
             "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6760,7 +6760,7 @@
           "key": [
             "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6779,7 +6779,7 @@
           "key": [
             "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6798,7 +6798,7 @@
           "key": [
             "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6817,7 +6817,7 @@
           "key": [
             "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6836,7 +6836,7 @@
           "key": [
             "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -6855,7 +6855,7 @@
           "key": [
             "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "unsupported-compiler",
@@ -6866,7 +6866,7 @@
           "key": [
             "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "unsupported-compiler",
@@ -7023,7 +7023,7 @@
           "key": [
             "built-ins/Function/internals/Construct/derived-return-val-realm.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7042,7 +7042,7 @@
           "key": [
             "built-ins/Function/internals/Construct/derived-return-val-realm.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7061,7 +7061,7 @@
           "key": [
             "built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7080,7 +7080,7 @@
           "key": [
             "built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7099,7 +7099,7 @@
           "key": [
             "language/eval-code/direct/new.target-arrow.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7118,7 +7118,7 @@
           "key": [
             "language/eval-code/direct/new.target-arrow.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7137,7 +7137,7 @@
           "key": [
             "language/eval-code/direct/super-call-arrow.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7156,7 +7156,7 @@
           "key": [
             "language/eval-code/direct/super-call-arrow.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7175,7 +7175,7 @@
           "key": [
             "language/expressions/call/tco-non-eval-function-dynamic.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7194,7 +7194,7 @@
           "key": [
             "language/expressions/call/tco-non-eval-function.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7213,7 +7213,7 @@
           "key": [
             "language/expressions/call/tco-non-eval-global.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7232,7 +7232,7 @@
           "key": [
             "language/expressions/call/tco-non-eval-with.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7251,7 +7251,7 @@
           "key": [
             "language/expressions/class/elements/fields-run-once-on-double-super.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "unsupported-compiler",
@@ -7262,7 +7262,7 @@
           "key": [
             "language/expressions/class/elements/fields-run-once-on-double-super.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "unsupported-compiler",
@@ -7273,7 +7273,7 @@
           "key": [
             "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7292,7 +7292,7 @@
           "key": [
             "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7311,7 +7311,7 @@
           "key": [
             "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7330,7 +7330,7 @@
           "key": [
             "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7349,7 +7349,7 @@
           "key": [
             "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7368,7 +7368,7 @@
           "key": [
             "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7387,7 +7387,7 @@
           "key": [
             "language/statements/class/elements/private-field-visible-to-direct-eval.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7406,7 +7406,7 @@
           "key": [
             "language/statements/class/elements/private-field-visible-to-direct-eval.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7425,7 +7425,7 @@
           "key": [
             "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7444,7 +7444,7 @@
           "key": [
             "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7463,7 +7463,7 @@
           "key": [
             "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7482,7 +7482,7 @@
           "key": [
             "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7501,7 +7501,7 @@
           "key": [
             "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7520,7 +7520,7 @@
           "key": [
             "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7539,7 +7539,7 @@
           "key": [
             "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7558,7 +7558,7 @@
           "key": [
             "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7577,7 +7577,7 @@
           "key": [
             "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7596,7 +7596,7 @@
           "key": [
             "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7615,7 +7615,7 @@
           "key": [
             "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7634,7 +7634,7 @@
           "key": [
             "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7653,7 +7653,7 @@
           "key": [
             "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7672,7 +7672,7 @@
           "key": [
             "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7691,7 +7691,7 @@
           "key": [
             "language/statements/class/elements/private-method-visible-to-direct-eval.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7710,7 +7710,7 @@
           "key": [
             "language/statements/class/elements/private-method-visible-to-direct-eval.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "runtime-failure",
@@ -7729,7 +7729,7 @@
           "key": [
             "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "unsupported-compiler",
@@ -7740,7 +7740,7 @@
           "key": [
             "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           "outcome": [
             "unsupported-compiler",
@@ -11518,7 +11518,7 @@
     "[timings] engine regex compile                   256.7 ms  rss    275 MiB  peak    283 MiB  cpu     255.7 ms"
   ],
   "binaries": {
-    "target/tier0-eval/session3/candidate-ferroscript": {
+    "target/tier0-eval/session3/candidate-offscript": {
       "bytes": 104410872,
       "sha256": "576759ecd2cfd2226005af94c53bfdf9951afbd5724feb87d6324bdb0b79e949"
     },
@@ -11526,7 +11526,7 @@
       "bytes": 77489720,
       "sha256": "bbe951729bb9573c63136ef3a8067409c384a657d9f6bdf71cc8a0635fb081f1"
     },
-    "target/tier0-eval/session4/candidate-ferroscript": {
+    "target/tier0-eval/session4/candidate-offscript": {
       "bytes": 104567328,
       "sha256": "877925df24388df861fa1299ffff8c9ab5c30f3f2ea33ffd527f410123eb602d"
     },

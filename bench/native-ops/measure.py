@@ -8,10 +8,10 @@ with open(a.out,'a',buffering=1) as out:
  for mode in a.modes.split(','):
   for f in a.files:
    cache=root/mode/Path(f).name;cache.mkdir(parents=True,exist_ok=True);cache.chmod(0o700)
-   env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(cache.resolve()));args=[str(Path(a.binary).resolve()),'run']
+   env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(cache.resolve()));args=[str(Path(a.binary).resolve()),'run']
    if mode!='native':args+=['--tiered']
-   if mode=='tiered':env['FERROSCRIPT_TIER_DETERMINISTIC']='1'
-   if mode=='interp':env['FERROSCRIPT_TIER_THRESHOLD']='inf'
+   if mode=='tiered':env['OFFSCRIPT_TIER_DETERMINISTIC']='1'
+   if mode=='interp':env['OFFSCRIPT_TIER_THRESHOLD']='inf'
    args+=[str(Path(f).resolve())]
    # Always discard a warm-up, even if the cache was already populated.
    for rep in range(-1,a.reps):

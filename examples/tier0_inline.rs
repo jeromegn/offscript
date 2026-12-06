@@ -6,7 +6,7 @@ mod support;
 mod counters;
 
 use anyhow::{Context, Result, ensure};
-use ferroscript::{embedding, lazy::LazyOptions, units::{self, Variant}};
+use offscript::{embedding, lazy::LazyOptions, units::{self, Variant}};
 use std::time::Instant;
 use support::{Host, error, linker};
 use wasmtime::{Engine, Store};
@@ -30,7 +30,7 @@ struct Samples {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     let options = Options {
-        engine: args.get(1).context("ENGINE (ferro|quickjs) MODE (prepare|run|execute) REPEAT WARMUP SETUP.js SOURCE.js")?.clone(),
+        engine: args.get(1).context("ENGINE (offscript|quickjs) MODE (prepare|run|execute) REPEAT WARMUP SETUP.js SOURCE.js")?.clone(),
         execute: match args.get(2).map(String::as_str) {
             Some("prepare") => false,
             Some("run" | "execute") => true,
@@ -44,27 +44,27 @@ fn main() -> Result<()> {
         source: std::fs::read_to_string(args.get(6).context("source.js")?)?,
     };
     ensure!(options.repeat > 0, "repeat must be positive");
-    ensure!(std::env::var_os("FERROSCRIPT_TIMINGS").is_none(), "unset FERROSCRIPT_TIMINGS for microbenchmarks");
+    ensure!(std::env::var_os("OFFSCRIPT_TIMINGS").is_none(), "unset OFFSCRIPT_TIMINGS for microbenchmarks");
     let prewarm_bytecode = match args.get(7).map(String::as_str) {
         None => false,
         Some("prewarm-bytecode") => true,
         Some(_) => anyhow::bail!("optional argument must be prewarm-bytecode"),
     };
-    ensure!(!prewarm_bytecode || options.engine == "ferro" && options.execute,
-        "bytecode prewarming requires ferro run or execute mode");
+    ensure!(!prewarm_bytecode || options.engine == "offscript" && options.execute,
+        "bytecode prewarming requires offscript run or execute mode");
     let samples = match options.engine.as_str() {
-        "ferro" => ferroscript::target::on_compiler_thread("inline-compare", |_| {
-            let engine = ferro_engine()?;
+        "offscript" => offscript::target::on_compiler_thread("inline-compare", |_| {
+            let engine = offscript_engine()?;
             if prewarm_bytecode {
                 // Prime the process-wide emitted-body cache in a disposable
                 // realm on the same engine. The measured realm executes this source
                 // for the first time, with only the common setup installed.
-                ferro(&engine, &options, false, 1)?;
+                run_offscript(&engine, &options, false, 1)?;
             }
-            ferro(&engine, &options, true, options.repeat)
+            run_offscript(&engine, &options, true, options.repeat)
         })?,
         "quickjs" => quickjs(&options)?,
-        _ => anyhow::bail!("engine must be ferro or quickjs"),
+        _ => anyhow::bail!("engine must be offscript or quickjs"),
     };
     println!("{}", serde_json::json!({"engine":options.engine, "execute":options.execute, "execute_only":options.execute_only,
         "prewarm_bytecode":prewarm_bytecode, "source_bytes":options.source.len(), "repeat":options.repeat, "warmup":options.warmup,
@@ -72,7 +72,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn ferro_prepare(engine: &Engine, store: &mut Store<Host>, policy: &LazyOptions, source: &str) -> Result<wasmtime::Func> {
+fn offscript_prepare(engine: &Engine, store: &mut Store<Host>, policy: &LazyOptions, source: &str) -> Result<wasmtime::Func> {
     // Include the owned source copy required by the embedding API, plus
     // release of temporary compiler/module handles, in the timed window.
     let snapshot = embedding::LazyScriptSnapshot::independent(Variant::Script, Default::default(), source.to_owned(), 0, policy.clone());
@@ -81,7 +81,7 @@ fn ferro_prepare(engine: &Engine, store: &mut Store<Host>, policy: &LazyOptions,
     embedding::link_lazy_script_unit(store, &compiled, &module)
 }
 
-fn ferro_execute(store: &mut Store<Host>, entry: wasmtime::Func) -> Result<()> {
+fn offscript_execute(store: &mut Store<Host>, entry: wasmtime::Func) -> Result<()> {
     // Completion values are temporary, like the JS_FreeValue below.
     // Rooting directly in Store would retain returned objects forever.
     let mut scope = wasmtime::RootScope::new(store);
@@ -89,24 +89,24 @@ fn ferro_execute(store: &mut Store<Host>, entry: wasmtime::Func) -> Result<()> {
     Ok(())
 }
 
-fn ferro_script(engine: &Engine, store: &mut Store<Host>, policy: &LazyOptions, source: &str, execute: bool) -> Result<()> {
-    let entry = ferro_prepare(engine, store, policy, source)?;
+fn offscript_script(engine: &Engine, store: &mut Store<Host>, policy: &LazyOptions, source: &str, execute: bool) -> Result<()> {
+    let entry = offscript_prepare(engine, store, policy, source)?;
     if execute {
-        ferro_execute(store, entry)?;
+        offscript_execute(store, entry)?;
     }
     Ok(())
 }
 
-fn ferro_engine() -> Result<Engine> {
-    ferroscript::set_wat_text(false);
-    let mut config = ferroscript::runtime_config();
+fn offscript_engine() -> Result<Engine> {
+    offscript::set_wat_text(false);
+    let mut config = offscript::runtime_config();
     config.consume_fuel(false).epoch_interruption(true).compiler_inlining(wasmtime::Inlining::No)
         .gc_heap_initial_size(1 << 20).async_stack_size(8 << 20).max_wasm_stack(4 << 20)
-        .ferroscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
+        .offscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
     Engine::new(&config).map_err(error)
 }
 
-fn ferro(engine: &Engine, options: &Options, measured: bool, repeat: usize) -> Result<Samples> {
+fn run_offscript(engine: &Engine, options: &Options, measured: bool, repeat: usize) -> Result<Samples> {
     let runtime = units::runtime(Variant::Script, Default::default())?;
     let base = units::runtime_module(engine, Variant::Script, Default::default(), &runtime.manifest.id, || Ok(runtime.wasm.clone()))?;
     // A page executes each script once: do not promote repeated functions.
@@ -115,7 +115,7 @@ fn ferro(engine: &Engine, options: &Options, measured: bool, repeat: usize) -> R
     let shell = units::script_module(engine, &shell.wasm, false)?;
     let mut store = Store::new(engine, Host::default());
     store.set_epoch_deadline(1);
-    ferroscript::configure_gc_heap(&mut store);
+    offscript::configure_gc_heap(&mut store);
     let (instance, unit) = units::instantiate(&mut store, &linker(engine)?, &base, &shell).map_err(error)?;
     embedding::enable_dynamic(&mut store, instance, Variant::Script, Default::default())?;
     ensure!(unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").map_err(error)?.call(&mut store, ()).map_err(error)? == 0, "shell failed");
@@ -134,10 +134,10 @@ fn ferro(engine: &Engine, options: &Options, measured: bool, repeat: usize) -> R
     }
     drop(entry_module);
     let memory = instance.get_memory(&mut store, "memory").context("runtime memory")?;
-    ferro_script(engine, &mut store, &policy, &options.setup, true).context("setup")?;
+    offscript_script(engine, &mut store, &policy, &options.setup, true).context("setup")?;
     // Warm the compiler without executing the measured script. The first
     // sample in run mode therefore includes its first top-level execution.
-    for _ in 0..options.warmup { ferro_script(engine, &mut store, &policy, &options.source, false).context("warmup")?; }
+    for _ in 0..options.warmup { offscript_script(engine, &mut store, &policy, &options.source, false).context("warmup")?; }
     let before = memory.data_size(&store);
     let profile = measured && std::env::var_os("INLINE_PROFILE").is_some();
     store.data_mut().state.enable_lazy_profiling(profile);
@@ -146,20 +146,20 @@ fn ferro(engine: &Engine, options: &Options, measured: bool, repeat: usize) -> R
     if !options.execute_only && let Some(counters) = &mut counters { counters.set(true)?; }
     for _ in 0..repeat {
         if options.execute_only {
-            let entry = ferro_prepare(engine, &mut store, &policy, &options.source)?;
+            let entry = offscript_prepare(engine, &mut store, &policy, &options.source)?;
             if let Some(counters) = &mut counters { counters.set(true)?; }
             let start = Instant::now();
             let phases = if profile {
-                let (result, phases) = ferroscript::timings::capture(|| ferro_execute(&mut store, entry));
+                let (result, phases) = offscript::timings::capture(|| offscript_execute(&mut store, entry));
                 result?;
                 phases
-            } else { ferro_execute(&mut store, entry)?; Vec::new() };
+            } else { offscript_execute(&mut store, entry)?; Vec::new() };
             samples.push(start.elapsed().as_secs_f64());
             if let Some(counters) = &mut counters { counters.set(false)?; }
             for phase in phases { eprintln!("PHASE {} {:.6}", phase.name, phase.duration_ms); }
         } else {
             let start = Instant::now();
-            ferro_script(engine, &mut store, &policy, &options.source, options.execute)?;
+            offscript_script(engine, &mut store, &policy, &options.source, options.execute)?;
             samples.push(start.elapsed().as_secs_f64());
         }
     }

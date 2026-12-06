@@ -19,7 +19,7 @@ pub const MAX_BYTE_SEQ_LENGTH: usize = 16;
 /// equivalence classes.
 pub const MAX_CHAR_SET_LENGTH: usize = 4;
 
-/// Ferroscript: an `Insn::Alt` without a guard.
+/// Offscript: an `Insn::Alt` without a guard.
 pub const NO_GUARD: u32 = u32::MAX;
 
 #[derive(Debug, Clone)]
@@ -29,7 +29,7 @@ pub struct LoopFields {
     pub max_iters: usize,
     pub greedy: bool,
     pub exit: JumpTarget,
-    /// Ferroscript: whether another loop encloses this one, so that entering
+    /// Offscript: whether another loop encloses this one, so that entering
     /// it can repeat while backtrack entries of its previous entry remain.
     pub enclosed: bool,
 }
@@ -85,7 +85,7 @@ pub enum Insn {
     /// If it fails to match, jump to secondary.
     Alt {
         secondary: JumpTarget,
-        /// Ferroscript: the unit the primary branch must read first (in the
+        /// Offscript: the unit the primary branch must read first (in the
         /// match's direction), or NO_GUARD; any other unit goes straight to
         /// the secondary branch without a backtrack entry.
         guard: u32,
@@ -172,7 +172,7 @@ pub enum Insn {
     /// like an inverted bracket which matches everything.
     JustFail,
 
-    /// Ferroscript: match a sequence of characters that are each one code
+    /// Offscript: match a sequence of characters that are each one code
     /// unit (UTF-16 builds: a run of literal characters, without surrogates
     /// in Unicode mode). The units are in text order in either direction.
     #[cfg(feature = "utf16")]
@@ -213,7 +213,7 @@ pub struct CompiledRegex {
     // Predicate to rapidly find the first potential match.
     pub start_pred: StartPredicate,
 
-    // Ferroscript: what the first code units of a match must be, for the
+    // Offscript: what the first code units of a match must be, for the
     // UTF-16 executor.
     #[cfg(feature = "utf16")]
     pub unit_pred: crate::unitpredicate::UnitPredicate,

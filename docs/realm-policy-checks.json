@@ -18,8 +18,8 @@
         "--nocapture"
       ],
       "environment": {
-        "FERROSCRIPT_TIER_THRESHOLD": "2",
-        "FERROSCRIPT_TIER_DETERMINISTIC": "1"
+        "OFFSCRIPT_TIER_THRESHOLD": "2",
+        "OFFSCRIPT_TIER_DETERMINISTIC": "1"
       }
     },
     {
@@ -35,7 +35,7 @@
         "--nocapture"
       ],
       "environment": {
-        "FERROSCRIPT_TIER_THRESHOLD": "inf"
+        "OFFSCRIPT_TIER_THRESHOLD": "inf"
       }
     },
     {
@@ -49,7 +49,7 @@
         "js_regressions"
       ],
       "environment": {
-        "FERROSCRIPT_JS_VARIANTS": "default,unoptimized"
+        "OFFSCRIPT_JS_VARIANTS": "default,unoptimized"
       }
     },
     {
@@ -89,8 +89,8 @@
         "--nocapture"
       ],
       "environment": {
-        "FERROSCRIPT_TIER_THRESHOLD": "2",
-        "FERROSCRIPT_CHECK_ENCODE": "1"
+        "OFFSCRIPT_TIER_THRESHOLD": "2",
+        "OFFSCRIPT_CHECK_ENCODE": "1"
       }
     },
     {
@@ -107,8 +107,8 @@
         "--nocapture"
       ],
       "environment": {
-        "FERROSCRIPT_TIER_THRESHOLD": "inf",
-        "FERROSCRIPT_CHECK_ENCODE": "1"
+        "OFFSCRIPT_TIER_THRESHOLD": "inf",
+        "OFFSCRIPT_CHECK_ENCODE": "1"
       }
     },
     {
@@ -132,7 +132,7 @@
         "scripts/agent-cargo.sh",
         "build",
         "--bin",
-        "ferroscript"
+        "offscript"
       ],
       "environment": {}
     }
@@ -152,8 +152,8 @@
         "--nocapture"
       ],
       "environment": {
-        "FERROSCRIPT_TIER_THRESHOLD": "2",
-        "FERROSCRIPT_TIER_DETERMINISTIC": "1"
+        "OFFSCRIPT_TIER_THRESHOLD": "2",
+        "OFFSCRIPT_TIER_DETERMINISTIC": "1"
       }
     },
     {
@@ -170,7 +170,7 @@
         "--nocapture"
       ],
       "environment": {
-        "FERROSCRIPT_TIER_THRESHOLD": "inf"
+        "OFFSCRIPT_TIER_THRESHOLD": "inf"
       }
     },
     {
@@ -218,8 +218,8 @@
       ],
       "environment": {
         "REALM_POLICY_BENCH_N": "0",
-        "FERROSCRIPT_REALMS_DEBUG": "1",
-        "FERROSCRIPT_CACHE_DIR": "/data/ferro-agents/agents/realm-policy/target/realm-policy/layout-cache-baseline"
+        "OFFSCRIPT_REALMS_DEBUG": "1",
+        "OFFSCRIPT_CACHE_DIR": "/data/ferro-agents/agents/realm-policy/target/realm-policy/layout-cache-baseline"
       }
     },
     {
@@ -236,8 +236,8 @@
       ],
       "environment": {
         "REALM_POLICY_BENCH_N": "0",
-        "FERROSCRIPT_REALMS_DEBUG": "1",
-        "FERROSCRIPT_CACHE_DIR": "/data/ferro-agents/agents/realm-policy/target/realm-policy/layout-cache-candidate"
+        "OFFSCRIPT_REALMS_DEBUG": "1",
+        "OFFSCRIPT_CACHE_DIR": "/data/ferro-agents/agents/realm-policy/target/realm-policy/layout-cache-candidate"
       }
     },
     {
@@ -259,7 +259,7 @@
       "command": [
         "python3",
         "scripts/perf-gate.py",
-        "--ferro",
+        "--offscript",
         "/data/ferro-agents/agents/realm-policy/target/realm-policy/candidate",
         "--reference",
         "/data/ferro-agents/agents/realm-policy/target/realm-policy/baseline-62529cf5",

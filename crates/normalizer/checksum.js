@@ -5,7 +5,7 @@
 //
 //   scripts/cargo.sh test --offline --release --manifest-path crates/normalizer/Cargo.toml \
 //     exhaustive_checksum -- --ignored --nocapture      # prints "hash bf2655fa"
-//   target/test262/ferroscript run crates/normalizer/checksum.js    # prints "hash bf2655fa"
+//   target/test262/offscript run crates/normalizer/checksum.js    # prints "hash bf2655fa"
 var h = 0x811c9dc5 | 0;
 function mix(units) {
   for (var i = 0; i < units.length; i++) {

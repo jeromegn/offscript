@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="92650" viewBox="0 0 1100 92650">
 <rect width="100%" height="100%" fill="#101827"/>
 <g font-family="sans-serif" fill="#e5e7eb">
-<text x="35" y="32" font-size="22">Ferroscript Test262 progress</text>
+<text x="35" y="32" font-size="22">Offscript Test262 progress</text>
 <text x="35" y="57" font-size="13">Separate panels have different selections or adapters. Counts are not ES specification coverage.</text>
 <text x="35" y="105" font-size="16">3,962 variants · legacy · timeout 20s</text>
 <path d="M 90 130 V 275 H 1040" fill="none" stroke="#64748b"/>

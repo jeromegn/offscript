@@ -11,10 +11,10 @@ native-code caches.
 cache, writes the page cache back (`sync`: a cache file written moments
 earlier is still dirty in the page cache, and smaps then reports its mapped
 pages as private dirty), and runs it again measured, with
-`FERROSCRIPT_LOAD_TIMINGS=1` under `perf stat`:
+`OFFSCRIPT_LOAD_TIMINGS=1` under `perf stat`:
 
 ```sh
-bench/memory/run.py --ferro target/release/ferroscript [--ferro OTHER] SCRIPT.js ...
+bench/memory/run.py --offscript target/release/offscript [--offscript OTHER] SCRIPT.js ...
 ```
 
 It reports the process's peak RSS (wait4), its anonymous and file-backed
@@ -25,7 +25,7 @@ and each instance's linear memory with their resident bytes (smaps of their
 mappings). The scripts are the benchmark suite's (`scripts/bench.py`'s
 `assemble`, the workloads' own iteration counts).
 
-The scoreboard (`bench/RESULTS.md`, `3662c9d`) measured `ferroscript run` of
+The scoreboard (`bench/RESULTS.md`, `3662c9d`) measured `offscript run` of
 a unit that the CLI compiled with Wasmtime in every run: its 40 MiB empty
 script, 144 MiB box2d and 1.3 GB YouTube page were mostly compilation.
 Trunk now keeps every `.wasm` program's native code in the cache, and these
@@ -91,7 +91,7 @@ linear memory (`LinearBytes`, docs/typedarray-storage.md):
   written. A reused run is zeroed unless it is clean (below). Allocation
   falls back to a GC array once memory would pass 2 GiB (addresses then stay
   positive `i32`s).
-- **Freeing.** Each `LinearBytes` holds a sentinel (`ferroscript:weak`
+- **Freeing.** Each `LinearBytes` holds a sentinel (`offscript:weak`
   `sentinel`, kind -1, id = first page × 2^17 + pages). When the collector
   finds it dead the host queues the id; the next large allocation pops the
   ids (`pop_cell(-1)`) and returns the runs to the list, sorted and merged
@@ -113,7 +113,7 @@ linear memory (`LinearBytes`, docs/typedarray-storage.md):
 | instructions | 366.1 G | 359.8 G (-1.7%) |
 
 What is left of zlib's peak is the compile of its run-time `eval` units: the
-Ferroscript compiler's passes reach 178 MiB on that 200 KB of Emscripten
+Offscript compiler's passes reach 178 MiB on that 200 KB of Emscripten
 code, then Wasmtime compiles the unit. Dynamic units are not cached across
 stores (their code embeds the store's name offsets, docs/runtime-split.md).
 
@@ -126,7 +126,7 @@ is now its record's `max_byte_length` (every record is built so), which
 removed a storage type dispatch from every `length`.
 
 Freed runs leave the resident set: when the runtime pops a dead buffer's id
-(`pop_cell(-1)`), Ferroscript's host discards the run's pages
+(`pop_cell(-1)`), Offscript's host discards the run's pages
 (`madvise(MADV_DONTNEED)`, Linux) and adds 2^40 to the id it returns. The
 run then reads as zero, so the free list marks it clean (bit 30 of its page
 count clear) and reusing it writes only the two words of its list entry
@@ -179,7 +179,7 @@ heap is three times the live set instead of six (splay 256 MiB against 513,
 esprima 105 against 209, typescript 69 against 263 on trunk `07f64d67`), and
 `GcHeapPolicy`'s ratios apply to the live set itself rather than to both
 semi-spaces. The measurements below are the copying collector's
-(`FERROSCRIPT_GC=copying`).
+(`OFFSCRIPT_GC=copying`).
 
 Splay and box2d hold their memory in the copying collector's heap: both
 semi-spaces end up touched, so the heap's capacity is resident. Each
@@ -195,7 +195,7 @@ each semi-space keeps half of that headroom after the allocation, grows by
 at least a quarter, and an embedder can cap it (`max_capacity_bytes`,
 collecting at the cap; the store's resource limiter still applies).
 
-**Decision: Ferroscript's stores keep three times the live set at every
+**Decision: Offscript's stores keep three times the live set at every
 size** (`configure_gc_heap`, unchanged from trunk; `GcHeapPolicy::default()`
 is the same 300% throughout). The user weighed the sweeps below: 150% for
 large heaps halves splay's heap for 30% to 43% more instructions, and the

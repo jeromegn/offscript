@@ -1,4 +1,4 @@
-use ferroscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
+use offscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
 
 #[test]
 fn array_from_constructs_results_and_observes_specified_order() {

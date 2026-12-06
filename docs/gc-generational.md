@@ -4,8 +4,8 @@ Lane: gc-generational. Status: step 1 (a mark-compact collector), step 2 (a
 nursery with card marking over it, the generational collector) and step 3
 (tuning) are implemented, and the generational collector is the default
 (`runtime_config()`, the CLI, the embedding defaults). The copying and
-mark-compact collectors stay selectable: `FERROSCRIPT_GC=copying` or
-`FERROSCRIPT_GC=mark-compact`, or `Config::collector(Collector::Copying)` or
+mark-compact collectors stay selectable: `OFFSCRIPT_GC=copying` or
+`OFFSCRIPT_GC=mark-compact`, or `Config::collector(Collector::Copying)` or
 `Collector::MarkCompact`. This note is the design, with the evidence for the
 order of the steps and the measurements of each. Measured on release builds (`scripts/cargo.sh build
 --release`) of branch `agent/gc-generational` (step 1 on base `741bf41b`,
@@ -14,7 +14,7 @@ step 2 on trunk `ea04b147`), cached runs.
 ## What has to change
 
 docs/memory-gc-survey.md measured Wasmtime 50's semi-space copying
-collector, the only one Ferroscript ran:
+collector, the only one Offscript ran:
 
 - **Peaks are the GC heap.** Two semi-spaces, each grown to three times the
   live set, make the heap 4.3 to 6.1 times the peak live set (splay 584 MiB
@@ -245,7 +245,7 @@ same roots plus the dirty cards.
 
 ### Weak references and finalization
 
-WeakMap, WeakSet and FinalizationRegistry (`ferroscript:weak`,
+WeakMap, WeakSet and FinalizationRegistry (`offscript:weak`,
 docs/host-contract.md) rely on one thing from the collector: when an
 `externref` becomes unreachable its host data is dropped, and the host queues
 the sentinel's id. The copying collector found them by walking the old
@@ -273,7 +273,7 @@ its cards marked by slot, so a minor collection scans only the dirty part.
 `i31ref`s are tagged values, never followed (a set low bit), and the card
 barrier does not look at the value. `externref`s are host-allocated objects in
 the GC heap with no references of their own; `any.convert_extern` and
-`extern.convert_any` do not allocate. Nothing in Ferroscript's runtime depends on
+`extern.convert_any` do not allocate. Nothing in Offscript's runtime depends on
 addresses (hash codes are not addresses), so moving remains invisible.
 
 ### Pauses
@@ -291,7 +291,7 @@ every reference store and is not planned.
 
 Wasmtime's growth heuristics work on "capacity required for the live set":
 twice the live set for the copying collector, the live set itself here. With
-Ferroscript's growth target (`GC_HEAP_GROWTH_TARGET_PERCENT`, 33%) a
+Offscript's growth target (`GC_HEAP_GROWTH_TARGET_PERCENT`, 33%) a
 mark-compact heap grows to three times its live set, half a copying heap,
 with the same allocation between collections. A mark-compact collection does
 more work per live byte, so `configure_gc_heap` lets it grow earlier, at 40%
@@ -316,7 +316,7 @@ The mark-compact collector compiles exactly the copying collector's code, but
 it is its own `Collector` in the engine's tunables, so a module compiled for one
 is refused by an engine using the other ("module was compiled for the copying
 collector but the host is configured to use the mark-compact collector") and
-`Engine::precompile_compatibility_hash` differs, which keys Ferroscript's
+`Engine::precompile_compatibility_hash` differs, which keys Offscript's
 native-code cache and Bowser's. The serialization `VERSION` byte only tracks
 the object layout, which is unchanged. The generational collector's code
 differs (the barrier) and it is another `Collector`, so the same checks
@@ -326,9 +326,9 @@ does not read it.
 
 ### Selecting the collector
 
-- **Ferroscript.** `runtime_config()` (the CLI, the test harnesses, Test262)
-  selects the generational collector unless `FERROSCRIPT_GC=copying` or
-  `FERROSCRIPT_GC=mark-compact` (`collector_from_environment`);
+- **Offscript.** `runtime_config()` (the CLI, the test harnesses, Test262)
+  selects the generational collector unless `OFFSCRIPT_GC=copying` or
+  `OFFSCRIPT_GC=mark-compact` (`collector_from_environment`);
   `configure_gc_heap` applies the 40% threshold when the store's engine uses
   the generational or mark-compact collector.
 - **Bowser**: in `src/wasm_compiler.rs`, `config()` (line 109), replace
@@ -349,11 +349,11 @@ does not read it.
 ## Step 1 results
 
 Release build at the branch head, the same binary with each collector
-(`FERROSCRIPT_GC`), CLI defaults (4 MiB initial heap), the benchmark scripts as
+(`OFFSCRIPT_GC`), CLI defaults (4 MiB initial heap), the benchmark scripts as
 `scripts/bench.py` assembles them with their scoreboard iteration counts.
 `bench/memory/run.py` (cached runs: peak RSS from `wait4`, anonymous memory
 after the run, GC heap capacity, user-space instructions of the whole run)
-and `FERROSCRIPT_TIMINGS=1` runs (collections, longest pause), copying →
+and `OFFSCRIPT_TIMINGS=1` runs (collections, longest pause), copying →
 mark-compact:
 
 | Workload | Peak RSS MiB | Anonymous after MiB | GC heap MiB | Instructions G | Collections | Longest pause ms |
@@ -405,8 +405,8 @@ collections all fall in setup), crypto 1,322.7 → 1,316.8.
 
 - The merge gate's test set (`--lib --test js_regressions --test pipeline
   --test retained --test buffers --test modules --test cli --test benchmark`,
-  `FERROSCRIPT_JS_VARIANTS=default,unoptimized`) passes with
-  `FERROSCRIPT_GC=mark-compact` and with the default: 526 `js_regressions`
+  `OFFSCRIPT_JS_VARIANTS=default,unoptimized`) passes with
+  `OFFSCRIPT_GC=mark-compact` and with the default: 526 `js_regressions`
   runs each, including the new `tests/js/gc-compaction.js` (survivors
   interleaved with garbage, reference arrays spanning bitmap words, cycles,
   Map and WeakMap keys, a WeakRef, strings across collections).
@@ -423,7 +423,7 @@ collections all fall in setup), crypto 1,322.7 → 1,316.8.
   workload's instructions within 0.0%, compile instructions -0.0% to -0.1%,
   outputs unchanged, `string-append.scaling` 4.02; the first run failed
   `richards.score` (-16.5%, one timed run with the instructions unchanged),
-  the rerun passed (+1.3%). With `FERROSCRIPT_GC=mark-compact` (through a shell
+  the rerun passed (+1.3%). With `OFFSCRIPT_GC=mark-compact` (through a shell
   wrapper, which adds 8.4 M instructions to every compile): passes, with
   instructions raytrace -0.7%, navier-stokes -0.9%, crypto -0.5%, deltablue,
   richards and splay 0.0%.
@@ -433,7 +433,7 @@ collections all fall in setup), crypto 1,322.7 → 1,316.8.
 
 Release build at trunk `ea04b147` plus this step, the same binary with each
 collector, the same workloads and tools as step 1 (`bench/memory/run.py`,
-`FERROSCRIPT_TIMINGS=1` runs with the new full and minor counters). Each cell
+`OFFSCRIPT_TIMINGS=1` runs with the new full and minor counters). Each cell
 is copying / mark-compact / generational; collections for the generational
 collector are full + minor, and its longest pauses are full, minor:
 
@@ -480,7 +480,7 @@ collector are full + minor, and its longest pauses are full, minor:
 
 - The merge gate's test set (as in step 1, `default,unoptimized`) passes with
   each collector: 528 `js_regressions` runs and the library tests (249) each,
-  with `FERROSCRIPT_GC=generational`, `mark-compact` and the default.
+  with `OFFSCRIPT_GC=generational`, `mark-compact` and the default.
 - `host::mark_compact_collector` runs on both new collectors; the
   generational case stores young objects into an old struct and into a slot
   several cards into a large old array, collects by allocation only (minor
@@ -496,7 +496,7 @@ collector are full + minor, and its longest pauses are full, minor:
   is this branch's base now, whose RegExp change does not touch the Zoo):
   default collector, every Zoo workload's instructions -0.3% to 0.0%, compile
   instructions -0.1% to 0.0%, outputs +68 bytes, `string-append.scaling`
-  4.01: passes. With `FERROSCRIPT_GC=generational` (shell wrapper): every
+  4.01: passes. With `OFFSCRIPT_GC=generational` (shell wrapper): every
   instruction count within budget (splay +1.9%, richards +0.7%, deltablue +0.3%,
   navier-stokes -1.8%, crypto -0.8%, raytrace -0.5%); its first run failed
   `raytrace.score` (-34.8%, one timed run with the instructions -0.5%), the
@@ -596,7 +596,7 @@ copying (+4%), the full page 1.3% less. The sizing stays `min(4 MiB, capacity
 ## Order of the next steps
 
 1. **Flip the default** (done, in its own commit) to the generational
-   collector for Ferroscript's stores and Bowser: it keeps mark-compact's peaks or
+   collector for Offscript's stores and Bowser: it keeps mark-compact's peaks or
    lowers them (33 to 51% below copying where the heap grows), recovers
    mark-compact's instruction cost everywhere but splay, and is within the
    gate's budget on the Zoo. Mark-compact alone remains the choice for

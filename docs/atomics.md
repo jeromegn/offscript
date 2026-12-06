@@ -31,7 +31,7 @@ module), the shared-memory block at the end of `vendor/jawsm/src/wasm.rs`
 Wasm GC objects cannot be shared between threads, and a Wasmtime `Store`
 is single-threaded, so shared data must live in a shared linear memory
 (the threads proposal). The vendored Wasmtime 50 supports that next to the
-feature set Ferroscript enables (GC, function references, exceptions,
+feature set Offscript enables (GC, function references, exceptions,
 multi-memory), with two switches:
 
 - the `threads` cargo feature (compiles in `SharedMemory`, its
@@ -50,7 +50,7 @@ to trunk's), and 1.0% after inlining `VMGcHeader::matches_kind`, which
 could not inline across codegen units. The vendored Wasmtime now inlines
 `matches_kind` and the copying heap's `vmmemory`, and checks that the GC
 heap is unshared where it is attached or replaced, not on every access
-(`vendor/wasmtime/ferroscript.patch`, recorded in its provenance); splay
+(`vendor/wasmtime/offscript.patch`, recorded in its provenance); splay
 then measures 0.9% fewer instructions than trunk.
 
 `shared_memory::tests` checks this in `cargo test --lib`: one module with
@@ -59,7 +59,7 @@ memory, instantiated in two stores on two threads; one thread parks in
 `memory.atomic.wait32`, the other adds with `i32.atomic.rmw.add` and
 `i64.atomic.rmw.add`, allocates GC objects, throws and catches, and wakes
 it with `memory.atomic.notify`. Limits: Pulley and Winch on aarch64 do not
-support threads (Ferroscript uses Cranelift); Wasmtime documents threads
+support threads (Offscript uses Cranelift); Wasmtime documents threads
 as tier 2 (no security backports).
 
 ## Architecture
@@ -110,10 +110,10 @@ as tier 2 (no security backports).
   host instantiates M in an agent's store when that agent first needs a
   block (allocating one, or receiving one in a message).
 - **Reaching the host and M without imports.** R declares four exported
-  mutable `funcref` globals: `ferroscript.shared.alloc` and
-  `ferroscript.shared.host` (host functions: allocation, block queries,
-  wait, notify, waitAsync), and `ferroscript.shared.memory` and
-  `ferroscript.shared.copy` (M's exports). Raw helpers `ref.cast` and
+  mutable `funcref` globals: `offscript.shared.alloc` and
+  `offscript.shared.host` (host functions: allocation, block queries,
+  wait, notify, waitAsync), and `offscript.shared.memory` and
+  `offscript.shared.copy` (M's exports). Raw helpers `ref.cast` and
   `call_ref` them, as `fs_dynamic_compile` does with `$fs_dynamic_compiler`.
   A host that supports shared memory calls `shared_memory::enable` after
   instantiating a module, which sets the two host globals (a few
@@ -309,7 +309,7 @@ yet, and the WASI path remains for other hosts.
 
 Kept minimal; listed here as they land:
 
-- `scripts/test262.py`: the structured Ferro executor no longer blocks
+- `scripts/test262.py`: the structured Offscript executor no longer blocks
   `$262.agent` or the `CanBlockIsTrue`/`CanBlockIsFalse` flags (other
   engines and adapters still do); a `CanBlockIsFalse` test's harness starts
   with `__fs_test262_agent(9, 0);`, which clears [[CanBlock]], so the flag

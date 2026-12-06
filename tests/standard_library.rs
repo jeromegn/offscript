@@ -1,4 +1,4 @@
-use ferroscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
+use offscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
 
 fn check(source: &str, expected: &str) {
     for optimize_bindings in [false, true] {

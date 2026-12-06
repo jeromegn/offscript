@@ -28,19 +28,19 @@ if kind=='kernels':
  kernel_n=int(os.environ.get('SPEC_KERNEL_N','1000000')); kernel_tag=os.environ.get('SPEC_KERNEL_LABEL','kernels')
  for mode,label in enumerate(modes):
   c=R/'cache'/f'kernel-{label}-{kernel_tag}';c.mkdir(parents=True,exist_ok=True,mode=0o700);c.chmod(0o700)
-  e=os.environ.copy();e.update(FERROSCRIPT_CACHE_DIR=str(c),FERROSCRIPT_SPEC_KERNEL=f'{mode},100')
+  e=os.environ.copy();e.update(OFFSCRIPT_CACHE_DIR=str(c),OFFSCRIPT_SPEC_KERNEL=f'{mode},100')
   run(label,R/'bin/kernels',R/'kernel.js',e,tag='warm100')
  for rep in range(7):
   for mode in (range(len(modes)) if rep%2==0 else reversed(range(len(modes)))):
-   label=modes[mode];e=os.environ.copy();e.update(FERROSCRIPT_CACHE_DIR=str(R/'cache'/f'kernel-{label}-{kernel_tag}'))
+   label=modes[mode];e=os.environ.copy();e.update(OFFSCRIPT_CACHE_DIR=str(R/'cache'/f'kernel-{label}-{kernel_tag}'))
    for n in ([0,kernel_n] if rep%2==0 else [kernel_n,0]):
-    e['FERROSCRIPT_SPEC_KERNEL']=f'{mode},{n}'
+    e['OFFSCRIPT_SPEC_KERNEL']=f'{mode},{n}'
     run(label,R/'bin/kernels',R/'kernel.js',e,True,f'{rep}-{n}')
 else:
  for label in NAMES:
   c=R/'cache'/f'{label}-base-{kind}';c.mkdir(parents=True,exist_ok=True,mode=0o700);c.chmod(0o700)
-  e=os.environ.copy();e.update(FERROSCRIPT_CACHE_DIR=str(c))
-  if kind=='tiered':e.update(FERROSCRIPT_TIER_DETERMINISTIC='1')
+  e=os.environ.copy();e.update(OFFSCRIPT_CACHE_DIR=str(c))
+  if kind=='tiered':e.update(OFFSCRIPT_TIER_DETERMINISTIC='1')
   paths={v: WL/f'{label}.{v}.js' for v in ['0','n']}
   if label=='page':paths={'n':pathlib.Path('/data/ferro-agents/shared-bench/page.js')}
   for v,p in paths.items():

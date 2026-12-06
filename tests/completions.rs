@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn synchronous_finally_and_default_parameters_preserve_completion_order() {

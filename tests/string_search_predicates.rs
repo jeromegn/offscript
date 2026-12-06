@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn string_search_predicates_preserve_coercion_order_and_utf16() {

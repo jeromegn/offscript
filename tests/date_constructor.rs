@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn date_constructor_parses_strings_copies_dates_and_normalizes_fields() {

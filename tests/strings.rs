@@ -1,8 +1,8 @@
-use ferroscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
+use offscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
 
 #[test]
 fn typeof_handles_dynamic_strings_and_all_primitive_kinds() {
-    let artifact = ferroscript::compile_javascript(
+    let artifact = offscript::compile_javascript(
         r#"
       print(typeof String.fromCharCode(97));
       print(typeof ('a' + String.fromCharCode(98)));

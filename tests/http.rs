@@ -1,5 +1,5 @@
 #![cfg(feature = "http")]
-use ferroscript::http::{self, EngineKind, ServerConfig};
+use offscript::http::{self, EngineKind, ServerConfig};
 use std::time::Duration;
 fn config(source: &str) -> ServerConfig {
     ServerConfig {
@@ -74,7 +74,7 @@ fn guest_runtime_value_semantics() {
     "#,
     )
     .unwrap();
-    let output = ferroscript::execute_javascript(&artifact.wasm).unwrap();
+    let output = offscript::execute_javascript(&artifact.wasm).unwrap();
     assert_eq!(
         output,
         "[[\"content-type\",\"text/plain\"]]\n[[\"x-hello\",\"world\"]]\n[[\"content-type\",\"text/plain;charset=UTF-8\"]]\ncontent-type\ntext/plain\n"
@@ -354,7 +354,7 @@ fn guest_promises_codecs_json_and_headers() {
       console.log('HTTP primitives ok');
     "#).unwrap();
     assert_eq!(
-        ferroscript::execute_javascript(&artifact.wasm).unwrap(),
+        offscript::execute_javascript(&artifact.wasm).unwrap(),
         "HTTP primitives ok\n"
     );
 }
@@ -481,7 +481,7 @@ fn logging_uses_owned_storage_beyond_legacy_scratch_capacity() {
         "var s='x'; for(var i=0;i<18;i++) s+=s; console.log(s); console.log('done');",
     )
     .unwrap();
-    let output = ferroscript::execute_javascript(&artifact.wasm).unwrap();
+    let output = offscript::execute_javascript(&artifact.wasm).unwrap();
     assert_eq!(output.len(), 262150);
     assert!(output.ends_with("\ndone\n"));
     assert!(output.as_bytes()[..262144].iter().all(|b| *b == b'x'));

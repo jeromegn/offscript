@@ -10,7 +10,7 @@ for name in names:
   q=runtime/p.name
   if not q.exists():shutil.copyfile(p,q);q.chmod(0o600)
  out=r/(name+'-census.json');log=r/'logs'/('census-'+name+'.log')
- env=os.environ.copy();env.update(FERROSCRIPT_CACHE_DIR=str(cache),FERROSCRIPT_CALL_CENSUS=str(out),FERROSCRIPT_TIER_THRESHOLD='inf',FERROSCRIPT_DIRECT_CALLS='0')
+ env=os.environ.copy();env.update(OFFSCRIPT_CACHE_DIR=str(cache),OFFSCRIPT_CALL_CENSUS=str(out),OFFSCRIPT_TIER_THRESHOLD='inf',OFFSCRIPT_DIRECT_CALLS='0')
  cmd=['systemd-run','--user','--scope','-q','-p','MemoryMax=8G','-p','MemorySwapMax=0','--','timeout','240','taskset','-c','14',str(r/'bin/census'),'run','--tiered','/data/ferro-agents/shared-bench/wl/'+name+'.n.js']
  for rep in range(2):
   with log.open('w') as f:p=subprocess.run(cmd,env=env,stdout=f,stderr=subprocess.STDOUT)

@@ -4,7 +4,7 @@
 /// its existing validation and range errors.
 #[derive(Clone, Debug)]
 pub enum DataRelocations {
-    Compact(ferroscript_preparation_buffer::Table<u32>),
+    Compact(offscript_preparation_buffer::Table<u32>),
     Wide(Vec<(usize, u32)>),
 }
 
@@ -14,7 +14,7 @@ impl PartialEq for DataRelocations {
 impl Eq for DataRelocations {}
 
 impl Default for DataRelocations {
-    fn default() -> Self { Self::Compact(ferroscript_preparation_buffer::table()) }
+    fn default() -> Self { Self::Compact(offscript_preparation_buffer::table()) }
 }
 
 impl DataRelocations {

@@ -79,11 +79,11 @@
     "samples": 13,
     "top_leaves": [
      [
-      "<alloc::vec::Vec<(i32, ferroscript::lazy::Placed)> as alloc::vec::spec_from_iter::SpecFromIter<(i32, ferroscript::lazy::Placed), core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <ferroscript::lazy::FreeEntries> \u2026 ndependent_script<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>::{closure#17}::{closure#0}>::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
+      "<alloc::vec::Vec<(i32, offscript::lazy::Placed)> as alloc::vec::spec_from_iter::SpecFromIter<(i32, offscript::lazy::Placed), core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <offscript::lazy::FreeEntries> \u2026 ndependent_script<offscript::host::Host, wasmtime::runtime::store::Store<offscript::host::Host>>::{closure#17}::{closure#0}>::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
       9
      ],
      [
-      "<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <ferroscript::lazy::FreeEntries>::iter::{closure#0}>, <ferroscript::lazy::Program>::bind<ferroscript::dynamic::link_independent_script<ferroscript::host::Host, wasmtime::runtime::store::Store<fer \u2026 )>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<(i32, ferroscript::lazy::Placed)>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<(i32, ferroscript::lazy::Placed)>>>",
+      "<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <offscript::lazy::FreeEntries>::iter::{closure#0}>, <offscript::lazy::Program>::bind<offscript::dynamic::link_independent_script<offscript::host::Host, wasmtime::runtime::store::Store<fer \u2026 )>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<(i32, offscript::lazy::Placed)>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<(i32, offscript::lazy::Placed)>>>",
       4
      ]
     ]
@@ -131,7 +131,7 @@
     "samples": 2,
     "top_leaves": [
      [
-      "<ferroscript::tier0::linked::Data>::plan",
+      "<offscript::tier0::linked::Data>::plan",
       2
      ]
     ]
@@ -205,7 +205,7 @@
       3
      ],
      [
-      "<alloc::vec::into_iter::IntoIter<(u32, &[u8])> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::adapters::map::map_fold<(u32, &[u8]), (u32, alloc::vec::Vec<u8>), (), <ferroscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}, core::iter::traits::iterator::I \u2026 c<u8>)>>::extend_trusted<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<(u32, &[u8])>, <ferroscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}>>::{closure#0}>::{closure#0}>::{closure#0}>",
+      "<alloc::vec::into_iter::IntoIter<(u32, &[u8])> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::adapters::map::map_fold<(u32, &[u8]), (u32, alloc::vec::Vec<u8>), (), <offscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}, core::iter::traits::iterator::I \u2026 c<u8>)>>::extend_trusted<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<(u32, &[u8])>, <offscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}>>::{closure#0}>::{closure#0}>::{closure#0}>",
       2
      ]
     ]
@@ -282,11 +282,11 @@
     "samples": 11,
     "top_leaves": [
      [
-      "ferroscript::dynamic::link_script_unit_with_lazy::<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>",
+      "offscript::dynamic::link_script_unit_with_lazy::<offscript::host::Host, wasmtime::runtime::store::Store<offscript::host::Host>>",
       9
      ],
      [
-      "<ferroscript::dynamic::CanonicalNames>::find",
+      "<offscript::dynamic::CanonicalNames>::find",
       2
      ]
     ]
@@ -295,11 +295,11 @@
     "samples": 10,
     "top_leaves": [
      [
-      "<ferroscript::tier0::linked::Data>::plan",
+      "<offscript::tier0::linked::Data>::plan",
       7
      ],
      [
-      "ferroscript::dynamic::insert::<ferroscript::host::Host, wasmtime::runtime::func::Caller<ferroscript::host::Host>, core::iter::adapters::map::Map<core::slice::iter::Iter<ferroscript::dynamic::link_independent_script::AddedName>, ferroscript::dynamic::link_independent_script<ferroscript::host::Host, wasmtime::runtime::func::Caller<ferroscript::host::Host>>::{closure#21}>>",
+      "offscript::dynamic::insert::<offscript::host::Host, wasmtime::runtime::func::Caller<offscript::host::Host>, core::iter::adapters::map::Map<core::slice::iter::Iter<offscript::dynamic::link_independent_script::AddedName>, offscript::dynamic::link_independent_script<offscript::host::Host, wasmtime::runtime::func::Caller<offscript::host::Host>>::{closure#21}>>",
       2
      ],
      [
@@ -346,11 +346,11 @@
     "samples": 5,
     "top_leaves": [
      [
-      "<alloc::vec::Vec<(i32, ferroscript::lazy::Placed)> as alloc::vec::spec_from_iter::SpecFromIter<(i32, ferroscript::lazy::Placed), core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <ferroscript::lazy::FreeEntries> \u2026 ndependent_script<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>::{closure#17}::{closure#0}>::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
+      "<alloc::vec::Vec<(i32, offscript::lazy::Placed)> as alloc::vec::spec_from_iter::SpecFromIter<(i32, offscript::lazy::Placed), core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <offscript::lazy::FreeEntries> \u2026 ndependent_script<offscript::host::Host, wasmtime::runtime::store::Store<offscript::host::Host>>::{closure#17}::{closure#0}>::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
       3
      ],
      [
-      "<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <ferroscript::lazy::FreeEntries>::iter::{closure#0}>, <ferroscript::lazy::Program>::bind<ferroscript::dynamic::link_independent_script<ferroscript::host::Host, wasmtime::runtime::store::Store<fer \u2026 )>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<(i32, ferroscript::lazy::Placed)>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<(i32, ferroscript::lazy::Placed)>>>",
+      "<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <offscript::lazy::FreeEntries>::iter::{closure#0}>, <offscript::lazy::Program>::bind<offscript::dynamic::link_independent_script<offscript::host::Host, wasmtime::runtime::store::Store<fer \u2026 )>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<(i32, offscript::lazy::Placed)>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<(i32, offscript::lazy::Placed)>>>",
       2
      ]
     ]

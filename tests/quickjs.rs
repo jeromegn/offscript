@@ -4,7 +4,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use ferroscript::{BenchmarkOptions, benchmark_quickjs, compile_for_benchmark};
+use offscript::{BenchmarkOptions, benchmark_quickjs, compile_for_benchmark};
 
 struct Directory(PathBuf);
 
@@ -12,7 +12,7 @@ impl Directory {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "ferroscript-quickjs-{}-{}",
+            "offscript-quickjs-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -28,7 +28,7 @@ impl Drop for Directory {
 }
 
 #[test]
-#[ignore = "requires qjs on PATH or FERROSCRIPT_QJS; run with --test quickjs -- --ignored"]
+#[ignore = "requires qjs on PATH or OFFSCRIPT_QJS; run with --test quickjs -- --ignored"]
 fn quickjs_runs_tsrs_output_and_rejects_result_or_stdout_mismatches() {
     let directory = Directory::new();
     let comparison =
@@ -54,7 +54,7 @@ fn quickjs_runs_tsrs_output_and_rejects_result_or_stdout_mismatches() {
 }
 
 #[test]
-#[ignore = "requires qjs on PATH or FERROSCRIPT_QJS; run with --test quickjs -- --ignored"]
+#[ignore = "requires qjs on PATH or OFFSCRIPT_QJS; run with --test quickjs -- --ignored"]
 fn quickjs_preserves_special_numbers_and_rejects_invalid_workloads() {
     let directory = Directory::new();
     let options = BenchmarkOptions {

@@ -4,13 +4,13 @@ mod counters;
 #[path = "tier0/support.rs"]
 mod support;
 use anyhow::{Context, Result, ensure};
-use ferroscript::{embedding, lazy::LazyOptions, units::{self, Variant}};
+use offscript::{embedding, lazy::LazyOptions, units::{self, Variant}};
 use std::time::Instant;
 use support::{Host, error, linker};
 use wasmtime::{Engine, Module, Store, Val};
 
 fn main() -> Result<()> {
-    ferroscript::target::on_compiler_thread("tier0-units", |_| run())
+    offscript::target::on_compiler_thread("tier0-units", |_| run())
 }
 fn native(engine: &Engine, wasm: &[u8], quick: bool) -> Result<Module> {
     if quick { units::quick_module(engine, wasm) } else { Module::new(engine, wasm).map_err(error) }
@@ -20,7 +20,7 @@ fn start(engine: &Engine, runtime: &Module, bootstrap: &Module) -> Result<(Store
     host.state.enable_lazy_profiling(true);
     let mut store = Store::new(engine, host);
     store.set_epoch_deadline(1);
-    ferroscript::configure_gc_heap(&mut store);
+    offscript::configure_gc_heap(&mut store);
     let (instance, unit) = units::instantiate(&mut store, &linker(engine)?, runtime, bootstrap).map_err(error)?;
     embedding::enable_dynamic(&mut store, instance, Variant::Script, Default::default())?;
     ensure!(unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").map_err(error)?.call(&mut store, ()).map_err(error)? == 0, "bootstrap failed");
@@ -34,15 +34,15 @@ fn run() -> Result<()> {
     let mut counters = counters::Counters::open()?;
     let shim = std::fs::read_to_string(args.get(2).context("shim")?)?;
     let base = std::fs::read_to_string(args.get(3).context("base")?)?;
-    let threshold = ferroscript::tier0::threshold()?.unwrap_or(10000);
+    let threshold = offscript::tier0::threshold()?.unwrap_or(10000);
     let lazy = LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
-    ferroscript::set_wat_text(false);
-    let mut config = ferroscript::runtime_config();
+    offscript::set_wat_text(false);
+    let mut config = offscript::runtime_config();
     config.gc_heap_initial_size(8 << 20);
     if quick {
         config.consume_fuel(false).epoch_interruption(true).compiler_inlining(wasmtime::Inlining::No)
             .gc_heap_initial_size(1 << 20).async_stack_size(8 << 20).max_wasm_stack(4 << 20)
-            .ferroscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
+            .offscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
     }
     let engine = Engine::new(&config).map_err(error)?;
     let runtime = units::runtime(Variant::Script, Default::default())?;
@@ -96,7 +96,7 @@ fn run() -> Result<()> {
                     let mut relocation_bytes = 0;
                     for section in wasmparser::Parser::new(0).parse_all(&unit.unit.wasm) {
                         if let wasmparser::Payload::CustomSection(section) = section? {
-                            if matches!(section.name(), "ferroscript.tier0.link.v4" | "ferroscript.tier0.link.fixed.v4") {
+                            if matches!(section.name(), "offscript.tier0.link.v4" | "offscript.tier0.link.fixed.v4") {
                                 let bytes = section.data();
                                 let dir = u32::from_le_bytes(bytes[..4].try_into()?) as usize;
                                 let count = u32::from_le_bytes(bytes[4..8].try_into()?) as usize;

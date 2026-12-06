@@ -1,9 +1,9 @@
 # The ECMA-402 engine linked into compiled programs that can reach Intl
 # (docs/intl.md). Build it with scripts/build-intl.sh, which writes
 # src/intl.wasm. It links no locale data: every ICU4X payload comes from the
-# host through the `ferroscript:intl` imports.
+# host through the `offscript:intl` imports.
 [package]
-name = "ferroscript-intl"
+name = "offscript-intl"
 version = "0.1.0"
 edition = "2024"
 publish = false

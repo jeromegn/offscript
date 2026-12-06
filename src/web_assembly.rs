@@ -751,7 +751,7 @@ fn configure_inner(
         }
         if extension {
             m.add_import(
-                "ferroscript:wasm",
+                "offscript:wasm",
                 "bootstrap",
                 T::Func {
                     name: Some("$fs_web_asm_bootstrap".into()),
@@ -1210,7 +1210,7 @@ pub(crate) struct State {
     fetch_bridge: Option<u32>,
     async_pending: Option<Arc<std::sync::atomic::AtomicUsize>>,
     instances: usize,
-    quota: Option<Arc<wasmtime::FerroscriptResourceQuota>>,
+    quota: Option<Arc<wasmtime::OffscriptResourceQuota>>,
     reserved_functions: usize,
 
     reserved_globals: usize,
@@ -1251,13 +1251,13 @@ fn esm<'a, T: Host>(s: &'a mut wasmtime::StoreContextMut<'_, T>) -> &'a mut EsmS
 }
 
 fn state<'a, T: Host>(s: &'a mut wasmtime::StoreContextMut<'_, T>) -> &'a mut State {
-    s.data_mut().ferroscript_mut().web_assembly_mut()
+    s.data_mut().offscript_mut().web_assembly_mut()
 }
 
 pub(crate) fn allocation_quota<T: Host>(
     s: &mut wasmtime::StoreContextMut<'_, T>,
-) -> Arc<wasmtime::FerroscriptResourceQuota> {
-    let quota=state(s).quota.clone().unwrap_or_else(||wasmtime::FerroscriptResourceQuota::new(
+) -> Arc<wasmtime::OffscriptResourceQuota> {
+    let quota=state(s).quota.clone().unwrap_or_else(||wasmtime::OffscriptResourceQuota::new(
         8192 * 65536,
         MAX_PAGES as usize * 65536,
         MAX_MEMORIES,
@@ -1270,7 +1270,7 @@ pub(crate) fn allocation_quota<T: Host>(
     // allocations. The VM definition outlives every such non-shared resource.
     unsafe {
         if let Some(signal)=signal {
-            signal.ferroscript_growth_signal(&*s,&quota).expect("private growth signal");
+            signal.offscript_growth_signal(&*s,&quota).expect("private growth signal");
         }
     }
     state(s).quota = Some(quota.clone());
@@ -1339,7 +1339,7 @@ impl Runtime {
         }
         // Lazy native kernels run in an extension instance. Policy belongs
         // to the shared runtime, whose current Realm Record changes on calls.
-        let runtime = c.data().ferroscript().dynamic.as_ref().map(|state| state.runtime());
+        let runtime = c.data().offscript().dynamic.as_ref().map(|state| state.runtime());
         let realm_global = |c: &mut Caller<'_, T>, name: &str| {
             runtime.and_then(|runtime| runtime.get_global(&mut *c, name))
                 .or_else(|| c.get_export(name).and_then(Extern::into_global))
@@ -1357,7 +1357,7 @@ impl Runtime {
         // SAFETY: configure emits only empty non-ref catches, immediately
         // consuming the TLS trap before any call that can collect or re-enter.
         unsafe {
-            tag.ferroscript_trap_boundary(&*c)?;
+            tag.offscript_trap_boundary(&*c)?;
         }
         let invoke = f(c, "fs_web_asm_invoke")?;
         let make_string = f(c, "fs_web_asm_string")?;
@@ -1371,7 +1371,7 @@ impl Runtime {
             .param(0)
             .and_then(|ty| ty.as_ref()?.heap_type().as_concrete_array().cloned())
             .ok_or_else(|| wasmtime::format_err!("runtime string byte type"))?;
-        let core=c.data().ferroscript().dynamic.as_ref().map(|d|d.runtime());
+        let core=c.data().offscript().dynamic.as_ref().map(|d|d.runtime());
         let typed_number=c.get_export("global/fs_typed_result_number").and_then(Extern::into_global)
             .or_else(||core.and_then(|core|core.get_global(&mut *c,"global/fs_typed_result_number")));
         let typed_number=match typed_number {Some(g)=>g,None=>Global::new(&mut *c,wasmtime::GlobalType::new(ValType::F64,wasmtime::Mutability::Var),Val::F64(0))?};
@@ -1463,16 +1463,16 @@ impl Runtime {
             let n=f64::from_bits(self.bits.call(&mut *s,(3,value))? as u64);
             if n>=-1073741824.0&&n<1073741824.0&&n.trunc()==n&&!(n==0.0&&n.is_sign_negative()) {return Ok(Some(AnyRef::from_i31(s,wasmtime::I31::wrapping_i32(n as i32))));}
         }
-        Ok(Some(AnyRef::ferroscript_box_js(s,value)?))
+        Ok(Some(AnyRef::offscript_box_js(s,value)?))
     }
     fn gc_to_js<T:Host>(&self,s:&mut impl AsContextMut<Data=T>,value:Js)->Result<Js>{
         let Some(value)=value else{return Ok(Some(AnyRef::from_i31(s,wasmtime::I31::wrapping_i32(2))))};
         if let Some(integer)=value.as_i31(&*s)? {return self.number(s,integer.get_i32() as f64);}
-        if let Some(value)=value.ferroscript_js_value(&mut *s)? {return Ok(value);}
-        if value.ferroscript_author_gc(&*s)? {
-            if let Some(wrapper)=value.ferroscript_wrapper(&mut *s)? {return Ok(Some(wrapper));}
+        if let Some(value)=value.offscript_js_value(&mut *s)? {return Ok(value);}
+        if value.offscript_author_gc(&*s)? {
+            if let Some(wrapper)=value.offscript_wrapper(&mut *s)? {return Ok(Some(wrapper));}
             let wrapper=self.gc_wrap.call(&mut *s,Some(value))?;
-            value.ferroscript_set_wrapper(&mut *s,wrapper)?;return Ok(wrapper);
+            value.offscript_set_wrapper(&mut *s,wrapper)?;return Ok(wrapper);
         }
         // Private JS-tag payloads are already runtime values, never author types.
         Ok(Some(value))
@@ -1595,11 +1595,11 @@ enum Native {
 impl Native {
     fn identity(&self, s: &impl AsContext) -> Option<(u8, usize)> {
         match self {
-            Self::Memory(m) => Some((2, m.memory.ferroscript_identity(s))),
-            Self::SharedMemory(m)=>Some((2,m.memory.ferroscript_identity())),
-            Self::Table(t) => Some((3, t.table.ferroscript_identity(s))),
-            Self::Global(g) => Some((4, g.ferroscript_identity(s))),
-            Self::Tag(t) => Some((8, t.ferroscript_identity(s))),
+            Self::Memory(m) => Some((2, m.memory.offscript_identity(s))),
+            Self::SharedMemory(m)=>Some((2,m.memory.offscript_identity())),
+            Self::Table(t) => Some((3, t.table.offscript_identity(s))),
+            Self::Global(g) => Some((4, g.offscript_identity(s))),
+            Self::Tag(t) => Some((8, t.offscript_identity(s))),
             _ => None,
         }
     }
@@ -1638,7 +1638,7 @@ fn compile_pool() -> Result<&'static rayon::ThreadPool> {
         rayon::ThreadPoolBuilder::new()
             .num_threads(2)
             .stack_size(8 * 1024 * 1024)
-            .thread_name(|i| format!("ferroscript-wasm-{i}"))
+            .thread_name(|i| format!("offscript-wasm-{i}"))
             .build()
             .map_err(|e| e.to_string())
     })
@@ -1833,7 +1833,7 @@ fn instantiate_builtin<T:Host>(r:&Arc<Runtime>,s:&mut wasmtime::StoreContextMut<
                             if count>8_388_608{return Err(api(2,"String size limit exceeded"));}
                             c.data_mut().runtime_charge(count as usize*2)?;
                             let output=runtime.string_units.call(&mut c,(0,None,count as i32))?.unwrap().as_array(&mut c)?.unwrap();
-                            array.ferroscript_copy_i16(&mut c,&output,start,0,count).map_err(|e|api(2,e.to_string()))?;
+                            array.offscript_copy_i16(&mut c,&output,start,0,count).map_err(|e|api(2,e.to_string()))?;
                             let string=runtime.string_units.call(&mut c,(1,Some(output.to_anyref()),0))?;
                             runtime.from_js(&mut c,string,&result_type)
                         }else{
@@ -1841,7 +1841,7 @@ fn instantiate_builtin<T:Host>(r:&Arc<Runtime>,s:&mut wasmtime::StoreContextMut<
                             let value=runtime.to_js(&mut c,&p[0])?;let units=runtime.string_units.call(&mut c,(2,value,available.min(8_388_608) as i32))?;
                             let units=units.ok_or_else(||api(2,"expected string"))?.as_array(&mut c)?.ok_or_else(||api(2,"invalid string units"))?;
                             let count=units.len(&c)?;c.data_mut().runtime_charge(count as usize*2)?;
-                            units.ferroscript_copy_i16(&mut c,&array,0,start,count).map_err(|e|api(2,e.to_string()))?;
+                            units.offscript_copy_i16(&mut c,&array,0,start,count).map_err(|e|api(2,e.to_string()))?;
                             Ok(Val::I32(count as i32))
                         }
                     })();
@@ -2013,7 +2013,7 @@ fn bootstrap<T: Host>(mut c: Caller<'_, T>, kind: i32) -> wasmtime::Result<i32> 
     if kind == 4 {
         return c
             .data()
-            .ferroscript()
+            .offscript()
             .web_assembly()
             .and_then(|s| s.fetch_bridge)
             .map(|n| n as i32)
@@ -2032,7 +2032,7 @@ fn bootstrap<T: Host>(mut c: Caller<'_, T>, kind: i32) -> wasmtime::Result<i32> 
 }
 /// Native interface reuse is store-local and contains no realm-owned roots.
 pub(crate) fn esm_unit<T: Host>(c: &mut Caller<'_, T>) -> Option<Instance> {
-    c.data().ferroscript().web_assembly().and_then(|s| s.unit)
+    c.data().offscript().web_assembly().and_then(|s| s.unit)
 }
 pub(crate) fn remember_unit<T: Host>(c: &mut Caller<'_, T>, unit: Instance) {
     state(&mut c.as_context_mut()).unit = Some(unit);
@@ -2046,7 +2046,7 @@ pub(crate) fn import_source<T: Host>(c: &mut Caller<'_, T>, bytes: &[u8], typed:
     -> anyhow::Result<(Js, bool, Js, bool)>
 {
     if esm_unit(c).is_none() {
-        let runtime = c.data().ferroscript().dynamic.as_ref().ok_or_else(|| anyhow::anyhow!("module runtime"))?.runtime();
+        let runtime = c.data().offscript().dynamic.as_ref().ok_or_else(|| anyhow::anyhow!("module runtime"))?.runtime();
         let function = runtime.get_cached_func(&mut *c, export_key!("func/fs_module_native")).ok_or_else(|| anyhow::anyhow!("module dispatcher"))?;
         let ty = function.ty(&*c).params().nth(2).ok_or_else(|| anyhow::anyhow!("module arguments type"))?;
         let wasmtime::HeapType::ConcreteArray(array) = ty.as_ref().unwrap().heap_type() else { anyhow::bail!("module arguments array") };
@@ -2070,7 +2070,7 @@ pub(crate) fn import_source<T: Host>(c: &mut Caller<'_, T>, bytes: &[u8], typed:
             strings: Some("wasm:js/string-constants".into()), duplicates: false, esm: true };
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
-        hash.update(b"ferroscript-wasm-esm-v1\0"); hash.update(bytes);
+        hash.update(b"offscript-wasm-esm-v1\0"); hash.update(bytes);
         let digest: [u8; 32] = hash.finalize().into();
         let reused = esm(&mut c.as_context_mut()).compiled.get(&digest).and_then(Weak::upgrade);
         if let Some(module) = reused { return handle(c, Native::Module(module)); }
@@ -2130,7 +2130,7 @@ pub(crate) fn esm_native_owners(state: &crate::embedding::State) -> (usize, usiz
 /// wrapper or any JS function/export handle keeps its native payload. Native
 /// adapters have their own Store-lifetime imports and also veto retirement.
 pub(crate) fn retire_private_module_instances<T: Host>(s: &mut wasmtime::StoreContextMut<'_, T>) -> anyhow::Result<usize> {
-    let Some(service) = s.data().ferroscript().web_assembly() else { return Ok(0) };
+    let Some(service) = s.data().offscript().web_assembly() else { return Ok(0) };
     let Some(esm) = service.esm.as_ref() else { return Ok(0) };
     let candidates: Vec<_> = esm.private_instances.iter().filter(|record| {
         record.wrapper.strong_count() == 0 && record.functions.iter().all(|(_, f)| {
@@ -2142,7 +2142,7 @@ pub(crate) fn retire_private_module_instances<T: Host>(s: &mut wasmtime::StoreCo
     // imports, exported resources, or address-taken functions. An address
     // passed from JS to Wasm has a published wrapper and fails the count
     // above. No author table or runtime dispatch slot is cleared here.
-    let released = unsafe { wasmtime::ferroscript::release_instances(&mut *s, &candidates, &[]) }
+    let released = unsafe { wasmtime::offscript::release_instances(&mut *s, &candidates, &[]) }
         .map_err(|e| anyhow::anyhow!("{e:#}"))?;
     let mut gone = candidates.into_iter().zip(released).filter_map(|(i, yes)| yes.then_some(i)).peekable();
     let state = state(s);
@@ -2172,14 +2172,14 @@ fn reserved_esm_name(name: &str) -> bool {
 fn load_namespace<T: Host>(c: &mut Caller<'_, T>, options_at: usize) -> wasmtime::Result<i32> {
     if let Some(entry) = c
         .data()
-        .ferroscript()
+        .offscript()
         .web_assembly()
         .and_then(|s| s.namespace_entry)
     {
         return Ok(entry);
     }
-    let runtime = c.ferroscript_instance();
-    if c.data().ferroscript().dynamic.is_none() {
+    let runtime = c.offscript_instance();
+    if c.data().offscript().dynamic.is_none() {
         let memory = c
             .get_cached_export(export_key!("memory"))
             .and_then(Extern::into_memory)
@@ -2387,7 +2387,7 @@ fn configure_lazy_namespace(
 fn runtime<T: Host>(c: &mut Caller<'_, T>) -> wasmtime::Result<Arc<Runtime>> {
     if let Some(r) = c
         .data()
-        .ferroscript()
+        .offscript()
         .web_assembly()
         .and_then(|s| s.runtime.clone())
     {
@@ -2435,12 +2435,12 @@ fn from_exception<T: Host>(
         let value = exception.field(&mut *s, 0)?;
         return r.to_js(s, &value);
     }
-    if let Some(wrapper) = exception.ferroscript_wrapper(&mut *s)? {
+    if let Some(wrapper) = exception.offscript_wrapper(&mut *s)? {
         return Ok(Some(wrapper));
     }
     let data = r.exn_box.call(&mut *s, exception)?;
     let wrapper = r.exception_wrap.call(&mut *s, data)?;
-    exception.ferroscript_set_wrapper(s, wrapper)?;
+    exception.offscript_set_wrapper(s, wrapper)?;
     Ok(wrapper)
 }
 fn exception_to_js<T: Host>(
@@ -2497,7 +2497,7 @@ fn service<T: Host>(mut c: Caller<'_, T>, op: i32, v: Js, a: Js) -> wasmtime::Re
     c.data_mut().runtime_charge(0)?;
     let r = if let Some(r) = c
         .data()
-        .ferroscript()
+        .offscript()
         .web_assembly()
         .and_then(|s| s.runtime.clone())
     {
@@ -2517,7 +2517,7 @@ fn service<T: Host>(mut c: Caller<'_, T>, op: i32, v: Js, a: Js) -> wasmtime::Re
         Ok(v) => Ok(v),
         Err(Failure::Host(e)) => Err(e),
         Err(Failure::Api(kind, message)) => {
-            if std::env::var_os("FERROSCRIPT_WASM_TRACE").is_some() {
+            if std::env::var_os("OFFSCRIPT_WASM_TRACE").is_some() {
                 eprintln!("WebAssembly operation {op}: {message}");
             }
             r.fail.call(&mut c, kind as i32)
@@ -2559,7 +2559,7 @@ fn export_signature<T: Host>(
         // until JS actually supplies this function to a native consumer.
         id: if private { -(st.serial as i32) } else { st.serial as i32 },
         js_compatible: ty.params().chain(ty.results()).all(|t| js_compatible(&t)),
-        scalar_compatible:ty.ferroscript_plain_signature(),
+        scalar_compatible:ty.offscript_plain_signature(),
         fast_index: Default::default(),
         raw_entry: Default::default(),
     });
@@ -2582,7 +2582,7 @@ fn javascript_import<T:Host>(r:&Arc<Runtime>,s:&mut wasmtime::StoreContextMut<'_
                             }
                             state(s).reserved_functions += 1;
                             let parameters=ty.params().collect::<Vec<_>>();let returns=ty.results().collect::<Vec<_>>();
-                            let plain=ty.ferroscript_plain_signature();
+                            let plain=ty.offscript_plain_signature();
                             let kind=if !plain {None}else if ii_i(&parameters,&returns){Some(0)}
                                 else if matches!(parameters.as_slice(),[ValType::F64]) && matches!(returns.as_slice(),[ValType::F64]){Some(1)}
                                 else if parameters.is_empty()&&returns.is_empty(){Some(2)}
@@ -2593,7 +2593,7 @@ fn javascript_import<T:Host>(r:&Arc<Runtime>,s:&mut wasmtime::StoreContextMut<'_
                                     Err(Failure::Host(e)) if e.is::<wasmtime::ThrownException>() || matches!(e.downcast_ref::<Trap>(),Some(Trap::OutOfFuel|Trap::Interrupt))=>return Err(Failure::Host(e)),
                                     // A host may cap trusted adapter resources. The
                                     // optional shortcut must not reject a valid import.
-                                    Err(e)=>if std::env::var_os("FERROSCRIPT_WASM_TRACE").is_some(){eprintln!("WebAssembly import adapter fallback: {e:?}");},
+                                    Err(e)=>if std::env::var_os("OFFSCRIPT_WASM_TRACE").is_some(){eprintln!("WebAssembly import adapter fallback: {e:?}");},
                                 }
                             } else if plain && ii_i(&parameters,&returns){return fast_import(r,s,value);}
                             let function = value.to_owned_rooted(&mut *s)?;
@@ -2674,7 +2674,7 @@ fn operation<T: Host>(
             r.string(s, &f.index.to_string())
         }
         0 | 1 => {
-            let trace = std::env::var_os("FERROSCRIPT_WASM_TRACE").is_some();
+            let trace = std::env::var_os("OFFSCRIPT_WASM_TRACE").is_some();
             let started = std::time::Instant::now();
             let bytes = snapshot(r, s, v)?;
             let length = bytes.len();
@@ -2828,7 +2828,7 @@ fn operation<T: Host>(
             let mut allocated = false;
             let outcome = {
                 let _allocation = quota.enter();
-                Instance::ferroscript_new(&mut *s, &m.module, &supplied, &mut allocated)
+                Instance::offscript_new(&mut *s, &m.module, &supplied, &mut allocated)
             };
             if allocated {
                 state(s).instances += 1;
@@ -2982,7 +2982,7 @@ fn operation<T: Host>(
                 else if f.params.is_empty() && f.results.is_empty() {2}
                 else if matches!(f.params.as_slice(),[ValType::Ref(t)] if t.is_nullable() && t.heap_type().is_extern()) && matches!(f.results.as_slice(),[ValType::Ref(t)] if t.is_nullable() && t.heap_type().is_extern()) {3}
                 else {-1};
-            let kind=if kind>0 && (s.engine().is_pulley() || std::env::var("FERROSCRIPT_WASM_BOUNDARY").as_deref()==Ok("typed")) {-1}else{kind};
+            let kind=if kind>0 && (s.engine().is_pulley() || std::env::var("OFFSCRIPT_WASM_BOUNDARY").as_deref()==Ok("typed")) {-1}else{kind};
             let slot=if kind==0 {Some(fast_export(r,s,&f)?)}else if kind>0 {
                 // One external-table entry per escaping function, never per call.
                 let index=if let Some(index)=f.fast_index.get(){*index}else{
@@ -3078,7 +3078,7 @@ fn operation<T: Host>(
                 let realm=r.realm_id(s)?;if !s.data().allow_web_assembly(realm){return Err(api(4,"Wasm allocation is disabled by this host"));}
                 let maximum=maximum.ok_or_else(||api(3,"Shared memory requires maximum"))?;
                 let quota=allocation_quota(s);
-                let memory={let _allocation=quota.enter();wasmtime::SharedMemory::ferroscript_new_in_store(&mut *s,wasmtime::MemoryType::shared(minimum as u32,maximum as u32)).map_err(|e|mapped(e,4))?};
+                let memory={let _allocation=quota.enter();wasmtime::SharedMemory::offscript_new_in_store(&mut *s,wasmtime::MemoryType::shared(minimum as u32,maximum as u32)).map_err(|e|mapped(e,4))?};
                 enable_shared_runtime(r,s)?;
                 crate::shared_memory::prepare_native(s,&memory).map_err(|e|api(4,e.to_string()))?;
                 let m=Arc::new(SharedMemoryData{memory,view:Mutex::default()});
@@ -3102,7 +3102,7 @@ fn operation<T: Host>(
             let memory=native(s,v)?;
             if let Native::SharedMemory(m)=&memory {
                 let delta=index(r,s,a)?;
-                let old=m.memory.ferroscript_grow_in_store(&mut *s,delta).map_err(|e|mapped(e,4))?.ok_or_else(||api(4,"Shared memory growth refused"))?;
+                let old=m.memory.offscript_grow_in_store(&mut *s,delta).map_err(|e|mapped(e,4))?.ok_or_else(||api(4,"Shared memory growth refused"))?;
                 sync_memories(r,s)?;
                 return r.number(s,old as f64);
             }
@@ -3379,7 +3379,7 @@ fn operation<T: Host>(
         }
         36 => {
             let kind = s
-                .ferroscript_take_language_trap()
+                .offscript_take_language_trap()
                 .ok_or_else(|| wasmtime::format_err!("missing private trap"))?;
             sync_memories(r, s)?;
             Err(api(kind as u8, "WebAssembly execution trapped"))
@@ -3475,7 +3475,7 @@ fn operation<T: Host>(
         }
         54 => {
             let exception = r.exn_value.call(&mut *s, v)?;
-            exception.ferroscript_set_wrapper(s, a)?;
+            exception.offscript_set_wrapper(s, a)?;
             Ok(None)
         }
         55 => {
@@ -3490,12 +3490,12 @@ fn operation<T: Host>(
                 // Optional native entries must not turn a valid function into
                 // an API failure when a host caps trusted adapter instances or
                 // table growth, or ships without a run-time compiler.
-                Err(error)=>{if std::env::var_os("FERROSCRIPT_WASM_TRACE").is_some(){eprintln!("WebAssembly scalar adapter fallback: {error:?}");}Ok(None)},
+                Err(error)=>{if std::env::var_os("OFFSCRIPT_WASM_TRACE").is_some(){eprintln!("WebAssembly scalar adapter fallback: {error:?}");}Ok(None)},
             }
         }
         56 => {
             let resource=native(s,v)?;
-            let module=if let Native::Function(f)=&resource {f.func.ferroscript_defining_instance(&mut *s).map(|i|i.module(&*s).clone())}else{None};
+            let module=if let Native::Function(f)=&resource {f.func.offscript_defining_instance(&mut *s).map(|i|i.module(&*s).clone())}else{None};
             let module=module.or_else(||reflection_key(s,&resource).and_then(|key|state(s).reflection_modules.as_ref()?.get(&key).cloned()));
             let value_name=|t:&ValType|reflected_value_type(t,module.as_ref());
             let info=match resource {
@@ -3556,7 +3556,7 @@ fn raw_export<T:Host>(r:&Arc<Runtime>,s:&mut wasmtime::StoreContextMut<'_,T>,f:&
     let kind=if matches!(f.params.as_slice(),[ValType::I32,ValType::I32]) && matches!(f.results.as_slice(),[ValType::I32]) {0}
         else if matches!(f.params.as_slice(),[ValType::F64]) && matches!(f.results.as_slice(),[ValType::F64]) {1}
         else if f.params.is_empty() && f.results.is_empty() {2} else {3};
-    if s.engine().is_pulley() || std::env::var("FERROSCRIPT_WASM_BOUNDARY").as_deref()==Ok("typed") {
+    if s.engine().is_pulley() || std::env::var("OFFSCRIPT_WASM_BOUNDARY").as_deref()==Ok("typed") {
         return Ok(None);
     }
     let index=if let Some(index)=f.raw_entry.get() {*index} else {
@@ -3595,7 +3595,7 @@ fn raw_export<T:Host>(r:&Arc<Runtime>,s:&mut wasmtime::StoreContextMut<'_,T>,f:&
             let module=Module::new(s.engine(),text).map_err(|e|mapped(e,4))?;
             // Opt-in local diagnostics: trusted signature adapters only. Never
             // cache author bytes or publish artifacts on the ordinary path.
-            if let Some(dir)=std::env::var_os("FERROSCRIPT_WASM_ADAPTER_DUMP") {
+            if let Some(dir)=std::env::var_os("OFFSCRIPT_WASM_ADAPTER_DUMP") {
                 let dir=std::path::PathBuf::from(dir);
                 if let Ok(bytes)=module.serialize() {
                     if std::fs::create_dir_all(&dir).is_ok() {
@@ -3609,7 +3609,7 @@ fn raw_export<T:Host>(r:&Arc<Runtime>,s:&mut wasmtime::StoreContextMut<'_,T>,f:&
             f.func.into(),r.boundary.into(),r.exn_to_js.into(),r.memory_views.into(),r.typed_number.into(),r.js_exception.into()])?;
         // SAFETY: the trusted pad catches only its empty private tag, without
         // catch_ref or payload loads, then immediately consumes the TLS trap.
-        unsafe {instance.get_tag(&mut *s,"private").unwrap().ferroscript_trap_boundary(&*s)?;}
+        unsafe {instance.get_tag(&mut *s,"private").unwrap().offscript_trap_boundary(&*s)?;}
         let base=r.external_table.grow(&mut *s,2,Ref::Func(None))?;
         if base>=i32::MAX as u64 {return Ok(None);}
         let base=base as u32;
@@ -3630,7 +3630,7 @@ fn fast_export<T: Host>(
         return Ok(*index);
     }
     if !s.engine().is_pulley()
-        && std::env::var("FERROSCRIPT_WASM_BOUNDARY").as_deref() != Ok("typed")
+        && std::env::var("OFFSCRIPT_WASM_BOUNDARY").as_deref() != Ok("typed")
     {
         let index = r.external_table.grow(&mut *s, 1, Ref::Func(Some(f.func)))? as u32;
         let _ = f.fast_index.set(index);
@@ -3689,18 +3689,18 @@ fn scalar_import<T:Host>(r:&Arc<Runtime>,s:&mut wasmtime::StoreContextMut<'_,T>,
               {answer} return
             end unreachable end call $exn throw_ref))"#);
         let _=entry;
-        let module=Module::new(s.engine(),wat)?;module.ferroscript_translate_language_traps();let _=r.import_modules[kind].set(module);
+        let module=Module::new(s.engine(),wat)?;module.offscript_translate_language_traps();let _=r.import_modules[kind].set(module);
     }
     let cb=Global::new(&mut *s,wasmtime::GlobalType::new(ValType::ANYREF,wasmtime::Mutability::Const),Val::AnyRef(Some(value)))?;
     let runtime=r.clone();
     let resolver=Func::wrap(&mut *s,move|mut c:Caller<'_,T>|->wasmtime::Result<Option<Func>>{
         let value=cb.get(&mut c).unwrap_anyref().copied();
         let code=runtime.callback_code.unwrap().typed::<Js,i32>(&c)?.call(&mut c,value)?;
-        if std::env::var_os("FERROSCRIPT_WASM_TRACE").is_some(){eprintln!("WebAssembly callback resolver: kind={kind} code={code}");}
+        if std::env::var_os("OFFSCRIPT_WASM_TRACE").is_some(){eprintln!("WebAssembly callback resolver: kind={kind} code={code}");}
         if code<0{return Ok(None);}
         let Some(table)=runtime.code_table else{return Ok(None)};
         let Some(Ref::Func(Some(original)))=table.get(&mut c,code as u64)else{return Ok(None)};
-        let Some(owner)=original.ferroscript_defining_instance(&mut c)else{return Ok(None)};
+        let Some(owner)=original.offscript_defining_instance(&mut c)else{return Ok(None)};
         // At most 64 private source aliases per unit. This cold scan retains
         // no closure or map. Wasmtime owns both handles for the Store lifetime.
         let names=owner.module(&c).exports().filter_map(|e|e.name().starts_with(crate::wasm_import_entries::PREFIX).then(||e.name().to_owned())).collect::<Vec<_>>();
@@ -3711,7 +3711,7 @@ fn scalar_import<T:Host>(r:&Arc<Runtime>,s:&mut wasmtime::StoreContextMut<'_,T>,
             let base=name.trim_end_matches("/source");
             if kind>=2{return Ok(owner.get_func(&mut c,&format!("{base}/scalar")));}
             let available=if kind==0{3}else{1};
-            for mask in 1..16 {if mask & !available==0 {if let Some(f)=owner.get_func(&mut c,&format!("{base}/numeric/{mask}")){if std::env::var_os("FERROSCRIPT_WASM_TRACE").is_some(){eprintln!("WebAssembly callback entry: {base}/numeric/{mask}");}return Ok(Some(f));}}}
+            for mask in 1..16 {if mask & !available==0 {if let Some(f)=owner.get_func(&mut c,&format!("{base}/numeric/{mask}")){if std::env::var_os("OFFSCRIPT_WASM_TRACE").is_some(){eprintln!("WebAssembly callback entry: {base}/numeric/{mask}");}return Ok(Some(f));}}}
             return Ok(None);
         }
         Ok(None)
@@ -3741,7 +3741,7 @@ fn fast_import<T: Host>(
               end unreachable
             end call $exn throw_ref))"#,
         )?;
-        m.ferroscript_translate_language_traps();
+        m.offscript_translate_language_traps();
         let _ = r.import_ii_i.set(m);
     }
     let callback = Global::new(
@@ -3761,7 +3761,7 @@ fn fast_import<T: Host>(
     )?;
     let target = instance.get_typed_func::<(i32, i32), i32>(&mut *s, "call")?;
     if !s.engine().is_pulley()
-        && std::env::var("FERROSCRIPT_WASM_BOUNDARY").as_deref() != Ok("typed")
+        && std::env::var("OFFSCRIPT_WASM_BOUNDARY").as_deref() != Ok("typed")
     {
         return Ok(*target.func());
     }
@@ -3842,7 +3842,7 @@ fn current_buffer_prototype<T:Host>(r:&Runtime,s:&mut impl AsContextMut<Data=T>)
 fn track_memory<T:Host>(r:&Runtime,s:&mut wasmtime::StoreContextMut<'_,T>,m:Arc<MemoryData>)->Result<()> {
     if m.view.lock().unwrap().prototype.is_some(){return Ok(());}
     let prototype=current_buffer_prototype(r,s)?;
-    {let mut view=m.view.lock().unwrap();view.prototype=Some(prototype);view.generation=m.memory.ferroscript_growth_generation(&*s);}
+    {let mut view=m.view.lock().unwrap();view.prototype=Some(prototype);view.generation=m.memory.offscript_growth_generation(&*s);}
     let flags=r.memory_views.get(&mut *s).unwrap_i32();r.memory_views.set(&mut *s,Val::I32(flags|1))?;
     state(s).memories.push(m);Ok(())
 }
@@ -3856,9 +3856,9 @@ fn shared_runtime<'a,T:Host>(r:&'a Runtime,s:&mut impl AsContextMut<Data=T>)->Re
     // Native feature kernels own cloned helpers, but their backing globals
     // belong to the agent's core runtime. Whole programs own both. Locate
     // these only now, without an extra cold instance/root in Runtime.
-    let defining=r.make_buffer.func().ferroscript_defining_instance(&mut *s)
+    let defining=r.make_buffer.func().offscript_defining_instance(&mut *s)
         .ok_or_else(||api(4,"Missing defining runtime instance"))?;
-    let instance=s.as_context().data().ferroscript().dynamic.as_ref().map(|d|d.runtime()).unwrap_or(defining);
+    let instance=s.as_context().data().offscript().dynamic.as_ref().map(|d|d.runtime()).unwrap_or(defining);
     let globals=[crate::shared_memory::ALLOC_EXPORT,crate::shared_memory::HOST_EXPORT,crate::shared_memory::MEMORY_EXPORT,crate::shared_memory::COPY_EXPORT]
         .map(|name|instance.get_global(&mut *s,name));
     let [Some(a),Some(h),Some(m),Some(c)]=globals else{return Err(api(4,"Runtime lacks shared backing support"));};
@@ -3878,14 +3878,14 @@ fn track_shared_memory<T:Host>(r:&Runtime,s:&mut wasmtime::StoreContextMut<'_,T>
     if m.view.lock().unwrap().prototype.is_some(){return Ok(());}
     // Private memories keep their existing quota signal; the shared-growth
     // record is needed only after a shared Memory becomes observable in JS.
-    unsafe{r.memory_views.ferroscript_shared_growth_signal(&mut *s).expect("private shared growth signal");}
+    unsafe{r.memory_views.offscript_shared_growth_signal(&mut *s).expect("private shared growth signal");}
     let prototype=current_shared_prototype(r,s)?;
-    {let mut view=m.view.lock().unwrap();view.prototype=Some(prototype);view.generation=m.memory.ferroscript_growth_generation();}
+    {let mut view=m.view.lock().unwrap();view.prototype=Some(prototype);view.generation=m.memory.offscript_growth_generation();}
     let flags=r.memory_views.get(&mut *s).unwrap_i32();r.memory_views.set(&mut *s,Val::I32(flags|1))?;
     state(s).shared_memories.get_or_insert_with(Default::default).push(m);Ok(())
 }
 fn sync_shared_memory<T:Host>(r:&Runtime,s:&mut impl AsContextMut<Data=T>,m:&SharedMemoryData)->Result<()> {
-    let generation=m.memory.ferroscript_growth_generation();
+    let generation=m.memory.offscript_growth_generation();
     let (changed,growable)={let view=m.view.lock().unwrap();(view.prototype.is_some()&&generation!=view.generation,view.resizable)};
     if changed {
         let prototype=if growable {None}else{Some(current_shared_prototype(r,s)?)};
@@ -3897,7 +3897,7 @@ fn sync_shared_memory<T:Host>(r:&Runtime,s:&mut impl AsContextMut<Data=T>,m:&Sha
 }
 fn shared_memory_buffer<T:Host>(r:&Runtime,s:&mut wasmtime::StoreContextMut<'_,T>,m:&SharedMemoryData,mode:Option<bool>)->Result<Js> {
     sync_shared_memory(r,s,m)?;
-    let generation=m.memory.ferroscript_growth_generation();
+    let generation=m.memory.offscript_growth_generation();
     let mut view=m.view.lock().unwrap();
     let growable=mode.unwrap_or(view.resizable);
     if mode.is_none_or(|v|v==view.resizable) && (view.resizable || generation==view.generation) {
@@ -4001,7 +4001,7 @@ fn memory_buffer<T: Host>(
     view.buffer = Some(owned);
     view.prototype = Some(prototype);
     view.resizable = resizable;
-    view.generation = m.memory.ferroscript_growth_generation(&*s);
+    view.generation = m.memory.offscript_growth_generation(&*s);
     drop(view);
     let flags = r.memory_views.get(&mut *s).unwrap_i32();
     r.memory_views.set(&mut *s, Val::I32(flags | 1))?;
@@ -4036,7 +4036,7 @@ fn sync_memory<T: Host>(
 ) -> Result<()> {
     let changed = {
         let view = m.view.lock().unwrap();
-        view.prototype.is_some() && view.generation != m.memory.ferroscript_growth_generation(&*s)
+        view.prototype.is_some() && view.generation != m.memory.offscript_growth_generation(&*s)
     };
     if changed {
         let (resizable,buffer)={let view=m.view.lock().unwrap();(view.resizable,view.buffer.clone())};
@@ -4045,12 +4045,12 @@ fn sync_memory<T: Host>(
                 let length=i32::try_from(m.memory.data_size(&*s)).map_err(|_|api(4,"Memory view length limit"))?;
                 let buffer=Some(buffer.to_rooted(&mut *s));
                 r.buffer_refresh.call(&mut *s,(buffer,length))?;
-                m.view.lock().unwrap().generation=m.memory.ferroscript_growth_generation(&*s);
+                m.view.lock().unwrap().generation=m.memory.offscript_growth_generation(&*s);
             }
         }else{
             let prototype=current_buffer_prototype(r,s)?;
             detach(r,s,m)?;
-            let mut view=m.view.lock().unwrap();view.prototype=Some(prototype);view.generation=m.memory.ferroscript_growth_generation(&*s);
+            let mut view=m.view.lock().unwrap();view.prototype=Some(prototype);view.generation=m.memory.offscript_growth_generation(&*s);
         }
     }
     Ok(())
@@ -4098,7 +4098,7 @@ fn reflected_value_type(t:&ValType,module:Option<&Module>)->String {
     use wasmtime::HeapType as H;
     let ValType::Ref(r)=t else{return t.to_string()};
     let name=match r.heap_type(){H::Func=>"func",H::Extern=>"extern",H::Any=>"any",H::Eq=>"eq",H::I31=>"i31",H::Array=>"array",H::Struct=>"struct",H::None=>"none",H::NoFunc=>"nofunc",H::NoExtern=>"noextern",H::Exn=>"exn",H::NoExn=>"noexn",H::Cont=>"cont",H::NoCont=>"nocont",_=>{
-        let index=module.and_then(|m|m.ferroscript_reference_index(r.heap_type())).map(|i|i.to_string()).unwrap_or_else(||"?".into());
+        let index=module.and_then(|m|m.offscript_reference_index(r.heap_type())).map(|i|i.to_string()).unwrap_or_else(||"?".into());
         return format!("(ref {}{index})",if r.is_nullable(){"null "}else{""});
     }};
     if r.is_nullable(){match r.heap_type(){H::None=>"nullref".into(),H::NoFunc=>"nullfuncref".into(),H::NoExtern=>"nullexternref".into(),H::NoExn=>"nullexnref".into(),H::NoCont=>"nullcontref".into(),_=>format!("{name}ref")}}else{format!("(ref {name})")}
@@ -4229,7 +4229,7 @@ fn validate(engine: &wasmtime::Engine, bytes: &[u8], collect: bool) -> Result<Pa
                     }
                 }
             }
-            Payload::CustomSection(r) if r.name().starts_with("ferroscript.") => {
+            Payload::CustomSection(r) if r.name().starts_with("offscript.") => {
                 return Err(api(0, "Compiler-private annotation is reserved"));
             }
             Payload::CustomSection(r) => {
@@ -4435,7 +4435,7 @@ fn compile_with_options(engine: &wasmtime::Engine, bytes: &[u8], options:&Compil
             continue;
         }
         let name = loop {
-            let name = format!("\0ferroscript.function.{next}");
+            let name = format!("\0offscript.function.{next}");
             next += 1;
             if !names.contains(name.as_str()) {
                 break name;
@@ -4446,7 +4446,7 @@ fn compile_with_options(engine: &wasmtime::Engine, bytes: &[u8], options:&Compil
     }
     let mut shared_exports=Vec::new();
     for index in &parsed.shared_memories {
-        let name=loop {let name=format!("\0ferroscript.shared.{next}");next+=1;if !names.contains(name.as_str()){break name;}};
+        let name=loop {let name=format!("\0offscript.shared.{next}");next+=1;if !names.contains(name.as_str()){break name;}};
         exports.export(&name,ExportKind::Memory,*index);shared_exports.push(name);
     }
     let function_exports: Vec<_> = callable.into_iter().collect();
@@ -4464,7 +4464,7 @@ fn compile_with_options(engine: &wasmtime::Engine, bytes: &[u8], options:&Compil
             }
         }
     }
-    if std::env::var_os("FERROSCRIPT_WASM_TRACE").is_some() {eprintln!("WebAssembly reachability: functions={} retained={} pruned={pruned}",parsed.functions,parsed.defined_functions as usize-pruned);}
+    if std::env::var_os("OFFSCRIPT_WASM_TRACE").is_some() {eprintln!("WebAssembly reachability: functions={} retained={} pruned={pruned}",parsed.functions,parsed.defined_functions as usize-pruned);}
     let mut transformed = wasm_encoder::Module::new();
     let mut inserted = false;
     for p in wasmparser::Parser::new(0).parse_all(bytes) {
@@ -4496,9 +4496,9 @@ fn compile_with_options(engine: &wasmtime::Engine, bytes: &[u8], options:&Compil
     // Author modules want fast first execution, independently of the engine's
     // optimized runtime. Never use the experimental, trusted-code-only
     // single-pass register allocator for bytes supplied by JavaScript.
-    let quick = std::env::var("FERROSCRIPT_WASM_COMPILER").as_deref() != Ok("full")
+    let quick = std::env::var("OFFSCRIPT_WASM_COMPILER").as_deref() != Ok("full")
         && matches!(
-            engine.ferroscript_quick_compiler_settings(),
+            engine.offscript_quick_compiler_settings(),
             Some((_, wasmtime::RegallocAlgorithm::Backtracking))
         );
     let mut transformed = transformed.finish();
@@ -4509,15 +4509,15 @@ fn compile_with_options(engine: &wasmtime::Engine, bytes: &[u8], options:&Compil
     }
     let prepared = started.elapsed();
     let mut builder = wasmtime::CodeBuilder::new(engine);
-    builder.ferroscript_author_gc(author_gc(engine) && (parsed.gc_types || cfg!(feature = "wasm-owned-continuations")));
+    builder.offscript_author_gc(author_gc(engine) && (parsed.gc_types || cfg!(feature = "wasm-owned-continuations")));
     builder
         .wasm_binary(&transformed, None)
         .map_err(|e| mapped(e, 0))?;
-    builder.ferroscript_quick(quick);
-    builder.ferroscript_code_limit(MAX_FUNCTION_TEXT, native_text_limit(original_length));
+    builder.offscript_quick(quick);
+    builder.offscript_code_limit(MAX_FUNCTION_TEXT, native_text_limit(original_length));
     let module = builder.compile_module().map_err(|e| mapped(e, 0))?;
-    module.ferroscript_translate_language_traps();
-    if std::env::var_os("FERROSCRIPT_WASM_TRACE").is_some() {
+    module.offscript_translate_language_traps();
+    if std::env::var_os("OFFSCRIPT_WASM_TRACE").is_some() {
         eprintln!(
             "WebAssembly compile phases: quick={quick} validate_ms={:.3} transform_ms={:.3} codegen_ms={:.3} parallel_threads={}",
             validated.as_secs_f64() * 1000.0,
@@ -4620,7 +4620,7 @@ mod tests {
             // Warm the native/pre-translation cache with the same public
             // types/opcodes but ordinary layouts before author compilation.
             let ordinary=Module::new(&engine,&bytes).unwrap();
-            let mut builder=wasmtime::CodeBuilder::new(&engine);builder.wasm_binary(&bytes,None).unwrap();builder.ferroscript_author_gc(true);builder.ferroscript_code_limit(1024*1024,4*1024*1024);
+            let mut builder=wasmtime::CodeBuilder::new(&engine);builder.wasm_binary(&bytes,None).unwrap();builder.offscript_author_gc(true);builder.offscript_code_limit(1024*1024,4*1024*1024);
             let compiled=builder.compile_module().unwrap();let image=compiled.serialize().unwrap();
             // SAFETY: this exact engine just serialized this trusted image.
             let module=unsafe{Module::deserialize(&engine,&image)}.unwrap();
@@ -4628,7 +4628,7 @@ mod tests {
             let plain_array=ArrayType::new(&engine,FieldType::new(Mutability::Var,wasmtime::StorageType::I16));
             let mut store=Store::new(&engine,());
             let ordinary_instance=Instance::new(&mut store,&ordinary,&[]).unwrap();
-            {let mut scope=RootScope::new(&mut store);let raw=ordinary_instance.get_typed_func::<(),Rooted<AnyRef>>(&mut scope,"a").unwrap().call(&mut scope,()).unwrap();assert!(!raw.ferroscript_author_gc(&scope).unwrap());}
+            {let mut scope=RootScope::new(&mut store);let raw=ordinary_instance.get_typed_func::<(),Rooted<AnyRef>>(&mut scope,"a").unwrap().call(&mut scope,()).unwrap();assert!(!raw.offscript_author_gc(&scope).unwrap());}
             let instance=Instance::new(&mut store,&module,&[]).unwrap();
             let make_s=instance.get_typed_func::<(),Rooted<AnyRef>>(&mut store,"s").unwrap();
             let make_a=instance.get_typed_func::<(),Rooted<AnyRef>>(&mut store,"a").unwrap();
@@ -4637,7 +4637,7 @@ mod tests {
             {
                 let mut scope=RootScope::new(&mut store);
                 let structure=make_s.call(&mut scope,()).unwrap();let array=make_a.call(&mut scope,()).unwrap();
-                assert!(structure.ferroscript_author_gc(&scope).unwrap());assert!(array.ferroscript_author_gc(&scope).unwrap());
+                assert!(structure.offscript_author_gc(&scope).unwrap());assert!(array.offscript_author_gc(&scope).unwrap());
                 assert!(!structure.matches_ty(&scope,&HeapType::ConcreteStruct(plain.clone())).unwrap());
                 assert!(!array.matches_ty(&scope,&HeapType::ConcreteArray(plain_array.clone())).unwrap());
                 let references=make_ra.call(&mut scope,Some(structure)).unwrap();
@@ -4653,7 +4653,7 @@ mod tests {
                 let ref_pre=ArrayRefPre::new(&mut scope,ref_type);
                 let host_references=ArrayRef::new(&mut scope,&ref_pre,&Val::AnyRef(Some(structure)),3).unwrap().to_anyref();
                 for value in [structure,array,references,host_struct,host_array,host_references] {
-                    assert!(value.ferroscript_wrapper(&mut scope).unwrap().is_none());
+                    assert!(value.offscript_wrapper(&mut scope).unwrap().is_none());
                     roots.push(value.to_owned_rooted(&mut scope).unwrap());
                 }
             }
@@ -4662,9 +4662,9 @@ mod tests {
             for root in &roots {
                 let mut scope=RootScope::new(&mut store);
                 let value=root.to_rooted(&mut scope);
-                let boxed=AnyRef::ferroscript_box_js(&mut scope,Some(value)).unwrap();
+                let boxed=AnyRef::offscript_box_js(&mut scope,Some(value)).unwrap();
                 assert!(!boxed.matches_ty(&scope,&HeapType::Eq).unwrap());
-                value.ferroscript_set_wrapper(&mut scope,Some(boxed)).unwrap();
+                value.offscript_set_wrapper(&mut scope,Some(boxed)).unwrap();
             }
             for _ in 0..200_000 {
                 let mut scope=RootScope::new(&mut store);
@@ -4676,16 +4676,16 @@ mod tests {
             for _ in 0..3 {store.gc(None).unwrap();}
             for root in &roots {
                 let mut scope=RootScope::new(&mut store);let value=root.to_rooted(&mut scope);
-                let wrapper=value.ferroscript_wrapper(&mut scope).unwrap().unwrap();
-                let back=wrapper.ferroscript_js_value(&mut scope).unwrap().unwrap().unwrap();
-                assert!(back.ferroscript_author_gc(&scope).unwrap());
+                let wrapper=value.offscript_wrapper(&mut scope).unwrap().unwrap();
+                let back=wrapper.offscript_js_value(&mut scope).unwrap().unwrap().unwrap();
+                assert!(back.offscript_author_gc(&scope).unwrap());
                 if let Some(array)=back.as_array(&scope).unwrap(){
                     if array.ty(&scope).unwrap().element_type().is_i16(){
-                        array.ferroscript_write_i16_bytes(&mut scope,2,&[0,216,255,255]).unwrap();
-                        assert_eq!(array.ferroscript_i16_bytes(&mut scope,2,2).unwrap(),[0,216,255,255]);
-                        assert!(array.ferroscript_i16_bytes(&mut scope,7,1).is_err());
-                        array.ferroscript_copy_i16(&mut scope,&array,2,3,2).unwrap();
-                        assert_eq!(array.ferroscript_i16_bytes(&mut scope,3,2).unwrap(),[0,216,255,255]);
+                        array.offscript_write_i16_bytes(&mut scope,2,&[0,216,255,255]).unwrap();
+                        assert_eq!(array.offscript_i16_bytes(&mut scope,2,2).unwrap(),[0,216,255,255]);
+                        assert!(array.offscript_i16_bytes(&mut scope,7,1).is_err());
+                        array.offscript_copy_i16(&mut scope,&array,2,3,2).unwrap();
+                        assert_eq!(array.offscript_i16_bytes(&mut scope,3,2).unwrap(),[0,216,255,255]);
                     }else{
                         let element=array.get(&mut scope,0).unwrap().unwrap_anyref().copied().unwrap();
                         assert_eq!(element.as_struct(&scope).unwrap().unwrap().field(&mut scope,0).unwrap().unwrap_f64(),42.5);
@@ -4948,8 +4948,8 @@ mod tests {
             let mut builder = wasmtime::CodeBuilder::new(&engine);
             builder.wasm_binary(&bytes, None).unwrap();
             builder
-                .ferroscript_quick(true)
-                .ferroscript_code_limit(function_limit, total_limit);
+                .offscript_quick(true)
+                .offscript_code_limit(function_limit, total_limit);
             assert!(builder.compile_module().is_err());
             // A failed bounded task must not leave its limit in a reused worker.
             assert!(wasmtime::Module::new(&engine, &bytes).is_ok());
@@ -5027,7 +5027,7 @@ mod tests {
                 for p in wasmparser::Parser::new(0).parse_all(&runtime.wasm) {
                     match p? {
                         wasmparser::Payload::ImportSection(imports) => assert!(
-                            !imports.into_imports().any(|i| i.is_ok_and(|i| i.module == "ferroscript:wasm"))
+                            !imports.into_imports().any(|i| i.is_ok_and(|i| i.module == "offscript:wasm"))
                         ),
                         wasmparser::Payload::DataSection(data) => for segment in data {
                             let segment=segment?;

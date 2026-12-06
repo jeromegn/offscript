@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Isolate uncached Intl guest native compilation; remove only our temp files."""
 import argparse,json,os,pathlib,re,statistics,subprocess,tempfile
-p=argparse.ArgumentParser();p.add_argument('--reference',required=True);p.add_argument('--ferro',required=True);p.add_argument('--out',required=True);a=p.parse_args();root=pathlib.Path(__file__).resolve().parents[3];results={}
+p=argparse.ArgumentParser();p.add_argument('--reference',required=True);p.add_argument('--offscript',required=True);p.add_argument('--out',required=True);a=p.parse_args();root=pathlib.Path(__file__).resolve().parents[3];results={}
 with tempfile.TemporaryDirectory(dir=root/'target',prefix='intl-cold-engine-') as tmp:
  directory=pathlib.Path(tmp);script=directory/'probe.js';script.write_text('print(new Intl.NumberFormat("en-US").format(1234.5));')
- for key,binary in [('before',a.reference),('after',a.ferro)]:
-  cache=directory/key;cache.mkdir(mode=0o700);env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(cache)}
+ for key,binary in [('before',a.reference),('after',a.offscript)]:
+  cache=directory/key;cache.mkdir(mode=0o700);env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(cache)}
   subprocess.run([binary,'run',str(script)],env=env,capture_output=True,text=True,check=True,timeout=180)
   samples=[]
   for _ in range(3):

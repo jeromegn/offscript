@@ -59,7 +59,7 @@ static void *serve_probe(void *unused) {
     }
 }
 __attribute__((constructor)) static void start_probe(void) {
-    const char *prefix = getenv("FERRO_ALLOCATOR_PROBE_PREFIX");
+    const char *prefix = getenv("OFFSCRIPT_ALLOCATOR_PROBE_PREFIX");
     if (!prefix || !*prefix) return;
     char args[512] = {0};
     int f = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);

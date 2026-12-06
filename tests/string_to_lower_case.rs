@@ -1,4 +1,4 @@
-use ferroscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
+use offscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
 
 #[test]
 fn string_to_lower_case_uses_full_unicode_default_mapping_and_final_sigma() {

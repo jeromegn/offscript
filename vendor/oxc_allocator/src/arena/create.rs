@@ -418,7 +418,7 @@ impl<const MIN_ALIGN: usize> Arena<MIN_ALIGN> {
         // Allocate memory for the chunk.
         // SAFETY: `layout` has non-zero size.
         let (start_ptr, backing_alloc_ptr, backing_layout) =
-            ferroscript_preparation_buffer::allocate_chunk(layout)?;
+            offscript_preparation_buffer::allocate_chunk(layout)?;
 
         // The `ChunkFooter` is at the end of the chunk.
         // SAFETY: We allocated `new_size_without_footer + CHUNK_FOOTER_SIZE` bytes, starting at `start_ptr`,

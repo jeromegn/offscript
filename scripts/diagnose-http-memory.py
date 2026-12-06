@@ -31,7 +31,7 @@ def drain(server):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--server', type=Path, default=ROOT/'target/release/ferroscript-http')
+    parser.add_argument('--server', type=Path, default=ROOT/'target/release/offscript-http')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--oha', default=shutil.which('oha'))
     parser.add_argument('--deno', default=shutil.which('deno'))
@@ -112,7 +112,7 @@ def main():
 
         def collect():
             drain(current)
-            status, data = gateway.request(current.base, '/__ferroscript/diagnostics/gc', method='POST')
+            status, data = gateway.request(current.base, '/__offscript/diagnostics/gc', method='POST')
             assert status == 200, (status, data)
             result = json.loads(data)
             allocator = result.get('rust_allocator') or {}

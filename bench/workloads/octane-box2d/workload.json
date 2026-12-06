@@ -1,7 +1,7 @@
 {
   "group": "octane",
   "description": "Octane Box2DWeb: 2D physics world stepped through a fixed scenario, one run per iteration",
-  "notes": "Octane's runBox2D() throws its world away and checks nothing: a replace keeps the last world and digest.js hashes every body's final position (to 1e-3) and angle ('bodies:52 hash:-2005883630' on all three engines). Ferroscript (authoring run): compile 0.9 s cpu, 140 MiB, 692 KB; iterations 328-534 ms; QuickJS 140-210 ms; V8 11-25 ms.",
+  "notes": "Octane's runBox2D() throws its world away and checks nothing: a replace keeps the last world and digest.js hashes every body's final position (to 1e-3) and angle ('bodies:52 hash:-2005883630' on all three engines). Offscript (authoring run): compile 0.9 s cpu, 140 MiB, 692 KB; iterations 328-534 ms; QuickJS 140-210 ms; V8 11-25 ms.",
   "iterations": 10,
   "iterations_quick": 2,
   "fetch": [

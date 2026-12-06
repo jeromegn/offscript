@@ -6,7 +6,7 @@
     "size": 67108864,
     "chunk": 65536,
     "operation": "compress",
-    "engine": "ferro",
+    "engine": "offscript",
     "repeat": 0,
     "input_bytes": 67108864,
     "samples": {
@@ -78,7 +78,7 @@
     "size": 67108864,
     "chunk": 65536,
     "operation": "compress",
-    "engine": "ferro",
+    "engine": "offscript",
     "repeat": 1,
     "input_bytes": 67108864,
     "samples": {
@@ -150,7 +150,7 @@
     "size": 67108864,
     "chunk": 65536,
     "operation": "compress",
-    "engine": "ferro",
+    "engine": "offscript",
     "repeat": 2,
     "input_bytes": 67108864,
     "samples": {
@@ -222,7 +222,7 @@
     "size": 67108864,
     "chunk": 65536,
     "operation": "decompress",
-    "engine": "ferro",
+    "engine": "offscript",
     "repeat": 0,
     "input_bytes": 67129357,
     "samples": {
@@ -294,7 +294,7 @@
     "size": 67108864,
     "chunk": 65536,
     "operation": "decompress",
-    "engine": "ferro",
+    "engine": "offscript",
     "repeat": 1,
     "input_bytes": 67129357,
     "samples": {
@@ -366,7 +366,7 @@
     "size": 67108864,
     "chunk": 65536,
     "operation": "decompress",
-    "engine": "ferro",
+    "engine": "offscript",
     "repeat": 2,
     "input_bytes": 67129357,
     "samples": {

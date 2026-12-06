@@ -32,7 +32,7 @@ they are not a before/after comparison on that tree.
 To run the probe on the commit containing this file:
 
 ```sh
-RUSTC_WRAPPER= CARGO_BUILD_JOBS=8 CARGO_TARGET_DIR=/tmp/ferro-key-profile \
+RUSTC_WRAPPER= CARGO_BUILD_JOBS=8 CARGO_TARGET_DIR=/tmp/offscript-key-profile \
   NIX_HARDENING_ENABLE='' scripts/cargo.sh test --locked --lib \
   uint8_fallback_probe::measure -- --ignored --nocapture
 ```
@@ -44,16 +44,16 @@ file. Startup allocation totals may differ because the integrated parent also
 contains other features; compare the same key on the two revisions.
 
 ```sh
-git worktree add --detach /tmp/ferro-key-before 3273f46
-git diff 3273f46 HEAD -- src/host.rs > /tmp/ferro-key-probe.patch
-git -C /tmp/ferro-key-before apply /tmp/ferro-key-probe.patch
-cd /tmp/ferro-key-before
+git worktree add --detach /tmp/offscript-key-before 3273f46
+git diff 3273f46 HEAD -- src/host.rs > /tmp/offscript-key-probe.patch
+git -C /tmp/offscript-key-before apply /tmp/offscript-key-probe.patch
+cd /tmp/offscript-key-before
 touch vendor/jawsm/src/lib.rs vendor/jawsm/src/wasm.rs src/host.rs
-RUSTC_WRAPPER= CARGO_BUILD_JOBS=8 CARGO_TARGET_DIR=/tmp/ferro-key-before-target \
+RUSTC_WRAPPER= CARGO_BUILD_JOBS=8 CARGO_TARGET_DIR=/tmp/offscript-key-before-target \
   NIX_HARDENING_ENABLE='' scripts/cargo.sh test --locked --lib \
   uint8_fallback_probe::measure -- --ignored --nocapture
 ```
 
 Use isolated Cargo targets when switching worktrees to avoid stale artifacts.
-The original captured runs are `/tmp/ferro-uint8-fallback-metrics.log` and
-`/tmp/ferro-uint8-fast-metrics-final.log`.
+The original captured runs are `/tmp/offscript-uint8-fallback-metrics.log` and
+`/tmp/offscript-uint8-fast-metrics-final.log`.

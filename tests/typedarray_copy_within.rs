@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn typedarray_copy_within_copies_raw_elements_with_overlap_and_ordered_coercion() {

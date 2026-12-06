@@ -13,7 +13,7 @@ files improved from 16/146 to 146/146 passing variants, with no regressions.
 The fixed core and Annex B sample remained at 462/559 passes with no status
 changes. This sample is a regression check, not overall ECMAScript coverage.
 
-A Ferro-only guest-timed probe ran precompiled Wasm with two warmups and three
+A Offscript-only guest-timed probe ran precompiled Wasm with two warmups and three
 alternating measured pairs. Ordinary `for...of` medians were 2,582 ms before
 and 2,547 ms after; `Iterator.prototype.every` medians were 4,145 ms and
 3,988 ms. Checksums matched. These few measurements can vary with system load

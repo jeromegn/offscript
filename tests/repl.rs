@@ -1,4 +1,4 @@
-use ferroscript::repl::Repl;
+use offscript::repl::Repl;
 
 #[test]
 fn global_records_observe_lexicals_declared_by_later_cells() {

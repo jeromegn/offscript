@@ -6,7 +6,7 @@ CLI compiles the program and a copy with a zero
 work count; the reported count is the difference of the two runs' medians, so
 Wasmtime compilation, runtime start-up and setup are excluded.
 
-  benchmarks/typedarray/measure.py --cli new=target/test262/ferroscript --cli old=/tmp/ferroscript-ref
+  benchmarks/typedarray/measure.py --cli new=target/test262/offscript --cli old=/tmp/offscript-ref
 """
 import argparse
 import re

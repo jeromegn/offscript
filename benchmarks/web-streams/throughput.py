@@ -3,7 +3,7 @@
 import argparse,pathlib,subprocess,json,statistics,os,re,time
 p=argparse.ArgumentParser();p.add_argument('--out',default='target/web-streams/throughput');p.add_argument('--chunks',type=int,default=100000);p.add_argument('--repeats',type=int,default=3);p.add_argument('--cpu',default='16');a=p.parse_args()
 root=pathlib.Path(a.out).resolve();root.mkdir(parents=True,exist_ok=True)
-engines={'ferro':str(pathlib.Path('target/test262/ferroscript').resolve()),'node':'/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node'}
+engines={'offscript':str(pathlib.Path('target/test262/offscript').resolve()),'node':'/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node'}
 rows=[]
 for kind,size,n in [(k,s,a.chunks) for k in ['reader','identity'] for s in [1,1024,65536]]+[('pipeTo',65536,1600)]:
  scripts={}
@@ -25,7 +25,7 @@ for kind,size,n in [(k,s,a.chunks) for k in ['reader','identity'] for s in [1,10
   f.write_text(body);scripts[count]=f
  for engine,binary in engines.items():
   for count in [0,n]:
-   cmd=[binary,'run',str(scripts[count])] if engine=='ferro' else [binary,str(scripts[count])]
+   cmd=[binary,'run',str(scripts[count])] if engine=='offscript' else [binary,str(scripts[count])]
    r=subprocess.run(['taskset','-c',a.cpu]+cmd,capture_output=True,text=True,timeout=300)
    if r.returncode:raise RuntimeError(r.stdout+r.stderr)
  for rep in range(a.repeats):
@@ -33,7 +33,7 @@ for kind,size,n in [(k,s,a.chunks) for k in ['reader','identity'] for s in [1,10
    samples={}
    for count in [0,n]:
     perf=root/f'{kind}-{size}-{engine}-{rep}-{count}.perf'
-    cmd=[binary,'run',str(scripts[count])] if engine=='ferro' else [binary,str(scripts[count])]
+    cmd=[binary,'run',str(scripts[count])] if engine=='offscript' else [binary,str(scripts[count])]
     load=pathlib.Path('/proc/loadavg').read_text().strip();start=time.monotonic()
     r=subprocess.run(['taskset','-c',a.cpu,'perf','stat','-x,','-e','instructions:u','-o',str(perf)]+cmd,capture_output=True,text=True,timeout=180)
     elapsed=time.monotonic()-start

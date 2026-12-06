@@ -774,7 +774,7 @@ pub(crate) fn optimize_lazy(
     // before the parent/capture fixed point. Reuse that body ownership instead
     // of detaching it for a second pass. The uncommon newly-ineligible parent
     // cases are handled after graph construction below.
-    let environments = std::env::var_os("FERROSCRIPT_ENVIRONMENTS").is_none_or(|value| value != "0");
+    let environments = std::env::var_os("OFFSCRIPT_ENVIRONMENTS").is_none_or(|value| value != "0");
     let mut functions = NameMap::<Function>::new();
     let top = crate::backend::top_level(module);
     {
@@ -862,7 +862,7 @@ pub(crate) fn optimize_lazy(
     }
     // Functions that keep their environments: follow them. Those this
     // models expose no binding to code the pass cannot see.
-    // FERROSCRIPT_ENVIRONMENTS=0 leaves them as before, for comparisons.
+    // OFFSCRIPT_ENVIRONMENTS=0 leaves them as before, for comparisons.
     let analysis_phase = crate::timings::phase("environments: analysis");
     for (name, info) in &mut functions {
         if environments && !info.eligible && info.ordinary_entry && !suspended.contains(name.as_str())

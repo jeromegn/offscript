@@ -47,7 +47,7 @@ The reports postdate the WIP commits but do not embed a source commit; that
 association is temporal and by binary identity. The exact 309 Test262 path
 arguments remain in `gl-sel/report.json` under `settings.path`. The sample
 uses core/Annex B scopes, one file per group and seed
-`ferroscript-test262-v1`. This lane has not adopted those old reports as new
+`offscript-test262-v1`. This lane has not adopted those old reports as new
 shipping validation.
 
 ## Recovery regressions
@@ -68,7 +68,7 @@ On `4a7770c5`, the focused JavaScript selection passed all 28 cases from 14
 scripts in both `default` and `unoptimized` compiler configurations:
 
 ```sh
-FERROSCRIPT_JS_THREADS=2 FERROSCRIPT_JS_VARIANTS=default,unoptimized \
+OFFSCRIPT_JS_THREADS=2 OFFSCRIPT_JS_VARIANTS=default,unoptimized \
   scripts/agent-cargo.sh test --test js_regressions -- \
   global-record global-read global-lexical global-var global_descriptors
 ```
@@ -100,10 +100,10 @@ scripts/agent-cargo.sh test --test repl -- \
 All wrapper commands above use these resource settings:
 
 ```sh
-export FERROSCRIPT_AGENT_BUILD_SLOTS=1 CARGO_BUILD_JOBS=2
-export FERROSCRIPT_AGENT_UNIT_SLOTS=1 RUST_TEST_THREADS=2
-export FERROSCRIPT_AGENT_TEST_SLOTS=1 FERROSCRIPT_AGENT_TEST_JOBS=2
-export FERROSCRIPT_AGENT_TEST_MEMORY_MAX=4G
+export OFFSCRIPT_AGENT_BUILD_SLOTS=1 CARGO_BUILD_JOBS=2
+export OFFSCRIPT_AGENT_UNIT_SLOTS=1 RUST_TEST_THREADS=2
+export OFFSCRIPT_AGENT_TEST_SLOTS=1 OFFSCRIPT_AGENT_TEST_JOBS=2
+export OFFSCRIPT_AGENT_TEST_MEMORY_MAX=4G
 ```
 
 `git diff --check` and `scripts/agents.py check --path . --base test262/trunk`

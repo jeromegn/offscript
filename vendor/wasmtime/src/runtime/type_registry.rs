@@ -150,7 +150,7 @@ impl Engine {
         let (rec_groups, types) = registry
             .0
             .write()
-            .register_module_types(gc_runtime, module_types, module_types.ferroscript_author_gc)?;
+            .register_module_types(gc_runtime, module_types, module_types.offscript_author_gc)?;
 
         // Wrap rec_groups in an Undo guard so that if any of the
         // following fallible operations fail before we construct the
@@ -440,7 +440,7 @@ impl Hash for RegisteredType {
 
 impl RegisteredType {
     /// Scalar adapters declare a standalone final function signature.
-    pub(crate) fn ferroscript_plain_signature(&self)->bool {
+    pub(crate) fn offscript_plain_signature(&self)->bool {
         self.entry.0.hash_consing_key.types.len()==1 && self.ty.is_final && self.ty.supertype.is_none()
     }
 
@@ -1355,7 +1355,7 @@ impl TypeRegistryInner {
                 wasmtime_environ::WasmCompositeInnerType::Cont(_) => continue, // FIXME: #10248 stack switching support.
             };
 
-            if entry.0.author_gc {gc_layout=gc_layout.ferroscript_author_wrapper()?;}
+            if entry.0.author_gc {gc_layout=gc_layout.offscript_author_wrapper()?;}
 
             debug_assert!(self.type_to_gc_layout.capacity() <= self.types.capacity());
             if self.type_to_gc_layout.capacity() < self.types.capacity() {

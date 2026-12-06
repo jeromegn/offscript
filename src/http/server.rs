@@ -961,7 +961,7 @@ async fn handle(
     hub: Arc<Hub>,
 ) -> std::result::Result<Response<HostBody>, Infallible> {
     if let Some(slots) = &hub.memory_details
-        && request.uri().path() == "/__ferroscript/diagnostics/trim" {
+        && request.uri().path() == "/__offscript/diagnostics/trim" {
         let reply = |status, body: Vec<u8>| Response::builder().status(status)
             .header("content-type", "application/json").body(HostBody::plain(body)).unwrap();
         if request.method() != hyper::Method::POST {
@@ -982,7 +982,7 @@ async fn handle(
         });
     }
     if let Some(slots) = &hub.memory_details
-        && request.uri().path() == "/__ferroscript/diagnostics/memory"
+        && request.uri().path() == "/__offscript/diagnostics/memory"
     {
         let reply = |status, body: Vec<u8>| {
             Response::builder()
@@ -1015,7 +1015,7 @@ async fn handle(
         );
     }
     if let Some(permits) = hub.diagnostic_permits
-        && request.uri().path() == "/__ferroscript/diagnostics/gc"
+        && request.uri().path() == "/__offscript/diagnostics/gc"
     {
         let reply = |status, body: Vec<u8>| {
             Response::builder()
@@ -1065,7 +1065,7 @@ async fn handle(
             },
         );
     }
-    if hub.metrics && request.uri().path() == "/__ferroscript/metrics" {
+    if hub.metrics && request.uri().path() == "/__offscript/metrics" {
         return Ok(Response::new(HostBody::plain(
             serde_json::to_vec(&hub.snapshot()).unwrap(),
         )));
@@ -1445,10 +1445,10 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
         // The guest runs on this thread: it needs the stack Wasmtime's limit
         // assumes, not Rust's 2 MiB default (docs/stack-overflow.md).
         let thread = crate::host::guest_thread_builder()
-            .name(format!("ferroscript-http-{index}"))
+            .name(format!("offscript-http-{index}"))
             .spawn(move || {
                 let _runtime = handle.enter();
-                let trace_gc = std::env::var_os("FERROSCRIPT_HTTP_GC_TRACE").is_some();
+                let trace_gc = std::env::var_os("OFFSCRIPT_HTTP_GC_TRACE").is_some();
                 let guest = Worker::new(
                     kind,
                     module.as_ref(),

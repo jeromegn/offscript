@@ -630,7 +630,7 @@ pub trait ABIMachineSpec {
         &[]
     }
 
-    /// Ferroscript: whether an ordinary call (not a `try_call`, not patchable)
+    /// Offscript: whether an ordinary call (not a `try_call`, not patchable)
     /// in a cold block from a function of `caller_conv` to one of
     /// `callee_conv` may hide the callee's clobbers from the register
     /// allocator, emission saving and restoring the live ones around the call
@@ -670,9 +670,9 @@ pub struct CallInfo<T> {
     pub try_call_info: Option<TryCallInfo>,
     /// Whether this call is patchable.
     pub patchable: bool,
-    /// Ferroscript: the registers the callee may clobber that the register
+    /// Offscript: the registers the callee may clobber that the register
     /// allocator was not told about, because the call is in a cold block
-    /// (`Callee::make_cold_call`, `VCode::ferroscript_cold_call_saves`).
+    /// (`Callee::make_cold_call`, `VCode::offscript_cold_call_saves`).
     /// Emission saves those of them that hold live values just before the
     /// call and restores them just after, so from the caller's point of view
     /// the call clobbers only its results and argument registers. Empty for
@@ -2212,7 +2212,7 @@ impl<M: ABIMachineSpec> Callee<M> {
         }
     }
 
-    /// Ferroscript: make `info`, a call in a cold block, hide its clobbers
+    /// Offscript: make `info`, a call in a cold block, hide its clobbers
     /// from the register allocator if the backend supports it
     /// (`ABIMachineSpec::cold_call_saves_supported`), except the registers
     /// that carry its arguments. Try-calls (whose exceptional edge restores

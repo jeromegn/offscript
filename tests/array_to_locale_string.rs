@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript_with_options, execute_javascript, JavascriptOptions};
+use offscript::{compile_javascript_with_options, execute_javascript, JavascriptOptions};
 
 #[test]
 fn array_to_locale_string_dispatches_element_methods_in_order() {

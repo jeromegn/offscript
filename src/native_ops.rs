@@ -4,7 +4,7 @@ use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
 fn configuration() -> u8 {
     static CONFIG: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
     *CONFIG.get_or_init(|| {
-        ["FERROSCRIPT_NATIVE_LENGTH", "FERROSCRIPT_NATIVE_STRING", "FERROSCRIPT_NATIVE_STORE"]
+        ["OFFSCRIPT_NATIVE_LENGTH", "OFFSCRIPT_NATIVE_STRING", "OFFSCRIPT_NATIVE_STORE"]
             .iter().enumerate().fold(0, |bits, (index, name)| {
                 bits | (u8::from(std::env::var_os(name).is_none_or(|v| v != "0")) << index)
             })

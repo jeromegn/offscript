@@ -44,7 +44,7 @@ sample passes all 559 variants before and after in shipping configuration and
 all 559 after without optional optimizations.
 
 The complete requested Cargo gate passed with
-`FERROSCRIPT_JS_VARIANTS=default,unoptimized`: 606 JavaScript cases,
+`OFFSCRIPT_JS_VARIANTS=default,unoptimized`: 606 JavaScript cases,
 299 library tests (15 ignored), 9 pipeline, 20 modules, 12 CLI, 5 buffers,
 4 benchmark, and 6 retained tests. `python3 scripts/agents.py check --path .`
 and `git diff --check` also pass. Test262 shipping measurements were recorded

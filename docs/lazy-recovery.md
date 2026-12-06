@@ -57,7 +57,7 @@ instantiation: extracting or serializing only its Wasm drops that ownership.
 The unit exports an immutable program key; instantiation resolves it and pins
 the descriptor in the runtime's externref global before user code runs. Dynamic
 state retains the same owner before the first deferred call. A runtime accepts
-one lazy program namespace. A generic store does not need Ferro-specific host
+one lazy program namespace. A generic store does not need Offscript-specific host
 data merely to retain the descriptor root.
 
 A weak index keeps live artifacts/stores discoverable after convenience-cache
@@ -109,9 +109,9 @@ All builds/tests used the unchanged agent wrappers, build slots 1, Cargo jobs
 
 ```sh
 scripts/agent-cargo.sh test --lib -- lazy::tests --nocapture
-FERROSCRIPT_JS_VARIANTS=default,unoptimized FERROSCRIPT_JS_THREADS=2 \
+OFFSCRIPT_JS_VARIANTS=default,unoptimized OFFSCRIPT_JS_THREADS=2 \
   scripts/agent-cargo.sh test --test js_regressions -- lazy-recovery lazy-deferred-names function-tostring-concise-arrows
-scripts/agent-cargo.sh build --bin ferroscript
+scripts/agent-cargo.sh build --bin offscript
 scripts/agents.py check --path . --base test262/trunk
 git diff --check
 ```

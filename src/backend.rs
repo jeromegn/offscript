@@ -49,10 +49,10 @@ pub fn export_stateful(
     translator.module.add_function(reset);
     translator
         .module
-        .add_export("ferroscript.setup", "func", "$fs_setup");
+        .add_export("offscript.setup", "func", "$fs_setup");
     for (name, export, target, argument) in [
-        ("fs_step", "ferroscript.benchmark", step, false),
-        ("fs_inspect", "ferroscript.inspect", inspect, true),
+        ("fs_step", "offscript.benchmark", step, false),
+        ("fs_inspect", "offscript.inspect", inspect, true),
     ] {
         let mut function = WatFunction::new(name);
         function.add_param("$argument", &WasmType::F64);
@@ -84,13 +84,13 @@ pub fn export_benchmark(translator: &mut WasmTranslator, name: &str, boxed: bool
         );
         translator
             .module
-            .add_export("ferroscript.benchmark", "func", format!("${name}"));
+            .add_export("offscript.benchmark", "func", format!("${name}"));
         return Ok(());
     }
     // Call the original JAWSM function with its unchanged JS calling convention.
     // The wrapper boxes the Rust argument and unboxes the result. It bypasses
     // dynamic name lookup for the selected entry only; calls inside stay intact.
-    let mut wrapper = WatFunction::new("ferroscript_benchmark_entry");
+    let mut wrapper = WatFunction::new("offscript_benchmark_entry");
     wrapper.add_param("$argument", &WasmType::F64);
     wrapper.add_result(WasmType::F64);
     wrapper.add_instructions(vec![
@@ -107,9 +107,9 @@ pub fn export_benchmark(translator: &mut WasmTranslator, name: &str, boxed: bool
     ]);
     translator.module.add_function(wrapper);
     translator.module.add_export(
-        "ferroscript.benchmark",
+        "offscript.benchmark",
         "func",
-        "$ferroscript_benchmark_entry",
+        "$offscript_benchmark_entry",
     );
     Ok(())
 }
@@ -342,7 +342,7 @@ fn start_scripts_options(
         Some(options) if !runtime => crate::web_platform::select(options, scripts.iter().fold(0, |m, s| m | s.web_features())),
         _ => (crate::JavascriptOptions::default(), crate::web_platform::ALL),
     };
-    if std::env::var_os("FERROSCRIPT_WEB_REASONS").is_some(){eprintln!("web roots: {web_mask:x} {:?}",crate::web_platform::GROUPS.iter().filter(|r|web_mask & crate::web_platform::bit(r.id)!=0).map(|r|r.id).collect::<Vec<_>>());}
+    if std::env::var_os("OFFSCRIPT_WEB_REASONS").is_some(){eprintln!("web roots: {web_mask:x} {:?}",crate::web_platform::GROUPS.iter().filter(|r|web_mask & crate::web_platform::bit(r.id)!=0).map(|r|r.id).collect::<Vec<_>>());}
     let mut web_preludes = if select_web {
         crate::web_platform::preludes(web_options, web_mask).map(|source| frontend::runtime(&arena, source)).collect::<Result<Vec<_>>>()?
     } else { Vec::new() };
@@ -356,7 +356,7 @@ fn start_scripts_options(
                 .map_err(|e| anyhow!("JAWSM parse: {e}"))
         })
         .transpose()?;
-    // FERROSCRIPT_REGEXP_REASONS=1 and FERROSCRIPT_NORMALIZER_REASONS=1 report
+    // OFFSCRIPT_REGEXP_REASONS=1 and OFFSCRIPT_NORMALIZER_REASONS=1 report
     // why an engine is needed.
     let diagnostics = std::cell::OnceCell::new();
     let decide = |feature: crate::feature_use::Feature, variable: &str, label: &str| -> Result<bool> {
@@ -370,16 +370,16 @@ fn start_scripts_options(
         let analysis = &analyses[feature.index()];
         let reasons: Vec<String> = analysis.reasons.iter().map(ToString::to_string).collect();
         eprintln!(
-            "ferroscript: {label} use: {}{}",
+            "offscript: {label} use: {}{}",
             if reasons.is_empty() { "none".into() } else { reasons.join(", ") },
             if analysis.keys.is_empty() { String::new() } else { format!("; keys: {}", analysis.keys.join(" | ")) }
         );
         Ok(!reasons.is_empty())
     };
-    let may_use_regexp = runtime || decide(crate::feature_use::Feature::RegExp, "FERROSCRIPT_REGEXP_REASONS", "RegExp")?;
+    let may_use_regexp = runtime || decide(crate::feature_use::Feature::RegExp, "OFFSCRIPT_REGEXP_REASONS", "RegExp")?;
     let may_use_normalizer = runtime || decide(
         crate::feature_use::Feature::Normalizer,
-        "FERROSCRIPT_NORMALIZER_REASONS",
+        "OFFSCRIPT_NORMALIZER_REASONS",
         "normalizer",
     )?;
     // Temporal's JavaScript layer is lowered after the other preludes (it
@@ -387,11 +387,11 @@ fn start_scripts_options(
     // can reach it.
     let may_use_temporal = match temporal {
         Some(value) => value,
-        None => decide(crate::feature_use::Feature::Temporal, "FERROSCRIPT_TEMPORAL_REASONS", "Temporal")?,
+        None => decide(crate::feature_use::Feature::Temporal, "OFFSCRIPT_TEMPORAL_REASONS", "Temporal")?,
     };
     let may_use_intl = match intl {
         Some(value) => value,
-        None => runtime || decide(crate::feature_use::Feature::Intl, "FERROSCRIPT_INTL_REASONS", "Intl")?,
+        None => runtime || decide(crate::feature_use::Feature::Intl, "OFFSCRIPT_INTL_REASONS", "Intl")?,
     };
     // Reason/key strings are no longer needed while lowering the program.
     drop(diagnostics);
@@ -447,7 +447,7 @@ fn start_scripts_options(
     if !runtime && !scripts.iter().any(frontend::Script::uses_with) {
         jawsm::object_environments::strip(&mut module);
     }
-    let mut translator = WasmTranslator::new(ferroscript_interner::Interner::default(), module);
+    let mut translator = WasmTranslator::new(offscript_interner::Interner::default(), module);
     translator.web_features = if select_web { web_mask } else { u64::MAX };
     translator.may_use_regexp = may_use_regexp;
     translator.may_use_normalizer = may_use_normalizer || (select_web && web_mask & (crate::web_platform::bit(crate::web_platform::Group::Url) | crate::web_platform::bit(crate::web_platform::Group::Pattern)) != 0);

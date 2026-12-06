@@ -1,7 +1,7 @@
 {
   "group": "tooling",
   "description": "uglify-js 3.19.3 (lib files concatenated as tools/node.js does) minifies Backbone 1.6.0 (80 KB) with compress and mangle; digest is the length and an FNV hash of the minified code",
-  "notes": "Ferroscript (target/test262/ferroscript of 2026-10-30): without shim.js it dies at load with 'error encountered atob' (lib/minify.js does `to_ascii = atob` when there is no Buffer; Ferroscript has neither atob nor btoa), so shim.js defines both where missing. With the shim it runs and agrees on the digest: init (script top level) takes about 4.4 s against 4-14 ms on QuickJS-NG, because lib/mozilla-ast.js calls `new Function` for every AST node type at load (193 calls, roughly 23 ms each on Ferroscript); an iteration takes 4.0-4.3 s against 1.3-2.5 s on QuickJS-NG.",
+  "notes": "Offscript (target/test262/offscript of 2026-10-30): without shim.js it dies at load with 'error encountered atob' (lib/minify.js does `to_ascii = atob` when there is no Buffer; Offscript has neither atob nor btoa), so shim.js defines both where missing. With the shim it runs and agrees on the digest: init (script top level) takes about 4.4 s against 4-14 ms on QuickJS-NG, because lib/mozilla-ast.js calls `new Function` for every AST node type at load (193 calls, roughly 23 ms each on Offscript); an iteration takes 4.0-4.3 s against 1.3-2.5 s on QuickJS-NG.",
   "iterations": 1,
   "iterations_quick": 1,
   "timeout": 300,

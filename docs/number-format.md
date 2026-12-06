@@ -4,11 +4,11 @@ Lane: number-format. Status: implemented, measured against trunk `93595ce`.
 
 ## Problem
 
-Trunk formatted numbers through three host imports: `ferroscript:http`
+Trunk formatted numbers through three host imports: `offscript:http`
 `format_decimal` for `Number::toString` of values that are not safe integers
-(the shortest round-trip digits; JSON.stringify used it too), `ferroscript:js`
+(the shortest round-trip digits; JSON.stringify used it too), `offscript:js`
 `format` for `toFixed`, `toPrecision` and `toExponential` (four modes, behind a
-JavaScript wrapper), and the unused `ferroscript:http` `parse_decimal`. Every
+JavaScript wrapper), and the unused `offscript:http` `parse_decimal`. Every
 non-integer `String(x)` crossed into the host with an allocate/free pair around
 it, and Bowser's vendored host implements only two of `format`'s four modes, so
 `toExponential` was wrong there. Separately, radix `toString` of a non-integer

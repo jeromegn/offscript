@@ -13,15 +13,15 @@ root=Path(a.out).resolve();root.mkdir(parents=True,exist_ok=True);binary=str(Pat
 source=Path(a.source).read_text();source,changed=source.replace('var answer=work(',"console.log('TRACE_READY');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5000);var answer=work(",1),source.count('var answer=work(')
 if changed!=1:raise ValueError('Expected an original call-matrix source')
 script.write_text(source)
-env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(root/'cache'),FERROSCRIPT_PERF_MAP='1')
-for key in ['FERROSCRIPT_TIER_THRESHOLD','FERROSCRIPT_LAZY','FERROSCRIPT_WASM_TRACE']:env.pop(key,None)
-if a.mode!='native':env['FERROSCRIPT_TIER_THRESHOLD']=a.mode
+env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(root/'cache'),OFFSCRIPT_PERF_MAP='1')
+for key in ['OFFSCRIPT_TIER_THRESHOLD','OFFSCRIPT_LAZY','OFFSCRIPT_WASM_TRACE']:env.pop(key,None)
+if a.mode!='native':env['OFFSCRIPT_TIER_THRESHOLD']=a.mode
 cmd=['taskset','-c',a.cpu,binary,'run',str(script)]+(['--tiered']if a.mode!='native'else[])
 def stack_limit():
  soft,hard=resource.getrlimit(resource.RLIMIT_STACK)
  resource.setrlimit(resource.RLIMIT_STACK,(16*1024*1024,hard))
 with(root/'warm.log').open('w')as log:subprocess.run(cmd,env=env,stdout=log,stderr=subprocess.STDOUT,check=True,preexec_fn=stack_limit)
-if 'FERRO_TRACE_MAIN_PID ' not in (root/'warm.log').read_text():raise ValueError('Use the web_assembly_trace_cli example, not the worker-thread production CLI')
+if 'OFFSCRIPT_TRACE_MAIN_PID ' not in (root/'warm.log').read_text():raise ValueError('Use the web_assembly_trace_cli example, not the worker-thread production CLI')
 libc=ctypes.CDLL(None,use_errno=True);libc.ptrace.restype=ctypes.c_long
 class Registers(ctypes.Structure):
  _fields_=[(n,ctypes.c_ulonglong)for n in 'r15 r14 r13 r12 rbp rbx r11 r10 r9 r8 rax rcx rdx rsi rdi orig_rax rip cs eflags rsp ss fs_base gs_base ds es fs gs'.split()]
@@ -29,7 +29,7 @@ child=subprocess.Popen(cmd,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE
 # This exact child is the only process ptrace will ever control.
 pid=child.pid;started=time.time();(root/'spawn.json').write_text(json.dumps(dict(pid=pid,command=cmd,binary_sha256=hashlib.file_digest(open(binary,"rb"),"sha256").hexdigest(),started=started,mode=a.mode,cpu=a.cpu,load=os.getloadavg()),indent=2)+'\n')
 marker=child.stderr.readline()
-if marker.strip()!=f'FERRO_TRACE_MAIN_PID {pid}':raise RuntimeError('main-thread trace host marker missing')
+if marker.strip()!=f'OFFSCRIPT_TRACE_MAIN_PID {pid}':raise RuntimeError('main-thread trace host marker missing')
 ready=child.stdout.readline()
 if ready.strip()!='TRACE_READY':raise RuntimeError(('own-child readiness marker missing',ready))
 def ptrace(request,address=0,data=0):

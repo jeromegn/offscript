@@ -50,7 +50,7 @@ struct Emitter {
     // Number of loops seen so far.
     next_loop_id: LoopID,
 
-    // Ferroscript: how many loops enclose the node being emitted.
+    // Offscript: how many loops enclose the node being emitted.
     loop_depth: u32,
 
     // List of group names, in order, with empties for unnamed groups.
@@ -493,7 +493,7 @@ impl Emitter {
     }
 }
 
-/// Ferroscript: give each alternation whose primary branch begins (after
+/// Offscript: give each alternation whose primary branch begins (after
 /// capture group starts) with a one-unit character a guard on that unit, so
 /// that a position where it cannot match skips the branch without pushing a
 /// backtrack entry. Units instructions guard only outside lookbehinds, where

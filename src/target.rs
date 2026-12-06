@@ -1,4 +1,4 @@
-//! Custom compilation targets, built outside Ferroscript (docs/custom-targets.md).
+//! Custom compilation targets, built outside Offscript (docs/custom-targets.md).
 //!
 //! A target turns a program into a standalone Wasm module with imports and
 //! exports of its own, as Bowser's app target (the `bowser-app-target` crate
@@ -25,7 +25,7 @@
 //! Target code names runtime functions and types in WAT (`$ToString`,
 //! `$JSArgs`, ...). Those, the [`wat`] syntax tree and the [`typescript`]
 //! checker types are the compiler's own and change with it: a target is built
-//! against one Ferroscript revision, as Bowser's lock file pins one.
+//! against one Offscript revision, as Bowser's lock file pins one.
 use std::marker::PhantomData;
 
 use anyhow::{Result, ensure};
@@ -250,7 +250,7 @@ impl Translation {
     }
 
     /// Install the Wasm half of [`RUNTIME_PRELUDES`]: their host imports
-    /// (`ferroscript:js` Math, clock, randomness) and helpers. Required when
+    /// (`offscript:js` Math, clock, randomness) and helpers. Required when
     /// the translation includes them.
     pub fn install_runtime(&mut self) -> Result<()> {
         crate::javascript::install(&mut self.translator)?;
@@ -283,7 +283,7 @@ impl Translation {
         crate::browser::install_boundary(&mut self.translator, console_module)
     }
 
-    /// Replace the `ferroscript:js` `script_source` import, the host's
+    /// Replace the `offscript:js` `script_source` import, the host's
     /// process-wide source registry (docs/function-tostring.md), with a lookup
     /// in the module's own data: `Function.prototype.toString` shows the text
     /// of functions from `sources` and native code for any other. For
@@ -294,7 +294,7 @@ impl Translation {
         let m = &mut self.translator.module;
         let mut name = None;
         m.imports.retain(|(namespace, entry, ty)| {
-            if namespace == "ferroscript:js" && entry == "script_source" {
+            if namespace == "offscript:js" && entry == "script_source" {
                 if let WasmType::Func { name: internal, .. } = ty {
                     name = internal.clone();
                 }

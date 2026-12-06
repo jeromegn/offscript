@@ -4,7 +4,7 @@ import argparse,json,os,pathlib,subprocess,statistics
 p=argparse.ArgumentParser();p.add_argument('--out',required=True);p.add_argument('--cpu',default='16');p.add_argument('--repeats',type=int,default=3);a=p.parse_args()
 root=pathlib.Path(a.out).resolve();root.mkdir(parents=True,exist_ok=True)
 node='/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node'
-env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(root/'cache'));rows=[]
+env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(root/'cache'));rows=[]
 workloads=[
  ('number-array',1000,2048,"const input=Array.from({length:1000},(_,i)=>i+0.5);","output.length+output[999]"),
  ('array-buffer',102400,8192,"const input=new ArrayBuffer(102400);new Uint8Array(input)[102399]=7;","output.byteLength+new Uint8Array(output)[102399]"),
@@ -14,7 +14,7 @@ for operation,size,iterations,setup,checksum in workloads:
  for n in [0,iterations]:
   path=root/f'{operation}-{n}.js';path.write_text(f'{setup} function bench(n){{let total=0;for(let i=0;i<n;i++){{const output=structuredClone(input);total+={checksum};}}console.log(total);}}bench({n});\n');paths.append(path)
  for mode in ['native','node']:
-  command=[node] if mode=='node' else [str(pathlib.Path('target/test262/ferroscript').resolve()),'run']
+  command=[node] if mode=='node' else [str(pathlib.Path('target/test262/offscript').resolve()),'run']
   expected=['0\n',str(int(iterations*({'number-array':1999.5,'array-buffer':102407,'object-graph':3}[operation])))+'\n']
   for i,path in enumerate(paths):
    run=subprocess.run([*command,str(path)],env=env,capture_output=True,text=True,check=True,timeout=180)

@@ -3,11 +3,11 @@
 Stage 1 of module support (docs/tiered-modules-sizing.md on agent/var-slots).
 The first version of this note proposed a three-call API. It was written
 against a stale Bowser checkout. Bowser's master (33d392d, "Run module
-scripts on Ferroscript through the runtime's module records") already runs
-module pages on Ferroscript, so this revision describes how it does that and
+scripts on Offscript through the runtime's module records") already runs
+module pages on Offscript, so this revision describes how it does that and
 reduces the proposal to the gaps it works around. No code has been written.
 
-## How Bowser runs module scripts on Ferroscript (33d392d)
+## How Bowser runs module scripts on Offscript (33d392d)
 
 - **Host hooks.**
   - `Host::allow_dynamic` admits `DynamicKind::Module` and still refuses
@@ -16,7 +16,7 @@ reduces the proposal to the gaps it works around. No code has been written.
     (`Host::compile_native`, in Bowser's compiler process).
   - `dynamic_disk_cache()` is false.
 - **Runtime entry points.** All of them are on the private `__es` object, and
-  the page adapter (`page_ferroscript.rs`, BOOTSTRAP) captures them before
+  the page adapter (`page_offscript.rs`, BOOTSTRAP) captures them before
   author code runs:
   - `module_set_compile` replaces the prelude's HostLoadImportedModule with
     the adapter's loader. The loader keeps the original compile function and
@@ -62,11 +62,11 @@ reduces the proposal to the gaps it works around. No code has been written.
 - **`import.meta.url`.** The response URL, written into the module
   environment's `import.meta` slot through `module_native(3, record.env,
   fields.m).url` as the record registers.
-- **Security.** Ferroscript's native I/O bridge is reachable from author
+- **Security.** Offscript's native I/O bridge is reachable from author
   code, so Bowser issues each realm one loader token and serves `module*`
   and `workerImport*` operations only inside requests that carry it. The
   adapter also captures `JSON.parse` and `JSON.stringify`.
-- **Test.** `ferroscript_module_scripts_link_await_import_dynamically_and_keep_loader_operations_private`
+- **Test.** `offscript_module_scripts_link_await_import_dynamically_and_keep_loader_operations_private`
   covers a static graph with a live binding, JSON, top-level await,
   `import.meta.url`, `import()` from a module and from a classic script, and
   loader privacy. No module test is ignored.
@@ -84,7 +84,7 @@ reduces the proposal to the gaps it works around. No code has been written.
 3. **The loader-token machinery exists only because module sources flow
    through a bridge author code can reach.**
 4. **Graph discovery runs QuickJS's scanner** (another engine's Wasm module
-   and parser) on every module of a Ferroscript page.
+   and parser) on every module of a Offscript page.
 5. **Unsupported:**
    - text modules (`type > 1`: "Unsupported module request");
    - module workers (the loader exists only in the document realm);
@@ -119,8 +119,8 @@ What remains are the gaps above, in order of value:
 2. **A small entry call**, for example `embedding::import_module(store,
    runtime, key)` returning the evaluation promise's state. It replaces the
    `root` hack and the private promise intrinsics.
-3. **Optional: `ferroscript::module_requests(source)`** (the oxc parser's
-   import requests with their attributes), so a Ferroscript page's graph
+3. **Optional: `offscript::module_requests(source)`** (the oxc parser's
+   import requests with their attributes), so a Offscript page's graph
    discovery does not instantiate QuickJS (gap 4).
 
 Out of scope as before: module workers, text and CSS modules in Bowser,
@@ -184,8 +184,8 @@ The three review notes, applied to this usage:
   on Wasm memory, but a loop encoding small chunks of a large memory is
   O(memory) per call.
 - **The per-engine accessor-module cache never drops an engine: does not
-  apply to Bowser.** It has one process-wide Ferroscript engine
-  (`wasm_compiler::ferro_engine`, a `OnceLock`), so the cache holds one
+  apply to Bowser.** It has one process-wide Offscript engine
+  (`wasm_compiler::offscript_engine`, a `OnceLock`), so the cache holds one
   entry. It matters only to processes that create many engines (tests).
   Bounding it as `engines::MODULES` does (4 engines) would cover that.
 
@@ -196,7 +196,7 @@ Stage 0's module cache sits behind the hook: the answer's `source` goes to
 `dynamic::module_unit`, the record registers under the answer's `key`, and
 the unit is cached by its text unless `Host::module_cache()` answers false.
 
-### The API (`ferroscript::embedding`)
+### The API (`offscript::embedding`)
 
 ```rust
 pub enum ModuleKind { JavaScript, Json, Text } // ordinary (JS or Wasm), JSON, text
@@ -267,7 +267,7 @@ Behind them:
 For the user, a description, not a patch to Bowser.
 
 **Delete:**
-- From the adapter (`page_ferroscript.rs` BOOTSTRAP):
+- From the adapter (`page_offscript.rs` BOOTSTRAP):
   - the module loader that replaces the runtime's compile hook
     (`es.module_set_compile`);
   - its captures of `__es`: `module_map`, `module_native`, `module_register`

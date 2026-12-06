@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript_module};
+use offscript::{compile_javascript, execute_javascript_module};
 use wasmtime::{Config, Engine, Inlining, Instance, Module, Store};
 
 #[test]

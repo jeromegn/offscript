@@ -2,7 +2,7 @@
 use super::*;
 pub(crate) fn enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_TIER0_SCOPE_STATS").is_some_and(|v| v != "0"))
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_TIER0_SCOPE_STATS").is_some_and(|v| v != "0"))
 }
 #[derive(Default)]
 pub(super) struct Probe { first: FastMap<oxc_syntax::symbol::SymbolId, u32> }

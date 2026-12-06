@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn sloppy_simple_parameter_arguments_aliases_and_disconnects_correctly() {
@@ -62,7 +62,7 @@ fn sloppy_simple_parameter_arguments_aliases_and_disconnects_correctly() {
       }
       check(reassignedArguments(1) === 31, 'reassignment replaces the implicit arguments object');
 
-      // `with` syntax is not lowered by Ferro yet. The conservative
+      // `with` syntax is not lowered by Offscript yet. The conservative
       // ContainsArguments visitor still traverses its body when this is
       // supported by the compiler.
 

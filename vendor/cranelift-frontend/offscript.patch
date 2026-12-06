@@ -1,10 +1,10 @@
-diff --git a/FERROSCRIPT.md b/FERROSCRIPT.md
+diff --git a/OFFSCRIPT.md b/OFFSCRIPT.md
 new file mode 100644
-index 0000000..c296d22
+index 0000000..29b7013
 --- /dev/null
-+++ b/FERROSCRIPT.md
++++ b/OFFSCRIPT.md
 @@ -0,0 +1,45 @@
-+# Ferroscript changes to cranelift-frontend
++# Offscript changes to cranelift-frontend
 +
 +Source: crates.io `cranelift-frontend` 0.137.0 (Cargo.lock checksum
 +`b929f09b82a270e2aae062945cf86cd9db39c59ad9bead6986ea6b09fcf8a969`),
@@ -42,7 +42,7 @@ index 0000000..c296d22
 +  at high-pressure calls, where removing GC spills increases register-allocation
 +  work. Liveness still propagates all of the call's ordinary uses/defs.
 +  The transient bitset is cleared between functions and retains at most 16 KiB.
-+  Ferroscript's proof and linking checks are described in docs/compile-calls.md.
++  Offscript's proof and linking checks are described in docs/compile-calls.md.
 +
 +- `src/frontend/safepoints.rs`, `sink_param_spills`: a block parameter that
 +  is live across a safepoint is stored to its slot on the entry edges that
@@ -121,7 +121,7 @@ index 195de37..1459334 100644
          }
  
 diff --git a/src/frontend/safepoints.rs b/src/frontend/safepoints.rs
-index 71fbee1..d0cc340 100644
+index 71fbee1..567b358 100644
 --- a/src/frontend/safepoints.rs
 +++ b/src/frontend/safepoints.rs
 @@ -1,7 +1,7 @@
@@ -140,7 +140,7 @@ index 71fbee1..d0cc340 100644
 -/// Make sure to copy to a vec and sort, or something, before iterating over the
 -/// values to ensure deterministic output.
 -type LiveSet = HashSet<ir::Value>;
-+/// Ferroscript: a sorted vector without duplicates instead of a hash set. The
++/// Offscript: a sorted vector without duplicates instead of a hash set. The
 +/// fixed point unions whole sets into each other for every block it visits;
 +/// merging sorted runs costs a fraction of hashing every member, which made
 +/// this analysis superlinear for functions with many GC references and
@@ -372,7 +372,7 @@ index 71fbee1..d0cc340 100644
              safepoints,
              live_across_any_safepoint,
          } = self;
-+        // Ferroscript: keep the per-block sets' allocations for the next
++        // Offscript: keep the per-block sets' allocations for the next
 +        // function, unless one grew large (clearing costs its capacity).
 +        // Only the previous function's blocks' sets are in use; the rest
 +        // were cleared before.
@@ -542,7 +542,7 @@ index 71fbee1..d0cc340 100644
 -            if self.live_ins[block_index].len() != initial_live_in_len {
 -                self.worklist
 -                    .extend(self.predecessors[block_index].iter().copied());
-+        // Ferroscript: sweep the blocks in post-order, visiting only those
++        // Offscript: sweep the blocks in post-order, visiting only those
 +        // whose successors' live-in sets changed since their last visit,
 +        // until a sweep changes nothing. The least fixed point does not
 +        // depend on the order, so the live sets are the ones the upstream
@@ -687,7 +687,7 @@ index 71fbee1..d0cc340 100644
 +        }
 +    }
 +
-+    /// Ferroscript: move block parameters' spills onto the edges that change
++    /// Offscript: move block parameters' spills onto the edges that change
 +    /// them.
 +    ///
 +    /// A block parameter that is live across a safepoint is stored to its
@@ -892,7 +892,7 @@ index 71fbee1..d0cc340 100644
      /// 3. Uses of needs-stack-map values that have been spilled to a stack slot
      ///    need to be replaced with reloads from the slot.
      fn rewrite(&mut self, func: &mut Function, pointer_type: ir::Type) {
-+        // Ferroscript: without a value live across a safepoint, this pass
++        // Offscript: without a value live across a safepoint, this pass
 +        // cannot emit any spills, reloads, stack-map entries or split edges.
 +        if self.liveness.live_across_any_safepoint.is_empty() {
 +            return;
@@ -917,7 +917,7 @@ index 71fbee1..d0cc340 100644
 -            vals.sort_unstable();
 -            for val in vals.drain(..) {
 -                self.stack_slots.get_or_create_stack_slot(func, val);
-+            // Ferroscript: live-out sets are already sorted and unique.
++            // Offscript: live-out sets are already sorted and unique.
 +            // Filtering preserves their order, so neither a scratch copy nor
 +            // another sort is needed to keep stack-slot assignment stable.
 +            for &val in &self.liveness.live_outs[block_index] {
@@ -928,7 +928,7 @@ index 71fbee1..d0cc340 100644
  
              let mut option_inst = func.layout.last_inst(block);
              while let Some(inst) = option_inst {
-+                // Ferroscript: visit only the original instructions. Reloads
++                // Offscript: visit only the original instructions. Reloads
 +                // inserted before `inst` contain only a stack address and a
 +                // load; their new values cannot need spilling or reloading.
 +                // Looking up the predecessor after rewriting would walk both
@@ -960,13 +960,13 @@ index 71fbee1..d0cc340 100644
 +    }
 +}
 +
-+/// Ferroscript measurement switch: `FERROSCRIPT_SINK_PARAM_SPILLS=0` keeps
++/// Offscript measurement switch: `OFFSCRIPT_SINK_PARAM_SPILLS=0` keeps
 +/// every block parameter's spill at the head of its block.
 +fn sink_param_spills_enabled() -> bool {
 +    #[cfg(feature = "std")]
 +    {
 +        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+        *ENABLED.get_or_init(|| std::env::var("FERROSCRIPT_SINK_PARAM_SPILLS").as_deref() != Ok("0"))
++        *ENABLED.get_or_init(|| std::env::var("OFFSCRIPT_SINK_PARAM_SPILLS").as_deref() != Ok("0"))
 +    }
 +    #[cfg(not(feature = "std"))]
 +    {
@@ -975,15 +975,15 @@ index 71fbee1..d0cc340 100644
  }
  
 diff --git a/src/lib.rs b/src/lib.rs
-index eb1d55b..0fc3e0a 100644
+index eb1d55b..453e3ce 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -165,10 +165,58 @@ extern crate alloc;
  #[macro_use]
  extern crate std;
  
-+// Ferroscript: hash with an FxHash-style hasher instead of SipHash (no
-+// map's iteration order reaches the output; see FERROSCRIPT.md).
++// Offscript: hash with an FxHash-style hasher instead of SipHash (no
++// map's iteration order reaches the output; see OFFSCRIPT.md).
  #[cfg(not(feature = "std"))]
 -use hashbrown::{HashMap, HashSet};
 +type HashMap<K, V> = hashbrown::HashMap<K, V, core::hash::BuildHasherDefault<FxHasher>>;

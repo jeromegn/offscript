@@ -17,13 +17,13 @@ pub use crate::runtime::vm::WaitResult;
 /// One store's exposure reservation for a foreign shared allocation.
 #[cfg(feature = "threads")]
 #[doc(hidden)]
-pub struct FerroscriptSharedCharge(pub(crate) std::sync::Mutex<crate::runtime::ferroscript_quota::ResourceCharge>);
+pub struct OffscriptSharedCharge(pub(crate) std::sync::Mutex<crate::runtime::offscript_quota::ResourceCharge>);
 
 /// Optional agent-cluster wait queue for a shared allocation. Installed before
 /// publication; loads and RMW operations never consult this hook.
 #[cfg(feature = "threads")]
 #[doc(hidden)]
-pub trait FerroscriptSharedWait: Send + Sync + 'static {
+pub trait OffscriptSharedWait: Send + Sync + 'static {
     fn as_any(&self)->&dyn core::any::Any;
     fn wait(&self, address: u64, expected: u64, wide: bool,
         timeout: Option<Duration>, load: &mut dyn FnMut() -> u64,
@@ -501,7 +501,7 @@ impl Memory {
             .as_ptr()
     }
 
-    /// Ferroscript: maps `len` bytes of `file` from `file_offset` over this
+    /// Offscript: maps `len` bytes of `file` from `file_offset` over this
     /// memory's bytes `offset..offset + len`, copy-on-write
     /// (`MAP_PRIVATE | MAP_FIXED`), instead of copying them in: pages are
     /// read from the page cache and copied only when written.
@@ -522,14 +522,14 @@ impl Memory {
     /// The file must not be modified in place while the memory lives: pages
     /// not yet written show the file's current contents. A truncation does
     /// not crash the process: each page beyond the new end reads as zeros,
-    /// [`Memory::ferroscript_file_map_damaged`] turns true and
-    /// [`ferroscript_file_map_faults`] counts the page.
+    /// [`Memory::offscript_file_map_damaged`] turns true and
+    /// [`offscript_file_map_faults`] counts the page.
     ///
     /// # Panics
     ///
     /// Panics if this memory doesn't belong to `store`.
     #[cfg(all(feature = "std", unix))]
-    pub unsafe fn ferroscript_map_file_private(
+    pub unsafe fn offscript_map_file_private(
         &self,
         mut store: impl AsContextMut,
         offset: usize,
@@ -550,7 +550,7 @@ impl Memory {
             return unsafe {
                 instance
                     .get_defined_memory_mut(self.index)
-                    .ferroscript_map_file_private(offset, file.as_raw_fd(), file_offset, len)
+                    .offscript_map_file_private(offset, file.as_raw_fd(), file_offset, len)
             };
         }
         #[allow(unreachable_code)]
@@ -560,8 +560,8 @@ impl Memory {
         }
     }
 
-    /// Ferroscript: whether a page of a file range mapped into this memory
-    /// with [`Memory::ferroscript_map_file_private`] faulted beyond its
+    /// Offscript: whether a page of a file range mapped into this memory
+    /// with [`Memory::offscript_map_file_private`] faulted beyond its
     /// file's end (the file was truncated) and now reads as zeros. The data
     /// is then wrong: the embedder should fail the store's script and stop
     /// trusting the cache entry.
@@ -569,12 +569,12 @@ impl Memory {
     /// # Panics
     ///
     /// Panics if this memory doesn't belong to `store`.
-    pub fn ferroscript_file_map_damaged(&self, mut store: impl AsContextMut) -> bool {
+    pub fn offscript_file_map_damaged(&self, mut store: impl AsContextMut) -> bool {
         let store = store.as_context_mut().0;
         self.instance
             .get_mut(store)
             .get_defined_memory_mut(self.index)
-            .ferroscript_file_map_damaged()
+            .offscript_file_map_damaged()
     }
 
     /// Returns the byte length of this memory.
@@ -801,17 +801,17 @@ impl Memory {
 
     /// Successful unshared growth, including grow(0), for buffer detachment.
     #[doc(hidden)]
-    pub fn ferroscript_growth_generation(&self, store: impl AsContext) -> u64 {
+    pub fn offscript_growth_generation(&self, store: impl AsContext) -> u64 {
         let context = store.as_context(); let store = context.0;
         assert!(self.comes_from_same_store(store));
-        store[self.instance].get_defined_memory(self.index).ferroscript_growth_generation()
+        store[self.instance].get_defined_memory(self.index).offscript_growth_generation()
     }
 
-    /// Private identity key for Ferroscript's per-store WebAssembly wrapper cache.
+    /// Private identity key for Offscript's per-store WebAssembly wrapper cache.
     /// The key identifies the definition, including re-exported imports, and
     /// remains stable when a linear memory grows. Never expose it to JavaScript.
     #[doc(hidden)]
-    pub fn ferroscript_identity(&self, store: impl AsContext) -> usize {
+    pub fn offscript_identity(&self, store: impl AsContext) -> usize {
         let context = store.as_context();
         let store = context.0;
         assert!(self.comes_from_same_store(store));
@@ -1002,67 +1002,67 @@ impl SharedMemory {
 
     #[cfg(feature = "threads")]
     #[doc(hidden)]
-    pub fn ferroscript_attach_quota(&self,quota:alloc::sync::Arc<crate::FerroscriptResourceQuota>)
-        ->Result<Option<alloc::sync::Arc<FerroscriptSharedCharge>>> {self.vm.ferroscript_attach_quota(quota)}
+    pub fn offscript_attach_quota(&self,quota:alloc::sync::Arc<crate::OffscriptResourceQuota>)
+        ->Result<Option<alloc::sync::Arc<OffscriptSharedCharge>>> {self.vm.offscript_attach_quota(quota)}
 
     #[cfg(feature = "threads")]
     #[doc(hidden)]
-    pub fn ferroscript_growth_generation(&self)->u64 {self.vm.ferroscript_growth_generation()}
+    pub fn offscript_growth_generation(&self)->u64 {self.vm.offscript_growth_generation()}
 
     /// Coherent fixed-buffer length and generation, including concurrent growth.
     #[cfg(feature = "threads")]
     #[doc(hidden)]
-    pub fn ferroscript_buffer_snapshot(&self)->(usize,u64) {self.vm.ferroscript_buffer_snapshot()}
+    pub fn offscript_buffer_snapshot(&self)->(usize,u64) {self.vm.offscript_buffer_snapshot()}
 
     /// Store-counted allocation with the current resource limiter and quota.
     #[cfg(feature = "threads")]
     #[doc(hidden)]
-    pub fn ferroscript_new_in_store(mut context:impl AsContextMut, ty:MemoryType)->Result<Self> {
+    pub fn offscript_new_in_store(mut context:impl AsContextMut, ty:MemoryType)->Result<Self> {
         ensure!(ty.is_shared(),"expected a shared memory type");
         let (mut limiter,store)=context.as_context_mut().0.validate_sync_resource_limiter_and_store_opaque()?;
         let engine=store.engine().clone();
-        store.ferroscript_reserve_host_memory()?;
+        store.offscript_reserve_host_memory()?;
         let memory=match vm::assert_ready(generate_memory_export(store,limiter.as_mut(),&ty,None)) {
             Ok(export)=>export.shared().unwrap(),
-            Err(error)=>{store.ferroscript_rollback_host_memory();return Err(error);}
+            Err(error)=>{store.offscript_rollback_host_memory();return Err(error);}
         };
         Ok(Self{vm:memory,engine})
     }
 
     #[cfg(feature = "threads")]
     #[doc(hidden)]
-    pub fn ferroscript_grow_in_store(&self,mut context:impl AsContextMut,delta:u64)->Result<Option<u64>> {
+    pub fn offscript_grow_in_store(&self,mut context:impl AsContextMut,delta:u64)->Result<Option<u64>> {
         let (mut limiter,store)=context.as_context_mut().0.validate_sync_resource_limiter_and_store_opaque()?;
         ensure!(Engine::same(&self.engine,store.engine()),"shared memory belongs to a different engine");
-        match vm::assert_ready(self.vm.ferroscript_grow(delta,limiter.as_mut()))? {
-            Some((old,_))=>{store.ferroscript_shared_memory_grew();Ok(Some(old as u64/self.page_size()))},
+        match vm::assert_ready(self.vm.offscript_grow(delta,limiter.as_mut()))? {
+            Some((old,_))=>{store.offscript_shared_memory_grew();Ok(Some(old as u64/self.page_size()))},
             None=>Ok(None),
         }
     }
 
     #[cfg(feature = "threads")]
     #[doc(hidden)]
-    pub fn ferroscript_grow_to_in_store(&self,mut context:impl AsContextMut,target:usize)->Result<bool> {
+    pub fn offscript_grow_to_in_store(&self,mut context:impl AsContextMut,target:usize)->Result<bool> {
         let (mut limiter,store)=context.as_context_mut().0.validate_sync_resource_limiter_and_store_opaque()?;
         ensure!(Engine::same(&self.engine,store.engine()),"shared memory belongs to a different engine");
-        let grew=vm::assert_ready(self.vm.ferroscript_grow_to(target,limiter.as_mut()))?.is_some();
-        if grew {store.ferroscript_shared_memory_grew();}
+        let grew=vm::assert_ready(self.vm.offscript_grow_to(target,limiter.as_mut()))?.is_some();
+        if grew {store.offscript_shared_memory_grew();}
         Ok(grew)
     }
 
     #[cfg(feature = "threads")]
     #[doc(hidden)]
-    pub fn ferroscript_identity(&self)->usize {self.vm.vmmemory_ptr().as_ptr().addr()}
+    pub fn offscript_identity(&self)->usize {self.vm.vmmemory_ptr().as_ptr().addr()}
 
     #[cfg(feature = "threads")]
     #[doc(hidden)]
-    pub fn ferroscript_wait_queue(&self)->Option<alloc::sync::Arc<dyn FerroscriptSharedWait>> {self.vm.ferroscript_wait_queue()}
+    pub fn offscript_wait_queue(&self)->Option<alloc::sync::Arc<dyn OffscriptSharedWait>> {self.vm.offscript_wait_queue()}
 
     /// Install a cluster queue exactly once, before this memory is published.
     #[cfg(feature = "threads")]
     #[doc(hidden)]
-    pub fn ferroscript_set_wait_queue(&self, queue: alloc::sync::Arc<dyn FerroscriptSharedWait>) -> Result<()> {
-        self.vm.ferroscript_set_wait_queue(queue)
+    pub fn offscript_set_wait_queue(&self, queue: alloc::sync::Arc<dyn OffscriptSharedWait>) -> Result<()> {
+        self.vm.offscript_set_wait_queue(queue)
     }
 
     /// Return the type of the shared memory.
@@ -1343,29 +1343,29 @@ mod tests {
     }
 }
 
-/// Ferroscript: pages of file ranges mapped with
-/// [`Memory::ferroscript_map_file_private`] that faulted beyond their file's
+/// Offscript: pages of file ranges mapped with
+/// [`Memory::offscript_map_file_private`] that faulted beyond their file's
 /// end (the file was truncated) and read as zeros instead, since the process
 /// started. An embedder that sees it rise should distrust the run and the
 /// cache entry.
-pub fn ferroscript_file_map_faults() -> u64 {
-    crate::runtime::vm::ferroscript_file_map_faults()
+pub fn offscript_file_map_faults() -> u64 {
+    crate::runtime::vm::offscript_file_map_faults()
 }
 
-/// Ferroscript: whether host memory `start..start + len` overlaps a file
-/// range mapped with [`Memory::ferroscript_map_file_private`]. Code that
+/// Offscript: whether host memory `start..start + len` overlaps a file
+/// range mapped with [`Memory::offscript_map_file_private`]. Code that
 /// discards linear-memory pages with `MADV_DONTNEED` expecting zeros must not
 /// do so there: a private file mapping would read the file again.
-pub fn ferroscript_file_mapped(start: *const u8, len: usize) -> bool {
-    crate::runtime::vm::ferroscript_file_mapped(start as usize, len)
+pub fn offscript_file_mapped(start: *const u8, len: usize) -> bool {
+    crate::runtime::vm::offscript_file_mapped(start as usize, len)
 }
 
 /// A host byte mapping covered by the same SIGBUS repair as placed data.
 /// Truncation repairs a faulting page with zeros and poisons this guard.
 /// This is for bytes, never executable code or retained UTF-8 references.
-pub struct FerroscriptFileMappingGuard { slot: usize }
+pub struct OffscriptFileMappingGuard { slot: usize }
 
-impl FerroscriptFileMappingGuard {
+impl OffscriptFileMappingGuard {
     /// # Safety
     /// `start..start+len` must be a live, page-aligned private byte mapping.
     /// Drop the guard before unmapping it. Do not retain typed/UTF-8 views
@@ -1380,7 +1380,7 @@ impl FerroscriptFileMappingGuard {
             if start.is_null() || start.addr() % page != 0 || len == 0
                 || start.addr().checked_add(len).is_none() { return None; }
             crate::runtime::vm::init_traps(false);
-            let slot = crate::runtime::vm::ferroscript_file_map::register(start.addr(), len, page)?;
+            let slot = crate::runtime::vm::offscript_file_map::register(start.addr(), len, page)?;
             return Some(Self { slot });
         }
         #[cfg(not(all(has_native_signals, target_os = "linux", feature = "std")))]
@@ -1390,16 +1390,16 @@ impl FerroscriptFileMappingGuard {
     /// Whether truncation has replaced any mapped page with zeros.
     pub fn damaged(&self) -> bool {
         #[cfg(all(has_native_signals, target_os = "linux", feature = "std"))]
-        { return crate::runtime::vm::ferroscript_file_map::damaged(self.slot); }
+        { return crate::runtime::vm::offscript_file_map::damaged(self.slot); }
         #[cfg(not(all(has_native_signals, target_os = "linux", feature = "std")))]
         { false }
     }
 }
 
-impl Drop for FerroscriptFileMappingGuard {
+impl Drop for OffscriptFileMappingGuard {
     fn drop(&mut self) {
         #[cfg(all(has_native_signals, target_os = "linux", feature = "std"))]
-        crate::runtime::vm::ferroscript_file_map::unregister(self.slot);
+        crate::runtime::vm::offscript_file_map::unregister(self.slot);
     }
 }
 

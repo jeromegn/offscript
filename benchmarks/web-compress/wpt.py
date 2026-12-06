@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Use the Streams WPT shim; external sources and generated bundles stay in target/."""
 import argparse,json,pathlib,re,subprocess,os,base64
-p=argparse.ArgumentParser();p.add_argument('--engine',default='target/test262/ferroscript');p.add_argument('--out',default='target/web-compress/wpt');p.add_argument('--timeout',type=int,default=240);p.add_argument('--mode',choices=['native','tiered','interpreter'],default='native');a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--engine',default='target/test262/offscript');p.add_argument('--out',default='target/web-compress/wpt');p.add_argument('--timeout',type=int,default=240);p.add_argument('--mode',choices=['native','tiered','interpreter'],default='native');a=p.parse_args()
 root=pathlib.Path('target/web-streams/wpt').resolve();out=pathlib.Path(a.out).resolve();out.mkdir(parents=True,exist_ok=True)
 shim=pathlib.Path('benchmarks/web-streams/wpt-shim.js').read_text()
 # These are test-data and transfer adapters, not implementations of the
@@ -32,9 +32,9 @@ for path in sorted((root/'compression').glob('*.js')):
   sources.append(text)
  try:
   include(path);bundle=out/path.name;bundle.write_text("'use strict';\n"+shim+'\n'+adapters+'\n'+(media_adapter if 'fetch(' in path.read_text() else '')+'\n'.join(sources)+'\nif(typeof pako === \'undefined\' && typeof module === \'object\')globalThis.pako=module.exports;\n__wptRun();\n')
-  ferro='ferroscript' in a.engine;command=[str(pathlib.Path(a.engine).resolve())]+(['run'] if ferro else [])+[str(bundle)]
+  offscript='offscript' in a.engine;command=[str(pathlib.Path(a.engine).resolve())]+(['run'] if offscript else [])+[str(bundle)]
   env=dict(os.environ)
-  if ferro and a.mode!='native':command+=['--tiered'];env['FERROSCRIPT_TIER_THRESHOLD']='2' if a.mode=='tiered' else 'inf'
+  if offscript and a.mode!='native':command+=['--tiered'];env['OFFSCRIPT_TIER_THRESHOLD']='2' if a.mode=='tiered' else 'inf'
   result=subprocess.run(command,env=env,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=a.timeout)
   bundle.with_suffix('.log').write_text(result.stdout)
   row={'path':path.name,'passed':len(re.findall(r'^PASS ',result.stdout,re.M)),'failed':len(re.findall(r'^FAIL ',result.stdout,re.M)),'complete':bool(re.search(r'RESULT \d+ \d+ \d+',result.stdout)),'exit':result.returncode}

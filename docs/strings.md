@@ -11,7 +11,7 @@ UTF-16 in linear memory. Every concatenation (`add_strings` and its literal
 variants) allocates an array of the combined length and copies both sides, so
 building a string by repeated `+=` is quadratic, and every unit costs 4 bytes.
 
-Measured on that trunk (`target/test262/ferroscript run`, guest `Date.now()`
+Measured on that trunk (`target/test262/offscript run`, guest `Date.now()`
 deltas, CPUs 16-17 of a shared Ryzen 9 7950X):
 
 | Workload | Time |

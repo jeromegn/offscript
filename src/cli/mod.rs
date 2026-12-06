@@ -9,22 +9,22 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const HELP: &str = "Ferroscript — TypeScript / JavaScript on Wasmtime
+const HELP: &str = "Offscript — TypeScript / JavaScript on Wasmtime
 
 Usage:
-  ferroscript run INPUT [--mode native|js] [--gc-heap-mib N] [--fuel N] [--microtask-budget N] [--max-call-depth N]
+  offscript run INPUT [--mode native|js] [--gc-heap-mib N] [--fuel N] [--microtask-budget N] [--max-call-depth N]
                     [--link whole|runtime] [--module]
                     [--regexp-engine auto|always|never] [--normalizer auto|always|never]
                     [--no-type-hints]
-  ferroscript run SCRIPT.js [SCRIPT.js | --inline SCRIPT.js] ... [--gc-heap-mib N] [--fuel N]
-  ferroscript run SCRIPT.js --lazy
-  ferroscript compile INPUT [-o OUTPUT.wasm] [--mode native|js] [--runtime script|http] [--link whole|runtime]
+  offscript run SCRIPT.js [SCRIPT.js | --inline SCRIPT.js] ... [--gc-heap-mib N] [--fuel N]
+  offscript run SCRIPT.js --lazy
+  offscript compile INPUT [-o OUTPUT.wasm] [--mode native|js] [--runtime script|http] [--link whole|runtime]
                       [--regexp-engine auto|always|never] [--normalizer auto|always|never] [--web-linking names|conservative|all] [--embed-source]
                       [--no-type-hints]
-  ferroscript serve INPUT [--mode js] [--listen IP:PORT] [--workers N]
-  ferroscript repl [--lang js|ts] [--mode js] [--gc-heap-mib N]
-  ferroscript precompile --out DIR [--config cli|bowser] [--target baseline|x86-64-v2|x86-64-v3|native]
-  ferroscript compare [input.ts] [output-directory] [--bench ...]
+  offscript serve INPUT [--mode js] [--listen IP:PORT] [--workers N]
+  offscript repl [--lang js|ts] [--mode js] [--gc-heap-mib N]
+  offscript precompile --out DIR [--config cli|bowser] [--target baseline|x86-64-v2|x86-64-v3|native]
+  offscript compare [input.ts] [output-directory] [--bench ...]
 
 INPUT is a .ts, .js, .mjs or .wasm file. Use --lang ts|js for other source extensions.
 TypeScript defaults to the strict native subset. --mode js checks with TypeScript 7
@@ -36,13 +36,13 @@ and import.meta work. HTTP programs bundle static, acyclic named imports only.
 Native mode remains single-file.
 Compile emits portable Wasm without executing the program. --link runtime instead
 emits a small module linked against this executable's separately compiled runtime
-(JavaScript or native TypeScript scripts); run links it, but other Ferroscript builds cannot.
-Run accepts source directly or a previously compiled Ferroscript core Wasm file.
+(JavaScript or native TypeScript scripts); run links it, but other Offscript builds cannot.
+Run accepts source directly or a previously compiled Offscript core Wasm file.
 Run links JavaScript-mode programs (.js, .mjs, .ts --mode js) against this
 executable's cached runtime by default; --link whole compiles them as one module
 (native TypeScript, HTTP and --regexp-engine/--normalizer programs run whole).
-The runtime cache is $FERROSCRIPT_CACHE_DIR, $XDG_CACHE_HOME/ferroscript or
-~/.cache/ferroscript; an unusable cache only costs time. Run also keeps each
+The runtime cache is $OFFSCRIPT_CACHE_DIR, $XDG_CACHE_HOME/offscript or
+~/.cache/offscript; an unusable cache only costs time. Run also keeps each
 .js script's unit and native code there by its text, and each .wasm program's
 native code, so an unchanged program is not compiled again.
 Run with several .js scripts runs them as one page, in order: each declares its
@@ -70,20 +70,20 @@ conservative preserves capability analysis; all carries every enabled web group.
 --normalizer works the same for the Unicode normalizer behind
 String.prototype.normalize and localeCompare.
 --tiered (run, JavaScript; experimental) interprets supported functions and
-compiles them when hot. ES modules keep their top levels native. FERROSCRIPT_TIER_THRESHOLD=0,inf,2 selects
+compiles them when hot. ES modules keep their top levels native. OFFSCRIPT_TIER_THRESHOLD=0,inf,2 selects
 eager, interpreter-only, or a low threshold. See docs/tiered-execution.md.
 
 Eval and Function constructor code starts in tier 0 by default, promoting hot
 functions in the background. Ordinary scripts stay eager. --no-eval-tier0 (run)
-or FERROSCRIPT_EVAL_TIER0=0 selects eager native dynamic code. --eval-tier0
-overrides that opt-out. FERROSCRIPT_EVAL_TIER_THRESHOLD
+or OFFSCRIPT_EVAL_TIER0=0 selects eager native dynamic code. --eval-tier0
+overrides that opt-out. OFFSCRIPT_EVAL_TIER_THRESHOLD
 sets its promotion threshold without selecting tiering for ordinary scripts.
 
 --lazy (run and compile --link runtime, one .js script; experimental) compiles the
 script's top level and the functions that may run at load, and every other
 function on its first call, in batches compiled while the program runs
 (docs/lazy-compilation.md). Running a module graph also supports --lazy.
-FERROSCRIPT_TIERED_MODULES=0 selects eager modules for both run flags.
+OFFSCRIPT_TIERED_MODULES=0 selects eager modules for both run flags.
 Top-level units can be cached; batches compile per store.
 Compiled modules hold only the position of each function in its script: the host
 supplies the text for Function.prototype.toString, and run does when it compiles
@@ -97,11 +97,11 @@ Use --gc-target-percent N to override automatic heap growth (50% below 8 MiB
 per worker, 65% above), and --gc-idle-ms N
 (default 1000, 0 disables) to reclaim unused GC pages after idle on Linux.
 Linux builds use jemalloc with one background purging thread per process
-(FERROSCRIPT_ALLOCATOR_BACKGROUND_THREAD=0 turns it off). Build with --no-default-features to use the system allocator. In Linux/glibc system builds,
+(OFFSCRIPT_ALLOCATOR_BACKGROUND_THREAD=0 turns it off). Build with --no-default-features to use the system allocator. In Linux/glibc system builds,
 --native-heap-idle-ms N opts into trimming after idle and GC (default 0, disabled).
 Use compile --runtime http followed by serve to separate source compilation.
-Use --memory-details to enable GET /__ferroscript/diagnostics/memory and
-POST /__ferroscript/diagnostics/trim?level=light|full (opt-in
+Use --memory-details to enable GET /__offscript/diagnostics/memory and
+POST /__offscript/diagnostics/trim?level=light|full (opt-in
 addresses, capacities and GC counters; does not collect garbage).
 
 REPL: persistent synchronous JavaScript by default; checked TypeScript is available
@@ -148,9 +148,9 @@ struct Options {
     /// Set by `compile` when it compiled the input file's own text as a
     /// script unit, which the private cache may then keep by that text.
     plain_script: std::cell::Cell<bool>,
-    regexp_engine: Option<ferroscript::RegExpEngine>,
-    normalizer: Option<ferroscript::Normalizer>,
-    web_linking: Option<ferroscript::WebLinking>,
+    regexp_engine: Option<offscript::RegExpEngine>,
+    normalizer: Option<offscript::Normalizer>,
+    web_linking: Option<offscript::WebLinking>,
     /// Carry the scripts' text in the output for Function.prototype.toString.
     embed_source: bool,
     /// Use TypeScript types as guarded hints in --mode js (on by default).
@@ -211,7 +211,7 @@ impl Options {
             // keeps 2 MiB.
             heap: match command {
                 "serve" => 2 << 20,
-                "run" => ferroscript::precompiled::CLI_INITIAL_HEAP,
+                "run" => offscript::precompiled::CLI_INITIAL_HEAP,
                 _ => 4 << 20,
             },
             fuel: None,
@@ -352,7 +352,7 @@ impl Options {
                     result.page.push((arg.into(), false));
                 }
                 _ if !arg.starts_with('-') && command == "run" => result.page.push((arg.into(), false)),
-                _ => bail!("unexpected argument {arg}; see ferroscript --help"),
+                _ => bail!("unexpected argument {arg}; see offscript --help"),
             }
         }
         ensure!(
@@ -447,7 +447,7 @@ impl Options {
             _ => bail!("cannot infer source language; use --lang ts or --lang js"),
         }
     }
-    fn compile(&self, output: Option<&Path>) -> Result<ferroscript::Artifact> {
+    fn compile(&self, output: Option<&Path>) -> Result<offscript::Artifact> {
         let path = self.input.as_ref().context("missing input")?;
         let language = self.language()?;
         let mode = self.mode.unwrap_or(if language == Language::Ts {
@@ -493,14 +493,14 @@ impl Options {
             // run links units that load the graph from the file system;
             // compile embeds it in a linked unit or bundles it whole.
             if link && self.run {
-                return ferroscript::units::compile_module_entry(path);
+                return offscript::units::compile_module_entry(path);
             }
             if link {
-                return ferroscript::module_bundle::compile_linked(path);
+                return offscript::module_bundle::compile_linked(path);
             }
-            return ferroscript::module_bundle::compile(
+            return offscript::module_bundle::compile(
                 path,
-                ferroscript::JavascriptOptions {
+                offscript::JavascriptOptions {
                     regexp_engine: self.regexp_engine.unwrap_or_default(),
                     normalizer: self.normalizer.unwrap_or_default(),
                     web_linking: self.web_linking.unwrap_or_default(),
@@ -511,18 +511,18 @@ impl Options {
         if mode == Mode::Native {
             let source =
                 fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-            return if link { ferroscript::compile_native_linked(&source) } else { ferroscript::compile_native(&source) }
+            return if link { offscript::compile_native_linked(&source) } else { offscript::compile_native(&source) }
                 .context("native TypeScript compilation (use --mode js explicitly for the broader checked mode)");
         }
         let language_of_bundle = if language == Language::Ts {
-            ferroscript::modules::Language::TypeScript
+            offscript::modules::Language::TypeScript
         } else {
-            ferroscript::modules::Language::JavaScript
+            offscript::modules::Language::JavaScript
         };
         // A checked module graph for the script runtime: TypeScript 7 emits
         // ES modules, which run on the native module records.
         if self.runtime == Runtime::Script {
-            if let Some((graph, sources)) = ferroscript::modules::bundle_native(path, language_of_bundle)? {
+            if let Some((graph, sources)) = offscript::modules::bundle_native(path, language_of_bundle)? {
                 ensure!(!self.lazy, "--lazy does not support module graphs");
                 if let Some(output) = output.filter(|p| p.exists()) {
                     let output = fs::canonicalize(output)?;
@@ -533,11 +533,11 @@ impl Options {
                     );
                 }
                 if link {
-                    return ferroscript::module_bundle::compile_graph_linked(graph);
+                    return offscript::module_bundle::compile_graph_linked(graph);
                 }
-                return ferroscript::module_bundle::compile_graph(
+                return offscript::module_bundle::compile_graph(
                     graph,
-                    ferroscript::JavascriptOptions {
+                    offscript::JavascriptOptions {
                         regexp_engine: self.regexp_engine.unwrap_or_default(),
                         normalizer: self.normalizer.unwrap_or_default(),
                     web_linking: self.web_linking.unwrap_or_default(),
@@ -546,13 +546,13 @@ impl Options {
                 );
             }
         }
-        let bundle = ferroscript::timings::time("read and bundle", || {
-            ferroscript::modules::bundle_file(
+        let bundle = offscript::timings::time("read and bundle", || {
+            offscript::modules::bundle_file(
                 path,
                 if language == Language::Ts {
-                    ferroscript::modules::Language::TypeScript
+                    offscript::modules::Language::TypeScript
                 } else {
-                    ferroscript::modules::Language::JavaScript
+                    offscript::modules::Language::JavaScript
                 },
                 self.runtime == Runtime::Http,
             )
@@ -569,46 +569,46 @@ impl Options {
         let hints = if self.type_hints {
             bundle.hints
         } else {
-            ferroscript::TypeHints::default()
+            offscript::TypeHints::default()
         };
         if self.runtime == Runtime::Http {
             #[cfg(feature = "http")]
             {
-                return ferroscript::http::compile_http(&javascript);
+                return offscript::http::compile_http(&javascript);
             }
             #[cfg(not(feature = "http"))]
             {
-                bail!("HTTP requires building ferroscript with --features http");
+                bail!("HTTP requires building offscript with --features http");
             }
         }
         if link && self.lazy {
             ensure!(language == Language::Js, "--lazy applies to JavaScript scripts");
-            let lazy = ferroscript::lazy::LazyOptions::from_env()?;
-            return ferroscript::units::compile_program_lazy(&javascript, Default::default(), &lazy);
+            let lazy = offscript::lazy::LazyOptions::from_env()?;
+            return offscript::units::compile_program_lazy(&javascript, Default::default(), &lazy);
         }
         if link {
             // run keeps the unit by source hash; compile always compiles.
             if self.run {
                 self.plain_script.set(language == Language::Js);
-                return ferroscript::units::compile_script_cached_with_hints(&javascript, Default::default(), &hints);
+                return offscript::units::compile_script_cached_with_hints(&javascript, Default::default(), &hints);
             }
-            // FERROSCRIPT_LAYOUT_OUT=FILE writes the unit's layout record,
-            // and FERROSCRIPT_LAYOUT_FROM=FILE numbers the unit like the one
+            // OFFSCRIPT_LAYOUT_OUT=FILE writes the unit's layout record,
+            // and OFFSCRIPT_LAYOUT_FROM=FILE numbers the unit like the one
             // that record describes (docs/compile-reuse.md).
-            if let Some(out) = std::env::var_os("FERROSCRIPT_LAYOUT_OUT") {
-                let previous = match std::env::var_os("FERROSCRIPT_LAYOUT_FROM") {
-                    Some(path) => Some(ferroscript::layout::LayoutRecord::decode(&fs::read(&path).with_context(|| format!("reading {}", Path::new(&path).display()))?)?),
+            if let Some(out) = std::env::var_os("OFFSCRIPT_LAYOUT_OUT") {
+                let previous = match std::env::var_os("OFFSCRIPT_LAYOUT_FROM") {
+                    Some(path) => Some(offscript::layout::LayoutRecord::decode(&fs::read(&path).with_context(|| format!("reading {}", Path::new(&path).display()))?)?),
                     None => None,
                 };
-                let (artifact, record) = ferroscript::units::compile_script_layout_with_hints(&javascript, Default::default(), previous, &hints)?;
+                let (artifact, record) = offscript::units::compile_script_layout_with_hints(&javascript, Default::default(), previous, &hints)?;
                 fs::write(&out, record.encode()?).with_context(|| format!("writing {}", Path::new(&out).display()))?;
                 return Ok(artifact);
             }
-            return ferroscript::units::compile_script_with_hints(&javascript, Default::default(), &hints);
+            return offscript::units::compile_script_with_hints(&javascript, Default::default(), &hints);
         }
-        ferroscript::compile_javascript_with_hints(
+        offscript::compile_javascript_with_hints(
             &javascript,
-            ferroscript::JavascriptOptions {
+            offscript::JavascriptOptions {
                 regexp_engine: self.regexp_engine.unwrap_or_default(),
                 normalizer: self.normalizer.unwrap_or_default(),
                     web_linking: self.web_linking.unwrap_or_default(),
@@ -628,7 +628,7 @@ impl Options {
     fn wasm(&self) -> Result<Vec<u8>> {
         if self.is_wasm() {
             let wasm = fs::read(self.input.as_ref().unwrap())?;
-            ferroscript::script_sources::load_embedded(&wasm)?;
+            offscript::script_sources::load_embedded(&wasm)?;
             Ok(wasm)
         } else {
             Ok(self.compile(None)?.wasm)
@@ -648,9 +648,9 @@ pub fn run() -> Result<()> {
     }
     if command == "--version" || command == "-V" {
         println!(
-            "ferroscript {} (TypeScript {}; Wasmtime 50.0.0; HTTP {})",
+            "offscript {} (TypeScript {}; Wasmtime 50.0.0; HTTP {})",
             env!("CARGO_PKG_VERSION"),
-            ferroscript::typescript_version(),
+            offscript::typescript_version(),
             if cfg!(feature = "http") {
                 "enabled"
             } else {
@@ -666,7 +666,7 @@ pub fn run() -> Result<()> {
     // These commands need only Wasm: modules are encoded without printing
     // their code (the REPL and servers read the text).
     if matches!(command.as_str(), "compile" | "run" | "test262") {
-        ferroscript::set_wat_text(false);
+        offscript::set_wat_text(false);
     }
     if command == "test262" {
         let operation = args.next().context("expected test262 compile|run|preflight|batch")?;
@@ -676,13 +676,13 @@ pub fn run() -> Result<()> {
                 let output = args.next().context("expected output Wasm path")?;
                 ensure!(args.next().is_none(), "unexpected test262 argument");
                 let request =
-                    serde_json::from_slice::<ferroscript::conformance::Request>(&fs::read(input)?)?;
+                    serde_json::from_slice::<offscript::conformance::Request>(&fs::read(input)?)?;
                 // The module is run by another process, which has no other
                 // copy of the test's text for Function.prototype.toString,
                 // nor a lazily compiled unit's descriptors.
-                ferroscript::script_sources::set_embedding(true);
-                ferroscript::lazy::set_out_of_process();
-                match ferroscript::conformance::compile(&request) {
+                offscript::script_sources::set_embedding(true);
+                offscript::lazy::set_out_of_process();
+                match offscript::conformance::compile(&request) {
                     Ok(Ok(artifact)) => {
                         fs::write(output, artifact.wasm)?;
                         serde_json::json!({"protocol":1,"phase":"compile","status":"pass","error_type":null,"stdout":""})
@@ -696,32 +696,32 @@ pub fn run() -> Result<()> {
             "run" => {
                 ensure!(args.next().is_none(), "unexpected test262 argument");
                 let wasm = fs::read(input)?;
-                ferroscript::script_sources::load_embedded(&wasm)?;
-                serde_json::to_value(ferroscript::conformance::execute(&wasm)?)?
+                offscript::script_sources::load_embedded(&wasm)?;
+                serde_json::to_value(offscript::conformance::execute(&wasm)?)?
             }
             "preflight" => {
                 ensure!(args.next().is_none(), "unexpected test262 argument");
-                let requests = serde_json::from_slice::<Vec<ferroscript::conformance::Request>>(
+                let requests = serde_json::from_slice::<Vec<offscript::conformance::Request>>(
                     &fs::read(input)?,
                 )?;
-                serde_json::to_value(ferroscript::conformance::preflight_batch(&requests)?)?
+                serde_json::to_value(offscript::conformance::preflight_batch(&requests)?)?
             }
             "batch" => {
                 ensure!(args.next().is_none(), "unexpected test262 argument");
-                let requests = serde_json::from_slice::<Vec<ferroscript::conformance::Request>>(&fs::read(input)?)?;
-                if let Some(outcomes) = ferroscript::conformance::execute_units(&requests)? {
+                let requests = serde_json::from_slice::<Vec<offscript::conformance::Request>>(&fs::read(input)?)?;
+                if let Some(outcomes) = offscript::conformance::execute_units(&requests)? {
                     println!("{}", serde_json::to_string(&outcomes)?);
                     return Ok(());
                 }
-                let wasm = ferroscript::conformance::compile_batch(&requests).map_err(|error| {
-                    eprintln!("FERROSCRIPT_TEST262_BATCH_COMPILE_ERROR");
+                let wasm = offscript::conformance::compile_batch(&requests).map_err(|error| {
+                    eprintln!("OFFSCRIPT_TEST262_BATCH_COMPILE_ERROR");
                     error
                 })?.wasm;
                 let count = requests.len();
                 drop(requests);
-                let outcomes = ferroscript::conformance::execute_batch(&wasm, count).map_err(|error| {
-                    if ferroscript::conformance::is_batch_module_compilation_error(&error) {
-                        eprintln!("FERROSCRIPT_TEST262_BATCH_COMPILE_ERROR");
+                let outcomes = offscript::conformance::execute_batch(&wasm, count).map_err(|error| {
+                    if offscript::conformance::is_batch_module_compilation_error(&error) {
+                        eprintln!("OFFSCRIPT_TEST262_BATCH_COMPILE_ERROR");
                     }
                     error
                 })?;
@@ -736,7 +736,7 @@ pub fn run() -> Result<()> {
         if command.ends_with(".ts") {
             return comparison::run(std::iter::once(command).chain(args));
         }
-        bail!("unknown command {command}; see ferroscript --help");
+        bail!("unknown command {command}; see offscript --help");
     }
     let args: Vec<_> = args.collect();
     if args.iter().any(|s| s == "--help" || s == "-h") {
@@ -744,19 +744,19 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
     let options = Options::parse(&command, args.into_iter())?;
-    if let Some(enabled) = options.eval_tier0 { ferroscript::set_eval_tier0_enabled(enabled); }
-    ferroscript::script_sources::set_embedding(options.embed_source);
+    if let Some(enabled) = options.eval_tier0 { offscript::set_eval_tier0_enabled(enabled); }
+    offscript::script_sources::set_embedding(options.embed_source);
     if matches!(command.as_str(), "run" | "repl" | "serve") {
-        ferroscript::intl_use_system_locale();
+        offscript::intl_use_system_locale();
     }
     match command.as_str() {
         "run" => {
-            ferroscript::load_timings::start();
+            offscript::load_timings::start();
             // Stack traces name the script by its path (docs/error-stack.md).
             if let Some(path) = options.input.as_ref().filter(|_| !options.is_wasm()) {
-                ferroscript::script_sources::name_file(path);
+                offscript::script_sources::name_file(path);
             }
-            let run_options = || ferroscript::RunOptions {
+            let run_options = || offscript::RunOptions {
                 initial_heap_bytes: Some(options.heap),
                 fuel: options.fuel,
                 stream_output: true,
@@ -774,7 +774,7 @@ pub fn run() -> Result<()> {
                         // Each named by its path, as a single script is.
                         let shown = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
                         fs::read_to_string(path)
-                            .map(|text| ferroscript::script_sources::register_owned_named(text, &shown.display().to_string()))
+                            .map(|text| offscript::script_sources::register_owned_named(text, &shown.display().to_string()))
                             .with_context(|| format!("reading {}", path.display()))
                     })
                     .collect::<Result<Vec<_>>>()?;
@@ -791,14 +791,14 @@ pub fn run() -> Result<()> {
                     .zip(&options.page)
                     .map(|(text, (_, inline))| {
                         if *inline {
-                            ferroscript::PageScript::Inline(text)
+                            offscript::PageScript::Inline(text)
                         } else {
                             next += 1;
-                            ferroscript::PageScript::External(next - 1)
+                            offscript::PageScript::External(next - 1)
                         }
                     })
                     .collect();
-                ferroscript::run_page(&external, &order, run_options())?;
+                offscript::run_page(&external, &order, run_options())?;
                 return Ok(());
             }
             // Native source gets its own cache domain. Invalid combinations
@@ -812,21 +812,21 @@ pub fn run() -> Result<()> {
                 let path = options.input.as_ref().context("missing input")?;
                 let source = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
                 if options.link_explicit {
-                    ferroscript::run_native_program(&source, options.link_runtime, run_options())
+                    offscript::run_native_program(&source, options.link_runtime, run_options())
                 } else {
-                    ferroscript::run_native_program_auto(&source, run_options())
+                    offscript::run_native_program_auto(&source, run_options())
                 }.context("native TypeScript compilation/execution (use --mode js explicitly for the broader checked mode)")?;
                 return Ok(());
             }
             if options.lazy && options.is_module() {
-                let mut lazy = ferroscript::lazy::LazyOptions::from_env()?;
+                let mut lazy = offscript::lazy::LazyOptions::from_env()?;
                 if options.tiered {
                     lazy.tier_threshold = Some(lazy.tier_threshold.unwrap_or(1000));
                     lazy.batch_bytes = 1;
                 }
-                let wasm = ferroscript::timings::time("compile", || options.wasm())?;
-                ferroscript::load_timings::mark("ferroscript");
-                ferroscript::run_module_graph(&wasm, run_options(), lazy)?;
+                let wasm = offscript::timings::time("compile", || options.wasm())?;
+                offscript::load_timings::mark("offscript");
+                offscript::run_module_graph(&wasm, run_options(), lazy)?;
                 return Ok(());
             }
             // A cached visit: the script's native code is mapped by its text.
@@ -836,42 +836,42 @@ pub fn run() -> Result<()> {
             // its text and the lazy configuration.
             if options.lazy && options.cacheable_script_lazy()? {
                 let text = fs::read_to_string(options.input.as_ref().unwrap())?;
-                let mut lazy = ferroscript::lazy::LazyOptions::from_env()?;
+                let mut lazy = offscript::lazy::LazyOptions::from_env()?;
                 if options.tiered {
                     lazy.tier_threshold = Some(lazy.tier_threshold.unwrap_or(1000));
                     lazy.batch_bytes = 1;
                 }
-                ferroscript::run_lazy_program_owned_with_reclaimers(text, &lazy, run_options(),
-                    Some(ferroscript::native_allocator::release_unused_memory_for_startup),
-                    Some(ferroscript::native_allocator::release_all_unused_memory))?;
+                offscript::run_lazy_program_owned_with_reclaimers(text, &lazy, run_options(),
+                    Some(offscript::native_allocator::release_unused_memory_for_startup),
+                    Some(offscript::native_allocator::release_all_unused_memory))?;
                 return Ok(());
             }
             // A program compiled lazily otherwise runs only in this process:
             // its unit is not kept by source.
-            let source = if options.lazy || ferroscript::lazy::forced() {
+            let source = if options.lazy || offscript::lazy::forced() {
                 None
             } else {
-                options.cacheable_script()?.map(ferroscript::script_sources::register_owned)
+                options.cacheable_script()?.map(offscript::script_sources::register_owned)
             };
             if let Some(source) = &source {
-                if ferroscript::run_cached_program(&[source], Default::default(), run_options())?.is_some() {
+                if offscript::run_cached_program(&[source], Default::default(), run_options())?.is_some() {
                     return Ok(());
                 }
             }
-            let wasm = ferroscript::timings::time("compile", || options.wasm())?;
-            ferroscript::load_timings::mark("ferroscript");
+            let wasm = offscript::timings::time("compile", || options.wasm())?;
+            offscript::load_timings::mark("offscript");
             let keyed = source.as_deref().filter(|_| options.plain_script.get());
             let keyed_sources = keyed.map(|source| [source]);
-            ferroscript::run_program_for(
+            offscript::run_program_for(
                 &wasm,
-                keyed_sources.as_ref().map(|sources| (&sources[..], ferroscript::JavascriptOptions::default())),
+                keyed_sources.as_ref().map(|sources| (&sources[..], offscript::JavascriptOptions::default())),
                 run_options(),
             )?;
             Ok(())
         }
         "compile" => {
             if !options.lazy {
-                ferroscript::lazy::set_out_of_process();
+                offscript::lazy::set_out_of_process();
             }
             let input = options.input.as_ref().unwrap();
             let output = options
@@ -883,10 +883,10 @@ pub fn run() -> Result<()> {
                     && !(output.exists() && fs::canonicalize(input)? == fs::canonicalize(&output)?),
                 "output must not overwrite the source file"
             );
-            let artifact = ferroscript::timings::time("compile", || options.compile(Some(&output)))?;
-            let engine = wasmtime::Engine::new(&ferroscript::runtime_config())
+            let artifact = offscript::timings::time("compile", || options.compile(Some(&output)))?;
+            let engine = wasmtime::Engine::new(&offscript::runtime_config())
                 .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-            ferroscript::timings::time("validate", || wasmtime::Module::validate(&engine, &artifact.wasm))
+            offscript::timings::time("validate", || wasmtime::Module::validate(&engine, &artifact.wasm))
                 .map_err(|e| anyhow::anyhow!("Wasm validation: {e:#}"))?;
             fs::write(&output, &artifact.wasm)
                 .with_context(|| format!("writing {}", output.display()))?;
@@ -901,21 +901,21 @@ pub fn run() -> Result<()> {
 
 #[cfg(not(feature = "http"))]
 fn serve(_: Options) -> Result<()> {
-    bail!("HTTP requires building ferroscript with --features http")
+    bail!("HTTP requires building offscript with --features http")
 }
 
 #[cfg(feature = "http")]
 fn serve(options: Options) -> Result<()> {
     let wasm = options.wasm()?;
-    let engine = ferroscript::http::prepared::engine_with_gc_heap(Some(options.heap))?;
+    let engine = offscript::http::prepared::engine_with_gc_heap(Some(options.heap))?;
     let module = wasmtime::Module::new(&engine, &wasm).map_err(|e| anyhow::anyhow!("{e:#}"))?;
     ensure!(
         module
             .exports()
-            .any(|e| e.name() == "ferroscript.http.dispatch"),
+            .any(|e| e.name() == "offscript.http.dispatch"),
         "expected an HTTP artifact; compile with --runtime http, or use run for a script"
     );
-    let config = ferroscript::http::ServerConfig {
+    let config = offscript::http::ServerConfig {
         listen: options.listen,
         workers: options.workers,
         max_requests: options.max_requests,
@@ -933,11 +933,11 @@ fn serve(options: Options) -> Result<()> {
         .worker_threads(2)
         // Workers and the blocking pool compile modules and start guest
         // threads; Tokio's default is 2 MiB (docs/stack-overflow.md).
-        .thread_stack_size(ferroscript::GUEST_THREAD_STACK_BYTES)
+        .thread_stack_size(offscript::GUEST_THREAD_STACK_BYTES)
         .enable_all()
         .build()?
         .block_on(async {
-            let server = ferroscript::http::start(config).await?;
+            let server = offscript::http::start(config).await?;
             eprintln!(
                 "Listening on http://{} ({} worker(s))",
                 server.address, options.workers

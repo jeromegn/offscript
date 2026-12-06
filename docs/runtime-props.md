@@ -31,7 +31,7 @@ Where the replacer and reviver passes go (perf, s7len2):
   fs_scalar_fallback / fs_call_scalar_explicit (13% of the replacer pass):
   they are not scalar-lowered in the runtime build, although the same code
   in a user script is (fs_scalar_body_encode-3). Cause not found: the units
-  dump (FERROSCRIPT_UNITS_DUMP) has no runtime JS built-ins to inspect.
+  dump (OFFSCRIPT_UNITS_DUMP) has no runtime JS built-ins to inspect.
 - Replacer pass: fs_string_write 12% (template concat 41%, json_quote
   30%, join 27%), invoke of the replacer, Object.keys, `append` through
   define_array_data_property.
@@ -53,8 +53,8 @@ per-helper columns come from 997 Hz instruction sampling.
 
 Per-helper sampling is noisy for small workloads (skid piles samples on
 stall points); judge by exact process counts. The loop strips
-`FERROSCRIPT_*` from workloads, so switches must be compiled in.
-`FERROSCRIPT_UNITS_DUMP=DIR` (with a fresh `FERROSCRIPT_CACHE_DIR`) writes
+`OFFSCRIPT_*` from workloads, so switches must be compiled in.
+`OFFSCRIPT_UNITS_DUMP=DIR` (with a fresh `OFFSCRIPT_CACHE_DIR`) writes
 units' WAT; `objdump -d --disassemble='wasm[0]::function[N]::NAME'` on the
 precompiled runtime `.cwasm` (several per dir; pick the one with the
 symbol) shows Cranelift's code. Tools under target/props (not committed):

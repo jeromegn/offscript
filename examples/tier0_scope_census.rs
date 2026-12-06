@@ -13,7 +13,7 @@ struct Row {
     arrow: bool,
 }
 fn main() -> Result<()> {
-    ferroscript::with_guest_stack(run)
+    offscript::with_guest_stack(run)
 }
 fn run() -> Result<()> {
     let path = std::env::args().nth(1).context("source.js")?;

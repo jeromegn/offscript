@@ -14,7 +14,7 @@ with no status changes. The fixed core and Annex B sample also had no status
 changes and remained at 462/559 passes. These are targeted regression checks,
 not an overall ECMAScript coverage figure.
 
-A Ferro-only guest-timed probe used precompiled Wasm, two warmups and three
+A Offscript-only guest-timed probe used precompiled Wasm, two warmups and three
 alternating measured pairs. Array-like and iterable conversions at 16 and 512
 items produced matching checksums and values. Guest times ranged from 0–2 ms
 for small workloads and 7–12 ms for large workloads; no apparent slowdown was

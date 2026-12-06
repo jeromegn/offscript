@@ -4,7 +4,7 @@ Lane: Temporal. Status: implemented; every `built-ins/Temporal` directory
 passes except two files that fail on the runtime's `Number(string)` (see
 "Results").
 
-Ferroscript implements the `Temporal` built-ins as the pinned Test262
+Offscript implements the `Temporal` built-ins as the pinned Test262
 (`d53ebc8`) expects them, with the ISO 8601 calendar only (this suite has no
 `intl402`). Like the RegExp engine (docs/regexp-engine.md) and the Unicode
 normalizer (docs/string-normalize.md), the date and time arithmetic is a
@@ -20,7 +20,7 @@ program compiles to the same bytes as before.
 | Engine: temporal_rs 0.2.6 behind a call interface | `crates/temporal`, built by `scripts/build-temporal.sh` into `src/temporal.wasm` | linked by `regex_engine::link` under `fs-temporal:` |
 | JavaScript layer: constructors, prototypes, conversions, property bags, options | `src/temporal.js` | lowered as a prelude after the other preludes (it extends `Date.prototype`) and before the program |
 | Natives on `__es`, record type, placeholder memory, engine stubs, host imports | `src/temporal.rs` (`install`) | installed from `ecmascript::install` |
-| Host time zones and clock (`ferroscript:temporal` imports) | `src/temporal.rs` (`link_host`), registered in `host::linker` | every host built on `host::linker`: `run`, the Test262 executor, the REPL |
+| Host time zones and clock (`offscript:temporal` imports) | `src/temporal.rs` (`link_host`), registered in `host::linker` | every host built on `host::linker`: `run`, the Test262 executor, the REPL |
 
 The three program-side pieces are present together or not at all, decided
 before lowering by `WasmTranslator::may_use_temporal`:
@@ -33,7 +33,7 @@ before lowering by `WasmTranslator::may_use_temporal`:
   Temporal, and units carry none of it. Its manifest and the unit baseline
   include the installer's data and functions like any other installer's.
 
-`FERROSCRIPT_TEMPORAL_REASONS=1` prints why a program got Temporal, and the
+`OFFSCRIPT_TEMPORAL_REASONS=1` prints why a program got Temporal, and the
 WAT starts with `;; Temporal: linked` or `omitted`.
 
 ## The engine
@@ -118,7 +118,7 @@ these imports, which the engine declares (`crates/temporal/zones.rs`) and
 the linker resolves to the runtime's own imports of the same names, so a
 linked module imports nothing new for them:
 
-| Import (`ferroscript:temporal`) | Meaning |
+| Import (`offscript:temporal`) | Meaning |
 | --- | --- |
 | `tz_get(name, length) -> id` | the host's id of a zone named in any ASCII case, or -1 |
 | `tz_name(id, out, capacity) -> length` | its case-normalized identifier (UTF-8) |
@@ -130,7 +130,7 @@ linked module imports nothing new for them:
 | `system_time_zone(out, capacity) -> length` | the host's time zone identifier; empty for UTC |
 
 Outputs are written to the engine's memory, which the runtime exports as
-`ferroscript.temporal.memory`. Host ids are indices into a per-store table,
+`offscript.temporal.memory`. Host ids are indices into a per-store table,
 so records may hold them for the store's life. The engine implements
 temporal_rs's `TimeZoneProvider` over these calls (transitions are whole
 seconds, so it passes floored or ceiled seconds).
@@ -286,7 +286,7 @@ Recorded from the user's choices (2026-10-30):
    engines are to be loaded when a program first reaches them; the RegExp
    lane is building that on `agent/lazy-engines` (RegExp, the normalizer and
    Temporal), which is expected to move `crates/temporal` behind its
-   interface (the `fs_temporal_*` stubs and the `ferroscript:temporal`
+   interface (the `fs_temporal_*` stubs and the `offscript:temporal`
    imports).
 3. **Named time zones are host-provided** (no embedded tzdb) and the
    calendar is ISO 8601 only, with the calendar field kept for ICU4X

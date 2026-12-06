@@ -307,7 +307,7 @@
     "samples": 1,
     "top_leaves": [
      [
-      "<wasmtime::runtime::externals::global::Global>::get::<&mut wasmtime::runtime::store::Store<ferroscript::host::Host>>",
+      "<wasmtime::runtime::externals::global::Global>::get::<&mut wasmtime::runtime::store::Store<offscript::host::Host>>",
       1
      ]
     ]

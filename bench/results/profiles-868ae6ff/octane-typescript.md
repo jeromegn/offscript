@@ -3,7 +3,7 @@
 | % of samples | object | symbol |
 | ---: | --- | --- |
 | 19.81 | Wasm | `fs_read_named_property_at` |
-| 7.72 | ferroscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
+| 7.72 | offscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
 | 6.16 | Wasm | `set_property_value_at` |
 | 5.30 | Wasm | `fs_read_method_at` |
 | 3.65 | Wasm | `fs_scalar_body_String_charCodeAt` |

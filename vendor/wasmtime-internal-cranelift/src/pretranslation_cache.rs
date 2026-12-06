@@ -127,11 +127,11 @@ impl Metadata {
         // VMFunctionImport slot. It does not read VMFuncRef placement. Keeping
         // escape layout here would invalidate every escaping function whenever
         // an unrelated defined global moves the func_refs array.
-        // Ferroscript: calls to the bulk-search functions translate to the
-        // search (`ferroscript_array_search_functions`), so that is part of
+        // Offscript: calls to the bulk-search functions translate to the
+        // search (`offscript_array_search_functions`), so that is part of
         // the callee's fingerprint.
-        let searches = crate::func_environ::ferroscript_array_search_functions(t, types);
-        let codecs = crate::func_environ::ferroscript_codec_functions(t, types);
+        let searches = crate::func_environ::offscript_array_search_functions(t, types);
+        let codecs = crate::func_environ::offscript_codec_functions(t, types);
         let functions: Vec<_> = m
             .functions
             .iter()
@@ -304,7 +304,7 @@ pub(crate) fn inlining_key(
         .get_or_init(|| {
             let mut hash = Sha256::new();
             hash.update(Sha256::digest(t.wasm));
-            hash.update([types.ferroscript_author_gc_enabled() as u8]);
+            hash.update([types.offscript_author_gc_enabled() as u8]);
             // Module preparation can depend on engine settings outside Tunables,
             // e.g. the guaranteed dense-image size. Hash its *result*, including
             // segment remapping and all canonical types, rather than assuming that
@@ -390,12 +390,12 @@ pub(crate) fn engine_key(compiler: &Compiler, emit_debug_checks: bool) -> Key {
     let mut hash = HashState(Sha256::new());
     // The diagnostic fallback changes direct-call lowering even with module-
     // wide inlining, whose exact-module key does not use callee metadata.
-    crate::func_environ::ferroscript_codec_bulk_enabled().hash(&mut hash);
+    crate::func_environ::offscript_codec_bulk_enabled().hash(&mut hash);
     // A separate namespace and exact vendored compiler/runtime ABI revision.
-    hash.write(b"ferroscript.pretranslation.v2\0");
+    hash.write(b"offscript.pretranslation.v2\0");
     hash.write(include_bytes!(concat!(
         env!("OUT_DIR"),
-        "/ferroscript-cache-build-key"
+        "/offscript-cache-build-key"
     )));
     isa.name().hash(&mut hash);
     isa.triple().hash(&mut hash);
@@ -424,7 +424,7 @@ pub(crate) fn key(
         .as_ref()?;
     let mut h = Sha256::new();
     h.update(engine);
-    h.update([types.ferroscript_author_gc_enabled() as u8]);
+    h.update([types.offscript_author_gc_enabled() as u8]);
     h.update(t.module_index().as_u32().to_le_bytes());
     h.update(meta.functions.get(func.as_u32() as usize)?);
     let mut scan = Scan { meta, h };

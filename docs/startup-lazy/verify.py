@@ -7,7 +7,7 @@ resource.setrlimit(resource.RLIMIT_STACK,(16<<20,resource.getrlimit(resource.RLI
 for key,row in x['rows'].items():
  program,variant=key.split('/');name,mode=program.split('-');binary=str(ROOT/'target/startup-lazy/bin/experiment-final')
  cmd=['taskset','-c','3',binary,'run',*(['--tiered'] if mode=='tiered' else []),str(PROGRAMS[name])]
- r=subprocess.run(cmd,env={**os.environ,'FERROSCRIPT_CACHE_DIR':row['cache'],**row['env']},stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=240)
+ r=subprocess.run(cmd,env={**os.environ,'OFFSCRIPT_CACHE_DIR':row['cache'],**row['env']},stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=240)
  out[key]={'status':r.returncode,'stdout':r.stdout.decode(),'stderr':r.stderr.decode()}
  if r.returncode:raise RuntimeError((key,out[key]))
  controls={k.split('/')[0]:v for k,v in out.items() if k.endswith('/control')}

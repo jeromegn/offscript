@@ -334,7 +334,7 @@ pub(crate) fn place_read_sites(module: &mut WatModule, functions: &[String], sta
     // phase never renames functions, so reject known-absent names once. Keep
     // the original lookup for present names, including its alias/rename rules.
     // Profiling opt-out changes only lookup work, never the emitted artifact.
-    let present = std::env::var_os("FERROSCRIPT_PROFILE_LINEAR_READ_SITES").is_none().then(|| {
+    let present = std::env::var_os("OFFSCRIPT_PROFILE_LINEAR_READ_SITES").is_none().then(|| {
         module.function_keys().into_iter()
             .map(|key| module.get_function_by_key_unchecked(key).name.clone())
             .collect::<std::collections::HashSet<_>>()

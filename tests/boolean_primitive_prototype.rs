@@ -1,4 +1,4 @@
-use ferroscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
+use offscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
 
 #[test]
 fn primitive_boolean_inherits_and_tostring_tag_getter_receives_box() {

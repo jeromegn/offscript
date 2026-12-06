@@ -8,13 +8,13 @@ mod support;
 #[path = "tier0/helper_counts.rs"]
 mod helper_counts;
 use anyhow::{Context, Result, ensure};
-use ferroscript::{embedding, lazy::LazyOptions, timings, units::{self, Variant}};
+use offscript::{embedding, lazy::LazyOptions, timings, units::{self, Variant}};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use support::{Host, error, linker};
 use wasmtime::{Engine, Module, Store};
 fn main() -> Result<()> {
-    ferroscript::target::on_compiler_thread("tier0-load-cost", |_| run())
+    offscript::target::on_compiler_thread("tier0-load-cost", |_| run())
 }
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
@@ -38,13 +38,13 @@ fn run() -> Result<()> {
             s.lock().unwrap().push(elapsed);
         }
     })));
-    ferroscript::set_wat_text(false);
+    offscript::set_wat_text(false);
     let total = timings::phase("total");
     let bowser = std::env::var("PROBE_CONFIG").is_ok_and(|value| value == "bowser");
     if std::env::var("PROBE_HOST").is_ok_and(|value| value == "cli") {
         ensure!(!bowser, "Bowser configuration uses the embedding probe");
-        let policy = LazyOptions { tier_threshold: Some(ferroscript::tier0::threshold()?.unwrap_or(1000)), batch_bytes: 1, ..Default::default() };
-        let output = ferroscript::run_lazy_program(&source, &policy, Default::default())?;
+        let policy = LazyOptions { tier_threshold: Some(offscript::tier0::threshold()?.unwrap_or(1000)), batch_bytes: 1, ..Default::default() };
+        let output = offscript::run_lazy_program(&source, &policy, Default::default())?;
         drop(total);
         timings::set_phase_observer(None);
         timings::set_phase_completion_observer(None);
@@ -53,25 +53,25 @@ fn run() -> Result<()> {
         return Ok(());
     }
     let (engine, runtime, base) = timings::time("runtime", || -> Result<_> {
-        let mut config = ferroscript::runtime_config();
+        let mut config = offscript::runtime_config();
         config.gc_heap_initial_size(8 << 20);
         if bowser {
             config.consume_fuel(false).epoch_interruption(true)
                 .compiler_inlining(wasmtime::Inlining::No)
                 .gc_heap_initial_size(1 << 20).async_stack_size(8 << 20).max_wasm_stack(4 << 20)
-                .ferroscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
+                .offscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
         }
         let engine = Engine::new(&config).map_err(error)?;
         let runtime = units::runtime(Variant::Script, Default::default())?;
         let base = units::runtime_module(&engine, Variant::Script, Default::default(), &runtime.manifest.id, || Ok(runtime.wasm.clone()))?;
         Ok((engine, runtime, base))
     })?;
-    let threshold = ferroscript::tier0::threshold()?.unwrap_or(1000);
+    let threshold = offscript::tier0::threshold()?.unwrap_or(1000);
     let policy = LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
     let (artifact, frontend) = timings::capture(|| timings::time("frontend", || runtime.compile_lazy_program(&[&source, "__fsDrain();"], &policy)));
     let artifact = artifact?;
     // Match the CLI's default lazy bootstrap: Full is independent of
-    // FERROSCRIPT_QUICK_UNITS, which applies to ordinary program units.
+    // OFFSCRIPT_QUICK_UNITS, which applies to ordinary program units.
     let counted = std::env::var_os("PROBE_HELPER_COUNTS").map(|_| helper_counts::instrument(&artifact.wasm)).transpose()?;
     let wasm = counted.as_ref().map_or(artifact.wasm.as_slice(), |counted| counted.wasm.as_slice());
     let module = timings::time("native", || {
@@ -88,7 +88,7 @@ fn run() -> Result<()> {
         host.state.enable_lazy_profiling(true);
         let mut store = Store::new(&engine, host);
         store.set_epoch_deadline(1);
-        ferroscript::configure_gc_heap(&mut store);
+        offscript::configure_gc_heap(&mut store);
         let (instance, unit) = units::instantiate(&mut store, &linker(&engine)?, &base, &module).map_err(error)?;
         embedding::enable_dynamic(&mut store, instance, Variant::Script, Default::default())?;
         Ok((store, instance, unit))

@@ -14,7 +14,7 @@ import tempfile
 import tomllib
 
 
-MANIFEST = "ferroscript-provenance.json"
+MANIFEST = "offscript-provenance.json"
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -67,7 +67,7 @@ def tree_hashes(root, files=None):
 
 def resolve_archive(package, expected):
     name = f"{package}.crate"
-    directory = os.environ.get("FERROSCRIPT_VENDOR_ARCHIVES")
+    directory = os.environ.get("OFFSCRIPT_VENDOR_ARCHIVES")
     if directory:
         paths = [Path(directory).expanduser().resolve() / name]
     else:
@@ -81,7 +81,7 @@ def resolve_archive(package, expected):
         raise ValueError(f"SHA-256 mismatch for {name}. Expected {expected} in {existing}")
     raise ValueError(
         f"missing offline archive {name}. Put it in Cargo's registry/cache or set "
-        "FERROSCRIPT_VENDOR_ARCHIVES to a directory containing the pinned .crate files"
+        "OFFSCRIPT_VENDOR_ARCHIVES to a directory containing the pinned .crate files"
     )
 
 
@@ -156,7 +156,7 @@ def process(crate, patch_name, source_files, regenerate):
     archive = resolve_archive(pinned, record["archive_sha256"])
     patch = patch_path.read_bytes()
     vendored = tree_hashes(source, source_files)
-    with tempfile.TemporaryDirectory(prefix="ferroscript-vendor-") as directory:
+    with tempfile.TemporaryDirectory(prefix="offscript-vendor-") as directory:
         scratch = Path(directory)
         pristine = extract(archive, scratch / "replay", pinned)
         original = tree_hashes(pristine)

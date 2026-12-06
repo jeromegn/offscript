@@ -37,7 +37,7 @@ pub(super) fn entry_key(engine: &wasmtime::Engine, code: &[u8], full: bool) -> S
         } else {
             format!(
                 "quick-{}",
-                sha256(format!("{:?}", engine.ferroscript_quick_compiler_settings()).as_bytes())
+                sha256(format!("{:?}", engine.offscript_quick_compiler_settings()).as_bytes())
             )
         },
         sha256(code)
@@ -101,7 +101,7 @@ pub(crate) fn precompile_distribution(
                 &template,
             )?;
             for full in [true, false] {
-                if full || engine.ferroscript_has_quick_compiler() {
+                if full || engine.offscript_has_quick_compiler() {
                     crate::precompiled::publish(
                         engine,
                         files,
@@ -334,7 +334,7 @@ fn receipt_name(engine: &wasmtime::Engine, targets: &[crate::RuntimeTarget]) -> 
     let mut identity = format!(
         "{}-{:?}",
         engine_hash(engine),
-        engine.ferroscript_quick_compiler_settings()
+        engine.offscript_quick_compiler_settings()
     );
     for target in targets {
         identity.push_str(&distribution_stem(target.variant, target.options));
@@ -401,7 +401,7 @@ fn discover_ready(
         }
         names.push(template);
         for full in [true, false] {
-            if full || engine.ferroscript_has_quick_compiler() {
+            if full || engine.offscript_has_quick_compiler() {
                 names.push(script_record::native_name(engine, code, full)?);
             }
         }
@@ -535,7 +535,7 @@ pub(crate) fn precompile_private(
                     }
                     metadata_names.push(template_name);
                     for full in [true, false] {
-                        if full || engine.ferroscript_has_quick_compiler() {
+                        if full || engine.offscript_has_quick_compiler() {
                             native(
                                 script_record::native_name(engine, &entry[..end], full).unwrap(),
                                 &mut || prepare_tier0_entry(engine, &runtime, full),

@@ -269,7 +269,7 @@ impl ArrayRef {
     /// Copy packed i16 elements directly within the GC heap. No allocation or
     /// collection occurs while the two object ranges are borrowed.
     #[doc(hidden)]
-    pub fn ferroscript_copy_i16(&self,mut context:impl AsContextMut,target:&Rooted<ArrayRef>,source_start:u32,target_start:u32,count:u32)->Result<()> {
+    pub fn offscript_copy_i16(&self,mut context:impl AsContextMut,target:&Rooted<ArrayRef>,source_start:u32,target_start:u32,count:u32)->Result<()> {
         let mut store=AutoAssertNoGc::new(context.as_context_mut().0);
         ensure!(self.field_ty(&store)?.element_type().is_i16(),"expected packed i16 source");
         let field=target.field_ty(&store)?;ensure!(field.element_type().is_i16()&&field.mutability().is_var(),"expected mutable packed i16 target");
@@ -284,13 +284,13 @@ impl ArrayRef {
     }
     /// Bulk little-endian bytes for a bounded range of a packed i16 array.
     #[doc(hidden)]
-    pub fn ferroscript_i16_bytes(&self,mut context:impl AsContextMut,start:u32,count:u32)->Result<Vec<u8>> {
+    pub fn offscript_i16_bytes(&self,mut context:impl AsContextMut,start:u32,count:u32)->Result<Vec<u8>> {
         let end=start.checked_add(count).context("array range overflow")?;
         self.with_i16_le_range(&mut context,start..end,|bytes|bytes.to_vec())
     }
     /// Bulk write to a mutable packed i16 array, without element boxing.
     #[doc(hidden)]
-    pub fn ferroscript_write_i16_bytes(&self,mut context:impl AsContextMut,start:u32,bytes:&[u8])->Result<()> {
+    pub fn offscript_write_i16_bytes(&self,mut context:impl AsContextMut,start:u32,bytes:&[u8])->Result<()> {
         let mut store=AutoAssertNoGc::new(context.as_context_mut().0);
         let field=self.field_ty(&store)?;ensure!(field.element_type().is_i16()&&field.mutability()==crate::Mutability::Var,"expected mutable packed i16 elements");
         ensure!(bytes.len()%2==0,"invalid i16 byte count");

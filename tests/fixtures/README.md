@@ -10,7 +10,7 @@ Selection:
 - Constructor successes whose protocol is HTTP(S), whose base is absent or
   HTTP(S), and whose expected hostname contains no `xn--` label: 236 cases.
   Five require IDNA processing even though the resulting host is ASCII; these
-  carry `ferroscriptUnsupported: "IDNA"` and must be rejected explicitly.
+  carry `offscriptUnsupported: "IDNA"` and must be rejected explicitly.
 - Setters with an HTTP(S) starting URL and resulting URL, excluding expected
   punycode hosts: 145 cases. Two IDNA cases are explicitly unsupported and must
   leave the URL unchanged. The outer upstream object key becomes `attribute`.
@@ -51,7 +51,7 @@ is stored compactly (one exercise per line).
 `http-slice.expected.json` using Deno 2.8.0. These cover signed zero, NaN,
 infinities, coercion order and errors, UTF-16 boundaries, and public-method
 overrides. The extrema fixture classifies the exact value `1e300` as `large`
-to avoid depending on Ferroscript's existing large-number formatting bug.
+to avoid depending on Offscript's existing large-number formatting bug.
 
 `http-url-host.js` / `exerciseURLHost` adds 193 Deno 2.8.0 cases for IPv4
 decimal/octal/hex forms, overflow, numeric/domain suffix classification,

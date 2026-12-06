@@ -71,7 +71,7 @@ struct EngineInner {
     tunables: Tunables,
     #[cfg(any(feature = "cranelift", feature = "winch"))]
     compiler: Option<LazyCompiler>,
-    /// Ferroscript: see `Config::ferroscript_quick_compiler`.
+    /// Offscript: see `Config::offscript_quick_compiler`.
     #[cfg(any(feature = "cranelift", feature = "winch"))]
     quick_compiler: Option<LazyCompiler>,
     #[cfg(all(feature = "stack-switching", any(feature = "cranelift", feature = "winch")))]
@@ -748,7 +748,7 @@ impl Engine {
 
     /// Whether native compilation has initialized any backend. Metadata,
     /// compatibility hashing, deserialization and config getters do not do so.
-    pub fn ferroscript_compiler_initialized(&self) -> bool {
+    pub fn offscript_compiler_initialized(&self) -> bool {
         let ordinary = self.inner.compiler.iter().chain(self.inner.quick_compiler.iter())
             .any(|c| c.compiler.get().is_some());
         #[cfg(feature = "stack-switching")]
@@ -758,8 +758,8 @@ impl Engine {
         ordinary || owned
     }
 
-    /// Ferroscript: the compiler for a module, its quick one when `quick`
-    /// and the engine has one (`Config::ferroscript_quick_compiler`).
+    /// Offscript: the compiler for a module, its quick one when `quick`
+    /// and the engine has one (`Config::offscript_quick_compiler`).
     pub(crate) fn try_compiler_for(&self, quick: bool) -> Result<&dyn wasmtime_environ::Compiler> {
         match &self.inner.quick_compiler {
             Some(compiler) if quick => compiler.get(),
@@ -795,17 +795,17 @@ impl Engine {
             state.adapters.lock().iter().any(|weak| weak.as_ptr() == Arc::as_ptr(code)))
     }
 
-    /// Ferroscript: whether modules compiled with
-    /// [`CodeBuilder::ferroscript_quick`](crate::CodeBuilder::ferroscript_quick)
-    /// get the quick compiler (`Config::ferroscript_quick_compiler`).
-    pub fn ferroscript_has_quick_compiler(&self) -> bool {
+    /// Offscript: whether modules compiled with
+    /// [`CodeBuilder::offscript_quick`](crate::CodeBuilder::offscript_quick)
+    /// get the quick compiler (`Config::offscript_quick_compiler`).
+    pub fn offscript_has_quick_compiler(&self) -> bool {
         self.inner.quick_compiler.is_some()
     }
 
-    /// Ferroscript: the resolved quick compiler settings, which deliberately
+    /// Offscript: the resolved quick compiler settings, which deliberately
     /// do not participate in `precompile_compatibility_hash`. An embedder
     /// caching quick native modules must distinguish these settings itself.
-    pub fn ferroscript_quick_compiler_settings(
+    pub fn offscript_quick_compiler_settings(
         &self,
     ) -> Option<(crate::OptLevel, crate::RegallocAlgorithm)> {
         self.inner.config.quick_compiler

@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript_with_options, execute_javascript, JavascriptOptions};
+use offscript::{compile_javascript_with_options, execute_javascript, JavascriptOptions};
 
 #[test]
 fn annex_b_string_html_methods() {

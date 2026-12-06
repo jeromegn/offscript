@@ -120,7 +120,7 @@ fn property_check() -> mutatis::check::Check {
     check
 }
 
-/// Ferroscript: small integers as immediate Numbers.
+/// Offscript: small integers as immediate Numbers.
 ///
 /// The Number type is the final struct with one immutable `f64` field and
 /// no supertype. With this on, a reference whose low two bits are `10` is a
@@ -129,11 +129,11 @@ fn property_check() -> mutatis::check::Check {
 /// set, so the pattern is free, and every existing `i31` value keeps its
 /// meaning. Creating a Number that is such an integer yields the immediate;
 /// type tests, casts and the field's read accept both forms.
-/// `FERROSCRIPT_SMALL_INTEGERS=0` turns it off (measurement; not part of any
+/// `OFFSCRIPT_SMALL_INTEGERS=0` turns it off (measurement; not part of any
 /// cache key).
-pub fn ferroscript_small_integers() -> bool {
+pub fn offscript_small_integers() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("FERROSCRIPT_SMALL_INTEGERS").as_deref() != Ok("0"))
+    *ENABLED.get_or_init(|| std::env::var("OFFSCRIPT_SMALL_INTEGERS").as_deref() != Ok("0"))
 }
 
 /// An immediate Number's low bits, under `SMALL_INTEGER_MASK`.
@@ -144,8 +144,8 @@ pub const SMALL_INTEGER_MASK: u32 = 0b11;
 /// SMALL_INTEGER_BIAS`.
 pub const SMALL_INTEGER_BIAS: i32 = 1 << 29;
 
-/// Whether `ty` is the Number type of [`ferroscript_small_integers`].
-pub fn ferroscript_is_number_type(ty: &WasmSubType) -> bool {
+/// Whether `ty` is the Number type of [`offscript_small_integers`].
+pub fn offscript_is_number_type(ty: &WasmSubType) -> bool {
     ty.is_final
         && ty.supertype.is_none()
         && !ty.composite_type.shared

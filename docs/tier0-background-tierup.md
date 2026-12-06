@@ -57,16 +57,16 @@ The manual unindexed queue still installs only between turns.
 
 CLI controls:
 
-- `FERROSCRIPT_TIER_THREADS`: 1–32 workers, default compiler budget capped at 2;
-  zero/unset uses automatic selection. `FERROSCRIPT_COMPILER_THREADS` retains its
+- `OFFSCRIPT_TIER_THREADS`: 1–32 workers, default compiler budget capped at 2;
+  zero/unset uses automatic selection. `OFFSCRIPT_COMPILER_THREADS` retains its
   existing role as the per-frontend-pass budget and supplies the default cap.
-- `FERROSCRIPT_TIER_DETERMINISTIC=1`: one worker, waiting for outstanding work
+- `OFFSCRIPT_TIER_DETERMINISTIC=1`: one worker, waiting for outstanding work
   at the next host safe point (also enforced by the managed API). This exercises
   the same installation path with
   reproducible dispatch order for regression tests.
-- `FERROSCRIPT_TIER_ASYNC=0`: diagnostic synchronous comparison for `--tiered`.
+- `OFFSCRIPT_TIER_ASYNC=0`: diagnostic synchronous comparison for `--tiered`.
   `=1` enables managed workers for embedding/test harnesses at `enable_dynamic`.
-- `FERROSCRIPT_TIER_CPUS=12,13` (Linux): optional worker affinity, one listed
+- `OFFSCRIPT_TIER_CPUS=12,13` (Linux): optional worker affinity, one listed
   CPU per worker, round robin; the guest thread keeps its original affinity.
 
 Large uncached CLI preparations carry their existing native-view allocator
@@ -81,7 +81,7 @@ the deferred native-view callback.
 `run_lazy_program_with_reclaimers` and its owned variant can therefore invoke
 the second callback on a managed compiler thread. Use a process-wide unused-page
 release when the reserve belongs to another thread. The managed embedding API
-continues to leave allocator policy to the host. `FERROSCRIPT_LOAD_TIMINGS=1`
+continues to leave allocator policy to the host. `OFFSCRIPT_LOAD_TIMINGS=1`
 adds worker-start, frontend-done, native-done and turn-drained memory snapshots;
 these diagnostics are excluded from timed measurements.
 
@@ -124,7 +124,7 @@ match result {
 }
 ```
 
-`request.compile` runs the Ferroscript frontend on the compiler-thread stack and
+`request.compile` runs the Offscript frontend on the compiler-thread stack and
 calls the supplied native compiler on the worker. No Store, Caller, instance,
 GC root or browser capability crosses threads. Requests share immutable Program
 and canonical-name snapshots. Generated code relocates new data and table indices

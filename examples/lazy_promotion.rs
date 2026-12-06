@@ -3,7 +3,7 @@
 //! separately. The bounded native cache models an embedding host, not CLI disk
 //! caching; no native artifact is deserialized and no guest state is shared.
 use anyhow::{Context, Result, ensure};
-use ferroscript::{
+use offscript::{
     embedding,
     lazy::{EagerProfile, LazyOptions},
     units::{self, Variant},
@@ -33,10 +33,10 @@ struct Host {
     native_ms: f64,
 }
 impl embedding::Host for Host {
-    fn ferroscript(&self) -> &embedding::State {
+    fn offscript(&self) -> &embedding::State {
         &self.state
     }
-    fn ferroscript_mut(&mut self) -> &mut embedding::State {
+    fn offscript_mut(&mut self) -> &mut embedding::State {
         &mut self.state
     }
     fn runtime_charge(&mut self, _: usize) -> wasmtime::Result<()> {
@@ -145,15 +145,15 @@ fn linker(engine: &Engine) -> Result<Linker<Host>> {
     Ok(linker)
 }
 fn main() -> Result<()> {
-    ferroscript::with_guest_stack(measure)
+    offscript::with_guest_stack(measure)
 }
 fn measure() -> Result<()> {
     let path = std::env::args()
         .nth(1)
         .context("usage: lazy_promotion SOURCE.js")?;
     let source = std::fs::read_to_string(&path)?;
-    ferroscript::set_wat_text(false);
-    let mut config = ferroscript::runtime_config();
+    offscript::set_wat_text(false);
+    let mut config = offscript::runtime_config();
     config.compiler_inlining(wasmtime::Inlining::No);
     let engine = Engine::new(&config).map_err(error)?;
     let start = Instant::now();

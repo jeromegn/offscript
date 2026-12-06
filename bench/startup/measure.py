@@ -22,9 +22,9 @@ a = p.parse_args()
 a.out.mkdir(parents=True, exist_ok=True)
 source = a.out.resolve() / 'empty.js'
 source.write_text('')
-env = dict(os.environ, FERROSCRIPT_PRECOMPILED_DIR=str(a.runtime.resolve()),
-           TMPDIR=str(a.out.resolve()), FERROSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1')
-for key in ('FERROSCRIPT_LOAD_TIMINGS', 'FERROSCRIPT_TIMINGS', 'FERROSCRIPT_PERF_MAP'):
+env = dict(os.environ, OFFSCRIPT_PRECOMPILED_DIR=str(a.runtime.resolve()),
+           TMPDIR=str(a.out.resolve()), OFFSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1')
+for key in ('OFFSCRIPT_LOAD_TIMINGS', 'OFFSCRIPT_TIMINGS', 'OFFSCRIPT_PERF_MAP'):
     env.pop(key, None)
 command = ['taskset', '-c', a.cpu, str(a.binary.resolve()), 'run', str(source)]
 
@@ -41,16 +41,16 @@ def run(command, env, log):
 
 rows = {}
 # Warm the runtime distribution and shared unit cache outside every window.
-env['FERROSCRIPT_CACHE_DIR'] = str(a.out.resolve() / 'warm-cache')
+env['OFFSCRIPT_CACHE_DIR'] = str(a.out.resolve() / 'warm-cache')
 run(command, env, a.out / 'prime.log')
 for name, pages in [('cold', 1), ('warm', 1), ('pages', 51)]:
     samples = []
     for i in range(a.repetitions):
-        sample_env = dict(env, FERROSCRIPT_LOAD_PAGES=str(pages))
+        sample_env = dict(env, OFFSCRIPT_LOAD_PAGES=str(pages))
         if name == 'cold':
             # New unit cache; runtime compilation is excluded by --runtime.
-            sample_env['FERROSCRIPT_CACHE_DIR'] = str(a.out.resolve() / f'cold-{i}')
-            if Path(sample_env['FERROSCRIPT_CACHE_DIR']).exists():
+            sample_env['OFFSCRIPT_CACHE_DIR'] = str(a.out.resolve() / f'cold-{i}')
+            if Path(sample_env['OFFSCRIPT_CACHE_DIR']).exists():
                 raise RuntimeError('use a fresh --out for cold measurements')
         cmd = command
         if not a.wall:
@@ -65,11 +65,11 @@ for name, pages in [('cold', 1), ('warm', 1), ('pages', 51)]:
     rows[name] = {key: statistics.median(s[key] for s in samples) for key in samples[0]}
     rows[name]['samples'] = samples
 # A separate untimed resident-memory census, with every Store still alive.
-mem_env = dict(env, FERROSCRIPT_LOAD_PAGES='51', FERROSCRIPT_LOAD_TIMINGS='1')
+mem_env = dict(env, OFFSCRIPT_LOAD_PAGES='51', OFFSCRIPT_LOAD_TIMINGS='1')
 log = a.out / 'resident.log'
 run(command, mem_env, log)
 text = log.read_text()
-resident = lambda label: float(re.search(r'ferroscript-load ' + label + r'\s+.*rss anon\s+([\d.]+) MiB', text)[1])
+resident = lambda label: float(re.search(r'offscript-load ' + label + r'\s+.*rss anon\s+([\d.]+) MiB', text)[1])
 rows['per_additional_page'] = {'anon_mib': (resident('page 51') - resident('top level')) / 50}
 if not a.wall:
     rows['per_additional_page'].update({key: (rows['pages'][key] - rows['warm'][key]) / 50 for key in ('instructions', 'faults')})

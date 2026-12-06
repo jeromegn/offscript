@@ -71,9 +71,9 @@ for shape in ['integer-many','memory-few']:
     # runs before the timed compile region and preserves byte reproducibility.
     script=root/(shape+'.js')
     script.write_text("const hex='"+wasm.hex()+"';const bytes=new Uint8Array(hex.length/2);for(let i=0;i<bytes.length;i++)bytes[i]=parseInt(hex.slice(i*2,i*2+2),16);new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]));const start=performance.now();const compiled=new WebAssembly.Module(bytes);console.log('COMPILE',bytes.length,performance.now()-start);const run=new WebAssembly.Instance(compiled).exports.run;console.log('RESULT',run(17));\n")
-    env=dict(os.environ,FERROSCRIPT_WASM_TRACE='1',FERROSCRIPT_WASM_COMPILER=a.compiler,
-             FERROSCRIPT_CACHE_DIR=str(root/'cache'))
-    for name in ['FERROSCRIPT_TIER_THRESHOLD','FERROSCRIPT_LAZY']:
+    env=dict(os.environ,OFFSCRIPT_WASM_TRACE='1',OFFSCRIPT_WASM_COMPILER=a.compiler,
+             OFFSCRIPT_CACHE_DIR=str(root/'cache'))
+    for name in ['OFFSCRIPT_TIER_THRESHOLD','OFFSCRIPT_LAZY']:
         env.pop(name,None)
     for repeat in range(-1,a.runs):
         while a.max_load is not None and os.getloadavg()[0]>a.max_load:time.sleep(5)

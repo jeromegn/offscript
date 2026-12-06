@@ -11,10 +11,10 @@ input. Report the first execution separately because repeated library startup
 can take different paths after globals have been installed. No pending jobs or
 timers are drained: the measurement covers synchronous script evaluation only.
 All temporary compilation handles/results are released within the window.
-Ferroscript keeps the linked source/bytecode needed by its lazy functions.
+Offscript keeps the linked source/bytecode needed by its lazy functions.
 The execute mode prepares and links each script before the timed window,
 isolating execution (and result release) from preparation in both engines.
---prewarm-bytecode is a diagnostic control: Ferro executes the source once in a
+--prewarm-bytecode is a diagnostic control: Offscript executes the source once in a
 disposable realm on the same engine, then measures a fresh realm. It warms the
 bounded emitted-body cache and engine caches without installing source globals
 in the measured realm. Priming does not open or toggle perf counter windows.
@@ -88,7 +88,7 @@ def fixtures(work, youtube):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--probe", type=Path, default=Path("target/test262/examples/tier0_inline"))
-    parser.add_argument("--reference", type=Path, help="also interleave a baseline Ferroscript probe")
+    parser.add_argument("--reference", type=Path, help="also interleave a baseline Offscript probe")
     parser.add_argument("--youtube", type=Path, default=Path("/data/ferro-agents/bench/youtube"))
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--cpu", default="15")
@@ -100,7 +100,7 @@ def main():
                         default=["prepare", "run", "execute"])
     parser.add_argument("--fixtures-only", action="store_true")
     parser.add_argument("--prewarm-bytecode", action="store_true",
-                        help="prime Ferro emitted bodies in a disposable realm before measuring a fresh realm")
+                        help="prime Offscript emitted bodies in a disposable realm before measuring a fresh realm")
     args = parser.parse_args()
     if args.prewarm_bytecode and "prepare" in args.modes:
         parser.error("--prewarm-bytecode requires --modes run and/or execute")
@@ -111,18 +111,18 @@ def main():
     if args.fixtures_only:
         return
     probe = args.probe.resolve()
-    binaries = {"ferro": probe, "quickjs": probe}
+    binaries = {"offscript": probe, "quickjs": probe}
     if args.reference:
         binaries["reference"] = args.reference.resolve()
-    env = dict(os.environ, TMPDIR=str(work / "tmp"), FERROSCRIPT_QUICK_UNITS="1",
-               FERROSCRIPT_COMPILER_THREADS="1", RAYON_NUM_THREADS="1",
-               FERROSCRIPT_CACHE_DIR=str(work / "cache"))
-    env.pop("FERROSCRIPT_TIMINGS", None)
+    env = dict(os.environ, TMPDIR=str(work / "tmp"), OFFSCRIPT_QUICK_UNITS="1",
+               OFFSCRIPT_COMPILER_THREADS="1", RAYON_NUM_THREADS="1",
+               OFFSCRIPT_CACHE_DIR=str(work / "cache"))
+    env.pop("OFFSCRIPT_TIMINGS", None)
     env.pop("INLINE_PROFILE", None)  # Use the probe directly for diagnostic phase capture.
-    env.pop("FERROSCRIPT_TIER_THRESHOLD", None)
+    env.pop("OFFSCRIPT_TIER_THRESHOLD", None)
     result = {"binaries": {label: str(path) for label, path in binaries.items()}, "cpu": args.cpu, "repeat": args.repeat,
               "batches": args.batches, "warmup": args.warmup, "prewarm_bytecode": args.prewarm_bytecode, "sources": {}}
-    labels = ["reference", "ferro", "quickjs"] if args.reference else ["ferro", "quickjs"]
+    labels = ["reference", "offscript", "quickjs"] if args.reference else ["offscript", "quickjs"]
     columns = [(mode, "median_us") for mode in args.modes]
     columns += [(mode, "first_us") for mode in args.modes if mode != "prepare"]
     print("source bytes | " + " | ".join(f"{mode} {stat}"
@@ -140,7 +140,7 @@ def main():
                 order.reverse()
             for mode, engine in order:
                 command = ["taskset", "-c", args.cpu, str(binaries[engine]),
-                           "ferro" if engine == "reference" else engine, mode,
+                           "offscript" if engine == "reference" else engine, mode,
                            str(args.repeat), str(args.warmup), str(setup), str(path)]
                 if args.prewarm_bytecode and engine != "quickjs":
                     command.append("prewarm-bytecode")

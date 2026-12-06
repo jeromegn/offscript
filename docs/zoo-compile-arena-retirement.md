@@ -39,12 +39,12 @@ a resident-memory gain. The shipped change is nine lines in `src/backend.rs`.
 
 Before: frozen source-cache policy cohort, SHA-256
 `2c2b133a1b7469c76d6ed5418ca5f3554613b90283bd44f67eae43272428bed8`.
-After: `target/zoo-rss-rejection/ferroscript-retire`, SHA-256
+After: `target/zoo-rss-rejection/offscript-retire`, SHA-256
 `a77894f604bf9a442c987d7708a61e689b20c61e71e5d39e91527035603cab17`.
 CLI size **81,308,800 bytes**, **107,376 bytes smaller** than before. Native
 binary size is separate from guest/runtime code size and resident memory.
 
-Builds used `scripts/agent-cargo.sh rustc --release --bin ferroscript` under
+Builds used `scripts/agent-cargo.sh rustc --release --bin offscript` under
 the host build-slot lock and a 4 GiB scope, four jobs. Every exact executable
 and configuration primes its runtime untimed. Instructions are primary;
 no quiet wall-time win is claimed. All scratch is under

@@ -20,7 +20,7 @@ accessor functions and the candidate returning both functions. The fixed core
 and Annex B sample remained 462/559 passes, with no status changes. It is a
 stratified regression check, not overall ECMAScript coverage.
 
-A Ferro-only guest-timed probe used precompiled Wasm, two warmups, and three
+A Offscript-only guest-timed probe used precompiled Wasm, two warmups, and three
 alternating measured pairs. Ordinary small descriptor definitions had median
 17 ms before and 18 ms after; a larger descriptor workload measured 6 ms for
 both. Checksums matched. These short timings are close to the clock's resolution

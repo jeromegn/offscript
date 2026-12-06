@@ -1,5 +1,5 @@
 //! Independent exact-rational checks for nondecimal binary64 formatting.
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 use num_bigint::BigUint;
 
 struct Interval {

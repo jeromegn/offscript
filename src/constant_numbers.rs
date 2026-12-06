@@ -14,7 +14,7 @@ use tarnik_ast::{
 
 const MAX_CONSTANTS: usize = 256;
 const SMALL_INTEGERS: u32 = 256;
-// Portable mode (FERROSCRIPT_SMALL_INTEGERS=0): pool [0..1024) at indices 0..1024
+// Portable mode (OFFSCRIPT_SMALL_INTEGERS=0): pool [0..1024) at indices 0..1024
 // (preserving 0..256 direct indexing for intrinsics) plus [-16..0) at 1024..1040.
 const PORTABLE_POS_INTEGERS: u32 = 1024;
 const PORTABLE_NEG_INTEGERS: u32 = 16;
@@ -137,9 +137,9 @@ fn small_integers(module: &mut WatModule) -> Result<()> {
             continue;
         }
         // With immediate small integers the engine creates a Number inline
-        // in a handful of instructions when it is one (FERROSCRIPT_INLINE_BOXES=0
+        // in a handful of instructions when it is one (OFFSCRIPT_INLINE_BOXES=0
         // keeps the helper calls, for measurement).
-        let inline = std::env::var("FERROSCRIPT_INLINE_BOXES");
+        let inline = std::env::var("OFFSCRIPT_INLINE_BOXES");
         if immediate_integers() && inline.as_deref() != Ok("0") {
             integers = 3;
             // Integer sources stay inline and small/medium bodies keep computed
@@ -590,10 +590,10 @@ mod tests {
     }
 }
 
-/// Whether small integers are immediates (`FERROSCRIPT_SMALL_INTEGERS=0`
+/// Whether small integers are immediates (`OFFSCRIPT_SMALL_INTEGERS=0`
 /// turns them off, here and in the engine; for measurement, and not part of
 /// any cache key).
 pub(crate) fn immediate_integers() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("FERROSCRIPT_SMALL_INTEGERS").as_deref() != Ok("0"))
+    *ENABLED.get_or_init(|| std::env::var("OFFSCRIPT_SMALL_INTEGERS").as_deref() != Ok("0"))
 }

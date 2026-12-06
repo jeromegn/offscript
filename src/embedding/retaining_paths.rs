@@ -3,7 +3,7 @@
 use super::Host;
 use anyhow::{Context, Result, ensure};
 use std::collections::HashMap;
-use wasmtime::ferroscript::{PathEdge, PathNode, instance_number};
+use wasmtime::offscript::{PathEdge, PathNode, instance_number};
 use wasmtime::{AnyRef, AsContext, Instance, Memory, Module, RootScope, Rooted, Store, Val};
 
 type Value = Rooted<AnyRef>;
@@ -47,7 +47,7 @@ impl Names {
         use wasmparser::{
             CompositeInnerType, ExternalKind, KnownCustom, Name, Parser, Payload, TypeRef,
         };
-        let local: HashMap<_, _> = wasmtime::ferroscript::module_type_ids(module).collect();
+        let local: HashMap<_, _> = wasmtime::offscript::module_type_ids(module).collect();
         let mut declarations = Vec::<Declaration>::new();
         let mut globals = HashMap::new();
         let mut global_types = Vec::new();
@@ -250,7 +250,7 @@ struct Reader<'a, 's, T: Host> {
 impl<T: Host> Reader<'_, '_, T> {
     fn ty(&self, v: Value) -> Option<u32> {
         let ty = v.ty(&*self.store).ok()?;
-        let local = self.module.ferroscript_reference_index(&ty)?;
+        let local = self.module.offscript_reference_index(&ty)?;
         self.names.local.get(&local).copied()
     }
     fn field(&mut self, v: Value, i: u32) -> Option<Val> {
@@ -503,7 +503,7 @@ impl<T: Host> Reader<'_, '_, T> {
             .store
             .as_context()
             .data()
-            .ferroscript()
+            .offscript()
             .weak
             .get()
             .is_some_and(|w| w.diagnostic_dead_slot(slot));
@@ -690,7 +690,7 @@ pub fn named_retaining_paths<T: Host>(
         .position(|d| d.name == type_name)
         .and_then(|i| names.local.get(&(i as u32)).copied())
         .with_context(|| format!("unknown shared runtime type {}", bounded(type_name)))?;
-    let state = store.data().ferroscript();
+    let state = store.data().offscript();
     if let Some(linker) = &state.dynamic {
         ensure!(
             linker.runtime() == runtime,
@@ -699,7 +699,7 @@ pub fn named_retaining_paths<T: Host>(
     }
     let mut hosts = HashMap::new();
     let mut engine_root = |v: &AnyRef, name: String| {
-        hosts.insert(v.ferroscript_root_id(), name);
+        hosts.insert(v.offscript_root_id(), name);
     };
     if let Some(fetch) = state.native.as_ref().and_then(|n| n.fetch.as_ref()) {
         fetch.diagnostic_roots(&mut engine_root);
@@ -709,14 +709,14 @@ pub fn named_retaining_paths<T: Host>(
     }
     for (v, name) in labels.roots {
         hosts
-            .entry(v.ferroscript_root_id())
+            .entry(v.offscript_root_id())
             .or_insert_with(|| format!("embedder \"{}\"", bounded(name)));
     }
     let memory = runtime
         .get_memory(&mut *store, "memory")
         .context("missing runtime memory")?;
     let mut scope = RootScope::new(store);
-    let paths = wasmtime::ferroscript::gc_path_nodes(&mut scope, target, labels.unit_globals)
+    let paths = wasmtime::offscript::gc_path_nodes(&mut scope, target, labels.unit_globals)
         .map_err(|e| anyhow::anyhow!("{e:#}"))?;
     let mut offsets = HashMap::new();
     for global in ["global/data_offsets_offset", "global/fs_unit_names"] {

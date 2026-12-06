@@ -99,7 +99,7 @@ mod tests {
             let allocated = store.gc_heap_allocated_bytes();
             store.gc(None).unwrap();
             eprintln!("streams={enabled}: allocated={allocated} live={}", store.gc_heap_allocated_bytes());
-            if let Some(directory) = std::env::var_os("FERROSCRIPT_STREAMS_COST_DIR") {
+            if let Some(directory) = std::env::var_os("OFFSCRIPT_STREAMS_COST_DIR") {
                 let directory = std::path::PathBuf::from(directory);
                 std::fs::create_dir_all(&directory).unwrap();
                 let wasm = crate::units::on_compiler_thread(move || Ok(crate::units::Runtime::build(crate::units::Variant::Script, options)?.wasm)).unwrap();

@@ -1,14 +1,14 @@
 # Equivalent-program milestone measurements
 
 `scripts/lazy-milestones.py` is an independent research harness for comparing
-classic JavaScript programs in release Ferroscript eager/lazy and standard
+classic JavaScript programs in release Offscript eager/lazy and standard
 native QuickJS-ng 0.16.2. It does not modify a gate, existing benchmark runner,
 adapter, pin or ledger. Measurement results belong in a new external evidence
 directory; existing evidence is never overwritten.
 
 The harness implements source freezing, launch/exec clocks, streamed markers,
 output checks, cache-state preparation and native-hit requirements. Functional
-flush and equivalent-output checks passed for accepted release Ferro and
+flush and equivalent-output checks passed for accepted release Offscript and
 pinned QuickJS-ng; normal comparisons are still pending. No performance
 improvement is claimed by the harness implementation itself.
 
@@ -56,7 +56,7 @@ fabricated submillisecond separation. Internal `Date.now` offsets start after
 the first inline print and report work within the program, at millisecond
 granularity; they cannot measure pre-entry compilation.
 
-Both hosts explicitly flush print: Ferroscript `guest_print` writes and flushes
+Both hosts explicitly flush print: Offscript `guest_print` writes and flushes
 stdout, and the pinned QuickJS-ng `js_print` calls `fflush(stdout)`. A separate
 functional probe prints, performs 250 ms of Date-based work, then prints again.
 It requires separated receipts and verifies that the exec-timestamp FD survives
@@ -75,7 +75,7 @@ empty-program subtraction is silently applied. Child user/system CPU and
 kernel HWM come from rsswrap, avoiding Python's inherited RSS floor. Program
 done and observed chain exit are separate markers.
 
-Normal measurements use `FERROSCRIPT_TIMINGS=0`, `LOAD_TIMINGS=1` and
+Normal measurements use `OFFSCRIPT_TIMINGS=0`, `LOAD_TIMINGS=1` and
 `LAZY_STATS=1`. TIMINGS diagnostics require separate evidence and their RSS
 must not enter normal memory comparisons. The runner records logical cache
 contents and allocated file blocks, including aliases; these do not establish
@@ -106,7 +106,7 @@ Engine manifests require binary SHA256, source identity and build provenance.
 QuickJS-ng must identify version 0.16.2 and standard unpatched sources, rather
 than Bowser's patched engine. Configured batch sizes are explicit engine
 metadata, become part of the configuration identity, and are never selected
-through inherited shell flags. Other Ferroscript codegen flags and preload
+through inherited shell flags. Other Offscript codegen flags and preload
 settings are cleared. Normal trials require at least three repetitions and
 rotate engine order. Output digests, milestone value/order, and unmarked output
 must match across engines. Markers' clocks are excluded from semantic equality.
@@ -126,19 +126,19 @@ python3 scripts/lazy-milestones.py freeze --output /absolute/new-inputs
 ```
 
 An engine manifest contains an `engines` array. Each entry has `name`, `kind`
-(`ferro` or `quickjs-ng`), `binary`, `sha256`, `source_commit`, `build`, and
+(`offscript` or `quickjs-ng`), `binary`, `sha256`, `source_commit`, `build`, and
 empty `flags` (extra preloads/codegen substitutions are rejected). `build` is
-an object with a provenance JSON path. Ferro additionally requires
+an object with a provenance JSON path. Offscript additionally requires
 `build.profile: "release"` and matching release/profile/hash attestation.
-Ferro entries have `mode` (`eager` or `lazy`) and an
+Offscript entries have `mode` (`eager` or `lazy`) and an
 optional explicit `batch_bytes`. QuickJS-ng entries additionally have
 `version: "0.16.2"` and `standard_unpatched: true`. It is launched with
 `--script`. Engine names and paths are recorded in every result.
 
 A lazy configuration can explicitly set `lazy_tier` to `quick` or `full`.
-Other values, eager-tier fields and non-Ferro tier fields are rejected. The
-selected tier becomes only that process's `FERROSCRIPT_LAZY_TIER`; inherited
-Ferroscript flags are still cleared. Omitted tier retains the original default
+Other values, eager-tier fields and non-Offscript tier fields are rejected. The
+selected tier becomes only that process's `OFFSCRIPT_LAZY_TIER`; inherited
+Offscript flags are still cleared. Omitted tier retains the original default
 quick baseline. Full tier requires its own named configuration, private cache,
 population, functional/flush proof and successful learned-native proof. Full
 compilation cost must not be hidden inside a quick-tier or cold-source claim.
@@ -198,7 +198,7 @@ as source metadata. A normal plan links actual functional/flush proof hashes.
 Learned eager visits require a program-native loading phase and absence of the
 source-compiler phase on the supported builds. Functional verification runs a
 second eager process as well as a second lazy process. QuickJS rows explicitly
-record `source-per-process`, even in a learned-Ferro comparison.
+record `source-per-process`, even in a learned-Offscript comparison.
 
 The initial functional/fault artifacts came from intermediate controller
 snapshots; exact SHA-matched copies are preserved under the evidence
@@ -211,10 +211,10 @@ monitor.
 
 An unmeasured CPU0 probe established that stock QuickJS-ng0.16.2's global
 `navigator` is configurable/enumerable but non-writable. The original shim's
-`var navigator = ...` assignment is ignored there. Ferro's script var binding
+`var navigator = ...` assignment is ignored there. Offscript's script var binding
 is non-configurable/enumerable/writable and receives the fixture. A descriptor
 inventory of all95 promised fixture globals found only `navigator` non-writable
-in QJS and none in Ferro. The v2 browser/QJS results are consequently
+in QJS and none in Offscript. The v2 browser/QJS results are consequently
 provisional; they remain immutable, while same-host eager/lazy comparisons are
 unaffected. Executed Acorn code does not reference navigator and jQuery remains
 an input string, not executed code.
@@ -223,7 +223,7 @@ an input string, not executed code.
 the same JavaScript defines all95 fixture globals as writable/enumerable data
 properties with `configurable:false`. GlobalDeclarationInstantiation has
 already installed script var/function bindings, so requesting configurable:true
-would be wrong on Ferro. The initializer then replaces the QJS navigator value
+would be wrong on Offscript. The initializer then replaces the QJS navigator value
 normally. The declared-global list and expected types/function arities come
 from pinned Acorn8.19.0 parsing the hash-verified shim source.
 
@@ -252,8 +252,8 @@ evidence root, including raw descriptors, normalization checks and graph output.
 ## Explicit bootstrap tier and supplementary classic bytecode
 
 An optional `bootstrap_tier` engine field accepts only `full` or `quick` on a
-named Ferro lazy configuration. It sets `FERROSCRIPT_LAZY_BOOTSTRAP_TIER` after
-clearing inherited Ferroscript controls. This selects initial compilation and
+named Offscript lazy configuration. It sets `OFFSCRIPT_LAZY_BOOTSTRAP_TIER` after
+clearing inherited Offscript controls. This selects initial compilation and
 is independent of `lazy_tier`, which selects deferred batch compilation. Missing
 fields preserve engine defaults; different configurations have separate runtime
 seeds, populations and functional proofs. An old binary that ignores a new flag
@@ -276,7 +276,7 @@ with the sealed commands. Every row inherits the same recorded working directory
 launch from the prepared artifacts' common cwd rather than weakening that check.
 The measured path is still the same perf/rsswrap/taskset/exec-stamp chain, with
 no additional Python process. A known artifact load does not reopen source;
-this distribution policy differs from Ferro's source-keyed CLI cache and is
+this distribution policy differs from Offscript's source-keyed CLI cache and is
 reported explicitly. Immutable input/source checks still occur outside clocks.
 
 Every helper row must emit exactly one matching `QJS_CLASSIC` proof. Source mode
@@ -305,7 +305,7 @@ successful pure-hit coverage or a program-output failure.
 
 ## Source-cold proof requirements
 
-Cold Ferro trials now verify their cache membership before the launch clock.
+Cold Offscript trials now verify their cache membership before the launch clock.
 `all_empty` rejects any artifact file. `runtime_only` requires only runtime-prefixed
 files, including a manifest and native runtime artifact, with path/length/SHA
 identities exactly matching the separately recorded successful runtime seed.
@@ -330,5 +330,5 @@ outside launch clocks and warms file pages. Runtime-only copies may likewise
 warm their files; the state distinction is application-cache content, not
 physical disk coldness. Stock QuickJS source rows execute source in a fresh
 process in both labels; they have no separately prepared application bytecode
-artifact or Ferro-style shared-runtime cache. Known-bytecode controls remain
+artifact or Offscript-style shared-runtime cache. Known-bytecode controls remain
 learned-only with preparation costs reported separately.

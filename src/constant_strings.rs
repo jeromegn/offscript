@@ -331,7 +331,7 @@ mod tests {
             let (mut store, instance) = crate::host::initialize(&engine, &module, false).unwrap();
             instance.get_typed_func::<(), ()>(&mut store, "setup").unwrap()
                 .call(&mut store, ()).unwrap();
-            let counter = instance.get_global(&mut store, "ferroscript.allocations").unwrap();
+            let counter = instance.get_global(&mut store, "offscript.allocations").unwrap();
             for name in ["empty", "json_empty", "substring_empty"] {
                 let empty = instance.get_typed_func::<(), i32>(&mut store, name).unwrap();
                 for _ in 0..3 {
@@ -418,7 +418,7 @@ mod tests {
                 .get_typed_func::<i32, i32>(&mut store, "convert")
                 .unwrap();
             let counter = instance
-                .get_global(&mut store, "ferroscript.allocations")
+                .get_global(&mut store, "offscript.allocations")
                 .unwrap();
             let compact = instance.get_typed_func::<i32, i32>(&mut store, "compact").unwrap();
             for i in (0..256).chain([55357, 56832]) {

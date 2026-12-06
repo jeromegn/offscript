@@ -15,7 +15,7 @@ there, so lowering times are pessimistic), compiled with
 
 ## Phase report
 
-`FERROSCRIPT_TIMINGS=1` prints every compile phase to stderr: wall time,
+`OFFSCRIPT_TIMINGS=1` prints every compile phase to stderr: wall time,
 RSS at its end and peak RSS during it (each phase resets `VmHWM` through
 `/proc/self/clear_refs` after folding the peak so far into the phases still
 open, so the process's own `ru_maxrss` is not meaningful in such a run),
@@ -28,10 +28,10 @@ and instantiation, and the run. Off, a phase costs one relaxed atomic load.
 
 | | Time | Peak RSS | Output |
 | --- | ---: | ---: | ---: |
-| Ferroscript `compile --link runtime` | 27.4 s | 2.0 GiB | 15,288,748 B Wasm |
+| Offscript `compile --link runtime` | 27.4 s | 2.0 GiB | 15,288,748 B Wasm |
 | Wasmtime compile of that unit (1 CPU) | 69 s | 10.5 GiB | 93,189,944 B native |
 
-Ferroscript phases: parse 1.3 s; lower 1.35 s (RSS 211 to 899 MiB: the
+Offscript phases: parse 1.3 s; lower 1.35 s (RSS 211 to 899 MiB: the
 tarnik AST); hoisting 4.5 s and declaration pooling 7.0 s (both superlinear,
 see below); other passes 4.4 s; names and tables 1.4 s; WAT printing 2.8 s
 (171,577,530 bytes of text); exception modernization 1.0 s; WAT parsing
@@ -51,7 +51,7 @@ until the call graph is processed. Two things kept much more than the IR:
   graph.
 
 The vendored Wasmtime (`src/compile.rs`, recorded in
-`vendor/wasmtime/ferroscript.patch`) now releases the pool after each step
+`vendor/wasmtime/offscript.patch`) now releases the pool after each step
 and finishes a function as soon as it can no longer matter: at translation
 when it is over both the 250-value callee ceiling and the 2,000-value sum
 threshold, which `should_inline` checks first; after its layer when it is
@@ -67,7 +67,7 @@ difference is the IR inlining has to keep.
 
 ### Upstream note
 
-The fix is independent of Ferroscript and could be proposed to Wasmtime
+The fix is independent of Offscript and could be proposed to Wasmtime
 (`crates/wasmtime/src/compile.rs`, `CompileInputs::compile_with_inlining`).
 Summary for an issue or pull request:
 
@@ -99,7 +99,7 @@ Summary for an issue or pull request:
 > Output is byte-identical (checked on a 1.45 MB and a 15 MB module); the
 > 15 MB module's peak dropped from 10.5 GiB to 1.85 GiB, its compile from 69 s
 > to 45 s and instructions by 1%. Upstream's `should_inline` returns `true`
-> after the sum check where Ferroscript's has a 250-value callee ceiling, so
+> after the sum check where Offscript's has a 250-value callee ceiling, so
 > upstream would use the sum threshold alone for the early finish after a
 > layer (no callee ceiling), and the full criterion at translation.
 
@@ -139,10 +139,10 @@ compile was `memmove`); and Cranelift compiles each function as a whole.
   a tail call, contains raw instruction text, shares a non-defaultable local
   not yet set at the top level where it starts, returns from a function
   whose results have no default value, or shares more than 128 locals.
-  `FERROSCRIPT_SPLIT_DEBUG=1` reports such chunks.
+  `OFFSCRIPT_SPLIT_DEBUG=1` reports such chunks.
 
 On base.js the IIFE became 84 chunks (none kept inline) and a 125 KB
-prologue (hoisted declarations). Ferroscript: 27.4 s to 18.5 s (hoisting
+prologue (hoisted declarations). Offscript: 27.4 s to 18.5 s (hoisting
 4.5 s to 0.4 s, declaration pooling 7.0 s to 1.0 s), peak 1.45 GiB (WAT
 printing), Wasm 15,199,350 bytes. Wasmtime: 45 s to 30 s, peak unchanged at
 1.84 GiB, native code 92,173,936 bytes. No Zoo workload has a body that
@@ -230,10 +230,10 @@ exception from settling still reaches the continuation's handler as before.
 Wasmtime gives every escaping function (exported, in a table or element
 segment, or named by `ref.func`) an array-to-wasm trampoline, so that the
 host can call it through a `Func`: in a unit that is every function, since
-JS functions and scalar bodies live in the code tables. Ferroscript's
+JS functions and scalar bodies live in the code tables. Offscript's
 hosts call guest functions only through exports, and calls from Wasm
 (`call_ref`, `call_indirect`) do not use the host entry. The vendored
-Wasmtime's opt-in `Config::ferroscript_host_entries_for_exports_only`
+Wasmtime's opt-in `Config::offscript_host_entries_for_exports_only`
 (enabled in `host::runtime_config`) compiles the trampoline only for
 exported functions; any other function reference's host entry is a stub
 that aborts the process with a message (native code only). The option is
@@ -243,9 +243,9 @@ compile instructions fell 1.7-2.0%.
 
 Every place the host enters guest code calls an export it looks up by
 name: `wasi:cli/run@0.2.1#run` (`run`, the REPL, the conformance executor,
-Test262 agents, the batch probe), `ferroscript.http.dispatch` and
-`dispatch_ref` (HTTP sessions), `ferroscript.benchmark` and
-`ferroscript.inspect`, and the runtime's helpers that dynamic code calls
+Test262 agents, the batch probe), `offscript.http.dispatch` and
+`dispatch_ref` (HTTP sessions), `offscript.benchmark` and
+`offscript.inspect`, and the runtime's helpers that dynamic code calls
 (`runtime.get_func`). The function references the host handles are host
 functions (`Func::wrap`: shared memory's allocator and host operations, the
 dynamic compiler) or other instances' exports (the shared-memory accessor's
@@ -284,7 +284,7 @@ through each of these paths, linked and whole.
 | --- | ---: | ---: |
 | Wasm (unit) | 15,321,843 B | 11,319,748 B |
 | WAT text | 171.6 MB | 122.8 MB |
-| Ferroscript `compile --link runtime` | 27-44 s, 2.0 GiB | 13.5-20 s, 1.04-1.15 GiB |
+| Offscript `compile --link runtime` | 27-44 s, 2.0 GiB | 13.5-20 s, 1.04-1.15 GiB |
 | Wasmtime compile (1 CPU) | 69 s, 10.5 GiB | 25 s, 0.80 GiB |
 | Native artifact | 93.2 MB (`.text` 58.2 MB) | 63.0 MB (`.text` about 37 MB) |
 | Cached visit (mapped artifact) | 222 MiB, 55 ms | 167 MiB, 55 ms |
@@ -385,7 +385,7 @@ each compile, once per process):
 
 | | inline0 before | after | inline1 before | after |
 | --- | ---: | ---: | ---: | ---: |
-| Ferroscript compile | 119-181 ms | 77 ms | 55-65 ms | 38-40 ms |
+| Offscript compile | 119-181 ms | 77 ms | 55-65 ms | 38-40 ms |
 | Wasmtime compile | 110-119 ms | 8.5 ms | 35 ms | 4.3 ms |
 | Run | 3.0 ms | 6.4 ms | 2.0 ms | 2.6 ms |
 | Wall | 0.25-0.34 s | 0.11-0.12 s | 0.11-0.12 s | 0.07 s |
@@ -424,7 +424,7 @@ compiles a module's functions on every CPU the process may use (its
 A background compiler that must bound its memory can set
 `parallel_compilation(false)` or a smaller `RAYON_NUM_THREADS`.
 
-Winch, Wasmtime's baseline compiler, is not an option for Ferroscript's
+Winch, Wasmtime's baseline compiler, is not an option for Offscript's
 output in Wasmtime 50: `Config::compiler_panicking_wasm_features` gives it
 the WebAssembly 2.0 feature set without GC types, plus extended constants,
 memory64 and multi-memory, so GC, exception handling, typed function
@@ -438,7 +438,7 @@ instructions with the GC heap's barriers and stack maps, `try_table` and
 
 For the browser's budget (a page's scripts compiled in the background in a
 few seconds and a few hundred MiB, small cached code), base.js is the
-outlier: Ferroscript about 15 s and 1.0 GiB, Wasmtime about 25 s and
+outlier: Offscript about 15 s and 1.0 GiB, Wasmtime about 25 s and
 0.8 GiB, 63 MB of native code (mapped on a cached visit, 167 MiB resident
 for the process). The page's other scripts compile in 0.1-0.4 s each.
 Candidates, with evidence:

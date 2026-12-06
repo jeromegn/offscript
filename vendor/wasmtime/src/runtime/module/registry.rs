@@ -225,7 +225,7 @@ impl ModuleRegistry {
         self.modules.iter()
     }
 
-    /// Ferroscript: forget the module `id`, and its code once no other
+    /// Offscript: forget the module `id`, and its code once no other
     /// registered module shares it. The caller guarantees that nothing in
     /// the store refers to the module's code or instances any more
     /// (`StoreOpaque::release_instances`).

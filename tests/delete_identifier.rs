@@ -1,4 +1,4 @@
-use ferroscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
+use offscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
 
 #[test]
 fn delete_identifier_respects_bindings_and_global_properties() {
@@ -80,7 +80,7 @@ fn strict_delete_identifier_is_a_syntax_error() {
 
 #[test]
 fn deleting_a_global_var_backed_by_a_configurable_property_updates_bindings() {
-    let request = ferroscript::conformance::Request {
+    let request = offscript::conformance::Request {
         harness: "Object.defineProperty(globalThis, 'existingDeleteTarget', {value: 42, writable: true, configurable: true});".into(),
         source: r#"
             var existingDeleteTarget;
@@ -95,10 +95,10 @@ fn deleting_a_global_var_backed_by_a_configurable_property_updates_bindings() {
         raw: false,
         ..Default::default()
     };
-    let artifact = ferroscript::conformance::compile(&request)
+    let artifact = offscript::conformance::compile(&request)
         .unwrap()
         .unwrap();
-    let result = ferroscript::conformance::execute(&artifact.wasm).unwrap();
+    let result = offscript::conformance::execute(&artifact.wasm).unwrap();
     assert_eq!(
         (
             result.phase.as_str(),

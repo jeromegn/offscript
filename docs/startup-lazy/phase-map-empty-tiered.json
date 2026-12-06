@@ -280,7 +280,7 @@
     "samples": 1,
     "top_leaves": [
      [
-      "wasmtime::runtime::func::invoke_wasm_and_catch_traps::<ferroscript::host::Host, <wasmtime::runtime::func::typed::TypedFunc<(), i32>>::call_raw<ferroscript::host::Host>::{closure#0}>",
+      "wasmtime::runtime::func::invoke_wasm_and_catch_traps::<offscript::host::Host, <wasmtime::runtime::func::typed::TypedFunc<(), i32>>::call_raw<offscript::host::Host>::{closure#0}>",
       1
      ]
     ]

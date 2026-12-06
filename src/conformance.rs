@@ -54,14 +54,14 @@ impl Outcome {
 }
 
 /// Precedes the thrown object's message, after any guest output.
-const ERROR_MARKER: &str = "FERROSCRIPT_TEST262_ERROR";
+const ERROR_MARKER: &str = "OFFSCRIPT_TEST262_ERROR";
 const MESSAGE_LIMIT: usize = 1024;
 
 /// The optional optimization passes take a large share of compiling the shared
 /// runtime. Iteration can skip them; results then describe the unoptimized
 /// compiler, and the runner keeps them apart from shipping-configuration runs.
 pub(crate) fn compile_options() -> crate::JavascriptOptions {
-    if std::env::var_os("FERROSCRIPT_TEST262_UNOPTIMIZED").is_some() {
+    if std::env::var_os("OFFSCRIPT_TEST262_UNOPTIMIZED").is_some() {
         crate::JavascriptOptions::UNOPTIMIZED
     } else {
         Default::default()
@@ -237,9 +237,9 @@ pub fn compile(request: &Request) -> Result<std::result::Result<crate::Artifact,
 }
 
 /// Whether to compile cases as script units linked against a separately
-/// compiled runtime (docs/runtime-split.md). `FERROSCRIPT_UNITS=0` disables it.
+/// compiled runtime (docs/runtime-split.md). `OFFSCRIPT_UNITS=0` disables it.
 fn units_enabled() -> bool {
-    std::env::var_os("FERROSCRIPT_UNITS").is_none_or(|value| value != "0")
+    std::env::var_os("OFFSCRIPT_UNITS").is_none_or(|value| value != "0")
 }
 
 /// Compile the harness, test and drain as one unit, with the same phase
@@ -583,7 +583,7 @@ pub fn compile_batch(requests: &[Request]) -> Result<crate::Artifact> {
                 );
                 translator
                     .module
-                    .add_export("ferroscript.test.case", "global", "$fs_test_case");
+                    .add_export("offscript.test.case", "global", "$fs_test_case");
                 crate::javascript::install(&mut translator)?;
                 crate::ecmascript::install(&mut translator, false)?;
                 instrument(&mut translator.module)?;
@@ -723,7 +723,7 @@ pub(crate) fn instrument(module: &mut tarnik_ast::WatModule) -> Result<()> {
             },
         );
         module.add_export(
-            format!("ferroscript.test.{name}"),
+            format!("offscript.test.{name}"),
             "global",
             format!("${name}"),
         );
@@ -995,7 +995,7 @@ fn execute_module(
     };
     if let Some(case) = case {
         instance
-            .get_global(&mut store, "ferroscript.test.case")
+            .get_global(&mut store, "offscript.test.case")
             .context("batch selector required")?
             .set(&mut store, wasmtime::Val::I32(case.try_into()?))
             .map_err(convert)?;
@@ -1014,13 +1014,13 @@ fn execute_module(
             .i32()
             .context("invalid conformance global")?)
     };
-    let phase = match integer("ferroscript.test.fs_test_phase")? {
+    let phase = match integer("offscript.test.fs_test_phase")? {
         0 => "initialization",
         1 => "harness",
         3 => "resolution",
         _ => "runtime",
     };
-    let kind = integer("ferroscript.test.fs_test_exception")?;
+    let kind = integer("offscript.test.fs_test_exception")?;
     let mut outcome = Outcome::new(
         phase,
         if kind != 0 {

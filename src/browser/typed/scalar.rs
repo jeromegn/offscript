@@ -193,7 +193,7 @@ pub fn link_with_caller<T: 'static, P: ScalarList, R: ScalarList>(
     // SAFETY: the validated signature and the sealed implementations above
     // agree on slot order, types and widths. Fallthrough never modifies inputs.
     unsafe {
-        linker.ferroscript_scalar_import(
+        linker.offscript_scalar_import(
             IMPORT_MODULE,
             name,
             ty,

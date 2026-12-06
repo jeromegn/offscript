@@ -6,7 +6,7 @@ out=ROOT/'target/startup-lazy/reflection-phases';out.mkdir(exist_ok=True);result
 for name in ['page','acorn']:
  for deferred in [False,True]:
   key=name+('/deferred' if deferred else '/control');rows=[]
-  env={**os.environ,'STARTUP_PROBE':'1','FERROSCRIPT_CACHE_DIR':str(ROOT/'target/startup-lazy/cache/reflection-control'/(name+'-native'))}
+  env={**os.environ,'STARTUP_PROBE':'1','OFFSCRIPT_CACHE_DIR':str(ROOT/'target/startup-lazy/cache/reflection-control'/(name+'-native'))}
   if deferred:env['STARTUP_DEFER_SOURCE_ID']='1'
   for i in range(9):
    log=out/f'{name}.{int(deferred)}.{i}.txt';r=spawn([str(ROOT/'target/startup-lazy/bin/experiment-reflection'),'run',str(PROGRAMS[name])],env,12,log=log);assert r['exit']==0

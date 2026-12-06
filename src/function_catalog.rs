@@ -375,7 +375,7 @@ mod tests {
             }
         }
         let mut paths = Vec::new();
-        for path in std::env::var("FERROSCRIPT_CATALOG_CORPUS")
+        for path in std::env::var("OFFSCRIPT_CATALOG_CORPUS")
             .unwrap()
             .split(':')
         {

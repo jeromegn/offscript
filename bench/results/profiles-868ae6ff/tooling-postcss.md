@@ -2,7 +2,7 @@
 
 | % of samples | object | symbol |
 | ---: | --- | --- |
-| 11.38 | ferroscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
+| 11.38 | offscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
 | 5.55 | Wasm | `fs_call_scalar_flip` |
 | 4.04 | Wasm | `IsLessThan` |
 | 3.58 | Wasm | `fs_scalar_fallback` |

@@ -6,5 +6,5 @@
   "parts": [
     "bench.js"
   ],
-  "notes": "Ferroscript digest agrees but is ~7x slower. Per section (3 iterations summed, ms, Ferro vs QJS): tagged-template/html rendering and string reduce 469 vs 33, multi-key comparator sorts 410 vs 43, closures (curry/memoize/compose) 211 vs 48, flatMap/filter/uniq 155 vs 28, immutable spread updates 34 vs 5."
+  "notes": "Offscript digest agrees but is ~7x slower. Per section (3 iterations summed, ms, Offscript vs QJS): tagged-template/html rendering and string reduce 469 vs 33, multi-key comparator sorts 410 vs 43, closures (curry/memoize/compose) 211 vs 48, flatMap/filter/uniq 155 vs 28, immutable spread updates 34 vs 5."
 }

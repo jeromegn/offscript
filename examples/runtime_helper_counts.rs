@@ -6,7 +6,7 @@ mod counts;
 #[path = "tier0/support.rs"]
 mod support;
 use anyhow::{Context, Result, ensure};
-use ferroscript::{
+use offscript::{
     embedding,
     units::{self, Variant},
 };
@@ -15,7 +15,7 @@ use support::{Host, error};
 use wasmtime::{Engine, Module, Store};
 
 fn main() -> Result<()> {
-    ferroscript::target::on_compiler_thread("helper-counts", |_| run())
+    offscript::target::on_compiler_thread("helper-counts", |_| run())
 }
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
@@ -23,7 +23,7 @@ fn run() -> Result<()> {
         .get(1)
         .context("prepare DIR | run DIR SOURCE [tiered]")?;
     let directory = Path::new(args.get(2).context("runtime directory")?);
-    let engine = Engine::new(&ferroscript::runtime_config()).map_err(error)?;
+    let engine = Engine::new(&offscript::runtime_config()).map_err(error)?;
     let runtime = units::runtime(Variant::Script, Default::default())?;
     if mode == "prepare" {
         std::fs::create_dir_all(directory)?;
@@ -54,7 +54,7 @@ fn run() -> Result<()> {
     let artifact = if args.get(4).is_some_and(|arg| arg == "tiered") {
         runtime.compile_lazy_program(
             &[&source, "__fsDrain();"],
-            &ferroscript::lazy::LazyOptions {
+            &offscript::lazy::LazyOptions {
                 tier_threshold: Some(1000),
                 ..Default::default()
             },
@@ -65,7 +65,7 @@ fn run() -> Result<()> {
     let counted = counts::instrument(&artifact.wasm, false)?;
     let module = Module::new(&engine, &counted.wasm).map_err(error)?;
     let mut store = Store::new(&engine, Host::default());
-    ferroscript::configure_gc_heap(&mut store);
+    offscript::configure_gc_heap(&mut store);
     let (instance, unit) =
         units::instantiate(&mut store, &support::linker(&engine)?, &base, &module)
             .map_err(error)?;

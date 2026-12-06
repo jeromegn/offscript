@@ -4,7 +4,7 @@ import os,subprocess,pathlib,collections,re,json
 from measure import ROOT,P
 os.sched_setaffinity(0,{15});base=ROOT/'target/startup-faults-round2';out=base/'exit-clock';out.mkdir(exist_ok=True);results={}
 for case,source in P.items():
- env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(base/'cache/final5'/case)}
+ env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(base/'cache/final5'/case)}
  counts=collections.Counter();examples={};tot=0
  for n in range(41):
   stem=out/(case+'.'+str(n));cmd=['taskset','-c','3',str(base/'bin/final5/baseline'),'run',*(['--tiered']if case.endswith('tiered')else[]),str(source)]
@@ -14,7 +14,7 @@ for case,source in P.items():
    pathlib.Path(str(stem)+'.txt').write_text(text)
   else:text=pathlib.Path(str(stem)+'.txt').read_text()
   for block in text.split('\n\n'):
-   if not re.match(r'\s*(baseline|ferroscript-gue|jemalloc_bg_thd)\s',block):continue
+   if not re.match(r'\s*(baseline|offscript-gue|jemalloc_bg_thd)\s',block):continue
    tot+=1
    if 'bprm_exec'in block or'load_elf'in block:kind='exec transition'
    elif any(k in block for k in ['exit_mmap','do_exit','do_group_exit','sys_exit_group']):kind='sampled thread exit (tail incomplete)'

@@ -5,11 +5,11 @@ Long literal byte spans are represented by slices of original seeded data,
 so incompressible fixtures do not become huge JavaScript source files.
 """
 import argparse,json,pathlib,subprocess,os,re,statistics,time
-p=argparse.ArgumentParser();p.add_argument('--out',default='target/web-compress/perf');p.add_argument('--formats',default='deflate,deflate-raw,gzip,brotli');p.add_argument('--sizes',default='1048576,67108864');p.add_argument('--kinds',default='text,random');p.add_argument('--operations',default='compress,decompress,roundtrip,reverse');p.add_argument('--chunk',type=int,default=65536);p.add_argument('--repeats',type=int,default=3);p.add_argument('--work-bytes',type=int,default=67108864);p.add_argument('--cpu',default='16');p.add_argument('--engine',default='target/test262/ferroscript');p.add_argument('--append',action='store_true');p.add_argument('--cases',help='JSON arrays: format,kind,size,operation,engine');a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--out',default='target/web-compress/perf');p.add_argument('--formats',default='deflate,deflate-raw,gzip,brotli');p.add_argument('--sizes',default='1048576,67108864');p.add_argument('--kinds',default='text,random');p.add_argument('--operations',default='compress,decompress,roundtrip,reverse');p.add_argument('--chunk',type=int,default=65536);p.add_argument('--repeats',type=int,default=3);p.add_argument('--work-bytes',type=int,default=67108864);p.add_argument('--cpu',default='16');p.add_argument('--engine',default='target/test262/offscript');p.add_argument('--append',action='store_true');p.add_argument('--cases',help='JSON arrays: format,kind,size,operation,engine');a=p.parse_args()
 root=pathlib.Path(a.out).resolve();root.mkdir(parents=True,exist_ok=True)
 fixtures=pathlib.Path('target/web-compress/fixtures').resolve();fixtures.mkdir(parents=True,exist_ok=True)
 node='/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node'
-engines={'ferro':[str(pathlib.Path(a.engine).resolve()),'run'],'node':[node]}
+engines={'offscript':[str(pathlib.Path(a.engine).resolve()),'run'],'node':[node]}
 rows=json.loads((root/'results.json').read_text()) if a.append else []
 selected={tuple(row) for row in json.loads(pathlib.Path(a.cases).read_text())} if a.cases else None
 if a.append:assert all(row['chunk']==a.chunk and str(row.get('cpu','16'))==a.cpu for row in rows), 'append requires the same chunk size and CPU'
@@ -83,7 +83,7 @@ async function work(enabled) {
 '''
 
 def run(engine,path,label,record):
- env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(root/'cache'))
+ env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(root/'cache'))
  perf=root/(label+'.perf');log=root/(label+'.log')
  command=engines[engine]+[str(path)]
  if record:command=['perf','stat','-x,','-e','instructions:u,page-faults','-o',str(perf)]+command

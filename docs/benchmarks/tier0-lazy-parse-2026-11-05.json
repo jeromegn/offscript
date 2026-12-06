@@ -5514,8 +5514,8 @@
     "new_fixture_also_passed_inf_and_0_both_options": true
   },
   "binaries": {
-    "baseline/ferroscript": "6bb8a352a29aaa61e392ea3d5724b9cce1e7b3c11f19625f5313c70a5b88306e",
-    "density/ferroscript": "49810eb338b9c86b6ca2065065a8f6b2771e4ac44f50a4825d6344fc3c9d51a5",
+    "baseline/offscript": "6bb8a352a29aaa61e392ea3d5724b9cce1e7b3c11f19625f5313c70a5b88306e",
+    "density/offscript": "49810eb338b9c86b6ca2065065a8f6b2771e4ac44f50a4825d6344fc3c9d51a5",
     "baseline/tier0_load_cost-release": "9ded9547053a7098064d25a2bb1df17ec5bed5012e9bbd3f6cac8092bc8b32e1",
     "density/tier0_load_cost": "87f91906b491de269270d5a950038478cc6487ae17db059286e60e1dd2229765",
     "baseline/tier0_prepare": "0942672249b35cf342febe3e74245002025ddd27a0c72ff7f028402e0f19936f",
@@ -6578,7 +6578,7 @@
       ]
     },
     "binary_sha256": {
-      "ferroscript": "415f4193d6b3bd193352e53e24570f70219a85443c62926a2a0558620bfca690",
+      "offscript": "415f4193d6b3bd193352e53e24570f70219a85443c62926a2a0558620bfca690",
       "tier0_prepare": "7ce772a7eedeb2d325989366743815f8f1cf290c7bc275577606b718edfd7e79",
       "tier0_load_cost": "88262a1c1cf71b2a712d45c9e9d7414d33a8f312de1abe7943a24b21d5589cd2"
     },

@@ -58,8 +58,8 @@ def main():
     work = a.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     (work / 'tmp').mkdir(exist_ok=True)
-    env = dict(os.environ, TMPDIR=str(work / 'tmp'), FERROSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1', FERROSCRIPT_QUICK_UNITS='1')
-    env.pop('FERROSCRIPT_TIER_THRESHOLD', None)
+    env = dict(os.environ, TMPDIR=str(work / 'tmp'), OFFSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1', OFFSCRIPT_QUICK_UNITS='1')
+    env.pop('OFFSCRIPT_TIER_THRESHOLD', None)
     probes = {'before':str(a.reference.resolve()), 'after':str(a.candidate.resolve())}
     warm = work / 'warm.js'
     warm.write_text('print(0);\n')
@@ -68,7 +68,7 @@ def main():
         for policy, probe in probes.items():
             seed = work / f'{config}-{policy}-seed'
             subprocess.run(['taskset', '-c', a.cpu, probe, str(warm), 'seed'],
-                env=dict(env, PROBE_CONFIG=config, FERROSCRIPT_CACHE_DIR=str(seed)), capture_output=True, text=True, check=True)
+                env=dict(env, PROBE_CONFIG=config, OFFSCRIPT_CACHE_DIR=str(seed)), capture_output=True, text=True, check=True)
             seeds[config, policy] = seed / 'runtimes'
     receipt = {'cpu':a.cpu, 'events':a.events, 'repetitions':a.repetitions, 'compile_only':True, 'rows':{}}
     for source in a.sources:
@@ -95,7 +95,7 @@ def main():
                                 shutil.copyfile(path, cache / path.name)
                                 (cache / path.name).chmod(0o600)
                             rows[policy][phase].append(measured([probe, str(source), phase],
-                                dict(env, PROBE_CONFIG=config, FERROSCRIPT_CACHE_DIR=str(cache.parent)), work, a.cpu, a.events))
+                                dict(env, PROBE_CONFIG=config, OFFSCRIPT_CACHE_DIR=str(cache.parent)), work, a.cpu, a.events))
                 (work / 'results.json').write_text(json.dumps(receipt, indent=2) + '\n')
                 print(key, config, phase, {policy:statistics.median(run['instructions'] for run in rows[policy][phase]) for policy in probes}, flush=True)
         print(key, 'quickjs', statistics.median(run['instructions'] for run in row['quickjs']), flush=True)

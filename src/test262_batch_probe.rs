@@ -146,7 +146,7 @@ fn generated_cases_share_compilation_but_not_runtime_state() {
             crate::ecmascript::install(&mut translator, false).unwrap();
             for index in 0..2 {
                 translator.module.add_export(
-                    format!("ferroscript.test.case.{index}"),
+                    format!("offscript.test.case.{index}"),
                     "func",
                     format!("$fs_test_case_{index}"),
                 );
@@ -171,7 +171,7 @@ fn generated_cases_share_compilation_but_not_runtime_state() {
                     .unwrap();
                 assert_eq!(run.call(&mut store, ()).unwrap(), 0);
                 let case = instance
-                    .get_typed_func::<(), ()>(&mut store, &format!("ferroscript.test.case.{index}"))
+                    .get_typed_func::<(), ()>(&mut store, &format!("offscript.test.case.{index}"))
                     .unwrap();
                 case.call(&mut store, ()).unwrap();
                 assert_eq!(store.data().stdout, expected);

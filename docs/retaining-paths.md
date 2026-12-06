@@ -7,7 +7,7 @@ A capture answers “which root has a shortest chain of strong references to thi
 Run the capture between turns, after the usual teardown, job checkpoint, release of temporary roots, retirement and collection. Use the Wasm bytes that produced the **shared runtime instance**, including the embedder's bindings. The host can read its portable runtime artifact from disk at capture time.
 
 ```rust
-use ferroscript::embedding::{Host, RetainingPathLabels, named_retaining_paths};
+use offscript::embedding::{Host, RetainingPathLabels, named_retaining_paths};
 use wasmtime::{Instance, Store};
 
 fn frame_paths<T: Host>(
@@ -25,7 +25,7 @@ Pass `&RetainingPathLabels::default()` for a first capture. The optional fields 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `roots` | `&[(&wasmtime::AnyRef, &str)]` | A label for the **original registration**, e.g. `(&*owned_window, "top frame window")`. Borrow the existing handle. Creating another root for the capture would change the graph. Two registrations of the same JS object can have different owners. |
-| `instances` | `&[(wasmtime::Instance, &str)]` | A loader key or URL for a currently live instance in this Store. For a linked Wasm entry, its defining instance is available from `Func::ferroscript_defining_instance`. Instance numbers can be reused after retirement. |
+| `instances` | `&[(wasmtime::Instance, &str)]` | A loader key or URL for a currently live instance in this Store. For a linked Wasm entry, its defining instance is available from `Func::offscript_defining_instance`. Instance numbers can be reused after retirement. |
 | `unit_globals` | `&[(wasmtime::Module, Vec<String>)]` | Optional names indexed by Wasm global index for units whose original compiler name sections the host kept. Same format as `Store::gc_retaining_paths`. |
 
 The shared runtime, ordinary and lazy script units, module units, and cached dynamic units are identified from the linker's existing records. Output includes the Store's instance number. For an eager unit without a recorded URL, the report gives its code range and a SHA-256 fingerprint of the compiled native text. The fingerprint compares code in two captures of the same build. The loader may supply its own key for the particular link. Private globals without available compiler names retain their Wasm indices.
@@ -75,7 +75,7 @@ For the next editor run, label the browser's existing window/document and bindin
 
 ## Implementation and cost
 
-Wasmtime's previous text result discarded object identities for intermediate nodes and the identity of each host registration. Property keys and map generations are values in the live heap. They cannot be recovered by translating the old text. The vendored change exposes typed edges and rooted values for the chosen paths from the **same** breadth-first search, plus the correspondence between Wasm-local and canonical type IDs. Root enumeration finishes before diagnostic handles are created. The original numeric API remains available. Ferroscript owns the JS layout, property/source decoding and subsystem labels.
+Wasmtime's previous text result discarded object identities for intermediate nodes and the identity of each host registration. Property keys and map generations are values in the live heap. They cannot be recovered by translating the old text. The vendored change exposes typed edges and rooted values for the chosen paths from the **same** breadth-first search, plus the correspondence between Wasm-local and canonical type IDs. Root enumeration finishes before diagnostic handles are created. The original numeric API remains available. Offscript owns the JS layout, property/source decoding and subsystem labels.
 
 A capture builds temporary indexes over the supplied names, live objects and predecessors. It roots the selected paths and inspected fields in a temporary RootScope. Startup, allocations, collection, unit linking and realm switching have no new registration or tracing step. The stock Browser Wasm already has 3,161 bytes of type-name payload and 10,782 bytes of field-name payload. Additional Wasm name data for this diagnostic is **0 bytes**. Identical structural types use the declaration on the incoming edge when available.
 

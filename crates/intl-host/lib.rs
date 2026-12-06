@@ -2,7 +2,7 @@
 //!
 //! The engine linked into a program (crates/intl) carries no locale data.
 //! It asks the host for one postcard payload per (marker, identifier)
-//! through the `ferroscript:intl` imports, which src/intl.rs answers with
+//! through the `offscript:intl` imports, which src/intl.rs answers with
 //! [`serve`]. The payloads are in a blob that build.rs exports from ICU4X's
 //! compiled data for a default set of locales (all of them with the
 //! `all-locales` feature); `serve` finds one with ICU4X's locale fallback
@@ -170,7 +170,7 @@ fn find(marker: &Marker, wanted: &[u8], prefix: bool) -> Option<usize> {
 /// prefix match of the attributes.
 pub fn serve(hash: u32, id: &str, prefix: bool) -> Result<Payload, i32> {
     let result = lookup(hash, id, prefix);
-    if std::env::var_os("FERROSCRIPT_INTL_TRACE").is_some() {
+    if std::env::var_os("OFFSCRIPT_INTL_TRACE").is_some() {
         eprintln!(
             "intl: marker {hash:08x} {:?}{} -> {}",
             id.replace('\x1e', "/"),
@@ -451,13 +451,13 @@ pub fn use_system_locale() {
     SYSTEM_LOCALE.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The default locale: `FERROSCRIPT_INTL_LOCALE`, else, after
+/// The default locale: `OFFSCRIPT_INTL_LOCALE`, else, after
 /// [`use_system_locale`], the POSIX locale (`LC_ALL`, `LC_MESSAGES`, `LANG`;
 /// `en_US.UTF-8` is `en-US`), if it is available; otherwise `en-US`.
 pub fn default_locale() -> &'static str {
     static DEFAULT: OnceLock<String> = OnceLock::new();
     DEFAULT.get_or_init(|| {
-        let explicit = std::env::var("FERROSCRIPT_INTL_LOCALE").ok();
+        let explicit = std::env::var("OFFSCRIPT_INTL_LOCALE").ok();
         let posix = ["LC_ALL", "LC_MESSAGES", "LANG"]
             .iter()
             .filter(|_| SYSTEM_LOCALE.load(std::sync::atomic::Ordering::Relaxed))
@@ -733,7 +733,7 @@ mod tests {
     /// The blob serves the payloads the engine starts with, with fallback.
     #[test]
     fn serves_with_fallback() {
-        // DecimalSymbolsV1's id hash (FERROSCRIPT_INTL_TRACE shows it).
+        // DecimalSymbolsV1's id hash (OFFSCRIPT_INTL_TRACE shows it).
         let decimal = 0x8445_4331;
         assert!(serve(decimal, "en-US", false).is_ok());
         assert!(serve(decimal, "de-AT", false).is_ok());

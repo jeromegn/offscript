@@ -69,9 +69,9 @@ class ComparisonTests(unittest.TestCase):
 
     def test_product_normalization_and_complete_geomeans(self):
         local = {"quickjs-ng": {"Richards": 200, "Crypto": 400},
-                 "ferro-default-cold": {"Richards": 100, "Crypto": 1600}}
+                 "offscript-default-cold": {"Richards": 100, "Crypto": 1600}}
         published = {"quickjs-ng": {"Richards": 50, "Crypto": 100}}
-        estimate = zoo.estimates(local, published, "ferro-default-cold")
+        estimate = zoo.estimates(local, published, "offscript-default-cold")
         self.assertEqual(estimate, {"Richards": 25, "Crypto": 400})
         self.assertAlmostEqual(zoo.geomean(estimate, ["Richards", "Crypto"]), 100)
         self.assertIsNone(zoo.geomean(estimate, zoo.VENDORED))

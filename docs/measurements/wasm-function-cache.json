@@ -2588,7 +2588,7 @@
   "merged_validation": {
     "merge_commit": "c9b372c0",
     "test262_trunk": "0dccf5f4",
-    "rust_command": "FERROSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline --test retained --test buffers --test modules --test cli --test benchmark",
+    "rust_command": "OFFSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline --test retained --test buffers --test modules --test cli --test benchmark",
     "library": {
       "passed": 294,
       "failed": 0,
@@ -2622,7 +2622,7 @@
     "agent_check": "pass",
     "candidate_release_bytes": 88887888,
     "native_matrix_scope": "Cache lane before frontend merge; merged Wasmtime/cache sources unchanged. Final Zoo comparison checks the combined tree.",
-    "perf_command": "python3 scripts/perf-gate.py --ferro target/function-cache/candidate-release/release/ferroscript --reference target/function-cache/base-release/release/ferroscript --cpus 16,17 --repetitions 1 --score-budget 0.05 --identical-score-budget 0.05 --compile-budget 0.15",
+    "perf_command": "python3 scripts/perf-gate.py --offscript target/function-cache/candidate-release/release/offscript --reference target/function-cache/base-release/release/offscript --cpus 16,17 --repetitions 1 --score-budget 0.05 --identical-score-budget 0.05 --compile-budget 0.15",
     "perf_exit": 0,
     "perf_output": [
       "ok   string-append.scaling                    4.00 ->         4.00 (-0.0%)",

@@ -157,10 +157,10 @@ fn main() -> Result<()> {
         Ok("single_pass") => wasmtime::RegallocAlgorithm::SinglePass,
         _ => wasmtime::RegallocAlgorithm::Backtracking,
     };
-    let mut config = ferroscript::runtime_config();
+    let mut config = offscript::runtime_config();
     config
-        .ferroscript_non_collecting_calls(flag("PROBE_NON_COLLECTING", true))
-        .ferroscript_non_collecting_max_live(std::env::var("PROBE_NON_COLLECTING_MAX_LIVE").ok().and_then(|v| v.parse().ok()).unwrap_or(8))
+        .offscript_non_collecting_calls(flag("PROBE_NON_COLLECTING", true))
+        .offscript_non_collecting_max_live(std::env::var("PROBE_NON_COLLECTING_MAX_LIVE").ok().and_then(|v| v.parse().ok()).unwrap_or(8))
         .consume_fuel(flag("PROBE_FUEL", false))
         .epoch_interruption(flag("PROBE_EPOCH", bowser))
         .compiler_inlining(if flag("PROBE_INLINING", !bowser) {
@@ -174,7 +174,7 @@ fn main() -> Result<()> {
             .gc_heap_initial_size(1024 * 1024)
             .async_stack_size(8 * 1024 * 1024)
             .max_wasm_stack(4 * 1024 * 1024)
-            .ferroscript_quick_compiler(Some((opt.unwrap_or(wasmtime::OptLevel::None), regalloc)));
+            .offscript_quick_compiler(Some((opt.unwrap_or(wasmtime::OptLevel::None), regalloc)));
     } else {
         config.cranelift_opt_level(opt.unwrap_or(wasmtime::OptLevel::Speed));
         config.cranelift_regalloc_algorithm(regalloc);
@@ -193,7 +193,7 @@ fn main() -> Result<()> {
         unsafe { wasmtime::Module::deserialize_file(&engine, path) }
             .map_err(|e| anyhow::anyhow!("{e:#}"))?
     } else if bowser {
-        ferroscript::units::quick_module(&engine, &wasm)?
+        offscript::units::quick_module(&engine, &wasm)?
     } else {
         wasmtime::Module::new(&engine, &wasm).map_err(|e| anyhow::anyhow!("{e:#}"))?
     };
@@ -403,7 +403,7 @@ fn dump(wasm: &[u8], which: &str) -> Result<()> {
     Ok(())
 }
 
-/// `PROBE_DUMP=probes`, for a unit compiled with FERROSCRIPT_PROBE_FUNCTIONS
+/// `PROBE_DUMP=probes`, for a unit compiled with OFFSCRIPT_PROBE_FUNCTIONS
 /// (src/function_probe.rs): for each defined function (module-wide index)
 /// and body size, the ids of the `probe N` strings it references, found as
 /// `i32.const` data offsets.

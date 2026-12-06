@@ -6,7 +6,7 @@
 //! locale fallback. Identical payloads are stored once.
 //!
 //! The locales are the languages of a default set of common tags and of
-//! the tags in `FERROSCRIPT_INTL_LOCALES` (comma-separated), each with all
+//! the tags in `OFFSCRIPT_INTL_LOCALES` (comma-separated), each with all
 //! its regional and script variants, plus every ancestor of those tags in
 //! ICU4X's fallback chains; the root (`und`) and region-only identifiers
 //! (`und-US`) are always kept. Nothing else in the environment matters, so
@@ -138,7 +138,7 @@ singleton_markers!(export_singletons);
 /// The locale tags to keep, with their fallback ancestors.
 fn locales() -> BTreeSet<String> {
     let mut tags: Vec<String> = DEFAULT_LOCALES.split(',').map(str::to_string).collect();
-    if let Ok(extra) = std::env::var("FERROSCRIPT_INTL_LOCALES") {
+    if let Ok(extra) = std::env::var("OFFSCRIPT_INTL_LOCALES") {
         tags.extend(extra.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_string));
     }
     let fallbacker = icu_locale_fallback::LocaleFallbacker::new();
@@ -308,7 +308,7 @@ fn import_supplement(blob: &mut Blob, keep: &dyn Fn(&str) -> bool, data: &[u8]) 
 fn main() {
     // The blob depends on nothing else in the environment, so the binary is
     // the same whatever the build machine's locale.
-    println!("cargo:rerun-if-env-changed=FERROSCRIPT_INTL_LOCALES");
+    println!("cargo:rerun-if-env-changed=OFFSCRIPT_INTL_LOCALES");
     println!("cargo:rerun-if-changed=markers.rs");
     println!("cargo:rerun-if-changed=data/number-supplement.bin");
     println!("cargo:rerun-if-changed=data/parts-supplement.bin");

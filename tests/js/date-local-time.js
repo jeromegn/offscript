@@ -1,5 +1,5 @@
 // Date's local time is the host's time zone. The zone is pinned per section
-// (JAWSM.hostLocalZoneSelect in Ferroscript, process.env.TZ in node), so the
+// (JAWSM.hostLocalZoneSelect in Offscript, process.env.TZ in node), so the
 // output does not depend on the machine's zone. Zone names in toString's
 // parentheses differ between engines (node prints CLDR long names), so only
 // the text before them is compared.

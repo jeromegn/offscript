@@ -26,7 +26,7 @@ if a.group == 'url':
     run('benchmarks/web-url/pattern.py')
     run('benchmarks/web-url/wpt.py')
     run('benchmarks/web-url/wpt.py', '--pattern')
-    total([pathlib.Path('target/web-url/wpt') / (name + '-ferro-result.json') for name in ['urltestdata', 'setters_tests', 'toascii', 'percent-encoding', 'IdnaTestV2', 'urlpattern']])
+    total([pathlib.Path('target/web-url/wpt') / (name + '-offscript-result.json') for name in ['urltestdata', 'setters_tests', 'toascii', 'percent-encoding', 'IdnaTestV2', 'urlpattern']])
 elif a.group in ['streams', 'encoding']:
     base = pathlib.Path('target/web-streams/wpt')
     if a.group == 'streams':

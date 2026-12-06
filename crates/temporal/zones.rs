@@ -1,5 +1,5 @@
 //! Time zones for the engine: UTC and its aliases are built in, every other
-//! named zone comes from the host through the `ferroscript:temporal` imports
+//! named zone comes from the host through the `offscript:temporal` imports
 //! (docs/temporal.md, "Time zones"). Offset time zones never reach here;
 //! temporal_rs handles them itself.
 //!
@@ -37,7 +37,7 @@ const HOST_BASE: usize = 1 << 20;
 
 #[cfg(target_arch = "wasm32")]
 mod host {
-    #[link(wasm_import_module = "ferroscript:temporal")]
+    #[link(wasm_import_module = "offscript:temporal")]
     unsafe extern "C" {
         /// The host's id of the named zone `name` (UTF-8, matched ASCII
         /// case-insensitively), or -1 if the host knows no such zone.

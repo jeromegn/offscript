@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript_with_options, execute_javascript, JavascriptOptions};
+use offscript::{compile_javascript_with_options, execute_javascript, JavascriptOptions};
 
 #[test]
 fn lexical_names_shadow_outer_bindings_before_initialization() {

@@ -51,14 +51,14 @@ pub fn sample(phase: &str) {
         .and_then(|s| s.split_whitespace().next()?.parse::<usize>().ok()).unwrap_or(0);
     eprintln!("memory phase={phase:?} heap_live={live} heap_total={total} allocations={calls} rss_kib={} anon_kib={} private_dirty_kib={}",
         field("Rss:"), field("Anonymous:"), field("Private_Dirty:"));
-    if phase == "unit dropped" && std::env::var_os("FERROSCRIPT_MEMORY_SMAPS_DIR").is_some() {
+    if phase == "unit dropped" && std::env::var_os("OFFSCRIPT_MEMORY_SMAPS_DIR").is_some() {
         mappings(phase);
     }
 }
 
 pub fn mappings(phase: &str) {
     let Ok(smaps) = std::fs::read_to_string("/proc/self/smaps") else { return };
-    if let Some(directory) = std::env::var_os("FERROSCRIPT_MEMORY_SMAPS_DIR") {
+    if let Some(directory) = std::env::var_os("OFFSCRIPT_MEMORY_SMAPS_DIR") {
         static INDEX: AtomicUsize = AtomicUsize::new(0);
         let index = INDEX.fetch_add(1, Relaxed);
         let directory = std::path::PathBuf::from(directory);

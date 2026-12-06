@@ -1,11 +1,11 @@
 # Interpreter-first dynamic code (default)
 
-By default, `ferroscript run script.js` and embedding Stores select tier 0
+By default, `offscript run script.js` and embedding Stores select tier 0
 for supported direct/indirect eval and Function,
 GeneratorFunction, AsyncFunction and AsyncGeneratorFunction units. Ordinary
 scripts retain their existing eager compilation policy. The user approved this
 dynamic-only default on 2026-11-09 at 06:53 EST. `--no-eval-tier0` or
-`FERROSCRIPT_EVAL_TIER0=0` selects eager native dynamic compilation. An explicit
+`OFFSCRIPT_EVAL_TIER0=0` selects eager native dynamic compilation. An explicit
 `--eval-tier0` overrides the environment opt-out. Embedders can call
 `set_eval_tier0_enabled(false)` before enabling future Stores; the existing
 `set_eval_tier0()` API remains an explicit enable. Existing Stores retain their
@@ -21,18 +21,18 @@ State layout is 768 bytes, including existing test counters). It survives
 independent script links, avoids a repeated Wasmtime global lookup, and does
 not set the ordinary script threshold. Already tiered scripts keep their policy.
 
-The default dynamic threshold is 1000; `FERROSCRIPT_EVAL_TIER_THRESHOLD=2`,
+The default dynamic threshold is 1000; `OFFSCRIPT_EVAL_TIER_THRESHOLD=2`,
 `inf` or `0` selects early promotion, interpretation only or eager dynamic
 compilation while ordinary scripts keep their selected policy. The existing
-`FERROSCRIPT_TIER_THRESHOLD` retains its global meaning: setting it also forces
+`OFFSCRIPT_TIER_THRESHOLD` retains its global meaning: setting it also forces
 ordinary-script tiering. It supplies the dynamic threshold when the eval-only
 control is absent. An already tiered script keeps its own threshold. CLI hot functions use the
 [managed background workers](tier0-background-tierup.md). Embedding hosts can
 install their own queues/workers after `enable_dynamic`, or select automatic
-workers with `FERROSCRIPT_TIER_ASYNC=1`; otherwise promotion uses the existing
+workers with `OFFSCRIPT_TIER_ASYNC=1`; otherwise promotion uses the existing
 synchronous fallback. Explicit interpreter-first enables retain their previous
 automatic-worker behavior. The existing
-`FERROSCRIPT_TIER_ASYNC=0` diagnostic selects synchronous promotion. Pools
+`OFFSCRIPT_TIER_ASYNC=0` diagnostic selects synchronous promotion. Pools
 start on the first hot request, hold at most the existing bounded queue and
 in-flight jobs, and are dropped with the Store. Pending compiles are drained
 at the CLI turn boundary. There is no on-stack replacement.

@@ -23,8 +23,8 @@ representation or adds a cache. UTF-8 capacity still grows geometrically.
 
 ## Release measurements
 
-Own integrated before binary: `target/zoo-eval-followup/ferroscript-integrated`.
-Final binary: `target/release/ferroscript`, SHA-256
+Own integrated before binary: `target/zoo-eval-followup/offscript-integrated`.
+Final binary: `target/release/offscript`, SHA-256
 `7aea5c6e32155466ecdbd9c09fd664650f4632a4ff5bbb4630bca704c84c7361`.
 Frozen main is `/data/ferro-agents/probes/ferroscript-main-3759cba8`.
 Final CLI size is **81,354,872 bytes**, **4,584 bytes / 0.0056%** above the own

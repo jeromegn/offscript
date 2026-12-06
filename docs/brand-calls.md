@@ -16,10 +16,10 @@ native code and interpreter-only code in the same kind of linked child
 realm. The embedder's default tier can promote during the loop and its
 page driver differs, so compare the changes within each fixture.
 
-Set `FERROSCRIPT_BRAND_RELEASE=1` and run
+Set `OFFSCRIPT_BRAND_RELEASE=1` and run
 `scripts/agent-cargo.sh test --lib -- brand_call_costs --ignored --nocapture`
 in separate processes with an unset tier threshold and with
-`FERROSCRIPT_TIER_THRESHOLD=inf`. The reported runs were pinned to CPU 12 with `FERROSCRIPT_AGENT_CPUS=12`.
+`OFFSCRIPT_TIER_THRESHOLD=inf`. The reported runs were pinned to CPU 12 with `OFFSCRIPT_AGENT_CPUS=12`.
 All three use the release engine's inlining configuration. The native loop and callbacks use full Cranelift compilation.
 Setting the tier threshold to `2` instead enables a background compiler
 and waits for pending installations between batches. That mode used two
@@ -115,7 +115,7 @@ User-mode retired instructions per operation, including loop and callback.
 The reference is `95b48a8d`. Each pair uses identical fixture code, including
 the control, receiver setup and miss keys. The absolute values in the
 embedder's `b86a1003` report include its page driver. These runs isolate
-the same operations inside Ferroscript.
+the same operations inside Offscript.
 
 | Operation | Native before | Native after | Interpreter before | Interpreter after | Promoted before | Promoted after |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -395,7 +395,7 @@ lookup before argument evaluation, replaced and borrowed methods, prefix
 and arity changes at a bound call, array holes and spreads, explicit
 receivers, equivalent numeric keys, private methods and accessors, and a
 Symbol read through a prototype Proxy. The default and unoptimized
-Ferroscript configurations both produced that output.
+Offscript configurations both produced that output.
 
 The Browser test `borrowed_collection_methods_keep_their_error_realm`
 passed in eager and interpreter-only modes. It warms a shared call site

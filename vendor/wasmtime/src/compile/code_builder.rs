@@ -48,7 +48,7 @@ pub struct CodeBuilder<'a> {
     dwarf_package_path: Option<Cow<'a, Path>>,
     unsafe_intrinsics_import: Option<String>,
 
-    /// Ferroscript: see [`CodeBuilder::ferroscript_quick`].
+    /// Offscript: see [`CodeBuilder::offscript_quick`].
     pub(super) quick: bool,
     pub(super) author_gc: bool,
     #[cfg(feature = "stack-switching")]
@@ -96,11 +96,11 @@ impl<'a> CodeBuilder<'a> {
         }
     }
 
-    /// Ferroscript: compile this module with the engine's quick compiler
-    /// ([`Config::ferroscript_quick_compiler`](crate::Config::ferroscript_quick_compiler)),
+    /// Offscript: compile this module with the engine's quick compiler
+    /// ([`Config::offscript_quick_compiler`](crate::Config::offscript_quick_compiler)),
     /// when it has one, and without inlining: for code compiled while a user
     /// waits for it. Components ignore it. The default is `false`.
-    pub fn ferroscript_quick(&mut self, quick: bool) -> &mut Self {
+    pub fn offscript_quick(&mut self, quick: bool) -> &mut Self {
         self.quick = quick;
         self
     }
@@ -123,7 +123,7 @@ impl<'a> CodeBuilder<'a> {
     /// frame would invalidate its live Store borrow/rooting scopes.
     #[cfg(feature = "stack-switching")]
     #[doc(hidden)]
-    pub unsafe fn ferroscript_owned_continuations(&mut self) -> &mut Self {
+    pub unsafe fn offscript_owned_continuations(&mut self) -> &mut Self {
         self.owned_continuations = true;
         self.code_limit = Some((256 << 10, 1 << 20));
         self
@@ -131,13 +131,13 @@ impl<'a> CodeBuilder<'a> {
 
     /// Select the isolated author GC type domain. Requires bounded compilation.
     #[doc(hidden)]
-    pub fn ferroscript_author_gc(&mut self, enabled: bool) -> &mut Self {self.author_gc=enabled;self}
+    pub fn offscript_author_gc(&mut self, enabled: bool) -> &mut Self {self.author_gc=enabled;self}
 
     /// Bound native text produced by `compile_module`, including trampolines.
     /// Bounded compilation bypasses disk caches and module-wide inlining.
     /// Unsupported compiler backends fail closed. The per-function ceiling is
     /// checked during emission; the total is checked before publishing code.
-    pub fn ferroscript_code_limit(&mut self, per_function:usize, total:usize)->&mut Self {
+    pub fn offscript_code_limit(&mut self, per_function:usize, total:usize)->&mut Self {
         self.code_limit=Some((per_function,total));self
     }
 
@@ -922,7 +922,7 @@ impl std::hash::Hash for HashedEngineCompileEnv<'_> {
             compiler.isa_flags().hash(hasher);
         }
 
-        // Ferroscript's VM context and function-effect ABI also invalidate
+        // Offscript's VM context and function-effect ABI also invalidate
         // native caches independently of the upstream package version.
         crate::engine::COMPILATION_ARTIFACT_VERSION.hash(hasher);
 

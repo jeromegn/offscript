@@ -13,7 +13,7 @@ PluralRules `resolvedOptions` **does** include `notation` in Table 32 (and
 `compactDisplay` when applicable). Removing it to match Node 24 would regress
 the current specification. The existing field stays. AvailableLocales is
 implementation-defined; LookupMatcher's result is a member of that set.
-Ferro carries and advertises `en-US`; returning `en-US` for that lookup is
+Offscript carries and advertises `en-US`; returning `en-US` for that lookup is
 correct. Node PluralRules advertises a different effective set and returns
 `en`. There is no specification basis for replacing every `en-US` with `en`.
 
@@ -112,7 +112,7 @@ Language names follow [CLDR's locale display-name algorithm](https://www.unicode
 longest dialect match consumes its subtags; remaining qualifiers use localized
 names and localized composition/separator patterns. Nested parentheses become
 brackets. For en, zh-Hant-TW, Node returns `Chinese (Traditional, Taiwan)`;
-Ferro returns `Traditional Chinese (Taiwan)`, using the carried zh-Hant dialect
+Offscript returns `Traditional Chinese (Taiwan)`, using the carried zh-Hant dialect
 entry. This is an ICU naming-algorithm difference, not a claim that one
 translation changed in CLDR. Regressions use zh-Hant and independent multi-part
 Serbian cases where both implementations agree. Standard languageDisplay
@@ -120,7 +120,7 @@ retains the independent script/region qualifiers.
 
 Node 24's region/script/calendar of() lookup does not normalize case:
 `of('us')` is `us`, `of('latn')` is `latn`. The current specification requires
-`US` and `Latn` before lookup; Ferro returns `United States` and `Latin` in en.
+`US` and `Latn` before lookup; Offscript returns `United States` and `Latin` in en.
 Tests use canonical case for exact Node output. Calendar codes are lowercased,
 without applying Locale's calendar aliases, as CanonicalCodeForDisplayNames
 requires. Locale's boolean Unicode-type spelling (`-u-ca` etc.) also now
@@ -194,7 +194,7 @@ result needs no list data. The string path does not construct JS parts objects.
 Shared native formatter/data caches retain their existing explicit bounds.
 
 Node 24 formats `{seconds:NaN}` as an empty string. Current ToIntegerIfIntegral
-requires RangeError, which Ferro throws. Agreement fixtures use infinities and
+requires RangeError, which Offscript throws. Agreement fixtures use infinities and
 non-integral fields for invalid-number coverage. The existing NumberFormat
 non-default-system data gap also applies here: en+arab digital
 `1h 2m 3.004s` is `١:٠٢:٠٣.٠٠٤` here versus Node `١:٠٢:٠٣٫٠٠٤` (negative
@@ -205,10 +205,10 @@ Default ar-EG, its signs and fractions, and explicit en+thai are regressed.
 The 400-row duration option matrix in `bench/intl/parts/duration-options.js`
 finds 18 Node differences, all the same older numeric-grouping behavior:
 with long style, numeric seconds and a preceding text-style `2 hours`, Node
-writes `2 hours:3.456789123`; Ferro writes `2 hours, 3.456789123`.
+writes `2 hours:3.456789123`; Offscript writes `2 hours, 3.456789123`.
 Current FormatNumericUnits starts with hoursFormatted=false when the first
 numeric unit is seconds (or minutes), so that earlier text unit belongs to a
-separate ListFormat item. Ferro follows that algorithm. This is recorded
+separate ListFormat item. Offscript follows that algorithm. This is recorded
 separately from the exact-output agreement fixture, not hidden by altering
 locale data.
 

@@ -327,7 +327,7 @@ pub(super) fn prepare_fragments(source: &str, bodies: &[u32], automatic: bool, l
             preparse_syntax_only: true,
             ..crate::early_errors::options(Default::default())
         });
-    let group = std::env::var("FERROSCRIPT_STREAM_GROUP").ok().and_then(|s| s.parse().ok()).unwrap_or(128);
+    let group = std::env::var("OFFSCRIPT_STREAM_GROUP").ok().and_then(|s| s.parse().ok()).unwrap_or(128);
     let parsed = parser.parse_statement_groups(bodies, automatic, group, &mut callback).ok_or("unsupported streaming parser goal")?;
     if automatic { summary.lists.truncate(summary.lists.partition_point(|list| list.body != Some(u32::MAX))); }
 
@@ -586,10 +586,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "external catalog oracle; set FERROSCRIPT_STREAMING_SOURCE and FERROSCRIPT_STREAMING_BODIES"]
+    #[ignore = "external catalog oracle; set OFFSCRIPT_STREAMING_SOURCE and OFFSCRIPT_STREAMING_BODIES"]
     fn stream_catalog_external_oracle() {
-        let source = std::fs::read_to_string(std::env::var("FERROSCRIPT_STREAMING_SOURCE").unwrap()).unwrap();
-        let bodies = std::env::var("FERROSCRIPT_STREAMING_BODIES").unwrap().split(',')
+        let source = std::fs::read_to_string(std::env::var("OFFSCRIPT_STREAMING_SOURCE").unwrap()).unwrap();
+        let bodies = std::env::var("OFFSCRIPT_STREAMING_BODIES").unwrap().split(',')
             .filter(|s| !s.is_empty()).map(|s| s.parse().unwrap()).collect::<Vec<_>>();
         oracle(&source, &bodies);
     }

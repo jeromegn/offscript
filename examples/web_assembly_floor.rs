@@ -1,4 +1,4 @@
-//! Reproducible primitive Wasmtime boundary floor; no Ferroscript JS protocol.
+//! Reproducible primitive Wasmtime boundary floor; no Offscript JS protocol.
 //! N=0 subtracts startup/warmup when counting process instructions with perf.
 use std::time::Instant;
 use wasmtime::Result;
@@ -10,7 +10,7 @@ fn main() -> Result<()> {
         .unwrap_or("2000000".into())
         .parse()
         .map_err(wasmtime::Error::msg)?;
-    let engine = Engine::new(&ferroscript::runtime_config())?;
+    let engine = Engine::new(&offscript::runtime_config())?;
     let mut store = Store::new(&engine, ());
     let add = Module::new(
         &engine,
@@ -36,7 +36,7 @@ fn main() -> Result<()> {
         )?;
         let consume = Func::wrap(&mut store, |mut c: Caller<'_, ()>| {
             c.as_context_mut()
-                .ferroscript_take_language_trap()
+                .offscript_take_language_trap()
                 .unwrap_or(0) as i32
         });
         let instance = Instance::new(
@@ -49,7 +49,7 @@ fn main() -> Result<()> {
             instance
                 .get_tag(&mut store, "trap")
                 .unwrap()
-                .ferroscript_trap_boundary(&store)?;
+                .offscript_trap_boundary(&store)?;
         }
         instance.get_func(&mut store, "adapt").unwrap()
     } else if mode == "direct" {

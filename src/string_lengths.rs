@@ -627,7 +627,7 @@ mod tests {
                     .unwrap();
             let (mut store, instance) = crate::host::initialize(&engine, &module, false).unwrap();
             let counter = instance
-                .get_global(&mut store, "ferroscript.number_allocations")
+                .get_global(&mut store, "offscript.number_allocations")
                 .unwrap();
             let run = instance
                 .get_typed_func::<(), f64>(&mut store, "test_length")

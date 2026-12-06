@@ -20,7 +20,7 @@
 //! hint (Cranelift already treats a block ending in a trap as cold), and a
 //! bare `throw` is not taken as cold: generators return by throwing.
 //!
-//! Off unless `FERROSCRIPT_BRANCH_HINTS=1`. Measured 2026-11-26 with
+//! Off unless `OFFSCRIPT_BRANCH_HINTS=1`. Measured 2026-11-26 with
 //! Wasmtime's hinting enabled (`Config::wasm_branch_hinting(true)`, which
 //! `host::runtime_config` does not set): no Zoo workload's instruction count
 //! moved by more than 0.01%, while `compile` took 2.2% more instructions
@@ -29,7 +29,7 @@
 //! most inline-cache misses are tail calls at the end of their function,
 //! already out of the way and no call that returns. Calls in the cold blocks
 //! Wasmtime makes itself (allocation slow paths) carry the measured gain
-//! (vendor/cranelift-codegen/FERROSCRIPT.md).
+//! (vendor/cranelift-codegen/OFFSCRIPT.md).
 use std::cell::Cell;
 use wast::core::{BranchHint, Instruction as I};
 use wast::token::Index;
@@ -40,12 +40,12 @@ thread_local! {
 }
 
 /// Whether an encode starting on this thread emits hints
-/// (`FERROSCRIPT_BRANCH_HINTS=1`). Read once per encode and passed to its
+/// (`OFFSCRIPT_BRANCH_HINTS=1`). Read once per encode and passed to its
 /// workers.
 pub(crate) fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     FORCED.get().unwrap_or_else(|| {
-        *ON.get_or_init(|| std::env::var_os("FERROSCRIPT_BRANCH_HINTS").is_some_and(|value| value != "0"))
+        *ON.get_or_init(|| std::env::var_os("OFFSCRIPT_BRANCH_HINTS").is_some_and(|value| value != "0"))
     })
 }
 

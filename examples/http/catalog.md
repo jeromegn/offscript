@@ -6,7 +6,7 @@ price sort, lookup, map/reduce aggregation, JSON responses, routes, and error
 statuses. Every request computes its response; only the product data persists.
 The handler is synchronous, as in the original catalog.
 
-The application runs unchanged on Ferroscript's Wasm and embedded QuickJS
+The application runs unchanged on Offscript's Wasm and embedded QuickJS
 engines. The initial port required no compiler or HTTP runtime changes; later
 general runtime improvements are recorded in the README. The current HTTP
 compiler uses the generic JavaScript backend; this is not a
@@ -14,7 +14,7 @@ measurement of native TypeScript lowering.
 
 ## Compatibility adaptations
 
-Application-local helpers replace APIs missing from Ferroscript:
+Application-local helpers replace APIs missing from Offscript:
 
 - Query parameters use an array of pairs instead of `Map`, preserving the first
   duplicate value and handling names such as `__proto__` safely.
@@ -38,7 +38,7 @@ as a correctness oracle under Deno; it is not a timed competitor.
 Build the HTTP server with the optional QuickJS reference enabled, then run:
 
 ```sh
-./scripts/cargo.sh build --release --locked -j 2 --features http-quickjs --bin ferroscript-http
+./scripts/cargo.sh build --release --locked -j 2 --features http-quickjs --bin offscript-http
 python3 scripts/bench-http-catalog.py \
   --fresh-case --isolate-compilation \
   --oha /path/to/oha --deno /path/to/deno \
@@ -93,9 +93,9 @@ Isolation does not eliminate compilation cost or its transient memory peak.
 The equivalent server commands are:
 
 ```sh
-target/release/ferroscript-http --isolate-compilation --workers 2 examples/http/catalog.js
-target/release/ferroscript-http --engine quickjs --workers 2 examples/http/catalog.js
-target/release/ferroscript-http --engine quickjs --quickjs-native-json --workers 2 examples/http/catalog.js
+target/release/offscript-http --isolate-compilation --workers 2 examples/http/catalog.js
+target/release/offscript-http --engine quickjs --workers 2 examples/http/catalog.js
+target/release/offscript-http --engine quickjs --quickjs-native-json --workers 2 examples/http/catalog.js
 ```
 
 `--compile-only target/catalog` writes `.wasm` and `.cwasm` artifacts and prints
@@ -135,14 +135,14 @@ than adding them to RSS. Linear-memory capacity includes the HTTP packet
 staging buffers and is independent of this GC setting.
 
 QuickJS uses the same Rust HTTP transport and shared JavaScript HTTP/text
-libraries as Ferroscript. Its default JSON path uses the shared JS implementation;
-Ferroscript now accelerates string parsing and quoting with Wasm primitives.
+libraries as Offscript. Its default JSON path uses the shared JS implementation;
+Offscript now accelerates string parsing and quoting with Wasm primitives.
 Use `--quickjs-native-json` on either benchmark script to measure the control
 with QuickJS's built-in JSON implementation, for packet metadata and application
 JSON alike. Reports record this setting, and the application remains unchanged.
 Keep that control separate from historical results using the shared JSON path.
 The slice wrapper also uses each engine's bulk substring operation: a Wasm
-array copy in Ferroscript and the captured built-in slice in QuickJS. Ferroscript
+array copy in Offscript and the captured built-in slice in QuickJS. Offscript
 validates and normalizes headers in Wasm; QuickJS runs the shared JS header
 loops. Already normalized header values and full-length slices can reuse their
 input strings. These changes preserve the application and validation rules.

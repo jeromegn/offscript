@@ -2,7 +2,7 @@
 
 Lane: compile-reuse. Goal: when a site ships a new version of a big bundle, the
 browser's background compile should cost only what changed. Bowser compiles
-page units with Ferroscript and their native code with Wasmtime's quick tier
+page units with Offscript and their native code with Wasmtime's quick tier
 (`units::quick_module`, `OptLevel::None`); Wasmtime can reuse each function's
 native code from an incremental compilation cache keyed by the function's
 Cranelift IR (`Config::enable_incremental_compilation`, Bowser's
@@ -84,7 +84,7 @@ terser) keep about 70% byte-identical and over 80% up to renamed variables.
 Wasmtime's incremental cache keys each function by its Cranelift IR: the
 instructions, constants and vmctx offsets, but not the indices of the
 functions it calls (relocations) nor its position in the module. As
-Ferroscript emitted units, an unchanged JavaScript function's IR still
+Offscript emitted units, an unchanged JavaScript function's IR still
 changed with:
 
 - **Cranelift's context reuse (the quick tier).** Cranelift 0.137's
@@ -131,7 +131,7 @@ renames.
 ## Changes
 
 1. **Cranelift contexts** (`vendor/wasmtime-internal-cranelift`, recorded in
-   its `ferroscript.patch` and provenance): a pooled context's exception
+   its `offscript.patch` and provenance): a pooled context's exception
    tables are cleared when it is reused. Generated code is unchanged (the
    stale tables were never referenced); an identical recompile now hits 100%
    on both tiers.
@@ -146,7 +146,7 @@ renames.
    of the previous version of its script and record its own:
    `units::compile_script_layout(source, options, previous)`,
    `browser::page::compile_eager_layout(scripts, previous)` and, in the CLI,
-   `FERROSCRIPT_LAYOUT_FROM=FILE FERROSCRIPT_LAYOUT_OUT=FILE ferroscript
+   `OFFSCRIPT_LAYOUT_FROM=FILE OFFSCRIPT_LAYOUT_OUT=FILE offscript
    compile --link runtime`. With a record:
    - strings and encoded literals go where the previous version placed the
      same bytes; new data, the name tables and the property sites of new
@@ -305,8 +305,8 @@ code (0.26-0.39 s); peak memory moved from 834 to 850 MiB.
   in-memory incremental cache and prints lookups, hits, stored bytes and
   times; `diff A B` the abstraction levels; `explain A B LEVEL N` the
   immediates that differ; `sections` and `types` the index spaces.
-- `FERROSCRIPT_LAYOUT_DEBUG=1` prints what a layout session kept;
-  `FERROSCRIPT_LAYOUT_DUMP=FILE` lists every function's identity.
+- `OFFSCRIPT_LAYOUT_DEBUG=1` prints what a layout session kept;
+  `OFFSCRIPT_LAYOUT_DUMP=FILE` lists every function's identity.
 
 ## Gates
 
@@ -536,7 +536,7 @@ matrix's compilation CPU, wall, instructions and peaks are in `compiles.json`.
 ### Validation and remaining work
 
 At `8b11259b`, after merging `test262/trunk` (already at `bf13b73b`): the full
-requested `FERROSCRIPT_JS_VARIANTS=default,unoptimized` command passes, including
+requested `OFFSCRIPT_JS_VARIANTS=default,unoptimized` command passes, including
 267 library tests (14 ignored), 570 JavaScript cases, 20 module tests, 5 buffer
 checks, 12 CLI tests, 4 benchmark tests, 6 retained checks and 9 pipeline tests.
 Both stratified Test262 samples pass 559/559 variants. The shipping sample is

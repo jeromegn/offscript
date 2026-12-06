@@ -19,7 +19,7 @@
     "samples": 16,
     "top_leaves": [
      [
-      "ferroscript::script_sources::register_unhashed",
+      "offscript::script_sources::register_unhashed",
       15
      ],
      [
@@ -171,7 +171,7 @@
     "samples": 19,
     "top_leaves": [
      [
-      "ferroscript::script_sources::register_unhashed",
+      "offscript::script_sources::register_unhashed",
       9
      ],
      [

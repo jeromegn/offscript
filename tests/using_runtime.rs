@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn using_disposes_script_and_block_resources_in_lifo_order_with_captured_methods() {

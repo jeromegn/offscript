@@ -923,7 +923,7 @@ impl FunctionCatalog {
         catalog: Self, buffers: &mut crate::preparation_memory::CatalogBuffers,
     ) -> (Self, Option<PreparationNames<'a>>) {
         #[cfg(test)]
-        let check_legacy = std::env::var_os("FERROSCRIPT_CATALOG_CHECK_LEGACY").is_some();
+        let check_legacy = std::env::var_os("OFFSCRIPT_CATALOG_CHECK_LEGACY").is_some();
         // Root bindings and unresolved spellings are distinct and disjoint.
         // Use that known lower bound instead of sizing for every repeated
         // local binding. A small floor also covers ordinary nested locals.

@@ -5,7 +5,7 @@ from measure import ROOT
 out=ROOT/'target/startup-build/exit-checks';out.mkdir(exist_ok=True);binary=ROOT/'target/startup-build/bin/final3';cache=ROOT/'target/startup-build/cache/exit-checks';cache.mkdir(mode=0o700,parents=True,exist_ok=True)
 source=out/'loop.js';source.write_text("console.log('signal ready'); while(true){}\n");result={}
 for fast in ['0','1']:
- env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(cache),'FERROSCRIPT_RUN_FAST_EXIT':fast}
+ env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(cache),'OFFSCRIPT_RUN_FAST_EXIT':fast}
  cmd=['taskset','-c','12',str(binary),'run','--tiered',str(source)]
  p=subprocess.Popen(cmd,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
  sel=selectors.DefaultSelector();sel.register(p.stdout,selectors.EVENT_READ)
@@ -16,7 +16,7 @@ for fast in ['0','1']:
  result['timeout-'+fast]={'status':r.returncode,'stdout':r.stdout.decode(),'stderr':r.stderr.decode()}
 short=out/'short.js';short.write_text("console.log('exit hooks ok');\n")
 for fast in ['0','1']:
- env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(cache),'FERROSCRIPT_RUN_FAST_EXIT':fast,'_RJEM_MALLOC_CONF':'stats_print:true','FERROSCRIPT_PERF_MAP':'1'}
+ env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(cache),'OFFSCRIPT_RUN_FAST_EXIT':fast,'_RJEM_MALLOC_CONF':'stats_print:true','OFFSCRIPT_PERF_MAP':'1'}
  # Discard a cold compile, then compare warm profile publication.
  warm=subprocess.Popen(['taskset','-c','12',str(binary),'run','--tiered',str(short)],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);assert warm.wait(timeout=180)==0
  (pathlib.Path('/tmp')/f'perf-{warm.pid}.map').unlink(missing_ok=True)
@@ -27,7 +27,7 @@ for fast in ['0','1']:
  result['hooks-'+fast]={'status':p.returncode,'stdout':stdout.decode(),'stats_complete':True,'perf_map_entries':len(text.splitlines())}
 # A library caller must fully release even with the CLI environment enabled.
 library=ROOT/'target/startup-build/bin/startup_identity3'
-env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(ROOT/'target/startup-build/cache/identity3/empty'),'FERROSCRIPT_RUN_FAST_EXIT':'1','FERROSCRIPT_LOAD_CPU':'1'}
+env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(ROOT/'target/startup-build/cache/identity3/empty'),'OFFSCRIPT_RUN_FAST_EXIT':'1','OFFSCRIPT_LOAD_CPU':'1'}
 r=subprocess.run(['taskset','-c','12',str(library),str(ROOT/'docs/startup-lazy/empty.js')],env=env,capture_output=True,timeout=180)
 assert r.returncode==0 and b'stores released' in r.stderr and b'stores retained' not in r.stderr
 (out/'library-fast-env.log').write_bytes(r.stderr)

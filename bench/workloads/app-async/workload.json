@@ -7,5 +7,5 @@
   "parts": [
     "bench.js"
   ],
-  "notes": "Ferroscript digest agrees (about 41 ms vs 24 ms per iteration on QuickJS). An earlier version let the channel's message queue grow to ~2000 items and Ferroscript was 10x slower, entirely because of Array.prototype.shift: draining a 2000-element array with shift() costs about 108 ms on Ferroscript vs 0.7 ms on QuickJS, a 20000-element queue 8.2 s vs 42 ms (unshift 80x, splice(0,1) 7x slower). The producer now yields per item so the queue stays tiny; then chains, async generators and Promise.all are on par with or faster than QuickJS on Ferroscript."
+  "notes": "Offscript digest agrees (about 41 ms vs 24 ms per iteration on QuickJS). An earlier version let the channel's message queue grow to ~2000 items and Offscript was 10x slower, entirely because of Array.prototype.shift: draining a 2000-element array with shift() costs about 108 ms on Offscript vs 0.7 ms on QuickJS, a 20000-element queue 8.2 s vs 42 ms (unshift 80x, splice(0,1) 7x slower). The producer now yields per item so the queue stays tiny; then chains, async generators and Promise.all are on par with or faster than QuickJS on Offscript."
 }

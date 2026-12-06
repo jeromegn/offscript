@@ -1,6 +1,6 @@
 // Programs that reach RegExp without a literal or a trigger name in their
 // source must still get the engine (docs/regexp-elision.md). Without it, the
-// first one throws "RegExp engine not linked; this is a Ferroscript bug".
+// first one throws "RegExp engine not linked; this is an Offscript bug".
 function check(value, label) { if (!value) throw new Error(label); }
 
 // A computed key built at run time.

@@ -113,7 +113,7 @@ def locale_aliases(z):
     return ''.join(' '.join((*key,value))+'\n' for key,value in sorted(rows.items())).encode()
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--archive',type=pathlib.Path,default=pathlib.Path.home()/'.cache/ferroscript'/f'cldr-{VERSION}-json-full.zip');p.add_argument('--fetch',action='store_true');p.add_argument('--parts-output',type=pathlib.Path);p.add_argument('--aliases-output',type=pathlib.Path);p.add_argument('--output',type=pathlib.Path,default=ROOT/'crates/intl-host/data/number-supplement.bin');a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--archive',type=pathlib.Path,default=pathlib.Path.home()/'.cache/offscript'/f'cldr-{VERSION}-json-full.zip');p.add_argument('--fetch',action='store_true');p.add_argument('--parts-output',type=pathlib.Path);p.add_argument('--aliases-output',type=pathlib.Path);p.add_argument('--output',type=pathlib.Path,default=ROOT/'crates/intl-host/data/number-supplement.bin');a=p.parse_args()
     if a.fetch and not a.archive.exists():
         a.archive.parent.mkdir(parents=True,exist_ok=True)
         with urllib.request.urlopen(URL) as r,a.archive.open('wb') as f:

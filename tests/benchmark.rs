@@ -1,4 +1,4 @@
-use ferroscript::{BenchmarkOptions, benchmark, compile_for_benchmark};
+use offscript::{BenchmarkOptions, benchmark, compile_for_benchmark};
 
 #[test]
 fn numeric_loop_allocates_nothing_and_measurements_exclude_startup() {

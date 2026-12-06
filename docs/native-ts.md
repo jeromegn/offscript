@@ -24,8 +24,8 @@ TypeScript checker/compiler. The wrapper keeps its standard incremental mode.
 No wrapper, target-directory variable, gate or Cargo.toml was changed.
 
 Before is the integrated baseline `26147df8`; the shared main probe
-`ferroscript-main-8b7618cf` rejects binarytrees (unknown alias). The measured
-candidate is this worktree’s `target/release/ferroscript`; both binaries’ source
+`offscript-main-8b7618cf` rejects binarytrees (unknown alias). The measured
+candidate is this worktree’s `target/release/offscript`; both binaries’ source
 identities were verified against their exact compiler bytes. Full profiles,
 identities and raw numbers: [native-ts-release.json](benchmarks/native-ts-release.json).
 
@@ -119,14 +119,14 @@ Host load was high; cross-engine wall comparisons need caution. RSS is MiB.
 
 | Engine | Input | Wall s | Peak MiB | Faults | G instructions |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| ferro-native | 15 | 0.082 | 54.2 | 4,811 | 1.013 |
-| ferro-ts-hints | 15 | 0.569 | 78.8 | 9,123 | 9.841 |
-| ferro-js | 15 | 0.530 | 79.6 | 10,588 | 10.264 |
+| offscript-native | 15 | 0.082 | 54.2 | 4,811 | 1.013 |
+| offscript-ts-hints | 15 | 0.569 | 78.8 | 9,123 | 9.841 |
+| offscript-js | 15 | 0.530 | 79.6 | 10,588 | 10.264 |
 | quickjs-ng | 15 | 1.027 | 31.3 | 7,561 | 13.719 |
 | deno | 15 | 0.143 | 90.3 | 11,536 | 1.518 |
-| ferro-native | 18 | 0.642 | 115.4 | 20,749 | 10.546 |
-| ferro-ts-hints | 18 | 5.640 | 259.3 | 56,092 | 105.148 |
-| ferro-js | 18 | 5.596 | 269.8 | 59,384 | 110.178 |
+| offscript-native | 18 | 0.642 | 115.4 | 20,749 | 10.546 |
+| offscript-ts-hints | 18 | 5.640 | 259.3 | 56,092 | 105.148 |
+| offscript-js | 18 | 5.596 | 269.8 | 59,384 | 110.178 |
 | quickjs-ng | 18 | 14.211 | 259.3 | 65,931 | 145.169 |
 | deno | 18 | 0.995 | 533.4 | 125,363 | 11.255 |
 

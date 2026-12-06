@@ -8,8 +8,8 @@ for name in ['empty','page']:
  source=PROGRAMS[name];digest=out/(name+'.sha256');digest.write_bytes(hashlib.sha256(source.read_bytes()).digest())
  cache=ROOT/'target/startup-build/cache'/a.cache_prefix/name;cache.mkdir(mode=0o700,parents=True,exist_ok=True)
  for variant in ['control','supplied','disabled']:
-  env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(cache)}
-  if variant=='disabled':env['FERROSCRIPT_SOURCE_IDENTITY']='0'
+  env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(cache)}
+  if variant=='disabled':env['OFFSCRIPT_SOURCE_IDENTITY']='0'
   cmd=[str(binary),str(source),*([str(digest)] if variant!='control' else [])];key=name+'-'+variant;x['rows'][key]={'time':[],'perf':[],'rss':[]};jobs.append((key,cmd,env))
   if a.prepare:
    for i in range(2):assert spawn(cmd,env,12,log=out/(key+f'.warm{i}.log'))['exit']==0

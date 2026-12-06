@@ -39,9 +39,9 @@ def fetch(url):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, default=Path('/tmp/ferro-lazy-youtube'))
+    parser.add_argument('--output', type=Path, default=Path('/tmp/offscript-lazy-youtube'))
     parser.add_argument('--watch', default='L_cFOvcab7k')
-    parser.add_argument('--search', default='ferroscript')
+    parser.add_argument('--search', default='offscript')
     args = parser.parse_args()
     root = args.output.resolve(); root.mkdir(parents=True, exist_ok=True)
     supplements = []

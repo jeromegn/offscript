@@ -293,7 +293,7 @@
       1
      ],
      [
-      "<std::sync::once_lock::OnceLock<bool>>::initialize::<<std::sync::once_lock::OnceLock<bool>>::get_or_init<ferroscript::call_feedback::enabled::{closure#0}>::{closure#0}, !>",
+      "<std::sync::once_lock::OnceLock<bool>>::initialize::<<std::sync::once_lock::OnceLock<bool>>::get_or_init<offscript::call_feedback::enabled::{closure#0}>::{closure#0}, !>",
       1
      ]
     ]

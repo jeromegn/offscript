@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Isolated first-use RssAnon, exact child PID recorded from Popen. No signals."""
 import argparse,json,pathlib,runpy,subprocess,tempfile,time
-p=argparse.ArgumentParser();p.add_argument('ferro');p.add_argument('--out',required=True);a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('offscript');p.add_argument('--out',required=True);a=p.parse_args()
 root=pathlib.Path(__file__).resolve().parents[3]
 probes={
  'locale':'const f=new Intl.Locale("en-US");const result=f.getWeekInfo();',
@@ -19,16 +19,16 @@ results={}
 with tempfile.TemporaryDirectory(dir=root/'target',prefix='intl-parts-memory-') as tmp:
  for part,probe in probes.items():
   script=pathlib.Path(tmp)/(part+'.js');script.write_text('async function main(){print("before");await new Promise(r=>setTimeout(r,300));'+probe+'print("after");await new Promise(r=>setTimeout(r,300));print(JSON.stringify(result));print(typeof f==="object"?Object.prototype.toString.call(f):"catalogue");}main();')
-  subprocess.run([a.ferro,'run',str(script)],check=True,stdout=subprocess.DEVNULL,timeout=180)
+  subprocess.run([a.offscript,'run',str(script)],check=True,stdout=subprocess.DEVNULL,timeout=180)
   samples=[]
   for repeat in range(5):
-   proc=subprocess.Popen([a.ferro,'run',str(script)],text=True,stdout=subprocess.PIPE);sample={'pid':proc.pid}
+   proc=subprocess.Popen([a.offscript,'run',str(script)],text=True,stdout=subprocess.PIPE);sample={'pid':proc.pid}
    for line in proc.stdout:
     label=line.strip()
     if label not in ('before','after'):continue
     time.sleep(.1)
     status=pathlib.Path(f'/proc/{proc.pid}/status').read_text();sample[label]=next(int(x.split()[1])*1024 for x in status.splitlines() if x.startswith('RssAnon:'))
-   if proc.wait(timeout=180):raise RuntimeError('Ferro failed')
+   if proc.wait(timeout=180):raise RuntimeError('Offscript failed')
    sample['delta']=sample['after']-sample['before'];samples.append(sample)
   results[part]=samples;print(part,[s['delta'] for s in samples],flush=True)
 pathlib.Path(a.out).write_text(json.dumps(results,indent=2)+'\n')

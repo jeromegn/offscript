@@ -44,9 +44,9 @@ def main():
         (output / 'metadata.json').write_text(json.dumps(metadata, indent=2) + '\n')
         for repeat in range(args.repetitions):
             stem = output / f'{workload.id}-{repeat}'
-            env = dict(os.environ, FERROSCRIPT_LAZY_STATS='1', RAYON_NUM_THREADS='2')
-            for key in ['FERROSCRIPT_LAZY', 'FERROSCRIPT_TIMINGS', 'FERROSCRIPT_LAZY_COALESCE',
-                        'FERROSCRIPT_LAZY_EAGER', 'FERROSCRIPT_LAZY_TIER']:
+            env = dict(os.environ, OFFSCRIPT_LAZY_STATS='1', RAYON_NUM_THREADS='2')
+            for key in ['OFFSCRIPT_LAZY', 'OFFSCRIPT_TIMINGS', 'OFFSCRIPT_LAZY_COALESCE',
+                        'OFFSCRIPT_LAZY_EAGER', 'OFFSCRIPT_LAZY_TIER']:
                 env.pop(key, None)
             with stem.with_suffix('.jsonl').open('w') as out, stem.with_suffix('.log').open('w') as err:
                 run = subprocess.run(['taskset', '-c', args.cpus, str(binary), str(source)],
@@ -57,10 +57,10 @@ def main():
             batches = {}
             current = None
             for line in stem.with_suffix('.log').read_text().splitlines():
-                match = re.search(r'ferroscript-lazy-state: store (\d+)', line)
+                match = re.search(r'offscript-lazy-state: store (\d+)', line)
                 if match:
                     current = int(match[1])
-                match = re.search(r'ferroscript-lazy: batch \d+ .*: compile ([\d.]+) ms', line)
+                match = re.search(r'offscript-lazy: batch \d+ .*: compile ([\d.]+) ms', line)
                 if match:
                     entry = batches.setdefault(current, {'translation_ms': 0, 'batches': 0})
                     entry['translation_ms'] += float(match[1])

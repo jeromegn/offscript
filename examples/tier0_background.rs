@@ -3,7 +3,7 @@
 #[path = "tier0/support.rs"]
 mod support;
 use anyhow::{Context, Result, ensure};
-use ferroscript::{
+use offscript::{
     embedding,
     lazy::LazyOptions,
     units::{self, Variant},
@@ -13,7 +13,7 @@ use support::{Host, error, linker};
 use wasmtime::{Engine, Module, Store};
 
 fn main() -> Result<()> {
-    ferroscript::target::on_compiler_thread("tier0-background", |_| run())
+    offscript::target::on_compiler_thread("tier0-background", |_| run())
 }
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
@@ -23,8 +23,8 @@ fn run() -> Result<()> {
     )?;
     let background = args.get(2).context("mode")? == "background";
     let threshold = args.get(3).context("threshold")?.parse()?;
-    ferroscript::set_wat_text(false);
-    let mut config = ferroscript::runtime_config();
+    offscript::set_wat_text(false);
+    let mut config = offscript::runtime_config();
     config
         .consume_fuel(false)
         .epoch_interruption(true)
@@ -32,7 +32,7 @@ fn run() -> Result<()> {
         .gc_heap_initial_size(1 << 20)
         .async_stack_size(8 << 20)
         .max_wasm_stack(4 << 20)
-        .ferroscript_quick_compiler(Some((
+        .offscript_quick_compiler(Some((
             wasmtime::OptLevel::None,
             wasmtime::RegallocAlgorithm::Backtracking,
         )));
@@ -60,7 +60,7 @@ fn run() -> Result<()> {
     host.state.enable_lazy_profiling(true);
     let mut store = Store::new(&engine, host);
     store.set_epoch_deadline(1);
-    ferroscript::configure_gc_heap(&mut store);
+    offscript::configure_gc_heap(&mut store);
     let (instance, unit) =
         units::instantiate(&mut store, &linker(&engine)?, &base, &module).map_err(error)?;
     embedding::enable_dynamic(&mut store, instance, Variant::Script, Default::default())?;

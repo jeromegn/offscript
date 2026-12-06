@@ -39,8 +39,8 @@ including the complete original application compilation, remains required.
 Focused validation uses the authorized wrapper with filters after `--`:
 
 ```
-scripts/agent-cargo.sh test --lib -p ferroscript -p jawsm -- suspension_presence
-FERROSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --test js_regressions -- generator-catch-continuation generator-conditional-yields generator-loop-suspension async-yield-star async-lexical-locals
+scripts/agent-cargo.sh test --lib -p offscript -p jawsm -- suspension_presence
+OFFSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --test js_regressions -- generator-catch-continuation generator-conditional-yields generator-loop-suspension async-yield-star async-lexical-locals
 ```
 
 Four new private scanner tests pass: exact markers/false positives, every

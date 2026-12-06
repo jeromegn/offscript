@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """AES-GCM matrix: warm N-minus-zero instructions and CPU time, original driver."""
 import pathlib,subprocess,os,json,argparse
-p=argparse.ArgumentParser();p.add_argument('--out',required=True);p.add_argument('--binary',default='target/test262/ferroscript');p.add_argument('--label',default='rust');p.add_argument('--node',action='store_true');p.add_argument('--repeats',type=int,default=3);p.add_argument('--sizes',nargs='+',type=int,default=[1024,1048576]);p.add_argument('--ivs',nargs='+',type=int,default=[12,16]);p.add_argument('--tags',nargs='+',type=int,default=[128,32,64]);a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--out',required=True);p.add_argument('--binary',default='target/test262/offscript');p.add_argument('--label',default='rust');p.add_argument('--node',action='store_true');p.add_argument('--repeats',type=int,default=3);p.add_argument('--sizes',nargs='+',type=int,default=[1024,1048576]);p.add_argument('--ivs',nargs='+',type=int,default=[12,16]);p.add_argument('--tags',nargs='+',type=int,default=[128,32,64]);a=p.parse_args()
 root=pathlib.Path(a.out).resolve();root.mkdir(parents=True,exist_ok=True)
 node='/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node'
 engines=[('node',[node])] if a.node else [(a.label,[str(pathlib.Path(a.binary).resolve()),'run','--tiered'])]
@@ -18,7 +18,7 @@ for size in a.sizes:
     for count in [0,calls]:
      f=root/f'{name}-{count}.js';f.write_text('(async()=>{'+setup+f'for(let i=0;i<{count};i++){{'+work+'}console.log("done");})();\n');paths[count]=f
     for label,cmd in engines:
-     env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(root/f'cache-{label}'))
+     env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(root/f'cache-{label}'))
      for f in paths.values():subprocess.run(cmd+[str(f)],env=env,check=True,stdout=subprocess.DEVNULL,timeout=180)
      for rep in range(a.repeats):
       samples={}

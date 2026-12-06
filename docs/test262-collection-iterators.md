@@ -18,14 +18,14 @@ iterator selections, 32/44 variants passed before and 44/44 after. A selected
 generator prototype suite stayed at 6/6. One existing Rust generator tag test
 was corrected to inspect `%GeneratorPrototype%`, two prototype hops from the
 instance, matching the pinned Test262 test. Reports are
-`/data/ferro-set-iterator-next-before.json`,
-`/data/ferro-set-iterator-next-after.json`,
-`/data/ferro-set-iterator-generator-before.json` and
-`/data/ferro-set-iterator-generator-after.json`.
+`/data/offscript-set-iterator-next-before.json`,
+`/data/offscript-set-iterator-next-after.json`,
+`/data/offscript-set-iterator-generator-before.json` and
+`/data/offscript-set-iterator-generator-after.json`.
 The integrated fixed sample improved from 431 to 433 passing variants out of
 559; the two Set iterator `next/name.js` cases changed to pass and all other
 statuses were unchanged. This stratified sample is not an overall conformance
-rate; its report is `/data/ferro-iterator-integrated-sample-559`.
+rate; its report is `/data/offscript-iterator-integrated-sample-559`.
 
 In an alternating local probe creating 3,000 Map and 3,000 Set iterators and
 consuming 16 entries from each, seven process runs had median elapsed times of

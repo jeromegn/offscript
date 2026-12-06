@@ -285,7 +285,7 @@ minimum; selected noisy cases have six. Instructions are N-minus-zero medians;
 throughput is the best warm run and remains approximate on this shared host.
 The native allocation census is separate from process RSS and retained capacity.
 
-For 64-MiB incompressible gzip, Ferroscript / Node measure **53.6 / 58.9 MiB/s**
+For 64-MiB incompressible gzip, Offscript / Node measure **53.6 / 58.9 MiB/s**
 and **288.0 / 156.6 instructions/input byte** for compression; decompression
 is **4,094.4 / 487.4 MiB/s** and **2.0 / 9.5 instructions/compressed byte**.
 For repeating text, gzip compression is 825.7 / 378.0 MiB/s and 31.3 / 50.9
@@ -302,7 +302,7 @@ only three additional compressed input chunks are involved and sample ranges
 overlap; the matrix marks those estimates rather than treating a negative
 point estimate as negative intrinsic cost.
 
-Brotli quality/window defaults differ: Ferroscript uses 5/20 and Node 11/22.
+Brotli quality/window defaults differ: Offscript uses 5/20 and Node 11/22.
 The matrix reports output sizes so speed is not mistaken for equal-quality
 encoder performance. The 64-MiB text Brotli decode peaks at 117.8 / 82.6 MiB
 process RSS. One tiny compressed input expands to a whole 64-MiB batch;
@@ -362,7 +362,7 @@ queue than the standard's default TransformStream setup. The implementation
 follows the standard in each case. The original regression normalizes those
 oracle differences and separately asserts the specified behavior. Modifying
 Promise.prototype.then also breaks Node's compression piping; internal
-Ferroscript reactions remain independent of that method. User promise
+Offscript reactions remain independent of that method. User promise
 resolution still performs specified thenable lookups.
 
 ### Reproduction
@@ -378,7 +378,7 @@ and chunk size.
 
 ```sh
 bounded() { systemd-run --user --scope -q -p MemoryMax=24G -p MemorySwapMax=0 -- timeout "$@"; }
-bounded 900 scripts/agent-cargo.sh build --bin ferroscript
+bounded 900 scripts/agent-cargo.sh build --bin offscript
 python3 benchmarks/web-compress/fetch-wpt.py --revision 22232ef534ec4ae24fd3e8697b5024e7771de7e4
 bounded 1200 python3 benchmarks/web-compress/wpt.py --out target/web-compress/wpt-lazy-final
 bounded 3600 python3 benchmarks/web-compress/measure.py --cpu 18 --out target/web-compress/perf-final-code

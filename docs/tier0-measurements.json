@@ -1083,7 +1083,7 @@
     "repetitions": 3,
     "cpu": "12",
     "commands": {
-      "ferroscript": [
+      "offscript": [
         "taskset",
         "-c",
         "12",
@@ -1107,7 +1107,7 @@
     },
     "raw": {
       "empty": {
-        "ferroscript": [
+        "offscript": [
           68188217,
           36191963
         ],
@@ -1121,7 +1121,7 @@
         ]
       },
       "read_own": {
-        "ferroscript": [
+        "offscript": [
           151254408,
           36234585
         ],
@@ -1135,7 +1135,7 @@
         ]
       },
       "write_own": {
-        "ferroscript": [
+        "offscript": [
           255255127,
           36250070
         ],
@@ -1149,7 +1149,7 @@
         ]
       },
       "read_inherited": {
-        "ferroscript": [
+        "offscript": [
           288360367,
           36348031
         ],
@@ -1163,7 +1163,7 @@
         ]
       },
       "read_poly4": {
-        "ferroscript": [
+        "offscript": [
           385778792,
           36265125
         ],
@@ -1177,7 +1177,7 @@
         ]
       },
       "call_direct": {
-        "ferroscript": [
+        "offscript": [
           129207720,
           36195600
         ],
@@ -1191,7 +1191,7 @@
         ]
       },
       "call_method": {
-        "ferroscript": [
+        "offscript": [
           290262929,
           36241915
         ],
@@ -1205,7 +1205,7 @@
         ]
       },
       "literal": {
-        "ferroscript": [
+        "offscript": [
           1104261476,
           36237688
         ],
@@ -1219,7 +1219,7 @@
         ]
       },
       "array_read": {
-        "ferroscript": [
+        "offscript": [
           211263672,
           36253514
         ],
@@ -1233,7 +1233,7 @@
         ]
       },
       "add_boxed": {
-        "ferroscript": [
+        "offscript": [
           217250362,
           36228459
         ],
@@ -1247,7 +1247,7 @@
         ]
       },
       "string_equal": {
-        "ferroscript": [
+        "offscript": [
           264212563,
           36192976
         ],
@@ -1261,7 +1261,7 @@
         ]
       },
       "string_concat": {
-        "ferroscript": [
+        "offscript": [
           1674538294,
           36201681
         ],
@@ -1275,7 +1275,7 @@
         ]
       },
       "map_get": {
-        "ferroscript": [
+        "offscript": [
           2640246353,
           36528780
         ],
@@ -1289,7 +1289,7 @@
         ]
       },
       "global_const_read": {
-        "ferroscript": [
+        "offscript": [
           323257797,
           36240783
         ],
@@ -1303,7 +1303,7 @@
         ]
       },
       "global_var_read": {
-        "ferroscript": [
+        "offscript": [
           182264512,
           36250235
         ],
@@ -1317,7 +1317,7 @@
         ]
       },
       "closure_const_read": {
-        "ferroscript": [
+        "offscript": [
           167233102,
           36217260
         ],
@@ -1331,7 +1331,7 @@
         ]
       },
       "closure_call": {
-        "ferroscript": [
+        "offscript": [
           204198313,
           36181990
         ],
@@ -1347,174 +1347,174 @@
     },
     "per_iteration": {
       "empty": {
-        "ferroscript": 31.996254,
+        "offscript": 31.996254,
         "v8 jitless": 134.162687,
         "qjs wasm": 312.009593
       },
       "read_own": {
-        "ferroscript": 115.019823,
+        "offscript": 115.019823,
         "v8 jitless": 181.311244,
         "qjs wasm": 535.008644
       },
       "write_own": {
-        "ferroscript": 219.005057,
+        "offscript": 219.005057,
         "v8 jitless": 213.459849,
         "qjs wasm": 459.009898
       },
       "read_inherited": {
-        "ferroscript": 252.012336,
+        "offscript": 252.012336,
         "v8 jitless": 215.256589,
         "qjs wasm": 574.009889
       },
       "read_poly4": {
-        "ferroscript": 349.513667,
+        "offscript": 349.513667,
         "v8 jitless": 340.668699,
         "qjs wasm": 692.009587
       },
       "call_direct": {
-        "ferroscript": 93.01212,
+        "offscript": 93.01212,
         "v8 jitless": 319.787855,
         "qjs wasm": 880.013511
       },
       "call_method": {
-        "ferroscript": 254.021014,
+        "offscript": 254.021014,
         "v8 jitless": 363.470118,
         "qjs wasm": 970.016396
       },
       "literal": {
-        "ferroscript": 1068.023788,
+        "offscript": 1068.023788,
         "v8 jitless": 867.99283,
         "qjs wasm": 2295.899145
       },
       "array_read": {
-        "ferroscript": 175.010158,
+        "offscript": 175.010158,
         "v8 jitless": 259.696476,
         "qjs wasm": 598.008375
       },
       "add_boxed": {
-        "ferroscript": 181.021903,
+        "offscript": 181.021903,
         "v8 jitless": 292.827878,
         "qjs wasm": 628.011296
       },
       "string_equal": {
-        "ferroscript": 228.019587,
+        "offscript": 228.019587,
         "v8 jitless": 224.784242,
         "qjs wasm": 709.008177
       },
       "string_concat": {
-        "ferroscript": 1638.336613,
+        "offscript": 1638.336613,
         "v8 jitless": 703.956337,
         "qjs wasm": 2028.350694
       },
       "map_get": {
-        "ferroscript": 2603.717573,
+        "offscript": 2603.717573,
         "v8 jitless": 1262.118544,
         "qjs wasm": 2749.469066
       },
       "global_const_read": {
-        "ferroscript": 287.017014,
+        "offscript": 287.017014,
         "v8 jitless": 218.117302,
         "qjs wasm": 567.008036
       },
       "global_var_read": {
-        "ferroscript": 146.014277,
+        "offscript": 146.014277,
         "v8 jitless": 206.275808,
         "qjs wasm": 581.008106
       },
       "closure_const_read": {
-        "ferroscript": 131.015842,
+        "offscript": 131.015842,
         "v8 jitless": 217.299841,
         "qjs wasm": 540.008196
       },
       "closure_call": {
-        "ferroscript": 168.016323,
+        "offscript": 168.016323,
         "v8 jitless": 336.919413,
         "qjs wasm": 884.016063
       }
     },
     "net": {
       "empty": {
-        "ferroscript": 31.996254,
+        "offscript": 31.996254,
         "v8 jitless": 134.162687,
         "qjs wasm": 312.009593
       },
       "read_own": {
-        "ferroscript": 83.02356900000001,
+        "offscript": 83.02356900000001,
         "v8 jitless": 47.14855699999998,
         "qjs wasm": 222.999051
       },
       "write_own": {
-        "ferroscript": 187.008803,
+        "offscript": 187.008803,
         "v8 jitless": 79.29716199999999,
         "qjs wasm": 147.00030500000003
       },
       "read_inherited": {
-        "ferroscript": 220.016082,
+        "offscript": 220.016082,
         "v8 jitless": 81.09390199999999,
         "qjs wasm": 262.00029600000005
       },
       "read_poly4": {
-        "ferroscript": 317.517413,
+        "offscript": 317.517413,
         "v8 jitless": 206.506012,
         "qjs wasm": 379.999994
       },
       "call_direct": {
-        "ferroscript": 61.015865999999995,
+        "offscript": 61.015865999999995,
         "v8 jitless": 185.62516799999997,
         "qjs wasm": 568.003918
       },
       "call_method": {
-        "ferroscript": 222.02476000000001,
+        "offscript": 222.02476000000001,
         "v8 jitless": 229.307431,
         "qjs wasm": 658.006803
       },
       "literal": {
-        "ferroscript": 1036.027534,
+        "offscript": 1036.027534,
         "v8 jitless": 733.830143,
         "qjs wasm": 1983.8895519999999
       },
       "array_read": {
-        "ferroscript": 143.013904,
+        "offscript": 143.013904,
         "v8 jitless": 125.53378900000001,
         "qjs wasm": 285.998782
       },
       "add_boxed": {
-        "ferroscript": 149.02564900000002,
+        "offscript": 149.02564900000002,
         "v8 jitless": 158.665191,
         "qjs wasm": 316.001703
       },
       "string_equal": {
-        "ferroscript": 196.023333,
+        "offscript": 196.023333,
         "v8 jitless": 90.621555,
         "qjs wasm": 396.99858400000005
       },
       "string_concat": {
-        "ferroscript": 1606.340359,
+        "offscript": 1606.340359,
         "v8 jitless": 569.79365,
         "qjs wasm": 1716.341101
       },
       "map_get": {
-        "ferroscript": 2571.7213189999998,
+        "offscript": 2571.7213189999998,
         "v8 jitless": 1127.955857,
         "qjs wasm": 2437.459473
       },
       "global_const_read": {
-        "ferroscript": 255.02076000000002,
+        "offscript": 255.02076000000002,
         "v8 jitless": 83.95461499999999,
         "qjs wasm": 254.99844299999995
       },
       "global_var_read": {
-        "ferroscript": 114.018023,
+        "offscript": 114.018023,
         "v8 jitless": 72.113121,
         "qjs wasm": 268.998513
       },
       "closure_const_read": {
-        "ferroscript": 99.019588,
+        "offscript": 99.019588,
         "v8 jitless": 83.13715399999998,
         "qjs wasm": 227.998603
       },
       "closure_call": {
-        "ferroscript": 136.020069,
+        "offscript": 136.020069,
         "v8 jitless": 202.75672600000001,
         "qjs wasm": 572.00647
       }
@@ -3129,7 +3129,7 @@
   "perf_gate_attempts": [
     {
       "recorded_utc": "2026-11-04T15:01:20.141019+00:00",
-      "ferro_sha256": "351d5caa88d75495c90e1845f63bfdce087b7d5c3d52c526beaefd8c24373bcb",
+      "offscript_sha256": "351d5caa88d75495c90e1845f63bfdce087b7d5c3d52c526beaefd8c24373bcb",
       "repetitions": 1,
       "instruction_repetitions": 2,
       "cpus": "12,13",
@@ -3281,7 +3281,7 @@
         }
       },
       "reference": {
-        "ferro_sha256": "351d5caa88d75495c90e1845f63bfdce087b7d5c3d52c526beaefd8c24373bcb",
+        "offscript_sha256": "351d5caa88d75495c90e1845f63bfdce087b7d5c3d52c526beaefd8c24373bcb",
         "metrics": {
           "minimal": {
             "compile_seconds": 0.524675,
@@ -3667,7 +3667,7 @@
     },
     {
       "recorded_utc": "2026-11-04T15:05:56.981642+00:00",
-      "ferro_sha256": "351d5caa88d75495c90e1845f63bfdce087b7d5c3d52c526beaefd8c24373bcb",
+      "offscript_sha256": "351d5caa88d75495c90e1845f63bfdce087b7d5c3d52c526beaefd8c24373bcb",
       "repetitions": 1,
       "instruction_repetitions": 2,
       "cpus": "12,13",
@@ -3819,7 +3819,7 @@
         }
       },
       "reference": {
-        "ferro_sha256": "351d5caa88d75495c90e1845f63bfdce087b7d5c3d52c526beaefd8c24373bcb",
+        "offscript_sha256": "351d5caa88d75495c90e1845f63bfdce087b7d5c3d52c526beaefd8c24373bcb",
         "metrics": {
           "minimal": {
             "compile_seconds": 0.42501800000000006,
@@ -4205,7 +4205,7 @@
     },
     {
       "recorded_utc": "2026-11-04T15:11:14.288570+00:00",
-      "ferro_sha256": "351d5caa88d75495c90e1845f63bfdce087b7d5c3d52c526beaefd8c24373bcb",
+      "offscript_sha256": "351d5caa88d75495c90e1845f63bfdce087b7d5c3d52c526beaefd8c24373bcb",
       "repetitions": 1,
       "instruction_repetitions": 2,
       "cpus": "12,13",
@@ -4357,7 +4357,7 @@
         }
       },
       "reference": {
-        "ferro_sha256": "351d5caa88d75495c90e1845f63bfdce087b7d5c3d52c526beaefd8c24373bcb",
+        "offscript_sha256": "351d5caa88d75495c90e1845f63bfdce087b7d5c3d52c526beaefd8c24373bcb",
         "metrics": {
           "minimal": {
             "compile_seconds": 0.3201900000000002,
@@ -5055,7 +5055,7 @@
     },
     "perf_gate": {
       "recorded_utc": "2026-11-04T15:34:30.564676+00:00",
-      "ferro_sha256": "acc5870cf18a9f2bc7da24099aa060034ae957b509a5aabd068bd4284e13aabf",
+      "offscript_sha256": "acc5870cf18a9f2bc7da24099aa060034ae957b509a5aabd068bd4284e13aabf",
       "repetitions": 1,
       "instruction_repetitions": 2,
       "cpus": "12,13",
@@ -5207,7 +5207,7 @@
         }
       },
       "reference": {
-        "ferro_sha256": "acc5870cf18a9f2bc7da24099aa060034ae957b509a5aabd068bd4284e13aabf",
+        "offscript_sha256": "acc5870cf18a9f2bc7da24099aa060034ae957b509a5aabd068bd4284e13aabf",
         "metrics": {
           "minimal": {
             "compile_seconds": 0.262658,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Attribute actual compiled helper bytes using FERROSCRIPT_TIER_CENSUS metadata.
+"""Attribute actual compiled helper bytes using OFFSCRIPT_TIER_CENSUS metadata.
 Join with native-census.py output from the same initial unit. Removed shared
 helpers are reported separately; source sites are never counted as native bodies.
 """

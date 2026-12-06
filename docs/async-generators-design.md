@@ -80,7 +80,7 @@ specification.
 
 ## Cost and trade-offs
 
-- Every Ferroscript program carries the runtime. A 60-line JavaScript driver
+- Every Offscript program carries the runtime. A 60-line JavaScript driver
   measured 11.6 KB of Wasm, almost 1% of the 1.25 MB minimal program, so the
   JavaScript part is compiled only when a script uses async generator syntax
   or `for await`, detected from the parsed scripts before lowering. The
@@ -108,7 +108,7 @@ failed before this branch:
 | Configuration | Passing variants |
 | --- | ---: |
 | unoptimized (`agent-test262.sh`) | 8,635 |
-| shipping (`FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`) | 8,635 |
+| shipping (`OFFSCRIPT_AGENT_TEST_OPTIMIZED=1`) | 8,635 |
 
 No variant that passed at the trunk stopped passing in either run. Fixing the
 coroutine lowering for async generator bodies also fixed synchronous

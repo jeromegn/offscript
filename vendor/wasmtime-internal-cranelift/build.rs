@@ -1,5 +1,5 @@
 fn main() {
-    ferroscript_cache_build_key();
+    offscript_cache_build_key();
     if std::env::var("CARGO_CFG_FUZZING").is_ok() {
         println!("cargo:rustc-cfg=gc_zeal");
     }
@@ -27,7 +27,7 @@ fn faux_feature(feature: &str) {
 // A pre-translation hit cannot rely on CLIF to invalidate generated code after
 // compiler/runtime edits. Hash the actual vendored source and build mode, not
 // only a manually maintained patch/version: development builds must miss too.
-fn ferroscript_cache_build_key() {
+fn offscript_cache_build_key() {
     use sha2::{Digest, Sha256};
     use std::{
         env, fs,
@@ -73,7 +73,7 @@ fn ferroscript_cache_build_key() {
     }
     files.sort();
     let mut hash = Sha256::new();
-    part(&mut hash, b"ferroscript-native-compiler-build-v1");
+    part(&mut hash, b"offscript-native-compiler-build-v1");
     for path in files {
         part(
             &mut hash,
@@ -115,7 +115,7 @@ fn ferroscript_cache_build_key() {
     assert!(version.status.success());
     part(&mut hash, &version.stdout);
     fs::write(
-        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("ferroscript-cache-build-key"),
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("offscript-cache-build-key"),
         hash.finalize(),
     )
     .unwrap();

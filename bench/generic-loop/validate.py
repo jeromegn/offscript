@@ -21,10 +21,10 @@ expected=subprocess.check_output(['/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-n
 with open(a.out,'w') as out:
  for mode in ['native','tiered','interp']:
   cache=Path('target/generic-loop/cache')/a.label/mode/driver.name;cache.mkdir(parents=True,exist_ok=True);cache.chmod(0o700)
-  env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(cache.resolve()));args=[a.binary,'run']
+  env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(cache.resolve()));args=[a.binary,'run']
   if mode!='native':args+=['--tiered']
-  if mode=='tiered':env['FERROSCRIPT_TIER_DETERMINISTIC']='1'
-  if mode=='interp':env['FERROSCRIPT_TIER_THRESHOLD']='inf'
+  if mode=='tiered':env['OFFSCRIPT_TIER_DETERMINISTIC']='1'
+  if mode=='interp':env['OFFSCRIPT_TIER_THRESHOLD']='inf'
   for rep in [-1,0]:
    result=subprocess.run(['timeout','180','taskset','-c','22']+args+[str(driver)],env=env,capture_output=True,text=True,check=True)
    assert result.stdout==expected,(mode,rep,'UTF-8 bytes differ from Node')

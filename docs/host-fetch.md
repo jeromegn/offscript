@@ -241,7 +241,7 @@ A response with body bytes passes when no recognized token remains.
 Mismatch, or a null response body with nonempty metadata (including HEAD),
 rejects with TypeError. An empty body with a stream hashes as zero bytes.
 
-The private `ferroscript:fetch/integrity` import is provided by the normal
+The private `offscript:fetch/integrity` import is provided by the normal
 engine linker. It borrows immutable Blob parts in order and hashes them once
 without flattening the body or reading the Response stream. Verification runs
 synchronously on the Store thread. It charges metadata bytes, and charges the
@@ -251,7 +251,7 @@ at startup. [Subresource Integrity](https://www.w3.org/TR/sri/#response-verifica
 
 ## 6. Body transport and budget
 
-The new public types and entry points are in `ferroscript::embedding`.
+The new public types and entry points are in `offscript::embedding`.
 
 ```rust
 // Host trait methods
@@ -661,7 +661,7 @@ with an empty string body yields that header and the inferred Content-Type.
 The default JavaScript-hook build also compiles the shared header guard.
 Simplifying it reduced the Wasm code section of the header-visibility
 fixture by 87 bytes against `5c6bb18f`. The gate rerun against
-`main-0c8afd0f-ferroscript` passed 53 of 54 metrics. RayTrace's best
+`main-0c8afd0f-offscript` passed 53 of 54 metrics. RayTrace's best
 score fell from 6,014 to 4,943 (−17.8%) with byte-identical Wasm and
 886,075,881 → 886,075,052 fixed-work instructions.
 
@@ -674,7 +674,7 @@ Browser Rust tests also cover invalid metadata mixed with a valid hash,
 equally strong alternatives, admission with no recognized hash, rejection
 on mismatch, header guards and priority reconstruction.
 
-The full performance gate against `target/main-0c8afd0f-ferroscript` failed
+The full performance gate against `target/main-0c8afd0f-offscript` failed
 one of 54 metrics. RayTrace scored 5,096 → 4,543 (−10.9%, best of five).
 All seven measured Wasm modules were byte-identical. The RayTrace driver
 executed 886,092,084 → 886,085,278 instructions. Splay and all compile,
@@ -689,7 +689,7 @@ The branch passed `python3 scripts/agents.py check --path .`.
 ### Round four
 
 All 696 active library tests, 904 JavaScript regressions and 29 CLI tests
-passed. Against `main-0c8afd0f-ferroscript`, all 54 performance-gate metrics
+passed. Against `main-0c8afd0f-offscript`, all 54 performance-gate metrics
 passed at 5% score, 15% compile-time and 2% size budgets. The measured Wasm
 modules were byte-identical. Splay scored 5,916 against the reference's 5,876.
 
@@ -700,7 +700,7 @@ sources, cloned bodies, an explicitly supplied stream and both delivery
 modes. Script tests exercise both transports with browser header rules on.
 
 For the allocation census, run the ignored `host_fetch_transfer_costs` test
-with `FERROSCRIPT_GC=mark-compact`. A run with the default collector collected
+with `OFFSCRIPT_GC=mark-compact`. A run with the default collector collected
 during the 16 MiB transfer and invalidated its census. With mark-compact,
 seven of the eight guest allocation counts and byte totals matched the
 round-three table exactly, including the 1 KiB Rust download at 119 objects
@@ -716,7 +716,7 @@ passed all 12 tests including the normally ignored transfer diagnostic. It
 ran after the normalized-URL and keepalive allocation changes. The branch
 passed `python3 scripts/agents.py check --path .`. Test262 was excluded.
 
-The full performance gate ran against `target/main-f11661b3-ferroscript`
+The full performance gate ran against `target/main-f11661b3-offscript`
 with 5% score, 15% compile-time and 2% size budgets. Splay's best-of-five
 wall-clock score was the single failing metric (6,446 → 5,625, −12.7%).
 Its median was 5,672 → 5,607 (−1.1%). Its Wasm was byte-identical, and its

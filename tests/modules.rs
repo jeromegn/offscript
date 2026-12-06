@@ -1,4 +1,4 @@
-use ferroscript::modules::{Language, bundle_file, bundle_native};
+use offscript::modules::{Language, bundle_file, bundle_native};
 use std::{
     fs,
     path::PathBuf,
@@ -10,7 +10,7 @@ impl Project {
     fn new(files: &[(&str, &str)]) -> Self {
         static ID: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
-            "ferroscript-modules-{}-{}",
+            "offscript-modules-{}-{}",
             std::process::id(),
             ID.fetch_add(1, Ordering::Relaxed)
         ));
@@ -34,7 +34,7 @@ impl Project {
         }
     }
     /// The CommonJS bundle, which HTTP programs use.
-    fn bundle(&self, name: &str) -> anyhow::Result<ferroscript::modules::Bundle> {
+    fn bundle(&self, name: &str) -> anyhow::Result<offscript::modules::Bundle> {
         bundle_file(&self.0.join(name), Self::language(name), false)
     }
     /// The ES-module emission that script programs run on the module
@@ -42,7 +42,7 @@ impl Project {
     fn native(
         &self,
         name: &str,
-    ) -> anyhow::Result<Option<(ferroscript::module_bundle::Graph, Vec<PathBuf>)>> {
+    ) -> anyhow::Result<Option<(offscript::module_bundle::Graph, Vec<PathBuf>)>> {
         bundle_native(&self.0.join(name), Self::language(name))
     }
     /// Whether script programs reject the graph (a classic script falls
@@ -63,8 +63,8 @@ impl Project {
         let output = match self.native(name).unwrap() {
             Some((graph, _)) => {
                 let artifact =
-                    ferroscript::module_bundle::compile_graph(graph, Default::default()).unwrap();
-                ferroscript::execute_javascript(&artifact.wasm).unwrap()
+                    offscript::module_bundle::compile_graph(graph, Default::default()).unwrap();
+                offscript::execute_javascript(&artifact.wasm).unwrap()
             }
             None => self.run_bundle(name),
         };
@@ -75,8 +75,8 @@ impl Project {
     }
     fn run_bundle(&self, name: &str) -> String {
         let bundle = self.bundle(name).unwrap();
-        let artifact = ferroscript::compile_javascript(&bundle.javascript).unwrap();
-        ferroscript::execute_javascript(&artifact.wasm).unwrap()
+        let artifact = offscript::compile_javascript(&bundle.javascript).unwrap();
+        offscript::execute_javascript(&artifact.wasm).unwrap()
     }
 }
 impl Drop for Project {
@@ -332,18 +332,18 @@ fn hinted_and_plain(p: &Project, name: &str) -> (String, usize) {
 fn hinted_calls_and_plain(p: &Project, name: &str) -> (String, usize, usize) {
     let bundle = p.bundle(name).unwrap();
     assert!(!bundle.hints.is_empty(), "no hints for {name}");
-    let hinted = ferroscript::compile_javascript_with_hints(
+    let hinted = offscript::compile_javascript_with_hints(
         &bundle.javascript,
         Default::default(),
         &bundle.hints,
     )
     .unwrap();
-    let plain = ferroscript::compile_javascript(&bundle.javascript).unwrap();
+    let plain = offscript::compile_javascript(&bundle.javascript).unwrap();
     let functions = reported(&hinted.wat, "hinted_functions");
     let calls = reported(&hinted.wat, "typed_calls");
     assert_eq!(reported(&plain.wat, "hinted_functions"), 0, "plain build used hints");
-    let output = ferroscript::execute_javascript(&hinted.wasm).unwrap();
-    assert_eq!(output, ferroscript::execute_javascript(&plain.wasm).unwrap());
+    let output = offscript::execute_javascript(&hinted.wasm).unwrap();
+    assert_eq!(output, offscript::execute_javascript(&plain.wasm).unwrap());
     (output, functions, calls)
 }
 
@@ -507,7 +507,7 @@ attempt("0.5");
     assert_eq!(output, "3 2.25:2.5,2.25:0.5,0.75:-4.5 | 3.375 3.28125:1.375,1.78125:-0.625,1.59375:1.125 | 0 3.28125:1.375,1.78125:-0.625,1.59375:1.125 | NaN NaN:NaN,NaN:NaN,NaN:NaN | NaN NaN:NaN,NaN:NaN,NaN:NaN\nTypeError NaN:NaN,-,NaN:NaN\nTypeError NaN:NaN,2:NaN,-\nNaN NaN:NaN,NaN:NaN,NaN:NaN\n1.125 2:1,0.875:1.75\nTypeError 1.5,2.5\n18 4:NaN,29:14\nTypeError 1:2,3:-1\nTypeError 1:1,2:2\n0.5 2:2,2.75:1.5\n");
     assert!(functions >= 1, "{functions} typed entries");
     let bundle = p.bundle("main.ts").unwrap();
-    let hinted = ferroscript::compile_javascript_with_hints(&bundle.javascript, Default::default(), &bundle.hints).unwrap();
+    let hinted = offscript::compile_javascript_with_hints(&bundle.javascript, Default::default(), &bundle.hints).unwrap();
     assert!(reported(&hinted.wat, "inline_pair_calls") > 0, "no inline fast paths");
 }
 
@@ -561,7 +561,7 @@ console.log(show(base.add(strange)), (Vec.prototype.norm as any).call({ x: "3", 
     let (output, _) = hinted_and_plain(&p, "main.ts");
     assert_eq!(output, "2.5,8,70.25\n21/6 13\n6/3 13\nNaN/15 13\nTypeError\n3/6 13\n5/12 13\n9/9 13\n2/8\n8/9\nNaN/5\nTypeError 0/10\n2/8\n6/6\n14/7\n11/3 25\n");
     let bundle = p.bundle("main.ts").unwrap();
-    let hinted = ferroscript::compile_javascript_with_hints(&bundle.javascript, Default::default(), &bundle.hints).unwrap();
+    let hinted = offscript::compile_javascript_with_hints(&bundle.javascript, Default::default(), &bundle.hints).unwrap();
     assert!(reported(&hinted.wat, "inline_pair_calls") > 0, "no inline fast paths");
 }
 
@@ -810,7 +810,7 @@ console.log(out.join("\n"));
 "#,
     )]);
     let bundle = p.bundle("main.ts").unwrap();
-    let hinted = ferroscript::compile_javascript_with_hints(
+    let hinted = offscript::compile_javascript_with_hints(
         &bundle.javascript,
         Default::default(),
         &bundle.hints,
@@ -883,7 +883,7 @@ console.log(run(f, 10), sum(f, 4), sum(f, 5), at([1, 2] as any, 1));
 "#,
     )]);
     let bundle = p.bundle("main.ts").unwrap();
-    let hinted = ferroscript::compile_javascript_with_hints(
+    let hinted = offscript::compile_javascript_with_hints(
         &bundle.javascript,
         Default::default(),
         &bundle.hints,
@@ -925,7 +925,7 @@ console.log(total(shared, 4), total(shared, 5), Array.from(copy).join(), wrap(by
 "#,
     )]);
     let bundle = p.bundle("main.ts").unwrap();
-    let hinted = ferroscript::compile_javascript_with_hints(
+    let hinted = offscript::compile_javascript_with_hints(
         &bundle.javascript,
         Default::default(),
         &bundle.hints,
@@ -1012,7 +1012,7 @@ console.log(out.join("\n"));
 "#,
     )]);
     let bundle = p.bundle("main.ts").unwrap();
-    let hinted = ferroscript::compile_javascript_with_hints(
+    let hinted = offscript::compile_javascript_with_hints(
         &bundle.javascript,
         Default::default(),
         &bundle.hints,
@@ -1074,7 +1074,7 @@ console.log(results.join(" | "));
 "#,
     )]);
     let bundle = p.bundle("main.ts").unwrap();
-    let hinted = ferroscript::compile_javascript_with_hints(
+    let hinted = offscript::compile_javascript_with_hints(
         &bundle.javascript,
         Default::default(),
         &bundle.hints,
@@ -1111,7 +1111,7 @@ console.log(before + " | " + replaced + " | " + step(1));
 "#,
     )]);
     let bundle = p.bundle("main.ts").unwrap();
-    let hinted = ferroscript::compile_javascript_with_hints(
+    let hinted = offscript::compile_javascript_with_hints(
         &bundle.javascript,
         Default::default(),
         &bundle.hints,

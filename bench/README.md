@@ -1,20 +1,20 @@
-# Ferroscript benchmark suite
+# Offscript benchmark suite
 
-`scripts/bench.py` measures Ferroscript against QuickJS-NG built like Bowser's
+`scripts/bench.py` measures Offscript against QuickJS-NG built like Bowser's
 page engine, V8 without its JIT (Node.js `--jitless`) and Hermes with
 ahead-of-time bytecode on the workloads under `bench/workloads/`, and writes a
 JSON scoreboard. `bench/RESULTS.md` holds the latest results and the ranked list
-of where Ferroscript loses; `bench/results/baseline.json` is the scoreboard at
+of where Offscript loses; `bench/results/baseline.json` is the scoreboard at
 3662c9d with every engine (also QuickJS compiled to Wasm and V8 with its JIT, as
 reference columns), `bench/results/trunk-93595ce1.json` and
 `bench/results/trunk-868ae6ff.json` (eager) / `trunk-868ae6ff-lazy.json` (lazy
-compilation, `run --lazy` below) the Ferroscript reruns at trunk 93595ce1 and
+compilation, `run --lazy` below) the Offscript reruns at trunk 93595ce1 and
 868ae6ff against the baseline's reference engines. Earlier write-ups are kept as
 `bench/results/RESULTS-<commit>.md`.
 
 **Scoreboard runs are expensive** (about 90 minutes of two cores for
-Ferroscript alone, hours with every engine) and the host is shared, so the
-default `run` measures **Ferroscript only** and takes the reference engines
+Offscript alone, hours with every engine) and the host is shared, so the
+default `run` measures **Offscript only** and takes the reference engines
 (`qjs`, `v8-jitless`, `hermes`) from `bench/results/baseline.json`. It first
 checks, per workload and engine, the SHA-256 of the assembled script and of the
 engine's binaries against hashes recorded with the results, and refuses to merge
@@ -24,11 +24,11 @@ on a difference (`--force-references` overrides; naming the engines in
 checkout.
 
 ```sh
-cargo build --release --bin ferroscript   # target/release/ferroscript; jemalloc's build needs `make` on PATH
-# or a release build of another commit, in its own worktree and CARGO_TARGET_DIR, and pass --ferro
+cargo build --release --bin offscript   # target/release/offscript; jemalloc's build needs `make` on PATH
+# or a release build of another commit, in its own worktree and CARGO_TARGET_DIR, and pass --offscript
 scripts/bench.py tools                    # QuickJS-NG (Bowser flavour), Node.js, Hermes, Deno: pinned, SHA-256 checked
 scripts/bench.py fetch                    # third-party sources, verified by SHA-256
-scripts/bench.py run --jobs 2 --output /tmp/new.json            # Ferroscript + the baseline's reference engines
+scripts/bench.py run --jobs 2 --output /tmp/new.json            # Offscript + the baseline's reference engines
 scripts/bench.py report /tmp/new.json                           # markdown tables
 scripts/bench.py compare bench/results/baseline.json /tmp/new.json
 scripts/bench.py lazy-pair app-vdom tooling-acorn --jobs 2     # eager and lazy interleaved on one core: lazy / eager
@@ -41,12 +41,12 @@ scripts/bench.py page --profile --families DIR/page.families.json   # the YouTub
 scripts/bench.py compile-phases octane-pdfjs                    # where the compile time goes
 ```
 
-`run --lazy` (or `BENCH_FERRO_LAZY=1`) measures Ferroscript compiling lazily
-instead: the artifact that runs is the script itself, `ferroscript run --lazy
+`run --lazy` (or `BENCH_OFFSCRIPT_LAZY=1`) measures Offscript compiling lazily
+instead: the artifact that runs is the script itself, `offscript run --lazy
 script.js`, whose first run compiles the top-level unit and the batches it calls
 and keeps them (and their descriptors) in the CLI's cache, so the counted runs
 find all of it, as eager runs find a unit's native code. Use a fresh
-`BENCH_FERRO_CACHE` for it (lazy entries are keyed by the script's text, not by a
+`BENCH_OFFSCRIPT_CACHE` for it (lazy entries are keyed by the script's text, not by a
 Wasm hash, so the cold run is only cold in an empty cache). The compile columns
 then give `compile --lazy --link runtime` (the top-level unit only), the cold
 Wasmtime compile of that unit, and `first_use`: the first run of the full script,
@@ -57,19 +57,19 @@ from an empty cache (a first visit) and then cached. The cycle and wall differen
 of two scoreboards recorded at different times are dominated by the host's load
 (the instruction counts are exact), so `lazy-pair` interleaves eager and lazy on one
 core, workload by workload. Lazy scoreboards
-carry `ferro_mode: "lazy"` and each workload `mode: "lazy"`, and are otherwise
+carry `offscript_mode: "lazy"` and each workload `mode: "lazy"`, and are otherwise
 read by `compare`, `rank` and `effects` like the eager ones.
 
-`run --quick zoo-richards ...` is the cheap loop for a lane: Ferroscript only,
-`iterations_quick` where a workload has it. Set `BENCH_FERRO_CACHE` to a fresh
-directory for a new Ferroscript build (the CLI keys cached native code by
+`run --quick zoo-richards ...` is the cheap loop for a lane: Offscript only,
+`iterations_quick` where a workload has it. Set `BENCH_OFFSCRIPT_CACHE` to a fresh
+directory for a new Offscript build (the CLI keys cached native code by
 executable and unit).
 
 Trunk's CLI keeps each unit's native code in its cache and maps it on later
 runs, so the harness measures a **cached visit** (counted runs find the unit's
 native code) and measures the cold Wasmtime compile separately: each unit is run
 once with its cache entry removed (`unit-*-n<SHA-256 of the Wasm>-*.cwasm`), and
-`cold` repeats that three times. Do not set `FERROSCRIPT_TIMINGS` for runs whose
+`cold` repeats that three times. Do not set `OFFSCRIPT_TIMINGS` for runs whose
 peak RSS matters: it resets the kernel's peak counter at every phase.
 
 Developer-only engines: `qjs-wasm` (QuickJS compiled to Wasm, run in Wasmtime like
@@ -83,7 +83,7 @@ Each workload becomes one classic script (prelude, the workload's parts, a
 driver) that every engine runs unchanged. The script reports, through one
 `BENCH {...}` line, how long its top level took (`init`), the workload's
 `setup()`, and every iteration of `run()`, using `performance.now()` where the
-engine has it and `Date.now()` otherwise (Ferroscript has no `performance`).
+engine has it and `Date.now()` otherwise (Offscript has no `performance`).
 
 The primary metric is **user-space instructions** (`perf stat -e instructions:u`,
 all threads), the second **user-space cycles** (`cycles:u`, closer to time across
@@ -95,11 +95,11 @@ minimum and spread; it is the noisiest metric on a shared host.
 
 | Metric | How |
 | --- | --- |
-| Instructions, cycles | `perf stat -e instructions:u,cycles:u` of every run; at least five N-iteration runs per engine (three for a Ferroscript unit whose Wasmtime compile takes over 20 s, which each run repeats), and two zero-iteration runs. |
+| Instructions, cycles | `perf stat -e instructions:u,cycles:u` of every run; at least five N-iteration runs per engine (three for a Offscript unit whose Wasmtime compile takes over 20 s, which each run repeats), and two zero-iteration runs. |
 | Wall time | the sum of the iterations measured inside the script, median, minimum and relative range of the same runs; the start-up time is the process wall time of five plain zero-iteration runs (no `perf`). |
-| Compile (AoT engines) | Ferroscript: `FERROSCRIPT_TIMINGS=1 compile --link runtime`, warm runtime cache: CPU seconds, peak RSS, the compiler's phase report, unit size; then Wasmtime's compile of the unit (the `Wasmtime compile` phase of `run unit.wasm`, ms and phase peak RSS) and the serialized native code size. Hermes: `hermesc` CPU seconds, peak RSS, `.hbc` size. Median of 3 (one for compiles over 15 s). |
-| Start-up | the same script with 0 iterations: process wall time (QuickJS, V8, Hermes) or, for Ferroscript and QuickJS-Wasm, the host's `load runtime and instantiate` + `run` phases, with a unit's native code assumed cached; the empty script's cost is subtracted. |
-| Memory | peak RSS of the whole process during the runs, taken from `wait4` by `bench/rsswrap.c` so that neither `perf` nor the Python harness (about 30 MiB) is counted; Ferroscript includes Wasmtime's compile of the unit and the loaded runtime, and the compile table gives the run-phase peak without the compile. |
+| Compile (AoT engines) | Offscript: `OFFSCRIPT_TIMINGS=1 compile --link runtime`, warm runtime cache: CPU seconds, peak RSS, the compiler's phase report, unit size; then Wasmtime's compile of the unit (the `Wasmtime compile` phase of `run unit.wasm`, ms and phase peak RSS) and the serialized native code size. Hermes: `hermesc` CPU seconds, peak RSS, `.hbc` size. Median of 3 (one for compiles over 15 s). |
+| Start-up | the same script with 0 iterations: process wall time (QuickJS, V8, Hermes) or, for Offscript and QuickJS-Wasm, the host's `load runtime and instantiate` + `run` phases, with a unit's native code assumed cached; the empty script's cost is subtracted. |
+| Memory | peak RSS of the whole process during the runs, taken from `wait4` by `bench/rsswrap.c` so that neither `perf` nor the Python harness (about 30 MiB) is counted; Offscript includes Wasmtime's compile of the unit and the loaded runtime, and the compile table gives the run-phase peak without the compile. |
 | Correctness | every workload returns a digest of its result; digests must agree across engines. A mismatch is reported. |
 
 **Scheduling.** One workload at a time runs on one pinned core (`taskset`; never
@@ -113,16 +113,16 @@ percent.
 
 ## Engines
 
-`bench.py run --engines` takes any of: `ferro`, `qjs`, `qjs-wasm`, `v8-jitless`,
-`hermes` (the default set), `v8`, `ferro-t262`.
+`bench.py run --engines` takes any of: `offscript`, `qjs`, `qjs-wasm`, `v8-jitless`,
+`hermes` (the default set), `v8`, `offscript-t262`.
 
-* **`ferro`: Ferroscript**, the release build (`target/release/ferroscript`,
-  `cargo build --release`, thin LTO, jemalloc): `ferroscript run unit.wasm` on a
+* **`offscript`: Offscript**, the release build (`target/release/offscript`,
+  `cargo build --release`, thin LTO, jemalloc): `offscript run unit.wasm` on a
   unit compiled with `compile --link runtime` against the executable's cached
-  runtime (the default path of `ferroscript run script.js`). Default GC heap
+  runtime (the default path of `offscript run script.js`). Default GC heap
   settings (2 MiB initial). The compile cost is `compile --link runtime`
   (compiler CPU time and peak RSS) plus Wasmtime's compile of the unit.
-  `ferro-t262` is the same with `target/test262/ferroscript` (the profile the
+  `offscript-t262` is the same with `target/test262/offscript` (the profile the
   merge gate and the agents build; Wasmtime and the host at opt-level 2, no
   LTO), kept as a secondary column.
 * **`qjs`: QuickJS-NG**, `scripts/build-quickjs-ng.sh --bowser`: Bowser's
@@ -134,7 +134,7 @@ percent.
   `wasm32-unknown-unknown` by `bench/qjs-wasm/build.sh` (Bowser's flags, shim and
   wasi-libc, a minimal embedding in `bench/qjs-wasm/runtime.c`), hosted by
   `src/bin/qjs-wasm-host.rs` (built only with `--features bench-tools`, so no other
-  target depends on it) on Ferroscript's own Wasmtime configuration with
+  target depends on it) on Offscript's own Wasmtime configuration with
   its native code cached beside the module. No fuel metering
   (`QJS_WASM_FUEL=1` adds it).
 * **`v8-jitless`: V8 without JIT**: Node.js v26.13.0 (V8 14.6) as
@@ -144,7 +144,7 @@ percent.
 * **`hermes`: Hermes ahead of time**: Hermes v0.13.0, each script precompiled
   with `hermesc -O -emit-binary -out x.hbc x.js` and run as `hermes x.hbc`, with
   no lazy, eager or GC flags. hermesc's CPU time, peak RSS and the `.hbc` size are
-  the AoT compile cost shown next to Ferroscript's. Features Hermes lacks
+  the AoT compile cost shown next to Offscript's. Features Hermes lacks
   (`for await`, private fields `#x`, ...) make `hermesc` fail; those workloads
   are marked unsupported, not patched. Static Hermes (`shermes`) is not in any
   prebuilt release (v0.13.0's tarball has `hermes`, `hermesc`, `hvm`, `hbcdump`,
@@ -217,7 +217,7 @@ cached in `target/bench/cache`, unpacked into `target/tools`):
   engine sees the same stream.
 * Choose `iterations` so the run takes about one to three seconds on
   QuickJS-NG (or one iteration if one is already longer), and keep one
-  iteration at least 5 ms (the timers of Ferroscript have millisecond
+  iteration at least 5 ms (the timers of Offscript have millisecond
   resolution).
 
 Authoring loop:
@@ -229,7 +229,7 @@ scripts/bench.py try <id> --iterations 2     # all engines, digests compared
 
 ## Reading the numbers
 
-* **Instructions vs cycles vs time.** Ferroscript executes more, simpler
+* **Instructions vs cycles vs time.** Offscript executes more, simpler
   instructions at a higher IPC than the interpreters (about 3 against about 2.5 on
   `zoo-richards`), so its instruction ratio overstates its cycle and time ratios.
   Instructions are the number to track between commits (they do not move with
@@ -237,23 +237,23 @@ scripts/bench.py try <id> --iterations 2     # all engines, digests compared
   time is what a user would see on a quiet machine.
 * **Reused references and cycles.** The reference engines' recorded cycles come from the window in which the
   baseline was measured (load average 28-38). Re-measured in a quiet window, QuickJS-NG, V8 jitless and Hermes
-  used 1.54-1.68x fewer cycles (and the same instructions) while Ferroscript used about 0.9x of its scoreboard
-  cycles, so a Ferroscript run recorded at a lower load looks about 1.4-1.5x better against the reused references
+  used 1.54-1.68x fewer cycles (and the same instructions) while Offscript used about 0.9x of its scoreboard
+  cycles, so a Offscript run recorded at a lower load looks about 1.4-1.5x better against the reused references
   than it is (`bench/results/calibration-868ae6ff.json`, `bench/RESULTS.md`). Compare instructions across runs;
-  for cycles, measure the engines being compared in the same window (`run --engines ferro,qjs,... --references none`
+  for cycles, measure the engines being compared in the same window (`run --engines offscript,qjs,... --references none`
   on a few workloads, or `lazy-pair` for eager against lazy).
 * **Native vs Wasm QuickJS.** `qjs` is a native build and the fast reference;
   `qjs-wasm` is the same engine compiled like Bowser's page engine, which is what
   Bowser pays today (about 1.3x the instructions of native). It runs without fuel
   metering; Bowser meters its page engine, which costs QuickJS more than the
   numbers here show.
-* **Compile and the cached start-up.** `ferroscript run unit.wasm` compiles the
+* **Compile and the cached start-up.** `offscript run unit.wasm` compiles the
   unit with Wasmtime on every run (no native-code cache for units in the CLI),
   so "cached start" adds the runtime load and instantiation to the `run` phase
   and leaves that compile out, which is what a host that caches native code
   pays. The compile table gives both costs, and the serialized native code
   size.
-* **Memory.** For Ferroscript it includes the loaded runtime (about 41 MiB for an
+* **Memory.** For Offscript it includes the loaded runtime (about 41 MiB for an
   empty script: the runtime's native code, its heap, Wasmtime, and about 14 MiB of
   the CLI binary's own text) and, in the whole-process figure, the compile of the
   unit.

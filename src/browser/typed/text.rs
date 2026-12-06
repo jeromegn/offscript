@@ -42,7 +42,7 @@ impl TextArgument {
 /// Scoped access to the inputs and reply of one non-collecting host call.
 /// All byte borrows end before the next frame operation.
 pub struct TextCall<'a, 's, const N: usize> {
-    memory: &'a mut wasmtime::FerroscriptTextMemory<'s>,
+    memory: &'a mut wasmtime::OffscriptTextMemory<'s>,
     inputs: *const ValRaw,
     names: &'static [&'static str],
     previous: Option<(u32, i64)>,
@@ -208,7 +208,7 @@ pub fn link_text<T: 'static, R: ScalarList, const N: usize>(
     // width. Only scoped, bounds-checked portions of those operands reach
     // Rust code. The only non-null fast result is exposed by this Store's collector.
     unsafe {
-        linker.ferroscript_text_import(
+        linker.offscript_text_import(
             IMPORT_MODULE,
             name,
             ty,

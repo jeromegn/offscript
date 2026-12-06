@@ -3,7 +3,7 @@
 #[path = "tier0/support.rs"]
 mod support;
 use anyhow::{Context, Result, ensure};
-use ferroscript::{JavascriptOptions, units::{self, Variant}};
+use offscript::{JavascriptOptions, units::{self, Variant}};
 use std::path::Path;
 use support::{Host, error};
 use wasmtime::{Engine, Module, Store};
@@ -12,12 +12,12 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     let mode=args.get(1).context("prepare DIR on|off | run DIR")?;
     let directory=Path::new(args.get(2).context("artifact directory")?);
-    let engine=Engine::new(&ferroscript::runtime_config()).map_err(error)?;
+    let engine=Engine::new(&offscript::runtime_config()).map_err(error)?;
     if mode=="prepare" {
         std::fs::create_dir_all(directory)?;
         let enabled=args.get(3).is_some_and(|v|v=="on");
         let options=JavascriptOptions {web_assembly:Some(enabled),..Default::default()};
-        let (runtime,unit)=ferroscript::target::on_compiler_thread("wasm-presence",|_|{
+        let (runtime,unit)=offscript::target::on_compiler_thread("wasm-presence",|_|{
             let runtime=units::Runtime::build(Variant::Script,options)?;
             let unit=runtime.compile(&["// Empty presence probe."],|_,_|{})?;
             Ok((runtime.wasm,unit.wasm))
@@ -36,7 +36,7 @@ fn main() -> Result<()> {
     let runtime=unsafe {Module::deserialize_file(&engine,directory.join("runtime.cwasm"))}.map_err(error)?;
     let unit=unsafe {Module::deserialize_file(&engine,directory.join("unit.cwasm"))}.map_err(error)?;
     let mut store=Store::new(&engine,Host::default());
-    ferroscript::configure_gc_heap(&mut store);
+    offscript::configure_gc_heap(&mut store);
     let (instance,unit)=units::instantiate(&mut store,&support::linker(&engine)?,&runtime,&unit).map_err(error)?;
     // The empty unit never enters eval or a native extension. Preparing that
     // service eagerly would measure work that the ordinary lazy CLI defers.

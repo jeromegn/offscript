@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript_with_options, execute_javascript, JavascriptOptions};
+use offscript::{compile_javascript_with_options, execute_javascript, JavascriptOptions};
 
 #[test]
 fn computed_super_references_cache_the_key_and_preserve_the_receiver() {

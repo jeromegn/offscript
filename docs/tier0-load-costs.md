@@ -92,7 +92,7 @@ A compilation-local set of actual defined names rejects missing names before
 lookup. Present names still use the original lookup and its alias/rename rules;
 iteration and cell-allocation order are unchanged. The set is bounded by the
 unit's function count and released at the end of placement. The diagnostic
-`FERROSCRIPT_PROFILE_LINEAR_READ_SITES=1` retains the old scan for an isolated
+`OFFSCRIPT_PROFILE_LINEAR_READ_SITES=1` retains the old scan for an isolated
 same-binary comparison. It must produce exactly the same Wasm, and is not part
 of cache identity because it changes only lookup work.
 
@@ -197,7 +197,7 @@ islands cost 1,647,555 native bytes. Creation sharing removes 7,102 helpers;
 and 83,426 native bytes. The remaining derived/selection contexts are owned by
 the class lane. This checkpoint leaves their implementation unchanged.
 
-`FERROSCRIPT_TIER_CENSUS` now includes helper ownership and construct kinds.
+`OFFSCRIPT_TIER_CENSUS` now includes helper ownership and construct kinds.
 Join it with native-census output using `bench/tier0/helper-census.py`; names
 identify actual retained machine bodies, while removed helpers remain site
 counts. `PROBE_HELPER_COUNTS=PATH` on the load-cost example injects four i64

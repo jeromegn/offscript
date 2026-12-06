@@ -151,7 +151,7 @@ where
         bytes: &[u8; N],
     ) -> bool;
 
-    /// Ferroscript: return whether we match `units`, characters of one code
+    /// Offscript: return whether we match `units`, characters of one code
     /// unit each, in text order. If so, update the position. If not, the
     /// position is unspecified.
     #[inline]
@@ -882,7 +882,7 @@ impl<'a> Utf16Input<'a> {
         Self { input: s, unicode }
     }
 
-    /// Ferroscript: the code units, for start predicates.
+    /// Offscript: the code units, for start predicates.
     #[inline(always)]
     pub(crate) fn units(&self) -> &'a [u16] {
         self.input
@@ -946,7 +946,7 @@ impl<'a> InputIndexer for Utf16Input<'a> {
         let u1 = self.input.get(self.pos_to_offset(*pos)).copied()?;
         *pos += 1;
 
-        // Ferroscript: without the u or v flag, code units are characters.
+        // Offscript: without the u or v flag, code units are characters.
         if !self.unicode {
             return Some(u1.into());
         }

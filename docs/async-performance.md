@@ -134,13 +134,13 @@ runaway job loops.
 Hosts set it after instantiation, on the runtime instance, before the
 program runs or between checkpoints:
 
-- Wasm: the export `ferroscript.microtask_budget`, `(param i32)`. A host
+- Wasm: the export `offscript.microtask_budget`, `(param i32)`. A host
   instantiating a linked unit calls it on the runtime instance
   (`units::instantiate` returns both instances).
-- Rust: `ferroscript::set_microtask_budget(&mut store, &runtime, budget)`
+- Rust: `offscript::set_microtask_budget(&mut store, &runtime, budget)`
   (false if the module predates the export), or
   `RunOptions { microtask_budget: Some(n), .. }` for `run_program`.
-- CLI: `ferroscript run` sets no limit unless given `--microtask-budget N`.
+- CLI: `offscript run` sets no limit unless given `--microtask-budget N`.
   A script program has a single checkpoint, after its last statement, so any
   job limit there bounds the program's entire async work, not a busy loop
   between events; `--fuel N` bounds execution as a whole.
@@ -246,7 +246,7 @@ and matches trunk, whose guest runtime always takes the generic path.
 
 ## Benchmarks
 
-`bench/async/run.py --ferro BINARY [--ferro OTHER]` compiles each
+`bench/async/run.py --offscript BINARY [--offscript OTHER]` compiles each
 `bench/async/*.js` with N and with N = 0, counts `instructions:u` for both
 and reports the difference per operation, plus the in-program elapsed time
 per operation (best of the repetitions).

@@ -72,11 +72,11 @@ def main():
                   iterations=args.iterations, rows=rows, runtime_primed=True,
                   cache='warm ordinary units; fresh Store per process')
     output = work / (args.label + '.json')
-    base = {key: value for key, value in os.environ.items() if not key.startswith('FERROSCRIPT_')}
-    base.update(TMPDIR=str(work / 'tmp'), FERROSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1')
+    base = {key: value for key, value in os.environ.items() if not key.startswith('OFFSCRIPT_')}
+    base.update(TMPDIR=str(work / 'tmp'), OFFSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1')
     for policy in policies:
-        env = dict(base, FERROSCRIPT_CACHE_DIR=str(work / (args.label + '-' + policy + '-cache')),
-                   FERROSCRIPT_EVAL_TIER0='1' if policy == 'tier0' else '0')
+        env = dict(base, OFFSCRIPT_CACHE_DIR=str(work / (args.label + '-' + policy + '-cache')),
+                   OFFSCRIPT_EVAL_TIER0='1' if policy == 'tier0' else '0')
         for size in sizes:
             for shape in args.shapes.split(','):
                 script = work / f'source-{size}-{shape}-{args.iterations}.js'

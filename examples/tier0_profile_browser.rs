@@ -3,7 +3,7 @@
 mod support;
 
 use anyhow::{Result, ensure};
-use ferroscript::{
+use offscript::{
     embedding,
     lazy::LazyOptions,
     script_sources,
@@ -13,14 +13,14 @@ use support::{Host, error, linker};
 use wasmtime::{Engine, ExternType, Store, Val};
 
 fn main() -> Result<()> {
-    ferroscript::target::on_compiler_thread("tier0-profile-browser", |_| run())
+    offscript::target::on_compiler_thread("tier0-profile-browser", |_| run())
 }
 
 fn run() -> Result<()> {
     let options = Default::default();
     let variant = Variant::Browser;
-    ferroscript::set_wat_text(false);
-    let engine = Engine::new(&ferroscript::runtime_config()).map_err(error)?;
+    offscript::set_wat_text(false);
+    let engine = Engine::new(&offscript::runtime_config()).map_err(error)?;
     let runtime = units::runtime(variant, options)?;
     let module = units::runtime_module(&engine, variant, options, &runtime.manifest.id, || {
         Ok(runtime.wasm.clone())
@@ -56,7 +56,7 @@ fn run() -> Result<()> {
             .map_err(error)?;
     }
     let mut store = Store::new(&engine, Host::default());
-    ferroscript::configure_gc_heap(&mut store);
+    offscript::configure_gc_heap(&mut store);
     let instance = linker.instantiate(&mut store, &module).map_err(error)?;
     embedding::enable_dynamic(&mut store, instance, variant, options)?;
     instance

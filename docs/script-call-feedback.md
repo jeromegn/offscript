@@ -110,9 +110,9 @@ sites before selecting straight-line sites. The compiler also allows at most
 including a helper/local allowance. If that estimate exceeds the budget, the
 unit is compiled once more without the call table.
 
-`FERROSCRIPT_SCRIPT_CALL_FEEDBACK=0` turns off this transport.
-`FERROSCRIPT_DIRECT_CALLS` and `FERROSCRIPT_SPEC_INLINE` retain their existing
-control over feedback and leaf inlining. `FERROSCRIPT_DIRECT_CALL_STATS=1`
+`OFFSCRIPT_SCRIPT_CALL_FEEDBACK=0` turns off this transport.
+`OFFSCRIPT_DIRECT_CALLS` and `OFFSCRIPT_SPEC_INLINE` retain their existing
+control over feedback and leaf inlining. `OFFSCRIPT_DIRECT_CALL_STATS=1`
 adds a source-hash-keyed census to the compiler diagnostics. Its candidates
 are calls seen by the direct-call rewrite (scalar, split and supported
 collection intrinsics).

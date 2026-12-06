@@ -158,7 +158,7 @@ no free bits for a cached hash or offset.
 ## Measurements
 
 Release builds of trunk `741bf41b` and this branch. Workloads:
-`scripts/bench.py run --engines ferro` (unit mode, a cached visit), user-space
+`scripts/bench.py run --engines offscript` (unit mode, a cached visit), user-space
 instructions per iteration (N iterations minus zero; repeatable to about
 0.01%) and the whole process's peak RSS, both binaries measured in the same
 session:

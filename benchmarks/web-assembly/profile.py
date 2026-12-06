@@ -7,7 +7,7 @@ All generated scripts, native artifacts and perf maps remain under target/.
 from pathlib import Path
 import argparse,hashlib,importlib.util,subprocess,os,json,re
 parser=argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--binary',default='target/release/ferroscript')
+parser.add_argument('--binary',default='target/release/offscript')
 parser.add_argument('--out',default='target/web-assembly-profile')
 parser.add_argument('--cpu',default='6')
 parser.add_argument('--period',type=int,default=20000003)
@@ -28,9 +28,9 @@ for mode,warm,n in [('native',100,500000000),('tier2-second',1,200000000),('tier
   if mode=='tier2-second':source=re.sub(r'w<\d+;', 'w<1;',source)
   f.write_text(source)
  else:f.write_text(b.ENCODER+b.CALLS+f'\nfor(var w=0;w<{warm};w++)exportLoop(10000);console.log(exportLoop({n}));\n')
- env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(out.resolve()/'cache'),FERROSCRIPT_PERF_MAP='1',FERROSCRIPT_WASM_ADAPTER_DUMP=str(out/'adapters'))
- for key in ['FERROSCRIPT_TIER_THRESHOLD','FERROSCRIPT_LAZY']:env.pop(key,None)
- if mode!='native':env['FERROSCRIPT_TIER_THRESHOLD']='2'
+ env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(out.resolve()/'cache'),OFFSCRIPT_PERF_MAP='1',OFFSCRIPT_WASM_ADAPTER_DUMP=str(out/'adapters'))
+ for key in ['OFFSCRIPT_TIER_THRESHOLD','OFFSCRIPT_LAZY']:env.pop(key,None)
+ if mode!='native':env['OFFSCRIPT_TIER_THRESHOLD']='2'
  base=[str(binary),'run',str(f.resolve())]+(['--tiered']if mode!='native' else [])
  scope=['systemd-run','--user','--scope','-q','-p','MemoryMax=24G','-p','MemorySwapMax=0','--','timeout','180','taskset','-c',a.cpu]
  print('warm',mode,flush=True)

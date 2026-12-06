@@ -10,7 +10,7 @@ use std::{fmt::Write, sync::OnceLock};
 use tarnik_ast::{Global, Signature, WasmType as T, WatInstruction as W, WatModule};
 pub use text::{TextArgument, TextCall, link_text};
 
-pub const IMPORT_MODULE: &str = "ferroscript:page-host/v1";
+pub const IMPORT_MODULE: &str = "offscript:page-host/v1";
 pub const MAX_STRING_UNITS: usize = 256;
 const TEXT_BYTES: usize = MAX_STRING_UNITS * 2;
 const MAX_FIELDS: usize = 8;
@@ -169,7 +169,7 @@ fn configure_abi(
     }
     let current = CONFIG.get_or_init(|| {
         let mut hash = Sha256::new();
-        hash.update(b"ferroscript:page-host/v1\0");
+        hash.update(b"offscript:page-host/v1\0");
         if direct {
             hash.update(b"direct-v2\0");
         }
@@ -345,7 +345,7 @@ pub fn throw_error<T: 'static, R>(
     name: &str,
     message: &str,
 ) -> wasmtime::Result<R> {
-    let runtime = caller.ferroscript_instance();
+    let runtime = caller.offscript_instance();
     let mut scope = wasmtime::RootScope::new(caller);
     let throw = runtime
         .get_func(&mut scope, "page_host_throw")
@@ -583,7 +583,7 @@ pub fn link_handle_i32<T: 'static>(
             .any(|b| b.name == name && b.handle_i32()),
         "expected a declared (Handle) -> I32 operation"
     );
-    linker.ferroscript_scalar_i64_i32(IMPORT_MODULE, name, fast, slow)?;
+    linker.offscript_scalar_i64_i32(IMPORT_MODULE, name, fast, slow)?;
     Ok(())
 }
 
@@ -593,7 +593,7 @@ pub fn calling_realm<T: 'static>(
     caller: &mut wasmtime::Caller<'_, T>,
 ) -> Result<crate::embedding::RealmId> {
     use anyhow::Context;
-    if let Some(realm) = caller.ferroscript_page_realm_id() {
+    if let Some(realm) = caller.offscript_page_realm_id() {
         return Ok(realm);
     }
     let realm = caller

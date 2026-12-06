@@ -283,7 +283,7 @@ The round-one fixture reads `map.get` on a captured Map. Both builds used the sa
 
 ### Verification
 
-Both landing gates used the supplied `cand-eac98b41-ferroscript` binary. Each gate ran seven interleaved score and compile repetitions with the 5% score, 15% compile-time and 2% Wasm-size limits. The following checks ran separately in the memory-limited scope.
+Both landing gates used the supplied `cand-eac98b41-offscript` binary. Each gate ran seven interleaved score and compile repetitions with the 5% score, 15% compile-time and 2% Wasm-size limits. The following checks ran separately in the memory-limited scope.
 
 | Check | Collections and forwarding stage | Final runtime |
 | --- | ---: | ---: |
@@ -325,9 +325,9 @@ CPU 12 on an AMD Ryzen 9 7950X. The native and interpreter-only loops use
 identical JavaScript.
 
 The ignored library tests are `method_read_costs`, `method_read_components`
-and `brand_call_costs`. Set `FERROSCRIPT_BRAND_RELEASE=1` and
-`FERROSCRIPT_AGENT_CPUS=12` for each run. Leave the tier threshold unset for
-eager native code and set `FERROSCRIPT_TIER_THRESHOLD=inf` for interpreter
+and `brand_call_costs`. Set `OFFSCRIPT_BRAND_RELEASE=1` and
+`OFFSCRIPT_AGENT_CPUS=12` for each run. Leave the tier threshold unset for
+eager native code and set `OFFSCRIPT_TIER_THRESHOLD=inf` for interpreter
 dispatch. The brand fixture also supports threshold 2 with a host checkpoint
 between batches. The component fixture calls the shared runtime's live
 exports from a counted Wasm loop. Its intervals include operand loads, call,
@@ -338,7 +338,7 @@ For example, this runs the linked native read and call pairs.
 
 ```sh
 systemd-run --user --scope -q -p MemoryMax=24G -p MemorySwapMax=0 -- timeout 1200 \
-  env FERROSCRIPT_BRAND_RELEASE=1 FERROSCRIPT_AGENT_CPUS=12 \
+  env OFFSCRIPT_BRAND_RELEASE=1 OFFSCRIPT_AGENT_CPUS=12 \
   scripts/agent-cargo.sh test --lib -- method_read_costs --ignored --nocapture
 ```
 
@@ -822,8 +822,8 @@ A caller reusing a cell for a different property name, or bypassing those
 guards for a virtual global property, would need its own proof. The compile
 failure does not establish that either occurs.
 
-A separate dependent binary selected `ferroscript = { default-features = false, … }`.
-Cargo resolved zero Ferroscript features. At d7e54c62 it ran the eight-source
+A separate dependent binary selected `offscript = { default-features = false, … }`.
+Cargo resolved zero Offscript features. At d7e54c62 it ran the eight-source
 installed target and parsed its returned WAT. Its bare optimized target failed
 at the reported `return_call`. At b7a360654 both targets compiled and their
 WAT parsed, and the installed script produced the expected output. The exact

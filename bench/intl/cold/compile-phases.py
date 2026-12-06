@@ -42,7 +42,7 @@ def sample(probe, wasm, flags, env, profile):
         classes[size_class(size)]["functions"] += 1
     phases = {}
     for line in r.stderr.splitlines():
-        if line.startswith("ferroscript-wasm-phase "):
+        if line.startswith("offscript-wasm-phase "):
             _, stage, ns = line.split()
             phases[stage] = int(ns[3:]) / 1e6
         match = TIMING.fullmatch(line)
@@ -74,10 +74,10 @@ def main():
                         help="measure the number and full first-use batches")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    env = {**os.environ, "FERROSCRIPT_WASM_PHASES": "1"}
+    env = {**os.environ, "OFFSCRIPT_WASM_PHASES": "1"}
     env.pop("RAYON_NUM_THREADS", None)
     env.pop("WASMTIME_FUNCTION_CACHE_PROFILE", None)
-    env.pop("FERROSCRIPT_TEST262_CACHE_DIR", None)
+    env.pop("OFFSCRIPT_TEST262_CACHE_DIR", None)
     env["WASMTIME_PRETRANSLATION_CACHE"] = "0"
     result = {}
     with tempfile.TemporaryDirectory(prefix="intl-split-phase-") as tmp:

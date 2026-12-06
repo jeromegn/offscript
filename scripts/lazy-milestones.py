@@ -24,8 +24,8 @@ import time
 
 MARK = 'MILESTONE '
 STAGES = ['first_js', 'library_ready', 'first_result', 'program_done']
-NATIVE = re.compile(r'^ferroscript-lazy: batch (\d+) .*native cache (hit|miss).*compiler attempts (\d+)', re.M)
-REQUEST = re.compile(r'^ferroscript-lazy-state: store (\d+) program (\S+) batch (\d+) data (\d+) table (\d+) native (\S+)', re.M)
+NATIVE = re.compile(r'^offscript-lazy: batch (\d+) .*native cache (hit|miss).*compiler attempts (\d+)', re.M)
+REQUEST = re.compile(r'^offscript-lazy-state: store (\d+) program (\S+) batch (\d+) data (\d+) table (\d+) native (\S+)', re.M)
 DEFAULT_INPUTS = Path('/data/ferro-agents/lazy-native-cache-20261031/harness/input-manifest.json')
 DEFAULT_RSSWRAP = Path('/data/ferro-agents/lazy-native-cache-20261031/harness/helpers/rsswrap')
 RSSWRAP_SHA = '7e7a24d33f4ad4a8da80243331bfe84b4451422344b600d7bbc57998b974d1b1'
@@ -196,19 +196,19 @@ def seed_runtime(source, cache):
 
 
 def environment(engine, cache):
-    env = {k: v for k, v in os.environ.items() if not k.startswith('FERROSCRIPT_') and
+    env = {k: v for k, v in os.environ.items() if not k.startswith('OFFSCRIPT_') and
            k not in {'LD_PRELOAD', 'MALLOC_CONF', '_RJEM_MALLOC_CONF'}}
-    if engine['kind'] == 'ferro':
+    if engine['kind'] == 'offscript':
         cache.mkdir(parents=True, exist_ok=True, mode=0o700)
         cache.chmod(0o700)
-        env.update(FERROSCRIPT_CACHE_DIR=str(cache), FERROSCRIPT_TIMINGS='0',
-                   FERROSCRIPT_LOAD_TIMINGS='1', FERROSCRIPT_LAZY_STATS='1')
+        env.update(OFFSCRIPT_CACHE_DIR=str(cache), OFFSCRIPT_TIMINGS='0',
+                   OFFSCRIPT_LOAD_TIMINGS='1', OFFSCRIPT_LAZY_STATS='1')
         if engine.get('batch_bytes') is not None:
-            env['FERROSCRIPT_LAZY_BATCH_BYTES'] = str(engine['batch_bytes'])
+            env['OFFSCRIPT_LAZY_BATCH_BYTES'] = str(engine['batch_bytes'])
         if engine.get('lazy_tier') is not None:
-            env['FERROSCRIPT_LAZY_TIER'] = engine['lazy_tier']
+            env['OFFSCRIPT_LAZY_TIER'] = engine['lazy_tier']
         if engine.get('bootstrap_tier') is not None:
-            env['FERROSCRIPT_LAZY_BOOTSTRAP_TIER'] = engine['bootstrap_tier']
+            env['OFFSCRIPT_LAZY_BOOTSTRAP_TIER'] = engine['bootstrap_tier']
     return env
 
 
@@ -290,7 +290,7 @@ def validate_cold_result(record, expected_batches):
     if (not record['source_compiler_ran'] or not record['program_native_phase'] or
         record['top_unit_mapped'] or record['eager_native_mapped']):
         raise RuntimeError('source-cold trial did not prove source compilation without cached top unit')
-    if record['environment'].get('FERROSCRIPT_LAZY_NATIVE_CACHE')!='1':
+    if record['environment'].get('OFFSCRIPT_LAZY_NATIVE_CACHE')!='1':
         raise RuntimeError('cold trial requires native cache publication enabled')
     native=record['native_events']
     if (len(native)!=expected_batches or record['native_hits'] or
@@ -308,7 +308,7 @@ def run_one(args, engine, case, cache, prefix, expected_native=None, expected_ea
         raise RuntimeError('immutable executable or input changed')
     initial_cold_files=None
     if cold_state:
-        if engine['kind']!='ferro':raise RuntimeError('application cache state applies only to Ferro')
+        if engine['kind']!='offscript':raise RuntimeError('application cache state applies only to Offscript')
         try:initial_cold_files=cold_cache_files(cache,cold_state,cold_seed_files)
         except RuntimeError as error:
             save(prefix.with_suffix('.cold-preflight.json'),dict(state=cold_state,error=str(error),
@@ -322,7 +322,7 @@ def run_one(args, engine, case, cache, prefix, expected_native=None, expected_ea
         engine_command,classic_expected,classic_artifact=classic_command(engine,case)
     else:
         engine_command = [engine['binary']]
-        if engine['kind'] == 'ferro':
+        if engine['kind'] == 'offscript':
             engine_command += ['run'] + (['--lazy'] if engine['mode'] == 'lazy' else [])
         else:
             engine_command += ['--script']
@@ -336,7 +336,7 @@ def run_one(args, engine, case, cache, prefix, expected_native=None, expected_ea
     command += [str(args.rsswrap), str(rss), 'taskset', '-c', str(args.cpu),
                 str(args.exec_stamp), str(exec_write)] + engine_command
     env = environment(engine, cache)
-    if cold_state:env['FERROSCRIPT_LAZY_NATIVE_CACHE']='1'
+    if cold_state:env['OFFSCRIPT_LAZY_NATIVE_CACHE']='1'
     stdout = bytearray(); stderr = bytearray(); pending = bytearray(); events = []; exec_bytes = bytearray()
     start = time.monotonic_ns()
     process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -469,12 +469,12 @@ def run_one(args, engine, case, cache, prefix, expected_native=None, expected_ea
                   native_events=native,native_requests=requests,native_hits=sum(n['result']=='hit' for n in native),
                   compiler_attempts=sum(n['compiler_attempts'] for n in native),
                   top_unit_mapped='lazy unit: mapped from the cache' in err,
-                  eager_native_mapped=bool(re.search(r'^ferroscript-load program native\s',err,re.M)) and
-                      not bool(re.search(r'^ferroscript-load ferroscript\s',err,re.M)),
-                  source_compiler_ran=bool(re.search(r'^ferroscript-load ferroscript\s',err,re.M)),
-                  program_native_phase=bool(re.search(r'^ferroscript-load program native\s',err,re.M)),
+                  eager_native_mapped=bool(re.search(r'^offscript-load program native\s',err,re.M)) and
+                      not bool(re.search(r'^offscript-load offscript\s',err,re.M)),
+                  source_compiler_ran=bool(re.search(r'^offscript-load offscript\s',err,re.M)),
+                  program_native_phase=bool(re.search(r'^offscript-load program native\s',err,re.M)),
                   active_builds_start=busy, load_average=Path('/proc/loadavg').read_text().split()[:3],
-                  environment={k:v for k,v in env.items() if k.startswith('FERROSCRIPT_')},
+                  environment={k:v for k,v in env.items() if k.startswith('OFFSCRIPT_')},
                   logs=dict(stdout=str(prefix.with_suffix('.stdout')), stderr=str(prefix.with_suffix('.stderr'))),
                   unmarked_stdout_sha256=hashlib.sha256('\n'.join(line for line in out.splitlines()
                       if not line.startswith(MARK) and not line.startswith('RESULT ')).encode()).hexdigest(),
@@ -484,7 +484,7 @@ def run_one(args, engine, case, cache, prefix, expected_native=None, expected_ea
     if classic_expected is not None:
         record['qjs_classic']=dict(proofs=classic_proofs,expected=classic_expected,artifact=classic_artifact,
             policy='known artifact: full SHA preflight outside launch; no source reopen' if classic_artifact else 'helper source per process')
-    if engine['kind']=='ferro':
+    if engine['kind']=='offscript':
         record['cache_footprint']=footprint(cache)
     if cold_state:
         record['cold_expectation']=dict(state=cold_state,initial_files=initial_cold_files,
@@ -504,7 +504,7 @@ def run_one(args, engine, case, cache, prefix, expected_native=None, expected_ea
             raise RuntimeError('invalid internal work clock')
         if record['result']['iterations'] != case['iterations'] or not record['result']['digest']:
             raise RuntimeError('invalid program result')
-        if engine['kind']=='ferro' and engine['mode']=='lazy':
+        if engine['kind']=='offscript' and engine['mode']=='lazy':
             # Adjacent repeated states are retries within one batch request.
             state_batches=[]
             for request in requests:
@@ -536,24 +536,24 @@ def engines(path):
         names.add(e['name'])
         if sha(e['binary']) != e['sha256'] or not e.get('source_commit') or not isinstance(e.get('build'),dict):
             raise RuntimeError('missing/mismatched source/build provenance')
-        if e['kind'] not in {'ferro','quickjs-ng','quickjs-classic'}:
+        if e['kind'] not in {'offscript','quickjs-ng','quickjs-classic'}:
             raise RuntimeError('unsupported engine')
         if e.get('flags', []):
             raise RuntimeError('main comparison requires empty extra flags; no hidden preloads or alternate work')
-        if e['kind']=='ferro' and (e.get('mode') not in {'eager','lazy'} or
+        if e['kind']=='offscript' and (e.get('mode') not in {'eager','lazy'} or
                                   (e.get('batch_bytes') is not None and e['batch_bytes']<=0)):
-            raise RuntimeError('invalid Ferro mode/batch size')
-        if e.get('lazy_tier') is not None and not (e['kind']=='ferro' and e.get('mode')=='lazy'
+            raise RuntimeError('invalid Offscript mode/batch size')
+        if e.get('lazy_tier') is not None and not (e['kind']=='offscript' and e.get('mode')=='lazy'
                                                   and e['lazy_tier'] in {'quick','full'}):
-            raise RuntimeError('lazy_tier must be quick/full on a named Ferro lazy configuration')
-        if e.get('bootstrap_tier') is not None and not (e['kind']=='ferro' and e.get('mode')=='lazy'
+            raise RuntimeError('lazy_tier must be quick/full on a named Offscript lazy configuration')
+        if e.get('bootstrap_tier') is not None and not (e['kind']=='offscript' and e.get('mode')=='lazy'
                                                        and e['bootstrap_tier'] in {'quick','full'}):
-            raise RuntimeError('bootstrap_tier must be quick/full on a named Ferro lazy configuration')
+            raise RuntimeError('bootstrap_tier must be quick/full on a named Offscript lazy configuration')
         proof_path=Path(e['build']['provenance']);proof=json.loads(proof_path.read_text())
         if proof.get('sha256')!=e['sha256']:raise RuntimeError('engine build attestation hash mismatch')
         e['build']['provenance_sha256']=sha(proof_path)
-        if e['kind']=='ferro' and (e['build'].get('profile')!='release' or proof.get('profile')!='release'):
-            raise RuntimeError('normal comparison requires an attested release Ferro executable')
+        if e['kind']=='offscript' and (e['build'].get('profile')!='release' or proof.get('profile')!='release'):
+            raise RuntimeError('normal comparison requires an attested release Offscript executable')
         if e['kind']=='quickjs-ng' and (e.get('version')!='0.16.2' or not e.get('standard_unpatched')):
             raise RuntimeError('require pinned standard QuickJS-ng0.16.2, not Bowser')
         if e['kind']=='quickjs-classic':
@@ -645,7 +645,7 @@ def measure(args):
     records=[];prepared={};seeds={};seed_proofs={};identities={}
     warm=source['runtime_warm'];warmcase=dict(case='runtime-warm',path=warm['path'],sha256=warm['sha256'])
     for engine in ee['engines']:
-        if engine['kind']=='ferro' and any(state in args.states for state in ['runtime_only','learned']):
+        if engine['kind']=='offscript' and any(state in args.states for state in ['runtime_only','learned']):
             d=args.output/'setup'/engine['name']/'runtime'
             run_one(args,engine,warmcase,d/'cache',d/'warm',validate=False)
             seeds[engine['name']]=d/'cache'
@@ -655,7 +655,7 @@ def measure(args):
     save(args.output/'runtime-seeds.json',dict(harness_sha256=sha(__file__),seeds=seed_proofs))
     for ci,case in enumerate(selected):
         for engine in ee['engines']:
-            if engine['kind']!='ferro' or 'learned' not in args.states:continue
+            if engine['kind']!='offscript' or 'learned' not in args.states:continue
             d=args.output/'setup'/engine['name']/case['case'];cache=d/'cache'
             seed_runtime(seeds[engine['name']],cache)
             pop=run_one(args,engine,case,cache,d/'population')
@@ -667,15 +667,15 @@ def measure(args):
                 for engine in order:
                     d=args.output/'samples'/case['case']/state/engine['name']/str(rep+1)
                     expected=None;cache=d/'cache'
-                    if engine['kind']=='ferro':
+                    if engine['kind']=='offscript':
                         if state=='learned':
                             cache,ids=prepared[engine['name'],case['case']]
                             if engine['mode']=='lazy':expected=ids
                         elif state=='runtime_only':
                             seed_runtime(seeds[engine['name']],cache)
                     r=run_one(args,engine,case,cache,d/'sample',expected_native=expected,
-                              expected_eager=state=='learned' and engine['kind']=='ferro' and engine['mode']=='eager',
-                              cold_state=state if engine['kind']=='ferro' and state!='learned' else None,
+                              expected_eager=state=='learned' and engine['kind']=='offscript' and engine['mode']=='eager',
+                              cold_state=state if engine['kind']=='offscript' and state!='learned' else None,
                               cold_native_batches=next(r['native_hits'] for r in functional['records']
                                   if r['case']==case['case'] and r['engine']==engine['name']),
                               cold_seed_files=seed_proofs.get(engine['name'],{}).get('files'))
@@ -730,7 +730,7 @@ def verify(args):
     warm=source['runtime_warm'];warmcase=dict(case='runtime-warm',path=warm['path'],sha256=warm['sha256'])
     seeds={}
     for engine in ee['engines']:
-        if engine['kind']!='ferro':continue
+        if engine['kind']!='offscript':continue
         d=args.output/'setup'/engine['name']
         run_one(args,engine,warmcase,d/'cache',d/'warm',validate=False,perf=False)
         seeds[engine['name']]=d/'cache'
@@ -738,7 +738,7 @@ def verify(args):
         audit=source['fixture_audit'];reference=None;audits=[]
         for engine in ee['engines']:
             d=args.output/'fixture-audit'/engine['name'];cache=d/'cache'
-            if engine['kind']=='ferro':seed_runtime(seeds[engine['name']],cache)
+            if engine['kind']=='offscript':seed_runtime(seeds[engine['name']],cache)
             r=run_one(args,engine,dict(case='fixture-audit',path=audit['path'],sha256=audit['sha256']),cache,d/'sample',validate=False,perf=False)
             lines=[x for x in Path(r['logs']['stdout']).read_text().splitlines() if x.startswith('FIXTURE_AUDIT ')]
             if len(lines)!=1:raise RuntimeError('missing fixture graph audit')
@@ -752,10 +752,10 @@ def verify(args):
         case=cases[name];identity=None
         for engine in ee['engines']:
             d=args.output/name/engine['name'];cache=d/'cache'
-            if engine['kind']=='ferro':
+            if engine['kind']=='offscript':
                 seed_runtime(seeds[engine['name']],cache)
             r=run_one(args,engine,case,cache,d/'first',perf=False)
-            if engine['kind']=='ferro':
+            if engine['kind']=='offscript':
                 ids=list(dict.fromkeys(n['batch'] for n in r['native_events'])) if engine['mode']=='lazy' else None
                 r=run_one(args,engine,case,cache,d/'learned',perf=False,expected_native=ids,
                           expected_eager=engine['mode']=='eager')

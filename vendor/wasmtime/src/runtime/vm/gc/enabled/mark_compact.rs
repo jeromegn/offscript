@@ -1,4 +1,4 @@
-//! The mark-compact collector (Ferroscript).
+//! The mark-compact collector (Offscript).
 //!
 //! The heap is one space. Objects are bump-allocated from `ALIGN` up to the
 //! heap's capacity, exactly as in the copying collector's active semi-space:
@@ -109,13 +109,13 @@ const SURVIVAL_LIMIT_PERCENT_DEFAULT: u64 = 60;
 /// The limit with small integers as immediates (docs/small-integers.md):
 /// short-lived Number boxes no longer dilute the survival rate, and at 60
 /// tooling-acorn lost its nursery (59 minor collections became 7, resident
-/// 48 MB became 88 MB). `FERROSCRIPT_GC_SURVIVAL_LIMIT` overrides either.
+/// 48 MB became 88 MB). `OFFSCRIPT_GC_SURVIVAL_LIMIT` overrides either.
 const SURVIVAL_LIMIT_PERCENT_SMALL_INTEGERS: u64 = 75;
 
 fn survival_limit_override() -> Option<u64> {
     static LIMIT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| {
-        std::env::var("FERROSCRIPT_GC_SURVIVAL_LIMIT")
+        std::env::var("OFFSCRIPT_GC_SURVIVAL_LIMIT")
             .ok()
             .and_then(|v| v.parse().ok())
     })
@@ -123,7 +123,7 @@ fn survival_limit_override() -> Option<u64> {
 
 fn survival_limit_percent() -> u64 {
     survival_limit_override().unwrap_or_else(|| {
-        if wasmtime_environ::ferroscript_small_integers() {
+        if wasmtime_environ::offscript_small_integers() {
             SURVIVAL_LIMIT_PERCENT_SMALL_INTEGERS
         } else {
             SURVIVAL_LIMIT_PERCENT_DEFAULT
@@ -169,15 +169,15 @@ const MIN_HOLE_BYTES: u32 = 4096;
 const SWEEP_MIN_USABLE_PERCENT: u64 = 75;
 
 /// The sweep thresholds, with overrides for tuning and stress tests:
-/// `FERROSCRIPT_GC_SWEEP=0` never sweeps; `=1` sweeps whenever a collection
+/// `OFFSCRIPT_GC_SWEEP=0` never sweeps; `=1` sweeps whenever a collection
 /// may, stops a generational heap's nursery after every minor collection
 /// and marks swept heaps of any size incrementally, in slices every 16 KiB
 /// (a stress mode: sweeps, compactions, nursery cycles and incremental
-/// marking alternate); `FERROSCRIPT_GC_INCREMENTAL=1` marks swept heaps of
+/// marking alternate); `OFFSCRIPT_GC_INCREMENTAL=1` marks swept heaps of
 /// at least `INCREMENTAL_MIN_LIVE` bytes incrementally, `=0` never;
-/// `FERROSCRIPT_GC_VERIFY=1` checks each incremental marking against a full
+/// `OFFSCRIPT_GC_VERIFY=1` checks each incremental marking against a full
 /// one;
-/// `FERROSCRIPT_GC_MIN_HOLE=BYTES` sets `MIN_HOLE_BYTES`.
+/// `OFFSCRIPT_GC_MIN_HOLE=BYTES` sets `MIN_HOLE_BYTES`.
 #[derive(Clone, Copy)]
 struct SweepPolicy {
     min_hole: u32,
@@ -189,17 +189,17 @@ struct SweepPolicy {
     /// (0: none).
     defer_every: u32,
     /// Check every incremental marking against a full marking from the
-    /// roots (`FERROSCRIPT_GC_VERIFY=1`).
+    /// roots (`OFFSCRIPT_GC_VERIFY=1`).
     verify: bool,
     /// Prefetch referents while tracing heaps whose objects span at least
-    /// this many bytes (`PREFETCH_MIN_HEAP`; `FERROSCRIPT_GC_PREFETCH_MIN`;
-    /// `FERROSCRIPT_GC_PREFETCH=0`: never).
+    /// this many bytes (`PREFETCH_MIN_HEAP`; `OFFSCRIPT_GC_PREFETCH_MIN`;
+    /// `OFFSCRIPT_GC_PREFETCH=0`: never).
     prefetch_min_heap: u32,
-    /// Print a line per full collection to stderr (`FERROSCRIPT_GC_LOG=1`);
+    /// Print a line per full collection to stderr (`OFFSCRIPT_GC_LOG=1`);
     /// `=2` also prints one per pause of any kind (`log_pause`).
     log: bool,
     log_pauses: bool,
-    /// `MARK_START_DIVISOR` (`FERROSCRIPT_GC_MARK_START`).
+    /// `MARK_START_DIVISOR` (`OFFSCRIPT_GC_MARK_START`).
     mark_start_divisor: u64,
 }
 
@@ -224,7 +224,7 @@ fn sweep_policy() -> SweepPolicy {
         static POLICY: std::sync::OnceLock<SweepPolicy> = std::sync::OnceLock::new();
         return *POLICY.get_or_init(|| {
             let mut policy = default;
-            match std::env::var("FERROSCRIPT_GC_SWEEP").as_deref() {
+            match std::env::var("OFFSCRIPT_GC_SWEEP").as_deref() {
                 Ok("0") => policy.usable_percent = u64::MAX,
                 Ok("1") => {
                     policy.usable_percent = 0;
@@ -235,31 +235,31 @@ fn sweep_policy() -> SweepPolicy {
                 }
                 _ => {}
             }
-            match std::env::var("FERROSCRIPT_GC_INCREMENTAL").as_deref() {
+            match std::env::var("OFFSCRIPT_GC_INCREMENTAL").as_deref() {
                 Ok("0") => policy.incremental_min_live = u32::MAX,
                 Ok("1") => policy.incremental_min_live = INCREMENTAL_MIN_LIVE,
                 _ => {}
             }
-            policy.verify = std::env::var("FERROSCRIPT_GC_VERIFY").as_deref() == Ok("1");
-            if let Some(bytes) = std::env::var("FERROSCRIPT_GC_PREFETCH_MIN")
+            policy.verify = std::env::var("OFFSCRIPT_GC_VERIFY").as_deref() == Ok("1");
+            if let Some(bytes) = std::env::var("OFFSCRIPT_GC_PREFETCH_MIN")
                 .ok()
                 .and_then(|v| v.parse::<u32>().ok())
             {
                 policy.prefetch_min_heap = bytes;
             }
-            if std::env::var("FERROSCRIPT_GC_PREFETCH").as_deref() == Ok("0") {
+            if std::env::var("OFFSCRIPT_GC_PREFETCH").as_deref() == Ok("0") {
                 policy.prefetch_min_heap = u32::MAX;
             }
-            let log = std::env::var("FERROSCRIPT_GC_LOG");
+            let log = std::env::var("OFFSCRIPT_GC_LOG");
             policy.log = matches!(log.as_deref(), Ok("1" | "2"));
             policy.log_pauses = log.as_deref() == Ok("2");
-            if let Some(divisor) = std::env::var("FERROSCRIPT_GC_MARK_START")
+            if let Some(divisor) = std::env::var("OFFSCRIPT_GC_MARK_START")
                 .ok()
                 .and_then(|v| v.parse::<u64>().ok())
             {
                 policy.mark_start_divisor = divisor.max(1);
             }
-            if let Some(bytes) = std::env::var("FERROSCRIPT_GC_MIN_HOLE")
+            if let Some(bytes) = std::env::var("OFFSCRIPT_GC_MIN_HOLE")
                 .ok()
                 .and_then(|v| v.parse::<u32>().ok())
             {
@@ -838,7 +838,7 @@ fn live_for_growth(kept: u32, marking_allocated: u64) -> u32 {
     kept - floating.min(kept / 2)
 }
 
-/// With `FERROSCRIPT_GC_LOG=2`: one stderr line per pause, its kind, its end
+/// With `OFFSCRIPT_GC_LOG=2`: one stderr line per pause, its kind, its end
 /// (microseconds since the Unix epoch, to match against a program's
 /// `Date.now()`) and its length (microseconds).
 fn log_pause(policy: &SweepPolicy, kind: &str, nanoseconds: u64) {
@@ -847,7 +847,7 @@ fn log_pause(policy: &SweepPolicy, kind: &str, nanoseconds: u64) {
         let end = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_micros());
-        std::eprintln!("FERROSCRIPT_GC_PAUSE {kind} {end} {}", nanoseconds / 1000);
+        std::eprintln!("OFFSCRIPT_GC_PAUSE {kind} {end} {}", nanoseconds / 1000);
     }
     #[cfg(not(feature = "std"))]
     let _ = (policy, kind, nanoseconds);
@@ -884,7 +884,7 @@ impl MarkCompactHeap {
         let mut header = VMGcHeader::from_kind_and_index(kind, ty);
         header.set_reserved_u26(InlineTraceInfo::r#struct(layout).encode());
         let result=self.alloc_raw(header, layout.layout())?;
-        if let Ok(reference)=&result {if layout.ferroscript_wrapper {let offset=layout.fields.last().unwrap().offset;self.raw_heap(self.objects_end()).write_u32(reference.heap_index()?.get()+offset,0)?;}}
+        if let Ok(reference)=&result {if layout.offscript_wrapper {let offset=layout.fields.last().unwrap().offset;self.raw_heap(self.objects_end()).write_u32(reference.heap_index()?.get()+offset,0)?;}}
         Ok(result)
     }
 
@@ -897,7 +897,7 @@ impl MarkCompactHeap {
     ) -> Result<Result<VMArrayRef, u64>> {
         let mut header = VMGcHeader::from_kind_and_index(VMGcKind::ArrayRef, ty);
         header.set_reserved_u26(InlineTraceInfo::array(layout).encode());
-        let private_wrapper=layout.ferroscript_wrapper;
+        let private_wrapper=layout.offscript_wrapper;
         let layout = layout
             .layout(length)
             .ok_or_else(|| crate::Trap::AllocationTooLarge)?;
@@ -989,7 +989,7 @@ impl MarkCompactHeap {
     fn resize_space(&mut self) {
         let capacity = self.capacity();
         debug_assert!(self.bump_ptr() <= capacity);
-        ferroscript_advise_hugepages(self.vmmemory.as_ref().unwrap().base.as_ptr(), capacity as usize);
+        offscript_advise_hugepages(self.vmmemory.as_ref().unwrap().base.as_ptr(), capacity as usize);
         if let Some(n) = self.nursery.as_deref_mut() {
             // Compiled code finds a slot's card from its native address, so
             // the card table's address is biased by the heap's base, whenever
@@ -1025,7 +1025,7 @@ impl MarkCompactHeap {
                 #[cfg(feature = "std")]
                 if self.sweep_policy.log {
                     std::eprintln!(
-                        "FERROSCRIPT_GC_GROWTH_STOP {{\"capacity\":{capacity},\"old\":{},\"young\":{},\"collected\":{},\"promoted\":{},\"minors\":{}}}",
+                        "OFFSCRIPT_GC_GROWTH_STOP {{\"capacity\":{capacity},\"old\":{},\"young\":{},\"collected\":{},\"promoted\":{},\"minors\":{}}}",
                         n.old_end,
                         self.vmctx_data.bump_ptr() - n.start,
                         n.collected_since_major,
@@ -2331,14 +2331,14 @@ fn for_each_gc_ref_slot<V: SlotVisitor>(
                         visitor.visit(at + offset)?;
                     }
                 }
-                TraceInfo::Array {gc_ref_elems,base_size,ferroscript_wrapper} => {
+                TraceInfo::Array {gc_ref_elems,base_size,offscript_wrapper} => {
                     for_each_author_array_slot(
                         heap,
                         at,
                         size,
                         *gc_ref_elems,
                         *base_size,
-                        *ferroscript_wrapper,
+                        *offscript_wrapper,
                         &mut |field| visitor.visit(field),
                     )?;
                 }
@@ -2989,7 +2989,7 @@ unsafe impl GcHeap for MarkCompactHeap {
         ty: VMSharedTypeIndex,
         layout: &GcStructLayout,
     ) -> Result<Result<VMGcRef, u64>> {
-        if layout.ferroscript_wrapper {return self.alloc_author_struct_or_exn(ty, layout);}
+        if layout.offscript_wrapper {return self.alloc_author_struct_or_exn(ty, layout);}
         let kind = if layout.is_exception {
             VMGcKind::ExnRef
         } else {
@@ -3010,7 +3010,7 @@ unsafe impl GcHeap for MarkCompactHeap {
         length: u32,
         layout: &GcArrayLayout,
     ) -> Result<Result<VMArrayRef, u64>> {
-        if layout.ferroscript_wrapper {return self.alloc_author_array(ty, length, layout);}
+        if layout.offscript_wrapper {return self.alloc_author_array(ty, length, layout);}
         let mut header = VMGcHeader::from_kind_and_index(VMGcKind::ArrayRef, ty);
         header.set_reserved_u26(InlineTraceInfo::array(layout).encode());
         let layout = layout
@@ -3034,7 +3034,7 @@ unsafe impl GcHeap for MarkCompactHeap {
     ) -> Option<u32> {
         // Use the same bounded bump frontier as compiled array.new. At its
         // limit, hand control back to normal allocation and collection policy.
-        if cfg!(gc_zeal) || layout.ferroscript_wrapper || layout.elems_are_gc_refs {
+        if cfg!(gc_zeal) || layout.offscript_wrapper || layout.elems_are_gc_refs {
             return None;
         }
         let size = layout.size_for_len(len)?.checked_next_multiple_of(ALIGN)?;
@@ -3619,7 +3619,7 @@ struct MarkCompactCollection<'a, 'b> {
     /// heap from 256 to 320 MiB once its counted live set crossed the
     /// utilization threshold.
     marking_allocated: u64,
-    /// The collection swept (for `FERROSCRIPT_GC_LOG`).
+    /// The collection swept (for `OFFSCRIPT_GC_LOG`).
     swept_log: bool,
 }
 
@@ -3736,7 +3736,7 @@ impl MarkCompactCollection<'_, '_> {
         Ok(GcProgress::Continue)
     }
 
-    /// `FERROSCRIPT_GC_VERIFY=1`: mark everything reachable from the roots
+    /// `OFFSCRIPT_GC_VERIFY=1`: mark everything reachable from the roots
     /// again, into a scratch bitmap, and fail if incremental marking missed
     /// any of it.
     fn verify_marking(&mut self) -> Result<()> {
@@ -4095,7 +4095,7 @@ impl MarkCompactCollection<'_, '_> {
                 (false, false, false) => "compact-requested",
             };
             std::eprintln!(
-                "FERROSCRIPT_GC_FULL {{\"kind\":\"{kind}\",\"incremental\":{},\"end\":{},\"live\":{},\"capacity\":{},\"ns\":{nanoseconds}}}",
+                "OFFSCRIPT_GC_FULL {{\"kind\":\"{kind}\",\"incremental\":{},\"end\":{},\"live\":{},\"capacity\":{},\"ns\":{nanoseconds}}}",
                 self.incremental,
                 self.end,
                 self.heap.post_gc_live_bytes(),
@@ -4411,8 +4411,8 @@ mod tests {
     }
 }
 
-/// Ferroscript: ask for transparent huge pages on the GC heap's accessible
-/// range, only when `FERROSCRIPT_GC_HUGEPAGES=1` opts in. When the kernel has
+/// Offscript: ask for transparent huge pages on the GC heap's accessible
+/// range, only when `OFFSCRIPT_GC_HUGEPAGES=1` opts in. When the kernel has
 /// free 2 MiB blocks, the heap's first touches take one fault per 2 MiB
 /// instead of one per 4 KiB page (about 2 µs of kernel time each). When it
 /// has none, the kernel's `defrag=madvise` setting (the usual one) makes
@@ -4421,11 +4421,11 @@ mod tests {
 /// advice is off by default (docs/startup-faults.md). Only the 2 MiB-aligned
 /// part of the range can be backed by huge pages; growth calls this again
 /// for the new range.
-fn ferroscript_advise_hugepages(base: *mut u8, len: usize) {
+fn offscript_advise_hugepages(base: *mut u8, len: usize) {
     #[cfg(target_os = "linux")]
     {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if !*ON.get_or_init(|| std::env::var("FERROSCRIPT_GC_HUGEPAGES").as_deref() == Ok("1")) {
+        if !*ON.get_or_init(|| std::env::var("OFFSCRIPT_GC_HUGEPAGES").as_deref() == Ok("1")) {
             return;
         }
         if len == 0 {

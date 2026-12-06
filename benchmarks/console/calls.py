@@ -2,7 +2,7 @@
 """Console call instructions, subtracting two processes after a warmup batch.
 
 Run in a memory-capped systemd scope. Engines visit alternately on one CPU;
-stdout goes to /dev/null for each engine, including Node. Ferroscript compilation is cached. The shorter process supplies an initial
+stdout goes to /dev/null for each engine, including Node. Offscript compilation is cached. The shorter process supplies an initial
 warmup batch; subtracting it largely removes Node's initial JIT work. Results include the raw counters used for every subtraction.
 """
 import argparse
@@ -39,14 +39,14 @@ for kind, expression in [('string', '"a short string"'), ('number', '42')]:
         return [binary, script] if name == 'node' else [binary, 'run', script]
 
     for name, binary in engines:
-        env = dict(os.environ, FERROSCRIPT_CACHE_DIR=str(root / name / 'cache'))
+        env = dict(os.environ, OFFSCRIPT_CACHE_DIR=str(root / name / 'cache'))
         for count in [args.warm_calls, args.warm_calls + args.calls]:
             subprocess.run(command(name, binary, count), env=env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                            check=True, timeout=120)
     for repeat in range(args.repeats):
         for name, binary in engines:
-            env = dict(os.environ, FERROSCRIPT_CACHE_DIR=str(root / name / 'cache'))
+            env = dict(os.environ, OFFSCRIPT_CACHE_DIR=str(root / name / 'cache'))
             counts = []
             for count in [args.warm_calls, args.warm_calls + args.calls]:
                 stat = root / f'{kind}-{name}-{repeat}-{count}.perf'

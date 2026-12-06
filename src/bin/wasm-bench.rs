@@ -1,7 +1,7 @@
 //! Benchmark an existing stateful module without linking the TS compiler into
 //! the execution path. Also provides a comparable Wasmtime embedding binary.
 use anyhow::{Context, Result, ensure};
-use ferroscript::{Artifact, BenchmarkOptions, StateSnapshot, benchmark, capture_state};
+use offscript::{Artifact, BenchmarkOptions, StateSnapshot, benchmark, capture_state};
 use serde_json::json;
 use std::{fs, path::PathBuf};
 
@@ -9,7 +9,7 @@ fn main() -> Result<()> {
     // The guest runs on the thread that calls into it; the main thread's stack
     // is the process limit, so use one with the stack Wasmtime's limit assumes
     // (docs/stack-overflow.md).
-    ferroscript::with_guest_stack(run)
+    offscript::with_guest_stack(run)
 }
 
 fn run() -> Result<()> {

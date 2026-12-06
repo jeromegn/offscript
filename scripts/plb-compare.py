@@ -53,10 +53,10 @@ TOOLS = {
             'c3d3c14e9a5ec83ff67d0acfe76e4315ad06da9f34f59fc7b13813782caf1f66',
             'bun-linux-x64/bun', '1.2.19'),
 }
-FERRO = ['ferro-native', 'ferro-ts-hints', 'ferro-ts-no-hints', 'ferro-js']
-ANNOTATED = 'ferro-native-annotated'
-ORIGINAL = 'ferro-native-original'
-ENGINES = FERRO + [ORIGINAL] + [ANNOTATED, 'deno', 'node', 'bun', 'quickjs-ng', 'hermes-v1', 'node-jitless', 'v8-jitless']
+OFFSCRIPT = ['offscript-native', 'offscript-ts-hints', 'offscript-ts-no-hints', 'offscript-js']
+ANNOTATED = 'offscript-native-annotated'
+ORIGINAL = 'offscript-native-original'
+ENGINES = OFFSCRIPT + [ORIGINAL] + [ANNOTATED, 'deno', 'node', 'bun', 'quickjs-ng', 'hermes-v1', 'node-jitless', 'v8-jitless']
 PROBLEMS = ['binarytrees', 'coro-prime-sieve', 'edigits', 'fannkuch-redux', 'fasta',
             'helloworld', 'http-server', 'json-serde', 'knucleotide', 'lru', 'mandelbrot',
             'merkletrees', 'nbody', 'nsieve', 'pidigits', 'regex-redux', 'secp256k1', 'spectral-norm']
@@ -222,7 +222,7 @@ def problem_configs(cache):
 
 
 def source_file(config, engine):
-    family = 'ts' if engine in FERRO[:3] or engine in (ANNOTATED, ORIGINAL, 'deno') else 'js'
+    family = 'ts' if engine in OFFSCRIPT[:3] or engine in (ANNOTATED, ORIGINAL, 'deno') else 'js'
     if family == 'js' and 'sequential_js' in config:
         return config['sequential_js']
     files = config['sources'].get(family, [])
@@ -303,7 +303,7 @@ def prepare(cache, problem, filename, arg, directory, annotate=False, native=Fal
         prelude = ('let __plbLine = "";\nfunction __plbWrite(s' + annotation + ')' + returns + ' {\n'
                    '  __plbLine += s;\n  if (s.indexOf("\\n") >= 0) {\n'
                    '    console.log(__plbLine.slice(0, -1)); __plbLine = "";\n  }\n}\n')
-    # Exact same adapted program across host runtimes and Ferroscript. Shell
+    # Exact same adapted program across host runtimes and Offscript. Shell
     # console implementations are a tiny runtime-family-specific prelude.
     directory.mkdir(parents=True, exist_ok=True)
     output = directory / filename
@@ -312,10 +312,10 @@ def prepare(cache, problem, filename, arg, directory, annotate=False, native=Fal
 
 
 def newest_probe():
-    probes = [p for p in Path('/data/ferro-agents/probes').glob('ferroscript-main-*')
+    probes = [p for p in Path('/data/ferro-agents/probes').glob('offscript-main-*')
               if p.is_file() and os.access(p, os.X_OK)]
     if not probes:
-        raise ValueError('No ferroscript-main-* probe; pass --ferro explicitly')
+        raise ValueError('No offscript-main-* probe; pass --offscript explicitly')
     return max(probes, key=lambda p: p.stat().st_mtime).resolve()
 
 
@@ -325,7 +325,7 @@ def timed(command, environment, directory, timeout, spawnrss):
     wrapper = directory / 'exec.sh'
     wrapper.write_text('#!/bin/sh\nexec ' + shlex.join([str(c) for c in command]) +
                        ' >' + shlex.quote(str(stdout)) + ' 2>' + shlex.quote(str(stderr)) + '\n')
-    env = {k: v for k, v in os.environ.items() if not k.startswith('FERROSCRIPT_')}
+    env = {k: v for k, v in os.environ.items() if not k.startswith('OFFSCRIPT_')}
     env.update(environment)
     env['TMPDIR'] = str(directory)
     started = time.monotonic()
@@ -389,7 +389,7 @@ def run(args):
         e for e in ENGINES if e not in (ANNOTATED, ORIGINAL) or selected != ['spectral-norm']]
     if set(selected) - set(PROBLEMS) or set(engines) - set(ENGINES):
         raise ValueError('Unknown problem or engine')
-    ferro = args.ferro.resolve() if args.ferro else newest_probe()
+    offscript = args.offscript.resolve() if args.offscript else newest_probe()
     destination = args.output.resolve()
     work = destination.with_suffix('')
     if not work.is_relative_to(ROOT / 'target') or not cache.is_relative_to(ROOT / 'target'):
@@ -398,10 +398,10 @@ def run(args):
     harness = work / 'harness-source.py'
     harness.write_bytes(Path(__file__).read_bytes())
     result = dict(schema=1, timestamp=datetime.now(timezone.utc).isoformat(),
-        plb_revision=PIN, ferro=dict(path=str(ferro), sha256=sha(ferro)), tools=manifest['engines'],
+        plb_revision=PIN, offscript=dict(path=str(offscript), sha256=sha(offscript)), tools=manifest['engines'],
         harness_sha256=sha(harness), harness_snapshot=str(harness), published_sha256=sha(ROOT / 'scripts/plb-published.json'),
         cpu=args.cpu, repetitions=args.repetitions, timeout_s=args.timeout,
-        cache_policy='fresh process; runtime cache retained; script/native-unit caches cleared before each Ferro invocation',
+        cache_policy='fresh process; runtime cache retained; script/native-unit caches cleared before each Offscript invocation',
         host=platform.platform(), load_start=list(os.getloadavg()),
         cpu_model=next((s.split(':',1)[1].strip() for s in Path('/proc/cpuinfo').read_text().splitlines()
                         if s.startswith('model name')), 'unknown'),
@@ -409,14 +409,14 @@ def run(args):
         unsupported_sources=([dict(problem='spectral-norm', file='6.js', status='unsupported',
             reason='worker_threads and os APIs; use explicit sequential 7-erased.js from 7.ts')]
             if 'spectral-norm' in selected else []), complete=False)
-    private_cache = work / 'ferro-cache'
+    private_cache = work / 'offscript-cache'
     private_cache.mkdir(exist_ok=True)
-    environment = dict(FERROSCRIPT_CACHE_DIR=str(private_cache), XDG_CACHE_HOME=str(work / 'xdg'),
+    environment = dict(OFFSCRIPT_CACHE_DIR=str(private_cache), XDG_CACHE_HOME=str(work / 'xdg'),
                        DENO_DIR=str(work / 'deno-cache'))
     # Arguments and output only; no filesystem/Node/Deno API objects are installed.
     def command(engine, source, directory):
         env = dict(environment)
-        if engine in FERRO or engine in (ANNOTATED, ORIGINAL):
+        if engine in OFFSCRIPT or engine in (ANNOTATED, ORIGINAL):
             # Share stable runtime artifacts, never a compiled benchmark unit.
             # This also bounds retained units across hundreds of invocations.
             for entry in private_cache.iterdir():
@@ -428,9 +428,9 @@ def run(args):
                         if not artifact.name.startswith('runtime-'):
                             if artifact.is_dir(): shutil.rmtree(artifact)
                             else: artifact.unlink()
-            flags = [] if engine in ('ferro-native', 'ferro-js', ANNOTATED, ORIGINAL) else ['--mode', 'js']
-            if engine == 'ferro-ts-no-hints': flags += ['--no-type-hints']
-            return [str(ferro), 'run', str(source), *flags], env
+            flags = [] if engine in ('offscript-native', 'offscript-js', ANNOTATED, ORIGINAL) else ['--mode', 'js']
+            if engine == 'offscript-ts-no-hints': flags += ['--no-type-hints']
+            return [str(offscript), 'run', str(source), *flags], env
         spec = manifest['engines'][engine]
         env.update(spec['environment'])
         # QuickJS and V8 shells have print but no console; Hermes supplies print.
@@ -442,7 +442,7 @@ def run(args):
         return [*spec['command'], str(source)], env
     def execute(engine, problem, filename, arg, directory):
         source, edits, reason = prepare(cache, problem, filename, arg, directory / 'source',
-                                        annotate=engine == ANNOTATED, native=engine == 'ferro-native')
+                                        annotate=engine == ANNOTATED, native=engine == 'offscript-native')
         if reason:
             return dict(status='unsupported', reason=reason), None
         cmd, env = command(engine, source, directory)
@@ -465,10 +465,10 @@ def run(args):
         os.sched_setaffinity(0, {args.cpu})
         try:
             result['load_locked'] = list(os.getloadavg())
-            if any(e in FERRO or e in (ANNOTATED, ORIGINAL) for e in engines):
+            if any(e in OFFSCRIPT or e in (ANNOTATED, ORIGINAL) for e in engines):
                 seed = work / 'seed.js'
                 seed.write_text('print(0);\n')
-                priming, _ = timed([str(ferro), 'run', str(seed)], environment,
+                priming, _ = timed([str(offscript), 'run', str(seed)], environment,
                                   work / 'runtime-prime', max(args.timeout, 120), args.spawnrss)
                 result['runtime_prime'] = priming
                 if priming['status'] != 'ok':
@@ -481,7 +481,7 @@ def run(args):
                     # Probe the actual shared backing store and offset views, not
                     # just the constructor name. Never substitute ArrayBuffer.
                     for engine in engines:
-                        if engine in ('ferro-native', ANNOTATED, ORIGINAL): continue
+                        if engine in ('offscript-native', ANNOTATED, ORIGINAL): continue
                         directory = work / 'capabilities' / engine
                         directory.mkdir(parents=True, exist_ok=True)
                         source = directory / 'shared.js'
@@ -494,12 +494,12 @@ def run(args):
                         result['capabilities'].append(dict(engine=engine, shared_array_buffer=supported, measurement=m))
                         if not supported:
                             unsupported[engine] = 'SharedArrayBuffer/Float64Array shared views unavailable: ' + m.get('reason', 'incorrect aliasing result')
-                    if 'ferro-native' in engines:
-                        m, _ = execute('ferro-native', problem, source_file(config, 'ferro-native'),
+                    if 'offscript-native' in engines:
+                        m, _ = execute('offscript-native', problem, source_file(config, 'offscript-native'),
                             config['inputs'][0], work / 'native-attempt' / problem)
                         result['native_attempt'] = m
                         if m['status'] != 'ok':
-                            unsupported['ferro-native'] = 'Unmodified native TS rejected (one attempt): ' + m.get('reason', m['status'])
+                            unsupported['offscript-native'] = 'Unmodified native TS rejected (one attempt): ' + m.get('reason', m['status'])
                 prior_rows = {}
 
                 # Validate both language references against every official fixture.
@@ -600,10 +600,10 @@ def report(args):
         matches = [r for r in published['rows'] if r['problem'] == problem and r['input'] == arg
                    and r['runtime'].startswith(engine + ' ') and (filename is None or r['file'] == filename)]
         return next((r['wall_ms']/1000 for r in matches if r['wall_ms'] is not None), None)
-    out = [f"PLB {PIN}; Ferroscript `{Path(result['ferro']['path']).name}` ({result['ferro']['sha256'][:12]}).",
+    out = [f"PLB {PIN}; Offscript `{Path(result['offscript']['path']).name}` ({result['offscript']['sha256'][:12]}).",
            f"CPU {result['cpu']}; {result['repetitions']} interleaved runs; median wall, peak RSS, user+sys, faults.",
            f"Run complete: {result.get('complete', False)}. Cache policy: {result.get('cache_policy', 'unrecorded')}.",
-           'Only output-checked rows have scores. A ratio above 1 means Ferroscript is slower.', '']
+           'Only output-checked rows have scores. A ratio above 1 means Offscript is slower.', '']
     sets = result.get('sample_sets', [])
     if sets:
         loads = [s['load'][0] for s in sets]
@@ -629,14 +629,14 @@ def report(args):
             else:
                 reason = ' '.join(r.get('reason', r['status']).split()).replace('|', '/')[:220]
                 out.append(f"| {r['engine']} | {r['file'] or '—'} | — | — | — | — | {r['status']}: {reason} |")
-        out += ['', '| Ferroscript path | /Deno | /Node | /QuickJS-NG | /Hermes V1 | Estimated site ms |',
+        out += ['', '| Offscript path | /Deno | /Node | /QuickJS-NG | /Hermes V1 | Estimated site ms |',
                 '|---|---:|---:|---:|---:|---:|']
-        for engine in FERRO:
+        for engine in OFFSCRIPT:
             value = local(problem, arg, engine)
             if value is None: continue
             ratios = [f'{value/den:.2f}' if (den := local(problem,arg,ref)) else '—'
                       for ref in ('deno','node','quickjs-ng','hermes-v1')]
-            reference = 'node' if engine == 'ferro-js' else 'deno'
+            reference = 'node' if engine == 'offscript-js' else 'deno'
             denominator = local(problem,arg,reference)
             ref_file = rows.get((problem,arg,reference),{}).get('file')
             site_time = site(problem,arg,reference,ref_file)
@@ -676,7 +676,7 @@ def main():
     p = sub.add_parser('run', help='Check official fixtures, establish expected output, measure all inputs')
     p.add_argument('--problems', default='binarytrees', help='Comma-separated problem filter (default: binarytrees)')
     p.add_argument('--engines', help='Comma-separated engine filter (default: native candidate, upstream native/annotation attempts, and 10 dynamic/reference paths)')
-    p.add_argument('--ferro', type=Path, help='Default: newest ferroscript-main-* by mtime')
+    p.add_argument('--offscript', type=Path, help='Default: newest offscript-main-* by mtime')
     p.add_argument('--cpu', type=int, default=15, help='CPU 14/15 on the agent host; an idle P-core elsewhere')
     p.add_argument('--lock-file', type=Path, action='append', help='Override host locks on another machine (repeatable)')
     p.add_argument('--repetitions', type=int, choices=[3,4,5], default=5)

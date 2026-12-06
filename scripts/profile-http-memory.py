@@ -16,7 +16,7 @@ resident_categories=memory.resident_categories
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--server',type=Path,default=ROOT/'target/release/ferroscript-http')
+    p.add_argument('--server',type=Path,default=ROOT/'target/release/offscript-http')
     p.add_argument('--output',type=Path,required=True)
     p.add_argument('--workload',choices=['gateway','proxy','json','catalog','stats','empty'],required=True)
     p.add_argument('--requests',type=int,default=1000);p.add_argument('--clients',type=int,default=128)
@@ -76,7 +76,7 @@ def main():
             while any(g.metrics(server.base)[f] for f in FIELDS):
                 assert time.monotonic()<deadline;time.sleep(.02)
         def collect():
-            drain();status,body=g.request(server.base,'/__ferroscript/diagnostics/gc',method='POST');assert status==200;return json.loads(body)
+            drain();status,body=g.request(server.base,'/__offscript/diagnostics/gc',method='POST');assert status==200;return json.loads(body)
         report['initial_gc']=None if a.defer_initial_gc or a.production_residency else collect()
         def snap(label):
             if a.production_residency:

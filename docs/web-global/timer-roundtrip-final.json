@@ -6,7 +6,7 @@
   "cpu": "16",
   "samples": [
     {
-      "engine": "ferro",
+      "engine": "offscript",
       "repeat": 0,
       "samples": {
         "0": {
@@ -23,7 +23,7 @@
       "load": "0.71 2.94 4.37 1/4690 3510595"
     },
     {
-      "engine": "ferro",
+      "engine": "offscript",
       "repeat": 1,
       "samples": {
         "0": {
@@ -40,7 +40,7 @@
       "load": "0.71 2.94 4.37 1/4690 3510603"
     },
     {
-      "engine": "ferro",
+      "engine": "offscript",
       "repeat": 2,
       "samples": {
         "0": {
@@ -109,7 +109,7 @@
     }
   ],
   "medians": {
-    "ferro": {
+    "offscript": {
       "instructions_per_roundtrip": 5721.1492919921875,
       "ms_per_roundtrip": 0.00048828125
     },

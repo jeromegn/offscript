@@ -1,6 +1,6 @@
-//! Ferroscript: file ranges mapped copy-on-write into linear memories.
+//! Offscript: file ranges mapped copy-on-write into linear memories.
 //!
-//! `LocalMemory::ferroscript_map_file_private` maps part of a file
+//! `LocalMemory::offscript_map_file_private` maps part of a file
 //! `MAP_PRIVATE | MAP_FIXED` over an accessible range of a linear memory.
 //! The kernel raises `SIGBUS` when a page of such a mapping lies beyond the
 //! file's end, for example after another process truncated the file. The

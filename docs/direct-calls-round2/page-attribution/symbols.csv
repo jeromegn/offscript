@@ -1,17 +1,17 @@
 symbol,baseline_samples,round2_samples
-<ferroscript::tier0::linked::Data>::plan,445,570
-"<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <ferroscript::lazy::FreeEntries>::iter::{closure#0}>, <ferroscript::lazy::Program>::bind<ferroscript::dynamic::link_independent_script<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>::{closure#17}::{closure#0}>::{closure#0}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <ferroscript::lazy::FreeEntries>::iter::{closure#0}>, <ferroscript::lazy::Program>::bind<ferroscript::dynamic::link_independent_script<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>::{closure#17}::{closure#0}>::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<(i32, ferroscript::lazy::Placed), core::ops::control_flow::ControlFlow<(i32, ferroscript::lazy::Placed)>, core::ops::control_flow::ControlFlow<(i32, ferroscript::lazy::Placed)>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<(i32, ferroscript::lazy::Placed)>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<(i32, ferroscript::lazy::Placed)>>>",0,67
-"ferroscript::dynamic::link_script_unit_with_lazy::<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>",186,232
+<offscript::tier0::linked::Data>::plan,445,570
+"<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <offscript::lazy::FreeEntries>::iter::{closure#0}>, <offscript::lazy::Program>::bind<offscript::dynamic::link_independent_script<offscript::host::Host, wasmtime::runtime::store::Store<offscript::host::Host>>::{closure#17}::{closure#0}>::{closure#0}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <offscript::lazy::FreeEntries>::iter::{closure#0}>, <offscript::lazy::Program>::bind<offscript::dynamic::link_independent_script<offscript::host::Host, wasmtime::runtime::store::Store<offscript::host::Host>>::{closure#17}::{closure#0}>::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<(i32, offscript::lazy::Placed), core::ops::control_flow::ControlFlow<(i32, offscript::lazy::Placed)>, core::ops::control_flow::ControlFlow<(i32, offscript::lazy::Placed)>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<(i32, offscript::lazy::Placed)>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<(i32, offscript::lazy::Placed)>>>",0,67
+"offscript::dynamic::link_script_unit_with_lazy::<offscript::host::Host, wasmtime::runtime::store::Store<offscript::host::Host>>",186,232
 <wasmtime_environ::types::WasmSubType as core::hash::Hash>::hash_slice::<foldhash::fast::FoldHasher>,58,100
-ferroscript::lazy::decode,76,105
+offscript::lazy::decode,76,105
 wasm[0]::function[42],1,28
-<core::slice::iter::Iter<ferroscript::lazy::Function> as core::iter::traits::iterator::Iterator>::all::<ferroscript::lazy::decode::{closure#0}>,82,107
+<core::slice::iter::Iter<offscript::lazy::Function> as core::iter::traits::iterator::Iterator>::all::<offscript::lazy::decode::{closure#0}>,82,107
 fs_tier0_loop,890,913
 get_variable_slow,42,65
 fs_binding_metadata,8,29
 new_number,33,54
 fs_tier0_recipe_loop,209,229
-"ferroscript::dynamic::link_independent_script::<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>::{closure#8}",0,19
+"offscript::dynamic::link_independent_script::<offscript::host::Host, wasmtime::runtime::store::Store<offscript::host::Host>>::{closure#8}",0,19
 offset_to_string,187,206
 fs_find_unit_string,13,32
 "<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<(u32, &[u8])> as serde_core::de::Visitor>::visit_seq::<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice>>",73,91
@@ -24,7 +24,7 @@ sha2::sha256::x86::digest_blocks,612,626
 fs_tier0_intrinsic,61,75
 fs_scope_slot,150,163
 propertymap_get,26,39
-postcard::de::from_bytes::<ferroscript::tier0::Body>,0,13
+postcard::de::from_bytes::<offscript::tier0::Body>,0,13
 read_encoded_value_with_base,173,185
 __memcmp_evex_movbe,11,23
 "<wasmtime::runtime::types::FuncType>::try_new::<core::iter::adapters::chain::Chain<core::option::IntoIter<wasmtime::runtime::types::ValType>, core::array::iter::IntoIter<wasmtime::runtime::types::ValType, 3>>, core::option::Option<wasmtime::runtime::types::ValType>>",0,12
@@ -45,16 +45,16 @@ wasm[0]::function[116],2,11
 fs_numbers_store,7,14
 get_property_value,17,24
 fs_get_property_or_array_value_general,6,13
-<wasmtime::runtime::instance::Instance>::get_func::<&mut wasmtime::runtime::func::Caller<ferroscript::host::Host>>,2,9
+<wasmtime::runtime::instance::Instance>::get_func::<&mut wasmtime::runtime::func::Caller<offscript::host::Host>>,2,9
 get_variable,28,35
-"<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::slice::iter::Iter<[u8; 8]>, <ferroscript::tier0::body_names::Names>::iter::{closure#0}>, ferroscript::tier0::deferred::place<ferroscript::dynamic::emit_tier0<ferroscript::host::Host>::{closure#10}, ferroscript::dynamic::emit_tier0<ferroscript::host::Host>::{closure#11}>::{closure#3}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::slice::iter::Iter<[u8; 8]>, <ferroscript::tier0::body_names::Names>::iter::{closure#0}>, ferroscript::tier0::deferred::place<ferroscript::dynamic::emit_tier0<ferroscript::host::Host>::{closure#10}, ferroscript::dynamic::emit_tier0<ferroscript::host::Host>::{closure#11}>::{closure#3}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<u32, core::ops::control_flow::ControlFlow<u32>, core::ops::control_flow::ControlFlow<u32>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<u32>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<u32>>>",0,7
-<wasmtime::runtime::linker::Linker<ferroscript::host::Host>>::func_insert,3,10
+"<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::slice::iter::Iter<[u8; 8]>, <offscript::tier0::body_names::Names>::iter::{closure#0}>, offscript::tier0::deferred::place<offscript::dynamic::emit_tier0<offscript::host::Host>::{closure#10}, offscript::dynamic::emit_tier0<offscript::host::Host>::{closure#11}>::{closure#3}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::slice::iter::Iter<[u8; 8]>, <offscript::tier0::body_names::Names>::iter::{closure#0}>, offscript::tier0::deferred::place<offscript::dynamic::emit_tier0<offscript::host::Host>::{closure#10}, offscript::dynamic::emit_tier0<offscript::host::Host>::{closure#11}>::{closure#3}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<u32, core::ops::control_flow::ControlFlow<u32>, core::ops::control_flow::ControlFlow<u32>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<u32>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<u32>>>",0,7
+<wasmtime::runtime::linker::Linker<offscript::host::Host>>::func_insert,3,10
 <wasmtime_environ::types::WasmValType as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>,15,22
 fs_read_own_entry_at,6,12
 __GI___pthread_mutex_unlock_usercnt,6,12
 <postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>::try_take_varint_u64,8,14
 set_property_value,17,23
-ferroscript::dynamic::compile::<ferroscript::host::Host>,9,15
+offscript::dynamic::compile::<offscript::host::Host>,9,15
 wasm[0]::function[53],8,14
 set_property,22,28
 ToString,4,10
@@ -90,7 +90,7 @@ fs_get_property_value_ordinary,4,8
 fs_string_hash_units,6,9
 fs_create_array_data_property,4,7
 wasm[0]::function[16],1,4
-ferroscript::tier0::deferred::storage_bound,2,5
+offscript::tier0::deferred::storage_bound,2,5
 get_propertymap,3,6
 __strlen_evex,1,4
 __GI___readdir64,7,10
@@ -106,11 +106,11 @@ fs_nonconstructible_without_prototype,1,4
 <postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice> as serde_core::de::SeqAccess>::next_element::<alloc::vec::Vec<u8>>,2,5
 _rjem_je_bin_choose,0,3
 <wasmtime_environ::types::WasmSubType as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>,8,11
-"<wasmtime::runtime::func::HostFunc>::wrap::<ferroscript::host::Host, <ferroscript::stack_traces::format<ferroscript::host::Host> as wasmtime::runtime::func::IntoFunc<ferroscript::host::Host, (wasmtime::runtime::func::Caller<ferroscript::host::Host>, i32, i32, i32), core::result::Result<i32, wasmtime_internal_core::error::error::Error>>>::into_func::{closure#0}, (i32, i32, i32), core::result::Result<i32, wasmtime_internal_core::error::error::Error>>",0,3
+"<wasmtime::runtime::func::HostFunc>::wrap::<offscript::host::Host, <offscript::stack_traces::format<offscript::host::Host> as wasmtime::runtime::func::IntoFunc<offscript::host::Host, (wasmtime::runtime::func::Caller<offscript::host::Host>, i32, i32, i32), core::result::Result<i32, wasmtime_internal_core::error::error::Error>>>::into_func::{closure#0}, (i32, i32, i32), core::result::Result<i32, wasmtime_internal_core::error::error::Error>>",0,3
 wasmtime::runtime::vm::libcalls::raw::memory_copy,1,4
 fs_declare_binding_shared,39,42
 <wasmtime_environ::types::WasmStorageType as core::cmp::PartialEq>::eq,1,4
-<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<ferroscript::tier0::Creation> as serde_core::de::Visitor>::visit_seq::<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice>>,0,3
+<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<offscript::tier0::Creation> as serde_core::de::Visitor>::visit_seq::<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice>>,0,3
 fs_box_number,0,3
 fs_scalar_body_Object_create,3,5
 fs_bit_and,2,4
@@ -122,7 +122,7 @@ _rjem_je_te_event_trigger,0,2
 <wasmtime::runtime::externals::global::Global>::_set,4,6
 fs_array_iterator_length,0,2
 wasmtime_builtin_memory_copy,1,3
-core::ptr::drop_glue::<ferroscript::tier0::expressions::Unit>,0,2
+core::ptr::drop_glue::<offscript::tier0::expressions::Unit>,0,2
 "core::slice::sort::shared::smallsort::sort8_stable::<jiff::tz::db::zoneinfo::inner::ZoneInfoName, <jiff::tz::db::zoneinfo::inner::ZoneInfoName as core::cmp::PartialOrd>::lt>",0,2
 fs_function_initial_name,2,4
 _rjem_je_emap_remap,0,2
@@ -139,15 +139,15 @@ fs_lazy_trampoline,1,3
 fs_tier0_feedback_window,0,2
 create_object,7,9
 "<wasmtime_environ::types::WasmHeapType as wasmtime_environ::types::TypeTrace>::trace::<<wasmtime_environ::types::WasmRecGroup as wasmtime_environ::types::TypeTrace>::trace_engine_indices<<wasmtime::runtime::type_registry::TypeRegistryInner>::decref_outgoing_edges::{closure#0}, ()>::{closure#0}, ()>",3,5
-<ferroscript::tier0::body_names::Names as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>,1,3
+<offscript::tier0::body_names::Names as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>,1,3
 fs_tier0_push,31,33
 module_start[0]::Wasm,0,2
 _rjem_je_tcache_bin_flush_small,1,3
 fs_function_with_site,0,2
 assign_variable,49,51
 <jiff::tz::db::zoneinfo::inner::ZoneInfoNamesInner>::get,0,2
-<wasmtime::runtime::memory::Memory>::write::<&mut wasmtime::runtime::func::Caller<ferroscript::host::Host>>,2,4
-"ferroscript::dynamic::global_i32::<ferroscript::host::Host, wasmtime::runtime::func::Caller<ferroscript::host::Host>>",9,11
+<wasmtime::runtime::memory::Memory>::write::<&mut wasmtime::runtime::func::Caller<offscript::host::Host>>,2,4
+"offscript::dynamic::global_i32::<offscript::host::Host, wasmtime::runtime::func::Caller<offscript::host::Host>>",9,11
 fs_get_binding_reference,4,6
 wasm[0]::function[7],0,2
 <wasmtime_environ::module_types::ModuleTypes as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>,4,6
@@ -158,7 +158,7 @@ fs_proxy_record,1,3
 fs_tier0_enter_scope,10,12
 "<core::result::Result<alloc::boxed::Box<str>, wasmtime_internal_core::error::oom::OutOfMemory>>::expect",0,2
 wasm[0]::function[400],1,3
-core::ptr::drop_glue::<ferroscript::dynamic::ScriptUnit>,0,2
+core::ptr::drop_glue::<offscript::dynamic::ScriptUnit>,0,2
 fs_grow_property_shape_hints,37,39
 "<cranelift_entity::map::SecondaryMap<wasmtime_environ::types::ModuleInternedTypeIndex, cranelift_entity::packed_option::PackedOption<wasmtime_environ::types::ModuleInternedTypeIndex>>>::try_insert",1,3
 <jiff_core::tz::posix::DayTime>::to_datetime,0,2
@@ -174,9 +174,9 @@ wasm[0]::function[435],0,1
 fs_es_intl_builtin,0,1
 wasm[0]::function[8],2,3
 fs_text_scan,4,5
-"<alloc::vec::Vec<u8> as alloc::vec::spec_extend::SpecExtend<u8, core::iter::adapters::flatten::FlatMap<core::slice::iter::Iter<u16>, [u8; 2], ferroscript::tier0::deferred::place<ferroscript::dynamic::emit_tier0<ferroscript::host::Host>::{closure#10}, ferroscript::dynamic::emit_tier0<ferroscript::host::Host>::{closure#11}>::{closure#4}::{closure#0}>>>::spec_extend",0,1
+"<alloc::vec::Vec<u8> as alloc::vec::spec_extend::SpecExtend<u8, core::iter::adapters::flatten::FlatMap<core::slice::iter::Iter<u16>, [u8; 2], offscript::tier0::deferred::place<offscript::dynamic::emit_tier0<offscript::host::Host>::{closure#10}, offscript::dynamic::emit_tier0<offscript::host::Host>::{closure#11}>::{closure#4}::{closure#0}>>>::spec_extend",0,1
 fs_literal_function_name,0,1
-ferroscript::dynamic::background::cached_batch::<ferroscript::host::Host>,0,1
+offscript::dynamic::background::cached_batch::<offscript::host::Host>,0,1
 fs_units_index_of_u8,1,2
 <wasmtime::runtime::vm::gc::enabled::mark_compact::MarkCompactHeap as wasmtime::runtime::vm::gc::gc_runtime::GcHeap>::exit_no_gc_scope,4,5
 fs_arguments_object,0,1
@@ -186,9 +186,9 @@ strict_equal,3,4
 <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&i32>,0,1
 fs_scalar_body_JAWSM_CollectionBind,0,1
 fs_view_accessor_read,0,1
-"<&mut ferroscript::engines::load<ferroscript::host::Host>::{closure#3} as core::ops::function::FnMut<(wasmtime::runtime::externals::Export,)>>::call_mut",0,1
+"<&mut offscript::engines::load<offscript::host::Host>::{closure#3} as core::ops::function::FnMut<(wasmtime::runtime::externals::Export,)>>::call_mut",0,1
 fs_scalar_body_String_split,11,12
-<wasmtime::runtime::instance::Instance>::get_export::<&mut wasmtime::runtime::store::context::StoreContextMut<ferroscript::host::Host>>,0,1
+<wasmtime::runtime::instance::Instance>::get_export::<&mut wasmtime::runtime::store::context::StoreContextMut<offscript::host::Host>>,0,1
 div,0,1
 "<alloc::boxed::Box<[wasmtime_environ::types::WasmValType]> as wasmtime_internal_core::alloc::try_collect::TryFromIterator<core::result::Result<wasmtime_environ::types::WasmValType, wasmtime_internal_core::error::oom::OutOfMemory>, wasmtime_internal_core::error::oom::OutOfMemory>>::try_from_iter::<core::iter::adapters::map::Map<core::iter::adapters::chain::Chain<core::option::IntoIter<wasmtime::runtime::types::ValType>, core::array::iter::IntoIter<wasmtime::runtime::types::ValType, 3>>, <wasmtime::runtime::types::FuncType>::with_finality_and_supertype<core::iter::adapters::chain::Chain<core::option::IntoIter<wasmtime::runtime::types::ValType>, core::array::iter::IntoIter<wasmtime::runtime::types::ValType, 3>>, core::option::Option<wasmtime::runtime::types::ValType>>::{closure#1}>>",0,1
 function-76,1,2
@@ -200,15 +200,15 @@ fs_ctor_slots,0,1
 wasm[0]::function[243],0,1
 <jiff_core::tz::posix::TimeZone>::dst_info_utc,0,1
 fs_spread_append,0,1
-<ferroscript::runtime_cache::FileStore>::open_file,0,1
+<offscript::runtime_cache::FileStore>::open_file,0,1
 <<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<&str> as serde_core::de::Visitor>::visit_seq::<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice>>,1,2
 pthread_mutex_unlock@@GLIBC_2.2.5,0,1
 fs_store_class_method,17,18
 fs_string_write,1,2
 wasm[0]::function[501],0,1
 wasm[0]::function[392],0,1
-"ferroscript::dynamic::name_floor::<ferroscript::host::Host, wasmtime::runtime::func::Caller<ferroscript::host::Host>>",0,1
-"<ferroscript::test262_agents::link::{closure#0} as wasmtime::runtime::func::IntoFunc<ferroscript::host::Host, (wasmtime::runtime::func::Caller<ferroscript::host::Host>, i32, i32, i32), core::result::Result<i32, wasmtime_internal_core::error::error::Error>>>::into_func",0,1
+"offscript::dynamic::name_floor::<offscript::host::Host, wasmtime::runtime::func::Caller<offscript::host::Host>>",0,1
+"<offscript::test262_agents::link::{closure#0} as wasmtime::runtime::func::IntoFunc<offscript::host::Host, (wasmtime::runtime::func::Caller<offscript::host::Host>, i32, i32, i32), core::result::Result<i32, wasmtime_internal_core::error::error::Error>>>::into_func",0,1
 <alloc::vec::Vec<core::option::Option<wasmtime::runtime::type_registry::RecGroupEntry>>>::resize,0,1
 <wasmtime_environ::module::FunctionType as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>,0,1
 fs_array_index_key,0,1
@@ -223,7 +223,7 @@ core::ptr::drop_glue::<wasmtime_environ::string_pool::StringPool>,0,1
 declare_variable,0,1
 <core::ops::range::Range<wasmtime_environ::types::ModuleInternedTypeIndex> as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>,0,1
 <wasmtime_internal_core::alloc::vec::TryVec<wasmtime::runtime::type_registry::RecGroupEntry>>::push,1,2
-"<wasmtime::runtime::func::HostFunc>::wrap::<ferroscript::host::Host, <ferroscript::stack_traces::capture<ferroscript::host::Host> as wasmtime::runtime::func::IntoFunc<ferroscript::host::Host, (wasmtime::runtime::func::Caller<ferroscript::host::Host>, i32, i32, i32, i32), core::result::Result<i32, wasmtime_internal_core::error::error::Error>>>::into_func::{closure#0}, (i32, i32, i32, i32), core::result::Result<i32, wasmtime_internal_core::error::error::Error>>",0,1
+"<wasmtime::runtime::func::HostFunc>::wrap::<offscript::host::Host, <offscript::stack_traces::capture<offscript::host::Host> as wasmtime::runtime::func::IntoFunc<offscript::host::Host, (wasmtime::runtime::func::Caller<offscript::host::Host>, i32, i32, i32, i32), core::result::Result<i32, wasmtime_internal_core::error::error::Error>>>::into_func::{closure#0}, (i32, i32, i32, i32), core::result::Result<i32, wasmtime_internal_core::error::error::Error>>",0,1
 get_variable_for_typeof,0,1
 base_alloc_impl,0,1
 loose_not_equal,0,1
@@ -232,7 +232,7 @@ fs_string_flat,6,7
 <[core::mem::maybe_uninit::MaybeUninit<wasmtime::runtime::types::ValType>] as core::array::iter::iter_inner::PartialDrop>::partial_drop,0,1
 fs_element_split_index,0,1
 fs_sort_array_indices,1,2
-"wasmtime::runtime::vm::traphandlers::catch_unwind_and_record_trap::<core::result::Result<(), wasmtime_internal_core::error::error::Error>, <wasmtime::runtime::vm::instance::Instance>::enter_host_from_wasm<core::result::Result<(), wasmtime_internal_core::error::error::Error>, <wasmtime::runtime::func::HostFunc>::array_call_trampoline<ferroscript::host::Host, <wasmtime::runtime::func::HostFunc>::wrap<ferroscript::host::Host, <ferroscript::dynamic::enable<ferroscript::host::Host>::{closure#2} as wasmtime::runtime::func::IntoFunc<ferroscript::host::Host, (wasmtime::runtime::func::Caller<ferroscript::host::Host>, i32, i32, i32, i32), core::result::Result<core::option::Option<wasmtime::runtime::func::Func>, wasmtime_internal_core::error::error::Error>>>::into_func::{closure#0}, (i32, i32, i32, i32), core::result::Result<core::option::Option<wasmtime::runtime::func::Func>, wasmtime_internal_core::error::error::Error>>::{closure#0}>::{closure#0}>::{closure#0}>",0,1
+"wasmtime::runtime::vm::traphandlers::catch_unwind_and_record_trap::<core::result::Result<(), wasmtime_internal_core::error::error::Error>, <wasmtime::runtime::vm::instance::Instance>::enter_host_from_wasm<core::result::Result<(), wasmtime_internal_core::error::error::Error>, <wasmtime::runtime::func::HostFunc>::array_call_trampoline<offscript::host::Host, <wasmtime::runtime::func::HostFunc>::wrap<offscript::host::Host, <offscript::dynamic::enable<offscript::host::Host>::{closure#2} as wasmtime::runtime::func::IntoFunc<offscript::host::Host, (wasmtime::runtime::func::Caller<offscript::host::Host>, i32, i32, i32, i32), core::result::Result<core::option::Option<wasmtime::runtime::func::Func>, wasmtime_internal_core::error::error::Error>>>::into_func::{closure#0}, (i32, i32, i32, i32), core::result::Result<core::option::Option<wasmtime::runtime::func::Func>, wasmtime_internal_core::error::error::Error>>::{closure#0}>::{closure#0}>::{closure#0}>",0,1
 <core::option::Option<cranelift_entity::packed_option::PackedOption<wasmtime_environ::types::ModuleInternedTypeIndex>> as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>,1,2
 fs_call_scalar_flip,5,6
 fs_delete_property_value,1,2
@@ -250,10 +250,10 @@ std::sys::env::unix::getenv::{closure#0},0,1
 fs_is_own_enumerable_string,4,5
 fs_global_slot_rebuild,0,1
 <wasmtime::runtime::type_registry::TypeRegistryInner>::unregister_entry,1,2
-"<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <ferroscript::lazy::BatchIds>::iter::{closure#0}> as core::iter::traits::iterator::Iterator>::fold::<usize, core::iter::adapters::filter_map::filter_map_fold<u32, (u32, u32), usize, ferroscript::dynamic::background::enqueue<ferroscript::host::Host>::{closure#1}::{closure#0}, core::iter::adapters::map::map_fold<(u32, u32), usize, usize, ferroscript::dynamic::background::enqueue<ferroscript::host::Host>::{closure#1}::{closure#1}, <usize as core::iter::traits::accum::Sum>::sum<core::iter::adapters::map::Map<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <ferroscript::lazy::BatchIds>::iter::{closure#0}>, ferroscript::dynamic::background::enqueue<ferroscript::host::Host>::{closure#1}::{closure#0}>, ferroscript::dynamic::background::enqueue<ferroscript::host::Host>::{closure#1}::{closure#1}>>::{closure#0}>::{closure#0}>::{closure#0}>",0,1
-"postcard::de::from_bytes::<((alloc::vec::Vec<(u32, &[u8])>, u32, u32, [u8; 32], alloc::vec::Vec<(u32, &[u8])>, bool), &[u8], [u8; 32], alloc::vec::Vec<u32>, usize, alloc::string::String, ferroscript::units::Variant, ferroscript::JavascriptOptions, [u8; 32], u64)>",0,1
+"<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <offscript::lazy::BatchIds>::iter::{closure#0}> as core::iter::traits::iterator::Iterator>::fold::<usize, core::iter::adapters::filter_map::filter_map_fold<u32, (u32, u32), usize, offscript::dynamic::background::enqueue<offscript::host::Host>::{closure#1}::{closure#0}, core::iter::adapters::map::map_fold<(u32, u32), usize, usize, offscript::dynamic::background::enqueue<offscript::host::Host>::{closure#1}::{closure#1}, <usize as core::iter::traits::accum::Sum>::sum<core::iter::adapters::map::Map<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <offscript::lazy::BatchIds>::iter::{closure#0}>, offscript::dynamic::background::enqueue<offscript::host::Host>::{closure#1}::{closure#0}>, offscript::dynamic::background::enqueue<offscript::host::Host>::{closure#1}::{closure#1}>>::{closure#0}>::{closure#0}>::{closure#0}>",0,1
+"postcard::de::from_bytes::<((alloc::vec::Vec<(u32, &[u8])>, u32, u32, [u8; 32], alloc::vec::Vec<(u32, &[u8])>, bool), &[u8], [u8; 32], alloc::vec::Vec<u32>, usize, alloc::string::String, offscript::units::Variant, offscript::JavascriptOptions, [u8; 32], u64)>",0,1
 wasmtime::runtime::module::registry::unregister_code,0,1
-"<alloc::vec::Vec<u32> as alloc::vec::spec_from_iter::SpecFromIter<u32, core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::slice::iter::Iter<[u8; 8]>, <ferroscript::tier0::body_names::Names>::iter::{closure#0}>, ferroscript::tier0::deferred::place<ferroscript::dynamic::emit_tier0<ferroscript::host::Host>::{closure#10}, ferroscript::dynamic::emit_tier0<ferroscript::host::Host>::{closure#11}>::{closure#3}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",0,1
+"<alloc::vec::Vec<u32> as alloc::vec::spec_from_iter::SpecFromIter<u32, core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::slice::iter::Iter<[u8; 8]>, <offscript::tier0::body_names::Names>::iter::{closure#0}>, offscript::tier0::deferred::place<offscript::dynamic::emit_tier0<offscript::host::Host>::{closure#10}, offscript::dynamic::emit_tier0<offscript::host::Host>::{closure#11}>::{closure#3}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",0,1
 fs_read_primitive_holder_fill,0,1
 fs_indexed_string_receiver,0,1
 <wasmtime_environ::string_pool::PackedStrings>::get,0,1
@@ -262,38 +262,38 @@ fs_lazy_enter,9,10
 fs_dictionary_index,35,36
 base_edata_heap_insert.isra.0,0,1
 <alloc::vec::Vec<wasmtime::runtime::types::ValType> as core::ops::drop::Drop>::drop,3,4
-ferroscript::load_timings::enabled,0,1
+offscript::load_timings::enabled,0,1
 DataView_constructor,0,1
 fs_plain_object_value,0,1
-"<core::iter::adapters::map::Map<core::slice::iter::Iter<alloc::vec::Vec<u16>>, ferroscript::tier0::deferred::place<ferroscript::dynamic::emit_tier0<ferroscript::host::Host>::{closure#10}, ferroscript::dynamic::emit_tier0<ferroscript::host::Host>::{closure#11}>::{closure#4}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::slice::iter::Iter<alloc::vec::Vec<u16>>, ferroscript::tier0::deferred::place<ferroscript::dynamic::emit_tier0<ferroscript::host::Host>::{closure#10}, ferroscript::dynamic::emit_tier0<ferroscript::host::Host>::{closure#11}>::{closure#4}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<u32, core::ops::control_flow::ControlFlow<u32>, core::ops::control_flow::ControlFlow<u32>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<u32>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<u32>>>",0,1
+"<core::iter::adapters::map::Map<core::slice::iter::Iter<alloc::vec::Vec<u16>>, offscript::tier0::deferred::place<offscript::dynamic::emit_tier0<offscript::host::Host>::{closure#10}, offscript::dynamic::emit_tier0<offscript::host::Host>::{closure#11}>::{closure#4}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::slice::iter::Iter<alloc::vec::Vec<u16>>, offscript::tier0::deferred::place<offscript::dynamic::emit_tier0<offscript::host::Host>::{closure#10}, offscript::dynamic::emit_tier0<offscript::host::Host>::{closure#11}>::{closure#4}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<u32, core::ops::control_flow::ControlFlow<u32>, core::ops::control_flow::ControlFlow<u32>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<u32>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<u32>>>",0,1
 fs_cache_own_shape,0,1
 fs_scalar_body_Array_concat,0,1
 memmove@plt,0,1
 _rjem_je_arena_dalloc_small,0,1
-wasmtime::runtime::vm::assert_ready::<<wasmtime::runtime::instance::Instance>::new_started<ferroscript::host::Host>::{closure#0}>,0,1
-"ferroscript::tier0::deferred::place::<ferroscript::dynamic::emit_tier0<ferroscript::host::Host>::{closure#10}, ferroscript::dynamic::emit_tier0<ferroscript::host::Host>::{closure#11}>",6,7
+wasmtime::runtime::vm::assert_ready::<<wasmtime::runtime::instance::Instance>::new_started<offscript::host::Host>::{closure#0}>,0,1
+"offscript::tier0::deferred::place::<offscript::dynamic::emit_tier0<offscript::host::Host>::{closure#10}, offscript::dynamic::emit_tier0<offscript::host::Host>::{closure#11}>",6,7
 "<alloc::boxed::Box<[wasmtime_environ::types::WasmValType]> as wasmtime_internal_core::alloc::try_collect::TryFromIterator<core::result::Result<wasmtime_environ::types::WasmValType, wasmtime_internal_core::error::oom::OutOfMemory>, wasmtime_internal_core::error::oom::OutOfMemory>>::try_from_iter::<core::iter::adapters::map::Map<core::option::IntoIter<wasmtime::runtime::types::ValType>, <wasmtime::runtime::types::FuncType>::with_finality_and_supertype<core::iter::adapters::chain::Chain<core::option::IntoIter<wasmtime::runtime::types::ValType>, core::array::iter::IntoIter<wasmtime::runtime::types::ValType, 3>>, core::option::Option<wasmtime::runtime::types::ValType>>::{closure#2}>>",0,1
-"<wasmtime::runtime::func::HostFunc>::wrap::<ferroscript::host::Host, <ferroscript::temporal::link_host<ferroscript::host::Host>::{closure#2} as wasmtime::runtime::func::IntoFunc<ferroscript::host::Host, (wasmtime::runtime::func::Caller<ferroscript::host::Host>, i32), core::result::Result<i32, wasmtime_internal_core::error::error::Error>>>::into_func::{closure#0}, (i32,), core::result::Result<i32, wasmtime_internal_core::error::error::Error>>",0,1
-ferroscript::dynamic::compile_lazy::<ferroscript::host::Host>,0,1
+"<wasmtime::runtime::func::HostFunc>::wrap::<offscript::host::Host, <offscript::temporal::link_host<offscript::host::Host>::{closure#2} as wasmtime::runtime::func::IntoFunc<offscript::host::Host, (wasmtime::runtime::func::Caller<offscript::host::Host>, i32), core::result::Result<i32, wasmtime_internal_core::error::error::Error>>>::into_func::{closure#0}, (i32,), core::result::Result<i32, wasmtime_internal_core::error::error::Error>>",0,1
+offscript::dynamic::compile_lazy::<offscript::host::Host>,0,1
 fs_scalar_arguments,0,1
 wasm[0]::function[242],0,1
 fs_array_iteration_intact,1,2
 wasm[0]::function[208],0,1
 fs_regexp_set_last_index_value,0,1
 "<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<(u32, u32, u16, bool)> as serde_core::de::Visitor>::visit_seq::<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice>>",1,2
-<wasmtime::runtime::store::StoreInner<ferroscript::host::Host> as wasmtime::runtime::vm::VMStore>::store_opaque,2,3
+<wasmtime::runtime::store::StoreInner<offscript::host::Host> as wasmtime::runtime::vm::VMStore>::store_opaque,2,3
 wasm[0]::function[111],0,1
 is_null_or_undefined,0,1
 <wasmtime::runtime::vm::instance::Instance>::get_exported_memory,0,1
 fs_call_leave,0,1
 fs_intl_write_units,0,1
 wasm[0]::function[40],0,1
-"core::ptr::drop_glue::<core::option::Option<alloc::boxed::Box<dyn for<'a, 'b> core::ops::function::FnMut<(&'a str, &'b str, ferroscript::embedding::ModuleKind), Output = ferroscript::embedding::ModuleAnswer> + core::marker::Send>>>",0,1
+"core::ptr::drop_glue::<core::option::Option<alloc::boxed::Box<dyn for<'a, 'b> core::ops::function::FnMut<(&'a str, &'b str, offscript::embedding::ModuleKind), Output = offscript::embedding::ModuleAnswer> + core::marker::Send>>>",0,1
 fs_add_sloppy_function_caller_properties,1,2
 fs_scalar_body_CoerceOptionsToObject-1,0,1
 loose_equal,0,1
 _rjem_malloc,18,19
-"<wasmtime::runtime::func::HostFunc>::wrap::<ferroscript::host::Host, <ferroscript::script_sources::link<ferroscript::host::Host>::{closure#0} as wasmtime::runtime::func::IntoFunc<ferroscript::host::Host, (wasmtime::runtime::func::Caller<ferroscript::host::Host>, i32, i32, i32, i32, i32, i32), core::result::Result<i32, wasmtime_internal_core::error::error::Error>>>::into_func::{closure#0}, (i32, i32, i32, i32, i32, i32), core::result::Result<i32, wasmtime_internal_core::error::error::Error>>",0,1
+"<wasmtime::runtime::func::HostFunc>::wrap::<offscript::host::Host, <offscript::script_sources::link<offscript::host::Host>::{closure#0} as wasmtime::runtime::func::IntoFunc<offscript::host::Host, (wasmtime::runtime::func::Caller<offscript::host::Host>, i32, i32, i32, i32, i32, i32), core::result::Result<i32, wasmtime_internal_core::error::error::Error>>>::into_func::{closure#0}, (i32, i32, i32, i32, i32, i32), core::result::Result<i32, wasmtime_internal_core::error::error::Error>>",0,1
 fs_prepare_derived_super_receiver,0,1
 fs_typedarray_length_fast,0,1
 fs_for_in_seen_add,0,1
@@ -313,8 +313,8 @@ get_value_of_property,1,2
 <wasmtime_internal_core::alloc::vec::TryVec<alloc::boxed::Box<str>>>::push,0,1
 fs_array_concat_spreads,0,1
 wasm[0]::function[81],0,1
-ferroscript::timings::phase,1,2
-ferroscript::stack_traces::link::<ferroscript::host::Host>,0,1
+offscript::timings::phase,1,2
+offscript::stack_traces::link::<offscript::host::Host>,0,1
 fs_scalar_body_ToString-2,0,1
 wasm[0]::function[339],0,1
 fs_intl_put,1,2
@@ -336,7 +336,7 @@ wasm[0]::function[177],0,1
 <alloc::sync::Arc<wasmtime_environ::types::WasmSubType>>::drop_slow,3,3
 _rjem_je_emap_split_prepare,1,1
 fs_check_superclass_prototype,4,4
-<ferroscript::lazy::Program>::function,1,1
+<offscript::lazy::Program>::function,1,1
 fs_string_key_offset,2,2
 fs_function_with_length,2,2
 fs_call_explicit,11,11
@@ -347,7 +347,7 @@ wasm[0]::function[352],2,2
 fs_iterator_step,2,2
 "<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice> as serde_core::de::SeqAccess>::next_element::<alloc::vec::Vec<(u32, u32, u16, bool)>>",3,3
 "<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<(u32, u32)> as serde_core::de::Visitor>::visit_seq::<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice>>",2,2
-"<wasmtime_internal_core::alloc::vec::TryVec<wasmtime::runtime::linker::Definition> as wasmtime_internal_core::alloc::try_collect::TryFromIterator<core::result::Result<wasmtime::runtime::linker::Definition, wasmtime_internal_core::error::error::Error>, wasmtime_internal_core::error::error::Error>>::try_from_iter::<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::slice::iter::Iter<wasmtime_environ::module::Initializer>, <wasmtime_environ::module::Module>::imports::{closure#0}>, <wasmtime::runtime::module::Module>::imports::{closure#0}>, <wasmtime::runtime::linker::Linker<ferroscript::host::Host>>::_instantiate_pre::{closure#0}>>",1,1
+"<wasmtime_internal_core::alloc::vec::TryVec<wasmtime::runtime::linker::Definition> as wasmtime_internal_core::alloc::try_collect::TryFromIterator<core::result::Result<wasmtime::runtime::linker::Definition, wasmtime_internal_core::error::error::Error>, wasmtime_internal_core::error::error::Error>>::try_from_iter::<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::slice::iter::Iter<wasmtime_environ::module::Initializer>, <wasmtime_environ::module::Module>::imports::{closure#0}>, <wasmtime::runtime::module::Module>::imports::{closure#0}>, <wasmtime::runtime::linker::Linker<offscript::host::Host>>::_instantiate_pre::{closure#0}>>",1,1
 wasm[0]::function[176],1,1
 "<wasmtime_internal_core::alloc::vec::TryVec<(wasmtime_environ::types::ModuleInternedTypeIndex, wasmtime_environ::types::WasmSubType)>>::push",3,3
 <wasmtime_environ::string_pool::StringPool>::get_atom,1,1
@@ -411,7 +411,7 @@ alloc::fmt::format::format_inner,1,1
 fs_read_other_shape_at,3,2
 wasm[0]::function[57],18,17
 get_arguments_element,1,0
-<ferroscript::dynamic::lazy_script::LazyScriptUnit>::restore_file,1,0
+<offscript::dynamic::lazy_script::LazyScriptUnit>::restore_file,1,0
 fs_regex_compile_pattern,1,0
 "<hashbrown::map::HashMap<wasmtime::runtime::linker::ImportKey, wasmtime::runtime::linker::Definition, std::hash::random::RandomState>>::insert",1,0
 fs_scalar_body_Object_assign,1,0
@@ -424,7 +424,7 @@ fs_iterator_close_inner,1,0
 wasm[0]::function[329],1,0
 "<wasmtime_environ::types::WasmHeapType as wasmtime_environ::types::TypeTrace>::trace_mut::<<wasmtime_environ::types::WasmSubType as wasmtime_environ::types::TypeTrace>::canonicalize_for_hash_consing<<wasmtime::runtime::type_registry::TypeRegistryInner>::register_rec_group<core::iter::sources::once::Once<core::result::Result<wasmtime_environ::types::WasmSubType, wasmtime_internal_core::error::oom::OutOfMemory>>, <wasmtime::runtime::type_registry::TypeRegistryInner>::register_singleton_rec_group::{closure#0}>::{closure#0}::{closure#0}>::{closure#0}, ()>",1,0
 fs_iterator_close,1,0
-"<alloc::vec::Vec<u32> as alloc::vec::spec_from_iter::SpecFromIter<u32, core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::slice::iter::Iter<[u8; 8]>, <ferroscript::tier0::body_names::Names>::iter::{closure#0}>, ferroscript::tier0::deferred::place<ferroscript::dynamic::emit_tier0<ferroscript::host::Host>::{closure#10}, ferroscript::dynamic::emit_tier0<ferroscript::host::Host>::{closure#11}>::{closure#2}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",1,0
+"<alloc::vec::Vec<u32> as alloc::vec::spec_from_iter::SpecFromIter<u32, core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::slice::iter::Iter<[u8; 8]>, <offscript::tier0::body_names::Names>::iter::{closure#0}>, offscript::tier0::deferred::place<offscript::dynamic::emit_tier0<offscript::host::Host>::{closure#10}, offscript::dynamic::emit_tier0<offscript::host::Host>::{closure#11}>::{closure#2}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",1,0
 function-292,1,0
 wasm[0]::function[168],1,0
 _rjem_je_pa_dalloc,3,2
@@ -436,10 +436,10 @@ function-239,1,0
 fs_call_scalar1,2,1
 fs_scalar_body_function-180,1,0
 fs_call_scalar0,1,0
-<wasmtime::runtime::externals::global::Global>::get::<&mut wasmtime::runtime::func::Caller<ferroscript::host::Host>>,5,4
+<wasmtime::runtime::externals::global::Global>::get::<&mut wasmtime::runtime::func::Caller<offscript::host::Host>>,5,4
 fs_regex_load_subject,1,0
 wasm[0]::function[171],1,0
-"<std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<[u8; 32]>>::initialize<<std::sync::once_lock::OnceLock<[u8; 32]>>::get_or_init<<ferroscript::lazy::Program>::native_digest::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0}",2,1
+"<std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<[u8; 32]>>::initialize<<std::sync::once_lock::OnceLock<[u8; 32]>>::get_or_init<<offscript::lazy::Program>::native_digest::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0}",2,1
 fs_scalar_body_numberToDecimal-1,2,1
 wasm[0]::function[418],1,0
 <wasmtime_internal_core::alloc::vec::TryVec<wasmtime_environ::types::WasmValType>>::into_boxed_slice,3,2
@@ -447,12 +447,12 @@ fs_global_read,2,1
 _rjem_je_edata_avail_insert,1,0
 fs_tier0_pop,4,3
 Reflect_set,1,0
-<wasmtime::runtime::instance::Instance>::get_memory::<&mut wasmtime::runtime::func::Caller<ferroscript::host::Host>>,2,1
+<wasmtime::runtime::instance::Instance>::get_memory::<&mut wasmtime::runtime::func::Caller<offscript::host::Host>>,2,1
 fs_scalar_body_JAWSM_CollectionFill,1,0
 <wasmtime_internal_core::alloc::string::TryString>::push_str,1,0
 fs_binary_to_index,1,0
 "<alloc::vec::Vec<compact_str::CompactString> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<compact_str::CompactString, core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<&str>, <compact_str::CompactString as core::convert::From<&str>>::from>>>::from_iter",2,1
-"ferroscript::dynamic::background::workers::dispatch_to::<ferroscript::host::Host, wasmtime::runtime::func::Caller<ferroscript::host::Host>>",1,0
+"offscript::dynamic::background::workers::dispatch_to::<offscript::host::Host, wasmtime::runtime::func::Caller<offscript::host::Host>>",1,0
 fs_global_own_property_index,5,4
 fs_field_cache,3,2
 <alloc::raw_vec::RawVecInner>::finish_grow,6,5
@@ -474,14 +474,14 @@ wasm[0]::function[192],1,0
 fs_read_dataview_named_at,1,0
 fs_read_named_property_miss,13,12
 "<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice> as serde_core::de::SeqAccess>::next_element::<alloc::vec::Vec<(usize, alloc::string::String)>>",2,1
-"ferroscript::dynamic::unit_arena::<ferroscript::host::Host, wasmtime::runtime::func::Caller<ferroscript::host::Host>>",1,0
+"offscript::dynamic::unit_arena::<offscript::host::Host, wasmtime::runtime::func::Caller<offscript::host::Host>>",1,0
 <alloc::string::String as core::fmt::Write>::write_str,1,0
 wasm[0]::function[25],9,8
 "<wasmtime_environ::types::WasmSubType as wasmtime_environ::types::TypeTrace>::canonicalize_for_hash_consing::<<wasmtime::runtime::type_registry::TypeRegistryInner>::register_rec_group<core::iter::adapters::map::Map<cranelift_entity::IterEntityRange<wasmtime_environ::types::ModuleInternedTypeIndex>, <wasmtime::runtime::type_registry::TypeRegistryInner>::register_module_types_impl::{closure#1}>, <wasmtime::runtime::type_registry::TypeRegistryInner>::register_module_types_impl::{closure#2}>::{closure#0}::{closure#0}>",4,3
 fs_regex_validate_pattern,1,0
-"ferroscript::dynamic::name_table::<ferroscript::host::Host, wasmtime::runtime::func::Caller<ferroscript::host::Host>>",1,0
+"offscript::dynamic::name_table::<offscript::host::Host, wasmtime::runtime::func::Caller<offscript::host::Host>>",1,0
 "<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice> as serde_core::de::SeqAccess>::next_element::<alloc::vec::Vec<(usize, u8, u32, alloc::vec::Vec<usize>, (u32, u32))>>",3,2
-<ferroscript::tier0::body_names::Names>::text,1,0
+<offscript::tier0::body_names::Names>::text,1,0
 wasm[0]::function[725],1,0
 <wasmtime_environ::string_pool::StringPool>::find,1,0
 fs_scalar_body_resolveNumberLocale-1,1,0
@@ -510,20 +510,20 @@ icu_locale_core::parser::langid::parse_locale_with_single_variant_single_keyword
 fs_prevent_extensions,1,0
 fs_is_extensible,5,4
 fs_get_own_property_descriptor,1,0
-"ferroscript::dynamic::interned_hashed_names_with_values::<core::iter::adapters::map::Map<core::slice::iter::Iter<ferroscript::dynamic::link_independent_script::AddedName>, ferroscript::dynamic::link_independent_script<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>::{closure#9}>, ferroscript::dynamic::link_independent_script<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>::{closure#10}>",1,0
-"ferroscript::dynamic::arena_bounds::<ferroscript::host::Host, wasmtime::runtime::func::Caller<ferroscript::host::Host>>",5,4
+"offscript::dynamic::interned_hashed_names_with_values::<core::iter::adapters::map::Map<core::slice::iter::Iter<offscript::dynamic::link_independent_script::AddedName>, offscript::dynamic::link_independent_script<offscript::host::Host, wasmtime::runtime::store::Store<offscript::host::Host>>::{closure#9}>, offscript::dynamic::link_independent_script<offscript::host::Host, wasmtime::runtime::store::Store<offscript::host::Host>>::{closure#10}>",1,0
+"offscript::dynamic::arena_bounds::<offscript::host::Host, wasmtime::runtime::func::Caller<offscript::host::Host>>",5,4
 fs_tier0_write_slot,3,2
 fs_intl_invoke,1,0
 fs_tier0_class_setup,12,11
 pthread_mutex_unlock@plt,1,0
 fs_regexp_from_record,2,1
 wasmtime::runtime::vm::libcalls::raw::ref_func,3,2
-ferroscript::engines::module,1,0
+offscript::engines::module,1,0
 fs_radix_fast_digits,1,0
 <wasmtime_environ::string_pool::StringPool>::insert,1,0
 get_property_value_str,1,0
 fs_call_scalar4,1,0
-"ferroscript::dynamic::background::workers::poll_tier_up::<ferroscript::host::Host, wasmtime::runtime::func::Caller<ferroscript::host::Host>>",1,0
+"offscript::dynamic::background::workers::poll_tier_up::<offscript::host::Host, wasmtime::runtime::func::Caller<offscript::host::Host>>",1,0
 <<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<u8> as serde_core::de::Visitor>::visit_seq::<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice>>,36,35
 is_object,4,3
 fs_read_named_property_at,16,15
@@ -536,7 +536,7 @@ get_own_property_sym,1,0
 extent_split_impl.isra.0,1,0
 <jiff_core::tz::tzif::parser::ParsedTransitions>::add_with_type_index,1,0
 <wasmtime_environ::string_pool::StringPool>::reserve_index,1,0
-<wasmtime::runtime::linker::Linker<ferroscript::host::Host>>::insert,2,1
+<wasmtime::runtime::linker::Linker<offscript::host::Host>>::insert,2,1
 fs_scalar_body_define-2,1,0
 "<wasmtime_internal_core::alloc::vec::TryVec<(&str, wasmtime_environ::module_artifacts::FlagValue)> as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>",1,0
 fs_string_equals_memory,17,16
@@ -552,12 +552,12 @@ _rjem_je_bin_malloc_no_fresh_slab,1,0
 wasm[0]::function[45],1,0
 fs_define_accessor,2,0
 fs_string_contains_at,2,0
-<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice> as serde_core::de::SeqAccess>::next_element::<alloc::vec::Vec<ferroscript::tier0::LexicalLayout>>,2,0
+<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice> as serde_core::de::SeqAccess>::next_element::<alloc::vec::Vec<offscript::tier0::LexicalLayout>>,2,0
 ToPropertyKey,5,3
 <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&[u8; 32]>,3,1
 "<hashbrown::map::HashMap<wasmtime::runtime::type_registry::RecGroupEntry, (), foldhash::fast::RandomState>>::remove::<wasmtime_environ::types::WasmRecGroup>",12,10
 "core::slice::sort::stable::quicksort::quicksort::<jiff::tz::db::zoneinfo::inner::ZoneInfoName, <jiff::tz::db::zoneinfo::inner::ZoneInfoName as core::cmp::PartialOrd>::lt>",8,6
-"ferroscript::dynamic::arena::<ferroscript::host::Host, wasmtime::runtime::func::Caller<ferroscript::host::Host>>",2,0
+"offscript::dynamic::arena::<offscript::host::Host, wasmtime::runtime::func::Caller<offscript::host::Host>>",2,0
 _rjem_je_edata_heap_remove,3,1
 fs_indexed_slice,4,2
 ToBoolean,7,5
@@ -571,20 +571,20 @@ fs_scalar_body_JAWSM_ArrayNativeMethod,3,1
 "<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice> as serde_core::de::SeqAccess>::next_element::<alloc::vec::Vec<(u32, u32, bool)>>",4,2
 fs_compact_own_write,7,5
 "<wasmtime_environ::types::WasmRecGroup as wasmtime_environ::types::TypeTrace>::trace::<<wasmtime_environ::types::WasmRecGroup as wasmtime_environ::types::TypeTrace>::trace_engine_indices<<wasmtime::runtime::type_registry::TypeRegistryInner>::decref_outgoing_edges::{closure#0}, ()>::{closure#0}, ()>",6,4
-"<wasmtime::runtime::func::HostFunc>::wrap::<ferroscript::host::Host, <ferroscript::test262_agents::link::{closure#4} as wasmtime::runtime::func::IntoFunc<ferroscript::host::Host, (wasmtime::runtime::func::Caller<ferroscript::host::Host>, f64), ()>>::into_func::{closure#0}, (f64,), ()>",2,0
+"<wasmtime::runtime::func::HostFunc>::wrap::<offscript::host::Host, <offscript::test262_agents::link::{closure#4} as wasmtime::runtime::func::IntoFunc<offscript::host::Host, (wasmtime::runtime::func::Caller<offscript::host::Host>, f64), ()>>::into_func::{closure#0}, (f64,), ()>",2,0
 fs_collection_hash,2,0
 fs_scalar_body_CanonicalizeLocaleList-1,2,0
-<ferroscript::lazy::Program>::free,2,0
+<offscript::lazy::Program>::free,2,0
 wasm[0]::function[41],2,0
-<wasmtime::runtime::store::StoreInner<ferroscript::host::Host> as wasmtime::runtime::vm::VMStore>::resource_limiter_and_store_opaque,2,0
+<wasmtime::runtime::store::StoreInner<offscript::host::Host> as wasmtime::runtime::vm::VMStore>::resource_limiter_and_store_opaque,2,0
 "<wasmtime_internal_core::alloc::vec::TryVec<wasmtime_environ::types::WasmValType> as wasmtime_internal_core::alloc::try_collect::TryFromIterator<core::result::Result<wasmtime_environ::types::WasmValType, wasmtime_internal_core::error::oom::OutOfMemory>, wasmtime_internal_core::error::oom::OutOfMemory>>::try_from_iter::<core::iter::adapters::map::Map<core::iter::adapters::chain::Chain<core::option::IntoIter<wasmtime::runtime::types::ValType>, core::array::iter::IntoIter<wasmtime::runtime::types::ValType, 4>>, <wasmtime::runtime::types::FuncType>::with_finality_and_supertype<core::iter::adapters::chain::Chain<core::option::IntoIter<wasmtime::runtime::types::ValType>, core::array::iter::IntoIter<wasmtime::runtime::types::ValType, 4>>, core::option::Option<wasmtime::runtime::types::ValType>>::{closure#1}>>",2,0
 wasmtime::runtime::vm::libcalls::raw::array_index_of_u8,2,0
 fs_scalar_body_SetNumberFormatUnitOptions-1,2,0
-"<wasmtime::runtime::memory::Memory>::data_mut::<ferroscript::host::Host, &mut wasmtime::runtime::func::Caller<ferroscript::host::Host>>",2,0
+"<wasmtime::runtime::memory::Memory>::data_mut::<offscript::host::Host, &mut wasmtime::runtime::func::Caller<offscript::host::Host>>",2,0
 wasm[0]::function[716],2,0
 wasmtime_builtin_ref_func,2,0
-"<alloc::vec::Vec<u8> as alloc::vec::spec_extend::SpecExtend<u8, core::iter::adapters::flatten::FlatMap<core::slice::iter::Iter<u16>, [u8; 2], ferroscript::tier0::deferred::place<ferroscript::dynamic::emit_tier0<ferroscript::host::Host>::{closure#10}, ferroscript::dynamic::emit_tier0<ferroscript::host::Host>::{closure#11}>::{closure#3}::{closure#0}>>>::spec_extend",2,0
-<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice> as serde_core::de::SeqAccess>::next_element::<alloc::vec::Vec<ferroscript::tier0::Creation>>,3,1
+"<alloc::vec::Vec<u8> as alloc::vec::spec_extend::SpecExtend<u8, core::iter::adapters::flatten::FlatMap<core::slice::iter::Iter<u16>, [u8; 2], offscript::tier0::deferred::place<offscript::dynamic::emit_tier0<offscript::host::Host>::{closure#10}, offscript::dynamic::emit_tier0<offscript::host::Host>::{closure#11}>::{closure#3}::{closure#0}>>>::spec_extend",2,0
+<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice> as serde_core::de::SeqAccess>::next_element::<alloc::vec::Vec<offscript::tier0::Creation>>,3,1
 <wasmtime_environ::types::WasmCompositeInnerType as wasmtime_internal_core::alloc::try_clone::TryClone>::try_clone,7,5
 wasm[0]::function[32],20,18
 wasm[0]::function[344],3,1
@@ -595,11 +595,11 @@ fs_shape_names_remember,4,2
 wasm[0]::function[170],2,0
 "core::slice::sort::stable::drift::sort::<jiff::tz::db::zoneinfo::inner::ZoneInfoName, <jiff::tz::db::zoneinfo::inner::ZoneInfoName as core::cmp::PartialOrd>::lt>",4,1
 "<wasmtime_internal_core::alloc::vec::TryVec<wasmtime_environ::types::WasmValType> as wasmtime_internal_core::alloc::try_collect::TryFromIterator<core::result::Result<wasmtime_environ::types::WasmValType, wasmtime_internal_core::error::oom::OutOfMemory>, wasmtime_internal_core::error::oom::OutOfMemory>>::try_from_iter::<core::iter::adapters::map::Map<core::iter::adapters::chain::Chain<core::option::IntoIter<wasmtime::runtime::types::ValType>, core::array::iter::IntoIter<wasmtime::runtime::types::ValType, 1>>, <wasmtime::runtime::types::FuncType>::with_finality_and_supertype<core::iter::adapters::chain::Chain<core::option::IntoIter<wasmtime::runtime::types::ValType>, core::array::iter::IntoIter<wasmtime::runtime::types::ValType, 1>>, core::array::iter::IntoIter<wasmtime::runtime::types::ValType, 0>>::{closure#1}>>",3,0
-<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice> as serde_core::de::SeqAccess>::next_element::<ferroscript::tier0::body_names::Names>,4,1
-"<wasmtime::runtime::func::HostFunc>::wrap::<ferroscript::host::Host, <ferroscript::test262_agents::link::{closure#3} as wasmtime::runtime::func::IntoFunc<ferroscript::host::Host, (wasmtime::runtime::func::Caller<ferroscript::host::Host>, i32), core::result::Result<(), wasmtime_internal_core::error::error::Error>>>::into_func::{closure#0}, (i32,), core::result::Result<(), wasmtime_internal_core::error::error::Error>>",3,0
+<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice> as serde_core::de::SeqAccess>::next_element::<offscript::tier0::body_names::Names>,4,1
+"<wasmtime::runtime::func::HostFunc>::wrap::<offscript::host::Host, <offscript::test262_agents::link::{closure#3} as wasmtime::runtime::func::IntoFunc<offscript::host::Host, (wasmtime::runtime::func::Caller<offscript::host::Host>, i32), core::result::Result<(), wasmtime_internal_core::error::error::Error>>>::into_func::{closure#0}, (i32,), core::result::Result<(), wasmtime_internal_core::error::error::Error>>",3,0
 <wasmtime::runtime::vm::instance::Instance>::get_export_by_index_mut,3,0
 fs_length_split_at,3,0
-ferroscript::tier0::deferred::cached,15,12
+offscript::tier0::deferred::cached,15,12
 wasm[0]::function[96],5,2
 fs_iterator_step_done,3,0
 get_property_sym,3,0
@@ -615,7 +615,7 @@ fs_tier0_construct,7,4
 _rjem_realloc,4,1
 <postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice> as serde_core::de::SeqAccess>::next_element::<alloc::vec::Vec<u32>>,14,11
 fs_tier0_default_derived_function,3,0
-"ferroscript::dynamic::runtime_global::<ferroscript::host::Host, wasmtime::runtime::func::Caller<ferroscript::host::Host>>",13,10
+"offscript::dynamic::runtime_global::<offscript::host::Host, wasmtime::runtime::func::Caller<offscript::host::Host>>",13,10
 <<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<u16> as serde_core::de::Visitor>::visit_seq::<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice>>,8,4
 "<alloc::vec::Vec<u8> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<u8, core::iter::adapters::flatten::FlatMap<core::str::iter::EncodeUtf16, [u8; 2], <u16>::to_le_bytes>>>::from_iter",28,24
 fs_apply_property_descriptor,14,10
@@ -627,7 +627,7 @@ foldhash::hash_bytes_long,5,1
 propertymap_set,91,87
 <std::path::Components>::as_path,4,0
 fs_order_ordinary_property_names,6,2
-core::ptr::drop_glue::<ferroscript::dynamic::lazy_script::LazyScriptUnit>,4,0
+core::ptr::drop_glue::<offscript::dynamic::lazy_script::LazyScriptUnit>,4,0
 <wasmtime_environ::types::WasmFuncType>::trampoline_type,5,1
 _rjem_je_malloc_default,4,0
 function-1,8,4
@@ -664,7 +664,7 @@ fs_scope_read,48,41
 "<wasmtime_internal_core::alloc::vec::TryVec<wasmtime_environ::types::WasmValType> as wasmtime_internal_core::alloc::try_collect::TryFromIterator<core::result::Result<wasmtime_environ::types::WasmValType, wasmtime_internal_core::error::oom::OutOfMemory>, wasmtime_internal_core::error::oom::OutOfMemory>>::try_from_iter::<core::iter::adapters::map::Map<core::array::iter::IntoIter<wasmtime::runtime::types::ValType, 0>, <wasmtime::runtime::types::FuncType>::with_finality_and_supertype<core::iter::adapters::chain::Chain<core::option::IntoIter<wasmtime::runtime::types::ValType>, core::array::iter::IntoIter<wasmtime::runtime::types::ValType, 0>>, core::array::iter::IntoIter<wasmtime::runtime::types::ValType, 0>>::{closure#2}>>",7,0
 "<core::iter::adapters::flatten::FlatMap<core::str::iter::EncodeUtf16, [u8; 2], <u16>::to_le_bytes> as core::iter::traits::iterator::Iterator>::next",14,7
 "<wasmtime_internal_core::alloc::vec::TryVec<wasmtime_environ::types::WasmValType> as wasmtime_internal_core::alloc::try_collect::TryExtend<wasmtime_environ::types::WasmValType>>::try_extend::<core::iter::adapters::map::Map<core::slice::iter::Iter<wasmtime_environ::types::WasmValType>, <wasmtime_environ::types::WasmFuncType>::trampoline_type::{closure#1}>>",8,1
-<ferroscript::tier0::Body as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>,7,0
+<offscript::tier0::Body as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>,7,0
 <wasmtime_environ::types::WasmSubType as core::slice::cmp::SlicePartialEq<wasmtime_environ::types::WasmSubType>>::equal_same_length,11,3
 wasm[0]::function[69],15,7
 fs_scope_read_binding,42,34
@@ -673,7 +673,7 @@ fs_set_named_after_own_miss,31,23
 fs_scope_write,24,16
 fs_tier0_recipe_box,42,33
 wasm[0]::function[52],106,97
-"<core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::slice::iter::Iter<[u8; 8]>, <ferroscript::tier0::body_names::Names>::iter::{closure#0}>, ferroscript::tier0::deferred::place<ferroscript::dynamic::emit_tier0<ferroscript::host::Host>::{closure#10}, ferroscript::dynamic::emit_tier0<ferroscript::host::Host>::{closure#11}>::{closure#2}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::next",9,0
+"<core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::slice::iter::Iter<[u8; 8]>, <offscript::tier0::body_names::Names>::iter::{closure#0}>, offscript::tier0::deferred::place<offscript::dynamic::emit_tier0<offscript::host::Host>::{closure#10}, offscript::dynamic::emit_tier0<offscript::host::Host>::{closure#11}>::{closure#2}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::next",9,0
 fs_has_named_property,36,27
 <wasmtime::runtime::type_registry::TypeRegistryInner>::register_singleton_rec_group,56,46
 fs_tier0_recipe_int,47,37
@@ -682,7 +682,7 @@ fs_tier0_init,54,44
 wasm[0]::function[93],20,9
 <wasmtime_environ::module_artifacts::CompiledFunctionsTable>::func_loc,63,52
 fs_get_property_value_walk,38,26
-"<alloc::vec::Vec<(i32, ferroscript::lazy::Placed)> as alloc::vec::spec_from_iter::SpecFromIter<(i32, ferroscript::lazy::Placed), core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <ferroscript::lazy::FreeEntries>::iter::{closure#0}>, <ferroscript::lazy::Program>::bind<ferroscript::dynamic::link_independent_script<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>::{closure#17}::{closure#0}>::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",167,155
+"<alloc::vec::Vec<(i32, offscript::lazy::Placed)> as alloc::vec::spec_from_iter::SpecFromIter<(i32, offscript::lazy::Placed), core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <offscript::lazy::FreeEntries>::iter::{closure#0}>, <offscript::lazy::Program>::bind<offscript::dynamic::link_independent_script<offscript::host::Host, wasmtime::runtime::store::Store<offscript::host::Host>>::{closure#17}::{closure#0}>::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",167,155
 fs_materialize_propertymap,35,23
 _rjem_je_arena_ptr_array_flush,168,156
 wasm[0]::function[22],46,33
@@ -695,15 +695,15 @@ classify_object_over_fdes,205,187
 variablemap_get,196,177
 variablemap_set,84,64
 fs_property_transition_flags,271,251
-"ferroscript::dynamic::insert::<ferroscript::host::Host, wasmtime::runtime::func::Caller<ferroscript::host::Host>, core::iter::adapters::map::Map<core::slice::iter::Iter<ferroscript::dynamic::link_independent_script::AddedName>, ferroscript::dynamic::link_independent_script<ferroscript::host::Host, wasmtime::runtime::func::Caller<ferroscript::host::Host>>::{closure#21}>>",29,8
+"offscript::dynamic::insert::<offscript::host::Host, wasmtime::runtime::func::Caller<offscript::host::Host>, core::iter::adapters::map::Map<core::slice::iter::Iter<offscript::dynamic::link_independent_script::AddedName>, offscript::dynamic::link_independent_script<offscript::host::Host, wasmtime::runtime::func::Caller<offscript::host::Host>>::{closure#21}>>",29,8
 __memmove_avx512_unaligned_erms,45,24
 fs_memory_utf16_string,77,55
 <wasmtime::runtime::type_registry::TypeRegistryInner>::register_module_types,42,20
-"<core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <ferroscript::lazy::FreeEntries>::iter::{closure#0}>, <ferroscript::lazy::Program>::bind<ferroscript::dynamic::link_independent_script<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>::{closure#17}::{closure#0}>::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::next",24,0
-"<core::iter::adapters::flatten::FlattenCompat<core::slice::iter::Iter<alloc::vec::Vec<u32>>, core::slice::iter::Iter<u32>>>::iter_try_fold::<(), <core::iter::adapters::flatten::FlattenCompat<_, _> as core::iter::traits::iterator::Iterator>::try_fold::flatten<core::slice::iter::Iter<u32>, (), core::ops::control_flow::ControlFlow<()>, core::iter::traits::iterator::Iterator::all::check<&u32, ferroscript::lazy::decode::{closure#1}>::{closure#0}>::{closure#0}, core::ops::control_flow::ControlFlow<()>>",217,192
+"<core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <offscript::lazy::FreeEntries>::iter::{closure#0}>, <offscript::lazy::Program>::bind<offscript::dynamic::link_independent_script<offscript::host::Host, wasmtime::runtime::store::Store<offscript::host::Host>>::{closure#17}::{closure#0}>::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::next",24,0
+"<core::iter::adapters::flatten::FlattenCompat<core::slice::iter::Iter<alloc::vec::Vec<u32>>, core::slice::iter::Iter<u32>>>::iter_try_fold::<(), <core::iter::adapters::flatten::FlattenCompat<_, _> as core::iter::traits::iterator::Iterator>::try_fold::flatten<core::slice::iter::Iter<u32>, (), core::ops::control_flow::ControlFlow<()>, core::iter::traits::iterator::Iterator::all::check<&u32, offscript::lazy::decode::{closure#1}>::{closure#0}>::{closure#0}, core::ops::control_flow::ControlFlow<()>>",217,192
 <<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<u32> as serde_core::de::Visitor>::visit_seq::<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice>>,218,192
 fs_set_function_name,80,51
 core::str::converts::from_utf8,227,193
 _rjem_je_bin_slab_reg_alloc_batch,41,4
-<ferroscript::dynamic::CanonicalNames>::find,99,47
-"ferroscript::dynamic::register_hashed_names::<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>, core::iter::adapters::map::Map<core::slice::iter::Iter<ferroscript::dynamic::link_independent_script::AddedName>, ferroscript::dynamic::link_independent_script<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>::{closure#21}>>",63,3
+<offscript::dynamic::CanonicalNames>::find,99,47
+"offscript::dynamic::register_hashed_names::<offscript::host::Host, wasmtime::runtime::store::Store<offscript::host::Host>, core::iter::adapters::map::Map<core::slice::iter::Iter<offscript::dynamic::link_independent_script::AddedName>, offscript::dynamic::link_independent_script<offscript::host::Host, wasmtime::runtime::store::Store<offscript::host::Host>>::{closure#21}>>",63,3

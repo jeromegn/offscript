@@ -203,11 +203,11 @@
       1
      ],
      [
-      "<std::sync::once_lock::OnceLock<bool>>::initialize::<<std::sync::once_lock::OnceLock<bool>>::get_or_init<ferroscript::lazy::forced::{closure#0}>::{closure#0}, !>",
+      "<std::sync::once_lock::OnceLock<bool>>::initialize::<<std::sync::once_lock::OnceLock<bool>>::get_or_init<offscript::lazy::forced::{closure#0}>::{closure#0}, !>",
       1
      ],
      [
-      "<ferroscript::cli::Options>::is_wasm",
+      "<offscript::cli::Options>::is_wasm",
       1
      ]
     ]
@@ -233,7 +233,7 @@
     "samples": 2,
     "top_leaves": [
      [
-      "ferroscript::units::uncached_build_tokens",
+      "offscript::units::uncached_build_tokens",
       1
      ],
      [

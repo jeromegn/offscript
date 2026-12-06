@@ -35,7 +35,7 @@ pub fn engine_for_precompiled(initial_bytes: Option<u64>) -> Result<wasmtime::En
 fn configured_engine(initial_bytes: Option<u64>, compilation: bool) -> Result<wasmtime::Engine> {
     let mut config = crate::runtime_config();
     config.epoch_interruption(true);
-    if std::env::var_os("FERROSCRIPT_HTTP_PROFILE").is_some() {
+    if std::env::var_os("OFFSCRIPT_HTTP_PROFILE").is_some() {
         config.profiler(wasmtime::ProfilingStrategy::PerfMap);
     }
     if let Some(bytes) = initial_bytes {

@@ -1,4 +1,4 @@
-use ferroscript::{
+use offscript::{
     JavascriptOptions, compile_javascript_with_options, execute_javascript,
 };
 

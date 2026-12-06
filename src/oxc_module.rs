@@ -621,7 +621,7 @@ pub(crate) fn with_module<T>(
             if !key.is_empty() { crate::script_sources::set_name(identity, key); }
         }
         if crate::oxc_native::stats() {
-            eprintln!("ferroscript-oxc-native: eager-module=oxc");
+            eprintln!("offscript-oxc-native: eager-module=oxc");
         }
         Ok(())
     };
@@ -684,7 +684,7 @@ mod tests {
 
     #[test]
     fn modules_link_live_bindings_cycles_namespaces_and_top_level_await() {
-        let directory = std::env::temp_dir().join(format!("ferroscript-modules-{}", std::process::id()));
+        let directory = std::env::temp_dir().join(format!("offscript-modules-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let outcome = run(&directory, &[
             ("main.js", r#"
@@ -728,7 +728,7 @@ mod tests {
     #[test]
     fn import_attributes_await_regexps_reexported_namespaces_and_import_jobs() {
         let directory =
-            std::env::temp_dir().join(format!("ferroscript-module-tail-{}", std::process::id()));
+            std::env::temp_dir().join(format!("offscript-module-tail-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let outcome = run(&directory, &[
             ("main.js", r#"

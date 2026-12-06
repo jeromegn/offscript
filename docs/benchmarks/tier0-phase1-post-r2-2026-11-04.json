@@ -5,15 +5,15 @@
   "premerge_receipt": "docs/benchmarks/tier0-phase1-cold-load-2026-11-04.json",
   "reference_revision": "b94a2d571170ae040154479c08065a10a6d8ca45",
   "binaries": {
-    "target/test262/ferroscript": {
+    "target/test262/offscript": {
       "bytes": 102738608,
       "sha256": "5cd1db09bf10ca2031a53195f4c3d6c851ec0401e83b2d877e6a617e57709fc6"
     },
-    "target/tier0-candidate/release/ferroscript": {
+    "target/tier0-candidate/release/offscript": {
       "bytes": 90718856,
       "sha256": "9f87c94d3bfbce8a6084f84a592b89e1bb0386ca0e19c21f6bc0f7c282b8992c"
     },
-    "target/tier0-reference/release/ferroscript": {
+    "target/tier0-reference/release/offscript": {
       "bytes": 88824192,
       "sha256": "8fef3388800c89eee2f18d7f94e3d86517d3fe05c57c0f38b4b6d1146eaa4437"
     }
@@ -34,7 +34,7 @@
             "peak_rss_kib": 765596,
             "exit": 0,
             "stdout": "object,object,object,undefined\n",
-            "stderr": "ferroscript-tier0-coverage: {\"code_bytes\":8804173,\"code_functions\":22500,\"data_bytes\":1684980,\"scripts\":[],\"wasm_bytes\":11852065}\n"
+            "stderr": "offscript-tier0-coverage: {\"code_bytes\":8804173,\"code_functions\":22500,\"data_bytes\":1684980,\"scripts\":[],\"wasm_bytes\":11852065}\n"
           },
           {
             "seconds": 17.117739137029275,
@@ -42,7 +42,7 @@
             "peak_rss_kib": 765080,
             "exit": 0,
             "stdout": "object,object,object,undefined\n",
-            "stderr": "ferroscript-tier0-coverage: {\"code_bytes\":8804173,\"code_functions\":22500,\"data_bytes\":1684980,\"scripts\":[],\"wasm_bytes\":11852065}\n"
+            "stderr": "offscript-tier0-coverage: {\"code_bytes\":8804173,\"code_functions\":22500,\"data_bytes\":1684980,\"scripts\":[],\"wasm_bytes\":11852065}\n"
           },
           {
             "seconds": 17.099047373980284,
@@ -50,7 +50,7 @@
             "peak_rss_kib": 760868,
             "exit": 0,
             "stdout": "object,object,object,undefined\n",
-            "stderr": "ferroscript-tier0-coverage: {\"code_bytes\":8804173,\"code_functions\":22500,\"data_bytes\":1684980,\"scripts\":[],\"wasm_bytes\":11852065}\n"
+            "stderr": "offscript-tier0-coverage: {\"code_bytes\":8804173,\"code_functions\":22500,\"data_bytes\":1684980,\"scripts\":[],\"wasm_bytes\":11852065}\n"
           }
         ],
         "tiered": [
@@ -60,7 +60,7 @@
             "peak_rss_kib": 650068,
             "exit": 0,
             "stdout": "object,object,object,undefined\n",
-            "stderr": "ferroscript-lazy: predeclared 5309 static names (61404 UTF-16 bytes)\nferroscript-tier0: 7390 interpreted bodies, 1919133 header/bytecode bytes, 29560 directory bytes\nferroscript-lazy: 15417 functions considered; deferred 7390 (626719 of 2668385 bytes) in 7390 batches; eager: 0 invoked where created, 0 from the profile, 0 small, 480 unsupported, kept by the translator {}\nferroscript-lazy: 5547 free names (5547 placed by the binding optimizer); descriptors 569084 bytes\nferroscript-tier0-coverage: {\"code_bytes\":7137127,\"code_functions\":15004,\"data_bytes\":3739868,\"scripts\":[{\"diagnostics\":0,\"eager\":8205,\"functions\":15451,\"interpreted\":7246,\"reasons\":{\"abrupt branch\":28,\"array spread\":28,\"arrow\":2802,\"binary operator\":5,\"class\":1,\"closure creation\":791,\"destructured parameter\":12,\"expression control flow\":82,\"function declaration\":16,\"iteration\":21,\"lexical/destructured binding\":1273,\"object method/accessor\":7,\"object spread\":37,\"optional chain\":568,\"parameter initializer\":602,\"parameters/binding\":30,\"regexp\":67,\"rest parameter\":44,\"selection context\":347,\"super\":935,\"suspension\":161,\"template\":219,\"try/catch/finally\":105,\"unary operator\":24},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":11837187}\nferroscript-lazy-state: store 0 program c0abf5e7df6a2533 batch 756 data 7405568 table 10178 native B011ddb0d6e01d04443a561361a161f1d9bf6e75e28fd348c76bd145e132ab84f\nferroscript-tier0-tierup: {\"code_bytes\":614,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3143}\nferroscript-lazy-records: batch 756 read_names 0 read_sites 0 hot_names 0 optimized_sites 0 reader_helpers 0 record_globals 0 reader_wasm_body_bytes 0\nferroscript-lazy: batch 756 (1 functions, 46 bytes) for function 756: compile 4.9 ms, Wasmtime and link 3.8 ms, total 8.9 ms; unit 3143 bytes; native cache miss, lookup 0.093 ms, native 3.609 ms, link 0.154 ms, persist 0.257 ms, data 64 bytes, names 1, compiler attempts 1\n"
+            "stderr": "offscript-lazy: predeclared 5309 static names (61404 UTF-16 bytes)\noffscript-tier0: 7390 interpreted bodies, 1919133 header/bytecode bytes, 29560 directory bytes\noffscript-lazy: 15417 functions considered; deferred 7390 (626719 of 2668385 bytes) in 7390 batches; eager: 0 invoked where created, 0 from the profile, 0 small, 480 unsupported, kept by the translator {}\noffscript-lazy: 5547 free names (5547 placed by the binding optimizer); descriptors 569084 bytes\noffscript-tier0-coverage: {\"code_bytes\":7137127,\"code_functions\":15004,\"data_bytes\":3739868,\"scripts\":[{\"diagnostics\":0,\"eager\":8205,\"functions\":15451,\"interpreted\":7246,\"reasons\":{\"abrupt branch\":28,\"array spread\":28,\"arrow\":2802,\"binary operator\":5,\"class\":1,\"closure creation\":791,\"destructured parameter\":12,\"expression control flow\":82,\"function declaration\":16,\"iteration\":21,\"lexical/destructured binding\":1273,\"object method/accessor\":7,\"object spread\":37,\"optional chain\":568,\"parameter initializer\":602,\"parameters/binding\":30,\"regexp\":67,\"rest parameter\":44,\"selection context\":347,\"super\":935,\"suspension\":161,\"template\":219,\"try/catch/finally\":105,\"unary operator\":24},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":11837187}\noffscript-lazy-state: store 0 program c0abf5e7df6a2533 batch 756 data 7405568 table 10178 native B011ddb0d6e01d04443a561361a161f1d9bf6e75e28fd348c76bd145e132ab84f\noffscript-tier0-tierup: {\"code_bytes\":614,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3143}\noffscript-lazy-records: batch 756 read_names 0 read_sites 0 hot_names 0 optimized_sites 0 reader_helpers 0 record_globals 0 reader_wasm_body_bytes 0\noffscript-lazy: batch 756 (1 functions, 46 bytes) for function 756: compile 4.9 ms, Wasmtime and link 3.8 ms, total 8.9 ms; unit 3143 bytes; native cache miss, lookup 0.093 ms, native 3.609 ms, link 0.154 ms, persist 0.257 ms, data 64 bytes, names 1, compiler attempts 1\n"
           },
           {
             "seconds": 18.88294562092051,
@@ -68,7 +68,7 @@
             "peak_rss_kib": 655664,
             "exit": 0,
             "stdout": "object,object,object,undefined\n",
-            "stderr": "ferroscript-lazy: predeclared 5309 static names (61404 UTF-16 bytes)\nferroscript-tier0: 7390 interpreted bodies, 1919133 header/bytecode bytes, 29560 directory bytes\nferroscript-lazy: 15417 functions considered; deferred 7390 (626719 of 2668385 bytes) in 7390 batches; eager: 0 invoked where created, 0 from the profile, 0 small, 480 unsupported, kept by the translator {}\nferroscript-lazy: 5547 free names (5547 placed by the binding optimizer); descriptors 569084 bytes\nferroscript-tier0-coverage: {\"code_bytes\":7137127,\"code_functions\":15004,\"data_bytes\":3739868,\"scripts\":[{\"diagnostics\":0,\"eager\":8205,\"functions\":15451,\"interpreted\":7246,\"reasons\":{\"abrupt branch\":28,\"array spread\":28,\"arrow\":2802,\"binary operator\":5,\"class\":1,\"closure creation\":791,\"destructured parameter\":12,\"expression control flow\":82,\"function declaration\":16,\"iteration\":21,\"lexical/destructured binding\":1273,\"object method/accessor\":7,\"object spread\":37,\"optional chain\":568,\"parameter initializer\":602,\"parameters/binding\":30,\"regexp\":67,\"rest parameter\":44,\"selection context\":347,\"super\":935,\"suspension\":161,\"template\":219,\"try/catch/finally\":105,\"unary operator\":24},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":11837187}\nferroscript-lazy-state: store 0 program c0abf5e7df6a2533 batch 756 data 7405568 table 10178 native B011ddb0d6e01d04443a561361a161f1d9bf6e75e28fd348c76bd145e132ab84f\nferroscript-tier0-tierup: {\"code_bytes\":614,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3143}\nferroscript-lazy-records: batch 756 read_names 0 read_sites 0 hot_names 0 optimized_sites 0 reader_helpers 0 record_globals 0 reader_wasm_body_bytes 0\nferroscript-lazy: batch 756 (1 functions, 46 bytes) for function 756: compile 5.6 ms, Wasmtime and link 4.0 ms, total 9.8 ms; unit 3143 bytes; native cache miss, lookup 0.080 ms, native 3.699 ms, link 0.272 ms, persist 0.216 ms, data 64 bytes, names 1, compiler attempts 1\n"
+            "stderr": "offscript-lazy: predeclared 5309 static names (61404 UTF-16 bytes)\noffscript-tier0: 7390 interpreted bodies, 1919133 header/bytecode bytes, 29560 directory bytes\noffscript-lazy: 15417 functions considered; deferred 7390 (626719 of 2668385 bytes) in 7390 batches; eager: 0 invoked where created, 0 from the profile, 0 small, 480 unsupported, kept by the translator {}\noffscript-lazy: 5547 free names (5547 placed by the binding optimizer); descriptors 569084 bytes\noffscript-tier0-coverage: {\"code_bytes\":7137127,\"code_functions\":15004,\"data_bytes\":3739868,\"scripts\":[{\"diagnostics\":0,\"eager\":8205,\"functions\":15451,\"interpreted\":7246,\"reasons\":{\"abrupt branch\":28,\"array spread\":28,\"arrow\":2802,\"binary operator\":5,\"class\":1,\"closure creation\":791,\"destructured parameter\":12,\"expression control flow\":82,\"function declaration\":16,\"iteration\":21,\"lexical/destructured binding\":1273,\"object method/accessor\":7,\"object spread\":37,\"optional chain\":568,\"parameter initializer\":602,\"parameters/binding\":30,\"regexp\":67,\"rest parameter\":44,\"selection context\":347,\"super\":935,\"suspension\":161,\"template\":219,\"try/catch/finally\":105,\"unary operator\":24},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":11837187}\noffscript-lazy-state: store 0 program c0abf5e7df6a2533 batch 756 data 7405568 table 10178 native B011ddb0d6e01d04443a561361a161f1d9bf6e75e28fd348c76bd145e132ab84f\noffscript-tier0-tierup: {\"code_bytes\":614,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3143}\noffscript-lazy-records: batch 756 read_names 0 read_sites 0 hot_names 0 optimized_sites 0 reader_helpers 0 record_globals 0 reader_wasm_body_bytes 0\noffscript-lazy: batch 756 (1 functions, 46 bytes) for function 756: compile 5.6 ms, Wasmtime and link 4.0 ms, total 9.8 ms; unit 3143 bytes; native cache miss, lookup 0.080 ms, native 3.699 ms, link 0.272 ms, persist 0.216 ms, data 64 bytes, names 1, compiler attempts 1\n"
           },
           {
             "seconds": 18.819654434919357,
@@ -76,7 +76,7 @@
             "peak_rss_kib": 648712,
             "exit": 0,
             "stdout": "object,object,object,undefined\n",
-            "stderr": "ferroscript-lazy: predeclared 5309 static names (61404 UTF-16 bytes)\nferroscript-tier0: 7390 interpreted bodies, 1919133 header/bytecode bytes, 29560 directory bytes\nferroscript-lazy: 15417 functions considered; deferred 7390 (626719 of 2668385 bytes) in 7390 batches; eager: 0 invoked where created, 0 from the profile, 0 small, 480 unsupported, kept by the translator {}\nferroscript-lazy: 5547 free names (5547 placed by the binding optimizer); descriptors 569084 bytes\nferroscript-tier0-coverage: {\"code_bytes\":7137127,\"code_functions\":15004,\"data_bytes\":3739868,\"scripts\":[{\"diagnostics\":0,\"eager\":8205,\"functions\":15451,\"interpreted\":7246,\"reasons\":{\"abrupt branch\":28,\"array spread\":28,\"arrow\":2802,\"binary operator\":5,\"class\":1,\"closure creation\":791,\"destructured parameter\":12,\"expression control flow\":82,\"function declaration\":16,\"iteration\":21,\"lexical/destructured binding\":1273,\"object method/accessor\":7,\"object spread\":37,\"optional chain\":568,\"parameter initializer\":602,\"parameters/binding\":30,\"regexp\":67,\"rest parameter\":44,\"selection context\":347,\"super\":935,\"suspension\":161,\"template\":219,\"try/catch/finally\":105,\"unary operator\":24},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":11837187}\nferroscript-lazy-state: store 0 program c0abf5e7df6a2533 batch 756 data 7405568 table 10178 native B011ddb0d6e01d04443a561361a161f1d9bf6e75e28fd348c76bd145e132ab84f\nferroscript-tier0-tierup: {\"code_bytes\":614,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3143}\nferroscript-lazy-records: batch 756 read_names 0 read_sites 0 hot_names 0 optimized_sites 0 reader_helpers 0 record_globals 0 reader_wasm_body_bytes 0\nferroscript-lazy: batch 756 (1 functions, 46 bytes) for function 756: compile 4.9 ms, Wasmtime and link 3.9 ms, total 9.0 ms; unit 3143 bytes; native cache miss, lookup 0.080 ms, native 3.698 ms, link 0.156 ms, persist 0.242 ms, data 64 bytes, names 1, compiler attempts 1\n"
+            "stderr": "offscript-lazy: predeclared 5309 static names (61404 UTF-16 bytes)\noffscript-tier0: 7390 interpreted bodies, 1919133 header/bytecode bytes, 29560 directory bytes\noffscript-lazy: 15417 functions considered; deferred 7390 (626719 of 2668385 bytes) in 7390 batches; eager: 0 invoked where created, 0 from the profile, 0 small, 480 unsupported, kept by the translator {}\noffscript-lazy: 5547 free names (5547 placed by the binding optimizer); descriptors 569084 bytes\noffscript-tier0-coverage: {\"code_bytes\":7137127,\"code_functions\":15004,\"data_bytes\":3739868,\"scripts\":[{\"diagnostics\":0,\"eager\":8205,\"functions\":15451,\"interpreted\":7246,\"reasons\":{\"abrupt branch\":28,\"array spread\":28,\"arrow\":2802,\"binary operator\":5,\"class\":1,\"closure creation\":791,\"destructured parameter\":12,\"expression control flow\":82,\"function declaration\":16,\"iteration\":21,\"lexical/destructured binding\":1273,\"object method/accessor\":7,\"object spread\":37,\"optional chain\":568,\"parameter initializer\":602,\"parameters/binding\":30,\"regexp\":67,\"rest parameter\":44,\"selection context\":347,\"super\":935,\"suspension\":161,\"template\":219,\"try/catch/finally\":105,\"unary operator\":24},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":11837187}\noffscript-lazy-state: store 0 program c0abf5e7df6a2533 batch 756 data 7405568 table 10178 native B011ddb0d6e01d04443a561361a161f1d9bf6e75e28fd348c76bd145e132ab84f\noffscript-tier0-tierup: {\"code_bytes\":614,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3143}\noffscript-lazy-records: batch 756 read_names 0 read_sites 0 hot_names 0 optimized_sites 0 reader_helpers 0 record_globals 0 reader_wasm_body_bytes 0\noffscript-lazy: batch 756 (1 functions, 46 bytes) for function 756: compile 4.9 ms, Wasmtime and link 3.9 ms, total 9.0 ms; unit 3143 bytes; native cache miss, lookup 0.080 ms, native 3.698 ms, link 0.156 ms, persist 0.242 ms, data 64 bytes, names 1, compiler attempts 1\n"
           }
         ]
       }
@@ -9324,7 +9324,7 @@
   },
   "ordinary_perf": {
     "recorded_utc": "2026-11-04T22:01:43.950236+00:00",
-    "ferro_sha256": "9f87c94d3bfbce8a6084f84a592b89e1bb0386ca0e19c21f6bc0f7c282b8992c",
+    "offscript_sha256": "9f87c94d3bfbce8a6084f84a592b89e1bb0386ca0e19c21f6bc0f7c282b8992c",
     "repetitions": 1,
     "instruction_repetitions": 2,
     "cpus": "10,11",
@@ -9476,7 +9476,7 @@
       }
     },
     "reference": {
-      "ferro_sha256": "8fef3388800c89eee2f18d7f94e3d86517d3fe05c57c0f38b4b6d1146eaa4437",
+      "offscript_sha256": "8fef3388800c89eee2f18d7f94e3d86517d3fe05c57c0f38b4b6d1146eaa4437",
       "metrics": {
         "minimal": {
           "compile_seconds": 0.300688,
@@ -9974,7 +9974,7 @@
     "log": "target/checkpoint3/logs/postmerge-merge-gate.log"
   },
   "artifacts": {
-    "target/tier0-candidate/release/ferroscript": {
+    "target/tier0-candidate/release/offscript": {
       "bytes": 90718856,
       "sha256": "9f87c94d3bfbce8a6084f84a592b89e1bb0386ca0e19c21f6bc0f7c282b8992c",
       "text_bytes": 51066864

@@ -7,7 +7,7 @@ Implementation is `319d010e`; the final measurement commit follows it.
 ## Default and opt-outs
 
 Supported direct/indirect eval and all Function constructor kinds start in tier
-0. Ordinary scripts remain eager. `FERROSCRIPT_EVAL_TIER0=0` or
+0. Ordinary scripts remain eager. `OFFSCRIPT_EVAL_TIER0=0` or
 `run --no-eval-tier0` selects the native opt-out; explicit `--eval-tier0`
 overrides the environment. Embedders can select future Stores with
 `set_eval_tier0_enabled(false)`; existing `set_eval_tier0()` remains compatible.
@@ -17,7 +17,7 @@ One-byte process policy and cached environment selection; one Store-init read.
 Worker setup/drain reads the Store's selected policy. No Store field, source
 copy, cache or GC root added. Unit format remains v19. CLI uses managed workers;
 embedding hosts retain their queue/worker setup window and synchronous fallback.
-`FERROSCRIPT_TIER_ASYNC=1` auto-configures embedding workers. Explicit enables
+`OFFSCRIPT_TIER_ASYNC=1` auto-configures embedding workers. Explicit enables
 retain their old auto-worker behavior. Workers/queues remain bounded and lazy.
 
 An initial default patch collided with explicit embedding worker setup and

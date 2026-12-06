@@ -3,7 +3,7 @@
 | % of samples | object | symbol |
 | ---: | --- | --- |
 | 6.78 | Wasm | `fs_read_named_property_at` |
-| 5.27 | ferroscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
+| 5.27 | offscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
 | 3.56 | Wasm | `fs_ordinary_property_names` |
 | 3.33 | Wasm | `fs_read_named_property_miss` |
 | 3.28 | Wasm | `strict_equal` |

@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn rounding_functions_are_nonconstructible_builtins_and_keep_signed_zero() {

@@ -380,7 +380,7 @@ impl<'m> Iterator for NamedGroups<'m> {
 impl<'m> ExactSizeIterator for NamedGroups<'m> {}
 impl<'m> FusedIterator for NamedGroups<'m> {}
 
-/// Ferroscript: reusable backtracking state for [`Regex::exec_utf16_with`].
+/// Offscript: reusable backtracking state for [`Regex::exec_utf16_with`].
 #[cfg(feature = "utf16")]
 #[derive(Debug, Default)]
 pub struct ExecScratch(classicalbacktrack::Utf16Scratch);
@@ -529,7 +529,7 @@ impl Regex {
         )
     }
 
-    /// Ferroscript: match UTF-16 `text` at or after code unit `start` (only at
+    /// Offscript: match UTF-16 `text` at or after code unit `start` (only at
     /// `start` when `sticky`), interpreting surrogate pairs as code points when
     /// `full_unicode`. On success writes `2 * (captures + 1)` code unit offsets
     /// to `out` (-1 for unmatched groups) and returns true. Allocates only the
@@ -540,7 +540,7 @@ impl Regex {
         self.exec_utf16_with(&mut ExecScratch::default(), text, start, sticky, out).unwrap_or(false)
     }
 
-    /// Ferroscript: `exec_utf16` with the backtracking state's vectors taken
+    /// Offscript: `exec_utf16` with the backtracking state's vectors taken
     /// from and returned to `scratch`, so that repeated matches do not
     /// allocate. None when the backtrack stack overflowed its limit
     /// (`set_backtrack_limit`) or could not be allocated; the scratch is
@@ -567,7 +567,7 @@ impl Regex {
         found
     }
 
-    /// Ferroscript: the matches of a global loop in one call, with the
+    /// Offscript: the matches of a global loop in one call, with the
     /// executor set up once. From `start`, each match's `2 * (captures + 1)`
     /// offsets go to the next stride of `out`, until there is no match, the
     /// position passes the end, or `out` is full; returns how many, or None
@@ -644,12 +644,12 @@ impl Regex {
         result
     }
 
-    /// Ferroscript: the number of capture groups, excluding the whole match.
+    /// Offscript: the number of capture groups, excluding the whole match.
     pub fn capture_group_count(&self) -> usize {
         self.cr.groups as usize
     }
 
-    /// Ferroscript: capture group names in group order. Empty when the regex
+    /// Offscript: capture group names in group order. Empty when the regex
     /// has no named groups; otherwise unnamed groups have an empty name.
     pub fn capture_group_names(&self) -> &[Box<str>] {
         &self.cr.group_names

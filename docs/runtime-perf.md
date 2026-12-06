@@ -6,7 +6,7 @@ Retargeted by the 07:24 integrator note: Uglify first, then Prettier/Terser towa
 
 Own release build, three counted repetitions, CPUs 23–25. Runtime and units primed untimed; setup-subtracted instructions/iteration are primary. All three engines agree on each digest. Wall/cycles below the quiet-core rule are not used for decisions.
 
-| Workload | Ferro G/it | QuickJS-NG G/it | V8 jitless G/it | F/Q | F/V8 |
+| Workload | Offscript G/it | QuickJS-NG G/it | V8 jitless G/it | F/Q | F/V8 |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | tooling-uglify | 6.698582 | 8.672095 | 3.927317 | 0.772 | 1.706 |
 | tooling-prettier | 7.650881 | 7.170798 | 2.997528 | 1.067 | 2.552 |
@@ -128,7 +128,7 @@ No merges, pushes, protected-file edits or Wasmtime edits. agents.py check and P
 
 ## Numeric batch Zoo scores (three repetitions, locked CPU 14; shared host)
 
-| Score | Ferroscript | QuickJS-NG | F/Q |
+| Score | Offscript | QuickJS-NG | F/Q |
 | --- | ---: | ---: | ---: |
 | Richards | 1125 | 697 | 1.61 |
 | DeltaBlue | 1222 | 645 | 1.89 |
@@ -151,7 +151,7 @@ No merges, pushes, protected-file edits or Wasmtime edits. agents.py check and P
 ## Earlier function-call lane measurements
 ### Previous Zoo sample and allocation history
 
-| Score | Ferroscript | QuickJS-NG | F/Q |
+| Score | Offscript | QuickJS-NG | F/Q |
 | --- | ---: | ---: | ---: |
 | Richards | 1,166 | 904 | 1.29 |
 | DeltaBlue | 1,380 | 975 | 1.42 |
@@ -976,7 +976,7 @@ do not settle the 5% score condition; no exception is requested.
 | Typescript | 8796 | 9044 | +2.82% |
 
 Wall geomean change: +3.41%.
-Final seven-run CPU-14 Ferroscript/QuickJS comparison:
+Final seven-run CPU-14 Offscript/QuickJS comparison:
 
 | Workload | Wall s F / Q | RSS MiB F / Q | Faults F / Q |
 | --- | ---: | ---: | ---: | ---: |
@@ -997,7 +997,7 @@ No Test262, merge/rebase, stash, push or protected edits. agents.py check passes
 
 Three counts, CPU 28, source-cold page with ready runtime/engines; no timing lock.
 
-| Workload | Ferroscript G | QuickJS-NG G | F RSS MiB | Q RSS MiB | F / Q faults |
+| Workload | Offscript G | QuickJS-NG G | F RSS MiB | Q RSS MiB | F / Q faults |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | base | 0.933758 | 1.617490 | 57.3 | 35.0 | 9946 / 8558 |
 | typescript | 1.351099 | 2.292390 | 77.9 | 66.3 | 17035 / 16593 |

@@ -128,4 +128,4 @@ In 32 alternating splay runs on one CPU (16 per CLI), both CLIs were bimodal
 
 The stratified Test262 sample (559 variants, shipping configuration) matched
 every recorded trunk status (502 pass). The merge-gate test binaries passed
-with `FERROSCRIPT_JS_VARIANTS=default,unoptimized`.
+with `OFFSCRIPT_JS_VARIANTS=default,unoptimized`.

@@ -130,11 +130,11 @@ fn compare_uses_canonical_equivalence() {
     assert_eq!(compare("", ""), 0);
 }
 
-/// Part 0 of NormalizationTest.txt, when FERROSCRIPT_NORMALIZATION_TEST names it.
+/// Part 0 of NormalizationTest.txt, when OFFSCRIPT_NORMALIZATION_TEST names it.
 #[test]
 fn normalization_test_file() {
-    let Ok(path) = std::env::var("FERROSCRIPT_NORMALIZATION_TEST") else {
-        eprintln!("FERROSCRIPT_NORMALIZATION_TEST is not set; skipping");
+    let Ok(path) = std::env::var("OFFSCRIPT_NORMALIZATION_TEST") else {
+        eprintln!("OFFSCRIPT_NORMALIZATION_TEST is not set; skipping");
         return;
     };
     let text = std::fs::read_to_string(path).unwrap();

@@ -35,7 +35,7 @@ target="$toplevel/target/regex-engine"
 # The engine imports its memory (env.memory), so the same module links
 # statically into a whole program or loads into a runtime's store on first
 # use (docs/lazy-engines.md).
-export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C link-arg=-zstack-size=262144 -C link-arg=--import-memory --remap-path-prefix=$toplevel=/ferroscript --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$std_source"
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C link-arg=-zstack-size=262144 -C link-arg=--import-memory --remap-path-prefix=$toplevel=/offscript --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$std_source"
 export RUSTC_WRAPPER=""
 if [ "$names" = 1 ]; then
     # wasm-ld keeps the name section unless it strips symbols; the code is
@@ -45,6 +45,6 @@ if [ "$names" = 1 ]; then
 fi
 "$toplevel/scripts/cargo.sh" build --offline --release --target wasm32-unknown-unknown \
     --manifest-path "$toplevel/crates/regex-engine/Cargo.toml" --target-dir "$target"
-cp "$target/wasm32-unknown-unknown/release/ferroscript_regex_engine.wasm" "$toplevel/src/regex_engine.wasm"
+cp "$target/wasm32-unknown-unknown/release/offscript_regex_engine.wasm" "$toplevel/src/regex_engine.wasm"
 printf 'build-regex-engine: wrote src/regex_engine.wasm (%s bytes%s)\n' "$(stat -c %s "$toplevel/src/regex_engine.wasm")" \
     "$([ "$names" = 1 ] && echo ', with names; rebuild without --names before committing')"

@@ -13,7 +13,7 @@ variants={
  'skip-web-early':('experiment-v7',{'STARTUP_SKIP_INSTALL':'fs_web_exc_install,fs_web_evt_install,fs_web_abort_install,fs_web_b64_install,fs_web_clone_install'})}
 for label,(binary,overrides) in variants.items():
  out=ROOT/'target/startup-lazy'/label
- env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(ROOT/'target/startup-lazy/cache'/label/'empty-tiered'),'STARTUP_PROBE':'1',**overrides}
+ env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(ROOT/'target/startup-lazy/cache'/label/'empty-tiered'),'STARTUP_PROBE':'1',**overrides}
  with (out/'empty-tiered.phase-0.txt').open('w') as log:
   subprocess.run(['taskset','-c','14',str(ROOT/'target/startup-lazy/bin'/binary),'run','--tiered',str(PROGRAMS['empty'])],env=env,stdout=subprocess.DEVNULL,stderr=log,check=True)
  print(label,flush=True)

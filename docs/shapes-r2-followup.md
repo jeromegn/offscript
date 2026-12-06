@@ -202,7 +202,7 @@ The full required Rust/JS gate exited 0: 299 library tests passed (15 ignored),
 was:
 
 ```sh
-FERROSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline --test retained --test buffers --test modules --test cli --test benchmark
+OFFSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline --test retained --test buffers --test modules --test cli --test benchmark
 ```
 
 `python3 scripts/agents.py check --path .` and `git diff --check` passed.
@@ -219,7 +219,7 @@ Array/JSON and object/class/assignment/delete/in/instanceof/super/for-in paths:
 35,383 of 35,453 variants pass. The remaining 62 runtime failures, four crashes
 and four unsupported cases were already nonpassing in `trunk-status.json`.
 String/RegExp/Promise add 7,479 passing variants. The sample passes all 559
-variants both with `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1` and without it. Every
+variants both with `OFFSCRIPT_AGENT_TEST_OPTIMIZED=1` and without it. Every
 run was complete, and a path/mode comparison against the trunk status finds
 zero new failures of previously passing variants.
 

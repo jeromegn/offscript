@@ -11,7 +11,7 @@ spec = importlib.util.spec_from_file_location("http_memory_profile", path)
 profile = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(profile)
 page = os.sysconf("SC_PAGE_SIZE")
-fd = os.memfd_create("ferroscript-compiled-counter-test", os.MFD_CLOEXEC)
+fd = os.memfd_create("offscript-compiled-counter-test", os.MFD_CLOEXEC)
 os.ftruncate(fd, 4 * page)
 views = []
 rows = []
@@ -52,7 +52,7 @@ print(json.dumps({"complete": True, "stages": rows}, indent=2))
 import ctypes
 from unittest.mock import patch
 helper = profile.memory
-fd = os.memfd_create('ferroscript-compiled-guest-test', os.MFD_CLOEXEC)
+fd = os.memfd_create('offscript-compiled-guest-test', os.MFD_CLOEXEC)
 os.ftruncate(fd, 4 * page)
 os.pwrite(fd, b'x', page)
 view = mmap.mmap(fd, 4 * page, flags=mmap.MAP_PRIVATE,

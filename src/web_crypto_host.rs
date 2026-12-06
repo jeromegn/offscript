@@ -1,7 +1,7 @@
 //! Embedding-level CryptoKey collection and clone lifetime regression.
 #[cfg(test)]
 mod tests {
-    use ferroscript_crypto_host::{callback, KEY_MATERIAL_ALLOCATION_BYTES};
+    use offscript_crypto_host::{callback, KEY_MATERIAL_ALLOCATION_BYTES};
     use std::sync::{Arc, OnceLock};
     use wasmtime::{AnyRef, Caller, Rooted};
     #[test]
@@ -42,7 +42,7 @@ mod tests {
                         callback(caller, test_memory, op, h, a, b, c, &observed)
                     },
                 );
-                rt.get_global(&mut store, "ferroscript.crypto.host")
+                rt.get_global(&mut store, "offscript.crypto.host")
                     .unwrap()
                     .set(&mut store, wasmtime::Val::FuncRef(Some(f)))
                     .unwrap();

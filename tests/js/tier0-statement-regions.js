@@ -1,4 +1,4 @@
-// Force FERROSCRIPT_STATEMENT_REGIONS=1 to exercise small fixtures too.
+// Force OFFSCRIPT_STATEMENT_REGIONS=1 to exercise small fixtures too.
 function check(value, expected) {
     if (value !== expected) throw new Error(String(value) + ' != ' + String(expected));
 }

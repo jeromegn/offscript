@@ -2,13 +2,13 @@
 
 `Variant::Browser` installs native Trusted Types support in
 `src/browser/trusted_types.rs`. CLI and Test262 programs and standalone
-artifacts of custom targets (`ferroscript::target`, such as Bowser's app target)
+artifacts of custom targets (`offscript::target`, such as Bowser's app target)
 do not install these hooks.
 
-The embedder's trusted bootstrap must capture the configurable `__ferroTT*`
+The embedder's trusted bootstrap must capture the configurable `__offscriptTT*`
 capabilities, install the eval/Function check callbacks once, then remove the
 capabilities before author code. Bowser does this in
-`assets/js/ferro-trusted-types.js`, alongside its shared Trusted Types factory.
+`assets/js/offscript-trusted-types.js`, alongside its shared Trusted Types factory.
 
 Brands are immutable WasmGC records inside an object's internal value slot,
 authenticated with a per-store reference. JavaScript prototypes and properties
@@ -29,7 +29,7 @@ replacing the public properties. Module loading is separately denied by the
 browser host.
 
 The embedder updates `page_set_eval_allowed` from CSP; TrustedScript acceptance
-does not waive that gate. Tests in Bowser's `src/page_ferroscript_tests.rs` use
+does not waive that gate. Tests in Bowser's `src/page_offscript_tests.rs` use
 the actual compiled runtime and native host authorization under eager and lazy
 page units, including raw compiler-capability removal and tampered adapters.
 

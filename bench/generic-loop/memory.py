@@ -6,7 +6,7 @@ p=argparse.ArgumentParser();p.add_argument('--binary',required=True);p.add_argum
 for f in a.files:
  cache=Path('target/generic-loop/cache')/a.label/'native'/Path(f).name
  if not cache.exists():raise RuntimeError('populate the private cache before measuring RSS')
- env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(cache.resolve()))
+ env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(cache.resolve()))
  for rep in range(a.reps):
   child=subprocess.Popen(['timeout','180','taskset','-c','22',str(Path(a.binary).resolve()),'run',f],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
   _,status,usage=os.wait4(child.pid,0);child.returncode=os.waitstatus_to_exitcode(status)

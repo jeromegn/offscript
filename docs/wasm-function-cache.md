@@ -114,7 +114,7 @@ engine key. Hosts must keep these four vendored crates together.
 
 Every changed vendored crate has a reproducible aggregate patch and SHA-256
 provenance. This lane also records the existing Cranelift frontend fork, whose
-source was previously documented only in `FERROSCRIPT.md`, and restores its
+source was previously documented only in `OFFSCRIPT.md`, and restores its
 unchanged upstream VCS packaging metadata. No frontend source changes are made.
 All four patched trees are reconstructed from their pinned crates.io archives
 and compared with the vendored files. The final whole-tree replay also found
@@ -335,11 +335,11 @@ by at most 0.03%, and compile CPU by −0.2% to +2.6%. String-append scaling was
 Merged `test262/trunk` at `0dccf5f4` in `c9b372c0`, without conflicts. The final
 combined-tree gate passed:
 
-- the exact requested Rust selection with `FERROSCRIPT_JS_VARIANTS=default,unoptimized`:
+- the exact requested Rust selection with `OFFSCRIPT_JS_VARIANTS=default,unoptimized`:
   294 active library tests (15 ignored), 584 JavaScript variants from 292 scripts,
   benchmark 4, buffers 5, CLI 6, modules 12, pipeline 9 and retained 20;
 - Test262 `--sample-per-group 1`, both without optimization and with
-  `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`: 559/559 each;
+  `OFFSCRIPT_AGENT_TEST_OPTIMIZED=1`: 559/559 each;
 - `python3 scripts/agents.py check --path .`, whole-tree replay of all four
   aggregate patches, and the build-key smoke check;
 - the release Zoo reference/candidate comparison on CPUs 16,17 with one

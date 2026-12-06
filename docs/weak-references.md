@@ -1,6 +1,6 @@
 # Weak references
 
-Wasm GC has no weak-reference instructions. Ferroscript implements weak
+Wasm GC has no weak-reference instructions. Offscript implements weak
 collection lookups in the JavaScript runtime. The collector determines the liveness of both weak targets and weak collection entries.
 
 1. [WeakMap and WeakSet: entries stored on the key](#weakmap-and-weakset-entries-stored-on-the-key)
@@ -208,7 +208,7 @@ when the next collection binds. Lookups compare the actual collection
 record, so reusing a slot cannot return another collection's value. Existing
 embedders can continue to use their usual checkpoint, root release and
 between-turn maintenance. Rebuild runtime Wasm with the engine and use the
-standard embedding linker. It supplies the private `ferroscript:weak/publish`
+standard embedding linker. It supplies the private `offscript:weak/publish`
 import whenever a backing is allocated or resized.
 
 ### Browser reproductions
@@ -448,7 +448,7 @@ is visible in `Store::gc_retaining_paths` as `WeakRef kept object`.
   The existing `embedding::import_module` entry clears after its own
   checkpoint when called from the host between guest calls.
 * An embedder that drives its own Browser checkpoint uses
-  `ferroscript::embedding::clear_kept_objects(store: &mut impl wasmtime::AsContextMut) -> wasmtime::Result<()>`
+  `offscript::embedding::clear_kept_objects(store: &mut impl wasmtime::AsContextMut) -> wasmtime::Result<()>`
   after the last synchronous callback and microtask. Call it between guest
   calls. A host that abandons a task before its checkpoint can clear the
   roots there too. Dropping the target's other roots and collecting is
@@ -461,8 +461,8 @@ These boundaries implement ECMAScript's [ClearKeptObjects](https://tc39.es/ecma2
 and HTML's [microtask checkpoint](https://html.spec.whatwg.org/multipage/webappapis.html#perform-a-microtask-checkpoint).
 
 The normal runtime linker supplies the new internal Wasm import
-`ferroscript:weak/ref(i32, anyref) -> anyref`. It uses these vendored
-`wasmtime::ferroscript` interfaces. Ferroscript's embedding API above is
+`offscript:weak/ref(i32, anyref) -> anyref`. It uses these vendored
+`wasmtime::offscript` interfaces. Offscript's embedding API above is
 the entry for a host that needs to signal its own checkpoint.
 
 ```rust

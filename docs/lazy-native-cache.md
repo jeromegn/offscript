@@ -25,7 +25,7 @@ program's top-level native unit was loaded from the private cache.
 | Execution | `lazy::install` and runtime stubs | Installation at first call; bodies and closure healing preserve identity |
 
 The existing fixed-property-site Acorn evidence already separates two major
-costs. Guided N1's three batches cost 142.9/151.6/142.6 ms in Ferro and
+costs. Guided N1's three batches cost 142.9/151.6/142.6 ms in Offscript and
 218.5/217.9/218.7 ms in Wasmtime **plus linking** across the three cached
 new-process samples. Their 361.6–369.9 ms total almost accounts for the
 610 versus 242 ms first-parse difference. These are existing `4d6e72f7`
@@ -128,9 +128,9 @@ function-table entries still belong to each store. Repeated stores map
 native modules independently; sharing Wasmtime Module metadata within one
 engine is a possible further optimization, not part of this checkpoint.
 
-The control `FERROSCRIPT_LAZY_NATIVE_CACHE=0` disables native batch lookup
+The control `OFFSCRIPT_LAZY_NATIVE_CACHE=0` disables native batch lookup
 and publication. It does not disable lazy compilation or the established
-top-level native cache. `FERROSCRIPT_LAZY_STATS=1` distinguishes native
+top-level native cache. `OFFSCRIPT_LAZY_STATS=1` distinguishes native
 hits/misses, compiler attempts, native compilation, persistence and linking,
 and prints store/data/table/cache-state identities. TIMINGS diagnostics split
 record read/decode, native mapping, runtime acquisition, serialization and
@@ -281,14 +281,14 @@ samples, spreads, commands and cache provenance are in `harness/SUMMARY.md`.
 
 ## Post-measurement cache-control followup
 
-The batch key now also includes the resolved `FERROSCRIPT_ENVIRONMENTS`
-optimization mode, and `FERROSCRIPT_BINDING_PROBE` bypasses batch lookup and
+The batch key now also includes the resolved `OFFSCRIPT_ENVIRONMENTS`
+optimization mode, and `OFFSCRIPT_BINDING_PROBE` bypasses batch lookup and
 publication so native reuse cannot suppress instrumentation. The audit found
 no additional numeric/type/binding frontend switches outside JavascriptOptions.
 Wasm name retention and actual quick-compiler settings were already keyed;
 function probing already disables native storage. Equivalent encoder routes
 and compiler-only debug reports do not change semantic cache identity; use
-`FERROSCRIPT_LAZY_NATIVE_CACHE=0` to request those compiler diagnostics.
+`OFFSCRIPT_LAZY_NATIVE_CACHE=0` to request those compiler diagnostics.
 
 Existing top-level cache diagnostic-control omissions are separate: a probe
 that needs a fresh top-level compile must also use a fresh private cache.

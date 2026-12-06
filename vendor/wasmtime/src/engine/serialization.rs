@@ -36,8 +36,8 @@ use object::{
 use serde_derive::{Deserialize, Serialize};
 use wasmtime_environ::{FlagValue, ObjectKind, OperatorCostStrategy, Tunables, obj};
 
-/// Ferroscript: compiled code embeds the copying collector's object layout
-/// (`wasmtime_environ::copying::HEADER_SIZE` and `ALIGN`), which Ferroscript's
+/// Offscript: compiled code embeds the copying collector's object layout
+/// (`wasmtime_environ::copying::HEADER_SIZE` and `ALIGN`), which Offscript's
 /// vendored `wasmtime-environ` changes from upstream's 16 and 16. Artifacts of
 /// the other layout must not load, so it has its own version byte.
 /// Versions 6/7 add the isolated author GC domain and traced wrapper layout.
@@ -370,8 +370,8 @@ impl Metadata<'_> {
 
             // Effects are checked in the compiled module's own metadata; both
             // forms are safe to load. Compilation caches still hash this knob.
-            ferroscript_non_collecting_calls: _,
-            ferroscript_non_collecting_max_live: _,
+            offscript_non_collecting_calls: _,
+            offscript_non_collecting_max_live: _,
         } = self.tunables;
 
         Self::check_collector(collector, other.collector)?;

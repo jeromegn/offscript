@@ -1,6 +1,6 @@
 # Precompiled runtime distributions
 
-Ferroscript can load a packaged runtime without compiling it on the user's
+Offscript can load a packaged runtime without compiling it on the user's
 machine. This is optional: missing, unsafe, stale or incompatible packages fall
 back to the ordinary private cache and compilation. Without a package, runtime
 and source compilation settings are unchanged.
@@ -10,8 +10,8 @@ and source compilation settings are unchanged.
 Build the CLI, then run:
 
 ```sh
-ferroscript precompile --out /absolute/staging/ferroscript-runtimes --config cli
-ferroscript precompile --out /absolute/staging/ferroscript-runtimes --config bowser
+offscript precompile --out /absolute/staging/offscript-runtimes --config cli
+offscript precompile --out /absolute/staging/offscript-runtimes --config bowser
 ```
 
 `--config cli` matches ordinary CLI runs (16 MiB initial heap, fuel disabled).
@@ -27,8 +27,8 @@ architectures currently require `native`. These select Wasmtime's target triple
 and Cranelift ISA flags, disabling host feature inference for baseline targets.
 They do not cross-compile to another architecture or operating system.
 
-Install the directory beside the executable as `ferroscript-runtimes`, or set
-`FERROSCRIPT_PRECOMPILED_DIR` to its absolute path. The library's
+Install the directory beside the executable as `offscript-runtimes`, or set
+`OFFSCRIPT_PRECOMPILED_DIR` to its absolute path. The library's
 `set_precompiled_runtime_dir(path)` takes precedence; call it once, before any
 runtime preparation or worker starts. The selected directory/index is fixed for
 the process lifetime. Replacing a distribution takes effect in new processes.
@@ -48,20 +48,20 @@ quick compiler settings and host-entry policy:
 
 ```rust
 let mut config = bowser_engine_config(); // the embedder's own settings
-ferroscript::configure_precompile_target(
-    &mut config, ferroscript::PrecompileTarget::Baseline,
+offscript::configure_precompile_target(
+    &mut config, offscript::PrecompileTarget::Baseline,
 )?;
 let engine = wasmtime::Engine::new(&config).map_err(|e| anyhow::anyhow!("{e:#}"))?;
-ferroscript::precompile_runtimes(
+offscript::precompile_runtimes(
     &engine, staging_dir,
-    &[ferroscript::RuntimeTarget::default()],
+    &[offscript::RuntimeTarget::default()],
 )?;
 ```
 
 Use `RuntimeTarget { variant, options }` for additional runtime variants or
 JavaScript options. The default is the ordinary Script runtime. Browser variants
 also bind their page bridge's binding key. Generate the package with the same
-Ferroscript library sources and dependency lockfile as the shipped application.
+Offscript library sources and dependency lockfile as the shipped application.
 For consumer preparation, prefer `units::runtime_preparation` and its `module`
 method: metadata remains mapped without constructing the independent mutable
 `Runtime.wasm` Vec required by the older public `units::runtime` API.
@@ -95,7 +95,7 @@ The existing user-cache names and retirement rules are unchanged.
 Because the engine hash includes CPU features, a bounded index supplies candidates
 for the same logical runtime key. Wasmtime checks version, ABI, target CPU and
 configuration before use. Rejection silently proceeds to another candidate, the
-private cache or compilation. Set `FERROSCRIPT_PRECOMPILED_DIAGNOSTICS=1` for one
+private cache or compilation. Set `OFFSCRIPT_PRECOMPILED_DIAGNOSTICS=1` for one
 compatibility diagnostic. A valid package's index is read once per process;
 modules retain mappings only for their ordinary lifetimes.
 
@@ -106,13 +106,13 @@ same Engine instance/configuration as page loads:
 
 ```rust
 let engine = wasmtime::Engine::new(
-    &ferroscript::engine_profile(ferroscript::Profile::Browser),
+    &offscript::engine_profile(offscript::Profile::Browser),
 ).map_err(|e| anyhow::anyhow!("{e:#}"))?;
-let targets = [ferroscript::RuntimeTarget::default()];
-if !ferroscript::runtime::is_precompiled(&engine, &targets) {
+let targets = [offscript::RuntimeTarget::default()];
+if !offscript::runtime::is_precompiled(&engine, &targets) {
     let background_engine = engine.clone();
     std::thread::spawn(move || {
-        match ferroscript::runtime::precompile(&background_engine, &targets) {
+        match offscript::runtime::precompile(&background_engine, &targets) {
             Ok(report) => eprintln!("runtime warm-up: {report:?}"),
             Err(error) => eprintln!("runtime warm-up unavailable: {error:#}"),
         }
@@ -151,16 +151,16 @@ CPU target. Produce the bootstrap CLI and final CLI in one command:
 ```sh
 scripts/build-embedded.sh
 # Or include only one profile:
-FERROSCRIPT_PRECOMPILE_CONFIGS=bowser scripts/build-embedded.sh
+OFFSCRIPT_PRECOMPILE_CONFIGS=bowser scripts/build-embedded.sh
 ```
 
-Set `FERROSCRIPT_PRECOMPILE_TARGET=native` for an exact-CPU deployment.
+Set `OFFSCRIPT_PRECOMPILE_TARGET=native` for an exact-CPU deployment.
 The package carries one full Intl guest. Its native artifact requires an
 exact engine and ISA match, even when
 other parts of a conservative-baseline package can load. See the measured
 sizes and fallback behavior in [intl-cold.md](intl-cold.md).
 
-The script uses the required agent build wrapper. `FERROSCRIPT_BUILD_FEATURES`
+The script uses the required agent build wrapper. `OFFSCRIPT_BUILD_FEATURES`
 adds the same comma-separated semantic features to both builds. `build.rs` invokes
 the bootstrap's packaging API, checks its source/feature identity and generates
 compressed include files in OUT_DIR. A stale bootstrap fails the build.
@@ -168,16 +168,16 @@ compressed include files in OUT_DIR. A stale bootstrap fails the build.
 For a downstream Bowser Cargo build, enable this dependency feature:
 
 ```toml
-ferroscript = { path = "../ferroscript", features = ["embed-precompiled-runtimes"] }
+offscript = { path = "../offscript", features = ["embed-precompiled-runtimes"] }
 ```
 
-First build the exact-source Ferroscript bootstrap CLI without embedding (the
-script keeps it in `target/embedded-bootstrap/ferroscript`). Then set these
+First build the exact-source Offscript bootstrap CLI without embedding (the
+script keeps it in `target/embedded-bootstrap/offscript`). Then set these
 variables in Bowser's normal build environment:
 
 ```sh
-export FERROSCRIPT_PRECOMPILE_BIN=/absolute/ferroscript/target/embedded-bootstrap/ferroscript
-export FERROSCRIPT_PRECOMPILE_CONFIGS=bowser
+export OFFSCRIPT_PRECOMPILE_BIN=/absolute/offscript/target/embedded-bootstrap/offscript
+export OFFSCRIPT_PRECOMPILE_CONFIGS=bowser
 # Run Bowser's normal Cargo build here.
 ```
 

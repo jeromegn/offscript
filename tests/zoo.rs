@@ -1,4 +1,4 @@
-use ferroscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
+use offscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
 
 // Keep the complete upstream workload and setup, replacing only the timed
 // RunSuites invocation with a single checked execution. Full stock scores are

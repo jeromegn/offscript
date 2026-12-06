@@ -226,11 +226,11 @@ bytes above main. Sampling and seven alternating visits are unchanged.
 compilation caches and then warms each process with 10,000 chunks. A 50 ms
 timer yield lets background Node JIT work settle before the measured workload;
 that yield is outside the reported workload time and is present in both the
-N and zero processes. The driver alternates Ferro and Node 24.16.0, three
+N and zero processes. The driver alternates Offscript and Node 24.16.0, three
 repetitions, and subtracts a zero-chunk process with the same warm-up. Reader
 and identity cases use 100,000 chunks; pipeTo transfers 100 MiB as 1,600 chunks.
 Default streams reuse one immutable Uint8Array: these measure stream machinery,
-not payload generation or copying. Ferro uses native execution.
+not payload generation or copying. Offscript uses native execution.
 
 The final quiet run's one-minute load average was 0.44–1.03. Instructions
 count all process threads, including incremental GC/JIT work triggered by the
@@ -238,7 +238,7 @@ additional workload; they are the primary metric. Table entries are medians.
 Raw samples include elapsed time and load at every visit:
 [throughput.json](web-streams/throughput.json).
 
-| Workload | Chunk bytes | Ferro instructions/chunk | Node instructions/chunk | Ferro chunks/s | Node chunks/s |
+| Workload | Chunk bytes | Offscript instructions/chunk | Node instructions/chunk | Offscript chunks/s | Node chunks/s |
 |---|---:|---:|---:|---:|---:|
 | reader | 1 | 19,922 | 8,013 | 877,193 | 2,439,024 |
 | reader | 1,024 | 19,921 | 7,914 | 892,857 | 2,500,000 |
@@ -249,7 +249,7 @@ Raw samples include elapsed time and load at every visit:
 | pipeTo | 65,536 | 35,521 | 79,643 | 400,000 | 200,000 |
 
 PipeTo medians correspond to roughly 4 ms / 8 ms for 100 MiB. The measured
-Ferro instruction range is 35,519–35,525/chunk; Node's is 78,792–87,547/chunk.
+Offscript instruction range is 35,519–35,525/chunk; Node's is 78,792–87,547/chunk.
 An earlier quiet run without the timer yield varied much more for Node
 (24,237–115,687/chunk; [raw visits](web-streams/pipeTo-no-idle.json)). The
 quieter repeated/yielded results support a coarse comparison, not a precise

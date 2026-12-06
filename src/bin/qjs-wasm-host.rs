@@ -3,12 +3,12 @@
 //!
 //!     qjs-wasm-host quickjs.wasm script.js
 //!
-//! The engine is Ferroscript's `runtime_config()` (the one `ferroscript run`
+//! The engine is Offscript's `runtime_config()` (the one `offscript run`
 //! uses), so both sides share Wasmtime's code generation settings; set
 //! `QJS_WASM_FUEL=1` to add fuel metering as Bowser does. The module's native
 //! code is cached beside it (`quickjs.wasm.cwasm`), standing in for Bowser's
 //! native module cache, so a run pays for deserialization, not compilation.
-//! `FERROSCRIPT_TIMINGS=1` prints phases in the format of the Ferroscript CLI.
+//! `OFFSCRIPT_TIMINGS=1` prints phases in the format of the Offscript CLI.
 use anyhow::{Context, Result};
 use std::io::Write;
 use std::path::PathBuf;
@@ -64,11 +64,11 @@ fn load_module(engine: &Engine, path: &PathBuf, timings: bool) -> Result<Module>
 }
 
 fn main() -> Result<()> {
-    let timings = std::env::var_os("FERROSCRIPT_TIMINGS").is_some_and(|v| v != "0");
+    let timings = std::env::var_os("OFFSCRIPT_TIMINGS").is_some_and(|v| v != "0");
     let mut args = std::env::args_os().skip(1);
     let module_path = PathBuf::from(args.next().context("usage: qjs-wasm-host quickjs.wasm script.js")?);
     let script = std::fs::read(args.next().context("usage: qjs-wasm-host quickjs.wasm script.js")?)?;
-    let mut config = ferroscript::runtime_config();
+    let mut config = offscript::runtime_config();
     let fuel = std::env::var_os("QJS_WASM_FUEL").is_some_and(|v| v != "0");
     config.consume_fuel(fuel);
     let engine = Engine::new(&config).map_err(|e| anyhow::anyhow!("{e:#}"))?;

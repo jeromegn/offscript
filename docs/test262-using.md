@@ -44,4 +44,4 @@ Runtime RSS, allocation traffic and throughput were not measured. For 18
 comparable individually compiled fixed-sample cases, generated Wasm grew by
 951 bytes; those small programs do not establish application-size changes.
 Boa AST 0.20 is vendored for the new declaration and loop-head variants; its
-provenance and local changes are described in `vendor/boa-ast/FERROSCRIPT.md`.
+provenance and local changes are described in `vendor/boa-ast/OFFSCRIPT.md`.

@@ -53,11 +53,11 @@ implicit landing-pad bookkeeping and shared instruction trees.
 
 ```sh
 scripts/agent-cargo.sh test --lib -- local_slots::tests call_protocol::tests dynamic::tests --test-threads=1
-FERROSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --test js_regressions -- large-local-slots large-function-split --test-threads=1
+OFFSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --test js_regressions -- large-local-slots large-function-split --test-threads=1
 ```
 
-For large-source diagnostics, `FERROSCRIPT_SPLIT_DEBUG=1` prints bounded local
-counts, and `FERROSCRIPT_UNITS_WASM_DUMP=/existing/directory` writes binary units
+For large-source diagnostics, `OFFSCRIPT_SPLIT_DEBUG=1` prints bounded local
+counts, and `OFFSCRIPT_UNITS_WASM_DUMP=/existing/directory` writes binary units
 before caller-side validation. This preserves invalid output without forcing
 large WAT trees to be printed; the option is supplied only by the trusted host.
 

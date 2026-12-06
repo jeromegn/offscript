@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn date_full_year_setters_normalize_clip_recover_and_preserve_coercion_order() {

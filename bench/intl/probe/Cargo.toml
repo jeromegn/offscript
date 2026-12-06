@@ -1,4 +1,4 @@
-# Intl measurement probe (docs/intl.md). Not part of any build of Ferroscript:
+# Intl measurement probe (docs/intl.md). Not part of any build of Offscript:
 # bench/intl/measure.py builds it for wasm32-unknown-unknown once per
 # configuration (components x data mode) to measure ICU4X code and data size,
 # and bench/intl/host loads the `buffer` build to prototype host-provided data.
@@ -7,7 +7,7 @@
 # icu_locale_fallback to ~2.4 and ~2.2) are measured from their own manifests,
 # ../probe-segmenter and ../probe-locale, over the same source.
 [package]
-name = "ferroscript-intl-probe"
+name = "offscript-intl-probe"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -20,7 +20,7 @@ path = "src/lib.rs"
 default = []
 # Data modes (exactly one): `baked` links ICU4X compiled data (all locales, or
 # the subset named by ICU4X_DATA_DIR); `buffer` links no locale data and loads
-# postcard payloads from the host through the `ferroscript:intl` imports.
+# postcard payloads from the host through the `offscript:intl` imports.
 baked = [
     "icu_decimal?/compiled_data", "icu_plurals?/compiled_data", "icu_datetime?/compiled_data", "icu_calendar?/compiled_data",
     "icu_time?/compiled_data",

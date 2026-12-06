@@ -2,7 +2,7 @@
 #[path = "tier0/support.rs"]
 mod support;
 use anyhow::{Result, ensure};
-use ferroscript::{
+use offscript::{
     embedding,
     lazy::LazyOptions,
     units::{self, Variant},
@@ -36,12 +36,12 @@ fn main() -> Result<()> {
     let realm = args[1].as_str();
     let mode = &args[2];
     let input = std::path::Path::new(&args[3]);
-    let mut config = ferroscript::runtime_config();
-    config.epoch_interruption(std::env::var_os("FERROSCRIPT_PROP_EPOCH").is_some());
+    let mut config = offscript::runtime_config();
+    config.epoch_interruption(std::env::var_os("OFFSCRIPT_PROP_EPOCH").is_some());
     let engine = Engine::new(&config).map_err(error)?;
     let variant = if realm == "script" { Variant::Script } else { Variant::Browser };
     let (module, linker) = runtime(&engine, variant)?;
-    let census = std::env::var_os("FERROSCRIPT_ARGUMENTS_CENSUS").is_some();
+    let census = std::env::var_os("OFFSCRIPT_ARGUMENTS_CENSUS").is_some();
     let (module, counted_names) = if census {
         let artifact = units::runtime(variant, Default::default())?;
         let counted = counts::instrument_selected(&artifact.wasm, true, |name|
@@ -66,7 +66,7 @@ fn main() -> Result<()> {
         }
         let mut store = Store::new(&engine, Host::default());
         store.set_epoch_deadline(1);
-        ferroscript::configure_gc_heap(&mut store);
+        offscript::configure_gc_heap(&mut store);
         let rt = linker.instantiate(&mut store, &module).map_err(error)?;
         embedding::enable_dynamic(&mut store, rt, variant, Default::default())?;
         store.data_mut().state.enable_lazy_profiling(true);
@@ -87,7 +87,7 @@ fn main() -> Result<()> {
         }
         let source = std::fs::read_to_string(&path)?;
         let setup = if mode == "native" {
-            if std::env::var_os("FERROSCRIPT_PROP_UNIT_COST").is_some() {
+            if std::env::var_os("OFFSCRIPT_PROP_UNIT_COST").is_some() {
                 let snapshot = embedding::snapshot_independent_script_unit(&mut store, &source)?;
                 let unit = embedding::compile_script_snapshot(&snapshot)?;
                 let start = Instant::now();
@@ -126,11 +126,11 @@ fn main() -> Result<()> {
         let entries = rt
             .get_global(&mut store, "global/fs_tier0_entries")
             .unwrap();
-        let reps = std::env::var("FERROSCRIPT_PROP_SAMPLES")
+        let reps = std::env::var("OFFSCRIPT_PROP_SAMPLES")
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(3);
-        if std::env::var_os("FERROSCRIPT_PROP_TRACE").is_some() {
+        if std::env::var_os("OFFSCRIPT_PROP_TRACE").is_some() {
             use std::io::Write;
             println!("READY {}", std::process::id());
             std::io::stdout().flush()?;
@@ -141,7 +141,7 @@ fn main() -> Result<()> {
         }).collect::<Vec<_>>();
         for rep in 0..reps {
             let before_counts = counters.iter().map(|(_, g)| g.get(&mut store).unwrap_i64()).collect::<Vec<_>>();
-            let heap = if std::env::var_os("FERROSCRIPT_PROP_HEAP").is_some() {
+            let heap = if std::env::var_os("OFFSCRIPT_PROP_HEAP").is_some() {
                 store.gc(None).map_err(error)?;
                 Some(store.gc_heap_allocated_bytes())
             } else { None };
@@ -161,8 +161,8 @@ fn main() -> Result<()> {
                 eprintln!("helper,{mode},{row},{name},{}", g.get(&mut store).unwrap_i64() - before);
             }
         }
-        if std::env::var_os("FERROSCRIPT_TIER0_OPCODE_COUNTS").is_some() {
-            for (name, count) in ferroscript::tier0::opcode_counts(&mut store, rt) {
+        if std::env::var_os("OFFSCRIPT_TIER0_OPCODE_COUNTS").is_some() {
+            for (name, count) in offscript::tier0::opcode_counts(&mut store, rt) {
                 if count != 0 { eprintln!("dispatch {row} {name} {count}"); }
             }
         }
@@ -171,7 +171,7 @@ fn main() -> Result<()> {
                 .call(&mut store, &[], &mut out)
                 .map_err(error)?;
         }
-        if std::env::var_os("FERROSCRIPT_PROP_STDOUT").is_some() {
+        if std::env::var_os("OFFSCRIPT_PROP_STDOUT").is_some() {
             eprint!("{}", String::from_utf8_lossy(&store.data().output));
         }
     }

@@ -214,7 +214,7 @@ pub(crate) fn begin_unit_with(runtime: &str, options: u64, table_base: usize, da
             && span > 0
             && waste(span, previous.used.min(span as u64) as usize) <= MAX_WASTE;
         if debug() {
-            eprintln!("ferroscript-layout: memory {span} bytes, {} used: {}", previous.used, if memory { "followed" } else { "not followed" });
+            eprintln!("offscript-layout: memory {span} bytes, {} used: {}", previous.used, if memory { "followed" } else { "not followed" });
         }
         let data = memory.then(|| {
             let mut strings: HashMap<_, _> = previous.strings.iter().map(|(key, offset)| (*key, *offset as usize)).collect();
@@ -239,7 +239,7 @@ pub(crate) fn begin_unit_with(runtime: &str, options: u64, table_base: usize, da
             let claimed: HashSet<_> = placements.iter().map(|(_, address)| *address).collect();
             strings.retain(|_, address| !claimed.contains(address));
             for (key, address) in &placements { strings.insert(*key, *address); }
-            if debug() { eprintln!("ferroscript-layout: {} inferred name placements", placements.len()); }
+            if debug() { eprintln!("offscript-layout: {} inferred name placements", placements.len()); }
             DataHints {
             strings: std::rc::Rc::new(strings),
             raw: {
@@ -314,7 +314,7 @@ pub(crate) fn record_descriptors(placed: &jawsm::source_placement::Placed) {
         if debug() {
             let previous = session.hints.as_ref().and_then(|hints| hints.memory.as_ref());
             let kept = previous.map_or(0, |previous| descriptors.iter().filter(|(id, ordinal, address)| previous.descriptors.get(&(*id, *ordinal)) == Some(address)).count());
-            eprintln!("ferroscript-layout: descriptors: {} placed, {} identified, {} kept of {} previous; headers {:?} (previous {:?})", placed.descriptors.len(), descriptors.len(), kept, previous.map_or(0, |p| p.descriptors.len()), placed.headers, previous.map(|p| &p.headers));
+            eprintln!("offscript-layout: descriptors: {} placed, {} identified, {} kept of {} previous; headers {:?} (previous {:?})", placed.descriptors.len(), descriptors.len(), kept, previous.map_or(0, |p| p.descriptors.len()), placed.headers, previous.map(|p| &p.headers));
         }
         session.record.descriptors = descriptors;
     });
@@ -414,16 +414,16 @@ pub(crate) fn identify(module: &WatModule, unit_types: &HashSet<String>) {
         }
         identities
     }).unwrap_or_default();
-    // FERROSCRIPT_LAYOUT_DUMP=FILE lists each function's identity, and
-    // FERROSCRIPT_LAYOUT_DUMP_FUNCTION=NAME appends that function's code.
-    if let Some(path) = std::env::var_os("FERROSCRIPT_LAYOUT_DUMP") {
+    // OFFSCRIPT_LAYOUT_DUMP=FILE lists each function's identity, and
+    // OFFSCRIPT_LAYOUT_DUMP_FUNCTION=NAME appends that function's code.
+    if let Some(path) = std::env::var_os("OFFSCRIPT_LAYOUT_DUMP") {
         use std::fmt::Write;
         let mut text = String::new();
         for function in &functions {
             let (hash, ordinal) = identities[&function.name];
             let _ = writeln!(text, "{} {hash:016x} {ordinal}", function.name);
         }
-        if let Some(wanted) = std::env::var_os("FERROSCRIPT_LAYOUT_DUMP_FUNCTION") {
+        if let Some(wanted) = std::env::var_os("OFFSCRIPT_LAYOUT_DUMP_FUNCTION") {
             if let Some(function) = functions.iter().find(|function| std::ffi::OsStr::new(function.name.as_str()) == wanted) {
                 let _ = writeln!(text, "{function}");
             }
@@ -480,7 +480,7 @@ pub(crate) fn code_indices(names: &[String], base: usize) -> Option<Vec<(String,
             out.push((name.clone(), index));
         }
         if debug() {
-            eprintln!("ferroscript-layout: code indices: {} functions, {} kept, {} indices in all", names.len(), taken.len(), out.iter().map(|(_, index)| index + 1 - base).max().unwrap_or(0));
+            eprintln!("offscript-layout: code indices: {} functions, {} kept, {} indices in all", names.len(), taken.len(), out.iter().map(|(_, index)| index + 1 - base).max().unwrap_or(0));
         }
         session.record.code = out
             .iter()
@@ -491,7 +491,7 @@ pub(crate) fn code_indices(names: &[String], base: usize) -> Option<Vec<(String,
 }
 
 fn debug() -> bool {
-    std::env::var_os("FERROSCRIPT_LAYOUT_DEBUG").is_some_and(|value| value != "0")
+    std::env::var_os("OFFSCRIPT_LAYOUT_DEBUG").is_some_and(|value| value != "0")
 }
 
 /// How many placeholder functions (`ESCAPE_HOLE`) keep the slots of
@@ -508,7 +508,7 @@ pub(crate) fn declared_holes(present: &HashSet<String>, unit: &HashSet<String>) 
         let fresh = unit.iter().filter(|name| !previous.contains(name.as_str())).count();
         if debug() {
             let sample: Vec<&String> = hints.declared.iter().filter(|name| !name.is_empty() && !present.contains(name.as_str())).take(8).collect();
-            eprintln!("ferroscript-layout: declared holes: {missing} missing ({sample:?}), {fresh} new");
+            eprintln!("offscript-layout: declared holes: {missing} missing ({sample:?}), {fresh} new");
         }
         Some(missing.saturating_sub(fresh))
     })
@@ -604,7 +604,7 @@ pub(crate) fn order<'a>(space: Space, items: Vec<(String, &'a str)>) -> Vec<Opti
             }
         }
         if debug() {
-            eprintln!("ferroscript-layout: {}: {} items, {} previous, {} kept, {} slots", match space { Space::FunctionImports => "function imports", Space::GlobalImports => "global imports", Space::Globals => "globals", Space::Declared => "declared functions" }, items.len(), previous.len(), if follow { kept } else { 0 }, out.len());
+            eprintln!("offscript-layout: {}: {} items, {} previous, {} kept, {} slots", match space { Space::FunctionImports => "function imports", Space::GlobalImports => "global imports", Space::Globals => "globals", Space::Declared => "declared functions" }, items.len(), previous.len(), if follow { kept } else { 0 }, out.len());
         }
         let names: Vec<String> = out.iter().map(|item| item.as_ref().map_or_else(String::new, |(name, _)| name.clone())).collect();
         match space {

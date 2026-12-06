@@ -304,7 +304,7 @@ mod scratch_tests {
             "function outer(a) { var a; var alias; function alias() { return a; } function read() { return alias; } const b = 1; let c = 2; return [read, () => a + b + c]; }".to_owned(),
             "var outer = (a) => { let b = a; return (c) => (d) => { b += c + d; return b + this.offset; }; };".to_owned(),
         ];
-        if let Some(path) = std::env::var_os("FERROSCRIPT_SYNTAX_ONLY_ORACLE_SOURCE") {
+        if let Some(path) = std::env::var_os("OFFSCRIPT_SYNTAX_ONLY_ORACLE_SOURCE") {
             sources.push(std::fs::read_to_string(path).unwrap());
         }
         for source in sources {
@@ -692,7 +692,7 @@ impl Accounting {
         let packed_creation_bytes: usize = bodies.values().filter_map(|b| match b {
             PreparedBody::Plan(plan) => Some(plan.capacity_bytes()), _ => None,
         }).sum();
-        eprintln!("ferroscript-preparse-accounting: {}", serde_json::json!({
+        eprintln!("offscript-preparse-accounting: {}", serde_json::json!({
             "arena_used_bytes": self.arena, "arena_capacity_bytes": self.arena_capacity,
             "borrowed_source_bytes": self.source_bytes, "full_body_capacity_bytes": body_bytes,
             "full_bodies": full_bodies, "largest_deferred_body_allocations": largest, "deferred_body_arena_bytes": bytes,

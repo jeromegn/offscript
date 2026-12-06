@@ -35,7 +35,7 @@ def observe(binary, script, env, cpu):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("ferro", type=Path)
+    parser.add_argument("offscript", type=Path)
     parser.add_argument("--reference", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--probes", default="decimal,locale,values,displayNames,segmenter,duration,dateTime,mixed")
@@ -49,7 +49,7 @@ def main():
                         help="exact-target external package used by the candidate")
     args = parser.parse_args()
     embedded_names = first_use.embedded_intl_names(args.embedded_index)
-    binaries = {"before": args.reference.resolve(), "after": args.ferro.resolve()}
+    binaries = {"before": args.reference.resolve(), "after": args.offscript.resolve()}
     results = {}
     with tempfile.TemporaryDirectory(prefix="intl-cold-rss-") as temporary:
         directory = Path(temporary)
@@ -59,10 +59,10 @@ def main():
             for key in binaries:
                 cache = directory / f"{threads}-{key}"
                 cache.mkdir(mode=0o700)
-                env = {**os.environ, "FERROSCRIPT_CACHE_DIR": str(cache)}
-                env.pop("FERROSCRIPT_PRECOMPILED_DIR", None)
+                env = {**os.environ, "OFFSCRIPT_CACHE_DIR": str(cache)}
+                env.pop("OFFSCRIPT_PRECOMPILED_DIR", None)
                 if args.precompiled_dir and key == "after":
-                    env["FERROSCRIPT_PRECOMPILED_DIR"] = str(args.precompiled_dir.resolve())
+                    env["OFFSCRIPT_PRECOMPILED_DIR"] = str(args.precompiled_dir.resolve())
                 env.pop("RAYON_NUM_THREADS", None)
                 if threads != "default":
                     env["RAYON_NUM_THREADS"] = threads
@@ -83,7 +83,7 @@ def main():
                     observe(binary, script, envs[key], cpu)
                 for repeat in range(args.repeats):
                     for key in (binaries if repeat % 2 == 0 else reversed(binaries)):
-                        cache = Path(envs[key]["FERROSCRIPT_CACHE_DIR"])
+                        cache = Path(envs[key]["OFFSCRIPT_CACHE_DIR"])
                         if not args.warm_only:
                             first_use.evict_intl(cache, embedded_names)
                         for mode in modes:

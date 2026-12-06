@@ -8,7 +8,7 @@ for case in P:
  for d in (ROOT/'target/startup-faults-round2/phases').glob(case+'.*'):
   row={}
   for line in (d/'stderr').read_text().splitlines():
-   m=re.match(r'ferroscript-load (.*?)\s+([\d.]+) ms total\s+([\d.]+) ms user\s+([\d.]+) ms sys\s+([\d.]+) ms minor faults (\d+)',line)
+   m=re.match(r'offscript-load (.*?)\s+([\d.]+) ms total\s+([\d.]+) ms user\s+([\d.]+) ms sys\s+([\d.]+) ms minor faults (\d+)',line)
    if m:row[m[1]]=int(m[6])
   rows.append(row)
  out[case]={k:S.median(r.get(k,0)for r in rows)for k in ['guest entered','engine','program native','runtime native','instantiate','top level']}

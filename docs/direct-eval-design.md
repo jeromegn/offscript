@@ -80,6 +80,6 @@ forms remain unsupported until a runtime code/frame design handles them.
 
 This slice is not general direct eval support and should not clear the 22
 eval-related `unsupported-compiler` results in
-`/data/ferro-precision-integrated-sample-559/results.jsonl` as a group. Retire
+`/data/offscript-precision-integrated-sample-559/results.jsonl` as a group. Retire
 only variants whose exact syntax and timing are covered by implementation and
 conformance checks.

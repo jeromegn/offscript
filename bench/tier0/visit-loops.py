@@ -96,7 +96,7 @@ for line in events:
         worker = ticket.search(line).groups()
     elif line.startswith("done,"):
         worker = None
-    elif worker and line.startswith("ferroscript-tier0-tierup: "):
+    elif worker and line.startswith("offscript-tier0-tierup: "):
         spans.setdefault(worker, []).append(json.loads(line.split(": ", 1)[1])["sources"])
     elif line.startswith("install,") and line.endswith(",true"):
         batches = spans.get(ticket.search(line).groups(), [])

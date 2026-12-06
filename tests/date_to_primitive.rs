@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn date_symbol_to_primitive_is_generic_and_uses_ordinary_conversion_order() {

@@ -36,7 +36,7 @@ fn compiled_allocator_enables_background_decay_before_main() {
 #[cfg(feature = "http")]
 #[tokio::test]
 async fn glibc_trim_is_rejected_when_rust_uses_jemalloc() {
-    let result = ferroscript::http::start(ferroscript::http::ServerConfig {
+    let result = offscript::http::start(offscript::http::ServerConfig {
         native_heap_idle_after: Some(std::time::Duration::from_millis(10)),
         ..Default::default()
     })

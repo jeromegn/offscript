@@ -18,7 +18,7 @@
     "src/variable.rs": "68ca154dc493ec96e09903e5edf621d2d695b1b41f3737801e33582449b351b1"
   },
   "patches": [
-    "Record the existing compile-time and checked non-collecting-call fork described in FERROSCRIPT.md; no frontend source changes in this lane."
+    "Record the existing compile-time and checked non-collecting-call fork described in OFFSCRIPT.md; no frontend source changes in this lane."
   ],
   "modified_files": [
     "src/frontend.rs",
@@ -27,15 +27,15 @@
     "src/switch.rs"
   ],
   "added_files": [
-    "FERROSCRIPT.md"
+    "OFFSCRIPT.md"
   ],
   "removed_files": [],
-  "patch_sha256": "b738d898f9227d39cc0034638dca9d235c207fa1a3feff57229d68a483ee595a",
+  "patch_sha256": "1e6741d3b9005b6e0af2c2888d3e2693643927389e431e17b72f6f0d1092a6a1",
   "patched_sha256": {
-    "FERROSCRIPT.md": "998e9a4ab7ccefe490c72270deb37b65a5f1459d37e0af2e8b69970812697912",
     "src/frontend.rs": "50558121bcf6ddd824f351ded6f7bdd3afb66aae7e83c90bea1e755c48d5d37d",
-    "src/frontend/safepoints.rs": "283a4f836ba3c2493edd6eca1d58450f12333bcdf270014ea5a21f5ddc695b9a",
-    "src/lib.rs": "592c54d71cc5c4352d71eb05fc13eb7ecf78f79698d2c83b4c9be97d616f3a98",
-    "src/switch.rs": "09cabcaa6fceeb91b09c163ece5cffd8206c1facf09349dc5308172757040c37"
+    "src/frontend/safepoints.rs": "3097b2344730e0e3ac6204f0e8323f2493ee75ee9369bfec38c5e4febc9f6abd",
+    "src/lib.rs": "2f5830ca58d61af7a3ab2c597d0538daadc3f06a0c05b5c4ed1a2a99ca7d2be3",
+    "src/switch.rs": "09cabcaa6fceeb91b09c163ece5cffd8206c1facf09349dc5308172757040c37",
+    "OFFSCRIPT.md": "0533dd45d452fccd29443a2b84bc34c78bbed185aedc1960b8b5551a198a1f76"
   }
 }

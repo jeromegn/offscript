@@ -7,7 +7,7 @@ programs, eval and lazy batches retain their existing compiler paths.
 
 The compiler uses a fixed private data/table layout and keeps address operands
 symbolic through optimization. Data/name addresses, function indices and source
-reflection descriptors become immutable Wasm global imports in `ferroscript:unit`.
+reflection descriptors become immutable Wasm global imports in `offscript:unit`.
 Only address-producing operations use this representation; an equal numeric
 JavaScript literal remains a number. Binding analysis can inspect symbolic
 identities without turning them back into absolute addresses. Pooled binding

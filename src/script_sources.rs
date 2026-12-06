@@ -1,5 +1,5 @@
 //! The text of the scripts a host compiled or loaded, which
-//! `Function.prototype.toString` reads through the `ferroscript:js`
+//! `Function.prototype.toString` reads through the `offscript:js`
 //! `script_source` import.
 //!
 //! A compiled module carries no source text, only the range of each function
@@ -10,7 +10,7 @@
 //! own transient registrations until their last artifact/store/request drops.
 //! A module compiled by one process and run by
 //! another needs the text delivered with it. `embed` appends it to the Wasm
-//! file as the custom section `ferroscript.sources`, which costs file size but
+//! file as the custom section `offscript.sources`, which costs file size but
 //! no instantiated memory, and `load_embedded` registers it again before the
 //! module runs. Without the text, `toString` of a source-defined function
 //! reports a NativeFunction string.
@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// The custom section that carries script text with a module.
-pub const SECTION: &str = "ferroscript.sources";
+pub const SECTION: &str = "offscript.sources";
 
 /// Registered text beyond this many bytes (UTF-8, plus UTF-16 copies made for
 /// non-ASCII scripts) evicts the least recently used scripts. A module whose
@@ -773,7 +773,7 @@ fn copy_units(script: &Script, start: usize, out: &mut [u8]) -> bool {
 pub(crate) fn link<T: crate::embedding::Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
     use wasmtime::{Caller, error::Context};
     linker.func_wrap(
-        "ferroscript:js",
+        "offscript:js",
         "script_source",
         |mut caller: Caller<'_, T>,
          low: i32,
@@ -827,7 +827,7 @@ pub(crate) fn embed<'a>(wasm: Vec<u8>, scripts: impl IntoIterator<Item = &'a (u6
 
 /// The custom section of script names (`set_name`) a module carries:
 /// (hash, units, name length, name) per named script.
-pub const NAMES_SECTION: &str = "ferroscript.script_names";
+pub const NAMES_SECTION: &str = "offscript.script_names";
 
 fn append_names<'a>(wasm: Vec<u8>, scripts: impl IntoIterator<Item = &'a (u64, u32)>) -> Vec<u8> {
     let registry = registry().lock().unwrap_or_else(|e| e.into_inner());
@@ -902,7 +902,7 @@ fn read_leb128(bytes: &[u8], at: &mut usize) -> Option<u64> {
     None
 }
 
-/// Register the text a module carries as `ferroscript.sources`, if any, so the
+/// Register the text a module carries as `offscript.sources`, if any, so the
 /// host import can answer for it. Other modules are left alone. Call this
 /// before instantiating a module that came from bytes.
 pub fn load_embedded(wasm: &[u8]) -> Result<()> {

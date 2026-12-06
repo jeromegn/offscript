@@ -449,7 +449,7 @@ pub fn compile_javascript_with_hints(
 ) -> Result<Artifact> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
-            .name("ferroscript-javascript".into())
+            .name("offscript-javascript".into())
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, || {
                 let sources = [
@@ -521,7 +521,7 @@ pub struct NativeProgram {
 pub fn compile_stateful(source: &str, entries: StatefulEntrypoints<'_>) -> Result<NativeProgram> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
-            .name("ferroscript-stateful".into())
+            .name("offscript-stateful".into())
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, || {
                 let region = tsrs_core::arena::Region::new(1 << 20);
@@ -572,7 +572,7 @@ fn compile_native_with_link(
 ) -> Result<Artifact> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
-            .name("ferroscript-native".into())
+            .name("offscript-native".into())
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, move || {
                 let region = tsrs_core::arena::Region::new(1 << 20);
@@ -607,7 +607,7 @@ pub fn checked_javascript(source: &str, http: bool) -> Result<String> {
 pub fn checked_javascript_with_hints(source: &str, http: bool) -> Result<(String, TypeHints)> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
-            .name("ferroscript-check".into())
+            .name("offscript-check".into())
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, || {
                 let region = tsrs_core::arena::Region::new(1 << 20);
@@ -655,7 +655,7 @@ fn compile_options(source: &str, benchmark: Option<&str>) -> Result<Comparison> 
     // Only owned artifacts escape this thread and the compiler's allocation region.
     std::thread::scope(|scope| {
         std::thread::Builder::new()
-            .name("ferroscript-compile".into())
+            .name("offscript-compile".into())
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, || {
                 let region = tsrs_core::arena::Region::new(1 << 20);
@@ -758,7 +758,7 @@ fn compile_in_region(source: &str, benchmark: Option<&str>) -> Result<Comparison
 
 /// Let Intl's default locale follow the system's (docs/intl.md).
 pub fn intl_use_system_locale() {
-    ferroscript_intl_host::use_system_locale();
+    offscript_intl_host::use_system_locale();
 }
 
 #[cfg(test)]
@@ -825,7 +825,7 @@ mod web_crypto;
 pub use host::run_lazy_program_with_source_identity;
 
 #[cfg(test)]
-extern crate self as ferroscript;
+extern crate self as offscript;
 #[cfg(test)]
 mod corpus_cases;
 #[cfg(test)]

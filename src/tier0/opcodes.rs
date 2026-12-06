@@ -59,7 +59,7 @@ pub(super) const fn assign<const N: usize>(mut slots: [u16; N], escape: u8) -> [
 
 pub(crate) fn census_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_TIER0_OPCODE_COUNTS").is_some())
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_TIER0_OPCODE_COUNTS").is_some())
 }
 
 pub(super) fn install_census(module: &mut tarnik_ast::WatModule) {
@@ -86,7 +86,7 @@ pub(super) fn install_census(module: &mut tarnik_ast::WatModule) {
          global.get $fs_dispatch_counts local.get $wire array.get $I64Array i64.const 1 i64.add array.set $I64Array");
 }
 
-/// Logical dispatch counts in a runtime prepared with FERROSCRIPT_TIER0_OPCODE_COUNTS.
+/// Logical dispatch counts in a runtime prepared with OFFSCRIPT_TIER0_OPCODE_COUNTS.
 /// Fused operations reached by falling through another handler do not redispatch.
 pub fn opcode_counts<T: 'static>(
     store: &mut wasmtime::Store<T>,

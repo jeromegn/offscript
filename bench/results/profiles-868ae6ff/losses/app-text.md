@@ -15,7 +15,7 @@
 | 1.59 | Wasm | `fs_get_property_value_walk` |
 | 1.58 | Wasm | `fs_regex_match_array` |
 | 1.58 | Wasm | `wasm[0]::function[277]` |
-| 1.53 | ferroscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
+| 1.53 | offscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
 | 1.50 | Wasm | `propertymap_get` |
 | 1.44 | Wasm | `fs_call_scalar1` |
 | 1.39 | Wasm | `fs_string_write` |

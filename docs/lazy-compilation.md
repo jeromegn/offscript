@@ -24,8 +24,8 @@ are historical; their dated results precede the current linked-script API.
 ## Deployment model
 
 A browser runs a page on QuickJS-in-Wasm at once, compiles the page's
-scripts with Ferroscript in the background and caches the results. A later
-visit runs on Ferroscript only if all of the page's external scripts are
+scripts with Offscript in the background and caches the results. A later
+visit runs on Offscript only if all of the page's external scripts are
 cached (a realm cannot mix engines). Its inline scripts, small and different
 on each visit, are compiled at load time, and `eval`/`Function` need the
 run-time compiler. Budgets: under 1 s for most scripts, and as little memory
@@ -44,9 +44,9 @@ So the paths that matter are:
 ## Measurements
 
 Setup: a shared 32-CPU host with other work running, two pinned CPUs
-(`taskset -c 20,21`) and a 14 GiB memory limit; Ferroscript at trunk
+(`taskset -c 20,21`) and a 14 GiB memory limit; Offscript at trunk
 `da60ece` plus this prototype, shipping options, warm runtime cache.
-`FERROSCRIPT_LOAD_TIMINGS=1` prints each phase's time and the process's
+`OFFSCRIPT_LOAD_TIMINGS=1` prints each phase's time and the process's
 resident memory, split into anonymous and file-backed pages (mapped native
 code is file-backed: shared between processes through the page cache and
 reclaimable), and the peak. Times are from process start. Without a DOM the
@@ -59,7 +59,7 @@ completes its top level; `webcomponents-sd.js` and
 
 ### Cold and cached loads
 
-| Script | Size | Cold: Ferroscript | Cold: Wasmtime | Cold peak RSS | Cached: total | Cached: peak RSS (anon) |
+| Script | Size | Cold: Offscript | Cold: Wasmtime | Cold peak RSS | Cached: total | Cached: peak RSS (anon) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `base.js` (player) | 2,659 KB | 26.2 s | 35.6 s | 10.8 GiB | 114–232 ms | 55–79 MiB (19.0) |
 | `inline0.js` | 761 KB | 0.19 s | 0.18 s | 125 MiB | 25 ms | 22 MiB (5.8) |
@@ -91,7 +91,7 @@ file-backed: the executable and the pages of native code that ran.
 
 ### Per-page fixed memory
 
-`FERROSCRIPT_LOAD_PAGES=N` runs the program in N stores of one process, all
+`OFFSCRIPT_LOAD_PAGES=N` runs the program in N stores of one process, all
 kept alive, as N pages would be:
 
 | Program | Per extra page: anon RSS | Time | Runtime linear memory | Table elements |
@@ -111,7 +111,7 @@ its top level creates.
 
 ### What runs at load
 
-`FERROSCRIPT_PROBE_FUNCTIONS=<file>` (`src/function_probe.rs`, a measurement
+`OFFSCRIPT_PROBE_FUNCTIONS=<file>` (`src/function_probe.rs`, a measurement
 aid) makes every source function report its first call:
 
 | Script | Functions | Ran at load | Text of functions that never ran |
@@ -138,7 +138,7 @@ measured the same way. It still completes its top level:
 
 | `base.js` | Eager (today) | Load-time code only |
 | --- | ---: | ---: |
-| Cold: Ferroscript | 26.2 s | 18.0 s |
+| Cold: Offscript | 26.2 s | 18.0 s |
 | Cold: Wasmtime | 35.6 s | 15.7 s |
 | Cold: peak RSS | 10.8 GiB | 5.0 GiB |
 | Unit / native code | 15.3 / 93.5 MB | 5.6 MB / — |
@@ -149,10 +149,10 @@ measured the same way. It still completes its top level:
 
 ### Conclusions
 
-1. **The cache is what makes Ferroscript viable for pages.** A cached
+1. **The cache is what makes Offscript viable for pages.** A cached
    `base.js` visit takes 0.12–0.23 s from process start and 19 MiB of
    anonymous memory; every smaller script takes under 15 ms. It needs no
-   Ferroscript compiler at all.
+   Offscript compiler at all.
 2. **Lazy compilation does not help inline scripts.** Their code is top-level
    statements and data (`inline0.js` is mostly one `ytcfg.set({...})`
    literal); 0.06–0.38 s cold, within budget. What helps them is faster
@@ -185,7 +185,7 @@ configuration (Wasmtime version and settings, which
 | --- | --- | --- |
 | runtime native code | runtime id, engine hash | one per browser build; shared by every page |
 | script native code | source hash, compiler build, options, engine hash | what a cached visit maps |
-| script unit (optional) | source hash, compiler build, options | Wasm, to remake native code after an engine change without Ferroscript |
+| script unit (optional) | source hash, compiler build, options | Wasm, to remake native code after an engine change without Offscript |
 
 A cached visit looks up native code by the source hash directly, so it never
 reads, hashes or holds the unit's Wasm (in the prototype, checking the
@@ -204,7 +204,7 @@ origin (or by the script's URL) as it does its HTTP cache.
 /// What identifies compiled code. Every field is part of the key.
 pub struct CodeKey {
     pub source: [u8; 32],     // SHA-256 of the script text
-    pub compiler: CompilerId, // Ferroscript build, which fixes the runtime id
+    pub compiler: CompilerId, // Offscript build, which fixes the runtime id
     pub options: u32,         // JavascriptOptions bits
     pub engine: u64,          // Engine::precompile_compatibility_hash
 }
@@ -218,13 +218,13 @@ pub trait CodeStore {
 }
 
 // Background: compile, then precompile, then store.
-let unit = ferroscript::units::compile_script(source, options)?;
+let unit = offscript::units::compile_script(source, options)?;
 let native = engine.precompile_module(&unit.wasm)?;
 code_store.store(&key, &native);
 
 // A cached visit: map, instantiate, run.
 let module = unsafe { wasmtime::Module::deserialize_open_file(&engine, file)? };
-let (runtime, unit) = ferroscript::units::instantiate(&mut store, &linker, &runtime_module, &module)?;
+let (runtime, unit) = offscript::units::instantiate(&mut store, &linker, &runtime_module, &module)?;
 ```
 
 The browser keeps each script's text itself and answers the units'
@@ -259,7 +259,7 @@ page (below), now:
 
 1. maps the program's native code by its scripts' hashes
    (`run_cached_program`, `units::cached_program_module`) and runs it: no
-   parsing, checking, Ferroscript or Wasmtime compilation;
+   parsing, checking, Offscript or Wasmtime compilation;
 2. otherwise compiles it (`units::compile_program_cached`, which keeps the
    unit's Wasm by the same key), and stores its native code by that key and
    by Wasm hash (`units::cached_module_for`).
@@ -289,11 +289,11 @@ order, interleaved with inline scripts compiled at load.
 
    | Export | |
    | --- | --- |
-   | `ferroscript.page.start` | link the unit, start the runtime |
-   | `ferroscript.page.script(k) -> i32` | run script k, then a microtask checkpoint; an uncaught exception is reported as `run` reports one, counted, and returns 1 |
-   | `ferroscript.page.inline(length) -> i32` | run an inline script whose UTF-16 text the host wrote at the runtime's scratch offset: compiled now as a dynamic unit (`DynamicKind::Script`), not cached; then a checkpoint |
-   | `ferroscript.page.finish` | the event loop (thenables, timers, polling) |
-   | `ferroscript.page.scripts`, `ferroscript.page.failures` | globals: the script count, the scripts that threw |
+   | `offscript.page.start` | link the unit, start the runtime |
+   | `offscript.page.script(k) -> i32` | run script k, then a microtask checkpoint; an uncaught exception is reported as `run` reports one, counted, and returns 1 |
+   | `offscript.page.inline(length) -> i32` | run an inline script whose UTF-16 text the host wrote at the runtime's scratch offset: compiled now as a dynamic unit (`DynamicKind::Script`), not cached; then a checkpoint |
+   | `offscript.page.finish` | the event loop (thenables, timers, polling) |
+   | `offscript.page.scripts`, `offscript.page.failures` | globals: the script count, the scripts that threw |
    | `wasi:cli/run` | start, every script in order, finish |
 
    Hosts call `host::run_page` with the external scripts and their order
@@ -301,7 +301,7 @@ order, interleaved with inline scripts compiled at load.
    (`units::run_inline_script` writes and runs one inline script). The page
    is cached under the hash of its external scripts' hashes in order, so
    any change to any of them recompiles the whole page unit. The CLI runs a
-   page as `ferroscript run a.js --inline b.js c.js`: every positional script
+   page as `offscript run a.js --inline b.js c.js`: every positional script
    is external, `--inline` ones are compiled when their turn comes.
 
    A YouTube watch page's scripts this way (the shim, `scheduler.js`,
@@ -401,7 +401,7 @@ Two fixes came with it: a script unit's functions report their source text
 again (Script-kind units showed CreateDynamicFunction's
 `function anonymous(...)` wrapper, which also broke `toString` of functions
 created by `$262.evalScript`), dynamic units export their table link
-(`ferroscript.dynamic.link`) so a host can link a unit and run it later,
+(`offscript.dynamic.link`) so a host can link a unit and run it later,
 and a dynamic source that does not fit in the runtime's 35 KB scratch area
 (an eval string, an inline script) is staged at the end of memory rather
 than over whatever lies above the scratch area, which is where units' data
@@ -411,14 +411,14 @@ inline script's text is likewise written by the host at the end of memory.
 ## Lazy compilation
 
 Status: an opt-in experiment, for one JavaScript script run as a program
-unit: `ferroscript run --lazy script.js`, `ferroscript compile --link
+unit: `offscript run --lazy script.js`, `offscript compile --link
 runtime --lazy` (for measuring the compile; the output needs the cached
 descriptors below), and `units::compile_program_lazy` /
-`host::run_lazy_program` for hosts. `FERROSCRIPT_LAZY=1` compiles every
+`host::run_lazy_program` for hosts. `OFFSCRIPT_LAZY=1` compiles every
 program unit lazily that is compiled and run in the same process (the CLI's
 `run`, the Test262 batch executor, the library's tests): a test
 configuration. Pages, linked script units, modules and dynamic units stay
-eager. The separate `FERROSCRIPT_LAZY_EVAL=1` native-only experiment can defer
+eager. The separate `OFFSCRIPT_LAZY_EVAL=1` native-only experiment can defer
 eligible eval bodies; see [native-lazy-eval.md](native-lazy-eval.md). Code:
 `src/lazy.rs` (selection, descriptors, the runtime's helpers,
 the descriptor cache format), `vendor/jawsm/src/lazy.rs` (stubs, the batch
@@ -448,10 +448,10 @@ stays eager when
   expression passed to one (UMD's factory);
 - it is a method whose computed name contains `yield`, `await`, `super`,
   `new.target` or a private name (the name is part of the method's text);
-- a profile says it ran at load (`FERROSCRIPT_LAZY_EAGER=<file>`, `line
-  column` per function, from a `FERROSCRIPT_PROBE_FUNCTIONS` run by
+- a profile says it ran at load (`OFFSCRIPT_LAZY_EAGER=<file>`, `line
+  column` per function, from a `OFFSCRIPT_PROBE_FUNCTIONS` run by
   `scripts/lazy-eager-list.py`), or it is shorter than
-  `FERROSCRIPT_LAZY_MIN_BYTES` (0 by default);
+  `OFFSCRIPT_LAZY_MIN_BYTES` (0 by default);
 - or the translator finds it inside a context a batch cannot reproduce:
   an arrow capturing a derived constructor's `this` (base.js: 502), `with`,
   a field initializer or static block, eval code, modules, type hints
@@ -522,7 +522,7 @@ names resolve to (`store_names`). base.js has 19,950 free names over its
 ### Batches
 
 Deferred functions are grouped in source order, about 64 KB of text per
-batch (`FERROSCRIPT_LAZY_BATCH_BYTES`). The first call of any function in
+batch (`OFFSCRIPT_LAZY_BATCH_BYTES`). The first call of any function in
 a batch compiles the batch as a dynamic unit against the running store
 (`dynamic::compile_lazy` on the host, `units::compile_lazy_unit`): each
 function's text, read from the registered script text, wrapped as `(…)` or
@@ -536,7 +536,7 @@ unit's top level creates a `Function` for each body and installs it
 (`fs_lazy_install`); the unit runs a program unit's late passes too
 (function splitting, cleanup, landing pads, so plain bodies count their
 calls). It is compiled with Wasmtime's quick tier, as code a program waits
-for is (`FERROSCRIPT_LAZY_TIER=full` for the full one).
+for is (`OFFSCRIPT_LAZY_TIER=full` for the full one).
 
 ### Descriptors and the cache
 
@@ -575,13 +575,13 @@ themselves are not cached.
   (per store), a new RegExp per evaluation.
 - **Failure**: a batch that cannot be compiled (a name a map interned under
   a local key, docs/runtime-split.md, or a bug) throws a TypeError at the
-  call ("Lazy compilation of this function failed"); `FERROSCRIPT_LAZY_STATS=1`
+  call ("Lazy compilation of this function failed"); `OFFSCRIPT_LAZY_STATS=1`
   reports the reason.
 
 Two bugs this found on trunk: a concise arrow body ending in a regular
 expression or a template with substitutions had its text cut short for
 `toString` (`a => /x/` printed `a => /`); fixed in the vendored parser
-(`vendor/boa-parser/FERROSCRIPT.md`, `tests/js/function-tostring-concise-arrows.js`).
+(`vendor/boa-parser/OFFSCRIPT.md`, `tests/js/function-tostring-concise-arrows.js`).
 And dynamic units (eval, `Function`) never run the landing-pad pass, so a
 plain function they create does not count its calls: unbounded recursion in
 eval code traps with "call stack exhausted" instead of throwing a
@@ -597,7 +597,7 @@ whole process and repeat within 0.1%; times and peaks are one run each, so
 read them as indicative. Scripts are run after the DOM shim
 (`cat dom-shim.js X.js`), as above; webcomponents-sd.js stops partway with
 the same error eager and lazy. "Profile" defers everything but the
-functions a `FERROSCRIPT_PROBE_FUNCTIONS` run saw run at load.
+functions a `OFFSCRIPT_PROBE_FUNCTIONS` run saw run at load.
 
 First visit (cold: nothing cached; our compiler, then Wasmtime, then the
 top level, which compiles batches as their functions are first called):
@@ -654,7 +654,7 @@ three runs after a first one):
 | | lazy | 125–137 ms | 1.46 G | 53–55 MiB | 103 MiB | 1 |
 | | profile | 8 ms | 52.5 M | 4.2 MiB | 24 MiB | 0 |
 
-Per page (`FERROSCRIPT_LOAD_PAGES=8`, cached, base.js): each further store
+Per page (`OFFSCRIPT_LOAD_PAGES=8`, cached, base.js): each further store
 costs 8.8 MiB of anonymous memory eager and 7.45 MiB with the profile
 (file-backed native code 55 against 41 MiB, shared), and about 26 ms either
 way. A lazy store without a profile pays its batches again: 3.2 s and about
@@ -679,7 +679,7 @@ from 18.3 G to 4.41 G (its compile from 781 ms of ours and 504 ms of
 Wasmtime's to 239 and 136 ms).
 
 The quick tier costs nothing measurable there: with the full tier
-(`FERROSCRIPT_LAZY_TIER=full`) acorn's iteration is 10.85 G and
+(`OFFSCRIPT_LAZY_TIER=full`) acorn's iteration is 10.85 G and
 babel-parser's 22.24 G, while its batches take 30–60% longer to compile.
 Wall times on the loaded host moved by up to 2x between runs of the same
 binary; instructions did not.

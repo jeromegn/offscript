@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript_with_options, execute_javascript, JavascriptOptions};
+use offscript::{compile_javascript_with_options, execute_javascript, JavascriptOptions};
 
 fn run_both(source: &str, output: &str) {
     for optimize_bindings in [false, true] {

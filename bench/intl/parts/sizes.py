@@ -12,17 +12,17 @@ for name,commit in stages:
  subprocess.run(['git','checkout','--detach',commit],cwd=worktree,check=True,stdout=subprocess.DEVNULL)
  revision=subprocess.check_output(['git','rev-parse','HEAD'],cwd=worktree,text=True).strip();results[name]={'revision':revision}
  for mode in ('default','all'):
-  command=['systemd-run','--user','--scope','-q','-p','MemoryMax=24G','-p','MemorySwapMax=0','--','timeout','1800','scripts/agent-cargo.sh','build','--bin','ferroscript']
+  command=['systemd-run','--user','--scope','-q','-p','MemoryMax=24G','-p','MemorySwapMax=0','--','timeout','1800','scripts/agent-cargo.sh','build','--bin','offscript']
   if mode=='all':command+=['--features','intl-all-locales']
   with (logs/f'{name}-{mode}-build.log').open('w') as log:subprocess.run(command,cwd=worktree,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=1850)
   # These output identities are recorded by the preceding round's size
   # measurements for the same pinned compiler/profile/features. Assert the
   # expected size class, rather than guessing from modification timestamps.
-  directory='ferroscript-intl-host-e9abc872959c0575' if mode=='all' else 'ferroscript-intl-host-7dc8e933cece3c9e'
+  directory='offscript-intl-host-e9abc872959c0575' if mode=='all' else 'offscript-intl-host-7dc8e933cece3c9e'
   blob=worktree/'target/test262/build'/directory/'out/intl-data.bin'
   assert (blob.stat().st_size>10_000_000)==(mode=='all')
-  binary=worktree/'target/test262/ferroscript';auxiliary=worktree/'crates/intl-host/data/locale-aliases.txt';aux_bytes=auxiliary.stat().st_size if auxiliary.exists() else 0
+  binary=worktree/'target/test262/offscript';auxiliary=worktree/'crates/intl-host/data/locale-aliases.txt';aux_bytes=auxiliary.stat().st_size if auxiliary.exists() else 0
   results[name][mode]={'data':blob.stat().st_size+aux_bytes+(756 if 'LocaleDirectionality' in (worktree/'crates/intl-host/lib.rs').read_text() else 0),'baked_direction':756 if 'LocaleDirectionality' in (worktree/'crates/intl-host/lib.rs').read_text() else 0,'blob':blob.stat().st_size,'auxiliary':aux_bytes,'binary':binary.stat().st_size,'blob_path':str(blob)}
 
-  if name in ('base','review'):shutil.copy2(binary,logs/(f'ferro-base-{mode}' if name=='base' else f'ferro-{mode}'))
+  if name in ('base','review'):shutil.copy2(binary,logs/(f'offscript-base-{mode}' if name=='base' else f'offscript-{mode}'))
   print(name,mode,results[name][mode],flush=True);out.write_text(json.dumps(results,indent=2)+'\n')

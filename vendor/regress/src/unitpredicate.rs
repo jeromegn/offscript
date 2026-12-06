@@ -1,4 +1,4 @@
-//! Ferroscript: start predicates over UTF-16 code units.
+//! Offscript: start predicates over UTF-16 code units.
 //!
 //! The UTF-16 executor cannot use the byte-oriented start predicates, so it
 //! tried a match at every position. This computes, from the IR, what the

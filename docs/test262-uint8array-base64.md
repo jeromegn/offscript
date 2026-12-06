@@ -9,12 +9,12 @@ On the pinned full method directory, matched 36-variant reports improved
 from 2 passes to 34. The baseline's two passes were TypeError expectations
 that happened to pass when the method was absent. All 32 core variants pass;
 the remaining two failures depend on the immutable ArrayBuffer proposal,
-which Ferro does not implement. Reports:
-`/data/ferro-setfrombase64-baseline` and `/data/ferro-setfrombase64-candidate`.
+which Offscript does not implement. Reports:
+`/data/offscript-setfrombase64-baseline` and `/data/offscript-setfrombase64-candidate`.
 The integrated 559-variant stratified sample improved from 433 to 435 passes,
 with the two `setFromBase64/results.js` variants changing to pass and all
 other statuses unchanged. This is not an overall conformance rate; the report
-is `/data/ferro-base64-integrated-sample-559`.
+is `/data/offscript-base64-integrated-sample-559`.
 
 The decoder creates a temporary Wasm byte array with capacity bounded by
 `min(target length, floor(3 * input UTF-16 length / 4))`, avoiding a
@@ -39,7 +39,7 @@ They validate options in observable order and respect view offsets and backing
 buffer changes made by option getters. Decoding performs a validation/count
 pass, then writes directly into an exact-sized result buffer without a second
 full-size temporary buffer. It creates a small decode result record for each
-pass. Encoding allocates one exactly sized UTF-16 backing array; Ferro currently
+pass. Encoding allocates one exactly sized UTF-16 backing array; Offscript currently
 stores each code unit in four bytes. The existing `setFromBase64` path retains
 its bounded scratch buffer and bulk copy.
 
@@ -50,7 +50,7 @@ unsupported immutable ArrayBuffer proposal. The fixed core and Annex B sample
 remained at 462/559 passes with no status changes; it is a regression check,
 not overall ECMAScript coverage.
 
-A Ferro-only guest-timed probe used precompiled Wasm, two warmups and three
+A Offscript-only guest-timed probe used precompiled Wasm, two warmups and three
 alternating measured pairs. For existing `setFromBase64`, 100 calls on 4 KiB
 inputs measured 4–5 ms on both versions; 20 calls on 64 KiB inputs measured
 12–13 ms before and 13–14 ms after. Checksums and byte checks matched; the

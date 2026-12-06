@@ -49,17 +49,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferroscript-intl-probe"
-version = "0.1.0"
-dependencies = [
- "dlmalloc",
- "icu_locale_core",
- "icu_provider",
- "icu_segmenter",
- "writeable",
-]
-
-[[package]]
 name = "icu_collections"
 version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -170,6 +159,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "offscript-intl-probe"
+version = "0.1.0"
+dependencies = [
+ "dlmalloc",
+ "icu_locale_core",
+ "icu_provider",
+ "icu_segmenter",
+ "writeable",
 ]
 
 [[package]]

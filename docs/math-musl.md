@@ -1,7 +1,7 @@
 # Math results match musl libm
 
 Bowser runs QuickJS-NG on wasi-libc. The user's browser therefore computes
-`Math` results with musl libm, and a page must see the same bits on Ferroscript
+`Math` results with musl libm, and a page must see the same bits on Offscript
 and on Bowser on every platform. This document records the reference and the
 provenance of the code that reproduces it.
 
@@ -60,7 +60,7 @@ differed on 164 of the 2000 cbrt samples in the first corpus.
 
 Reference: the wasi-libc math sources compiled natively with gcc 15.2
 (`-O2 -std=c99 -fno-builtin -ffp-contract=off`), against wasi-libc's own internal
-headers. Candidate: `Math[fn]` in Ferroscript, with inputs and outputs as raw
+headers. Candidate: `Math[fn]` in Offscript, with inputs and outputs as raw
 IEEE bits, so no number formatting is involved. NaN results are compared as NaN.
 
 | Corpus | Lines | Result |
@@ -76,7 +76,7 @@ the musl 1.2.3 reference on every line, so the two musl versions have the same
 results for these functions.
 
 The ts-hints differential still reports three `Number.prototype.toString(0.5)`
-lines in radix 2 where Ferroscript prints one digit more than QuickJS-NG. That is
+lines in radix 2 where Offscript prints one digit more than QuickJS-NG. That is
 number formatting, not Math.
 
 ## Regenerating the tables

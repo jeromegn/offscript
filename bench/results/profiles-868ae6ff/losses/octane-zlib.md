@@ -8,7 +8,7 @@
 | 5.53 | Wasm | `fs_unboxed_fs_bit_or_6` |
 | 5.52 | Wasm | `ToNumber` |
 | 4.54 | Wasm | `fs_scalar_body_a8-1` |
-| 3.76 | ferroscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
+| 3.76 | offscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
 | 3.73 | Wasm | `fs_box_number` |
 | 2.98 | Wasm | `fs_bit_or` |
 | 2.85 | Wasm | `fs_element_split_index` |
@@ -17,20 +17,20 @@
 | 1.73 | Wasm | `fs_set_numeric_number` |
 | 1.50 | Wasm | `fs_unboxed_fs_bit_or_2` |
 | 1.49 | Wasm | `fs_scalar_body_a6-1` |
-| 1.45 | ferroscript | `<regalloc2::ion::data_structures::Env<cranelift::machinst::vcode::VCode<cranelift::isa::pulley_shared::inst::InstAndKind` |
+| 1.45 | offscript | `<regalloc2::ion::data_structures::Env<cranelift::machinst::vcode::VCode<cranelift::isa::pulley_shared::inst::InstAndKind` |
 | 1.43 | Wasm | `fs_set_numeric_index` |
 | 1.33 | Wasm | `add` |
 | 1.31 | Wasm | `cast_ref_to_i32_bool` |
 | 1.05 | Wasm | `fs_pair_add_ns_value` |
 | 1.01 | Wasm | `fs_scalar_body_bc-1` |
 | 0.99 | Wasm | `fs_get_numeric_index` |
-| 0.89 | ferroscript | `<hashbrown::map::HashMap<regalloc2::ion::data_structures::LiveBundleIndex, (), core::hash::BuildHasherDefault<rustc_hash` |
-| 0.80 | ferroscript | `<wasmtime::runtime::type_registry::RegisteredType>::try_root` |
-| 0.80 | ferroscript | `<alloc::collections::btree::map::BTreeMap<regalloc2::ion::data_structures::LiveRangeKey, regalloc2::ion::data_structures` |
+| 0.89 | offscript | `<hashbrown::map::HashMap<regalloc2::ion::data_structures::LiveBundleIndex, (), core::hash::BuildHasherDefault<rustc_hash` |
+| 0.80 | offscript | `<wasmtime::runtime::type_registry::RegisteredType>::try_root` |
+| 0.80 | offscript | `<alloc::collections::btree::map::BTreeMap<regalloc2::ion::data_structures::LiveRangeKey, regalloc2::ion::data_structures` |
 | 0.80 | Wasm | `get_property_or_array_value` |
 | 0.72 | Wasm | `fs_bit_ushr` |
 | 0.72 | libc.so.6 | `__memmove_avx512_unaligned_erms` |
 | 0.67 | Wasm | `fs_scalar_body_a3-1` |
-| 0.66 | ferroscript | `<wasmtime::runtime::type_registry::RegisteredType as core::ops::drop::Drop>::drop` |
+| 0.66 | offscript | `<wasmtime::runtime::type_registry::RegisteredType as core::ops::drop::Drop>::drop` |
 
 Wasm code: 74.9% of samples; the rest is native code in the host (Wasmtime runtime, libc).

@@ -34,9 +34,9 @@ for name, iterations in gate.ITERATIONS.items():
         for label in counts:
             binary = getattr(a, label).resolve()
             runtime = getattr(a, label + '_runtime').resolve()
-            env = dict(os.environ, FERROSCRIPT_PRECOMPILED_DIR=str(runtime),
-                       FERROSCRIPT_CACHE_DIR=str(a.out.resolve() / label / 'cache'),
-                       TMPDIR=str(a.out.resolve()), FERROSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1')
+            env = dict(os.environ, OFFSCRIPT_PRECOMPILED_DIR=str(runtime),
+                       OFFSCRIPT_CACHE_DIR=str(a.out.resolve() / label / 'cache'),
+                       TMPDIR=str(a.out.resolve()), OFFSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1')
             cmd = [str(binary), 'run', str(source)]
             prime = subprocess.run(['taskset', '-c', a.cpu, *cmd], env=env, capture_output=True, text=True, timeout=600)
             if prime.returncode or gate.DRIVER_DONE not in prime.stdout:

@@ -42,15 +42,15 @@ module loses its `regex_engine::FUNCTION_PREFIX` exports (the placeholder
 memory and the stubs), so `regex_engine::link` leaves it unchanged on every
 path, including the allocation-counting and HTTP profiling paths that
 re-encode WAT. Its engine stubs throw "RegExp engine not linked; this is a
-Ferroscript bug" if a RegExp is created anyway, so unsoundness shows up as a
+Offscript bug" if a RegExp is created anyway, so unsoundness shows up as a
 clear error rather than a trap on the empty placeholder memory.
 
 The WAT starts with `;; RegExp engine: linked (Auto)` or `omitted`.
-`FERROSCRIPT_REGEXP_REASONS=1` prints the reasons, with examples of the
+`OFFSCRIPT_REGEXP_REASONS=1` prints the reasons, with examples of the
 property keys that could not be proven harmless:
 
 ```text
-ferroscript: RegExp use: computed property read; keys: index
+offscript: RegExp use: computed property read; keys: index
 ```
 
 ## What reaches the engine
@@ -213,7 +213,7 @@ The remaining assumptions, each checked when this was written:
   anyway; whole modules throw from `Function` and have no `eval`. If
   `agent/runtime-eval` renames its global or entry, it should use
   `backend::DYNAMIC_COMPILER_GLOBAL` and `DYNAMIC_COMPILE_FUNCTION`.
-- `typeof globalThis` is `"undefined"` in Ferroscript today, which happens to
+- `typeof globalThis` is `"undefined"` in Offscript today, which happens to
   stop `__fsSpeciesConstructor` from using `globalThis` as a constructor
   holder; the analysis does not rely on that.
 
@@ -268,7 +268,7 @@ as keys.
 ## Soundness run
 
 The full shipping-configuration selection (91,698 core and Annex B
-variants), compiled as whole modules (`FERROSCRIPT_UNITS=0`, since units
+variants), compiled as whole modules (`OFFSCRIPT_UNITS=0`, since units
 always link the engine) in 32-case batches with `auto`, eight jobs, 33
 minutes:
 
@@ -291,6 +291,6 @@ minutes:
 regular expression literals; the reflection, computed-key and dynamic-code
 rules are shared, so a program that needs one engine only because of an
 unprovable key needs both. `JavascriptOptions::normalizer`, `--normalizer`,
-`FERROSCRIPT_NORMALIZER_REASONS` and the `;; Unicode normalizer:` WAT header
+`OFFSCRIPT_NORMALIZER_REASONS` and the `;; Unicode normalizer:` WAT header
 mirror the RegExp ones, and a runtime for script units, the REPL and any
 module that can compile source at run time always link both engines.

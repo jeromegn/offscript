@@ -10,7 +10,7 @@ with open(a.out,'w',buffering=1) as out:
    for suffix in ['0','n']:
     name=f'encode-ascii-{shape}.{suffix}.js';cache=Path('target/generic-loop/cache')/label/'native'/name
     if not cache.exists():raise RuntimeError('populate private cache first')
-    env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(cache.resolve()),FERROSCRIPT_TIMINGS='1',FERROSCRIPT_LOAD_TIMINGS='1')
+    env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(cache.resolve()),OFFSCRIPT_TIMINGS='1',OFFSCRIPT_LOAD_TIMINGS='1')
     for rep in range(2):
      r=subprocess.run(['timeout','180','taskset','-c','22',str(Path(binary).resolve()),'run','target/generic-loop/drivers/'+name],env=env,capture_output=True,text=True,check=True)
      if rep==0:continue

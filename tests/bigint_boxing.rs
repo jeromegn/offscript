@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript_with_options, execute_javascript, JavascriptOptions};
+use offscript::{compile_javascript_with_options, execute_javascript, JavascriptOptions};
 
 #[test]
 fn bigint_wrappers_and_builtin_methods_preserve_brand_and_radix() {

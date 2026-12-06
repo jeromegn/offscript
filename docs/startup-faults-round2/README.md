@@ -27,9 +27,9 @@ it after warming: native cache identities include executable metadata.
 The basename `baseline` lets the attribution parser recognize the target.
 
 ```sh
-scripts/agent-cargo.sh rustc --release --locked --offline --features test262-cache --bin ferroscript
+scripts/agent-cargo.sh rustc --release --locked --offline --features test262-cache --bin offscript
 mkdir -p target/startup-faults-round2/bin/repro
-cp target/release/ferroscript target/startup-faults-round2/bin/repro/baseline
+cp target/release/offscript target/startup-faults-round2/bin/repro/baseline
 python3 docs/startup-faults-round2/measure.py --binary target/startup-faults-round2/bin/repro/baseline --label repro --variants old,fresh,mapped,all,populate --prepare
 python3 docs/startup-faults-round2/prime.py repro target/startup-faults-round2/bin/repro/baseline
 python3 docs/startup-faults-round2/measure.py --binary target/startup-faults-round2/bin/repro/baseline --label repro --variants old,fresh,mapped,all,populate --reps 31
@@ -49,7 +49,7 @@ same warmed cache. `--kind full` adds strace and short user stacks;
 `--kind faults` uses sparse deeper stacks. `--kind joint --cpu-only --quiet`
 uses range-only logging, every software fault, and kernel-cycle samples with
 fixed periods varied between recordings. `--old` disables the optimizations.
-`--kind phases` records phase smaps; adding `FERROSCRIPT_LOAD_CLEAR_REFS=1`
+`--kind phases` records phase smaps; adding `OFFSCRIPT_LOAD_CLEAR_REFS=1`
 provides reference upper bounds. Heavy smaps/export enumeration belongs only
 in untimed diagnostics, never in a kernel-cost total or RSS timing pass.
 

@@ -1,8 +1,8 @@
 # Eval-only tier 0: release validation
 
 This validates the existing opt-in implementation at `1fa5910c`; no execution
-default changes. Use `ferroscript run --eval-tier0 file.js` or
-`FERROSCRIPT_EVAL_TIER0=1`. Supported eval and Function-constructor bodies begin
+default changes. Use `offscript run --eval-tier0 file.js` or
+`OFFSCRIPT_EVAL_TIER0=1`. Supported eval and Function-constructor bodies begin
 in tier 0 and promote through bounded background workers. Ordinary scripts
 keep their existing compilation policy. See [the contract](eval-tier0-policy.md).
 
@@ -12,7 +12,7 @@ Own release binary: SHA-256
 `5a2c2a3349ee3ed71004ffe38fe67f4367cb7b38461265da6bde5dc4f80d9a43`.
 The wrapper's `build --release` conflicts with its hard-coded test262 profile;
 the build uses its existing `rustc --release --locked --offline --bin
-ferroscript` passthrough under build.0, a 4 GiB scope and four jobs. No build
+offscript` passthrough under build.0, a 4 GiB scope and four jobs. No build
 script, profile, target-directory or compiler-wrapper setting changes.
 
 Every binary/configuration primes its runtime untimed. Cold drops unit caches
@@ -105,9 +105,9 @@ including in shared-cache controls; zlib adds 14.082% with asynchronous
 publication variability. Thus all-other-score flatness is not established.
 
 Follow-up configuration fix `4309981f` adds
-`FERROSCRIPT_EVAL_TIER_THRESHOLD=2|32|inf|0`. It reads the threshold once per
+`OFFSCRIPT_EVAL_TIER_THRESHOLD=2|32|inf|0`. It reads the threshold once per
 Store, uses the existing field, and leaves ordinary-script selection alone.
-`FERROSCRIPT_TIER_THRESHOLD` retains its existing global forcing behavior.
+`OFFSCRIPT_TIER_THRESHOLD` retains its existing global forcing behavior.
 Exploratory files under `thresholds/` used that global setting and are **not
 eval-only tuning measurements**; do not pool them with the primary study.
 The isolated control's seven CLI fixtures pass at 2 and inf, plus zero and
@@ -146,7 +146,7 @@ median, so do not treat a single asynchronous instruction count as constant.
 The synchronous path also reuses compiler-thread state. These controls do not
 attribute the whole gap to publication, justify replacing the background
 policy, or measure its impact on interactive latency. Existing
-`FERROSCRIPT_TIER_ASYNC=0` selects that diagnostic; defaults remain unchanged.
+`OFFSCRIPT_TIER_ASYNC=0` selects that diagnostic; defaults remain unchanged.
 Raw isolated controls: `eval-thresholds/`; direct scope/constructor receipts:
 `release-semantics-{2,inf}.log`; repeated zlib: `repeat-zlib.json`.
 
@@ -207,7 +207,7 @@ not eliminated. Trace phase times are diagnostic and excluded from timings.
 
 Parsing, bytecode construction, name placement, interpreter dispatch and
 unsupported/hot native compilation remain. Long active loops have no on-stack
-replacement. This experiment does not make Ferroscript beat QuickJS on all
+replacement. This experiment does not make Offscript beat QuickJS on all
 axes: fixed CodeLoad instructions, memory and startup still trail it.
 
 Recommendation: **keep the policy opt-in**. CodeLoad and JSON/template eval

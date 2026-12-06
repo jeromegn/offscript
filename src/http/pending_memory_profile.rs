@@ -42,9 +42,9 @@ fn save(file: &mut std::fs::File, report: &Value) {
 }
 
 #[test]
-#[ignore = "explicit pending-request memory diagnostic; requires FERROSCRIPT_HTTP_ACTIVE_REPORT"]
+#[ignore = "explicit pending-request memory diagnostic; requires OFFSCRIPT_HTTP_ACTIVE_REPORT"]
 fn suspended_gateway_census() {
-    let path = std::env::var_os("FERROSCRIPT_HTTP_ACTIVE_REPORT").expect("output path required");
+    let path = std::env::var_os("OFFSCRIPT_HTTP_ACTIVE_REPORT").expect("output path required");
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

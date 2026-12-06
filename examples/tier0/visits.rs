@@ -1,7 +1,7 @@
 //! Store lifecycle and manual compiler worker shared with the page-host corpus.
 use super::support::{Host, error};
 use anyhow::{Result, ensure};
-use ferroscript::{
+use offscript::{
     embedding as e,
     units::{self, Variant},
 };
@@ -173,17 +173,17 @@ pub(super) fn store_with_options(
     engine: &Engine,
     module: &Module,
     linker: &Linker<Host>,
-    options: ferroscript::JavascriptOptions,
+    options: offscript::JavascriptOptions,
 ) -> Result<(Store<Host>, Instance)> {
     let mut store = Store::new(
         engine,
         Host {
-            disk_cache: std::env::var_os("FERROSCRIPT_VISIT_DISK_ONLY").is_some(),
+            disk_cache: std::env::var_os("OFFSCRIPT_VISIT_DISK_ONLY").is_some(),
             ..Host::default()
         },
     );
     store.set_epoch_deadline(1);
-    ferroscript::configure_gc_heap(&mut store);
+    offscript::configure_gc_heap(&mut store);
     let rt = linker.instantiate(&mut store, module).map_err(error)?;
     e::enable_dynamic(&mut store, rt, Variant::Browser, options)?;
     store.data_mut().state.enable_lazy_profiling(true);

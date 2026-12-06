@@ -576,7 +576,7 @@ mod tests {
             crate::run_program(&compile(source, engine).wasm, Default::default()).unwrap()
         };
         assert_eq!(run(RegExpEngine::Auto).trim(), "aa");
-        assert_eq!(run(RegExpEngine::Never).trim(), "RegExp engine not linked; this is a Ferroscript bug");
+        assert_eq!(run(RegExpEngine::Never).trim(), "RegExp engine not linked; this is an Offscript bug");
     }
 
     /// A module that can compile source at run time carries the engine
@@ -784,7 +784,7 @@ mod tests {
             let header = if linked { ";; Temporal: linked" } else { ";; Temporal: omitted" };
             assert!(artifact.wat.contains(header), "{source}");
             assert_eq!(artifact.wat.contains("fs-temporal:"), linked, "{source}");
-            assert_eq!(artifact.wat.contains("ferroscript:temporal"), linked, "{source}");
+            assert_eq!(artifact.wat.contains("offscript:temporal"), linked, "{source}");
         }
     }
 
@@ -871,7 +871,7 @@ mod tests {
         let source = "try { print('e\\u0301'.normalize() === '\\u00e9'); } catch (e) { print(e.message); }";
         let run = |choice| crate::run_program(&compile(source, choice).wasm, Default::default()).unwrap();
         assert_eq!(run(Normalizer::Auto).trim(), "true");
-        assert_eq!(run(Normalizer::Never).trim(), "Unicode normalizer not linked; this is a Ferroscript bug");
+        assert_eq!(run(Normalizer::Never).trim(), "Unicode normalizer not linked; this is an Offscript bug");
         // The regex engine still works without the normalizer.
         let source = "print(new RegExp('a+').exec('baa')[0]);";
         assert_eq!(

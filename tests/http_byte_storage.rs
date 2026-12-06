@@ -2,7 +2,7 @@
 
 #[test]
 fn queued_bytes_share_until_write_and_small_views_copy() {
-    let artifact = ferroscript::http::compile_http("").unwrap();
+    let artifact = offscript::http::compile_http("").unwrap();
     let mut wat = artifact.wat.replace(
         "(export \"wasi:cli/run@0.2.1#run\" (func $outer_init))",
         "(export \"wasi:cli/run@0.2.1#run\" (func $check_byte_storage))",
@@ -56,7 +56,7 @@ fn queued_bytes_share_until_write_and_small_views_copy() {
         )
     "#);
     assert_eq!(
-        ferroscript::execute_javascript(&wat::parse_str(wat).unwrap()).unwrap(),
+        offscript::execute_javascript(&wat::parse_str(wat).unwrap()).unwrap(),
         ""
     );
 }

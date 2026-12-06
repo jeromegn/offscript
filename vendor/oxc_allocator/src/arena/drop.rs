@@ -157,5 +157,5 @@ unsafe fn dealloc_chunk(footer_ptr: NonNull<ChunkFooter>) {
 
     // SAFETY: Each `ChunkFooter`'s `backing_alloc_ptr` and `layout` describe its backing allocation.
     // `is_fixed_size` is `false`, so backing allocation was made via global allocator.
-    unsafe { ferroscript_preparation_buffer::deallocate_chunk(backing_alloc_ptr, layout) };
+    unsafe { offscript_preparation_buffer::deallocate_chunk(backing_alloc_ptr, layout) };
 }

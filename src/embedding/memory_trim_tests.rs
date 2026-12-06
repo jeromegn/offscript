@@ -38,7 +38,7 @@ fn deferred_nested_timer_preserves_capture_and_target_policy() {
 #[test]
 #[cfg(target_os = "linux")]
 fn full_memory_trim_releases_resident_pages_and_preserves_frames() {
-    const CHILD: &str = "FERROSCRIPT_MEMORY_TRIM_CHILD";
+    const CHILD: &str = "OFFSCRIPT_MEMORY_TRIM_CHILD";
     if std::env::var_os(CHILD).is_none() {
         // Isolate process RSS from other library tests and their compilations.
         let output = std::process::Command::new(testing::executable()).args([
@@ -80,7 +80,7 @@ fn full_memory_trim_releases_resident_pages_and_preserves_frames() {
     let file = std::fs::File::open(&path).unwrap();
     // SAFETY: this test never modifies the file, and the mapping stays wholly
     // inside an unused newly grown runtime-memory page.
-    unsafe { own.ferroscript_map_file_private(&mut store, at, &file, 0, 65536) }.unwrap().unwrap();
+    unsafe { own.offscript_map_file_private(&mut store, at, &file, 0, 65536) }.unwrap().unwrap();
     own.data_mut(&mut store)[at] = 99;
     let id = ((at / 65536) as u64) << 17 | 1;
     drop(crate::host::Sentinel { kind: -1, id, order: 0, deaths: store.data().embedded.weak().clone() });

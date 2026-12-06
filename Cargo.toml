@@ -1,17 +1,17 @@
 [package]
-name = "ferroscript"
+name = "offscript"
 version = "0.1.0"
 edition = "2024"
-default-run = "ferroscript"
+default-run = "offscript"
 rust-version = "1.99"
 
 [dependencies]
-ferroscript-crypto-host = { path = "crates/crypto-host", optional = true }
+offscript-crypto-host = { path = "crates/crypto-host", optional = true }
 zstd = { version = "0.13.3", optional = true, default-features = false }
-ferroscript-preparation-buffer = { path = "crates/preparation-buffer" }
+offscript-preparation-buffer = { path = "crates/preparation-buffer" }
 anyhow = "1"
 # Intl: payloads and locale services for the engine (docs/intl.md).
-ferroscript-intl-host = { path = "crates/intl-host" }
+offscript-intl-host = { path = "crates/intl-host" }
 # Math results match musl libm (QuickJS on wasi-libc in Bowser) on every platform.
 # This crate supplies sin, cos, tan, asin, acos, atan, atan2, log10, expm1, log1p,
 # tanh and atanh; src/musl_math.rs ports the rest from musl 1.2.3. See
@@ -35,7 +35,7 @@ oxc_semantic = { path = "vendor/oxc_semantic" }
 oxc_syntax = "=0.157.0"
 oxc_parser = { path = "vendor/oxc_parser" }
 oxc_span = "=0.157.0"
-ferroscript_interner = { package = "ferroscript-interner", path = "crates/interner" }
+offscript_interner = { package = "offscript-interner", path = "crates/interner" }
 # Upstream provenance; the patch below selects our maintained in-tree fork.
 jawsm = { git = "https://github.com/drogus/jawsm.git", rev = "6b3dd22479e7bb3cec102b42d2c2c44b0a9b8666" }
 tarnik-ast = { git = "https://github.com/drogus/tarnik.git", rev = "303de23d370a06f7a3656af714765df42d1b2893" }
@@ -95,7 +95,7 @@ wasm-owned-continuations = ["wasmtime/stack-switching"]
 compiler-timing = ["wasmtime/cranelift-timing"]
 default = ["jemalloc", "web-crypto", "web-compression", "wasm-owned-continuations"]
 # Diagnostic allocator for tier0_prepare; keep performance probes uninstrumented.
-# Two-stage single-file packaging; build.rs invokes FERROSCRIPT_PRECOMPILE_BIN.
+# Two-stage single-file packaging; build.rs invokes OFFSCRIPT_PRECOMPILE_BIN.
 embed-precompiled-runtimes = ["dep:zstd"]
 probe-allocation-accounting = []
 # Compare the embedding preparation probe with the executable allocator.
@@ -111,10 +111,10 @@ test262-cache = ["wasmtime/incremental-cache"]
 # the benchmark scoreboard (bench/README.md); no other target needs it.
 bench-tools = []
 # Carry every locale's Intl data instead of the default set (docs/intl.md).
-intl-all-locales = ["ferroscript-intl-host/all-locales"]
+intl-all-locales = ["offscript-intl-host/all-locales"]
 # Carry Intl.Segmenter's word dictionaries and LSTM models (4 MB).
-intl-segmenter-dictionaries = ["ferroscript-intl-host/segmenter-dictionaries"]
-web-crypto = ["dep:ferroscript-crypto-host"]
+intl-segmenter-dictionaries = ["offscript-intl-host/segmenter-dictionaries"]
+web-crypto = ["dep:offscript-crypto-host"]
 # Optional pure-Rust Compression Standard host services.
 web-compression = ["dep:flate2", "dep:brotli"]
 
@@ -126,7 +126,7 @@ zstd = { version = "0.13.3", optional = true, default-features = false }
 sha2 = "0.10"
 
 [[bin]]
-name = "ferroscript-http"
+name = "offscript-http"
 path = "src/bin/http.rs"
 required-features = ["http"]
 
@@ -162,7 +162,7 @@ wast = { path = "vendor/wast" }
 reqwest = { path = "vendor/reqwest" }
 wasmtime = { path = "vendor/wasmtime" }
 wasmtime-internal-cranelift = { path = "vendor/wasmtime-internal-cranelift" }
-# Faster hashing in the GC safepoint spiller (vendor/cranelift-frontend/FERROSCRIPT.md).
+# Faster hashing in the GC safepoint spiller (vendor/cranelift-frontend/OFFSCRIPT.md).
 cranelift-frontend = { path = "vendor/cranelift-frontend" }
 # Store stack arguments as wide as they are reloaded (store-to-load forwarding).
 cranelift-codegen = { path = "vendor/cranelift-codegen" }

@@ -10,6 +10,6 @@
 | 0.34 | Wasm | `wasm[0]::function[98]` |
 | 0.33 | Wasm | `fs_get_property_value_walk` |
 | 0.21 | Wasm | `fs_read_named_property` |
-| 0.21 | ferroscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
+| 0.21 | offscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
 
 Wasm code: 95.8% of samples; the rest is native code in the host (Wasmtime runtime, libc).

@@ -1,4 +1,4 @@
-// Execute the existing Ferroscript binary in V8; no JS/TS workload recompilation.
+// Execute the existing Offscript binary in V8; no JS/TS workload recompilation.
 // This host is specific to the synchronous, non-printing Navier benchmark.
 const [
   wasmPath,
@@ -53,7 +53,7 @@ function initialize() {
     throw new Error("Startup failed");
   }
   const startSetup = performance.now();
-  exports["ferroscript.setup"]();
+  exports["offscript.setup"]();
   const setupMs = performance.now() - startSetup;
   return { exports, setupMs, startupMs: performance.now() - start };
 }
@@ -67,8 +67,8 @@ async function validate() {
     snapshots.some((s) => s.values.length !== 101404)
   ) throw new Error("Incomplete snapshots");
   const { exports } = initialize();
-  const step = exports["ferroscript.benchmark"],
-    inspect = exports["ferroscript.inspect"];
+  const step = exports["offscript.benchmark"],
+    inspect = exports["offscript.inspect"];
   const bits = new DataView(new ArrayBuffer(8));
   let frame = 0, cells = 0;
   for (const snapshot of snapshots) {
@@ -89,7 +89,7 @@ async function validate() {
 }
 const validation = await validate();
 const { exports, setupMs, startupMs } = initialize();
-const step = exports["ferroscript.benchmark"];
+const step = exports["offscript.benchmark"];
 for (let i = 0; i < warmups; i++) valid(step(0));
 const times = [], results = new Array(batch).fill(0);
 for (let sample = 0; sample < samples; sample++) {
@@ -100,7 +100,7 @@ for (let sample = 0; sample < samples; sample++) {
 }
 console.log(JSON.stringify(
   {
-    workload: "Existing Ferroscript Navier Wasm binary executed by V8",
+    workload: "Existing Offscript Navier Wasm binary executed by V8",
     deno: Deno.version.deno,
     v8: Deno.version.v8,
     module_sha256: sha256,

@@ -1301,7 +1301,7 @@
     }
   ],
   "gate_tests": {
-    "command": "FERROSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline --test retained --test buffers --test modules --test cli --test benchmark",
+    "command": "OFFSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline --test retained --test buffers --test modules --test cli --test benchmark",
     "log": "target/lazy-selection-handoff-tests.log",
     "exit_code": 0,
     "rust_pass": 313,
@@ -1377,7 +1377,7 @@
   },
   "zoo_pre_guard_pass": {
     "recorded_utc": "2026-11-04T02:38:11.149225+00:00",
-    "ferro_sha256": "1d9618a5255f9b18eda34fd515a3f93685755487a98750e79469d8c9d08e3c8e",
+    "offscript_sha256": "1d9618a5255f9b18eda34fd515a3f93685755487a98750e79469d8c9d08e3c8e",
     "repetitions": 1,
     "instruction_repetitions": 2,
     "cpus": "12,13",
@@ -1529,7 +1529,7 @@
       }
     },
     "reference": {
-      "ferro_sha256": "ac603d311eee151814c926444877666bf3b6e9a2cb72fa301557df98e57d965b",
+      "offscript_sha256": "ac603d311eee151814c926444877666bf3b6e9a2cb72fa301557df98e57d965b",
       "metrics": {
         "minimal": {
           "compile_seconds": 0.46055,
@@ -1916,7 +1916,7 @@
   "zoo_final_source_attempts": [
     {
       "recorded_utc": "2026-11-04T02:48:50.874554+00:00",
-      "ferro_sha256": "4747a0d0dd9a29ab0d546b7684d2354849fe01641e54f58d9663fedfe95c57a0",
+      "offscript_sha256": "4747a0d0dd9a29ab0d546b7684d2354849fe01641e54f58d9663fedfe95c57a0",
       "repetitions": 5,
       "instruction_repetitions": 2,
       "cpus": "12,13",
@@ -2092,7 +2092,7 @@
         }
       },
       "reference": {
-        "ferro_sha256": "ac603d311eee151814c926444877666bf3b6e9a2cb72fa301557df98e57d965b",
+        "offscript_sha256": "ac603d311eee151814c926444877666bf3b6e9a2cb72fa301557df98e57d965b",
         "metrics": {
           "minimal": {
             "compile_seconds": 0.5190779999999999,
@@ -2502,7 +2502,7 @@
     },
     {
       "recorded_utc": "2026-11-04T02:52:13.039802+00:00",
-      "ferro_sha256": "4747a0d0dd9a29ab0d546b7684d2354849fe01641e54f58d9663fedfe95c57a0",
+      "offscript_sha256": "4747a0d0dd9a29ab0d546b7684d2354849fe01641e54f58d9663fedfe95c57a0",
       "repetitions": 1,
       "instruction_repetitions": 2,
       "cpus": "12,13",
@@ -2654,7 +2654,7 @@
         }
       },
       "reference": {
-        "ferro_sha256": "ac603d311eee151814c926444877666bf3b6e9a2cb72fa301557df98e57d965b",
+        "offscript_sha256": "ac603d311eee151814c926444877666bf3b6e9a2cb72fa301557df98e57d965b",
         "metrics": {
           "minimal": {
             "compile_seconds": 0.3644479999999999,
@@ -3040,7 +3040,7 @@
     },
     {
       "recorded_utc": "2026-11-04T03:04:22.148407+00:00",
-      "ferro_sha256": "4747a0d0dd9a29ab0d546b7684d2354849fe01641e54f58d9663fedfe95c57a0",
+      "offscript_sha256": "4747a0d0dd9a29ab0d546b7684d2354849fe01641e54f58d9663fedfe95c57a0",
       "repetitions": 1,
       "instruction_repetitions": 2,
       "cpus": "12,13",
@@ -3192,7 +3192,7 @@
         }
       },
       "reference": {
-        "ferro_sha256": "ac603d311eee151814c926444877666bf3b6e9a2cb72fa301557df98e57d965b",
+        "offscript_sha256": "ac603d311eee151814c926444877666bf3b6e9a2cb72fa301557df98e57d965b",
         "metrics": {
           "minimal": {
             "compile_seconds": 0.42819199999999996,
@@ -3578,7 +3578,7 @@
     },
     {
       "recorded_utc": "2026-11-04T03:10:24.092167+00:00",
-      "ferro_sha256": "4747a0d0dd9a29ab0d546b7684d2354849fe01641e54f58d9663fedfe95c57a0",
+      "offscript_sha256": "4747a0d0dd9a29ab0d546b7684d2354849fe01641e54f58d9663fedfe95c57a0",
       "repetitions": 1,
       "instruction_repetitions": 2,
       "cpus": "12,13",
@@ -3730,7 +3730,7 @@
         }
       },
       "reference": {
-        "ferro_sha256": "ac603d311eee151814c926444877666bf3b6e9a2cb72fa301557df98e57d965b",
+        "offscript_sha256": "ac603d311eee151814c926444877666bf3b6e9a2cb72fa301557df98e57d965b",
         "metrics": {
           "minimal": {
             "compile_seconds": 0.40537600000000007,
@@ -4117,7 +4117,7 @@
   ],
   "zoo_strict10_pass": {
     "recorded_utc": "2026-11-04T03:00:20.567234+00:00",
-    "ferro_sha256": "4747a0d0dd9a29ab0d546b7684d2354849fe01641e54f58d9663fedfe95c57a0",
+    "offscript_sha256": "4747a0d0dd9a29ab0d546b7684d2354849fe01641e54f58d9663fedfe95c57a0",
     "repetitions": 10,
     "instruction_repetitions": 2,
     "cpus": "12,13",
@@ -4323,7 +4323,7 @@
       }
     },
     "reference": {
-      "ferro_sha256": "ac603d311eee151814c926444877666bf3b6e9a2cb72fa301557df98e57d965b",
+      "offscript_sha256": "ac603d311eee151814c926444877666bf3b6e9a2cb72fa301557df98e57d965b",
       "metrics": {
         "minimal": {
           "compile_seconds": 0.298848,
@@ -4761,10 +4761,10 @@
       }
     ]
   },
-  "zoo_strict10_command": "python3 scripts/perf-gate.py --ferro target/release-candidate/release/ferroscript --reference target/release-base/release/ferroscript --cpus 12,13 --repetitions 10 --score-budget 0.05 --identical-score-budget 0.05 --compile-budget 0.15",
+  "zoo_strict10_command": "python3 scripts/perf-gate.py --offscript target/release-candidate/release/offscript --reference target/release-base/release/offscript --cpus 12,13 --repetitions 10 --score-budget 0.05 --identical-score-budget 0.05 --compile-budget 0.15",
   "zoo_required_pass": {
     "recorded_utc": "2026-11-04T03:14:22.460431+00:00",
-    "ferro_sha256": "4747a0d0dd9a29ab0d546b7684d2354849fe01641e54f58d9663fedfe95c57a0",
+    "offscript_sha256": "4747a0d0dd9a29ab0d546b7684d2354849fe01641e54f58d9663fedfe95c57a0",
     "repetitions": 1,
     "instruction_repetitions": 2,
     "cpus": "12,13",
@@ -4916,7 +4916,7 @@
       }
     },
     "reference": {
-      "ferro_sha256": "ac603d311eee151814c926444877666bf3b6e9a2cb72fa301557df98e57d965b",
+      "offscript_sha256": "ac603d311eee151814c926444877666bf3b6e9a2cb72fa301557df98e57d965b",
       "metrics": {
         "minimal": {
           "compile_seconds": 0.2969719999999999,
@@ -5300,7 +5300,7 @@
       }
     ]
   },
-  "zoo_required_command": "python3 scripts/perf-gate.py --ferro target/release-candidate/release/ferroscript --reference target/release-base/release/ferroscript --cpus 12,13 --repetitions 1",
+  "zoo_required_command": "python3 scripts/perf-gate.py --offscript target/release-candidate/release/offscript --reference target/release-base/release/offscript --cpus 12,13 --repetitions 1",
   "final_checks": {
     "agents_check_exit": 0,
     "diff_check_exit": 0,

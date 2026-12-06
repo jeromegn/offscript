@@ -18,7 +18,7 @@ Frozen release CLI `ee320280`, Ryzen 7950X CPU 15, three measurements;
 start load 26.19/23.68/25.91. Raw data: `target/zoo-compare/first/results.json`.
 Six-score estimated means: default cold/warm about 1,920/1,910;
 tiered cold/warm about 1,760/1,770. Published QuickJS-NG: about 1,078.
-Full 17-score Ferroscript means are unavailable: zlib exceeded this run's
+Full 17-score Offscript means are unavailable: zlib exceeded this run's
 90-second budget in every configuration. Default tool/quiet-machine recipe
 uses Zoo's 1,800-second timeout. This is not proof of incompatibility.
 CodeLoad local: QuickJS 19,576, default cold 370, tiered cold 3,041.

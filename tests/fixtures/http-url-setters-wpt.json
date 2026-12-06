@@ -619,7 +619,7 @@
       "hostname": "ab"
     },
     "attribute": "host",
-    "ferroscriptUnsupported": "IDNA"
+    "offscriptUnsupported": "IDNA"
   },
   {
     "href": "https://example.com/",
@@ -889,7 +889,7 @@
       "hostname": "ab"
     },
     "attribute": "hostname",
-    "ferroscriptUnsupported": "IDNA"
+    "offscriptUnsupported": "IDNA"
   },
   {
     "href": "https://example.com/",

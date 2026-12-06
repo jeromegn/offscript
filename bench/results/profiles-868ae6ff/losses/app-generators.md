@@ -2,7 +2,7 @@
 
 | % of samples | object | symbol |
 | ---: | --- | --- |
-| 8.26 | ferroscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
+| 8.26 | offscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
 | 7.47 | Wasm | `fs_get_property_value_walk` |
 | 5.15 | Wasm | `variablemap_get` |
 | 5.07 | Wasm | `Generator_resume` |

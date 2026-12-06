@@ -7,7 +7,7 @@ binary=str((ROOT/a.binary).resolve());out=ROOT/'target/startup-lazy'/a.label;out
 for name in a.programs.split(','):
  for mode in a.modes.split(','):
   key=name+'-'+mode;cmd=[binary,'run',*(['--tiered'] if mode=='tiered' else []),str(PROGRAMS[name])]
-  env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(ROOT/'target/startup-lazy/cache'/a.label/key)}
+  env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(ROOT/'target/startup-lazy/cache'/a.label/key)}
   if a.kind=='strace':
    for i in range(a.reps):
     subprocess.run(['taskset','-c','14','strace','-qq','-c','-f','-o',str(out/f'{key}.strace-{i}.txt'),*cmd],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
@@ -15,11 +15,11 @@ for name in a.programs.split(','):
   elif a.kind=='phase':
    for i in range(a.reps):
     with (out/f'{key}.phase-{i}.txt').open('w') as log:
-     subprocess.run(['taskset','-c','14',*cmd],env={**env,'FERROSCRIPT_LOAD_CPU':'1','STARTUP_PROBE':'1'},stdout=subprocess.DEVNULL,stderr=log,check=True)
+     subprocess.run(['taskset','-c','14',*cmd],env={**env,'OFFSCRIPT_LOAD_CPU':'1','STARTUP_PROBE':'1'},stdout=subprocess.DEVNULL,stderr=log,check=True)
    with (out/f'{key}.smaps.log').open('w') as log:
-    subprocess.run(['taskset','-c','14',*cmd],env={**env,'FERROSCRIPT_LOAD_TIMINGS':'1','FERROSCRIPT_LOAD_SMAPS_DIR':str(out/(key+'.smaps'))},stdout=subprocess.DEVNULL,stderr=log,check=True)
+    subprocess.run(['taskset','-c','14',*cmd],env={**env,'OFFSCRIPT_LOAD_TIMINGS':'1','OFFSCRIPT_LOAD_SMAPS_DIR':str(out/(key+'.smaps'))},stdout=subprocess.DEVNULL,stderr=log,check=True)
   else:
-   env['FERROSCRIPT_PERF_MAP']='1'
+   env['OFFSCRIPT_PERF_MAP']='1'
    for event,period in [('instructions:u','4000003'),('cycles:u','1000003'),('page-faults:u','1')]:
     dest=out/(key+'.'+event.split(':')[0]+'.data')
     for i in range(a.reps):

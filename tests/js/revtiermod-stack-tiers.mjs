@@ -1,8 +1,8 @@
 // Reviewer reproducer (revtiermod): Error.stack text of a module function
 // depends on the tier that ran it. The .stdout is what the eager unit prints
-// (base 2d1a8d2b, and the branch with FERROSCRIPT_TIERED_MODULES=0 or without
-// --tiered). With `run --tiered` (FERROSCRIPT_TIER_THRESHOLD=inf or 2,
-// FERROSCRIPT_TIER_ASYNC=0) and with `run --lazy` the branch prints
+// (base 2d1a8d2b, and the branch with OFFSCRIPT_TIERED_MODULES=0 or without
+// --tiered). With `run --tiered` (OFFSCRIPT_TIER_THRESHOLD=inf or 2,
+// OFFSCRIPT_TIER_ASYNC=0) and with `run --lazy` the branch prints
 //   - readLate: column 8 (the function) in tier 0 instead of the column of the
 //     enclosing call, and at threshold 2 the column changes after promotion;
 //   - writeImport: an extra `inner` frame in tier 0, which the eager unit and

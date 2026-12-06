@@ -1,7 +1,7 @@
 {
   "visits": [
     {
-      "engine": "ferro",
+      "engine": "offscript",
       "n": 0,
       "rep": 0,
       "instructions": 33536600,
@@ -9,7 +9,7 @@
       "load": "1.57 2.47 2.74 1/4669 3677099"
     },
     {
-      "engine": "ferro",
+      "engine": "offscript",
       "n": 0,
       "rep": 1,
       "instructions": 33540749,
@@ -17,7 +17,7 @@
       "load": "1.57 2.47 2.74 1/4669 3677103"
     },
     {
-      "engine": "ferro",
+      "engine": "offscript",
       "n": 0,
       "rep": 2,
       "instructions": 33536083,
@@ -25,7 +25,7 @@
       "load": "1.57 2.47 2.74 1/4669 3677107"
     },
     {
-      "engine": "ferro",
+      "engine": "offscript",
       "n": 10000,
       "rep": 0,
       "instructions": 658490253,
@@ -33,7 +33,7 @@
       "load": "1.57 2.47 2.74 1/4673 3677168"
     },
     {
-      "engine": "ferro",
+      "engine": "offscript",
       "n": 10000,
       "rep": 1,
       "instructions": 658493450,
@@ -41,7 +41,7 @@
       "load": "1.57 2.47 2.74 1/4673 3677172"
     },
     {
-      "engine": "ferro",
+      "engine": "offscript",
       "n": 10000,
       "rep": 2,
       "instructions": 658495098,
@@ -98,7 +98,7 @@
     }
   ],
   "instructions_per_operation": {
-    "ferro": 62495.685,
+    "offscript": 62495.685,
     "node": 69503.2748
   }
 }

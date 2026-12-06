@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Warm instruction/time N-minus-zero call costs, same driver in Node and Ferro."""
+"""Warm instruction/time N-minus-zero call costs, same driver in Node and Offscript."""
 import pathlib,subprocess,os,json,re,statistics,argparse
 p=argparse.ArgumentParser();p.add_argument('--group',default='random');p.add_argument('--repeats',type=int,default=3);p.add_argument('--out',default='target/web-crypto/throughput');a=p.parse_args();root=pathlib.Path(a.out).resolve();root.mkdir(parents=True,exist_ok=True)
 node='/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node'
@@ -22,8 +22,8 @@ for name in selected:
  setup,work,n=ops[name]; paths={}
  for count in [0,n]:
   f=root/f'{name}-{count}.js';f.write_text('(async function(){'+setup+f'for(let i=0;i<{count};i++){{'+work+'}console.log("done");})();\n');paths[count]=f
- for engine,cmd in [('ferro',['target/test262/ferroscript','run','--tiered']),('node',[node])]:
-  env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(root/'cache'))
+ for engine,cmd in [('offscript',['target/test262/offscript','run','--tiered']),('node',[node])]:
+  env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(root/'cache'))
   for f in paths.values():subprocess.run(cmd+[str(f)],env=env,check=True,stdout=subprocess.DEVNULL,timeout=180)
   for rep in range(a.repeats):
    samples={}

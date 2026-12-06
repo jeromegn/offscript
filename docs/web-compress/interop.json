@@ -2,7 +2,7 @@
   {
     "format": "deflate",
     "kind": "text",
-    "producer": "ferro",
+    "producer": "offscript",
     "consumer": "node",
     "passed": true
   },
@@ -10,13 +10,13 @@
     "format": "deflate",
     "kind": "text",
     "producer": "node",
-    "consumer": "ferro",
+    "consumer": "offscript",
     "passed": true
   },
   {
     "format": "deflate",
     "kind": "random",
-    "producer": "ferro",
+    "producer": "offscript",
     "consumer": "node",
     "passed": true
   },
@@ -24,13 +24,13 @@
     "format": "deflate",
     "kind": "random",
     "producer": "node",
-    "consumer": "ferro",
+    "consumer": "offscript",
     "passed": true
   },
   {
     "format": "deflate-raw",
     "kind": "text",
-    "producer": "ferro",
+    "producer": "offscript",
     "consumer": "node",
     "passed": true
   },
@@ -38,13 +38,13 @@
     "format": "deflate-raw",
     "kind": "text",
     "producer": "node",
-    "consumer": "ferro",
+    "consumer": "offscript",
     "passed": true
   },
   {
     "format": "deflate-raw",
     "kind": "random",
-    "producer": "ferro",
+    "producer": "offscript",
     "consumer": "node",
     "passed": true
   },
@@ -52,13 +52,13 @@
     "format": "deflate-raw",
     "kind": "random",
     "producer": "node",
-    "consumer": "ferro",
+    "consumer": "offscript",
     "passed": true
   },
   {
     "format": "gzip",
     "kind": "text",
-    "producer": "ferro",
+    "producer": "offscript",
     "consumer": "node",
     "passed": true
   },
@@ -66,13 +66,13 @@
     "format": "gzip",
     "kind": "text",
     "producer": "node",
-    "consumer": "ferro",
+    "consumer": "offscript",
     "passed": true
   },
   {
     "format": "gzip",
     "kind": "random",
-    "producer": "ferro",
+    "producer": "offscript",
     "consumer": "node",
     "passed": true
   },
@@ -80,13 +80,13 @@
     "format": "gzip",
     "kind": "random",
     "producer": "node",
-    "consumer": "ferro",
+    "consumer": "offscript",
     "passed": true
   },
   {
     "format": "brotli",
     "kind": "text",
-    "producer": "ferro",
+    "producer": "offscript",
     "consumer": "node",
     "passed": true
   },
@@ -94,13 +94,13 @@
     "format": "brotli",
     "kind": "text",
     "producer": "node",
-    "consumer": "ferro",
+    "consumer": "offscript",
     "passed": true
   },
   {
     "format": "brotli",
     "kind": "random",
-    "producer": "ferro",
+    "producer": "offscript",
     "consumer": "node",
     "passed": true
   },
@@ -108,7 +108,7 @@
     "format": "brotli",
     "kind": "random",
     "producer": "node",
-    "consumer": "ferro",
+    "consumer": "offscript",
     "passed": true
   }
 ]

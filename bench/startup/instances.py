@@ -17,8 +17,8 @@ p.add_argument('--repetitions', type=int, default=3)
 p.add_argument('--cpu', default='20')
 a = p.parse_args()
 a.out.mkdir(parents=True, exist_ok=True)
-env = dict(os.environ, FERROSCRIPT_PRECOMPILED_DIR=str(a.runtime.resolve()),
-           FERROSCRIPT_CACHE_DIR=str(a.out.resolve() / 'cache'), TMPDIR=str(a.out.resolve()))
+env = dict(os.environ, OFFSCRIPT_PRECOMPILED_DIR=str(a.runtime.resolve()),
+           OFFSCRIPT_CACHE_DIR=str(a.out.resolve() / 'cache'), TMPDIR=str(a.out.resolve()))
 rows = {}
 for phase in ('all', 'instantiate', 'run', 'globals', 'prelude'):
     command = [str(a.probe.resolve()), str(a.pages), phase, a.config]

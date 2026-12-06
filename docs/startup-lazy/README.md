@@ -16,9 +16,9 @@ The report is [../startup-lazy.md](../startup-lazy.md). All files here are study
 Build only through the agent wrapper, from this workspace. Preserve the unmodified release executable before applying the diagnostic patch:
 
 ```sh
-scripts/agent-cargo.sh rustc --release --locked --offline --features test262-cache --bin ferroscript
+scripts/agent-cargo.sh rustc --release --locked --offline --features test262-cache --bin offscript
 mkdir -p target/startup-lazy/bin
-cp target/release/ferroscript target/startup-lazy/bin/baseline
+cp target/release/offscript target/startup-lazy/bin/baseline
 python3 docs/startup-lazy/measure.py --binary target/startup-lazy/bin/baseline --label baseline --warmup --reps 31 --cpu 3
 ```
 
@@ -30,9 +30,9 @@ To reproduce diagnostics, use local `exp/startup` (create it at the base if abse
 git switch exp/startup
 git apply --check docs/startup-lazy/diagnostics.patch
 git apply docs/startup-lazy/diagnostics.patch
-scripts/agent-cargo.sh rustc --release --locked --offline --features test262-cache --bin ferroscript
-cp target/release/ferroscript target/startup-lazy/bin/experiment-final
-cp target/release/ferroscript target/startup-lazy/bin/experiment-entry
+scripts/agent-cargo.sh rustc --release --locked --offline --features test262-cache --bin offscript
+cp target/release/offscript target/startup-lazy/bin/experiment-final
+cp target/release/offscript target/startup-lazy/bin/experiment-entry
 python3 docs/startup-lazy/experiments.py --prepare
 python3 docs/startup-lazy/experiments.py --quiet --reps 31
 python3 docs/startup-lazy/experiments.py --quiet --programs empty,page --modes tiered --variants control,no-teardown,no-bg,main-thread,encoded,populate-gc4 --passes time --reps 101 --label paired-focus
@@ -82,9 +82,9 @@ Older `final`/`identity` cohorts remain raw corroboration in target; the current
 compact `built-*` files identify their cohort explicitly.
 
 ```sh
-scripts/agent-cargo.sh rustc --release --locked --offline --features test262-cache --bin ferroscript
+scripts/agent-cargo.sh rustc --release --locked --offline --features test262-cache --bin offscript
 mkdir -p target/startup-build/bin
-cp target/release/ferroscript target/startup-build/bin/final3
+cp target/release/offscript target/startup-build/bin/final3
 python3 docs/startup-lazy/build_measure.py --prepare
 python3 docs/startup-lazy/build_measure.py --quiet
 scripts/agent-cargo.sh rustc --release --locked --offline --features test262-cache --example startup_identity

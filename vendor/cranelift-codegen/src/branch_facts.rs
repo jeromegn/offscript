@@ -1,4 +1,4 @@
-//! Ferroscript: branch-fact propagation and jump threading.
+//! Offscript: branch-fact propagation and jump threading.
 //!
 //! Wasm GC type tests compile to a null check, an `i31` check and a header
 //! comparison, merged into an `i32` block parameter that the following `if`
@@ -322,13 +322,13 @@ impl<'a> Pass<'a> {
         call
     }
 
-    /// Ferroscript: when the edge `source -> call` (an unconditional jump)
+    /// Offscript: when the edge `source -> call` (an unconditional jump)
     /// enters a threadable block whose only instruction is `brif p, a, b` on
     /// a value the edge supplies, the condition and both targets as seen from
     /// `source`: the jump can become that `brif`. A boolean computed for the
     /// jump's argument (`icmp`, `select` of constants) then feeds the branch
     /// directly instead of being materialized (`setcc`, `movzx`), passed and
-    /// tested again (`FERROSCRIPT_BRANCH_PAST=0` turns this off).
+    /// tested again (`OFFSCRIPT_BRANCH_PAST=0` turns this off).
     fn branch_past(
         &self,
         source: Block,
@@ -484,7 +484,7 @@ impl<'a> Pass<'a> {
 
 fn branch_past_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("FERROSCRIPT_BRANCH_PAST").as_deref() != Ok("0"))
+    *ON.get_or_init(|| std::env::var("OFFSCRIPT_BRANCH_PAST").as_deref() != Ok("0"))
 }
 
 /// Runs the pass. Returns whether the function changed; the caller then

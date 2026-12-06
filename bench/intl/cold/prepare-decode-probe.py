@@ -47,7 +47,7 @@ impl HostProvider {
     pub(crate) fn as_deserializing(&self) -> TimedProvider { TimedProvider }
 }
 
-#[link(wasm_import_module = "ferroscript:intl")]
+#[link(wasm_import_module = "offscript:intl")]
 unsafe extern "C" {
     #[link_name = "locale_op"]
     fn timing(op: i32, marker: u32, start: i32, out: i32, capacity: i32) -> i32;

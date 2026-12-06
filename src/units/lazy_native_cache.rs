@@ -21,9 +21,9 @@ pub(crate) struct Cached {
 pub(crate) fn enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        std::env::var_os("FERROSCRIPT_LAZY_NATIVE_CACHE").is_none_or(|value| value != "0")
+        std::env::var_os("OFFSCRIPT_LAZY_NATIVE_CACHE").is_none_or(|value| value != "0")
             // Probes alter batch code and must run the instrumenting pass.
-            && std::env::var_os("FERROSCRIPT_BINDING_PROBE").is_none()
+            && std::env::var_os("OFFSCRIPT_BINDING_PROBE").is_none()
     })
 }
 
@@ -51,7 +51,7 @@ impl Cache {
         digest.update(variant.name().as_bytes());
         digest.update(crate::browser::typed::cache_key(variant));
         digest.update(super::option_bits(options).to_le_bytes());
-        digest.update([u8::from(std::env::var_os("FERROSCRIPT_ENVIRONMENTS").is_none_or(|value| value != "0"))]);
+        digest.update([u8::from(std::env::var_os("OFFSCRIPT_ENVIRONMENTS").is_none_or(|value| value != "0"))]);
         digest.update([u8::from(crate::call_feedback::enabled()), u8::from(crate::call_feedback::stats()), u8::from(crate::call_feedback::full_recording()), u8::from(crate::call_feedback::collecting()), u8::from(crate::call_feedback::constructs()), u8::from(crate::call_feedback::construct_outline()), u8::from(crate::param_feedback::enabled()), u8::from(crate::param_feedback::collecting()), u8::from(crate::call_protocol::leaf_budget_elision()), u8::from(crate::spec_inline::enabled())]);
         digest.update(crate::loop_invariants::cache_tag().as_bytes());
         digest.update(batch.to_le_bytes());
@@ -68,7 +68,7 @@ impl Cache {
         // optimization/regalloc, since they do not affect module compatibility.
         // Bind actual settings, including custom hosts and the no-quick fallback.
         if !full_tier {
-            digest.update(format!("{:?}", engine.ferroscript_quick_compiler_settings()));
+            digest.update(format!("{:?}", engine.offscript_quick_compiler_settings()));
         }
         let stem = format!("unit-v{}{current}-B{:x}", super::VERSION, digest.finalize());
         Some(Self { files, stem, data_start })

@@ -25,7 +25,7 @@ pub(super) fn install(m: &mut WatModule) {
         },
     );
     m.add_export(
-        "ferroscript.http.packet_version",
+        "offscript.http.packet_version",
         "global",
         "$fs_packet_version",
     );

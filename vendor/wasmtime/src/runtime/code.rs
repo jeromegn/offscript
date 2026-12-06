@@ -125,11 +125,11 @@ pub struct EngineCode {
 }
 
 impl EngineCode {
-    pub(crate) fn ferroscript_trap_source(&self) {
-        self.original_code.ferroscript_trap_source.store(true, core::sync::atomic::Ordering::Release);
+    pub(crate) fn offscript_trap_source(&self) {
+        self.original_code.offscript_trap_source.store(true, core::sync::atomic::Ordering::Release);
     }
-    pub(crate) fn ferroscript_trap_boundary(&self, tag: u32) {
-        self.original_code.ferroscript_trap_boundary.store(tag, core::sync::atomic::Ordering::Release);
+    pub(crate) fn offscript_trap_boundary(&self, tag: u32) {
+        self.original_code.offscript_trap_boundary.store(tag, core::sync::atomic::Ordering::Release);
     }
 
     pub fn new(

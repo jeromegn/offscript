@@ -9,7 +9,7 @@ macro_rules! foreach_builtin_function {
             memory_copy(vmctx: vmctx, dst: pointer, src: pointer, len: size);
             // Returns an index for wasm's `memory.fill` instruction.
             memory_fill(vmctx: vmctx, dst: pointer, val: u32, len: size);
-            // Ferroscript: the index of the first `val` in the `len` bytes
+            // Offscript: the index of the first `val` in the `len` bytes
             // (16-bit units) at `ptr`, or `len`: a GC array range searched
             // for `fs_units_index_of_u8` (`_u16`).
             array_index_of_u8(vmctx: vmctx, ptr: pointer, val: u32, len: size) -> size;

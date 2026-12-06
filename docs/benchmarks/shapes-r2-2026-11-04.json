@@ -580,7 +580,7 @@
   },
   "zoo_gate": {
     "recorded_utc": "2026-11-04T19:38:26.654088+00:00",
-    "ferro_sha256": "b629ea0b01b5dffbdbf4d979a427a5629f577e2d48421bc21795a9bfd31aa68d",
+    "offscript_sha256": "b629ea0b01b5dffbdbf4d979a427a5629f577e2d48421bc21795a9bfd31aa68d",
     "repetitions": 9,
     "instruction_repetitions": 2,
     "cpus": "14,15",
@@ -780,7 +780,7 @@
       }
     },
     "reference": {
-      "ferro_sha256": "9f0edb5d01d5e53c7cf386db26b75142a611ef7acdc2b0457931b1b475d61052",
+      "offscript_sha256": "9f0edb5d01d5e53c7cf386db26b75142a611ef7acdc2b0457931b1b475d61052",
       "metrics": {
         "minimal": {
           "compile_seconds": 0.2409929999999999,
@@ -1285,7 +1285,7 @@
     "library_ignored": 15,
     "js_cases_pass": 596,
     "integration_pass": 56,
-    "command": "FERROSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline --test retained --test buffers --test modules --test cli --test benchmark",
+    "command": "OFFSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline --test retained --test buffers --test modules --test cli --test benchmark",
     "exit_code": 0
   },
   "agent_check": {

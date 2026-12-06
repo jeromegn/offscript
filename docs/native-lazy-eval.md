@@ -1,6 +1,6 @@
 # Native lazy eval experiment
 
-`FERROSCRIPT_LAZY_EVAL=1` defers eligible function bodies in direct and indirect
+`OFFSCRIPT_LAZY_EVAL=1` defers eligible function bodies in direct and indirect
 `eval`. It does not enable interpretation or change the default execution policy.
 The flag is read once per process. The eval root and immediately invoked
 function expressions compile eagerly;
@@ -10,8 +10,8 @@ compiler. Ordinary source programs retain their selected compilation policy.
 For the CodeLoad experiment, use both settings:
 
 ```sh
-FERROSCRIPT_LAZY_EVAL=1 FERROSCRIPT_LAZY_BATCH_BYTES=1 \
-  target/test262/ferroscript run path/to/code-load.js
+OFFSCRIPT_LAZY_EVAL=1 OFFSCRIPT_LAZY_BATCH_BYTES=1 \
+  target/test262/offscript run path/to/code-load.js
 ```
 
 The byte budget reuses the ordinary lazy batching control. One byte gives each

@@ -3,7 +3,7 @@
 Run inside the documented foreground scope. JSON retains every raw sample.
 """
 import argparse,json,pathlib,re,statistics,subprocess,tempfile
-p=argparse.ArgumentParser();p.add_argument('ferro');p.add_argument('--out',required=True);p.add_argument('--parts',default='locale,values,displayNames,grapheme,word,sentence,duration,digital');p.add_argument('--repeats',type=int,default=5);a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('offscript');p.add_argument('--out',required=True);p.add_argument('--parts',default='locale,values,displayNames,grapheme,word,sentence,duration,digital');p.add_argument('--repeats',type=int,default=5);a=p.parse_args()
 root=pathlib.Path(__file__).resolve().parents[3]
 probes={
  'locale':('const f=new Intl.Locale("en-US");','f.getWeekInfo()'),
@@ -21,10 +21,10 @@ with tempfile.TemporaryDirectory(dir=root/'target',prefix='intl-parts-instructio
   setup,operation=probes[part];samples={}
   for n in (-1,0,1,999,1000,10000):
    path=pathlib.Path(tmp)/f'{part}-{n}.js';path.write_text((setup if n>=0 else '')+(f'\nlet result;for(let i=0;i<{n};i++)result={operation};print(typeof result);\n' if n>=0 else 'let result;print(typeof result);'))
-   subprocess.run([a.ferro,'run',str(path)],check=True,stdout=subprocess.DEVNULL,timeout=180)
+   subprocess.run([a.offscript,'run',str(path)],check=True,stdout=subprocess.DEVNULL,timeout=180)
    samples[n]=[]
    for repeat in range(a.repeats):
-    r=subprocess.run(['taskset','-c','2','perf','stat','-x,','-e','instructions:u','--',a.ferro,'run',str(path)],capture_output=True,text=True,check=True,timeout=180)
+    r=subprocess.run(['taskset','-c','2','perf','stat','-x,','-e','instructions:u','--',a.offscript,'run',str(path)],capture_output=True,text=True,check=True,timeout=180)
     m=re.search(r'(?m)^(\d+),,instructions:u,',r.stderr)
     if not m:raise RuntimeError(r.stderr)
     samples[n].append(int(m[1]))

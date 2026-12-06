@@ -9,11 +9,11 @@ The [later-loaded lazy classic-script contract](#later-loaded-lazy-classic-scrip
 is updated for this lane's current APIs, including independent placement,
 worker snapshots, host-owned batch caching, layout records and learned grouping.
 
-This is what an embedder of Ferroscript output must or may implement: the
+This is what an embedder of Offscript output must or may implement: the
 Wasm imports a compiled module declares, the exports it calls, the state it
 keeps per store, and what a program sees when a piece is missing. It was
 written for a browser that runs a page on QuickJS first and later from cached
-Ferroscript code (`../bowser`), but it states the contract of the runtime, not
+Offscript code (`../bowser`), but it states the contract of the runtime, not
 of any one host. The checklist at the end orders the pieces by what a browser
 needs first.
 
@@ -28,15 +28,15 @@ needs first.
 | Realms (one per window) | T | `docs/realms.md` |
 | `Function.prototype.toString` source fetching (`script_source`) | T | `docs/function-tostring.md` |
 | Temporal's time zone imports | T | `docs/temporal.md` |
-| Weak collections and `FinalizationRegistry` (`ferroscript:weak`) | T | `docs/weak-references.md` |
-| SharedArrayBuffer, Atomics, `ferroscript.shared.*`, timers | T | `docs/atomics.md` |
+| Weak collections and `FinalizationRegistry` (`offscript:weak`) | T | `docs/weak-references.md` |
+| SharedArrayBuffer, Atomics, `offscript.shared.*`, timers | T | `docs/atomics.md` |
 | The microtask budget export | T | `docs/async-performance.md` |
-| Unbounded recursion throws a catchable `RangeError`: the `ferroscript.max_call_depth` export, and the native stack every guest thread needs | P `agent/stack-overflow` | `docs/stack-overflow.md` |
-| Compiled-code cache for scripts and pages, `ferroscript.page.*` | P `agent/lazy-functions` (`2637ca21`, three commits ahead of trunk) | `docs/lazy-compilation.md` on the branch |
+| Unbounded recursion throws a catchable `RangeError`: the `offscript.max_call_depth` export, and the native stack every guest thread needs | P `agent/stack-overflow` | `docs/stack-overflow.md` |
+| Compiled-code cache for scripts and pages, `offscript.page.*` | P `agent/lazy-functions` (`2637ca21`, three commits ahead of trunk) | `docs/lazy-compilation.md` on the branch |
 | Error stacks (`Error.prototype.stack`, `Error.captureStackTrace`, `Error.stackTraceLimit`) | **Not implemented.** A working prototype is shelved on `agent/error-stack` (head `bb7b4895`, not merged, not fully gated); it adds two mandatory imports, described under "Pending branches" | `docs/error-stack.md` on that branch |
-| Engines loaded on first use (`ferroscript:engines`), merged after the first version of this document | T | `docs/lazy-engines.md` |
-| Intl (`ferroscript:intl`, engine number 3 of `ferroscript:engines`) | P `agent/intl` (`f408b17e`, 16 commits ahead of trunk) | `docs/intl.md` on the branch |
-| Standalone artifacts of custom targets (such as Bowser's app target, `bowser_app_v1`, which lives in Bowser), linked with `embedding::link`; the public `ferroscript::target` API | T | "Standalone artifacts" below, `docs/custom-targets.md` |
+| Engines loaded on first use (`offscript:engines`), merged after the first version of this document | T | `docs/lazy-engines.md` |
+| Intl (`offscript:intl`, engine number 3 of `offscript:engines`) | P `agent/intl` (`f408b17e`, 16 commits ahead of trunk) | `docs/intl.md` on the branch |
+| Standalone artifacts of custom targets (such as Bowser's app target, `bowser_app_v1`, which lives in Bowser), linked with `embedding::link`; the public `offscript::target` API | T | "Standalone artifacts" below, `docs/custom-targets.md` |
 
 `agent/async-perf-2` adds nothing to the host contract: eight of its ten
 commits are already on trunk, one is the same change as a trunk commit, and the
@@ -45,7 +45,7 @@ runtime id stable).
 
 ## What a host is
 
-A Ferroscript program is a Wasm module that uses WasmGC, function references
+A Offscript program is a Wasm module that uses WasmGC, function references
 and the exception-handling proposal. It has no operating system, no DOM and no
 network of its own: every capability arrives through Wasm imports, and every
 import is mandatory, because Wasm instantiation fails when a module imports
@@ -67,7 +67,7 @@ Two shapes of output exist:
   is instantiated once per store, and each program, page script or dynamic
   piece of code is a small unit module that imports the runtime's functions,
   globals, tables, tags and memory by name. The runtime imports 46 functions
-  (the 33, Temporal's 8, Intl's 4 and `ferroscript:engines` `load`); a unit imports only
+  (the 33, Temporal's 8, Intl's 4 and `offscript:engines` `load`); a unit imports only
   from the runtime. Only this
   shape has dynamic code and modules.
 
@@ -86,19 +86,19 @@ The modules need Wasmtime 50.0.0 (the Cargo pin is `=50.0.0`) with:
 | --- | --- |
 | `wasm_gc(true)`, `wasm_function_references(true)` | every value is a GC object or a typed function reference |
 | `wasm_exceptions(true)` | JavaScript exceptions are Wasm exceptions (`JSException` tag) |
-| multi-memory and bulk memory (Wasmtime's defaults) | the runtime exports two memories, `memory` and `ferroscript.temporal.memory` (the Temporal engine's); units copy data with `memory.init` |
+| multi-memory and bulk memory (Wasmtime's defaults) | the runtime exports two memories, `memory` and `offscript.temporal.memory` (the Temporal engine's); units copy data with `memory.init` |
 | `shared_memory(true)` | only for a host that supports `SharedArrayBuffer` |
 | `gc_heap_initial_size`: 8 MiB in `runtime_config()` | optional, the embedder's choice; the CLI's `run` uses `--gc-heap-mib` (default 16 MiB), `repl` 4 MiB, `serve` 2 MiB (docs/gc-heap.md) |
-| `collector(Collector::Generational)` in `runtime_config()` | optional: any of the vendored Wasmtime's collectors runs the modules (`Copying`, `MarkCompact`, `Generational`; not `DeferredReferenceCounting`, which leaks cyclic garbage). Generational is Ferroscript's default (docs/gc-generational.md); `FERROSCRIPT_GC=copying` or `mark-compact` selects another for `runtime_config()`. Native code compiled for one collector is refused by an engine using another |
-| `max_wasm_stack`: 2 MiB in `runtime_config()` | the runtime throws a `RangeError` after `ferroscript.max_call_depth` nested calls (default 1,000), and a call can cost up to about 1.2 KiB of Wasm stack; with Wasmtime's default 512 KiB, set the depth to about 250. The native stack under it must be larger: see "The call depth limit and the native stack" |
+| `collector(Collector::Generational)` in `runtime_config()` | optional: any of the vendored Wasmtime's collectors runs the modules (`Copying`, `MarkCompact`, `Generational`; not `DeferredReferenceCounting`, which leaks cyclic garbage). Generational is Offscript's default (docs/gc-generational.md); `OFFSCRIPT_GC=copying` or `mark-compact` selects another for `runtime_config()`. Native code compiled for one collector is refused by an engine using another |
+| `max_wasm_stack`: 2 MiB in `runtime_config()` | the runtime throws a `RangeError` after `offscript.max_call_depth` nested calls (default 1,000), and a call can cost up to about 1.2 KiB of Wasm stack; with Wasmtime's default 512 KiB, set the depth to about 250. The native stack under it must be larger: see "The call depth limit and the native stack" |
 
-`ferroscript::runtime_config()` returns this configuration (without the heap
+`offscript::runtime_config()` returns this configuration (without the heap
 size override). Fuel (`consume_fuel`) and epoch interruption are the host's
 choice and are how a host should bound run time; the runtime has no clock of
-its own except `ferroscript:js now`.
+its own except `offscript:js now`.
 
 The embedded Wasmtime in this repository is a local patch of 50.0.0
-(`vendor/wasmtime/ferroscript.patch`). From the patch's own comments it adds
+(`vendor/wasmtime/offscript.patch`). From the patch's own comments it adds
 embedder GC-tuning and diagnostic APIs (`set_gc_heap_target_utilization`,
 `reclaim_gc_heap_pages`, heap counters), bulk `i8` array copy helpers used by
 the HTTP host, and a callee-size ceiling of 250 on inlining. None of it changes
@@ -159,7 +159,7 @@ What the guest writes through `fd_write`:
   2, at most 64 iovecs and 64 KiB per call, and keeps 64 KiB of console in one
   buffer: the guest's calls stay within those limits whatever the arguments.
 
-### `ferroscript:js`: numbers, clock, randomness
+### `offscript:js`: numbers, clock, randomness
 
 All are pure host computation. The guest cannot compute these itself (Wasm has
 no transcendental instructions). Results must match what a conforming engine
@@ -181,14 +181,14 @@ implementations are `ecma_number_exponentiate` and `ecmascript_atan2` in
 Number formatting needs no host: `Number::toString` (shortest round-trip
 digits), `toFixed`, `toPrecision`, `toExponential` and radix `toString` are
 computed in the runtime (`docs/number-format.md`), as is decimal parsing
-(`JSON.parse`, `Number()`, `parseFloat`). The former `ferroscript:js`
-`format` and `ferroscript:http` `parse_decimal` and `format_decimal` imports
+(`JSON.parse`, `Number()`, `parseFloat`). The former `offscript:js`
+`format` and `offscript:http` `parse_decimal` and `format_decimal` imports
 are gone, and with them Bowser's two-mode `format` drift.
 
-The remaining `ferroscript:js` import, `script_source`, is `Function.prototype.toString`'s
+The remaining `offscript:js` import, `script_source`, is `Function.prototype.toString`'s
 source fetch; see its own section.
 
-### `ferroscript:weak`: weak collections and finalization
+### `offscript:weak`: weak collections and finalization
 
 WeakMap and WeakSet store their entries on the key; a collection that dies
 leaves entries on live keys unless the host reports its death. The host does
@@ -222,8 +222,8 @@ The sequence a host follows is the one in `host::run_program`:
 2. Create a `Store` and instantiate with the imports above.
 3. Optionally, for the features the host supports, set the globals the runtime
    reads from the host: the dynamic compiler (`global/fs_dynamic_compiler`) and
-   the shared-memory host (`ferroscript.shared.*`), and call
-   `ferroscript.microtask_budget` and `ferroscript.max_call_depth`.
+   the shared-memory host (`offscript.shared.*`), and call
+   `offscript.microtask_budget` and `offscript.max_call_depth`.
 4. Call `wasi:cli/run@0.2.1#run`, `() -> i32`. It installs the globals, runs the
    program's top level and then the microtask queue to completion, and returns
    0. A JavaScript exception that escapes the program is printed (above) and
@@ -239,21 +239,21 @@ Exports of every module:
 | `wasi:cli/run@0.2.1#run` | func `() -> i32` | Run the program (step 4). |
 | `_start` | func `() -> ()` | Run it as a WASI command: `proc_exit(run())`. |
 | `main_loop` | func `() -> ()` | Continue the WASI timer loop (below). |
-| `ferroscript.microtask_budget` | func `(i32)` | See below. |
-| `ferroscript.max_call_depth` | func `(i32)` | See "The call depth limit and the native stack". |
-| `ferroscript.shared.alloc`, `.host`, `.memory`, `.copy` | mutable funcref globals | Shared memory; see its section. |
-| `ferroscript.temporal.memory` | memory | The Temporal engine's memory (modules that contain Temporal). |
+| `offscript.microtask_budget` | func `(i32)` | See below. |
+| `offscript.max_call_depth` | func `(i32)` | See "The call depth limit and the native stack". |
+| `offscript.shared.alloc`, `.host`, `.memory`, `.copy` | mutable funcref globals | Shared memory; see its section. |
+| `offscript.temporal.memory` | memory | The Temporal engine's memory (modules that contain Temporal). |
 | `cabi_realloc`, `canonical_abi_free` | funcs | Allocator pair used by the HTTP variant; a browser needs neither. |
 | `func/…`, `global/…`, `table/…`, `tag/…` | various | The runtime of "Runtime and linked units" only. |
 
-Other exports (`ferroscript.setup`, `ferroscript.benchmark`, `ferroscript.inspect`,
-`ferroscript.allocations`, `ferroscript.test.*`, `ferroscript.http.*`) belong to
+Other exports (`offscript.setup`, `offscript.benchmark`, `offscript.inspect`,
+`offscript.allocations`, `offscript.test.*`, `offscript.http.*`) belong to
 the benchmark harness, the Test262 executor and the HTTP server and are not part
 of this contract.
 
 ### The microtask budget
 
-`ferroscript.microtask_budget(budget i32)` sets how many jobs one microtask
+`offscript.microtask_budget(budget i32)` sets how many jobs one microtask
 checkpoint may run before the guest throws `Error("Microtask budget exceeded")`.
 The default is 100,000; 0 or a negative value removes the limit. A checkpoint is
 the drain that ends `run` and every drain after a task. Jobs are promise
@@ -279,11 +279,11 @@ trap, a callback of a built-in, a generator or async resumption) and, past a
 limit, throws a `RangeError` ("Maximum call stack size exceeded") that the
 program can catch.
 
-`ferroscript.max_call_depth(depth i32)` sets the limit: how many calls may nest
+`offscript.max_call_depth(depth i32)` sets the limit: how many calls may nest
 before the next one throws. The default is 1,000; 0 or a negative value removes
 it, leaving only Wasmtime's trap. Call it before the program runs or while no
 call is active. `host::set_max_call_depth` is the Rust wrapper,
-`RunOptions::max_call_depth` and `ferroscript run --max-call-depth N` set it.
+`RunOptions::max_call_depth` and `offscript run --max-call-depth N` set it.
 Calls through the runtime (getters, `toString`, Proxy traps, built-ins that call
 back) cost up to about 1.2 KiB of Wasm stack each and plain recursion about
 0.45 KiB, so the limit has to stay well below `max_wasm_stack`: at or below
@@ -343,7 +343,7 @@ contract.
 **Names.** The runtime exports every function, global, table and tag under
 `func/<name>`, `global/<name>`, `table/<name>` and `tag/<name>` (without the
 leading `$`), and its memory as `memory`. A unit imports a subset of them, all
-from one namespace `ferroscript-runtime:<id>`, where `<id>` is the FNV-1a
+from one namespace `offscript-runtime:<id>`, where `<id>` is the FNV-1a
 64-bit hash of the runtime's Wasm bytes in 16 hex digits (`Manifest::id`). `units::runtime_id(&module)` returns it for
 a unit and `None` for a whole module.
 
@@ -379,8 +379,8 @@ Nothing of a unit crosses stores: units embed their store's layout.
 
 **Cache (trunk).** `src/runtime_cache.rs` keeps the runtime's Wasm, manifest
 and Wasmtime-compiled native code between runs, Linux only, in
-`$FERROSCRIPT_CACHE_DIR/runtimes`, else `$XDG_CACHE_HOME/ferroscript/runtimes`,
-else `~/.cache/ferroscript/runtimes`. The rules, which any host that maps native
+`$OFFSCRIPT_CACHE_DIR/runtimes`, else `$XDG_CACHE_HOME/offscript/runtimes`,
+else `~/.cache/offscript/runtimes`. The rules, which any host that maps native
 code from disk must keep:
 
 - The directory is absolute, opened without following symlinks, owned by the
@@ -395,11 +395,11 @@ code from disk must keep:
   rejects an artifact it did not produce for the engine.
 - Storing a build's runtime removes entries of older builds of the same
   executable; at most 48 files are kept, oldest first.
-- Every failure is a miss and the runtime is rebuilt (about 0.6 s of Ferroscript
+- Every failure is a miss and the runtime is rebuilt (about 0.6 s of Offscript
   compilation plus Wasmtime's).
 
 A host that does not implement the cache falls back to building the runtime
-every run, which needs the Ferroscript compiler in the process. A host that never
+every run, which needs the Offscript compiler in the process. A host that never
 compiles (it only loads artifacts compiled elsewhere) needs the runtime's Wasm
 and the units, and nothing else from this section.
 
@@ -412,7 +412,7 @@ link engines statically when the program can reach them; only the runtime defers
 them, so this import appears in the runtime and not in a whole module.
 
 ```
-(import "ferroscript:engines" "load" (func (param i32) (result i32)))
+(import "offscript:engines" "load" (func (param i32) (result i32)))
 ```
 
 The parameter is the engine's number: 0 RegExp, 1 the normalizer, 2 Temporal (the
@@ -427,7 +427,7 @@ catchable error returns 0 itself.
 
 What the host does on `load(index)`, in order:
 
-1. Obtain the engine's compiled module (its Wasm ships with the Ferroscript
+1. Obtain the engine's compiled module (its Wasm ships with the Offscript
    crate: `regex_engine.wasm`, `normalizer.wasm`, `temporal.wasm`). The CLI
    caches native code at `runtimes/runtime-engine-<name>-<wasm hash>-<engine
    hash>.cwasm` (at most one module per engine index per `Engine`, four
@@ -440,8 +440,8 @@ What the host does on `load(index)`, in order:
 3. Grow the placeholder memory to the engine's imported minimum and instantiate
    the engine into the **same store** with its imported `env.memory` bound to the
    runtime's placeholder memory, and any host functions the engine imports (only
-   Temporal's: the eight `ferroscript:temporal` functions, which read the
-   engine's memory through the engine's own `ferroscript.temporal.memory`
+   Temporal's: the eight `offscript:temporal` functions, which read the
+   engine's memory through the engine's own `offscript.temporal.memory`
    export).
 4. For every function the engine exports, `table.set(slot, func)`. Return 1.
 
@@ -452,7 +452,7 @@ ahead of time and `WebAssembly.Table.set`, as `docs/lazy-engines.md` says.
 Engine entry points take and return numbers only and have at most one result.
 
 Without the import (`load` not defined) the runtime does not instantiate. The
-runtime still imports the eight `ferroscript:temporal` functions too (checked on
+runtime still imports the eight `offscript:temporal` functions too (checked on
 a built trunk runtime: 46 imports, 33 + 8 + 4 + 1), because the same runtime serves
 whole-module linking; the Temporal engine, when loaded, gets the host's own
 implementations of them (`Spec::host`), so a host defines them once and both
@@ -483,7 +483,7 @@ that can compile sets it to a function of type
 (`Func::wrap` with `Option<Func>` as its result in Wasmtime). The call carries
 UTF-16 text in the runtime's memory at `at`: `parameters` code units followed by
 `body` code units. The host compiles, links and instantiates a unit and returns
-its `ferroscript.dynamic` export, a function `() -> anyref` whose result is the
+its `offscript.dynamic` export, a function `() -> anyref` whose result is the
 completion value (the new function for `Function`). To report a failure it
 returns null after storing a code in `global/fs_dynamic_error` (an `i32`
 global): 1 SyntaxError ("Invalid dynamic source"), 2 TypeError ("Dynamic
@@ -510,7 +510,7 @@ initializer, 5 `new.target` available, 6 method (home object), 7 class, 8 inside
 **What linking a unit involves.** The reference implementation is
 `src/dynamic.rs` (`enable`, `compile`). A host with the compiler reads the
 runtime's `table/fs_js_code_table` and name tables, compiles the source
-against them with the Ferroscript compiler
+against them with the Offscript compiler
 (`Runtime::compile_dynamic`), places the unit's data in the store's arena,
 registers the unit's new names, instantiates the unit with the
 runtime's exports, and keeps the result by source so the same source later is
@@ -518,7 +518,7 @@ the same instance. A custom linker that previously inspected
 `global/fs_interned_filter` should remove that check. Embedders using the
 public link API need no changes. The reference host also releases eval and `Function` units
 that nothing can run any more, through the patched Wasmtime's
-`wasmtime::ferroscript` API (docs/dynamic-unit-memory.md): a host must not
+`wasmtime::offscript` API (docs/dynamic-unit-memory.md): a host must not
 keep a unit's `Instance`, entry or other exports itself, since a later unit
 can reuse a released instance's slot. A linked name can become canonical even
 when a live map holds the same spelling under its own key. That map adopts
@@ -608,7 +608,7 @@ header holds its identity, a 64-bit FNV-1a hash over its UTF-16 code units and
 its length in units (`jawsm::script_identity`). `toString` asks the host:
 
 ```
-(import "ferroscript:js" "script_source"
+(import "offscript:js" "script_source"
   (func (param i32 i32 i32 i32 i32 i32) (result i32)))
 ;; (hash_low, hash_high, script_length, start, destination, count)
 ```
@@ -628,7 +628,7 @@ including a `"use strict";` prefix a bundler added, and the descriptor offsets
 are in UTF-16 units of that text. The CLI keeps a process-wide registry bounded
 at 64 MiB (least recently used out), filled by the compiler for every
 compiled script, and `compile --embed-source` appends the text to the Wasm file
-as the custom section `ferroscript.sources` (records of `u64 hash, u32 length,
+as the custom section `offscript.sources` (records of `u64 hash, u32 length,
 u32 byte_length, UTF-8 text`) for a later process; `script_sources::load_embedded`
 registers it. A browser keeps the page's source it already has and implements the
 import itself. Dynamic code registers the text it compiled (for `Function`, the
@@ -640,14 +640,14 @@ register those texts as well.
 
 A program that can reach `Temporal` carries the `temporal_rs` engine linked into
 its module (the runtime always does at this commit). The engine imports eight
-functions of `ferroscript:temporal` for time zones and the clock. UTC, its 17
+functions of `offscript:temporal` for time zones and the clock. UTC, its 17
 aliases and offset zones (`+05:30`) work without a host; every other named zone
 is resolved through these. Zone ids are `i32`s the host chooses; they must stay
 valid for the life of the store (records hold them), and `-1` means "none".
 
 `out` pointers are addresses in the **engine's** memory, exported as
-`ferroscript.temporal.memory`, not in `memory`. A host reads and writes it with
-`caller.get_export("ferroscript.temporal.memory")` (the caller is the instance
+`offscript.temporal.memory`, not in `memory`. A host reads and writes it with
+`caller.get_export("offscript.temporal.memory")` (the caller is the instance
 that exports it).
 
 | Import | Signature | Meaning |
@@ -679,21 +679,21 @@ host fills (`shared_memory::enable` does it for the CLI and the Test262 executor
 
 | Export | Function type the runtime casts it to | Set by | Meaning |
 | --- | --- | --- | --- |
-| `ferroscript.shared.alloc` | `(byte_length i32, max_or_-1 i32) -> anyref` | the host | Allocate a block in the cluster's shared memory; return its handle (an `externref` as `anyref`) or null on failure |
-| `ferroscript.shared.host` | `(op i32, handle anyref, a i64, b i64, c f64) -> i64` | the host | The operations below |
-| `ferroscript.shared.memory` | `(code i32, addr i32, a i64, b i64) -> i64` | the accessor module | Element access, `code = operation*4 + width` |
-| `ferroscript.shared.copy` | `(dir i32, bytes (ref $ArrayBufferBytes), offset i32, addr i32, len i32)` | the accessor module | Copy between a shared block and an ordinary buffer |
+| `offscript.shared.alloc` | `(byte_length i32, max_or_-1 i32) -> anyref` | the host | Allocate a block in the cluster's shared memory; return its handle (an `externref` as `anyref`) or null on failure |
+| `offscript.shared.host` | `(op i32, handle anyref, a i64, b i64, c f64) -> i64` | the host | The operations below |
+| `offscript.shared.memory` | `(code i32, addr i32, a i64, b i64) -> i64` | the accessor module | Element access, `code = operation*4 + width` |
+| `offscript.shared.copy` | `(dir i32, bytes (ref $ArrayBufferBytes), offset i32, addr i32, len i32)` | the accessor module | Copy between a shared block and an ordinary buffer |
 
 The shared memory is a 32-bit shared `Memory` of at most 65,536 pages, created by
 the host (`SharedMemory::new(engine, MemoryType::shared(1, 65536))`), not part of
 the runtime. Only a small accessor module addresses it: it imports
-`("ferroscript", "shared")` as `(memory 1 65536 shared)` and exports `op` and
+`("offscript", "shared")` as `(memory 1 65536 shared)` and exports `op` and
 `copy`, which the host stores into the third and fourth globals when the first
 block is allocated or received (`attach`; the accessor's text is `accessor_wat` in
 `src/shared_memory.rs`). Each block has a 16-byte header at `base - 16` (current
 length, maximum length), blocks are 16-byte aligned, and the first starts at 64.
 
-Host operations (`ferroscript.shared.host`'s `op`; nine, 0 to 8; any other value
+Host operations (`offscript.shared.host`'s `op`; nine, 0 to 8; any other value
 is a trap in the reference host):
 
 | Op | Meaning | Arguments and result |
@@ -722,7 +722,7 @@ array throw `TypeError("Atomics.wait needs a SharedArrayBuffer")`; `notify`
 returns 0; and `setTimeout` takes the WASI path. A page that never uses
 `SharedArrayBuffer` needs none of it.
 
-`$262.agent` and the `ferroscript:test262` imports (11 of them: `agent_text`,
+`$262.agent` and the `offscript:test262` imports (11 of them: `agent_text`,
 `agent_broadcast`, `agent_report_length`, `agent_take_report`, `agent_sleep`,
 `agent_now`, `agent_receive`, `agent_received_kind`, `agent_received_bits`,
 `agent_received_number`, `agent_can_block`) exist only in the Test262
@@ -736,15 +736,15 @@ block; `waitAsync` results arrive as tasks); it is not built.
 Bowser's page engine, QuickJS-NG, defines five web globals in the engine itself
 (`vendor/page-quickjs/quickjs/quickjs.c`: `queueMicrotask`, `performance`,
 `DOMException`, `atob`, `btoa`), so a page may use them with no host code on
-that engine and expects them on Ferroscript too, where a realm cannot mix
-engines. Ferroscript provides one of the five. Checked by running a program on
+that engine and expects them on Offscript too, where a realm cannot mix
+engines. Offscript provides one of the five. Checked by running a program on
 the trunk binary (`typeof X`, then a call):
 
-| Global | Ferroscript today | QuickJS-NG (what pages see) | What the host must supply |
+| Global | Offscript today | QuickJS-NG (what pages see) | What the host must supply |
 | --- | --- | --- | --- |
 | `queueMicrotask(callback)` | **Provided** (installed by the Promise prelude, `src/ecmascript/promises.js`). A non-function throws `TypeError("queueMicrotask requires a function")`. The job shares the promise queue, counts toward the microtask budget, and an exception it throws is reported (`Uncaught Error: boom` on fd 2, checked) without stopping the drain (the next job still runs). Property is writable, enumerable and configurable (the HTML attributes). | A global function, `length` 1 | Nothing. |
 | `performance` | **Provided in Script** by default, off in Browser/Test262. A lazy Performance EventTarget with now(), timeOrigin and toJSON(), one-microsecond resolution. No timeline entries/marks/measures. See [web-global.md](web-global.md#performance). | An object with now() and timeOrigin, with no Performance Timeline. | The shared-host function's op 9 supplies monotonic elapsed nanoseconds (a=0) and epoch-origin microseconds (a=1), with no new import. Otherwise install JAWSM.setPerformanceClock({now, timeOrigin}) after reading performance. Without either source, clock access throws NotSupportedError. Browser embedders normally provide their own window performance. |
-| `DOMException` | **Absent**. Ferroscript's own runtime never throws one (it throws the ECMAScript error types), so nothing inside the runtime depends on it. | A class: `new DOMException(message = "", name = "Error")` (calling without `new` throws `TypeError("constructor requires 'new'")`), prototype object inheriting `Error.prototype`, enumerable accessors `name`, `message` and `code` on the prototype, `Symbol.toStringTag` `"DOMException"` (configurable only), the 25 legacy constants `INDEX_SIZE_ERR` (1) to `DATA_CLONE_ERR` (25) on the constructor and the prototype, `code` derived from `name` through the legacy table (0 for other names), and its own `stack`. | The class. Every DOM or Web API error that the host raises, and the `atob` and `btoa` errors below, must be instances of the same class, so `e instanceof DOMException` and `e.name === 'AbortError'` hold for pages. Its constructor must be the one `globalThis.DOMException` names. |
+| `DOMException` | **Absent**. Offscript's own runtime never throws one (it throws the ECMAScript error types), so nothing inside the runtime depends on it. | A class: `new DOMException(message = "", name = "Error")` (calling without `new` throws `TypeError("constructor requires 'new'")`), prototype object inheriting `Error.prototype`, enumerable accessors `name`, `message` and `code` on the prototype, `Symbol.toStringTag` `"DOMException"` (configurable only), the 25 legacy constants `INDEX_SIZE_ERR` (1) to `DATA_CLONE_ERR` (25) on the constructor and the prototype, `code` derived from `name` through the legacy table (0 for other names), and its own `stack`. | The class. Every DOM or Web API error that the host raises, and the `atob` and `btoa` errors below, must be instances of the same class, so `e instanceof DOMException` and `e.name === 'AbortError'` hold for pages. Its constructor must be the one `globalThis.DOMException` names. |
 | `atob(string)` | **Absent**. | Returns a Latin-1 string. Throws `DOMException("The string to be decoded is not correctly encoded", "InvalidCharacterError")` for a code unit above 0x7F or invalid base64. It implements the Infra standard's forgiving-base64 decode: ASCII whitespace is skipped, trailing `=` padding may be omitted, only `+` and `/` are the extra alphabet characters (`-` and `_` are rejected). | A function with that decode, throwing the `DOMException` above. |
 | `btoa(string)` | **Absent**. | Returns the base64 of a Latin-1 string. Throws `DOMException("String contains an invalid character", "InvalidCharacterError")` for a code unit above 0xFF. | A function with those semantics. |
 
@@ -761,7 +761,7 @@ How a host supplies them (two ways; the code supports both today):
    true, `e.code` 5, `Object.prototype.toString.call(e)` `[object DOMException]`.
    It needs no new import; its size and per-realm cost were not measured. It
    does not make `performance.now()` monotonic, and an instance's `stack` is `undefined` because
-   Ferroscript on trunk has no `Error.prototype.stack` (see "Error features
+   Offscript on trunk has no `Error.prototype.stack` (see "Error features
    QuickJS-NG gives pages" below).
 2. **A runtime variant for the host**, with these in `src/ecmascript/` or its own
    prelude and, for `performance`, a new import (the HTTP server variant, `src/http/`,
@@ -769,12 +769,12 @@ How a host supplies them (two ways; the code supports both today):
    id and so invalidates every cached unit.
 
 Also differing from QuickJS-NG, and already listed above: `setTimeout`,
-`setInterval` and `clearTimeout` are not values (Ferroscript lowers a direct
+`setInterval` and `clearTimeout` are not values (Offscript lowers a direct
 `setTimeout(...)` call only), and `structuredClone`,
 `TextEncoder`, `TextDecoder`, `URL` and `AbortController` do not exist. QuickJS-NG
-in Bowser gets its `console` and timers from the host; Ferroscript has its own
+in Bowser gets its `console` and timers from the host; Offscript has its own
 `console` (above), which `browser.js` replaces the same way on both engines,
-and a page written against the host's timers is only portable to Ferroscript
+and a page written against the host's timers is only portable to Offscript
 when the host redefines those too.
 
 ### Error features QuickJS-NG gives pages
@@ -782,12 +782,12 @@ when the host redefines those too.
 QuickJS-NG gives every error a `stack` (an own, non-enumerable data property
 with `Name: message` and a line for each frame), and defines
 `Error.captureStackTrace(target[, constructorOpt])` and `Error.stackTraceLimit`
-(10). Ferroscript on trunk has none of the three: `new Error().stack` is
+(10). Offscript on trunk has none of the three: `new Error().stack` is
 `undefined`, so `e.stack.split('\n')` throws, and `Error.captureStackTrace(this)`
 (common in custom error constructors) throws a `TypeError` ("Can't call a
 non-function object"). Checked by running them on the trunk binary.
 
-| What a page reads | Ferroscript today | What the host must supply |
+| What a page reads | Offscript today | What the host must supply |
 | --- | --- | --- |
 | `error.stack` | `undefined` | A string. A script run first in the realm can give a header-only stack, which keeps `e.stack.split('\n')[0]` and `String(e.stack)` working and has no frame lines (below). Real frame lines need the host (see the shelved prototype under "Pending branches"). |
 | `Error.captureStackTrace(target, ctorOpt)` | absent | A function that makes `target.stack`. The stand-in below does that with the header only. |
@@ -844,17 +844,17 @@ function that traps, and the WASI command exports (`_start`, `main_loop`,
 Such an artifact has no timers of its own (the WASI timer imports trap) and
 no dynamic code.
 
-`ferroscript::embedding::link` defines every runtime import a standalone
+`offscript::embedding::link` defines every runtime import a standalone
 artifact can declare, through the same host functions the CLI links
 (`javascript::link_host`, the musl port of `docs/math-musl.md`):
 
 | Imports | When |
 | --- | --- |
-| `ferroscript:js` `now`, `random`, the 19 unary Math functions, `atan2`, `pow`, `hypot` | always |
-| `ferroscript:weak` `sentinel`, `pop_slot`, `pop_cell`, `collect`, `publish` | The weak-record quota on `embedding::State` bounds sentinels. `publish` registers a key’s backing for conditional tracing in the Store. |
-| `ferroscript:js` `script_source` | when the target does not embed its own sources (`Translation::embed_script_sources`): returns -1, so `toString` shows native code and never another program's text |
-| `ferroscript:temporal` (8) and `ferroscript:intl` (4) | when the program uses Temporal or Intl |
-| `ferroscript:fetch` `integrity` | when the compiled runtime includes local Fetch integrity verification, with either transport |
+| `offscript:js` `now`, `random`, the 19 unary Math functions, `atan2`, `pow`, `hypot` | always |
+| `offscript:weak` `sentinel`, `pop_slot`, `pop_cell`, `collect`, `publish` | The weak-record quota on `embedding::State` bounds sentinels. `publish` registers a key’s backing for conditional tracing in the Store. |
+| `offscript:js` `script_source` | when the target does not embed its own sources (`Translation::embed_script_sources`): returns -1, so `toString` shows native code and never another program's text |
+| `offscript:temporal` (8) and `offscript:intl` (4) | when the program uses Temporal or Intl |
+| `offscript:fetch` `integrity` | when the compiled runtime includes local Fetch integrity verification, with either transport |
 
 It is generic over the embedder's store data through `embedding::Host`: the
 `State` above and `runtime_charge(bytes)`, which the imports that compute
@@ -867,22 +867,22 @@ preludes, the program, the host boundary and an export that runs the scripts)
 and instantiates its artifact with only `link` and a console that collects the
 output; the program prints the bits of `Math.exp`, `pow`, `hypot` and others
 at their special and extreme inputs, and the output equals the CLI host's.
-When the app target still lived in Ferroscript, a JavaScript app using
+When the app target still lived in Offscript, a JavaScript app using
 Temporal and Intl, a TypeScript one and a native UI subset one were also
 instantiated with `link` alone plus stubs for the `bowser_*` imports.
 
 Retired imports are not defined: modules compiled before `996156ce` import
-`ferroscript:http` `parse_decimal` and `format_decimal` (and older ones
-`ferroscript:js` `format`), which only a host that still wants to load such
-binaries defines (Bowser's own `ferroscript-runtime-host` crate does, for
+`offscript:http` `parse_decimal` and `format_decimal` (and older ones
+`offscript:js` `format`), which only a host that still wants to load such
+binaries defines (Bowser's own `offscript-runtime-host` crate does, for
 saved app binaries).
 
 ### Bowser's app target
 
 Bowser's app target (JavaScript, checked TypeScript or the native UI subset)
 lives in Bowser, in the `bowser-app-target` crate (`crates/app-target`), and is
-built on the public `ferroscript::target` API only; it is the reference
-out-of-tree target. Ferroscript does not ship it: it keeps page support, the
+built on the public `offscript::target` API only; it is the reference
+out-of-tree target. Offscript does not ship it: it keeps page support, the
 host boundary and the API. Bowser owns this interface; when the target moved,
 its modules had:
 
@@ -936,8 +936,8 @@ read:
 
 | Import | Signature | Meaning |
 | --- | --- | --- |
-| `ferroscript:js` `stack_capture` | `(limit i32, skip i32, interpreted i32, count i32) -> i32` | Walk the Wasm stack, innermost first, for at most `limit * 6 + 16` frames, and return a handle (a non-negative integer of the host's choosing) for up to `limit` JavaScript frames, or -1 for none. A frame of a function whose Wasm name ends in `@<script>.<start>` is that function (the module name lists the scripts, `ferroscript:<hash>.<length>+...`); each frame of the runtime's `fs_tier0_loop` takes the next of the `count` source-descriptor addresses at `interpreted` (0: none). With `skip` nonzero (a source descriptor), the frames up to and including the last call of that function are left out when it is on the stack. The guest keeps the handle in the error. |
-| `ferroscript:js` `stack_format` | `(handle i32, destination i32, capacity i32) -> i32` | Write, as UTF-16 at `destination` in guest memory, `\n    at name (location)` for each frame of the handle, at most `capacity` units (8,000), and return the units written (0 for an unknown handle). Called at most once for each error whose stack is read. |
+| `offscript:js` `stack_capture` | `(limit i32, skip i32, interpreted i32, count i32) -> i32` | Walk the Wasm stack, innermost first, for at most `limit * 6 + 16` frames, and return a handle (a non-negative integer of the host's choosing) for up to `limit` JavaScript frames, or -1 for none. A frame of a function whose Wasm name ends in `@<script>.<start>` is that function (the module name lists the scripts, `offscript:<hash>.<length>+...`); each frame of the runtime's `fs_tier0_loop` takes the next of the `count` source-descriptor addresses at `interpreted` (0: none). With `skip` nonzero (a source descriptor), the frames up to and including the last call of that function are left out when it is on the stack. The guest keeps the handle in the error. |
+| `offscript:js` `stack_format` | `(handle i32, destination i32, capacity i32) -> i32` | Write, as UTF-16 at `destination` in guest memory, `\n    at name (location)` for each frame of the handle, at most `capacity` units (8,000), and return the units written (0 for an unknown handle). Called at most once for each error whose stack is read. |
 
 A host that returns -1 and 0 is correct: errors get the header only
 (`embedding::link` does, for standalone artifacts). One that shows frames
@@ -951,7 +951,7 @@ for names, lines and columns: `stack_traces::link` with
 
 The deployment model of `docs/lazy-compilation.md` on that branch is yours:
 run the page on QuickJS at once, compile its scripts in the background, cache
-the results, and on a later visit run on Ferroscript only if all of the page's
+the results, and on a later visit run on Offscript only if all of the page's
 external scripts are cached (a realm cannot mix engines).
 
 What the branch adds that a host touches:
@@ -963,12 +963,12 @@ What the branch adds that a host touches:
   memory under `runtime-engine-<name>-<fnv>-<hash>.cwasm`. No new import.
 - **A page unit**: one unit for a page's external scripts, with an entry per
   script. It exports `wasi:cli/run@0.2.1#run` and `memory` as before, plus
-  `ferroscript.page.start` `() -> ()`, `ferroscript.page.script` `(k i32) -> i32`
+  `offscript.page.start` `() -> ()`, `offscript.page.script` `(k i32) -> i32`
   (run external script `k`, then a microtask checkpoint; returns 1 and counts a
-  failure if it threw, without rethrowing), `ferroscript.page.inline`
-  `(length i32) -> i32` (below), `ferroscript.page.finish` `() -> i32`,
-  `ferroscript.page.scripts` (immutable `i32` global: the number of external
-  scripts) and `ferroscript.page.failures` (mutable `i32` global). Call exactly
+  failure if it threw, without rethrowing), `offscript.page.inline`
+  `(length i32) -> i32` (below), `offscript.page.finish` `() -> i32`,
+  `offscript.page.scripts` (immutable `i32` global: the number of external
+  scripts) and `offscript.page.failures` (mutable `i32` global). Call exactly
   one of `page.start` or `run`, once, on a fresh runtime instance; a second call
   traps. Calling `script(k)` out of range runs nothing and returns 0.
 - **Inline scripts**: the host writes the script's UTF-16LE text at the
@@ -983,7 +983,7 @@ What the branch adds that a host touches:
     runtime id and every pass), the compile options and the engine
     (`Engine::precompile_compatibility_hash`). Sources and Wasm are hashed with
     SHA-256 (`s<hash>` for a single script, `g<hash>` for a page: the hash of
-    `"ferroscript page\0"`, the script count, and each external script's hash in
+    `"offscript page\0"`, the script count, and each external script's hash in
     order; inline scripts are not part of the key).
   - The CLI's store is the runtime cache's directory with the trust rules above
     (0700 directory, 0600 single-link regular files, no symlinks, atomic rename)
@@ -1015,9 +1015,9 @@ What the branch adds that a host touches:
 
 ### Intl (`agent/intl`)
 
-Head `f408b17e`. Four imports in `ferroscript:intl`, for locale data and locale
+Head `f408b17e`. Four imports in `offscript:intl`, for locale data and locale
 services, and Intl is engine number 3 of "Engines loaded on first use" (`ENGINES`
-is `[RegExp, normalizer, Temporal, Intl]`), loaded by `ferroscript:engines` `load(3)`
+is `[RegExp, normalizer, Temporal, Intl]`), loaded by `offscript:engines` `load(3)`
 the first time a program reaches Intl, like Temporal. The runtime always carries
 the Intl layer, so it imports the four functions itself (48 imports, up from 44),
 and the host also defines them for the Intl engine's own instance (`Spec::host`
@@ -1035,7 +1035,7 @@ count follows from `may_use_intl = ... || runtime` in `src/backend.rs` and the
 
 `data_len` is stateful: it must be followed by `data_read` and then
 `data_checksum` for the same payload. All pointers are in the **engine's**
-memory, exported as `fs-intl:memory` and `ferroscript.intl.memory`. `locale_op`
+memory, exported as `fs-intl:memory` and `offscript.intl.memory`. `locale_op`
 operations: 0 canonicalize a locale tag, 1 the default locale, 2 best available
 locale for a tag, 3 maximize (likely subtags), 4 minimize, 5 check a time zone
 name, 6 zone offset (input `name\x1Eepoch_ms`; the result is a decimal seconds
@@ -1043,10 +1043,10 @@ string).
 
 What is delivered: the CLI links a build-time blob of ICU4X data (header `FSI1`,
 tables of markers, entries, payloads, checksums and available locales; 46 default
-locales, extendable with `FERROSCRIPT_INTL_LOCALES` and the `intl-all-locales`
+locales, extendable with `OFFSCRIPT_INTL_LOCALES` and the `intl-all-locales`
 feature) into the executable and serves it through `data_len`, doing locale
 fallback host-side; the build machine's locale is not used. The default locale is
-`FERROSCRIPT_INTL_LOCALE`, else (after `use_system_locale()`, which `run`, `repl`
+`OFFSCRIPT_INTL_LOCALE`, else (after `use_system_locale()`, which `run`, `repl`
 and `serve` call) `LC_ALL`/`LC_MESSAGES`/`LANG`, and must be exactly an available
 locale or becomes `en-US`. Time zone names and offsets come from the system
 database through `jiff`; the default zone is hard-coded `UTC` (it is not a host
@@ -1077,20 +1077,20 @@ names the feature as the engine's `Spec` does; not run).
    (`Config::collector(Collector::Generational)`, the vendored `wasmtime`,
    `wasmtime-environ` and `wasmtime-internal-cranelift` crates). Add `shared_memory(true)` only if workers and
    `SharedArrayBuffer` are wanted. Give the guest `max_wasm_stack` of 2 MiB (or
-   lower `ferroscript.max_call_depth` to match) and run it on a thread with at
+   lower `offscript.max_call_depth` to match) and run it on a thread with at
    least 2 MiB more native stack than that.
 2. **The 35 always-present imports.**
    - `fd_write` to the page console (fd 1 stdout: log, info, debug, dir,
      table, group, count, time; fd 2 stderr: warn, error, trace, failed
      assert and console warnings; at most 64 iovecs and 8 KiB of text a call).
    - `proc_exit`, `poll`, `subscribe-duration`: stubs for now (see 8).
-   - `ferroscript:js` numbers: the 19 unary functions, `atan2`, `pow`, `hypot`,
+   - `offscript:js` numbers: the 19 unary functions, `atan2`, `pow`, `hypot`,
      `now` and `random`. Number formatting and parsing need no import.
-   - `ferroscript:weak`: `null`/`-1`/no-op is valid.
-   - `ferroscript:js` `script_source`: answer from the page source you already
+   - `offscript:weak`: `null`/`-1`/no-op is valid.
+   - `offscript:js` `script_source`: answer from the page source you already
      cache, keyed by `(hash, length)`, or return -1 and live with native-code
      `toString`.
-   - `ferroscript:js` `stack_capture` and `stack_format` (`docs/error-stack.md`):
+   - `offscript:js` `stack_capture` and `stack_format` (`docs/error-stack.md`):
      link `stack_traces::link` through `embedding::link_page` and name each
      page script by its URL (`script_sources::set_name`), or return -1 and 0
      for header-only stacks.
@@ -1109,7 +1109,7 @@ names the feature as the engine's `Spec` does; not run).
    data to make named zones work.
 7. **Dynamic code.** Either leave `fs_dynamic_compiler` null (eval and `Function`
    throw `EvalError`; inline scripts are not compiled at load), or implement the
-   hook with the Ferroscript compiler in the process, including `import()`
+   hook with the Offscript compiler in the process, including `import()`
    resolution and, for inline handlers, `fs_scoped_function` with the real
    `document`/form/element chain and `fs_realm_*` for iframes. A host that links
    units allocates its data, name table and index through the runtime's arena
@@ -1120,14 +1120,14 @@ names the feature as the engine's `Spec` does; not run).
    `poll`/`main_loop` protocol from the browser's event loop. Neither is shipped
    in a form a browser can reuse; without one, `setTimeout` traps.
 9. **Engines on first use** (on trunk; required to instantiate the runtime):
-   `ferroscript:engines` `load`, with the three engine modules shipped and the
+   `offscript:engines` `load`, with the three engine modules shipped and the
    table/slot protocol of "Engines loaded on first use"; returning 0 gives a
    catchable `TypeError` for RegExp, `normalize` and Temporal. Page scripts that
    use RegExp (most of them) need it to work, not just to exist.
-10. **Intl** (when `agent/intl` lands): the four `ferroscript:intl` imports over the
+10. **Intl** (when `agent/intl` lands): the four `offscript:intl` imports over the
     browser's data (they instantiate the runtime and serve the Intl engine) and
     `load(3)`; returning -2/-1 makes `Intl` throw `RangeError`.
-11. **Workers and shared memory**: the four `ferroscript.shared.*` globals, the
+11. **Workers and shared memory**: the four `offscript.shared.*` globals, the
     accessor module, a lock-guarded allocator and waiter lists shared across
     workers, and a non-blocking poll for the window agent.
 12. **Web globals QuickJS-NG gives pages**: `performance`, `DOMException`, `atob`,
@@ -1192,18 +1192,18 @@ remain dynamic, and `toString`, closure bindings and release rules are unchanged
 
 ```rust,ignore
 use std::{collections::BTreeSet, sync::Arc};
-let mut options = ferroscript::lazy::LazyOptions::default();
+let mut options = offscript::lazy::LazyOptions::default();
 options.eager_scripts = Some(Arc::new(BTreeSet::from([0, 2])));
 options.eager_profile = Some(Arc::new(previous_profile.clone()));
-let compiled = ferroscript::browser::page::compile_with_options(&scripts, &options)?;
+let compiled = offscript::browser::page::compile_with_options(&scripts, &options)?;
 // Before executing any initial page entries:
-store.data_mut().ferroscript_mut().enable_lazy_promotion(true);
+store.data_mut().offscript_mut().enable_lazy_promotion(true);
 // At a host-chosen checkpoint, before dropping the visit's Store:
-let learned = store.data_mut().ferroscript_mut().take_lazy_eager_profile();
+let learned = store.data_mut().offscript_mut().take_lazy_eager_profile();
 previous_profile.merge(&learned);
 ```
 
-Import `embedding::Host` to use `ferroscript_mut()`. Recording is opt-in and
+Import `embedding::Host` to use `offscript_mut()`. Recording is opt-in and
 independent of `enable_lazy_profiling`'s 128-compilation telemetry cap. It uses
 one bit per descriptor batch, records successful translations **and native
 cache hits**, retains no additional Program/guest roots, and is dropped when
@@ -1235,8 +1235,8 @@ restore with `LayoutRecord::decode()`. On the next release, consume that record
 as `previous`; replace it with the newly returned record after a successful
 compile. No previous source or parsed tree is required. The page API takes one
 record for the complete ordered script slice, including any bootstrap scripts.
-The CLI equivalent is `FERROSCRIPT_LAYOUT_OUT=FILE`, optionally with
-`FERROSCRIPT_LAYOUT_FROM=PREVIOUS`, on `compile --link runtime`.
+The CLI equivalent is `OFFSCRIPT_LAYOUT_OUT=FILE`, optionally with
+`OFFSCRIPT_LAYOUT_FROM=PREVIOUS`, on `compile --link runtime`.
 
 Use a logical bundle/page key that survives versioned URL changes, partitioned
 by origin and compiler/options. Use records produced by your compiler and
@@ -1328,13 +1328,13 @@ second initial page unit. Use a monotonically assigned script index in the
 page's original source list, including later scripts, for promotion hints:
 
 ```rust,ignore
-use ferroscript::{embedding, lazy::LazyOptions};
+use offscript::{embedding, lazy::LazyOptions};
 let lazy = LazyOptions { batch_bytes: 1024, ..Default::default() };
 let snapshot = embedding::snapshot_independent_lazy_script_unit(
     &mut store, &source, script_index, &lazy)?;
 // A worker may receive LazyScriptSnapshot::decode(&snapshot.encode()?).
 let unit = embedding::compile_lazy_script_snapshot(&snapshot)?;
-let module = ferroscript::units::quick_module(&engine, &unit.unit.wasm)?;
+let module = offscript::units::quick_module(&engine, &unit.unit.wasm)?;
 // Retain/persist unit.link_metadata() with this native artifact. On a hit:
 // let unit = embedding::LazyScriptUnit::restore(wasm, &metadata, &source)?;
 let entry = embedding::link_lazy_script_unit(&mut store, &unit, &module)?;
@@ -1372,11 +1372,11 @@ units. Bound bytes/count/age of both native artifacts and metadata. No CLI disk
 cache is required: set `Host::dynamic_disk_cache()` false and implement
 `Host::compile_native(engine, wasm, full)` with Bowser's existing byte-bounded
 native cache/worker. It sees every newly translated batch; key by exact Wasm,
-engine and `full`. This native hook does not skip Ferroscript translation.
+engine and `full`. This native hook does not skip Offscript translation.
 Placement changes can miss; a native artifact never carries a guest instance.
 
 Module units (docs/tiered-modules-sizing.md, stage 0) have their own policy:
-`Host::module_cache()` (default true) lets Ferroscript keep each module's
+`Host::module_cache()` (default true) lets Offscript keep each module's
 compiled unit, native code and link record derived from the fetched module
 source, in its private cache directory and a process-wide reuse list, keyed
 by the module's text and the compiler configuration (not its URL). Answer
@@ -1408,15 +1408,15 @@ raises a script's byte target only when it has at least 256 KiB of deferred
 text, to `max(batch_bytes, min(ceil(deferred_bytes/target_batches), max_bytes))`.
 Small scripts retain their original byte target and acquire no minimum stall.
 A single large function is indivisible, so this is a target, not a hard CPU or
-byte ceiling. `FERROSCRIPT_LAZY_BATCH_BYTES` explicitly selects that policy; optionally add
-`FERROSCRIPT_LAZY_TARGET_BATCHES` (0 means legacy) and
-`FERROSCRIPT_LAZY_MAX_BATCH_BYTES`. The adaptive settings participate in code
+byte ceiling. `OFFSCRIPT_LAZY_BATCH_BYTES` explicitly selects that policy; optionally add
+`OFFSCRIPT_LAZY_TARGET_BATCHES` (0 means legacy) and
+`OFFSCRIPT_LAZY_MAX_BATCH_BYTES`. The adaptive settings participate in code
 identities. Grouping remains deterministic and never crosses script boundaries.
 
 For returning visits, prefer source-bound grouping of learned loaded code:
 
 ```rust,ignore
-lazy.batch_policy = ferroscript::lazy::BatchPolicy::Profiled { hot_bytes: 32768 };
+lazy.batch_policy = offscript::lazy::BatchPolicy::Profiled { hot_bytes: 32768 };
 lazy.batch_profile = Some(std::sync::Arc::new(previous_loaded_profile.clone()));
 // Enable promotion recording on the previous visit and merge the result of
 // take_lazy_eager_profile() into previous_loaded_profile. Leave eager_profile
@@ -1427,8 +1427,8 @@ Profiled grouping places previously loaded functions together in larger batches,
 while unseen functions keep `batch_bytes`. It never executes a function early.
 The same script-index/source-hash validation applies as to promotion. With no
 valid hints it uses the legacy policy. Both hints and `hot_bytes` are in code
-identities. The equivalent CLI controls are `FERROSCRIPT_LAZY_BATCH_PROFILE`
-(JSON from `EagerProfile`) and `FERROSCRIPT_LAZY_PROFILE_BATCH_BYTES` (32768 by
+identities. The equivalent CLI controls are `OFFSCRIPT_LAZY_BATCH_PROFILE`
+(JSON from `EagerProfile`) and `OFFSCRIPT_LAZY_PROFILE_BATCH_BYTES` (32768 by
 default). Hosts merge profiles across visits, including paths that disappear
 from the hook after grouping, and apply their usual byte/age quotas. Loaded
 neighbors are conservative hints, not proof of an actual call. The first cold
@@ -1488,7 +1488,7 @@ these exact decoded/compiler input bytes. `run_lazy_program_with_source_identity
 is the corresponding single-script reference-host API; its optimization applies
 to the cached tiered path, not native-only lazy fallback.
 
-`FERROSCRIPT_SOURCE_IDENTITY=0` disables hint reuse for A/B. With no supplied
+`OFFSCRIPT_SOURCE_IDENTITY=0` disables hint reuse for A/B. With no supplied
 identity the existing API, hash calculation and cache keys are unchanged.
 Snapshot keys made with the new method have a versioned domain that includes
 algorithm tag **and** digest bytes **and** the engine's original validated
@@ -1626,7 +1626,7 @@ before exposing the response. See `docs/host-fetch.md` for algorithm selection.
 
 The JavaScript network handler runs inside Wasm using the existing stream,
 weak-lifetime and promise support. Local integrity uses the engine-provided
-`integrity` import from `ferroscript:fetch` with either transport. Embedders
+`integrity` import from `offscript:fetch` with either transport. Embedders
 must continue draining microtasks/weak deaths as described above.
 Completed requests release native watches, abort registrations, payload
 roots and upload bookkeeping; discarded unread responses are cleaned up after
@@ -1643,8 +1643,8 @@ All functions below are synchronous and cannot reenter JavaScript.
 
 | Module / import | Wasm signature | Contract |
 | --- | --- | --- |
-| `ferroscript:compression` / `create` | `(format i32, mode i32) -> anyref` | Format 0=zlib (`deflate`), 1=raw deflate, 2=gzip, 3=RFC7932 Brotli. Mode 0=compress, 1=decompress. Returns an opaque host-owned context or null on resource failure. `format=-1` queries capability (mode is ignored; the runtime passes 0): return a nonnull value if all four formats and both modes are supported, null otherwise; it must allocate no context. Other invalid inputs return null. |
-| `ferroscript:compression` / `process` | `(op i32, handle anyref, bytes anyref, offset i32, length i32, result i32) -> anyref` | op 0=process, 1=finish, 2=release. Returns a packed mutable i8 GC array containing exactly the nonempty output bytes, i31(0) for no output, or null on an invalid/unavailable handle or unsupported operation. Release returns null. See the byte/status protocol below. |
+| `offscript:compression` / `create` | `(format i32, mode i32) -> anyref` | Format 0=zlib (`deflate`), 1=raw deflate, 2=gzip, 3=RFC7932 Brotli. Mode 0=compress, 1=decompress. Returns an opaque host-owned context or null on resource failure. `format=-1` queries capability (mode is ignored; the runtime passes 0): return a nonnull value if all four formats and both modes are supported, null otherwise; it must allocate no context. Other invalid inputs return null. |
+| `offscript:compression` / `process` | `(op i32, handle anyref, bytes anyref, offset i32, length i32, result i32) -> anyref` | op 0=process, 1=finish, 2=release. Returns a packed mutable i8 GC array containing exactly the nonempty output bytes, i31(0) for no output, or null on an invalid/unavailable handle or unsupported operation. Release returns null. See the byte/status protocol below. |
 
 A custom host without a backend returns null from the capability query and
 process stub: registration omits both JavaScript globals. Wasm itself has no
@@ -1713,7 +1713,7 @@ members and trailing bytes in every format, and restrict Brotli to RFC7932.
 `web_crypto` uses an optional nullable function slot, like shared memory and
 dynamic compilation, because a missing mandatory Wasm import cannot be tested
 by guest code. There are **no new mandatory imports**. The exported mutable
-funcref global is `ferroscript.crypto.host`, initially null. Set it before the
+funcref global is `offscript.crypto.host`, initially null. Set it before the
 runtime start/run entry. A null slot omits Crypto, SubtleCrypto, CryptoKey and
 crypto entirely. The Rust unit-instantiation/dynamic paths install it; for a
 standalone artifact use `embedding::enable_crypto(store, instance)`.
@@ -1904,13 +1904,13 @@ choices: build the runtime with `web_assembly: Some(false)` and supply its own
 namespace, or implement the native-facade service. Its lazy requirements are
 recorded in the `WebAssembly` row in `src/web_platform.rs`:
 
-* `ferroscript:engines.load (i32) -> i32` loads the trusted native facade at the
+* `offscript:engines.load (i32) -> i32` loads the trusted native facade at the
   runtime's current data/code-table positions. Negative configuration addresses
   identify the namespace request. The configuration cell contains option bits
   and a table slot for the private guest-to-guest Fetch bridge. The result is
   the namespace getter's external-table slot plus one; zero means unavailable
   and class materialization throws TypeError. No author bytes are engine code.
-* The facade imports `ferroscript:wasm.bootstrap (i32) -> i32`. Kind 1 returns
+* The facade imports `offscript:wasm.bootstrap (i32) -> i32`. Kind 1 returns
   the external-table slot of the service `(i32, anyref, anyref) -> anyref`;
   kinds 2 and 3 return escaped-exception converters `(ref exn) -> anyref` and
   `anyref -> (ref exn)`; kind 4 returns the private guest bridge's slot

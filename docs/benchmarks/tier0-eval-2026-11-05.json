@@ -22,11 +22,11 @@
     }
   },
   "binaries": {
-    "target/test262/ferroscript": {
+    "target/test262/offscript": {
       "bytes": 103942744,
       "sha256": "02e874a55900f81dd4b2e4eba15d9185cdd7c30518c6f6d233d65b747271604a"
     },
-    "target/tier0-eval/baseline-ferroscript": {
+    "target/tier0-eval/baseline-offscript": {
       "bytes": 103890976,
       "sha256": "7e8deb6b553f50b661abada28dd95b8ad6294cacaade3ede28ba4f58d0574ce8"
     },
@@ -3998,7 +3998,7 @@
   },
   "differential_fixtures": {
     "off/tier0-eval-cache-bound.js": {
-      "ferroscript": {
+      "offscript": {
         "stdout": "eval cache bound ok\n",
         "status": "ok",
         "message": "",
@@ -4014,7 +4014,7 @@
       }
     },
     "off/tier0-eval-data-only.js": {
-      "ferroscript": {
+      "offscript": {
         "stdout": "data-only eval ok\n",
         "status": "ok",
         "message": "",
@@ -4030,7 +4030,7 @@
       }
     },
     "off/tier0-eval-expressions.js": {
-      "ferroscript": {
+      "offscript": {
         "stdout": "tier0 eval expressions ok\n",
         "status": "ok",
         "message": "",
@@ -4046,7 +4046,7 @@
       }
     },
     "0/tier0-eval-cache-bound.js": {
-      "ferroscript": {
+      "offscript": {
         "stdout": "eval cache bound ok\n",
         "status": "ok",
         "message": "",
@@ -4062,7 +4062,7 @@
       }
     },
     "0/tier0-eval-data-only.js": {
-      "ferroscript": {
+      "offscript": {
         "stdout": "data-only eval ok\n",
         "status": "ok",
         "message": "",
@@ -4078,7 +4078,7 @@
       }
     },
     "0/tier0-eval-expressions.js": {
-      "ferroscript": {
+      "offscript": {
         "stdout": "tier0 eval expressions ok\n",
         "status": "ok",
         "message": "",
@@ -4094,7 +4094,7 @@
       }
     },
     "inf/tier0-eval-cache-bound.js": {
-      "ferroscript": {
+      "offscript": {
         "stdout": "eval cache bound ok\n",
         "status": "ok",
         "message": "",
@@ -4110,7 +4110,7 @@
       }
     },
     "inf/tier0-eval-data-only.js": {
-      "ferroscript": {
+      "offscript": {
         "stdout": "data-only eval ok\n",
         "status": "ok",
         "message": "",
@@ -4126,7 +4126,7 @@
       }
     },
     "inf/tier0-eval-expressions.js": {
-      "ferroscript": {
+      "offscript": {
         "stdout": "tier0 eval expressions ok\n",
         "status": "ok",
         "message": "",
@@ -4142,7 +4142,7 @@
       }
     },
     "2/tier0-eval-cache-bound.js": {
-      "ferroscript": {
+      "offscript": {
         "stdout": "eval cache bound ok\n",
         "status": "ok",
         "message": "",
@@ -4158,7 +4158,7 @@
       }
     },
     "2/tier0-eval-data-only.js": {
-      "ferroscript": {
+      "offscript": {
         "stdout": "data-only eval ok\n",
         "status": "ok",
         "message": "",
@@ -4174,7 +4174,7 @@
       }
     },
     "2/tier0-eval-expressions.js": {
-      "ferroscript": {
+      "offscript": {
         "stdout": "tier0 eval expressions ok\n",
         "status": "ok",
         "message": "",

@@ -8,7 +8,7 @@
 //! formats numbers in several locales, and prints JSON with the outputs, the
 //! data requests, timings and memory.
 //!
-//! The host answers `ferroscript:intl.data_len(marker, id, len, flags)` and
+//! The host answers `offscript:intl.data_len(marker, id, len, flags)` and
 //! `data_read(dst)` from ICU4X compiled data linked into this binary. Locale
 //! fallback happens here, so the guest links neither fallback code nor
 //! fallback data. A payload is encoded once per (marker, identifier) and kept
@@ -165,7 +165,7 @@ impl Guest {
     fn new(engine: &Engine, module: &Module) -> Result<(Self, Duration)> {
         let mut linker = Linker::new(engine);
         linker.func_wrap(
-            "ferroscript:intl",
+            "offscript:intl",
             "data_len",
             |mut caller: Caller<'_, Host>, marker: i32, id: i32, len: i32, flags: i32| -> i32 {
                 let start = Instant::now();
@@ -178,7 +178,7 @@ impl Guest {
                 result
             },
         )?;
-        linker.func_wrap("ferroscript:intl", "data_read", |mut caller: Caller<'_, Host>, dst: i32| {
+        linker.func_wrap("offscript:intl", "data_read", |mut caller: Caller<'_, Host>, dst: i32| {
             let start = Instant::now();
             let memory = memory(&mut caller);
             let (data, host) = memory.data_and_store_mut(&mut caller);
@@ -406,8 +406,8 @@ fn datetime(path: &str) -> Result<()> {
     let engine = Engine::default();
     let module = Module::new(&engine, std::fs::read(path)?)?;
     let mut linker: Linker<()> = Linker::new(&engine);
-    linker.func_wrap("ferroscript:intl", "data_len", |_: i32, _: i32, _: i32, _: i32| -> i32 { -1 })?;
-    linker.func_wrap("ferroscript:intl", "data_read", |_: i32| {})?;
+    linker.func_wrap("offscript:intl", "data_len", |_: i32, _: i32, _: i32, _: i32| -> i32 { -1 })?;
+    linker.func_wrap("offscript:intl", "data_read", |_: i32| {})?;
     let mut store = Store::new(&engine, ());
     let instance = linker.instantiate(&mut store, &module)?;
     let memory = instance.get_memory(&mut store, "memory").context("memory")?;

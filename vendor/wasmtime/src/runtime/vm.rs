@@ -431,20 +431,20 @@ impl ModuleRuntimeInfo {
 }
 
 #[cfg(all(has_native_signals, target_os = "linux", feature = "std"))]
-pub(crate) use self::sys::ferroscript_file_map;
+pub(crate) use self::sys::offscript_file_map;
 
-/// Ferroscript: see `crate::ferroscript_file_map_faults`.
-pub fn ferroscript_file_map_faults() -> u64 {
+/// Offscript: see `crate::offscript_file_map_faults`.
+pub fn offscript_file_map_faults() -> u64 {
     #[cfg(all(feature = "std", has_native_signals, has_virtual_memory, target_os = "linux"))]
-    return sys::ferroscript_file_map::faults();
+    return sys::offscript_file_map::faults();
     #[allow(unreachable_code)]
     0
 }
 
-/// Ferroscript: see `crate::ferroscript_file_mapped`.
-pub fn ferroscript_file_mapped(start: usize, len: usize) -> bool {
+/// Offscript: see `crate::offscript_file_mapped`.
+pub fn offscript_file_mapped(start: usize, len: usize) -> bool {
     #[cfg(all(feature = "std", has_native_signals, has_virtual_memory, target_os = "linux"))]
-    return sys::ferroscript_file_map::overlaps(start, len);
+    return sys::offscript_file_map::overlaps(start, len);
     #[allow(unreachable_code)]
     {
         let _ = (start, len);

@@ -1,4 +1,4 @@
-# Ferroscript Annex B call targets
+# Offscript Annex B call targets
 
 Base: oxc_ast 0.157.0, Oxc commit
 `f799f174b5db10f1fa9e136594e53de82d4f4f83` (MIT).

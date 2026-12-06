@@ -5868,7 +5868,7 @@
       "sha256": "09f22b7d53effdea2bc11504d7ba125be5a7bf498e2ae5c304cec4716837e54f",
       "bytes": 1777920
     },
-    "before/ferroscript": {
+    "before/offscript": {
       "sha256": "4e0e1de0c5ac00fc70f02652c6bf9ac58b88db73c0c12296de1c91475ee46dd1",
       "bytes": 92698200
     },
@@ -5884,7 +5884,7 @@
       "sha256": "6ab7a0cbae4233039e92877f801761b12725d6a96f714527df156a0b612e665a",
       "bytes": 67302304
     },
-    "after/ferroscript": {
+    "after/offscript": {
       "sha256": "e748b751208d77bff058d7f97cf8cd266d50eb2f1cce744a6d9adf82c2693013",
       "bytes": 92803416
     },
@@ -5913,7 +5913,7 @@
         {
           "path": "language/expressions/class/elements/fields-run-once-on-double-super.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/expressions/class",
           "scope": "core",
           "features": [
@@ -5942,7 +5942,7 @@
         {
           "path": "language/expressions/class/elements/fields-run-once-on-double-super.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/expressions/class",
           "scope": "core",
           "features": [
@@ -5971,7 +5971,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6004,7 +6004,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6037,7 +6037,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6069,7 +6069,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6101,7 +6101,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6134,7 +6134,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6167,7 +6167,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6199,7 +6199,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6231,7 +6231,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6264,7 +6264,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6297,7 +6297,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6329,7 +6329,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6361,7 +6361,7 @@
         {
           "path": "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6393,7 +6393,7 @@
         {
           "path": "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6425,7 +6425,7 @@
         {
           "path": "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6457,7 +6457,7 @@
         {
           "path": "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6489,7 +6489,7 @@
         {
           "path": "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6521,7 +6521,7 @@
         {
           "path": "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6553,7 +6553,7 @@
         {
           "path": "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6585,7 +6585,7 @@
         {
           "path": "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6617,7 +6617,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6650,7 +6650,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6683,7 +6683,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6715,7 +6715,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6747,7 +6747,7 @@
         {
           "path": "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6799,7 +6799,7 @@
         {
           "path": "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6839,7 +6839,7 @@
         {
           "path": "language/expressions/class/elements/fields-run-once-on-double-super.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/expressions/class",
           "scope": "core",
           "features": [
@@ -6868,7 +6868,7 @@
         {
           "path": "language/expressions/class/elements/fields-run-once-on-double-super.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/expressions/class",
           "scope": "core",
           "features": [
@@ -6897,7 +6897,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6930,7 +6930,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6963,7 +6963,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -6995,7 +6995,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7027,7 +7027,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7060,7 +7060,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7093,7 +7093,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7125,7 +7125,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7157,7 +7157,7 @@
         {
           "path": "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7189,7 +7189,7 @@
         {
           "path": "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7221,7 +7221,7 @@
         {
           "path": "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7253,7 +7253,7 @@
         {
           "path": "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7285,7 +7285,7 @@
         {
           "path": "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7317,7 +7317,7 @@
         {
           "path": "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7349,7 +7349,7 @@
         {
           "path": "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7381,7 +7381,7 @@
         {
           "path": "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7413,7 +7413,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7446,7 +7446,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7479,7 +7479,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7511,7 +7511,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7543,7 +7543,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7576,7 +7576,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7609,7 +7609,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7641,7 +7641,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7673,7 +7673,7 @@
         {
           "path": "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -7725,7 +7725,7 @@
         {
           "path": "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -10987,7 +10987,7 @@
         {
           "path": "language/expressions/class/elements/fields-run-once-on-double-super.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/expressions/class",
           "scope": "core",
           "features": [
@@ -11016,7 +11016,7 @@
         {
           "path": "language/expressions/class/elements/fields-run-once-on-double-super.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/expressions/class",
           "scope": "core",
           "features": [
@@ -11045,7 +11045,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11078,7 +11078,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11111,7 +11111,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11143,7 +11143,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11175,7 +11175,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11208,7 +11208,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11241,7 +11241,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11273,7 +11273,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11305,7 +11305,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11338,7 +11338,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11371,7 +11371,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11403,7 +11403,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11435,7 +11435,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11468,7 +11468,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11501,7 +11501,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11533,7 +11533,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11565,7 +11565,7 @@
         {
           "path": "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11597,7 +11597,7 @@
         {
           "path": "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11629,7 +11629,7 @@
         {
           "path": "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11661,7 +11661,7 @@
         {
           "path": "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11693,7 +11693,7 @@
         {
           "path": "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11725,7 +11725,7 @@
         {
           "path": "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11757,7 +11757,7 @@
         {
           "path": "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11789,7 +11789,7 @@
         {
           "path": "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11821,7 +11821,7 @@
         {
           "path": "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11873,7 +11873,7 @@
         {
           "path": "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -11913,7 +11913,7 @@
         {
           "path": "language/expressions/class/elements/fields-run-once-on-double-super.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/expressions/class",
           "scope": "core",
           "features": [
@@ -11942,7 +11942,7 @@
         {
           "path": "language/expressions/class/elements/fields-run-once-on-double-super.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/expressions/class",
           "scope": "core",
           "features": [
@@ -11971,7 +11971,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12004,7 +12004,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12037,7 +12037,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12069,7 +12069,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12101,7 +12101,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12134,7 +12134,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12167,7 +12167,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12199,7 +12199,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12231,7 +12231,7 @@
         {
           "path": "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12263,7 +12263,7 @@
         {
           "path": "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12295,7 +12295,7 @@
         {
           "path": "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12327,7 +12327,7 @@
         {
           "path": "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12359,7 +12359,7 @@
         {
           "path": "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12391,7 +12391,7 @@
         {
           "path": "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12423,7 +12423,7 @@
         {
           "path": "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12455,7 +12455,7 @@
         {
           "path": "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12487,7 +12487,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12520,7 +12520,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12553,7 +12553,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12585,7 +12585,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12617,7 +12617,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12650,7 +12650,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12683,7 +12683,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12715,7 +12715,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12747,7 +12747,7 @@
         {
           "path": "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12799,7 +12799,7 @@
         {
           "path": "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12839,7 +12839,7 @@
         {
           "path": "language/expressions/class/elements/fields-run-once-on-double-super.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/expressions/class",
           "scope": "core",
           "features": [
@@ -12868,7 +12868,7 @@
         {
           "path": "language/expressions/class/elements/fields-run-once-on-double-super.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/expressions/class",
           "scope": "core",
           "features": [
@@ -12897,7 +12897,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12930,7 +12930,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12963,7 +12963,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -12995,7 +12995,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13027,7 +13027,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13060,7 +13060,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13093,7 +13093,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13125,7 +13125,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13157,7 +13157,7 @@
         {
           "path": "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13189,7 +13189,7 @@
         {
           "path": "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13221,7 +13221,7 @@
         {
           "path": "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13253,7 +13253,7 @@
         {
           "path": "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13285,7 +13285,7 @@
         {
           "path": "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13317,7 +13317,7 @@
         {
           "path": "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13349,7 +13349,7 @@
         {
           "path": "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13381,7 +13381,7 @@
         {
           "path": "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13413,7 +13413,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13446,7 +13446,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13479,7 +13479,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13511,7 +13511,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13543,7 +13543,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13576,7 +13576,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13609,7 +13609,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13641,7 +13641,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13673,7 +13673,7 @@
         {
           "path": "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13725,7 +13725,7 @@
         {
           "path": "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13767,7 +13767,7 @@
         {
           "path": "language/block-scope/shadowing/dynamic-lookup-from-closure.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/block-scope",
           "scope": "core",
           "features": [],
@@ -13794,7 +13794,7 @@
         {
           "path": "language/block-scope/shadowing/dynamic-lookup-from-closure.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/block-scope",
           "scope": "core",
           "features": [],
@@ -13821,7 +13821,7 @@
         {
           "path": "language/block-scope/shadowing/lookup-from-closure.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/block-scope",
           "scope": "core",
           "features": [],
@@ -13848,7 +13848,7 @@
         {
           "path": "language/block-scope/shadowing/lookup-from-closure.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/block-scope",
           "scope": "core",
           "features": [],
@@ -13875,7 +13875,7 @@
         {
           "path": "language/expressions/class/elements/fields-run-once-on-double-super.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/expressions/class",
           "scope": "core",
           "features": [
@@ -13904,7 +13904,7 @@
         {
           "path": "language/expressions/class/elements/fields-run-once-on-double-super.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/expressions/class",
           "scope": "core",
           "features": [
@@ -13933,7 +13933,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13966,7 +13966,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -13999,7 +13999,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14031,7 +14031,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14063,7 +14063,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14096,7 +14096,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14129,7 +14129,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14161,7 +14161,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14193,7 +14193,7 @@
         {
           "path": "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14225,7 +14225,7 @@
         {
           "path": "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14257,7 +14257,7 @@
         {
           "path": "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14289,7 +14289,7 @@
         {
           "path": "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14321,7 +14321,7 @@
         {
           "path": "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14353,7 +14353,7 @@
         {
           "path": "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14385,7 +14385,7 @@
         {
           "path": "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14417,7 +14417,7 @@
         {
           "path": "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14449,7 +14449,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14482,7 +14482,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14515,7 +14515,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14547,7 +14547,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14579,7 +14579,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14612,7 +14612,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14645,7 +14645,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14677,7 +14677,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14709,7 +14709,7 @@
         {
           "path": "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14761,7 +14761,7 @@
         {
           "path": "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -14819,7 +14819,7 @@
         {
           "path": "language/block-scope/shadowing/dynamic-lookup-from-closure.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/block-scope",
           "scope": "core",
           "features": [],
@@ -14846,7 +14846,7 @@
         {
           "path": "language/block-scope/shadowing/dynamic-lookup-from-closure.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/block-scope",
           "scope": "core",
           "features": [],
@@ -14873,7 +14873,7 @@
         {
           "path": "language/block-scope/shadowing/lookup-from-closure.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/block-scope",
           "scope": "core",
           "features": [],
@@ -14900,7 +14900,7 @@
         {
           "path": "language/block-scope/shadowing/lookup-from-closure.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/block-scope",
           "scope": "core",
           "features": [],
@@ -14927,7 +14927,7 @@
         {
           "path": "language/expressions/class/elements/fields-run-once-on-double-super.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/expressions/class",
           "scope": "core",
           "features": [
@@ -14956,7 +14956,7 @@
         {
           "path": "language/expressions/class/elements/fields-run-once-on-double-super.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/expressions/class",
           "scope": "core",
           "features": [
@@ -14985,7 +14985,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15018,7 +15018,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15051,7 +15051,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15083,7 +15083,7 @@
         {
           "path": "language/statements/class/elements/private-field-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15115,7 +15115,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15148,7 +15148,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15181,7 +15181,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15213,7 +15213,7 @@
         {
           "path": "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15245,7 +15245,7 @@
         {
           "path": "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15277,7 +15277,7 @@
         {
           "path": "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15309,7 +15309,7 @@
         {
           "path": "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15341,7 +15341,7 @@
         {
           "path": "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15373,7 +15373,7 @@
         {
           "path": "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15405,7 +15405,7 @@
         {
           "path": "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15437,7 +15437,7 @@
         {
           "path": "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15469,7 +15469,7 @@
         {
           "path": "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15501,7 +15501,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15534,7 +15534,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15567,7 +15567,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15599,7 +15599,7 @@
         {
           "path": "language/statements/class/elements/private-method-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15631,7 +15631,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15664,7 +15664,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15697,7 +15697,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15729,7 +15729,7 @@
         {
           "path": "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15761,7 +15761,7 @@
         {
           "path": "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
           "mode": "sloppy",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -15813,7 +15813,7 @@
         {
           "path": "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
           "mode": "strict",
-          "engine": "ferro",
+          "engine": "offscript",
           "category": "language/statements/class",
           "scope": "core",
           "features": [
@@ -17023,7 +17023,7 @@
         ],
         "wasm_bytes": 10888627
       },
-      "instrumented_phase_log": "[timings]     runtime manifest                     1.4 ms  rss     14 MiB  peak     14 MiB  cpu       1.4 ms\n[timings]       generate                           2.6 ms  rss     34 MiB  peak     34 MiB  cpu       2.6 ms\n[timings]       install                            1.7 ms  rss     39 MiB  peak     39 MiB  cpu       1.7 ms\n[timings]     runtime view                         5.7 ms  rss     39 MiB  peak     39 MiB  cpu       5.6 ms\n[timings]     runtime fingerprint                  0.5 ms  rss     39 MiB  peak     39 MiB  cpu       0.5 ms\n[timings]   runtime                               11.0 ms  rss     43 MiB  peak     43 MiB  cpu      10.9 ms\n[timings]       oxc parse                         35.6 ms  rss     87 MiB  peak     87 MiB  cpu      35.4 ms\n[timings]       oxc scopes                        44.8 ms  rss    101 MiB  peak    101 MiB  cpu      44.6 ms\n[timings]       oxc bytecode                     122.2 ms  rss    148 MiB  peak    148 MiB  cpu     121.6 ms\n[timings]       oxc parse                          0.0 ms  rss    148 MiB  peak    148 MiB  cpu       0.0 ms\n[timings]       oxc scopes                         0.0 ms  rss    148 MiB  peak    148 MiB  cpu       0.0 ms\n[timings]       oxc bytecode                       0.0 ms  rss    148 MiB  peak    148 MiB  cpu       0.0 ms\n[timings]     tier0 whole-script parse/scopes/emission     215.9 ms  rss    148 MiB  peak    148 MiB  cpu     214.9 ms\n[timings]       tier0 native shell                 3.3 ms  rss    148 MiB  peak    148 MiB  cpu       3.3 ms\n[timings]       parse syntax                     103.0 ms  rss    183 MiB  peak    183 MiB  cpu     102.5 ms\n[timings]       tier0 source positions             7.3 ms  rss    183 MiB  peak    183 MiB  cpu       7.3 ms\n[timings]       tier0 binding summaries           23.0 ms  rss    184 MiB  peak    184 MiB  cpu      22.9 ms\n[timings]       parse scopes                      38.4 ms  rss    186 MiB  peak    186 MiB  cpu      38.2 ms\n[timings]       tier0 native shell                 0.0 ms  rss    186 MiB  peak    186 MiB  cpu       0.0 ms\n[timings]       parse syntax                       0.0 ms  rss    186 MiB  peak    186 MiB  cpu       0.0 ms\n[timings]       tier0 binding summaries            0.0 ms  rss    186 MiB  peak    186 MiB  cpu       0.0 ms\n[timings]       parse scopes                       0.0 ms  rss    186 MiB  peak    186 MiB  cpu       0.0 ms\n[timings]     parse                              176.1 ms  rss    186 MiB  peak    186 MiB  cpu     175.2 ms\n[timings]     syntax check                         3.9 ms  rss    186 MiB  peak    186 MiB  cpu       3.9 ms\n[timings]     lazy selection                      54.1 ms  rss    196 MiB  peak    196 MiB  cpu      53.9 ms\n[timings]     fork runtime view                    0.3 ms  rss    196 MiB  peak    196 MiB  cpu       0.3 ms\n[timings]     lower                               86.1 ms  rss    213 MiB  peak    213 MiB  cpu      84.5 ms\n[timings]     drop parsed scripts                  7.9 ms  rss    213 MiB  peak    213 MiB  cpu       7.8 ms\n[timings]     tier0 owners                        11.2 ms  rss    213 MiB  peak    213 MiB  cpu      11.1 ms\nferroscript-tier0: 15602 interpreted bodies, 8131523 header/bytecode bytes, 62408 directory bytes\nferroscript-tier0-creators: 7626 native creation helpers\nferroscript-tier0-islands: 1611 native expression helpers\nferroscript-tier0-fields: 0 class initializer helpers\nferroscript-tier0-patterns: 0 native declaration helpers\n[timings]     tier0 placement                     27.6 ms  rss    213 MiB  peak    213 MiB  cpu      27.5 ms\n[timings]       hoisting                           2.6 ms  rss    213 MiB  peak    213 MiB  cpu       2.6 ms\n[timings]       construction                       9.5 ms  rss    213 MiB  peak    213 MiB  cpu       9.5 ms\n[timings]         environments: analysis           2.6 ms  rss    258 MiB  peak    258 MiB  cpu       2.6 ms\n[timings]         environments: plan               0.4 ms  rss    258 MiB  peak    258 MiB  cpu       0.4 ms\n[timings]         environments: rewrite            0.6 ms  rss    258 MiB  peak    258 MiB  cpu       0.6 ms\n[timings]       lexical locals and bindings      103.1 ms  rss    258 MiB  peak    258 MiB  cpu     102.3 ms\n[timings]       early source descriptors           2.7 ms  rss    258 MiB  peak    258 MiB  cpu       2.7 ms\n[timings]       early share lazy stubs            16.2 ms  rss    257 MiB  peak    258 MiB  cpu      16.1 ms\nferroscript-tier0-implicit-constructors: 250 bodies removed, 0 shapes\nferroscript-tier0-setup: 9228 interpreted helpers, 1 script roots, 834246 data bytes\n[timings]       tier0 early setup                 36.8 ms  rss    258 MiB  peak    258 MiB  cpu      36.5 ms\n[timings]       generators, async, await           1.4 ms  rss    258 MiB  peak    258 MiB  cpu       0.5 ms\n[timings]       numeric locals                     0.4 ms  rss    258 MiB  peak    258 MiB  cpu       0.3 ms\n[timings]       local numeric helpers              0.1 ms  rss    258 MiB  peak    258 MiB  cpu       0.1 ms\n[timings]       function local pipeline            0.7 ms  rss    258 MiB  peak    258 MiB  cpu       0.1 ms\n[timings]       constant numbers                   0.2 ms  rss    258 MiB  peak    258 MiB  cpu       0.1 ms\n[timings]       constant strings                   0.2 ms  rss    258 MiB  peak    258 MiB  cpu       0.1 ms\n[timings]       string lengths                     0.1 ms  rss    258 MiB  peak    258 MiB  cpu       0.1 ms\n[timings]       small index names                  0.0 ms  rss    258 MiB  peak    258 MiB  cpu       0.0 ms\n[timings]       check runtime bodies               0.0 ms  rss    258 MiB  peak    258 MiB  cpu       0.0 ms\n[timings]     passes                             177.1 ms  rss    258 MiB  peak    258 MiB  cpu     174.0 ms\n[timings]       ordered names                      1.0 ms  rss    258 MiB  peak    258 MiB  cpu       0.9 ms\n[timings]       name index                         3.0 ms  rss    258 MiB  peak    258 MiB  cpu       3.0 ms\nferroscript-tier0-class-methods: 23 methods, 6 runs, 300 record bytes\nferroscript-tier0-class-recipes: 0 site thunks, 0 record bytes\nferroscript-tier0-shared-creators: 0 leaf helpers removed, 0 site records, 0 data bytes\n[timings]       tier0 shared creators              0.5 ms  rss    258 MiB  peak    258 MiB  cpu       0.4 ms\n[timings]       read site cells                    0.0 ms  rss    258 MiB  peak    258 MiB  cpu       0.0 ms\n[timings]       configuration                      0.0 ms  rss    258 MiB  peak    258 MiB  cpu       0.0 ms\n[timings]       function tables                    0.7 ms  rss    258 MiB  peak    258 MiB  cpu       0.7 ms\n[timings]       scalar call arguments              0.0 ms  rss    258 MiB  peak    258 MiB  cpu       0.0 ms\n[timings]       local slots before call protocol       0.0 ms  rss    258 MiB  peak    258 MiB  cpu       0.0 ms\n[timings]         call protocol: facts             0.1 ms  rss    258 MiB  peak    258 MiB  cpu       0.1 ms\n[timings]       call protocol                      0.1 ms  rss    258 MiB  peak    258 MiB  cpu       0.1 ms\n[timings]       tier0 creator code cells           0.1 ms  rss    258 MiB  peak    258 MiB  cpu       0.1 ms\n[timings]     names, sources, tables               7.1 ms  rss    258 MiB  peak    258 MiB  cpu       7.0 ms\n[timings]     global records                       0.1 ms  rss    258 MiB  peak    258 MiB  cpu       0.1 ms\n[timings]     lazy program                         4.4 ms  rss    258 MiB  peak    258 MiB  cpu       4.4 ms\n[timings]     function splitting                   0.0 ms  rss    258 MiB  peak    258 MiB  cpu       0.0 ms\n[timings]     local slots                          0.0 ms  rss    258 MiB  peak    258 MiB  cpu       0.0 ms\n[timings]     late cleanup                         0.2 ms  rss    258 MiB  peak    258 MiB  cpu       0.2 ms\n[timings]     landing pads                         0.2 ms  rss    258 MiB  peak    258 MiB  cpu       0.2 ms\n[timings] function splitting: Stats { functions: 0, chunks: 0, kept_inline: 0 }; late cleanup: Stats { new_target: 0, markers: 0, scalar_calls: 5, function_creations: 0, casts_to_null_tests: 54, casts_removed: 0, boolean_tests: 0 }\n[timings]     print                                0.9 ms  rss    258 MiB  peak    258 MiB  cpu       0.9 ms\n[timings]     encode                               8.2 ms  rss    261 MiB  peak    261 MiB  cpu       5.4 ms\n[timings]     drop module                          1.7 ms  rss    261 MiB  peak    261 MiB  cpu       1.7 ms\n[timings]     prune names                          0.0 ms  rss    261 MiB  peak    261 MiB  cpu       0.0 ms\nferroscript-tier0-coverage: {\"code_bytes\":3158,\"code_functions\":12,\"data_bytes\":10874116,\"scripts\":[{\"boa_elided_functions\":9067,\"boa_elided_source_bytes\":2169095,\"boa_summary_bytes\":9471629,\"diagnostics\":0,\"eager\":0,\"functions\":15602,\"interpreted\":15602,\"reasons\":{},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"boa_elided_functions\":0,\"boa_elided_source_bytes\":0,\"boa_summary_bytes\":0,\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":10888627}\n[timings] size unit Wasm: 10888627 bytes\n[timings]   frontend                             805.7 ms  rss    261 MiB  peak    261 MiB  cpu     794.8 ms\n[timings]   native                                26.4 ms  rss    276 MiB  peak    276 MiB  cpu      18.0 ms\n[timings]   instantiate                            2.8 ms  rss    276 MiB  peak    276 MiB  cpu       0.7 ms\n[timings]         generate                         2.3 ms  rss    297 MiB  peak    297 MiB  cpu       2.3 ms\n[timings]         install                          2.1 ms  rss    297 MiB  peak    297 MiB  cpu       2.1 ms\n[timings]       lazy compiler runtime              6.9 ms  rss    297 MiB  peak    297 MiB  cpu       6.7 ms\n[timings]       lazy parse                         0.1 ms  rss    297 MiB  peak    297 MiB  cpu       0.1 ms\n[timings]       fork runtime view                  0.2 ms  rss    297 MiB  peak    297 MiB  cpu       0.2 ms\n[timings]       lazy lower                         0.1 ms  rss    297 MiB  peak    297 MiB  cpu       0.1 ms\n[timings]         hoisting                         0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]         construction                     0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]           environments: analysis         0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]           environments: plan             0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]           environments: rewrite          0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]         lexical locals and bindings       0.2 ms  rss    297 MiB  peak    297 MiB  cpu       0.2 ms\n[timings]         generators, async, await         0.3 ms  rss    297 MiB  peak    297 MiB  cpu       0.3 ms\n[timings]         numeric locals                   0.5 ms  rss    297 MiB  peak    297 MiB  cpu       0.3 ms\n[timings]         local numeric helpers            0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]         function local pipeline          0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]         constant numbers                 0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]         constant strings                 0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]         string lengths                   0.1 ms  rss    297 MiB  peak    297 MiB  cpu       0.1 ms\n[timings]         small index names                0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]         check runtime bodies             0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]       lazy passes                        2.5 ms  rss    297 MiB  peak    297 MiB  cpu       2.3 ms\n[timings]       lazy function sources              0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]         configuration                    0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]         function tables                  0.6 ms  rss    297 MiB  peak    297 MiB  cpu       0.6 ms\n[timings]         scalar call arguments            0.1 ms  rss    297 MiB  peak    297 MiB  cpu       0.1 ms\n[timings]         local slots before call protocol       0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]           call protocol: facts           0.1 ms  rss    297 MiB  peak    297 MiB  cpu       0.1 ms\n[timings]           call protocol: patch sites       0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings] numeric return bodies: 0\n[timings]           call protocol: direct calls       0.1 ms  rss    297 MiB  peak    297 MiB  cpu       0.1 ms\n[timings]         call protocol                    0.4 ms  rss    297 MiB  peak    297 MiB  cpu       0.4 ms\n[timings]       lazy tables and call protocol       1.4 ms  rss    297 MiB  peak    297 MiB  cpu       1.4 ms\n[timings]       global records                     0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]       function splitting                 0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]       local slots                        0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]       late cleanup                       0.1 ms  rss    297 MiB  peak    297 MiB  cpu       0.1 ms\n[timings]       landing pads                       0.1 ms  rss    297 MiB  peak    297 MiB  cpu       0.1 ms\n[timings]         print                            0.5 ms  rss    297 MiB  peak    297 MiB  cpu       0.5 ms\n[timings]         encode                           0.2 ms  rss    297 MiB  peak    297 MiB  cpu       0.2 ms\n[timings]       lazy emit                          0.9 ms  rss    297 MiB  peak    297 MiB  cpu       0.8 ms\n[timings]       lazy prune names                   0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\nferroscript-tier0-tierup: {\"code_bytes\":602,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3131}\n[timings]     lazy batch                          16.8 ms  rss    297 MiB  peak    297 MiB  cpu      15.2 ms\n[timings]     dynamic unit: Wasmtime compile       4.0 ms  rss    297 MiB  peak    297 MiB  cpu       3.9 ms\n[timings] runtime imports: total 17, cached 0, resolved 17, retained 17 entries/28 capacity, 401 name bytes, 17 argument capacity, Extern 32 bytes\n[timings]     dynamic unit: instantiate            0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]   execute                               47.3 ms  rss    302 MiB  peak    302 MiB  cpu      41.3 ms\n[timings] total                                  925.5 ms  rss    302 MiB  peak    302 MiB  cpu     897.1 ms\n"
+      "instrumented_phase_log": "[timings]     runtime manifest                     1.4 ms  rss     14 MiB  peak     14 MiB  cpu       1.4 ms\n[timings]       generate                           2.6 ms  rss     34 MiB  peak     34 MiB  cpu       2.6 ms\n[timings]       install                            1.7 ms  rss     39 MiB  peak     39 MiB  cpu       1.7 ms\n[timings]     runtime view                         5.7 ms  rss     39 MiB  peak     39 MiB  cpu       5.6 ms\n[timings]     runtime fingerprint                  0.5 ms  rss     39 MiB  peak     39 MiB  cpu       0.5 ms\n[timings]   runtime                               11.0 ms  rss     43 MiB  peak     43 MiB  cpu      10.9 ms\n[timings]       oxc parse                         35.6 ms  rss     87 MiB  peak     87 MiB  cpu      35.4 ms\n[timings]       oxc scopes                        44.8 ms  rss    101 MiB  peak    101 MiB  cpu      44.6 ms\n[timings]       oxc bytecode                     122.2 ms  rss    148 MiB  peak    148 MiB  cpu     121.6 ms\n[timings]       oxc parse                          0.0 ms  rss    148 MiB  peak    148 MiB  cpu       0.0 ms\n[timings]       oxc scopes                         0.0 ms  rss    148 MiB  peak    148 MiB  cpu       0.0 ms\n[timings]       oxc bytecode                       0.0 ms  rss    148 MiB  peak    148 MiB  cpu       0.0 ms\n[timings]     tier0 whole-script parse/scopes/emission     215.9 ms  rss    148 MiB  peak    148 MiB  cpu     214.9 ms\n[timings]       tier0 native shell                 3.3 ms  rss    148 MiB  peak    148 MiB  cpu       3.3 ms\n[timings]       parse syntax                     103.0 ms  rss    183 MiB  peak    183 MiB  cpu     102.5 ms\n[timings]       tier0 source positions             7.3 ms  rss    183 MiB  peak    183 MiB  cpu       7.3 ms\n[timings]       tier0 binding summaries           23.0 ms  rss    184 MiB  peak    184 MiB  cpu      22.9 ms\n[timings]       parse scopes                      38.4 ms  rss    186 MiB  peak    186 MiB  cpu      38.2 ms\n[timings]       tier0 native shell                 0.0 ms  rss    186 MiB  peak    186 MiB  cpu       0.0 ms\n[timings]       parse syntax                       0.0 ms  rss    186 MiB  peak    186 MiB  cpu       0.0 ms\n[timings]       tier0 binding summaries            0.0 ms  rss    186 MiB  peak    186 MiB  cpu       0.0 ms\n[timings]       parse scopes                       0.0 ms  rss    186 MiB  peak    186 MiB  cpu       0.0 ms\n[timings]     parse                              176.1 ms  rss    186 MiB  peak    186 MiB  cpu     175.2 ms\n[timings]     syntax check                         3.9 ms  rss    186 MiB  peak    186 MiB  cpu       3.9 ms\n[timings]     lazy selection                      54.1 ms  rss    196 MiB  peak    196 MiB  cpu      53.9 ms\n[timings]     fork runtime view                    0.3 ms  rss    196 MiB  peak    196 MiB  cpu       0.3 ms\n[timings]     lower                               86.1 ms  rss    213 MiB  peak    213 MiB  cpu      84.5 ms\n[timings]     drop parsed scripts                  7.9 ms  rss    213 MiB  peak    213 MiB  cpu       7.8 ms\n[timings]     tier0 owners                        11.2 ms  rss    213 MiB  peak    213 MiB  cpu      11.1 ms\noffscript-tier0: 15602 interpreted bodies, 8131523 header/bytecode bytes, 62408 directory bytes\noffscript-tier0-creators: 7626 native creation helpers\noffscript-tier0-islands: 1611 native expression helpers\noffscript-tier0-fields: 0 class initializer helpers\noffscript-tier0-patterns: 0 native declaration helpers\n[timings]     tier0 placement                     27.6 ms  rss    213 MiB  peak    213 MiB  cpu      27.5 ms\n[timings]       hoisting                           2.6 ms  rss    213 MiB  peak    213 MiB  cpu       2.6 ms\n[timings]       construction                       9.5 ms  rss    213 MiB  peak    213 MiB  cpu       9.5 ms\n[timings]         environments: analysis           2.6 ms  rss    258 MiB  peak    258 MiB  cpu       2.6 ms\n[timings]         environments: plan               0.4 ms  rss    258 MiB  peak    258 MiB  cpu       0.4 ms\n[timings]         environments: rewrite            0.6 ms  rss    258 MiB  peak    258 MiB  cpu       0.6 ms\n[timings]       lexical locals and bindings      103.1 ms  rss    258 MiB  peak    258 MiB  cpu     102.3 ms\n[timings]       early source descriptors           2.7 ms  rss    258 MiB  peak    258 MiB  cpu       2.7 ms\n[timings]       early share lazy stubs            16.2 ms  rss    257 MiB  peak    258 MiB  cpu      16.1 ms\noffscript-tier0-implicit-constructors: 250 bodies removed, 0 shapes\noffscript-tier0-setup: 9228 interpreted helpers, 1 script roots, 834246 data bytes\n[timings]       tier0 early setup                 36.8 ms  rss    258 MiB  peak    258 MiB  cpu      36.5 ms\n[timings]       generators, async, await           1.4 ms  rss    258 MiB  peak    258 MiB  cpu       0.5 ms\n[timings]       numeric locals                     0.4 ms  rss    258 MiB  peak    258 MiB  cpu       0.3 ms\n[timings]       local numeric helpers              0.1 ms  rss    258 MiB  peak    258 MiB  cpu       0.1 ms\n[timings]       function local pipeline            0.7 ms  rss    258 MiB  peak    258 MiB  cpu       0.1 ms\n[timings]       constant numbers                   0.2 ms  rss    258 MiB  peak    258 MiB  cpu       0.1 ms\n[timings]       constant strings                   0.2 ms  rss    258 MiB  peak    258 MiB  cpu       0.1 ms\n[timings]       string lengths                     0.1 ms  rss    258 MiB  peak    258 MiB  cpu       0.1 ms\n[timings]       small index names                  0.0 ms  rss    258 MiB  peak    258 MiB  cpu       0.0 ms\n[timings]       check runtime bodies               0.0 ms  rss    258 MiB  peak    258 MiB  cpu       0.0 ms\n[timings]     passes                             177.1 ms  rss    258 MiB  peak    258 MiB  cpu     174.0 ms\n[timings]       ordered names                      1.0 ms  rss    258 MiB  peak    258 MiB  cpu       0.9 ms\n[timings]       name index                         3.0 ms  rss    258 MiB  peak    258 MiB  cpu       3.0 ms\noffscript-tier0-class-methods: 23 methods, 6 runs, 300 record bytes\noffscript-tier0-class-recipes: 0 site thunks, 0 record bytes\noffscript-tier0-shared-creators: 0 leaf helpers removed, 0 site records, 0 data bytes\n[timings]       tier0 shared creators              0.5 ms  rss    258 MiB  peak    258 MiB  cpu       0.4 ms\n[timings]       read site cells                    0.0 ms  rss    258 MiB  peak    258 MiB  cpu       0.0 ms\n[timings]       configuration                      0.0 ms  rss    258 MiB  peak    258 MiB  cpu       0.0 ms\n[timings]       function tables                    0.7 ms  rss    258 MiB  peak    258 MiB  cpu       0.7 ms\n[timings]       scalar call arguments              0.0 ms  rss    258 MiB  peak    258 MiB  cpu       0.0 ms\n[timings]       local slots before call protocol       0.0 ms  rss    258 MiB  peak    258 MiB  cpu       0.0 ms\n[timings]         call protocol: facts             0.1 ms  rss    258 MiB  peak    258 MiB  cpu       0.1 ms\n[timings]       call protocol                      0.1 ms  rss    258 MiB  peak    258 MiB  cpu       0.1 ms\n[timings]       tier0 creator code cells           0.1 ms  rss    258 MiB  peak    258 MiB  cpu       0.1 ms\n[timings]     names, sources, tables               7.1 ms  rss    258 MiB  peak    258 MiB  cpu       7.0 ms\n[timings]     global records                       0.1 ms  rss    258 MiB  peak    258 MiB  cpu       0.1 ms\n[timings]     lazy program                         4.4 ms  rss    258 MiB  peak    258 MiB  cpu       4.4 ms\n[timings]     function splitting                   0.0 ms  rss    258 MiB  peak    258 MiB  cpu       0.0 ms\n[timings]     local slots                          0.0 ms  rss    258 MiB  peak    258 MiB  cpu       0.0 ms\n[timings]     late cleanup                         0.2 ms  rss    258 MiB  peak    258 MiB  cpu       0.2 ms\n[timings]     landing pads                         0.2 ms  rss    258 MiB  peak    258 MiB  cpu       0.2 ms\n[timings] function splitting: Stats { functions: 0, chunks: 0, kept_inline: 0 }; late cleanup: Stats { new_target: 0, markers: 0, scalar_calls: 5, function_creations: 0, casts_to_null_tests: 54, casts_removed: 0, boolean_tests: 0 }\n[timings]     print                                0.9 ms  rss    258 MiB  peak    258 MiB  cpu       0.9 ms\n[timings]     encode                               8.2 ms  rss    261 MiB  peak    261 MiB  cpu       5.4 ms\n[timings]     drop module                          1.7 ms  rss    261 MiB  peak    261 MiB  cpu       1.7 ms\n[timings]     prune names                          0.0 ms  rss    261 MiB  peak    261 MiB  cpu       0.0 ms\noffscript-tier0-coverage: {\"code_bytes\":3158,\"code_functions\":12,\"data_bytes\":10874116,\"scripts\":[{\"boa_elided_functions\":9067,\"boa_elided_source_bytes\":2169095,\"boa_summary_bytes\":9471629,\"diagnostics\":0,\"eager\":0,\"functions\":15602,\"interpreted\":15602,\"reasons\":{},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"boa_elided_functions\":0,\"boa_elided_source_bytes\":0,\"boa_summary_bytes\":0,\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":10888627}\n[timings] size unit Wasm: 10888627 bytes\n[timings]   frontend                             805.7 ms  rss    261 MiB  peak    261 MiB  cpu     794.8 ms\n[timings]   native                                26.4 ms  rss    276 MiB  peak    276 MiB  cpu      18.0 ms\n[timings]   instantiate                            2.8 ms  rss    276 MiB  peak    276 MiB  cpu       0.7 ms\n[timings]         generate                         2.3 ms  rss    297 MiB  peak    297 MiB  cpu       2.3 ms\n[timings]         install                          2.1 ms  rss    297 MiB  peak    297 MiB  cpu       2.1 ms\n[timings]       lazy compiler runtime              6.9 ms  rss    297 MiB  peak    297 MiB  cpu       6.7 ms\n[timings]       lazy parse                         0.1 ms  rss    297 MiB  peak    297 MiB  cpu       0.1 ms\n[timings]       fork runtime view                  0.2 ms  rss    297 MiB  peak    297 MiB  cpu       0.2 ms\n[timings]       lazy lower                         0.1 ms  rss    297 MiB  peak    297 MiB  cpu       0.1 ms\n[timings]         hoisting                         0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]         construction                     0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]           environments: analysis         0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]           environments: plan             0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]           environments: rewrite          0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]         lexical locals and bindings       0.2 ms  rss    297 MiB  peak    297 MiB  cpu       0.2 ms\n[timings]         generators, async, await         0.3 ms  rss    297 MiB  peak    297 MiB  cpu       0.3 ms\n[timings]         numeric locals                   0.5 ms  rss    297 MiB  peak    297 MiB  cpu       0.3 ms\n[timings]         local numeric helpers            0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]         function local pipeline          0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]         constant numbers                 0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]         constant strings                 0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]         string lengths                   0.1 ms  rss    297 MiB  peak    297 MiB  cpu       0.1 ms\n[timings]         small index names                0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]         check runtime bodies             0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]       lazy passes                        2.5 ms  rss    297 MiB  peak    297 MiB  cpu       2.3 ms\n[timings]       lazy function sources              0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]         configuration                    0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]         function tables                  0.6 ms  rss    297 MiB  peak    297 MiB  cpu       0.6 ms\n[timings]         scalar call arguments            0.1 ms  rss    297 MiB  peak    297 MiB  cpu       0.1 ms\n[timings]         local slots before call protocol       0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]           call protocol: facts           0.1 ms  rss    297 MiB  peak    297 MiB  cpu       0.1 ms\n[timings]           call protocol: patch sites       0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings] numeric return bodies: 0\n[timings]           call protocol: direct calls       0.1 ms  rss    297 MiB  peak    297 MiB  cpu       0.1 ms\n[timings]         call protocol                    0.4 ms  rss    297 MiB  peak    297 MiB  cpu       0.4 ms\n[timings]       lazy tables and call protocol       1.4 ms  rss    297 MiB  peak    297 MiB  cpu       1.4 ms\n[timings]       global records                     0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]       function splitting                 0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]       local slots                        0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]       late cleanup                       0.1 ms  rss    297 MiB  peak    297 MiB  cpu       0.1 ms\n[timings]       landing pads                       0.1 ms  rss    297 MiB  peak    297 MiB  cpu       0.1 ms\n[timings]         print                            0.5 ms  rss    297 MiB  peak    297 MiB  cpu       0.5 ms\n[timings]         encode                           0.2 ms  rss    297 MiB  peak    297 MiB  cpu       0.2 ms\n[timings]       lazy emit                          0.9 ms  rss    297 MiB  peak    297 MiB  cpu       0.8 ms\n[timings]       lazy prune names                   0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\noffscript-tier0-tierup: {\"code_bytes\":602,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3131}\n[timings]     lazy batch                          16.8 ms  rss    297 MiB  peak    297 MiB  cpu      15.2 ms\n[timings]     dynamic unit: Wasmtime compile       4.0 ms  rss    297 MiB  peak    297 MiB  cpu       3.9 ms\n[timings] runtime imports: total 17, cached 0, resolved 17, retained 17 entries/28 capacity, 401 name bytes, 17 argument capacity, Extern 32 bytes\n[timings]     dynamic unit: instantiate            0.0 ms  rss    297 MiB  peak    297 MiB  cpu       0.0 ms\n[timings]   execute                               47.3 ms  rss    302 MiB  peak    302 MiB  cpu      41.3 ms\n[timings] total                                  925.5 ms  rss    302 MiB  peak    302 MiB  cpu     897.1 ms\n"
     },
     "before-bowser": {
       "text_bytes": 24576,
@@ -17136,7 +17136,7 @@
         ],
         "wasm_bytes": 10888627
       },
-      "instrumented_phase_log": "[timings]     runtime manifest                     1.5 ms  rss     14 MiB  peak     14 MiB  cpu       1.4 ms\n[timings]       generate                           2.4 ms  rss     34 MiB  peak     34 MiB  cpu       2.4 ms\n[timings]       install                            1.7 ms  rss     39 MiB  peak     39 MiB  cpu       1.7 ms\n[timings]     runtime view                         5.4 ms  rss     39 MiB  peak     39 MiB  cpu       5.4 ms\n[timings]     runtime fingerprint                  0.6 ms  rss     40 MiB  peak     40 MiB  cpu       0.6 ms\n[timings]   runtime                               10.8 ms  rss     44 MiB  peak     44 MiB  cpu      10.7 ms\n[timings]       oxc parse                         38.1 ms  rss     87 MiB  peak     87 MiB  cpu      37.7 ms\n[timings]       oxc scopes                        45.0 ms  rss    101 MiB  peak    101 MiB  cpu      44.8 ms\n[timings]       oxc bytecode                     120.5 ms  rss    148 MiB  peak    148 MiB  cpu     120.0 ms\n[timings]       oxc parse                          0.0 ms  rss    148 MiB  peak    148 MiB  cpu       0.0 ms\n[timings]       oxc scopes                         0.0 ms  rss    148 MiB  peak    148 MiB  cpu       0.0 ms\n[timings]       oxc bytecode                       0.0 ms  rss    148 MiB  peak    148 MiB  cpu       0.0 ms\n[timings]     tier0 whole-script parse/scopes/emission     215.5 ms  rss    148 MiB  peak    148 MiB  cpu     214.4 ms\n[timings]       tier0 native shell                 3.1 ms  rss    148 MiB  peak    148 MiB  cpu       3.1 ms\n[timings]       parse syntax                     101.6 ms  rss    184 MiB  peak    184 MiB  cpu     101.2 ms\n[timings]       tier0 source positions             6.7 ms  rss    184 MiB  peak    184 MiB  cpu       6.7 ms\n[timings]       tier0 binding summaries           24.7 ms  rss    184 MiB  peak    184 MiB  cpu      24.6 ms\n[timings]       parse scopes                      43.0 ms  rss    187 MiB  peak    187 MiB  cpu      42.9 ms\n[timings]       tier0 native shell                 0.0 ms  rss    187 MiB  peak    187 MiB  cpu       0.0 ms\n[timings]       parse syntax                       0.0 ms  rss    187 MiB  peak    187 MiB  cpu       0.0 ms\n[timings]       tier0 binding summaries            0.0 ms  rss    187 MiB  peak    187 MiB  cpu       0.0 ms\n[timings]       parse scopes                       0.0 ms  rss    187 MiB  peak    187 MiB  cpu       0.0 ms\n[timings]     parse                              180.6 ms  rss    187 MiB  peak    187 MiB  cpu     179.8 ms\n[timings]     syntax check                         5.4 ms  rss    187 MiB  peak    187 MiB  cpu       5.4 ms\n[timings]     lazy selection                      62.5 ms  rss    196 MiB  peak    196 MiB  cpu      62.3 ms\n[timings]     fork runtime view                    0.3 ms  rss    197 MiB  peak    197 MiB  cpu       0.3 ms\n[timings]     lower                               83.1 ms  rss    213 MiB  peak    213 MiB  cpu      82.7 ms\n[timings]     drop parsed scripts                  7.4 ms  rss    213 MiB  peak    213 MiB  cpu       7.4 ms\n[timings]     tier0 owners                        11.3 ms  rss    213 MiB  peak    213 MiB  cpu      11.2 ms\nferroscript-tier0: 15602 interpreted bodies, 8131523 header/bytecode bytes, 62408 directory bytes\nferroscript-tier0-creators: 7626 native creation helpers\nferroscript-tier0-islands: 1611 native expression helpers\nferroscript-tier0-fields: 0 class initializer helpers\nferroscript-tier0-patterns: 0 native declaration helpers\n[timings]     tier0 placement                     26.8 ms  rss    213 MiB  peak    213 MiB  cpu      26.7 ms\n[timings]       hoisting                           2.4 ms  rss    214 MiB  peak    214 MiB  cpu       2.4 ms\n[timings]       construction                       8.8 ms  rss    214 MiB  peak    214 MiB  cpu       8.7 ms\n[timings]         environments: analysis           2.3 ms  rss    258 MiB  peak    258 MiB  cpu       2.3 ms\n[timings]         environments: plan               0.5 ms  rss    258 MiB  peak    258 MiB  cpu       0.5 ms\n[timings]         environments: rewrite            0.4 ms  rss    258 MiB  peak    258 MiB  cpu       0.4 ms\n[timings]       lexical locals and bindings      100.0 ms  rss    258 MiB  peak    258 MiB  cpu      99.6 ms\n[timings]       early source descriptors           2.4 ms  rss    258 MiB  peak    258 MiB  cpu       2.4 ms\n[timings]       early share lazy stubs            15.8 ms  rss    258 MiB  peak    258 MiB  cpu      15.7 ms\nferroscript-tier0-implicit-constructors: 250 bodies removed, 0 shapes\nferroscript-tier0-setup: 9228 interpreted helpers, 1 script roots, 834246 data bytes\n[timings]       tier0 early setup                 37.3 ms  rss    255 MiB  peak    258 MiB  cpu      37.1 ms\n[timings]       generators, async, await           0.4 ms  rss    255 MiB  peak    255 MiB  cpu       0.4 ms\n[timings]       numeric locals                     0.2 ms  rss    255 MiB  peak    255 MiB  cpu       0.2 ms\n[timings]       local numeric helpers              0.1 ms  rss    255 MiB  peak    255 MiB  cpu       0.1 ms\n[timings]       function local pipeline            0.0 ms  rss    255 MiB  peak    255 MiB  cpu       0.0 ms\n[timings]       constant numbers                   0.1 ms  rss    255 MiB  peak    255 MiB  cpu       0.1 ms\n[timings]       constant strings                   0.1 ms  rss    255 MiB  peak    255 MiB  cpu       0.1 ms\n[timings]       string lengths                     0.1 ms  rss    255 MiB  peak    255 MiB  cpu       0.1 ms\n[timings]       small index names                  0.0 ms  rss    255 MiB  peak    255 MiB  cpu       0.0 ms\n[timings]       check runtime bodies               0.0 ms  rss    255 MiB  peak    255 MiB  cpu       0.0 ms\n[timings]     passes                             170.5 ms  rss    255 MiB  peak    258 MiB  cpu     169.8 ms\n[timings]       ordered names                      1.0 ms  rss    255 MiB  peak    255 MiB  cpu       1.0 ms\n[timings]       name index                         3.0 ms  rss    255 MiB  peak    255 MiB  cpu       3.0 ms\nferroscript-tier0-class-methods: 23 methods, 6 runs, 300 record bytes\nferroscript-tier0-class-recipes: 0 site thunks, 0 record bytes\nferroscript-tier0-shared-creators: 0 leaf helpers removed, 0 site records, 0 data bytes\n[timings]       tier0 shared creators              0.4 ms  rss    255 MiB  peak    255 MiB  cpu       0.4 ms\n[timings]       read site cells                    0.0 ms  rss    255 MiB  peak    255 MiB  cpu       0.0 ms\n[timings]       configuration                      0.0 ms  rss    255 MiB  peak    255 MiB  cpu       0.0 ms\n[timings]       function tables                    0.7 ms  rss    255 MiB  peak    255 MiB  cpu       0.6 ms\n[timings]       scalar call arguments              0.0 ms  rss    255 MiB  peak    255 MiB  cpu       0.0 ms\n[timings]       local slots before call protocol       0.0 ms  rss    255 MiB  peak    255 MiB  cpu       0.0 ms\n[timings]         call protocol: facts             0.1 ms  rss    255 MiB  peak    255 MiB  cpu       0.1 ms\n[timings]       call protocol                      0.1 ms  rss    255 MiB  peak    255 MiB  cpu       0.1 ms\n[timings]       tier0 creator code cells           0.1 ms  rss    255 MiB  peak    255 MiB  cpu       0.1 ms\n[timings]     names, sources, tables               6.8 ms  rss    255 MiB  peak    255 MiB  cpu       6.8 ms\n[timings]     global records                       0.0 ms  rss    255 MiB  peak    255 MiB  cpu       0.0 ms\n[timings]     lazy program                         4.2 ms  rss    255 MiB  peak    255 MiB  cpu       4.2 ms\n[timings]     function splitting                   0.0 ms  rss    255 MiB  peak    255 MiB  cpu       0.0 ms\n[timings]     local slots                          0.0 ms  rss    255 MiB  peak    255 MiB  cpu       0.0 ms\n[timings]     late cleanup                         0.2 ms  rss    255 MiB  peak    255 MiB  cpu       0.2 ms\n[timings]     landing pads                         0.3 ms  rss    255 MiB  peak    255 MiB  cpu       0.3 ms\n[timings] function splitting: Stats { functions: 0, chunks: 0, kept_inline: 0 }; late cleanup: Stats { new_target: 0, markers: 0, scalar_calls: 5, function_creations: 0, casts_to_null_tests: 54, casts_removed: 0, boolean_tests: 0 }\n[timings]     print                                0.9 ms  rss    255 MiB  peak    255 MiB  cpu       0.9 ms\n[timings]     encode                               5.0 ms  rss    258 MiB  peak    258 MiB  cpu       5.0 ms\n[timings]     drop module                          1.6 ms  rss    258 MiB  peak    258 MiB  cpu       1.6 ms\n[timings]     prune names                          0.0 ms  rss    258 MiB  peak    258 MiB  cpu       0.0 ms\nferroscript-tier0-coverage: {\"code_bytes\":3158,\"code_functions\":12,\"data_bytes\":10874116,\"scripts\":[{\"boa_elided_functions\":9067,\"boa_elided_source_bytes\":2169095,\"boa_summary_bytes\":9471629,\"diagnostics\":0,\"eager\":0,\"functions\":15602,\"interpreted\":15602,\"reasons\":{},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"boa_elided_functions\":0,\"boa_elided_source_bytes\":0,\"boa_summary_bytes\":0,\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":10888627}\n[timings] size unit Wasm: 10888627 bytes\n[timings]   frontend                             804.5 ms  rss    258 MiB  peak    258 MiB  cpu     800.9 ms\n[timings]     Wasmtime compile (quick)            11.8 ms  rss    273 MiB  peak    273 MiB  cpu      11.7 ms\n[timings] size native code (serialized, quick): 10927320 bytes\n[timings]   native                                12.8 ms  rss    273 MiB  peak    273 MiB  cpu      12.7 ms\n[timings]   instantiate                            1.7 ms  rss    274 MiB  peak    274 MiB  cpu       1.7 ms\n[timings]         generate                         1.9 ms  rss    294 MiB  peak    294 MiB  cpu       1.9 ms\n[timings]         install                          1.4 ms  rss    294 MiB  peak    294 MiB  cpu       1.4 ms\n[timings]       lazy compiler runtime              5.2 ms  rss    294 MiB  peak    294 MiB  cpu       5.2 ms\n[timings]       lazy parse                         0.1 ms  rss    294 MiB  peak    294 MiB  cpu       0.1 ms\n[timings]       fork runtime view                  0.2 ms  rss    294 MiB  peak    294 MiB  cpu       0.2 ms\n[timings]       lazy lower                         0.1 ms  rss    294 MiB  peak    294 MiB  cpu       0.1 ms\n[timings]         hoisting                         0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]         construction                     0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]           environments: analysis         0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]           environments: plan             0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]           environments: rewrite          0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]         lexical locals and bindings       0.3 ms  rss    294 MiB  peak    294 MiB  cpu       0.3 ms\n[timings]         generators, async, await         0.8 ms  rss    294 MiB  peak    294 MiB  cpu       0.8 ms\n[timings]         numeric locals                   0.3 ms  rss    294 MiB  peak    294 MiB  cpu       0.3 ms\n[timings]         local numeric helpers            0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]         function local pipeline          0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]         constant numbers                 0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]         constant strings                 0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]         string lengths                   0.1 ms  rss    294 MiB  peak    294 MiB  cpu       0.1 ms\n[timings]         small index names                0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]         check runtime bodies             0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]       lazy passes                        3.3 ms  rss    294 MiB  peak    294 MiB  cpu       3.3 ms\n[timings]       lazy function sources              0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]         configuration                    0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]         function tables                  0.9 ms  rss    294 MiB  peak    294 MiB  cpu       0.9 ms\n[timings]         scalar call arguments            0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]         local slots before call protocol       0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]           call protocol: facts           0.1 ms  rss    294 MiB  peak    294 MiB  cpu       0.1 ms\n[timings]           call protocol: patch sites       0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings] numeric return bodies: 0\n[timings]           call protocol: direct calls       0.1 ms  rss    294 MiB  peak    294 MiB  cpu       0.1 ms\n[timings]         call protocol                    0.3 ms  rss    294 MiB  peak    294 MiB  cpu       0.3 ms\n[timings]       lazy tables and call protocol       1.6 ms  rss    294 MiB  peak    294 MiB  cpu       1.6 ms\n[timings]       global records                     0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]       function splitting                 0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]       local slots                        0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]       late cleanup                       0.1 ms  rss    294 MiB  peak    294 MiB  cpu       0.1 ms\n[timings]       landing pads                       0.1 ms  rss    294 MiB  peak    294 MiB  cpu       0.1 ms\n[timings]         print                            0.4 ms  rss    294 MiB  peak    294 MiB  cpu       0.4 ms\n[timings]         encode                           0.2 ms  rss    294 MiB  peak    294 MiB  cpu       0.2 ms\n[timings]       lazy emit                          0.8 ms  rss    294 MiB  peak    294 MiB  cpu       0.8 ms\n[timings]       lazy prune names                   0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\nferroscript-tier0-tierup: {\"code_bytes\":602,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3131}\n[timings]     lazy batch                          16.0 ms  rss    294 MiB  peak    294 MiB  cpu      15.9 ms\n[timings]     dynamic unit: Wasmtime compile       3.4 ms  rss    294 MiB  peak    294 MiB  cpu       3.4 ms\n[timings] runtime imports: total 17, cached 0, resolved 17, retained 17 entries/28 capacity, 401 name bytes, 17 argument capacity, Extern 32 bytes\n[timings]     dynamic unit: instantiate            0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]   execute                               51.1 ms  rss    297 MiB  peak    297 MiB  cpu      50.8 ms\n[timings] total                                  900.4 ms  rss    297 MiB  peak    297 MiB  cpu     896.2 ms\n"
+      "instrumented_phase_log": "[timings]     runtime manifest                     1.5 ms  rss     14 MiB  peak     14 MiB  cpu       1.4 ms\n[timings]       generate                           2.4 ms  rss     34 MiB  peak     34 MiB  cpu       2.4 ms\n[timings]       install                            1.7 ms  rss     39 MiB  peak     39 MiB  cpu       1.7 ms\n[timings]     runtime view                         5.4 ms  rss     39 MiB  peak     39 MiB  cpu       5.4 ms\n[timings]     runtime fingerprint                  0.6 ms  rss     40 MiB  peak     40 MiB  cpu       0.6 ms\n[timings]   runtime                               10.8 ms  rss     44 MiB  peak     44 MiB  cpu      10.7 ms\n[timings]       oxc parse                         38.1 ms  rss     87 MiB  peak     87 MiB  cpu      37.7 ms\n[timings]       oxc scopes                        45.0 ms  rss    101 MiB  peak    101 MiB  cpu      44.8 ms\n[timings]       oxc bytecode                     120.5 ms  rss    148 MiB  peak    148 MiB  cpu     120.0 ms\n[timings]       oxc parse                          0.0 ms  rss    148 MiB  peak    148 MiB  cpu       0.0 ms\n[timings]       oxc scopes                         0.0 ms  rss    148 MiB  peak    148 MiB  cpu       0.0 ms\n[timings]       oxc bytecode                       0.0 ms  rss    148 MiB  peak    148 MiB  cpu       0.0 ms\n[timings]     tier0 whole-script parse/scopes/emission     215.5 ms  rss    148 MiB  peak    148 MiB  cpu     214.4 ms\n[timings]       tier0 native shell                 3.1 ms  rss    148 MiB  peak    148 MiB  cpu       3.1 ms\n[timings]       parse syntax                     101.6 ms  rss    184 MiB  peak    184 MiB  cpu     101.2 ms\n[timings]       tier0 source positions             6.7 ms  rss    184 MiB  peak    184 MiB  cpu       6.7 ms\n[timings]       tier0 binding summaries           24.7 ms  rss    184 MiB  peak    184 MiB  cpu      24.6 ms\n[timings]       parse scopes                      43.0 ms  rss    187 MiB  peak    187 MiB  cpu      42.9 ms\n[timings]       tier0 native shell                 0.0 ms  rss    187 MiB  peak    187 MiB  cpu       0.0 ms\n[timings]       parse syntax                       0.0 ms  rss    187 MiB  peak    187 MiB  cpu       0.0 ms\n[timings]       tier0 binding summaries            0.0 ms  rss    187 MiB  peak    187 MiB  cpu       0.0 ms\n[timings]       parse scopes                       0.0 ms  rss    187 MiB  peak    187 MiB  cpu       0.0 ms\n[timings]     parse                              180.6 ms  rss    187 MiB  peak    187 MiB  cpu     179.8 ms\n[timings]     syntax check                         5.4 ms  rss    187 MiB  peak    187 MiB  cpu       5.4 ms\n[timings]     lazy selection                      62.5 ms  rss    196 MiB  peak    196 MiB  cpu      62.3 ms\n[timings]     fork runtime view                    0.3 ms  rss    197 MiB  peak    197 MiB  cpu       0.3 ms\n[timings]     lower                               83.1 ms  rss    213 MiB  peak    213 MiB  cpu      82.7 ms\n[timings]     drop parsed scripts                  7.4 ms  rss    213 MiB  peak    213 MiB  cpu       7.4 ms\n[timings]     tier0 owners                        11.3 ms  rss    213 MiB  peak    213 MiB  cpu      11.2 ms\noffscript-tier0: 15602 interpreted bodies, 8131523 header/bytecode bytes, 62408 directory bytes\noffscript-tier0-creators: 7626 native creation helpers\noffscript-tier0-islands: 1611 native expression helpers\noffscript-tier0-fields: 0 class initializer helpers\noffscript-tier0-patterns: 0 native declaration helpers\n[timings]     tier0 placement                     26.8 ms  rss    213 MiB  peak    213 MiB  cpu      26.7 ms\n[timings]       hoisting                           2.4 ms  rss    214 MiB  peak    214 MiB  cpu       2.4 ms\n[timings]       construction                       8.8 ms  rss    214 MiB  peak    214 MiB  cpu       8.7 ms\n[timings]         environments: analysis           2.3 ms  rss    258 MiB  peak    258 MiB  cpu       2.3 ms\n[timings]         environments: plan               0.5 ms  rss    258 MiB  peak    258 MiB  cpu       0.5 ms\n[timings]         environments: rewrite            0.4 ms  rss    258 MiB  peak    258 MiB  cpu       0.4 ms\n[timings]       lexical locals and bindings      100.0 ms  rss    258 MiB  peak    258 MiB  cpu      99.6 ms\n[timings]       early source descriptors           2.4 ms  rss    258 MiB  peak    258 MiB  cpu       2.4 ms\n[timings]       early share lazy stubs            15.8 ms  rss    258 MiB  peak    258 MiB  cpu      15.7 ms\noffscript-tier0-implicit-constructors: 250 bodies removed, 0 shapes\noffscript-tier0-setup: 9228 interpreted helpers, 1 script roots, 834246 data bytes\n[timings]       tier0 early setup                 37.3 ms  rss    255 MiB  peak    258 MiB  cpu      37.1 ms\n[timings]       generators, async, await           0.4 ms  rss    255 MiB  peak    255 MiB  cpu       0.4 ms\n[timings]       numeric locals                     0.2 ms  rss    255 MiB  peak    255 MiB  cpu       0.2 ms\n[timings]       local numeric helpers              0.1 ms  rss    255 MiB  peak    255 MiB  cpu       0.1 ms\n[timings]       function local pipeline            0.0 ms  rss    255 MiB  peak    255 MiB  cpu       0.0 ms\n[timings]       constant numbers                   0.1 ms  rss    255 MiB  peak    255 MiB  cpu       0.1 ms\n[timings]       constant strings                   0.1 ms  rss    255 MiB  peak    255 MiB  cpu       0.1 ms\n[timings]       string lengths                     0.1 ms  rss    255 MiB  peak    255 MiB  cpu       0.1 ms\n[timings]       small index names                  0.0 ms  rss    255 MiB  peak    255 MiB  cpu       0.0 ms\n[timings]       check runtime bodies               0.0 ms  rss    255 MiB  peak    255 MiB  cpu       0.0 ms\n[timings]     passes                             170.5 ms  rss    255 MiB  peak    258 MiB  cpu     169.8 ms\n[timings]       ordered names                      1.0 ms  rss    255 MiB  peak    255 MiB  cpu       1.0 ms\n[timings]       name index                         3.0 ms  rss    255 MiB  peak    255 MiB  cpu       3.0 ms\noffscript-tier0-class-methods: 23 methods, 6 runs, 300 record bytes\noffscript-tier0-class-recipes: 0 site thunks, 0 record bytes\noffscript-tier0-shared-creators: 0 leaf helpers removed, 0 site records, 0 data bytes\n[timings]       tier0 shared creators              0.4 ms  rss    255 MiB  peak    255 MiB  cpu       0.4 ms\n[timings]       read site cells                    0.0 ms  rss    255 MiB  peak    255 MiB  cpu       0.0 ms\n[timings]       configuration                      0.0 ms  rss    255 MiB  peak    255 MiB  cpu       0.0 ms\n[timings]       function tables                    0.7 ms  rss    255 MiB  peak    255 MiB  cpu       0.6 ms\n[timings]       scalar call arguments              0.0 ms  rss    255 MiB  peak    255 MiB  cpu       0.0 ms\n[timings]       local slots before call protocol       0.0 ms  rss    255 MiB  peak    255 MiB  cpu       0.0 ms\n[timings]         call protocol: facts             0.1 ms  rss    255 MiB  peak    255 MiB  cpu       0.1 ms\n[timings]       call protocol                      0.1 ms  rss    255 MiB  peak    255 MiB  cpu       0.1 ms\n[timings]       tier0 creator code cells           0.1 ms  rss    255 MiB  peak    255 MiB  cpu       0.1 ms\n[timings]     names, sources, tables               6.8 ms  rss    255 MiB  peak    255 MiB  cpu       6.8 ms\n[timings]     global records                       0.0 ms  rss    255 MiB  peak    255 MiB  cpu       0.0 ms\n[timings]     lazy program                         4.2 ms  rss    255 MiB  peak    255 MiB  cpu       4.2 ms\n[timings]     function splitting                   0.0 ms  rss    255 MiB  peak    255 MiB  cpu       0.0 ms\n[timings]     local slots                          0.0 ms  rss    255 MiB  peak    255 MiB  cpu       0.0 ms\n[timings]     late cleanup                         0.2 ms  rss    255 MiB  peak    255 MiB  cpu       0.2 ms\n[timings]     landing pads                         0.3 ms  rss    255 MiB  peak    255 MiB  cpu       0.3 ms\n[timings] function splitting: Stats { functions: 0, chunks: 0, kept_inline: 0 }; late cleanup: Stats { new_target: 0, markers: 0, scalar_calls: 5, function_creations: 0, casts_to_null_tests: 54, casts_removed: 0, boolean_tests: 0 }\n[timings]     print                                0.9 ms  rss    255 MiB  peak    255 MiB  cpu       0.9 ms\n[timings]     encode                               5.0 ms  rss    258 MiB  peak    258 MiB  cpu       5.0 ms\n[timings]     drop module                          1.6 ms  rss    258 MiB  peak    258 MiB  cpu       1.6 ms\n[timings]     prune names                          0.0 ms  rss    258 MiB  peak    258 MiB  cpu       0.0 ms\noffscript-tier0-coverage: {\"code_bytes\":3158,\"code_functions\":12,\"data_bytes\":10874116,\"scripts\":[{\"boa_elided_functions\":9067,\"boa_elided_source_bytes\":2169095,\"boa_summary_bytes\":9471629,\"diagnostics\":0,\"eager\":0,\"functions\":15602,\"interpreted\":15602,\"reasons\":{},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"boa_elided_functions\":0,\"boa_elided_source_bytes\":0,\"boa_summary_bytes\":0,\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":10888627}\n[timings] size unit Wasm: 10888627 bytes\n[timings]   frontend                             804.5 ms  rss    258 MiB  peak    258 MiB  cpu     800.9 ms\n[timings]     Wasmtime compile (quick)            11.8 ms  rss    273 MiB  peak    273 MiB  cpu      11.7 ms\n[timings] size native code (serialized, quick): 10927320 bytes\n[timings]   native                                12.8 ms  rss    273 MiB  peak    273 MiB  cpu      12.7 ms\n[timings]   instantiate                            1.7 ms  rss    274 MiB  peak    274 MiB  cpu       1.7 ms\n[timings]         generate                         1.9 ms  rss    294 MiB  peak    294 MiB  cpu       1.9 ms\n[timings]         install                          1.4 ms  rss    294 MiB  peak    294 MiB  cpu       1.4 ms\n[timings]       lazy compiler runtime              5.2 ms  rss    294 MiB  peak    294 MiB  cpu       5.2 ms\n[timings]       lazy parse                         0.1 ms  rss    294 MiB  peak    294 MiB  cpu       0.1 ms\n[timings]       fork runtime view                  0.2 ms  rss    294 MiB  peak    294 MiB  cpu       0.2 ms\n[timings]       lazy lower                         0.1 ms  rss    294 MiB  peak    294 MiB  cpu       0.1 ms\n[timings]         hoisting                         0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]         construction                     0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]           environments: analysis         0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]           environments: plan             0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]           environments: rewrite          0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]         lexical locals and bindings       0.3 ms  rss    294 MiB  peak    294 MiB  cpu       0.3 ms\n[timings]         generators, async, await         0.8 ms  rss    294 MiB  peak    294 MiB  cpu       0.8 ms\n[timings]         numeric locals                   0.3 ms  rss    294 MiB  peak    294 MiB  cpu       0.3 ms\n[timings]         local numeric helpers            0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]         function local pipeline          0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]         constant numbers                 0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]         constant strings                 0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]         string lengths                   0.1 ms  rss    294 MiB  peak    294 MiB  cpu       0.1 ms\n[timings]         small index names                0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]         check runtime bodies             0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]       lazy passes                        3.3 ms  rss    294 MiB  peak    294 MiB  cpu       3.3 ms\n[timings]       lazy function sources              0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]         configuration                    0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]         function tables                  0.9 ms  rss    294 MiB  peak    294 MiB  cpu       0.9 ms\n[timings]         scalar call arguments            0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]         local slots before call protocol       0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]           call protocol: facts           0.1 ms  rss    294 MiB  peak    294 MiB  cpu       0.1 ms\n[timings]           call protocol: patch sites       0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings] numeric return bodies: 0\n[timings]           call protocol: direct calls       0.1 ms  rss    294 MiB  peak    294 MiB  cpu       0.1 ms\n[timings]         call protocol                    0.3 ms  rss    294 MiB  peak    294 MiB  cpu       0.3 ms\n[timings]       lazy tables and call protocol       1.6 ms  rss    294 MiB  peak    294 MiB  cpu       1.6 ms\n[timings]       global records                     0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]       function splitting                 0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]       local slots                        0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]       late cleanup                       0.1 ms  rss    294 MiB  peak    294 MiB  cpu       0.1 ms\n[timings]       landing pads                       0.1 ms  rss    294 MiB  peak    294 MiB  cpu       0.1 ms\n[timings]         print                            0.4 ms  rss    294 MiB  peak    294 MiB  cpu       0.4 ms\n[timings]         encode                           0.2 ms  rss    294 MiB  peak    294 MiB  cpu       0.2 ms\n[timings]       lazy emit                          0.8 ms  rss    294 MiB  peak    294 MiB  cpu       0.8 ms\n[timings]       lazy prune names                   0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\noffscript-tier0-tierup: {\"code_bytes\":602,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3131}\n[timings]     lazy batch                          16.0 ms  rss    294 MiB  peak    294 MiB  cpu      15.9 ms\n[timings]     dynamic unit: Wasmtime compile       3.4 ms  rss    294 MiB  peak    294 MiB  cpu       3.4 ms\n[timings] runtime imports: total 17, cached 0, resolved 17, retained 17 entries/28 capacity, 401 name bytes, 17 argument capacity, Extern 32 bytes\n[timings]     dynamic unit: instantiate            0.0 ms  rss    294 MiB  peak    294 MiB  cpu       0.0 ms\n[timings]   execute                               51.1 ms  rss    297 MiB  peak    297 MiB  cpu      50.8 ms\n[timings] total                                  900.4 ms  rss    297 MiB  peak    297 MiB  cpu     896.2 ms\n"
     },
     "after-cli": {
       "text_bytes": 24576,
@@ -17251,7 +17251,7 @@
         ],
         "wasm_bytes": 10888625
       },
-      "instrumented_phase_log": "[timings]     runtime manifest                     1.4 ms  rss     14 MiB  peak     14 MiB  cpu       1.4 ms\n[timings]       generate                           2.6 ms  rss     34 MiB  peak     34 MiB  cpu       2.6 ms\n[timings]       install                            1.9 ms  rss     39 MiB  peak     39 MiB  cpu       1.9 ms\n[timings]     runtime view                         5.9 ms  rss     39 MiB  peak     39 MiB  cpu       5.9 ms\n[timings]     runtime fingerprint                  0.6 ms  rss     40 MiB  peak     40 MiB  cpu       0.6 ms\n[timings]   runtime                               11.4 ms  rss     44 MiB  peak     44 MiB  cpu      11.4 ms\n[timings]       oxc parse                         38.0 ms  rss     87 MiB  peak     87 MiB  cpu      37.8 ms\n[timings]       oxc scopes                        43.7 ms  rss    101 MiB  peak    101 MiB  cpu      43.5 ms\n[timings]       oxc bytecode                      85.6 ms  rss    137 MiB  peak    137 MiB  cpu      85.2 ms\n[timings]       oxc preparation facts             48.2 ms  rss    147 MiB  peak    147 MiB  cpu      48.0 ms\n[timings]       oxc parse                          0.0 ms  rss    147 MiB  peak    147 MiB  cpu       0.0 ms\n[timings]       oxc scopes                         0.0 ms  rss    147 MiB  peak    147 MiB  cpu       0.0 ms\n[timings]       oxc bytecode                       0.0 ms  rss    147 MiB  peak    147 MiB  cpu       0.0 ms\n[timings]     tier0 whole-script parse/scopes/emission     227.4 ms  rss    147 MiB  peak    147 MiB  cpu     226.4 ms\n[timings]       tier0 native shell                 3.1 ms  rss    147 MiB  peak    147 MiB  cpu       3.1 ms\n[timings]       parse syntax                     100.1 ms  rss    182 MiB  peak    182 MiB  cpu      99.6 ms\n[timings]       tier0 source positions             5.6 ms  rss    182 MiB  peak    182 MiB  cpu       5.6 ms\n[timings]       tier0 binding summaries           21.6 ms  rss    182 MiB  peak    182 MiB  cpu      21.5 ms\n[timings]       parse scopes                      38.9 ms  rss    183 MiB  peak    183 MiB  cpu      38.6 ms\n[timings]       tier0 native shell                 0.0 ms  rss    183 MiB  peak    183 MiB  cpu       0.0 ms\n[timings]       parse syntax                       0.0 ms  rss    183 MiB  peak    183 MiB  cpu       0.0 ms\n[timings]       tier0 binding summaries            0.0 ms  rss    183 MiB  peak    183 MiB  cpu       0.0 ms\n[timings]       parse scopes                       0.0 ms  rss    183 MiB  peak    183 MiB  cpu       0.0 ms\n[timings]     parse                              170.9 ms  rss    183 MiB  peak    183 MiB  cpu     170.0 ms\n[timings]     syntax check                         5.2 ms  rss    183 MiB  peak    183 MiB  cpu       5.2 ms\n[timings]     lazy selection                      65.6 ms  rss    193 MiB  peak    193 MiB  cpu      65.1 ms\n[timings]     fork runtime view                    0.5 ms  rss    193 MiB  peak    193 MiB  cpu       0.5 ms\n[timings]     lower                              113.4 ms  rss    206 MiB  peak    206 MiB  cpu     112.6 ms\n[timings]     drop parsed scripts                  9.3 ms  rss    206 MiB  peak    206 MiB  cpu       9.2 ms\n[timings]     tier0 owners                        13.9 ms  rss    206 MiB  peak    206 MiB  cpu      13.8 ms\nferroscript-tier0: 15602 interpreted bodies, 8131523 header/bytecode bytes, 62408 directory bytes\nferroscript-tier0-creators: 7626 native creation helpers\nferroscript-tier0-islands: 1611 native expression helpers\nferroscript-tier0-fields: 0 class initializer helpers\nferroscript-tier0-patterns: 0 native declaration helpers\n[timings]     tier0 placement                     37.7 ms  rss    203 MiB  peak    206 MiB  cpu      37.4 ms\n[timings]       hoisting                           3.3 ms  rss    203 MiB  peak    203 MiB  cpu       3.3 ms\n[timings]       construction                      12.3 ms  rss    203 MiB  peak    203 MiB  cpu      12.2 ms\n[timings]         environments: analysis           5.9 ms  rss    245 MiB  peak    245 MiB  cpu       5.8 ms\n[timings]         environments: plan               0.7 ms  rss    245 MiB  peak    245 MiB  cpu       0.7 ms\n[timings]         environments: rewrite            0.6 ms  rss    245 MiB  peak    245 MiB  cpu       0.6 ms\n[timings]       lexical locals and bindings      138.2 ms  rss    245 MiB  peak    247 MiB  cpu     136.9 ms\n[timings]       early source descriptors           2.4 ms  rss    245 MiB  peak    245 MiB  cpu       2.4 ms\n[timings]       early share lazy stubs            16.6 ms  rss    245 MiB  peak    245 MiB  cpu      16.4 ms\nferroscript-tier0-implicit-constructors: 250 bodies removed, 0 shapes\nferroscript-tier0-setup: 9228 interpreted helpers, 1 script roots, 834246 data bytes\n[timings]       tier0 early setup                 37.9 ms  rss    245 MiB  peak    245 MiB  cpu      37.5 ms\n[timings]       generators, async, await           0.4 ms  rss    245 MiB  peak    245 MiB  cpu       0.4 ms\n[timings]       numeric locals                     0.2 ms  rss    245 MiB  peak    245 MiB  cpu       0.2 ms\n[timings]       local numeric helpers              0.1 ms  rss    245 MiB  peak    245 MiB  cpu       0.1 ms\n[timings]       function local pipeline            0.0 ms  rss    245 MiB  peak    245 MiB  cpu       0.0 ms\n[timings]       constant numbers                   0.1 ms  rss    245 MiB  peak    245 MiB  cpu       0.1 ms\n[timings]       constant strings                   0.1 ms  rss    245 MiB  peak    245 MiB  cpu       0.1 ms\n[timings]       string lengths                     0.1 ms  rss    245 MiB  peak    245 MiB  cpu       0.1 ms\n[timings]       small index names                  0.0 ms  rss    245 MiB  peak    245 MiB  cpu       0.0 ms\n[timings]       check runtime bodies               0.0 ms  rss    245 MiB  peak    245 MiB  cpu       0.0 ms\n[timings]     passes                             215.0 ms  rss    245 MiB  peak    247 MiB  cpu     213.0 ms\n[timings]       ordered names                      0.9 ms  rss    245 MiB  peak    245 MiB  cpu       0.9 ms\n[timings]       name index                         2.9 ms  rss    245 MiB  peak    245 MiB  cpu       2.9 ms\nferroscript-tier0-class-methods: 23 methods, 6 runs, 300 record bytes\nferroscript-tier0-class-recipes: 0 site thunks, 0 record bytes\nferroscript-tier0-shared-creators: 0 leaf helpers removed, 0 site records, 0 data bytes\n[timings]       tier0 shared creators              0.4 ms  rss    245 MiB  peak    245 MiB  cpu       0.4 ms\n[timings]       read site cells                    0.0 ms  rss    245 MiB  peak    245 MiB  cpu       0.0 ms\n[timings]       configuration                      0.0 ms  rss    245 MiB  peak    245 MiB  cpu       0.0 ms\n[timings]       function tables                    0.7 ms  rss    245 MiB  peak    245 MiB  cpu       0.7 ms\n[timings]       scalar call arguments              0.0 ms  rss    245 MiB  peak    245 MiB  cpu       0.0 ms\n[timings]       local slots before call protocol       0.0 ms  rss    245 MiB  peak    245 MiB  cpu       0.0 ms\n[timings]         call protocol: facts             0.1 ms  rss    245 MiB  peak    245 MiB  cpu       0.1 ms\n[timings]       call protocol                      0.1 ms  rss    245 MiB  peak    245 MiB  cpu       0.1 ms\n[timings]       tier0 creator code cells           0.1 ms  rss    245 MiB  peak    245 MiB  cpu       0.1 ms\n[timings]     names, sources, tables               6.8 ms  rss    245 MiB  peak    245 MiB  cpu       6.8 ms\n[timings]     global records                       0.0 ms  rss    245 MiB  peak    245 MiB  cpu       0.0 ms\n[timings]     lazy program                         4.3 ms  rss    245 MiB  peak    245 MiB  cpu       4.3 ms\n[timings]     function splitting                   0.0 ms  rss    245 MiB  peak    245 MiB  cpu       0.0 ms\n[timings]     local slots                          0.0 ms  rss    245 MiB  peak    245 MiB  cpu       0.0 ms\n[timings]     late cleanup                         0.2 ms  rss    245 MiB  peak    245 MiB  cpu       0.2 ms\n[timings]     landing pads                         0.2 ms  rss    245 MiB  peak    245 MiB  cpu       0.2 ms\n[timings] function splitting: Stats { functions: 0, chunks: 0, kept_inline: 0 }; late cleanup: Stats { new_target: 0, markers: 0, scalar_calls: 5, function_creations: 0, casts_to_null_tests: 54, casts_removed: 0, boolean_tests: 0 }\n[timings]     print                                0.8 ms  rss    245 MiB  peak    245 MiB  cpu       0.8 ms\n[timings]     encode                               5.1 ms  rss    248 MiB  peak    248 MiB  cpu       5.0 ms\n[timings]     drop module                          1.6 ms  rss    248 MiB  peak    248 MiB  cpu       1.6 ms\n[timings]     prune names                          0.0 ms  rss    248 MiB  peak    248 MiB  cpu       0.0 ms\nferroscript-tier0-coverage: {\"code_bytes\":3157,\"code_functions\":12,\"data_bytes\":10874116,\"scripts\":[{\"boa_elided_functions\":9067,\"boa_elided_source_bytes\":2169095,\"boa_selection_plans\":7907,\"boa_summary_bytes\":10276173,\"diagnostics\":0,\"eager\":0,\"functions\":15602,\"interpreted\":15602,\"reasons\":{},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"boa_elided_functions\":0,\"boa_elided_source_bytes\":0,\"boa_selection_plans\":0,\"boa_summary_bytes\":0,\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":10888625}\n[timings] size unit Wasm: 10888625 bytes\n[timings]   frontend                             902.5 ms  rss    248 MiB  peak    248 MiB  cpu     896.7 ms\n[timings]   native                                15.3 ms  rss    263 MiB  peak    263 MiB  cpu      15.2 ms\n[timings]   instantiate                            0.5 ms  rss    264 MiB  peak    264 MiB  cpu       0.5 ms\n[timings]         generate                         2.1 ms  rss    285 MiB  peak    285 MiB  cpu       2.1 ms\n[timings]         install                          2.6 ms  rss    284 MiB  peak    285 MiB  cpu       2.3 ms\n[timings]       lazy compiler runtime              6.8 ms  rss    284 MiB  peak    285 MiB  cpu       6.6 ms\n[timings]       lazy parse                         0.1 ms  rss    284 MiB  peak    284 MiB  cpu       0.1 ms\n[timings]       fork runtime view                  0.2 ms  rss    284 MiB  peak    284 MiB  cpu       0.2 ms\n[timings]       lazy lower                         0.1 ms  rss    284 MiB  peak    284 MiB  cpu       0.1 ms\n[timings]         hoisting                         0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]         construction                     0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]           environments: analysis         0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]           environments: plan             0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]           environments: rewrite          0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]         lexical locals and bindings       0.2 ms  rss    284 MiB  peak    284 MiB  cpu       0.2 ms\n[timings]         generators, async, await         0.2 ms  rss    284 MiB  peak    284 MiB  cpu       0.2 ms\n[timings]         numeric locals                   0.2 ms  rss    284 MiB  peak    284 MiB  cpu       0.2 ms\n[timings]         local numeric helpers            0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]         function local pipeline          0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]         constant numbers                 0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]         constant strings                 0.1 ms  rss    284 MiB  peak    284 MiB  cpu       0.1 ms\n[timings]         string lengths                   0.1 ms  rss    284 MiB  peak    284 MiB  cpu       0.1 ms\n[timings]         small index names                0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]         check runtime bodies             0.1 ms  rss    284 MiB  peak    284 MiB  cpu       0.1 ms\n[timings]       lazy passes                        2.3 ms  rss    284 MiB  peak    284 MiB  cpu       2.3 ms\n[timings]       lazy function sources              0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]         configuration                    0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]         function tables                  0.7 ms  rss    284 MiB  peak    284 MiB  cpu       0.7 ms\n[timings]         scalar call arguments            0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]         local slots before call protocol       0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]           call protocol: facts           0.1 ms  rss    284 MiB  peak    284 MiB  cpu       0.1 ms\n[timings]           call protocol: patch sites       0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings] numeric return bodies: 0\n[timings]           call protocol: direct calls       0.1 ms  rss    284 MiB  peak    284 MiB  cpu       0.1 ms\n[timings]         call protocol                    0.3 ms  rss    284 MiB  peak    284 MiB  cpu       0.3 ms\n[timings]       lazy tables and call protocol       1.3 ms  rss    284 MiB  peak    284 MiB  cpu       1.3 ms\n[timings]       global records                     0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]       function splitting                 0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]       local slots                        0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]       late cleanup                       0.1 ms  rss    284 MiB  peak    284 MiB  cpu       0.1 ms\n[timings]       landing pads                       0.1 ms  rss    284 MiB  peak    284 MiB  cpu       0.1 ms\n[timings]         print                            0.4 ms  rss    284 MiB  peak    284 MiB  cpu       0.4 ms\n[timings]         encode                           0.3 ms  rss    284 MiB  peak    284 MiB  cpu       0.3 ms\n[timings]       lazy emit                          0.9 ms  rss    284 MiB  peak    284 MiB  cpu       0.9 ms\n[timings]       lazy prune names                   0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\nferroscript-tier0-tierup: {\"code_bytes\":602,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3131}\n[timings]     lazy batch                          14.7 ms  rss    284 MiB  peak    285 MiB  cpu      14.4 ms\n[timings]     dynamic unit: Wasmtime compile       3.6 ms  rss    284 MiB  peak    284 MiB  cpu       3.6 ms\n[timings] runtime imports: total 17, cached 0, resolved 17, retained 17 entries/28 capacity, 401 name bytes, 17 argument capacity, Extern 32 bytes\n[timings]     dynamic unit: instantiate            0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]   execute                               40.6 ms  rss    289 MiB  peak    289 MiB  cpu      40.1 ms\n[timings] total                                  983.8 ms  rss    289 MiB  peak    289 MiB  cpu     977.3 ms\n"
+      "instrumented_phase_log": "[timings]     runtime manifest                     1.4 ms  rss     14 MiB  peak     14 MiB  cpu       1.4 ms\n[timings]       generate                           2.6 ms  rss     34 MiB  peak     34 MiB  cpu       2.6 ms\n[timings]       install                            1.9 ms  rss     39 MiB  peak     39 MiB  cpu       1.9 ms\n[timings]     runtime view                         5.9 ms  rss     39 MiB  peak     39 MiB  cpu       5.9 ms\n[timings]     runtime fingerprint                  0.6 ms  rss     40 MiB  peak     40 MiB  cpu       0.6 ms\n[timings]   runtime                               11.4 ms  rss     44 MiB  peak     44 MiB  cpu      11.4 ms\n[timings]       oxc parse                         38.0 ms  rss     87 MiB  peak     87 MiB  cpu      37.8 ms\n[timings]       oxc scopes                        43.7 ms  rss    101 MiB  peak    101 MiB  cpu      43.5 ms\n[timings]       oxc bytecode                      85.6 ms  rss    137 MiB  peak    137 MiB  cpu      85.2 ms\n[timings]       oxc preparation facts             48.2 ms  rss    147 MiB  peak    147 MiB  cpu      48.0 ms\n[timings]       oxc parse                          0.0 ms  rss    147 MiB  peak    147 MiB  cpu       0.0 ms\n[timings]       oxc scopes                         0.0 ms  rss    147 MiB  peak    147 MiB  cpu       0.0 ms\n[timings]       oxc bytecode                       0.0 ms  rss    147 MiB  peak    147 MiB  cpu       0.0 ms\n[timings]     tier0 whole-script parse/scopes/emission     227.4 ms  rss    147 MiB  peak    147 MiB  cpu     226.4 ms\n[timings]       tier0 native shell                 3.1 ms  rss    147 MiB  peak    147 MiB  cpu       3.1 ms\n[timings]       parse syntax                     100.1 ms  rss    182 MiB  peak    182 MiB  cpu      99.6 ms\n[timings]       tier0 source positions             5.6 ms  rss    182 MiB  peak    182 MiB  cpu       5.6 ms\n[timings]       tier0 binding summaries           21.6 ms  rss    182 MiB  peak    182 MiB  cpu      21.5 ms\n[timings]       parse scopes                      38.9 ms  rss    183 MiB  peak    183 MiB  cpu      38.6 ms\n[timings]       tier0 native shell                 0.0 ms  rss    183 MiB  peak    183 MiB  cpu       0.0 ms\n[timings]       parse syntax                       0.0 ms  rss    183 MiB  peak    183 MiB  cpu       0.0 ms\n[timings]       tier0 binding summaries            0.0 ms  rss    183 MiB  peak    183 MiB  cpu       0.0 ms\n[timings]       parse scopes                       0.0 ms  rss    183 MiB  peak    183 MiB  cpu       0.0 ms\n[timings]     parse                              170.9 ms  rss    183 MiB  peak    183 MiB  cpu     170.0 ms\n[timings]     syntax check                         5.2 ms  rss    183 MiB  peak    183 MiB  cpu       5.2 ms\n[timings]     lazy selection                      65.6 ms  rss    193 MiB  peak    193 MiB  cpu      65.1 ms\n[timings]     fork runtime view                    0.5 ms  rss    193 MiB  peak    193 MiB  cpu       0.5 ms\n[timings]     lower                              113.4 ms  rss    206 MiB  peak    206 MiB  cpu     112.6 ms\n[timings]     drop parsed scripts                  9.3 ms  rss    206 MiB  peak    206 MiB  cpu       9.2 ms\n[timings]     tier0 owners                        13.9 ms  rss    206 MiB  peak    206 MiB  cpu      13.8 ms\noffscript-tier0: 15602 interpreted bodies, 8131523 header/bytecode bytes, 62408 directory bytes\noffscript-tier0-creators: 7626 native creation helpers\noffscript-tier0-islands: 1611 native expression helpers\noffscript-tier0-fields: 0 class initializer helpers\noffscript-tier0-patterns: 0 native declaration helpers\n[timings]     tier0 placement                     37.7 ms  rss    203 MiB  peak    206 MiB  cpu      37.4 ms\n[timings]       hoisting                           3.3 ms  rss    203 MiB  peak    203 MiB  cpu       3.3 ms\n[timings]       construction                      12.3 ms  rss    203 MiB  peak    203 MiB  cpu      12.2 ms\n[timings]         environments: analysis           5.9 ms  rss    245 MiB  peak    245 MiB  cpu       5.8 ms\n[timings]         environments: plan               0.7 ms  rss    245 MiB  peak    245 MiB  cpu       0.7 ms\n[timings]         environments: rewrite            0.6 ms  rss    245 MiB  peak    245 MiB  cpu       0.6 ms\n[timings]       lexical locals and bindings      138.2 ms  rss    245 MiB  peak    247 MiB  cpu     136.9 ms\n[timings]       early source descriptors           2.4 ms  rss    245 MiB  peak    245 MiB  cpu       2.4 ms\n[timings]       early share lazy stubs            16.6 ms  rss    245 MiB  peak    245 MiB  cpu      16.4 ms\noffscript-tier0-implicit-constructors: 250 bodies removed, 0 shapes\noffscript-tier0-setup: 9228 interpreted helpers, 1 script roots, 834246 data bytes\n[timings]       tier0 early setup                 37.9 ms  rss    245 MiB  peak    245 MiB  cpu      37.5 ms\n[timings]       generators, async, await           0.4 ms  rss    245 MiB  peak    245 MiB  cpu       0.4 ms\n[timings]       numeric locals                     0.2 ms  rss    245 MiB  peak    245 MiB  cpu       0.2 ms\n[timings]       local numeric helpers              0.1 ms  rss    245 MiB  peak    245 MiB  cpu       0.1 ms\n[timings]       function local pipeline            0.0 ms  rss    245 MiB  peak    245 MiB  cpu       0.0 ms\n[timings]       constant numbers                   0.1 ms  rss    245 MiB  peak    245 MiB  cpu       0.1 ms\n[timings]       constant strings                   0.1 ms  rss    245 MiB  peak    245 MiB  cpu       0.1 ms\n[timings]       string lengths                     0.1 ms  rss    245 MiB  peak    245 MiB  cpu       0.1 ms\n[timings]       small index names                  0.0 ms  rss    245 MiB  peak    245 MiB  cpu       0.0 ms\n[timings]       check runtime bodies               0.0 ms  rss    245 MiB  peak    245 MiB  cpu       0.0 ms\n[timings]     passes                             215.0 ms  rss    245 MiB  peak    247 MiB  cpu     213.0 ms\n[timings]       ordered names                      0.9 ms  rss    245 MiB  peak    245 MiB  cpu       0.9 ms\n[timings]       name index                         2.9 ms  rss    245 MiB  peak    245 MiB  cpu       2.9 ms\noffscript-tier0-class-methods: 23 methods, 6 runs, 300 record bytes\noffscript-tier0-class-recipes: 0 site thunks, 0 record bytes\noffscript-tier0-shared-creators: 0 leaf helpers removed, 0 site records, 0 data bytes\n[timings]       tier0 shared creators              0.4 ms  rss    245 MiB  peak    245 MiB  cpu       0.4 ms\n[timings]       read site cells                    0.0 ms  rss    245 MiB  peak    245 MiB  cpu       0.0 ms\n[timings]       configuration                      0.0 ms  rss    245 MiB  peak    245 MiB  cpu       0.0 ms\n[timings]       function tables                    0.7 ms  rss    245 MiB  peak    245 MiB  cpu       0.7 ms\n[timings]       scalar call arguments              0.0 ms  rss    245 MiB  peak    245 MiB  cpu       0.0 ms\n[timings]       local slots before call protocol       0.0 ms  rss    245 MiB  peak    245 MiB  cpu       0.0 ms\n[timings]         call protocol: facts             0.1 ms  rss    245 MiB  peak    245 MiB  cpu       0.1 ms\n[timings]       call protocol                      0.1 ms  rss    245 MiB  peak    245 MiB  cpu       0.1 ms\n[timings]       tier0 creator code cells           0.1 ms  rss    245 MiB  peak    245 MiB  cpu       0.1 ms\n[timings]     names, sources, tables               6.8 ms  rss    245 MiB  peak    245 MiB  cpu       6.8 ms\n[timings]     global records                       0.0 ms  rss    245 MiB  peak    245 MiB  cpu       0.0 ms\n[timings]     lazy program                         4.3 ms  rss    245 MiB  peak    245 MiB  cpu       4.3 ms\n[timings]     function splitting                   0.0 ms  rss    245 MiB  peak    245 MiB  cpu       0.0 ms\n[timings]     local slots                          0.0 ms  rss    245 MiB  peak    245 MiB  cpu       0.0 ms\n[timings]     late cleanup                         0.2 ms  rss    245 MiB  peak    245 MiB  cpu       0.2 ms\n[timings]     landing pads                         0.2 ms  rss    245 MiB  peak    245 MiB  cpu       0.2 ms\n[timings] function splitting: Stats { functions: 0, chunks: 0, kept_inline: 0 }; late cleanup: Stats { new_target: 0, markers: 0, scalar_calls: 5, function_creations: 0, casts_to_null_tests: 54, casts_removed: 0, boolean_tests: 0 }\n[timings]     print                                0.8 ms  rss    245 MiB  peak    245 MiB  cpu       0.8 ms\n[timings]     encode                               5.1 ms  rss    248 MiB  peak    248 MiB  cpu       5.0 ms\n[timings]     drop module                          1.6 ms  rss    248 MiB  peak    248 MiB  cpu       1.6 ms\n[timings]     prune names                          0.0 ms  rss    248 MiB  peak    248 MiB  cpu       0.0 ms\noffscript-tier0-coverage: {\"code_bytes\":3157,\"code_functions\":12,\"data_bytes\":10874116,\"scripts\":[{\"boa_elided_functions\":9067,\"boa_elided_source_bytes\":2169095,\"boa_selection_plans\":7907,\"boa_summary_bytes\":10276173,\"diagnostics\":0,\"eager\":0,\"functions\":15602,\"interpreted\":15602,\"reasons\":{},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"boa_elided_functions\":0,\"boa_elided_source_bytes\":0,\"boa_selection_plans\":0,\"boa_summary_bytes\":0,\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":10888625}\n[timings] size unit Wasm: 10888625 bytes\n[timings]   frontend                             902.5 ms  rss    248 MiB  peak    248 MiB  cpu     896.7 ms\n[timings]   native                                15.3 ms  rss    263 MiB  peak    263 MiB  cpu      15.2 ms\n[timings]   instantiate                            0.5 ms  rss    264 MiB  peak    264 MiB  cpu       0.5 ms\n[timings]         generate                         2.1 ms  rss    285 MiB  peak    285 MiB  cpu       2.1 ms\n[timings]         install                          2.6 ms  rss    284 MiB  peak    285 MiB  cpu       2.3 ms\n[timings]       lazy compiler runtime              6.8 ms  rss    284 MiB  peak    285 MiB  cpu       6.6 ms\n[timings]       lazy parse                         0.1 ms  rss    284 MiB  peak    284 MiB  cpu       0.1 ms\n[timings]       fork runtime view                  0.2 ms  rss    284 MiB  peak    284 MiB  cpu       0.2 ms\n[timings]       lazy lower                         0.1 ms  rss    284 MiB  peak    284 MiB  cpu       0.1 ms\n[timings]         hoisting                         0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]         construction                     0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]           environments: analysis         0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]           environments: plan             0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]           environments: rewrite          0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]         lexical locals and bindings       0.2 ms  rss    284 MiB  peak    284 MiB  cpu       0.2 ms\n[timings]         generators, async, await         0.2 ms  rss    284 MiB  peak    284 MiB  cpu       0.2 ms\n[timings]         numeric locals                   0.2 ms  rss    284 MiB  peak    284 MiB  cpu       0.2 ms\n[timings]         local numeric helpers            0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]         function local pipeline          0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]         constant numbers                 0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]         constant strings                 0.1 ms  rss    284 MiB  peak    284 MiB  cpu       0.1 ms\n[timings]         string lengths                   0.1 ms  rss    284 MiB  peak    284 MiB  cpu       0.1 ms\n[timings]         small index names                0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]         check runtime bodies             0.1 ms  rss    284 MiB  peak    284 MiB  cpu       0.1 ms\n[timings]       lazy passes                        2.3 ms  rss    284 MiB  peak    284 MiB  cpu       2.3 ms\n[timings]       lazy function sources              0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]         configuration                    0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]         function tables                  0.7 ms  rss    284 MiB  peak    284 MiB  cpu       0.7 ms\n[timings]         scalar call arguments            0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]         local slots before call protocol       0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]           call protocol: facts           0.1 ms  rss    284 MiB  peak    284 MiB  cpu       0.1 ms\n[timings]           call protocol: patch sites       0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings] numeric return bodies: 0\n[timings]           call protocol: direct calls       0.1 ms  rss    284 MiB  peak    284 MiB  cpu       0.1 ms\n[timings]         call protocol                    0.3 ms  rss    284 MiB  peak    284 MiB  cpu       0.3 ms\n[timings]       lazy tables and call protocol       1.3 ms  rss    284 MiB  peak    284 MiB  cpu       1.3 ms\n[timings]       global records                     0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]       function splitting                 0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]       local slots                        0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]       late cleanup                       0.1 ms  rss    284 MiB  peak    284 MiB  cpu       0.1 ms\n[timings]       landing pads                       0.1 ms  rss    284 MiB  peak    284 MiB  cpu       0.1 ms\n[timings]         print                            0.4 ms  rss    284 MiB  peak    284 MiB  cpu       0.4 ms\n[timings]         encode                           0.3 ms  rss    284 MiB  peak    284 MiB  cpu       0.3 ms\n[timings]       lazy emit                          0.9 ms  rss    284 MiB  peak    284 MiB  cpu       0.9 ms\n[timings]       lazy prune names                   0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\noffscript-tier0-tierup: {\"code_bytes\":602,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3131}\n[timings]     lazy batch                          14.7 ms  rss    284 MiB  peak    285 MiB  cpu      14.4 ms\n[timings]     dynamic unit: Wasmtime compile       3.6 ms  rss    284 MiB  peak    284 MiB  cpu       3.6 ms\n[timings] runtime imports: total 17, cached 0, resolved 17, retained 17 entries/28 capacity, 401 name bytes, 17 argument capacity, Extern 32 bytes\n[timings]     dynamic unit: instantiate            0.0 ms  rss    284 MiB  peak    284 MiB  cpu       0.0 ms\n[timings]   execute                               40.6 ms  rss    289 MiB  peak    289 MiB  cpu      40.1 ms\n[timings] total                                  983.8 ms  rss    289 MiB  peak    289 MiB  cpu     977.3 ms\n"
     },
     "after-bowser": {
       "text_bytes": 24576,
@@ -17366,7 +17366,7 @@
         ],
         "wasm_bytes": 10888625
       },
-      "instrumented_phase_log": "[timings]     runtime manifest                     1.4 ms  rss     14 MiB  peak     14 MiB  cpu       1.4 ms\n[timings]       generate                           2.5 ms  rss     34 MiB  peak     34 MiB  cpu       2.5 ms\n[timings]       install                            1.7 ms  rss     39 MiB  peak     39 MiB  cpu       1.7 ms\n[timings]     runtime view                         5.6 ms  rss     39 MiB  peak     39 MiB  cpu       5.5 ms\n[timings]     runtime fingerprint                  0.6 ms  rss     40 MiB  peak     40 MiB  cpu       0.5 ms\n[timings]   runtime                               10.9 ms  rss     44 MiB  peak     44 MiB  cpu      10.9 ms\n[timings]       oxc parse                         36.7 ms  rss     87 MiB  peak     87 MiB  cpu      36.5 ms\n[timings]       oxc scopes                        44.7 ms  rss    101 MiB  peak    101 MiB  cpu      44.5 ms\n[timings]       oxc bytecode                      87.5 ms  rss    137 MiB  peak    137 MiB  cpu      87.0 ms\n[timings]       oxc preparation facts             50.1 ms  rss    146 MiB  peak    146 MiB  cpu      49.9 ms\n[timings]       oxc parse                          0.0 ms  rss    146 MiB  peak    146 MiB  cpu       0.0 ms\n[timings]       oxc scopes                         0.0 ms  rss    146 MiB  peak    146 MiB  cpu       0.0 ms\n[timings]       oxc bytecode                       0.0 ms  rss    146 MiB  peak    146 MiB  cpu       0.0 ms\n[timings]     tier0 whole-script parse/scopes/emission     230.8 ms  rss    146 MiB  peak    146 MiB  cpu     229.6 ms\n[timings]       tier0 native shell                 3.2 ms  rss    147 MiB  peak    147 MiB  cpu       3.2 ms\n[timings]       parse syntax                     101.1 ms  rss    182 MiB  peak    182 MiB  cpu     100.6 ms\n[timings]       tier0 source positions             5.6 ms  rss    182 MiB  peak    182 MiB  cpu       5.6 ms\n[timings]       tier0 binding summaries           23.4 ms  rss    182 MiB  peak    182 MiB  cpu      23.2 ms\n[timings]       parse scopes                      35.4 ms  rss    183 MiB  peak    183 MiB  cpu      35.2 ms\n[timings]       tier0 native shell                 0.0 ms  rss    183 MiB  peak    183 MiB  cpu       0.0 ms\n[timings]       parse syntax                       0.0 ms  rss    183 MiB  peak    183 MiB  cpu       0.0 ms\n[timings]       tier0 binding summaries            0.0 ms  rss    183 MiB  peak    183 MiB  cpu       0.0 ms\n[timings]       parse scopes                       0.0 ms  rss    183 MiB  peak    183 MiB  cpu       0.0 ms\n[timings]     parse                              169.9 ms  rss    183 MiB  peak    183 MiB  cpu     169.0 ms\n[timings]     syntax check                         4.0 ms  rss    183 MiB  peak    183 MiB  cpu       3.9 ms\n[timings]     lazy selection                      51.1 ms  rss    193 MiB  peak    193 MiB  cpu      50.3 ms\n[timings]     fork runtime view                    0.3 ms  rss    193 MiB  peak    193 MiB  cpu       0.3 ms\n[timings]     lower                               83.2 ms  rss    206 MiB  peak    206 MiB  cpu      82.4 ms\n[timings]     drop parsed scripts                  6.7 ms  rss    206 MiB  peak    206 MiB  cpu       6.7 ms\n[timings]     tier0 owners                        10.6 ms  rss    206 MiB  peak    206 MiB  cpu      10.5 ms\nferroscript-tier0: 15602 interpreted bodies, 8131523 header/bytecode bytes, 62408 directory bytes\nferroscript-tier0-creators: 7626 native creation helpers\nferroscript-tier0-islands: 1611 native expression helpers\nferroscript-tier0-fields: 0 class initializer helpers\nferroscript-tier0-patterns: 0 native declaration helpers\n[timings]     tier0 placement                     24.8 ms  rss    206 MiB  peak    206 MiB  cpu      24.7 ms\n[timings]       hoisting                           2.3 ms  rss    206 MiB  peak    206 MiB  cpu       2.3 ms\n[timings]       construction                       8.5 ms  rss    206 MiB  peak    206 MiB  cpu       8.4 ms\n[timings]         environments: analysis           3.0 ms  rss    248 MiB  peak    248 MiB  cpu       3.0 ms\n[timings]         environments: plan               0.5 ms  rss    248 MiB  peak    248 MiB  cpu       0.5 ms\n[timings]         environments: rewrite            0.6 ms  rss    248 MiB  peak    248 MiB  cpu       0.6 ms\n[timings]       lexical locals and bindings      105.0 ms  rss    248 MiB  peak    248 MiB  cpu     104.5 ms\n[timings]       early source descriptors           2.7 ms  rss    248 MiB  peak    248 MiB  cpu       2.7 ms\n[timings]       early share lazy stubs            18.4 ms  rss    247 MiB  peak    248 MiB  cpu      18.3 ms\nferroscript-tier0-implicit-constructors: 250 bodies removed, 0 shapes\nferroscript-tier0-setup: 9228 interpreted helpers, 1 script roots, 834246 data bytes\n[timings]       tier0 early setup                 34.0 ms  rss    247 MiB  peak    247 MiB  cpu      33.8 ms\n[timings]       generators, async, await           0.4 ms  rss    247 MiB  peak    247 MiB  cpu       0.4 ms\n[timings]       numeric locals                     0.2 ms  rss    247 MiB  peak    247 MiB  cpu       0.2 ms\n[timings]       local numeric helpers              0.1 ms  rss    247 MiB  peak    247 MiB  cpu       0.1 ms\n[timings]       function local pipeline            0.0 ms  rss    247 MiB  peak    247 MiB  cpu       0.0 ms\n[timings]       constant numbers                   0.1 ms  rss    247 MiB  peak    247 MiB  cpu       0.1 ms\n[timings]       constant strings                   0.1 ms  rss    247 MiB  peak    247 MiB  cpu       0.1 ms\n[timings]       string lengths                     0.1 ms  rss    247 MiB  peak    247 MiB  cpu       0.1 ms\n[timings]       small index names                  0.0 ms  rss    247 MiB  peak    247 MiB  cpu       0.0 ms\n[timings]       check runtime bodies               0.0 ms  rss    247 MiB  peak    247 MiB  cpu       0.0 ms\n[timings]     passes                             174.8 ms  rss    247 MiB  peak    248 MiB  cpu     174.0 ms\n[timings]       ordered names                      0.9 ms  rss    247 MiB  peak    247 MiB  cpu       0.9 ms\n[timings]       name index                         2.9 ms  rss    247 MiB  peak    247 MiB  cpu       2.9 ms\nferroscript-tier0-class-methods: 23 methods, 6 runs, 300 record bytes\nferroscript-tier0-class-recipes: 0 site thunks, 0 record bytes\nferroscript-tier0-shared-creators: 0 leaf helpers removed, 0 site records, 0 data bytes\n[timings]       tier0 shared creators              0.4 ms  rss    247 MiB  peak    247 MiB  cpu       0.4 ms\n[timings]       read site cells                    0.1 ms  rss    247 MiB  peak    247 MiB  cpu       0.1 ms\n[timings]       configuration                      0.0 ms  rss    247 MiB  peak    247 MiB  cpu       0.0 ms\n[timings]       function tables                    0.7 ms  rss    247 MiB  peak    247 MiB  cpu       0.7 ms\n[timings]       scalar call arguments              0.0 ms  rss    247 MiB  peak    247 MiB  cpu       0.0 ms\n[timings]       local slots before call protocol       0.0 ms  rss    247 MiB  peak    247 MiB  cpu       0.0 ms\n[timings]         call protocol: facts             0.1 ms  rss    247 MiB  peak    247 MiB  cpu       0.1 ms\n[timings]       call protocol                      0.2 ms  rss    247 MiB  peak    247 MiB  cpu       0.2 ms\n[timings]       tier0 creator code cells           0.1 ms  rss    247 MiB  peak    247 MiB  cpu       0.1 ms\n[timings]     names, sources, tables               6.9 ms  rss    247 MiB  peak    247 MiB  cpu       6.9 ms\n[timings]     global records                       0.0 ms  rss    247 MiB  peak    247 MiB  cpu       0.0 ms\n[timings]     lazy program                         4.2 ms  rss    247 MiB  peak    247 MiB  cpu       4.2 ms\n[timings]     function splitting                   0.0 ms  rss    247 MiB  peak    247 MiB  cpu       0.0 ms\n[timings]     local slots                          0.0 ms  rss    247 MiB  peak    247 MiB  cpu       0.0 ms\n[timings]     late cleanup                         0.2 ms  rss    247 MiB  peak    247 MiB  cpu       0.2 ms\n[timings]     landing pads                         0.2 ms  rss    247 MiB  peak    247 MiB  cpu       0.2 ms\n[timings] function splitting: Stats { functions: 0, chunks: 0, kept_inline: 0 }; late cleanup: Stats { new_target: 0, markers: 0, scalar_calls: 5, function_creations: 0, casts_to_null_tests: 54, casts_removed: 0, boolean_tests: 0 }\n[timings]     print                                0.8 ms  rss    247 MiB  peak    247 MiB  cpu       0.8 ms\n[timings]     encode                               4.9 ms  rss    250 MiB  peak    250 MiB  cpu       4.9 ms\n[timings]     drop module                          1.5 ms  rss    250 MiB  peak    250 MiB  cpu       1.5 ms\n[timings]     prune names                          0.0 ms  rss    250 MiB  peak    250 MiB  cpu       0.0 ms\nferroscript-tier0-coverage: {\"code_bytes\":3157,\"code_functions\":12,\"data_bytes\":10874116,\"scripts\":[{\"boa_elided_functions\":9067,\"boa_elided_source_bytes\":2169095,\"boa_selection_plans\":7907,\"boa_summary_bytes\":10276173,\"diagnostics\":0,\"eager\":0,\"functions\":15602,\"interpreted\":15602,\"reasons\":{},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"boa_elided_functions\":0,\"boa_elided_source_bytes\":0,\"boa_selection_plans\":0,\"boa_summary_bytes\":0,\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":10888625}\n[timings] size unit Wasm: 10888625 bytes\n[timings]   frontend                             796.4 ms  rss    250 MiB  peak    250 MiB  cpu     791.5 ms\n[timings]     Wasmtime compile (quick)            12.7 ms  rss    265 MiB  peak    265 MiB  cpu      12.6 ms\n[timings] size native code (serialized, quick): 10927320 bytes\n[timings]   native                                13.7 ms  rss    265 MiB  peak    265 MiB  cpu      13.6 ms\n[timings]   instantiate                            0.8 ms  rss    266 MiB  peak    266 MiB  cpu       0.8 ms\n[timings]         generate                         2.2 ms  rss    285 MiB  peak    285 MiB  cpu       2.2 ms\n[timings]         install                          1.6 ms  rss    285 MiB  peak    285 MiB  cpu       1.6 ms\n[timings]       lazy compiler runtime              5.8 ms  rss    285 MiB  peak    285 MiB  cpu       5.7 ms\n[timings]       lazy parse                         0.1 ms  rss    285 MiB  peak    285 MiB  cpu       0.1 ms\n[timings]       fork runtime view                  0.2 ms  rss    285 MiB  peak    285 MiB  cpu       0.2 ms\n[timings]       lazy lower                         0.1 ms  rss    285 MiB  peak    285 MiB  cpu       0.1 ms\n[timings]         hoisting                         0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]         construction                     0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]           environments: analysis         0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]           environments: plan             0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]           environments: rewrite          0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]         lexical locals and bindings       0.2 ms  rss    285 MiB  peak    285 MiB  cpu       0.2 ms\n[timings]         generators, async, await         0.3 ms  rss    285 MiB  peak    285 MiB  cpu       0.3 ms\n[timings]         numeric locals                   0.3 ms  rss    285 MiB  peak    285 MiB  cpu       0.3 ms\n[timings]         local numeric helpers            0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]         function local pipeline          0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]         constant numbers                 0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]         constant strings                 0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]         string lengths                   0.1 ms  rss    285 MiB  peak    285 MiB  cpu       0.1 ms\n[timings]         small index names                0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]         check runtime bodies             0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]       lazy passes                        2.2 ms  rss    285 MiB  peak    285 MiB  cpu       2.2 ms\n[timings]       lazy function sources              0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]         configuration                    0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]         function tables                  0.5 ms  rss    285 MiB  peak    285 MiB  cpu       0.5 ms\n[timings]         scalar call arguments            0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]         local slots before call protocol       0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]           call protocol: facts           0.1 ms  rss    285 MiB  peak    285 MiB  cpu       0.1 ms\n[timings]           call protocol: patch sites       0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings] numeric return bodies: 0\n[timings]           call protocol: direct calls       0.1 ms  rss    285 MiB  peak    285 MiB  cpu       0.1 ms\n[timings]         call protocol                    0.4 ms  rss    285 MiB  peak    285 MiB  cpu       0.4 ms\n[timings]       lazy tables and call protocol       1.2 ms  rss    285 MiB  peak    285 MiB  cpu       1.2 ms\n[timings]       global records                     0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]       function splitting                 0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]       local slots                        0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]       late cleanup                       0.1 ms  rss    285 MiB  peak    285 MiB  cpu       0.1 ms\n[timings]       landing pads                       0.1 ms  rss    285 MiB  peak    285 MiB  cpu       0.1 ms\n[timings]         print                            0.4 ms  rss    285 MiB  peak    285 MiB  cpu       0.4 ms\n[timings]         encode                           0.2 ms  rss    285 MiB  peak    285 MiB  cpu       0.2 ms\n[timings]       lazy emit                          0.8 ms  rss    285 MiB  peak    285 MiB  cpu       0.7 ms\n[timings]       lazy prune names                   0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\nferroscript-tier0-tierup: {\"code_bytes\":602,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3131}\n[timings]     lazy batch                          13.6 ms  rss    285 MiB  peak    285 MiB  cpu      13.5 ms\n[timings]     dynamic unit: Wasmtime compile       3.4 ms  rss    286 MiB  peak    286 MiB  cpu       3.4 ms\n[timings] runtime imports: total 17, cached 0, resolved 17, retained 17 entries/28 capacity, 401 name bytes, 17 argument capacity, Extern 32 bytes\n[timings]     dynamic unit: instantiate            0.0 ms  rss    286 MiB  peak    286 MiB  cpu       0.0 ms\n[timings]   execute                               42.4 ms  rss    288 MiB  peak    288 MiB  cpu      42.0 ms\n[timings] total                                  887.0 ms  rss    288 MiB  peak    288 MiB  cpu     881.3 ms\n"
+      "instrumented_phase_log": "[timings]     runtime manifest                     1.4 ms  rss     14 MiB  peak     14 MiB  cpu       1.4 ms\n[timings]       generate                           2.5 ms  rss     34 MiB  peak     34 MiB  cpu       2.5 ms\n[timings]       install                            1.7 ms  rss     39 MiB  peak     39 MiB  cpu       1.7 ms\n[timings]     runtime view                         5.6 ms  rss     39 MiB  peak     39 MiB  cpu       5.5 ms\n[timings]     runtime fingerprint                  0.6 ms  rss     40 MiB  peak     40 MiB  cpu       0.5 ms\n[timings]   runtime                               10.9 ms  rss     44 MiB  peak     44 MiB  cpu      10.9 ms\n[timings]       oxc parse                         36.7 ms  rss     87 MiB  peak     87 MiB  cpu      36.5 ms\n[timings]       oxc scopes                        44.7 ms  rss    101 MiB  peak    101 MiB  cpu      44.5 ms\n[timings]       oxc bytecode                      87.5 ms  rss    137 MiB  peak    137 MiB  cpu      87.0 ms\n[timings]       oxc preparation facts             50.1 ms  rss    146 MiB  peak    146 MiB  cpu      49.9 ms\n[timings]       oxc parse                          0.0 ms  rss    146 MiB  peak    146 MiB  cpu       0.0 ms\n[timings]       oxc scopes                         0.0 ms  rss    146 MiB  peak    146 MiB  cpu       0.0 ms\n[timings]       oxc bytecode                       0.0 ms  rss    146 MiB  peak    146 MiB  cpu       0.0 ms\n[timings]     tier0 whole-script parse/scopes/emission     230.8 ms  rss    146 MiB  peak    146 MiB  cpu     229.6 ms\n[timings]       tier0 native shell                 3.2 ms  rss    147 MiB  peak    147 MiB  cpu       3.2 ms\n[timings]       parse syntax                     101.1 ms  rss    182 MiB  peak    182 MiB  cpu     100.6 ms\n[timings]       tier0 source positions             5.6 ms  rss    182 MiB  peak    182 MiB  cpu       5.6 ms\n[timings]       tier0 binding summaries           23.4 ms  rss    182 MiB  peak    182 MiB  cpu      23.2 ms\n[timings]       parse scopes                      35.4 ms  rss    183 MiB  peak    183 MiB  cpu      35.2 ms\n[timings]       tier0 native shell                 0.0 ms  rss    183 MiB  peak    183 MiB  cpu       0.0 ms\n[timings]       parse syntax                       0.0 ms  rss    183 MiB  peak    183 MiB  cpu       0.0 ms\n[timings]       tier0 binding summaries            0.0 ms  rss    183 MiB  peak    183 MiB  cpu       0.0 ms\n[timings]       parse scopes                       0.0 ms  rss    183 MiB  peak    183 MiB  cpu       0.0 ms\n[timings]     parse                              169.9 ms  rss    183 MiB  peak    183 MiB  cpu     169.0 ms\n[timings]     syntax check                         4.0 ms  rss    183 MiB  peak    183 MiB  cpu       3.9 ms\n[timings]     lazy selection                      51.1 ms  rss    193 MiB  peak    193 MiB  cpu      50.3 ms\n[timings]     fork runtime view                    0.3 ms  rss    193 MiB  peak    193 MiB  cpu       0.3 ms\n[timings]     lower                               83.2 ms  rss    206 MiB  peak    206 MiB  cpu      82.4 ms\n[timings]     drop parsed scripts                  6.7 ms  rss    206 MiB  peak    206 MiB  cpu       6.7 ms\n[timings]     tier0 owners                        10.6 ms  rss    206 MiB  peak    206 MiB  cpu      10.5 ms\noffscript-tier0: 15602 interpreted bodies, 8131523 header/bytecode bytes, 62408 directory bytes\noffscript-tier0-creators: 7626 native creation helpers\noffscript-tier0-islands: 1611 native expression helpers\noffscript-tier0-fields: 0 class initializer helpers\noffscript-tier0-patterns: 0 native declaration helpers\n[timings]     tier0 placement                     24.8 ms  rss    206 MiB  peak    206 MiB  cpu      24.7 ms\n[timings]       hoisting                           2.3 ms  rss    206 MiB  peak    206 MiB  cpu       2.3 ms\n[timings]       construction                       8.5 ms  rss    206 MiB  peak    206 MiB  cpu       8.4 ms\n[timings]         environments: analysis           3.0 ms  rss    248 MiB  peak    248 MiB  cpu       3.0 ms\n[timings]         environments: plan               0.5 ms  rss    248 MiB  peak    248 MiB  cpu       0.5 ms\n[timings]         environments: rewrite            0.6 ms  rss    248 MiB  peak    248 MiB  cpu       0.6 ms\n[timings]       lexical locals and bindings      105.0 ms  rss    248 MiB  peak    248 MiB  cpu     104.5 ms\n[timings]       early source descriptors           2.7 ms  rss    248 MiB  peak    248 MiB  cpu       2.7 ms\n[timings]       early share lazy stubs            18.4 ms  rss    247 MiB  peak    248 MiB  cpu      18.3 ms\noffscript-tier0-implicit-constructors: 250 bodies removed, 0 shapes\noffscript-tier0-setup: 9228 interpreted helpers, 1 script roots, 834246 data bytes\n[timings]       tier0 early setup                 34.0 ms  rss    247 MiB  peak    247 MiB  cpu      33.8 ms\n[timings]       generators, async, await           0.4 ms  rss    247 MiB  peak    247 MiB  cpu       0.4 ms\n[timings]       numeric locals                     0.2 ms  rss    247 MiB  peak    247 MiB  cpu       0.2 ms\n[timings]       local numeric helpers              0.1 ms  rss    247 MiB  peak    247 MiB  cpu       0.1 ms\n[timings]       function local pipeline            0.0 ms  rss    247 MiB  peak    247 MiB  cpu       0.0 ms\n[timings]       constant numbers                   0.1 ms  rss    247 MiB  peak    247 MiB  cpu       0.1 ms\n[timings]       constant strings                   0.1 ms  rss    247 MiB  peak    247 MiB  cpu       0.1 ms\n[timings]       string lengths                     0.1 ms  rss    247 MiB  peak    247 MiB  cpu       0.1 ms\n[timings]       small index names                  0.0 ms  rss    247 MiB  peak    247 MiB  cpu       0.0 ms\n[timings]       check runtime bodies               0.0 ms  rss    247 MiB  peak    247 MiB  cpu       0.0 ms\n[timings]     passes                             174.8 ms  rss    247 MiB  peak    248 MiB  cpu     174.0 ms\n[timings]       ordered names                      0.9 ms  rss    247 MiB  peak    247 MiB  cpu       0.9 ms\n[timings]       name index                         2.9 ms  rss    247 MiB  peak    247 MiB  cpu       2.9 ms\noffscript-tier0-class-methods: 23 methods, 6 runs, 300 record bytes\noffscript-tier0-class-recipes: 0 site thunks, 0 record bytes\noffscript-tier0-shared-creators: 0 leaf helpers removed, 0 site records, 0 data bytes\n[timings]       tier0 shared creators              0.4 ms  rss    247 MiB  peak    247 MiB  cpu       0.4 ms\n[timings]       read site cells                    0.1 ms  rss    247 MiB  peak    247 MiB  cpu       0.1 ms\n[timings]       configuration                      0.0 ms  rss    247 MiB  peak    247 MiB  cpu       0.0 ms\n[timings]       function tables                    0.7 ms  rss    247 MiB  peak    247 MiB  cpu       0.7 ms\n[timings]       scalar call arguments              0.0 ms  rss    247 MiB  peak    247 MiB  cpu       0.0 ms\n[timings]       local slots before call protocol       0.0 ms  rss    247 MiB  peak    247 MiB  cpu       0.0 ms\n[timings]         call protocol: facts             0.1 ms  rss    247 MiB  peak    247 MiB  cpu       0.1 ms\n[timings]       call protocol                      0.2 ms  rss    247 MiB  peak    247 MiB  cpu       0.2 ms\n[timings]       tier0 creator code cells           0.1 ms  rss    247 MiB  peak    247 MiB  cpu       0.1 ms\n[timings]     names, sources, tables               6.9 ms  rss    247 MiB  peak    247 MiB  cpu       6.9 ms\n[timings]     global records                       0.0 ms  rss    247 MiB  peak    247 MiB  cpu       0.0 ms\n[timings]     lazy program                         4.2 ms  rss    247 MiB  peak    247 MiB  cpu       4.2 ms\n[timings]     function splitting                   0.0 ms  rss    247 MiB  peak    247 MiB  cpu       0.0 ms\n[timings]     local slots                          0.0 ms  rss    247 MiB  peak    247 MiB  cpu       0.0 ms\n[timings]     late cleanup                         0.2 ms  rss    247 MiB  peak    247 MiB  cpu       0.2 ms\n[timings]     landing pads                         0.2 ms  rss    247 MiB  peak    247 MiB  cpu       0.2 ms\n[timings] function splitting: Stats { functions: 0, chunks: 0, kept_inline: 0 }; late cleanup: Stats { new_target: 0, markers: 0, scalar_calls: 5, function_creations: 0, casts_to_null_tests: 54, casts_removed: 0, boolean_tests: 0 }\n[timings]     print                                0.8 ms  rss    247 MiB  peak    247 MiB  cpu       0.8 ms\n[timings]     encode                               4.9 ms  rss    250 MiB  peak    250 MiB  cpu       4.9 ms\n[timings]     drop module                          1.5 ms  rss    250 MiB  peak    250 MiB  cpu       1.5 ms\n[timings]     prune names                          0.0 ms  rss    250 MiB  peak    250 MiB  cpu       0.0 ms\noffscript-tier0-coverage: {\"code_bytes\":3157,\"code_functions\":12,\"data_bytes\":10874116,\"scripts\":[{\"boa_elided_functions\":9067,\"boa_elided_source_bytes\":2169095,\"boa_selection_plans\":7907,\"boa_summary_bytes\":10276173,\"diagnostics\":0,\"eager\":0,\"functions\":15602,\"interpreted\":15602,\"reasons\":{},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"boa_elided_functions\":0,\"boa_elided_source_bytes\":0,\"boa_selection_plans\":0,\"boa_summary_bytes\":0,\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":10888625}\n[timings] size unit Wasm: 10888625 bytes\n[timings]   frontend                             796.4 ms  rss    250 MiB  peak    250 MiB  cpu     791.5 ms\n[timings]     Wasmtime compile (quick)            12.7 ms  rss    265 MiB  peak    265 MiB  cpu      12.6 ms\n[timings] size native code (serialized, quick): 10927320 bytes\n[timings]   native                                13.7 ms  rss    265 MiB  peak    265 MiB  cpu      13.6 ms\n[timings]   instantiate                            0.8 ms  rss    266 MiB  peak    266 MiB  cpu       0.8 ms\n[timings]         generate                         2.2 ms  rss    285 MiB  peak    285 MiB  cpu       2.2 ms\n[timings]         install                          1.6 ms  rss    285 MiB  peak    285 MiB  cpu       1.6 ms\n[timings]       lazy compiler runtime              5.8 ms  rss    285 MiB  peak    285 MiB  cpu       5.7 ms\n[timings]       lazy parse                         0.1 ms  rss    285 MiB  peak    285 MiB  cpu       0.1 ms\n[timings]       fork runtime view                  0.2 ms  rss    285 MiB  peak    285 MiB  cpu       0.2 ms\n[timings]       lazy lower                         0.1 ms  rss    285 MiB  peak    285 MiB  cpu       0.1 ms\n[timings]         hoisting                         0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]         construction                     0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]           environments: analysis         0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]           environments: plan             0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]           environments: rewrite          0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]         lexical locals and bindings       0.2 ms  rss    285 MiB  peak    285 MiB  cpu       0.2 ms\n[timings]         generators, async, await         0.3 ms  rss    285 MiB  peak    285 MiB  cpu       0.3 ms\n[timings]         numeric locals                   0.3 ms  rss    285 MiB  peak    285 MiB  cpu       0.3 ms\n[timings]         local numeric helpers            0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]         function local pipeline          0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]         constant numbers                 0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]         constant strings                 0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]         string lengths                   0.1 ms  rss    285 MiB  peak    285 MiB  cpu       0.1 ms\n[timings]         small index names                0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]         check runtime bodies             0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]       lazy passes                        2.2 ms  rss    285 MiB  peak    285 MiB  cpu       2.2 ms\n[timings]       lazy function sources              0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]         configuration                    0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]         function tables                  0.5 ms  rss    285 MiB  peak    285 MiB  cpu       0.5 ms\n[timings]         scalar call arguments            0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]         local slots before call protocol       0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]           call protocol: facts           0.1 ms  rss    285 MiB  peak    285 MiB  cpu       0.1 ms\n[timings]           call protocol: patch sites       0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings] numeric return bodies: 0\n[timings]           call protocol: direct calls       0.1 ms  rss    285 MiB  peak    285 MiB  cpu       0.1 ms\n[timings]         call protocol                    0.4 ms  rss    285 MiB  peak    285 MiB  cpu       0.4 ms\n[timings]       lazy tables and call protocol       1.2 ms  rss    285 MiB  peak    285 MiB  cpu       1.2 ms\n[timings]       global records                     0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]       function splitting                 0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]       local slots                        0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\n[timings]       late cleanup                       0.1 ms  rss    285 MiB  peak    285 MiB  cpu       0.1 ms\n[timings]       landing pads                       0.1 ms  rss    285 MiB  peak    285 MiB  cpu       0.1 ms\n[timings]         print                            0.4 ms  rss    285 MiB  peak    285 MiB  cpu       0.4 ms\n[timings]         encode                           0.2 ms  rss    285 MiB  peak    285 MiB  cpu       0.2 ms\n[timings]       lazy emit                          0.8 ms  rss    285 MiB  peak    285 MiB  cpu       0.7 ms\n[timings]       lazy prune names                   0.0 ms  rss    285 MiB  peak    285 MiB  cpu       0.0 ms\noffscript-tier0-tierup: {\"code_bytes\":602,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3131}\n[timings]     lazy batch                          13.6 ms  rss    285 MiB  peak    285 MiB  cpu      13.5 ms\n[timings]     dynamic unit: Wasmtime compile       3.4 ms  rss    286 MiB  peak    286 MiB  cpu       3.4 ms\n[timings] runtime imports: total 17, cached 0, resolved 17, retained 17 entries/28 capacity, 401 name bytes, 17 argument capacity, Extern 32 bytes\n[timings]     dynamic unit: instantiate            0.0 ms  rss    286 MiB  peak    286 MiB  cpu       0.0 ms\n[timings]   execute                               42.4 ms  rss    288 MiB  peak    288 MiB  cpu      42.0 ms\n[timings] total                                  887.0 ms  rss    288 MiB  peak    288 MiB  cpu     881.3 ms\n"
     }
   },
   "correctness_checks": {

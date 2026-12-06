@@ -1,6 +1,6 @@
 // Survivors interleaved with garbage must keep their contents and identity
 // across collections that move them: with the mark-compact collector
-// (FERROSCRIPT_GC=mark-compact, docs/gc-generational.md) every collection
+// (OFFSCRIPT_GC=mark-compact, docs/gc-generational.md) every collection
 // slides the live objects down over the dead ones, and with the copying
 // collector it copies them. JAWSM.collectGarbage forces a collection.
 function check(value, label) { if (!value) throw new Error(label); }

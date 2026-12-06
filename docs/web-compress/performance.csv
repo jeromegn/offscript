@@ -1,4 +1,4 @@
-operation,format,kind,size,ferro_mib_per_second,ferro_instructions_per_input_byte,node_mib_per_second,node_instructions_per_input_byte
+operation,format,kind,size,offscript_mib_per_second,offscript_instructions_per_input_byte,node_mib_per_second,node_instructions_per_input_byte
 compress,deflate,text,1048576,738.8252678241596,32.96374860405922,343.3902703553985,50.21840797364712
 compress,deflate,text,67108864,788.4492189424927,32.600322380661964,367.66750990635586,50.30137959122658
 compress,deflate,random,1048576,52.53566679253337,288.30943778157234,55.72990773293779,155.27142579853535

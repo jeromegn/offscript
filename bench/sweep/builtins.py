@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Built-in coverage sweep (docs/builtin-sweep.md): one micro-loop per
-built-in function or syntactic operation, measured in Ferroscript, node
+built-in function or syntactic operation, measured in Offscript, node
 --jitless and QuickJS.
 
 Each row is `for (var i = 0; i < n; i++) { BODY }` inside a function with a
@@ -10,11 +10,11 @@ setup, compilation and start-up cancel. Every program prints a digest of `s`,
 compared across engines.
 
   bench/sweep/builtins.py list
-  bench/sweep/builtins.py run --engine ferro=target/release/ferroscript --cache DIR \\
+  bench/sweep/builtins.py run --engine offscript=target/release/offscript --cache DIR \\
       --engine v8 --engine qjs --jobs 4 --out OUT.jsonl [--rows REGEX] [--names FILE]
   bench/sweep/builtins.py table OUT.jsonl --tsv docs/builtin-sweep.tsv --md SUMMARY.md
 
-Engines: `ferro=BIN` (native), `interp=BIN` (FERROSCRIPT_TIER_THRESHOLD=inf
+Engines: `offscript=BIN` (native), `interp=BIN` (OFFSCRIPT_TIER_THRESHOLD=inf
 run --tiered), `v8` (node --jitless), `qjs`. Node and QuickJS default to the
 zoo-compare tool builds; override with SWEEP_NODE and SWEEP_QJS. Generated
 programs go to SWEEP_WORK (default target/sweep), never into the tree.
@@ -513,7 +513,7 @@ ENGINE_LABELS = {}
 
 def engine_command(engine, path, cache):
     env = dict(os.environ)
-    env.pop('FERROSCRIPT_TIMINGS', None)
+    env.pop('OFFSCRIPT_TIMINGS', None)
     kind, _, binary = engine.partition('=')
     if kind == 'v8':
         return [NODE, '--jitless', path], env
@@ -523,9 +523,9 @@ def engine_command(engine, path, cache):
         return [NODE, path], env
     if kind == 'qjs':
         return [QJS, path], env
-    env['FERROSCRIPT_CACHE_DIR'] = cache
+    env['OFFSCRIPT_CACHE_DIR'] = cache
     if kind == 'interp':
-        env['FERROSCRIPT_TIER_THRESHOLD'] = 'inf'
+        env['OFFSCRIPT_TIER_THRESHOLD'] = 'inf'
         return [binary, 'run', '--tiered', path], env
     return [binary, 'run', path], env
 
@@ -577,7 +577,7 @@ def measure_at(r, engine, cache, cpu, timeout, iterations):
             with open(path, 'w') as f:
                 f.write(TEMPLATE.format(glob=r['glob'], setup=r['setup'], body=r['body'] if kind == 'op' else r['base'], n=n))
             cmd, env = engine_command(engine, path, cache)
-            if engine.startswith(('ferro', 'interp')):
+            if engine.startswith(('offscript', 'interp')):
                 count(cmd, env, cpu, timeout)  # compile into the cache
             value, extra = count(cmd, env, cpu, timeout)
             if value is None:
@@ -638,7 +638,7 @@ def load(path):
 def cmd_table(args):
     table = load(args.input)
     area = {r['name']: r['area'] for r in ROWS}
-    lines = ['name\tarea\tferro\tv8_jitless\tqjs\tinterp\tferro_over_v8\tstatus\tdigest_match\tnode_jit\tferro_over_node\tjitless_over_jit\tnode_warmup']
+    lines = ['name\tarea\toffscript\tv8_jitless\tqjs\tinterp\toffscript_over_v8\tstatus\tdigest_match\tnode_jit\toffscript_over_node\tjitless_over_jit\tnode_warmup']
     ratios = []
     node_ratios = []
     jit_effect = []
@@ -648,7 +648,7 @@ def cmd_table(args):
             if not rec:
                 return None
             return rec.get('per_op') if rec['status'] == 'ok' else None
-        f, v, q, it, nj = val('ferro'), val('v8'), val('qjs'), val('interp'), val('node')
+        f, v, q, it, nj = val('offscript'), val('v8'), val('qjs'), val('interp'), val('node')
         status = ';'.join(f"{e}:{by[e]['status'][:120]}" for e in by if by[e]['status'] != 'ok') or 'ok'
         if name in HOST_APIS and status != 'ok':
             status = 'host API, by design: ' + status
@@ -677,13 +677,13 @@ def cmd_table(args):
         n = len(ratios)
         geo = math.exp(sum(math.log(r) for r in ratios) / n) if n else 0
         with open(args.md, 'w') as f:
-            f.write(f'rows with both ferro and v8: {n}; geometric mean ferro/v8 {geo:.2f}\n\n')
+            f.write(f'rows with both offscript and v8: {n}; geometric mean offscript/v8 {geo:.2f}\n\n')
             for limit in (5, 3, 2, 1.5):
                 f.write(f'- over {limit}x: {sum(1 for r in ratios if r > limit)}\n')
             if node_ratios:
                 m = len(node_ratios)
                 node_geo = math.exp(sum(math.log(r) for r in node_ratios) / m)
-                f.write(f'\nrows with both ferro and node (JIT): {m}; geometric mean ferro/node {node_geo:.2f}\n\n')
+                f.write(f'\nrows with both offscript and node (JIT): {m}; geometric mean offscript/node {node_geo:.2f}\n\n')
                 for limit in (10, 5, 3, 2, 1.5):
                     f.write(f'- over {limit}x: {sum(1 for r in node_ratios if r > limit)}\n')
             if jit_effect:
@@ -691,7 +691,7 @@ def cmd_table(args):
                 f.write('\n| row | v8 jitless | node | jitless/JIT | warm-up dominated |\n| --- | ---: | ---: | ---: | --- |\n')
                 for e, name_, v_, n_, w_ in jit_effect[::-1][:args.top // 2] + jit_effect[:args.top // 2]:
                     f.write(f'| `{name_}` | {v_:.0f} | {n_:.0f} | {e:.2f} | {"yes" if w_ else ""} |\n')
-            f.write('\n| row | area | ferro | v8 jitless | qjs | node | ratio | ratio vs node |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n')
+            f.write('\n| row | area | offscript | v8 jitless | qjs | node | ratio | ratio vs node |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n')
             for l in body[:args.top]:
                 c = l.split('\t')
                 f.write(f'| `{c[0]}` | {c[1]} | {c[2]} | {c[3]} | {c[4]} | {c[9]} | {c[6]} | {c[10]} |\n')

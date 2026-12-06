@@ -29,15 +29,15 @@ const _: () = {
 };
 
 impl VMGcHeader {
-    /// A Ferroscript JS host value has a traced payload, not Rust host data.
-    pub(crate) fn ferroscript_js_box(&self)->bool {
-        self.kind()==Some(VMGcKind::AnyRef) && self.reserved_u26()&!1==wasmtime_environ::FERROSCRIPT_JS_BOX_BITS
+    /// A Offscript JS host value has a traced payload, not Rust host data.
+    pub(crate) fn offscript_js_box(&self)->bool {
+        self.kind()==Some(VMGcKind::AnyRef) && self.reserved_u26()&!1==wasmtime_environ::OFFSCRIPT_JS_BOX_BITS
     }
 
     /// A traced host value outside eqref, without Rust externref data.
-    pub(crate) fn ferroscript_js_box_header()->Self {
+    pub(crate) fn offscript_js_box_header()->Self {
         let mut header=Self::from_kind_and_index(VMGcKind::AnyRef,VMSharedTypeIndex::reserved_value());
-        header.set_reserved_u26(wasmtime_environ::FERROSCRIPT_JS_BOX_BITS);
+        header.set_reserved_u26(wasmtime_environ::OFFSCRIPT_JS_BOX_BITS);
         header
     }
 
@@ -382,21 +382,21 @@ impl VMGcRef {
     #[inline]
     pub fn is_i31(&self) -> bool {
         let val = self.0.get();
-        // Ferroscript: an immediate Number (low bits `10`,
-        // `wasmtime_environ::ferroscript_small_integers`) is not in the heap
+        // Offscript: an immediate Number (low bits `10`,
+        // `wasmtime_environ::offscript_small_integers`) is not in the heap
         // either, which is what every caller of this asks. Heap references
         // are 8-byte aligned, so no heap reference has bit 1 set.
         (val & Self::NOT_IN_HEAP_BITS) != 0
     }
 
-    /// Ferroscript: the bits of which a heap reference has none: bit 0 of an
+    /// Offscript: the bits of which a heap reference has none: bit 0 of an
     /// `i31`, bit 1 of an immediate Number.
     pub const NOT_IN_HEAP_BITS: u32 = Self::I31_REF_DISCRIMINANT | 0b10;
 
     /// Get the underlying `i31`, if any.
     #[inline]
     pub fn as_i31(&self) -> Option<I31> {
-        // Ferroscript: `is_i31` also covers immediate Numbers, which have no
+        // Offscript: `is_i31` also covers immediate Numbers, which have no
         // `i31` payload.
         if self.0.get() & Self::I31_REF_DISCRIMINANT != 0 {
             let val = self.0.get();
@@ -588,7 +588,7 @@ impl VMGcRef {
                 store.write_gc_ref(&mut gc_ref, e.as_ref())?;
                 let data = store.gc_object_data(self)?;
                 data.write_u32(offset, gc_ref.map_or(0, |r| r.as_raw_u32()))?;
-                // Ferroscript: the generational collector's write barrier.
+                // Offscript: the generational collector's write barrier.
                 store.gc_heap.reference_stored(self, offset);
                 Ok(())
             }
@@ -603,7 +603,7 @@ impl VMGcRef {
                 store.write_gc_ref(&mut gc_ref, a.as_ref())?;
                 let data = store.gc_object_data(self)?;
                 data.write_u32(offset, gc_ref.map_or(0, |r| r.as_raw_u32()))?;
-                // Ferroscript: the generational collector's write barrier.
+                // Offscript: the generational collector's write barrier.
                 store.gc_heap.reference_stored(self, offset);
                 Ok(())
             }
@@ -618,7 +618,7 @@ impl VMGcRef {
                 store.write_gc_ref(&mut gc_ref, e.as_ref())?;
                 let data = store.gc_object_data(self)?;
                 data.write_u32(offset, gc_ref.map_or(0, |r| r.as_raw_u32()))?;
-                // Ferroscript: the generational collector's write barrier.
+                // Offscript: the generational collector's write barrier.
                 store.gc_heap.reference_stored(self, offset);
                 Ok(())
             }

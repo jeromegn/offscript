@@ -20,7 +20,7 @@ with both modes of the `new.target` rest-parameter case newly passing and no
 other status changes. All 52 selected `await using` variants remained green.
 These selections are not a full-suite conformance percentage.
 
-A Ferro-only guest-timed probe measured 2.4 million constructions per
+A Offscript-only guest-timed probe measured 2.4 million constructions per
 sample, with seven alternating-order pairs and matching checksums. Median
 ordinary construction was 1,390 ms before and 1,460 ms after (5.0% slower);
 implicit-derived construction was 1,732 ms before and 1,882 ms after (8.7%

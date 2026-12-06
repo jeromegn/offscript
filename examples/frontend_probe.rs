@@ -7,7 +7,7 @@ fn main() -> Result<()> {
         arguments.len() == 2,
         "usage: frontend_probe PARTS.json OUTPUT.wasm"
     );
-    ferroscript::with_guest_stack(|| -> Result<()> {
+    offscript::with_guest_stack(|| -> Result<()> {
         let paths: Vec<std::path::PathBuf> =
             serde_json::from_slice(&std::fs::read(&arguments[0])?)?;
         let sources = paths
@@ -16,8 +16,8 @@ fn main() -> Result<()> {
             .collect::<Result<Vec<_>>>()?;
         let sources: Vec<_> = sources.iter().map(String::as_str).collect();
         let runtime =
-            ferroscript::units::runtime(ferroscript::units::Variant::Script, Default::default())?;
-        let _compile = ferroscript::timings::phase("page frontend compile");
+            offscript::units::runtime(offscript::units::Variant::Script, Default::default())?;
+        let _compile = offscript::timings::phase("page frontend compile");
         let artifact = runtime.compile_page(&sources)?;
         std::fs::write(&arguments[1], artifact.wasm)?;
         Ok(())

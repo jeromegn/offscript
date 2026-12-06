@@ -92,7 +92,7 @@ No Test262 tests are run.
 Node 24.16.0's lazy URL.searchParams implementation calls a replaceable
 Array.prototype.push: replacing it makes the first getter throw. This runtime
 uses private native operations as required by the specification. The regression
-checks that case only on Ferroscript and prints the standard result on Node.
+checks that case only on Offscript and prints the standard result on Node.
 
 The Web IDL sequence conversion completes nested string conversions before
 the constructor rejects a tuple with the wrong length. Node 24 checks tuple
@@ -142,7 +142,7 @@ get reads the returned value's length. Inputs and iteration counts are in
 Node is the requested 24.16.0 binary. No latency claim is made: host load ranged
 from 20.7 to 21.4 during this batch.
 
-| Operation | Ferroscript instructions/op | Node instructions/op |
+| Operation | Offscript instructions/op | Node instructions/op |
 | --- | ---: | ---: |
 | Absolute URL | 4,189.39 | 4,061.68 |
 | Relative URL with a string base | 7,128.06 | 7,132.07 |
@@ -233,7 +233,7 @@ its URLPattern tag is Object; and its dictionary conversion order and numeric
 member conversion differ from Web IDL. Current-standard special-query
 canonicalization percent-encodes apostrophes, whereas Node leaves them literal.
 The regression normalizes Node's display differences and separately asserts the
-specified behavior on Ferroscript. These are not used to excuse WPT failures.
+specified behavior on Offscript. These are not used to excuse WPT failures.
 
 A simple `/products/:id` pattern tested against a fixed absolute URL costs
 **6,883.79 instructions/call**, versus **5,601.95** on Node (1.229x). This is the
@@ -310,7 +310,7 @@ foreground under `systemd-run --user --scope -q -p MemoryMax=24G
 
 | Check | Result |
 | --- | --- |
-| scripts/agent-cargo.sh test --test js_regressions, FERROSCRIPT_JS_VARIANTS=default,unoptimized, timeout 3600 | 1,550 passed; 0 failed, 775 scripts |
+| scripts/agent-cargo.sh test --test js_regressions, OFFSCRIPT_JS_VARIANTS=default,unoptimized, timeout 3600 | 1,550 passed; 0 failed, 775 scripts |
 | scripts/agent-cargo.sh test --lib, timeout 3600 | 520 passed; 24 ignored; 0 failed |
 | scripts/agent-cargo.sh test --test cli, timeout 1800 | 21 passed; 0 failed |
 | python3 scripts/agents.py check --path ., timeout 120 | passed |

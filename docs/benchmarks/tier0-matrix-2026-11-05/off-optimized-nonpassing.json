@@ -2,7 +2,7 @@
  {
   "path": "built-ins/Array/S15.4.5.2_A1_T1.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -31,7 +31,7 @@
  {
   "path": "built-ins/Array/S15.4.5.2_A1_T1.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -60,7 +60,7 @@
  {
   "path": "built-ins/Array/S15.4.5.2_A3_T3.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -89,7 +89,7 @@
  {
   "path": "built-ins/Array/S15.4.5.2_A3_T3.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -118,7 +118,7 @@
  {
   "path": "built-ins/Array/S15.4_A1.1_T10.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -146,7 +146,7 @@
  {
   "path": "built-ins/Array/S15.4_A1.1_T10.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -174,7 +174,7 @@
  {
   "path": "built-ins/Array/length/15.4.5.1-3.d-3.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -203,7 +203,7 @@
  {
   "path": "built-ins/Array/length/15.4.5.1-3.d-3.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -232,7 +232,7 @@
  {
   "path": "built-ins/Array/length/S15.4.2.2_A2.1_T1.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -260,7 +260,7 @@
  {
   "path": "built-ins/Array/length/S15.4.2.2_A2.1_T1.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -288,7 +288,7 @@
  {
   "path": "built-ins/Array/length/S15.4.5.2_A3_T4.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -317,7 +317,7 @@
  {
   "path": "built-ins/Array/length/S15.4.5.2_A3_T4.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -346,7 +346,7 @@
  {
   "path": "built-ins/Array/prototype/indexOf/15.4.4.14-9-9.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -375,7 +375,7 @@
  {
   "path": "built-ins/Array/prototype/indexOf/15.4.4.14-9-9.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -404,7 +404,7 @@
  {
   "path": "built-ins/Array/prototype/lastIndexOf/15.4.4.15-5-12.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -433,7 +433,7 @@
  {
   "path": "built-ins/Array/prototype/lastIndexOf/15.4.4.15-5-12.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -462,7 +462,7 @@
  {
   "path": "built-ins/Array/prototype/lastIndexOf/15.4.4.15-5-16.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -491,7 +491,7 @@
  {
   "path": "built-ins/Array/prototype/lastIndexOf/15.4.4.15-5-16.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -520,7 +520,7 @@
  {
   "path": "built-ins/Array/prototype/lastIndexOf/15.4.4.15-8-9.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -549,7 +549,7 @@
  {
   "path": "built-ins/Array/prototype/lastIndexOf/15.4.4.15-8-9.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -578,7 +578,7 @@
  {
   "path": "built-ins/Array/prototype/push/S15.4.4.7_A3.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -607,7 +607,7 @@
  {
   "path": "built-ins/Array/prototype/push/S15.4.4.7_A3.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Array",
   "scope": "core",
   "features": [],
@@ -636,7 +636,7 @@
  {
   "path": "built-ins/Function/internals/Construct/derived-return-val-realm.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Function",
   "scope": "core",
   "features": [
@@ -668,7 +668,7 @@
  {
   "path": "built-ins/Function/internals/Construct/derived-return-val-realm.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Function",
   "scope": "core",
   "features": [
@@ -700,7 +700,7 @@
  {
   "path": "built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Function",
   "scope": "core",
   "features": [
@@ -732,7 +732,7 @@
  {
   "path": "built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Function",
   "scope": "core",
   "features": [
@@ -764,7 +764,7 @@
  {
   "path": "built-ins/Iterator/zip/basic-longest.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Iterator",
   "scope": "core",
   "features": [
@@ -795,7 +795,7 @@
  {
   "path": "built-ins/Iterator/zip/basic-longest.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Iterator",
   "scope": "core",
   "features": [
@@ -826,7 +826,7 @@
  {
   "path": "built-ins/Iterator/zip/basic-shortest.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Iterator",
   "scope": "core",
   "features": [
@@ -857,7 +857,7 @@
  {
   "path": "built-ins/Iterator/zip/basic-shortest.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Iterator",
   "scope": "core",
   "features": [
@@ -888,7 +888,7 @@
  {
   "path": "built-ins/Iterator/zip/basic-strict.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Iterator",
   "scope": "core",
   "features": [
@@ -919,7 +919,7 @@
  {
   "path": "built-ins/Iterator/zip/basic-strict.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Iterator",
   "scope": "core",
   "features": [
@@ -950,7 +950,7 @@
  {
   "path": "built-ins/Object/defineProperties/15.2.3.7-6-a-150.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Object",
   "scope": "core",
   "features": [],
@@ -977,7 +977,7 @@
  {
   "path": "built-ins/Object/defineProperties/15.2.3.7-6-a-150.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Object",
   "scope": "core",
   "features": [],
@@ -1004,7 +1004,7 @@
  {
   "path": "built-ins/Object/defineProperties/15.2.3.7-6-a-151.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Object",
   "scope": "core",
   "features": [],
@@ -1031,7 +1031,7 @@
  {
   "path": "built-ins/Object/defineProperties/15.2.3.7-6-a-151.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Object",
   "scope": "core",
   "features": [],
@@ -1058,7 +1058,7 @@
  {
   "path": "built-ins/Object/defineProperties/15.2.3.7-6-a-179.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Object",
   "scope": "core",
   "features": [],
@@ -1085,7 +1085,7 @@
  {
   "path": "built-ins/Object/defineProperties/15.2.3.7-6-a-179.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Object",
   "scope": "core",
   "features": [],
@@ -1112,7 +1112,7 @@
  {
   "path": "built-ins/Object/defineProperty/15.2.3.6-4-116.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Object",
   "scope": "core",
   "features": [],
@@ -1139,7 +1139,7 @@
  {
   "path": "built-ins/Object/defineProperty/15.2.3.6-4-116.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Object",
   "scope": "core",
   "features": [],
@@ -1166,7 +1166,7 @@
  {
   "path": "built-ins/Object/defineProperty/15.2.3.6-4-154.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Object",
   "scope": "core",
   "features": [],
@@ -1193,7 +1193,7 @@
  {
   "path": "built-ins/Object/defineProperty/15.2.3.6-4-154.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Object",
   "scope": "core",
   "features": [],
@@ -1220,7 +1220,7 @@
  {
   "path": "built-ins/Object/defineProperty/15.2.3.6-4-155.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Object",
   "scope": "core",
   "features": [],
@@ -1247,7 +1247,7 @@
  {
   "path": "built-ins/Object/defineProperty/15.2.3.6-4-155.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Object",
   "scope": "core",
   "features": [],
@@ -1274,7 +1274,7 @@
  {
   "path": "built-ins/Object/defineProperty/15.2.3.6-4-183.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Object",
   "scope": "core",
   "features": [],
@@ -1301,7 +1301,7 @@
  {
   "path": "built-ins/Object/defineProperty/15.2.3.6-4-183.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "built-ins/Object",
   "scope": "core",
   "features": [],
@@ -1328,7 +1328,7 @@
  {
   "path": "language/eval-code/direct/super-call-arrow.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/eval-code",
   "scope": "core",
   "features": [
@@ -1360,7 +1360,7 @@
  {
   "path": "language/eval-code/direct/super-call-arrow.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/eval-code",
   "scope": "core",
   "features": [
@@ -1392,7 +1392,7 @@
  {
   "path": "language/eval-code/direct/new.target-arrow.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/eval-code",
   "scope": "core",
   "features": [
@@ -1424,7 +1424,7 @@
  {
   "path": "language/eval-code/direct/new.target-arrow.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/eval-code",
   "scope": "core",
   "features": [
@@ -1456,7 +1456,7 @@
  {
   "path": "language/expressions/assignment/fn-name-lhs-cover.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/expressions/assignment",
   "scope": "core",
   "features": [],
@@ -1485,7 +1485,7 @@
  {
   "path": "language/expressions/assignment/fn-name-lhs-cover.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/expressions/assignment",
   "scope": "core",
   "features": [],
@@ -1514,7 +1514,7 @@
  {
   "path": "language/expressions/call/tco-non-eval-function-dynamic.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/expressions/call",
   "scope": "core",
   "features": [
@@ -1547,7 +1547,7 @@
  {
   "path": "language/expressions/call/tco-non-eval-function.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/expressions/call",
   "scope": "core",
   "features": [
@@ -1580,7 +1580,7 @@
  {
   "path": "language/expressions/call/tco-non-eval-global.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/expressions/call",
   "scope": "core",
   "features": [
@@ -1613,7 +1613,7 @@
  {
   "path": "language/expressions/call/tco-non-eval-with.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/expressions/call",
   "scope": "core",
   "features": [
@@ -1646,7 +1646,7 @@
  {
   "path": "language/expressions/class/elements/fields-run-once-on-double-super.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/expressions/class",
   "scope": "core",
   "features": [
@@ -1675,7 +1675,7 @@
  {
   "path": "language/expressions/class/elements/fields-run-once-on-double-super.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/expressions/class",
   "scope": "core",
   "features": [
@@ -1704,7 +1704,7 @@
  {
   "path": "language/expressions/tagged-template/cache-eval-inner-function.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/expressions/tagged-template",
   "scope": "core",
   "features": [],
@@ -1733,7 +1733,7 @@
  {
   "path": "language/expressions/tagged-template/cache-eval-inner-function.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/expressions/tagged-template",
   "scope": "core",
   "features": [],
@@ -1762,7 +1762,7 @@
  {
   "path": "language/statements/await-using/syntax/await-using.js",
   "mode": "module",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/await-using",
   "scope": "core",
   "features": [
@@ -1833,7 +1833,7 @@
  {
   "path": "language/statements/await-using/initializer-Symbol.dispose-disposed-at-end-of-imported-module.js",
   "mode": "module",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/await-using",
   "scope": "core",
   "features": [
@@ -1906,7 +1906,7 @@
  {
   "path": "language/statements/await-using/initializer-Symbol.dispose-disposed-at-end-of-module.js",
   "mode": "module",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/await-using",
   "scope": "core",
   "features": [
@@ -1979,7 +1979,7 @@
  {
   "path": "language/statements/await-using/syntax/await-using-allowed-at-top-level-of-module.js",
   "mode": "module",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/await-using",
   "scope": "core",
   "features": [
@@ -2050,7 +2050,7 @@
  {
   "path": "language/statements/await-using/initializer-Symbol.asyncDispose-disposed-at-end-of-imported-module.js",
   "mode": "module",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/await-using",
   "scope": "core",
   "features": [
@@ -2123,7 +2123,7 @@
  {
   "path": "language/statements/await-using/initializer-Symbol.asyncDispose-disposed-at-end-of-module.js",
   "mode": "module",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/await-using",
   "scope": "core",
   "features": [
@@ -2196,7 +2196,7 @@
  {
   "path": "language/statements/await-using/initializer-Symbol.asyncDispose-called-at-end-of-asyncgeneratorbody.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/await-using",
   "scope": "core",
   "features": [
@@ -2244,7 +2244,7 @@
  {
   "path": "language/statements/await-using/initializer-Symbol.asyncDispose-called-at-end-of-asyncgeneratorbody.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/await-using",
   "scope": "core",
   "features": [
@@ -2303,7 +2303,7 @@
     "stdout_bytes": 0,
     "stdout": "",
     "stderr_bytes": 138,
-    "stderr": "FERROSCRIPT_TEST262_BATCH_COMPILE_ERROR\nerror: JAWSM lowering: explicit resource declarations in this scope are not supported by lowering\n",
+    "stderr": "OFFSCRIPT_TEST262_BATCH_COMPILE_ERROR\nerror: JAWSM lowering: explicit resource declarations in this scope are not supported by lowering\n",
     "metrics": {
      "peak_rss_kib": 70944,
      "user_seconds": 0.16,
@@ -2316,7 +2316,7 @@
  {
   "path": "language/statements/await-using/initializer-Symbol.dispose-called-at-end-of-asyncgeneratorbody.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/await-using",
   "scope": "core",
   "features": [
@@ -2364,7 +2364,7 @@
  {
   "path": "language/statements/await-using/initializer-Symbol.dispose-called-at-end-of-asyncgeneratorbody.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/await-using",
   "scope": "core",
   "features": [
@@ -2412,7 +2412,7 @@
  {
   "path": "language/comments/S7.4_A5.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/comments",
   "scope": "core",
   "features": [],
@@ -2474,7 +2474,7 @@
  {
   "path": "language/comments/S7.4_A5.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/comments",
   "scope": "core",
   "features": [],
@@ -2536,7 +2536,7 @@
  {
   "path": "language/comments/S7.4_A6.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/comments",
   "scope": "core",
   "features": [],
@@ -2598,7 +2598,7 @@
  {
   "path": "language/comments/S7.4_A6.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/comments",
   "scope": "core",
   "features": [],
@@ -2660,7 +2660,7 @@
  {
   "path": "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -2693,7 +2693,7 @@
  {
   "path": "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -2726,7 +2726,7 @@
  {
   "path": "language/statements/class/elements/private-field-visible-to-direct-eval.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -2758,7 +2758,7 @@
  {
   "path": "language/statements/class/elements/private-field-visible-to-direct-eval.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -2790,7 +2790,7 @@
  {
   "path": "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -2823,7 +2823,7 @@
  {
   "path": "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -2856,7 +2856,7 @@
  {
   "path": "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -2888,7 +2888,7 @@
  {
   "path": "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -2920,7 +2920,7 @@
  {
   "path": "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -2952,7 +2952,7 @@
  {
   "path": "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -2984,7 +2984,7 @@
  {
   "path": "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -3016,7 +3016,7 @@
  {
   "path": "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -3048,7 +3048,7 @@
  {
   "path": "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -3081,7 +3081,7 @@
  {
   "path": "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -3114,7 +3114,7 @@
  {
   "path": "language/statements/class/elements/private-method-visible-to-direct-eval.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -3146,7 +3146,7 @@
  {
   "path": "language/statements/class/elements/private-method-visible-to-direct-eval.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -3178,7 +3178,7 @@
  {
   "path": "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -3211,7 +3211,7 @@
  {
   "path": "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -3244,7 +3244,7 @@
  {
   "path": "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -3276,7 +3276,7 @@
  {
   "path": "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -3308,7 +3308,7 @@
  {
   "path": "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -3340,7 +3340,7 @@
  {
   "path": "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -3372,7 +3372,7 @@
  {
   "path": "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -3404,7 +3404,7 @@
  {
   "path": "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -3436,7 +3436,7 @@
  {
   "path": "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -3488,7 +3488,7 @@
  {
   "path": "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/class",
   "scope": "core",
   "features": [
@@ -3518,7 +3518,7 @@
  {
   "path": "language/statements/for-of/head-await-using-fresh-binding-per-iteration.js",
   "mode": "module",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/for-of",
   "scope": "core",
   "features": [
@@ -3589,7 +3589,7 @@
  {
   "path": "language/statements/try/completion-values.js",
   "mode": "sloppy",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/try",
   "scope": "core",
   "features": [],
@@ -3618,7 +3618,7 @@
  {
   "path": "language/statements/try/completion-values.js",
   "mode": "strict",
-  "engine": "ferro",
+  "engine": "offscript",
   "category": "language/statements/try",
   "scope": "core",
   "features": [],

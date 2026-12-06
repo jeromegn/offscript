@@ -3,7 +3,7 @@
 //! A runtime built for units does not link its engines (`regex_engine`).
 //! [`defer`] turns each engine stub into an indirect call through one table
 //! whose slots start as trampolines; the first call asks the host to load the
-//! engine with `ferroscript:engines` `load`, which [`link_host`] provides: it
+//! engine with `offscript:engines` `load`, which [`link_host`] provides: it
 //! instantiates the engine's cached module into the caller's store, on the
 //! runtime's placeholder memory, and stores the engine's entry points in
 //! their slots.
@@ -25,7 +25,7 @@ const BATCH_CACHE: usize = 8;
 const TABLE: &str = "$fs_engines";
 pub(crate) const TABLE_EXPORT: &str = "fs-engine:table";
 const LOAD: &str = "$fs_engine_load";
-const LOAD_MODULE: &str = "ferroscript:engines";
+const LOAD_MODULE: &str = "offscript:engines";
 const LOAD_NAME: &str = "load";
 
 /// The export under which a runtime offers an engine's placeholder memory.
@@ -349,7 +349,7 @@ fn wasm(error: wasmtime::Error) -> anyhow::Error {
 
 /// Instantiate the engine into the calling runtime's store and fill its slots.
 fn load<T: crate::embedding::Host>(caller: &mut wasmtime::Caller<'_, T>, request: i32) -> Result<i32> {
-    let debug = std::env::var_os("FERROSCRIPT_ENGINES_DEBUG").is_some();
+    let debug = std::env::var_os("OFFSCRIPT_ENGINES_DEBUG").is_some();
     let start = debug.then(std::time::Instant::now);
     let Ok(index) = usize::try_from(request) else { return Ok(0); };
     if index >= ENGINES.len() { return Ok(0); }
@@ -433,10 +433,10 @@ fn load<T: crate::embedding::Host>(caller: &mut wasmtime::Caller<'_, T>, request
             } else {
                 parts
             };
-            eprintln!("ferroscript: loaded the Intl batch {parts:03x}: module {compiled:?}, instantiation {:?}",
+            eprintln!("offscript: loaded the Intl batch {parts:03x}: module {compiled:?}, instantiation {:?}",
                 start.elapsed() - compiled);
         } else {
-            eprintln!("ferroscript: loaded the {} engine: module {compiled:?}, instantiation {:?}",
+            eprintln!("offscript: loaded the {} engine: module {compiled:?}, instantiation {:?}",
                 spec.key(), start.elapsed() - compiled);
         }
     }
@@ -453,7 +453,7 @@ fn load_intl_late<T: crate::embedding::Host>(
     let mut load = || -> Result<_> {
         let part = intl_partition::part_for(op);
         ensure!(part != 0, "invalid deferred Intl operation");
-        let start = std::env::var_os("FERROSCRIPT_ENGINES_DEBUG").map(|_| std::time::Instant::now());
+        let start = std::env::var_os("OFFSCRIPT_ENGINES_DEBUG").map(|_| std::time::Instant::now());
         let module = module(caller.engine(), INTL_BASE + part, None)?;
         let compiled = start.map(|start| start.elapsed());
         let imports = module.imports().map(|import| {
@@ -471,7 +471,7 @@ fn load_intl_late<T: crate::embedding::Host>(
         let slot = intl_partition::late_slot(table.size(&caller), part);
         table.set(&mut caller, slot, wasmtime::Ref::Func(Some(*entry.func()))).map_err(wasm)?;
         if let (Some(start), Some(compiled)) = (start, compiled) {
-            eprintln!("ferroscript: loaded the {} engine: module {compiled:?}, instantiation {:?}",
+            eprintln!("offscript: loaded the {} engine: module {compiled:?}, instantiation {:?}",
                 intl_partition::NAMES[part], start.elapsed() - compiled);
         }
         Ok(entry)
@@ -479,7 +479,7 @@ fn load_intl_late<T: crate::embedding::Host>(
     load().map_err(|error| wasmtime::Error::msg(format!("{error:#}")))?.call(&mut caller, (op, count))
 }
 
-/// Provide `ferroscript:engines` `load` to every runtime.
+/// Provide `offscript:engines` `load` to every runtime.
 pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
     linker.func_wrap(
         LOAD_MODULE,

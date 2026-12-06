@@ -31,8 +31,8 @@ impl<'a> CodeBuilder<'a> {
         {
             let state = (
                 crate::compile::HashedEngineCompileEnv(self.engine),
-                // Ferroscript: quick and fully optimized code differ.
-                self.quick && self.engine.ferroscript_has_quick_compiler(),
+                // Offscript: quick and fully optimized code differ.
+                self.quick && self.engine.offscript_has_quick_compiler(),
                 &wasm,
                 &dwarf_package,
                 &unsafe_intrinsics_import,
@@ -135,7 +135,7 @@ impl<'a> CodeBuilder<'a> {
             return Ok(module);
         }
         ensure!(!self.author_gc,"author GC requires bounded compilation");
-        // Ferroscript: `CodeBuilder::ferroscript_quick`, through the build
+        // Offscript: `CodeBuilder::offscript_quick`, through the build
         // function, which cannot capture it.
         let build: fn(&Engine, &[u8], Option<&[u8]>, Option<&str>, &_) -> _ = if self.quick {
             |engine, wasm, dwarf, unsafe_intrinsics_import, state| {

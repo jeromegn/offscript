@@ -44,7 +44,7 @@
           "end_s": 13.791787336114794
         },
         {
-          "crate": "ferroscript_crypto_host",
+          "crate": "offscript_crypto_host",
           "peak_rss_bytes": 599502848,
           "start_s": 13.855694123078138,
           "end_s": 25.324862539069727
@@ -93,7 +93,7 @@
           "end_s": 26.5171300789807
         },
         {
-          "crate": "ferroscript",
+          "crate": "offscript",
           "peak_rss_bytes": 2356301824,
           "start_s": 20.75351328914985,
           "end_s": 66.94188065011986
@@ -111,13 +111,13 @@
           "end_s": 22.702477526152506
         },
         {
-          "crate": "ferroscript_crypto_host",
+          "crate": "offscript_crypto_host",
           "peak_rss_bytes": 606367744,
           "start_s": 10.211864473065361,
           "end_s": 20.62870877305977
         },
         {
-          "crate": "ferroscript",
+          "crate": "offscript",
           "peak_rss_bytes": 500731904,
           "start_s": 67.00520365010016,
           "end_s": 69.8222454180941
@@ -160,7 +160,7 @@
       "rustc_sum_peak_bytes": 2159243264,
       "largest_rustc": [
         {
-          "crate": "ferroscript",
+          "crate": "offscript",
           "peak_rss_bytes": 1326272512,
           "start_s": 4.7197708680760115,
           "end_s": 7.583700126037002
@@ -172,13 +172,13 @@
           "end_s": 10.19731446588412
         },
         {
-          "crate": "ferroscript",
+          "crate": "offscript",
           "peak_rss_bytes": 311083008,
           "start_s": 10.25963122304529,
           "end_s": 10.840337072964758
         },
         {
-          "crate": "ferroscript_crypto_host",
+          "crate": "offscript_crypto_host",
           "peak_rss_bytes": 266498048,
           "start_s": 4.465496520977467,
           "end_s": 4.656000335002318
@@ -209,7 +209,7 @@
           "end_s": 26.31745882402174
         },
         {
-          "crate": "ferroscript",
+          "crate": "offscript",
           "peak_rss_bytes": 1465565184,
           "start_s": 15.086080816108733,
           "end_s": 19.34391548507847
@@ -227,13 +227,13 @@
           "end_s": 13.112134665017948
         },
         {
-          "crate": "ferroscript",
+          "crate": "offscript",
           "peak_rss_bytes": 354775040,
           "start_s": 26.44989999011159,
           "end_s": 27.035756887169555
         },
         {
-          "crate": "ferroscript_crypto_host",
+          "crate": "offscript_crypto_host",
           "peak_rss_bytes": 337764352,
           "start_s": 14.439503823174164,
           "end_s": 14.956745661096647
@@ -270,7 +270,7 @@
       "rustc_sum_peak_bytes": 4579061760,
       "largest_rustc": [
         {
-          "crate": "ferroscript",
+          "crate": "offscript",
           "peak_rss_bytes": 2322235392,
           "start_s": 23.291775943012908,
           "end_s": 69.52456760196947
@@ -300,7 +300,7 @@
           "end_s": 16.53889462701045
         },
         {
-          "crate": "ferroscript",
+          "crate": "offscript",
           "peak_rss_bytes": 501989376,
           "start_s": 69.59058824181557,
           "end_s": 72.38369927485473
@@ -337,7 +337,7 @@
       "rustc_sum_peak_bytes": 1795629056,
       "largest_rustc": [
         {
-          "crate": "ferroscript",
+          "crate": "offscript",
           "peak_rss_bytes": 1308925952,
           "start_s": 3.7123317550867796,
           "end_s": 6.7015494969673455
@@ -355,7 +355,7 @@
           "end_s": 3.8459858051501215
         },
         {
-          "crate": "ferroscript",
+          "crate": "offscript",
           "peak_rss_bytes": 305233920,
           "start_s": 7.753933758009225,
           "end_s": 8.220849849982187

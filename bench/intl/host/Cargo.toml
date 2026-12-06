@@ -1,8 +1,8 @@
 # Prototype host for host-provided Intl data (docs/intl.md): loads the probe's
 # `buffer` build in Wasmtime and serves ICU4X payloads from the compiled data
-# this native binary carries, through the `ferroscript:intl` imports.
+# this native binary carries, through the `offscript:intl` imports.
 [package]
-name = "ferroscript-intl-host"
+name = "offscript-intl-host"
 version = "0.1.0"
 edition = "2024"
 publish = false

@@ -10,7 +10,7 @@
 //! their source text through the engine's oxc native frontend.
 
 
-use ferroscript_interner::Sym;
+use offscript_interner::Sym;
 use tarnik_ast::{WasmType, WatFunction, WatInstruction as W};
 
 use crate::{Nullable, WasmTranslator};
@@ -26,7 +26,7 @@ pub struct LazySource<'a> {
     pub identity: (u64, u32),
 }
 
-/// The runtime helper a stub calls (`lazy::install` in Ferroscript): it
+/// The runtime helper a stub calls (`lazy::install` in Offscript): it
 /// returns the installed body, compiling its batch first if needed, heals
 /// the closure being called and calls the body.
 pub const LAZY_ENTER: &str = "$fs_lazy_enter";

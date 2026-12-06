@@ -354,7 +354,7 @@ JavaScript collection guarantee.
 
 Baseline release CLI: main `f3e4ee38`, built before edits, preserved as
 `target/realm-retention/baseline`. Build command was
-`scripts/agent-cargo.sh rustc --release --locked --offline --features test262-cache --bin ferroscript`.
+`scripts/agent-cargo.sh rustc --release --locked --offline --features test262-cache --bin offscript`.
 No build was killed by the 4 GiB wrapper limit; no 20 GiB override was used.
 All checks ran one at a time, in foreground 24 GiB / zero-swap user scopes with
 explicit timeouts. No Test262, browser build/run, other-branch merge or push.
@@ -556,12 +556,12 @@ and a dynamic function: it traps the same way without the demand flag.
 `eval_functions_use_shared_namespaces_and_release_with_units` now checks that
 no published body names released code after eval units are released.
 
-With `FERROSCRIPT_LAZY_CAST_DIAGNOSTICS=1` an engine without the fix would
+With `OFFSCRIPT_LAZY_CAST_DIAGNOSTICS=1` an engine without the fix would
 report the cast as `acknowledge=true`, the namespace as `dynamic=true`, a
 header threshold of 0 and a `Cleared` event for the ID's range (from the
 diagnostic's code; that run was not made). With the fix, a foreground request
 for a function that still has a bytecode record is logged as
-`ferroscript-lazy-demand` (`DemandWithBytecode` in the history). With a
+`offscript-lazy-demand` (`DemandWithBytecode` in the history). With a
 background queue enabled the browser sequence should produce none; without a
 queue every heat promotion is such a request.
 
@@ -587,14 +587,14 @@ creates a `Function` constructor result. Its warm run still records 500 native
 cache hits and one live Realm throughout.
 
 An ignored local capture probe accepts semicolon-separated files through
-`FERROSCRIPT_RETIRE_PROBE_SOURCES`; third-party source remains under `target/`.
+`OFFSCRIPT_RETIRE_PROBE_SOURCES`; third-party source remains under `target/`.
 Twenty-round probes of the captured jQuery callback/deferred code and the
 captured Handlebars/app code with small local DOM adapters pass. These also
 pass with restored independent script records. A separate invocation used the
 release engine's inlining setting and a 1 MiB initial heap. These adapters do
 not reproduce the real browser's DOM or the full Speedometer workload.
 
-`FERROSCRIPT_LAZY_CAST_DIAGNOSTICS=1` enables a bounded diagnostic for the next
+`OFFSCRIPT_LAZY_CAST_DIAGNOSTICS=1` enables a bounded diagnostic for the next
 browser run. At either failed cast in `fs_lazy_compile`, it records the lazy ID,
 which cast failed, the actual function signature and defining instance, whether
 it is the background acknowledgement function, the bytecode header, active
@@ -678,7 +678,7 @@ The parent has the expected direct root at
 The browser's property-dictionary version goes through Object.entries,
 PropertyEntriesArray[1] and Property.value before Function.scope. The two
 paths in the engine reproduction were resolved against generated units from
-`FERROSCRIPT_UNITS_WASM_DUMP`.
+`OFFSCRIPT_UNITS_WASM_DUMP`.
 
 A native instance outlives a discarded frame unless maintenance retires it.
 The module's constant-read cache held its binding value strongly, which made
@@ -854,7 +854,7 @@ anonymous RSS in isolation.
 
 ```sh
 scripts/agent-cargo.sh test --lib -- realm_retention_same_module_reloaded_after_retirement --nocapture
-FERROSCRIPT_RETENTION_SETTLED=1 scripts/agent-cargo.sh test --lib -- realm_retention_browser_churn --test-threads=1 --nocapture
+OFFSCRIPT_RETENTION_SETTLED=1 scripts/agent-cargo.sh test --lib -- realm_retention_browser_churn --test-threads=1 --nocapture
 ```
 
 ### Module loading and startup cost

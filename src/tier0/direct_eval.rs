@@ -43,7 +43,7 @@ const CALLS: &[&str] = &[
     "$fs_define_class_accessor_named",
 ];
 
-/// Class definitions the interpreter compiled (FERROSCRIPT_TIER_STATS):
+/// Class definitions the interpreter compiled (OFFSCRIPT_TIER_STATS):
 /// classes, those with an implicit base or derived constructor (a runtime
 /// function, never interpreted), instance fields in literal runs, and
 /// instance fields with an initialiser function (interpreted bodies that
@@ -412,7 +412,7 @@ impl<'a> Emitter<'a, '_> {
         let result = self.direct_class_inner(class, inferred, None);
         if result.is_none() && crate::lazy::stats() {
             eprintln!(
-                "ferroscript-direct-class-blocker: {}..{}",
+                "offscript-direct-class-blocker: {}..{}",
                 class.span.start, class.span.end
             );
         }

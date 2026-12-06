@@ -17,9 +17,9 @@ Run from the worktree root, after applying the patch:
 mkdir -p target/spec-probe/{bin,logs,counts,cache}
 systemd-run --user --scope -q -p MemoryMax=24G -p MemorySwapMax=0 -- timeout 1200 \
   flock /data/ferro-agents/slots/build.0 \
-  scripts/agent-cargo.sh rustc --release --locked --offline --features test262-cache --bin ferroscript
-cp target/release/ferroscript target/spec-probe/bin/counters
-cp target/release/ferroscript target/spec-probe/bin/kernels
+  scripts/agent-cargo.sh rustc --release --locked --offline --features test262-cache --bin offscript
+cp target/release/offscript target/spec-probe/bin/counters
+cp target/release/offscript target/spec-probe/bin/kernels
 cp docs/speculative-tier-probe/kernel.js target/spec-probe/kernel.js
 cp docs/speculative-tier-probe/kernel-modes.json target/spec-probe/kernel-modes.json
 ```
@@ -27,7 +27,7 @@ cp docs/speculative-tier-probe/kernel-modes.json target/spec-probe/kernel-modes.
 Preserve an uninstrumented release as `target/spec-probe/bin/base` before
 applying the patch. Build `examples/spec_wat.rs` and the existing
 `examples/native_probe.rs` with the same scoped/locked agent-cargo release
-command, selecting `--example NAME` instead of `--bin ferroscript`.
+command, selecting `--example NAME` instead of `--bin offscript`.
 All scripts default to scratch in `target/spec-probe`, regardless of whether
 they are invoked from here or copied there. Each runner must be scoped:
 

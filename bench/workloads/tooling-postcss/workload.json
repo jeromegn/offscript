@@ -1,7 +1,7 @@
 {
   "group": "tooling",
   "description": "postcss 8.5.32 (lib files behind a tiny require shim; picocolors, nanoid, source-map-js, path, url, fs stubbed) parses Bootstrap 5.3.3's bootstrap.css (281 KB), runs a plugin that walks and edits the tree, and stringifies it; digest is the length and an FNV hash of the output",
-  "notes": "Ferroscript (target/test262/ferroscript of 2026-10-30) runs it and agrees on the digest, but an iteration takes 1.4-1.8 s against 0.24 s on QuickJS-NG (6-7x, the largest gap among the tooling workloads that run on all engines). Not profiled.",
+  "notes": "Offscript (target/test262/offscript of 2026-10-30) runs it and agrees on the digest, but an iteration takes 1.4-1.8 s against 0.24 s on QuickJS-NG (6-7x, the largest gap among the tooling workloads that run on all engines). Not profiled.",
   "iterations": 8,
   "iterations_quick": 2,
   "timeout": 300,

@@ -1,4 +1,4 @@
-# Ferroscript
+# Offscript
 
 A working proof of concept for compiling a checked subset of TypeScript directly
 to WebAssembly. Proven numbers use `f64`; immutable records stay native across
@@ -10,7 +10,7 @@ runtime. A native path without scalar replacement is retained for comparison.
 
 The frontend is the Rust `tsrs` port of **TypeScript 7.1.0-beta**. Execution is
 embedded in Rust with **Wasmtime 50.0.0**, using Wasm GC and standard exception
-handling. Neither Node nor a JavaScript interpreter is involved in Ferroscript
+handling. Neither Node nor a JavaScript interpreter is involved in Offscript
 compilation or execution. Optional QuickJS and Deno/V8 benchmarks provide external
 JavaScript-engine references.
 
@@ -26,24 +26,24 @@ those costs.
 Build the application CLI, including HTTP support:
 
 ```sh
-./scripts/cargo.sh build --locked --release --features http --bin ferroscript
-target/release/ferroscript --help
-target/release/ferroscript run examples/hybrid.ts
-target/release/ferroscript compile examples/hybrid.ts -o target/hybrid.wasm
-target/release/ferroscript run target/hybrid.wasm
-target/release/ferroscript run application.ts --mode js
-target/release/ferroscript serve examples/http/hello.ts --mode js --listen 127.0.0.1:8000
-target/release/ferroscript compile examples/http/hello.ts --mode js --runtime http -o target/hello.wasm
-target/release/ferroscript serve target/hello.wasm --workers 2
-target/release/ferroscript repl
-target/release/ferroscript repl --lang ts --mode js
+./scripts/cargo.sh build --locked --release --features http --bin offscript
+target/release/offscript --help
+target/release/offscript run examples/hybrid.ts
+target/release/offscript compile examples/hybrid.ts -o target/hybrid.wasm
+target/release/offscript run target/hybrid.wasm
+target/release/offscript run application.ts --mode js
+target/release/offscript serve examples/http/hello.ts --mode js --listen 127.0.0.1:8000
+target/release/offscript compile examples/http/hello.ts --mode js --runtime http -o target/hello.wasm
+target/release/offscript serve target/hello.wasm --workers 2
+target/release/offscript repl
+target/release/offscript repl --lang ts --mode js
 ```
 
 `run` and `serve` accept source directly; compilation beforehand is optional.
 `run` of a JavaScript-mode program (`.js`, `.mjs`, `.ts --mode js`) links it
 against a separately compiled runtime that this executable builds once and
-caches, natively compiled, under `$FERROSCRIPT_CACHE_DIR`,
-`$XDG_CACHE_HOME/ferroscript` or `~/.cache/ferroscript` (a private 0700
+caches, natively compiled, under `$OFFSCRIPT_CACHE_DIR`,
+`$XDG_CACHE_HOME/offscript` or `~/.cache/offscript` (a private 0700
 directory; entries are keyed by the executable build and its options, so
 another build never reuses them and replaces those of older builds of the same
 executable, and an unusable directory only costs the cache).
@@ -62,7 +62,7 @@ is reported while the next still runs. Native TypeScript runs also reuse
 compiled code by source text, in a separate cache domain from checked JS;
 unchanged sources skip TypeScript checking, lowering and Wasmtime compilation.
 Native runs use an existing whole-module cache entry or a ready shared runtime,
-including runtimes prepared with `ferroscript precompile`. With an empty runtime
+including runtimes prepared with `offscript precompile`. With an empty runtime
 cache, they compile whole to avoid building the larger shared runtime for one
 source. `run --link runtime` explicitly prepares or uses the shared runtime.
 `run --link whole` compiles the whole program instead; HTTP programs always
@@ -70,7 +70,7 @@ link whole. `compile` writes validated core Wasm without
 executing the application, whole by default; `compile --link runtime` emits a
 small unit that only this executable can run. Loading
 `.wasm` still involves Wasmtime machine-code compilation. These files use
-Ferroscript host imports and Wasm GC; they are not standalone WASI components.
+Offscript host imports and Wasm GC; they are not standalone WASI components.
 No untrusted native `.cwasm` deserialization is exposed by this CLI.
 
 | Input / mode | Compilation |
@@ -79,10 +79,10 @@ No untrusted native `.cwasm` deserialization is exposed by this CLI.
 | `.ts --mode js` | Strict TypeScript 7 checking, then JavaScript emission and the optimized generic Wasm backend |
 | `.js` | Optimized generic Wasm backend |
 | `eval` / `Function` constructors in the generic runtime | Tier 0 first, with hot functions promoted to native code |
-| `.wasm` | Execute an existing Ferroscript script or HTTP artifact |
+| `.wasm` | Execute an existing Offscript script or HTTP artifact |
 
 Ordinary scripts keep their eager compilation policy. Use `run --no-eval-tier0`
-or `FERROSCRIPT_EVAL_TIER0=0` for eager native dynamic code; `--eval-tier0`
+or `OFFSCRIPT_EVAL_TIER0=0` for eager native dynamic code; `--eval-tier0`
 explicitly selects interpreter-first dynamic code. See [dynamic-code policy](docs/eval-tier0-policy.md)
 for embedding controls and promotion thresholds.
 
@@ -102,7 +102,7 @@ general CLI defaults to a **4 MiB initial GC heap** for `run` and `repl` (2 MiB
 for `serve`), adjustable with `--gc-heap-mib`; this is not a memory cap. Existing library/benchmark defaults stay
 at 8 MiB. `run --fuel N` optionally bounds guest execution. Server timeouts and
 concurrency can be set with `--timeout-ms`, `--max-requests`, and `--workers`.
-The existing `ferroscript-http` diagnostic tool retains isolated compiler-process
+The existing `offscript-http` diagnostic tool retains isolated compiler-process
 measurements and the QuickJS comparison options.
 
 ### Local modules
@@ -112,9 +112,9 @@ imports and exports. For example, this HTTP application separates its handler,
 response construction, and timer helper into four files:
 
 ```sh
-target/release/ferroscript serve examples/http/modules/main.ts --mode js
-target/release/ferroscript compile examples/http/modules/main.ts --mode js --runtime http -o target/server.wasm
-target/release/ferroscript serve target/server.wasm
+target/release/offscript serve examples/http/modules/main.ts --mode js
+target/release/offscript compile examples/http/modules/main.ts --mode js --runtime http -o target/server.wasm
+target/release/offscript serve target/server.wasm
 ```
 
 The compiler loads a closed dependency graph, checks TypeScript across files,
@@ -155,7 +155,7 @@ skip the TypeScript front end, support JSON modules; see `docs/modules.md`),
 namespace declarations, and triple-slash references. Type-only cycles are
 allowed. Bare/npm/URL imports and `tsconfig` path aliases are not implemented. Module-level `arguments`, direct
 `eval`, and bindings/references using `require`, `exports`, `__createBinding`,
-`__exportStar`, or the `__ferroscript_bundle_` prefix are reserved; ordinary object
+`__exportStar`, or the `__offscript_bundle_` prefix are reserved; ordinary object
 properties with those names remain usable. The existing runtime's JavaScript
 coverage limits still apply.
 
@@ -194,11 +194,11 @@ All builds use the local source. See [the fork notes](vendor/jawsm/README.md).
 
 At the CLI milestone, the fork differs from that revision in three Rust files
 (1,525 added / 652 removed lines), plus two prelude lines. Before the CLI additions,
-Ferroscript had about 14,800 Rust/JS source lines and JAWSM about 16,100. Line counts
+Offscript had about 14,800 Rust/JS source lines and JAWSM about 16,100. Line counts
 describe the split, not a percentage of functionality or authorship.
 
 JAWSM supplies the general JavaScript-to-Wasm translator and core object, scope,
-function, and primitive runtime. Ferroscript owns TS7 checking/native lowering,
+function, and primitive runtime. Offscript owns TS7 checking/native lowering,
 most newer optimization passes, Wasmtime hosting, HTTP and async integration,
 newer guest libraries, the CLI, and benchmarks. The fork contains substantial
 correctness and runtime fast-path changes on which those features depend.
@@ -215,7 +215,7 @@ The replay check requires a Git checkout, Git, Python 3.12 or newer, and each
 pinned crates.io `.crate` archive. It looks in Cargo's registry cache at
 `${CARGO_HOME:-$HOME/.cargo}/registry/cache/*/`. The published archives can
 come from an existing Cargo cache or an offline build bundle. Set
-`FERROSCRIPT_VENDOR_ARCHIVES` to a directory containing the `.crate` files
+`OFFSCRIPT_VENDOR_ARCHIVES` to a directory containing the `.crate` files
 if they are staged separately. Path dependencies can build without populating
 these archive entries, so provision them before running the checks offline.
 A missing archive is an error. The checker makes no network requests.
@@ -555,7 +555,7 @@ scalar replacement. Unused runtime code is not removed yet.
 
 Add `--quickjs` to run the exact tsrs-emitted JavaScript with only a benchmark
 export appended, as in the Deno runner. Use `qjs` on PATH or set
-`FERROSCRIPT_QJS` to an executable. Both external references can be enabled
+`OFFSCRIPT_QJS` to an executable. Both external references can be enabled
 together with `--quickjs --deno`.
 
 For a reproducible local reference, the build script downloads the upstream
@@ -566,7 +566,7 @@ use GCC 15.2.0 on this machine.
 
 ```sh
 bash scripts/build-quickjs.sh
-export FERROSCRIPT_QJS="$PWD/target/tools/quickjs/quickjs-2026-06-04/qjs"
+export OFFSCRIPT_QJS="$PWD/target/tools/quickjs/quickjs-2026-06-04/qjs"
 ./scripts/cargo.sh run --release --locked -- examples/retained.ts target/quickjs-retained-1000 \
     --bench workload 1000 --quickjs --deno --warmup 200 --batch 25
 ./scripts/cargo.sh run --release --locked -- examples/retained.ts target/quickjs-retained-10000 \
@@ -588,12 +588,12 @@ allocation counts are not measured. The CLI records the engine's reported versio
 executable, result bits, protocol, and all samples in `quickjs-benchmark.json`.
 
 The runner is for trusted benchmarks: QuickJS's CLI has no Deno-style permission
-sandbox. The Ferroscript compiler's accepted language is unchanged, and all
+sandbox. The Offscript compiler's accepted language is unchanged, and all
 TypeScript checking/emission still uses TypeScript 7.1.0-beta.
 
 Release results on 2026-10-23, using 200 warmups and nine samples of 25 calls:
 
-| Workload | Ferroscript with scalar pass, ms | QuickJS, ms | QuickJS / Ferroscript | Deno/V8, ms |
+| Workload | Offscript with scalar pass, ms | QuickJS, ms | QuickJS / Offscript | Deno/V8, ms |
 | --- | ---: | ---: | ---: | ---: |
 | 1,000 retained records | 0.026820 | 0.220477 | 8.22× | 0.005267 |
 | 10,000 retained records | 0.299014 | 2.207076 | 7.38× | 0.039107 |
@@ -602,7 +602,7 @@ Release results on 2026-10-23, using 200 warmups and nine samples of 25 calls:
 
 All outputs and benchmark results matched. The retained workloads still allocate
 1,009 and 10,013 GC objects respectively in both native variants, with zero number
-boxes; scalar replacement removes none of their stored records. Ferroscript is
+boxes; scalar replacement removes none of their stored records. Offscript is
 already faster than QuickJS on these supported workloads, including the allocating
 retained path. This is evidence for the throughput target, not a general ranking:
 the compiler accepts a much smaller language, and the results do not cover
@@ -629,11 +629,11 @@ a whole-suite score.
 ```sh
 # Debug correctness loop (the empty hardening variable avoids a local Nix C configure issue).
 RUSTC_WRAPPER= NIX_HARDENING_ENABLE='' scripts/cargo.sh build --features http
-python3 scripts/test262.py --ferro target/debug/ferroscript --timeout 60 \
+python3 scripts/test262.py --offscript target/debug/offscript --timeout 60 \
   --sample-per-group 0 --group 01-environment --shard-count 8 --shard-index 0 \
   --output target/test262-environment-0 --jobs 4
 
-# Record a completed Ferro-only run before each implementation checkpoint commit.
+# Record a completed Offscript-only run before each implementation checkpoint commit.
 python3 scripts/test262-progress.py record --report target/test262-environment-0 \
   --label 'Environment shard 0'
 
@@ -642,13 +642,13 @@ python3 scripts/test262-progress.py chart --output docs/test262-progress.svg
 ```
 
 For a longer conformance run, the dedicated `test262` Cargo profile optimizes
-Ferro and its dependencies while keeping the large generated JAWSM builder
+Offscript and its dependencies while keeping the large generated JAWSM builder
 unoptimized. It produces the same kind of structured outcomes as the debug
 build but reduces per-test setup time:
 
 ```sh
-RUSTC_WRAPPER= NIX_HARDENING_ENABLE='' scripts/cargo.sh build --profile test262 --bin ferroscript
-python3 scripts/test262.py --ferro target/test262/ferroscript --timeout 90 \
+RUSTC_WRAPPER= NIX_HARDENING_ENABLE='' scripts/cargo.sh build --profile test262 --bin offscript
+python3 scripts/test262.py --offscript target/test262/offscript --timeout 90 \
   --sample-per-group 0 --output target/test262-full --jobs 2
 ```
 
@@ -667,8 +667,8 @@ their recorded digests are still checked against the original output metadata.
 Older reports without this digest remain reusable but are labeled
 `legacy-unhashed`, since their original rows cannot be verified.
 
-The default adapter uses `ferroscript test262 compile REQUEST.json OUTPUT.wasm`
-and `ferroscript test262 run OUTPUT.wasm` for structured phase/outcome reporting.
+The default adapter uses `offscript test262 compile REQUEST.json OUTPUT.wasm`
+and `offscript test262 run OUTPUT.wasm` for structured phase/outcome reporting.
 Use `--adapter legacy` for older binaries. Runtime-negative and raw-negative tests
 are now measured by the structured path; module loading and advanced host hooks
 remain blocked until their implementation groups land. Never merge legacy and
@@ -679,7 +679,7 @@ structured results into a single score.
 [`scripts/test262.py`](scripts/test262.py) inventories a pinned Test262 checkout
 and runs the existing general JavaScript CLI. It does not build Rust, use the
 native TypeScript subset, or exercise the separate HTTP/WHATWG runtime. The
-default is **Ferro only**. Test262 revision and archive/metadata-parser hashes
+default is **Offscript only**. Test262 revision and archive/metadata-parser hashes
 are recorded in [`tests/test262-pin.json`](tests/test262-pin.json).
 
 ```sh
@@ -704,7 +704,7 @@ python3 scripts/test-test262.py
 TEST262_INTEGRATION=1 python3 scripts/test-test262.py
 ```
 
-Python 3.12+, `curl`, GNU `time`, and an existing `target/release/ferroscript`
+Python 3.12+, `curl`, GNU `time`, and an existing `target/release/offscript`
 are required. There are no third-party Python dependencies: the pinned suite's
 own metadata parser is used. The archive and extracted files are verified before
 each run. Tests execute in fresh processes with a 20-second timeout per compile
@@ -784,7 +784,7 @@ Mere presence of a constructor is not proof of correct semantics.
 
 ### Initial sampled result (2026-10-26)
 
-The final Ferro-only report is `target/test262-ferro-baseline/report.json`.
+The final Offscript-only report is `target/test262-offscript-baseline/report.json`.
 It covers **2,140 files, 207 categories and 3,962 variants**, using the existing
 jemalloc CLI binary with SHA-256
 `ba117f65b7d92611f143d3ff11c639773558c77a79a2bbe1511009f99449a2df`.
@@ -848,18 +848,18 @@ runtime-error cases, 10 raw negatives and 71 host-hook-dependent cases. Modules
 take precedence in this classification, so some expected-error cases appear in
 the module bucket. The runner preserves these reasons individually.
 
-Validation includes 18 runner unit tests, 14 live Ferro adapter cases covering
+Validation includes 18 runner unit tests, 14 live Offscript adapter cases covering
 intentional success/failure, error phases, async completion and fresh-process
 isolation, and final source/binary/hash accounting. An earlier mixed-engine run
-was stopped on request; 1,846 completed Ferro variants were verified and reused,
-and the remaining 2,116 were run with Ferro only. The final report contains no
+was stopped on request; 1,846 completed Offscript variants were verified and reused,
+and the remaining 2,116 were run with Offscript only. The final report contains no
 QuickJS results. No timeout or output-limit event occurred in this sample.
 
 ### Shared built-ins follow-up (2026-10-26)
 
 `target/test262-shared-builtins-complete/report.json` reruns the **same 3,962
 variants**, with unchanged test-source hashes, selection, adapter and timeout
-settings. It contains Ferro results only. An interrupted run contributed 1,144
+settings. It contains Offscript results only. An interrupted run contributed 1,144
 hash-verified results; the remaining 2,818 completed in the resumed run.
 `target/test262-shared/comparison.json` records every gained/lost pass and status
 transition; `validation.json` records checks and executable hashes.
@@ -888,7 +888,7 @@ this improves visibility into missing semantics more than the aggregate score.
 The sample remains a category-balanced diagnostic, **not an ES coverage percentage**.
 
 Validation passed 53 Rust integration tests (one benchmark intentionally ignored),
-18 adapter unit tests plus the 14-case live Ferro adapter test, and shared JSON,
+18 adapter unit tests plus the 14-case live Offscript adapter test, and shared JSON,
 Promise and Function behavior across REPL cells. HTTP checks include concurrent
 async request ownership and a 3 MiB streamed response, with no application host
 calls in the relevant guest-only cases. The CLI was linked directly against the
@@ -918,7 +918,7 @@ selection. At this revision the individual files use the Octane harness;
 It does not run the separate historical merged `v8-v7.js` file.
 
 ```sh
-# From the Ferroscript repository root; clone/setup once.
+# From the Offscript repository root; clone/setup once.
 git clone https://github.com/ivankra/javascript-zoo.git target/tools/javascript-zoo
 git -C target/tools/javascript-zoo checkout a17d4e0aabe52719fab1074f4b566d16d08a563c
 python3 -m venv target/tools/zoo-venv
@@ -948,13 +948,13 @@ One local smoke run on 2026-10-23, with one repetition per benchmark:
 | --- | ---: | ---: |
 | QuickJS 2026-06-04 | 8/8 | 2,142.49 |
 | Deno 2.8.0 / V8 14.9.207.2-rusty | 8/8 | 77,001.51 |
-| Ferroscript strict TS7 entry point / TypeScript 7.1.0-beta | 0/8 accepted unchanged | No score |
+| Offscript strict TS7 entry point / TypeScript 7.1.0-beta | 0/8 accepted unchanged | No score |
 
-The Ferroscript attempts fail during strict checking: the common harness has
+The Offscript attempts fail during strict checking: the common harness has
 undeclared host globals and untyped function boundaries, and the workloads also
 require language features absent from the native subset. No workload executes in
-those attempts. Logs and excerpts are in `target/zoo-local/ferroscript-*.log`
-and `ferroscript-coverage.json`; `summary.json` records the selected scores and
+those attempts. Logs and excerpts are in `target/zoo-local/offscript-*.log`
+and `offscript-coverage.json`; `summary.json` records the selected scores and
 revision. This is a benchmark acceptance count, **not an ECMAScript conformance
 percentage**. These one-pass scores demonstrate local execution; use repeated
 runs on the same machine for performance conclusions. Do not compare their
@@ -966,7 +966,7 @@ benchmark sections below.
 
 Zoo's columns measure distinct things:
 
-- **Target** is the engine's stated ECMAScript target. Ferroscript checks/emits
+- **Target** is the engine's stated ECMAScript target. Offscript checks/emits
   with ES2024 libraries/settings, but only accepts its documented strict TS7
   subset. It does not implement all of ES2024, nor even all earlier editions.
 - **Coverage** comes from separate conformance tests. ES1–5 tests and weighted
@@ -977,7 +977,7 @@ Zoo's columns measure distinct things:
   Zoo's UI omits missing/failed scores from that mean, so always report the
   number completed and compare the same benchmark selection across engines.
 
-Plain JavaScript does not inherently prevent native lowering: Ferroscript already
+Plain JavaScript does not inherently prevent native lowering: Offscript already
 infers numbers and local record shapes. Explicit TypeScript annotations supply
 additional boundary information, but do not by themselves prove safe array
 indexing, aliasing, or mutation. Renaming these files to `.ts` is insufficient.
@@ -1016,11 +1016,11 @@ python3 scripts/bench-zoo-navier.py --skip-build --output target/zoo-navier-curr
     stock_navier_reaches_checksum_and_reports_a_score -j 2 -- --ignored --nocapture
 ```
 
-The comparison script accepts `--quickjs PATH` (or `FERROSCRIPT_QJS`),
+The comparison script accepts `--quickjs PATH` (or `OFFSCRIPT_QJS`),
 `--repetitions N`, `--timeout SECONDS`, and `--output DIRECTORY`. `--no-bindings`
 disables the binding pass; `--compare-bindings` adds that same-binary control
 as a third variant and rotates execution order. The script verifies the
-input hash and Ferroscript's saved input, rejects errors and missing/non-numeric
+input hash and Offscript's saved input, rejects errors and missing/non-numeric
 scores, and saves stdout, stderr, commands, binary hashes, generated WAT/Wasm,
 and `comparison.json` under `target/zoo-navier-stock`. An existing generated
 module can also run with `target/release/js --run-wasm path/to/program.wasm`.
@@ -1032,7 +1032,7 @@ general JavaScript compatibility or relax the native compiler's static checks.
 
 The local JAWSM patch fixes short-circuiting, integer conversions, chained
 assignment values, assignment evaluation order, discarded expressions in loops,
-and top-level/sloppy `this`. Ferroscript supplies the clock, Math operations, and
+and top-level/sloppy `this`. Offscript supplies the clock, Math operations, and
 number formatting used by the harness. Date support is limited to its timestamp
 operations; calendar construction and parsing remain unsupported. The original
 JAWSM prelude is unchanged. Native-only modules retain their existing imports.
@@ -1048,11 +1048,11 @@ repetitions; higher scores are better:
 
 | Engine | Individual stock NavierStokes scores | Median score |
 | --- | --- | ---: |
-| Ferroscript generic JS / Wasmtime 47.0.0 | 31.3, 31.8, 31.7 | **31.7** |
+| Offscript generic JS / Wasmtime 47.0.0 | 31.3, 31.8, 31.7 | **31.7** |
 | QuickJS 2026-06-04 | 3,509, 3,393, 3,567 | **3,509** |
 
 All six runs exited successfully with empty stderr. QuickJS scores **110.69×**
-higher on this generic path. Ferroscript took approximately 80–81 seconds per
+higher on this generic path. Offscript took approximately 80–81 seconds per
 process, QuickJS approximately 2 seconds. Those wall times are not the score:
 the original harness measures at least 16 iterations even for a slow engine.
 
@@ -1132,8 +1132,8 @@ finished. No allocation counters or fuel instrumentation were enabled:
 
 | Variant | Individual stock scores | Median |
 | --- | --- | ---: |
-| Ferroscript, pass disabled | 31.9, 32.3, 31.5 | **31.9** |
-| Ferroscript, pass enabled | 40.3, 39.9, 40.5 | **40.3** |
+| Offscript, pass disabled | 31.9, 32.3, 31.5 | **31.9** |
+| Offscript, pass enabled | 40.3, 39.9, 40.5 | **40.3** |
 | QuickJS | 3,346, 3,386, 3,435 | **3,386** |
 
 All nine runs exited successfully with empty stderr. The enabled pass took
@@ -1196,7 +1196,7 @@ and [IsLessThan](https://tc39.es/ecma262/multipage/abstract-operations.html#sec-
 `tests/fixtures/coercion.js` checks signed zero, NaN/infinities, strings, booleans,
 null/undefined, object hooks and getters, receiver identity, left-to-right
 evaluation/coercion, and exceptions. The same fixture runs on QuickJS and through
-Ferroscript with the binding pass enabled and disabled.
+Offscript with the binding pass enabled and disabled.
 
 Use the short runner while iterating, then the stock and typed runners for a
 candidate change. `js --compile-only` writes artifacts without executing them;
@@ -1213,7 +1213,7 @@ python3 scripts/bench-zoo-navier.py --skip-build \
     --baseline-runner target/navier-runtime-before/js --output target/zoo-navier-runtime
 
 # The existing typed runner accepts smaller counts for quick iteration.
-FERROSCRIPT_QJS=target/tools/quickjs/quickjs-2026-06-04/qjs \
+OFFSCRIPT_QJS=target/tools/quickjs/quickjs-2026-06-04/qjs \
     target/release/navier target/navier-typed-short \
     vendor/javascript-zoo/bench/navier-stokes.js 5 3 5
 
@@ -1352,7 +1352,7 @@ ever changes beyond a plain fresh allocation.
 `tests/fixtures/array-numbers.js`, shared with QuickJS, covers dense accesses,
 holes, growth/shrinkage, stored null/undefined/booleans, numeric-string and
 fractional keys, aliases, prefix/postfix updates, signed zero, NaN, infinities,
-fractions, and the binary64 integer precision boundary. Ferroscript runs it with
+fractions, and the binary64 integer precision boundary. Offscript runs it with
 the binding pass enabled and disabled.
 
 Saved pre-change release executables are in `target/navier-access-before`.
@@ -1365,7 +1365,7 @@ python3 scripts/bench-navier-short.py --output target/navier-access-combined-scr
     --variant combined=target/navier-access-short/combined/program.wasm --repetitions 3
 python3 scripts/bench-zoo-navier.py --skip-build \
     --baseline-runner target/navier-access-before/js --output target/zoo-navier-access
-FERROSCRIPT_QJS="$PWD/target/tools/quickjs/quickjs-2026-06-04/qjs" \
+OFFSCRIPT_QJS="$PWD/target/tools/quickjs/quickjs-2026-06-04/qjs" \
     target/release/navier target/navier-access-typed-after \
     vendor/javascript-zoo/bench/navier-stokes.js 200 9 25
 ```
@@ -1407,7 +1407,7 @@ This is **1.077× throughput** (about **7.7% faster**), or **7.1% less time per
 frame**. All nine runs succeeded with empty stderr and the exact pinned input.
 QuickJS scores 16.5× higher in this comparison; its own run-to-run spread means
 changes in that ratio across historical runs should not be attributed solely to
-Ferroscript. These results cover Navier only, not Zoo's aggregate score. Raw
+Offscript. These results cover Navier only, not Zoo's aggregate score. Raw
 results and generated artifacts are in `target/zoo-navier-access`.
 
 The stock Wasm module grows from 227,082 to 233,729 bytes (**2.9%**) from the
@@ -1484,7 +1484,7 @@ target/release/js --no-numbers input.js artifacts-without-numeric-inference
 target/release/js input.js artifacts-with-numeric-inference
 ```
 
-The shared QuickJS/Ferroscript fixture `tests/fixtures/numeric-locals.js` covers
+The shared QuickJS/Offscript fixture `tests/fixtures/numeric-locals.js` covers
 uninitialized vars, conditional and zero-trip-loop assignments, type changes,
 numeric aliases, prefix/postfix updates, coercion and exception order, bitwise
 conversions, indexed updates, NaN, signed zero, and the precision boundary.
@@ -2058,7 +2058,7 @@ The compiler fixes apply to ordinary JavaScript programs:
 - Tarnik's instruction cursor now recognizes integer shifts as binary operations.
   The old unary stack effects split initializers incorrectly during var hoisting.
   The small `tarnik-ast` subtree is vendored at the original pinned revision;
-  provenance and the local patch are in `vendor/tarnik-ast/FERROSCRIPT.md`.
+  provenance and the local patch are in `vendor/tarnik-ast/OFFSCRIPT.md`.
 - Missing `for` conditions mean an unconditional loop. Bitwise assignments
   (`&=`, `|=`) are distinguished from logical assignments (`&&=`, `||=`), whose
   right operands can be skipped. Ordinary binary bitwise operations evaluate
@@ -2197,8 +2197,8 @@ their previous behavior. Growth remains adaptive and obeys the embedder's
 memory limits; no fixed benchmark heap size is installed.
 
 At the time of this experiment, the published 47.0.0 crate was vendored in `vendor/wasmtime`, retaining its license
-and normalized manifest. `ferroscript-provenance.json` records the original file
-hashes and source revision; `ferroscript.patch` contains the four-file change.
+and normalized manifest. `offscript-provenance.json` records the original file
+hashes and source revision; `offscript.patch` contains the four-file change.
 Only the source of the pinned Wasmtime package changes in `Cargo.lock`.
 A retained-array/allocation-churn regression test fails on the unpatched runtime
 and passes with the patch. A second test verifies collection still succeeds when
@@ -2478,7 +2478,7 @@ Four fresh-process repetitions per engine on the unchanged stock sources:
 | Splay throughput | 1,700.5 | 1,777.5 | 1,987 | 5,534.5 |
 | Crypto | 939 | 927 | 934 | 1,715 |
 
-All Ferroscript variants include full inlining, the bounded compiler cache,
+All Offscript variants include full inlining, the bounded compiler cache,
 and the update-reference fix. Combined gains are **16.8% for Splay**, 3.8% for
 DeltaBlue, and 2.2% for Richards; the other medians are essentially flat.
 Splay's combined ranges are disjoint: 1,676–1,809 before versus 1,908–2,105
@@ -2535,7 +2535,7 @@ the same release Wasmtime host for the preceding and current compilers:
 
 The four improving workloads have disjoint before/after ranges. Navier–Stokes
 and Splay overlap and are effectively flat. Peak RSS is similar: roughly
-92–117 MiB for the smaller Ferroscript workloads and 1.11 GiB for Splay.
+92–117 MiB for the smaller Offscript workloads and 1.11 GiB for Splay.
 These are combined gains; this comparison does not isolate each change.
 QuickJS remains ahead on all six medians, and the other two Zoo workloads
 remain unsupported. No aggregate Zoo score is claimed.
@@ -2772,14 +2772,14 @@ A separate three-process sweep on the fused layout measured:
 | 8 MiB | 1,555 | 119.1 | 2,730 | 104.0 |
 | 16 MiB | 1,577 | 127.4 | 2,732 | 111.0 |
 
-Ferroscript now starts with **8 MiB total GC capacity**, including the copying
+Offscript now starts with **8 MiB total GC capacity**, including the copying
 collector's reserve. Pages are committed on access; this is neither a fixed
 commitment for tiny scripts nor a heap limit. Larger workloads can still grow.
 The choice captures most of the observed benefit with less memory than 16 MiB.
 Peak RSS includes compilation and setup; measurements used a shared machine
 without CPU isolation. The sweep is saved in `target/gc-heap-sweep`.
 
-`ferroscript::runtime_config()` exposes the defaults to embedders. Call
+`offscript::runtime_config()` exposes the defaults to embedders. Call
 `config.gc_heap_initial_size(bytes)` before constructing an engine to choose
 a different capacity, then use `execute_javascript_module`. The CLI permits
 the same comparison without recompiling a module:
@@ -2816,7 +2816,7 @@ The heap setting supplies most of the Crypto/RayTrace gain; fusion adds
 3.2–4.6% over the heap-only medians on those workloads, Richards, and DeltaBlue,
 and 13.8% on Splay. Navier remains effectively flat, with overlapping ranges
 and a low baseline outlier. Peak process RSS rises about 3–8 MiB on the smaller
-workloads; Splay remains around 1.1 GiB, versus QuickJS's 144 MiB. Ferroscript
+workloads; Splay remains around 1.1 GiB, versus QuickJS's 144 MiB. Offscript
 reaches roughly 90–93% of QuickJS throughput on RayTrace, Navier, and Crypto,
 and 44–50% on the other three. Coverage remains six of eight scripts, with no
 aggregate Zoo score.
@@ -2915,7 +2915,7 @@ Reports: `target/two-slot-results.json`, `target/zoo-two-slot-screen`,
 
 ### Linear-memory lookup hints
 
-Ferroscript keeps the original single-slot cache policy and moves
+Offscript keeps the original single-slot cache policy and moves
 its property/variable index hints from two GC arrays into a private 4 KiB
 linear-memory region. Cache accesses become ordinary `i32.load`/`i32.store`
 instructions. Every hit still checks the live map size and key; values,
@@ -3051,7 +3051,7 @@ After obtaining the pinned Zoo checkout and QuickJS build above:
 
 ```sh
 ./scripts/cargo.sh build --release --locked --bin navier
-FERROSCRIPT_QJS="$PWD/target/tools/quickjs/quickjs-2026-06-04/qjs" \
+OFFSCRIPT_QJS="$PWD/target/tools/quickjs/quickjs-2026-06-04/qjs" \
     target/release/navier target/navier \
     target/tools/javascript-zoo/bench/navier-stokes.js 200 9 25
 ```
@@ -3099,7 +3099,7 @@ runtime remains included. Raw samples are in `target/navier/benchmark.json`.
 
 This establishes one executable typed workload. The strict TypeScript entry point
 still rejects the eight stock files; the separate generic JavaScript runner above
-now completes stock NavierStokes. There is no full eight-benchmark Ferroscript Zoo
+now completes stock NavierStokes. There is no full eight-benchmark Offscript Zoo
 aggregate score or measured ECMAScript conformance percentage.
 
 This is a **derived workload**, not an official Zoo score. Structural changes:
@@ -3148,7 +3148,7 @@ mutable, dynamic, fractional, negative, nonfinite, and oversized sizes are rejec
 
 TypeScript 7.1 strict checking and exact optional-property checking remain
 enabled. `noUncheckedIndexedAccess` is disabled to let direct `buffer[i]` syntax
-reach Ferroscript's stronger bounds analysis. The compiler accepts indexing only
+reach Offscript's stronger bounds analysis. The compiler accepts indexing only
 on proven fixed buffers and requires an integral, nonnegative index below every
 connected allocation's length. Failed proofs are compile errors. General array
 indexing, assertions, and `any` remain rejected. Existing `buffer[i] ?? 0` source
@@ -3159,11 +3159,11 @@ exact source as `input.ts`, allowing the previous and simpler ports to be compar
 using one compiler:
 
 ```sh
-FERROSCRIPT_QJS="$PWD/target/tools/quickjs/quickjs-2026-06-04/qjs" \
+OFFSCRIPT_QJS="$PWD/target/tools/quickjs/quickjs-2026-06-04/qjs" \
     target/release/navier target/navier-natural-old-source \
     vendor/javascript-zoo/bench/navier-stokes.js 200 9 25 \
     target/navier-natural-before/navier-stokes.ts
-FERROSCRIPT_QJS="$PWD/target/tools/quickjs/quickjs-2026-06-04/qjs" \
+OFFSCRIPT_QJS="$PWD/target/tools/quickjs/quickjs-2026-06-04/qjs" \
     target/release/navier target/navier-natural-new-source \
     vendor/javascript-zoo/bench/navier-stokes.js 200 9 25 \
     examples/navier-stokes.ts
@@ -3261,7 +3261,7 @@ embedding host, using its LLVM AOT compiler at both `O2` and `O3`. The input is
 the exact previous `target/navier/scalar.wasm`, SHA-256
 `97531833fb0f8fca418fc70978315e1c31f917af44b8dda3668c35d73d335e51`.
 There are no changes to the typed source, Wasm instructions, grid, iteration
-count, or engine default in Ferroscript.
+count, or engine default in Offscript.
 
 Each variant ran in three fresh processes. Each process validated all 304,212
 saved values at frames 1, 15 and 30, then used fresh state for 200 warmup frames
@@ -3321,7 +3321,7 @@ uses `CC` (or `cc`) and handles this machine's Nix library search path. Python
 with tar extraction filters, a C compiler, and the pinned Rust toolchain are
 required. Options include `--input`, `--output`, `--sdk`, `--repetitions`,
 `--warmup`, `--samples`, `--batch`, and `--skip-build` for an existing Wasmtime
-host. No WasmEdge or V8 dependency is added to Ferroscript's Rust library.
+host. No WasmEdge or V8 dependency is added to Offscript's Rust library.
 
 Artifacts: `target/wasmedge/comparison.json` contains every sample, compilation
 time, input/SDK hash, and size; per-run JSON and build logs remain beside it.
@@ -3581,7 +3581,7 @@ initializers, argument/operand order, condition/update effects, and a shared
 record DAG that would expand to over 16 million leaves if flattened naively.
 That stress case tests the IR pass directly, avoiding the frozen hybrid
 compiler's deep copies of nested record shapes; a smaller DAG executes all four
-variants. The discarded-record case compares the three Ferroscript paths because
+variants. The discarded-record case compares the three Offscript paths because
 pinned JAWSM produces invalid Wasm for a parenthesized expression statement whose
 value is unused. The CLI still reports that baseline failure for such inputs.
 
@@ -3607,7 +3607,7 @@ branches through converted blocks. Validation commands:
 ./scripts/cargo.sh fmt --all -- --check
 # Optional integration tests when Deno is installed:
 ./scripts/cargo.sh test --locked --test deno -- --ignored
-# Optional integration tests with qjs on PATH or FERROSCRIPT_QJS set:
+# Optional integration tests with qjs on PATH or OFFSCRIPT_QJS set:
 ./scripts/cargo.sh test --locked --test quickjs -- --ignored
 deno fmt --check scripts/deno-bench.mjs scripts/quickjs-bench.mjs scripts/navier-bench.mjs
 deno lint scripts/deno-bench.mjs scripts/quickjs-bench.mjs scripts/navier-bench.mjs
@@ -3638,7 +3638,7 @@ needed and was ported; the small `VMGcHeader::kind` inline hint retains version
 50's validated `Option<VMGcKind>` return type. The separate Cranelift compiler
 cache-release patch was removed because version 50 implements that behavior
 upstream. Patch provenance and the exact diff are in
-`vendor/wasmtime/ferroscript-provenance.json` and `ferroscript.patch`.
+`vendor/wasmtime/offscript-provenance.json` and `offscript.patch`.
 
 Before adding HTTP, all **102 tests passed**, with five optional tests ignored.
 The native TypeScript Navier–Stokes path retained the exact checksum (77),
@@ -3670,11 +3670,11 @@ The six supported **unchanged JavaScript** Zoo workloads still pass. A fresh
 comparison reruns the frozen pre-HTTP Wasmtime 50 host and its original Wasm,
 the current unified CLI and newly compiled Wasm, and QuickJS 2026-06-04. These
 are generic JavaScript results, without TypeScript annotations or native-subset
-specialization. Both Ferro versions use an **8 MiB initial GC heap** for the
+specialization. Both Offscript versions use an **8 MiB initial GC heap** for the
 main comparison. Scores are higher-is-better; each cell is the median of three
 fresh processes with rotated engine order:
 
-| Workload | Pre-HTTP Ferro | Current Ferro | Change | QuickJS |
+| Workload | Pre-HTTP Offscript | Current Offscript | Change | QuickJS |
 | --- | ---: | ---: | ---: | ---: |
 | RayTrace | 3077 | 2663 | −13.5% | 3007 |
 | Richards | 882 | 878 | −0.5% | 1480 |
@@ -3692,7 +3692,7 @@ adds **30 successful scored processes**:
 | NavierStokes | 3379 (3340–3393) | 3356 (3298–3379) | 3148 (3110–3376) |
 | Crypto | 1420 (1417–1433) | 1351 (1328–1360) | 1715 (1695–1724) |
 
-The original results above remain intact. Ferro's NavierStokes median leads
+The original results above remain intact. Offscript's NavierStokes median leads
 QuickJS by about 7% in both sessions, but their observed ranges overlap; this
 is not a confidence bound or an established general advantage. Crypto remains
 slower, at 82.8% of QuickJS's score in the repeat. The 2 MiB Crypto cost repeats
@@ -3764,8 +3764,8 @@ Reproduce the matrix with existing artifacts:
 
 ```sh
 python3 scripts/bench-zoo-cli.py \
-  --cli target/release/ferroscript \
-  --system-cli target/http-idle-native-trim/ferroscript \
+  --cli target/release/offscript \
+  --system-cli target/http-idle-native-trim/offscript \
   --previous-runner target/wasmtime50-upgrade/frozen/target__release__js \
   --previous-artifacts target/zoo-own-data-read-final \
   --output target/zoo-current-recheck
@@ -3786,7 +3786,7 @@ Store and application instance. Requests share the worker's globals; increasing
 state. Network waits do not occupy the guest worker.
 
 ```sh
-./scripts/cargo.sh run --release --locked --features http --bin ferroscript-http -- \
+./scripts/cargo.sh run --release --locked --features http --bin offscript-http -- \
   --listen 127.0.0.1:8080 examples/http/app.js
 curl http://127.0.0.1:8080/fixed
 curl -H 'content-type: application/json' -d '{"name":"reader","count":41}' \
@@ -3798,7 +3798,7 @@ curl -H 'content-type: application/json' -d '{"name":"reader","count":41}' \
 port 8081. The Rust API is `http::start(ServerConfig)` followed by
 `Server::shutdown()`. Startup prints a JSON record with the bound address and
 compilation/initialization times. Application logs go to stderr. The CLI enables
-`/__ferroscript/metrics`; library callers opt into that endpoint explicitly.
+`/__offscript/metrics`; library callers opt into that endpoint explicitly.
 
 A minimal handler can use async/await (`examples/http/async.js` includes error handling):
 
@@ -3919,7 +3919,7 @@ trap and cannot guarantee JavaScript cleanup.
 
 The optional QuickJS reference bridges its native async job queue with the guest
 HTTP promise queue and uses promise hooks to preserve request ownership. A
-[small vendored QuickJS patch](vendor/rquickjs-sys/FERROSCRIPT.md) extends those
+[small vendored QuickJS patch](vendor/rquickjs-sys/OFFSCRIPT.md) extends those
 hooks to native async resumptions and promise reaction jobs. The
 async integration tests exercise both engines when `http-quickjs` is enabled.
 The dedicated lowering is currently installed by `http::compile_http`; the
@@ -3938,7 +3938,7 @@ Build the optional embedded QuickJS-NG reference and the separate load generator
 
 ```sh
 ./scripts/cargo.sh build --release --locked -j 2 --features http-quickjs \
-  --bin ferroscript-http --bin http-bench
+  --bin offscript-http --bin http-bench
 python3 scripts/bench-http.py --seconds 3 --repetitions 3 --concurrency 8
 ```
 
@@ -3953,7 +3953,7 @@ predefined buffered reference handlers; embedded **QuickJS-NG 0.16.2** runs the
 same application and guest HTTP library, including the JS JSON/text library,
 through the same Rust transport. This is distinct from the Bellard QuickJS
 2026-06-04 used in earlier Zoo comparisons. Deno is an external reference with
-its own transport and native web APIs; it adds no V8 dependency to Ferroscript.
+its own transport and native web APIs; it adds no V8 dependency to Offscript.
 
 Reports include requests/sec, p50/p95/p99/max completed-request latency, server
 CPU time, resident/peak memory, startup cost, and binary/source hashes. These are
@@ -4170,7 +4170,7 @@ passed, with no HTTP errors or response-content changes.
 The compiled catalog, including its generic JavaScript runtime and HTTP
 libraries, is **380,010 bytes (371 KiB)**, or **222,972 bytes (218 KiB)** after
 stripping custom sections. Both modules validate. This is a core Wasm module
-requiring the Ferroscript embedding, not a standalone WASI HTTP component.
+requiring the Offscript embedding, not a standalone WASI HTTP component.
 The release comparison host is 38,905,296 bytes (37.1 MiB), including optional
 embedded QuickJS. Process RSS across the short and sustained runs is roughly
 421–448 MiB for Wasm and 13–16 MiB for QuickJS. Wasm RSS includes memory retained
@@ -4217,7 +4217,7 @@ changes and a stronger QuickJS control were measured:
   metadata and application JSON. The historical default still uses the shared
   JavaScript JSON library. Both modes run the identical catalog and Rust HTTP
   transport; the native-JSON control is the stronger comparison after adding
-  Ferroscript's Wasm string primitives.
+  Offscript's Wasm string primitives.
 
 The final controlled runs used the same protocol as above: three three-second
 samples per condition, fresh servers, 350 ms warmup, server CPUs 2,3 and client
@@ -4408,7 +4408,7 @@ The catalog module is **388,183 bytes (379 KiB)**, or **227,649 bytes (222 KiB)*
 after stripping all custom sections: increases of only 4,735 and 2,672 bytes.
 The serialized Wasmtime native-code module is 3,198,472 bytes (3.05 MiB), and
 the comparison host including optional QuickJS is 39,205,424 bytes (37.4 MiB).
-The Wasm remains a core module requiring the Ferroscript embedding.
+The Wasm remains a core module requiring the Offscript embedding.
 
 All **60 short trials and six sustained runs** passed their response and load
 checks. The 34 oracle fixtures still match the original TypeScript catalog.
@@ -4506,7 +4506,7 @@ remains unchanged pending evidence from larger live sets and other workloads.
 For example:
 
 ```sh
-target/release/ferroscript-http --isolate-compilation --workers 2 \
+target/release/offscript-http --isolate-compilation --workers 2 \
   --gc-heap-mib 2 examples/http/catalog.js
 ```
 
@@ -4792,7 +4792,7 @@ Three-round medians, two workers, 2 MiB initial GC heaps and persistent HTTP/1.1
 | Catalog statistics | 32 | 30,829 | 33,071 | +7.3% | 9,872 |
 | JSON POST | 32 | 1,222 | 1,235 | +1.1% | 907 |
 
-QuickJS also receives the shared Rust network-buffer improvement. Ferroscript
+QuickJS also receives the shared Rust network-buffer improvement. Offscript
 matches its proxy throughput at 32 clients but still trails at 128. The updated
 128-client proxy uses half the grown GC capacity (16 rather than 32 MiB total).
 A separate equal-capacity comparison improves **611 → 726 RPS (+18.9%)**,
@@ -4821,7 +4821,7 @@ On Linux, idle workers collect once and discard unused GC backing pages after
 one second without application events and with no active requests. Virtual
 reservations, logical capacity and live application state remain intact.
 `--gc-idle-ms N` changes the delay; `0` disables reclamation. Both controls are
-available in `ferroscript serve` and `ferroscript-http`.
+available in `offscript serve` and `offscript-http`.
 
 Linux CLI and HTTP server builds use `tikv-jemallocator` by default, with background threads
 and 1,000 ms dirty/muzzy decay. This releases eligible free native pages without
@@ -4870,7 +4870,7 @@ Three alternating-order rounds, two workers per engine, 2 MiB initial GC heaps,
 keepalive and isolated compilation produced these medians. Catalog uses 32
 clients; the other rows use 128. QuickJS also gets the transport fixes.
 
-| Workload | Ferro RPS before → after | Ferro RSS before → after | QuickJS RPS | QuickJS RSS |
+| Workload | Offscript RPS before → after | Offscript RSS before → after | QuickJS RPS | QuickJS RSS |
 | --- | ---: | ---: | ---: | ---: |
 | Gateway, no delay | 3,766 → 4,060 | 92.0 → 61.3 MiB | 2,026 | 30.7 MiB |
 | Gateway, 5 ms delay | 3,678 → 4,048 | 79.6 → 63.3 MiB | 2,037 | 30.4 MiB |
@@ -4879,7 +4879,7 @@ clients; the other rows use 128. QuickJS also gets the transport fixes.
 | Catalog products | 19,996 → 21,464 | 22.7 → 22.4 MiB | 7,946 | 13.9 MiB |
 | Catalog statistics | 33,788 → 35,234 | 22.8 → 22.4 MiB | 9,985 | 13.8 MiB |
 
-At 32 proxy clients, Ferro RSS falls 95.4 → 46.1 MiB, with a 9.8% throughput
+At 32 proxy clients, Offscript RSS falls 95.4 → 46.1 MiB, with a 9.8% throughput
 cost. The smaller buffers also cost QuickJS throughput. Guest allocation bytes
 per request fall 24.5% for gateway, 39.5% for JSON, 11.5% for catalog products,
 12.4% for an empty response, and 3.5% for the proxy (excluding host-created input
@@ -5030,7 +5030,7 @@ higher. Broad practical memory parity remains unachieved.
 
 ### Detailed HTTP memory profiles
 
-The opt-in `--memory-details` flag on `serve` and `ferroscript-http` exposes
+The opt-in `--memory-details` flag on `serve` and `offscript-http` exposes
 read-only per-worker memory snapshots and GC event counters. The HTTP benchmark
 scripts accept the same flag for guest/compiled/host residency accounting.
 See [HTTP memory measurements](examples/http/memory-details.md) for the full

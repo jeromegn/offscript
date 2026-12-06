@@ -332,7 +332,7 @@ is rerun on that merged implementation before handoff.
 
 | Check | Result | Timeout |
 | --- | --- | ---: |
-| `test --test js_regressions`, `FERROSCRIPT_JS_VARIANTS=default,unoptimized` | 1,752 passed, zero failed | 2,400 s |
+| `test --test js_regressions`, `OFFSCRIPT_JS_VARIANTS=default,unoptimized` | 1,752 passed, zero failed | 2,400 s |
 | `test --lib` | 602 passed, zero failed, 32 ignored | 1,800 s |
 | `test --test cli` | 27 passed, zero failed | 1,800 s |
 | `test --lib -- tier0_js_corpus --ignored --nocapture`, threshold 2 + encode check | 1,752 cases; 131,561 interpreter entries; 9,330 compilations; zero failures | 3,000 s |
@@ -462,7 +462,7 @@ public decode API, without searching for artificial numeric operands.
 That API is gated by icu_plurals/datagen: the guest enables this feature,
 adding four pure Rust helper packages and its std/export support. LTO
 prunes unused export/OS code; the guest imports remain memory and the
-existing ferroscript:intl host functions. The panic profile is abort. No
+existing offscript:intl host functions. The panic profile is abort. No
 new host Cargo feature is needed, including default-features=false.
 
 Numeric metadata now supplies localized NaN and exponent symbols for the
@@ -693,8 +693,8 @@ and command-status evidence is in `units-perf-gate-results.json` and
 regression variants also passes. The current option-case canonicalization
 is retained deliberately, as described above. Runtime source matches the final checks and measurements.
 
-To reproduce the extra fallback coverage, run `coverage.py --default FERRO
---all FERRO_ALL --archive VERIFIED_CLDR_ZIP --out RESULTS.json` under the
+To reproduce the extra fallback coverage, run `coverage.py --default OFFSCRIPT
+--all OFFSCRIPT_ALL --archive VERIFIED_CLDR_ZIP --out RESULTS.json` under the
 same foreground scope. It obtains identifiers and the archive pin from the
 generator; it imports no external test suite. It checks 279,450 default
 compound/length/locale combinations and 103,410 all-locale simple-unit

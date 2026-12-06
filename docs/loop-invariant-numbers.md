@@ -12,9 +12,9 @@ and 9 for the Boolean on every iteration of `propMonoRead` and
 `src/loop_invariants.rs` tests such an operand once before the loop. It runs
 at the end of `late_cleanup`, so it reaches whole modules, linked units,
 whole-script precompiles, ES modules, tier-up batches and the runtime's own
-JavaScript. `FERROSCRIPT_LOOP_INVARIANTS=0` turns it off (and changes the
+JavaScript. `OFFSCRIPT_LOOP_INVARIANTS=0` turns it off (and changes the
 unit, batch and script cache keys; the default keys are unchanged).
-`FERROSCRIPT_LOOP_INVARIANT_STATS=1` prints one line per function that has a
+`OFFSCRIPT_LOOP_INVARIANT_STATS=1` prints one line per function that has a
 candidate call.
 
 ## What it rewrites
@@ -94,7 +94,7 @@ the loop. A rewritten site adds about ten values. No gate is needed.
 
 `test262`-profile CLI, `perf stat -e instructions:u`, the same program with
 zero iterations subtracted, runtime-linked units. `8d8d3f05` against the
-branch with this pass alone (`FERROSCRIPT_INLINE_LOOPS_FIRST=0`) and with
+branch with this pass alone (`OFFSCRIPT_INLINE_LOOPS_FIRST=0`) and with
 loop-first inlining as well:
 
 | Kernel | Base (M) | This pass | With loop-first inlining |
@@ -138,7 +138,7 @@ of `8d8d3f05` on all six with layout-order inlining, and this version is
 within 0.02% of the first with loop-first inlining. The branch's Zoo gain is
 loop-first inlining's.
 
-The pass reaches tier-up batches (`FERROSCRIPT_LOOP_INVARIANT_STATS=1` prints
+The pass reaches tier-up batches (`OFFSCRIPT_LOOP_INVARIANT_STATS=1` prints
 the batch's functions) and ES modules, checked by hand.
 
 ## Tried and rejected

@@ -10,12 +10,12 @@ bins={x:R/'bin'/('candidate' if x in ['off','full'] else x) for x in labels}
 rows=[];out=R/(mode+'-'+ '-'.join(labels)+'.json');info={'mode':mode,'binaries':{k:{'path':str(v),'sha256':hashlib.sha256(v.read_bytes()).hexdigest()} for k,v in bins.items()},'runs':rows,'uptime_start':subprocess.check_output(['uptime'],text=True).strip()}
 def run(n,k,v,tag,perf=False):
  cache=R/'cache'/f'{n}-{mode}-{k}-{info["binaries"][k]["sha256"][:12]}'; cache.mkdir(parents=True,mode=0o700,exist_ok=True);cache.chmod(0o700)
- env=os.environ.copy();env.pop('FERROSCRIPT_TIER_THRESHOLD',None);env.pop('FERROSCRIPT_DIRECT_CALL_FULL',None);env.pop('FERROSCRIPT_DIRECT_CALL_STATS',None);env.update(FERROSCRIPT_CACHE_DIR=str(cache),FERROSCRIPT_TIER_DETERMINISTIC='1',FERROSCRIPT_TIER_SETTLE_MS='1000',FERROSCRIPT_DIRECT_CALLS='0' if k in ['baseline','off'] else '1')
- if k=='full':env['FERROSCRIPT_DIRECT_CALL_FULL']='1'
- if mode=='feedback':env['FERROSCRIPT_TIER_THRESHOLD']='inf'
- if mode in ['stats','counts','profile']:env['FERROSCRIPT_TIER_STATS']='1'
- if mode=='counts':env['FERROSCRIPT_DIRECT_CALL_STATS']='1'
- if mode=='profile':env['FERROSCRIPT_DIRECT_CALL_PROFILE']='1'
+ env=os.environ.copy();env.pop('OFFSCRIPT_TIER_THRESHOLD',None);env.pop('OFFSCRIPT_DIRECT_CALL_FULL',None);env.pop('OFFSCRIPT_DIRECT_CALL_STATS',None);env.update(OFFSCRIPT_CACHE_DIR=str(cache),OFFSCRIPT_TIER_DETERMINISTIC='1',OFFSCRIPT_TIER_SETTLE_MS='1000',OFFSCRIPT_DIRECT_CALLS='0' if k in ['baseline','off'] else '1')
+ if k=='full':env['OFFSCRIPT_DIRECT_CALL_FULL']='1'
+ if mode=='feedback':env['OFFSCRIPT_TIER_THRESHOLD']='inf'
+ if mode in ['stats','counts','profile']:env['OFFSCRIPT_TIER_STATS']='1'
+ if mode=='counts':env['OFFSCRIPT_DIRECT_CALL_STATS']='1'
+ if mode=='profile':env['OFFSCRIPT_DIRECT_CALL_PROFILE']='1'
  if mode=='stats' and tag.isdigit():
   for p in (cache/'runtimes').glob('*'):
    if '-T' in p.name and p.suffix in ['.tier','.tierindex']:p.unlink()
@@ -34,7 +34,7 @@ def run(n,k,v,tag,perf=False):
  if mode in ['stats','counts','profile']:
   r['events']={}
   for line in log.read_text().splitlines():
-   if line.startswith('ferroscript-') and ': {' in line:
+   if line.startswith('offscript-') and ': {' in line:
     name,data=line.split(': ',1);r['events'].setdefault(name,[]).append(json.loads(data))
  out.write_text(json.dumps(info,indent=2)+'\n');print(json.dumps({a:b for a,b in r.items() if a!='events'}),flush=True)
  if p.returncode:raise RuntimeError(log.read_text()[-3000:])

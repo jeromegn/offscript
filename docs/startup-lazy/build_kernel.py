@@ -6,7 +6,7 @@ out=ROOT/'target/startup-build/kernel';out.mkdir(parents=True,exist_ok=True);os.
 receipt={'paranoid':pathlib.Path('/proc/sys/kernel/perf_event_paranoid').read_text(),'kptr':pathlib.Path('/proc/sys/kernel/kptr_restrict').read_text(),'kallsyms_head':pathlib.Path('/proc/kallsyms').read_text()[:300],'load_start':os.getloadavg(),'rows':{}}
 for name in ['empty','page']:
  cache=ROOT/f'target/startup-build/cache/kernel-{name}';cache.mkdir(mode=0o700,parents=True,exist_ok=True)
- env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(cache)};cmd=[str(ROOT/'target/startup-build/bin/baseline'),'run','--tiered',str(PROGRAMS[name])]
+ env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(cache)};cmd=[str(ROOT/'target/startup-build/bin/baseline'),'run','--tiered',str(PROGRAMS[name])]
  for i in range(2):assert spawn(cmd,env,12,log=out/f'{name}.warm.{i}.log')['exit']==0
  receipt['rows'][name]={'perf':[]}
  for i in range(127):

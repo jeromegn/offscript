@@ -1,4 +1,4 @@
-name	area	ferro	v8_jitless	qjs	interp	ferro_over_v8	status	digest_match	node_jit	ferro_over_node	jitless_over_jit	node_warmup
+name	area	offscript	v8_jitless	qjs	interp	offscript_over_v8	status	digest_match	node_jit	offscript_over_node	jitless_over_jit	node_warmup
 string.long-toUpperCase/1k	strings	34120	-966	85218		1706.00	ok	yes	3074	11.10	0.01	
 intl.Collator-compare	intl	9167	-1113			458.36	qjs:error: 67cdaea71/scratchpad/sw9/work/intl.Collator-compare.qjs.op.5000.js:21:16) |     at <anonymous> (/tmp/claude-1000/	yes	136	67.34	0.15	
 math.asinh	numbers	511	26	518		19.43	ok	yes	115	4.44	0.23	
@@ -8,7 +8,7 @@ Error.message-read	exceptions	332	-15	80		16.60	ok	yes	-2	16.60	1.00	yes
 map.size	collections	332	23	420		14.31	ok	yes	36	9.25	0.65	yes
 typed.DataView.setFloat64	typedarrays	980	73	513		13.48	ok	yes	7	49.00	3.64	
 typed.Int16Array.fill	typedarrays	6204	546	1188		11.37	ok	yes	351	17.67	1.55	
-date.toLocaleDateString	dates	307225	28861	3172		10.65	ok	NO qjs=string:05/17/2024 v8=string:2024-05-17 ferro=string:2024-05-17	10723	28.65	2.69	yes
+date.toLocaleDateString	dates	307225	28861	3172		10.65	ok	NO qjs=string:05/17/2024 v8=string:2024-05-17 offscript=string:2024-05-17	10723	28.65	2.69	yes
 proxy.new	proxies	1541	152	1098		10.12	ok	yes	142	10.85	1.07	yes
 string.index/ascii	strings	200	-96	464		10.00	ok	yes	54	3.69	0.37	yes
 string.normalize-NFC/twobyte	strings	7689	775	54380		9.92	ok	yes	1200	6.41	0.65	
@@ -230,12 +230,12 @@ object.fromEntries	objects	5644	2546	6008		2.22	ok	yes	2386	2.37	1.07
 typed.Uint8Array.for-of-16	typedarrays	18228	8286	7885		2.20	ok	yes	222	82.12	37.33	
 typed.Uint16Array.new-16	typedarrays	1583	724	2326		2.19	ok	yes	373	4.24	1.94	
 array.from-map-fn	array	12856	5912	15422		2.17	ok	yes	4857	2.65	1.22	
-intl.toLocaleString-number	intl	251927	116111	1383		2.17	ok	NO qjs=string:7498.5 v8=string:7,498.5 ferro=string:7,498.5	95084	2.65	1.22	
+intl.toLocaleString-number	intl	251927	116111	1383		2.17	ok	NO qjs=string:7498.5 v8=string:7,498.5 offscript=string:7,498.5	95084	2.65	1.22	
 string.at/twobyte	strings	616	286	769		2.16	ok	yes	77	8.02	3.72	
 object.valueOf-coercion	objects	1020	474	745		2.15	ok	yes	261	3.91	1.81	
 gen.yield-star	generators	14867	6923	13202		2.15	ok	yes	1771	8.39	3.91	
 array.includes/num8	array	745	347	848		2.14	ok	yes	76	9.82	4.58	
-math.hypot	numbers	748	350	552		2.14	ok	NO qjs=number:1.0295630140987 v8=number:1.0295630140987002 ferro=number:1.0295630140987	181	4.14	1.94	
+math.hypot	numbers	748	350	552		2.14	ok	NO qjs=number:1.0295630140987 v8=number:1.0295630140987002 offscript=number:1.0295630140987	181	4.14	1.94	
 gen.for-of-3	generators	8019	3747	5010		2.14	ok	yes	932	8.61	4.02	
 typed.Uint16Array.write-read	typedarrays	717	337	718		2.13	ok	yes	8	35.85	16.85	
 proxy.has-trap	proxies	1165	546	1169		2.13	ok	yes	341	3.42	1.60	
@@ -274,7 +274,7 @@ math.sinh	numbers	503	264	504		1.90	ok	yes	143	3.53	1.85
 typed.BigInt64Array.write-read	typedarrays	924	486	766		1.90	ok	yes	-18	46.21	24.30	yes
 array.toSpliced	array	1345	710	1860		1.89	ok	yes	641	2.10	1.11	
 array.length-truncate	array	1614	854	1160		1.89	ok	yes	489	3.30	1.75	
-date.now	dates	1017	537	419		1.89	ok	NO qjs=number:1794360490015 v8=number:1794360490012 ferro=number:1794404106338	309	3.29	1.74	
+date.now	dates	1017	537	419		1.89	ok	NO qjs=number:1794360490015 v8=number:1794360490012 offscript=number:1794404106338	309	3.29	1.74	
 array.sort-comparator/num8	array	7404	3930	11733		1.88	ok	yes	2978	2.49	1.32	
 array.sort-default/str100	array	191410	101687	96344		1.88	ok	yes	102024	1.88	1.00	
 string.iterate/twobyte	strings	28717	15289	20717		1.88	ok	yes	1805	15.91	8.47	
@@ -349,7 +349,7 @@ math.fround	numbers	331	218	403		1.52	ok	yes	11	16.55	10.88
 math.tan	numbers	493	324	500		1.52	ok	yes	104	4.73	3.11	
 number.isNaN	numbers	421	276	402		1.52	ok	yes	8	21.05	13.82	
 symbol.toPrimitive	symbols	666	437	542		1.52	ok	yes	232	2.88	1.89	
-math.random	numbers	409	273	371		1.50	ok	NO qjs=number:0.9057798661724823 v8=number:0.19165560895889955 ferro=number:0.4795405977186026	174	2.35	1.57	
+math.random	numbers	409	273	371		1.50	ok	NO qjs=number:0.9057798661724823 v8=number:0.19165560895889955 offscript=number:0.4795405977186026	174	2.35	1.57	
 array.filter	array	3813	2562	10719		1.49	ok	yes	448	8.52	5.72	
 object.literal-3	objects	278	187	2087		1.49	ok	yes	42	6.69	4.50	
 object.computed-write	objects	461	309	540		1.49	ok	yes	174	2.65	1.78	
@@ -438,7 +438,7 @@ array.entries-iterate	array	5015	4820	12316		1.04	ok	yes	522	9.60	9.23
 object.megamorphic-8	objects	290	278	80		1.04	ok	yes	46	6.29	6.03	
 call.new-Function	calls	30634	29483	31676		1.04	ok	yes	9322	3.29	3.16	
 async.call-return	async	735	707	5503		1.04	ok	yes	96	7.69	7.39	
-Error.stack-read	exceptions	587	566	422		1.04	ok	NO qjs=string:    at bench (/tmp/claude-1000/-data-src v8=string:Error: x ferro=string:Error: x	444	1.32	1.27	
+Error.stack-read	exceptions	587	566	422		1.04	ok	NO qjs=string:    at bench (/tmp/claude-1000/-data-src v8=string:Error: x offscript=string:Error: x	444	1.32	1.27	
 array.reduce	array	2233	2157	6588		1.03	ok	yes	69	32.20	31.11	
 string.fromCodePoint	strings	781	767	677		1.02	ok	yes	70	11.20	11.01	
 string.concat-plus-number	strings	610	600	956		1.02	ok	yes	406	1.50	1.48	
@@ -518,7 +518,7 @@ syntax.let-block-closure	syntax	276	534	2880		0.52	ok	yes	142	1.94	3.75
 typed.Float64Array.new-16	typedarrays	1638	3242	2325		0.51	ok	yes	3033	0.54	1.07	
 call.direct	calls	200	399	541		0.50	ok	yes	9	10.00	19.93	yes
 typed.BigInt64Array.new-16	typedarrays	1633	3261	2338		0.50	ok	yes	3005	0.54	1.09	
-date.toString	dates	4515	9347	5683		0.48	ok	NO qjs=string:Fri May 17 2024 13:45:30 GMT-0400 v8=string:Fri May 17 2024 13:45:30 GMT-0400 (Easte ferro=string:Fri May 17 2024 13:45:30 GMT-0400 (EDT)	9385	0.48	1.00	
+date.toString	dates	4515	9347	5683		0.48	ok	NO qjs=string:Fri May 17 2024 13:45:30 GMT-0400 v8=string:Fri May 17 2024 13:45:30 GMT-0400 (Easte offscript=string:Fri May 17 2024 13:45:30 GMT-0400 (EDT)	9385	0.48	1.00	
 object.literal-computed-key	objects	779	1709	1378		0.46	ok	yes	1597	0.49	1.07	
 typed.ArrayBuffer.new-64	typedarrays	1370	2967	1463		0.46	ok	yes	2702	0.51	1.10	
 object.integer-keys-enumerate	objects	756	1667	5448		0.45	ok	yes	1330	0.57	1.25	
@@ -541,10 +541,10 @@ throw-catch-Error	exceptions	3736	20610	9670		0.18	ok	yes	21578	0.17	0.96
 arith.bitops	numbers	24	157	315		0.15	ok	yes	-5	1.20	7.83	yes
 Error.new	exceptions	1996	15790	9591		0.13	ok	yes	16353	0.12	0.97	
 TypeError.new	exceptions	1997	15455	9342		0.13	ok	yes	16474	0.12	0.94	
-error-from-builtin	exceptions	5948	54724	10226		0.11	ok	NO qjs=[object Error]:cannot read property 'x' of null v8=[object Error]:Cannot read properties of null (reading 'x') ferro=[object Error]:Cannot read property of null or undefined	56790	0.10	0.96	
+error-from-builtin	exceptions	5948	54724	10226		0.11	ok	NO qjs=[object Error]:cannot read property 'x' of null v8=[object Error]:Cannot read properties of null (reading 'x') offscript=[object Error]:Cannot read property of null or undefined	56790	0.10	0.96	
 arith.int-add-mul	numbers	17	226	235		0.09	ok	yes	139	0.14	1.62	
 syntax.labelled-break	syntax	73	881	1841		0.08	ok	yes	45	1.62	19.55	
 arith.float-mul-add	numbers	4	309	154		0.06	ok	yes	-11	1.00	15.43	yes
-typed.TextEncoder.encode	typedarrays		4905				host API, by design: qjs:error: scratchpad/sw9/work/typed.TextEncoder.encode.qjs.op.100000.js:21:16) |     at <anonymous> (/tmp/claude-1000/-data;ferro:error: error encountered TextEncoder | error: guest execution; output: : error while executing at wasm backtrace: |     	yes	4094		1.20	
-typed.TextDecoder.decode	typedarrays		4928				host API, by design: qjs:error: scratchpad/sw9/work/typed.TextDecoder.decode.qjs.op.100000.js:21:16) |     at <anonymous> (/tmp/claude-1000/-data;ferro:error: error encountered TextDecoder | error: guest execution; output: : error while executing at wasm backtrace: |     	yes	1219		4.04	
-typed.structuredClone-object	typedarrays		14004				host API, by design: qjs:error: hpad/sw9/work/typed.structuredClone-object.qjs.op.20000.js:22:37) |     at <anonymous> (/tmp/claude-1000/-data-sr;ferro:error: error encountered structuredClone | error: guest execution; output: : error while executing at wasm backtrace: | 	yes	12673		1.11	
+typed.TextEncoder.encode	typedarrays		4905				host API, by design: qjs:error: scratchpad/sw9/work/typed.TextEncoder.encode.qjs.op.100000.js:21:16) |     at <anonymous> (/tmp/claude-1000/-data;offscript:error: error encountered TextEncoder | error: guest execution; output: : error while executing at wasm backtrace: |     	yes	4094		1.20	
+typed.TextDecoder.decode	typedarrays		4928				host API, by design: qjs:error: scratchpad/sw9/work/typed.TextDecoder.decode.qjs.op.100000.js:21:16) |     at <anonymous> (/tmp/claude-1000/-data;offscript:error: error encountered TextDecoder | error: guest execution; output: : error while executing at wasm backtrace: |     	yes	1219		4.04	
+typed.structuredClone-object	typedarrays		14004				host API, by design: qjs:error: hpad/sw9/work/typed.structuredClone-object.qjs.op.20000.js:22:37) |     at <anonymous> (/tmp/claude-1000/-data-sr;offscript:error: error encountered structuredClone | error: guest execution; output: : error while executing at wasm backtrace: | 	yes	12673		1.11	

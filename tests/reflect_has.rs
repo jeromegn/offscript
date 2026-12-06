@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn reflect_has_and_in_preserve_keys_prototypes_and_exotic_indices() {

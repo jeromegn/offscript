@@ -1,14 +1,14 @@
-//! The `name` section of the Wasm Ferroscript emits.
+//! The `name` section of the Wasm Offscript emits.
 //!
 //! The text format names every block, `if` and local, and the encoder turns
 //! those identifiers into the name section. Wasmtime reads only the module and
 //! function names (for backtraces); it reads local names only for native debug
-//! info, which Ferroscript does not enable, and ignores labels. Labels and
+//! info, which Offscript does not enable, and ignores labels. Labels and
 //! locals are mostly machine-generated (`$fs_control_N` from the exception
 //! adapter, `$temp-N`, the JS function ABI's `$scope`/`$this`/`$meta`) and were
 //! about 40% of the minimal program. By default only those two subsections are
 //! dropped; module, function, type, field, global and tag names stay.
-//! `FERROSCRIPT_WASM_NAMES=all` keeps every name, for reading the output with a
+//! `OFFSCRIPT_WASM_NAMES=all` keeps every name, for reading the output with a
 //! disassembler. Runtime/whole-program images additionally omit global and
 //! data-segment debug names; script units keep them for relocation diagnostics.
 use anyhow::{Context, Result, ensure};
@@ -18,9 +18,9 @@ use wasmparser::BinaryReader;
 const LOCAL_NAMES: u8 = 2;
 const LABEL_NAMES: u8 = 3;
 
-/// Whether to emit every name (`FERROSCRIPT_WASM_NAMES=all`).
+/// Whether to emit every name (`OFFSCRIPT_WASM_NAMES=all`).
 pub(crate) fn keep_all() -> bool {
-    std::env::var_os("FERROSCRIPT_WASM_NAMES").is_some_and(|value| value == "all")
+    std::env::var_os("OFFSCRIPT_WASM_NAMES").is_some_and(|value| value == "all")
 }
 
 /// Drop local and label names from an encoded module, unless all names are
@@ -253,7 +253,7 @@ fn vlq(out: &mut String, value: i64) {
 /// each function whose Wasm name is a key of `sites` (or a derived name of
 /// one) gets `@<script>.<start>` appended in the name section, `<script>`
 /// indexing the scripts the module name lists
-/// (`ferroscript:<hash>.<length>+...`, hash in hexadecimal) and `<start>`
+/// (`offscript:<hash>.<length>+...`, hash in hexadecimal) and `<start>`
 /// being the UTF-16 offset of the function's text. Only the name section
 /// changes; a module without sites, or without a name section, is returned
 /// as it is.
@@ -371,7 +371,7 @@ pub(crate) fn locate_batch_frames(
     let mut payload = Vec::with_capacity(subsections.len() + 64 + located * 8);
     leb(&mut payload, 4);
     payload.extend_from_slice(b"name");
-    let mut module_name = String::from("ferroscript:");
+    let mut module_name = String::from("offscript:");
     for (index, (hash, length)) in scripts.iter().enumerate() {
         if index > 0 {
             module_name.push('+');

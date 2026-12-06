@@ -72,7 +72,7 @@ Presence and instruction measurements use the saved exact-a7789ecf CLI built
 with scripts/agent-cargo.sh. Warm page means shared-bench/page.js, tiered mode,
 default threshold. Compilation is excluded. Sampled peak RssAnon is a lower
 bound. benchmarks/web-builtins/presence.py retains raw paired measurements;
-benchmarks/web-crypto/throughput.py uses N-minus-zero drivers for Node and Ferro.
+benchmarks/web-crypto/throughput.py uses N-minus-zero drivers for Node and Offscript.
 
 ## Group 1 result
 
@@ -97,7 +97,7 @@ The +3,552 live bytes include global property/shape layout changes, not just
 four descriptors. Host callback setup is idempotent, avoiding duplicate Func
 allocations when both unit instantiation and dynamic code are enabled.
 
-| Operation | Ferro instructions/call | Node instructions/call | Ferro CPU microseconds/call | Node CPU microseconds/call |
+| Operation | Offscript instructions/call | Node instructions/call | Offscript CPU microseconds/call | Node CPU microseconds/call |
 |---|---:|---:|---:|---:|
 | getRandomValues, 16 bytes | 3,571 | 15,272 | 0.218 | 1.844 |
 | getRandomValues, 65,536 bytes | 599,657 | 144,222 | 65.900 | 11.710 |
@@ -174,10 +174,10 @@ advisory is patched for the selected version. Cargo add/fetch updated the lock
 and local registry cache; no crate sources were vendored or copied.
 
 Node 24.16.0 calls the non-extractable export error InvalidAccessException;
-Ferroscript uses the specified InvalidAccessError. Pinned-Node stdout normalizes
+Offscript uses the specified InvalidAccessError. Pinned-Node stdout normalizes
 that documented name difference; an engine-only assertion verifies the exact
 standard name. Node also uses different own-property order on HMAC algorithm
-and JWK objects; Ferroscript follows Web IDL dictionary conversion order.
+and JWK objects; Offscript follows Web IDL dictionary conversion order.
 
 Group 2 measured inclusion (nine alternating pairs):
 
@@ -195,7 +195,7 @@ The final startup has no operator instance or intrinsic bundle until use.
 The RSS decrease is sampled/layout evidence, not a claim of reduced live data.
 [Raw presence](web-crypto/digest-mac-presence.json).
 
-| Operation | Ferro instructions/call | Node instructions/call | Ferro CPU us/call | Node CPU us/call |
+| Operation | Offscript instructions/call | Node instructions/call | Offscript CPU us/call | Node CPU us/call |
 |---|---:|---:|---:|---:|
 | SHA-256 digest, 64 bytes | 17,412 | 53,474 | 1.269 | 16.925 |
 | SHA-256 digest, 1 KiB | 20,444 | 56,258 | 1.757 | 17.416 |
@@ -208,7 +208,7 @@ cost, dominated by public/native dispatch, normalization and promise handling;
 the differential between 64 bytes and 1 KiB is about 3.16 instructions/byte.
 Large digests expose memory-copy/allocator cost: lower instructions here do not
 imply lower time than Node. Node also pays asynchronous worker scheduling;
-Ferroscript blocks the caller as documented. The final JWK-only policy fix does
+Offscript blocks the caller as documented. The final JWK-only policy fix does
 not affect these digest/sign paths. [Raw throughput](web-crypto/digest-mac-throughput.json).
 
 WPT: digest 116/116; HMAC sign/verify 57/65 (eight setup cases require ECDSA,
@@ -337,7 +337,7 @@ minor/major fault counts are retained in the raw samples.
 Sampled RSS differences are layout/measurement evidence, not a live-data saving.
 [Raw presence](web-crypto/aes-presence.json).
 
-| Operation | Ferro instructions/call | Node instructions/call | Ferro CPU us/call | Node CPU us/call |
+| Operation | Offscript instructions/call | Node instructions/call | Offscript CPU us/call | Node CPU us/call |
 |---|---:|---:|---:|---:|
 | AES-GCM 1 KiB | 31,582.249 | 80,777.708 | 2.265 | 19.499 |
 | AES-GCM 1 MiB | 2,616,899.480 | 2,064,407.270 | 1,029.200 | 608.900 |
@@ -545,7 +545,7 @@ runtime's text section; host executable code is accounted separately at the end.
 Heap changes include compiler-generated private metadata layout, not secret
 state. [Raw presence](web-crypto/curves-presence.json).
 
-| Operation | Ferro instructions/call | Node instructions/call | Ferro CPU us/call | Node CPU us/call |
+| Operation | Offscript instructions/call | Node instructions/call | Offscript CPU us/call | Node CPU us/call |
 |---|---:|---:|---:|---:|
 | ECDSA P-256 sign, 32 bytes | 913,728.485 | 349,192.387 | 72.850 | 48.080 |
 | ECDSA P-256 verify, 32 bytes | 2,764,053.559 | 829,926.684 | 238.200 | 73.560 |
@@ -700,7 +700,7 @@ methods schedule worker work; the engine performs work synchronously and queues
 promise settlement. A 100 MiB digest blocks this engine's event loop throughout
 snapshotting and hashing. It also requires an independent 100 MiB input copy.
 There is no host work queue or completed-request registry.
-| Operation | Ferro instructions | Node instructions | Ferro CPU us | Node CPU us |
+| Operation | Offscript instructions | Node instructions | Offscript CPU us | Node CPU us |
 |---|---:|---:|---:|---:|
 | random16 | 3,235.4 | 15,358.8 | 0.183 | 1.844 |
 | random65536 | 598,768.1 | 139,287.6 | 66.710 | 10.620 |
@@ -874,7 +874,7 @@ owns `crypto`, `Crypto`, `CryptoKey`, `SubtleCrypto`, the precompiled prelude,
 and the `fs_web_crypto_` kernel. Its existing option and Cargo feature govern
 eligibility; Clone, Exceptions and Codecs are private native dependencies and
 do not expose disabled public globals. The engine installs the nullable
-`ferroscript.crypto.host` capability when that export is present; missing host
+`offscript.crypto.host` capability when that export is present; missing host
 capability continues to omit the API. Shared/raw runtime prelude selection
 retains the existing option-based behavior.
 
@@ -924,7 +924,7 @@ The merged GCM remeasurement uses the same 24-case driver, three warm
 N-minus-zero samples per case on CPU 16. Cells are instructions / CPU us per
 call. The hardware selection is unchanged; no primitive or crate is patched.
 
-| Bytes | Operation | IV | Tag bits | Ferro | Node 24.16.0 |
+| Bytes | Operation | IV | Tag bits | Offscript | Node 24.16.0 |
 |---:|---|---:|---:|---:|---:|
 | 1,024 | encrypt | 12 | 128 | 45,865 / 3.467 | 103,221 / 21.262 |
 | 1,024 | decrypt | 12 | 128 | 46,235 / 3.574 | 106,524 / 21.733 |
@@ -1171,7 +1171,7 @@ Shared-runtime corpus behavior is unchanged by that private-state compaction.
 ## Build cost and runtime memory (2026-11-15 UTC)
 
 The RustCrypto adapters and store-owned key implementation now compile in
-`crates/crypto-host`, an optional `ferroscript-crypto-host` path dependency.
+`crates/crypto-host`, an optional `offscript-crypto-host` path dependency.
 `src/web_crypto.rs` keeps the engine's Wasm/JavaScript membrane, registry
 configuration and capability registration. The existing public Rust embedding
 API and host contract are unchanged. The path crate follows `intl-host`'s
@@ -1216,12 +1216,12 @@ For the precise comparison, the new packages' `compiler-artifact` and
 `build-script-executed` JSON records identify their exact output/fingerprint/
 build directories. Only those versions' artifacts and the host crate's
 incremental directory were removed, then the wrapper ran
-`clean --profile test262 -p ferroscript`. The existing versions were preserved.
+`clean --profile test262 -p offscript`. The existing versions were preserved.
 All 62 selected new external packages plus the local host crate were rebuilt
 (`fresh=false`); three metadata-only/platform-conditional packages have no
 Linux build output. The target remained this worktree's ordinary `target/`.
 The proof built **all default binaries**, with a 900 s timeout, no
-`FERROSCRIPT_AGENT_BUILD_MEMORY_MAX` and no `CARGO_BUILD_JOBS` override.
+`OFFSCRIPT_AGENT_BUILD_MEMORY_MAX` and no `CARGO_BUILD_JOBS` override.
 
 The expensive new work was in the **engine library rustc invocation**, not a
 single dependency: 2,423.2 MiB at b254f2dc, versus main's 2,182.1 MiB.
@@ -1284,7 +1284,7 @@ the engine library from its CLI; peaks are MiB.
 | 1 | engine lib / 2,182.1 | engine lib / 2,423.2 | engine lib / 2,215.8 |
 | 2 | jawsm / 2,046.8 | jawsm / 2,065.6 | jawsm / 2,062.3 |
 | 3 | cranelift_codegen / 1,196.1 | cranelift_codegen / 1,103.3 | cranelift_codegen / 1,101.0 |
-| 4 | wasmtime / 634.7 | CLI / 520.6 | ferroscript_crypto_host / 671.4 |
+| 4 | wasmtime / 634.7 | CLI / 520.6 | offscript_crypto_host / 671.4 |
 | 5 | CLI / 504.0 | wasmtime / 518.9 | wasmtime / 536.0 |
 | 6 | wasmtime_internal_cranelift / 483.6 | wasmtime_internal_cranelift / 365.4 | CLI / 504.6 |
 | 7 | js / 308.9 | navier / 331.0 | wasmtime_internal_cranelift / 359.2 |

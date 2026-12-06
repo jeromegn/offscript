@@ -3,7 +3,7 @@
 | % of samples | object | symbol |
 | ---: | --- | --- |
 | 11.04 | Wasm | `fs_call_scalar_explicit` |
-| 4.79 | ferroscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
+| 4.79 | offscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
 | 4.60 | Wasm | `variablemap_get` |
 | 4.01 | Wasm | `fs_read_named_property` |
 | 3.15 | Wasm | `fs_get_property_value_walk` |

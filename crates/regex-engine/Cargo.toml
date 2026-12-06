@@ -2,7 +2,7 @@
 # module. Build it with scripts/build-regex-engine.sh, which writes
 # src/regex_engine.wasm; see docs/regexp-engine.md.
 [package]
-name = "ferroscript-regex-engine"
+name = "offscript-regex-engine"
 version = "0.1.0"
 edition = "2024"
 publish = false

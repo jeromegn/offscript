@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn map_and_set_storage_ignores_mutable_array_prototype_slots_and_push() {

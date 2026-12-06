@@ -7,9 +7,9 @@ unchanged. It is not a promotion of the rejected prepared-capsule experiment.
 
 ## Policy and total-cost hypothesis
 
-`FERROSCRIPT_LAZY_COALESCE=1` requests a process-level policy, captured once on
+`OFFSCRIPT_LAZY_COALESCE=1` requests a process-level policy, captured once on
 first use like the existing Full-tier override. Any explicit
-`FERROSCRIPT_LAZY_BATCH_BYTES` environment setting disables that request,
+`OFFSCRIPT_LAZY_BATCH_BYTES` environment setting disables that request,
 including an explicit 65536. Both identity and grouping consult the same stable
 selector and the caller's actual `LazyOptions.batch_bytes`; a programmatic
 nondefault size always disables the policy for that program. Changing the
@@ -32,7 +32,7 @@ decoding and unselected cache loading, so this fallback can still hit its cache.
 The selected groups become one group, retaining every original function ID,
 source interval, free binding and stub. That group compiles with the engine's
 Full tier. Every other program keeps its existing groups and quick compiler
-behavior. `FERROSCRIPT_LAZY_TIER=full` still explicitly requests Full for every
+behavior. `OFFSCRIPT_LAZY_TIER=full` still explicitly requests Full for every
 program, including ineligible ones.
 
 Full-selected batches also retain the guarded loop-global readers described in

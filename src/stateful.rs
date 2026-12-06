@@ -30,8 +30,8 @@ fn capture_inner(
     let engine = host::engine(true)?;
     let module = wasmtime::Module::new(&engine, &artifact.wasm)?;
     let (mut store, instance) = host::initialize(&engine, &module, true)?;
-    let step = instance.get_typed_func::<f64, f64>(&mut store, "ferroscript.benchmark")?;
-    let inspect = instance.get_typed_func::<f64, f64>(&mut store, "ferroscript.inspect")?;
+    let step = instance.get_typed_func::<f64, f64>(&mut store, "offscript.benchmark")?;
+    let inspect = instance.get_typed_func::<f64, f64>(&mut store, "offscript.inspect")?;
     let mut current = 0;
     let mut snapshots = Vec::new();
     for &frame in frames {

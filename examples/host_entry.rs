@@ -2,7 +2,7 @@
 #[path = "tier0/support.rs"]
 mod support;
 use anyhow::{Result, ensure};
-use ferroscript::{
+use offscript::{
     embedding,
     units::{self, Variant},
 };
@@ -60,7 +60,7 @@ fn command(store: &mut Store<Host>, source: &str) -> Result<wasmtime::Func> {
     embedding::link_script_unit(store, &unit, &module)
 }
 fn main() -> Result<()> {
-    ferroscript::target::on_compiler_thread("host-entry", |_| run())
+    offscript::target::on_compiler_thread("host-entry", |_| run())
 }
 
 #[inline(never)]
@@ -127,7 +127,7 @@ fn measure(pmu: &Instructions, name: &str, iterations: usize, mut op: impl FnMut
 fn run() -> Result<()> {
     use anyhow::Context;
     let epoch = std::env::var_os("HOST_EPOCH").is_some();
-    let mut config = ferroscript::runtime_config();
+    let mut config = offscript::runtime_config();
     let fuel = std::env::var_os("HOST_FUEL").is_some();
     config.epoch_interruption(epoch).consume_fuel(fuel);
     let engine = Engine::new(&config).map_err(error)?;
@@ -140,7 +140,7 @@ fn run() -> Result<()> {
     if epoch {
         s.epoch_deadline_callback(|_| Ok(wasmtime::UpdateDeadline::Continue(1)));
     }
-    ferroscript::configure_gc_heap(&mut s);
+    offscript::configure_gc_heap(&mut s);
     let rt = linker.instantiate(&mut s, &module).map_err(error)?;
     embedding::enable_dynamic(&mut s, rt, Variant::Browser, Default::default())?;
     rt.get_typed_func::<(), ()>(&mut s, "func/fs_runtime_start")
@@ -154,7 +154,7 @@ fn run() -> Result<()> {
     let mut out = [Val::null_any_ref()];
     let init = command(
         &mut s,
-        "function __ferroJobs(){__fsDrain()} function listener(){return 7} listener;",
+        "function __offscriptJobs(){__fsDrain()} function listener(){return 7} listener;",
     )?;
     init.call(&mut s, &[], &mut out).map_err(error)?;
     fn listener(s: &mut Store<Host>, rt: Instance) -> Result<Val> {
@@ -256,7 +256,7 @@ fn run() -> Result<()> {
             if epoch {
                 other.epoch_deadline_callback(|_| Ok(wasmtime::UpdateDeadline::Continue(1)));
             }
-            ferroscript::configure_gc_heap(&mut other);
+            offscript::configure_gc_heap(&mut other);
             let instance = linker.instantiate(&mut other, &module).map_err(error)?;
             embedding::enable_dynamic(&mut other, instance, Variant::Browser, Default::default())?;
             instance
@@ -271,7 +271,7 @@ fn run() -> Result<()> {
                 .map_err(error)?;
             if split {
                 let before = pmu.read();
-                wasmtime::ferroscript::prepare_realm_transfers(&mut other, instance)
+                wasmtime::offscript::prepare_realm_transfers(&mut other, instance)
                     .map_err(error)?;
                 eprintln!("prepare-bank: {} instructions", pmu.read() - before);
             }

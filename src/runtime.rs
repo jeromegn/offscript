@@ -88,10 +88,10 @@ mod tests {
                     "--ignored",
                     "--nocapture",
                 ])
-                .env("FERROSCRIPT_PRECOMPILE_TEST", profile)
-                .env("FERROSCRIPT_CACHE_DIR", root.join(profile))
-                .env("FERROSCRIPT_PRECOMPILED_DIR", root.join("absent"))
-                .env_remove("FERROSCRIPT_TEST262_CACHE_DIR")
+                .env("OFFSCRIPT_PRECOMPILE_TEST", profile)
+                .env("OFFSCRIPT_CACHE_DIR", root.join(profile))
+                .env("OFFSCRIPT_PRECOMPILED_DIR", root.join("absent"))
+                .env_remove("OFFSCRIPT_TEST262_CACHE_DIR")
                 .output()
                 .unwrap();
             assert!(
@@ -112,7 +112,7 @@ mod tests {
     #[ignore = "isolated child cache; invoked by roundtrip test"]
     fn precompiled_private_child() {
         COUNT_COMPILES.store(true, std::sync::atomic::Ordering::Relaxed);
-        let profile = std::env::var("FERROSCRIPT_PRECOMPILE_TEST").unwrap();
+        let profile = std::env::var("OFFSCRIPT_PRECOMPILE_TEST").unwrap();
         crate::set_wat_text(false);
         let mut config = crate::engine_profile(if profile == "bowser" {
             crate::Profile::Browser
@@ -187,7 +187,7 @@ mod tests {
         wrong.consume_fuel(true);
         assert!(!is_precompiled(&Engine::new(&wrong).unwrap(), &targets));
         let cache =
-            PathBuf::from(std::env::var_os("FERROSCRIPT_CACHE_DIR").unwrap()).join("runtimes");
+            PathBuf::from(std::env::var_os("OFFSCRIPT_CACHE_DIR").unwrap()).join("runtimes");
         // A host that used only ordinary page loads has no receipt yet.
         for entry in std::fs::read_dir(&cache).unwrap().flatten() {
             if entry

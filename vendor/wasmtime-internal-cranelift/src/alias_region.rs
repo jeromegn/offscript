@@ -190,7 +190,7 @@ enum AliasRegionKey {
     /// An access of an exception object's tag-defined word.
     GcExnTagDefined,
 
-    /// Ferroscript: a byte of the generational collector's card table, which
+    /// Offscript: a byte of the generational collector's card table, which
     /// only the write barrier's stores touch.
     GcCardTable,
 }
@@ -1288,7 +1288,7 @@ where
         introducer
     }
 
-    /// Ferroscript: the alias region of the generational collector's card
+    /// Offscript: the alias region of the generational collector's card
     /// table.
     pub fn gc_card_table_region(&mut self, func: &mut ir::Function) -> ir::AliasRegion {
         self.region(func, AliasRegionKey::GcCardTable)

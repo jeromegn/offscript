@@ -74,7 +74,7 @@ Epoch and call hooks in Wasmtime 50 receive `StoreHookState`, which provides
 `AsContext` but deliberately does not provide `AsContextMut`. Safe hook code
 cannot mutate Wasm state, collect this Store, or reenter Wasm. This is also
 why a shared adapter can read its integer dispatch channel as its first Wasm
-operation. The emitted unit declares `ferroscript.non-reentrant-entries.v1`;
+operation. The emitted unit declares `offscript.non-reentrant-entries.v1`;
 guest-debug hooks with mutable Store access, and collector prologues outside
 the three supported moving collectors, are rejected for that ABI. Compiling
 without scalar call-argument optimization retains the general entry path.
@@ -89,7 +89,7 @@ analysis is not a validator.
 
 A runtime manifest records the proven exported functions (manifest version
 11). A unit emits packed function-import indices in the custom section
-`ferroscript.non-collecting-imports.v1`. These are requirements, not trusted
+`offscript.non-collecting-imports.v1`. These are requirements, not trusted
 assertions about an arbitrary import. Instantiation checks each actual
 callee's compiled proof flag. Host functions and component trampolines have
 flag zero. A collecting replacement or host substitution is rejected before
@@ -174,8 +174,8 @@ emitted-code changes from the upstream exception-table cache-key fix.
 
 | Metric | Original base | Final candidate | Change |
 | --- | ---: | ---: | ---: |
-| Ferro compile instructions | 62,151,672,088 | 53,439,795,739 | -14.02% |
-| Ferro compile CPU (s) | 7.294 | 7.273 | -0.29% |
+| Offscript compile instructions | 62,151,672,088 | 53,439,795,739 | -14.02% |
+| Offscript compile CPU (s) | 7.294 | 7.273 | -0.29% |
 | Wasmtime compile instructions | 127,722,456,218 | 105,525,814,298 | -17.38% |
 | Wasmtime compile CPU (s) | 10.984 | 9.067 | -17.45% |
 | Wasm bytes | 12,639,865 | 11,851,248 | -6.24% |

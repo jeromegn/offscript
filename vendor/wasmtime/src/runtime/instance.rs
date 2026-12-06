@@ -170,23 +170,23 @@ impl Instance {
         })
     }
 
-    /// Ferroscript needs to charge retained instances even if active segment
+    /// Offscript needs to charge retained instances even if active segment
     /// initialization traps. `allocated` becomes true exactly when the VM
     /// instance has entered the Store; import mismatches never set it.
     #[doc(hidden)]
-    pub fn ferroscript_new(mut store:impl AsContextMut,module:&Module,imports:&[Extern],allocated:&mut bool)->Result<Instance> {
+    pub fn offscript_new(mut store:impl AsContextMut,module:&Module,imports:&[Extern],allocated:&mut bool)->Result<Instance> {
         *allocated=false;
         let mut store=store.as_context_mut();
         store.0.validate_sync_call()?;
         let imports=Self::typecheck_externs(store.0,module,imports)?;
-        let counts=store.0.ferroscript_resource_count_snapshot();
+        let counts=store.0.offscript_resource_count_snapshot();
         let outcome={
             let (mut limiter,store)=store.0.resource_limiter_and_store_opaque();
             // SAFETY: typecheck_externs validated every same-Store import.
             vm::assert_ready(unsafe {Self::new_raw(store,limiter.as_mut(),module,imports.as_ref())})
         };
         let (instance,needs_startup)=match outcome {Ok(value)=>value,Err(error)=>{
-            store.0.ferroscript_rollback_unallocated_counts(counts);return Err(error);
+            store.0.offscript_rollback_unallocated_counts(counts);return Err(error);
         }};
         *allocated=true;
         if needs_startup {instance.start_raw(&mut store)?;}
@@ -199,7 +199,7 @@ impl Instance {
     /// private import, so its definition has exactly the instance's lifetime.
     #[cfg(feature = "gc")]
     #[doc(hidden)]
-    pub fn ferroscript_new_with_i32_imports(
+    pub fn offscript_new_with_i32_imports(
         mut store: impl AsContextMut,
         module: &Module,
         externs: &[Extern],
@@ -297,7 +297,7 @@ impl Instance {
             }
         }
 
-        let counts = store.0.ferroscript_resource_count_snapshot();
+        let counts = store.0.offscript_resource_count_snapshot();
         let outcome = {
             let (mut limiter, store) = store.0.resource_limiter_and_store_opaque();
             // SAFETY: all imports were validated. Move their stable backing
@@ -307,7 +307,7 @@ impl Instance {
         let (instance, needs_startup) = match outcome {
             Ok(value) => value,
             Err(error) => {
-                store.0.ferroscript_rollback_unallocated_counts(counts);
+                store.0.offscript_rollback_unallocated_counts(counts);
                 return Err(error);
             }
         };

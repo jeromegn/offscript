@@ -3,7 +3,7 @@
 //! separately. The bounded native cache models an embedding host, not CLI disk
 //! caching; no native artifact is deserialized and no guest state is shared.
 use anyhow::{Result, ensure};
-use ferroscript::{
+use offscript::{
     embedding,
     lazy::LazyOptions,
     units::{self, Variant},
@@ -33,10 +33,10 @@ struct Host {
     native_ms: f64,
 }
 impl embedding::Host for Host {
-    fn ferroscript(&self) -> &embedding::State {
+    fn offscript(&self) -> &embedding::State {
         &self.state
     }
-    fn ferroscript_mut(&mut self) -> &mut embedding::State {
+    fn offscript_mut(&mut self) -> &mut embedding::State {
         &mut self.state
     }
     fn runtime_charge(&mut self, _: usize) -> wasmtime::Result<()> {
@@ -144,7 +144,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>> {
         .map_err(error)?;
     Ok(linker)
 }
-fn main() -> Result<()> { ferroscript::with_guest_stack(measure) }
+fn main() -> Result<()> { offscript::with_guest_stack(measure) }
 fn cpu_ms() -> f64 {
     let mut time = std::mem::MaybeUninit::<[i64; 2]>::uninit();
     unsafe extern "C" { fn clock_gettime(clock: i32, time: *mut [i64; 2]) -> i32; }
@@ -156,8 +156,8 @@ fn measure() -> Result<()> {
     let paths: Vec<String> = serde_json::from_str(&std::fs::read_to_string(&args[1])?)?;
     let sources: Vec<_> = paths.iter().map(std::fs::read_to_string).collect::<std::io::Result<_>>()?;
     let visits: usize = args.get(3).map(|s| s.parse()).transpose()?.unwrap_or(1);
-    ferroscript::set_wat_text(false);
-    let mut config = ferroscript::runtime_config();
+    offscript::set_wat_text(false);
+    let mut config = offscript::runtime_config();
     config.compiler_inlining(wasmtime::Inlining::No);
     let engine = Engine::new(&config).map_err(error)?;
     let ready = Instant::now();
@@ -179,12 +179,12 @@ fn measure() -> Result<()> {
         return Ok(());
     }
     let mut options = LazyOptions { batch_bytes: 1024, ..Default::default() };
-    if args[2] == "adaptive" { options.batch_policy = ferroscript::lazy::BatchPolicy::Adaptive { target_batches: 64, max_bytes: 128*1024 }; }
+    if args[2] == "adaptive" { options.batch_policy = offscript::lazy::BatchPolicy::Adaptive { target_batches: 64, max_bytes: 128*1024 }; }
     if args[2] == "profiled" {
-        options.batch_policy = ferroscript::lazy::BatchPolicy::Profiled { hot_bytes: 32*1024 };
-        options.batch_profile = Some(Arc::new(serde_json::from_slice(&std::fs::read(std::env::var("FERROSCRIPT_BATCH_PROFILE")?)?)?));
+        options.batch_policy = offscript::lazy::BatchPolicy::Profiled { hot_bytes: 32*1024 };
+        options.batch_profile = Some(Arc::new(serde_json::from_slice(&std::fs::read(std::env::var("OFFSCRIPT_BATCH_PROFILE")?)?)?));
     }
-    let mut learned = ferroscript::lazy::EagerProfile::default();
+    let mut learned = offscript::lazy::EagerProfile::default();
     let native_cache = Arc::new(Mutex::new(NativeCache::default()));
     let mut prepared = Vec::new();
     let mut expected = None;
@@ -256,7 +256,7 @@ fn measure() -> Result<()> {
         let cache = native_cache.lock().unwrap();
         let profile = host.state.take_lazy_eager_profile();
         learned.merge(&profile);
-        if let Ok(path) = std::env::var("FERROSCRIPT_BATCH_PROFILE_OUT") { std::fs::write(path, serde_json::to_vec(&learned)?)?; }
+        if let Ok(path) = std::env::var("OFFSCRIPT_BATCH_PROFILE_OUT") { std::fs::write(path, serde_json::to_vec(&learned)?)?; }
         println!("{}", json!({"complete":visit,"elapsed_ms":start.elapsed().as_secs_f64()*1e3,"cpu_ms":cpu_ms()-cpu,
             "native_hits":host.hits,"native_misses":host.misses,"native_ms":host.native_ms,"digest":digest,
             "cache_entries":cache.modules.len(),"cache_bytes":cache.bytes,

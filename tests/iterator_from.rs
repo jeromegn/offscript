@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn iterator_intrinsic_and_from_wrapper_follow_iterator_protocol() {

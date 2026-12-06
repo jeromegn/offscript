@@ -13,7 +13,7 @@
 | 2.89 | Wasm | `fs_call_scalar` |
 | 2.70 | Wasm | `IsLessThan` |
 | 2.68 | Wasm | `cast_ref_to_i32_bool` |
-| 2.50 | ferroscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
+| 2.50 | offscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
 | 2.50 | Wasm | `fs_box_number` |
 | 2.36 | Wasm | `fs_require_call` |
 | 2.31 | Wasm | `add` |
@@ -22,7 +22,7 @@
 | 1.94 | Wasm | `fs_string_concat` |
 | 1.94 | Wasm | `fs_read_named_property_miss` |
 | 1.53 | Wasm | `fs_call_scalar1` |
-| 1.40 | ferroscript | `<wasmtime::runtime::type_registry::RegisteredType>::try_root` |
+| 1.40 | offscript | `<wasmtime::runtime::type_registry::RegisteredType>::try_root` |
 | 1.39 | Wasm | `fs_text_scan` |
 | 1.39 | Wasm | `fs_scalar_body_String_slice` |
 | 1.38 | Wasm | `fs_read_method_at` |

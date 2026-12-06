@@ -75,7 +75,7 @@ async fn main() -> Result<()> {
         _ => {}
     }
     let before = client
-        .get(format!("{base}/__ferroscript/metrics"))
+        .get(format!("{base}/__offscript/metrics"))
         .send()
         .await?
         .text()
@@ -131,7 +131,7 @@ async fn main() -> Result<()> {
     ensure!(!latencies.is_empty(), "No requests completed");
     let percentile = |p: f64| latencies[((latencies.len() - 1) as f64 * p) as usize] as f64 / 1e6;
     let after = client
-        .get(format!("{base}/__ferroscript/metrics"))
+        .get(format!("{base}/__offscript/metrics"))
         .send()
         .await?
         .text()

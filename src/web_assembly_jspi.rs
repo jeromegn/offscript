@@ -87,7 +87,7 @@ fn compile(engine: &Engine, source: &str) -> Result<Module> {
     let mut builder = CodeBuilder::new(engine);
     // SAFETY: these templates keep contrefs private, resume only through a
     // lease and return from the boundary gate before executing suspend.
-    unsafe { builder.wasm_binary(&bytes, None)?.ferroscript_owned_continuations(); }
+    unsafe { builder.wasm_binary(&bytes, None)?.offscript_owned_continuations(); }
     Ok(builder.compile_module().map_err(|e| mapped(e, 4))?)
 }
 
@@ -96,7 +96,7 @@ fn initialized<'a, T: Host>(
     s: &'a mut wasmtime::StoreContextMut<'_, T>,
 ) -> Result<&'a mut State> {
     if state(s).jspi.is_none() {
-        let inst = r.fail.func().ferroscript_defining_instance(&mut *s)
+        let inst = r.fail.func().offscript_defining_instance(&mut *s)
             .ok_or_else(|| api(3, "Missing JSPI runtime"))?;
         let mut export = |name: &str| -> Result<Func> {
             inst.get_func(&mut *s, name).ok_or_else(|| api(3, "Missing JSPI runtime export"))
@@ -204,7 +204,7 @@ pub(super) fn import<T: Host>(
     if !params.iter().chain(&results).all(js_compatible) {
         return Err(api(1, "Suspending import signature cannot cross JavaScript"));
     }
-    let key = ty.ferroscript_signature_id();
+    let key = ty.offscript_signature_id();
     initialized(r, s)?;
     if state(s).jspi.as_ref().unwrap().import_count == MAX_IMPORTS || state(s).reserved_functions >= MAX_FUNCTIONS as usize {
         return Err(api(1, "Suspending import quota exceeded"));
@@ -288,7 +288,7 @@ fn bridge<T: Host>(
     s: &mut wasmtime::StoreContextMut<'_, T>,
     target: &Function,
 ) -> Result<Func> {
-    let key = target.func.ty(&*s).ferroscript_signature_id();
+    let key = target.func.ty(&*s).offscript_signature_id();
     let st = state(s).jspi.as_mut().unwrap();
     if let Some(bridge) = st.bridges.get(&key) { return Ok(*bridge); }
     if st.bridges.len() == MAX_SIGNATURES {
@@ -375,7 +375,7 @@ fn activation<T: Host>(
         }
     };
     let control = state(s).jspi.as_mut().unwrap().controls[at].control;
-    let lease = OwnedContinuation::ferroscript_js(&mut *s, control.instance, 0)
+    let lease = OwnedContinuation::offscript_js(&mut *s, control.instance, 0)
         .map_err(|e| mapped(e, 4))?; // Tags do not consume function indices.
     let run = Arc::new(Activation { lease, control, depth: state(s).depth });
     state(s).jspi.as_mut().unwrap().controls[at].owner = Arc::downgrade(&run);

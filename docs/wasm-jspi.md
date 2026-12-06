@@ -127,7 +127,7 @@ only recursive type groups containing author GC aggregates.
 Existing embedding signatures are unchanged. Added vendored APIs are:
 
 ```rust
-unsafe fn CodeBuilder::ferroscript_owned_continuations(&mut self) -> &mut Self;
+unsafe fn CodeBuilder::offscript_owned_continuations(&mut self) -> &mut Self;
 fn OwnedContinuation::new(store: impl AsContextMut,
     adapter: Instance, entry: u32, authors: &[Module]) -> Result<Self>;
 fn OwnedContinuation::call<T: 'static>(&self,
@@ -162,7 +162,7 @@ comparison below refreshes the reference again after shared memories landed.
 Reference: `c73f0435` (main including ESM, realm retirement and shared memories).
 Candidate: `35c9aba5` source, default features, service enabled. Both are single
 CLI release builds through `scripts/agent-cargo.sh rustc --profile release
---locked --offline --features test262-cache --bin ferroscript`, under the shared
+--locked --offline --features test262-cache --bin offscript`, under the shared
 build lock and 24 GiB scope. No feature environment switch was used. The final
 patch packaging and this note do not change executable source.
 
@@ -255,7 +255,7 @@ Sampling is not an exact high-water mark.
 The local WPT snapshot remains `daaca7cb`, copied from the supplied checkout.
 Run `python3 benchmarks/web-assembly/wpt.py --checkout target/web-assembly-wpt
 --binary CLI --realm-binary REALM_HOST --include-esm --out DIR` with the existing
-`FERROSCRIPT_MODULE_CONTENT_TYPES` fixture MIME map. Both CLI/realm hosts were
+`OFFSCRIPT_MODULE_CONTENT_TYPES` fixture MIME map. Both CLI/realm hosts were
 built with the wrapper's test262 profile; this is a profile name, not a Test262
 run. All runnable files are included; three browser-only HTML drivers remain
 unsupported by this host.
@@ -400,12 +400,12 @@ The private adapter ABI currently supports abstract reference and scalar
 signatures with at most 32 parameters or results. Concrete-reference
 signatures require reproducing the defining module's recursive type graph in
 the private bridge and fail cleanly for now. The substrate currently targets
-non-ASan x86-64 Unix and Ferroscript's tracing collectors. Building a
+non-ASan x86-64 Unix and Offscript's tracing collectors. Building a
 private adapter on first use requires an available compiler.
 
 Existing embedding entry points keep their signatures. The JSPI facade adds
-no Ferroscript embedding methods. Vendored Wasmtime adds the internal
-`OwnedContinuation::ferroscript_js` admission policy, unsafe
+no Offscript embedding methods. Vendored Wasmtime adds the internal
+`OwnedContinuation::offscript_js` admission policy, unsafe
 `park_roots` and `restore_roots` operations, and typed
 `OwnedContinuationLimit` errors. Bootstrapping and ordinary compiler
 inlining still use the existing engine paths.
@@ -438,7 +438,7 @@ branding, errors, asynchronous ordering, rejection identity, repeated
 suspension and 32 independent suspended calls. It passed in eager,
 interpreter-only and tiered modes. The fixture checks the native-code marker on
 the wrapper's source string. Node includes the numeric function name there,
-while Ferroscript uses its existing anonymous NativeFunction form for a
+while Offscript uses its existing anonymous NativeFunction form for a
 non-identifier name.
 
 ### Presence and attribution

@@ -44,13 +44,13 @@ pub(crate) fn wasm_source(raw: u32) -> bool {
 
 pub(crate) fn enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_DIRECT_CALLS").is_none_or(|v| v != "0"))
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_DIRECT_CALLS").is_none_or(|v| v != "0"))
 }
 
 /// Diagnostic reference mode; production records only the last 64 heat ticks.
 pub(crate) fn full_recording() -> bool {
     static FULL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FULL.get_or_init(|| std::env::var_os("FERROSCRIPT_DIRECT_CALL_FULL").is_some())
+    *FULL.get_or_init(|| std::env::var_os("OFFSCRIPT_DIRECT_CALL_FULL").is_some())
 }
 
 /// An infinity-threshold CLI cannot consume feedback. Keep its interpreter
@@ -58,12 +58,12 @@ pub(crate) fn full_recording() -> bool {
 /// Full mode explicitly overrides this for diagnostic reference recordings.
 pub(crate) fn collecting() -> bool {
     static COLLECTING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *COLLECTING.get_or_init(|| enabled() && (full_recording() || std::env::var_os("FERROSCRIPT_TIER_THRESHOLD").is_none_or(|v| v != "inf")))
+    *COLLECTING.get_or_init(|| enabled() && (full_recording() || std::env::var_os("OFFSCRIPT_TIER_THRESHOLD").is_none_or(|v| v != "inf")))
 }
 
 pub(crate) fn stats() -> bool {
     static STATS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *STATS.get_or_init(|| std::env::var_os("FERROSCRIPT_DIRECT_CALL_STATS").is_some())
+    *STATS.get_or_init(|| std::env::var_os("OFFSCRIPT_DIRECT_CALL_STATS").is_some())
 }
 
 /// Runtime WAT as well as tier-up code depends on these process settings.
@@ -100,19 +100,19 @@ pub(crate) fn install(module: &mut tarnik_ast::WatModule) {
 
 pub(crate) fn construct_outline() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_DIRECT_CALL_CONSTRUCT_OUTLINE").is_none_or(|v| v != "0"))
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_DIRECT_CALL_CONSTRUCT_OUTLINE").is_none_or(|v| v != "0"))
 }
 
-/// Feedback-driven 2-target dispatch (`FERROSCRIPT_DIRECT_CALL_POLY=0` keeps
+/// Feedback-driven 2-target dispatch (`OFFSCRIPT_DIRECT_CALL_POLY=0` keeps
 /// recording pairs but compiles their sites as polymorphic, for measurement).
 pub(crate) fn poly() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_DIRECT_CALL_POLY").is_none_or(|v| v != "0"))
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_DIRECT_CALL_POLY").is_none_or(|v| v != "0"))
 }
 
 pub(crate) fn constructs() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_DIRECT_CALL_CONSTRUCT").is_none_or(|v| v != "0"))
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_DIRECT_CALL_CONSTRUCT").is_none_or(|v| v != "0"))
 }
 
 /// Function id -> stable source offsets, code ids and constructor-call kinds.
@@ -155,7 +155,7 @@ pub(crate) fn snapshot_with_script(
 fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program, ids: impl Iterator<Item=u32>, native_only: bool, mut observations: Option<&mut script::Capture>) -> Snapshot {
     if !enabled() { return Snapshot::new(); }
     let mut out = Snapshot::new();
-    let profile = std::env::var_os("FERROSCRIPT_DIRECT_CALL_PROFILE").is_some();
+    let profile = std::env::var_os("OFFSCRIPT_DIRECT_CALL_PROFILE").is_some();
     for id in ids {
         let Some(header) = word(data, directory + (base + id) as usize * 4).filter(|h| *h != 0) else { continue };
         let Some(end) = word(data, header as usize + 24).map(|p| p as usize) else { continue };
@@ -230,7 +230,7 @@ fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::laz
                     (caller.candidate.start, caller.candidate.end, offset), target);
             }
             if profile {
-                eprintln!("ferroscript-call-profile: {}", serde_json::json!({"caller": id, "site": offset,
+                eprintln!("offscript-call-profile: {}", serde_json::json!({"caller": id, "site": offset,
                     "opcode": opcode, "state": if raw == 0 { "unseen" } else if raw == u32::MAX { "poly" } else if pair.is_some() { "bimorphic" } else if raw >= 0x8000_0000 { "native" } else { "mono" },
                     "target": selected.map(|(target, _, _, _, _)| target), "observed_target": observed.as_ref().map(|(target, _, _, _, _)| target),
                     "second_target": second.as_ref().map(|(target, _, _, _, _)| target),

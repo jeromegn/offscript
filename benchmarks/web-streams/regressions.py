@@ -6,8 +6,8 @@ for name in sys.argv[1:]:
  path=pathlib.Path('tests/js')/(name+'.js'); expected=path.with_suffix('.stdout').read_text()
  for mode,threshold in [('native',None),('tiered','2'),('interpreter','inf')]:
   env=dict(os.environ)
-  command=['target/test262/ferroscript','run',str(path)]
-  if threshold is not None:env['FERROSCRIPT_TIER_THRESHOLD']=threshold;command.append('--tiered')
+  command=['target/test262/offscript','run',str(path)]
+  if threshold is not None:env['OFFSCRIPT_TIER_THRESHOLD']=threshold;command.append('--tiered')
   command=['systemd-run','--user','--scope','-q','-p','MemoryMax=24G','-p','MemorySwapMax=0','--','timeout','240']+command
   r=subprocess.run(command,env=env,text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
   (out/(name+'-'+mode+'.log')).write_text(r.stdout+r.stderr)

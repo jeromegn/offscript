@@ -130,11 +130,11 @@ python3 -I bench/intl/measure.py            # about 16 minutes, 85 builds
 python3 -I bench/intl/measure.py --reports-only
 bench/intl/cargo.sh build --offline --locked --release \
     --manifest-path bench/intl/host/Cargo.toml --target-dir target/intl-host
-target/intl-host/release/ferroscript-intl-host \
+target/intl-host/release/offscript-intl-host \
     target/intl-measure/wasm/decimal.buffer.wasm target/intl-measure/wasm/decimal.baked.wasm
 target/intl-host/release/request-log target/intl-measure/keys-2.3.json
 # The 64 KiB-stack runs: build the probe with this, then pass it to
-# ferroscript-intl-host (decimal) or ferroscript-intl-host --datetime.
+# offscript-intl-host (decimal) or offscript-intl-host --datetime.
 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C link-arg=-zstack-size=65536" \
     bench/intl/cargo.sh build --offline --locked --release --target wasm32-unknown-unknown \
     --manifest-path bench/intl/probe/Cargo.toml --target-dir target/intl-bench-stack64 \
@@ -350,7 +350,7 @@ LSTM models plus the CJ dictionary. Per-marker and per-locale byte counts for ev
 
 ### Interface
 
-The engine imports two functions from `ferroscript:intl`:
+The engine imports two functions from `offscript:intl`:
 
 | Import | Meaning |
 | --- | --- |
@@ -472,19 +472,19 @@ Branch `agent/intl`. The pieces follow the design below:
 | Reachability: `Feature::Intl` (`Intl`, `toLocaleString`, `toLocaleDateString`, `toLocaleTimeString`, `localeCompare`) | `src/feature_use.rs` |
 | Linking engines with host imports (shared with the Temporal lane) | `src/regex_engine.rs` |
 
-The engine imports its memory and exports it as `ferroscript.intl.memory`,
-where the `ferroscript:intl` host functions write payloads. It is a
+The engine imports its memory and exports it as `offscript.intl.memory`,
+where the `offscript:intl` host functions write payloads. It is a
 first-use engine (docs/lazy-engines.md):
 
 - A whole module links it statically where the analysis allows. Its
-  imports then resolve to the runtime's own `ferroscript:intl` imports.
+  imports then resolve to the runtime's own `offscript:intl` imports.
 - The shared runtime for script units always carries Intl's JavaScript
   layer, but only a placeholder for the engine. The host compiles the
   engine (cached as `runtime-engine-Intl-*.cwasm`) and instantiates it into
   the store on the first call.
 
 On this machine the first load took 763 ms to compile and 2.3 ms from the
-cache, plus 0.1 ms to instantiate (`FERROSCRIPT_ENGINES_DEBUG=1`). A host
+cache, plus 0.1 ms to instantiate (`OFFSCRIPT_ENGINES_DEBUG=1`). A host
 without the engine throws "Intl is not available in this host".
 
 Like Temporal's, the Intl analysis does not treat computed keys or
@@ -493,7 +493,7 @@ locale-independent version, so a program that reaches it only through a key
 assembled at run time still works. With the RegExp rules, 5 of the 6 Zoo
 workloads would have linked Intl. The default locale is `en-US`, except
 under the CLI's `run`, `repl` and `serve`, which follow the system locale
-(`FERROSCRIPT_INTL_LOCALE` overrides both). That keeps Test262 independent
+(`OFFSCRIPT_INTL_LOCALE` overrides both). That keeps Test262 independent
 of the machine.
 
 ### Step 1: locales, NumberFormat, PluralRules
@@ -608,7 +608,7 @@ each with all its regional and script variants, plus every ancestor in
 ICU4X's fallback chains. Without the variants, `ar-EG` lost its own digits
 to `ar`'s. Also included:
 
-- any tags in `FERROSCRIPT_INTL_LOCALES`, the explicit way to add locales
+- any tags in `OFFSCRIPT_INTL_LOCALES`, the explicit way to add locales
   at build time;
 - the root and every region-only identifier (`und-SA`).
 
@@ -618,7 +618,7 @@ at run time by ECMA-402's lookup (to its language, else to `en-US`).
 
 That is 132 data locales. Two Cargo features change it:
 
-- `intl-all-locales` (on `ferroscript`) keeps every locale;
+- `intl-all-locales` (on `offscript`) keeps every locale;
 - `intl-segmenter-dictionaries` adds the word segmentation dictionaries and
   LSTM models. They are not locale data, and only `Intl.Segmenter`'s word
   granularity needs them, for Chinese, Japanese and the Southeast Asian
@@ -829,7 +829,7 @@ Record their hashes when that happens.
   `fs-intl:memory` and stubs `fs-intl:NAME`, as for the other engines.
   Two changes to `src/regex_engine.rs`:
   - *Imports.* An engine may not import anything today. The runtime would
-    declare the `ferroscript:intl` host imports itself when it declares
+    declare the `offscript:intl` host imports itself when it declares
     the Intl stubs. The linker maps the engine's imported function indices
     to those runtime imports, which are already in the runtime's index
     space, so the runtime's sections are still copied byte for byte.
@@ -848,7 +848,7 @@ Record their hashes when that happens.
 - **Whole modules (`compile`)** decide per component with the analysis
   below. Without the analysis, every whole module would link the engine.
   Note that a whole module that uses Intl already depends on a host
-  implementing `ferroscript:intl`.
+  implementing `offscript:intl`.
 
 ### Reachability (src/feature_use.rs)
 
@@ -938,7 +938,7 @@ receiver qualifies.
   `-u-hc-` and `-u-co-` are validated against the host's supported values
   (`supportedValuesOf`), and the engine passes them to ICU4X preferences.
 - **A host without Intl data.** A whole module run by a host that does not
-  implement `ferroscript:intl` would fail to instantiate. If that matters,
+  implement `offscript:intl` would fail to instantiate. If that matters,
   the engine can carry root (`und`) data for each linked component
   (about 1-16 KB, the `und` column above) and treat a missing host as
   "every request returns -2". Then `und` is the only available locale.

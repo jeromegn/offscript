@@ -44,5 +44,5 @@ This fixes a concrete recurring dispatcher cost; its measured benefit remains
 open. A static census of the frozen Acorn workload shows that major identifier
 helpers are not scalar candidates and many helper calls cross batch boundaries.
 This change does not establish a material Acorn improvement. The existing
-`FERROSCRIPT_QUICK_COMPILER=speed` experiment remains separate: optimized quick
+`OFFSCRIPT_QUICK_COMPILER=speed` experiment remains separate: optimized quick
 bodies without module-wide inlining. No tier or compiler default changes here.

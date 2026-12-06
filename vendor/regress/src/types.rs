@@ -46,7 +46,7 @@ impl BracketContents {
     }
 }
 
-/// Ferroscript: a bracket as the matchers use it, with the membership of the
+/// Offscript: a bracket as the matchers use it, with the membership of the
 /// code points below 256 (inversion applied) in a bitmap, so that the common
 /// case does not search the intervals.
 #[derive(Debug, Clone)]

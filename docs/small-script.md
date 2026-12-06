@@ -53,7 +53,7 @@ unchanged; runtime/ABI fingerprints invalidate the affected artifacts.
 ## Persistent-realm comparison
 
 B/C/Q = merged branch before this change / final / vendored QuickJS-NG library.
-Matched Ferro builds: opt-level 3 including dependencies and jawsm, thin LTO,
+Matched Offscript builds: opt-level 3 including dependencies and jawsm, thin LTO,
 assertions off, `http-quickjs,test262-cache`, built with agent-cargo. Same inert
 DOM/timers and regex setup outside windows. Three compile-only warmups, thirteen
 alternating batches of 64, locked CPU 15 with its SMT sibling excluded from

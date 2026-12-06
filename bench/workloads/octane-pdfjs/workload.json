@@ -1,7 +1,7 @@
 {
   "group": "octane",
   "description": "Octane PdfJS: pdf.js parsing and \"rendering\" a PDF into a mocked canvas (the benchmark mocks window, timers and XHR itself), one run per iteration",
-  "notes": "Self-validating: tearDownPdfJS checks every canvas log (length 36788, hash 939524096); the adapter's check() runs it. canvas_logs keeps one log per run until then. The benchmark mocks window/timers/XHR itself (Object.create(this)). Ferroscript (authoring run): compile 10.1 s cpu, 400 MiB, 4.0 MB unit; 8 iterations at 751-854 ms, peak RSS 266 MiB; QuickJS 240-350 ms; V8 26-87 ms.",
+  "notes": "Self-validating: tearDownPdfJS checks every canvas log (length 36788, hash 939524096); the adapter's check() runs it. canvas_logs keeps one log per run until then. The benchmark mocks window/timers/XHR itself (Object.create(this)). Offscript (authoring run): compile 10.1 s cpu, 400 MiB, 4.0 MB unit; 8 iterations at 751-854 ms, peak RSS 266 MiB; QuickJS 240-350 ms; V8 26-87 ms.",
   "iterations": 8,
   "iterations_quick": 2,
   "fetch": [

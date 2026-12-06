@@ -100,8 +100,8 @@
           "page-faults:u": 1375
         }
       },
-      "compact": "ferroscript-preparse-compact: leaves=5437 arena_bytes=29618224",
-      "trivial": "ferroscript-preparse-trivial: functions=2",
+      "compact": "offscript-preparse-compact: leaves=5437 arena_bytes=29618224",
+      "trivial": "offscript-preparse-trivial: functions=2",
       "trivial_arena_bytes": 45022152,
       "accounted_capacity_ceiling_bytes": 50429900
     },
@@ -190,8 +190,8 @@
           "page-faults:u": 3519
         }
       },
-      "compact": "ferroscript-preparse-compact: leaves=10478 arena_bytes=26910748",
-      "trivial": "ferroscript-preparse-trivial: functions=4",
+      "compact": "offscript-preparse-compact: leaves=10478 arena_bytes=26910748",
+      "trivial": "offscript-preparse-trivial: functions=4",
       "trivial_arena_bytes": 53983416,
       "accounted_capacity_ceiling_bytes": 66872000
     }

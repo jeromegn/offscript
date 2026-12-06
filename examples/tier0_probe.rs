@@ -8,7 +8,7 @@ use counters::Counters;
 use support::{Host, error, linker};
 use wasmtime::{Engine, Module, Store};
 fn config() -> wasmtime::Config {
-    let mut c = ferroscript::runtime_config();
+    let mut c = offscript::runtime_config();
     c.consume_fuel(false)
         .epoch_interruption(std::env::var("PROBE_EPOCH").as_deref() != Ok("0"));
     if std::env::var("PROBE_INLINING").as_deref() == Ok("0") {
@@ -20,7 +20,7 @@ fn config() -> wasmtime::Config {
     c
 }
 fn main() -> Result<()> {
-    ferroscript::with_guest_stack(run)
+    offscript::with_guest_stack(run)
 }
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
@@ -29,8 +29,8 @@ fn run() -> Result<()> {
             let source =
                 std::fs::read_to_string(args.get(2).context("source input.js output.wat")?)?;
             let (artifact, x, m) =
-                ferroscript::target::on_compiler_thread("tier0-skeleton", |compiler| {
-                    use ferroscript::target::{DRAIN_JOBS, RUNTIME_PRELUDES, Scripts};
+                offscript::target::on_compiler_thread("tier0-skeleton", |compiler| {
+                    use offscript::target::{DRAIN_JOBS, RUNTIME_PRELUDES, Scripts};
                     let sources = [
                         RUNTIME_PRELUDES[0],
                         RUNTIME_PRELUDES[1],

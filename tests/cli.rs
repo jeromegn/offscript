@@ -26,7 +26,7 @@ impl Directory {
     fn new() -> Self {
         static ID: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
-            "ferroscript-cli-{}-{}",
+            "offscript-cli-{}-{}",
             std::process::id(),
             ID.fetch_add(1, Ordering::Relaxed)
         ));
@@ -34,7 +34,7 @@ impl Directory {
         Self(path)
     }
     fn call(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+        Command::new(env!("CARGO_BIN_EXE_offscript"))
             .current_dir(&self.0)
             .args(args)
             .output()
@@ -66,9 +66,9 @@ fn native_source_cache_replays_invalidates_and_keeps_modes_separate() {
     let dir = Directory(root);
     let cache = dir.0.join("cache");
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_ferroscript"))
-            .current_dir(&dir.0).env("FERROSCRIPT_CACHE_DIR", &cache)
-            .env("FERROSCRIPT_LOAD_CPU", "1").env("FERROSCRIPT_TIMINGS", "1")
+        Command::new(env!("CARGO_BIN_EXE_offscript"))
+            .current_dir(&dir.0).env("OFFSCRIPT_CACHE_DIR", &cache)
+            .env("OFFSCRIPT_LOAD_CPU", "1").env("OFFSCRIPT_TIMINGS", "1")
             .args(args).output().unwrap()
     };
     fs::write(dir.0.join("seed.js"), "print(0);").unwrap();
@@ -108,8 +108,8 @@ fn native_source_cache_replays_invalidates_and_keeps_modes_separate() {
     let blocked = dir.0.join("blocked");
     fs::write(&blocked, "not a directory").unwrap();
     fs::write(dir.0.join("app.ts"), "console.log(11);").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
-        .current_dir(&dir.0).env("FERROSCRIPT_CACHE_DIR", blocked)
+    let output = Command::new(env!("CARGO_BIN_EXE_offscript"))
+        .current_dir(&dir.0).env("OFFSCRIPT_CACHE_DIR", blocked)
         .args(["run", "app.ts"]).output().unwrap();
     assert_eq!(success(output), "11\n");
 }
@@ -123,11 +123,11 @@ fn native_automatic_linking_uses_only_ready_runtimes() {
     let dir = Directory(root);
     let cache = dir.0.join("cache");
     let run = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
-            .current_dir(&dir.0).env("FERROSCRIPT_CACHE_DIR", &cache)
-            .env("FERROSCRIPT_PRECOMPILED_DIR", dir.0.join("absent-distribution"))
-            .env("FERROSCRIPT_TIMINGS", "1")
-            .env("FERROSCRIPT_LOAD_CPU", "1").args(args).output().unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_offscript"))
+            .current_dir(&dir.0).env("OFFSCRIPT_CACHE_DIR", &cache)
+            .env("OFFSCRIPT_PRECOMPILED_DIR", dir.0.join("absent-distribution"))
+            .env("OFFSCRIPT_TIMINGS", "1")
+            .env("OFFSCRIPT_LOAD_CPU", "1").args(args).output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         assert_eq!(success(output), "5\n");
         stderr
@@ -257,7 +257,7 @@ fn compile_does_not_execute_and_runtime_failure_preserves_output() {
 
 #[test]
 fn checked_typescript_repl_retains_state_and_recovers_after_a_type_error() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_offscript"))
         .args(["repl", "--lang", "ts", "--mode", "js"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -283,8 +283,8 @@ fn checked_typescript_repl_retains_state_and_recovers_after_a_type_error() {
 
 #[test]
 fn checked_http_declarations_accept_an_async_handler_and_reject_bad_calls() {
-    ferroscript::checked_javascript("serve(async (request: Request): Promise<Response> => { const url = new URL(request.url); await new Promise<void>(resolve => setTimeout(resolve, 1)); return Response.json({path:url.pathname}); });",true).unwrap();
-    assert!(ferroscript::checked_javascript("serve(() => 42);", true).is_err());
+    offscript::checked_javascript("serve(async (request: Request): Promise<Response> => { const url = new URL(request.url); await new Promise<void>(resolve => setTimeout(resolve, 1)); return Response.json({path:url.pathname}); });",true).unwrap();
+    assert!(offscript::checked_javascript("serve(() => 42);", true).is_err());
 }
 
 #[cfg(feature = "http")]
@@ -335,7 +335,7 @@ fn serve_checked_typescript_and_precompiled_http_wasm() {
         vec!["serve", "http.wasm"],
     ] {
         let mut server = Server(
-            Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+            Command::new(env!("CARGO_BIN_EXE_offscript"))
                 .current_dir(&dir.0)
                 .args(args)
                 .args(["--listen", "127.0.0.1:0", "--workers", "2", "--memory-details"])
@@ -367,7 +367,7 @@ fn serve_checked_typescript_and_precompiled_http_wasm() {
         for level in ["light", "full"] {
             let mut socket = TcpStream::connect(&address).unwrap();
             socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-            write!(socket, "POST /__ferroscript/diagnostics/trim?level={level} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            write!(socket, "POST /__offscript/diagnostics/trim?level={level} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
             let mut response = String::new();
             socket.read_to_string(&mut response).unwrap();
             assert!(response.starts_with("HTTP/1.1 200"), "{response}");
@@ -472,15 +472,15 @@ fn module_live_bindings_across_tiers() {
         ("--tiered", Some("2"), "1"), ("--tiered", Some("2"), "1"),
         ("--tiered", Some("2"), "0"),
     ] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_ferroscript"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_offscript"));
         command.current_dir(&dir.0)
-            .env("FERROSCRIPT_CACHE_DIR", dir.0.join("cache"))
-            .env("FERROSCRIPT_TIER_ASYNC", "0")
-            .env("FERROSCRIPT_TIERED_MODULES", enabled)
-            .env_remove("FERROSCRIPT_TIER_THRESHOLD")
+            .env("OFFSCRIPT_CACHE_DIR", dir.0.join("cache"))
+            .env("OFFSCRIPT_TIER_ASYNC", "0")
+            .env("OFFSCRIPT_TIERED_MODULES", enabled)
+            .env_remove("OFFSCRIPT_TIER_THRESHOLD")
             .args(["run", policy, "tiered-modules.mjs"]);
         if let Some(threshold) = threshold {
-            command.env("FERROSCRIPT_TIER_THRESHOLD", threshold);
+            command.env("OFFSCRIPT_TIER_THRESHOLD", threshold);
         }
         assert_eq!(success(command.output().unwrap()), include_str!("js/tiered-modules.stdout"));
     }
@@ -494,15 +494,15 @@ fn module_import_write_has_the_same_stack_in_every_tier() {
     fs::write(dir.0.join("revtiermod-stack-tiers/dep.mjs"), include_str!("js/revtiermod-stack-tiers/dep.mjs")).unwrap();
     let expected = include_str!("js/revtiermod-stack-tiers.stdout");
     for (policy, threshold) in [("", None), ("--lazy", None), ("--tiered", Some("inf")), ("--tiered", Some("2"))] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_ferroscript"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_offscript"));
         command.current_dir(&dir.0)
-            .env("FERROSCRIPT_CACHE_DIR", dir.0.join("cache"))
-            .env("FERROSCRIPT_TIERED_MODULES", "1")
-            .env("FERROSCRIPT_TIER_ASYNC", "0")
-            .env_remove("FERROSCRIPT_TIER_THRESHOLD")
+            .env("OFFSCRIPT_CACHE_DIR", dir.0.join("cache"))
+            .env("OFFSCRIPT_TIERED_MODULES", "1")
+            .env("OFFSCRIPT_TIER_ASYNC", "0")
+            .env_remove("OFFSCRIPT_TIER_THRESHOLD")
             .arg("run");
         if !policy.is_empty() { command.arg(policy); }
-        if let Some(threshold) = threshold { command.env("FERROSCRIPT_TIER_THRESHOLD", threshold); }
+        if let Some(threshold) = threshold { command.env("OFFSCRIPT_TIER_THRESHOLD", threshold); }
         let output = success(command.arg("revtiermod-stack-tiers.mjs").output().unwrap());
         if threshold.is_none() {
             assert_eq!(output, expected, "{policy}");
@@ -561,9 +561,9 @@ fn run_links_scripts_by_default_and_whole_on_request() {
     .unwrap();
     fs::write(dir.0.join("plain.js"), "console.log([1, 2, 3].map(x => x * 2).join());\n").unwrap();
     let run = |args: &[&str], cache: &std::path::Path| {
-        Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+        Command::new(env!("CARGO_BIN_EXE_offscript"))
             .current_dir(&dir.0)
-            .env("FERROSCRIPT_CACHE_DIR", cache)
+            .env("OFFSCRIPT_CACHE_DIR", cache)
             .args(args)
             .output()
             .unwrap()
@@ -603,23 +603,23 @@ fn typescript_graphs_run_cycles_top_level_await_and_import_on_module_records() {
     )
     .unwrap();
     fs::write(dir.0.join("later.ts"), "export const word: string = 'later';\n").unwrap();
-    let ferroscript = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+    let offscript = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_offscript"))
             .current_dir(&dir.0)
-            .env("FERROSCRIPT_CACHE_DIR", dir.0.join("cache"))
+            .env("OFFSCRIPT_CACHE_DIR", dir.0.join("cache"))
             .args(args)
             .output()
             .unwrap()
     };
     let expected = "1 42 later true\n";
-    assert_eq!(success(ferroscript(&["run", "main.ts", "--mode", "js"])), expected);
-    assert_eq!(success(ferroscript(&["run", "main.ts", "--mode", "js", "--link", "whole"])), expected);
-    success(ferroscript(&["compile", "main.ts", "--mode", "js", "-o", "main.wasm"]));
-    assert_eq!(success(ferroscript(&["run", "main.wasm"])), expected);
+    assert_eq!(success(offscript(&["run", "main.ts", "--mode", "js"])), expected);
+    assert_eq!(success(offscript(&["run", "main.ts", "--mode", "js", "--link", "whole"])), expected);
+    success(offscript(&["compile", "main.ts", "--mode", "js", "-o", "main.wasm"]));
+    assert_eq!(success(offscript(&["run", "main.wasm"])), expected);
     // HTTP programs keep the CommonJS bundle, which rejects these forms.
     #[cfg(feature = "http")]
     {
-        let output = ferroscript(&["compile", "main.ts", "--mode", "js", "--runtime", "http", "-o", "server.wasm"]);
+        let output = offscript(&["compile", "main.ts", "--mode", "js", "--runtime", "http", "-o", "server.wasm"]);
         assert!(!output.status.success());
     }
 }
@@ -641,10 +641,10 @@ fn linked_typescript_hints_specialize_and_use_distinct_cached_units() {
     for (order, cache_name) in [([false, true], "hints-first"), ([true, false], "plain-first")] {
         let cache = dir.0.join(cache_name);
         let run = |no_hints: bool| {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_ferroscript"));
+            let mut command = Command::new(env!("CARGO_BIN_EXE_offscript"));
             command.current_dir(&dir.0)
-                .env("FERROSCRIPT_CACHE_DIR", &cache)
-                .env("FERROSCRIPT_LOAD_CPU", "1")
+                .env("OFFSCRIPT_CACHE_DIR", &cache)
+                .env("OFFSCRIPT_LOAD_CPU", "1")
                 .args(["run", "numeric.ts", "--mode", "js"]);
             if no_hints { command.arg("--no-type-hints"); }
             command.output().unwrap()
@@ -698,9 +698,9 @@ fn linked_javascript_units_reload_without_compilation() {
         let name = format!("app.{extension}");
         fs::write(dir.0.join(&name), "function next(x) { return x + 1; } console.log(next(2));\n").unwrap();
         for warm in [false, true] {
-            let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
-                .current_dir(&dir.0).env("FERROSCRIPT_CACHE_DIR", &cache)
-                .env("FERROSCRIPT_LOAD_CPU", "1").env("FERROSCRIPT_TIMINGS", "1")
+            let output = Command::new(env!("CARGO_BIN_EXE_offscript"))
+                .current_dir(&dir.0).env("OFFSCRIPT_CACHE_DIR", &cache)
+                .env("OFFSCRIPT_LOAD_CPU", "1").env("OFFSCRIPT_TIMINGS", "1")
                 .args(["run", &name]).output().unwrap();
             let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
             assert_eq!(success(output), "3\n");
@@ -730,9 +730,9 @@ fn run_maps_cached_native_code_by_script_text() {
     let dir = Directory::new();
     let cache = dir.0.join("cache");
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+        Command::new(env!("CARGO_BIN_EXE_offscript"))
             .current_dir(&dir.0)
-            .env("FERROSCRIPT_CACHE_DIR", &cache)
+            .env("OFFSCRIPT_CACHE_DIR", &cache)
             .args(args)
             .output()
             .unwrap()
@@ -770,10 +770,10 @@ fn run_runs_several_scripts_as_a_page_of_cached_script_units() {
     let dir = Directory::new();
     let cache = dir.0.join("cache");
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+        Command::new(env!("CARGO_BIN_EXE_offscript"))
             .current_dir(&dir.0)
-            .env("FERROSCRIPT_CACHE_DIR", &cache)
-            .env("FERROSCRIPT_LOAD_TIMINGS", "1")
+            .env("OFFSCRIPT_CACHE_DIR", &cache)
+            .env("OFFSCRIPT_LOAD_TIMINGS", "1")
             .args(args)
             .output()
             .unwrap()
@@ -848,9 +848,9 @@ fn inline_scripts_read_keys_created_at_run_time() {
         "config.apiKeyZz += 1; counts.bZz = 10;\n\
          console.log(config.apiKeyZz, config.nested.flagQq, 'apiKeyZz' in config, Object.keys(config).join(), JSON.stringify(counts), globZz);\n",
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+    let output = Command::new(env!("CARGO_BIN_EXE_offscript"))
         .current_dir(&dir.0)
-        .env("FERROSCRIPT_CACHE_DIR", dir.0.join("cache"))
+        .env("OFFSCRIPT_CACHE_DIR", dir.0.join("cache"))
         .args(["run", "data.js", "--inline", "inline.js"])
         .output()
         .unwrap();
@@ -871,9 +871,9 @@ fn error_stacks_of_pages_and_bundled_module_graphs() {
     file("b.js", "function inB() {\n  return fromA();\n}\nconsole.log(inB());\nfunction thrower() { throw new Error('b fails'); }\nthrower();\n");
     let canonical = fs::canonicalize(&dir.0).unwrap();
     for _ in 0..2 {
-        let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+        let output = Command::new(env!("CARGO_BIN_EXE_offscript"))
             .current_dir(&dir.0)
-            .env("FERROSCRIPT_CACHE_DIR", &cache)
+            .env("OFFSCRIPT_CACHE_DIR", &cache)
             .args(["run", "a.js", "b.js"])
             .output()
             .unwrap();
@@ -914,15 +914,15 @@ fn error_stacks_through_module_graphs() {
     file("bad.mjs", "function boom() {\n  throw new Error('eval');\n}\nboom();\n");
     file("main.mjs", "import { f } from './m2.mjs';\nfunction g() {\n  return f();\n}\nconsole.log(g());\nconst d = await import('./dyn.mjs');\nconsole.log(d.h());\ntry { await import('./bad.mjs'); } catch (e) { console.log(e.stack); }\n");
     let at = |name: &str| fs::canonicalize(dir.0.join(name)).unwrap().display().to_string();
-    // Node prints these frames (and top-level ones, which Ferroscript
+    // Node prints these frames (and top-level ones, which Offscript
     // omits for scripts and modules alike) for the same graph.
     let positioned = format!("Error: m\n    at f ({}:2:10)\n    at g ({}:3:10)\nError: dyn\n    at h ({}:2:10)\nError: eval\n    at boom ({}:2:9)\n",
         at("m2.mjs"), at("main.mjs"), at("dyn.mjs"), at("bad.mjs"));
     // Each module as a linked unit, compiled and then mapped from the cache.
     for _ in 0..2 {
-        let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+        let output = Command::new(env!("CARGO_BIN_EXE_offscript"))
             .current_dir(&dir.0)
-            .env("FERROSCRIPT_CACHE_DIR", &cache)
+            .env("OFFSCRIPT_CACHE_DIR", &cache)
             .args(["run", "main.mjs"])
             .output()
             .unwrap();
@@ -1058,9 +1058,9 @@ dynamic string
 tla done true
 "#;
     for _ in 0..2 {
-        let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+        let output = Command::new(env!("CARGO_BIN_EXE_offscript"))
             .current_dir(&dir.0)
-            .env("FERROSCRIPT_CACHE_DIR", &cache)
+            .env("OFFSCRIPT_CACHE_DIR", &cache)
             .args(["run", "main.mjs"])
             .output()
             .unwrap();
@@ -1226,9 +1226,9 @@ undefined undefined undefined
 hoisted early early
 "#;
     for _ in 0..2 {
-        let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+        let output = Command::new(env!("CARGO_BIN_EXE_offscript"))
             .current_dir(&dir.0)
-            .env("FERROSCRIPT_CACHE_DIR", &cache)
+            .env("OFFSCRIPT_CACHE_DIR", &cache)
             .args(["run", "main.mjs"])
             .output()
             .unwrap();
@@ -1249,10 +1249,10 @@ fn module_units_are_cached_by_their_text() {
     file("dep.mjs", "export const dep = 'one';\n");
     file("main.mjs", "import * as a from './same.mjs';\nimport * as b from './sub/same.mjs';\nimport { dep } from './dep.mjs';\na.bump(); a.bump(); b.bump();\nconsole.log(a.url.endsWith('/same.mjs'), b.url.endsWith('/sub/same.mjs'), a.url !== b.url, a.count, b.count, dep);\nconst c = await import('./sub/same.mjs');\nconsole.log(c === b, c.count);\n");
     let run = || {
-        let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+        let output = Command::new(env!("CARGO_BIN_EXE_offscript"))
             .current_dir(&dir.0)
-            .env("FERROSCRIPT_CACHE_DIR", &cache)
-            .env("FERROSCRIPT_TIMINGS", "1")
+            .env("OFFSCRIPT_CACHE_DIR", &cache)
+            .env("OFFSCRIPT_TIMINGS", "1")
             .args(["run", "main.mjs"])
             .output()
             .unwrap();
@@ -1278,16 +1278,16 @@ fn module_units_are_cached_by_their_text() {
     assert_eq!(stdout, expected.replace("one", "two"));
     assert_eq!(compiled, ["dep.mjs"]);
     // A host whose module_cache() answers false (the CLI's does with
-    // FERROSCRIPT_MODULE_CACHE=0) compiles its modules on every run, through
+    // OFFSCRIPT_MODULE_CACHE=0) compiles its modules on every run, through
     // the keyed unit path, and writes no module record.
     let fresh = dir.0.join("uncached");
     fs::create_dir(&fresh).unwrap();
     for _ in 0..2 {
-        let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+        let output = Command::new(env!("CARGO_BIN_EXE_offscript"))
             .current_dir(&dir.0)
-            .env("FERROSCRIPT_CACHE_DIR", &fresh)
-            .env("FERROSCRIPT_MODULE_CACHE", "0")
-            .env("FERROSCRIPT_TIMINGS", "1")
+            .env("OFFSCRIPT_CACHE_DIR", &fresh)
+            .env("OFFSCRIPT_MODULE_CACHE", "0")
+            .env("OFFSCRIPT_TIMINGS", "1")
             .args(["run", "main.mjs"])
             .output()
             .unwrap();
@@ -1309,8 +1309,8 @@ fn a_cached_record_that_fails_to_link_is_recompiled_in_the_same_run() {
     for i in 0..40 { source.push_str(&format!("function f{i}(x) {{ return x + {i}; }}\n")); }
     source.push_str("var t = 0; for (var i = 0; i < 40; i++) t += this['f' + i](i); console.log(t);\n");
     fs::write(dir.0.join("app.js"), &source).unwrap();
-    let run = || Command::new(env!("CARGO_BIN_EXE_ferroscript"))
-        .current_dir(&dir.0).env("FERROSCRIPT_CACHE_DIR", &cache)
+    let run = || Command::new(env!("CARGO_BIN_EXE_offscript"))
+        .current_dir(&dir.0).env("OFFSCRIPT_CACHE_DIR", &cache)
         .args(["run", "--tiered", "app.js"]).output().unwrap();
     assert_eq!(String::from_utf8(run().stdout).unwrap(), "1560\n");
     let runtimes = cache.join("runtimes");
@@ -1322,7 +1322,7 @@ fn a_cached_record_that_fails_to_link_is_recompiled_in_the_same_run() {
     // negative in the record's Wasm (the cached files are 0600 and replaced
     // by rename, so write a new file over it the same way).
     let mut bytes = fs::read(&wasm[0]).unwrap();
-    let name = b"ferroscript.tier0.link.v4";
+    let name = b"offscript.tier0.link.v4";
     let at = bytes.windows(name.len()).position(|window| window == name).expect("relocation section") + name.len() + 8;
     bytes[at] = 0x7f;
     let replacement = runtimes.join("replacement.tmp");
@@ -1357,8 +1357,8 @@ fn process_final_exit_preserves_output_status_and_body_cache() {
         let path = dir.0.join(format!("{name}.js")); fs::write(&path, text).unwrap();
         for tiered in [false, true] {
             let run = |fast: &str| {
-                let mut cmd = Command::new(env!("CARGO_BIN_EXE_ferroscript"));
-                cmd.env("FERROSCRIPT_CACHE_DIR", &cache).env("FERROSCRIPT_RUN_FAST_EXIT", fast)
+                let mut cmd = Command::new(env!("CARGO_BIN_EXE_offscript"));
+                cmd.env("OFFSCRIPT_CACHE_DIR", &cache).env("OFFSCRIPT_RUN_FAST_EXIT", fast)
                     .arg("run");
                 if tiered { cmd.arg("--tiered"); }
                 cmd.arg(&path);
@@ -1373,8 +1373,8 @@ fn process_final_exit_preserves_output_status_and_body_cache() {
     }
     let path = dir.0.join("bodies.js");
     fs::write(&path, "function cachedAtExit(n) { return n + 1; } console.log(cachedAtExit(41));").unwrap();
-    let run = || Command::new(env!("CARGO_BIN_EXE_ferroscript"))
-        .env("FERROSCRIPT_CACHE_DIR", &cache).env("FERROSCRIPT_RUN_FAST_EXIT", "1")
+    let run = || Command::new(env!("CARGO_BIN_EXE_offscript"))
+        .env("OFFSCRIPT_CACHE_DIR", &cache).env("OFFSCRIPT_RUN_FAST_EXIT", "1")
         .args(["run", "--tiered"]).arg(&path).output().unwrap();
     assert_eq!(success(run()), "42\n");
     assert!(fs::read_dir(cache.join("runtimes")).unwrap().flatten().any(|e|
@@ -1392,9 +1392,9 @@ fn web_global_reporting_preserves_exit_defaults_and_allows_cancellation() {
     fs::write(dir.0.join("canceled.js"),"onerror=function(m,f,l,c,e){console.log(arguments.length,e.message);return true};queueMicrotask(()=>console.log('checkpoint'));throw new Error('handled');").unwrap();
     for threshold in [None,Some("2"),Some("inf")] {
         let run=|file:&str| {
-            let mut cmd=Command::new(env!("CARGO_BIN_EXE_ferroscript"));
+            let mut cmd=Command::new(env!("CARGO_BIN_EXE_offscript"));
             cmd.current_dir(&dir.0).arg("run");
-            if let Some(threshold)=threshold {cmd.arg("--tiered").env("FERROSCRIPT_TIER_THRESHOLD",threshold);}
+            if let Some(threshold)=threshold {cmd.arg("--tiered").env("OFFSCRIPT_TIER_THRESHOLD",threshold);}
             cmd.arg(file).output().unwrap()
         };
         for file in ["empty.js","idle-channel.js"] {
@@ -1422,10 +1422,10 @@ fn console_inspects_safely_and_trace_has_native_frames_in_all_modes() {
     let script = dir.0.join("console.js");
     fs::write(&script, "console.warn(Symbol('warn')); function traceHere(){ console.trace('trace'); } traceHere(); var e=new Error('safe stack'); Object.defineProperty(e,'stack',{get(){throw Error('must not run stack getter')}}); console.log(e); console.log({toString(){throw Error('must not run')}});\n").unwrap();
     for threshold in [None, Some("2"), Some("inf")] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_ferroscript"));
-        command.env("FERROSCRIPT_CACHE_DIR", dir.0.join("cache")).arg("run");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_offscript"));
+        command.env("OFFSCRIPT_CACHE_DIR", dir.0.join("cache")).arg("run");
         if let Some(threshold) = threshold {
-            command.env("FERROSCRIPT_TIER_THRESHOLD", threshold).arg("--tiered");
+            command.env("OFFSCRIPT_TIER_THRESHOLD", threshold).arg("--tiered");
         }
         let output = command.arg(&script).output().unwrap();
         let diagnostics = String::from_utf8(output.stderr.clone()).unwrap();
@@ -1502,9 +1502,9 @@ fn wasm_esm_cli_requires_declared_response_types() {
     let manifest=dir.0.join("types.json");
     fs::write(&manifest,serde_json::to_vec(&serde_json::json!({(binary.to_str().unwrap()):"application/wasm",(javascript.to_str().unwrap()):"text/javascript"})).unwrap()).unwrap();
     let run=|declared:bool| {
-        let mut command=Command::new(env!("CARGO_BIN_EXE_ferroscript"));
-        command.current_dir(&dir.0).env("FERROSCRIPT_CACHE_DIR",dir.0.join("cache"));
-        if declared {command.env("FERROSCRIPT_MODULE_CONTENT_TYPES",&manifest);} else {command.env_remove("FERROSCRIPT_MODULE_CONTENT_TYPES");}
+        let mut command=Command::new(env!("CARGO_BIN_EXE_offscript"));
+        command.current_dir(&dir.0).env("OFFSCRIPT_CACHE_DIR",dir.0.join("cache"));
+        if declared {command.env("OFFSCRIPT_MODULE_CONTENT_TYPES",&manifest);} else {command.env_remove("OFFSCRIPT_MODULE_CONTENT_TYPES");}
         command.args(["run","entry.mjs"]).output().unwrap()
     };
     for _ in 0..2 {assert_eq!(success(run(true)),"true 42 7\n");}
@@ -1524,17 +1524,17 @@ fn intl_compiles_one_initial_batch_and_links_later_operations() {
     let outputs = include_str!("js/intl-cold-first.stdout");
     let masks = [0x002, 0x100, 0x200, 0x040, 0x080, 0x402, 0x004, 0x002, 0x008, 0x010, 0x022];
     let execute = |scripts: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+        let output = Command::new(env!("CARGO_BIN_EXE_offscript"))
             .current_dir(&dir.0)
-            .env("FERROSCRIPT_CACHE_DIR", &cache)
-            .env("FERROSCRIPT_ENGINES_DEBUG", "1")
-            .env_remove("FERROSCRIPT_PRECOMPILED_DIR")
+            .env("OFFSCRIPT_CACHE_DIR", &cache)
+            .env("OFFSCRIPT_ENGINES_DEBUG", "1")
+            .env_remove("OFFSCRIPT_PRECOMPILED_DIR")
             .arg("run")
             .args(scripts)
             .output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         let loaded = stderr.lines()
-            .filter_map(|line| line.strip_prefix("ferroscript: loaded the Intl"))
+            .filter_map(|line| line.strip_prefix("offscript: loaded the Intl"))
             .filter_map(|rest| rest.split_once(':').map(|(phase, _)| phase.to_owned()))
             .collect::<Vec<_>>();
         (success(output), loaded)

@@ -110,18 +110,18 @@ class HarnessTests(unittest.TestCase):
             dict(problem='x',input='1',runtime='bun 1.2.19',file='1-m.js',wall_ms=500)])))
         median = dict(wall_s=1,rss_kib=10,cpu_s=1,minflt=1)
         result = self.cache / 'results.json'
-        result.write_text(json.dumps(dict(ferro=dict(path='ferro',sha256='1234'),cpu=15,repetitions=3,
+        result.write_text(json.dumps(dict(offscript=dict(path='offscript',sha256='1234'),cpu=15,repetitions=3,
             rows=[dict(problem='x',input='1',engine=e,file=f,status=s,median={**median,'wall_s':t})
                   for e,f,s,t in [('node','1.js','ok',2),('deno','1.ts','ok',1),
-                                   ('bun','1.js','ok',.5),('ferro-js','1.js','wrong-output',.001)]])))
+                                   ('bun','1.js','ok',.5),('offscript-js','1.js','wrong-output',.001)]])))
         output = self.cache / 'report.md'
         with patch.object(plb,'ROOT',self.cache):
             plb.report(SimpleNamespace(results=result,output=output))
         text = output.read_text()
         self.assertIn('| node ← deno | 1 | 0.0% | 0.0% |',text)
         self.assertNotIn('| bun ←',text)
-        self.assertIn('| ferro-js | 1.js | — |',text)
-        self.assertNotIn('| ferro-js | 1.js | 1.00 |',text)
+        self.assertIn('| offscript-js | 1.js | — |',text)
+        self.assertNotIn('| offscript-js | 1.js | 1.00 |',text)
 
 
 if __name__ == '__main__':

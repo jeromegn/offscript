@@ -82,8 +82,8 @@ pub(super) fn outline<'a>(module: &mut WatModule, creators: impl Iterator<Item =
             sites += 1;
         }
     }
-    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
-        eprintln!("ferroscript-tier0-class-recipes: {sites} site thunks, {bytes} record bytes");
+    if std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
+        eprintln!("offscript-tier0-class-recipes: {sites} site thunks, {bytes} record bytes");
     }
     Ok(())
 }

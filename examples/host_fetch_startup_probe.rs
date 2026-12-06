@@ -6,12 +6,12 @@
 mod counters;
 #[path = "tier0/support.rs"]
 mod support;
-use ferroscript::{
+use offscript::{
     JavascriptOptions as Options,
     units::{self, Variant},
 };
 fn main() -> anyhow::Result<()> {
-    ferroscript::target::on_compiler_thread("startup", |_| {
+    offscript::target::on_compiler_thread("startup", |_| {
         let browser = match std::env::args().nth(1).as_deref() {
             Some("browser") => true,
             Some("script") => false,
@@ -33,7 +33,7 @@ fn main() -> anyhow::Result<()> {
             ..Default::default()
         };
         let engine =
-            wasmtime::Engine::new(&ferroscript::engine_profile(ferroscript::Profile::Browser))
+            wasmtime::Engine::new(&offscript::engine_profile(offscript::Profile::Browser))
                 .map_err(support::error)?;
         let prep = units::runtime_preparation(variant, options)?;
         let module = prep.module(&engine)?;
@@ -44,11 +44,11 @@ fn main() -> anyhow::Result<()> {
             .define_unknown_imports_as_default_values(&mut store, &module)
             .map_err(support::error)?;
         store.set_epoch_deadline(1);
-        ferroscript::configure_gc_heap(&mut store);
+        offscript::configure_gc_heap(&mut store);
         let inst = linker
             .instantiate(&mut store, &module)
             .map_err(support::error)?;
-        ferroscript::embedding::enable_dynamic(&mut store, inst, variant, options)?;
+        offscript::embedding::enable_dynamic(&mut store, inst, variant, options)?;
         let start = inst
             .get_typed_func::<(), ()>(&mut store, "func/fs_runtime_start")
             .map_err(support::error)?;
@@ -61,14 +61,14 @@ fn main() -> anyhow::Result<()> {
             None
         };
         let mut counters = counters::Counters::open()?;
-        let before = ferroscript::load_timings::resident().0;
+        let before = offscript::load_timings::resident().0;
         counters.set(true)?;
         start.call(&mut store, ()).map_err(support::error)?;
         if let Some(init) = page {
             init.call(&mut store, ()).map_err(support::error)?;
         }
         counters.set(false)?;
-        let after = ferroscript::load_timings::resident().0;
+        let after = offscript::load_timings::resident().0;
         let occupied = store.gc_heap_allocated_bytes();
         for name in [
             "global/fs_web_fetch_classes",

@@ -7,7 +7,7 @@ pub struct State {
     weak: std::sync::OnceLock<std::sync::Arc<crate::host::WeakDeaths>>,
     native: Option<Box<NativeServices>>,
     pub(crate) weak_limit: usize,
-    pub(crate) intl_payload: Option<ferroscript_intl_host::Payload>,
+    pub(crate) intl_payload: Option<offscript_intl_host::Payload>,
     pub(crate) lazy_profiles: Option<Vec<LazyCompilation>>,
     pub(crate) lazy_totals: LazyTotals,
     lazy_promotion: Option<Vec<u64>>,
@@ -52,7 +52,7 @@ pub struct TrimReport {
 }
 
 /// Release engine-owned memory between guest turns, e.g. on tab backgrounding.
-/// `runtime` must be this Store's Ferroscript runtime instance (the whole
+/// `runtime` must be this Store's Offscript runtime instance (the whole
 /// artifact for a standalone/HTTP program). Re-entrant calls from guest imports
 /// return an error before changing anything. No guest callbacks are executed.
 ///
@@ -70,36 +70,36 @@ pub fn trim_memory<T: Host>(
     let start = std::time::Instant::now();
     anyhow::ensure!(wasmtime::WasmBacktrace::force_capture(&*store).frames().is_empty(),
         "memory trim is only allowed between guest turns");
-    if let Some(state) = store.as_context().data().ferroscript().dynamic.as_ref() {
+    if let Some(state) = store.as_context().data().offscript().dynamic.as_ref() {
         anyhow::ensure!(state.runtime() == runtime, "memory trim requires this Store's runtime instance");
     }
-    anyhow::ensure!(runtime.get_cached_func(&mut *store, export_key!("ferroscript.microtask_budget")).is_some(),
-        "memory trim requires a Ferroscript runtime instance");
+    anyhow::ensure!(runtime.get_cached_func(&mut *store, export_key!("offscript.microtask_budget")).is_some(),
+        "memory trim requires an Offscript runtime instance");
     let memory = runtime.get_cached_memory(&mut *store, export_key!("memory"))
         .ok_or_else(|| anyhow::anyhow!("runtime memory is missing"))?;
     let resident_before_bytes = store_resident(store, runtime);
     let gc_heap_bytes = reclaim_gc_memory(store, level, 0)?;
     // Keep each death notice for the runtime's free-list bookkeeping, marked
     // zero-filled so a later pop neither discards twice nor zeroes it again.
-    let deaths = store.as_context().data().ferroscript().weak.get().cloned();
+    let deaths = store.as_context().data().offscript().weak.get().cloned();
     let mut linear_memory_bytes = deaths.map_or(0, |deaths| deaths.discard_linear_runs(|id|
         crate::javascript::discard_linear_run(store, memory, id)));
-    let ranges = store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut()
+    let ranges = store.as_context_mut().data_mut().offscript_mut().dynamic.as_mut()
         .map(|s| s.take_free_linear_ranges());
     if let Some(ranges) = ranges {
         for &(from, to) in &ranges {
             linear_memory_bytes += crate::javascript::discard_linear_range(store, memory,
                 from as usize, (to - from) as usize);
         }
-        store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap()
+        store.as_context_mut().data_mut().offscript_mut().dynamic.as_mut().unwrap()
             .restore_free_linear_ranges(ranges);
     }
-    if store.as_context().data().ferroscript().dynamic.is_some() {
+    if store.as_context().data().offscript().dynamic.is_some() {
         let (top, end) = crate::dynamic::arena_bounds(store, runtime)?;
         linear_memory_bytes += crate::javascript::discard_linear_range(store, memory,
             top as usize, end.saturating_sub(top) as usize);
     }
-    let mut cache_bytes = store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut()
+    let mut cache_bytes = store.as_context_mut().data_mut().offscript_mut().dynamic.as_mut()
         .map_or(0, |s| s.trim_caches());
     let engine = store.as_context().engine().clone();
     cache_bytes += crate::units::trim_engine_caches(&engine)
@@ -389,12 +389,12 @@ pub enum ModulePolicy {
 }
 
 pub trait Host: 'static {
-    fn ferroscript(&self) -> &State;
-    fn ferroscript_mut(&mut self) -> &mut State;
+    fn offscript(&self) -> &State;
+    fn offscript_mut(&mut self) -> &mut State;
     /// Shared-buffer state, initialized on demand. The default cannot block;
     /// use `set_shared_memory_can_block` for a worker/server agent.
     fn shared_memory_state(&mut self) -> &mut SharedMemoryState {
-        self.ferroscript_mut().shared_memory_mut()
+        self.offscript_mut().shared_memory_mut()
     }
     /// The embedding host accounts resources and checks interruption here.
     fn runtime_charge(&mut self, bytes: usize) -> wasmtime::Result<()>;
@@ -435,17 +435,17 @@ pub trait Host: 'static {
     fn share_tier_up_history(&self) -> bool { true }
     /// Whether module units are cached (units::module_cache): compiled
     /// native code and link records derived from fetched module source,
-    /// written to Ferroscript's private cache directory
-    /// (`$FERROSCRIPT_CACHE_DIR`, `$XDG_CACHE_HOME/ferroscript` or
-    /// `~/.cache/ferroscript`, its `runtimes` directory) and kept in a
+    /// written to Offscript's private cache directory
+    /// (`$OFFSCRIPT_CACHE_DIR`, `$XDG_CACHE_HOME/offscript` or
+    /// `~/.cache/offscript`, its `runtimes` directory) and kept in a
     /// process-wide reuse list, keyed by the module's text and the compiler
     /// configuration. Answer false for private browsing or wherever the host
     /// must control what reaches disk: module units are then compiled for
     /// each load as before, and nothing about them is written or kept.
-    /// `FERROSCRIPT_MODULE_CACHE=0` turns the cache off for every host.
+    /// `OFFSCRIPT_MODULE_CACHE=0` turns the cache off for every host.
     fn module_cache(&self) -> bool { true }
     /// Select the body policy for this module in the given realm. The
-    /// compiler skips this hook when FERROSCRIPT_TIERED_MODULES=0.
+    /// compiler skips this hook when OFFSCRIPT_TIERED_MODULES=0.
     fn module_policy(&self, _realm: RealmId, _key: &str, _source: &str) -> ModulePolicy {
         ModulePolicy::Eager
     }
@@ -500,7 +500,7 @@ pub use crate::shared_memory::{State as SharedMemoryState,SharedBufferTransfer,S
 pub fn set_shared_memory_can_block<T: Host>(mut store: impl wasmtime::AsContextMut<Data=T>, value: bool) {
     let mut store = store.as_context_mut();
     store.data_mut().shared_memory_state().can_block = value;
-    store.ferroscript_set_can_block(value);
+    store.offscript_set_can_block(value);
 }
 
 /// Install the existing SharedArrayBuffer/Atomics host contract in a custom
@@ -555,7 +555,7 @@ pub fn import_module<T: Host>(
     let result = module_host(&mut store, runtime, 0, Some(specifier));
     // This entry runs its own microtask checkpoint. Nested host calls still
     // belong to the surrounding synchronous execution.
-    wasmtime::ferroscript::clear_kept_objects_at_host_boundary(&mut store);
+    wasmtime::offscript::clear_kept_objects_at_host_boundary(&mut store);
     let result = result?;
     entry_outcome(&mut store, runtime, result).map(|outcome| match outcome {
         None => ModuleEntry::Pending,
@@ -669,8 +669,8 @@ pub(crate) fn install_module_host(module: &mut tarnik_ast::WatModule) {
 }
 
 /// Every runtime import of a standalone artifact (a custom target's, such as
-/// Bowser's app target, docs/custom-targets.md): `ferroscript:js` Math, clock
-/// and randomness through the CLI's own functions, `ferroscript:weak`,
+/// Bowser's app target, docs/custom-targets.md): `offscript:js` Math, clock
+/// and randomness through the CLI's own functions, `offscript:weak`,
 /// Temporal, Intl, and a `script_source` that finds no text. The artifact's
 /// own imports, its console among them, are the host's
 /// (docs/host-contract.md, "Standalone artifacts").
@@ -681,7 +681,7 @@ pub fn link<T: Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
     // Standalone artifacts embed their own sources or none. Unknown sources
     // must fall back to native-function text, never a process-global lookup.
     linker.func_wrap(
-        "ferroscript:js",
+        "offscript:js",
         "script_source",
         |_: i32, _: i32, _: i32, _: i32, _: i32, _: i32| -> i32 { -1 },
     )?;
@@ -854,7 +854,7 @@ pub use crate::external_buffers::{ExternalMemory, detach_external_buffer};
 /// Other runtimes also clear temporary WeakRef roots on outer Wasm return.
 pub fn clear_kept_objects(store: &mut impl wasmtime::AsContextMut) -> wasmtime::Result<()> {
     wasmtime::ensure!(
-        wasmtime::ferroscript::clear_kept_objects_at_host_boundary(store),
+        wasmtime::offscript::clear_kept_objects_at_host_boundary(store),
         "WeakRef kept objects can only be cleared between guest calls"
     );
     Ok(())

@@ -68,7 +68,7 @@ pub(crate) fn start(program: &Program) -> anyhow::Result<WasmTranslator> {
     }
     let mut module = crate::timings::time("generate runtime", jawsm::wasm::generate_module);
     jawsm::object_environments::strip(&mut module);
-    let mut translator = WasmTranslator::new(ferroscript_interner::Interner::default(), module);
+    let mut translator = WasmTranslator::new(offscript_interner::Interner::default(), module);
     translator.may_use_regexp = false;
     translator.may_use_normalizer = false;
     translator.may_use_temporal = false;

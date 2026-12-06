@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn date_string_methods_format_utc_roundtrip_and_callable_date_ignores_arguments() {

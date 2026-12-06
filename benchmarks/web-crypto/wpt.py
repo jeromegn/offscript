@@ -18,8 +18,8 @@ for name in files:
   pre+=(p.parent/resource).read_text()+'\n'
  source=pathlib.Path('benchmarks/web-crypto/wpt-shim.js').read_text()+'\n'+pre+'\n'+data+'\nfinish();\n'
  script=out/(name.replace('/','-')+'.js');script.write_text(source)
- env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(out/'cache'))
- r=subprocess.run(['target/test262/ferroscript','run','--tiered',str(script)],env=env,text=True,capture_output=True,timeout=int(os.environ.get('WEB_CRYPTO_WPT_TIMEOUT','180')))
+ env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(out/'cache'))
+ r=subprocess.run(['target/test262/offscript','run','--tiered',str(script)],env=env,text=True,capture_output=True,timeout=int(os.environ.get('WEB_CRYPTO_WPT_TIMEOUT','180')))
  script.with_suffix('.log').write_text(r.stdout+r.stderr)
  m=re.search(r'RESULT (\d+) (\d+)',r.stdout)
  result={'file':name,'exit':r.returncode,'passes':int(m[1]) if m else 0,'failures':int(m[2]) if m else None};results.append(result);print(json.dumps(result),flush=True);(out/'results.json').write_text(json.dumps(results,indent=2)+'\n')

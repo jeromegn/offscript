@@ -3,7 +3,7 @@
 Lane: compile-time. Goal: compile big page scripts (YouTube's `base.js`,
 2.6 MB) faster and in less memory, both our JavaScript-to-Wasm compile and
 Wasmtime's Wasm-to-native compile, as Bowser runs them: page scripts run on
-QuickJS first, Ferroscript compiles them in the background, and later visits
+QuickJS first, Offscript compiles them in the background, and later visits
 load the cached native code.
 
 Measurements: Ryzen 9 7950X shared with other agents (load 40-45 on 32
@@ -17,9 +17,9 @@ page's scripts; `octane-mandreel`, 5 MB; `tooling-typescript-transpile`,
 
 ## What Bowser runs
 
-- **Frontend**: `ferroscript::browser::page::compile_eager` /
+- **Frontend**: `offscript::browser::page::compile_eager` /
   `embedding::compile_script_snapshot` in a worker process, with
-  `FERROSCRIPT_COMPILER_THREADS` and `RAYON_NUM_THREADS` set to the worker's
+  `OFFSCRIPT_COMPILER_THREADS` and `RAYON_NUM_THREADS` set to the worker's
   thread budget (up to 8), glibc malloc (`MALLOC_ARENA_MAX`), not jemalloc.
 - **Native**: `wasm_compiler::page_compiler`, the engine every page unit is
   compiled with: `consume_fuel(true)`, `epoch_interruption(true)`, GC with
@@ -100,7 +100,7 @@ store-context change, which only applies to the quick tier.
 3. **Numeric locals** runs about five analysis rounds per function before
    rewriting; each round assembled its whole output, which was dropped. It
    no longer does (-4.0%).
-4. **cranelift-frontend, vendored** (`vendor/cranelift-frontend/FERROSCRIPT.md`).
+4. **cranelift-frontend, vendored** (`vendor/cranelift-frontend/OFFSCRIPT.md`).
    The safepoint spiller, which finds the GC references live across each
    call, was 14.5% of Wasmtime's compile of `base.js` and 48% of
    TypeScript's: it hashed values with SipHash, rebuilt its per-block sets
@@ -182,7 +182,7 @@ checks `base.js` compiles in 118 G instructions to 65 MB (5.3x).
 
 ### (c) Cold code
 
-`FERROSCRIPT_PROBE_FUNCTIONS` on `page-youtube-base`: 173 of 14,513
+`OFFSCRIPT_PROBE_FUNCTIONS` on `page-youtube-base`: 173 of 14,513
 function bodies run (1.2%). Mapping each Wasm function of the probed unit to
 its probe (`PROBE_DUMP=probes`, adapters through their scalar bodies'
 names): functions that never run are at least 74% of the Wasm code bytes
@@ -205,7 +205,7 @@ today (read, parse 0.57, lower 0.47, environment analysis, call-protocol
 facts, configuration, declarations). Amdahl with perfect scaling: 4.2 s on
 2 cores, 3.0 s on 4, 2.3 s on 8 (2.9x); 1.9 s on 8 if lowering were per
 function too. Today only numeric locals and encoding use
-`FERROSCRIPT_COMPILER_THREADS` (Bowser sets it): 8 threads take `base.js`
+`OFFSCRIPT_COMPILER_THREADS` (Bowser sets it): 8 threads take `base.js`
 from 6.8 s to 5.45 s wall and add about 100 MiB of peak memory. Wasmtime's
 compile is per function already; its serial tail is the largest function
 (TypeScript's: 4.3 s before change 6).
@@ -241,7 +241,7 @@ and with fuel when the engine meters):
 | quick: none + fuel (Bowser) | 12.36 G (+120%) | 22.03 G (+43%) | 15.09 G (+47%) | 19.37 G (+47%) | 17.14 G (+41%) | 20.35 G (+41%) |
 | quick: none + fuel, `857e7824` | 13.36 G (+138%) | 22.70 G (+47%) | 16.52 G (+61%) | 19.52 G (+48%) | 18.04 G (+49%) | 20.68 G (+43%) |
 
-The quick-tier rows compile on every run (`FERROSCRIPT_QUICK_UNITS=1`) and
+The quick-tier rows compile on every run (`OFFSCRIPT_QUICK_UNITS=1`) and
 subtract a run that compiles too; repeated runs of the same row differed by
 up to 4%. `page-youtube-base`'s top level (the `run` phase, cached, best of
 three) takes 14.2 ms at full optimization, 13.2-14.3 ms at the quick tier,

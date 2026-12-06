@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 #[path = "shared/allocator.rs"]
 mod native_allocator;
-use ferroscript::http::{EngineKind, ServerConfig};
+use offscript::http::{EngineKind, ServerConfig};
 use std::{
     io::{Read, Write},
     process::{Command, Stdio},
@@ -14,7 +14,7 @@ fn compile_worker(
     initial_heap: Option<u64>,
     output: Option<&std::path::Path>,
 ) -> Result<()> {
-    let mut compiled = ferroscript::http::prepared::compile_application_with_gc_heap(
+    let mut compiled = offscript::http::prepared::compile_application_with_gc_heap(
         source,
         count_allocations,
         initial_heap,
@@ -30,7 +30,7 @@ fn compile_worker(
     } else {
         std::io::stdout().lock().write_all(&serialized)?;
     }
-    compiled.metrics.peak_rss_kib = ferroscript::http::prepared::process_peak_rss_kib();
+    compiled.metrics.peak_rss_kib = offscript::http::prepared::process_peak_rss_kib();
     let metadata = serde_json::json!({"compiler_pid":std::process::id(), "compiler":compiled.metrics,
         "serialized_bytes":serialized_bytes});
     if output.is_some() {
@@ -92,7 +92,7 @@ fn isolated_compile(
     );
     metadata["wall_ms"] = (start.elapsed().as_secs_f64() * 1000.0).into();
     let start = Instant::now();
-    let engine = ferroscript::http::prepared::engine_for_precompiled(initial_heap)?;
+    let engine = offscript::http::prepared::engine_for_precompiled(initial_heap)?;
     #[cfg(target_os = "linux")]
     let module = {
         seal_compiler_output(&compiled_file)?;
@@ -117,7 +117,7 @@ fn isolated_compile(
 fn private_compiler_output() -> Result<std::fs::File> {
     use rustix::fs::{MemfdFlags, memfd_create};
     Ok(memfd_create(
-        "ferroscript-compiled",
+        "offscript-compiled",
         MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
     )
     .context("create private compiler output")?
@@ -173,7 +173,7 @@ fn main() -> Result<()> {
     // Wasmtime's limit assumes instead of 2 MiB (docs/stack-overflow.md).
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .thread_stack_size(ferroscript::GUEST_THREAD_STACK_BYTES)
+        .thread_stack_size(offscript::GUEST_THREAD_STACK_BYTES)
         .enable_all()
         .build()?
         .block_on(run())
@@ -247,7 +247,7 @@ async fn run() -> Result<()> {
             }
             "--help" => {
                 println!(
-                    "ferroscript-http [--engine wasm|native|quickjs] [--listen IP:PORT] [--workers N] [--timeout-ms N] [--max-requests N] [--isolate-compilation | --compile-only OUTPUT_PREFIX] [app.js]\n\
+                    "offscript-http [--engine wasm|native|quickjs] [--listen IP:PORT] [--workers N] [--timeout-ms N] [--max-requests N] [--isolate-compilation | --compile-only OUTPUT_PREFIX] [app.js]\n\
                      --isolate-compilation: compile in a child that exits before serving; report compiler peak RSS separately.\n\
                      --compile-only: write OUTPUT_PREFIX.wasm and .cwasm, print compilation metrics, and exit.\n\
                      --quickjs-native-json: use built-in JSON in the optional QuickJS reference engine."
@@ -259,10 +259,10 @@ async fn run() -> Result<()> {
                      --native-heap-idle-ms N: opt-in glibc trimming after idle and GC (default 0; requires --no-default-features)."
                 );
                 println!(
-                    "--memory-diagnostics: enable idle-only POST /__ferroscript/diagnostics/gc; Rust allocation counters require --features http-memory-diagnostics at build time."
+                    "--memory-diagnostics: enable idle-only POST /__offscript/diagnostics/gc; Rust allocation counters require --features http-memory-diagnostics at build time."
                 );
                 println!(
-                    "--memory-details: enable GET /__ferroscript/diagnostics/memory (addresses, capacities, GC counters; no forced GC)."
+                    "--memory-details: enable GET /__offscript/diagnostics/memory (addresses, capacities, GC counters; no forced GC)."
                 );
                 return Ok(());
             }
@@ -327,7 +327,7 @@ async fn run() -> Result<()> {
     let native_heap_idle_ms = config.native_heap_idle_after.map(|d| d.as_millis());
     let heap_setting = matches!(config.engine, EngineKind::Wasm)
         .then_some(initial_heap.unwrap_or(8 * 1024 * 1024));
-    let server = ferroscript::http::start(config).await?;
+    let server = offscript::http::start(config).await?;
     println!(
         "{}",
         serde_json::json!({"address":server.address.to_string(),"compile_ms":server.compile_milliseconds,
@@ -335,7 +335,7 @@ async fn run() -> Result<()> {
             "isolated_compilation":compiler, "quickjs_native_json":native_json,
             "gc_heap_initial_bytes":heap_setting,
             "native_heap_idle_ms":native_heap_idle_ms,
-            "serving_peak_rss_kib_at_startup":ferroscript::http::prepared::process_peak_rss_kib()})
+            "serving_peak_rss_kib_at_startup":offscript::http::prepared::process_peak_rss_kib()})
     );
     #[cfg(unix)]
     {

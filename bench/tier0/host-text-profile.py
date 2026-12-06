@@ -88,9 +88,9 @@ def main():
         ' * Regenerate with bench/tier0/host-text-profile.py. */\n'
         '/* The dynamic loader has consumed these immutable records before main.\n'
         ' * Keep their bounds so the CLI can discard resident input pages afterward. */\n'
-        'HIDDEN(__ferroscript_rela_start = ADDR(.rela.dyn));\n'
-        'HIDDEN(__ferroscript_rela_end = ADDR(.rela.dyn) + SIZEOF(.rela.dyn));\n'
-        'SECTIONS { .text.ferroscript_startup : {\n'
+        'HIDDEN(__offscript_rela_start = ADDR(.rela.dyn));\n'
+        'HIDDEN(__offscript_rela_end = ADDR(.rela.dyn) + SIZEOF(.rela.dyn));\n'
+        'SECTIONS { .text.offscript_startup : {\n'
         + ''.join(f'  *(.text.{pattern})\n' for pattern in patterns)
         + '} } INSERT BEFORE .text;\n')
     print(f'{len(patterns)} placement hints ({count} added) -> {a.output}')

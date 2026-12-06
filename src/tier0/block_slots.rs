@@ -6,7 +6,7 @@ use super::*;
 pub(super) struct FrameBinding { pub register: u16, pub key: u32, pub constant: bool }
 pub(crate) fn enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_TIER0_BLOCK_SLOTS").is_none_or(|v| v != "0"))
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_TIER0_BLOCK_SLOTS").is_none_or(|v| v != "0"))
 }
 impl<'a> Emitter<'a, '_> {
     pub(super) fn frame_binding(&self, id: &IdentifierReference<'a>) -> Option<FrameBinding> {

@@ -57503,7 +57503,7 @@
   ],
   "zoo": {
     "recorded_utc": "2026-11-04T13:45:16.358248+00:00",
-    "ferro_sha256": "c90ae5c73ae044c689bb3f072508857e9235fe60a83ec41dd6228cc21f86757a",
+    "offscript_sha256": "c90ae5c73ae044c689bb3f072508857e9235fe60a83ec41dd6228cc21f86757a",
     "repetitions": 1,
     "instruction_repetitions": 2,
     "cpus": "18,19",
@@ -57655,7 +57655,7 @@
       }
     },
     "reference": {
-      "ferro_sha256": "753bacb33a0bad9069790dab999618b723d8708fa6cefb3178b07e2254909c47",
+      "offscript_sha256": "753bacb33a0bad9069790dab999618b723d8708fa6cefb3178b07e2254909c47",
       "metrics": {
         "minimal": {
           "compile_seconds": 0.3052250000000001,

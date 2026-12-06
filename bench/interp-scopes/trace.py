@@ -18,8 +18,8 @@ def ptrace(op,pid,addr=0,data=0):
  return r
 def regs(pid):
  r=Regs();ptrace(12,pid,0,ctypes.byref(r));return r
-env=dict(os.environ,FERROSCRIPT_PERF_MAP='1',FERROSCRIPT_CACHE_DIR=str(Path(a.cache).resolve()))
-if a.mode=='interp':env['FERROSCRIPT_TIER_THRESHOLD']='inf'
+env=dict(os.environ,OFFSCRIPT_PERF_MAP='1',OFFSCRIPT_CACHE_DIR=str(Path(a.cache).resolve()))
+if a.mode=='interp':env['OFFSCRIPT_TIER_THRESHOLD']='inf'
 with open(a.out+'.stdout','w') as log:
  child=subprocess.Popen([a.binary,'run']+(['--tiered'] if a.mode=='interp' else [])+[a.file],env=env,stdout=log,stderr=log)
  pid=child.pid;mapfile=Path(f'/tmp/perf-{pid}.map');deadline=time.monotonic()+60

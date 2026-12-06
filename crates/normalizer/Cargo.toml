@@ -3,7 +3,7 @@
 # scripts/build-normalizer.sh, which writes src/normalizer.wasm; see
 # docs/string-normalize.md.
 [package]
-name = "ferroscript-normalizer"
+name = "offscript-normalizer"
 version = "0.1.0"
 edition = "2024"
 publish = false

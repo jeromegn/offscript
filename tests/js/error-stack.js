@@ -5,8 +5,8 @@
 // the positions below: keep the code where it is. Frames and positions
 // match V8's for the same program, except that V8 qualifies methods with
 // their receiver (`K.m`), shows built-in frames (`Array.map`) and the top
-// level (`Object.<anonymous>`), which Ferroscript leaves out, and places
-// runtime errors (`null.x`) where they happen where Ferroscript shows the
+// level (`Object.<anonymous>`), which Offscript leaves out, and places
+// runtime errors (`null.x`) where they happen where Offscript shows the
 // function's start.
 function frames(error) { return error.stack.split('\n').slice(1); }
 // "    at name (location)" or "    at location": name@line:column.

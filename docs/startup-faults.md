@@ -29,7 +29,7 @@ host heap 483, per-process items about 670.
 `MADV_HUGEPAGE` on the heap's accessible range at attach and after every
 growth (the host's THP mode is `madvise`, so nothing is backed by huge pages
 unless asked). Since the evening of 2026-11-11 this is opt-in
-(`FERROSCRIPT_GC_HUGEPAGES=1`); see "Huge pages are off by default" below.
+(`OFFSCRIPT_GC_HUGEPAGES=1`); see "Huge pages are off by default" below.
 
 Per run, mean of 50 (two passes, off -> on):
 
@@ -50,9 +50,9 @@ nursery is `min(capacity / 4, NURSERY_BYTES = 4 MiB)` (`place_nursery`). At
 4 MiB the warm page's nursery is 1 MiB: three minor collections, then the
 old space has no room for a fourth and the next collection is full (`minor_collection_suffices`).
 
-Collections per run (FERROSCRIPT_TIMINGS): page 4 MiB: 3 minor + 1 full;
+Collections per run (OFFSCRIPT_TIMINGS): page 4 MiB: 3 minor + 1 full;
 8 MiB: 2 minor; 16 MiB: 1 minor; 16 MiB with a start-up nursery of half the
-heap (an experiment, `FERROSCRIPT_GC_STARTUP_NURSERY=1`, not committed): 0.
+heap (an experiment, `OFFSCRIPT_GC_STARTUP_NURSERY=1`, not committed): 0.
 Burst: 4 MiB: 7 minor + 2 full and one growth; 16 MiB: 3 minor.
 
 | Run, heap | Instructions (all threads) | Wall median (two passes of 40) | Peak RssAnon |
@@ -111,7 +111,7 @@ paid once per process here. Building the `Linker` once per engine (or an
 ## Round 5: mapping placed data copy-on-write, sized (step 1)
 
 Measured on the warm page (`shared-bench/page.js`) with an experiment build
-(branch `exp/cow-dirty`, `FERROSCRIPT_EXP_DIRTY=1`). It compares the unit's
+(branch `exp/cow-dirty`, `OFFSCRIPT_EXP_DIRTY=1`). It compares the unit's
 data range in linear memory with the record's bytes, page by page, right
 after linking and at the end of the run.
 
@@ -160,7 +160,7 @@ unchanged words; without them, relocation copies 989 of the 1,141 pages.
 
 ## Huge pages are off by default (2026-11-11, evening)
 
-The GC heap's `MADV_HUGEPAGE` (round 2) now needs `FERROSCRIPT_GC_HUGEPAGES=1`.
+The GC heap's `MADV_HUGEPAGE` (round 2) now needs `OFFSCRIPT_GC_HUGEPAGES=1`.
 The advice is in the vendored Wasmtime's collector (`MarkCompactHeap::resize_space`,
 used by the mark-compact and generational heaps), so before this change every
 store got it, an embedder's (the browser's) as well as the CLI's. Now none
@@ -200,14 +200,14 @@ reads the state back. This is startup work, with no per-request lookup,
 allocation or retained configuration cache; the environment is read once for
 long-lived commands. The library still selects no global allocator or policy.
 
-`src/bin/shared/allocator.rs` is included only by `ferroscript-http`. It keeps
+`src/bin/shared/allocator.rs` is included only by `offscript-http`. It keeps
 `background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:1000`: its main use
 is a long-lived HTTP server, so it should retain background purging. Its
 `--compile-only` and internal isolated-compiler modes share that executable's
 configuration; this change does not retune those modes or its decay settings.
 
-Release CLI (`target/release/ferroscript`, HTTP enabled), one private
-`FERROSCRIPT_CACHE_DIR` (mode 0700), warm-up discarded, same binary with
+Release CLI (`target/release/offscript`, HTTP enabled), one private
+`OFFSCRIPT_CACHE_DIR` (mode 0700), warm-up discarded, same binary with
 `_RJEM_MALLOC_CONF=background_thread:false|true`. Three runs per setting,
 reordered pairs; medians below are process `RssAnon` in MiB. Serve loads
 precompiled HTTP Wasm, one worker, default 1000 ms idle GC, two seconds settling,
@@ -285,7 +285,7 @@ background thread on by default in every CLI command, provided it can be
 turned off and a process never has more than one. So the CLI's and the HTTP
 server's `malloc_conf` set `background_thread:true,max_background_threads:1`
 (jemalloc otherwise starts up to one per CPU as arenas appear), and
-`FERROSCRIPT_ALLOCATOR_BACKGROUND_THREAD=0` (or jemalloc's own
+`OFFSCRIPT_ALLOCATOR_BACKGROUND_THREAD=0` (or jemalloc's own
 `_RJEM_MALLOC_CONF=background_thread:false`) stops it. Checked on a running
 process's thread list: one `jemalloc_bg_thd` by default, none with either
 switch. The cost stays as measured: a short `run` peaks about 2.7 MiB higher

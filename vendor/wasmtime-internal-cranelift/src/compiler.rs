@@ -741,7 +741,7 @@ fn box_dyn_any(x: impl Any + Send + Sync) -> Box<dyn Any + Send + Sync> {
 }
 
 impl wasmtime_environ::Compiler for Compiler {
-    fn supports_ferroscript_code_limits(&self)->bool { true }
+    fn supports_offscript_code_limits(&self)->bool { true }
     fn supports_non_collecting_calls(&self) -> bool { true }
 
     fn inlining_compiler(&self) -> Option<&dyn wasmtime_environ::InliningCompiler> {
@@ -1137,7 +1137,7 @@ const INLINING_CALLEE_CEILING: u32 = 250;
 
 fn loop_first_inlining() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("FERROSCRIPT_INLINE_LOOPS_FIRST").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("OFFSCRIPT_INLINE_LOOPS_FIRST").is_none_or(|v| v != "0"))
 }
 
 /// The function's direct calls by loop depth, deepest first, when inlining
@@ -1252,7 +1252,7 @@ impl InliningCompiler for Compiler {
             .unwrap();
         let cx = code.as_mut().unwrap();
 
-        // Ferroscript: the caller's size budget is spent in the order its
+        // Offscript: the caller's size budget is spent in the order its
         // calls are offered. In layout order a large function gave it to the
         // helpers at its start and kept the calls of its innermost loops.
         // Offer the deepest loops first (docs/loop-first-inlining.md).
@@ -1642,7 +1642,7 @@ impl Compiler {
                 .map(|mut ctx| {
                     ctx.codegen_context.clear();
                     ctx.numeric_entry = None;
-                    // Ferroscript: `DataFlowGraph::clear` (Cranelift 0.137)
+                    // Offscript: `DataFlowGraph::clear` (Cranelift 0.137)
                     // keeps the exception tables of earlier functions. They
                     // are hashed into the incremental cache key, so without
                     // this a function's key depended on what the context
@@ -2058,17 +2058,17 @@ impl FunctionCompiler<'_> {
         let slow_probe_started = std::time::Instant::now();
         let compilation_result =
             compile_maybe_cached(context, isa, self.cx.incremental_cache_ctx.as_mut(), &mut compiled_key, self.compiler.profile_cache);
-        // Ferroscript: `FERROSCRIPT_SLOW_COMPILE_MS=N` reports each function
+        // Offscript: `OFFSCRIPT_SLOW_COMPILE_MS=N` reports each function
         // whose compile takes at least N ms (and writes its optimized CLIF
-        // under `FERROSCRIPT_SLOW_COMPILE_DIR`), to find compile-time cliffs.
+        // under `OFFSCRIPT_SLOW_COMPILE_DIR`), to find compile-time cliffs.
         static SLOW_COMPILE_MS: std::sync::OnceLock<Option<u128>> = std::sync::OnceLock::new();
-        if let Some(limit) = *SLOW_COMPILE_MS.get_or_init(|| std::env::var("FERROSCRIPT_SLOW_COMPILE_MS").ok().and_then(|v| v.parse::<u128>().ok())) {
+        if let Some(limit) = *SLOW_COMPILE_MS.get_or_init(|| std::env::var("OFFSCRIPT_SLOW_COMPILE_MS").ok().and_then(|v| v.parse::<u128>().ok())) {
             let elapsed = slow_probe_started.elapsed().as_millis();
             if elapsed >= limit {
                 let blocks = context.func.layout.blocks().count();
                 let insts: usize = context.func.layout.blocks().map(|b| context.func.layout.block_insts(b).count()).sum();
-                eprintln!("FERROSCRIPT_SLOW_COMPILE {symbol} ms={elapsed} blocks={blocks} insts={insts} values={}", context.func.dfg.num_values());
-                if let Ok(dir) = std::env::var("FERROSCRIPT_SLOW_COMPILE_DIR") {
+                eprintln!("OFFSCRIPT_SLOW_COMPILE {symbol} ms={elapsed} blocks={blocks} insts={insts} values={}", context.func.dfg.num_values());
+                if let Ok(dir) = std::env::var("OFFSCRIPT_SLOW_COMPILE_DIR") {
                     use std::io::Write;
                     let name = format!("{}-{}ms.clif", symbol.replace(":", "-").replace("/", "_"), elapsed);
                     if let Ok(mut output) = std::fs::File::create(std::path::Path::new(&dir).join(name)) {

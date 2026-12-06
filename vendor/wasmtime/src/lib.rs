@@ -556,6 +556,6 @@ pub mod _internal {
     pub use crate::runtime::vm::MmapVec;
 }
 
-/// Optional host-owned native compilation telemetry (Ferroscript embedding).
+/// Optional host-owned native compilation telemetry (Offscript embedding).
 #[cfg(feature = "cranelift")]
 pub use wasmtime_cranelift::{compilation_progress, function_cache_stats};

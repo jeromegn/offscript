@@ -41,7 +41,7 @@ A unit's code can be reached in these ways only:
 
 So a pass:
 
-- finds the units with a frame on the stack (`wasmtime::ferroscript::instances_on_stack`);
+- finds the units with a frame on the stack (`wasmtime::offscript::instances_on_stack`);
   they are kept;
 - clears the `new` site caches of the other units: a `NewSite` global holds
   the constructor a site last saw, often the unit's own, and instance globals
@@ -52,12 +52,12 @@ So a pass:
   template objects and, between runs, a null completion and eval environment;
   none holds a function's code;
 - collects the whole GC heap and records every live `Function`'s code index
-  (`wasmtime::ferroscript::gc_heap_struct_i32_values`, a walk of the copying
+  (`wasmtime::offscript::gc_heap_struct_i32_values`, a walk of the copying
   collector's active space, which after a collection holds exactly the live
   objects);
 - treats as unreferenced each unit not on the stack whose code-index range
   (`code_count`: its passive element segments) holds no live index;
-- releases them (`wasmtime::ferroscript::release_instances`), which checks
+- releases them (`wasmtime::offscript::release_instances`), which checks
   case 4 itself and nulls their entries in the code tables, and removes their
   entries from the reuse map: the same source evaluated later compiles again.
 
@@ -146,7 +146,7 @@ Library source and a new 95 KB jQuery source):
 The Closure Library units stay: each iteration declares a new global
 namespace (`goog<hash>`), whose functions the program keeps, as any engine
 would. Release passes cost about 1 to 3 ms each, every 8 MiB or so of compiled
-code; per-eval compile cost is otherwise unchanged (about 0.3 s in Ferro and
+code; per-eval compile cost is otherwise unchanged (about 0.3 s in Offscript and
 0.25 s in Wasmtime for each jQuery source).
 
 Distinct sources (`new Function` and indirect eval of a function expression,
@@ -187,6 +187,6 @@ and 80 MiB of heap. Warm runs (cached native code) peak at 55-67 MiB with both.
 - Units are only released while a program is compiling new ones; a store
   that stops evaluating keeps what it has until then.
 - Per-eval compile cost is unchanged: for CodeLoad's jQuery source the
-  largest Ferro phases are numeric locals (68 ms), lexical bindings (34 ms),
+  largest Offscript phases are numeric locals (68 ms), lexical bindings (34 ms),
   encoding (34 ms) and parsing (32 ms), and Wasmtime's quick tier takes
   about 250 ms. Nothing in them is specific to dynamic units.

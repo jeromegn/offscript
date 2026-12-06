@@ -14,7 +14,7 @@ use tarnik_ast::{WatFunction, WatModule};
 pub(crate) fn enabled() -> bool {
     static MODE: OnceLock<bool> = OnceLock::new();
     *MODE.get_or_init(|| {
-        std::env::var_os("FERROSCRIPT_CHECK_PORTABLE").is_some_and(|value| value != "0")
+        std::env::var_os("OFFSCRIPT_CHECK_PORTABLE").is_some_and(|value| value != "0")
     })
 }
 
@@ -94,7 +94,7 @@ pub(super) fn compile(
     }
     DIFFERENT.fetch_add(errors, Ordering::Relaxed);
     ensure!(
-        errors == 0 || std::env::var("FERROSCRIPT_CHECK_PORTABLE").as_deref() == Ok("report"),
+        errors == 0 || std::env::var("OFFSCRIPT_CHECK_PORTABLE").as_deref() == Ok("report"),
         "{errors} differences in fixed and portable functions"
     );
     Ok(visit)
@@ -164,7 +164,7 @@ impl Bodies {
                 continue;
             }
             let visit = visit.map(String::as_str).unwrap_or("<missing>");
-            if let Some(dir) = std::env::var_os("FERROSCRIPT_PORTABLE_DIFF_DIR") {
+            if let Some(dir) = std::env::var_os("OFFSCRIPT_PORTABLE_DIFF_DIR") {
                 // Optional debugging output never grows with corpus size.
                 static EXAMPLES: AtomicUsize = AtomicUsize::new(0);
                 if visit.len().max(fixed.len()) <= 1 << 20 {

@@ -35,9 +35,9 @@ def main():
     spec = importlib.util.spec_from_file_location('prepare_measure', Path(__file__).with_name('prepare-measure.py'))
     measure = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(measure)
-    env = dict(os.environ, TMPDIR=str(work / 'tmp'), FERROSCRIPT_COMPILER_THREADS='1',
-               RAYON_NUM_THREADS='1', FERROSCRIPT_QUICK_UNITS='1', PROBE_CONFIG='bowser')
-    for key in ('FERROSCRIPT_PREPARSE_COMPACT', 'FERROSCRIPT_PREPARSE_STATS', 'FERROSCRIPT_PREPARSE_TRIVIAL', 'FERROSCRIPT_PREPARSE_SCRATCH', 'FERROSCRIPT_TIMINGS', 'FERROSCRIPT_TIER_THRESHOLD'):
+    env = dict(os.environ, TMPDIR=str(work / 'tmp'), OFFSCRIPT_COMPILER_THREADS='1',
+               RAYON_NUM_THREADS='1', OFFSCRIPT_QUICK_UNITS='1', PROBE_CONFIG='bowser')
+    for key in ('OFFSCRIPT_PREPARSE_COMPACT', 'OFFSCRIPT_PREPARSE_STATS', 'OFFSCRIPT_PREPARSE_TRIVIAL', 'OFFSCRIPT_PREPARSE_SCRATCH', 'OFFSCRIPT_TIMINGS', 'OFFSCRIPT_TIER_THRESHOLD'):
         env.pop(key, None)
     modes = {'parent': args.parent.resolve(), 'default': args.candidate.resolve(), 'compact': args.candidate.resolve(), 'trivial': args.candidate.resolve()}
     if args.scratch_only:
@@ -45,13 +45,13 @@ def main():
         modes['scratch'] = args.candidate.resolve()
     environments = {}
     for mode, probe in modes.items():
-        sample_env = dict(env, FERROSCRIPT_CACHE_DIR=str(work / (mode + '-seed')))
+        sample_env = dict(env, OFFSCRIPT_CACHE_DIR=str(work / (mode + '-seed')))
         if mode == 'compact':
-            sample_env['FERROSCRIPT_PREPARSE_COMPACT'] = '1'
+            sample_env['OFFSCRIPT_PREPARSE_COMPACT'] = '1'
         if mode == 'trivial':
-            sample_env['FERROSCRIPT_PREPARSE_TRIVIAL'] = '1'
+            sample_env['OFFSCRIPT_PREPARSE_TRIVIAL'] = '1'
         if mode == 'scratch':
-            sample_env['FERROSCRIPT_PREPARSE_SCRATCH'] = '1'
+            sample_env['OFFSCRIPT_PREPARSE_SCRATCH'] = '1'
         environments[mode] = sample_env
         subprocess.run(['taskset', '-c', args.cpu, str(probe), str(warm), 'seed'], env=sample_env,
                        capture_output=True, check=True)
@@ -80,22 +80,22 @@ def main():
         diagnostics = {}
         for mode in (mode for mode in modes if mode != 'parent'):
             run = subprocess.run(['taskset', '-c', args.cpu, str(modes[mode]), str(source), 'total'],
-                                 env=dict(environments[mode], FERROSCRIPT_PREPARSE_STATS='1'),
+                                 env=dict(environments[mode], OFFSCRIPT_PREPARSE_STATS='1'),
                                  text=True, capture_output=True, check=True)
             (work / f'{source.name}-{mode}.stderr').write_text(run.stderr)
-            prefix = 'ferroscript-preparse-accounting: '
+            prefix = 'offscript-preparse-accounting: '
             records = [json.loads(line[len(prefix):]) for line in run.stderr.splitlines() if line.startswith(prefix)]
             diagnostics[mode] = records[-1]
             diagnostics[mode]['prepared_wasm_bytes'] = json.loads(run.stdout.splitlines()[-1])['wasm_bytes']
             if mode == 'compact':
                 diagnostics[mode]['compact'] = [line for line in run.stderr.splitlines()
-                                               if line.startswith('ferroscript-preparse-compact:')][-1]
+                                               if line.startswith('offscript-preparse-compact:')][-1]
             if mode == 'trivial':
                 diagnostics[mode]['trivial'] = [line for line in run.stderr.splitlines()
-                                               if line.startswith('ferroscript-preparse-trivial:')][-1]
+                                               if line.startswith('offscript-preparse-trivial:')][-1]
             if mode == 'scratch':
                 diagnostics[mode]['scratch'] = [line for line in run.stderr.splitlines()
-                                               if line.startswith('ferroscript-preparse-scratch:')][-1]
+                                               if line.startswith('offscript-preparse-scratch:')][-1]
         if not args.scratch_only:
             assert len({row['prepared_wasm_bytes'] for row in diagnostics.values()}) == 1
         phase_faults = {}

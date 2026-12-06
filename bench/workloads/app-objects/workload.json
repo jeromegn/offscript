@@ -6,5 +6,5 @@
   "parts": [
     "bench.js"
   ],
-  "notes": "Ferroscript digest agrees, about 4-6x slower than QuickJS. The Proxy-based reactive store was moved to app-proxy because it produced wrong results on Ferroscript."
+  "notes": "Offscript digest agrees, about 4-6x slower than QuickJS. The Proxy-based reactive store was moved to app-proxy because it produced wrong results on Offscript."
 }

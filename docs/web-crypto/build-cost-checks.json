@@ -68,7 +68,7 @@
       "scripts/agent-cargo.sh",
       "build",
       "--bin",
-      "ferroscript"
+      "offscript"
     ],
     "timeout_seconds": 1200,
     "exit": 0,
@@ -145,7 +145,7 @@
     "command": [
       "python3",
       "scripts/perf-gate.py",
-      "--ferro",
+      "--offscript",
       "/data/ferro-agents/agents/web-crypto/target/web-crypto/build-cost/candidate",
       "--reference",
       "/data/ferro-agents/agents/web-crypto/target/web-crypto/build-cost/reference-main",
@@ -163,7 +163,7 @@
       "scripts/agent-cargo.sh",
       "build",
       "--bin",
-      "ferroscript",
+      "offscript",
       "--no-default-features",
       "--features",
       "jemalloc,web-compression"
@@ -176,7 +176,7 @@
     "check": "off-run",
     "start_utc": "2026-11-15 03:25:15",
     "command": [
-      "target/test262/ferroscript",
+      "target/test262/offscript",
       "run",
       "--tiered",
       "/data/ferro-agents/agents/web-crypto/target/web-crypto/build-cost/off.js"
@@ -192,7 +192,7 @@
       "scripts/agent-cargo.sh",
       "build",
       "--bin",
-      "ferroscript"
+      "offscript"
     ],
     "timeout_seconds": 1200,
     "exit": 0,
@@ -239,7 +239,7 @@
     "command": [
       "python3",
       "scripts/perf-gate.py",
-      "--ferro",
+      "--offscript",
       "/data/ferro-agents/agents/web-crypto/target/web-crypto/build-cost/proof-delivery-ferroscript",
       "--reference",
       "/data/ferro-agents/agents/web-crypto/target/web-crypto/build-cost/reference-main",
@@ -288,7 +288,7 @@
     "command": [
       "python3",
       "scripts/perf-gate.py",
-      "--ferro",
+      "--offscript",
       "/data/ferro-agents/agents/web-crypto/target/web-crypto/build-cost/proof-from-main-ferroscript",
       "--reference",
       "/data/ferro-agents/agents/web-crypto/target/web-crypto/build-cost/landing-main-reference",

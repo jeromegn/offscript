@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run downloaded Streams WPT files through our original non-browser shim."""
 import argparse,json,pathlib,re,subprocess,os
-p=argparse.ArgumentParser();p.add_argument('paths',nargs='+');p.add_argument('--engine',default='target/test262/ferroscript');p.add_argument('--timeout',type=int,default=120);p.add_argument('--out',default='target/web-streams/wpt-results');a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('paths',nargs='+');p.add_argument('--engine',default='target/test262/offscript');p.add_argument('--timeout',type=int,default=120);p.add_argument('--out',default='target/web-streams/wpt-results');a=p.parse_args()
 root=pathlib.Path('target/web-streams/wpt').resolve();out=pathlib.Path(a.out).resolve();out.mkdir(parents=True,exist_ok=True)
 shim=pathlib.Path('benchmarks/web-streams/wpt-shim.js').read_text(); results=[]
 paths=[]
@@ -29,7 +29,7 @@ for path in paths:
   include(path)
   bundle=out/(str(path.relative_to(root)).replace('/','-'))
   bundle.write_text("'use strict';\n"+shim+'\n'+ '\n'.join(sources)+'\n__wptRun();\n')
-  command=[str(pathlib.Path(a.engine).resolve()),'run',str(bundle)] if 'ferroscript' in a.engine else [a.engine,str(bundle)]
+  command=[str(pathlib.Path(a.engine).resolve()),'run',str(bundle)] if 'offscript' in a.engine else [a.engine,str(bundle)]
   r=subprocess.run(command,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=a.timeout)
   (bundle.with_suffix('.log')).write_text(r.stdout)
   count=re.search(r'RESULT (\d+) (\d+) (\d+)',r.stdout)

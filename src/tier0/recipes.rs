@@ -649,7 +649,7 @@ pub(super) fn lower(
 ) -> Result<HashSet<String>> {
     let signatures = signatures(module);
     let calls: Calls = CALLS.iter().enumerate().map(|(index, &name)| (name, index as u8)).collect();
-    if let Some(path) = std::env::var_os("FERROSCRIPT_TIER_SETUP_DUMP") {
+    if let Some(path) = std::env::var_os("OFFSCRIPT_TIER_SETUP_DUMP") {
         use std::io::Write;
         let mut output = std::fs::File::create(path)?;
         for creator in creators {
@@ -1071,9 +1071,9 @@ pub(super) fn lower(
             !constants.contains_key(name.as_str()) || live.contains(name.as_str())
         });
     }
-    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
+    if std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
         eprintln!(
-            "ferroscript-tier0-setup: {} interpreted helpers, {} script roots, {bytes} data bytes",
+            "offscript-tier0-setup: {} interpreted helpers, {} script roots, {bytes} data bytes",
             removed.len(), scripts.len()
         );
     }

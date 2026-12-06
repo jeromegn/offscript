@@ -20,15 +20,15 @@ use sha2::{Digest, Sha256};
 const MAGIC: &[u8; 8] = b"fsmodU1\0";
 const RECORD_LIMIT: u64 = 64 << 20;
 
-/// `FERROSCRIPT_MODULE_CACHE=0` disables it (the in-process reuse too).
+/// `OFFSCRIPT_MODULE_CACHE=0` disables it (the in-process reuse too).
 pub(crate) fn enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_MODULE_CACHE").is_none_or(|value| value != "0"))
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_MODULE_CACHE").is_none_or(|value| value != "0"))
 }
 
 pub(crate) fn trace() -> bool {
     static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *TRACE.get_or_init(|| std::env::var_os("FERROSCRIPT_MODULE_CACHE_TRACE").is_some_and(|value| value == "1"))
+    *TRACE.get_or_init(|| std::env::var_os("OFFSCRIPT_MODULE_CACHE_TRACE").is_some_and(|value| value == "1"))
 }
 
 /// The content key of a module unit.
@@ -41,7 +41,7 @@ pub(crate) fn digest_with_source_hash(engine: &wasmtime::Engine, variant: Varian
     source: &str, source_hash: [u8; 32], lazy: Option<&crate::lazy::LazyOptions>) -> Option<[u8; 32]> {
     let (_, build) = super::unit_tokens()?;
     let mut digest = Sha256::new();
-    digest.update(b"ferroscript module unit v2\0");
+    digest.update(b"offscript module unit v2\0");
     digest.update(build.as_bytes());
     digest.update(variant.name().as_bytes());
     digest.update(crate::browser::typed::cache_key(variant));
@@ -99,7 +99,7 @@ pub(crate) fn specialized_digest(base: [u8; 32], calls: &crate::call_feedback::s
     let mut sites = Vec::new();
     crate::call_feedback::script::append_extension(&mut sites, calls).ok()?;
     let mut digest = Sha256::new();
-    digest.update(b"ferroscript module feedback v1\0");
+    digest.update(b"offscript module feedback v1\0");
     digest.update(base);
     digest.update(params);
     digest.update(sites);

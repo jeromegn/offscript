@@ -26,12 +26,12 @@ cannot reopen recording. This bounds recording by 64 heat ticks per body;
 there are no per-call host crossings, allocations, or GC roots. Functions that
 remain cold never execute recording opcodes.
 
-`FERROSCRIPT_TIER_THRESHOLD=inf` selects a dormant feedback runtime: both the
+`OFFSCRIPT_TIER_THRESHOLD=inf` selects a dormant feedback runtime: both the
 recording dispatch blocks and transition checks are omitted. Such a run cannot
 consume feedback. The mode is included in runtime and unit cache identities;
 placement uses the same mode when selecting opcodes. The diagnostic
-`FERROSCRIPT_DIRECT_CALL_FULL=1` overrides dormancy and records every interpreted
-call, as the previous implementation did. `FERROSCRIPT_DIRECT_CALLS=0` remains
+`OFFSCRIPT_DIRECT_CALL_FULL=1` overrides dormancy and records every interpreted
+call, as the previous implementation did. `OFFSCRIPT_DIRECT_CALLS=0` remains
 the A/B switch.
 
 Memory per call site is unchanged from the first round: **4 bytes for the cell**
@@ -132,7 +132,7 @@ persisted as an unchecked assumption.
 ## Method
 
 Release CLIs were built only with `scripts/agent-cargo.sh rustc --release
---locked --offline --features test262-cache --bin ferroscript`, under a 24 GiB
+--locked --offline --features test262-cache --bin offscript`, under a 24 GiB
 scope and timeout, with the worktree's target. The original and previous
 binaries are the SHA-identified release artifacts used in the first report.
 The raw evidence records all three hashes.

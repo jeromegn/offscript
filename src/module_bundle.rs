@@ -423,7 +423,7 @@ fn compile_whole(
     let link = format!("__es.module_link_entry({}, '');", serde_json::to_string(&modules[0].key)?);
     std::thread::scope(|scope| {
         std::thread::Builder::new()
-            .name("ferroscript-bundle".into())
+            .name("offscript-bundle".into())
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, || {
                 let mut sources = vec![
@@ -552,7 +552,7 @@ mod tests {
     /// strings; only the linked one, whose runtime compiles, accepts eval.
     #[test]
     fn bundles_carry_non_ascii_sources_and_linked_ones_eval() {
-        let root = std::env::temp_dir().join(format!("ferroscript-bundle-ü-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("offscript-bundle-ü-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("dép.mjs"), "export const s = 'héllo ☃ 😀';\n").unwrap();
         std::fs::write(root.join("dàta.json"), "{\"k\": \"ünï\"}").unwrap();

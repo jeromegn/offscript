@@ -315,14 +315,14 @@
     "quickjs/quickjs.c"
   ],
   "added_files": [
-    "FERROSCRIPT.md"
+    "OFFSCRIPT.md"
   ],
   "removed_files": [
     ".cargo_vcs_info.json"
   ],
-  "patch_sha256": "fd99242c7ab0504471cbf7575d8959316b80a5f9fa22be795bcdf485da59c864",
+  "patch_sha256": "85e211dc43ab0544282f68d9cbd722d36603f1ada06ba2358379a43dfa37cd0a",
   "patched_sha256": {
-    "FERROSCRIPT.md": "a9eb33fb3da9946c69395bf392a5d57a061f0e46bb2b44372cbb626215ab2172",
-    "quickjs/quickjs.c": "52e3736b7710ca09373dea28cc75370c4d1baf0b4a475e7d88a049dcd19e8246"
+    "quickjs/quickjs.c": "52e3736b7710ca09373dea28cc75370c4d1baf0b4a475e7d88a049dcd19e8246",
+    "OFFSCRIPT.md": "9618502b45d194967714fa289b427213b00804d456cbeacf208a5e635d65275c"
   }
 }

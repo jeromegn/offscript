@@ -7,7 +7,7 @@ one interpreter-only workload, after the Wasm GC address check was removed
 ## Method
 
 Release CLI of `d0d55113` (round 3 of docs/gc-array-access.md, with
-`FERROSCRIPT_HOIST_ARRAY_LENGTHS=0`, the shipping default). Each workload's
+`OFFSCRIPT_HOIST_ARRAY_LENGTHS=0`, the shipping default). Each workload's
 `.n.js` ran under `perf record -j any,u -e cycles:u -F 3000` (three runs,
 two for zoo-richards). Each branch-stack record names two consecutive taken
 branches; the instructions between the older one's target and the newer
@@ -106,7 +106,7 @@ heap_base (uextend ref)) 12)` became `mov %edx,%r8d; add %r13,%r8; cmp
 0xc(%r8),%edi` instead of `cmp 0xc(%r13,%rdx,1),%edi`. `sink_load`
 (`vendor/cranelift-codegen/src/isa/x64/lower/isle.rs`) now calls `to_amode`.
 Instruction selection only: the same address, the same flags, the load still
-sunk exactly where it was. `FERROSCRIPT_SINK_LOAD_AMODE=0` restores the old
+sunk exactly where it was. `OFFSCRIPT_SINK_LOAD_AMODE=0` restores the old
 path.
 
 ### 2. Branching past a block that only tests a passed value
@@ -124,12 +124,12 @@ Values B's `brif` passes on are its parameters or defined outside B, and so
 dominate B and every predecessor of B. The new edges carry the condition as
 a fact (as any `brif`'s do) and are threaded further when that decides
 something. B keeps its other predecessors, or becomes unreachable and is
-removed. `FERROSCRIPT_BRANCH_PAST=0` turns it off.
+removed. `OFFSCRIPT_BRANCH_PAST=0` turns it off.
 
 ### Measured
 
 Same release binary (main `b2a386e2` + this branch), separate caches,
-`FERROSCRIPT_HOIST_ARRAY_LENGTHS=0`; instructions are `.n.js` minus `.0.js`
+`OFFSCRIPT_HOIST_ARRAY_LENGTHS=0`; instructions are `.n.js` minus `.0.js`
 (as in docs/gc-array-access.md).
 
 | Workload | Both off (G) | (1) only | (1) + (2) | Change |

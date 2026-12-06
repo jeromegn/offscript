@@ -1,5 +1,5 @@
 'use strict';
-// The extension is Ferroscript-specific; stdout is generated with Node too.
+// The extension is Offscript-specific; stdout is generated with Node too.
 if (typeof JAWSM === 'object') {
   const calls=[];
   let delegate;

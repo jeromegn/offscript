@@ -6,7 +6,7 @@ use wasmparser::{Parser,Payload,TypeRef,Operator};
 use std::convert::Infallible;
 pub(super) struct Bridges{functions:u32,types:u32,imports_written:bool}
 impl Bridges {
-    fn imports(&self,section:&mut ImportSection){section.import("ferroscript.gc.v1","internalize",EntityType::Function(self.types));section.import("ferroscript.gc.v1","externalize",EntityType::Function(self.types+1));}
+    fn imports(&self,section:&mut ImportSection){section.import("offscript.gc.v1","internalize",EntityType::Function(self.types));section.import("offscript.gc.v1","externalize",EntityType::Function(self.types+1));}
 }
 impl Reencode for Bridges {
     type Error=Infallible;

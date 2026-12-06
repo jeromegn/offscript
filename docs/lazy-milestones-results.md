@@ -6,7 +6,7 @@ different startup, parsing, verification and memory tradeoffs.
 
 **Qualification added after the immutable v2 run:** browser/QJS rows below are
 provisional. Stock QJS exposes a non-writable `navigator`, so the shim's `var`
-assignment left its native user agent in place. Ferro used the intended Chrome
+assignment left its native user agent in place. Offscript used the intended Chrome
 fixture. Same-host eager/lazy rows remain valid. Acorn's executed parser code
 does not reference `navigator`; jQuery is parsed data, never executed. Common
 v3 fixture normalization and complete promised-global audits are required before
@@ -14,7 +14,7 @@ new browser/QJS or cold comparisons. Raw v2 data and source hashes are unchanged
 
 Harness `4b9e8cb73d189261df11bc192f0e277aeea2bcdc`, controller SHA256
 `b44c3ae6828088ae846894c44c73baebb7b93e327611d6c1bae123c088fe9187`.
-Ferro compact source `53bffd6bf6756fea5a657b8bd2d32fe8c51d5c82`, release SHA256
+Offscript compact source `53bffd6bf6756fea5a657b8bd2d32fe8c51d5c82`, release SHA256
 `0b38d2249e35b2cd16f8dc5a33419671799faae718f1925de8f38bcf71a43d1f`.
 Standard unpatched QuickJS-ng0.16.2 SHA256
 `fdad083813a5c57dacc58f4ec3e82daeec8d3a5619965b5bb508e2dc2f7ef3be`.
@@ -22,7 +22,7 @@ Source/build details, exact input hashes and complete command/proofs are retaine
 under `/data/ferro-agents/lazy-advantage-20261031/milestones/`.
 
 Each cell below is a three-trial median, ordered eager / lazy quick / QJS.
-The same script bytes run in fresh processes, engine order rotates, Ferro has
+The same script bytes run in fresh processes, engine order rotates, Offscript has
 fully learned native caches and QJS compiles source each process. No profile,
 OS-cache flush or hidden iteration variation. CPU9, controllerCPU0, 4GiB/no swap,
 TIMINGS=0. All36 normal trials and ranges remain; no retries or cherry-picking.
@@ -40,9 +40,9 @@ chain-exit medians for Acorn are1531.67/1543.39/1707.40ms, including teardown.
 Child CPU medians are about1525.7/1526.9/1690.4ms. Whole-process counters include
 the common small launcher/helper and engine cleanup.
 
-QJS wins small startup and peak memory. Learned Ferro wins the large source's
+QJS wins small startup and peak memory. Learned Offscript wins the large source's
 pre-entry work because native code is ready; QJS executes its initialization
-after entry faster. Acorn parsing favors Ferro, but its structural AST/token
+after entry faster. Acorn parsing favors Offscript, but its structural AST/token
 checksum favors QJS: first verified medians are493.86/494.47/472.93ms. Later
 three parses plus final check take981/988/1092ms internally. Thus startup,
 parsing and the complete program must not be conflated.
@@ -72,7 +72,7 @@ tier are follow-up hypotheses, not claimed improvements.
 The corrected v3 fixture also runs as a classic global script from prepared
 QuickJS bytecode. This materially changes the large-startup comparison: source
 compilation on every QuickJS process is not its only possible deployment model.
-No Ferro row was measured in this supplementary window, so it establishes the
+No Offscript row was measured in this supplementary window, so it establishes the
 cached-QJS baseline rather than a final interleaved engine ranking.
 
 Controller `e25f62dc1e5cd7e4883f2f081f6b1a9b61ba657c` (SHA256
@@ -104,7 +104,7 @@ intervals are in `warm-classic-qjs-first/summary.json`.
 
 Known bytecode is explicit artifact distribution, with full controller SHA
 preflight outside per-process clocks and no source reopening by the loader.
-It does not implement Ferro's automatic source-keyed invalidation policy.
+It does not implement Offscript's automatic source-keyed invalidation policy.
 Preparation compilation/serialization/fsync costs are separate, not free:
 the helper's functional diagnostic preparation records include base1.895G
 instructions/43.90MiB HWM. Those preparation wall observations are not normal

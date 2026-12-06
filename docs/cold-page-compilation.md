@@ -178,8 +178,8 @@ Compiler validation passed 214 library tests (14 manual tests ignored), plus
 optimized/unoptimized JavaScript cases for call protocols, large locals,
 protected construction, minified sequences and lexical/TDZ behavior. Bowser
 keeps the raw before/after and link profiles under
-`docs/benchmarks/ferroscript-cold-parallel-linux-2026-11-02.json`; its reproducible
-driver is `scripts/bench-ferro-cold.py`.
+`docs/benchmarks/offscript-cold-parallel-linux-2026-11-02.json`; its reproducible
+driver is `scripts/bench-offscript-cold.py`.
 
 ## Reuse facts and compact the emission boundary (2026-11-03)
 
@@ -216,6 +216,6 @@ and the derived index is ignored by AST equality.
 
 Bowser records the controlled saved-bundle and small-script replays, phase
 measurements and browser validation in
-`docs/benchmarks/ferroscript-cold-facts-linux-2026-11-03.json`. Measurements use
+`docs/benchmarks/offscript-cold-facts-linux-2026-11-03.json`. Measurements use
 its normal isolated workers under an 8 GiB/no-swap cgroup; they do not measure
 whole-page network or script execution time.

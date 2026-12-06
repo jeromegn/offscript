@@ -31,14 +31,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferroscript-normalizer"
-version = "0.1.0"
-dependencies = [
- "dlmalloc",
- "icu_normalizer",
-]
-
-[[package]]
 name = "icu_collections"
 version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -132,6 +124,14 @@ name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
+
+[[package]]
+name = "offscript-normalizer"
+version = "0.1.0"
+dependencies = [
+ "dlmalloc",
+ "icu_normalizer",
+]
 
 [[package]]
 name = "potential_utf"

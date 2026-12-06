@@ -41,7 +41,7 @@ class RunnerTests(unittest.TestCase):
             file.write_text('print(1);')
             base = entry(path=path, category='built-ins', scope='core', features=[], sha256=r.file_hash(file))
             negative = dict(base, negative={'phase': 'parse', 'type': 'SyntaxError'})
-            tasks = [(base, 'sloppy', 'ferro'), (base, 'strict', 'ferro'), (negative, 'raw', 'ferro')]
+            tasks = [(base, 'sloppy', 'offscript'), (base, 'strict', 'offscript'), (negative, 'raw', 'offscript')]
             preflight = [dict(protocol=1, phase='compile', status='pass', error_type=None, stdout=''),
                          dict(protocol=1, phase='compile', status='error', error_type=None, stdout='', diagnostic='unsupported JavaScript lowering: eval'),
                          dict(protocol=1, phase='parse', status='throw', error_type='SyntaxError', stdout='')]
@@ -51,7 +51,7 @@ class RunnerTests(unittest.TestCase):
             with patch.object(r, 'harness_source', return_value=''), patch.object(r, 'adapter_blocker', return_value=None), \
                  patch.object(r, 'invoke', side_effect=invoke), \
                  patch.object(r, 'execute', return_value={'status': 'pass', 'mode': 'sloppy'}) as single:
-                rows = r.execute_batch(suite, tasks, 'ferro', 10, tmp, {}, 'time')
+                rows = r.execute_batch(suite, tasks, 'offscript', 10, tmp, {}, 'time')
             self.assertEqual({row['mode']: row['status'] for row in rows},
                              {'raw': 'pass', 'sloppy': 'pass', 'strict': 'unsupported-compiler'})
             self.assertEqual(single.call_count, 1)
@@ -67,21 +67,21 @@ class RunnerTests(unittest.TestCase):
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text('BAD;' if i == 0 else f'print({i});')
                 e = entry(path=path, category='built-ins', scope='core', features=[], sha256=r.file_hash(file))
-                tasks.append((e, 'sloppy', 'ferro'))
+                tasks.append((e, 'sloppy', 'offscript'))
             def invoke(command, directory, phase, timeout, env, time_tool):
                 inputs = json.loads(Path(command[3]).read_text())
                 if command[2] == 'preflight':
                     values = [dict(protocol=1, phase='compile', status='pass', error_type=None, stdout='') for _ in inputs]
                     return process('compile', stdout=json.dumps(values))
                 if any('BAD' in x['source'] for x in inputs):
-                    return process('execute', code=1, stderr='FERROSCRIPT_TEST262_BATCH_COMPILE_ERROR\nerror: compile failure')
+                    return process('execute', code=1, stderr='OFFSCRIPT_TEST262_BATCH_COMPILE_ERROR\nerror: compile failure')
                 values = [dict(protocol=1, phase='runtime', status='pass', error_type=None, stdout='') for _ in inputs]
                 return process('execute', stdout=json.dumps(values))
             def single(suite, e, mode, *args):
                 return {'status': 'unsupported-compiler' if e['path'].endswith('-0.js') else 'pass', 'path': e['path']}
             with patch.object(r, 'harness_source', return_value=''), patch.object(r, 'adapter_blocker', return_value=None), \
                  patch.object(r, 'invoke', side_effect=invoke), patch.object(r, 'execute', side_effect=single) as fallback:
-                rows = r.execute_batch(suite, tasks, 'ferro', 10, tmp, {}, 'time')
+                rows = r.execute_batch(suite, tasks, 'offscript', 10, tmp, {}, 'time')
             self.assertEqual(fallback.call_count, 2)
             self.assertEqual(sum('batch_size' in row for row in rows), 6)
             self.assertEqual(sum(row['status'] == 'unsupported-compiler' for row in rows), 1)
@@ -94,7 +94,7 @@ class RunnerTests(unittest.TestCase):
                 return process('execute', timeout=True)
             with patch.object(r, 'harness_source', return_value=''), patch.object(r, 'adapter_blocker', return_value=None), \
                  patch.object(r, 'invoke', side_effect=timeout_invoke) as invoke_mock, patch.object(r, 'execute', side_effect=single) as fallback:
-                rows = r.execute_batch(suite, tasks, 'ferro', 10, tmp, {}, 'time')
+                rows = r.execute_batch(suite, tasks, 'offscript', 10, tmp, {}, 'time')
             self.assertEqual(fallback.call_count, 8)
             self.assertEqual(invoke_mock.call_count, 2)
             self.assertEqual(sum(len(row.get('batch_attempts', [])) for row in rows), 1)
@@ -105,14 +105,14 @@ class RunnerTests(unittest.TestCase):
                 return process('execute', code=1, stderr='error: batch output exceeds limit')
             with patch.object(r, 'harness_source', return_value=''), patch.object(r, 'adapter_blocker', return_value=None), \
                  patch.object(r, 'invoke', side_effect=execution_error) as invoke_mock, patch.object(r, 'execute', side_effect=single) as fallback:
-                r.execute_batch(suite, tasks, 'ferro', 10, tmp, {}, 'time')
+                r.execute_batch(suite, tasks, 'offscript', 10, tmp, {}, 'time')
             self.assertEqual(fallback.call_count, 8)
             self.assertEqual(invoke_mock.call_count, 2)
 
             with patch.object(r, 'harness_source', return_value=''), patch.object(r, 'adapter_blocker', return_value=None), \
                  patch.object(r, 'invoke', return_value=process('compile', stdout='not JSON')) as invoke_mock, \
                  patch.object(r, 'execute', side_effect=single) as fallback:
-                rows = r.execute_batch(suite, tasks, 'ferro', 10, tmp, {}, 'time')
+                rows = r.execute_batch(suite, tasks, 'offscript', 10, tmp, {}, 'time')
             self.assertEqual(fallback.call_count, 8)
             self.assertEqual(invoke_mock.call_count, 1)
             self.assertEqual(sum('preflight_process' in row for row in rows), 1)
@@ -130,7 +130,7 @@ class RunnerTests(unittest.TestCase):
             with patch.object(r, 'harness_source', return_value=''), patch.object(r, 'adapter_blocker', return_value=None), \
                  patch.object(r, 'invoke', return_value=process('compile', stdout=json.dumps([value]))), \
                  patch.object(r, 'execute', return_value={'status': 'unsupported-compiler'}) as fallback:
-                rows = r.execute_batch(suite, [(e, 'sloppy', 'ferro')], 'ferro', 10, tmp, {}, 'time')
+                rows = r.execute_batch(suite, [(e, 'sloppy', 'offscript')], 'offscript', 10, tmp, {}, 'time')
             self.assertEqual(fallback.call_count, 1)
             self.assertEqual(rows[0]['status'], 'unsupported-compiler')
 
@@ -142,16 +142,16 @@ class RunnerTests(unittest.TestCase):
             file.parent.mkdir(parents=True)
             file.write_text('print(1);')
             e = entry(path=path, category='built-ins', scope='core', features=[], sha256=r.file_hash(file))
-            tasks = [(e, 'sloppy', 'ferro')] * 32
+            tasks = [(e, 'sloppy', 'offscript')] * 32
             def invoke(command, directory, phase, timeout, env, time_tool):
                 inputs = json.loads(Path(command[3]).read_text())
                 if command[2] == 'preflight':
                     return process('compile', stdout=json.dumps([dict(protocol=1, phase='compile', status='pass', error_type=None, stdout='') for _ in inputs]))
-                return process('execute', code=1, stderr='FERROSCRIPT_TEST262_BATCH_COMPILE_ERROR\nerror: compile failure')
+                return process('execute', code=1, stderr='OFFSCRIPT_TEST262_BATCH_COMPILE_ERROR\nerror: compile failure')
             with patch.object(r, 'harness_source', return_value=''), patch.object(r, 'adapter_blocker', return_value=None), \
                  patch.object(r, 'invoke', side_effect=invoke) as invocations, \
                  patch.object(r, 'execute', side_effect=lambda *args: {'status': 'pass'}) as fallback:
-                rows = r.execute_batch(suite, tasks, 'ferro', 10, tmp, {}, 'time')
+                rows = r.execute_batch(suite, tasks, 'offscript', 10, tmp, {}, 'time')
             self.assertEqual(invocations.call_count, 9)  # one preflight, at most eight attempts
             self.assertEqual(fallback.call_count, 32)
             self.assertEqual(sum(len(row.get('batch_attempts', [])) for row in rows), 8)
@@ -171,7 +171,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_structured_raw_negatives_do_not_need_source_injection(self):
         e = entry(flags=['raw'], negative={'phase':'parse', 'type':'SyntaxError'})
-        self.assertIsNone(r.adapter_blocker(e, 'let = ;', '', 'ferro', True))
+        self.assertIsNone(r.adapter_blocker(e, 'let = ;', '', 'offscript', True))
         value = {'protocol':1,'phase':'parse','status':'throw','error_type':'SyntaxError','stdout':''}
         self.assertEqual(r.classify_structured(process('compile', stdout=json.dumps(value)), e), 'pass')
         value.update(phase='compile',status='error')
@@ -284,9 +284,9 @@ class RunnerTests(unittest.TestCase):
 
     def test_runtime_failure_and_setup_failure_separated(self):
         p = process('execute', 1, stdout='READY\n')
-        self.assertEqual(r.classify_runtime(p, entry(), 'READY', 'ferro'), 'runtime-failure')
+        self.assertEqual(r.classify_runtime(p, entry(), 'READY', 'offscript'), 'runtime-failure')
         p['stdout'] = ''
-        self.assertEqual(r.classify_runtime(p, entry(), 'READY', 'ferro'), 'harness-setup-failure')
+        self.assertEqual(r.classify_runtime(p, entry(), 'READY', 'offscript'), 'harness-setup-failure')
 
     def test_async_needs_one_success_and_no_failure(self):
         e = entry(); e['flags'] = ['async']
@@ -294,31 +294,31 @@ class RunnerTests(unittest.TestCase):
                                (r.ASYNC_PASS + '\n', 'pass'),
                                ((r.ASYNC_PASS + '\n') * 2, 'fail-async-completion'),
                                (r.ASYNC_PASS + '\n' + r.ASYNC_FAIL + 'oops\n', 'fail-async')]:
-            self.assertEqual(r.classify_runtime(process('execute', stdout=output), e, 'READY', 'ferro'), status)
-        self.assertNotEqual(r.classify_runtime(process('execute', 1, stdout=r.ASYNC_PASS + '\n'), e, 'READY', 'ferro'), 'pass')
+            self.assertEqual(r.classify_runtime(process('execute', stdout=output), e, 'READY', 'offscript'), status)
+        self.assertNotEqual(r.classify_runtime(process('execute', 1, stdout=r.ASYNC_PASS + '\n'), e, 'READY', 'offscript'), 'pass')
 
     def test_unsupported_adapter_cases_are_visible(self):
         for flags, source in [(['module'], ''), (['CanBlockIsTrue'], ''),
                               ([], '$262.createRealm()'), ([], '$262["evalScript"]("x")')]:
             e = entry(); e['flags'] = flags
-            self.assertIsNotNone(r.adapter_blocker(e, source, '', 'ferro'))
-        self.assertIsNone(r.adapter_blocker(entry(), '$262.global;', '', 'ferro'))
-        self.assertIsNone(r.adapter_blocker(entry(), '', '$262.detachArrayBuffer(x)', 'ferro'))
-        self.assertIsNotNone(r.adapter_blocker(entry(), '', '$262.detachArrayBuffer(x, key)', 'ferro'))
+            self.assertIsNotNone(r.adapter_blocker(e, source, '', 'offscript'))
+        self.assertIsNone(r.adapter_blocker(entry(), '$262.global;', '', 'offscript'))
+        self.assertIsNone(r.adapter_blocker(entry(), '', '$262.detachArrayBuffer(x)', 'offscript'))
+        self.assertIsNotNone(r.adapter_blocker(entry(), '', '$262.detachArrayBuffer(x, key)', 'offscript'))
 
     def test_html_dda_is_available_only_to_the_structured_executor(self):
-        self.assertIsNotNone(r.adapter_blocker(entry(), '$262.IsHTMLDDA', '', 'ferro'))
-        self.assertIsNone(r.adapter_blocker(entry(), '$262.IsHTMLDDA', '', 'ferro', structured=True))
-        self.assertIsNotNone(r.adapter_blocker(entry(), '$262.IsHTMLDDA; $262.agent', '', 'ferro', structured=True))
+        self.assertIsNotNone(r.adapter_blocker(entry(), '$262.IsHTMLDDA', '', 'offscript'))
+        self.assertIsNone(r.adapter_blocker(entry(), '$262.IsHTMLDDA', '', 'offscript', structured=True))
+        self.assertIsNotNone(r.adapter_blocker(entry(), '$262.IsHTMLDDA; $262.agent', '', 'offscript', structured=True))
 
     def test_negative_runtime_not_guessed_from_error_message(self):
         e = entry(); e['negative'] = {'phase': 'runtime', 'type': 'TypeError'}
-        self.assertIsNotNone(r.adapter_blocker(e, 'throw new TypeError()', '', 'ferro'))
+        self.assertIsNotNone(r.adapter_blocker(e, 'throw new TypeError()', '', 'offscript'))
 
     def test_raw_host_dependency_is_not_faked(self):
         e = entry(); e['flags'] = ['raw']
-        self.assertIsNotNone(r.adapter_blocker(e, '$262.global;', '', 'ferro'))
-        self.assertIsNotNone(r.adapter_blocker(e, 'print("x");', '', 'ferro'))
+        self.assertIsNotNone(r.adapter_blocker(e, '$262.global;', '', 'offscript'))
+        self.assertIsNotNone(r.adapter_blocker(e, 'print("x");', '', 'offscript'))
 
     def test_timeout_reaps_process(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -350,9 +350,9 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(len(r.select(rows, ['core'], 0, 'seed')), 13)
 
     def test_file_requires_all_variants_to_pass(self):
-        rows = [{'engine': 'ferro', 'path': 'x', 'category': 'language/x', 'scope': 'core', 'mode': mode,
+        rows = [{'engine': 'offscript', 'path': 'x', 'category': 'language/x', 'scope': 'core', 'mode': mode,
                  'negative': None, 'features': [], 'status': status} for mode, status in [('sloppy', 'pass'), ('strict', 'harness-blocked')]]
-        summary = r.summarize(rows)['ferro']
+        summary = r.summarize(rows)['offscript']
         self.assertEqual(summary['files_all_selected_variants_pass'], 0)
         self.assertEqual(summary['variants'], 2)
         self.assertEqual(summary['statuses']['harness-blocked'], 1)
@@ -362,17 +362,17 @@ class RunnerTests(unittest.TestCase):
         snapshot = old / 'runner.py'; snapshot.write_bytes(Path(r.__file__).read_bytes())
         bootstrap = old / 'test262-bootstrap.js'
         bootstrap.write_bytes(Path(r.__file__).with_name('test262-bootstrap.js').read_bytes())
-        executable = root / 'ferro'; executable.write_bytes(b'fake executable')
+        executable = root / 'offscript'; executable.write_bytes(b'fake executable')
         selected = [{'path': 'language/identifier-resolution/example.js', 'sha256': 'test-hash',
                      'variants': ['sloppy'], 'scope': 'core', 'features': [],
                      'flags': flags or [], 'includes': includes or []}]
-        row = {'path': selected[0]['path'], 'mode': 'sloppy', 'engine': 'ferro',
+        row = {'path': selected[0]['path'], 'mode': 'sloppy', 'engine': 'offscript',
                'source_sha256': 'test-hash', 'status': 'pass', 'work_group': 'stale'}
         result_path = old / 'results.jsonl'; result_path.write_text(json.dumps(row) + '\n')
         helpers = {'assert.js': 'assert-hash', 'sta.js': 'sta-hash',
                    'doneprintHandle.js': 'done-hash', 'nested/helper.js': 'nested-hash'}
         report = {'complete': True, 'pin': r.PIN, 'settings': {'timeout': 60, 'adapter': 'structured',
-                  'ferro': str(executable)}, 'hashes': {str(snapshot): r.file_hash(snapshot),
+                  'offscript': str(executable)}, 'hashes': {str(snapshot): r.file_hash(snapshot),
                   str(bootstrap): r.file_hash(bootstrap), str(executable): r.file_hash(executable)},
                   'adapter_sha256': r.adapter_hash(snapshot.read_text(), bootstrap.read_bytes()),
                   'adapter_bootstrap_sha256': r.file_hash(bootstrap), 'harness_hashes': helpers,
@@ -385,7 +385,7 @@ class RunnerTests(unittest.TestCase):
             old, executable, selected, helpers, report = self._reuse_fixture(Path(directory),
                 flags=['async'], includes=['nested/helper.js'])
             def reuse(current):
-                return r.reuse_results(old, selected, ['ferro'], {'ferro': executable}, 60, {},
+                return r.reuse_results(old, selected, ['offscript'], {'offscript': executable}, 60, {},
                                        'structured', current)
             rows = reuse(helpers)
             self.assertEqual(len(rows), 1)
@@ -406,7 +406,7 @@ class RunnerTests(unittest.TestCase):
     def test_reuse_rejects_a_different_compiler_configuration(self):
         with tempfile.TemporaryDirectory() as directory:
             old, executable, selected, helpers, report = self._reuse_fixture(Path(directory))
-            reuse = lambda unoptimized: r.reuse_results(old, selected, ['ferro'], {'ferro': executable}, 60, {},
+            reuse = lambda unoptimized: r.reuse_results(old, selected, ['offscript'], {'offscript': executable}, 60, {},
                                                          'structured', helpers, unoptimized)
             with self.assertRaisesRegex(ValueError, 'different compiler configuration'):
                 reuse(True)
@@ -430,11 +430,11 @@ class RunnerTests(unittest.TestCase):
     def test_persistent_wasmtime_cache_uses_the_private_layout(self):
         with tempfile.TemporaryDirectory() as directory:
             with r.wasmtime_cache_environment({}, True, Path(directory)) as env:
-                cache = Path(env['FERROSCRIPT_TEST262_CACHE_DIR'])
-                parent = Path(env['FERROSCRIPT_TEST262_CACHE_PARENT'])
+                cache = Path(env['OFFSCRIPT_TEST262_CACHE_DIR'])
+                parent = Path(env['OFFSCRIPT_TEST262_CACHE_PARENT'])
             self.assertEqual(cache.parent, parent)
-            self.assertTrue(parent.name.startswith('ferroscript-test262-cache-root-'))
-            self.assertTrue(cache.name.startswith('ferroscript-test262-cache-'))
+            self.assertTrue(parent.name.startswith('offscript-test262-cache-root-'))
+            self.assertTrue(cache.name.startswith('offscript-test262-cache-'))
             self.assertEqual([oct(p.stat().st_mode & 0o777) for p in (parent, cache)], ['0o700', '0o700'])
             # Unlike the per-run cache, the directory outlives the run.
             self.assertTrue(cache.is_dir())
@@ -445,7 +445,7 @@ class RunnerTests(unittest.TestCase):
             path = old / 'results.jsonl'; row = json.loads(path.read_text())
             row['status'] = 'runtime-failure'; path.write_text(json.dumps(row) + '\n')
             with self.assertRaisesRegex(ValueError, 'completed results changed'):
-                r.reuse_results(old, selected, ['ferro'], {'ferro': executable}, 60, {},
+                r.reuse_results(old, selected, ['offscript'], {'offscript': executable}, 60, {},
                                 'structured', helpers)
 
     def test_reuse_accepts_relocated_executable_only_when_hash_matches(self):
@@ -454,12 +454,12 @@ class RunnerTests(unittest.TestCase):
             old, executable, selected, helpers, report = self._reuse_fixture(root)
             relocated = root / 'relocated'; executable.rename(relocated)
             executable.symlink_to(relocated)
-            rows = r.reuse_results(old, selected, ['ferro'], {'ferro': relocated}, 60, {},
+            rows = r.reuse_results(old, selected, ['offscript'], {'offscript': relocated}, 60, {},
                                    'structured', helpers)
             self.assertEqual(len(rows), 1)
             relocated.write_bytes(b'different executable')
             with self.assertRaisesRegex(ValueError, 'different executable'):
-                r.reuse_results(old, selected, ['ferro'], {'ferro': relocated}, 60, {},
+                r.reuse_results(old, selected, ['offscript'], {'offscript': relocated}, 60, {},
                                 'structured', helpers)
 
     def test_reuse_authenticates_a_relocated_report_snapshot(self):
@@ -471,14 +471,14 @@ class RunnerTests(unittest.TestCase):
             moved = root / 'downloaded' / 'shard'
             moved.parent.mkdir()
             shutil.move(str(old), str(moved))
-            rows = r.reuse_results(moved, selected, ['ferro'], {'ferro': executable}, 60, {},
+            rows = r.reuse_results(moved, selected, ['offscript'], {'offscript': executable}, 60, {},
                                    'structured', helpers)
             self.assertEqual(len(rows), 1)
             self.assertEqual(progress.recorded_snapshot_hash(report, moved, 'runner.py'),
                              report['hashes'][str(old / 'runner.py')])
             (moved / 'runner.py').write_text('tampered')
             with self.assertRaisesRegex(ValueError, 'snapshot changed'):
-                r.reuse_results(moved, selected, ['ferro'], {'ferro': executable}, 60, {},
+                r.reuse_results(moved, selected, ['offscript'], {'offscript': executable}, 60, {},
                                 'structured', helpers)
 
     def test_relocated_relative_snapshot_rejects_ambiguous_hashes(self):
@@ -491,17 +491,17 @@ class RunnerTests(unittest.TestCase):
             bootstrap_digest = report['hashes'].pop(str(old / 'test262-bootstrap.js'))
             report['hashes']['/original/reports/old/test262-bootstrap.js'] = bootstrap_digest
             (old / 'report.json').write_text(json.dumps(report))
-            self.assertEqual(len(r.reuse_results(old, selected, ['ferro'], {'ferro': executable},
+            self.assertEqual(len(r.reuse_results(old, selected, ['offscript'], {'offscript': executable},
                                                 60, {}, 'structured', helpers)), 1)
             report['hashes']['/other/reports/old/runner.py'] = 'different'
             (old / 'report.json').write_text(json.dumps(report))
             with self.assertRaisesRegex(ValueError, 'ambiguous'):
-                r.reuse_results(old, selected, ['ferro'], {'ferro': executable}, 60, {},
+                r.reuse_results(old, selected, ['offscript'], {'offscript': executable}, 60, {},
                                 'structured', helpers)
 
     def test_progress_finds_recorded_hash_after_checkpoint_relocation(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory); original = root / 'ferro'; original.write_bytes(b'checkpoint')
+            root = Path(directory); original = root / 'offscript'; original.write_bytes(b'checkpoint')
             hashes = {str(original): progress.sha(original)}
             relocated = root / 'elsewhere'; original.rename(relocated); original.symlink_to(relocated)
             self.assertEqual(progress.snapshot_binary_hash(hashes, str(original)), hashes[str(original)])
@@ -517,16 +517,16 @@ class RunnerTests(unittest.TestCase):
             for name in ['assert.js', 'sta.js']:
                 report['hashes'][str(harness / name)] = helpers[name]
             (old / 'report.json').write_text(json.dumps(report))
-            rows = r.reuse_results(old, selected, ['ferro'], {'ferro': executable}, 60, {},
+            rows = r.reuse_results(old, selected, ['offscript'], {'offscript': executable}, 60, {},
                                    'structured', helpers)
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]['reused_integrity'], 'legacy-unhashed')
             selected[0]['includes'] = ['nested/helper.js']
             with self.assertRaisesRegex(ValueError, 'unverified harness script'):
-                r.reuse_results(old, selected, ['ferro'], {'ferro': executable}, 60, {},
+                r.reuse_results(old, selected, ['offscript'], {'offscript': executable}, 60, {},
                                 'structured', helpers)
             selected[0]['flags'] = ['raw']
-            self.assertEqual(len(r.reuse_results(old, selected, ['ferro'], {'ferro': executable},
+            self.assertEqual(len(r.reuse_results(old, selected, ['offscript'], {'offscript': executable},
                                                  60, {}, 'structured', {})), 1)
 
     def test_reuse_preserves_unhashed_provenance_across_checksummed_reports(self):
@@ -537,7 +537,7 @@ class RunnerTests(unittest.TestCase):
             result_path.write_text(json.dumps(row) + '\n')
             report['results_sha256'] = r.file_hash(result_path)
             (old / 'report.json').write_text(json.dumps(report))
-            rows = r.reuse_results(old, selected, ['ferro'], {'ferro':executable}, 60, {},
+            rows = r.reuse_results(old, selected, ['offscript'], {'offscript':executable}, 60, {},
                                    'structured', helpers)
             self.assertEqual(rows[0]['reused_integrity'], 'legacy-unhashed')
 
@@ -554,12 +554,12 @@ class RunnerTests(unittest.TestCase):
             (old / 'report.json').write_text(json.dumps(report))
             result_path = old / 'results.jsonl'
             result_path.write_text(result_path.read_text() + '{"path":"part')
-            rows = r.reuse_results(old, selected, ['ferro'], {'ferro':executable}, 60, {},
+            rows = r.reuse_results(old, selected, ['offscript'], {'offscript':executable}, 60, {},
                                    'structured', helpers)
             self.assertEqual(len(rows), 1)
             result_path.write_text(result_path.read_text() + '\n')
             with self.assertRaisesRegex(ValueError, 'invalid reused result row'):
-                r.reuse_results(old, selected, ['ferro'], {'ferro':executable}, 60, {},
+                r.reuse_results(old, selected, ['offscript'], {'offscript':executable}, 60, {},
                                 'structured', helpers)
 
     def test_interrupted_reuse_authenticates_checkpointed_prefix_only(self):
@@ -574,7 +574,7 @@ class RunnerTests(unittest.TestCase):
             # have no authenticated provenance and must not be reused.
             path.write_bytes(prefix + prefix + b'{"path":"partial')
             def reuse():
-                return r.reuse_results(old, selected, ['ferro'], {'ferro': executable}, 60, {},
+                return r.reuse_results(old, selected, ['offscript'], {'offscript': executable}, 60, {},
                                        'structured', helpers)
             rows = reuse()
             self.assertEqual(len(rows), 1)
@@ -594,20 +594,20 @@ class RunnerTests(unittest.TestCase):
 
     def test_incremental_summary_handles_multiple_variants_and_engines(self):
         base = {'category':'language/x','scope':'core','features':[], 'negative':None}
-        rows = [dict(base, engine='ferro', path='a', mode='sloppy', status='pass'),
-                dict(base, engine='ferro', path='a', mode='strict', status='runtime-failure'),
-                dict(base, engine='ferro', path='b', mode='sloppy', status='pass'),
-                dict(base, engine='ferro', path='b', mode='strict', status='pass'),
+        rows = [dict(base, engine='offscript', path='a', mode='sloppy', status='pass'),
+                dict(base, engine='offscript', path='a', mode='strict', status='runtime-failure'),
+                dict(base, engine='offscript', path='b', mode='sloppy', status='pass'),
+                dict(base, engine='offscript', path='b', mode='strict', status='pass'),
                 dict(base, engine='second', path='a', mode='sloppy', status='pass')]
         accumulator = r.SummaryAccumulator()
         for row in rows:
             accumulator.add(row)
         snapshot = accumulator.snapshot()
         self.assertEqual(snapshot, r.summarize(rows))
-        self.assertEqual(snapshot['ferro']['variants'], 4)
-        self.assertEqual(snapshot['ferro']['files'], 2)
-        self.assertEqual(snapshot['ferro']['files_all_selected_variants_pass'], 1)
-        self.assertEqual(snapshot['ferro']['statuses'], {'pass':3, 'runtime-failure':1})
+        self.assertEqual(snapshot['offscript']['variants'], 4)
+        self.assertEqual(snapshot['offscript']['files'], 2)
+        self.assertEqual(snapshot['offscript']['files_all_selected_variants_pass'], 1)
+        self.assertEqual(snapshot['offscript']['statuses'], {'pass':3, 'runtime-failure':1})
         self.assertEqual(snapshot['second']['files_all_selected_variants_pass'], 1)
 
     def test_checkpoint_detects_mutated_results_and_tracks_helper_identity(self):
@@ -623,13 +623,13 @@ class RunnerTests(unittest.TestCase):
                                   ('selection.json', json.dumps([{'path':'example.js','sha256':'source','variants':['sloppy']}]))]:
                 (out / name).write_text(content)
             rows = out / 'results.jsonl'; rows.write_text(json.dumps({'path':'example.js','mode':'sloppy',
-                'status':'pass','engine':'ferro','source_sha256':'source'}) + '\n')
-            binary = root / 'ferro'; binary.write_text('binary')
-            report = {'complete':True, 'engines':{'ferro':{'statuses':{'pass':1},'files':1,
+                'status':'pass','engine':'offscript','source_sha256':'source'}) + '\n')
+            binary = root / 'offscript'; binary.write_text('binary')
+            report = {'complete':True, 'engines':{'offscript':{'statuses':{'pass':1},'files':1,
                 'variants':1,'files_all_selected_variants_pass':1,'breakdown':{'phase':{}}}},
                 'hashes':{str(out / name): progress.sha(out / name) for name in ['runner.py','pin.json','selection.json']},
                 'pin':{'revision':'pin'}, 'adapter_sha256':'adapter', 'harness_hashes':{'assert.js':'hash'},
-                'settings':{'ferro':str(binary),'timeout':60,'adapter':'structured'},
+                'settings':{'offscript':str(binary),'timeout':60,'adapter':'structured'},
                 'results_sha256':progress.sha(rows)}
             report['hashes'][str(binary)] = progress.sha(binary)
             (out / 'report.json').write_text(json.dumps(report))
@@ -643,7 +643,7 @@ class RunnerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'already recorded'):
                 progress.record(out, 'verified again', False)
             # Change the same-count row without updating the report checksum.
-            rows.write_text(json.dumps({'path':'example.js','mode':'sloppy','status':'pass','changed':True,'engine':'ferro','source_sha256':'source'}) + '\n')
+            rows.write_text(json.dumps({'path':'example.js','mode':'sloppy','status':'pass','changed':True,'engine':'offscript','source_sha256':'source'}) + '\n')
             with self.assertRaisesRegex(ValueError, 'changed report results'):
                 progress.record(out, 'tampered', False)
             row = json.loads(rows.read_text()); row['reused_from'] = 'old'
@@ -722,7 +722,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_adapter_fingerprint_ignores_scheduling_but_tracks_semantics(self):
         source = Path(r.__file__).read_text()
-        self.assertEqual(r.adapter_hash(source), r.adapter_hash(source.replace("default=['ferro'])", "default=['quickjs'])")))
+        self.assertEqual(r.adapter_hash(source), r.adapter_hash(source.replace("default=['offscript'])", "default=['quickjs'])")))
         self.assertNotEqual(r.adapter_hash(source), r.adapter_hash(source.replace("return 'fail-async'", "return 'pass'")))
 
 
@@ -777,12 +777,12 @@ class PerfGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(gate, 'compile_program', return_value=(0.0, 0, 0)), \
              patch.object(gate, 'run_driver', side_effect=[100, 100, 1100, 1100, 4300, 4300]):
-            measured = gate.append_scaling('ferro', Path(directory), '0', 10, 2, {})
+            measured = gate.append_scaling('offscript', Path(directory), '0', 10, 2, {})
         self.assertEqual(measured['scaling'], 4.2)
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(gate, 'compile_program', return_value=(0.0, 0, 0)), \
-             patch.object(gate, 'run_driver', side_effect=subprocess.TimeoutExpired('ferro', 1)):
-            self.assertEqual(gate.append_scaling('ferro', Path(directory), '0', 10, 1, {})['scaling'], float('inf'))
+             patch.object(gate, 'run_driver', side_effect=subprocess.TimeoutExpired('offscript', 1)):
+            self.assertEqual(gate.append_scaling('offscript', Path(directory), '0', 10, 1, {})['scaling'], float('inf'))
 
     def test_instructions_gate_tightly_and_scores_loosely(self):
         budgets = {'instructions': 0.03, 'score': 0.15, 'identical_score': 0.15, 'compile': 0.2, 'size': 0.02}
@@ -825,7 +825,7 @@ class EngineAdapterTests(unittest.TestCase):
             suite = Path(temporary); (suite / 'test').mkdir(); (suite / 'work').mkdir()
             (suite / 'harness').symlink_to(r.SUITE / 'harness', target_is_directory=True)
             for name, source, flags, negative, expected in cases:
-                engines = [('ferro', r.ROOT / 'target/release/ferroscript')]
+                engines = [('offscript', r.ROOT / 'target/release/offscript')]
                 if os.environ.get('TEST262_VALIDATE_QUICKJS') == '1':
                     engines.append(('quickjs', r.ROOT / 'target/tools/quickjs/quickjs-2026-06-04/qjs'))
                 for engine, executable in engines:

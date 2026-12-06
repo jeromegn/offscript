@@ -44,11 +44,11 @@ use tarnik_ast::{
 /// The function's `$parentScope`.
 pub(crate) const OUTER: usize = 0;
 
-/// `FERROSCRIPT_ENVIRONMENTS_DEBUG`: 1 reports why functions are not
+/// `OFFSCRIPT_ENVIRONMENTS_DEBUG`: 1 reports why functions are not
 /// analyzed and what closes prologues, 2 also each operation kept.
 fn debug() -> u8 {
     static DEBUG: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    *DEBUG.get_or_init(|| match std::env::var("FERROSCRIPT_ENVIRONMENTS_DEBUG").as_deref() {
+    *DEBUG.get_or_init(|| match std::env::var("OFFSCRIPT_ENVIRONMENTS_DEBUG").as_deref() {
         Ok("2") => 2,
         Ok(_) => 1,
         Err(_) => 0,
@@ -392,7 +392,7 @@ struct Walker<'m> {
     root: Option<usize>,
     /// Calls taking a scope this pass does not model (for the report).
     unfamiliar: BTreeSet<String>,
-    /// With FERROSCRIPT_ENVIRONMENTS_DEBUG: scope reads not followed by a
+    /// With OFFSCRIPT_ENVIRONMENTS_DEBUG: scope reads not followed by a
     /// save, with what follows them, and those calls consumed.
     debug: bool,
     summaries: Vec<Summary>,

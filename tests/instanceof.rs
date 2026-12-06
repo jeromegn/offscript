@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn instanceof_uses_has_instance_and_throws_for_invalid_right_hand_sides() {

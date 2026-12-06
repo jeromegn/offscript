@@ -1,4 +1,4 @@
-name	area	ferro	v8_jitless	qjs	interp	ferro_over_v8	status	digest_match
+name	area	offscript	v8_jitless	qjs	interp	offscript_over_v8	status	digest_match
 string.long-toUpperCase/1k	strings	45134	-966	85218	45447	2256.71	ok	yes
 intl.Collator-compare	intl	9527	-1113		9945	476.35	qjs:error: 67cdaea71/scratchpad/sw9/work/intl.Collator-compare.qjs.op.5000.js:21:16) |     at <anonymous> (/tmp/claude-1000/	yes
 string.long-indexOf/10k	strings	190889	922	400739	191509	207.01	ok	yes
@@ -51,8 +51,8 @@ typed.Float32Array.sort-64	typedarrays	87811	7146	4269	88018	12.29	ok	yes
 array.with	array	7398	610	1726	7886	12.13	ok	yes
 set.union	collections	16717	1451	6903	17050	11.52	ok	yes
 typed.Float64Array.sort-64	typedarrays	84544	7362	4011	84750	11.48	ok	yes
-date.getTime	dates	664	59	339	957	11.35	ok	NO qjs=number:1715967930000 v8=number:1715967930000 ferro=number:1715953530000
-date.toLocaleDateString	dates	324807	28861	3172	325085	11.25	ok	NO qjs=string:05/17/2024 v8=string:2024-05-17 ferro=string:2024-05-17
+date.getTime	dates	664	59	339	957	11.35	ok	NO qjs=number:1715967930000 v8=number:1715967930000 offscript=number:1715953530000
+date.toLocaleDateString	dates	324807	28861	3172	325085	11.25	ok	NO qjs=string:05/17/2024 v8=string:2024-05-17 offscript=string:2024-05-17
 symbol.description	symbols	1159	106	404	1183	10.94	ok	yes
 date.getMinutes	dates	2204	201	1465	2497	10.94	ok	yes
 string.unary-plus	strings	1099	101	1048	1122	10.92	ok	yes
@@ -105,7 +105,7 @@ typed.Int8Array.subarray	typedarrays	4448	733	2482		6.07	ok	yes
 typed.Int16Array.subarray	typedarrays	4451	735	2482		6.06	ok	yes
 typed.Uint32Array.subarray	typedarrays	4441	736	2482		6.03	ok	yes
 typed.Uint8Array.set-from	typedarrays	1562	260	819		6.02	ok	yes
-date.subtract	dates	9111	1512	2132		6.02	ok	NO qjs=number:19739670000 v8=number:19739670000 ferro=number:19736070000
+date.subtract	dates	9111	1512	2132		6.02	ok	NO qjs=number:19739670000 v8=number:19739670000 offscript=number:19736070000
 string.equal-literals	strings	119	-1	145		5.96	ok	yes
 string.template-accumulate	strings	2681	452	3341		5.93	ok	yes
 typed.BigInt64Array.subarray	typedarrays	4423	751	2482		5.89	ok	yes
@@ -134,7 +134,7 @@ typed.Uint16Array.slice	typedarrays	4836	1006	3719		4.81	ok	yes
 json.stringify-array	json	5720	1200	14709		4.77	ok	yes
 bigint.add	numbers	1147	241	568		4.76	ok	yes
 map.keys-spread-8	collections	3660	779	7847		4.70	ok	yes
-date.getUTCHours	dates	2002	427	688		4.69	ok	NO qjs=number:17 v8=number:17 ferro=number:13
+date.getUTCHours	dates	2002	427	688		4.69	ok	NO qjs=number:17 v8=number:17 offscript=number:13
 typed.BigInt64Array.set-from	typedarrays	1615	346	829		4.67	ok	yes
 typed.Uint32Array.slice	typedarrays	4944	1075	3716		4.60	ok	yes
 json.stringify-nested	json	8267	1816	27193		4.55	ok	yes
@@ -142,7 +142,7 @@ object.getOwnPropertyDescriptor	objects	1755	386	3557		4.54	ok	yes
 bigint.shift	numbers	876	194	544		4.52	ok	yes
 string.Number.parseFloat	strings	1884	437	1277		4.31	ok	yes
 promise.all-3	async	70476	16417	65254		4.29	ok	yes
-date.valueOf	dates	665	155	347		4.29	ok	NO qjs=number:1715967930000 v8=number:1715967930000 ferro=number:1715953530000
+date.valueOf	dates	665	155	347		4.29	ok	NO qjs=number:1715967930000 v8=number:1715967930000 offscript=number:1715953530000
 object.hasOwn	objects	972	229	678		4.24	ok	yes
 set.has-string	collections	748	177	606		4.24	ok	yes
 syntax.strict-equal-mixed	syntax	85	-38	105		4.23	ok	yes
@@ -210,7 +210,7 @@ string.concat-plus-2	strings	774	272	514		2.85	ok	yes
 reflect.has	proxies	520	183	699		2.85	ok	yes
 typed.Int16Array.new-16	typedarrays	1812	638	2326		2.84	ok	yes
 string.float-toString	strings	2169	772	2885		2.81	ok	yes
-date.toUTCString	dates	18536	6606	3926		2.81	ok	NO qjs=string:Fri, 17 May 2024 17:45:30 GMT v8=string:Fri, 17 May 2024 17:45:30 GMT ferro=string:Fri, 17 May 2024 13:45:30 GMT
+date.toUTCString	dates	18536	6606	3926		2.81	ok	NO qjs=string:Fri, 17 May 2024 17:45:30 GMT v8=string:Fri, 17 May 2024 17:45:30 GMT offscript=string:Fri, 17 May 2024 13:45:30 GMT
 json.stringify-indent	json	10091	3622	22340		2.79	ok	yes
 iter.helpers-map-toArray	generators	10282	3720	11601		2.76	ok	yes
 object.toString-coercion	objects	2309	844	1408		2.74	ok	yes
@@ -252,16 +252,16 @@ object.dictionary-50-read	objects	499	207	445		2.41	ok	yes
 array.join/num8	array	5182	2191	7195		2.37	ok	yes
 string.codePointAt/twobyte	strings	566	239	517		2.37	ok	yes
 weakset.add-has	collections	1262	532	1616		2.37	ok	yes
-intl.toLocaleString-number	intl	274392	116111	1383		2.36	ok	NO qjs=string:7498.5 v8=string:7,498.5 ferro=string:7,498.5
-date.toISOString	dates	17402	7472	4440		2.33	ok	NO qjs=string:2024-05-17T17:45:30.000Z v8=string:2024-05-17T17:45:30.000Z ferro=string:2024-05-17T13:45:30.000Z
-date.toJSON	dates	23915	10275	6037		2.33	ok	NO qjs=string:2024-05-17T17:45:30.000Z v8=string:2024-05-17T17:45:30.000Z ferro=string:2024-05-17T13:45:30.000Z
+intl.toLocaleString-number	intl	274392	116111	1383		2.36	ok	NO qjs=string:7498.5 v8=string:7,498.5 offscript=string:7,498.5
+date.toISOString	dates	17402	7472	4440		2.33	ok	NO qjs=string:2024-05-17T17:45:30.000Z v8=string:2024-05-17T17:45:30.000Z offscript=string:2024-05-17T13:45:30.000Z
+date.toJSON	dates	23915	10275	6037		2.33	ok	NO qjs=string:2024-05-17T17:45:30.000Z v8=string:2024-05-17T17:45:30.000Z offscript=string:2024-05-17T13:45:30.000Z
 typed.Uint8Array.for-of-16	typedarrays	19264	8286	7885		2.32	ok	yes
 proxy.has-trap	proxies	1267	546	1169		2.32	ok	yes
 typed.Uint32Array.fill	typedarrays	1869	814	1373		2.30	ok	yes
 array.includes/num8	array	796	347	848		2.29	ok	yes
 string.slice/twobyte	strings	837	366	908		2.29	ok	yes
 typed.Float32Array.new-16	typedarrays	1830	798	2323		2.29	ok	yes
-date.toString	dates	21294	9347	5683		2.28	ok	NO qjs=string:Fri May 17 2024 13:45:30 GMT-0400 v8=string:Fri May 17 2024 13:45:30 GMT-0400 (Easte ferro=string:Fri May 17 2024 13:45:30 GMT+0000 (UTC)
+date.toString	dates	21294	9347	5683		2.28	ok	NO qjs=string:Fri May 17 2024 13:45:30 GMT-0400 v8=string:Fri May 17 2024 13:45:30 GMT-0400 (Easte offscript=string:Fri May 17 2024 13:45:30 GMT+0000 (UTC)
 array.from-map-fn	array	13407	5912	15422		2.27	ok	yes
 typed.ArrayBuffer.slice	typedarrays	10871	4785	2361		2.27	ok	yes
 array.splice-insert-remove	array	3110	1378	13099		2.26	ok	yes
@@ -274,7 +274,7 @@ object.valueOf-coercion	objects	1062	474	745		2.24	ok	yes
 typed.Uint16Array.write-read	typedarrays	756	337	718		2.24	ok	yes
 gen.yield-star	generators	15486	6923	13202		2.24	ok	yes
 array.shift-unshift	array	1379	621	2207		2.22	ok	yes
-math.hypot	numbers	776	350	552		2.22	ok	NO qjs=number:1.0295630140987 ferro=number:1.0295630140987 v8=number:1.0295630140987002
+math.hypot	numbers	776	350	552		2.22	ok	NO qjs=number:1.0295630140987 offscript=number:1.0295630140987 v8=number:1.0295630140987002
 gen.for-of-3	generators	8317	3747	5010		2.22	ok	yes
 json.parse-array	json	4604	2075	10458		2.22	ok	yes
 string.at/twobyte	strings	630	286	769		2.21	ok	yes
@@ -286,7 +286,7 @@ array.sort-default/str100	array	217574	101687	96344		2.14	ok	yes
 number.isInteger	numbers	464	217	419		2.14	ok	yes
 typed.Uint8Array.fill	typedarrays	1524	712	888		2.14	ok	yes
 array.join-numbers100	array	153485	72312	140275		2.12	ok	yes
-date.getTimezoneOffset	dates	757	357	1142		2.12	ok	NO v8=number:240 qjs=number:240 ferro=number:0
+date.getTimezoneOffset	dates	757	357	1142		2.12	ok	NO v8=number:240 qjs=number:240 offscript=number:0
 string.iterate/twobyte	strings	32310	15289	20717		2.11	ok	yes
 object.computed-read	objects	323	153	321		2.11	ok	yes
 class.new-private	classes	1971	938	2536		2.10	ok	yes
@@ -314,7 +314,7 @@ weakmap.set-get	collections	1309	673	1643		1.94	ok	yes
 math.sinh	numbers	511	264	504		1.93	ok	yes
 math.max-4	numbers	688	356	705		1.93	ok	yes
 proxy.construct-trap	proxies	1813	944	2569		1.92	ok	yes
-date.now	dates	1030	537	419		1.92	ok	NO qjs=number:1794360490015 v8=number:1794360490012 ferro=number:1794360490061
+date.now	dates	1030	537	419		1.92	ok	NO qjs=number:1794360490015 v8=number:1794360490012 offscript=number:1794360490061
 math.atan	numbers	479	250	474		1.91	ok	yes
 string.repeat	strings	1127	596	1546		1.89	ok	yes
 object.hasOwnProperty	objects	402	216	618		1.87	ok	yes
@@ -375,7 +375,7 @@ string.padEnd	strings	1186	754	1178		1.57	ok	yes
 number.isNaN	numbers	432	276	402		1.56	ok	yes
 typed.Float64Array.slice	typedarrays	4936	3185	3718		1.55	ok	yes
 math.tan	numbers	501	324	500		1.54	ok	yes
-math.random	numbers	418	273	371		1.53	ok	NO qjs=number:0.9057798661724823 v8=number:0.19165560895889955 ferro=number:0.17424692128061148
+math.random	numbers	418	273	371		1.53	ok	NO qjs=number:0.9057798661724823 v8=number:0.19165560895889955 offscript=number:0.17424692128061148
 number.isSafeInteger	numbers	442	289	422		1.53	ok	yes
 array.map-arrow	array	3497	2325	12130		1.50	ok	yes
 class.static	classes	453	302	369		1.50	ok	yes
@@ -529,7 +529,7 @@ object.literal-computed-key	objects	820	1709	1378		0.48	ok	yes
 call.closure-create	calls	263	553	2812		0.48	ok	yes
 typed.ArrayBuffer.new-64	typedarrays	1426	2967	1463		0.48	ok	yes
 try-finally	exceptions	8	45	259		0.44	ok	yes
-Error.stack-read	exceptions	236	566	422		0.42	ok	NO qjs=string:    at bench (/tmp/claude-1000/-data-src v8=string:Error: x ferro=undefined:undefined
+Error.stack-read	exceptions	236	566	422		0.42	ok	NO qjs=string:    at bench (/tmp/claude-1000/-data-src v8=string:Error: x offscript=undefined:undefined
 string.normalize-NFC/ascii	strings	995	2453	3191		0.41	ok	yes
 math.abs	numbers	172	420	402		0.41	ok	yes
 throw-catch-nested-call	exceptions	1800	5106	12199		0.35	ok	yes
@@ -540,11 +540,11 @@ arith.div	numbers	1	109	79		0.18	ok	yes
 arith.bitops	numbers	25	157	315		0.16	ok	yes
 throw-catch-Error	exceptions	2964	20610	9670		0.14	ok	yes
 arith.int-add-mul	numbers	17	226	235		0.09	ok	yes
-error-from-builtin	exceptions	5032	54724	10226		0.09	ok	NO qjs=[object Error]:cannot read property 'x' of null v8=[object Error]:Cannot read properties of null (reading 'x') ferro=[object Error]:Cannot read property of null or undefined
+error-from-builtin	exceptions	5032	54724	10226		0.09	ok	NO qjs=[object Error]:cannot read property 'x' of null v8=[object Error]:Cannot read properties of null (reading 'x') offscript=[object Error]:Cannot read property of null or undefined
 Error.new	exceptions	1213	15790	9591		0.08	ok	yes
 TypeError.new	exceptions	1213	15455	9342		0.08	ok	yes
 syntax.labelled-break	syntax	73	881	1841		0.08	ok	yes
 arith.float-mul-add	numbers	4	309	154		0.06	ok	yes
-typed.TextEncoder.encode	typedarrays		4905				ferro:error: error encountered TextEncoder | error: guest execution; output: : error while executing at wasm backtrace: |     ;qjs:error: scratchpad/sw9/work/typed.TextEncoder.encode.qjs.op.100000.js:21:16) |     at <anonymous> (/tmp/claude-1000/-data	yes
-typed.TextDecoder.decode	typedarrays		4928				qjs:error: scratchpad/sw9/work/typed.TextDecoder.decode.qjs.op.100000.js:21:16) |     at <anonymous> (/tmp/claude-1000/-data;ferro:error: error encountered TextDecoder | error: guest execution; output: : error while executing at wasm backtrace: |     	yes
-typed.structuredClone-object	typedarrays		14004				ferro:error: error encountered structuredClone | error: guest execution; output: : error while executing at wasm backtrace: | ;qjs:error: hpad/sw9/work/typed.structuredClone-object.qjs.op.20000.js:22:37) |     at <anonymous> (/tmp/claude-1000/-data-sr	yes
+typed.TextEncoder.encode	typedarrays		4905				offscript:error: error encountered TextEncoder | error: guest execution; output: : error while executing at wasm backtrace: |     ;qjs:error: scratchpad/sw9/work/typed.TextEncoder.encode.qjs.op.100000.js:21:16) |     at <anonymous> (/tmp/claude-1000/-data	yes
+typed.TextDecoder.decode	typedarrays		4928				qjs:error: scratchpad/sw9/work/typed.TextDecoder.decode.qjs.op.100000.js:21:16) |     at <anonymous> (/tmp/claude-1000/-data;offscript:error: error encountered TextDecoder | error: guest execution; output: : error while executing at wasm backtrace: |     	yes
+typed.structuredClone-object	typedarrays		14004				offscript:error: error encountered structuredClone | error: guest execution; output: : error while executing at wasm backtrace: | ;qjs:error: hpad/sw9/work/typed.structuredClone-object.qjs.op.20000.js:22:37) |     at <anonymous> (/tmp/claude-1000/-data-sr	yes

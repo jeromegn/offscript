@@ -39,9 +39,9 @@ threshold, the callee ceiling and the small-callee rule in
 calls. The analyses are cleared afterwards; the compile pipeline computes
 its own.
 
-`FERROSCRIPT_INLINE_LOOPS_FIRST=0` restores layout order. It is a
+`OFFSCRIPT_INLINE_LOOPS_FIRST=0` restores layout order. It is a
 measurement switch: it is not part of any cache key, so use an empty
-`FERROSCRIPT_CACHE_DIR` when flipping it.
+`OFFSCRIPT_CACHE_DIR` when flipping it.
 
 ## Measurements
 
@@ -62,7 +62,7 @@ any ordering.
 
 **Zoo gate** (`scripts/perf-gate.py` against `8d8d3f05`, fixed-iteration
 instructions; all 54 checks ok). The second column is the same candidate
-binary with `FERROSCRIPT_INLINE_LOOPS_FIRST=0`, which isolates this change
+binary with `OFFSCRIPT_INLINE_LOOPS_FIRST=0`, which isolates this change
 from the others on the branch:
 
 | Workload | Loops first | Layout order |

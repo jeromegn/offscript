@@ -12,7 +12,7 @@ with open(a.out,'a',buffering=1) as out:
      source=Path('target/generic-loop/cache')/label/'native'/Path(f).name/'runtimes';runtime.mkdir(parents=True);cache.chmod(0o700)
      subprocess.run(['cp','-a','--reflink=auto',str(source)+'/.',str(runtime)],check=True)
     for artifact in runtime.glob('unit*'):artifact.unlink()
-    env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(cache.resolve()))
+    env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(cache.resolve()))
     for phase in ['cold','warm']:
      stat=cache/'perf.txt';log=cache/'run.log';stdout=cache/'stdout.txt'
      cmd=['timeout','360','taskset','-c','23','perf','stat','-x,','-e','instructions:u','-o',str(stat),'--',str(Path(binary).resolve()),'run',f]

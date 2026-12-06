@@ -32,10 +32,10 @@ const ALIGN: u64 = 16;
 /// Exported globals through which the runtime reaches the host and the
 /// accessor module (docs/atomics.md). The host sets the first two after
 /// instantiation; the last two when it attaches the accessor module.
-pub(crate) const ALLOC_EXPORT: &str = "ferroscript.shared.alloc";
-pub(crate) const HOST_EXPORT: &str = "ferroscript.shared.host";
-pub(crate) const MEMORY_EXPORT: &str = "ferroscript.shared.memory";
-pub(crate) const COPY_EXPORT: &str = "ferroscript.shared.copy";
+pub(crate) const ALLOC_EXPORT: &str = "offscript.shared.alloc";
+pub(crate) const HOST_EXPORT: &str = "offscript.shared.host";
+pub(crate) const MEMORY_EXPORT: &str = "offscript.shared.memory";
+pub(crate) const COPY_EXPORT: &str = "offscript.shared.copy";
 
 /// Operations of the host function (`fs_shared_host_call`).
 pub(crate) const HOST_BASE: i32 = 0;
@@ -150,7 +150,7 @@ impl SharedMemoryCluster {
         let s=&mut context.as_context_mut();
         join(s,&self.cluster)?;
         let can_block=s.data_mut().shared_memory_state().can_block;
-        s.ferroscript_set_can_block(can_block);
+        s.offscript_set_can_block(can_block);
         Ok(())
     }
 }
@@ -197,7 +197,7 @@ impl SharedBufferTransfer {
 /// The native allocation and JS queue share this backing identity. The queue
 /// owns no handle to the memory, avoiding memory -> queue -> memory cycles.
 struct NativeWaitQueue { cluster: Arc<Cluster>, backing: u64 }
-impl wasmtime::FerroscriptSharedWait for NativeWaitQueue {
+impl wasmtime::OffscriptSharedWait for NativeWaitQueue {
     fn as_any(&self)->&dyn std::any::Any {self}
     fn wait(&self, address:u64, expected:u64, _wide:bool, timeout:Option<Duration>,
         load:&mut dyn FnMut()->u64, poll:&mut dyn FnMut()->wasmtime::Result<()>) -> wasmtime::Result<u32> {
@@ -216,7 +216,7 @@ impl Block {
     pub(crate) fn base(&self) -> u32 {
         if self.foreign.is_some() {0} else {self.start + HEADER}
     }
-    fn key(&self,address:u32)->WaitKey {(self.foreign.as_ref().map_or(0,|m|m.ferroscript_identity() as u64),address)}
+    fn key(&self,address:u32)->WaitKey {(self.foreign.as_ref().map_or(0,|m|m.offscript_identity() as u64),address)}
     fn holds(&self,address:u32,expected:i64,wide:bool)->bool {
         if let Some(memory)=&self.foreign {
             let data=memory.data();let width=if wide {8}else{4};
@@ -504,7 +504,7 @@ pub struct State {
 
 struct ForeignState {
     table: Option<wasmtime::Table>,
-    slots: HashMap<usize,(Option<i32>,Option<Arc<wasmtime::FerroscriptSharedCharge>>)>,
+    slots: HashMap<usize,(Option<i32>,Option<Arc<wasmtime::OffscriptSharedCharge>>)>,
 }
 
 impl Default for State {
@@ -683,7 +683,7 @@ fn wait_for_settlement(settled:&Settled, deadline:Option<Instant>) {
 fn poll_budget<T:Host>(caller:&mut Caller<'_,T>, last:&mut Instant)->wasmtime::Result<()> {
     let now=Instant::now();let cost=now.duration_since(*last).as_micros().min(u64::MAX as u128) as u64;*last=now;
     caller.data_mut().runtime_charge(0)?;
-    caller.as_context_mut().ferroscript_poll_wait_budget(cost)
+    caller.as_context_mut().offscript_poll_wait_budget(cost)
 }
 
 /// The accessor module: the only code that addresses the shared memory.
@@ -746,7 +746,7 @@ pub(crate) fn accessor_wat() -> String {
     format!(
         r#"(module
   (type $bytes (array (mut i8)))
-  (import "ferroscript" "shared" (memory 1 {MAX_PAGES} shared))
+  (import "offscript" "shared" (memory 1 {MAX_PAGES} shared))
   (func (export "op") (param $code i32) (param $address i32) (param $a i64) (param $b i64) (result i64)
     (block $default {body})
     unreachable)
@@ -861,17 +861,17 @@ pub(crate) fn enable_globals<T:Host>(context:&mut impl AsContextMut<Data=T>,glob
 /// Attach a queue before any author start/function can execute.
 pub(crate) fn prepare_native<T:Host>(context:&mut impl AsContextMut<Data=T>,memory:&SharedMemory)->Result<()> {
     let s=&mut context.as_context_mut();
-    if let Some(queue)=memory.ferroscript_wait_queue() {
+    if let Some(queue)=memory.offscript_wait_queue() {
         let queue=queue.as_any().downcast_ref::<NativeWaitQueue>().context("foreign shared wait queue")?;
         if let Some(cluster)=&s.data_mut().shared_memory_state().cluster {
             anyhow::ensure!(Arc::ptr_eq(cluster,&queue.cluster),"shared memory belongs to another agent cluster");
         }else{s.data_mut().shared_memory_state().cluster=Some(queue.cluster.clone());}
     }else{
         let cluster=cluster(s)?;
-        anyhow::ensure!(memory.ferroscript_identity()!=cluster.memory.ferroscript_identity(),"allocator memory cannot become an author memory");
-        native(memory.ferroscript_set_wait_queue(Arc::new(NativeWaitQueue{cluster,backing:memory.ferroscript_identity() as u64})))?;
+        anyhow::ensure!(memory.offscript_identity()!=cluster.memory.offscript_identity(),"allocator memory cannot become an author memory");
+        native(memory.offscript_set_wait_queue(Arc::new(NativeWaitQueue{cluster,backing:memory.offscript_identity() as u64})))?;
     }
-    let can_block=s.data_mut().shared_memory_state().can_block;s.ferroscript_set_can_block(can_block);
+    let can_block=s.data_mut().shared_memory_state().can_block;s.offscript_set_can_block(can_block);
     let cluster=cluster(s)?;join(s,&cluster)?;
     reserve_foreign(s,memory)?;
     Ok(())
@@ -880,7 +880,7 @@ pub(crate) fn prepare_native<T:Host>(context:&mut impl AsContextMut<Data=T>,memo
 pub(crate) fn native_buffer<T:Host>(context:&mut impl AsContextMut<Data=T>,memory:&SharedMemory,growable:bool)->Result<(Option<Rooted<AnyRef>>,u64)> {
     let s=&mut context.as_context_mut();prepare_native(s,memory)?;
     let cluster=cluster(s)?;
-    let (length,generation)=memory.ferroscript_buffer_snapshot();
+    let (length,generation)=memory.offscript_buffer_snapshot();
     let block=Arc::new(Block{cluster,start:0,size:length as u32,
         max:if growable {memory.ty().maximum().context("shared maximum")? as i64*PAGE as i64}else{-1},foreign:Some(memory.clone())});
     Ok((handle(s,block)?,generation))
@@ -895,7 +895,7 @@ fn foreign_modules(engine:&Engine)->Result<(Module,Module)> {
         wat=wat.replacen("  (type $bytes (array (mut i8)))",r#"  (type $bytes (array (mut i8)))
   (type $op (func (param i32 i32 i64 i64) (result i64)))
   (type $copy (func (param i32 (ref $bytes) i32 i32 i32)))
-  (import "ferroscript" "accessors" (table 2 258 funcref))"#,1);
+  (import "offscript" "accessors" (table 2 258 funcref))"#,1);
         wat=wat.replacen("    (block $default",r#"    (if (i32.shr_u (local.get $code) (i32.const 8)) (then
       (return_call_indirect (type $op)
         (i32.and (local.get $code) (i32.const 255)) (local.get $address) (local.get $a) (local.get $b)
@@ -915,10 +915,10 @@ fn foreign_modules(engine:&Engine)->Result<(Module,Module)> {
 /// Native-only modules need a queue/quota, but no GC byte-array/accessor
 /// module. Keep the reservation separate from first JS buffer exposure.
 fn reserve_foreign<T:Host>(context:&mut impl AsContextMut<Data=T>,memory:&SharedMemory)->Result<()> {
-    let s=&mut context.as_context_mut();let key=memory.ferroscript_identity();
+    let s=&mut context.as_context_mut();let key=memory.offscript_identity();
     if s.data_mut().shared_memory_state().foreign.as_ref().is_some_and(|f|f.slots.contains_key(&key)){return Ok(());}
     let quota=crate::web_assembly::allocation_quota(s);
-    let charge=native(memory.ferroscript_attach_quota(quota))?;
+    let charge=native(memory.offscript_attach_quota(quota))?;
     let foreign=s.data_mut().shared_memory_state().foreign.get_or_insert_with(||Box::new(ForeignState{table:None,slots:HashMap::new()}));
     anyhow::ensure!(foreign.slots.len()<128,"shared backing quota exceeded");
     foreign.slots.insert(key,(None,charge));Ok(())
@@ -928,7 +928,7 @@ fn reserve_foreign<T:Host>(context:&mut impl AsContextMut<Data=T>,memory:&Shared
 /// original accessor remains unchanged until the first foreign allocation.
 fn foreign_accessors<T:Host>(context:&mut impl AsContextMut<Data=T>,memory:&SharedMemory)->Result<i32> {
     use wasmtime::{Ref,RefType,Table,TableType};
-    let s=&mut context.as_context_mut();let key=memory.ferroscript_identity();
+    let s=&mut context.as_context_mut();let key=memory.offscript_identity();
     reserve_foreign(s,memory)?;
     if let Some(slot)=s.data_mut().shared_memory_state().foreign.as_ref().and_then(|f|f.slots.get(&key)).and_then(|p|p.0){
         anyhow::ensure!(slot>=0,"shared accessor allocation previously failed");return Ok(slot);
@@ -1032,7 +1032,7 @@ fn host<T: Host>(mut caller: Caller<'_, T>, op: i32, handle: Option<Rooted<AnyRe
         let memory=block.foreign.as_ref().ok_or_else(||wasmtime::format_err!("not a Wasm shared buffer"))?;
         let current=memory.data().len() as i64;
         if a<current || a%PAGE as i64!=0 || a>block.max {return Ok(-1);}
-        return Ok(if memory.ferroscript_grow_to_in_store(&mut caller,a as usize)?{0}else{-1});
+        return Ok(if memory.offscript_grow_to_in_store(&mut caller,a as usize)?{0}else{-1});
     }
     if op == HOST_POLL {
         let mut step=wasm(caller.data_mut().shared_memory_state().poll_step())?;
@@ -1430,7 +1430,7 @@ mod tests {
         let unit=crate::units::testing::unit("globalThis.memory=new WebAssembly.Memory({initial:1,maximum:3,shared:true});globalThis.buffer=memory.buffer;globalThis.parentSAB=SharedArrayBuffer.prototype;");
         let (mut store,runtime,result)=crate::units::testing::start(Default::default(),&unit,true);assert_eq!(result.unwrap(),0);
         let memory=global(&mut store,runtime,"memory");let parent_proto=global(&mut store,runtime,"parentSAB");
-        let identity=store.data().shared.foreign.as_ref().unwrap().table.unwrap().ferroscript_identity(&store);
+        let identity=store.data().shared.foreign.as_ref().unwrap().table.unwrap().offscript_identity(&store);
         let child=crate::embedding::create_realm(&mut store,runtime,222).unwrap().unwrap();
         let object=text(&mut store,runtime,"Object");let mut probe=[wasmtime::Val::AnyRef(None)];
         runtime.get_func(&mut store,"func/get_property_value_str").unwrap().call(&mut store,&[wasmtime::Val::AnyRef(Some(child)),wasmtime::Val::AnyRef(Some(object))],&mut probe).unwrap();
@@ -1442,7 +1442,7 @@ mod tests {
         script(&mut store,"if(Atomics.load(new Int32Array(buffer),0)!==41)throw Error('shared realm bytes');if(Atomics.notify(new Int32Array(buffer),0,1)!==1)throw Error('shared realm queue');__fsDrain();");
         runtime.get_func(&mut store,"func/fs_realm_enter_probe").unwrap().call(&mut store,&probe,&mut [wasmtime::Val::AnyRef(None)]).unwrap();
         script(&mut store,"if(!finished)throw Error('foreign promise not settled');");
-        assert_eq!(identity,store.data().shared.foreign.as_ref().unwrap().table.unwrap().ferroscript_identity(&store));
+        assert_eq!(identity,store.data().shared.foreign.as_ref().unwrap().table.unwrap().offscript_identity(&store));
         assert!(store.data().shared.pending.is_empty());
         runtime.get_func(&mut store,"func/fs_realm_restore").unwrap().call(&mut store,&previous,&mut []).unwrap();
         script(&mut store,"Atomics.waitAsync(new Int32Array(buffer),0,41);");
@@ -1478,7 +1478,7 @@ mod tests {
     fn queued_memory(engine:&Engine)->(SharedMemory,std::sync::Arc<super::Cluster>) {
         let memory=SharedMemory::new(engine,MemoryType::shared(1,65536)).unwrap();
         let cluster=super::Cluster::new(engine).unwrap();
-        memory.ferroscript_set_wait_queue(std::sync::Arc::new(super::NativeWaitQueue{cluster:cluster.clone(),backing:memory.ferroscript_identity() as u64})).unwrap();
+        memory.offscript_set_wait_queue(std::sync::Arc::new(super::NativeWaitQueue{cluster:cluster.clone(),backing:memory.offscript_identity() as u64})).unwrap();
         (memory,cluster)
     }
     #[test]
@@ -1519,7 +1519,7 @@ mod tests {
         assert_eq!(notify.call(&mut store,(64,1)).unwrap(),1);
         assert_eq!(state.poll().unwrap(),7*4,"JS waiter entered first");
         assert!(weak.upgrade().is_none(),"completed promise releases backing");
-        assert_eq!(cluster.notify_on((memory.ferroscript_identity() as u64,64),1),1,"JS notify wakes native waiter");
+        assert_eq!(cluster.notify_on((memory.offscript_identity() as u64,64),1),1,"JS notify wakes native waiter");
         assert_eq!(child.join().unwrap().unwrap(),0);
         // Store teardown withdraws its async entries, including infinite waits.
         let block=std::sync::Arc::new(super::Block{cluster:cluster.clone(),start:0,size:65536,max:-1,foreign:Some(memory.clone())});
@@ -1535,7 +1535,7 @@ mod tests {
             let module=Module::new(&engine,WAT).unwrap();let mut store=Store::new(&engine,());
             if mode==0 {store.set_fuel(30000).unwrap();}
             if mode==1 {store.set_epoch_deadline(1);}
-            if mode==2 {store.as_context_mut().ferroscript_set_can_block(false);}
+            if mode==2 {store.as_context_mut().offscript_set_can_block(false);}
             let instance=Instance::new(&mut store,&module,&[memory.into()]).unwrap();
             let f=instance.get_typed_func::<(i32,i32,i64),i32>(&mut store,"wait").unwrap();
             let started=std::time::Instant::now();
@@ -1565,7 +1565,7 @@ mod tests {
                 call $wait drop local.get $b struct.get $box 0))"#).unwrap();
         let mut store=Store::new(&engine,());store.set_epoch_deadline(1);
         let callbacks=std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));let count=callbacks.clone();
-        let queue=cluster.clone();let key=(memory.ferroscript_identity() as u64,64);
+        let queue=cluster.clone();let key=(memory.offscript_identity() as u64,64);
         store.epoch_deadline_callback(move |_context| {
             count.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
             assert_eq!(queue.notify_on(key,1),1,"epoch callback runs outside the wait-list lock");
@@ -1585,16 +1585,16 @@ mod tests {
         let engine=Engine::new(&crate::host::runtime_config()).unwrap();
         let limits=wasmtime::StoreLimitsBuilder::new().memory_size(65536).memories(1).build();
         let mut store=Store::new(&engine,limits);store.limiter(|s|s);
-        let memory=SharedMemory::ferroscript_new_in_store(&mut store,MemoryType::shared(1,3)).unwrap();
-        assert!(memory.ferroscript_grow_in_store(&mut store,1).unwrap().is_none());
-        assert_eq!(memory.ferroscript_grow_in_store(&mut store,0).unwrap(),Some(1));
+        let memory=SharedMemory::offscript_new_in_store(&mut store,MemoryType::shared(1,3)).unwrap();
+        assert!(memory.offscript_grow_in_store(&mut store,1).unwrap().is_none());
+        assert_eq!(memory.offscript_grow_in_store(&mut store,0).unwrap(),Some(1));
         let module=Module::new(&engine,r#"(module (import "e" "m" (memory 1 3 shared))
             (func (export "grow") (param i32) (result i32) local.get 0 memory.grow))"#).unwrap();
         let instance=Instance::new(&mut store,&module,&[memory.clone().into()]).unwrap();
         let grow=instance.get_typed_func::<i32,i32>(&mut store,"grow").unwrap();
         assert_eq!(grow.call(&mut store,1).unwrap(),-1);
         assert_eq!(grow.call(&mut store,0).unwrap(),1);
-        assert!(SharedMemory::ferroscript_new_in_store(&mut store,MemoryType::shared(0,0)).is_err(),"embedding memory count limit");
+        assert!(SharedMemory::offscript_new_in_store(&mut store,MemoryType::shared(0,0)).is_err(),"embedding memory count limit");
     }
 
     #[test]
@@ -1602,8 +1602,8 @@ mod tests {
         #[derive(Default)]
         struct Window(crate::embedding::State);
         impl crate::embedding::Host for Window {
-            fn ferroscript(&self)->&crate::embedding::State{&self.0}
-            fn ferroscript_mut(&mut self)->&mut crate::embedding::State{&mut self.0}
+            fn offscript(&self)->&crate::embedding::State{&self.0}
+            fn offscript_mut(&mut self)->&mut crate::embedding::State{&mut self.0}
             fn runtime_charge(&mut self,_:usize)->wasmtime::Result<()>{Ok(())}
         }
         let engine=Engine::new(&crate::host::runtime_config()).unwrap();
@@ -1640,8 +1640,8 @@ mod tests {
         #[derive(Default)]
         struct Limited { state:crate::embedding::State, growth_checks:usize }
         impl Host for Limited {
-            fn ferroscript(&self)->&crate::embedding::State{&self.state}
-            fn ferroscript_mut(&mut self)->&mut crate::embedding::State{&mut self.state}
+            fn offscript(&self)->&crate::embedding::State{&self.state}
+            fn offscript_mut(&mut self)->&mut crate::embedding::State{&mut self.state}
             fn runtime_charge(&mut self,_:usize)->wasmtime::Result<()>{Ok(())}
         }
         impl wasmtime::ResourceLimiter for Limited {
@@ -1672,25 +1672,25 @@ mod tests {
         let mut owner=Store::new(&engine,());
         let ty=GlobalType::new(ValType::I32,Mutability::Var);
         let first=Global::new(&mut owner,ty.clone(),Val::I32(1)).unwrap();
-        unsafe{first.ferroscript_shared_growth_signal(&mut owner).unwrap();}
-        assert_eq!(memory.ferroscript_grow_in_store(&mut owner,0).unwrap(),Some(0));
+        unsafe{first.offscript_shared_growth_signal(&mut owner).unwrap();}
+        assert_eq!(memory.offscript_grow_in_store(&mut owner,0).unwrap(),Some(0));
         assert_eq!(first.get(&mut owner).unwrap_i32(),3);
         first.set(&mut owner,Val::I32(1)).unwrap();
         let mut receiver=Store::new(&engine,());
         let second=Global::new(&mut receiver,ty.clone(),Val::I32(1)).unwrap();
-        assert_eq!(memory.ferroscript_grow_in_store(&mut receiver,0).unwrap(),Some(0));
+        assert_eq!(memory.offscript_grow_in_store(&mut receiver,0).unwrap(),Some(0));
         assert_eq!(first.get(&mut owner).unwrap_i32(),1);
         assert_eq!(second.get(&mut receiver).unwrap_i32(),1);
-        unsafe{second.ferroscript_shared_growth_signal(&mut receiver).unwrap();}
-        assert_eq!(memory.ferroscript_grow_in_store(&mut receiver,0).unwrap(),Some(0));
+        unsafe{second.offscript_shared_growth_signal(&mut receiver).unwrap();}
+        assert_eq!(memory.offscript_grow_in_store(&mut receiver,0).unwrap(),Some(0));
         assert_eq!(second.get(&mut receiver).unwrap_i32(),3);
         assert_eq!(first.get(&mut owner).unwrap_i32(),1);
         drop(owner);
         for _ in 0..64 {
             let mut next=Store::new(&engine,());
             let signal=Global::new(&mut next,ty.clone(),Val::I32(1)).unwrap();
-            unsafe{signal.ferroscript_shared_growth_signal(&mut next).unwrap();}
-            assert_eq!(memory.ferroscript_grow_in_store(&mut next,0).unwrap(),Some(0));
+            unsafe{signal.offscript_shared_growth_signal(&mut next).unwrap();}
+            assert_eq!(memory.offscript_grow_in_store(&mut next,0).unwrap(),Some(0));
             assert_eq!(signal.get(&mut next).unwrap_i32(),3);
         }
         assert_eq!(second.get(&mut receiver).unwrap_i32(),3);
@@ -1706,12 +1706,12 @@ mod tests {
             done.store(true,std::sync::atomic::Ordering::Release);
         })};
         loop {
-            let (length,generation)=memory.ferroscript_buffer_snapshot();
+            let (length,generation)=memory.offscript_buffer_snapshot();
             assert_eq!(length as u64,(generation+1)*65536);
             if done.load(std::sync::atomic::Ordering::Acquire){break;}
             std::thread::yield_now();
         }
-        worker.join().unwrap();assert_eq!(memory.ferroscript_buffer_snapshot(),(128*65536,127));
+        worker.join().unwrap();assert_eq!(memory.offscript_buffer_snapshot(),(128*65536,127));
     }
 
     #[test]
@@ -1724,10 +1724,10 @@ mod tests {
         }
         let engine=Engine::new(&crate::host::runtime_config()).unwrap();
         let mut store=Store::new(&engine,Limits{failed:0});store.limiter(|s|s);
-        let memory=SharedMemory::ferroscript_new_in_store(&mut store,MemoryType::shared(1,1)).unwrap();
-        assert!(memory.ferroscript_grow_in_store(&mut store,1).unwrap().is_none());
+        let memory=SharedMemory::offscript_new_in_store(&mut store,MemoryType::shared(1,1)).unwrap();
+        assert!(memory.offscript_grow_in_store(&mut store,1).unwrap().is_none());
         assert_eq!(store.data().failed,1);
-        assert_eq!(memory.ferroscript_grow_in_store(&mut store,0).unwrap(),Some(1));
+        assert_eq!(memory.offscript_grow_in_store(&mut store,0).unwrap(),Some(1));
         assert_eq!(store.data().failed,1);
     }
 
@@ -1738,35 +1738,35 @@ mod tests {
         let mut store=Store::new(&engine,limits);store.limiter(|s|s);
         let module=Module::new(&engine,"(module (memory 1 1 shared) (memory 2 2 shared))").unwrap();
         let mut allocated=false;
-        assert!(Instance::ferroscript_new(&mut store,&module,&[],&mut allocated).is_err());assert!(!allocated);
-        for _ in 0..3 {SharedMemory::ferroscript_new_in_store(&mut store,MemoryType::shared(1,1)).unwrap();}
-        assert!(SharedMemory::ferroscript_new_in_store(&mut store,MemoryType::shared(0,0)).is_err());
+        assert!(Instance::offscript_new(&mut store,&module,&[],&mut allocated).is_err());assert!(!allocated);
+        for _ in 0..3 {SharedMemory::offscript_new_in_store(&mut store,MemoryType::shared(1,1)).unwrap();}
+        assert!(SharedMemory::offscript_new_in_store(&mut store,MemoryType::shared(0,0)).is_err());
         // A data-segment error happens after installation: its memory still
         // belongs to the Store and must remain charged.
         let limits=wasmtime::StoreLimitsBuilder::new().memories(1).build();
         let mut store=Store::new(&engine,limits);store.limiter(|s|s);
         let module=Module::new(&engine,r#"(module (memory 0 1 shared) (data (i32.const 0) "x"))"#).unwrap();
-        assert!(Instance::ferroscript_new(&mut store,&module,&[],&mut allocated).is_err());
-        assert!(SharedMemory::ferroscript_new_in_store(&mut store,MemoryType::shared(0,0)).is_err());
+        assert!(Instance::offscript_new(&mut store,&module,&[],&mut allocated).is_err());
+        assert!(SharedMemory::offscript_new_in_store(&mut store,MemoryType::shared(0,0)).is_err());
     }
 
     #[test]
     fn shared_growth_reserves_all_attached_store_quotas_and_rolls_back() {
         let engine=Engine::new(&crate::host::runtime_config()).unwrap();
-        let owner=wasmtime::FerroscriptResourceQuota::new(3*65536,3*65536,2,0,0,0);
-        let receiving=wasmtime::FerroscriptResourceQuota::new(65536,3*65536,2,0,0,0);
+        let owner=wasmtime::OffscriptResourceQuota::new(3*65536,3*65536,2,0,0,0);
+        let receiving=wasmtime::OffscriptResourceQuota::new(65536,3*65536,2,0,0,0);
         let mut store=Store::new(&engine,());
-        let memory={let _scope=owner.enter();SharedMemory::ferroscript_new_in_store(&mut store,MemoryType::shared(1,3)).unwrap()};
-        assert!(memory.ferroscript_attach_quota(owner.clone()).unwrap().is_none(),"owner not double charged");
-        let attached=memory.ferroscript_attach_quota(receiving.clone()).unwrap().unwrap();
-        assert!(memory.ferroscript_grow_in_store(&mut store,1).unwrap().is_none());
-        let other={let _scope=owner.enter();SharedMemory::ferroscript_new_in_store(&mut store,MemoryType::shared(1,1)).unwrap()};
+        let memory={let _scope=owner.enter();SharedMemory::offscript_new_in_store(&mut store,MemoryType::shared(1,3)).unwrap()};
+        assert!(memory.offscript_attach_quota(owner.clone()).unwrap().is_none(),"owner not double charged");
+        let attached=memory.offscript_attach_quota(receiving.clone()).unwrap().unwrap();
+        assert!(memory.offscript_grow_in_store(&mut store,1).unwrap().is_none());
+        let other={let _scope=owner.enter();SharedMemory::offscript_new_in_store(&mut store,MemoryType::shared(1,1)).unwrap()};
         assert_eq!(other.size(),1,"failed growth rolled reservations back");
         drop(attached);
-        assert_eq!(memory.ferroscript_grow_in_store(&mut store,1).unwrap(),Some(1));
-        assert!(memory.ferroscript_grow_in_store(&mut store,1).unwrap().is_none(),"cumulative owner quota");
+        assert_eq!(memory.offscript_grow_in_store(&mut store,1).unwrap(),Some(1));
+        assert!(memory.offscript_grow_in_store(&mut store,1).unwrap().is_none(),"cumulative owner quota");
         let _scope=owner.enter();
-        assert!(SharedMemory::ferroscript_new_in_store(&mut store,MemoryType::shared(0,0)).is_err(),"small allocations cannot escape count quota");
+        assert!(SharedMemory::offscript_new_in_store(&mut store,MemoryType::shared(0,0)).is_err(),"small allocations cannot escape count quota");
     }
 
     #[test]

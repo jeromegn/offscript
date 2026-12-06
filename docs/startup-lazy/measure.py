@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Warm startup receipts. Timing, PMU and RSS are separate passes; no Test262.
-Example: python3 docs/startup-lazy/measure.py --binary target/release/ferroscript --label baseline --reps 15
+Example: python3 docs/startup-lazy/measure.py --binary target/release/offscript --label baseline --reps 15
 """
 import argparse, hashlib, json, os, pathlib, random, resource, statistics, subprocess, time
 ROOT=pathlib.Path(__file__).resolve().parents[2]
@@ -46,7 +46,7 @@ def perf(cmd,env,cpu,path):
     return row
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--binary',default='target/release/ferroscript');p.add_argument('--label',required=True)
+    p=argparse.ArgumentParser();p.add_argument('--binary',default='target/release/offscript');p.add_argument('--label',required=True)
     p.add_argument('--reps',type=int,default=15);p.add_argument('--cpu',type=int,default=14);p.add_argument('--programs',default=','.join(PROGRAMS));p.add_argument('--modes',default='tiered,native')
     p.add_argument('--env',action='append',default=[]);p.add_argument('--cache-label');p.add_argument('--passes',default='time,perf,rss');p.add_argument('--warmup',action='store_true');a=p.parse_args()
     os.sched_setaffinity(0,{15})
@@ -57,7 +57,7 @@ def main():
     for name in a.programs.split(','):
       for mode in a.modes.split(','):
         source=PROGRAMS[name];cache=ROOT/'target/startup-lazy/cache'/(a.cache_label or a.label)/(name+'-'+mode);cache.mkdir(parents=True,exist_ok=True,mode=0o700);os.chmod(cache,0o700)
-        env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(cache),**overrides}
+        env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(cache),**overrides}
         cmd=[str(binary),'run',*(['--tiered'] if mode=='tiered' else []),str(source)]
         key=name+'-'+mode;receipt['rows'][key]={'source':str(source),'source_bytes':source.stat().st_size,'source_sha256':hashlib.sha256(source.read_bytes()).hexdigest(),'cache':str(cache),'time':[],'perf':[],'rss':[]}
         jobs.append((key,cmd,env))

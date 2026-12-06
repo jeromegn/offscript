@@ -21,7 +21,7 @@ pub(super) struct Primitives {
     entries: [Option<Primitive>; KINDS],
 }
 
-/// Primitive kinds, indexed like `FERROSCRIPT_TEXT_CODEC_NAMES`. Kinds 13 and
+/// Primitive kinds, indexed like `OFFSCRIPT_TEXT_CODEC_NAMES`. Kinds 13 and
 /// 14 fill a one-byte (low bytes) or two-byte GC string array from UTF-16 in
 /// memory 0; kinds 15 and 16 write such an array's units as UTF-16 into the
 /// memory the runtime exports for the RegExp engine.
@@ -55,15 +55,15 @@ impl Primitive {
     }
 }
 
-pub(crate) fn ferroscript_codec_bulk_enabled() -> bool {
-    std::env::var_os("FERROSCRIPT_CODEC_BULK").is_none_or(|value| value != "0")
+pub(crate) fn offscript_codec_bulk_enabled() -> bool {
+    std::env::var_os("OFFSCRIPT_CODEC_BULK").is_none_or(|value| value != "0")
 }
 
-pub(crate) fn ferroscript_codec_functions(
+pub(crate) fn offscript_codec_functions(
     translation: &ModuleTranslation<'_>,
     types: &ModuleTypesBuilder,
 ) -> [Option<Primitive>; KINDS] {
-    if !ferroscript_codec_bulk_enabled() {
+    if !offscript_codec_bulk_enabled() {
         return [None; KINDS];
     }
     let module = &translation.module;
@@ -82,7 +82,7 @@ pub(crate) fn ferroscript_codec_functions(
         (field.element_type == storage && field.mutable && !array.nullable).then_some(ty)
     };
     let find = |kind: usize, import_name: &str, storage, source| {
-        let index = translation.debuginfo.name_section.ferroscript_text_codec[kind]
+        let index = translation.debuginfo.name_section.offscript_text_codec[kind]
             .filter(|index| module.defined_func_index(*index).is_some())
             .or_else(|| {
                 let atom = module.strings.get_atom(import_name)?;
@@ -176,13 +176,13 @@ pub(crate) fn ferroscript_codec_functions(
 }
 
 impl FuncEnvironment<'_> {
-    pub fn ferroscript_codec_call(&mut self, function: FuncIndex) -> Option<Primitive> {
+    pub fn offscript_codec_call(&mut self, function: FuncIndex) -> Option<Primitive> {
         if self.pointer_type() != I64 {
             return None;
         }
         let (translation, types) = (self.translation, self.types);
-        let primitives = self.ferroscript_codec.get_or_insert_with(|| {
-            Primitives::new(ferroscript_codec_functions(translation, types))
+        let primitives = self.offscript_codec.get_or_insert_with(|| {
+            Primitives::new(offscript_codec_functions(translation, types))
         });
         let index = function.as_u32();
         if index < primitives.first || index > primitives.last {
@@ -196,7 +196,7 @@ impl FuncEnvironment<'_> {
             .copied()
     }
 
-    pub fn translate_ferroscript_codec(
+    pub fn translate_offscript_codec(
         &mut self,
         builder: &mut FunctionBuilder,
         primitive: Primitive,

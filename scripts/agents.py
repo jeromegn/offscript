@@ -19,7 +19,7 @@ import subprocess
 import sys
 
 SCRIPTS = Path(__file__).resolve().parent
-AGENT_ROOT = Path(os.environ.get('FERROSCRIPT_AGENT_ROOT', '/data/ferro-agents'))
+AGENT_ROOT = Path(os.environ.get('OFFSCRIPT_AGENT_ROOT', '/data/ferro-agents'))
 GOLDEN = AGENT_ROOT / 'golden'
 METADATA = AGENT_ROOT / 'golden.json'
 # Paths no agent branch may change. The integrator records and renders the
@@ -84,11 +84,11 @@ def golden(args):
         if not tools.exists():
             tools.symlink_to(repository() / 'target/tools')
         METADATA.unlink(missing_ok=True)
-        builds = [['build', '--bin', 'ferroscript']]
+        builds = [['build', '--bin', 'offscript']]
         if (source / 'tests/js_regressions.rs').exists():
             builds.append(['test', '--test', 'js_regressions', '--no-run'])
         # A first or dependency-changing build recompiles Cranelift and Wasmtime.
-        env = {'FERROSCRIPT_AGENT_BUILD_MEMORY_MAX': '8G', **os.environ}
+        env = {'OFFSCRIPT_AGENT_BUILD_MEMORY_MAX': '8G', **os.environ}
         for build in builds:
             subprocess.run([str(SCRIPTS / 'agent-cargo.sh'), *build], cwd=source, env=env, check=True)
         METADATA.write_text(json.dumps({

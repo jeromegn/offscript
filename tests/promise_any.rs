@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn any_resolves_first_fulfillment_and_aggregates_rejections_in_input_order() {

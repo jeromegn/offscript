@@ -46,7 +46,7 @@
   "excluded": [
     {
       "path": "target/zoo-eval-default/all-scores-primer-excluded.log",
-      "reason": "QuickJS lacks the optional engine APIs used by the initial Ferro runtime primer; failed before any score sampling. QuickJS primer corrected to print(0)."
+      "reason": "QuickJS lacks the optional engine APIs used by the initial Offscript runtime primer; failed before any score sampling. QuickJS primer corrected to print(0)."
     },
     {
       "path": "target/zoo-eval-default/all-scores-wait14-excluded.log",

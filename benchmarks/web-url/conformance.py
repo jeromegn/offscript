@@ -3,7 +3,7 @@
 Data is fetched into target/ only; no upstream implementation/harness is used.
 """
 import json,pathlib,subprocess,os,argparse,urllib.request
-p=argparse.ArgumentParser();p.add_argument('--engine',default='target/test262/ferroscript');p.add_argument('--node',action='store_true');p.add_argument('--files',nargs='*',default=['urltestdata','setters_tests','toascii','percent-encoding','IdnaTestV2']);a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--engine',default='target/test262/offscript');p.add_argument('--node',action='store_true');p.add_argument('--files',nargs='*',default=['urltestdata','setters_tests','toascii','percent-encoding','IdnaTestV2']);a=p.parse_args()
 root=pathlib.Path('target/web-url/wpt');root.mkdir(parents=True,exist_ok=True)
 node='/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node'
 runner=r'''
@@ -35,8 +35,8 @@ for name in a.files:
  if name=='setters_tests':data=[dict(t,attribute=k) for k,vs in data.items() if k!='comment' for t in vs]
  script=root/(name+'-driver.js');script.write_text('const FILE='+json.dumps(name)+';const data=JSON.parse('+json.dumps(json.dumps(data,ensure_ascii=True))+');\n'+runner)
  cmd=[node] if a.node else [a.engine,'run']
- env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(root.resolve()/'cache'))
+ env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(root.resolve()/'cache'))
  r=subprocess.run(cmd+[str(script)],capture_output=True,text=True,env=env,timeout=600)
- out=root/(name+('-node' if a.node else '-ferro')+'-result.json')
+ out=root/(name+('-node' if a.node else '-offscript')+'-result.json')
  if r.returncode:out.with_suffix('.log').write_text(r.stdout+r.stderr);raise RuntimeError(r.stderr[-3000:])
  out.write_text(r.stdout);res=json.loads(r.stdout);print(name,res['passed'],res['failed'],flush=True)

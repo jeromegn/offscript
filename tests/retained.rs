@@ -1,4 +1,4 @@
-use ferroscript::{
+use offscript::{
     BenchmarkOptions, Comparison, benchmark, compile, compile_for_benchmark, execute,
 };
 

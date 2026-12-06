@@ -80,7 +80,7 @@ order. There is a 0.5 s warmup followed by 5 s oha load. Cases cover products at
 process, validating every response and preserving all 128 client sockets across
 idle pauses. Medians first aggregate bursts within each process.
 
-Two additional Ferro configurations test allocator release policies:
+Two additional Offscript configurations test allocator release policies:
 
 - `mimalloc-lazy`: `MIMALLOC_PURGE_DELAY=0`, `MIMALLOC_PURGE_DECOMMITS=0`.
   Empty allocator pages are eligible for immediate lazy reset; on this Linux
@@ -89,9 +89,9 @@ Two additional Ferro configurations test allocator release policies:
 - `jemalloc-bg`: `MALLOC_CONF=background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:1000`.
   Jemalloc's own background threads purge according to its decay policy.
 
-These are automatic allocator policies, not calls to Ferroscript's global
+These are automatic allocator policies, not calls to Offscript's global
 idle-trim hook. The tuned comparison includes a fresh glibc control and uses
-the same gateway/proxy protocol. It covers Ferro only; the default-allocator
+the same gateway/proxy protocol. It covers Offscript only; the default-allocator
 matrix covers both engines.
 
 The diagnostic runs are separate from all timing runs. They combine the
@@ -110,7 +110,7 @@ The next sample follows 2.25 seconds idle, with oha's connections closed.
 Small throughput differences should not be treated as established improvements
 from three short rounds on a shared development host.
 
-Ferroscript/Wasm:
+Offscript/Wasm:
 
 | Workload / clients | Allocator | RPS | p99 ms | End-of-load RSS | Idle RSS |
 |---|---|---:|---:|---:|---:|
@@ -146,7 +146,7 @@ QuickJS, the same Rust transport and two workers:
 
 ### Tuned allocator results
 
-Separate Ferro-only matrix with a fresh glibc control, same process/worker/client
+Separate Offscript-only matrix with a fresh glibc control, same process/worker/client
 counts. Persistent idle samples retain 128 connections after drain. RPS/p99 in
 this first table are the five-second oha trials; the burst table below uses the
 separate persistent client. Compare like with like.
@@ -184,7 +184,7 @@ allocator diagnostic profiles do record it and report zero at the idle samples.
 
 ### What remains allocated
 
-Separate instrumented Ferro profiles, sampled after 15 seconds idle with client
+Separate instrumented Offscript profiles, sampled after 15 seconds idle with client
 connections retained. Values are MiB, not timing data or three-round medians.
 All four workloads have about 0.11 MiB of resident guest linear memory as well.
 
@@ -350,7 +350,7 @@ Disabling the compiled-in allocator is required for these preload experiments:
 
 ```sh
 python3 scripts/bench-http-idle.py \
-  --server /path/to/uninstrumented/ferroscript-http \
+  --server /path/to/uninstrumented/offscript-http \
   --burst-client /path/to/http-idle-load \
   --allocator-configs /path/to/allocators.json \
   --output target/allocator-timing-new \
@@ -368,7 +368,7 @@ separately prefixed allocator in the new default binaries:
 cc -O2 -Wall -Wextra -Werror -shared -fPIC -pthread \
   scripts/native-allocator-probe.c -ldl -o target/native-allocator-probe.so
 python3 scripts/profile-http-allocators.py \
-  --server /path/to/instrumented/ferroscript-http \
+  --server /path/to/instrumented/offscript-http \
   --burst-client /path/to/http-idle-load \
   --probe target/native-allocator-probe.so \
   --allocators /path/to/allocators.json --engines wasm \
@@ -417,7 +417,7 @@ and the actual compiled binaries are compared with a fresh glibc control below.
 `_RJEM_MALLOC_CONF` can override startup policy, for example:
 
 ```sh
-_RJEM_MALLOC_CONF=dirty_decay_ms:2000,muzzy_decay_ms:2000 ferroscript serve app.js
+_RJEM_MALLOC_CONF=dirty_decay_ms:2000,muzzy_decay_ms:2000 offscript serve app.js
 ```
 
 `MALLOC_CONF` configures an unprefixed C allocator and does not override this

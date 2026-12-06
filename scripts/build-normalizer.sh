@@ -16,5 +16,5 @@ target="$toplevel/target/normalizer"
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C link-arg=-zstack-size=65536 -C link-arg=--import-memory"
 "$toplevel/scripts/cargo.sh" build --offline --release --target wasm32-unknown-unknown \
     --manifest-path "$toplevel/crates/normalizer/Cargo.toml" --target-dir "$target"
-cp "$target/wasm32-unknown-unknown/release/ferroscript_normalizer.wasm" "$toplevel/src/normalizer.wasm"
+cp "$target/wasm32-unknown-unknown/release/offscript_normalizer.wasm" "$toplevel/src/normalizer.wasm"
 printf 'build-normalizer: wrote src/normalizer.wasm (%s bytes)\n' "$(stat -c %s "$toplevel/src/normalizer.wasm")"

@@ -12,7 +12,7 @@
 //!   values or exceptions;
 //! - the engine itself (crates/intl, ICU4X 2.3), linked by
 //!   `regex_engine::link` into the placeholder memory and stubs declared
-//!   here. Its imports are the `ferroscript:intl` host functions declared
+//!   here. Its imports are the `offscript:intl` host functions declared
 //!   here, which [`link_host`] implements with crates/intl-host: ICU4X
 //!   payloads from the host's compiled data, and the locale services.
 use anyhow::{Context, Result};
@@ -82,9 +82,9 @@ const HOST_IMPORTS: [(&str, &[T], Option<T>); 4] = [
 ];
 
 /// The host import module.
-pub(crate) const HOST_MODULE: &str = "ferroscript:intl";
+pub(crate) const HOST_MODULE: &str = "offscript:intl";
 /// The export through which the host reads and writes the engine's memory.
-pub(crate) const MEMORY_EXPORT: &str = "ferroscript.intl.memory";
+pub(crate) const MEMORY_EXPORT: &str = "offscript.intl.memory";
 
 fn utf16(text: &str) -> Vec<u8> {
     text.encode_utf16().flat_map(u16::to_le_bytes).collect()
@@ -116,7 +116,7 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
     // the engine. An unlinked module reports the bug instead of trapping on
     // the empty placeholder memory.
     let (message_type, _) = m.add_data(utf16("TypeError"));
-    let missing = m.add_data(utf16("Intl engine not linked; this is a Ferroscript bug"));
+    let missing = m.add_data(utf16("Intl engine not linked; this is an Offscript bug"));
     crate::ecmascript::raw(
         m,
         "fs_intl_engine_missing",
@@ -644,12 +644,12 @@ fn natives(m: &mut tarnik_ast::WatModule) -> Result<()> {
     Ok(())
 }
 
-// ==== The host's data and locale services (the `ferroscript:intl` imports) ====
+// ==== The host's data and locale services (the `offscript:intl` imports) ====
 
 use crate::host::Host;
 use wasmtime::{Caller, Memory};
 
-/// Register the `ferroscript:intl` imports. Every host that runs compiled
+/// Register the `offscript:intl` imports. Every host that runs compiled
 /// programs links them; a program without Intl imports none of them.
 pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
     fn memory<T: crate::embedding::Host>(caller: &mut Caller<'_, T>) -> wasmtime::Result<Memory> {
@@ -675,14 +675,14 @@ pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker
         |mut caller: Caller<'_, T>, marker: i32, id: i32, length: i32, flags: i32| -> wasmtime::Result<i32> {
             let memory = memory(&mut caller)?;
             let id = read_string(&mut caller, memory, id, length)?;
-            Ok(match ferroscript_intl_host::serve(marker as u32, &id, flags & 1 != 0) {
+            Ok(match offscript_intl_host::serve(marker as u32, &id, flags & 1 != 0) {
                 Ok(payload) => {
                     let length = payload.bytes.len() as i32;
-                    caller.data_mut().ferroscript_mut().intl_payload = Some(payload);
+                    caller.data_mut().offscript_mut().intl_payload = Some(payload);
                     length
                 }
                 Err(code) => {
-                    caller.data_mut().ferroscript_mut().intl_payload = None;
+                    caller.data_mut().offscript_mut().intl_payload = None;
                     code
                 }
             })
@@ -690,14 +690,14 @@ pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker
     )?;
     linker.func_wrap(HOST_MODULE, "data_read", |mut caller: Caller<'_, T>, out: i32| -> wasmtime::Result<()> {
         let memory = memory(&mut caller)?;
-        if let Some(payload) = caller.data().ferroscript().intl_payload.clone() {
+        if let Some(payload) = caller.data().offscript().intl_payload.clone() {
             memory.write(&mut caller, out as u32 as usize, &payload.bytes)?;
         }
         Ok(())
     })?;
     linker.func_wrap(HOST_MODULE, "data_checksum", |mut caller: Caller<'_, T>, out: i32| -> wasmtime::Result<i32> {
         let memory = memory(&mut caller)?;
-        let Some(checksum) = caller.data_mut().ferroscript_mut().intl_payload.take().and_then(|payload| payload.checksum) else {
+        let Some(checksum) = caller.data_mut().offscript_mut().intl_payload.take().and_then(|payload| payload.checksum) else {
             return Ok(0);
         };
         memory.write(&mut caller, out as u32 as usize, &checksum.to_le_bytes())?;
@@ -713,21 +713,21 @@ pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker
                 input.parse::<usize>().ok().and_then(part_source).map(Cow::Borrowed)
             } else {
                 let result = match op {
-                    0 => ferroscript_intl_host::canonicalize(&input),
-                    1 => Some(ferroscript_intl_host::default_locale().to_string()),
-                    2 => ferroscript_intl_host::best_available(&input),
-                    3 => ferroscript_intl_host::maximize(&input),
-                    4 => ferroscript_intl_host::minimize(&input),
-                    5 => ferroscript_intl_host::time_zone(&input),
+                    0 => offscript_intl_host::canonicalize(&input),
+                    1 => Some(offscript_intl_host::default_locale().to_string()),
+                    2 => offscript_intl_host::best_available(&input),
+                    3 => offscript_intl_host::maximize(&input),
+                    4 => offscript_intl_host::minimize(&input),
+                    5 => offscript_intl_host::time_zone(&input),
                     6 => input.split_once('\x1e').and_then(|(name, epoch)| {
-                        let offset = ferroscript_intl_host::time_zone_offset(name, epoch.parse().ok()?)?;
+                        let offset = offscript_intl_host::time_zone_offset(name, epoch.parse().ok()?)?;
                         Some(offset.to_string())
                     }),
-                    7 => ferroscript_intl_host::collations(&input),
-                    8 => ferroscript_intl_host::region_time_zones(&input),
-                    9 => ferroscript_intl_host::text_direction(&input),
-                    10 => ferroscript_intl_host::supported_values(&input),
-                    11 => Some(ferroscript_intl_host::segmenter_dictionaries().to_string()),
+                    7 => offscript_intl_host::collations(&input),
+                    8 => offscript_intl_host::region_time_zones(&input),
+                    9 => offscript_intl_host::text_direction(&input),
+                    10 => offscript_intl_host::supported_values(&input),
+                    11 => Some(offscript_intl_host::segmenter_dictionaries().to_string()),
                     _ => None,
                 };
                 result.map(Cow::Owned)

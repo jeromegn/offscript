@@ -9,7 +9,7 @@ from pathlib import Path
 import re, subprocess, fnmatch
 p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--checkout',default='target/web-assembly-wpt')
-p.add_argument('--binary',default='target/test262/ferroscript')
+p.add_argument('--binary',default='target/test262/offscript')
 p.add_argument('--out',default='target/web-assembly-perf/wpt')
 p.add_argument('--jobs',type=int,default=2)
 p.add_argument('--node',action='store_true')
@@ -71,7 +71,7 @@ def run(item):
  if a.node and group=='esm-integration':cmd.insert(1,'--experimental-wasm-modules')
  if a.node and a.node_features:cmd[1:1]=['--experimental-wasm-type-reflection','--experimental-wasm-jspi']
  if a.node and group!='esm-integration':cmd[1:1]=['-e',"globalThis.require=require;require('node:vm').runInThisContext(require('node:fs').readFileSync(process.argv[1],'utf8'),{filename:process.argv[1]})"]
- env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(out/'cache'),RAYON_NUM_THREADS='2')
+ env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(out/'cache'),RAYON_NUM_THREADS='2')
  try:
   r=subprocess.run(['systemd-run','--user','--scope','-q','-p','MemoryMax=24G','-p','MemorySwapMax=0','--','timeout','90','taskset','-c','6,7,8,9',*cmd],env=env,capture_output=True,text=True,timeout=100)
   output=r.stdout+r.stderr;row['exit']=r.returncode

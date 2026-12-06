@@ -40,16 +40,16 @@ The fixed release CLI restores the hinted TypeScript unit on both repeat visits:
 zero JS-unit compiles and zero Wasmtime compiles. TypeScript checking and
 JavaScript emission still run as before. Three observed warm tiered
 page visits likewise show no compile phases and report
-`tier-up compiles settled at exit: 0` with `FERROSCRIPT_LOAD_CPU=1` and
-`FERROSCRIPT_TIMINGS=1`. These diagnostics are separate from timed measurements.
+`tier-up compiles settled at exit: 0` with `OFFSCRIPT_LOAD_CPU=1` and
+`OFFSCRIPT_TIMINGS=1`. These diagnostics are separate from timed measurements.
 
 ## Release page confirmation
 
 Both arms include the temporary-name fix. Control sets
-`FERROSCRIPT_SKIP_FRESH_ZERO=0 FERROSCRIPT_MAP_LINK_HEADER=0 FERROSCRIPT_MAP_LINK_NAMES=0`;
+`OFFSCRIPT_SKIP_FRESH_ZERO=0 OFFSCRIPT_MAP_LINK_HEADER=0 OFFSCRIPT_MAP_LINK_NAMES=0`;
 enabled sets all three to `1`. The other settings are defaults. This measures
 the approved fault optimizations in the combined tree. The release CLI was built
-with `scripts/agent-cargo.sh rustc --release --locked --offline --features test262-cache --bin ferroscript`.
+with `scripts/agent-cargo.sh rustc --release --locked --offline --features test262-cache --bin offscript`.
 
 | Warm tiered page, whole process | Control | Enabled |
 | --- | ---: | ---: |
@@ -84,7 +84,7 @@ no memory saving is inferred from moving bytes between RSS categories.
 
 Method: `docs/startup-faults-round2/measure.py` with `--variants old,all --cases page-tiered`,
 9 instruction/RSS pairs, then 31 timing-only pairs (30 zero-major pairs analyzed). Each arm was
-warmed twice in one private 0700 cache. `prime.py land51 target/release/ferroscript`
+warmed twice in one private 0700 cache. `prime.py land51 target/release/offscript`
 explicitly evicted/primed private files and verified 100% residency; source and
 binary were primed without eviction. All analyzed warm samples have zero major faults; the rejected cold pair is
 retained explicitly in the receipt. An earlier incomplete pass with major faults was discarded

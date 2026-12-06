@@ -35,7 +35,7 @@
       3
      ],
      [
-      "<wasmtime::runtime::store::StoreInner<ferroscript::host::Host> as wasmtime::runtime::vm::VMStore>::store_opaque",
+      "<wasmtime::runtime::store::StoreInner<offscript::host::Host> as wasmtime::runtime::vm::VMStore>::store_opaque",
       1
      ]
     ]

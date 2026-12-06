@@ -1,4 +1,4 @@
-// Also run with FERROSCRIPT_PROBE_FUNCTIONS to exercise first-call probes.
+// Also run with OFFSCRIPT_PROBE_FUNCTIONS to exercise first-call probes.
 function outer(globalThis, print) {
   function captured() { return 41; }
   return () => captured() + 1;

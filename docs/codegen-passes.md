@@ -6,7 +6,7 @@ machine instructions that profiles sample rather than by tuning one helper.
 # 1. Branch facts: folding repeated type checks
 
 Measured on 2026-11-09, release builds of main 083a1ee8 with and without the
-pass (`FERROSCRIPT_BRANCH_FACTS=0`), linked units, CPU 14, seven alternating
+pass (`OFFSCRIPT_BRANCH_FACTS=0`), linked units, CPU 14, seven alternating
 runs, N iterations minus zero.
 
 ## What was slow
@@ -60,7 +60,7 @@ Instructions and cycles per fixed work, pass off → on:
 | app-text | −5.6% | not measured |
 
 `run --tiered` at the default threshold: −6% to −10% instructions on five
-workloads; interpreter only (`FERROSCRIPT_TIER_THRESHOLD=inf`): −4% to −6%.
+workloads; interpreter only (`OFFSCRIPT_TIER_THRESHOLD=inf`): −4% to −6%.
 
 Costs: compiling the tooling-acorn unit takes 8.0% more instructions
 (7.79 G → 8.41 G) and app-vdom's 7.0% more; unit native code is 2% smaller
@@ -68,16 +68,16 @@ and the runtime's 3.4% smaller (12.46 MB → 12.04 MB).
 
 Checks: `--test js_regressions` 664 passed, `--lib` 477 passed, and the
 runtime compiles cleanly under Cranelift's IR verifier
-(`FERROSCRIPT_VERIFY_CLIF=1`). Workload digests are identical.
+(`OFFSCRIPT_VERIFY_CLIF=1`). Workload digests are identical.
 
 ## Measurement switches
 
-`FERROSCRIPT_BRANCH_FACTS=0` turns the pass off, `3` runs it only before the
+`OFFSCRIPT_BRANCH_FACTS=0` turns the pass off, `3` runs it only before the
 egraph pass (−9.6% instructions on app-objects for +2.4% compile), `4` only
 after, and `2` repeats the egraph pass afterwards (about 0.5% more). The
 caches do not key on this variable: give each setting its own
-`FERROSCRIPT_CACHE_DIR`. `FERROSCRIPT_EMIT_CLIF=DIR` writes each function's
-IR, and `FERROSCRIPT_INLINE_SMALL`/`_SUM`/`_CEILING` set Wasmtime's inlining
+`OFFSCRIPT_CACHE_DIR`. `OFFSCRIPT_EMIT_CLIF=DIR` writes each function's
+IR, and `OFFSCRIPT_INLINE_SMALL`/`_SUM`/`_CEILING` set Wasmtime's inlining
 thresholds.
 
 ## Tried and rejected the same day
@@ -104,9 +104,9 @@ runs after the spill and reload rewrite. For a parameter with at least one
 entry edge that passes a reload of its own slot, taken just before the
 branch, it stores on the other edges instead (splitting an edge that leaves a
 conditional branch) and removes the parameter, which has no use left.
-`FERROSCRIPT_SINK_PARAM_SPILLS=0` turns it off for measurement.
+`OFFSCRIPT_SINK_PARAM_SPILLS=0` turns it off for measurement.
 
-Interpreter only (`run --tiered`, `FERROSCRIPT_TIER_THRESHOLD=inf`), on top of
+Interpreter only (`run --tiered`, `OFFSCRIPT_TIER_THRESHOLD=inf`), on top of
 the branch-fact pass, off → on:
 
 | Workload | Instructions | Cycles (one run) |

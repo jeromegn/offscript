@@ -1,8 +1,8 @@
 # HTTP memory measurements
 
-`ferroscript serve app.js --memory-details` and
-`ferroscript-http --memory-details app.js` enable
-`GET /__ferroscript/diagnostics/memory`. The endpoint is opt-in because it exposes
+`offscript serve app.js --memory-details` and
+`offscript-http --memory-details app.js` enable
+`GET /__offscript/diagnostics/memory`. The endpoint is opt-in because it exposes
 virtual addresses. It samples workers between dispatches, executes no guest code,
 and does not collect garbage or reset the idle-reclamation clock. One snapshot
 can be pending at a time, including timed-out work still queued to a worker.

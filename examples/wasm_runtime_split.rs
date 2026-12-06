@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use wasmtime::{Config, Engine, Linker, Memory, MemoryType, Module, Store};
 
 // This intentionally keeps the two modules tiny. It checks the hard boundary
-// properties needed by a future Ferro split, not Ferro's generated ABI.
+// properties needed by a future Offscript split, not Offscript's generated ABI.
 const RUNTIME: &str = r#"
 (module
   (type $Box (struct (field (mut i32))))

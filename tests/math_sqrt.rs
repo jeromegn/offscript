@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn sqrt_obeys_numeric_conversion_and_preserves_negative_zero() {
@@ -21,6 +21,6 @@ fn sqrt_obeys_numeric_conversion_and_preserves_negative_zero() {
     "#;
     let artifact = compile_javascript(source).unwrap();
     assert!(artifact.wat.contains("f64.sqrt"));
-    assert!(!artifact.wat.contains("(import \"ferroscript:js\" \"sqrt\""));
+    assert!(!artifact.wat.contains("(import \"offscript:js\" \"sqrt\""));
     assert_eq!(execute_javascript(&artifact.wasm).unwrap(), "Math sqrt ok\n");
 }

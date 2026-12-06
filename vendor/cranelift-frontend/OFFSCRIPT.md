@@ -1,4 +1,4 @@
-# Ferroscript changes to cranelift-frontend
+# Offscript changes to cranelift-frontend
 
 Source: crates.io `cranelift-frontend` 0.137.0 (Cargo.lock checksum
 `b929f09b82a270e2aae062945cf86cd9db39c59ad9bead6986ea6b09fcf8a969`),
@@ -36,7 +36,7 @@ code for the YouTube `base.js` unit, docs/compile-time.md):
   at high-pressure calls, where removing GC spills increases register-allocation
   work. Liveness still propagates all of the call's ordinary uses/defs.
   The transient bitset is cleared between functions and retains at most 16 KiB.
-  Ferroscript's proof and linking checks are described in docs/compile-calls.md.
+  Offscript's proof and linking checks are described in docs/compile-calls.md.
 
 - `src/frontend/safepoints.rs`, `sink_param_spills`: a block parameter that
   is live across a safepoint is stored to its slot on the entry edges that

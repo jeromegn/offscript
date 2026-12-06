@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn deferred_function_prototypes_preserve_reflection_mutation_construction_and_closures() {

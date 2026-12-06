@@ -1,7 +1,7 @@
 //! Cross-document lookup indexes only nonempty registries. Each registry remains
 //! owned by its realm; the directory roots a weak guard and no URL or Blob.
 use super::{Host, RealmId, copy_bytes};
-use wasmtime::ferroscript::{weak_ref_get_scoped, weak_ref_new_scoped};
+use wasmtime::offscript::{weak_ref_get_scoped, weak_ref_new_scoped};
 use wasmtime::{AnyRef, Caller, Instance, Linker, OwnedRooted, RootScope, Rooted, TypedFunc};
 
 const MAX_REGISTRIES: usize = 1024;
@@ -27,14 +27,14 @@ pub(super) struct CachedLookup {
 // Cache one typed export per Store, initialized only by a foreign lookup.
 // There are no GC roots in this cache.
 fn lookup_function<T: Host>(c: &mut Caller<'_, T>, runtime: Instance) -> wasmtime::Result<Lookup> {
-    let cache = &c.data_mut().ferroscript_mut().init_fetches().blob_lookup;
+    let cache = &c.data_mut().offscript_mut().init_fetches().blob_lookup;
     if let Some(cached) = cache {
         if cached.runtime == runtime {
             return Ok(cached.lookup.clone());
         }
     }
-    let lookup: Lookup = runtime.get_cached_typed_func(&mut *c, export_key!("ferroscript.fetch.blob_lookup"))?;
-    c.data_mut().ferroscript_mut().init_fetches().blob_lookup = Some(Box::new(CachedLookup {
+    let lookup: Lookup = runtime.get_cached_typed_func(&mut *c, export_key!("offscript.fetch.blob_lookup"))?;
+    c.data_mut().offscript_mut().init_fetches().blob_lookup = Some(Box::new(CachedLookup {
         runtime,
         lookup: lookup.clone(),
     }));
@@ -42,7 +42,7 @@ fn lookup_function<T: Host>(c: &mut Caller<'_, T>, runtime: Instance) -> wasmtim
 }
 
 fn directory<'a, T: Host>(c: &'a mut Caller<'_, T>) -> &'a mut Vec<Registry> {
-    &mut c.data_mut().ferroscript_mut().init_fetches().registries
+    &mut c.data_mut().offscript_mut().init_fetches().registries
 }
 
 fn remove<T: Host>(c: &mut Caller<'_, T>, i: usize) {
@@ -61,7 +61,7 @@ fn register<T: Host>(
 ) -> wasmtime::Result<i32> {
     let registry = registry.ok_or_else(|| wasmtime::format_err!("missing blob registry"))?;
     let owner = realm as RealmId;
-    let runtime = c.ferroscript_instance();
+    let runtime = c.offscript_instance();
     if add == 0 || directory(&mut c).len() == MAX_REGISTRIES {
         let mut i = 0;
         while i < directory(&mut c).len() {
@@ -113,13 +113,13 @@ fn find<T: Host>(
 ) -> wasmtime::Result<Option<Rooted<AnyRef>>> {
     let key = key.ok_or_else(|| wasmtime::format_err!("missing blob key"))?;
     if c.data_mut()
-        .ferroscript_mut()
+        .offscript_mut()
         .pending_fetches()
         .is_none_or(|p| p.registries.is_empty())
     {
         return Ok(None);
     }
-    let runtime = c.ferroscript_instance();
+    let runtime = c.offscript_instance();
     let lookup = lookup_function(&mut c, runtime)?;
     let mut i = 0;
     while i < directory(&mut c).len() {
@@ -155,7 +155,7 @@ fn find<T: Host>(
 }
 
 pub(super) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
-    linker.func_wrap("ferroscript:fetch", "registry", register::<T>)?;
-    linker.func_wrap("ferroscript:fetch", "blob", find::<T>)?;
+    linker.func_wrap("offscript:fetch", "registry", register::<T>)?;
+    linker.func_wrap("offscript:fetch", "blob", find::<T>)?;
     Ok(())
 }

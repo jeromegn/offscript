@@ -37,7 +37,7 @@ pub fn enable_tier_up_checkpoints<T: crate::embedding::Host>(
 ) -> Result<TierUpWake> {
     let state = store
         .data_mut()
-        .ferroscript_mut()
+        .offscript_mut()
         .dynamic
         .as_mut()
         .context("enable dynamic first")?;
@@ -71,7 +71,7 @@ pub(in crate::dynamic) fn checkpoint<T: crate::embedding::Host>(
     let mut store = store.as_context_mut();
     let state = store
         .data_mut()
-        .ferroscript_mut()
+        .offscript_mut()
         .dynamic
         .as_mut()
         .context("dynamic state")?;
@@ -92,7 +92,7 @@ pub(in crate::dynamic) fn checkpoint<T: crate::embedding::Host>(
         let result = hook(store.as_context_mut());
         store
             .data_mut()
-            .ferroscript_mut()
+            .offscript_mut()
             .dynamic
             .as_mut()
             .unwrap()
@@ -107,7 +107,7 @@ pub(in crate::dynamic) fn checkpoint<T: crate::embedding::Host>(
     }
     let queue = store
         .data()
-        .ferroscript()
+        .offscript()
         .dynamic
         .as_ref()
         .unwrap()
@@ -131,7 +131,7 @@ pub fn take_cached_tier_ups<T: crate::embedding::Host>(
     let mut store = store.as_context_mut();
     let Some(manual) = store
         .data_mut()
-        .ferroscript_mut()
+        .offscript_mut()
         .dynamic
         .as_mut()
         .and_then(|s| s.background.as_mut())
@@ -161,7 +161,7 @@ pub(in crate::dynamic) fn linked<T: crate::embedding::Host>(
     mut unlinked_entry: Option<wasmtime::Instance>,
 ) -> Result<()> {
     let mut store = store.as_context_mut();
-    let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+    let state = store.data().offscript().dynamic.as_ref().unwrap();
     let Some(queue) = &state.background else {
         return Ok(());
     };
@@ -209,7 +209,7 @@ pub(in crate::dynamic) fn linked<T: crate::embedding::Host>(
         if e.ids.iter().any(|id| published.contains(id)) {
             continue;
         }
-        let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+        let state = store.data().offscript().dynamic.as_ref().unwrap();
         let queue = state.background.as_ref().unwrap();
         if e.batches.len() + queue.pending.iter().map(|p| p.batches.len()).sum::<usize>()
             > queue.limit
@@ -269,11 +269,11 @@ pub(in crate::dynamic) fn linked<T: crate::embedding::Host>(
         // A replay installer can append to those same tables in this hook.
         // Reserve the root's slots first, without executing author code.
         if let Some(instance) = unlinked_entry.take() {
-            instance.get_typed_func::<(), ()>(&mut store, "ferroscript.dynamic.link")
+            instance.get_typed_func::<(), ()>(&mut store, "offscript.dynamic.link")
                 .map_err(|e| anyhow::anyhow!("{e:#}"))?
                 .call(&mut store, ()).map_err(|e| anyhow::anyhow!("{e:#}"))?;
         }
-        let state = store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+        let state = store.data_mut().offscript_mut().dynamic.as_mut().unwrap();
         let queue = state.background.as_mut().unwrap();
         queue.serial += 1;
         let ticket = TierUpTicket {
@@ -307,7 +307,7 @@ pub(in crate::dynamic) fn linked<T: crate::embedding::Host>(
     if offered {
         store
             .data_mut()
-            .ferroscript_mut()
+            .offscript_mut()
             .dynamic
             .as_mut()
             .unwrap()

@@ -2,7 +2,7 @@
 
 `gateway.js` uses ordinary JavaScript: `URL`, `URLSearchParams`, `Map`, `Set`,
 `async`/`await`, `Promise.all`, `fetch`, timers and composed abort signals. There
-are no Ferroscript-specific fast paths in the application. The embedding supplies
+are no Offscript-specific fast paths in the application. The embedding supplies
 `GATEWAY_UPSTREAM`, a trusted HTTP(S) base URL. Two upstream JSON responses are
 merged by item ID; insertion order is retained and the second source replaces
 items with duplicate IDs. Tags are deduplicated in source order.
@@ -77,7 +77,7 @@ freshly decoded header pairs. Buffered sends avoid concatenation for zero or
 one chunk; emission still copies into transport-owned storage, and public body
 reads retain their ownership behavior.
 
-New Wasm artifacts export `ferroscript.http.packet_version = 2`. The 20-byte
+New Wasm artifacts export `offscript.http.packet_version = 2`. The 20-byte
 packet envelope and raw body remain; the kind's high bit selects compact
 metadata: a field mask, length-prefixed UTF-8 strings/header pairs, a presence
 and value bit for `complete`, and an f64 timer delay validated as a nonnegative
@@ -101,7 +101,7 @@ malformed inputs, timer ordering and composed abort propagation.
 Build and run the benchmark:
 
 ```sh
-./scripts/cargo.sh build --release --locked -j 2 --features http-quickjs --bin ferroscript-http
+./scripts/cargo.sh build --release --locked -j 2 --features http-quickjs --bin offscript-http
 python3 scripts/bench-http-gateway.py --deno /path/to/deno --oha /path/to/oha
 ```
 
@@ -111,7 +111,7 @@ collections; three five-second trials per configuration. CPU sets default to
 server 2,3, fixture 4,5 and clients 6,7; adjust for the machine. All engines use
 identical application source, Rust HTTP transport, guest URL library and timer
 scheduler. Deno runs the shared upstream fixture and checks the application
-against native web APIs; it is not an alternative Ferroscript runtime backend.
+against native web APIs; it is not an alternative Offscript runtime backend.
 
 Each Wasm compiler runs in a child process that exits before serving. The report
 separates compiler peak RSS, emitted Wasm bytes, serving RSS/PSS and actual GC
@@ -354,7 +354,7 @@ Reproduce a diagnostic run:
 
 ```sh
 ./scripts/cargo.sh build --release --locked -j 2 \
-  --features http-quickjs,http-memory-diagnostics --bin ferroscript-http
+  --features http-quickjs,http-memory-diagnostics --bin offscript-http
 python3 scripts/diagnose-http-memory.py \
   --output target/http-memory-new --oha /path/to/oha --deno /path/to/deno \
   --workers 2 --heap-mib 2 --clients 128 --cycles 8 --requests 10000
@@ -367,7 +367,7 @@ these are memory diagnostics, not throughput comparisons. Build without
 `http-memory-diagnostics` to remove the global allocator counters.
 
 The server flag `--memory-diagnostics` enables idle-only
-`POST /__ferroscript/diagnostics/gc`; the route is disabled by default. It holds
+`POST /__offscript/diagnostics/gc`; the route is disabled by default. It holds
 all request permits through worker barriers and collection, returns 409 for
 active resources, and reports per-worker pre-GC/live/capacity bytes, collection
 time, input-buffer capacity and host-table lengths/capacities. The optional
@@ -669,7 +669,7 @@ The implementation changes are:
 
 The baseline trace demonstrated the stale estimate: each worker grew from
 32 to 64 MiB even though the required collection reduced its live set from
-roughly 8 MiB to 6 MiB. `FERROSCRIPT_HTTP_GC_TRACE=1` records collections and
+roughly 8 MiB to 6 MiB. `OFFSCRIPT_HTTP_GC_TRACE=1` records collections and
 growth decisions. Request/fetch counts are global snapshots at dispatch entry,
 not exact per-worker counts at the collection instant. Tracing is disabled in
 all throughput trials. The vendored Wasmtime patch and provenance include the
@@ -687,7 +687,7 @@ new heuristic and diagnostics.
   the complete body.
 
 Build with `./scripts/cargo.sh build --release --locked --features http-quickjs
---bin ferroscript-http`, then run `python3 scripts/bench-http-workloads.py
+--bin offscript-http`, then run `python3 scripts/bench-http-workloads.py
 --output target/my-workloads --oha PATH --deno PATH`. The
 harness uses two server workers, 32/128 clients, HTTP/1.1 keepalive, isolated
 compilation, full-byte checks before/after load and status/byte-count checks
@@ -842,7 +842,7 @@ memory collection and profiling run separately. Medians for the unchanged
 | 32 | 325 | 723 | 2.22× | 855 | 5.94 / 2.48 ms |
 | 128 | 300 | 621 | 2.07× | 739 | 6.31 / 2.98 ms |
 
-Bulk-mode ranges are 720–734 RPS and 620–622 RPS respectively. Ferroscript
+Bulk-mode ranges are 720–734 RPS and 620–622 RPS respectively. Offscript
 reaches 84–85% of QuickJS throughput on this workload. QuickJS's corresponding
 before/after controls are 840 → 855 RPS at 32 clients and 739 → 739 at 128.
 
@@ -937,13 +937,13 @@ To repeat the updated proxy/JSON comparison and retention check, use fresh
 output directories and put `oha` and `deno` on PATH (or pass their paths):
 
 ```sh
-./scripts/cargo.sh build --release --locked -j 2 --features http-quickjs --bin ferroscript-http
+./scripts/cargo.sh build --release --locked -j 2 --features http-quickjs --bin offscript-http
 python3 scripts/bench-http-workloads.py \
-  --server target/release/ferroscript-http \
+  --server target/release/offscript-http \
   --output target/http-bulk-copy-rerun --heaps 2 \
   --clients 32 128 --repetitions 3 --seconds 5
 python3 scripts/diagnose-http-memory.py \
-  --server target/release/ferroscript-http \
+  --server target/release/offscript-http \
   --output target/http-bulk-copy-memory-rerun --workload proxy \
   --workers 2 --heap-mib 2 --clients 128 --requests 1000 --cycles 2 \
   --gc-policy final --allow-untracked-rust
@@ -974,7 +974,7 @@ The two new host helpers, `ArrayRef::new_from_i8_slices` and
 They validate packed-byte types and lengths, use the existing GC retry/rooting
 machinery, and copy through checked Rust slices while collection is prohibited.
 They add no unsafe Rust. Their changes are recorded in
-`vendor/wasmtime/ferroscript.patch` and its provenance file. There are no new
+`vendor/wasmtime/offscript.patch` and its provenance file. There are no new
 guest imports, guest protocol versions or per-chunk transitions.
 
 The declaration profile identified `__fsEvent` as the main caller of
@@ -987,7 +987,7 @@ that needs only a request ID no longer retains all the event dispatcher's
 unrelated local values through that environment.
 
 The shared Rust network-buffer change also applies to QuickJS. Its reference
-still uses its own JavaScript engine, while Ferroscript additionally avoids
+still uses its own JavaScript engine, while Offscript additionally avoids
 the bulk input concatenation and outgoing zero initialization. Both engines
 are remeasured using the same transport implementation for each build.
 
@@ -1012,9 +1012,9 @@ control, not the previous build's result.
 | JSON POST | 32 | 1,222 | 1,235 | +1.1% | 907 |
 | JSON POST | 128 | 1,214 | 1,228 | +1.1% | 901 |
 
-The 32-client proxy ranges are 715–723 before and 863–883 after. Ferroscript
+The 32-client proxy ranges are 715–723 before and 863–883 after. Offscript
 matches QuickJS's median for this workload and concurrency. At 128 clients,
-the ranges are 613–622 and 656–662; Ferroscript still trails QuickJS. The
+the ranges are 613–622 and 656–662; Offscript still trails QuickJS. The
 QuickJS proxy controls themselves improve from 850 → 866 RPS at 32 clients
 and 701 → 777 at 128. These are local, closed-loop HTTP measurements, not a
 claim of general engine parity.
@@ -1129,7 +1129,7 @@ at or above it**, measured against live object capacity including the copying
 collector's reserve. It is a heuristic, not a
 maximum memory setting: allocation can still cause growth when necessary. The
 underlying Wasmtime Store API retains its 50% default for other embedders. Both
-`ferroscript serve` and `ferroscript-http` accept:
+`offscript serve` and `offscript-http` accept:
 
 - `--gc-target-percent N`: 1 through 99; higher values prefer collecting over
   growing. An explicit percentage applies uniformly, overriding the automatic policy.
@@ -1261,7 +1261,7 @@ pool and application state stay in the same server process.
 
 These are **third-burst values**, not medians from the continuous-load table:
 
-| Workload | Old Ferro after idle | New Ferro before idle | New Ferro after idle | QuickJS after idle |
+| Workload | Old Offscript after idle | New Offscript before idle | New Offscript after idle | QuickJS after idle |
 | --- | ---: | ---: | ---: | ---: |
 | Gateway | 95.75 MiB | 80.04 MiB | 32.62 MiB | 31.43 MiB |
 | 1 MiB proxy | 289.53 MiB | 269.98 MiB | 254.55 MiB | 250.83 MiB |
@@ -1342,8 +1342,8 @@ Heaptrack's global peak, for 1,000 proxy requests at 128 clients:
 
 | Profile | Total malloc heap | Socket read buffers | Everything else |
 | --- | ---: | ---: | ---: |
-| Baseline Ferroscript | 232.21 MiB | 225.80 MiB | 6.40 MiB |
-| Ferroscript after both transport changes | 63.48 MiB | 57.25 MiB | 6.23 MiB |
+| Baseline Offscript | 232.21 MiB | 225.80 MiB | 6.40 MiB |
+| Offscript after both transport changes | 63.48 MiB | 57.25 MiB | 6.23 MiB |
 | Baseline QuickJS | 254.07 MiB | 243.95 MiB | 10.12 MiB |
 | QuickJS after both transport changes | 68.02 MiB | 59.12 MiB | 8.89 MiB |
 
@@ -1382,7 +1382,7 @@ are in `memory-summary.json` and the per-case `sites-*` reports.
 ### Uninstrumented before/after comparison
 
 Medians of three alternating-order five-second trials after warmup. Each engine
-uses two workers; Ferroscript uses 2 MiB initial GC capacity per worker. Clients
+uses two workers; Offscript uses 2 MiB initial GC capacity per worker. Clients
 reuse HTTP/1.1 connections. Compilation runs in a child that exits before serving
 and is excluded from serving RSS. No builds, tests or profilers run during timing.
 Catalog rows and the explicitly labeled proxy row use 32 clients; other rows use 128. The full matrix also
@@ -1391,7 +1391,7 @@ includes 32-client JSON, proxy and gateway runs.
 QuickJS uses its native JSON/string implementations and the **updated transport**.
 RSS is sampled immediately after load; GC capacity is not a process-memory limit.
 
-| Workload | Before Ferro RPS | After Ferro RPS | QuickJS RPS | Before Ferro RSS | After Ferro RSS | QuickJS RSS |
+| Workload | Before Offscript RPS | After Offscript RPS | QuickJS RPS | Before Offscript RSS | After Offscript RSS | QuickJS RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Gateway, no upstream delay | 3,766 | 4,060 | 2,026 | 91.96 MiB | 61.31 MiB | 30.69 MiB |
 | Gateway, 5 ms upstream delay | 3,678 | 4,048 | 2,037 | 79.56 MiB | 63.30 MiB | 30.41 MiB |
@@ -1402,7 +1402,7 @@ RSS is sampled immediately after load; GC capacity is not a process-memory limit
 | Catalog statistics | 33,788 | 35,234 | 9,985 | 22.75 MiB | 22.42 MiB | 13.79 MiB |
 
 The buffer reduction has a measurable throughput cost for the proxy. At 32
-clients it costs Ferroscript 9.8% and QuickJS 14.3%; at 128 clients the costs are
+clients it costs Offscript 9.8% and QuickJS 14.3%; at 128 clients the costs are
 1.2% and 8.8%, respectively. This is a memory/throughput tradeoff shared by the
 transport. JSON improves 11.6–11.9%, catalog 4.3–7.3%, and gateway 0.7–10.1%.
 
@@ -1418,7 +1418,7 @@ and present pages in each GC/linear-memory mapping. These samples are for
 attribution, not throughput comparison. Mapping scans and RSS are sequential,
 so their totals can differ slightly.
 
-| Workload | Final Ferro peak sampled RSS | Resident GC | Generated code + adjacent read-only pages | Other anonymous | File-backed | QuickJS peak sampled RSS |
+| Workload | Final Offscript peak sampled RSS | Resident GC | Generated code + adjacent read-only pages | Other anonymous | File-backed | QuickJS peak sampled RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | gateway | 55.23 MiB | 24.00 MiB | 4.71 MiB | 12.84 MiB | 13.57 MiB | 30.64 MiB |
 | proxy | 116.20 MiB | 16.00 MiB | 4.25 MiB | 82.23 MiB | 13.60 MiB | 94.75 MiB |
@@ -1465,7 +1465,7 @@ Build the diagnostic binary separately from the timed binary:
 
 ```sh
 ./scripts/cargo.sh build --release --locked -j 2 \
-  --features http-memory-diagnostics,http-quickjs --bin ferroscript-http
+  --features http-memory-diagnostics,http-quickjs --bin offscript-http
 python3 scripts/profile-http-memory.py --workload gateway --clients 128 \
   --requests 500 --allocation-sites --output target/my-gateway-sites \
   --oha /path/to/oha --deno /path/to/deno
@@ -1475,8 +1475,8 @@ python3 scripts/profile-http-memory.py --workload proxy --clients 128 \
 ```
 
 Omit `--allocation-sites` for resident-page attribution without guest counters.
-For live type censuses, set both `FERROSCRIPT_HTTP_GC_TRACE=1` and
-`FERROSCRIPT_HTTP_GC_CENSUS=1` and use `--allocation-sites` to export type names.
+For live type censuses, set both `OFFSCRIPT_HTTP_GC_TRACE=1` and
+`OFFSCRIPT_HTTP_GC_CENSUS=1` and use `--allocation-sites` to export type names.
 Never use these instrumented runs for performance claims. The shared profiler
 validates full response bytes before load, status/byte counts during load, and
 drained resource gauges before forced collection. The idle-only diagnostic GC
@@ -1531,7 +1531,7 @@ compilation, 2 MiB initial heaps and native QuickJS JSON. The following are one
 three-second trial per configuration, so they do not establish the repeated-run
 performance acceptance criterion:
 
-| Workload | Clients | Ferro RPS | QuickJS RPS | Ferro RSS MiB | QuickJS RSS MiB |
+| Workload | Clients | Offscript RPS | QuickJS RPS | Offscript RSS MiB | QuickJS RSS MiB |
 |---|---:|---:|---:|---:|---:|
 | products | 32 | 21,561 | 7,996 | 23.38 | 13.96 |
 | stats | 32 | 36,014 | 10,006 | 23.36 | 14.88 |
@@ -1644,7 +1644,7 @@ A separate profiler mode (`--defer-initial-gc`) records residency before the fir
 GC/census call. It captures page-presence bits, then identifies guest ranges after
 collection while checking stable VMA bounds. It includes file-backed initial
 linear pages and counts memfd backing as real memory. In a 1,000-request,
-128-client catalog sample, Ferro's 23.45 MiB consisted of 4.00 MiB GC pages,
+128-client catalog sample, Offscript's 23.45 MiB consisted of 4.00 MiB GC pages,
 0.11 MiB linear pages, 3.43 MiB compiled module/metadata, 9.38 MiB native binary
 mappings, 4.12 MiB other anonymous/heap/stack pages, and 2.41 MiB libraries.
 QuickJS totaled 15.77 MiB: 8.25 MiB native binary mappings, 5.16 MiB anonymous/heap/
@@ -1705,14 +1705,14 @@ does not relax the live server's idle-only diagnostic admission rules. Sockets,
 native queues, code mappings and actual timer delivery are outside this test.
 
 At 128 requests, the original pending-only census found 2,878,944 additional
-live guest bytes in Ferro (22,492 per request), versus 2,238,506 in QuickJS
-(17,488 per request), after subtracting each initialized baseline. Ferro's
+live guest bytes in Offscript (22,492 per request), versus 2,238,506 in QuickJS
+(17,488 per request), after subtracting each initialized baseline. Offscript's
 increment comprised about 158 property descriptors, 70 variable cells, 34
 functions and 37 property maps per request. Property descriptors/maps/their
 entry arrays alone used about 8,886 bytes per request. Completing the batch
-left only 6,272 additional bytes in Ferro and 8,666 in QuickJS. This is evidence
+left only 6,272 additional bytes in Offscript and 8,666 in QuickJS. This is evidence
 of expensive active state, not a process-memory comparison or a leak proof.
-QuickJS's baseline includes bytecode; Ferro's compiled code is outside its GC
+QuickJS's baseline includes bytecode; Offscript's compiled code is outside its GC
 heap. See `pending-gateway-census-summary.json` for all concurrency levels.
 
 A separate natural-GC trace recorded 87 collections. Its largest observed
@@ -1837,7 +1837,7 @@ length and argument snapshots, and bound retained spare capacity.
 
 Dynamic strings currently store each UTF-16 unit in an `i32` array. The pinned
 QuickJS source (`rquickjs-sys 0.14.0`, `quickjs.c`, `JSString` and
-`js_alloc_string_rt`) instead uses 8-bit or 16-bit character storage. Ferro thus
+`js_alloc_string_rt`) instead uses 8-bit or 16-bit character storage. Offscript thus
 uses 2–4 times the payload space for these dynamic characters, excluding headers.
 Packed string storage is another general target; BigInt digits share `I32Array`
 today and must retain their full precision if string arrays are packed.
@@ -1881,7 +1881,7 @@ The staged gateway diagnostic used the unchanged application, two workers, and
 identical packets for both engines. These are additional live bytes after
 subtracting each engine's initialized baseline, not RSS or retained capacity:
 
-| Clients / stage | Previous Ferro | Compact Ferro | QuickJS |
+| Clients / stage | Previous Offscript | Compact Offscript | QuickJS |
 |---|---:|---:|---:|
 | 32 / both fetches pending | 678,560 | 536,336 | 565,154 |
 | 32 / one upstream complete | 581,472 | 461,200 | 464,002 |
@@ -1895,10 +1895,10 @@ value arrays share a canonical Wasm type with argument/general arrays, so the
 census cannot attribute that combined type solely to property values. The total
 live-graph comparison does include them.
 
-The initialized Ferro graph rose from 159,712 to 177,984 bytes. After the 128
+The initialized Offscript graph rose from 159,712 to 177,984 bytes. After the 128
 requests drained, it was 203,040 bytes, versus 165,984 previously; layout warming
 adds retained metadata. This bounded startup cost can outweigh savings for very
-small graphs. QuickJS's baseline includes bytecode whereas Ferro's GC graph
+small graphs. QuickJS's baseline includes bytecode whereas Offscript's GC graph
 excludes compiled machine code, so neither the total graph nor the incremental
 comparison establishes process-memory parity.
 
@@ -1979,7 +1979,7 @@ GC/census. No build/test/timing benchmark overlapped these profiles. Their
 categories explain retained pages under that protocol, not peak steady-state
 memory in the table above:
 
-| Workload | Ferro resident GC | Ferro compiled mappings | Ferro other anonymous | QuickJS other anonymous |
+| Workload | Offscript resident GC | Offscript compiled mappings | Offscript other anonymous | QuickJS other anonymous |
 |---|---:|---:|---:|---:|
 | catalog | 4.00 | 3.54 | 4.29 | 5.15 |
 | json | 4.00 | 3.91 | 5.20 | 6.91 |
@@ -2071,12 +2071,12 @@ from the lower throughput cost.
 
 The full comparison ran 120 fresh-process trials, three rotated-order rounds,
 five seconds after warmup, validating 4,193,813 complete responses. All engines
-used two workers and HTTP/1.1 connection reuse. Ferro kept 2 MiB initial heaps
+used two workers and HTTP/1.1 connection reuse. Offscript kept 2 MiB initial heaps
 per Store and isolated compilation; compiler children exited before serving
 measurements. No builds, tests or profilers overlapped the timed matrix. RSS is
 the median of each trial's highest sampled `smaps_rollup` value, including the
 compiled memfd. The previous build is `compact-properties-v2`; the original
-frozen baseline remains a separate third Ferro control.
+frozen baseline remains a separate third Offscript control.
 
 | Case | Previous RPS | Current RPS | QuickJS RPS | Previous RSS MiB | Current RSS MiB | QuickJS RSS MiB |
 |---|---:|---:|---:|---:|---:|---:|
@@ -2186,7 +2186,7 @@ At the controlled 128-request suspension point (both fetches held pending),
 those objects, while larger entry arrays consume 38,656 more bytes: net live
 savings are **235,904 bytes, or 10.2%**. The staged graph measurements are:
 
-| Stage, two workers | Previous Ferro bytes | Current Ferro bytes | QuickJS bytes |
+| Stage, two workers | Previous Offscript bytes | Current Offscript bytes | QuickJS bytes |
 |---|---:|---:|---:|
 | Before requests | 178,112 | 165,440 | 622,466 |
 | 128 requests pending | 2,314,432 | 2,078,528 | 2,860,972 |
@@ -2330,7 +2330,7 @@ symbol-only maps gain 32 bytes. In the 128-request suspended gateway graph,
 only 22 of 4,886 maps need that extra state. Live guest data falls
 **2,078,528 → 2,001,280 bytes**, saving 77,248 bytes (3.72%). The corresponding
 QuickJS graph occupies 2,860,972 bytes. This staged diagnostic excludes network
-transport and timers; it is not process RSS. The drained Ferroscript graph falls
+transport and timers; it is not process RSS. The drained Offscript graph falls
 193,472 → 191,936 bytes.
 
 Cloning shares immutable interned-name entries while retaining private mutable
@@ -2914,7 +2914,7 @@ that particular growth cliff. Both diagnostics check exact initial capacities
 and error/prototype/finally behavior. Production source keeps its 8 MiB threshold.
 
 The full follow-up uses 1.5 MiB with 65% utilization above 6 MiB, against
-current and original frozen Ferro builds and QuickJS. Three rotated rounds,
+current and original frozen Offscript builds and QuickJS. Three rotated rounds,
 fresh processes, two workers, keepalive, five-second measurements after warmup,
 compiler-child isolation and full response validation cover all ten cases.
 No builds, tests or profilers overlap the 120 timed trials, which validate
@@ -2999,7 +2999,7 @@ bytes fall **1,960,256 → 1,728,832 (11.8%)** while both upstreams are pending,
 and **1,724,800 → 1,390,976 (19.4%)** after half the upstream responses arrive.
 The corresponding QuickJS figures are 2,860,972 and 2,454,684 bytes. These are
 live guest graphs, not RSS; QuickJS also includes its bytecode in that census.
-Ferro's before/after-completion live bytes remain exactly unchanged, so this
+Offscript's before/after-completion live bytes remain exactly unchanged, so this
 reduces pending lifetimes rather than hiding an increased post-request root set.
 
 Four fixed-work allocation profiles (1,000 requests, 128 clients) show smaller
@@ -3009,7 +3009,7 @@ at 96,464. Proxy is essentially unchanged: about +0.02% including its incoming
 body buffers. Most of this candidate's memory benefit comes from shorter
 lifetimes, rather than fewer bytes allocated in total.
 
-Three alternating fresh-process rounds cover the full matrix with both Ferro
+Three alternating fresh-process rounds cover the full matrix with both Offscript
 builds and QuickJS: **90 timed trials, 3,175,483 validated requests**. Each uses
 two workers, keepalive, 2 MiB initial heaps, unchanged GC utilization/idle policy,
 five seconds after warmup, isolated compilation and smaps_rollup RSS. Builds,
@@ -3110,7 +3110,7 @@ reduced the pending graph further, but the first implementation lost about 4%
 stats throughput; separating the observer runner still lost about 5% and slowed
 gateway cases. Public `then()`, `Promise.all()` and their reaction runner are
 restored to the previous implementation. Reserving a fifth reaction slot was
-also unnecessary for Ferro: its four-element arrays already reserve seven slots.
+also unnecessary for Offscript: its four-element arrays already reserve seven slots.
 
 All **194 targeted checks pass** (45 unit, 149 integration), plus the staged
 pending census, CLI run/compile/compiled-module/native-TS/checked-TS checks and
@@ -3132,13 +3132,13 @@ small chunk-count differences are not attributed to the optimization. The final
 JSON profile avoids about 160 bytes/request of repeated static-name decoding.
 The larger live-graph reduction primarily comes from shorter retained structures.
 
-Three rotated fresh-process rounds cover the full matrix with both Ferro builds
+Three rotated fresh-process rounds cover the full matrix with both Offscript builds
 and the corresponding QuickJS builds: **120 trials, 3,623,474 validated requests**.
 Each uses two workers, keepalive, 2 MiB initial heaps per worker, unchanged GC
 utilization/idle policy, five seconds after warmup, isolated compilation and
 smaps_rollup RSS. Builds, tests and profilers do not overlap timed runs. Medians:
 
-| Case | Previous RPS | Final RPS | Ferro RSS MiB | QuickJS RSS MiB | Extra RSS |
+| Case | Previous RPS | Final RPS | Offscript RSS MiB | QuickJS RSS MiB | Extra RSS |
 |---|---:|---:|---:|---:|---:|
 | gateway, 32 clients, 0 ms | 5,239 | 5,302 | 25.57 | 18.40 | 39.0% |
 | gateway, 32 clients, 5 ms | 3,627 | 3,632 | 26.05 | 19.26 | 35.3% |
@@ -3211,7 +3211,7 @@ by `--memory-diagnostics` alone; this production binary was built with only
 Two fresh-process rounds rotate engine order across eight workload/concurrency
 cases: **32 profiles and 1,021,078 validated requests including warmup**. Both
 engines use two workers, identical applications, persistent clients and the same
-Rust transport. Ferro uses 2 MiB initial heaps per worker and an isolated compiler
+Rust transport. Offscript uses 2 MiB initial heaps per worker and an isolated compiler
 that exits before serving. Responses are checked before/after, with status and
 byte counts checked during load. No runtime code or binaries changed.
 
@@ -3410,7 +3410,7 @@ that variation. The production serving engine has compiler initialization disabl
 and loads a sealed file from its exited compiler child.
 
 The full matrix uses three rotated fresh-process rounds, five seconds after
-warmup, two workers in both engines, 2 MiB initial Ferro heaps, persistent
+warmup, two workers in both engines, 2 MiB initial Offscript heaps, persistent
 connections and unchanged response validation. No builds, tests or profilers
 overlap timing trials. **90 production trials validate 3,324,373 requests**.
 RSS values are medians of peak smaps_rollup samples in MiB:

@@ -8473,7 +8473,7 @@
         "key": [
           "built-ins/Function/internals/Construct/derived-return-val-realm.js",
           "sloppy",
-          "ferro"
+          "offscript"
         ],
         "outcome": [
           "runtime-failure",
@@ -8492,7 +8492,7 @@
         "key": [
           "built-ins/Function/internals/Construct/derived-return-val-realm.js",
           "strict",
-          "ferro"
+          "offscript"
         ],
         "outcome": [
           "runtime-failure",
@@ -8511,7 +8511,7 @@
         "key": [
           "built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js",
           "sloppy",
-          "ferro"
+          "offscript"
         ],
         "outcome": [
           "runtime-failure",
@@ -8530,7 +8530,7 @@
         "key": [
           "built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js",
           "strict",
-          "ferro"
+          "offscript"
         ],
         "outcome": [
           "runtime-failure",
@@ -8549,7 +8549,7 @@
         "key": [
           "language/eval-code/direct/new.target-arrow.js",
           "sloppy",
-          "ferro"
+          "offscript"
         ],
         "outcome": [
           "runtime-failure",
@@ -8568,7 +8568,7 @@
         "key": [
           "language/eval-code/direct/new.target-arrow.js",
           "strict",
-          "ferro"
+          "offscript"
         ],
         "outcome": [
           "runtime-failure",
@@ -8587,7 +8587,7 @@
         "key": [
           "language/eval-code/direct/super-call-arrow.js",
           "sloppy",
-          "ferro"
+          "offscript"
         ],
         "outcome": [
           "runtime-failure",
@@ -8606,7 +8606,7 @@
         "key": [
           "language/eval-code/direct/super-call-arrow.js",
           "strict",
-          "ferro"
+          "offscript"
         ],
         "outcome": [
           "runtime-failure",
@@ -8625,7 +8625,7 @@
         "key": [
           "language/expressions/call/tco-non-eval-function-dynamic.js",
           "sloppy",
-          "ferro"
+          "offscript"
         ],
         "outcome": [
           "runtime-failure",
@@ -8644,7 +8644,7 @@
         "key": [
           "language/expressions/call/tco-non-eval-function.js",
           "sloppy",
-          "ferro"
+          "offscript"
         ],
         "outcome": [
           "runtime-failure",
@@ -8663,7 +8663,7 @@
         "key": [
           "language/expressions/call/tco-non-eval-global.js",
           "sloppy",
-          "ferro"
+          "offscript"
         ],
         "outcome": [
           "runtime-failure",
@@ -8682,7 +8682,7 @@
         "key": [
           "language/expressions/call/tco-non-eval-with.js",
           "sloppy",
-          "ferro"
+          "offscript"
         ],
         "outcome": [
           "runtime-failure",
@@ -8709,7 +8709,7 @@
     "quickjs": "QuickJS-NG 0.16.2 native binary. Date.now resolution applies. Historical first-eval reference 11ms."
   },
   "binaries": {
-    "target/tier0-eval/session2-candidate-ferroscript": {
+    "target/tier0-eval/session2-candidate-offscript": {
       "bytes": 104305680,
       "sha256": "9dbf9cd92c627b5e91d05fa2d4bbc723c0351bdce7e7542327c3b6f04ab4072b"
     },
@@ -8717,7 +8717,7 @@
       "bytes": 77379936,
       "sha256": "3cff5dc9546a35adc126143f0baaf42d3d1d388ff5828df64f1636b6f9085f6f"
     },
-    "target/tier0-eval/session3/candidate-ferroscript": {
+    "target/tier0-eval/session3/candidate-offscript": {
       "bytes": 104410872,
       "sha256": "576759ecd2cfd2226005af94c53bfdf9951afbd5724feb87d6324bdb0b79e949"
     },

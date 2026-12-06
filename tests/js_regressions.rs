@@ -6,10 +6,10 @@
 //!   scripts/agent-cargo.sh test --test js_regressions -- iterator
 //!
 //! Scripts are compiled with every optional optimization disabled, which is
-//! about a third faster. `FERROSCRIPT_JS_VARIANTS=default,unoptimized` also
+//! about a third faster. `OFFSCRIPT_JS_VARIANTS=default,unoptimized` also
 //! runs the default (shipping) options. Positional arguments select scripts
 //! whose name contains any of them; `--test-threads N` or
-//! `FERROSCRIPT_JS_THREADS` bounds concurrent cases.
+//! `OFFSCRIPT_JS_THREADS` bounds concurrent cases.
 //!
 //! Cases share one Wasmtime engine that compiles without Cranelift's
 //! module-wide inlining, as the Test262 executor and the library's unit tests
@@ -18,7 +18,7 @@
 //! scope's memory. The Wasm is the same either way; the CLI, modules and
 //! pipeline tests run it with the inlining configuration.
 
-use ferroscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript_module};
+use offscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript_module};
 use std::io::ErrorKind;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -29,7 +29,7 @@ use std::{env, fs, process, thread};
 
 fn main() {
     let mut filters = Vec::new();
-    let mut threads = env::var("FERROSCRIPT_JS_THREADS")
+    let mut threads = env::var("OFFSCRIPT_JS_THREADS")
         .ok()
         .and_then(|n| n.parse().ok());
     let mut list = false;
@@ -72,13 +72,13 @@ fn main() {
         );
         process::exit(1);
     }
-    let variants: Vec<(String, JavascriptOptions)> = env::var("FERROSCRIPT_JS_VARIANTS")
+    let variants: Vec<(String, JavascriptOptions)> = env::var("OFFSCRIPT_JS_VARIANTS")
         .unwrap_or_else(|_| "unoptimized".into())
         .split(',')
         .map(|variant| match variant.trim() {
             "default" => ("default".into(), JavascriptOptions::default()),
             "unoptimized" => ("unoptimized".into(), JavascriptOptions::UNOPTIMIZED),
-            other => panic!("unknown FERROSCRIPT_JS_VARIANTS entry {other:?}"),
+            other => panic!("unknown OFFSCRIPT_JS_VARIANTS entry {other:?}"),
         })
         .collect();
     let cases: Vec<_> = scripts
@@ -104,7 +104,7 @@ fn main() {
         cases.len(),
         scripts.len()
     );
-    let mut config = ferroscript::runtime_config();
+    let mut config = offscript::runtime_config();
     config.compiler_inlining(wasmtime::Inlining::No);
     let engine = wasmtime::Engine::new(&config).expect("Wasmtime engine");
     let next = AtomicUsize::new(0);
@@ -114,7 +114,7 @@ fn main() {
             // Scripts run on these threads, and some recurse until they overflow
             // the call depth guard: they need the stack Wasmtime's limit assumes,
             // not the 2 MiB of a default Rust thread (docs/stack-overflow.md).
-            ferroscript::guest_thread_builder().spawn_scoped(scope, || {
+            offscript::guest_thread_builder().spawn_scoped(scope, || {
                 while let Some((name, path, options)) =
                     cases.get(next.fetch_add(1, Ordering::Relaxed))
                 {

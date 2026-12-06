@@ -170,7 +170,7 @@ struct ModuleInner {
     reference_globals: OnceLock<Option<Box<[wasmtime_environ::DefinedGlobalIndex]>>>,
 
     #[cfg(all(feature = "gc-copying", feature = "std", target_arch = "x86_64"))]
-    realm_bank_layout: OnceLock<Option<Arc<(crate::ferroscript::realm_bank::Plan, crate::FuncType)>>>,
+    realm_bank_layout: OnceLock<Option<Arc<(crate::offscript::realm_bank::Plan, crate::FuncType)>>>,
 
     /// Flag indicating whether this module can be serialized or not.
     #[cfg(any(feature = "cranelift", feature = "winch"))]
@@ -200,11 +200,11 @@ impl fmt::Debug for ModuleInner {
 }
 
 impl Module {
-    /// Ferroscript: infer bounded non-collecting function bodies. An import
+    /// Offscript: infer bounded non-collecting function bodies. An import
     /// effect in the binary is a requirement checked during instantiation.
     /// Code generation independently repeats this analysis after validation.
     #[cfg(any(feature = "cranelift", feature = "winch"))]
-    pub fn ferroscript_non_collecting_functions(wasm: &[u8]) -> Result<Vec<bool>> {
+    pub fn offscript_non_collecting_functions(wasm: &[u8]) -> Result<Vec<bool>> {
         wasmtime_environ::non_collecting_functions(wasm)
     }
 
@@ -709,7 +709,7 @@ impl Module {
     }
 
     #[cfg(all(feature = "gc-copying", feature = "std", target_arch = "x86_64"))]
-    pub(crate) fn realm_bank_layout(&self) -> &OnceLock<Option<Arc<(crate::ferroscript::realm_bank::Plan, crate::FuncType)>>> {
+    pub(crate) fn realm_bank_layout(&self) -> &OnceLock<Option<Arc<(crate::offscript::realm_bank::Plan, crate::FuncType)>>> {
         &self.inner.realm_bank_layout
     }
 
@@ -742,7 +742,7 @@ impl Module {
 
     /// Original module-local index for cold JavaScript type reflection.
     #[doc(hidden)]
-    pub fn ferroscript_reference_index(&self,heap:&crate::HeapType)->Option<u32>{
+    pub fn offscript_reference_index(&self,heap:&crate::HeapType)->Option<u32>{
         if !heap.comes_from_same_engine(self.engine()){return None;}
         let target=heap.as_registered_type()?.index();
         self.env_module().types.iter().find_map(|(index,ty)|(ty.as_engine_type_index()==Some(target)).then_some(index.as_u32()))
@@ -1180,12 +1180,12 @@ impl Module {
 
     /// Get this module's code object's `.text` section, containing its compiled
     /// executable code.
-    /// Ferroscript: allow language traps in this author module to reach a
+    /// Offscript: allow language traps in this author module to reach a
     /// trusted zero-payload exception landing pad. Fuel, epoch interruption,
     /// allocation failures and internal assertions always terminate at the host.
     /// This permission is not serialized.
-    pub fn ferroscript_translate_language_traps(&self) {
-        self.engine_code().ferroscript_trap_source();
+    pub fn offscript_translate_language_traps(&self) {
+        self.engine_code().offscript_trap_source();
     }
 
     /// This module's compiled executable code.

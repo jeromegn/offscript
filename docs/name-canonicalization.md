@@ -187,7 +187,7 @@ A separate instrumented run counts successful translations (including old hint h
 
 ### Reproduction
 
-Run the ignored Linux library test `child_name_workloads --ignored --nocapture --test-threads=1` through `scripts/agent-cargo.sh test --lib --`. It needs user-mode perf instruction counting. Use `FS_NAME_COUNTERS=1` for the diagnostic pass, `FS_OLD_STORE=1` for a full admission budget, and `FS_NAME_CASE` for a comma-separated subset. The fetched-JSON variant uses the specified Node 24.16.0 executable to generate the wire bytes outside the measured Store. The shared inputs are `/data/ferro-agents/shared-bench/handlebars/all.js` and `/data/ferro-agents/shared-bench/wl/tooling-acorn-i1.n.js`. The harness reads them in place. To instrument main, apply the benchmark-only commits `5cf408df`, `d8e9b504`, `99968645`, `3e104414` and `f2ee4278`, then the materialization counter changes `50297e9b`, `d942a54a`, `510616d4` and `c68bddf5`. Include `67045460` and `a5014fdb` for the fetched input and first-sweep timing, and `08a632069` for the thread clock. For the old policy use `f2ee4278` with those materialization counter changes. Give diagnostic runs on those older builds a separate absolute `FERROSCRIPT_CACHE_DIR`.
+Run the ignored Linux library test `child_name_workloads --ignored --nocapture --test-threads=1` through `scripts/agent-cargo.sh test --lib --`. It needs user-mode perf instruction counting. Use `FS_NAME_COUNTERS=1` for the diagnostic pass, `FS_OLD_STORE=1` for a full admission budget, and `FS_NAME_CASE` for a comma-separated subset. The fetched-JSON variant uses the specified Node 24.16.0 executable to generate the wire bytes outside the measured Store. The shared inputs are `/data/ferro-agents/shared-bench/handlebars/all.js` and `/data/ferro-agents/shared-bench/wl/tooling-acorn-i1.n.js`. The harness reads them in place. To instrument main, apply the benchmark-only commits `5cf408df`, `d8e9b504`, `99968645`, `3e104414` and `f2ee4278`, then the materialization counter changes `50297e9b`, `d942a54a`, `510616d4` and `c68bddf5`. Include `67045460` and `a5014fdb` for the fetched input and first-sweep timing, and `08a632069` for the thread clock. For the old policy use `f2ee4278` with those materialization counter changes. Give diagnostic runs on those older builds a separate absolute `OFFSCRIPT_CACHE_DIR`.
 
 ## Retirement and linking at 47918e79
 
@@ -199,7 +199,7 @@ The independent-link probe measures 101 fresh Browser Stores per process with a 
 
 ## Landing checks for 47918e79
 
-The whole-program gate used the rebuilt CLI and the supplied `target/main-0c8afd0f-ferroscript` reference with five score runs, three compiles and the 5% score, 15% compile and 2% output budgets. All 54 metrics passed. Zoo scores ranged from −2.1% to +3.3%, with Splay at −0.4%. The largest instruction increase was Raytrace at 0.16%. Each of the seven Wasm outputs grew by 194 bytes. The largest elapsed compile increase was 0.7%.
+The whole-program gate used the rebuilt CLI and the supplied `target/main-0c8afd0f-offscript` reference with five score runs, three compiles and the 5% score, 15% compile and 2% output budgets. All 54 metrics passed. Zoo scores ranged from −2.1% to +3.3%, with Splay at −0.4%. The largest instruction increase was Raytrace at 0.16%. Each of the seven Wasm outputs grew by 194 bytes. The largest elapsed compile increase was 0.7%.
 
 The warm empty-script CLI test alternated 31 measured runs per version on one CPU. Median startup wall time was 5.814 ms on main and 5.820 ms on the branch. The interquartile ranges were 5.718–5.986 ms and 5.695–5.910 ms. Median CPU time was 5.665 and 5.622 ms.
 
@@ -505,7 +505,7 @@ All 706 active Rust library tests, 906 JavaScript regressions and 29 CLI tests p
 
 The interpreter passed all 1,812 cases in each mode with encoder checks enabled. At threshold 2 it recorded 132,360 interpreter entries and 9,654 compilations. At infinity it recorded 26,807,617 entries and zero compilations.
 
-The gate compared the rebuilt CLI to the supplied `target/main-47918e79-ferroscript`. The initial five-score run passed 53 of 54 metrics. Splay’s best score fell from 5,772 to 5,346 (−7.4%), while its median rose from 4,481 to 5,158. Each emitted Wasm file grew by 1,732 bytes, so the byte-identical exception did not apply. A full confirmation using eleven scores per workload passed **all 54 metrics** at the same thresholds. Splay scored 5,892 and 5,867 (−0.4%), and its fixed-iteration counts were 664,628,669 and 664,629,160. The largest instruction increase across the six workloads was 0.019%.
+The gate compared the rebuilt CLI to the supplied `target/main-47918e79-offscript`. The initial five-score run passed 53 of 54 metrics. Splay’s best score fell from 5,772 to 5,346 (−7.4%), while its median rose from 4,481 to 5,158. Each emitted Wasm file grew by 1,732 bytes, so the byte-identical exception did not apply. A full confirmation using eleven scores per workload passed **all 54 metrics** at the same thresholds. Splay scored 5,892 and 5,867 (−0.4%), and its fixed-iteration counts were 664,628,669 and 664,629,160. The largest instruction increase across the six workloads was 0.019%.
 
 ## Dictionary misses on maps with local keys
 
@@ -523,7 +523,7 @@ The summary and second offset add **8 bytes per allocated Interner**, from 48 to
 
 ### Page-thread instruction measurements
 
-The ignored Rust test `realms::tests::name_workloads::dictionary_miss_instructions` creates a Browser Store through the embedding API. One script sets up the receiver and long computed keys. A later script defines the reader. Each timed call checks its sum across 16,384 iterations. The table reports the median of three warmed calls, rounded to retired user instructions per iteration on CPU 2. The native run compiles the reader eagerly. The interpreter run sets `FERROSCRIPT_TIER_THRESHOLD=inf`. The test checks the guest interpreter-entry counter in both modes. Absolute counts include the JavaScript loop and differ from the embedder's harness.
+The ignored Rust test `realms::tests::name_workloads::dictionary_miss_instructions` creates a Browser Store through the embedding API. One script sets up the receiver and long computed keys. A later script defines the reader. Each timed call checks its sum across 16,384 iterations. The table reports the median of three warmed calls, rounded to retired user instructions per iteration on CPU 2. The native run compiles the reader eagerly. The interpreter run sets `OFFSCRIPT_TIER_THRESHOLD=inf`. The test checks the guest interpreter-entry counter in both modes. Absolute counts include the JavaScript loop and differ from the embedder's harness.
 
 Each cell gives **pre-47918e79 / accepted admission / current**. The first two engines are `500fd3531` and `b5615bbf` with the same measurement harness. Zero local keys is the control. The other receivers have one, eight or 100 distinct keys beginning with 65 copies of `x`. The inherited column calls an Object.prototype method. The own-test column calls the receiver's inherited `hasOwnProperty` directly. The hit column reads the existing `present` field.
 
@@ -563,7 +563,7 @@ One call reads 512 distinct prebuilt dictionaries, once each. A separate batch w
 
 For a single key, the first native `absentField` read still cost 141 instructions more than on the engine predating late-name lookup. It saved 181 against the accepted admission branch. That first read checks the summary and records the proof. The repeated read was cheaper than either baseline. When both prefix units match, the first read can still need the sorted length table and an integer-key probe. The second pass cost the same for all three spellings.
 
-To repeat the instruction study, run `scripts/agent-cargo.sh test --lib -- dictionary_miss_instructions --ignored --nocapture` once with the tier threshold unset and once with `FERROSCRIPT_TIER_THRESHOLD=inf`.
+To repeat the instruction study, run `scripts/agent-cargo.sh test --lib -- dictionary_miss_instructions --ignored --nocapture` once with the tier threshold unset and once with `OFFSCRIPT_TIER_THRESHOLD=inf`.
 
 The active embedding regression `cached_dictionary_misses_survive_new_keys_and_prototype_changes` covers repeated absence, later own definitions, inherited values and shadowing, deletion, a late exact match, global properties, an unpaired surrogate and a typed-array length override. The repository measures hardware instructions in ignored tests because execution profiles and host CPUs affect absolute counts.
 
@@ -573,4 +573,4 @@ The empty Browser instance used 20,992 live GC bytes and 720,896 linear-memory b
 
 The JavaScript regressions passed all 906 cases, the library passed all 707 active tests, and the CLI passed all 29. Both interpreter corpus runs passed all 1,812 cases with encoder checks enabled. Threshold 2 recorded 132,360 interpreter entries and 9,654 compilations. The interpreter-only run recorded 26,807,617 entries and zero compilations.
 
-The gate passed all 54 metrics against the supplied `main-47918e79-ferroscript`, with eleven scores per workload, a 5% score budget and a 15% compile budget. RayTrace had the largest fixed-iteration instruction increase, 0.058%. Scores ranged from −1.2% on DeltaBlue to +1.8% on Richards. Each emitted Wasm file grew by 2,077 bytes against that reference, which also predates the accepted admission change.
+The gate passed all 54 metrics against the supplied `main-47918e79-offscript`, with eleven scores per workload, a 5% score budget and a 15% compile budget. RayTrace had the largest fixed-iteration instruction increase, 0.058%. Scores ranged from −1.2% on DeltaBlue to +1.8% on Richards. Each emitted Wasm file grew by 2,077 bytes against that reference, which also predates the accepted admission change.

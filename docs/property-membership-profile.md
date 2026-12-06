@@ -23,7 +23,7 @@ check, not a measure of runtime memory.
 To run the after probe from the commit containing this file:
 
 ```sh
-RUSTC_WRAPPER= CARGO_BUILD_JOBS=8 CARGO_TARGET_DIR=/tmp/ferro-membership-after \
+RUSTC_WRAPPER= CARGO_BUILD_JOBS=8 CARGO_TARGET_DIR=/tmp/offscript-membership-after \
   NIX_HARDENING_ENABLE='' scripts/cargo.sh test --locked --lib \
   membership_allocation_probe::measure -- --ignored --nocapture
 ```
@@ -31,12 +31,12 @@ RUSTC_WRAPPER= CARGO_BUILD_JOBS=8 CARGO_TARGET_DIR=/tmp/ferro-membership-after \
 To run the same diagnostic on the before revision:
 
 ```sh
-git worktree add --detach /tmp/ferro-membership-before 7a4877a
-git diff 7a4877a HEAD -- src/host.rs > /tmp/ferro-membership-probe.patch
-git -C /tmp/ferro-membership-before apply /tmp/ferro-membership-probe.patch
-cd /tmp/ferro-membership-before
+git worktree add --detach /tmp/offscript-membership-before 7a4877a
+git diff 7a4877a HEAD -- src/host.rs > /tmp/offscript-membership-probe.patch
+git -C /tmp/offscript-membership-before apply /tmp/offscript-membership-probe.patch
+cd /tmp/offscript-membership-before
 touch vendor/jawsm/src/lib.rs vendor/jawsm/src/wasm.rs src/host.rs
-RUSTC_WRAPPER= CARGO_BUILD_JOBS=8 CARGO_TARGET_DIR=/tmp/ferro-membership-before-target \
+RUSTC_WRAPPER= CARGO_BUILD_JOBS=8 CARGO_TARGET_DIR=/tmp/offscript-membership-before-target \
   NIX_HARDENING_ENABLE='' scripts/cargo.sh test --locked --lib \
   membership_allocation_probe::measure -- --ignored --nocapture
 ```

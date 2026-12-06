@@ -2,7 +2,7 @@
 
 #[test]
 fn wasm_json_string_helpers_match_fallback_including_errors_and_utf16() {
-    let artifact = ferroscript::http::compile_http(r#"
+    let artifact = offscript::http::compile_http(r#"
         var nativeQuote = __es.json_quote, nativeString = __es.json_string;
         var quoteCalls = 0, stringCalls = 0;
         function countedQuote(text) { quoteCalls++; return nativeQuote(text); }
@@ -44,7 +44,7 @@ fn wasm_json_string_helpers_match_fallback_including_errors_and_utf16() {
         print('JSON strings ok');
     "#).unwrap();
     assert_eq!(
-        ferroscript::execute_javascript(&artifact.wasm).unwrap(),
+        offscript::execute_javascript(&artifact.wasm).unwrap(),
         "JSON strings ok\n"
     );
 }

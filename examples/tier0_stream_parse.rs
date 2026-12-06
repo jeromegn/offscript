@@ -8,7 +8,7 @@ use oxc_parser::{Parser, StatementEvent};
 use oxc_span::SourceType;
 use std::time::Instant;
 
-fn main() -> Result<()> { ferroscript::with_guest_stack(run) }
+fn main() -> Result<()> { offscript::with_guest_stack(run) }
 
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();

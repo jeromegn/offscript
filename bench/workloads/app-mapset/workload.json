@@ -6,5 +6,5 @@
   "parts": [
     "bench.js"
   ],
-  "notes": "QuickJS-NG (bowser build and stock) Map/Set with sequential small-integer keys is slow: about 1-2 us per has/get/add for 500-8000 keys vs 0.1 us for string keys (so the int-keyed graph sections dominate QuickJS time); the sizes here were reduced for that reason. Ferroscript is the opposite: int-key BFS/DFS/Dijkstra are on par with QuickJS (1.1-1.6x), but string-keyed Map code is much slower (3 iterations summed, ms, Ferro vs QJS): word counting 450 vs 32, Kahn sort over string names 98 vs 8 (uses Array.prototype.shift), LRU 528 vs 66, set algebra 324 vs 60, memo with string keys 52 vs 6."
+  "notes": "QuickJS-NG (bowser build and stock) Map/Set with sequential small-integer keys is slow: about 1-2 us per has/get/add for 500-8000 keys vs 0.1 us for string keys (so the int-keyed graph sections dominate QuickJS time); the sizes here were reduced for that reason. Offscript is the opposite: int-key BFS/DFS/Dijkstra are on par with QuickJS (1.1-1.6x), but string-keyed Map code is much slower (3 iterations summed, ms, Offscript vs QJS): word counting 450 vs 32, Kahn sort over string names 98 vs 8 (uses Array.prototype.shift), LRU 528 vs 66, set algebra 324 vs 60, memo with string keys 52 vs 6."
 }

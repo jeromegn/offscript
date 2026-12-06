@@ -3,10 +3,10 @@
 
 regress generates its Unicode tables as `[Interval; N]` constants (8 bytes per
 range) and emoji sequence tables as `&[&[u32]]` (a slice header per sequence
-plus 4 bytes per code point). Every compiled Ferroscript program embeds the
+plus 4 bytes per code point). Every compiled Offscript program embeds the
 engine, so these tables dominate its fixed size. This script replaces them with
 byte strings decoded on first use by `crate::packed` (see vendor/regress/
-FERROSCRIPT.md):
+OFFSCRIPT.md):
 
 - ranges: LEB128 of the gap from the previous range's end, then of the length;
 - sequences: front coding against the previous sequence (shared prefix

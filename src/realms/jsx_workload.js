@@ -3,7 +3,7 @@ var jsxStudy = (() => {
     const own = Object.prototype.hasOwnProperty;
     const reserved = {key:1, ref:1, __source:1, __self:1};
     const kind = {defaultProps:{caption:"card"}};
-    const marker = Symbol.for("ferroscript.test.element");
+    const marker = Symbol.for("offscript.test.element");
     const owner = {current:null};
     const inputs = [], nodes = [], output = new Array(128);
     for (let i = 0; i < 100; ++i) {

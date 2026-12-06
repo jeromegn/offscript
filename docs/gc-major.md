@@ -18,13 +18,13 @@ less than 75% of the free bytes (`SWEEP_MIN_USABLE_PERCENT`).
 one), carving objects over 4 KiB. `MarkCompactHeap::holes` exists between a
 sweep and the next compaction. Growth uses the marked bytes.
 
-**Knobs** (read once per process): `FERROSCRIPT_GC_SWEEP=0` never sweeps;
+**Knobs** (read once per process): `OFFSCRIPT_GC_SWEEP=0` never sweeps;
 `=1` (stress) sweeps whenever allowed, stops the nursery after every minor
 collection and marks every swept heap incrementally in 16 KiB slices,
-deferring every seventh object; `FERROSCRIPT_GC_MIN_HOLE=BYTES` (stress: 16);
-`FERROSCRIPT_GC_LOG=1` prints a `FERROSCRIPT_GC_FULL` line per full
+deferring every seventh object; `OFFSCRIPT_GC_MIN_HOLE=BYTES` (stress: 16);
+`OFFSCRIPT_GC_LOG=1` prints a `OFFSCRIPT_GC_FULL` line per full
 collection (kind, incremental, live bytes, time), `=2` also a
-`FERROSCRIPT_GC_PAUSE` line per pause; `FERROSCRIPT_TIMINGS=1` prints the
+`OFFSCRIPT_GC_PAUSE` line per pause; `OFFSCRIPT_TIMINGS=1` prints the
 counters of `statistics()`.
 
 ## Step 2: back off nursery retries (implemented)
@@ -35,14 +35,14 @@ to 32 (`Nursery::note_full`); a retry that keeps the nursery resets it.
 
 ## Step 3: incremental marking (implemented, opt-in)
 
-`FERROSCRIPT_GC_INCREMENTAL=1` marks a swept generational heap that kept at
+`OFFSCRIPT_GC_INCREMENTAL=1` marks a swept generational heap that kept at
 least 4 MiB incrementally; off by default (below). Code: `IncrementalMark`,
 `StartMarking`, `mark_slice`, `finish_incremental_marking`.
 
 - **Trigger**: the space's end is capped 256 KiB (`SLICE_BYTES`) above the
   bump pointer so compiled code takes the slow path. Marking starts when the
   free space left is a fifth of what the sweep freed (`MARK_START_DIVISOR`,
-  `FERROSCRIPT_GC_MARK_START=N`), or `2 * live / 8 + 8 slices` if more, by
+  `OFFSCRIPT_GC_MARK_START=N`), or `2 * live / 8 + 8 slices` if more, by
   setting `collect_due` (the next `gc_alloc_raw` libcall collects first).
 - **Start**: clear the cards, mark the roots (object-start bitmap `starts`).
 - **Slices**, one per 256 KiB allocated: mark and queue the objects
@@ -59,7 +59,7 @@ least 4 MiB incrementally; off by default (below). Code: `IncrementalMark`,
   space of at least `GROWTH_STOP_MIN_OLD`, 16 MiB), incremental only: a
   stopping nursery becomes a swept heap so the next full collection can mark
   incrementally, instead of 45 to 88 ms compactions in splay's setup.
-- `FERROSCRIPT_GC_VERIFY=1` re-marks from the roots after each incremental
+- `OFFSCRIPT_GC_VERIFY=1` re-marks from the roots after each incremental
   marking and fails (`WasmtimeBug`) on a missed live object.
 
 Splay fixed, locked: incremental +13% instructions, RMS 48-50k to 26-28k.
@@ -118,9 +118,9 @@ fixed -7.6% instructions. Only splay sweeps among the Zoo programs.
 
 ## Correctness checks
 
-Default, `FERROSCRIPT_GC_SWEEP=1` (stress; also with
-`FERROSCRIPT_GC_MIN_HOLE=16`) and `FERROSCRIPT_GC_INCREMENTAL=1`, each with
-`FERROSCRIPT_GC_VERIFY=1`: the Zoo's 15 programs (each verifies its result;
+Default, `OFFSCRIPT_GC_SWEEP=1` (stress; also with
+`OFFSCRIPT_GC_MIN_HOLE=16`) and `OFFSCRIPT_GC_INCREMENTAL=1`, each with
+`OFFSCRIPT_GC_VERIFY=1`: the Zoo's 15 programs (each verifies its result;
 rerun for every marking change, target/gcm/stress.sh), tests/js 620/620
 under stress and `cargo test --lib` 474 passed (step 6).
 
@@ -144,7 +144,7 @@ under stress and `cargo test --lib` 474 passed (step 6).
   and 12k minors promoting 3.6 GB in all; GC about 13% of cycles. Its peak
   RSS varies 81 to 248 MB between runs of one binary while the GC heap
   stays at 16 MiB: outside the GC heap, not attributed.
-- `FERROSCRIPT_GC_MIN_HOLE` 256 to 2048 on splay: 26 instead of 27 full
+- `OFFSCRIPT_GC_MIN_HOLE` 256 to 2048 on splay: 26 instead of 27 full
   collections, instructions within run noise (about 1%); left at 4 KiB.
 - Vendored wasmtime's unit tests cannot run (`cargo test -p wasmtime`: not
   a workspace member); target/gcm/ut extracts the bitmap helpers and their
@@ -157,8 +157,8 @@ under stress and `cargo test --lib` 474 passed (step 6).
   `Marker::drain` 22%, `slide_popcnt` 3.7%, `fs_string_write` (Wasm) 23%;
   out-of-line trace infos are not hot. Marking is the remaining cost (26
   full collections over 84 MB live in a 256 MiB heap).
-- `FERROSCRIPT_GC_PREFETCH_MIN=BYTES` sets the prefetching threshold
-  (`FERROSCRIPT_GC_PREFETCH=0` disables it); binarytrees (81 MB) is +0.2%
+- `OFFSCRIPT_GC_PREFETCH_MIN=BYTES` sets the prefetching threshold
+  (`OFFSCRIPT_GC_PREFETCH=0` disables it); binarytrees (81 MB) is +0.2%
   instructions with it, so 128 MiB stays.
 - Building: `scripts/agent-cargo.sh build --release` fails (it adds
   `--profile test262`); use `scripts/cargo.sh build --release --locked

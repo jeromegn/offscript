@@ -1,6 +1,6 @@
 // Integration coverage for the String wrapper methods and exact BigInt/Number
 // comparison added after this branch's bbddaaf base. Run on the merged tree.
-use ferroscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
+use offscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
 
 #[test]
 fn frozen_string_and_bigint_wrappers_preserve_primitive_values() {

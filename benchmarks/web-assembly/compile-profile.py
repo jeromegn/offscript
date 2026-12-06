@@ -11,8 +11,8 @@ p.add_argument('--count',type=int,default=30);p.add_argument('--period',type=int
 a=p.parse_args();out=Path(a.out).resolve();out.mkdir(parents=True,exist_ok=True)
 binary=Path(a.binary).resolve();source=Path(a.input).read_text().split('const start=performance.now();')[0]
 driver=out/'compile.js';driver.write_text(source+'for(let round=0;round<'+str(a.count)+';round++)new WebAssembly.Module(bytes);console.log("COMPILED");\n')
-env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(out/'cache'),RAYON_NUM_THREADS='1',FERROSCRIPT_WASM_TRACE='1')
-for key in ['FERROSCRIPT_TIER_THRESHOLD','FERROSCRIPT_LAZY']:env.pop(key,None)
+env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(out/'cache'),RAYON_NUM_THREADS='1',OFFSCRIPT_WASM_TRACE='1')
+for key in ['OFFSCRIPT_TIER_THRESHOLD','OFFSCRIPT_LAZY']:env.pop(key,None)
 scope=['systemd-run','--user','--scope','-q','-p','MemoryMax=24G','-p','MemorySwapMax=0','--','timeout','300','taskset','-c',a.cpu]
 cmd=[str(binary),'run',str(driver)]
 with(out/'warm.log').open('w')as log:subprocess.run(scope+cmd,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)

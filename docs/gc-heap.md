@@ -4,7 +4,7 @@ Lane: perf-gc. Status: implemented (collector loop, lazy builtin metadata,
 proportional heap growth); measured against trunk `3662c9d`.
 
 This note describes Wasmtime 50's copying (Cheney semi-space) collector, which
-was Ferroscript's only collector when it was written. Every collection copies
+was Offscript's only collector when it was written. Every collection copies
 the whole live set, including the runtime's own built-in objects, into the
 other half of the heap. This note covers what that cost, what changed, and
 what is left.
@@ -13,8 +13,8 @@ what is left.
 (a quarter of smaller heaps) with card marking over a mark-compact old space
 without a copy reserve (`Collector::Generational`; docs/gc-generational.md,
 which also measures all three collectors). The copying collector (this note)
-and the mark-compact collector alone stay selectable: `FERROSCRIPT_GC=copying`
-or `FERROSCRIPT_GC=mark-compact` for `runtime_config()` and the CLI, or
+and the mark-compact collector alone stay selectable: `OFFSCRIPT_GC=copying`
+or `OFFSCRIPT_GC=mark-compact` for `runtime_config()` and the CLI, or
 `Config::collector`. The collector loop, the object layout, proportional
 growth and the reference-array `memmove` below apply to all three (the
 generational collector marks the destination's cards after the `memmove`);
@@ -22,7 +22,7 @@ the measurements here are the copying collector's.
 
 ## Measuring
 
-`FERROSCRIPT_TIMINGS=1 ferroscript run …` now prints one more line after the
+`OFFSCRIPT_TIMINGS=1 offscript run …` now prints one more line after the
 run, from the vendored collector's event counters (enabled before the runtime
 is instantiated, so start-up collections count):
 
@@ -43,15 +43,15 @@ user-space instructions of N iterations minus zero (as the gate counts them),
 collections, copied bytes, collector time, heap capacity and resident size:
 
 ```sh
-bench/gc/run.py --ferro target/test262/ferroscript [--ferro OTHER] [--gc-heap-mib 8] [--zoo] [NAME ...]
+bench/gc/run.py --offscript target/test262/offscript [--offscript OTHER] [--gc-heap-mib 8] [--zoo] [NAME ...]
 ```
 
 `host::gc_census_probe` (an ignored unit test) prints the live heap by Wasm
-type after a full collection, and with `FERROSCRIPT_CENSUS_SITES=1` the
+type after a full collection, and with `OFFSCRIPT_CENSUS_SITES=1` the
 allocations of the whole run by function and type:
 
 ```sh
-FERROSCRIPT_CENSUS_SOURCE=script.js [FERROSCRIPT_CENSUS_SITES=1] \
+OFFSCRIPT_CENSUS_SOURCE=script.js [OFFSCRIPT_CENSUS_SITES=1] \
   scripts/agent-cargo.sh test --lib -- gc_census_probe --ignored --nocapture
 ```
 
@@ -92,7 +92,7 @@ space, forwarding references non-null. A failed check is a `WasmtimeBug`
 error, as before. Objects of up to 64 bytes are copied in 16-byte chunks,
 larger ones with `copy_nonoverlapping` (the two spaces never overlap). Roots go
 through the same forwarding code. Recorded as a section of
-`vendor/wasmtime/ferroscript.patch`.
+`vendor/wasmtime/offscript.patch`.
 
 ### 2. Builtin metadata on demand (runtime)
 
@@ -129,7 +129,7 @@ the heap is four to eight times the live set. `Store::set_gc_heap_growth_target`
 reserve uses the given share of it, by at least a quarter of the current size
 and the failed allocation. When to grow is unchanged.
 `host::configure_gc_heap` sets 33% (`GC_HEAP_GROWTH_TARGET_PERCENT`: each
-semi-space three times the live set) on the stores Ferroscript creates for
+semi-space three times the live set) on the stores Offscript creates for
 scripts: `run`, the test and benchmark harnesses and the REPL. It is exported
 for embedders. HTTP sessions keep their own tuned policy (65% above 8 MiB).
 
@@ -292,7 +292,7 @@ shipping configuration: no variant regressed against the trunk statuses.
 
 ## Allocation: what the profiles show
 
-`FERROSCRIPT_CENSUS_SITES` over the Zoo drivers (setup plus the gate's
+`OFFSCRIPT_CENSUS_SITES` over the Zoo drivers (setup plus the gate's
 iterations), allocations by site:
 
 | Workload | Allocations | Largest sites |
@@ -361,10 +361,10 @@ Wasmtime compiles `array.copy` between arrays of GC references as a loop
 that reads and writes each element through the collector's barriers, about
 8 instructions per element and 40 per copy on x86-64, because a collector
 with barriers needs them (an upstream FIXME). The copying collector, the only
-one Ferroscript builds, reads and writes references as plain 32-bit loads and
+one Offscript builds, reads and writes references as plain 32-bit loads and
 stores, and nothing in a copy can collect. The vendored translator
-(`vendor/wasmtime-internal-cranelift`, `ferroscript.patch` and
-`ferroscript-provenance.json` beside it) therefore copies references between
+(`vendor/wasmtime-internal-cranelift`, `offscript.patch` and
+`offscript-provenance.json` beside it) therefore copies references between
 two GC arrays as `memmove` under the copying and null collectors: a constant
 length takes the inline copy or the libcall as scalar arrays do; otherwise a
 copy of up to four references keeps the loop (the libcall's fixed cost is

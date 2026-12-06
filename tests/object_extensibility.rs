@@ -1,4 +1,4 @@
-use ferroscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
+use offscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
 
 #[test]
 fn extensibility_controls_ordinary_exotic_and_collection_objects() {
@@ -97,7 +97,7 @@ fn extensibility_controls_ordinary_exotic_and_collection_objects() {
 
 #[test]
 fn global_declarations_respect_nonextensibility_at_script_boundaries() {
-    use ferroscript::conformance::{self, Request};
+    use offscript::conformance::{self, Request};
     fn run(harness: &str, source: &str) -> conformance::Outcome {
         let request = Request {
             source: source.into(),

@@ -120,21 +120,21 @@ impl ParamKind {
 
 /// String facts (kind-first string truthiness, -0.8% instructions on a
 /// string-parameter microbenchmark) are opt-in with
-/// `FERROSCRIPT_PARAM_STRING_FACTS=1`: `dynamic`'s snapshot test still pins
+/// `OFFSCRIPT_PARAM_STRING_FACTS=1`: `dynamic`'s snapshot test still pins
 /// string-only feedback to the plain cache bucket (non-code-affecting).
 pub(crate) fn string_facts() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        std::env::var_os("FERROSCRIPT_PARAM_STRING_FACTS").is_some_and(|v| v == "1")
+        std::env::var_os("OFFSCRIPT_PARAM_STRING_FACTS").is_some_and(|v| v == "1")
     })
 }
 
-/// `FERROSCRIPT_PARAM_VALUE_FACTS=0` keeps only the numeric facts (for
+/// `OFFSCRIPT_PARAM_VALUE_FACTS=0` keeps only the numeric facts (for
 /// measurements); the hint digests then match a build without them.
 pub(crate) fn value_facts() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        std::env::var_os("FERROSCRIPT_PARAM_VALUE_FACTS").is_none_or(|v| v != "0")
+        std::env::var_os("OFFSCRIPT_PARAM_VALUE_FACTS").is_none_or(|v| v != "0")
     })
 }
 
@@ -160,7 +160,7 @@ pub(crate) fn numeric_hint_count(table: &ScriptTable) -> u32 {
 pub(crate) fn enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        std::env::var_os("FERROSCRIPT_PARAM_FEEDBACK").is_none_or(|v| v != "0")
+        std::env::var_os("OFFSCRIPT_PARAM_FEEDBACK").is_none_or(|v| v != "0")
     })
 }
 
@@ -170,13 +170,13 @@ pub(crate) fn collecting() -> bool {
     static COLLECTING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *COLLECTING.get_or_init(|| {
         enabled()
-            && std::env::var_os("FERROSCRIPT_TIER_THRESHOLD").is_none_or(|v| v != "inf")
+            && std::env::var_os("OFFSCRIPT_TIER_THRESHOLD").is_none_or(|v| v != "inf")
     })
 }
 
 pub(crate) fn stats() -> bool {
     static STATS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *STATS.get_or_init(|| std::env::var_os("FERROSCRIPT_PARAM_FEEDBACK_STATS").is_some())
+    *STATS.get_or_init(|| std::env::var_os("OFFSCRIPT_PARAM_FEEDBACK_STATS").is_some())
 }
 
 pub(crate) fn cache_tag() -> &'static str {

@@ -164,7 +164,7 @@ pub fn bounds_check_and_compute_addr(
     }
 }
 
-/// Ferroscript: when every access at a 32-bit index into `heap` needs no
+/// Offscript: when every access at a 32-bit index into `heap` needs no
 /// explicit bounds check (the condition under which
 /// `bounds_check_field_access` elides one), how far past 4 GiB the
 /// reservation and guard region extend: an access of `size` bytes at any
@@ -187,7 +187,7 @@ pub(crate) fn index_space_slack(env: &mut FuncEnvironment<'_>, heap: &HeapData) 
     (memory_tunables.reservation() + memory_tunables.guard_size()).checked_sub(1 << 32)
 }
 
-/// Ferroscript: `value`'s constant, if an `iconst` defines it.
+/// Offscript: `value`'s constant, if an `iconst` defines it.
 pub(crate) fn constant_u32(func: &ir::Function, value: ir::Value) -> Option<u32> {
     let inst = func.dfg.value_def(value).inst()?;
     match func.dfg.insts[inst] {

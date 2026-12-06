@@ -616,9 +616,9 @@ impl ExnRef {
         exnref.read_field(store, &layout, field_ty.element_type(), index)
     }
 
-    /// Ferroscript's private traced JS-wrapper identity edge. Not a Wasm field.
+    /// Offscript's private traced JS-wrapper identity edge. Not a Wasm field.
     #[doc(hidden)]
-    pub fn ferroscript_wrapper(&self,mut store:impl AsContextMut)->Result<Option<Rooted<crate::AnyRef>>> {
+    pub fn offscript_wrapper(&self,mut store:impl AsContextMut)->Result<Option<Rooted<crate::AnyRef>>> {
         let mut store=AutoAssertNoGc::new(store.as_context_mut().0);
         let offset=self.layout(&store)?.fields.last().unwrap().offset;
         let exn=self.exnref(&store)?.unchecked_copy();
@@ -627,7 +627,7 @@ impl ExnRef {
     }
     /// Set the private identity edge, using the collector's full write barrier.
     #[doc(hidden)]
-    pub fn ferroscript_set_wrapper(&self,mut store:impl AsContextMut,value:Option<Rooted<crate::AnyRef>>)->Result<()> {
+    pub fn offscript_set_wrapper(&self,mut store:impl AsContextMut,value:Option<Rooted<crate::AnyRef>>)->Result<()> {
         let mut store=AutoAssertNoGc::new(store.as_context_mut().0);
         let offset=self.layout(&store)?.fields.last().unwrap().offset;
         let exn=self.exnref(&store)?.unchecked_copy();

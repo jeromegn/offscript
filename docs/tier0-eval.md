@@ -210,29 +210,29 @@ described above (all paths relative to this worktree):
 ```sh
 mkdir -p target/tier0-eval/scratch
 export TMPDIR="$PWD/target/tier0-eval/scratch"
-export FERROSCRIPT_CACHE_DIR="$PWD/target/tier0-eval/check-cache"
-scripts/agent-cargo.sh build --bin ferroscript --example tier0_eval
+export OFFSCRIPT_CACHE_DIR="$PWD/target/tier0-eval/check-cache"
+scripts/agent-cargo.sh build --bin offscript --example tier0_eval
 scripts/build-quickjs-ng.sh
 # The differential lane's existing tool is not yet on main.
 git show c4952cd5:scripts/differential.py > target/tier0-eval/differential.py
-python3 bench/tier0/eval.py --cli target/test262/ferroscript \
-  --baseline target/tier0-eval/baseline-ferroscript \
+python3 bench/tier0/eval.py --cli target/test262/offscript \
+  --baseline target/tier0-eval/baseline-offscript \
   --probe target/test262/examples/tier0_eval --qjs target/tools/quickjs-ng/qjs \
   --differential target/tier0-eval/differential.py \
   --botguard-body target/tier0-eval/botguard-body.js \
   --work target/tier0-eval/perf --cpu 10 --repetitions 3 --iterations 100000
-FERROSCRIPT_TIER_THRESHOLD=inf scripts/agent-cargo.sh test --lib -- tier0_js_corpus --ignored --nocapture
-FERROSCRIPT_TIER_THRESHOLD=2 scripts/agent-cargo.sh test --lib -- tier0_js_corpus --ignored --nocapture
+OFFSCRIPT_TIER_THRESHOLD=inf scripts/agent-cargo.sh test --lib -- tier0_js_corpus --ignored --nocapture
+OFFSCRIPT_TIER_THRESHOLD=2 scripts/agent-cargo.sh test --lib -- tier0_js_corpus --ignored --nocapture
 scripts/agent-cargo.sh test --lib -- dynamic::tests::eval_expression --nocapture
-FERROSCRIPT_TIER_THRESHOLD=2 FERROSCRIPT_AGENT_TEST_OPTIMIZED=1 \
+OFFSCRIPT_TIER_THRESHOLD=2 OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 \
   scripts/agent-test262.sh --path language/eval-code --path built-ins/eval \
   --path built-ins/Function --path language/expressions/call
-# Repeat that selection without FERROSCRIPT_TIER_THRESHOLD for off comparison.
+# Repeat that selection without OFFSCRIPT_TIER_THRESHOLD for off comparison.
 # Build the release Zoo example under the shared slot and resource limits:
 CARGO_BUILD_JOBS=4 flock /data/ferro-agents/slots/build.0 \
   systemd-run --user --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 \
   taskset -c 0,1,4-17,20-31 scripts/agent-cargo.sh rustc --release --example tier0_steady
-TIER0_STEADY_WARMUPS=3 FERROSCRIPT_COMPILER_THREADS=1 RAYON_NUM_THREADS=1 \
+TIER0_STEADY_WARMUPS=3 OFFSCRIPT_COMPILER_THREADS=1 RAYON_NUM_THREADS=1 \
   python3 bench/tier0/steady.py --probe target/release/examples/tier0_steady \
   --cpu 10 --repetitions 3 --output target/tier0-eval/zoo/results.json
 ```
@@ -724,7 +724,7 @@ intentionally retain their caller Scope. No resident-memory reduction is claimed
 Final checks on production source `2e99a2a5`:
 
 - JS corpus, both compiler configurations: **718/718 at infinity**, with
-  `FERROSCRIPT_CHECK_ENCODE=1`, 4,810,064 entries / zero compiles; **718/718 at 2**,
+  `OFFSCRIPT_CHECK_ENCODE=1`, 4,810,064 entries / zero compiles; **718/718 at 2**,
   7,527 entries / 3,479 compiles. Raw instruction additions use `flat_body`.
 - Targeted Test262 directories: eval-code, eval, Function, GeneratorFunction,
   AsyncFunction, AsyncGeneratorFunction, call expressions and typeof. Shipping
@@ -831,7 +831,7 @@ not new eval features. Final gates are rerun after both corrections.
 
 Production source `f71a0321` passes the complete linked JS corpus in both
 compiler configurations: **724/724 at infinity**, with
-`FERROSCRIPT_CHECK_ENCODE=1`, **4,810,684 entries / zero compilations**;
+`OFFSCRIPT_CHECK_ENCODE=1`, **4,810,684 entries / zero compilations**;
 **724/724 at 2**, **7,696 entries / 3,523 compilations**. Every case leaves an
 empty interpreter register window. The expanded eval-release fixture and new
 mixed-recipe fixture also match QuickJS-NG's exact stdout.
@@ -985,8 +985,8 @@ wrapper and scratch stays within this worktree. No runner, gate, script or other
 worktree changes are part of the repair.
 
 The full ordinary suite passes **724/724** variants with
-`FERROSCRIPT_JS_VARIANTS=default,unoptimized`. The complete linked corpus at
-infinity passes **724/724**, with `FERROSCRIPT_CHECK_ENCODE=1`, **4,810,566
+`OFFSCRIPT_JS_VARIANTS=default,unoptimized`. The complete linked corpus at
+infinity passes **724/724**, with `OFFSCRIPT_CHECK_ENCODE=1`, **4,810,566
 interpreter entries / zero compilations**. All per-case register windows are
 empty. `scripts/agents.py check --path .` and `git diff --check` pass.
 The full linked corpus at threshold 2 also passes **724/724**, with **7,687

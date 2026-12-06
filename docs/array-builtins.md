@@ -17,7 +17,7 @@ Regressions: `tests/js/array-dense-methods.js`, `undefined-reads.js`,
 
 The benchmark lane's profile of `micro-array-callbacks` had `variablemap_get`
 at 44% and `app-proxy` at 31%. Profiled per method on trunk `0999f53` (release
-build, `FERROSCRIPT_PERF_MAP=1`), only `sort` had it (39% of samples; forEach
+build, `OFFSCRIPT_PERF_MAP=1`), only `sort` had it (39% of samples; forEach
 and reduce under 1.5%): the prelude's helpers were already closure bindings in
 slots. The lookups were of `undefined`. It is an identifier, so every read was
 `get_variable(scope, "undefined")`: a walk through each enclosing scope, then

@@ -10,17 +10,17 @@ Local changes:
   split declaration initializers incorrectly during JAWSM's hoisting pass.
   JavaScript regression coverage lives in `tests/bitwise.rs`.
 - Add fixed typed function tables, active element initialization, and
-  `call_indirect`, including its argument/index stack effects. Ferroscript's
+  `call_indirect`, including its argument/index stack effects. Offscript's
   function-table pass uses these after the original lowering passes.
 - `WatModule::data_hints`, `raw_hints` and `add_raw_data_hinted`: place a
   string or raw data at the address an earlier version of a unit gave the
-  same bytes (`data_hint_key`), each address at most once, for Ferroscript's
+  same bytes (`data_hint_key`), each address at most once, for Offscript's
   layout records (docs/compile-reuse.md). Unset, nothing changes.
 - `Name` shares immutable IR names with bounded thread-local interning and
   textual ordering/hashing across workers. Instructions, declarations and
   local analysis can clone names without copying bytes. Global declarations
   keep their String API for adapter compatibility; external text and layout
-  serialization remain strings. See `docs/interned-names.md` in Ferroscript.
+  serialization remain strings. See `docs/interned-names.md` in Offscript.
   The optional host-side `tokens` feature supports the procedural macro.
 - Add `WatModule::reference_tables` for bounded collector-visible `anyref`
   scratch tables. They are printed in deterministic name order after the code

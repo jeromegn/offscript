@@ -395,7 +395,7 @@ pub unsafe trait GcHeap: 'static + Send + Sync {
         Ok(Vec::new())
     }
 
-    /// Ferroscript: call `visit` with the heap index and type of every object
+    /// Offscript: call `visit` with the heap index and type of every object
     /// in the active space, in address order, and return `true`; return
     /// `false` without visiting anything when this collector cannot walk its
     /// heap. Immediately after a collection these are the live objects; at
@@ -407,7 +407,7 @@ pub unsafe trait GcHeap: 'static + Send + Sync {
         Ok(false)
     }
 
-    /// Ferroscript: forget cached tracing information, because a module that
+    /// Offscript: forget cached tracing information, because a module that
     /// provided some of it is being unregistered. Returns `false` when this
     /// collector caches tracing information it cannot forget.
     fn forget_trace_infos(&mut self) -> bool {
@@ -431,7 +431,7 @@ pub unsafe trait GcHeap: 'static + Send + Sync {
         allocated_bytes
     }
 
-    /// Ferroscript: the bytes the growth heuristics take as the heap's live set
+    /// Offscript: the bytes the growth heuristics take as the heap's live set
     /// after a collection. A generational heap reports the live set of its
     /// last full collection, not what minor collections promoted since, which
     /// includes old garbage that only a full collection frees.
@@ -439,7 +439,7 @@ pub unsafe trait GcHeap: 'static + Send + Sync {
         self.allocated_bytes()
     }
 
-    /// Ferroscript: the host stored a reference into the field at `offset` of
+    /// Offscript: the host stored a reference into the field at `offset` of
     /// `object` (`write_val`). Compiled code marks the card itself; the
     /// generational collector's host writes come through here.
     fn reference_stored(&mut self, _object: &VMGcRef, _offset: u32) {}
@@ -449,13 +449,13 @@ pub unsafe trait GcHeap: 'static + Send + Sync {
     fn prepare_host_root_range(&mut self, _start: u32, _end: u32) -> bool { false }
 
 
-    /// Ferroscript: collector-specific event counters for diagnostics
+    /// Offscript: collector-specific event counters for diagnostics
     /// (`Store::gc_heap_diagnostics`).
     fn statistics(&self) -> Vec<(&'static str, u64)> {
         Vec::new()
     }
 
-    /// Ferroscript: make the next collection a full one. Called for explicit
+    /// Offscript: make the next collection a full one. Called for explicit
     /// collections (`Store::gc`), which are expected to find every
     /// unreachable object; collectors without partial collections ignore it.
     fn request_full_collection(&mut self) {}
@@ -471,7 +471,7 @@ pub unsafe trait GcHeap: 'static + Send + Sync {
         false
     }
 
-    /// Ferroscript: whether the collector asks for a collection at the next
+    /// Offscript: whether the collector asks for a collection at the next
     /// allocation libcall, although the heap has room (the generational
     /// collector starts and finishes incremental marking this way). The
     /// libcall then collects (`StoreOpaque::gc`) before it allocates.
@@ -806,7 +806,7 @@ pub struct GcRootsIter<'a> {
 }
 
 impl GcRootsIter<'_> {
-    /// Ferroscript: start over from the first root, for collectors that
+    /// Offscript: start over from the first root, for collectors that
     /// visit the roots twice (the mark-compact collector marks from them,
     /// then updates them after computing new addresses).
     #[inline]

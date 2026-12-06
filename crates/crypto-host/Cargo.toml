@@ -1,6 +1,6 @@
 # Pure-Rust Web Crypto host services, compiled separately from the engine.
 [package]
-name = "ferroscript-crypto-host"
+name = "offscript-crypto-host"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"

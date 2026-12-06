@@ -2,7 +2,7 @@
 use anyhow::Result;
 pub(crate) const SOURCE: &str = include_str!("web_crypto.js");
 #[cfg(feature = "web-crypto")]
-use ferroscript_crypto_host as host;
+use offscript_crypto_host as host;
 #[cfg(all(feature = "web-crypto", test))]
 #[path = "web_crypto_host.rs"]
 mod host_tests;
@@ -130,7 +130,7 @@ pub(crate) fn configure(
             },
         );
         m.add_export(
-            "ferroscript.crypto.host",
+            "offscript.crypto.host",
             "global",
             "$fs_web_crypto_host_callback",
         );
@@ -236,7 +236,7 @@ pub fn enable<T: 'static>(
     instance: wasmtime::Instance,
 ) -> Result<()> {
     #[cfg(feature = "web-crypto")]
-    if let Some(global) = instance.get_global(&mut *store, "ferroscript.crypto.host") {
+    if let Some(global) = instance.get_global(&mut *store, "offscript.crypto.host") {
         if matches!(global.get(&mut *store), wasmtime::Val::FuncRef(Some(_))) {
             return Ok(());
         }
@@ -374,7 +374,7 @@ mod tests {
         let mut store = wasmtime::Store::new(testing::engine(), crate::host::Host::default());
         let (runtime, unit) =
             crate::units::instantiate(&mut store, &linker, &linked.module, &module).unwrap();
-        if let Some(g) = runtime.get_global(&mut store, "ferroscript.crypto.host") {
+        if let Some(g) = runtime.get_global(&mut store, "offscript.crypto.host") {
             g.set(&mut store, wasmtime::Val::FuncRef(None)).unwrap();
         }
         let run = unit
@@ -418,7 +418,7 @@ mod tests {
                         if on {
                             eprintln!(
                                 "curve table bytes={}",
-                                ferroscript_crypto_host::CURVE_TABLE_BYTES
+                                offscript_crypto_host::CURVE_TABLE_BYTES
                             );
                         }
                     }

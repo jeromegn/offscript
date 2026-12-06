@@ -114,7 +114,7 @@ pub(crate) fn configure(module: &mut WatModule, options: crate::JavascriptOption
     let fetch_enabled=forms && headers(options,variant) && fetch(options,variant) && module.get_function("fs_web_fetch_register").is_some();
     crate::web_builtins::group(module,"fs_web_fetch_",fetch_enabled,FETCH_TEXTS,true);
     if !fetch_enabled {
-        module.imports.retain(|(ns, name, _)| !(ns == "ferroscript:fetch" && name == "integrity"));
+        module.imports.retain(|(ns, name, _)| !(ns == "offscript:fetch" && name == "integrity"));
     }
     if fetch_enabled && options.host_fetch { crate::host_fetch::configure(module, variant == Some(crate::units::Variant::Browser)); }
     if fetch_enabled && module.globals.contains_key("$fs_web_nav_agent") {
@@ -436,9 +436,9 @@ mod tests {
         for name in ["fs_web_form_ctor","fs_web_form_proto","fs_web_form_brand","fs_web_form_iterator_proto","fs_web_form_strings"] { assert!(runtime.get_global(&mut store,&format!("global/{name}")).unwrap().get(&mut store).unwrap_anyref().is_none()); }
     }
     #[test]
-    #[ignore = "diagnostic: set FERROSCRIPT_HEAP_CENSUS to an empty-script CLI cache"]
+    #[ignore = "diagnostic: set OFFSCRIPT_HEAP_CENSUS to an empty-script CLI cache"]
     fn cli_empty_live_heap() {
-        let root=std::path::PathBuf::from(std::env::var("FERROSCRIPT_HEAP_CENSUS").unwrap()).join("runtimes");
+        let root=std::path::PathBuf::from(std::env::var("OFFSCRIPT_HEAP_CENSUS").unwrap()).join("runtimes");
         let paths:Vec<_>=std::fs::read_dir(root).unwrap().map(|p|p.unwrap().path()).collect();
         let runtime=paths.iter().find(|p|p.file_name().unwrap().to_string_lossy().starts_with("runtime-v")&&p.extension().is_some_and(|e|e=="wasm")&&!p.to_string_lossy().contains("tier0-entry")).unwrap();
         let unit=paths.iter().find(|p|p.file_name().unwrap().to_string_lossy().starts_with("unit-v")&&p.extension().is_some_and(|e|e=="wasm")).unwrap();

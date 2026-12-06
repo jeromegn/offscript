@@ -17,7 +17,7 @@ per pass:
   describe `Object.getOwnPropertyDescriptor(held[i], 'id')`
   delete   `delete held[i].id; held[i].id = i`
 
-    bench/objects/shapes.py --ferro target/release/ferroscript [--ferro OTHER] \
+    bench/objects/shapes.py --offscript target/release/offscript [--offscript OTHER] \
         [--layouts 2000] [--objects 20000] [--cpus 8-15] [CASE ...]
 
 `--print LAYOUTS` writes the program (zero rounds) to stdout instead.
@@ -79,7 +79,7 @@ def instructions(command, cpus):
     if cpus:
         command = ['taskset', '-c', cpus] + command
     with tempfile.TemporaryDirectory() as cache, tempfile.NamedTemporaryFile('r', suffix='.csv') as stat:
-        env = dict(os.environ, FERROSCRIPT_CACHE_DIR=cache)
+        env = dict(os.environ, OFFSCRIPT_CACHE_DIR=cache)
         result = subprocess.run(['perf', 'stat', '-x,', '-e', 'instructions:u', '-o', stat.name, '--'] + command,
                                 capture_output=True, text=True, env=env)
         if result.returncode:
@@ -93,7 +93,7 @@ def instructions(command, cpus):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--ferro', action='append', default=[])
+    parser.add_argument('--offscript', action='append', default=[])
     parser.add_argument('--layouts', type=int, default=2000)
     parser.add_argument('--objects', type=int, default=20000)
     parser.add_argument('--rounds', type=int, default=20)
@@ -111,22 +111,22 @@ def main():
         tmp = pathlib.Path(tmp)
 
         def measure(job):
-            case, index, ferro = job
+            case, index, offscript = job
             counts = []
             for rounds in (args.rounds, 0):
                 js = tmp / f'{case}-{rounds}-{index}.js'
                 js.write_text(program(args.layouts, args.objects, case, rounds))
                 wasm = js.with_suffix('.wasm')
-                subprocess.run([ferro, 'compile', str(js), '-o', str(wasm)], check=True, capture_output=True)
-                counts.append(instructions([ferro, 'run', str(wasm), '--gc-heap-mib', str(args.gc_heap_mib)], args.cpus))
+                subprocess.run([offscript, 'compile', str(js), '-o', str(wasm)], check=True, capture_output=True)
+                counts.append(instructions([offscript, 'run', str(wasm), '--gc-heap-mib', str(args.gc_heap_mib)], args.cpus))
             return (counts[0] - counts[1]) / (args.rounds * args.objects)
 
-        jobs = [(case, index, ferro) for case in cases for index, ferro in enumerate(args.ferro)]
+        jobs = [(case, index, offscript) for case in cases for index, offscript in enumerate(args.offscript)]
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
             results = iter(pool.map(measure, jobs))
-            print(f'{"case":10} ' + ' '.join(f'{pathlib.Path(f).name[-24:]:>24}' for f in args.ferro))
+            print(f'{"case":10} ' + ' '.join(f'{pathlib.Path(f).name[-24:]:>24}' for f in args.offscript))
             for case in cases:
-                print(f'{case:10} ' + ' '.join(f'{next(results):>24.0f}' for _ in args.ferro), flush=True)
+                print(f'{case:10} ' + ' '.join(f'{next(results):>24.0f}' for _ in args.offscript), flush=True)
 
 
 if __name__ == '__main__':

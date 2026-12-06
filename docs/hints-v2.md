@@ -129,11 +129,11 @@ native islands and generic code share objects. A shared layout would be
 ## Notes
 
 - Release CLI: `scripts/cargo.sh build --release --locked --offline --bin
-  ferroscript -j 8`; `agent-cargo.sh` forces the test262 profile.
-- Measuring: `FERROSCRIPT_CACHE_DIR` must be absolute and its `runtimes`
-  directory 0700 or created by ferroscript; otherwise nothing is cached and
+  offscript -j 8`; `agent-cargo.sh` forces the test262 profile.
+- Measuring: `OFFSCRIPT_CACHE_DIR` must be absolute and its `runtimes`
+  directory 0700 or created by offscript; otherwise nothing is cached and
   every run recompiles. Key precompiled dirs on the binary's hash.
 - `src/lookups.rs` replaces the DSL bodies of `set_property_value_at` and
   friends (`site_paths`); edit there, not in `vendor/jawsm/src/wasm.rs`.
-- WAT of a unit: `FERROSCRIPT_UNITS_WASM_DUMP=DIR`, then a wasmprinter-based
+- WAT of a unit: `OFFSCRIPT_UNITS_WASM_DUMP=DIR`, then a wasmprinter-based
   printer (`target/hv2/watp`, scratch).

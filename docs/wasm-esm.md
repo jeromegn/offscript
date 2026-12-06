@@ -48,7 +48,7 @@ embedders replacing that private hook must handle the source phase. Prefer the
 Rust loader API for new integrations.
 
 The CLI filesystem host has no HTTP response headers. Its optional
-`FERROSCRIPT_MODULE_CONTENT_TYPES` environment variable names a JSON object
+`OFFSCRIPT_MODULE_CONTENT_TYPES` environment variable names a JSON object
 mapping canonical absolute file paths to declared MIME types. There is no
 implicit `.wasm` rule. The manifest is read only on the first module request;
 it is limited to 1 MiB / 16,384 entries. Browser/server embedders do not need
@@ -212,7 +212,7 @@ Path('target/wasm-esm/wpt-content-types.json').write_text(json.dumps({
     str(path): 'application/wasm' for path in root.rglob('*.wasm')
 }))
 MIME
-FERROSCRIPT_MODULE_CONTENT_TYPES="$PWD/target/wasm-esm/wpt-content-types.json" \
+OFFSCRIPT_MODULE_CONTENT_TYPES="$PWD/target/wasm-esm/wpt-content-types.json" \
 python3 benchmarks/web-assembly/wpt.py --checkout target/web-assembly-wpt \
   --binary target/wasm-esm/candidate \
   --realm-binary target/test262/examples/web_assembly_wpt \

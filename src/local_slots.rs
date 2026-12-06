@@ -260,7 +260,7 @@ fn run_mode(module: &mut WatModule, final_pass: bool) -> Stats {
         let function = module.get_function_mut(&name).unwrap();
         let before = function.locals.len();
         let removed = compact_mode(function, final_pass);
-        if removed != 0 && std::env::var_os("FERROSCRIPT_SPLIT_DEBUG").is_some() {
+        if removed != 0 && std::env::var_os("OFFSCRIPT_SPLIT_DEBUG").is_some() {
             eprintln!("local slots: {name}: {before} -> {}", function.locals.len());
         }
         stats.functions += usize::from(removed != 0);

@@ -431,7 +431,7 @@ fn install(translator: &mut WasmTranslator) -> Result<()> {
         ),
     );
     m.add_export(
-        "ferroscript.http.dispatch_ref",
+        "offscript.http.dispatch_ref",
         "func",
         "$fs_http_dispatch_ref",
     );
@@ -458,6 +458,6 @@ fn install(translator: &mut WasmTranslator) -> Result<()> {
             cap = FRAME_CAPACITY
         ),
     );
-    m.add_export("ferroscript.http.dispatch", "func", "$fs_http_dispatch");
+    m.add_export("offscript.http.dispatch", "func", "$fs_http_dispatch");
     Ok(())
 }

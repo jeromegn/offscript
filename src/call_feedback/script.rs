@@ -158,7 +158,7 @@ pub(crate) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     super::enabled()
         && *ON.get_or_init(|| {
-            std::env::var_os("FERROSCRIPT_SCRIPT_CALL_FEEDBACK").is_none_or(|v| v != "0")
+            std::env::var_os("OFFSCRIPT_SCRIPT_CALL_FEEDBACK").is_none_or(|v| v != "0")
         })
 }
 

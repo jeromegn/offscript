@@ -1,6 +1,6 @@
 # Sloppy mapped arguments
 
-Ferro now keeps an arguments object as a compact snapshot until operations need
+Offscript now keeps an arguments object as a compact snapshot until operations need
 ordinary property descriptors. For eligible sloppy functions with a simple
 parameter list, the translator emits alias setup only when the function body can
 access its own `arguments` binding (including through arrows) or contains an
@@ -30,7 +30,7 @@ not lowered yet, so its runtime behavior is outside this change.
 
 The computed-key scanner has one `#[doc(hidden)]` public helper because the
 root integration test crate needs to inspect the vendored translator's AST
-analysis. The vendored `jawsm` crate is built through Ferro's patched root
+analysis. The vendored `jawsm` crate is built through Offscript's patched root
 dependency context; its standalone package cannot run that test independently
 because the Wasm macros depend on root-provided expansion support.
 
@@ -44,14 +44,14 @@ no regressions; the remaining mapped failure is
 `language/arguments-object/mapped/nonconfigurable-descriptors-define-failure.js`.
 On the fixed 559-variant sample, all variant keys and statuses matched the
 TypedArray baseline. Reports are under
-`/data/ferro-mapped-arguments-lazy-c135394-retention-matched-{baseline,candidate}`
-and `/data/ferro-mapped-arguments-lazy-c135394-retention-fixed559-candidate`.
+`/data/offscript-mapped-arguments-lazy-c135394-retention-matched-{baseline,candidate}`
+and `/data/offscript-mapped-arguments-lazy-c135394-retention-fixed559-candidate`.
 
 A follow-up reduces compile-time work by checking mapping eligibility before
 running either AST scan and releases empty duplicate-parameter mappings. Its
 focused mapped-arguments, arguments storage/iteration/callee, arrow, rest, and
 generator tests all pass, including the one-actual duplicate-parameter case.
-The revised CLI is `/data/ferro-mapped-arguments-lazy-c135394-retention-cli/ferroscript`
+The revised CLI is `/data/offscript-mapped-arguments-lazy-c135394-retention-cli/offscript`
 (SHA-256 `a2df0c2689cd9660bcbc08abc400164b49b3601d69d3ac71c717af029f03334d`).
 Its matched cohort has the same 21 runtime-failure-to-pass changes and no
 regressions; the remaining failure is still
@@ -60,7 +60,7 @@ Its fixed 559-variant sample also has identical keys and statuses to the
 TypedArray baseline: 462 pass, 28 runtime failures, 48 unsupported compiler
 cases, 19 harness-blocked, and 2 syntax-rejected.
 
-### Ferro-only performance
+### Offscript-only performance
 
 The exact revised binary was compared with the TypedArray baseline using one
 warmup and three measured pairs per workload. Guest elapsed-time medians in

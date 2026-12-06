@@ -10,7 +10,7 @@ collection) cancelled out. Runs use an 8 MiB initial GC heap, as the
 performance gate does, so collections count, and a fresh native-code cache
 each, so every run compiles its module.
 
-    bench/collections/run.py --ferro target/test262/ferroscript [--ferro OTHER] \
+    bench/collections/run.py --offscript target/test262/offscript [--offscript OTHER] \
         [--qjs PATH] [--sizes 10,1000,100000] [--keys int,str,obj] [--cpus 8-15] [--jobs 4] [CASE ...]
 
 `--qjs` runs the same scripts under a QuickJS-NG `qjs` binary (its
@@ -85,7 +85,7 @@ def run(command, cpu):
     # `run` caches each module's native code; a fresh cache directory per
     # process keeps every run cold, so compilation cancels out exactly.
     with tempfile.TemporaryDirectory() as cache:
-        env = dict(os.environ, FERROSCRIPT_CACHE_DIR=cache)
+        env = dict(os.environ, OFFSCRIPT_CACHE_DIR=cache)
         result = subprocess.run(command, capture_output=True, text=True, env=env)
     if result.returncode:
         sys.exit(f'{command}: exit {result.returncode}\n{result.stdout[-2000:]}\n{result.stderr[-2000:]}')
@@ -104,7 +104,7 @@ def instructions(command, cpu):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--ferro', action='append', default=[])
+    parser.add_argument('--offscript', action='append', default=[])
     parser.add_argument('--qjs')
     parser.add_argument('--sizes', default='10,1000,100000')
     parser.add_argument('--keys', default='int,str')
@@ -113,7 +113,7 @@ def main():
     parser.add_argument('--jobs', type=int, default=4)
     parser.add_argument('cases', nargs='*')
     args = parser.parse_args()
-    engines = [(pathlib.Path(f).name, 'ferro', f) for f in args.ferro]
+    engines = [(pathlib.Path(f).name, 'offscript', f) for f in args.offscript]
     if args.qjs:
         engines.append(('qjs', 'qjs', args.qjs))
     cases = args.cases or list(CASES)
@@ -129,7 +129,7 @@ def main():
             for label, n in (('n', rounds), ('zero', 0)):
                 js = tmp / f'{case}-{keys}-{size}-{label}-{index}.js'
                 js.write_text(program(case, size, keys, n))
-                if kind == 'ferro':
+                if kind == 'offscript':
                     wasm = tmp / f'{case}-{keys}-{size}-{label}-{index}.wasm'
                     run([path, 'compile', str(js), '-o', str(wasm)], args.cpus)
                     command = [path, 'run', str(wasm), '--gc-heap-mib', str(args.gc_heap_mib)]

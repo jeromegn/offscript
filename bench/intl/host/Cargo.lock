@@ -348,31 +348,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferroscript-intl-host"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "icu_calendar",
- "icu_calendar_data",
- "icu_datetime",
- "icu_datetime_data",
- "icu_decimal",
- "icu_decimal_data",
- "icu_locale_core",
- "icu_locale_fallback",
- "icu_pattern",
- "icu_plurals",
- "icu_plurals_data",
- "icu_provider",
- "icu_time",
- "icu_time_data",
- "serde_json",
- "wasmtime",
- "zerotrie",
- "zerovec",
-]
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -780,6 +755,31 @@ dependencies = [
  "hashbrown 0.17.1",
  "indexmap",
  "memchr",
+]
+
+[[package]]
+name = "offscript-intl-host"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "icu_calendar",
+ "icu_calendar_data",
+ "icu_datetime",
+ "icu_datetime_data",
+ "icu_decimal",
+ "icu_decimal_data",
+ "icu_locale_core",
+ "icu_locale_fallback",
+ "icu_pattern",
+ "icu_plurals",
+ "icu_plurals_data",
+ "icu_provider",
+ "icu_time",
+ "icu_time_data",
+ "serde_json",
+ "wasmtime",
+ "zerotrie",
+ "zerovec",
 ]
 
 [[package]]

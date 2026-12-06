@@ -6,18 +6,18 @@ validates the complete source before allocating for `fromHex`; `setFromHex`
 writes the valid prefix directly and respects view offsets and capacity.
 `toHex` allocates one exactly sized output array. Unlike the evaluated guest-JS
 implementation, the native paths avoid per-byte JS operations, temporary
-string chunks, and a discarded validation result object. Ferro's string layout
+string chunks, and a discarded validation result object. Offscript's string layout
 currently uses four bytes per UTF-16 code unit, so the `toHex` output array
 uses eight bytes per input byte, plus its wrapper.
 
 The focused hex regression test passed. A matched cohort of 29 pinned Test262
 files (core and proposal scopes) improved from 10/58 to 56/58 passing variants,
 with no regressions. The two remaining failures exercise immutable ArrayBuffers,
-which Ferro does not support. SharedArrayBuffer-backed views are also not yet
+which Offscript does not support. SharedArrayBuffer-backed views are also not yet
 supported. The fixed core and Annex B sample remained at 462/559 passes, with
 no status changes. It is a regression sample, not overall ECMAScript coverage.
 
-A Ferro-only guest-timed comparison used precompiled Wasm, two warmups, and
+A Offscript-only guest-timed comparison used precompiled Wasm, two warmups, and
 three alternating measured pairs. Each small workload converted 4 KiB 100 times;
 each large workload converted 64 KiB eight times. All outputs and checksums
 matched. Median JS/native times in milliseconds were:

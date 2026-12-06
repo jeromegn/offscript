@@ -2,13 +2,13 @@
 //! the shared allocator defaults; the embeddable library selects no allocator.
 #[cfg(not(feature = "http-memory-diagnostics"))]
 #[global_allocator]
-static ALLOCATOR: ferroscript::native_allocator::NativeAllocator =
-    ferroscript::native_allocator::NATIVE_ALLOCATOR;
+static ALLOCATOR: offscript::native_allocator::NativeAllocator =
+    offscript::native_allocator::NATIVE_ALLOCATOR;
 
 #[cfg(feature = "http-memory-diagnostics")]
 #[global_allocator]
-static ALLOCATOR: ferroscript::http::memory_diagnostics::TrackingAllocator =
-    ferroscript::http::memory_diagnostics::TrackingAllocator;
+static ALLOCATOR: offscript::http::memory_diagnostics::TrackingAllocator =
+    offscript::http::memory_diagnostics::TrackingAllocator;
 
 // jemalloc reads this before main, potentially on the first Rust allocation.
 // Export a C pointer, not a Rust slice/fat pointer. Environment overrides use
@@ -39,7 +39,7 @@ mod configuration {
     // burst holds about 69 MiB with it against 163 MiB without
     // (docs/startup-faults.md). A short `run` gains nothing from it and
     // peaks about 2.7 MiB higher. To turn it off:
-    // FERROSCRIPT_ALLOCATOR_BACKGROUND_THREAD=0, or jemalloc's own
+    // OFFSCRIPT_ALLOCATOR_BACKGROUND_THREAD=0, or jemalloc's own
     // _RJEM_MALLOC_CONF=background_thread:false.
     #[used]
     #[unsafe(export_name = "_rjem_malloc_conf")]
@@ -49,12 +49,12 @@ mod configuration {
     );
 }
 
-/// FERROSCRIPT_ALLOCATOR_BACKGROUND_THREAD=0 stops the allocator's background
+/// OFFSCRIPT_ALLOCATOR_BACKGROUND_THREAD=0 stops the allocator's background
 /// purging thread (on by default, one per process); call once at start-up.
 pub fn apply_background_thread_setting() {
     #[cfg(all(feature = "jemalloc", target_os = "linux"))]
-    if std::env::var_os("FERROSCRIPT_ALLOCATOR_BACKGROUND_THREAD").is_some_and(|value| value == "0") {
-        ferroscript::native_allocator::set_background_thread(false);
+    if std::env::var_os("OFFSCRIPT_ALLOCATOR_BACKGROUND_THREAD").is_some_and(|value| value == "0") {
+        offscript::native_allocator::set_background_thread(false);
     }
 }
 
@@ -63,15 +63,15 @@ pub fn apply_background_thread_setting() {
 /// unchanged records back in, and lazy PLT relocations are a separate section.
 /// This avoids retaining the loader's large input alongside the live runtime.
 pub fn release_loader_metadata() {
-    #[cfg(ferroscript_cli_startup_layout)]
+    #[cfg(offscript_cli_startup_layout)]
     {
         unsafe extern "C" {
-            static __ferroscript_rela_start: u8;
-            static __ferroscript_rela_end: u8;
+            static __offscript_rela_start: u8;
+            static __offscript_rela_end: u8;
         }
         let page = rustix::param::page_size();
-        let start = (&raw const __ferroscript_rela_start) as usize;
-        let end = (&raw const __ferroscript_rela_end) as usize;
+        let start = (&raw const __offscript_rela_start) as usize;
+        let end = (&raw const __offscript_rela_end) as usize;
         let start = start.next_multiple_of(page);
         let end = end / page * page;
         if start < end {

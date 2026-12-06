@@ -84,10 +84,10 @@ then forked that view (22 M) and dropped the fork (4 M).
    already followed (the text path also named every block; those label
    names were pruned). A numeric branch label or a legacy exception
    instruction in raw text, an unknown tag or any other unexpected form is
-   an error, and the module takes the text path. `FERROSCRIPT_ENCODE=text`
-   forces the text path, `FERROSCRIPT_CHECK_ENCODE=1` takes both and
+   an error, and the module takes the text path. `OFFSCRIPT_ENCODE=text`
+   forces the text path, `OFFSCRIPT_CHECK_ENCODE=1` takes both and
    requires equal bytes (units also require the same import names),
-   `FERROSCRIPT_ENCODE_DEBUG=1` reports fallbacks. `Artifact::wat` is still
+   `OFFSCRIPT_ENCODE_DEBUG=1` reports fallbacks. `Artifact::wat` is still
    filled for library callers (the REPL and the HTTP host read it, as do
    tests); the CLI's `compile`, `run` and `test262` commands turn it off
    (`set_wat_text`). A unit's runtime imports come from the names its
@@ -157,7 +157,7 @@ instructions of the six Zoo workloads and the minimal program -38.7% to
 unchanged (byte-identical modules). All 187 whole modules of a comparison
 set (every `tests/js` script, the YouTube scripts but `base.js`, the six Zoo
 workloads) are byte-identical to trunk's, and their units encode to the
-text path's bytes under `FERROSCRIPT_CHECK_ENCODE=1` without falling back.
+text path's bytes under `OFFSCRIPT_CHECK_ENCODE=1` without falling back.
 
 `compile --link runtime base.js` (2.7 MB): 17.1 s and 1,018 MiB peak on
 trunk, 14.4 s and 924 MiB now (`test262` profile, loaded host; the encoder
@@ -172,7 +172,7 @@ runtime cached, CPUs pinned with `taskset`. Instructions are
 
 ### Wasmtime: parallel compilation
 
-Ferroscript now builds Wasmtime with its `parallel-compilation` feature, so
+Offscript now builds Wasmtime with its `parallel-compilation` feature, so
 `runtime_config()` engines (the CLI, the library hosts, the HTTP host)
 compile a module's functions on Rayon's pool: every CPU the process may use
 (`RAYON_NUM_THREADS` or the CPU affinity bounds it). The Test262 executor
@@ -197,8 +197,8 @@ pool's arenas raise peak RSS by 5-20 MiB for mid-size units.
 ### Wasmtime: a quick tier for code compiled at load
 
 The vendored Wasmtime gains a second Cranelift compiler per engine
-(`Config::ferroscript_quick_compiler`, `CodeBuilder::ferroscript_quick`;
-recorded in `vendor/wasmtime/ferroscript.patch` and its provenance file).
+(`Config::offscript_quick_compiler`, `CodeBuilder::offscript_quick`;
+recorded in `vendor/wasmtime/offscript.patch` and its provenance file).
 Optimization level and register allocator do not change a module's
 interface, and Wasmtime's compatibility checks ignore both, so a quick
 module links into the same stores, serializes with the engine's own
@@ -213,8 +213,8 @@ program units and linked external scripts keep full optimization.
 backtracking register allocator. Cranelift's single-pass allocator compiles
 faster still, but Wasmtime documents it as not production-ready and outside
 its security support, which rules it out for page scripts;
-`FERROSCRIPT_QUICK_COMPILER=single_pass` (or `speed`) selects it for
-measurement only, and `FERROSCRIPT_QUICK_UNITS=1` compiles program units at
+`OFFSCRIPT_QUICK_COMPILER=single_pass` (or `speed`) selects it for
+measurement only, and `OFFSCRIPT_QUICK_UNITS=1` compiles program units at
 the quick tier (uncached) so that benchmarks measure its code.
 
 Wasmtime compile on one CPU and serialized native code, by setting (full is
@@ -229,8 +229,8 @@ the engine's, without inlining):
 | `micro-calls` | 22.7 ms, 78 KiB | -15%, +5% | -19%, +36% | -39%, +41% |
 
 Execution cost, measured by compiling 16 of the benchmark lane's workloads'
-units at each tier (`scripts/bench.py run --engines ferro --quick`,
-`FERROSCRIPT_QUICK_UNITS=1`; steady-state instructions per iteration against
+units at each tier (`scripts/bench.py run --engines offscript --quick`,
+`OFFSCRIPT_QUICK_UNITS=1`; steady-state instructions per iteration against
 full optimization): opt-level none +0.0 to +0.8% (`octane-box2d`,
 `micro-calls`, `micro-props` +0.8%, `zoo-raytrace` +0.3%, the `app-*`
 workloads 0.0-0.3%); with single-pass +0.0 to +3.2% instructions and, in an
@@ -280,7 +280,7 @@ the inline scripts is small; our side and what it drives dominated
   units).
 - **Reading the source.** Boa's `UTF8Input` read through `Read::bytes`, a
   `read` call per byte; it now reads 8 KiB blocks
-  (`vendor/boa-parser/FERROSCRIPT.md`). `run_inline_script` encodes the
+  (`vendor/boa-parser/OFFSCRIPT.md`). `run_inline_script` encodes the
   script's UTF-16 straight into the store's memory.
 
 Shim plus the three inline scripts, cached: 991 M to 634 M instructions
@@ -330,7 +330,7 @@ compile (`print(1)`, runtime cached) 123.5 M to 109.7 M; a script with six
   2.5 ms for `base.js`); it is now computed when `script_source` asks for a
   script of that length.
 - **Boa.** String literals take runs of plain ASCII characters from the
-  input buffer in one step (`vendor/boa-parser/FERROSCRIPT.md`).
+  input buffer in one step (`vendor/boa-parser/OFFSCRIPT.md`).
 - **Compiler threads.** `compile_script` and the other library entries ran
   each compile on a new thread, which rebuilt the runtime view (about 35 M
   instructions) and dropped it; `eval`/`Function` had a thread of its own
@@ -376,7 +376,7 @@ instructions, so its three inline scripts were over half of a cached visit.
   only for segments no longer than the longest.
 - **Boa**: `\u`/`\x` escapes without a string per escape, the ASCII run
   scan eight bytes at a time, and a shortcut for literals that end an
-  `AssignmentExpression` (`vendor/boa-parser/FERROSCRIPT.md`).
+  `AssignmentExpression` (`vendor/boa-parser/OFFSCRIPT.md`).
 - **JSON-literal text**: runs of units that need no escape are copied at
   once; ASCII sources are narrowed from memory and their line starts found
   eight bytes at a time.
@@ -393,7 +393,7 @@ alternating the two CLIs.
 - Boa read an escape sequence one character at a time, about 450
   instructions for each of `inline0.js`'s 26,824 `\uHHHH` escapes;
   `UTF8Input` now takes the common ones from its buffer in one step
-  (`vendor/boa-parser/FERROSCRIPT.md`).
+  (`vendor/boa-parser/OFFSCRIPT.md`).
 - The interner keeps every new string in UTF-8 as well; for ASCII it now
   narrows the units instead of decoding them (`vendor/boa-interner`, a
   vendored copy of `boa_interner` 0.20.0 with that one change).

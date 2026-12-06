@@ -8,7 +8,7 @@
 | 5.73 | Wasm | `fs_call_scalar_explicit` |
 | 5.27 | Wasm | `propertymap_set` |
 | 3.41 | Wasm | `fs_scalar_fallback` |
-| 2.66 | ferroscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
+| 2.66 | offscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
 | 2.54 | Wasm | `IsLessThan` |
 | 2.27 | Wasm | `fs_box_number` |
 | 2.02 | Wasm | `fs_string_concat` |

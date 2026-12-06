@@ -91,7 +91,7 @@ editing the source. No other worktree supplies build artifacts.
 User-space instruction counts are primary; elapsed times on this shared host
 are reported only. Per-operation loops run inside a function, with 2,000,000
 iterations and the corresponding empty loop subtracted. Workloads use
-`scripts/bench.py run --engines ferro`, three repetitions, two pinned CPUs,
+`scripts/bench.py run --engines offscript`, three repetitions, two pinned CPUs,
 N-iteration execution minus zero-iteration execution. Digests must match.
 
 | Operation | Base instructions | Candidate | Change |
@@ -188,7 +188,7 @@ heap capacity and host allocations; compilation is measured separately.
 
 New JS regressions have exact Node output. `wide-scalar-calls` is checked with
 Node's `--stack-size=4096` because Node does not implement proper tail calls;
-its 10,000 self-tail calls exercise Ferro's generic ABI exclusion. The cases
+its 10,000 self-tail calls exercise Offscript's generic ABI exclusion. The cases
 cover primitives, ropes, descriptors, inherited getters, Proxy traps,
 left-to-right evaluation, replaced callees, missing/extra arguments, strict
 receivers, constructors, throws, -0/NaN, weak-key promotion, private brands,
@@ -250,8 +250,8 @@ growth is at most 0.51%. Logs and full measurements:
 
 The requested one-repetition invocation also passes, exit 0, in
 `target/runtime-leftovers/perf-gate-validated.{log,json}`. Both gates use
-`target-release-candidate/release/ferroscript` against the initial base's
-`target-release-base/release/ferroscript`, built with `scripts/cargo.sh build
+`target-release-candidate/release/offscript` against the initial base's
+`target-release-base/release/offscript`, built with `scripts/cargo.sh build
 --release` in separate directories inside this worktree. No budget is weakened.
 
 

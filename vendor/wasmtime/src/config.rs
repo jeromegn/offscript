@@ -2252,7 +2252,7 @@ impl Config {
         Ok(self)
     }
 
-    /// Ferroscript: compile the host entry (array-to-wasm trampoline) only of
+    /// Offscript: compile the host entry (array-to-wasm trampoline) only of
     /// a module's exported functions.
     ///
     /// Every function that escapes (exported, in a table or element segment,
@@ -2263,7 +2263,7 @@ impl Config {
     /// calls aborts the process. Calls from Wasm (`call_ref`,
     /// `call_indirect`) do not use the host entry. Native code only: Pulley
     /// has no such stub. The default is `false`.
-    pub fn ferroscript_host_entries_for_exports_only(&mut self, enable: bool) -> &mut Self {
+    pub fn offscript_host_entries_for_exports_only(&mut self, enable: bool) -> &mut Self {
         self.host_entries_for_exports_only = enable;
         self
     }
@@ -2273,23 +2273,23 @@ impl Config {
     /// Enabled by default for the copying, mark-compact and generational
     /// collectors, without fuel, debugging or wmemcheck instrumentation.
     /// Disabling this restores ordinary safepoints and entry epoch checks.
-    pub fn ferroscript_non_collecting_calls(&mut self, enable: bool) -> &mut Self {
-        self.tunables.ferroscript_non_collecting_calls = Some(enable);
+    pub fn offscript_non_collecting_calls(&mut self, enable: bool) -> &mut Self {
+        self.tunables.offscript_non_collecting_calls = Some(enable);
         self
     }
 
     /// Limit GC spill elision at non-collecting calls to this many live GC
     /// references. Higher pressure keeps ordinary spill placement. Default: 8.
     /// Use `u32::MAX` to elide at every proven call.
-    pub fn ferroscript_non_collecting_max_live(&mut self, max: u32) -> &mut Self {
-        self.tunables.ferroscript_non_collecting_max_live = Some(max);
+    pub fn offscript_non_collecting_max_live(&mut self, max: u32) -> &mut Self {
+        self.tunables.offscript_non_collecting_max_live = Some(max);
         self
     }
 
-    /// Ferroscript: give the engine a second Cranelift compiler, with this
+    /// Offscript: give the engine a second Cranelift compiler, with this
     /// optimization level and register allocator and every other setting
     /// the engine's own, for modules compiled with
-    /// [`CodeBuilder::ferroscript_quick`](crate::CodeBuilder::ferroscript_quick)
+    /// [`CodeBuilder::offscript_quick`](crate::CodeBuilder::offscript_quick)
     /// (code compiled while a user waits for it, for example).
     ///
     /// Neither setting changes a module's interface or semantics, so such
@@ -2300,7 +2300,7 @@ impl Config {
     /// are unchanged; telling quick from fully optimized native code apart
     /// in a cache is the embedder's job. Quick modules are compiled without
     /// inlining. Cranelift only. The default is `None`.
-    pub fn ferroscript_quick_compiler(
+    pub fn offscript_quick_compiler(
         &mut self,
         settings: Option<(OptLevel, RegallocAlgorithm)>,
     ) -> &mut Self {
@@ -3238,7 +3238,7 @@ impl Config {
         Ok((self, compiler))
     }
 
-    /// Ferroscript: the quick compiler (`Config::ferroscript_quick_compiler`)
+    /// Offscript: the quick compiler (`Config::offscript_quick_compiler`)
     /// of an engine whose compiler `prepare_compiler` returned with this
     /// configuration and these tunables, or `None`.
     #[cfg(any(feature = "cranelift", feature = "winch"))]
@@ -3828,7 +3828,7 @@ pub enum Collector {
     /// functional.
     Copying,
 
-    /// Ferroscript: the mark-compact collector.
+    /// Offscript: the mark-compact collector.
     ///
     /// A tracing collector that bump-allocates objects in one space, the whole
     /// GC heap, and when it fills up marks the live objects in a side bitmap
@@ -3840,7 +3840,7 @@ pub enum Collector {
     /// updates and moves the live objects).
     MarkCompact,
 
-    /// Ferroscript: the generational collector.
+    /// Offscript: the generational collector.
     ///
     /// The mark-compact collector's heap with a nursery: objects are
     /// bump-allocated in a region at the top of the heap (1 MiB, or a quarter

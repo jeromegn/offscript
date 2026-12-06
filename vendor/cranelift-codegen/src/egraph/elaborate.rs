@@ -73,7 +73,7 @@ pub(crate) struct Elaborator<'a> {
     /// turn, which would be quadratic in the depth of the loop nest because
     /// `LoopAnalysis::is_in_loop` itself walks the loop tree.
     loop_stack_index: SecondaryMap<Loop, u32>,
-    /// Ferroscript: blocks per loop (`loop_blocks`), computed when the first
+    /// Offscript: blocks per loop (`loop_blocks`), computed when the first
     /// loop header is reached.
     loop_block_counts: Option<SecondaryMap<Loop, u32>>,
     /// The current block into which we are elaborating.
@@ -142,13 +142,13 @@ struct LoopStackEntry {
     hoist_block: Block,
     /// The depth in the scope map.
     scope_depth: u32,
-    /// Ferroscript: the loop has more than `licm_max_loop_blocks()` blocks,
+    /// Offscript: the loop has more than `licm_max_loop_blocks()` blocks,
     /// so nothing is hoisted out of it (see `Elaborator::loop_blocks`).
     huge: bool,
 }
 
 /// The largest loop, in blocks, that loop-invariant values are hoisted out
-/// of (`FERROSCRIPT_LICM_MAX_LOOP_BLOCKS`; 0: no limit). A value hoisted out
+/// of (`OFFSCRIPT_LICM_MAX_LOOP_BLOCKS`; 0: no limit). A value hoisted out
 /// of a loop is live across the whole loop. In a loop of thousands of blocks
 /// that is a register or spill slot held for the whole body, and a function
 /// whose entire body is one such loop gets thousands of them: its unit-data
@@ -159,7 +159,7 @@ struct LoopStackEntry {
 fn licm_max_loop_blocks() -> u32 {
     static LIMIT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| {
-        std::env::var("FERROSCRIPT_LICM_MAX_LOOP_BLOCKS")
+        std::env::var("OFFSCRIPT_LICM_MAX_LOOP_BLOCKS")
             .ok()
             .and_then(|value| value.parse().ok())
             .unwrap_or(1024)
@@ -690,7 +690,7 @@ impl<'a> Elaborator<'a> {
                         })
                         .max()
                         .unwrap_or(active_loop_depth.saturating_sub(1));
-                    // Ferroscript: nothing leaves a huge loop.
+                    // Offscript: nothing leaves a huge loop.
                     let loop_hoist_level = match self.loop_stack[..active_loop_depth]
                         .iter()
                         .rposition(|loop_entry| loop_entry.huge)

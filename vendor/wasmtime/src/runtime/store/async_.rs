@@ -155,7 +155,7 @@ impl<'a, T> StoreContextMut<'a, T> {
         T: Send + 'static,
     {
         let (mut limiter, store) = self.0.resource_limiter_and_store_opaque();
-        // Ferroscript: an explicit collection is a full one.
+        // Offscript: an explicit collection is a full one.
         if why.is_none()
             && let Some(gc) = store.optional_gc_store_mut()
         {

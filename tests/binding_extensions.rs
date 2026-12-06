@@ -1,4 +1,4 @@
-use ferroscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
+use offscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
 
 fn body<'a>(wat: &'a str, name: &str) -> &'a str {
     // Scalar calls move the implementation behind the legacy ABI adapter.
@@ -76,9 +76,9 @@ fn cached_outer_cells_survive_allocation_churn_and_exception_scopes() {
     "#;
     let artifact = compile_javascript_with_options(source, JavascriptOptions::default()).unwrap();
     assert_eq!(
-        ferroscript::run_program(
+        offscript::run_program(
             &artifact.wasm,
-            ferroscript::RunOptions {
+            offscript::RunOptions {
                 initial_heap_bytes: Some(256 * 1024),
                 ..Default::default()
             }

@@ -1,7 +1,7 @@
 {
   "baseline": "98287ce1",
   "measured_source": "268560e5",
-  "tiered_workloads": "FERROSCRIPT_TIER_DETERMINISTIC=1; threshold 1000",
+  "tiered_workloads": "OFFSCRIPT_TIER_DETERMINISTIC=1; threshold 1000",
   "tiered_encoder_page": "default policy; threshold 1000",
   "encoder": [
     {

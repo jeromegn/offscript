@@ -25,7 +25,7 @@ use wasmtime::{AnyRef, AsContextMut, Engine, Instance, Linker, Memory, Module, R
 /// against the buffer's length, which the host keeps within the memory.
 const ACCESSORS: &str = r#"(module
   (type $bytes (array (mut i8)))
-  (import "ferroscript" "memory" (memory $runtime 0))
+  (import "offscript" "memory" (memory $runtime 0))
   (import "external" "memory" (memory $external 0))
   (export "backing" (memory $external))
   (func (export "resize") (param $length i32) (result i32)
@@ -127,7 +127,7 @@ pub struct ExternalMemory {
 pub(crate) fn backing_memory<T:'static>(store:&mut impl AsContextMut<Data=T>, runtime:Instance, slot:u32) -> Option<Memory> {
     let table=runtime.get_cached_table(&mut *store,export_key!(TABLE))?;
     let accessor=table.get(&mut *store,u64::from(slot))?;
-    let instance=accessor.as_func()??.ferroscript_defining_instance(&mut *store)?;
+    let instance=accessor.as_func()??.offscript_defining_instance(&mut *store)?;
     instance.get_cached_memory(store,export_key!("backing"))
 }
 
@@ -155,7 +155,7 @@ impl ExternalMemory {
         let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
         let engine = store.engine().clone();
         let mut linker = Linker::new(&engine);
-        linker.define(&store, "ferroscript", "memory", own).map_err(convert)?;
+        linker.define(&store, "offscript", "memory", own).map_err(convert)?;
         linker.define(&store, "external", "memory", memory).map_err(convert)?;
         let instance = linker.instantiate(&mut store, &accessors(&engine)?).map_err(convert)?;
         let base = table.grow(&mut store, EXPORTS.len() as u64, Ref::Func(None)).map_err(convert)?;
@@ -447,12 +447,12 @@ globalThis.ordinaryViews = views(ordinaryBuffer);
 
     /// A read or write loop over a view (instructions per element are
     /// measured from outside, N passes against none):
-    /// FERROSCRIPT_PROBE=external|ordinary,Uint8Array|Float64Array,read|write,N,
+    /// OFFSCRIPT_PROBE=external|ordinary,Uint8Array|Float64Array,read|write,N,
     /// or external|ordinary,DataView,getle|getbe|setle|setbe|getInt32|setInt32|getFloat64|setFloat64,N.
     #[test]
-    #[ignore = "measurement probe; set FERROSCRIPT_PROBE"]
+    #[ignore = "measurement probe; set OFFSCRIPT_PROBE"]
     fn external_buffer_loop_probe() {
-        let probe = std::env::var("FERROSCRIPT_PROBE").expect("FERROSCRIPT_PROBE");
+        let probe = std::env::var("OFFSCRIPT_PROBE").expect("OFFSCRIPT_PROBE");
         let [target, kind, operation, passes] = probe.split(',').collect::<Vec<_>>()[..] else { panic!("{probe}") };
         // The loop is in the first script, compiled as `run` compiles it.
         let body = if operation == "read" { "sum += v[i];" } else { "v[i] = i;" };

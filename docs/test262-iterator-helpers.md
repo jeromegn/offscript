@@ -13,7 +13,7 @@ Lane: `iterator` (tail wave). Branch `agent/tail-iterator`, based on trunk `3a18
 
 ## Measurements
 
-Shipping configuration (`FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`).
+Shipping configuration (`OFFSCRIPT_AGENT_TEST_OPTIMIZED=1`).
 
 | Set | Result |
 | --- | --- |
@@ -47,7 +47,7 @@ is overwritten. The helpers in this branch avoid `slice`.
   was queued behind other agents' unit slots and was stopped before it ran.
   `tests/js/iterator-sequencing.js` passes in the lane's build, but the suite
   has not been run through the trunk script on this head.
-- `scripts/perf-gate.py` (CPUs 6,7, reference `ferroscript-3a18c6b`) was not run.
+- `scripts/perf-gate.py` (CPUs 6,7, reference `offscript-3a18c6b`) was not run.
 - Zoo instruction counts are not measured. The concat, zip and zipKeyed code is
   not on any Zoo path that was measured.
 

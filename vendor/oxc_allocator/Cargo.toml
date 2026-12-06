@@ -224,5 +224,5 @@ check-cfg = [
     "cfg(coverage_nightly)",
 ]
 
-[dependencies.ferroscript-preparation-buffer]
+[dependencies.offscript-preparation-buffer]
 path = "../../crates/preparation-buffer"

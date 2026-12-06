@@ -65,7 +65,7 @@ pub(crate) fn split(module: &mut WatModule) -> Result<Stats> {
             module.add_function(chunk);
         }
     }
-    if std::env::var_os("FERROSCRIPT_SPLIT_DEBUG").is_some() {
+    if std::env::var_os("OFFSCRIPT_SPLIT_DEBUG").is_some() {
         for function in module.functions() {
             if function.locals.len() >= 40_000 {
                 let mut kinds = std::collections::BTreeMap::new();
@@ -527,8 +527,8 @@ fn split_function(function: &mut WatFunction, taken: &mut HashSet<tarnik_ast::Na
         }
         if !valid {
             stats.kept_inline += 1;
-            // FERROSCRIPT_SPLIT_DEBUG=1 reports why.
-            if std::env::var_os("FERROSCRIPT_SPLIT_DEBUG").is_some() {
+            // OFFSCRIPT_SPLIT_DEBUG=1 reports why.
+            if std::env::var_os("OFFSCRIPT_SPLIT_DEBUG").is_some() {
                 eprintln!(
                     "split: {} keeps {} statements inline: outlinable {outlinable}, shared {}, uninitialized {:?}, exception-visible writes {:?}, returns {returns}",
                     function.name,

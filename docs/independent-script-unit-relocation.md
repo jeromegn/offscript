@@ -92,16 +92,16 @@ skipped-environment case. Logs are under `target/independent-*-before.log` and
 `target/independent-skip-before.log`.
 
 The ignored `independent_script_corpus` library test accepts a JSON list of
-local source paths in `FERROSCRIPT_INDEPENDENT_PARTS`. Set
-`FERROSCRIPT_INDEPENDENT_PRELINK=1` to link every script before executing any.
-`FERROSCRIPT_INDEPENDENT_MODE=stateful` selects `compile_script_unit` instead.
+local source paths in `OFFSCRIPT_INDEPENDENT_PARTS`. Set
+`OFFSCRIPT_INDEPENDENT_PRELINK=1` to link every script before executing any.
+`OFFSCRIPT_INDEPENDENT_MODE=stateful` selects `compile_script_unit` instead.
 The default uses independent snapshots and the shipping compiler options.
 
 ```sh
 python3 scripts/prepare-independent-corpus.py --sources LOCAL_FETCHED_SOURCES \
   app-vdom tooling-marked tooling-terser tooling-typescript-transpile \
   octane-mandreel page-youtube-base page-youtube-all
-FERROSCRIPT_INDEPENDENT_PARTS="$PWD/target/independent-corpus/app-vdom/parts.json" \
+OFFSCRIPT_INDEPENDENT_PARTS="$PWD/target/independent-corpus/app-vdom/parts.json" \
   scripts/agent-cargo.sh test --lib -- independent_script_corpus --ignored --nocapture
 ```
 
@@ -171,7 +171,7 @@ resident memory is made from these compiler changes alone.
 `bf13b73b`. The full gate was rerun afterwards on the final source:
 
 ```sh
-FERROSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test \
+OFFSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test \
   --lib --test js_regressions --test pipeline --test retained --test buffers \
   --test modules --test cli --test benchmark
 ```
@@ -191,7 +191,7 @@ Both before and after the merge command:
   `language/global-code`: **1,167/1,167** variants, 671 files.
 
 All Test262 runs used `scripts/agent-test262.sh`, with
-`FERROSCRIPT_AGENT_TEST_OPTIMIZED=1` for the shipping runs. The base release
+`OFFSCRIPT_AGENT_TEST_OPTIMIZED=1` for the shipping runs. The base release
 also passed every shipping selection, with zero per-variant status changes.
 Shipping measurements were recorded through `scripts/test262-progress.py
 record` in the two new files under `tests/test262-progress/`, not in the
@@ -211,8 +211,8 @@ Every comparison uses the requested command, with no budget override:
 
 ```sh
 python3 scripts/perf-gate.py \
-  --ferro "$PWD/target/release-candidate/release/ferroscript" \
-  --reference "$PWD/target/release-base/release/ferroscript" \
+  --offscript "$PWD/target/release-candidate/release/offscript" \
+  --reference "$PWD/target/release-base/release/offscript" \
   --cpus 14,15 --repetitions 1
 ```
 

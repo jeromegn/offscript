@@ -16,7 +16,7 @@ env:
   TEST262_SCOPES: core annexB proposals intl402 staging harness
   TEST262_JOBS: 2
   TEST262_TIMEOUT: 90
-  TEST262_SEED: ferroscript-test262-v1
+  TEST262_SEED: offscript-test262-v1
 
 jobs:
   prepare:
@@ -46,7 +46,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/test262.py \
-            --fetch --inventory-only --adapter structured --engines ferro \
+            --fetch --inventory-only --adapter structured --engines offscript \
             --output target/test262-manifest \
             --scopes $TEST262_SCOPES --sample-per-group "${{ steps.config.outputs.sample_per_group }}" \
             --seed "$TEST262_SEED" --jobs "$TEST262_JOBS" --timeout "$TEST262_TIMEOUT"
@@ -78,10 +78,10 @@ jobs:
           NIX_HARDENING_ENABLE: ''
         run: |
           set -euo pipefail
-          scripts/cargo.sh build --locked --profile test262 --features test262-cache --bin ferroscript
+          scripts/cargo.sh build --locked --profile test262 --features test262-cache --bin offscript
           mkdir -p target/test262-cli
-          install -m 0755 target/test262/ferroscript target/test262-cli/ferroscript
-          binary_sha256="$(sha256sum target/test262-cli/ferroscript | cut -d' ' -f1)"
+          install -m 0755 target/test262/offscript target/test262-cli/offscript
+          binary_sha256="$(sha256sum target/test262-cli/offscript | cut -d' ' -f1)"
           build_os="$(uname -s)"
           architecture="$(uname -m)"
           target="$(rustup run 1.99.0 rustc -vV | sed -n 's/^host: //p')"
@@ -120,8 +120,8 @@ jobs:
           name: test262-cli
           path: target/test262-cli
       - name: Restore CLI executable bit
-        run: chmod 0755 target/test262-cli/ferroscript
-      - name: Run deterministic Ferro-only shard
+        run: chmod 0755 target/test262-cli/offscript
+      - name: Run deterministic Offscript-only shard
         shell: bash
         env:
           TMPDIR: ${{ runner.temp }}
@@ -131,9 +131,9 @@ jobs:
           shard_count="${{ needs.prepare.outputs.shard_count }}"
           output="target/test262-shard-${shard_index}"
           python3 scripts/test262.py \
-            --fetch --adapter structured --engines ferro \
+            --fetch --adapter structured --engines offscript \
             --prepared-manifest target/test262-manifest \
-            --ferro "$(pwd)/target/test262-cli/ferroscript" \
+            --offscript "$(pwd)/target/test262-cli/offscript" \
             --output "$output" --scopes $TEST262_SCOPES \
             --sample-per-group "${{ needs.prepare.outputs.sample_per_group }}" \
             --seed "$TEST262_SEED" --shard-count "$shard_count" \
@@ -225,7 +225,7 @@ jobs:
             --shard-root target/test262-shards \
             --shard-count "${{ needs.prepare.outputs.shard_count }}" \
             --provenance target/test262-cli/provenance.json \
-            --binary target/test262-cli/ferroscript \
+            --binary target/test262-cli/offscript \
             --source-revision "$GITHUB_SHA" \
             --output-json target/test262-summary/report.json \
             --output-markdown target/test262-summary/report.md \
@@ -256,7 +256,7 @@ jobs:
           {"schema":1,"complete":false,"source_revision":"$GITHUB_SHA","expected_variants":null,"observed_variants":0,"missing_variants":null,"errors":["inventory preparation, shared binary build, or artifact validation failed before a verified aggregate could be produced"]}
           EOF
           cat > target/test262-summary/report.md <<EOF
-          # FerroScript Test262
+          # Offscript Test262
 
           **INCOMPLETE — no verified aggregate was produced.**
 

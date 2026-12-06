@@ -38,13 +38,13 @@ pub(crate) fn resolve(
 ) -> [u8; 32] {
     let Some(supplied) = supplied else { return compute(); };
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ENABLED.get_or_init(|| std::env::var("FERROSCRIPT_SOURCE_IDENTITY").as_deref() != Ok("0")) {
+    if !*ENABLED.get_or_init(|| std::env::var("OFFSCRIPT_SOURCE_IDENTITY").as_deref() != Ok("0")) {
         return compute();
     }
     let (Some(files), Some(scope)) = (files, scope) else { return compute(); };
     if source.len() as u64 > crate::units::LAZY_DESCRIPTOR_LIMIT { return compute(); }
     let mut key = Sha256::new();
-    key.update(b"ferroscript source identity hint v1\0"); key.update(configuration);
+    key.update(b"offscript source identity hint v1\0"); key.update(configuration);
     key.update([supplied.algorithm_tag()]); key.update(supplied.digest);
     key.update((source.len() as u64).to_le_bytes());
     let name = format!("unit-{scope}-source-id-v1-{:x}.source", key.finalize());

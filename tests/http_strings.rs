@@ -2,13 +2,13 @@
 
 #[test]
 fn slice_builtin_matches_native_oracle() {
-    let artifact = ferroscript::http::compile_http(&format!(
+    let artifact = offscript::http::compile_http(&format!(
         "{}\nprint(JSON.stringify(exerciseSlice()));",
         include_str!("fixtures/bulk-builtins.js")
     ))
     .unwrap();
     let actual: serde_json::Value =
-        serde_json::from_str(&ferroscript::execute_javascript(&artifact.wasm).unwrap()).unwrap();
+        serde_json::from_str(&offscript::execute_javascript(&artifact.wasm).unwrap()).unwrap();
     let expected: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/http-slice.expected.json")).unwrap();
     assert_eq!(actual, expected);
@@ -16,13 +16,13 @@ fn slice_builtin_matches_native_oracle() {
 
 #[test]
 fn search_and_split_match_native_oracle() {
-    let artifact = ferroscript::http::compile_http(&format!(
+    let artifact = offscript::http::compile_http(&format!(
         "{}\nprint(JSON.stringify(exerciseStringSearch()));",
         include_str!("fixtures/http-string-search.js")
     ))
     .unwrap();
     let actual: serde_json::Value =
-        serde_json::from_str(&ferroscript::execute_javascript(&artifact.wasm).unwrap()).unwrap();
+        serde_json::from_str(&offscript::execute_javascript(&artifact.wasm).unwrap()).unwrap();
     let expected: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/http-string-search.expected.json")).unwrap();
     let actual = actual.as_array().unwrap();
@@ -35,7 +35,7 @@ fn search_and_split_match_native_oracle() {
 
 #[test]
 fn header_and_slice_primitives_preserve_utf16_validation_and_coercion() {
-    let artifact = ferroscript::http::compile_http(r#"
+    let artifact = offscript::http::compile_http(r#"
         function eq(a, b) { if (a !== b) throw new Error(a + ' != ' + b); }
         function result(fn, value) {
             try { return 'ok:' + fn(value); } catch (e) { return e.name + ':' + e.message; }
@@ -111,7 +111,7 @@ fn header_and_slice_primitives_preserve_utf16_validation_and_coercion() {
         print('HTTP strings ok');
     "#).unwrap();
     assert_eq!(
-        ferroscript::execute_javascript(&artifact.wasm).unwrap(),
+        offscript::execute_javascript(&artifact.wasm).unwrap(),
         "HTTP strings ok\n"
     );
 }

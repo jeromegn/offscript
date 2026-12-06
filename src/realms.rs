@@ -360,9 +360,9 @@ pub(crate) fn install(module: &mut WatModule, runtime: bool) -> Result<()> {
         )
     };
     let Classification { values, scalars } = classify(module);
-    if std::env::var_os("FERROSCRIPT_REALMS_DEBUG").is_some() {
+    if std::env::var_os("OFFSCRIPT_REALMS_DEBUG").is_some() {
         let names = |globals: &[Global]| globals.iter().map(|g| g.name.clone()).collect::<Vec<_>>();
-        eprintln!("ferroscript: per-realm globals {:?} {:?}", names(&values), names(&scalars));
+        eprintln!("offscript: per-realm globals {:?} {:?}", names(&values), names(&scalars));
         #[cfg(test)]
         {
             let mut globals: Vec<_> = module.globals.values().filter(|g| g.mutable).collect();
@@ -409,8 +409,8 @@ pub(crate) fn install(module: &mut WatModule, runtime: bool) -> Result<()> {
     let open = format!("local.get $realm struct.get $Realm $values ref.cast (ref {RECORD}) local.set $record ");
     // A switch saves only the globals that can change after the realm's
     // creation, which saved them all.
-    if std::env::var_os("FERROSCRIPT_REALMS_DEBUG").is_some() {
-        eprintln!("ferroscript: globals saved on a realm switch {volatile:?}");
+    if std::env::var_os("OFFSCRIPT_REALMS_DEBUG").is_some() {
+        eprintln!("offscript: globals saved on a realm switch {volatile:?}");
     }
     if page {
         install_bank_transfer(module, order.into_iter(), &volatile)?;
@@ -1057,7 +1057,7 @@ mod tests {
             assert!(!values.contains(&shared), "{shared} must be agent-wide");
         }
         assert_eq!(scalars.len(), super::REALM_SCALARS.len());
-        if std::env::var_os("FERROSCRIPT_REALMS_DEBUG").is_some() {
+        if std::env::var_os("OFFSCRIPT_REALMS_DEBUG").is_some() {
             eprintln!("per-realm values ({}): {values:?}", values.len());
             eprintln!("per-realm scalars: {scalars:?}");
             let mut globals: Vec<_> = module.globals.values().filter(|g| g.mutable).collect();
@@ -1131,7 +1131,7 @@ mod tests {
             let mut store = wasmtime::Store::new(module.engine(), crate::host::Host::default());
             store.set_epoch_deadline(1);
             #[cfg(target_os = "linux")]
-            let probe = std::env::var_os("FERRO_PAGE_START_PROBE").map(|_| {
+            let probe = std::env::var_os("OFFSCRIPT_PAGE_START_PROBE").map(|_| {
                 let mut counter = instruction_counter();
                 let rss = crate::load_timings::resident().0;
                 let before = instructions(&mut counter);
@@ -1148,7 +1148,7 @@ mod tests {
                 eprintln!("Browser Store start {} instructions, RssAnon {} -> {} KiB",
                     instructions(&mut counter) - before, rss, crate::load_timings::resident().0);
             }
-            fixture.script("__ferroTTInstall(function(x){return x}, function(x){return x});");
+            fixture.script("__offscriptTTInstall(function(x){return x}, function(x){return x});");
             fixture
         }
         fn call(&mut self, name: &str, args: &[wasmtime::Val]) -> Vec<wasmtime::Val> {
@@ -1159,7 +1159,7 @@ mod tests {
         }
         fn script(&mut self, text: &str) {
             // Explicit modes avoid mutating process environment inside parallel tests.
-            if let Ok(threshold) = std::env::var("FERROSCRIPT_TIER_THRESHOLD") {
+            if let Ok(threshold) = std::env::var("OFFSCRIPT_TIER_THRESHOLD") {
                 let threshold = if threshold == "inf" { u32::MAX } else { threshold.parse().unwrap() };
                 let policy = crate::lazy::LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
                 let unit = crate::dynamic::compile_lazy_script_unit(&mut self.store, text, 0, &policy).unwrap();
@@ -1270,7 +1270,7 @@ mod tests {
             let probe = f.get(realm, "Object");
             let parent = f.call("func/fs_realm_enter_probe", &[probe])[0];
             f.call("func/bp_install", &[]);
-            f.script("__ferroTTInstall(function(x){return x},function(x){return x});");
+            f.script("__offscriptTTInstall(function(x){return x},function(x){return x});");
             f.call("func/fs_realm_restore", &[parent]);
         }
         page(f, r#"
@@ -1353,20 +1353,20 @@ mod tests {
     #[test]
     fn browser_typed_bindings() {
         use crate::browser::typed::{self, Binding, Scalar::*};
-        if std::env::var_os("FERRO_TYPED_CHILD").is_none() {
+        if std::env::var_os("OFFSCRIPT_TYPED_CHILD").is_none() {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
                     "realms::tests::browser_typed_bindings",
                     "--nocapture",
                 ])
-                .env("FERRO_TYPED_CHILD", "1")
+                .env("OFFSCRIPT_TYPED_CHILD", "1")
                 .status()
                 .unwrap();
             assert!(status.success());
             let legacy = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "realms::tests::browser_typed_bindings"])
-                .env("FERRO_TYPED_CHILD", "1").env("FERRO_TYPED_LEGACY", "1").status().unwrap();
+                .env("OFFSCRIPT_TYPED_CHILD", "1").env("OFFSCRIPT_TYPED_LEGACY", "1").status().unwrap();
             assert!(legacy.success());
             return;
         }
@@ -1490,14 +1490,14 @@ mod tests {
                 globalThis.controlAttr = function(h,s){return 'value'};
                 globalThis.controlPair = function(h){return h+1};
                 globalThis.controlNode = function(h){return h+1+true+0.5+4+5+6};
-                globalThis.oldCount = function(h){return JSON.parse(__ferroDocument(JSON.stringify(['count',h])))};
-                globalThis.oldAttr = function(h,s){return JSON.parse(__ferroDocument(JSON.stringify(['attr',h,s])))};
-                globalThis.oldPair = function(h){var a=JSON.parse(__ferroDocument(JSON.stringify(['pair',h])));return a[0]+a[1]};
-                globalThis.oldNode = function(h){var a=JSON.parse(__ferroDocument(JSON.stringify(['node',h])));return a[0]+a[1]+a[2]+a[3]+a[4]+a[5]+a[6]};
+                globalThis.oldCount = function(h){return JSON.parse(__offscriptDocument(JSON.stringify(['count',h])))};
+                globalThis.oldAttr = function(h,s){return JSON.parse(__offscriptDocument(JSON.stringify(['attr',h,s])))};
+                globalThis.oldPair = function(h){var a=JSON.parse(__offscriptDocument(JSON.stringify(['pair',h])));return a[0]+a[1]};
+                globalThis.oldNode = function(h){var a=JSON.parse(__offscriptDocument(JSON.stringify(['node',h])));return a[0]+a[1]+a[2]+a[3]+a[4]+a[5]+a[6]};
             "#;
-        let direct = std::env::var_os("FERRO_TYPED_LEGACY").is_none();
-        let query_fixture = direct && std::env::var_os("FERRO_TYPED_BENCH").is_none();
-        let packed = direct && std::env::var_os("FERRO_TEXT_BEFORE").is_none();
+        let direct = std::env::var_os("OFFSCRIPT_TYPED_LEGACY").is_none();
+        let query_fixture = direct && std::env::var_os("OFFSCRIPT_TYPED_BENCH").is_none();
+        let packed = direct && std::env::var_os("OFFSCRIPT_TEXT_BEFORE").is_none();
         const TEXT_OPS: &[&str] = &["getText", "labelText", "putText", "putKey", "getStatus", "fieldsText", "getKeyed"];
         const NAMES: &[&str] = &["title", "value"];
         let (ops, install): (&'static [Binding], &'static str) = if direct {
@@ -1660,7 +1660,7 @@ mod tests {
                     }
                     count(c, h)
                 };
-                if std::env::var_os("FERRO_TYPED_STOCK").is_some() {
+                if std::env::var_os("OFFSCRIPT_TYPED_STOCK").is_some() {
                     linker.func_wrap(NS, "count", count).unwrap();
                 } else if direct {
                     typed::link_with_caller(
@@ -1778,7 +1778,7 @@ mod tests {
                     >::new());
                     let pre = std::sync::Arc::new(std::sync::OnceLock::<typed::Strings>::new());
                     let ordinary = move |c: &mut Caller<'_>, h: u64| -> wasmtime::Result<Value> {
-                        let rt = c.ferroscript_instance();
+                        let rt = c.offscript_instance();
                         let alloc = pre.get_or_init(|| typed::Strings::new(&mut *c, rt).unwrap());
                         if h == 17 {
                             return Ok(Some(
@@ -2018,7 +2018,7 @@ mod tests {
                         if h == 1 {
                             return typed::throw_error(&mut c, "SyntaxError", "host error");
                         }
-                        let rt = c.ferroscript_instance();
+                        let rt = c.offscript_instance();
                         let strings = allocators.get_or_init(|| typed::Strings::new(&mut c, rt).unwrap());
                         if h == 2 {
                             return strings.latin1(&mut c, &[0; 257]);
@@ -2197,7 +2197,7 @@ mod tests {
                 linker.func_wrap(NS, "realmconst", |_: Caller| 123i64).unwrap();
                 linker
                     .func_wrap(NS, "legacyrealm", |mut c: Caller| {
-                        let rt = c.ferroscript_instance();
+                        let rt = c.offscript_instance();
                         crate::embedding::current_realm_id(&mut c, rt).unwrap() as i64
                     })
                     .unwrap();
@@ -2311,7 +2311,7 @@ mod tests {
                 globalThis.onReaction=function(){frame.collect();throw token};var caught;
                 try{react(3)}catch(e){caught=e}check(caught===token && realmId()===123 && count(3)===3);
             "#);
-        if std::env::var_os("FERRO_TYPED_STOCK").is_none() {
+        if std::env::var_os("OFFSCRIPT_TYPED_STOCK").is_none() {
             f.script(r#"
                 caught=null;try{count(5)}catch(e){caught=e}check(caught===token && realmId()===123);
                 globalThis.onReaction=function(){frame.collect();frame.node(11);frame.pair(19)};
@@ -2367,8 +2367,8 @@ mod tests {
         worker.script(INSTALL);
         worker.script("var privateDenied=false;try{count(3)}catch(e){privateDenied=e instanceof ReferenceError}if(!privateDenied)throw Error('installer text conferred authority');");
         #[cfg(target_os = "linux")]
-        if std::env::var_os("FERRO_TYPED_BENCH").is_some() {
-            let promoted = std::env::var("FERROSCRIPT_TIER_THRESHOLD").as_deref() == Ok("2");
+        if std::env::var_os("OFFSCRIPT_TYPED_BENCH").is_some() {
+            let promoted = std::env::var("OFFSCRIPT_TIER_THRESHOLD").as_deref() == Ok("2");
             if promoted {
                 crate::dynamic::enable_background_tier_up_workers(
                     &mut f.store,
@@ -2382,7 +2382,7 @@ mod tests {
             // The optional debugger probe stops on the next Wasm entry. It
             // runs before warm-up and outside both PMU counter reads.
             fn trace_module(label: &str, module: &wasmtime::Module) {
-                if std::env::var_os("FERRO_TYPED_TRACE").is_none() { return; }
+                if std::env::var_os("OFFSCRIPT_TYPED_TRACE").is_none() { return; }
                 #[inline(never)]
                 extern "C" fn typed_trace_entry(pcs: *const usize, n: usize, label: *const u8, len: usize) {
                     std::hint::black_box((pcs, n, label, len));
@@ -2416,7 +2416,7 @@ mod tests {
                     "caller_plain" => { linker.func_wrap("bench", "count", |_: Caller, h: i64| h as i32).unwrap(); }
                     "result" => { linker.func_wrap("bench", "count", |h: i64| -> wasmtime::Result<i32> { Ok(h as i32) }).unwrap(); }
                     "caller_result" => { linker.func_wrap("bench", "count", |_: Caller, h: i64| -> wasmtime::Result<i32> { Ok(h as i32) }).unwrap(); }
-                    "leaf" => { linker.ferroscript_scalar_i64_i32("bench", "count", leaf_count, count).unwrap(); }
+                    "leaf" => { linker.offscript_scalar_i64_i32("bench", "count", leaf_count, count).unwrap(); }
                     _ => { linker.func_wrap("bench", "count", count).unwrap(); }
                 };
                 let instance=linker.instantiate(&mut f.store,&module).unwrap();
@@ -2504,7 +2504,7 @@ mod tests {
                 // SAFETY: the Wasm signature above selects exactly the slots written here.
                 unsafe {
                     linker
-                        .ferroscript_scalar_import(
+                        .offscript_scalar_import(
                             "bench",
                             "revision",
                             ty,
@@ -2589,7 +2589,7 @@ mod tests {
                     let run = entry
                         .typed::<(), Option<wasmtime::Rooted<wasmtime::AnyRef>>>(&f.store)
                         .unwrap();
-                    if prefix=="typed" && std::env::var_os("FERRO_STRING_TRACE").is_some()
+                    if prefix=="typed" && std::env::var_os("OFFSCRIPT_STRING_TRACE").is_some()
                         && matches!(name,"Gettext"|"Getkeyed"|"Getstatususe"|"LongHit"|"FlatText"|"NullText"|"Labeltext"|"Puttext"|"Putkey"|"Putflat"|"L5"|"L32"|"L256"|"W5"|"W32"|"W256"|"Getstatus") {
                         trace_module(name,&module);
                     }
@@ -2679,7 +2679,7 @@ mod tests {
             (func (export "spin") loop i64.const 1 call $count drop br 0 end))"#).unwrap();
         let mut linker = wasmtime::Linker::<()>::new(&engine);
         let clock = engine.clone();
-        linker.ferroscript_scalar_i64_i32("t", "count", move |h| match h {
+        linker.offscript_scalar_i64_i32("t", "count", move |h| match h {
             0 => Some(17),
             1 => { clock.increment_epoch(); Some(1) }
             2 => panic!("scalar panic"),
@@ -2750,7 +2750,7 @@ mod tests {
                 let probe = f.get(child, "Object");
                 let parent = f.call("func/fs_realm_enter_probe", &[probe])[0];
                 f.call("func/bp_install", &[]);
-                f.script("__ferroTTInstall(function(x){return x},function(x){return x});");
+                f.script("__offscriptTTInstall(function(x){return x},function(x){return x});");
                 f.call("func/fs_realm_restore", &[parent]);
                 if child_first { f.call("func/fs_realm_enter_probe", &[probe]); }
                 lazy(&mut f, &constructors("First"), threshold);
@@ -3017,7 +3017,7 @@ mod tests {
         // The compiler freezes page bindings process-wide. Keep both the
         // custom image and the dynamic tier policy local to this test.
         let executable = std::env::current_exe().unwrap();
-        if std::env::var_os("FERRO_REALM_AUDIT_CHILD").is_none() {
+        if std::env::var_os("OFFSCRIPT_REALM_AUDIT_CHILD").is_none() {
             for threshold in ["inf", "2"] {
                 let ok = std::process::Command::new(&executable)
                     .args([
@@ -3025,8 +3025,8 @@ mod tests {
                         "realms::tests::realm_audit_cache_generations",
                         "--nocapture",
                     ])
-                    .env("FERRO_REALM_AUDIT_CHILD", "1")
-                    .env("FERROSCRIPT_TIER_THRESHOLD", threshold)
+                    .env("OFFSCRIPT_REALM_AUDIT_CHILD", "1")
+                    .env("OFFSCRIPT_TIER_THRESHOLD", threshold)
                     .status()
                     .unwrap();
                 assert!(ok.success(), "threshold {threshold}");
@@ -3060,14 +3060,14 @@ mod tests {
                     "text",
                     |_, n, call: &mut typed::TextCall<0>| call.set(typed::ShortText::Latin1(text(n))),
                     |caller, _, n, []| {
-                        let rt = caller.ferroscript_instance();
+                        let rt = caller.offscript_instance();
                         Ok(((), typed::Strings::new(caller, rt)?.latin1(caller, text(n))?))
                     },
                 )
                 .unwrap();
             })
         }
-        let threshold = if std::env::var("FERROSCRIPT_TIER_THRESHOLD").unwrap() == "inf" {
+        let threshold = if std::env::var("OFFSCRIPT_TIER_THRESHOLD").unwrap() == "inf" {
             u32::MAX
         } else {
             2
@@ -3164,9 +3164,9 @@ mod tests {
                     retention_script(
                         scope,
                         if variant == 0 {
-                            "__ferroTTInstall(x=>x,x=>x);globalThis.auditSeed=2;let auditLexical=globalThis.auditSeed"
+                            "__offscriptTTInstall(x=>x,x=>x);globalThis.auditSeed=2;let auditLexical=globalThis.auditSeed"
                         } else {
-                            "__ferroTTInstall(x=>x,x=>x);globalThis.auditSeed=3;let auditLexical=globalThis.auditSeed"
+                            "__offscriptTTInstall(x=>x,x=>x);globalThis.auditSeed=3;let auditLexical=globalThis.auditSeed"
                         },
                         None,
                     );
@@ -3488,7 +3488,7 @@ mod tests {
     // modules and fresh-Store-per-case tests cannot exercise.
     #[test]
     fn realm_cache_constructor_corpus_twice() {
-        let selected = std::env::var("FERROSCRIPT_REALM_CORPUS_CASES").ok();
+        let selected = std::env::var("OFFSCRIPT_REALM_CORPUS_CASES").ok();
         let names = selected.as_deref().unwrap_or("constructor-fields,constructor-fields-derived,class-field-runs,class-construction-sites,shape-constructor-stores,enumeration-shape-cache");
         for name in names.split(',') {
             let mut source = String::new();
@@ -3624,7 +3624,7 @@ mod tests {
         let bytes = wat::parse_str(crate::web_assembly::jspi_tests::ADAPTER).unwrap();
         let mut builder = wasmtime::CodeBuilder::new(crate::units::testing::engine());
         // SAFETY: fixed private template; each suspension follows the boundary gate.
-        unsafe { builder.wasm_binary(&bytes, None).unwrap().ferroscript_owned_continuations(); }
+        unsafe { builder.wasm_binary(&bytes, None).unwrap().offscript_owned_continuations(); }
         let module = builder.compile_module().unwrap();
         let adapter = wasmtime::Instance::new(&mut f.store, &module, &[boundary.into()]).unwrap();
         assert_eq!(OwnedContinuation::usage(&mut f.store), Default::default());
@@ -3913,7 +3913,7 @@ mod tests {
                 let probe = f.get(child, "Object");
                 let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
                 f.call("func/bp_install", &[]);
-                f.script("__ferroTTInstall(function(x){return x},function(x){return x});");
+                f.script("__offscriptTTInstall(function(x){return x},function(x){return x});");
                 previous
             });
             lazy(&mut f, &source("second"));
@@ -3930,7 +3930,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires captured React bundle via FERROSCRIPT_CAPTURE_PROBE_SOURCE"]
+    #[ignore = "requires captured React bundle via OFFSCRIPT_CAPTURE_PROBE_SOURCE"]
     fn realm_tierup_react_receipt_probe() {
         fn lazy(f: &mut PolicyFixture, text: &str) {
             let policy = crate::lazy::LazyOptions { tier_threshold: Some(32), batch_bytes: 1, ..Default::default() };
@@ -3946,8 +3946,8 @@ mod tests {
         let child=f.child();let probe=f.get(child,"Object");
         let previous=f.call("func/fs_realm_enter_probe",&[probe])[0];
         f.call("func/bp_install",&[]);
-        f.script("__ferroTTInstall(function(x){return x},function(x){return x});");
-        let source=std::fs::read_to_string(std::env::var("FERROSCRIPT_CAPTURE_PROBE_SOURCE").unwrap()).unwrap();
+        f.script("__offscriptTTInstall(function(x){return x},function(x){return x});");
+        let source=std::fs::read_to_string(std::env::var("OFFSCRIPT_CAPTURE_PROBE_SOURCE").unwrap()).unwrap();
         use sha2::Digest;
         assert_eq!(format!("{:x}", sha2::Sha256::digest(source.as_bytes())),
             "80c43f227da4583ffe8ebf73dfb29ae9dd9fa4a3717749b11ae18d5e89b5cb32");
@@ -4054,7 +4054,7 @@ mod tests {
           check(Array.prototype.map.call(holes,function(x){return x+1})[1]===26,'foreign Object prototype invalidation');
           delete other.Array.prototype[0];delete other.Object.prototype[1];"#);
         let totals=f.store.data_mut().embedded.take_lazy_totals();
-        if let Ok(threshold)=std::env::var("FERROSCRIPT_TIER_THRESHOLD") {
+        if let Ok(threshold)=std::env::var("OFFSCRIPT_TIER_THRESHOLD") {
             assert!(totals.bytecode_requests>0,"interpreter execution was exercised");
             if threshold=="2" {assert!(totals.heat_promotions>0,"tier-up was exercised");}
             if threshold=="inf" {assert_eq!(totals.heat_promotions,0);}
@@ -4256,7 +4256,7 @@ mod tests {
             let bytes = wat::parse_str(crate::web_assembly::jspi_tests::ADAPTER).unwrap();
             let mut builder = CodeBuilder::new(testing::engine());
             // SAFETY: original fixed adapter; every suspend follows its returned gate.
-            unsafe { builder.wasm_binary(&bytes, None).unwrap().ferroscript_owned_continuations(); }
+            unsafe { builder.wasm_binary(&bytes, None).unwrap().offscript_owned_continuations(); }
             let module = builder.compile_module().unwrap();
             let adapter = Instance::new(&mut f.store, &module, &[boundary.into()]).unwrap();
             let activation = OwnedContinuation::new(&mut f.store, adapter, 1, &[]).unwrap();
@@ -4744,7 +4744,7 @@ mod tests {
         let body="function item(x){return x+1}var total=0;for(var i=0;i<count;i++)total+=item(i);return total";
         let again="if(retentionRender(3)!==6)throw Error('later render');";
         for (kind,make) in [("Function",format!("Function('count','{body}')")),("eval",format!("(0,eval)('(function(count){{{body}}})')"))] {
-        let source=format!("__ferroTTInstall(function(x){{return x}},function(x){{return x}});var render={make};if(render(20010)!==200210055)throw Error('first render');globalThis.retentionRender=render;");
+        let source=format!("__offscriptTTInstall(function(x){{return x}},function(x){{return x}});var render={make};if(render(20010)!==200210055)throw Error('first render');globalThis.retentionRender=render;");
         let source=source.as_str();
         for threshold in [2,10_000] { for across in [false,true] {
             let mut f=PolicyFixture::new();let runtime=f.runtime;let object_key=f.text("Object");
@@ -4830,18 +4830,18 @@ mod tests {
     #[ignore = "optional local captured-source retirement probe"]
     fn realm_retention_captured_source_probe() {
         use wasmtime::{AsContext,RootScope,Val};
-        let sources=std::env::var("FERROSCRIPT_RETIRE_PROBE_SOURCES").expect("semicolon-separated script paths").split(';').map(|p|std::fs::read_to_string(p).unwrap()).collect::<Vec<_>>();
-        let threshold=std::env::var("FERROSCRIPT_TIER_THRESHOLD").ok().map(|s|if s=="inf"{u32::MAX}else{s.parse().unwrap()}).unwrap_or(10_000);
+        let sources=std::env::var("OFFSCRIPT_RETIRE_PROBE_SOURCES").expect("semicolon-separated script paths").split(';').map(|p|std::fs::read_to_string(p).unwrap()).collect::<Vec<_>>();
+        let threshold=std::env::var("OFFSCRIPT_TIER_THRESHOLD").ok().map(|s|if s=="inf"{u32::MAX}else{s.parse().unwrap()}).unwrap_or(10_000);
         let mut f=PolicyFixture::with_options(crate::JavascriptOptions{web_blob:Some(true),..Default::default()});let runtime=f.runtime;let object_key=f.text("Object");
         crate::embedding::enable_background_tier_up(&mut f.store,64).unwrap();
-        let scan=std::env::var_os("FERROSCRIPT_RETIRE_PROBE_SCAN").is_some();
+        let scan=std::env::var_os("OFFSCRIPT_RETIRE_PROBE_SCAN").is_some();
         for round in 0..if scan {1}else{20} {
             {
                 let mut scope=RootScope::new(&mut f.store);let child=crate::embedding::create_realm(&mut scope,runtime,round+100).unwrap();
                 let mut object=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/get_property_value_str").unwrap().call(&mut scope,&[Val::AnyRef(child),object_key],&mut object).unwrap();
                 let mut previous=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/fs_realm_enter_probe").unwrap().call(&mut scope,&object,&mut previous).unwrap();
                 runtime.get_func(&mut scope,"func/bp_install").unwrap().call(&mut scope,&[],&mut[]).unwrap();
-                let bootstrap="__ferroTTInstall(function(x){return x},function(x){return x});globalThis.window=globalThis;".to_string();
+                let bootstrap="__offscriptTTInstall(function(x){return x},function(x){return x});globalThis.window=globalThis;".to_string();
                 for (index,source) in std::iter::once(&bootstrap).chain(sources.iter()).enumerate() {
                     let policy=crate::lazy::LazyOptions{tier_threshold:Some(threshold),batch_bytes:1,..Default::default()};
                     let snapshot=crate::dynamic::snapshot_independent_lazy_script_unit(&mut scope,source,index,&policy).unwrap();
@@ -4889,7 +4889,7 @@ mod tests {
                     throw Error('finalizer ran while target was alive');
                 cleaned++;
             });
-            function __ferroJobs() { __fsDrain(); }
+            function __offscriptJobs() { __fsDrain(); }
             (function () {
                 strong = {value: 42};
                 first = new WeakRef(strong);
@@ -4977,7 +4977,7 @@ mod tests {
         }
         let mut fixture = PolicyFixture::new();
         fixture.script(r#"
-            function __ferroJobs() { __fsDrain(); }
+            function __offscriptJobs() { __fsDrain(); }
             var weak, strong, keep = [], discarded = [], oldMap = new WeakMap(), oldKey = {};
             oldMap.set(oldKey, {});
             (function () {
@@ -5014,9 +5014,9 @@ mod tests {
         }
         let diagnostics = fixture.store.gc_heap_diagnostics();
         let count = |key| diagnostics.iter().find(|(name, _)| *name == key).map_or(0, |(_, count)| *count);
-        if std::env::var_os("FERROSCRIPT_WEAK_REF_INCREMENTAL_TEST").is_some() {
+        if std::env::var_os("OFFSCRIPT_WEAK_REF_INCREMENTAL_TEST").is_some() {
             assert!(count("incremental_marks") > 0, "{diagnostics:?}");
-        } else if std::env::var_os("FERROSCRIPT_GC_SWEEP").is_none() {
+        } else if std::env::var_os("OFFSCRIPT_GC_SWEEP").is_none() {
             assert!(count("minor_collections") > 0, "{diagnostics:?}");
         }
         fixture.script("if (youngWeak.deref() !== undefined) throw Error('young weak target survived');");
@@ -5030,7 +5030,7 @@ mod tests {
     fn weak_ref_browser_realm_collectability() {
         use wasmtime::RootScope;
         let mut fixture = PolicyFixture::new();
-        fixture.script("function __ferroJobs() { __fsDrain(); } var childWeak;");
+        fixture.script("function __offscriptJobs() { __fsDrain(); } var childWeak;");
         let runtime = fixture.runtime;
         let realm_type = runtime.get_global(&mut fixture.store, "global/fs_realm").unwrap().ty(&fixture.store);
         let realm_id = fixture.store.gc_heap_type_id(realm_type.content().as_ref().unwrap().heap_type()).unwrap();
@@ -5075,7 +5075,7 @@ mod tests {
             crate::dynamic::link_lazy_script_unit(store,&unit,&module).unwrap()
         } else {
             let unit=crate::dynamic::compile_script_unit(store,source).unwrap();
-            if std::env::var_os("FERROSCRIPT_RETENTION_DEBUG").is_some() {
+            if std::env::var_os("OFFSCRIPT_RETENTION_DEBUG").is_some() {
                 for payload in wasmparser::Parser::new(0).parse_all(&unit.wasm) {
                     if let wasmparser::Payload::CustomSection(section)=payload.unwrap() {if let wasmparser::KnownCustom::Name(parts)=section.as_known() {
                         for part in parts {if let wasmparser::Name::Global(names)=part.unwrap() {for name in names {let name=name.unwrap();eprintln!("unit-global {} {}",name.index,name.name);}}}
@@ -5187,7 +5187,7 @@ mod tests {
                 retention_child(&mut f, object, 17, |scope| {
                     runtime.get_typed_func::<(), ()>(&mut *scope, "func/bp_install").unwrap()
                         .call(&mut *scope, ()).unwrap();
-                    retention_script(scope, "__ferroTTInstall(x => x, x => x);", None);
+                    retention_script(scope, "__offscriptTTInstall(x => x, x => x);", None);
                     let child = runtime.get_global(&mut *scope, "global/global_this").unwrap().get(&mut *scope);
                     runtime.get_func(&mut *scope, "func/set_property_value_str").unwrap()
                         .call(&mut *scope, &[child, key, root], &mut []).unwrap();
@@ -5380,7 +5380,7 @@ mod tests {
         let mut f = PolicyFixture::new();
         let runtime = f.runtime;
         let rounds: usize =
-            std::env::var("FERROSCRIPT_NAME_FRAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(40);
+            std::env::var("OFFSCRIPT_NAME_FRAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(40);
         let memory = runtime.get_memory(&mut f.store, "memory").unwrap();
         let global = |f: &mut PolicyFixture, name: &str| {
             runtime.get_global(&mut f.store, name).unwrap().get(&mut f.store).unwrap_i32() as usize
@@ -5619,7 +5619,7 @@ mod tests {
         let instance = linker.instantiate(&mut empty, &runtime.module).unwrap();
         empty.gc(None).unwrap();
         let heap: u64 = empty.gc_heap_object_statistics().unwrap().iter().map(|r| r.2).sum();
-        let storage = wasmtime::ferroscript::instance_retention_statistics(&empty);
+        let storage = wasmtime::offscript::instance_retention_statistics(&empty);
         eprintln!(
             "empty instance heap={heap} linear={} vmctx={} native_text={}",
             instance.get_memory(&mut empty, "memory").unwrap().data_size(&empty),
@@ -5635,7 +5635,7 @@ mod tests {
         }
         links.sort_unstable();
         eprintln!("100-name independent link median {} ns", links[50]);
-        if std::env::var_os("FERROSCRIPT_LINK_COST_ONLY").is_some() {
+        if std::env::var_os("OFFSCRIPT_LINK_COST_ONLY").is_some() {
             return;
         }
         // Keep dictionary size, key position and executed JS identical. Force
@@ -5866,14 +5866,14 @@ mod tests {
             let mut record = [Val::null_any_ref()];
             rt.get_func(&mut scope, "func/fs_weak_lookup").unwrap()
                 .call(&mut scope, &[brand, key[0], Val::null_any_ref()], &mut record).unwrap();
-            wasmtime::ferroscript::weak_ref_new_scoped(&mut scope, *record[0].unwrap_anyref().unwrap())
+            wasmtime::offscript::weak_ref_new_scoped(&mut scope, *record[0].unwrap_anyref().unwrap())
                 .unwrap().to_owned_rooted(&mut scope).unwrap()
         };
         f.script("privateOnly=null;");
         f.call("page_jobs", &[]);
         f.store.gc(None).unwrap();
         let guard = guard.to_rooted(&mut f.store);
-        assert!(wasmtime::ferroscript::weak_ref_get_scoped(&mut f.store, guard).unwrap().is_none());
+        assert!(wasmtime::offscript::weak_ref_get_scoped(&mut f.store, guard).unwrap().is_none());
         // Reuse an emptied and a trimmed backing, including recycled slots.
         f.script("var again=new WeakSet; again.add(setKey); if (!again.has(setKey) || live.delete(key)!==true) throw Error('reuse');");
     }
@@ -6103,7 +6103,7 @@ mod tests {
                         } else {
                             assert_eq!(crate::embedding::import_module(&mut *scope, runtime, "payload").unwrap(), ModuleEntry::Evaluated);
                         }
-                        retention_script(scope, "function __ferroJobs(){__fsDrain()} function lookup(){return readRow(15999)} for(let i=0;i<4;i++) if(lookup()!=='row-15999') throw Error('reload')", threshold);
+                        retention_script(scope, "function __offscriptJobs(){__fsDrain()} function lookup(){return readRow(15999)} for(let i=0;i<4;i++) if(lookup()!=='row-15999') throw Error('reload')", threshold);
                         assert_eq!(runtime.get_typed_func::<(),i32>(&mut *scope,"page_jobs").unwrap().call(scope,()).unwrap(),0);
                     });
                     crate::dynamic::finish_tier_up(&mut f.store).unwrap();
@@ -6111,7 +6111,7 @@ mod tests {
                     unsafe { crate::embedding::release_unused_script_units(&mut f.store).unwrap(); }
                     f.store.gc(None).unwrap();
                     let realms = f.store.gc_heap_object_statistics().unwrap().iter().find(|r| r.0 == realm).unwrap().1;
-                    let instances = wasmtime::ferroscript::instance_retention_statistics(&f.store).instances;
+                    let instances = wasmtime::offscript::instance_retention_statistics(&f.store).instances;
                     let heap = f.store.gc_heap_allocated_bytes();
                     if matches!(round, 1 | 2 | 10 | 20) {
                         eprintln!("module-retention {threshold:?} {route} round={round} realms={realms} instances={instances} heap={heap}");
@@ -6139,7 +6139,7 @@ mod tests {
         let ty = f.runtime.get_global(&mut f.store, "global/fs_realm").unwrap().ty(&f.store);
         let realm = f.store.gc_heap_type_id(ty.content().as_ref().unwrap().heap_type()).unwrap();
         let count = f.store.gc_heap_object_statistics().unwrap().iter().find(|r| r.0 == realm).unwrap().1;
-        (count, wasmtime::ferroscript::instance_retention_statistics(&f.store).instances)
+        (count, wasmtime::offscript::instance_retention_statistics(&f.store).instances)
     }
 
     #[test]
@@ -6152,7 +6152,7 @@ mod tests {
             let parent = f.global();
             let parent_key = f.text("parentState");
             let saved_key = f.text("saved");
-            f.script("globalThis.seed=1;globalThis.finished=0;function __ferroJobs(){__fsDrain()}");
+            f.script("globalThis.seed=1;globalThis.finished=0;function __offscriptJobs(){__fsDrain()}");
             f.store.data_mut().module_cache = Some(cached);
             f.store.data_mut().module_loader = Some(Box::new(|_, _, name, _| {
                 let source = match name {
@@ -6196,7 +6196,7 @@ mod tests {
                 f.script(&format!("if(localRead()!==1 || !({check}))throw Error('module was released early');delete globalThis.saved"));
                 let (realms, instances) = retire_module_frame(&mut f);
                 assert_eq!(realms, 1, "dropped export or settled evaluation retained its realm: {round}");
-                // The runtime, parent's policy and __ferroJobs scripts and lib.
+                // The runtime, parent's policy and __offscriptJobs scripts and lib.
                 assert_eq!(instances, 4, "dead module instance survived: {round}");
                 assert_eq!(crate::dynamic::retention_host_counts(&f.store).2, 1);
                 assert_eq!(crate::dynamic::retention_host_counts(&f.store).7, 1);
@@ -6238,7 +6238,7 @@ mod tests {
         // First materialize WebAssembly in a child. The shared native facade
         // may survive, but its first caller and the binary module must collect.
         unsafe { crate::embedding::release_unused_script_units(&mut f.store).unwrap(); }
-        let baseline = wasmtime::ferroscript::instance_retention_statistics(&f.store).instances;
+        let baseline = wasmtime::offscript::instance_retention_statistics(&f.store).instances;
         retention_child(&mut f, object, 50, |scope| {
             let outcome = crate::embedding::import_module(scope, runtime, "failed").unwrap();
             assert!(matches!(outcome, ModuleEntry::Threw(_)), "start trap: {outcome:?}");
@@ -6280,14 +6280,14 @@ mod tests {
     fn realm_retention_browser_churn() {
         use wasmtime::{RootScope,Val};
         let sources=[
-            "__ferroTTInstall(function(x){return x},function(x){return x});var captured={value:1};function RetiredConstructor(x){this.field=x;}class RetiredClass{constructor(x){this.x=x}value(){return this.x}}function realmClosure(){return captured.value}function childReentry(){return retentionParent(realmClosure)}function retentionColdLater(x){return captured.value+x}retentionParent(realmClosure,true);",
+            "__offscriptTTInstall(function(x){return x},function(x){return x});var captured={value:1};function RetiredConstructor(x){this.field=x;}class RetiredClass{constructor(x){this.x=x}value(){return this.x}}function realmClosure(){return captured.value}function childReentry(){return retentionParent(realmClosure)}function retentionColdLater(x){return captured.value+x}retentionParent(realmClosure,true);",
             "for(var i=0;i<12;i++){new RetiredConstructor(i);new RetiredClass(i).value();realmClosure();childReentry()}Object.defineProperty(globalThis,'retiredGetter',{get:function(){return captured}});var retiredDynamic=Function('return function lateDynamic(x){return x+1}')();var target=new EventTarget();target.addEventListener('ping',function(){captured.value++});target.dispatchEvent(new Event('ping'));Promise.resolve().then(function(){captured.value++});setTimeout(function(){captured.value++},0);",
             "if(moduleAnswer!==42)throw Error('dynamic module job');for(var i=0;i<12;i++){realmClosure();childReentry()}if(retentionColdLater(41)!==captured.value+41||retiredDynamic(41)!==42)throw Error('cold after maintenance');globalThis.retirePayload=function(){return captured.value};if(retiredGetter!==captured)throw Error('getter');",
         ];
         // Run the synchronous tier twice for cold and process-cache hits.
         for (threshold, background) in [(None,false),(Some(u32::MAX),false),(Some(2),false),(Some(2),false),(Some(2),true)] {
             let mut f=PolicyFixture::with_options(crate::JavascriptOptions{web_events:Some(true),web_timers:Some(true),..Default::default()});
-            f.script("var retentionWeak;function retentionParent(fn,remember){if(remember)retentionWeak=new WeakRef(fn);return fn()}function checkWeak(){if(retentionWeak.deref()!==undefined)throw Error('retired closure still reachable')}var retentionTimers=[];void setTimeout;JAWSM.setAbortTimeout(function(cb){var record={cb:cb};retentionTimers.push(record);return function(){record.cb=null}});function __ferroJobs(){while(retentionTimers.length){var r=retentionTimers.shift(),cb=r.cb;r.cb=null;if(cb)cb()}__fsDrain()}");
+            f.script("var retentionWeak;function retentionParent(fn,remember){if(remember)retentionWeak=new WeakRef(fn);return fn()}function checkWeak(){if(retentionWeak.deref()!==undefined)throw Error('retired closure still reachable')}var retentionTimers=[];void setTimeout;JAWSM.setAbortTimeout(function(cb){var record={cb:cb};retentionTimers.push(record);return function(){record.cb=null}});function __offscriptJobs(){while(retentionTimers.length){var r=retentionTimers.shift(),cb=r.cb;r.cb=null;if(cb)cb()}__fsDrain()}");
             // Reload a cyclic module graph and an asynchronously imported third
             // module in every child. Access the imported class and its closure
             // after a maintenance pass just as a later script on the page can.
@@ -6328,11 +6328,11 @@ mod tests {
                 assert_eq!(f.call("page_jobs", &[])[0].unwrap_i32(), 0);
                 // SAFETY: root entry handles were discarded above; JS Function
                 // objects are the remaining supported reachability channel.
-                if std::env::var_os("FERROSCRIPT_RETENTION_REFERENCE").is_none() {
+                if std::env::var_os("OFFSCRIPT_RETENTION_REFERENCE").is_none() {
                     unsafe {crate::embedding::release_unused_script_units(&mut f.store).unwrap();}
                 }
                 f.store.gc(None).unwrap();
-                if std::env::var_os("FERROSCRIPT_RETENTION_REFERENCE").is_none() {
+                if std::env::var_os("OFFSCRIPT_RETENTION_REFERENCE").is_none() {
                     let mut scope = RootScope::new(&mut f.store);
                     runtime.get_func(&mut scope, "func/call_function").unwrap().call(
                         &mut scope, &[check_weak, Val::null_any_ref(), empty_args, Val::null_any_ref()],
@@ -6346,12 +6346,12 @@ mod tests {
                     let initial=initial_types.get(&id).copied().unwrap_or((0,0));
                     if initial!=(count,bytes) {eprintln!("churn-type {threshold:?} type={id} {:?} -> {:?}",initial,(count,bytes)); if threshold.is_none() {for path in f.store.gc_retaining_paths(id,&[]).unwrap().into_iter().rev().take(6){eprintln!("growth-path {path}");}}}
                 }}
-                let maintained = std::env::var_os("FERROSCRIPT_RETENTION_REFERENCE").is_none();
+                let maintained = std::env::var_os("OFFSCRIPT_RETENTION_REFERENCE").is_none();
                 let host_counts=crate::dynamic::retention_host_counts(&f.store);
                 if maintained {
                     assert_eq!((host_counts.2, host_counts.7), (0, 0), "retired module keys or URLs");
                 }
-                let outside=wasmtime::ferroscript::instance_retention_statistics(&f.store);
+                let outside=wasmtime::offscript::instance_retention_statistics(&f.store);
                 let native = (outside.instances, outside.instance_allocation_bytes, outside.native_image_bytes, outside.native_text_bytes,
                     outside.host_globals, outside.host_global_bytes, outside.private_i32_imports, outside.reference_global_scan_candidates);
                 if round==9 {native_warm=Some(native);}
@@ -6362,7 +6362,7 @@ mod tests {
                     let memory=runtime.get_memory(&mut f.store,"memory").unwrap();
                     let resident=crate::embedding::resident_pages(memory.data_ptr(&f.store) as usize,linear);
                     let tables:u64=["table/fs_js_code_table","table/fs_scalar_code_table","table/fs_typed_code_table","table/fs_wide_code_table"].iter().filter_map(|name|runtime.get_table(&mut f.store,name).map(|t|t.size(&f.store)*8)).sum();
-                    if std::env::var_os("FERROSCRIPT_RETENTION_SETTLED").is_some() {
+                    if std::env::var_os("OFFSCRIPT_RETENTION_SETTLED").is_some() {
                         crate::preparation_memory::release();
                         crate::native_allocator::purge_unused_memory();
                     }
@@ -6372,7 +6372,7 @@ mod tests {
                 if count!=1 && round==0 {for path in f.store.gc_retaining_paths(realm_id,&[]).unwrap(){eprintln!("churn-path {threshold:?}: {path}");}}
             }
             eprintln!("churn {threshold:?} counts={counts:?} bytes={bytes:?}");
-            if std::env::var_os("FERROSCRIPT_RETENTION_REFERENCE").is_none() {
+            if std::env::var_os("OFFSCRIPT_RETENTION_REFERENCE").is_none() {
                 assert!(counts.iter().all(|&n|n==1),"churn retains realms: {threshold:?} {counts:?}");
                 assert!(bytes[9..].iter().all(|n| *n == bytes[9]),"unbounded live heap: {threshold:?} {bytes:?}");
             }
@@ -6457,7 +6457,7 @@ mod tests {
                     // A local tag avoids the independent native global-property read
                     // cache: this oracle isolates template-map ownership.
                     let source="(function(tag){function site(){return tag`collected`}for(var i=0;i<10;i++)site()})(function(s){return s});";
-                    let entry=if let Ok(threshold)=std::env::var("FERROSCRIPT_TIER_THRESHOLD") {
+                    let entry=if let Ok(threshold)=std::env::var("OFFSCRIPT_TIER_THRESHOLD") {
                         let threshold=if threshold=="inf"{u32::MAX}else{threshold.parse().unwrap()};
                         let policy=crate::lazy::LazyOptions{tier_threshold:Some(threshold),batch_bytes:1,..Default::default()};
                         let unit=crate::dynamic::compile_lazy_script_unit(&mut scope,source,0,&policy).unwrap();
@@ -6726,7 +6726,7 @@ mod tests {
             let previous = self.call("func/fs_realm_enter_probe", &[probe])[0];
             assert_eq!(crate::embedding::current_realm_id(&mut self.store, self.runtime).unwrap(), id);
             self.call("func/bp_install", &[]);
-            self.script("__ferroTTInstall(function(x){return x}, function(x){return x});");
+            self.script("__offscriptTTInstall(function(x){return x}, function(x){return x});");
             self.script(POLICY_PROBES);
             self.call("func/fs_realm_restore", &[previous]);
             child
@@ -6781,7 +6781,7 @@ mod tests {
             let instance = wasmtime::Instance::new(&mut store, &module, &[]).unwrap();
             let entry = crate::embedding::PageEntry::new(&mut store, instance).unwrap();
             if !epoch && !fuel {
-                assert!(wasmtime::ferroscript::PageIdle::new(&mut store, instance)
+                assert!(wasmtime::offscript::PageIdle::new(&mut store, instance)
                     .unwrap().is_idle(&mut store));
                 entry.drain_jobs(&mut store).unwrap();
                 continue;
@@ -6844,7 +6844,7 @@ mod tests {
                 let tick = wasmtime::Func::wrap(&mut store, move || clock.increment_epoch());
                 let instance =
                     wasmtime::Instance::new(&mut store, &module, &[tick.into()]).unwrap();
-                wasmtime::ferroscript::prepare_realm_transfers(&mut store, instance).unwrap();
+                wasmtime::offscript::prepare_realm_transfers(&mut store, instance).unwrap();
                 let hit = instance.get_global(&mut store, "hit").unwrap();
                 let g = instance.get_global(&mut store, "bank/0w").unwrap();
                 let run = instance
@@ -7050,7 +7050,7 @@ mod tests {
                 .collect();
             assert!(!lanes.is_empty());
             let source =
-                "function epochListener(){__ferroIo('tick');for(let i=0;i<3;i++){}return 7}";
+                "function epochListener(){__offscriptIo('tick');for(let i=0;i<3;i++){}return 7}";
             f.script(source);
             let parent = f.global();
             let local = *f.get(parent, "epochListener").unwrap_anyref().unwrap();
@@ -7059,7 +7059,7 @@ mod tests {
             let object = *f.get(child, "Object").unwrap_anyref().unwrap();
             let parent_token = entry.enter_realm(&mut f.store, object).unwrap();
             f.call("func/bp_install", &[]);
-            f.script("__ferroTTInstall(function(x){return x},function(x){return x});");
+            f.script("__offscriptTTInstall(function(x){return x},function(x){return x});");
             f.script(source);
             let foreign = *f.get(child, "epochListener").unwrap_anyref().unwrap();
             entry.restore_realm(&mut f.store, parent_token).unwrap();
@@ -7183,7 +7183,7 @@ mod tests {
                 .unwrap();
         });
         let entry = Arc::new(PageEntry::new(&mut f.store, f.runtime).unwrap());
-        f.script("var calls=0, hooks=0, jobs=0; function __ferroJobs(){hooks++;__fsDrain()} function parentCall(){calls++; JAWSM.collectGarbage()}");
+        f.script("var calls=0, hooks=0, jobs=0; function __offscriptJobs(){hooks++;__fsDrain()} function parentCall(){calls++; JAWSM.collectGarbage()}");
         let parent = f.global();
         let call = *f.get(parent, "parentCall").unwrap_anyref().unwrap();
         nested
@@ -7192,7 +7192,7 @@ mod tests {
             .unwrap();
         let child = f.prepared_child(71);
         let previous = f.enter(child);
-        f.script("var marker={}, visits=0; function visit(x){'use strict'; if(arguments.length!==1 || x!==undefined || this!==marker) throw Error('arguments'); visits++; __ferroIo('nested'); return this} function fail(){throw marker}");
+        f.script("var marker={}, visits=0; function visit(x){'use strict'; if(arguments.length!==1 || x!==undefined || this!==marker) throw Error('arguments'); visits++; __offscriptIo('nested'); return this} function fail(){throw marker}");
         let get = |f: &mut PolicyFixture, name| *f.get(child, name).unwrap_anyref().unwrap();
         let visit = get(&mut f, "visit");
         let fail = get(&mut f, "fail");
@@ -7229,17 +7229,17 @@ mod tests {
         f.script("if(jobs!==1 || hooks!==0) throw Error('engine checkpoint')");
         assert_eq!(f.call("page_jobs", &[])[0].unwrap_i32(), 0);
         f.script("if(hooks!==1) throw Error('host checkpoint')");
-        f.call("ferroscript.microtask_budget", &[wasmtime::Val::I32(1)]);
+        f.call("offscript.microtask_budget", &[wasmtime::Val::I32(1)]);
         f.script("queueMicrotask(function(){jobs++}); queueMicrotask(function(){jobs++})");
         assert!(entry.drain_jobs(&mut f.store).is_err());
         assert!(f.store.take_pending_exception().is_some());
         entry.drain_jobs(&mut f.store).unwrap();
         f.script("if(jobs!==3) throw Error('budget lost pending job'); function recurse(n){return n ? 1+recurse(n-1) : 1} function deep(){return recurse(10)}");
         let deep = *f.get(parent, "deep").unwrap_anyref().unwrap();
-        f.call("ferroscript.max_call_depth", &[wasmtime::Val::I32(4)]);
+        f.call("offscript.max_call_depth", &[wasmtime::Val::I32(4)]);
         assert!(entry.call_i32(&mut f.store, deep).is_err());
         assert!(f.store.take_pending_exception().is_some());
-        f.call("ferroscript.max_call_depth", &[wasmtime::Val::I32(1000)]);
+        f.call("offscript.max_call_depth", &[wasmtime::Val::I32(1000)]);
         assert_eq!(entry.call_i32(&mut f.store, deep).unwrap(), 11);
     }
 
@@ -7309,7 +7309,7 @@ mod tests {
         f.script("check(direct()===42,'initial inherited allow');");
         f.call("func/fs_realm_restore",&[previous]);
         let totals=f.store.data_mut().embedded.take_lazy_totals();
-        if let Ok(threshold)=std::env::var("FERROSCRIPT_TIER_THRESHOLD") {
+        if let Ok(threshold)=std::env::var("OFFSCRIPT_TIER_THRESHOLD") {
             assert!(totals.bytecode_requests>0,"interpreter path was not exercised: {totals:?}");
             if threshold=="2" { assert!(totals.heat_promotions>0,"native tier-up was not exercised: {totals:?}"); }
             if threshold=="inf" { assert_eq!(totals.heat_promotions,0); }
@@ -7398,12 +7398,12 @@ mod tests {
         let root=f.global();
         let child=f.prepared_child(222);
         f.expose("other",child);
-        f.script("globalThis.trusted=__ferroTTMint('40+2',1,null);check(__ferroTTKind(trusted)===1,'native brand');");
+        f.script("globalThis.trusted=__offscriptTTMint('40+2',1,null);check(__offscriptTTKind(trusted)===1,'native brand');");
         let previous=f.enter(child);
         f.expose("other",root);
-        f.script("check(__ferroTTKind(other.trusted)===1,'cross realm brand');check(__ferroTTData(other.trusted,1)==='40+2','cross realm text');globalThis.trusted=__ferroTTMint('return 42',2,null);check(__ferroTTKind({})===0,'unbranded object');check(__ferroTTKind(new Proxy(other.trusted,{}))===0,'proxy cannot forge');");
+        f.script("check(__offscriptTTKind(other.trusted)===1,'cross realm brand');check(__offscriptTTData(other.trusted,1)==='40+2','cross realm text');globalThis.trusted=__offscriptTTMint('return 42',2,null);check(__offscriptTTKind({})===0,'unbranded object');check(__offscriptTTKind(new Proxy(other.trusted,{}))===0,'proxy cannot forge');");
         f.call("func/fs_realm_restore",&[previous]);
-        f.script("check(__ferroTTKind(other.trusted)===2,'reverse realm brand');check(__ferroTTData(other.trusted,2)==='return 42','reverse realm text');");
+        f.script("check(__offscriptTTKind(other.trusted)===2,'reverse realm brand');check(__offscriptTTData(other.trusted,2)==='return 42','reverse realm text');");
     }
 
     #[test]
@@ -7536,7 +7536,7 @@ mod tests {
             web_fetch:Some(true),web_fetch_browser_rules:true,host_fetch:true,..Default::default()
         });
         crate::embedding::set_realm_id(&mut f.store,f.runtime,111).unwrap();
-        f.script("function __ferroJobs(){__fsDrain()}");
+        f.script("function __offscriptJobs(){__fsDrain()}");
         f.store.data_mut().fetch_probe=Some(crate::host_fetch::Probe{limit:4,..Default::default()});
         f
     }

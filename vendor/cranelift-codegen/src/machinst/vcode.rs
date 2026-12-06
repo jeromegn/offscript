@@ -726,7 +726,7 @@ impl<I: VCodeInst> VCode<I> {
         (clobbered_regs, function_calls)
     }
 
-    /// Ferroscript: what each call in a cold block saves and restores
+    /// Offscript: what each call in a cold block saves and restores
     /// (`CallInfo::cold_saves`), or `None` when the function has none.
     ///
     /// Such a call told the register allocator that it clobbers only its
@@ -750,7 +750,7 @@ impl<I: VCodeInst> VCode<I> {
     /// the call (a trap, or an exception caught by an outer frame) discards
     /// this frame, so nothing needs to be restored on that path; try-calls
     /// never take this path (`Callee::make_cold_call`).
-    fn ferroscript_cold_call_saves(&self, regalloc: &regalloc2::Output) -> Option<ColdCallSaves> {
+    fn offscript_cold_call_saves(&self, regalloc: &regalloc2::Output) -> Option<ColdCallSaves> {
         let num_blocks = self.num_blocks();
         // Only calls in cold blocks have saves (`Lower::gen_call_info`).
         let mut cold_blocks = Vec::new();
@@ -946,7 +946,7 @@ impl<I: VCodeInst> VCode<I> {
     where
         I: VCodeInst,
     {
-        let limit=crate::ferroscript_code_limit();
+        let limit=crate::offscript_code_limit();
         if limit==u32::MAX {
             self.emit_with_limit::<false>(regalloc,want_disasm,flags,ctrl_plane,limit)
         } else {
@@ -999,9 +999,9 @@ impl<I: VCodeInst> VCode<I> {
         // setting clobbers is fairly minimal so this should be
         // relatively cheap.
         let (clobbers, function_calls) = self.compute_clobbers_and_function_calls(regalloc);
-        // Ferroscript: the saves around calls in cold blocks take spill slots
+        // Offscript: the saves around calls in cold blocks take spill slots
         // after the register allocator's.
-        let cold_saves = self.ferroscript_cold_call_saves(regalloc);
+        let cold_saves = self.offscript_cold_call_saves(regalloc);
         self.abi.compute_frame_layout(
             &self.sigs,
             regalloc.num_spillslots + cold_saves.as_ref().map_or(0, |saves| saves.extra_slots),
@@ -1155,7 +1155,7 @@ impl<I: VCodeInst> VCode<I> {
                             cur_srcloc = Some(srcloc);
                         }
 
-                        // Ferroscript: a call in a cold block saves the
+                        // Offscript: a call in a cold block saves the
                         // live registers its callee may clobber, after its
                         // argument moves (the edits before it) and before
                         // its stack map is taken, so that nothing but the
@@ -1292,7 +1292,7 @@ impl<I: VCodeInst> VCode<I> {
                                 disasm.push('\n');
                             }
 
-                            // Ferroscript: restore what the cold call's
+                            // Offscript: restore what the cold call's
                             // saves above kept, after its return address
                             // (where its stack map and debug tags are) and
                             // before the edits that read its results.
@@ -1784,8 +1784,8 @@ impl<I: VCodeInst> core::ops::Index<InsnIndex> for VCode<I> {
     }
 }
 
-/// Ferroscript: the saves and restores around the calls in cold blocks of
-/// one function (`VCode::ferroscript_cold_call_saves`).
+/// Offscript: the saves and restores around the calls in cold blocks of
+/// one function (`VCode::offscript_cold_call_saves`).
 struct ColdCallSaves {
     /// For each such call with live registers to keep: each register and the
     /// spill slot it is kept in.

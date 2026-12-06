@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn bare_var_declarations_preserve_existing_global_values() {
@@ -368,7 +368,7 @@ fn strictness_is_lexical_and_survives_calls_and_exceptions() {
 
 #[test]
 fn repl_cells_do_not_share_script_directives() {
-    let mut repl = ferroscript::repl::Repl::new(Some(2 * 1024 * 1024)).unwrap();
+    let mut repl = offscript::repl::Repl::new(Some(2 * 1024 * 1024)).unwrap();
     assert!(repl.evaluate("'use strict'; var implements;").is_err());
     repl.evaluate("'use strict'; function strictCell(){return this;}")
         .unwrap();

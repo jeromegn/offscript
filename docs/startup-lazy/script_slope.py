@@ -8,7 +8,7 @@ from measure import ROOT,spawn,perf
 out=ROOT/'target/startup-lazy/script-slope';out.mkdir(exist_ok=True);os.sched_setaffinity(0,{15});result={}
 for n in [0,1024,4096]:
  source=out/f'functions{n}.js';source.write_text('function outer(){\n'+''.join(f'function f{i:05}(){{return {i};}}\n' for i in range(n))+'return 1;}\n')
- cache=ROOT/f'target/startup-lazy/cache/script{n}';cache.mkdir(mode=0o700,exist_ok=True);env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(cache)}
+ cache=ROOT/f'target/startup-lazy/cache/script{n}';cache.mkdir(mode=0o700,exist_ok=True);env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(cache)}
  cmd=[str(ROOT/'target/startup-lazy/bin/experiment-final'),'run','--tiered',str(source)]
  r=spawn(cmd,env,12,log=out/f'{n}.warm.log');assert r['exit']==0;spawn(cmd,env,12)
  rows=[perf(cmd,env,12,out/f'{n}.perf.tmp') for _ in range(15)]

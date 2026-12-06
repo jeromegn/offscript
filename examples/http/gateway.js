@@ -1,4 +1,4 @@
-// Same unmodified JavaScript runs in Ferroscript, QuickJS and the Deno oracle.
+// Same unmodified JavaScript runs in Offscript, QuickJS and the Deno oracle.
 // The embedding supplies a trusted upstream base as configuration.
 var gatewayBase = new URL(GATEWAY_UPSTREAM);
 

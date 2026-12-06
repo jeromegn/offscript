@@ -43,7 +43,7 @@ pub fn enable_background_tier_up_workers<T: crate::embedding::Host>(
         "tier-up threads must be 1..=32"
     );
     enable_background_tier_up(store, limit)?;
-    let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+    let state = store.data().offscript().dynamic.as_ref().unwrap();
     if !state.options.optimize_function_tables {
         // Unindexed slots contain realm-owning Function objects. Keep their
         // existing synchronous path instead of sharing roots across realms.
@@ -52,10 +52,10 @@ pub fn enable_background_tier_up_workers<T: crate::embedding::Host>(
     }
     let threads = if deterministic { 1 } else { threads.min(limit) };
     let engine = store.engine().clone();
-    store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap().deterministic = deterministic;
+    store.data_mut().offscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap().deterministic = deterministic;
     store
         .data_mut()
-        .ferroscript_mut()
+        .offscript_mut()
         .dynamic
         .as_mut()
         .unwrap()
@@ -79,24 +79,24 @@ pub(crate) fn enable_from_env<T: crate::embedding::Host>(
 ) -> Result<()> {
     if store
         .data()
-        .ferroscript()
+        .offscript()
         .dynamic
         .as_ref()
         .is_some_and(|s| s.background.is_some())
     {
         if let Some(reclaim) = reclaim {
-            if let Some(workers) = store.data_mut().ferroscript_mut().dynamic.as_mut()
+            if let Some(workers) = store.data_mut().offscript_mut().dynamic.as_mut()
                 .and_then(|s| s.background.as_mut()).and_then(|q| q.workers.as_mut()) {
                 workers.reclaim = Some(reclaim);
             }
         }
         return Ok(());
     }
-    let deterministic = std::env::var("FERROSCRIPT_TIER_DETERMINISTIC").as_deref() == Ok("1");
+    let deterministic = std::env::var("OFFSCRIPT_TIER_DETERMINISTIC").as_deref() == Ok("1");
     let threads = if deterministic {
         1
     } else {
-        std::env::var("FERROSCRIPT_TIER_THREADS")
+        std::env::var("OFFSCRIPT_TIER_THREADS")
             .ok()
             .and_then(|n| n.parse::<usize>().ok())
             .filter(|&n| n != 0)
@@ -110,7 +110,7 @@ pub(crate) fn enable_from_env<T: crate::embedding::Host>(
         deterministic,
         crate::units::script_module,
     )?;
-    store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap()
+    store.data_mut().offscript_mut().dynamic.as_mut().unwrap()
         .background.as_mut().unwrap().workers.as_mut().unwrap().reclaim = reclaim;
     Ok(())
 }
@@ -132,7 +132,7 @@ impl Workers {
         // the process-global pool (which can inherit the guest's affinity).
         let compiler = rayon::ThreadPoolBuilder::new()
             .num_threads(self.threads)
-            .thread_name(|index| format!("ferroscript-tier-{index}"))
+            .thread_name(|index| format!("offscript-tier-{index}"))
             .stack_size(16 * 1024 * 1024)
             .start_handler(move |index| {
                 #[cfg(target_os = "linux")]
@@ -145,7 +145,7 @@ impl Workers {
                             && crate::lazy::stats()
                         {
                             eprintln!(
-                                "ferroscript-tier-up: worker affinity: {}",
+                                "offscript-tier-up: worker affinity: {}",
                                 std::io::Error::last_os_error()
                             );
                         }
@@ -167,17 +167,17 @@ impl Workers {
 
 #[cfg(target_os = "linux")]
 fn worker_cpus() -> Result<Vec<usize>> {
-    let Some(value) = std::env::var_os("FERROSCRIPT_TIER_CPUS") else {
+    let Some(value) = std::env::var_os("OFFSCRIPT_TIER_CPUS") else {
         return Ok(Vec::new());
     };
     let mut cpus = Vec::new();
     for item in value.to_string_lossy().split(',') {
         let (first, last) = item.split_once('-').unwrap_or((item, item));
-        let first: usize = first.parse().context("FERROSCRIPT_TIER_CPUS CPU list")?;
-        let last: usize = last.parse().context("FERROSCRIPT_TIER_CPUS CPU list")?;
+        let first: usize = first.parse().context("OFFSCRIPT_TIER_CPUS CPU list")?;
+        let last: usize = last.parse().context("OFFSCRIPT_TIER_CPUS CPU list")?;
         ensure!(
             first <= last && last < libc::CPU_SETSIZE as usize,
-            "FERROSCRIPT_TIER_CPUS CPU range"
+            "OFFSCRIPT_TIER_CPUS CPU range"
         );
         cpus.extend(first..=last);
     }
@@ -190,7 +190,7 @@ fn take_workers<T: crate::embedding::Host>(
     store
         .as_context_mut()
         .data_mut()
-        .ferroscript_mut()
+        .offscript_mut()
         .dynamic
         .as_mut()?
         .background
@@ -206,7 +206,7 @@ fn put_workers<T: crate::embedding::Host>(
     store
         .as_context_mut()
         .data_mut()
-        .ferroscript_mut()
+        .offscript_mut()
         .dynamic
         .as_mut()
         .unwrap()
@@ -243,7 +243,7 @@ fn dispatch_to<T: crate::embedding::Host>(
     if !store
         .as_context()
         .data()
-        .ferroscript()
+        .offscript()
         .dynamic
         .as_ref()
         .unwrap()
@@ -252,7 +252,7 @@ fn dispatch_to<T: crate::embedding::Host>(
         .unwrap()
         .pending
         .iter()
-        .any(super::dispatchable(store.as_context().data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().unwrap(), finish))
+        .any(super::dispatchable(store.as_context().data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap(), finish))
     {
         return Ok(());
     }
@@ -369,7 +369,7 @@ fn poll<T: crate::embedding::Host>(
                         Err(error) => {
                             cancel_tier_up(store, ticket);
                             if crate::lazy::stats() {
-                                eprintln!("ferroscript-tier-up: {error:#}");
+                                eprintln!("offscript-tier-up: {error:#}");
                             }
                         }
                     }

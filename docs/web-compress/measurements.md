@@ -2,11 +2,11 @@
 
 At least three paired repetitions on CPU 18; noisy cases receive additional repetitions. Throughput is the best warm run; instruction counts are medians of N minus zero controls. Each run processes 64 MiB total, as 64 serial 1-MiB streams or one 64-MiB stream. All non-chunk-overhead tests use 64-KiB input chunks. Both engines decode the same Node-produced compressed fixture. MiB/s always counts plaintext bytes, including for decompression and reverse piping. Instructions/input byte counts bytes actually supplied to the first transform, hence compressed bytes for decompression and reverse piping.
 
-Ferroscript is the required wrapper test262 profile (Rust opt-level 2, debug assertions on); Node is 24.16.0. Ferroscript AOT compilation and common data preparation are excluded by the paired controls. Normal Node in-process JIT and GC activity remains part of its runtime. Text is a repeating ASCII paragraph; random is seeded xorshift with an 8-MiB period, longer than either encoder window. Brotli uses quality 5/window 20 in Ferroscript versus the Node default quality 11/window 22; these are API defaults, not equal-quality encoder comparisons. Deflate uses the library default level 6.
+Offscript is the required wrapper test262 profile (Rust opt-level 2, debug assertions on); Node is 24.16.0. Offscript AOT compilation and common data preparation are excluded by the paired controls. Normal Node in-process JIT and GC activity remains part of its runtime. Text is a repeating ASCII paragraph; random is seeded xorshift with an 8-MiB period, longer than either encoder window. Brotli uses quality 5/window 20 in Offscript versus the Node default quality 11/window 22; these are API defaults, not equal-quality encoder comparisons. Deflate uses the library default level 6.
 
 ## Compression
 
-| Format | Data | MiB | Ferro MiB/s | Node MiB/s | Ferro instructions/input B | Node instructions/input B |
+| Format | Data | MiB | Offscript MiB/s | Node MiB/s | Offscript instructions/input B | Node instructions/input B |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | deflate | text | 1 | 738.8 | 343.4 | 33.0 | 50.2 |
 | deflate | text | 64 | 788.4 | 367.7 | 32.6 | 50.3 |
@@ -27,7 +27,7 @@ Ferroscript is the required wrapper test262 profile (Rust opt-level 2, debug ass
 
 ## Decompression
 
-| Format | Data | MiB | Ferro MiB/s | Node MiB/s | Ferro instructions/input B | Node instructions/input B |
+| Format | Data | MiB | Offscript MiB/s | Node MiB/s | Offscript instructions/input B | Node instructions/input B |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | deflate | text | 1 | 2,694.9 | 568.1 | 1,882.5 | 2,645.3 |
 | deflate | text | 64 | 1,719.9 | 599.5 | 1,925.5 | 2,378.4 |
@@ -48,7 +48,7 @@ Ferroscript is the required wrapper test262 profile (Rust opt-level 2, debug ass
 
 ## pipeThrough: compress → decompress
 
-| Format | Data | MiB | Ferro MiB/s | Node MiB/s | Ferro instructions/input B | Node instructions/input B |
+| Format | Data | MiB | Offscript MiB/s | Node MiB/s | Offscript instructions/input B | Node instructions/input B |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | deflate | text | 1 | 590.2 | 205.1 | 39.4 | 59.3 |
 | deflate | text | 64 | 568.5 | 225.6 | 39.6 | 58.6 |
@@ -69,7 +69,7 @@ Ferroscript is the required wrapper test262 profile (Rust opt-level 2, debug ass
 
 ## pipeThrough: decompress → compress
 
-| Format | Data | MiB | Ferro MiB/s | Node MiB/s | Ferro instructions/input B | Node instructions/input B |
+| Format | Data | MiB | Offscript MiB/s | Node MiB/s | Offscript instructions/input B | Node instructions/input B |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | deflate | text | 1 | 586.3 | 190.4 | 11,198 | 17,164 |
 | deflate | text | 64 | 532.7 | 206.7 | 11,458 | 17,427 |
@@ -92,7 +92,7 @@ Ferroscript is the required wrapper test262 profile (Rust opt-level 2, debug ass
 
 Output bytes per stream at the engine API defaults. Codec quality and block choices are implementation-defined.
 
-| Format | Data | MiB | Ferro output B | Node output B |
+| Format | Data | MiB | Offscript output B | Node output B |
 | --- | --- | ---: | ---: | ---: |
 | deflate | text | 1 | 3,675 | 3,675 |
 | deflate | text | 64 | 227,913 | 227,958 |
@@ -115,7 +115,7 @@ Output bytes per stream at the engine API defaults. Codec quality and block choi
 
 1-MiB payloads, 64 streams per run. Incremental instructions per additional input chunk = (median instructions at 1 KiB − median instructions at 64 KiB) / additional chunk count. This includes source-view creation, promise/stream dispatch, host crossings, metadata/copies and codec chunking effects; it is not an isolated host-call latency. A dash means both chunk sizes submit exactly one compressed input chunk. Unresolved means the total-instruction sample ranges overlap; the parenthesized median difference is too noisy to isolate an overhead.
 
-| Format | Data | Operation | Ferro instructions/additional chunk | Node instructions/additional chunk |
+| Format | Data | Operation | Offscript instructions/additional chunk | Node instructions/additional chunk |
 | --- | --- | --- | ---: | ---: |
 | deflate | text | compress | 46,737 | 33,527 |
 | deflate | text | decompress | 97,327 | unresolved (168,327) |
@@ -136,7 +136,7 @@ Output bytes per stream at the engine API defaults. Codec quality and block choi
 
 ## Resident memory
 
-Whole-process peak RSS (VmRSS), median of three approximately 1-ms sampled peaks, in MiB. Each cell is Ferro / Node. Includes live data, retained allocator/GC capacity, input fixtures and process overhead; it must not be described as codec allocation alone. One and eight 1-MiB streams are kept active at a controlled pause; 64-MiB payloads use one stream. Output is drained and the final compressed byte withheld to keep decoders active during the pause, then supplied before closing. All streams are finished concurrently; reported peaks include close/trailer work, while raw steady fields cover only the pause. Startup compilation is warmed and excluded. File-backed pages are included; the raw records separately retain RssAnon. Sampling can miss short peaks. See the main document native allocation census for separate format-bounded host workspaces.
+Whole-process peak RSS (VmRSS), median of three approximately 1-ms sampled peaks, in MiB. Each cell is Offscript / Node. Includes live data, retained allocator/GC capacity, input fixtures and process overhead; it must not be described as codec allocation alone. One and eight 1-MiB streams are kept active at a controlled pause; 64-MiB payloads use one stream. Output is drained and the final compressed byte withheld to keep decoders active during the pause, then supplied before closing. All streams are finished concurrently; reported peaks include close/trailer work, while raw steady fields cover only the pause. Startup compilation is warmed and excluded. File-backed pages are included; the raw records separately retain RssAnon. Sampling can miss short peaks. See the main document native allocation census for separate format-bounded host workspaces.
 
 | Format | Data | Operation | 1 MiB, one stream | 1 MiB, eight streams | 64 MiB, one stream |
 | --- | --- | --- | ---: | ---: | ---: |
@@ -163,9 +163,9 @@ Workloads run serially on a core outside the agent build/test CPU set. A first C
 
 | Dataset / engine | Median instruction CV | Maximum instruction CV | Median throughput CV | Maximum throughput CV |
 | --- | ---: | ---: | ---: | ---: |
-| 64-KiB / ferro | 0.00% | 0.01% | 1.29% | 19.22% |
+| 64-KiB / offscript | 0.00% | 0.01% | 1.29% | 19.22% |
 | 64-KiB / node | 0.32% | 10.25% | 2.11% | 10.58% |
-| 1-KiB / ferro | 0.00% | 0.00% | 1.11% | 19.00% |
+| 1-KiB / offscript | 0.00% | 0.00% | 1.11% | 19.00% |
 | 1-KiB / node | 0.59% | 6.07% | 1.02% | 9.19% |
 
 Variation records: [all workloads](variation.json).

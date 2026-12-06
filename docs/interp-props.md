@@ -207,7 +207,7 @@ The matched dictionary cost stays at 97 instructions. An absent read costs 195 o
 
 ## Native Zoo gate
 
-The six scores passed against the supplied `main-2dcafdb7-ferroscript` binary. The gate ran before the final interpreter frame changes. The six standalone programs use the eager compiler. Each gated Wasm file was byte-identical to main. After the final changes the rebuilt CLI reproduced the gated SHA-256 for each of the six programs.
+The six scores passed against the supplied `main-2dcafdb7-offscript` binary. The gate ran before the final interpreter frame changes. The six standalone programs use the eager compiler. Each gated Wasm file was byte-identical to main. After the final changes the rebuilt CLI reproduced the gated SHA-256 for each of the six programs.
 
 | Zoo | Score, main → changed | Instructions, M | Compile, ms | Wasm bytes |
 |---|---:|---:|---:|---:|
@@ -222,11 +222,11 @@ The six scores passed against the supplied `main-2dcafdb7-ferroscript` binary. T
 
 The JS regression run passed 909 cases. The ordinary Rust library suite passed 714 tests with 39 ignored, and all 29 CLI tests passed. Those full suites ran before the final dispatch refinements. The new foreign-receiver regression also passed separately on the final code.
 
-Both full interpreter corpus runs on the final code used `FERROSCRIPT_CHECK_ENCODE=1` and passed all 1,818 cases. At threshold 2 the corpus made 132,444 interpreter entries and compiled 9,696 functions. At infinity it made 26,808,597 entries and compiled none. The earlier infinity run exposed the recursion issue described above. The final run checked both optimized and unoptimized scripts, including their register-window cleanup. The repository agents check passed.
+Both full interpreter corpus runs on the final code used `OFFSCRIPT_CHECK_ENCODE=1` and passed all 1,818 cases. At threshold 2 the corpus made 132,444 interpreter entries and compiled 9,696 functions. At infinity it made 26,808,597 entries and compiled none. The earlier infinity run exposed the recursion issue described above. The final run checked both optimized and unoptimized scripts, including their register-window cleanup. The repository agents check passed.
 
 ## Reproduction
 
-Build the `interp_props` and `page_tiers` examples with `scripts/agent-cargo.sh build --example interp_props --example page_tiers`. Run `target/test262/examples/interp_props child inf DIR` and repeat with `native`. A row consists of `NAME.src` (setup plus measured functions) and `NAME.driver` (the native call). Optional `.warm` runs before counting and `.check` runs afterwards. The last command-line argument selects one row. `FERROSCRIPT_PROP_SAMPLES` defaults to three. The CSV columns are realm, tier, row, sample, instructions, elapsed ns and interpreted entries. For example, these three files measure the compact own read.
+Build the `interp_props` and `page_tiers` examples with `scripts/agent-cargo.sh build --example interp_props --example page_tiers`. Run `target/test262/examples/interp_props child inf DIR` and repeat with `native`. A row consists of `NAME.src` (setup plus measured functions) and `NAME.driver` (the native call). Optional `.warm` runs before counting and `.check` runs afterwards. The last command-line argument selects one row. `OFFSCRIPT_PROP_SAMPLES` defaults to three. The CSV columns are realm, tier, row, sample, instructions, elapsed ns and interpreted entries. For example, these three files measure the compact own read.
 
 ```js
 // own.src
@@ -319,7 +319,7 @@ The local inputs and receipts are in `target/merge-props/`. Run `wrapper.sh LABE
 
 The JavaScript regressions passed 911 cases, the library suite passed 715 tests (42 ignored), and the CLI passed 29. Both encoding-checked interpreter runs passed all 1,822 cases. Threshold two had 132,540 interpreter entries and 9,748 compilations. Infinite threshold had 26,809,759 entries and no compilations. The worktree agents check passed.
 
-The gate passed every budget against the supplied `cand-8f65b1d7-ferroscript` (SHA-256 `cd9e21215b170c6da99995634229872745fc0dfa77c87ea5b0856b593e6e9d08`). Each of the six emitted modules was 58 bytes smaller. Splay scored 4.88% lower, within the 5% budget.
+The gate passed every budget against the supplied `cand-8f65b1d7-offscript` (SHA-256 `cd9e21215b170c6da99995634229872745fc0dfa77c87ea5b0856b593e6e9d08`). Each of the six emitted modules was 58 bytes smaller. Splay scored 4.88% lower, within the 5% budget.
 
 | Zoo | Score, reference → merge | Fixed-run instructions, M | Compile CPU, ms | Merged Wasm bytes |
 |---|---:|---:|---:|---:|

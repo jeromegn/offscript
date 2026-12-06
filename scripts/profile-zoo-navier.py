@@ -23,7 +23,7 @@ def main():
     wat = args.module.read_text()
     assert "$probe_" not in wat, "Use the uninstrumented module"
     assert "(func $runNavierStokes-1\n" in wat
-    assert '"ferroscript.benchmark"' not in wat
+    assert '"offscript.benchmark"' not in wat
     # The one-frame driver performs setup during startup. Each profile call
     # advances the same state; the original frame-15 checksum still executes.
     wrapper = '''
@@ -36,7 +36,7 @@ def main():
     call $runNavierStokes-1
     drop
     f64.const 0)
-  (export "ferroscript.benchmark" (func $fs_profile_navier))
+  (export "offscript.benchmark" (func $fs_profile_navier))
 '''
     position = wat.rindex(")")
     args.output.mkdir(parents=True, exist_ok=True)

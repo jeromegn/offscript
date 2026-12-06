@@ -3,14 +3,14 @@
 //! counters through PROBE_PERF_CTL / PROBE_PERF_ACK FIFOs around guest entries. Compilation and
 //! instantiation happen before the counter window. PROBE_RUNS defaults to 1.
 use anyhow::{Context, Result, ensure};
-use ferroscript::{embedding, units};
+use offscript::{embedding, units};
 use wasmtime::{Caller, Engine, Linker, Module, Store};
 
 #[derive(Default)]
 struct Host { state: embedding::State, output: Vec<u8> }
 impl embedding::Host for Host {
-    fn ferroscript(&self) -> &embedding::State { &self.state }
-    fn ferroscript_mut(&mut self) -> &mut embedding::State { &mut self.state }
+    fn offscript(&self) -> &embedding::State { &self.state }
+    fn offscript_mut(&mut self) -> &mut embedding::State { &mut self.state }
     fn runtime_charge(&mut self, _: usize) -> wasmtime::Result<()> { Ok(()) }
     fn dynamic_disk_cache(&self) -> bool { false }
 }
@@ -98,7 +98,7 @@ impl Counters {
         Ok(())
     }
 }
-fn main() -> Result<()> { ferroscript::with_guest_stack(run) }
+fn main() -> Result<()> { offscript::with_guest_stack(run) }
 fn run() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let unit = args.next().context("usage: call_run_probe unit.wasm runtime.wasm [unit.cwasm]")?;
@@ -106,14 +106,14 @@ fn run() -> Result<()> {
     let native = args.next();
     let runs: usize = std::env::var("PROBE_RUNS").ok().and_then(|v|v.parse().ok()).unwrap_or(1);
     ensure!(runs <= 16, "at most 16 fresh stores");
-    let mut config = ferroscript::runtime_config();
+    let mut config = offscript::runtime_config();
     config.consume_fuel(false).epoch_interruption(true)
         .compiler_inlining(wasmtime::Inlining::No)
         .gc_heap_initial_size(1024 * 1024).async_stack_size(8 * 1024 * 1024)
         .max_wasm_stack(4 * 1024 * 1024)
-        .ferroscript_non_collecting_max_live(std::env::var("PROBE_NON_COLLECTING_MAX_LIVE").ok().and_then(|v| v.parse().ok()).unwrap_or(8))
-        .ferroscript_non_collecting_calls(std::env::var("PROBE_NON_COLLECTING").as_deref() != Ok("0"))
-        .ferroscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
+        .offscript_non_collecting_max_live(std::env::var("PROBE_NON_COLLECTING_MAX_LIVE").ok().and_then(|v| v.parse().ok()).unwrap_or(8))
+        .offscript_non_collecting_calls(std::env::var("PROBE_NON_COLLECTING").as_deref() != Ok("0"))
+        .offscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
     let engine = Engine::new(&config).map_err(error)?;
     let wasm = std::fs::read(unit)?;
     let module = if let Some(native) = native {
@@ -132,7 +132,7 @@ fn run() -> Result<()> {
     let mut prepared = Vec::with_capacity(runs);
     for visit in 0..=runs {
         let mut store = Store::new(&engine, Host::default());
-        ferroscript::configure_gc_heap_policy(&mut store, ferroscript::GcHeapPolicy {
+        offscript::configure_gc_heap_policy(&mut store, offscript::GcHeapPolicy {
             large_ratio_percent: 200, max_capacity_bytes: Some(512 << 20), ..Default::default()
         }).map_err(error)?;
         store.set_epoch_deadline(1);

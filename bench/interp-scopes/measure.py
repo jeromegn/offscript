@@ -24,11 +24,11 @@ with open(a.out,'a',buffering=1) as out:
  for mode in a.modes.split(','):
   for f in a.files:
    cache=root/mode/Path(f).name;cache.mkdir(parents=True,exist_ok=True);cache.chmod(0o700)
-   env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(cache.resolve()))
-   for name in ['FERROSCRIPT_TIER_DETERMINISTIC','FERROSCRIPT_TIER_THRESHOLD','FERROSCRIPT_TIMINGS','FERROSCRIPT_TIER0_SCOPE_STATS','FERROSCRIPT_TIER0_BLOCK_SLOTS']:env.pop(name,None)
-   if mode=='interp':env['FERROSCRIPT_TIER_THRESHOLD']='inf'
-   if a.diagnostic:env.update(FERROSCRIPT_TIMINGS='1',FERROSCRIPT_TIER0_SCOPE_STATS='1')
-   if a.slots is not None:env['FERROSCRIPT_TIER0_BLOCK_SLOTS']=a.slots
+   env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(cache.resolve()))
+   for name in ['OFFSCRIPT_TIER_DETERMINISTIC','OFFSCRIPT_TIER_THRESHOLD','OFFSCRIPT_TIMINGS','OFFSCRIPT_TIER0_SCOPE_STATS','OFFSCRIPT_TIER0_BLOCK_SLOTS']:env.pop(name,None)
+   if mode=='interp':env['OFFSCRIPT_TIER_THRESHOLD']='inf'
+   if a.diagnostic:env.update(OFFSCRIPT_TIMINGS='1',OFFSCRIPT_TIER0_SCOPE_STATS='1')
+   if a.slots is not None:env['OFFSCRIPT_TIER0_BLOCK_SLOTS']=a.slots
    for setting in a.env:
     key,value=setting.split('=',1);env[key]=value
    args=[str(Path(a.binary).resolve()),'run']+(['--tiered'] if mode!='native' else [])+[str(Path(f).resolve())]

@@ -5,8 +5,8 @@ copying collector's smaller object layout. Measured on `test262/trunk`
 `b14156e7`, release builds (`cargo build --release`) in this worktree,
 cached runs (the unit's native code mapped from the CLI's cache), the
 benchmark scripts assembled as `scripts/bench.py` does with their scoreboard
-iteration counts. Peak RSS comes from `wait4`; `FERROSCRIPT_TIMINGS=1` and
-`FERROSCRIPT_LOAD_TIMINGS=1` runs give the GC counters and the anonymous
+iteration counts. Peak RSS comes from `wait4`; `OFFSCRIPT_TIMINGS=1` and
+`OFFSCRIPT_LOAD_TIMINGS=1` runs give the GC counters and the anonymous
 memory after the top level. The host was loaded (load average 30-40), which
 moves wall times and file-backed RSS, not instruction counts or anonymous
 memory.
@@ -38,7 +38,7 @@ backend, `generate_simulated_dwarf`) are resident beside those that do.
 `MADV_RANDOM` does not disable fault-around (docs/memory.md measured no
 change). Only the anonymous rows are memory a page costs.
 
-**Per page.** `FERROSCRIPT_LOAD_PAGES=51` keeps 51 stores with the runtime
+**Per page.** `OFFSCRIPT_LOAD_PAGES=51` keeps 51 stores with the runtime
 and an empty unit alive in one process: each page adds 0.70 MiB of anonymous
 memory (0.44 MiB GC heap: the runtime's start-up allocations, 0.28 MB of it
 live; 68 KiB of linear memory; the rest instance, tables of 2,877 elements,
@@ -63,7 +63,7 @@ What would move the floor, by size:
 
 ## Where the large peaks are
 
-Cached runs (`FERROSCRIPT_TIMINGS` resets the kernel's peak counter, so the
+Cached runs (`OFFSCRIPT_TIMINGS` resets the kernel's peak counter, so the
 peak column is from separate plain runs). "Heap" is the GC heap's capacity,
 all resident at exit except where noted; "live" is the largest
 post-collection occupancy:
@@ -97,7 +97,7 @@ post-collection occupancy:
 ## Wasmtime's DRC collector
 
 Wasmtime 50's deferred reference counting collector is in the vendored
-crate. It runs Ferroscript's output unchanged (an experiment enabling the
+crate. It runs Offscript's output unchanged (an experiment enabling the
 `gc-drc` feature and `Config::collector(DeferredReferenceCounting)` behind an
 environment variable, not kept): every workload below returned the same
 digest. But its source says it "does not have a tracing cycle collector, and
@@ -192,7 +192,7 @@ copies now:
 
 ## Allocation sites
 
-`host::gc_census_probe` with `FERROSCRIPT_CENSUS_SITES=1` (it now links the
+`host::gc_census_probe` with `OFFSCRIPT_CENSUS_SITES=1` (it now links the
 RegExp and other engines into the instrumented module, so programs that use
 RegExp run), whole modules, three iterations plus setup and `check`:
 
@@ -225,7 +225,7 @@ Avoidable, by owner:
 
 Upstream's copying collector gives every object a 16-byte header (the 8-byte
 `VMGcHeader` plus a 4-byte `object_size` and 4 bytes of padding) and rounds
-every object to 16 bytes. Ferroscript's heaps are almost all small objects:
+every object to 16 bytes. Offscript's heaps are almost all small objects:
 a Number box, String, Object or Property was 20-28 bytes of data in 32. The
 vendored `wasmtime-environ` (new, `vendor/wasmtime-environ`, with its patch
 and provenance) now uses a 12-byte header (the padding becomes the first
@@ -243,7 +243,7 @@ PropertyMap (48) are unchanged.
   section version 1 when the copying layout is not upstream's, so a module
   compiled with the other layout is rejected instead of misread.
 - Field alignment within objects is unchanged (8 bytes for `f64`/`i64`);
-  `v128` fields, which Ferroscript does not use, could be 8-aligned in
+  `v128` fields, which Offscript does not use, could be 8-aligned in
   memory, and GC heap accesses are not marked aligned.
 - **Bowser** must add `wasmtime-environ` to its `[patch.crates-io]` (from the
   same repository) to get the smaller layout; without it, it keeps

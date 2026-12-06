@@ -165,7 +165,7 @@ mod tests {
                             wasmparser::Payload::ImportSection(reader) => {
                                 for import in reader.into_imports() {
                                     imports +=
-                                        usize::from(import?.module == "ferroscript:compression");
+                                        usize::from(import?.module == "offscript:compression");
                                 }
                             }
                             _ => {}
@@ -176,7 +176,7 @@ mod tests {
                         "compression={included}: wasm={} types={types}",
                         runtime.wasm.len()
                     );
-                    if let Some(dir) = std::env::var_os("FERROSCRIPT_COMPRESSION_COST_DIR") {
+                    if let Some(dir) = std::env::var_os("OFFSCRIPT_COMPRESSION_COST_DIR") {
                         let dir = std::path::PathBuf::from(dir);
                         std::fs::create_dir_all(&dir)?;
                         std::fs::write(
@@ -208,7 +208,7 @@ mod tests {
         linker.allow_shadowing(true);
         linker
             .func_wrap(
-                "ferroscript:compression",
+                "offscript:compression",
                 "create",
                 |_: i32, _: i32| -> Option<wasmtime::Rooted<wasmtime::AnyRef>> { None },
             )
@@ -294,8 +294,8 @@ mod measurements {
         use wasmtime::{Module, Store};
         let engine = crate::units::testing::engine();
         for name in ["BASELINE", "CANDIDATE"] {
-            let wasm = std::env::var(format!("FERROSCRIPT_COMPRESSION_{name}_WASM")).unwrap();
-            let unit = std::env::var(format!("FERROSCRIPT_COMPRESSION_{name}_UNIT")).unwrap();
+            let wasm = std::env::var(format!("OFFSCRIPT_COMPRESSION_{name}_WASM")).unwrap();
+            let unit = std::env::var(format!("OFFSCRIPT_COMPRESSION_{name}_UNIT")).unwrap();
             let runtime = Module::new(engine, std::fs::read(wasm).unwrap()).unwrap();
             let unit = Module::new(engine, std::fs::read(unit).unwrap()).unwrap();
             let linker = crate::host::linker(engine).unwrap();

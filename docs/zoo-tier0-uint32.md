@@ -50,7 +50,7 @@ in [source-cache validation](zoo-eval-source-cache-validation.md) and
 
 Own before is rebuilt from `ae5a4d5c`; the candidate changes only this opcode,
 its admission, cache identity and regression coverage. Main is the labelled
-`ferroscript-main-7f7a0309` probe. Every exact binary/configuration primes its
+`offscript-main-7f7a0309` probe. Every exact binary/configuration primes its
 runtime untimed. Cold retains runtime files and removes script units; warm also
 primes units. One compiler and worker. Instructions are the primary speed
 metric. Counts use CPU24, zlib controls CPU25, standalone RSS CPU28 and private

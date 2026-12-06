@@ -40,7 +40,7 @@ const _: () = {
     assert!(VM_GC_HEADER_KIND_OFFSET == 0);
     assert!(OBJECT_SIZE_OFFSET as usize == mem::offset_of!(VMCopyingHeader, object_size));
     assert!(FORWARDING_REF_OFFSET + 4 <= MIN_OBJECT_SIZE);
-    // Ferroscript: the header's meaningful bytes may be fewer than the Rust
+    // Offscript: the header's meaningful bytes may be fewer than the Rust
     // struct's size (12 against 16, see `HEADER_SIZE`); the struct's padding
     // then belongs to the object, so it is never written as a whole.
     assert!(OBJECT_SIZE_OFFSET + 4 <= HEADER_SIZE);
@@ -171,7 +171,7 @@ impl VMCopyingHeapDataCell {
         self.inner.get_mut().active_space_end = val;
     }
 
-    /// Ferroscript: the generational collector's card table, biased by the
+    /// Offscript: the generational collector's card table, biased by the
     /// heap's base (see `VMCopyingHeapData::card_table_biased`), which
     /// compiled code reads from here.
     pub(super) fn set_card_table_biased(&mut self, biased: usize) {
@@ -276,7 +276,7 @@ impl CopyingHeap {
             Ok(gc_ref) => gc_ref,
         };
 
-        if layout.ferroscript_wrapper {let offset=layout.fields.last().unwrap().offset;self.raw_spaces().write_u32(gc_ref.heap_index()?.get()+offset,0)?;}
+        if layout.offscript_wrapper {let offset=layout.fields.last().unwrap().offset;self.raw_spaces().write_u32(gc_ref.heap_index()?.get()+offset,0)?;}
         Ok(Ok(gc_ref))
     }
 
@@ -289,7 +289,7 @@ impl CopyingHeap {
     ) -> Result<Result<VMArrayRef, u64>> {
         let mut header = VMGcHeader::from_kind_and_index(VMGcKind::ArrayRef, ty);
         header.set_reserved_u26(InlineTraceInfo::array(layout).encode());
-        let private_wrapper=layout.ferroscript_wrapper;
+        let private_wrapper=layout.offscript_wrapper;
         let layout = layout
             .layout(length)
             .ok_or_else(|| crate::Trap::AllocationTooLarge)?;
@@ -461,7 +461,7 @@ impl CopyingHeap {
     }
 
     /// The heap's bytes and the collection's space bounds, for the scan and
-    /// copy loops below. Ferroscript: read once per collection increment
+    /// copy loops below. Offscript: read once per collection increment
     /// rather than once per access; see `RawSpaces`.
     fn raw_spaces(&self) -> RawSpaces {
         let vmmemory = self.vmmemory.as_ref().unwrap();
@@ -584,7 +584,7 @@ impl CopyingHeap {
     /// and the bump pointer, forwarding (copying) their referents. Returns
     /// whether grey objects remain.
     ///
-    /// Ferroscript: this replaces upstream's per-field `scan_field` and
+    /// Offscript: this replaces upstream's per-field `scan_field` and
     /// `forward`, which re-derived and bounds-checked a heap slice for every
     /// access through `GcHeap::index` (and, in builds with debug assertions,
     /// checked every reference against both spaces). Accesses are still
@@ -689,8 +689,8 @@ impl CopyingHeap {
                             self.scan_slot(spaces, bump, at + offset)?;
                         }
                     }
-                    TraceInfo::Array {gc_ref_elems,base_size,ferroscript_wrapper} => {
-                        self.scan_author_array(spaces,bump,at,size,*gc_ref_elems,*base_size,*ferroscript_wrapper)?;
+                    TraceInfo::Array {gc_ref_elems,base_size,offscript_wrapper} => {
+                        self.scan_author_array(spaces,bump,at,size,*gc_ref_elems,*base_size,*offscript_wrapper)?;
                     }
                 }
             }
@@ -956,7 +956,7 @@ unsafe impl GcHeap for CopyingHeap {
         ty: VMSharedTypeIndex,
         layout: &GcStructLayout,
     ) -> Result<Result<VMGcRef, u64>> {
-        if layout.ferroscript_wrapper {return self.alloc_author_struct_or_exn(ty, layout);}
+        if layout.offscript_wrapper {return self.alloc_author_struct_or_exn(ty, layout);}
         let kind = if layout.is_exception {
             VMGcKind::ExnRef
         } else {
@@ -984,7 +984,7 @@ unsafe impl GcHeap for CopyingHeap {
         length: u32,
         layout: &GcArrayLayout,
     ) -> Result<Result<VMArrayRef, u64>> {
-        if layout.ferroscript_wrapper {return self.alloc_author_array(ty, length, layout);}
+        if layout.offscript_wrapper {return self.alloc_author_array(ty, length, layout);}
         let mut header = VMGcHeader::from_kind_and_index(VMGcKind::ArrayRef, ty);
         header.set_reserved_u26(InlineTraceInfo::array(layout).encode());
         let layout = layout

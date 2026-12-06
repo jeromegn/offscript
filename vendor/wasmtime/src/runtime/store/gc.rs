@@ -99,7 +99,7 @@ struct GcDiagnostics {
     growth_ns: u64,
 }
 
-/// Ferroscript: heap sizing from the live set (`Store::set_gc_heap_live_policy`).
+/// Offscript: heap sizing from the live set (`Store::set_gc_heap_live_policy`).
 #[derive(Clone, Copy)]
 struct LivePolicy {
     small_ratio_percent: u32,
@@ -294,7 +294,7 @@ impl<T> Store<T> {
     /// No tracing or bookkeeping is performed unless this method is called.
     pub fn gc_retaining_paths(&mut self, type_id: u32,
         names: &[(crate::Module, Vec<String>)]) -> Result<Vec<String>> {
-        self.inner.ferroscript_retaining_paths(type_id, names)
+        self.inner.offscript_retaining_paths(type_id, names)
     }
 
     /// Diagnostic engine-local id for a concrete GC type from this Store's engine.
@@ -487,7 +487,7 @@ impl<'a, T> StoreContextMut<'a, T> {
     /// Same as [`Store::gc`].
     pub fn gc(&mut self, why: Option<&GcHeapOutOfMemory<()>>) -> Result<()> {
         let (mut limiter, store) = self.0.validate_sync_resource_limiter_and_store_opaque()?;
-        // Ferroscript: an explicit collection is a full one.
+        // Offscript: an explicit collection is a full one.
         if why.is_none()
             && let Some(gc) = store.optional_gc_store_mut()
         {
@@ -655,7 +655,7 @@ impl StoreOpaque {
         self.ensure_gc_store(limiter.as_deref_mut()).await?;
 
         let page_size = self.engine().tunables().gc_heap_memory_type().page_size();
-        // Ferroscript: the capacity at which the last live set (with collector
+        // Offscript: the capacity at which the last live set (with collector
         // reserves) would use the configured growth target, if any, or the
         // live policy's target.
         let required = self
@@ -692,7 +692,7 @@ impl StoreOpaque {
         let doubled_size_in_pages = current_size_in_pages.saturating_mul(2);
         assert!(doubled_size_in_pages >= current_size_in_pages);
         let mut delta_pages_for_doubling = doubled_size_in_pages - current_size_in_pages;
-        // Ferroscript: or toward a capacity proportional to the live set, by
+        // Offscript: or toward a capacity proportional to the live set, by
         // at least a quarter of the current size so growth stays amortized.
         if let Some(target) = growth_target_bytes {
             delta_pages_for_doubling = target
@@ -722,7 +722,7 @@ impl StoreOpaque {
         assert!(pages_needed > 0);
         let mut delta_pages_for_alloc = delta_pages_for_alloc.max(pages_needed);
         assert!(delta_pages_for_alloc > 0);
-        // Ferroscript: the live policy's cap on the heap's capacity.
+        // Offscript: the live policy's cap on the heap's capacity.
         if let Some(policy) = live_policy
             && policy.max_capacity != 0
         {
@@ -862,7 +862,7 @@ impl StoreOpaque {
                     } else {
                         store.gc_data.target_utilization_percent.unwrap_or(50)
                     };
-                    // Ferroscript: with a live policy, its rule decides.
+                    // Offscript: with a live policy, its rule decides.
                     let live_policy = store.gc_data.live_policy;
                     let collect_first = |store: &StoreOpaque, required: usize| match live_policy {
                         Some(policy) => policy.collect_first(
@@ -1078,13 +1078,13 @@ impl StoreOpaque {
         if let Some((requests, fetches)) = self.gc_data.trace_context {
             if let Some(gc) = &self.gc_store {
                 std::eprintln!(
-                    "FERROSCRIPT_GC {{\"event\":\"{event}\",\"thread\":\"{:?}\",\"old_capacity\":{old_capacity},\"capacity\":{},\"allocated\":{},\"last_live\":{},\"requested\":{requested},\"requests\":{requests},\"fetches\":{fetches}}}",
+                    "OFFSCRIPT_GC {{\"event\":\"{event}\",\"thread\":\"{:?}\",\"old_capacity\":{old_capacity},\"capacity\":{},\"allocated\":{},\"last_live\":{},\"requested\":{requested},\"requests\":{requests},\"fetches\":{fetches}}}",
                     std::thread::current().id(),
                     gc.gc_heap_capacity(),
                     gc.gc_heap.allocated_bytes(),
                     gc.last_post_gc_allocated_bytes.unwrap_or(0)
                 );
-                if event == "gc" && std::env::var_os("FERROSCRIPT_HTTP_GC_CENSUS").is_some() {
+                if event == "gc" && std::env::var_os("OFFSCRIPT_HTTP_GC_CENSUS").is_some() {
                     if let Ok(rows) = gc.gc_heap.object_statistics() {
                         let rows = rows
                             .iter()
@@ -1092,7 +1092,7 @@ impl StoreOpaque {
                             .collect::<Vec<_>>()
                             .join(",");
                         std::eprintln!(
-                            "FERROSCRIPT_GC_CENSUS {{\"thread\":\"{:?}\",\"live\":{},\"requests\":{requests},\"fetches\":{fetches},\"types\":[{rows}]}}",
+                            "OFFSCRIPT_GC_CENSUS {{\"thread\":\"{:?}\",\"live\":{},\"requests\":{requests},\"fetches\":{fetches},\"types\":[{rows}]}}",
                             std::thread::current().id(),
                             gc.gc_heap.allocated_bytes()
                         );
@@ -1154,8 +1154,8 @@ impl StoreOpaque {
         let arrays=core::mem::take(&mut self.gc_data.cache_arrays);
         let result=(||->Result<()>{
             for (&id,globals) in &arrays {for (index,layout,epoch) in globals {
-                crate::Global::new_instance(self,id,*index).ferroscript_clear_cache_array(self,layout)?;
-                if let Some(epoch)=epoch {crate::Global::new_instance(self,id,*epoch).ferroscript_bump_cache_epoch(self);}
+                crate::Global::new_instance(self,id,*index).offscript_clear_cache_array(self,layout)?;
+                if let Some(epoch)=epoch {crate::Global::new_instance(self,id,*epoch).offscript_bump_cache_epoch(self);}
             }}
             Ok(())
         })();
@@ -1512,10 +1512,10 @@ impl StoreOpaque {
             .insert(ty.index(), (ty, trace_info));
     }
 
-    /// Ferroscript: keep the type `index` registered, with its tracing
+    /// Offscript: keep the type `index` registered, with its tracing
     /// information, for the rest of this store's life, as a module's types
     /// are while the module is registered (`release_instances`).
-    pub(crate) fn ferroscript_root_type(&mut self, index: wasmtime_environ::VMSharedTypeIndex) -> Result<()> {
+    pub(crate) fn offscript_root_type(&mut self, index: wasmtime_environ::VMSharedTypeIndex) -> Result<()> {
         if self.gc_data.gc_host_alloc_types.contains_key(&index) {
             return Ok(());
         }
@@ -1859,9 +1859,9 @@ mod tests {
 }
 
 impl StoreOpaque {
-    pub(crate) fn ferroscript_instance_retention_statistics(&self) -> crate::ferroscript::InstanceRetentionStatistics {
+    pub(crate) fn offscript_instance_retention_statistics(&self) -> crate::offscript::InstanceRetentionStatistics {
         use alloc::collections::BTreeSet;
-        let mut result=crate::ferroscript::InstanceRetentionStatistics::default();
+        let mut result=crate::offscript::InstanceRetentionStatistics::default();
         result.host_globals=self.host_globals.len();
         result.host_reference_globals=self.host_reference_globals.len();
         self.for_each_reference_global(|_| result.reference_global_scan_candidates += 1);
@@ -1872,7 +1872,7 @@ impl StoreOpaque {
             result.instances+=1;
             result.private_i32_imports += instance.private_i32_imports.as_ref()
                 .map_or(0, |imports| imports.get().len());
-            result.instance_allocation_bytes+=instance.handle.get().ferroscript_allocation_bytes();
+            result.instance_allocation_bytes+=instance.handle.get().offscript_allocation_bytes();
             if let Some(module)=self.modules.module_by_id(module_id) {
                 let image=module.image_range();
                 if images.insert(image.start as usize) {
@@ -1889,7 +1889,7 @@ impl StoreOpaque {
         result
     }
 
-    pub(crate) fn ferroscript_register_gc_cache_globals(&mut self, instance: crate::Instance,
+    pub(crate) fn offscript_register_gc_cache_globals(&mut self, instance: crate::Instance,
         globals: &[(u32, Option<i32>)]) -> Result<()> {
         use wasmtime_environ::{DefinedGlobalIndex, GlobalIndex};
         instance.id.assert_belongs_to(self.id());
@@ -1913,7 +1913,7 @@ impl StoreOpaque {
         }
         Ok(())
     }
-    pub(crate) fn ferroscript_register_struct_gc_caches(&mut self,instance:crate::Instance,ty:&crate::StructType)->Result<usize> {
+    pub(crate) fn offscript_register_struct_gc_caches(&mut self,instance:crate::Instance,ty:&crate::StructType)->Result<usize> {
         use wasmtime_environ::DefinedGlobalIndex;
         instance.id.assert_belongs_to(self.id());let id=instance.id.instance();let mut globals=Vec::new();
         for index in 0..self.instance(id).env_module().num_defined_globals() {
@@ -1923,10 +1923,10 @@ impl StoreOpaque {
                 globals.push((self.instance(id).env_module().global_index(index).as_u32(),None));
             }
         }
-        let count=globals.len();self.ferroscript_register_gc_cache_globals(instance,&globals)?;Ok(count)
+        let count=globals.len();self.offscript_register_gc_cache_globals(instance,&globals)?;Ok(count)
     }
 
-    pub(crate) fn ferroscript_register_gc_cache_arrays(&mut self,instance:crate::Instance,names:&[(&str,Option<&str>)])->Result<()> {
+    pub(crate) fn offscript_register_gc_cache_arrays(&mut self,instance:crate::Instance,names:&[(&str,Option<&str>)])->Result<()> {
         use wasmtime_environ::EntityIndex;
         instance.id.assert_belongs_to(self.id());let id=instance.id.instance();
         let mut entries=Vec::new();
@@ -1952,15 +1952,15 @@ impl StoreOpaque {
         Ok(())
     }
 
-    pub(crate) fn ferroscript_unregister_gc_cache_globals(&mut self, id: InstanceId) {
+    pub(crate) fn offscript_unregister_gc_cache_globals(&mut self, id: InstanceId) {
         self.gc_data.cache_globals.remove(&id);
         self.gc_data.cache_arrays.remove(&id);
     }
 
-    pub(crate) fn ferroscript_retaining_paths(&mut self, target: u32,
+    pub(crate) fn offscript_retaining_paths(&mut self, target: u32,
         names: &[(crate::Module, Vec<String>)]) -> Result<Vec<String>> {
-        use crate::ferroscript::PathEdge;
-        Ok(self.ferroscript_path_snapshot(target, names, false)?.into_iter().map(|path| {
+        use crate::offscript::PathEdge;
+        Ok(self.offscript_path_snapshot(target, names, false)?.into_iter().map(|path| {
             let mut parts = Vec::with_capacity(path.len()+1);
             let mut previous = None;
             let mut last = 0;
@@ -1979,10 +1979,10 @@ impl StoreOpaque {
         }).collect())
     }
 
-    pub(crate) fn ferroscript_path_snapshot(&mut self, target: u32,
+    pub(crate) fn offscript_path_snapshot(&mut self, target: u32,
         names: &[(crate::Module, Vec<String>)], identify_host_slots: bool
-    ) -> Result<Vec<Vec<(u32, Option<u32>, crate::ferroscript::PathEdge)>>> {
-        use crate::ferroscript::PathEdge;
+    ) -> Result<Vec<Vec<(u32, Option<u32>, crate::offscript::PathEdge)>>> {
+        use crate::offscript::PathEdge;
         use alloc::{collections::{BTreeMap, VecDeque}, format};
         use wasmtime_environ::{DefinedGlobalIndex, EntityIndex, GcLayout};
         self.trim_gc_liveness_flags(true);
@@ -2045,7 +2045,7 @@ impl StoreOpaque {
             take(&mut list,&format!("host global {global:?}"),None)?;
         }
         self.for_each_table(|store,table| {
-            roots.extend(table.ferroscript_gc_root_slots(store).into_iter().map(|(at, label)| (at, PathEdge::Root(label,None,None))));
+            roots.extend(table.offscript_gc_root_slots(store).into_iter().map(|(at, label)| (at, PathEdge::Root(label,None,None))));
         });
         self.trace_instance_roots(&mut list);
         for (i,root) in unsafe {list.iter()}.enumerate() {
@@ -2087,7 +2087,7 @@ impl StoreOpaque {
                         if field.is_gc_ref {edges.push((word(field.offset)?,PathEdge::Field(i as u32)));}
                     },
                     GcLayout::Array(layout)=>{
-                        if layout.ferroscript_wrapper {edges.push((word(16)?,PathEdge::Private("private array wrapper")));}
+                        if layout.offscript_wrapper {edges.push((word(16)?,PathEdge::Private("private array wrapper")));}
                         if layout.elems_are_gc_refs {
                             let raw=VMGcRef::from_raw_u32(at).unwrap();
                             let array=raw.as_arrayref(&*gc.gc_heap).ok_or_else(||crate::format_err!("array layout on non-array"))?;
@@ -2114,7 +2114,7 @@ impl StoreOpaque {
                         }
                     }
                 }
-            } else if VMGcRef::from_raw_u32(at).unwrap().gc_header(&*gc.gc_heap).is_some_and(|h|h.ferroscript_js_box()) {
+            } else if VMGcRef::from_raw_u32(at).unwrap().gc_header(&*gc.gc_heap).is_some_and(|h|h.offscript_js_box()) {
                 edges.push((word(16)?,PathEdge::Private("private JS box payload")));
             }
             for (parent,raw,label) in edges.into_iter().map(|(r,l)| (at,r,l)).chain(conditional) {if types.contains_key(&raw) && !parents.contains_key(&raw) {

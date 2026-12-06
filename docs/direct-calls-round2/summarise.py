@@ -23,22 +23,22 @@ for mode,labels in [('tiered','baseline-previous-after'),('native','baseline-pre
     samples=[]
     for run in runs:
      if not run['tag'].isdigit():continue
-     ev=run['events'].get('ferroscript-tier-up-compile',[])
-     samples.append(dict(tag=run['tag'],text=sum(x['text'] for x in ev),wasm=sum(x['wasm'] for x in ev),frontend_ms=sum(x['frontend_ms'] for x in ev),native_ms=sum(x['native_ms'] for x in ev),functions=sum(x['functions'] for x in ev),batches=len(ev),query_ms=sum(x['cpu_ms'] for x in run['events'].get('ferroscript-call-entry-snapshot',[])),query_calls=sum(x['queries'] for x in run['events'].get('ferroscript-call-entry-snapshot',[])),query_failures=sum(x['failures'] for x in run['events'].get('ferroscript-call-entry-snapshot',[]))))
+     ev=run['events'].get('offscript-tier-up-compile',[])
+     samples.append(dict(tag=run['tag'],text=sum(x['text'] for x in ev),wasm=sum(x['wasm'] for x in ev),frontend_ms=sum(x['frontend_ms'] for x in ev),native_ms=sum(x['native_ms'] for x in ev),functions=sum(x['functions'] for x in ev),batches=len(ev),query_ms=sum(x['cpu_ms'] for x in run['events'].get('offscript-call-entry-snapshot',[])),query_calls=sum(x['queries'] for x in run['events'].get('offscript-call-entry-snapshot',[])),query_failures=sum(x['failures'] for x in run['events'].get('offscript-call-entry-snapshot',[]))))
     row[label]={'samples':samples,**{k:{'min':min(x[k] for x in samples),'median':statistics.median(x[k] for x in samples)} for k in ['text','wasm','frontend_ms','native_ms','functions','batches','query_ms','query_calls','query_failures']}}
     s=[x['frontend_ms']+x['native_ms']+x['query_ms'] for x in samples];row[label]['cpu_ms']={'samples':s,'min':min(s),'median':statistics.median(s)}
    elif mode=='counts':
     cold=next(a for a in runs if a['tag']=='cold')['events'];warm=next(a for a in runs if a['tag']=='0')['events']
     sums={}
-    for event in ['ferroscript-call-feedback','ferroscript-direct-calls']:
+    for event in ['offscript-call-feedback','offscript-direct-calls']:
      sums[event]={k:sum(x.get(k,0) for x in cold.get(event,[])) for k in set(k for x in cold.get(event,[]) for k in x)}
-    row[label]={'warm':warm.get('ferroscript-direct-call-counts',[{}])[-1], 'cold':cold.get('ferroscript-direct-call-counts',[{}])[-1],**sums}
+    row[label]={'warm':warm.get('offscript-direct-call-counts',[{}])[-1], 'cold':cold.get('offscript-direct-call-counts',[{}])[-1],**sums}
    else:
     # Compare fresh, uncached drains, before code compiled in this run can
     # change which queued batches cache replay brings forward.
     cold_run=next(a for a in runs if a['tag']=='cold');cold=cold_run['events'];sites={}
-    bounds=re.findall(r'ferroscript-tier0: (\d+) interpreted bodies',pathlib.Path(cold_run['log']).read_text());bound=int(bounds[0]) if bounds else 0
-    for s in cold.get('ferroscript-call-profile',[]):
+    bounds=re.findall(r'offscript-tier0: (\d+) interpreted bodies',pathlib.Path(cold_run['log']).read_text());bound=int(bounds[0]) if bounds else 0
+    for s in cold.get('offscript-call-profile',[]):
      if s['site'] is not None:sites[(s['caller'],s['site'])]=s
     row[label]={'program_function_bound':bound,'sites':[s for _,s in sorted(sites.items())]}
   if mode in ['tiered','native','feedback','page']:

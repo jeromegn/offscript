@@ -117,7 +117,7 @@ impl Plan {
             return None;
         };
         let fields = &bank.as_wasm_struct_type().fields;
-        if layout.ferroscript_wrapper
+        if layout.offscript_wrapper
             || layout.is_exception
             || fields.len() != layout.fields.len()
         {

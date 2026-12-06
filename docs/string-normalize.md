@@ -55,11 +55,11 @@ bytes per unit of the largest string normalized, for input and output).
 
 The crate's `tests.rs` runs the whole Unicode 17.0.0 `NormalizationTest.txt`
 (all of Part 0 to 3, and every scalar value not listed in Part 1 must be
-unchanged) when `FERROSCRIPT_NORMALIZATION_TEST` names the file:
+unchanged) when `OFFSCRIPT_NORMALIZATION_TEST` names the file:
 
 ```sh
 curl -O https://www.unicode.org/Public/17.0.0/ucd/NormalizationTest.txt
-FERROSCRIPT_NORMALIZATION_TEST=$PWD/NormalizationTest.txt \
+OFFSCRIPT_NORMALIZATION_TEST=$PWD/NormalizationTest.txt \
   scripts/cargo.sh test --offline --release --manifest-path crates/normalizer/Cargo.toml
 ```
 
@@ -133,9 +133,9 @@ analysis never needs to see runtime code.
 `compile` and `run` of JavaScript-mode scripts linked whole) mirror
 `--regexp-engine`: `auto` follows the analysis, `never` leaves the tables out
 and `normalize` then throws "Unicode normalizer not linked; this is a
-Ferroscript bug" instead of trapping on the empty placeholder memory. The
+Offscript bug" instead of trapping on the empty placeholder memory. The
 output's WAT starts with `;; Unicode normalizer: linked (Auto)` or `omitted`;
-`FERROSCRIPT_NORMALIZER_REASONS=1` prints the reasons. The decision is always
+`OFFSCRIPT_NORMALIZER_REASONS=1` prints the reasons. The decision is always
 "linked" for
 
 - a runtime that script units link against (its units are not known yet, so
@@ -249,7 +249,7 @@ function boundaries, which would help both engines.
   files `normalize/return-normalized-string*.js` and
   `localeCompare/15.5.4.9_CE.js`); `built-ins/String` and
   `annexB/built-ins/String` 2,714 of 2,755 pass (the same with whole modules,
-  `FERROSCRIPT_UNITS=0`, where the analysis decides); the stratified sample
+  `OFFSCRIPT_UNITS=0`, where the analysis decides); the stratified sample
   (`--sample-per-group 1`) 502 of 559 as units and as whole modules. No
   variant that passes in `trunk-status.json` stops passing, and no run printed
   "not linked".

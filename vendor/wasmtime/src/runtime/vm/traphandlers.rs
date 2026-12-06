@@ -519,7 +519,7 @@ mod call_thread_state {
         /// reached for host-code destinations and right when
         /// performing the jump for Wasm-code destinations).
         pub(super) unwind: Cell<Option<UnwindReason>>,
-        pub(super) ferroscript_trap: Cell<Option<u32>>,
+        pub(super) offscript_trap: Cell<Option<u32>>,
         #[cfg(all(has_native_signals))]
         pub(super) signal_handler: Option<*const SignalHandler>,
         pub(super) capture_backtrace: bool,
@@ -558,7 +558,7 @@ mod call_thread_state {
         ) -> CallThreadState {
             CallThreadState {
                 unwind: Cell::new(None),
-                ferroscript_trap: Cell::new(None),
+                offscript_trap: Cell::new(None),
                 unwinder: store.unwinder(),
                 #[cfg(all(has_native_signals))]
                 signal_handler: store.signal_handler(),
@@ -722,7 +722,7 @@ where
 impl CallThreadState {
     /// Find only out-of-band-authorized, zero-payload private tag handlers.
     /// Ordinary Wasm exception handlers never match a language trap.
-    fn ferroscript_handler(&self, pc: usize, fp: usize, trap: wasmtime_environ::Trap) -> Option<Handler> {
+    fn offscript_handler(&self, pc: usize, fp: usize, trap: wasmtime_environ::Trap) -> Option<Handler> {
         use wasmtime_environ::Trap::*;
         let kind = match trap {
             StackOverflow => 4,
@@ -735,11 +735,11 @@ impl CallThreadState {
         };
         let (source, _) = lookup_code(pc)?;
         use core::sync::atomic::Ordering::Acquire;
-        if !source.ferroscript_trap_source.load(Acquire) { return None; }
+        if !source.offscript_trap_source.load(Acquire) { return None; }
         let entry_fp = unsafe { *self.vm_store_context.get().as_ref().last_wasm_entry_fp.get() };
         let find = |frame: &wasmtime_unwinder::Frame| {
             let (code, offset) = lookup_code(frame.pc())?;
-            let tag = code.ferroscript_trap_boundary.load(Acquire);
+            let tag = code.offscript_trap_boundary.load(Acquire);
             if tag == u32::MAX { return None; }
             let table = wasmtime_unwinder::ExceptionTable::parse(code.exception_tables()).ok()?;
             let (frame_offset, handlers) = table.lookup_pc(u32::try_from(offset).ok()?);
@@ -754,7 +754,7 @@ impl CallThreadState {
         };
         // Same contiguous-Wasm-region walk as EH, with no Rust frames skipped.
         let handler = unsafe { Handler::find(self.unwinder, find, pc, fp, entry_fp) }?;
-        self.ferroscript_trap.set(Some(kind));
+        self.offscript_trap.set(Some(kind));
         Some(handler)
     }
 
@@ -903,7 +903,7 @@ impl CallThreadState {
                         let cx = store.vm_store_context();
                         let pc = unsafe { *cx.last_wasm_exit_pc.get() };
                         let fp = unsafe { cx.last_wasm_exit_fp() };
-                        if let Some(catch) = self.ferroscript_handler(pc, fp, *code) {
+                        if let Some(catch) = self.offscript_handler(pc, fp, *code) {
                             handler = catch;
                             payload1 = 0;
                             payload2 = 0;
@@ -1065,7 +1065,7 @@ impl CallThreadState {
         // If all that passed then this is indeed a wasm trap, so return the
         // `Handler` setup in the original wasm frame.
         if let wasmtime_environ::CompiledTrap::Normal(t) = trap {
-            if let Some(handler) = self.ferroscript_handler(regs.pc, regs.fp, t) {
+            if let Some(handler) = self.offscript_handler(regs.pc, regs.fp, t) {
                 return TrapTest::Trap(handler);
             }
         }
@@ -1524,13 +1524,13 @@ pub(crate) mod tls {
 }
 
 impl<T> StoreContextMut<'_, T> {
-    /// Consume a trap delivered to a trusted Ferroscript landing pad. Outside
+    /// Consume a trap delivered to a trusted Offscript landing pad. Outside
     /// this store's active Wasm entry returns `None`.
-    pub fn ferroscript_take_language_trap(&mut self) -> Option<u32> {
+    pub fn offscript_take_language_trap(&mut self) -> Option<u32> {
         tls::with(|state| {
             let state = state?;
             if state.vm_store_context.get() != self.0.vm_store_context_ptr() { return None; }
-            state.ferroscript_trap.take()
+            state.offscript_trap.take()
         })
     }
 }

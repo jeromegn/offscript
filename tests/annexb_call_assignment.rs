@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn sloppy_call_assignment_evaluates_only_the_lhs_before_reference_error() {

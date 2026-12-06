@@ -318,7 +318,7 @@ impl Global {
     /// of the roots. A moving collector may update the definition in place.
     #[cfg(feature = "gc")]
     pub(crate) unsafe fn trace_root(&self, store: &StoreOpaque, gc_roots_list: &mut vm::GcRootsList) {
-        // Ferroscript: decide from the module's Wasm type. Building the public
+        // Offscript: decide from the module's Wasm type. Building the public
         // `GlobalType` (`_ty`) registers and roots the global's type, which
         // cost every collection that much per global. A global of a bottom
         // type only ever holds null, which `as_gc_ref_mut` skips, so the roots
@@ -337,7 +337,7 @@ impl Global {
     }
 
     #[cfg(feature="gc")]
-    pub(crate) fn ferroscript_clear_cache_array(&self, store:&mut StoreOpaque,
+    pub(crate) fn offscript_clear_cache_array(&self, store:&mut StoreOpaque,
         layout:&wasmtime_environ::GcArrayLayout)->Result<()> {
         // Registration proves nullable GC elements; reading the handle does not
         // create a host root. No guest allocation or collection occurs here.
@@ -353,7 +353,7 @@ impl Global {
     }
 
     #[cfg(feature="gc")]
-    pub(crate) fn ferroscript_bump_cache_epoch(&self,store:&mut StoreOpaque) {
+    pub(crate) fn offscript_bump_cache_epoch(&self,store:&mut StoreOpaque) {
         // SAFETY: cache-array registration validated a mutable i32 global.
         unsafe {
             let word=self.definition(store).as_mut().as_i32_mut();
@@ -362,9 +362,9 @@ impl Global {
         }
     }
 
-    /// Ferroscript: the address of the `VMFuncRef` a function-reference
+    /// Offscript: the address of the `VMFuncRef` a function-reference
     /// global holds, or `None` for a null or non-function global.
-    pub(crate) fn ferroscript_func_ref_address(&self, store: &StoreOpaque) -> Option<usize> {
+    pub(crate) fn offscript_func_ref_address(&self, store: &StoreOpaque) -> Option<usize> {
         match self._ty(store).content() {
             ValType::Ref(ref_ty) if ref_ty.heap_type().top() == crate::HeapTopType::Func => {
                 let address = unsafe { self.definition(store).as_ref().as_func_ref() } as usize;
@@ -374,8 +374,8 @@ impl Global {
         }
     }
 
-    /// Ferroscript: the instance that defines this global, if any.
-    pub(crate) fn ferroscript_instance(&self) -> Option<InstanceId> {
+    /// Offscript: the instance that defines this global, if any.
+    pub(crate) fn offscript_instance(&self) -> Option<InstanceId> {
         match self.kind {
             VMGlobalKind::Instance(_) => Some(InstanceId::from_u32(self.instance)),
             _ => None,
@@ -469,7 +469,7 @@ impl Global {
     /// whose lifetime must cover every subsequent grow. The global is reserved
     /// for this protocol and cannot be exposed to author modules.
     #[doc(hidden)]
-    pub unsafe fn ferroscript_growth_signal(&self,store:impl AsContext,quota:&crate::FerroscriptResourceQuota)->Result<()> {
+    pub unsafe fn offscript_growth_signal(&self,store:impl AsContext,quota:&crate::OffscriptResourceQuota)->Result<()> {
         let context=store.as_context();
         ensure!(self.comes_from_same_store(context.0),"wrong store for growth signal");
         let ty=self.ty(&context);
@@ -484,21 +484,21 @@ impl Global {
     /// The global is private to this protocol, mutable i32, and its definition
     /// remains live until this Store is destroyed.
     #[doc(hidden)]
-    pub unsafe fn ferroscript_shared_growth_signal(&self,mut store:impl AsContextMut)->Result<()> {
+    pub unsafe fn offscript_shared_growth_signal(&self,mut store:impl AsContextMut)->Result<()> {
         let context=store.as_context_mut();
         ensure!(self.comes_from_same_store(context.0),"wrong store for shared growth signal");
         let ty=self.ty(&context);
         ensure!(matches!(ty.content(),ValType::I32)&&ty.mutability()==crate::Mutability::Var,"growth signal must be mutable i32");
         let signal=self.definition(context.0).as_ptr();
-        context.0.ferroscript_set_shared_signal(signal);
+        context.0.offscript_set_shared_signal(signal);
         Ok(())
     }
 
-    /// Private identity key for Ferroscript's per-store WebAssembly wrapper cache.
+    /// Private identity key for Offscript's per-store WebAssembly wrapper cache.
     /// The key identifies the definition, including re-exported imports, and
     /// remains stable when a linear memory grows. Never expose it to JavaScript.
     #[doc(hidden)]
-    pub fn ferroscript_identity(&self, store: impl AsContext) -> usize {
+    pub fn offscript_identity(&self, store: impl AsContext) -> usize {
         let context = store.as_context();
         let store = context.0;
         assert!(self.comes_from_same_store(store));

@@ -5,13 +5,13 @@
   "merge_result": "Already up to date before final validation",
   "binaries": {
     "reference": {
-      "path": "target/tier0-reference/release/ferroscript",
+      "path": "target/tier0-reference/release/offscript",
       "sha256": "8fef3388800c89eee2f18d7f94e3d86517d3fe05c57c0f38b4b6d1146eaa4437",
       "bytes": 88824192,
       "text_bytes": 49841328
     },
     "candidate": {
-      "path": "target/tier0-candidate/release/ferroscript",
+      "path": "target/tier0-candidate/release/offscript",
       "sha256": "dd42db0034f32ceb21da3047c88ab261c2f87734a3e04cc7234cd72f59daaa1c",
       "bytes": 89536984,
       "text_bytes": 50310064
@@ -32,7 +32,7 @@
     "ordinary_merge_gate": "PASS including final strict release perf gate"
   },
   "tests": {
-    "selected_merge_command": "FERROSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline --test retained --test buffers --test modules --test cli --test benchmark",
+    "selected_merge_command": "OFFSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline --test retained --test buffers --test modules --test cli --test benchmark",
     "log": "target/tier0-corrected-merge-gate.log",
     "log_sha256": "c3e02ff565d6ac7594b93ad9e365a026741db6a3bd381ada52c982cc81ced0cb",
     "passed": {
@@ -259,7 +259,7 @@
     "default_perf_attempts": [
       {
         "recorded_utc": "2026-11-04T16:37:30.642124+00:00",
-        "ferro_sha256": "dd42db0034f32ceb21da3047c88ab261c2f87734a3e04cc7234cd72f59daaa1c",
+        "offscript_sha256": "dd42db0034f32ceb21da3047c88ab261c2f87734a3e04cc7234cd72f59daaa1c",
         "repetitions": 1,
         "instruction_repetitions": 2,
         "cpus": "10,11",
@@ -411,7 +411,7 @@
           }
         },
         "reference": {
-          "ferro_sha256": "8fef3388800c89eee2f18d7f94e3d86517d3fe05c57c0f38b4b6d1146eaa4437",
+          "offscript_sha256": "8fef3388800c89eee2f18d7f94e3d86517d3fe05c57c0f38b4b6d1146eaa4437",
           "metrics": {
             "minimal": {
               "compile_seconds": 0.4761829999999999,
@@ -797,7 +797,7 @@
       },
       {
         "recorded_utc": "2026-11-04T16:44:18.837783+00:00",
-        "ferro_sha256": "dd42db0034f32ceb21da3047c88ab261c2f87734a3e04cc7234cd72f59daaa1c",
+        "offscript_sha256": "dd42db0034f32ceb21da3047c88ab261c2f87734a3e04cc7234cd72f59daaa1c",
         "repetitions": 1,
         "instruction_repetitions": 2,
         "cpus": "10,11",
@@ -949,7 +949,7 @@
           }
         },
         "reference": {
-          "ferro_sha256": "8fef3388800c89eee2f18d7f94e3d86517d3fe05c57c0f38b4b6d1146eaa4437",
+          "offscript_sha256": "8fef3388800c89eee2f18d7f94e3d86517d3fe05c57c0f38b4b6d1146eaa4437",
           "metrics": {
             "minimal": {
               "compile_seconds": 0.268106,
@@ -1335,7 +1335,7 @@
       },
       {
         "recorded_utc": "2026-11-04T16:56:39.602235+00:00",
-        "ferro_sha256": "dd42db0034f32ceb21da3047c88ab261c2f87734a3e04cc7234cd72f59daaa1c",
+        "offscript_sha256": "dd42db0034f32ceb21da3047c88ab261c2f87734a3e04cc7234cd72f59daaa1c",
         "repetitions": 1,
         "instruction_repetitions": 2,
         "cpus": "10,11",
@@ -1487,7 +1487,7 @@
           }
         },
         "reference": {
-          "ferro_sha256": "8fef3388800c89eee2f18d7f94e3d86517d3fe05c57c0f38b4b6d1146eaa4437",
+          "offscript_sha256": "8fef3388800c89eee2f18d7f94e3d86517d3fe05c57c0f38b4b6d1146eaa4437",
           "metrics": {
             "minimal": {
               "compile_seconds": 0.2505099999999999,
@@ -1918,7 +1918,7 @@
             "peak_rss_kib": 826700,
             "exit": 0,
             "stdout": "object,object,object,undefined\n",
-            "stderr": "ferroscript-tier0: 401 interpreted bodies, 40462 header/bytecode bytes, 1604 directory bytes\n"
+            "stderr": "offscript-tier0: 401 interpreted bodies, 40462 header/bytecode bytes, 1604 directory bytes\n"
           },
           {
             "seconds": 27.79194980300963,
@@ -1926,7 +1926,7 @@
             "peak_rss_kib": 797488,
             "exit": 0,
             "stdout": "object,object,object,undefined\n",
-            "stderr": "ferroscript-tier0: 401 interpreted bodies, 40462 header/bytecode bytes, 1604 directory bytes\n"
+            "stderr": "offscript-tier0: 401 interpreted bodies, 40462 header/bytecode bytes, 1604 directory bytes\n"
           },
           {
             "seconds": 26.507480213185772,
@@ -1934,15 +1934,15 @@
             "peak_rss_kib": 791404,
             "exit": 0,
             "stdout": "object,object,object,undefined\n",
-            "stderr": "ferroscript-tier0: 401 interpreted bodies, 40462 header/bytecode bytes, 1604 directory bytes\n"
+            "stderr": "offscript-tier0: 401 interpreted bodies, 40462 header/bytecode bytes, 1604 directory bytes\n"
           }
         ]
       }
     },
     "e2e_environment": {
-      "FERROSCRIPT_COMPILER_THREADS": "1",
+      "OFFSCRIPT_COMPILER_THREADS": "1",
       "RAYON_NUM_THREADS": "1",
-      "FERROSCRIPT_QUICK_UNITS": "1",
+      "OFFSCRIPT_QUICK_UNITS": "1",
       "tiered_default_threshold": 1000,
       "lazy_bootstrap": "full native tier",
       "cache": "fresh per process except same-binary shared runtime"
@@ -3454,7 +3454,7 @@
             "peak_rss_kib": 791704,
             "exit": 0,
             "stdout": "object,object,object,undefined\n",
-            "stderr": "ferroscript-tier0: 401 interpreted bodies, 40322 header/bytecode bytes, 1604 directory bytes\n"
+            "stderr": "offscript-tier0: 401 interpreted bodies, 40322 header/bytecode bytes, 1604 directory bytes\n"
           },
           {
             "seconds": 26.25112970196642,
@@ -3462,7 +3462,7 @@
             "peak_rss_kib": 819516,
             "exit": 0,
             "stdout": "object,object,object,undefined\n",
-            "stderr": "ferroscript-tier0: 401 interpreted bodies, 40322 header/bytecode bytes, 1604 directory bytes\n"
+            "stderr": "offscript-tier0: 401 interpreted bodies, 40322 header/bytecode bytes, 1604 directory bytes\n"
           },
           {
             "seconds": 25.885962194995955,
@@ -3470,7 +3470,7 @@
             "peak_rss_kib": 774864,
             "exit": 0,
             "stdout": "object,object,object,undefined\n",
-            "stderr": "ferroscript-tier0: 401 interpreted bodies, 40322 header/bytecode bytes, 1604 directory bytes\n"
+            "stderr": "offscript-tier0: 401 interpreted bodies, 40322 header/bytecode bytes, 1604 directory bytes\n"
           }
         ]
       }

@@ -44,7 +44,7 @@ Lane tail-language, on `test262/trunk` 3a18c6b. Scope: `/data/ferro-agents/lanes
   in that count). No variant that passed before fails after.
 - Stratified sample, shipping configuration: 557 of 559 pass, 0 variants regressed against
   `trunk-status.json`.
-- Performance gate against `ferroscript-3a18c6b`: every metric within ±0.3% instructions;
+- Performance gate against `offscript-3a18c6b`: every metric within ±0.3% instructions;
   compile instructions unchanged; wasm size 7 bytes smaller.
 
 ## Tests

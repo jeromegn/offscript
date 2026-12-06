@@ -77,7 +77,7 @@ struct Record {
 
 impl OwnedContinuation {
     /// Enable bounded owned stacks on a Store, lazily. Requires an explicitly
-    /// privately compiled adapter (CodeBuilder::ferroscript_owned_continuations).
+    /// privately compiled adapter (CodeBuilder::offscript_owned_continuations).
     /// This API does not change Engine settings and cannot enable JSPI itself.
     pub fn new(store: impl AsContextMut, adapter: Instance, entry: u32, authors: &[Module]) -> Result<Self> {
         Self::new_with_policy(store, adapter, entry, authors, false)
@@ -86,7 +86,7 @@ impl OwnedContinuation {
     /// Admit the WebAssembly JS API's bounded author code and private bridges.
     /// Both must come from trusted compilation paths, never from runtime JS units.
     #[doc(hidden)]
-    pub fn ferroscript_js(
+    pub fn offscript_js(
         store: impl AsContextMut,
         adapter: Instance,
         entry: u32,
@@ -112,7 +112,7 @@ impl OwnedContinuation {
         ensure!((entry as usize) >= metadata.num_imported_funcs && (entry as usize) < metadata.functions.len(),
             "owned continuation entry must be a defined function");
         ensure!(authors.iter().all(|m| crate::Engine::same(store.engine(), m.engine())), "foreign Engine module");
-        ensure!(authors.iter().all(|m| m.types().ferroscript_author_gc && !m.is_private_continuation_adapter()),
+        ensure!(authors.iter().all(|m| m.types().offscript_author_gc && !m.is_private_continuation_adapter()),
             "only isolated author modules may be admitted");
         store.0.trim_owned_continuations();
         if store.0.owned_continuations.is_none() {
@@ -140,7 +140,7 @@ impl OwnedContinuation {
         let mut store = store.as_context_mut();
         ensure!(store.0.id() == self.lease.store, "foreign Store continuation");
         ensure!(func.comes_from_same_store(store.0), "foreign Store adapter function");
-        ensure!(func.ferroscript_defining_instance(&mut store) == Some(self.lease.instance), "foreign continuation adapter");
+        ensure!(func.offscript_defining_instance(&mut store) == Some(self.lease.instance), "foreign continuation adapter");
         store.0.trim_owned_continuations();
         let state = store.0.owned_continuations.as_mut().unwrap();
         let owner = Arc::downgrade(&self.lease);
@@ -222,7 +222,7 @@ impl OwnedContinuation {
                     found_entry = true; return ControlFlow::Break(());
                 }
             } else if !(lease.authors.iter().any(|m| Module::same(m, module))
-                || lease.js_author_modules && (module.types().ferroscript_author_gc
+                || lease.js_author_modules && (module.types().offscript_author_gc
                     || module.is_private_continuation_adapter()))
             {
                 valid = false; return ControlFlow::Break(());

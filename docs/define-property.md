@@ -166,16 +166,16 @@ A full GC between retained-heap readings removed temporary descriptors, argument
 
 ## Reproduction
 
-The ignored Rust tests live in `src/realms/name_workloads.rs`. For the reference, build the same measurement code against the six production sources from `f22b4f5ed2`. Use a separate runtime cache for each arm and for each instrumented runtime. Run them with the repository's cargo wrapper, an isolated cache per instrumented build, and a bounded foreground timeout. For `wrapper_define_cost`, point `FS_WRAPPER_FIXTURE` at the external primitives HTML. Set `FS_WRAPPER_ROW` to a single name or a pipe-separated selection for a shorter run. Use `FERROSCRIPT_RETIRE_PROBE_FULL_ENGINE=1` for the production inliner and `RUST_MIN_STACK=8388608`. Set the tier threshold to 2 for warmed promotion, leave it unset for an eager quick-native comparison, and set `FERROSCRIPT_TIER_THRESHOLD=inf` for interpreter. `wrapper_inner_cost` has no external inputs. `FS_DEFINE_TRACE=1` enables the call-boundary markers for the page study. `FS_DEFINE_PARTS=1` with `wrapper_dispatch_cost` runs the call-protocol probes for all four signatures. Neither switch adds instrumentation to a production build.
+The ignored Rust tests live in `src/realms/name_workloads.rs`. For the reference, build the same measurement code against the six production sources from `f22b4f5ed2`. Use a separate runtime cache for each arm and for each instrumented runtime. Run them with the repository's cargo wrapper, an isolated cache per instrumented build, and a bounded foreground timeout. For `wrapper_define_cost`, point `FS_WRAPPER_FIXTURE` at the external primitives HTML. Set `FS_WRAPPER_ROW` to a single name or a pipe-separated selection for a shorter run. Use `OFFSCRIPT_RETIRE_PROBE_FULL_ENGINE=1` for the production inliner and `RUST_MIN_STACK=8388608`. Set the tier threshold to 2 for warmed promotion, leave it unset for an eager quick-native comparison, and set `OFFSCRIPT_TIER_THRESHOLD=inf` for interpreter. `wrapper_inner_cost` has no external inputs. `FS_DEFINE_TRACE=1` enables the call-boundary markers for the page study. `FS_DEFINE_PARTS=1` with `wrapper_dispatch_cost` runs the call-protocol probes for all four signatures. Neither switch adds instrumentation to a production build.
 
 From the worktree, the promotion-enabled page measurement runs as follows. The Cargo wrapper places the executable inside the configured memory-limited test scope.
 
 ```sh
 export FS_WRAPPER_FIXTURE=/data/tmp/bowser-claude/wrapper-work/primitives.html
-export FERROSCRIPT_CACHE_DIR="$PWD/target/define-page-cache"
-export FERROSCRIPT_AGENT_BUILD_MEMORY_MAX=20G FERROSCRIPT_AGENT_TEST_MEMORY_MAX=8G
-export FERROSCRIPT_RETIRE_PROBE_FULL_ENGINE=1 RUST_MIN_STACK=8388608
-FERROSCRIPT_TIER_THRESHOLD=2 timeout 1800 scripts/agent-cargo.sh test --lib -- \
+export OFFSCRIPT_CACHE_DIR="$PWD/target/define-page-cache"
+export OFFSCRIPT_AGENT_BUILD_MEMORY_MAX=20G OFFSCRIPT_AGENT_TEST_MEMORY_MAX=8G
+export OFFSCRIPT_RETIRE_PROBE_FULL_ENGINE=1 RUST_MIN_STACK=8388608
+OFFSCRIPT_TIER_THRESHOLD=2 timeout 1800 scripts/agent-cargo.sh test --lib -- \
   realms::tests::name_workloads::wrapper_define_cost --exact --ignored --nocapture
 ```
 
@@ -257,7 +257,7 @@ The sweep’s `object.defineProperty-value` cycles through eight computed keys o
 
 ## Landing gate
 
-The gate compared the candidate CLI to the supplied `main-95b48a8d-ferroscript`, alternating arms on the same CPUs with eleven score repetitions. Fixed-work instructions exclude compilation and startup.
+The gate compared the candidate CLI to the supplied `main-95b48a8d-offscript`, alternating arms on the same CPUs with eleven score repetitions. Fixed-work instructions exclude compilation and startup.
 
 | Zoo workload | Instructions before | Instructions after | Score before | Score after | Wasm byte change |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -706,7 +706,7 @@ The Object sweep used the same two CLI executables as the gate, in eager native 
 
 </details>
 
-The six Zoo workloads passed all 54 gate comparisons against the requested `cand-9be0ce70-ferroscript`. The largest absolute change in fixed-work instructions was 0.0042% on RayTrace. The minimal Wasm and each Zoo module grew by 406 bytes. The largest score decrease was 3.24% on RayTrace across 11 alternating samples per executable.
+The six Zoo workloads passed all 54 gate comparisons against the requested `cand-9be0ce70-offscript`. The largest absolute change in fixed-work instructions was 0.0042% on RayTrace. The minimal Wasm and each Zoo module grew by 406 bytes. The largest score decrease was 3.24% on RayTrace across 11 alternating samples per executable.
 
 | Zoo workload | Reference instructions | Final instructions | Reference score | Final score | Wasm byte change |
 | --- | ---: | ---: | ---: | ---: | ---: |

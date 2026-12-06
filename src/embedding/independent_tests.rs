@@ -23,7 +23,7 @@ fn run_parts_initial(parts: &[String], independent: bool, options: crate::Javasc
     drop(empty);
     assert_eq!(result.unwrap(), 0);
     crate::shared_memory::enable(&mut store, &runtime).unwrap();
-    store.data_mut().ferroscript_mut().enable_lazy_profiling(true);
+    store.data_mut().offscript_mut().enable_lazy_profiling(true);
     let mut entries = Vec::new();
     let call = |store: &mut wasmtime::Store<crate::host::Host>, index, entry: wasmtime::Func| {
         if let Err(error) = entry.call(&mut *store, &[], &mut [wasmtime::Val::AnyRef(None)]) {
@@ -66,7 +66,7 @@ fn run_parts_initial(parts: &[String], independent: bool, options: crate::Javasc
     if let Some(threshold) = lazy.and_then(|lazy| lazy.tier_threshold) {
         // Cached native installations count as tier-up too; detailed profiles
         // only describe newly compiled batches, so their length misses cache hits.
-        let totals = store.data_mut().ferroscript_mut().take_lazy_totals();
+        let totals = store.data_mut().offscript_mut().take_lazy_totals();
         let compilations = totals.compilations;
         eprintln!("independent tier0: {} heat promotions, {} first-use native contexts, {} first-call native bodies", totals.heat_promotions, totals.first_use_compilations - totals.first_use_body_compilations, totals.first_use_body_compilations);
         let interpreted = runtime.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32().unwrap();
@@ -77,12 +77,12 @@ fn run_parts_initial(parts: &[String], independent: bool, options: crate::Javasc
         }
         if threshold != 2 {
             assert_eq!(compilations, 0, "no native compilation below the tier threshold");
-            assert_eq!(store.data().ferroscript().dynamic.as_ref().unwrap().lazy_translation_attempts, 0,
+            assert_eq!(store.data().offscript().dynamic.as_ref().unwrap().lazy_translation_attempts, 0,
                 "no below-threshold native translation attempts");
             assert_eq!(totals.first_use_compilations, 0, "no first-use native preparation or bodies");
             assert_eq!(totals.first_use_body_compilations, 0, "all cold bodies interpret");
             assert_eq!(totals.heat_promotions, 0, "no heat promotions below the threshold");
-            let profiles = store.data_mut().ferroscript_mut().take_lazy_profiles();
+            let profiles = store.data_mut().offscript_mut().take_lazy_profiles();
             let directory = runtime.get_global(&mut store, "global/fs_tier0_directory").unwrap().get(&mut store).i32().unwrap() as usize;
             let memory = runtime.get_memory(&mut store, "memory").unwrap();
             let bytes = memory.data(&store);
@@ -157,14 +157,14 @@ fn independent_skipped_environment_names() {
 /// Local corpus files are deliberately not bundled in the test binary. The
 /// manifest lists complete classic scripts, including a benchmark driver.
 #[test]
-#[ignore = "manual independent-script corpus probe; FERROSCRIPT_INDEPENDENT_PARTS is a JSON path list"]
+#[ignore = "manual independent-script corpus probe; OFFSCRIPT_INDEPENDENT_PARTS is a JSON path list"]
 fn independent_script_corpus() {
     let paths: Vec<String> = serde_json::from_str(&std::fs::read_to_string(
-        std::env::var("FERROSCRIPT_INDEPENDENT_PARTS").unwrap()).unwrap()).unwrap();
+        std::env::var("OFFSCRIPT_INDEPENDENT_PARTS").unwrap()).unwrap()).unwrap();
     let parts: Vec<_> = paths.iter().map(|path| std::fs::read_to_string(path).unwrap()).collect();
-    let independent = std::env::var("FERROSCRIPT_INDEPENDENT_MODE").as_deref() != Ok("stateful");
-    let prelink = std::env::var("FERROSCRIPT_INDEPENDENT_PRELINK").as_deref() == Ok("1");
-    let lazy = (std::env::var("FERROSCRIPT_INDEPENDENT_MODE").as_deref() == Ok("lazy")).then(crate::lazy::LazyOptions::default);
+    let independent = std::env::var("OFFSCRIPT_INDEPENDENT_MODE").as_deref() != Ok("stateful");
+    let prelink = std::env::var("OFFSCRIPT_INDEPENDENT_PRELINK").as_deref() == Ok("1");
+    let lazy = (std::env::var("OFFSCRIPT_INDEPENDENT_MODE").as_deref() == Ok("lazy")).then(crate::lazy::LazyOptions::default);
     let output = run_parts_lazy(&parts, independent, crate::JavascriptOptions::default(), prelink, lazy.as_ref());
     print!("{output}");
 }
@@ -179,7 +179,7 @@ fn lazy_linked_namespaces_and_restored_descriptors() {
                 .compile_lazy_program(&["var lazyInitialCalls = 0; function lazyInitial(n) { return n + ++lazyInitialCalls; }", "__fsDrain();"], &lazy)).unwrap();
             let (mut store, runtime, result) = testing::start(options, &initial.wasm, true);
             assert_eq!(result.unwrap(), 0);
-            store.data_mut().ferroscript_mut().enable_lazy_promotion(true);
+            store.data_mut().offscript_mut().enable_lazy_promotion(true);
             for index in 2..5 {
                 let source = include_str!("../../tests/js/lazy-linked-scripts.js");
                 let snapshot = if independent { snapshot_independent_lazy_script_unit(&mut store, source, index, &lazy) }
@@ -203,9 +203,9 @@ fn lazy_linked_namespaces_and_restored_descriptors() {
             let unit = compile_lazy_script_unit(&mut store, &source, 5, &lazy).unwrap();
             let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
             link_lazy_script_unit(&mut store, &unit, &module).unwrap().call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
-            let learned = store.data_mut().ferroscript_mut().take_lazy_eager_profile();
+            let learned = store.data_mut().offscript_mut().take_lazy_eager_profile();
             assert!(!learned.is_empty());
-            assert!(store.data_mut().ferroscript_mut().take_lazy_eager_profile().is_empty());
+            assert!(store.data_mut().offscript_mut().take_lazy_eager_profile().is_empty());
             let profiled = crate::lazy::LazyOptions { batch_profile: Some(std::sync::Arc::new(learned.clone())),
                 batch_policy: crate::lazy::BatchPolicy::Profiled { hot_bytes: 32768 }, ..lazy.clone() };
             let grouped = compile_lazy_script_snapshot(&snapshot_independent_lazy_script_unit(&mut store,
@@ -301,12 +301,12 @@ fn tier0_linked_units() {
 }
 
 #[test]
-#[ignore = "full independently linked corpus; set FERROSCRIPT_TIER_THRESHOLD"]
+#[ignore = "full independently linked corpus; set OFFSCRIPT_TIER_THRESHOLD"]
 fn tier0_independent_js_corpus() {
     let threshold = crate::tier0::threshold().unwrap().unwrap();
     let mut paths: Vec<_> = std::fs::read_dir("tests/js").unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.extension().is_some_and(|extension| extension == "js")).collect();
     paths.sort();
-    if let Ok(filter) = std::env::var("FERROSCRIPT_TIER0_CORPUS_FILTER") { paths.retain(|path| filter.split(',').any(|part| path.to_string_lossy().contains(part))); }
+    if let Ok(filter) = std::env::var("OFFSCRIPT_TIER0_CORPUS_FILTER") { paths.retain(|path| filter.split(',').any(|part| path.to_string_lossy().contains(part))); }
     let mut failures = Vec::new();
     let mut inherited = 0;
     let mut cases = 0;
@@ -314,7 +314,7 @@ fn tier0_independent_js_corpus() {
         for path in &paths {
             eprintln!("independent corpus threshold={threshold} optimized={} {}", options.optimize_bindings, path.display());
             let source = std::fs::read_to_string(path).unwrap() + "\n__fsDrain();";
-            let lazy = crate::lazy::LazyOptions { tier_threshold: (!std::env::var_os("FERROSCRIPT_TIER0_CORPUS_BASELINE").is_some()).then_some(threshold), batch_bytes: 1, ..Default::default() };
+            let lazy = crate::lazy::LazyOptions { tier_threshold: (!std::env::var_os("OFFSCRIPT_TIER0_CORPUS_BASELINE").is_some()).then_some(threshold), batch_bytes: 1, ..Default::default() };
             let result = std::panic::catch_unwind(|| run_parts_lazy(std::slice::from_ref(&source), true, options, false, Some(&lazy)));
             match result {
                 Ok(output) => if let Ok(expected) = std::fs::read_to_string(path.with_extension("stdout")) { if output != expected { failures.push(format!("{} stdout {output:?}", path.display())); } },
@@ -396,7 +396,7 @@ fn tier0_browser_linked_page() {
         let mut store = wasmtime::Store::new(testing::engine(), crate::host::Host::default());
         let (runtime, page) = crate::units::instantiate(&mut store, &linker, &runtime, &module).unwrap();
         enable_dynamic(&mut store, runtime, Variant::Browser, Default::default()).unwrap();
-        store.data_mut().ferroscript_mut().enable_lazy_profiling(true);
+        store.data_mut().offscript_mut().enable_lazy_profiling(true);
         page.get_typed_func::<(), ()>(&mut store, crate::units::PAGE_START).unwrap().call(&mut store, ()).unwrap();
         let background = threshold == 2;
         if background { enable_background_tier_up(&mut store, 64).unwrap(); }
@@ -430,7 +430,7 @@ fn tier0_browser_linked_page() {
             assert_eq!(run.call(&mut store, Some(entry)).unwrap(), 0, "{}", String::from_utf8_lossy(&store.data().stdout));
             assert!(take_tier_up_requests(&mut store).unwrap().is_empty(), "installation survives later script linking");
         }
-        let compiles = store.data_mut().ferroscript_mut().take_lazy_profiles().len();
+        let compiles = store.data_mut().offscript_mut().take_lazy_profiles().len();
         assert_eq!(compiles, 0, "Browser linked tier-ups use the worker path");
         assert!(runtime.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32().unwrap() > 0);
     }

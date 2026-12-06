@@ -71,8 +71,8 @@ def record(directory, label, reference, source_revision=None):
     directory = directory.resolve()
     report_path = directory / 'report.json'
     report = json.loads(report_path.read_text())
-    if not report['complete'] or list(report['engines']) != ['ferro']:
-        raise ValueError('only complete Ferro-only reports can become measurements')
+    if not report['complete'] or list(report['engines']) != ['offscript']:
+        raise ValueError('only complete Offscript-only reports can become measurements')
     if report['settings'].get('unoptimized'):
         raise ValueError('unoptimized compiler runs are not shipping-configuration measurements')
     # Immutable snapshots remain verifiable after the source tree evolves.
@@ -94,7 +94,7 @@ def record(directory, label, reference, source_revision=None):
         for line in source:
             row = json.loads(line)
             key = row['path'], row['mode']
-            if key not in expected or key in seen or row.get('engine') != 'ferro' or row.get('source_sha256') != expected[key]:
+            if key not in expected or key in seen or row.get('engine') != 'offscript' or row.get('source_sha256') != expected[key]:
                 raise ValueError('unexpected, duplicated or changed result variant')
             seen.add(key)
             counts[row['status']] += 1
@@ -107,11 +107,11 @@ def record(directory, label, reference, source_revision=None):
         raise ValueError('missing result variants')
     if 'reused_integrity' in report and dict(origins) != report['reused_integrity']:
         raise ValueError('report reuse integrity disagrees with result rows')
-    engine = report['engines']['ferro']
+    engine = report['engines']['offscript']
     counts = dict(counts)
     if counts != engine['statuses']:
         raise ValueError('report counts disagree with raw results')
-    binary_hash = snapshot_binary_hash(report['hashes'], report['settings']['ferro'])
+    binary_hash = snapshot_binary_hash(report['hashes'], report['settings']['offscript'])
     series = {'pin':report['pin']['revision'], 'selection':sha(directory/'selection.json'),
               'adapter':report['adapter_sha256'], 'protocol':report['settings'].get('adapter','legacy'),
               'timeout':report['settings']['timeout']}
@@ -174,7 +174,7 @@ def chart(output):
     svg = [f'<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="{height}" viewBox="0 0 1100 {height}">',
         '<rect width="100%" height="100%" fill="#101827"/>',
         '<g font-family="sans-serif" fill="#e5e7eb">',
-        '<text x="35" y="32" font-size="22">Ferroscript Test262 progress</text>',
+        '<text x="35" y="32" font-size="22">Offscript Test262 progress</text>',
         '<text x="35" y="57" font-size="13">Separate panels have different selections or adapters. Counts are not ES specification coverage.</text>']
     for panel, rows in enumerate(groups.values()):
         top = 90 + panel * 260

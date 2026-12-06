@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Alternating candidate/reference perf instructions for scripts without Intl use."""
 import argparse,json,pathlib,re,statistics,subprocess,tempfile
-p=argparse.ArgumentParser();p.add_argument('--ferro',required=True);p.add_argument('--reference',required=True);p.add_argument('--out',required=True);p.add_argument('--repeats',type=int,default=10);a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--offscript',required=True);p.add_argument('--reference',required=True);p.add_argument('--out',required=True);p.add_argument('--repeats',type=int,default=10);a=p.parse_args()
 root=pathlib.Path(__file__).resolve().parents[3];results={}
 with tempfile.TemporaryDirectory(dir=root/'target',prefix='intl-parts-presence-') as tmp:
  empty=pathlib.Path(tmp)/'empty.js';empty.write_text('')
  for name,script in [('empty',empty),('page',pathlib.Path('/data/ferro-agents/shared-bench/page.js'))]:
-  binaries={'candidate':a.ferro,'reference':a.reference};samples={k:[] for k in binaries};outputs={}
+  binaries={'candidate':a.offscript,'reference':a.reference};samples={k:[] for k in binaries};outputs={}
   for key,binary in binaries.items():
    for n in range(2):outputs[key]=subprocess.run([binary,'run',str(script)],capture_output=True,text=True,check=True,timeout=600).stdout
   if len(set(outputs.values()))!=1:raise RuntimeError('different output: '+repr(outputs))

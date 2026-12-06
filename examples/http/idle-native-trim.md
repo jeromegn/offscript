@@ -85,10 +85,10 @@ brief peaks; loaded RSS varies with allocation placement and work completed.
 
 ```sh
 ./scripts/cargo.sh build --release --locked -j 2 --no-default-features --features http-quickjs \
-  --bin ferroscript-http --message-format=json > target/http-idle-build.jsonl
+  --bin offscript-http --message-format=json > target/http-idle-build.jsonl
 python3 scripts/build-http-idle-load.py target/http-idle-build.jsonl target/http-idle-load
 python3 scripts/bench-http-idle.py \
-  --server target/release/ferroscript-http --burst-client target/http-idle-load \
+  --server target/release/offscript-http --burst-client target/http-idle-load \
   --output target/http-idle-run --oha /path/to/oha --deno /path/to/deno
 ```
 
@@ -139,17 +139,17 @@ The same 32 or 128 connected sockets remain open during these idle measurements.
 | proxy128 | wasm | 89.46 → 55.80 | 731 → 728 | 215.32 → 226.04 | 213.14 → 225.79 | 3.710 → 3.630 | 2.802 |
 | proxy128 | quickjs | 90.00 → 54.46 | 671 → 672 | 232.21 → 233.21 | 238.46 → 236.13 | 3.674 → 4.027 | 2.920 |
 
-Trim time measures the blocking allocator call while idle, not time added to each request. For Ferro, median calls took about 0.1 ms for JSON, 0.6 ms for the gateway, and 2.8 ms for the proxy with pooled clients. The resumed proxy burst had more minor faults (65,301 → 96,145 median faults over the probe plus a two-second burst); this is consistent with refaulting discarded pages, but these are total process faults and the counts also depend on allocation placement and work completed. No exact attribution of every fault to trimming is implied.
+Trim time measures the blocking allocator call while idle, not time added to each request. For Offscript, median calls took about 0.1 ms for JSON, 0.6 ms for the gateway, and 2.8 ms for the proxy with pooled clients. The resumed proxy burst had more minor faults (65,301 → 96,145 median faults over the probe plus a two-second burst); this is consistent with refaulting discarded pages, but these are total process faults and the counts also depend on allocation placement and work completed. No exact attribution of every fault to trimming is implied.
 
-Ferro proxy idle RSS drops 56% after load clients disconnect and 38% with all 128 connections retained. Enabled idle RSS is close to QuickJS on these large cases: proxy 38.28 versus 36.79 MiB after disconnect, and 55.80 versus 54.46 MiB with connections retained; gateway 26.15 versus 25.84 MiB after disconnect. Small fixed-response applications still have a larger relative fixed-runtime gap.
+Offscript proxy idle RSS drops 56% after load clients disconnect and 38% with all 128 connections retained. Enabled idle RSS is close to QuickJS on these large cases: proxy 38.28 versus 36.79 MiB after disconnect, and 55.80 versus 54.46 MiB with connections retained; gateway 26.15 versus 25.84 MiB after disconnect. Small fixed-response applications still have a larger relative fixed-runtime gap.
 
-This is an idle-memory tradeoff. Steady throughput generally stays close, while individual noisy trials and some tail latencies differ. Ferro proxy burst p99 rises about 5% (215 → 226 ms), even though the single wake-up probe is stable. QuickJS gateway burst p99 also rises (78 → 102 ms), with a much smaller change in the first concurrent wave (82 → 84 ms). These results do not support a claim that reclamation is universally free. The default therefore remains disabled; applications with idle periods can opt in and measure their latency budget.
+This is an idle-memory tradeoff. Steady throughput generally stays close, while individual noisy trials and some tail latencies differ. Offscript proxy burst p99 rises about 5% (215 → 226 ms), even though the single wake-up probe is stable. QuickJS gateway burst p99 also rises (78 → 102 ms), with a much smaller change in the first concurrent wave (82 → 84 ms). These results do not support a claim that reclamation is universally free. The default therefore remains disabled; applications with idle periods can opt in and measure their latency budget.
 
 Raw data: [main report](../../target/http-idle-native-trim/matrix/report.json), [summary](../../target/http-idle-native-trim/summary.json), [regression results](../../target/http-idle-native-trim/tests.log), [CLI smoke check](../../target/http-idle-native-trim/unified-cli-smoke.json), and [source/binary hashes](../../target/http-idle-native-trim/final-hashes.json). The original one-shot [allocator traces](host-memory-reclamation.md) explain the source of the reclaimable pages.
 
 ### Longer proxy control
 
-The main matrix's Ferro proxy medians were 2.7–3.8% lower with the setting enabled even though no allocator trim ran during steady traffic. A follow-up therefore used 10 s windows, four fresh processes per setting, and balanced off-first/on-first order for each concurrency. It ran after the full matrix, with the same binary and no bursts. All 16 trials passed, adding 148,110 validated requests (4,056,224 across the main matrix and this follow-up; smoke checks are additional).
+The main matrix's Offscript proxy medians were 2.7–3.8% lower with the setting enabled even though no allocator trim ran during steady traffic. A follow-up therefore used 10 s windows, four fresh processes per setting, and balanced off-first/on-first order for each concurrency. It ran after the full matrix, with the same binary and no bursts. All 16 trials passed, adding 148,110 validated requests (4,056,224 across the main matrix and this follow-up; smoke checks are additional).
 
 | Clients | RPS off → on | p99 ms off → on | Idle RSS MiB off → on |
 |---|---:|---:|---:|

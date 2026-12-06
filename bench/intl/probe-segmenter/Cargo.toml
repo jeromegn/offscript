@@ -2,7 +2,7 @@
 # version in the offline cache. Its ~2.4 requirements on icu_collections and
 # icu_locale_fallback cannot share a graph with the 2.3 components.
 [package]
-name = "ferroscript-intl-probe"
+name = "offscript-intl-probe"
 version = "0.1.0"
 edition = "2024"
 publish = false

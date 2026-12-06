@@ -117,8 +117,8 @@ pub(super) fn share<'a>(module: &mut WatModule, patches: &mut [(u32, String)], c
     // A single ordered walk avoids searching all data segments for every site.
     write_cells(module, &mut bytecode)?;
     module.retain_defined_functions(|function| !removed.contains(function.name.as_str()));
-    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
-        eprintln!("ferroscript-tier0-shared-creators: {} leaf helpers removed, {records} site records, {record_bytes} data bytes", removed.len());
+    if std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
+        eprintln!("offscript-tier0-shared-creators: {} leaf helpers removed, {records} site records, {record_bytes} data bytes", removed.len());
     }
     Ok(())
 }

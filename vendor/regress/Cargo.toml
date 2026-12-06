@@ -14,7 +14,7 @@ default = ["backend-pikevm", "std", "budget"]
 
 std = ["memchr/std"]
 
-# Ferroscript: a per-thread work budget for find_with_limit (Bowser's untrusted
+# Offscript: a per-thread work budget for find_with_limit (Bowser's untrusted
 # HTML patterns). It checks the budget at every backtracker step, so the
 # embedded RegExp engine (crates/regex-engine) builds without it.
 budget = ["std"]

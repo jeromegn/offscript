@@ -9,10 +9,10 @@ PROGRAMS.update({'babel':ROOT.parent.parent/'shared-bench/wl/tooling-babel-parse
 p=argparse.ArgumentParser();p.add_argument('--binary',default='target/startup-build/bin/final3');p.add_argument('--cache-prefix',default='final3');p.add_argument('--prepare',action='store_true');p.add_argument('--passes',default='perf,rss,time');p.add_argument('--reps',type=int,default=71);p.add_argument('--programs',default='empty,page,acorn,babel,terser');p.add_argument('--modes',default='tiered');p.add_argument('--variants',default='control,encoded,exit,combined');p.add_argument('--label',default='final3');p.add_argument('--quiet',action='store_true');p.add_argument('--cpu',type=int,default=3);a=p.parse_args()
 binary=ROOT/a.binary;out=ROOT/'target/startup-build'/a.label;out.mkdir(parents=True,exist_ok=True)
 os.sched_setaffinity(0,{15});soft,hard=resource.getrlimit(resource.RLIMIT_STACK);resource.setrlimit(resource.RLIMIT_STACK,(16<<20,hard))
-variants={'control':{'FERROSCRIPT_ENCODED_DESCRIPTORS':'0','FERROSCRIPT_RUN_FAST_EXIT':'0'},
- 'encoded':{'FERROSCRIPT_ENCODED_DESCRIPTORS':'1','FERROSCRIPT_RUN_FAST_EXIT':'0'},
- 'exit':{'FERROSCRIPT_ENCODED_DESCRIPTORS':'0','FERROSCRIPT_RUN_FAST_EXIT':'1'},
- 'combined':{'FERROSCRIPT_ENCODED_DESCRIPTORS':'1','FERROSCRIPT_RUN_FAST_EXIT':'1'}}
+variants={'control':{'OFFSCRIPT_ENCODED_DESCRIPTORS':'0','OFFSCRIPT_RUN_FAST_EXIT':'0'},
+ 'encoded':{'OFFSCRIPT_ENCODED_DESCRIPTORS':'1','OFFSCRIPT_RUN_FAST_EXIT':'0'},
+ 'exit':{'OFFSCRIPT_ENCODED_DESCRIPTORS':'0','OFFSCRIPT_RUN_FAST_EXIT':'1'},
+ 'combined':{'OFFSCRIPT_ENCODED_DESCRIPTORS':'1','OFFSCRIPT_RUN_FAST_EXIT':'1'}}
 selected={k:variants[k] for k in a.variants.split(',')};jobs=[]
 receipt={'binary_sha256':hashlib.sha256(binary.read_bytes()).hexdigest(),'cpu':a.cpu,'stack_bytes':16<<20,'date':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),'loads':{},'rows':{},'quiet_checks':[]}
 for name in a.programs.split(','):
@@ -23,7 +23,7 @@ for name in a.programs.split(','):
 
    cache_label=a.cache_prefix
    cache=ROOT/'target/startup-build/cache'/cache_label/key;cache.mkdir(mode=0o700,parents=True,exist_ok=True);os.chmod(cache,0o700)
-   env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(cache),**overrides}
+   env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(cache),**overrides}
    cmd=[str(binary),'run',*(['--tiered'] if mode=='tiered' else []),str(PROGRAMS[name])]
    jobkey=key+'/'+variant;receipt['rows'][jobkey]={'program':key,'variant':variant,'env':overrides,'cache':str(cache),'time':[],'perf':[],'rss':[]};jobs.append((jobkey,cmd,env))
    if a.prepare and variant=='control':

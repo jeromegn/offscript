@@ -2,7 +2,7 @@ use super::{Language, Mode, Options};
 use anyhow::{Result, ensure};
 use oxc_ast::ast::Statement;
 use oxc_span::GetSpan;
-use ferroscript::repl::Repl;
+use offscript::repl::Repl;
 use std::io::{BufRead, IsTerminal, Write};
 
 const HELP: &str = ".help   Show commands
@@ -33,7 +33,7 @@ pub(super) fn run(options: Options) -> Result<()> {
     let mut repl = Repl::new(Some(options.heap))?;
     let mut history = String::new();
     let mut emitted = if language == Language::Ts {
-        ferroscript::checked_javascript("", false)?
+        offscript::checked_javascript("", false)?
     } else {
         String::new()
     };
@@ -43,7 +43,7 @@ pub(super) fn run(options: Options) -> Result<()> {
     let mut failed = false;
     if terminal {
         eprintln!(
-            "Ferroscript {} REPL; .help for commands",
+            "Offscript {} REPL; .help for commands",
             if language == Language::Ts {
                 "checked TypeScript"
             } else {
@@ -121,7 +121,7 @@ pub(super) fn run(options: Options) -> Result<()> {
         let result = (|| -> Result<String> {
             if language == Language::Ts {
                 let combined = format!("{history}\n{buffer}\n");
-                let javascript = ferroscript::checked_javascript(&combined, false)?;
+                let javascript = offscript::checked_javascript(&combined, false)?;
                 let cell = javascript.strip_prefix(&emitted).ok_or_else(|| {
                     anyhow::anyhow!(
                         "this entry changes previously emitted code; use a standalone file"

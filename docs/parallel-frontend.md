@@ -12,7 +12,7 @@ It does not introduce a front-end cache or change Wasmtime/Cranelift.
 
 ## Changes and ownership
 
-* `4942d3ec`: Linux process CPU time in `FERROSCRIPT_TIMINGS`, alongside wall
+* `4942d3ec`: Linux process CPU time in `OFFSCRIPT_TIMINGS`, alongside wall
   time and RSS. It sums all process threads; use it for isolated compilations,
   as with the existing process RSS reporting. Disabled reports do not read a
   CPU clock. In-memory `timings::capture` retains its existing wall-time API.
@@ -46,7 +46,7 @@ It does not introduce a front-end cache or change Wasmtime/Cranelift.
   inputs that the serial compiler accepted; the regression and release probe
   now pass and emit the same bytes as the base.
 
-The existing `set_compiler_threads` / `FERROSCRIPT_COMPILER_THREADS` budget
+The existing `set_compiler_threads` / `OFFSCRIPT_COMPILER_THREADS` budget
 controls these workers as well as the pass driver. One keeps the direct path,
 without worker interners, symbol maps or AST transport. Threads and queues end
 at each barrier; there is no persistent parser pool or retained request state.
@@ -318,7 +318,7 @@ version was established in this lane. This remains a limit on the original goal.
 
 ## Correctness and gates
 
-The final core (`71130f9b`) passes the exact requested `FERROSCRIPT_JS_VARIANTS=default,unoptimized` selection: **281 library tests** (15 intentionally ignored), **584 JS variants**, pipeline 9, retained 6, buffers 5, modules 20, CLI 12 and benchmark 4. Both stratified Test262 samples pass **559/559** variants. The four shipping language directories cover **10,515 variants in 5,492 files**: **10,485 pass**, 28 retain their runtime failures and 2 remain unsupported. Every per-variant status equals the base: **zero regressions and zero status changes**. This is not a claim that those directories are entirely conformant.
+The final core (`71130f9b`) passes the exact requested `OFFSCRIPT_JS_VARIANTS=default,unoptimized` selection: **281 library tests** (15 intentionally ignored), **584 JS variants**, pipeline 9, retained 6, buffers 5, modules 20, CLI 12 and benchmark 4. Both stratified Test262 samples pass **559/559** variants. The four shipping language directories cover **10,515 variants in 5,492 files**: **10,485 pass**, 28 retain their runtime failures and 2 remain unsupported. Every per-variant status equals the base: **zero regressions and zero status changes**. This is not a claim that those directories are entirely conformant.
 
 The requested release Zoo gate uses CPUs 18,19 and one score repetition. It passes; its worst score is -4.62%, largest compile CPU growth +6.10%, largest compile-instruction change -1.47% and output growth zero. These measurements also satisfy the binding 5% score / 15% compile / 2% size limits. String-append scaling is 3.99942. No runtime speedup is claimed from identical Wasm.
 
@@ -347,5 +347,5 @@ python3 scripts/parallel-frontend-measure.py \
   --inputs INPUT_DIRECTORY --prepare-inputs --output OUTPUT_DIRECTORY --cpus 8-15 --rounds 2
 # For --page-parts, pass the corresponding frontend_probe executables instead.
 # Layout replay: a JSON list of complete script paths, old record or '-', outputs.
-FERROSCRIPT_COMPILER_THREADS=4 frontend_layout_probe PARTS.json PREVIOUS.layout OUT.wasm OUT.layout
+OFFSCRIPT_COMPILER_THREADS=4 frontend_layout_probe PARTS.json PREVIOUS.layout OUT.wasm OUT.layout
 ```

@@ -165,8 +165,8 @@ extern crate alloc;
 #[macro_use]
 extern crate std;
 
-// Ferroscript: hash with an FxHash-style hasher instead of SipHash (no
-// map's iteration order reaches the output; see FERROSCRIPT.md).
+// Offscript: hash with an FxHash-style hasher instead of SipHash (no
+// map's iteration order reaches the output; see OFFSCRIPT.md).
 #[cfg(not(feature = "std"))]
 type HashMap<K, V> = hashbrown::HashMap<K, V, core::hash::BuildHasherDefault<FxHasher>>;
 #[cfg(feature = "std")]

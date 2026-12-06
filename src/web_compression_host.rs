@@ -471,7 +471,7 @@ fn create<T: Host>(
     }
     let quota = caller
         .data_mut()
-        .ferroscript_mut()
+        .offscript_mut()
         .compression
         .get_or_insert_with(|| Arc::new(super::Quota::default()))
         .clone();
@@ -605,8 +605,8 @@ fn process<T: Host>(
 }
 
 pub(super) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
-    linker.func_wrap("ferroscript:compression", "create", create::<T>)?;
-    linker.func_wrap("ferroscript:compression", "process", process::<T>)?;
+    linker.func_wrap("offscript:compression", "create", create::<T>)?;
+    linker.func_wrap("offscript:compression", "process", process::<T>)?;
     Ok(())
 }
 

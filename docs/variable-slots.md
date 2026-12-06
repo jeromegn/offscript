@@ -17,11 +17,11 @@ Regressions: `tests/js/var-literal-hoisting.js`,
   `NAME.0.js` of `/data/ferro-agents/shared-bench/wl` (app-mapset,
   app-number, app-templating from the lane's scratch copies), release CLI,
   warm private cache per binary and mode. Modes: native (`run`), tiered
-  (`run --tiered`, `FERROSCRIPT_TIER_DETERMINISTIC=1`), interpreter
-  (`FERROSCRIPT_TIER_THRESHOLD=inf run --tiered`). Interpreter and tiered
+  (`run --tiered`, `OFFSCRIPT_TIER_DETERMINISTIC=1`), interpreter
+  (`OFFSCRIPT_TIER_THRESHOLD=inf run --tiered`). Interpreter and tiered
   counts repeat to the instruction / within 0.03%.
 - **Shares**: `perf record -e instructions:u -F 2900 --call-graph fp
-  --user-callchains` with `FERROSCRIPT_PERF_MAP=1`; a sample is variable
+  --user-callchains` with `OFFSCRIPT_PERF_MAP=1`; a sample is variable
   access when its stack, from the leaf up to the first JS or call-protocol
   frame (`fs_tier0_loop`, `fs_call_*`, `fs_scalar_body_*`), contains one of
   `get_variable`, `get_variable_slow`, `variablemap_get/set`,
@@ -31,13 +31,13 @@ Regressions: `tests/js/var-literal-hoisting.js`,
   inclusive (it counts `fs_string_hash`, `fs_string_equals_memory` under
   them), so it is higher than the self-time shares quoted earlier. 1,500–9,000
   samples per profile: about ±1 point.
-- **Census (native)**: the existing `FERROSCRIPT_BINDING_PROBE=functions`
+- **Census (native)**: the existing `OFFSCRIPT_BINDING_PROBE=functions`
   (src/binding_report.rs) counts every name-keyed operation left after the
   binding passes, by operation, function status and where the binding is
   declared. A temporary extension (not committed) added the binding's name,
   the owning function's status for outer bindings, and `fs_global_get`/
   `fs_global_typeof`/`fs_global_resolve_binding` sites. With a temporary
-  `FERROSCRIPT_PROBE_NO_BINDINGS` (all functions left opaque) the same probe
+  `OFFSCRIPT_PROBE_NO_BINDINGS` (all functions left opaque) the same probe
   counts every identifier operation of the program, which gives the census
   for the interpreter: tier 0 reads a function's own bindings by name when
   the function has its own Scope (`Body::own_scope`: it creates closures,
@@ -388,7 +388,7 @@ text has comments or a line-leading `br`.
 - *Tier-up* compiles from source, so promoted bodies are unaffected.
 - `typeof name`, `delete name`, `with`, direct eval, eval code, the
   streaming emitter's statement lists and hoisted function declarations at
-  entry keep their by-name opcodes. `FERROSCRIPT_TIER0_CACHED_NAMES=0`
+  entry keep their by-name opcodes. `OFFSCRIPT_TIER0_CACHED_NAMES=0`
   emits none of the new opcodes.
 
 Regression: `tests/js/tier0-cached-names.js` (for-let closures, TDZ through
@@ -426,7 +426,7 @@ body-level `let`/`const`, closures in `for (let …)`, `for-in`/`for-of`
 and a loop variable shadowing a parameter of the same name), run promoted at
 thresholds 1, 2 and 50 and in the corpus at 2.
 
-Placed capture keys (`FERROSCRIPT_LAZY_STATS=1`, tiered): app-vdom 71 →
+Placed capture keys (`OFFSCRIPT_LAZY_STATS=1`, tiered): app-vdom 71 →
 107 of 132, app-number 16 → 18 of 18, app-objects 29 → 32 of 32, app-mapset
 32 → 45 of 45, tooling-acorn 354 → 370 of 370, page.js 19,282 → 22,616 of
 23,260.
@@ -435,7 +435,7 @@ Placed capture keys (`FERROSCRIPT_LAZY_STATS=1`, tiered): app-vdom 71 →
 
 Instructions:u, n − 0, against `5cc02baa`; `3510cb98` is the cached sites,
 `05fa52e4` adds flat plans (only tiered modes change). Digests unchanged
-everywhere. Tiered runs use `FERROSCRIPT_TIER_DETERMINISTIC=1`.
+everywhere. Tiered runs use `OFFSCRIPT_TIER_DETERMINISTIC=1`.
 
 | workload | interpreter | tiered (default) | tiered (threshold 10000) | native |
 | --- | ---: | ---: | ---: | ---: |
@@ -452,7 +452,7 @@ everywhere. Tiered runs use `FERROSCRIPT_TIER_DETERMINISTIC=1`.
 Of the tiered gains, flat plans alone (`3510cb98` → `05fa52e4`): app-vdom
 −5.7%, app-number −2.0%, app-classes −0.9%, others under 0.3%.
 
-**Opcodes present but unused** (`FERROSCRIPT_TIER0_CACHED_NAMES=0` on the
+**Opcodes present but unused** (`OFFSCRIPT_TIER0_CACHED_NAMES=0` on the
 final binary against `5cc02baa`, interpreter only): zoo-richards −0.18%,
 app-classes −0.14%, zoo-deltablue −0.08%; the loop did not get slower.
 zoo-richards with the opcodes in use is +0.24% against them unused: its
@@ -621,7 +621,7 @@ against `c5799739`; digests unchanged; tiered runs deterministic.
 | zoo-richards | 28.078 → 28.130 G (+0.2%) | 0.0% | 0.0% | 0.0% |
 | zoo-deltablue | 34.184 → 34.219 G (+0.1%) | 0.0% | 0.0% | 0.0% |
 
-**Handlers present but unused** (`FERROSCRIPT_TIER0_STATIC_SLOTS=0`,
+**Handlers present but unused** (`OFFSCRIPT_TIER0_STATIC_SLOTS=0`,
 interpreter only, against `c5799739`): zoo-richards +0.18%, app-classes
 +0.15%, zoo-deltablue +0.10%. Richards and deltablue have no static sites,
 so their +0.1–0.2% with the feature on is this cost.
@@ -739,7 +739,7 @@ The batch's code now depends on the runtime's names, which are part of the
 runtime identity it is already compiled against; lazy identity tag
 `tierup-held-free-names-v1`.
 
-`FERROSCRIPT_OXC_NATIVE_STATS=1` now reports per batch
+`OFFSCRIPT_OXC_NATIVE_STATS=1` now reports per batch
 `global-resolution complete= linked-only= partial= none=`.
 
 ## Resolution counts (tier-up bodies, tiered, deterministic)
@@ -850,7 +850,7 @@ global resolution (the `nested` flag), and every native analysis
 opaque, and its children's outer references `Dynamic`).
 
 Affected before the fix: `run --tiered` at every threshold (1, 2, 1000,
-10000, inf, with and without `FERROSCRIPT_TIER_DETERMINISTIC=1`) for script
+10000, inf, with and without `OFFSCRIPT_TIER_DETERMINISTIC=1`) for script
 code, and also plain `run` for code compiled at run time (the Function
 constructor, eval), whose functions take the same first-call emission. The
 shape needs the capture site to run before the eval declares the name, or

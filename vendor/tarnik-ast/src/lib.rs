@@ -533,7 +533,7 @@ pub enum WatInstruction {
     RefCast(WasmType),
     RefTest(WasmType),
     /// `ref.as_non_null`. Emitted only by the last cleanup before encoding
-    /// (Ferroscript's `late_cleanup`), so passes that model the stack need
+    /// (Offscript's `late_cleanup`), so passes that model the stack need
     /// not know it.
     RefAsNonNull,
     Ref(Name),
@@ -1472,7 +1472,7 @@ pub struct WatModule {
     /// Bounded collector-visible scratch tables, owned by the runtime instance.
     pub reference_tables: std::collections::BTreeMap<Name, (u32, u32)>,
     /// Where an earlier version of this unit placed each string
-    /// (ferroscript's layout records): a string placed for the first time
+    /// (offscript's layout records): a string placed for the first time
     /// goes there instead of after the data. The caller keeps every hinted
     /// range clear of other placements (it starts `data_offset` after them).
     /// Keyed by `data_hint_key` of the bytes; a hint is followed only for
@@ -1493,7 +1493,7 @@ pub struct WatModule {
     /// Extended source descriptor ID words, before namespace binding.
     pub unit_lazy_sites: Option<Vec<usize>>,
     /// Uses hidden in outlined records/bytecode: (virtual address, value only).
-    pub unit_name_uses: ferroscript_preparation_buffer::Table<(u32, bool)>,
+    pub unit_name_uses: offscript_preparation_buffer::Table<(u32, bool)>,
     /// Name ids of the bindings in environment entry slots that a function
     /// reads through an entries local (`$fs_outer_entries_<depth>`,
     /// `$fs_own_entries`): function name -> (entries local, `i32.const`
@@ -1596,7 +1596,7 @@ impl WatModule {
             data_hints: None,
             raw_hints: None,
             data_hints_taken: Default::default(),
-            unit_data_base: None, unit_table_base: None, unit_initializers: Vec::new(), unit_data_relocations: DataRelocations::default(), unit_lazy_sites: None, unit_name_uses: ferroscript_preparation_buffer::table(),
+            unit_data_base: None, unit_table_base: None, unit_initializers: Vec::new(), unit_data_relocations: DataRelocations::default(), unit_lazy_sites: None, unit_name_uses: offscript_preparation_buffer::table(),
             slot_names: Default::default(),
             literal_binding_aliases: Vec::new(),
             function_keys: Default::default(),
@@ -1866,7 +1866,7 @@ impl WatModule {
         // finalization still shrinks spare capacity before the unit escapes.
         let capacity = len.checked_add(additional).expect("packed placement overflow");
         debug_assert!(bytes.is_empty());
-        *bytes = ferroscript_preparation_buffer::take_packed(capacity);
+        *bytes = offscript_preparation_buffer::take_packed(capacity);
         bytes.resize(len, 0);
         let mut write = |offset: usize, content: &[u8]| {
             let at = offset.checked_sub(*base).expect("packed address before base");
@@ -1933,7 +1933,7 @@ impl WatModule {
         let (base, mut bytes) = self.packed_data.take().expect("packed data unit");
         let len = self.data_offset.next_multiple_of(4) - base;
         if std::mem::take(&mut self.staged_packed_data) {
-            bytes = ferroscript_preparation_buffer::take_packed(len);
+            bytes = offscript_preparation_buffer::take_packed(len);
             let mut append = |offset: usize, content: &[u8]| {
                 let at = offset.checked_sub(base).expect("packed address before base");
                 assert!(at >= bytes.len(), "overlapping staged data");

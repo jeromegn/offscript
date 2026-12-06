@@ -1,8 +1,8 @@
 # Explicit lazy bootstrap tier
 
-`FERROSCRIPT_LAZY_BOOTSTRAP_TIER=quick` compiles the initial `--lazy` program
+`OFFSCRIPT_LAZY_BOOTSTRAP_TIER=quick` compiles the initial `--lazy` program
 module through the engine's quick compiler. The default remains full compilation.
-This setting is independent of `FERROSCRIPT_LAZY_TIER`, which controls deferred
+This setting is independent of `OFFSCRIPT_LAZY_TIER`, which controls deferred
 batches, and does not change eager programs or the shared runtime. The setting
 is read once so a process's native lookup and publication use the same tier.
 

@@ -415,7 +415,7 @@ fn inline_one(
             let inlined_inst = func.dfg.make_inst(inlined_inst_data);
             func.layout.append_inst(inlined_inst, inlined_block);
 
-            // Ferroscript: keep an inlined call's source location (rebased
+            // Offscript: keep an inlined call's source location (rebased
             // to the caller's base), so that its return address still maps
             // to the callee's Wasm offset and a stack trace can name the
             // inlined function. Only calls: other instructions would only

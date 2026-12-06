@@ -35,11 +35,11 @@ class DetachHookAdapterTests(unittest.TestCase):
             self.skipTest('pinned Test262 suite is not extracted')
         entry = {'flags': [], 'negative': None, 'includes': ['detachArrayBuffer.js']}
         helper = helper_path.read_text()
-        self.assertIsNone(test262_runner.adapter_blocker(entry, '', helper, 'ferro', structured=True))
+        self.assertIsNone(test262_runner.adapter_blocker(entry, '', helper, 'offscript', structured=True))
         self.assertIn('aliases', test262_runner.adapter_blocker(
-            entry, 'let detach = $262.detachArrayBuffer; detach(buffer, key);', helper, 'ferro', structured=True))
+            entry, 'let detach = $262.detachArrayBuffer; detach(buffer, key);', helper, 'offscript', structured=True))
         self.assertIn('detach-key', test262_runner.adapter_blocker(
-            entry, '$262.detachArrayBuffer(buffer, key);', helper, 'ferro', structured=True))
+            entry, '$262.detachArrayBuffer(buffer, key);', helper, 'offscript', structured=True))
 
     def test_helper_is_detected_in_assembled_harness_before_later_includes(self):
         helper_path = Path(test262_runner.SUITE) / 'harness' / 'detachArrayBuffer.js'
@@ -57,7 +57,7 @@ class DetachHookAdapterTests(unittest.TestCase):
             assembled = test262_runner.harness_source(Path(temporary), entry)
             self.assertIn('/* later helper */', assembled)
             self.assertIsNone(test262_runner.adapter_blocker(
-                entry, '', assembled, 'ferro', structured=True))
+                entry, '', assembled, 'offscript', structured=True))
 
     def test_pinned_helper_text_participates_in_adapter_hash(self):
         source = RUNNER_SCRIPT.read_text()
@@ -86,13 +86,13 @@ class ProgressBootstrapProvenanceTests(unittest.TestCase):
     def test_only_unkeyed_detachment_hook_is_supported(self):
         entry = {'flags': [], 'negative': None}
         self.assertIsNone(test262_runner.adapter_blocker(
-            entry, '$262.detachArrayBuffer(buffer);', '', 'ferro', structured=True))
+            entry, '$262.detachArrayBuffer(buffer);', '', 'offscript', structured=True))
         self.assertIn('detach-key', test262_runner.adapter_blocker(
-            entry, '$262.detachArrayBuffer(buffer, key);', '', 'ferro', structured=True))
+            entry, '$262.detachArrayBuffer(buffer, key);', '', 'offscript', structured=True))
         self.assertIn('aliases', test262_runner.adapter_blocker(
-            entry, 'let detach = $262.detachArrayBuffer; detach(buffer, key);', '', 'ferro', structured=True))
+            entry, 'let detach = $262.detachArrayBuffer; detach(buffer, key);', '', 'offscript', structured=True))
         self.assertIn('complex', test262_runner.adapter_blocker(
-            entry, '$262.detachArrayBuffer(getBuffer());', '', 'ferro', structured=True))
+            entry, '$262.detachArrayBuffer(getBuffer());', '', 'offscript', structured=True))
 
     def test_reuse_rejects_an_old_bootstrap_even_when_its_snapshot_hash_matches(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -131,7 +131,7 @@ class ReportFixture:
         }
         self.adapter = 'adapter-hash'
         self.harness = {'assert.js': 'assert-hash'}
-        self.binary = self.root / 'ferroscript'
+        self.binary = self.root / 'offscript'
         self.binary.write_bytes(b'one shared profile binary')
         self.binary_hash = digest(self.binary.read_bytes())
         self.provenance = self.root / 'provenance.json'
@@ -180,7 +180,7 @@ class ReportFixture:
         settings = {
             'output': '/old/run/test262-manifest',
             'inventory_only': True,
-            'engines': ['ferro'],
+            'engines': ['offscript'],
             'adapter': 'structured',
             'scopes': ['core'],
             'sample_per_group': 1,
@@ -224,7 +224,7 @@ class ReportFixture:
         rows = [{
             'path': entry['path'],
             'mode': mode,
-            'engine': 'ferro',
+            'engine': 'offscript',
             'source_sha256': entry['sha256'],
             'scope': entry['scope'],
             'negative': entry['negative'],
@@ -243,14 +243,14 @@ class ReportFixture:
             (directory / name).write_bytes(content)
             hashes[f'{output}/{name}'] = digest(content)
         hashes[f'{output}/inventory.jsonl'] = digest(b'{"path":"sample"}\n')
-        hashes['/old/run/bin/ferroscript'] = self.binary_hash
+        hashes['/old/run/bin/offscript'] = self.binary_hash
         report = {
             'complete': True,
             'pin': self.pin,
             'settings': {
                 'output': output,
                 'inventory_only': False,
-                'engines': ['ferro'],
+                'engines': ['offscript'],
                 'adapter': 'structured',
                 'scopes': ['core'],
                 'sample_per_group': 1,
@@ -261,7 +261,7 @@ class ReportFixture:
                 'jobs': 2,
                 'shard_count': 2,
                 'shard_index': index,
-                'ferro': '/old/run/bin/ferroscript',
+                'offscript': '/old/run/bin/offscript',
             },
             'hashes': hashes,
             'adapter_sha256': self.adapter,
@@ -270,7 +270,7 @@ class ReportFixture:
             'selected_files': len(selection),
             'selected_variants_per_engine': len(rows),
             'results_sha256': digest(results),
-            'engines': {'ferro': {
+            'engines': {'offscript': {
                 'variants': len(rows),
                 'statuses': {'pass': len(rows)},
             }},
@@ -355,7 +355,7 @@ class PreparedManifestTests(unittest.TestCase):
             hashes[str(root / name)] = digest(content)
         hashes[str(root / 'selection.json')] = digest((root / 'selection.json').read_bytes())
         settings = {
-            'inventory_only': True, 'engines': ['ferro'], 'adapter': 'structured',
+            'inventory_only': True, 'engines': ['offscript'], 'adapter': 'structured',
             'scopes': ['core'], 'sample_per_group': 1, 'seed': 'seed-v1',
             'timeout': 90.0, 'group': [], 'path': [], 'jobs': 2,
             'shard_count': 1, 'shard_index': 0,
@@ -469,14 +469,14 @@ class Test262ReportIntegrityTests(unittest.TestCase):
             self.assertFalse(comparison['comparable'])
             self.assertIn(field, comparison['reason'])
 
-    def test_manifest_cannot_claim_quickjs_rows_are_ferro(self):
+    def test_manifest_cannot_claim_quickjs_rows_are_offscript(self):
         with tempfile.TemporaryDirectory() as temporary:
             fixture = ReportFixture(temporary)
             report_path = fixture.manifest / 'report.json'
             report = json.loads(report_path.read_text())
             report['settings']['engines'] = ['quickjs']
             report_path.write_text(json.dumps(report))
-            with self.assertRaisesRegex(ValueError, 'Ferro only'):
+            with self.assertRaisesRegex(ValueError, 'Offscript only'):
                 test262_report.validate_manifest(fixture.manifest)
 
     def test_file_all_pass_count_scales_by_variant_rows(self):
@@ -498,25 +498,25 @@ class Test262ReportIntegrityTests(unittest.TestCase):
 class Test262CacheRunnerTests(unittest.TestCase):
     def test_cache_is_off_by_default_even_if_internal_vars_are_inherited(self):
         inherited = {
-            'FERROSCRIPT_TEST262_CACHE_DIR': '/untrusted/cache',
-            'FERROSCRIPT_TEST262_CACHE_PARENT': '/untrusted',
-            'FERROSCRIPT_TEST262_CACHE_FAILURE': 'spoofed',
+            'OFFSCRIPT_TEST262_CACHE_DIR': '/untrusted/cache',
+            'OFFSCRIPT_TEST262_CACHE_PARENT': '/untrusted',
+            'OFFSCRIPT_TEST262_CACHE_FAILURE': 'spoofed',
         }
         with test262_runner.wasmtime_cache_environment(inherited, False) as env:
-            self.assertNotIn('FERROSCRIPT_TEST262_CACHE_DIR', env)
-            self.assertNotIn('FERROSCRIPT_TEST262_CACHE_PARENT', env)
-            self.assertNotIn('FERROSCRIPT_TEST262_CACHE_FAILURE', env)
+            self.assertNotIn('OFFSCRIPT_TEST262_CACHE_DIR', env)
+            self.assertNotIn('OFFSCRIPT_TEST262_CACHE_PARENT', env)
+            self.assertNotIn('OFFSCRIPT_TEST262_CACHE_FAILURE', env)
 
     def test_opt_in_cache_is_private_temporary_and_removed_on_exit(self):
         with tempfile.TemporaryDirectory() as parent:
             with patch.dict(os.environ, {'RUNNER_TEMP': parent}):
                 with test262_runner.wasmtime_cache_environment({}, True) as env:
-                    cache = Path(env['FERROSCRIPT_TEST262_CACHE_DIR'])
-                    trusted_parent = Path(env['FERROSCRIPT_TEST262_CACHE_PARENT'])
+                    cache = Path(env['OFFSCRIPT_TEST262_CACHE_DIR'])
+                    trusted_parent = Path(env['OFFSCRIPT_TEST262_CACHE_PARENT'])
                     self.assertEqual(trusted_parent.parent, Path(parent).resolve())
                     self.assertEqual(cache.parent, trusted_parent)
                     self.assertEqual(trusted_parent.stat().st_mode & 0o777, 0o700)
-                    self.assertTrue(cache.name.startswith('ferroscript-test262-cache-'))
+                    self.assertTrue(cache.name.startswith('offscript-test262-cache-'))
                     self.assertEqual(cache.stat().st_mode & 0o777, 0o700)
                     self.assertEqual(list(cache.iterdir()), [])
                 self.assertFalse(cache.exists())
@@ -526,10 +526,10 @@ class Test262CacheRunnerTests(unittest.TestCase):
             invalid_parent = Path(temporary) / 'missing'
             with patch.dict(os.environ, {'RUNNER_TEMP': str(invalid_parent)}):
                 with test262_runner.wasmtime_cache_environment({}, True) as env:
-                    self.assertNotIn('FERROSCRIPT_TEST262_CACHE_DIR', env)
-                    self.assertNotIn('FERROSCRIPT_TEST262_CACHE_PARENT', env)
+                    self.assertNotIn('OFFSCRIPT_TEST262_CACHE_DIR', env)
+                    self.assertNotIn('OFFSCRIPT_TEST262_CACHE_PARENT', env)
                     self.assertEqual(
-                        env['FERROSCRIPT_TEST262_CACHE_FAILURE'],
+                        env['OFFSCRIPT_TEST262_CACHE_FAILURE'],
                         'runner could not create private cache directory')
 
 

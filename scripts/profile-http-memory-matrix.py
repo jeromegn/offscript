@@ -67,7 +67,7 @@ def summarize(report):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--server', type=Path, default=ROOT/'target/release/ferroscript-http')
+    p.add_argument('--server', type=Path, default=ROOT/'target/release/offscript-http')
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--rounds', type=int, default=2)
     p.add_argument('--seconds', type=float, default=5)

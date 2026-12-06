@@ -7,13 +7,13 @@ them. Measured on main c5799739 (release CLI) unless stated.
 
 ## Part 1: what a tier-up batch costs
 
-`FERROSCRIPT_TIER_STATS=1` now prints one line per compiled batch
-(`ferroscript-tier-up-compile`: functions, ids, Wasm, data and name bytes,
+`OFFSCRIPT_TIER_STATS=1` now prints one line per compiled batch
+(`offscript-tier-up-compile`: functions, ids, Wasm, data and name bytes,
 native code bytes, frontend and native thread-CPU milliseconds) and one per
-installation (`ferroscript-tier-up-install`: link and entry-run thread-CPU
-milliseconds on the guest thread). `FERROSCRIPT_TIMINGS=1` splits the
+installation (`offscript-tier-up-install`: link and entry-run thread-CPU
+milliseconds on the guest thread). `OFFSCRIPT_TIMINGS=1` splits the
 frontend into its passes. Deterministic tier-up
-(`FERROSCRIPT_TIER_DETERMINISTIC=1`), default threshold:
+(`OFFSCRIPT_TIER_DETERMINISTIC=1`), default threshold:
 
 | | app-vdom, 2 iterations | tooling-terser | octane-typescript |
 | --- | ---: | ---: | ---: |
@@ -38,7 +38,7 @@ Fitting cost against Wasm size over batches under 60 KB:
 | link (guest) | 0.39–0.41 ms | 0.013 ms per KB of data |
 
 - **Frontend, fixed.** For a one-function batch the module-wide passes cost
-  more than the function: per batch (terser, `FERROSCRIPT_TIMINGS`) lazy
+  more than the function: per batch (terser, `OFFSCRIPT_TIMINGS`) lazy
   passes 2.1 ms (declaration printing 0.43, call protocol 0.38, lexical
   locals 0.32, encode 0.30, generator scan 0.29, numeric locals 0.28), table
   lowering 0.94 ms, emission 0.93 ms. Parsing and lowering the function is
@@ -69,7 +69,7 @@ before. Requests arriving while it compiles open the next batch. The window
 is counted in crossings, not time, so a deterministic run's batches are
 reproducible, and its cost is bounded: the first function of a batch runs
 at most 16 × 256 more interpreted entries, and the polls stop as soon as it
-is installed. `FERROSCRIPT_TIER_BATCH_WINDOW`, `_IDLE_WINDOW`, `_FUNCTIONS`
+is installed. `OFFSCRIPT_TIER_BATCH_WINDOW`, `_IDLE_WINDOW`, `_FUNCTIONS`
 and `_BYTES` override the defaults; `WINDOW=0 IDLE_WINDOW=0` dispatches at
 once, as before, with batches capped at 32 functions.
 
@@ -127,7 +127,7 @@ replace many small ones), and worker time keeps falling slowly past 16.
 ## Part 3: caching tier-up batches across runs
 
 `units::tier_up_cache` stores each compiled batch in the private cache
-(`FERROSCRIPT_CACHE_DIR`, `runtimes/`) and replays it in later runs:
+(`OFFSCRIPT_CACHE_DIR`, `runtimes/`) and replays it in later runs:
 
 - **Store.** After a worker compiles a batch it writes the serialized native
   code (`…-T<identity>-<content hash>.cwasm`), a link record (`….tier`: the
@@ -167,13 +167,13 @@ replace many small ones), and worker time keeps falling slowly past 16.
   its oldest-first eviction, and the build token in their names lets
   `FileStore::retire` drop older builds. Records are capped at 64 MiB and
   native code at the unit limit. In the process only one decoded index per
-  namespace is kept, with its tier-up queue. `FERROSCRIPT_TIER_CACHE=0` (or
-  `FERROSCRIPT_LAZY_NATIVE_CACHE=0`) disables it, as does a host whose
+  namespace is kept, with its tier-up queue. `OFFSCRIPT_TIER_CACHE=0` (or
+  `OFFSCRIPT_LAZY_NATIVE_CACHE=0`) disables it, as does a host whose
   `dynamic_disk_cache()` is false; eval and `Function` namespaces are not
   cached.
 
 Library tests use a cache only when a test asks for one (a thread's own
-directory and build tag) or `FERROSCRIPT_TIER_CACHE_TEST_DIR` is set.
+directory and build tag) or `OFFSCRIPT_TIER_CACHE_TEST_DIR` is set.
 Regressions: `tier_up_cache_replays_batches_and_misses_when_anything_changes`
 (second run loads its batches; text changed elsewhere, a changed function in
 the batch and another build tag compile afresh with correct output) and
@@ -188,8 +188,8 @@ tier-up cache is empty (the runtime and program unit are cached, as in every
 row); "second run": the same script again. One cache directory per workload
 and configuration.
 
-Deterministic tier-up (`FERROSCRIPT_TIER_DETERMINISTIC=1`), whole-process
-instructions of the N-iteration file, CPU 9, with `FERROSCRIPT_TIER_STATS=1`
+Deterministic tier-up (`OFFSCRIPT_TIER_DETERMINISTIC=1`), whole-process
+instructions of the N-iteration file, CPU 9, with `OFFSCRIPT_TIER_STATS=1`
 for the batch counts. Every digest matches the base run.
 
 | Workload | base | new, first run | new, second run | native `run` (survey) |
@@ -251,7 +251,7 @@ differently composed batches; replay needs all members cold).
 
 Unchanged elsewhere (whole-process instructions, base / new): native `run`
 app-vdom 9.6196 / 9.6196 G, tooling-acorn 10.6478 / 10.6478 G, zoo-richards
-7.8351 / 7.8351 G; interpreter only (`FERROSCRIPT_TIER_THRESHOLD=inf`)
+7.8351 / 7.8351 G; interpreter only (`OFFSCRIPT_TIER_THRESHOLD=inf`)
 32.7276 / 32.7275 G, 31.8783 / 31.8782 G, 28.1033 / 28.1033 G. The tiered
 page (`page.js`, deterministic): cold 8.064 / 7.961 G, cached 0.344 /
 0.244 G, same output.
@@ -268,7 +268,7 @@ of runtime and program units.
 - **The giant function.** typescript's `parseStatement` (284 KB of Wasm)
   takes 12–24 s of Cranelift in a tier-up unit but at most 5.2 s inside the
   whole native program. Neither Wasmtime's inlining thresholds
-  (`FERROSCRIPT_INLINE_SMALL=0`, `FERROSCRIPT_INLINE_SUM=0`) nor the frozen
+  (`OFFSCRIPT_INLINE_SMALL=0`, `OFFSCRIPT_INLINE_SUM=0`) nor the frozen
   name snapshot change it; 75% is regalloc2. Splitting such bodies or a
   cheaper allocator for very large tier-up functions is the next lever.
 - **Per-module frontend.** Batching amortizes the 4.5 ms of fixed frontend
@@ -291,16 +291,16 @@ of runtime and program units.
 ## Checks
 
 On 6739bb74 (this file's last commit adds only documentation):
-`FERROSCRIPT_JS_VARIANTS=default,unoptimized` js_regressions 1,376 passed,
+`OFFSCRIPT_JS_VARIANTS=default,unoptimized` js_regressions 1,376 passed,
 0 failed; `--lib` 480 passed, 0 failed, 22 ignored; `tier0_js_corpus` with
-`FERROSCRIPT_CHECK_ENCODE=1` and both variants: threshold 2, 1,376 cases,
+`OFFSCRIPT_CHECK_ENCODE=1` and both variants: threshold 2, 1,376 cases,
 7,042 compilations, failures=0; infinity, 0 compilations, failures=0;
 `tier0_independent_js_corpus` at infinity, 1,376 cases, 0 regressions;
 `scripts/agents.py check` passes.
 
 The library corpus uses the synchronous tier-up path, so it was also run
-with managed workers (`FERROSCRIPT_TIER_ASYNC=1`) against one tier-up cache
-(`FERROSCRIPT_TIER_CACHE_TEST_DIR`), threshold 2, encode check, both
+with managed workers (`OFFSCRIPT_TIER_ASYNC=1`) against one tier-up cache
+(`OFFSCRIPT_TIER_CACHE_TEST_DIR`), threshold 2, encode check, both
 variants: deterministic cold (519 batches compiled), warm twice (148 loaded,
 2 stale and recompiled, 360 compiled, each time) and non-deterministic warm
 (151 loaded, 1 stale): failures=0 in all four. In a 96-case subset the warm
@@ -309,7 +309,7 @@ run loaded 15 of 17 batches; the two compiled ones belong to eval code
 
 ## Warm runs: compiles lost at exit (2026-11-11)
 
-On a warm burst (`app-objects-i1`), `FERROSCRIPT_TIER_STATS` reports only
+On a warm burst (`app-objects-i1`), `OFFSCRIPT_TIER_STATS` reports only
 hits: 6 to 9 cached installs and no compiles. The tier-up workers still did
 real work, and the reason is that a stats line is printed only when a
 compile finishes.
@@ -331,7 +331,7 @@ compile finishes.
   without throttling (`-c 5000000`), fell from 6.2% to 0%. So loading
   cached batches is negligible, and all of the workers' cost on a warm burst
   was the lost compile.
-- **`FERROSCRIPT_TIER_SETTLE_MS=N`** (50 ms by default in the CLI, set in
+- **`OFFSCRIPT_TIER_SETTLE_MS=N`** (50 ms by default in the CLI, set in
   src/main.rs; off for library users and embedders; 0 turns it off). At the end of a page,
   the host waits up to N ms for compiles already running, which the workers
   then store. It installs nothing and starts nothing new

@@ -12,7 +12,7 @@ from runtime failure to pass. The fixed 559-variant core and Annex B sample
 remained at 462 passes with no status changes. These selections are not a
 full-suite conformance rate.
 
-A Ferro-only guest-timed probe without a reviver used three alternating
+A Offscript-only guest-timed probe without a reviver used three alternating
 samples with matching checksums. Median time for 30,000 small parses was
 1,399 ms before and 1,439 ms after (2.9% slower); for 1,500 parses of a
 512-element array it was 4,640 ms and 4,716 ms (1.6% slower). Generated

@@ -6,7 +6,7 @@ commits described in docs/runtime-builtins-app.md. The short answer: none of
 the eight commits retains more memory. The rise combines two effects.
 
 1. **File-backed pages (about 3 to 5 MiB): page-cache state, not code.** The
-   amount of the runtime `.cwasm` and of the `ferroscript` binary that a page
+   amount of the runtime `.cwasm` and of the `offscript` binary that a page
    fault maps depends on the size of the page-cache folios that hold those
    files. A runtime cache just written by the compiling run is held in large
    folios, and the kernel maps a large folio whole on a fault. A file read
@@ -26,13 +26,13 @@ described at the end.
 ## Method
 
 - Each commit was built in this worktree
-  (`scripts/agent-cargo.sh rustc --release --bin ferroscript`) and copied to
-  `target/mem/ferroscript-COMMIT`. Each binary has its own cache directory
-  (`FERROSCRIPT_CACHE_DIR`, mode 700), filled by one untimed run.
+  (`scripts/agent-cargo.sh rustc --release --bin offscript`) and copied to
+  `target/mem/offscript-COMMIT`. Each binary has its own cache directory
+  (`OFFSCRIPT_CACHE_DIR`, mode 700), filled by one untimed run.
 - A peak is the maximum `RssAnon` and `RssFile` read from
   `/proc/PID/status` every 5 ms. The smaps sample is the one taken at the
   `RssFile` peak. The table also gives `time -f %M` and the
-  `FERROSCRIPT_TIMINGS=1` lines. GC statistics are deterministic for each
+  `OFFSCRIPT_TIMINGS=1` lines. GC statistics are deterministic for each
   binary.
 - **Page-cache control.** Before the measured runs of each binary, its
   executable and its cache files are evicted
@@ -91,7 +91,7 @@ cache):
 
 | Mapping | c2dbd270 | 52be5e3a | Kind |
 | --- | ---: | ---: | --- |
-| `ferroscript` binary | 7,552 (6,344 clean + 1,200 dirty) | 7,880 (6,676 + 1,196) | clean page cache, plus relocated data (dirty pages, counted in RssAnon) |
+| `offscript` binary | 7,552 (6,344 clean + 1,200 dirty) | 7,880 (6,676 + 1,196) | clean page cache, plus relocated data (dirty pages, counted in RssAnon) |
 | runtime `.cwasm` | 4,736 (4,680 clean + 56 dirty) | 4,776 (4,720 + 56) | clean page cache, plus a few copy-on-write pages |
 | unit `.cwasm` | 408 | 408 | clean page cache |
 | libc, libm, ld.so, libgcc | 2,292 | 2,320 | shared |
@@ -153,7 +153,7 @@ the page cache either way. It is therefore not proposed.
 The extra 3.1 MiB of `RssAnon` is the GC heap: capacity goes from 8.13 to
 10.94 MiB, and the heap is fully resident. Host allocations and linear
 memory (589,824 bytes) are unchanged. The collector traces
-(`FERROSCRIPT_TIMINGS=1 FERROSCRIPT_GC_TRACE=1`) show the following:
+(`OFFSCRIPT_TIMINGS=1 OFFSCRIPT_GC_TRACE=1`) show the following:
 
 - Every build grows once at start-up, after a full collection finds 2.81 MB
   live, to 8.13 MiB.

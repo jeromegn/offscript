@@ -120,7 +120,7 @@ module, exactly as before. Correctness never depends on the split succeeding.
 
 ## Linkage
 
-Imports use the module name `ferroscript-runtime:<manifest hash>`, so a unit
+Imports use the module name `offscript-runtime:<manifest hash>`, so a unit
 can only link against the runtime it was compiled for; hosts find R by that
 hash.
 
@@ -148,7 +148,7 @@ hash.
 - **Entry.** The unit exports `wasi:cli/run@0.2.1#run`: data and table setup,
   then, inside the same JavaScript exception boundary as today's `outer_init`,
   `fs_runtime_start`, the unit's `init`, thenable processing and polling.
-  The conformance unit re-exports R's `ferroscript.test.*` globals, so the
+  The conformance unit re-exports R's `offscript.test.*` globals, so the
   executor reads phases and error kinds exactly as before.
 
 ## Passes
@@ -174,8 +174,8 @@ hash.
   before, so failures and their splitting are unchanged. The runtime unit
   always carries the async generator driver, which whole modules include
   only when a script uses async iteration, so those scripts link as units
-  too. `FERROSCRIPT_UNITS=0` disables units;
-  `FERROSCRIPT_UNITS_DEBUG=1` prints why a case was compiled whole.
+  too. `OFFSCRIPT_UNITS=0` disables units;
+  `OFFSCRIPT_UNITS_DEBUG=1` prints why a case was compiled whole.
 - **CLI.** `compile` keeps emitting a whole, self-contained module: a unit
   only links with the runtime of the executable that compiled it.
   `compile --link runtime` emits a unit for scripts (`print(1)`: 6,748
@@ -189,11 +189,11 @@ hash.
   compile once and run long, so the gain is compile time only.
 
 The runtime's Wasm, manifest and Wasmtime-compiled native code are kept in
-the runner's private cache directory (`FERROSCRIPT_TEST262_CACHE_DIR`,
+the runner's private cache directory (`OFFSCRIPT_TEST262_CACHE_DIR`,
 verified as for the function cache) when the runner provides one; a runner
 that asks for its own cache never falls back to another. Otherwise they are
-kept in `runtimes/` under `$FERROSCRIPT_CACHE_DIR`, `$XDG_CACHE_HOME/ferroscript`
-or `~/.cache/ferroscript`, which must be a 0700 directory owned by the user
+kept in `runtimes/` under `$OFFSCRIPT_CACHE_DIR`, `$XDG_CACHE_HOME/offscript`
+or `~/.cache/offscript`, which must be a 0700 directory owned by the user
 (`src/runtime_cache.rs`, Linux only; `rustix` is now an ordinary Linux
 dependency). Entries are named by variant, options, a hash of the
 executable's path (`-p…`) and a hash of its path, size, modification time,
@@ -206,7 +206,7 @@ the same executable path (they can never load again), so rebuilding a binary
 keeps one entry per variant and options, about 11.8 MB for the script
 runtime (1.43 MB Wasm, 0.97 MB manifest, 9.4 MB native code); across
 executables at most 48 files are kept, oldest first. Any failure is a miss, and a process then
-builds its runtime once (about 0.6 s of Ferro compilation plus Wasmtime's),
+builds its runtime once (about 0.6 s of Offscript compilation plus Wasmtime's),
 no more than the whole module it replaces. With a warm cache,
 `compile --link runtime print(1)` takes 0.02 s and running the result 0.02 s
 (a whole module: 0.65–0.9 s and about 2–3 s).
@@ -351,9 +351,9 @@ distinct sources `var qN = N; qN + 1`:
 
 | Phase, median per unit | Before | After |
 | --- | ---: | ---: |
-| Ferro: fork the runtime view | — | 1.16 ms |
-| Ferro: lowering, passes and tables | — | 0.66 ms |
-| Ferro: printing, EH conversion, WAT parsing, freeing | — | 0.82 ms |
+| Offscript: fork the runtime view | — | 1.16 ms |
+| Offscript: lowering, passes and tables | — | 0.66 ms |
+| Offscript: printing, EH conversion, WAT parsing, freeing | — | 0.82 ms |
 | Wasmtime `Module::new` | — | 2.32 ms |
 | Total, 1,000 distinct sources | 6.06 s, 117.7 MiB peak | 5.10 s, 104.7 MiB peak |
 
@@ -704,7 +704,7 @@ The index alone (byte-identical output) took the shipping sample from 145 s
 to 38 s; units took it to 11–20 s. All 559 sample statuses (463 passes)
 matched the baseline in both configurations, and after rebasing onto trunk
 `7abb055` all 559 (472 passes) matched the recorded trunk statuses, with
-units and with `FERROSCRIPT_UNITS=0`. Two broader shipping-configuration
+units and with `OFFSCRIPT_UNITS=0`. Two broader shipping-configuration
 selections also matched the full-suite baseline variant for variant: 4,271
 variants (tagged templates, template literals, `Promise`, `JSON.stringify`,
 async functions and arrows, generators, `Function.prototype`, `for-of`,

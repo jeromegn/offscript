@@ -4,7 +4,7 @@ Measured 2026-11-09/10 on main 7884bcd2 (release CLI, `taskset -c 14`,
 `perf stat -e instructions:u,cycles:u`, N iterations minus 0 iterations of
 `/data/ferro-agents/shared-bench/wl/*.js`, warm private cache per binary).
 `perf` attribution: `perf record -e cycles:u -F 2900 --call-graph fp
---user-callchains` with `FERROSCRIPT_PERF_MAP=1`; each sample is classified
+--user-callchains` with `OFFSCRIPT_PERF_MAP=1`; each sample is classified
 by its stack (scripts in the lane's scratch directory, not committed).
 
 ## Where a tiered run's cycles go
@@ -16,7 +16,7 @@ is the promoted code itself; "runtime" is runtime code called from promoted
 code, split into by-name scope reads (`get_variable`, `get_variable_slow`,
 `fs_scope_read` called directly from JS code), the call protocol
 (`fs_call_scalar*`, `fs_scalar_fallback`, `call_function`) and the rest.
-"Compile" is the background tier-up thread (Ferroscript passes and
+"Compile" is the background tier-up thread (Offscript passes and
 Cranelift, 62–68% Cranelift); with one CPU it competes with the guest.
 
 | | app-vdom | tooling-acorn | zoo-richards | app-objects |
@@ -90,8 +90,8 @@ exactly:
   script root's own bindings (global names, which are not captures here).
 
 This is the layout the old preparation path's `tier0::owners` gave native
-children of interpreted parents. `FERROSCRIPT_LAZY_STATS=1` reports how many
-capture keys were placed (`ferroscript-direct: ... (N in interpreted slots)`).
+children of interpreted parents. `OFFSCRIPT_LAZY_STATS=1` reports how many
+capture keys were placed (`offscript-direct: ... (N in interpreted slots)`).
 Cache identity tag: `tier0-interpreted-capture-slots-v1`.
 
 Regression: `tests/js/tier0-capture-slots.js` (module pattern, named
@@ -101,7 +101,7 @@ before and after their parent is promoted). Its parents carry an unused
 generator so that their bytecode is emitted at preparation; all 25 of its
 capture keys are placed. Output is the same from Node, plain `run`, and
 `--tiered` at thresholds 1, 2, 50, 1000 and inf, with and without
-`FERROSCRIPT_TIER_DETERMINISTIC=1`.
+`OFFSCRIPT_TIER_DETERMINISTIC=1`.
 
 ## Results
 

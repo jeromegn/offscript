@@ -6,13 +6,13 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let output = PathBuf::from(args.next().unwrap_or_else(|| "target/demo".into()));
     let mut with_deno = false;
     let mut with_quickjs = false;
-    let mut options = ferroscript::BenchmarkOptions::default();
+    let mut options = offscript::BenchmarkOptions::default();
     let benchmark = match args.next() {
         None => None,
         Some(flag) => {
             ensure!(
                 flag == "--bench",
-                "usage: ferroscript [input.ts] [output-directory] [--bench function iterations [--quickjs] [--deno] [--warmup N] [--samples N] [--batch N]]"
+                "usage: offscript [input.ts] [output-directory] [--bench function iterations [--quickjs] [--deno] [--warmup N] [--samples N] [--batch N]]"
             );
             let function = args.next().context("--bench requires a function name")?;
             let iterations = args
@@ -48,11 +48,11 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         fs::read_to_string(&input).with_context(|| format!("reading {}", input.display()))?;
     println!(
         "Checking TypeScript {} with tsrs",
-        ferroscript::typescript_version()
+        offscript::typescript_version()
     );
     let comparison = match &benchmark {
-        Some((function, _)) => ferroscript::compile_for_benchmark(&source, function)?,
-        None => ferroscript::compile(&source)?,
+        Some((function, _)) => offscript::compile_for_benchmark(&source, function)?,
+        None => offscript::compile(&source)?,
     };
     fs::create_dir_all(&output)?;
     fs::write(output.join("baseline.js"), &comparison.javascript)?;
@@ -89,19 +89,19 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             )?;
         }
     }
-    let baseline = ferroscript::execute(&comparison.baseline.wasm).context("baseline")?;
+    let baseline = offscript::execute(&comparison.baseline.wasm).context("baseline")?;
     let hybrid = comparison
         .hybrid
         .as_ref()
-        .map(|a| ferroscript::execute(&a.wasm))
+        .map(|a| offscript::execute(&a.wasm))
         .transpose()
         .context("hybrid")?;
     if let Some(reason) = &comparison.hybrid_unavailable {
         println!("Frozen hybrid unavailable for this source: {reason}");
         fs::write(output.join("hybrid-unavailable.txt"), reason)?;
     }
-    let typed = ferroscript::execute(&comparison.typed.wasm).context("typed")?;
-    let scalar = ferroscript::execute(&comparison.scalar.wasm).context("scalar")?;
+    let typed = offscript::execute(&comparison.typed.wasm).context("typed")?;
+    let scalar = offscript::execute(&comparison.scalar.wasm).context("scalar")?;
     ensure!(
         baseline.stdout == typed.stdout
             && hybrid.as_ref().is_none_or(|h| h.stdout == typed.stdout)
@@ -168,17 +168,17 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             options.warmup_runs, options.samples, options.calls_per_sample
         );
         let baseline =
-            ferroscript::benchmark(&comparison.baseline, options).context("baseline benchmark")?;
+            offscript::benchmark(&comparison.baseline, options).context("baseline benchmark")?;
         let hybrid = comparison
             .hybrid
             .as_ref()
-            .map(|a| ferroscript::benchmark(a, options))
+            .map(|a| offscript::benchmark(a, options))
             .transpose()
             .context("hybrid benchmark")?;
         let typed =
-            ferroscript::benchmark(&comparison.typed, options).context("typed benchmark")?;
+            offscript::benchmark(&comparison.typed, options).context("typed benchmark")?;
         let scalar =
-            ferroscript::benchmark(&comparison.scalar, options).context("scalar benchmark")?;
+            offscript::benchmark(&comparison.scalar, options).context("scalar benchmark")?;
         for (name, variant) in [
             ("baseline", Some(&baseline)),
             ("hybrid", hybrid.as_ref()),
@@ -208,7 +208,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         );
         if with_deno {
             println!("Benchmarking tsrs-emitted JavaScript in Deno with the same protocol");
-            let deno = ferroscript::benchmark_deno(
+            let deno = offscript::benchmark_deno(
                 &output,
                 &function,
                 options,
@@ -224,7 +224,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                  Deno startup is excluded; fuel and GC allocation counts are not measured.\n",
                 deno.deno,
                 deno.v8,
-                ferroscript::typescript_version(),
+                offscript::typescript_version(),
                 deno.bundled_typescript,
                 deno.median_ms(),
                 deno.samples_ms,
@@ -233,7 +233,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         }
         if with_quickjs {
             println!("Benchmarking tsrs-emitted JavaScript in QuickJS with the same protocol");
-            let quickjs = ferroscript::benchmark_quickjs(
+            let quickjs = offscript::benchmark_quickjs(
                 &output,
                 &function,
                 options,
@@ -248,7 +248,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                  QuickJS / scalar Wasmtime elapsed-time ratio: {:.3}\n\
                  QuickJS startup is excluded; fuel and GC allocation counts are not measured.\n",
                 quickjs.engine,
-                ferroscript::typescript_version(),
+                offscript::typescript_version(),
                 quickjs.executable,
                 quickjs.median_ms(),
                 quickjs.samples_ms,
@@ -265,11 +265,11 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
 fn benchmark_report(
     function: &str,
     iterations: u32,
-    baseline: &ferroscript::Benchmark,
-    hybrid: Option<&ferroscript::Benchmark>,
-    typed: &ferroscript::Benchmark,
-    scalar: &ferroscript::Benchmark,
-    options: ferroscript::BenchmarkOptions,
+    baseline: &offscript::Benchmark,
+    hybrid: Option<&offscript::Benchmark>,
+    typed: &offscript::Benchmark,
+    scalar: &offscript::Benchmark,
+    options: offscript::BenchmarkOptions,
 ) -> String {
     use std::fmt::Write as _;
     let variants = [
@@ -296,7 +296,7 @@ fn benchmark_report(
         write!(report, "{name:>18}").unwrap();
     }
     report.push('\n');
-    let mut row = |name: &str, value: &dyn Fn(&ferroscript::Benchmark) -> String| {
+    let mut row = |name: &str, value: &dyn Fn(&offscript::Benchmark) -> String| {
         write!(report, "{name:<35}").unwrap();
         for (_, benchmark) in variants {
             write!(

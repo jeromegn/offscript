@@ -4,7 +4,7 @@ Fetched suite files and generated scripts stay under target/web-fetch/wpt-runs.
 This is not the WPT browser harness: record unsupported/pending tests separately.
 """
 import argparse,json,pathlib,re,subprocess,selectors,time,base64
-p=argparse.ArgumentParser();p.add_argument('files',nargs='+');p.add_argument('--binary',default='target/test262/ferroscript');p.add_argument('--browser-rules',action='store_true');p.add_argument('--out',required=True);p.add_argument('--filter',default='');p.add_argument('--skip',default='');p.add_argument('--include-regex',default='');p.add_argument('--fetch-fixture',action='store_true');p.add_argument('--local-json-fixtures',action='store_true');a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('files',nargs='+');p.add_argument('--binary',default='target/test262/offscript');p.add_argument('--browser-rules',action='store_true');p.add_argument('--out',required=True);p.add_argument('--filter',default='');p.add_argument('--skip',default='');p.add_argument('--include-regex',default='');p.add_argument('--fetch-fixture',action='store_true');p.add_argument('--local-json-fixtures',action='store_true');a=p.parse_args()
 root=pathlib.Path('target/web-fetch/wpt-runs');root.mkdir(parents=True,exist_ok=True)
 shim=r'''
 var self=globalThis;

@@ -30,7 +30,7 @@
       "scripts/agent-cargo.sh",
       "build",
       "--bin",
-      "ferroscript"
+      "offscript"
     ],
     "start_utc": "2026-11-15 05:11:33",
     "timeout_seconds": 900,
@@ -40,7 +40,7 @@
   {
     "check": "reference-unused",
     "command": [
-      "target/test262/ferroscript",
+      "target/test262/offscript",
       "compile",
       "/data/ferro-agents/agents/web-crypto/target/web-crypto/assembly-merge/unused.js",
       "--link",
@@ -71,7 +71,7 @@
       "scripts/agent-cargo.sh",
       "build",
       "--bin",
-      "ferroscript"
+      "offscript"
     ],
     "start_utc": "2026-11-15 05:17:42",
     "timeout_seconds": 900,
@@ -176,7 +176,7 @@
       "scripts/agent-cargo.sh",
       "build",
       "--bin",
-      "ferroscript",
+      "offscript",
       "--no-default-features",
       "--features",
       "jemalloc,web-compression"
@@ -189,7 +189,7 @@
   {
     "check": "feature-off-run",
     "command": [
-      "target/test262/ferroscript",
+      "target/test262/offscript",
       "run",
       "--tiered",
       "/data/ferro-agents/agents/web-crypto/target/web-crypto/assembly-merge/off.js"
@@ -205,7 +205,7 @@
       "scripts/agent-cargo.sh",
       "build",
       "--bin",
-      "ferroscript"
+      "offscript"
     ],
     "start_utc": "2026-11-15 05:37:27",
     "timeout_seconds": 900,
@@ -215,7 +215,7 @@
   {
     "check": "candidate-unused",
     "command": [
-      "target/test262/ferroscript",
+      "target/test262/offscript",
       "compile",
       "/data/ferro-agents/agents/web-crypto/target/web-crypto/assembly-merge/unused.js",
       "--link",
@@ -233,7 +233,7 @@
     "command": [
       "python3",
       "scripts/perf-gate.py",
-      "--ferro",
+      "--offscript",
       "/data/ferro-agents/agents/web-crypto/target/web-crypto/assembly-merge/candidate",
       "--reference",
       "/data/ferro-agents/agents/web-crypto/target/web-crypto/assembly-merge/reference-e8060e55",

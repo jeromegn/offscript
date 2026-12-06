@@ -274,7 +274,7 @@ fn wasm<T>(result: Result<T>) -> wasmtime::Result<T> {
 
 /// The executor's host side of `__fs_test262_agent`.
 pub(crate) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
-    const MODULE: &str = "ferroscript:test262";
+    const MODULE: &str = "offscript:test262";
     linker.func_wrap(MODULE, "agent_text", |mut caller: Caller<'_, Host>, op: i32, at: i32, length: i32| -> wasmtime::Result<i32> {
         wasm((|| {
             let value = text(&mut caller, at, length)?;
@@ -357,7 +357,7 @@ pub(crate) fn finish(store: &mut wasmtime::Store<Host>) {
 
 fn import(module: &mut WatModule, name: &str, params: Vec<T>, result: Option<T>) {
     module.add_import(
-        "ferroscript:test262",
+        "offscript:test262",
         name,
         T::Func {
             name: Some(format!("$fs_test262_{name}").into()),

@@ -104,7 +104,7 @@ fn update(step: usize, alternating: bool, reads: usize) -> String {
 #[ignore = "linked Browser JSX factory and class-update PMU measurements"]
 fn jsx_loop_costs() {
     let mut fixture = wrapper_page();
-    let promoted = std::env::var("FERROSCRIPT_TIER_THRESHOLD").as_deref() == Ok("2");
+    let promoted = std::env::var("OFFSCRIPT_TIER_THRESHOLD").as_deref() == Ok("2");
     if promoted {
         crate::dynamic::enable_background_tier_up_workers(
             &mut fixture.store,
@@ -189,7 +189,7 @@ fn jsx_loop_costs() {
     ] {
         rows.push((name.to_owned(), body.to_owned()));
     }
-    if std::env::var_os("FERROSCRIPT_JSX_PREFIXES").is_some() {
+    if std::env::var_os("OFFSCRIPT_JSX_PREFIXES").is_some() {
         for fields in 1..4 {
             rows.push((format!("update-read-{fields}"), update(1, false, fields)));
         }
@@ -208,8 +208,8 @@ fn jsx_loop_costs() {
 // Only the linked entry's execution is inside the PMU interval. In particular
 // tier installation, host calls that select a row and explicit GC are outside.
 fn measure(f: &mut PolicyFixture, source: &str, rows: &[(String, String)], promoted: bool) {
-    let census = std::env::var_os("FERROSCRIPT_JSX_ALLOCATIONS").is_some();
-    let collections = std::env::var_os("FERROSCRIPT_JSX_COLLECTIONS").is_some();
+    let census = std::env::var_os("OFFSCRIPT_JSX_ALLOCATIONS").is_some();
+    let collections = std::env::var_os("OFFSCRIPT_JSX_COLLECTIONS").is_some();
     if collections { f.store.enable_gc_diagnostics(); }
     eprintln!("jsx initial heap capacity {} bytes", f.store.gc_heap_capacity());
     let iterations = if census { 32 } else { 8192 };
@@ -398,7 +398,7 @@ fn measure_phases<'a>(f: &mut PolicyFixture, instance: wasmtime::Instance, targe
 #[ignore = "linked Browser primitive operation costs and GC allocation"]
 fn jsx_operand_costs() {
     let mut fixture = wrapper_page();
-    let promoted = std::env::var("FERROSCRIPT_TIER_THRESHOLD").as_deref() == Ok("2");
+    let promoted = std::env::var("OFFSCRIPT_TIER_THRESHOLD").as_deref() == Ok("2");
     if promoted {
         crate::dynamic::enable_background_tier_up_workers(
             &mut fixture.store, 64, 1, true, crate::units::script_module,
@@ -449,7 +449,7 @@ fn jsx_operand_costs() {
 #[test]
 #[ignore = "linked Browser equality, type and truth tests in both execution tiers"]
 fn equality_operand_costs() {
-    let promoted = std::env::var("FERROSCRIPT_TIER_THRESHOLD").as_deref() == Ok("2");
+    let promoted = std::env::var("OFFSCRIPT_TIER_THRESHOLD").as_deref() == Ok("2");
     let mut rows = Vec::new();
     let mut add = |name: String, expr: &str, inputs: &str| {
         // Both arms use the same callback ABI. A shared side exit rules out
@@ -506,7 +506,7 @@ fn equality_operand_costs() {
     }
     // Use separate units for modest batches so measured callbacks have the
     // same warm-up opportunity even with a small background compiler queue.
-    if let Ok(filter) = std::env::var("FERROSCRIPT_EQUALITY_ROW") {
+    if let Ok(filter) = std::env::var("OFFSCRIPT_EQUALITY_ROW") {
         rows.retain(|(name,_)| name.starts_with(&filter));
         assert!(!rows.is_empty(), "no matching equality rows");
     }
@@ -539,12 +539,12 @@ fn equality_operand_costs() {
 #[test]
 #[ignore = "cold native compilation costs for groups of emitted Wasm files"]
 fn equality_unit_compilation_costs() {
-    let manifest = std::env::var("FERROSCRIPT_EQUALITY_COMPILE_UNITS").unwrap();
+    let manifest = std::env::var("OFFSCRIPT_EQUALITY_COMPILE_UNITS").unwrap();
     let groups: Vec<Vec<std::path::PathBuf>> =
         serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
     let mut config = crate::runtime_config();
     config.parallel_compilation(false);
-    let inlining = if std::env::var_os("FERROSCRIPT_EQUALITY_NOINLINE").is_some() {
+    let inlining = if std::env::var_os("OFFSCRIPT_EQUALITY_NOINLINE").is_some() {
         wasmtime::Inlining::No
     } else { wasmtime::Inlining::Yes };
     config.compiler_inlining(inlining);
@@ -577,14 +577,14 @@ fn equality_unit_compilation_costs() {
 #[test]
 #[ignore = "linked Browser comparison of independent one- and two-byte strings"]
 fn equality_text_costs() {
-    let promoted = std::env::var("FERROSCRIPT_TIER_THRESHOLD").as_deref() == Ok("2");
+    let promoted = std::env::var("OFFSCRIPT_TIER_THRESHOLD").as_deref() == Ok("2");
     let mut fixture = wrapper_page();
     if promoted {
         crate::dynamic::enable_background_tier_up_workers(
             &mut fixture.store, 64, 1, true, crate::units::script_module,
         ).unwrap();
     }
-    let loaded = std::env::var_os("FERROSCRIPT_EQUALITY_LOADED_LITERAL").is_some();
+    let loaded = std::env::var_os("OFFSCRIPT_EQUALITY_LOADED_LITERAL").is_some();
     let mut rows = Vec::new();
     for (width, common, other) in [("latin1", 'é', 'ñ'), ("utf16", 'λ', 'δ')] {
         for len in [1, 8, 64] {

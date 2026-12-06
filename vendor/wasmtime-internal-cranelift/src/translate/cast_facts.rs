@@ -1,4 +1,4 @@
-//! Ferroscript: what a function's earlier type tests and casts already proved
+//! Offscript: what a function's earlier type tests and casts already proved
 //! about a reference, so that a later `ref.test`, `ref.cast`, `br_on_cast`
 //! or null check of the same reference can be answered without inspecting the
 //! object again.

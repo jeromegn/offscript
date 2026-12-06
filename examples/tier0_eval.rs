@@ -1,12 +1,12 @@
 //! Time a source's __evalRun(n) through an eager caller, outside runtime/setup
 //! compilation. Records native callback work separately from the complete turn.
 use anyhow::{Context, Result, ensure};
-use ferroscript::{embedding, lazy::LazyOptions, units::{self, Variant}};
+use offscript::{embedding, lazy::LazyOptions, units::{self, Variant}};
 use std::time::Instant;
 use wasmtime::{Engine, Module, Store, Val};
 
 fn main() -> Result<()> {
-    ferroscript::target::on_compiler_thread("tier0-eval-probe", |_| run())
+    offscript::target::on_compiler_thread("tier0-eval-probe", |_| run())
 }
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
@@ -17,11 +17,11 @@ fn run() -> Result<()> {
     };
     let iterations: usize = args.get(3).context("iterations")?.parse()?;
     let background = args.get(4).is_some_and(|value| value == "background");
-    ferroscript::set_wat_text(false);
-    let mut config = ferroscript::runtime_config();
+    offscript::set_wat_text(false);
+    let mut config = offscript::runtime_config();
     config.consume_fuel(false).epoch_interruption(true)
         .compiler_inlining(wasmtime::Inlining::No)
-        .ferroscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
+        .offscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
     let engine = Engine::new(&config).map_err(error)?;
     let runtime = units::runtime(Variant::Script, Default::default())?;
     let runtime_wasm_bytes = runtime.wasm.len();
@@ -40,7 +40,7 @@ fn run() -> Result<()> {
     let module = units::quick_module(&engine, &artifact.wasm)?;
     let mut store = Store::new(&engine, Host::default());
     store.set_epoch_deadline(1);
-    ferroscript::configure_gc_heap(&mut store);
+    offscript::configure_gc_heap(&mut store);
     let (instance, unit) = units::instantiate(&mut store, &linker(&engine)?, &base, &module).map_err(error)?;
     embedding::enable_dynamic(&mut store, instance, Variant::Script, Default::default())?;
     ensure!(unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
@@ -93,8 +93,8 @@ struct Host {
     native_bytes: usize,
 }
 impl embedding::Host for Host {
-    fn ferroscript(&self) -> &embedding::State { &self.state }
-    fn ferroscript_mut(&mut self) -> &mut embedding::State { &mut self.state }
+    fn offscript(&self) -> &embedding::State { &self.state }
+    fn offscript_mut(&mut self) -> &mut embedding::State { &mut self.state }
     fn runtime_charge(&mut self, _: usize) -> wasmtime::Result<()> { Ok(()) }
     fn dynamic_disk_cache(&self) -> bool { false }
     fn compile_native(&mut self, engine: &Engine, wasm: &[u8], full: bool) -> Result<Module> {

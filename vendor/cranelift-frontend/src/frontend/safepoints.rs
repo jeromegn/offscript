@@ -100,7 +100,7 @@ impl<T> SlotSizeMap<T> {
 
 /// A set of live values.
 ///
-/// Ferroscript: a sorted vector without duplicates instead of a hash set. The
+/// Offscript: a sorted vector without duplicates instead of a hash set. The
 /// fixed point unions whole sets into each other for every block it visits;
 /// merging sorted runs costs a fraction of hashing every member, which made
 /// this analysis superlinear for functions with many GC references and
@@ -359,7 +359,7 @@ impl LivenessAnalysis {
             safepoints,
             live_across_any_safepoint,
         } = self;
-        // Ferroscript: keep the per-block sets' allocations for the next
+        // Offscript: keep the per-block sets' allocations for the next
         // function, unless one grew large (clearing costs its capacity).
         // Only the previous function's blocks' sets are in use; the rest
         // were cleared before.
@@ -566,7 +566,7 @@ impl LivenessAnalysis {
         self.initialize_block_to_index_map();
         self.initialize_predecessors_map(func);
 
-        // Ferroscript: sweep the blocks in post-order, visiting only those
+        // Offscript: sweep the blocks in post-order, visiting only those
         // whose successors' live-in sets changed since their last visit,
         // until a sweep changes nothing. The least fixed point does not
         // depend on the order, so the live sets are the ones the upstream
@@ -835,7 +835,7 @@ impl SafepointSpiller {
         }
     }
 
-    /// Ferroscript: move block parameters' spills onto the edges that change
+    /// Offscript: move block parameters' spills onto the edges that change
     /// them.
     ///
     /// A block parameter that is live across a safepoint is stored to its
@@ -1207,7 +1207,7 @@ impl SafepointSpiller {
     /// 3. Uses of needs-stack-map values that have been spilled to a stack slot
     ///    need to be replaced with reloads from the slot.
     fn rewrite(&mut self, func: &mut Function, pointer_type: ir::Type) {
-        // Ferroscript: without a value live across a safepoint, this pass
+        // Offscript: without a value live across a safepoint, this pass
         // cannot emit any spills, reloads, stack-map entries or split edges.
         if self.liveness.live_across_any_safepoint.is_empty() {
             return;
@@ -1232,7 +1232,7 @@ impl SafepointSpiller {
             // across the whole loop, rather than just at the first use site we
             // see within the loop, which could otherwise lead to incorrect
             // stack slot reuse.
-            // Ferroscript: live-out sets are already sorted and unique.
+            // Offscript: live-out sets are already sorted and unique.
             // Filtering preserves their order, so neither a scratch copy nor
             // another sort is needed to keep stack-slot assignment stable.
             for &val in &self.liveness.live_outs[block_index] {
@@ -1243,7 +1243,7 @@ impl SafepointSpiller {
 
             let mut option_inst = func.layout.last_inst(block);
             while let Some(inst) = option_inst {
-                // Ferroscript: visit only the original instructions. Reloads
+                // Offscript: visit only the original instructions. Reloads
                 // inserted before `inst` contain only a stack address and a
                 // load; their new values cannot need spilling or reloading.
                 // Looking up the predecessor after rewriting would walk both
@@ -1308,13 +1308,13 @@ impl SafepointSpiller {
     }
 }
 
-/// Ferroscript measurement switch: `FERROSCRIPT_SINK_PARAM_SPILLS=0` keeps
+/// Offscript measurement switch: `OFFSCRIPT_SINK_PARAM_SPILLS=0` keeps
 /// every block parameter's spill at the head of its block.
 fn sink_param_spills_enabled() -> bool {
     #[cfg(feature = "std")]
     {
         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ENABLED.get_or_init(|| std::env::var("FERROSCRIPT_SINK_PARAM_SPILLS").as_deref() != Ok("0"))
+        *ENABLED.get_or_init(|| std::env::var("OFFSCRIPT_SINK_PARAM_SPILLS").as_deref() != Ok("0"))
     }
     #[cfg(not(feature = "std"))]
     {

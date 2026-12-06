@@ -2188,7 +2188,7 @@
     "pathname": "/",
     "search": "",
     "hash": "",
-    "ferroscriptUnsupported": "IDNA"
+    "offscriptUnsupported": "IDNA"
   },
   {
     "input": "\u0000\u001b\u0004\u0012 http://example.com/\u001f \r ",
@@ -2219,7 +2219,7 @@
     "pathname": "/",
     "search": "",
     "hash": "",
-    "ferroscriptUnsupported": "IDNA"
+    "offscriptUnsupported": "IDNA"
   },
   {
     "input": "https://x/\ufffd?\ufffd#\ufffd",
@@ -2250,7 +2250,7 @@
     "pathname": "/",
     "search": "",
     "hash": "",
-    "ferroscriptUnsupported": "IDNA"
+    "offscriptUnsupported": "IDNA"
   },
   {
     "input": "http://%30%78%63%30%2e%30%32%35%30.01",
@@ -2296,7 +2296,7 @@
     "pathname": "/",
     "search": "",
     "hash": "",
-    "ferroscriptUnsupported": "IDNA"
+    "offscriptUnsupported": "IDNA"
   },
   {
     "input": "http://./",
@@ -3405,7 +3405,7 @@
     "protocol": "https:",
     "search": "",
     "username": "",
-    "ferroscriptUnsupported": "IDNA"
+    "offscriptUnsupported": "IDNA"
   },
   {
     "input": "///test",

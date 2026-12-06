@@ -2447,11 +2447,11 @@ impl Display for FuncType {
 impl FuncType {
     /// Whether a scalar adapter with the same parameters/results has this exact ABI.
     #[doc(hidden)]
-    pub fn ferroscript_plain_signature(&self)->bool {self.registered_type.ferroscript_plain_signature()}
+    pub fn offscript_plain_signature(&self)->bool {self.registered_type.offscript_plain_signature()}
 
     /// Engine-local signature key. Keep the type registered while using it.
     #[doc(hidden)]
-    pub fn ferroscript_signature_id(&self) -> u32 {
+    pub fn offscript_signature_id(&self) -> u32 {
         self.type_index().as_u32()
     }
 

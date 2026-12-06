@@ -1,6 +1,6 @@
 function check(x){if(!x)throw Error('web messaging')}
 function throws(name,f){let yes=false;try{f()}catch(e){yes=e.name===name}check(yes)}
-const ferro=typeof JAWSM==='object';
+const offscript=typeof JAWSM==='object';
 const c0=new MessageChannel();
 check(c0.port1 instanceof MessagePort && c0.port2 instanceof EventTarget && c0.port1!==c0.port2);
 throws('TypeError',()=>new MessagePort());throws('TypeError',()=>MessageChannel());
@@ -10,18 +10,18 @@ check(me instanceof Event && me.data.x===1 && me.origin==='\ufffd' && me.lastEve
 check(me.ports.length===1 && me.ports[0]===c0.port2 && Object.isFrozen(me.ports) && me.ports===me.ports);
 me.initEvent('new');check(me.data.x===1 && me.ports[0]===c0.port2);
 me.initMessageEvent('again',true,true,42,'origin','id',null,[]);
-if(ferro)check(me.type==='again'&&me.bubbles&&me.cancelable&&me.data===42&&me.origin==='origin'&&me.lastEventId==='id'&&me.source===null&&me.ports.length===0);
+if(offscript)check(me.type==='again'&&me.bubbles&&me.cancelable&&me.data===42&&me.origin==='origin'&&me.lastEventId==='id'&&me.source===null&&me.ports.length===0);
 throws('TypeError',()=>new MessageEvent('x',{ports:[{}]}));
 let iteratorClosed=0;
 function invalidSequence(){return {[Symbol.iterator](){let once=false;return {next(){if(once)return {done:true};once=true;return {value:1,done:false}},return(){iteratorClosed++;throw Error('close')}}}}}
-if(ferro){
+if(offscript){
  throws('TypeError',()=>c0.port1.postMessage(1,invalidSequence()));
  throws('TypeError',()=>new MessageEvent('x',{ports:invalidSequence()}));
  check(iteratorClosed===2);
 }
 
 class Channel extends MessageChannel{};const subclass=new Channel();check(subclass instanceof Channel);subclass.port1.close();subclass.port2.close();
-if(ferro){
+if(offscript){
  for(const fn of [MessageChannel,MessagePort,MessageEvent,c0.port1.postMessage,c0.port1.start,c0.port1.close,me.initMessageEvent,Object.getOwnPropertyDescriptor(MessageEvent.prototype,'data').get])check(Function.prototype.toString.call(fn).includes('[native code]'));
 }
 c0.port1.close();c0.port2.close();
@@ -32,7 +32,7 @@ async function main(){
  c.port1.addEventListener('message',function(e){
   check(this===c.port1&&e.target===c.port1&&e instanceof MessageEvent);
   check(e.origin===''&&e.lastEventId===''&&e.source===null&&e.ports.length===0&&Object.isFrozen(e.ports));
-  if(ferro)check(e.isTrusted);
+  if(offscript)check(e.isTrusted);
   if(e.data.x===1){values.push('first');queueMicrotask(()=>values.push('micro'))}
   else{check(e.data===2&&values.join()==='first,micro');resolveFirst()}
  });
@@ -81,7 +81,7 @@ async function main(){
  pair[0].close();pair[1].close();
  const failedPair=new MessageChannel(),failedBuffer=new ArrayBuffer(1);
  const failAfterTransfer=()=>structuredClone({get field(){structuredClone(failedBuffer,{transfer:[failedBuffer]});return 1}},{transfer:[failedPair.port2,failedBuffer]});
- if(ferro)throws('DataCloneError',failAfterTransfer);else failAfterTransfer();
+ if(offscript)throws('DataCloneError',failAfterTransfer);else failAfterTransfer();
  check(failedBuffer.byteLength===0);failedPair.port1.close();failedPair.port2.close();
  console.log('messaging transfer ok');
  const poisoned=new MessageChannel();let resolvePoison;

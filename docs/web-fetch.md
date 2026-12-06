@@ -205,7 +205,7 @@ specified Nix path. It passes native, threshold-2 and interpreter-only compariso
 Native-code stringification and protection against overwritten primordials are
 engine-only assertions with identical stdout: Node implements several methods in
 JavaScript and its Headers calls replaceable String.prototype.toLowerCase.
-Node also resumes an exhausted Headers iterator after insertion; Ferroscript
+Node also resumes an exhausted Headers iterator after insertion; Offscript
 finishes it permanently, following Web IDL's iterator completion semantics.
 
 The public WPT checkout is under `target/web-fetch/wpt`, revision
@@ -222,7 +222,7 @@ and [Web IDL](https://webidl.spec.whatwg.org/#es-iterable).
 ## Running presence table
 
 Baseline: binary built in this worktree at `3f28e4b7`, saved under
-`target/web-fetch/baseline/ferroscript`. Both use the agent-cargo test262 build
+`target/web-fetch/baseline/offscript`. Both use the agent-cargo test262 build
 profile; no Test262 tests are run. Presence uses the shared warm page, default
 tiering, separate caches and CPU 16, with compilation excluded. Instructions
 are primary. Page faults and sampled RssAnon are whole-process measurements;
@@ -252,8 +252,8 @@ ELF-section page-rounded. Lower fault counts are noisy and do not establish
 an improvement. Raw counters are in [headers-presence.json](web-fetch/headers-presence.json).
 
 The equivalent ten-pair `new Headers(pairs); get('j')` workload measures
-62,496 instructions/operation in Ferro and 69,503 in Node (N=10,000 minus zero,
-three samples, median, CPU 16). Ferro uses about 10.1% fewer instructions on this
+62,496 instructions/operation in Offscript and 69,503 in Node (N=10,000 minus zero,
+three samples, median, CPU 16). Offscript uses about 10.1% fewer instructions on this
 workload. This includes allocation and collection; Node's process includes its
 own JIT activity. The best measured loop times are 30 and 50 ms
 for the full 10,000 operations; wall times are secondary on the shared host.
@@ -307,7 +307,7 @@ Wide GC word storage still uses the general native byte-copy fallback when
 snapshotted; it does not cross the host boundary per byte.
 
 Object URLs use a per-realm map, materialized on first create. IDs are UUID-shaped
-v4 values from the same existing `ferroscript:js/random` source as Math.random,
+v4 values from the same existing `offscript:js/random` source as Math.random,
 using three draws per candidate, with a collision check. An entry retains its
 Blob until revocation. Revocation strips the URL fragment, removes the value
 immediately, and drops the map when empty; a unit test verifies that store root
@@ -571,7 +571,7 @@ CLI census before export cleanup measured 380,400 bytes; the repeat is below.
 The specified Node comparisons, N-minus-zero median of three CPU-16 instruction
 counts, before the final shell/export cleanup:
 
-| Workload | N | Ferro instructions/op | Node instructions/op |
+| Workload | N | Offscript instructions/op | Node instructions/op |
 | --- | ---: | ---: | ---: |
 | new Response(1 KiB string).text() | 10,000 | 21,218 | 112,572 |
 | new Request(URL, method/headers/1 KiB body) | 10,000 | 72,606 | 163,403 |
@@ -711,7 +711,7 @@ allocation and GC work is included. Node is 24.16.0 from the requested Nix path.
 The original drivers and measurement script are in benchmarks/web-fetch/;
 raw visits with loads and output are in docs/web-fetch/*-final-benchmark.json.
 
-| Equivalent workload | N | Ferro instructions/op | Node instructions/op |
+| Equivalent workload | N | Offscript instructions/op | Node instructions/op |
 | --- | ---: | ---: | ---: |
 | Headers, ten pairs plus get | 10,000 | 63,368 | 68,168 |
 | Response string text, 1 KiB | 10,000 | 23,447 | 112,434 |
@@ -725,7 +725,7 @@ raw visits with loads and output are in docs/web-fetch/*-final-benchmark.json.
 
 These final-image measurements include abort-upload, DOMString, metadata and
 completed-bookkeeping changes. Node's custom Dispatcher includes its JavaScript transport adapter, as
-does Ferro's handler; this measures an application round trip, not network
+does Offscript's handler; this measures an application round trip, not network
 performance. The adapters differ because their host interfaces differ. No
 wall-clock speed claim is inferred from instruction ratios on the shared host.
 
@@ -738,7 +738,7 @@ to public global export names and the manifest's complete global metadata.
 Wasmtime does not use these custom debug names at execution time. Runtime and
 whole-program images now omit global/data debug-name subsections by default;
 function, type and field names remain for backtraces/disassembly. Script units
-retain their global names for relocation diagnostics. `FERROSCRIPT_WASM_NAMES=all`
+retain their global names for relocation diagnostics. `OFFSCRIPT_WASM_NAMES=all`
 restores every name, with the existing separate cache identity. Runtime manifest
 version 17 forces a fresh artifact. Executable code, global exports, layouts and
 reflection are unchanged. The name-section test checks the retained subsections,

@@ -2,7 +2,7 @@
 """Cross-engine compressed-byte interoperability, using original seeded data."""
 import pathlib,subprocess,os,json,base64,argparse
 p=argparse.ArgumentParser();p.add_argument('--out',default='target/web-compress/interop');a=p.parse_args();root=pathlib.Path(a.out).resolve();root.mkdir(parents=True,exist_ok=True)
-engines={'ferro':['target/test262/ferroscript','run'],'node':['/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node']}
+engines={'offscript':['target/test262/offscript','run'],'node':['/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node']}
 preparation='''
 const input=new Uint8Array(65536);let seed=305419896;
 const text=new TextEncoder().encode('Cross-engine compression bytes: hello world!\\n');
@@ -21,10 +21,10 @@ console.log('DATA',typeof Buffer==='function'?Buffer.from(output).toString('base
 })().catch(e=>{console.log('FAIL',e.name,e.message);throw e;});
 ''')
   for producing,command in engines.items():
-   env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(root/'cache'))
+   env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(root/'cache'))
    r=subprocess.run(command+[str(producer)],env=env,capture_output=True,text=True,timeout=300,check=True)
    encoded=r.stdout.strip().removeprefix('DATA ');base64.b64decode(encoded,validate=True)
-   other='node' if producing=='ferro' else 'ferro';consumer=root/f'{format}-{kind}-{producing}-consume.js'
+   other='node' if producing=='offscript' else 'offscript';consumer=root/f'{format}-{kind}-{producing}-consume.js'
    consumer.write_text(prep+f'const encoded={json.dumps(encoded)};\n'+'''
 const compressed=typeof Buffer==='function'?Buffer.from(encoded,'base64'):Uint8Array.fromBase64(encoded);
 (async()=>{const reader=source(compressed).pipeThrough(new DecompressionStream(format)).getReader();let at=0;

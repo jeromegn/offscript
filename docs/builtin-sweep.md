@@ -2,15 +2,15 @@
 
 `bench/sweep/builtins.py` holds one micro-loop per built-in function or
 syntactic operation a page can plausibly call (551 rows in 17 areas) and
-measures each in Ferroscript, node --jitless and QuickJS-NG. The table in
+measures each in Offscript, node --jitless and QuickJS-NG. The table in
 the script is the deliverable: rerun it at any commit.
 
 ```sh
 bench/sweep/builtins.py list
 SWEEP_WORK=/tmp/sweep systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 -- \
-  bench/sweep/builtins.py run --engine ferro=target/release/ferroscript --engine v8 --engine qjs \
+  bench/sweep/builtins.py run --engine offscript=target/release/offscript --engine v8 --engine qjs \
     --cache /tmp/sweep/cache --cpus 10,11,12,13,14,15 --out /tmp/sweep/out.jsonl
-bench/sweep/builtins.py run --engine interp=target/release/ferroscript --names WORST.txt ...   # interpreter only
+bench/sweep/builtins.py run --engine interp=target/release/offscript --names WORST.txt ...   # interpreter only
 bench/sweep/builtins.py table /tmp/sweep/out.jsonl --tsv docs/builtin-sweep-COMMIT.tsv --md SUMMARY.md
 ```
 
@@ -22,13 +22,13 @@ bench/sweep/builtins.py table /tmp/sweep/out.jsonl --tsv docs/builtin-sweep-COMM
   (`s = i;` unless the row loads something the operation needs), so setup,
   compilation and start-up cancel. Every program prints a digest of `s`;
   the table's last column says whether the engines agree.
-- Ferroscript native is `run FILE` with one cache directory per binary
+- Offscript native is `run FILE` with one cache directory per binary
   (271 MB for the whole sweep, under the CLI cache's 512 MiB eviction
-  limit); interpreter only is `FERROSCRIPT_TIER_THRESHOLD=inf run --tiered`,
+  limit); interpreter only is `OFFSCRIPT_TIER_THRESHOLD=inf run --tiered`,
   measured for the hundred worst rows. Each run has its own 60 s timeout;
   the sweep runs inside a scope capped at 8 GB. `run` appends to its output
   and skips rows already measured, so it resumes after an interruption.
-- The ratio is Ferroscript native / node --jitless with both floored at 20
+- The ratio is Offscript native / node --jitless with both floored at 20
   instructions: below that the subtraction is noise. Rows with small n
   (5,000-20,000) or with V8 costs near zero (V8 sometimes measures negative,
   as when it hoists work out of the loop) have unreliable ratios; their
@@ -38,8 +38,8 @@ bench/sweep/builtins.py table /tmp/sweep/out.jsonl --tsv docs/builtin-sweep-COMM
 
 ## At 5779d5a9
 
-`docs/builtin-sweep-5779d5a9.tsv`: 551 rows, 546 with both Ferroscript and
-V8 counts. Geometric mean Ferroscript / jitless 2.62; 127 rows over 5x,
+`docs/builtin-sweep-5779d5a9.tsv`: 551 rows, 546 with both Offscript and
+V8 counts. Geometric mean Offscript / jitless 2.62; 127 rows over 5x,
 199 over 3x, 303 over 2x, 381 over 1.5x.
 
 Rows over 3x by area: typed arrays 55 of 86, strings 35 of 85, dates 22
@@ -48,7 +48,7 @@ of 52, calls 5 of 21, proxies 5 of 16, async 4 of 13, generators 4 of 11,
 JSON 4 of 10, syntax 4 of 14, symbols 2 of 6, Intl 2 of 3, exceptions 1 of
 10, classes 1 of 16.
 
-Not in Ferroscript, by design: `TextEncoder`, `TextDecoder` and
+Not in Offscript, by design: `TextEncoder`, `TextDecoder` and
 `structuredClone` are web platform APIs, not ECMAScript, and belong to an
 optional module or to the embedding browser (the sweep marks them "host API,
 by design"; QuickJS lacks them too, and also `Intl`). For an embedder to
@@ -60,14 +60,14 @@ create objects and arrays with a given set of properties in one step.
 
 Results that differ between engines:
 
-- **Local time was UTC in Ferroscript** (fixed in round 9,
+- **Local time was UTC in Offscript** (fixed in round 9,
   docs/date-local-time.md). `new Date(2024, 4, 17, 13, 45, 30)`
-  on a host in America/New_York gives 13:45 UTC in Ferroscript and 17:45 UTC
+  on a host in America/New_York gives 13:45 UTC in Offscript and 17:45 UTC
   in node and QuickJS; `getTimezoneOffset()` is 0, `toString()` says
   `GMT+0000 (UTC)`. Every local-time Date row differs for this reason
   (getTime, valueOf, getUTCHours, toISOString, toJSON, toUTCString,
   toString, subtraction).
-- **`Error.prototype.stack` is undefined** in Ferroscript (`new
+- **`Error.prototype.stack` is undefined** in Offscript (`new
   Error('x').stack`).
 - `Math.hypot(0.9, 0.5)`: 1.0295630140987 against V8's 1.0295630140987002
   (both within the specification's implementation-approximated result).
@@ -76,7 +76,7 @@ Results that differ between engines:
 
 ### The fifty worst rows
 
-| Row | Area | Ferroscript | V8 jitless | QuickJS | Interpreter | Ratio |
+| Row | Area | Offscript | V8 jitless | QuickJS | Interpreter | Ratio |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | `string.long-toUpperCase/1k` | strings | 45134 | -966 | 85218 | 45447 | 2256.71 |
 | `intl.Collator-compare` | intl | 9527 | -1113 |  | 9945 | 476.35 |
@@ -283,7 +283,7 @@ most of it, and the native changes for little.
 
 ## Rerun after rounds 9–14 (at `11ee34e9`, main merged)
 
-All rows were rerun for Ferroscript (`11ee34e9`: rounds 9–14 with main at
+All rows were rerun for Offscript (`11ee34e9`: rounds 9–14 with main at
 `b2a386e2`, including Error.stack) and for node with its JIT on. The node
 --jitless and QuickJS columns are the 5779d5a9 sweep's: same binaries,
 same method. Per-row numbers are in docs/builtin-sweep-11ee34e9.tsv. The
@@ -292,7 +292,7 @@ have taken over. perf stat counts the whole process, so V8's background
 compilation is included. A row is flagged warm-up dominated (120 rows) when
 its cost at the row's own count is more than twice that.
 
-Ferroscript over each engine, rows with both measured, floored at 20
+Offscript over each engine, rows with both measured, floored at 20
 instructions:
 
 | | Rows | Geomean | Median | > 10x | > 5x | > 3x | > 2x | > 1.5x | ≤ 1x |
@@ -314,7 +314,7 @@ holds:
   operations (median 15x), calls (median 7x), and callbacks the JIT inlines
   (`every` 48x, `findIndex` 41x, `reduce` 31x). Several JIT costs are near
   zero or negative: the optimizer hoisted or removed the body. Those rows
-  measure what Ferroscript would need to inline, not built-in cost.
+  measure what Offscript would need to inline, not built-in cost.
 - Heavy built-ins barely move: `sort-default/num8` 1.02, `toSorted` 1.04,
   `flat` 1.05, `toSpliced` 1.11, typed-array sort 1.07, `Date.parse` 1.11,
   `new Date(string)` 1.10, `Date.prototype.toString` 1.00,
@@ -325,17 +325,17 @@ holds:
   includes and the rows' iteration counts do not amortise. Not
   investigated.
 
-Against plain node, Ferroscript's gap is concentrated in script code the
+Against plain node, Offscript's gap is concentrated in script code the
 JIT optimises. On the 150 rows where the JIT changes V8's cost by less than
-1.3x, the median of Ferroscript over node is 2.55. On the 317 rows where it
+1.3x, the median of Offscript over node is 2.55. On the 317 rows where it
 changes more, the median is 7.56: iteration, calls, classes and callbacks.
-The heavy rows that remain slow are slow because of Ferroscript's own
+The heavy rows that remain slow are slow because of Offscript's own
 built-ins: typed-array sort (13x), `toSorted` (4x), `JSON.stringify` (7x)
 and `split` (11x).
 
 ## Rerun at `3d24e3c6` (main with rounds 14–16)
 
-All rows were rerun for Ferroscript (native) at `3d24e3c6`. That main
+All rows were rerun for Offscript (native) at `3d24e3c6`. That main
 includes:
 
 - the GC array address-check removal;
@@ -374,7 +374,7 @@ Several rows' jitless cost is near zero or negative, because the operation
 costs no more than the base loop. Their ratio uses the floor of 20
 instructions, which inflates it. They are marked "floor".
 
-| Row | Ferroscript | Jitless | Node JIT | QuickJS | Ratio | Cause |
+| Row | Offscript | Jitless | Node JIT | QuickJS | Ratio | Cause |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | `string.long-toUpperCase/1k` | 34120 | -966 | 3074 | 85218 | floor | One-byte case loop, about 34 per unit; V8 is fast and below its base loop. |
 | `intl.Collator-compare` | 9167 | -1113 | 136 | — | floor | Intl in the prelude: the collator per call. |

@@ -1,4 +1,4 @@
-use ferroscript::{Comparison, compile, execute};
+use offscript::{Comparison, compile, execute};
 
 fn run_all(source: &str) -> (Comparison, String) {
     let comparison = compile(source).unwrap();
@@ -182,7 +182,7 @@ fn discarded_records_keep_initializer_effects() {
     )
     .unwrap();
     // Pinned JAWSM treats a parenthesized expression's result as used, leaving
-    // it on the stack here. Compare the three Ferroscript paths instead.
+    // it on the stack here. Compare the three Offscript paths instead.
     for artifact in [
         comparison.hybrid.as_ref().unwrap(),
         &comparison.typed,

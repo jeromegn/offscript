@@ -137,67 +137,67 @@
           [
             "built-ins/Array/prototype/every/15.4.4.16-7-c-i-27.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           [
             "built-ins/Array/prototype/filter/15.4.4.20-9-c-i-27.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           [
             "built-ins/Array/prototype/map/15.4.4.19-8-c-i-27.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           [
             "built-ins/Array/prototype/reduce/15.4.4.21-9-c-i-27.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           [
             "built-ins/Array/prototype/reduceRight/15.4.4.22-8-b-iii-1-25.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           [
             "built-ins/Array/prototype/reduceRight/15.4.4.22-8-b-iii-1-26.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           [
             "built-ins/Array/prototype/reduceRight/15.4.4.22-8-b-iii-1-27.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           [
             "built-ins/Array/prototype/reduceRight/15.4.4.22-8-b-iii-1-27.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           [
             "built-ins/Array/prototype/reduceRight/15.4.4.22-9-c-i-25.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           [
             "built-ins/Array/prototype/reduceRight/15.4.4.22-9-c-i-26.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           [
             "built-ins/Array/prototype/reduceRight/15.4.4.22-9-c-i-27.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           [
             "built-ins/Array/prototype/reduceRight/15.4.4.22-9-c-i-27.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           [
             "built-ins/Array/prototype/some/15.4.4.17-7-c-i-27.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ]
         ]
       },
@@ -212,22 +212,22 @@
           [
             "annexB/built-ins/String/prototype/anchor/B.2.3.2.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           [
             "annexB/built-ins/String/prototype/anchor/B.2.3.2.js",
             "strict",
-            "ferro"
+            "offscript"
           ],
           [
             "built-ins/JSON/stringify/value-string-escape-ascii.js",
             "sloppy",
-            "ferro"
+            "offscript"
           ],
           [
             "built-ins/JSON/stringify/value-string-escape-ascii.js",
             "strict",
-            "ferro"
+            "offscript"
           ]
         ]
       }
@@ -2250,7 +2250,7 @@
   "build_protocol": {
     "wrapper": "scripts/agent-cargo.sh",
     "test262_wrapper": "scripts/agent-test262.sh",
-    "shipping_configuration": "FERROSCRIPT_AGENT_TEST_OPTIMIZED=1",
+    "shipping_configuration": "OFFSCRIPT_AGENT_TEST_OPTIMIZED=1",
     "probe_profile_overrides": {
       "inherits": "release",
       "opt-level": 3,
@@ -2277,16 +2277,16 @@
     "passing_archives_verified": 6
   },
   "reproductions": {
-    "shipping_off": "env -u FERROSCRIPT_TIER_THRESHOLD FERROSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh",
-    "shipping_zero": "FERROSCRIPT_TIER_THRESHOLD=0 FERROSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh",
-    "shipping_infinity": "FERROSCRIPT_TIER_THRESHOLD=inf FERROSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh",
-    "shipping_two": "FERROSCRIPT_TIER_THRESHOLD=2 FERROSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh",
-    "unoptimized_two": "env -u FERROSCRIPT_AGENT_TEST_OPTIMIZED FERROSCRIPT_TIER_THRESHOLD=2 scripts/agent-test262.sh",
-    "baseline_failures": "env -u FERROSCRIPT_TIER_THRESHOLD FERROSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh --paths-from docs/benchmarks/tier0-matrix-2026-11-05/baseline-nonpassing-paths.txt",
-    "unoptimized_losses_with_tiering_off": "env -u FERROSCRIPT_TIER_THRESHOLD -u FERROSCRIPT_AGENT_TEST_OPTIMIZED scripts/agent-test262.sh --paths-from docs/benchmarks/tier0-matrix-2026-11-05/2-unoptimized-loss-paths.txt",
-    "unoptimized_losses_with_tiering_two": "env -u FERROSCRIPT_AGENT_TEST_OPTIMIZED FERROSCRIPT_TIER_THRESHOLD=2 scripts/agent-test262.sh --paths-from docs/benchmarks/tier0-matrix-2026-11-05/2-unoptimized-loss-paths.txt",
-    "corpus_infinity": "FERROSCRIPT_TIER_THRESHOLD=inf scripts/agent-cargo.sh test --lib -- tier0_js_corpus --ignored --nocapture",
-    "corpus_two": "FERROSCRIPT_TIER_THRESHOLD=2 scripts/agent-cargo.sh test --lib -- tier0_js_corpus --ignored --nocapture",
-    "zoo_gate": "TIER0_STEADY_WARMUPS=3 FERROSCRIPT_COMPILER_THREADS=1 RAYON_NUM_THREADS=1 python3 bench/tier0/steady.py --probe target/test262/examples/tier0_steady --cpu 2 --repetitions 3 --output target/tier0-matrix/steady.json"
+    "shipping_off": "env -u OFFSCRIPT_TIER_THRESHOLD OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh",
+    "shipping_zero": "OFFSCRIPT_TIER_THRESHOLD=0 OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh",
+    "shipping_infinity": "OFFSCRIPT_TIER_THRESHOLD=inf OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh",
+    "shipping_two": "OFFSCRIPT_TIER_THRESHOLD=2 OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh",
+    "unoptimized_two": "env -u OFFSCRIPT_AGENT_TEST_OPTIMIZED OFFSCRIPT_TIER_THRESHOLD=2 scripts/agent-test262.sh",
+    "baseline_failures": "env -u OFFSCRIPT_TIER_THRESHOLD OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh --paths-from docs/benchmarks/tier0-matrix-2026-11-05/baseline-nonpassing-paths.txt",
+    "unoptimized_losses_with_tiering_off": "env -u OFFSCRIPT_TIER_THRESHOLD -u OFFSCRIPT_AGENT_TEST_OPTIMIZED scripts/agent-test262.sh --paths-from docs/benchmarks/tier0-matrix-2026-11-05/2-unoptimized-loss-paths.txt",
+    "unoptimized_losses_with_tiering_two": "env -u OFFSCRIPT_AGENT_TEST_OPTIMIZED OFFSCRIPT_TIER_THRESHOLD=2 scripts/agent-test262.sh --paths-from docs/benchmarks/tier0-matrix-2026-11-05/2-unoptimized-loss-paths.txt",
+    "corpus_infinity": "OFFSCRIPT_TIER_THRESHOLD=inf scripts/agent-cargo.sh test --lib -- tier0_js_corpus --ignored --nocapture",
+    "corpus_two": "OFFSCRIPT_TIER_THRESHOLD=2 scripts/agent-cargo.sh test --lib -- tier0_js_corpus --ignored --nocapture",
+    "zoo_gate": "TIER0_STEADY_WARMUPS=3 OFFSCRIPT_COMPILER_THREADS=1 RAYON_NUM_THREADS=1 python3 bench/tier0/steady.py --probe target/test262/examples/tier0_steady --cpu 2 --repetitions 3 --output target/tier0-matrix/steady.json"
   }
 }

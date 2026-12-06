@@ -48,7 +48,7 @@ Before the fix, the original two-realm regression throws
 `ReferenceError: secondv2` after installation. It also fails with **all five**
 suspect switches disabled together (`DIRECT_CALLS`, `ENCODED_DESCRIPTORS`,
 `MAP_LINK_HEADER`, `MAP_LINK_NAMES`, `TIER0_BLOCK_SLOTS`, each with the
-`FERROSCRIPT_` prefix and value `0`). This is not a direct-call scope or realm
+`OFFSCRIPT_` prefix and value `0`). This is not a direct-call scope or realm
 identity error. The corrected test passes with the optimizations enabled.
 
 The ignored `realms::tests::realm_tierup_react_receipt_probe` verifies the
@@ -60,7 +60,7 @@ exactly ids `[259,350,397,399,438]` with the receipt's source ranges. The first
 post-install `Ki` call uses a minimal fiber that takes its early bailout:
 `current.memoizedProps === next.pendingProps`, tag 99, lanes/childLanes zero.
 The post-install caller is an interpreted script, so a guarded native call site
-is not required. Node returns `null`. Before the fix Ferro throws
+is not required. Node returns `null`. Before the fix Offscript throws
 **`ReferenceError: pl`**; afterward it returns `null`. This reproduces the actual failing function, not
 just a similar synthetic capture. The probe has an extra eight-function module
 initialization batch and its five-function batch reports 185 names rather than
@@ -69,7 +69,7 @@ initialization batch and its five-function batch reports 185 names rather than
 To repeat it with the original captured source (no engine/embedder changes):
 
 ```sh
-FERROSCRIPT_CAPTURE_PROBE_SOURCE=/path/to/80c43f227da4583ffe8ebf73dfb29ae9dd9fa4a3717749b11ae18d5e89b5cb32.js \
+OFFSCRIPT_CAPTURE_PROBE_SOURCE=/path/to/80c43f227da4583ffe8ebf73dfb29ae9dd9fa4a3717749b11ae18d5e89b5cb32.js \
   scripts/agent-cargo.sh test --lib -- realm_tierup_react_receipt_probe --ignored --nocapture
 ```
 

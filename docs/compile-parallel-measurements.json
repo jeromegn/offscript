@@ -2,7 +2,7 @@
   "measured_revision": "89038d4e",
   "reference_revision": "07f64d67",
   "merged_trunk": "e7d136fa",
-  "configuration": "release; compile --link runtime; new process per sample; runtime cache warmed; FERROSCRIPT_TIMINGS=1; perf instructions:u; taskset 8-15",
+  "configuration": "release; compile --link runtime; new process per sample; runtime cache warmed; OFFSCRIPT_TIMINGS=1; perf instructions:u; taskset 8-15",
   "memory": "wait4 ru_maxrss; table uses maximum of five peaks",
   "sources": {
     "page-youtube-base": {
@@ -23,11 +23,11 @@
     }
   },
   "binaries": {
-    "target-release/release/ferroscript": "c04427a8bbe2d1e5e4696474b583c765d06f9ab62f741b2749beb48680d50f6c",
-    "target-parallel-release/release/ferroscript": "fe647b6e2415c21478b797391b9ca6740d4ef4ea3c496dce4f3c0e7c7c1b38e0"
+    "target-release/release/offscript": "c04427a8bbe2d1e5e4696474b583c765d06f9ab62f741b2749beb48680d50f6c",
+    "target-parallel-release/release/offscript": "fe647b6e2415c21478b797391b9ca6740d4ef4ea3c496dce4f3c0e7c7c1b38e0"
   },
   "binary_layout": {
-    "target-release/release/ferroscript": {
+    "target-release/release/offscript": {
       "file_bytes": 85838368,
       "sections": {
         ".rodata": 15074624,
@@ -36,7 +36,7 @@
         ".bss": 19966372
       }
     },
-    "target-parallel-release/release/ferroscript": {
+    "target-parallel-release/release/offscript": {
       "file_bytes": 86179224,
       "sections": {
         ".rodata": 15072704,
@@ -49,7 +49,7 @@
   "summary": [
     {
       "workload": "page-youtube-base",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "threads": 1,
       "wall": 12.376732276985422,
       "wall_range": [
@@ -67,7 +67,7 @@
     },
     {
       "workload": "page-youtube-base",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "threads": 1,
       "wall": 12.464630815899,
       "wall_range": [
@@ -85,7 +85,7 @@
     },
     {
       "workload": "page-youtube-base",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "threads": 2,
       "wall": 11.552577393129468,
       "wall_range": [
@@ -103,7 +103,7 @@
     },
     {
       "workload": "page-youtube-base",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "threads": 4,
       "wall": 10.928647727007046,
       "wall_range": [
@@ -121,7 +121,7 @@
     },
     {
       "workload": "page-youtube-base",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "threads": 8,
       "wall": 11.009693718980998,
       "wall_range": [
@@ -139,7 +139,7 @@
     },
     {
       "workload": "page-youtube-all",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "threads": 1,
       "wall": 12.048517988063395,
       "wall_range": [
@@ -157,7 +157,7 @@
     },
     {
       "workload": "page-youtube-all",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "threads": 1,
       "wall": 10.50316920503974,
       "wall_range": [
@@ -175,7 +175,7 @@
     },
     {
       "workload": "page-youtube-all",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "threads": 2,
       "wall": 8.83161229104735,
       "wall_range": [
@@ -193,7 +193,7 @@
     },
     {
       "workload": "page-youtube-all",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "threads": 4,
       "wall": 7.898897671839222,
       "wall_range": [
@@ -211,7 +211,7 @@
     },
     {
       "workload": "page-youtube-all",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "threads": 8,
       "wall": 9.172547372989357,
       "wall_range": [
@@ -229,7 +229,7 @@
     },
     {
       "workload": "tooling-typescript-transpile",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "threads": 1,
       "wall": 10.276974780019373,
       "wall_range": [
@@ -247,7 +247,7 @@
     },
     {
       "workload": "tooling-typescript-transpile",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "threads": 1,
       "wall": 12.981857701903209,
       "wall_range": [
@@ -265,7 +265,7 @@
     },
     {
       "workload": "tooling-typescript-transpile",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "threads": 2,
       "wall": 12.830098183825612,
       "wall_range": [
@@ -283,7 +283,7 @@
     },
     {
       "workload": "tooling-typescript-transpile",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "threads": 4,
       "wall": 12.259846942033619,
       "wall_range": [
@@ -301,7 +301,7 @@
     },
     {
       "workload": "tooling-typescript-transpile",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "threads": 8,
       "wall": 11.601128306938335,
       "wall_range": [
@@ -319,7 +319,7 @@
     },
     {
       "workload": "octane-mandreel",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "threads": 1,
       "measured_revision": "1ebeb8c9",
       "wall": 15.362565970048308,
@@ -337,7 +337,7 @@
     },
     {
       "workload": "octane-mandreel",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "threads": 1,
       "measured_revision": "1ebeb8c9",
       "wall": 14.485411550151184,
@@ -355,7 +355,7 @@
     },
     {
       "workload": "octane-mandreel",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "threads": 2,
       "measured_revision": "1ebeb8c9",
       "wall": 13.852363524027169,
@@ -373,7 +373,7 @@
     },
     {
       "workload": "octane-mandreel",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "threads": 4,
       "measured_revision": "1ebeb8c9",
       "wall": 12.151402045041323,
@@ -391,7 +391,7 @@
     },
     {
       "workload": "octane-mandreel",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "threads": 8,
       "measured_revision": "1ebeb8c9",
       "wall": 13.42050732881762,
@@ -1287,7 +1287,7 @@
   "measurements": [
     {
       "recorded_utc": "2026-11-04T01:12:20.635726+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 1,
       "repeat": "matrix1",
@@ -1300,7 +1300,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:12:38.278258+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 1,
       "repeat": "matrix1",
@@ -1313,7 +1313,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:12:55.289254+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 2,
       "repeat": "matrix1",
@@ -1326,7 +1326,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:13:11.629669+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 4,
       "repeat": "matrix1",
@@ -1339,7 +1339,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:13:26.534582+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 8,
       "repeat": "matrix1",
@@ -1352,7 +1352,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:13:44.071304+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 1,
       "repeat": "matrix1",
@@ -1365,7 +1365,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:13:59.343667+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 2,
       "repeat": "matrix1",
@@ -1378,7 +1378,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:14:14.119265+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 4,
       "repeat": "matrix1",
@@ -1391,7 +1391,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:14:28.691974+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 8,
       "repeat": "matrix1",
@@ -1404,7 +1404,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:14:45.732174+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 1,
       "repeat": "matrix1",
@@ -1417,7 +1417,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:15:11.310715+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 1,
       "repeat": "matrix1",
@@ -1430,7 +1430,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:15:33.039426+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 4,
       "repeat": "matrix1",
@@ -1443,7 +1443,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:15:50.577519+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 8,
       "repeat": "matrix1",
@@ -1456,7 +1456,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:16:13.048657+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 1,
       "repeat": "matrix1",
@@ -1469,7 +1469,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:16:31.465738+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 2,
       "repeat": "matrix1",
@@ -1482,7 +1482,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:16:41.354739+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 1,
       "repeat": "matrix1",
@@ -1495,7 +1495,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:16:56.483438+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 8,
       "repeat": "matrix1",
@@ -1508,7 +1508,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:17:10.931353+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 1,
       "repeat": "matrix1",
@@ -1521,7 +1521,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:17:25.709097+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 2,
       "repeat": "matrix1",
@@ -1534,7 +1534,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:17:38.009206+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 4,
       "repeat": "matrix1",
@@ -1547,7 +1547,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:17:51.149541+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 1,
       "repeat": "matrix2",
@@ -1560,7 +1560,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:18:08.746534+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 2,
       "repeat": "matrix2",
@@ -1573,7 +1573,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:18:24.306548+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 4,
       "repeat": "matrix2",
@@ -1586,7 +1586,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:18:35.936559+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 8,
       "repeat": "matrix2",
@@ -1599,7 +1599,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:18:48.631382+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 1,
       "repeat": "matrix2",
@@ -1612,7 +1612,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:19:04.481949+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 1,
       "repeat": "matrix2",
@@ -1625,7 +1625,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:19:17.576717+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 4,
       "repeat": "matrix2",
@@ -1638,7 +1638,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:19:30.321024+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 8,
       "repeat": "matrix2",
@@ -1651,7 +1651,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:19:48.474369+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 1,
       "repeat": "matrix2",
@@ -1664,7 +1664,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:20:04.384440+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 2,
       "repeat": "matrix2",
@@ -1677,7 +1677,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:20:28.472555+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 1,
       "repeat": "matrix2",
@@ -1690,7 +1690,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:20:48.816614+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 8,
       "repeat": "matrix2",
@@ -1703,7 +1703,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:21:10.108473+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 1,
       "repeat": "matrix2",
@@ -1716,7 +1716,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:21:30.873087+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 2,
       "repeat": "matrix2",
@@ -1729,7 +1729,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:21:52.545830+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 4,
       "repeat": "matrix2",
@@ -1742,7 +1742,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:22:07.774060+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 1,
       "repeat": "matrix2",
@@ -1755,7 +1755,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:22:23.877412+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 1,
       "repeat": "matrix2",
@@ -1768,7 +1768,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:22:38.326833+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 2,
       "repeat": "matrix2",
@@ -1781,7 +1781,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:22:52.264523+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 4,
       "repeat": "matrix2",
@@ -1794,7 +1794,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:23:05.655507+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 8,
       "repeat": "matrix2",
@@ -1807,7 +1807,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:23:18.075381+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 1,
       "repeat": "matrix3",
@@ -1820,7 +1820,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:23:29.035037+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 4,
       "repeat": "matrix3",
@@ -1833,7 +1833,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:23:39.326546+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 8,
       "repeat": "matrix3",
@@ -1846,7 +1846,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:23:51.829615+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 1,
       "repeat": "matrix3",
@@ -1859,7 +1859,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:24:03.416501+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 2,
       "repeat": "matrix3",
@@ -1872,7 +1872,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:24:15.506972+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 1,
       "repeat": "matrix3",
@@ -1885,7 +1885,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:24:24.713998+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 8,
       "repeat": "matrix3",
@@ -1898,7 +1898,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:24:35.245510+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 1,
       "repeat": "matrix3",
@@ -1911,7 +1911,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:24:44.105928+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 2,
       "repeat": "matrix3",
@@ -1924,7 +1924,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:24:52.033417+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 4,
       "repeat": "matrix3",
@@ -1937,7 +1937,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:25:07.223633+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 1,
       "repeat": "matrix3",
@@ -1950,7 +1950,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:25:22.933601+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 1,
       "repeat": "matrix3",
@@ -1963,7 +1963,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:25:36.437233+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 2,
       "repeat": "matrix3",
@@ -1976,7 +1976,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:25:50.081521+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 4,
       "repeat": "matrix3",
@@ -1989,7 +1989,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:26:03.948153+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 8,
       "repeat": "matrix3",
@@ -2002,7 +2002,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:26:14.255156+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 1,
       "repeat": "matrix3",
@@ -2015,7 +2015,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:26:23.641009+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 2,
       "repeat": "matrix3",
@@ -2028,7 +2028,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:26:32.849892+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 4,
       "repeat": "matrix3",
@@ -2041,7 +2041,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:26:41.731204+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 8,
       "repeat": "matrix3",
@@ -2054,7 +2054,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:26:52.214393+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 1,
       "repeat": "matrix3",
@@ -2067,7 +2067,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:30:16.055834+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 1,
       "repeat": "matrix4",
@@ -2080,7 +2080,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:30:22.776364+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 8,
       "repeat": "matrix4",
@@ -2093,7 +2093,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:30:31.382075+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 1,
       "repeat": "matrix4",
@@ -2106,7 +2106,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:30:39.336286+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 2,
       "repeat": "matrix4",
@@ -2119,7 +2119,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:30:46.663644+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 4,
       "repeat": "matrix4",
@@ -2132,7 +2132,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:30:55.588768+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 1,
       "repeat": "matrix4",
@@ -2145,7 +2145,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:31:04.524240+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 1,
       "repeat": "matrix4",
@@ -2158,7 +2158,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:31:12.527006+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 2,
       "repeat": "matrix4",
@@ -2171,7 +2171,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:31:19.568266+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 4,
       "repeat": "matrix4",
@@ -2184,7 +2184,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:31:26.110229+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 8,
       "repeat": "matrix4",
@@ -2197,7 +2197,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:31:39.680605+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 1,
       "repeat": "matrix4",
@@ -2210,7 +2210,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:31:53.434399+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 2,
       "repeat": "matrix4",
@@ -2223,7 +2223,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:32:05.969936+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 4,
       "repeat": "matrix4",
@@ -2236,7 +2236,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:32:18.341336+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 8,
       "repeat": "matrix4",
@@ -2249,7 +2249,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:32:31.496839+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 1,
       "repeat": "matrix4",
@@ -2262,7 +2262,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:32:40.852845+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 1,
       "repeat": "matrix4",
@@ -2275,7 +2275,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:32:49.060803+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 4,
       "repeat": "matrix4",
@@ -2288,7 +2288,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:32:57.176306+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 8,
       "repeat": "matrix4",
@@ -2301,7 +2301,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:33:06.697143+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 1,
       "repeat": "matrix4",
@@ -2314,7 +2314,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:33:15.986407+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 2,
       "repeat": "matrix4",
@@ -2327,7 +2327,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:33:24.510384+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 1,
       "repeat": "matrix5",
@@ -2340,7 +2340,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:33:33.747125+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 1,
       "repeat": "matrix5",
@@ -2353,7 +2353,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:33:41.181588+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 2,
       "repeat": "matrix5",
@@ -2366,7 +2366,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:33:47.826285+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 4,
       "repeat": "matrix5",
@@ -2379,7 +2379,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:33:58.867585+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 8,
       "repeat": "matrix5",
@@ -2392,7 +2392,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:34:08.953646+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 1,
       "repeat": "matrix5",
@@ -2405,7 +2405,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:34:16.999519+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 2,
       "repeat": "matrix5",
@@ -2418,7 +2418,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:34:23.903285+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 4,
       "repeat": "matrix5",
@@ -2431,7 +2431,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:34:31.186974+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 8,
       "repeat": "matrix5",
@@ -2444,7 +2444,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:34:39.876261+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 1,
       "repeat": "matrix5",
@@ -2457,7 +2457,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:34:55.095224+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 1,
       "repeat": "matrix5",
@@ -2470,7 +2470,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:35:11.780274+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 4,
       "repeat": "matrix5",
@@ -2483,7 +2483,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:35:29.300332+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 8,
       "repeat": "matrix5",
@@ -2496,7 +2496,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:35:47.674809+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 1,
       "repeat": "matrix5",
@@ -2509,7 +2509,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:36:05.550042+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 2,
       "repeat": "matrix5",
@@ -2522,7 +2522,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:36:19.218366+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 1,
       "repeat": "matrix5",
@@ -2535,7 +2535,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:36:30.848638+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 8,
       "repeat": "matrix5",
@@ -2548,7 +2548,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:36:43.858484+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 1,
       "repeat": "matrix5",
@@ -2561,7 +2561,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:36:56.719285+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 2,
       "repeat": "matrix5",
@@ -2574,7 +2574,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:37:09.631317+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 4,
       "repeat": "matrix5",
@@ -2587,7 +2587,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:46:18.905546+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 1,
       "repeat": "mandreel-final1",
@@ -2601,7 +2601,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:46:36.325882+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 1,
       "repeat": "mandreel-final1",
@@ -2615,7 +2615,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:46:55.055935+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 2,
       "repeat": "mandreel-final1",
@@ -2629,7 +2629,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:47:11.767056+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 4,
       "repeat": "mandreel-final1",
@@ -2643,7 +2643,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:47:28.818929+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 8,
       "repeat": "mandreel-final1",
@@ -2657,7 +2657,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:47:46.352127+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 1,
       "repeat": "mandreel-final2",
@@ -2671,7 +2671,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:48:00.234592+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 2,
       "repeat": "mandreel-final2",
@@ -2685,7 +2685,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:48:13.827802+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 4,
       "repeat": "mandreel-final2",
@@ -2699,7 +2699,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:48:27.280957+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 8,
       "repeat": "mandreel-final2",
@@ -2713,7 +2713,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:48:41.805976+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 1,
       "repeat": "mandreel-final2",
@@ -2727,7 +2727,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:48:55.646999+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 1,
       "repeat": "mandreel-final3",
@@ -2741,7 +2741,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:49:07.827993+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 4,
       "repeat": "mandreel-final3",
@@ -2755,7 +2755,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:49:19.825151+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 8,
       "repeat": "mandreel-final3",
@@ -2769,7 +2769,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:49:35.421310+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 1,
       "repeat": "mandreel-final3",
@@ -2783,7 +2783,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:49:49.859166+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 2,
       "repeat": "mandreel-final3",
@@ -2797,7 +2797,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:50:05.257843+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 1,
       "repeat": "mandreel-final4",
@@ -2811,7 +2811,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:50:20.454866+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 8,
       "repeat": "mandreel-final4",
@@ -2825,7 +2825,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:50:34.538678+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 1,
       "repeat": "mandreel-final4",
@@ -2839,7 +2839,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:50:46.834755+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 2,
       "repeat": "mandreel-final4",
@@ -2853,7 +2853,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:50:58.729985+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 4,
       "repeat": "mandreel-final4",
@@ -2867,7 +2867,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:51:11.790868+00:00",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 1,
       "repeat": "mandreel-final5",
@@ -2881,7 +2881,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:51:24.934770+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 1,
       "repeat": "mandreel-final5",
@@ -2895,7 +2895,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:51:37.132112+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 2,
       "repeat": "mandreel-final5",
@@ -2909,7 +2909,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:51:48.863660+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 4,
       "repeat": "mandreel-final5",
@@ -2923,7 +2923,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:52:00.227047+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 8,
       "repeat": "mandreel-final5",
@@ -2939,7 +2939,7 @@
   "prior_mandreel_summary": [
     {
       "workload": "octane-mandreel",
-      "binary": "target-release/release/ferroscript",
+      "binary": "target-release/release/offscript",
       "threads": 1,
       "wall": 15.183207164984196,
       "wall_range": [
@@ -2956,7 +2956,7 @@
     },
     {
       "workload": "octane-mandreel",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "threads": 1,
       "wall": 18.337093718117103,
       "wall_range": [
@@ -2973,7 +2973,7 @@
     },
     {
       "workload": "octane-mandreel",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "threads": 2,
       "wall": 17.843539307126775,
       "wall_range": [
@@ -2990,7 +2990,7 @@
     },
     {
       "workload": "octane-mandreel",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "threads": 4,
       "wall": 16.655510320095345,
       "wall_range": [
@@ -3007,7 +3007,7 @@
     },
     {
       "workload": "octane-mandreel",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "threads": 8,
       "wall": 17.490196019178256,
       "wall_range": [
@@ -3024,7 +3024,7 @@
     }
   ],
   "mandreel_lowering_profile": {
-    "configuration": "JAWSM lowering only, forwarding/scalar/direct-eval enabled, no Ferroscript prelude or passes",
+    "configuration": "JAWSM lowering only, forwarding/scalar/direct-eval enabled, no Offscript prelude or passes",
     "functions": 1514,
     "instructions": 4513752,
     "largest": [
@@ -3084,7 +3084,7 @@
     "summary": [
       {
         "workload": "page-youtube-base",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "threads": 1,
         "wall": 11.312115808133967,
         "wall_range": [
@@ -3101,7 +3101,7 @@
       },
       {
         "workload": "page-youtube-base",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 1,
         "wall": 9.432455620961264,
         "wall_range": [
@@ -3118,7 +3118,7 @@
       },
       {
         "workload": "page-youtube-base",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 2,
         "wall": 7.581455803476274,
         "wall_range": [
@@ -3135,7 +3135,7 @@
       },
       {
         "workload": "page-youtube-base",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 4,
         "wall": 7.113575663417578,
         "wall_range": [
@@ -3152,7 +3152,7 @@
       },
       {
         "workload": "page-youtube-base",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 8,
         "wall": 6.887078281026334,
         "wall_range": [
@@ -3169,7 +3169,7 @@
       },
       {
         "workload": "page-youtube-all",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "threads": 1,
         "wall": 9.583955750917085,
         "wall_range": [
@@ -3186,7 +3186,7 @@
       },
       {
         "workload": "page-youtube-all",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 1,
         "wall": 8.00726039451547,
         "wall_range": [
@@ -3203,7 +3203,7 @@
       },
       {
         "workload": "page-youtube-all",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 2,
         "wall": 7.290256206062622,
         "wall_range": [
@@ -3220,7 +3220,7 @@
       },
       {
         "workload": "page-youtube-all",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 4,
         "wall": 6.7300496000098065,
         "wall_range": [
@@ -3237,7 +3237,7 @@
       },
       {
         "workload": "page-youtube-all",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 8,
         "wall": 6.761116880574264,
         "wall_range": [
@@ -3254,7 +3254,7 @@
       },
       {
         "workload": "octane-mandreel",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "threads": 1,
         "wall": 14.399497524136677,
         "wall_range": [
@@ -3271,7 +3271,7 @@
       },
       {
         "workload": "octane-mandreel",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 1,
         "wall": 12.939633501577191,
         "wall_range": [
@@ -3288,7 +3288,7 @@
       },
       {
         "workload": "octane-mandreel",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 2,
         "wall": 12.835212190402672,
         "wall_range": [
@@ -3305,7 +3305,7 @@
       },
       {
         "workload": "octane-mandreel",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 4,
         "wall": 12.113213983480819,
         "wall_range": [
@@ -3322,7 +3322,7 @@
       },
       {
         "workload": "octane-mandreel",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 8,
         "wall": 13.083808076567948,
         "wall_range": [
@@ -3339,7 +3339,7 @@
       },
       {
         "workload": "tooling-typescript-transpile",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "threads": 1,
         "wall": 12.296818505972624,
         "wall_range": [
@@ -3356,7 +3356,7 @@
       },
       {
         "workload": "tooling-typescript-transpile",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 1,
         "wall": 10.93354130256921,
         "wall_range": [
@@ -3373,7 +3373,7 @@
       },
       {
         "workload": "tooling-typescript-transpile",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 2,
         "wall": 9.123898910009302,
         "wall_range": [
@@ -3390,7 +3390,7 @@
       },
       {
         "workload": "tooling-typescript-transpile",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 4,
         "wall": 8.67320498242043,
         "wall_range": [
@@ -3407,7 +3407,7 @@
       },
       {
         "workload": "tooling-typescript-transpile",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 8,
         "wall": 8.677213739603758,
         "wall_range": [
@@ -3838,7 +3838,7 @@
     "measurements": [
       {
         "recorded_utc": "2026-11-04T02:24:24.182193+00:00",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "workload": "page-youtube-base",
         "threads": 1,
         "repeat": "trunk1",
@@ -3851,7 +3851,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:24:34.284120+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-base",
         "threads": 1,
         "repeat": "trunk1",
@@ -3864,7 +3864,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:24:41.624140+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-base",
         "threads": 2,
         "repeat": "trunk1",
@@ -3877,7 +3877,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:24:48.400494+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-base",
         "threads": 4,
         "repeat": "trunk1",
@@ -3890,7 +3890,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:24:55.110580+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-base",
         "threads": 8,
         "repeat": "trunk1",
@@ -3903,7 +3903,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:25:04.648316+00:00",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "workload": "page-youtube-all",
         "threads": 1,
         "repeat": "trunk1",
@@ -3916,7 +3916,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:25:12.484851+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-all",
         "threads": 1,
         "repeat": "trunk1",
@@ -3929,7 +3929,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:25:19.341063+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-all",
         "threads": 4,
         "repeat": "trunk1",
@@ -3942,7 +3942,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:25:26.274147+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-all",
         "threads": 8,
         "repeat": "trunk1",
@@ -3955,7 +3955,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:25:33.595090+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-all",
         "threads": 2,
         "repeat": "trunk1",
@@ -3968,7 +3968,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:25:47.805211+00:00",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "workload": "octane-mandreel",
         "threads": 1,
         "repeat": "trunk1",
@@ -3981,7 +3981,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:26:00.677466+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "octane-mandreel",
         "threads": 1,
         "repeat": "trunk1",
@@ -3994,7 +3994,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:26:14.281852+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "octane-mandreel",
         "threads": 8,
         "repeat": "trunk1",
@@ -4007,7 +4007,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:26:28.647518+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "octane-mandreel",
         "threads": 2,
         "repeat": "trunk1",
@@ -4020,7 +4020,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:26:41.658603+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "octane-mandreel",
         "threads": 4,
         "repeat": "trunk1",
@@ -4033,7 +4033,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:26:54.044990+00:00",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "workload": "tooling-typescript-transpile",
         "threads": 1,
         "repeat": "trunk1",
@@ -4046,7 +4046,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:27:05.311020+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "tooling-typescript-transpile",
         "threads": 1,
         "repeat": "trunk1",
@@ -4059,7 +4059,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:27:14.274705+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "tooling-typescript-transpile",
         "threads": 2,
         "repeat": "trunk1",
@@ -4072,7 +4072,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:27:22.322449+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "tooling-typescript-transpile",
         "threads": 4,
         "repeat": "trunk1",
@@ -4085,7 +4085,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:27:30.006930+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "tooling-typescript-transpile",
         "threads": 8,
         "repeat": "trunk1",
@@ -4098,7 +4098,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:27:39.681555+00:00",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "workload": "page-youtube-base",
         "threads": 1,
         "repeat": "trunk2",
@@ -4111,7 +4111,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:27:48.498422+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-base",
         "threads": 1,
         "repeat": "trunk2",
@@ -4124,7 +4124,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:27:56.016242+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-base",
         "threads": 4,
         "repeat": "trunk2",
@@ -4137,7 +4137,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:28:03.142171+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-base",
         "threads": 8,
         "repeat": "trunk2",
@@ -4150,7 +4150,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:28:11.100335+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-base",
         "threads": 2,
         "repeat": "trunk2",
@@ -4163,7 +4163,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:28:20.812557+00:00",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "workload": "page-youtube-all",
         "threads": 1,
         "repeat": "trunk2",
@@ -4176,7 +4176,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:28:29.057585+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-all",
         "threads": 1,
         "repeat": "trunk2",
@@ -4189,7 +4189,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:28:35.720794+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-all",
         "threads": 8,
         "repeat": "trunk2",
@@ -4202,7 +4202,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:28:43.047150+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-all",
         "threads": 2,
         "repeat": "trunk2",
@@ -4215,7 +4215,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:28:49.725217+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-all",
         "threads": 4,
         "repeat": "trunk2",
@@ -4228,7 +4228,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:29:04.370521+00:00",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "workload": "octane-mandreel",
         "threads": 1,
         "repeat": "trunk2",
@@ -4241,7 +4241,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:29:17.425799+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "octane-mandreel",
         "threads": 1,
         "repeat": "trunk2",
@@ -4254,7 +4254,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:29:28.816010+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "octane-mandreel",
         "threads": 2,
         "repeat": "trunk2",
@@ -4267,7 +4267,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:29:40.101920+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "octane-mandreel",
         "threads": 4,
         "repeat": "trunk2",
@@ -4280,7 +4280,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:29:52.754344+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "octane-mandreel",
         "threads": 8,
         "repeat": "trunk2",
@@ -4293,7 +4293,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:30:05.035042+00:00",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "workload": "tooling-typescript-transpile",
         "threads": 1,
         "repeat": "trunk2",
@@ -4306,7 +4306,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:30:15.690235+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "tooling-typescript-transpile",
         "threads": 1,
         "repeat": "trunk2",
@@ -4319,7 +4319,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:30:25.054302+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "tooling-typescript-transpile",
         "threads": 4,
         "repeat": "trunk2",
@@ -4332,7 +4332,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:30:34.790547+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "tooling-typescript-transpile",
         "threads": 8,
         "repeat": "trunk2",
@@ -4345,7 +4345,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:30:44.143835+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "tooling-typescript-transpile",
         "threads": 2,
         "repeat": "trunk2",
@@ -4358,7 +4358,7 @@
       }
     ],
     "binaries": {
-      "target-release/release/ferroscript": {
+      "target-release/release/offscript": {
         "file_bytes": 85838368,
         "sha256": "c04427a8bbe2d1e5e4696474b583c765d06f9ab62f741b2749beb48680d50f6c",
         "sections": {
@@ -4368,7 +4368,7 @@
           ".bss": 19966372
         }
       },
-      "target-parallel-release/release/ferroscript": {
+      "target-parallel-release/release/offscript": {
         "file_bytes": 86708512,
         "sha256": "baef2293bc1295dbc8ccb316bbce8a866d58d0944f5066134411fe0bdf5c0c57",
         "sections": {
@@ -5409,7 +5409,7 @@
   "artifact_rechecks": [
     {
       "recorded_utc": "2026-11-04T01:54:30.563424+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 1,
       "repeat": "final-check",
@@ -5422,7 +5422,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:54:43.788571+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 2,
       "repeat": "final-check",
@@ -5435,7 +5435,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:54:55.940337+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 4,
       "repeat": "final-check",
@@ -5448,7 +5448,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:55:07.539084+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 8,
       "repeat": "final-check",
@@ -5461,7 +5461,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:55:22.297842+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 1,
       "repeat": "final-check",
@@ -5474,7 +5474,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:55:33.824258+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 2,
       "repeat": "final-check",
@@ -5487,7 +5487,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:55:43.908302+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 4,
       "repeat": "final-check",
@@ -5500,7 +5500,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:55:55.328693+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 8,
       "repeat": "final-check",
@@ -5513,7 +5513,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:56:10.626298+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 1,
       "repeat": "final-check",
@@ -5526,7 +5526,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:56:24.545062+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 2,
       "repeat": "final-check",
@@ -5539,7 +5539,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:56:38.002914+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 4,
       "repeat": "final-check",
@@ -5552,7 +5552,7 @@
     },
     {
       "recorded_utc": "2026-11-04T01:56:50.616320+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 8,
       "repeat": "final-check",
@@ -5565,7 +5565,7 @@
     },
     {
       "recorded_utc": "2026-11-04T02:06:41.563698+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 1,
       "repeat": "alias-final-check",
@@ -5578,7 +5578,7 @@
     },
     {
       "recorded_utc": "2026-11-04T02:06:49.366898+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 2,
       "repeat": "alias-final-check",
@@ -5591,7 +5591,7 @@
     },
     {
       "recorded_utc": "2026-11-04T02:06:56.388280+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 4,
       "repeat": "alias-final-check",
@@ -5604,7 +5604,7 @@
     },
     {
       "recorded_utc": "2026-11-04T02:07:03.119104+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-base",
       "threads": 8,
       "repeat": "alias-final-check",
@@ -5617,7 +5617,7 @@
     },
     {
       "recorded_utc": "2026-11-04T02:07:11.848990+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 1,
       "repeat": "alias-final-check",
@@ -5630,7 +5630,7 @@
     },
     {
       "recorded_utc": "2026-11-04T02:07:19.892958+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 2,
       "repeat": "alias-final-check",
@@ -5643,7 +5643,7 @@
     },
     {
       "recorded_utc": "2026-11-04T02:07:27.506179+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 4,
       "repeat": "alias-final-check",
@@ -5656,7 +5656,7 @@
     },
     {
       "recorded_utc": "2026-11-04T02:07:34.451270+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "page-youtube-all",
       "threads": 8,
       "repeat": "alias-final-check",
@@ -5669,7 +5669,7 @@
     },
     {
       "recorded_utc": "2026-11-04T02:07:48.031915+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 1,
       "repeat": "alias-final-check",
@@ -5682,7 +5682,7 @@
     },
     {
       "recorded_utc": "2026-11-04T02:08:00.600437+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 2,
       "repeat": "alias-final-check",
@@ -5695,7 +5695,7 @@
     },
     {
       "recorded_utc": "2026-11-04T02:08:14.393445+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 4,
       "repeat": "alias-final-check",
@@ -5708,7 +5708,7 @@
     },
     {
       "recorded_utc": "2026-11-04T02:08:27.659741+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "octane-mandreel",
       "threads": 8,
       "repeat": "alias-final-check",
@@ -5721,7 +5721,7 @@
     },
     {
       "recorded_utc": "2026-11-04T02:08:38.688240+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 1,
       "repeat": "alias-final-check",
@@ -5734,7 +5734,7 @@
     },
     {
       "recorded_utc": "2026-11-04T02:08:47.958713+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 2,
       "repeat": "alias-final-check",
@@ -5747,7 +5747,7 @@
     },
     {
       "recorded_utc": "2026-11-04T02:08:56.604175+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 4,
       "repeat": "alias-final-check",
@@ -5760,7 +5760,7 @@
     },
     {
       "recorded_utc": "2026-11-04T02:09:05.111731+00:00",
-      "binary": "target-parallel-release/release/ferroscript",
+      "binary": "target-parallel-release/release/offscript",
       "workload": "tooling-typescript-transpile",
       "threads": 8,
       "repeat": "alias-final-check",
@@ -5775,7 +5775,7 @@
   "gates": {
     "perf-gate-trunk.json": {
       "recorded_utc": "2026-11-04T02:26:23.573959+00:00",
-      "ferro_sha256": "baef2293bc1295dbc8ccb316bbce8a866d58d0944f5066134411fe0bdf5c0c57",
+      "offscript_sha256": "baef2293bc1295dbc8ccb316bbce8a866d58d0944f5066134411fe0bdf5c0c57",
       "repetitions": 1,
       "instruction_repetitions": 2,
       "cpus": "18,19",
@@ -5927,7 +5927,7 @@
         }
       },
       "reference": {
-        "ferro_sha256": "c04427a8bbe2d1e5e4696474b583c765d06f9ab62f741b2749beb48680d50f6c",
+        "offscript_sha256": "c04427a8bbe2d1e5e4696474b583c765d06f9ab62f741b2749beb48680d50f6c",
         "metrics": {
           "minimal": {
             "compile_seconds": 0.418663,
@@ -6313,7 +6313,7 @@
     },
     "perf-gate-trunk-copying.json": {
       "recorded_utc": "2026-11-04T02:28:38.298658+00:00",
-      "ferro_sha256": "baef2293bc1295dbc8ccb316bbce8a866d58d0944f5066134411fe0bdf5c0c57",
+      "offscript_sha256": "baef2293bc1295dbc8ccb316bbce8a866d58d0944f5066134411fe0bdf5c0c57",
       "repetitions": 1,
       "instruction_repetitions": 2,
       "cpus": "18,19",
@@ -6465,7 +6465,7 @@
         }
       },
       "reference": {
-        "ferro_sha256": "c04427a8bbe2d1e5e4696474b583c765d06f9ab62f741b2749beb48680d50f6c",
+        "offscript_sha256": "c04427a8bbe2d1e5e4696474b583c765d06f9ab62f741b2749beb48680d50f6c",
         "metrics": {
           "minimal": {
             "compile_seconds": 0.3857710000000214,
@@ -6855,7 +6855,7 @@
     "summary": [
       {
         "workload": "page-youtube-base",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "threads": 1,
         "wall": 9.651873862952925,
         "wall_range": [
@@ -6872,7 +6872,7 @@
       },
       {
         "workload": "page-youtube-base",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 1,
         "wall": 8.648673454998061,
         "wall_range": [
@@ -6889,7 +6889,7 @@
       },
       {
         "workload": "page-youtube-base",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 2,
         "wall": 7.997258531861007,
         "wall_range": [
@@ -6906,7 +6906,7 @@
       },
       {
         "workload": "page-youtube-base",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 4,
         "wall": 6.7265606574947014,
         "wall_range": [
@@ -6923,7 +6923,7 @@
       },
       {
         "workload": "page-youtube-base",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 8,
         "wall": 7.304180989507586,
         "wall_range": [
@@ -6940,7 +6940,7 @@
       },
       {
         "workload": "page-youtube-all",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "threads": 1,
         "wall": 10.017247740994208,
         "wall_range": [
@@ -6957,7 +6957,7 @@
       },
       {
         "workload": "page-youtube-all",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 1,
         "wall": 8.905114717432298,
         "wall_range": [
@@ -6974,7 +6974,7 @@
       },
       {
         "workload": "page-youtube-all",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 2,
         "wall": 7.822212599567138,
         "wall_range": [
@@ -6991,7 +6991,7 @@
       },
       {
         "workload": "page-youtube-all",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 4,
         "wall": 7.378035826492123,
         "wall_range": [
@@ -7008,7 +7008,7 @@
       },
       {
         "workload": "page-youtube-all",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 8,
         "wall": 7.193943244405091,
         "wall_range": [
@@ -7025,7 +7025,7 @@
       },
       {
         "workload": "octane-mandreel",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "threads": 1,
         "wall": 14.7165777644841,
         "wall_range": [
@@ -7042,7 +7042,7 @@
       },
       {
         "workload": "octane-mandreel",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 1,
         "wall": 12.8513948059408,
         "wall_range": [
@@ -7059,7 +7059,7 @@
       },
       {
         "workload": "octane-mandreel",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 2,
         "wall": 12.04557952657342,
         "wall_range": [
@@ -7076,7 +7076,7 @@
       },
       {
         "workload": "octane-mandreel",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 4,
         "wall": 11.780952221015468,
         "wall_range": [
@@ -7093,7 +7093,7 @@
       },
       {
         "workload": "octane-mandreel",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 8,
         "wall": 10.953716421034187,
         "wall_range": [
@@ -7110,7 +7110,7 @@
       },
       {
         "workload": "tooling-typescript-transpile",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "threads": 1,
         "wall": 11.266543188481592,
         "wall_range": [
@@ -7127,7 +7127,7 @@
       },
       {
         "workload": "tooling-typescript-transpile",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 1,
         "wall": 9.041379958158359,
         "wall_range": [
@@ -7144,7 +7144,7 @@
       },
       {
         "workload": "tooling-typescript-transpile",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 2,
         "wall": 8.215319689479657,
         "wall_range": [
@@ -7161,7 +7161,7 @@
       },
       {
         "workload": "tooling-typescript-transpile",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 4,
         "wall": 7.7921626780880615,
         "wall_range": [
@@ -7178,7 +7178,7 @@
       },
       {
         "workload": "tooling-typescript-transpile",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "threads": 8,
         "wall": 7.3922615150222555,
         "wall_range": [
@@ -7609,7 +7609,7 @@
     "measurements": [
       {
         "recorded_utc": "2026-11-04T02:58:34.122710+00:00",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "workload": "page-youtube-base",
         "threads": 1,
         "repeat": "handoff1",
@@ -7622,7 +7622,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:58:43.044140+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-base",
         "threads": 1,
         "repeat": "handoff1",
@@ -7635,7 +7635,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:58:50.644582+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-base",
         "threads": 2,
         "repeat": "handoff1",
@@ -7648,7 +7648,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:58:57.156012+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-base",
         "threads": 4,
         "repeat": "handoff1",
@@ -7661,7 +7661,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:59:04.211959+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-base",
         "threads": 8,
         "repeat": "handoff1",
@@ -7674,7 +7674,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:59:14.350065+00:00",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "workload": "page-youtube-all",
         "threads": 1,
         "repeat": "handoff1",
@@ -7687,7 +7687,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:59:23.823009+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-all",
         "threads": 1,
         "repeat": "handoff1",
@@ -7700,7 +7700,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:59:31.485837+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-all",
         "threads": 4,
         "repeat": "handoff1",
@@ -7713,7 +7713,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:59:38.809165+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-all",
         "threads": 8,
         "repeat": "handoff1",
@@ -7726,7 +7726,7 @@
       },
       {
         "recorded_utc": "2026-11-04T02:59:46.644021+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-all",
         "threads": 2,
         "repeat": "handoff1",
@@ -7739,7 +7739,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:00:01.626595+00:00",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "workload": "octane-mandreel",
         "threads": 1,
         "repeat": "handoff1",
@@ -7752,7 +7752,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:00:14.490700+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "octane-mandreel",
         "threads": 1,
         "repeat": "handoff1",
@@ -7765,7 +7765,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:00:25.716577+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "octane-mandreel",
         "threads": 8,
         "repeat": "handoff1",
@@ -7778,7 +7778,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:00:37.714765+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "octane-mandreel",
         "threads": 2,
         "repeat": "handoff1",
@@ -7791,7 +7791,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:00:49.812496+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "octane-mandreel",
         "threads": 4,
         "repeat": "handoff1",
@@ -7804,7 +7804,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:01:02.812991+00:00",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "workload": "tooling-typescript-transpile",
         "threads": 1,
         "repeat": "handoff1",
@@ -7817,7 +7817,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:01:12.892877+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "tooling-typescript-transpile",
         "threads": 1,
         "repeat": "handoff1",
@@ -7830,7 +7830,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:01:22.127970+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "tooling-typescript-transpile",
         "threads": 2,
         "repeat": "handoff1",
@@ -7843,7 +7843,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:01:30.912682+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "tooling-typescript-transpile",
         "threads": 4,
         "repeat": "handoff1",
@@ -7856,7 +7856,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:01:39.161623+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "tooling-typescript-transpile",
         "threads": 8,
         "repeat": "handoff1",
@@ -7869,7 +7869,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:01:48.677359+00:00",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "workload": "page-youtube-base",
         "threads": 1,
         "repeat": "handoff2",
@@ -7882,7 +7882,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:01:57.115797+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-base",
         "threads": 1,
         "repeat": "handoff2",
@@ -7895,7 +7895,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:02:04.122231+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-base",
         "threads": 4,
         "repeat": "handoff2",
@@ -7908,7 +7908,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:02:11.732837+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-base",
         "threads": 8,
         "repeat": "handoff2",
@@ -7921,7 +7921,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:02:20.216355+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-base",
         "threads": 2,
         "repeat": "handoff2",
@@ -7934,7 +7934,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:02:30.175325+00:00",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "workload": "page-youtube-all",
         "threads": 1,
         "repeat": "handoff2",
@@ -7947,7 +7947,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:02:38.564753+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-all",
         "threads": 1,
         "repeat": "handoff2",
@@ -7960,7 +7960,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:02:45.723714+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-all",
         "threads": 8,
         "repeat": "handoff2",
@@ -7973,7 +7973,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:02:53.593253+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-all",
         "threads": 2,
         "repeat": "handoff2",
@@ -7986,7 +7986,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:03:00.761718+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "page-youtube-all",
         "threads": 4,
         "repeat": "handoff2",
@@ -7999,7 +7999,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:03:15.271987+00:00",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "workload": "octane-mandreel",
         "threads": 1,
         "repeat": "handoff2",
@@ -8012,7 +8012,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:03:28.153072+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "octane-mandreel",
         "threads": 1,
         "repeat": "handoff2",
@@ -8025,7 +8025,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:03:40.336192+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "octane-mandreel",
         "threads": 2,
         "repeat": "handoff2",
@@ -8038,7 +8038,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:03:51.858656+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "octane-mandreel",
         "threads": 4,
         "repeat": "handoff2",
@@ -8051,7 +8051,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:04:02.633234+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "octane-mandreel",
         "threads": 8,
         "repeat": "handoff2",
@@ -8064,7 +8064,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:04:12.226098+00:00",
-        "binary": "target-release/release/ferroscript",
+        "binary": "target-release/release/offscript",
         "workload": "tooling-typescript-transpile",
         "threads": 1,
         "repeat": "handoff2",
@@ -8077,7 +8077,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:04:20.273265+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "tooling-typescript-transpile",
         "threads": 1,
         "repeat": "handoff2",
@@ -8090,7 +8090,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:04:27.137047+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "tooling-typescript-transpile",
         "threads": 4,
         "repeat": "handoff2",
@@ -8103,7 +8103,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:04:33.739040+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "tooling-typescript-transpile",
         "threads": 8,
         "repeat": "handoff2",
@@ -8116,7 +8116,7 @@
       },
       {
         "recorded_utc": "2026-11-04T03:04:40.997834+00:00",
-        "binary": "target-parallel-release/release/ferroscript",
+        "binary": "target-parallel-release/release/offscript",
         "workload": "tooling-typescript-transpile",
         "threads": 2,
         "repeat": "handoff2",
@@ -8129,7 +8129,7 @@
       }
     ],
     "binaries": {
-      "target-release/release/ferroscript": {
+      "target-release/release/offscript": {
         "file_bytes": 85838368,
         "sha256": "c04427a8bbe2d1e5e4696474b583c765d06f9ab62f741b2749beb48680d50f6c",
         "sections": {
@@ -8139,7 +8139,7 @@
           ".bss": 19966372
         }
       },
-      "target-parallel-release/release/ferroscript": {
+      "target-parallel-release/release/offscript": {
         "file_bytes": 86734184,
         "sha256": "915b9f09b8c19a8d96540cd4fa3ae8bb471f6568fa2db9174c8ac7e4c44e193c",
         "sections": {
@@ -8154,7 +8154,7 @@
   "handoff_gates": {
     "perf-gate-handoff.json": {
       "recorded_utc": "2026-11-04T03:00:41.111246+00:00",
-      "ferro_sha256": "915b9f09b8c19a8d96540cd4fa3ae8bb471f6568fa2db9174c8ac7e4c44e193c",
+      "offscript_sha256": "915b9f09b8c19a8d96540cd4fa3ae8bb471f6568fa2db9174c8ac7e4c44e193c",
       "repetitions": 1,
       "instruction_repetitions": 2,
       "cpus": "18,19",
@@ -8306,7 +8306,7 @@
         }
       },
       "reference": {
-        "ferro_sha256": "c04427a8bbe2d1e5e4696474b583c765d06f9ab62f741b2749beb48680d50f6c",
+        "offscript_sha256": "c04427a8bbe2d1e5e4696474b583c765d06f9ab62f741b2749beb48680d50f6c",
         "metrics": {
           "minimal": {
             "compile_seconds": 0.3618129999999999,
@@ -8692,7 +8692,7 @@
     },
     "perf-gate-handoff-copying.json": {
       "recorded_utc": "2026-11-04T03:02:56.273962+00:00",
-      "ferro_sha256": "915b9f09b8c19a8d96540cd4fa3ae8bb471f6568fa2db9174c8ac7e4c44e193c",
+      "offscript_sha256": "915b9f09b8c19a8d96540cd4fa3ae8bb471f6568fa2db9174c8ac7e4c44e193c",
       "repetitions": 1,
       "instruction_repetitions": 2,
       "cpus": "18,19",
@@ -8844,7 +8844,7 @@
         }
       },
       "reference": {
-        "ferro_sha256": "c04427a8bbe2d1e5e4696474b583c765d06f9ab62f741b2749beb48680d50f6c",
+        "offscript_sha256": "c04427a8bbe2d1e5e4696474b583c765d06f9ab62f741b2749beb48680d50f6c",
         "metrics": {
           "minimal": {
             "compile_seconds": 0.3744620000000083,
@@ -9230,7 +9230,7 @@
     },
     "perf-gate-handoff-strict-default.json": {
       "recorded_utc": "2026-11-04T03:10:21.490617+00:00",
-      "ferro_sha256": "915b9f09b8c19a8d96540cd4fa3ae8bb471f6568fa2db9174c8ac7e4c44e193c",
+      "offscript_sha256": "915b9f09b8c19a8d96540cd4fa3ae8bb471f6568fa2db9174c8ac7e4c44e193c",
       "repetitions": 3,
       "instruction_repetitions": 2,
       "cpus": "18,19",
@@ -9394,7 +9394,7 @@
         }
       },
       "reference": {
-        "ferro_sha256": "c04427a8bbe2d1e5e4696474b583c765d06f9ab62f741b2749beb48680d50f6c",
+        "offscript_sha256": "c04427a8bbe2d1e5e4696474b583c765d06f9ab62f741b2749beb48680d50f6c",
         "metrics": {
           "minimal": {
             "compile_seconds": 0.346747,
@@ -9794,7 +9794,7 @@
   "gate_history": {
     "perf-gate-alias-copying.json": {
       "recorded_utc": "2026-11-04T02:11:01.932384+00:00",
-      "ferro_sha256": "62c309caaf8f5b4a7d6e4ed8dec1c8b68beb416a7f492b617a8299e36fc91c54",
+      "offscript_sha256": "62c309caaf8f5b4a7d6e4ed8dec1c8b68beb416a7f492b617a8299e36fc91c54",
       "comparison": [
         {
           "metric": "string-append.scaling",
@@ -10038,7 +10038,7 @@
     },
     "perf-gate-alias.json": {
       "recorded_utc": "2026-11-04T02:08:47.631355+00:00",
-      "ferro_sha256": "62c309caaf8f5b4a7d6e4ed8dec1c8b68beb416a7f492b617a8299e36fc91c54",
+      "offscript_sha256": "62c309caaf8f5b4a7d6e4ed8dec1c8b68beb416a7f492b617a8299e36fc91c54",
       "comparison": [
         {
           "metric": "string-append.scaling",
@@ -10282,7 +10282,7 @@
     },
     "perf-gate-copying.json": {
       "recorded_utc": "2026-11-04T01:30:52.771636+00:00",
-      "ferro_sha256": "fe647b6e2415c21478b797391b9ca6740d4ef4ea3c496dce4f3c0e7c7c1b38e0",
+      "offscript_sha256": "fe647b6e2415c21478b797391b9ca6740d4ef4ea3c496dce4f3c0e7c7c1b38e0",
       "comparison": [
         {
           "metric": "string-append.scaling",
@@ -10526,7 +10526,7 @@
     },
     "perf-gate-final-copying-retry.json": {
       "recorded_utc": "2026-11-04T01:56:48.763852+00:00",
-      "ferro_sha256": "094444965550d95dde1eeca62c7151e259f2751993973505cde706a0a5af36fa",
+      "offscript_sha256": "094444965550d95dde1eeca62c7151e259f2751993973505cde706a0a5af36fa",
       "comparison": [
         {
           "metric": "string-append.scaling",
@@ -10770,7 +10770,7 @@
     },
     "perf-gate-final-copying.json": {
       "recorded_utc": "2026-11-04T01:50:43.025657+00:00",
-      "ferro_sha256": "094444965550d95dde1eeca62c7151e259f2751993973505cde706a0a5af36fa",
+      "offscript_sha256": "094444965550d95dde1eeca62c7151e259f2751993973505cde706a0a5af36fa",
       "comparison": [
         {
           "metric": "string-append.scaling",
@@ -11014,7 +11014,7 @@
     },
     "perf-gate-final.json": {
       "recorded_utc": "2026-11-04T01:48:27.365685+00:00",
-      "ferro_sha256": "094444965550d95dde1eeca62c7151e259f2751993973505cde706a0a5af36fa",
+      "offscript_sha256": "094444965550d95dde1eeca62c7151e259f2751993973505cde706a0a5af36fa",
       "comparison": [
         {
           "metric": "string-append.scaling",
@@ -11258,7 +11258,7 @@
     },
     "perf-gate-retry.json": {
       "recorded_utc": "2026-11-04T01:22:56.021755+00:00",
-      "ferro_sha256": "fe647b6e2415c21478b797391b9ca6740d4ef4ea3c496dce4f3c0e7c7c1b38e0",
+      "offscript_sha256": "fe647b6e2415c21478b797391b9ca6740d4ef4ea3c496dce4f3c0e7c7c1b38e0",
       "comparison": [
         {
           "metric": "string-append.scaling",
@@ -11502,7 +11502,7 @@
     },
     "perf-gate-strict.json": {
       "recorded_utc": "2026-11-04T01:26:45.729128+00:00",
-      "ferro_sha256": "fe647b6e2415c21478b797391b9ca6740d4ef4ea3c496dce4f3c0e7c7c1b38e0",
+      "offscript_sha256": "fe647b6e2415c21478b797391b9ca6740d4ef4ea3c496dce4f3c0e7c7c1b38e0",
       "comparison": [
         {
           "metric": "string-append.scaling",
@@ -11746,7 +11746,7 @@
     },
     "perf-gate.json": {
       "recorded_utc": "2026-11-04T01:15:25.901282+00:00",
-      "ferro_sha256": "fe647b6e2415c21478b797391b9ca6740d4ef4ea3c496dce4f3c0e7c7c1b38e0",
+      "offscript_sha256": "fe647b6e2415c21478b797391b9ca6740d4ef4ea3c496dce4f3c0e7c7c1b38e0",
       "comparison": [
         {
           "metric": "string-append.scaling",
@@ -11990,13 +11990,13 @@
     }
   },
   "gate_commands": {
-    "selected_tests": "FERROSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline --test retained --test buffers --test modules --test cli --test benchmark",
+    "selected_tests": "OFFSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline --test retained --test buffers --test modules --test cli --test benchmark",
     "test262_unoptimized": "scripts/agent-test262.sh --sample-per-group 1",
-    "test262_shipping": "FERROSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh --sample-per-group 1",
-    "release": "CARGO_TARGET_DIR=\"$PWD/target-parallel-release\" CARGO_BUILD_JOBS=4 taskset -c 0,1,4,5 scripts/cargo.sh build --release --bin ferroscript",
-    "zoo_required": "python3 scripts/perf-gate.py --ferro target-parallel-release/release/ferroscript --reference target-release/release/ferroscript --cpus 18,19 --repetitions 1",
-    "zoo_copying_control": "FERROSCRIPT_GC=copying python3 scripts/perf-gate.py --ferro target-parallel-release/release/ferroscript --reference target-release/release/ferroscript --cpus 18,19 --repetitions 1 --score-budget .05 --identical-score-budget .05 --compile-budget .15",
-    "zoo_strict_default": "python3 scripts/perf-gate.py --ferro target-parallel-release/release/ferroscript --reference target-release/release/ferroscript --cpus 18,19 --repetitions 3 --score-budget .05 --identical-score-budget .05 --compile-budget .15"
+    "test262_shipping": "OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh --sample-per-group 1",
+    "release": "CARGO_TARGET_DIR=\"$PWD/target-parallel-release\" CARGO_BUILD_JOBS=4 taskset -c 0,1,4,5 scripts/cargo.sh build --release --bin offscript",
+    "zoo_required": "python3 scripts/perf-gate.py --offscript target-parallel-release/release/offscript --reference target-release/release/offscript --cpus 18,19 --repetitions 1",
+    "zoo_copying_control": "OFFSCRIPT_GC=copying python3 scripts/perf-gate.py --offscript target-parallel-release/release/offscript --reference target-release/release/offscript --cpus 18,19 --repetitions 1 --score-budget .05 --identical-score-budget .05 --compile-budget .15",
+    "zoo_strict_default": "python3 scripts/perf-gate.py --offscript target-parallel-release/release/offscript --reference target-release/release/offscript --cpus 18,19 --repetitions 3 --score-budget .05 --identical-score-budget .05 --compile-budget .15"
   },
   "validation": {
     "tested_source_revision": "029f7ae9e83b71d952b85492a7d1f2dd23a62b5d",

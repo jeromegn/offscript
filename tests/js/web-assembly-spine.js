@@ -66,7 +66,7 @@ caught(RangeError,function(){e.memory.grow(1)});
 assert(e.global.value===7,'initial global');e.global.value=45;assert(e.globalValue()===45&&e.global.valueOf()===45,'mutable global');
 assert(e.table.length===1&&e.table.get(0)===e.add,'table function identity');e.table.set(0,e.alias);
 console.log('global/table',e.global.value,e.indirect(5,6));
-// Do not use WeakRef here: Ferroscript's current WeakRef conservatively keeps
+// Do not use WeakRef here: Offscript's current WeakRef conservatively keeps
 // targets alive. After this closure, the Wasm global is the only live root.
 (function(){var heldObject={answer:42};heldObject.self=heldObject;e.hold(heldObject);assert(e.held()===heldObject,'externref identity before collection')})();
 e.collect();var object=e.held();assert(object.self===object&&object.answer===42,'externref global survives moving GC');

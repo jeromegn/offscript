@@ -1,7 +1,7 @@
 {
   "group": "octane",
   "description": "Octane Typescript: the TypeScript 0.8 compiler type-checking and emitting 1.2 MB of its own source, one compile per iteration",
-  "notes": "shim.js declares `require` so the compiler's I/O host probe (typeof require / ActiveXObject) is the same on every engine. Self-validating (output checksum and 192/193 parse errors). tearDownTypescript nulls compiler_input, so TearDown only runs from check(). Ferroscript (authoring run, one attempt): compile 2.1 s cpu, 307 MiB, 4.1 MB unit; 1 iteration 4.6 s, peak RSS 468 MiB; QuickJS 1.8-2.7 s; V8 0.4-0.8 s.",
+  "notes": "shim.js declares `require` so the compiler's I/O host probe (typeof require / ActiveXObject) is the same on every engine. Self-validating (output checksum and 192/193 parse errors). tearDownTypescript nulls compiler_input, so TearDown only runs from check(). Offscript (authoring run, one attempt): compile 2.1 s cpu, 307 MiB, 4.1 MB unit; 1 iteration 4.6 s, peak RSS 468 MiB; QuickJS 1.8-2.7 s; V8 0.4-0.8 s.",
   "iterations": 1,
   "iterations_quick": 1,
   "timeout": 900,

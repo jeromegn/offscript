@@ -61,8 +61,8 @@ pub(crate) fn run(
     case: impl Fn(&Path, &str) -> Result<()> + Sync,
 ) -> Result<()> {
     let start = Instant::now();
-    let filter = std::env::var("FERROSCRIPT_HOST_CORPUS_FILTER").unwrap_or_default();
-    let directory = std::env::var_os("FERROSCRIPT_HOST_CORPUS_DIR")
+    let filter = std::env::var("OFFSCRIPT_HOST_CORPUS_FILTER").unwrap_or_default();
+    let directory = std::env::var_os("OFFSCRIPT_HOST_CORPUS_DIR")
         .map_or_else(|| PathBuf::from("tests/js"), PathBuf::from);
     let mut paths = std::fs::read_dir(&directory)?
         .map(|p| Ok(p?.path()))
@@ -83,14 +83,14 @@ pub(crate) fn run(
             false
         }
     });
-    let workers = std::env::var("FERROSCRIPT_HOST_CORPUS_THREADS")
+    let workers = std::env::var("OFFSCRIPT_HOST_CORPUS_THREADS")
         .map_or(Ok(default_workers), |s| s.parse::<usize>())?;
     ensure!((1..=12).contains(&workers), "select 1 to 12 corpus threads");
     let next = AtomicUsize::new(0);
     let failures = AtomicUsize::new(0);
     std::thread::scope(|scope| -> Result<()> {
         for _ in 0..workers.min(paths.len()) {
-            ferroscript::guest_thread_builder()
+            offscript::guest_thread_builder()
                 .stack_size(16 << 20)
                 .spawn_scoped(scope, || {
                     while let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
@@ -115,7 +115,7 @@ pub(crate) fn run(
         }
         Ok(())
     })?;
-    let (_, _, peak) = ferroscript::load_timings::resident();
+    let (_, _, peak) = offscript::load_timings::resident();
     let failures = failures.into_inner();
     eprintln!(
         "{label}: scripts={} skipped={} failures={} elapsed={:.2}s peak_rss={} KiB",
@@ -227,16 +227,16 @@ impl Findings {
 
     pub(crate) fn check(self, suite: &str) -> Result<()> {
         use std::collections::BTreeSet;
-        let threshold = std::env::var("FERROSCRIPT_TIER_THRESHOLD")
-            .context("set FERROSCRIPT_TIER_THRESHOLD")?;
+        let threshold = std::env::var("OFFSCRIPT_TIER_THRESHOLD")
+            .context("set OFFSCRIPT_TIER_THRESHOLD")?;
         ensure!(
             threshold == "inf" || threshold.parse::<u32>().is_ok(),
             "invalid corpus threshold"
         );
         let path = PathBuf::from(format!("tests/host-corpus/{suite}-{threshold}.tsv"));
-        let filter = std::env::var("FERROSCRIPT_HOST_CORPUS_FILTER").unwrap_or_default();
-        let external = std::env::var_os("FERROSCRIPT_HOST_CORPUS_DIR").is_some();
-        let rewrite = std::env::var("FERROSCRIPT_HOST_CORPUS_REWRITE").as_deref() == Ok("1");
+        let filter = std::env::var("OFFSCRIPT_HOST_CORPUS_FILTER").unwrap_or_default();
+        let external = std::env::var_os("OFFSCRIPT_HOST_CORPUS_DIR").is_some();
+        let rewrite = std::env::var("OFFSCRIPT_HOST_CORPUS_REWRITE").as_deref() == Ok("1");
         ensure!(
             !rewrite || (!external && filter.is_empty()),
             "inventory updates require the full tests/js corpus"

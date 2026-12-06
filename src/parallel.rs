@@ -15,13 +15,13 @@ pub fn set_compiler_threads(count: usize) {
 }
 
 /// The configured JS-to-Wasm worker budget. The default is the CPU affinity
-/// count, capped at four; FERROSCRIPT_COMPILER_THREADS overrides the default.
+/// count, capped at four; OFFSCRIPT_COMPILER_THREADS overrides the default.
 pub fn compiler_threads() -> usize {
     let configured = THREADS.load(Ordering::Relaxed);
     if configured != 0 {
         return configured;
     }
-    std::env::var("FERROSCRIPT_COMPILER_THREADS")
+    std::env::var("OFFSCRIPT_COMPILER_THREADS")
         .ok()
         .and_then(|n| n.parse::<usize>().ok())
         .filter(|n| *n != 0)
@@ -236,7 +236,7 @@ fn map_init_stack<T: Send, U: Send, S>(
         for _ in 0..count {
             let (jobs, work, init) = (&jobs, &work, &init);
             let handle = std::thread::Builder::new()
-                .name("ferro-pass".into())
+                .name("offscript-pass".into())
                 .stack_size(stack_size)
                 .spawn_scoped(scope, move || {
                     let mut state = init();

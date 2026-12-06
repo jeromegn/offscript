@@ -18,7 +18,7 @@ to 20/20 passing variants. The fixed core and Annex B sample remained at
 462/559 passes with no status changes; it is a regression check, not overall
 ECMAScript coverage.
 
-A Ferro-only guest-timed probe used precompiled Wasm, two warmups and three
+A Offscript-only guest-timed probe used precompiled Wasm, two warmups and three
 alternating measured pairs. An existing 50,000-call `Math.sqrt` workload had
 matching checksums and measured 31–32 ms on both versions. Candidate-only
 small, large, cancellation and wide-exponent sums all produced expected results

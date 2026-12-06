@@ -3,7 +3,7 @@
 //! `Table` is to WebAssembly tables what `LinearMemory` is to WebAssembly linear memories.
 
 use crate::prelude::*;
-use crate::runtime::ferroscript_quota::ResourceCharge;
+use crate::runtime::offscript_quota::ResourceCharge;
 use crate::runtime::store::StoreResourceLimiter;
 use crate::runtime::vm::stack_switching::VMContObj;
 use crate::runtime::vm::vmcontext::{VMFuncRef, VMTableDefinition};
@@ -134,7 +134,7 @@ impl From<StaticContTable> for StaticTable {
 }
 
 pub struct StaticFuncTable {
-    ferroscript_quota: Option<ResourceCharge>,
+    offscript_quota: Option<ResourceCharge>,
     /// Where data for this table is stored. The length of this list is the
     /// maximum size of the table.
     data: SendSyncPtr<[FuncTableElem]>,
@@ -145,7 +145,7 @@ pub struct StaticFuncTable {
 }
 
 pub struct StaticGcRefTable {
-    ferroscript_quota: Option<ResourceCharge>,
+    offscript_quota: Option<ResourceCharge>,
     /// Where data for this table is stored. The length of this list is the
     /// maximum size of the table.
     data: SendSyncPtr<[Option<VMGcRef>]>,
@@ -154,7 +154,7 @@ pub struct StaticGcRefTable {
 }
 
 pub struct StaticContTable {
-    ferroscript_quota: Option<ResourceCharge>,
+    offscript_quota: Option<ResourceCharge>,
     /// Where data for this table is stored. The length of this list is the
     /// maximum size of the table.
     data: SendSyncPtr<[ContTableElem]>,
@@ -187,7 +187,7 @@ impl From<DynamicContTable> for DynamicTable {
 }
 
 pub struct DynamicFuncTable {
-    ferroscript_quota: Option<ResourceCharge>,
+    offscript_quota: Option<ResourceCharge>,
     /// Dynamically managed storage space for this table. The length of this
     /// vector is the current size of the table.
     elements: TryVec<FuncTableElem>,
@@ -198,7 +198,7 @@ pub struct DynamicFuncTable {
 }
 
 pub struct DynamicGcRefTable {
-    ferroscript_quota: Option<ResourceCharge>,
+    offscript_quota: Option<ResourceCharge>,
     /// Dynamically managed storage space for this table. The length of this
     /// vector is the current size of the table.
     elements: TryVec<Option<VMGcRef>>,
@@ -207,7 +207,7 @@ pub struct DynamicGcRefTable {
 }
 
 pub struct DynamicContTable {
-    ferroscript_quota: Option<ResourceCharge>,
+    offscript_quota: Option<ResourceCharge>,
     /// Dynamically managed storage space for this table. The length of this
     /// vector is the current size of the table.
     elements: TryVec<ContTableElem>,
@@ -344,20 +344,20 @@ impl Table {
         let quota = ResourceCharge::allocate(1,minimum)?;
         match wasm_to_table_type(ty.ref_type) {
             TableElementType::Func => Ok(Self::from(DynamicFuncTable {
-                ferroscript_quota: quota,
+                offscript_quota: quota,
                 elements: unsafe { alloc_dynamic_table_elements(minimum)? },
                 maximum,
                 lazy_init: tunables.table_lazy_init,
             })),
             TableElementType::GcRef => Ok(Self::from(DynamicGcRefTable {
-                ferroscript_quota: quota,
+                offscript_quota: quota,
                 elements: unsafe { alloc_dynamic_table_elements(minimum)? },
                 maximum,
             })),
             TableElementType::Cont => {
                 let mut elements = TryVec::new();
                 elements.resize_with(minimum, || None)?;
-                Ok(Self::from(DynamicContTable { ferroscript_quota: quota, elements, maximum }))
+                Ok(Self::from(DynamicContTable { offscript_quota: quota, elements, maximum }))
             }
         }
     }
@@ -396,7 +396,7 @@ impl Table {
                     cmp::min(len, max),
                 ));
                 Ok(Self::from(StaticFuncTable {
-                ferroscript_quota: quota,
+                offscript_quota: quota,
                     data,
                     size,
                     lazy_init: tunables.table_lazy_init,
@@ -422,7 +422,7 @@ impl Table {
                     data.as_non_null().cast::<Option<VMGcRef>>(),
                     cmp::min(len, max),
                 ));
-                Ok(Self::from(StaticGcRefTable { ferroscript_quota: quota, data, size }))
+                Ok(Self::from(StaticGcRefTable { offscript_quota: quota, data, size }))
             }
             TableElementType::Cont => {
                 let len = {
@@ -444,7 +444,7 @@ impl Table {
                     data.as_non_null().cast::<ContTableElem>(),
                     cmp::min(len, max),
                 ));
-                Ok(Self::from(StaticContTable { ferroscript_quota: quota, data, size }))
+                Ok(Self::from(StaticContTable { offscript_quota: quota, data, size }))
             }
         }
     }
@@ -610,14 +610,14 @@ impl Table {
         Ok(start..end)
     }
 
-    fn ferroscript_quota(&mut self)->Option<&mut ResourceCharge> {
+    fn offscript_quota(&mut self)->Option<&mut ResourceCharge> {
         match self {
-            Self::Static(StaticTable::Func(t))=>t.ferroscript_quota.as_mut(),
-            Self::Static(StaticTable::GcRef(t))=>t.ferroscript_quota.as_mut(),
-            Self::Static(StaticTable::Cont(t))=>t.ferroscript_quota.as_mut(),
-            Self::Dynamic(DynamicTable::Func(t))=>t.ferroscript_quota.as_mut(),
-            Self::Dynamic(DynamicTable::GcRef(t))=>t.ferroscript_quota.as_mut(),
-            Self::Dynamic(DynamicTable::Cont(t))=>t.ferroscript_quota.as_mut(),
+            Self::Static(StaticTable::Func(t))=>t.offscript_quota.as_mut(),
+            Self::Static(StaticTable::GcRef(t))=>t.offscript_quota.as_mut(),
+            Self::Static(StaticTable::Cont(t))=>t.offscript_quota.as_mut(),
+            Self::Dynamic(DynamicTable::Func(t))=>t.offscript_quota.as_mut(),
+            Self::Dynamic(DynamicTable::GcRef(t))=>t.offscript_quota.as_mut(),
+            Self::Dynamic(DynamicTable::Cont(t))=>t.offscript_quota.as_mut(),
         }
     }
 
@@ -692,7 +692,7 @@ impl Table {
             }
         }
 
-        let growth = match self.ferroscript_quota() {
+        let growth = match self.offscript_quota() {
             Some(quota)=>match quota.grow(new_size) {Ok(g)=>Some(g),Err(_)=>return Ok(None)},None=>None,
         };
 
@@ -735,7 +735,7 @@ impl Table {
             }
         }
 
-        if let Some(growth)=growth {self.ferroscript_quota().unwrap().commit(growth);}
+        if let Some(growth)=growth {self.offscript_quota().unwrap().commit(growth);}
         Ok(Some(old_size))
     }
 
@@ -1000,7 +1000,7 @@ impl Table {
 impl Default for Table {
     fn default() -> Self {
         Self::from(StaticFuncTable {
-                ferroscript_quota: None,
+                offscript_quota: None,
             data: SendSyncPtr::new(NonNull::from(&mut [])),
             size: 0,
             lazy_init: false,

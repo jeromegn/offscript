@@ -1037,161 +1037,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
-name = "ferroscript"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "brotli",
- "bytes",
- "compact_str",
- "ferroscript-crypto-host",
- "ferroscript-interner",
- "ferroscript-intl-host",
- "ferroscript-preparation-buffer",
- "flate2",
- "foldhash 0.2.0",
- "hashbrown 0.17.1",
- "http-body-util",
- "hyper",
- "hyper-util",
- "jawsm",
- "jiff",
- "libc",
- "libm",
- "log",
- "num-bigint 0.4.8",
- "oxc_allocator",
- "oxc_ast",
- "oxc_ast_visit",
- "oxc_diagnostics",
- "oxc_parser",
- "oxc_semantic",
- "oxc_span",
- "oxc_syntax",
- "postcard",
- "rand 0.8.8",
- "rayon",
- "reqwest",
- "rquickjs",
- "rustix",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tarnik-ast",
- "tikv-jemalloc-sys",
- "tikv-jemallocator",
- "tokio",
- "tsrs_ast",
- "tsrs_checker",
- "tsrs_compiler",
- "tsrs_core",
- "tsrs_parser",
- "tsrs_scanner",
- "tsrs_tsoptions",
- "tsrs_vfs",
- "wasm-encoder 0.262.0",
- "wasmparser 0.261.0",
- "wasmparser 0.262.0",
- "wasmprinter",
- "wasmtime",
- "wasmtime-environ",
- "wast 262.0.0",
- "wat",
- "zstd",
-]
-
-[[package]]
-name = "ferroscript-crypto-host"
-version = "0.1.0"
-dependencies = [
- "aes",
- "aes-gcm",
- "aes-kw",
- "base64ct",
- "cbc",
- "ctr",
- "ed25519-dalek",
- "getrandom 0.4.3",
- "hkdf 0.12.4",
- "hmac 0.12.1",
- "p256",
- "p384",
- "p521",
- "pbkdf2",
- "pkcs8",
- "rsa",
- "sec1",
- "serde",
- "serde_json",
- "sha1 0.10.7",
- "sha1 0.11.0",
- "sha2 0.10.9",
- "sha2 0.11.1",
- "wasmtime",
- "x25519-dalek",
- "zeroize",
-]
-
-[[package]]
-name = "ferroscript-interner"
-version = "0.1.0"
-dependencies = [
- "hashbrown 0.15.5",
- "phf 0.11.3",
- "rustc-hash",
-]
-
-[[package]]
-name = "ferroscript-intl-host"
-version = "0.1.0"
-dependencies = [
- "icu_calendar",
- "icu_calendar_data",
- "icu_casemap",
- "icu_casemap_data",
- "icu_collator",
- "icu_collator_data",
- "icu_collections",
- "icu_datetime",
- "icu_datetime_data",
- "icu_decimal",
- "icu_decimal_data",
- "icu_experimental",
- "icu_experimental_data",
- "icu_list",
- "icu_list_data",
- "icu_locale",
- "icu_locale_core",
- "icu_locale_data",
- "icu_locale_fallback",
- "icu_normalizer",
- "icu_normalizer_data",
- "icu_pattern",
- "icu_plurals",
- "icu_plurals_data",
- "icu_properties",
- "icu_properties_data",
- "icu_provider",
- "icu_segmenter",
- "icu_segmenter_data",
- "icu_time",
- "icu_time_data",
- "jiff",
- "postcard",
- "serde",
- "yoke",
- "zerotrie",
- "zerovec",
-]
-
-[[package]]
-name = "ferroscript-preparation-buffer"
-version = "0.1.0"
-dependencies = [
- "allocator-api2",
-]
-
-[[package]]
 name = "ff"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2229,9 +2074,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytemuck",
- "ferroscript-interner",
  "lazy_static",
  "num-bigint 0.4.8",
+ "offscript-interner",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",
@@ -2527,6 +2372,161 @@ dependencies = [
 ]
 
 [[package]]
+name = "offscript"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "brotli",
+ "bytes",
+ "compact_str",
+ "flate2",
+ "foldhash 0.2.0",
+ "hashbrown 0.17.1",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "jawsm",
+ "jiff",
+ "libc",
+ "libm",
+ "log",
+ "num-bigint 0.4.8",
+ "offscript-crypto-host",
+ "offscript-interner",
+ "offscript-intl-host",
+ "offscript-preparation-buffer",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
+ "oxc_diagnostics",
+ "oxc_parser",
+ "oxc_semantic",
+ "oxc_span",
+ "oxc_syntax",
+ "postcard",
+ "rand 0.8.8",
+ "rayon",
+ "reqwest",
+ "rquickjs",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tarnik-ast",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokio",
+ "tsrs_ast",
+ "tsrs_checker",
+ "tsrs_compiler",
+ "tsrs_core",
+ "tsrs_parser",
+ "tsrs_scanner",
+ "tsrs_tsoptions",
+ "tsrs_vfs",
+ "wasm-encoder 0.262.0",
+ "wasmparser 0.261.0",
+ "wasmparser 0.262.0",
+ "wasmprinter",
+ "wasmtime",
+ "wasmtime-environ",
+ "wast 262.0.0",
+ "wat",
+ "zstd",
+]
+
+[[package]]
+name = "offscript-crypto-host"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "aes-kw",
+ "base64ct",
+ "cbc",
+ "ctr",
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "hkdf 0.12.4",
+ "hmac 0.12.1",
+ "p256",
+ "p384",
+ "p521",
+ "pbkdf2",
+ "pkcs8",
+ "rsa",
+ "sec1",
+ "serde",
+ "serde_json",
+ "sha1 0.10.7",
+ "sha1 0.11.0",
+ "sha2 0.10.9",
+ "sha2 0.11.1",
+ "wasmtime",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
+name = "offscript-interner"
+version = "0.1.0"
+dependencies = [
+ "hashbrown 0.15.5",
+ "phf 0.11.3",
+ "rustc-hash",
+]
+
+[[package]]
+name = "offscript-intl-host"
+version = "0.1.0"
+dependencies = [
+ "icu_calendar",
+ "icu_calendar_data",
+ "icu_casemap",
+ "icu_casemap_data",
+ "icu_collator",
+ "icu_collator_data",
+ "icu_collections",
+ "icu_datetime",
+ "icu_datetime_data",
+ "icu_decimal",
+ "icu_decimal_data",
+ "icu_experimental",
+ "icu_experimental_data",
+ "icu_list",
+ "icu_list_data",
+ "icu_locale",
+ "icu_locale_core",
+ "icu_locale_data",
+ "icu_locale_fallback",
+ "icu_normalizer",
+ "icu_normalizer_data",
+ "icu_pattern",
+ "icu_plurals",
+ "icu_plurals_data",
+ "icu_properties",
+ "icu_properties_data",
+ "icu_provider",
+ "icu_segmenter",
+ "icu_segmenter_data",
+ "icu_time",
+ "icu_time_data",
+ "jiff",
+ "postcard",
+ "serde",
+ "yoke",
+ "zerotrie",
+ "zerovec",
+]
+
+[[package]]
+name = "offscript-preparation-buffer"
+version = "0.1.0"
+dependencies = [
+ "allocator-api2",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2543,8 +2543,8 @@ name = "oxc_allocator"
 version = "0.157.0"
 dependencies = [
  "allocator-api2",
- "ferroscript-preparation-buffer",
  "hashbrown 0.17.1",
+ "offscript-preparation-buffer",
  "oxc_data_structures",
  "rustc-hash",
 ]
@@ -3953,9 +3953,9 @@ name = "tarnik-ast"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "ferroscript-preparation-buffer",
  "foldhash 0.2.0",
  "indexmap 2.14.2",
+ "offscript-preparation-buffer",
  "proc-macro2",
  "quote",
  "similar",

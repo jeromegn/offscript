@@ -71,14 +71,14 @@ both configurations.
 For example, select the runtime configuration in a distribution target:
 
 ```rust
-let target = ferroscript::RuntimeTarget {
-    variant: ferroscript::units::Variant::Script,
-    options: ferroscript::JavascriptOptions {
+let target = offscript::RuntimeTarget {
+    variant: offscript::units::Variant::Script,
+    options: offscript::JavascriptOptions {
         text_codecs: false,
         ..Default::default()
     },
 };
-ferroscript::precompile_runtimes(&engine, output_directory, &[target])?;
+offscript::precompile_runtimes(&engine, output_directory, &[target])?;
 ```
 
 The same field applies to whole-module compilation and custom targets through
@@ -190,7 +190,7 @@ round closes that gap. No SIMD UTF-8 multibyte converter was implemented.
 
 ## Measurements
 
-Built only with `scripts/agent-cargo.sh build --bin ferroscript` (test262 profile),
+Built only with `scripts/agent-cargo.sh build --bin offscript` (test262 profile),
 against the specified Node 24.16.0 binary, pinned to CPU 16. All benchmark commands
 ran in 8 GiB/zero-swap scopes. Counts are `perf stat -e instructions:u`, N minus
 zero, divided by N times source UTF-16 length. Mixed input repeats `Aé中😀`;
@@ -231,7 +231,7 @@ averages are in [round2.json](text-codec/round2.json).
 
 ### Interpreter-only run
 
-`FERROSCRIPT_TIER_THRESHOLD=inf ferroscript run --tiered`; built-in kernels stay
+`OFFSCRIPT_TIER_THRESHOLD=inf offscript run --tiered`; built-in kernels stay
 native. Node is shown in the preceding table.
 
 | Operation | Input | Units | Before | After |
@@ -402,7 +402,7 @@ script accepts `--sizes`, `--kinds runs`, `--storage gc|linear`, and empty input
 (`--sizes 0`) plus `--operations control` for fixed-call probes. A separate fresh
 cache is required when using its diagnostic `--bulk-off`; the pretranslation
 cache also keys on that lowering mode. To reproduce inclusion artifacts/heap,
-set `FERROSCRIPT_CODEC_COST_DIR` and run
+set `OFFSCRIPT_CODEC_COST_DIR` and run
 `scripts/agent-cargo.sh test --lib -- text_codec::tests::inclusion_and_layout --nocapture`.
 
 Not implemented in this round: SIMD multibyte UTF-8 conversion, elimination of

@@ -1,7 +1,7 @@
 {
   "group": "tooling",
   "description": "prettier 3.9.10 standalone (babel + estree plugins) formats Backbone 1.6.0 (80 KB); async API; digest is the length and an FNV hash of the formatted text",
-  "notes": "Ferroscript (target/test262/ferroscript of 2026-10-30): compiles (2.9 s CPU, 352 MiB peak, 2.6 MB unit) but the run ends with 'BENCH_ERROR TypeError: Invalid value used as weak collection key'. WeakMap.prototype.set is called with key undefined and value false, from one of prettier's memoising helpers (a comment predicate such as isTypeCastComment, called with an undefined comment). The cause is not isolated; it may be the same bug as in tooling-terser (iterating RegExp match result arrays yields undefined).",
+  "notes": "Offscript (target/test262/offscript of 2026-10-30): compiles (2.9 s CPU, 352 MiB peak, 2.6 MB unit) but the run ends with 'BENCH_ERROR TypeError: Invalid value used as weak collection key'. WeakMap.prototype.set is called with key undefined and value false, from one of prettier's memoising helpers (a comment predicate such as isTypeCastComment, called with an undefined comment). The cause is not isolated; it may be the same bug as in tooling-terser (iterating RegExp match result arrays yields undefined).",
   "iterations": 3,
   "iterations_quick": 1,
   "async": true,

@@ -176,7 +176,7 @@ fn probe(name: &str, split: bool, perf: &mut fs::File) -> anyhow::Result<()> {
     let object = f.get(child, "Object");
     f.call("func/fs_realm_enter_probe", &[object]);
     f.call("func/bp_install", &[]);
-    f.script("__ferroTTInstall(function(x){return x},function(x){return x});console.log=function(x){globalThis.lastLog=x};globalThis.print=console.log;if(typeof performance==='undefined')globalThis.performance={now:function(){return Date.now()}};");
+    f.script("__offscriptTTInstall(function(x){return x},function(x){return x});console.log=function(x){globalThis.lastLog=x};globalThis.print=console.log;if(typeof performance==='undefined')globalThis.performance={now:function(){return Date.now()}};");
     for name in ["translations", "hits", "comparisons", "local_maps"] {
         if std::env::var_os("FS_NAME_COUNTERS").is_some() {
             let counter = f
@@ -401,7 +401,7 @@ fn dictionary_miss_instructions() {
                     samples.push(count(&mut perf) - before);
                 }
                 let interpreted = entries.get(&mut f.store).unwrap_i32() != initial;
-                assert_eq!(interpreted, std::env::var("FERROSCRIPT_TIER_THRESHOLD").as_deref() == Ok("inf"));
+                assert_eq!(interpreted, std::env::var("OFFSCRIPT_TIER_THRESHOLD").as_deref() == Ok("inf"));
                 samples.remove(0);
                 samples.sort_unstable();
                 eprintln!("MISS global={global} locals={locals} op={op} instructions={:.2}", samples[1] as f64 / 16384.);
@@ -480,7 +480,7 @@ fn wrapper_page() -> PolicyFixture {
     let object = f.get(child, "Object");
     f.call("func/fs_realm_enter_probe", &[object]);
     f.call("func/bp_install", &[]);
-    f.script("__ferroTTInstall(function(x){return x},function(x){return x});");
+    f.script("__offscriptTTInstall(function(x){return x},function(x){return x});");
     f
 }
 
@@ -964,7 +964,7 @@ fn own_query_cost() {
 #[ignore = "linked Browser brand and method instruction measurements"]
 fn brand_call_costs() {
     let mut f = PolicyFixture::new();
-    let promoted = std::env::var("FERROSCRIPT_TIER_THRESHOLD").as_deref() == Ok("2");
+    let promoted = std::env::var("OFFSCRIPT_TIER_THRESHOLD").as_deref() == Ok("2");
     if promoted {
         crate::dynamic::enable_background_tier_up_workers(&mut f.store, 64, 1, true, crate::units::script_module).unwrap();
     }
@@ -1057,8 +1057,8 @@ fn measure_linked_reads(
     promoted: bool,
     label: &str,
 ) {
-    let full = std::env::var_os("FERROSCRIPT_BRAND_RELEASE").is_some();
-    if full && std::env::var_os("FERROSCRIPT_TIER_THRESHOLD").is_none() {
+    let full = std::env::var_os("OFFSCRIPT_BRAND_RELEASE").is_some();
+    if full && std::env::var_os("OFFSCRIPT_TIER_THRESHOLD").is_none() {
         let unit = js::compile_script_unit(&mut f.store, source).unwrap();
         let module = crate::units::script_module(f.store.engine(), &unit.wasm, true).unwrap();
         let entry = js::link_script_unit(&mut f.store, &unit, &module).unwrap();

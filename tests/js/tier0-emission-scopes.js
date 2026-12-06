@@ -1,4 +1,4 @@
-// Run with FERROSCRIPT_EMISSION_SCOPES=compact to exercise the semantic-table
+// Run with OFFSCRIPT_EMISSION_SCOPES=compact to exercise the semantic-table
 // ownership boundary even though this script is below the large-script cutoff.
 function check(value, message) { if (!value) throw new Error(message); }
 var shared = 1;

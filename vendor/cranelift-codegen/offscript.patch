@@ -1,14 +1,14 @@
-diff --git a/FERROSCRIPT.md b/FERROSCRIPT.md
+diff --git a/OFFSCRIPT.md b/OFFSCRIPT.md
 new file mode 100644
-index 0000000..2f7aa40
+index 0000000..48e7746
 --- /dev/null
-+++ b/FERROSCRIPT.md
++++ b/OFFSCRIPT.md
 @@ -0,0 +1,99 @@
-+# Ferroscript changes to cranelift-codegen
++# Offscript changes to cranelift-codegen
 +
 +Source: crates.io `cranelift-codegen` 0.137.0 (Cargo.lock checksum
 +``), selected through `[patch.crates-io]` in the root `Cargo.toml`.
-+The whole change is `ferroscript.patch`.
++The whole change is `offscript.patch`.
 +
 +- `src/isa/x64/abi.rs`, `gen_store_stack`: integers narrower than 64 bits
 +  are stored as 64 bits, as `gen_load_stack` reloads them. Before, a
@@ -35,7 +35,7 @@ index 0000000..2f7aa40
 +  optimization level but `none`. It folds branches and conditional traps
 +  whose outcome an earlier branch decided and threads edges past blocks that
 +  only re-test a known condition. Design and measurements:
-+  docs/codegen-passes.md. This file is not in `ferroscript.patch` yet.
++  docs/codegen-passes.md. This file is not in `offscript.patch` yet.
 +
 +- `src/inline.rs`, `inline_one`: a call instruction copied from an inlined
 +  callee keeps the callee's source location (rebased to the caller's base
@@ -52,25 +52,25 @@ index 0000000..2f7aa40
 +  `lower_to_amode`. `load (iadd (iadd base (uextend ref)) 12)` folded into a
 +  `cmp` (every Wasm GC array bounds check's length operand) was `mov; add;
 +  cmp 0xc(reg)` and is `cmp 0xc(base,ref,1)`. Instruction selection only.
-+  `FERROSCRIPT_SINK_LOAD_AMODE=0` restores the old path. In
-+  `ferroscript.patch`.
++  `OFFSCRIPT_SINK_LOAD_AMODE=0` restores the old path. In
++  `offscript.patch`.
 +- `src/branch_facts.rs`, `branch_past`: a `jump` into a threadable block
 +  whose only instruction is `brif p, a, b` on a value the edge passes
 +  becomes that `brif` with the edge's arguments substituted, so a boolean
 +  computed for the jump feeds the branch instead of being materialized and
-+  tested again. `FERROSCRIPT_BRANCH_PAST=0` turns it off. Design and
++  tested again. `OFFSCRIPT_BRANCH_PAST=0` turns it off. Design and
 +  measurements of both: docs/runtime-code-classes.md.
 +- `src/isa/x64/inst.isle`, `value32_zeros_upper32`: an i32 `load`, `uload8`
 +  or `uload16` (little-endian or native) counts as having zero upper bits,
 +  so `uextend.i64` of it, the zero extension of a GC reference read from a
 +  field before it indexes the heap, needs no `mov r32, r32`. Those loads lower
 +  to `movl`/`movzbq`/`movzwq`, which write the whole register; integer
-+  spills and moves are 64-bit. `FERROSCRIPT_LOAD_ZEROS_UPPER=0` turns it
-+  off. In `ferroscript.patch`.
++  spills and moves are 64-bit. `OFFSCRIPT_LOAD_ZEROS_UPPER=0` turns it
++  off. In `offscript.patch`.
 +- `src/machinst/abi.rs` (`CallInfo::cold_saves`, `Callee::make_cold_call`,
 +  `ABIMachineSpec::cold_call_saves_supported`), `src/machinst/lower.rs`
 +  (`Lower::gen_call_info`), `src/machinst/vcode.rs`
-+  (`VCode::ferroscript_cold_call_saves` and emission), `src/machinst/mod.rs`
++  (`VCode::offscript_cold_call_saves` and emission), `src/machinst/mod.rs`
 +  and `src/isa/x64/{abi.rs,inst/mod.rs}` (`MachInst::cold_call_saves`): an
 +  ordinary call in a cold block (Wasmtime's allocation slow paths, epoch and
 +  lazy-table paths, blocks ending in a trap, hinted branches) tells the
@@ -87,7 +87,7 @@ index 0000000..2f7aa40
 +  self-contained (callees are unchanged), so code compiled with and without
 +  it mixes freely in caches. GC references are unaffected: a reference live
 +  across a collecting call is in a stack-map slot (`cranelift-frontend`), and
-+  the stack pointer does not move. `FERROSCRIPT_COLD_PRESERVE_ALL=0` turns it
++  the stack pointer does not move. `OFFSCRIPT_COLD_PRESERVE_ALL=0` turns it
 +  off; the caches do not key on it.
 +  - Zoo instructions (run minus setup, perf-gate driver, 2026-11-26, against
 +    7372aec58): raytrace -0.6%, richards -0.3%, navier-stokes -1.7%,
@@ -105,11 +105,11 @@ index 0000000..2f7aa40
 +    more code; not kept.
 diff --git a/src/branch_facts.rs b/src/branch_facts.rs
 new file mode 100644
-index 0000000..0c26914
+index 0000000..96f57aa
 --- /dev/null
 +++ b/src/branch_facts.rs
 @@ -0,0 +1,598 @@
-+//! Ferroscript: branch-fact propagation and jump threading.
++//! Offscript: branch-fact propagation and jump threading.
 +//!
 +//! Wasm GC type tests compile to a null check, an `i31` check and a header
 +//! comparison, merged into an `i32` block parameter that the following `if`
@@ -433,13 +433,13 @@ index 0000000..0c26914
 +        call
 +    }
 +
-+    /// Ferroscript: when the edge `source -> call` (an unconditional jump)
++    /// Offscript: when the edge `source -> call` (an unconditional jump)
 +    /// enters a threadable block whose only instruction is `brif p, a, b` on
 +    /// a value the edge supplies, the condition and both targets as seen from
 +    /// `source`: the jump can become that `brif`. A boolean computed for the
 +    /// jump's argument (`icmp`, `select` of constants) then feeds the branch
 +    /// directly instead of being materialized (`setcc`, `movzx`), passed and
-+    /// tested again (`FERROSCRIPT_BRANCH_PAST=0` turns this off).
++    /// tested again (`OFFSCRIPT_BRANCH_PAST=0` turns this off).
 +    fn branch_past(
 +        &self,
 +        source: Block,
@@ -595,7 +595,7 @@ index 0000000..0c26914
 +
 +fn branch_past_enabled() -> bool {
 +    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+    *ON.get_or_init(|| std::env::var("FERROSCRIPT_BRANCH_PAST").as_deref() != Ok("0"))
++    *ON.get_or_init(|| std::env::var("OFFSCRIPT_BRANCH_PAST").as_deref() != Ok("0"))
 +}
 +
 +/// Runs the pass. Returns whether the function changed; the caller then
@@ -708,14 +708,14 @@ index 0000000..0c26914
 +    pass.changed
 +}
 diff --git a/src/context.rs b/src/context.rs
-index 7d6026c..952900d 100644
+index 7d6026c..c24f553 100644
 --- a/src/context.rs
 +++ b/src/context.rs
 @@ -184,6 +184,14 @@ impl Context {
  
          self.verify_if(isa)?;
  
-+        // Ferroscript: fold branches whose outcome an earlier branch decided
++        // Offscript: fold branches whose outcome an earlier branch decided
 +        // (`branch_facts`), before GVN so that the blocks it leaves dominate
 +        // one another, and again after it, once equal conditions are one value.
 +        let branch_facts = if opt_level != OptLevel::None { branch_facts_mode() } else { 0 };
@@ -748,13 +748,13 @@ index 7d6026c..952900d 100644
      }
  }
 +
-+/// Ferroscript experiment switch: `FERROSCRIPT_BRANCH_FACTS=0` turns the
++/// Offscript experiment switch: `OFFSCRIPT_BRANCH_FACTS=0` turns the
 +/// branch-fact pass off, `2` also repeats the egraph pass after it.
 +fn branch_facts_mode() -> u8 {
 +    #[cfg(feature = "std")]
 +    {
 +        static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-+        *MODE.get_or_init(|| match std::env::var("FERROSCRIPT_BRANCH_FACTS").as_deref() {
++        *MODE.get_or_init(|| match std::env::var("OFFSCRIPT_BRANCH_FACTS").as_deref() {
 +            Ok("0") => 0,
 +            Ok("2") => 2,
 +            Ok("3") => 3,
@@ -768,14 +768,14 @@ index 7d6026c..952900d 100644
 +    }
 +}
 diff --git a/src/egraph/elaborate.rs b/src/egraph/elaborate.rs
-index 8133206..f576422 100644
+index 8133206..1b4ae48 100644
 --- a/src/egraph/elaborate.rs
 +++ b/src/egraph/elaborate.rs
 @@ -73,6 +73,9 @@ pub(crate) struct Elaborator<'a> {
      /// turn, which would be quadratic in the depth of the loop nest because
      /// `LoopAnalysis::is_in_loop` itself walks the loop tree.
      loop_stack_index: SecondaryMap<Loop, u32>,
-+    /// Ferroscript: blocks per loop (`loop_blocks`), computed when the first
++    /// Offscript: blocks per loop (`loop_blocks`), computed when the first
 +    /// loop header is reached.
 +    loop_block_counts: Option<SecondaryMap<Loop, u32>>,
      /// The current block into which we are elaborating.
@@ -785,13 +785,13 @@ index 8133206..f576422 100644
      hoist_block: Block,
      /// The depth in the scope map.
      scope_depth: u32,
-+    /// Ferroscript: the loop has more than `licm_max_loop_blocks()` blocks,
++    /// Offscript: the loop has more than `licm_max_loop_blocks()` blocks,
 +    /// so nothing is hoisted out of it (see `Elaborator::loop_blocks`).
 +    huge: bool,
 +}
 +
 +/// The largest loop, in blocks, that loop-invariant values are hoisted out
-+/// of (`FERROSCRIPT_LICM_MAX_LOOP_BLOCKS`; 0: no limit). A value hoisted out
++/// of (`OFFSCRIPT_LICM_MAX_LOOP_BLOCKS`; 0: no limit). A value hoisted out
 +/// of a loop is live across the whole loop. In a loop of thousands of blocks
 +/// that is a register or spill slot held for the whole body, and a function
 +/// whose entire body is one such loop gets thousands of them: its unit-data
@@ -802,7 +802,7 @@ index 8133206..f576422 100644
 +fn licm_max_loop_blocks() -> u32 {
 +    static LIMIT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 +    *LIMIT.get_or_init(|| {
-+        std::env::var("FERROSCRIPT_LICM_MAX_LOOP_BLOCKS")
++        std::env::var("OFFSCRIPT_LICM_MAX_LOOP_BLOCKS")
 +            .ok()
 +            .and_then(|value| value.parse().ok())
 +            .unwrap_or(1024)
@@ -865,7 +865,7 @@ index 8133206..f576422 100644
                          })
                          .max()
                          .unwrap_or(active_loop_depth.saturating_sub(1));
-+                    // Ferroscript: nothing leaves a huge loop.
++                    // Offscript: nothing leaves a huge loop.
 +                    let loop_hoist_level = match self.loop_stack[..active_loop_depth]
 +                        .iter()
 +                        .rposition(|loop_entry| loop_entry.huge)
@@ -877,14 +877,14 @@ index 8133206..f576422 100644
                          " -> loop hoist level: {:?}; cur loop depth: {:?}, loop_stack: {:?}",
                          loop_hoist_level, active_loop_depth, self.loop_stack,
 diff --git a/src/inline.rs b/src/inline.rs
-index 86ede41..ed273c2 100644
+index 86ede41..15c5655 100644
 --- a/src/inline.rs
 +++ b/src/inline.rs
 @@ -415,6 +415,17 @@ fn inline_one(
              let inlined_inst = func.dfg.make_inst(inlined_inst_data);
              func.layout.append_inst(inlined_inst, inlined_block);
  
-+            // Ferroscript: keep an inlined call's source location (rebased
++            // Offscript: keep an inlined call's source location (rebased
 +            // to the caller's base), so that its return address still maps
 +            // to the callee's Wasm offset and a stack trace can name the
 +            // inlined function. Only calls: other instructions would only
@@ -967,14 +967,14 @@ index 88117cd..57f1454 100644
          const PAYLOAD_REGS: &'static [Reg] = &[regs::rax(), regs::rdx()];
          match call_conv {
 diff --git a/src/isa/x64/inst.isle b/src/isa/x64/inst.isle
-index 6c1e9d1..e80b6c9 100644
+index 6c1e9d1..be586de 100644
 --- a/src/isa/x64/inst.isle
 +++ b/src/isa/x64/inst.isle
 @@ -1640,7 +1640,25 @@
  (rule (value32_zeros_upper32 (ishl _ _ _)) true)
  (rule (value32_zeros_upper32 (ushr _ _ _)) true)
  (rule (value32_zeros_upper32 (uload32 _ _ _ _)) true)
-+;; Ferroscript: an i32 `load` lowers to `movl` (`load_sub64_x64_movzx`), and a
++;; Offscript: an i32 `load` lowers to `movl` (`load_sub64_x64_movzx`), and a
 +;; `uload8`/`uload16` to `movzbq`/`movzwq`, all of which write the whole
 +;; 64-bit register with zeros above the loaded bits. The rules hold only for
 +;; little-endian (native) loads, the ones those lowerings cover; a big-endian
@@ -982,17 +982,17 @@ index 6c1e9d1..e80b6c9 100644
 +;; does not match. A load that is also sunk into another instruction cannot be
 +;; this value's input: sinking requires a single use, and here the value is
 +;; put in a register. Spills and moves of an integer register are always
-+;; 64-bit, so the zeros survive regalloc. `FERROSCRIPT_LOAD_ZEROS_UPPER=0`
++;; 64-bit, so the zeros survive regalloc. `OFFSCRIPT_LOAD_ZEROS_UPPER=0`
 +;; turns these three rules off.
 +(rule 1 (value32_zeros_upper32 (load $I32 (little_or_native_endian _) _ _))
-+      (ferroscript_load_zeros_upper))
++      (offscript_load_zeros_upper))
 +(rule 1 (value32_zeros_upper32 (uload8 $I32 (little_or_native_endian _) _ _))
-+      (ferroscript_load_zeros_upper))
++      (offscript_load_zeros_upper))
 +(rule 1 (value32_zeros_upper32 (uload16 $I32 (little_or_native_endian _) _ _))
-+      (ferroscript_load_zeros_upper))
++      (offscript_load_zeros_upper))
  (rule -1 (value32_zeros_upper32 _) false)
-+(decl pure ferroscript_load_zeros_upper () bool)
-+(extern constructor ferroscript_load_zeros_upper ferroscript_load_zeros_upper)
++(decl pure offscript_load_zeros_upper () bool)
++(extern constructor offscript_load_zeros_upper offscript_load_zeros_upper)
  
  ;;;; Helpers for Working SSE tidbits ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
  
@@ -1024,27 +1024,27 @@ index e758ee0..fc945dc 100644
          FunctionAlignment {
              minimum: 1,
 diff --git a/src/isa/x64/lower/isle.rs b/src/isa/x64/lower/isle.rs
-index c5b33e1..e779142 100644
+index c5b33e1..254e61f 100644
 --- a/src/isa/x64/lower/isle.rs
 +++ b/src/isa/x64/lower/isle.rs
 @@ -709,8 +709,31 @@ impl Context for IsleContext<'_, '_, MInst, X64Backend> {
          XmmMem128::unwrap_new(RegMem::mem(self.sink_load(&load.0)))
      }
  
-+    fn ferroscript_load_zeros_upper(&mut self) -> bool {
++    fn offscript_load_zeros_upper(&mut self) -> bool {
 +        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+        *ON.get_or_init(|| std::env::var("FERROSCRIPT_LOAD_ZEROS_UPPER").as_deref() != Ok("0"))
++        *ON.get_or_init(|| std::env::var("OFFSCRIPT_LOAD_ZEROS_UPPER").as_deref() != Ok("0"))
 +    }
 +
      fn sink_load(&mut self, load: &SinkableLoad) -> SyntheticAmode {
          self.lower_ctx.sink_inst(load.inst);
-+        // Ferroscript: form the sunk load's address with the same rules as
++        // Offscript: form the sunk load's address with the same rules as
 +        // an ordinary load (`to_amode`), which look through nested `iadd`s
 +        // for a base, an index and a displacement. `lower_to_amode` looks
 +        // one `iadd` deep, so `load (iadd (iadd base (uextend ref)) 12)`
 +        // folded into a `cmp` became `mov; add; cmp 0xc(reg)` instead of
 +        // `cmp 0xc(base,ref,1)`: the array bounds check's length operand.
-+        if ferroscript_sink_load_full_amode() {
++        if offscript_sink_load_full_amode() {
 +            if let InstructionData::Load {
 +                opcode: Opcode::Load,
 +                flags,
@@ -1064,15 +1064,15 @@ index c5b33e1..e779142 100644
      0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
  ];
 +
-+/// Ferroscript: whether a load sunk into another instruction gets the full
-+/// `to_amode` address folding (`FERROSCRIPT_SINK_LOAD_AMODE=0` keeps the
++/// Offscript: whether a load sunk into another instruction gets the full
++/// `to_amode` address folding (`OFFSCRIPT_SINK_LOAD_AMODE=0` keeps the
 +/// one-level `lower_to_amode`, for measurement).
-+fn ferroscript_sink_load_full_amode() -> bool {
++fn offscript_sink_load_full_amode() -> bool {
 +    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+    *ON.get_or_init(|| std::env::var("FERROSCRIPT_SINK_LOAD_AMODE").as_deref() != Ok("0"))
++    *ON.get_or_init(|| std::env::var("OFFSCRIPT_SINK_LOAD_AMODE").as_deref() != Ok("0"))
 +}
 diff --git a/src/lib.rs b/src/lib.rs
-index 387de35..b89f543 100644
+index 387de35..e602d12 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -31,6 +31,27 @@ pub type FxHashMap<K, V> = HashMap<K, V, rustc_hash::FxBuildHasher>;
@@ -1083,20 +1083,20 @@ index 387de35..b89f543 100644
 +// unwinding. Ordinary compilations keep the sentinel and pay one cached check
 +// in machine emission, with no TLS access per instruction.
 +#[cfg(feature = "std")]
-+std::thread_local! { static FERROSCRIPT_CODE_LIMIT: core::cell::Cell<u32> = const { core::cell::Cell::new(u32::MAX) }; }
++std::thread_local! { static OFFSCRIPT_CODE_LIMIT: core::cell::Cell<u32> = const { core::cell::Cell::new(u32::MAX) }; }
 +
 +/// Run a compiler task with a machine-code size ceiling for each function.
 +/// This is thread-local, nestable, and restored if the task unwinds.
 +#[cfg(feature = "std")]
-+pub fn ferroscript_with_code_limit<R>(limit: u32, task: impl FnOnce() -> R) -> R {
++pub fn offscript_with_code_limit<R>(limit: u32, task: impl FnOnce() -> R) -> R {
 +    struct Restore(u32);
-+    impl Drop for Restore {fn drop(&mut self) {FERROSCRIPT_CODE_LIMIT.with(|s|s.set(self.0));}}
-+    let _restore=Restore(FERROSCRIPT_CODE_LIMIT.with(|s|s.replace(limit)));
++    impl Drop for Restore {fn drop(&mut self) {OFFSCRIPT_CODE_LIMIT.with(|s|s.set(self.0));}}
++    let _restore=Restore(OFFSCRIPT_CODE_LIMIT.with(|s|s.replace(limit)));
 +    task()
 +}
 +
-+pub(crate) fn ferroscript_code_limit() -> u32 {
-+    #[cfg(feature = "std")] {FERROSCRIPT_CODE_LIMIT.with(|s|s.get())}
++pub(crate) fn offscript_code_limit() -> u32 {
++    #[cfg(feature = "std")] {OFFSCRIPT_CODE_LIMIT.with(|s|s.get())}
 +    #[cfg(not(feature = "std"))] {u32::MAX}
 +}
 +
@@ -1112,7 +1112,7 @@ index 387de35..b89f543 100644
  mod constant_hash;
  mod context;
 diff --git a/src/machinst/abi.rs b/src/machinst/abi.rs
-index 915720e..3d0cbb8 100644
+index 915720e..6e57cbe 100644
 --- a/src/machinst/abi.rs
 +++ b/src/machinst/abi.rs
 @@ -629,6 +629,19 @@ pub trait ABIMachineSpec {
@@ -1120,7 +1120,7 @@ index 915720e..3d0cbb8 100644
          &[]
      }
 +
-+    /// Ferroscript: whether an ordinary call (not a `try_call`, not patchable)
++    /// Offscript: whether an ordinary call (not a `try_call`, not patchable)
 +    /// in a cold block from a function of `caller_conv` to one of
 +    /// `callee_conv` may hide the callee's clobbers from the register
 +    /// allocator, emission saving and restoring the live ones around the call
@@ -1139,9 +1139,9 @@ index 915720e..3d0cbb8 100644
      pub try_call_info: Option<TryCallInfo>,
      /// Whether this call is patchable.
      pub patchable: bool,
-+    /// Ferroscript: the registers the callee may clobber that the register
++    /// Offscript: the registers the callee may clobber that the register
 +    /// allocator was not told about, because the call is in a cold block
-+    /// (`Callee::make_cold_call`, `VCode::ferroscript_cold_call_saves`).
++    /// (`Callee::make_cold_call`, `VCode::offscript_cold_call_saves`).
 +    /// Emission saves those of them that hold live values just before the
 +    /// call and restores them just after, so from the caller's point of view
 +    /// the call clobbers only its results and argument registers. Empty for
@@ -1166,7 +1166,7 @@ index 915720e..3d0cbb8 100644
 +        }
 +    }
 +
-+    /// Ferroscript: make `info`, a call in a cold block, hide its clobbers
++    /// Offscript: make `info`, a call in a cold block, hide its clobbers
 +    /// from the register allocator if the backend supports it
 +    /// (`ABIMachineSpec::cold_call_saves_supported`), except the registers
 +    /// that carry its arguments. Try-calls (whose exceptional edge restores
@@ -1208,18 +1208,18 @@ index 915720e..3d0cbb8 100644
  
      /// Get the raw offset of a sized stackslot in the slot region.
 diff --git a/src/machinst/lower.rs b/src/machinst/lower.rs
-index 843cd6e..62829bb 100644
+index 843cd6e..a5b1fd4 100644
 --- a/src/machinst/lower.rs
 +++ b/src/machinst/lower.rs
 @@ -152,6 +152,13 @@ pub trait LowerBackend {
      }
  }
  
-+/// Ferroscript: `FERROSCRIPT_COLD_PRESERVE_ALL=0` gives calls in cold blocks
++/// Offscript: `OFFSCRIPT_COLD_PRESERVE_ALL=0` gives calls in cold blocks
 +/// their ordinary clobbers again, for measurement (`CallInfo::cold_saves`).
-+pub(crate) fn ferroscript_cold_calls_enabled() -> bool {
++pub(crate) fn offscript_cold_calls_enabled() -> bool {
 +    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+    *ON.get_or_init(|| std::env::var("FERROSCRIPT_COLD_PRESERVE_ALL").as_deref() != Ok("0"))
++    *ON.get_or_init(|| std::env::var("OFFSCRIPT_COLD_PRESERVE_ALL").as_deref() != Ok("0"))
 +}
 +
  /// Machine-independent lowering driver / machine-instruction container. Maintains a correspondence
@@ -1240,9 +1240,9 @@ index 843cd6e..62829bb 100644
              patchable,
 -        )
 +        );
-+        // Ferroscript: a call in a cold block keeps the caller's registers
-+        // (`CallInfo::cold_saves`), unless `FERROSCRIPT_COLD_PRESERVE_ALL=0`.
-+        if ferroscript_cold_calls_enabled()
++        // Offscript: a call in a cold block keeps the caller's registers
++        // (`CallInfo::cold_saves`), unless `OFFSCRIPT_COLD_PRESERVE_ALL=0`.
++        if offscript_cold_calls_enabled()
 +            && let Some(inst) = self.cur_inst
 +            && let Some(block) = self.f.layout.inst_block(inst)
 +            && let Some(index) = self.vcode.block_order().lowered_index_for_block(block)
@@ -1255,7 +1255,7 @@ index 843cd6e..62829bb 100644
  
      /// Has this instruction been sunk to a use-site (i.e., away from its
 diff --git a/src/machinst/mod.rs b/src/machinst/mod.rs
-index 42fab7c..9d12894 100644
+index 42fab7c..720b7ab 100644
 --- a/src/machinst/mod.rs
 +++ b/src/machinst/mod.rs
 @@ -60,7 +60,7 @@ use core::fmt::Debug;
@@ -1271,7 +1271,7 @@ index 42fab7c..9d12894 100644
      /// Is this a safepoint?
      fn is_safepoint(&self) -> bool;
  
-+    /// Ferroscript: for a call in a cold block, the registers its callee may
++    /// Offscript: for a call in a cold block, the registers its callee may
 +    /// clobber that the register allocator was not told about
 +    /// (`CallInfo::cold_saves`); emission saves the live ones around it.
 +    /// Empty for every other instruction.
@@ -1283,14 +1283,14 @@ index 42fab7c..9d12894 100644
      /// block, if any. Note that the return value must not be subject to
      /// register allocation.
 diff --git a/src/machinst/vcode.rs b/src/machinst/vcode.rs
-index 12af7f4..cbff84d 100644
+index 12af7f4..7f97fda 100644
 --- a/src/machinst/vcode.rs
 +++ b/src/machinst/vcode.rs
 @@ -726,6 +726,209 @@ impl<I: VCodeInst> VCode<I> {
          (clobbered_regs, function_calls)
      }
  
-+    /// Ferroscript: what each call in a cold block saves and restores
++    /// Offscript: what each call in a cold block saves and restores
 +    /// (`CallInfo::cold_saves`), or `None` when the function has none.
 +    ///
 +    /// Such a call told the register allocator that it clobbers only its
@@ -1314,7 +1314,7 @@ index 12af7f4..cbff84d 100644
 +    /// the call (a trap, or an exception caught by an outer frame) discards
 +    /// this frame, so nothing needs to be restored on that path; try-calls
 +    /// never take this path (`Callee::make_cold_call`).
-+    fn ferroscript_cold_call_saves(&self, regalloc: &regalloc2::Output) -> Option<ColdCallSaves> {
++    fn offscript_cold_call_saves(&self, regalloc: &regalloc2::Output) -> Option<ColdCallSaves> {
 +        let num_blocks = self.num_blocks();
 +        // Only calls in cold blocks have saves (`Lower::gen_call_info`).
 +        let mut cold_blocks = Vec::new();
@@ -1510,7 +1510,7 @@ index 12af7f4..cbff84d 100644
      where
          I: VCodeInst,
 +    {
-+        let limit=crate::ferroscript_code_limit();
++        let limit=crate::offscript_code_limit();
 +        if limit==u32::MAX {
 +            self.emit_with_limit::<false>(regalloc,want_disasm,flags,ctrl_plane,limit)
 +        } else {
@@ -1534,9 +1534,9 @@ index 12af7f4..cbff84d 100644
          // setting clobbers is fairly minimal so this should be
          // relatively cheap.
          let (clobbers, function_calls) = self.compute_clobbers_and_function_calls(regalloc);
-+        // Ferroscript: the saves around calls in cold blocks take spill slots
++        // Offscript: the saves around calls in cold blocks take spill slots
 +        // after the register allocator's.
-+        let cold_saves = self.ferroscript_cold_call_saves(regalloc);
++        let cold_saves = self.offscript_cold_call_saves(regalloc);
          self.abi.compute_frame_layout(
              &self.sigs,
 -            regalloc.num_spillslots,
@@ -1589,7 +1589,7 @@ index 12af7f4..cbff84d 100644
                              cur_srcloc = Some(srcloc);
                          }
  
-+                        // Ferroscript: a call in a cold block saves the
++                        // Offscript: a call in a cold block saves the
 +                        // live registers its callee may clobber, after its
 +                        // argument moves (the edits before it) and before
 +                        // its stack map is taken, so that nothing but the
@@ -1632,7 +1632,7 @@ index 12af7f4..cbff84d 100644
                                  disasm.push('\n');
                              }
 +
-+                            // Ferroscript: restore what the cold call's
++                            // Offscript: restore what the cold call's
 +                            // saves above kept, after its return address
 +                            // (where its stack map and debug tags are) and
 +                            // before the edits that read its results.
@@ -1689,8 +1689,8 @@ index 12af7f4..cbff84d 100644
      }
  }
  
-+/// Ferroscript: the saves and restores around the calls in cold blocks of
-+/// one function (`VCode::ferroscript_cold_call_saves`).
++/// Offscript: the saves and restores around the calls in cold blocks of
++/// one function (`VCode::offscript_cold_call_saves`).
 +struct ColdCallSaves {
 +    /// For each such call with live registers to keep: each register and the
 +    /// spill slot it is kept in.

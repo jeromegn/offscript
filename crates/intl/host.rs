@@ -1,10 +1,10 @@
 //! The host's locale services (crates/intl-host), through the
-//! `ferroscript:intl` `locale_op` import.
+//! `offscript:intl` `locale_op` import.
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
-#[link(wasm_import_module = "ferroscript:intl")]
+#[link(wasm_import_module = "offscript:intl")]
 unsafe extern "C" {
     /// Run locale service `op` on the UTF-8 `input`; write the UTF-8 result
     /// to `out` if it fits in `capacity` bytes. Returns the result's length

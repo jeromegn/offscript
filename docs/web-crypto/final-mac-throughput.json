@@ -1,7 +1,7 @@
 [
   {
     "name": "digest64",
-    "engine": "ferro",
+    "engine": "offscript",
     "rep": 0,
     "calls": 10000,
     "instructions_per_call": 14888.064,
@@ -19,7 +19,7 @@
   },
   {
     "name": "digest64",
-    "engine": "ferro",
+    "engine": "offscript",
     "rep": 1,
     "calls": 10000,
     "instructions_per_call": 14888.9814,
@@ -37,7 +37,7 @@
   },
   {
     "name": "digest64",
-    "engine": "ferro",
+    "engine": "offscript",
     "rep": 2,
     "calls": 10000,
     "instructions_per_call": 14886.7708,
@@ -109,7 +109,7 @@
   },
   {
     "name": "digest1024",
-    "engine": "ferro",
+    "engine": "offscript",
     "rep": 0,
     "calls": 10000,
     "instructions_per_call": 17919.2673,
@@ -127,7 +127,7 @@
   },
   {
     "name": "digest1024",
-    "engine": "ferro",
+    "engine": "offscript",
     "rep": 1,
     "calls": 10000,
     "instructions_per_call": 17918.0016,
@@ -145,7 +145,7 @@
   },
   {
     "name": "digest1024",
-    "engine": "ferro",
+    "engine": "offscript",
     "rep": 2,
     "calls": 10000,
     "instructions_per_call": 17919.4472,
@@ -217,7 +217,7 @@
   },
   {
     "name": "digest1048576",
-    "engine": "ferro",
+    "engine": "offscript",
     "rep": 0,
     "calls": 100,
     "instructions_per_call": 3203025.73,
@@ -235,7 +235,7 @@
   },
   {
     "name": "digest1048576",
-    "engine": "ferro",
+    "engine": "offscript",
     "rep": 1,
     "calls": 100,
     "instructions_per_call": 3203090.27,
@@ -253,7 +253,7 @@
   },
   {
     "name": "digest1048576",
-    "engine": "ferro",
+    "engine": "offscript",
     "rep": 2,
     "calls": 100,
     "instructions_per_call": 3203008.18,
@@ -325,7 +325,7 @@
   },
   {
     "name": "hmac1024",
-    "engine": "ferro",
+    "engine": "offscript",
     "rep": 0,
     "calls": 10000,
     "instructions_per_call": 22424.8,
@@ -343,7 +343,7 @@
   },
   {
     "name": "hmac1024",
-    "engine": "ferro",
+    "engine": "offscript",
     "rep": 1,
     "calls": 10000,
     "instructions_per_call": 22423.397,
@@ -361,7 +361,7 @@
   },
   {
     "name": "hmac1024",
-    "engine": "ferro",
+    "engine": "offscript",
     "rep": 2,
     "calls": 10000,
     "instructions_per_call": 22425.6219,

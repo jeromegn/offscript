@@ -10,7 +10,7 @@ jobs=[];x={'load_start':os.getloadavg(),'cpu':3,'rows':{}}
 for name,path in PROGRAMS.items():
  for mode in ['tiered','native']:
   key=name+'-'+mode;cache=ROOT/'target/startup-lazy/cache/kernel-v6'/key;cache.mkdir(parents=True,mode=0o700,exist_ok=True)
-  env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(cache),'STARTUP_EXIT_USAGE':'1'}
+  env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(cache),'STARTUP_EXIT_USAGE':'1'}
   cmd=[str(binary),'run',*(['--tiered'] if mode=='tiered' else []),str(path)];jobs.append((key,cmd,env));x['rows'][key]=[]
   if a.prepare:
    r=spawn(cmd,env,14,log=out/(key+'.warm.log'));assert r['exit']==0;spawn(cmd,env,14)

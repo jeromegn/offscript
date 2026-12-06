@@ -73,7 +73,7 @@ pub(crate) fn install(module: &mut WatModule, http: bool) {
         W::call("$cast_ref_to_i32_bool"),
     ]);
     module.add_function(ready);
-    module.add_export("ferroscript.http.ready", "func", "$fs_http_ready");
+    module.add_export("offscript.http.ready", "func", "$fs_http_ready");
 }
 
 pub(crate) fn lower(module: &mut WatModule, names: &[String]) -> Result<()> {
@@ -194,7 +194,7 @@ impl<'a> Compiler<'a> {
     }
     fn compile(mut self) -> Result<()> {
         // `$async_function_start` is a compile-time boundary used by the
-        // legacy async transformer. Ferro's async lowerer consumes the whole
+        // legacy async transformer. Offscript's async lowerer consumes the whole
         // body, so strip the marker before compiling continuations.
         let async_start_marker = W::call("$async_function_start");
         let body: Vec<W> = self

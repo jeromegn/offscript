@@ -6,7 +6,7 @@ RSS includes the full process; steady RSS is sampled only after MEMORY_READY.
 import argparse,pathlib,subprocess,os,re,time,json,selectors
 p=argparse.ArgumentParser();p.add_argument('--perf',default='target/web-compress/perf-final-code');p.add_argument('--out',default='target/web-compress/memory');p.add_argument('--repeats',type=int,default=3);p.add_argument('--sizes',default='1048576,67108864');p.add_argument('--cpu',default='16');a=p.parse_args()
 root=pathlib.Path(a.out).resolve();root.mkdir(parents=True,exist_ok=True);perf=pathlib.Path(a.perf).resolve()
-engines={'ferro':['target/test262/ferroscript','run'],'node':['/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node']};rows=[]
+engines={'offscript':['target/test262/offscript','run'],'node':['/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node']};rows=[]
 for format in ['deflate','deflate-raw','gzip','brotli']:
  for kind in ['text','random']:
   for operation in ['compress','decompress']:
@@ -36,7 +36,7 @@ for format in ['deflate','deflate-raw','gzip','brotli']:
  ''')
      for rep in range(a.repeats):
       for engine,command in engines.items():
-       env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(root/'cache'));cmd=['taskset','-c',a.cpu]+command+[str(script)]
+       env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(root/'cache'));cmd=['taskset','-c',a.cpu]+command+[str(script)]
        # Warm compilation is excluded from every recorded run.
        if rep==0:subprocess.run(cmd,env=env,check=True,capture_output=True,text=True,timeout=300)
        process=subprocess.Popen(cmd,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1);selector=selectors.DefaultSelector();selector.register(process.stdout,selectors.EVENT_READ)

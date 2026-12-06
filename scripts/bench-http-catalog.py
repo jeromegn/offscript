@@ -103,7 +103,7 @@ def validate(base):
 def metrics(base):
     url = urlsplit(base)
     with closing(http.client.HTTPConnection(url.hostname, url.port, timeout=10)) as connection:
-        connection.request("GET", "/__ferroscript/metrics")
+        connection.request("GET", "/__offscript/metrics")
         response = connection.getresponse()
         assert response.status == 200
         return json.loads(response.read())
@@ -119,7 +119,7 @@ def affinity(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "target/http-catalog-benchmark")
-    parser.add_argument("--server", type=Path, default=ROOT / "target/release/ferroscript-http")
+    parser.add_argument("--server", type=Path, default=ROOT / "target/release/offscript-http")
     parser.add_argument("--application", type=Path, default=ROOT / "examples/http/catalog.js")
     parser.add_argument("--oha", default=shutil.which("oha"))
     parser.add_argument("--oracle", type=Path, help="optional original Perry app.ts, validated in Deno")

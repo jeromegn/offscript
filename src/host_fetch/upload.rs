@@ -36,7 +36,7 @@ pub fn pull_fetch_upload<T: Host>(
     let mut s = scope.as_context_mut();
     let Some(entry) = s
         .data_mut()
-        .ferroscript_mut()
+        .offscript_mut()
         .pending_fetches()
         .and_then(|p| p.entries.get_mut(&id))
     else {
@@ -60,7 +60,7 @@ pub fn pull_fetch_upload<T: Host>(
     let packet = entry.packet.clone().to_rooted(&mut s);
     if let Err(error) = deliver.call(&mut s, (packet, 6 + credit as i32, None, None)) {
         s.data_mut()
-            .ferroscript_mut()
+            .offscript_mut()
             .pending_fetches()
             .unwrap()
             .entries
@@ -72,7 +72,7 @@ pub fn pull_fetch_upload<T: Host>(
 
 pub(super) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
     linker.func_wrap(
-        "ferroscript:fetch",
+        "offscript:fetch",
         "upload",
         |mut c: Caller<'_, T>,
          id: f64,
@@ -83,7 +83,7 @@ pub(super) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
             let id = FetchId(id as u64);
             let Some(entry) = c
                 .data_mut()
-                .ferroscript_mut()
+                .offscript_mut()
                 .pending_fetches()
                 .and_then(|p| p.entries.get_mut(&id))
             else {
@@ -112,7 +112,7 @@ pub(super) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
                         storage.ok_or_else(|| wasmtime::format_err!("missing upload chunk"))?;
                     c.data_mut().runtime_charge(n as usize)?;
                     let mut out = Vec::with_capacity(n as usize);
-                    let runtime = c.ferroscript_instance();
+                    let runtime = c.offscript_instance();
                     with_storage(
                         &mut c,
                         runtime,
@@ -124,7 +124,7 @@ pub(super) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
                     )?;
                     let upload = c
                         .data_mut()
-                        .ferroscript_mut()
+                        .offscript_mut()
                         .pending_fetches()
                         .unwrap()
                         .entries
@@ -139,7 +139,7 @@ pub(super) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
             };
             if n == -1 {
                 c.data_mut()
-                    .ferroscript_mut()
+                    .offscript_mut()
                     .pending_fetches()
                     .unwrap()
                     .entries

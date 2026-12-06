@@ -29,7 +29,7 @@ mod copying;
 #[cfg(feature = "gc-copying")]
 pub use copying::*;
 
-// Ferroscript: the mark-compact collector shares the copying collector's
+// Offscript: the mark-compact collector shares the copying collector's
 // object layout and compiled code, so it comes with the same feature.
 #[cfg(feature = "gc-copying")]
 mod mark_compact;

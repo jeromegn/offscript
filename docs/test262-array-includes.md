@@ -1,6 +1,6 @@
 # Array.prototype.includes
 
-Ferro now uses a native `Array.prototype.includes` implementation and retains
+Offscript now uses a native `Array.prototype.includes` implementation and retains
 the vendored JavaScript implementation as a fallback. The fallback is a strict,
 named method with the standard property attributes. The native method performs
 length and `fromIndex` conversion in specification order, compares using
@@ -19,7 +19,7 @@ constructor. This is a likely harness limitation, not a confirmed includes
 failure. The fixed core and Annex B sample remained 462/559 passes with zero status changes;
 that stratified sample is a regression check, not overall conformance.
 
-A Ferro-only probe compared six matching dense, sparse, and generic arraylike
+A Offscript-only probe compared six matching dense, sparse, and generic arraylike
 workloads after precompiling both versions. Checksums matched. Candidate/baseline
 median process-wall ratios ranged from 0.959 to 0.992 in three pairs, but each
 run included roughly 2.5 seconds or more of process startup, Wasmtime loading,

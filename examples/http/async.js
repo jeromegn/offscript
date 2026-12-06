@@ -1,4 +1,4 @@
-// Run with: ferroscript-http --listen 127.0.0.1:8080 examples/http/async.js
+// Run with: offscript-http --listen 127.0.0.1:8080 examples/http/async.js
 // POST JSON such as {"name":"reader","count":41}.
 serve(async function (request) {
   if (request.method !== 'POST') return new Response('Send a JSON POST request.');

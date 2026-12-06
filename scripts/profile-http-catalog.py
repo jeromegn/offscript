@@ -31,7 +31,7 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     wat = subprocess.check_output([args.wasm_tools, "print", str(args.module.resolve())], text=True)
     headers = [["host", "127.0.0.1:8080"], ["accept", "*/*"], ["user-agent", "oha/1.16.0"]]
-    compact = '(export "ferroscript.http.packet_version"' in wat
+    compact = '(export "offscript.http.packet_version"' in wat
     if compact:
         def string(value):
             data = value.encode()
@@ -60,7 +60,7 @@ def main():
         global.get $fs_http_out i32.load offset=8 i32.const 200 i32.ne if unreachable end
         global.get $fs_http_out i32.load offset=16 i32.const {args.body_size} i32.ne if unreachable end
         f64.const 0)
-      (export "ferroscript.benchmark" (func $catalog_profile_dispatch))
+      (export "offscript.benchmark" (func $catalog_profile_dispatch))
     '''
     point = wat.rindex(")")
     path = output / "profile.wat"

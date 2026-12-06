@@ -11,7 +11,7 @@
 static int redirected(const char *path, int flags, mode_t mode, const char *symbol) {
     int (*real_open)(const char *, int, ...) = dlsym(RTLD_NEXT, symbol);
     char local[4096];
-    const char *dir = getenv("FERROSCRIPT_PROFILE_DIR");
+    const char *dir = getenv("OFFSCRIPT_PROFILE_DIR");
     if (dir && strncmp(path, "/tmp/perf-", 10) == 0) {
         int n = snprintf(local, sizeof(local), "%s/%s", dir, path + 5);
         if (n < 0 || n >= sizeof(local)) { errno = ENAMETOOLONG; return -1; }

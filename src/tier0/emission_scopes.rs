@@ -122,7 +122,7 @@ mod tests {
             include_str!("../../tests/js/oxc-lazy-closures.js").to_owned(),
             "var x; { function x() {} } class C { static #p; method() { return [C, () => arguments, this.#p]; } }".to_owned(),
         ];
-        if let Some(path) = std::env::var_os("FERROSCRIPT_EMISSION_SCOPES_ORACLE_SOURCE") {
+        if let Some(path) = std::env::var_os("OFFSCRIPT_EMISSION_SCOPES_ORACLE_SOURCE") {
             sources.push(std::fs::read_to_string(path).unwrap());
         }
         for source in sources {

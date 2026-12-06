@@ -21,7 +21,7 @@ static void setup(){struct perf_event_attr a={0};a.type=PERF_TYPE_HARDWARE;a.siz
 __attribute__((constructor)) static void init(){char *p=getenv("PHASE_COUNTER_LOG");if(p)out=syscall(SYS_openat,-100,p,0101|02000,0600);setup();}
 static void record(const char *label){if(out<0||fd<0)return;uint64_t n=0;syscall(SYS_read,fd,&n,8);char b[4600];int z=snprintf(b,sizeof(b),"%ld %llu %llu %s\n",syscall(SYS_gettid),(unsigned long long)(n-prev),(unsigned long long)n,label);syscall(SYS_write,out,b,z);prev=n;}
 __attribute__((destructor)) static void fini(){record("thread exit");}
-static void scan(int f,const void *buf,size_t n){if(f!=2||out<0)return;const char *p=buf;for(size_t i=0;i<n;i++){if(p[i]=='\n'){line[used]=0;if(!strncmp(line,"ferroscript-load ",17)||!strncmp(line,"[timings]",9))record(line);used=0;}else if(used<4095)line[used++]=p[i];}}
+static void scan(int f,const void *buf,size_t n){if(f!=2||out<0)return;const char *p=buf;for(size_t i=0;i<n;i++){if(p[i]=='\n'){line[used]=0;if(!strncmp(line,"offscript-load ",17)||!strncmp(line,"[timings]",9))record(line);used=0;}else if(used<4095)line[used++]=p[i];}}
 ssize_t write(int f,const void *b,size_t n){ssize_t z=syscall(SYS_write,f,b,n);if(z>0)scan(f,b,z);return z;}
 ssize_t writev(int f,const struct iovec *b,int n){ssize_t z=syscall(SYS_writev,f,b,n);if(z>0){size_t left=z;for(int i=0;i<n&&left;i++){size_t k=b[i].iov_len<left?b[i].iov_len:left;scan(f,b[i].iov_base,k);left-=k;}}return z;}
 struct thunk{void *(*fn)(void*);void *arg;};

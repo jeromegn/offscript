@@ -19,10 +19,10 @@ Their 103 shared non-passing variants are baseline failures, not tiering losses.
 Full shipping reproductions, from this worktree:
 
 ```sh
-env -u FERROSCRIPT_TIER_THRESHOLD FERROSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh
-FERROSCRIPT_TIER_THRESHOLD=0 FERROSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh
-FERROSCRIPT_TIER_THRESHOLD=inf FERROSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh
-FERROSCRIPT_TIER_THRESHOLD=2 FERROSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh
+env -u OFFSCRIPT_TIER_THRESHOLD OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh
+OFFSCRIPT_TIER_THRESHOLD=0 OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh
+OFFSCRIPT_TIER_THRESHOLD=inf OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh
+OFFSCRIPT_TIER_THRESHOLD=2 OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh
 ```
 
 To reproduce one listed failure, append `--path PATH --batch-size 1` to the
@@ -42,15 +42,15 @@ variants and outcomes are in `2-unoptimized-nonpassing.json` and
 Reproduce the unoptimized matrix, or its additional failures in either mode:
 
 ```sh
-env -u FERROSCRIPT_AGENT_TEST_OPTIMIZED FERROSCRIPT_TIER_THRESHOLD=2 scripts/agent-test262.sh
-env -u FERROSCRIPT_AGENT_TEST_OPTIMIZED FERROSCRIPT_TIER_THRESHOLD=2 scripts/agent-test262.sh --paths-from docs/benchmarks/tier0-matrix-2026-11-05/2-unoptimized-loss-paths.txt
-env -u FERROSCRIPT_TIER_THRESHOLD -u FERROSCRIPT_AGENT_TEST_OPTIMIZED scripts/agent-test262.sh --paths-from docs/benchmarks/tier0-matrix-2026-11-05/2-unoptimized-loss-paths.txt
+env -u OFFSCRIPT_AGENT_TEST_OPTIMIZED OFFSCRIPT_TIER_THRESHOLD=2 scripts/agent-test262.sh
+env -u OFFSCRIPT_AGENT_TEST_OPTIMIZED OFFSCRIPT_TIER_THRESHOLD=2 scripts/agent-test262.sh --paths-from docs/benchmarks/tier0-matrix-2026-11-05/2-unoptimized-loss-paths.txt
+env -u OFFSCRIPT_TIER_THRESHOLD -u OFFSCRIPT_AGENT_TEST_OPTIMIZED scripts/agent-test262.sh --paths-from docs/benchmarks/tier0-matrix-2026-11-05/2-unoptimized-loss-paths.txt
 ```
 
 Reproduce all 103 shared shipping baseline failures (57 files):
 
 ```sh
-env -u FERROSCRIPT_TIER_THRESHOLD FERROSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh --paths-from docs/benchmarks/tier0-matrix-2026-11-05/baseline-nonpassing-paths.txt
+env -u OFFSCRIPT_TIER_THRESHOLD OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh --paths-from docs/benchmarks/tier0-matrix-2026-11-05/baseline-nonpassing-paths.txt
 ```
 
 The final shipping threshold-2 repeat executes all 91,698 variants with **zero

@@ -3,7 +3,7 @@
 #[path = "tier0/support.rs"]
 mod support;
 use anyhow::{Context, Result};
-use ferroscript::{
+use offscript::{
     embedding,
     units::{self, Variant},
 };
@@ -11,10 +11,10 @@ use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
 use wasmtime::{Engine, Module, Store};
 
 fn main() -> Result<()> {
-    ferroscript::with_guest_stack(|| {
-        ferroscript::set_wat_text(false);
+    offscript::with_guest_stack(|| {
+        offscript::set_wat_text(false);
         let source = std::fs::read_to_string(std::env::args().nth(1).context("script.js")?)?;
-        let mut config = ferroscript::runtime_config();
+        let mut config = offscript::runtime_config();
         config
             .consume_fuel(false)
             .epoch_interruption(false)
@@ -69,7 +69,7 @@ fn main() -> Result<()> {
         })?;
         let module = Module::new(&engine, &unit.wasm).map_err(support::error)?;
         let mut store = Store::new(&engine, support::Host::default());
-        ferroscript::configure_gc_heap(&mut store);
+        offscript::configure_gc_heap(&mut store);
         let (instance, unit) =
             units::instantiate(&mut store, &support::linker(&engine)?, &base, &module)
                 .map_err(support::error)?;

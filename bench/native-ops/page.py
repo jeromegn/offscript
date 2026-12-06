@@ -8,8 +8,8 @@ with open(a.out,'a',buffering=1) as out:
   for rep in range(-1,a.reps):
    for spec in (a.binary if rep%2 else a.binary[::-1]):
     label,binary=spec.split('=',1);cache=Path('target/generic-loop/cache')/label/mode/'page.js';cache.mkdir(parents=True,exist_ok=True);cache.chmod(0o700)
-    env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(cache.resolve()));command=[str(Path(binary).resolve()),'run']
-    if mode=='tiered':env['FERROSCRIPT_TIER_DETERMINISTIC']='1';command+=['--tiered']
+    env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(cache.resolve()));command=[str(Path(binary).resolve()),'run']
+    if mode=='tiered':env['OFFSCRIPT_TIER_DETERMINISTIC']='1';command+=['--tiered']
     command+=['/data/ferro-agents/shared-bench/page.js']
     r=subprocess.run(['timeout','180','taskset','-c',a.cpu,'perf','stat','-x,','-e','instructions:u','--']+command,env=env,text=True,capture_output=True)
     count=re.search(r'^(\d+),,instructions:u',r.stderr,re.M)

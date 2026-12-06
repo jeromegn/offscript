@@ -1,6 +1,6 @@
 // Reproduces 5.87x Wasm code-size growth (code_bytes 2,520 -> 14,802,
-// wasm_bytes 5,444 -> 17,848) under --tiered (FERROSCRIPT_TIER_THRESHOLD=2
-// FERROSCRIPT_TIER_ASYNC=0 FERROSCRIPT_TIER_STATS=1) because loop_spec in
+// wasm_bytes 5,444 -> 17,848) under --tiered (OFFSCRIPT_TIER_THRESHOLD=2
+// OFFSCRIPT_TIER_ASYNC=0 OFFSCRIPT_TIER_STATS=1) because loop_spec in
 // src/numeric_locals.rs overrides size_margin(typed.copied) with margin = 1,
 // duplicating 40 property accesses and inlining every site for a 1-iter loop.
 

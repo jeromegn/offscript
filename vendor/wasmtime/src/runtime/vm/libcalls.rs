@@ -263,7 +263,7 @@ fn memory_grow(
             .memory_grow(limiter, memory_index, delta)
             .await?
             .map(|size_in_bytes| AllocationSize(size_in_bytes >> page_size_log2));
-        if shared && result.is_some(){store.ferroscript_shared_memory_grew();}
+        if shared && result.is_some(){store.offscript_shared_memory_grew();}
         Ok(result)
     })?
 }
@@ -395,9 +395,9 @@ unsafe fn memory_fill(
     }
 }
 
-// Ferroscript: `array_index_of_u8`/`array_index_of_u16`, the bulk search the
+// Offscript: `array_index_of_u8`/`array_index_of_u16`, the bulk search the
 // compiler emits for the runtime's `fs_units_index_of_u8`/`_u16`
-// (wasmtime-internal-cranelift `translate_ferroscript_array_search`). `ptr`
+// (wasmtime-internal-cranelift `translate_offscript_array_search`). `ptr`
 // is the first of `len` in-bounds elements of a GC array, already checked;
 // the result is the index of the first element equal to `val`, or `len`.
 // `val` is in the element's range (the caller tests that first). Nothing is
@@ -599,7 +599,7 @@ fn gc_alloc_raw(
     // Fast path: when the GC store already exists, try to allocate directly to
     // skip the async/fiber machinery.
     let opaque = store.store_opaque_mut();
-    // Ferroscript: unless the collector asks for a collection first.
+    // Offscript: unless the collector asks for a collection first.
     let due = opaque
         .try_gc_store_mut()
         .is_some_and(|gc_store| gc_store.gc_heap.collection_due());
@@ -795,14 +795,14 @@ fn memory_atomic_wait32(
     let timeout = (timeout as i64 >= 0).then(|| Duration::from_nanos(timeout));
     let memory = DefinedMemoryIndex::from_u32(memory_index);
     let shared = store.instance_mut(instance).get_defined_memory_mut(memory).as_shared_memory().cloned();
-    if let Some(shared) = shared.filter(|m| m.ferroscript_has_wait_queue()) {
-        if !store.ferroscript_can_block() { bail!("atomic wait cannot block this agent"); }
+    if let Some(shared) = shared.filter(|m| m.offscript_has_wait_queue()) {
+        if !store.offscript_can_block() { bail!("atomic wait cannot block this agent"); }
         let mut last = std::time::Instant::now();
-        return shared.ferroscript_wait(addr_index, expected as u64, false, timeout, &mut || {
+        return shared.offscript_wait(addr_index, expected as u64, false, timeout, &mut || {
             let now = std::time::Instant::now();
             let cost = now.duration_since(last).as_micros().min(u64::MAX as u128) as u64;
             last = now;
-            ferroscript_poll_wait_budget(store, cost)
+            offscript_poll_wait_budget(store, cost)
         });
     }
     Ok(store
@@ -824,14 +824,14 @@ fn memory_atomic_wait64(
     let timeout = (timeout as i64 >= 0).then(|| Duration::from_nanos(timeout));
     let memory = DefinedMemoryIndex::from_u32(memory_index);
     let shared = store.instance_mut(instance).get_defined_memory_mut(memory).as_shared_memory().cloned();
-    if let Some(shared) = shared.filter(|m| m.ferroscript_has_wait_queue()) {
-        if !store.ferroscript_can_block() { bail!("atomic wait cannot block this agent"); }
+    if let Some(shared) = shared.filter(|m| m.offscript_has_wait_queue()) {
+        if !store.offscript_can_block() { bail!("atomic wait cannot block this agent"); }
         let mut last = std::time::Instant::now();
-        return shared.ferroscript_wait(addr_index, expected as u64, true, timeout, &mut || {
+        return shared.offscript_wait(addr_index, expected as u64, true, timeout, &mut || {
             let now = std::time::Instant::now();
             let cost = now.duration_since(last).as_micros().min(u64::MAX as u128) as u64;
             last = now;
-            ferroscript_poll_wait_budget(store, cost)
+            offscript_poll_wait_budget(store, cost)
         });
     }
     Ok(store
@@ -857,11 +857,11 @@ fn out_of_gas(store: &mut dyn VMStore, _instance: InstanceId) -> Result<()> {
 // Hook for when an instance observes that the epoch has changed.
 #[cfg(target_has_atomic = "64")]
 fn new_epoch(store: &mut dyn VMStore, _instance: InstanceId) -> Result<NextEpoch> {
-    ferroscript_new_epoch(store)
+    offscript_new_epoch(store)
 }
 
 #[cfg(target_has_atomic = "64")]
-fn ferroscript_new_epoch(store: &mut dyn VMStore) -> Result<NextEpoch> {
+fn offscript_new_epoch(store: &mut dyn VMStore) -> Result<NextEpoch> {
     use crate::UpdateDeadline;
 
     #[cfg(feature = "debug")]
@@ -1346,7 +1346,7 @@ fn breakpoint(store: &mut dyn VMStore, _instance: InstanceId) -> Result<()> {
 
 /// Native waits must not bypass execution budgets. One unit is charged per
 /// elapsed microsecond by the caller; fuel/epoch termination stays a host trap.
-pub(crate) fn ferroscript_poll_wait_budget(store: &mut dyn VMStore, cost: u64) -> Result<()> {
+pub(crate) fn offscript_poll_wait_budget(store: &mut dyn VMStore, cost: u64) -> Result<()> {
     if store.engine().tunables().consume_fuel {
         let left = store.get_fuel()?;
         store.set_fuel(left.saturating_sub(cost))?;
@@ -1354,7 +1354,7 @@ pub(crate) fn ferroscript_poll_wait_budget(store: &mut dyn VMStore, cost: u64) -
     }
     #[cfg(target_has_atomic = "64")]
     if store.engine().tunables().epoch_interruption && store.engine().current_epoch() >= store.get_epoch_deadline() {
-        ferroscript_new_epoch(store)?;
+        offscript_new_epoch(store)?;
     }
     Ok(())
 }

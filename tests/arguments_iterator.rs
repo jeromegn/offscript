@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn arguments_objects_own_array_iterator_in_sloppy_and_strict_calls() {

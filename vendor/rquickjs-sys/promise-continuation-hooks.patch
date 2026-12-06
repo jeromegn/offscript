@@ -11,11 +11,11 @@ index 84808e6..0000000
 -  "path_in_vcs": "sys"
 -}
 \ No newline at end of file
-diff --git a/FERROSCRIPT.md b/FERROSCRIPT.md
+diff --git a/OFFSCRIPT.md b/OFFSCRIPT.md
 new file mode 100644
-index 0000000..f9c88cc
+index 0000000..c3cc53f
 --- /dev/null
-+++ b/FERROSCRIPT.md
++++ b/OFFSCRIPT.md
 @@ -0,0 +1,15 @@
 +# Local QuickJS reference adapter patch
 +
@@ -24,7 +24,7 @@ index 0000000..f9c88cc
 +
 +`promise-continuation-hooks.patch` extends existing promise Before/After hooks to
 +native async function execution/resumption and native promise reaction jobs.
-+Upstream only emits these hooks for thenable assimilation jobs. Ferroscript uses
++Upstream only emits these hooks for thenable assimilation jobs. Offscript uses
 +the result promise to restore the request owner when a native async function
 +resumes, and the chained result promise for `.then` callback registration context.
 +This prevents another request resolving a promise from stealing the continuation's

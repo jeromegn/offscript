@@ -3,7 +3,7 @@
 # services (canonicalization, negotiation, Intl.Locale). A path dependency of
 # the CLI, kept apart so its data compiles once.
 [package]
-name = "ferroscript-intl-host"
+name = "offscript-intl-host"
 version = "0.1.0"
 edition = "2024"
 publish = false

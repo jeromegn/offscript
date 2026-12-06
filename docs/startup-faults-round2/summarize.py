@@ -83,7 +83,7 @@ def one(stem):
    m=rx.match(line)
    if m:
     current=None
-    if not m[1].startswith(('baseline','ferroscript-gue','jemalloc_bg_thd')):continue
+    if not m[1].startswith(('baseline','offscript-gue','jemalloc_bg_thd')):continue
     t=float(m[4])
     addr=int(m[6],16);current={'tid':int(m[3]or m[2]),'t':t,'kind':'fault'if m[5].startswith('page')else'cycle','addr':addr,'tail':m[7],'stack':[],'maps':maps.copy()};events.append(current)
    elif current and line.startswith('\t'):current['stack'].append(line.strip())
@@ -116,10 +116,10 @@ def one(stem):
    r=candidates[0];clock_offset=r[3]-e['t'];anchor=r[2];break
  reads=[(*r[:3],r[3]-clock_offset)for r in reads]
  writes=[(a-clock_offset,b-clock_offset,text)for a,b,text in writes]
- cut=next((a for a,b,text in writes if re.search(r'ferroscript-load top level\s',text)),None)
+ cut=next((a for a,b,text in writes if re.search(r'offscript-load top level\s',text)),None)
  diag=[];begin=None;marks=[]
  for a,b,text in writes:
-  if re.search(r' ms total .* ms user ',text):begin=a;marks.append((a,text.split('ferroscript-load ',1)[1].split('  ')[0]))
+  if re.search(r' ms total .* ms user ',text):begin=a;marks.append((a,text.split('offscript-load ',1)[1].split('  ')[0]))
   if 'rss anon'in text and begin is not None:diag.append((begin,b+.00002));begin=None
  def stage(t):return next((label for at,label in marks if at>=t),'after execution')
  faults=collections.Counter();unique=collections.defaultdict(set);cycles=collections.Counter();callers=collections.defaultdict(collections.Counter);last={}

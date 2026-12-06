@@ -94,10 +94,10 @@ fn array_key_enumeration_scales_with_output_without_number_boxes() {
         .get_typed_func::<(), ()>(&mut store, "enum_allocation_keys")
         .unwrap();
     let allocation_count = instance
-        .get_global(&mut store, "ferroscript.allocations")
+        .get_global(&mut store, "offscript.allocations")
         .unwrap();
     let number_count = instance
-        .get_global(&mut store, "ferroscript.number_allocations")
+        .get_global(&mut store, "offscript.number_allocations")
         .unwrap();
 
     for size in [0, 8, 1024] {
@@ -139,13 +139,13 @@ fn for_in_allocation_counts_cover_dense_arrays_and_enumerable_prototypes() {
         let module = wasmtime::Module::new(&engine, wat::parse_str(wat).unwrap()).unwrap();
         let (mut store, instance) = crate::host::initialize(&engine, &module, false).unwrap();
         let allocations = instance
-            .get_global(&mut store, "ferroscript.allocations")
+            .get_global(&mut store, "offscript.allocations")
             .unwrap()
             .get(&mut store)
             .i64()
             .unwrap();
         let numbers = instance
-            .get_global(&mut store, "ferroscript.number_allocations")
+            .get_global(&mut store, "offscript.number_allocations")
             .unwrap()
             .get(&mut store)
             .i64()
@@ -282,7 +282,7 @@ fn incremental_growth_is_amortized_and_reusing_capacity_does_not_allocate() {
     call(&mut store, &instance, "setup");
     store.gc(None).unwrap();
     let counter = instance
-        .get_global(&mut store, "ferroscript.allocations")
+        .get_global(&mut store, "offscript.allocations")
         .unwrap();
     let before = counter.get(&mut store).i64().unwrap();
     call(&mut store, &instance, "grow");

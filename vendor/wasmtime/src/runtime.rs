@@ -91,7 +91,7 @@ cfg_select! {
 }
 
 #[cfg(feature = "gc")]
-pub mod ferroscript;
+pub mod offscript;
 pub use bug::WasmtimeBug;
 pub(crate) use bug::{bail_bug, bug};
 pub use code_memory::CodeMemory;
@@ -210,6 +210,6 @@ fn _assertions_runtime() {
     }
 }
 
-mod ferroscript_quota;
+mod offscript_quota;
 #[doc(hidden)]
-pub use ferroscript_quota::{FerroscriptResourceQuota,FerroscriptQuotaScope};
+pub use offscript_quota::{OffscriptResourceQuota,OffscriptQuotaScope};

@@ -50,8 +50,8 @@ removed) and the module from 873,384 to 863,955 bytes (-1.1%).
 | splay | 906,616 | 896,477 |
 | crypto | 1,372,058 | 1,360,169 |
 
-Compiling `print(1)` (`ferroscript compile`, user-space instructions, three
+Compiling `print(1)` (`offscript compile`, user-space instructions, three
 runs): 7,995.8 M -> 7,967.2 M (-0.36%), from printing and parsing fewer WAT
-lines. Running it (`ferroscript run` of the compiled module, almost all
+lines. Running it (`offscript run` of the compiled module, almost all
 Wasmtime compilation): 33,715.8 M -> 33,710.6 M (-0.02%): Wasmtime's
 compilation does not depend on the segment count.

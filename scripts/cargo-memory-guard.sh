@@ -3,7 +3,7 @@
 # even if one rustc process grows far beyond the expected per-job footprint.
 set -euo pipefail
 
-ferroscript_script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+offscript_script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 
 if ! command -v systemd-run >/dev/null 2>&1; then
@@ -12,6 +12,6 @@ if ! command -v systemd-run >/dev/null 2>&1; then
 fi
 
 exec systemd-run --user --scope --quiet \
-    --property="MemoryMax=${FERROSCRIPT_CARGO_MEMORY_MAX:-8G}" \
-    --property="MemorySwapMax=${FERROSCRIPT_CARGO_SWAP_MAX:-0}" \
-    "$ferroscript_script_dir/cargo.sh" "$@"
+    --property="MemoryMax=${OFFSCRIPT_CARGO_MEMORY_MAX:-8G}" \
+    --property="MemorySwapMax=${OFFSCRIPT_CARGO_SWAP_MAX:-0}" \
+    "$offscript_script_dir/cargo.sh" "$@"

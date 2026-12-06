@@ -129,7 +129,7 @@ def build(family, features, mode, data_dir=None):
     run([CARGO, "build", "--offline", "--locked", "--release", "--target", "wasm32-unknown-unknown",
          "--manifest-path", manifest, "--target-dir", target_dir,
          "--features", ",".join([mode] + features)], env=env)
-    return os.path.join(target_dir, "wasm32-unknown-unknown", "release", "ferroscript_intl_probe.wasm")
+    return os.path.join(target_dir, "wasm32-unknown-unknown", "release", "offscript_intl_probe.wasm")
 
 
 def sizes_of(path):

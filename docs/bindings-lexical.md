@@ -26,17 +26,17 @@ private fields put a whole bundle's wrapper on the name-keyed path.
 
 ## Measurement
 
-`src/binding_report.rs` counts what is left. `FERROSCRIPT_BINDING_REPORT=1`
+`src/binding_report.rs` counts what is left. `OFFSCRIPT_BINDING_REPORT=1`
 prints, at compile time, the name-keyed binding operations in translated code
 by operation, by the status of their function (optimized, environments,
 fallback or opaque, with the reason) and by the binding they name (declared in
 the same function, in an enclosing one, at script level, or nowhere: a global).
-`FERROSCRIPT_BINDING_PROBE=1` also counts executions: each site increments its
+`OFFSCRIPT_BINDING_PROBE=1` also counts executions: each site increments its
 category's counter, and each script's top-level code prints the counters when
 it finishes (`=functions` keys them by function too). It changes code and
-output; use a separate `FERROSCRIPT_CACHE_DIR`. `FERROSCRIPT_ENVIRONMENTS=0`
+output; use a separate `OFFSCRIPT_CACHE_DIR`. `OFFSCRIPT_ENVIRONMENTS=0`
 turns the new pass off for comparisons (with its own cache directory, since
-the runtime is compiled with it too). `FERROSCRIPT_ENVIRONMENTS_DEBUG=1`
+the runtime is compiled with it too). `OFFSCRIPT_ENVIRONMENTS_DEBUG=1`
 reports why a function is not analyzed and what ends each prologue, `=2` also
 every binding operation the rewrite keeps.
 
@@ -130,9 +130,9 @@ configuration).
 
 ### Name-keyed binding operations
 
-Executed (`FERROSCRIPT_BINDING_PROBE`, the workloads' quick iteration
+Executed (`OFFSCRIPT_BINDING_PROBE`, the workloads' quick iteration
 counts, on `91d72761`, before trunk compiled global reads directly; before =
-`FERROSCRIPT_ENVIRONMENTS=0` of the same build, which leaves the binding
+`OFFSCRIPT_ENVIRONMENTS=0` of the same build, which leaves the binding
 optimizer as it was). "Non-global" is everything but
 references to globals and script-level bindings, which this lane does not
 resolve (the global read caches serve them):
@@ -156,7 +156,7 @@ What is left that is not global: app-generators' references in generator
 functions (1.4 M); terser's and the TypeScript compiler's reads of function
 declarations a function makes after it has created a closure (20 k, 114 k).
 
-Static sites (`FERROSCRIPT_BINDING_REPORT`, translated code of each unit):
+Static sites (`OFFSCRIPT_BINDING_REPORT`, translated code of each unit):
 
 | workload | sites before | after | non-global before | after |
 | --- | ---: | ---: | ---: | ---: |
@@ -172,7 +172,7 @@ Static sites (`FERROSCRIPT_BINDING_REPORT`, translated code of each unit):
 | page-youtube-base | 70,487 | 5,258 | 65,691 | 462 |
 | tooling-typescript-transpile | 148,417 | 1,701 | 147,065 | 349 |
 
-### Instructions (release builds, `bench.py run --engines ferro --quick`)
+### Instructions (release builds, `bench.py run --engines offscript --quick`)
 
 Against trunk `75e7ad0f`, which already compiles references that no
 enclosing scope can bind to direct global reads (docs/global-reads.md):

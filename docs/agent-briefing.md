@@ -34,10 +34,10 @@ Errors thrown by the runtime use `create_error(data!("TypeError"), ...)` or
 ## Loop
 
 ```sh
-scripts/agent-cargo.sh build --bin ferroscript          # ~6 s after a runtime edit
+scripts/agent-cargo.sh build --bin offscript          # ~6 s after a runtime edit
 scripts/agent-test262.sh --path built-ins/Array/prototype/flat
 python3 scripts/test262-clusters.py target/test262-agent/<run>   # failures by cause
-target/test262/ferroscript run /tmp/case.js              # reproduce a reduced case
+target/test262/offscript run /tmp/case.js              # reproduce a reduced case
 ```
 
 Each report's `results.jsonl` row has `status`, and for thrown errors
@@ -56,7 +56,7 @@ whose batch fails to compile.
 - Add a regression as `tests/js/NAME.js` that throws when the behavior is
   wrong (optionally with an exact `NAME.stdout`). Do not add `tests/*.rs`.
 - Before handing back: build, run `scripts/agent-cargo.sh test --test js_regressions`,
-  rerun your Test262 directories once with `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`,
+  rerun your Test262 directories once with `OFFSCRIPT_AGENT_TEST_OPTIMIZED=1`,
   and run `scripts/agents.py check --path .`.
 - The merge queue rejects a branch if any currently passing Test262 variant in
   the stratified sample or your directories stops passing, if the performance

@@ -1,5 +1,5 @@
 // Reproduces +8.5% tier-0 instruction overhead on non-numeric functions that
-// enter the 64-call feedback window (290 calls at FERROSCRIPT_TIER_THRESHOLD=300,
+// enter the 64-call feedback window (290 calls at OFFSCRIPT_TIER_THRESHOLD=300,
 // never promoting): PARAM_FEEDBACK_OPEN forces calls 236..290 off direct_call /
 // register_return / leaf_reads into fs_tier0_run + fs_tier0_record_params.
 

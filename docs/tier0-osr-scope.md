@@ -17,10 +17,10 @@ once with three million iterations, CLI at `8d8d3f05` plus this branch,
 
 | Policy | Instructions per iteration |
 | --- | ---: |
-| `FERROSCRIPT_TIER_THRESHOLD=1000` (a tiered script, as Bowser's first visit) | 785 |
-| `FERROSCRIPT_TIER_THRESHOLD=inf` with `--lazy` (interpreter only) | 784 |
+| `OFFSCRIPT_TIER_THRESHOLD=1000` (a tiered script, as Bowser's first visit) | 785 |
+| `OFFSCRIPT_TIER_THRESHOLD=inf` with `--lazy` (interpreter only) | 784 |
 | `--lazy` (the CLI's default lazy policy) | 30 |
-| `FERROSCRIPT_TIER_THRESHOLD=0` with `--lazy` (eager native) | 30 |
+| `OFFSCRIPT_TIER_THRESHOLD=0` with `--lazy` (eager native) | 30 |
 
 So the loop pays 26 times the native cost for as long as the activation
 lasts, and the promoted code this run compiles is never entered.
@@ -113,10 +113,10 @@ locals are the place to start.
 `eval`, indirect `eval` and the `Function` constructors already start in
 tier 0 by default since 2026-11-09 (`docs/eval-tier0-policy.md`); they are
 promoted on the workers at 1,000 heat ticks like any other function. Checked
-on this branch with `FERROSCRIPT_TIER_STATS=1`: an indirect `eval` of a
+on this branch with `OFFSCRIPT_TIER_STATS=1`: an indirect `eval` of a
 program with closures, loops and `try`, and a `new Function` body, report
 "4 interpreted bodies" and "2 interpreted bodies" with no native helpers;
-`FERROSCRIPT_EVAL_TIER0=0` compiles them natively instead. Bowser's own
+`OFFSCRIPT_EVAL_TIER0=0` compiles them natively instead. Bowser's own
 measurement after that change records the three botguard `eval` requests of
 a YouTube document with no synchronous native compile
 (`docs/tier0-compiler-worker.md` in Bowser). The remaining native fallbacks

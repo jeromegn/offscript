@@ -70,7 +70,7 @@ const INL_R: [&str; 6] = ["$fs_inl_r0", "$fs_inl_r1", "$fs_inl_r2", "$fs_inl_r3"
 const INL_I: [&str; 4] = ["$fs_inl_i0", "$fs_inl_i1", "$fs_inl_i2", "$fs_inl_i3"];
 
 pub(crate) fn enabled() -> bool {
-    std::env::var_os("FERROSCRIPT_SPEC_INLINE").as_deref() != Some(std::ffi::OsStr::new("0"))
+    std::env::var_os("OFFSCRIPT_SPEC_INLINE").as_deref() != Some(std::ffi::OsStr::new("0"))
 }
 
 pub(crate) fn cache_tag() -> &'static str {

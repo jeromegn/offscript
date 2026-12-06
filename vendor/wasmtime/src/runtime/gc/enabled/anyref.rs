@@ -338,11 +338,11 @@ impl AnyRef {
     /// Allocate an opaque host value with a collector-traced JS-value edge.
     /// It is outside the eqref hierarchy and has no Rust-owned GC root/cycle.
     #[doc(hidden)]
-    pub fn ferroscript_box_js(mut context:impl AsContextMut,value:Option<Rooted<AnyRef>>)->Result<Rooted<AnyRef>> {
+    pub fn offscript_box_js(mut context:impl AsContextMut,value:Option<Rooted<AnyRef>>)->Result<Rooted<AnyRef>> {
         let (mut limiter,store)=context.as_context_mut().0.validate_sync_resource_limiter_and_store_opaque()?;
         let result=crate::vm::assert_ready(store.retry_after_gc_async(limiter.as_mut(),(),crate::store::Asyncness::No,|store,()| {
             ensure!(matches!(store.engine().get_collector(),Some(crate::Collector::Copying|crate::Collector::MarkCompact|crate::Collector::Generational)),"JS value boxes require the tracing collector");
-            let header=crate::vm::VMGcHeader::ferroscript_js_box_header();
+            let header=crate::vm::VMGcHeader::offscript_js_box_header();
             let gc_ref=store.require_gc_store_mut()?.alloc_raw(header,core::alloc::Layout::from_size_align(24,8)?)?.map_err(|n|crate::GcHeapOutOfMemory::new((),n))?;
             let mut store=AutoAssertNoGc::new(store);
             let ty=crate::StorageType::ValType(ValType::ANYREF);
@@ -354,47 +354,47 @@ impl AnyRef {
     }
     /// Some(payload), including Some(None) for JS undefined; None is not a box.
     #[doc(hidden)]
-    pub fn ferroscript_js_value(&self,mut context:impl AsContextMut)->Result<Option<Option<Rooted<AnyRef>>>> {
+    pub fn offscript_js_value(&self,mut context:impl AsContextMut)->Result<Option<Option<Rooted<AnyRef>>>> {
         let mut store=AutoAssertNoGc::new(context.as_context_mut().0);
         let reference=self.inner.try_gc_ref(&store)?.unchecked_copy();
-        if reference.is_i31()||!store.require_gc_store()?.header(&reference)?.ferroscript_js_box(){return Ok(None);}
+        if reference.is_i31()||!store.require_gc_store()?.header(&reference)?.offscript_js_box(){return Ok(None);}
         let value=reference.read_val(&mut store,&crate::StorageType::ValType(ValType::ANYREF),16)?;
         Ok(Some(value.unwrap_anyref().copied()))
     }
-    fn ferroscript_wrapper_offset(&self,store:&StoreOpaque)->Result<Option<u32>> {
+    fn offscript_wrapper_offset(&self,store:&StoreOpaque)->Result<Option<u32>> {
         let reference=self.inner.try_gc_ref(store)?;if reference.is_i31(){return Ok(None);}
         let header=store.require_gc_store()?.header(reference)?;
         if !matches!(header.kind(),Some(VMGcKind::StructRef|VMGcKind::ArrayRef)){return Ok(None);}
         let Some(ty)=header.ty() else{return Ok(None)};
         Ok(match store.engine().signatures().layout(ty) {
-            Some(wasmtime_environ::GcLayout::Array(a)) if a.ferroscript_wrapper=>Some(16),
-            Some(wasmtime_environ::GcLayout::Struct(s)) if s.ferroscript_wrapper=>Some(s.fields.last().unwrap().offset),
+            Some(wasmtime_environ::GcLayout::Array(a)) if a.offscript_wrapper=>Some(16),
+            Some(wasmtime_environ::GcLayout::Struct(s)) if s.offscript_wrapper=>Some(s.fields.last().unwrap().offset),
             _=>None,
         })
     }
     /// Whether this object belongs to the structurally isolated author domain.
     #[doc(hidden)]
-    pub fn ferroscript_author_gc(&self,context:impl AsContext)->Result<bool>{Ok(self.ferroscript_wrapper_offset(context.as_context().0)?.is_some())}
+    pub fn offscript_author_gc(&self,context:impl AsContext)->Result<bool>{Ok(self.offscript_wrapper_offset(context.as_context().0)?.is_some())}
     /// Read the private, traced author-object/JS-wrapper identity edge.
     #[doc(hidden)]
-    pub fn ferroscript_wrapper(&self,mut context:impl AsContextMut)->Result<Option<Rooted<AnyRef>>> {
+    pub fn offscript_wrapper(&self,mut context:impl AsContextMut)->Result<Option<Rooted<AnyRef>>> {
         let mut store=AutoAssertNoGc::new(context.as_context_mut().0);
-        let Some(offset)=self.ferroscript_wrapper_offset(&store)? else{return Ok(None)};
+        let Some(offset)=self.offscript_wrapper_offset(&store)? else{return Ok(None)};
         let reference=self.inner.try_gc_ref(&store)?.unchecked_copy();
         Ok(reference.read_val(&mut store,&crate::StorageType::ValType(ValType::ANYREF),offset)?.unwrap_anyref().copied())
     }
     /// Set the private identity edge with the collector's full write barrier.
     #[doc(hidden)]
-    pub fn ferroscript_set_wrapper(&self,mut context:impl AsContextMut,value:Option<Rooted<AnyRef>>)->Result<()> {
+    pub fn offscript_set_wrapper(&self,mut context:impl AsContextMut,value:Option<Rooted<AnyRef>>)->Result<()> {
         let mut store=AutoAssertNoGc::new(context.as_context_mut().0);
-        let offset=self.ferroscript_wrapper_offset(&store)?.context("not an author GC object")?;
+        let offset=self.offscript_wrapper_offset(&store)?.context("not an author GC object")?;
         let reference=self.inner.try_gc_ref(&store)?.unchecked_copy();
         reference.write_val(&mut store,&crate::StorageType::ValType(ValType::ANYREF),offset,crate::Val::AnyRef(value))
     }
 
     /// The identity of this root registration for an on-demand retaining path.
     #[doc(hidden)]
-    pub fn ferroscript_root_id(&self) -> GcRootIndex { self.inner }
+    pub fn offscript_root_id(&self) -> GcRootIndex { self.inner }
 
     /// Get the type of this reference.
     ///

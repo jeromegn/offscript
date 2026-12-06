@@ -1,5 +1,5 @@
 use anyhow::Result;
-use ferroscript::embedding;
+use offscript::embedding;
 use wasmtime::{Caller, Engine, Linker};
 
 #[derive(Default)]
@@ -9,10 +9,10 @@ pub struct Host {
     pub disk_cache: bool,
 }
 impl embedding::Host for Host {
-    fn ferroscript(&self) -> &embedding::State {
+    fn offscript(&self) -> &embedding::State {
         &self.state
     }
-    fn ferroscript_mut(&mut self) -> &mut embedding::State {
+    fn offscript_mut(&mut self) -> &mut embedding::State {
         &mut self.state
     }
     fn runtime_charge(&mut self, _: usize) -> wasmtime::Result<()> {

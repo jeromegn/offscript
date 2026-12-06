@@ -134,8 +134,8 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
     }
     let mut setup = WatFunction::new("bp_install");
     for (name, namespace, entry, console) in [
-        ("__ferroDocument", "bowser_document_v1", "call", false),
-        ("__ferroIo", "bowser_page_io_v1", "call", false),
+        ("__offscriptDocument", "bowser_document_v1", "call", false),
+        ("__offscriptIo", "bowser_page_io_v1", "call", false),
         ("__bowserConsole", "bowser_document_v1", "console", true),
     ] {
         let internal = format!("bp_host_{name}");
@@ -288,9 +288,9 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
     }
     raw(m,"page_execute",&[],Some(T::I32),&[],"i32.const -1");
     for (name,callback,args) in [
-        ("page_event","__ferroDispatch",true),
-        ("page_complete","__ferroComplete",true),
-        ("page_jobs","__ferroJobs",false),
+        ("page_event","__offscriptDispatch",true),
+        ("page_complete","__offscriptComplete",true),
+        ("page_jobs","__offscriptJobs",false),
     ] {
         let key = super::data(m, callback);
         let params = if args {vec![("$p",T::I32),("$n",T::I32)]} else {vec![]};

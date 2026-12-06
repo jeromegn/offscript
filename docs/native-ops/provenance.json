@@ -8,31 +8,31 @@
   "profile": "test262",
   "binaries": [
     {
-      "binary": "target/native-ops/ferroscript-base",
+      "binary": "target/native-ops/offscript-base",
       "runtime_source_commit": "98287ce16c5d81d4eaddc4847fcd4d976af58af2",
       "sha256": "5c042716da03f63ad41e0352a4bf24763bba620b8c8985657a0638ce34b22e79",
       "bytes": 109042024
     },
     {
-      "binary": "target/native-ops/ferroscript-step1-committed",
+      "binary": "target/native-ops/offscript-step1-committed",
       "runtime_source_commit": "8f18a501a0cfd76ec3256dcdb6ae67eb9f0d5cb3",
       "sha256": "6d627a8df2e2719c874d22a9d03b3a53185b30815e3dba0b4303e22e436cfbab",
       "bytes": 109069896
     },
     {
-      "binary": "target/native-ops/ferroscript-step2-committed",
+      "binary": "target/native-ops/offscript-step2-committed",
       "runtime_source_commit": "5dbb6c668e7401cc40b70bfe3b5a1382f982f1ed",
       "sha256": "b40e824c20889123e23b49ec65d6c4d85e91f8db0cc4465c5e8fac0e8cc443b3",
       "bytes": 109098912
     },
     {
-      "binary": "target/native-ops/ferroscript-step3",
+      "binary": "target/native-ops/offscript-step3",
       "runtime_source_commit": "bbfa23dc992d7d0f69f02d0802cccd7818c1be04",
       "sha256": "77aa4655ff76dc62ba9d6740e6e2ff77b62693e48379ed6fcb0981b0374058d2",
       "bytes": 109111280
     },
     {
-      "binary": "target/native-ops/ferroscript-final",
+      "binary": "target/native-ops/offscript-final",
       "runtime_source_commit": "5d2a4a282353115bdc57dffdf57e5b2ee8baedb0",
       "sha256": "8e8f82493121ec4117a9d646864cb9ac0b86b4c07e9190c8793ea38f868d980b",
       "bytes": 109676768

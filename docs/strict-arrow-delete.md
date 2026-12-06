@@ -21,18 +21,18 @@ All focused suites passed in the capped build scope `run-p518443-i13053854.scope
 - `generator_nested_try_throw`: 1/1
 - `async_await_intrinsics`: 3/3
 
-The frozen CLI is `/data/ferro-strict-arrow-delete-5951b13-cli/ferroscript`, SHA-256 `2346387fcfbca6678e67e87db2987c6b53986aaa9e85b6232af740666f2cfa06`.
+The frozen CLI is `/data/offscript-strict-arrow-delete-5951b13-cli/offscript`, SHA-256 `2346387fcfbca6678e67e87db2987c6b53986aaa9e85b6232af740666f2cfa06`.
 
 ## Matched Test262 results
 
-Both candidate runs used pinned Test262 revision `d53ebc8b1931d9f1541e43d59650776e4b766248`, one worker, batch size 32, timeout 90 seconds, and the Wasmtime cache. Reports and raw results are under `/data/ferro-strict-arrow-delete-test262-matched-candidate/` and `/data/ferro-strict-arrow-delete-test262-fixed559-candidate/`.
+Both candidate runs used pinned Test262 revision `d53ebc8b1931d9f1541e43d59650776e4b766248`, one worker, batch size 32, timeout 90 seconds, and the Wasmtime cache. Reports and raw results are under `/data/offscript-strict-arrow-delete-test262-matched-candidate/` and `/data/offscript-strict-arrow-delete-test262-fixed559-candidate/`.
 
 | Selection | Prior candidate | Strict-arrow candidate | Key/status changes |
 | --- | ---: | ---: | --- |
 | Mapped/unmapped arguments and yield: 174 variants | 170 pass, 1 runtime failure, 3 unsupported compiler | 171 pass, 3 unsupported compiler | `language/arguments-object/mapped/nonconfigurable-descriptors-define-failure.js`, sloppy: runtime failure → pass |
 | Fixed sample: 559 variants | 462 pass, 48 unsupported compiler, 28 runtime failure, 19 harness blocked, 2 syntax rejected | Same counts | None; all 559 keys and statuses match |
 
-The matched reports used the same seed and selection as the prior results. Exact reports: prior cohort `/data/ferro-mapped-arguments-lazy-c135394-retention-matched-candidate/report.json`; new cohort `/data/ferro-strict-arrow-delete-test262-matched-candidate/report.json`; prior fixed sample `/data/ferro-mapped-arguments-lazy-c135394-retention-fixed559-candidate/report.json`; new fixed sample `/data/ferro-strict-arrow-delete-test262-fixed559-candidate/report.json`.
+The matched reports used the same seed and selection as the prior results. Exact reports: prior cohort `/data/offscript-mapped-arguments-lazy-c135394-retention-matched-candidate/report.json`; new cohort `/data/offscript-strict-arrow-delete-test262-matched-candidate/report.json`; prior fixed sample `/data/offscript-mapped-arguments-lazy-c135394-retention-fixed559-candidate/report.json`; new fixed sample `/data/offscript-strict-arrow-delete-test262-fixed559-candidate/report.json`.
 
 Remaining unsupported/compiler, runtime-failure, syntax-rejected, and harness-blocked results are unchanged in the fixed sample. The three unsupported compiler variants in the focused cohort also remain unchanged. The fix is narrowly scoped to strictness preservation in arrow setup; it does not address those unrelated limitations.
 

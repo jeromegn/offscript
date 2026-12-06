@@ -9,7 +9,7 @@
 //! with legacy `try` blocks built as the adapter rewrites them, and `wast`
 //! resolves and encodes the module. Large units instead resolve the interface
 //! once and stream function conversion/encoding on bounded workers. The
-//! binary is the one the text path produces (`FERROSCRIPT_CHECK_ENCODE=1` compares them on every
+//! binary is the one the text path produces (`OFFSCRIPT_CHECK_ENCODE=1` compares them on every
 //! compile). Anything the conversion does not expect, such as a numeric
 //! branch label or a legacy exception instruction in raw text, is an error,
 //! and callers then take the text path.
@@ -30,7 +30,7 @@ pub(crate) enum Segment<'a> {
 }
 
 /// Whether to encode modules without printing their code (on unless
-/// `FERROSCRIPT_ENCODE=text`, or when every name is kept: label names
+/// `OFFSCRIPT_ENCODE=text`, or when every name is kept: label names
 /// differ, since the text path names every block).
 pub(crate) fn enabled() -> bool {
     use std::sync::atomic::{AtomicU8, Ordering};
@@ -39,7 +39,7 @@ pub(crate) fn enabled() -> bool {
         1 => false,
         2 => true,
         _ => {
-            let on = std::env::var_os("FERROSCRIPT_ENCODE").is_none_or(|value| value != "text")
+            let on = std::env::var_os("OFFSCRIPT_ENCODE").is_none_or(|value| value != "text")
                 && !crate::wasm_names::keep_all();
             STATE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
             on
@@ -48,19 +48,19 @@ pub(crate) fn enabled() -> bool {
 }
 
 /// Whether to also take the text path and require the same bytes
-/// (`FERROSCRIPT_CHECK_ENCODE=1`).
+/// (`OFFSCRIPT_CHECK_ENCODE=1`).
 pub(crate) fn check() -> bool {
-    std::env::var_os("FERROSCRIPT_CHECK_ENCODE").is_some_and(|value| value != "0")
+    std::env::var_os("OFFSCRIPT_CHECK_ENCODE").is_some_and(|value| value != "0")
 }
 
-/// Report why a module took the text path (`FERROSCRIPT_ENCODE_DEBUG=1`).
+/// Report why a module took the text path (`OFFSCRIPT_ENCODE_DEBUG=1`).
 pub(crate) fn report(error: &anyhow::Error) {
-    if std::env::var_os("FERROSCRIPT_ENCODE_DEBUG").is_some() {
-        eprintln!("ferroscript: encoding through text: {error:#}");
+    if std::env::var_os("OFFSCRIPT_ENCODE_DEBUG").is_some() {
+        eprintln!("offscript: encoding through text: {error:#}");
     }
 }
 
-/// Require the text path's bytes (`check`); with `FERROSCRIPT_ENCODE_DEBUG`
+/// Require the text path's bytes (`check`); with `OFFSCRIPT_ENCODE_DEBUG`
 /// set, a mismatch writes both modules to the temporary directory.
 /// Label names differ (the text path names every block), and local and
 /// label names are dropped from both (`wasm_names::prune`).
@@ -69,10 +69,10 @@ pub(crate) fn compare(encoded: &[u8], text: &[u8]) -> Result<()> {
     let encoded = crate::wasm_names::prune(crate::branch_hints::strip(encoded)?.into_owned())?;
     let text = crate::wasm_names::prune(crate::branch_hints::strip(text)?.into_owned())?;
     if encoded != text {
-        if std::env::var_os("FERROSCRIPT_ENCODE_DEBUG").is_some() {
+        if std::env::var_os("OFFSCRIPT_ENCODE_DEBUG").is_some() {
             let directory = std::env::temp_dir();
-            let _ = std::fs::write(directory.join("ferroscript-encoded.wasm"), &encoded);
-            let _ = std::fs::write(directory.join("ferroscript-text.wasm"), &text);
+            let _ = std::fs::write(directory.join("offscript-encoded.wasm"), &encoded);
+            let _ = std::fs::write(directory.join("offscript-text.wasm"), &text);
         }
         bail!("the encoded module differs from its text ({} and {} bytes)", encoded.len(), text.len());
     }
@@ -656,7 +656,7 @@ pub(crate) fn encode_consuming_stream(
 fn encode_mode(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>], release: bool, consume_stream: bool) -> Result<Vec<u8>> {
     let hints = crate::branch_hints::enabled();
     if (functions.len() >= 16_384 || crate::parallel::eligible(functions.len()) && functions.len() >= 4096) && !check() && !crate::wasm_names::keep_all()
-        && std::env::var_os("FERROSCRIPT_STREAM_ENCODE").is_none_or(|v| v != "0")
+        && std::env::var_os("OFFSCRIPT_STREAM_ENCODE").is_none_or(|v| v != "0")
     {
         return streaming(declarations, functions, data, consume_stream, hints);
     }

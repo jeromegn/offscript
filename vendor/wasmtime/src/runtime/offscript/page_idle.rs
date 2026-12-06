@@ -1,6 +1,6 @@
 use crate::{AsContextMut, Instance};
 
-/// A read-only checkpoint predicate for a Ferroscript Browser instance. It
+/// A read-only checkpoint predicate for a Offscript Browser instance. It
 /// caches layout indices, never addresses into a Store or its moving GC heap.
 pub struct PageIdle {
     instance: Instance,
@@ -84,7 +84,7 @@ impl PageIdle {
         if !arr.finality().is_final()
             || !layout.elems_are_gc_refs
             || layout.elem_size != 4
-            || layout.ferroscript_wrapper
+            || layout.offscript_wrapper
         {
             return None;
         }

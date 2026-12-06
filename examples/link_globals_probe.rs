@@ -3,7 +3,7 @@
 mod support;
 
 use anyhow::{Result, ensure};
-use ferroscript::{embedding, lazy::LazyOptions, units::{self, Variant}};
+use offscript::{embedding, lazy::LazyOptions, units::{self, Variant}};
 use std::time::Instant;
 #[path = "tier0/instructions.rs"]
 mod instructions;
@@ -52,7 +52,7 @@ fn browser(engine: &Engine) -> Result<(Store<Host>, Instance)> {
         }).map_err(error)?;
     }
     let mut store = Store::new(engine, Host::default());
-    ferroscript::configure_gc_heap(&mut store);
+    offscript::configure_gc_heap(&mut store);
     let instance = linker.instantiate(&mut store, &module).map_err(error)?;
     embedding::enable_dynamic(&mut store, instance, Variant::Browser, Default::default())?;
     instance.get_typed_func::<(), ()>(&mut store, "func/fs_runtime_start").map_err(error)?
@@ -63,14 +63,14 @@ fn browser(engine: &Engine) -> Result<(Store<Host>, Instance)> {
 }
 
 fn relocation_count(module: &Module) -> usize {
-    module.imports().filter(|i| i.module() == "ferroscript:unit" && matches!(i.ty(), ExternType::Global(_))).count()
+    module.imports().filter(|i| i.module() == "offscript:unit" && matches!(i.ty(), ExternType::Global(_))).count()
 }
 
 fn native_suite(
     engine: &Engine, sources: &[String],
 ) -> Result<(Vec<(embedding::ScriptUnit, Module)>, &'static str)> {
     use sha2::{Digest, Sha256};
-    let cache = std::env::var_os("FERROSCRIPT_LINK_PROBE_CACHE").map(std::path::PathBuf::from);
+    let cache = std::env::var_os("OFFSCRIPT_LINK_PROBE_CACHE").map(std::path::PathBuf::from);
     let mut loaded_all = cache.is_some();
     let mut units = Vec::with_capacity(sources.len());
     for source in sources {
@@ -99,7 +99,7 @@ fn native_suite(
 
 fn save_native_suite(sources: &[String], units: &[(embedding::ScriptUnit, Module)]) -> Result<()> {
     use sha2::{Digest, Sha256};
-    let Some(cache) = std::env::var_os("FERROSCRIPT_LINK_PROBE_CACHE") else { return Ok(()) };
+    let Some(cache) = std::env::var_os("OFFSCRIPT_LINK_PROBE_CACHE") else { return Ok(()) };
     let cache = std::path::PathBuf::from(cache);
     for (source, (unit, module)) in sources.iter().zip(units) {
         let stem = cache.join(format!("{:x}", Sha256::digest(source)));
@@ -111,7 +111,7 @@ fn save_native_suite(sources: &[String], units: &[(embedding::ScriptUnit, Module
 }
 
 fn main() -> Result<()> {
-    ferroscript::target::on_compiler_thread("link-globals", |_| run())
+    offscript::target::on_compiler_thread("link-globals", |_| run())
 }
 
 fn run() -> Result<()> {
@@ -123,7 +123,7 @@ fn run() -> Result<()> {
     ensure!(matches!(mode.as_str(), "eager" | "interpreter" | "tier2" | "position" | "scalar"),
         "unknown mode {mode}");
     let source_file = args.next().unwrap_or_else(|| "target/link-globals/receipt/payload.js".into());
-    let mut config = ferroscript::runtime_config();
+    let mut config = offscript::runtime_config();
     config.collector(wasmtime::Collector::Generational)
         .compiler_inlining(wasmtime::Inlining::No)
         .gc_heap_initial_size(1 << 20);
@@ -197,12 +197,12 @@ fn run() -> Result<()> {
     runtime.get_func(&mut store, "func/br_decode").unwrap()
         .call(&mut store, &[Val::I32(key_pos), Val::I32(key_bytes.len() as i32)], &mut result).map_err(error)?;
     let key = result[0];
-    let bootstrap = embedding::compile_script_unit(&mut store, "function __ferroJobs() { __fsDrain(); }")?;
+    let bootstrap = embedding::compile_script_unit(&mut store, "function __offscriptJobs() { __fsDrain(); }")?;
     let module = units::quick_module(&engine, &bootstrap.wasm)?;
     let entry = embedding::link_script_unit(&mut store, &bootstrap, &module)?;
     entry.call(&mut store, &[], &mut [Val::null_any_ref()]).map_err(error)?;
     let jobs = runtime.get_typed_func::<(), i32>(&mut store, "page_jobs").map_err(error)?;
-    let first = wasmtime::ferroscript::instance_retention_statistics(&store);
+    let first = wasmtime::offscript::instance_retention_statistics(&store);
     eprintln!("initial,{},{},{}", first.host_globals, first.host_global_bytes, first.instances);
     let mut links = Vec::with_capacity(rounds as usize);
     for round in 1..=rounds {
@@ -247,7 +247,7 @@ fn run() -> Result<()> {
         links.push(link_instructions);
         if matches!(round, 1 | 20 | 80 | 160 | 320) || round == rounds {
             let (instructions, ns) = collect(&mut store, &counter)?;
-            let stats = wasmtime::ferroscript::instance_retention_statistics(&store);
+            let stats = wasmtime::offscript::instance_retention_statistics(&store);
             println!("round,{mode},{round},{},{},{},{},{retired},{instructions},{ns},{},{}",
                 stats.host_globals, stats.host_global_bytes, stats.instances, store.gc_heap_allocated_bytes(), rss_anon(), link_instructions);
         }

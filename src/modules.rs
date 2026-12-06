@@ -30,7 +30,7 @@ pub struct Bundle {
 pub fn bundle_file(path: &Path, language: Language, http: bool) -> Result<Bundle> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
-            .name("ferroscript-modules".into())
+            .name("offscript-modules".into())
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, || {
                 let region = tsrs_core::arena::Region::new(1 << 20);
@@ -50,7 +50,7 @@ pub fn bundle_file(path: &Path, language: Language, http: bool) -> Result<Bundle
 pub fn bundle_native(path: &Path, language: Language) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
-            .name("ferroscript-modules".into())
+            .name("offscript-modules".into())
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, || {
                 let region = tsrs_core::arena::Region::new(1 << 20);
@@ -84,7 +84,7 @@ fn build_native(path: &Path, language: Language) -> Result<Option<(crate::module
         let Some(emitted) = outputs.remove(&file.virtual_path) else {
             continue;
         };
-        let ast = parse("/ferroscript/emitted.js", &emitted, Language::JavaScript)?;
+        let ast = parse("/offscript/emitted.js", &emitted, Language::JavaScript)?;
         let mut specifiers = Vec::new();
         walk(ast.as_node(), Scope::default(), &mut |node, _| {
             match node.kind() {
@@ -403,7 +403,7 @@ impl Graph {
                         && (matches!(
                             node.text(),
                             "require" | "exports" | "eval" | "__createBinding" | "__exportStar"
-                        ) || node.text().starts_with("__ferroscript_bundle_")) =>
+                        ) || node.text().starts_with("__offscript_bundle_")) =>
                 {
                     bail!(
                         "identifier {:?} is reserved in the module subset",
@@ -440,7 +440,7 @@ impl Graph {
         self.files.push(File {
             path: path.clone(),
             source: source.clone(),
-            virtual_path: format!("/ferroscript/module_{id}.{suffix}"),
+            virtual_path: format!("/offscript/module_{id}.{suffix}"),
             dependencies: vec![],
         });
         let mut replacements = vec![];
@@ -564,13 +564,13 @@ fn checked_emit(
             .iter()
             .map(|f| (f.virtual_path.as_str(), f.source.as_str()))
             .chain(std::iter::once((
-                "/ferroscript/host.d.ts",
+                "/offscript/host.d.ts",
                 host_types.as_str(),
             ))),
         true,
     );
     let host = new_compiler_host(
-        "/ferroscript",
+        "/offscript",
         Arc::new(tsrs_vfs::bundled::wrap_fs(fs)),
         &tsrs_vfs::bundled::lib_path(),
         None,
@@ -587,12 +587,12 @@ fn checked_emit(
     options.module_detection = ModuleDetectionKind::Force;
     options.target = ScriptTarget::ES2024;
     options.lib = Some(vec!["lib.es2024.d.ts".into()]);
-    options.out_dir = "/ferroscript/output".into();
+    options.out_dir = "/offscript/output".into();
     let config = tsrs_tsoptions::new_parsed_command_line(
         P::new(options),
         vec![
             graph.files[0].virtual_path.clone(),
-            "/ferroscript/host.d.ts".into(),
+            "/offscript/host.d.ts".into(),
         ],
         vec![],
         Default::default(),
@@ -730,7 +730,7 @@ fn build(path: &Path, language: Language, http: bool) -> Result<Bundle> {
         let Some(emitted) = outputs.remove(&file.virtual_path) else {
             continue;
         };
-        let ast = parse("/ferroscript/emitted.js", &emitted, Language::JavaScript)?;
+        let ast = parse("/offscript/emitted.js", &emitted, Language::JavaScript)?;
         walk(ast.as_node(), Scope::default(), &mut |node, _| {
             if node.kind() == Kind::CallExpression {
                 let call = node.as_call_expression();
@@ -774,7 +774,7 @@ fn build(path: &Path, language: Language, http: bool) -> Result<Bundle> {
             graph.files[id].path.display()
         );
         output.push_str(&format!(
-            "var __ferroscript_bundle_{id} = Object.create(null);\n"
+            "var __offscript_bundle_{id} = Object.create(null);\n"
         ));
     }
     for &id in &order {
@@ -784,13 +784,13 @@ fn build(path: &Path, language: Language, http: bool) -> Result<Bundle> {
         for (name, dependency) in &graph.files[id].dependencies {
             if edges[id].contains(dependency) {
                 output.push_str(&format!(
-                    "if (name === {}) return __ferroscript_bundle_{dependency};\n",
+                    "if (name === {}) return __offscript_bundle_{dependency};\n",
                     serde_json::to_string(name)?
                 ));
             }
         }
         output.push_str(&format!(
-            "throw new Error('Unknown bundled module');\n}}, __ferroscript_bundle_{id});\n"
+            "throw new Error('Unknown bundled module');\n}}, __offscript_bundle_{id});\n"
         ));
     }
     output.push_str("})();\n");
@@ -847,7 +847,7 @@ mod native_emission {
     fn compare(files: &[(&str, &str)], entry: &str, native_only: Option<&str>) -> Option<String> {
         static ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
-            "ferroscript-native-emission-{}-{}",
+            "offscript-native-emission-{}-{}",
             std::process::id(),
             ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
@@ -940,7 +940,7 @@ mod sloppy_scripts {
     /// The entry, written to its own directory; the bundle's JavaScript or
     /// the front end's error, from both bundlers (which must agree).
     fn bundle(name: &str, source: &str) -> Result<String, String> {
-        let root = std::env::temp_dir().join(format!("ferroscript-sloppy-{}-{name}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("offscript-sloppy-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join(name);
         std::fs::write(&path, source).unwrap();

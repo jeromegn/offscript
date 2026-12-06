@@ -88,7 +88,7 @@ pub(crate) struct GuardedMapping {
     len: usize,
     end: u64,
     file: File,
-    guard: Option<wasmtime::FerroscriptFileMappingGuard>,
+    guard: Option<wasmtime::OffscriptFileMappingGuard>,
 }
 // Only raw byte views are exposed. Published private records are immutable;
 // truncation is repaired and poisoned, then checked before use of results.
@@ -117,7 +117,7 @@ impl GuardedMapping {
                 offset,
             )
         }?;
-        let guard = unsafe { wasmtime::FerroscriptFileMappingGuard::new(ptr.cast(), len) };
+        let guard = unsafe { wasmtime::OffscriptFileMappingGuard::new(ptr.cast(), len) };
         if guard.is_none() {
             let _ = unsafe { rustix::mm::munmap(ptr, len) };
             anyhow::bail!("cache byte mapping protection unavailable");
@@ -159,7 +159,7 @@ mod tests {
     #[test]
     fn cache_byte_mapping_exhaustion_uses_owned_fallback() {
         // Isolate the process-global registry from parallel placed-data tests.
-        const CHILD: &str = "FERROSCRIPT_TEST_CACHE_GUARD_EXHAUSTION";
+        const CHILD: &str = "OFFSCRIPT_TEST_CACHE_GUARD_EXHAUSTION";
         if std::env::var_os(CHILD).is_none() {
             assert!(
                 std::process::Command::new(std::env::current_exe().unwrap())

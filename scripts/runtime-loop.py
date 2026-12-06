@@ -198,7 +198,7 @@ def measure(cli, label, sources, args, host_profile):
     source_cli = str(cli)
     with cli.open('rb') as binary:
         digest = hashlib.file_digest(binary, 'sha256').hexdigest()
-    snapshot = directory / 'ferroscript'
+    snapshot = directory / 'offscript'
     if not snapshot.exists():
         # COW snapshots stay immutable even when the linker rewrites its output.
         # Hard links would expose mapped benchmark processes to those writes.
@@ -209,10 +209,10 @@ def measure(cli, label, sources, args, host_profile):
     if snapshot_digest != digest:
         raise ValueError(f'{label}: binary changed; choose a new --label')
     cli = snapshot
-    env = {k: v for k, v in os.environ.items() if not k.startswith('FERROSCRIPT_')}
-    env.update(TMPDIR=str(WORK / 'tmp'), FERROSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1',
+    env = {k: v for k, v in os.environ.items() if not k.startswith('OFFSCRIPT_')}
+    env.update(TMPDIR=str(WORK / 'tmp'), OFFSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1',
                XDG_CACHE_HOME=str(directory / 'xdg'), XDG_CONFIG_HOME=str(directory / 'config'),
-               FERROSCRIPT_CACHE_DIR=str(directory / 'cache'))
+               OFFSCRIPT_CACHE_DIR=str(directory / 'cache'))
     precompiled = directory / 'precompiled'
     ready = directory / ('runtime-target-' + RUNTIME_TARGET + '-' + RUNTIME_LOADING)
     if (directory / 'binary.sha256').exists() and precompiled.exists() and not ready.exists():
@@ -255,7 +255,7 @@ def measure(cli, label, sources, args, host_profile):
                 return name, row
         # Keep cache/priming state independent across workloads and profiling.
         # Copy only the ready runtime; runtime and unit preparation stay untimed.
-        local = dict(env, FERROSCRIPT_CACHE_DIR=str(work / 'cache'),
+        local = dict(env, OFFSCRIPT_CACHE_DIR=str(work / 'cache'),
                      XDG_CACHE_HOME=str(work / 'xdg'), XDG_CONFIG_HOME=str(work / 'config'))
         command = [cli, 'run', *(['--tiered'] if name == 'page' else []), source]
         try:
@@ -287,8 +287,8 @@ def measure(cli, label, sources, args, host_profile):
                 profile_cache.mkdir(exist_ok=True)
                 subprocess.run(['cp', '--reflink=auto', '-a', str(work / 'cache') + '/.',
                                 str(profile_cache)], check=True)
-                profile_env = dict(local, FERROSCRIPT_CACHE_DIR=str(profile_cache),
-                                   FERROSCRIPT_PERF_MAP='1', FERROSCRIPT_PROFILE_DIR=str(work),
+                profile_env = dict(local, OFFSCRIPT_CACHE_DIR=str(profile_cache),
+                                   OFFSCRIPT_PERF_MAP='1', OFFSCRIPT_PROFILE_DIR=str(work),
                                    LD_PRELOAD=str(args.shim))
                 run(['taskset', '-c', cpu, *command], work, 'profile-prime', profile_env, args.timeout)
                 run(['taskset', '-c', cpu, 'perf', 'record', '--no-buildid-cache', '-m', '8',
@@ -434,9 +434,9 @@ def count_entries(probe, result, sources, args):
     """Count separately: never benchmark instrumented code or publish it to normal caches."""
     directory = WORK / args.label / 'entry-counts'
     directory.mkdir(exist_ok=True)
-    env = {k: v for k, v in os.environ.items() if not k.startswith('FERROSCRIPT_')}
-    env.update(TMPDIR=str(WORK / 'tmp'), FERROSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1',
-               FERROSCRIPT_CACHE_DIR=str(directory / 'cache'),
+    env = {k: v for k, v in os.environ.items() if not k.startswith('OFFSCRIPT_')}
+    env.update(TMPDIR=str(WORK / 'tmp'), OFFSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1',
+               OFFSCRIPT_CACHE_DIR=str(directory / 'cache'),
                XDG_CACHE_HOME=str(directory / 'xdg'), XDG_CONFIG_HOME=str(directory / 'config'))
     probe = probe.resolve()
     digest = hashlib.sha256(probe.read_bytes()).hexdigest()
@@ -512,7 +512,7 @@ def main():
                    help='report entry lower bounds if the diagnostic host cannot run a workload')
     args = p.parse_args()
     if args.cli is None:
-        args.cli = ROOT / ('target/release/ferroscript' if args.release else 'target/runtime-loop/ferroscript')
+        args.cli = ROOT / ('target/release/offscript' if args.release else 'target/runtime-loop/offscript')
     WORK.mkdir(exist_ok=True)
     (WORK / 'tmp').mkdir(exist_ok=True)
     source = ROOT / 'scripts/runtime-perf-map.c'

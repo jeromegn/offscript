@@ -9,11 +9,11 @@ nine `octane-*` and six `zoo-*`.
 
 ## Method
 
-- Ferroscript: release CLI (`scripts/agent-cargo.sh rustc --release --bin
-  ferroscript`), one cache directory **per workload** (see "Measurement
+- Offscript: release CLI (`scripts/agent-cargo.sh rustc --release --bin
+  offscript`), one cache directory **per workload** (see "Measurement
   pitfall" below), warmed before counting. Native is `run FILE`; tiered is
-  `run --tiered FILE` with `FERROSCRIPT_TIER_DETERMINISTIC=1`; interpreter only
-  is the same with `FERROSCRIPT_TIER_THRESHOLD=inf`.
+  `run --tiered FILE` with `OFFSCRIPT_TIER_DETERMINISTIC=1`; interpreter only
+  is the same with `OFFSCRIPT_TIER_THRESHOLD=inf`.
 - References: QuickJS-NG 0.16.2 (Bowser build, `qjs -C`), Node v26.13.0 with
   `--jitless` and with its JIT, both through `bench/lib/node-launch.js`.
 - Workloads assembled by `scripts/bench.py` (`assemble`) from
@@ -22,10 +22,10 @@ nine `octane-*` and six `zoo-*`.
   N minus 0, user-space `instructions:u` from `perf stat`, median of three runs
   (cycles: minimum of three, `.n` minus `.0`). Six measurement processes ran at
   once on CPUs 10-15; host load average 7-11 on 32 CPUs, so cycles are rough.
-  Instruction counts of the same file agreed within 1% for every Ferroscript
+  Instruction counts of the same file agreed within 1% for every Offscript
   and QuickJS cell (node with JIT varies up to 17%; jitless within 1%).
 - Every engine printed the same digest on every workload.
-- Profiles: `FERROSCRIPT_PERF_MAP=1 perf record -e instructions:u -F 2900`
+- Profiles: `OFFSCRIPT_PERF_MAP=1 perf record -e instructions:u -F 2900`
   (flat), plus `--call-graph fp --user-callchains` for the native workloads,
   which attributes each sample to the runtime entry the unit code called.
 - Operations: micro-loops `for (var i = 0; i < n; i++) { BODY }` inside a
@@ -108,7 +108,7 @@ Cycles, G (minimum of three, N minus 0; rough, see load above):
 | zoo-richards | 1.92 | 2.97 | 6.55 | 5.28 | 2.02 | 0.15 |
 | zoo-splay | 3.26 | 3.73 | 6.64 | 5.87 | 4.22 | 2.69 |
 
-GC (from `FERROSCRIPT_TIMINGS=1`, whole run): GC is a visible but not
+GC (from `OFFSCRIPT_TIMINGS=1`, whole run): GC is a visible but not
 dominant cost except on zoo-splay (297 ms, 34% of the run, 256 MiB heap,
 270 MiB RssAnon). The parsers (acorn, babel-parser, esprima, postcss,
 octane-typescript) spend 11-14% of their run in 5-12 full and 40-60 minor
@@ -122,7 +122,7 @@ octane-typescript (118 MiB vs 96 MiB). The parsers stay well below V8
 
 ### Tiered is often worse than interpreter-only
 
-With `FERROSCRIPT_TIER_DETERMINISTIC=1`, tiered costs more instructions than
+With `OFFSCRIPT_TIER_DETERMINISTIC=1`, tiered costs more instructions than
 interpreter-only on 8 of 26 workloads, among them octane-typescript 118.5 G vs
 37.8 G, tooling-terser 41.4 vs 25.3, tooling-uglify 31.6 vs 13.6,
 tooling-typescript-transpile 64.2 vs 40.7, tooling-marked 9.4 vs 2.2,
@@ -237,7 +237,7 @@ What drives them, from the workload sources:
 
 ## Operations
 
-Instructions per operation (minus the baseline loop). `x jl` is Ferroscript
+Instructions per operation (minus the baseline loop). `x jl` is Offscript
 native / V8 jitless, `x qjs` is interpreter-only / QuickJS.
 
 | Operation (micro-loop body) | Native | V8 jitless | QuickJS | Interp. only | x jl | interp. x qjs |
@@ -409,7 +409,7 @@ flat profiles.
    preassigned type at byte offset 0` (from `wast` `Names::resolve_function`,
    called in `src/encode.rs` for unit functions). `compile` without
    `--link runtime` and `run --link whole` both work and print the right
-   digest. Repro: `ferroscript compile typescript.js --link runtime -o out.wasm`
+   digest. Repro: `offscript compile typescript.js --link runtime -o out.wasm`
    with TypeScript 5.9.3 `lib/typescript.js` alone. Bisection by emptying
    function bodies (acorn) shows it depends on many functions together:
    keeping the 2,705 functions 5,352-8,056 (of 10,818 at depth 1) fails, and

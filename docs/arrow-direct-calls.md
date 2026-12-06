@@ -54,7 +54,7 @@ receiver. `Function.prototype.bind` does not use the bit.
   batch, so whether it reads its receiver is not known there; the published
   entry (`compiled_call_targets`) would have to carry that fact.
 - **Any target whose batch is still compiling** when the caller's batch is
-  dispatched ("outside_uncompiled" in `FERROSCRIPT_TIER_STATS`). With the
+  dispatched ("outside_uncompiled" in `OFFSCRIPT_TIER_STATS`). With the
   managed workers a caller and the callee its loop made hot usually cross the
   threshold within the same turn, in different batches. On a four-site
   kernel (a closure, a class method, a callback and a stored function, each
@@ -94,7 +94,7 @@ Before this change the two arrow rows recorded no site and compiled to the
 plain code. The trained units grow by 254 and 211 bytes (one guard and one
 inlined leaf or direct call).
 
-**Tier-up batches** (CLI, `FERROSCRIPT_TIER_THRESHOLD=1000`, managed
+**Tier-up batches** (CLI, `OFFSCRIPT_TIER_THRESHOLD=1000`, managed
 workers). `run(x) { return addK(x) + table.twice(x) + 1; }` with
 `addK = ((k) => (a) => a + k)(3)` and `table.twice = (x) => x * 2`, called
 two million times from a promoted loop; caller and both arrows cross the

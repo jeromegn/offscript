@@ -18,7 +18,7 @@ spec.loader.exec_module(gateway)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--server', type=Path, default=ROOT/'target/release/ferroscript-http')
+    parser.add_argument('--server', type=Path, default=ROOT/'target/release/offscript-http')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--oha', default=shutil.which('oha'))
     parser.add_argument('--deno', default=shutil.which('deno'))
@@ -41,7 +41,7 @@ def main():
             '--delay=-1','--control',f'fd:{control_read}','-o',str(out/'perf.data'),'--']+gateway.pin('2,3',[
             str(args.server.resolve()),'--workers','2','--max-requests','512','--isolate-compilation',
             '--gc-heap-mib',str(args.heap_mib),str(source)])
-        env=dict(os.environ,FERROSCRIPT_HTTP_PROFILE='1')
+        env=dict(os.environ,OFFSCRIPT_HTTP_PROFILE='1')
         with (out/'server.stderr').open('w') as err:
             process=subprocess.Popen(command,stdout=subprocess.PIPE,stderr=err,text=True,
                 env=env,pass_fds=(control_read,),start_new_session=True,cwd=ROOT)

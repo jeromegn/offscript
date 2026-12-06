@@ -4,7 +4,7 @@ Timer chains enqueue their next timer from a microtask so HTML nesting clamping
 is not the benchmark's dominant cost. Node still imposes its own minimum delay.
 """
 import argparse,json,os,pathlib,re,statistics,subprocess
-p=argparse.ArgumentParser();p.add_argument('--kind',choices=['timers','timer-burst','messaging','messaging-pingpong'],required=True);p.add_argument('--count',type=int,default=1024);p.add_argument('--payload-bytes',type=int,default=0);p.add_argument('--repeats',type=int,default=3);p.add_argument('--binary',default='target/test262/ferroscript');p.add_argument('--out',required=True);p.add_argument('--cpu',default='16');a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--kind',choices=['timers','timer-burst','messaging','messaging-pingpong'],required=True);p.add_argument('--count',type=int,default=1024);p.add_argument('--payload-bytes',type=int,default=0);p.add_argument('--repeats',type=int,default=3);p.add_argument('--binary',default='target/test262/offscript');p.add_argument('--out',required=True);p.add_argument('--cpu',default='16');a=p.parse_args()
 root=pathlib.Path(a.out).resolve();root.mkdir(parents=True,exist_ok=True)
 node='/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node'
 for n in [0,a.count]:
@@ -22,9 +22,9 @@ for n in [0,a.count]:
    body=f'const payload=new Uint8Array({a.payload_bytes});payload[0]=17;payload[payload.length-1]=19;'+body.replace('if(e.data.x!==i)','if(e.data.bytes.length!==payload.length||e.data.bytes[0]!==17||e.data.bytes[payload.length-1]!==19||e.data.x!==i)').replace('{x:i}','{x:i,bytes:payload}').replace('{x:0}','{x:0,bytes:payload}')
  (root/f'{n}.js').write_text(common+body+'\n')
 results=[]
-for engine,binary in [('ferro',str(pathlib.Path(a.binary).resolve())),('node',node)]:
- env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(root/'cache'))
- command=lambda n:[binary,'run',str(root/f'{n}.js')] if engine=='ferro' else [binary,str(root/f'{n}.js')]
+for engine,binary in [('offscript',str(pathlib.Path(a.binary).resolve())),('node',node)]:
+ env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(root/'cache'))
+ command=lambda n:[binary,'run',str(root/f'{n}.js')] if engine=='offscript' else [binary,str(root/f'{n}.js')]
  for n in [0,a.count]:
   r=subprocess.run(command(n),env=env,text=True,capture_output=True,timeout=120)
   if r.returncode:raise RuntimeError(r.stdout+r.stderr)
@@ -38,6 +38,6 @@ for engine,binary in [('ferro',str(pathlib.Path(a.binary).resolve())),('node',no
    ms=int(re.search(r'RESULT \d+ (\d+)',r.stdout)[1]);sample[str(n)]={'instructions':ins,'loop_ms':ms}
   row={'engine':engine,'repeat':rep,'samples':sample,'instructions_per_roundtrip':(sample[str(a.count)]['instructions']-sample['0']['instructions'])/a.count,'ms_per_roundtrip':sample[str(a.count)]['loop_ms']/a.count,'load':pathlib.Path('/proc/loadavg').read_text().strip()}
   results.append(row);print(json.dumps(row),flush=True)
- out={'kind':a.kind,'deliveries_per_roundtrip':2 if a.kind=='messaging-pingpong' else 1,'payload_bytes':a.payload_bytes,'count':a.count,'cpu':a.cpu,'samples':results,'medians':{name:{k:statistics.median(r[k] for r in results if r['engine']==name) for k in ['instructions_per_roundtrip','ms_per_roundtrip']} for name in ['ferro','node'] if any(r['engine']==name for r in results)}}
+ out={'kind':a.kind,'deliveries_per_roundtrip':2 if a.kind=='messaging-pingpong' else 1,'payload_bytes':a.payload_bytes,'count':a.count,'cpu':a.cpu,'samples':results,'medians':{name:{k:statistics.median(r[k] for r in results if r['engine']==name) for k in ['instructions_per_roundtrip','ms_per_roundtrip']} for name in ['offscript','node'] if any(r['engine']==name for r in results)}}
  (root/'results.json').write_text(json.dumps(out,indent=2)+'\n')
 print(json.dumps(out['medians'],indent=2))

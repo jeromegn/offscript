@@ -1,13 +1,13 @@
 function check(x){if(!x)throw Error('web timers')}
-const ferro=typeof JAWSM==='object';
+const offscript=typeof JAWSM==='object';
 for(const name of ['setTimeout','setInterval','clearTimeout','clearInterval']){
  const d=Object.getOwnPropertyDescriptor(globalThis,name);
- // Ferroscript lazy globals materialize on their first read.
+ // Offscript lazy globals materialize on their first read.
  const fn=globalThis[name];
  check(typeof fn==='function');
  const actual=Object.getOwnPropertyDescriptor(globalThis,name);
  check(actual.writable&&actual.configurable);
- if(ferro)check(Function.prototype.toString.call(fn).includes('[native code]'));
+ if(offscript)check(Function.prototype.toString.call(fn).includes('[native code]'));
 }
 const original=setTimeout;
 let called=0;
@@ -21,7 +21,7 @@ check(setTimeout((globalThis.setTimeout=original,1),2,3)===99);
 check(called===3);
 globalThis.setTimeout=original;
 let invalid=false;try{setTimeout('bad',0)}catch(e){invalid=e instanceof TypeError}check(invalid);
-if(ferro){
+if(offscript){
  for(const name of ['setTimeout','setInterval','clearTimeout','clearInterval']){
   let threw=false;try{globalThis[name].call({},()=>{},0)}catch(e){threw=e instanceof TypeError}check(threw);
  }
@@ -49,7 +49,7 @@ clearInterval(canceled);
 clearTimeout(undefined);clearInterval(-1);
 console.log('timers sync ok');
 const order=[];
-setTimeout(function(a,b){check(a==='a'&&b===42);if(ferro)check(this===globalThis);order.push('first');queueMicrotask(()=>order.push('micro'));},0,'a',42);
+setTimeout(function(a,b){check(a==='a'&&b===42);if(offscript)check(this===globalThis);order.push('first');queueMicrotask(()=>order.push('micro'));},0,'a',42);
 globalThis.setTimeout(()=>{
  order.push('second');check(order.join()==='first,micro,second');console.log('timers tasks ok');
  let n=0;const id=setInterval(function(a){check(a===9);a=10;arguments[0]=11;n++;if(n===2){clearTimeout(id);console.log('timers interval ok')}},0,9);

@@ -17,7 +17,7 @@ gateway=importlib.util.module_from_spec(spec);spec.loader.exec_module(gateway)
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--server',type=Path,default=ROOT/'target/release/ferroscript-http')
+    p.add_argument('--server',type=Path,default=ROOT/'target/release/offscript-http')
     p.add_argument('--output',type=Path,required=True)
     p.add_argument('--oha',default=shutil.which('oha'));p.add_argument('--deno',default=shutil.which('deno'))
     p.add_argument('--clients',type=int,nargs='+',default=[32,128])

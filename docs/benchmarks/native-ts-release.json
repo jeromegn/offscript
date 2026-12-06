@@ -45,7 +45,7 @@
           "overflow_checks": false,
           "test": false
         },
-        "ferroscript": {
+        "offscript": {
           "opt_level": "3",
           "debuginfo": 0,
           "debug_assertions": false,
@@ -99,7 +99,7 @@
           "overflow_checks": false,
           "test": false
         },
-        "ferroscript": {
+        "offscript": {
           "opt_level": "3",
           "debuginfo": 0,
           "debug_assertions": false,
@@ -3578,10 +3578,10 @@
     },
     "cpu": 14,
     "harness_sha256": "2492281e4cd66cfe4a38a402b2620f3b18172e6d72ed01af0b8c371fb61ca95a",
-    "cache_policy": "fresh process; runtime cache retained; script/native-unit caches cleared before each Ferro invocation",
+    "cache_policy": "fresh process; runtime cache retained; script/native-unit caches cleared before each Offscript invocation",
     "rows": [
       {
-        "engine": "ferro-native",
+        "engine": "offscript-native",
         "input": "15",
         "median": {
           "wall_s": 0.08206564909778535,
@@ -3594,7 +3594,7 @@
         "instructions": 1013316840
       },
       {
-        "engine": "ferro-ts-hints",
+        "engine": "offscript-ts-hints",
         "input": "15",
         "median": {
           "wall_s": 0.5692510649096221,
@@ -3607,7 +3607,7 @@
         "instructions": 9841061661
       },
       {
-        "engine": "ferro-js",
+        "engine": "offscript-js",
         "input": "15",
         "median": {
           "wall_s": 0.5300678159110248,
@@ -3646,7 +3646,7 @@
         "instructions": 1518011961
       },
       {
-        "engine": "ferro-native",
+        "engine": "offscript-native",
         "input": "18",
         "median": {
           "wall_s": 0.6420860141515732,
@@ -3659,7 +3659,7 @@
         "instructions": 10545557214
       },
       {
-        "engine": "ferro-ts-hints",
+        "engine": "offscript-ts-hints",
         "input": "18",
         "median": {
           "wall_s": 5.63984481501393,
@@ -3672,7 +3672,7 @@
         "instructions": 105148027514
       },
       {
-        "engine": "ferro-js",
+        "engine": "offscript-js",
         "input": "18",
         "median": {
           "wall_s": 5.596299770986661,

@@ -11,8 +11,8 @@ engine code changed.
 `scratchpad/model/gen.py` (and `gen4.py`, `gen4t.py`) generate WAT modules
 with the same 160 handlers in each shape; `scratchpad/model/dispatch_model.rs`
 (an uncommitted example in the worktree, built with `agent-cargo.sh build
---example`) compiles and runs one under `ferroscript::runtime_config()`, the
-engine configuration Ferroscript uses (GC, tail calls, exceptions, the same
+--example`) compiles and runs one under `offscript::runtime_config()`, the
+engine configuration Offscript uses (GC, tail calls, exceptions, the same
 optimization level and inlining). Ops are 4 bytes in linear memory
 (`[opcode, a, b, 0]`); registers are i31refs in an anyref table, as in the
 real loop; handlers are constant, register load, register store, add,

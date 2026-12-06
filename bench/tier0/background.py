@@ -26,8 +26,8 @@ def main():
     args = parser.parse_args()
     root = args.work.resolve()
     root.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, TMPDIR=str(root), FERROSCRIPT_CACHE_DIR=str(root / 'cache'),
-               FERROSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1')
+    env = dict(os.environ, TMPDIR=str(root), OFFSCRIPT_CACHE_DIR=str(root / 'cache'),
+               OFFSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1')
     probe = args.probe.resolve()
     warm = root / 'warm.js'
     warm.write_text("/a/.test('a'); new Intl.NumberFormat('en').format(1); Temporal.Now.instant(); 'a'.normalize();\n")

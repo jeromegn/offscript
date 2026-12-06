@@ -53,13 +53,13 @@ def main():
             'function __evalRun(n) { if(n < 0) { with({}) {} return eval("n"); } for(var i=0; i<n; i++) evalProbe(botguardBody); }\n', 1)
     rows = {}
     original_environment = dict(os.environ)
-    os.environ.update(TMPDIR=str(scratch), FERROSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1')
-    os.environ.pop('FERROSCRIPT_TIER_THRESHOLD', None)
+    os.environ.update(TMPDIR=str(scratch), OFFSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1')
+    os.environ.pop('OFFSCRIPT_TIER_THRESHOLD', None)
     engines = [
-        ('baseline-off', args.baseline, None, 'ferro'),
-        ('baseline-2', args.baseline, '2', 'ferro'),
-        ('candidate-off', args.cli, None, 'ferro'),
-        ('candidate-2', args.cli, '2', 'ferro'),
+        ('baseline-off', args.baseline, None, 'offscript'),
+        ('baseline-2', args.baseline, '2', 'offscript'),
+        ('candidate-off', args.cli, None, 'offscript'),
+        ('candidate-2', args.cli, '2', 'offscript'),
         ('quickjs-ng', args.qjs, None, 'quickjs'),
     ]
     try:
@@ -79,10 +79,10 @@ def main():
                 # Rotate independent processes; all measurements are serial.
                 order = engines[repeat % len(engines):] + engines[:repeat % len(engines)]
                 for label, binary, threshold, kind in order:
-                    os.environ['FERROSCRIPT_CACHE_DIR'] = str(args.work / ('cache-' + label))
-                    if threshold: os.environ['FERROSCRIPT_TIER_THRESHOLD'] = threshold
-                    else: os.environ.pop('FERROSCRIPT_TIER_THRESHOLD', None)
-                    command = ['taskset', '-c', args.cpu, str(binary.resolve()), 'run' if kind == 'ferro' else '--script']
+                    os.environ['OFFSCRIPT_CACHE_DIR'] = str(args.work / ('cache-' + label))
+                    if threshold: os.environ['OFFSCRIPT_TIER_THRESHOLD'] = threshold
+                    else: os.environ.pop('OFFSCRIPT_TIER_THRESHOLD', None)
+                    command = ['taskset', '-c', args.cpu, str(binary.resolve()), 'run' if kind == 'offscript' else '--script']
                     engine = differential.Engine(label, command, kind)
                     outcome = engine.run(timed, 300)
                     if outcome.status != 'ok': raise RuntimeError((label, name, outcome))
@@ -90,8 +90,8 @@ def main():
                     sample['warm_ns_per_call'] = statistics.median(sample['warm_ms']) * 1e6 / count
                     row[label].append(sample)
                 for threshold in ('off', '2'):
-                    env = dict(os.environ, FERROSCRIPT_CACHE_DIR=str(args.work / 'probe-cache'))
-                    env.pop('FERROSCRIPT_TIER_THRESHOLD', None)
+                    env = dict(os.environ, OFFSCRIPT_CACHE_DIR=str(args.work / 'probe-cache'))
+                    env.pop('OFFSCRIPT_TIER_THRESHOLD', None)
                     process = subprocess.run(['taskset', '-c', args.cpu, str(args.probe.resolve()), str(path), threshold, str(count)],
                         capture_output=True, text=True, timeout=300, env=env)
                     if process.returncode: raise RuntimeError(process.stderr + process.stdout)

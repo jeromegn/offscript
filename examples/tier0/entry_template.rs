@@ -1,7 +1,7 @@
 //! Functional entry-template experiment. Existing linking prepares/relocates
 //! data outside the template measurements; this is not a shipping loader.
 use anyhow::{Context, Result, ensure};
-use ferroscript::{timings, units};
+use offscript::{timings, units};
 use super::support::{Host, error};
 use wasmtime::{Engine, Instance, Module, Store};
 
@@ -60,9 +60,9 @@ pub fn wasm(manifest: &units::Manifest, module: &Module) -> Result<Vec<u8>> {
         let global = manifest.globals.get(&format!("${name}")).context("template global")?;
         text.push_str(&format!("(import {namespace:?} \"global/{name}\" {})", global.import));
     }
-    text.push_str("(import \"ferroscript:unit\" \"fs_unit_record\" (global $record i32))
-      (func (export \"ferroscript.dynamic.link\"))
-      (func (export \"ferroscript.dynamic\") (result anyref) (local $strict i32) (local $result anyref)
+    text.push_str("(import \"offscript:unit\" \"fs_unit_record\" (global $record i32))
+      (func (export \"offscript.dynamic.link\"))
+      (func (export \"offscript.dynamic\") (result anyref) (local $strict i32) (local $result anyref)
         global.get $global_strict_mode local.set $strict
         global.get $global_scope ref.cast (ref $Scope) global.get $global_this
         global.get $fs_empty_js_args ref.null any global.get $record call $fs_tier0_recipe local.set $result
@@ -78,12 +78,12 @@ pub fn run(engine: &Engine, manifest: &units::Manifest, original: &Module,
     let entry = timings::time("template instance", || -> Result<_> {
         let mut imports = Vec::new();
         for import in reused.imports() {
-            imports.push(if import.module() == "ferroscript:unit" {
+            imports.push(if import.module() == "offscript:unit" {
                 wasmtime::Global::new(&mut *store, wasmtime::GlobalType::new(wasmtime::ValType::I32, wasmtime::Mutability::Const), wasmtime::Val::I32(physical as i32)).map_err(error)?.into()
             } else { instance.get_export(&mut *store, import.name()).context("template runtime export")? });
         }
         let instance = Instance::new(&mut *store, &reused, &imports).map_err(error)?;
-        instance.get_typed_func::<(), Option<wasmtime::Rooted<wasmtime::AnyRef>>>(&mut *store, "ferroscript.dynamic").map_err(error)
+        instance.get_typed_func::<(), Option<wasmtime::Rooted<wasmtime::AnyRef>>>(&mut *store, "offscript.dynamic").map_err(error)
     })?;
     timings::time("template execute", || entry.call(&mut *store, ()).map_err(error))?;
     use sha2::Digest;

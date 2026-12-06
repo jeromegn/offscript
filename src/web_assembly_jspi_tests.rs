@@ -48,7 +48,7 @@ fn adapter(engine: &Engine, store: &mut Store<()>) -> (Module, Instance) {
     assert_eq!(engine.get_compiler_inlining(), wasmtime::Inlining::Yes);
     builder.wasm_binary(&bytes, None).unwrap();
     // SAFETY: the original adapter returns from its gate immediately before suspend.
-    unsafe { builder.ferroscript_owned_continuations(); }
+    unsafe { builder.offscript_owned_continuations(); }
     let module = builder.compile_module().unwrap();
     let boundary = Func::wrap(&mut *store, |mut caller: wasmtime::Caller<'_, ()>| {
         OwnedContinuation::check_current_suspend_boundary(&mut caller)
@@ -105,7 +105,7 @@ fn owned_continuations_bounds_cancel_stale_and_teardown() {
     let mut builder = wasmtime::CodeBuilder::new(&engine);
     builder.wasm_binary(&bytes, None).unwrap();
     // SAFETY: the original adapter returns from its gate immediately before suspend.
-    unsafe { builder.ferroscript_owned_continuations(); }
+    unsafe { builder.offscript_owned_continuations(); }
     let module = builder.compile_module().unwrap();
     let boundary = Func::wrap(&mut store, |mut c: wasmtime::Caller<'_, ()>| OwnedContinuation::check_current_suspend_boundary(&mut c));
     let mut handles = Vec::new();
@@ -153,7 +153,7 @@ fn compile_private(engine: &Engine, source: &str) -> Module {
     let bytes = wat::parse_str(source).unwrap();
     let mut builder = wasmtime::CodeBuilder::new(engine);
     // SAFETY: fixed private template; each suspension follows the boundary gate.
-    unsafe { builder.wasm_binary(&bytes, None).unwrap().ferroscript_owned_continuations(); }
+    unsafe { builder.wasm_binary(&bytes, None).unwrap().offscript_owned_continuations(); }
     assert!(builder.compile_module_serialized().is_err());
     let module = builder.compile_module().unwrap();
     assert!(module.serialize().is_err());
@@ -311,7 +311,7 @@ fn owned_continuations_admit_only_author_frames() {
     let control = compile_private(&engine, &control_source());
     let bytes = wat::parse_str(AUTHOR).unwrap();
     let mut author_builder = wasmtime::CodeBuilder::new(&engine);
-    author_builder.wasm_binary(&bytes, None).unwrap().ferroscript_author_gc(true).ferroscript_code_limit(256 << 10, 1 << 20);
+    author_builder.wasm_binary(&bytes, None).unwrap().offscript_author_gc(true).offscript_code_limit(256 << 10, 1 << 20);
     let author = author_builder.compile_module().unwrap();
     let mut store = Store::new(&engine, ());
     let boundary = Func::wrap(&mut store, |mut c: wasmtime::Caller<'_, ()>| OwnedContinuation::check_current_suspend_boundary(&mut c));
@@ -330,12 +330,12 @@ fn owned_continuations_admit_only_author_frames() {
     drop(h);
     let h = OwnedContinuation::new(&mut store, control_i, 1, &[author]).unwrap();
     invoke(&mut store, &h, control_i, "start", Val::null_extern_ref());
-    assert_eq!(wasmtime::ferroscript::instances_on_stack(&store, &[control_i, author_i]), vec![true, true]);
+    assert_eq!(wasmtime::offscript::instances_on_stack(&store, &[control_i, author_i]), vec![true, true]);
     store.gc(None).unwrap();
     invoke(&mut store, &h, control_i, "resume", Val::null_extern_ref());
     store.gc(None).unwrap();
     invoke(&mut store, &h, control_i, "resume", Val::null_extern_ref());
-    assert_eq!(wasmtime::ferroscript::instances_on_stack(&store, &[control_i, author_i]), vec![false, false]);
+    assert_eq!(wasmtime::offscript::instances_on_stack(&store, &[control_i, author_i]), vec![false, false]);
 }
 
 #[test]
@@ -362,11 +362,11 @@ fn owned_continuations_tierup_installs_and_live_direct_call_scopes() {
     let bytes = wat::parse_str(control_source()).unwrap();
     let mut builder = wasmtime::CodeBuilder::new(testing::engine());
     // SAFETY: fixed private template; each suspension follows the boundary gate.
-    unsafe { builder.wasm_binary(&bytes, None).unwrap().ferroscript_owned_continuations(); }
+    unsafe { builder.wasm_binary(&bytes, None).unwrap().offscript_owned_continuations(); }
     let control = builder.compile_module().unwrap();
     let author_bytes = wat::parse_str(AUTHOR).unwrap();
     let mut author_builder = wasmtime::CodeBuilder::new(testing::engine());
-    author_builder.wasm_binary(&author_bytes, None).unwrap().ferroscript_author_gc(true).ferroscript_code_limit(256 << 10, 1 << 20);
+    author_builder.wasm_binary(&author_bytes, None).unwrap().offscript_author_gc(true).offscript_code_limit(256 << 10, 1 << 20);
     let author = author_builder.compile_module().unwrap();
     let boundary = Func::wrap(&mut store, |mut c: wasmtime::Caller<'_, crate::host::Host>| OwnedContinuation::check_current_suspend_boundary(&mut c));
     let control_i = Instance::new(&mut store, &control, &[boundary.into()]).unwrap();
@@ -417,7 +417,7 @@ fn owned_continuations_private_metadata_and_heap_storage_are_bounded() {
         let bytes = wat::parse_str(source).unwrap();
         let mut builder = wasmtime::CodeBuilder::new(&engine);
         // SAFETY: fixed private template; each suspension follows the boundary gate.
-        unsafe { builder.wasm_binary(&bytes, None).unwrap().ferroscript_owned_continuations(); }
+        unsafe { builder.wasm_binary(&bytes, None).unwrap().offscript_owned_continuations(); }
         let err = builder.compile_module().unwrap_err();
         assert!(format!("{err:#}").contains(error), "{err:#}");
     }
@@ -425,14 +425,14 @@ fn owned_continuations_private_metadata_and_heap_storage_are_bounded() {
     let bytes = wat::parse_str(many).unwrap();
     let mut builder = wasmtime::CodeBuilder::new(&engine);
     // SAFETY: fixed private template; each suspension follows the boundary gate.
-    unsafe { builder.wasm_binary(&bytes, None).unwrap().ferroscript_owned_continuations(); }
+    unsafe { builder.wasm_binary(&bytes, None).unwrap().offscript_owned_continuations(); }
     assert!(format!("{:#}", builder.compile_module().unwrap_err()).contains("metadata limit"));
     for kind in ["param", "result"] {
         let wide = format!("(module (type (func ({kind} {}))))", "i32 ".repeat(33));
         let bytes = wat::parse_str(wide).unwrap();
         let mut builder = wasmtime::CodeBuilder::new(&engine);
         // SAFETY: compile-only malformed template, never invoked.
-        unsafe { builder.wasm_binary(&bytes, None).unwrap().ferroscript_owned_continuations(); }
+        unsafe { builder.wasm_binary(&bytes, None).unwrap().offscript_owned_continuations(); }
         assert!(format!("{:#}", builder.compile_module().unwrap_err()).contains("32 parameters/results"));
     }
     assert!(Module::new(&engine, "(module (type (struct (field i32))))").is_ok(), "ordinary author GC is unchanged");
@@ -453,9 +453,9 @@ fn owned_continuations_fresh_leases_protect_instances_and_reject_ordinary_adapte
     let h = OwnedContinuation::new(&mut store, i, 0, &[]).unwrap();
     // No exported Func has escaped and there are no tables/tags/memories.
     // The lease is the only inspected owner preventing instance retirement.
-    assert_eq!(unsafe { wasmtime::ferroscript::release_instances(&mut store, &[i], &[]) }.unwrap(), vec![false]);
+    assert_eq!(unsafe { wasmtime::offscript::release_instances(&mut store, &[i], &[]) }.unwrap(), vec![false]);
     drop(h);
-    assert_eq!(unsafe { wasmtime::ferroscript::release_instances(&mut store, &[i], &[]) }.unwrap(), vec![true]);
+    assert_eq!(unsafe { wasmtime::offscript::release_instances(&mut store, &[i], &[]) }.unwrap(), vec![true]);
     // Never use i after it has been released.
 }
 
@@ -568,13 +568,13 @@ fn owned_continuations_resume_author_loaded_through_esm() {
     let functions: Vec<_> = store.data().embedded.web_assembly().unwrap().functions.values().filter_map(std::sync::Weak::upgrade).collect();
     assert_eq!(functions.len(), 1);
     let target = functions[0].func;
-    let author_i = target.ferroscript_defining_instance(&mut store).unwrap();
+    let author_i = target.offscript_defining_instance(&mut store).unwrap();
     let author = author_i.module(&store).clone();
     let ordinary_inlining = testing::engine().get_compiler_inlining();
     let bytes = wat::parse_str(control_source()).unwrap();
     let mut builder = wasmtime::CodeBuilder::new(testing::engine());
     // SAFETY: original fixed template, with its returned gate before suspend.
-    unsafe { builder.wasm_binary(&bytes, None).unwrap().ferroscript_owned_continuations(); }
+    unsafe { builder.wasm_binary(&bytes, None).unwrap().offscript_owned_continuations(); }
     let control = builder.compile_module().unwrap();
     assert_eq!(testing::engine().get_compiler_inlining(), ordinary_inlining);
     let boundary = Func::wrap(&mut store, |mut c: wasmtime::Caller<'_, crate::host::Host>| OwnedContinuation::check_current_suspend_boundary(&mut c));
@@ -600,8 +600,8 @@ fn owned_continuations_code_limit_cannot_be_raised_after_opt_in() {
     assert!(bytes.len() < 64 << 10, "within the private input limit");
     let mut builder = wasmtime::CodeBuilder::new(&engine);
     // SAFETY: compiled only, never invoked; it contains no suspensions.
-    unsafe { builder.wasm_binary(&bytes, None).unwrap().ferroscript_owned_continuations(); }
-    builder.ferroscript_code_limit(usize::MAX, usize::MAX);
+    unsafe { builder.wasm_binary(&bytes, None).unwrap().offscript_owned_continuations(); }
+    builder.offscript_code_limit(usize::MAX, usize::MAX);
     let error = builder.compile_module().err().expect("private native code ceiling");
     assert!(format!("{error:#}").contains("too large"), "{error:#}");
 }
@@ -615,7 +615,7 @@ fn owned_continuations_private_provenance_is_weak_and_bounded() {
     let bytes = wat::parse_str(source).unwrap();
     let mut builder = wasmtime::CodeBuilder::new(&engine);
     // SAFETY: compile-only template with no continuations or suspensions.
-    unsafe { builder.wasm_binary(&bytes, None).unwrap().ferroscript_owned_continuations(); }
+    unsafe { builder.wasm_binary(&bytes, None).unwrap().offscript_owned_continuations(); }
     assert!(format!("{:#}", builder.compile_module().unwrap_err()).contains("adapter limit"));
     drop(modules.pop());
     let replacement = compile_private(&engine, source);

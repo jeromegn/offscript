@@ -118,7 +118,7 @@
     "samples": 15,
     "top_leaves": [
      [
-      "<wasmtime::runtime::linker::Linker<ferroscript::host::Host>>::func_insert",
+      "<wasmtime::runtime::linker::Linker<offscript::host::Host>>::func_insert",
       4
      ],
      [
@@ -126,7 +126,7 @@
       2
      ],
      [
-      "<wasmtime::runtime::linker::Linker<ferroscript::host::Host>>::insert",
+      "<wasmtime::runtime::linker::Linker<offscript::host::Host>>::insert",
       1
      ]
     ]
@@ -190,7 +190,7 @@
       1
      ],
      [
-      "ferroscript::host::runtime_config",
+      "offscript::host::runtime_config",
       1
      ]
     ]

@@ -9,7 +9,7 @@ normal application throughput.
 On source revision `ca2e64a`, a sequential comparison used the same eight
 Test262 files (15 strict/sloppy variants), structured adapter, two workers and
 90-second per-phase timeouts. The ordinary `dev` build was compared with a
-`dev` build using `opt-level=2` for Ferro and dependencies, except JAWSM at
+`dev` build using `opt-level=2` for Offscript and dependencies, except JAWSM at
 `opt-level=0`. Both runs produced exactly the same structured outcomes: six
 passes and nine runtime failures. The selection is deliberately small; it does
 not establish a full-suite speedup or conformance rate.
@@ -39,9 +39,9 @@ no-swap cgroup limit, and completed in 10m06s. Its 15-variant repeat took
 successful bounded local build, not a measurement of GitHub's hosted machines.
 
 The matched reports used for the local comparison are
-`/data/ferro-test262-fast-ab-default` and
-`/data/ferro-test262-fast-ab-optimized`, with the named-profile repeat at
-`/data/ferro-test262-fast-ab-profile`. They include the exact selection,
+`/data/offscript-test262-fast-ab-default` and
+`/data/offscript-test262-fast-ab-optimized`, with the named-profile repeat at
+`/data/offscript-test262-fast-ab-profile`. They include the exact selection,
 binary hashes, individual outcomes and process measurements. A fresh store and
 instance are still created for each test; this profile does not introduce
 cross-test state sharing.
@@ -80,8 +80,8 @@ base state starts fresh in each store:
 scripts/cargo.sh run --example wasm_runtime_split
 ```
 
-The probe does not use Ferro's generated modules and is not a performance
-measurement. A real split still needs to preserve Ferro's runtime/script data
+The probe does not use Offscript's generated modules and is not a performance
+measurement. A real split still needs to preserve Offscript's runtime/script data
 offsets and string tables, function references, initialization order and
 structured exception phases. It must also create fresh mutable state per test.
 
@@ -112,15 +112,15 @@ Despite identical prepared source hashes, generated Wasm hashes differed for
 all 15 variants across runs. That suggests investigating reproducible Wasm
 generation before relying on this cache; the cause of the misses remains
 unproven. Reports and the prototype were retained locally under
-`/data/ferro-incremental-cache-probe-runs` and
-`/data/ferro-incremental-cache-probe`.
+`/data/offscript-incremental-cache-probe-runs` and
+`/data/offscript-incremental-cache-probe`.
 
 The prototype then sorted global declarations during Wasm emission. With the
 same 15-variant selection, all generated Wasm hashes matched across five
 separate runs, versus zero matches in the unsorted comparison. Structured
 outcomes remained identical. Two cache-disabled runs took 23.79 and 23.70 s;
 the first run with an empty cache took 19.63 s, recording 30,990 hits and 8,109
-misses. A subsequent warm repeat without another Ferro workload took 17.75 s,
+misses. A subsequent warm repeat without another Offscript workload took 17.75 s,
 with 39,099 hits and no misses. Its median execute-process time was 0.50 s and
 median peak RSS was 157.2 MiB; the cache held 5,224 files totaling 25.4 MB.
 Two earlier warm repeats took 15.71 and 15.60 s, but may have overlapped with
@@ -166,7 +166,7 @@ of the Test262 phase boundaries. Whole-module lowering and function dispatch
 also need to work across the boundary. A persistent executor or reusable
 serialized artifact would be necessary for the split to avoid recompiling the
 base in each one-shot process. The small proof of the Wasmtime boundary above
-does not establish that Ferro's actual generated module can be split or that
+does not establish that Offscript's actual generated module can be split or that
 the result is faster than the existing function cache.
 
 ## Current runner profile and direct function-key lookup
@@ -174,7 +174,7 @@ the result is faster than the existing function cache.
 On committed source `6fc60d5`, an empty Test262 request still emitted a
 1.05 MB module with 1,731 Wasm functions. A tiny passing test emitted 1.08 MB
 with 1,766 functions. The tiny test's source was 388 bytes; its harness was
-6,470 bytes. In three isolated, instrumented runs, median Ferro compilation
+6,470 bytes. In three isolated, instrumented runs, median Offscript compilation
 was about 2.5 seconds. Its Boa source and runtime parsing took 15 ms, while
 module-wide finishing passes took 2.24 seconds. The largest measured passes
 were binding optimization (842 ms, including 588 ms of analysis and 245 ms of
@@ -211,8 +211,8 @@ measured time reduction is in the compiler. The candidate completed in 365.8
 seconds with four workers.
 The baseline sample was interrupted after 250 results with two workers, then
 resumed with four, so its two runner wall times are not a matched wall-clock
-comparison. The reports are `/data/ferro-conformance-6fc-cap1-resumed` and
-`/data/ferro-t262-key-559`.
+comparison. The reports are `/data/offscript-conformance-6fc-cap1-resumed` and
+`/data/offscript-t262-key-559`.
 
 The next measured compiler targets are binding analysis and hoisting. Each
 walks the large shared module for every test. Wasmtime native compilation is
@@ -254,15 +254,15 @@ use was not recorded. Per-process RSS excludes the cache's reclaimable OS page
 cache and is not total runner memory. The cache remains opt-in behind the
 `test262-cache` build feature and `--wasmtime-cache` runner flag.
 
-The exact reports are `/data/ferro-t262-key-559`,
-`/data/ferro-t262-cache-559-0de`, and
-`/data/ferro-t262-cache-large-559-0de`. A full-suite result and repeated
+The exact reports are `/data/offscript-t262-key-559`,
+`/data/offscript-t262-cache-559-0de`, and
+`/data/offscript-t262-cache-large-559-0de`. A full-suite result and repeated
 large-sample timings are still needed before projecting the gain to the entire
 Test262 corpus.
 
 ## Generated-code batch feasibility probe
 
-The test-only `src/test262_batch_probe.rs` compiles the real Ferro runtime plus
+The test-only `src/test262_batch_probe.rs` compiles the real Offscript runtime plus
 two small, synthetic harness/test pairs into **one** generated Wasm module. It
 exports one function per pair, compiles the module with Wasmtime once, and runs
 each function in a fresh `Store` and instance. Both pairs declare the same
@@ -273,7 +273,7 @@ generated-code mechanism and mutable-state isolation for these cases.
 
 | Three-run median | One shared module | Two separate modules, summed |
 | --- | ---: | ---: |
-| Ferro compilation | 1.750 s | 3.399 s |
+| Offscript compilation | 1.750 s | 3.399 s |
 | Wasmtime module compilation | 2.087 s | 3.771 s |
 | Generated Wasm bytes | 1,052,465 | 2,103,238 |
 
@@ -305,7 +305,7 @@ fresh Store and instance, inside the normal structured exception boundary.
 The default remains one case. A per-case preflight reports parse failures and
 known unsupported syntax before compiling the shared runtime. A parse-negative
 case that parses successfully still uses the individual compiler, so a later
-compiler failure is not mistaken for a successful parse. Marked Ferro or
+compiler failure is not mistaken for a successful parse. Marked Offscript or
 Wasmtime module compilation errors split the group, with at most eight batch
 attempts per original group; remaining cases run individually. A timeout, crash,
 invalid protocol or execution error triggers individual retries without
@@ -326,7 +326,7 @@ no-swap cgroup; its observed peak was approximately 2.9 GiB, including the
 runner, child processes, and cgroup-accounted file cache.
 
 The report records each shared process once, on one of its case rows; its
-`execute` measurement includes both Ferro and Wasmtime compilation. The
+`execute` measurement includes both Offscript and Wasmtime compilation. The
 preflight is recorded once as `preflight_process`, failed batch attempts as
 `batch_attempts`, and each individual retry as `batch_fallback`. The runner's
 adapter hash includes the batch implementation, so historical results from
@@ -334,7 +334,7 @@ the older adapter are not silently reused.
 
 ```sh
 python3 scripts/test262.py --output /data/test262-batched \
-  --ferro /path/to/ferroscript --sample-per-group 1 --jobs 4 --timeout 90 \
+  --offscript /path/to/offscript --sample-per-group 1 --jobs 4 --timeout 90 \
   --wasmtime-cache --batch-size 4
 ```
 
@@ -368,8 +368,8 @@ opportunity.
 ### Batch compiler memory and Wasmtime inlining
 
 An instrumented build ran the same 32 previously batchable positive variants
-with one Wasmtime compilation thread and no function cache. With Ferroscript's
-normal Wasmtime inlining configuration, Ferro had about 205 MiB RSS after
+with one Wasmtime compilation thread and no function cache. With Offscript's
+normal Wasmtime inlining configuration, Offscript had about 205 MiB RSS after
 producing a 1,837,217-byte Wasm module. Wasmtime's `Module::new` raised peak
 RSS to about 1,475 MiB. Jemalloc reported only about 40 MiB of live allocations
 after compilation; after three seconds of idle background decay, process RSS
@@ -400,7 +400,7 @@ All statuses and all 55 shared cases' structured phase, outcome, error type
 and output matched; 420 passed. Median per-process execution peak RSS fell
 from 324 MiB to 102 MiB, and median process elapsed time from 1.016 to 0.715
 seconds. These medians combine individual executors and the few successful
-batch executors; batch process time includes Ferro compilation. The medians
+batch executors; batch process time includes Offscript compilation. The medians
 exclude file cache and failed batch attempts, which are recorded separately.
 
 With four-case batches, a separate matched baseline using the same source
@@ -410,14 +410,14 @@ execution-process peak RSS fell from 502 MiB to 162 MiB. This is one run per
 configuration with four workers and a fresh cache; some execution-heavy cases
 outside the selection may have a different time tradeoff.
 
-The matched reports are `/data/ferro-inline-4-559-head`,
-`/data/ferro-noinline-4-559`, `/data/ferro-batch-32-fixed-559`, and
-`/data/ferro-noinline-32-559`. The four-case binaries are retained at
-`/data/ferro-inline-test262` and `/data/ferro-noinline-test262`; the earlier
+The matched reports are `/data/offscript-inline-4-559-head`,
+`/data/offscript-noinline-4-559`, `/data/offscript-batch-32-fixed-559`, and
+`/data/offscript-noinline-32-559`. The four-case binaries are retained at
+`/data/offscript-inline-test262` and `/data/offscript-noinline-test262`; the earlier
 32-case inline binary is no longer at its recorded shared Cargo target path.
 That shared path has since been rebuilt. Instrumented
-allocator traces are `/data/ferro-mem-live-sampled.log` and
-`/data/ferro-mem-live-noinline.log`.
+allocator traces are `/data/offscript-mem-live-sampled.log` and
+`/data/offscript-mem-live-noinline.log`.
 
 ### Per-case preflight and bounded splitting
 
@@ -449,8 +449,8 @@ whole-run memory. The new four-case run's observed cgroup peak was 985 MiB,
 including the runner, workers and file cache. Each configuration was measured
 once, and this selection cannot establish full-suite speed or coverage.
 
-The matched reports are `/data/ferro-noinline-4-559`,
-`/data/ferro-preflight-v2-4-559`, `/data/ferro-noinline-32-559`, and
-`/data/ferro-preflight-v2-32-559`. The candidate binary is retained at
-`/data/ferro-preflight-test262`. The prior report's shared Cargo binary path
-has since been rebuilt; its binary is retained at `/data/ferro-noinline-test262`.
+The matched reports are `/data/offscript-noinline-4-559`,
+`/data/offscript-preflight-v2-4-559`, `/data/offscript-noinline-32-559`, and
+`/data/offscript-preflight-v2-32-559`. The candidate binary is retained at
+`/data/offscript-preflight-test262`. The prior report's shared Cargo binary path
+has since been rebuilt; its binary is retained at `/data/offscript-noinline-test262`.

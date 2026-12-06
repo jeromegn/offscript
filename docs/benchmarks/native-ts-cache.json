@@ -15,20 +15,20 @@
       "/data/ferro-agents/.measure-cpu-14.lock",
       "/data/ferro-agents/tools/.measure-cpu-14.lock"
     ],
-    "harness": "scripts/plb-compare.py snapshot; optional unmeasured Ferro priming before warm samples",
+    "harness": "scripts/plb-compare.py snapshot; optional unmeasured Offscript priming before warm samples",
     "harness_sha256": "7c1081f08dcaffb31f050079d640b384aeb4347d12eba4b3b858843a7a744ecb",
     "cold": "private shared runtime retained; script/native units cleared each invocation",
     "warm": "source compiled in unmeasured fresh process immediately before each measured fresh process",
     "instructions": "perf stat -e instructions:u; three samples per row; stdout checked again",
     "profile": "test262 inherits release, all packages opt-level=3, thin LTO",
     "warning": "Busy host; wall results noisy despite quiet CPU locks. Fully empty/precompiled input-6 diagnostics are one sample with timings enabled.",
-    "phase_probes": "FERROSCRIPT_TIMINGS=1 and FERROSCRIPT_LOAD_CPU=1; GC counters enabled, separate from normal timed runs"
+    "phase_probes": "OFFSCRIPT_TIMINGS=1 and OFFSCRIPT_LOAD_CPU=1; GC counters enabled, separate from normal timed runs"
   },
   "rows": [
     {
       "stage": "before-cold",
       "input": "15",
-      "engine": "ferro-native",
+      "engine": "offscript-native",
       "wall_s": 1.9147965868469328,
       "peak_mib": 109.26171875,
       "minor_faults": 20088,
@@ -37,7 +37,7 @@
     {
       "stage": "before-cold",
       "input": "18",
-      "engine": "ferro-native",
+      "engine": "offscript-native",
       "wall_s": 2.161657670047134,
       "peak_mib": 153.9296875,
       "minor_faults": 36441,
@@ -46,7 +46,7 @@
     {
       "stage": "before-warm",
       "input": "15",
-      "engine": "ferro-native",
+      "engine": "offscript-native",
       "wall_s": 0.1515852550510317,
       "peak_mib": 85.47265625,
       "minor_faults": 13134,
@@ -55,7 +55,7 @@
     {
       "stage": "before-warm",
       "input": "18",
-      "engine": "ferro-native",
+      "engine": "offscript-native",
       "wall_s": 0.6330028681550175,
       "peak_mib": 142.80859375,
       "minor_faults": 29950,
@@ -64,7 +64,7 @@
     {
       "stage": "after-cold",
       "input": "15",
-      "engine": "ferro-native",
+      "engine": "offscript-native",
       "wall_s": 0.09283564798533916,
       "peak_mib": 53.765625,
       "minor_faults": 5808,
@@ -73,7 +73,7 @@
     {
       "stage": "after-cold",
       "input": "15",
-      "engine": "ferro-ts-hints",
+      "engine": "offscript-ts-hints",
       "wall_s": 0.6225382988341153,
       "peak_mib": 69.78515625,
       "minor_faults": 9222,
@@ -82,7 +82,7 @@
     {
       "stage": "after-cold",
       "input": "15",
-      "engine": "ferro-js",
+      "engine": "offscript-js",
       "wall_s": 0.6484269208740443,
       "peak_mib": 71.640625,
       "minor_faults": 10699,
@@ -109,7 +109,7 @@
     {
       "stage": "after-cold",
       "input": "18",
-      "engine": "ferro-native",
+      "engine": "offscript-native",
       "wall_s": 0.6755944630131125,
       "peak_mib": 115.88671875,
       "minor_faults": 21747,
@@ -118,7 +118,7 @@
     {
       "stage": "after-cold",
       "input": "18",
-      "engine": "ferro-ts-hints",
+      "engine": "offscript-ts-hints",
       "wall_s": 6.414517391007394,
       "peak_mib": 250.59765625,
       "minor_faults": 56007,
@@ -127,7 +127,7 @@
     {
       "stage": "after-cold",
       "input": "18",
-      "engine": "ferro-js",
+      "engine": "offscript-js",
       "wall_s": 6.518054146086797,
       "peak_mib": 262.9453125,
       "minor_faults": 59743,
@@ -154,7 +154,7 @@
     {
       "stage": "after-warm",
       "input": "15",
-      "engine": "ferro-native",
+      "engine": "offscript-native",
       "wall_s": 0.06480897404253483,
       "peak_mib": 24.90625,
       "minor_faults": 3221,
@@ -163,7 +163,7 @@
     {
       "stage": "after-warm",
       "input": "15",
-      "engine": "ferro-ts-hints",
+      "engine": "offscript-ts-hints",
       "wall_s": 0.6105279491748661,
       "peak_mib": 49.30859375,
       "minor_faults": 7390,
@@ -172,7 +172,7 @@
     {
       "stage": "after-warm",
       "input": "15",
-      "engine": "ferro-js",
+      "engine": "offscript-js",
       "wall_s": 0.5646536038257182,
       "peak_mib": 47.5078125,
       "minor_faults": 8749,
@@ -181,7 +181,7 @@
     {
       "stage": "after-warm",
       "input": "18",
-      "engine": "ferro-native",
+      "engine": "offscript-native",
       "wall_s": 0.6703773951157928,
       "peak_mib": 86.0390625,
       "minor_faults": 19169,
@@ -190,7 +190,7 @@
     {
       "stage": "after-warm",
       "input": "18",
-      "engine": "ferro-ts-hints",
+      "engine": "offscript-ts-hints",
       "wall_s": 6.269794327905402,
       "peak_mib": 228.44140625,
       "minor_faults": 54182,
@@ -199,7 +199,7 @@
     {
       "stage": "after-warm",
       "input": "18",
-      "engine": "ferro-js",
+      "engine": "offscript-js",
       "wall_s": 6.13923221710138,
       "peak_mib": 237.8515625,
       "minor_faults": 57791,

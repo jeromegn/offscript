@@ -421,7 +421,7 @@ pub(crate) mod tests {
         let module = wasmtime::Module::new(&engine, wasm).unwrap();
         let (mut store, instance) = crate::host::initialize(&engine, &module, false).unwrap();
         let counter = instance
-            .get_global(&mut store, "ferroscript.allocations")
+            .get_global(&mut store, "offscript.allocations")
             .unwrap();
         let count = counter.get(&mut store).i64().unwrap();
         (String::from_utf8(store.into_data().stdout).unwrap(), count)

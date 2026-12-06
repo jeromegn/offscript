@@ -179,7 +179,7 @@ impl Session {
                 .map_err(|e| anyhow::anyhow!("{e:#}"))?;
         flush_logs(&mut store);
         let ready = instance
-            .get_typed_func::<(), i32>(&mut store, "ferroscript.http.ready")
+            .get_typed_func::<(), i32>(&mut store, "offscript.http.ready")
             .map_err(|e| anyhow::anyhow!("{e:#}"))?
             .call(&mut store, ())
             .map_err(|e| anyhow::anyhow!("HTTP startup: {e:#}"))?;
@@ -204,18 +204,18 @@ impl Session {
                 .map_err(|e| anyhow::anyhow!("{e:#}"))?;
         }
         let dispatch = instance
-            .get_typed_func(&mut store, "ferroscript.http.dispatch")
+            .get_typed_func(&mut store, "offscript.http.dispatch")
             .map_err(|e| anyhow::anyhow!("{e:#}"))?;
         let calls = Arc::new(AtomicU64::new(0));
         let compact_packets = instance
-            .get_global(&mut store, "ferroscript.http.packet_version")
+            .get_global(&mut store, "offscript.http.packet_version")
             .is_some_and(|g| g.get(&mut store).i32() == Some(2));
         let bulk_version = instance
             .get_global(&mut store, "fs_http_bulk_version")
             .and_then(|g| g.get(&mut store).i32());
         let bulk = if bulk_enabled && compact_packets && matches!(bulk_version, Some(1 | 2)) {
             let func = instance
-                .get_func(&mut store, "ferroscript.http.dispatch_ref")
+                .get_func(&mut store, "offscript.http.dispatch_ref")
                 .context("bulk HTTP dispatch")?;
             let ty = func
                 .ty(&store)
@@ -250,11 +250,11 @@ impl Session {
         let copy_counter = instance
             .get_global(&mut store, "fs_http_guest_copies")
             .context("HTTP copy counter")?;
-        let allocation_counter = instance.get_global(&mut store, "ferroscript.allocations");
-        let number_counter = instance.get_global(&mut store, "ferroscript.number_allocations");
+        let allocation_counter = instance.get_global(&mut store, "offscript.allocations");
+        let number_counter = instance.get_global(&mut store, "offscript.number_allocations");
         let allocation_sites = module
             .exports()
-            .filter(|e| e.name().starts_with("ferroscript.allocsite|"))
+            .filter(|e| e.name().starts_with("offscript.allocsite|"))
             .map(|e| {
                 (
                     e.name().to_owned(),
@@ -265,7 +265,7 @@ impl Session {
         let mut allocation_type_names = std::collections::BTreeMap::<u32, Vec<String>>::new();
         let allocation_factory_calls = module
             .exports()
-            .filter(|e| e.name().starts_with("ferroscript.factorycall|"))
+            .filter(|e| e.name().starts_with("offscript.factorycall|"))
             .map(|e| {
                 (
                     e.name().to_owned(),
@@ -275,7 +275,7 @@ impl Session {
             .collect();
         for export in module
             .exports()
-            .filter(|e| e.name().starts_with("ferroscript.alloctype|"))
+            .filter(|e| e.name().starts_with("offscript.alloctype|"))
         {
             let ty = instance
                 .get_global(&mut store, export.name())
@@ -287,13 +287,13 @@ impl Session {
             allocation_type_names.entry(id).or_default().push(
                 export
                     .name()
-                    .trim_start_matches("ferroscript.alloctype|")
+                    .trim_start_matches("offscript.alloctype|")
                     .into(),
             );
         }
-        if std::env::var_os("FERROSCRIPT_HTTP_GC_CENSUS").is_some() {
+        if std::env::var_os("OFFSCRIPT_HTTP_GC_CENSUS").is_some() {
             eprintln!(
-                "FERROSCRIPT_GC_TYPE_NAMES {}",
+                "OFFSCRIPT_GC_TYPE_NAMES {}",
                 serde_json::to_string(&allocation_type_names)?
             );
         }

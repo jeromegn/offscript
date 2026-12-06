@@ -1,4 +1,4 @@
-use ferroscript::{StatefulEntrypoints, capture_state, compile_stateful};
+use offscript::{StatefulEntrypoints, capture_state, compile_stateful};
 
 fn entries() -> StatefulEntrypoints<'static> {
     StatefulEntrypoints {
@@ -10,11 +10,11 @@ fn entries() -> StatefulEntrypoints<'static> {
 
 #[test]
 fn constants_and_parameter_updates_agree_with_generic_execution() {
-    let program = ferroscript::compile(
+    let program = offscript::compile(
         "const BASE = 6; const SCALE = 2; function compute(n: number): number { const saved = { value: n }; ++n; n *= SCALE; n = n + 1; return n + BASE + saved.value; } console.log(compute(2));",
     ).unwrap();
     for artifact in [&program.typed, &program.scalar, &program.baseline] {
-        assert_eq!(ferroscript::execute(&artifact.wasm).unwrap().stdout, "15\n");
+        assert_eq!(offscript::execute(&artifact.wasm).unwrap().stdout, "15\n");
     }
 }
 
@@ -252,9 +252,9 @@ fn native_classes_use_mutable_record_layouts_and_direct_methods() {
         console.log(p.sum(2));
         console.log(new Pair(1, 2).sum(3));
     "#;
-    let artifact = ferroscript::compile_native(source).unwrap();
+    let artifact = offscript::compile_native(source).unwrap();
     assert_eq!(
-        ferroscript::execute(&artifact.wasm).unwrap().stdout,
+        offscript::execute(&artifact.wasm).unwrap().stdout,
         "32\n6\n"
     );
     assert!(artifact.wat.contains("(mut f64)"));
@@ -273,7 +273,7 @@ fn native_classes_reject_unsupported_observable_semantics() {
         "class A { constructor() {} } console.log({ a: new A() });",
     ] {
         assert!(
-            ferroscript::compile_native(source).is_err(),
+            offscript::compile_native(source).is_err(),
             "accepted {source}"
         );
     }
@@ -309,9 +309,9 @@ fn native_nullable_values_narrow_across_calls_returns_and_aliases() {
         value = choose(5);
         if (value !== null) { console.log(value.x); }
     "#;
-    let artifact = ferroscript::compile_native(source).unwrap();
+    let artifact = offscript::compile_native(source).unwrap();
     assert_eq!(
-        ferroscript::execute(&artifact.wasm).unwrap().stdout,
+        offscript::execute(&artifact.wasm).unwrap().stdout,
         "4\n0\n10\n0\nnull\nyes\n5\n"
     );
 }
@@ -330,9 +330,9 @@ fn native_nullable_record_fields_preserve_generic_null_values() {
         if (n !== null) { console.log(n + 1); }
         console.log(box.text);
     "#;
-    let artifact = ferroscript::compile_native(source).unwrap();
+    let artifact = offscript::compile_native(source).unwrap();
     assert_eq!(
-        ferroscript::execute(&artifact.wasm).unwrap().stdout,
+        offscript::execute(&artifact.wasm).unwrap().stdout,
         "[object Object]\nnull\n3\n4\nnull\n"
     );
 }
@@ -349,14 +349,14 @@ fn native_nullable_dereference_throws_javascript_type_error_after_alias_mutation
             console.log(box.leaf.x);
         }
     "#;
-    let artifact = ferroscript::compile_native(source).unwrap();
+    let artifact = offscript::compile_native(source).unwrap();
     assert_eq!(
         catch_native_error(&artifact),
         "TypeError: Cannot access a property of null\n"
     );
 }
 
-fn catch_native_error(artifact: &ferroscript::Artifact) -> String {
+fn catch_native_error(artifact: &offscript::Artifact) -> String {
     // Catch the native exception in a Wasm wrapper, so the test distinguishes
     // JavaScript TypeError objects from an uncatchable null-dereference trap.
     let wat = artifact.wat.replace(
@@ -377,7 +377,7 @@ fn catch_native_error(artifact: &ferroscript::Artifact) -> String {
     "#,
     );
     let wasm = wat::parse_str(wat).unwrap();
-    ferroscript::execute(&wasm).unwrap().stdout
+    offscript::execute(&wasm).unwrap().stdout
 }
 
 #[test]
@@ -393,7 +393,7 @@ fn native_nullable_write_preserves_rhs_effects_before_type_error() {
             box.leaf.x = rhs();
         }
     "#;
-    let artifact = ferroscript::compile_native(source).unwrap();
+    let artifact = offscript::compile_native(source).unwrap();
     assert_eq!(
         catch_native_error(&artifact),
         "8\nTypeError: Cannot access a property of null\n"
@@ -402,11 +402,11 @@ fn native_nullable_write_preserves_rhs_effects_before_type_error() {
 
 #[test]
 fn native_annotated_immutable_record_keeps_scalar_field_order() {
-    let artifact = ferroscript::compile_native(
+    let artifact = offscript::compile_native(
         "type P = { x: number; y: number }; const p: P = { y: 2, x: 1 }; console.log(p.x);",
     )
     .unwrap();
-    assert_eq!(ferroscript::execute(&artifact.wasm).unwrap().stdout, "1\n");
+    assert_eq!(offscript::execute(&artifact.wasm).unwrap().stdout, "1\n");
 }
 
 #[test]
@@ -431,9 +431,9 @@ fn native_recursive_classes_preserve_mutable_cycles_and_method_receivers() {
         }
         console.log(a.value);
     "#;
-    let artifact = ferroscript::compile_native(source).unwrap();
+    let artifact = offscript::compile_native(source).unwrap();
     assert_eq!(
-        ferroscript::execute(&artifact.wasm).unwrap().stdout,
+        offscript::execute(&artifact.wasm).unwrap().stdout,
         "7\n9\n"
     );
 }
@@ -454,9 +454,9 @@ fn native_recursive_records_are_cycle_safe_and_structurally_compatible() {
         const local: Node = { value: 8, next: null };
         console.log(local.value);
     "#;
-    let artifact = ferroscript::compile_native(source).unwrap();
+    let artifact = offscript::compile_native(source).unwrap();
     assert_eq!(
-        ferroscript::execute(&artifact.wasm).unwrap().stdout,
+        offscript::execute(&artifact.wasm).unwrap().stdout,
         "7\n8\n"
     );
     assert!(artifact.wat.contains("struct.new $fs_record_"));
@@ -470,7 +470,7 @@ fn native_recursive_nonnullable_cycles_and_undefined_unions_are_rejected() {
         "type Bad = number | undefined; console.log(1);",
     ] {
         assert!(
-            ferroscript::compile_native(source).is_err(),
+            offscript::compile_native(source).is_err(),
             "accepted {source}"
         );
     }
@@ -480,9 +480,9 @@ fn native_recursive_nonnullable_cycles_and_undefined_unions_are_rejected() {
 fn native_binarytrees_acceptance_at_six() {
     let source =
         include_str!("../bench/plb/binarytrees-native.ts").replace("Deno.args[0]", "\"6\"");
-    let artifact = ferroscript::compile_native(&source).unwrap();
+    let artifact = offscript::compile_native(&source).unwrap();
     assert_eq!(
-        ferroscript::execute(&artifact.wasm).unwrap().stdout,
+        offscript::execute(&artifact.wasm).unwrap().stdout,
         "stretch tree of depth 7\t check: 255\n64\t trees of depth 4\t check: 1984\n16\t trees of depth 6\t check: 2032\nlong lived tree of depth 6\t check: 127\n"
     );
 }
@@ -490,12 +490,12 @@ fn native_binarytrees_acceptance_at_six() {
 #[test]
 fn native_linked_runtime_preserves_recursive_layouts_and_native_values() {
     let source = include_str!("../bench/plb/binarytrees-native.ts").replace("Deno.args[0]", "\"6\"");
-    let linked = ferroscript::compile_native_linked(&source).unwrap();
-    let whole = ferroscript::compile_native(&source).unwrap();
+    let linked = offscript::compile_native_linked(&source).unwrap();
+    let whole = offscript::compile_native(&source).unwrap();
     assert!(linked.wasm.len() < whole.wasm.len() / 4);
-    let options = ferroscript::RunOptions::default;
-    assert_eq!(ferroscript::run_program(&linked.wasm, options()).unwrap(),
-        ferroscript::run_program(&whole.wasm, options()).unwrap());
+    let options = offscript::RunOptions::default;
+    assert_eq!(offscript::run_program(&linked.wasm, options()).unwrap(),
+        offscript::run_program(&whole.wasm, options()).unwrap());
     let source = r#"
         class Cell {
             text: string; next: Cell | null;
@@ -512,8 +512,8 @@ fn native_linked_runtime_preserves_recursive_layouts_and_native_values() {
         }
         console.log(renderNullable(c.value()) + " " + renderNullable(null) + " " + readNext(c));
     "#;
-    let linked = ferroscript::compile_native_linked(source).unwrap();
-    assert_eq!(ferroscript::run_program(&linked.wasm, options()).unwrap(), "hello null hello\n");
+    let linked = offscript::compile_native_linked(source).unwrap();
+    assert_eq!(offscript::run_program(&linked.wasm, options()).unwrap(), "hello null hello\n");
 }
 
 #[test]
@@ -522,10 +522,10 @@ fn native_linked_runtime_matches_existing_examples() {
         include_str!("../examples/records.ts"), include_str!("../examples/retained.ts"),
         include_str!("../examples/roundtrip.ts")]
     {
-        let whole = ferroscript::compile_native(source).unwrap();
-        let linked = ferroscript::compile_native_linked(source).unwrap();
-        assert_eq!(ferroscript::run_program(&linked.wasm, Default::default()).unwrap(),
-            ferroscript::run_program(&whole.wasm, Default::default()).unwrap());
+        let whole = offscript::compile_native(source).unwrap();
+        let linked = offscript::compile_native_linked(source).unwrap();
+        assert_eq!(offscript::run_program(&linked.wasm, Default::default()).unwrap(),
+            offscript::run_program(&whole.wasm, Default::default()).unwrap());
     }
 }
 
@@ -538,8 +538,8 @@ fn native_linked_null_dereference_preserves_javascript_exception() {
         const box = new Box(new Leaf(7));
         if (box.leaf !== null) { clear(box); console.log(box.leaf.x); }
     "#;
-    let artifact = ferroscript::compile_native_linked(source).unwrap();
-    let error = ferroscript::run_program(&artifact.wasm, Default::default()).unwrap_err();
+    let artifact = offscript::compile_native_linked(source).unwrap();
+    let error = offscript::run_program(&artifact.wasm, Default::default()).unwrap_err();
     let message = format!("{error:#}");
     assert!(message.contains("Cannot access a property of null"), "{message}");
     assert!(message.contains("thrown Wasm exception"), "{message}");
@@ -556,17 +556,17 @@ fn native_conditional_and_shift_preserve_effects_and_js_integer_conversion() {
         console.log(-1 << 0);
         console.log(1 << 31);
     "#;
-    let artifact = ferroscript::compile_native(source).unwrap();
+    let artifact = offscript::compile_native(source).unwrap();
     assert_eq!(
-        ferroscript::execute(&artifact.wasm).unwrap().stdout,
+        offscript::execute(&artifact.wasm).unwrap().stdout,
         "1\n4\n5\n2\n-1\n-2147483648\n"
     );
 }
 
 #[test]
 fn native_contextual_nested_records_keep_scalar_initializer_order() {
-    let artifact = ferroscript::compile_native("type Leaf = { x: number; y: number }; type Outer = { leaf: Leaf }; const p: Outer = { leaf: { y: 2, x: 1 } }; console.log(p.leaf.x);").unwrap();
-    assert_eq!(ferroscript::execute(&artifact.wasm).unwrap().stdout, "1\n");
+    let artifact = offscript::compile_native("type Leaf = { x: number; y: number }; type Outer = { leaf: Leaf }; const p: Outer = { leaf: { y: 2, x: 1 } }; console.log(p.leaf.x);").unwrap();
+    assert_eq!(offscript::execute(&artifact.wasm).unwrap().stdout, "1\n");
 }
 
 #[test]
@@ -579,9 +579,9 @@ fn native_numeric_string_coercion_preserves_runtime_conversion() {
         console.log(convert(""));
         console.log(convert("no"));
     "#;
-    for artifact in [ferroscript::compile_native(source).unwrap(),
-        ferroscript::compile_native_linked(source).unwrap()] {
-        assert_eq!(ferroscript::run_program(&artifact.wasm, Default::default()).unwrap(),
+    for artifact in [offscript::compile_native(source).unwrap(),
+        offscript::compile_native_linked(source).unwrap()] {
+        assert_eq!(offscript::run_program(&artifact.wasm, Default::default()).unwrap(),
             "15\n42\n16\n0\nNaN\n");
     }
 }
@@ -597,9 +597,9 @@ fn native_string_concat_preserves_operand_effects_and_number_formatting() {
         console.log(0 / 0 + "x");
         console.log("a" + "b");
     "#;
-    for artifact in [ferroscript::compile_native(source).unwrap(),
-        ferroscript::compile_native_linked(source).unwrap()] {
-        assert_eq!(ferroscript::run_program(&artifact.wasm, Default::default()).unwrap(),
+    for artifact in [offscript::compile_native(source).unwrap(),
+        offscript::compile_native_linked(source).unwrap()] {
+        assert_eq!(offscript::run_program(&artifact.wasm, Default::default()).unwrap(),
             "right\n12😀\nnumber\nxInfinity\n0\nNaNx\nab\n");
     }
 }

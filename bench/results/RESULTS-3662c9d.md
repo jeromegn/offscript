@@ -1,4 +1,4 @@
-# Benchmark baseline: where Ferroscript loses
+# Benchmark baseline: where Offscript loses
 
 Measured with `scripts/bench.py` (see `bench/README.md` for the method and how to rerun) on
 `test262/trunk` 3662c9d plus the `agent/perf-bench` branch, on an AMD Ryzen 9 7950X (64 GiB, Linux 7.3).
@@ -6,13 +6,13 @@ The raw scoreboard is `bench/results/baseline.json`; `scripts/bench.py compare O
 
 | Engine | What it is |
 | --- | --- |
-| **Ferro** | Ferroscript, `cargo build --release` (thin LTO, jemalloc), `compile --link runtime` unit run by `ferroscript run`, default 2 MiB GC heap |
+| **Offscript** | Offscript, `cargo build --release` (thin LTO, jemalloc), `compile --link runtime` unit run by `offscript run`, default 2 MiB GC heap |
 | QJS | QuickJS-NG 0.16.2 built like Bowser's page engine (its patched `quickjs.c`, `-DEMSCRIPTEN=1`, musl libm), **native** `cc -O2` |
-| QJS-Wasm | the same engine compiled to Wasm the way Bowser does and run in Wasmtime (Ferroscript's own `runtime_config()`, native code cached, no fuel): what Bowser pays today |
+| QJS-Wasm | the same engine compiled to Wasm the way Bowser does and run in Wasmtime (Offscript's own `runtime_config()`, native code cached, no fuel): what Bowser pays today |
 | V8 jitless | Node.js v26.13.0 (V8 14.6) `--jitless`: Ignition interpreter only |
 | Hermes | Hermes v0.13.0, bytecode precompiled with `hermesc -O -emit-binary`, run with `hermes x.hbc`, no other flags; no `shermes` in any prebuilt release |
 | V8 JIT | Deno 2.9.8, reference only |
-| Ferro t262 | the `test262`-profile Ferroscript build, on a subset of workloads, to show what the release build changes |
+| Offscript t262 | the `test262`-profile Offscript build, on a subset of workloads, to show what the release build changes |
 
 54 workloads: the six Zoo programs and nine more Octane programs, eleven npm tooling workloads (acorn, esprima,
 @babel/parser, terser, prettier, marked, uglify-js, csso, postcss, source-map, the TypeScript compiler), fourteen
@@ -24,22 +24,22 @@ inert DOM shim (`/data/ferro-agents/bench/youtube`), and an empty script (`bench
 * **The host was loaded** (load average 38-41 on 32 CPUs during the final run: other lanes' Rust builds and a game),
   so **wall-clock numbers are indicative only**. The scoreboard is **user-space instructions** (`perf stat -e
   instructions:u`) and, second, **user-space cycles** (`cycles:u`), both per iteration, net of a zero-iteration run of
-  the same script. Across the five runs of every workload, instruction counts of Ferroscript, QuickJS and Hermes
+  the same script. Across the five runs of every workload, instruction counts of Offscript, QuickJS and Hermes
   repeated to within 0.01% (median; V8 jitless within 3%, its helper threads), and to within 0.002% of an earlier
   complete run; cycles had a median range of 8% across runs and up to 57% under the heaviest load. A repeat of eight
   workloads taken while a release build was also running gave identical instruction counts and wall times 40-140%
   higher. The wall-clock columns carry median, minimum and spread, and are marked "loaded host"; a quiet-window pass
   of the wall-clock columns is still to do.
 * Cycles are not load-proof either: a spot check at load average 18 gave `zoo-richards` 0.024 G cycles per iteration for
-  Ferroscript and 0.019 G for QuickJS (1.26x), against 0.037 G and 0.023 G (1.6x) in the loaded baseline, with
-  identical instruction counts. Treat the cycle ratios of the baseline as an upper bound for Ferroscript until the quiet
+  Offscript and 0.019 G for QuickJS (1.26x), against 0.037 G and 0.023 G (1.6x) in the loaded baseline, with
+  identical instruction counts. Treat the cycle ratios of the baseline as an upper bound for Offscript until the quiet
   pass; the instruction ratios are exact.
 * Each workload ran on one pinned core (never CPUs 2, 3, 18, 19, which the merge gate uses) with the engines
-  interleaved in a rotating order in every repetition. At least five repetitions per engine (three for a Ferroscript
+  interleaved in a rotating order in every repetition. At least five repetitions per engine (three for a Offscript
   unit whose Wasmtime compile takes over 20 s, because every run of a unit repeats that compile).
-* Ferroscript executes more instructions per cycle (IPC about 3) than the interpreters (about 2.5), so its instruction
+* Offscript executes more instructions per cycle (IPC about 3) than the interpreters (about 2.5), so its instruction
   ratios overstate its cycle ratios: cycles say how large the loss is, instructions say whether a change helped.
-* Memory is peak RSS of the whole process from `wait4` (unaffected by load). For Ferroscript it includes the loaded
+* Memory is peak RSS of the whole process from `wait4` (unaffected by load). For Offscript it includes the loaded
   runtime and Wasmtime's compile of the unit in the same process (the CLI has no native-code cache for units).
 * Hermes v0.13 has no ES6 classes, private fields, `for await`, async generators or some async functions: those
   workloads are marked unsupported, not patched.
@@ -47,10 +47,10 @@ inert DOM shim (`/data/ferro-agents/bench/youtube`), and an empty script (`bench
 
 ## Summary
 
-Ferroscript over each engine, geometric mean over the workloads both ran (higher is worse for Ferroscript). Wall time is
+Offscript over each engine, geometric mean over the workloads both ran (higher is worse for Offscript). Wall time is
 from the loaded host.
 
-| reference | workloads | instructions per iteration | cycles per iteration | peak RSS | wall time per iteration (loaded host) | workloads where Ferroscript is faster (wall) |
+| reference | workloads | instructions per iteration | cycles per iteration | peak RSS | wall time per iteration (loaded host) | workloads where Offscript is faster (wall) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | QJS | 49 | 4.26x | 3.25x | 9.90x | 3.20x | 2 of 46 |
 | QJS-Wasm | 49 | 3.14x | 2.55x | 5.88x | 2.51x | 4 of 46 |
@@ -58,7 +58,7 @@ from the loaded host.
 | Hermes | 38 | 5.68x | 4.84x | 6.90x | 4.74x | 0 of 37 |
 | V8 JIT | 49 | 47.53x | 31.83x | 1.52x | 29.21x | 0 of 46 |
 
-* Ferroscript is **slower than every engine in the comparison set on almost every workload**. By cycles per iteration
+* Offscript is **slower than every engine in the comparison set on almost every workload**. By cycles per iteration
   it is more than 10% behind QuickJS-NG native on 44 of 46 workloads that iterate (ahead on `zoo-navier-stokes`, level
   on `zoo-crypto`), behind QuickJS-Wasm (what Bowser runs today) on 41 (ahead on `zoo-navier-stokes`, `zoo-raytrace`
   and `tooling-marked`, level on `octane-regexp` and `zoo-crypto`), behind Hermes on 36 of 37 and behind V8 jitless on
@@ -72,7 +72,7 @@ from the loaded host.
   measured on both).
 * Memory: an empty script costs 40 MiB (QuickJS 3, Hermes 4, QuickJS-Wasm 8.5, V8 jitless 42); typical workloads
   42 to 85 MiB against 4 to 15 for QuickJS (geometric mean 9.9x QuickJS, 5.9x QuickJS-Wasm, 1.4x V8 jitless).
-* First visit: Ferroscript's compile plus Wasmtime's compile of the unit takes 0.1 s for a 2 KB script, 1.3 s for acorn
+* First visit: Offscript's compile plus Wasmtime's compile of the unit takes 0.1 s for a 2 KB script, 1.3 s for acorn
   (524 KB), 25 s for pdf.js (1.4 MB) and 55 s for the YouTube watch page (3.6 MB; 1.1 GB peak in the compiler, 1.9 GB in
   Wasmtime, 93 MB of native code). `hermesc` takes 2 ms, 0.09 s and 2.8 s (pdf.js) for the first three, QuickJS needs no
   compile, and neither can cache more than bytecode. With the native code cached, running the top level of YouTube's
@@ -81,11 +81,11 @@ from the loaded host.
 
 ## Ranked losses
 
-Ranked by how far behind Ferroscript is and how many workloads share the cause. "x" is Ferroscript's instructions /
+Ranked by how far behind Offscript is and how many workloads share the cause. "x" is Offscript's instructions /
 cycles over QuickJS-NG native (the first two numbers), then cycles over QuickJS-Wasm, Hermes and V8 jitless. The mechanism
 is read from the profile and the source; the profile is a `perf record` of the execution of the unit (sampling starts
 after the runtime is loaded; `scripts/bench.py profile WORKLOAD`, Wasm functions named through a perf map written by
-`FERROSCRIPT_PERF_MAP=1`, release build, 2 kHz). "variablemap_get" and friends are Ferroscript runtime functions
+`OFFSCRIPT_PERF_MAP=1`, release build, 2 kHz). "variablemap_get" and friends are Offscript runtime functions
 (`vendor/jawsm/src/wasm.rs`). Callers are not available: `perf record -g` is refused on this host
 (`kernel.perf_event_paranoid` is 2), so the attribution of shared functions such as `variablemap_get` and
 `fs_call_scalar_explicit` to the code that calls them is inferred from the source and from micro workloads.
@@ -107,7 +107,7 @@ after the runtime is loaded; `scripts/bench.py profile WORKLOAD`, Wasm functions
 | 11 | **Numbers: boxing, `%`, and the copying GC** | `micro-int-math` 2.3x / 2.0x; 2.2x, 3.4x, 4.9x. `app-number` 4.3x / 2.9x. `zoo-crypto` 1.3x / 0.9x (Hermes 3.0x, V8 jitless 2.6x) | int-math: `mod_op` **31%**, `fs_box_number` 8%, `fs_number_to_int32` 6%, copying GC 14%. crypto: `fs_box_number` 12%, copying GC 14% (`forward`, `scan_field`) and `get_property_or_array_value` 7% | `%` is binary long division on boxed values with no integer or double fast path (`mod_op` in `wasm.rs`); a non-provably-numeric Number result allocates a box (about 360 instructions with collection). Wasmtime's copying collector shows in every allocation-heavy profile (10-25% of samples). Raising the initial GC heap from 2 to 8 MiB cut `zoo-crypto` by 32% of its instructions (24.8 to 16.9 G, 15.7 G at 32 MiB) and changed `zoo-richards` and `zoo-splay` by 0% |
 | 12 | **String built-ins** | `micro-strings` 5.4x / 5.2x; 3.8x, 8.5x, 14x | `fs_call_scalar_explicit` 10%, `fs_call_scalar` 8%, `get_own_property` 5%, `fs_string_write` 4%, `fs_get_property_value_walk` 4%, copying GC 7% | `charCodeAt`, `slice`, `indexOf`, `split`, `toUpperCase` are reached through the generic call and property-lookup path |
 
-Where Ferroscript is **ahead or level**: `zoo-navier-stokes` (float array kernels: 1.0x instructions, 0.72x cycles of QuickJS,
+Where Offscript is **ahead or level**: `zoo-navier-stokes` (float array kernels: 1.0x instructions, 0.72x cycles of QuickJS,
 0.55x of QuickJS-Wasm), `zoo-crypto` (level with QuickJS), `zoo-raytrace` and `tooling-marked` (ahead of QuickJS-Wasm in cycles),
 and the top level of YouTube's `base.js` on cached code (0.67 G cycles against QuickJS's 1.25 G).
 
@@ -150,7 +150,7 @@ Minimal reproductions are in `bench/repros/` (`bench/repros/README.md` has the s
   `src/dynamic.rs` when the jQuery source is evaluated after the Closure Library's. Fixed on trunk 4c95a3f8; evaluating
   the two sources in the other order is still refused ("Dynamic compilation of this source is not supported").
 * `Array.prototype.shift` on a long array is O(n) with a large constant (loss 3), and `uglify-js` needs an `atob`/`btoa`
-  polyfill because Ferroscript has neither (nor `console`, `performance`, `setTimeout`, `TextEncoder`, `structuredClone`).
+  polyfill because Offscript has neither (nor `console`, `performance`, `setTimeout`, `TextEncoder`, `structuredClone`).
 
 On trunk 4c95a3f8 `app-proxy`, `tooling-terser`, `tooling-prettier`, `octane-code-load` and the TypeScript compiler run with
 digests identical to QuickJS's (checked with `bench.py try`); they were not rerun for the scoreboard.
@@ -203,11 +203,11 @@ Top functions by share of samples during execution (release build; `scripts/benc
 
 ## Largest losses, by metric
 
-Generated by `scripts/bench.py rank bench/results/baseline.json`; the ratio is Ferroscript over the best of QuickJS, Hermes and V8 jitless (workloads one of them cannot run are ranked against the others).
+Generated by `scripts/bench.py rank bench/results/baseline.json`; the ratio is Offscript over the best of QuickJS, Hermes and V8 jitless (workloads one of them cannot run are ranked against the others).
 
-### Execution instructions per iteration (primary): Ferroscript over the best of QJS, Hermes, V8 jitless
+### Execution instructions per iteration (primary): Offscript over the best of QJS, Hermes, V8 jitless
 
-| ratio | workload | Ferroscript | best | vs QJS | vs Hermes | vs V8 jitless |
+| ratio | workload | Offscript | best | vs QJS | vs Hermes | vs V8 jitless |
 | ---: | --- | ---: | --- | ---: | ---: | ---: |
 | 434.80x | micro-array-queue | 0.85 G | V8 jitless | 9.85x | 3.12x | 434.80x |
 | 161.22x | micro-json-parse | 4.71 G | V8 jitless | 53.47x | 59.94x | 161.22x |
@@ -222,9 +222,9 @@ Generated by `scripts/bench.py rank bench/results/baseline.json`; the ratio is F
 | 26.88x | micro-array-push | 0.35 G | V8 jitless | 13.76x | 7.86x | 26.88x |
 | 17.77x | app-functional | 4.44 G | V8 jitless | 6.25x | 8.49x | 17.77x |
 
-### Execution cycles per iteration: Ferroscript over the best of QJS, Hermes, V8 jitless
+### Execution cycles per iteration: Offscript over the best of QJS, Hermes, V8 jitless
 
-| ratio | workload | Ferroscript | best | vs QJS | vs Hermes | vs V8 jitless |
+| ratio | workload | Offscript | best | vs QJS | vs Hermes | vs V8 jitless |
 | ---: | --- | ---: | --- | ---: | ---: | ---: |
 | 327.13x | micro-array-queue | 0.29 G | V8 jitless | 8.95x | 2.85x | 327.13x |
 | 109.03x | micro-json-parse | 1.61 G | V8 jitless | 37.84x | 40.98x | 109.03x |
@@ -239,9 +239,9 @@ Generated by `scripts/bench.py rank bench/results/baseline.json`; the ratio is F
 | 15.57x | tooling-postcss | 8.34 G | V8 jitless | 6.15x | - | 15.57x |
 | 13.71x | micro-strings | 0.19 G | V8 jitless | 5.22x | 8.50x | 13.71x |
 
-### Execution wall time per iteration (loaded host): Ferroscript over the best of QJS, Hermes, V8 jitless
+### Execution wall time per iteration (loaded host): Offscript over the best of QJS, Hermes, V8 jitless
 
-| ratio | workload | Ferroscript | best | vs QJS | vs Hermes | vs V8 jitless |
+| ratio | workload | Offscript | best | vs QJS | vs Hermes | vs V8 jitless |
 | ---: | --- | ---: | --- | ---: | ---: | ---: |
 | 320.06x | micro-array-queue | 63.6 ms | V8 jitless | 8.81x | 2.86x | 320.06x |
 | 103.91x | micro-json-parse | 346.9 ms | V8 jitless | 33.33x | 41.30x | 103.91x |
@@ -256,9 +256,9 @@ Generated by `scripts/bench.py rank bench/results/baseline.json`; the ratio is F
 | 15.59x | tooling-postcss | 1,928.8 ms | V8 jitless | 6.60x | - | 15.59x |
 | 13.43x | micro-strings | 38.2 ms | V8 jitless | 5.28x | 8.48x | 13.43x |
 
-### Peak RSS while executing: Ferroscript over the best of QJS, Hermes, V8 jitless
+### Peak RSS while executing: Offscript over the best of QJS, Hermes, V8 jitless
 
-| ratio | workload | Ferroscript | best | vs QJS | vs Hermes | vs V8 jitless |
+| ratio | workload | Offscript | best | vs QJS | vs Hermes | vs V8 jitless |
 | ---: | --- | ---: | --- | ---: | ---: | ---: |
 | 97.95x | octane-zlib | 607.2 MiB | QJS | 97.95x | 30.13x | 13.06x |
 | 37.47x | page-youtube-base | 1,289.2 MiB | QJS | 37.47x | - | 16.72x |
@@ -273,9 +273,9 @@ Generated by `scripts/bench.py rank bench/results/baseline.json`; the ratio is F
 | 13.58x | app-number | 51.4 MiB | QJS | 13.58x | 5.65x | 0.91x |
 | 13.15x | zoo-deltablue | 49.6 MiB | QJS | 13.15x | 5.03x | 1.08x |
 
-### Ahead-of-time compile, largest first: Ferroscript (compile + Wasmtime compile of the unit) against hermesc
+### Ahead-of-time compile, largest first: Offscript (compile + Wasmtime compile of the unit) against hermesc
 
-| ratio (time) | workload | Ferro compile s | + Wasmtime s | hermesc s | Ferro peak MiB | with Wasmtime | hermesc MiB | unit Wasm | native code | .hbc |
+| ratio (time) | workload | Offscript compile s | + Wasmtime s | hermesc s | Offscript peak MiB | with Wasmtime | hermesc MiB | unit Wasm | native code | .hbc |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 7x | octane-mandreel | 16.95 | 27.94 | 4.190 | 811 | 811 | 465 | 12.18 MB | 44.29 MB | 11.54 MB |
 | 9x | octane-pdfjs | 13.35 | 25.39 | 2.829 | 359 | 1,197 | 91 | 4.04 MB | 20.28 MB | 2.33 MB |
@@ -316,9 +316,9 @@ Recorded 2026-10-30T19:14:25.074393+00:00 at 2723df690f (agent/perf-bench), CPUs
 
 #### Execution: user-space instructions per iteration (G; `perf stat -e instructions:u`, the primary metric)
 
-Median of the runs of the N-iteration script minus the zero-iteration script, all threads, divided by the iterations. Instruction counts of Ferroscript, QuickJS and Hermes repeat to within 0.01% on this host whatever its load (V8's to within 3%: its helper threads).
+Median of the runs of the N-iteration script minus the zero-iteration script, all threads, divided by the iterations. Instruction counts of Offscript, QuickJS and Hermes repeat to within 0.01% on this host whatever its load (V8's to within 3%: its helper threads).
 
-| workload | Ferro | QJS | QJS-Wasm | V8 jitless | Hermes | V8 JIT | Ferro t262 | Ferro / QJS | Ferro / Hermes | Ferro / V8 jitless |
+| workload | Offscript | QJS | QJS-Wasm | V8 jitless | Hermes | V8 JIT | Offscript t262 | Offscript / QJS | Offscript / Hermes | Offscript / V8 jitless |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | app-async | 0.81 | 0.43 | 0.54 | 0.085 | - | 0.039 | - | 1.88x | - | 9.46x |
 | app-classes | 1.76 | 0.28 | 0.38 | 0.16 | - | 0.042 | 2.05 | 6.21x | - | 11.02x |
@@ -379,7 +379,7 @@ Median of the runs of the N-iteration script minus the zero-iteration script, al
 
 Counts the time a core spends on the process, not time spent waiting for a core, so it is less sensitive to load than wall time, but SMT siblings and memory contention still move it by 10-30%.
 
-| workload | Ferro | QJS | QJS-Wasm | V8 jitless | Hermes | V8 JIT | Ferro t262 | Ferro / QJS | Ferro / Hermes | Ferro / V8 jitless |
+| workload | Offscript | QJS | QJS-Wasm | V8 jitless | Hermes | V8 JIT | Offscript t262 | Offscript / QJS | Offscript / Hermes | Offscript / V8 jitless |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | app-async | 0.25 | 0.16 | 0.23 | 0.033 | - | 0.016 | - | 1.58x | - | 7.73x |
 | app-classes | 0.66 | 0.12 | 0.15 | 0.060 | - | 0.019 | 0.74 | 5.65x | - | 10.97x |
@@ -438,9 +438,9 @@ Counts the time a core spends on the process, not time spent waiting for a core,
 
 #### Execution: wall time per iteration (ms; median (minimum) ±half the relative range; LOADED HOST)
 
-**Taken on a loaded host** (load average 20-40 on 32 CPUs from other builds and a game): treat it as indicative; the instruction and cycle tables above are the scoreboard. Measured inside the script, five runs per engine interleaved on one pinned core (three for slow Ferroscript units).
+**Taken on a loaded host** (load average 20-40 on 32 CPUs from other builds and a game): treat it as indicative; the instruction and cycle tables above are the scoreboard. Measured inside the script, five runs per engine interleaved on one pinned core (three for slow Offscript units).
 
-| workload | Ferro | QJS | QJS-Wasm | V8 jitless | Hermes | V8 JIT | Ferro / QJS | Ferro / Hermes | Ferro / V8 jitless |
+| workload | Offscript | QJS | QJS-Wasm | V8 jitless | Hermes | V8 JIT | Offscript / QJS | Offscript / Hermes | Offscript / V8 jitless |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | app-async | 52.4 (45.5) ±19% | 32.5 (29.9) ±18% | 46.3 (41.8) ±13% | 7.1 (5.5) ±23% | - | 3.6 (3.3) ±10% | 1.61x | - | 7.42x |
 | app-classes | 144 (126) ±18% | 23.5 (21.4) ±14% | 31.1 (25.9) ±15% | 12.5 (10.7) ±16% | - | 4.1 (3.5) ±17% | 6.13x | - | 11.56x |
@@ -499,7 +499,7 @@ Counts the time a core spends on the process, not time spent waiting for a core,
 
 #### First iteration (ms, cold; median; LOADED HOST)
 
-| workload | Ferro | QJS | QJS-Wasm | V8 jitless | Hermes | V8 JIT | Ferro / QJS | Ferro / Hermes | Ferro / V8 jitless |
+| workload | Offscript | QJS | QJS-Wasm | V8 jitless | Hermes | V8 JIT | Offscript / QJS | Offscript / Hermes | Offscript / V8 jitless |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | app-async | 56.0 | 33.8 | 62.9 | 13.5 | - | 12.7 | 1.66x | - | 4.16x |
 | app-classes | 145 | 28.1 | 34.9 | 17.8 | - | 19.4 | 5.16x | - | 8.12x |
@@ -558,9 +558,9 @@ Counts the time a core spends on the process, not time spent waiting for a core,
 
 #### Peak RSS of the whole process while executing (MiB)
 
-Ferroscript includes Wasmtime compiling the unit in the same process (the CLI has no native-code cache for units) and the loaded runtime; the compile table gives the run-phase peak without the compile.
+Offscript includes Wasmtime compiling the unit in the same process (the CLI has no native-code cache for units) and the loaded runtime; the compile table gives the run-phase peak without the compile.
 
-| workload | Ferro | QJS | QJS-Wasm | V8 jitless | Hermes | V8 JIT | Ferro / QJS | Ferro / Hermes | Ferro / V8 jitless |
+| workload | Offscript | QJS | QJS-Wasm | V8 jitless | Hermes | V8 JIT | Offscript / QJS | Offscript / Hermes | Offscript / V8 jitless |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | app-async | 70 | 8 | 12 | 60 | - | 73 | 9.03x | - | 1.18x |
 | app-classes | 69 | 5 | 11 | 62 | - | 54 | 13.11x | - | 1.12x |
@@ -619,9 +619,9 @@ Ferroscript includes Wasmtime compiling the unit in the same process (the CLI ha
 
 #### Start-up to the end of the script above an empty script, no iterations (ms)
 
-The script's top level plus setup(), measured from outside: process wall time for QuickJS, V8 and Hermes (the Hermes bytecode is precompiled; V8 and QuickJS parse), and for Ferroscript and QuickJS-Wasm the host's runtime load, instantiation and run phases with the unit's native code assumed cached (Wasmtime's compile of it excluded). The empty script's own cost is subtracted (next table).
+The script's top level plus setup(), measured from outside: process wall time for QuickJS, V8 and Hermes (the Hermes bytecode is precompiled; V8 and QuickJS parse), and for Offscript and QuickJS-Wasm the host's runtime load, instantiation and run phases with the unit's native code assumed cached (Wasmtime's compile of it excluded). The empty script's own cost is subtracted (next table).
 
-| workload | Ferro | QJS | QJS-Wasm | V8 jitless | Hermes | V8 JIT | Ferro / QJS | Ferro / Hermes | Ferro / V8 jitless |
+| workload | Offscript | QJS | QJS-Wasm | V8 jitless | Hermes | V8 JIT | Offscript / QJS | Offscript / Hermes | Offscript / V8 jitless |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | app-async | -1.1 | -5.6 | 1.0 | -10.9 | - | -8.1 | 0.20x | - | 0.10x |
 | app-classes | 19.3 | 4.6 | 9.9 | -0.9 | - | 7.1 | 4.23x | - | -22.03x |
@@ -680,9 +680,9 @@ The script's top level plus setup(), measured from outside: process wall time fo
 
 #### Empty-script floor
 
-| engine | start (ms; Ferro and QJS-Wasm: host phases) | process wall (ms; Ferro includes the unit's Wasmtime compile) | peak RSS (MiB) |
+| engine | start (ms; Offscript and QJS-Wasm: host phases) | process wall (ms; Offscript includes the unit's Wasmtime compile) | peak RSS (MiB) |
 | --- | ---: | ---: | ---: |
-| Ferro | 20.3 | 52.3 | 40.4 |
+| Offscript | 20.3 | 52.3 | 40.4 |
 | QJS | 11.1 | 11.1 | 3.3 |
 | QJS-Wasm | 0.9 | 14.1 | 8.5 |
 | V8 jitless | 47.2 | 47.2 | 41.6 |
@@ -691,16 +691,16 @@ The script's top level plus setup(), measured from outside: process wall time fo
 
 #### Page scripts: top-level execution only (YouTube watch page, inert DOM shim)
 
-Each cell: user-space instructions and cycles (G) above an empty script, time from process start to the end of the script (as in the start-up table, without subtracting the floor; wall clock, loaded host), peak RSS. Ferroscript and QuickJS-Wasm count only the run phase, after the runtime is loaded and the unit instantiated (Wasmtime's compile of the unit excluded, as when its native code is cached); QuickJS, V8 and Hermes count the whole process, which includes parsing the 2.6 MB script.
+Each cell: user-space instructions and cycles (G) above an empty script, time from process start to the end of the script (as in the start-up table, without subtracting the floor; wall clock, loaded host), peak RSS. Offscript and QuickJS-Wasm count only the run phase, after the runtime is loaded and the unit instantiated (Wasmtime's compile of the unit excluded, as when its native code is cached); QuickJS, V8 and Hermes count the whole process, which includes parsing the 2.6 MB script.
 
-| workload | Ferro | QJS | QJS-Wasm | V8 jitless | Hermes | V8 JIT |
+| workload | Offscript | QJS | QJS-Wasm | V8 jitless | Hermes | V8 JIT |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | page-youtube-all | 2.12 instr; 0.69 cyc; 191 ms; 1,305 MiB | 1.99 instr; 1.38 cyc; 300 ms; 37 MiB | 3.16 instr; 1.93 cyc; 400 ms; 45 MiB | 0.76 instr; 0.57 cyc; 169 ms; 84 MiB | - | 0.72 instr; 0.56 cyc; 137 ms; 71 MiB |
 | page-youtube-base | 2.06 instr; 0.67 cyc; 182 ms; 1,289 MiB | 1.75 instr; 1.25 cyc; 286 ms; 34 MiB | 2.71 instr; 1.62 cyc; 362 ms; 41 MiB | 0.70 instr; 0.49 cyc; 163 ms; 77 MiB | - | 0.67 instr; 0.47 cyc; 138 ms; 64 MiB |
 
-#### Ahead-of-time compile cost: Ferroscript (`compile --link runtime`, warm runtime cache) and Hermes (`hermesc -O -emit-binary`), one CPU
+#### Ahead-of-time compile cost: Offscript (`compile --link runtime`, warm runtime cache) and Hermes (`hermesc -O -emit-binary`), one CPU
 
-| workload | script bytes | Ferro compile CPU ms | compiler peak MiB | unit Wasm bytes | native code bytes | Wasmtime compile ms | Wasmtime peak MiB | cached start ms | run-phase peak MiB | hermesc CPU ms | hermesc peak MiB | .hbc bytes | Ferro status |
+| workload | script bytes | Offscript compile CPU ms | compiler peak MiB | unit Wasm bytes | native code bytes | Wasmtime compile ms | Wasmtime peak MiB | cached start ms | run-phase peak MiB | hermesc CPU ms | hermesc peak MiB | .hbc bytes | Offscript status |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | app-async | 11,554 | 174 | 69 | 185,929 | 917,688 | 346 | 50 | 19.2 | 62 | FAIL | - | - | ok |
 | app-classes | 15,891 | 132 | 64 | 106,100 | 664,584 | 235 | 42 | 39.6 | 65 | FAIL | - | - | ok |
@@ -757,7 +757,7 @@ Each cell: user-space instructions and cycles (G) above an empty script, time fr
 | zoo-richards | 34,952 | 99.9 | 62 | 66,894 | 340,704 | 100 | 26 | 19.3 | 48 | 7.9 | 5 | 21,592 | ok |
 | zoo-splay | 30,712 | 82.2 | 61 | 58,960 | 283,696 | 80.1 | 25 | 542 | 172 | 7.7 | 5 | 17,857 | ok |
 
-#### Release build against the test262-profile build (Ferroscript only; ratio release / test262 profile)
+#### Release build against the test262-profile build (Offscript only; ratio release / test262 profile)
 
 | workload | instructions/iter | cycles/iter | compile CPU | compile instructions | Wasmtime compile | peak RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -785,36 +785,36 @@ Each cell: user-space instructions and cycles (G) above an empty script, time fr
 | app-generators | Hermes | compile-error | hermesc: invalid statement encountered. |
 | app-mapset | Hermes | compile-error | hermesc: invalid statement encountered. |
 | micro-calls | Hermes | compile-error | hermesc: invalid statement encountered. |
-| octane-code-load | Ferro | run-error | exit 1:    14:   0x71ec - <unknown>!fs_scalar_body_function-218    15:  0xedd66 - <unknown>!fs_call_scalar_explicit    16:  0x68192 - <unknown>!fs_call_scalar    17:   0x745c - <unknown>!fs_scalar_bod |
-| octane-earley-boyer | Ferro | compile-error | exit 1: /data/ferro-agents/agents/perf-bench/target/bench/scripts/octane-earley-boyer-ferro/octane-earley-boyer.n.js:1578: Octal escape sequences are not allowed. Use the syntax '\x1c'. /data/ferro-ag |
+| octane-code-load | Offscript | run-error | exit 1:    14:   0x71ec - <unknown>!fs_scalar_body_function-218    15:  0xedd66 - <unknown>!fs_call_scalar_explicit    16:  0x68192 - <unknown>!fs_call_scalar    17:   0x745c - <unknown>!fs_scalar_bod |
+| octane-earley-boyer | Offscript | compile-error | exit 1: /data/ferro-agents/agents/perf-bench/target/bench/scripts/octane-earley-boyer-ferro/octane-earley-boyer.n.js:1578: Octal escape sequences are not allowed. Use the syntax '\x1c'. /data/offscript-ag |
 | page-youtube-all | Hermes | compile-error | hermesc: Invalid expression encountered; async functions are unsupported |
 | page-youtube-base | Hermes | compile-error | hermesc: Invalid expression encountered; async functions are unsupported |
 | tooling-babel-parser | Hermes | compile-error | hermesc: invalid statement encountered.; Invalid expression encountered |
 | tooling-csso | Hermes | compile-error | hermesc: Invalid expression encountered |
 | tooling-marked | Hermes | compile-error | hermesc: private properties are not supported |
 | tooling-postcss | Hermes | compile-error | hermesc: invalid statement encountered. |
-| tooling-prettier | Ferro | run-error | BENCH_ERROR TypeError: Invalid value used as weak collection key: BENCH_ERROR TypeError: Invalid value used as weak collection key |
+| tooling-prettier | Offscript | run-error | BENCH_ERROR TypeError: Invalid value used as weak collection key: BENCH_ERROR TypeError: Invalid value used as weak collection key |
 | tooling-prettier | Hermes | compile-error | hermesc: private properties are not supported |
-| tooling-terser | Ferro | run-error | exit 1: error: guest execution; output: : error while executing at wasm backtrace:     0: 0x1a14f9 - <unknown>!fs_unit_run: thrown Wasm exception |
+| tooling-terser | Offscript | run-error | exit 1: error: guest execution; output: : error while executing at wasm backtrace:     0: 0x1a14f9 - <unknown>!fs_unit_run: thrown Wasm exception |
 | tooling-terser | Hermes | compile-error | hermesc: invalid statement encountered. |
-| tooling-typescript-transpile | Ferro | run-error | exit 1: error: guest execution; output: : error while executing at wasm backtrace:     0: 0xa58fe6 - <unknown>!fs_unit_run: thrown Wasm exception |
+| tooling-typescript-transpile | Offscript | run-error | exit 1: error: guest execution; output: : error while executing at wasm backtrace:     0: 0xa58fe6 - <unknown>!fs_unit_run: thrown Wasm exception |
 | tooling-typescript-transpile | Hermes | compile-error | hermesc: invalid statement encountered.; Invalid expression encountered |
 
-Digest mismatch: app-proxy: {'ferro': '3706,7202,count=3500,ANN3480140,0,true,undefined,1084,7000|14947,3053,age:-10|name:|email:bad email,149,user5999,u5999@x.test|2,305,{"n":4500},NaN,0|3151,{"push":3500,"splice":700,"sort":35,"reverse":0},0,|751000,500', 'qjs': '3598,7094,count=3500,ANN3480140,0,true,i24+i12+i0+i28+i16+i4+i32+i20+i8,1076,7000|14947,3053,age:-10|name:|email:bad email,149,user5999,u5999@x.test|23,305,{"n":4500},420000,0|3151,{"push":3500,"splice":700,"sort":35,"reverse":0},0,51|751000,500', 'qjs-wasm': '3598,7094,count=3500,ANN3480140,0,true,i24+i12+i0+i28+i16+i4+i32+i20+i8,1076,7000|14947,3053,age:-10|name:|email:bad email,149,user5999,u5999@x.test|23,305,{"n":4500},420000,0|3151,{"push":3500,"splice":700,"sort":35,"reverse":0},0,51|751000,500', 'v8-jitless': '3598,7094,count=3500,ANN3480140,0,true,i24+i12+i0+i28+i16+i4+i32+i20+i8,1076,7000|14947,3053,age:-10|name:|email:bad email,149,user5999,u5999@x.test|23,305,{"n":4500},420000,0|3151,{"push":3500,"splice":700,"sort":35,"reverse":0},0,51|751000,500', 'hermes': '3598,7094,count=3500,ANN3480140,0,true,i24+i12+i0+i28+i16+i4+i32+i20+i8,1076,7000|14947,3053,age:-10|name:|email:bad email,149,user5999,u5999@x.test|23,305,{"n":4500},420000,0|3151,{"push":3500,"splice":700,"sort":35,"reverse":0},0,51|751000,500', 'v8': '3598,7094,count=3500,ANN3480140,0,true,i24+i12+i0+i28+i16+i4+i32+i20+i8,1076,7000|14947,3053,age:-10|name:|email:bad email,149,user5999,u5999@x.test|23,305,{"n":4500},420000,0|3151,{"push":3500,"splice":700,"sort":35,"reverse":0},0,51|751000,500'}
+Digest mismatch: app-proxy: {'offscript': '3706,7202,count=3500,ANN3480140,0,true,undefined,1084,7000|14947,3053,age:-10|name:|email:bad email,149,user5999,u5999@x.test|2,305,{"n":4500},NaN,0|3151,{"push":3500,"splice":700,"sort":35,"reverse":0},0,|751000,500', 'qjs': '3598,7094,count=3500,ANN3480140,0,true,i24+i12+i0+i28+i16+i4+i32+i20+i8,1076,7000|14947,3053,age:-10|name:|email:bad email,149,user5999,u5999@x.test|23,305,{"n":4500},420000,0|3151,{"push":3500,"splice":700,"sort":35,"reverse":0},0,51|751000,500', 'qjs-wasm': '3598,7094,count=3500,ANN3480140,0,true,i24+i12+i0+i28+i16+i4+i32+i20+i8,1076,7000|14947,3053,age:-10|name:|email:bad email,149,user5999,u5999@x.test|23,305,{"n":4500},420000,0|3151,{"push":3500,"splice":700,"sort":35,"reverse":0},0,51|751000,500', 'v8-jitless': '3598,7094,count=3500,ANN3480140,0,true,i24+i12+i0+i28+i16+i4+i32+i20+i8,1076,7000|14947,3053,age:-10|name:|email:bad email,149,user5999,u5999@x.test|23,305,{"n":4500},420000,0|3151,{"push":3500,"splice":700,"sort":35,"reverse":0},0,51|751000,500', 'hermes': '3598,7094,count=3500,ANN3480140,0,true,i24+i12+i0+i28+i16+i4+i32+i20+i8,1076,7000|14947,3053,age:-10|name:|email:bad email,149,user5999,u5999@x.test|23,305,{"n":4500},420000,0|3151,{"push":3500,"splice":700,"sort":35,"reverse":0},0,51|751000,500', 'v8': '3598,7094,count=3500,ANN3480140,0,true,i24+i12+i0+i28+i16+i4+i32+i20+i8,1076,7000|14947,3053,age:-10|name:|email:bad email,149,user5999,u5999@x.test|23,305,{"n":4500},420000,0|3151,{"push":3500,"splice":700,"sort":35,"reverse":0},0,51|751000,500'}
 
 
 
 ## Reproducing
 
 ```sh
-cargo build --release --bin ferroscript                         # jemalloc needs make on PATH
+cargo build --release --bin offscript                         # jemalloc needs make on PATH
 cargo build --release --features bench-tools --bin qjs-wasm-host
 bench/qjs-wasm/build.sh && scripts/bench.py tools               # Node, Hermes, Deno, QuickJS-NG: pinned and checked
-scripts/bench.py run --engines ferro,qjs,qjs-wasm,v8-jitless,hermes,v8 --jobs 3 --output new.json
-scripts/bench.py compare bench/results/baseline.json new.json   # Ferroscript columns, per workload
+scripts/bench.py run --engines offscript,qjs,qjs-wasm,v8-jitless,hermes,v8 --jobs 3 --output new.json
+scripts/bench.py compare bench/results/baseline.json new.json   # Offscript columns, per workload
 scripts/bench.py profile micro-array-callbacks --iterations 40  # perf record of the execution
 scripts/bench.py compile-phases octane-pdfjs                    # where the compile time goes
 ```
 
-The baseline took about two hours with three workloads in flight. `--engines ferro --quick` is the cheap loop for a lane.
+The baseline took about two hours with three workloads in flight. `--engines offscript --quick` is the cheap loop for a lane.
 Keep the host quiet if you want the wall-clock columns to mean anything; the instruction columns do not need it.

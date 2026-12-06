@@ -15,7 +15,7 @@ for format in ['deflate','deflate-raw','gzip','brotli']:
    source=source.replace('output=output.pipeThrough(new DecompressionStream(format)).pipeThrough(new CompressionStream(format));','output=output.pipeThrough(new DecompressionStream(format)).pipeThrough(new CompressionStream(format)).pipeThrough(new DecompressionStream(format));')
    source=re.sub(r'iteration<\(true \? \d+ : 0\)', 'iteration<(true ? 1 : 0)', source)
    path=root/(name+'.js');path.write_text(source)
-   result=subprocess.run(['taskset','-c',a.cpu,'target/test262/ferroscript','run',str(path)],env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(root/'cache')),capture_output=True,text=True,timeout=300)
+   result=subprocess.run(['taskset','-c',a.cpu,'target/test262/offscript','run',str(path)],env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(root/'cache')),capture_output=True,text=True,timeout=300)
    path.with_suffix('.log').write_text(result.stdout+result.stderr)
    row=dict(format=format,kind=kind,operation=operation,bytes=67108864,passed=result.returncode==0 and 'BENCH 67108864 ' in result.stdout)
    rows.append(row);print(json.dumps(row),flush=True);(root/'results.json').write_text(json.dumps(rows,indent=2)+'\n')

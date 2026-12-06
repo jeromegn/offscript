@@ -163,7 +163,7 @@ compile_error!(
 extern crate alloc;
 
 pub use crate::api::*;
-/// Ferroscript: see `classicalbacktrack::set_backtrack_limit`.
+/// Offscript: see `classicalbacktrack::set_backtrack_limit`.
 pub use crate::classicalbacktrack::set_backtrack_limit;
 
 #[macro_use]

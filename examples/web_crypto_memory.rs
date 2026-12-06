@@ -3,7 +3,7 @@
 #[path = "tier0/support.rs"]
 mod support;
 use anyhow::{Context, Result, ensure};
-use ferroscript::{
+use offscript::{
     embedding,
     lazy::LazyOptions,
     units::{self, Variant},
@@ -19,8 +19,8 @@ mod allocations {
         sync::atomic::{AtomicUsize, Ordering},
     };
     static LIVE: AtomicUsize = AtomicUsize::new(0);
-    static BASE: ferroscript::native_allocator::NativeAllocator =
-        ferroscript::native_allocator::NATIVE_ALLOCATOR;
+    static BASE: offscript::native_allocator::NativeAllocator =
+        offscript::native_allocator::NATIVE_ALLOCATOR;
     pub struct Meter;
     #[global_allocator]
     static ALLOCATOR: Meter = Meter;
@@ -109,12 +109,12 @@ fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     let on = args.get(1).context("off|on [input bytes]")? == "on";
     let bytes: usize = args.get(2).map(|s| s.parse()).transpose()?.unwrap_or(64);
-    let options = ferroscript::JavascriptOptions {
+    let options = offscript::JavascriptOptions {
         web_crypto: on,
         ..Default::default()
     };
-    ferroscript::set_wat_text(false);
-    let engine = Engine::new(&ferroscript::runtime_config()).map_err(error)?;
+    offscript::set_wat_text(false);
+    let engine = Engine::new(&offscript::runtime_config()).map_err(error)?;
     let runtime = units::runtime(Variant::Script, options)?;
     let base = units::runtime_module(
         &engine,
@@ -133,12 +133,12 @@ fn run() -> Result<()> {
     )?;
     let module = units::quick_module(&engine, &empty.wasm)?;
     let linker = linker(&engine)?;
-    ferroscript::target::release_preparation_memory();
+    offscript::target::release_preparation_memory();
     let _ = std::io::stdout();
     sample("before-store", None, None);
     let mut store = Store::new(&engine, Host::default());
     store.set_epoch_deadline(1);
-    ferroscript::configure_gc_heap(&mut store);
+    offscript::configure_gc_heap(&mut store);
     let (instance, unit) =
         units::instantiate(&mut store, &linker, &base, &module).map_err(error)?;
     embedding::enable_dynamic(&mut store, instance, Variant::Script, options)?;
@@ -170,7 +170,7 @@ fn run() -> Result<()> {
         .call(&mut store, &[], &mut [Val::AnyRef(None)])
         .map_err(error)?;
     store.gc(None).map_err(error)?;
-    ferroscript::target::release_preparation_memory();
+    offscript::target::release_preparation_memory();
     sample("input-ready-before-first-digest", Some(&store), memory);
     let before = status();
     // Reset only this process's RSS high-water mark, after all compilation and
@@ -206,5 +206,5 @@ fn run() -> Result<()> {
     Ok(())
 }
 fn main() -> Result<()> {
-    ferroscript::target::on_compiler_thread("web-crypto-memory", |_| run())
+    offscript::target::on_compiler_thread("web-crypto-memory", |_| run())
 }

@@ -3,7 +3,7 @@
 //! compilation: any unexpected case is an error, and callers then compile the
 //! program as one module.
 use anyhow::{Context, Result, bail, ensure};
-use ferroscript_interner::Interner;
+use offscript_interner::Interner;
 use jawsm::{
     WasmTranslator, async_functions_transformer::AsyncFunctionsTransformer,
     await_keyword_transformer::AwaitKeywordTransformer,
@@ -38,7 +38,7 @@ pub use table_names::TableNames;
 // Version 24 banks JSTag and retains displayed source locations in native batches.
 const VERSION: u32 = 24;
 /// Precedes every name a runtime exports for units.
-const IMPORT_NAMESPACE: &str = "ferroscript-runtime:";
+const IMPORT_NAMESPACE: &str = "offscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
 /// The scratch area after static data, as `lookups::reserve_scratch` keeps it.
 pub(crate) const SCRATCH_BYTES: usize = 65_536 - 30_000;
@@ -903,11 +903,11 @@ impl Runtime {
         if variant == Variant::Browser {
             let key = &crate::browser::typed::config().key;
             if !key.is_empty() {
-                artifact.wasm = crate::script_sources::custom_section(artifact.wasm, "ferroscript.page-host", key.as_bytes());
+                artifact.wasm = crate::script_sources::custom_section(artifact.wasm, "offscript.page-host", key.as_bytes());
             }
         }
         let mut manifest = manifest.context("runtime manifest")?;
-        let effects = wasmtime::Module::ferroscript_non_collecting_functions(&artifact.wasm).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+        let effects = wasmtime::Module::offscript_non_collecting_functions(&artifact.wasm).map_err(|error| anyhow::anyhow!("{error:#}"))?;
         for payload in wasmparser::Parser::new(0).parse_all(&artifact.wasm) {
             if let wasmparser::Payload::ExportSection(exports) = payload? {
                 for export in exports {
@@ -993,21 +993,21 @@ impl Runtime {
 /// next script still runs, as in a browser); `PAGE_FINISH` runs the event
 /// loop. `PAGE_SCRIPTS` is the number of scripts and `PAGE_FAILURES` counts
 /// the scripts that threw. `wasi:cli/run` does all of it in order.
-pub const PAGE_START: &str = "ferroscript.page.start";
-pub const PAGE_SCRIPT: &str = "ferroscript.page.script";
-pub const PAGE_FINISH: &str = "ferroscript.page.finish";
-pub const PAGE_SCRIPTS: &str = "ferroscript.page.scripts";
-pub const PAGE_FAILURES: &str = "ferroscript.page.failures";
+pub const PAGE_START: &str = "offscript.page.start";
+pub const PAGE_SCRIPT: &str = "offscript.page.script";
+pub const PAGE_FINISH: &str = "offscript.page.finish";
+pub const PAGE_SCRIPTS: &str = "offscript.page.scripts";
+pub const PAGE_FAILURES: &str = "offscript.page.failures";
 /// `PAGE_INLINE(offset, length) -> i32` runs an inline script whose `length`
 /// UTF-16 code units the host wrote at `offset` (memory it grew for them,
 /// past every unit's data): it is compiled now, against the running store,
 /// as a dynamic unit (not cached), then a microtask checkpoint runs; reported
 /// and counted as `PAGE_SCRIPT`.
-pub const PAGE_INLINE: &str = "ferroscript.page.inline";
+pub const PAGE_INLINE: &str = "offscript.page.inline";
 /// `PAGE_LINKED(entry) -> i32` runs a linked script unit's entry
 /// (`dynamic::link_script_unit`), then a checkpoint; reported and counted as
 /// `PAGE_SCRIPT`.
-pub const PAGE_LINKED: &str = "ferroscript.page.linked";
+pub const PAGE_LINKED: &str = "offscript.page.linked";
 
 /// Runs `source` as an inline script of the page whose unit is `page`,
 /// between its scripts (`PAGE_INLINE`). Returns whether it threw.
@@ -1325,7 +1325,7 @@ fn compile_unit(
     hints: Option<&crate::TypeHints>,
 ) -> Result<crate::Artifact> {
     // An internal empty page bootstrap must not overwrite the user's table.
-    if let Some(path) = std::env::var_os("FERROSCRIPT_PROBE_FUNCTIONS")
+    if let Some(path) = std::env::var_os("OFFSCRIPT_PROBE_FUNCTIONS")
         .filter(|_| !page || sources.len() > 1) {
         // Preserve the descriptor contract without copying an unused profile
         // or eager-function set: every function stays eager in probe mode.
@@ -1979,8 +1979,8 @@ fn finish_unit(
         module.data_offset.checked_add(3).context("data overflow")? & !3 == data_end,
         "unit data added after its property sites"
     );
-    if std::env::var_os("FERROSCRIPT_FAULT_LAYOUT").is_some() {
-        eprintln!("ferroscript-fault-layout data={data_start}..{data_end} sites={data_end}..{sites_end}");
+    if std::env::var_os("OFFSCRIPT_FAULT_LAYOUT").is_some() {
+        eprintln!("offscript-fault-layout data={data_start}..{data_end} sites={data_end}..{sites_end}");
     }
     let scratch = sites_end.max(30_000);
     let pages = (scratch + SCRATCH_BYTES).div_ceil(65_536);
@@ -2100,7 +2100,7 @@ fn finish_unit(
         None => crate::script_sources::embed(wasm, translator.source_table.scripts()),
     };
     crate::tier0::report_wasm(&wasm)?;
-    if let Some(path) = std::env::var_os("FERROSCRIPT_TIER_CENSUS") {
+    if let Some(path) = std::env::var_os("OFFSCRIPT_TIER_CENSUS") {
         let path = std::path::PathBuf::from(path);
         std::fs::write(path.with_extension("wasm"), &wasm)?;
         std::fs::write(path.with_extension("json"), serde_json::to_vec(&serde_json::json!({
@@ -2141,7 +2141,7 @@ impl LazyIdentity {
     pub(crate) fn native_digest(self, descriptors: &[u8]) -> [u8; 32] {
         use sha2::Digest;
         let mut digest = sha2::Sha256::new();
-        digest.update(b"ferroscript lazy native input v2\0");
+        digest.update(b"offscript lazy native input v2\0");
         digest.update(self.0);
         digest.update(sha2::Sha256::digest(descriptors));
         digest.finalize().into()
@@ -2171,7 +2171,7 @@ pub(crate) fn lazy_identity_with_source_identity(
 fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::JavascriptOptions, lazy: &crate::lazy::LazyOptions, coalescing: bool) -> LazyIdentity {
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
-    digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
+    digest.update(format!("offscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if variant == Variant::Browser { digest.update(crate::browser::typed::config().key.as_bytes()); }
     // Keep the frontend revision separate from shared policy revisions so
     // parallel lanes can invalidate their caches without replacing this tag.
@@ -2350,7 +2350,7 @@ fn lazy_program(
     let identity = if module_scope {
         let mut digest = sha2::Sha256::new();
         use sha2::Digest;
-        digest.update(b"ferroscript module lazy descriptors v1");
+        digest.update(b"offscript module lazy descriptors v1");
         digest.update(crate::dynamic::script_compiler_policy());
         digest.update(lazy_identity(runtime.variant, sources, runtime.options, options).bytes());
         LazyIdentity(digest.finalize().into())
@@ -2362,7 +2362,7 @@ fn lazy_program(
         let deferred: usize = functions.iter().map(|function| (function.candidate.end - function.candidate.start) as usize).sum();
         let text: usize = sources.iter().map(|source| source.len()).sum();
         eprintln!(
-            "ferroscript-lazy: {} functions considered; deferred {} ({deferred} of {text} bytes) in {} batches; eager: {} invoked where created, {} from the profile, {} small, {} unsupported, kept by the translator {:?}",
+            "offscript-lazy: {} functions considered; deferred {} ({deferred} of {text} bytes) in {} batches; eager: {} invoked where created, {} from the profile, {} small, {} unsupported, kept by the translator {:?}",
             stats.functions,
             functions.len(),
             batches.len(),
@@ -2374,7 +2374,7 @@ fn lazy_program(
         );
         let placed = free.iter().filter(|(_, placed)| *placed != crate::lazy::Placed::NONE).count();
         eprintln!(
-            "ferroscript-lazy: {} free names ({placed} placed by the binding optimizer); descriptors {} bytes",
+            "offscript-lazy: {} free names ({placed} placed by the binding optimizer); descriptors {} bytes",
             free.len(),
             functions.len() * std::mem::size_of::<crate::lazy::Function>()
                 + free.len() * std::mem::size_of::<(i32, crate::lazy::Placed)>()
@@ -3160,8 +3160,8 @@ fn pad_imports(imports: &mut String) {
             first_function.get_or_insert_with(|| line.to_string());
         } else if line.contains(" (global $") {
             globals += 1;
-            // A runtime global; the linker resolves `ferroscript:unit` ones itself.
-            if !line.starts_with("(import \"ferroscript:unit\"") {
+            // A runtime global; the linker resolves `offscript:unit` ones itself.
+            if !line.starts_with("(import \"offscript:unit\"") {
                 first_global.get_or_insert_with(|| line.to_string());
             }
         }
@@ -3352,7 +3352,7 @@ fn print_unit<'m>(
     if referenced.contains("$fs_admit_set_shape") {
         let _ = writeln!(imports, "(import \"{namespace}\" \"func/fs_admit_set_shape\" (func $fs_admit_set_shape (param (ref null $PropertyMap) (ref null $PropertyShape))))");
     }
-    if native_extension {imports.push_str("(import \"ferroscript:wasm\" \"bootstrap\" (func $fs_web_asm_bootstrap (param i32) (result i32)))\n");}
+    if native_extension {imports.push_str("(import \"offscript:wasm\" \"bootstrap\" (func $fs_web_asm_bootstrap (param i32) (result i32)))\n");}
     let _ = writeln!(
         imports,
         "(import \"{namespace}\" \"memory\" (memory $memory {}))",
@@ -3365,7 +3365,7 @@ fn print_unit<'m>(
     for (_,_,target) in &native_exports { referenced.insert(target.to_string()); }
     for name in &referenced {
         if matches!(name.as_str(), "$fs_unit_lazy_base" | "$fs_unit_record" | "$fs_unit_policy_threshold") || module.unit_data_base.is_some() && (name.starts_with("$fs_unit_data_") || name.starts_with("$fs_unit_code_") || name.starts_with("$fs_unit_source_") || name.as_str()=="$fs_unit_table_base" || name.as_str()=="$fs_unit_key_table") {
-            global_imports.push((name.clone(), format!("(import \"ferroscript:unit\" \"{}\" (global {name} i32))\n",&name[1..])));
+            global_imports.push((name.clone(), format!("(import \"offscript:unit\" \"{}\" (global {name} i32))\n",&name[1..])));
         }
         if let Some(function) = manifest.functions.get(name).filter(|_| function_uses.contains(name)) {
             if !defined_functions.contains(name) {
@@ -3427,7 +3427,7 @@ fn print_unit<'m>(
         let ordered = crate::layout::order(space, list.iter().map(|(name, line)| (name.clone(), line.as_str())).collect());
         // A hole repeats a runtime import of its kind (the first), so that
         // later ones keep their indices.
-        let template = list.iter().find(|(_, line)| !line.starts_with("(import \"ferroscript:unit\"")).map(|(name, line)| (name, line));
+        let template = list.iter().find(|(_, line)| !line.starts_with("(import \"offscript:unit\"")).map(|(name, line)| (name, line));
         for (index, item) in ordered.iter().enumerate() {
             match (item, template) {
                 (Some((_, line)), _) => imports.push_str(line),
@@ -3497,13 +3497,13 @@ fn print_unit<'m>(
             if variant == Variant::Test262 {
                 for name in ["fs_test_phase", "fs_test_exception"] {
                     let _ =
-                        writeln!(exports, "(export \"ferroscript.test.{name}\" (global ${name}))");
+                        writeln!(exports, "(export \"offscript.test.{name}\" (global ${name}))");
                 }
             }
         }
         None => {
-            exports.push_str("(export \"ferroscript.dynamic\" (func $fs_dynamic_run))\n");
-            exports.push_str("(export \"ferroscript.dynamic.link\" (func $fs_dynamic_link))\n");
+            exports.push_str("(export \"offscript.dynamic\" (func $fs_dynamic_run))\n");
+            exports.push_str("(export \"offscript.dynamic.link\" (func $fs_dynamic_link))\n");
         }
     }
     exports.push_str(")\n");
@@ -3548,7 +3548,7 @@ fn print_unit<'m>(
 const RELEASE_INSTRUCTIONS: usize = 1_000_000;
 
 /// Encode a unit: from its syntax trees, or through its text when that
-/// fails (or for `FERROSCRIPT_CHECK_ENCODE`, both). Returns the WAT when
+/// fails (or for `OFFSCRIPT_CHECK_ENCODE`, both). Returns the WAT when
 /// it was printed.
 fn emit_unit(
     module: &WatModule,
@@ -3570,7 +3570,7 @@ fn emit_unit(
                     [W::GlobalGet(code), W::LocalSet(_), ..] if code == "$fs_scalar_code"))
         }));
     let encoding = crate::encode::enabled();
-    let text = !encoding || crate::encode::check() || std::env::var_os("FERROSCRIPT_UNITS_DUMP").is_some();
+    let text = !encoding || crate::encode::check() || std::env::var_os("OFFSCRIPT_UNITS_DUMP").is_some();
     let printed = crate::timings::time("print", || print_unit(module, manifest, baseline_globals, &entry, text))?;
     let mut wasm = None;
     let more_names: Vec<String> = match entry {
@@ -3667,7 +3667,7 @@ fn emit_unit(
         use wasm_encoder::Encode as _;
         wasm.push(0);
         wasm_encoder::CustomSection {
-            name: "ferroscript.non-collecting-imports.v1".into(),
+            name: "offscript.non-collecting-imports.v1".into(),
             data: requirements.into(),
         }.encode(&mut wasm);
     }
@@ -3677,11 +3677,11 @@ fn emit_unit(
     if shared {
         use wasm_encoder::Encode as _;
         wasm.push(0);
-        wasm_encoder::CustomSection { name: "ferroscript.non-reentrant-entries.v1".into(), data: (&[][..]).into() }.encode(&mut wasm);
+        wasm_encoder::CustomSection { name: "offscript.non-reentrant-entries.v1".into(), data: (&[][..]).into() }.encode(&mut wasm);
     }
     // Binary-only diagnostics avoid printing a large WAT tree, and preserve
     // invalid output for inspection before the embedder's validation rejects it.
-    if let Some(directory) = std::env::var_os("FERROSCRIPT_UNITS_WASM_DUMP") {
+    if let Some(directory) = std::env::var_os("OFFSCRIPT_UNITS_WASM_DUMP") {
         let path = std::path::Path::new(&directory)
             .join(format!("unit-{:016x}.wasm", fnv(&wasm)));
         std::fs::write(&path, &wasm).with_context(|| format!("writing {}", path.display()))?;
@@ -3851,7 +3851,7 @@ pub struct DynamicUnit {
     pub sources: Vec<crate::script_sources::HeldScript>,
 }
 
-pub(crate) const DATA_LITERAL_KEYS: &str = "ferroscript.data-literal-keys.v1";
+pub(crate) const DATA_LITERAL_KEYS: &str = "offscript.data-literal-keys.v1";
 
 /// Relocations of encoded member keys: (byte position in unit data, name
 /// offset). A linker can leave a map-local name unregistered and tag just
@@ -3906,7 +3906,7 @@ fn value_uses(wasm: &[u8], names: &[u32]) -> Result<Vec<u32>> {
             Payload::ImportSection(section) => {
                 for import in section.into_imports() {
                     let import = import?;
-                    if matches!(import.ty,TypeRef::Global(_)) {globals.push(if import.module=="ferroscript:unit" {import.name.strip_prefix("fs_unit_data_").and_then(|offset|offset.parse::<u32>().ok())}else{None});}
+                    if matches!(import.ty,TypeRef::Global(_)) {globals.push(if import.module=="offscript:unit" {import.name.strip_prefix("fs_unit_data_").and_then(|offset|offset.parse::<u32>().ok())}else{None});}
                     if matches!(import.ty, TypeRef::Func(_) | TypeRef::FuncExact(_)) {
                         if import.name == "func/new_static_string" {
                             new_static = Some(imported);
@@ -4025,7 +4025,7 @@ impl Runtime {
     /// reuse; the ordinary private unit cache bounds total retention.
     pub(crate) fn compile_web_assembly(&self,request:&DynamicRequest,names_digest:&[u8;32],disk:bool)->Result<DynamicUnit> {
         use sha2::{Digest,Sha256};
-        let mut hash=Sha256::new();hash.update(b"ferroscript-native-webassembly-v1\0");
+        let mut hash=Sha256::new();hash.update(b"offscript-native-webassembly-v1\0");
         hash.update(self.manifest.id.as_bytes());hash.update(request.data_start.to_le_bytes());
         hash.update((request.table_length as u64).to_le_bytes());hash.update(names_digest);
         let name=unit_tokens().map(|(_,build)|format!("unit-v{VERSION}{build}-webassembly-{:x}.bin",hash.finalize()));
@@ -4114,7 +4114,7 @@ impl Runtime {
         {
             match compile_direct_source(self, request, policy, track, relocatable, &request.body, None) {
                 Ok(Some(unit)) => {
-                    if crate::lazy::stats() { eprintln!("ferroscript-eval-path: direct bytes={}", request.body.len()); }
+                    if crate::lazy::stats() { eprintln!("offscript-eval-path: direct bytes={}", request.body.len()); }
                     return Ok(unit);
                 }
                 Ok(None) => {}
@@ -4134,11 +4134,11 @@ impl Runtime {
             && let Some(policy) = lazy.filter(|policy| policy.tier_threshold.is_some_and(|threshold| threshold != 0))
             && let Ok(Some(unit)) = compile_direct_source(self, request, policy, track, relocatable, &request.body, None)
         {
-            if crate::lazy::stats() { eprintln!("ferroscript-eval-path: direct-independent bytes={}", request.body.len()); }
+            if crate::lazy::stats() { eprintln!("offscript-eval-path: direct-independent bytes={}", request.body.len()); }
             return Ok(unit);
         }
         if crate::lazy::stats() && matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval) {
-            eprintln!("ferroscript-eval-path: unit kind={} bytes={}", if request.kind == DynamicKind::Eval { "indirect" } else { "direct" }, request.body.len());
+            eprintln!("offscript-eval-path: unit kind={} bytes={}", if request.kind == DynamicKind::Eval { "indirect" } else { "direct" }, request.body.len());
         }
         // Every eval keeps one checked Oxc owner. Interpreter-ineligible
         // children use its native lowering with the same caller environment.
@@ -4537,7 +4537,7 @@ fn compile_dynamic_unit(
                 if bodies.is_empty() {
                     selection.nested.push(false);
                 } else {
-                    if crate::oxc_native::stats() { eprintln!("ferroscript-oxc-native: tiered-eval=oxc bodies={}", bodies.len()); }
+                    if crate::oxc_native::stats() { eprintln!("offscript-oxc-native: tiered-eval=oxc bodies={}", bodies.len()); }
                     let source_identity = script.source_identity();
                     identity = Some(source_identity);
                     translator.oxc_lazy_candidates = time("eval lazy selection", || crate::lazy::oxc::select_eval(
@@ -4789,7 +4789,7 @@ fn compile_dynamic_unit(
         && module.functions().into_iter().all(|function| function.name == "init"
             || manifest.functions.get(&format!("${}", function.name.trim_start_matches('$'))).is_some() || function.body.borrow().is_empty()));
     if crate::lazy::stats() && interpreted_root.is_some() {
-        eprintln!("ferroscript-tier0-eval-root: interpreted, data-only={}", eval_root.is_some());
+        eprintln!("offscript-tier0-eval-root: interpreted, data-only={}", eval_root.is_some());
     }
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     if !recipe_only {
@@ -5164,7 +5164,7 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     let mut outer = BTreeMap::new();
     let mut frame_roots = Vec::new();
     let mut class_prefixes = HashMap::new();
-    // Global resolution of the batch's bodies, for FERROSCRIPT_OXC_NATIVE_STATS:
+    // Global resolution of the batch's bodies, for OFFSCRIPT_OXC_NATIVE_STATS:
     // complete (every free name spelled), from linked names alone (as before
     // the runtime's names were consulted), partial, none (no free-name table).
     let mut resolution = [0usize; 4];
@@ -5308,7 +5308,7 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     if portable { crate::lazy::relocate_template_namespaces(&mut translator.module)?; }
     drop(parsing);
     if crate::oxc_native::stats() {
-        eprintln!("ferroscript-oxc-native: tierups={} oxc={} global-resolution complete={} linked-only={} partial={} none={}",
+        eprintln!("offscript-oxc-native: tierups={} oxc={} global-resolution complete={} linked-only={} partial={} none={}",
             installs.len(), installs.len(), resolution[0], resolution[1], resolution[2], resolution[3]);
     }
     // The unit's top level installs each body: a Function whose code it is,
@@ -5459,7 +5459,7 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     let roots = installs.iter().zip(frame_roots).map(|((_, wat, _, _), site)| (wat.as_str(), site));
     let mut wasm = crate::wasm_names::locate_batch_frames(wasm, &frame_sites(&translator, roots), &class_prefixes)?;
     append_data_literal_keys(&mut wasm, &relocations);
-    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
+    if std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
         let spans: Vec<_> = ids.iter().map(|id| {
             let function = program.function(id as usize).expect("validated lazy function");
             let candidate = &function.candidate;
@@ -5470,9 +5470,9 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
 
     if let Some(((names, sites), stats)) = record_census {
         match crate::global_records::reader_wasm_stats(&wasm) {
-            Ok((helpers, bytes)) => eprintln!("ferroscript-lazy-records: batch {} read_names {names} read_sites {sites} hot_names {} optimized_sites {} reader_helpers {helpers} record_globals {} reader_wasm_body_bytes {bytes}",
+            Ok((helpers, bytes)) => eprintln!("offscript-lazy-records: batch {} read_names {names} read_sites {sites} hot_names {} optimized_sites {} reader_helpers {helpers} record_globals {} reader_wasm_body_bytes {bytes}",
                 request.batch, stats.names, stats.sites, stats.names * 2),
-            Err(error) => eprintln!("ferroscript-lazy-records: batch {} census error {error}", request.batch),
+            Err(error) => eprintln!("offscript-lazy-records: batch {} census error {error}", request.batch),
         }
     }
     let dependencies = if let Some(lookups) = lookups {
@@ -5548,19 +5548,19 @@ fn index_data_literal_keys(module: &WatModule, data: &mut [u8], data_start: usiz
     Ok(())
 }
 
-/// Write a runtime's or unit's WAT to `$FERROSCRIPT_UNITS_DUMP`, for debugging.
+/// Write a runtime's or unit's WAT to `$OFFSCRIPT_UNITS_DUMP`, for debugging.
 fn dump(kind: &str, wat: &str) {
-    if let Some(directory) = std::env::var_os("FERROSCRIPT_UNITS_DUMP") {
+    if let Some(directory) = std::env::var_os("OFFSCRIPT_UNITS_DUMP") {
         let path = std::path::Path::new(&directory)
             .join(format!("{kind}-{:016x}.wat", fnv(wat.as_bytes())));
         let _ = std::fs::write(path, wat);
     }
 }
 
-/// Report why a program was compiled whole when `FERROSCRIPT_UNITS_DEBUG` is set.
+/// Report why a program was compiled whole when `OFFSCRIPT_UNITS_DEBUG` is set.
 pub fn report(error: &anyhow::Error) {
-    if std::env::var_os("FERROSCRIPT_UNITS_DEBUG").is_some() {
-        eprintln!("ferroscript: compiling as one module: {error:#}");
+    if std::env::var_os("OFFSCRIPT_UNITS_DEBUG").is_some() {
+        eprintln!("offscript: compiling as one module: {error:#}");
     }
 }
 
@@ -5888,7 +5888,7 @@ fn stored(variant: Variant, options: crate::JavascriptOptions) -> Option<Stored>
 /// The page count avoids overflowing a 32-bit byte end at 4 GiB.
 fn fresh_zero_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("FERROSCRIPT_SKIP_FRESH_ZERO").as_deref() != Ok("0"))
+    *ENABLED.get_or_init(|| std::env::var("OFFSCRIPT_SKIP_FRESH_ZERO").as_deref() != Ok("0"))
 }
 
 fn unit_zero_fill(start: usize, length: usize, old_pages: &str, clip: bool) -> String {
@@ -5910,7 +5910,7 @@ fn unit_zero_fill(start: usize, length: usize, old_pages: &str, clip: bool) -> S
 /// settings that change what it compiles (Wasm names and eager frontend). `None` when units
 /// must not be cached: function probes change compiled code.
 fn unit_tokens() -> Option<(String, String)> {
-    if std::env::var_os("FERROSCRIPT_PROBE_FUNCTIONS").is_some() {
+    if std::env::var_os("OFFSCRIPT_PROBE_FUNCTIONS").is_some() {
         return None;
     }
     let (owner, current) = build_tokens()?;
@@ -6032,7 +6032,7 @@ fn engine_content_hash(engine: &wasmtime::Engine) -> String {
         }
     }
     let mut hash = HashWriter(Sha256::new());
-    hash.0.update(b"ferroscript Intl native ABI v1");
+    hash.0.update(b"offscript Intl native ABI v1");
     engine.precompile_compatibility_hash().hash(&mut hash);
     format!("{:x}", hash.0.finalize())
 }
@@ -6051,7 +6051,7 @@ fn program_key(sources: &[&str]) -> String {
         return format!("s{}", sha256(source.as_bytes()));
     }
     let mut page = Sha256::new();
-    page.update(b"ferroscript page\0");
+    page.update(b"offscript page\0");
     page.update((sources.len() as u64).to_le_bytes());
     for source in sources {
         page.update(Sha256::digest(source.as_bytes()));
@@ -6400,7 +6400,7 @@ fn quick_module_with_cache(engine: &wasmtime::Engine, wasm: &[u8], disk_cache: b
     }
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
     let mut builder = wasmtime::CodeBuilder::new(engine);
-    builder.wasm_binary(wasm, None).map_err(convert)?.ferroscript_quick(true);
+    builder.wasm_binary(wasm, None).map_err(convert)?.offscript_quick(true);
     let module = crate::timings::time("Wasmtime compile (quick)", || builder.compile_module()).map_err(convert)?;
     if name.is_some() || crate::timings::enabled() {
         if let Ok(native) = module.serialize() {
@@ -6436,11 +6436,11 @@ fn quick_module_cache_name(engine: &wasmtime::Engine, wasm: &[u8]) -> Option<Str
     use sha2::{Digest, Sha256};
     let (_, current) = unit_tokens()?;
     let mut digest = Sha256::new();
-    digest.update(b"ferroscript-small-quick-module-v1\0");
+    digest.update(b"offscript-small-quick-module-v1\0");
     digest.update(engine_hash(engine).to_le_bytes());
     // Compatibility deliberately excludes optimization/regalloc settings.
     // Include the actual host configuration, including the no-quick fallback.
-    digest.update(format!("{:?}", engine.ferroscript_quick_compiler_settings()));
+    digest.update(format!("{:?}", engine.offscript_quick_compiler_settings()));
     digest.update(wasm);
     Some(format!("unit-v{VERSION}{current}-Q{:x}.cwasm", digest.finalize()))
 }
@@ -6453,9 +6453,9 @@ pub fn cached_module_for(
     program: Option<(&[&str], crate::JavascriptOptions)>,
 ) -> Result<wasmtime::Module> {
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
-    // Measurement: FERROSCRIPT_QUICK_UNITS=1 compiles program units as
+    // Measurement: OFFSCRIPT_QUICK_UNITS=1 compiles program units as
     // inline scripts are, and does not cache them.
-    if std::env::var_os("FERROSCRIPT_QUICK_UNITS").is_some_and(|value| value == "1") {
+    if std::env::var_os("OFFSCRIPT_QUICK_UNITS").is_some_and(|value| value == "1") {
         return quick_module(engine, wasm);
     }
     let store = FileStore::open();
@@ -6549,7 +6549,7 @@ fn cached_program(sources: &[&str], options: crate::JavascriptOptions, kind: &st
 /// options and runtime, and the bootstrap page unit every page starts with.
 pub fn link_chain_seed(runtime_id: &str, options: crate::JavascriptOptions) -> Option<String> {
     let (_, current) = unit_tokens()?;
-    Some(sha256(format!("ferroscript link chain\0{current}\0{:03x}\0{runtime_id}", option_bits(options)).as_bytes()))
+    Some(sha256(format!("offscript link chain\0{current}\0{:03x}\0{runtime_id}", option_bits(options)).as_bytes()))
 }
 
 /// The next link in a page's chain: the store's link state after linking
@@ -6725,7 +6725,7 @@ fn runtime_module_bytes(
         on_compiler_thread(|| {
             let runtime = runtime_metadata(variant, options)?;
             prepare_tier0_entry(engine, &runtime, true)?;
-            if engine.ferroscript_has_quick_compiler() {
+            if engine.offscript_has_quick_compiler() {
                 prepare_tier0_entry(engine, &runtime, false)?;
             }
             Ok(())
@@ -6928,7 +6928,7 @@ fn tier0_program_script_with(
     // Shared entries already have their own bounded native cache. Native
     // islands keep the existing source-specific reuse policy as well.
     let native = if unit.uses_shared_entry()? { None } else { stem.map(|stem| format!("{stem}-{}-{:016x}-{}.cwasm",
-        if full { "full" } else { "quick" }, engine_hash(engine), sha256(format!("{:?}", engine.ferroscript_quick_compiler_settings()).as_bytes()))) };
+        if full { "full" } else { "quick" }, engine_hash(engine), sha256(format!("{:?}", engine.offscript_quick_compiler_settings()).as_bytes()))) };
     let module = match (&files, &native) {
         (Some(files), Some(native)) => map_native(engine, files, native),
         _ => None,
@@ -6994,7 +6994,7 @@ impl LazyBootstrapTier {
     fn from_env() -> Self {
         static TIER: std::sync::OnceLock<LazyBootstrapTier> = std::sync::OnceLock::new();
         *TIER.get_or_init(|| {
-            if std::env::var("FERROSCRIPT_LAZY_BOOTSTRAP_TIER").is_ok_and(|tier| tier == "quick") {
+            if std::env::var("OFFSCRIPT_LAZY_BOOTSTRAP_TIER").is_ok_and(|tier| tier == "quick") {
                 Self::Quick
             } else {
                 Self::Full
@@ -7022,11 +7022,11 @@ fn lazy_bootstrap_cache_name(key: i64, engine: &wasmtime::Engine, tier: LazyBoot
     let mut digest = Sha256::new();
     // The request itself matters: quick mode disables inlining even when a
     // custom engine has no quick compiler and falls back to its usual one.
-    digest.update(b"ferroscript-lazy-bootstrap-quick-v1\0");
+    digest.update(b"offscript-lazy-bootstrap-quick-v1\0");
     digest.update(engine_hash(engine).to_le_bytes());
     // Compatibility deliberately excludes these settings. Use the actual
     // engine configuration, not the environment that a host may override.
-    digest.update(format!("{:?}", engine.ferroscript_quick_compiler_settings()));
+    digest.update(format!("{:?}", engine.offscript_quick_compiler_settings()));
     Some(format!("unit-v{VERSION}{current}-L{:016x}-Q{:x}.cwasm", key as u64, digest.finalize()))
 }
 
@@ -7216,7 +7216,7 @@ static IDLE_COMPILERS: CompilerPool = std::sync::Mutex::new(Vec::new());
 fn compiler_thread() -> Result<std::sync::mpsc::Sender<CompilerJob>> {
     let (jobs, receiver) = std::sync::mpsc::channel::<CompilerJob>();
     std::thread::Builder::new()
-        .name("ferroscript-unit".into())
+        .name("offscript-unit".into())
         .stack_size(16 * 1024 * 1024)
         .spawn(move || {
             crate::target::enter_compiler_thread();
@@ -7303,11 +7303,11 @@ pub(crate) mod testing {
     pub(crate) fn engine() -> &'static wasmtime::Engine {
         static ENGINE: OnceLock<wasmtime::Engine> = OnceLock::new();
         ENGINE.get_or_init(|| {
-            if std::env::var_os("FERROSCRIPT_BRAND_RELEASE").is_some() {
+            if std::env::var_os("OFFSCRIPT_BRAND_RELEASE").is_some() {
                 let mut config = crate::host::runtime_config();
                 config.compiler_inlining(wasmtime::Inlining::Yes).consume_fuel(false);
                 wasmtime::Engine::new(&config).expect("release brand benchmark engine")
-            } else if std::env::var_os("FERROSCRIPT_RETIRE_PROBE_FULL_ENGINE").is_some() {
+            } else if std::env::var_os("OFFSCRIPT_RETIRE_PROBE_FULL_ENGINE").is_some() {
                 let mut config=crate::host::runtime_config();
                 config.compiler_inlining(wasmtime::Inlining::Yes).gc_heap_initial_size(1024*1024).consume_fuel(false);
                 wasmtime::Engine::new(&config).expect("release retirement probe engine")
@@ -7477,7 +7477,7 @@ mod tests {
                 .unwrap().call(&mut store, ()).unwrap();
             runtime.get_typed_func::<(), i32>(&mut store, "page_init")
                 .unwrap().call(&mut store, ()).unwrap();
-            let bootstrap = embedding::compile_script_unit(&mut store, "function __ferroJobs() { __fsDrain(); }").unwrap();
+            let bootstrap = embedding::compile_script_unit(&mut store, "function __offscriptJobs() { __fsDrain(); }").unwrap();
             let module = quick_module(engine, &bootstrap.wasm).unwrap();
             embedding::link_script_unit(&mut store, &bootstrap, &module)
                 .unwrap().call(&mut store, &[], &mut [Val::null_any_ref()]).unwrap();
@@ -7527,7 +7527,7 @@ mod tests {
                         embedding::link_lazy_script_unit(&mut scope, unit, module)
                             .unwrap().call(&mut scope, &[], &mut [Val::null_any_ref()]).unwrap();
                     }
-                    assert!(wasmtime::ferroscript::instance_retention_statistics(&scope).private_i32_imports > 0);
+                    assert!(wasmtime::offscript::instance_retention_statistics(&scope).private_i32_imports > 0);
                     restore.call(&mut scope, &parent, &mut []).unwrap();
                 }
                 embedding::finish_tier_up(&mut store).unwrap();
@@ -7539,7 +7539,7 @@ mod tests {
                     assert!(retired > 3, "the callable should have tiered up");
                 }
                 store.gc(None).unwrap();
-                let stats = wasmtime::ferroscript::instance_retention_statistics(&store);
+                let stats = wasmtime::offscript::instance_retention_statistics(&store);
                 assert_eq!(stats.host_globals, 0, "mode {threshold:?} round {round}");
                 assert_eq!(stats.private_i32_imports, 0, "mode {threshold:?} round {round}");
                 // Root visits and live bytes are deterministic compilation- and
@@ -7561,15 +7561,15 @@ mod tests {
             r#"(module (import "x" "constant" (global i64)))"#,
         ] {
             let module = Module::new(engine, source).unwrap();
-            assert!(Instance::ferroscript_new_with_i32_imports(&mut store, &module, &[], &[(0, 7)]).is_err());
+            assert!(Instance::offscript_new_with_i32_imports(&mut store, &module, &[], &[(0, 7)]).is_err());
         }
         let module = Module::new(engine,
             r#"(module (import "x" "a" (global $a i32)) (import "x" "b" (global $b i32))
                 (func (export "sum") (result i32) global.get $a global.get $b i32.add))"#).unwrap();
         for positions in [[(1, 7), (0, 8)], [(0, 7), (0, 8)], [(0, 7), (2, 8)]] {
-            assert!(Instance::ferroscript_new_with_i32_imports(&mut store, &module, &[], &positions).is_err());
+            assert!(Instance::offscript_new_with_i32_imports(&mut store, &module, &[], &positions).is_err());
         }
-        let instance = Instance::ferroscript_new_with_i32_imports(&mut store, &module, &[], &[(0, -7), (1, 8)]).unwrap();
+        let instance = Instance::offscript_new_with_i32_imports(&mut store, &module, &[], &[(0, -7), (1, 8)]).unwrap();
         assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "sum").unwrap().call(&mut store, ()).unwrap(), 1);
     }
 
@@ -7597,7 +7597,7 @@ mod tests {
             }
         }
         store.gc(None).unwrap();
-        let stats = wasmtime::ferroscript::instance_retention_statistics(&store);
+        let stats = wasmtime::offscript::instance_retention_statistics(&store);
         assert_eq!(stats.host_globals, 129);
         assert_eq!(stats.host_reference_globals, 1);
         assert_eq!(stats.reference_global_scan_candidates, 2, "the imported root is visited once");
@@ -7630,7 +7630,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn executable_identity_and_self_spawn_survive_unlink() {
-        const CHILD: &str = "FERROSCRIPT_UNLINKED_EXECUTABLE_TEST";
+        const CHILD: &str = "OFFSCRIPT_UNLINKED_EXECUTABLE_TEST";
         const TEST: &str = "units::tests::executable_identity_and_self_spawn_survive_unlink";
         if let Some(mode) = std::env::var_os(CHILD) {
             if mode == "spawned" { return; }
@@ -7694,15 +7694,15 @@ mod tests {
 
     #[test]
     fn lazy_coalesce_cold_and_native_replay_keep_semantics_and_policy_identity() {
-        const CHILD: &str = "FERROSCRIPT_COALESCE_RUN_CHILD";
+        const CHILD: &str = "OFFSCRIPT_COALESCE_RUN_CHILD";
         let Ok(mode) = std::env::var(CHILD) else {
             for enabled in [false, true] {
                 let status = std::process::Command::new(testing::executable())
                     .args(["--exact", "units::tests::lazy_coalesce_cold_and_native_replay_keep_semantics_and_policy_identity", "--nocapture"])
                     .env(CHILD, if enabled { "on" } else { "off" })
-                    .env("FERROSCRIPT_COALESCE_TEST_SOURCE", std::process::id().to_string())
-                    .env("FERROSCRIPT_LAZY_COALESCE", if enabled { "1" } else { "0" })
-                    .env_remove("FERROSCRIPT_LAZY_BATCH_BYTES").env_remove("FERROSCRIPT_LAZY_TIER")
+                    .env("OFFSCRIPT_COALESCE_TEST_SOURCE", std::process::id().to_string())
+                    .env("OFFSCRIPT_LAZY_COALESCE", if enabled { "1" } else { "0" })
+                    .env_remove("OFFSCRIPT_LAZY_BATCH_BYTES").env_remove("OFFSCRIPT_LAZY_TIER")
                     .status().unwrap();
                 assert!(status.success());
             }
@@ -7710,8 +7710,8 @@ mod tests {
         };
         let selected = mode == "on";
         let pad = "p".repeat(40_000);
-        let source = format!("// bounded policy process {}\nfunction coalesceOuter(seed) {{ /*{pad}*/ return function inner(x) {{ return seed + x; }}; }}\nfunction coalesceRead(object) {{ /*{pad}*/ return object.value; }}\nfunction coalesceUnused() {{ throw new Error('unused body executed'); }}\nvar closure = coalesceOuter(3); var object = {{value: 5}};\nif (closure(4) !== 7 || coalesceRead(object) !== 5) throw new Error('capture/read');\nobject.value = 11; if (coalesceRead(object) !== 11) throw new Error('mutation');\nif (coalesceOuter.prototype.constructor !== coalesceOuter || closure.name !== 'inner') throw new Error('identity');\nif (closure.toString() !== 'function inner(x) {{ return seed + x; }}' || coalesceOuter.toString().indexOf('{pad}') < 0) throw new Error('source');\nif (eval('closure(5)') !== 8) throw new Error('eval'); print('coalesced ok');", std::env::var("FERROSCRIPT_COALESCE_TEST_SOURCE").unwrap());
-        let computed = format!("// computed policy process {}\nfunction coalesceName(fn) {{ return fn(); }}\nclass CoalesceClass {{ [coalesceName(function nestedKey() {{ /*{pad}*/ return 'go'; }})](x) {{ /*{pad}*/ return x + 1; }} }}\nvar value = new CoalesceClass(); if (value.go(4) !== 5 || value.go.toString().indexOf('nestedKey') < 0) throw new Error('computed method'); print('coalesced ok');", std::env::var("FERROSCRIPT_COALESCE_TEST_SOURCE").unwrap());
+        let source = format!("// bounded policy process {}\nfunction coalesceOuter(seed) {{ /*{pad}*/ return function inner(x) {{ return seed + x; }}; }}\nfunction coalesceRead(object) {{ /*{pad}*/ return object.value; }}\nfunction coalesceUnused() {{ throw new Error('unused body executed'); }}\nvar closure = coalesceOuter(3); var object = {{value: 5}};\nif (closure(4) !== 7 || coalesceRead(object) !== 5) throw new Error('capture/read');\nobject.value = 11; if (coalesceRead(object) !== 11) throw new Error('mutation');\nif (coalesceOuter.prototype.constructor !== coalesceOuter || closure.name !== 'inner') throw new Error('identity');\nif (closure.toString() !== 'function inner(x) {{ return seed + x; }}' || coalesceOuter.toString().indexOf('{pad}') < 0) throw new Error('source');\nif (eval('closure(5)') !== 8) throw new Error('eval'); print('coalesced ok');", std::env::var("OFFSCRIPT_COALESCE_TEST_SOURCE").unwrap());
+        let computed = format!("// computed policy process {}\nfunction coalesceName(fn) {{ return fn(); }}\nclass CoalesceClass {{ [coalesceName(function nestedKey() {{ /*{pad}*/ return 'go'; }})](x) {{ /*{pad}*/ return x + 1; }} }}\nvar value = new CoalesceClass(); if (value.go(4) !== 5 || value.go.toString().indexOf('nestedKey') < 0) throw new Error('computed method'); print('coalesced ok');", std::env::var("OFFSCRIPT_COALESCE_TEST_SOURCE").unwrap());
         for (source, overlapping) in [(source, false), (computed, true)] {
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
             let policy = crate::lazy::LazyOptions::default();
@@ -7759,7 +7759,7 @@ mod tests {
                 let run = unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap();
                 assert_eq!(run.call(&mut store, ()).unwrap(), 0);
                 assert_eq!(store.data().stdout, b"coalesced ok\n");
-                let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+                let state = store.data().offscript().dynamic.as_ref().unwrap();
                 let requests = if overlapping && !eager_class { 2 } else { 1 };
                 assert_eq!((state.lazy_native_hits, state.lazy_translation_attempts),
                     if visit == 0 { (0, requests) } else { (requests, 0) }, "cold compilation then true fresh-store native reuse");
@@ -7785,12 +7785,12 @@ mod tests {
             None,
         ] {
             let mut config = crate::host::runtime_config();
-            config.ferroscript_quick_compiler(settings);
+            config.offscript_quick_compiler(settings);
             custom.push(wasmtime::Engine::new(&config).unwrap());
         }
         let engines = [&custom[0], &custom[1], &custom[2]];
-        assert!(engines[0].ferroscript_has_quick_compiler());
-        assert!(!engines[2].ferroscript_has_quick_compiler());
+        assert!(engines[0].offscript_has_quick_compiler());
+        assert!(!engines[2].offscript_has_quick_compiler());
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
             let source = format!("// bootstrap cache process {}\nvar lazyRecoveryDynamic = true;\n{}",
                 std::process::id(), fixtures.join("\n"));
@@ -7857,7 +7857,7 @@ mod tests {
     // Tier controls are process-stable OnceLocks. Exercise them in separate
     // child test processes rather than mutating the concurrent test environment.
     fn lazy_global_records_test_mode(test: &str, modes: &[&str]) -> Option<String> {
-        const CHILD: &str = "FERROSCRIPT_LAZY_RECORDS_TEST_MODE";
+        const CHILD: &str = "OFFSCRIPT_LAZY_RECORDS_TEST_MODE";
         if let Ok(mode) = std::env::var(CHILD) {
             assert!(modes.contains(&mode.as_str()));
             assert_eq!(crate::lazy::full_tier(), mode == "full");
@@ -7868,11 +7868,11 @@ mod tests {
             let status = std::process::Command::new(testing::executable())
                 .args(["--exact", test, "--nocapture"])
                 .env(CHILD, mode)
-                .env("FERROSCRIPT_LAZY_TIER", if *mode == "full" { "full" } else { "quick" })
-                .env("FERROSCRIPT_LAZY_COALESCE", if *mode == "coalesced" { "1" } else { "0" })
-                .env_remove("FERROSCRIPT_LAZY_BATCH_BYTES")
-                .env_remove("FERROSCRIPT_LAZY_MIN_BYTES")
-                .env_remove("FERROSCRIPT_LAZY_EAGER")
+                .env("OFFSCRIPT_LAZY_TIER", if *mode == "full" { "full" } else { "quick" })
+                .env("OFFSCRIPT_LAZY_COALESCE", if *mode == "coalesced" { "1" } else { "0" })
+                .env_remove("OFFSCRIPT_LAZY_BATCH_BYTES")
+                .env_remove("OFFSCRIPT_LAZY_MIN_BYTES")
+                .env_remove("OFFSCRIPT_LAZY_EAGER")
                 .status().unwrap();
             assert!(status.success(), "{test}: {mode}");
         }
@@ -7882,10 +7882,10 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn cached_descriptor_views_compile_and_native_replay() {
-        const CHILD: &str = "FERROSCRIPT_DESCRIPTOR_VIEW_TEST_CHILD";
-        const SOURCE: &str = "FERROSCRIPT_DESCRIPTOR_VIEW_TEST_SOURCE";
+        const CHILD: &str = "OFFSCRIPT_DESCRIPTOR_VIEW_TEST_CHILD";
+        const SOURCE: &str = "OFFSCRIPT_DESCRIPTOR_VIEW_TEST_SOURCE";
         if let Ok(stage) = std::env::var(CHILD) {
-            let options = if std::env::var("FERROSCRIPT_DESCRIPTOR_VIEW_TEST_OPTIONS").unwrap() == "default" {
+            let options = if std::env::var("OFFSCRIPT_DESCRIPTOR_VIEW_TEST_OPTIONS").unwrap() == "default" {
                 crate::JavascriptOptions::default()
             } else { crate::JavascriptOptions::UNOPTIMIZED };
             let mut text = format!("// descriptor view test {}\n", std::env::var(SOURCE).unwrap());
@@ -7930,7 +7930,7 @@ mod tests {
             let run = unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap();
             assert_eq!(run.call(&mut store, ()).unwrap(), 0);
             assert_eq!(store.data().stdout, b"descriptor views ok\n");
-            let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+            let state = store.data().offscript().dynamic.as_ref().unwrap();
             if stage == "replay" {
                 assert!(state.lazy_native_hits > 0); assert_eq!(state.lazy_translation_attempts, 0);
             } else {
@@ -7945,7 +7945,7 @@ mod tests {
         // Every child is a fresh process; no live Owned registry owner may hide
         // the cached representation. These are private test-only cache files.
         for variant in ["default", "unoptimized"] {
-            let cache = std::env::temp_dir().join(format!("ferroscript-descriptor-views-{}-{variant}", std::process::id()));
+            let cache = std::env::temp_dir().join(format!("offscript-descriptor-views-{}-{variant}", std::process::id()));
             std::fs::create_dir(&cache).unwrap();
             for stage in ["populate", "replay", "miss"] {
                 if stage == "miss" {
@@ -7961,13 +7961,13 @@ mod tests {
                 let status = std::process::Command::new(testing::executable())
                     .args(["--exact", "units::tests::cached_descriptor_views_compile_and_native_replay", "--nocapture", "--test-threads=1"])
                     .env(CHILD, stage).env(SOURCE, format!("{}-{variant}", std::process::id()))
-                    .env("FERROSCRIPT_DESCRIPTOR_VIEW_TEST_OPTIONS", variant)
-                    .env("FERROSCRIPT_CACHE_DIR", &cache).env("FERROSCRIPT_LAZY_NATIVE_CACHE", "1")
-                    .env("FERROSCRIPT_LAZY_COALESCE", "1").env("FERROSCRIPT_LAZY_BOOTSTRAP_TIER", "full")
-                    .env_remove("FERROSCRIPT_LAZY").env_remove("FERROSCRIPT_LAZY_BATCH_BYTES")
-                    .env_remove("FERROSCRIPT_LAZY_MIN_BYTES").env_remove("FERROSCRIPT_LAZY_EAGER")
-                    .env_remove("FERROSCRIPT_LAZY_TIER").env_remove("FERROSCRIPT_TEST262_CACHE_DIR")
-                    .env_remove("FERROSCRIPT_TEST262_CACHE_PARENT").env_remove("FERROSCRIPT_TEST262_CACHE_FAILURE")
+                    .env("OFFSCRIPT_DESCRIPTOR_VIEW_TEST_OPTIONS", variant)
+                    .env("OFFSCRIPT_CACHE_DIR", &cache).env("OFFSCRIPT_LAZY_NATIVE_CACHE", "1")
+                    .env("OFFSCRIPT_LAZY_COALESCE", "1").env("OFFSCRIPT_LAZY_BOOTSTRAP_TIER", "full")
+                    .env_remove("OFFSCRIPT_LAZY").env_remove("OFFSCRIPT_LAZY_BATCH_BYTES")
+                    .env_remove("OFFSCRIPT_LAZY_MIN_BYTES").env_remove("OFFSCRIPT_LAZY_EAGER")
+                    .env_remove("OFFSCRIPT_LAZY_TIER").env_remove("OFFSCRIPT_TEST262_CACHE_DIR")
+                    .env_remove("OFFSCRIPT_TEST262_CACHE_PARENT").env_remove("OFFSCRIPT_TEST262_CACHE_FAILURE")
                     .status().unwrap();
                 assert!(status.success(), "{variant}/{stage}");
             }
@@ -8116,7 +8116,7 @@ mod tests {
                     let (mut store, _, result) = testing::start(options, &artifact.wasm, true);
                     assert_eq!(result.unwrap(), 0, "{options:?}, visit={visit}");
                     assert_eq!(store.data().stdout, expected.as_bytes());
-                    let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+                    let state = store.data().offscript().dynamic.as_ref().unwrap();
                     if visit == 0 {
                         assert!(state.lazy_translation_attempts > 0, "exercise cold body compilation");
                     } else {
@@ -8745,7 +8745,7 @@ print(eval("var local = read(10); local * 2"));"#;
             None,
         ] {
             let mut config = crate::runtime_config();
-            config.ferroscript_quick_compiler(settings);
+            config.offscript_quick_compiler(settings);
             let engine = wasmtime::Engine::new(&config).unwrap();
             // Unique to this test process, without altering executable code.
             let wasm = wat::parse_str(format!(
@@ -8887,7 +8887,7 @@ print(eval("var local = read(10); local * 2"));"#;
     #[test]
     fn quick_units_link_serialize_and_run() {
         let engine = testing::engine();
-        assert!(engine.ferroscript_has_quick_compiler());
+        assert!(engine.offscript_has_quick_compiler());
         let unit = testing::unit("function f(n) { var t = 0; for (var i = 0; i < n; i++) t += i * 2; return t; } print(f(10));");
         let full = wasmtime::Module::new(engine, &unit).unwrap().serialize().unwrap();
         let quick = quick_module(engine, &unit).unwrap().serialize().unwrap();
@@ -9509,7 +9509,7 @@ mod non_collecting_tests {
         use wasm_encoder::Encode;
         wasm.push(0);
         wasm_encoder::CustomSection {
-            name: "ferroscript.non-collecting-imports.v1".into(),
+            name: "offscript.non-collecting-imports.v1".into(),
             data: indices.iter().flat_map(|i| i.to_le_bytes()).collect::<Vec<_>>().into(),
         }.encode(&mut wasm);
         wasm
@@ -9517,7 +9517,7 @@ mod non_collecting_tests {
 
     #[test]
     fn non_collecting_abi_rejects_legacy_artifacts() {
-        const MARKER: &str = "ferroscript-call-proof-test";
+        const MARKER: &str = "offscript-call-proof-test";
         let mut config = crate::runtime_config();
         config.module_version(wasmtime::ModuleVersionStrategy::Custom(MARKER.into())).unwrap();
         let engine = wasmtime::Engine::new(&config).unwrap();
@@ -9554,16 +9554,16 @@ mod non_collecting_tests {
           (func $grow i32.const 0 memory.grow drop)
           (memory 1)
         )"#).unwrap();
-        assert_eq!(wasmtime::Module::ferroscript_non_collecting_functions(&wasm).unwrap(),
+        assert_eq!(wasmtime::Module::offscript_non_collecting_functions(&wasm).unwrap(),
             [false, true, true, false, false, false, false, false, false]);
         // Metadata cannot assert anything about a definition, nor partially
         // apply a malformed requirement section.
-        assert_eq!(wasmtime::Module::ferroscript_non_collecting_functions(&required(wasm.clone(), &[0, 1])).unwrap(),
-            wasmtime::Module::ferroscript_non_collecting_functions(&wasm).unwrap());
+        assert_eq!(wasmtime::Module::offscript_non_collecting_functions(&required(wasm.clone(), &[0, 1])).unwrap(),
+            wasmtime::Module::offscript_non_collecting_functions(&wasm).unwrap());
         let mut exponential = "(module (func $f0 nop)".to_owned();
         for i in 1..20 { exponential.push_str(&format!("(func $f{i} call $f{} call $f{})", i-1, i-1)); }
         exponential.push(')');
-        let facts = wasmtime::Module::ferroscript_non_collecting_functions(&wat::parse_str(exponential).unwrap()).unwrap();
+        let facts = wasmtime::Module::offscript_non_collecting_functions(&wat::parse_str(exponential).unwrap()).unwrap();
         assert!(facts[0] && !facts[19], "acyclic does not imply bounded work");
     }
 
@@ -9656,7 +9656,7 @@ mod fresh_zero_tests {
 
     #[test]
     fn leaf_budget_and_spec_inline_switches_distinctly_key_caches() {
-        const CHILD: &str = "FERROSCRIPT_LEAF_CACHE_KEY_CHILD";
+        const CHILD: &str = "OFFSCRIPT_LEAF_CACHE_KEY_CHILD";
         if std::env::var_os(CHILD).is_some() {
             let (_, current) = super::unit_tokens().expect("unit tokens");
             let runtime = super::stored_name(super::Variant::Script, Default::default()).expect("stored runtime");
@@ -9675,8 +9675,8 @@ mod fresh_zero_tests {
             let out = std::process::Command::new(super::testing::executable())
                 .args(["--exact", "units::fresh_zero_tests::leaf_budget_and_spec_inline_switches_distinctly_key_caches", "--nocapture", "--test-threads=1"])
                 .env(CHILD, "1")
-                .env("FERROSCRIPT_LEAF_BUDGET", lb)
-                .env("FERROSCRIPT_SPEC_INLINE", si)
+                .env("OFFSCRIPT_LEAF_BUDGET", lb)
+                .env("OFFSCRIPT_SPEC_INLINE", si)
                 .output()
                 .unwrap();
             assert!(out.status.success(), "child failed ({lb},{si}): {}", String::from_utf8_lossy(&out.stderr));
@@ -9692,7 +9692,7 @@ mod fresh_zero_tests {
         let lazies = [&on_on.2, &off_on.2, &on_off.2, &off_off.2];
         assert_eq!(tokens.iter().collect::<std::collections::BTreeSet<_>>().len(), 4, "unit_tokens must distinguish all 4 (leaf_budget, spec_inline) combinations: {tokens:?}");
         assert_eq!(lazies.iter().collect::<std::collections::BTreeSet<_>>().len(), 4, "lazy_identity must distinguish all 4 (leaf_budget, spec_inline) combinations: {lazies:?}");
-        assert_ne!(on_on.1, off_on.1, "stored runtime key must distinguish FERROSCRIPT_LEAF_BUDGET");
-        assert_eq!(on_on.1, on_off.1, "runtime key stays shared across FERROSCRIPT_SPEC_INLINE");
+        assert_ne!(on_on.1, off_on.1, "stored runtime key must distinguish OFFSCRIPT_LEAF_BUDGET");
+        assert_eq!(on_on.1, on_off.1, "runtime key stays shared across OFFSCRIPT_SPEC_INLINE");
     }
 }

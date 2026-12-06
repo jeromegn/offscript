@@ -65,9 +65,9 @@ Under `index_space_slack`, `array_elem_addr` computes the element offset as
 zero-extends it and adds the heap base, with no check. For a valid array the
 32-bit sum is exact (it does not wrap, by the argument above). On x64 the sum
 is one 32-bit `lea`, which zero-extends for free, and the load uses
-`(heap_base, offset)` addressing. `FERROSCRIPT_GC_ADDRESS_CHECK=1` restores
+`(heap_base, offset)` addressing. `OFFSCRIPT_GC_ADDRESS_CHECK=1` restores
 the check (the compile caches do not key on it: give each setting its own
-`FERROSCRIPT_CACHE_DIR`). Configurations without the guard (32-bit hosts,
+`OFFSCRIPT_CACHE_DIR`). Configurations without the guard (32-bit hosts,
 `signals_based_traps` off, small reservations) keep upstream's path.
 
 ### Measured
@@ -76,7 +76,7 @@ Release CLIs of main `e282d436` without and with the change, 2026-11-10.
 Instructions are `perf stat -e instructions:u` of each workload's `.n.js`
 minus its `.0.js` (shared-bench `wl`; octane-regexp assembled by
 `scripts/bench.py`'s `assemble`), with one warmed cache per workload and
-binary, pinned to CPU 24. `FERROSCRIPT_GC_ADDRESS_CHECK=1` on the new binary
+binary, pinned to CPU 24. `OFFSCRIPT_GC_ADDRESS_CHECK=1` on the new binary
 reproduces the old counts exactly (app-objects, zoo-richards,
 octane-regexp).
 
@@ -143,7 +143,7 @@ loop an alias of that one:
 - a non-null value is an array, whose length field lies inside it;
 - null reads heap index 12, mapped once the GC heap exists (allocated at
   instantiation for a module that uses it; required: a nonzero
-  `gc_heap_initial_size`, 8 MiB in Ferroscript). The value is then unused:
+  `gc_heap_initial_size`, 8 MiB in Offscript). The value is then unused:
   each access in the loop still checks for null first;
 - with a guard-covered heap the address stays inside the reservation for any
   reference;
@@ -164,10 +164,10 @@ iteration and costs one per loop entry plus a register across the loop. Run
 on every candidate, it cost +0.3% to +0.8% instructions on app-objects,
 app-functional, app-mapset, prettier and raytrace and +0.9% on the
 interpreter's zoo-richards (its dispatch loop). So a length is hoisted when
-the loop loads it at least twice (`FERROSCRIPT_HOIST_ARRAY_LENGTHS_MIN`,
+the loop loads it at least twice (`OFFSCRIPT_HOIST_ARRAY_LENGTHS_MIN`,
 default 2), and not out of loops of more than 1,024 blocks (the egraph's
-`FERROSCRIPT_LICM_MAX_LOOP_BLOCKS`). The pass is off by default and
-`FERROSCRIPT_HOIST_ARRAY_LENGTHS=1` turns it on: it gains under 1% (the
+`OFFSCRIPT_LICM_MAX_LOOP_BLOCKS`). The pass is off by default and
+`OFFSCRIPT_HOIST_ARRAY_LENGTHS=1` turns it on: it gains under 1% (the
 table below) and loads the length through a reference that may be null,
 relying on the GC heap's first page being readable, which is not worth
 carrying by default for that gain. The measurements below were taken with
@@ -202,7 +202,7 @@ only when the operand is not otherwise live in the loop might pay.
 ### Measured
 
 Release CLI of `af09c7f0` (round 1 merged with main `e3f4289c`) plus this
-change, `FERROSCRIPT_HOIST_ARRAY_LENGTHS=0` against the default, same
+change, `OFFSCRIPT_HOIST_ARRAY_LENGTHS=0` against the default, same
 binary, separate caches; instructions as in round 1.
 
 | Workload | Off (G) | On (G) | Change |
@@ -240,7 +240,7 @@ fs_units_index_of_u16(units: StringChars, code: i32, start: i32, end: i32) -> i3
 Each returns the first index in `[max(start, 0), min(end, len(units)))`
 whose unit is `code`, or -1, and traps only on a null array. Their bodies are
 the plain loop and remain the reference semantics: a module without a name
-section, `FERROSCRIPT_ARRAY_SEARCH=0`, or a call through a reference runs
+section, `OFFSCRIPT_ARRAY_SEARCH=0`, or a call through a reference runs
 them. The single-unit search `fs_text_scan` (the first-unit scan of
 `fs_string_index_of`, which serves `indexOf` and `includes`, and the scans
 of `String_split` and `fs_uri_decode`) now calls them for a heap
@@ -252,7 +252,7 @@ unit) can adopt the same two functions.
 
 ### What the compiler does with a call
 
-`FuncEnvironment::translate_ferroscript_array_search`
+`FuncEnvironment::translate_offscript_array_search`
 (`vendor/wasmtime-internal-cranelift/src/func_environ.rs`) replaces a direct
 call to either function when the callee is the module's function of that
 name (name section, recorded by `wasmtime-environ`'s name parser) or an
@@ -262,7 +262,7 @@ import `func/NAME` (a unit importing the runtime's), and its signature is
 1. the array's null check and length load (as `array.len`);
 2. the clamped range; an empty range, or a `code` outside the element's
    range, gives -1 without searching;
-3. a range shorter than `FERROSCRIPT_ARRAY_SEARCH_MIN` (default 16)
+3. a range shorter than `OFFSCRIPT_ARRAY_SEARCH_MIN` (default 16)
    elements calls the function itself (Wasmtime inlines it);
 4. a longer one calls a new Wasmtime builtin, `array_index_of_u8` or
    `array_index_of_u16`, with the first element's native address (heap base
@@ -281,7 +281,7 @@ translate differently.
 ### The threshold
 
 Per `s.indexOf('y')` call on `'x' * L + 'y'` (heap strings), same binary,
-host path forced (`FERROSCRIPT_ARRAY_SEARCH_MIN=1`) against the loop forced:
+host path forced (`OFFSCRIPT_ARRAY_SEARCH_MIN=1`) against the loop forced:
 
 | L | One-byte, loop | One-byte, host | Two-byte, loop | Two-byte, host |
 | ---: | ---: | ---: | ---: | ---: |
@@ -307,7 +307,7 @@ units, past it for two-byte ones, and below the cycle crossover.
 
 Sweep rows (`bench/sweep/builtins.py`, instructions per operation), release
 CLIs: `e282d436` (main before these rounds), round 2 (`d6ee992c`), and round
-3 on main `b2a386e2` with `FERROSCRIPT_ARRAY_SEARCH=0` and with the default:
+3 on main `b2a386e2` with `OFFSCRIPT_ARRAY_SEARCH=0` and with the default:
 
 | Row | e282d436 | Round 2 | Round 3, off | Round 3 | V8 jitless |
 | --- | ---: | ---: | ---: | ---: | ---: |

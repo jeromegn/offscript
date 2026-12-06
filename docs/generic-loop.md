@@ -81,8 +81,8 @@ outside the encoder, hence their small excess over interpreter-only.
 
 ## Reproduction and constraints
 
-Baseline binary: `target/generic-loop/ferroscript-base`, built at `5524de05`
-using `scripts/agent-cargo.sh build --bin ferroscript`. Raw JSONL counts, logs,
+Baseline binary: `target/generic-loop/offscript-base`, built at `5524de05`
+using `scripts/agent-cargo.sh build --bin offscript`. Raw JSONL counts, logs,
 perf recordings, full disassemblies, WAT and CLIF are under `target/generic-loop`.
 `measure.py` uses CPU 22, user instructions only, an exclusive mode-0700 cache
 per binary label/mode/file, and discards the first run. Its invocation must be
@@ -361,7 +361,7 @@ in all three modes, including partial destinations and unmatched surrogates; all
 354 mode/case combinations pass (`validate.py`).
 
 Final `scripts/agent-cargo.sh test --test js_regressions`, with
-`FERROSCRIPT_JS_VARIANTS=default,unoptimized`: **1,516 passed, zero failed**.
+`OFFSCRIPT_JS_VARIANTS=default,unoptimized`: **1,516 passed, zero failed**.
 An earlier full run also passed; the final run was repeated because the broad
 measurements required selector refinements afterward. Final focused selection:
 eight passed, zero failed. `python3 scripts/agents.py check --path .`, Python
@@ -395,21 +395,21 @@ Generate independent inputs and run one case with the wrapper pattern:
 python3 bench/generic-loop/generate.py
 systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 -- timeout 600 \
   python3 bench/generic-loop/measure.py \
-  --binary target/generic-loop/ferroscript-checked --label rerun-checked \
+  --binary target/generic-loop/offscript-checked --label rerun-checked \
   --out target/generic-loop/rerun.jsonl --reps 3 \
   target/generic-loop/drivers/encode-ascii-long.n.js \
   target/generic-loop/drivers/encode-ascii-long.0.js
 ```
 
-The driver chooses native / `FERROSCRIPT_TIER_DETERMINISTIC=1 --tiered` /
-`FERROSCRIPT_TIER_THRESHOLD=inf --tiered`, isolates caches and discards warm-ups.
+The driver chooses native / `OFFSCRIPT_TIER_DETERMINISTIC=1 --tiered` /
+`OFFSCRIPT_TIER_THRESHOLD=inf --tiered`, isolates caches and discards warm-ups.
 Use a new label for another binary/configuration. `compile.py`, `memory.py`,
 `gc.py`, `artifacts.py` and `report.py` document the corresponding diagnostics;
 `validate.py` checks complete UTF-8 outputs against Node.
 For instruction paths: obtain the loop backedge offset from `objdump -d` on its
 cached `.cwasm`, run `trace.py` inside the same bounded benchmark scope with that
 offset and a warmed cache, then `audit.py` verifies every executed machine byte
-against ELF disassembly. Set `FERROSCRIPT_EMIT_CLIF=DIR` in a fresh private cache
+against ELF disassembly. Set `OFFSCRIPT_EMIT_CLIF=DIR` in a fresh private cache
 to dump optimized function IR. Symbol profiles use exactly
 `perf record -e instructions:u -c 100003`, never frequency-based sampling.
 

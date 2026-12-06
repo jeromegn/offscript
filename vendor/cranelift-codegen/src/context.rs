@@ -184,7 +184,7 @@ impl Context {
 
         self.verify_if(isa)?;
 
-        // Ferroscript: fold branches whose outcome an earlier branch decided
+        // Offscript: fold branches whose outcome an earlier branch decided
         // (`branch_facts`), before GVN so that the blocks it leaves dominate
         // one another, and again after it, once equal conditions are one value.
         let branch_facts = if opt_level != OptLevel::None { branch_facts_mode() } else { 0 };
@@ -415,13 +415,13 @@ impl Context {
     }
 }
 
-/// Ferroscript experiment switch: `FERROSCRIPT_BRANCH_FACTS=0` turns the
+/// Offscript experiment switch: `OFFSCRIPT_BRANCH_FACTS=0` turns the
 /// branch-fact pass off, `2` also repeats the egraph pass after it.
 fn branch_facts_mode() -> u8 {
     #[cfg(feature = "std")]
     {
         static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-        *MODE.get_or_init(|| match std::env::var("FERROSCRIPT_BRANCH_FACTS").as_deref() {
+        *MODE.get_or_init(|| match std::env::var("OFFSCRIPT_BRANCH_FACTS").as_deref() {
             Ok("0") => 0,
             Ok("2") => 2,
             Ok("3") => 3,

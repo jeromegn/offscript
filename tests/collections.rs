@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn collection_keys_order_live_iteration_and_compaction_match_deno() {
@@ -29,12 +29,12 @@ fn retained_keys_survive_gc_and_repeated_churn() {
       console.log('ok');
     "#;
     let artifact = compile_javascript(source).unwrap();
-    let mut config = ferroscript::runtime_config();
+    let mut config = offscript::runtime_config();
     config.gc_heap_initial_size(1024 * 1024);
     let engine = wasmtime::Engine::new(&config).unwrap();
     let module = wasmtime::Module::new(&engine, &artifact.wasm).unwrap();
     assert_eq!(
-        ferroscript::execute_javascript_module(&module).unwrap(),
+        offscript::execute_javascript_module(&module).unwrap(),
         "ok\n"
     );
 }

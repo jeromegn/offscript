@@ -369,7 +369,7 @@ mod tests {
             let (mut store, _, result) = crate::units::testing::start(options, &unit, false);
             assert_eq!(result.unwrap(), 0);
             assert!(store.data().stdout.is_empty());
-            if let Some(directory) = std::env::var_os("FERROSCRIPT_CODEC_COST_DIR") {
+            if let Some(directory) = std::env::var_os("OFFSCRIPT_CODEC_COST_DIR") {
                 let directory = std::path::PathBuf::from(directory);
                 std::fs::create_dir_all(&directory).unwrap();
                 let wasm = crate::units::on_compiler_thread(move || {

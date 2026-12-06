@@ -1,6 +1,6 @@
 // Reproduces 5.77x Wasm code-size blow-up (code_bytes 3,319 -> 19,159,
-// wasm_bytes 6,870 -> 22,834) under --tiered (FERROSCRIPT_TIER_THRESHOLD=2
-// FERROSCRIPT_TIER_ASYNC=0 FERROSCRIPT_TIER_STATS=1) despite the Finding #5 fix:
+// wasm_bytes 6,870 -> 22,834) under --tiered (OFFSCRIPT_TIER_THRESHOLD=2
+// OFFSCRIPT_TIER_ASYNC=0 OFFSCRIPT_TIER_STATS=1) despite the Finding #5 fix:
 // element_bonus in src/numeric_locals.rs credits (typed_splits + typed_views) * 4
 // where typed_splits = specialized.stats.unboxed_elements - outcome.stats.unboxed_elements,
 // counting all already-unboxed array reads anywhere in the function — even outside

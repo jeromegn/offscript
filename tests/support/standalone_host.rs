@@ -1,20 +1,20 @@
 //! Shared console and runtime linker for standalone target tests.
 pub fn run(
     engine: &wasmtime::Engine,
-    artifact: &ferroscript::Artifact,
+    artifact: &offscript::Artifact,
     expected_imports: &[&str],
 ) -> anyhow::Result<String> {
     use wasmtime::{Caller, Linker, Module, Store};
     const CONSOLE: &str = "embedding_test_console";
     struct Embedder {
-        state: ferroscript::embedding::State,
+        state: offscript::embedding::State,
         console: Vec<u8>,
     }
-    impl ferroscript::embedding::Host for Embedder {
-        fn ferroscript(&self) -> &ferroscript::embedding::State {
+    impl offscript::embedding::Host for Embedder {
+        fn offscript(&self) -> &offscript::embedding::State {
             &self.state
         }
-        fn ferroscript_mut(&mut self) -> &mut ferroscript::embedding::State {
+        fn offscript_mut(&mut self) -> &mut offscript::embedding::State {
             &mut self.state
         }
         fn runtime_charge(&mut self, _: usize) -> wasmtime::Result<()> {
@@ -23,7 +23,7 @@ pub fn run(
     }
     let module = Module::new(engine, &artifact.wasm).unwrap();
     let mut linker = Linker::new(engine);
-    ferroscript::embedding::link(&mut linker).unwrap();
+    offscript::embedding::link(&mut linker).unwrap();
     linker
         .func_wrap(
             CONSOLE,
@@ -63,12 +63,12 @@ pub fn run(
     assert!(
         runtime
             .iter()
-            .all(|import| import.starts_with("ferroscript:")),
+            .all(|import| import.starts_with("offscript:")),
         "{runtime:?}"
     );
     for name in expected_imports {
         assert!(
-            runtime.contains(&format!("ferroscript:js {name}")),
+            runtime.contains(&format!("offscript:js {name}")),
             "{runtime:?}"
         );
     }
@@ -78,14 +78,14 @@ pub fn run(
     let mut store = Store::new(
         engine,
         Embedder {
-            state: ferroscript::embedding::State::default(),
+            state: offscript::embedding::State::default(),
             console: Vec::new(),
         },
     );
-    ferroscript::configure_gc_heap(&mut store);
+    offscript::configure_gc_heap(&mut store);
     let instance = linker.instantiate(&mut store, &module).unwrap();
-    ferroscript::embedding::enable_shared_memory(&mut store, instance)?;
-    ferroscript::embedding::set_shared_memory_can_block(&mut store, true);
+    offscript::embedding::enable_shared_memory(&mut store, instance)?;
+    offscript::embedding::set_shared_memory_can_block(&mut store, true);
     let run = instance
         .get_typed_func::<(), ()>(&mut store, "run")
         .unwrap();

@@ -86,7 +86,7 @@ fn source_identity() -> String {
 
 fn main() {
     println!(
-        "cargo:rustc-env=FERROSCRIPT_HOST_TRIPLE={}",
+        "cargo:rustc-env=OFFSCRIPT_HOST_TRIPLE={}",
         env::var("TARGET").unwrap()
     );
     let fetch = include_str!("src/web_fetch.js");
@@ -95,10 +95,10 @@ fn main() {
     std::fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("host_fetch.js"),
         fetch.replace(marker, include_str!("src/host_fetch.js"))).expect("assemble host Fetch prelude");
     let identity = source_identity();
-    println!("cargo:rustc-env=FERROSCRIPT_RUNTIME_BUILD_ID={identity}");
-    println!("cargo:rerun-if-env-changed=FERROSCRIPT_PRECOMPILE_BIN");
-    println!("cargo:rerun-if-env-changed=FERROSCRIPT_PRECOMPILE_CONFIGS");
-    println!("cargo:rerun-if-env-changed=FERROSCRIPT_PRECOMPILE_TARGET");
+    println!("cargo:rustc-env=OFFSCRIPT_RUNTIME_BUILD_ID={identity}");
+    println!("cargo:rerun-if-env-changed=OFFSCRIPT_PRECOMPILE_BIN");
+    println!("cargo:rerun-if-env-changed=OFFSCRIPT_PRECOMPILE_CONFIGS");
+    println!("cargo:rerun-if-env-changed=OFFSCRIPT_PRECOMPILE_TARGET");
     #[cfg(feature = "embed-precompiled-runtimes")]
     embed_runtimes(&identity);
     // Cache hits must not fault in the embedded engines just to hash their
@@ -126,10 +126,10 @@ fn main() {
 
     intl_partitions();
 
-    println!("cargo:rustc-check-cfg=cfg(ferroscript_cli_startup_layout)");
+    println!("cargo:rustc-check-cfg=cfg(offscript_cli_startup_layout)");
     println!("cargo:rerun-if-changed=link/host-startup.ld");
-    println!("cargo:rerun-if-env-changed=FERROSCRIPT_HOST_STARTUP_LAYOUT");
-    println!("cargo:rerun-if-env-changed=FERROSCRIPT_ELF_RELR");
+    println!("cargo:rerun-if-env-changed=OFFSCRIPT_HOST_STARTUP_LAYOUT");
+    println!("cargo:rerun-if-env-changed=OFFSCRIPT_ELF_RELR");
     // This is a placement hint for the optimized Linux CLI, not a requirement
     // on embedders' linkers or on another architecture's startup path. `all`
     // lets package examples exercise the same final link as an embedder; these
@@ -143,22 +143,22 @@ fn main() {
     }
     // Pack the many relative relocations in shipped optimized executables.
     // This requires a DT_RELR-capable deployment loader (glibc 2.36+); older
-    // deployments can opt out with FERROSCRIPT_ELF_RELR=0. Like the placement
+    // deployments can opt out with OFFSCRIPT_ELF_RELR=0. Like the placement
     // script, this affects package targets, not downstream embedding links.
-    if env::var("FERROSCRIPT_ELF_RELR").as_deref() != Ok("0") {
+    if env::var("OFFSCRIPT_ELF_RELR").as_deref() != Ok("0") {
         println!("cargo:rustc-link-arg=-Wl,-z,pack-relative-relocs");
     }
-    if env::var("FERROSCRIPT_HOST_STARTUP_LAYOUT").as_deref() == Ok("0") {
+    if env::var("OFFSCRIPT_HOST_STARTUP_LAYOUT").as_deref() == Ok("0") {
         return;
     }
-    println!("cargo:rustc-cfg=ferroscript_cli_startup_layout");
+    println!("cargo:rustc-cfg=offscript_cli_startup_layout");
     let script =
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("link/host-startup.ld");
-    if env::var("FERROSCRIPT_HOST_STARTUP_LAYOUT").as_deref() == Ok("all") {
+    if env::var("OFFSCRIPT_HOST_STARTUP_LAYOUT").as_deref() == Ok("all") {
         println!("cargo:rustc-link-arg=-T{}", script.display());
     } else {
         println!(
-            "cargo:rustc-link-arg-bin=ferroscript=-T{}",
+            "cargo:rustc-link-arg-bin=offscript=-T{}",
             script.display()
         );
     }
@@ -166,8 +166,8 @@ fn main() {
 
 #[cfg(feature = "embed-precompiled-runtimes")]
 fn embed_runtimes(identity: &str) {
-    let producer = env::var_os("FERROSCRIPT_PRECOMPILE_BIN")
-        .expect("run scripts/build-embedded.sh, or set FERROSCRIPT_PRECOMPILE_BIN to an exact-source bootstrap CLI");
+    let producer = env::var_os("OFFSCRIPT_PRECOMPILE_BIN")
+        .expect("run scripts/build-embedded.sh, or set OFFSCRIPT_PRECOMPILE_BIN to an exact-source bootstrap CLI");
     println!(
         "cargo:rerun-if-changed={}",
         PathBuf::from(&producer).display()
@@ -177,9 +177,9 @@ fn embed_runtimes(identity: &str) {
     std::fs::create_dir_all(&output).unwrap();
     let cache = output.join("producer-cache");
     let configs =
-        env::var("FERROSCRIPT_PRECOMPILE_CONFIGS").unwrap_or_else(|_| "cli,bowser".into());
+        env::var("OFFSCRIPT_PRECOMPILE_CONFIGS").unwrap_or_else(|_| "cli,bowser".into());
     assert!(!configs.is_empty(), "select at least one embedded config");
-    let target = env::var("FERROSCRIPT_PRECOMPILE_TARGET").unwrap_or_else(|_| "baseline".into());
+    let target = env::var("OFFSCRIPT_PRECOMPILE_TARGET").unwrap_or_else(|_| "baseline".into());
     for config in configs.split(',') {
         assert!(
             matches!(config, "cli" | "bowser"),
@@ -189,8 +189,8 @@ fn embed_runtimes(identity: &str) {
             .args(["precompile", "--out"])
             .arg(&output)
             .args(["--config", config, "--target", &target])
-            .env("FERROSCRIPT_CACHE_DIR", &cache)
-            .env_remove("FERROSCRIPT_PRECOMPILED_DIR")
+            .env("OFFSCRIPT_CACHE_DIR", &cache)
+            .env_remove("OFFSCRIPT_PRECOMPILED_DIR")
             .status()
             .expect("run runtime precompiler");
         assert!(status.success(), "runtime precompiler failed");

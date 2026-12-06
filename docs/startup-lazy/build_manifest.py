@@ -13,7 +13,7 @@ x={'date_utc':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),
    'forbidden_file_absent':True,'no_push_or_stash':True,
    'host':{'kernel':platform.release(),'cpu_model':next(line.split(':',1)[1].strip() for line in open('/proc/cpuinfo') if line.startswith('model name')),'logical_cpus':os.cpu_count(),
            'perf_paranoid':pathlib.Path('/proc/sys/kernel/perf_event_paranoid').read_text().strip(),'kptr_restrict':pathlib.Path('/proc/sys/kernel/kptr_restrict').read_text().strip()},
-   'cli_release_command':'scripts/agent-cargo.sh rustc --release --locked --offline --features test262-cache --bin ferroscript',
+   'cli_release_command':'scripts/agent-cargo.sh rustc --release --locked --offline --features test262-cache --bin offscript',
    'binaries':{},'inputs':{},'cohorts':{},'checks':{},'log_sha256':{}}
 for name in ['baseline','final3','startup_identity3']:
  p=T/'bin'/name;x['binaries'][name]={'sha256':sha(p),'bytes':p.stat().st_size}
@@ -34,6 +34,6 @@ for name in ['stack-accounting.log','part1-eager-control.log','part1-promotion.l
  if p.exists():x['log_sha256'][str(p.relative_to(ROOT))]=sha(p)
 x['sync_output']=(T/'sync.log').read_text()
 x['scope_limits']={'build':'4G','test':'8G','swap':'0','timeout':'3000s','kill_after':'30s'}
-x['controls']={'encoded':'FERROSCRIPT_ENCODED_DESCRIPTORS=0','cli_full_teardown':'FERROSCRIPT_RUN_FAST_EXIT=0','identity_full_hash':'FERROSCRIPT_SOURCE_IDENTITY=0'}
+x['controls']={'encoded':'OFFSCRIPT_ENCODED_DESCRIPTORS=0','cli_full_teardown':'OFFSCRIPT_RUN_FAST_EXIT=0','identity_full_hash':'OFFSCRIPT_SOURCE_IDENTITY=0'}
 x['profile_limits']={'kernel_cycles':'sampled estimates; final-exit tail unresolved; CPU-wide events denied','fault_addresses':'sampled period 257 including kernel-origin faults; not an exact census','rss':'separate sampled per-process peaks, lower bounds','cold_files':'not rerun in production follow-up'}
 (ROOT/'docs/startup-lazy/built-manifest.json').write_text(json.dumps(x,indent=2)+'\n')

@@ -1,4 +1,4 @@
-use ferroscript::{StatefulEntrypoints, capture_state, compile_stateful};
+use offscript::{StatefulEntrypoints, capture_state, compile_stateful};
 
 fn entries() -> StatefulEntrypoints<'static> {
     StatefulEntrypoints {

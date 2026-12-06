@@ -79,7 +79,7 @@ language/expressions/class/private-static-method-brand-check-multiple-evaluation
 All 38 now pass. Every marker-bearing batch was isolated: 462 variants across
 260 files, baseline and final both 438/462 at both optimization settings;
 zero pass losses. The 24 inherited failures access caller-private names.
-Use explicit `FERROSCRIPT_TIER_THRESHOLD=2`, `FERROSCRIPT_UNITS_DEBUG=1` and
+Use explicit `OFFSCRIPT_TIER_THRESHOLD=2`, `OFFSCRIPT_UNITS_DEBUG=1` and
 in-process batches of 2 or 32. Batch size 1 loses lazy metadata between its
 compile/execute processes. Discard the earlier resumed reports, whose tier
 environment was absent from the reuse identity. Clean audit logs are

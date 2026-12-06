@@ -8,7 +8,7 @@ Validated 1,842,134 production-profile requests, 912,969 allocator-profile reque
 
 No forced collection has occurred. This is the page-table partition, not allocation capacity. Clean linear-memory pages backed by the compiled image are counted under guest linear memory only. RSS counts shared aliases; PSS is provided below.
 
-| Workload / clients | Ferro RSS MiB | QuickJS RSS MiB | Guest GC | Guest linear | Wasmtime code/data | Native executable | Host anonymous | Other mappings |
+| Workload / clients | Offscript RSS MiB | QuickJS RSS MiB | Guest GC | Guest linear | Wasmtime code/data | Native executable | Host anonymous | Other mappings |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Empty / 32 | 22.00 | 14.96 | 4.00 | 0.11 | 2.94 | 9.99 | 2.52 | 2.44 |
 | Products / 32 | 21.92 | 15.47 | 4.00 | 0.11 | 2.92 | 9.96 | 2.49 | 2.44 |
@@ -58,7 +58,7 @@ GC durations are elapsed time, including root tracing and scheduling interruptio
 
 ## Process peaks, idle footprint and sharing
 
-| Workload / clients | Ferro sampled peak MiB | QuickJS peak MiB | Ferro idle MiB | QuickJS idle MiB | Ferro PSS MiB | QuickJS PSS MiB | Compiled backing outside RSS MiB |
+| Workload / clients | Offscript sampled peak MiB | QuickJS peak MiB | Offscript idle MiB | QuickJS idle MiB | Offscript PSS MiB | QuickJS PSS MiB | Compiled backing outside RSS MiB |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Empty / 32 | 22.00 | 14.96 | 18.41 | 14.96 | 19.81 | 12.84 | 0.45 |
 | Products / 32 | 21.98 | 15.54 | 18.35 | 15.48 | 19.73 | 13.34 | 0.59 |
@@ -74,7 +74,7 @@ GC durations are elapsed time, including root tracing and scheduling interruptio
 
 One fresh-process run per case using a binary with `http-memory-diagnostics`. Requested-byte counters exclude direct C allocations, mmap, allocator bookkeeping and freed caches. Peak is the runtime-process high-water mark since startup. These rows have different timing/allocation costs from the production-binary rows above. Requested bytes cannot be subtracted from RSS to obtain an exact fragmentation total.
 
-| Workload / clients | Ferro Rust live MiB | Ferro Rust peak MiB | QuickJS Rust live MiB | QuickJS Rust peak MiB | Ferro host anonymous RSS MiB | QuickJS host anonymous RSS MiB |
+| Workload / clients | Offscript Rust live MiB | Offscript Rust peak MiB | QuickJS Rust live MiB | QuickJS Rust peak MiB | Offscript host anonymous RSS MiB | QuickJS host anonymous RSS MiB |
 |---|---:|---:|---:|---:|---:|---:|
 | Empty / 32 | 0.56 | 1.49 | 0.18 | 1.12 | 2.59 | 3.25 |
 | Products / 32 | 0.57 | 1.50 | 0.19 | 1.13 | 2.55 | 3.27 |

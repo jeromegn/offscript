@@ -3,7 +3,7 @@
 #[path = "tier0/support.rs"]
 mod support;
 use anyhow::{Context, Result, ensure};
-use ferroscript::{
+use offscript::{
     Profile, RuntimeTarget, runtime,
     units::{self, Variant},
 };
@@ -17,9 +17,9 @@ fn main() -> Result<()> {
         Profile::Cli
     };
     let mode = std::env::args().nth(2).unwrap_or_else(|| "cold".into());
-    ferroscript::set_wat_text(false);
+    offscript::set_wat_text(false);
     let engine =
-        Engine::new(&ferroscript::engine_profile(profile)).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        Engine::new(&offscript::engine_profile(profile)).map_err(|e| anyhow::anyhow!("{e:#}"))?;
     let targets = [RuntimeTarget::default()];
     let launched = Instant::now();
     if mode == "ready" {
@@ -50,18 +50,18 @@ fn main() -> Result<()> {
             // Include runtime mapping, entries and realm execution. The default
             // small source exercises all optional engines; STARTUP_SOURCE can
             // select a real page with its host shim.
-            ferroscript::target::on_compiler_thread("startup-page", |_| -> Result<()> {
+            offscript::target::on_compiler_thread("startup-page", |_| -> Result<()> {
                 let prepared = units::runtime_preparation(Variant::Script, Default::default())?;
                 let module = prepared.module(&engine)?;
-                let full = !engine.ferroscript_has_quick_compiler();
+                let full = !engine.offscript_has_quick_compiler();
                 prepared.prepare_tier0_entry(&engine, full)?;
-                let artifact = prepared.compile_lazy_program(&[&source, "__fsDrain();"], &ferroscript::lazy::LazyOptions { tier_threshold: Some(1000), batch_bytes: 1, ..Default::default() })?;
+                let artifact = prepared.compile_lazy_program(&[&source, "__fsDrain();"], &offscript::lazy::LazyOptions { tier_threshold: Some(1000), batch_bytes: 1, ..Default::default() })?;
                 let entry = units::script_module(&engine, &artifact.wasm, full)?;
                 let mut store = wasmtime::Store::new(&engine, support::Host::default());
                 store.set_epoch_deadline(1);
-                ferroscript::configure_gc_heap(&mut store);
+                offscript::configure_gc_heap(&mut store);
                 let (instance, unit) = units::instantiate(&mut store, &support::linker(&engine)?, &module, &entry).map_err(support::error)?;
-                ferroscript::embedding::enable_dynamic(&mut store, instance, Variant::Script, Default::default())?;
+                offscript::embedding::enable_dynamic(&mut store, instance, Variant::Script, Default::default())?;
                 ensure!(unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").map_err(support::error)?.call(&mut store, ()).map_err(support::error)? == 0, "realm execution failed");
                 drop(module);
                 Ok(())

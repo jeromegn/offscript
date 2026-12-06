@@ -29,7 +29,7 @@ def request(base, path, method='GET'):
 
 
 def metrics(base):
-    status, body = request(base, '/__ferroscript/metrics')
+    status, body = request(base, '/__offscript/metrics')
     assert status == 200, (status, body)
     return json.loads(body)
 
@@ -72,7 +72,7 @@ def check_load(result, size):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output',type=Path,default=ROOT/'target/http-features/gateway')
-    parser.add_argument('--server',type=Path,default=ROOT/'target/release/ferroscript-http')
+    parser.add_argument('--server',type=Path,default=ROOT/'target/release/offscript-http')
     parser.add_argument('--deno',default=shutil.which('deno'))
     parser.add_argument('--oha',default=shutil.which('oha'))
     parser.add_argument('--seconds',type=float,default=5)

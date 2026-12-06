@@ -2,7 +2,7 @@
 #[path = "../bench/tier0/counters.rs"]
 mod counters;
 use anyhow::Result;
-use ferroscript::{
+use offscript::{
     timings,
     units::{self, Variant},
 };
@@ -11,7 +11,7 @@ use std::time::Instant;
 
 fn main() -> Result<()> {
     let phase = std::env::args().nth(1).unwrap_or_else(|| "baseline".into());
-    ferroscript::target::on_compiler_thread("baseline-seed", |_| {
+    offscript::target::on_compiler_thread("baseline-seed", |_| {
         units::runtime(Variant::Script, Default::default())?;
         Ok(())
     })?;
@@ -33,7 +33,7 @@ fn main() -> Result<()> {
             s.lock().unwrap().push(elapsed);
         }
     })));
-    let result = ferroscript::target::on_compiler_thread("baseline-cold-worker", |_| {
+    let result = offscript::target::on_compiler_thread("baseline-cold-worker", |_| {
         let (runtime, phases) = timings::capture(|| {
             timings::time("baseline", || {
                 units::runtime(Variant::Script, Default::default())

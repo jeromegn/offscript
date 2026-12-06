@@ -133,11 +133,11 @@ it, and none of them came back. Step 1 removed cliffs 1, 2 (up to 64 keys),
   name moves them (docs/realms.md, "Data offsets").
 
 User-space instructions per loop iteration, minus an empty loop, which
-costs 142 in Ferroscript and 234 in QuickJS-NG's interpreter
+costs 142 in Offscript and 234 in QuickJS-NG's interpreter
 (`bench/objects/run.sh`: 1,000,000 iterations in a function, 8 MiB heap,
 trunk `8084880`):
 
-| Operation | Ferroscript | QuickJS-NG (Bowser build) |
+| Operation | Offscript | QuickJS-NG (Bowser build) |
 | --- | ---: | ---: |
 | `t = o.x`, own, monomorphic | 51 | 79 |
 | `o.x = t`, own, existing | 67 | 71 |
@@ -376,7 +376,7 @@ The many-shapes workload (`bench/objects/shapes.py`: 2,000 literal
 layouts of `id` plus 2 to 8 keys from 200 names, 7,759 shapes, 20,000
 objects kept): **363 bytes per object before, 166 after**, which is what
 each collection copies per object, plus the 781 KB shape table. Re-creating
-the objects 20 times over the kept set (`FERROSCRIPT_TIMINGS=1`, 8 MiB
+the objects 20 times over the kept set (`OFFSCRIPT_TIMINGS=1`, 8 MiB
 initial heap) copies 64.8 MB in 14 collections instead of 126 MB in 17,
 spends 33 instead of 160 ms in the collector and ends with a 24 instead of
 a 48 MB heap; with 60 layouts, within the old limits, every counter is
@@ -614,7 +614,7 @@ arrays' capacity, so a chain of n keys costs O(n) words, and every reader
 bounds its index by the shape's count or the map's size (the field
 installer in `construction.rs` and the add-property site cache read
 `count`; the rest already compared against the map's size).
-`FERROSCRIPT_TIMINGS` reports the shapes and key words at exit.
+`OFFSCRIPT_TIMINGS` reports the shapes and key words at exit.
 
 Measured on release builds of trunk 50c30463 and this branch:
 

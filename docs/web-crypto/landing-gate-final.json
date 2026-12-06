@@ -1,6 +1,6 @@
 {
   "recorded_utc": "2026-11-15T01:46:04.959006+00:00",
-  "ferro_sha256": "6c7938d366fe14a848dc6e6bbc7db95a5e905c209cc4dbc781028464504f7b4d",
+  "offscript_sha256": "6c7938d366fe14a848dc6e6bbc7db95a5e905c209cc4dbc781028464504f7b4d",
   "repetitions": 5,
   "instruction_repetitions": 2,
   "cpus": "2,3",
@@ -238,7 +238,7 @@
     }
   },
   "reference": {
-    "ferro_sha256": "c151dc966510013bed83c348d43ae20fca4d17ae1f2c07d490643cf3f16b8ec8",
+    "offscript_sha256": "c151dc966510013bed83c348d43ae20fca4d17ae1f2c07d490643cf3f16b8ec8",
     "metrics": {
       "minimal": {
         "compile_seconds": 0.29854600000000014,

@@ -9,7 +9,7 @@ import statistics
 import subprocess
 
 p = argparse.ArgumentParser(description=__doc__)
-p.add_argument('--ferro', default='target/test262/ferroscript')
+p.add_argument('--offscript', default='target/test262/offscript')
 p.add_argument('--out', required=True)
 p.add_argument('--repeats', type=int, default=3)
 p.add_argument('--iterations', type=int, default=200000)
@@ -17,8 +17,8 @@ p.add_argument('--cpu', default='16')
 a = p.parse_args()
 root = pathlib.Path(a.out).resolve()
 root.mkdir(parents=True, exist_ok=True)
-env = dict(os.environ, FERROSCRIPT_CACHE_DIR=str(root / 'cache'))
-binary = str(pathlib.Path(a.ferro).resolve())
+env = dict(os.environ, OFFSCRIPT_CACHE_DIR=str(root / 'cache'))
+binary = str(pathlib.Path(a.offscript).resolve())
 cases = {
     'control': 'result = encoder;',
     'literal': 'result = { x: 1 }; checksum += result.x;',

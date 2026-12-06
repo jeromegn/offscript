@@ -8,7 +8,7 @@ The custom-target API constructs standalone modules. Before this interface, a pa
 
 Call `browser::typed::configure_direct(bindings, installer, realm_ops)` before linking typed operations or preparing, compiling or loading Browser code in **each compiler and embedding process**. Registration freezes on first use. Repeating identical registration succeeds. The installer is a separate classic script, compiled into the runtime prelude after any scripts supplied to `page::configure_bindings`. Keep existing text shims there. Register typed shims in the new installer.
 
-Define each operation on the Wasmtime linker under `typed::IMPORT_MODULE` (`ferroscript:page-host/v1`) and its declared name. Use the normal page compilation, linkage and start sequence. Assign the root policy key with `embedding::set_realm_id` before starting the runtime if installation itself needs that key. The runtime runs the installer before author code in each fresh Store and in every `embedding::create_realm`. Use that creation path for an initial blank frame. Workers get their own Store, linker imports and host state. The declaration, its order, ABI version, per-operation realm flags and installer bytes participate in the Browser runtime and code-cache identities.
+Define each operation on the Wasmtime linker under `typed::IMPORT_MODULE` (`offscript:page-host/v1`) and its declared name. Use the normal page compilation, linkage and start sequence. Assign the root policy key with `embedding::set_realm_id` before starting the runtime if installation itself needs that key. The runtime runs the installer before author code in each fresh Store and in every `embedding::create_realm`. Use that creation path for an initial blank frame. Workers get their own Store, linker imports and host state. The declaration, its order, ABI version, per-operation realm flags and installer bytes participate in the Browser runtime and code-cache identities.
 
 Inside the installer, `__pageHost_NAME(a, b)` is a compiler intrinsic. Use the exact declared number of positional arguments. Names consist of ASCII letters, digits and underscores. Reserve the `__pageHost_` prefix in the installer and use direct calls. No global, lexical function object or operations table is created. There is nothing for the installer to delete. The grant belongs to this compilation position. Author scripts, eval, function constructors and separately linked units use ordinary JavaScript identifier lookup, even for identical source. The installer chooses which public methods and validation to expose. Replacing an exposed method only changes calls through that public property. A reference to the original method retains its compiled import.
 
@@ -53,7 +53,7 @@ The descriptor contains the code-unit count, with bit 30 set for Latin-1 array b
 The Wasm result is `anyref`. For a fresh result, `Strings::latin1` or `utf16_le` copies into the final packed array. For a repeated result, create the complete immutable guest string once with `strings.cache(&mut store, runtime, ShortText::Latin1(bytes))?` or the UTF-16 equivalent. Keep the resulting `OwnedRooted<AnyRef>` with that Store. Release it on cache eviction or teardown. The engine keeps no unbounded intern table. The example assumes `PageState` holds the runtime memory handle and one precreated string for the common title value.
 
 ```rust
-use ferroscript::browser::typed;
+use offscript::browser::typed;
 use wasmtime::{ArrayRef, Caller, Rooted};
 
 fn attribute(
@@ -87,7 +87,7 @@ The fast closure can consult captured host state. It receives no Store access, c
 This table represents a host's per-realm access decision. An absent node denies access, a node with no title reports missing, and an unhandled name or long value requests the existing text path. The example stores Latin-1 values. A UTF-16 host uses `ShortText::Utf16Le` and `Strings::utf16_le` for its value bytes.
 
 ```rust
-use ferroscript::browser::typed::{self, Binding, CallingRealm, Scalar::*, ShortText};
+use offscript::browser::typed::{self, Binding, CallingRealm, Scalar::*, ShortText};
 use std::{collections::HashMap, sync::Arc};
 use wasmtime::Linker;
 
@@ -122,7 +122,7 @@ fn register<T: 'static>(linker: &mut Linker<T>, titles: Arc<Titles>) -> wasmtime
             Some(status)
         },
         move |c, realm, h, [arg]| {
-            let rt = c.ferroscript_instance();
+            let rt = c.offscript_instance();
             let title = match arg {
                 typed::TextArgument::Name(id) => id == 0,
                 _ => {
@@ -193,7 +193,7 @@ Numeric Rust locals have no GC lifetime. Guest locals and Wasm operands are trac
 In this example `Documents::revisions` and `snapshot` look up a handle in the supplied realm. They return `None` when the caller lacks access or the node no longer exists. The registry is shared, while each worker Store has its own runtime instance and typed imports.
 
 ```rust
-use ferroscript::browser::typed::{self, Binding, CallingRealm, Scalar::*};
+use offscript::browser::typed::{self, Binding, CallingRealm, Scalar::*};
 use std::sync::Arc;
 use wasmtime::Linker;
 
@@ -246,7 +246,7 @@ globalThis.visitNode = function (handle, visit) {
 
 ## String crossing measurements against 539739ec
 
-User-mode instructions per operation on one pinned Ryzen 9 7950X core, median of three warm 8,192-call runs. Each cell gives the whole call and the excess over its own JavaScript control in parentheses. The same fixture selects the integration ABI with `FERRO_TEXT_BEFORE=1` and the packed ABI by default. `FERROSCRIPT_TIER_THRESHOLD=inf` keeps the caller interpreted and `2` promotes it. The trusted installer is compiled in both runs. Each string result is consumed for length, or tested for null. The fresh rows alternate two distinct payloads to force a miss every call. Repeated rows keep the same bytes. The old five-unit hit uses an owned root cached by the embedder. The old 256-unit repeat uses its ordinary packed-array allocator.
+User-mode instructions per operation on one pinned Ryzen 9 7950X core, median of three warm 8,192-call runs. Each cell gives the whole call and the excess over its own JavaScript control in parentheses. The same fixture selects the integration ABI with `OFFSCRIPT_TEXT_BEFORE=1` and the packed ABI by default. `OFFSCRIPT_TIER_THRESHOLD=inf` keeps the caller interpreted and `2` promotes it. The trusted installer is compiled in both runs. Each string result is consumed for length, or tested for null. The fresh rows alternate two distinct payloads to force a miss every call. Repeated rows keep the same bytes. The old five-unit hit uses an owned root cached by the embedder. The old 256-unit repeat uses its ordinary packed-array allocator.
 
 | Operation | Interpreter before | Interpreter after | Promoted before | Promoted after |
 | --- | ---: | ---: | ---: | ---: |
@@ -332,7 +332,7 @@ Returning eight ordinary numeric words for every reply cost 498 promoted instruc
 
 The original integration-head binary on this host took 1,218 promoted instructions for its historical literal getter, 1,802 for its flat-name getter and 2,089 for its fresh five-byte getter. The old registrations in the expanded fixture reproduced all three totals. The expanded rows above use a separate host fixture to exercise both encodings, a null, arbitrary lengths and an explicit status.
 
-To reproduce the PMU rows, build the library tests with `scripts/agent-cargo.sh test --lib --no-run`. Run the resulting library test executable with `--exact realms::tests::browser_typed_bindings --nocapture`, `FERRO_TYPED_CHILD=1`, `FERRO_TYPED_BENCH=1`, `RUST_MIN_STACK=8388608`, `FERROSCRIPT_RETIRE_PROBE_FULL_ENGINE=1` and the chosen tier threshold. Pin the process to one core and give each configuration a separate `FERROSCRIPT_CACHE_DIR`. The optional `FERRO_TYPED_TRACE=1 FERRO_STRING_TRACE=1` marker supplies the next Wasm entry addresses and operation name to the debugger.
+To reproduce the PMU rows, build the library tests with `scripts/agent-cargo.sh test --lib --no-run`. Run the resulting library test executable with `--exact realms::tests::browser_typed_bindings --nocapture`, `OFFSCRIPT_TYPED_CHILD=1`, `OFFSCRIPT_TYPED_BENCH=1`, `RUST_MIN_STACK=8388608`, `OFFSCRIPT_RETIRE_PROBE_FULL_ENGINE=1` and the chosen tier threshold. Pin the process to one core and give each configuration a separate `OFFSCRIPT_CACHE_DIR`. The optional `OFFSCRIPT_TYPED_TRACE=1 OFFSCRIPT_STRING_TRACE=1` marker supplies the next Wasm entry addresses and operation name to the debugger.
 
 ### Performance targets
 
@@ -355,7 +355,7 @@ Three alternating warm starts for each binary used core 2 and the full-engine st
 | Browser window Wasm bytes | 2,171,811 | 2,171,811 |
 | Serialized native runtime bytes | 15,097,080 | 15,097,080 |
 
-The gate compared the supplied `cand-539739ec-ferroscript` with the branch build. 53 of 54 checks passed. The empty Browser Wasm and serialized native runtime both matched byte for byte. Startup retired 80 fewer instructions at the median and added the same 864 KiB of anonymous RSS. The installed CLI grew by 27,424 bytes on disk.
+The gate compared the supplied `cand-539739ec-offscript` with the branch build. 53 of 54 checks passed. The empty Browser Wasm and serialized native runtime both matched byte for byte. Startup retired 80 fewer instructions at the median and added the same 864 KiB of anonymous RSS. The installed CLI grew by 27,424 bytes on disk.
 
 | Zoo workload | Best score, before → after | Instructions, before → after | Wasm SHA-256 match |
 | --- | ---: | ---: | --- |
@@ -402,7 +402,7 @@ Each additional numeric argument costs roughly 15–19 instructions in these dra
 | Handle → two I32s | 11,334 | 10,566 | 10,645 |
 | Handle → seven fields | 15,689 | 14,921 | 15,002 |
 
-The two tables use the pinned-core PMU procedure described below. The library fixture is `realms::tests::browser_typed_bindings`. Set `FERRO_TYPED_CHILD=1` for one configured runtime per process. Two independent processes at each threshold reproduced every cell in both tables. The promoted driver recorded 69 installations. Setting `FERRO_TYPED_LEGACY=1` selects the old ABI in the expanded fixture.
+The two tables use the pinned-core PMU procedure described below. The library fixture is `realms::tests::browser_typed_bindings`. Set `OFFSCRIPT_TYPED_CHILD=1` for one configured runtime per process. Two independent processes at each threshold reproduced every cell in both tables. The promoted driver recorded 69 installations. Setting `OFFSCRIPT_TYPED_LEGACY=1` selects the old ABI in the expanded fixture.
 
 ### What the revision pair cost
 
@@ -472,11 +472,11 @@ The fixture uses handle 17. The getter reads the literal `title`, returns `value
 | Pair | 1,044 | 264 | 333 |
 | Seven fields | 1,561 | 767 | 836 |
 
-The Linux probe counts retired user instructions on one pinned thread on an AMD Ryzen 9 7950X. It warms each method, takes the median of three 8,192-call batches and divides by 8,192. Two independent processes at each tier produced the same integer counts. The interpreter disables promotion. The promoted run waits for background compilation and observed 19 installations. The eager run directly compiles the JS driver. Each uses the same native installer, module-wide inlining and a 1 MiB initial GC heap. Rust uses the repository’s optimized agent profile with debug assertions enabled. To reproduce, run the `realms::tests::browser_typed_bindings` library test with `--exact --nocapture`, `FERRO_TYPED_BENCH=1`, `FERROSCRIPT_RETIRE_PROBE_FULL_ENGINE=1` and `RUST_MIN_STACK=8388608`. Set `FERROSCRIPT_TIER_THRESHOLD` to `inf`, `2`, or leave it unset, respectively. `FERRO_TYPED_STOCK=1` selects ordinary linker registration in the fixture.
+The Linux probe counts retired user instructions on one pinned thread on an AMD Ryzen 9 7950X. It warms each method, takes the median of three 8,192-call batches and divides by 8,192. Two independent processes at each tier produced the same integer counts. The interpreter disables promotion. The promoted run waits for background compilation and observed 19 installations. The eager run directly compiles the JS driver. Each uses the same native installer, module-wide inlining and a 1 MiB initial GC heap. Rust uses the repository’s optimized agent profile with debug assertions enabled. To reproduce, run the `realms::tests::browser_typed_bindings` library test with `--exact --nocapture`, `OFFSCRIPT_TYPED_BENCH=1`, `OFFSCRIPT_RETIRE_PROBE_FULL_ENGINE=1` and `RUST_MIN_STACK=8388608`. Set `OFFSCRIPT_TIER_THRESHOLD` to `inf`, `2`, or leave it unset, respectively. `OFFSCRIPT_TYPED_STOCK=1` selects ordinary linker registration in the fixture.
 
 ### The original 275-instruction crossing
 
-A separate GDB run single-stepped a taken iteration of the same warm native loops. Its dynamic path lengths matched the PMU counts. The [x86-64 instruction transcript](typed-bindings-x86.txt) lists every executed instruction between the Wasm import call and its return, in order, for each registration below. It also lists both JavaScript facades and both raw Wasm controls. `FERRO_TYPED_TRACE=1` enables the test-only `typed_trace_entry` marker before warm-up. Its arguments are the array of Wasm entry addresses, entry count, label pointer and label length. `FERROSCRIPT_PERF_MAP=1` supplies the guest symbol map.
+A separate GDB run single-stepped a taken iteration of the same warm native loops. Its dynamic path lengths matched the PMU counts. The [x86-64 instruction transcript](typed-bindings-x86.txt) lists every executed instruction between the Wasm import call and its return, in order, for each registration below. It also lists both JavaScript facades and both raw Wasm controls. `OFFSCRIPT_TYPED_TRACE=1` enables the test-only `typed_trace_entry` marker before warm-up. Its arguments are the array of Wasm entry addresses, entry count, label pointer and label length. `OFFSCRIPT_PERF_MAP=1` supplies the guest symbol map.
 
 | Registration and successful Rust work | Complete raw Wasm loop | Import call through return, inclusive |
 | --- | ---: | ---: |
@@ -506,9 +506,9 @@ In the four identity callbacks, LLVM folded the embedder expression into result 
 
 These are exclusive instruction counts. The trampoline saves the exiting FP and PC, spills the i64 to one stack `ValRaw`, calls the Rust array entry, checks its boolean status and loads the i32. In the transcript, B06 at offset 0x7a saves the LIFO root watermark, B07 retrieves the instance, and B14 writes the Store and instance fields for the Caller before calling the embedder. On return B20 compares the LIFO watermark at 0x10e and branches past the drop path. B22 packages the success status and B23 skips TLS trap recording. The successful numeric callback added zero roots and executed zero root drops. `AutoAssertNoGc::disabled` still enters and exits the guard in this Rust profile. Argument and result marshalling each spend 12 instructions inside those two collector calls. Rust panic catching uses an exception table. The success trace includes its ordinary frame and result handling, with zero instructions in the unwinder or TLS trap-recording branch. The raw import’s caller itself executes 13 instructions per iteration versus four for Wasm identity. Hence the earlier estimate of 275 equals 266 inside the crossing plus nine extra in its driver.
 
-**Attribution.** The array ABI, FP/PC stores, Caller creation, LIFO scope, debug guards, panic protection and canonical result handling come from Wasmtime 50.0.0. The 24 instructions inside the guard callees execute Ferroscript’s vendored mark-compact collector implementation of Wasmtime’s counter operations. No weak-table tracing, root census or Browser policy lookup ran. The benchmark build compiles out host call hooks. The success path in that build executed zero hook instructions and zero epoch/fuel checks inside the import. Wasm function-entry stack-limit checks and enabled guest loop/entry interruption checks belong to guest code. A fresh host-to-Wasm stack-limit setup is needed when the host re-enters Wasm.
+**Attribution.** The array ABI, FP/PC stores, Caller creation, LIFO scope, debug guards, panic protection and canonical result handling come from Wasmtime 50.0.0. The 24 instructions inside the guard callees execute Offscript’s vendored mark-compact collector implementation of Wasmtime’s counter operations. No weak-table tracing, root census or Browser policy lookup ran. The benchmark build compiles out host call hooks. The success path in that build executed zero hook instructions and zero epoch/fuel checks inside the import. Wasm function-entry stack-limit checks and enabled guest loop/entry interruption checks belong to guest code. A fresh host-to-Wasm stack-limit setup is needed when the host re-enters Wasm.
 
-**The other 64 instructions.** The JS loop, global lookup, public-method dispatch and arithmetic were identical in the two native traces. Outside the stock trampoline, the trusted count facade retired 90 instructions and the JS control facade retired 17. The difference is 73. Subtract the nine extra instructions already charged to the raw driver to recover 64. The transcript lists all 90 and all 17. They cover frame and depth bookkeeping, the numeric tag test and extraction, the f64-to-safe-handle range and round-trip checks, loading and calling the declared import, converting the i32 result through f64 back into a tagged JS number, and frame restoration. The small-integer tag and its tests are Ferroscript’s vendored GC representation. The checked ABI conversions and choice of import come from the Browser installer compiler.
+**The other 64 instructions.** The JS loop, global lookup, public-method dispatch and arithmetic were identical in the two native traces. Outside the stock trampoline, the trusted count facade retired 90 instructions and the JS control facade retired 17. The difference is 73. Subtract the nine extra instructions already charged to the raw driver to recover 64. The transcript lists all 90 and all 17. They cover frame and depth bookkeeping, the numeric tag test and extraction, the f64-to-safe-handle range and round-trip checks, loading and calling the declared import, converting the i32 result through f64 back into a tagged JS number, and frame restoration. The small-integer tag and its tests are Offscript’s vendored GC representation. The checked ABI conversions and choice of import come from the Browser installer compiler.
 
 | Executed instructions in the trusted JS facade | Original | Revised |
 | --- | ---: | ---: |
@@ -536,7 +536,7 @@ The string and tuple imports use ordinary Wasmtime registration. The updated nat
 
 With no typed declarations the Browser Wasm was byte-identical at `fcc418b8` and after the change, **2,127,910 bytes** (SHA-256 `aeb8585522e57c98e08000ebcd771ab4ed1f25350097f66081d0a0280b875d9b`). The configured fixture, including its eight declarations and entire JavaScript correctness and benchmark installer, was 2,136,300 bytes (+8,390). The serialized native Browser runtime also matched byte for byte at 14,821,920 bytes. The configured version occupied 14,924,352 bytes (+102,432). The gate’s embedding/compiler CLI binary grew by 52,840 bytes on disk.
 
-Three alternating, warm-cache process starts on core 2 measured instantiation, dynamic linking setup, runtime start and page initialization. Compiler work, linker registration and Store construction precede the counter. The startup probe uses `FERROSCRIPT_RETIRE_PROBE_FULL_ENGINE=1` and `FERRO_PAGE_START_PROBE=1` in the `realms::tests::browser_json_member_lookup_for_wasm_metadata` library test.
+Three alternating, warm-cache process starts on core 2 measured instantiation, dynamic linking setup, runtime start and page initialization. Compiler work, linker registration and Store construction precede the counter. The startup probe uses `OFFSCRIPT_RETIRE_PROBE_FULL_ENGINE=1` and `OFFSCRIPT_PAGE_START_PROBE=1` in the `realms::tests::browser_json_member_lookup_for_wasm_metadata` library test.
 
 | No typed declarations | Before | After |
 | --- | ---: | ---: |

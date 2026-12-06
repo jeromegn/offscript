@@ -13,18 +13,18 @@ changed from 2/80 to 76/80 passes. The four remaining variants fail in the
 compiler with the same `unknown label: $loop-1` error on both binaries; they
 are not counted as helper passes. The two baseline passes expected a
 TypeError and could pass even with the method absent. Reports:
-`/data/ferro-test262-iterator-every-baseline` and
-`/data/ferro-test262-iterator-every-candidate`.
+`/data/offscript-test262-iterator-every-baseline` and
+`/data/offscript-test262-iterator-every-candidate`.
 When tested separately on the combined implementation after the yield-star
 continuation fix, those four variants all passed; the matched four-case
 baseline had four compiler failures. Reports:
-`/data/ferro-every-baseline-compiler-cases` and
-`/data/ferro-every-combined-compiler-cases`. The full 80-variant selection was
+`/data/offscript-every-baseline-compiler-cases` and
+`/data/offscript-every-combined-compiler-cases`. The full 80-variant selection was
 not rerun on the combined binary.
 The combined fixed 559-variant stratified sample improved from 437 to 439
 passes: only the two `every/prop-desc.js` variants changed status. This is not
 an overall conformance rate. Report:
-`/data/ferro-every-integrated-sample-559`.
+`/data/offscript-every-integrated-sample-559`.
 
 The implementation caches the shared intrinsic at runtime initialization,
 which replaces the earlier equivalent temporary Array iterator lookup in the

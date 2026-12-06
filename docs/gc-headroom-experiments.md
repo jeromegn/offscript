@@ -107,7 +107,7 @@ so it was not built.
 
 ## Pauses
 
-Each pause, native units (`FERROSCRIPT_GC_LOG=2`):
+Each pause, native units (`OFFSCRIPT_GC_LOG=2`):
 
 | Workload | Pauses | p50 | p99 | Longest | Over 8 ms |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -124,7 +124,7 @@ Each pause, native units (`FERROSCRIPT_GC_LOG=2`):
 
 Minor collections stay under 3.3 ms everywhere. A full collection pauses
 for 0.5 to 0.9 ms per megabyte alive, so only heaps with more than about
-10 MB alive pause for longer than 8 ms. `FERROSCRIPT_GC_INCREMENTAL=1`
+10 MB alive pause for longer than 8 ms. `OFFSCRIPT_GC_INCREMENTAL=1`
 halves splay's longest pause (51.8 → 24.1 ms, GC time +18%) and does
 nothing for octane-typescript: its long pauses are the full collections a
 growing heap runs before each growth, which never mark incrementally.
@@ -139,8 +139,8 @@ longest one, which runs at the final size.
 The collector can instead stop the nursery when a heap grows and survival
 is high, then sweep with incremental marking (`resize_space`, incremental
 only, old space of at least 16 MiB). Lowering the survival threshold from
-75% to 40% (`FERROSCRIPT_GC_SURVIVAL_LIMIT=40`) with
-`FERROSCRIPT_GC_INCREMENTAL=1` makes it apply to more heaps. Best of three
+75% to 40% (`OFFSCRIPT_GC_SURVIVAL_LIMIT=40`) with
+`OFFSCRIPT_GC_INCREMENTAL=1` makes it apply to more heaps. Best of three
 runs:
 
 | Workload | Run | GC time | Longest pause | Peak RSS |

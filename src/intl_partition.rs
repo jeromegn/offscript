@@ -12,8 +12,8 @@ use wasm_encoder::{
 };
 use wasmparser::{ExternalKind, Operator, Parser, Payload, TypeRef};
 
-pub(crate) const COMMON_IMPORT: &str = "ferroscript:intl-common";
-pub(crate) const LATE_IMPORT: &str = "ferroscript:intl-late";
+pub(crate) const COMMON_IMPORT: &str = "offscript:intl-common";
+pub(crate) const LATE_IMPORT: &str = "offscript:intl-late";
 pub(crate) const DISPATCH: &str = "fs_intl_call";
 pub(crate) const CALLS: [&str; 11] = [
     "fs_intl_locale_basic",
@@ -50,7 +50,7 @@ pub(crate) const IO: [&str; 4] = [
 
 const COMMON: u8 = 0;
 const UNREACHABLE: u8 = u8::MAX;
-pub(crate) const MEMORY_EXPORT: &str = "ferroscript.intl.memory";
+pub(crate) const MEMORY_EXPORT: &str = "offscript.intl.memory";
 
 pub(crate) type Parts = u16;
 pub(crate) const ALL: Parts = (1 << CALLS.len()) - 2;

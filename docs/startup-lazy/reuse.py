@@ -12,7 +12,7 @@ for name in a.programs.split(','):
   key=name+'-'+mode
   for n in [1,8]:
    for cache in [0,1]:
-    env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(ROOT/'target/startup-lazy/cache/final-control'/key),'STARTUP_REPEAT':str(n),'STARTUP_REUSE_ENGINE':'1'}
+    env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(ROOT/'target/startup-lazy/cache/final-control'/key),'STARTUP_REPEAT':str(n),'STARTUP_REUSE_ENGINE':'1'}
     if cache:env['STARTUP_REUSE_MODULES']='1'
     cmd=[str(binary),'run',*(['--tiered'] if mode=='tiered' else []),str(PROGRAMS[name])]
     jobkey=f'{key}/N{n}-cache{cache}';jobs.append((jobkey,cmd,env));x['rows'][jobkey]={'time':[],'perf':[],'rss':[]}

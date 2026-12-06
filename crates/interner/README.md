@@ -1,4 +1,4 @@
-# Ferroscript compiler interner
+# Offscript compiler interner
 
 Engine-owned `Sym`, `Interner` and string-formatting traits, shared by JAWSM,
 the Oxc lowering adapter, and the remaining compatibility AST/parser.

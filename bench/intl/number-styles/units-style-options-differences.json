@@ -19,7 +19,7 @@
       "2,00 USD",
       "1 000 000,00 USD"
     ],
-    "ferro_formats": [
+    "offscript_formats": [
       "(1 000 000,00 US$)",
       "(1234,57 US$)",
       "(0,00 US$)",
@@ -58,7 +58,7 @@
         "value": ")"
       }
     ],
-    "ferro_parts": [
+    "offscript_parts": [
       {
         "type": "literal",
         "value": "("
@@ -109,7 +109,7 @@
       "2,00 USD",
       "1 000 000,00 USD"
     ],
-    "ferro_formats": [
+    "offscript_formats": [
       "(1 000 000,00 US$)",
       "(1234,57 US$)",
       "(0,00 US$)",
@@ -148,7 +148,7 @@
         "value": ")"
       }
     ],
-    "ferro_parts": [
+    "offscript_parts": [
       {
         "type": "literal",
         "value": "("
@@ -199,7 +199,7 @@
       "2E0 USD",
       "1E6 USD"
     ],
-    "ferro_formats": [
+    "offscript_formats": [
       "(1E6 US$)",
       "(1,235E3 US$)",
       "(0E0 US$)",
@@ -246,7 +246,7 @@
         "value": ")"
       }
     ],
-    "ferro_parts": [
+    "offscript_parts": [
       {
         "type": "literal",
         "value": "("
@@ -305,7 +305,7 @@
       "2E0 USD",
       "1E6 USD"
     ],
-    "ferro_formats": [
+    "offscript_formats": [
       "(1E6 US$)",
       "(1,235E3 US$)",
       "(0E0 US$)",
@@ -352,7 +352,7 @@
         "value": ")"
       }
     ],
-    "ferro_parts": [
+    "offscript_parts": [
       {
         "type": "literal",
         "value": "("
@@ -411,7 +411,7 @@
       "2E0 USD",
       "1E6 USD"
     ],
-    "ferro_formats": [
+    "offscript_formats": [
       "(1E6 US$)",
       "(1,235E3 US$)",
       "(0E0 US$)",
@@ -458,7 +458,7 @@
         "value": ")"
       }
     ],
-    "ferro_parts": [
+    "offscript_parts": [
       {
         "type": "literal",
         "value": "("
@@ -517,7 +517,7 @@
       "2E0 USD",
       "1E6 USD"
     ],
-    "ferro_formats": [
+    "offscript_formats": [
       "(1E6 US$)",
       "(1,235E3 US$)",
       "(0E0 US$)",
@@ -564,7 +564,7 @@
         "value": ")"
       }
     ],
-    "ferro_parts": [
+    "offscript_parts": [
       {
         "type": "literal",
         "value": "("
@@ -623,7 +623,7 @@
       "2 USD",
       "1 mln USD"
     ],
-    "ferro_formats": [
+    "offscript_formats": [
       "-1 mln US$",
       "-1,2 tys. US$",
       "(0 US$)",
@@ -666,7 +666,7 @@
         "value": "USD"
       }
     ],
-    "ferro_parts": [
+    "offscript_parts": [
       {
         "type": "minusSign",
         "value": "-"
@@ -721,7 +721,7 @@
       "2 USD",
       "1 mln USD"
     ],
-    "ferro_formats": [
+    "offscript_formats": [
       "-1 mln US$",
       "-1,2 tys. US$",
       "(0 US$)",
@@ -764,7 +764,7 @@
         "value": "USD"
       }
     ],
-    "ferro_parts": [
+    "offscript_parts": [
       {
         "type": "minusSign",
         "value": "-"
@@ -818,7 +818,7 @@
       "متران",
       "١ مليون متر"
     ],
-    "ferro_formats": [
+    "offscript_formats": [
       "؜-١ مليون متر",
       "؜-١٫٢ ألف متر",
       "؜-٠ متر",
@@ -865,7 +865,7 @@
         "value": "مترًا"
       }
     ],
-    "ferro_parts": [
+    "offscript_parts": [
       {
         "type": "literal",
         "value": "؜"
@@ -923,7 +923,7 @@
       "متران",
       "١ مليون متر"
     ],
-    "ferro_formats": [
+    "offscript_formats": [
       "؜-١ مليون متر",
       "؜-١٫٢ ألف متر",
       "؜-٠ متر",
@@ -970,7 +970,7 @@
         "value": "مترًا"
       }
     ],
-    "ferro_parts": [
+    "offscript_parts": [
       {
         "type": "literal",
         "value": "؜"
@@ -1028,7 +1028,7 @@
       "٢ متر",
       "١ مليون متر"
     ],
-    "ferro_formats": [
+    "offscript_formats": [
       "؜-١ مليون متر",
       "؜-١٫٢ ألف متر",
       "؜-٠ متر",
@@ -1075,7 +1075,7 @@
         "value": "مترًا"
       }
     ],
-    "ferro_parts": [
+    "offscript_parts": [
       {
         "type": "literal",
         "value": "؜"
@@ -1133,7 +1133,7 @@
       "٢ متر",
       "١ مليون متر"
     ],
-    "ferro_formats": [
+    "offscript_formats": [
       "؜-١ مليون متر",
       "؜-١٫٢ ألف متر",
       "؜-٠ متر",
@@ -1180,7 +1180,7 @@
         "value": "مترًا"
       }
     ],
-    "ferro_parts": [
+    "offscript_parts": [
       {
         "type": "literal",
         "value": "؜"

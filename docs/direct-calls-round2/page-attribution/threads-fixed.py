@@ -3,7 +3,7 @@ import subprocess,os,pathlib,time,signal
 R=pathlib.Path(os.environ.get("PAGE_PROBE_ROOT", str(pathlib.Path(__file__).resolve().parent))).resolve()
 for name,b in [('fixed','fixed')]:
  pidfile=R/'logs'/f'{name}-stop.pid';pidfile.unlink(missing_ok=True)
- env=os.environ.copy();env.update(FERROSCRIPT_CACHE_DIR=next(r['cache'] for r in __import__('json').load(open(R/'final/page-baseline-before-after.json'))['runs'] if r['label']=='after'),FERROSCRIPT_TIER_DETERMINISTIC='1',LD_PRELOAD=str(R/'phases.so'),PHASE_GUEST_STOP=str(pidfile))
+ env=os.environ.copy();env.update(OFFSCRIPT_CACHE_DIR=next(r['cache'] for r in __import__('json').load(open(R/'final/page-baseline-before-after.json'))['runs'] if r['label']=='after'),OFFSCRIPT_TIER_DETERMINISTIC='1',LD_PRELOAD=str(R/'phases.so'),PHASE_GUEST_STOP=str(pidfile))
  with (R/'logs'/f'{name}-attach-output.log').open('w') as f:
   p=subprocess.Popen(['timeout','30','taskset','-c','14',str(R/'final/bin/after'),'run','--tiered','/data/ferro-agents/shared-bench/page.js'],env=env,stdout=f,stderr=subprocess.STDOUT)
   try:

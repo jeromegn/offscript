@@ -7,6 +7,6 @@ node='/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node'
 with tempfile.TemporaryDirectory(dir=root/'target',prefix='intl-dict-') as tmp:
  path=pathlib.Path(tmp)/'probe.js';path.write_text(source)
  expected=subprocess.run([node,'-e','global.print=console.log;require('+json.dumps(str(path))+')'],capture_output=True,text=True,check=True).stdout
- actual=subprocess.run([str(root/'target/test262/ferroscript'),'run',str(path)],capture_output=True,text=True,check=True).stdout
- assert actual==expected,{'node':expected,'ferro':actual}
+ actual=subprocess.run([str(root/'target/test262/offscript'),'run',str(path)],capture_output=True,text=True,check=True).stdout
+ assert actual==expected,{'node':expected,'offscript':actual}
  print(actual,end='')

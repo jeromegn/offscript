@@ -63,7 +63,7 @@ impl FuncRefTable {
         })
     }
 
-    /// Ferroscript: the addresses of every `VMFuncRef` this table has
+    /// Offscript: the addresses of every `VMFuncRef` this table has
     /// interned. Entries are never removed, so this is every function
     /// reference the GC heap has ever held.
     pub fn interned_addresses(&self) -> impl Iterator<Item = usize> + '_ {

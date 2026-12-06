@@ -6,7 +6,7 @@ fn main() -> Result<()> {
     // The guest runs on the thread that calls into it; the main thread's stack
     // is the process limit, so use one with the stack Wasmtime's limit assumes
     // (docs/stack-overflow.md).
-    ferroscript::with_guest_stack(run)
+    offscript::with_guest_stack(run)
 }
 
 fn run() -> Result<()> {
@@ -14,7 +14,7 @@ fn run() -> Result<()> {
     let mut input = PathBuf::from(args.next().context(
         "usage: js [--no-bindings] [--no-numbers] [--no-additions] [--no-lookups] [--no-forwarding] [--no-constants] [--no-empty-args] [--no-strings] [--no-call-table] [--compile-only] [--web-fetch-browser-rules] input.js [artifact-directory]",
     )?);
-    let mut options = ferroscript::JavascriptOptions::default();
+    let mut options = offscript::JavascriptOptions::default();
     let mut compile_only = false;
     while input.as_os_str() == "--no-bindings"
         || input.as_os_str() == "--no-numbers"
@@ -71,13 +71,13 @@ fn run() -> Result<()> {
             args.next().is_none(),
             "usage: js --run-wasm-gc-heap BYTES module.wasm"
         );
-        let mut config = ferroscript::runtime_config();
+        let mut config = offscript::runtime_config();
         config.gc_heap_initial_size(bytes);
         let engine =
             wasmtime::Engine::new(&config).map_err(|error| anyhow::anyhow!("{error:#}"))?;
         let module = wasmtime::Module::from_file(&engine, path)
             .map_err(|error| anyhow::anyhow!("{error:#}"))?;
-        print!("{}", ferroscript::execute_javascript_module(&module)?);
+        print!("{}", offscript::execute_javascript_module(&module)?);
         return Ok(());
     }
     if input.as_os_str() == "--run-wasm-inlining" || input.as_os_str() == "--inspect-wasm-inlining"
@@ -100,7 +100,7 @@ fn run() -> Result<()> {
         );
         let inspect = input.as_os_str() == "--inspect-wasm-inlining";
         let rss_before = inspect.then(resident_kib).flatten();
-        let mut config = ferroscript::runtime_config();
+        let mut config = offscript::runtime_config();
         config.compiler_inlining(inlining);
         let engine =
             wasmtime::Engine::new(&config).map_err(|error| anyhow::anyhow!("{error:#}"))?;
@@ -110,7 +110,7 @@ fn run() -> Result<()> {
         let compile_ms = start.elapsed().as_secs_f64() * 1000.0;
         let rss_compiled = inspect.then(resident_kib).flatten();
         let start = std::time::Instant::now();
-        let stdout = ferroscript::execute_javascript_module(&module)?;
+        let stdout = offscript::execute_javascript_module(&module)?;
         let execute_ms = start.elapsed().as_secs_f64() * 1000.0;
         if inspect {
             let rss_after_store_drop = resident_kib();
@@ -139,9 +139,9 @@ fn run() -> Result<()> {
         if input.as_os_str() == "--run-wasm-metered" {
             // Diagnostic execution uses the existing 100-million-fuel limit.
             // Guest-timed benchmarks must continue to use --run-wasm.
-            print!("{}", ferroscript::execute(&wasm)?.stdout);
+            print!("{}", offscript::execute(&wasm)?.stdout);
         } else {
-            print!("{}", ferroscript::execute_javascript(&wasm)?);
+            print!("{}", offscript::execute_javascript(&wasm)?);
         }
         return Ok(());
     }
@@ -155,7 +155,7 @@ fn run() -> Result<()> {
         "--compile-only requires an artifact directory"
     );
     let source = fs::read_to_string(&input)?;
-    let artifact = ferroscript::compile_javascript_with_options(&source, options)?;
+    let artifact = offscript::compile_javascript_with_options(&source, options)?;
     if let Some(output) = output {
         fs::create_dir_all(&output)?;
         fs::write(output.join("input.js"), &source)?;
@@ -163,7 +163,7 @@ fn run() -> Result<()> {
         fs::write(output.join("program.wasm"), &artifact.wasm)?;
     }
     if !compile_only {
-        print!("{}", ferroscript::execute_javascript(&artifact.wasm)?);
+        print!("{}", offscript::execute_javascript(&artifact.wasm)?);
     }
     Ok(())
 }

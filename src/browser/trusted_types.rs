@@ -257,7 +257,7 @@ pub(super) fn install(m: &mut WatModule) -> Result<()> {
            global.get $br_memory local.get $n global.get $bp_tt_buffer local.get $sn call $bp_tt_host_authorize_trusted_staged
          else global.get $br_memory local.get $n call $bp_tt_host_authorize_trusted_sink end
          if {bad} end
-         global.get $br_memory local.get $n global.get $br_memory i32.const 65536 i32.add i32.const 65536 call $bp_host___ferroDocument local.set $n
+         global.get $br_memory local.get $n global.get $br_memory i32.const 65536 i32.add i32.const 65536 call $bp_host___offscriptDocument local.set $n
          local.get $n i32.const 65536 i32.gt_u if {bad} end
          global.get $br_memory i32.const 65536 i32.add local.get $n call $br_decode",argument(0),argument(1)));
     let meta = super::data(m, "meta");
@@ -277,14 +277,14 @@ pub(super) fn install(m: &mut WatModule) -> Result<()> {
          if {} call $bp_tt_text local.set $n end
          i64.const 0 global.get $bp_tt_buffer local.get $n local.get $accept call $bp_tt_host_trusted_script_finish i32.eqz call $new_boolean",argument(1),argument(0)));
     for (name, target) in [
-        ("__ferroTTLength", "bp_tt_length_js"),
-        ("__ferroTTMint", "bp_tt_mint_js"),
-        ("__ferroTTKind", "bp_tt_kind_js"),
-        ("__ferroTTData", "bp_tt_data_js"),
-        ("__ferroTTInstall", "bp_tt_install_js"),
-        ("__ferroTTCall", "bp_tt_call_js"),
-        ("__ferroTTNext", "bp_tt_next_js"),
-        ("__ferroTTFinish", "bp_tt_finish_js"),
+        ("__offscriptTTLength", "bp_tt_length_js"),
+        ("__offscriptTTMint", "bp_tt_mint_js"),
+        ("__offscriptTTKind", "bp_tt_kind_js"),
+        ("__offscriptTTData", "bp_tt_data_js"),
+        ("__offscriptTTInstall", "bp_tt_install_js"),
+        ("__offscriptTTCall", "bp_tt_call_js"),
+        ("__offscriptTTNext", "bp_tt_next_js"),
+        ("__offscriptTTFinish", "bp_tt_finish_js"),
     ] {
         let key = super::data(m, name);
         m.get_function_mut("bp_install")

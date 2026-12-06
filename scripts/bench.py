@@ -1,29 +1,29 @@
 #!/usr/bin/env python3
-"""Benchmark scoreboard: Ferroscript against QuickJS-NG (built like Bowser's) and V8.
+"""Benchmark scoreboard: Offscript against QuickJS-NG (built like Bowser's) and V8.
 
 For every workload under bench/workloads/ it measures, per engine:
 
-  * compile cost (Ferroscript only): the compiler's CPU time, wall time and
+  * compile cost (Offscript only): the compiler's CPU time, wall time and
     peak memory, then Wasmtime's compile time and peak memory for the unit,
-    from FERROSCRIPT_TIMINGS=1;
+    from OFFSCRIPT_TIMINGS=1;
   * start-up: the cost of running the same script with zero iterations,
     which is the script's top-level code plus the workload's setup, and for
-    Ferroscript the runtime load and instantiation with a warm runtime cache;
+    Offscript the runtime load and instantiation with a warm runtime cache;
   * steady state: a fixed number of iterations. User-space instructions come
     from `perf stat -e instructions:u` as the count of the N-iteration run
     minus the 0-iteration run of the same script; wall time is measured inside
     the script around each iteration;
   * peak resident memory (wait4 maxrss of the whole process, and for
-    Ferroscript the run phase's peak from FERROSCRIPT_TIMINGS).
+    Offscript the run phase's peak from OFFSCRIPT_TIMINGS).
 
   scripts/bench.py tools                       build QuickJS-NG, fetch Deno (V8)
   scripts/bench.py list
   scripts/bench.py fetch [WORKLOAD ...]        download and verify sources
   scripts/bench.py try WORKLOAD [--engines ...]   one quick run, for authoring a workload
-  scripts/bench.py run [--engines ferro,qjs,v8] [WORKLOAD ...] [--output FILE]
+  scripts/bench.py run [--engines offscript,qjs,v8] [WORKLOAD ...] [--output FILE]
   scripts/bench.py report FILE [FILE ...]      markdown tables
-  scripts/bench.py compare OLD NEW             changes in a Ferroscript scoreboard
-  scripts/bench.py profile WORKLOAD            perf record of a Ferroscript run
+  scripts/bench.py compare OLD NEW             changes in a Offscript scoreboard
+  scripts/bench.py profile WORKLOAD            perf record of a Offscript run
 
 See bench/README.md for the workload format and the measurement method.
 """
@@ -62,16 +62,16 @@ NODE_SHA256 = 'd28a96af6c38596f6d9d97c0ee531c13d238d757742387d1928de822d959e997'
 HERMES_VERSION = '0.13.0'
 HERMES_URL = f'https://github.com/facebook/hermes/releases/download/v{HERMES_VERSION}/hermes-cli-linux.tar.gz'
 HERMES_SHA256 = 'aead6eb0b8f563bb022354352eae32dad96c933330b6c1941b6db17674ca68ae'
-# Ferroscript: the release build (cargo build --release) when it exists, else the test262-profile build.
-RELEASE_FERRO = ROOT / 'target/release/ferroscript'
-T262_FERRO = ROOT / 'target/test262/ferroscript'
-DEFAULT_FERRO = RELEASE_FERRO if RELEASE_FERRO.exists() else T262_FERRO
+# Offscript: the release build (cargo build --release) when it exists, else the test262-profile build.
+RELEASE_OFFSCRIPT = ROOT / 'target/release/offscript'
+T262_OFFSCRIPT = ROOT / 'target/test262/offscript'
+DEFAULT_OFFSCRIPT = RELEASE_OFFSCRIPT if RELEASE_OFFSCRIPT.exists() else T262_OFFSCRIPT
 HERMESC_FLAGS = ['-O', '-emit-binary']
-# main comparison set first; `v8` (full JIT, Deno) and `ferro-t262` are reference columns
-ENGINE_LABELS = {'ferro': 'Ferro', 'qjs': 'QJS', 'qjs-wasm': 'QJS-Wasm', 'v8-jitless': 'V8 jitless', 'hermes': 'Hermes',
-                 'v8': 'V8 JIT', 'ferro-t262': 'Ferro (t262)'}
-DEFAULT_ENGINES = 'ferro,qjs,qjs-wasm,v8-jitless,hermes'
-# The comparison set. `run` measures Ferroscript only by default and takes these from a recorded
+# main comparison set first; `v8` (full JIT, Deno) and `offscript-t262` are reference columns
+ENGINE_LABELS = {'offscript': 'Offscript', 'qjs': 'QJS', 'qjs-wasm': 'QJS-Wasm', 'v8-jitless': 'V8 jitless', 'hermes': 'Hermes',
+                 'v8': 'V8 JIT', 'offscript-t262': 'Offscript (t262)'}
+DEFAULT_ENGINES = 'offscript,qjs,qjs-wasm,v8-jitless,hermes'
+# The comparison set. `run` measures Offscript only by default and takes these from a recorded
 # scoreboard (--references), after checking that the workload and the engine are the ones measured.
 REFERENCE_ENGINES = ('qjs', 'v8-jitless', 'hermes')
 DEFAULT_REFERENCES = BENCH / 'results/baseline.json'
@@ -128,7 +128,7 @@ def download(url, sha256, destination):
     if destination.exists() and sha256_file(destination) == sha256:
         return destination
     destination.parent.mkdir(parents=True, exist_ok=True)
-    request = urllib.request.Request(url, headers={'User-Agent': 'ferroscript-bench'})
+    request = urllib.request.Request(url, headers={'User-Agent': 'offscript-bench'})
     temporary = destination.with_suffix('.partial')
     with urllib.request.urlopen(request, timeout=120) as response, open(temporary, 'wb') as out:
         shutil.copyfileobj(response, out)
@@ -291,8 +291,8 @@ def run_process(command, env, cpu=None, timeout=300, count_instructions=True, cw
 
     The peak RSS and CPU time are those of the command alone (bench/rsswrap.c), not of
     taskset, perf or this process. With `enable_on`, the counters start disabled and are enabled
-    when that text appears on the command's stderr (Ferroscript's FERROSCRIPT_TIMINGS lines),
-    so that only what follows is counted: for a Ferroscript unit, the run phase."""
+    when that text appears on the command's stderr (Offscript's OFFSCRIPT_TIMINGS lines),
+    so that only what follows is counted: for a Offscript unit, the run phase."""
     command = [str(c) for c in command]
     with tempfile.TemporaryDirectory(prefix='bench-run-') as scratch:
         scratch = Path(scratch)
@@ -407,25 +407,25 @@ def tool_paths():
 
 def base_env():
     env = {k: v for k, v in os.environ.items()
-           if k not in {'LD_PRELOAD', 'MALLOC_CONF', '_RJEM_MALLOC_CONF', 'FERROSCRIPT_TIMINGS'}}
+           if k not in {'LD_PRELOAD', 'MALLOC_CONF', '_RJEM_MALLOC_CONF', 'OFFSCRIPT_TIMINGS'}}
     env.setdefault('HOME', str(Path.home()))
     return env
 
 
-def ferro_lazy():
-    """Whether Ferroscript runs the scripts lazily: `run --lazy script.js`, with the script's top-level
-    unit, its descriptors and its batches' native code kept in the CLI's cache (BENCH_FERRO_LAZY=1, or
+def offscript_lazy():
+    """Whether Offscript runs the scripts lazily: `run --lazy script.js`, with the script's top-level
+    unit, its descriptors and its batches' native code kept in the CLI's cache (BENCH_OFFSCRIPT_LAZY=1, or
     `bench.py run --lazy`)."""
-    return os.environ.get('BENCH_FERRO_LAZY', '') not in ('', '0')
+    return os.environ.get('BENCH_OFFSCRIPT_LAZY', '') not in ('', '0')
 
 
-def ferro_env(timings=True):
+def offscript_env(timings=True):
     env = base_env()
-    cache = Path(os.environ.get('BENCH_FERRO_CACHE') or WORK / 'ferro-cache')
+    cache = Path(os.environ.get('BENCH_OFFSCRIPT_CACHE') or WORK / 'offscript-cache')
     cache.mkdir(parents=True, exist_ok=True)
     cache.chmod(0o700)
-    env['FERROSCRIPT_CACHE_DIR'] = str(cache)
-    env['FERROSCRIPT_TIMINGS'] = '1' if timings else '0'
+    env['OFFSCRIPT_CACHE_DIR'] = str(cache)
+    env['OFFSCRIPT_TIMINGS'] = '1' if timings else '0'
     return env
 
 
@@ -442,7 +442,7 @@ SIZE_LINE = re.compile(r'^\[timings\] size ([^:]+): (\d+) bytes')
 
 
 def parse_timings(stderr):
-    """Top-level phases of a FERROSCRIPT_TIMINGS report with their children.
+    """Top-level phases of a OFFSCRIPT_TIMINGS report with their children.
 
     Phases print when they end, so a phase's children are the preceding, more
     deeply indented lines. Returns {'phases': {name: {ms, peak_mib, rss_mib,
@@ -529,21 +529,21 @@ class Engine:
         return True
 
 
-class Ferro(Engine):
-    name = 'ferro'
-    label = 'Ferroscript'
+class Offscript(Engine):
+    name = 'offscript'
+    label = 'Offscript'
 
-    def __init__(self, executable, name='ferro'):
+    def __init__(self, executable, name='offscript'):
         self.executable = Path(executable).resolve()
         self.name = name
         self.label = ENGINE_LABELS[name]
-        self.lazy = ferro_lazy()
+        self.lazy = offscript_lazy()
 
     def available(self):
         return self.executable.exists()
 
     def env(self):
-        return ferro_env(True)
+        return offscript_env(True)
 
     def warm(self, cpu):
         """Build the runtime cache once, so measured runs find it."""
@@ -593,7 +593,7 @@ class Ferro(Engine):
         what Wasmtime's compile cost and what the whole process held while it did."""
         if self.lazy:
             # Cached entries are keyed by the script's text and the lazy configuration, not by a
-            # Wasm hash: a run with a fresh BENCH_FERRO_CACHE is the cold one. The unmeasured run of
+            # Wasm hash: a run with a fresh BENCH_OFFSCRIPT_CACHE is the cold one. The unmeasured run of
             # the full script is measured instead, as the first use (compiling every batch it calls).
             run = run_process(self.command(artifact), self.env(), cpu, timeout, count_instructions=not measured)
             if not measured:
@@ -601,7 +601,7 @@ class Ferro(Engine):
                                                     'instructions': run.instructions, 'cycles': run.cycles}}
         else:
             digest = sha256_file(artifact)
-            cache = Path(self.env()['FERROSCRIPT_CACHE_DIR']) / 'runtimes'
+            cache = Path(self.env()['OFFSCRIPT_CACHE_DIR']) / 'runtimes'
             for stale in cache.glob(f'unit-*-n{digest}-*.cwasm'):
                 stale.unlink()
             run = run_process([self.executable, 'run', artifact], self.env(), cpu, timeout, count_instructions=False)
@@ -644,8 +644,8 @@ class QjsWasm(Engine):
         return all(p.exists() for p in self.paths())
 
     def env(self):
-        env = ferro_env(True)
-        env.pop('FERROSCRIPT_CACHE_DIR', None)
+        env = offscript_env(True)
+        env.pop('OFFSCRIPT_CACHE_DIR', None)
         return env
 
     def command(self, artifact):
@@ -722,8 +722,8 @@ class V8(Engine):
                 f'--allow-read={artifact}', BENCH / 'lib/deno-launch.js', artifact]
 
 
-def make_engines(names, ferro_path, t262_path=None):
-    table = {'ferro': Ferro(ferro_path), 'ferro-t262': Ferro(t262_path or T262_FERRO, 'ferro-t262'), 'qjs': Qjs(),
+def make_engines(names, offscript_path, t262_path=None):
+    table = {'offscript': Offscript(offscript_path), 'offscript-t262': Offscript(t262_path or T262_OFFSCRIPT, 'offscript-t262'), 'qjs': Qjs(),
              'qjs-wasm': QjsWasm(), 'v8-jitless': V8Jitless(), 'hermes': Hermes(), 'v8': V8()}
     engines = []
     for name in names:
@@ -764,8 +764,8 @@ def measure_run(engine, artifact, cpu, timeout, workload, perf=True):
     Without `perf` the process runs directly under taskset, so its wall time does
     not include `perf stat`'s own start-up."""
     # A run-once workload's work is its top level, which no zero-iteration run can be subtracted
-    # from: count only the run phase of the engines that report one (Ferroscript, QuickJS-Wasm).
-    enable_on = 'load runtime and instantiate' if workload.run_once and isinstance(engine, (Ferro, QjsWasm)) else None
+    # from: count only the run phase of the engines that report one (Offscript, QuickJS-Wasm).
+    enable_on = 'load runtime and instantiate' if workload.run_once and isinstance(engine, (Offscript, QjsWasm)) else None
     run = run_process(engine.command(artifact), engine.env(), cpu, timeout, count_instructions=perf, enable_on=enable_on)
     record = {'ok': run.ok, 'wall_s': run.wall, 'cpu_s': run.cpu, 'rss_mib': run.rss_mib,
               'instructions': run.instructions, 'cycles': run.cycles}
@@ -779,10 +779,10 @@ def measure_run(engine, artifact, cpu, timeout, workload, perf=True):
         record['error'] = error + ': ' + tail.strip()[-300:]
         return record
     record['bench'] = bench
-    if isinstance(engine, (Ferro, QjsWasm)):
+    if isinstance(engine, (Offscript, QjsWasm)):
         timings = parse_timings(run.stderr)
         phases = timings['phases']
-        record['ferro'] = {
+        record['offscript'] = {
             'wasmtime_ms': phases.get('Wasmtime compile', {}).get('ms'),
             'wasmtime_peak_mib': phases.get('Wasmtime compile', {}).get('peak_mib'),
             'load_ms': phases.get('load runtime and instantiate', {}).get('ms'),
@@ -949,9 +949,9 @@ def summarize_startup(runs, engine):
         'setup_ms': median([r['bench']['setup'] for r in runs]),
         'runs': len(runs),
     }
-    if isinstance(engine, (Ferro, QjsWasm)):
+    if isinstance(engine, (Offscript, QjsWasm)):
         for key in ('wasmtime_ms', 'wasmtime_peak_mib', 'load_ms', 'run_ms', 'run_peak_mib', 'native_bytes'):
-            summary[key] = median([r['ferro'][key] for r in plain if r['ferro'].get(key) is not None])
+            summary[key] = median([r['offscript'][key] for r in plain if r['offscript'].get(key) is not None])
         # What a warm-cache start costs without the unit's own Wasmtime compile.
         if summary.get('load_ms') is not None and summary.get('run_ms') is not None:
             summary['cached_start_ms'] = summary['load_ms'] + summary['run_ms']
@@ -990,9 +990,9 @@ def summarize_exec(runs, startup, engine):
             delta = max(total - base, 0)
             summary[kind] = delta
             summary[f'{kind}_per_iter'] = delta / count if count else None
-    if isinstance(engine, Ferro):
+    if isinstance(engine, Offscript):
         for key in ('run_peak_mib', 'wasmtime_ms'):
-            summary[key] = median([r['ferro'][key] for r in runs if r['ferro'].get(key) is not None])
+            summary[key] = median([r['offscript'][key] for r in runs if r['offscript'].get(key) is not None])
     return summary
 
 
@@ -1089,7 +1089,7 @@ def cmd_try(args):
     print(f'{script} ({script.stat().st_size:,} bytes), {iterations} iteration(s)')
     digests = {}
     cpu = args.cpu
-    for engine in make_engines(args.engines.split(','), args.ferro, args.ferro_t262):
+    for engine in make_engines(args.engines.split(','), args.offscript, args.offscript_t262):
         artifact, record = engine.prepare(script, directory, cpu, args.timeout)
         if artifact is None:
             print(f'{engine.name:6} COMPILE FAILED: {record["error"]}')
@@ -1161,7 +1161,7 @@ def cmd_backfill_hashes(args):
     engine binaries in this checkout, which are asserted (not proven) to be the ones measured."""
     path = Path(args.file)
     document = json.loads(path.read_text())
-    engines = {e.name: e for e in make_engines(args.engines.split(','), args.ferro, args.ferro_t262)}
+    engines = {e.name: e for e in make_engines(args.engines.split(','), args.offscript, args.offscript_t262)}
     workloads = {w.id: w for w in load_workloads()}
     for name, entry in document['workloads'].items():
         for engine_name, result in entry.items():
@@ -1179,11 +1179,11 @@ def cmd_backfill_hashes(args):
 
 def cmd_run(args):
     if args.lazy:
-        os.environ['BENCH_FERRO_LAZY'] = '1'
+        os.environ['BENCH_OFFSCRIPT_LAZY'] = '1'
     workloads = load_workloads(args.workloads or None)
     if args.group:
         workloads = [w for w in workloads if w.group in args.group.split(',')]
-    engines = make_engines(args.engines.split(','), args.ferro, args.ferro_t262)
+    engines = make_engines(args.engines.split(','), args.offscript, args.offscript_t262)
     if not engines:
         sys.exit('bench: no engine is available')
     # Reference engines that are not measured here come from a recorded scoreboard, after
@@ -1194,7 +1194,7 @@ def cmd_run(args):
     if wanted and args.references != 'none':
         if not Path(args.references).exists():
             sys.exit(f'bench: reference results {args.references} not found (--references none to skip them)')
-        available = {e.name: e for e in make_engines(wanted, args.ferro, args.ferro_t262)}
+        available = {e.name: e for e in make_engines(wanted, args.offscript, args.offscript_t262)}
         reference_results, problems = check_references(args.references, workloads, [w for w in wanted if w in available], available)
         problems += [f'{name}: not available here, so its recorded results cannot be verified' for name in wanted if name not in available]
         if problems and not args.force_references:
@@ -1203,16 +1203,16 @@ def cmd_run(args):
     cpus = [int(c) for c in args.cpus.split(',')] if args.cpus != 'auto' else pick_cpus(max(args.jobs, 1))
     print(f'bench: CPUs {cpus}, load average {load_average()}, engines {[e.name for e in engines]}, '
           f'{len(workloads)} workloads', flush=True)
-    ferro_engine = next((e for e in engines if isinstance(e, Ferro)), None)
+    offscript_engine = next((e for e in engines if isinstance(e, Offscript)), None)
     for engine in engines:
-        if isinstance(engine, Ferro):
+        if isinstance(engine, Offscript):
             engine.warm(cpus[0])
     out_path = result_path(args)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     document = {'recorded_utc': datetime.now(timezone.utc).isoformat(), 'git': git_describe(),
                 'cpus': cpus, 'loadavg_start': load_average(), 'options': {k: v for k, v in vars(args).items() if k != 'func'},
-                'ferro_sha256': sha256_file(Path(args.ferro).resolve()) if ferro_engine else None,
-                'ferro_path': str(Path(args.ferro).resolve()), 'ferro_mode': 'lazy' if ferro_lazy() else 'eager',
+                'offscript_sha256': sha256_file(Path(args.offscript).resolve()) if offscript_engine else None,
+                'offscript_path': str(Path(args.offscript).resolve()), 'offscript_mode': 'lazy' if offscript_lazy() else 'eager',
                 'tools': {name: str(p) for name, p in tool_paths().items()}, 'workloads': {}}
     if out_path.exists() and args.merge:
         previous = json.loads(out_path.read_text())
@@ -1324,9 +1324,9 @@ def table(headers, rows):
     return '\n'.join(lines)
 
 
-REFERENCES = ('qjs', 'hermes', 'v8-jitless')   # the comparison set Ferroscript's losses are measured against
-SHORT = {'ferro': 'Ferro', 'qjs': 'QJS', 'qjs-wasm': 'QJS-Wasm', 'v8-jitless': 'V8 jitless', 'hermes': 'Hermes',
-         'v8': 'V8 JIT', 'ferro-t262': 'Ferro t262'}
+REFERENCES = ('qjs', 'hermes', 'v8-jitless')   # the comparison set Offscript's losses are measured against
+SHORT = {'offscript': 'Offscript', 'qjs': 'QJS', 'qjs-wasm': 'QJS-Wasm', 'v8-jitless': 'V8 jitless', 'hermes': 'Hermes',
+         'v8': 'V8 JIT', 'offscript-t262': 'Offscript t262'}
 
 
 def ok_result(entry, engine):
@@ -1339,7 +1339,7 @@ def cmd_report(args):
     out = []
     workloads = document['workloads']
     present = [e for e in ENGINES if any(e in w for w in workloads.values())]
-    engines = [e for e in present if e != 'ferro-t262']          # the columns of the main tables
+    engines = [e for e in present if e != 'offscript-t262']          # the columns of the main tables
     out.append(f'Recorded {document["recorded_utc"]} at {document["git"]["commit"]} ({document["git"]["branch"]}), '
                f'CPUs {document["cpus"]}, load average at start {document.get("loadavg_start")} and end '
                f'{document.get("loadavg_end")}.\n')
@@ -1349,11 +1349,11 @@ def cmd_report(args):
         values = [v for v in values if v and v > 0]
         return math.exp(sum(map(math.log, values)) / len(values)) if values else None
 
-    if 'ferro' in engines:
-        out.append('### Summary: Ferroscript over each engine, geometric mean over the workloads both ran\n')
+    if 'offscript' in engines:
+        out.append('### Summary: Offscript over each engine, geometric mean over the workloads both ran\n')
         rows = []
-        for ref in [e for e in engines if e != 'ferro']:
-            both = [(ok_result(e, 'ferro'), ok_result(e, ref)) for _, e in ordered]
+        for ref in [e for e in engines if e != 'offscript']:
+            both = [(ok_result(e, 'offscript'), ok_result(e, ref)) for _, e in ordered]
             both = [(f, r) for f, r in both if f and r]
             iterating = [(f, r) for f, r in both if not f.get('run_once')]
             def gm(pairs, get):
@@ -1370,7 +1370,7 @@ def cmd_report(args):
                          fmt_x(gm(iterating, lambda x: x['exec']['per_iter_ms'])),
                          f'{sum(1 for t in time_ratios if t < 1)} of {len(time_ratios)}'])
         out.append(table(['reference', 'workloads', 'instructions per iteration', 'cycles per iteration', 'peak RSS',
-                          'wall time per iteration (loaded host)', 'workloads where Ferroscript is faster (wall)'], rows) + '\n')
+                          'wall time per iteration (loaded host)', 'workloads where Offscript is faster (wall)'], rows) + '\n')
 
     def cell(r, getter, formatter, spread, minimum=None):
         try:
@@ -1391,16 +1391,16 @@ def cmd_report(args):
         return value, text
 
     def section(title, getter, formatter, ratios=True, note=None, spread=None, with_t262=False, minimum=None):
-        columns = engines + (['ferro-t262'] if with_t262 and 'ferro-t262' in present else [])
-        refs = [e for e in REFERENCES if e in engines] if ratios and 'ferro' in engines else []
-        header = ['workload'] + [SHORT[e] for e in columns] + [f'Ferro / {SHORT[e]}' for e in refs]
+        columns = engines + (['offscript-t262'] if with_t262 and 'offscript-t262' in present else [])
+        refs = [e for e in REFERENCES if e in engines] if ratios and 'offscript' in engines else []
+        header = ['workload'] + [SHORT[e] for e in columns] + [f'Offscript / {SHORT[e]}' for e in refs]
         rows = []
         for name, entry in ordered:
             values, row = {}, [name]
             for engine in columns:
                 values[engine], text = cell(ok_result(entry, engine), getter, formatter, spread, minimum)
                 row.append(text)
-            row += [fmt_x(ratio(values.get('ferro'), values.get(ref))) for ref in refs]
+            row += [fmt_x(ratio(values.get('offscript'), values.get(ref))) for ref in refs]
             rows.append(row)
         out.append(f'### {title}\n')
         if note:
@@ -1417,7 +1417,7 @@ def cmd_report(args):
     section('Execution: user-space instructions per iteration (G; `perf stat -e instructions:u`, the primary metric)',
             steady(lambda r: r['exec'].get('instructions_per_iter')), lambda v: fmt_g(v), with_t262=True,
             note='Median of the runs of the N-iteration script minus the zero-iteration script, all threads, divided by '
-                 'the iterations. Instruction counts of Ferroscript, QuickJS and Hermes repeat to within 0.01% on this host whatever '
+                 'the iterations. Instruction counts of Offscript, QuickJS and Hermes repeat to within 0.01% on this host whatever '
                  'its load (V8\'s to within 3%: its helper threads).')
     section('Execution: user-space cycles per iteration (G; `perf stat -e cycles:u`, the second metric)',
             steady(lambda r: r['exec'].get('cycles_per_iter')), lambda v: fmt_g(v), with_t262=True,
@@ -1428,10 +1428,10 @@ def cmd_report(args):
             minimum=lambda r: r['exec']['per_iter_ms_min'],
             note='**Taken on a loaded host** (load average 20-40 on 32 CPUs from other builds and a game): treat it as '
                  'indicative; the instruction and cycle tables above are the scoreboard. Measured inside the script, '
-                 'five runs per engine interleaved on one pinned core (three for slow Ferroscript units).')
+                 'five runs per engine interleaved on one pinned core (three for slow Offscript units).')
     section('First iteration (ms, cold; median; LOADED HOST)', steady(lambda r: r['exec']['first_iter_ms']), fmt_ms)
     section('Peak RSS of the whole process while executing (MiB)', lambda r: r['exec']['rss_mib'], fmt_m,
-            note='Ferroscript includes Wasmtime compiling the unit in the same process (the CLI has no native-code '
+            note='Offscript includes Wasmtime compiling the unit in the same process (the CLI has no native-code '
                  'cache for units) and the loaded runtime; the compile table gives the run-phase peak without the '
                  'compile.')
     floor = workloads.get('floor-empty', {})
@@ -1445,7 +1445,7 @@ def cmd_report(args):
 
     section('Start-up to the end of the script above an empty script, no iterations (ms)', start_cost, fmt_ms,
             note='The script\'s top level plus setup(), measured from outside: process wall time for QuickJS, V8 and '
-                 'Hermes (the Hermes bytecode is precompiled; V8 and QuickJS parse), and for Ferroscript and '
+                 'Hermes (the Hermes bytecode is precompiled; V8 and QuickJS parse), and for Offscript and '
                  'QuickJS-Wasm the host\'s runtime load, instantiation and run phases with the unit\'s native code '
                  'assumed cached (Wasmtime\'s compile of it excluded). The empty script\'s own cost is subtracted '
                  '(next table).')
@@ -1457,14 +1457,14 @@ def cmd_report(args):
             s_ = r['startup']
             rows.append([SHORT[engine], fmt_ms(s_.get('cached_start_ms') or s_['wall_ms']), fmt_ms(s_['wall_ms']),
                          f'{s_["rss_mib"]:.1f}'])
-    out.append(table(['engine', 'start (ms; Ferro and QJS-Wasm: host phases)',
-                      'process wall (ms; Ferro includes the unit\'s Wasmtime compile)', 'peak RSS (MiB)'], rows) + '\n')
+    out.append(table(['engine', 'start (ms; Offscript and QJS-Wasm: host phases)',
+                      'process wall (ms; Offscript includes the unit\'s Wasmtime compile)', 'peak RSS (MiB)'], rows) + '\n')
     pages = [(n, e) for n, e in ordered if e.get('group') == 'page']
     if pages:
         out.append('### Page scripts: top-level execution only (YouTube watch page, inert DOM shim)\n')
         out.append('Each cell: user-space instructions and cycles (G) above an empty script, time from process start to '
                    'the end of the script (as in the start-up table, without subtracting the floor; wall clock, loaded '
-                   'host), peak RSS. Ferroscript and QuickJS-Wasm count only the run phase, after the runtime is loaded '
+                   'host), peak RSS. Offscript and QuickJS-Wasm count only the run phase, after the runtime is loaded '
                    'and the unit instantiated (Wasmtime\'s compile of the unit excluded, as when its native code is cached); '
                    'QuickJS, V8 and Hermes count the whole process, which includes parsing the 2.6 MB script.\n')
         rows = []
@@ -1486,12 +1486,12 @@ def cmd_report(args):
             rows.append(row)
         out.append(table(['workload'] + [SHORT[e] for e in engines], rows) + '\n')
 
-    if 'ferro' in present or 'hermes' in present:
-        out.append('### Ahead-of-time compile cost: Ferroscript (`compile --link runtime`, warm runtime cache) and Hermes '
+    if 'offscript' in present or 'hermes' in present:
+        out.append('### Ahead-of-time compile cost: Offscript (`compile --link runtime`, warm runtime cache) and Hermes '
                    '(`hermesc -O -emit-binary`), one CPU\n')
         rows = []
         for name, entry in ordered:
-            f, h, t = ok_result(entry, 'ferro') or entry.get('ferro'), entry.get('hermes'), entry.get('ferro-t262')
+            f, h, t = ok_result(entry, 'offscript') or entry.get('offscript'), entry.get('hermes'), entry.get('offscript-t262')
             if not (f and 'compile' in f) and not (h and 'compile' in h):
                 continue
             fc = (f or {}).get('compile', {})
@@ -1509,15 +1509,15 @@ def cmd_report(args):
                          fmt_m(hc.get('process_peak_mib')),
                          f'{hc["artifact_bytes"]:,}' if hc.get('artifact_bytes') else '-',
                          (f or {}).get('status', '-')])
-        out.append(table(['workload', 'script bytes', 'Ferro compile CPU ms', 'compiler peak MiB', 'unit Wasm bytes',
+        out.append(table(['workload', 'script bytes', 'Offscript compile CPU ms', 'compiler peak MiB', 'unit Wasm bytes',
                           'native code bytes', 'Wasmtime compile ms', 'Wasmtime peak MiB', 'cached start ms',
-                          'run-phase peak MiB', 'hermesc CPU ms', 'hermesc peak MiB', '.hbc bytes', 'Ferro status'],
+                          'run-phase peak MiB', 'hermesc CPU ms', 'hermesc peak MiB', '.hbc bytes', 'Offscript status'],
                          rows) + '\n')
-    if 'ferro-t262' in present and 'ferro' in present:
-        out.append('### Release build against the test262-profile build (Ferroscript only; ratio release / test262 profile)\n')
+    if 'offscript-t262' in present and 'offscript' in present:
+        out.append('### Release build against the test262-profile build (Offscript only; ratio release / test262 profile)\n')
         rows = []
         for name, entry in ordered:
-            a, b = ok_result(entry, 'ferro'), ok_result(entry, 'ferro-t262')
+            a, b = ok_result(entry, 'offscript'), ok_result(entry, 'offscript-t262')
             if not a or not b:
                 continue
             def r_(x, y):
@@ -1563,18 +1563,18 @@ def unit_phase_tree(timings):
 
 
 def cmd_compile_phases(args):
-    """Where Ferroscript's compile time goes, per workload: the compiler's phase report."""
+    """Where Offscript's compile time goes, per workload: the compiler's phase report."""
     cpu = args.cpu if args.cpu != 'auto' else pick_cpus(1)[0]
-    ferro = Ferro(args.ferro)
-    ferro.warm(cpu)
+    offscript = Offscript(args.offscript)
+    offscript.warm(cpu)
     rows = []
     for workload in load_workloads(args.workloads or None):
         sources = fetch_workload(workload) if workload.fetch_items() else WORK / 'src' / workload.id
-        directory = WORK / 'scripts' / f'{workload.id}-ferro'
+        directory = WORK / 'scripts' / f'{workload.id}-offscript'
         directory.mkdir(parents=True, exist_ok=True)
         script = directory / f'{workload.id}.n.js'
         script.write_text(assemble(workload, workload.iterations, sources))
-        run, timings = ferro.compile(script, directory / 'phases.unit.wasm', cpu, workload.timeout)
+        run, timings = offscript.compile(script, directory / 'phases.unit.wasm', cpu, workload.timeout)
         if not run.ok:
             rows.append([workload.id, f'{script.stat().st_size / 1024:,.0f}', 'FAIL'] + ['-'] * 8)
             continue
@@ -1602,7 +1602,7 @@ PAGE_VARIANTS = {
     'shim + base.js': [('dom-shim.js', False), ('base.js', False)],
     'shim only': [('dom-shim.js', False)],
 }
-LOAD_LINE = re.compile(r'^ferroscript-load (\S+(?: \S+)*?)\s+([\d.]+) ms\s+total\s+([\d.]+) ms\s+rss anon\s+([\d.]+) MiB file\s+([\d.]+) MiB\s+peak\s+([\d.]+) MiB')
+LOAD_LINE = re.compile(r'^offscript-load (\S+(?: \S+)*?)\s+([\d.]+) ms\s+total\s+([\d.]+) ms\s+rss anon\s+([\d.]+) MiB file\s+([\d.]+) MiB\s+peak\s+([\d.]+) MiB')
 
 
 def page_command(executable, variant):
@@ -1613,7 +1613,7 @@ def page_command(executable, variant):
 
 
 def parse_load_timings(stderr):
-    """{phase: {ms, anon, file, peak}} from FERROSCRIPT_LOAD_TIMINGS lines, plus the mapped unit count."""
+    """{phase: {ms, anon, file, peak}} from OFFSCRIPT_LOAD_TIMINGS lines, plus the mapped unit count."""
     phases = {}
     for line in stderr.splitlines():
         match = LOAD_LINE.match(line)
@@ -1633,15 +1633,15 @@ def classify_page_symbol(dso, symbol):
         return 'Wasm: top-level execution'
     if dso.startswith('runtime-engine'):
         return 'Wasm: regex engine'
-    if dso == 'ferroscript':
+    if dso == 'offscript':
         if re.search(r'gc::|copying::|CopyingHeap|CopyingCollection', symbol):
             return 'GC'
         if re.search(r'cranelift|regalloc2|wasmtime_cranelift|pulley', symbol):
             return 'Wasmtime compile (inline scripts)'
-        if re.search(r'jawsm|tarnik|wast::|wasm_encoder|ferroscript::(numeric|bindings|hoist|constant|call_arg|'
+        if re.search(r'jawsm|tarnik|wast::|wasm_encoder|offscript::(numeric|bindings|hoist|constant|call_arg|'
                      r'string|lookups|function_|generator|async|units|backend|script_sources|type_hints)', symbol):
             return 'our compile (inline scripts)'
-        if re.search(r'ferroscript::dynamic|link_names|link_script|deserialize|ModuleRegistry|TypeRegistry|register_module|store_code|'
+        if re.search(r'offscript::dynamic|link_names|link_script|deserialize|ModuleRegistry|TypeRegistry|register_module|store_code|'
                      r'func_loc|string_pool|sha256', symbol):
             return 'map and link'
         if re.search(r'wasmtime', symbol):
@@ -1655,8 +1655,8 @@ def classify_page_symbol(dso, symbol):
 def perf_categories(executable, variant, event, cpu):
     """Share of `event` samples per category for one warm run of a page variant, as absolute counts."""
     data = WORK / f'page-{variant.replace(" ", "-")}-{event.replace(":", "-")}.data'
-    env = ferro_env(False)
-    env['FERROSCRIPT_PERF_MAP'] = '1'  # a different engine configuration: needs its own cache entries, so run once first
+    env = offscript_env(False)
+    env['OFFSCRIPT_PERF_MAP'] = '1'  # a different engine configuration: needs its own cache entries, so run once first
     command = [str(c) for c in page_command(executable, variant)]
     subprocess.run(['taskset', '-c', str(cpu), *command], env=env, capture_output=True)
     subprocess.run(['taskset', '-c', str(cpu), 'perf', 'record', '-e', event, '-F', '10000', '-o', str(data), '--', *command],
@@ -1675,8 +1675,8 @@ def perf_families(executable, variant, cpu, event='cycles:u', repeats=12):
     """The Wasm part of warm runs of a page variant by family of runtime functions (`profile_family`),
     as {family: percent of the Wasm samples, 'wasm_share_of_visit': percent of all samples}: the page
     input of `bench.py effects` (page.families.json). A visit is short, so the samples of `repeats` runs add up."""
-    env = ferro_env(False)
-    env['FERROSCRIPT_PERF_MAP'] = '1'
+    env = offscript_env(False)
+    env['OFFSCRIPT_PERF_MAP'] = '1'
     command = [str(c) for c in page_command(executable, variant)]
     subprocess.run(['taskset', '-c', str(cpu), *command], env=env, capture_output=True)
     families, wasm, total = collections.Counter(), 0, 0
@@ -1705,12 +1705,12 @@ def cmd_page(args):
     """Where a cached visit to the YouTube watch page goes: phases, instructions, cycles and memory."""
     if args.lazy:
         return cmd_page_lazy(args)
-    executable = Path(args.ferro).resolve()
+    executable = Path(args.offscript).resolve()
     cpu = args.cpu if args.cpu != 'auto' else pick_cpus(1)[0]
-    # FERROSCRIPT_TIMINGS resets the kernel's peak-RSS counter at every phase (clear_refs), so the
+    # OFFSCRIPT_TIMINGS resets the kernel's peak-RSS counter at every phase (clear_refs), so the
     # runs measured for memory and instructions do without it; one more run reads the GC statistics.
-    env = ferro_env(False)
-    env['FERROSCRIPT_LOAD_TIMINGS'] = '1'
+    env = offscript_env(False)
+    env['OFFSCRIPT_LOAD_TIMINGS'] = '1'
     rows, details = [], {}
     # A first visit: the runtime's native code is cached (it belongs to the browser build), the page's
     # scripts are not: seed an empty cache with only the runtime files.
@@ -1720,11 +1720,11 @@ def cmd_page(args):
     (seeded / 'runtimes').mkdir(parents=True)
     seeded.chmod(0o700)
     (seeded / 'runtimes').chmod(0o700)
-    ferro_engine = Ferro(executable)
-    ferro_engine.warm(cpu)
-    for source in (Path(env['FERROSCRIPT_CACHE_DIR']) / 'runtimes').glob('runtime-*'):
+    offscript_engine = Offscript(executable)
+    offscript_engine.warm(cpu)
+    for source in (Path(env['OFFSCRIPT_CACHE_DIR']) / 'runtimes').glob('runtime-*'):
         shutil.copy2(source, seeded / 'runtimes' / source.name)
-    first_env = dict(env, FERROSCRIPT_CACHE_DIR=str(seeded))
+    first_env = dict(env, OFFSCRIPT_CACHE_DIR=str(seeded))
     first = run_process(page_command(executable, 'full page'), first_env, cpu, 1800, count_instructions=True)
     for variant in PAGE_VARIANTS:
         command = page_command(executable, variant)
@@ -1746,7 +1746,7 @@ def cmd_page(args):
             'phases': {name: {k: phase(name, k) for k in ('ms', 'anon_mib', 'file_mib', 'peak_mib')}
                        for name in ('engine', 'bootstrap native', 'runtime native', 'instantiate', 'link scripts', 'scripts')},
         }
-    gc_run = run_process(page_command(executable, 'full page'), dict(env, FERROSCRIPT_TIMINGS='1'), cpu, 900, count_instructions=False)
+    gc_run = run_process(page_command(executable, 'full page'), dict(env, OFFSCRIPT_TIMINGS='1'), cpu, 900, count_instructions=False)
     gc_stats = parse_load_timings(gc_run.stderr).get('gc')
     if gc_stats and 'full page' in details:
         details['full page']['gc_collections'] = gc_stats['collections']
@@ -1797,7 +1797,7 @@ def cmd_page_lazy(args):
     """The YouTube watch page's scripts as one classic script (the page-youtube-* workloads: pages and modules
     cannot run lazily), run eagerly and with `run --lazy`, each in an empty cache that has only the runtime:
     a first visit, then cached visits."""
-    executable = Path(args.ferro).resolve()
+    executable = Path(args.offscript).resolve()
     cpu = args.cpu if args.cpu != 'auto' else pick_cpus(1)[0]
     root = WORK / 'page-lazy'
     shutil.rmtree(root, ignore_errors=True)
@@ -1815,9 +1815,9 @@ def cmd_page_lazy(args):
             (cache / 'runtimes').mkdir(parents=True)
             cache.chmod(0o700)
             (cache / 'runtimes').chmod(0o700)
-            env = ferro_env(False)
-            env['FERROSCRIPT_CACHE_DIR'] = str(cache)
-            env['FERROSCRIPT_LOAD_TIMINGS'] = '1'
+            env = offscript_env(False)
+            env['OFFSCRIPT_CACHE_DIR'] = str(cache)
+            env['OFFSCRIPT_LOAD_TIMINGS'] = '1'
             run_process([executable, 'run', warm], env, cpu, 600, False)   # the runtime's native code, as the browser build has it
             command = [executable, 'run', *flags, script]
             first = run_process(command, env, cpu, 1800, count_instructions=True)
@@ -1861,7 +1861,7 @@ FAMILIES = [
     ('JSON, collections, array and generator built-ins', r'^(fs_json_|__fsCollection|fs_collection|push-\d|pop-\d|shift|unshift|splice|map-\d|filter|forEach|reduce|sort|Generator_|fs_async|fs_generator|Array_|Object_|JSON_)'),
     ('compiled JavaScript (the program)', r'^(0x[0-9a-f]+|fs_scalar_body_|init$|fs_unit_)'),
 ]
-# Workloads whose Ferroscript / best-reference cycle ratio stands for a family's loss.
+# Workloads whose Offscript / best-reference cycle ratio stands for a family's loss.
 FAMILY_EVIDENCE = {
     'GC: Wasmtime copying collector': ['zoo-splay', 'zoo-crypto', 'app-generators'],
     'name-keyed variable and global lookup': ['micro-array-callbacks', 'micro-global-vars', 'app-classes', 'app-functional'],
@@ -1875,7 +1875,7 @@ FAMILY_EVIDENCE = {
 
 
 def profile_family(obj, symbol):
-    if obj == 'ferroscript':
+    if obj == 'offscript':
         return FAMILIES[0][0] if re.search(r'copying::|CopyingCollection|CopyingHeap|gc::enabled', symbol) else 'host (Wasmtime runtime, libc, allocator)'
     for name, pattern in FAMILIES[1:]:
         if re.search(pattern, symbol):
@@ -1914,7 +1914,7 @@ def cmd_effects(args):
         ratios = []
         for workload in FAMILY_EVIDENCE.get(family, []):
             entry = document['workloads'].get(workload, {})
-            f = ok_result(entry, 'ferro')
+            f = ok_result(entry, 'offscript')
             refs = [r['exec'].get(key) for e in REFERENCES if (r := ok_result(entry, e))]
             if f and refs and f['exec'].get(key):
                 ratios.append(f['exec'][key] / min(v for v in refs if v))
@@ -1922,7 +1922,7 @@ def cmd_effects(args):
         effect = weighted * (1 - 1 / ratio) if ratio and ratio > 1 else 0
         rows.append((effect, family, mean, page_share, weighted, ratio))
     rows.sort(reverse=True)
-    lines = [f'| rank | family | tooling and Octane real code: share of cycles | page visit: share of cycles | weighted share | loss ratio ({args.metric}, vs best reference) | estimated effect: share of Ferroscript\'s cycles recoverable |',
+    lines = [f'| rank | family | tooling and Octane real code: share of cycles | page visit: share of cycles | weighted share | loss ratio ({args.metric}, vs best reference) | estimated effect: share of Offscript\'s cycles recoverable |',
              '| ---: | --- | ---: | ---: | ---: | ---: | ---: |']
     for rank, (effect, family, mean, page_share, weighted, ratio) in enumerate(rows, 1):
         lines.append(f'| {rank} | {family} | {mean:.1f}% | {page_share:.1f}% | {weighted:.1f}% | {fmt_x(ratio)} | {effect:.1f}% |')
@@ -1935,14 +1935,14 @@ def cmd_effects(args):
 
 
 def cmd_lazy_pair(args):
-    """Eager and lazy Ferroscript interleaved on the same core, workload by workload (each repetition runs both,
+    """Eager and lazy Offscript interleaved on the same core, workload by workload (each repetition runs both,
     in a rotating order): the cycle and wall differences of two scoreboards measured at different times are
     dominated by the host's load, these are not. Prints lazy over eager per workload and per group."""
-    exe = Path(args.ferro).resolve()
+    exe = Path(args.offscript).resolve()
     workloads = load_workloads(args.workloads or None)
     cpus = [int(c) for c in args.cpus.split(',')] if args.cpus != 'auto' else pick_cpus(max(args.jobs, 1))
-    eager, lazy = Ferro(exe), Ferro(exe)
-    eager.lazy, lazy.lazy, lazy.name = False, True, 'ferro-lazy'
+    eager, lazy = Offscript(exe), Offscript(exe)
+    eager.lazy, lazy.lazy, lazy.name = False, True, 'offscript-lazy'
     options = argparse.Namespace(iterations=None, quick=False, timeout_scale=1.0, compile_reps=1, heavy_seconds=15,
                                  base_reps=3, base_perf_reps=2, reps=args.reps)
     eager.warm(cpus[0])
@@ -1961,13 +1961,13 @@ def cmd_lazy_pair(args):
             free.put(cpu)
 
     document = {'recorded_utc': datetime.now(timezone.utc).isoformat(), 'git': git_describe(), 'cpus': cpus,
-                'loadavg_start': load_average(), 'ferro_sha256': sha256_file(exe), 'workloads': {}}
+                'loadavg_start': load_average(), 'offscript_sha256': sha256_file(exe), 'workloads': {}}
     rows, groups = [], collections.defaultdict(lambda: collections.defaultdict(list))
     with ThreadPoolExecutor(max(1, min(args.jobs, len(cpus)))) as pool:
         for future in [pool.submit(job, w) for w in workloads]:
             workload, results = future.result()
             document['workloads'][workload.id] = dict(results, group=workload.group)
-            e, l = results.get('ferro', {}), results.get('ferro-lazy', {})
+            e, l = results.get('offscript', {}), results.get('offscript-lazy', {})
             if e.get('status') != 'ok' or l.get('status') != 'ok':
                 print(f'{workload.id:30s} eager {e.get("status")} lazy {l.get("status")}', flush=True)
                 continue
@@ -1994,19 +1994,19 @@ def cmd_lazy_pair(args):
 
 
 def cmd_cold(args):
-    """Re-measure Wasmtime's cold compile of each Ferroscript unit in a recording, `--reps` times with the
+    """Re-measure Wasmtime's cold compile of each Offscript unit in a recording, `--reps` times with the
     unit's cached native code removed each time (median), for recordings whose single cold run was disturbed."""
     path = Path(args.file)
     document = json.loads(path.read_text())
-    engine = Ferro(args.ferro)
+    engine = Offscript(args.offscript)
     cpu = args.cpu if args.cpu != 'auto' else pick_cpus(1)[0]
     for name, entry in document['workloads'].items():
-        result = entry.get('ferro')
+        result = entry.get('offscript')
         if not result or 'compile' not in result or result['compile'].get('cpu_s') is None:
             continue
         if args.workloads and name not in args.workloads:
             continue
-        unit = WORK / 'scripts' / f'{name}-ferro' / f'{name}.0.unit.wasm'
+        unit = WORK / 'scripts' / f'{name}-offscript' / f'{name}.0.unit.wasm'
         if not unit.exists():
             continue
         reps = 1 if result['compile']['cpu_s'] > args.heavy_seconds else args.reps
@@ -2025,9 +2025,9 @@ def cmd_cold(args):
 
 
 def cmd_rank(args):
-    """Ferroscript's losses against the comparison set (QuickJS-NG, Hermes, V8 jitless), largest first.
+    """Offscript's losses against the comparison set (QuickJS-NG, Hermes, V8 jitless), largest first.
 
-    The ratio that ranks a row is Ferroscript's value over the best (smallest) value among the
+    The ratio that ranks a row is Offscript's value over the best (smallest) value among the
     references that ran the workload."""
     document = load_results(args.files)
     refs = [r for r in REFERENCES if any(r in w for w in document['workloads'].values())]
@@ -2059,7 +2059,7 @@ def cmd_rank(args):
     for title, kind, unit in groups:
         rows = []
         for name, entry in document['workloads'].items():
-            f = ok_result(entry, 'ferro')
+            f = ok_result(entry, 'offscript')
             if not f:
                 continue
             fv = extract(kind, f)
@@ -2074,8 +2074,8 @@ def cmd_rank(args):
             best = min(values, key=values.get)
             rows.append((fv / values[best], name, fv, best, {ref: fv / v for ref, v in values.items()}))
         rows.sort(reverse=True)
-        print(f'### {title}: Ferroscript over the best of {", ".join(SHORT[r] for r in refs)}\n')
-        lines = ['| ratio | workload | Ferroscript | best | ' + ' | '.join(f'vs {SHORT[r]}' for r in refs) + ' |',
+        print(f'### {title}: Offscript over the best of {", ".join(SHORT[r] for r in refs)}\n')
+        lines = ['| ratio | workload | Offscript | best | ' + ' | '.join(f'vs {SHORT[r]}' for r in refs) + ' |',
                  '| ---: | --- | ---: | --- | ' + ' | '.join('---:' for _ in refs) + ' |']
         for ratio_, name, fv, best, per in rows[:args.top]:
             shown = f'{fv / 1e9:.2f} G' if unit in ('instr', 'cycles') else f'{fv:,.1f} {unit}'
@@ -2083,10 +2083,10 @@ def cmd_rank(args):
                          + ' | '.join(fmt_x(per.get(r)) for r in refs) + ' |')
         print('\n'.join(lines) + '\n')
 
-    # Ahead of time: Ferroscript's compile (plus Wasmtime's compile of the unit) against hermesc.
+    # Ahead of time: Offscript's compile (plus Wasmtime's compile of the unit) against hermesc.
     aot = []
     for name, entry in document['workloads'].items():
-        f, h = entry.get('ferro'), entry.get('hermes')
+        f, h = entry.get('offscript'), entry.get('hermes')
         if not f or not h or 'compile' not in f or 'compile' not in h or f['compile'].get('cpu_s') is None \
                 or h['compile'].get('cpu_s') is None:
             continue
@@ -2096,8 +2096,8 @@ def cmd_rank(args):
                     max(f['compile']['process_peak_mib'], fs.get('wasmtime_peak_mib') or 0), h['compile']['process_peak_mib'],
                     f['compile'].get('artifact_bytes'), fs.get('native_bytes'), h['compile']['artifact_bytes']))
     aot.sort(key=lambda r: -r[2])
-    print('### Ahead-of-time compile, largest first: Ferroscript (compile + Wasmtime compile of the unit) against hermesc\n')
-    lines = ['| ratio (time) | workload | Ferro compile s | + Wasmtime s | hermesc s | Ferro peak MiB | with Wasmtime | hermesc MiB | unit Wasm | native code | .hbc |',
+    print('### Ahead-of-time compile, largest first: Offscript (compile + Wasmtime compile of the unit) against hermesc\n')
+    lines = ['| ratio (time) | workload | Offscript compile s | + Wasmtime s | hermesc s | Offscript peak MiB | with Wasmtime | hermesc MiB | unit Wasm | native code | .hbc |',
              '| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |']
     for name, fc, ft, hc, fm, fmw, hm, wasm, native, hbc in aot[:args.top]:
         lines.append(f'| {ft / max(hc, 1e-3):,.0f}x | {name} | {fc:.2f} | {ft:.2f} | {hc:.3f} | {fm:,.0f} | {fmw:,.0f} | {hm:,.0f} | '
@@ -2106,11 +2106,11 @@ def cmd_rank(args):
 
 
 def cmd_compare(args):
-    """Ferroscript's change between two scoreboards, per workload (negative is better)."""
+    """Offscript's change between two scoreboards, per workload (negative is better)."""
     old, new = load_results([args.old]), load_results([args.new])
     rows, ratios = [], collections.defaultdict(list)
     for name, entry in sorted(new['workloads'].items()):
-        o, n = old['workloads'].get(name, {}).get('ferro'), entry.get('ferro')
+        o, n = old['workloads'].get(name, {}).get('offscript'), entry.get('offscript')
         if not o or not n or o.get('status') != 'ok' or n.get('status') != 'ok':
             continue
         def get(result, *path):
@@ -2167,7 +2167,7 @@ def profile_report(data, env, limit):
 
 
 def cmd_profile(args):
-    """perf record of the execution of a Ferroscript unit (sampling starts when the
+    """perf record of the execution of a Offscript unit (sampling starts when the
     unit has been compiled and instantiated), with Wasm function names from a perf map."""
     workload = load_workloads([args.workload])[0]
     sources = fetch_workload(workload) if workload.fetch_items() else WORK / 'src' / workload.id
@@ -2176,12 +2176,12 @@ def cmd_profile(args):
     iterations = args.iterations if args.iterations is not None else workload.iterations
     script = directory / f'{workload.id}.js'
     script.write_text(assemble(workload, iterations, sources))
-    ferro = Ferro(args.ferro)
-    unit, record = ferro.prepare(script, directory, args.cpu, args.timeout)
+    offscript = Offscript(args.offscript)
+    unit, record = offscript.prepare(script, directory, args.cpu, args.timeout)
     if unit is None:
         sys.exit(f'compile failed: {record["error"]}')
-    env = ferro.env()
-    env['FERROSCRIPT_PERF_MAP'] = '1'
+    env = offscript.env()
+    env['OFFSCRIPT_PERF_MAP'] = '1'
     data = directory / f'{workload.id}.perf.data'
     control, ack = directory / 'perf.ctl', directory / 'perf.ack'
     for fifo in (control, ack):
@@ -2189,7 +2189,7 @@ def cmd_profile(args):
         os.mkfifo(fifo)
     ack_fd = os.open(ack, os.O_RDONLY | os.O_NONBLOCK)
     command = ['perf', 'record', '-F', str(args.frequency), '-D', '-1', '--control', f'fifo:{control},{ack}',
-               '-o', str(data), '--', str(ferro.executable), 'run', str(unit)]
+               '-o', str(data), '--', str(offscript.executable), 'run', str(unit)]
     if args.cpu is not None:
         command = ['taskset', '-c', str(args.cpu)] + command
     process = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
@@ -2225,8 +2225,8 @@ def build_parser():
     p.set_defaults(func=cmd_fetch)
 
     def common(p):
-        p.add_argument('--ferro', default=str(DEFAULT_FERRO), help='the ferroscript executable (release build when present)')
-        p.add_argument('--ferro-t262', default=str(T262_FERRO), help='the test262-profile build, for the ferro-t262 engine')
+        p.add_argument('--offscript', default=str(DEFAULT_OFFSCRIPT), help='the offscript executable (release build when present)')
+        p.add_argument('--offscript-t262', default=str(T262_OFFSCRIPT), help='the test262-profile build, for the offscript-t262 engine')
         p.add_argument('--engines', default=DEFAULT_ENGINES, help=f'any of {",".join(ENGINES)}')
         p.add_argument('--timeout', type=float, default=300)
     p = sub.add_parser('try', help='one quick run of a workload on each engine')
@@ -2241,10 +2241,10 @@ def build_parser():
     p.add_argument('--cpus', default='auto', help='taskset list, or auto: the idlest cores')
     p.add_argument('--jobs', type=int, default=1, help='workloads measured at once, one CPU each')
     p.add_argument('--reps', type=int, default=5, help='N-iteration runs per workload and engine, engines interleaved '
-                   '(a slow Ferroscript unit, whose Wasmtime compile each run repeats, gets at most 3)')
+                   '(a slow Offscript unit, whose Wasmtime compile each run repeats, gets at most 3)')
     p.add_argument('--base-reps', type=int, default=5, help='0-iteration runs for wall time (no perf)')
     p.add_argument('--base-perf-reps', type=int, default=2, help='0-iteration runs under perf stat, for instructions')
-    p.add_argument('--compile-reps', type=int, default=3, help='Ferroscript compiles')
+    p.add_argument('--compile-reps', type=int, default=3, help='Offscript compiles')
     p.add_argument('--heavy-seconds', type=float, default=15, help='a compile above this many CPU seconds is measured once')
     p.add_argument('--iterations', type=int, help='override every workload\'s iteration count')
     p.add_argument('--quick', action='store_true', help='use iterations_quick where a workload has it')
@@ -2256,25 +2256,25 @@ def build_parser():
                    help='recorded scoreboard to take the reference engines (qjs, v8-jitless, hermes) from, '
                         'unless they are measured; refused if a workload or an engine binary differs; "none" to skip')
     p.add_argument('--force-references', action='store_true', help='merge references although a hash differs')
-    p.add_argument('--lazy', action='store_true', help='Ferroscript compiles lazily (`run --lazy`; use a fresh BENCH_FERRO_CACHE)')
+    p.add_argument('--lazy', action='store_true', help='Offscript compiles lazily (`run --lazy`; use a fresh BENCH_OFFSCRIPT_CACHE)')
     common(p)
-    p.set_defaults(func=cmd_run, engines='ferro')
+    p.set_defaults(func=cmd_run, engines='offscript')
     p = sub.add_parser('report')
     p.add_argument('files', nargs='+')
     p.set_defaults(func=cmd_report)
-    p = sub.add_parser('compile-phases', help='per-phase compile time of Ferroscript for workloads')
+    p = sub.add_parser('compile-phases', help='per-phase compile time of Offscript for workloads')
     p.add_argument('workloads', nargs='*')
     p.add_argument('--cpu', default='auto')
-    p.add_argument('--ferro', default=str(DEFAULT_FERRO))
+    p.add_argument('--offscript', default=str(DEFAULT_OFFSCRIPT))
     p.set_defaults(func=cmd_compile_phases)
     p = sub.add_parser('backfill-hashes', help='add workload and engine hashes to a recording that lacks them')
     p.add_argument('file')
-    p.add_argument('--ferro', default=str(DEFAULT_FERRO))
-    p.add_argument('--ferro-t262', default=str(T262_FERRO))
+    p.add_argument('--offscript', default=str(DEFAULT_OFFSCRIPT))
+    p.add_argument('--offscript-t262', default=str(T262_OFFSCRIPT))
     p.add_argument('--engines', default=','.join(ENGINES))
     p.set_defaults(func=cmd_backfill_hashes)
-    p = sub.add_parser('page', help='phase breakdown of a cached visit to the YouTube watch page (Ferroscript only)')
-    p.add_argument('--ferro', default=str(DEFAULT_FERRO))
+    p = sub.add_parser('page', help='phase breakdown of a cached visit to the YouTube watch page (Offscript only)')
+    p.add_argument('--offscript', default=str(DEFAULT_OFFSCRIPT))
     p.add_argument('--cpu', default='auto')
     p.add_argument('--reps', type=int, default=5)
     p.add_argument('--profile', action='store_true', help='also perf-record one warm run per event and split the samples')
@@ -2289,11 +2289,11 @@ def build_parser():
     p.add_argument('--results', required=True)
     p.add_argument('--metric', choices=('cycles', 'instructions'), default='cycles',
                    help='the loss ratio: cycles (noisy across hosts and load) or instructions (exact, overstates a loss by '
-                        'Ferroscript\'s higher IPC)')
+                        'Offscript\'s higher IPC)')
     p.set_defaults(func=cmd_effects)
-    p = sub.add_parser('lazy-pair', help='eager and lazy Ferroscript interleaved on one core: lazy over eager per workload and group')
+    p = sub.add_parser('lazy-pair', help='eager and lazy Offscript interleaved on one core: lazy over eager per workload and group')
     p.add_argument('workloads', nargs='*')
-    p.add_argument('--ferro', default=str(DEFAULT_FERRO))
+    p.add_argument('--offscript', default=str(DEFAULT_OFFSCRIPT))
     p.add_argument('--cpus', default='auto')
     p.add_argument('--jobs', type=int, default=1)
     p.add_argument('--reps', type=int, default=5)
@@ -2301,7 +2301,7 @@ def build_parser():
     p.set_defaults(func=cmd_lazy_pair)
     p = sub.add_parser('cold', help='re-measure the cold Wasmtime compile of the units in a recording')
     p.add_argument('file')
-    p.add_argument('--ferro', default=str(DEFAULT_FERRO))
+    p.add_argument('--offscript', default=str(DEFAULT_OFFSCRIPT))
     p.add_argument('--cpu', default='auto')
     p.add_argument('--reps', type=int, default=3)
     p.add_argument('--heavy-seconds', type=float, default=15)

@@ -1,6 +1,6 @@
 # Console
 
-Ferroscript's console predates the web-global work: commit `522c697f` introduced the real global object and the guarded direct `console.log` lowering. This change fixes its coercive argument writer and replaces the old console JavaScript prelude with native runtime functions. `print(value)` uses the same safe writer; uncaught-exception reporting retains its existing separate writer and exit behavior.
+Offscript's console predates the web-global work: commit `522c697f` introduced the real global object and the guarded direct `console.log` lowering. This change fixes its coercive argument writer and replaces the old console JavaScript prelude with native runtime functions. `print(value)` uses the same safe writer; uncaught-exception reporting retains its existing separate writer and exit behavior.
 
 All Console namespace methods are own, writable, enumerable, configurable functions, work detached from their receiver, and stringify through the native-function path. The console global remains writable/configurable and has the standard empty intermediate prototype. There is no new option or import: embedders can replace the global or individual methods. Console remains present in every runtime variant.
 
@@ -105,8 +105,8 @@ Raw samples: [page](console/page-presence.json),
 Call cost subtracts a 100,000-call process from an otherwise equivalent
 200,000-call process: 100,000 additional calls after an initial warmup batch.
 Numbers are medians of five alternating repeats on CPU 16. Native
-`ferroscript run` and Node both stream stdout to `/dev/null`, including their
-respective transport machinery. Ferroscript compilation is excluded through
+`offscript run` and Node both stream stdout to `/dev/null`, including their
+respective transport machinery. Offscript compilation is excluded through
 warm disk caches. Node's JIT work occurs in both processes; subtraction largely
 removes initial JIT cost rather than treating a fresh V8 process as fully warm.
 

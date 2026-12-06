@@ -1,4 +1,4 @@
-use ferroscript::conformance::{self, Outcome, Request};
+use offscript::conformance::{self, Outcome, Request};
 
 fn run(source: &str, harness: &str, strict: bool) -> Outcome {
     let request = Request { source: source.into(), harness: harness.into(), strict, raw: false, module: false, path: String::new() };

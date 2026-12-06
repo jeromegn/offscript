@@ -1,7 +1,7 @@
 {
   "group": "octane",
   "description": "Octane Mandreel: a 5 MB Mandreel-compiled (C++ to JS) 3D physics/render demo with mocked browser APIs; setup() initialises the app, run() renders 20 frames",
-  "notes": "5 MB source. setup() starts the app (2.7 s on QuickJS) and is not timed per iteration; run() restores the heap and renders 20 frames; Mandreel_checkState() validates. Uses base.js's performance.now (Date.now where the engine has no performance). Ferroscript (authoring run, one attempt): compile 16.9 s cpu, 793 MiB peak, 12.2 MB unit, then 1 iteration 4.0 s after a 3.1 s setup, peak RSS 546 MiB; QuickJS 3.5 s (setup 2.7 s); V8 0.09 s.",
+  "notes": "5 MB source. setup() starts the app (2.7 s on QuickJS) and is not timed per iteration; run() restores the heap and renders 20 frames; Mandreel_checkState() validates. Uses base.js's performance.now (Date.now where the engine has no performance). Offscript (authoring run, one attempt): compile 16.9 s cpu, 793 MiB peak, 12.2 MB unit, then 1 iteration 4.0 s after a 3.1 s setup, peak RSS 546 MiB; QuickJS 3.5 s (setup 2.7 s); V8 0.09 s.",
   "iterations": 1,
   "iterations_quick": 1,
   "timeout": 900,

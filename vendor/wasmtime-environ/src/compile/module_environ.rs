@@ -407,7 +407,7 @@ type Reader<'input> = gimli::EndianSlice<'input, gimli::LittleEndian>;
 
 /// Reserved codec primitive names, recorded once while reading a name section.
 /// Their signatures are checked by the native compiler before any lowering.
-pub const FERROSCRIPT_TEXT_CODEC_NAMES: [&str; 17] = [
+pub const OFFSCRIPT_TEXT_CODEC_NAMES: [&str; 17] = [
     "fs_codec_copy_from_memory",
     "fs_codec_copy_to_memory",
     "fs_codec_ascii_gc",
@@ -433,12 +433,12 @@ pub struct NameSection<'a> {
     pub module_name: Option<&'a str>,
     pub func_names: HashMap<FuncIndex, &'a str>,
     pub locals_names: HashMap<FuncIndex, HashMap<u32, &'a str>>,
-    /// Ferroscript: the functions named `fs_units_index_of_u8` and
+    /// Offscript: the functions named `fs_units_index_of_u8` and
     /// `fs_units_index_of_u16`, whose calls the compiler may turn into a bulk
     /// search after checking their signatures.
-    pub ferroscript_array_search: [Option<FuncIndex>; 2],
-    /// Codec primitives, indexed by `FERROSCRIPT_TEXT_CODEC_NAMES`.
-    pub ferroscript_text_codec: [Option<FuncIndex>; 17],
+    pub offscript_array_search: [Option<FuncIndex>; 2],
+    /// Codec primitives, indexed by `OFFSCRIPT_TEXT_CODEC_NAMES`.
+    pub offscript_text_codec: [Option<FuncIndex>; 17],
 }
 
 #[derive(Debug, Default)]
@@ -1158,14 +1158,14 @@ and for re-adding support for interface types you can see this issue:
                         // names are almost always present in the
                         // final compilation artifact.
                         let index = FuncIndex::from_u32(index);
-                        let search = &mut self.result.debuginfo.name_section.ferroscript_array_search;
+                        let search = &mut self.result.debuginfo.name_section.offscript_array_search;
                         match name {
                             "fs_units_index_of_u8" => search[0] = Some(index),
                             "fs_units_index_of_u16" => search[1] = Some(index),
                             _ => {}
                         }
-                        if let Some(slot) = FERROSCRIPT_TEXT_CODEC_NAMES.iter().position(|candidate| *candidate == name) {
-                            self.result.debuginfo.name_section.ferroscript_text_codec[slot] = Some(index);
+                        if let Some(slot) = OFFSCRIPT_TEXT_CODEC_NAMES.iter().position(|candidate| *candidate == name) {
+                            self.result.debuginfo.name_section.offscript_text_codec[slot] = Some(index);
                         }
                         self.result
                             .debuginfo

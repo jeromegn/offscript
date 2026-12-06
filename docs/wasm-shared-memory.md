@@ -317,7 +317,7 @@ The per-backing path stays in Wasm, including memory.size for growable views; th
 
 ### Shared workload directory
 
-The default asynchronous tier-up sweep is retained under target/wasm-shared-memory/wl. Its three-repetition medians were not stable comparisons: TypeScript reference work ranged 18.7–27.1B instructions and Terser 11.9–20.2B, with similar spread on the candidate. The controlled sweep below sets FERROSCRIPT_TIER_ASYNC=0 on both engines, retaining tier-up at the normal threshold. It uses three alternating work-minus-zero pairs per workload on CPU 3. No suite or workload source was modified.
+The default asynchronous tier-up sweep is retained under target/wasm-shared-memory/wl. Its three-repetition medians were not stable comparisons: TypeScript reference work ranged 18.7–27.1B instructions and Terser 11.9–20.2B, with similar spread on the candidate. The controlled sweep below sets OFFSCRIPT_TIER_ASYNC=0 on both engines, retaining tier-up at the normal threshold. It uses three alternating work-minus-zero pairs per workload on CPU 3. No suite or workload source was modified.
 
 | Workload | Main instructions | Branch instructions | Delta |
 | --- | ---: | ---: | ---: |
@@ -476,7 +476,7 @@ A bounded multi-memory copy-adapter cache could improve the cross-backing case.
 ### Exact additive Rust API surface
 
 No existing public API signature changed, including the realm-aware policy hook.
-The following signatures are new (types are from ferroscript::embedding,
+The following signatures are new (types are from offscript::embedding,
 wasmtime and std; Result is anyhow::Result):
 
 ```rust
@@ -497,7 +497,7 @@ SharedMemoryState::next_wait_deadline(&self) -> Option<Instant>
 
 The helper APIs attach native workers before their first wait. Hosts that run
 raw Wasmtime modules outside this service still own their raw-memory queue and
-budget setup. Generic Ferroscript hosts default to nonblocking agents; CLI
+budget setup. Generic Offscript hosts default to nonblocking agents; CLI
 workers keep their existing blocking default. Embedders implementing the raw
 host contract themselves need the selector/length/growth protocol described
 above plus the unified native queue, cancellation and quota integration.

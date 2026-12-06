@@ -3,7 +3,7 @@
 
 Run before benchmarks, never concurrently with timed load. Example:
   ./scripts/cargo.sh build --release --locked -j 2 --features http-quickjs \
-    --bin ferroscript-http --message-format=json > target/http-build.jsonl
+    --bin offscript-http --message-format=json > target/http-build.jsonl
   python3 scripts/build-http-idle-load.py target/http-build.jsonl target/http-idle-load
 """
 import argparse

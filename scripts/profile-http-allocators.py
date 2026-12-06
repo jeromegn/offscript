@@ -103,11 +103,11 @@ def main():
                 for allocator in allocators:
                     name=f"{case}-{engine}-{allocator['name']}";trial=out/name;trial.mkdir()
                     server=client=None
-                    with tempfile.TemporaryDirectory(prefix='ferro-alloc-') as temp:
+                    with tempfile.TemporaryDirectory(prefix='offscript-alloc-') as temp:
                         prefix=temp+'/ctl'
                         library=str(args.mimalloc_stats.resolve()) if args.mimalloc_stats and allocator['name']=='mimalloc3' else allocator.get('library','')
                         preload=':'.join(x for x in [library,str(probe)] if x)
-                        command=g.pin('2,3',['env','-u','MALLOC_CONF','LD_PRELOAD='+preload,'FERRO_ALLOCATOR_PROBE_PREFIX='+prefix]+
+                        command=g.pin('2,3',['env','-u','MALLOC_CONF','LD_PRELOAD='+preload,'OFFSCRIPT_ALLOCATOR_PROBE_PREFIX='+prefix]+
                                       [k+'='+str(v) for k,v in allocator.get('env',{}).items()]+
                                       [str(binary),'--engine',engine,'--workers','2','--max-requests','512','--memory-details']+
                                       (['--isolate-compilation','--gc-heap-mib','2'] if engine=='wasm' else ['--quickjs-native-json'])+[str(sources[source])])

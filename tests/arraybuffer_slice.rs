@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn arraybuffer_slice_copies_bytes_and_observes_species_and_conversion_order() {

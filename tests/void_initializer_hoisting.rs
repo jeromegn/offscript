@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn void_initializers_preserve_side_effects_in_strict_and_sloppy_scripts() {

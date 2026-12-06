@@ -1,6 +1,6 @@
 # Regular expressions: the embedded engine
 
-Ferroscript implements `RegExp`, regular expression literals and the
+Offscript implements `RegExp`, regular expression literals and the
 `Symbol.match`/`matchAll`/`replace`/`search`/`split` protocols with the
 [`regress`](https://github.com/ridiculousfish/regress) ECMAScript engine
 compiled to `wasm32-unknown-unknown` and statically linked into every program's
@@ -72,7 +72,7 @@ Linking (`src/regex_engine.rs`) happens after the generated WAT is encoded:
 
 A host import backed by `regress` on Wasmtime was the fallback; it was not
 needed, and it would have added a host crossing per match and left modules
-dependent on the Ferroscript host.
+dependent on the Offscript host.
 
 ## How strings cross
 
@@ -324,13 +324,13 @@ decoded from them. This cut the engine's data from 309 KB to 85 KB.
   split pieces) classified it with a call per unit; it now reads the range
   of the array directly, and only the range of a literal rather than the
   whole literal.
-- Patches to `regress` are listed in `vendor/regress/FERROSCRIPT.md`. The same
+- Patches to `regress` are listed in `vendor/regress/OFFSCRIPT.md`. The same
   vendored crate validates literals at compile time, so early errors and
   runtime compilation agree.
 
 ## This round: protocol fast paths, opt-level 3, anchors
 
-Against trunk 741bf41b (release CLIs, `scripts/bench.py run --engines ferro
+Against trunk 741bf41b (release CLIs, `scripts/bench.py run --engines offscript
 --references none --reps 2`, user-space instructions per iteration; the
 reference is the checked-in engine, the steps cumulative):
 
@@ -435,7 +435,7 @@ decided statically in general (`globalThis[name]`, `"x".match(s)`).
 
 All numbers are user-space `instructions:u` (`perf stat`, CPU 14), release
 CLIs built in this worktree (`scripts/agent-cargo.sh rustc --release --bin
-ferroscript`), native `run`, one cache directory per workload and binary
+offscript`), native `run`, one cache directory per workload and binary
 filled by one untimed run. Workloads are N minus 0 iterations of
 `scripts/bench.py`'s assembly; micro-loops are `(count(N) - count(0)) / N`
 for a loop `for (i < n) { BODY }` (`target/re-bench/micro.py` in the
@@ -445,7 +445,7 @@ is 84ca9705. Counts of one binary on one file repeat exactly (spread 0).
 
 ### Where the time went (base)
 
-Profiles (`FERROSCRIPT_PERF_MAP=1 perf record -e instructions:u`, an engine
+Profiles (`OFFSCRIPT_PERF_MAP=1 perf record -e instructions:u`, an engine
 built with `--names`; per-instruction attribution by disassembling the
 cached engine `.cwasm` at the sampled addresses):
 
@@ -574,7 +574,7 @@ iteration re-entered the inner loop while backtrack entries of the first
 entry were still on the stack, so backtracking replayed the inner loop
 forever, pushing entries. Upstream regress 0.12.0 from crates.io does the
 same natively (unbounded growth; a native probe reached 49 GB before the
-kernel killed it). Inside Ferroscript the engine's memory is a wasm32
+kernel killed it). Inside Offscript the engine's memory is a wasm32
 linear memory without a declared maximum, so it is bounded only by the
 4 GiB address space: the backtrack stack grew to about 3.3 GB of RssAnon,
 then dlmalloc failed, the engine aborted (`panic = "abort"`), and the
@@ -663,8 +663,8 @@ binary. Every hostile or generated-input run below ran inside
 - **How it is configured.** `fs_regex_set_limits(memory, backtrack)` (bytes;
   0 keeps a limit). A host that loads the engine on first use
   (`src/engines.rs`, the runtime-split path the CLI and Bowser use) calls it
-  after instantiation with `FERROSCRIPT_REGEX_MEMORY_LIMIT` and
-  `FERROSCRIPT_REGEX_BACKTRACK_LIMIT` when set (`regex_engine::embedder_limits`).
+  after instantiation with `OFFSCRIPT_REGEX_MEMORY_LIMIT` and
+  `OFFSCRIPT_REGEX_BACKTRACK_LIMIT` when set (`regex_engine::embedder_limits`).
   A whole module that links the engine statically uses the defaults.
 - **What happens when it trips.** The backtrack stack grows with
   `try_reserve_exact` (`grow_bt`). When it would pass its limit or the budget
@@ -700,7 +700,7 @@ binary. Every hostile or generated-input run below ran inside
 - **Time.** Exponential patterns (`(a+)+b`) still take exponential time and
   allocate nothing. Fuel and epoch interruption, which Wasmtime compiles
   into every function and loop of the module, reach into the engine's
-  loops: `ferroscript run --fuel 2e9` on `/(a+)+b/.test("a".repeat(40))`
+  loops: `offscript run --fuel 2e9` on `/(a+)+b/.test("a".repeat(40))`
   traps inside the engine's functions ("all fuel consumed"), and Bowser's
   configuration enables epoch interruption, so a host deadline stops a
   runaway match (as an uncatchable trap). A step budget inside the engine
@@ -822,7 +822,7 @@ scan, cost less.
   lookahead in a loop, global replace, split, match and a sticky exec over
   10⁶ units) throw the RangeError; the engine is usable after each, after 20
   in a row, and on modest inputs; the patterns of the previous round's
-  runaway return node's results. Its expected output is Ferroscript's: node
+  runaway return node's results. Its expected output is Offscript's: node
   does not overflow on most of these (its stack holds more entries) and its
   global replace over 10⁶ units is quadratic (it did not finish in 300 s).
 - `tests/js/regexp-differential.js` gains 3,000 cases of nested

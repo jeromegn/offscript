@@ -153,7 +153,7 @@ pub fn translate_operator(
         panic!("should always have operand types available for valid, reachable ops; op = {op:?}")
     });
 
-    ferroscript_gc_access(validator, op, operand_types, environ);
+    offscript_gc_access(validator, op, operand_types, environ);
 
     // This big match treats all Wasm code operators.
     match op {
@@ -163,7 +163,7 @@ pub fn translate_operator(
          ***********************************************************************************/
         Operator::LocalGet { local_index } => {
             let val = builder.use_var(Variable::from_u32(*local_index));
-            // Ferroscript: a loop header's parameter for a local of an array
+            // Offscript: a loop header's parameter for a local of an array
             // type may be loop-invariant; its length can then be loaded once
             // before the loop (`gc::hoist_loop_array_lengths`).
             if let ir::ValueDef::Param(block, _) = builder.func.dfg.value_def(val)
@@ -411,7 +411,7 @@ pub fn translate_operator(
                 *blockty,
                 else_is_cold,
             );
-            ferroscript_check_scopes(environ)?;
+            offscript_check_scopes(environ)?;
             environ.stacks.cast_facts.enter_if(val);
         }
         Operator::Else => {
@@ -500,11 +500,11 @@ pub fn translate_operator(
                 }
                 _ => unreachable!(),
             }
-            ferroscript_enter_else(environ, i)?;
+            offscript_enter_else(environ, i)?;
         }
         Operator::End => {
             let frame = environ.stacks.control_stack.pop().unwrap();
-            ferroscript_leave_frame(environ, &frame, true)?;
+            offscript_leave_frame(environ, &frame, true)?;
             let next_block = frame.following_code();
             let return_count = frame.num_return_values();
 
@@ -762,28 +762,28 @@ pub fn translate_operator(
          ************************************************************************************/
         Operator::Call { function_index } => {
             let function_index = FuncIndex::from_u32(*function_index);
-            if let Some(value_of) = environ.ferroscript_small_integer_call(function_index) {
+            if let Some(value_of) = environ.offscript_small_integer_call(function_index) {
                 let value = environ.stacks.pop1();
                 let result = if value_of {
-                    environ.ferroscript_small_integer_value(builder, value)
+                    environ.offscript_small_integer_value(builder, value)
                 } else {
-                    environ.ferroscript_is_small_integer(builder, value)
+                    environ.offscript_is_small_integer(builder, value)
                 };
                 environ.stacks.push1(result);
                 return Ok(());
             }
-            if let Some(codec) = environ.ferroscript_codec_call(function_index) {
+            if let Some(codec) = environ.offscript_codec_call(function_index) {
                 let count = codec.args();
                 let args = environ.stacks.peekn(count).to_vec();
-                let result = environ.translate_ferroscript_codec(builder, codec, &args)?;
+                let result = environ.translate_offscript_codec(builder, codec, &args)?;
                 environ.stacks.popn(count);
                 if let Some(result) = result { environ.stacks.push1(result); }
                 return Ok(());
             }
-            if let Some(search) = environ.ferroscript_array_search_call(function_index) {
+            if let Some(search) = environ.offscript_array_search_call(function_index) {
                 let args = environ.stacks.peekn(4).to_vec();
                 let result =
-                    environ.translate_ferroscript_array_search(builder, function_index, search, &args)?;
+                    environ.translate_offscript_array_search(builder, function_index, search, &args)?;
                 environ.stacks.popn(4);
                 environ.stacks.push1(result);
                 return Ok(());
@@ -3085,9 +3085,9 @@ pub fn translate_operator(
             let [.., WasmValType::Ref(r_ty)] = operand_types else {
                 unreachable!("validation")
             };
-            let target = ferroscript_cast_target(validator, nullable, *hty);
+            let target = offscript_cast_target(validator, nullable, *hty);
             let heap_type = environ.convert_heap_type(*hty)?;
-            let result = ferroscript_ref_test(
+            let result = offscript_ref_test(
                 validator,
                 builder,
                 environ,
@@ -3110,8 +3110,8 @@ pub fn translate_operator(
             let [.., WasmValType::Ref(r_ty)] = operand_types else {
                 unreachable!("validation")
             };
-            let target = ferroscript_cast_target(validator, nullable, *hty);
-            let known = ferroscript_known(validator, environ, r, target);
+            let target = offscript_cast_target(validator, nullable, *hty);
+            let known = offscript_known(validator, environ, r, target);
             match known {
                 Known::Always => {}
                 Known::UnlessNull => {
@@ -3148,9 +3148,9 @@ pub fn translate_operator(
             };
 
             let target =
-                ferroscript_cast_target(validator, to_ref_type.is_nullable(), to_ref_type.heap_type());
+                offscript_cast_target(validator, to_ref_type.is_nullable(), to_ref_type.heap_type());
             let to_ref_type = environ.convert_ref_type(*to_ref_type)?;
-            let cast_is_okay = ferroscript_ref_test(
+            let cast_is_okay = offscript_ref_test(
                 validator, builder, environ, to_ref_type, target, r, *r_ty,
             )?;
 
@@ -3187,9 +3187,9 @@ pub fn translate_operator(
             };
 
             let target =
-                ferroscript_cast_target(validator, to_ref_type.is_nullable(), to_ref_type.heap_type());
+                offscript_cast_target(validator, to_ref_type.is_nullable(), to_ref_type.heap_type());
             let to_ref_type = environ.convert_ref_type(*to_ref_type)?;
-            let cast_is_okay = ferroscript_ref_test(
+            let cast_is_okay = offscript_ref_test(
                 validator, builder, environ, to_ref_type, target, r, *r_ty,
             )?;
 
@@ -3609,11 +3609,11 @@ fn translate_unreachable_operator(
                 }
                 _ => unreachable!(),
             }
-            ferroscript_enter_else(environ, i)?;
+            offscript_enter_else(environ, i)?;
         }
         Operator::End => {
             let frame = environ.stacks.control_stack.pop().unwrap();
-            ferroscript_leave_frame(environ, &frame, false)?;
+            offscript_leave_frame(environ, &frame, false)?;
 
             frame.restore_catch_handlers(&mut environ.stacks.handlers, builder);
 
@@ -3654,7 +3654,7 @@ fn translate_unreachable_operator(
                 _ => false,
             };
 
-            // Ferroscript: a likely-taken hint on an `if` without an `else`
+            // Offscript: a likely-taken hint on an `if` without an `else`
             // (`else_is_cold`, deferred from `Operator::If`) whose consequent
             // just ended unreachable and never branches to the `if`'s end:
             // the code after the `if` is entered only from the head's false
@@ -4205,8 +4205,8 @@ fn translate_vector_fcmp(
         .push1(builder.ins().fcmp(cc, bitcast_a, bitcast_b))
 }
 
-/// Ferroscript: the validator's canonical form of a cast's target type.
-fn ferroscript_cast_target(
+/// Offscript: the validator's canonical form of a cast's target type.
+fn offscript_cast_target(
     validator: &FuncValidator<impl WasmModuleResources>,
     nullable: bool,
     mut heap_type: wasmparser::HeapType,
@@ -4218,9 +4218,9 @@ fn ferroscript_cast_target(
     wasmparser::RefType::new(nullable, heap_type)
 }
 
-/// Ferroscript: what the operand's validated type and earlier tests already
+/// Offscript: what the operand's validated type and earlier tests already
 /// say about testing `value` against `target` (`cast_facts.rs`).
-fn ferroscript_known(
+fn offscript_known(
     validator: &FuncValidator<impl WasmModuleResources>,
     environ: &mut FuncEnvironment<'_>,
     value: Value,
@@ -4238,9 +4238,9 @@ fn ferroscript_known(
     }
 }
 
-/// Ferroscript: `ref.test`, answered without inspecting the object when the
+/// Offscript: `ref.test`, answered without inspecting the object when the
 /// operand's type or an earlier test decides it.
-fn ferroscript_ref_test(
+fn offscript_ref_test(
     validator: &FuncValidator<impl WasmModuleResources>,
     builder: &mut FunctionBuilder,
     environ: &mut FuncEnvironment<'_>,
@@ -4249,7 +4249,7 @@ fn ferroscript_ref_test(
     value: Value,
     value_ty: WasmRefType,
 ) -> WasmResult<Value> {
-    Ok(match ferroscript_known(validator, environ, value, target) {
+    Ok(match offscript_known(validator, environ, value, target) {
         Known::Always => builder.ins().iconst(I32, 1),
         Known::UnlessNull => {
             let is_null = environ.translate_ref_is_null(builder.cursor(), value, value_ty)?;
@@ -4259,8 +4259,8 @@ fn ferroscript_ref_test(
     })
 }
 
-/// Ferroscript: the kind of fact scope that belongs to `frame`.
-fn ferroscript_frame_kind(frame: &ControlStackFrame) -> FrameKind {
+/// Offscript: the kind of fact scope that belongs to `frame`.
+fn offscript_frame_kind(frame: &ControlStackFrame) -> FrameKind {
     match frame {
         ControlStackFrame::If { .. } => FrameKind::If,
         ControlStackFrame::Block { .. } => FrameKind::Block,
@@ -4268,12 +4268,12 @@ fn ferroscript_frame_kind(frame: &ControlStackFrame) -> FrameKind {
     }
 }
 
-/// Ferroscript: fail the function's compilation unless there is one fact
+/// Offscript: fail the function's compilation unless there is one fact
 /// scope per control frame and the innermost belongs to the innermost frame
 /// (`cast_facts.rs`). A frame pushed or popped without its scope would leave
 /// facts in force outside the code they hold in.
-fn ferroscript_check_scopes(environ: &FuncEnvironment<'_>) -> WasmResult<()> {
-    let innermost = environ.stacks.control_stack.last().map(ferroscript_frame_kind);
+fn offscript_check_scopes(environ: &FuncEnvironment<'_>) -> WasmResult<()> {
+    let innermost = environ.stacks.control_stack.last().map(offscript_frame_kind);
     if environ
         .stacks
         .cast_facts
@@ -4282,14 +4282,14 @@ fn ferroscript_check_scopes(environ: &FuncEnvironment<'_>) -> WasmResult<()> {
         Ok(())
     } else {
         Err(wasm_unsupported!(
-            "Ferroscript: cast facts out of step with the control stack"
+            "Offscript: cast facts out of step with the control stack"
         ))
     }
 }
 
-/// Ferroscript: an `if` at control stack index `index` turns to its `else`.
-fn ferroscript_enter_else(environ: &mut FuncEnvironment<'_>, index: usize) -> WasmResult<()> {
-    ferroscript_check_scopes(environ)?;
+/// Offscript: an `if` at control stack index `index` turns to its `else`.
+fn offscript_enter_else(environ: &mut FuncEnvironment<'_>, index: usize) -> WasmResult<()> {
+    offscript_check_scopes(environ)?;
     let reachable = matches!(
         environ.stacks.control_stack[index],
         ControlStackFrame::If {
@@ -4301,21 +4301,21 @@ fn ferroscript_enter_else(environ: &mut FuncEnvironment<'_>, index: usize) -> Wa
     Ok(())
 }
 
-/// Ferroscript: the facts of a frame that just ended no longer hold, except
+/// Offscript: the facts of a frame that just ended no longer hold, except
 /// what an `if`'s condition proved when only one of its arms reaches the code
 /// after it. `end_reachable` is whether the end of the arm that just ended is.
-fn ferroscript_leave_frame(
+fn offscript_leave_frame(
     environ: &mut FuncEnvironment<'_>,
     frame: &ControlStackFrame,
     end_reachable: bool,
 ) -> WasmResult<()> {
     let scope: Option<Scope> = environ.stacks.cast_facts.pop_scope();
-    let Some(scope) = scope.filter(|scope| scope.kind == ferroscript_frame_kind(frame)) else {
+    let Some(scope) = scope.filter(|scope| scope.kind == offscript_frame_kind(frame)) else {
         return Err(wasm_unsupported!(
-            "Ferroscript: cast facts out of step with the control stack"
+            "Offscript: cast facts out of step with the control stack"
         ));
     };
-    ferroscript_check_scopes(environ)?;
+    offscript_check_scopes(environ)?;
     let fact = match *frame {
         ControlStackFrame::If {
             head_is_reachable: true,
@@ -4338,10 +4338,10 @@ fn ferroscript_leave_frame(
     Ok(())
 }
 
-/// Ferroscript: a struct or array access needs no null check when its
+/// Offscript: a struct or array access needs no null check when its
 /// reference is known not to be null, and proves it is not when it did not
 /// trap.
-fn ferroscript_gc_access(
+fn offscript_gc_access(
     validator: &FuncValidator<impl WasmModuleResources>,
     op: &Operator,
     operand_types: &[WasmValType],
@@ -4388,7 +4388,7 @@ fn ferroscript_gc_access(
             ty: wasmparser::AbstractHeapType::Array,
         },
     };
-    if let Some(ty) = ferroscript_cast_target(validator, false, heap_type) {
+    if let Some(ty) = offscript_cast_target(validator, false, heap_type) {
         environ.stacks.cast_facts.add(reference, ty);
     }
 }

@@ -63,7 +63,7 @@ pub(crate) const LEAF_BUILTIN: i32 = 1 << 28;
 
 pub(crate) fn leaf_budget_elision() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("FERROSCRIPT_LEAF_BUDGET").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("OFFSCRIPT_LEAF_BUDGET").is_none_or(|v| v != "0"))
 }
 
 pub(crate) fn leaf_budget_cache_tag() -> &'static str {
@@ -126,7 +126,7 @@ impl Stats {
                 format!("{:x}", Sha256::digest(source.as_bytes()))
             })
             .collect();
-        eprintln!("ferroscript-call-census: {}", serde_json::json!({
+        eprintln!("offscript-call-census: {}", serde_json::json!({
             "kind": kind, "sources": sources, "candidates": self.call_candidates,
             "direct": self.direct, "feedback_direct": self.feedback_direct, "feedback_poly": self.feedback_poly,
             "inlined": self.inlined, "feedback_inlined": self.feedback_inlined,
@@ -745,8 +745,8 @@ pub(crate) fn mark_with_feedback(
     if let Some(constructors) = constructors {
         let needed = constructors.iter().filter(|name| graph.observes(name)).cloned().collect();
         let added = crate::call_arguments::construct_adapters(module, &needed);
-        if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
-            eprintln!("ferroscript-construct-adapters: {}", serde_json::json!({"added": added}));
+        if std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
+            eprintln!("offscript-construct-adapters: {}", serde_json::json!({"added": added}));
         }
     }
     for own in &graph.facts {
@@ -1253,10 +1253,10 @@ fn arrow_codes(graph: &Graph) -> BTreeSet<i32> {
 
 /// Whether functions assigned to a named property or defined in an object
 /// literal are direct-call candidates for calls through that property name
-/// (`FERROSCRIPT_ASSIGNED_METHODS=0` turns it off for measurement).
+/// (`OFFSCRIPT_ASSIGNED_METHODS=0` turns it off for measurement).
 fn assigned_methods() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("FERROSCRIPT_ASSIGNED_METHODS").as_deref() != Ok("0"))
+    *ON.get_or_init(|| std::env::var("OFFSCRIPT_ASSIGNED_METHODS").as_deref() != Ok("0"))
 }
 
 /// Class installation gives anonymous method bodies a static property name.
@@ -2466,14 +2466,14 @@ fn direct_calls(
         module.unit_initializers.extend(crate::call_feedback::add_count("construct_sites", construct_sites));
         module.unit_initializers.extend(crate::call_feedback::add_count("construct_protocol_sites", construct_protocol_sites));
     }
-    if feedback.is_some() && std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
-        eprintln!("ferroscript-direct-calls: {}", serde_json::json!({"specialised": speculative, "poly2": poly_feedback, "external": external_sites, "construct": construct_sites, "construct_protocol": construct_protocol_sites,
+    if feedback.is_some() && std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
+        eprintln!("offscript-direct-calls: {}", serde_json::json!({"specialised": speculative, "poly2": poly_feedback, "external": external_sites, "construct": construct_sites, "construct_protocol": construct_protocol_sites,
             "already_static": static_sites, "no_scalar_or_plain_proof": no_scalar,
             "unmatched_or_wide_or_construct": supplied.saturating_sub(no_scalar + observed_sites),
             "operands_or_protocol": observed_sites.saturating_sub(static_sites + speculative + poly_feedback)}));
     }
-    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() && spec_inlined_total != 0 {
-        eprintln!("ferroscript-spec-inline: {}", serde_json::json!({"inlined": spec_inlined_total, "feedback": feedback.is_some(), "unit": base != 0}));
+    if std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() && spec_inlined_total != 0 {
+        eprintln!("offscript-spec-inline: {}", serde_json::json!({"inlined": spec_inlined_total, "feedback": feedback.is_some(), "unit": base != 0}));
     }
     stats.direct = total;
     stats.feedback_direct = speculative;
@@ -3346,7 +3346,7 @@ fn host_entry(name: &str) -> bool {
     // and may return an unboxed number/reference pair. They are reached only
     // through the trusted author-Wasm adapter, never a host JS entry point.
     !(name.starts_with(crate::wasm_import_entries::PREFIX) || name.starts_with("fs-") || name.contains(':') && !name.starts_with("wasi:") && !name.starts_with("repl:")
-        || matches!(name, "cabi_realloc" | "canonical_abi_free" | "ferroscript.max_call_depth" | "ferroscript.microtask_budget" | "code_constructor"))
+        || matches!(name, "cabi_realloc" | "canonical_abi_free" | "offscript.max_call_depth" | "offscript.microtask_budget" | "code_constructor"))
 }
 
 fn has_try(list: &[W]) -> bool {

@@ -26,20 +26,20 @@ def run(name, label, variant, tag, measure=True):
     path = pathlib.Path('/data/ferro-agents/shared-bench/wl')/f'{name}.{variant}.js'
     cfg = label
     env = os.environ.copy()
-    env.update(FERROSCRIPT_TIER_DETERMINISTIC='1', FERROSCRIPT_TIER_SETTLE_MS='1000')
+    env.update(OFFSCRIPT_TIER_DETERMINISTIC='1', OFFSCRIPT_TIER_SETTLE_MS='1000')
     if mode == 'feedback':
         # Same executable, feedback off/on. Layout stays fixed to isolate
         # collection instructions; per-site memory is accounted separately.
-        env.update(FERROSCRIPT_TIER_THRESHOLD='inf', FERROSCRIPT_DIRECT_CALLS='0' if label=='before' else '1')
+        env.update(OFFSCRIPT_TIER_THRESHOLD='inf', OFFSCRIPT_DIRECT_CALLS='0' if label=='before' else '1')
     else:
-        env['FERROSCRIPT_DIRECT_CALLS'] = '0' if label=='before' else '1'
+        env['OFFSCRIPT_DIRECT_CALLS'] = '0' if label=='before' else '1'
     if mode in ('stats','counts'):
-        env['FERROSCRIPT_TIER_STATS'] = '1'
-    if mode == 'counts': env['FERROSCRIPT_DIRECT_CALL_STATS'] = '1'
+        env['OFFSCRIPT_TIER_STATS'] = '1'
+    if mode == 'counts': env['OFFSCRIPT_DIRECT_CALL_STATS'] = '1'
     cache = cache_root/f'{name}-{cfg}-{mode}-{info["binaries"][label]["sha256"][:12]}'
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     cache.chmod(0o700)
-    env['FERROSCRIPT_CACHE_DIR'] = str(cache)
+    env['OFFSCRIPT_CACHE_DIR'] = str(cache)
     log = root/'logs'/f'{mode}{run_suffix}-{name}-{label}-{tag}-{variant}.log'
     csv = log.with_suffix('.csv')
     command = [str(binary), 'run'] + ([] if mode=='native' else ['--tiered']) + [str(path)]

@@ -6,7 +6,7 @@ p=argparse.ArgumentParser();p.add_argument('--binary',required=True);p.add_argum
 root=Path('target/interp-scopes');files=(root/'workloads.txt').read_text().splitlines();page='/data/ferro-agents/shared-bench/page.js'
 def measure(label,suffix,inputs,extra=()):
  subprocess.run(['python3','bench/interp-scopes/measure.py','--binary',a.binary,'--label',label,'--out',str(root/(suffix+'.jsonl'))]+list(extra)+inputs,check=True)
-for label,setting,extra in [(a.prefix,'1',[]),(a.prefix+'-off','0',[]),('det-'+a.prefix,'1',['--modes','tiered','--env','FERROSCRIPT_TIER_DETERMINISTIC=1']),('det-'+a.prefix+'-off','0',['--modes','tiered','--env','FERROSCRIPT_TIER_DETERMINISTIC=1'])]:
+for label,setting,extra in [(a.prefix,'1',[]),(a.prefix+'-off','0',[]),('det-'+a.prefix,'1',['--modes','tiered','--env','OFFSCRIPT_TIER_DETERMINISTIC=1']),('det-'+a.prefix+'-off','0',['--modes','tiered','--env','OFFSCRIPT_TIER_DETERMINISTIC=1'])]:
  measure(label,label+'-workloads',files+([] if extra else [page]),['--slots',setting]+extra)
 drivers=[str(f) for f in sorted((root/'drivers').glob('encode-*.js'))]
 measure(a.prefix+'-encoder',a.prefix+'-encoder',drivers,['--reps','3'])

@@ -972,8 +972,8 @@ static STORED: std::sync::Mutex<Option<Stored>> = std::sync::Mutex::new(None);
 /// Whether bodies may be stored: not when a switch that changes emission is
 /// set or an oracle instruments it.
 pub(crate) fn storable() -> bool {
-    ["FERROSCRIPT_TIER0_CACHED_NAMES", "FERROSCRIPT_TIER0_STATIC_SLOTS", "FERROSCRIPT_EMISSION_SCOPES_ORACLE_SOURCE",
-        "FERROSCRIPT_CREATION_PLAN_ORACLE_SOURCE", "FERROSCRIPT_TIER0_SCOPE_STATS"].iter().all(|name| std::env::var_os(name).is_none())
+    ["OFFSCRIPT_TIER0_CACHED_NAMES", "OFFSCRIPT_TIER0_STATIC_SLOTS", "OFFSCRIPT_EMISSION_SCOPES_ORACLE_SOURCE",
+        "OFFSCRIPT_CREATION_PLAN_ORACLE_SOURCE", "OFFSCRIPT_TIER0_SCOPE_STATS"].iter().all(|name| std::env::var_os(name).is_none())
 }
 
 /// Take a program's stored record (`stored_record`'s format); its bodies are

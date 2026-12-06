@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn descriptors_cover_exotic_objects_and_do_not_call_inherited_setters() {

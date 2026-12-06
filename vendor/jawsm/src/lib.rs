@@ -1,4 +1,4 @@
-use ferroscript_interner::{Interner, Sym};
+use offscript_interner::{Interner, Sym};
 use std::{
     collections::{hash_map::Entry, HashMap, HashSet},
 };
@@ -624,7 +624,7 @@ pub struct WasmTranslator {
     pub prelude_call: Option<fn(&str) -> Option<PreludeCall>>,
     pub prelude_call_error: Option<String>,
     /// Whether the program may create or run a RegExp, which links the
-    /// regex engine. Ferroscript's feature analysis clears it for programs
+    /// regex engine. Offscript's feature analysis clears it for programs
     /// that provably cannot; it stays set wherever the analysis did not run.
     pub may_use_regexp: bool,
     /// Whether the program may call `String.prototype.normalize` or
@@ -728,7 +728,7 @@ pub struct WasmTranslator {
     /// a direct eval, so each function checks its subtree before keeping the
     /// global proof (oxc `oxc_body_with_fields`).
     pub eval_subtrees: bool,
-    /// Ferroscript's optional small-call ABI; the host compiler installs its dispatcher.
+    /// Offscript's optional small-call ABI; the host compiler installs its dispatcher.
     pub optimize_scalar_arguments: bool,
     pub forwarded_functions: Vec<String>,
     /// Lexical strictness of the currently translated script/function.
@@ -849,11 +849,11 @@ pub const SITE_MARKER: i32 = 0x7A00_0000;
 /// The offset of a marker that only ends the preceding calls' site.
 pub const SITE_RESET: i32 = 0x00FF_FFFF;
 
-/// Whether call sites are marked (`FERROSCRIPT_CALL_SITES=0` turns it off,
+/// Whether call sites are marked (`OFFSCRIPT_CALL_SITES=0` turns it off,
 /// for comparing generated code).
 pub fn site_markers() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("FERROSCRIPT_CALL_SITES").as_deref() != Ok("0"))
+    *ENABLED.get_or_init(|| std::env::var("OFFSCRIPT_CALL_SITES").as_deref() != Ok("0"))
 }
 
 fn wat_name_fragment(name: &str) -> String {

@@ -1,7 +1,7 @@
 {
   "group": "octane",
   "description": "Octane RegExp: regexp operations logged from 50 popular pages, one run per iteration",
-  "notes": "Self-validating (throws 'Wrong checksum.'). Ferroscript (authoring run): compile 0.4 s cpu, 85 MiB, 402 KB; 8 iterations at 316-330 ms, setup 362 ms; QuickJS 165-185 ms, V8 6-9 ms.",
+  "notes": "Self-validating (throws 'Wrong checksum.'). Offscript (authoring run): compile 0.4 s cpu, 85 MiB, 402 KB; 8 iterations at 316-330 ms, setup 362 ms; QuickJS 165-185 ms, V8 6-9 ms.",
   "iterations": 8,
   "iterations_quick": 2,
   "fetch": [

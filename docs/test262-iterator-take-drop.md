@@ -18,7 +18,7 @@ passing variants, with no regressions. The fixed core and Annex B sample
 remained at 462/559 passes, with no status changes. This sample is a regression
 check, not overall ECMAScript coverage.
 
-A Ferro-only guest-timed probe used precompiled Wasm, two warmups, and three
+A Offscript-only guest-timed probe used precompiled Wasm, two warmups, and three
 alternating measured pairs. Median before/after times were 2,577/2,573 ms for
 ordinary `for...of`, 3,982/4,098 ms for `every`, 172/172 ms for a small
 map/filter pipeline, and 387/386 ms for a larger one. Checksums matched. The

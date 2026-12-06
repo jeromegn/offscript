@@ -111,7 +111,7 @@ else assert(WebAssembly.validate(memory64Module)&&WebAssembly.validate(sharedMod
 var magic=wasm([sec(1,vec([ty([127],[127])])),sec(3,[2,0,0]),sec(7,vec([ex('func/fs_is_small_integer',0,0),ex('run',0,1)])),sec(10,vec([body([65,42]),body([32,0,16,0])]))]);
 if(typeof JAWSM!=='undefined'){assert(!WebAssembly.validate(magic),'private compiler name denied');caught(WebAssembly.CompileError,function(){new WebAssembly.Module(magic)})}
 else assert(instance(magic).run(4)===42,'ordinary Wasm name has no intrinsic meaning');
-var annotation=wasm([sec(0,str('ferroscript.non-collecting-imports.v1'))]);
+var annotation=wasm([sec(0,str('offscript.non-collecting-imports.v1'))]);
 if(typeof JAWSM!=='undefined')assert(!WebAssembly.validate(annotation),'private compiler annotation denied');
 else assert(WebAssembly.validate(annotation),'ordinary custom section accepted by Node');
 console.log('feature profile');

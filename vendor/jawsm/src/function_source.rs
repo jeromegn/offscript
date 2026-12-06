@@ -8,7 +8,7 @@
 //! stores the descriptor's address in `Function.source` (a field that fits in
 //! the object's alignment, so a `Function` is no larger) and reads the arity
 //! from the descriptor. `Function.prototype.toString` asks the host for the
-//! text through the `ferroscript:js` `script_source` import and builds the
+//! text through the `offscript:js` `script_source` import and builds the
 //! string then.
 //!
 //! The descriptors are placed after everything else in the module's data, when
@@ -114,7 +114,7 @@ pub struct SourceTable {
     by_site: HashMap<(usize, u32, u32, i32, Option<NonZeroU32>), usize>,
     /// The Wasm name of each source-defined function's body and its site:
     /// what a stack trace names a native frame by (`frame_sites`), and
-    /// FERROSCRIPT_TIER_CENSUS attribution.
+    /// OFFSCRIPT_TIER_CENSUS attribution.
     functions: Vec<(String, usize)>,
     /// Wasm functions that run the body of another (a generator's
     /// callback), and that function's name.
@@ -197,7 +197,7 @@ impl SourceTable {
     }
     /// A table for a module that already holds `runtime_functions` functions.
     pub(crate) fn new(runtime_functions: usize) -> Self {
-        Self { runtime_functions, record_origins: std::env::var_os("FERROSCRIPT_TIER_CENSUS").is_some(), ..Self::default() }
+        Self { runtime_functions, record_origins: std::env::var_os("OFFSCRIPT_TIER_CENSUS").is_some(), ..Self::default() }
     }
 
     /// The scripts whose text a host must supply, in the order they were first
@@ -335,7 +335,7 @@ fn resolve_kind(module: &mut WatModule, table: &SourceTable, shared: bool) -> Re
 }
 
 /// Where an earlier version of a unit placed its function source headers
-/// and descriptors (ferroscript's layout records): a header by its script's
+/// and descriptors (offscript's layout records): a header by its script's
 /// index, a descriptor by the function whose code creates the closure and
 /// how many creations precede it in that function.
 pub trait Placement {

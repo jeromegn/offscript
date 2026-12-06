@@ -6,7 +6,7 @@ the session scratchpad (`prof/opprof.py`, `prof/comp.py`).
 ## 1. The interpreter by bytecode
 
 Method: `perf record -j any,u -e cycles:u` (branch stacks), interpreter-only
-(`FERROSCRIPT_TIER_THRESHOLD=inf run --tiered`). Each stack is walked oldest
+(`OFFSCRIPT_TIER_THRESHOLD=inf run --tiered`). Each stack is walked oldest
 to newest; `fs_tier0_loop`'s dispatch jump names the opcode whose handler runs
 until the next dispatch, helpers included. A sample is charged to the opcode
 current at its newest branch; instructions in the ranges between branches to
@@ -74,7 +74,7 @@ Reading:
 ## 2. A warm page and a warm burst, by component
 
 Warm page: `/data/ferro-agents/shared-bench/page.js`, `run --tiered`, warm
-cache, default threshold and `FERROSCRIPT_TIER_THRESHOLD=10000` (no
+cache, default threshold and `OFFSCRIPT_TIER_THRESHOLD=10000` (no
 difference: nothing tiers up in this run): 40.6 ms wall, 241 M
 instructions, 23.2 ms user and **16.8 ms system** CPU per run, **8,231 minor
 page faults**. User cycles (25 sampled runs, all threads):
@@ -163,7 +163,7 @@ blocks. Now `/proc/buddyinfo` has none at orders 9 and 10, and with
 page anyway:
 
 - 20 runs: `compact_stall` +22, `thp_fault_alloc` +0. With
-  `FERROSCRIPT_GC_HUGEPAGES=0`: +0 and +0.
+  `OFFSCRIPT_GC_HUGEPAGES=0`: +0 and +0.
 - At load about 15, the page's median wall time is 37.7-49.7 ms with huge
   pages and 26.0-35.4 ms without.
 - The burst: system time 46 ms against 9 ms, wall 72 against 33 ms.
@@ -241,7 +241,7 @@ the gap.
 1. **Huge-page compaction stalls** (GC-heap set-up, the engine side).
    - Ceiling: 10-15 ms of system time per page and about 35 ms per burst,
      on this host as it is now.
-   - Fix: turn `FERROSCRIPT_GC_HUGEPAGES` off by default, or advise only
+   - Fix: turn `OFFSCRIPT_GC_HUGEPAGES` off by default, or advise only
      when a huge page is available without compaction.
 2. **Tier-up on a warm cache rebuilding units' WAT** (the compiler agent's
    area).

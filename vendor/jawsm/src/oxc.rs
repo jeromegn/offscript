@@ -856,7 +856,7 @@ pub struct Plan {
     pub captures_lexical: bool,
     pub new_target: bool,
     pub super_cell: bool,
-    pub name: Option<ferroscript_interner::Sym>,
+    pub name: Option<offscript_interner::Sym>,
     /// Negative source descriptor placeholder, or native-code arity.
     pub site: i32,
     pub constructor: bool,
@@ -931,7 +931,7 @@ impl WasmTranslator {
         body: &FunctionBody<'_>,
         strict: bool,
         metadata: Metadata,
-        non_global: Option<std::collections::HashSet<ferroscript_interner::Sym>>,
+        non_global: Option<std::collections::HashSet<offscript_interner::Sym>>,
         undefined_constant: bool,
     ) {
         self.strict = strict;
@@ -1594,7 +1594,7 @@ impl WasmTranslator {
         use oxc_ast_visit::Visit;
         // Script vars include nested statement lists, but never child functions
         // or classes. Deduplicate once rather than repeating runtime checks.
-        struct Vars<'a, 'b>(Vec<&'a str>, &'b std::collections::HashMap<u32, ferroscript_interner::Sym>);
+        struct Vars<'a, 'b>(Vec<&'a str>, &'b std::collections::HashMap<u32, offscript_interner::Sym>);
         impl<'a> Visit<'a> for Vars<'a, '_> {
             fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
                 if v.kind == VariableDeclarationKind::Var {
@@ -2562,7 +2562,7 @@ impl WasmTranslator {
                 .last()
                 .is_some_and(|f| f.allow_renames)
             && names.iter().zip(&declared).all(|(name, (id, _))| {
-                name.sym() != ferroscript_interner::Sym::ARGUMENTS
+                name.sym() != offscript_interner::Sym::ARGUMENTS
                     && !self.oxc_captured.contains(&id.span.start)
                     && {
                         // The runtime decodes this diagnostic name from the
@@ -2669,7 +2669,7 @@ impl WasmTranslator {
         }
         if !typeof_
             && self.with_depth == 0
-            && sym != ferroscript_interner::Sym::ARGUMENTS
+            && sym != offscript_interner::Sym::ARGUMENTS
             && self
                 .nested_names
                 .as_ref()
@@ -3988,7 +3988,7 @@ impl WasmTranslator {
         match target {
             Target::Identifier(name) => {
                 let sym = self.interner.get_or_intern(name);
-                let global = self.with_depth == 0 && sym != ferroscript_interner::Sym::ARGUMENTS
+                let global = self.with_depth == 0 && sym != offscript_interner::Sym::ARGUMENTS
                     && self
                         .nested_names
                         .as_ref()

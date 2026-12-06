@@ -31,7 +31,7 @@ pub(crate) fn performance(options: crate::JavascriptOptions, variant: Option<cra
         && options.web_performance.unwrap_or(variant != Some(crate::units::Variant::Browser))
 }
 
-const NAVIGATOR_TEXTS: &[&str] = &["navigator", "userAgent", "get navigator", "set navigator", "get userAgent", "setUserAgent", "Ferroscript", "Navigator", "Invalid User-Agent product token"];
+const NAVIGATOR_TEXTS: &[&str] = &["navigator", "userAgent", "get navigator", "set navigator", "get userAgent", "setUserAgent", "Offscript", "Navigator", "Invalid User-Agent product token"];
 
 pub(crate) fn navigator(options: crate::JavascriptOptions, variant: Option<crate::units::Variant>) -> bool {
     variant != Some(crate::units::Variant::Test262)
@@ -249,7 +249,7 @@ mod tests {
             let options=JavascriptOptions {web_navigator:setting,..Default::default()};
             let unit=testing::units(Variant::Script,options,&["console.log(typeof navigator);if(typeof navigator==='object')console.log(navigator.userAgent);"]).remove(0);
             let (store,_,result)=testing::start(options,&unit,false);assert_eq!(result.unwrap(),0);
-            assert_eq!(String::from_utf8_lossy(&store.data().stdout),if setting==Some(false){"undefined\n"}else{"object\nFerroscript\n"});
+            assert_eq!(String::from_utf8_lossy(&store.data().stdout),if setting==Some(false){"undefined\n"}else{"object\nOffscript\n"});
         }
         crate::units::on_compiler_thread(|| {
             for variant in [Variant::Script,Variant::Browser,Variant::Test262] {

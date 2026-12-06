@@ -151,7 +151,7 @@ mod tests {
             .get_typed_func::<(i32, i32), i32>(&mut store, "metadata")
             .unwrap();
         let counter = instance
-            .get_global(&mut store, "ferroscript.allocations")
+            .get_global(&mut store, "offscript.allocations")
             .unwrap();
         for key in [
             0,

@@ -204,7 +204,7 @@ pub(crate) fn configure(module: &mut WatModule, options: crate::JavascriptOption
     // still uses the same clock contract. Shared runtimes already import it.
     if variant.is_none() && module.get_function("fs_web_evt_host_now").is_some()
         && !module.imports.iter().any(|(_, _, ty)| matches!(ty, T::Func {name: Some(name), ..} if name.as_str()=="$fs_js_host_now")) {
-        module.add_import("ferroscript:js", "now", T::Func {
+        module.add_import("offscript:js", "now", T::Func {
             name: Some("$fs_js_host_now".into()),
             signature: Box::new(tarnik_ast::Signature {params: vec![], result: Some(T::F64)}),
         });

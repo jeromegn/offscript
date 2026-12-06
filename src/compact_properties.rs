@@ -93,17 +93,17 @@ fn compact_forms_survive_deletion_reflection_and_many_shapes() {
 }
 
 /// Live GC heap bytes of a program, measured after a full collection: with
-/// `FERROSCRIPT_LAYOUT_SOURCE=program.js`, that program's and the same
+/// `OFFSCRIPT_LAYOUT_SOURCE=program.js`, that program's and the same
 /// program's without its last line (`bench/objects/shapes.py --print`
 /// writes such a program). Run with
 /// `scripts/agent-cargo.sh test --lib -- live_heap_of_a_program --ignored --nocapture`.
 #[test]
 #[ignore]
 fn live_heap_of_a_program() {
-    let Ok(path) = std::env::var("FERROSCRIPT_LAYOUT_SOURCE") else { return };
+    let Ok(path) = std::env::var("OFFSCRIPT_LAYOUT_SOURCE") else { return };
     let source = std::fs::read_to_string(path).unwrap();
-    // FERROSCRIPT_LAYOUT_WHOLE=1 compiles a whole module instead of a unit.
-    let whole = std::env::var("FERROSCRIPT_LAYOUT_WHOLE").is_ok();
+    // OFFSCRIPT_LAYOUT_WHOLE=1 compiles a whole module instead of a unit.
+    let whole = std::env::var("OFFSCRIPT_LAYOUT_WHOLE").is_ok();
     let live = |source: &str| {
         if whole {
             let artifact = crate::compile_javascript(source).unwrap();
@@ -120,7 +120,7 @@ fn live_heap_of_a_program() {
         store.gc_heap_allocated_bytes()
     };
     let bytes = live(&source);
-    let base = std::env::var("FERROSCRIPT_LAYOUT_BASE").map(|path| live(&std::fs::read_to_string(path).unwrap()));
+    let base = std::env::var("OFFSCRIPT_LAYOUT_BASE").map(|path| live(&std::fs::read_to_string(path).unwrap()));
     println!("live heap: {bytes} bytes; without the measured part: {:?}", base);
 }
 
@@ -165,7 +165,7 @@ fn cloned_name_tables_share_immutable_entries_but_keep_private_storage() {
         .unwrap();
     store.gc(None).unwrap();
     let counter = instance
-        .get_global(&mut store, "ferroscript.allocations")
+        .get_global(&mut store, "offscript.allocations")
         .unwrap();
     let before = counter.get(&mut store).i64().unwrap();
     instance
@@ -224,7 +224,7 @@ fn replacing_symbols_allocates_no_entry_and_clones_keep_private_descriptors() {
         .unwrap();
     store.gc(None).unwrap();
     let counter = instance
-        .get_global(&mut store, "ferroscript.allocations")
+        .get_global(&mut store, "offscript.allocations")
         .unwrap();
     let before = counter.get(&mut store).i64().unwrap();
     instance

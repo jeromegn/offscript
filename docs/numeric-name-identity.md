@@ -64,7 +64,7 @@ its runtime memory/code cost are unchanged, as the byte checks establish.
 ## Measurements
 
 Release builds of trunk `157dfd4f` and implementation `44b447af`, each built with
-`scripts/cargo.sh build --release --bin ferroscript` in a separate target directory
+`scripts/cargo.sh build --release --bin offscript` in a separate target directory
 inside this worktree. The reference source was archived inside the worktree;
 no other checkout was modified. Builds held a host build slot and a bounded
 memory scope. Test builds used `scripts/agent-cargo.sh`.

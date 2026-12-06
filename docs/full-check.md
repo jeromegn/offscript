@@ -19,7 +19,7 @@ in this lane session; this commit records validation only.
 | `test --lib --features http-quickjs,test262-cache` | 465 passed; two pre-existing audit failures; 23 ignored |
 
 The integration invocation checks unoptimized JS fixtures; a separate
-`FERROSCRIPT_JS_VARIANTS=default` invocation checks shipping JS.
+`OFFSCRIPT_JS_VARIANTS=default` invocation checks shipping JS.
 Both corpora cover both compiler settings. CLI SHA-256 stayed
 `d58b7485385d8e3eba0dd22ac6af0d60b3b177699aca79c88d123aef62a4e6e7`.
 The cache-corruption isolation repair (`c2c0bcaa`) passed in both full library

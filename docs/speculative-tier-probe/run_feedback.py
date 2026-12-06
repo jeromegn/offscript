@@ -7,7 +7,7 @@ for name in names:
  cache=out/'cache'/f'{name}-counters-{binary_tag}';cache.mkdir(parents=True,exist_ok=True,mode=0o700);cache.chmod(0o700)
  for variant in (['n','n','0'] if name!='page' else ['n','n']):
   dest=out/'counts'/name/variant;dest.mkdir(parents=True,exist_ok=True)
-  env=os.environ.copy();env.update(FERROSCRIPT_CACHE_DIR=str(cache),FERROSCRIPT_SPEC_PROBE_DIR=str(dest),FERROSCRIPT_TIER_THRESHOLD='inf')
+  env=os.environ.copy();env.update(OFFSCRIPT_CACHE_DIR=str(cache),OFFSCRIPT_SPEC_PROBE_DIR=str(dest),OFFSCRIPT_TIER_THRESHOLD='inf')
   path=wl/f'{name}.{variant}.js' if name!='page' else pathlib.Path('/data/ferro-agents/shared-bench/page.js')
   log=out/'logs'/f'feedback-{name}-{variant}.log'
   start=time.time()

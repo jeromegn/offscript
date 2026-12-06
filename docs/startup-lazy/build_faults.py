@@ -15,7 +15,7 @@ for name in ['empty','page']:
  rows=[];excluded=[]
  for i in range(reps):
   path=out/f'{name}.{i}.data'
-  env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(ROOT/f'target/startup-build/cache/kernel-{name}')}
+  env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(ROOT/f'target/startup-build/cache/kernel-{name}')}
   cmd=[str(ROOT/'target/startup-build/bin/baseline'),'run','--tiered',str(PROGRAMS[name])]
   if a.jitter:cmd=['python3',str(wrapper),str(random.Random(8855+i).randrange(257)),*cmd]
   with (out/f'{name}.{i}.stderr').open('w') as f:
@@ -30,7 +30,7 @@ for name in ['empty','page']:
    m=re.match(r'\s*(\S+)\s+(\d+)/(\d+)\s+([\d.]+): page-faults:\s+([0-9a-f]+) (.*)',line)
    if m:
     current=None
-    if a.jitter and not m[1].startswith(('baseline','ferroscript-gue','jemalloc_bg_thd')):continue
+    if a.jitter and not m[1].startswith(('baseline','offscript-gue','jemalloc_bg_thd')):continue
     addr=int(m[5],16);region=next((v for v in reversed(maps) if v[0]<=addr<v[1]),(0,0,'?','unknown'))
     current={'region':region,'stack':[]};samples.append(current)
    elif line.startswith('\t') and current:current['stack'].append(line.strip())

@@ -8,16 +8,16 @@ scripts retain their eager compilation policy.
 Supported direct/indirect eval and Function, AsyncFunction, GeneratorFunction
 and AsyncGeneratorFunction bodies start in tier 0. The CLI uses existing managed
 workers when hot. Embedding hosts can configure their own queue/workers after
-`enable_dynamic`, or use `FERROSCRIPT_TIER_ASYNC=1` for automatic workers. The
+`enable_dynamic`, or use `OFFSCRIPT_TIER_ASYNC=1` for automatic workers. The
 existing synchronous promotion is retained when a host has no workers. Unsupported shapes and unindexed configurations retain their
 native fallback. Thresholds, source reflection, scope/arguments, strictness,
 cache bounds and worker lifetimes retain the existing protocol.
 
-Opt out with `FERROSCRIPT_EVAL_TIER0=0` or `run --no-eval-tier0`. An explicit
+Opt out with `OFFSCRIPT_EVAL_TIER0=0` or `run --no-eval-tier0`. An explicit
 `--eval-tier0` selects interpreter-first code even with the environment opt-out.
 Embedders get the same default and can call `set_eval_tier0_enabled(false)` for
 future Stores. Existing Stores keep their policy. `set_eval_tier0()` remains an
-explicit enable for compatibility. `FERROSCRIPT_EVAL_TIER_THRESHOLD=0` continues
+explicit enable for compatibility. `OFFSCRIPT_EVAL_TIER_THRESHOLD=0` continues
 to select eager dynamic code; global script tiering still keeps its own policy.
 
 The process override uses the same one-byte atomic storage, adding an explicit

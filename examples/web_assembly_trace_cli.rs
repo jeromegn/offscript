@@ -19,18 +19,18 @@ fn main() -> std::process::ExitCode {
         eprintln!("trace host requires a 16 MiB main stack");
         return std::process::ExitCode::FAILURE;
     }
-    eprintln!("FERRO_TRACE_MAIN_PID {}", std::process::id());
+    eprintln!("OFFSCRIPT_TRACE_MAIN_PID {}", std::process::id());
     #[cfg(feature = "jemalloc")]
-    ferroscript_preparation_buffer::prefer_native_tables();
+    offscript_preparation_buffer::prefer_native_tables();
     native_allocator::release_loader_metadata();
     native_allocator::apply_background_thread_setting();
-    ferroscript::load_timings::start();
-    ferroscript::placed_data::set_default(true);
-    ferroscript::set_tier_settle_default(50);
+    offscript::load_timings::start();
+    offscript::placed_data::set_default(true);
+    offscript::set_tier_settle_default(50);
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("run"))
-        && std::env::var("FERROSCRIPT_RUN_FAST_EXIT").as_deref() != Ok("0")
+        && std::env::var("OFFSCRIPT_RUN_FAST_EXIT").as_deref() != Ok("0")
     {
-        ferroscript::cli_process_exit::run(cli::run);
+        offscript::cli_process_exit::run(cli::run);
     }
     match cli::run() {
         Ok(()) => std::process::ExitCode::SUCCESS,

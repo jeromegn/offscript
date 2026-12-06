@@ -2,7 +2,7 @@
 //! No parser positions, source rescans, or compatibility scope graph.
 use super::{Candidate, LazyOptions, Selection};
 use crate::function_catalog::{FunctionCatalog, Kind};
-use ferroscript_interner::Interner;
+use offscript_interner::Interner;
 use jawsm::lazy::{LazyCandidate, LazyKind, OxcLazyCandidate};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};

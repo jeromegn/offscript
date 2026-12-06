@@ -17,11 +17,11 @@ harness-blocked. On current main plus this change, the fixed 559-variant
 sample improved from 427 to 429 passes: the two `Error.isError/symbols.js`
 variants passed and all other statuses were unchanged. This is a stratified
 sample, not an overall conformance rate. The exact reports are
-`/data/ferro-error-iserror-directory-before-6d`,
-`/data/ferro-error-iserror-after-final-only`,
-`/data/ferro-object-tostring-before-6d`, and
-`/data/ferro-error-iserror-final-candidate`, and
-`/data/ferro-error-integrated-sample-559`.
+`/data/offscript-error-iserror-directory-before-6d`,
+`/data/offscript-error-iserror-after-final-only`,
+`/data/offscript-object-tostring-before-6d`, and
+`/data/offscript-error-iserror-final-candidate`, and
+`/data/offscript-error-integrated-sample-559`.
 
 In a guest-timed probe of 250,000 `Object.prototype.toString` calls on ordinary
 objects, seven runs had median 158 ms before and 157 ms after; the baseline

@@ -5,7 +5,7 @@ use core::mem;
 
 /// The size of the `VMCopyingHeader` header for GC objects.
 ///
-/// Ferroscript: 12, the header's meaningful bytes (`VMGcHeader`'s kind and
+/// Offscript: 12, the header's meaningful bytes (`VMGcHeader`'s kind and
 /// type index, then `object_size`). The `repr(C)` Rust struct is 16 bytes,
 /// because `VMGcHeader` has `align(8)`; its 4 bytes of trailing padding are
 /// the object's first field (or an array's length, or the forwarding
@@ -18,7 +18,7 @@ pub const HEADER_SIZE: u32 = 12;
 ///
 /// All objects and all layouts must be a multiple of this alignment.
 ///
-/// Ferroscript: 8 rather than upstream's 16, which rounded every object up
+/// Offscript: 8 rather than upstream's 16, which rounded every object up
 /// to a multiple of 16 bytes. Fields keep their natural alignment within
 /// the object (8 bytes at most, but `v128`, whose GC heap accesses are not
 /// marked aligned).
@@ -47,16 +47,16 @@ pub const FORWARDING_REF_OFFSET: u32 = HEADER_SIZE;
 /// forwarding reference that the copying collector writes during collection.
 pub const MIN_OBJECT_SIZE: u32 = FORWARDING_REF_OFFSET + mem::size_of::<u32>() as u32;
 
-/// Ferroscript: log2 of the generational collector's card size. A card is the
+/// Offscript: log2 of the generational collector's card size. A card is the
 /// unit of its remembered set: compiled code marks the card of every slot it
 /// stores a reference into, and a minor collection scans the objects of the
 /// old space's marked cards.
 pub const CARD_SHIFT: u32 = 9;
 
-/// Ferroscript: the generational collector's card size in bytes.
+/// Offscript: the generational collector's card size in bytes.
 pub const CARD_SIZE: u32 = 1 << CARD_SHIFT;
 
-/// Ferroscript: the size of a card table covering the 32-bit GC heap index
+/// Offscript: the size of a card table covering the 32-bit GC heap index
 /// space, so that every slot a store can reach has a card.
 pub const CARD_TABLE_BYTES: usize = (1usize << 32) >> CARD_SHIFT;
 
@@ -109,7 +109,7 @@ impl InlineTraceInfo {
     /// Arrays can always be represented inline (only one bit of payload is
     /// needed), so this never returns `OutOfLine`.
     pub fn array(layout: &GcArrayLayout) -> Self {
-        if layout.ferroscript_wrapper {return Self::OutOfLine;}
+        if layout.offscript_wrapper {return Self::OutOfLine;}
         InlineTraceInfo::Array {
             elems_are_gc_refs: layout.elems_are_gc_refs,
         }
@@ -166,7 +166,7 @@ impl InlineTraceInfo {
 
     /// Decode inline trace info from the reserved bits of a `VMGcHeader`.
     ///
-    /// Ferroscript: `#[inline]`, so that the collectors' per-object tracing
+    /// Offscript: `#[inline]`, so that the collectors' per-object tracing
     /// (another crate) decodes in place instead of calling this.
     #[inline]
     pub fn decode(reserved: u32) -> Self {

@@ -30,11 +30,11 @@ const RECORD_LIMIT: u64 = 64 << 20;
 const INDEX_LIMIT: u64 = 4 << 20;
 pub(crate) const INDEX_ENTRIES: usize = 4096;
 
-/// `FERROSCRIPT_TIER_CACHE=0` disables it, as does `FERROSCRIPT_LAZY_NATIVE_CACHE=0`.
+/// `OFFSCRIPT_TIER_CACHE=0` disables it, as does `OFFSCRIPT_LAZY_NATIVE_CACHE=0`.
 pub(crate) fn enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| super::lazy_native_cache::enabled()
-        && std::env::var_os("FERROSCRIPT_TIER_CACHE").is_none_or(|value| value != "0"))
+        && std::env::var_os("OFFSCRIPT_TIER_CACHE").is_none_or(|value| value != "0"))
 }
 
 #[cfg(test)]
@@ -80,11 +80,11 @@ impl Identity {
     ) -> Option<Self> {
         if !enabled() { return None; }
         // Library tests use a cache only when they ask for one: a thread's
-        // own directory and build tag, or FERROSCRIPT_TIER_CACHE_TEST_DIR.
+        // own directory and build tag, or OFFSCRIPT_TIER_CACHE_TEST_DIR.
         #[cfg(test)]
         {
             let (directory, build) = TEST_STORE.with(|test| test.borrow().clone())
-                .or_else(|| std::env::var_os("FERROSCRIPT_TIER_CACHE_TEST_DIR").map(|directory| (directory.into(), "test".into())))?;
+                .or_else(|| std::env::var_os("OFFSCRIPT_TIER_CACHE_TEST_DIR").map(|directory| (directory.into(), "test".into())))?;
             Self::with_files(FileStore::for_test(&directory).ok()?, &build, engine, variant, options, program, id_base)
         }
         #[cfg(not(test))]
@@ -120,7 +120,7 @@ impl Identity {
     fn identity(files: Option<FileStore>, history: Option<TierUpHistory>, build: &str, engine: &wasmtime::Engine,
         variant: Variant, options: crate::JavascriptOptions, program: &crate::lazy::Program, id_base: Option<u32>, dynamic: Option<[u8; 32]>) -> Option<Self> {
         let mut digest = Sha256::new();
-        digest.update(b"ferroscript tier-up batch v1\0");
+        digest.update(b"offscript tier-up batch v1\0");
         digest.update(build.as_bytes());
         if let Some(base) = id_base {
             digest.update(b"fixed");
@@ -128,7 +128,7 @@ impl Identity {
             digest.update(base.to_le_bytes());
         } else {
             digest.update(b"visit");
-            digest.update(env!("FERROSCRIPT_RUNTIME_BUILD_ID").as_bytes());
+            digest.update(env!("OFFSCRIPT_RUNTIME_BUILD_ID").as_bytes());
             if let Some(key) = dynamic {
                 // Exact parameters, body, dynamic kind and caller flags.
                 digest.update(b"generated");
@@ -146,7 +146,7 @@ impl Identity {
         digest.update(variant.name().as_bytes());
         digest.update(crate::browser::typed::cache_key(variant));
         digest.update(super::option_bits(options).to_le_bytes());
-        digest.update([u8::from(std::env::var_os("FERROSCRIPT_ENVIRONMENTS").is_none_or(|value| value != "0"))]);
+        digest.update([u8::from(std::env::var_os("OFFSCRIPT_ENVIRONMENTS").is_none_or(|value| value != "0"))]);
         digest.update([u8::from(crate::call_feedback::script::enabled())]);
         digest.update([u8::from(crate::call_feedback::enabled()), u8::from(crate::call_feedback::stats()), u8::from(crate::call_feedback::full_recording()), u8::from(crate::call_feedback::collecting()), u8::from(crate::call_feedback::constructs()), u8::from(crate::call_feedback::construct_outline()), u8::from(crate::param_feedback::enabled()), u8::from(crate::param_feedback::collecting()), u8::from(crate::call_protocol::leaf_budget_elision()), u8::from(crate::spec_inline::enabled())]);
         digest.update(crate::loop_invariants::cache_tag().as_bytes());
@@ -338,7 +338,7 @@ mod tests {
 
         // Disk load overridden with a different param_digest must store the
         // loaded param_digest on Entry in TierUpHistory (no stale digest).
-        let dir = std::env::temp_dir().join(format!("ferro-tier-cache-digest-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("offscript-tier-cache-digest-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let files = FileStore::for_test(&dir).unwrap();
         let writer = Identity::identity(Some(files), None, "-test", engine, Variant::Script,

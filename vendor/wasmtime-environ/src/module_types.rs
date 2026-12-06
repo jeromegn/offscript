@@ -16,7 +16,7 @@ pub struct ModuleTypes {
     trampoline_types:
         TrySecondaryMap<ModuleInternedTypeIndex, PackedOption<ModuleInternedTypeIndex>>,
     /// Isolate author structs/arrays from the embedding runtime and trace their JS wrappers.
-    pub ferroscript_author_gc: bool,
+    pub offscript_author_gc: bool,
 }
 
 impl TypeTrace for ModuleTypes {

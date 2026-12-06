@@ -4,10 +4,10 @@ import argparse,hashlib,json,os,subprocess
 from pathlib import Path
 p=argparse.ArgumentParser();p.add_argument('--binary',required=True);p.add_argument('--old-record',type=Path,required=True);p.add_argument('--file',required=True);p.add_argument('--cache',type=Path,required=True);a=p.parse_args()
 a.cache.mkdir(parents=True,exist_ok=False);a.cache.chmod(0o700)
-env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(a.cache.resolve()),FERROSCRIPT_TIER_THRESHOLD='inf')
-for key in ['FERROSCRIPT_TIMINGS','FERROSCRIPT_TIER0_SCOPE_STATS','FERROSCRIPT_TIER_DETERMINISTIC']:env.pop(key,None)
+env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(a.cache.resolve()),OFFSCRIPT_TIER_THRESHOLD='inf')
+for key in ['OFFSCRIPT_TIMINGS','OFFSCRIPT_TIER0_SCOPE_STATS','OFFSCRIPT_TIER_DETERMINISTIC']:env.pop(key,None)
 def run(setting):
- env['FERROSCRIPT_TIER0_BLOCK_SLOTS']=setting
+ env['OFFSCRIPT_TIER0_BLOCK_SLOTS']=setting
  return subprocess.check_output(['timeout','300',a.binary,'run','--tiered',a.file],env=env,text=True)
 off=run('0');before=set(a.cache.rglob('*.tier0-bodies'));on=run('1');after=set(a.cache.rglob('*.tier0-bodies'))
 assert off==on and len(before)==1 and len(after-before)==1

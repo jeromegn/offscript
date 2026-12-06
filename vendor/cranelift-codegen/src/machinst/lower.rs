@@ -152,11 +152,11 @@ pub trait LowerBackend {
     }
 }
 
-/// Ferroscript: `FERROSCRIPT_COLD_PRESERVE_ALL=0` gives calls in cold blocks
+/// Offscript: `OFFSCRIPT_COLD_PRESERVE_ALL=0` gives calls in cold blocks
 /// their ordinary clobbers again, for measurement (`CallInfo::cold_saves`).
-pub(crate) fn ferroscript_cold_calls_enabled() -> bool {
+pub(crate) fn offscript_cold_calls_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("FERROSCRIPT_COLD_PRESERVE_ALL").as_deref() != Ok("0"))
+    *ON.get_or_init(|| std::env::var("OFFSCRIPT_COLD_PRESERVE_ALL").as_deref() != Ok("0"))
 }
 
 /// Machine-independent lowering driver / machine-instruction container. Maintains a correspondence
@@ -711,9 +711,9 @@ impl<'func, I: VCodeInst> Lower<'func, I> {
             try_call_info,
             patchable,
         );
-        // Ferroscript: a call in a cold block keeps the caller's registers
-        // (`CallInfo::cold_saves`), unless `FERROSCRIPT_COLD_PRESERVE_ALL=0`.
-        if ferroscript_cold_calls_enabled()
+        // Offscript: a call in a cold block keeps the caller's registers
+        // (`CallInfo::cold_saves`), unless `OFFSCRIPT_COLD_PRESERVE_ALL=0`.
+        if offscript_cold_calls_enabled()
             && let Some(inst) = self.cur_inst
             && let Some(block) = self.f.layout.inst_block(inst)
             && let Some(index) = self.vcode.block_order().lowered_index_for_block(block)

@@ -57,7 +57,7 @@ instructions fell **29.312M -> 26.486M (-9.64%)**, 11 repetitions. User cycles
 fell 14.963M -> 14.273M in the repeat, but neither proves a total CPU win.
 Process faults stayed about 1,285 / 1,289; they are not this lane's goal.
 
-`FERROSCRIPT_LOAD_CPU=1`, 31 warm runs, repeat-window mean runtime-native CPU:
+`OFFSCRIPT_LOAD_CPU=1`, 31 warm runs, repeat-window mean runtime-native CPU:
 **1.605 -> 1.356 ms**; supplied main **1.546 ms**. Initial means were
 1.733 -> 1.466 ms. Later phase timings offset the reduction; its exact cause was
 not isolated. Internal diagnostics, 31 runtime-module samples, median wall ms:

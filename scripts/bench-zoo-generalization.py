@@ -46,7 +46,7 @@ def main():
     parser.add_argument("--compiler", type=Path,
                         help="compile current variants with this binary; execute all modules with --runner")
     parser.add_argument("--quickjs", type=Path, default=Path(os.environ.get(
-        "FERROSCRIPT_QJS", ROOT / "target/tools/quickjs/quickjs-2026-06-04/qjs")))
+        "OFFSCRIPT_QJS", ROOT / "target/tools/quickjs/quickjs-2026-06-04/qjs")))
     parser.add_argument("--skip-build", action="store_true")
     parser.add_argument("--process-metrics", action="store_true",
                         help="record whole-process peak RSS and CPU time using GNU time")

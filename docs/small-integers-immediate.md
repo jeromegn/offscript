@@ -83,7 +83,7 @@ each, no failures.
 - app-functional's heap settles 28% smaller, which shrinks its nursery (a
   quarter of the heap) and doubles its full collections.
 
-`FERROSCRIPT_SMALL_INTEGERS=0` turns the feature off in the engine and the
+`OFFSCRIPT_SMALL_INTEGERS=0` turns the feature off in the engine and the
 boxing helpers, but the integer paths then call the helpers' bodies, so that
 setting is slower than main and is not a baseline.
 
@@ -104,7 +104,7 @@ Three steps on top of the above, instructions against main 16c9bef1:
 | app-functional | +3.8% | +3.2% | +3.3% | not run |
 | zoo-navier-stokes | +4.4% | +5.3% | +5.3% | +4.4% |
 
-- **Numbers created inline** (`FERROSCRIPT_INLINE_BOXES=1`): units keep
+- **Numbers created inline** (`OFFSCRIPT_INLINE_BOXES=1`): units keep
   `struct.new $Number` instead of calling `fs_box_number`. It helps where
   results are small integers and hurts where they are not (the exactness
   test and the allocation are then inline at every site); unit native code
@@ -130,6 +130,6 @@ instructions and app-vdom's 2.4% more; unit native code grows 0.9%, the
 runtime's 0.9% (12.09 MB → 12.21 MB), and unit Wasm is byte-identical.
 
 Host code sees an immediate Number as a reference that is not in the heap:
-`VMGcRef::is_i31` is true for it and `as_i31` is `None`. Ferroscript's own
+`VMGcRef::is_i31` is true for it and `as_i31` is `None`. Offscript's own
 host code reads no Numbers through Wasmtime's API. An embedder that does
 (Bowser's bindings, when relocked) must decode the immediate form.

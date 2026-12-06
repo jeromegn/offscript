@@ -1,7 +1,7 @@
 # TodoMVC template performance
 
 Baseline `d6b40792`, release CLI built with `scripts/agent-cargo.sh rustc --release
---locked --offline --features test262-cache --bin ferroscript`, Node 24.16.0.
+--locked --offline --features test262-cache --bin offscript`, Node 24.16.0.
 The external Handlebars 4.0.5 fixture renders 20,000 rows in 300 renders per
 repetition. Every engine returned a total length of 7,564,000 code units.
 The harness runs the same classic script in Node via `vm.runInThisContext`.
@@ -27,7 +27,7 @@ SMT sibling.
 
 The CLI's `--lazy` compiles ordinary deferred bodies on first call. The third
 row uses `--tiered`, which sets the normal script threshold to 1,000. The
-interpreter-only row uses `--lazy` with `FERROSCRIPT_TIER_THRESHOLD=inf`.
+interpreter-only row uses `--lazy` with `OFFSCRIPT_TIER_THRESHOLD=inf`.
 Native mode still starts supported `Function` constructor code as bytecode by
 default. It uses the eval-only threshold of 1,000 and can promote during the
 turn. `--no-eval-tier0` is the control for eager dynamic code.
@@ -75,7 +75,7 @@ iterations, three samples after priming, subtracting a loop with a small
 integer accumulator update. Shares apply to groups, so a second operation in a
 group does not have a separately inferred share.
 
-| Operation | Native workload share | Ferro instructions/op | Node jitless instructions/op |
+| Operation | Native workload share | Offscript instructions/op | Node jitless instructions/op |
 | --- | ---: | ---: | ---: |
 | Property/shape work, closure with three metadata writes and reads | 30.38% (19.49% under wrapping) | 9,409 | 1,142 |
 | RegExp replace, two matches and callback | 16.41% | 7,837 | 6,015 |

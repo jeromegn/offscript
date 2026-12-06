@@ -1,10 +1,10 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 fn run_both(source: &str, expected: &str) {
     for optimize_bindings in [false, true] {
-        let artifact = ferroscript::compile_javascript_with_options(
+        let artifact = offscript::compile_javascript_with_options(
             source,
-            ferroscript::JavascriptOptions {
+            offscript::JavascriptOptions {
                 optimize_bindings,
                 ..Default::default()
             },
@@ -182,9 +182,9 @@ fn javascript_binding_errors_remain_observable() {
         "function write() { const fixed = 1; fixed = 2; } write();",
     ] {
         for optimize_bindings in [false, true] {
-            let artifact = ferroscript::compile_javascript_with_options(
+            let artifact = offscript::compile_javascript_with_options(
                 source,
-                ferroscript::JavascriptOptions {
+                offscript::JavascriptOptions {
                     optimize_bindings,
                     ..Default::default()
                 },
@@ -371,7 +371,7 @@ fn javascript_date_has_an_unforgeable_internal_brand() {
         check(nowName.value === "now" && !nowName.writable && !nowName.enumerable && nowName.configurable &&
           nowLength.value === 0 && !nowLength.writable && !nowLength.enumerable && nowLength.configurable,
           "Date.now name and length descriptors");
-        date.__ferroscriptTime = 9;
+        date.__offscriptTime = 9;
         check(date.valueOf() === 1234 && date.getTime() === 1234 && +date === 1234,
           "a forged public property cannot change the internal time value");
         function throwsTypeError(fn) {
@@ -400,10 +400,10 @@ fn javascript_date_has_an_unforgeable_internal_brand() {
           new Date(8640000000000001).valueOf() !== new Date(8640000000000001).valueOf(),
           "Date constructor clips infinities and out-of-range values to NaN");
         var forged = Object.create(Date.prototype);
-        forged.__ferroscriptTime = 1234;
+        forged.__offscriptTime = 1234;
         check(throwsTypeError(function () { Date.prototype.valueOf.call(forged); }),
           "prototype lookalike has no Date brand");
-        check(throwsTypeError(function () { Date.prototype.getTime.call({__ferroscriptTime: 1234}); }),
+        check(throwsTypeError(function () { Date.prototype.getTime.call({__offscriptTime: 1234}); }),
           "plain object has no Date brand");
         check(throwsTypeError(function () { Date.prototype.valueOf.call(Object(1234)); }) &&
           throwsTypeError(function () { Date.prototype.valueOf.call(Object(NaN)); }),

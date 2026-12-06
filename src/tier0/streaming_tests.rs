@@ -158,10 +158,10 @@ fn streaming_parser_rewinds_discard_speculative_output() {
 }
 
 #[test]
-#[ignore = "external bundle AST oracle; set FERROSCRIPT_STREAMING_SOURCE and FERROSCRIPT_STREAMING_BODIES"]
+#[ignore = "external bundle AST oracle; set OFFSCRIPT_STREAMING_SOURCE and OFFSCRIPT_STREAMING_BODIES"]
 fn streaming_parser_external_source() {
-    let path = std::env::var("FERROSCRIPT_STREAMING_SOURCE").expect("source path");
-    let bodies = std::env::var("FERROSCRIPT_STREAMING_BODIES").expect("comma-separated body offsets")
+    let path = std::env::var("OFFSCRIPT_STREAMING_SOURCE").expect("source path");
+    let bodies = std::env::var("OFFSCRIPT_STREAMING_BODIES").expect("comma-separated body offsets")
         .split(',').map(|s| s.parse::<u32>().unwrap()).collect::<Vec<_>>();
     snapshots(&std::fs::read_to_string(path).unwrap(), &bodies);
 }

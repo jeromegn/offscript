@@ -11,7 +11,7 @@
                          names"). QuickJS and V8 accept both orders.
 
 Usage: bench/repros/make-code-load-repro.py OUTPUT_DIRECTORY
-Then:  ferroscript run OUTPUT_DIRECTORY/code-load-order-a.js
+Then:  offscript run OUTPUT_DIRECTORY/code-load-order-a.js
 """
 import json
 import re

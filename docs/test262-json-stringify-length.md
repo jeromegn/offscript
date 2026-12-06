@@ -14,7 +14,7 @@ both the baseline and candidate (8/8 each). The fixed core and Annex B sample
 remained 462/559 passes with zero status changes. This stratified sample is a
 regression check, not an estimate of overall ECMAScript conformance.
 
-A Ferro-only execution probe measured ordinary dense-array stringification
+A Offscript-only execution probe measured ordinary dense-array stringification
 from separately compiled Wasm, excluding compilation. After two warmups and
 three alternating measured pairs, matching output hashes and checksums were
 observed. Median guest times were 7,320 to 7,472 ms for the small-array

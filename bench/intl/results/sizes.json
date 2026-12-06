@@ -29,7 +29,7 @@
      7295
     ],
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      6620
     ],
     [
@@ -131,7 +131,7 @@
      16726
     ],
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      9063
     ],
     [
@@ -218,8 +218,8 @@
    "data": 5948,
    "functions": 584,
    "imports": [
-    "ferroscript:intl::data_len",
-    "ferroscript:intl::data_read"
+    "offscript:intl::data_len",
+    "offscript:intl::data_read"
    ],
    "serde": 9313
   },
@@ -255,7 +255,7 @@
      16726
     ],
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      9018
     ],
     [
@@ -342,8 +342,8 @@
    "data": 48308,
    "functions": 625,
    "imports": [
-    "ferroscript:intl::data_len",
-    "ferroscript:intl::data_read"
+    "offscript:intl::data_len",
+    "offscript:intl::data_read"
    ],
    "serde": 9357
   },
@@ -380,7 +380,7 @@
      10844
     ],
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      8967
     ],
     [
@@ -467,8 +467,8 @@
    "data": 5908,
    "functions": 497,
    "imports": [
-    "ferroscript:intl::data_len",
-    "ferroscript:intl::data_read"
+    "offscript:intl::data_len",
+    "offscript:intl::data_read"
    ],
    "serde": 9313
   },
@@ -660,8 +660,8 @@
    "data": 2936,
    "functions": 174,
    "imports": [
-    "ferroscript:intl::data_len",
-    "ferroscript:intl::data_read"
+    "offscript:intl::data_len",
+    "offscript:intl::data_read"
    ],
    "serde": 285
   },
@@ -696,7 +696,7 @@
      8318
     ],
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      6036
     ],
     [
@@ -794,7 +794,7 @@
      28766
     ],
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      8394
     ],
     [
@@ -889,8 +889,8 @@
    "data": 5048,
    "functions": 351,
    "imports": [
-    "ferroscript:intl::data_len",
-    "ferroscript:intl::data_read"
+    "offscript:intl::data_len",
+    "offscript:intl::data_read"
    ],
    "serde": 3765
   },
@@ -924,7 +924,7 @@
       7552
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6036
      ],
      [
@@ -1034,7 +1034,7 @@
       7667
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6036
      ],
      [
@@ -1144,7 +1144,7 @@
       7897
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6036
      ],
      [
@@ -1254,7 +1254,7 @@
       7901
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6036
      ],
      [
@@ -1364,7 +1364,7 @@
       7667
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6036
      ],
      [
@@ -1474,7 +1474,7 @@
       8318
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6036
      ],
      [
@@ -1584,7 +1584,7 @@
       7204
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6036
      ],
      [
@@ -1689,7 +1689,7 @@
      8785
     ],
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      6036
     ],
     [
@@ -1795,7 +1795,7 @@
      12844
     ],
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      8394
     ],
     [
@@ -1886,8 +1886,8 @@
    "data": 2160,
    "functions": 269,
    "imports": [
-    "ferroscript:intl::data_len",
-    "ferroscript:intl::data_read"
+    "offscript:intl::data_len",
+    "offscript:intl::data_read"
    ],
    "serde": 1127
   },
@@ -1913,7 +1913,7 @@
       8785
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6036
      ],
      [
@@ -2023,7 +2023,7 @@
       8785
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6036
      ],
      [
@@ -2133,7 +2133,7 @@
       8785
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6036
      ],
      [
@@ -2243,7 +2243,7 @@
       8785
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6036
      ],
      [
@@ -2353,7 +2353,7 @@
       8785
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6036
      ],
      [
@@ -2463,7 +2463,7 @@
       8785
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6036
      ],
      [
@@ -2573,7 +2573,7 @@
       8785
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6036
      ],
      [
@@ -2682,7 +2682,7 @@
      27767
     ],
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      8394
     ],
     [
@@ -2777,8 +2777,8 @@
    "data": 5048,
    "functions": 351,
    "imports": [
-    "ferroscript:intl::data_len",
-    "ferroscript:intl::data_read"
+    "offscript:intl::data_len",
+    "offscript:intl::data_read"
    ],
    "serde": 3765
   },
@@ -2814,7 +2814,7 @@
      8318
     ],
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      6036
     ],
     [
@@ -2916,7 +2916,7 @@
      15640
     ],
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      8484
     ],
     [
@@ -3007,8 +3007,8 @@
    "data": 5224,
    "functions": 492,
    "imports": [
-    "ferroscript:intl::data_len",
-    "ferroscript:intl::data_read"
+    "offscript:intl::data_len",
+    "offscript:intl::data_read"
    ],
    "serde": 7934
   },
@@ -3042,7 +3042,7 @@
       8318
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6036
      ],
      [
@@ -3152,7 +3152,7 @@
       8318
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6036
      ],
      [
@@ -3262,7 +3262,7 @@
       8318
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6036
      ],
      [
@@ -3372,7 +3372,7 @@
       8318
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6036
      ],
      [
@@ -3482,7 +3482,7 @@
       8318
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6036
      ],
      [
@@ -3592,7 +3592,7 @@
       8318
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6036
      ],
      [
@@ -3702,7 +3702,7 @@
       8292
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6036
      ],
      [
@@ -3807,7 +3807,7 @@
      8390
     ],
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      8388
     ],
     [
@@ -3898,8 +3898,8 @@
    "data": 5184,
    "functions": 403,
    "imports": [
-    "ferroscript:intl::data_len",
-    "ferroscript:intl::data_read"
+    "offscript:intl::data_len",
+    "offscript:intl::data_read"
    ],
    "serde": 7934
   },
@@ -3915,7 +3915,7 @@
    "code": 48123,
    "crates": [
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      11408
     ],
     [
@@ -4001,7 +4001,7 @@
    "code": 43909,
    "crates": [
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      13021
     ],
     [
@@ -4072,8 +4072,8 @@
    "data": 1106,
    "functions": 172,
    "imports": [
-    "ferroscript:intl::data_len",
-    "ferroscript:intl::data_read"
+    "offscript:intl::data_len",
+    "offscript:intl::data_read"
    ],
    "serde": 761
   },
@@ -4087,7 +4087,7 @@
     "code": 48122,
     "crates": [
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       11408
      ],
      [
@@ -4173,7 +4173,7 @@
     "code": 48122,
     "crates": [
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       11408
      ],
      [
@@ -4259,7 +4259,7 @@
     "code": 48122,
     "crates": [
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       11408
      ],
      [
@@ -4345,7 +4345,7 @@
     "code": 48122,
     "crates": [
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       11408
      ],
      [
@@ -4431,7 +4431,7 @@
     "code": 48122,
     "crates": [
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       11408
      ],
      [
@@ -4517,7 +4517,7 @@
     "code": 48123,
     "crates": [
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       11408
      ],
      [
@@ -4603,7 +4603,7 @@
     "code": 48122,
     "crates": [
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       11408
      ],
      [
@@ -4692,7 +4692,7 @@
    "code": 58953,
    "crates": [
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      12986
     ],
     [
@@ -4771,8 +4771,8 @@
    "data": 43461,
    "functions": 214,
    "imports": [
-    "ferroscript:intl::data_len",
-    "ferroscript:intl::data_read"
+    "offscript:intl::data_len",
+    "offscript:intl::data_read"
    ],
    "serde": 761
   },
@@ -4788,7 +4788,7 @@
    "code": 51829,
    "crates": [
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      10730
     ],
     [
@@ -4871,8 +4871,8 @@
    "data": 1510,
    "functions": 196,
    "imports": [
-    "ferroscript:intl::data_len",
-    "ferroscript:intl::data_read"
+    "offscript:intl::data_len",
+    "offscript:intl::data_read"
    ],
    "serde": 2115
   },
@@ -4896,7 +4896,7 @@
      6255
     ],
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      6090
     ],
     [
@@ -4954,7 +4954,7 @@
    "code": 66315,
    "crates": [
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      21624
     ],
     [
@@ -5021,8 +5021,8 @@
    "data": 1256,
    "functions": 241,
    "imports": [
-    "ferroscript:intl::data_len",
-    "ferroscript:intl::data_read"
+    "offscript:intl::data_len",
+    "offscript:intl::data_read"
    ],
    "serde": 5512
   },
@@ -5109,7 +5109,7 @@
      8710
     ],
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      6046
     ],
     [
@@ -5191,7 +5191,7 @@
    "code": 40584,
    "crates": [
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      8404
     ],
     [
@@ -5270,8 +5270,8 @@
    "data": 933,
    "functions": 159,
    "imports": [
-    "ferroscript:intl::data_len",
-    "ferroscript:intl::data_read"
+    "offscript:intl::data_len",
+    "offscript:intl::data_read"
    ],
    "serde": 1503
   },
@@ -5289,7 +5289,7 @@
       8710
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6046
      ],
      [
@@ -5375,7 +5375,7 @@
       8710
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6046
      ],
      [
@@ -5461,7 +5461,7 @@
       8710
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6046
      ],
      [
@@ -5547,7 +5547,7 @@
       8710
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6046
      ],
      [
@@ -5633,7 +5633,7 @@
       8710
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6046
      ],
      [
@@ -5719,7 +5719,7 @@
       8710
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6046
      ],
      [
@@ -5805,7 +5805,7 @@
       8710
      ],
      [
-      "ferroscript_intl_probe",
+      "offscript_intl_probe",
       6046
      ],
      [
@@ -5938,7 +5938,7 @@
      702
     ],
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      242
     ],
     [
@@ -5980,7 +5980,7 @@
      3327
     ],
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      3147
     ],
     [
@@ -6031,8 +6031,8 @@
    "data": 4200,
    "functions": 189,
    "imports": [
-    "ferroscript:intl::data_len",
-    "ferroscript:intl::data_read"
+    "offscript:intl::data_len",
+    "offscript:intl::data_read"
    ],
    "serde": 4627
   },
@@ -6162,8 +6162,8 @@
    "data": 547,
    "functions": 135,
    "imports": [
-    "ferroscript:intl::data_len",
-    "ferroscript:intl::data_read"
+    "offscript:intl::data_len",
+    "offscript:intl::data_read"
    ],
    "serde": 1035
   },
@@ -6291,8 +6291,8 @@
    "data": 547,
    "functions": 135,
    "imports": [
-    "ferroscript:intl::data_len",
-    "ferroscript:intl::data_read"
+    "offscript:intl::data_len",
+    "offscript:intl::data_read"
    ],
    "serde": 1035
   },
@@ -6393,7 +6393,7 @@
      3327
     ],
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      2871
     ],
     [
@@ -6444,8 +6444,8 @@
    "data": 4200,
    "functions": 182,
    "imports": [
-    "ferroscript:intl::data_len",
-    "ferroscript:intl::data_read"
+    "offscript:intl::data_len",
+    "offscript:intl::data_read"
    ],
    "serde": 4627
   },
@@ -7002,7 +7002,7 @@
      3747
     ],
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      2871
     ],
     [
@@ -7065,8 +7065,8 @@
    "data": 4197,
    "functions": 221,
    "imports": [
-    "ferroscript:intl::data_len",
-    "ferroscript:intl::data_read"
+    "offscript:intl::data_len",
+    "offscript:intl::data_read"
    ],
    "serde": 4162
   },
@@ -7723,7 +7723,7 @@
      5361
     ],
     [
-     "ferroscript_intl_probe",
+     "offscript_intl_probe",
      2704
     ],
     [
@@ -7774,8 +7774,8 @@
    "data": 846,
    "functions": 135,
    "imports": [
-    "ferroscript:intl::data_len",
-    "ferroscript:intl::data_read"
+    "offscript:intl::data_len",
+    "offscript:intl::data_read"
    ],
    "serde": 185
   },

@@ -293,10 +293,10 @@ pub struct FuncTranslationStacks {
     /// Is the current translation state still reachable? This is false when translating operators
     /// like End, Return, or Unreachable.
     pub(crate) reachable: bool,
-    /// Ferroscript: what earlier tests and casts proved about references,
+    /// Offscript: what earlier tests and casts proved about references,
     /// with one scope per control frame (`cast_facts.rs`).
     pub(crate) cast_facts: super::cast_facts::CastFacts,
-    /// Ferroscript: loop-invariant array lengths (`gc::hoist_loop_array_lengths`).
+    /// Offscript: loop-invariant array lengths (`gc::hoist_loop_array_lengths`).
     pub(crate) array_lengths: crate::func_environ::gc::LoopArrayLengths,
 }
 

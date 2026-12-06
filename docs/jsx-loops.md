@@ -7,9 +7,9 @@ The ignored library test `jsx_loop_costs` links a script unit in a Browser child
 Run each setting separately from the repository root.
 
 ```sh
-FERROSCRIPT_BRAND_RELEASE=1 FERROSCRIPT_TIER_THRESHOLD=2 \
+OFFSCRIPT_BRAND_RELEASE=1 OFFSCRIPT_TIER_THRESHOLD=2 \
   scripts/agent-cargo.sh test --lib -- jsx_loop_costs --ignored --nocapture
-FERROSCRIPT_BRAND_RELEASE=1 FERROSCRIPT_TIER_THRESHOLD=inf \
+OFFSCRIPT_BRAND_RELEASE=1 OFFSCRIPT_TIER_THRESHOLD=inf \
   scripts/agent-cargo.sh test --lib -- jsx_loop_costs --ignored --nocapture
 ```
 
@@ -140,7 +140,7 @@ Each distinct transition has the existing PropertyShape record (eight four-byte 
 
 Across the prefixes in one child realm the first three-field copy added two shapes, the default added one and the element literal added six. The other layouts already existed after fixture setup. The Redux variant reused them. Every measured 8,192-iteration batch added zero shapes in both tiers. The interpreter reuses its invocation window for eligible leaf bindings. It needs one four-byte register cell per live binding and may reserve one more cell for the method receiver. Returning from the call releases those roots. Live element and props objects remain ordinary JavaScript allocations. The workload retains only its last 128 return values.
 
-Set `FERROSCRIPT_JSX_ALLOCATIONS=1` on the same ignored test to run batches of 32 with the collector's physical object census. The measurement records Number and Scope objects, ordinary Objects and total allocated bytes. A collection inside the measured batch invalidates it and fails the test. Tagged immediate Numbers never appear in the physical Number count.
+Set `OFFSCRIPT_JSX_ALLOCATIONS=1` on the same ignored test to run batches of 32 with the collector's physical object census. The measurement records Number and Scope objects, ordinary Objects and total allocated bytes. A collection inside the measured batch invalidates it and fails the test. Tagged immediate Numbers never appear in the physical Number count.
 
 
 ### Allocation census per iteration
@@ -188,7 +188,7 @@ Interpreter-only enumeration costs 717.6 instructions per key including setup an
 
 The remaining promoted read checks the actual JS string, its hint, the receiver layout and slot before it loads the value. Carrying the proven receiver layout and string from iteration into the read could remove a repeated guard when the compiler can rule out key reassignment and intervening shape changes. The five-key enumeration still pays a fixed setup and deletion check. Eliminating that check would need a side-effect-free loop body or a proof that a call or getter cannot delete a property. Tier zero also dispatches loop, register and property operations for each key.
 
-The external Firefox controls imply about 964 / 973 instructions over control for its two factories and 198 for its class update. The sources and runtime here differ. This measurement identifies Ferroscript’s remaining costs in object construction, own queries, shared runtime property helpers and interpreter dispatch. It cannot attribute instructions inside Firefox.
+The external Firefox controls imply about 964 / 973 instructions over control for its two factories and 198 for its class update. The sources and runtime here differ. This measurement identifies Offscript’s remaining costs in object construction, own queries, shared runtime property helpers and interpreter dispatch. It cannot attribute instructions inside Firefox.
 
 ## Application workloads
 
@@ -310,7 +310,7 @@ A dynamic string stores its nonzero FNV hash on first use as a lookup key. Equal
 
 Small flat Latin-1 joins allocate final storage and copy both pieces. Short right suffixes may use the existing alignment padding as append capacity. An old view's length remains immutable when its successor becomes the owner. Large concatenations follow the existing append-or-rope policy. Operations requiring flat storage can replace a rope wrapper's backing once. Creating a fresh equal rope per evaluation pays that first flatten each time. Substring views can share backing subject to the existing retention limits. UTF-16 slices and indexed operations count code units, including unpaired surrogates.
 
-The linked Browser measurements use the ignored library tests `jsx_loop_costs` and `jsx_operand_costs`, with `FERROSCRIPT_BRAND_RELEASE=1` and `FERROSCRIPT_TIER_THRESHOLD=2` or `inf`. Set `FERROSCRIPT_JSX_ALLOCATIONS=1` for the separate allocation census. The tests `jsx_build_phases` and `jsx_string_phases` call the runtime operations from a Wasm loop to separate allocation, copying, lookup and JavaScript callback costs. Each loop consumes the result. Shape counters are differences across successive batches of 8,192 evaluations.
+The linked Browser measurements use the ignored library tests `jsx_loop_costs` and `jsx_operand_costs`, with `OFFSCRIPT_BRAND_RELEASE=1` and `OFFSCRIPT_TIER_THRESHOLD=2` or `inf`. Set `OFFSCRIPT_JSX_ALLOCATIONS=1` for the separate allocation census. The tests `jsx_build_phases` and `jsx_string_phases` call the runtime operations from a Wasm loop to separate allocation, copying, lookup and JavaScript callback costs. Each loop consumes the result. Shape counters are differences across successive batches of 8,192 evaluations.
 
 | Loop above control | Promoted instructions | GC bytes | Interpreter instructions | GC bytes |
 | --- | --- | --- | --- | --- |
@@ -456,7 +456,7 @@ A keyed add still validates the source name, destination layout, prototype, rece
 
 A direct Wasm reference comparison and a full JavaScript strict comparison have different costs. An arbitrary JS operand can be a number, including NaN, a boxed object, a value from the host, or one of the string representations. Getting a same-reference hit below the requested budget in a JS callback needs caller-side type information. Fresh flat concatenation includes two allocations and two copies. The raw allocation and copy probes quantify what is left even after proving both operands are flat. Avoiding either allocation requires a short-string representation or proof that existing backing storage has exclusive append capacity.
 
-The no-query factory includes the per-call input selection, multiple computed accesses, the enumeration and default loops, and an escaping pair of objects. Tier zero also pays for lexical reads, loop tests, register moves and dispatch. The full factory retains both original own-property checks. Firefox's roughly 1,000 instructions were measured on the embedder's fixture, including its loop. These figures use a linked Ferroscript reduction and subtract its own measured control.
+The no-query factory includes the per-call input selection, multiple computed accesses, the enumeration and default loops, and an escaping pair of objects. Tier zero also pays for lexical reads, loop tests, register moves and dispatch. The full factory retains both original own-property checks. Firefox's roughly 1,000 instructions were measured on the embedder's fixture, including its loop. These figures use a linked Offscript reduction and subtract its own measured control.
 
 The typed same-string comparison used 28 instructions including a five-instruction loop. The same operands through JS strict equality used 77 in the raw harness and 82 above the JS callback control. For distinct canonical keys the promoted callback increased from 155 to 188. Equal-length unequal text went from 215 to 244. Both go beyond the identity check into the representation and contents checks. A fresh long rope comparison also increased, from 3,207 to 3,302, while comparing an already reused rope decreased from 1,719 to 174. The general fallback still matters for applications that construct a new pair every time.
 
@@ -654,7 +654,7 @@ All 137 built-in sweep rows produced their reference digests in both tiers. The 
 | Vendor replay | Passed |
 | Zoo performance gate | Passed |
 
-The gate used the supplied `cand-fed11b2d-ferroscript` with seven score and seven compilation samples. Four times the string-append input took 3.9873× the work. 0 of 54 comparisons failed.
+The gate used the supplied `cand-fed11b2d-offscript` with seven score and seven compilation samples. Four times the string-append input took 3.9873× the work. 0 of 54 comparisons failed.
 
 | Program | compile_seconds | compile_instructions | wasm_bytes | compile_page_faults | compile_peak_rss_kib | instructions | score | run_peak_rss_kib |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -837,9 +837,9 @@ Initial increases of at least 0.2 instructions were measured again in five alter
 
 | Row | Tier | fed11b2d median | Merged median | Difference | Paired range |
 | --- | --- | --- | --- | --- | --- |
-| string.index/ascii | ferro | 210.99 | 210.95 | -0.03 | -0.21 to +0.29 |
-| string.includes/twobyte | ferro | 733.05 | 732.91 | -0.13 | -0.42 to +0.11 |
-| string.long-slice/10k | ferro | 356.91 | 356.90 | -0.01 | -0.78 to +1.01 |
+| string.index/ascii | offscript | 210.99 | 210.95 | -0.03 | -0.21 to +0.29 |
+| string.includes/twobyte | offscript | 733.05 | 732.91 | -0.13 | -0.42 to +0.11 |
+| string.long-slice/10k | offscript | 356.91 | 356.90 | -0.01 | -0.78 to +1.01 |
 | string.unary-plus | interp | 479.52 | 479.57 | +0.05 | -0.08 to +0.26 |
 
 All four paired difference ranges include zero. The largest positive repeat median was 0.05 instruction for interpreted unary plus. The 85-row sweep found no measurable regression in either tier.
@@ -882,7 +882,7 @@ The largest increases were 0.255% on native app-eventloop and 0.273% on interpre
 | Vendor replay | Passed |
 | Zoo gate | Passed |
 
-The gate reference was `cand-d7e54c62-ferroscript`. 0 of 54 comparisons failed. Four times the append input used 3.9850 times the instructions.
+The gate reference was `cand-d7e54c62-offscript`. 0 of 54 comparisons failed. Four times the append input used 3.9850 times the instructions.
 
 | Workload | instructions | score | compile_seconds | compile_instructions | wasm_bytes | compile_page_faults | compile_peak_rss_kib | run_peak_rss_kib |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -896,11 +896,11 @@ The gate reference was `cand-d7e54c62-ferroscript`. 0 of 54 comparisons failed. 
 
 ## Class update retest with matched heaps
 
-The promoted class prefix cost 242 instructions on both `fed11b2d` and `d7e54c62`. The earlier integration comparison mixed the release benchmark (`FERROSCRIPT_BRAND_RELEASE=1`, 8 MiB initial GC heap) and the retirement probe (`FERROSCRIPT_RETIRE_PROBE_FULL_ENGINE=1`, 1 MiB). Replaying the **same query test binary** under those settings gave 1,563 and 1,666 instructions above control for the steady update, and 2,841 and 2,944 for changed props. Both settings enable the same compiler inlining.
+The promoted class prefix cost 242 instructions on both `fed11b2d` and `d7e54c62`. The earlier integration comparison mixed the release benchmark (`OFFSCRIPT_BRAND_RELEASE=1`, 8 MiB initial GC heap) and the retirement probe (`OFFSCRIPT_RETIRE_PROBE_FULL_ENGINE=1`, 1 MiB). Replaying the **same query test binary** under those settings gave 1,563 and 1,666 instructions above control for the steady update, and 2,841 and 2,944 for changed props. Both settings enable the same compiler inlining.
 
 The four additional declarations allocate an eight-element entries array and a Scope in promoted code. Each initializer uses the named read site's existing `fs_unit_read_at` and writes the result to the entries array. All 15 promoted update bodies across the two historical revisions matched after normalizing unit addresses and binding IDs. In the retirement configuration the heap had grown to 2 MiB by the time the class rows ran. The zero-, one- and two-field reductions had zero collections in all three timed batches. Three and four fields each had one collection per 8,192 iterations, as did both complete class updates. The release heap stayed at 8 MiB with zero collections in those batches. This accounts for the apparent change without altering a property guard.
 
-Set `FERROSCRIPT_JSX_PREFIXES=1` on the ignored `jsx_loop_costs` test for successive one-, two- and three-field bodies. Subtract adjacent rows, starting with `update-0` and ending at `update-1` (four fields). These differences include initializing each binding. The first one includes creating the lexical environment. `FERROSCRIPT_JSX_COLLECTIONS=1` records GC count and heap capacity around each timed entry. The whole-loop figures subtract the same run's driver.
+Set `OFFSCRIPT_JSX_PREFIXES=1` on the ignored `jsx_loop_costs` test for successive one-, two- and three-field bodies. Subtract adjacent rows, starting with `update-0` and ending at `update-1` (four fields). These differences include initializing each binding. The first one includes creating the lexical environment. `OFFSCRIPT_JSX_COLLECTIONS=1` records GC count and heap capacity around each timed entry. The whole-loop figures subtract the same run's driver.
 
 The integrated column includes the call and object-construction changes in `40042430`. The four promoted field costs are identical on all three builds.
 

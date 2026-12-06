@@ -6,22 +6,22 @@ core=importlib.util.module_from_spec(spec);spec.loader.exec_module(core)
 ROOT,spawn,perf=core.ROOT,core.spawn,core.perf
 P={'empty-tiered':ROOT/'docs/startup-lazy/empty.js','page-tiered':ROOT.parent.parent/'shared-bench/page.js','page-native':ROOT.parent.parent/'shared-bench/page.js'}
 def main():
- p=argparse.ArgumentParser();p.add_argument('--binary',default='target/startup-faults-round2/bin/baseline');p.add_argument('--label',default='baseline');p.add_argument('--prepare',action='store_true');p.add_argument('--reps',type=int,default=31);p.add_argument('--passes',default='perf,rss,time');p.add_argument('--variants',default='control');p.add_argument('--switch',default='FERROSCRIPT_MAP_LINK_HEADER');p.add_argument('--cases',default=','.join(P));p.add_argument('--stores',type=int,default=1);p.add_argument('--full-teardown',action='store_true');a=p.parse_args()
+ p=argparse.ArgumentParser();p.add_argument('--binary',default='target/startup-faults-round2/bin/baseline');p.add_argument('--label',default='baseline');p.add_argument('--prepare',action='store_true');p.add_argument('--reps',type=int,default=31);p.add_argument('--passes',default='perf,rss,time');p.add_argument('--variants',default='control');p.add_argument('--switch',default='OFFSCRIPT_MAP_LINK_HEADER');p.add_argument('--cases',default=','.join(P));p.add_argument('--stores',type=int,default=1);p.add_argument('--full-teardown',action='store_true');a=p.parse_args()
  os.sched_setaffinity(0,{15});binary=ROOT/a.binary;out=ROOT/'target/startup-faults-round2'/a.label;out.mkdir(parents=True,exist_ok=True)
  x={'binary_sha256':hashlib.sha256(binary.read_bytes()).hexdigest(),'cpu':3,'rows':{},'windows':[]};jobs=[]
  for case in a.cases.split(','):
   cache=ROOT/'target/startup-faults-round2/cache'/a.label/case;cache.mkdir(mode=0o700,parents=True,exist_ok=True);os.chmod(cache,0o700)
   for variant in a.variants.split(','):
-   env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(cache)}
+   env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(cache)}
    settings={'old':(0,0,0,0),'fresh':(1,0,0,0),'mapped':(1,1,0,0),'all':(1,1,1,0),'populate':(1,1,1,1)}
    basevariant=variant.rstrip('1234')
    if basevariant in settings:
-    env.update({k:str(v)for k,v in zip(['FERROSCRIPT_SKIP_FRESH_ZERO','FERROSCRIPT_MAP_LINK_HEADER','FERROSCRIPT_MAP_LINK_NAMES','FERROSCRIPT_POPULATE_LINK_HEADER'],settings[basevariant])})
+    env.update({k:str(v)for k,v in zip(['OFFSCRIPT_SKIP_FRESH_ZERO','OFFSCRIPT_MAP_LINK_HEADER','OFFSCRIPT_MAP_LINK_NAMES','OFFSCRIPT_POPULATE_LINK_HEADER'],settings[basevariant])})
    elif variant!='default':env[a.switch]='0' if variant=='control' else '1'
-   env['FERROSCRIPT_LOAD_PAGES']=variant[-1]if variant[-1:]in['1','2','3','4']else str(a.stores)
-   if a.full_teardown:env['FERROSCRIPT_RUN_FAST_EXIT']='0'
+   env['OFFSCRIPT_LOAD_PAGES']=variant[-1]if variant[-1:]in['1','2','3','4']else str(a.stores)
+   if a.full_teardown:env['OFFSCRIPT_RUN_FAST_EXIT']='0'
    cmd=[str(binary),'run',*(['--tiered']if case.endswith('tiered')else[]),str(P[case])];key=case+'/'+variant
-   jobs.append((key,cmd,env));x['rows'][key]={'cache':str(cache),'env':{k:v for k,v in env.items()if k.startswith('FERROSCRIPT_')},'time':[],'perf':[],'rss':[]}
+   jobs.append((key,cmd,env));x['rows'][key]={'cache':str(cache),'env':{k:v for k,v in env.items()if k.startswith('OFFSCRIPT_')},'time':[],'perf':[],'rss':[]}
    if a.prepare:
     for i in range(2):assert spawn(cmd,env,3,log=out/(case+'.'+variant+f'.warm{i}.log'))['exit']==0
  if a.prepare:(out/'prepare.json').write_text(json.dumps(x,indent=2));print('prepared',flush=True);raise SystemExit

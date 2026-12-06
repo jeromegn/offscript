@@ -1,4 +1,4 @@
-//! Ferroscript additions to the embedding API: a census of the GC heap and
+//! Offscript additions to the embedding API: a census of the GC heap and
 //! releasing instances before their store is dropped (`store/release.rs`).
 
 use crate::{AsContext, AsContextMut, Instance, Result, StructType, Table};
@@ -30,7 +30,7 @@ pub fn gc_heap_struct_i32_queries(
     store: impl AsContext,
     queries: &mut [StructI32Query<'_, '_>],
 ) -> Result<bool> {
-    store.as_context().0.ferroscript_struct_i32_queries(queries)
+    store.as_context().0.offscript_struct_i32_queries(queries)
 }
 
 /// Root the objects of exactly `ty` in the caller's current root scope.
@@ -41,7 +41,7 @@ pub fn gc_heap_exact_struct_refs(
     ty: &StructType,
 ) -> Result<Option<Vec<crate::Val>>> {
     let mut store = store.as_context_mut();
-    let Some(addresses) = store.0.ferroscript_exact_struct_addresses(ty)? else {
+    let Some(addresses) = store.0.offscript_exact_struct_addresses(ty)? else {
         return Ok(None);
     };
     Ok(Some(addresses.into_iter().map(|at| {
@@ -76,13 +76,13 @@ pub unsafe fn release_instances(
     instances: &[Instance],
     clear: &[Table],
 ) -> Result<Vec<bool>> {
-    unsafe { store.as_context_mut().0.ferroscript_release_instances(instances, clear) }
+    unsafe { store.as_context_mut().0.offscript_release_instances(instances, clear) }
 }
 
 /// For each of `instances`, whether a frame of its module's code is on this
 /// store's Wasm stack.
 pub fn instances_on_stack(store: impl AsContext, instances: &[Instance]) -> Vec<bool> {
-    store.as_context().0.ferroscript_instances_on_stack(instances)
+    store.as_context().0.offscript_instances_on_stack(instances)
 }
 
 /// Set every mutable, nullable global that `instance` defines whose type is a
@@ -93,7 +93,7 @@ pub fn clear_struct_globals(
     instance: Instance,
     ty: &StructType,
 ) -> Result<usize> {
-    store.as_context_mut().0.ferroscript_clear_struct_globals(instance, ty)
+    store.as_context_mut().0.offscript_clear_struct_globals(instance, ty)
 }
 
 /// Make explicitly disposable instance globals non-owning at collection points.
@@ -104,7 +104,7 @@ pub fn clear_struct_globals(
 /// Register only caches that recompute their values after these resets.
 pub fn register_gc_cache_globals(mut store: impl AsContextMut, instance: Instance,
     globals: &[(u32, Option<i32>)]) -> Result<()> {
-    store.as_context_mut().0.ferroscript_register_gc_cache_globals(instance, globals)
+    store.as_context_mut().0.offscript_register_gc_cache_globals(instance, globals)
 }
 
 /// Current retained native-instance payloads, for memory diagnostics. Counts
@@ -138,7 +138,7 @@ pub struct InstanceRetentionStatistics {
 }
 /// Snapshot retained native-instance payloads without collecting or executing guest code.
 pub fn instance_retention_statistics(store: impl AsContext) -> InstanceRetentionStatistics {
-    store.as_context().0.ferroscript_instance_retention_statistics()
+    store.as_context().0.offscript_instance_retention_statistics()
 }
 
 /// Clear a disposable cache array's nullable GC elements before collection.
@@ -146,14 +146,14 @@ pub fn instance_retention_statistics(store: impl AsContext) -> InstanceRetention
 /// hits must treat an empty element as a miss, or supply an optional mutable
 /// i32 epoch export which is incremented (skipping zero). No guest code runs.
 pub fn register_gc_cache_arrays(mut store:impl AsContextMut,instance:Instance,names:&[(&str,Option<&str>)])->Result<()> {
-    store.as_context_mut().0.ferroscript_register_gc_cache_arrays(instance,names)
+    store.as_context_mut().0.offscript_register_gc_cache_arrays(instance,names)
 }
 
 /// Snapshot shortest strong paths from collector roots to a concrete GC type.
 /// May be called from a host import to include that caller's Wasm stack roots.
 /// Module/global names are optional diagnostic labels; no guest code runs.
 pub fn gc_retaining_paths(mut store:impl AsContextMut,type_id:u32,names:&[(crate::Module,Vec<String>)])->Result<Vec<String>> {
-    store.as_context_mut().0.ferroscript_retaining_paths(type_id,names)
+    store.as_context_mut().0.offscript_retaining_paths(type_id,names)
 }
 
 /// How the previous object (or root) reaches this node.
@@ -187,7 +187,7 @@ pub fn gc_path_nodes<T: 'static>(
     global_names: &[(crate::Module, Vec<String>)],
 ) -> Result<Vec<Vec<PathNode>>> {
     let mut store = store.as_context_mut();
-    let paths = store.0.ferroscript_path_snapshot(target, global_names, true)?;
+    let paths = store.0.offscript_path_snapshot(target, global_names, true)?;
     paths.into_iter().map(|path| path.into_iter().map(|(at, ty, edge)| {
         // Exceptions and private collector nodes cannot be wrapped as AnyRef.
         // No Wasm or GC runs between the BFS and rooting the selected values.
@@ -212,7 +212,7 @@ pub fn module_type_ids(module: &crate::Module) -> impl Iterator<Item=(u32,u32)> 
 /// Register every mutable nullable global of `ty` owned by `instance` as a
 /// disposable GC cache. Only use types whose globals are entirely caches.
 pub fn register_struct_gc_caches(mut store:impl AsContextMut,instance:Instance,ty:&StructType)->Result<usize>{
-    store.as_context_mut().0.ferroscript_register_struct_gc_caches(instance,ty)
+    store.as_context_mut().0.offscript_register_struct_gc_caches(instance,ty)
 }
 
 /// Create a private externref guard for a weak target and keep the target
@@ -350,7 +350,7 @@ pub fn link_weak_table_publisher<T: 'static>(
     // SAFETY: the signature initializes precisely four nullable anyrefs and
     // has no results. The arguments are used only with their calling store.
     unsafe {
-        linker.func_new_unchecked("ferroscript:weak", "publish", ty, move |mut caller, args| {
+        linker.func_new_unchecked("offscript:weak", "publish", ty, move |mut caller, args| {
             charge(caller.data_mut())?;
             let raw: [u32; 4] = core::array::from_fn(|i| args[i].assume_init_ref().get_anyref());
             let context = caller.as_context_mut();
@@ -475,7 +475,7 @@ fn initialize_weak_table(
                 &crate::StorageType::ValType(crate::ValType::ANYREF)
             )
             && array_layout.elems_are_gc_refs
-            && !array_layout.ferroscript_wrapper
+            && !array_layout.offscript_wrapper
             && array_layout.elem_size == 4,
         "unexpected weak table layout"
     );

@@ -3,13 +3,13 @@
 Lane: rt-builtins. Branch `agent/rt-builtins`, from main `7884bcd2`; every
 number below is against `7884bcd2` (main has since moved). On the
 app workloads V8's interpreter (`node --jitless`) ran 1.2-2x faster than
-Ferroscript's native code. This lane found which built-in operations explain
+Offscript's native code. This lane found which built-in operations explain
 the gap on app-objects, app-vdom, app-templating and app-text, and made the
 widest-margin ones cheaper.
 
 Every count is user-space instructions (`perf stat -e instructions:u`,
 `taskset -c 14`), release builds (`scripts/agent-cargo.sh rustc --release
---bin ferroscript`), plain `ferroscript run` with a warmed cache directory
+--bin offscript`), plain `offscript run` with a warmed cache directory
 per binary. Workload rows are `NAME.n.js` minus `NAME.0.js` from
 `/data/ferro-agents/shared-bench/wl`. Per-operation rows are instructions
 per iteration of `for (var i = 0; i < n; i++) { BODY }` inside a function
@@ -21,7 +21,7 @@ node v26.13.0 `--jitless`, QuickJS is quickjs-ng (Bowser build).
 1. Each workload's `run` was split into its numbered sections (one variant
    per section, the others commented out) and every section was counted on
    all three engines, so that the comparison names the code where
-   Ferroscript is behind, not just where time goes.
+   Offscript is behind, not just where time goes.
 2. Profiles with call chains (`perf record --call-graph fp --user-callchains`;
    Cranelift keeps frame pointers) attribute each sample to the runtime
    entry that user code called, and through `fs_call_scalar*` to the
@@ -36,7 +36,7 @@ Share of each workload's instructions by operation (inclusive of the
 runtime functions the operation calls; callbacks and loop bodies are user
 code), and the representative operation's cost:
 
-| Workload | Operation | Share | Ferroscript | V8 jitless | QuickJS |
+| Workload | Operation | Share | Offscript | V8 jitless | QuickJS |
 | --- | --- | ---: | ---: | ---: | ---: |
 | app-objects | `+` building strings (`e.id + e.type`, `'k' + n`) | 15.4% | 1,041 / 1,105 | 302 / 471 | 831 / 963 |
 | app-objects | computed-key get/set/in/delete (`dict['k' + n] = i`, `freq[w]`) | 15.4% | 3,103 | 885 | 1,720 |
@@ -284,7 +284,7 @@ app-json, app-mapset and app-classes.
 
 Instructions (G, N minus 0) at `5efd17bb`:
 
-| Workload | Ferroscript | V8 jitless | QuickJS |
+| Workload | Offscript | V8 jitless | QuickJS |
 | --- | ---: | ---: | ---: |
 | app-objects | 11.549 | 5.700 | 13.557 |
 | app-vdom | 9.919 | 6.585 | 20.910 |
@@ -298,7 +298,7 @@ Instructions (G, N minus 0) at `5efd17bb`:
 Top operations (share of the workload; per-operation instructions or, for
 JSON, per call on app-json's 1 MB document):
 
-| Workload | Operation | Share | Ferroscript | V8 jitless | QuickJS |
+| Workload | Operation | Share | Offscript | V8 jitless | QuickJS |
 | --- | --- | ---: | ---: | ---: | ---: |
 | app-json | `JSON.stringify(parsed, replacer)` | 38.6% | 692 M | 112 M | 358 M |
 | app-json | `JSON.parse(text, reviver)` | 32.7% | 587 M | 370 M | 375 M |
@@ -315,7 +315,7 @@ JSON, per call on app-json's 1 MB document):
 | all | short `s + s2` | | 839 | 155 | 506 |
 
 JSON is the widest gap: V8 runs `stringify` with a replacer function, and
-`parse` with a reviver, natively, while Ferroscript runs both in the
+`parse` with a reviver, natively, while Offscript runs both in the
 `json.js` prelude (native writing covers only plain subtrees).
 
 ### Changes
@@ -380,7 +380,7 @@ Cycles (G), two alternating runs on CPU 14 of a quiet host:
 
 ### Checks
 
-At `f5a03836`: `FERROSCRIPT_JS_VARIANTS=default,unoptimized` js_regressions
+At `f5a03836`: `OFFSCRIPT_JS_VARIANTS=default,unoptimized` js_regressions
 1,356 passed, 0 failed; `--lib` 477 passed, 0 failed, 22 ignored;
 `tier0_js_corpus` (threshold 2, both variants, encode check) 1,356 cases,
 failures=0; `tier0_independent_js_corpus` (threshold inf) 1,356 cases, 0
@@ -392,7 +392,7 @@ Runtime size: the script runtime's Wasm 1,628,306 -> 1,629,486 bytes
 
 ### Peak memory
 
-`FERROSCRIPT_TIMINGS=1`, warm caches, peak RSS of the `run` phase (MiB) and
+`OFFSCRIPT_TIMINGS=1`, warm caches, peak RSS of the `run` phase (MiB) and
 the collector's peak post-collection occupancy (KiB), identical over two
 runs:
 
@@ -460,7 +460,7 @@ this section has the cost analysis and measurements. Baselines are
 Per call on app-json's 1 MB document (950 records, about 45,000 values),
 instructions at `d3702b1a` against node --jitless and QuickJS:
 
-| Call | Share of app-json | Ferroscript | V8 jitless | QuickJS |
+| Call | Share of app-json | Offscript | V8 jitless | QuickJS |
 | --- | ---: | ---: | ---: | ---: |
 | `JSON.stringify(parsed, replacer)` | 38.6% | 692 M | 112 M | 358 M |
 | `JSON.parse(slim, reviver)` | 32.7% | 587 M | 370 M | 375 M |
@@ -591,7 +591,7 @@ costs").
 
 ### Checks
 
-At `3af95bc4`: `FERROSCRIPT_JS_VARIANTS=default,unoptimized` js_regressions
+At `3af95bc4`: `OFFSCRIPT_JS_VARIANTS=default,unoptimized` js_regressions
 1,360 passed, 0 failed; `--lib` 477 passed, 0 failed, 22 ignored;
 `tier0_js_corpus` (threshold 2, both variants, encode check) 1,360 cases,
 failures=0; `tier0_independent_js_corpus` (threshold inf) 1,360 cases, 0
@@ -708,7 +708,7 @@ head `fd954b28`), native:
 | zoo-richards | 7.810 | 7.810 | 0.0% |
 | tooling-acorn | 12.055 | 12.055 | 0.0% |
 
-Interpreter only (`FERROSCRIPT_TIER_THRESHOLD=inf run --tiered`):
+Interpreter only (`OFFSCRIPT_TIER_THRESHOLD=inf run --tiered`):
 app-objects 28.206 -> 28.206 G, tooling-acorn 33.758 -> 33.758 G.
 
 Cycles were not measured: during the final runs the host's load average
@@ -776,7 +776,7 @@ Call-graph profiles at `c5799739` (native, `perf record -e instructions:u`,
 samples attributed to the runtime entry the program called), against the
 workloads' instructions under node --jitless (V8) and QuickJS-ng:
 
-| Workload | Ferroscript | V8 jitless | QuickJS | Top operations (share of Ferroscript's instructions) |
+| Workload | Offscript | V8 jitless | QuickJS | Top operations (share of Offscript's instructions) |
 | --- | ---: | ---: | ---: | --- |
 | app-objects | 10.548 G | 5.693 | 13.555 | computed-key store `dict['k' + n]` 7.8%, `+` 3.8%, inherited reads in `describeEvent` 3.7%, `delete` 2.3% |
 | app-vdom | 9.594 | 6.571 | 20.910 | GC 7.0%, `in` 2.8%, `Object.assign` 2.1%, `push` 1.9%, for-in 1.8% |
@@ -887,12 +887,12 @@ Instructions (G), `c5799739` against `44e493ab`, native:
 | tooling-acorn | 10.532 | 10.528 | 0.0% | 8.998 | 19.439 |
 | tooling-babel-parser | 9.290 | 9.287 | 0.0% | 8.217 | 18.790 |
 
-Interpreter only (`FERROSCRIPT_TIER_THRESHOLD=inf run --tiered`):
+Interpreter only (`OFFSCRIPT_TIER_THRESHOLD=inf run --tiered`):
 app-objects 21.953 -> 21.953 G, app-mapset 24.858 -> 24.564 G (-1.2%),
 tooling-acorn 31.754 -> 31.754 G. The interpreter does not use call-site
 intrinsics; it gains from the iteration and spread paths.
 
-Collections (`FERROSCRIPT_TIMINGS=1`): app-mapset 16 full and 69 minor
+Collections (`OFFSCRIPT_TIMINGS=1`): app-mapset 16 full and 69 minor
 collections -> 13 and 51; app-functional 23 and 270 -> 14 and 201 (no
 iterator objects for spreads and destructuring of Arrays).
 
@@ -904,7 +904,7 @@ bytes (+3,317, +0.3%). `scripts/perf-gate.py` against `c5799739` passes:
 Zoo instructions -0.04% to +0.01%, outputs +0.2-0.3%, compile and run peak
 RSS within 1%. (A first gate run failed compile peak RSS by 5-6% on every
 program, `print(1)` included: its candidate was a fresh copy of
-`target/release/ferroscript`, whose mapped file pages read 4-6 MB more
+`target/release/offscript`, whose mapped file pages read 4-6 MB more
 RssFile than a byte-identical copy of an older copy did. Compare copies
 made the same way.)
 
@@ -967,7 +967,7 @@ last code commit). Main's later commits (`77ad11da`) are not merged here.
 
 ### Re-ranked at b531db91
 
-| Operation | Ferroscript | V8 jitless | QuickJS | Where (survey shares) |
+| Operation | Offscript | V8 jitless | QuickJS | Where (survey shares) |
 | --- | ---: | ---: | ---: | --- |
 | `keys[i & 3] in o` | 1,664 | 170-188 | 355 | source-map 11% |
 | `/^[a-z]+$/.test('abc')` | 3,580 | 1,157 | 3,646 | regexp, marked, source-map; 680 of it the ten-cell protector check |
@@ -1071,7 +1071,7 @@ zoo-raytrace's +0.25% comes from `9fafa7cc` (+10 M) and `00192f6e`
 the new fragments run on its inherited-read and Array paths before the
 records it uses.
 
-Interpreter only (`FERROSCRIPT_TIER_THRESHOLD=inf run --tiered`):
+Interpreter only (`OFFSCRIPT_TIER_THRESHOLD=inf run --tiered`):
 app-objects 20.800 -> 20.718 G, app-mapset 23.241 -> 23.178 G,
 tooling-source-map 32.324 -> 31.152 G (-3.6%).
 
@@ -1125,7 +1125,7 @@ another lane's this round and was not touched.
 
 ### Re-ranked at 907178f0
 
-| Operation | Ferroscript | V8 jitless | QuickJS | Where |
+| Operation | Offscript | V8 jitless | QuickJS | Where |
 | --- | ---: | ---: | ---: | --- |
 | `s += String.fromCharCode(c)` | 858 | 322 | 1,284 | pdfjs, postcss (string building) |
 | `s += 'abcd'` / `s += 'a'` | 519 / 460 | 155 / 151 | 979 / 621 | same |
@@ -1280,7 +1280,7 @@ allocation is a minority. Not recommended now.
 ## Round 9: the built-in sweep, Date local time (from `5779d5a9`)
 
 The sweep (bench/sweep/builtins.py, docs/builtin-sweep.md) measured 551
-operations: geometric mean Ferroscript / node --jitless 2.62, 127 rows over
+operations: geometric mean Offscript / node --jitless 2.62, 127 rows over
 5x. This round fixed `Array.from` (`8ef37dad`), typed-array
 `indexOf`/`lastIndexOf`/`includes` (`ec0e9e6a`) and Date: local time is now
 the host's zone (`ee380251`, `2b6a7632`; docs/date-local-time.md) and the

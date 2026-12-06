@@ -14,7 +14,7 @@
     "perf_paranoid": "1",
     "kptr_restrict": "0"
   },
-  "cli_release_command": "scripts/agent-cargo.sh rustc --release --locked --offline --features test262-cache --bin ferroscript",
+  "cli_release_command": "scripts/agent-cargo.sh rustc --release --locked --offline --features test262-cache --bin offscript",
   "binaries": {
     "baseline": {
       "sha256": "9d52cb5c29200bb29ec7c9096d045b61d972e9f07e303b77525ceb43d10886ef",
@@ -274,9 +274,9 @@
     "kill_after": "30s"
   },
   "controls": {
-    "encoded": "FERROSCRIPT_ENCODED_DESCRIPTORS=0",
-    "cli_full_teardown": "FERROSCRIPT_RUN_FAST_EXIT=0",
-    "identity_full_hash": "FERROSCRIPT_SOURCE_IDENTITY=0"
+    "encoded": "OFFSCRIPT_ENCODED_DESCRIPTORS=0",
+    "cli_full_teardown": "OFFSCRIPT_RUN_FAST_EXIT=0",
+    "identity_full_hash": "OFFSCRIPT_SOURCE_IDENTITY=0"
   },
   "profile_limits": {
     "kernel_cycles": "sampled estimates; final-exit tail unresolved; CPU-wide events denied",

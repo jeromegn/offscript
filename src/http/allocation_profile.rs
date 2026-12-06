@@ -141,7 +141,7 @@ pub(super) fn instrument(wat: &str) -> Result<String> {
     let mut out = String::with_capacity(wat.len());
     let mut declarations = String::from("(global $fs_site_length (mut i32) (i32.const 0))\n");
     for (index, name) in types.keys().enumerate() {
-        let export = serde_json::to_string(&format!("ferroscript.alloctype|{name}"))?;
+        let export = serde_json::to_string(&format!("offscript.alloctype|{name}"))?;
         writeln!(
             declarations,
             "(global $fs_alloctype_{index} (export {export}) (ref null {name}) (ref.null {name}))"
@@ -184,7 +184,7 @@ pub(super) fn instrument(wat: &str) -> Result<String> {
             let next = factory_calls.len();
             let id = *factory_calls.entry(key.clone()).or_insert(next);
             if id == next {
-                let export = serde_json::to_string(&format!("ferroscript.factorycall|{key}"))?;
+                let export = serde_json::to_string(&format!("offscript.factorycall|{key}"))?;
                 writeln!(
                     declarations,
                     "(global $fs_factory_call_{id} (export {export}) (mut i64) (i64.const 0))"
@@ -214,7 +214,7 @@ pub(super) fn instrument(wat: &str) -> Result<String> {
             if id == next {
                 for kind in ["count", "bytes"] {
                     let export =
-                        serde_json::to_string(&format!("ferroscript.allocsite|{key}|{kind}"))?;
+                        serde_json::to_string(&format!("offscript.allocsite|{key}|{kind}"))?;
                     writeln!(
                         declarations,
                         "(global $fs_site_{id}_{kind} (export {export}) (mut i64) (i64.const 0))"
@@ -326,7 +326,7 @@ mod tests {
             instance
                 .get_global(
                     &mut store,
-                    "ferroscript.allocsite|$run|$B|array.new_default|count"
+                    "offscript.allocsite|$run|$B|array.new_default|count"
                 )
                 .unwrap()
                 .get(&mut store)

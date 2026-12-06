@@ -3,12 +3,12 @@
 Two local call-site / call-protocol changes on top of guarded direct calls
 (`docs/call-protocol.md`, `docs/direct-calls-round2.md`, `docs/stack-overflow.md`):
 
-1. **Leaf call-budget elision (`FERROSCRIPT_LEAF_BUDGET=0` disables).** Plain
+1. **Leaf call-budget elision (`OFFSCRIPT_LEAF_BUDGET=0` disables).** Plain
    JavaScript functions whose executed body contains no Wasm `loop`, no `try`,
    no JS call / tail call / indirect call / non-exempt `call_ref`, and no direct
    call to another JS entry in the module, and that cannot throw or reach
    script through a runtime helper, omit `fs_call_enter` and `fs_call_leave`.
-2. **Guarded small-leaf inlining (`FERROSCRIPT_SPEC_INLINE=0` disables).** At
+2. **Guarded small-leaf inlining (`OFFSCRIPT_SPEC_INLINE=0` disables).** At
    guarded direct call sites targeting a same-module, plain leaf scalar body,
    `src/spec_inline.rs` inlines a pure, stack-invisible fast path inside
    `inline_target` under the existing code-identity / realm / strictness guard,
@@ -151,8 +151,8 @@ stack (`SVal`), enforcing five soundness rules across every arm:
 
 ## 3. Engine measurements
 
-`target/test262/ferroscript`, `--link runtime`, `perf stat -e instructions:u`,
-setup-subtracted (`FERROSCRIPT_LEAF_BUDGET=0 FERROSCRIPT_SPEC_INLINE=0` vs Step
+`target/test262/offscript`, `--link runtime`, `perf stat -e instructions:u`,
+setup-subtracted (`OFFSCRIPT_LEAF_BUDGET=0 OFFSCRIPT_SPEC_INLINE=0` vs Step
 2 alone vs Step 2+3):
 
 | Kernel | Base (M insns) | Step 2 only | Step 2+3 | Total delta |
@@ -184,7 +184,7 @@ Measured in release Bowser (`bowser-eng-specinline` vs unmodified baseline
 `bowser-eng-smoke` at `35d349da`), 32 suites, 5 iterations, steady-state
 instructions (mean of iterations 4–5 via `instr45`):
 
-- **Step 2 alone (`FERROSCRIPT_SPEC_INLINE=0`, vs `par-merge-eng-base`):**
+- **Step 2 alone (`OFFSCRIPT_SPEC_INLINE=0`, vs `par-merge-eng-base`):**
   32-suite total instructions **-0.18%** (`57,375.6M` → `57,270.9M`,
   `-104.7M`/iter), 32-suite geomean **-0.05%** (`-0.0%`), 6 script-heavy suites
   total **-0.35%**.
@@ -225,7 +225,7 @@ under 1% geomean, and the measurements match that ceiling:
    (`DynamicKind::Script`, `feedback=None`) and ES modules run from
    `DynamicKind::Module` (`feedback=None`), so only statically known same-unit
    direct calls are visible to `direct_calls`. (In a 2-iteration
-   `FERROSCRIPT_TIER_STATS=1` Browser run, `spec_inline` fired on both ES
+   `OFFSCRIPT_TIER_STATS=1` Browser run, `spec_inline` fired on both ES
    modules — 14 sites in `TodoMVC-Angular/main.*.js`, 5 sites in
    `Charts-observable-plot/plot-*.js` — and tier-up batches with feedback —
    1 site in a `React-Stockcharts-SVG` batch.)
@@ -265,7 +265,7 @@ under 1% geomean, and the measurements match that ceiling:
 - `tests/js/spec-inline-leaf.js` (`.stdout`)
 - `tests/js/spec-inline-differential.js` (`.stdout`) — 8,178-case differential
   matrix across 50 leaf bodies × 18 operand kinds, verified against a
-  non-inlined `try/finally` oracle and `FERROSCRIPT_SPEC_INLINE=0` across
+  non-inlined `try/finally` oracle and `OFFSCRIPT_SPEC_INLINE=0` across
   `--link whole`, `--link runtime`, `--module`, `--tiered`, and
   `page_host_js_corpus`
 - `tests/js/revinline-reftest-drops-bailout.js` (`.stdout`)
@@ -277,7 +277,7 @@ under 1% geomean, and the measurements match that ceiling:
 - `spec_inline::tests::large_caller_respects_wasmtime_inlining_budget_gate`
 - `host::call_depth_tests::recursion_through_the_runtime_throws_on_a_minimum_size_thread`
 - `realms::tests` (98/98 passed; no new GC roots added)
-- `page_host_js_corpus` at `FERROSCRIPT_TIER_THRESHOLD=2`: `scripts=940 skipped=4 failures=0`,
+- `page_host_js_corpus` at `OFFSCRIPT_TIER_THRESHOLD=2`: `scripts=940 skipped=4 failures=0`,
   `portable check: batches=11103 function bodies=387202 unexplained differences=0`,
   `observed=0 inventoried=0 new=0 resolved=0`
-- Full merge gate: `FERROSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --test js_regressions` (**1888 passed; 0 failed**), all touched `--lib` test suites passing, `scripts/perf-gate.py` all `ok`, `scripts/agents.py check --path .` exit 0.
+- Full merge gate: `OFFSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --test js_regressions` (**1888 passed; 0 failed**), all touched `--lib` test suites passing, `scripts/perf-gate.py` all `ok`, `scripts/agents.py check --path .` exit 0.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build hand-assembled interpreter WAT in the real Ferro runtime.
+"""Build hand-assembled interpreter WAT in the real Offscript runtime.
 
 The source command of examples/tier0_probe supplies the skeleton. All extra
 state/code is inserted after the shipping passes, only in this experiment.

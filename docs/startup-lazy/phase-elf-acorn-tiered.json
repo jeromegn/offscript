@@ -80,7 +80,7 @@
     "samples": 14,
     "top_leaves": [
      [
-      "ferroscript::dynamic::link_script_unit_with_lazy::<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>",
+      "offscript::dynamic::link_script_unit_with_lazy::<offscript::host::Host, wasmtime::runtime::store::Store<offscript::host::Host>>",
       14
      ]
     ]
@@ -193,7 +193,7 @@
     "samples": 15,
     "top_leaves": [
      [
-      "ferroscript::dynamic::link_script_unit_with_lazy::<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>",
+      "offscript::dynamic::link_script_unit_with_lazy::<offscript::host::Host, wasmtime::runtime::store::Store<offscript::host::Host>>",
       15
      ]
     ]

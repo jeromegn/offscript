@@ -24,14 +24,14 @@ impl History {
     pub(super) fn record(&mut self,base:u32,count:u32,action:Action){
         let event=Event{maintenance:self.maintenance,base,count,action};
         self.events[self.next]=Some(event);self.next=(self.next+1)%EVENTS;
-        eprintln!("ferroscript-lazy-history: store={} maintenance={} base={} count={} action={:?}",self.store,event.maintenance,event.base,event.count,event.action);
+        eprintln!("offscript-lazy-history: store={} maintenance={} base={} count={} action={:?}",self.store,event.maintenance,event.base,event.count,event.action);
     }
 }
 pub(super) fn enabled()->bool {
-    std::env::var_os("FERROSCRIPT_LAZY_CAST_DIAGNOSTICS").is_some_and(|s|s!="0")
+    std::env::var_os("OFFSCRIPT_LAZY_CAST_DIAGNOSTICS").is_some_and(|s|s!="0")
 }
 pub(super) fn record<T:crate::embedding::Host>(store:&mut impl wasmtime::AsContextMut<Data=T>,id:u32,action:Action){
-    if let Some(history)=store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().and_then(|s|s.lazy_diagnostic.as_mut()) {
+    if let Some(history)=store.as_context_mut().data_mut().offscript_mut().dynamic.as_mut().and_then(|s|s.lazy_diagnostic.as_mut()) {
         history.record(id,1,action);
     }
 }
@@ -39,20 +39,20 @@ pub(super) fn record<T:crate::embedding::Host>(store:&mut impl wasmtime::AsConte
 /// record: the state in which the request used to be answered with the
 /// background acknowledgement. Reads nothing unless the switch is set.
 pub(super) fn demand<T:crate::embedding::Host>(caller:&mut wasmtime::Caller<'_,T>,runtime:wasmtime::Instance,memory:wasmtime::Memory,id:u32){
-    if caller.data().ferroscript().dynamic.as_ref().is_none_or(|s|s.lazy_diagnostic.is_none()) {return;}
+    if caller.data().offscript().dynamic.as_ref().is_none_or(|s|s.lazy_diagnostic.is_none()) {return;}
     let (Ok(directory),Ok(count))=(global_i32(caller,runtime,RuntimeGlobal::Tier0Directory),global_i32(caller,runtime,RuntimeGlobal::Tier0Count)) else {return};
     if directory==0 || id>=count as u32 {return;}
     let bytes=memory.data(&*caller);
     let word=|at:usize|bytes.get(at..at.checked_add(4)?).map(|b|u32::from_le_bytes(b.try_into().unwrap()));
     let Some(header)=word(directory as usize+id as usize*4).filter(|&header|header!=0) else {return};
     let threshold=word(header as usize+12);
-    eprintln!("ferroscript-lazy-demand: id={id} header={header} threshold={threshold:?}");
+    eprintln!("offscript-lazy-demand: id={id} header={header} threshold={threshold:?}");
     record(caller,id,Action::DemandWithBytecode);
 }
 
 /// Called only when enabled, once after the dynamic compiler is installed.
 pub(super) fn install<T:crate::embedding::Host>(store:&mut wasmtime::Store<T>,runtime:wasmtime::Instance)->Result<()> {
-    let state=store.data_mut().ferroscript_mut().dynamic.as_mut().context("dynamic state")?;
+    let state=store.data_mut().offscript_mut().dynamic.as_mut().context("dynamic state")?;
     state.lazy_diagnostic=Some(Box::new(History{store:state.id,..Default::default()}));
     if let Some(program)=&state.lazy {state.lazy_diagnostic.as_mut().unwrap().record(0,program.functions() as u32,Action::Registered);}
     let callback=wasmtime::Func::wrap(&mut *store,|mut caller:wasmtime::Caller<'_,T>,id:i32,stage:i32,value:Option<wasmtime::Func>| {
@@ -62,11 +62,11 @@ pub(super) fn install<T:crate::embedding::Host>(store:&mut wasmtime::Store<T>,ru
         .set(store,wasmtime::Val::FuncRef(Some(callback))).map_err(|e|anyhow::anyhow!("{e:#}"))
 }
 fn failed<T:crate::embedding::Host>(caller:&mut wasmtime::Caller<'_,T>,id:u32,stage:i32,value:Option<wasmtime::Func>){
-    let runtime=caller.data().ferroscript().dynamic.as_ref().unwrap().runtime;
+    let runtime=caller.data().offscript().dynamic.as_ref().unwrap().runtime;
     let actual=value.map(|f| {
         let ty=f.ty(&*caller);
         let signature=format!("{:?} -> {:?}",ty.params().collect::<Vec<_>>(),ty.results().collect::<Vec<_>>());
-        let owner=f.ferroscript_defining_instance(&mut *caller);
+        let owner=f.offscript_defining_instance(&mut *caller);
         let acknowledge=runtime.get_cached_func(&mut *caller,export_key!("func/fs_lazy_compile")).is_some_and(|a|a.to_raw(&mut *caller)==f.to_raw(&mut *caller));
         (signature,owner,acknowledge)
     });
@@ -83,29 +83,29 @@ fn failed<T:crate::embedding::Host>(caller:&mut wasmtime::Caller<'_,T>,id:u32,st
         if record==0 {return Some((0,None,None,None,None));}
         Some((record,word(record as usize+8),word(record as usize+12),word(record as usize+16),word(record as usize+20)))
     });
-    let state=caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+    let state=caller.data_mut().offscript_mut().dynamic.as_mut().unwrap();
     let which=if stage==0 {"compiler"}else{"returned entry"};
-    eprintln!("ferroscript-lazy-cast-failure: store={} id={id} cast={which} actual=(signature,instance,acknowledge)={actual:?} realm={realm:?} directory={directory:?} count={count:?} header=(address,counter,threshold,candidate,flags)={header:?}",state.id);
+    eprintln!("offscript-lazy-cast-failure: store={} id={id} cast={which} actual=(signature,instance,acknowledge)={actual:?} realm={realm:?} directory={directory:?} count={count:?} header=(address,counter,threshold,candidate,flags)={header:?}",state.id);
     let namespace=state.lazy_scripts.iter().find(|s|id>=s.base && id-s.base<s.program.functions() as u32);
-    eprintln!("ferroscript-lazy-cast-namespace: (base,count,key,dynamic)={:?}; root-program={:?}; runtime-key={key:?}",namespace.map(|s|(s.base,s.program.functions(),s.program.key,s.dynamic_key.is_some())),state.lazy.as_ref().map(|p|(p.key,p.functions())));
-    eprintln!("ferroscript-lazy-cast-directory: next-id={} capacity={} namespace-count={}",state.next_lazy_base(),state.tier0_capacity,state.lazy_scripts.len());
+    eprintln!("offscript-lazy-cast-namespace: (base,count,key,dynamic)={:?}; root-program={:?}; runtime-key={key:?}",namespace.map(|s|(s.base,s.program.functions(),s.program.key,s.dynamic_key.is_some())),state.lazy.as_ref().map(|p|(p.key,p.functions())));
+    eprintln!("offscript-lazy-cast-directory: next-id={} capacity={} namespace-count={}",state.next_lazy_base(),state.tier0_capacity,state.lazy_scripts.len());
     if let Some(script)=namespace {
         if let Some(function)=script.program.function((id-script.base) as usize) {
             let c=&function.candidate;
-            eprintln!("ferroscript-lazy-cast-source: script-index={} candidate-script={} bytes={}..{} kind={:?} identity={:?}",script.script_index,c.script,c.start,c.end,c.kind,script.program.scripts.get(c.script as usize).map(|s|s.identity));
+            eprintln!("offscript-lazy-cast-source: script-index={} candidate-script={} bytes={}..{} kind={:?} identity={:?}",script.script_index,c.script,c.start,c.end,c.kind,script.program.scripts.get(c.script as usize).map(|s|s.identity));
         }
     }
     if let Some((_,Some(owner),_))=&actual {
-        eprintln!("ferroscript-lazy-cast-owner: runtime={} ordinary={:?} dynamic={:?}",*owner==runtime,
+        eprintln!("offscript-lazy-cast-owner: runtime={} ordinary={:?} dynamic={:?}",*owner==runtime,
             state.script_instances.iter().find(|(i,_,_)|i==owner).map(|(_,code,base)|(code,base)),
             state.releasable.iter().find(|u|u.instance==Some(*owner)).map(|u|(&u.code,u.namespace)));
     }
     if let Some(history)=state.lazy_diagnostic.as_mut() {
         #[cfg(test)] {history.failure=Some((id,stage));}
-        eprintln!("ferroscript-lazy-cast-maintenance: calls={} retained-history-limit={EVENTS}",history.maintenance);
+        eprintln!("offscript-lazy-cast-maintenance: calls={} retained-history-limit={EVENTS}",history.maintenance);
         for index in (history.next..EVENTS).chain(0..history.next) {
             if let Some(event)=history.events[index].filter(|e|id>=e.base && id-e.base<e.count) {
-                eprintln!("ferroscript-lazy-cast-history: maintenance={} base={} count={} action={:?}",event.maintenance,event.base,event.count,event.action);
+                eprintln!("offscript-lazy-cast-history: maintenance={} base={} count={} action={:?}",event.maintenance,event.base,event.count,event.action);
             }
         }
     }
@@ -115,5 +115,5 @@ fn failed<T:crate::embedding::Host>(caller:&mut wasmtime::Caller<'_,T>,id:u32,st
 pub(crate) fn enable_for_test<T:crate::embedding::Host>(store:&mut wasmtime::Store<T>,runtime:wasmtime::Instance)->Result<()> {install(store,runtime)}
 #[cfg(test)]
 pub(crate) fn last_failure<T:crate::embedding::Host>(store:&wasmtime::Store<T>)->Option<(u32,i32)> {
-    store.data().ferroscript().dynamic.as_ref()?.lazy_diagnostic.as_ref()?.failure
+    store.data().offscript().dynamic.as_ref()?.lazy_diagnostic.as_ref()?.failure
 }

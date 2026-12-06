@@ -848,12 +848,12 @@
       "language/statements/class",
       "language/statements/for-in"
     ],
-    "shipping_environment": "FERROSCRIPT_AGENT_TEST_OPTIMIZED=1",
-    "unoptimized_environment": "FERROSCRIPT_AGENT_TEST_OPTIMIZED unset"
+    "shipping_environment": "OFFSCRIPT_AGENT_TEST_OPTIMIZED=1",
+    "unoptimized_environment": "OFFSCRIPT_AGENT_TEST_OPTIMIZED unset"
   },
   "zoo_gate": {
     "recorded_utc": "2026-11-04T20:58:56.579338+00:00",
-    "ferro_sha256": "bf3746bb6611c1c25e80cf6f8018062511216cb2a28640bc8ab6c459b81bdf5b",
+    "offscript_sha256": "bf3746bb6611c1c25e80cf6f8018062511216cb2a28640bc8ab6c459b81bdf5b",
     "repetitions": 1,
     "instruction_repetitions": 2,
     "cpus": "14,15",
@@ -1005,7 +1005,7 @@
       }
     },
     "reference": {
-      "ferro_sha256": "9f0edb5d01d5e53c7cf386db26b75142a611ef7acdc2b0457931b1b475d61052",
+      "offscript_sha256": "9f0edb5d01d5e53c7cf386db26b75142a611ef7acdc2b0457931b1b475d61052",
       "metrics": {
         "minimal": {
           "compile_seconds": 0.25176499999999996,
@@ -1391,7 +1391,7 @@
   },
   "prior_failed_gate": {
     "recorded_utc": "2026-11-04T20:30:03.179361+00:00",
-    "ferro_sha256": "af64b956e332a3fc189c2771efed02767400b55f73cc8cd0b61e19d2da389586",
+    "offscript_sha256": "af64b956e332a3fc189c2771efed02767400b55f73cc8cd0b61e19d2da389586",
     "repetitions": 1,
     "instruction_repetitions": 2,
     "cpus": "14,15",
@@ -1543,7 +1543,7 @@
       }
     },
     "reference": {
-      "ferro_sha256": "9f0edb5d01d5e53c7cf386db26b75142a611ef7acdc2b0457931b1b475d61052",
+      "offscript_sha256": "9f0edb5d01d5e53c7cf386db26b75142a611ef7acdc2b0457931b1b475d61052",
       "metrics": {
         "minimal": {
           "compile_seconds": 0.3493540000000001,
@@ -1943,7 +1943,7 @@
     "repetitions": 2,
     "cpu": "12",
     "commands": {
-      "ferroscript": [
+      "offscript": [
         "taskset",
         "-c",
         "12",
@@ -1960,7 +1960,7 @@
     },
     "raw": {
       "empty": {
-        "ferroscript": [
+        "offscript": [
           2317821228,
           2249699485
         ],
@@ -1970,7 +1970,7 @@
         ]
       },
       "read_own": {
-        "ferroscript": [
+        "offscript": [
           2402496910,
           2250605768
         ],
@@ -1982,21 +1982,21 @@
     },
     "per_iteration": {
       "empty": {
-        "ferroscript": 34.0608715,
+        "offscript": 34.0608715,
         "v8 jitless": 134.706826
       },
       "read_own": {
-        "ferroscript": 75.945571,
+        "offscript": 75.945571,
         "v8 jitless": 186.828823
       }
     },
     "net": {
       "empty": {
-        "ferroscript": 34.0608715,
+        "offscript": 34.0608715,
         "v8 jitless": 134.706826
       },
       "read_own": {
-        "ferroscript": 41.8846995,
+        "offscript": 41.8846995,
         "v8 jitless": 52.12199699999999
       }
     }
@@ -2011,7 +2011,7 @@
     "checked_byte_for_byte": true
   },
   "rust_js_gate": {
-    "command": "FERROSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline --test retained --test buffers --test modules --test cli --test benchmark",
+    "command": "OFFSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline --test retained --test buffers --test modules --test cli --test benchmark",
     "exit_code": 0,
     "source_revision": "e8f433ac6185618897107b2c7b049a3bed2fd6da",
     "log": "target/r2-followup/gate-context-cap.log",

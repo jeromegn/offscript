@@ -1,5 +1,5 @@
 #![cfg(feature = "http")]
-use ferroscript::http::{self, ServerConfig};
+use offscript::http::{self, ServerConfig};
 
 #[cfg(all(
     target_os = "linux",
@@ -61,7 +61,7 @@ async fn native_idle_trim_waits_for_work_and_runs_once_per_server_burst() {
                 );
                 let response = client
                     .get(format!(
-                        "http://{}/__ferroscript/diagnostics/memory",
+                        "http://{}/__offscript/diagnostics/memory",
                         server.address
                     ))
                     .send()
@@ -159,7 +159,7 @@ async fn idle_reclamation_runs_once_and_preserves_state_across_bursts() {
             assert_eq!(
                 client
                     .get(format!(
-                        "http://{}/__ferroscript/diagnostics/memory",
+                        "http://{}/__offscript/diagnostics/memory",
                         server.address
                     ))
                     .send()
@@ -201,7 +201,7 @@ async fn memory_details_are_read_only_and_follow_growth_during_async_requests() 
     .unwrap();
     let client = reqwest::Client::new();
     let base = format!("http://{}", server.address);
-    let url = format!("{base}/__ferroscript/diagnostics/memory");
+    let url = format!("{base}/__offscript/diagnostics/memory");
     async fn read(client: &reqwest::Client, url: &str) -> serde_json::Value {
         let r = client.get(url).send().await.unwrap();
         assert_eq!(r.status(), 200);
@@ -247,7 +247,7 @@ async fn memory_details_are_read_only_and_follow_growth_during_async_requests() 
     assert_eq!(pending.await.unwrap().unwrap().text().await.unwrap(), "ok");
     let before_gc = read(&client, &url).await;
     let gc = client
-        .post(format!("{base}/__ferroscript/diagnostics/gc"))
+        .post(format!("{base}/__offscript/diagnostics/gc"))
         .send()
         .await
         .unwrap();
@@ -285,7 +285,7 @@ async fn memory_details_are_read_only_and_follow_growth_during_async_requests() 
     assert_eq!(
         client
             .get(format!(
-                "http://{}/__ferroscript/diagnostics/memory",
+                "http://{}/__offscript/diagnostics/memory",
                 disabled.address
             ))
             .send()
@@ -320,7 +320,7 @@ async fn diagnostic_gc_distinguishes_retained_live_bytes_and_free_capacity() {
     .unwrap();
     let client = reqwest::Client::new();
     let base = format!("http://{}", server.address);
-    let diagnostic = format!("{base}/__ferroscript/diagnostics/gc");
+    let diagnostic = format!("{base}/__offscript/diagnostics/gc");
     assert_eq!(client.get(&diagnostic).send().await.unwrap().status(), 405);
     async fn collect(client: &reqwest::Client, url: &str) -> serde_json::Value {
         for _ in 0..100 {
@@ -406,7 +406,7 @@ async fn diagnostic_gc_distinguishes_retained_live_bytes_and_free_capacity() {
     assert_eq!(
         client
             .post(format!(
-                "http://{}/__ferroscript/diagnostics/gc",
+                "http://{}/__offscript/diagnostics/gc",
                 disabled.address
             ))
             .send()
@@ -517,7 +517,7 @@ async fn quickjs_diagnostics_report_live_memory_without_changing_application_sta
             n.to_string()
         );
         let response = client
-            .post(format!("{base}/__ferroscript/diagnostics/gc"))
+            .post(format!("{base}/__offscript/diagnostics/gc"))
             .send()
             .await
             .unwrap();

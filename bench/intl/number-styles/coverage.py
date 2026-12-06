@@ -20,7 +20,7 @@ source = runpy.run_path(str(root / 'scripts/generate-intl-number-data.py'))
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--default', required=True)
 parser.add_argument('--all', required=True)
-parser.add_argument('--archive', type=pathlib.Path, default=pathlib.Path.home() / '.cache/ferroscript' / f'cldr-{source["VERSION"]}-json-full.zip')
+parser.add_argument('--archive', type=pathlib.Path, default=pathlib.Path.home() / '.cache/offscript' / f'cldr-{source["VERSION"]}-json-full.zip')
 parser.add_argument('--out', type=pathlib.Path, required=True)
 args = parser.parse_args()
 assert hashlib.sha256(args.archive.read_bytes()).hexdigest() == source['SHA256']

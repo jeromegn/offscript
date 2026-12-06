@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Attribute a saved self-smaps snapshot, keeping every VMA in the JSON receipt.
 
-Capture with FERROSCRIPT_LOAD_TIMINGS=1 FERROSCRIPT_LOAD_SMAPS_DIR=DIR.
+Capture with OFFSCRIPT_LOAD_TIMINGS=1 OFFSCRIPT_LOAD_SMAPS_DIR=DIR.
 An optional `strace -f -k -e mmap,mprotect,munmap,brk` trace identifies anonymous
 allocation sources. Trace/snapshot diagnostics must not be timed benchmarks.
 Mixed allocator VMAs cannot assign RSS to individual allocations (e.g. tables).

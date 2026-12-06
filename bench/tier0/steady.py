@@ -53,7 +53,7 @@ def main():
         for kind, count_value in [('run', iterations), ('setup', 0)]:
             full = gate.driver(source, count_value)
             body = full[len(prefix):]
-            body = body[:body.rindex("print('ferroscript-perf-gate: done');")]
+            body = body[:body.rindex("print('offscript-perf-gate: done');")]
             path = work / f'{name}-{kind}.js'
             path.write_text(prefix + '\nfunction __tier0Run() {\n' + body + '\n}\n')
             inputs[kind] = path
@@ -69,13 +69,13 @@ def main():
         if args.cli:
             scores = {}
             for policy in ('eager', '2'):
-                env = dict(os.environ, FERROSCRIPT_CACHE_DIR=str(args.output.parent.resolve() / 'steady-score-cache' / policy), FERROSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1')
-                env.pop('FERROSCRIPT_TIER_THRESHOLD', None)
-                env.pop('FERROSCRIPT_LAZY', None)
+                env = dict(os.environ, OFFSCRIPT_CACHE_DIR=str(args.output.parent.resolve() / 'steady-score-cache' / policy), OFFSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1')
+                env.pop('OFFSCRIPT_TIER_THRESHOLD', None)
+                env.pop('OFFSCRIPT_LAZY', None)
                 command = ['taskset', '-c', args.cpu, str(args.cli.resolve()), 'run']
                 if policy == '2':
                     command.append('--tiered')
-                    env['FERROSCRIPT_TIER_THRESHOLD'] = '2'
+                    env['OFFSCRIPT_TIER_THRESHOLD'] = '2'
                 command.extend([str(ROOT / 'vendor/javascript-zoo/bench' / f'{name}.js'), '--gc-heap-mib', '8'])
                 score_run = subprocess.run(command, env=env, capture_output=True, text=True, timeout=600)
                 if score_run.returncode:

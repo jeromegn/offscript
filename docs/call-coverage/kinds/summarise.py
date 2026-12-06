@@ -26,15 +26,15 @@ def stats(kind):
    rows=[]
    for r in d['runs']:
     if r['name']!=n or r['label']!=k or not r['tag'].isdigit():continue
-    ev=r['events'];cs=ev.get('ferroscript-tier-up-compile',[]);ins=ev.get('ferroscript-tier-up-install',[]);guards=ev.get('ferroscript-direct-calls',[])
-    rows.append({'cpu_ms':sum(c['frontend_ms']+c['native_ms'] for c in cs),'text':sum(c['text'] for c in cs),'wasm':sum(c['wasm'] for c in cs),'functions':sum(len(c['ids']) for c in cs),'batches':len(cs),'first_install_ms':ins[0]['since_open_ms'] if ins else 0,'adapters':sum(c['added'] for c in ev.get('ferroscript-construct-adapters',[])),**{key:sum(c.get(key,0) for c in guards) for key in ['specialised','external','construct','construct_protocol']}})
+    ev=r['events'];cs=ev.get('offscript-tier-up-compile',[]);ins=ev.get('offscript-tier-up-install',[]);guards=ev.get('offscript-direct-calls',[])
+    rows.append({'cpu_ms':sum(c['frontend_ms']+c['native_ms'] for c in cs),'text':sum(c['text'] for c in cs),'wasm':sum(c['wasm'] for c in cs),'functions':sum(len(c['ids']) for c in cs),'batches':len(cs),'first_install_ms':ins[0]['since_open_ms'] if ins else 0,'adapters':sum(c['added'] for c in ev.get('offscript-construct-adapters',[])),**{key:sum(c.get(key,0) for c in guards) for key in ['specialised','external','construct','construct_protocol']}})
    if rows:out[n][k]={key:desc([r[key] for r in rows]) for key in rows[0]}
  return {'workloads':out,'load_start':d['uptime_start'],'load_end':d.get('uptime_end')}
 
 def counts(file):
  d=json.loads((R/file).read_text());assert 'uptime_end' in d;out={}
  for r in d['runs']:
-  if r['tag']=='0':out.setdefault(r['name'],{})[r['label']]=r['events'].get('ferroscript-direct-call-counts',[{}])[-1]
+  if r['tag']=='0':out.setdefault(r['name'],{})[r['label']]=r['events'].get('offscript-direct-call-counts',[{}])[-1]
  return out
 
 def page(kind):

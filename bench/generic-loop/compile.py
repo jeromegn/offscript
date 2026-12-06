@@ -8,7 +8,7 @@ with open(a.out,'a',buffering=1) as out:
   for rep in range(-1,a.reps):
    for binary in a.binary:
     label,path=binary.split('=',1);root=Path('target/generic-loop/compile-cache')/label/Path(f).name;root.mkdir(parents=True,exist_ok=True);root.chmod(0o700)
-    env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(root.resolve()))
+    env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(root.resolve()))
     stats=root/'stats.txt';log=root/'compile.log';wasm=root/'output.wasm'
     command=['timeout','360','taskset','-c','22','perf','stat','-x,','-e','instructions:u','-o',str(stats),'--',str(Path(path).resolve()),'compile','--link','runtime',f,'-o',str(wasm)]
     with log.open('w') as errors:

@@ -58,8 +58,8 @@ throughput. MandreelLatency is particularly sensitive to work during a frame.
 ## Actual materialization in this build
 
 Release CLI built from `06762ea7`, one compiler/Rayon thread, CPU 26, runtime
-primed before tracing. `FERROSCRIPT_TIER_STATS=1`, `FERROSCRIPT_LAZY_STATS=1`
-and `FERROSCRIPT_LOAD_CPU=1` were used only for diagnostics; these unquiet
+primed before tracing. `OFFSCRIPT_TIER_STATS=1`, `OFFSCRIPT_LAZY_STATS=1`
+and `OFFSCRIPT_LOAD_CPU=1` were used only for diagnostics; these unquiet
 traces are excluded from the score comparison.
 
 | Program | Prepared bytecode bodies | Header/bytecode bytes | Native batches | Unique native source spans |

@@ -1,6 +1,6 @@
 # Startup ELF layout for Linux embedders
 
-Ferroscript ships an optional linker placement script at `link/host-startup.ld`.
+Offscript ships an optional linker placement script at `link/host-startup.ld`.
 It groups host functions observed during startup and preparation, reducing the
 number of executable file pages touched by a cold process. This changes code
 placement only: unmatched sections retain their ordinary order, and no code is
@@ -13,7 +13,7 @@ For example, in the embedding application's `.cargo/config.toml`:
 
 ```toml
 [target.x86_64-unknown-linux-gnu]
-rustflags = ["-C", "link-arg=-T/absolute/path/to/ferroscript/link/host-startup.ld"]
+rustflags = ["-C", "link-arg=-T/absolute/path/to/offscript/link/host-startup.ld"]
 ```
 
 Replace the absolute path with the checked-out crate's script. Alternatively,
@@ -22,10 +22,10 @@ Use a GNU-compatible ELF linker (GNU ld or lld), optimized per-function code
 sections and the same layout for control/candidate comparisons. Thin LTO is
 supported. Other platforms and linkers should keep their ordinary layout.
 
-Within the Ferroscript package, `FERROSCRIPT_HOST_STARTUP_LAYOUT=all` opts all
+Within the Offscript package, `OFFSCRIPT_HOST_STARTUP_LAYOUT=all` opts all
 package targets, including the embedding examples, into that same final-link
 argument. The unset/default setting continues to apply it only to the CLI;
-`FERROSCRIPT_HOST_STARTUP_LAYOUT=0` disables it. The `all` setting is a local
+`OFFSCRIPT_HOST_STARTUP_LAYOUT=0` disables it. The `all` setting is a local
 package build convenience, **not** an argument exported to downstream crates.
 The `OPT_LEVEL=3`, Linux and x86-64 guards still apply.
 
@@ -41,7 +41,7 @@ Bowser must add this pair to their application's `rustflags` array:
 "-C", "link-arg=-Wl,-z,pack-relative-relocs"
 ```
 
-Within this package, `FERROSCRIPT_ELF_RELR=0` disables packing for deployment
+Within this package, `OFFSCRIPT_ELF_RELR=0` disables packing for deployment
 to older loaders; `1` retains its previous meaning. Packing is independent
 of the placement setting and does not propagate to dependents. The existing
 Linux, x86-64 and `OPT_LEVEL=3` guards apply, so development/test262 builds
@@ -51,7 +51,7 @@ supports `-z pack-relative-relocs` and a loader that supports `DT_RELR`
 already linked executable. Inspect
 the final executable with `readelf -d` and `readelf -WS`; a compatible build
 has a `RELR` dynamic tag and a `.relr.dyn` section. This option does not change
-Ferroscript's Wasm artifacts or runtime cache format.
+Offscript's Wasm artifacts or runtime cache format.
 
 The hints use wildcard compiler hashes. Changed compiler versions and generic
 instantiations can miss hints without affecting correctness. To regenerate,

@@ -28,9 +28,9 @@
     "primary_metric": "Separate perf stat instructions:u medians",
     "runtime": "Untimed runtime prime once per binary/configuration. Cold clears source units; cached retains them.",
     "host": "Shared; both documented CPU locks. Repeated noisy series; do not infer universal wall or RSS improvements.",
-    "build": "Verified agent profile: Ferroscript opt-level 3, dependencies 2, JAWSM 0; debug assertions and overflow checks enabled. Package-level environment overrides were ignored. These are not full-release results.",
+    "build": "Verified agent profile: Offscript opt-level 3, dependencies 2, JAWSM 0; debug assertions and overflow checks enabled. Package-level environment overrides were ignored. These are not full-release results.",
     "raw": "target/native-program/",
-    "reference_probe": "ferroscript-main-8b7618cf rejects binarytrees with unknown type alias",
+    "reference_probe": "offscript-main-8b7618cf rejects binarytrees with unknown type alias",
     "counter_cpu": 20,
     "memory_cpu": 21,
     "primary_table": "Wall from CPU14 locked samples; instructions from independent CPU20 samples; RSS/faults from alternating independent CPU21 samples."
@@ -2319,7 +2319,7 @@
     },
     "production_change": false,
     "method": "Local timings::time around precompiled::publish compile_module_serialized; hooks removed before handoff. Initial RSS concern also persisted with the byte-identical original binary, so no causal attribution to hooks.",
-    "patch": "diff --git a/src/precompiled.rs b/src/precompiled.rs\nindex ff47d9aa..1aaee1c8 100644\n--- a/src/precompiled.rs\n+++ b/src/precompiled.rs\n@@ -509,9 +509,12 @@ pub(crate) fn publish(\n         .wasm_binary(wasm, None)\n         .map_err(|e| anyhow::anyhow!(\"{e:#}\"))?\n         .ferroscript_quick(quick);\n-    let native = builder\n-        .compile_module_serialized()\n-        .map_err(|e| anyhow::anyhow!(\"{e:#}\"))?;\n+    if crate::timings::enabled() {\n+        eprintln!(\"[timings] precompile artifact: {key} ({} Wasm bytes)\", wasm.len());\n+    }\n+    let native = crate::timings::time(\"precompile Wasmtime + serialize\", || {\n+        builder.compile_module_serialized()\n+    }).map_err(|e| anyhow::anyhow!(\"{e:#}\"))?;\n     files.write(&name, &native)?;\n     let candidates = index.entry(key.to_owned()).or_default();\n     if !candidates.contains(&name) {\n"
+    "patch": "diff --git a/src/precompiled.rs b/src/precompiled.rs\nindex ff47d9aa..1aaee1c8 100644\n--- a/src/precompiled.rs\n+++ b/src/precompiled.rs\n@@ -509,9 +509,12 @@ pub(crate) fn publish(\n         .wasm_binary(wasm, None)\n         .map_err(|e| anyhow::anyhow!(\"{e:#}\"))?\n         .offscript_quick(quick);\n-    let native = builder\n-        .compile_module_serialized()\n-        .map_err(|e| anyhow::anyhow!(\"{e:#}\"))?;\n+    if crate::timings::enabled() {\n+        eprintln!(\"[timings] precompile artifact: {key} ({} Wasm bytes)\", wasm.len());\n+    }\n+    let native = crate::timings::time(\"precompile Wasmtime + serialize\", || {\n+        builder.compile_module_serialized()\n+    }).map_err(|e| anyhow::anyhow!(\"{e:#}\"))?;\n     files.write(&name, &native)?;\n     let candidates = index.entry(key.to_owned()).or_default();\n     if !candidates.contains(&name) {\n"
   },
   "reference_comparison": {
     "code_commit": "47bbd61a",
@@ -2331,11 +2331,11 @@
     "instruction_cpu": 20,
     "repetitions": 3,
     "harness_sha256": "2492281e4cd66cfe4a38a402b2620f3b18172e6d72ed01af0b8c371fb61ca95a",
-    "cache_policy": "fresh process; runtime cache retained; script/native-unit caches cleared before each Ferro invocation",
+    "cache_policy": "fresh process; runtime cache retained; script/native-unit caches cleared before each Offscript invocation",
     "note": "One output-checked cohort; host load 50\u201380. Final entry-preserving follow-up has identical baseline Wasm and flat cached instructions.",
     "rows": [
       {
-        "engine": "ferro-native",
+        "engine": "offscript-native",
         "input": "15",
         "median": {
           "wall_s": 0.12981562316417694,
@@ -2348,7 +2348,7 @@
         "instructions": 1130366272
       },
       {
-        "engine": "ferro-ts-hints",
+        "engine": "offscript-ts-hints",
         "input": "15",
         "median": {
           "wall_s": 1.868120969971642,
@@ -2361,7 +2361,7 @@
         "instructions": 10414765152
       },
       {
-        "engine": "ferro-js",
+        "engine": "offscript-js",
         "input": "15",
         "median": {
           "wall_s": 1.4826028600800782,
@@ -2400,7 +2400,7 @@
         "instructions": 1331129864
       },
       {
-        "engine": "ferro-native",
+        "engine": "offscript-native",
         "input": "18",
         "median": {
           "wall_s": 0.6516268979758024,
@@ -2413,7 +2413,7 @@
         "instructions": 11649533353
       },
       {
-        "engine": "ferro-ts-hints",
+        "engine": "offscript-ts-hints",
         "input": "18",
         "median": {
           "wall_s": 5.6283556669950485,
@@ -2426,7 +2426,7 @@
         "instructions": 111057854272
       },
       {
-        "engine": "ferro-js",
+        "engine": "offscript-js",
         "input": "18",
         "median": {
           "wall_s": 5.808354347012937,
@@ -3010,7 +3010,7 @@
       "overflow_checks": true,
       "test": false
     },
-    "ferroscript": {
+    "offscript": {
       "opt_level": "3",
       "debuginfo": 0,
       "debug_assertions": true,

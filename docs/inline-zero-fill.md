@@ -9,7 +9,7 @@ zeros inline, as 8-byte words, when the array is fresh, the fill value is a
 constant zero and the fill is at most 128 bytes; longer fills keep the
 libcall. A fresh object's size is rounded up to 8 bytes and its elements
 start on a multiple of 8 (checked from the layout), so the last word stays
-inside the object. `FERROSCRIPT_INLINE_ZERO_FILL=0` turns it off.
+inside the object. `OFFSCRIPT_INLINE_ZERO_FILL=0` turns it off.
 
 ## Measured (release, linked units, main d3702b1a, same binary off and on)
 

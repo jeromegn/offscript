@@ -86,8 +86,8 @@
         "timeout",
         "3000",
         "env",
-        "FERROSCRIPT_TIER_THRESHOLD=2",
-        "FERROSCRIPT_CHECK_ENCODE=1",
+        "OFFSCRIPT_TIER_THRESHOLD=2",
+        "OFFSCRIPT_CHECK_ENCODE=1",
         "scripts/agent-cargo.sh",
         "test",
         "--lib",
@@ -114,8 +114,8 @@
         "timeout",
         "3000",
         "env",
-        "FERROSCRIPT_TIER_THRESHOLD=inf",
-        "FERROSCRIPT_CHECK_ENCODE=1",
+        "OFFSCRIPT_TIER_THRESHOLD=inf",
+        "OFFSCRIPT_CHECK_ENCODE=1",
         "scripts/agent-cargo.sh",
         "test",
         "--lib",
@@ -170,7 +170,7 @@
         "scripts/agent-cargo.sh",
         "build",
         "--bin",
-        "ferroscript"
+        "offscript"
       ],
       "exit": 0,
       "seconds": 12.40258900495246
@@ -192,7 +192,7 @@
         "scripts/agent-cargo.sh",
         "build",
         "--bin",
-        "ferroscript",
+        "offscript",
         "--features",
         "intl-all-locales"
       ],
@@ -216,7 +216,7 @@
         "scripts/agent-cargo.sh",
         "build",
         "--bin",
-        "ferroscript",
+        "offscript",
         "--no-default-features"
       ],
       "exit": 0,
@@ -259,7 +259,7 @@
         "scripts/agent-cargo.sh",
         "build",
         "--bin",
-        "ferroscript",
+        "offscript",
         "--features",
         "intl-segmenter-dictionaries"
       ],
@@ -323,7 +323,7 @@
         "scripts/agent-cargo.sh",
         "build",
         "--bin",
-        "ferroscript"
+        "offscript"
       ],
       "exit": 0,
       "seconds": 9.667088698130101
@@ -343,7 +343,7 @@
         "timeout",
         "1200",
         "env",
-        "FERROSCRIPT_JS_VARIANTS=default,unoptimized",
+        "OFFSCRIPT_JS_VARIANTS=default,unoptimized",
         "scripts/agent-cargo.sh",
         "test",
         "--test",
@@ -370,7 +370,7 @@
         "900",
         "python3",
         "bench/intl/parts/presence.py",
-        "--ferro",
+        "--offscript",
         "/data/ferro-agents/agents/intl-styles/target/intl-parts-logs/ferro-candidate-default",
         "--reference",
         "/data/ferro-agents/agents/intl-styles/target/intl-parts-logs/ferro-origin-baseline",
@@ -398,7 +398,7 @@
         "300",
         "python3",
         "bench/intl/parts/sweep.py",
-        "--ferro",
+        "--offscript",
         "/data/ferro-agents/agents/intl-styles/target/intl-parts-logs/ferro-candidate-default",
         "--out",
         "/data/ferro-agents/agents/intl-styles/bench/intl/parts/sweep-results.json"
@@ -583,7 +583,7 @@
         "timeout",
         "600",
         "env",
-        "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=-C link-arg=-zstack-size=65536 -C link-arg=--import-memory -C link-arg=--export-memory=ferroscript.intl.memory",
+        "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=-C link-arg=-zstack-size=65536 -C link-arg=--import-memory -C link-arg=--export-memory=offscript.intl.memory",
         "scripts/agent-cargo.sh",
         "rustc",
         "--offline",
@@ -615,7 +615,7 @@
         "3000",
         "python3",
         "scripts/perf-gate.py",
-        "--ferro",
+        "--offscript",
         "/data/ferro-agents/agents/intl-styles/target/intl-parts-logs/ferro-candidate-default",
         "--reference",
         "/data/ferro-agents/agents/intl-styles/target/intl-parts-logs/ferro-origin-baseline",
@@ -641,7 +641,7 @@
   },
   "source_delta_after_revision": "Cargo.toml comment clarification; runtime code and guest image unchanged",
   "reproduction": {
-    "feature_smoke": "python3 bench/intl/parts/smoke.py target/test262/ferroscript",
+    "feature_smoke": "python3 bench/intl/parts/smoke.py target/test262/offscript",
     "data_regeneration": "python3 scripts/generate-intl-number-data.py --archive ARCHIVE --output TEMP/number-supplement.bin --parts-output TEMP/parts-supplement.bin --aliases-output TEMP/locale-aliases.txt; compare each with crates/intl-host/data/"
   },
   "final_tree_agents_check": {
@@ -670,7 +670,7 @@
     "command": [
       "python3",
       "bench/intl/parts/smoke.py",
-      "target/intl-parts-logs/ferro-candidate-default"
+      "target/intl-parts-logs/offscript-candidate-default"
     ]
   }
 }

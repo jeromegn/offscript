@@ -1,6 +1,6 @@
 ;; expect: trap cast failure
 (module
-  (import "ferroscript:weak" "sentinel" (func $sentinel (param i32 f64 f64) (result anyref)))
+  (import "offscript:weak" "sentinel" (func $sentinel (param i32 f64 f64) (result anyref)))
   (type $A (struct (field $a (mut i32))))
   (type $B (struct (field $b (mut i64)) (field $b2 (mut i64))))
   (type $P (sub (struct (field $p (mut i32)))))

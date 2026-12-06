@@ -47,13 +47,13 @@
   "output": "target/bench/results/final.json",
   "label": null,
   "merge": true,
-  "ferro": "/data/ferro-agents/agents/perf-bench/target/release/ferroscript",
-  "ferro_t262": "/data/ferro-agents/agents/perf-bench/target/test262/ferroscript",
-  "engines": "ferro,ferro-t262",
+  "offscript": "/data/ferro-agents/agents/perf-bench/target/release/ferroscript",
+  "offscript_t262": "/data/ferro-agents/agents/perf-bench/target/test262/ferroscript",
+  "engines": "offscript,offscript-t262",
   "timeout": 300
  },
- "ferro_sha256": "0091c6c71bf8d943a96ac66c952b1d80abcecb925979c121df1cf59cd58aa61a",
- "ferro_path": "/data/ferro-agents/agents/perf-bench/target/release/ferroscript",
+ "offscript_sha256": "0091c6c71bf8d943a96ac66c952b1d80abcecb925979c121df1cf59cd58aa61a",
+ "offscript_path": "/data/ferro-agents/agents/perf-bench/target/release/ferroscript",
  "tools": {
   "qjs": "/data/ferro-agents/agents/perf-bench/target/tools/quickjs-ng-bowser/qjs",
   "deno": "/data/ferro-agents/agents/perf-bench/target/tools/deno-2.9.8/deno",
@@ -64,8 +64,8 @@
  "workloads": {
   "tooling-typescript-transpile": {
    "group": "tooling",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 8,
     "script_bytes": 9160541,
     "run_once": false,
@@ -351,8 +351,8 @@
   },
   "page-youtube-all": {
    "group": "page",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 1,
     "script_bytes": 3657963,
     "run_once": true,
@@ -666,8 +666,8 @@
   },
   "page-youtube-base": {
    "group": "page",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 1,
     "script_bytes": 2670299,
     "run_once": true,
@@ -981,8 +981,8 @@
   },
   "octane-mandreel": {
    "group": "octane",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 1,
     "script_bytes": 5016251,
     "run_once": false,
@@ -1341,8 +1341,8 @@
   },
   "octane-zlib": {
    "group": "octane",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 1,
     "script_bytes": 212351,
     "run_once": false,
@@ -1701,8 +1701,8 @@
   },
   "octane-pdfjs": {
    "group": "octane",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 8,
     "script_bytes": 1482047,
     "run_once": false,
@@ -2061,8 +2061,8 @@
   },
   "tooling-prettier": {
    "group": "tooling",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 3,
     "script_bytes": 698077,
     "run_once": false,
@@ -2348,8 +2348,8 @@
   },
   "tooling-terser": {
    "group": "tooling",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 3,
     "script_bytes": 1188041,
     "run_once": false,
@@ -2635,8 +2635,8 @@
   },
   "tooling-uglify": {
    "group": "tooling",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 1,
     "script_bytes": 1103189,
     "run_once": false,
@@ -2995,8 +2995,8 @@
   },
   "octane-typescript": {
    "group": "octane",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 1,
     "script_bytes": 2530196,
     "run_once": false,
@@ -3355,8 +3355,8 @@
   },
   "tooling-babel-parser": {
    "group": "tooling",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 3,
     "script_bytes": 808738,
     "run_once": false,
@@ -3670,8 +3670,8 @@
   },
   "octane-gbemu": {
    "group": "octane",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 4,
     "script_bytes": 531959,
     "run_once": false,
@@ -4030,8 +4030,8 @@
   },
   "app-async": {
    "group": "app",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 60,
     "script_bytes": 11554,
     "run_once": false,
@@ -4345,8 +4345,8 @@
   },
   "app-classes": {
    "group": "app",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 50,
     "script_bytes": 15891,
     "run_once": false,
@@ -4657,8 +4657,8 @@
     "script_sha256": "1e943ac7093bc300b20fc614abbe0e83f0c9b4abde15350fdc02d7fcf2d8a772",
     "engine_sha256": "07e16eed5081c25b76e08a7d63c43c9eefa80642595d24cdf14295d3e728a0c7"
    },
-   "ferro-t262": {
-    "engine": "ferro-t262",
+   "offscript-t262": {
+    "engine": "offscript-t262",
     "iterations": 50,
     "script_bytes": 15891,
     "run_once": false,
@@ -4749,8 +4749,8 @@
   },
   "app-eventloop": {
    "group": "app",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 20,
     "script_bytes": 18302,
     "run_once": false,
@@ -5109,8 +5109,8 @@
   },
   "app-functional": {
    "group": "app",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 40,
     "script_bytes": 12514,
     "run_once": false,
@@ -5469,8 +5469,8 @@
   },
   "app-generators": {
    "group": "app",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 40,
     "script_bytes": 11306,
     "run_once": false,
@@ -5784,8 +5784,8 @@
   },
   "app-json": {
    "group": "app",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 20,
     "script_bytes": 9359,
     "run_once": false,
@@ -6144,8 +6144,8 @@
   },
   "app-mapset": {
    "group": "app",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 20,
     "script_bytes": 12133,
     "run_once": false,
@@ -6456,8 +6456,8 @@
     "script_sha256": "73b3452dd96b88671766e41b161205d14ed6235b58b30160aab1b4779d11ca3c",
     "engine_sha256": "07e16eed5081c25b76e08a7d63c43c9eefa80642595d24cdf14295d3e728a0c7"
    },
-   "ferro-t262": {
-    "engine": "ferro-t262",
+   "offscript-t262": {
+    "engine": "offscript-t262",
     "iterations": 20,
     "script_bytes": 12133,
     "run_once": false,
@@ -6548,8 +6548,8 @@
   },
   "app-number": {
    "group": "app",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 18,
     "script_bytes": 11168,
     "run_once": false,
@@ -6908,8 +6908,8 @@
   },
   "app-objects": {
    "group": "app",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 30,
     "script_bytes": 11002,
     "run_once": false,
@@ -7268,8 +7268,8 @@
   },
   "app-proxy": {
    "group": "app",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 30,
     "script_bytes": 9084,
     "run_once": false,
@@ -7628,8 +7628,8 @@
   },
   "app-templating": {
    "group": "app",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 30,
     "script_bytes": 13005,
     "run_once": false,
@@ -7988,8 +7988,8 @@
   },
   "app-text": {
    "group": "app",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 12,
     "script_bytes": 13166,
     "run_once": false,
@@ -8348,8 +8348,8 @@
   },
   "app-typedarray": {
    "group": "app",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 12,
     "script_bytes": 12600,
     "run_once": false,
@@ -8708,8 +8708,8 @@
   },
   "app-vdom": {
    "group": "app",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 15,
     "script_bytes": 23350,
     "run_once": false,
@@ -9068,8 +9068,8 @@
   },
   "floor-empty": {
    "group": "floor",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 1,
     "script_bytes": 2043,
     "run_once": true,
@@ -9428,8 +9428,8 @@
   },
   "micro-array-callbacks": {
    "group": "micro",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 100,
     "script_bytes": 2638,
     "run_once": false,
@@ -9788,8 +9788,8 @@
   },
   "micro-array-push": {
    "group": "micro",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 100,
     "script_bytes": 2286,
     "run_once": false,
@@ -10148,8 +10148,8 @@
   },
   "micro-array-queue": {
    "group": "micro",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 150,
     "script_bytes": 2324,
     "run_once": false,
@@ -10508,8 +10508,8 @@
   },
   "micro-arrays": {
    "group": "micro",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 200,
     "script_bytes": 2647,
     "run_once": false,
@@ -10865,8 +10865,8 @@
     "script_sha256": "9ad0e4c497e9acf868f34a9eafce6c8a056928a4740ada1326cf4ebb16989ae8",
     "engine_sha256": "07e16eed5081c25b76e08a7d63c43c9eefa80642595d24cdf14295d3e728a0c7"
    },
-   "ferro-t262": {
-    "engine": "ferro-t262",
+   "offscript-t262": {
+    "engine": "offscript-t262",
     "iterations": 200,
     "script_bytes": 2647,
     "run_once": false,
@@ -10957,8 +10957,8 @@
   },
   "micro-calls": {
    "group": "micro",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 200,
     "script_bytes": 2876,
     "run_once": false,
@@ -11269,8 +11269,8 @@
     "script_sha256": "6974c62619c77d019f8f1e1123754e2c33e4031fc18f6b8f86c230fa2a894661",
     "engine_sha256": "07e16eed5081c25b76e08a7d63c43c9eefa80642595d24cdf14295d3e728a0c7"
    },
-   "ferro-t262": {
-    "engine": "ferro-t262",
+   "offscript-t262": {
+    "engine": "offscript-t262",
     "iterations": 200,
     "script_bytes": 2876,
     "run_once": false,
@@ -11361,8 +11361,8 @@
   },
   "micro-global-vars": {
    "group": "micro",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 300,
     "script_bytes": 2605,
     "run_once": false,
@@ -11721,8 +11721,8 @@
   },
   "micro-int-math": {
    "group": "micro",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 150,
     "script_bytes": 2375,
     "run_once": false,
@@ -12081,8 +12081,8 @@
   },
   "micro-json-parse": {
    "group": "micro",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 20,
     "script_bytes": 2728,
     "run_once": false,
@@ -12438,8 +12438,8 @@
     "script_sha256": "5c4018c4e1b943b6c7bd528f93d336d6d98e5571631a123a6ee94700841a2222",
     "engine_sha256": "07e16eed5081c25b76e08a7d63c43c9eefa80642595d24cdf14295d3e728a0c7"
    },
-   "ferro-t262": {
-    "engine": "ferro-t262",
+   "offscript-t262": {
+    "engine": "offscript-t262",
     "iterations": 20,
     "script_bytes": 2728,
     "run_once": false,
@@ -12530,8 +12530,8 @@
   },
   "micro-json-stringify": {
    "group": "micro",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 60,
     "script_bytes": 2683,
     "run_once": false,
@@ -12890,8 +12890,8 @@
   },
   "micro-props": {
    "group": "micro",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 200,
     "script_bytes": 2888,
     "run_once": false,
@@ -13250,8 +13250,8 @@
   },
   "micro-strings": {
    "group": "micro",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 150,
     "script_bytes": 2614,
     "run_once": false,
@@ -13610,8 +13610,8 @@
   },
   "octane-box2d": {
    "group": "octane",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 10,
     "script_bytes": 245549,
     "run_once": false,
@@ -13967,8 +13967,8 @@
     "script_sha256": "f2f66b0b2a481281d71d45d5211e42935fc51a794e7ad7daefc8b7b02e84cbba",
     "engine_sha256": "07e16eed5081c25b76e08a7d63c43c9eefa80642595d24cdf14295d3e728a0c7"
    },
-   "ferro-t262": {
-    "engine": "ferro-t262",
+   "offscript-t262": {
+    "engine": "offscript-t262",
     "iterations": 10,
     "script_bytes": 245549,
     "run_once": false,
@@ -14059,8 +14059,8 @@
   },
   "octane-code-load": {
    "group": "octane",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 200,
     "script_bytes": 131736,
     "run_once": false,
@@ -14391,8 +14391,8 @@
   },
   "octane-earley-boyer": {
    "group": "octane",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 12,
     "script_bytes": 211078,
     "run_once": false,
@@ -14676,8 +14676,8 @@
   },
   "octane-regexp": {
    "group": "octane",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 8,
     "script_bytes": 142548,
     "run_once": false,
@@ -15033,8 +15033,8 @@
     "script_sha256": "e12c357fc9f2fd288ecfd5bcc70d55c1f006d93d299ec128eecf5eb2d401a13b",
     "engine_sha256": "07e16eed5081c25b76e08a7d63c43c9eefa80642595d24cdf14295d3e728a0c7"
    },
-   "ferro-t262": {
-    "engine": "ferro-t262",
+   "offscript-t262": {
+    "engine": "offscript-t262",
     "iterations": 8,
     "script_bytes": 142548,
     "run_once": false,
@@ -15125,8 +15125,8 @@
   },
   "tooling-acorn": {
    "group": "tooling",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 4,
     "script_bytes": 536617,
     "run_once": false,
@@ -15482,8 +15482,8 @@
     "script_sha256": "468bdb2e519f38b2af978b5a8edd1ca2ed94d29d21ad681db59e792e4dce9836",
     "engine_sha256": "07e16eed5081c25b76e08a7d63c43c9eefa80642595d24cdf14295d3e728a0c7"
    },
-   "ferro-t262": {
-    "engine": "ferro-t262",
+   "offscript-t262": {
+    "engine": "offscript-t262",
     "iterations": 4,
     "script_bytes": 536617,
     "run_once": false,
@@ -15574,8 +15574,8 @@
   },
   "tooling-csso": {
    "group": "tooling",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 2,
     "script_bytes": 482595,
     "run_once": false,
@@ -15889,8 +15889,8 @@
   },
   "tooling-esprima": {
    "group": "tooling",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 3,
     "script_bytes": 573549,
     "run_once": false,
@@ -16249,8 +16249,8 @@
   },
   "tooling-marked": {
    "group": "tooling",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 2,
     "script_bytes": 150889,
     "run_once": false,
@@ -16564,8 +16564,8 @@
   },
   "tooling-postcss": {
    "group": "tooling",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 8,
     "script_bytes": 415827,
     "run_once": false,
@@ -16879,8 +16879,8 @@
   },
   "tooling-source-map": {
    "group": "tooling",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 3,
     "script_bytes": 245640,
     "run_once": false,
@@ -17236,8 +17236,8 @@
     "script_sha256": "5de197744730a680373e42f5e9b863d26398b881b0f4b418d7b0be0bbf26058f",
     "engine_sha256": "07e16eed5081c25b76e08a7d63c43c9eefa80642595d24cdf14295d3e728a0c7"
    },
-   "ferro-t262": {
-    "engine": "ferro-t262",
+   "offscript-t262": {
+    "engine": "offscript-t262",
     "iterations": 3,
     "script_bytes": 245640,
     "run_once": false,
@@ -17328,8 +17328,8 @@
   },
   "zoo-crypto": {
    "group": "zoo",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 6,
     "script_bytes": 67205,
     "run_once": false,
@@ -17685,8 +17685,8 @@
     "script_sha256": "e18171bb73d217b07117ecc1bb46156044fd254e0d55b364e372ae25c6458116",
     "engine_sha256": "07e16eed5081c25b76e08a7d63c43c9eefa80642595d24cdf14295d3e728a0c7"
    },
-   "ferro-t262": {
-    "engine": "ferro-t262",
+   "offscript-t262": {
+    "engine": "offscript-t262",
     "iterations": 6,
     "script_bytes": 67205,
     "run_once": false,
@@ -17777,8 +17777,8 @@
   },
   "zoo-deltablue": {
    "group": "zoo",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 200,
     "script_bytes": 44881,
     "run_once": false,
@@ -18134,8 +18134,8 @@
     "script_sha256": "0c11785af51c8f0dcb2ed8d212a66bb05a8900df28f2449901e6757c82e704ac",
     "engine_sha256": "07e16eed5081c25b76e08a7d63c43c9eefa80642595d24cdf14295d3e728a0c7"
    },
-   "ferro-t262": {
-    "engine": "ferro-t262",
+   "offscript-t262": {
+    "engine": "offscript-t262",
     "iterations": 200,
     "script_bytes": 44881,
     "run_once": false,
@@ -18226,8 +18226,8 @@
   },
   "zoo-navier-stokes": {
    "group": "zoo",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 15,
     "script_bytes": 32585,
     "run_once": false,
@@ -18586,8 +18586,8 @@
   },
   "zoo-raytrace": {
    "group": "zoo",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 30,
     "script_bytes": 47170,
     "run_once": false,
@@ -18943,8 +18943,8 @@
     "script_sha256": "360c9e58bf302b1f0cb4a58e3db1474244d89d178f97e4ecb94b35ce3647855c",
     "engine_sha256": "07e16eed5081c25b76e08a7d63c43c9eefa80642595d24cdf14295d3e728a0c7"
    },
-   "ferro-t262": {
-    "engine": "ferro-t262",
+   "offscript-t262": {
+    "engine": "offscript-t262",
     "iterations": 30,
     "script_bytes": 47170,
     "run_once": false,
@@ -19035,8 +19035,8 @@
   },
   "zoo-richards": {
    "group": "zoo",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 300,
     "script_bytes": 34952,
     "run_once": false,
@@ -19392,8 +19392,8 @@
     "script_sha256": "b64ec866a5b88b24f155dbea9ec43b350552cd46ded3fd736d2602e409b881b7",
     "engine_sha256": "07e16eed5081c25b76e08a7d63c43c9eefa80642595d24cdf14295d3e728a0c7"
    },
-   "ferro-t262": {
-    "engine": "ferro-t262",
+   "offscript-t262": {
+    "engine": "offscript-t262",
     "iterations": 300,
     "script_bytes": 34952,
     "run_once": false,
@@ -19484,8 +19484,8 @@
   },
   "zoo-splay": {
    "group": "zoo",
-   "ferro": {
-    "engine": "ferro",
+   "offscript": {
+    "engine": "offscript",
     "iterations": 600,
     "script_bytes": 30712,
     "run_once": false,
@@ -19841,8 +19841,8 @@
     "script_sha256": "8126156fb34a5a6f55746c3cf4bc8abaec64e4d3946fa427b56e6aeeb795c373",
     "engine_sha256": "07e16eed5081c25b76e08a7d63c43c9eefa80642595d24cdf14295d3e728a0c7"
    },
-   "ferro-t262": {
-    "engine": "ferro-t262",
+   "offscript-t262": {
+    "engine": "offscript-t262",
     "iterations": 600,
     "script_bytes": 30712,
     "run_once": false,
@@ -19938,10 +19938,10 @@
   "37.79"
  ],
  "engines": {
-  "ferro": "target/release/ferroscript (cargo build --release, thin LTO, jemalloc), commit 2723df690f",
-  "ferro-t262": "target/test262/ferroscript (subset only)",
+  "offscript": "target/release/offscript (cargo build --release, thin LTO, jemalloc), commit 2723df690f",
+  "offscript-t262": "target/test262/offscript (subset only)",
   "qjs": "QuickJS-NG 0.16.2 with Bowser patches, native cc -O2",
-  "qjs-wasm": "QuickJS-NG compiled to wasm32 like Bowser (bench/qjs-wasm), in Wasmtime with ferroscript runtime_config, no fuel",
+  "qjs-wasm": "QuickJS-NG compiled to wasm32 like Bowser (bench/qjs-wasm), in Wasmtime with offscript runtime_config, no fuel",
   "v8-jitless": "Node.js v26.13.0 (V8 14.6) --jitless",
   "hermes": "Hermes v0.13.0: hermesc -O -emit-binary, then hermes x.hbc",
   "v8": "Deno 2.9.8 (V8 with JIT), reference only"

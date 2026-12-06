@@ -1,6 +1,6 @@
 // Reproduces both immutable string mutation and cross-function header/bytecode
 // corruption in a plain classic script (no eval / new Function) under --tiered
-// (default threshold 1000, or any threshold >= 65 such as FERROSCRIPT_TIER_THRESHOLD=100).
+// (default threshold 1000, or any threshold >= 65 such as OFFSCRIPT_TIER_THRESHOLD=100).
 
 function makeStr() {
     function g0() { return "\u4231\u5046\u0001\u0000AAAA"; }

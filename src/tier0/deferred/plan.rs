@@ -302,7 +302,7 @@ mod tests {
              function flat(a, b) { var c = a + b; let d = c; const e = d; function f() { return a + c + d + e; } return [f, () => b, function () { return c; }]; }
              var arrow = (x) => { var y = x * 2; return { get: () => y, set: function (v) { y = v; } }; };",
         ].into_iter().map(str::to_owned).collect();
-        if let Some(path) = std::env::var_os("FERROSCRIPT_CREATION_PLAN_ORACLE_SOURCE") {
+        if let Some(path) = std::env::var_os("OFFSCRIPT_CREATION_PLAN_ORACLE_SOURCE") {
             sources.push(std::fs::read_to_string(path).unwrap());
         }
         for source in &sources {

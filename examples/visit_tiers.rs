@@ -8,7 +8,7 @@ mod page;
 mod support;
 
 use anyhow::{Context, Result, ensure};
-use ferroscript::{
+use offscript::{
     embedding as e,
     lazy::LazyOptions,
     units::{self, Variant},
@@ -27,10 +27,10 @@ fn clock() -> f64 {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.get(1).is_some_and(|s| s == "--replay-stress") {
-        return ferroscript::target::on_compiler_thread("replay-stress", |_| replay_stress(&args[2..]));
+        return offscript::target::on_compiler_thread("replay-stress", |_| replay_stress(&args[2..]));
     }
     let process = instructions::Instructions::open_with_children(true)?;
-    ferroscript::target::on_compiler_thread("visit-page", |_| run(&process))
+    offscript::target::on_compiler_thread("visit-page", |_| run(&process))
 }
 fn run(process: &instructions::Instructions) -> Result<()> {
     let a: Vec<_> = std::env::args().collect();
@@ -39,7 +39,7 @@ fn run(process: &instructions::Instructions) -> Result<()> {
         "SOURCE TURN boundary|checkpoint same|fresh THRESHOLD [repetitions]"
     );
     let source = std::fs::read_to_string(&a[1])?;
-    let cold_probe = std::env::var_os("FERROSCRIPT_VISIT_COLD_PROBE")
+    let cold_probe = std::env::var_os("OFFSCRIPT_VISIT_COLD_PROBE")
         .map(|_| format!("/* previously unseen page */\n{source}"));
     let turn = std::fs::read_to_string(&a[2])?;
     let checkpoint = a[3] == "checkpoint";
@@ -50,7 +50,7 @@ fn run(process: &instructions::Instructions) -> Result<()> {
     let threshold = a[5].parse()?;
     let repeats = a.get(6).map_or(Ok(1usize), |n| n.parse())?;
     let turn = turn.repeat(repeats);
-    let mut config = ferroscript::runtime_config();
+    let mut config = offscript::runtime_config();
     config.epoch_interruption(true);
     let engine = Engine::new(&config).map_err(error)?;
     let (module, linker) = page::runtime(&engine, Variant::Browser)?;
@@ -75,7 +75,7 @@ fn run(process: &instructions::Instructions) -> Result<()> {
     ))?;
     let driver_module = units::quick_module(&engine, &driver.wasm)?;
     let pmu = instructions::Instructions::open()?;
-    let disk_only = std::env::var_os("FERROSCRIPT_VISIT_DISK_ONLY").is_some();
+    let disk_only = std::env::var_os("OFFSCRIPT_VISIT_DISK_ONLY").is_some();
     ensure!(!disk_only || fresh && checkpoint, "disk-only probe uses checkpoint fresh");
     let mut history = e::TierUpHistory::default();
     let start = Instant::now();
@@ -217,7 +217,7 @@ fn replay_stress(args: &[String]) -> Result<()> {
         .split(',')
         .map(str::parse)
         .collect::<Result<Vec<_>, _>>()?;
-    let mut config = ferroscript::runtime_config();
+    let mut config = offscript::runtime_config();
     config.epoch_interruption(true);
     let engine = Engine::new(&config).map_err(error)?;
     let (module, linker) = page::runtime(&engine, Variant::Browser)?;
@@ -257,7 +257,7 @@ fn replay_stress(args: &[String]) -> Result<()> {
         .map(|n| {
             compile(format!(
                 "var replayVisit = {n}; var visitFiller{n} = 1;
-        if (typeof __ferroTTInstall === 'function') __ferroTTInstall(x=>x,x=>x);
+        if (typeof __offscriptTTInstall === 'function') __offscriptTTInstall(x=>x,x=>x);
         for (var j=0; j<{churn}; j++) Function('return ' + (j + {n} * {churn}));"
             ))
         })

@@ -59,7 +59,7 @@
           "semantic_capacity_bytes": 21372078,
           "total_references": 122938,
           "prepared_wasm_bytes": 1608157,
-          "scratch": "ferroscript-preparse-scratch: functions=2984 source_bytes=467074"
+          "scratch": "offscript-preparse-scratch: functions=2984 source_bytes=467074"
         }
       },
       "cycle_run_medians": {
@@ -127,7 +127,7 @@
           "semantic_capacity_bytes": 27129372,
           "total_references": 195210,
           "prepared_wasm_bytes": 2488052,
-          "scratch": "ferroscript-preparse-scratch: functions=7121 source_bytes=2301224"
+          "scratch": "offscript-preparse-scratch: functions=7121 source_bytes=2301224"
         }
       },
       "cycle_run_medians": {

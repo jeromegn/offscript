@@ -39,7 +39,7 @@ def mappings(pid):
 
 def get_details(base):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(base + '/__ferroscript/diagnostics/memory', timeout=30) as response:
+    with opener.open(base + '/__offscript/diagnostics/memory', timeout=30) as response:
         result = json.load(response)
     assert result['forced_gc'] is False
     return result
@@ -161,7 +161,7 @@ def page_partition(pid, maps, executable, ranges, zero_info=None):
                         continue
                     else:
                         path = m['path']
-                        if path.startswith('/memfd:ferroscript-compiled'):
+                        if path.startswith('/memfd:offscript-compiled'):
                             prefix = 'compiled_wasm'
                         elif path == str(executable):
                             prefix = 'native_executable'
@@ -257,7 +257,7 @@ def compiled_file_cache(pid, maps):
         for entry in Path(f'/proc/{pid}/fd').iterdir():
             try:label=os.readlink(entry)
             except FileNotFoundError:continue
-            if not label.startswith('/memfd:ferroscript-compiled'):continue
+            if not label.startswith('/memfd:offscript-compiled'):continue
             with entry.open('rb') as file:
                 stat=os.fstat(file.fileno());key=(stat.st_dev,stat.st_ino)
                 if key in seen:continue
@@ -300,7 +300,7 @@ def resident_categories(maps, executable):
         assert 0 <= anonymous <= rss
         result['anonymous'] = result.get('anonymous', 0) + anonymous
         path = row['path']
-        if path.startswith('/memfd:ferroscript-compiled'):
+        if path.startswith('/memfd:offscript-compiled'):
             category = 'compiled_wasm_code' if 'x' in row['perms'] else 'compiled_wasm_data'
         elif path == str(executable):
             category = 'native_executable_code' if 'x' in row['perms'] else 'native_executable_data'

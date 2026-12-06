@@ -11,14 +11,14 @@ Every `struct.new $Number` becomes a call of `fs_box_number`
 (`src/constant_numbers.rs`), which returns one of 256 shared boxes for
 the integers 0 to 255 and allocates otherwise. The allocation census
 (`host::gc_census_probe`, docs/gc-heap.md) counted only that one
-`struct.new` site. With `FERROSCRIPT_CENSUS_SITES=1` it now also wraps each
+`struct.new` site. With `OFFSCRIPT_CENSUS_SITES=1` it now also wraps each
 call of `fs_box_number` and of the pair locals' materializers
 (`fs_pair_local_box`, `fs_lazy_box`) and counts, per calling function, the
 calls that allocate (not a shared small integer, not a value that already
 has a box):
 
 ```sh
-FERROSCRIPT_CENSUS_SOURCE=driver.js FERROSCRIPT_CENSUS_SITES=1 \
+OFFSCRIPT_CENSUS_SOURCE=driver.js OFFSCRIPT_CENSUS_SITES=1 \
   scripts/agent-cargo.sh test --lib -- gc_census_probe --ignored --nocapture
 ```
 
@@ -160,7 +160,7 @@ than trunk at 8 MiB.
 The joins copy the definitely-assigned set at every nested list and branch
 and meet sets at joins; bodies with a loop also probe every remaining
 candidate as a lazy pair (and, when one pays, take further rounds). With
-the sets as `BTreeSet<String>` this cost 7.4% more `ferroscript compile`
+the sets as `BTreeSet<String>` this cost 7.4% more `offscript compile`
 instructions for `print(1)` (test262 profile, trunk `91d72761`: 4.246 G ->
 4.561 G). Three quarters of that came from also analyzing the runtime's
 functions with strict self tail calls (`return_call`, mostly the Temporal

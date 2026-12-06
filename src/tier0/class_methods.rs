@@ -94,9 +94,9 @@ pub(super) fn outline<'a>(
             .context("class methods owner")?
             .set_body(output);
     }
-    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
+    if std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
         eprintln!(
-            "ferroscript-tier0-class-methods: {methods} methods, {runs} runs, {bytes} record bytes"
+            "offscript-tier0-class-methods: {methods} methods, {runs} runs, {bytes} record bytes"
         );
     }
     Ok(())
@@ -235,7 +235,7 @@ pub(super) fn share_implicit(module: &mut WatModule, names: &[String]) -> Result
         rewrite(&mut function.body.borrow_mut(), &replacements);
     }
     module.retain_defined_functions(|function| !replacements.contains_key(function.name.as_str()));
-    if let Some(path) = std::env::var_os("FERROSCRIPT_TIER_SETUP_DUMP") {
+    if let Some(path) = std::env::var_os("OFFSCRIPT_TIER_SETUP_DUMP") {
         use std::io::Write;
         let mut output = std::fs::File::create(std::path::PathBuf::from(path).with_extension("implicit"))?;
         for (name, _) in shapes.values().flatten() {
@@ -244,9 +244,9 @@ pub(super) fn share_implicit(module: &mut WatModule, names: &[String]) -> Result
             }
         }
     }
-    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
+    if std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
         eprintln!(
-            "ferroscript-tier0-implicit-constructors: {} bodies removed, {} shapes",
+            "offscript-tier0-implicit-constructors: {} bodies removed, {} shapes",
             replacements.len(),
             shapes.values().map(Vec::len).sum::<usize>()
         );

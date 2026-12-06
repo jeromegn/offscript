@@ -41,10 +41,10 @@ def execute(key, script, stem, measured):
         while os.getloadavg()[0] > a.max_load:
             print('waiting for quiet host', os.getloadavg(), flush=True)
             time.sleep(5)
-    env = dict(os.environ, FERROSCRIPT_CACHE_DIR=str(out/key/'cache'), LC_ALL='C')
+    env = dict(os.environ, OFFSCRIPT_CACHE_DIR=str(out/key/'cache'), LC_ALL='C')
     # Merely setting TIER_THRESHOLD forces lazy execution, even without --tiered.
-    for name in ['FERROSCRIPT_TIER_THRESHOLD', 'FERROSCRIPT_LAZY',
-                 'FERROSCRIPT_PERF_MAP', 'FERROSCRIPT_WASM_TRACE']:
+    for name in ['OFFSCRIPT_TIER_THRESHOLD', 'OFFSCRIPT_LAZY',
+                 'OFFSCRIPT_PERF_MAP', 'OFFSCRIPT_WASM_TRACE']:
         env.pop(name, None)
     command = ['systemd-run', '--user', '--scope', '-q', '-p', 'MemoryMax=24G',
                '-p', 'MemorySwapMax=0', '--', 'timeout', '300', 'taskset', '-c', a.cpu]

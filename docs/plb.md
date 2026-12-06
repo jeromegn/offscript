@@ -2,13 +2,13 @@
 
 Scope completed: rerun linked spectral-norm hints only; documentation-only.
 Required initial `git merge test262/trunk` was already up to date.
-Probe: `ferroscript-main-8b7618cf`, SHA-256 `1737cb97815d34f3a04bcc8335557fbf1abbadc3f0291f25f13b2fc216ed204f`;
+Probe: `offscript-main-8b7618cf`, SHA-256 `1737cb97815d34f3a04bcc8335557fbf1abbadc3f0291f25f13b2fc216ed204f`;
 it contains the linked-hint fix landed in 937395bf. No build or engine changes.
 
-Only four scored engines: ferro-ts-hints, ferro-ts-no-hints, ferro-js, quickjs-ng.
+Only four scored engines: offscript-ts-hints, offscript-ts-no-hints, offscript-js, quickjs-ng.
 Inputs 2000/4000, five rotating interleaved timed runs plus three separate
 interleaved instructions:u runs each. CPU 14, both lock aliases; retained fixed
-runtime artifacts, benchmark/native-unit caches cleared each Ferro invocation.
+runtime artifacts, benchmark/native-unit caches cleared each Offscript invocation.
 All 40 timed and 24 counter outputs pass; Deno/Node validate official 100_out
 and agree on each large-input oracle. Four shared-buffer alias probes pass.
 

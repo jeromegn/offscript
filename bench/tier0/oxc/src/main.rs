@@ -1,4 +1,4 @@
-//! Separate probe crate: no new dependency in Ferroscript's normal build.
+//! Separate probe crate: no new dependency in Offscript's normal build.
 #[path = "../../counters.rs"]
 mod counters;
 use std::{hint::black_box, time::Instant};

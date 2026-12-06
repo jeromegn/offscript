@@ -1,7 +1,7 @@
 # Tier 0: interpreted calls enter the dispatch loop directly
 
 Measured on 2026-11-09, release builds, linked units, interpreter only
-(`run --tiered`, `FERROSCRIPT_TIER_THRESHOLD=inf`), instructions:u, against
+(`run --tiered`, `OFFSCRIPT_TIER_THRESHOLD=inf`), instructions:u, against
 main c981e4d3.
 
 ## The path before

@@ -42,7 +42,7 @@ later scripts stable indexes in the same logical source list as the initial
 scripts. Do not instantiate another initial page unit.
 
 ```rust,ignore
-use ferroscript::{embedding, lazy::{BatchPolicy, LazyOptions}};
+use offscript::{embedding, lazy::{BatchPolicy, LazyOptions}};
 let mut lazy = LazyOptions { batch_bytes: 1024, ..Default::default() };
 // On a returning visit, after merging source-bound loaded-code hints:
 lazy.batch_policy = BatchPolicy::Profiled { hot_bytes: 32768 };
@@ -50,11 +50,11 @@ lazy.batch_profile = Some(std::sync::Arc::new(previous_loaded_profile));
 let snapshot = embedding::snapshot_independent_lazy_script_unit(
     &mut store, &source, script_index, &lazy)?;
 let unit = embedding::compile_lazy_script_snapshot(&snapshot)?; // worker
-let module = ferroscript::units::quick_module(&engine, &unit.unit.wasm)?;
+let module = offscript::units::quick_module(&engine, &unit.unit.wasm)?;
 let metadata = unit.link_metadata()?; // persist with native artifact
 let entry = embedding::link_lazy_script_unit(&mut store, &unit, &module)?;
 let failed = page.get_typed_func::<Option<wasmtime::Func>, i32>(
-    &mut store, ferroscript::units::PAGE_LINKED)?.call(&mut store, Some(entry))?;
+    &mut store, offscript::units::PAGE_LINKED)?.call(&mut store, Some(entry))?;
 ```
 
 The worker can instead construct `LazyScriptSnapshot::independent` from owned
@@ -244,7 +244,7 @@ git). Run `scripts/bench-lazy-linked.py --binary RELEASE_EXAMPLE --output DIR
 --parts MANIFEST...`; `--probe` additionally records the separate eager first-call
 trace. The archived input hashes identify the exact measured HTML snapshots;
 refetching a page can produce different inputs. Raw local inputs remain under
-`/tmp/ferro-lazy-youtube`, assembled manifests under `target/lazy-corpus`, and
+`/tmp/offscript-lazy-youtube`, assembled manifests under `target/lazy-corpus`, and
 replays under `target/lazy-measure/checkpoint-*`.
 
 `git merge test262/trunk` was run before the final gate and returned already up
@@ -267,8 +267,8 @@ The final release comparison at `242ce52c` passes without budget waivers:
 
 ```sh
 python3 scripts/perf-gate.py \
-  --ferro target/release-candidate/release/ferroscript \
-  --reference target/release-base/release/ferroscript \
+  --offscript target/release-candidate/release/offscript \
+  --reference target/release-base/release/offscript \
   --cpus 12,13 --repetitions 1 --compiles 7 \
   --score-budget 0.05 --identical-score-budget 0.05 --compile-budget 0.15 \
   --output target/lazy-perf-final-2.json

@@ -44,23 +44,23 @@ impl FileStore {
         if let Some(directory) = crate::test262_cache::private_directory() {
             return Some(Self { directory, access: Access::Private });
         }
-        if std::env::var_os("FERROSCRIPT_TEST262_CACHE_DIR").is_some() {
+        if std::env::var_os("OFFSCRIPT_TEST262_CACHE_DIR").is_some() {
             // A runner asked for its own cache; never fall back to another.
             return None;
         }
         Self::user().ok()
     }
 
-    /// `$FERROSCRIPT_CACHE_DIR`, `$XDG_CACHE_HOME/ferroscript` or
-    /// `~/.cache/ferroscript`, then a 0700 `runtimes` directory owned by
+    /// `$OFFSCRIPT_CACHE_DIR`, `$XDG_CACHE_HOME/offscript` or
+    /// `~/.cache/offscript`, then a 0700 `runtimes` directory owned by
     /// this user, opened without following symbolic links.
     fn user() -> Result<Self> {
-        let root = match std::env::var_os("FERROSCRIPT_CACHE_DIR") {
+        let root = match std::env::var_os("OFFSCRIPT_CACHE_DIR") {
             Some(directory) => PathBuf::from(directory),
             None => match std::env::var_os("XDG_CACHE_HOME").filter(|d| !d.is_empty()) {
-                Some(directory) => PathBuf::from(directory).join("ferroscript"),
+                Some(directory) => PathBuf::from(directory).join("offscript"),
                 None => PathBuf::from(std::env::var_os("HOME").context("no home directory")?)
-                    .join(".cache/ferroscript"),
+                    .join(".cache/offscript"),
             },
         };
         Self::in_root(&root)
@@ -441,7 +441,7 @@ mod tests {
     /// the global bound still applies.
     #[test]
     fn older_builds_of_the_same_executable_are_retired() {
-        let root = std::env::temp_dir().join(format!("ferroscript-runtime-cache-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("offscript-runtime-cache-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let store = FileStore::in_root(&root).unwrap();
         let old = [

@@ -631,11 +631,11 @@ fn run_reviewed(engine: &Engine, path: &std::path::Path) -> Result<i32, Trap> {
         .unwrap_or_else(|error| panic!("{}: {error:?}", path.display()));
     let mut store = Store::new(engine, ());
     let mut linker = Linker::new(engine);
-    // Ferroscript's weak-reference sentinel: an `externref` internalized as
+    // Offscript's weak-reference sentinel: an `externref` internalized as
     // an `anyref`, whose header holds the reserved type index.
     linker
         .func_wrap(
-            "ferroscript:weak",
+            "offscript:weak",
             "sentinel",
             |mut caller: Caller<'_, ()>, _: i32, _: f64, _: f64| -> wasmtime::Result<Option<Rooted<AnyRef>>> {
                 let host = ExternRef::new(&mut caller, 0u32)?;
@@ -849,7 +849,7 @@ fn native_startup_funcrefs_preserve_identity_and_imports() {
         let mut config = crate::runtime_config();
         config.compiler_inlining(wasmtime::Inlining::No);
         config.cranelift_opt_level(OptLevel::None);
-        config.ferroscript_host_entries_for_exports_only(exports_only);
+        config.offscript_host_entries_for_exports_only(exports_only);
         let engine = Engine::new(&config).unwrap();
         let provider = Module::new(&engine, r#"(module
           (func (export "add4") (param i32) (result i32)

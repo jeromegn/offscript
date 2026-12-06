@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, conformance, execute_javascript};
+use offscript::{compile_javascript, conformance, execute_javascript};
 
 #[test]
 fn debugger_is_a_statement_and_honors_automatic_semicolons() {

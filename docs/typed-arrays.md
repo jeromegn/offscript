@@ -46,8 +46,8 @@ CPU 15 under the lock; every engine printed 1.274224153:
 | 2000 | 280.1 G | 149.3 G, 6.44 s | 173.0 G, 10.71 s | 5.22 s |
 | 4000 | 1162.0 G | 595.1 G, 24.1 s | 692.0 G, 45.29 s | 497.8 G, 23.61 s |
 
-Session 4, same-profile A/B against the merged trunk (`ferro-base4` =
-9f074ca3 vs `ferro-s4d` = 7bd55c0a), CPU 14, two warm reps, identical
+Session 4, same-profile A/B against the merged trunk (`offscript-base4` =
+9f074ca3 vs `offscript-s4d` = 7bd55c0a), CPU 14, two warm reps, identical
 output:
 
 | Workload | before | after |
@@ -72,8 +72,8 @@ scores per rep, instructions are exact repeats where the work is fixed):
 NavierStokes (plain Arrays) is unresolved: about -2% in four quiet reps,
 +2% in two later reps on a disturbed host (all binaries ~3,100). The
 store-box change is the only part that touches it; a variant without it
-(`ferro-v3`) was measured only in the disturbed round. Restoring
-`fs_typedarray_get_f64` calls in the runtime's unhinted paths (`ferro-v2`)
+(`offscript-v3`) was measured only in the disturbed round. Restoring
+`fs_typedarray_get_f64` calls in the runtime's unhinted paths (`offscript-v2`)
 cost Mandreel 8 G instructions, so the direct `_fast` calls stay.
 
 Test262 built-ins/TypedArray, TypedArrayConstructors, Atomics,
@@ -85,14 +85,14 @@ fails identically on main: `(fn) = function () {}` names the function.
 
 Measuring notes: compare warm runs only (a cold run of a new binary costs
 about 60 G more), same-profile builds only (`scripts/agent-cargo.sh` builds
-the test262 profile, `target/test262/ferroscript`). The Octane harness is
+the test262 profile, `target/test262/offscript`). The Octane harness is
 time-bounded, so instructions compare only for fixed-work benchmarks.
 Peak RSS is 50-60 MiB against QuickJS-NG's 4 MiB: the fixed runtime cost.
 
 Tests: `typedarray-shared-elements`, `typedarray-number-stores`,
 `direct-calls-outer-slots`, `toint32-runtime-paths`,
 `typedarray-unhinted-paths` (all checked against Node 24; Node is at
-`/nix/store/*-nodejs-slim-24.*/bin/node`, and Ferroscript's `print` takes
+`/nix/store/*-nodejs-slim-24.*/bin/node`, and Offscript's `print` takes
 one argument).
 
 ## Next

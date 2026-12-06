@@ -1,4 +1,4 @@
-# JAWSM compiler and runtime — maintained Ferroscript fork
+# JAWSM compiler and runtime — maintained Offscript fork
 
 This directory is an actively modified fork owned by this project. `vendor/`
 records its upstream origin and separate crate/license, not external maintenance.
@@ -18,7 +18,7 @@ top-level/sloppy `this`, object/array/global identity comparisons, and the missi
 `RangeError` global. Hoisting now distinguishes bare `var` declarations from
 initializers, deduplicates var bindings, and initializes function declarations
 after parameters so they take precedence. The translator also records which
-functions came from JS syntax for Ferroscript's optional binding optimization
+functions came from JS syntax for Offscript's optional binding optimization
 in `src/bindings.rs`; the runtime Scope ABI remains unchanged.
 
 Runtime fast paths return primitive values before coercion lookup/allocation
@@ -33,7 +33,7 @@ In-bounds numeric array reads and writes now use dense storage directly after
 checking the index range and integrality. Reads preserve the distinction between
 holes and stored values, including null, undefined, and booleans. Other accesses
 retain the generic runtime's existing behavior and compatibility limits. The
-numeric helper inlining pass lives in Ferroscript's `src/numeric_helpers.rs`;
+numeric helper inlining pass lives in Offscript's `src/numeric_helpers.rs`;
 it preserves fresh Number boxes and leaves nonnumeric updates on the old path.
 
 Further changes include argument-buffer forwarding support, primitive coercion
@@ -41,12 +41,12 @@ and increment/boxing fast paths, function representation hooks, symbol/property
 identity, inherited setters, object prototype bootstrap, BigInt literals, and
 Infinity. These are covered by the root project's correctness and HTTP tests.
 
-This fork is a library used by the Ferroscript CLI at the repository root.
+This fork is a library used by the Offscript CLI at the repository root.
 The unused upstream standalone CLI and its Boa parser dependency have been
-removed; benchmark tools use Ferroscript with selected optimization passes
+removed; benchmark tools use Offscript with selected optimization passes
 disabled for the "JAWSM baseline". The copied prelude remains part of that path.
 
-Ferroscript's root `src/` owns TypeScript checking and native lowering, most
+Offscript's root `src/` owns TypeScript checking and native lowering, most
 optimization passes, exception modernization, Wasmtime embedding, HTTP/async
 support, and additional JS libraries (`javascript.js`, `iterables.js`,
 `collections.js`, and `http/*.js`). Core JS translation/runtime changes belong

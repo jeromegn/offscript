@@ -40,7 +40,7 @@ impl<'a> Visit<'a> for Emitter {
     }
 }
 fn main() -> Result<()> {
-    ferroscript::with_guest_stack(run)
+    offscript::with_guest_stack(run)
 }
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();

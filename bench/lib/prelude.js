@@ -1,11 +1,11 @@
 // Uniform environment loaded before every workload on every engine
-// (Ferroscript, QuickJS-NG, V8 through Deno), as part of one classic script.
+// (Offscript, QuickJS-NG, V8 through Deno), as part of one classic script.
 var __bench_global = (typeof globalThis !== 'undefined') ? globalThis : this;
 if (typeof print === 'undefined') {
   __bench_global.print = function (s) { console.log(s); };
 }
 // Sub-millisecond clock where the engine has one; Date.now() elsewhere
-// (Ferroscript has no `performance`). The object is captured now, because
+// (Offscript has no `performance`). The object is captured now, because
 // page-style workloads replace the global `performance` with a stub.
 var __bench_perf = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance : null;
 var __bench_now = __bench_perf

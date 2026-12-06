@@ -41,12 +41,12 @@ for stage in ['first_js','library_ready','first_result','program_done']:
 print('RESULT '+json.dumps({'workload':'fake','iterations':0,'digest':'ok'}),flush=True)
 print('lazy unit: mapped from the cache',file=sys.stderr,flush=True)
 if scenario=='event-no-request':
-    print('ferroscript-lazy: batch 0 (1 functions, 4 bytes) for function 0: native cache hit, compiler attempts 0',file=sys.stderr,flush=True)
+    print('offscript-lazy: batch 0 (1 functions, 4 bytes) for function 0: native cache hit, compiler attempts 0',file=sys.stderr,flush=True)
 if scenario=='request-no-event':
-    print('ferroscript-lazy-state: store 0 program abc batch 0 data 0 table 0 native Babc',file=sys.stderr,flush=True)
+    print('offscript-lazy-state: store 0 program abc batch 0 data 0 table 0 native Babc',file=sys.stderr,flush=True)
 ''')
 fake.chmod(0o755)
-engine=dict(name='fake-functional-child',kind='ferro',mode='lazy',binary=str(fake.resolve()),sha256=m.sha(fake),source_commit='functional-fault-fixture',build={})
+engine=dict(name='fake-functional-child',kind='offscript',mode='lazy',binary=str(fake.resolve()),sha256=m.sha(fake),source_commit='functional-fault-fixture',build={})
 runargs=SimpleNamespace(cpu=1,timeout=0.25,allow_contended=True,rsswrap=m.DEFAULT_RSSWRAP,
                         exec_stamp=args.exec_stamp,exec_stamp_sha256=args.exec_stamp_sha256)
 if m.sha(args.exec_stamp)!=args.exec_stamp_sha256 or m.sha(runargs.rsswrap)!=m.RSSWRAP_SHA:raise RuntimeError('helper mismatch')

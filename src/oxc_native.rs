@@ -99,7 +99,7 @@ impl<'a> Script<'a> {
         }
         if !jawsm::oxc::supports_script(&parsed.program) {
             anyhow::ensure!(!assert_supported(), "oxc eager script rejected syntax");
-            if stats() { eprintln!("ferroscript-oxc-native: eager-script=unsupported syntax"); }
+            if stats() { eprintln!("offscript-oxc-native: eager-script=unsupported syntax"); }
             return Ok(None);
         }
         let checked = crate::early_errors::semantics(context)
@@ -180,7 +180,7 @@ impl<'a> Script<'a> {
         if source_sites {
             crate::script_sources::register_identified(identity, display);
         }
-        if stats() { eprintln!("ferroscript-oxc-native: eager-script=oxc"); }
+        if stats() { eprintln!("offscript-oxc-native: eager-script=oxc"); }
         Ok(())
     }
 }
@@ -542,7 +542,7 @@ pub(crate) fn eager_metadata(
 }
 
 fn rejected<T>(reason: &'static str) -> Result<Option<T>> {
-    if stats() { eprintln!("ferroscript-oxc-native: rejection={reason}"); }
+    if stats() { eprintln!("offscript-oxc-native: rejection={reason}"); }
     Ok(None)
 }
 
@@ -578,7 +578,7 @@ fn with_function<T>(
         .parse();
     // Reject invalid wrappers before mutating native IR.
     if !parsed.diagnostics.is_empty() {
-        if stats() { eprintln!("ferroscript-oxc-native: rejection=parse"); }
+        if stats() { eprintln!("offscript-oxc-native: rejection=parse"); }
         return Ok(None);
     }
     if preparation == Some(0) {
@@ -606,7 +606,7 @@ fn with_function<T>(
         }, &catalog, 0)));
     }
     let Some(Statement::ExpressionStatement(statement)) = parsed.program.body.first() else {
-        if stats() { eprintln!("ferroscript-oxc-native: rejection=script-helper"); }
+        if stats() { eprintln!("offscript-oxc-native: rejection=script-helper"); }
         return Ok(None);
     };
     let mut expression = statement.expression.get_inner_expression();
@@ -723,12 +723,12 @@ fn with_function<T>(
         _ => return rejected("wrapper"),
     };
     if !jawsm::oxc::supports(&native) {
-        if stats() { eprintln!("ferroscript-oxc-native: rejection={}", jawsm::oxc::rejection(&native)); }
+        if stats() { eprintln!("offscript-oxc-native: rejection={}", jawsm::oxc::rejection(&native)); }
         return Ok(None);
     }
     let checked = crate::early_errors::semantics(context).build(&parsed.program);
     if !checked.diagnostics.is_empty() {
-        if stats() { eprintln!("ferroscript-oxc-native: rejection=semantics"); }
+        if stats() { eprintln!("offscript-oxc-native: rejection=semantics"); }
         return Ok(None);
     }
     let mut catalog = FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping());
@@ -786,7 +786,7 @@ fn with_function<T>(
 
 pub(crate) fn stats() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_OXC_NATIVE_STATS").is_some())
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_OXC_NATIVE_STATS").is_some())
 }
 
 /// Strict diagnostics require a cold native cache: cache replays do not invoke
@@ -794,7 +794,7 @@ pub(crate) fn stats() -> bool {
 pub(crate) fn assert_supported() -> bool {
     static ASSERT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ASSERT.get_or_init(|| {
-        std::env::var_os("FERROSCRIPT_OXC_NATIVE_STATS").is_some_and(|v| v == "assert")
+        std::env::var_os("OFFSCRIPT_OXC_NATIVE_STATS").is_some_and(|v| v == "assert")
     })
 }
 
@@ -827,7 +827,7 @@ mod tests {
             .filter(|p| p.extension().is_some_and(|e| e == "js"))
             .collect();
         paths.sort();
-        if let Some(base) = std::env::var_os("FERROSCRIPT_OXC_NATIVE_BASE") {
+        if let Some(base) = std::env::var_os("OFFSCRIPT_OXC_NATIVE_BASE") {
             paths.push(base.into());
         }
         let mut total = (0usize, 0usize);

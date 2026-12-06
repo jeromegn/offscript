@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn date_millisecond_setters_keep_saved_fields_clip_and_preserve_reentrancy() {

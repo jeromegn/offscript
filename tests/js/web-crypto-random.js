@@ -6,7 +6,7 @@ log(crypto === cryptoValue, crypto.subtle === crypto.subtle);
 const globalDescriptor=Object.getOwnPropertyDescriptor(globalThis,'crypto');log('global flags',globalDescriptor.enumerable,globalDescriptor.configurable);
 log(Object.prototype.toString.call(crypto), Object.prototype.toString.call(crypto.subtle));
 // Node implements these interface functions in JavaScript; native source
-// assertions apply to Ferroscript.
+// assertions apply to Offscript.
 if (typeof JAWSM !== 'undefined') {
   for(const x of [crypto,crypto.subtle])if(error(()=>structuredClone(x))!=='DataCloneError')throw Error('platform clone');
   if (!(crypto instanceof Crypto) || !(crypto.subtle instanceof SubtleCrypto)) throw Error('interface');

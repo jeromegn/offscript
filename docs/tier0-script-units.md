@@ -20,13 +20,13 @@ script its stable logical source-list index, in document execution order. Use
 this path for initial scripts as well as later classics:
 
 ```rust,ignore
-let policy = ferroscript::lazy::LazyOptions {
+let policy = offscript::lazy::LazyOptions {
     tier_threshold: Some(10_000),
     batch_bytes: 1,
     ..Default::default()
 };
 // Prepare/cache an empty page shell once for this runtime/configuration.
-let shell = ferroscript::browser::page::compile_with_options(&[], &policy)?;
+let shell = offscript::browser::page::compile_with_options(&[], &policy)?;
 // Per realm: instantiate shell.runtime + shell.unit, enable_dynamic, PAGE_START.
 let snapshot = embedding::LazyScriptSnapshot::independent(
     Variant::Browser, javascript_options, owned_source, script_index, policy.clone());
@@ -135,8 +135,8 @@ live in `target/tier0-units/`.
 Reproduction (build through the agent wrapper, as required by AGENTS.md):
 
 ```sh
-FERROSCRIPT_TIER_THRESHOLD=inf scripts/agent-cargo.sh test --lib -- js_corpus --ignored --nocapture
-FERROSCRIPT_TIER_THRESHOLD=2 scripts/agent-cargo.sh test --lib -- js_corpus --ignored --nocapture
+OFFSCRIPT_TIER_THRESHOLD=inf scripts/agent-cargo.sh test --lib -- js_corpus --ignored --nocapture
+OFFSCRIPT_TIER_THRESHOLD=2 scripts/agent-cargo.sh test --lib -- js_corpus --ignored --nocapture
 scripts/agent-cargo.sh test --lib -- embedding::independent_tests --nocapture
 python3 bench/tier0/units.py --probe target/release/examples/tier0_units \
   --work target/tier0-units/replay --cpu 10 --repetitions 3

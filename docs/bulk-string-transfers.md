@@ -9,7 +9,7 @@ the bridge encoder also made an out-of-line `fs_string_code` call and four
 width tests per unit. They now use checked bulk primitives that the vendored
 Cranelift lowers to one bounds check per side and a vector loop, with the
 portable Wasm bodies as the definition (and as the code wherever lowering does
-not apply: `FERROSCRIPT_CODEC_BULK=0`, 32-bit hosts, unexpected signatures).
+not apply: `OFFSCRIPT_CODEC_BULK=0`, 32-bit hosts, unexpected signatures).
 
 ## Browser bridge
 
@@ -39,7 +39,7 @@ when it runs after the boundary.
 
 ## Literals and RegExp subjects
 
-Four new primitive kinds (`FERROSCRIPT_TEXT_CODEC_NAMES` 13 to 16,
+Four new primitive kinds (`OFFSCRIPT_TEXT_CODEC_NAMES` 13 to 16,
 `vendor/wasmtime-internal-cranelift/src/func_environ/text_codec.rs`):
 
 | Function | Transfer |

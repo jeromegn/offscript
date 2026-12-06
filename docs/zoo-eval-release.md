@@ -1,7 +1,7 @@
 # Native lazy eval: release measurements
 
-At `06762ea7`, `target/release/ferroscript`, native lazy eval stays opt-in:
-`FERROSCRIPT_LAZY_EVAL=1 FERROSCRIPT_LAZY_BATCH_BYTES=1`, without `--lazy`.
+At `06762ea7`, `target/release/offscript`, native lazy eval stays opt-in:
+`OFFSCRIPT_LAZY_EVAL=1 OFFSCRIPT_LAZY_BATCH_BYTES=1`, without `--lazy`.
 The existing implementation is described in [native-lazy-eval.md](native-lazy-eval.md).
 No execution-policy or compiler defaults changed; the unit format is unchanged.
 
@@ -80,7 +80,7 @@ batches. Reported nested CPU totals: 253.1 ms batch translation (including
 compilation across 47 units, versus 570.4 ms for the entire run. Those
 instrumented totals explain the work; they are not latency benchmarks.
 
-The existing `FERROSCRIPT_QUICK_COMPILER=single_pass` diagnostic was measured
+The existing `OFFSCRIPT_QUICK_COMPILER=single_pass` diagnostic was measured
 without changing defaults, again with a primed runtime and three repetitions:
 
 | Same release CLI | Net instructions, G | Peak MiB | Minor faults |
@@ -105,7 +105,7 @@ the allocator experiment. All scratch, including TMPDIR, stays in the worktree.
 
 The build wrapper hard-codes `--profile test262`, so `build --release` fails
 with duplicate profiles. The release build used its existing `rustc --release
---locked --offline --bin ferroscript` passthrough, under the host build.0 flock,
+--locked --offline --bin offscript` passthrough, under the host build.0 flock,
 a 4 GiB systemd memory limit and a four-job budget. No wrapper or profile was
 edited; no RUSTC_WRAPPER or CARGO_TARGET_DIR override was supplied.
 

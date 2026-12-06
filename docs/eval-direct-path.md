@@ -8,7 +8,7 @@ registered the source of an eval it then sent to the unit path, and the
 dropped hold kept that text for the process; the library test
 `eval_namespace_promotes_through_existing_background_queue` caught it). Counts are
 user-space instructions (`perf stat -e instructions:u`), release CLI, one
-primed cache directory per workload and mode, `FERROSCRIPT_TIER_DETERMINISTIC=1`
+primed cache directory per workload and mode, `OFFSCRIPT_TIER_DETERMINISTIC=1`
 for tiered counts, N minus 0 iterations, median of three.
 
 ## Expectation
@@ -87,7 +87,7 @@ checked against node below).
 | `new Function` and friends | direct path | same |
 
 The same applies in all three modes (eval-only tiering is the default).
-Counts with `FERROSCRIPT_LAZY_STATS=1` (`ferroscript-eval-path:` lines), on the merged head:
+Counts with `OFFSCRIPT_LAZY_STATS=1` (`offscript-eval-path:` lines), on the merged head:
 
 | Program | Direct path | Unit pipeline |
 | --- | ---: | ---: |
@@ -257,7 +257,7 @@ region of linear memory) for good. The release pass already dropped the
 host-side records of a released unit (reuse map entry, namespace, sources,
 code-table slots; `released_units` in the report below), but never its
 data. Slopes over 10,000 to 100,000 distinct evals, from
-`FERROSCRIPT_RETENTION_REPORT=1` (shapes in `target/evalfix/ret/`):
+`OFFSCRIPT_RETENTION_REPORT=1` (shapes in `target/evalfix/ret/`):
 
 | shape | path | unit data | first-call body | directory | names | total arena |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -323,7 +323,7 @@ share them.
   not have made a suspended generator or async frame, (3) no live
   StaticString points into it, and (4) it registered no canonical name.
 
-`FERROSCRIPT_EVAL_RECLAIM=0` restores the old behaviour.
+`OFFSCRIPT_EVAL_RECLAIM=0` restores the old behaviour.
 
 ### Results (head `a93dd382`, release CLI rebuilt there)
 
@@ -462,10 +462,10 @@ check and release of unowned holds, `may_start_with_directive`,
 On `7b4b73a9` (this branch merged with main `77ad11da`), test262 profile;
 the release CLI was rebuilt at that head for every measurement above:
 
-- `js_regressions`, `FERROSCRIPT_JS_VARIANTS=default,unoptimized`, all
+- `js_regressions`, `OFFSCRIPT_JS_VARIANTS=default,unoptimized`, all
   scripts in 14 filtered batches: 0 failures.
 - `scripts/agent-cargo.sh test --lib`: 482 passed, 0 failed, 22 ignored.
-- `tier0_js_corpus`, `FERROSCRIPT_CHECK_ENCODE=1`, both variants: threshold
+- `tier0_js_corpus`, `OFFSCRIPT_CHECK_ENCODE=1`, both variants: threshold
   inf 1,398 cases, 0 compilations, 0 failures; threshold 2 1,398 cases,
   7,265 compilations, 0 failures.
 - `tier0_independent_js_corpus`, threshold inf: 1,398 cases, 0 regressions.

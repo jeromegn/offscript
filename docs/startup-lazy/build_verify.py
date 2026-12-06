@@ -18,15 +18,15 @@ for cohort,binary in [('final3','final3'),('final3-native','final3')]:
  for key,row in rows.items():
   name,mode=row['program'].rsplit('-',1)
   cmd=['taskset','-c','12',str(ROOT/f'target/startup-build/bin/{binary}'),'run',*(['--tiered'] if mode=='tiered' else []),str(PROGRAMS[name])]
-  r=subprocess.run(cmd,env={**os.environ,'FERROSCRIPT_CACHE_DIR':row['cache'],**row['env']},capture_output=True,timeout=240)
+  r=subprocess.run(cmd,env={**os.environ,'OFFSCRIPT_CACHE_DIR':row['cache'],**row['env']},capture_output=True,timeout=240)
   assert r.returncode==0,(key,r.stderr)
   outputs[key]={'status':r.returncode,'stdout':normalize(r.stdout.decode()),'stderr':r.stderr.decode()}
  for key in rows:assert outputs[key]==outputs[key.rsplit('/',1)[0]+'/control'],key
 binary=ROOT/'target/startup-build/bin/startup_identity3'
 for name in ['empty','page']:
  for variant in ['control','supplied','disabled']:
-  folder=ROOT/'target/startup-build/identity3';env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(ROOT/f'target/startup-build/cache/identity3/{name}')}
-  if variant=='disabled':env['FERROSCRIPT_SOURCE_IDENTITY']='0'
+  folder=ROOT/'target/startup-build/identity3';env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(ROOT/f'target/startup-build/cache/identity3/{name}')}
+  if variant=='disabled':env['OFFSCRIPT_SOURCE_IDENTITY']='0'
   r=subprocess.run(['taskset','-c','12',str(binary),str(PROGRAMS[name]),*([str(folder/(name+'.sha256'))] if variant!='control' else [])],env=env,capture_output=True,timeout=240)
   key=name+'/'+variant;assert r.returncode==0,(key,r.stderr)
   outputs['api/'+key]={'status':r.returncode,'stdout':normalize(r.stdout.decode()),'stderr':r.stderr.decode()}

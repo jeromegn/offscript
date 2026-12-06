@@ -48,7 +48,7 @@ def main():
                       "Temporal.Now.instant(); 'a'.normalize(); print(0);\n")
     env = dict(os.environ, TMPDIR=str(work / 'tmp'),
                XDG_CACHE_HOME=str(work / 'xdg'), XDG_CONFIG_HOME=str(work / 'xdgc'),
-               FERROSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1')
+               OFFSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1')
     command = [str(cli), 'run', str(source)]
     if args.cpus:
         command = ['taskset', '-c', args.cpus] + command
@@ -60,7 +60,7 @@ def main():
             for mode in ['cold', 'warm']:
                 started = time.monotonic()
                 try:
-                    result = subprocess.run(command, env=dict(env, FERROSCRIPT_CACHE_DIR=str(cache)),
+                    result = subprocess.run(command, env=dict(env, OFFSCRIPT_CACHE_DIR=str(cache)),
                                             capture_output=True, timeout=args.timeout)
                     status, stdout, stderr = result.returncode, result.stdout, result.stderr
                 except subprocess.TimeoutExpired as error:

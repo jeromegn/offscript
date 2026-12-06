@@ -2,8 +2,8 @@
 
 `scripts/cargo-memory-guard.sh` runs the pinned Cargo wrapper in a Linux
 systemd user scope. By default the scope is limited to 8 GiB of memory and no
-swap, and Cargo uses four jobs. Set `FERROSCRIPT_CARGO_MEMORY_MAX`,
-`FERROSCRIPT_CARGO_SWAP_MAX`, or `CARGO_BUILD_JOBS` to override these defaults.
+swap, and Cargo uses four jobs. Set `OFFSCRIPT_CARGO_MEMORY_MAX`,
+`OFFSCRIPT_CARGO_SWAP_MAX`, or `CARGO_BUILD_JOBS` to override these defaults.
 The script requires a working `systemd-run --user`; it fails rather than
 silently running without a limit. A build exceeding the limit can be killed.
 The limit applies to one invocation and its children, so separate invocations
@@ -15,7 +15,7 @@ concurrency separately, for example:
 
 ```sh
 RUSTC_WRAPPER= NIX_HARDENING_ENABLE='' \
-  CARGO_TARGET_DIR=/data/ferroscript-target \
+  CARGO_TARGET_DIR=/data/offscript-target \
   RUST_TEST_THREADS=1 scripts/cargo-memory-guard.sh test --test conformance
 ```
 
@@ -34,8 +34,8 @@ jobs, these overrides, and the existing partially populated target directory:
 
 ```sh
 CARGO_BUILD_JOBS=3 NIX_HARDENING_ENABLE='' \
-  CARGO_TARGET_DIR=/data/ferro-string-html-target \
-  scripts/cargo-memory-guard.sh build --release --bin ferroscript \
+  CARGO_TARGET_DIR=/data/offscript-string-html-target \
+  scripts/cargo-memory-guard.sh build --release --bin offscript \
   --config 'profile.release.package.jawsm.opt-level=0' \
   --config 'profile.release.lto=false'
 ```
@@ -47,11 +47,11 @@ JAWSM compiler process at 6,610,972 KiB maximum RSS. The resulting CLI ran the
 independently, and this is not a runtime-performance or full-conformance
 comparison. They are not the project's default release settings.
 
-These `rustc` figures are for building Ferroscript, not for compiling user
+These `rustc` figures are for building Offscript, not for compiling user
 JavaScript. Compiling the 4,782-byte `bigint-submul.js` fixture to Wasm with
 the experimental release CLI took 0.76s and peaked at 68,028 KiB process RSS;
 the debug CLI took 5.68s and peaked at 88,352 KiB. These are single small-input
-measurements, include the complete Ferroscript process, and do not measure
+measurements, include the complete Offscript process, and do not measure
 larger projects or Wasm execution. Output modules were about 0.5 MB.
 The same release CLI compiled JavaScript Zoo's 29,900-byte Navier–Stokes
 source in 0.99s at 77,588 KiB peak RSS, producing a 580,120-byte Wasm module.

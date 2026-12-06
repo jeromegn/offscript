@@ -13,14 +13,14 @@ changes documentation only. Neither harness installs host APIs.
 ## Reproduce
 
 ```sh
-scripts/agent-cargo.sh build --bin ferroscript
-python3 scripts/plb-compare.py tools && python3 scripts/plb-compare.py run --problems binarytrees --ferro "$PWD/target/test262/ferroscript" --cpu 14 --repetitions 5 --timeout 300 --output target/plb/binarytrees-linked-final.json && python3 scripts/plb-compare.py report target/plb/binarytrees-linked-final.json --output target/plb/binarytrees-linked-final-report.md
+scripts/agent-cargo.sh build --bin offscript
+python3 scripts/plb-compare.py tools && python3 scripts/plb-compare.py run --problems binarytrees --offscript "$PWD/target/test262/offscript" --cpu 14 --repetitions 5 --timeout 300 --output target/plb/binarytrees-linked-final.json && python3 scripts/plb-compare.py report target/plb/binarytrees-linked-final.json --output target/plb/binarytrees-linked-final-report.md
 ```
 
-Without `--ferro`, the newest executable `ferroscript-main-*` by mtime is used.
+Without `--offscript`, the newest executable `offscript-main-*` by mtime is used.
 For a quiet Raptor Lake box, pin an idle P-core and idle its SMT sibling; replace
 `--cpu 14` and add `--lock-file target/plb/quiet.lock --spawnrss /path/to/spawnrss
---ferro /path/to/ferroscript`. Requirements: Linux x86-64, Python 3.11+, zstd,
+--offscript /path/to/offscript`. Requirements: Linux x86-64, Python 3.11+, zstd,
 uptime, a shell and spawnrss. Tools, scratch and all runtime caches stay in target/.
 
 ## Method
@@ -44,7 +44,7 @@ Wall time includes the shell/exec wrapper. spawnrss/wait4 supplies each child's
 peak RSS, minor faults and user+sys; the tables take each metric's median.
 The fixed runtime cache is primed outside timing; compiled script/native-unit
 entries are cleared each invocation, including non-runtime files in runtimes/.
-Inherited FERROSCRIPT_* settings are removed. Compilation/checking are timed.
+Inherited OFFSCRIPT_* settings are removed. Compilation/checking are timed.
 Each sample records load and uptime; timeouts and wrong answers receive no score.
 
 Deno and Node pass upstream fixtures 6 and 10, then must agree on 15 and 18
@@ -59,16 +59,16 @@ Deno output at 6, 10, 15 and 18.
 Measured 2026-11-08, Ryzen 9 7950X. **Host load 15.39–38.08; 9/10 sample sets
 exceeded 16.** Candidate CLI SHA-256 `ee2c4b8809cc27ee5cafafe575c446421173291b7a108c319a3d3dc67d536f7e`.
 It uses the required agent **test262 profile**; the baseline is the **release**
-probe `ferroscript-main-30743a65` (`52c4fc783200…`). Compare hints on/off within
+probe `offscript-main-30743a65` (`52c4fc783200…`). Compare hints on/off within
 one build; cross-build RSS, CPU and preparation differences confound profiles.
 Raw samples/reports: `target/plb/binarytrees-linked-final{.json,-report.md}`;
 baseline: `target/plb/binarytrees-main-30743a65.json`.
 
 | Engine | 15 wall s | RSS MiB | CPU s | 18 wall s | RSS MiB | CPU s |
 |---|---:|---:|---:|---:|---:|---:|
-| ferro-ts-hints | 0.577 | 84.0 | 0.572 | 5.736 | 262.6 | 5.711 |
-| ferro-ts-no-hints | 0.590 | 93.4 | 0.585 | 5.910 | 282.9 | 5.880 |
-| ferro-js | 0.574 | 85.1 | 0.569 | 5.815 | 273.9 | 5.790 |
+| offscript-ts-hints | 0.577 | 84.0 | 0.572 | 5.736 | 262.6 | 5.711 |
+| offscript-ts-no-hints | 0.590 | 93.4 | 0.585 | 5.910 | 282.9 | 5.880 |
+| offscript-js | 0.574 | 85.1 | 0.569 | 5.815 | 273.9 | 5.790 |
 | deno | 0.138 | 94.7 | 0.119 | 0.788 | 262.4 | 0.756 |
 | node | 0.114 | 81.2 | 0.111 | 1.339 | 258.1 | 1.329 |
 | bun | 0.094 | 80.7 | 0.091 | 0.774 | 206.9 | 0.768 |
@@ -106,7 +106,7 @@ table. Enabling them in linked units sent every call through boxing fallback;
 the repeated-call control exposed **2.16×** cold wall time before this restriction.
 This recurring cost is fixed, rather than accepted as a consequence of hints.
 
-With `FERROSCRIPT_LOAD_CPU=1`, binarytrees reports `hinted_functions=1`,
+With `OFFSCRIPT_LOAD_CPU=1`, binarytrees reports `hinted_functions=1`,
 `hinted_instructions=95`, `typed_functions=0`, `typed_calls=0`; its linked unit
 is **12,298 bytes with hints / 11,974 without** (+324 bytes). Median cold-process
 user instructions (three runs, perf stat, locked CPU 14):
@@ -140,7 +140,7 @@ Raw control samples: `target/plb/hint-control-final/results.json`; prepared-unit
 samples: `target/plb/numeric-prepared/results.json`. For a direct diagnostic:
 
 ```sh
-FERROSCRIPT_LOAD_CPU=1 target/test262/ferroscript run bench/plb/numeric-hints.ts --mode js
+OFFSCRIPT_LOAD_CPU=1 target/test262/offscript run bench/plb/numeric-hints.ts --mode js
 # Repeat with --no-type-hints; use perf stat -e instructions:u for counts.
 ```
 
@@ -164,8 +164,8 @@ Object creation, recursive dynamic dispatch and GC remain binarytrees' costs;
 full binary tree shapes, one object allocation per node, recursion, checksums
 and output. It changes types/syntax only: a typed node class, explicit returns,
 null comparisons, conditional maximum, concatenated output and separate decrement.
-The runner calls this **ferro-native**; untouched upstream and the previous
-`: void`-only attempt are **ferro-native-original / ferro-native-annotated**.
+The runner calls this **offscript-native**; untouched upstream and the previous
+`: void`-only attempt are **offscript-native-original / offscript-native-annotated**.
 Selected source diff (the linked file contains the complete constructor/checks):
 
 ```diff
@@ -221,8 +221,8 @@ was attempted. The user should decide whether to extend the strict subset.
 
 ## Published normalization limits
 
-Report uses site Deno × local Ferro / local Deno for TS, site Node × local
-Ferro / local Node for JS. At 18 these illustrative estimates are **7.57 s TS**
+Report uses site Deno × local Offscript / local Deno for TS, site Node × local
+Offscript / local Node for JS. At 18 these illustrative estimates are **7.57 s TS**
 and **4.59 s JS**. The source-number check excludes Bun/18's published parallel
 `1-m.js` row. Held-out same-file wall calibration median/worst errors are:
 Node←Deno **42.4/67.3%**, Deno←Node **30.8/40.2%**, Bun←Deno **12.3%**,
@@ -232,10 +232,10 @@ GC policy, host load and core count prevent a universal scaling factor.
 
 ## Spectral-norm (2026-11-08)
 
-The linked-hint rerun uses **`ferroscript-main-8b7618cf`**, SHA-256
+The linked-hint rerun uses **`offscript-main-8b7618cf`**, SHA-256
 `1737cb97815d34f3a04bcc8335557fbf1abbadc3f0291f25f13b2fc216ed204f`.
 This probe includes the linked-hint fix landed in **937395bf**. Only
-**ferro-ts-hints, ferro-ts-no-hints, ferro-js and quickjs-ng**, at **2000/4000**,
+**offscript-ts-hints, offscript-ts-no-hints, offscript-js and quickjs-ng**, at **2000/4000**,
 are rescored here. No engine code or native-TS path changes are included.
 
 ### Sources, APIs and correctness
@@ -268,7 +268,7 @@ Original native 7.ts received only the argument edit and failed once with
 
 Five cold-process repetitions, rotating engine order, locked **CPU 14** (both
 lock aliases), Ryzen 9 7950X. Runtime artifacts are retained; benchmark-unit and
-native-unit caches are cleared before **every** Ferroscript invocation.
+native-unit caches are cleared before **every** Offscript invocation.
 Load at timed-set starts is **21.89–47.14**, with
 **10/10** sets above 16. The dedicated CPU lock
 prevents cooperating measurements from overlapping; host-wide load remains a
@@ -277,9 +277,9 @@ with each metric reported as its own median, not the best run.
 
 | Engine | 2000 | 4000 |
 |---|---:|---:|
-| ferro-ts-hints | 11.775 / 51.88 / 11.680 | 45.484 / 51.92 / 45.252 |
-| ferro-ts-no-hints | 13.613 / 51.15 / 13.499 | 52.583 / 50.83 / 52.350 |
-| ferro-js | 13.538 / 43.85 / 13.453 | 52.812 / 43.64 / 52.547 |
+| offscript-ts-hints | 11.775 / 51.88 / 11.680 | 45.484 / 51.92 / 45.252 |
+| offscript-ts-no-hints | 13.613 / 51.15 / 13.499 | 52.583 / 50.83 / 52.350 |
+| offscript-js | 13.538 / 43.85 / 13.453 | 52.812 / 43.64 / 52.547 |
 | quickjs-ng | 11.035 / 3.96 / 10.988 | 43.094 / 3.83 / 42.921 |
 
 Hints lower wall medians by **13.50% / 13.50%**
@@ -288,7 +288,7 @@ at 2000/4000, comparing the same probe with hints disabled. Hinted TS is
 QuickJS-NG wall time; plain JS is
 **1.227× / 1.225×**.
 These are within-rerun comparisons, not before/after engine speedups.
-The largest relative wall spread is **ferro-ts-hints / 4000**,
+The largest relative wall spread is **offscript-ts-hints / 4000**,
 **43.044–51.312 s**;
 every sample remains in the medians.
 
@@ -301,9 +301,9 @@ runs via spawnrss, not from perf's own process.
 
 | Engine | 2000 | 4000 |
 |---|---:|---:|
-| ferro-ts-hints | 232.754607 / 4,825 | 929.802329 / 5,037 |
-| ferro-ts-no-hints | 280.339346 / 4,743 | 1120.199933 / 4,914 |
-| ferro-js | 280.253994 / 3,746 | 1120.114525 / 3,896 |
+| offscript-ts-hints | 232.754607 / 4,825 | 929.802329 / 5,037 |
+| offscript-ts-no-hints | 280.339346 / 4,743 | 1120.199933 / 4,914 |
+| offscript-js | 280.253994 / 3,746 | 1120.114525 / 3,896 |
 | quickjs-ng | 173.021846 / 406 | 691.963401 / 418 |
 
 Hints reduce user instructions by **16.97% / 17.00%**.
@@ -323,7 +323,7 @@ Unhinted SHA-256: `ceedd5af75ef936297ed124dcc6f0b122693f29bb2e7874528f1d0a4bec1b
 The unhinted artifact remains byte-identical to the earlier release's unhinted
 unit. This is linked-unit size, not total binary or runtime RSS.
 
-`FERROSCRIPT_LOAD_CPU=1` now reports **hinted_functions=3,
+`OFFSCRIPT_LOAD_CPU=1` now reports **hinted_functions=3,
 hinted_instructions=199, typed_functions=0, typed_calls=0**. Decoded linked Wasm:
 
 | Function | Inline guarded path | Separate typed entry | Typed call rewrites |
@@ -395,16 +395,16 @@ def configs(cache):
     return result
 p.problem_configs = configs
 sys.argv = ["plb-compare.py", "run", "--problems", "spectral-norm",
-    "--engines", "ferro-ts-hints,ferro-ts-no-hints,ferro-js,quickjs-ng",
-    "--ferro", "/data/ferro-agents/probes/ferroscript-main-8b7618cf",
+    "--engines", "offscript-ts-hints,offscript-ts-no-hints,offscript-js,quickjs-ng",
+    "--offscript", "/data/ferro-agents/probes/ferroscript-main-8b7618cf",
     "--cpu", "14", "--repetitions", "5", "--output", "target/plb/spectral-fixed/results.json"]
 p.main()
 PY_REPRO
 ```
 
 Use the quiet-machine/P-core recipe above. For linked audits, compile the
-recorded generated `7.ts` twice with fresh private `FERROSCRIPT_CACHE_DIR`
-directories, `FERROSCRIPT_LOAD_CPU=1`, `--mode js --link runtime`, adding
+recorded generated `7.ts` twice with fresh private `OFFSCRIPT_CACHE_DIR`
+directories, `OFFSCRIPT_LOAD_CPU=1`, `--mode js --link runtime`, adding
 `--no-type-hints` to the second. Decode with `wasm-tools print`. For instructions,
 use `perf stat -x, -e instructions:u -o counts.csv --` before each recorded
 runtime command, three rotating rounds, under the same CPU locks and fresh-unit

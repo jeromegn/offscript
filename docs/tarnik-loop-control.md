@@ -18,7 +18,7 @@ this is a shared generator change rather than a Proxy-only workaround.
 
 Standalone tests against registry Wasmtime 50.0.0 passed for nested while loops,
 deeply nested and bare breaks, for-loop continue and nested re-entry. The
-fixed 559-variant Ferro sample had 456 passes on both revisions, with every
+fixed 559-variant Offscript sample had 456 passes on both revisions, with every
 status, reason and structured outcome unchanged. For one small individually
 compiled program, both generated Wasm modules were 1,158,844 bytes, though their
 contents differed. This does

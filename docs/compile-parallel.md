@@ -9,15 +9,15 @@ measurements below predate that follow-up; its validation is recorded at the end
 
 ## Caller control
 
-`ferroscript::set_compiler_threads(n)` sets the maximum workers **per pass**,
+`offscript::set_compiler_threads(n)` sets the maximum workers **per pass**,
 process-wide, independently of Wasmtime's native compiler. Configure it before
 starting compiles; concurrent compilations each have this budget. Zero restores
-automatic selection. `ferroscript::compiler_threads()` reports that selection.
-Without an explicit setter, `FERROSCRIPT_COMPILER_THREADS=N` overrides the
+automatic selection. `offscript::compiler_threads()` reports that selection.
+Without an explicit setter, `OFFSCRIPT_COMPILER_THREADS=N` overrides the
 default: the CPU affinity count, capped at four. One bypasses parallel body
-transfer completely. Bowser already sets `FERROSCRIPT_COMPILER_THREADS` from its frontend worker
+transfer completely. Bowser already sets `OFFSCRIPT_COMPILER_THREADS` from its frontend worker
 allocation (and sets `RAYON_NUM_THREADS` separately for the native stage), so
-updating its Ferroscript dependency uses the budget without an integration
+updating its Offscript dependency uses the budget without an integration
 patch. Other embedders can use the setter. No Bowser files are changed here.
 
 Small compiles stay on the existing direct path. Local worker stages require
@@ -85,7 +85,7 @@ thread exit in the process, so RSS measurements below include them. Fully owned
 and compact transfer formats remain available; ordinary serial compiles do not
 pay for these worker representations.
 
-`FERROSCRIPT_TIMINGS=1` reports detach, worker and restore times for local
+`OFFSCRIPT_TIMINGS=1` reports detach, worker and restore times for local
 function stages. These are nested wall times, not CPU attribution.
 
 ## Measurements
@@ -93,7 +93,7 @@ function stages. These are nested wall times, not CPU attribution.
 Release builds on the shared Ryzen 9 7950X; CPUs 8–15 for frontend
 measurements. Every sample starts a new process and runs `compile --link
 runtime`, with a warmed **runtime** cache, fresh source compilation,
-`FERROSCRIPT_COMPILER_THREADS=N` and `FERROSCRIPT_TIMINGS=1`. No JavaScript or
+`OFFSCRIPT_COMPILER_THREADS=N` and `OFFSCRIPT_TIMINGS=1`. No JavaScript or
 Wasmtime native compilation runs in these measurements. This excludes
 rebuilding the fixed runtime from an empty cache; it is not a cold-cache
 reproduction of the original 13.1-second observation. CPU is user + system
@@ -185,7 +185,7 @@ parse/lower were parallelized.
 A standalone JAWSM lowering-only probe of Mandreel found **1,514 functions**
 and **4,513,752 instructions**: `global_init-1` holds **2,756,054 (61.1%)**.
 This is an instruction distribution, not CPU attribution, and excludes
-Ferroscript's prelude and optimization passes. The old 4,096-function gate
+Offscript's prelude and optimization passes. The old 4,096-function gate
 therefore missed a large unit. The new gate enables its independent work,
 but the large initializer still limits per-function scheduling. Its existing
 late outlining creates more than 1,400 chunks only **after** numeric analysis,
@@ -215,17 +215,17 @@ thread count does not change the emitted bytes.
 
 - The complete requested `--lib`, `js_regressions`, `pipeline`, `retained`,
   `buffers`, `modules`, `cli`, `benchmark` gate runs with
-  `FERROSCRIPT_JS_VARIANTS=default,unoptimized` after each final merge.
+  `OFFSCRIPT_JS_VARIANTS=default,unoptimized` after each final merge.
 - Both Test262 stratified samples run through `agent-test262.sh`, once with
-  `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1` and once without it.
+  `OFFSCRIPT_AGENT_TEST_OPTIMIZED=1` and once without it.
 - Isolated-lane modules are byte-identical to the supplied serial reference
   in 128 checks, across processes and 1/2/4/8 threads. After the compile-time
   merge, all 24 parallel modules equal their **same-revision serial** modules.
   TypeScript differs from the old base because that lane now splits large
   arrow bodies; the other three inputs remain equal to the old base too.
 - The requested release Zoo gate is run on CPUs 18,19 with one score
-  repetition, against `target-release/release/ferroscript`. A second control
-  sets `FERROSCRIPT_GC=copying` in both binaries and applies the stricter 5%
+  repetition, against `target-release/release/offscript`. A second control
+  sets `OFFSCRIPT_GC=copying` in both binaries and applies the stricter 5%
   score / 15% compile limits from `AGENTS.md`. The required merge changes
   the default collector from copying to generational; comparing defaults
   therefore also compares collector policy. Earlier wall-score failures and

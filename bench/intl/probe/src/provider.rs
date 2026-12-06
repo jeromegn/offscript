@@ -17,7 +17,7 @@ use icu_provider::buf::{BufferFormat, BufferMarker};
 use icu_provider::prelude::*;
 use writeable::Writeable;
 
-#[link(wasm_import_module = "ferroscript:intl")]
+#[link(wasm_import_module = "offscript:intl")]
 unsafe extern "C" {
     /// Find the payload for (marker, identifier) after locale fallback.
     /// Returns its length, -1 if the host has no such marker, -2 if no locale

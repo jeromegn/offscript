@@ -7,8 +7,8 @@ mod standalone_host;
 #[test]
 #[ignore = "standalone consumer corpus; build with --no-default-features"]
 fn custom_target_js_corpus() -> anyhow::Result<()> {
-    use ferroscript::target::{self, Scripts};
-    let mut config = ferroscript::runtime_config();
+    use offscript::target::{self, Scripts};
+    let mut config = offscript::runtime_config();
     config.compiler_inlining(wasmtime::Inlining::No);
     let engine = wasmtime::Engine::new(&config).map_err(|e| anyhow::anyhow!("{e:#}"))?;
     // The public WAT-only producer omits install_runtime. The JavaScript

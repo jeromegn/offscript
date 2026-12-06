@@ -7,8 +7,8 @@ Wasm Vec. Request it on the embedder's compiler thread, before requesting an
 owned runtime:
 
 ```rust
-let runtime = ferroscript::units::runtime_preparation(
-    ferroscript::units::Variant::Script,
+let runtime = offscript::units::runtime_preparation(
+    offscript::units::Variant::Script,
     Default::default(),
 )?;
 let base = runtime.module(&engine)?;

@@ -39,7 +39,7 @@ mod preparse;
 
 /// None leaves tiering disabled. Zero selects the ordinary eager compiler.
 pub fn threshold() -> Result<Option<u32>> {
-    std::env::var("FERROSCRIPT_TIER_THRESHOLD")
+    std::env::var("OFFSCRIPT_TIER_THRESHOLD")
         .ok()
         .map(|value| {
             if value == "inf" {
@@ -47,7 +47,7 @@ pub fn threshold() -> Result<Option<u32>> {
             } else {
                 value
                     .parse()
-                    .context("FERROSCRIPT_TIER_THRESHOLD must be an unsigned integer or inf")
+                    .context("OFFSCRIPT_TIER_THRESHOLD must be an unsigned integer or inf")
             }
         })
         .transpose()
@@ -3912,10 +3912,10 @@ fn emit_body_scoped<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>, f
 /// and the code is not eval code, whose enclosing environments vary by call.
 /// Then no environment between a site and its binding gains or loses a name
 /// after it is created, so the binding is always the same number of Scopes
-/// up, at the same slot. `FERROSCRIPT_TIER0_CACHED_NAMES=0` turns it off.
+/// up, at the same slot. `OFFSCRIPT_TIER0_CACHED_NAMES=0` turns it off.
 fn cached_names(fields: &islands::Captures, scope: Option<oxc_syntax::scope::ScopeId>) -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_TIER0_CACHED_NAMES").is_none_or(|value| value != "0")) {
+    if !*ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_TIER0_CACHED_NAMES").is_none_or(|value| value != "0")) {
         return false;
     }
     // Module code is strict and has no `with`; an import binding's boxed
@@ -4673,10 +4673,10 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
     Some(emitter.body)
 }
 
-/// `FERROSCRIPT_TIER0_STATIC_SLOTS=0` keeps every variable site cached.
+/// `OFFSCRIPT_TIER0_STATIC_SLOTS=0` keeps every variable site cached.
 fn static_slots() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_TIER0_STATIC_SLOTS").is_none_or(|value| value != "0"))
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_TIER0_STATIC_SLOTS").is_none_or(|value| value != "0"))
 }
 
 /// Native child bodies and later tier-ups see the exact storage already used
@@ -5274,19 +5274,19 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
         "direct relocation sizing must match placement");
     debug_assert!(expected_names.is_none_or(|expected| expected == module.unit_name_uses.len()),
         "direct name-use sizing must match placement");
-    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
+    if std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
         eprintln!(
-            "ferroscript-tier0: {} interpreted bodies, {bytes} header/bytecode bytes, {} directory bytes",
+            "offscript-tier0: {} interpreted bodies, {bytes} header/bytecode bytes, {} directory bytes",
             stubs.len(),
             stubs.len() * 4
         );
     }
-    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
-        eprintln!("ferroscript-tier0-creators: {} native creation helpers", translator.tier0_creators.iter().filter(|creator| creator.island.is_none()).count());
-        eprintln!("ferroscript-tier0-islands: {} native expression helpers", translator.tier0_creators.iter().filter(|c| c.island.is_some_and(|(kind, _)| kind != jawsm::lazy::TIER0_FIELD_INITIALIZER)).count());
-        eprintln!("ferroscript-tier0-fields: {} class initializer helpers", translator.tier0_creators.iter().filter(|c| c.island == Some((jawsm::lazy::TIER0_FIELD_INITIALIZER, 0))).count());
+    if std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
+        eprintln!("offscript-tier0-creators: {} native creation helpers", translator.tier0_creators.iter().filter(|creator| creator.island.is_none()).count());
+        eprintln!("offscript-tier0-islands: {} native expression helpers", translator.tier0_creators.iter().filter(|c| c.island.is_some_and(|(kind, _)| kind != jawsm::lazy::TIER0_FIELD_INITIALIZER)).count());
+        eprintln!("offscript-tier0-fields: {} class initializer helpers", translator.tier0_creators.iter().filter(|c| c.island == Some((jawsm::lazy::TIER0_FIELD_INITIALIZER, 0))).count());
         let stat = |index: usize| direct_eval::CLASS_STATS[index].load(std::sync::atomic::Ordering::Relaxed);
-        eprintln!("ferroscript-tier0-classes: {} interpreted class definitions, {} implicit base and {} implicit derived constructors, {} literal instance fields in runs, {} instance field initialiser functions",
+        eprintln!("offscript-tier0-classes: {} interpreted class definitions, {} implicit base and {} implicit derived constructors, {} literal instance fields in runs, {} instance field initialiser functions",
             stat(0), stat(1), stat(2), stat(3), stat(4));
     }
     Ok(Some((at, stubs.len(), patches)))
@@ -5750,14 +5750,14 @@ mod tests {
     fn tier0_js_corpus() {
         let threshold = threshold()
             .unwrap()
-            .expect("set FERROSCRIPT_TIER_THRESHOLD");
+            .expect("set OFFSCRIPT_TIER_THRESHOLD");
         let mut paths: Vec<_> = std::fs::read_dir("tests/js")
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .filter(|path| path.extension().is_some_and(|extension| extension == "js"))
             .collect();
         paths.sort();
-        if let Ok(filters) = std::env::var("FERROSCRIPT_TIER0_CORPUS_FILTER") {
+        if let Ok(filters) = std::env::var("OFFSCRIPT_TIER0_CORPUS_FILTER") {
             paths.retain(|path| {
                 filters
                     .split(',')
@@ -5775,7 +5775,7 @@ mod tests {
             for path in &paths {
                 let source = std::fs::read_to_string(path).unwrap();
                 if crate::oxc_native::stats() {
-                    eprintln!("ferroscript-oxc-native: source={} optimize={}", path.display(), options.optimize_bindings);
+                    eprintln!("offscript-oxc-native: source={} optimize={}", path.display(), options.optimize_bindings);
                 }
                 let policy = LazyOptions {
                     tier_threshold: Some(threshold),
@@ -5885,12 +5885,12 @@ fn wasm_counts(wasm: &[u8]) -> Result<(usize, usize, usize)> {
     Ok((code_bytes, code_functions, data_bytes))
 }
 pub(crate) fn report_wasm(wasm: &[u8]) -> Result<()> {
-    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_none() {
+    if std::env::var_os("OFFSCRIPT_TIER_STATS").is_none() {
         return Ok(());
     }
     let (code_bytes, code_functions, data_bytes) = wasm_counts(wasm)?;
     eprintln!(
-        "ferroscript-tier0-coverage: {}",
+        "offscript-tier0-coverage: {}",
         serde_json::json!({"scripts":[],"wasm_bytes":wasm.len(),"code_bytes":code_bytes,"code_functions":code_functions,"data_bytes":data_bytes})
     );
     Ok(())
@@ -5898,7 +5898,7 @@ pub(crate) fn report_wasm(wasm: &[u8]) -> Result<()> {
 pub(crate) fn report_tierup(wasm: &[u8], spans: &[(u32, u32, u32)]) -> Result<()> {
     let (code_bytes, code_functions, data_bytes) = wasm_counts(wasm)?;
     eprintln!(
-        "ferroscript-tier0-tierup: {}",
+        "offscript-tier0-tierup: {}",
         serde_json::json!({"sources":spans,"wasm_bytes":wasm.len(),"code_bytes":code_bytes,"code_functions":code_functions,"data_bytes":data_bytes})
     );
     Ok(())

@@ -54,7 +54,7 @@ def main():
     parser.add_argument("--runner", type=Path, default=ROOT / "target/release/js",
                         help="host for saved Wasm variants")
     parser.add_argument("--quickjs", type=Path, default=Path(os.environ.get(
-        "FERROSCRIPT_QJS", ROOT / "target/tools/quickjs/quickjs-2026-06-04/qjs")))
+        "OFFSCRIPT_QJS", ROOT / "target/tools/quickjs/quickjs-2026-06-04/qjs")))
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--samples", type=int, default=3)
     parser.add_argument("--batch", type=int, default=1)
@@ -74,7 +74,7 @@ def main():
         print(input_path)
         return
     variants = {}
-    for variant in args.variant or [f"ferroscript={args.runner}"]:
+    for variant in args.variant or [f"offscript={args.runner}"]:
         name, path = variant.split("=", 1)
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", name) or name == "quickjs" or name in variants:
             parser.error("variant names must be unique simple names, excluding quickjs")

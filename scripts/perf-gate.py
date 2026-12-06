@@ -17,9 +17,9 @@ alternating with the candidate, so load on a busy host affects both; --baseline
 compares with a recording instead. perf must be able to count instructions:u
 (kernel.perf_event_paranoid <= 2); the gate fails otherwise.
 
-  scripts/perf-gate.py --ferro new/ferroscript --reference old/ferroscript
-  scripts/perf-gate.py --ferro target/test262/ferroscript --record /data/ferro-agents/perf-baseline.json
-  scripts/perf-gate.py --ferro target/test262/ferroscript --baseline /data/ferro-agents/perf-baseline.json
+  scripts/perf-gate.py --offscript new/offscript --reference old/offscript
+  scripts/perf-gate.py --offscript target/test262/offscript --record /data/ferro-agents/perf-baseline.json
+  scripts/perf-gate.py --offscript target/test262/offscript --baseline /data/ferro-agents/perf-baseline.json
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -47,7 +47,7 @@ MINIMAL = 'print(1);\n'
 # a few billion instructions at the time of writing, far above the setup-run
 # variation. Changing them changes the metric; record a new baseline.
 ITERATIONS = {'raytrace': 4, 'richards': 30, 'navier-stokes': 3, 'deltablue': 20, 'splay': 60, 'crypto': 1}
-DRIVER_DONE = 'ferroscript-perf-gate: done'
+DRIVER_DONE = 'offscript-perf-gate: done'
 # Scaling guard: building a string by repeated `+=` must stay amortized
 # linear (docs/strings.md). The same instruction counting measures n and 4n
 # appends, minus a zero-append run; the 4n run may cost at most --scaling-budget
@@ -88,7 +88,7 @@ print('{DRIVER_DONE}');
 '''
 
 
-def append_scaling(ferro, directory, cpus, timeout, repetitions, env):
+def append_scaling(offscript, directory, cpus, timeout, repetitions, env):
     """Instructions for APPEND_COUNT and 4 * APPEND_COUNT appends, each minus a
     zero-append run, and their ratio; infinite when a run fails or times out."""
     counts = {}
@@ -96,12 +96,12 @@ def append_scaling(ferro, directory, cpus, timeout, repetitions, env):
         script = directory / f'string-append-{count}.js'
         script.write_text(append_driver(count))
         module = directory / f'string-append-{count}.wasm'
-        compile_program(ferro, script, module, cpus, timeout)
+        compile_program(offscript, script, module, cpus, timeout)
         samples = []
         # The first run compiles the module and caches its native code; count warm runs.
         for _ in range(repetitions + 1):
             try:
-                samples.append(run_driver(ferro, module, cpus, APPEND_TIMEOUT, env))
+                samples.append(run_driver(offscript, module, cpus, APPEND_TIMEOUT, env))
             except (RuntimeError, subprocess.TimeoutExpired):
                 return {'append_count': APPEND_COUNT, 'scaling': float('inf')}
         counts[count] = statistics.median(samples[1:])
@@ -156,7 +156,7 @@ def waited(command, timeout, env=None):
 def perf_stat(command, cpus, timeout, env=None):
     """Run command pinned to cpus under perf stat; (completed process, user-space instructions).
     The process also carries `page_faults` and `peak_rss_kib` attributes."""
-    with tempfile.NamedTemporaryFile('r', prefix='ferroscript-perf-stat-', suffix='.csv') as stat:
+    with tempfile.NamedTemporaryFile('r', prefix='offscript-perf-stat-', suffix='.csv') as stat:
         result, peak = waited(['taskset', '-c', cpus, 'perf', 'stat', '-x,', '-e', 'instructions:u,page-faults',
                                '-o', stat.name, '--', *map(str, command)], timeout, env)
         text = Path(stat.name).read_text()
@@ -192,23 +192,23 @@ def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def compile_program(ferro, source, wasm, cpus, timeout):
+def compile_program(offscript, source, wasm, cpus, timeout):
     """CPU seconds, user-space instructions and output bytes. CPU time is less
     sensitive to scheduling delays on a busy host; instructions barely at all."""
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
-    result, instructions = perf_stat([ferro, 'compile', source, '-o', wasm], cpus, timeout)
+    result, instructions = perf_stat([offscript, 'compile', source, '-o', wasm], cpus, timeout)
     if result.returncode or instructions is None:
-        raise RuntimeError(f'compiling {source} failed with {ferro}: {result.stderr[-500:]}')
+        raise RuntimeError(f'compiling {source} failed with {offscript}: {result.stderr[-500:]}')
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     seconds = after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime
     return seconds, instructions, wasm.stat().st_size, result.page_faults, result.peak_rss_kib
 
 
-def run_driver(ferro, module, cpus, timeout, env):
+def run_driver(offscript, module, cpus, timeout, env):
     """User-space instructions of one fixed-iteration driver run."""
-    result, instructions = perf_stat([ferro, 'run', module, '--gc-heap-mib', '8'], cpus, timeout, env)
+    result, instructions = perf_stat([offscript, 'run', module, '--gc-heap-mib', '8'], cpus, timeout, env)
     if result.returncode or DRIVER_DONE not in result.stdout or instructions is None:
-        raise RuntimeError(f'{module.name} failed with {ferro}: {result.stderr[-500:]}')
+        raise RuntimeError(f'{module.name} failed with {offscript}: {result.stderr[-500:]}')
     return instructions
 
 
@@ -216,11 +216,11 @@ def measure(executables, repetitions, cpus, timeout, compiles=3, instruction_rep
     """Metrics for each executable; compiles and runs alternate in rotating order."""
     base_env = {k: v for k, v in os.environ.items() if k not in {'LD_PRELOAD', 'MALLOC_CONF', '_RJEM_MALLOC_CONF'}}
     metrics = [{} for _ in executables]
-    with tempfile.TemporaryDirectory(prefix='ferroscript-perf-gate-') as directory:
+    with tempfile.TemporaryDirectory(prefix='offscript-perf-gate-') as directory:
         directory = Path(directory)
         # `run` caches each program's native code. Each executable gets a cache
         # of its own, private to this measurement.
-        envs = [{**base_env, 'FERROSCRIPT_CACHE_DIR': str(directory / f'cache-{index}')}
+        envs = [{**base_env, 'OFFSCRIPT_CACHE_DIR': str(directory / f'cache-{index}')}
                 for index in range(len(executables))]
         minimal = directory / 'minimal.js'
         minimal.write_text(MINIMAL)
@@ -239,10 +239,10 @@ def measure(executables, repetitions, cpus, timeout, compiles=3, instruction_rep
             faults = [[] for _ in executables]
             peaks = [[] for _ in executables]
             for _ in range(compiles):
-                for index, ferro in enumerate(executables):
+                for index, offscript in enumerate(executables):
                     modules[index, name] = directory / f'{name}-{index}.wasm'
                     cpu, instructions, size, fault_count, peak = compile_program(
-                        ferro, source, modules[index, name], cpus, timeout)
+                        offscript, source, modules[index, name], cpus, timeout)
                     seconds[index].append(cpu)
                     counts[index].append(instructions)
                     if fault_count is not None:
@@ -280,9 +280,9 @@ def measure(executables, repetitions, cpus, timeout, compiles=3, instruction_rep
             for iterations, kind in ((ITERATIONS[name], 'run'), (0, 'setup')):
                 script = directory / f'{name}-{kind}.js'
                 script.write_text(driver(source, iterations))
-                for index, ferro in enumerate(executables):
+                for index, offscript in enumerate(executables):
                     drivers[index, name, kind] = directory / f'{name}-{kind}-{index}.wasm'
-                    jobs.append((ferro, script, drivers[index, name, kind], cpus, timeout))
+                    jobs.append((offscript, script, drivers[index, name, kind], cpus, timeout))
         workers = cpu_count(cpus)
         with ThreadPoolExecutor(workers) as pool:
             list(pool.map(lambda job: compile_program(*job), jobs))
@@ -384,7 +384,7 @@ def compare(baseline, candidate, budgets):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--ferro', type=Path, required=True)
+    parser.add_argument('--offscript', type=Path, required=True)
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument('--reference', type=Path, help='measure this CLI alongside and compare with it')
     action.add_argument('--baseline', type=Path, help='compare with this recorded baseline')
@@ -417,12 +417,12 @@ def main():
     if args.repetitions < 1 or args.instruction_repetitions < 1 or args.compiles < 1:
         parser.error('repetitions and compiles must be positive')
     require_perf(args.cpus)
-    ferro = args.ferro.resolve()
-    executables = [ferro] + ([args.reference.resolve()] if args.reference else [])
+    offscript = args.offscript.resolve()
+    executables = [offscript] + ([args.reference.resolve()] if args.reference else [])
     measured = measure(executables, args.repetitions, args.cpus, args.timeout, args.compiles,
                        args.instruction_repetitions)
     metrics = measured[0]
-    result = {'recorded_utc': datetime.now(timezone.utc).isoformat(), 'ferro_sha256': sha(ferro),
+    result = {'recorded_utc': datetime.now(timezone.utc).isoformat(), 'offscript_sha256': sha(offscript),
               'repetitions': args.repetitions, 'instruction_repetitions': args.instruction_repetitions,
               'cpus': args.cpus, 'metrics': metrics}
     if args.record:
@@ -436,7 +436,7 @@ def main():
         print(f'recorded {args.record}')
         return
     if args.reference:
-        baseline = {'ferro_sha256': sha(executables[1]), 'metrics': measured[1]}
+        baseline = {'offscript_sha256': sha(executables[1]), 'metrics': measured[1]}
         result['reference'] = baseline
     else:
         baseline = json.loads(args.baseline.read_text())

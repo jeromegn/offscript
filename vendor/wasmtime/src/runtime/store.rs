@@ -477,7 +477,7 @@ pub struct StoreOpaque {
     pub(crate) cont_ref_table: Option<Box<crate::vm::ContRefTable>>,
 
     instances: TryPrimaryMap<InstanceId, StoreInstance>,
-    /// Ferroscript: slots of released instances, which new instances reuse.
+    /// Offscript: slots of released instances, which new instances reuse.
     released_instances: TryVec<InstanceId>,
 
     signal_handler: Option<SignalHandler>,
@@ -563,7 +563,7 @@ pub struct StoreOpaque {
     frame_data_cache: FrameDataCache,
 }
 
-struct FerroscriptSharedStore {
+struct OffscriptSharedStore {
     can_block: bool,
     signal: core::sync::atomic::AtomicPtr<crate::runtime::vm::VMGlobalDefinition>,
 }
@@ -571,11 +571,11 @@ struct FerroscriptSharedStore {
 // No feature field in the hot Store/GC layout. One record per live configured
 // Store, initialized only on shared use and removed before that Store's globals
 // are freed. No GC roots or pointers into a different Store are kept here.
-static FERROSCRIPT_SHARED_STORES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<StoreId,FerroscriptSharedStore>>> = std::sync::OnceLock::new();
-fn ferroscript_shared_stores()->&'static std::sync::Mutex<std::collections::HashMap<StoreId,FerroscriptSharedStore>> {
-    FERROSCRIPT_SHARED_STORES.get_or_init(||std::sync::Mutex::new(std::collections::HashMap::new()))
+static OFFSCRIPT_SHARED_STORES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<StoreId,OffscriptSharedStore>>> = std::sync::OnceLock::new();
+fn offscript_shared_stores()->&'static std::sync::Mutex<std::collections::HashMap<StoreId,OffscriptSharedStore>> {
+    OFFSCRIPT_SHARED_STORES.get_or_init(||std::sync::Mutex::new(std::collections::HashMap::new()))
 }
-impl Default for FerroscriptSharedStore {
+impl Default for OffscriptSharedStore {
     fn default()->Self{Self{can_block:true,signal:core::sync::atomic::AtomicPtr::new(core::ptr::null_mut())}}
 }
 
@@ -735,7 +735,7 @@ enum StoreInstanceKind {
     /// instances always use the on-demand allocator to deallocate the instance.
     Dummy,
 
-    /// Ferroscript: an instance released by `release_instances`. Its slot
+    /// Offscript: an instance released by `release_instances`. Its slot
     /// holds an instance of the empty module (allocated on demand, like a
     /// dummy) until a new instance reuses the slot.
     Released,
@@ -1369,13 +1369,13 @@ impl<'a, T> StoreContext<'a, T> {
 impl<'a, T> StoreContextMut<'a, T> {
     /// Engine-owned shared-wait agent policy; no memory or callbacks are allocated.
     #[doc(hidden)]
-    pub fn ferroscript_set_can_block(&mut self, value: bool) {
-        self.0.inner.ferroscript_set_can_block(value);
+    pub fn offscript_set_can_block(&mut self, value: bool) {
+        self.0.inner.offscript_set_can_block(value);
     }
     /// Charge native blocking time and honor the same epoch callback as Wasm.
     #[doc(hidden)]
-    pub fn ferroscript_poll_wait_budget(&mut self, fuel: u64) -> Result<()> {
-        crate::runtime::vm::libcalls::ferroscript_poll_wait_budget(self.0, fuel)
+    pub fn offscript_poll_wait_budget(&mut self, fuel: u64) -> Result<()> {
+        crate::runtime::vm::libcalls::offscript_poll_wait_budget(self.0, fuel)
     }
 
     /// Access the underlying data owned by this `Store`.
@@ -1620,10 +1620,10 @@ impl StoreOpaque {
         self.store_data.id()
     }
 
-    pub(crate) fn ferroscript_resource_count_snapshot(&self)->[usize;3] {
+    pub(crate) fn offscript_resource_count_snapshot(&self)->[usize;3] {
         [self.memory_count,self.table_count,self.instances.len()-self.released_instances.len()]
     }
-    pub(crate) fn ferroscript_rollback_unallocated_counts(&mut self,snapshot:[usize;3]) {
+    pub(crate) fn offscript_rollback_unallocated_counts(&mut self,snapshot:[usize;3]) {
         // Failed initialization may leave a Store-owned instance. Keep those
         // counts; refund only attempts that never installed an instance. The
         // synchronous author path runs no start/import callback before here.
@@ -1634,27 +1634,27 @@ impl StoreOpaque {
         }
     }
 
-    pub(crate) fn ferroscript_reserve_host_memory(&mut self)->Result<()> {
+    pub(crate) fn offscript_reserve_host_memory(&mut self)->Result<()> {
         ensure!(self.memory_count<self.memory_limit,"resource limit exceeded: memory count");
         self.memory_count+=1;Ok(())
     }
-    pub(crate) fn ferroscript_rollback_host_memory(&mut self){self.memory_count-=1;}
-    pub(crate) fn ferroscript_can_block(&self)->bool {
-        let Some(states)=FERROSCRIPT_SHARED_STORES.get() else{return true};
+    pub(crate) fn offscript_rollback_host_memory(&mut self){self.memory_count-=1;}
+    pub(crate) fn offscript_can_block(&self)->bool {
+        let Some(states)=OFFSCRIPT_SHARED_STORES.get() else{return true};
         states.lock().unwrap_or_else(|e|e.into_inner()).get(&self.id()).is_none_or(|s|s.can_block)
     }
-    fn ferroscript_set_can_block(&mut self,value:bool) {
+    fn offscript_set_can_block(&mut self,value:bool) {
         if value {
-            if let Some(states)=FERROSCRIPT_SHARED_STORES.get() {
+            if let Some(states)=OFFSCRIPT_SHARED_STORES.get() {
                 if let Some(state)=states.lock().unwrap_or_else(|e|e.into_inner()).get_mut(&self.id()) {state.can_block=true;}
             }
-        }else{ferroscript_shared_stores().lock().unwrap_or_else(|e|e.into_inner()).entry(self.id()).or_default().can_block=false;}
+        }else{offscript_shared_stores().lock().unwrap_or_else(|e|e.into_inner()).entry(self.id()).or_default().can_block=false;}
     }
-    pub(crate) fn ferroscript_set_shared_signal(&mut self,signal:*mut crate::runtime::vm::VMGlobalDefinition) {
-        ferroscript_shared_stores().lock().unwrap_or_else(|e|e.into_inner()).entry(self.id()).or_default().signal.store(signal,core::sync::atomic::Ordering::Relaxed);
+    pub(crate) fn offscript_set_shared_signal(&mut self,signal:*mut crate::runtime::vm::VMGlobalDefinition) {
+        offscript_shared_stores().lock().unwrap_or_else(|e|e.into_inner()).entry(self.id()).or_default().signal.store(signal,core::sync::atomic::Ordering::Relaxed);
     }
-    pub(crate) fn ferroscript_shared_memory_grew(&self) {
-        let Some(states)=FERROSCRIPT_SHARED_STORES.get() else{return};
+    pub(crate) fn offscript_shared_memory_grew(&self) {
+        let Some(states)=OFFSCRIPT_SHARED_STORES.get() else{return};
         let signal=states.lock().unwrap_or_else(|e|e.into_inner()).get(&self.id()).map_or(core::ptr::null_mut(),|s|s.signal.load(core::sync::atomic::Ordering::Relaxed));
         if !signal.is_null() {
             // The lock is released before accessing the currently borrowed
@@ -2385,7 +2385,7 @@ at https://bytecodealliance.org/security.
     ) -> Result<InstanceId> {
         self.instances.reserve(1)?;
 
-        // Ferroscript: a released instance's slot is reused before the map
+        // Offscript: a released instance's slot is reused before the map
         // grows (`release_instances`).
         let reuse = self.released_instances.last().copied();
         let id = reuse.unwrap_or_else(|| self.instances.next_key());
@@ -2474,7 +2474,7 @@ at https://bytecodealliance.org/security.
         self.instances[id].private_i32_imports = Some(imports);
     }
 
-    /// Ferroscript: an instance of the empty module for slot `id`, which
+    /// Offscript: an instance of the empty module for slot `id`, which
     /// `release_instances` puts in place of a released instance.
     #[cfg(feature = "gc")]
     async unsafe fn allocate_placeholder(
@@ -2709,7 +2709,7 @@ impl<T> Drop for Store<T> {
 
 impl Drop for StoreOpaque {
     fn drop(&mut self) {
-        if let Some(states)=FERROSCRIPT_SHARED_STORES.get() {
+        if let Some(states)=OFFSCRIPT_SHARED_STORES.get() {
             let mut states=states.lock().unwrap_or_else(|e|e.into_inner());
             states.remove(&self.id());
             if states.is_empty(){states.shrink_to_fit();}

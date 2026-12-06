@@ -140,7 +140,7 @@ where those methods are available.
 
 HTML globals are non-constructible Web IDL operations. Node 24 instead exposes
 constructible JavaScript functions; the regression checks the standard's
-TypeError on Ferroscript and normalizes that documented Node deviation.
+TypeError on Offscript and normalizes that documented Node deviation.
 Node-specific ERR_MISSING_ARGS error codes are not provided.
 
 ### Base64 measurement
@@ -153,7 +153,7 @@ support pass the library check. Both item scripts pass all three modes.
 
 Median instructions per input character (three N-minus-zero samples, CPU 16):
 
-| Operation | Input characters | Ferroscript native | Node 24.16.0 |
+| Operation | Input characters | Offscript native | Node 24.16.0 |
 |---|---:|---:|---:|
 | btoa | 16 | 74.036 | 64.389 |
 | btoa | 1,024 | 24.654 | 3.826 |
@@ -165,7 +165,7 @@ Median instructions per input character (three N-minus-zero samples, CPU 16):
 The btoa source is Latin-1 ASCII; atob source repeats YWFh, with exactly the
 reported input length. Loops run 200,000 / 32,768 / 32 calls respectively;
 allocation, GC and checksum work are included. Node counts include its JIT
-workload. Node's large-input samples vary more than Ferroscript's, so the raw
+workload. Node's large-input samples vary more than Offscript's, so the raw
 samples are retained. Loads were about 3.9–4.2 in the final batch.
 
 The shared decoder's guarded packed-Latin-1 quartet path avoids two generic
@@ -249,7 +249,7 @@ lookup is performed on each event or reported exception. Hooks are not present
 until the event group materializes.
 
 Without now, timeStamp is a nondecreasing millisecond clock based on the
-existing ferroscript:js now import (CLI: SystemTime since Unix epoch), relative
+existing offscript:js now import (CLI: SystemTime since Unix epoch), relative
 to the first event's clock read. Backward wall-clock adjustments are clamped.
 Thus the default origin is lazy and resolution is 1 ms, rather than Node's
 process-relative high-resolution clock. An embedder needing its own time origin
@@ -271,7 +271,7 @@ Node 24.16.0 deviations. Node invokes capture/bubble listeners in registration
 order, reads listener-object handleEvent at registration and extra times during
 invocation, leaves target after initEvent, reports reentrant dispatch as Error,
 keeps propagation flags after dispatch, lacks prototype phase constants and
-initCustomEvent, and puts isTrusted on Event.prototype. Ferroscript uses target
+initCustomEvent, and puts isTrusted on Event.prototype. Offscript uses target
 capture before target bubbling, the standard per-invocation snapshots and
 getter reads, InvalidStateError, reset rules, constants and own unforgeable
 property. These cases have explicit standard assertions; common behavior and
@@ -330,7 +330,7 @@ Source/dependent links reference cells, not signal objects. A cell holds a stron
 signal owner only for a non-aborted dependent with live sources and an abort
 listener/algorithm, or an observed pending timeout. This supplies DOM's required
 keepalive behavior. Otherwise the cell cannot reach the signal or its listeners.
-A signal's sentinel reports its death through existing ferroscript:weak imports
+A signal's sentinel reports its death through existing offscript:weak imports
 (kind -2); no new host import or rooted signal handle is introduced.
 
 The private native hash registry maps monotonically unique safe-integer IDs to
@@ -411,7 +411,7 @@ remaining capacity cost of the existing timer protocol.
 Node 24 differs from Web IDL by requiring an Array for any, rejecting fractional
 or over-uint32 timeouts, using RangeError/Node error codes for some invalid
 inputs, and making reason/throwIfAborted/static operations non-enumerable.
-Ferroscript follows the standard's iterable sequence conversion (which does not
+Offscript follows the standard's iterable sequence conversion (which does not
 IteratorClose on a conversion failure), integer conversion and enumerable
 members. Standard assertions cover these differences; shared behavior and
 name/length metadata match the pinned Node oracle.
@@ -459,7 +459,7 @@ there is no unbounded completed-request registry or retained event snapshot.
 
 ### Construction paths
 
-The low-level whole-module backend imports the existing ferroscript:js now
+The low-level whole-module backend imports the existing offscript:js now
 service when it has event support but has not installed the JavaScript host
 namespace. Shared runtimes already carry this import; no extra host boundary
 is added there. Both signature-only and full-body diagnostic unit views reuse
@@ -475,7 +475,7 @@ target/web-builtins directory.
 
 | Check | Result | Log |
 |---|---|---|
-| scripts/agent-cargo.sh test --test js_regressions, FERROSCRIPT_JS_VARIANTS=default,unoptimized | 1,544 passed, 0 failed | check-js-regressions-final.log |
+| scripts/agent-cargo.sh test --test js_regressions, OFFSCRIPT_JS_VARIANTS=default,unoptimized | 1,544 passed, 0 failed | check-js-regressions-final.log |
 | scripts/agent-cargo.sh test --lib | 512 passed, 0 failed, 24 ignored | check-lib-final.log |
 | scripts/agent-cargo.sh test --test cli | 21 passed, 0 failed | check-cli.log |
 | python3 scripts/agents.py check --path . | exit 0, no warnings | check-agents.log |
@@ -719,7 +719,7 @@ the original 150 KiB allowance. Raw [incremental presence](web-builtins/structur
 
 Median instructions per input element, byte or node:
 
-| Input per clone | Clones per process | Unit | Ferroscript native | Node 24.16.0 |
+| Input per clone | Clones per process | Unit | Offscript native | Node 24.16.0 |
 |---|---:|---|---:|---:|
 | 1,000-number array | 2,048 | element | 4.399 | 327.715 |
 | 100 KiB ArrayBuffer | 8,192 | byte | 0.1893 | 0.6648 |
@@ -753,7 +753,7 @@ GC checks with one input and clone retained measure 372,360 live bytes after
 0, 1,000 and 10,000 discarded clones, showing no accumulating graph roots.
 
 Pinned Node differs on unlisted platform objects such as TextEncoder and
-Event: it clones them as empty objects. Ferroscript rejects them per their
+Event: it clones them as empty objects. Offscript rejects them per their
 non-serializable platform brands. Standard-only assertions also cover delayed
 detached-transfer validation, partial transfer completion, Error-message
 ToString order, out-of-bounds/resizable views and non-constructibility; shared

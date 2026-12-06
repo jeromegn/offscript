@@ -4,7 +4,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use ferroscript::{BenchmarkOptions, benchmark_deno, compile_for_benchmark};
+use offscript::{BenchmarkOptions, benchmark_deno, compile_for_benchmark};
 
 struct Directory(PathBuf);
 
@@ -12,7 +12,7 @@ impl Directory {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "ferroscript-deno-{}-{}",
+            "offscript-deno-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));

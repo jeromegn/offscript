@@ -8,12 +8,12 @@ and [earlier all-17 study](zoo-eval-tier0-results.md).
 
 Primary measurement cohort (buffer reuse, before mixed-text guard tuning), SHA-256:
 `3a106bab907efe9e8b047a0dcdea30e8d8c71234e5362179a13718cface96b1f`.
-Frozen at `target/zoo-eval-followup/ferroscript-cohort-6480`. The final guard
+Frozen at `target/zoo-eval-followup/offscript-cohort-6480`. The final guard
 release is SHA-256
 `7aea5c6e32155466ecdbd9c09fd664650f4632a4ff5bbb4630bca704c84c7361`;
 its source-shape and fixed-CodeLoad checks are recorded separately below.
-Own before is `target/zoo-eval-followup/ferroscript-integrated`; main is frozen
-probe `ferroscript-main-3759cba8`. QuickJS-NG is Zoo's exact published binary.
+Own before is `target/zoo-eval-followup/offscript-integrated`; main is frozen
+probe `offscript-main-3759cba8`. QuickJS-NG is Zoo's exact published binary.
 Every binary/configuration primes the runtime untimed. Cold discards unit
 caches while keeping that ready runtime; warm adds cached script units. One
 compiler/worker. Three samples, medians for instructions/faults and least
@@ -113,7 +113,7 @@ decoder does not change runtime code or unit formats.
 
 ## Recommendation
 
-Keep `--eval-tier0` / `FERROSCRIPT_EVAL_TIER0=1` opt-in. The earlier complete
+Keep `--eval-tier0` / `OFFSCRIPT_EVAL_TIER0=1` opt-in. The earlier complete
 Zoo study established the large CodeLoad gain, but Gameboy and zlib promotion
 costs remain. This follow-up improves Unicode source handling in both modes;
 it does not justify making an interpreter policy the default. Active loops

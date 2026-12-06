@@ -4,7 +4,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
 #[doc(hidden)]
-pub struct FerroscriptResourceQuota {
+pub struct OffscriptResourceQuota {
     used: [AtomicUsize; 2],
     count: [AtomicUsize; 2],
     total: [usize; 2],
@@ -12,7 +12,7 @@ pub struct FerroscriptResourceQuota {
     counts: [usize; 2],
     signal: AtomicPtr<crate::runtime::vm::VMGlobalDefinition>,
 }
-impl FerroscriptResourceQuota {
+impl OffscriptResourceQuota {
     pub fn new(
         memory_bytes: usize,
         per_memory: usize,
@@ -56,10 +56,10 @@ impl FerroscriptResourceQuota {
             .map_err(|_| crate::format_err!("author store resource quota exceeded"))
     }
     /// Synchronous allocation scope; no guest start function is run within it.
-    pub fn enter(self: &Arc<Self>) -> FerroscriptQuotaScope {
+    pub fn enter(self: &Arc<Self>) -> OffscriptQuotaScope {
         #[cfg(feature = "std")]
         {
-            return FerroscriptQuotaScope {
+            return OffscriptQuotaScope {
                 old: CURRENT.with(|c| c.replace(Some(self.clone()))),
                 _thread: core::marker::PhantomData,
             };
@@ -69,13 +69,13 @@ impl FerroscriptResourceQuota {
     }
 }
 #[cfg(feature = "std")]
-std::thread_local! { static CURRENT: core::cell::RefCell<Option<Arc<FerroscriptResourceQuota>>> = const {core::cell::RefCell::new(None)}; }
+std::thread_local! { static CURRENT: core::cell::RefCell<Option<Arc<OffscriptResourceQuota>>> = const {core::cell::RefCell::new(None)}; }
 #[doc(hidden)]
-pub struct FerroscriptQuotaScope {
-    old: Option<Arc<FerroscriptResourceQuota>>,
+pub struct OffscriptQuotaScope {
+    old: Option<Arc<OffscriptResourceQuota>>,
     _thread: core::marker::PhantomData<alloc::rc::Rc<()>>,
 }
-impl Drop for FerroscriptQuotaScope {
+impl Drop for OffscriptQuotaScope {
     fn drop(&mut self) {
         #[cfg(feature = "std")]
         CURRENT.with(|c| {
@@ -84,7 +84,7 @@ impl Drop for FerroscriptQuotaScope {
     }
 }
 pub(crate) struct ResourceCharge {
-    quota: Arc<FerroscriptResourceQuota>,
+    quota: Arc<OffscriptResourceQuota>,
     kind: usize,
     amount: usize,
 }
@@ -93,12 +93,12 @@ impl ResourceCharge {
         #[cfg(feature = "std")]
         let quota = CURRENT.with(|c| c.borrow().clone());
         #[cfg(not(feature = "std"))]
-        let quota: Option<Arc<FerroscriptResourceQuota>> = None;
+        let quota: Option<Arc<OffscriptResourceQuota>> = None;
         let Some(quota) = quota else { return Ok(None) };
         Self::allocate_for(quota,kind,amount).map(Some)
     }
-    pub(crate) fn is_for(&self,quota:&Arc<FerroscriptResourceQuota>)->bool {Arc::ptr_eq(&self.quota,quota)}
-    pub(crate) fn allocate_for(quota:Arc<FerroscriptResourceQuota>,kind:usize,amount:usize)->Result<Self> {
+    pub(crate) fn is_for(&self,quota:&Arc<OffscriptResourceQuota>)->bool {Arc::ptr_eq(&self.quota,quota)}
+    pub(crate) fn allocate_for(quota:Arc<OffscriptResourceQuota>,kind:usize,amount:usize)->Result<Self> {
         ensure!(
             amount <= quota.per_resource[kind],
             "author resource size quota exceeded"
@@ -146,7 +146,7 @@ impl Drop for ResourceCharge {
     }
 }
 pub(crate) struct GrowthCharge {
-    quota: Arc<FerroscriptResourceQuota>,
+    quota: Arc<OffscriptResourceQuota>,
     kind: usize,
     delta: usize,
 }

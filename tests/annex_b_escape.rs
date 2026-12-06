@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn annex_b_escape_and_unescape_follow_utf16_and_global_builtin_semantics() {

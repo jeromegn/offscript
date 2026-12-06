@@ -270,7 +270,7 @@ fn open_private_directory(path: &Path, trusted_parent: &Path) -> Result<OwnedFd>
     ensure!(
         parent.file_name().is_some_and(|name| name
             .to_string_lossy()
-            .starts_with("ferroscript-test262-cache-root-")),
+            .starts_with("offscript-test262-cache-root-")),
         "Test262 cache parent was not created by the runner"
     );
     ensure!(
@@ -289,7 +289,7 @@ fn open_private_directory(path: &Path, trusted_parent: &Path) -> Result<OwnedFd>
     let name = path.file_name().context("cache directory has no name")?;
     ensure!(
         name.to_string_lossy()
-            .starts_with("ferroscript-test262-cache-"),
+            .starts_with("offscript-test262-cache-"),
         "Test262 cache directory was not created by the runner"
     );
 
@@ -383,17 +383,17 @@ fn open_fixed_file(directory_fd: &OwnedFd) -> Result<File> {
 }
 
 pub(crate) fn configure(config: &mut Config) -> Option<Arc<DiskCache>> {
-    if std::env::var_os("FERROSCRIPT_TEST262_CACHE_FAILURE").is_some() {
+    if std::env::var_os("OFFSCRIPT_TEST262_CACHE_FAILURE").is_some() {
         eprintln!("test262-cache disabled: runner could not create private cache directory");
         return None;
     }
-    let Some(value) = std::env::var_os("FERROSCRIPT_TEST262_CACHE_DIR") else {
+    let Some(value) = std::env::var_os("OFFSCRIPT_TEST262_CACHE_DIR") else {
         return None;
     };
     if value.is_empty() {
         return None;
     }
-    let Some(parent) = std::env::var_os("FERROSCRIPT_TEST262_CACHE_PARENT") else {
+    let Some(parent) = std::env::var_os("OFFSCRIPT_TEST262_CACHE_PARENT") else {
         eprintln!("test262-cache disabled: cache directory has no trusted temp parent");
         return None;
     };
@@ -418,9 +418,9 @@ fn configure_at(config: &mut Config, directory: &Path, parent: &Path) -> Option<
 /// The runner's private cache directory, verified as for the function
 /// cache; separately compiled runtimes are stored there too.
 pub(crate) fn private_directory() -> Option<OwnedFd> {
-    let directory = std::env::var_os("FERROSCRIPT_TEST262_CACHE_DIR")?;
-    let parent = std::env::var_os("FERROSCRIPT_TEST262_CACHE_PARENT")?;
-    if std::env::var_os("FERROSCRIPT_TEST262_CACHE_FAILURE").is_some() || directory.is_empty() {
+    let directory = std::env::var_os("OFFSCRIPT_TEST262_CACHE_DIR")?;
+    let parent = std::env::var_os("OFFSCRIPT_TEST262_CACHE_PARENT")?;
+    if std::env::var_os("OFFSCRIPT_TEST262_CACHE_FAILURE").is_some() || directory.is_empty() {
         return None;
     }
     open_private_directory(Path::new(&directory), Path::new(&parent)).ok()
@@ -448,11 +448,11 @@ mod tests {
                 .unwrap()
                 .as_nanos();
             let root = std::env::temp_dir().join(format!(
-                "ferroscript-test262-cache-root-test-{}-{timestamp}-{nonce}",
+                "offscript-test262-cache-root-test-{}-{timestamp}-{nonce}",
                 std::process::id()
             ));
             fs::create_dir(&root).unwrap();
-            let path = root.join(format!("ferroscript-test262-cache-{nonce}"));
+            let path = root.join(format!("offscript-test262-cache-{nonce}"));
             fs::create_dir(&path).unwrap();
             #[cfg(unix)]
             {
@@ -537,14 +537,14 @@ mod tests {
 
     #[test]
     fn child_process_writer() {
-        let Ok(directory) = std::env::var("FERRO_TEST_CACHE_CHILD_DIR") else {
+        let Ok(directory) = std::env::var("OFFSCRIPT_TEST_CACHE_CHILD_DIR") else {
             return;
         };
-        let worker: u8 = std::env::var("FERRO_TEST_CACHE_CHILD_KEY")
+        let worker: u8 = std::env::var("OFFSCRIPT_TEST_CACHE_CHILD_KEY")
             .unwrap()
             .parse()
             .unwrap();
-        let parent = PathBuf::from(std::env::var("FERRO_TEST_CACHE_CHILD_PARENT").unwrap());
+        let parent = PathBuf::from(std::env::var("OFFSCRIPT_TEST_CACHE_CHILD_PARENT").unwrap());
         let cache = DiskCache::new(Path::new(&directory), &parent).unwrap();
         let k = key(worker);
         let expected = vec![worker; 1024];
@@ -568,9 +568,9 @@ mod tests {
                         "test262_cache::tests::child_process_writer",
                         "--test-threads=1",
                     ])
-                    .env("FERRO_TEST_CACHE_CHILD_DIR", &dir.path)
-                    .env("FERRO_TEST_CACHE_CHILD_PARENT", &dir.root)
-                    .env("FERRO_TEST_CACHE_CHILD_KEY", worker.to_string())
+                    .env("OFFSCRIPT_TEST_CACHE_CHILD_DIR", &dir.path)
+                    .env("OFFSCRIPT_TEST_CACHE_CHILD_PARENT", &dir.root)
+                    .env("OFFSCRIPT_TEST_CACHE_CHILD_KEY", worker.to_string())
                     .stdout(Stdio::null())
                     .stderr(Stdio::inherit())
                     .spawn()
@@ -600,7 +600,7 @@ mod tests {
 
         let dir = TestDirectory::new();
         let other = TestDirectory::new();
-        let link = dir.root.join("ferroscript-test262-cache-link");
+        let link = dir.root.join("offscript-test262-cache-link");
         symlink(&other.path, &link).unwrap();
         assert!(DiskCache::new(&link, &dir.root).is_err());
 
@@ -618,7 +618,7 @@ mod tests {
 
         let dir = TestDirectory::new();
         let other = TestDirectory::new();
-        let link = dir.root.join("ferroscript-test262-cache-rejected");
+        let link = dir.root.join("offscript-test262-cache-rejected");
         symlink(&other.path, &link).unwrap();
         let mut config = Config::new();
         assert!(configure_at(&mut config, &link, &dir.root).is_none());

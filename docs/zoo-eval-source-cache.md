@@ -38,12 +38,12 @@ the fixed-work controls below measure that tradeoff.
 
 ## Release measurements
 
-Own before: `target/zoo-eval-key/ferroscript-before`, SHA-256
+Own before: `target/zoo-eval-key/offscript-before`, SHA-256
 `4a3c83b1f5207ff8e8c74c337f72ba1334dfe164c82ce2e17a08bcf778939bf0`.
-Final: `target/zoo-eval-key/final/ferroscript-final`, SHA-256
+Final: `target/zoo-eval-key/final/offscript-final`, SHA-256
 `2c2b133a1b7469c76d6ed5418ca5f3554613b90283bd44f67eae43272428bed8`.
 Final CLI **81,416,176 bytes**, **632 bytes / 0.00078%** above own before.
-Build: `scripts/agent-cargo.sh rustc --release --bin ferroscript`; the wrapper's
+Build: `scripts/agent-cargo.sh rustc --release --bin offscript`; the wrapper's
 `build --release` combines incompatible Cargo profile switches. No build or
 agent scripts changed. Frozen main is probe `3759cba8`; its differences also
 include integrated work, so own before isolates this change.
@@ -128,7 +128,7 @@ eval tier 0 opt-in because of the Gameboy/zlib promotion tradeoff and no OSR.
 Reproduce source cases with explicit binaries:
 
 ```sh
-python3 bench/tier0/eval-source-cache.py --cli target/release/ferroscript \
+python3 bench/tier0/eval-source-cache.py --cli target/release/offscript \
   --label after --cpu 24
 ```
 

@@ -1,8 +1,8 @@
-use ferroscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
+use offscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
 
 #[test]
 fn extrema_match_native_oracle_without_host_imports() {
-    let artifact = ferroscript::compile_javascript(&format!(
+    let artifact = offscript::compile_javascript(&format!(
         "{}\nvar rows = exerciseExtrema(); for (var i = 0; i < rows.length; i++) print(rows[i].join('|'));",
         include_str!("fixtures/bulk-builtins.js")
     ))
@@ -31,7 +31,7 @@ fn extrema_match_native_oracle_without_host_imports() {
         .collect::<String>();
     assert_eq!(actual, expected);
     assert!(artifact.wat.contains("fs_js_math_min"));
-    assert!(!artifact.wat.contains("\"ferroscript:js\" \"min\""));
+    assert!(!artifact.wat.contains("\"offscript:js\" \"min\""));
 }
 
 #[test]

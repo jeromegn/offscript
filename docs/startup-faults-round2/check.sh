@@ -17,6 +17,6 @@ run_check() {
 run_check js_regressions 3000s scripts/agent-cargo.sh test --test js_regressions
 run_check lib 3000s scripts/agent-cargo.sh test --lib
 run_check cli 3000s scripts/agent-cargo.sh test --test cli
-run_check corpus-2 3000s env FERROSCRIPT_TIER_THRESHOLD=2 FERROSCRIPT_CHECK_ENCODE=1 scripts/agent-cargo.sh test --lib -- tier0_js_corpus --ignored --nocapture
-run_check corpus-inf 3000s env FERROSCRIPT_TIER_THRESHOLD=inf FERROSCRIPT_CHECK_ENCODE=1 scripts/agent-cargo.sh test --lib -- tier0_js_corpus --ignored --nocapture
+run_check corpus-2 3000s env OFFSCRIPT_TIER_THRESHOLD=2 OFFSCRIPT_CHECK_ENCODE=1 scripts/agent-cargo.sh test --lib -- tier0_js_corpus --ignored --nocapture
+run_check corpus-inf 3000s env OFFSCRIPT_TIER_THRESHOLD=inf OFFSCRIPT_CHECK_ENCODE=1 scripts/agent-cargo.sh test --lib -- tier0_js_corpus --ignored --nocapture
 run_check agents 120s python3 scripts/agents.py check --path .

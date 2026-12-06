@@ -42,7 +42,7 @@ pub(crate) const LAZY_KIND: i32 = 10;
 /// `fs_lazy_enter`'s hot crossing, which discards the answer and which a
 /// background queue may acknowledge instead (`dynamic::background`).
 pub(crate) const LAZY_DEMAND: i32 = 2;
-pub(crate) const KEY_EXPORT: &str = "ferroscript.lazy.key";
+pub(crate) const KEY_EXPORT: &str = "offscript.lazy.key";
 pub(crate) const SHARED_FACTORY: &str = "$fs_new_lazy_function_at";
 
 /// Transfer ownership to the runtime before any user code or lazy call.
@@ -125,32 +125,32 @@ impl Default for LazyOptions {
 }
 
 impl LazyOptions {
-    /// `FERROSCRIPT_LAZY_BATCH_BYTES`, `FERROSCRIPT_LAZY_MIN_BYTES` and
-    /// `FERROSCRIPT_LAZY_EAGER` (a file of `line column` pairs, one per
+    /// `OFFSCRIPT_LAZY_BATCH_BYTES`, `OFFSCRIPT_LAZY_MIN_BYTES` and
+    /// `OFFSCRIPT_LAZY_EAGER` (a file of `line column` pairs, one per
     /// line: where functions that ran at load start).
     pub fn from_env() -> Result<Self> {
         let mut options = Self::default();
         options.tier_threshold = crate::tier0::threshold()?;
         if options.tier_threshold.is_some() { options.batch_bytes = 1; }
         let number = |name: &str| std::env::var(name).ok().and_then(|value| value.parse::<usize>().ok());
-        if let Some(bytes) = number("FERROSCRIPT_LAZY_BATCH_BYTES") {
+        if let Some(bytes) = number("OFFSCRIPT_LAZY_BATCH_BYTES") {
             options.batch_bytes = bytes.max(1);
             options.batch_policy = BatchPolicy::SourceOrder;
         }
-        if let Some(target_batches) = number("FERROSCRIPT_LAZY_TARGET_BATCHES") {
+        if let Some(target_batches) = number("OFFSCRIPT_LAZY_TARGET_BATCHES") {
             options.batch_policy = if target_batches == 0 { BatchPolicy::SourceOrder }
-                else { BatchPolicy::Adaptive { target_batches, max_bytes: number("FERROSCRIPT_LAZY_MAX_BATCH_BYTES").unwrap_or(128 * 1024).max(1) } };
+                else { BatchPolicy::Adaptive { target_batches, max_bytes: number("OFFSCRIPT_LAZY_MAX_BATCH_BYTES").unwrap_or(128 * 1024).max(1) } };
         }
-        if let Some(path) = std::env::var_os("FERROSCRIPT_LAZY_BATCH_PROFILE") {
+        if let Some(path) = std::env::var_os("OFFSCRIPT_LAZY_BATCH_PROFILE") {
             let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.to_string_lossy()))?;
             options.batch_profile = Some(Arc::new(serde_json::from_slice(&bytes)?));
-            options.batch_policy = BatchPolicy::Profiled { hot_bytes: number("FERROSCRIPT_LAZY_PROFILE_BATCH_BYTES").unwrap_or(32*1024).max(1) };
+            options.batch_policy = BatchPolicy::Profiled { hot_bytes: number("OFFSCRIPT_LAZY_PROFILE_BATCH_BYTES").unwrap_or(32*1024).max(1) };
         }
-        if let Some(bytes) = number("FERROSCRIPT_LAZY_MIN_BYTES") {
+        if let Some(bytes) = number("OFFSCRIPT_LAZY_MIN_BYTES") {
             options.min_bytes = bytes;
         }
-        if let Some(count) = number("FERROSCRIPT_LAZY_EAGER_PREFIX") { options.eager_prefix=count; }
-        if let Some(path) = std::env::var_os("FERROSCRIPT_LAZY_EAGER") {
+        if let Some(count) = number("OFFSCRIPT_LAZY_EAGER_PREFIX") { options.eager_prefix=count; }
+        if let Some(path) = std::env::var_os("OFFSCRIPT_LAZY_EAGER") {
             let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.to_string_lossy()))?;
             let mut eager = HashSet::new();
             for line in text.lines() {
@@ -178,8 +178,8 @@ const COALESCE_FUNCTIONS: usize = 512;
 /// when it spells 65536; each caller's actual options are also checked above.
 fn coalescing_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("FERROSCRIPT_LAZY_COALESCE").is_ok_and(|value| value == "1")
-        && std::env::var_os("FERROSCRIPT_LAZY_BATCH_BYTES").is_none())
+    *ENABLED.get_or_init(|| std::env::var("OFFSCRIPT_LAZY_COALESCE").is_ok_and(|value| value == "1")
+        && std::env::var_os("OFFSCRIPT_LAZY_BATCH_BYTES").is_none())
 }
 
 static OUT_OF_PROCESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -191,27 +191,27 @@ pub fn set_out_of_process() {
 }
 
 /// Whether program units are compiled lazily without being asked
-/// (`FERROSCRIPT_LAZY=1`): a test configuration. Such units run only in the
+/// (`OFFSCRIPT_LAZY=1`): a test configuration. Such units run only in the
 /// process that compiled them, so caches keyed by source skip them.
 pub fn forced() -> bool {
     static FORCED: OnceLock<bool> = OnceLock::new();
-    *FORCED.get_or_init(|| (std::env::var_os("FERROSCRIPT_LAZY").is_some_and(|value| value != "0")
-        || std::env::var_os("FERROSCRIPT_TIER_THRESHOLD").is_some()))
+    *FORCED.get_or_init(|| (std::env::var_os("OFFSCRIPT_LAZY").is_some_and(|value| value != "0")
+        || std::env::var_os("OFFSCRIPT_TIER_THRESHOLD").is_some()))
         && !OUT_OF_PROCESS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// `FERROSCRIPT_LAZY_TIER=full`: compile batches with the engine's full
+/// `OFFSCRIPT_LAZY_TIER=full`: compile batches with the engine's full
 /// optimization rather than the quick tier that code a program waits for
 /// gets (`units::quick_module`).
 pub(crate) fn full_tier() -> bool {
     static FULL: OnceLock<bool> = OnceLock::new();
-    *FULL.get_or_init(|| std::env::var("FERROSCRIPT_LAZY_TIER").is_ok_and(|tier| tier == "full"))
+    *FULL.get_or_init(|| std::env::var("OFFSCRIPT_LAZY_TIER").is_ok_and(|tier| tier == "full"))
 }
 
-/// `FERROSCRIPT_LAZY_STATS=1`: what was deferred, and each batch compiled.
+/// `OFFSCRIPT_LAZY_STATS=1`: what was deferred, and each batch compiled.
 pub(crate) fn stats() -> bool {
     static STATS: OnceLock<bool> = OnceLock::new();
-    *STATS.get_or_init(|| std::env::var_os("FERROSCRIPT_LAZY_STATS").is_some())
+    *STATS.get_or_init(|| std::env::var_os("OFFSCRIPT_LAZY_STATS").is_some())
 }
 
 /// A deferred function as selection found it.
@@ -693,7 +693,7 @@ impl Program {
                 return identity.native_digest(&descriptors);
             }
             let mut digest = sha2::Sha256::new();
-            digest.update(b"ferroscript lazy native descriptors v2\0");
+            digest.update(b"offscript lazy native descriptors v2\0");
             digest.update(descriptors);
             for script in &self.scripts {
                 digest.update((script.text.len() as u64).to_le_bytes());
@@ -1064,7 +1064,7 @@ pub(crate) fn encode_pooled(program: &Program) -> Vec<u8> {
 
 fn encode_buffered(program: &Program, pooled: bool) -> Vec<u8> {
     let capacity = 64 + program.functions() * 40 + program.all_free().len() * 12;
-    let mut out = if pooled { ferroscript_preparation_buffer::take(capacity) }
+    let mut out = if pooled { offscript_preparation_buffer::take(capacity) }
         else { Vec::with_capacity(capacity) };
     let u32s = |out: &mut Vec<u8>, values: &[u32]| values.iter().for_each(|value| out.extend(value.to_le_bytes()));
     if program.tiered {
@@ -1374,7 +1374,7 @@ pub(crate) fn restore_descriptors(bytes: &[u8]) -> Option<Program> {
 
 fn encoded_restoration() -> bool {
     static ENCODED: OnceLock<bool> = OnceLock::new();
-    *ENCODED.get_or_init(|| std::env::var("FERROSCRIPT_ENCODED_DESCRIPTORS").as_deref() != Ok("0"))
+    *ENCODED.get_or_init(|| std::env::var("OFFSCRIPT_ENCODED_DESCRIPTORS").as_deref() != Ok("0"))
 }
 
 /// Mapped records may change to zero pages on truncation. Stabilize their
@@ -2665,7 +2665,7 @@ mod tests {
 
     #[test]
     fn lazy_coalesce_cli_explicit_batch_override() {
-        const CHILD: &str = "FERROSCRIPT_COALESCE_TEST_CHILD";
+        const CHILD: &str = "OFFSCRIPT_COALESCE_TEST_CHILD";
         if let Ok(expected) = std::env::var(CHILD) {
             let options = super::LazyOptions::from_env().unwrap();
             assert_eq!(options.coalescing(), expected == "on");
@@ -2679,11 +2679,11 @@ mod tests {
         for override_value in [None, Some("65536"), Some("262144")] {
             let mut command = std::process::Command::new(crate::units::testing::executable());
             command.args(["--exact", "lazy::tests::lazy_coalesce_cli_explicit_batch_override", "--nocapture"])
-                .env("FERROSCRIPT_LAZY_COALESCE", "1").env("FERROSCRIPT_LAZY_TIER", "full")
-                .env_remove("FERROSCRIPT_LAZY_EAGER")
-                .env_remove("FERROSCRIPT_LAZY_MIN_BYTES").env(CHILD, if override_value.is_none() { "on" } else { "off" });
-            if let Some(value) = override_value { command.env("FERROSCRIPT_LAZY_BATCH_BYTES", value); }
-            else { command.env_remove("FERROSCRIPT_LAZY_BATCH_BYTES"); }
+                .env("OFFSCRIPT_LAZY_COALESCE", "1").env("OFFSCRIPT_LAZY_TIER", "full")
+                .env_remove("OFFSCRIPT_LAZY_EAGER")
+                .env_remove("OFFSCRIPT_LAZY_MIN_BYTES").env(CHILD, if override_value.is_none() { "on" } else { "off" });
+            if let Some(value) = override_value { command.env("OFFSCRIPT_LAZY_BATCH_BYTES", value); }
+            else { command.env_remove("OFFSCRIPT_LAZY_BATCH_BYTES"); }
             assert!(command.status().unwrap().success());
         }
     }
@@ -3090,7 +3090,7 @@ mod tests {
             let source = "function lazySourceBoundary() { return null; }";
             let arena = oxc_allocator::Allocator::default();
             let mut translator = jawsm::WasmTranslator::new(
-                ferroscript_interner::Interner::default(), tarnik_ast::WatModule::new());
+                offscript_interner::Interner::default(), tarnik_ast::WatModule::new());
             let mut selection = super::Selection::default();
             for index in 0..2 {
                 let mut script = crate::oxc_native::Script::prepare_tracked(&arena, source, true)
@@ -3159,7 +3159,7 @@ mod tests {
         let artifact = crate::units::on_compiler_thread(|| {
             crate::units::runtime(Variant::Script, options)?.compile(&[source, "__fsDrain();"], |_, _| {})
         }).expect("eager unit");
-        assert!(artifact.lazy_program.is_none(), "eager comparison requires FERROSCRIPT_LAZY unset");
+        assert!(artifact.lazy_program.is_none(), "eager comparison requires OFFSCRIPT_LAZY unset");
         let (store, _, result) = testing::start(options, &artifact.wasm, true);
         let stdout = String::from_utf8(store.data().stdout.clone()).unwrap();
         assert!(matches!(result, Ok(0)), "eager fixture failed: {result:?}; output: {stdout}");

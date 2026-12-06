@@ -505,10 +505,10 @@ mod tests {
         assert!(scan("var object = { x: 1 };", &[13]).is_err());
     }
     #[test]
-    #[ignore = "external scope oracle; set FERROSCRIPT_STREAMING_SOURCE and FERROSCRIPT_STREAMING_BODIES"]
+    #[ignore = "external scope oracle; set OFFSCRIPT_STREAMING_SOURCE and OFFSCRIPT_STREAMING_BODIES"]
     fn stream_scope_external_oracle() {
-        let source = std::fs::read_to_string(std::env::var("FERROSCRIPT_STREAMING_SOURCE").unwrap()).unwrap();
-        let bodies = std::env::var("FERROSCRIPT_STREAMING_BODIES").unwrap().split(',')
+        let source = std::fs::read_to_string(std::env::var("OFFSCRIPT_STREAMING_SOURCE").unwrap()).unwrap();
+        let bodies = std::env::var("OFFSCRIPT_STREAMING_BODIES").unwrap().split(',')
             .filter(|s| !s.is_empty()).map(|s| s.parse().unwrap()).collect::<Vec<_>>();
         oracle(&source, &bodies);
     }

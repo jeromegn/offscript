@@ -2,7 +2,7 @@
 # Build it with scripts/build-temporal.sh, which writes src/temporal.wasm; see
 # docs/temporal.md.
 [package]
-name = "ferroscript-temporal"
+name = "offscript-temporal"
 version = "0.1.0"
 edition = "2024"
 publish = false

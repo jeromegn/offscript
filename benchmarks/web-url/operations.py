@@ -11,10 +11,10 @@ workloads={
  'long-query':("const input='https://example.com/?'+('x=123456789&'.repeat(1024));",'new URL(input).href.length',10000),
  'get':("const p=new URLSearchParams('a=1&b=2&c=3&d=4&x=last');", "p.get('x').length",1000000),
 }
-rows=[];env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(root/'cache'))
+rows=[];env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(root/'cache'))
 for operation,(setup,expression,n) in workloads.items():
  if a.only and operation not in a.only:continue
- for mode,command in [('native',[str(pathlib.Path('target/test262/ferroscript').resolve()),'run']),('node',[node])]:
+ for mode,command in [('native',[str(pathlib.Path('target/test262/offscript').resolve()),'run']),('node',[node])]:
   paths=[]
   for count in [0,n]:
    f=root/f'{operation}-{mode}-{count}.js';f.write_text(setup+f'function bench(n){{let total=0;for(let i=0;i<n;i++)total+={expression};console.log(total);}}bench({count});\n');paths.append(f)

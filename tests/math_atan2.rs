@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn atan2_obeys_argument_order_ieee_edges_and_builtin_metadata() {

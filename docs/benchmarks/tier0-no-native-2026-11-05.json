@@ -10889,7 +10889,7 @@
     "Boa still eager; no parser changes.",
     "Remaining mixed class initializers, RegExp, templates, object methods and entry/link code still native; fields also retain native fallback.",
     "Initial lowering/passes still precede setup encoding.",
-    "Per-script Ferroscript replay measures shim, base, synthetic inline; actual inline0-2 and other small-script Ferroscript/API phase census remains for next checkpoint. QuickJS compilation covers the full shared corpus.",
+    "Per-script Offscript replay measures shim, base, synthetic inline; actual inline0-2 and other small-script Offscript/API phase census remains for next checkpoint. QuickJS compilation covers the full shared corpus.",
     "No final expanded full threshold matrix; required once before final tier-0 main integration."
   ],
   "off_identity_audit": {

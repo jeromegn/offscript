@@ -454,14 +454,14 @@ impl Instance {
         self.runtime_info.offsets()
     }
 
-    /// Ferroscript: the addresses of this instance's `VMContext`, which holds
+    /// Offscript: the addresses of this instance's `VMContext`, which holds
     /// the `VMFuncRef`s of its functions.
     pub(crate) fn vmctx_range(&self) -> core::ops::Range<usize> {
         let start = self.vmctx().as_ptr() as usize;
         start..start + self.offsets().size_of_vmctx() as usize
     }
 
-    pub(crate) fn ferroscript_allocation_bytes(&self) -> usize {
+    pub(crate) fn offscript_allocation_bytes(&self) -> usize {
         Self::alloc_layout(self.runtime_info.offsets()).size()
     }
 
@@ -1035,8 +1035,8 @@ impl Instance {
         )
         .expect("module not in store");
 
-        // Ferroscript: a module compiled with
-        // `Config::ferroscript_host_entries_for_exports_only` has no host
+        // Offscript: a module compiled with
+        // `Config::offscript_host_entries_for_exports_only` has no host
         // entry for unexported functions.
         let array_call = match module_with_code.try_function(array_to_wasm_key) {
             Some(code) => VmPtr::from(NonNull::from(code).cast()),
@@ -1987,8 +1987,8 @@ impl PassiveElementSegment {
     }
 }
 
-/// Ferroscript: the host entry of a function compiled without one (see
-/// `Config::ferroscript_host_entries_for_exports_only`).
+/// Offscript: the host entry of a function compiled without one (see
+/// `Config::offscript_host_entries_for_exports_only`).
 unsafe extern "C" fn host_entry_unavailable(
     _callee: NonNull<VMOpaqueContext>,
     _caller: NonNull<VMContext>,
@@ -1997,7 +1997,7 @@ unsafe extern "C" fn host_entry_unavailable(
 ) -> bool {
     eprintln!(
         "wasmtime: the host called a function compiled without a host entry \
-         (Config::ferroscript_host_entries_for_exports_only)"
+         (Config::offscript_host_entries_for_exports_only)"
     );
     std::process::abort()
 }

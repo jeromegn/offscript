@@ -141,13 +141,13 @@ No Test262 selection was run.
 | `test --test js_regressions`, default and unoptimized | 1,732 passed (866 scripts) |
 | `test --lib` | 590 passed, 31 ignored |
 | `test --test cli` | 27 passed |
-| Corpus, threshold 2, `FERROSCRIPT_CHECK_ENCODE=1` | 1,732 cases; 131,333 interpreter entries; 9,200 compilations; zero failures |
-| Corpus, threshold inf, `FERROSCRIPT_CHECK_ENCODE=1` | 1,732 cases; 26,690,591 interpreter entries; 0 compilations; zero failures |
+| Corpus, threshold 2, `OFFSCRIPT_CHECK_ENCODE=1` | 1,732 cases; 131,333 interpreter entries; 9,200 compilations; zero failures |
+| Corpus, threshold inf, `OFFSCRIPT_CHECK_ENCODE=1` | 1,732 cases; 26,690,591 interpreter entries; 0 compilations; zero failures |
 | `scripts/agents.py check --path .` | Passed |
 | Final CLI build | Passed |
 
-Browser dynamic constructors use `FERROSCRIPT_EVAL_TIER_THRESHOLD=0`, `2`,
-or `inf`; tiered/inf script execution also sets `FERROSCRIPT_TIER_THRESHOLD`.
+Browser dynamic constructors use `OFFSCRIPT_EVAL_TIER_THRESHOLD=0`, `2`,
+or `inf`; tiered/inf script execution also sets `OFFSCRIPT_TIER_THRESHOLD`.
 Assertions verify interpreter entries and promotions in the tiered identity
 test, and no promotion at inf. The current module-loader implementation emits
 native module units; that path is exercised in each Browser selection.
@@ -499,7 +499,7 @@ in [startup-faults.md](startup-faults.md), rather than only section byte counts.
 The template Browser selection passes **6 tests in each of native, threshold
 2, and threshold inf modes**. Full JS regressions pass 1,732 cases; library
 passes 591 tests (31 ignored); CLI passes 27. Both interpreter corpora pass
-1,732 cases with `FERROSCRIPT_CHECK_ENCODE=1`; agent check and final CLI build
+1,732 cases with `OFFSCRIPT_CHECK_ENCODE=1`; agent check and final CLI build
 pass. All builds used the wrapper's default 4 GiB cap, with no killed build or
 20 GiB retry. No Test262 runner or suite was run.
 

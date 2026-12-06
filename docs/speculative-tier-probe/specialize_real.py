@@ -6,7 +6,7 @@ sites=[int(x) for x in re.findall(r'i32\.const (\d+)\s+call \$fs_unit_(?:read|st
 (R/'real-fragment.wat').write_text(frag)
 print(src,len(frag),sites)
 if not (R/'real-sites.json.out').exists():
- print('Wrote real-sites.json; run with FERROSCRIPT_SPEC_READ_SITES pointing to it, then rerun this script.');raise SystemExit(0)
+ print('Wrote real-sites.json; run with OFFSCRIPT_SPEC_READ_SITES pointing to it, then rerun this script.');raise SystemExit(0)
 rows={r['site']:r['words'] for r in json.loads((R/'real-sites.json.out').read_text())}
 locals='''    (local $spec_receiver anyref)
     (local $spec_object (ref null $Object))

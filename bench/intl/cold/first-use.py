@@ -67,7 +67,7 @@ def run(binary, script, env, cpu, measured):
     return {
         "ms": float(samples[0]), "instructions": int(count[1]), "output": samples[1],
         "diagnostics": [line for line in result.stderr.splitlines()
-                        if line.startswith(("ferroscript", "[timings]"))],
+                        if line.startswith(("offscript", "[timings]"))],
     }
 
 
@@ -99,7 +99,7 @@ def evict_intl(cache, embedded_names):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("ferro", type=Path)
+    parser.add_argument("offscript", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--probes", default=",".join(PROBES))
     parser.add_argument("--repeats", type=int, default=5)
@@ -114,7 +114,7 @@ def main():
                         help="producer index used to evict extracted Intl code between cold trials")
     args = parser.parse_args()
     embedded_names = embedded_intl_names(args.embedded_index)
-    binaries = {"after": args.ferro.resolve()}
+    binaries = {"after": args.offscript.resolve()}
     if args.reference:
         binaries = {"before": args.reference.resolve(), **binaries}
     results = {}
@@ -125,17 +125,17 @@ def main():
             for label in binaries:
                 cache = directory / f"cache-{threads}-{label}"
                 cache.mkdir(mode=0o700)
-                env = {**os.environ, "FERROSCRIPT_CACHE_DIR": str(cache)}
-                env.pop("FERROSCRIPT_PRECOMPILED_DIR", None)
-                env.pop("FERROSCRIPT_ENGINES_DEBUG", None)
-                env.pop("FERROSCRIPT_TIMINGS", None)
-                env.pop("FERROSCRIPT_WASM_PHASES", None)
+                env = {**os.environ, "OFFSCRIPT_CACHE_DIR": str(cache)}
+                env.pop("OFFSCRIPT_PRECOMPILED_DIR", None)
+                env.pop("OFFSCRIPT_ENGINES_DEBUG", None)
+                env.pop("OFFSCRIPT_TIMINGS", None)
+                env.pop("OFFSCRIPT_WASM_PHASES", None)
                 if args.precompiled_dir and label == "after":
-                    env["FERROSCRIPT_PRECOMPILED_DIR"] = str(args.precompiled_dir.resolve())
+                    env["OFFSCRIPT_PRECOMPILED_DIR"] = str(args.precompiled_dir.resolve())
                 if args.breakdown:
-                    env["FERROSCRIPT_ENGINES_DEBUG"] = "1"
-                    env["FERROSCRIPT_TIMINGS"] = "1"
-                    env["FERROSCRIPT_WASM_PHASES"] = "1"
+                    env["OFFSCRIPT_ENGINES_DEBUG"] = "1"
+                    env["OFFSCRIPT_TIMINGS"] = "1"
+                    env["OFFSCRIPT_WASM_PHASES"] = "1"
                 env.pop("RAYON_NUM_THREADS", None)
                 if threads != "default":
                     env["RAYON_NUM_THREADS"] = threads
@@ -160,7 +160,7 @@ def main():
                     for label in (binaries if i % 2 == 0 else reversed(binaries)):
                         env = envs[label]
                         if not args.warm_only:
-                            evict_intl(Path(env["FERROSCRIPT_CACHE_DIR"]), embedded_names)
+                            evict_intl(Path(env["OFFSCRIPT_CACHE_DIR"]), embedded_names)
                         for mode in samples[label]:
                             samples[label][mode].append(run(binaries[label], script, env, cpu, True))
                         if not args.warm_only:

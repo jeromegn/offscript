@@ -26,7 +26,7 @@ for name in a.programs.split(','):
     from identity import read_identity
     if mode=='tiered':overrides['STARTUP_ENTRY_IDENTITY']=read_identity(cache)
     else:overrides['STARTUP_ENTRY_SOURCE_SHA256']=hashlib.sha256(PROGRAMS[name].read_bytes()).hexdigest()
-   env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(cache),**overrides}
+   env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(cache),**overrides}
    cmd=[str(binary),'run',*(['--tiered'] if mode=='tiered' else []),str(PROGRAMS[name])]
    jobkey=key+'/'+variant;receipt['rows'][jobkey]={'program':key,'variant':variant,'env':overrides,'cache':str(cache),'time':[],'perf':[],'rss':[]};jobs.append((jobkey,cmd,env))
    if a.prepare and (variant=='control' or variant in ['skip-web','provided-sha']):

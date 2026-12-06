@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Warm N-minus-zero instruction counts. Run under an 8 GiB systemd scope."""
 import argparse, json, os, pathlib, re, subprocess, time
-p=argparse.ArgumentParser();p.add_argument('--ferro',default='target/test262/ferroscript');p.add_argument('--out',default='target/text-codec/bench');p.add_argument('--operations',nargs='+',default=['encode','encodeInto','decode']);p.add_argument('--repeats',type=int,default=2);p.add_argument('--cpu',default='16');p.add_argument('--sizes',nargs='+',type=int,default=[16,1024,1048576]);p.add_argument('--kinds',nargs='+',default=['ascii','mixed']);p.add_argument('--modes',nargs='+',default=['native','interpreter','node']);p.add_argument('--storage',choices=['ordinary','gc','linear'],default='ordinary');p.add_argument('--iterations',type=int);p.add_argument('--bulk-off',action='store_true');a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--offscript',default='target/test262/offscript');p.add_argument('--out',default='target/text-codec/bench');p.add_argument('--operations',nargs='+',default=['encode','encodeInto','decode']);p.add_argument('--repeats',type=int,default=2);p.add_argument('--cpu',default='16');p.add_argument('--sizes',nargs='+',type=int,default=[16,1024,1048576]);p.add_argument('--kinds',nargs='+',default=['ascii','mixed']);p.add_argument('--modes',nargs='+',default=['native','interpreter','node']);p.add_argument('--storage',choices=['ordinary','gc','linear'],default='ordinary');p.add_argument('--iterations',type=int);p.add_argument('--bulk-off',action='store_true');a=p.parse_args()
 root=pathlib.Path(a.out).resolve();root.mkdir(parents=True,exist_ok=True)
 node='/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node'
-env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(root/'cache'))
-if a.bulk_off:env['FERROSCRIPT_CODEC_BULK']='0'
+env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(root/'cache'))
+if a.bulk_off:env['OFFSCRIPT_CODEC_BULK']='0'
 rows=[]
 def execute(command,path,tag,environment):
     stat=root/(tag+'.perf');start=time.monotonic()
@@ -30,8 +30,8 @@ for size in a.sizes:
     path.write_text(f"const text={text}; const encoder=new TextEncoder(); const decoder=typeof TextDecoder==='function'?new TextDecoder():null; {declaration} bytes=encoder.encode(text); {storage} const destination=new Uint8Array(bytes.length);\nfunction bench(n){{let checksum=0;let result;const start=Date.now();for(let i=0;i<n;i++){{{body}}} console.log('elapsed '+(Date.now()-start)+' checksum '+checksum);}} bench({n});\n")
     paths.append(path)
    for mode in a.modes:
-    e=dict(env);cmd=[node] if mode=='node' else [str(pathlib.Path(a.ferro).resolve()),'run']
-    if mode=='interpreter':e['FERROSCRIPT_TIER_THRESHOLD']='inf';cmd+=['--tiered']
+    e=dict(env);cmd=[node] if mode=='node' else [str(pathlib.Path(a.offscript).resolve()),'run']
+    if mode=='interpreter':e['OFFSCRIPT_TIER_THRESHOLD']='inf';cmd+=['--tiered']
     # Fill code caches before counting. Keep the zero and nonzero source exact.
     for path in paths:
      r=subprocess.run([*cmd,str(path)],env=e,text=True,capture_output=True,timeout=180)

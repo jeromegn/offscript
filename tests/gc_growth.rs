@@ -237,13 +237,13 @@ fn proportional_growth_sizes_the_heap_from_the_live_set() -> wasmtime::Result<()
 #[test]
 fn live_policy_tightens_with_the_live_set_and_obeys_its_cap() -> wasmtime::Result<()> {
     let generous = retained_data_survives_churn_with(false, |store| {
-        ferroscript::configure_gc_heap_policy(store, ferroscript::GcHeapPolicy::default())
+        offscript::configure_gc_heap_policy(store, offscript::GcHeapPolicy::default())
     })?;
     assert!(
         generous > 3 * 2 * 131_072 && generous < 1024 * 1024,
         "capacity {generous}"
     );
-    let tight = ferroscript::GcHeapPolicy {
+    let tight = offscript::GcHeapPolicy {
         small_ratio_percent: 150,
         small_live_bytes: 0,
         large_ratio_percent: 150,
@@ -251,19 +251,19 @@ fn live_policy_tightens_with_the_live_set_and_obeys_its_cap() -> wasmtime::Resul
         max_capacity_bytes: None,
     };
     let capacity = retained_data_survives_churn_with(false, |store| {
-        ferroscript::configure_gc_heap_policy(store, tight)
+        offscript::configure_gc_heap_policy(store, tight)
     })?;
     assert_eq!(capacity, 512 * 1024);
-    let capped = ferroscript::GcHeapPolicy {
+    let capped = offscript::GcHeapPolicy {
         max_capacity_bytes: Some(512 * 1024),
         ..Default::default()
     };
     let capacity = retained_data_survives_churn_with(false, |store| {
-        ferroscript::configure_gc_heap_policy(store, capped)
+        offscript::configure_gc_heap_policy(store, capped)
     })?;
     assert_eq!(capacity, 512 * 1024);
     let mut store = Store::new(&Engine::default(), ());
-    let invalid = ferroscript::GcHeapPolicy { large_ratio_percent: 100, ..Default::default() };
-    assert!(ferroscript::configure_gc_heap_policy(&mut store, invalid).is_err());
+    let invalid = offscript::GcHeapPolicy { large_ratio_percent: 100, ..Default::default() };
+    assert!(offscript::configure_gc_heap_policy(&mut store, invalid).is_err());
     Ok(())
 }

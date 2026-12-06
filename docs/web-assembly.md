@@ -58,7 +58,7 @@ Jobs live in the guest, not a Rust executor. Script entry and host turns run
 microtask checkpoints (`__fsDrain`, native promise drain); calls/import callbacks
 must not drain them. Timers/stream completions are driven by the existing host
 loop. The default JS call-depth limit is 1,000, configurable via
-`ferroscript.max_call_depth`; host threads need the documented native stack
+`offscript.max_call_depth`; host threads need the documented native stack
 (`guest_thread_builder`/`with_guest_stack`). Additional native host frames mean
 cross-boundary recursion needs its own conservative guard as well.
 
@@ -73,19 +73,19 @@ i32 lengths, so full 4 GiB memory exposure is not yet possible.
 
 ### Trusted compiler rewrites are not generic Wasm semantics
 
-Vendored `wasmtime-environ::ferroscript_is_number_type` recognizes any final,
+Vendored `wasmtime-environ::offscript_is_number_type` recognizes any final,
 nonshared, supertype-free struct containing one immutable f64 field by shape.
 Cranelift creates equal small-integer instances of that shape as the same
 immediate reference, so fresh author structs would lose reference identity.
 Opaque externref cells alone do not fix this. Author GC must remain disabled
 until these rewrites are gated per module, while preserving runtime fast paths.
 
-There are name-based call intrinsics too: `ferroscript_small_integer_call` finds
+There are name-based call intrinsics too: `offscript_small_integer_call` finds
 `func/fs_is_small_integer` and `func/fs_small_integer_value` in exports/imports;
 the call translator substitutes them without checking the signature. Array
 search/text-codec intrinsics also use names (and check GC-array signatures).
 The prototype rejects author import/export names beginning `func/fs_` or `fs_`,
-and custom sections beginning `ferroscript.`, before codegen. A regression uses
+and custom sections beginning `offscript.`, before codegen. A regression uses
 an ordinary numeric function with a magic export name that must return 42 in
 Node; this prototype rejects it rather than silently rewriting its call.
 The existing non-collecting import annotation is checked against actual linked
@@ -106,10 +106,10 @@ The requested read-only checkout is actually at
 `e34054fb727e173de34f18090bb031824f531236` (its last change expects 32-function
 tier-up batches). Searching its `src`, `assets/js`, and `crates`, including
 ignored files, finds no JS WebAssembly namespace, `ExternalMemory` use, or
-`detach_grown`. Its `page_ferroscript.rs`, `page_script.rs` and
+`detach_grown`. Its `page_offscript.rs`, `page_script.rs` and
 `assets/js/browser-io.js` provide the older browser services and tier-up adapter.
 Its Rust Wasm app host (`wasm.rs`, `wasm_compiler.rs`) is a separate DOM ABI,
-not the WebAssembly JS interface. That checkout's `ferro_engine` has epochs,
+not the WebAssembly JS interface. That checkout's `offscript_engine` has epochs,
 and `page_script` installs a store resource limiter and per-turn budgets.
 The commit `246f101` cited in `docs/module-embedding.md` is absent from this
 checkout's object database. Consequently the precise later adapter described
@@ -415,7 +415,7 @@ though JavaScript itself does not require a collector to collect any one value.
 `web-assembly-memory.js` construct every
 binary from small unsigned-LEB128, section, type, export and opcode encoders in
 the files. There is no external assembler or third-party fixture. Node 24.16.0
-with `--expose-gc` generates their exact `.stdout` files. Ferroscript calls
+with `--expose-gc` generates their exact `.stdout` files. Offscript calls
 JAWSM.collectGarbage; the global-retention regression intentionally uses no
 WeakRef, leaving the Wasm global as the only root before a forced collection.
 The captured object's self-edge and contents survive; identity is also checked
@@ -467,7 +467,7 @@ flowchart LR
 
 ## Host contract and ownership details
 
-The optional import is now `ferroscript:wasm.bootstrap() -> i32`. It lazily
+The optional import is now `offscript:wasm.bootstrap() -> i32`. It lazily
 installs the engine-owned `(i32, anyref, anyref) -> anyref` operation service in
 the calling runtime's growable external table, and returns that table slot.
 Only a zero-argument integer host entry is registered at linker creation; the
@@ -536,12 +536,12 @@ Thus instructions include loop/bridge/GC work and time includes any tiering;
 this is not an isolated CPU instruction latency. JS→Wasm loops in JS over an
 exported `(i32,i32)->i32`; Wasm→JS loops inside Wasm over the same typed import.
 
-| Path | Ferroscript instructions/call | Ferroscript ns/call | Node instructions/call | Node ns/call |
+| Path | Offscript instructions/call | Offscript ns/call | Node instructions/call | Node ns/call |
 | --- | ---: | ---: | ---: | ---: |
 | JS→Wasm | 12,365.9 | 979.8 | 54.5 | 3.34 |
 | Wasm→JS | 12,150.9 | 963.5 | 113.1 | 5.87 |
 
-Ferroscript time ranges were 936–1,205 ns and 951–1,147 ns respectively; Node's
+Offscript time ranges were 936–1,205 ns and 951–1,147 ns respectively; Node's
 export path ranged 2.54–4.66 ns. Earlier low-load repeats gave about 902/917 ns
 with nearly the same 12.4k/12.2k instruction counts. The shorter 200,000-call
 experiment had larger Node tiering variance (4–14 ns median across repeats).
@@ -558,7 +558,7 @@ remains. Peak RSS at two million export calls was 61,808 KiB versus
 57,748 KiB for zero work: evidence against linear per-call retention,
 not proof of lower live memory or zero allocation traffic.
 
-| Module | Bytes | Ferro compile ms | Node default ms | Node eager optimizing ms | Ferro / Node default / eager peak RSS KiB |
+| Module | Bytes | Offscript compile ms | Node default ms | Node eager optimizing ms | Offscript / Node default / eager peak RSS KiB |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Small (one function) | 31 | 0.974 | 0.0754 | 0.471 | 56,812 / 51,752 / 55,812 |
 | Generated code-heavy module | 1,036,315 | 4,284.642 | 2.5055 | 73.472 | 160,732 / 56,144 / 64,520 |
@@ -642,7 +642,7 @@ the allocation-count improvements.
 
 ### Reproduction
 
-Build only with `scripts/agent-cargo.sh build --bin ferroscript`. Preserve a copy
+Build only with `scripts/agent-cargo.sh build --bin offscript`. Preserve a copy
 built at `92860212` as `target/web-assembly-study/baseline-92860212` before changing
 source; do not change this worktree's branch while work is uncommitted. Then:
 
@@ -656,7 +656,7 @@ python3 scripts/bench-web-assembly.py --phase code --out target/web-assembly-stu
 The script builds nothing, downloads nothing, runs each command in a 24 GiB
 systemd scope with timeout, pins CPU 2, warms caches and preserves logs/counters
 under --out. For portable sizes run each binary's `compile empty.js --link whole`
-and `--link runtime -o ...` with separate local FERROSCRIPT_CACHE_DIR paths;
+and `--link runtime -o ...` with separate local OFFSCRIPT_CACHE_DIR paths;
 compare output and cached runtime files. Artifacts/profile logs remain under
 `target/web-assembly-study/`, not in the source tree.
 
@@ -733,7 +733,7 @@ host-wide build/test slots intact:
 
 | Check | Result | Log |
 | --- | --- | --- |
-| `FERROSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --test js_regressions` | 1,594 passed, zero failed | final-js-regressions.log |
+| `OFFSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --test js_regressions` | 1,594 passed, zero failed | final-js-regressions.log |
 | `scripts/agent-cargo.sh test --lib` | 544 passed, 26 ignored, zero failed | final-lib.log |
 | `scripts/agent-cargo.sh test --test cli` | 22 passed, zero failed | final-cli.log |
 | Three prototype scripts, native / threshold 2 / threshold inf | Nine runs passed against exact Node stdout | mode-checks.log |
@@ -741,7 +741,7 @@ host-wide build/test slots intact:
 | Infinite author Wasm loop with `--fuel 100000000` | Host OutOfFuel; neither JS catch nor return marker executed | fuel.log |
 | `python3 scripts/agents.py check --path .` | Passed | final-agents-check.log |
 
-The mode probes used `--tiered` with `FERROSCRIPT_TIER_THRESHOLD=2` and `inf`;
+The mode probes used `--tiered` with `OFFSCRIPT_TIER_THRESHOLD=2` and `inf`;
 native probes used ordinary eager `run`. Node golden stdout was generated with
 the supplied 24.16.0 executable and `--expose-gc`. Test262 was not run. No suites
 were downloaded or copied, no Bowser build/run/write was performed, and no push
@@ -755,7 +755,7 @@ the tested implementation commit. Only this study/result record changed later.
 ## Performance follow-up (November 14)
 
 Release CLI built with `scripts/agent-cargo.sh rustc --release --locked
---offline --features test262-cache --bin ferroscript`; prior measurements used
+--offline --features test262-cache --bin offscript`; prior measurements used
 the test262 profile with debug assertions. Five alternating runs, 2 million
 calls, CPU 2; background load is retained with each new raw measurement. The
 new timing harness waits for the one-minute load average to fall below 3.
@@ -811,7 +811,7 @@ are now near the general JS scalar-call protocol floor.
 
 Author compilation now selects the engine's existing quick Cranelift compiler
 (no optimization, supported backtracking register allocator), without module
-inlining. `FERROSCRIPT_WASM_COMPILER=full` retains a comparison path. Missing
+inlining. `OFFSCRIPT_WASM_COMPILER=full` retains a comparison path. Missing
 quick compilers fall back to full compilation. The experimental single-pass
 allocator is never selected for untrusted author modules. Measurements and
 the final measurements below distinguish first-use work from presence.
@@ -823,7 +823,7 @@ The JavaScript facade has been removed. Native runtime kernels use one
 operation dispatcher per public function family, rather than embedding and
 compiling a JavaScript prelude. Shared Script runtimes carry one private generic
 lazy-property function, no new GC type, no author-Wasm service Func and no
-WebAssembly host state. Existing `ferroscript:engines.load` handles the cold
+WebAssembly host state. Existing `offscript:engines.load` handles the cold
 native-extension request. `embedding::link` supplies that loader as well as
 the ordinary host services; Rust embedders implement no WebAssembly adapter.
 A custom host-contract implementation must support this optional trusted
@@ -947,7 +947,7 @@ for code that should execute promptly after author compilation.
 
 The chosen default reuses the existing same-Engine quick Cranelift compiler:
 optimization level none, supported backtracking register allocator, no module
-inlining. `FERROSCRIPT_WASM_COMPILER=full` is an experimental comparison override.
+inlining. `OFFSCRIPT_WASM_COMPILER=full` is an experimental comparison override.
 No second Engine/Store or unsafe cross-Engine Module transfer is involved.
 Small modules also use quick: measured startup is comparable and an arbitrary
 size threshold is unsupported by the two execution probes. Missing/unsupported
@@ -1483,7 +1483,7 @@ rather than relabeling them as wholly idle runs. The repeated floor probes used
 loads 3.2–3.8 and twenty million iterations. Node is the pinned 24.16.0 oracle.
 All instruction counts include the loop and lookup, not just the Wasm callee.
 
-| Export checkpoint / execution | Ferro instructions / ns | Node instructions / ns |
+| Export checkpoint / execution | Offscript instructions / ns | Node instructions / ns |
 |---|---:|---:|
 | Original second invocation, threshold 2, one warmup | 1,489.6 / 64.32 | 57.7 / 3.41 |
 | Original native protocol, one warmup | 517.0 / 21.57 | 63.0 / 3.67 |
@@ -1547,7 +1547,7 @@ outside the API interval; first worker creation remains inside. Node's default
 async pipeline gives **0.409 / 2.617 / 2.719 ms**. This measures default asynchronous
 completion, not equal optimizing machine-code generation or the earlier eager
 synchronous comparison. All runs began below load 5; one ended at 5.30. A timer
-runs while Ferro is still compiling, demonstrating that the ~270 ms compiler
+runs while Offscript is still compiling, demonstrating that the ~270 ms compiler
 interval no longer occupies the JS event loop. Snapshot, admission and scheduling
 still take synchronous time; this is not a zero-latency API.
 
@@ -1579,7 +1579,7 @@ concrete work; no lower-RSS claim is inferred from fewer per-call allocations.
 A final original byte-array probe also confirms a **logical maximum mismatch**:
 a no-maximum `new Memory({initial:0})` can satisfy an import requiring maximum
 4,096, and a no-maximum `new Table({initial:0,element:"anyfunc"})` can satisfy an
-import requiring maximum 100,000. Ferro currently links both; pinned Node throws
+import requiring maximum 100,000. Offscript currently links both; pinned Node throws
 LinkError for both. The hidden physical maximum rewrite therefore affects type
 matching, even though reflection retains original source declarations. Preserve
 logical declared limits separately and check imports against them, or replace
@@ -1819,7 +1819,7 @@ zero-iteration instruction subtraction. Times include the measured loop.
 Pinned Node is 24.16.0. The one-minute load during the plain probes was
 0.83–1.00 and during exposed-view probes 1.16–1.59; no own check/build overlapped.
 
-| Steady call | Ferro instructions/call | Ferro ns/call | Node instructions/call | Node ns/call |
+| Steady call | Offscript instructions/call | Offscript ns/call | Node instructions/call | Node ns/call |
 | --- | ---: | ---: | ---: | ---: |
 | Export, no exposed view | 357.0024 | 14.1154 | 51.8228 | 2.4815 |
 | Export, exposed view, no growth | 357.0037 | 14.1416 | 51.4472 | 2.5381 |
@@ -2184,11 +2184,11 @@ blocking operation at the per-MiB costs above.
 ### Final measured results
 
 Release CLI (`rustc --release --locked --offline --features test262-cache
---bin ferroscript` through the wrapper), no debug assertions; CPU 3. Each call
+--bin offscript` through the wrapper), no debug assertions; CPU 3. Each call
 cell is **instructions / ns per call**, including the JS loop and export read.
 Five final repeats and three base repeats, zero-work subtraction, one million
-Ferro warmup calls (2,000 in the infinity control), 10 million Node warmups.
-Ferro windows are two million calls (200,000 interpreted), Node 50 million.
+Offscript warmup calls (2,000 in the infinity control), 10 million Node warmups.
+Offscript windows are two million calls (200,000 interpreted), Node 50 million.
 Node is always its normal optimizing engine, not an interpreter control.
 Call-window one-minute loads were approximately 0.8–1.6; no own build or check
 overlapped. Raw rows contain each load, input, counter and binary hash.
@@ -2253,7 +2253,7 @@ work is removed on cache hits. Three repeats, loads around 1.4–1.7.
 | Float64Array / wasm | 591.0 / 26.57 | 589.0 / 26.90 | 28.1 / 0.86 |
 
 These are per **write/read pair**, not per isolated load. Identical loops use
-8 MiB buffers, one million elements, 10 Ferro passes / 50 Node passes, and
+8 MiB buffers, one million elements, 10 Offscript passes / 50 Node passes, and
 zero-work subtraction. Five final / three reference repeats, loads about
 1.7–2.3. The two-instruction saving is the tail-call cleanup; the remaining
 external penalty is real. A fixed-period memory profile puts about 19% in
@@ -2592,7 +2592,7 @@ percentages must not be multiplied into a supposedly exact instruction ledger.
 The profile driver now preserves the measured driver's global names/warmup and
 timing code; deleting them changed the optimized caller's layout. The annotated
 caller and all four trusted adapter artifacts can be saved under target/ with
-`FERROSCRIPT_WASM_ADAPTER_DUMP`; author artifacts are never written by this hook.
+`OFFSCRIPT_WASM_ADAPTER_DUMP`; author artifacts are never written by this hook.
 
 Compilation has two separate improvements. Conservative reachability removes
 code generation of bodies that cannot execute, after eagerly validating the
@@ -3277,7 +3277,7 @@ The audit found these concrete requirements:
 
 * `src/shared_memory.rs::Cluster` owns one `SharedMemory`; `Block` is a
   16-byte-aligned subrange with a 16-byte length header. The accessor installed
-  in `ferroscript.shared.memory` addresses that cluster memory. In
+  in `offscript.shared.memory` addresses that cluster memory. In
   `vendor/jawsm/src/wasm.rs`, `SharedArrayBufferRecord` carries a block handle,
   base, fixed length, maximum and growable flag. Shared typed-array/DataView
   and Atomics paths reach that accessor. An independently created author
@@ -3463,7 +3463,7 @@ Node's `--no-turbo-inline-js-wasm-calls`. The default Node identity loop is
 14 instructions / 0.37 ns because it inlines the wrapper/body; the non-inlined
 control below is the fair boundary comparison.
 
-| Mode | Ferroscript instructions / ns | Node without wrapper inlining instructions / ns |
+| Mode | Offscript instructions / ns | Node without wrapper inlining instructions / ns |
 | --- | ---: | ---: |
 | native | 370.00 / 13.92 | 68.00 / 3.83 |
 | 2 | 368.00 / 13.81 | 67.71 / 3.82 |
@@ -3714,7 +3714,7 @@ proposal-only APIs. The [source-phase draft](https://tc39.es/proposal-source-pha
 specifies the abstract module-source inheritance implemented here. Node 24.16.0
 already has that inheritance. Its typed-function constructor needs
 `--experimental-wasm-type-reflection`; its `length` is 1, whereas these WPTs
-require 2 (Ferroscript follows the tests). JSPI needs Node's
+require 2 (Offscript follows the tests). JSPI needs Node's
 `--experimental-wasm-jspi` flag.
 
 ### First surface checkpoint
@@ -3832,7 +3832,7 @@ modules, globals, tables, WeakMaps and repeated exports. Each new author object
 costs one private 4-byte GC edge plus alignment; the JS wrapper/handler is lazy.
 
 A JavaScript object/string/BigInt internalized as anyref must *not* become an
-eqref merely because Ferroscript implements it with a GC struct. Reference
+eqref merely because Offscript implements it with a GC struct. Reference
 conversion instructions in author bodies are rewritten to two private, bounded
 host imports. A JS null maps to GC null; an integer in [-2^30, 2^30) except -0
 maps to i31; an opaque author wrapper unwraps to its author reference. Other JS
@@ -3970,7 +3970,7 @@ module-record implementation is added here (roughly 1–2 weeks).
 The three remaining HTML files require real browsing-context entry/incumbent
 settings, window.open navigation, nested frames and postMessage source identity.
 A headless realm is not a browsing context; fabricating these DOM results in the
-shim would not test Ferroscript. Their filenames and blocked assertions are
+shim would not test Offscript. Their filenames and blocked assertions are
 recorded separately from assertion failures. Constructor-realm HTML already
 runs through the real same-Store realm host and remains covered.
 
@@ -4115,7 +4115,7 @@ Final source `70d7d182`, receipt `target/web-assembly-round5/wpt-final/`. WPT sn
 
 **Total: 1262 passed, 55 failed; 3 source-phase setups failed, 3 browser HTML files omitted, no pending assertions or timeouts.** The core run excluding ESM remains 1,260/30. No counts are converted from failures to skips.
 
-The flagged Node 24 oracle is 21/0 for JSPI and 30/5 for ESM, with all source-phase drivers executing. Its five ESM failures are two live mutable-global assertions, two namespaceInstance assertions and v128 TDZ behavior. Node also reproduces the two contradictory old IDL parents. These results establish scope, not an excuse for Ferroscript gaps.
+The flagged Node 24 oracle is 21/0 for JSPI and 30/5 for ESM, with all source-phase drivers executing. Its five ESM failures are two live mutable-global assertions, two namespaceInstance assertions and v128 TDZ behavior. Node also reproduces the two contradictory old IDL parents. These results establish scope, not an excuse for Offscript gaps.
 
 | Remaining failing assertion | Reason |
 |---|---|
@@ -4189,7 +4189,7 @@ The production source at this checkpoint is `42372c0c`, rebased on main `d002345
 fetch/rebase found the branch up to date. The release reference was built at
 `d0023457`; the candidate was built at `42372c0c`, both with
 `scripts/agent-cargo.sh rustc --release --locked --offline --features
-test262-cache --bin ferroscript`. The test-profile builds retained the wrapper's default 4 GiB cap. The requested
+test262-cache --bin offscript`. The test-profile builds retained the wrapper's default 4 GiB cap. The requested
 release rustc command uses the wrapper's cargo passthrough inside the outer
 24 GiB scope. No memory-cap override or enlarged-cap retry was used. No Test262
 campaign ran.
@@ -4209,7 +4209,7 @@ campaign ran.
 
 The first library run exposed a stale ABI-version expectation; the corrected
 full rerun above is the final receipt. The js_regressions runner defaults to
-unoptimized only, so the second explicit `FERROSCRIPT_JS_VARIANTS=default` run
+unoptimized only, so the second explicit `OFFSCRIPT_JS_VARIANTS=default` run
 verifies the optimized variant separately. There was one brief accidental
 overlap while the CLI check was exiting and the optimized regression run
 started. It involved no timing samples; subsequent checks were serialized by

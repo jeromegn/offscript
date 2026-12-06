@@ -233,11 +233,11 @@
       1
      ],
      [
-      "<ferroscript::lazy::LazyOptions>::from_env",
+      "<offscript::lazy::LazyOptions>::from_env",
       1
      ],
      [
-      "core::ptr::drop_glue::<core::option::Option<ferroscript::dynamic::background::Queue>>",
+      "core::ptr::drop_glue::<core::option::Option<offscript::dynamic::background::Queue>>",
       1
      ]
     ]
@@ -289,7 +289,7 @@
     "samples": 1,
     "top_leaves": [
      [
-      "ferroscript::dynamic::link_script_unit_with_lazy::<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>",
+      "offscript::dynamic::link_script_unit_with_lazy::<offscript::host::Host, wasmtime::runtime::store::Store<offscript::host::Host>>",
       1
      ]
     ]

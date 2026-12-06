@@ -25,7 +25,7 @@ impl QuickJsBenchmark {
 }
 
 /// Writes the runner, module, and measurements beside baseline.js. Uses `qjs`
-/// from PATH unless FERROSCRIPT_QJS specifies an executable. Unlike Deno, the
+/// from PATH unless OFFSCRIPT_QJS specifies an executable. Unlike Deno, the
 /// QuickJS CLI has no permission sandbox; this runner is for trusted benchmarks.
 pub fn benchmark_quickjs(
     output: &Path,
@@ -39,11 +39,11 @@ pub fn benchmark_quickjs(
         options.calls_per_sample > 0,
         "QuickJS benchmark batch must be positive"
     );
-    let executable = std::env::var_os("FERROSCRIPT_QJS").unwrap_or_else(|| "qjs".into());
+    let executable = std::env::var_os("OFFSCRIPT_QJS").unwrap_or_else(|| "qjs".into());
     let help = Command::new(&executable)
         .arg("--help")
         .output()
-        .context("starting QuickJS; put qjs on PATH or set FERROSCRIPT_QJS")?;
+        .context("starting QuickJS; put qjs on PATH or set OFFSCRIPT_QJS")?;
     let help_text = String::from_utf8(help.stdout)?;
     let engine = help_text.lines().next().unwrap_or_default();
     ensure!(
@@ -57,7 +57,7 @@ pub fn benchmark_quickjs(
     let module = output.join("quickjs-source.mjs");
     fs::write(
         &module,
-        format!("{source}\nexport {{ {function} as __ferroscript_benchmark }};\n"),
+        format!("{source}\nexport {{ {function} as __offscript_benchmark }};\n"),
     )?;
     let runner = output.join("quickjs-bench.mjs");
     fs::write(&runner, include_str!("../scripts/quickjs-bench.mjs"))?;

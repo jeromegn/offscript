@@ -28,7 +28,7 @@ for mode in a.modes.split(','):
   if a.identity_control:
    if kind!='externref':raise ValueError('--identity-control requires --kinds externref')
    prelude='var e={f:function identityControl(x){return x}};var object={x:1};\nfunction work(n){var sum=0;for(var i=0;i<n;i++){'+expression+'}return '+result+'}\n'
-  for engine,exe in [('ferro',binary),('node',node)]:
+  for engine,exe in [('offscript',binary),('node',node)]:
    # Node's long window makes optimizing-worker/GC/startup subtraction noise
    # negligible, including beside the deliberately slower interpreter control.
    count=50000000 if engine=='node'else(200000 if mode=='inf'else a.tiered_iterations if mode=='2'else 2000000)
@@ -36,10 +36,10 @@ for mode in a.modes.split(','):
    files={}
    for n in [0,count]:
     f=out/f'{mode}-{kind}-{engine}-{n}.js';f.write_text(prelude+f'for(var w=0;w<{warm};w++)work(1000);performance.now();var start=performance.now();var answer=work({n});console.log("RESULT",answer,performance.now()-start);\n');files[n]=f
-   env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(out/'cache'))
-   for k in ['FERROSCRIPT_TIER_THRESHOLD','FERROSCRIPT_LAZY','FERROSCRIPT_PERF_MAP']:env.pop(k,None)
-   if mode!='native'and engine=='ferro':env['FERROSCRIPT_TIER_THRESHOLD']=mode
-   args=['run']if engine=='ferro'else(['--no-turbo-inline-js-wasm-calls']if a.node_no_inline else[]);tail=['--tiered']if engine=='ferro'and mode!='native'else[]
+   env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(out/'cache'))
+   for k in ['OFFSCRIPT_TIER_THRESHOLD','OFFSCRIPT_LAZY','OFFSCRIPT_PERF_MAP']:env.pop(k,None)
+   if mode!='native'and engine=='offscript':env['OFFSCRIPT_TIER_THRESHOLD']=mode
+   args=['run']if engine=='offscript'else(['--no-turbo-inline-js-wasm-calls']if a.node_no_inline else[]);tail=['--tiered']if engine=='offscript'and mode!='native'else[]
    for n,f in files.items():
     subprocess.run(['systemd-run','--user','--scope','-q','-p','MemoryMax=24G','-p','MemorySwapMax=0','--','timeout','180','taskset','-c',a.cpu,exe,*args,str(f),*tail],env=env,stdout=subprocess.DEVNULL,check=True)
    for repeat in range(a.runs):
@@ -56,6 +56,6 @@ for mode in a.modes.split(','):
 summary=[]
 for mode in a.modes.split(','):
  for kind in a.kinds.split(','):
-  for engine in ['ferro','node']:
+  for engine in ['offscript','node']:
    r=[x for x in rows if (x['mode'],x['kind'],x['engine'])==(mode,kind,engine)];summary.append(dict(mode=mode,kind=kind,engine=engine,instructions=statistics.median(x['instructions']for x in r),ns=None if a.instructions_only else statistics.median(x['ns']for x in r)))
 (out/'summary.json').write_text(json.dumps(summary,indent=2)+'\n');print(json.dumps(summary,indent=2))

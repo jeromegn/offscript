@@ -3,7 +3,7 @@
 #[path = "tier0/support.rs"]
 mod support;
 use anyhow::{Context, Result, ensure};
-use ferroscript::{
+use offscript::{
     JavascriptOptions, embedding,
     lazy::LazyOptions,
     units::{self, Variant},
@@ -12,7 +12,7 @@ use support::{Host, error, linker};
 use wasmtime::{Engine, Module, Store};
 
 fn main() -> Result<()> {
-    ferroscript::target::on_compiler_thread("tier0-steady", |_| run())
+    offscript::target::on_compiler_thread("tier0-steady", |_| run())
 }
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
@@ -30,8 +30,8 @@ fn run() -> Result<()> {
         }),
         None => anyhow::bail!("missing policy"),
     };
-    ferroscript::set_wat_text(false);
-    let mut config = ferroscript::runtime_config();
+    offscript::set_wat_text(false);
+    let mut config = offscript::runtime_config();
     config.gc_heap_initial_size(8 << 20);
     let engine = Engine::new(&config).map_err(error)?;
     let runtime = units::runtime(Variant::Script, Default::default())?;
@@ -54,7 +54,7 @@ fn run() -> Result<()> {
     host.state.enable_lazy_profiling(true);
     let mut store = Store::new(&engine, host);
     store.set_epoch_deadline(1);
-    ferroscript::configure_gc_heap(&mut store);
+    offscript::configure_gc_heap(&mut store);
     let (instance, unit) =
         units::instantiate(&mut store, &linker(&engine)?, &base, &module).map_err(error)?;
     embedding::enable_dynamic(&mut store, instance, Variant::Script, Default::default())?;

@@ -7,7 +7,7 @@
     "candidate": "f2e1c7c15c8926f898499f1619b85706890ae0f294c80bf2e597e2c7434a1bbb"
   },
   "full_gate": {
-    "command": "FERROSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline --test retained --test buffers --test modules --test cli --test benchmark",
+    "command": "OFFSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline --test retained --test buffers --test modules --test cli --test benchmark",
     "passed": true,
     "library_passed": 271,
     "library_ignored": 15,

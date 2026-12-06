@@ -28,19 +28,19 @@ pub fn generate_module() -> WatModule {
         // cell, order its registration count). The host drops the
         // sentinel's data when the collector sweeps it and queues the id; pop
         // returns a queued id or -1. collect runs a collection.
-        #[import("ferroscript:weak", "sentinel")]
+        #[import("offscript:weak", "sentinel")]
         fn fs_weak_sentinel(kind: i32, id: f64, order: f64) -> anyref;
 
-        #[import("ferroscript:weak", "publish")]
+        #[import("offscript:weak", "publish")]
         fn fs_weak_publish(table: anyref, slots: anyref, collection: anyref, empty: anyref);
 
-        #[import("ferroscript:weak", "pop_slot")]
+        #[import("offscript:weak", "pop_slot")]
         fn fs_weak_pop_slot() -> i32;
 
-        #[import("ferroscript:weak", "pop_cell")]
+        #[import("offscript:weak", "pop_cell")]
         fn fs_weak_pop_cell(kind: i32) -> f64;
 
-        #[import("ferroscript:weak", "collect")]
+        #[import("offscript:weak", "collect")]
         fn fs_weak_collect();
 
         // Function.prototype.toString for source-defined functions. The host
@@ -49,7 +49,7 @@ pub fn generate_module() -> WatModule {
         // `count` units of that script, starting at unit `start`, to
         // `destination` as UTF-16 and returns the number copied; any other
         // result means the host cannot supply the text.
-        #[import("ferroscript:js", "script_source")]
+        #[import("offscript:js", "script_source")]
         fn host_script_source(id_low: i32, id_high: i32, length: i32, start: i32, destination: i32, count: i32) -> i32;
 
         // Error stacks (docs/error-stack.md). stack_capture walks the Wasm
@@ -65,10 +65,10 @@ pub fn generate_module() -> WatModule {
         // `destination`, at most `capacity` units, one `\n    at ...` line a
         // frame, and returns the number of units, 0 for a handle it does not
         // know. A host without frames returns -1 and 0.
-        #[import("ferroscript:js", "stack_capture")]
+        #[import("offscript:js", "stack_capture")]
         fn host_stack_capture(limit: i32, skip: i32, interpreted: i32, count: i32) -> i32;
 
-        #[import("ferroscript:js", "stack_format")]
+        #[import("offscript:js", "stack_format")]
         fn host_stack_format(chain: i32, destination: i32, capacity: i32) -> i32;
 
         #[export("memory")]
@@ -1019,7 +1019,7 @@ pub fn generate_module() -> WatModule {
         static mut fs_console_log_index: i32 = 0;
         static mut fs_console_indent: i32 = 0;
         static mut data_offsets_offset: i32 = 0;
-        // Ferroscript replaces these constants when lookup acceleration is on.
+        // Offscript replaces these constants when lookup acceleration is on.
         // Slot caches contain indices only: every hit rechecks the live entry.
         // Once an indexed property appears on an intrinsic array prototype,
         // holes take the general prototype-aware path for the instance lifetime.
@@ -1063,12 +1063,12 @@ pub fn generate_module() -> WatModule {
         // way): for an object-backed entry the global object's own property,
         // read and written without a lookup; null for a lexical one. An entry
         // whose name and epoch match is current. Replacement, deletion and realm
-        // switches change the epoch. Ferroscript shares this array
+        // switches change the epoch. Offscript shares this array
         // across realms and clears its disposable entries at GC.
         static mut fs_global_read_properties: Nullable<PropertyEntriesArray> = null;
         // Names of a separately compiled script unit (docs/runtime-split.md):
         // its sorted offset/length table, its hash index and its first data
-        // offset. A whole module keeps these zero and Ferroscript folds them.
+        // offset. A whole module keeps these zero and Offscript folds them.
         static fs_unit_names: i32 = 0;
         static fs_unit_data_start: i32 = 0;
         static fs_unit_index_offset: i32 = 0;
@@ -1207,7 +1207,7 @@ pub fn generate_module() -> WatModule {
         // never runs inside the job that found a target dead.
         static mut fs_finalization_poll: Nullable<Function> = null;
         // Jobs one drain may run before it throws (0 or less: no limit). The
-        // host sets it with the ferroscript.microtask_budget export; this
+        // host sets it with the offscript.microtask_budget export; this
         // default guards test harnesses against runaway job loops.
         static mut fs_microtask_budget: i32 = 100000;
         // Recursion guard (docs/stack-overflow.md). fs_call_budget is how many
@@ -1215,7 +1215,7 @@ pub fn generate_module() -> WatModule {
         // RangeError; every call takes one and gives it back on every exit,
         // including exceptions, which fs_call_explicit already handles to
         // restore the execution context. fs_call_limit is the configured
-        // depth, set with the ferroscript.max_call_depth export.
+        // depth, set with the offscript.max_call_depth export.
         static mut fs_call_budget: i32 = 1000;
         static mut fs_call_limit: i32 = 1000;
         // Promise protector (docs/async-performance.md): 1 while the pinned
@@ -5496,7 +5496,7 @@ pub fn generate_module() -> WatModule {
         }
 
         // Local time (docs/date-local-time.md). The host's time zone is
-        // asked through the `ferroscript:js` local-time imports, which
+        // asked through the `offscript:js` local-time imports, which
         // src/javascript.rs puts behind these stubs: the offset in effect
         // at an instant and the instants where that offset began and ends
         // (milliseconds; a host without zone data answers 0 and an
@@ -14026,7 +14026,7 @@ pub fn generate_module() -> WatModule {
         }
         // Free the runs of the LinearBytes the collector found dead: their
         // sentinels' kind is -1 and their id the first page times 2^17 plus
-        // the page count (docs/host-contract.md, `ferroscript:weak`).
+        // the page count (docs/host-contract.md, `offscript:weak`).
         // A host that discarded the run's pages (so they are zero and not
         // resident) adds 2^40 to the id.
         fn fs_linear_reclaim() {
@@ -19462,7 +19462,7 @@ pub fn generate_module() -> WatModule {
         // program runs, or while no call is active. The default of 1,000 fits
         // the 2 MiB stack of runtime_config(); a host with a smaller stack
         // should lower it (see docs/stack-overflow.md).
-        #[export("ferroscript.max_call_depth")]
+        #[export("offscript.max_call_depth")]
         fn fs_set_max_call_depth(limit: i32) {
             let depth: i32 = fs_call_limit - fs_call_budget;
             let mut next: i32 = limit;
@@ -19486,7 +19486,7 @@ pub fn generate_module() -> WatModule {
         // Host API: the most jobs one microtask checkpoint may run before
         // it throws "Microtask budget exceeded"; 0 or less removes the limit.
         // Call before the program runs or between checkpoints.
-        #[export("ferroscript.microtask_budget")]
+        #[export("offscript.microtask_budget")]
         fn fs_set_microtask_budget(budget: i32) {
             fs_microtask_budget = budget;
         }
@@ -22336,7 +22336,7 @@ pub fn generate_module() -> WatModule {
         // bodies; reaching one means the analysis was wrong, so say so
         // instead of trapping on the empty placeholder memory.
         fn fs_regex_engine_missing() {
-            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("RegExp engine not linked; this is a Ferroscript bug")));
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("RegExp engine not linked; this is an Offscript bug")));
         }
         #[export("fs-regex:fs_regex_input")]
         fn fs_regex_engine_input(units: i32) -> i32 { fs_regex_engine_missing(); return 0; }
@@ -22367,7 +22367,7 @@ pub fn generate_module() -> WatModule {
         // reachability analysis was wrong, so say so instead of trapping on
         // the empty placeholder memory.
         fn fs_norm_engine_missing() {
-            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Unicode normalizer not linked; this is a Ferroscript bug")));
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Unicode normalizer not linked; this is an Offscript bug")));
         }
         #[export("fs-norm:fs_norm_input")]
         fn fs_norm_engine_input(units: i32) -> i32 { fs_norm_engine_missing(); return 0; }
@@ -56528,10 +56528,10 @@ pub fn generate_module() -> WatModule {
             let bytes: StringBytes=[0;n]; fs_web_form_write(bytes,0,text,1,0); return fs_web_form_part(list,bytes,0,n);
         }
         fn fs_web_form_boundary() -> String {
-            let out: StringBytes=[0;47]; fs_string_write(out,0,create_string_from_array("----ferroscript-"),0,15); let i: i32=15; let left: i32=0; let random: f64=0.0;
-            while i<47 { if left==0 { let draw: f64=fs_web_blob_random()*4503599627370496.0; random=floor!(draw); left=13; } let quotient: f64=random/16.0; let next: f64=floor!(quotient); let digit: i32=(random-next*16.0) as i32; random=next; left-=1;
+            let out: StringBytes=[0;46]; fs_string_write(out,0,create_string_from_array("----offscript-"),0,14); let i: i32=14; let left: i32=0; let random: f64=0.0;
+            while i<46 { if left==0 { let draw: f64=fs_web_blob_random()*4503599627370496.0; random=floor!(draw); left=13; } let quotient: f64=random/16.0; let next: f64=floor!(quotient); let digit: i32=(random-next*16.0) as i32; random=next; left-=1;
                 let c: i32=48+digit; if digit>=10 { c=87+digit; } out[i]=c; i+=1;
-            } return fs_string_wrap(out,47,1);
+            } return fs_string_wrap(out,46,1);
         }
         fn fs_web_form_encode(value: anyref) -> anyref {
             let r: AnyrefArray=fs_web_form_record(value); let entries: Array=r[0] as Array; let boundary: String=fs_web_form_boundary();
@@ -58689,7 +58689,7 @@ pub fn generate_module() -> WatModule {
             let r: AnyrefArray=value as AnyrefArray; let offsets: I32Array=r[1] as I32Array; let s: String=r[0] as String;
             if offsets[14]>=0 { return fs_string_substring(s,0,offsets[14]-1); } return s;
         }
-        #[import("ferroscript:fetch", "integrity")]
+        #[import("offscript:fetch", "integrity")]
         fn fs_web_fetch_integrity_host(metadata: anyref, parts: anyref, count: i32, size: f64) -> i32;
         fn fs_web_fetch_integrity(metadata: String, blob: anyref) {
             let n: i32=fs_codec_encoded_length(metadata); let text: ArrayBufferBytes=[0;n]; fs_codec_encode(metadata,text,0,n);
@@ -58734,7 +58734,7 @@ pub fn generate_module() -> WatModule {
             }
             let result: Array=create_array(5); fs_create_array_data_property(result,0,blob); fs_create_array_data_property(result,1,type_value); let final_record: AnyrefArray=fs_web_blob_record(blob); fs_create_array_data_property(result,2,ToString(final_record[1])); fs_create_array_data_property(result,3,content_range); fs_create_array_data_property(result,4,new_number(status as f64)); return result;
         }
-        fn fs_web_fetch_agent() -> anyref { return create_string_from_array("Ferroscript"); }
+        fn fs_web_fetch_agent() -> anyref { return create_string_from_array("Offscript"); }
         fn fs_web_fetch_bad_port(value: anyref) -> i32 {
             let r: AnyrefArray=value as AnyrefArray; let port: String=fs_web_url_component(r,4); if port.length==0 { return 0; } let n: i32=ToInt32(port);
             return n==1||n==7||n==9||n==11||n==13||n==15||n==17||n==19||n==20||n==21||n==22||n==23||n==25||n==37||n==42||n==43||n==53||n==69||n==77||n==79||n==87||n==95||n==101||n==102||n==103||n==104||n==109||n==110||n==111||n==113||n==115||n==117||n==119||n==123||n==135||n==137||n==139||n==143||n==161||n==179||n==389||n==427||n==465||n==512||n==513||n==514||n==515||n==526||n==530||n==531||n==532||n==540||n==548||n==554||n==556||n==563||n==587||n==601||n==636||n==989||n==990||n==993||n==995||n==1719||n==1720||n==1723||n==2049||n==3659||n==4045||n==5060||n==5061||n==6000||n==6566||(n>=6665&&n<=6669)||n==6697||n==10080;
@@ -58905,9 +58905,9 @@ pub fn generate_module() -> WatModule {
 
         // Compression Standard. Host contexts are opaque GC-owned externrefs;
         // native wrappers and all byte/view validation live in this runtime.
-        #[import("ferroscript:compression", "create")]
+        #[import("offscript:compression", "create")]
         fn fs_web_compression_host_create(format: i32, mode: i32) -> anyref;
-        #[import("ferroscript:compression", "process")]
+        #[import("offscript:compression", "process")]
         fn fs_web_compression_host_process(op: i32, handle: anyref, bytes: anyref, offset: i32, length: i32, result: i32) -> anyref;
         static mut fs_web_compression_initializer: anyref = null;
         static mut fs_web_compression_dispatch: anyref = null;
@@ -59736,7 +59736,7 @@ pub const EXTERNAL_ACCESSORS: [(&str, &str); 8] = [
 ];
 
 /// The table itself is declared with the code tables, by the module that
-/// owns these functions (Ferroscript's `function_tables::lower`).
+/// owns these functions (Offscript's `function_tables::lower`).
 fn add_external_accessors(module: &mut WatModule) {
     use tarnik_ast::WatInstruction as W;
     for (position, (name, signature)) in EXTERNAL_ACCESSORS.iter().enumerate() {

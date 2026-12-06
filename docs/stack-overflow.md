@@ -50,9 +50,9 @@ so nothing is live after it, brought that to 9.
 
 ## The limit
 
-The host sets it with the `ferroscript.max_call_depth` export, like
-`ferroscript.microtask_budget`: `set_max_call_depth(store, runtime, n)`,
-`RunOptions::max_call_depth`, `ferroscript run --max-call-depth N`. `n` is how
+The host sets it with the `offscript.max_call_depth` export, like
+`offscript.microtask_budget`: `set_max_call_depth(store, runtime, n)`,
+`RunOptions::max_call_depth`, `offscript run --max-call-depth N`. `n` is how
 many calls may nest (a function, getter, callback or built-in invoked from
 compiled or runtime code counts one); the call after that throws. 0 removes the
 limit and leaves only Wasmtime's own. Call it before the program runs, or while
@@ -130,8 +130,8 @@ stacks with it.
 | --- | --- | --- |
 | CLI main thread: `run`, `repl`, `compare`, `test262 run` and `test262 batch` (the Test262 workers are processes, each running this), benchmark and stateful runs | `with_guest_stack` in `src/main.rs`: 16 MiB | was the process's `ulimit -s` |
 | `js`, `profile`, `navier`, `wasm-bench` binaries | `with_guest_stack` in their `main` | same |
-| HTTP guest threads, `ferroscript-http-N` (`src/http/server.rs`) | `guest_thread_builder()`: 16 MiB | **was 2 MiB**: a runaway handler could take the server down |
-| Tokio workers and blocking pool of `serve` and `ferroscript-http`, which compile modules and start the guest threads | `thread_stack_size`: 16 MiB | was 2 MiB |
+| HTTP guest threads, `offscript-http-N` (`src/http/server.rs`) | `guest_thread_builder()`: 16 MiB | **was 2 MiB**: a runaway handler could take the server down |
+| Tokio workers and blocking pool of `serve` and `offscript-http`, which compile modules and start the guest threads | `thread_stack_size`: 16 MiB | was 2 MiB |
 | Test262 agent threads (`src/test262_agents.rs`) | `guest_thread_builder()`: 16 MiB | already 16 MiB |
 | Compiler threads (`lib.rs`, `backend.rs`, `units.rs`, `dynamic.rs`, `repl.rs`, `modules.rs`, `module_bundle.rs`, `http/guest.rs`, ...) | 16 MiB, literal | they compile; they do not run guest code |
 | `tests/js_regressions.rs` worker threads, which run every script in `tests/js` | `guest_thread_builder()`: 16 MiB | was 2 MiB |

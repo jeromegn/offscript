@@ -56,15 +56,15 @@ pub(crate) struct Spec {
 }
 
 /// The embedder's limits on the RegExp engine, in bytes: its heap budget
-/// and its backtrack stack (`FERROSCRIPT_REGEX_MEMORY_LIMIT`,
-/// `FERROSCRIPT_REGEX_BACKTRACK_LIMIT`; 0 or unset keeps the engine's
+/// and its backtrack stack (`OFFSCRIPT_REGEX_MEMORY_LIMIT`,
+/// `OFFSCRIPT_REGEX_BACKTRACK_LIMIT`; 0 or unset keeps the engine's
 /// defaults of 1 GiB and 64 MiB). A host that loads the engine on first use
 /// passes them to its `fs_regex_set_limits` export.
 pub(crate) fn embedder_limits() -> Option<(u32, u32)> {
     static LIMITS: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
     *LIMITS.get_or_init(|| {
         let read = |name: &str| std::env::var(name).ok().and_then(|value| value.trim().parse::<u32>().ok()).unwrap_or(0);
-        let limits = (read("FERROSCRIPT_REGEX_MEMORY_LIMIT"), read("FERROSCRIPT_REGEX_BACKTRACK_LIMIT"));
+        let limits = (read("OFFSCRIPT_REGEX_MEMORY_LIMIT"), read("OFFSCRIPT_REGEX_BACKTRACK_LIMIT"));
         (limits != (0, 0)).then_some(limits)
     })
 }
@@ -91,7 +91,7 @@ pub(crate) static NORMALIZER: Spec = Spec {
     host: None,
 };
 
-/// The Temporal engine; its imports are the runtime's `ferroscript:temporal`
+/// The Temporal engine; its imports are the runtime's `offscript:temporal`
 /// host imports.
 pub(crate) static TEMPORAL: Spec = Spec {
     name: "Temporal",
@@ -104,7 +104,7 @@ pub(crate) static TEMPORAL: Spec = Spec {
     host: Some(crate::temporal::link_host),
 };
 
-/// The ECMA-402 engine; its imports are the runtime's `ferroscript:intl`
+/// The ECMA-402 engine; its imports are the runtime's `offscript:intl`
 /// host imports.
 pub(crate) static INTL: Spec = Spec {
     name: "Intl",
@@ -134,7 +134,7 @@ impl Spec {
 }
 
 /// The engines a runtime can declare, in link order. An engine's index here
-/// is its number in `ferroscript:engines` `load` (docs/lazy-engines.md).
+/// is its number in `offscript:engines` `load` (docs/lazy-engines.md).
 pub(crate) static ENGINES: [&Spec; 4] = [&REGEX, &NORMALIZER, &TEMPORAL, &INTL];
 
 /// Whether an export of a generated runtime is an engine's placeholder

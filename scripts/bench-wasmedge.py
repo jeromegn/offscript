@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pinned WasmEdge C-API comparison; no change to Ferroscript's default engine."""
+"""Pinned WasmEdge C-API comparison; no change to Offscript's default engine."""
 import argparse
 import hashlib
 import json

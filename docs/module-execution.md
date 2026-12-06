@@ -103,7 +103,7 @@ class value and let a function reading the outer binding bypass its TDZ.
 The analysis now counts these implicit inner bindings too, excluding their
 names from the per-module constant cache. The regression initializes a static
 field with the inner name, calls an outer reader during initialization
-(ReferenceError), and checks identity after initialization. Node and Ferro
+(ReferenceError), and checks identity after initialization. Node and Offscript
 previously printed `ReferenceError true` and `bad true` for the reproducer.
 
 A second fix (`1ac1a773`) excludes `var` declarations. A single initializer
@@ -143,7 +143,7 @@ column records the earlier measurements (load average 5–15).
 The final selection ran on `1ac1a773`, before the requested upstream merge.
 The Acorn and VDOM input bytes match the earlier drivers exactly. The release
 CLI was built through `scripts/agent-cargo.sh rustc --release --locked --offline
---features test262-cache --target-dir target-release --bin ferroscript`, holding
+--features test262-cache --target-dir target-release --bin offscript`, holding
 a host-wide build slot and a 4 GiB build scope. (`agent-cargo.sh build` fixes
 `--profile test262`; its `rustc` passthrough permits the release profile.) No
 `CARGO_TARGET_DIR` or `RUSTC_WRAPPER` override was used. Each benchmark command

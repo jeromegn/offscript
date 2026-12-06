@@ -2,7 +2,7 @@
 #[path = "tier0/support.rs"]
 mod support;
 use anyhow::{Result, ensure};
-use ferroscript::{
+use offscript::{
     embedding,
     lazy::LazyOptions,
     units::{self, Variant},
@@ -24,7 +24,7 @@ fn command(store: &mut Store<Host>, source: &str) -> Result<wasmtime::Func> {
     embedding::link_script_unit(store, &unit, &module)
 }
 fn main() -> Result<()> {
-    ferroscript::target::on_compiler_thread("page-tiers", |_| run())
+    offscript::target::on_compiler_thread("page-tiers", |_| run())
 }
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
@@ -50,7 +50,7 @@ fn run() -> Result<()> {
     } else {
         Variant::Browser
     };
-    let engine = Engine::new(&ferroscript::runtime_config()).map_err(error)?;
+    let engine = Engine::new(&offscript::runtime_config()).map_err(error)?;
     let (module, linker) = runtime(&engine, variant)?;
     let pmu = Instructions::open()?;
     for mode in ["inf", "bg10000", "bg1000", "sync", "native", "managed"] {
@@ -67,7 +67,7 @@ fn run() -> Result<()> {
             }
             let mut store = Store::new(&engine, Host::default());
             store.set_epoch_deadline(1);
-            ferroscript::configure_gc_heap(&mut store);
+            offscript::configure_gc_heap(&mut store);
             let rt = linker.instantiate(&mut store, &module).map_err(error)?;
             embedding::enable_dynamic(&mut store, rt, variant, Default::default())?;
             store.data_mut().state.enable_lazy_profiling(true);

@@ -87,16 +87,16 @@ establish lower total memory.
 All commands ran in the fresh `recovery-data-literals` worktree with:
 
 ```sh
-export FERROSCRIPT_AGENT_BUILD_SLOTS=1 CARGO_BUILD_JOBS=2
-export FERROSCRIPT_AGENT_UNIT_SLOTS=1 RUST_TEST_THREADS=2
-export FERROSCRIPT_AGENT_TEST_SLOTS=1 FERROSCRIPT_AGENT_TEST_JOBS=2
-export FERROSCRIPT_AGENT_TEST_MEMORY_MAX=4G
+export OFFSCRIPT_AGENT_BUILD_SLOTS=1 CARGO_BUILD_JOBS=2
+export OFFSCRIPT_AGENT_UNIT_SLOTS=1 RUST_TEST_THREADS=2
+export OFFSCRIPT_AGENT_TEST_SLOTS=1 OFFSCRIPT_AGENT_TEST_JOBS=2
+export OFFSCRIPT_AGENT_TEST_MEMORY_MAX=4G
 ```
 
 ```sh
 scripts/agent-cargo.sh test --lib -- literals
 scripts/agent-cargo.sh test --lib -- value_names
-FERROSCRIPT_JS_VARIANTS=default,unoptimized FERROSCRIPT_JS_THREADS=2 \
+OFFSCRIPT_JS_VARIANTS=default,unoptimized OFFSCRIPT_JS_THREADS=2 \
   scripts/agent-cargo.sh test --test js_regressions -- data-literals json
 scripts/agent-cargo.sh test --test repl
 scripts/agents.py check --path . --base test262/trunk
@@ -223,14 +223,14 @@ keys shrink it (`lit-table` 993,283 to 666,254).
 Correctness, at `1ac12aa9` (test262 profile, four or fewer test threads):
 `scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline
 --test retained --test buffers --test modules --test cli --test benchmark`
-with `FERROSCRIPT_JS_VARIANTS=default,unoptimized` passed: 244 library
+with `OFFSCRIPT_JS_VARIANTS=default,unoptimized` passed: 244 library
 tests plus 16 run alone (14 ignored), 512 JavaScript cases, and 9, 6, 5,
 20, 12 and 4 in the other binaries. Test262 in the shipping configuration
-(`FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`), every one of the 91,698 variants:
+(`OFFSCRIPT_AGENT_TEST_OPTIMIZED=1`), every one of the 91,698 variants:
 91,595 pass, 87 runtime failures, 8 crashes, 8 unsupported, each status
 the same as trunk's ledger (`trunk-status.json` at `0a558233`); the same
-run at the `a72f8830` base matched too. With `FERROSCRIPT_LAZY=1
-FERROSCRIPT_LAZY_STATS=1` over `language`, `built-ins/JSON` and
+run at the `a72f8830` base matched too. With `OFFSCRIPT_LAZY=1
+OFFSCRIPT_LAZY_STATS=1` over `language`, `built-ins/JSON` and
 `built-ins/RegExp/property-escapes` (whose generated tests build large
 literal arrays), 45,148 variants: 45,091 pass and every status matches the
 ledger; 1,291 of 1,297 batch processes deferred functions and 51,756

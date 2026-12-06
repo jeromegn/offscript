@@ -193,7 +193,7 @@ The JS regressions passed (908), the library tests passed (707, 36 ignored) and 
 | 2 | 1,816 | 132,396 | 9,672 | 0 |
 | inf | 1,816 | 26,807,829 | 0 | 0 |
 
-The gate used the supplied `main-6d1fe0b8-ferroscript` binary. Changes below are relative to that reference.
+The gate used the supplied `main-6d1fe0b8-offscript` binary. Changes below are relative to that reference.
 
 | Zoo | Run instructions | Score | Compile CPU time | Wasm size | Byte-identical Wasm |
 |---|---:|---:|---:|---:|---|
@@ -233,7 +233,7 @@ Richards is the clearest application case. One checked run reads a property-back
 
 The baseline is `f9b90700`. Each row subtracts an otherwise identical zero-iteration launch from one checked workload iteration. Handlebars runs all 300 renders in that iteration. Acorn parses the full jQuery input. The separate jQuery row executes the library. The digest is computed once and is included. The treatment matters for app-templating, where the digest itself reads `Math` 828,306 times.
 
-The census parsed each classic script with Acorn, resolved identifier references with eslint-scope, instrumented the expression at each global reference and executed the transformed source in Ferroscript. It retained the callee reference, made ASI boundaries explicit and counted missing-name `typeof` at the unary expression. It also instrumented the actual salt-zero indirectly evaluated jQuery source and the template bodies generated through `Function` in Handlebars. Per-name counters and output digests agreed between interpreter-only and eager execution in all 33 workloads. Uninstrumented source supplied the PMU counts. Member calls such as `Math.imul(x,y)` count as one read of the global binding. Bare calls and constructors are grouped in the calls columns. Compound assignment counts a read and a write. Constants here are reads of `undefined`, `Infinity` and `NaN`, which may fold to literals. Declaration initializers are counted separately from subsequent writes.
+The census parsed each classic script with Acorn, resolved identifier references with eslint-scope, instrumented the expression at each global reference and executed the transformed source in Offscript. It retained the callee reference, made ASI boundaries explicit and counted missing-name `typeof` at the unary expression. It also instrumented the actual salt-zero indirectly evaluated jQuery source and the template bodies generated through `Function` in Handlebars. Per-name counters and output digests agreed between interpreter-only and eager execution in all 33 workloads. Uninstrumented source supplied the PMU counts. Member calls such as `Math.imul(x,y)` count as one read of the global binding. Bare calls and constructors are grouped in the calls columns. Compound assignment counts a read and a write. Constants here are reads of `undefined`, `Infinity` and `NaN`, which may fold to literals. Declaration initializers are counted separately from subsequent writes.
 
 The percentage columns **estimate marginal global-binding instructions** in a warm-cache CLI run. For each workload and tier, multiply each kind's count by a matched global-minus-local instruction cost, then divide by the measured user instructions for that workload minus its control. A call contributes only the lookup, since the cost of entering and executing the function also exists with a local callee. Constants contribute zero. The CLI already used native per-name records on this revision. The measured CLI plain read costs are 77 in tier 0 and 10 in eager or warm promoted code. Plain writes are 318, 49 and 212 respectively. The promoted interval shows the result of pricing all operations at the warmed native rate and at the interpreter rate with the actual mixed-run denominator. It describes sensitivity to when installation happened. These are workload estimates, since a source reference may fold, get hoisted or miss a cache. A separate direct Browser profile below measures the linked-script path, which was substantially more expensive.
 
@@ -576,7 +576,7 @@ For one checked iteration, the unweighted geometric-mean eager instruction reduc
 
 ## Whole-program Zoo gate and correctness
 
-The gate compares with the requested `main-500fd353-ferroscript`. It uses separately compiled whole programs. The page measurements above exercise the independently linked script path used by an embedder. All six Zoo workloads passed all limits.
+The gate compares with the requested `main-500fd353-offscript`. It uses separately compiled whole programs. The page measurements above exercise the independently linked script path used by an embedder. All six Zoo workloads passed all limits.
 
 | Zoo | Run instructions | Score | Compile time | Wasm bytes | Byte-identical to main |
 |---|---:|---:|---:|---:|---|
@@ -597,7 +597,7 @@ For a tier-0 plain write the 56 instructions in reference resolution and 82 in t
 
 ## Reproduction material
 
-The checked-in Browser driver in `examples/page_tiers.rs` runs the original empty, store and identity controls. Build it with `scripts/agent-cargo.sh build --example page_tiers`. For example, `FERROSCRIPT_TIER_CPUS=12 timeout 240 taskset -c 14 target/test262/examples/page_tiers child all` runs each promotion policy. The isolated access probes used its runtime initialization, including `page_init`, real realm entry and the normal script compilation and linking entry points. The following object-valued body measures a plain global read.
+The checked-in Browser driver in `examples/page_tiers.rs` runs the original empty, store and identity controls. Build it with `scripts/agent-cargo.sh build --example page_tiers`. For example, `OFFSCRIPT_TIER_CPUS=12 timeout 240 taskset -c 14 target/test262/examples/page_tiers child all` runs each promotion policy. The isolated access probes used its runtime initialization, including `page_init`, real realm entry and the normal script compilation and linking entry points. The following object-valued body measures a plain global read.
 
 ```js
 var ObjG = {mark: 3};

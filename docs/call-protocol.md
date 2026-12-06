@@ -12,7 +12,7 @@ calls such functions directly.
 Measured with `perf stat -e instructions:u` on fixed-iteration loops (an empty
 loop subtracted), whole-module compiles at `3662c9d`, and attributed with
 `perf record -e instructions:u` sampling on JIT code (Wasmtime perf map,
-`FERROSCRIPT_PERF_MAP=1`):
+`OFFSCRIPT_PERF_MAP=1`):
 
 | Component | Instructions |
 | --- | ---: |
@@ -147,7 +147,7 @@ try region:
   each resumption is a call that saves anew, generator and async frames.
   Within a frame the budget only changes during calls, which give back what
   they took on normal return, so the value at entry is the value at every try.
-  The host's entry points (`wasi:cli/run`, `ferroscript.setup`, units'
+  The host's entry points (`wasi:cli/run`, `offscript.setup`, units'
   entries, and the other exports that run guest code) get a handler that does
   the same and rethrows to the host.
 - A body is marked only if it can count: nothing calls it directly (that

@@ -6712,7 +6712,7 @@
     }
   ],
   "binaries": {
-    "target/tier0-eval/session2-baseline-ferroscript": {
+    "target/tier0-eval/session2-baseline-offscript": {
       "bytes": 104267488,
       "sha256": "f12d2c128a95b9f59774d45a113e8f92c313660cd4dc5c37c3c4c5d8ba2a258b"
     },
@@ -6720,7 +6720,7 @@
       "bytes": 77288568,
       "sha256": "d65c9299b1a08a52ef94f16c3fd045ed7d5b5544d506bb1bb2d97e5a40ead8a5"
     },
-    "target/tier0-eval/session2-candidate-ferroscript": {
+    "target/tier0-eval/session2-candidate-offscript": {
       "bytes": 104305680,
       "sha256": "9dbf9cd92c627b5e91d05fa2d4bbc723c0351bdce7e7542327c3b6f04ab4072b"
     },
@@ -6976,7 +6976,7 @@
         "key": [
           "built-ins/Function/internals/Construct/derived-return-val-realm.js",
           "sloppy",
-          "ferro"
+          "offscript"
         ],
         "status": "runtime-failure",
         "outcome": {
@@ -6993,7 +6993,7 @@
         "key": [
           "built-ins/Function/internals/Construct/derived-return-val-realm.js",
           "strict",
-          "ferro"
+          "offscript"
         ],
         "status": "runtime-failure",
         "outcome": {
@@ -7010,7 +7010,7 @@
         "key": [
           "built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js",
           "sloppy",
-          "ferro"
+          "offscript"
         ],
         "status": "runtime-failure",
         "outcome": {
@@ -7027,7 +7027,7 @@
         "key": [
           "built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js",
           "strict",
-          "ferro"
+          "offscript"
         ],
         "status": "runtime-failure",
         "outcome": {
@@ -7044,7 +7044,7 @@
         "key": [
           "language/eval-code/direct/new.target-arrow.js",
           "sloppy",
-          "ferro"
+          "offscript"
         ],
         "status": "runtime-failure",
         "outcome": {
@@ -7061,7 +7061,7 @@
         "key": [
           "language/eval-code/direct/new.target-arrow.js",
           "strict",
-          "ferro"
+          "offscript"
         ],
         "status": "runtime-failure",
         "outcome": {
@@ -7078,7 +7078,7 @@
         "key": [
           "language/eval-code/direct/super-call-arrow.js",
           "sloppy",
-          "ferro"
+          "offscript"
         ],
         "status": "runtime-failure",
         "outcome": {
@@ -7095,7 +7095,7 @@
         "key": [
           "language/eval-code/direct/super-call-arrow.js",
           "strict",
-          "ferro"
+          "offscript"
         ],
         "status": "runtime-failure",
         "outcome": {
@@ -7112,7 +7112,7 @@
         "key": [
           "language/expressions/call/tco-non-eval-function-dynamic.js",
           "sloppy",
-          "ferro"
+          "offscript"
         ],
         "status": "runtime-failure",
         "outcome": {
@@ -7129,7 +7129,7 @@
         "key": [
           "language/expressions/call/tco-non-eval-function.js",
           "sloppy",
-          "ferro"
+          "offscript"
         ],
         "status": "runtime-failure",
         "outcome": {
@@ -7146,7 +7146,7 @@
         "key": [
           "language/expressions/call/tco-non-eval-global.js",
           "sloppy",
-          "ferro"
+          "offscript"
         ],
         "status": "runtime-failure",
         "outcome": {
@@ -7163,7 +7163,7 @@
         "key": [
           "language/expressions/call/tco-non-eval-with.js",
           "sloppy",
-          "ferro"
+          "offscript"
         ],
         "status": "runtime-failure",
         "outcome": {
@@ -7403,7 +7403,7 @@
         },
         {
           "self_percent": 5.02,
-          "symbol": "ferroscript::dynamic::utf16_string"
+          "symbol": "offscript::dynamic::utf16_string"
         },
         {
           "self_percent": 4.7,
@@ -7467,7 +7467,7 @@
         },
         {
           "self_percent": 1.65,
-          "symbol": "<wasmtime::runtime::instance::Instance>::get_global::<&mut wasmtime::runtime::func::Caller<ferroscript::host::Host>>"
+          "symbol": "<wasmtime::runtime::instance::Instance>::get_global::<&mut wasmtime::runtime::func::Caller<offscript::host::Host>>"
         },
         {
           "self_percent": 1.59,
@@ -7475,7 +7475,7 @@
         },
         {
           "self_percent": 1.54,
-          "symbol": "<wasmtime::runtime::instance::Instance>::get_export::<&mut wasmtime::runtime::func::Caller<ferroscript::host::Host>>"
+          "symbol": "<wasmtime::runtime::instance::Instance>::get_export::<&mut wasmtime::runtime::func::Caller<offscript::host::Host>>"
         },
         {
           "self_percent": 1.3,
@@ -7495,7 +7495,7 @@
         },
         {
           "self_percent": 1.14,
-          "symbol": "ferroscript::dynamic::compile::<ferroscript::host::Host>"
+          "symbol": "offscript::dynamic::compile::<offscript::host::Host>"
         },
         {
           "self_percent": 1.09,
@@ -7503,7 +7503,7 @@
         },
         {
           "self_percent": 0.98,
-          "symbol": "<bool>::then::<[u8; 32], ferroscript::dynamic::compile<ferroscript::host::Host>::{closure#6}>"
+          "symbol": "<bool>::then::<[u8; 32], offscript::dynamic::compile<offscript::host::Host>::{closure#6}>"
         },
         {
           "self_percent": 0.96,
@@ -7519,7 +7519,7 @@
         },
         {
           "self_percent": 0.88,
-          "symbol": "<core::result::Result<(), wasmtime_internal_core::error::error::Error> as wasmtime::runtime::vm::traphandlers::HostResult>::maybe_catch_unwind::<wasmtime::runtime::vm::traphandlers::catch_unwind_and_record_trap<core::result::Result<(), wasmtime_internal_core::error::error::Error>, <wasmtime::runtime::vm::instance::Instance>::enter_host_from_wasm<core::result::Result<(), wasmtime_internal_core::error::error::Error>, <wasmtime::runtime::func::HostFunc>::array_call_trampoline<ferroscript::host::Host, <wasmtime::runtime::func::HostFunc>::wrap<ferroscript::host::Host, <ferroscript::dynamic::enable<ferroscript::host::Host>::{closure#2} as wasmtime::runtime::func::IntoFunc<ferroscript::host::Host, (wasmtime::runtime::func::Caller<ferroscript::host::Host>, i32, i32, i32, i32), core::result::Result<core::option::Option<wasmtime::runtime::func::Func>, wasmtime_internal_core::error::error::Error>>>::into_func::{closure#0}, (i32, i32, i32, i32), core::result::Result<core::option::Option<wasmtime::runtime::func::Func>, wasmtime_internal_core::error::error::Error>>::{closure#0}>::{closure#0}>::{closure#0}>::{closure#0}>"
+          "symbol": "<core::result::Result<(), wasmtime_internal_core::error::error::Error> as wasmtime::runtime::vm::traphandlers::HostResult>::maybe_catch_unwind::<wasmtime::runtime::vm::traphandlers::catch_unwind_and_record_trap<core::result::Result<(), wasmtime_internal_core::error::error::Error>, <wasmtime::runtime::vm::instance::Instance>::enter_host_from_wasm<core::result::Result<(), wasmtime_internal_core::error::error::Error>, <wasmtime::runtime::func::HostFunc>::array_call_trampoline<offscript::host::Host, <wasmtime::runtime::func::HostFunc>::wrap<offscript::host::Host, <offscript::dynamic::enable<offscript::host::Host>::{closure#2} as wasmtime::runtime::func::IntoFunc<offscript::host::Host, (wasmtime::runtime::func::Caller<offscript::host::Host>, i32, i32, i32, i32), core::result::Result<core::option::Option<wasmtime::runtime::func::Func>, wasmtime_internal_core::error::error::Error>>>::into_func::{closure#0}, (i32, i32, i32, i32), core::result::Result<core::option::Option<wasmtime::runtime::func::Func>, wasmtime_internal_core::error::error::Error>>::{closure#0}>::{closure#0}>::{closure#0}>::{closure#0}>"
         },
         {
           "self_percent": 0.85,
@@ -7589,7 +7589,7 @@
         },
         {
           "self_percent": 7.49,
-          "symbol": "ferroscript::dynamic::utf16_string"
+          "symbol": "offscript::dynamic::utf16_string"
         },
         {
           "self_percent": 6.95,
@@ -7621,7 +7621,7 @@
         },
         {
           "self_percent": 2.71,
-          "symbol": "ferroscript::dynamic::compile::<ferroscript::host::Host>"
+          "symbol": "offscript::dynamic::compile::<offscript::host::Host>"
         },
         {
           "self_percent": 2.52,
@@ -7657,7 +7657,7 @@
         },
         {
           "self_percent": 1.6,
-          "symbol": "<bool>::then::<[u8; 32], ferroscript::dynamic::compile<ferroscript::host::Host>::{closure#6}>"
+          "symbol": "<bool>::then::<[u8; 32], offscript::dynamic::compile<offscript::host::Host>::{closure#6}>"
         },
         {
           "self_percent": 1.48,
@@ -7669,7 +7669,7 @@
         },
         {
           "self_percent": 1.26,
-          "symbol": "<core::result::Result<(), wasmtime_internal_core::error::error::Error> as wasmtime::runtime::vm::traphandlers::HostResult>::maybe_catch_unwind::<wasmtime::runtime::vm::traphandlers::catch_unwind_and_record_trap<core::result::Result<(), wasmtime_internal_core::error::error::Error>, <wasmtime::runtime::vm::instance::Instance>::enter_host_from_wasm<core::result::Result<(), wasmtime_internal_core::error::error::Error>, <wasmtime::runtime::func::HostFunc>::array_call_trampoline<ferroscript::host::Host, <wasmtime::runtime::func::HostFunc>::wrap<ferroscript::host::Host, <ferroscript::dynamic::enable<ferroscript::host::Host>::{closure#2} as wasmtime::runtime::func::IntoFunc<ferroscript::host::Host, (wasmtime::runtime::func::Caller<ferroscript::host::Host>, i32, i32, i32, i32), core::result::Result<core::option::Option<wasmtime::runtime::func::Func>, wasmtime_internal_core::error::error::Error>>>::into_func::{closure#0}, (i32, i32, i32, i32), core::result::Result<core::option::Option<wasmtime::runtime::func::Func>, wasmtime_internal_core::error::error::Error>>::{closure#0}>::{closure#0}>::{closure#0}>::{closure#0}>"
+          "symbol": "<core::result::Result<(), wasmtime_internal_core::error::error::Error> as wasmtime::runtime::vm::traphandlers::HostResult>::maybe_catch_unwind::<wasmtime::runtime::vm::traphandlers::catch_unwind_and_record_trap<core::result::Result<(), wasmtime_internal_core::error::error::Error>, <wasmtime::runtime::vm::instance::Instance>::enter_host_from_wasm<core::result::Result<(), wasmtime_internal_core::error::error::Error>, <wasmtime::runtime::func::HostFunc>::array_call_trampoline<offscript::host::Host, <wasmtime::runtime::func::HostFunc>::wrap<offscript::host::Host, <offscript::dynamic::enable<offscript::host::Host>::{closure#2} as wasmtime::runtime::func::IntoFunc<offscript::host::Host, (wasmtime::runtime::func::Caller<offscript::host::Host>, i32, i32, i32, i32), core::result::Result<core::option::Option<wasmtime::runtime::func::Func>, wasmtime_internal_core::error::error::Error>>>::into_func::{closure#0}, (i32, i32, i32, i32), core::result::Result<core::option::Option<wasmtime::runtime::func::Func>, wasmtime_internal_core::error::error::Error>>::{closure#0}>::{closure#0}>::{closure#0}>::{closure#0}>"
         },
         {
           "self_percent": 1.22,
@@ -7689,7 +7689,7 @@
         },
         {
           "self_percent": 1.07,
-          "symbol": "<wasmtime::runtime::instance::Instance>::get_export::<&mut wasmtime::runtime::func::Caller<ferroscript::host::Host>>"
+          "symbol": "<wasmtime::runtime::instance::Instance>::get_export::<&mut wasmtime::runtime::func::Caller<offscript::host::Host>>"
         },
         {
           "self_percent": 0.93,
@@ -7753,7 +7753,7 @@
         },
         {
           "self_percent": 0.56,
-          "symbol": "<wasmtime::runtime::instance::Instance>::get_memory::<&mut wasmtime::runtime::func::Caller<ferroscript::host::Host>>"
+          "symbol": "<wasmtime::runtime::instance::Instance>::get_memory::<&mut wasmtime::runtime::func::Caller<offscript::host::Host>>"
         },
         {
           "self_percent": 0.56,
@@ -7767,7 +7767,7 @@
         },
         {
           "self_percent": 7.48,
-          "symbol": "ferroscript::dynamic::utf16_string"
+          "symbol": "offscript::dynamic::utf16_string"
         },
         {
           "self_percent": 5.79,
@@ -7811,7 +7811,7 @@
         },
         {
           "self_percent": 2.04,
-          "symbol": "ferroscript::dynamic::compile::<ferroscript::host::Host>"
+          "symbol": "offscript::dynamic::compile::<offscript::host::Host>"
         },
         {
           "self_percent": 1.98,
@@ -7823,7 +7823,7 @@
         },
         {
           "self_percent": 1.75,
-          "symbol": "<core::result::Result<(), wasmtime_internal_core::error::error::Error> as wasmtime::runtime::vm::traphandlers::HostResult>::maybe_catch_unwind::<wasmtime::runtime::vm::traphandlers::catch_unwind_and_record_trap<core::result::Result<(), wasmtime_internal_core::error::error::Error>, <wasmtime::runtime::vm::instance::Instance>::enter_host_from_wasm<core::result::Result<(), wasmtime_internal_core::error::error::Error>, <wasmtime::runtime::func::HostFunc>::array_call_trampoline<ferroscript::host::Host, <wasmtime::runtime::func::HostFunc>::wrap<ferroscript::host::Host, <ferroscript::dynamic::enable<ferroscript::host::Host>::{closure#2} as wasmtime::runtime::func::IntoFunc<ferroscript::host::Host, (wasmtime::runtime::func::Caller<ferroscript::host::Host>, i32, i32, i32, i32), core::result::Result<core::option::Option<wasmtime::runtime::func::Func>, wasmtime_internal_core::error::error::Error>>>::into_func::{closure#0}, (i32, i32, i32, i32), core::result::Result<core::option::Option<wasmtime::runtime::func::Func>, wasmtime_internal_core::error::error::Error>>::{closure#0}>::{closure#0}>::{closure#0}>::{closure#0}>"
+          "symbol": "<core::result::Result<(), wasmtime_internal_core::error::error::Error> as wasmtime::runtime::vm::traphandlers::HostResult>::maybe_catch_unwind::<wasmtime::runtime::vm::traphandlers::catch_unwind_and_record_trap<core::result::Result<(), wasmtime_internal_core::error::error::Error>, <wasmtime::runtime::vm::instance::Instance>::enter_host_from_wasm<core::result::Result<(), wasmtime_internal_core::error::error::Error>, <wasmtime::runtime::func::HostFunc>::array_call_trampoline<offscript::host::Host, <wasmtime::runtime::func::HostFunc>::wrap<offscript::host::Host, <offscript::dynamic::enable<offscript::host::Host>::{closure#2} as wasmtime::runtime::func::IntoFunc<offscript::host::Host, (wasmtime::runtime::func::Caller<offscript::host::Host>, i32, i32, i32, i32), core::result::Result<core::option::Option<wasmtime::runtime::func::Func>, wasmtime_internal_core::error::error::Error>>>::into_func::{closure#0}, (i32, i32, i32, i32), core::result::Result<core::option::Option<wasmtime::runtime::func::Func>, wasmtime_internal_core::error::error::Error>>::{closure#0}>::{closure#0}>::{closure#0}>::{closure#0}>"
         },
         {
           "self_percent": 1.72,
@@ -7847,7 +7847,7 @@
         },
         {
           "self_percent": 1.46,
-          "symbol": "<bool>::then::<[u8; 32], ferroscript::dynamic::compile<ferroscript::host::Host>::{closure#6}>"
+          "symbol": "<bool>::then::<[u8; 32], offscript::dynamic::compile<offscript::host::Host>::{closure#6}>"
         },
         {
           "self_percent": 1.44,
@@ -7859,7 +7859,7 @@
         },
         {
           "self_percent": 1.32,
-          "symbol": "<wasmtime::runtime::instance::Instance>::get_export::<&mut wasmtime::runtime::func::Caller<ferroscript::host::Host>>"
+          "symbol": "<wasmtime::runtime::instance::Instance>::get_export::<&mut wasmtime::runtime::func::Caller<offscript::host::Host>>"
         },
         {
           "self_percent": 1.32,

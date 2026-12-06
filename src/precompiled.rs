@@ -30,7 +30,7 @@ pub fn configure_precompile_target(config: &mut Config, target: PrecompileTarget
         "x86 target on another architecture"
     );
     config
-        .target(env!("FERROSCRIPT_HOST_TRIPLE"))
+        .target(env!("OFFSCRIPT_HOST_TRIPLE"))
         .map_err(|e| anyhow::anyhow!("{e:#}"))?;
     if cfg!(target_arch = "x86_64") {
         let mut flags = vec![
@@ -90,7 +90,7 @@ pub fn bowser_runtime_config() -> Config {
         .gc_heap_initial_size(1 << 20)
         .async_stack_size(8 << 20)
         .max_wasm_stack(4 << 20)
-        .ferroscript_quick_compiler(Some((
+        .offscript_quick_compiler(Some((
             wasmtime::OptLevel::None,
             wasmtime::RegallocAlgorithm::Backtracking,
         )));
@@ -223,11 +223,11 @@ fn embedded_read(name: &str, limit: u64) -> Option<Vec<u8>> {
 fn cacheless_diagnostic() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        eprintln!("ferroscript: no writable runtime cache; decoding embedded artifacts in memory")
+        eprintln!("offscript: no writable runtime cache; decoding embedded artifacts in memory")
     });
 }
 
-pub(crate) const BUILD_ID: &str = env!("FERROSCRIPT_RUNTIME_BUILD_ID");
+pub(crate) const BUILD_ID: &str = env!("OFFSCRIPT_RUNTIME_BUILD_ID");
 const INDEX_LIMIT: u64 = 1 << 20;
 const MAX_KEYS: usize = 128;
 const MAX_CANDIDATES: usize = 8;
@@ -248,15 +248,15 @@ static PACKAGE: OnceLock<Option<Package>> = OnceLock::new();
 pub(crate) fn security_diagnostic(detail: impl std::fmt::Display) {
     static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        eprintln!("ferroscript: ignoring unsafe precompiled runtime: {detail}");
+        eprintln!("offscript: ignoring unsafe precompiled runtime: {detail}");
     }
 }
 fn incompatible(detail: impl std::fmt::Display) {
     static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if std::env::var_os("FERROSCRIPT_PRECOMPILED_DIAGNOSTICS").is_some()
+    if std::env::var_os("OFFSCRIPT_PRECOMPILED_DIAGNOSTICS").is_some()
         && !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed)
     {
-        eprintln!("ferroscript: precompiled runtime unavailable: {detail}");
+        eprintln!("offscript: precompiled runtime unavailable: {detail}");
     }
 }
 
@@ -267,13 +267,13 @@ fn package() -> Option<&'static Package> {
             let path = DIRECTORY
                 .get()
                 .cloned()
-                .or_else(|| std::env::var_os("FERROSCRIPT_PRECOMPILED_DIR").map(PathBuf::from))
+                .or_else(|| std::env::var_os("OFFSCRIPT_PRECOMPILED_DIR").map(PathBuf::from))
                 .or_else(|| {
                     Some(
                         std::env::current_exe()
                             .ok()?
                             .parent()?
-                            .join("ferroscript-runtimes"),
+                            .join("offscript-runtimes"),
                     )
                 })?;
             // An absent optional directory is the ordinary default case.
@@ -511,7 +511,7 @@ pub(crate) fn publish(
     builder
         .wasm_binary(wasm, None)
         .map_err(|e| anyhow::anyhow!("{e:#}"))?
-        .ferroscript_quick(quick);
+        .offscript_quick(quick);
     let native = builder
         .compile_module_serialized()
         .map_err(|e| anyhow::anyhow!("{e:#}"))?;

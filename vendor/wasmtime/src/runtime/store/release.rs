@@ -1,10 +1,10 @@
-//! Ferroscript: releasing instances before their store is dropped, and the
+//! Offscript: releasing instances before their store is dropped, and the
 //! GC heap census an embedder uses to decide which instances nothing refers
 //! to any more.
 //!
 //! Wasmtime otherwise keeps every instance, and the compiled module it was
 //! instantiated from, for as long as its store lives. An embedder that keeps
-//! instantiating new modules into one long-lived store (Ferroscript compiles
+//! instantiating new modules into one long-lived store (Offscript compiles
 //! every distinct `eval` and `new Function` source into a module of its own)
 //! needs to drop the ones that can no longer run.
 //!
@@ -21,7 +21,7 @@
 //!   the module's code;
 //! - another instance of the same module.
 
-use crate::ferroscript::StructI32Query;
+use crate::offscript::StructI32Query;
 use crate::module::RegisteredModuleId;
 use crate::prelude::*;
 use crate::store::{StoreInstanceKind, StoreOpaque};
@@ -48,8 +48,8 @@ struct CensusField<'visit> {
 }
 
 impl StoreOpaque {
-    /// See `crate::ferroscript::gc_heap_struct_i32_queries`.
-    pub(crate) fn ferroscript_struct_i32_queries(
+    /// See `crate::offscript::gc_heap_struct_i32_queries`.
+    pub(crate) fn offscript_struct_i32_queries(
         &self,
         queries: &mut [StructI32Query<'_, '_>],
     ) -> Result<bool> {
@@ -134,7 +134,7 @@ impl StoreOpaque {
         Ok(walked)
     }
 
-    pub(crate) fn ferroscript_exact_struct_addresses(
+    pub(crate) fn offscript_exact_struct_addresses(
         &self,
         ty: &StructType,
     ) -> Result<Option<Vec<u32>>> {
@@ -152,8 +152,8 @@ impl StoreOpaque {
         Ok(walked.then_some(addresses))
     }
 
-    /// See `crate::ferroscript::instances_on_stack`.
-    pub(crate) fn ferroscript_instances_on_stack(&self, instances: &[Instance]) -> Vec<bool> {
+    /// See `crate::offscript::instances_on_stack`.
+    pub(crate) fn offscript_instances_on_stack(&self, instances: &[Instance]) -> Vec<bool> {
         let ranges: Vec<Range<usize>> = instances
             .iter()
             .map(|instance| {
@@ -191,8 +191,8 @@ impl StoreOpaque {
         found
     }
 
-    /// See `crate::ferroscript::clear_struct_globals`.
-    pub(crate) fn ferroscript_clear_struct_globals(
+    /// See `crate::offscript::clear_struct_globals`.
+    pub(crate) fn offscript_clear_struct_globals(
         &mut self,
         instance: Instance,
         ty: &StructType,
@@ -216,8 +216,8 @@ impl StoreOpaque {
         Ok(cleared)
     }
 
-    /// See `crate::ferroscript::release_instances`.
-    pub(crate) unsafe fn ferroscript_release_instances(
+    /// See `crate::offscript::release_instances`.
+    pub(crate) unsafe fn offscript_release_instances(
         &mut self,
         instances: &[Instance],
         clear: &[Table],
@@ -316,12 +316,12 @@ impl StoreOpaque {
         // can refer to itself).
         let mut globals = Vec::new();
         self.for_each_reference_global(|global| {
-            if let Some(address) = global.ferroscript_func_ref_address(self) {
+            if let Some(address) = global.offscript_func_ref_address(self) {
                 globals.push((global, address));
             }
         });
         for (global, address) in globals {
-            let owner = global.ferroscript_instance();
+            let owner = global.offscript_instance();
             let own = owner.is_some_and(|owner| candidates.iter().any(|c| c.id == owner && c.vmctx.contains(&address)));
             if !own {
                 inside(&mut candidates, address, true);
@@ -332,8 +332,8 @@ impl StoreOpaque {
         let mut tables = Vec::new();
         self.for_each_table(|_, table| tables.push(table));
         for table in &tables {
-            let cleared = clear.iter().any(|c| c.ferroscript_same(table));
-            let Some(elements) = table.ferroscript_func_table(self) else {
+            let cleared = clear.iter().any(|c| c.offscript_same(table));
+            let Some(elements) = table.offscript_func_table(self) else {
                 continue;
             };
             for index in 0..elements.size() {
@@ -359,7 +359,7 @@ impl StoreOpaque {
         // Nothing below fails for a reason the checks above could detect.
         self.released_instances.reserve(candidates.len())?;
         for table in clear {
-            let Some(elements) = table.ferroscript_func_table(self) else {
+            let Some(elements) = table.offscript_func_table(self) else {
                 continue;
             };
             for index in 0..elements.size() {
@@ -383,14 +383,14 @@ impl StoreOpaque {
             let module_id = candidate.module.unwrap();
             let module = self.modules.module_by_id(module_id).unwrap().clone();
             for (_, &shared) in module.signatures().as_module_map().iter() {
-                self.ferroscript_root_type(shared)?;
+                self.offscript_root_type(shared)?;
             }
             // A placeholder instance of the empty module takes the slot until
             // a new instance reuses it.
             let placeholder = unsafe {
                 crate::vm::assert_ready(self.allocate_placeholder(ondemand, candidate.id, empty))?
             };
-            self.ferroscript_unregister_gc_cache_globals(candidate.id);
+            self.offscript_unregister_gc_cache_globals(candidate.id);
             let mut released = core::mem::replace(&mut self.instances[candidate.id], placeholder);
             unsafe { allocator.deallocate_module(&mut released.handle) };
             drop(released);

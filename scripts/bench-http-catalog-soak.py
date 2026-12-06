@@ -17,7 +17,7 @@ spec.loader.exec_module(catalog)
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "target/http-catalog-soak")
-    parser.add_argument("--server", type=Path, default=ROOT / "target/release/ferroscript-http")
+    parser.add_argument("--server", type=Path, default=ROOT / "target/release/offscript-http")
     parser.add_argument("--application", type=Path, default=ROOT / "examples/http/catalog.js")
     parser.add_argument("--oha", default=shutil.which("oha"))
     parser.add_argument("--seconds", type=float, default=30)

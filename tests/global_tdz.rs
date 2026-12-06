@@ -1,6 +1,6 @@
-use ferroscript::{compile_javascript_with_options, execute_javascript, JavascriptOptions};
-use ferroscript::conformance::{self, Request};
-use ferroscript::repl::Repl;
+use offscript::{compile_javascript_with_options, execute_javascript, JavascriptOptions};
+use offscript::conformance::{self, Request};
+use offscript::repl::Repl;
 
 #[test]
 fn global_lexicals_exist_before_source_execution_without_becoming_object_properties() {

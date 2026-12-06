@@ -1,5 +1,5 @@
 #![cfg(feature = "http")]
-use ferroscript::http::{self, EngineKind, ServerConfig};
+use offscript::http::{self, EngineKind, ServerConfig};
 
 fn engines() -> Vec<EngineKind> {
     vec![
@@ -160,7 +160,7 @@ async fn http_url_wpt_constructor_fixtures() {
             .iter()
             .zip(actual.as_array().unwrap())
         {
-            if case.get("ferroscriptUnsupported").is_some() {
+            if case.get("offscriptUnsupported").is_some() {
                 assert!(
                     actual.get("error").is_some(),
                     "unsupported IDNA accepted: {case}"
@@ -264,7 +264,7 @@ async fn http_url_wpt_setter_fixtures() {
             .iter()
             .zip(actual.as_array().unwrap())
         {
-            if c.get("ferroscriptUnsupported").is_some() {
+            if c.get("offscriptUnsupported").is_some() {
                 assert_eq!(a["href"], c["href"], "IDNA setter must leave URL unchanged");
             } else {
                 assert_eq!(*a, c["expected"], "{engine:?}: {c}");

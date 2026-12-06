@@ -4,7 +4,7 @@ use anyhow::Result;
 use std::collections::HashMap;
 use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
-pub(crate) const PREFIX: &str = "ferroscript.wasm-import/";
+pub(crate) const PREFIX: &str = "offscript.wasm-import/";
 
 /// Make a separate all-Number entry. The ordinary JS body and its ABI stay
 /// unchanged. The existing hint copier rejects arguments aliasing, patterns,

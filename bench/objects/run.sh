@@ -2,7 +2,7 @@
 # Instructions per iteration of property operations (docs/object-model.md):
 # 1,000,000 iterations minus zero, user-space instructions, 8 MiB GC heap,
 # a fresh native-code cache per run. Subtract the `empty` row.
-#   bench/objects/run.sh target/test262/ferroscript   [ONLY="read_own new_P"]
+#   bench/objects/run.sh target/test262/offscript   [ONLY="read_own new_P"]
 set -euo pipefail
 BIN=$(realpath "$1")
 WORK=$(mktemp -d)
@@ -34,7 +34,7 @@ class C { x = 1; y = 2; }
 JS
     $BIN compile case-$n.js -o case-$n.wasm > /dev/null
   done
-  a=$(FERROSCRIPT_CACHE_DIR=$(mktemp -d) perf stat -x, -e instructions:u $BIN run case-$N.wasm --gc-heap-mib 8 2>&1 >/dev/null | grep instructions | cut -d, -f1)
-  b=$(FERROSCRIPT_CACHE_DIR=$(mktemp -d) perf stat -x, -e instructions:u $BIN run case-0.wasm --gc-heap-mib 8 2>&1 >/dev/null | grep instructions | cut -d, -f1)
+  a=$(OFFSCRIPT_CACHE_DIR=$(mktemp -d) perf stat -x, -e instructions:u $BIN run case-$N.wasm --gc-heap-mib 8 2>&1 >/dev/null | grep instructions | cut -d, -f1)
+  b=$(OFFSCRIPT_CACHE_DIR=$(mktemp -d) perf stat -x, -e instructions:u $BIN run case-0.wasm --gc-heap-mib 8 2>&1 >/dev/null | grep instructions | cut -d, -f1)
   echo "$name $(( (a - b) / N ))"
 done

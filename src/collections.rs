@@ -482,7 +482,7 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
 /// target is never a field of a Wasm object reachable from the WeakRef.
 fn install_weak_ref(m: &mut WatModule, setup: &mut WatFunction) {
     use tarnik_ast::Signature;
-    m.add_import("ferroscript:weak", "ref", T::Func {
+    m.add_import("offscript:weak", "ref", T::Func {
         name: Some("$fs_weak_ref_host".into()),
         signature: Box::new(Signature {
             params: vec![(None, T::I32), (None, T::Anyref)],

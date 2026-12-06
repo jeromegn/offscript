@@ -15,7 +15,7 @@ pub struct PageEntry {
     set: TypedFunc<(OwnedRooted<AnyRef>, i32, Rooted<AnyRef>), ()>,
     dispatch: Dispatch,
     drain: TypedFunc<(), ()>,
-    idle: Option<wasmtime::ferroscript::PageIdle>,
+    idle: Option<wasmtime::offscript::PageIdle>,
 }
 
 /// A snapshot of listener identities in dispatch order. Drop it to release its GC root.
@@ -27,7 +27,7 @@ pub struct ListenerList {
 impl PageEntry {
     pub fn new(mut store: impl AsContextMut, runtime: Instance) -> wasmtime::Result<Self> {
         let mut store = store.as_context_mut();
-        wasmtime::ferroscript::prepare_realm_transfers(&mut store, runtime)?;
+        wasmtime::offscript::prepare_realm_transfers(&mut store, runtime)?;
         Ok(Self {
             enter: runtime.get_typed_func(&mut store, "func/fs_realm_enter_probe")?,
             restore: runtime.get_typed_func(&mut store, "page_restore_realm")?,
@@ -37,7 +37,7 @@ impl PageEntry {
             list: runtime.get_typed_func(&mut store, "page_listener_list")?,
             set: runtime.get_typed_func(&mut store, "page_listener_set")?,
             dispatch: runtime.get_typed_func(&mut store, "page_dispatch_listeners")?,
-            idle: wasmtime::ferroscript::PageIdle::new(&mut store, runtime),
+            idle: wasmtime::offscript::PageIdle::new(&mut store, runtime),
             drain: runtime.get_typed_func(&mut store, "page_drain_jobs")?,
         })
     }
@@ -113,7 +113,7 @@ impl PageEntry {
     }
 
     /// Drain engine jobs and finish the WeakRef checkpoint. Use page_jobs for an
-    /// embedder-defined __ferroJobs hook.
+    /// embedder-defined __offscriptJobs hook.
     pub fn drain_jobs(&self, mut store: impl AsContextMut) -> wasmtime::Result<()> {
         if self
             .idle

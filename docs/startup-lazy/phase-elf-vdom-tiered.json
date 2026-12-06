@@ -235,7 +235,7 @@
     "samples": 1,
     "top_leaves": [
      [
-      "<ferroscript::startup_probe::Span as core::ops::drop::Drop>::drop",
+      "<offscript::startup_probe::Span as core::ops::drop::Drop>::drop",
       1
      ]
     ]

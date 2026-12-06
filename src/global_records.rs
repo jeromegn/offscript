@@ -356,7 +356,7 @@ enum Inline {
 }
 
 fn inline_policy() -> Inline {
-    match std::env::var("FERROSCRIPT_GLOBAL_READ_INLINE").as_deref() {
+    match std::env::var("OFFSCRIPT_GLOBAL_READ_INLINE").as_deref() {
         Ok("off") => Inline::Off,
         Ok("all") => Inline::All,
         _ => Inline::Loops,

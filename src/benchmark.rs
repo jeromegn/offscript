@@ -32,7 +32,7 @@ fn profile_inner(wasm: &[u8], argument: f64, repeats: usize) -> wasmtime::Result
     let module = Module::new(&engine, wasm)?;
     let (mut store, instance) = host::initialize(&engine, &module, false)?;
     store.data_mut().stdout.clear();
-    let function = instance.get_typed_func::<f64, f64>(&mut store, "ferroscript.benchmark")?;
+    let function = instance.get_typed_func::<f64, f64>(&mut store, "offscript.benchmark")?;
     let expected = function.call(&mut store, argument)?;
     let counts = Arc::new(Mutex::new(BTreeMap::<String, u64>::new()));
     let callback_counts = counts.clone();
@@ -190,7 +190,7 @@ fn benchmark_timing(
     let (mut store, instance) = host::initialize(&engine, &module, false)?;
     let startup_time = start.elapsed();
     let startup_stdout = String::from_utf8(std::mem::take(&mut store.data_mut().stdout))?;
-    let function = instance.get_typed_func::<f64, f64>(&mut store, "ferroscript.benchmark")?;
+    let function = instance.get_typed_func::<f64, f64>(&mut store, "offscript.benchmark")?;
     for _ in 0..options.warmup_runs {
         let result = function.call(&mut store, options.argument)?;
         wasmtime::ensure!(
@@ -239,7 +239,7 @@ fn measure_work_inner(artifact: &Artifact, argument: f64) -> wasmtime::Result<Wo
     let (mut store, instance) = host::initialize(&engine, &module, true)?;
     store.data_mut().stdout.clear();
     store.set_fuel(host::FUEL_LIMIT)?;
-    let function = instance.get_typed_func::<f64, f64>(&mut store, "ferroscript.benchmark")?;
+    let function = instance.get_typed_func::<f64, f64>(&mut store, "offscript.benchmark")?;
     let result = function.call(&mut store, argument)?;
     let fuel = host::FUEL_LIMIT - store.get_fuel()?;
     wasmtime::ensure!(
@@ -252,19 +252,19 @@ fn measure_work_inner(artifact: &Artifact, argument: f64) -> wasmtime::Result<Wo
         .map_err(|error| wasmtime::Error::msg(format!("{error:#}")))?;
     let module = Module::new(&engine, counted)?;
     let (mut store, instance) = host::initialize(&engine, &module, true)?;
-    let allocations_before = counter(&instance, &mut store, "ferroscript.allocations")?;
-    let numbers_before = counter(&instance, &mut store, "ferroscript.number_allocations")?;
+    let allocations_before = counter(&instance, &mut store, "offscript.allocations")?;
+    let numbers_before = counter(&instance, &mut store, "offscript.number_allocations")?;
     store.set_fuel(host::FUEL_LIMIT)?;
-    let function = instance.get_typed_func::<f64, f64>(&mut store, "ferroscript.benchmark")?;
+    let function = instance.get_typed_func::<f64, f64>(&mut store, "offscript.benchmark")?;
     let counted_result = function.call(&mut store, argument)?;
     wasmtime::ensure!(
         same_number(counted_result, result),
         "allocation instrumentation changed the result"
     );
     let gc_allocations =
-        counter(&instance, &mut store, "ferroscript.allocations")? - allocations_before;
+        counter(&instance, &mut store, "offscript.allocations")? - allocations_before;
     let number_allocations =
-        counter(&instance, &mut store, "ferroscript.number_allocations")? - numbers_before;
+        counter(&instance, &mut store, "offscript.number_allocations")? - numbers_before;
     Ok(WorkMetrics {
         result,
         fuel,
@@ -332,8 +332,8 @@ pub(crate) fn instrument_allocations(wat: &str) -> String {
     let close = output
         .rfind(')')
         .expect("validated module has a closing parenthesis");
-    output.insert_str(close, "(global $fs_allocation_count (export \"ferroscript.allocations\") (mut i64) (i64.const 0))\n\
-        (global $fs_number_count (export \"ferroscript.number_allocations\") (mut i64) (i64.const 0))\n");
+    output.insert_str(close, "(global $fs_allocation_count (export \"offscript.allocations\") (mut i64) (i64.const 0))\n\
+        (global $fs_number_count (export \"offscript.number_allocations\") (mut i64) (i64.const 0))\n");
     output
 }
 
@@ -368,7 +368,7 @@ mod tests {
             let (mut store, instance) = host::initialize(&engine, &module, false).unwrap();
             let append = instance.get_typed_func::<(i32, i32), ()>(&mut store, "append").unwrap();
             let exact = instance.get_typed_func::<(i32, i32), ()>(&mut store, "exact").unwrap();
-            let counter = instance.get_global(&mut store, "ferroscript.allocations").unwrap();
+            let counter = instance.get_global(&mut store, "offscript.allocations").unwrap();
             let before = counter.get(&mut store).i64().unwrap();
             append.call(&mut store, (65, 64)).unwrap();
             let allocations = counter.get(&mut store).i64().unwrap() - before;
@@ -442,11 +442,11 @@ mod tests {
         for size in [1, 100_000] {
             prepare.call(&mut store, size).unwrap();
             store.gc(None).unwrap();
-            let count_before = counter(&instance, &mut store, "ferroscript.allocations").unwrap();
+            let count_before = counter(&instance, &mut store, "offscript.allocations").unwrap();
             let bytes_before = store.gc_heap_allocated_bytes();
             freeze.call(&mut store, ()).unwrap();
             let count =
-                counter(&instance, &mut store, "ferroscript.allocations").unwrap() - count_before;
+                counter(&instance, &mut store, "offscript.allocations").unwrap() - count_before;
             let bytes = store.gc_heap_allocated_bytes() - bytes_before;
             eprintln!(
                 "dense freeze size={size} gc_allocation_operations={count} gc_heap_allocated_bytes={bytes}"
@@ -464,11 +464,11 @@ mod tests {
                 prepare.call(&mut store, size).unwrap();
                 if transition { seal.call(&mut store, ()).unwrap(); }
                 store.gc(None).unwrap();
-                let count_before = counter(&instance, &mut store, "ferroscript.allocations").unwrap();
+                let count_before = counter(&instance, &mut store, "offscript.allocations").unwrap();
                 let bytes_before = store.gc_heap_allocated_bytes();
                 if transition { freeze.call(&mut store, ()).unwrap(); }
                 else { seal.call(&mut store, ()).unwrap(); }
-                let count = counter(&instance, &mut store, "ferroscript.allocations").unwrap() - count_before;
+                let count = counter(&instance, &mut store, "offscript.allocations").unwrap() - count_before;
                 let bytes = store.gc_heap_allocated_bytes() - bytes_before;
                 eprintln!("dense transition={transition} size={size} gc_allocation_operations={count} gc_heap_allocated_bytes={bytes}");
                 seal_counts.push(count);
@@ -529,16 +529,16 @@ mod tests {
             .unwrap();
         run.call(&mut store, 0).unwrap();
         assert_eq!(
-            counter(&instance, &mut store, "ferroscript.allocations").unwrap(),
+            counter(&instance, &mut store, "offscript.allocations").unwrap(),
             0
         );
         run.call(&mut store, 1).unwrap();
         assert_eq!(
-            counter(&instance, &mut store, "ferroscript.allocations").unwrap(),
+            counter(&instance, &mut store, "offscript.allocations").unwrap(),
             2
         );
         assert_eq!(
-            counter(&instance, &mut store, "ferroscript.number_allocations").unwrap(),
+            counter(&instance, &mut store, "offscript.number_allocations").unwrap(),
             1
         );
     }
@@ -546,13 +546,13 @@ mod tests {
 
 #[cfg(test)]
 mod string_memory_probe {
-    /// Live GC heap after running `FERROSCRIPT_PROBE_JS` (shipping options)
+    /// Live GC heap after running `OFFSCRIPT_PROBE_JS` (shipping options)
     /// and collecting, minus the same for an empty program: the program's
     /// retained data, independent of compile-time and Wasmtime memory.
     #[test]
-    #[ignore = "manual live-memory profile; set FERROSCRIPT_PROBE_JS"]
+    #[ignore = "manual live-memory profile; set OFFSCRIPT_PROBE_JS"]
     fn measure() {
-        let path = std::env::var("FERROSCRIPT_PROBE_JS").expect("FERROSCRIPT_PROBE_JS");
+        let path = std::env::var("OFFSCRIPT_PROBE_JS").expect("OFFSCRIPT_PROBE_JS");
         let source = std::fs::read_to_string(&path).unwrap();
         let live = |source: &str| {
             let artifact = crate::compile_javascript(source).unwrap();

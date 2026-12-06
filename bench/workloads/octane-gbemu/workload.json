@@ -1,7 +1,7 @@
 {
   "group": "octane",
   "description": "Octane Gameboy emulator: 250,000 emulated instructions of a ROM per iteration (gbemu-part1.js + gbemu-part2.js)",
-  "notes": "Self-validating (checkFinalState compares the emulator state with expectedGameboyStateStr and alert() throws). gbemu-part2.js starts with a file-level \"use strict\"; in one concatenated classic script that directive is inert, so the core runs sloppy on every engine (Octane loads the file as its own strict script). Ferroscript (authoring run): compile 0.8 s cpu, 150 MiB, 853 KB; 4 iterations at 1084-1592 ms; QuickJS 470-630 ms; V8 51-130 ms.",
+  "notes": "Self-validating (checkFinalState compares the emulator state with expectedGameboyStateStr and alert() throws). gbemu-part2.js starts with a file-level \"use strict\"; in one concatenated classic script that directive is inert, so the core runs sloppy on every engine (Octane loads the file as its own strict script). Offscript (authoring run): compile 0.8 s cpu, 150 MiB, 853 KB; 4 iterations at 1084-1592 ms; QuickJS 470-630 ms; V8 51-130 ms.",
   "iterations": 4,
   "iterations_quick": 1,
   "fetch": [

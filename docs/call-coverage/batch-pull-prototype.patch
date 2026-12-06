@@ -3,14 +3,14 @@ index 65b09844..9d176914 100644
 --- a/src/call_feedback.rs
 +++ b/src/call_feedback.rs
 @@ -9,6 +9,13 @@ pub(crate) fn enabled() -> bool {
-     *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_DIRECT_CALLS").is_none_or(|v| v != "0"))
+     *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_DIRECT_CALLS").is_none_or(|v| v != "0"))
  }
  
 +/// Bounded same-batch promotion of already-hot monomorphic callees.
 +/// Read only at a Store-thread batch boundary, never on an interpreted call.
 +pub(crate) fn pull_hot_callees() -> bool {
 +    static PULL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+    enabled() && *PULL.get_or_init(|| std::env::var_os("FERROSCRIPT_DIRECT_CALL_PULL").is_none_or(|v| v != "0"))
++    enabled() && *PULL.get_or_init(|| std::env::var_os("OFFSCRIPT_DIRECT_CALL_PULL").is_none_or(|v| v != "0"))
 +}
 +
  /// Diagnostic reference mode; production records only the last 64 heat ticks.
@@ -45,8 +45,8 @@ index 57ef6670..47ca035d 100644
 +        module.unit_initializers.extend(crate::call_feedback::add_count("batch_sites", (speculative - external_sites) as i64));
 +        module.unit_initializers.extend(crate::call_feedback::add_count("published_sites", external_sites as i64));
      }
-     if feedback.is_some() && std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
-         eprintln!("ferroscript-direct-calls: {}", serde_json::json!({"specialised": speculative, "external": external_sites,
+     if feedback.is_some() && std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
+         eprintln!("offscript-direct-calls: {}", serde_json::json!({"specialised": speculative, "external": external_sites,
 diff --git a/src/dynamic.rs b/src/dynamic.rs
 index 9070f959..54cf8bbe 100644
 --- a/src/dynamic.rs
@@ -54,7 +54,7 @@ index 9070f959..54cf8bbe 100644
 @@ -6517,7 +6517,7 @@ mod tests {
  pub(crate) fn direct_call_counts<T: crate::embedding::Host>(store: &mut wasmtime::Store<T>) -> serde_json::Value {
      let mut counts = serde_json::Map::new();
-     if let Some(runtime) = store.data().ferroscript().dynamic.as_ref().map(|state| state.runtime) {
+     if let Some(runtime) = store.data().offscript().dynamic.as_ref().map(|state| state.runtime) {
 -        for name in ["sites", "hits", "misses", "unavailable_sites"] {
 +        for name in ["sites", "hits", "misses", "unavailable_sites", "batch_sites", "batch_hits", "batch_misses", "published_sites", "published_hits", "published_misses"] {
              if let Some(global) = runtime.get_global(&mut *store, &format!("global/fs_feedback_{name}")) {
@@ -120,7 +120,7 @@ index c2e6d4f8..14617811 100644
      batch: u32,
 -) -> Result<Option<Vec<u32>>> {
 +) -> Result<Option<crate::units::tier_up_cache::Entry>> {
-     let known = caller.data().ferroscript().dynamic.as_ref().unwrap()
+     let known = caller.data().offscript().dynamic.as_ref().unwrap()
          .background.as_ref().unwrap().caches.contains_key(&base);
      if !known {
 @@ -489,7 +493,18 @@ fn cached_batch<T: crate::embedding::Host>(
@@ -193,7 +193,7 @@ index c2e6d4f8..14617811 100644
 +        // Count only wanted headers in one directory walk; no per-function
 +        // maps or retained namespace index. A shared header is counted once.
 +        if candidates.is_empty() {
-+            if tier_stats() { eprintln!("ferroscript-call-pull: {}", serde_json::json!({"added":0,"cold":cold,"busy":busy})); }
++            if tier_stats() { eprintln!("offscript-call-pull: {}", serde_json::json!({"added":0,"cold":cold,"busy":busy})); }
 +            continue;
 +        }
 +        let mut sizes: std::collections::HashMap<u32, (usize, usize)> = ids.iter().copied()
@@ -245,11 +245,11 @@ index c2e6d4f8..14617811 100644
 +                c.entries.iter().any(|entry| entry.batches.len() == pending.batches.len()
 +                    && entry.batches.iter().all(|b| pending.batches.contains(b))));
 +        }
-+        if tier_stats() { eprintln!("ferroscript-call-pull: {}", serde_json::json!({"added":functions-initial,"functions":functions,
++        if tier_stats() { eprintln!("offscript-call-pull: {}", serde_json::json!({"added":functions-initial,"functions":functions,
 +            "bytes":bytes,"converted":converted,"batches":selected.iter().map(|(b,_)|*b).collect::<Vec<_>>(),"cold":cold,"busy":busy})); }
 +    }
 +    queue.pending.retain(|p| !p.batches.is_empty());
-+    if let Some(cpu) = cpu { eprintln!("ferroscript-call-pull-cpu: {}", serde_json::json!({"cpu_ms":thread_cpu_ms()-cpu})); }
++    if let Some(cpu) = cpu { eprintln!("offscript-call-pull-cpu: {}", serde_json::json!({"cpu_ms":thread_cpu_ms()-cpu})); }
 +    Ok(())
 +}
 +
@@ -257,7 +257,7 @@ index c2e6d4f8..14617811 100644
      store: &mut impl wasmtime::AsContextMut<Data = T>, limit: usize, finish: bool,
  ) -> Result<Vec<TierUpRequest>> {
 @@ -555,6 +676,9 @@ fn take_requests<T: crate::embedding::Host>(
-     let state = host.ferroscript_mut().dynamic.as_mut().unwrap();
+     let state = host.offscript_mut().dynamic.as_mut().unwrap();
      let mut requests = Vec::new();
      let queue = state.background.as_mut().unwrap();
 +    if state.options.optimize_function_tables && crate::call_feedback::pull_hot_callees() {
@@ -299,7 +299,7 @@ index 58e2a3bb..a9b087cc 100644
  impl Identity {
 @@ -94,6 +97,7 @@ impl Identity {
          digest.update(super::option_bits(options).to_le_bytes());
-         digest.update([u8::from(std::env::var_os("FERROSCRIPT_ENVIRONMENTS").is_none_or(|value| value != "0"))]);
+         digest.update([u8::from(std::env::var_os("OFFSCRIPT_ENVIRONMENTS").is_none_or(|value| value != "0"))]);
          digest.update([u8::from(crate::call_feedback::enabled()), u8::from(crate::call_feedback::stats()), u8::from(crate::call_feedback::full_recording()), u8::from(crate::call_feedback::collecting())]);
 +        digest.update([u8::from(crate::call_feedback::pull_hot_callees())]);
          digest.update(id_base.to_le_bytes());

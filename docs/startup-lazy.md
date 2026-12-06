@@ -22,7 +22,7 @@ Read before measuring: [startup-faults](startup-faults.md), [where-time-goes](wh
 All CLI builds used:
 
 ```sh
-scripts/agent-cargo.sh rustc --release --locked --offline --features test262-cache --bin ferroscript
+scripts/agent-cargo.sh rustc --release --locked --offline --features test262-cache --bin offscript
 ```
 
 This is the **release CLI**, not the debug-assertion-enabled `test262` Cargo profile. No Test262 runner, merge, push or stash was used. Temporary experiments were made on local `exp/startup`; the source tree is restored for handback. The library correctness check is described at the end.
@@ -424,7 +424,7 @@ measurement patch is historical evidence, not a patch applied to this branch.
 
 `LazyScriptUnit` restore now uses the existing validated retained-buffer decoder
 for large legacy tables (>512 functions and outside coalescing eligibility).
-`FERROSCRIPT_ENCODED_DESCRIPTORS=0` selects the former eager decoder; default is
+`OFFSCRIPT_ENCODED_DESCRIPTORS=0` selects the former eager decoder; default is
 on. Eligibility is checked before allocating: small/flagged records get the
 original decoder without an intermediate descriptor copy. The specialization
 checks all spans, script/free/batch bounds and actual retained capacity, then
@@ -453,7 +453,7 @@ as does the new linked replay test. Final full checks and measurements follow.
 The CLI now retains its private run Stores at a non-returning command boundary,
 which also keeps their instantiated Modules/Engine alive. Library entry points
 never enable this policy by reading the environment. `run` alone opts in;
-`FERROSCRIPT_RUN_FAST_EXIT=0` selects complete teardown. Errors still return
+`OFFSCRIPT_RUN_FAST_EXIT=0` selects complete teardown. Errors still return
 through command handling before status selection. Completed guest turns settle
 tier work on error as well as success, worker queues receive ordinary shutdown,
 and explicit tier0-body cache publication remains outside Store cleanup and
@@ -474,7 +474,7 @@ The API accepts `SourceIdentity::new(SourceDigestAlgorithm::Sha256, [u8;32])`.
 `LazyScriptSnapshot::cache_key_material_with_source_identity` supports hosts that
 already retain their Engine/runtime Modules; the reference-host convenience API
 is `run_lazy_program_with_source_identity`. The default/no-digest path is
-unchanged. The A/B switch is `FERROSCRIPT_SOURCE_IDENTITY=0`.
+unchanged. The A/B switch is `OFFSCRIPT_SOURCE_IDENTITY=0`.
 
 A supplied digest selects a private atomic hint; it never directly selects
 executable code. The hint contains the complete exact source and its original
@@ -797,9 +797,9 @@ build path is the required shared build configuration.
 | `scripts/agent-cargo.sh test --test js_regressions` | 774 passed, 0 failed, including the new Node-output fixture |
 | `scripts/agent-cargo.sh test --lib` | 522 passed, 24 ignored, 0 failed |
 | `scripts/agent-cargo.sh test --test cli` | 22 passed, 0 failed |
-| threshold 2 + `FERROSCRIPT_CHECK_ENCODE=1`, ignored `tier0_js_corpus` | 1548 cases, 129053 interpreter entries, 8398 compilations, 0 failures |
+| threshold 2 + `OFFSCRIPT_CHECK_ENCODE=1`, ignored `tier0_js_corpus` | 1548 cases, 129053 interpreter entries, 8398 compilations, 0 failures |
 | threshold inf + check-encode, same corpus | 1548 cases, 14932586 interpreter entries, 0 compilations, 0 failures |
-| Forced eager restored-unit test (`FERROSCRIPT_ENCODED_DESCRIPTORS=0`) | Passed; both sequential Stores really promote hot functions |
+| Forced eager restored-unit test (`OFFSCRIPT_ENCODED_DESCRIPTORS=0`) | Passed; both sequential Stores really promote hot functions |
 | Release A/B workload outputs/status/stderr | All 46 match across tiered/native and API arms (only BENCH init/setup clock fields excluded); separate Node oracle matches exactly |
 | CLI fast/full SIGINT and external timeout | Both SIGINT -2 with identical output; both timeout status 124 |
 | CLI allocator statistics and perf maps | Both modes print complete jemalloc stats; both maps contain 10046 entries including runtime start |

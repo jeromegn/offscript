@@ -7,7 +7,7 @@ does not offer full-suite or reusable-workflow runs. Starting even a manual
 sample consumes hosted-runner minutes.
 
 The workflow prepares and verifies the pinned Test262 archive and inventory,
-builds one Ferro CLI with the dedicated `test262` Cargo profile, then shares
+builds one Offscript CLI with the dedicated `test262` Cargo profile, then shares
 that exact binary with the single sample shard. The shard uses two Test262
 workers and a 90 second process timeout. Module loading and unsupported host hooks remain
 classified as adapter blockers. QuickJS is never run.

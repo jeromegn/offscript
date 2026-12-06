@@ -7,7 +7,7 @@ for rep in range(9):
  for name in labels:
   cache=next(r['cache'] for r in info['runs'] if r['label']==name)
   pidfile=R/'logs'/f'anon-{name}.pid';pidfile.unlink(missing_ok=True)
-  env=os.environ.copy();env.update(FERROSCRIPT_CACHE_DIR=cache,FERROSCRIPT_TIER_DETERMINISTIC='1',FERROSCRIPT_TIER_SETTLE_MS='1000')
+  env=os.environ.copy();env.update(OFFSCRIPT_CACHE_DIR=cache,OFFSCRIPT_TIER_DETERMINISTIC='1',OFFSCRIPT_TIER_SETTLE_MS='1000')
   csv=R/'logs'/f'faults-{name}-{rep}.csv';log=csv.with_suffix('.log')
   cmd=['systemd-run','--user','--scope','-q','-p','MemoryMax=8G','-p','MemorySwapMax=0','--','timeout','60','perf','stat','-x,','-e','minor-faults,major-faults','-o',str(csv),'--','taskset','-c','14','env','LD_PRELOAD='+str(R.parent/'peak.so'),'ANON_PID_LOG='+str(pidfile),str(R/'bin'/name),'run','--tiered','/data/ferro-agents/shared-bench/page.js']
   peak=0;sample=0;pid=None;times=[]

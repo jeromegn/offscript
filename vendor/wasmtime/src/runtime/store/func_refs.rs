@@ -25,12 +25,12 @@ pub struct FuncRefs {
     /// in.
     with_holes: TryVec<SendSyncPtr<VMFuncRef>>,
 
-    /// Ferroscript: pointers into `self.bump` for entries whose `wasm_call`
+    /// Offscript: pointers into `self.bump` for entries whose `wasm_call`
     /// was filled in from a registered module's trampolines, so that a module
     /// whose code they point into is not unregistered while they do.
     filled: TryVec<SendSyncPtr<VMFuncRef>>,
 
-    /// Ferroscript: `filled` missed an entry (an allocation failed).
+    /// Offscript: `filled` missed an entry (an allocation failed).
     filled_incomplete: bool,
 
     /// General-purpose storage of "function things" that need to live as long
@@ -132,7 +132,7 @@ impl FuncRefs {
         });
     }
 
-    /// Ferroscript: whether any entry's filled-in `wasm_call` points into
+    /// Offscript: whether any entry's filled-in `wasm_call` points into
     /// `text`, the code of a module about to be unregistered.
     pub fn uses_code(&self, text: core::ops::Range<usize>) -> bool {
         self.filled_incomplete

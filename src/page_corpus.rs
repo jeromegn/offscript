@@ -274,7 +274,7 @@ impl Runtime {
                 Some(200i32)
             },
             |c, _, _, []| {
-                let instance = c.ferroscript_instance();
+                let instance = c.offscript_instance();
                 let value = typed::Strings::new(&mut *c, instance)?.latin1(&mut *c, b"ok")?;
                 Ok((200i32, value))
             },
@@ -282,7 +282,7 @@ impl Runtime {
         .map_err(error)?;
         let bootstrap = eager(
             &engine,
-            "const __fetchBrowserExpected=true; __ferroTTInstall(x=>x,x=>x); delete globalThis.__ferroTTInstall; delete globalThis.__corpusTools; if ('__corpusTools' in globalThis || '__corpusSetup' in globalThis || '__pageHost_count' in globalThis || '__pageHost_pair' in globalThis || '__pageHost_text' in globalThis) throw Error('private name visible');",
+            "const __fetchBrowserExpected=true; __offscriptTTInstall(x=>x,x=>x); delete globalThis.__offscriptTTInstall; delete globalThis.__corpusTools; if ('__corpusTools' in globalThis || '__corpusSetup' in globalThis || '__pageHost_count' in globalThis || '__pageHost_pair' in globalThis || '__pageHost_text' in globalThis) throw Error('private name visible');",
         )?;
         Ok(Self {
             counts: Counts::default(),
@@ -599,11 +599,11 @@ fn dynamic_exclusion(file: &str, mode: &str) -> Option<&'static str> {
 fn page_host_js_corpus() -> Result<()> {
     // Registration freezes on the first Browser compilation in a process.
     // Other ignored library tests can select a different installer.
-    if std::env::var_os("FERROSCRIPT_PAGE_CORPUS_CHILD").is_none() {
+    if std::env::var_os("OFFSCRIPT_PAGE_CORPUS_CHILD").is_none() {
         // Exercise the compiler invariant in the landing check while leaving
         // production hosts and other tests in this process untouched.
-        let paired = std::env::var_os("FERROSCRIPT_CHECK_PORTABLE").unwrap_or_else(|| {
-            if std::env::var("FERROSCRIPT_TIER_THRESHOLD").as_deref() == Ok("2") { "1" } else { "0" }.into()
+        let paired = std::env::var_os("OFFSCRIPT_CHECK_PORTABLE").unwrap_or_else(|| {
+            if std::env::var("OFFSCRIPT_TIER_THRESHOLD").as_deref() == Ok("2") { "1" } else { "0" }.into()
         });
         let status = std::process::Command::new(std::env::current_exe()?)
             .args([
@@ -612,15 +612,15 @@ fn page_host_js_corpus() -> Result<()> {
                 "--ignored",
                 "--nocapture",
             ])
-            .env("FERROSCRIPT_PAGE_CORPUS_CHILD", "1")
-            .env("FERROSCRIPT_CHECK_PORTABLE", paired)
+            .env("OFFSCRIPT_PAGE_CORPUS_CHILD", "1")
+            .env("OFFSCRIPT_CHECK_PORTABLE", paired)
             .status()?;
         ensure!(status.success(), "page host corpus exited {status}");
         return Ok(());
     }
     configure()?;
     let rt = Runtime::new()?;
-    let threshold = crate::tier0::threshold()?.context("set FERROSCRIPT_TIER_THRESHOLD")?;
+    let threshold = crate::tier0::threshold()?.context("set OFFSCRIPT_TIER_THRESHOLD")?;
     let findings = crate::corpus_cases::Findings::default();
     let cases = crate::corpus_cases::run(
         "page_host_js_corpus",
@@ -760,7 +760,7 @@ fn page_host_js_corpus() -> Result<()> {
     if crate::units::portable_check::enabled() {
         let (batches, bodies, differences, sizes) = crate::units::portable_check::totals();
         eprintln!("portable check: batches={batches} function bodies={bodies} size-policy differences={sizes} unexplained differences={differences}");
-        if std::env::var("FERROSCRIPT_CHECK_PORTABLE").as_deref() != Ok("report") {
+        if std::env::var("OFFSCRIPT_CHECK_PORTABLE").as_deref() != Ok("report") {
             ensure!(differences == 0, "portable compilation changed {differences} functions");
         }
     }

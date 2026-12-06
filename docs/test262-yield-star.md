@@ -9,15 +9,15 @@ Async generators remain unsupported by the shared promise runtime.
 
 The pinned 41-file `language/expressions/yield/star-*` selection improved from
 4/82 to 82/82 passing variants, with identical selection and no status
-regressions. Reports: `/data/ferro-yield-star-test262-baseline` and
-`/data/ferro-yield-star-test262-candidate-v2`. The focused Rust suite covers
+regressions. Reports: `/data/offscript-yield-star-test262-baseline` and
+`/data/offscript-yield-star-test262-candidate-v2`. The focused Rust suite covers
 result identity, nested and sequential delegation, forwarding and close/error
 precedence. Existing nested generator, return/throw, async/await and iterator
 regressions also passed.
 The integrated 559-variant stratified sample improved from 435 to 437 passes,
 with the two `star-rhs-iter-thrw-violation-no-rtrn.js` variants changing to
 pass and every other status unchanged. This is not an overall conformance
-rate; the report is `/data/ferro-yield-integrated-sample-559`.
+rate; the report is `/data/offscript-yield-integrated-sample-559`.
 
 The continuation transformer now visits the first instruction expanded from a
 block and removes redundant null results after terminal callback instructions.

@@ -6,7 +6,7 @@ primed untimed per binary/configuration; cold drops unit caches with a ready
 runtime, warm adds cached units. CPU 15 under both host locks, one compiler
 and worker, host shared. Two interleaved repetitions per other score; three
 for CodeLoad. Scores are medians. This measures the default eval threshold
-1000. Global `FERROSCRIPT_TIER_THRESHOLD` is unset. No defaults changed.
+1000. Global `OFFSCRIPT_TIER_THRESHOLD` is unset. No defaults changed.
 
 | Score | Cold eager | Cold flag | Ratio | Warm eager | Warm flag | Ratio | QuickJS cold / warm |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -96,7 +96,7 @@ An earlier snapshot matrix in `target/eval-tier0/` had other-16 geometric means
 **1.015 cold / 0.958 warm**. Those samples are not pooled with this build.
 Raw current scores, instruction receipts, stdout/stderr, cache controls and
 binary hashes: `target/eval-tier0-current/`. The measured release is retained
-as `ferroscript-1fa5910c` in that directory.
+as `offscript-1fa5910c` in that directory.
 
 The separate all-program tiering losses remain report-only:
 [large-program study](zoo-tiered-losses.md).

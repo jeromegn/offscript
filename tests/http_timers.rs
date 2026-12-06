@@ -1,5 +1,5 @@
 #![cfg(feature = "http")]
-use ferroscript::http::{self, EngineKind, ServerConfig};
+use offscript::http::{self, EngineKind, ServerConfig};
 use std::time::Duration;
 
 fn engines() -> Vec<EngineKind> {

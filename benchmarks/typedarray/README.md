@@ -18,5 +18,5 @@ are excluded.
 | `navier.js` | `examples/navier-stokes.ts` with its type annotations removed, six frames |
 
 ```sh
-benchmarks/typedarray/measure.py --cli new=target/test262/ferroscript --cli old=/path/to/reference/ferroscript
+benchmarks/typedarray/measure.py --cli new=target/test262/offscript --cli old=/path/to/reference/offscript
 ```

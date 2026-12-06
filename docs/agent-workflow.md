@@ -7,7 +7,7 @@ and regression gating remain the integrator's job.
 
 ## Layout and lifecycle
 
-Everything lives under `FERROSCRIPT_AGENT_ROOT` (default `/data/ferro-agents`),
+Everything lives under `OFFSCRIPT_AGENT_ROOT` (default `/data/ferro-agents`),
 which must be on a reflink-capable filesystem (XFS or Btrfs):
 
 - `golden/src` is a detached worktree whose `target/` is the warm golden target.
@@ -16,7 +16,7 @@ which must be on a reflink-capable filesystem (XFS or Btrfs):
   copy-on-write clone of the golden target in its own `target/`.
 - `slots/` holds the lock files for the host-wide build and test pools. The merge
   queue holds one slot of its own pools (`merge-*`, chosen by
-  `FERROSCRIPT_AGENT_SLOT_POOL`), so gates never wait behind agent runs.
+  `OFFSCRIPT_AGENT_SLOT_POOL`), so gates never wait behind agent runs.
 
 ```sh
 # Integrator: build or refresh the golden target after main moves.
@@ -35,7 +35,7 @@ build is a no-op. Branching from another commit rebuilds the crates that differ.
 Inside a worktree:
 
 ```sh
-scripts/agent-cargo.sh build --bin ferroscript
+scripts/agent-cargo.sh build --bin offscript
 scripts/agent-cargo.sh test --test js_regressions -- iterator
 scripts/agent-test262.sh --path built-ins/Iterator/prototype/toArray
 ```
@@ -43,14 +43,14 @@ scripts/agent-test262.sh --path built-ins/Iterator/prototype/toArray
 `agent-cargo.sh` always builds the `test262` profile with the
 `test262-cache` feature, incrementally, with `--locked --offline`, in
 `<worktree>/target`. It refuses `cargo test` without a selected target unless
-`FERROSCRIPT_AGENT_ALL_TESTS=1` is set. `test` builds the test binaries with
+`OFFSCRIPT_AGENT_ALL_TESTS=1` is set. `test` builds the test binaries with
 `--no-run` under a build slot, then runs them from the worktree root under a
 unit-test slot, separate from the Test262 slots. Each binary runs in its own scope with the test memory limit and,
 by default, four test threads: every test compiles a complete module with
 Wasmtime, so one thread per CPU exhausted a 4 GiB limit. Other commands hold
 their build slot until Cargo exits, including while `cargo run` runs the
-program, so run `target/test262/ferroscript` directly. The `test262` profile is optimized
-because Ferro's compiler and Wasmtime run for every test; its build cost is
+program, so run `target/test262/offscript` directly. The `test262` profile is optimized
+because Offscript's compiler and Wasmtime run for every test; its build cost is
 almost entirely the unoptimized JAWSM runtime crate (below).
 
 The library's unit tests share what is expensive to make
@@ -81,7 +81,7 @@ verified inventory (`--inventory-cache`) and a Wasmtime function cache
 (`--wasmtime-cache-dir`), both shared by every agent on the host. It compiles
 without the optional optimization passes (`--unoptimized`). Such reports
 cannot be reused with, or recorded as, shipping-configuration results.
-`FERROSCRIPT_AGENT_TEST_OPTIMIZED=1` restores the shipping configuration. Later
+`OFFSCRIPT_AGENT_TEST_OPTIMIZED=1` restores the shipping configuration. Later
 arguments override the defaults, so `--batch-size 1` isolates a case.
 `--failing-from REPORT` reruns only the files with a failing variant in an
 earlier report, and `--paths-from FILE` runs the paths listed one per line,
@@ -91,17 +91,17 @@ full run cover.
 
 | Variable | Default | Meaning |
 | --- | ---: | --- |
-| `FERROSCRIPT_AGENT_BUILD_SLOTS` | 4 | concurrent builds on the host |
-| `FERROSCRIPT_AGENT_BUILD_MEMORY_MAX` | 4G | memory limit of each build scope |
+| `OFFSCRIPT_AGENT_BUILD_SLOTS` | 4 | concurrent builds on the host |
+| `OFFSCRIPT_AGENT_BUILD_MEMORY_MAX` | 4G | memory limit of each build scope |
 | `CARGO_BUILD_JOBS` | 4 | rustc jobs within a build |
-| `FERROSCRIPT_AGENT_TEST_SLOTS` | 4 | concurrent Test262 runs on the host |
-| `FERROSCRIPT_AGENT_UNIT_SLOTS` | 3 | concurrent Rust or JavaScript test binaries on the host |
-| `FERROSCRIPT_AGENT_TEST_JOBS` | 4 | workers within one run |
-| `FERROSCRIPT_AGENT_TEST_MEMORY_MAX` | 8G | memory limit of each Test262 run or test binary |
+| `OFFSCRIPT_AGENT_TEST_SLOTS` | 4 | concurrent Test262 runs on the host |
+| `OFFSCRIPT_AGENT_UNIT_SLOTS` | 3 | concurrent Rust or JavaScript test binaries on the host |
+| `OFFSCRIPT_AGENT_TEST_JOBS` | 4 | workers within one run |
+| `OFFSCRIPT_AGENT_TEST_MEMORY_MAX` | 8G | memory limit of each Test262 run or test binary |
 | `RUST_TEST_THREADS` | 4 | test threads within one test binary |
-| `FERROSCRIPT_AGENT_CPUS` | `0,1,4-17,20-31` | CPUs for agent builds and tests; the gate uses 2, 3 |
-| `FERROSCRIPT_AGENT_TEST_OPTIMIZED` | unset | compile tests with the default optimization passes |
-| `FERROSCRIPT_JS_VARIANTS` | `unoptimized` | `js_regressions` configurations, e.g. `default,unoptimized` |
+| `OFFSCRIPT_AGENT_CPUS` | `0,1,4-17,20-31` | CPUs for agent builds and tests; the gate uses 2, 3 |
+| `OFFSCRIPT_AGENT_TEST_OPTIMIZED` | unset | compile tests with the default optimization passes |
+| `OFFSCRIPT_JS_VARIANTS` | `unoptimized` | `js_regressions` configurations, e.g. `default,unoptimized` |
 
 The worst-case reserved memory is roughly 4 × 4 GiB for builds plus 4 × 8 GiB
 for tests. Observed peaks are much lower (below); the limits only contain
@@ -118,19 +118,19 @@ realms and share the history with a fresh Store. Output is checked against
 `tests/js/*.stdout`. A fixture without a stdout file must complete successfully.
 
 ```sh
-FERROSCRIPT_TIER_THRESHOLD=2 timeout --foreground 1500 scripts/agent-cargo.sh test --lib -- page_host_js_corpus --ignored --nocapture
-FERROSCRIPT_TIER_THRESHOLD=2 timeout --foreground 1500 scripts/agent-cargo.sh test --no-default-features --test cli -- custom_target_js_corpus --ignored --nocapture
+OFFSCRIPT_TIER_THRESHOLD=2 timeout --foreground 1500 scripts/agent-cargo.sh test --lib -- page_host_js_corpus --ignored --nocapture
+OFFSCRIPT_TIER_THRESHOLD=2 timeout --foreground 1500 scripts/agent-cargo.sh test --no-default-features --test cli -- custom_target_js_corpus --ignored --nocapture
 ```
 
-Repeat with `FERROSCRIPT_TIER_THRESHOLD=300` and `inf`. The standalone target
+Repeat with `OFFSCRIPT_TIER_THRESHOLD=300` and `inf`. The standalone target
 lives in the CLI integration test so the dependency has no private test API.
 The build wrapper enables its usual Wasmtime compilation-cache feature. This
 standalone module has no interpreter or promotion worker. The three runs exercise the same
 public target API with the three outer environments. Use
-`FERROSCRIPT_HOST_CORPUS_FILTER` for comma-separated filename substrings and
-`FERROSCRIPT_HOST_CORPUS_THREADS` to change the pool size. The page test uses four workers and the native standalone target uses six. Both
+`OFFSCRIPT_HOST_CORPUS_FILTER` for comma-separated filename substrings and
+`OFFSCRIPT_HOST_CORPUS_THREADS` to change the pool size. The page test uses four workers and the native standalone target uses six. Both
 checks report the cases, skips, failures, elapsed test time and peak process RSS.
-To check a reduction, set `FERROSCRIPT_HOST_CORPUS_DIR` to a directory with the
+To check a reduction, set `OFFSCRIPT_HOST_CORPUS_DIR` to a directory with the
 same `.js` and optional `.stdout` layout.
 
 For a landing, run both commands at all three thresholds. Each compares its
@@ -141,19 +141,19 @@ errors, the runtime prelude and the WAT-only helper probe always fail the
 check independently of the inventory.
 
 To update an inventory, rerun its full command with
-`FERROSCRIPT_HOST_CORPUS_REWRITE=1`, then review the TSV diff before
+`OFFSCRIPT_HOST_CORPUS_REWRITE=1`, then review the TSV diff before
 committing it. A filtered run or an external fixture directory cannot rewrite
 an inventory. External reductions start with no expected failures.
 
 At threshold 2 the page corpus also compiles every new history batch twice
-in the same process. Set `FERROSCRIPT_CHECK_PORTABLE=1` to enable this at
+in the same process. Set `OFFSCRIPT_CHECK_PORTABLE=1` to enable this at
 other thresholds, or `0` to isolate ordinary compiler or worker timing. The fixed control
 uses the same source, capture layout, feedback and runtime image at different
 data and table addresses. A difference in an executable function fails the
 check. The summary counts size-dependent inlining choices separately after
 verifying them with a fixed compilation that makes the same choice.
-`FERROSCRIPT_CHECK_PORTABLE=report` keeps compiling through differences so
-one run can identify several passes. Setting `FERROSCRIPT_PORTABLE_DIFF_DIR`
+`OFFSCRIPT_CHECK_PORTABLE=report` keeps compiling through differences so
+one run can identify several passes. Setting `OFFSCRIPT_PORTABLE_DIFF_DIR`
 to an existing directory saves up to four pairs of differing normalized bodies,
 at most 1 MiB per file. The comparison itself covers bodies of every size.
 
@@ -180,11 +180,11 @@ the measured time and memory, and reduced cases for the failing integration fixt
 
 - Regressions are JavaScript scripts in `tests/js/`. Each must run without an
   uncaught exception, compiled without optimizations unless
-  `FERROSCRIPT_JS_VARIANTS` also selects `default`; an optional `NAME.stdout`
+  `OFFSCRIPT_JS_VARIANTS` also selects `default`; an optional `NAME.stdout`
   file must match its output exactly. The single
   `js_regressions` test binary discovers them at run time, so a new regression
   adds no Rust test target. Each `tests/*.rs` file is its own binary of about
-  70 MB that links all of Ferroscript.
+  70 MB that links all of Offscript.
 - `scripts/test262-progress.py record` writes one file per measurement in
   `tests/test262-progress/`. `tests/test262-progress.json` is frozen.
 - Branches do not edit `tests/test262-campaign.json` or
@@ -199,7 +199,7 @@ the measured time and memory, and reduced cases for the failing integration fixt
 ## Merge queue
 
 `scripts/merge-queue.py merge BRANCH [--path P ...]` merges one branch into
-`test262/trunk` in the trunk worktree (`$FERROSCRIPT_AGENT_ROOT/trunk`),
+`test262/trunk` in the trunk worktree (`$OFFSCRIPT_AGENT_ROOT/trunk`),
 holding a host-wide lock. It undoes the merge unless all of these pass:
 
 1. no protected path changed, and the CLI builds;
@@ -318,7 +318,7 @@ Peaks are systemd scope `memory.peak`, which includes page cache.
   also discards the incremental state once. The reflinked golden target already
   provides kache's dependency reuse, so the scripts pin `RUSTC_WRAPPER` empty.
 - Test262 run on 43 files (86 variants), four workers. Run individually, each
-  variant took about 5.1 CPU-seconds: 3.3 s of Ferro compilation, which
+  variant took about 5.1 CPU-seconds: 3.3 s of Offscript compilation, which
   rebuilds the complete runtime, plus 1.8 s of Wasmtime compilation. Each
   process peaked at about 140 MiB. In 32-case batches, the same statuses took
   0.27 CPU-seconds per variant, with process peaks up to 254 MiB.
@@ -339,7 +339,7 @@ Peaks are systemd scope `memory.peak`, which includes page cache.
   `built-ins/Array/prototype/reverse/length-exceeding-integer-limit-with-proxy.js`
   fail optimized but time out at 90 s unoptimized.
 - After a runtime edit, `cargo build --timings` attributed 7.8 s to the JAWSM
-  crate, 0.7 s to the Ferroscript library and 0.5 s to linking the CLI.
+  crate, 0.7 s to the Offscript library and 0.5 s to linking the CLI.
   Within JAWSM, `-Z time-passes` reported 5.1 s of LLVM code generation,
   1.5 s of borrow checking, 1.1 s of macro expansion and 0.9 s of type
   checking. Edits that do or do not change string literals rebuilt in a

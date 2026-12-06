@@ -34,7 +34,7 @@ fn main() -> Result<()> {
     let depth:usize=std::env::args().nth(2).unwrap_or_else(||"0".into()).parse()?;
     ensure!(depth<=384,"depth must be 0..=384 (boundary trace is bounded)");
     let process=memory()?;
-    let mut config=ferroscript::runtime_config();
+    let mut config=offscript::runtime_config();
     config.consume_fuel(false).epoch_interruption(false);
     let engine=Engine::new(&config).map_err(error)?;
     ensure!(engine.get_compiler_inlining()==wasmtime::Inlining::Yes,"ordinary inlining");
@@ -42,7 +42,7 @@ fn main() -> Result<()> {
     let bytes=wat::parse_str(WAT.replace("DEPTH",&depth.to_string()))?;
     let mut builder=CodeBuilder::new(&engine);
     // SAFETY: fixed private template; each suspension follows the boundary gate.
-    unsafe { builder.wasm_binary(&bytes,None).map_err(error)?.ferroscript_owned_continuations(); }
+    unsafe { builder.wasm_binary(&bytes,None).map_err(error)?.offscript_owned_continuations(); }
     let module=builder.compile_module().map_err(error)?;
     let compiled=memory()?;
     let mut store=Store::new(&engine,());

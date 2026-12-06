@@ -353,7 +353,7 @@ fn dismantle(node: ir::Node) {
 /// balanced tree of such chains.
 const ALT_CHAIN: usize = 64;
 
-/// Ferroscript: the alternation of `nodes`. A short list is the usual chain
+/// Offscript: the alternation of `nodes`. A short list is the usual chain
 /// `Alt(a, Alt(b, Alt(c, ...)))`; a longer one is a balanced tree of chains
 /// of at most ALT_CHAIN alternatives. Ordered alternation is associative,
 /// so the tree tries the same alternatives in the same order, but its depth
@@ -588,7 +588,7 @@ where
         }
         self.depth -= 1;
         let node = make_alt(terms);
-        // Ferroscript: the IR passes, the emitter's helpers and the tree's
+        // Offscript: the IR passes, the emitter's helpers and the tree's
         // drop recurse once per level of the tree. Groups are bounded by
         // MAX_NESTING_DEPTH and alternations are balanced (make_alt), but
         // nested groups that each hold a long alternation still multiply.
@@ -1798,7 +1798,7 @@ where
                         }
                     }
                     _ => {
-                        // Ferroscript: groups sharing a name lie in different alternatives, so at
+                        // Offscript: groups sharing a name lie in different alternatives, so at
                         // most one participates, and a backreference to a group that did not
                         // participate matches the empty string. The concatenation of all their
                         // backreferences therefore matches exactly the participating group, as
@@ -1922,7 +1922,7 @@ where
         }
     }
 
-    /// Ferroscript: the next group name character. Without the u flag the
+    /// Offscript: the next group name character. Without the u flag the
     /// pattern is a sequence of code units, but a group name's surrogate
     /// pair still denotes one code point (RegExpIdentifierName).
     fn next_group_name_char(&mut self) -> Option<char> {

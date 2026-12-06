@@ -61,10 +61,10 @@ enum BacktrackInsn<Input: InputIndexer> {
     },
 }
 
-/// Ferroscript: the backtrack stack's limit in bytes (default: none).
+/// Offscript: the backtrack stack's limit in bytes (default: none).
 static BACKTRACK_LIMIT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(usize::MAX);
 
-/// Ferroscript: limit every backtrack stack to `bytes` (at least 16
+/// Offscript: limit every backtrack stack to `bytes` (at least 16
 /// entries). An execution whose stack would grow beyond it, or whose stack
 /// cannot be allocated, stops and reports the overflow
 /// (`Regex::exec_utf16_with` returns None) instead of aborting.
@@ -72,7 +72,7 @@ pub fn set_backtrack_limit(bytes: usize) {
     BACKTRACK_LIMIT.store(bytes, core::sync::atomic::Ordering::Relaxed);
 }
 
-/// Ferroscript: `Vec::push` whose common case is inlined into the
+/// Offscript: `Vec::push` whose common case is inlined into the
 /// backtracker even in a size-optimized build; growing stays out of line.
 #[inline(always)]
 fn push_bt<Input: InputIndexer>(vector: &mut Vec<BacktrackInsn<Input>>, value: BacktrackInsn<Input>) {
@@ -91,7 +91,7 @@ fn push_bt<Input: InputIndexer>(vector: &mut Vec<BacktrackInsn<Input>>, value: B
     }
 }
 
-// Ferroscript: set when a backtrack stack could not grow; the executor
+// Offscript: set when a backtrack stack could not grow; the executor
 // checks it after each attempt and clears it when it starts. One flag for
 // the process: the engine is single-threaded, and only an overflow, which
 // the executor reports, sets it (a thread-local cost instructions per
@@ -154,10 +154,10 @@ pub(crate) struct MatchAttempter<'a, Input: InputIndexer> {
     re: &'a CompiledRegex,
     bts: Vec<BacktrackInsn<Input>>,
     s: State<Input::Position>,
-    // Ferroscript: capture groups saved by the lookarounds being run,
+    // Offscript: capture groups saved by the lookarounds being run,
     // innermost last.
     saved: Vec<GroupData<Input::Position>>,
-    // Ferroscript: the index of the Exhausted entry that backstops the
+    // Offscript: the index of the Exhausted entry that backstops the
     // current attempt; a lookaround pushes its own on the same stack rather
     // than allocating one.
     base: usize,
@@ -390,7 +390,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchByteSeq(bytes))
             }
             _ => {
-                // Ferroscript: no Debug formatting of the instruction, which
+                // Offscript: no Debug formatting of the instruction, which
                 // kept all of Insn's Debug code (about 35 KB) in the engine.
                 unreachable!("Missing SCM");
             }
@@ -457,7 +457,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 Self::compute_max_pos(input, pos, limit, dir, scm::MatchByteSeq(bytes))
             }
             _ => {
-                // Ferroscript: no Debug formatting of the instruction, which
+                // Offscript: no Debug formatting of the instruction, which
                 // kept all of Insn's Debug code (about 35 KB) in the engine.
                 unreachable!("Missing SCM");
             }
@@ -552,7 +552,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         // Copy capture groups, because if the match fails (or if we are inverted)
         // we need to restore these.
         let range = (start_group as usize)..(end_group as usize);
-        // Ferroscript: save the groups on a stack kept across attempts, and
+        // Offscript: save the groups on a stack kept across attempts, and
         // backstop the lookaround's backtracking with an Exhausted entry on
         // the same stack, instead of allocating both for every lookaround.
         let saved = self.saved.len();
@@ -1039,7 +1039,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
 
                     Insn::EnterLoop(fields) => {
                         // Entering a loop, not re-entering it.
-                        // Ferroscript: an enclosing loop's next iteration
+                        // Offscript: an enclosing loop's next iteration
                         // enters this loop again while backtrack entries of
                         // its previous entry are still on the stack; restore
                         // that entry's data when backtracking into them, or
@@ -1133,7 +1133,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
     }
 }
 
-/// Ferroscript: the backtracker's vectors, kept between UTF-16 executions so
+/// Offscript: the backtracker's vectors, kept between UTF-16 executions so
 /// that a match allocates nothing once they have grown. Between executions
 /// they are empty and their positions' lifetime is erased.
 #[cfg(feature = "utf16")]
@@ -1214,7 +1214,7 @@ impl<'a, 't> MatchAttempter<'a, crate::indexing::Utf16Input<'t>> {
 
 #[cfg(feature = "utf16")]
 impl<'r, 't> BacktrackExecutor<'r, crate::indexing::Utf16Input<'t>> {
-    /// Ferroscript: give the matcher's vectors back to `scratch`.
+    /// Offscript: give the matcher's vectors back to `scratch`.
     pub(crate) fn into_scratch(self, scratch: &mut Utf16Scratch) {
         self.matcher.into_scratch(scratch)
     }
@@ -1236,7 +1236,7 @@ impl<'r, Input: InputIndexer> BacktrackExecutor<'r, Input> {
 #[cfg(feature = "utf16")]
 #[cfg(feature = "utf16")]
 impl<'t> BacktrackExecutor<'_, crate::indexing::Utf16Input<'t>> {
-    /// Ferroscript: find the leftmost match at or after code unit `start`,
+    /// Offscript: find the leftmost match at or after code unit `start`,
     /// or only at `start` when `sticky`, without allocating a `Match`.
     /// On success, `out` receives the match range followed by each capture
     /// group's range as code unit offsets, with -1 for unmatched groups.
@@ -1246,7 +1246,7 @@ impl<'t> BacktrackExecutor<'_, crate::indexing::Utf16Input<'t>> {
     /// anchored at the input's start (`^` without `m` heading every
     /// alternative) can only match at the start: trying the first position
     /// is enough, rather than failing at every later one.
-    /// Ferroscript: `exec_scan`, or None when a backtrack stack overflowed.
+    /// Offscript: `exec_scan`, or None when a backtrack stack overflowed.
     /// The scan stops after the attempt that overflowed: that attempt can
     /// still run forward to its end (its pushes are dropped), but the next
     /// candidates would each do the same.
@@ -1260,7 +1260,7 @@ impl<'t> BacktrackExecutor<'_, crate::indexing::Utf16Input<'t>> {
         Some(found)
     }
 
-    /// Ferroscript: `exec_into` for the batched entry, inlined into its
+    /// Offscript: `exec_into` for the batched entry, inlined into its
     /// loop, so that each entry has its own copy of the scan.
     #[inline(always)]
     pub(crate) fn exec_into_batch(&mut self, start: usize, sticky: bool, out: &mut [i32]) -> Option<bool> {
@@ -1298,7 +1298,7 @@ impl<'t> BacktrackExecutor<'_, crate::indexing::Utf16Input<'t>> {
             }
             let pos = inp.left_end() + at;
             let found = self.matcher.try_at_pos(inp, 0, pos, Forward::new());
-            // Ferroscript: an overflow abandons the execution, whatever the
+            // Offscript: an overflow abandons the execution, whatever the
             // attempt returned (exec_into reports it).
             if overflowed() {
                 return false;

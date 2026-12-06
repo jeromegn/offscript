@@ -15,7 +15,7 @@ for workload, repetitions in [("app-vdom", 3), ("app-templating", 2), ("app-clas
         if args.handlebars is None:
             continue
         source = ('if(typeof performance==="undefined")globalThis.performance={now:Date.now};'
-                  'if(typeof __ferroTTInstall==="function")__ferroTTInstall(function(x){return x},function(x){return x});\n')
+                  'if(typeof __offscriptTTInstall==="function")__offscriptTTInstall(function(x){return x},function(x){return x});\n')
         source += (args.handlebars / "handlebars.min.js").read_text() + ";\n" + (args.handlebars / "fixture.js").read_text()
         expression = "measureTodoTemplate(Handlebars).checksum"
     else:

@@ -43,15 +43,15 @@ def recorded_snapshot_hash(report, directory, name):
 
 def recorded_binary_hash(report):
     hashes = report.get('hashes', {})
-    setting = report.get('settings', {}).get('ferro')
+    setting = report.get('settings', {}).get('offscript')
     if setting:
         for candidate in (str(Path(setting).resolve()), os.path.abspath(setting)):
             if candidate in hashes:
                 return hashes[candidate]
     matches = {digest for path, digest in hashes.items()
-               if Path(path).name == 'ferroscript'}
+               if Path(path).name == 'offscript'}
     if len(matches) != 1:
-        raise ValueError('missing or ambiguous recorded Ferro binary hash')
+        raise ValueError('missing or ambiguous recorded Offscript binary hash')
     return next(iter(matches))
 
 
@@ -132,8 +132,8 @@ def validate_manifest(directory):
     report = load_report(directory)
     if not report.get('complete') or not report.get('settings', {}).get('inventory_only'):
         raise ValueError('manifest must be a complete inventory-only Test262 report')
-    if report.get('settings', {}).get('engines') != ['ferro']:
-        raise ValueError('manifest must select Ferro only')
+    if report.get('settings', {}).get('engines') != ['offscript']:
+        raise ValueError('manifest must select Offscript only')
     if report.get('settings', {}).get('adapter') != 'structured':
         raise ValueError('manifest must use the structured adapter')
     for name in ('runner.py', 'test262-bootstrap.js', 'selection.json', 'pin.json', 'test262_groups.py', 'inventory.jsonl'):
@@ -198,7 +198,7 @@ def validate_shard(directory, manifest_report, selection, expected_keys, shard_c
             raise ValueError(f'shard snapshot differs from manifest: {name}')
     binary_hash = recorded_binary_hash(report)
     if binary_hash != expected_binary_hash:
-        raise ValueError('shard used a different Ferro binary')
+        raise ValueError('shard used a different Offscript binary')
     shard_selection = json.loads((directory / 'selection.json').read_text())
     expected_selection = [entry for entry in selection
                           if variant_shard(entry['path'], shard_count) == shard_index]
@@ -220,14 +220,14 @@ def validate_shard(directory, manifest_report, selection, expected_keys, shard_c
             raise ValueError(f'duplicate result variant: {key}')
         if key not in expected_shard_keys:
             raise ValueError(f'unselected result variant: {key}')
-        if row.get('engine') != 'ferro' or row.get('source_sha256') != expected_shard_keys[key]:
+        if row.get('engine') != 'offscript' or row.get('source_sha256') != expected_shard_keys[key]:
             raise ValueError(f'result provenance mismatch: {key}')
         if not isinstance(row.get('status'), str) or not row['status']:
             raise ValueError(f'invalid status for {key}')
         found[key] = row
     if report.get('complete') and set(found) != set(expected_shard_keys):
         raise ValueError('completed shard is missing result variants')
-    engine = report.get('engines', {}).get('ferro')
+    engine = report.get('engines', {}).get('offscript')
     if report.get('complete') and (not engine or engine.get('variants') != len(found)):
         raise ValueError('completed shard summary denominator mismatch')
     if engine and engine.get('statuses') is not None:
@@ -389,7 +389,7 @@ def aggregate(manifest_dir, shard_dirs, provenance_path, binary_path, source_rev
         'errors': errors,
         'metadata_error_files': len(manifest_report.get('inventory_metadata_errors', [])),
         'limitations': [
-            'Ferro-only structured adapter; QuickJS was not run.',
+            'Offscript-only structured adapter; QuickJS was not run.',
             'Module loading and advanced host hooks remain adapter blockers and are reported, not passed.',
             'Status totals are a compatibility snapshot for this pinned inventory and adapter, not an ECMAScript specification percentage.',
         ],
@@ -411,11 +411,11 @@ def render_markdown(report):
     selection_label = ('all selected tests (no sampling)' if report.get('sample_per_group') == 0 else
                        f"stratified sample (cap {report.get('sample_per_group')} per category/negative-phase stratum)")
     lines = [
-        '# FerroScript Test262',
+        '# Offscript Test262',
         '',
         f'**{status_label}**',
         '',
-        f"Source `{report['source_revision']}` · Test262 `{report['test262_revision']}` · Ferro only · structured adapter",
+        f"Source `{report['source_revision']}` · Test262 `{report['test262_revision']}` · Offscript only · structured adapter",
         '',
         f'**Selection:** {selection_label}.',
         '',

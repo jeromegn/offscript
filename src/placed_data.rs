@@ -2,7 +2,7 @@
 //! from its cache file.
 //!
 //! With the switch on, the whole pages of the range are mapped from the file
-//! copy-on-write (`wasmtime::Memory::ferroscript_map_file_private`). The
+//! copy-on-write (`wasmtime::Memory::offscript_map_file_private`). The
 //! pages come from the page cache, and a page is copied only when the guest
 //! writes it. On the warm page (docs/startup-faults.md) linking writes none of
 //! the 1,141 pages and the guest writes 23.5% of them. The last partial page
@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 /// Below this the mapping's system calls cost more than the copy.
 const MIN_MAPPED: usize = 64 << 10;
 
-/// Unset (0), off (1) or on (2): the default before `FERROSCRIPT_MAP_PLACED_DATA`.
+/// Unset (0), off (1) or on (2): the default before `OFFSCRIPT_MAP_PLACED_DATA`.
 static DEFAULT: AtomicU8 = AtomicU8::new(0);
 
 /// The CLI turns mapping on for its own runs; embedders opt in here too.
@@ -31,10 +31,10 @@ pub fn set_default(on: bool) {
     DEFAULT.store(if on { 2 } else { 1 }, Ordering::Relaxed);
 }
 
-/// `FERROSCRIPT_MAP_PLACED_DATA=0|1` overrides the default, which is off.
+/// `OFFSCRIPT_MAP_PLACED_DATA=0|1` overrides the default, which is off.
 fn enabled() -> bool {
     static ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-    let env = *ENV.get_or_init(|| std::env::var("FERROSCRIPT_MAP_PLACED_DATA").ok().map(|value| value != "0"));
+    let env = *ENV.get_or_init(|| std::env::var("OFFSCRIPT_MAP_PLACED_DATA").ok().map(|value| value != "0"));
     env.unwrap_or(DEFAULT.load(Ordering::Relaxed) == 2)
 }
 
@@ -77,7 +77,7 @@ pub unsafe fn place(
     if reason.is_none() {
         let whole = len / page * page;
         // SAFETY: forwarded to the caller.
-        match unsafe { memory.ferroscript_map_file_private(&mut store, destination, file, file_offset, whole) } {
+        match unsafe { memory.offscript_map_file_private(&mut store, destination, file, file_offset, whole) } {
             Ok(Ok(())) => mapped = whole,
             Ok(Err(why)) => reason = Some(why),
             Err(error) => return Err(anyhow::anyhow!("{error:#}")),
@@ -104,7 +104,7 @@ pub unsafe fn place(
 /// ran: a failure means the script's data was wrong, so the script fails and
 /// the store must not run more of it.
 pub fn intact(store: impl wasmtime::AsContextMut, memory: wasmtime::Memory) -> Result<()> {
-    anyhow::ensure!(!memory.ferroscript_file_map_damaged(store), "the script's cache file was truncated while mapped");
+    anyhow::ensure!(!memory.offscript_file_map_damaged(store), "the script's cache file was truncated while mapped");
     Ok(())
 }
 
@@ -165,7 +165,7 @@ mod tests {
         let (mut store, memory, load) = fixture();
         memory.grow(&mut store, 16).unwrap();
         let placement = unsafe { place(&mut store, memory, 65536, &file, 4096, data.len()) }.unwrap();
-        if cfg!(target_os = "linux") && std::env::var_os("FERROSCRIPT_MAP_PLACED_DATA").is_none() {
+        if cfg!(target_os = "linux") && std::env::var_os("OFFSCRIPT_MAP_PLACED_DATA").is_none() {
             assert_eq!(placement, Placement::Mapped { mapped: data.len() / 4096 * 4096 });
         }
         assert_eq!(&memory.data(&store)[65536..65536 + data.len()], &data[..]);
@@ -192,12 +192,12 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn placed_data_sigbus_chains_to_an_earlier_handler() {
         const NAME: &str = "placed_data::tests::placed_data_sigbus_chains_to_an_earlier_handler";
-        if std::env::var_os("FERROSCRIPT_SIGBUS_CHILD").is_some() {
+        if std::env::var_os("OFFSCRIPT_SIGBUS_CHILD").is_some() {
             sigbus_child();
         }
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
-            .env("FERROSCRIPT_SIGBUS_CHILD", "1").env_remove("FERROSCRIPT_MAP_PLACED_DATA")
+            .env("OFFSCRIPT_SIGBUS_CHILD", "1").env_remove("OFFSCRIPT_MAP_PLACED_DATA")
             .output().unwrap();
         assert_eq!(output.status.code(), Some(42), "{}", String::from_utf8_lossy(&output.stderr));
         assert!(String::from_utf8_lossy(&output.stdout).contains("mapped range survived"));
@@ -255,18 +255,18 @@ mod tests {
         let placement = unsafe { place(&mut store, memory, 65536, &file, 4096, data.len()) }.unwrap();
         if !matches!(placement, Placement::Mapped { .. }) {
             // Nothing is mapped off Linux or with the switch turned off.
-            assert!(!cfg!(target_os = "linux") || std::env::var_os("FERROSCRIPT_MAP_PLACED_DATA").is_some());
+            assert!(!cfg!(target_os = "linux") || std::env::var_os("OFFSCRIPT_MAP_PLACED_DATA").is_some());
             return;
         }
         // Touch one page so both the faulted and the untouched case occur.
         assert_eq!(memory.data(&store)[65536], 0x5a);
         std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(4096 + 8192).unwrap();
-        let before = wasmtime::ferroscript_file_map_faults();
+        let before = wasmtime::offscript_file_map_faults();
         // The host reads a page beyond the new end.
         assert_eq!(memory.data(&store)[65536 + 100_000], 0);
         // So does the guest.
         assert_eq!(load.call(&mut store, 65536 + 200_000).unwrap(), 0);
-        assert!(wasmtime::ferroscript_file_map_faults() >= before + 2);
+        assert!(wasmtime::offscript_file_map_faults() >= before + 2);
         assert!(intact(&mut store, memory).is_err());
         // The pages within the file still hold its data.
         assert_eq!(memory.data(&store)[65536 + 4096], 0x5a);

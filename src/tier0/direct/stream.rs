@@ -290,7 +290,7 @@ fn prepare_with(source: &str, legacy_timers: bool, selected: &[u32], automatic: 
             emitters[list].get_or_insert_with(|| ListEmitter::new(&summary.lists[list], source.len() as u32));
             if let Some(f) = catalog.functions.iter().take(1 + usize::from(list != 0)).find(|f| f.direct_eval || f.with || f.new_target || f.super_call || f.super_property) {
                 if super::stream_stats() {
-                    eprintln!("ferroscript-stream-context: list={list} span={:?} eval={} with={} new_target={} super_call={} super_property={}", statements[0].span(), f.direct_eval, f.with, f.new_target, f.super_call, f.super_property);
+                    eprintln!("offscript-stream-context: list={list} span={:?} eval={} with={} new_target={} super_call={} super_property={}", statements[0].span(), f.direct_eval, f.with, f.new_target, f.super_call, f.super_property);
                 }
                 return Err("streamed contextual function environment");
             }
@@ -362,7 +362,7 @@ fn prepare_with(source: &str, legacy_timers: bool, selected: &[u32], automatic: 
         }
     }
     if super::stream_stats() {
-        eprintln!("ferroscript-stream: lists={} statements={} fast={} passes=1 functions={} names={} name_index_bytes={} statement_bytes={} catalog_bytes={} fallback=none",
+        eprintln!("offscript-stream: lists={} statements={} fast={} passes=1 functions={} names={} name_index_bytes={} statement_bytes={} catalog_bytes={} fallback=none",
             summary.lists.len(), replay.statements, summary.fast_statements, catalog.functions.len(), catalog.names.len(), name_index_bytes,
             replay.peak_statement_bytes, replay.peak_catalog_bytes);
     }
@@ -441,7 +441,7 @@ mod tests {
             "(function(){ let arguments = 9; var read = () => arguments; return read(); })();".to_owned(),
             "(function(){ var read = () => arguments; var arguments; return read(); })(9);".to_owned(),
         ];
-        if let Ok(path) = std::env::var("FERROSCRIPT_STREAM_EMISSION_ORACLE") {
+        if let Ok(path) = std::env::var("OFFSCRIPT_STREAM_EMISSION_ORACLE") {
             sources.push(std::fs::read_to_string(path).unwrap());
         }
         for source in sources {

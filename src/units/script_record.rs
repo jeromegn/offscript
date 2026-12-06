@@ -2,7 +2,7 @@
 //! Data, names, source pins and namespace placement stay in the script link record.
 use super::*;
 
-const SECTION: &str = "ferroscript.tier0.script-record.v1";
+const SECTION: &str = "offscript.tier0.script-record.v1";
 
 #[derive(Clone, Copy)]
 pub(crate) struct Record {
@@ -236,7 +236,7 @@ pub(super) fn native_name(engine: &wasmtime::Engine, code: &[u8], full: bool) ->
     build_tokens().map(|(_, current)| {
         format!(
             "runtime-tier0-entry-{}{current}-{}-{:016x}.cwasm",
-            if full { "full".to_owned() } else { format!("quick-{}", sha256(format!("{:?}", engine.ferroscript_quick_compiler_settings()).as_bytes())) },
+            if full { "full".to_owned() } else { format!("quick-{}", sha256(format!("{:?}", engine.offscript_quick_compiler_settings()).as_bytes())) },
             sha256(code),
             engine_hash(engine)
         )
@@ -270,7 +270,7 @@ pub(super) fn module(
     };
     // The quick path falls back to the primary compiler when absent. Share
     // its artifact too, rather than compiling identical fixed code twice.
-    let full = full || !engine.ferroscript_has_quick_compiler();
+    let full = full || !engine.offscript_has_quick_compiler();
 
     let code = &wasm[..record.code_end];
     let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
@@ -301,7 +301,7 @@ pub(super) fn module(
             builder
                 .wasm_binary(code, None)
                 .map_err(convert)?
-                .ferroscript_quick(true);
+                .offscript_quick(true);
             builder.compile_module().map_err(convert)?
         };
         if let (Some(store), Some(name)) = (&store, &name) {
@@ -324,7 +324,7 @@ mod tests {
 
     #[test]
     fn fixed_entry_wasm_cache_loads_and_repairs_corruption() {
-        const CHILD: &str = "FERROSCRIPT_FIXED_ENTRY_CACHE_TEST";
+        const CHILD: &str = "OFFSCRIPT_FIXED_ENTRY_CACHE_TEST";
         const TEST: &str = "units::script_record::tests::fixed_entry_wasm_cache_loads_and_repairs_corruption";
         if std::env::var_os(CHILD).is_none() {
             // Corruption must not race other tests regenerating this entry or
@@ -337,9 +337,9 @@ mod tests {
             let status = std::process::Command::new(crate::units::testing::executable())
                 .args(["--exact", TEST, "--nocapture"])
                 .env(CHILD, "1")
-                .env("FERROSCRIPT_CACHE_DIR", &root)
-                .env_remove("FERROSCRIPT_TEST262_CACHE_DIR")
-                .env("FERROSCRIPT_PRECOMPILED_DIR", root.join("absent-distribution"))
+                .env("OFFSCRIPT_CACHE_DIR", &root)
+                .env_remove("OFFSCRIPT_TEST262_CACHE_DIR")
+                .env("OFFSCRIPT_PRECOMPILED_DIR", root.join("absent-distribution"))
                 .status().unwrap();
             std::fs::remove_dir_all(&root).unwrap();
             assert!(status.success(), "isolated fixed-entry cache test failed");

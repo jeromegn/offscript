@@ -32,11 +32,11 @@ const source = await Deno.readTextFile(sourcePath);
 const module = await import(
   `data:text/javascript;charset=utf-8,${
     encodeURIComponent(
-      source + `\nexport { ${functionName} as __ferroscript_benchmark };\n`,
+      source + `\nexport { ${functionName} as __offscript_benchmark };\n`,
     )
   }`
 );
-const fn = module.__ferroscript_benchmark;
+const fn = module.__offscript_benchmark;
 // Top-level console output above is captured and compared by the Rust parent.
 // Benchmark functions must not print, just like their Wasmtime counterparts.
 console.log = () => {

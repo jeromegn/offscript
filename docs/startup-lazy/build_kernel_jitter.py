@@ -10,7 +10,7 @@ out=ROOT/'target/startup-build/kernel-jitter';out.mkdir(exist_ok=True);os.sched_
 wrapper=out/'exec.py';wrapper.write_text('import os,sys\nfor _ in range(int(sys.argv[1])):os.stat("/proc/self/stat")\nos.execv(sys.argv[2],sys.argv[2:])\n')
 x={'period':5000003,'reps':127,'load_start':os.getloadavg(),'kptr':pathlib.Path('/proc/sys/kernel/kptr_restrict').read_text()}
 for name in ['empty','page']:
- env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(ROOT/f'target/startup-build/cache/kernel-{name}')}
+ env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(ROOT/f'target/startup-build/cache/kernel-{name}')}
  for i in range(127):
   cmd=['python3',str(wrapper),str(random.Random(991+i).randrange(10001)),str(ROOT/'target/startup-build/bin/baseline'),'run','--tiered',str(PROGRAMS[name])]
   with (out/f'{name}.{i}.stderr').open('w') as f:

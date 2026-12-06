@@ -11,7 +11,7 @@ flock 9
 # limits around that passthrough. Do not modify the shared agent wrapper.
 profile=runtime-loop
 if [[ " ${*} " == *" --release "* ]]; then profile=release; fi
-build_target=(--bin ferroscript)
+build_target=(--bin offscript)
 if [[ " ${*} " == *" --prepare-probe "* ]]; then build_target=(--example tier0_prepare); fi
 if [[ " ${*} " == *" --count-probe "* ]]; then build_target=(--example runtime_helper_counts); fi
 source_fingerprint() {
@@ -25,26 +25,26 @@ source_fingerprint() {
 }
 if [[ " ${*} " != *" --skip-build "* ]]; then
     source_before=$(source_fingerprint)
-    root="${FERROSCRIPT_AGENT_ROOT:-/data/ferro-agents}"
+    root="${OFFSCRIPT_AGENT_ROOT:-/data/ferro-agents}"
     acquired=
     until [[ -n "$acquired" ]]; do
-        for ((slot=0; slot<${FERROSCRIPT_AGENT_BUILD_SLOTS:-4}; slot++)); do
-            exec {build_fd}>"$root/slots/${FERROSCRIPT_AGENT_SLOT_POOL:-}build.$slot"
+        for ((slot=0; slot<${OFFSCRIPT_AGENT_BUILD_SLOTS:-4}; slot++)); do
+            exec {build_fd}>"$root/slots/${OFFSCRIPT_AGENT_SLOT_POOL:-}build.$slot"
             if flock -n "$build_fd"; then acquired=1; break; fi
             exec {build_fd}>&-
         done
         if [[ -z "$acquired" ]]; then
             # Queue on a slot instead of repeatedly losing races to other
             # polling builders on this shared host. Spread waiters by PID.
-            slot=$((BASHPID % ${FERROSCRIPT_AGENT_BUILD_SLOTS:-4}))
-            exec {build_fd}>"$root/slots/${FERROSCRIPT_AGENT_SLOT_POOL:-}build.$slot"
+            slot=$((BASHPID % ${OFFSCRIPT_AGENT_BUILD_SLOTS:-4}))
+            exec {build_fd}>"$root/slots/${OFFSCRIPT_AGENT_SLOT_POOL:-}build.$slot"
             flock "$build_fd"
             acquired=1
         fi
     done
     CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" systemd-run --user --scope --quiet \
-        --property="MemoryMax=${FERROSCRIPT_AGENT_BUILD_MEMORY_MAX:-4G}" --property=MemorySwapMax=0 \
-        taskset -c "${FERROSCRIPT_AGENT_CPUS:-0,1,4-17,20-31}" \
+        --property="MemoryMax=${OFFSCRIPT_AGENT_BUILD_MEMORY_MAX:-4G}" --property=MemorySwapMax=0 \
+        taskset -c "${OFFSCRIPT_AGENT_CPUS:-0,1,4-17,20-31}" \
         scripts/agent-cargo.sh rustc --locked --offline --profile "$profile" \
         --features test262-cache "${build_target[@]}" \
         > "target/runtime-loop-work/build-$profile.log" 2>&1

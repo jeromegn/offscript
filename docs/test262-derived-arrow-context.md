@@ -20,7 +20,7 @@ variants now pass. Four variants remain unsupported. The fixed core and Annex B
 sample remained 462/559 passes with zero individual status changes. This sample
 is a stratified regression check, not an overall conformance estimate.
 
-A Ferro-only execution probe used separately compiled Wasm, two warmups and
+A Offscript-only execution probe used separately compiled Wasm, two warmups and
 three alternating measured pairs. One million ordinary constructions measured
 median 627 ms before and 624 ms after; 500,000 non-capturing derived
 constructions measured 470 ms before and 462 ms after. Checksums matched.

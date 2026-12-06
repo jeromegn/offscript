@@ -12,7 +12,7 @@ The name is a hint: the guard checks the code index, flags, realm and
 strictness of the function actually read, and any other value takes the
 ordinary call. A name that two functions in the unit have is not a candidate,
 and a method whose strictness differs from its caller's is skipped unless it
-is strictness-agnostic, as before. `FERROSCRIPT_ASSIGNED_METHODS=0` turns the
+is strictness-agnostic, as before. `OFFSCRIPT_ASSIGNED_METHODS=0` turns the
 new candidates off.
 
 ## Measured (release, linked units, main bf433201 against this change)

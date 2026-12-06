@@ -69,7 +69,7 @@ def main():
             continue
         directory = out / kind
         directory.mkdir(exist_ok=True)
-        local = dict(env, FERROSCRIPT_CACHE_DIR=str(directory / 'cache'), FERROSCRIPT_LAYOUT_DEBUG='1', FERROSCRIPT_TIMINGS='1')
+        local = dict(env, OFFSCRIPT_CACHE_DIR=str(directory / 'cache'), OFFSCRIPT_LAYOUT_DEBUG='1', OFFSCRIPT_TIMINGS='1')
         command = ['taskset', '-c', args.cpus, str(cli.resolve()), 'compile']
         run(command + [str(warm), '--link', 'runtime', '-o', str(directory / 'warm.wasm')], f'{kind}-warm', local)
         # The first unit of each pair always records a fresh layout, not one
@@ -79,7 +79,7 @@ def main():
             output = directory / f'{name}.wasm'
             layout = directory / f'{name}.layout'
             result = run(command + [str(source), '--link', 'runtime', '-o', str(output)], label,
-                         dict(local, FERROSCRIPT_LAYOUT_OUT=str(layout)), instructions=True)
+                         dict(local, OFFSCRIPT_LAYOUT_OUT=str(layout)), instructions=True)
             rows.append(dict(kind=kind, source=name, mode='fresh', **result,
                              unit_bytes=output.stat().st_size, record_bytes=layout.stat().st_size))
             (out / 'compiles.json').write_text(json.dumps(rows, indent=2) + '\n')
@@ -89,7 +89,7 @@ def main():
             output = directory / f'{old}-{new}.wasm'
             layout = output.with_suffix('.layout')
             result = run(command + [str(sources[new]), '--link', 'runtime', '-o', str(output)], label,
-                         dict(local, FERROSCRIPT_LAYOUT_FROM=str(directory / f'{old}.layout'), FERROSCRIPT_LAYOUT_OUT=str(layout)), instructions=True)
+                         dict(local, OFFSCRIPT_LAYOUT_FROM=str(directory / f'{old}.layout'), OFFSCRIPT_LAYOUT_OUT=str(layout)), instructions=True)
             rows.append(dict(kind=kind, source=new, previous=old, mode='follow', **result,
                              unit_bytes=output.stat().st_size, record_bytes=layout.stat().st_size))
             (out / 'compiles.json').write_text(json.dumps(rows, indent=2) + '\n')

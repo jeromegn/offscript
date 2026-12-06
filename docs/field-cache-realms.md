@@ -130,7 +130,7 @@ the installed Browser runtime inventories (default and Abort/Event-enabled),
 924 in their union. Four hundred Browser names are generated `NewSite` records.
 The debug output includes each name, type and actual owner; receipts are
 `target/field-cache-realms/{inventory,runtime-inventory}.tsv`. Reproduce with
-`FERROSCRIPT_REALMS_DEBUG=1` and the classification/focused realm tests. The
+`OFFSCRIPT_REALMS_DEBUG=1` and the classification/focused realm tests. The
 additional installed-runtime inventory is test-only. I followed each table's
 read/write users and numeric/linear/host indexing state. Intrinsic object and
 function roots without indexing state are excluded from the following table;
@@ -221,7 +221,7 @@ embedding-path discrepancy, not evidence of another realm-table mismatch, and
 is outside this fix. The five other replay cases pass with exact output.
 
 Reproduce the fixture on this branch with
-`FERROSCRIPT_REALM_CORPUS_CASES=constructor-fields scripts/agent-cargo.sh test --lib -- realm_cache_constructor_corpus_twice --nocapture`.
+`OFFSCRIPT_REALM_CORPUS_CASES=constructor-fields scripts/agent-cargo.sh test --lib -- realm_cache_constructor_corpus_twice --nocapture`.
 Baseline evidence is `target/field-cache-realms/logs/color-browser-baseline.log`
 and `color-baseline.log`. The former shows empty Color field values where the
 Node receipt expects numbers, and an inherited non-writable `green` property
@@ -256,8 +256,8 @@ No Test262 run was made.
 | `scripts/agent-cargo.sh test --test js_regressions` | 873 passed, zero failed. |
 | `scripts/agent-cargo.sh test --lib` | 602 passed, zero failed, 32 intentionally ignored; 296.79 s test time. |
 | `scripts/agent-cargo.sh test --test cli` | 27 passed, zero failed. |
-| Interpreter corpus, threshold 2, `FERROSCRIPT_CHECK_ENCODE=1` | 1,746 cases, zero failures; 131,515 interpreter entries, 9,296 native compilations; 542.01 s. |
-| Interpreter corpus, threshold inf, `FERROSCRIPT_CHECK_ENCODE=1` | 1,746 cases, zero failures; 26,693,659 interpreter entries, zero native compilations; 115.27 s. |
+| Interpreter corpus, threshold 2, `OFFSCRIPT_CHECK_ENCODE=1` | 1,746 cases, zero failures; 131,515 interpreter entries, 9,296 native compilations; 542.01 s. |
+| Interpreter corpus, threshold inf, `OFFSCRIPT_CHECK_ENCODE=1` | 1,746 cases, zero failures; 26,693,659 interpreter entries, zero native compilations; 115.27 s. |
 | `python3 scripts/agents.py check --path .` | Passed. |
 | Performance gate against the preserved c5519b19 binary | 54/54 comparisons passed; 285.3 s. |
 | Threshold-two reproduction after strengthening its native-install assertion | Passed; explicitly installed native code, 2.62 s. |

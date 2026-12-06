@@ -16,7 +16,7 @@ Compared with the 2026-11-12 [speculative-tier-probe/diagnostic.patch](speculati
 2. Opcode IDs are normalized across primary and secondary dispatch tables, adding `IncrementLocal`, `DecrementLocal`, `IncrementFrame`, `DecrementFrame`, `EmptyStringAdd`, `GetRegisterKey`, `LoadForLess`, and `LoadForGetKey`, while disabling fusion/shortcuts under the probe so operations are counted once.
 3. A per-function entry table (`probe_entry`) records parameter kinds (`small_int`, `number`, `string`, `boolean`, `null`, `undefined`, `array`, `typed_array`, `function`, `object` with 1-shape vs multi-shape tracking, and `mixed`) for up to 16 parameters per function. Store dumps are hooked in both `src/host.rs` and `src/dynamic.rs` (`release_unused_script_units`).
 
-Each of the seven Speedometer 3.1 suites ran individually in Bowser under headless sway for 1 iteration with `BOWSER_FERRO_TIER_THRESHOLD=inf BOWSER_FERRO_PROMOTION=0 FERROSCRIPT_SPEC_PROBE_DIR=...` so every classic script ran entirely in tier 0. Baseline denominators are the steady-state instruction counts (mean of iterations 4 and 5, `i45`) from an unmodified Bowser + Ferroscript `35d349da` 32-suite run (`par-merge-eng-base`). Because Speedometer's harness runs as ES modules (compiled eagerly without tier 0), 100% of dumped tier-0 bytecodes belong to suite classic scripts and `new Function` bodies.
+Each of the seven Speedometer 3.1 suites ran individually in Bowser under headless sway for 1 iteration with `BOWSER_OFFSCRIPT_TIER_THRESHOLD=inf BOWSER_OFFSCRIPT_PROMOTION=0 OFFSCRIPT_SPEC_PROBE_DIR=...` so every classic script ran entirely in tier 0. Baseline denominators are the steady-state instruction counts (mean of iterations 4 and 5, `i45`) from an unmodified Bowser + Offscript `35d349da` 32-suite run (`par-merge-eng-base`). Because Speedometer's harness runs as ES modules (compiled eagerly without tier 0), 100% of dumped tier-0 bytecodes belong to suite classic scripts and `new Function` bodies.
 
 ## Operators
 
@@ -115,7 +115,7 @@ If a future workload or ES-module tiering justifies numeric-parameter specializa
 
 3. **Replayed tier-up batches (`TierUpHistory` + `tier_up_cache`).**
    - Replayed batches in `TierUpHistory` (`src/units/tier_up_cache/history.rs`) already store the compiled `(Arc<ScriptUnit>, Module)` produced by `compile_lazy_unit`, so replayed tier-up batches inherit typed entries automatically.
-   - For deterministic on-disk `tier_up_cache` portability (`FERROSCRIPT_CHECK_PORTABLE=1`), include a digest of `param_feedback` in the cache batch identity so feedback-specialized and generic tier-up batches do not alias when feedback differs.
+   - For deterministic on-disk `tier_up_cache` portability (`OFFSCRIPT_CHECK_PORTABLE=1`), include a digest of `param_feedback` in the cache batch identity so feedback-specialized and generic tier-up batches do not alias when feedback differs.
 
 4. **Whole-script background precompile (`ScriptSnapshot` via `TierUpHistory`).**
    - In Bowser, repeat-loaded classic scripts promote after `PROMOTE_AFTER_LOADS = 2` loads via `RequestPrecompile` (`ScriptSnapshot::independent(Variant::Browser, options, source)` serialized across the `compile_worker` IPC boundary to `compile_script_snapshot`, stored in the origin-partitioned disk cache keyed by `cache_bucket_material()`), replacing tier-up batches completely by iterations 4–5.
@@ -151,7 +151,7 @@ To avoid changing wire layouts, history structures, or cache keys when later con
   - Uses three header flag bits at `offset=20`: permanent engine-written `HAS_PARAM_FEEDBACK = 1 << 18` (set solely by `place_inner` / `deferred::place` when a trailer was actually appended, allowed in `direct_call` / `leaf_reads` / `register_return`), dynamic gate `PARAM_FEEDBACK_OPEN = 1 << 17` (excluded from fast-entry paths only during sampled calls), and 1-bit countdown `PARAM_FEEDBACK_SECOND = 1 << 19`.
   - **No magic-word probing:** every reader (`fs_tier0_feedback_window`, `fs_tier0_record_params`, `param_feedback::snapshot`) checks `(flags & (HAS_PARAM_FEEDBACK | deferred::FLAG)) == HAS_PARAM_FEEDBACK` and derives the slot count strictly from `min(header.parameters, MAX_PARAMS)` (`header + 4`), never from untrusted trailer memory.
   - **Bounded 3-sample budget:** starts open for entry #1 (`PARAM_FEEDBACK_OPEN`, `SECOND=0`) and clears immediately after recording 1 call; re-opens in `fs_tier0_feedback_window` at `count + 64 == threshold` with `OPEN | SECOND` (sampling 2 consecutive calls — catching both odd/even alternating callers even on looping functions — then closing immediately); closes unconditionally at `count == threshold`. Thus non-numeric functions take `direct_call` / `leaf_reads` / `register_return` on >99% of tier-0 calls even inside the window (`+0.43%` at `threshold=300`, `+0.16%` at `threshold=1000`).
-  - Trailer is placed at `scope_keys_ptr + scope_keys_count * 8` (between `scope_keys` and `layouts`: O(1) lookup, zero relocations, zero GC roots, zero heap allocations). Disabled entirely when `FERROSCRIPT_PARAM_FEEDBACK=0` or `FERROSCRIPT_TIER_THRESHOLD=inf`.
+  - Trailer is placed at `scope_keys_ptr + scope_keys_count * 8` (between `scope_keys` and `layouts`: O(1) lookup, zero relocations, zero GC roots, zero heap allocations). Disabled entirely when `OFFSCRIPT_PARAM_FEEDBACK=0` or `OFFSCRIPT_TIER_THRESHOLD=inf`.
 - **Per-function storage cost (exact):**
   - **Tier-0 linear memory:** **0 B** for 0-param, non-tierup, suspended (async/generator), `threshold=inf`, or uncalled deferred bodies. Once a tierable `p`-param function is materialized on first call, **`8 × min(p, 8)` B** (no magic/count header): **8 B** (1 param), **16 B** (2 params), up to **64 B** (≥8 params).
   - **`TierUpHistory` (in-memory per-origin history, `src/units/tier_up_cache/history.rs`):** **64 B** per script (`sizeof(ScriptFeedback)`) plus **`32 + 8 × min(p, 8)` B** per recorded function (**40 B** for 1 param, **48 B** for 2 params, up to **96 B** for ≥8 params), monotonically merged by `(source_hash, (start, end))` and bounded globally per origin at `FEEDBACK_SCRIPTS = 64` scripts and `MAX_FEEDBACK_BYTES = 256 KiB` LRU eviction (preserving existing script entries and continuing to merge updates to known spans when hitting the byte cap).
@@ -186,10 +186,10 @@ To avoid changing wire layouts, history structures, or cache keys when later con
 
 | Configuration | `PF=0` (M) | `PF=1` (M) | Delta |
 | --- | ---: | ---: | ---: |
-| `FERROSCRIPT_TIER_THRESHOLD=1000000` | 52.67 | 52.77 | **+0.19%** |
-| `FERROSCRIPT_TIER_THRESHOLD=inf` | 52.28 | 52.29 | **+0.03%** |
+| `OFFSCRIPT_TIER_THRESHOLD=1000000` | 52.67 | 52.77 | **+0.19%** |
+| `OFFSCRIPT_TIER_THRESHOLD=inf` | 52.28 | 52.29 | **+0.03%** |
 
-#### 2. Numeric kernels, stripped `hints-v2`, and all 6 Zoo workloads (`--tiered`, cached, sync `FERROSCRIPT_TIER_ASYNC=0`, `instructions:u`)
+#### 2. Numeric kernels, stripped `hints-v2`, and all 6 Zoo workloads (`--tiered`, cached, sync `OFFSCRIPT_TIER_ASYNC=0`, `instructions:u`)
 
 | Workload | `PF=0` (M) | `PF=1` (M) | Delta | TS `--mode js` (`no-hints → hinted`) |
 | --- | ---: | ---: | ---: | --- |
@@ -237,7 +237,7 @@ Per-specialized-function examples (final bounded inlining):
 
 - **`Perf-Dashboard`:** `3,820.3M → 3,530.1M` (**−7.6%** on `i45`; `i1 −5.97%`, `i2 −6.08%`, `i3 −6.06%`, `i4 −7.59%`, `i5 −7.60%`); subtests (`i45`): `SelectingPoints` **−10.49%** (`2,777.55M → 2,486.12M`), `Render` **−0.23%** (`282.01M → 281.37M`), `SelectingRange` +0.25% (`760.75M → 762.64M`). Both tier-up (`i2/i3: 3,571.7M / 3,574.4M`) and explicit `with_history` whole-script `script_precompile` (`i4/i5: 3,527.6M / 3,532.6M`) preserved the specialized code end-to-end.
 - **Other notable classic gains (`i45`):** `TodoMVC-Preact` **−2.3%**, `TodoMVC-Preact-Complex-DOM` **−2.2%**, `TodoMVC-Lit-Complex-DOM` **−0.8%**, `React-Stockcharts-SVG` **−0.7%**, `TodoMVC-Backbone-Complex-DOM` **−0.5%**, `TodoMVC-Vue-Complex-DOM` **−0.5%**.
-- **All 32 suites:** geometric mean **−0.4%** (`i45`; `i1` **−0.72%**), peak RSS **1,358.7 → 1,333.8 MiB** (**−1.83%**), total saved cache **129.35 → 129.35 MB** (**−441 B / −0.0003%**; Ferroscript/script cache `115.68 MB`, `+835 B`).
+- **All 32 suites:** geometric mean **−0.4%** (`i45`; `i1` **−0.72%**), peak RSS **1,358.7 → 1,333.8 MiB** (**−1.83%**), total saved cache **129.35 → 129.35 MB** (**−441 B / −0.0003%**; Offscript/script cache `115.68 MB`, `+835 B`).
 
 #### 5. Eager Zoo perf gate (`scripts/perf-gate.py --reference PF=0`)
 
@@ -245,9 +245,9 @@ Across all 6 Zoo workloads (`raytrace`, `richards`, `navier-stokes`, `deltablue`
 
 ### Verification
 
-- `tests/js/speculative-param-types.js` and all 9 `tests/js/revtypes*.js` regressions (+ `.stdout`) pass across 7 modes: default whole-module, `--tiered` (default threshold, 65, 2, sync & async), and `FERROSCRIPT_CHECK_PORTABLE=1` (70/70 passed).
-- `FERROSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --test js_regressions`: **1,894 passed; 0 failed** (947 scripts × 2 variants).
-- `FERROSCRIPT_TIER_THRESHOLD=2 FERROSCRIPT_CHECK_PORTABLE=1 scripts/agent-cargo.sh test --lib -- --ignored page_host_js_corpus`: **943 scripts, 0 failures** (`classic=4716 eval=4660 Function=4510`, `batches=11053`, `function bodies=395156`, `unexplained differences=0`).
+- `tests/js/speculative-param-types.js` and all 9 `tests/js/revtypes*.js` regressions (+ `.stdout`) pass across 7 modes: default whole-module, `--tiered` (default threshold, 65, 2, sync & async), and `OFFSCRIPT_CHECK_PORTABLE=1` (70/70 passed).
+- `OFFSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --test js_regressions`: **1,894 passed; 0 failed** (947 scripts × 2 variants).
+- `OFFSCRIPT_TIER_THRESHOLD=2 OFFSCRIPT_CHECK_PORTABLE=1 scripts/agent-cargo.sh test --lib -- --ignored page_host_js_corpus`: **943 scripts, 0 failures** (`classic=4716 eval=4660 Function=4510`, `batches=11053`, `function bodies=395156`, `unexplained differences=0`).
 - Unit tests (`scripts/agent-cargo.sh test --lib`): `param_feedback`, `tier_up_cache::`, `dynamic::background` (including `speculative_growth_bound_holds_for_generated_functions` and `polymorphic_history_overrides_numeric_disk_replay`), `script_snapshot_decodes_base_format_and_isolates_histories`, `realm_retention_*`, `numeric_locals`, `type_hints`, `tier0::`, `lazy::tests`, `call_protocol` — **151 passed; 0 failed**.
 - `python3 scripts/agents.py check --path .`: passed (exit 0).
 

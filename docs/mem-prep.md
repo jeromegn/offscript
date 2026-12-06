@@ -104,7 +104,7 @@ Cargo. Both repeated ELF files are SHA-256 identical to the measured candidate.
 Cache state and invalidation dominate these incremental receipts; comparable
 clean-build cost remains unproven. No Rust build-speed win is claimed.
 
-Head-to-head (five samples), Ferro / QuickJS-NG: preparation base **0.132 /
+Head-to-head (five samples), Offscript / QuickJS-NG: preparation base **0.132 /
 0.167 s**, TypeScript **0.206 / 0.241 s**; page **0.158 / 0.177 s**. Page RSS
 **63.8 / 35.1 MiB**, faults **11,377 / 8,678**. Small floor **27.4 / 3.5 MiB**,
 1,630 / 259 faults. The remaining fixed-engine footprint needs investigation.

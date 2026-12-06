@@ -53,7 +53,7 @@ The definition array uses 16 bytes per binding plus one 16-byte owner slot per i
 
 On x86-64 the new temporary relocation vector uses 16 bytes per reserved position/value pair. It is dropped when linking returns. The VMContext import descriptors still use the existing 24 bytes each. The new root indices use four bytes per reference definition, with the host index vector owned by the Store and the guest index shared for the lifetime of its compiled Module.
 
-The hidden Wasmtime entry point is `Instance::ferroscript_new_with_i32_imports(store, module, externs, constants)`, where `constants` is a slice of increasing `(usize, i32)` import positions and values. The retention census adds `host_reference_globals`, `reference_global_scan_candidates` and `private_i32_imports`. The existing Browser embedding calls for linking and retirement retain their signatures.
+The hidden Wasmtime entry point is `Instance::offscript_new_with_i32_imports(store, module, externs, constants)`, where `constants` is a slice of increasing `(usize, i32)` import positions and values. The retention census adds `host_reference_globals`, `reference_global_scan_candidates` and `private_i32_imports`. The existing Browser embedding calls for linking and retirement retain their signatures.
 
 ## Final measurements against d6b40792
 
@@ -69,7 +69,7 @@ After merging JSPI from main, both probe binaries were rebuilt. The final wide b
 
 The wide live heap is 746,320 bytes throughout. RssAnon grows by 354,560 KiB before and by 65,716 KiB after. The branch uses 282.1 MiB less anonymous memory at round 320. The measurement also includes the Store’s linear-memory placement and shared runtime data. Module-realm retirement can save additional memory independently.
 
-Set `FERROSCRIPT_LINK_PROBE_CACHE` to a private directory to measure an artifact restore. The first run compiles and writes the three module and link records. The second reads those records and disables recompilation for those sources. Cold medians below are five runs with fresh artifact directories and a warm Browser runtime. The first link includes resolving runtime import handles for the previously unseen units. The warm link is the median across the 320-round cache-hit run. Link instructions cover the Store thread only. Preparation counts cover the probe thread as it requests cold compilation or restores cached artifacts. Cache writes occur outside the measured preparation and link intervals.
+Set `OFFSCRIPT_LINK_PROBE_CACHE` to a private directory to measure an artifact restore. The first run compiles and writes the three module and link records. The second reads those records and disables recompilation for those sources. Cold medians below are five runs with fresh artifact directories and a warm Browser runtime. The first link includes resolving runtime import handles for the previously unseen units. The warm link is the median across the 320-round cache-hit run. Link instructions cover the Store thread only. Preparation counts cover the probe thread as it requests cold compilation or restores cached artifacts. Cache writes occur outside the measured preparation and link intervals.
 
 | Path, instructions per three units | 24 relocations, before → after | 7,752 relocations, before → after |
 | --- | ---: | ---: |

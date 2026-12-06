@@ -1,4 +1,4 @@
-# Ferroscript parser fork
+# Offscript parser fork
 
 Base: oxc_parser 0.157.0, Oxc commit
 `f799f174b5db10f1fa9e136594e53de82d4f4f83` (MIT).
@@ -23,7 +23,7 @@ and annotation flags are final, then transfer to the program arena. Returned AST
 field types and comment ordering are unchanged; see `docs/oxc-arena.md` in the
 repository root for measurements and remaining costs.
 
-Ferroscript enables `parse_regular_expression` and semantic syntax checking at
+Offscript enables `parse_regular_expression` and semantic syntax checking at
 all production oxc entry points. Upstream defaults remain unchanged.
 
 Upgrade: carry the parser option and grammar arm, regenerate the AST machinery,

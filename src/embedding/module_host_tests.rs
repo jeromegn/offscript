@@ -52,7 +52,7 @@ impl Page {
     /// A later classic script, with its microtask checkpoint.
     fn script(&mut self, source: &str) {
         let source = format!("{source}\n__fsDrain();");
-        let entry = if let Ok(threshold) = std::env::var("FERROSCRIPT_TIER_THRESHOLD") {
+        let entry = if let Ok(threshold) = std::env::var("OFFSCRIPT_TIER_THRESHOLD") {
             let threshold = if threshold == "inf" { u32::MAX } else { threshold.parse().unwrap() };
             let policy = crate::lazy::LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
             let unit = crate::dynamic::compile_lazy_script_unit(&mut self.store, &source, 0, &policy).unwrap();
@@ -285,7 +285,7 @@ fn module_cache_opt_out_keeps_no_unit() {
 }
 
 /// The page adapter a browser shipped before `load_module` (Bowser
-/// 33d392d, page_ferroscript.rs), as closely as a script can play it: it
+/// 33d392d, page_offscript.rs), as closely as a script can play it: it
 /// captures the private `__es` entries before author code, replaces the
 /// loader (`module_set_compile`) with one over a preloaded source map that
 /// compiles with kind 6, pokes `import.meta.url` into the environment slot

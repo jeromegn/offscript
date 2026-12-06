@@ -30,14 +30,14 @@ use tarnik_ast::{InstructionsList, Name, WasmType as T, WatFunction, WatInstruct
 
 pub(crate) fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("FERROSCRIPT_LOOP_INVARIANTS").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("OFFSCRIPT_LOOP_INVARIANTS").is_none_or(|v| v != "0"))
 }
 
-/// `FERROSCRIPT_LOOP_INVARIANT_STATS=1` prints one line per function with a
+/// `OFFSCRIPT_LOOP_INVARIANT_STATS=1` prints one line per function with a
 /// candidate call to stderr.
 fn stats() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("FERROSCRIPT_LOOP_INVARIANT_STATS").is_some())
+    *ON.get_or_init(|| std::env::var_os("OFFSCRIPT_LOOP_INVARIANT_STATS").is_some())
 }
 
 /// Empty by default, so turning the pass off is what changes a cache key.
@@ -366,7 +366,7 @@ pub(crate) fn run(function: &mut WatFunction, test: &str) -> Stats {
     };
     pass.list(&mut body);
     if stats() {
-        eprintln!("ferroscript-loop-invariants: {} instructions={} locals={} sites={}", function.name,
+        eprintln!("offscript-loop-invariants: {} instructions={} locals={} sites={}", function.name,
             crate::global_records::instruction_count(&body), pass.stats.locals, pass.stats.sites);
     }
     drop(body);

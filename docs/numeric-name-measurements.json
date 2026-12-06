@@ -25,7 +25,7 @@
   },
   "binaries": {
     "base": {
-      "path": "target/interned-names/stage2/release-base/release/ferroscript",
+      "path": "target/interned-names/stage2/release-base/release/offscript",
       "sha256": "a3de5ef8aa05124e99b78ef91ef87917b0ba32340c7009bab903a0889c601538"
     },
     "representation_only": {
@@ -2934,7 +2934,7 @@
       },
       "selected_name_functions": [
         {
-          "function": "???:<ferroscript::numeric_locals::Calls>::get",
+          "function": "???:<offscript::numeric_locals::Calls>::get",
           "instructions": 2473041124
         },
         {
@@ -2946,7 +2946,7 @@
           "instructions": 991695365
         },
         {
-          "function": "???:<ferroscript::encode::Names>::id",
+          "function": "???:<offscript::encode::Names>::id",
           "instructions": 931684669
         },
         {
@@ -2982,7 +2982,7 @@
           "instructions": 114226574
         },
         {
-          "function": "???:<alloc::collections::btree::map::ExtractIfInner<tarnik_ast::name::Name, alloc::collections::btree::set_val::SetValZST, core::ops::range::RangeFull>>::next::<<alloc::collections::btree::set::ExtractIf<tarnik_ast::name::Name, core::ops::range::RangeFull, <alloc::collections::btree::set::BTreeSet<tarnik_ast::name::Name>>::retain<<ferroscript::numeric_locals::Context>::analyze::{closure#3}>::{closure#0}> as core::iter::traits::iterator::Iterator>::next::{closure#0}, alloc::alloc::Global>",
+          "function": "???:<alloc::collections::btree::map::ExtractIfInner<tarnik_ast::name::Name, alloc::collections::btree::set_val::SetValZST, core::ops::range::RangeFull>>::next::<<alloc::collections::btree::set::ExtractIf<tarnik_ast::name::Name, core::ops::range::RangeFull, <alloc::collections::btree::set::BTreeSet<tarnik_ast::name::Name>>::retain<<offscript::numeric_locals::Context>::analyze::{closure#3}>::{closure#0}> as core::iter::traits::iterator::Iterator>::next::{closure#0}, alloc::alloc::Global>",
           "instructions": 104377501
         },
         {
@@ -2990,7 +2990,7 @@
           "instructions": 86854855
         },
         {
-          "function": "???:ferroscript::parallel::map::<(u32, tarnik_ast::name::Name, alloc::vec::Vec<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, alloc::vec::Vec<tarnik_ast::WasmType>, indexmap::map::IndexMap<tarnik_ast::name::Name, tarnik_ast::WasmType, foldhash::fast::RandomState>, tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>), (tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>, core::result::Result<(alloc::vec::Vec<u8>, bool), anyhow::Error>), ferroscript::encode::streaming::{closure#2}>::{closure#1}",
+          "function": "???:offscript::parallel::map::<(u32, tarnik_ast::name::Name, alloc::vec::Vec<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, alloc::vec::Vec<tarnik_ast::WasmType>, indexmap::map::IndexMap<tarnik_ast::name::Name, tarnik_ast::WasmType, foldhash::fast::RandomState>, tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>), (tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>, core::result::Result<(alloc::vec::Vec<u8>, bool), anyhow::Error>), offscript::encode::streaming::{closure#2}>::{closure#1}",
           "instructions": 85121740
         },
         {
@@ -2998,11 +2998,11 @@
           "instructions": 76501994
         },
         {
-          "function": "???:<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, ferroscript::encode::function_inner::{closure#2}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, ferroscript::encode::function_inner::{closure#2}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<wast::core::func::Local, core::ops::control_flow::ControlFlow<wast::core::func::Local>, core::ops::control_flow::ControlFlow<wast::core::func::Local>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<wast::core::func::Local>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<wast::core::func::Local>>>",
+          "function": "???:<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, offscript::encode::function_inner::{closure#2}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, offscript::encode::function_inner::{closure#2}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<wast::core::func::Local, core::ops::control_flow::ControlFlow<wast::core::func::Local>, core::ops::control_flow::ControlFlow<wast::core::func::Local>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<wast::core::func::Local>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<wast::core::func::Local>>>",
           "instructions": 75239688
         },
         {
-          "function": "???:<alloc::collections::btree::map::ExtractIfInner<tarnik_ast::name::Name, alloc::collections::btree::set_val::SetValZST, core::ops::range::RangeFull>>::next::<<alloc::collections::btree::set::ExtractIf<tarnik_ast::name::Name, core::ops::range::RangeFull, <alloc::collections::btree::set::BTreeSet<tarnik_ast::name::Name>>::retain<<ferroscript::numeric_locals::Context>::analyze::{closure#17}>::{closure#0}> as core::iter::traits::iterator::Iterator>::next::{closure#0}, alloc::alloc::Global>",
+          "function": "???:<alloc::collections::btree::map::ExtractIfInner<tarnik_ast::name::Name, alloc::collections::btree::set_val::SetValZST, core::ops::range::RangeFull>>::next::<<alloc::collections::btree::set::ExtractIf<tarnik_ast::name::Name, core::ops::range::RangeFull, <alloc::collections::btree::set::BTreeSet<tarnik_ast::name::Name>>::retain<<offscript::numeric_locals::Context>::analyze::{closure#17}>::{closure#0}> as core::iter::traits::iterator::Iterator>::next::{closure#0}, alloc::alloc::Global>",
           "instructions": 72387970
         },
         {
@@ -3010,15 +3010,15 @@
           "instructions": 71842874
         },
         {
-          "function": "???:<&mut <ferroscript::numeric_locals::Context>::analyze::{closure#10} as core::ops::function::FnMut<(&(&tarnik_ast::name::Name, &tarnik_ast::WasmType),)>>::call_mut",
+          "function": "???:<&mut <offscript::numeric_locals::Context>::analyze::{closure#10} as core::ops::function::FnMut<(&(&tarnik_ast::name::Name, &tarnik_ast::WasmType),)>>::call_mut",
           "instructions": 71109047
         },
         {
-          "function": "???:<alloc::vec::Vec<wast::core::func::Local> as alloc::vec::spec_from_iter::SpecFromIter<wast::core::func::Local, core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, ferroscript::encode::function_inner::{closure#2}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
+          "function": "???:<alloc::vec::Vec<wast::core::func::Local> as alloc::vec::spec_from_iter::SpecFromIter<wast::core::func::Local, core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, offscript::encode::function_inner::{closure#2}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
           "instructions": 66210198
         },
         {
-          "function": "???:<core::iter::adapters::map::Map<core::slice::iter::Iter<core::option::Option<(tarnik_ast::name::Name, u32)>>, <tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>>::resolve_locals<core::iter::adapters::chain::Chain<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>>, ferroscript::encode::streaming::{closure#2}::{closure#0}>, core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<indexmap::map::iter::Keys<tarnik_ast::name::Name, tarnik_ast::WasmType>>, ferroscript::encode::streaming::{closure#2}::{closure#1}>>>::{closure#0}> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<core::option::Option<u32>, <alloc::vec::Vec<core::option::Option<u32>>>::extend_trusted<core::iter::adapters::map::Map<core::slice::iter::Iter<core::option::Option<(tarnik_ast::name::Name, u32)>>, <tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>>::resolve_locals<core::iter::adapters::chain::Chain<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>>, ferroscript::encode::streaming::{closure#2}::{closure#0}>, core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<indexmap::map::iter::Keys<tarnik_ast::name::Name, tarnik_ast::WasmType>>, ferroscript::encode::streaming::{closure#2}::{closure#1}>>>::{closure#0}>>::{closure#0}>::{closure#0}>",
+          "function": "???:<core::iter::adapters::map::Map<core::slice::iter::Iter<core::option::Option<(tarnik_ast::name::Name, u32)>>, <tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>>::resolve_locals<core::iter::adapters::chain::Chain<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>>, offscript::encode::streaming::{closure#2}::{closure#0}>, core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<indexmap::map::iter::Keys<tarnik_ast::name::Name, tarnik_ast::WasmType>>, offscript::encode::streaming::{closure#2}::{closure#1}>>>::{closure#0}> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<core::option::Option<u32>, <alloc::vec::Vec<core::option::Option<u32>>>::extend_trusted<core::iter::adapters::map::Map<core::slice::iter::Iter<core::option::Option<(tarnik_ast::name::Name, u32)>>, <tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>>::resolve_locals<core::iter::adapters::chain::Chain<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>>, offscript::encode::streaming::{closure#2}::{closure#0}>, core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<indexmap::map::iter::Keys<tarnik_ast::name::Name, tarnik_ast::WasmType>>, offscript::encode::streaming::{closure#2}::{closure#1}>>>::{closure#0}>>::{closure#0}>::{closure#0}>",
           "instructions": 65686310
         },
         {
@@ -3034,11 +3034,11 @@
           "instructions": 58548766
         },
         {
-          "function": "???:<ferroscript::encode::Names>::value",
+          "function": "???:<offscript::encode::Names>::value",
           "instructions": 46273350
         },
         {
-          "function": "???:<ferroscript::encode::Names>::index",
+          "function": "???:<offscript::encode::Names>::index",
           "instructions": 46115901
         },
         {
@@ -3066,7 +3066,7 @@
           "instructions": 34330677
         },
         {
-          "function": "???:<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, ferroscript::encode::function_inner::{closure#0}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, ferroscript::encode::function_inner::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType), core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>, core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>>>",
+          "function": "???:<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, offscript::encode::function_inner::{closure#0}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, offscript::encode::function_inner::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType), core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>, core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>>>",
           "instructions": 31941068
         },
         {
@@ -3074,7 +3074,7 @@
           "instructions": 30538065
         },
         {
-          "function": "???:<alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut, tarnik_ast::name::Name, alloc::collections::btree::set_val::SetValZST, alloc::collections::btree::node::marker::Leaf>, alloc::collections::btree::node::marker::KV>>::remove_leaf_kv::<<alloc::collections::btree::map::ExtractIfInner<tarnik_ast::name::Name, alloc::collections::btree::set_val::SetValZST, core::ops::range::RangeFull>>::next<<alloc::collections::btree::set::ExtractIf<tarnik_ast::name::Name, core::ops::range::RangeFull, <alloc::collections::btree::set::BTreeSet<tarnik_ast::name::Name>>::retain<<ferroscript::numeric_locals::Context>::analyze::{closure#3}>::{closure#0}> as core::iter::traits::iterator::Iterator>::next::{closure#0}, alloc::alloc::Global>::{closure#0}, alloc::alloc::Global>",
+          "function": "???:<alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut, tarnik_ast::name::Name, alloc::collections::btree::set_val::SetValZST, alloc::collections::btree::node::marker::Leaf>, alloc::collections::btree::node::marker::KV>>::remove_leaf_kv::<<alloc::collections::btree::map::ExtractIfInner<tarnik_ast::name::Name, alloc::collections::btree::set_val::SetValZST, core::ops::range::RangeFull>>::next<<alloc::collections::btree::set::ExtractIf<tarnik_ast::name::Name, core::ops::range::RangeFull, <alloc::collections::btree::set::BTreeSet<tarnik_ast::name::Name>>::retain<<offscript::numeric_locals::Context>::analyze::{closure#3}>::{closure#0}> as core::iter::traits::iterator::Iterator>::next::{closure#0}, alloc::alloc::Global>::{closure#0}, alloc::alloc::Global>",
           "instructions": 29662865
         },
         {
@@ -3082,7 +3082,7 @@
           "instructions": 28007610
         },
         {
-          "function": "???:<alloc::vec::Vec<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)> as alloc::vec::spec_from_iter::SpecFromIter<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType), core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, ferroscript::encode::function_inner::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
+          "function": "???:<alloc::vec::Vec<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)> as alloc::vec::spec_from_iter::SpecFromIter<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType), core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, offscript::encode::function_inner::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
           "instructions": 27656718
         },
         {
@@ -3094,7 +3094,7 @@
           "instructions": 23686182
         },
         {
-          "function": "???:<ferroscript::encode::Names>::definition",
+          "function": "???:<offscript::encode::Names>::definition",
           "instructions": 23131152
         },
         {
@@ -3122,7 +3122,7 @@
           "instructions": 15005804
         },
         {
-          "function": "???:<ferroscript::encode::Names>::heap",
+          "function": "???:<offscript::encode::Names>::heap",
           "instructions": 14716491
         },
         {
@@ -3140,15 +3140,15 @@
           "instructions": 4835003853
         },
         {
-          "function": "???:<ferroscript::numeric_locals::Pass>::list_from'2",
+          "function": "???:<offscript::numeric_locals::Pass>::list_from'2",
           "instructions": 2914909999
         },
         {
-          "function": "???:<ferroscript::numeric_locals::Calls>::get",
+          "function": "???:<offscript::numeric_locals::Calls>::get",
           "instructions": 2473041124
         },
         {
-          "function": "???:<ferroscript::numeric_locals::Pass>::list_from",
+          "function": "???:<offscript::numeric_locals::Pass>::list_from",
           "instructions": 2015462244
         },
         {
@@ -3188,7 +3188,7 @@
           "instructions": 991695365
         },
         {
-          "function": "???:<ferroscript::encode::Names>::id",
+          "function": "???:<offscript::encode::Names>::id",
           "instructions": 931684669
         },
         {
@@ -3232,7 +3232,7 @@
           "instructions": 523836221
         },
         {
-          "function": "???:<tarnik_ast::cursor::InstructionsCursor>::next_with::<(ferroscript::function_tables::visit::Found, bool), ferroscript::function_tables::visit::{closure#0}>",
+          "function": "???:<tarnik_ast::cursor::InstructionsCursor>::next_with::<(offscript::function_tables::visit::Found, bool), offscript::function_tables::visit::{closure#0}>",
           "instructions": 509447924
         },
         {
@@ -3252,7 +3252,7 @@
           "instructions": 321329278
         },
         {
-          "function": "???:<ferroscript::environments::Walker>::walk'2",
+          "function": "???:<offscript::environments::Walker>::walk'2",
           "instructions": 313171354
         }
       ]
@@ -3299,11 +3299,11 @@
           "instructions": 1716802163
         },
         {
-          "function": "???:<ferroscript::numeric_locals::Calls>::get",
+          "function": "???:<offscript::numeric_locals::Calls>::get",
           "instructions": 1227079399
         },
         {
-          "function": "???:<ferroscript::encode::Names>::identifier",
+          "function": "???:<offscript::encode::Names>::identifier",
           "instructions": 747487855
         },
         {
@@ -3315,7 +3315,7 @@
           "instructions": 326480592
         },
         {
-          "function": "???:<ferroscript::name_collections::NameSet>::insert",
+          "function": "???:<offscript::name_collections::NameSet>::insert",
           "instructions": 287569566
         },
         {
@@ -3339,7 +3339,7 @@
           "instructions": 125560833
         },
         {
-          "function": "???:<ferroscript::name_collections::NameMap<i32>>::remove::<tarnik_ast::name::Name>",
+          "function": "???:<offscript::name_collections::NameMap<i32>>::remove::<tarnik_ast::name::Name>",
           "instructions": 115862158
         },
         {
@@ -3359,11 +3359,11 @@
           "instructions": 83311232
         },
         {
-          "function": "???:ferroscript::parallel::map::<(u32, tarnik_ast::name::Name, alloc::vec::Vec<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, alloc::vec::Vec<tarnik_ast::WasmType>, indexmap::map::IndexMap<tarnik_ast::name::Name, tarnik_ast::WasmType, foldhash::fast::RandomState>, tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>), (tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>, core::result::Result<(alloc::vec::Vec<u8>, bool), anyhow::Error>), ferroscript::encode::streaming::{closure#2}>::{closure#1}",
+          "function": "???:offscript::parallel::map::<(u32, tarnik_ast::name::Name, alloc::vec::Vec<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, alloc::vec::Vec<tarnik_ast::WasmType>, indexmap::map::IndexMap<tarnik_ast::name::Name, tarnik_ast::WasmType, foldhash::fast::RandomState>, tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>), (tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>, core::result::Result<(alloc::vec::Vec<u8>, bool), anyhow::Error>), offscript::encode::streaming::{closure#2}>::{closure#1}",
           "instructions": 78934201
         },
         {
-          "function": "???:<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, ferroscript::encode::function_inner::{closure#2}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, ferroscript::encode::function_inner::{closure#2}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<wast::core::func::Local, core::ops::control_flow::ControlFlow<wast::core::func::Local>, core::ops::control_flow::ControlFlow<wast::core::func::Local>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<wast::core::func::Local>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<wast::core::func::Local>>>",
+          "function": "???:<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, offscript::encode::function_inner::{closure#2}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, offscript::encode::function_inner::{closure#2}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<wast::core::func::Local, core::ops::control_flow::ControlFlow<wast::core::func::Local>, core::ops::control_flow::ControlFlow<wast::core::func::Local>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<wast::core::func::Local>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<wast::core::func::Local>>>",
           "instructions": 74258068
         },
         {
@@ -3371,11 +3371,11 @@
           "instructions": 70579578
         },
         {
-          "function": "???:<alloc::vec::Vec<wast::core::func::Local> as alloc::vec::spec_from_iter::SpecFromIter<wast::core::func::Local, core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, ferroscript::encode::function_inner::{closure#2}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
+          "function": "???:<alloc::vec::Vec<wast::core::func::Local> as alloc::vec::spec_from_iter::SpecFromIter<wast::core::func::Local, core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, offscript::encode::function_inner::{closure#2}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
           "instructions": 66210198
         },
         {
-          "function": "???:core::ptr::drop_glue::<ferroscript::name_collections::NameSet>",
+          "function": "???:core::ptr::drop_glue::<offscript::name_collections::NameSet>",
           "instructions": 61942055
         },
         {
@@ -3387,11 +3387,11 @@
           "instructions": 55978055
         },
         {
-          "function": "???:<ferroscript::name_collections::NameMap<i32>>::insert",
+          "function": "???:<offscript::name_collections::NameMap<i32>>::insert",
           "instructions": 52959751
         },
         {
-          "function": "???:<ferroscript::encode::Names>::value",
+          "function": "???:<offscript::encode::Names>::value",
           "instructions": 52681724
         },
         {
@@ -3407,11 +3407,11 @@
           "instructions": 45639119
         },
         {
-          "function": "???:<ferroscript::encode::Names>::index_name",
+          "function": "???:<offscript::encode::Names>::index_name",
           "instructions": 43750983
         },
         {
-          "function": "???:<core::iter::adapters::map::Map<core::slice::iter::Iter<core::option::Option<(tarnik_ast::name::Name, u32)>>, <tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>>::resolve_locals<core::iter::adapters::chain::Chain<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>>, ferroscript::encode::streaming::{closure#2}::{closure#0}>, core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<indexmap::map::iter::Keys<tarnik_ast::name::Name, tarnik_ast::WasmType>>, ferroscript::encode::streaming::{closure#2}::{closure#1}>>>::{closure#0}> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<core::option::Option<u32>, <alloc::vec::Vec<core::option::Option<u32>>>::extend_trusted<core::iter::adapters::map::Map<core::slice::iter::Iter<core::option::Option<(tarnik_ast::name::Name, u32)>>, <tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>>::resolve_locals<core::iter::adapters::chain::Chain<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>>, ferroscript::encode::streaming::{closure#2}::{closure#0}>, core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<indexmap::map::iter::Keys<tarnik_ast::name::Name, tarnik_ast::WasmType>>, ferroscript::encode::streaming::{closure#2}::{closure#1}>>>::{closure#0}>>::{closure#0}>::{closure#0}>",
+          "function": "???:<core::iter::adapters::map::Map<core::slice::iter::Iter<core::option::Option<(tarnik_ast::name::Name, u32)>>, <tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>>::resolve_locals<core::iter::adapters::chain::Chain<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>>, offscript::encode::streaming::{closure#2}::{closure#0}>, core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<indexmap::map::iter::Keys<tarnik_ast::name::Name, tarnik_ast::WasmType>>, offscript::encode::streaming::{closure#2}::{closure#1}>>>::{closure#0}> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<core::option::Option<u32>, <alloc::vec::Vec<core::option::Option<u32>>>::extend_trusted<core::iter::adapters::map::Map<core::slice::iter::Iter<core::option::Option<(tarnik_ast::name::Name, u32)>>, <tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>>::resolve_locals<core::iter::adapters::chain::Chain<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>>, offscript::encode::streaming::{closure#2}::{closure#0}>, core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<indexmap::map::iter::Keys<tarnik_ast::name::Name, tarnik_ast::WasmType>>, offscript::encode::streaming::{closure#2}::{closure#1}>>>::{closure#0}>>::{closure#0}>::{closure#0}>",
           "instructions": 40329363
         },
         {
@@ -3431,23 +3431,23 @@
           "instructions": 34330473
         },
         {
-          "function": "???:<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, ferroscript::encode::function_inner::{closure#0}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, ferroscript::encode::function_inner::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType), core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>, core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>>>",
+          "function": "???:<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, offscript::encode::function_inner::{closure#0}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, offscript::encode::function_inner::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType), core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>, core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>>>",
           "instructions": 31941068
         },
         {
-          "function": "???:<ferroscript::name_collections::NameSet>::retain::<<ferroscript::numeric_locals::Context>::analyze::{closure#3}>",
+          "function": "???:<offscript::name_collections::NameSet>::retain::<<offscript::numeric_locals::Context>::analyze::{closure#3}>",
           "instructions": 30704120
         },
         {
-          "function": "???:<ferroscript::name_collections::NameSet>::retain::<<ferroscript::numeric_locals::Context>::analyze::{closure#17}>",
+          "function": "???:<offscript::name_collections::NameSet>::retain::<<offscript::numeric_locals::Context>::analyze::{closure#17}>",
           "instructions": 29461437
         },
         {
-          "function": "???:<alloc::vec::Vec<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)> as alloc::vec::spec_from_iter::SpecFromIter<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType), core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, ferroscript::encode::function_inner::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
+          "function": "???:<alloc::vec::Vec<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)> as alloc::vec::spec_from_iter::SpecFromIter<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType), core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, offscript::encode::function_inner::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
           "instructions": 27656718
         },
         {
-          "function": "???:<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, <ferroscript::numeric_locals::Context>::analyze::{closure#10}>, <ferroscript::numeric_locals::Context>::analyze::{closure#11}>, <ferroscript::name_collections::NameSet as core::iter::traits::collect::Extend<tarnik_ast::name::Name>>::extend<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, <ferroscript::numeric_locals::Context>::analyze::{closure#10}>, <ferroscript::numeric_locals::Context>::analyze::{closure#11}>>::{closure#0}> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<(tarnik_ast::name::Name, ()), <hashbrown::map::HashMap<tarnik_ast::name::Name, (), foldhash::fast::FixedState> as core::iter::traits::collect::Extend<(tarnik_ast::name::Name, ())>>::extend<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, <ferroscript::numeric_locals::Context>::analyze::{closure#10}>, <ferroscript::numeric_locals::Context>::analyze::{closure#11}>, <ferroscript::name_collections::NameSet as core::iter::traits::collect::Extend<tarnik_ast::name::Name>>::extend<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, <ferroscript::numeric_locals::Context>::analyze::{closure#10}>, <ferroscript::numeric_locals::Context>::analyze::{closure#11}>>::{closure#0}>>::{closure#0}>::{closure#0}>",
+          "function": "???:<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, <offscript::numeric_locals::Context>::analyze::{closure#10}>, <offscript::numeric_locals::Context>::analyze::{closure#11}>, <offscript::name_collections::NameSet as core::iter::traits::collect::Extend<tarnik_ast::name::Name>>::extend<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, <offscript::numeric_locals::Context>::analyze::{closure#10}>, <offscript::numeric_locals::Context>::analyze::{closure#11}>>::{closure#0}> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<(tarnik_ast::name::Name, ()), <hashbrown::map::HashMap<tarnik_ast::name::Name, (), foldhash::fast::FixedState> as core::iter::traits::collect::Extend<(tarnik_ast::name::Name, ())>>::extend<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, <offscript::numeric_locals::Context>::analyze::{closure#10}>, <offscript::numeric_locals::Context>::analyze::{closure#11}>, <offscript::name_collections::NameSet as core::iter::traits::collect::Extend<tarnik_ast::name::Name>>::extend<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, <offscript::numeric_locals::Context>::analyze::{closure#10}>, <offscript::numeric_locals::Context>::analyze::{closure#11}>>::{closure#0}>>::{closure#0}>::{closure#0}>",
           "instructions": 24805296
         },
         {
@@ -3471,7 +3471,7 @@
           "instructions": 17852835
         },
         {
-          "function": "???:core::ptr::drop_glue::<ferroscript::name_collections::NameMap<usize>>",
+          "function": "???:core::ptr::drop_glue::<offscript::name_collections::NameMap<usize>>",
           "instructions": 15944330
         },
         {
@@ -3479,11 +3479,11 @@
           "instructions": 15768616
         },
         {
-          "function": "???:<ferroscript::encode::Names>::heap",
+          "function": "???:<offscript::encode::Names>::heap",
           "instructions": 15585309
         },
         {
-          "function": "???:<ferroscript::encode::Names>::definition",
+          "function": "???:<offscript::encode::Names>::definition",
           "instructions": 15540476
         },
         {
@@ -3497,7 +3497,7 @@
       ],
       "top_functions": [
         {
-          "function": "???:<ferroscript::numeric_locals::Pass>::list_from'2",
+          "function": "???:<offscript::numeric_locals::Pass>::list_from'2",
           "instructions": 3112727004
         },
         {
@@ -3505,7 +3505,7 @@
           "instructions": 2165566889
         },
         {
-          "function": "???:<ferroscript::numeric_locals::Pass>::list_from",
+          "function": "???:<offscript::numeric_locals::Pass>::list_from",
           "instructions": 2159325281
         },
         {
@@ -3525,7 +3525,7 @@
           "instructions": 1273602099
         },
         {
-          "function": "???:<ferroscript::numeric_locals::Calls>::get",
+          "function": "???:<offscript::numeric_locals::Calls>::get",
           "instructions": 1227079399
         },
         {
@@ -3553,7 +3553,7 @@
           "instructions": 766360661
         },
         {
-          "function": "???:<ferroscript::encode::Names>::identifier",
+          "function": "???:<offscript::encode::Names>::identifier",
           "instructions": 747487855
         },
         {
@@ -3601,19 +3601,19 @@
           "instructions": 321329278
         },
         {
-          "function": "???:<ferroscript::environments::Walker>::walk'2",
+          "function": "???:<offscript::environments::Walker>::walk'2",
           "instructions": 311005061
         },
         {
-          "function": "???:ferroscript::call_protocol::scan'2",
+          "function": "???:offscript::call_protocol::scan'2",
           "instructions": 308801882
         },
         {
-          "function": "???:ferroscript::function_tables::visit'2",
+          "function": "???:offscript::function_tables::visit'2",
           "instructions": 302134863
         },
         {
-          "function": "???:<tarnik_ast::cursor::InstructionsCursor>::next_with::<(i32, bool), ferroscript::call_arguments::reads::{closure#0}>",
+          "function": "???:<tarnik_ast::cursor::InstructionsCursor>::next_with::<(i32, bool), offscript::call_arguments::reads::{closure#0}>",
           "instructions": 293270130
         }
       ]
@@ -3658,7 +3658,7 @@
       },
       "selected_name_functions": [
         {
-          "function": "???:<ferroscript::numeric_locals::Calls>::get",
+          "function": "???:<offscript::numeric_locals::Calls>::get",
           "instructions": 2473041124
         },
         {
@@ -3670,7 +3670,7 @@
           "instructions": 991695365
         },
         {
-          "function": "???:<ferroscript::encode::Names>::id",
+          "function": "???:<offscript::encode::Names>::id",
           "instructions": 931684669
         },
         {
@@ -3706,7 +3706,7 @@
           "instructions": 114226574
         },
         {
-          "function": "???:<alloc::collections::btree::map::ExtractIfInner<tarnik_ast::name::Name, alloc::collections::btree::set_val::SetValZST, core::ops::range::RangeFull>>::next::<<alloc::collections::btree::set::ExtractIf<tarnik_ast::name::Name, core::ops::range::RangeFull, <alloc::collections::btree::set::BTreeSet<tarnik_ast::name::Name>>::retain<<ferroscript::numeric_locals::Context>::analyze::{closure#3}>::{closure#0}> as core::iter::traits::iterator::Iterator>::next::{closure#0}, alloc::alloc::Global>",
+          "function": "???:<alloc::collections::btree::map::ExtractIfInner<tarnik_ast::name::Name, alloc::collections::btree::set_val::SetValZST, core::ops::range::RangeFull>>::next::<<alloc::collections::btree::set::ExtractIf<tarnik_ast::name::Name, core::ops::range::RangeFull, <alloc::collections::btree::set::BTreeSet<tarnik_ast::name::Name>>::retain<<offscript::numeric_locals::Context>::analyze::{closure#3}>::{closure#0}> as core::iter::traits::iterator::Iterator>::next::{closure#0}, alloc::alloc::Global>",
           "instructions": 104377501
         },
         {
@@ -3714,7 +3714,7 @@
           "instructions": 86854855
         },
         {
-          "function": "???:ferroscript::parallel::map::<(u32, tarnik_ast::name::Name, alloc::vec::Vec<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, alloc::vec::Vec<tarnik_ast::WasmType>, indexmap::map::IndexMap<tarnik_ast::name::Name, tarnik_ast::WasmType, foldhash::fast::RandomState>, tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>), (tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>, core::result::Result<(alloc::vec::Vec<u8>, bool), anyhow::Error>), ferroscript::encode::streaming::{closure#2}>::{closure#1}",
+          "function": "???:offscript::parallel::map::<(u32, tarnik_ast::name::Name, alloc::vec::Vec<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, alloc::vec::Vec<tarnik_ast::WasmType>, indexmap::map::IndexMap<tarnik_ast::name::Name, tarnik_ast::WasmType, foldhash::fast::RandomState>, tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>), (tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>, core::result::Result<(alloc::vec::Vec<u8>, bool), anyhow::Error>), offscript::encode::streaming::{closure#2}>::{closure#1}",
           "instructions": 85121740
         },
         {
@@ -3722,11 +3722,11 @@
           "instructions": 76501994
         },
         {
-          "function": "???:<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, ferroscript::encode::function_inner::{closure#2}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, ferroscript::encode::function_inner::{closure#2}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<wast::core::func::Local, core::ops::control_flow::ControlFlow<wast::core::func::Local>, core::ops::control_flow::ControlFlow<wast::core::func::Local>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<wast::core::func::Local>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<wast::core::func::Local>>>",
+          "function": "???:<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, offscript::encode::function_inner::{closure#2}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, offscript::encode::function_inner::{closure#2}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<wast::core::func::Local, core::ops::control_flow::ControlFlow<wast::core::func::Local>, core::ops::control_flow::ControlFlow<wast::core::func::Local>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<wast::core::func::Local>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<wast::core::func::Local>>>",
           "instructions": 75239688
         },
         {
-          "function": "???:<alloc::collections::btree::map::ExtractIfInner<tarnik_ast::name::Name, alloc::collections::btree::set_val::SetValZST, core::ops::range::RangeFull>>::next::<<alloc::collections::btree::set::ExtractIf<tarnik_ast::name::Name, core::ops::range::RangeFull, <alloc::collections::btree::set::BTreeSet<tarnik_ast::name::Name>>::retain<<ferroscript::numeric_locals::Context>::analyze::{closure#17}>::{closure#0}> as core::iter::traits::iterator::Iterator>::next::{closure#0}, alloc::alloc::Global>",
+          "function": "???:<alloc::collections::btree::map::ExtractIfInner<tarnik_ast::name::Name, alloc::collections::btree::set_val::SetValZST, core::ops::range::RangeFull>>::next::<<alloc::collections::btree::set::ExtractIf<tarnik_ast::name::Name, core::ops::range::RangeFull, <alloc::collections::btree::set::BTreeSet<tarnik_ast::name::Name>>::retain<<offscript::numeric_locals::Context>::analyze::{closure#17}>::{closure#0}> as core::iter::traits::iterator::Iterator>::next::{closure#0}, alloc::alloc::Global>",
           "instructions": 72387970
         },
         {
@@ -3734,15 +3734,15 @@
           "instructions": 71842874
         },
         {
-          "function": "???:<&mut <ferroscript::numeric_locals::Context>::analyze::{closure#10} as core::ops::function::FnMut<(&(&tarnik_ast::name::Name, &tarnik_ast::WasmType),)>>::call_mut",
+          "function": "???:<&mut <offscript::numeric_locals::Context>::analyze::{closure#10} as core::ops::function::FnMut<(&(&tarnik_ast::name::Name, &tarnik_ast::WasmType),)>>::call_mut",
           "instructions": 71109047
         },
         {
-          "function": "???:<alloc::vec::Vec<wast::core::func::Local> as alloc::vec::spec_from_iter::SpecFromIter<wast::core::func::Local, core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, ferroscript::encode::function_inner::{closure#2}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
+          "function": "???:<alloc::vec::Vec<wast::core::func::Local> as alloc::vec::spec_from_iter::SpecFromIter<wast::core::func::Local, core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, offscript::encode::function_inner::{closure#2}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
           "instructions": 66210198
         },
         {
-          "function": "???:<core::iter::adapters::map::Map<core::slice::iter::Iter<core::option::Option<(tarnik_ast::name::Name, u32)>>, <tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>>::resolve_locals<core::iter::adapters::chain::Chain<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>>, ferroscript::encode::streaming::{closure#2}::{closure#0}>, core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<indexmap::map::iter::Keys<tarnik_ast::name::Name, tarnik_ast::WasmType>>, ferroscript::encode::streaming::{closure#2}::{closure#1}>>>::{closure#0}> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<core::option::Option<u32>, <alloc::vec::Vec<core::option::Option<u32>>>::extend_trusted<core::iter::adapters::map::Map<core::slice::iter::Iter<core::option::Option<(tarnik_ast::name::Name, u32)>>, <tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>>::resolve_locals<core::iter::adapters::chain::Chain<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>>, ferroscript::encode::streaming::{closure#2}::{closure#0}>, core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<indexmap::map::iter::Keys<tarnik_ast::name::Name, tarnik_ast::WasmType>>, ferroscript::encode::streaming::{closure#2}::{closure#1}>>>::{closure#0}>>::{closure#0}>::{closure#0}>",
+          "function": "???:<core::iter::adapters::map::Map<core::slice::iter::Iter<core::option::Option<(tarnik_ast::name::Name, u32)>>, <tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>>::resolve_locals<core::iter::adapters::chain::Chain<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>>, offscript::encode::streaming::{closure#2}::{closure#0}>, core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<indexmap::map::iter::Keys<tarnik_ast::name::Name, tarnik_ast::WasmType>>, offscript::encode::streaming::{closure#2}::{closure#1}>>>::{closure#0}> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<core::option::Option<u32>, <alloc::vec::Vec<core::option::Option<u32>>>::extend_trusted<core::iter::adapters::map::Map<core::slice::iter::Iter<core::option::Option<(tarnik_ast::name::Name, u32)>>, <tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>>::resolve_locals<core::iter::adapters::chain::Chain<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>>, offscript::encode::streaming::{closure#2}::{closure#0}>, core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<indexmap::map::iter::Keys<tarnik_ast::name::Name, tarnik_ast::WasmType>>, offscript::encode::streaming::{closure#2}::{closure#1}>>>::{closure#0}>>::{closure#0}>::{closure#0}>",
           "instructions": 65686310
         },
         {
@@ -3758,11 +3758,11 @@
           "instructions": 58548766
         },
         {
-          "function": "???:<ferroscript::encode::Names>::value",
+          "function": "???:<offscript::encode::Names>::value",
           "instructions": 46273350
         },
         {
-          "function": "???:<ferroscript::encode::Names>::index",
+          "function": "???:<offscript::encode::Names>::index",
           "instructions": 46115901
         },
         {
@@ -3790,7 +3790,7 @@
           "instructions": 34330677
         },
         {
-          "function": "???:<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, ferroscript::encode::function_inner::{closure#0}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, ferroscript::encode::function_inner::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType), core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>, core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>>>",
+          "function": "???:<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, offscript::encode::function_inner::{closure#0}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, offscript::encode::function_inner::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType), core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>, core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>>>",
           "instructions": 31941068
         },
         {
@@ -3798,7 +3798,7 @@
           "instructions": 30538065
         },
         {
-          "function": "???:<alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut, tarnik_ast::name::Name, alloc::collections::btree::set_val::SetValZST, alloc::collections::btree::node::marker::Leaf>, alloc::collections::btree::node::marker::KV>>::remove_leaf_kv::<<alloc::collections::btree::map::ExtractIfInner<tarnik_ast::name::Name, alloc::collections::btree::set_val::SetValZST, core::ops::range::RangeFull>>::next<<alloc::collections::btree::set::ExtractIf<tarnik_ast::name::Name, core::ops::range::RangeFull, <alloc::collections::btree::set::BTreeSet<tarnik_ast::name::Name>>::retain<<ferroscript::numeric_locals::Context>::analyze::{closure#3}>::{closure#0}> as core::iter::traits::iterator::Iterator>::next::{closure#0}, alloc::alloc::Global>::{closure#0}, alloc::alloc::Global>",
+          "function": "???:<alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut, tarnik_ast::name::Name, alloc::collections::btree::set_val::SetValZST, alloc::collections::btree::node::marker::Leaf>, alloc::collections::btree::node::marker::KV>>::remove_leaf_kv::<<alloc::collections::btree::map::ExtractIfInner<tarnik_ast::name::Name, alloc::collections::btree::set_val::SetValZST, core::ops::range::RangeFull>>::next<<alloc::collections::btree::set::ExtractIf<tarnik_ast::name::Name, core::ops::range::RangeFull, <alloc::collections::btree::set::BTreeSet<tarnik_ast::name::Name>>::retain<<offscript::numeric_locals::Context>::analyze::{closure#3}>::{closure#0}> as core::iter::traits::iterator::Iterator>::next::{closure#0}, alloc::alloc::Global>::{closure#0}, alloc::alloc::Global>",
           "instructions": 29662865
         },
         {
@@ -3806,7 +3806,7 @@
           "instructions": 28007610
         },
         {
-          "function": "???:<alloc::vec::Vec<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)> as alloc::vec::spec_from_iter::SpecFromIter<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType), core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, ferroscript::encode::function_inner::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
+          "function": "???:<alloc::vec::Vec<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)> as alloc::vec::spec_from_iter::SpecFromIter<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType), core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, offscript::encode::function_inner::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
           "instructions": 27656718
         },
         {
@@ -3818,7 +3818,7 @@
           "instructions": 23686182
         },
         {
-          "function": "???:<ferroscript::encode::Names>::definition",
+          "function": "???:<offscript::encode::Names>::definition",
           "instructions": 23131152
         },
         {
@@ -3846,7 +3846,7 @@
           "instructions": 15005804
         },
         {
-          "function": "???:<ferroscript::encode::Names>::heap",
+          "function": "???:<offscript::encode::Names>::heap",
           "instructions": 14716491
         },
         {
@@ -3864,15 +3864,15 @@
           "instructions": 4835003853
         },
         {
-          "function": "???:<ferroscript::numeric_locals::Pass>::list_from'2",
+          "function": "???:<offscript::numeric_locals::Pass>::list_from'2",
           "instructions": 2914909999
         },
         {
-          "function": "???:<ferroscript::numeric_locals::Calls>::get",
+          "function": "???:<offscript::numeric_locals::Calls>::get",
           "instructions": 2473041124
         },
         {
-          "function": "???:<ferroscript::numeric_locals::Pass>::list_from",
+          "function": "???:<offscript::numeric_locals::Pass>::list_from",
           "instructions": 2015462244
         },
         {
@@ -3912,7 +3912,7 @@
           "instructions": 991695365
         },
         {
-          "function": "???:<ferroscript::encode::Names>::id",
+          "function": "???:<offscript::encode::Names>::id",
           "instructions": 931684669
         },
         {
@@ -3956,7 +3956,7 @@
           "instructions": 523836221
         },
         {
-          "function": "???:<tarnik_ast::cursor::InstructionsCursor>::next_with::<(ferroscript::function_tables::visit::Found, bool), ferroscript::function_tables::visit::{closure#0}>",
+          "function": "???:<tarnik_ast::cursor::InstructionsCursor>::next_with::<(offscript::function_tables::visit::Found, bool), offscript::function_tables::visit::{closure#0}>",
           "instructions": 509447924
         },
         {
@@ -3976,7 +3976,7 @@
           "instructions": 321329278
         },
         {
-          "function": "???:<ferroscript::environments::Walker>::walk'2",
+          "function": "???:<offscript::environments::Walker>::walk'2",
           "instructions": 313171354
         }
       ]
@@ -4023,7 +4023,7 @@
           "instructions": 1305582694
         },
         {
-          "function": "???:<ferroscript::numeric_locals::Calls>::get",
+          "function": "???:<offscript::numeric_locals::Calls>::get",
           "instructions": 1234920692
         },
         {
@@ -4031,7 +4031,7 @@
           "instructions": 872509361
         },
         {
-          "function": "???:<ferroscript::encode::Names>::identifier",
+          "function": "???:<offscript::encode::Names>::identifier",
           "instructions": 747382039
         },
         {
@@ -4043,7 +4043,7 @@
           "instructions": 326487626
         },
         {
-          "function": "???:<ferroscript::name_collections::NameSet>::insert",
+          "function": "???:<offscript::name_collections::NameSet>::insert",
           "instructions": 287132036
         },
         {
@@ -4067,7 +4067,7 @@
           "instructions": 125609588
         },
         {
-          "function": "???:<ferroscript::name_collections::NameMap<i32>>::remove::<tarnik_ast::name::Name>",
+          "function": "???:<offscript::name_collections::NameMap<i32>>::remove::<tarnik_ast::name::Name>",
           "instructions": 116049040
         },
         {
@@ -4083,11 +4083,11 @@
           "instructions": 83303167
         },
         {
-          "function": "???:ferroscript::parallel::map::<(u32, tarnik_ast::name::Name, alloc::vec::Vec<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, alloc::vec::Vec<tarnik_ast::WasmType>, indexmap::map::IndexMap<tarnik_ast::name::Name, tarnik_ast::WasmType, foldhash::fast::RandomState>, tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>), (tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>, core::result::Result<(alloc::vec::Vec<u8>, bool), anyhow::Error>), ferroscript::encode::streaming::{closure#2}>::{closure#1}",
+          "function": "???:offscript::parallel::map::<(u32, tarnik_ast::name::Name, alloc::vec::Vec<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, alloc::vec::Vec<tarnik_ast::WasmType>, indexmap::map::IndexMap<tarnik_ast::name::Name, tarnik_ast::WasmType, foldhash::fast::RandomState>, tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>), (tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>, core::result::Result<(alloc::vec::Vec<u8>, bool), anyhow::Error>), offscript::encode::streaming::{closure#2}>::{closure#1}",
           "instructions": 78934218
         },
         {
-          "function": "???:<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, ferroscript::encode::function_inner::{closure#2}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, ferroscript::encode::function_inner::{closure#2}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<wast::core::func::Local, core::ops::control_flow::ControlFlow<wast::core::func::Local>, core::ops::control_flow::ControlFlow<wast::core::func::Local>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<wast::core::func::Local>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<wast::core::func::Local>>>",
+          "function": "???:<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, offscript::encode::function_inner::{closure#2}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, offscript::encode::function_inner::{closure#2}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<wast::core::func::Local, core::ops::control_flow::ControlFlow<wast::core::func::Local>, core::ops::control_flow::ControlFlow<wast::core::func::Local>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<wast::core::func::Local>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<wast::core::func::Local>>>",
           "instructions": 74258068
         },
         {
@@ -4095,11 +4095,11 @@
           "instructions": 70579767
         },
         {
-          "function": "???:<alloc::vec::Vec<wast::core::func::Local> as alloc::vec::spec_from_iter::SpecFromIter<wast::core::func::Local, core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, ferroscript::encode::function_inner::{closure#2}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
+          "function": "???:<alloc::vec::Vec<wast::core::func::Local> as alloc::vec::spec_from_iter::SpecFromIter<wast::core::func::Local, core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, offscript::encode::function_inner::{closure#2}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
           "instructions": 66210198
         },
         {
-          "function": "???:core::ptr::drop_glue::<ferroscript::name_collections::NameSet>",
+          "function": "???:core::ptr::drop_glue::<offscript::name_collections::NameSet>",
           "instructions": 61930987
         },
         {
@@ -4111,11 +4111,11 @@
           "instructions": 55978240
         },
         {
-          "function": "???:<ferroscript::name_collections::NameMap<i32>>::insert",
+          "function": "???:<offscript::name_collections::NameMap<i32>>::insert",
           "instructions": 53054232
         },
         {
-          "function": "???:<ferroscript::encode::Names>::value",
+          "function": "???:<offscript::encode::Names>::value",
           "instructions": 52681724
         },
         {
@@ -4131,11 +4131,11 @@
           "instructions": 45973436
         },
         {
-          "function": "???:<ferroscript::encode::Names>::index_name",
+          "function": "???:<offscript::encode::Names>::index_name",
           "instructions": 43750983
         },
         {
-          "function": "???:<core::iter::adapters::map::Map<core::slice::iter::Iter<core::option::Option<(tarnik_ast::name::Name, u32)>>, <tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>>::resolve_locals<core::iter::adapters::chain::Chain<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>>, ferroscript::encode::streaming::{closure#2}::{closure#0}>, core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<indexmap::map::iter::Keys<tarnik_ast::name::Name, tarnik_ast::WasmType>>, ferroscript::encode::streaming::{closure#2}::{closure#1}>>>::{closure#0}> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<core::option::Option<u32>, <alloc::vec::Vec<core::option::Option<u32>>>::extend_trusted<core::iter::adapters::map::Map<core::slice::iter::Iter<core::option::Option<(tarnik_ast::name::Name, u32)>>, <tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>>::resolve_locals<core::iter::adapters::chain::Chain<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>>, ferroscript::encode::streaming::{closure#2}::{closure#0}>, core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<indexmap::map::iter::Keys<tarnik_ast::name::Name, tarnik_ast::WasmType>>, ferroscript::encode::streaming::{closure#2}::{closure#1}>>>::{closure#0}>>::{closure#0}>::{closure#0}>",
+          "function": "???:<core::iter::adapters::map::Map<core::slice::iter::Iter<core::option::Option<(tarnik_ast::name::Name, u32)>>, <tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>>::resolve_locals<core::iter::adapters::chain::Chain<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>>, offscript::encode::streaming::{closure#2}::{closure#0}>, core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<indexmap::map::iter::Keys<tarnik_ast::name::Name, tarnik_ast::WasmType>>, offscript::encode::streaming::{closure#2}::{closure#1}>>>::{closure#0}> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<core::option::Option<u32>, <alloc::vec::Vec<core::option::Option<u32>>>::extend_trusted<core::iter::adapters::map::Map<core::slice::iter::Iter<core::option::Option<(tarnik_ast::name::Name, u32)>>, <tarnik_ast::owned::InstructionTree<tarnik_ast::owned::Symbol>>::resolve_locals<core::iter::adapters::chain::Chain<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>>, offscript::encode::streaming::{closure#2}::{closure#0}>, core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<indexmap::map::iter::Keys<tarnik_ast::name::Name, tarnik_ast::WasmType>>, offscript::encode::streaming::{closure#2}::{closure#1}>>>::{closure#0}>>::{closure#0}>::{closure#0}>",
           "instructions": 40340361
         },
         {
@@ -4155,23 +4155,23 @@
           "instructions": 34330713
         },
         {
-          "function": "???:<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, ferroscript::encode::function_inner::{closure#0}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, ferroscript::encode::function_inner::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType), core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>, core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>>>",
+          "function": "???:<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, offscript::encode::function_inner::{closure#0}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, offscript::encode::function_inner::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType), core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>, core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)>>>",
           "instructions": 31941068
         },
         {
-          "function": "???:<ferroscript::name_collections::NameSet>::retain::<<ferroscript::numeric_locals::Context>::analyze::{closure#3}>",
+          "function": "???:<offscript::name_collections::NameSet>::retain::<<offscript::numeric_locals::Context>::analyze::{closure#3}>",
           "instructions": 30878575
         },
         {
-          "function": "???:<ferroscript::name_collections::NameSet>::retain::<<ferroscript::numeric_locals::Context>::analyze::{closure#17}>",
+          "function": "???:<offscript::name_collections::NameSet>::retain::<<offscript::numeric_locals::Context>::analyze::{closure#17}>",
           "instructions": 29536941
         },
         {
-          "function": "???:<alloc::vec::Vec<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)> as alloc::vec::spec_from_iter::SpecFromIter<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType), core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, ferroscript::encode::function_inner::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
+          "function": "???:<alloc::vec::Vec<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType)> as alloc::vec::spec_from_iter::SpecFromIter<(core::option::Option<wast::token::Id>, core::option::Option<wast::token::NameAnnotation>, wast::core::types::ValType), core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::slice::iter::Iter<(core::option::Option<tarnik_ast::name::Name>, tarnik_ast::WasmType)>, offscript::encode::function_inner::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
           "instructions": 27656718
         },
         {
-          "function": "???:<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, <ferroscript::numeric_locals::Context>::analyze::{closure#10}>, <ferroscript::numeric_locals::Context>::analyze::{closure#11}>, <ferroscript::name_collections::NameSet as core::iter::traits::collect::Extend<tarnik_ast::name::Name>>::extend<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, <ferroscript::numeric_locals::Context>::analyze::{closure#10}>, <ferroscript::numeric_locals::Context>::analyze::{closure#11}>>::{closure#0}> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<(tarnik_ast::name::Name, ()), <hashbrown::map::HashMap<tarnik_ast::name::Name, (), foldhash::fast::FixedState> as core::iter::traits::collect::Extend<(tarnik_ast::name::Name, ())>>::extend<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, <ferroscript::numeric_locals::Context>::analyze::{closure#10}>, <ferroscript::numeric_locals::Context>::analyze::{closure#11}>, <ferroscript::name_collections::NameSet as core::iter::traits::collect::Extend<tarnik_ast::name::Name>>::extend<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, <ferroscript::numeric_locals::Context>::analyze::{closure#10}>, <ferroscript::numeric_locals::Context>::analyze::{closure#11}>>::{closure#0}>>::{closure#0}>::{closure#0}>",
+          "function": "???:<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, <offscript::numeric_locals::Context>::analyze::{closure#10}>, <offscript::numeric_locals::Context>::analyze::{closure#11}>, <offscript::name_collections::NameSet as core::iter::traits::collect::Extend<tarnik_ast::name::Name>>::extend<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, <offscript::numeric_locals::Context>::analyze::{closure#10}>, <offscript::numeric_locals::Context>::analyze::{closure#11}>>::{closure#0}> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<(tarnik_ast::name::Name, ()), <hashbrown::map::HashMap<tarnik_ast::name::Name, (), foldhash::fast::FixedState> as core::iter::traits::collect::Extend<(tarnik_ast::name::Name, ())>>::extend<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, <offscript::numeric_locals::Context>::analyze::{closure#10}>, <offscript::numeric_locals::Context>::analyze::{closure#11}>, <offscript::name_collections::NameSet as core::iter::traits::collect::Extend<tarnik_ast::name::Name>>::extend<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<indexmap::map::iter::Iter<tarnik_ast::name::Name, tarnik_ast::WasmType>, <offscript::numeric_locals::Context>::analyze::{closure#10}>, <offscript::numeric_locals::Context>::analyze::{closure#11}>>::{closure#0}>>::{closure#0}>::{closure#0}>",
           "instructions": 24717456
         },
         {
@@ -4195,7 +4195,7 @@
           "instructions": 17852835
         },
         {
-          "function": "???:core::ptr::drop_glue::<ferroscript::name_collections::NameMap<usize>>",
+          "function": "???:core::ptr::drop_glue::<offscript::name_collections::NameMap<usize>>",
           "instructions": 15944330
         },
         {
@@ -4203,11 +4203,11 @@
           "instructions": 15769920
         },
         {
-          "function": "???:<ferroscript::encode::Names>::heap",
+          "function": "???:<offscript::encode::Names>::heap",
           "instructions": 15585309
         },
         {
-          "function": "???:<ferroscript::encode::Names>::definition",
+          "function": "???:<offscript::encode::Names>::definition",
           "instructions": 15540476
         },
         {
@@ -4221,7 +4221,7 @@
       ],
       "top_functions": [
         {
-          "function": "???:<ferroscript::numeric_locals::Pass>::list_from'2",
+          "function": "???:<offscript::numeric_locals::Pass>::list_from'2",
           "instructions": 3113073554
         },
         {
@@ -4229,7 +4229,7 @@
           "instructions": 2164254058
         },
         {
-          "function": "???:<ferroscript::numeric_locals::Pass>::list_from",
+          "function": "???:<offscript::numeric_locals::Pass>::list_from",
           "instructions": 2159623932
         },
         {
@@ -4249,7 +4249,7 @@
           "instructions": 1274484454
         },
         {
-          "function": "???:<ferroscript::numeric_locals::Calls>::get",
+          "function": "???:<offscript::numeric_locals::Calls>::get",
           "instructions": 1234920692
         },
         {
@@ -4281,7 +4281,7 @@
           "instructions": 766360662
         },
         {
-          "function": "???:<ferroscript::encode::Names>::identifier",
+          "function": "???:<offscript::encode::Names>::identifier",
           "instructions": 747382039
         },
         {
@@ -4329,22 +4329,22 @@
           "instructions": 321329278
         },
         {
-          "function": "???:<ferroscript::environments::Walker>::walk'2",
+          "function": "???:<offscript::environments::Walker>::walk'2",
           "instructions": 311005061
         },
         {
-          "function": "???:ferroscript::call_protocol::scan'2",
+          "function": "???:offscript::call_protocol::scan'2",
           "instructions": 309017714
         },
         {
-          "function": "???:ferroscript::function_tables::visit'2",
+          "function": "???:offscript::function_tables::visit'2",
           "instructions": 302134863
         }
       ]
     }
   },
   "gate": {
-    "full_selection": "FERROSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline --test retained --test buffers --test modules --test cli --test benchmark",
+    "full_selection": "OFFSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline --test retained --test buffers --test modules --test cli --test benchmark",
     "lib_pass": 274,
     "lib_ignored": 15,
     "js_pass": 576,
@@ -4383,7 +4383,7 @@
   "perf": {
     "first_commit_one_score": {
       "recorded_utc": "2026-11-04T06:31:58.618080+00:00",
-      "ferro_sha256": "6c7af8301f1aac696ac5d60fd742ede28d10462f82a9cdd06ede80e3b6afeca4",
+      "offscript_sha256": "6c7af8301f1aac696ac5d60fd742ede28d10462f82a9cdd06ede80e3b6afeca4",
       "repetitions": 1,
       "instruction_repetitions": 2,
       "cpus": "18,19",
@@ -4535,7 +4535,7 @@
         }
       },
       "reference": {
-        "ferro_sha256": "a3de5ef8aa05124e99b78ef91ef87917b0ba32340c7009bab903a0889c601538",
+        "offscript_sha256": "a3de5ef8aa05124e99b78ef91ef87917b0ba32340c7009bab903a0889c601538",
         "metrics": {
           "minimal": {
             "compile_seconds": 0.42174899999999993,
@@ -5169,7 +5169,7 @@
     },
     "first_commit_strict_five_scores": {
       "recorded_utc": "2026-11-04T06:37:38.882675+00:00",
-      "ferro_sha256": "6c7af8301f1aac696ac5d60fd742ede28d10462f82a9cdd06ede80e3b6afeca4",
+      "offscript_sha256": "6c7af8301f1aac696ac5d60fd742ede28d10462f82a9cdd06ede80e3b6afeca4",
       "repetitions": 5,
       "instruction_repetitions": 2,
       "cpus": "18,19",
@@ -5345,7 +5345,7 @@
         }
       },
       "reference": {
-        "ferro_sha256": "a3de5ef8aa05124e99b78ef91ef87917b0ba32340c7009bab903a0889c601538",
+        "offscript_sha256": "a3de5ef8aa05124e99b78ef91ef87917b0ba32340c7009bab903a0889c601538",
         "metrics": {
           "minimal": {
             "compile_seconds": 0.36152399999999996,
@@ -5755,7 +5755,7 @@
     },
     "final_one_score": {
       "recorded_utc": "2026-11-04T06:41:56.435946+00:00",
-      "ferro_sha256": "2a1e8df92019eb2eac581a1a84a0a79b8643d5b810926636ec6a7daae1702310",
+      "offscript_sha256": "2a1e8df92019eb2eac581a1a84a0a79b8643d5b810926636ec6a7daae1702310",
       "repetitions": 1,
       "instruction_repetitions": 2,
       "cpus": "18,19",
@@ -5907,7 +5907,7 @@
         }
       },
       "reference": {
-        "ferro_sha256": "a3de5ef8aa05124e99b78ef91ef87917b0ba32340c7009bab903a0889c601538",
+        "offscript_sha256": "a3de5ef8aa05124e99b78ef91ef87917b0ba32340c7009bab903a0889c601538",
         "metrics": {
           "minimal": {
             "compile_seconds": 0.2715060000000001,
@@ -6293,7 +6293,7 @@
     },
     "final_strict_five_scores": {
       "recorded_utc": "2026-11-04T06:46:36.439237+00:00",
-      "ferro_sha256": "2a1e8df92019eb2eac581a1a84a0a79b8643d5b810926636ec6a7daae1702310",
+      "offscript_sha256": "2a1e8df92019eb2eac581a1a84a0a79b8643d5b810926636ec6a7daae1702310",
       "repetitions": 5,
       "instruction_repetitions": 2,
       "cpus": "18,19",
@@ -6469,7 +6469,7 @@
         }
       },
       "reference": {
-        "ferro_sha256": "a3de5ef8aa05124e99b78ef91ef87917b0ba32340c7009bab903a0889c601538",
+        "offscript_sha256": "a3de5ef8aa05124e99b78ef91ef87917b0ba32340c7009bab903a0889c601538",
         "metrics": {
           "minimal": {
             "compile_seconds": 0.26928199999999997,
@@ -6879,7 +6879,7 @@
     },
     "final_requested_one_score": {
       "recorded_utc": "2026-11-04T06:53:15.892585+00:00",
-      "ferro_sha256": "2a1e8df92019eb2eac581a1a84a0a79b8643d5b810926636ec6a7daae1702310",
+      "offscript_sha256": "2a1e8df92019eb2eac581a1a84a0a79b8643d5b810926636ec6a7daae1702310",
       "repetitions": 1,
       "instruction_repetitions": 2,
       "cpus": "18,19",
@@ -7031,7 +7031,7 @@
         }
       },
       "reference": {
-        "ferro_sha256": "a3de5ef8aa05124e99b78ef91ef87917b0ba32340c7009bab903a0889c601538",
+        "offscript_sha256": "a3de5ef8aa05124e99b78ef91ef87917b0ba32340c7009bab903a0889c601538",
         "metrics": {
           "minimal": {
             "compile_seconds": 0.285443,

@@ -15,7 +15,7 @@ nested Proxies, receiver identity, a resizable buffer grown by a trap, index
 A matched local run of four pinned Test262 files had the same outcome before
 and after: four Proxy variants passed and four resizable-buffer variants
 failed. The latter tests use helper-generated subclasses that are not available
-in Ferro. In separate diagnostic copies filtering those unavailable constructors,
+in Offscript. In separate diagnostic copies filtering those unavailable constructors,
 the old build missed the growth-triggering Proxy trap and failed on Uint8Array;
 the new build passed both diagnostic files for all 11 available built-in typed
 array constructors. These modified diagnostics are not counted as Test262 passes.
@@ -26,7 +26,7 @@ not a measure of overall ECMAScript conformance.
 
 ## Runtime observation
 
-A Ferro-only execution probe compiled each version separately and measured
+A Offscript-only execution probe compiled each version separately and measured
 2,500 `apply` calls in the guest, alternating three runs. The dense-array
 case measured 2–3 ms in both builds, too close to the timer's resolution for
 comparison. The ordinary 64-index arraylike case measured 16/16/17 ms before

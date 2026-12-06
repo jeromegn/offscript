@@ -4,7 +4,7 @@ In a linked module graph, the module wrapper stays native. It creates the
 module Scope, initializes hoisted functions, registers imports and drives
 the existing generator or async-generator wrapper. Only function bodies use
 the selected lazy policy. The CLI's `run --tiered` and `run --lazy` policies
-reach the same loader as ordinary module execution. `FERROSCRIPT_TIERED_MODULES=0`
+reach the same loader as ordinary module execution. `OFFSCRIPT_TIERED_MODULES=0`
 chooses eager module bodies even when either flag is present.
 
 The compiler reuses the callable-eval selection and allows independently
@@ -101,10 +101,10 @@ unit budget. Module batches are never written to the disk cache. Bowser
 also avoids a second native artifact for provisional wrappers. The shared function cache has
 its own separate budget when enabled for quick native code.
 
-Set `FERROSCRIPT_TIERED_MODULES=0` to use the eager path on every module.
-`BOWSER_FERRO_MODULE_PRECOMPILE=0` is the paired-run control that holds the
+Set `OFFSCRIPT_TIERED_MODULES=0` to use the eager path on every module.
+`BOWSER_OFFSCRIPT_MODULE_PRECOMPILE=0` is the paired-run control that holds the
 background queue back while preserving first-visit tiering. Set
-`FERROSCRIPT_MODULE_CACHE_TRACE=1` to log which tier linked, how the cache was
+`OFFSCRIPT_MODULE_CACHE_TRACE=1` to log which tier linked, how the cache was
 accessed and the module's key. The trace and the tiering switch are excluded
 from the eager compiler policy digest.
 

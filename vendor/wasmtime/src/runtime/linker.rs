@@ -549,10 +549,10 @@ impl<T> Linker<T> {
         self.func_insert(module, name, func.into_func(&self.engine)?)
     }
 
-    /// Ferroscript scalar import. A callerless fast path returns Some on
+    /// Offscript scalar import. A callerless fast path returns Some on
     /// success or delegates to the fully rooted Caller path by returning None.
     #[cfg(feature = "std")]
-    pub fn ferroscript_scalar_i64_i32(
+    pub fn offscript_scalar_i64_i32(
         &mut self,
         module: &str,
         name: &str,
@@ -565,7 +565,7 @@ impl<T> Linker<T> {
         let ty = crate::FuncType::try_new(&self.engine, [crate::ValType::I64], [crate::ValType::I32])?;
         // SAFETY: both adapters read the declared i64 and publish one i32.
         unsafe {
-            self.ferroscript_scalar_import(module, name, ty, move |p| {
+            self.offscript_scalar_import(module, name, ty, move |p| {
                 if let Some(value) = fast((*p).get_i64()) {
                     p.write(crate::ValRaw::i32(value));
                     return true;
@@ -587,7 +587,7 @@ impl<T> Linker<T> {
     /// declared types. On success they must initialize all result slots.
     /// Neither callback may retain or share the pointer after it returns.
     #[cfg(feature = "std")]
-    pub unsafe fn ferroscript_scalar_import(
+    pub unsafe fn offscript_scalar_import(
         &mut self, module: &str, name: &str, ty: crate::FuncType,
         fast: impl Fn(*mut crate::ValRaw) -> bool + Send + Sync + 'static,
         slow: impl Fn(Caller<'_, T>, *mut crate::ValRaw) -> Result<()> + Send + Sync + 'static,
@@ -612,13 +612,13 @@ impl<T> Linker<T> {
     /// the slots or guest addresses. Non-null fast results must come from
     /// this view’s packed result allocator.
     #[cfg(all(feature = "std", feature = "gc"))]
-    pub unsafe fn ferroscript_text_import(
+    pub unsafe fn offscript_text_import(
         &mut self,
         module: &str,
         name: &str,
         ty: crate::FuncType,
         arrays: [&crate::ArrayType; 2],
-        fast: impl Fn(&mut FerroscriptTextMemory<'_>, *mut crate::ValRaw) -> bool
+        fast: impl Fn(&mut OffscriptTextMemory<'_>, *mut crate::ValRaw) -> bool
         + Send
         + Sync
         + 'static,
@@ -646,7 +646,7 @@ impl<T> Linker<T> {
         };
         // The import accepts abstract array references. Keep its two concrete
         // type registrations alive independently of any particular Module.
-        let plan = alloc::sync::Arc::new(FerroscriptPackedTypes {
+        let plan = alloc::sync::Arc::new(OffscriptPackedTypes {
             layouts: [layout(arrays[0])?, layout(arrays[1])?],
             arrays: arrays.map(Clone::clone),
             length_at: self
@@ -667,7 +667,7 @@ impl<T> Linker<T> {
                     caller.is_some_and(|ctx| {
                         crate::vm::Instance::borrow_leaf_store(ctx, |store, id| {
                             normal(
-                                &mut FerroscriptTextMemory {
+                                &mut OffscriptTextMemory {
                                     store,
                                     id,
                                     plan: &normal_plan,
@@ -681,9 +681,9 @@ impl<T> Linker<T> {
                     // StoreHookState cannot collect or re-enter. Hooks have run under
                     // Wasmtime's transition protocol before either closure sees input.
                     if hooked {
-                        let id = c.ferroscript_instance().id.instance();
+                        let id = c.offscript_instance().id.instance();
                         if fast(
-                            &mut FerroscriptTextMemory {
+                            &mut OffscriptTextMemory {
                                 store: c.as_context_mut().0,
                                 id,
                                 plan: &plan,
@@ -1750,21 +1750,21 @@ impl core::error::Error for UnknownImportError {}
 /// A short-lived view of the active instance. Its constructor is private.
 /// No method can collect, re-enter Wasm, grow memory or yield Store access.
 #[cfg(all(feature = "std", feature = "gc"))]
-pub struct FerroscriptTextMemory<'a> {
+pub struct OffscriptTextMemory<'a> {
     store: &'a mut crate::store::StoreOpaque,
     id: crate::store::InstanceId,
-    plan: &'a FerroscriptPackedTypes,
+    plan: &'a OffscriptPackedTypes,
 }
 
 #[cfg(all(feature = "std", feature = "gc"))]
-struct FerroscriptPackedTypes {
+struct OffscriptPackedTypes {
     arrays: [crate::ArrayType; 2],
     layouts: [wasmtime_environ::GcArrayLayout; 2],
     length_at: u32,
 }
 
 #[cfg(all(feature = "std", feature = "gc"))]
-impl FerroscriptTextMemory<'_> {
+impl OffscriptTextMemory<'_> {
     /// Borrow part of the caller's private defined memory zero. An imported
     /// or shared memory must be handled with a Caller.
     #[inline(always)]

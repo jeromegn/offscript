@@ -231,7 +231,7 @@ pub struct FuncEnvironment<'module_environment> {
     /// spill, and this isn't any worse than reloading each time.
     epoch_ptr_var: cranelift_frontend::Variable,
 
-    /// Ferroscript: the `*mut VMStoreContext`, loaded once at the top of the
+    /// Offscript: the `*mut VMStoreContext`, loaded once at the top of the
     /// entry block of functions compiled without optimization (which has no
     /// GVN to merge the reloads). Fuel saves and reloads around every call,
     /// epoch checks and GC heap accesses each reloaded it from the vmctx:
@@ -250,14 +250,14 @@ pub struct FuncEnvironment<'module_environment> {
     /// into the host to trap when signal handlers are disabled.
     pub(crate) stack_limit_at_function_entry: Option<VmctxLoadChain>,
 
-    /// Ferroscript: the function `fs_small_integer` of this module (its
+    /// Offscript: the function `fs_small_integer` of this module (its
     /// export or import `func/fs_small_integer`), looked up at the first call.
-    pub(crate) ferroscript_small_integer: Option<[Option<FuncIndex>; 2]>,
+    pub(crate) offscript_small_integer: Option<[Option<FuncIndex>; 2]>,
 
-    /// Ferroscript: this module's `fs_units_index_of_u8` and `_u16`
-    /// (`ferroscript_array_search_functions`), looked up at the first call.
-    ferroscript_codec: Option<text_codec::Primitives>,
-    ferroscript_array_search: Option<[Option<(FuncIndex, ModuleInternedTypeIndex)>; 2]>,
+    /// Offscript: this module's `fs_units_index_of_u8` and `_u16`
+    /// (`offscript_array_search_functions`), looked up at the first call.
+    offscript_codec: Option<text_codec::Primitives>,
+    offscript_array_search: Option<[Option<(FuncIndex, ModuleInternedTypeIndex)>; 2]>,
 
     /// Function-local support for translating stack-switching operations.
     stack_switching: StackSwitchingSupport,
@@ -344,9 +344,9 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
             translation,
 
             stack_limit_at_function_entry: None,
-            ferroscript_small_integer: None,
-            ferroscript_codec: None,
-            ferroscript_array_search: None,
+            offscript_small_integer: None,
+            offscript_codec: None,
+            offscript_array_search: None,
 
             stack_switching: StackSwitchingSupport::default(),
 
@@ -606,7 +606,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
         if let Some(ptr) = self.vmstore_context_ptr {
             return ptr;
         }
-        // Ferroscript: without optimization, load it once, at the top of
+        // Offscript: without optimization, load it once, at the top of
         // the entry block, where it dominates every use.
         if self.isa.flags().opt_level() == cranelift_codegen::settings::OptLevel::None
             && let Some(entry) = builder.func.layout.entry_block()
@@ -2993,17 +2993,17 @@ impl FuncEnvironment<'_> {
         self.post_translate_bulk_op(builder, fuel)
     }
 
-    /// Ferroscript: `Some(false)` when `function` is `fs_is_small_integer`
+    /// Offscript: `Some(false)` when `function` is `fs_is_small_integer`
     /// and `Some(true)` when it is `fs_small_integer_value`, whose calls
     /// compile to the test and the decode of an immediate Number
-    /// (`wasmtime_environ::ferroscript_small_integers`). The functions' own
+    /// (`wasmtime_environ::offscript_small_integers`). The functions' own
     /// bodies compute the same results from the Number's value.
-    pub fn ferroscript_small_integer_call(&mut self, function: FuncIndex) -> Option<bool> {
-        if !wasmtime_environ::ferroscript_small_integers() {
+    pub fn offscript_small_integer_call(&mut self, function: FuncIndex) -> Option<bool> {
+        if !wasmtime_environ::offscript_small_integers() {
             return None;
         }
         let module = self.module;
-        let found = *self.ferroscript_small_integer.get_or_insert_with(|| {
+        let found = *self.offscript_small_integer.get_or_insert_with(|| {
             ["func/fs_is_small_integer", "func/fs_small_integer_value"].map(|name| {
                 let atom = module.strings.get_atom(name)?;
                 if let Some(wasmtime_environ::EntityIndex::Function(index)) = module.exports.get(&atom) {
@@ -3022,32 +3022,32 @@ impl FuncEnvironment<'_> {
         found.iter().position(|index| *index == Some(function)).map(|position| position == 1)
     }
 
-    /// Ferroscript: when `function` is this module's `fs_units_index_of_u8`
-    /// or `fs_units_index_of_u16` (`ferroscript_array_search_functions`),
+    /// Offscript: when `function` is this module's `fs_units_index_of_u8`
+    /// or `fs_units_index_of_u16` (`offscript_array_search_functions`),
     /// the element size its calls search (1 or 2) and the array type.
-    pub fn ferroscript_array_search_call(
+    pub fn offscript_array_search_call(
         &mut self,
         function: FuncIndex,
     ) -> Option<(u8, ModuleInternedTypeIndex)> {
         let (translation, types) = (self.translation, self.types);
         let found = *self
-            .ferroscript_array_search
-            .get_or_insert_with(|| ferroscript_array_search_functions(translation, types));
+            .offscript_array_search
+            .get_or_insert_with(|| offscript_array_search_functions(translation, types));
         found.iter().enumerate().find_map(|(position, entry)| match *entry {
             Some((index, ty)) if index == function => Some((position as u8 + 1, ty)),
             _ => None,
         })
     }
 
-    /// Ferroscript: a call to `fs_units_index_of_u8`/`_u16`, which search
+    /// Offscript: a call to `fs_units_index_of_u8`/`_u16`, which search
     /// `array[max(start, 0) .. min(end, len)]` for the first element equal to
     /// `code` and return its index or -1, trapping only on a null array (their
     /// Wasm bodies do exactly this). A range of at least
-    /// `ferroscript_array_search_min()` elements calls the host's
+    /// `offscript_array_search_min()` elements calls the host's
     /// `array_index_of_u8`/`_u16` (`memchr`; SSE2 for 16-bit units) on the
     /// elements' native address; a shorter one calls the function itself,
     /// whose loop costs less than the crossing.
-    pub fn translate_ferroscript_array_search(
+    pub fn translate_offscript_array_search(
         &mut self,
         builder: &mut FunctionBuilder,
         function: FuncIndex,
@@ -3055,7 +3055,7 @@ impl FuncEnvironment<'_> {
         args: &[ir::Value],
     ) -> WasmResult<ir::Value> {
         let &[array, code, start, end] = args else {
-            unreachable!("checked by ferroscript_array_search_functions");
+            unreachable!("checked by offscript_array_search_functions");
         };
         let len = self.translate_array_len(builder, array)?;
         let zero = builder.ins().iconst(I32, 0);
@@ -3080,7 +3080,7 @@ impl FuncEnvironment<'_> {
         let short = builder.ins().icmp_imm(
             IntCC::SignedLessThan,
             count,
-            i64::from(ferroscript_array_search_min()),
+            i64::from(offscript_array_search_min()),
         );
         builder.ins().brif(short, wasm, &[], host, &[]);
 
@@ -3131,7 +3131,7 @@ impl FuncEnvironment<'_> {
     }
 
     /// Whether `value` is an immediate Number, as an `i32`.
-    pub fn ferroscript_is_small_integer(&mut self, builder: &mut FunctionBuilder, value: ir::Value) -> ir::Value {
+    pub fn offscript_is_small_integer(&mut self, builder: &mut FunctionBuilder, value: ir::Value) -> ir::Value {
         let bits = builder
             .ins()
             .band_imm_u(value, i64::from(wasmtime_environ::SMALL_INTEGER_MASK));
@@ -3143,7 +3143,7 @@ impl FuncEnvironment<'_> {
     }
 
     /// The integer of an immediate Number.
-    pub fn ferroscript_small_integer_value(&mut self, builder: &mut FunctionBuilder, value: ir::Value) -> ir::Value {
+    pub fn offscript_small_integer_value(&mut self, builder: &mut FunctionBuilder, value: ir::Value) -> ir::Value {
         builder.ins().sshr_imm_u(value, 2)
     }
 
@@ -4168,7 +4168,7 @@ impl FuncEnvironment<'_> {
         if entity.allows_memset(self)
             && let Some(value) = self.fill_value_as_memset(builder, elem_ty, value)
         {
-            // Ferroscript: a fresh array's zeros, when few, are stored inline
+            // Offscript: a fresh array's zeros, when few, are stored inline
             // as whole words. The libcall's fixed cost (the transition to
             // the host and `memset`'s own dispatch) is several times the
             // work for a short string's backing array. A fresh object's size
@@ -4179,7 +4179,7 @@ impl FuncEnvironment<'_> {
                 ty,
                 ..
             } = entity
-                && ferroscript_inline_zero_fill()
+                && offscript_inline_zero_fill()
                 && self.array_layout(ty)?.base_size % 8 == 0
                 && matches!(
                     builder.func.dfg.value_def(value).inst().map(|inst| builder.func.dfg.insts[inst]),
@@ -4954,7 +4954,7 @@ impl FuncEnvironment<'_> {
             );
         }
 
-        // Ferroscript: the copying and null collectors read and write GC
+        // Offscript: the copying and null collectors read and write GC
         // references in the GC heap as plain 32-bit loads and stores, with no
         // barriers (`gc::copying`, `gc::null`), and nothing in a copy can
         // collect, so between two GC arrays a copy of references can be a
@@ -5753,7 +5753,7 @@ impl FuncEnvironment<'_> {
     }
 
     pub fn before_translate_function(&mut self, builder: &mut FunctionBuilder) -> WasmResult<()> {
-        builder.set_non_collecting_reference_limit(self.tunables.ferroscript_non_collecting_max_live);
+        builder.set_non_collecting_reference_limit(self.tunables.offscript_non_collecting_max_live);
         // If an explicit stack limit is requested, emit one here at the start
         // of the function.
         if let Some(limit) = self.stack_limit_at_function_entry.take() {
@@ -7071,51 +7071,51 @@ impl CheckedEntity {
 }
 
 /// Whether a fresh array's few zeros are stored inline rather than through
-/// the fill libcall (`FERROSCRIPT_INLINE_ZERO_FILL=0` turns it off for
+/// the fill libcall (`OFFSCRIPT_INLINE_ZERO_FILL=0` turns it off for
 /// measurement).
-fn ferroscript_inline_zero_fill() -> bool {
+fn offscript_inline_zero_fill() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("FERROSCRIPT_INLINE_ZERO_FILL").as_deref() != Ok("0"))
+    *ON.get_or_init(|| std::env::var("OFFSCRIPT_INLINE_ZERO_FILL").as_deref() != Ok("0"))
 }
 
-/// Ferroscript: whether calls to the runtime's `fs_units_index_of_u8`/`_u16`
-/// become a bulk search (`FERROSCRIPT_ARRAY_SEARCH=0` keeps them calls).
-fn ferroscript_array_search_enabled() -> bool {
+/// Offscript: whether calls to the runtime's `fs_units_index_of_u8`/`_u16`
+/// become a bulk search (`OFFSCRIPT_ARRAY_SEARCH=0` keeps them calls).
+fn offscript_array_search_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("FERROSCRIPT_ARRAY_SEARCH").as_deref() != Ok("0"))
+    *ON.get_or_init(|| std::env::var("OFFSCRIPT_ARRAY_SEARCH").as_deref() != Ok("0"))
 }
 
-/// Ferroscript: the shortest range, in elements, searched by the host rather
-/// than by the function's own loop (`FERROSCRIPT_ARRAY_SEARCH_MIN`).
-fn ferroscript_array_search_min() -> u32 {
+/// Offscript: the shortest range, in elements, searched by the host rather
+/// than by the function's own loop (`OFFSCRIPT_ARRAY_SEARCH_MIN`).
+fn offscript_array_search_min() -> u32 {
     static MIN: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *MIN.get_or_init(|| {
-        std::env::var("FERROSCRIPT_ARRAY_SEARCH_MIN")
+        std::env::var("OFFSCRIPT_ARRAY_SEARCH_MIN")
             .ok()
             .and_then(|value| value.parse().ok())
-            .unwrap_or(FERROSCRIPT_ARRAY_SEARCH_MIN)
+            .unwrap_or(OFFSCRIPT_ARRAY_SEARCH_MIN)
     })
 }
 
-/// See `ferroscript_array_search_min` and docs/gc-array-access.md.
-const FERROSCRIPT_ARRAY_SEARCH_MIN: u32 = 16;
+/// See `offscript_array_search_min` and docs/gc-array-access.md.
+const OFFSCRIPT_ARRAY_SEARCH_MIN: u32 = 16;
 
-/// Ferroscript: the module's functions `fs_units_index_of_u8` and
+/// Offscript: the module's functions `fs_units_index_of_u8` and
 /// `fs_units_index_of_u16`, with their array type: defined functions found by
 /// their name-section name (the runtime's), imported ones by their import
 /// name `func/NAME` (a unit's), when the signature is `(ref null? $a, i32,
 /// i32, i32) -> i32` and `$a` is an array of `i8` (`i16`). Also part of the
 /// pre-translation cache's function fingerprint, since calls to them
 /// translate differently. Without a name section, calls stay calls.
-pub(crate) fn ferroscript_array_search_functions(
+pub(crate) fn offscript_array_search_functions(
     translation: &ModuleTranslation<'_>,
     types: &ModuleTypesBuilder,
 ) -> [Option<(FuncIndex, ModuleInternedTypeIndex)>; 2] {
-    if !ferroscript_array_search_enabled() {
+    if !offscript_array_search_enabled() {
         return [None, None];
     }
     let module = &translation.module;
-    let named = translation.debuginfo.name_section.ferroscript_array_search;
+    let named = translation.debuginfo.name_section.offscript_array_search;
     let find = |position: usize, name: &str, storage: WasmStorageType| {
         let index = match named[position] {
             Some(index) if module.defined_func_index(index).is_some() => index,
@@ -7155,4 +7155,4 @@ pub(crate) fn ferroscript_array_search_functions(
 
 
 mod text_codec;
-pub(crate) use text_codec::{ferroscript_codec_functions, ferroscript_codec_bulk_enabled};
+pub(crate) use text_codec::{offscript_codec_functions, offscript_codec_bulk_enabled};

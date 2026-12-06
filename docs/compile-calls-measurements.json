@@ -90,7 +90,7 @@
           "8e3bf9ac0d36ebf1ee84a1189c020a7eb17e35aedfab5fdf64b3442bb6ec4ac1"
         ],
         [
-          "ferroscript.non-collecting-imports.v1",
+          "offscript.non-collecting-imports.v1",
           "f1cda3e0c04765e6f702a3eb788ca1e32d610ab9190f15fc5f85a50740e601ed"
         ]
       ],
@@ -132,7 +132,7 @@
           "8e3bf9ac0d36ebf1ee84a1189c020a7eb17e35aedfab5fdf64b3442bb6ec4ac1"
         ],
         [
-          "ferroscript.non-collecting-imports.v1",
+          "offscript.non-collecting-imports.v1",
           "f1cda3e0c04765e6f702a3eb788ca1e32d610ab9190f15fc5f85a50740e601ed"
         ]
       ]
@@ -293,7 +293,7 @@
   },
   "zoo_release_gate": {
     "recorded_utc": "2026-11-04T08:17:41.174495+00:00",
-    "ferro_sha256": "7543752251e27c96b765e5af85b45e832fa942afe73a157ef5462f456e222c02",
+    "offscript_sha256": "7543752251e27c96b765e5af85b45e832fa942afe73a157ef5462f456e222c02",
     "repetitions": 1,
     "instruction_repetitions": 2,
     "cpus": "10,11",
@@ -445,7 +445,7 @@
       }
     },
     "reference": {
-      "ferro_sha256": "b8813f54710a04b0b0944b2c5b5b5fe24bfabe294367a01dbe5edde3532867b1",
+      "offscript_sha256": "b8813f54710a04b0b0944b2c5b5b5fe24bfabe294367a01dbe5edde3532867b1",
       "metrics": {
         "minimal": {
           "compile_seconds": 0.32622499999999977,

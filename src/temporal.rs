@@ -12,7 +12,7 @@
 //!   values, Temporal objects or exceptions;
 //! - the engine itself (crates/temporal, temporal_rs), linked by
 //!   `regex_engine::link` into the placeholder memory and stubs declared
-//!   here. Its imports are the `ferroscript:temporal` host functions
+//!   here. Its imports are the `offscript:temporal` host functions
 //!   declared here (time zone data and the clock, src/host.rs).
 //!
 //! A Temporal object is an ordinary object whose value slot holds a
@@ -48,9 +48,9 @@ const HOST_IMPORTS: [(&str, &[T], T); 8] = [
 ];
 
 /// The host import module.
-pub(crate) const HOST_MODULE: &str = "ferroscript:temporal";
+pub(crate) const HOST_MODULE: &str = "offscript:temporal";
 /// The export through which the host reads and writes the engine's memory.
-pub(crate) const MEMORY_EXPORT: &str = "ferroscript.temporal.memory";
+pub(crate) const MEMORY_EXPORT: &str = "offscript.temporal.memory";
 
 fn utf16(text: &str) -> Vec<u8> {
     text.encode_utf16().flat_map(u16::to_le_bytes).collect()
@@ -82,7 +82,7 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
     // the engine. An unlinked module reports the bug instead of trapping on
     // the empty placeholder memory.
     let (message_type, _) = m.add_data(utf16("TypeError"));
-    let missing = m.add_data(utf16("Temporal engine not linked; this is a Ferroscript bug"));
+    let missing = m.add_data(utf16("Temporal engine not linked; this is an Offscript bug"));
     crate::ecmascript::raw(
         m,
         "fs_temporal_engine_missing",
@@ -527,7 +527,7 @@ fn natives(m: &mut tarnik_ast::WatModule) -> Result<()> {
     Ok(())
 }
 
-// ==== The host's time zones and clock (the `ferroscript:temporal` imports) ====
+// ==== The host's time zones and clock (the `offscript:temporal` imports) ====
 
 /// The system time zone database: TZif files, and the links of its
 /// `tzdata.zi` for primary identifiers. Loaded once per process.
@@ -738,8 +738,8 @@ fn candidates(zone: &jiff::tz::TimeZone, local: i64) -> (i32, [i64; 3]) {
     }
 }
 
-/// Register the `ferroscript:temporal` imports. Every host that runs
-/// Ferroscript modules needs them: the Test262 executor, `run` and the REPL
+/// Register the `offscript:temporal` imports. Every host that runs
+/// Offscript modules needs them: the Test262 executor, `run` and the REPL
 /// share this linker.
 pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
     use wasmtime::{Caller, Memory};
@@ -750,7 +750,7 @@ pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker
             .ok_or_else(|| wasmtime::format_err!("missing Temporal engine memory"))
     }
     fn zones<'a, T: crate::embedding::Host>(caller: &'a mut Caller<'_, T>) -> &'a mut Zones {
-        caller.data_mut().ferroscript_mut().temporal()
+        caller.data_mut().offscript_mut().temporal()
     }
     fn write_bytes<T: crate::embedding::Host>(caller: &mut Caller<'_, T>, out: i32, capacity: i32, bytes: &[u8]) -> wasmtime::Result<i32> {
         if bytes.len() <= capacity as usize {
@@ -802,24 +802,24 @@ pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker
         }
     })?;
     // Date's local time (docs/date-local-time.md), without memory traffic.
-    linker.func_wrap("ferroscript:js", "local_offset", |mut caller: Caller<'_, T>, time: f64| -> wasmtime::Result<f64> {
+    linker.func_wrap("offscript:js", "local_offset", |mut caller: Caller<'_, T>, time: f64| -> wasmtime::Result<f64> {
         caller.data_mut().runtime_charge(0)?;
         let zones = zones(&mut caller);
         Ok(local_period(zones.local(), time).0)
     })?;
-    linker.func_wrap("ferroscript:js", "local_period_start", |mut caller: Caller<'_, T>, time: f64| -> wasmtime::Result<f64> {
+    linker.func_wrap("offscript:js", "local_period_start", |mut caller: Caller<'_, T>, time: f64| -> wasmtime::Result<f64> {
         caller.data_mut().runtime_charge(0)?;
         let zones = zones(&mut caller);
         Ok(local_period(zones.local(), time).1)
     })?;
-    linker.func_wrap("ferroscript:js", "local_period_end", |mut caller: Caller<'_, T>, time: f64| -> wasmtime::Result<f64> {
+    linker.func_wrap("offscript:js", "local_period_end", |mut caller: Caller<'_, T>, time: f64| -> wasmtime::Result<f64> {
         caller.data_mut().runtime_charge(0)?;
         let zones = zones(&mut caller);
         Ok(local_period(zones.local(), time).2)
     })?;
     // The zone's abbreviation at `time`, up to seven ASCII bytes packed
     // little-endian with the length in the top byte; 0 when there is none.
-    linker.func_wrap("ferroscript:js", "local_abbreviation", |mut caller: Caller<'_, T>, time: f64| -> wasmtime::Result<i64> {
+    linker.func_wrap("offscript:js", "local_abbreviation", |mut caller: Caller<'_, T>, time: f64| -> wasmtime::Result<i64> {
         caller.data_mut().runtime_charge(0)?;
         let zones = zones(&mut caller);
         let seconds = if time.is_finite() { (time / 1000.0).floor() as i64 } else { 0 };
@@ -834,7 +834,7 @@ pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker
         }
         Ok(packed)
     })?;
-    linker.func_wrap("ferroscript:js", "local_zone_push", |mut caller: Caller<'_, T>, code: f64| -> wasmtime::Result<f64> {
+    linker.func_wrap("offscript:js", "local_zone_push", |mut caller: Caller<'_, T>, code: f64| -> wasmtime::Result<f64> {
         caller.data_mut().runtime_charge(0)?;
         let zones = zones(&mut caller);
         if zones.pending.len() < 256 {
@@ -842,7 +842,7 @@ pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker
         }
         Ok(0.0)
     })?;
-    linker.func_wrap("ferroscript:js", "local_zone_select", |mut caller: Caller<'_, T>| -> wasmtime::Result<f64> {
+    linker.func_wrap("offscript:js", "local_zone_select", |mut caller: Caller<'_, T>| -> wasmtime::Result<f64> {
         caller.data_mut().runtime_charge(0)?;
         let zones = zones(&mut caller);
         let name = std::mem::take(&mut zones.pending);

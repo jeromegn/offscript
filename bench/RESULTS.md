@@ -1,6 +1,6 @@
-# Benchmark results: Ferroscript at trunk 868ae6ff
+# Benchmark results: Offscript at trunk 868ae6ff
 
-Ferroscript (release build of `test262/trunk` 868ae6ff plus the profile-classifier fix of `scripts/bench.py`; the harness
+Offscript (release build of `test262/trunk` 868ae6ff plus the profile-classifier fix of `scripts/bench.py`; the harness
 additions of this commit (`--lazy`, `lazy-pair`, `page --lazy`, `page --families`, `effects --metric`) came after the eager run,
 whose defaults they leave unchanged) against the three engines the scoreboard compares with: QuickJS-NG built like Bowser's page engine
 (native), V8 jitless (Node.js v26.13.0 `--jitless`) and Hermes v0.13.0 with ahead-of-time bytecode. It was measured twice,
@@ -12,23 +12,23 @@ with the default eager compilation (`bench/results/trunk-868ae6ff.json`) and wit
 
 How it was run:
 
-* Only Ferroscript was measured. The reference engines' numbers are those of `baseline.json`, reused after `bench.py run`
+* Only Offscript was measured. The reference engines' numbers are those of `baseline.json`, reused after `bench.py run`
   checked, per workload and engine, the SHA-256 of the assembled script and of the engine's binaries against the hashes
   recorded with the results (no `--force-references`; every check passed).
-* A release build (`scripts/cargo.sh build --locked --offline --release --bin ferroscript`) in this worktree's own target
+* A release build (`scripts/cargo.sh build --locked --offline --release --bin offscript`) in this worktree's own target
   directory, binary SHA-256 `a1ff2c5e...`. Eager run: `bench.py run --jobs 2`, cores 9 and 14, a fresh
-  `BENCH_FERRO_CACHE`, host load average 7.5 at the start and 11.8 at the end. Lazy run: the same with `--lazy`
-  (`ferroscript run --lazy script.js`; see `bench/README.md`), cores 14 and 11, a second fresh cache, load 11.5 to 6.8.
+  `BENCH_OFFSCRIPT_CACHE`, host load average 7.5 at the start and 11.8 at the end. Lazy run: the same with `--lazy`
+  (`offscript run --lazy script.js`; see `bench/README.md`), cores 14 and 11, a second fresh cache, load 11.5 to 6.8.
   Five N-iteration runs per workload (three for slow units), counted runs map the cached native code (a cached visit),
   the cold Wasmtime compile is measured separately.
 * **The instruction counts are exact** (they repeat to within 0.01%). **The cycle counts are not comparable with the
   reference engines' cycles**: those were recorded at the baseline with the host's load average at 28-38 on three jobs, and
   the references' recorded cycles are 1.54-1.68x what 12 workloads re-measured on all four engines in one quiet window give,
-  Ferroscript's scoreboard cycles 1.08-1.11x (section "Reading the cycle columns"). Wall time is reported by `report` only.
+  Offscript's scoreboard cycles 1.08-1.11x (section "Reading the cycle columns"). Wall time is reported by `report` only.
 
 ## Summary
 
-* **Instructions**: against QuickJS-NG Ferroscript went from 4.26x the instructions (baseline) to 3.44x (93595ce1) to
+* **Instructions**: against QuickJS-NG Offscript went from 4.26x the instructions (baseline) to 3.44x (93595ce1) to
   **1.01x** (eager; 1.03x lazy); against V8 jitless 11.12x to 8.90x to **2.62x** (2.67x); against Hermes 5.68x to 4.27x to
   **1.35x** (1.38x). It executes fewer instructions than QuickJS-NG on 22 of 49 iterating workloads (3 at 93595ce1), fewer than
   Hermes on 8 of 37, fewer than V8 jitless on 1 of 49. Against the previous rerun the geometric mean of instructions per
@@ -36,7 +36,7 @@ How it was run:
 * **Cycles** against the recorded references: 0.55x QuickJS-NG, 1.52x V8 jitless, 0.79x Hermes (eager), but the references'
   recorded cycles are inflated by their loaded window. On the 12 workloads re-measured in one quiet window the ratios are
   **0.84x, 2.77x and 1.75x** (QuickJS-NG, V8 jitless, Hermes; Hermes on 9 of them), so the recorded-reference figures
-  understate Ferroscript's cost by about 1.4-1.5x. Treat the instruction ratios as the scoreboard.
+  understate Offscript's cost by about 1.4-1.5x. Treat the instruction ratios as the scoreboard.
 * **Lazy against eager, interleaved on one core** (47 workloads): +2.2% instructions, +2.0% cycles, +2.7% peak RSS in a cached
   visit. Application, tooling and Octane workloads +0.4% to +0.7%; the Zoo programs +5.5% and the micro workloads +4.6%
   (`micro-global-vars` +47% instructions, `zoo-crypto` and `zoo-navier-stokes` +10-11%). A first run from an empty cache
@@ -47,7 +47,7 @@ How it was run:
   469 ms, 3.51 G, 1.62 G and 150 MiB at 93595ce1; the first visit 20.7 s and 942 MiB against 51.2 s and 1,845 MiB.
 * **Peak memory** is unchanged since 93595ce1 (-0.7% geometric mean): 5.11x QuickJS-NG, 0.75x V8 jitless, 4.04x Hermes, a floor of
   24 MiB for an empty script against 3.4, 41.6 and 4.3 MiB.
-* **Compile**: Ferroscript's compile plus Wasmtime's cold compile of the unit costs 11.0x hermesc's CPU time (19.0x at 93595ce1,
+* **Compile**: Offscript's compile plus Wasmtime's cold compile of the unit costs 11.0x hermesc's CPU time (19.0x at 93595ce1,
   22.9x at the baseline); the compiler alone 4.4x (10.8x, 11.6x).
 * **Failures**: `octane-mandreel` no longer compiles (eager: `unknown local: failed to find name $fs_split_return0`; lazy: the
   same error when the 26th batch is compiled), a regression since 93595ce1 in function splitting. `octane-code-load` still fails
@@ -56,7 +56,7 @@ How it was run:
 
 ## What changed
 
-Geometric mean of Ferroscript's change over the workloads both runs measured (`bench.py compare`; negative is better):
+Geometric mean of Offscript's change over the workloads both runs measured (`bench.py compare`; negative is better):
 
 | | instructions per iteration | cycles per iteration | peak RSS (see below) | compile instructions | compiler peak | Wasmtime cold compile | native code | cached start |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -80,10 +80,10 @@ also compiled the unit, the reruns a cached visit.
   YouTube scripts -39%, `tooling-typescript-transpile` -47%), and the page's three inline scripts compile in a fraction of the time (below).
   Wasmtime's cold compile of the units fell 16% (geometric mean), native code grew 7%.
 
-## Where Ferroscript stands
+## Where Offscript stands
 
-Ferroscript over each engine, geometric mean over the iterating workloads both ran (each run's own set, as `bench.py report`
-prints it: 46 workloads for the baseline, 49 for the reruns, 37 for Hermes). Lower is better for Ferroscript, 1.00x is parity:
+Offscript over each engine, geometric mean over the iterating workloads both ran (each run's own set, as `bench.py report`
+prints it: 46 workloads for the baseline, 49 for the reruns, 37 for Hermes). Lower is better for Offscript, 1.00x is parity:
 
 | reference | instructions: baseline | 93595ce1 | eager | lazy | cycles (recorded references): baseline | 93595ce1 | eager | lazy |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -116,17 +116,17 @@ baseline and 11 afterwards, `octane` swaps `octane-mandreel` for `octane-earley-
 | micro | 6.73x / 22.36x / 7.56x | 3.02x / 10.04x / 3.16x | 0.37x / 1.24x / 0.36x | 0.45x / 1.49x / 0.42x |
 
 The tooling group's baseline set lacked `tooling-prettier`, `tooling-terser` and `tooling-typescript-transpile`, which failed
-there; at 93595ce1 they joined and raised the instruction ratio. Ferroscript is ahead of QuickJS-NG on instructions in the Zoo
+there; at 93595ce1 they joined and raised the instruction ratio. Offscript is ahead of QuickJS-NG on instructions in the Zoo
 programs and the micro workloads, level on tooling (0.94x), behind on application code (1.38x) and Octane (1.30x), and behind V8
 jitless in every group (1.38x to 3.57x).
 
 ### Reading the cycle columns
 
-`calibration-868ae6ff.json` measures `ferro,qjs,v8-jitless,hermes` together on core 5 at load average 2 for 12 workloads
+`calibration-868ae6ff.json` measures `offscript,qjs,v8-jitless,hermes` together on core 5 at load average 2 for 12 workloads
 (`zoo-richards`, `zoo-deltablue`, `zoo-splay`, `tooling-acorn`, `tooling-esprima`, `tooling-terser`, `tooling-marked`, `app-vdom`,
 `app-classes`, `micro-strings`, `app-json`, `octane-regexp`), interleaved, as the scoreboard does:
 
-| reference | its recorded cycles over its cycles in the quiet window | its recorded instructions over its instructions there | Ferroscript cycles in the quiet window over its scoreboard cycles | Ferroscript over the reference, recorded references | the same, one window |
+| reference | its recorded cycles over its cycles in the quiet window | its recorded instructions over its instructions there | Offscript cycles in the quiet window over its scoreboard cycles | Offscript over the reference, recorded references | the same, one window |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | QuickJS-NG (12) | 1.54 | 1.000 | 0.90 | 0.60x | **0.84x** |
 | V8 jitless (12) | 1.68 | 0.998 | 0.90 | 1.83x | **2.77x** |
@@ -134,7 +134,7 @@ jitless in every group (1.38x to 3.57x).
 
 If the same factors held on all workloads, the cycle ratios of the table above would be about 0.77x, 2.3x and 1.2x. That is an
 extrapolation from 12 workloads, not a measurement; a full same-window rerun of the three reference engines (about an hour of two
-cores) would replace it. The cycle changes of Ferroscript itself between 93595ce1 (recorded at load 28-35) and this run (7-13)
+cores) would replace it. The cycle changes of Offscript itself between 93595ce1 (recorded at load 28-35) and this run (7-13)
 are likewise exaggerated by the load, more than the 71.6% instruction change they follow.
 
 ## Eager and lazy
@@ -196,14 +196,14 @@ visit includes mapping and linking its cached batches).
 
 ## Ranked remaining losses
 
-**Estimated effect on real code** = (the share of Ferroscript's cycles that a family of runtime functions takes in real code) x
+**Estimated effect on real code** = (the share of Offscript's cycles that a family of runtime functions takes in real code) x
 (the part of those cycles that matching the best reference would save, 1 - 1/ratio). Real code is the tooling workloads and
 Octane's TypeScript compiler and pdf.js, weighted 2/3, and the Wasm part of a cached YouTube visit, weighted 1/3. Shares come from `perf record` of the
 execution of each workload on this build (`bench/results/profiles-868ae6ff/`, `bench.py profile`; the page's from
 `bench.py page --profile --families`, 10,408 samples over 12 runs); a function belongs to a family by its name. The ratio is
-Ferroscript over the best reference, geometric mean over the workloads that exercise the family. The ratio comes from cycles
+Offscript over the best reference, geometric mean over the workloads that exercise the family. The ratio comes from cycles
 in the first table (affected by the cycle caveat above, which shrinks every ratio, so the effects are underestimates and the
-order is the evidence) and from instructions in the second (exact, but it overstates a loss by Ferroscript's higher IPC):
+order is the evidence) and from instructions in the second (exact, but it overstates a loss by Offscript's higher IPC):
 
 | rank | family | real code: share of cycles | page visit: share of cycles | weighted share | loss ratio, cycles | effect, cycles | loss ratio, instructions | effect, instructions |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -224,7 +224,7 @@ inline scripts' compile and the host), so the real-code profiles carry the ranki
 The ten biggest remaining losses, by instruction ratio to the best reference per workload (V8 jitless in every case; the
 instruction ratios are exact, cycles ratios with the recorded references are in `tables-868ae6ff.md` and are understated 1.4-1.5x):
 
-| # | workload | Ferroscript instructions per iteration | over QuickJS-NG | over Hermes | over V8 jitless | what the profile shows (share of samples) |
+| # | workload | Offscript instructions per iteration | over QuickJS-NG | over Hermes | over V8 jitless | what the profile shows (share of samples) |
 | ---: | --- | ---: | ---: | ---: | ---: | --- |
 | 1 | `octane-regexp` | 5.03 G | 1.50x | 2.65x | **12.34x** | the RegExp engine's unnamed Wasm functions: `wasm[0]::function[182]` 38%, three more 13%; `fs_regex_builder_append` 9.4%, `fs_regex_write_units` 2.6%; 86% in Wasm |
 | 2 | `app-objects` | 1.38 G | 3.06x | 4.02x | 7.27x | dictionary-mode objects: `propertymap_get` 11.9%, `propertymap_delete` 6.0%, `propertymap_set` 5.3%; `fs_string_write` 6.7%, `fs_call_scalar_explicit` 5.7% |
@@ -252,11 +252,11 @@ the source and the micro workloads.
 ## Compile cost against hermesc
 
 Geometric mean over the 38 workloads both compile (Hermes cannot compile classes with private fields, async generators, `for await`
-and others; Ferroscript compiles with `--link runtime` against a warm runtime cache, one CPU):
+and others; Offscript compiles with `--link runtime` against a warm runtime cache, one CPU):
 
 | | baseline | 93595ce1 | eager | lazy (top-level unit only) |
 | --- | ---: | ---: | ---: | ---: |
-| Ferroscript compile + Wasmtime cold compile, over hermesc CPU time | 22.9x | 19.0x | **11.0x** | 5.0x |
+| Offscript compile + Wasmtime cold compile, over hermesc CPU time | 22.9x | 19.0x | **11.0x** | 5.0x |
 | the compiler alone, over hermesc CPU time | 11.6x | 10.8x | **4.4x** | 3.0x |
 | peak RSS (the larger of compiler and Wasmtime), over hermesc's | 11.5x | 11.4x | 10.0x | 9.7x |
 | serialized native code, over the `.hbc` file | 14.3x | 11.7x | 13.2x | n/a |
@@ -270,7 +270,7 @@ or the YouTube scripts (10.0 s, 16.7 s and 0.8 GiB for `base.js`).
 
 ## Peak memory against the references
 
-Peak RSS of the whole process while executing, a cached visit for Ferroscript (`FERROSCRIPT_TIMINGS` resets the kernel's peak
+Peak RSS of the whole process while executing, a cached visit for Offscript (`OFFSCRIPT_TIMINGS` resets the kernel's peak
 counter at each phase, so it is the run phase's), geometric mean over the workloads both ran:
 
 | reference | baseline | 93595ce1 | eager | lazy |
@@ -279,7 +279,7 @@ counter at each phase, so it is the run phase's), geometric mean over the worklo
 | V8 jitless (52) | 1.41x | 0.78x | 0.75x | 0.77x |
 | Hermes (38) | 6.90x | 4.12x | 4.04x | 4.15x |
 
-The floor is Ferroscript 23.9 MiB (24.7 lazy) for an empty script (the runtime's native code and heap, Wasmtime and the CLI binary's text)
+The floor is Offscript 23.9 MiB (24.7 lazy) for an empty script (the runtime's native code and heap, Wasmtime and the CLI binary's text)
 against QuickJS-NG 3.4, Hermes 4.3 and V8 jitless 41.6 MiB, so the small workloads are 7-9x QuickJS-NG. The largest absolute peaks:
 `zoo-splay` 690 MiB (QuickJS-NG 153, V8 jitless 347), `octane-zlib` 279 MiB (6.2 and 46.5), `tooling-esprima` 260, `tooling-babel-parser` 248,
 `tooling-acorn` 215, `octane-typescript` 203, `app-json` 140 MiB (28 and 162). The cold run (the first, which compiles the unit with
@@ -323,8 +323,8 @@ Fixed since 93595ce1: `octane-earley-boyer` (legacy octal escapes) compiles and 
 * The cause of lazy's extra work on `micro-global-vars` (+47%) and the Zoo kernels (+10%): profile `micro-global-vars` under
   `run --lazy` against `run`.
 * `octane-mandreel`: bisect the function-splitting commits above.
-* The lazy scoreboard's first-use and compile columns are for the default quick tier of deferred bodies (`FERROSCRIPT_LAZY_TIER`
-  and `FERROSCRIPT_LAZY_BOOTSTRAP_TIER` unset).
+* The lazy scoreboard's first-use and compile columns are for the default quick tier of deferred bodies (`OFFSCRIPT_LAZY_TIER`
+  and `OFFSCRIPT_LAZY_BOOTSTRAP_TIER` unset).
 * Left out of the pair comparison and so only measured by instructions: `octane-zlib`, `tooling-typescript-transpile`,
   `page-youtube-*`, `floor-empty`, `octane-mandreel`, `octane-code-load`.
 
@@ -332,10 +332,10 @@ Fixed since 93595ce1: `octane-earley-boyer` (legacy octal escapes) compiles and 
 
 ```sh
 git switch agent/scoreboard-868ae6ff                     # 868ae6ff plus the harness changes
-scripts/cargo.sh build --locked --offline --release --bin ferroscript
-export BENCH_FERRO_CACHE=$PWD/target/bench/ferro-cache-new   # fresh for a new build; another for the lazy run
+scripts/cargo.sh build --locked --offline --release --bin offscript
+export BENCH_OFFSCRIPT_CACHE=$PWD/target/bench/offscript-cache-new   # fresh for a new build; another for the lazy run
 scripts/bench.py run --jobs 2 --output /tmp/eager.json                  # references from bench/results/baseline.json, hashes checked
-scripts/bench.py run --jobs 2 --lazy --output /tmp/lazy.json            # with its own BENCH_FERRO_CACHE
+scripts/bench.py run --jobs 2 --lazy --output /tmp/lazy.json            # with its own BENCH_OFFSCRIPT_CACHE
 scripts/bench.py compare bench/results/baseline.json /tmp/eager.json
 scripts/bench.py compare bench/results/trunk-93595ce1.json /tmp/eager.json
 scripts/bench.py lazy-pair --jobs 2 app-vdom tooling-acorn zoo-richards   # eager and lazy interleaved
@@ -343,5 +343,5 @@ scripts/bench.py profile tooling-babel-parser --iterations 3             # per-w
 scripts/bench.py page --profile --families DIR/page.families.json --output /tmp/page.json
 scripts/bench.py page --lazy --output /tmp/page-lazy.json
 scripts/bench.py effects --profiles DIR --results /tmp/eager.json [--metric instructions]
-scripts/bench.py run --engines ferro,qjs,v8-jitless,hermes --cpus 5 --references none --output /tmp/calibration.json zoo-richards ...
+scripts/bench.py run --engines offscript,qjs,v8-jitless,hermes --cpus 5 --references none --output /tmp/calibration.json zoo-richards ...
 ```

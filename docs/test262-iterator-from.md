@@ -1,6 +1,6 @@
 # Iterator.from and iterator wrappers
 
-Ferro now exposes `Iterator.from` on its existing Iterator intrinsic. It returns
+Offscript now exposes `Iterator.from` on its existing Iterator intrinsic. It returns
 existing Iterator instances unchanged and wraps other iterator objects with
 cached `next` and lazily retrieved `return` methods. Wrapper methods preserve
 the underlying receiver and forward results; invalid wrapper receivers throw a
@@ -16,7 +16,7 @@ also fail on the baseline and call the unimplemented `toArray`. The fixed core
 and Annex B sample remained 462/559 passes, with no individual status changes.
 That stratified sample is a regression check, not overall ECMAScript coverage.
 
-A small Ferro-only probe measured separately compiled Wasm after two warmups,
+A small Offscript-only probe measured separately compiled Wasm after two warmups,
 using three alternating pairs and matching checksums. Ordinary `for...of`
 median guest time was 2,654 ms before and 2,704 ms after (+1.9%); this limited
 measurement is not a general performance claim. A build overlapped the later

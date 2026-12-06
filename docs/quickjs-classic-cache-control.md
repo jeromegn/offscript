@@ -72,7 +72,7 @@ bytecode artifact**. Its immutable source and payload hashes are checked by the
 controller before launch, just as fixture immutability is checked for all rows.
 The engine loads the prepared artifact without reopening source. This is an
 explicit artifact-distribution workflow, not a claim of automatic source-cache
-invalidation equivalent to Ferro's source-based CLI. If a matched source-keyed
+invalidation equivalent to Offscript's source-based CLI. If a matched source-keyed
 cache control is needed, add a separately labeled variant that includes source
 read plus an efficient pinned SHA256 validation inside the measured chain.
 Do not use a slow ad-hoc scalar hash or an extra Python process to bias QJS.
@@ -99,7 +99,7 @@ must be bounded; free preparation/temporary buffers promptly.
 Normal runs require a root-coordinated quiet window, the existing common
 exec-stamp/rsswrap/perf chain, same programs and three interleaved repetitions.
 Report source-shell parity, known bytecode artifact and any source-validated
-variant as distinct rows alongside Ferro eager/quick/full. Cache preparation is
+variant as distinct rows alongside Offscript eager/quick/full. Cache preparation is
 not charged again per hit but remains visible for amortization/first-use costs.
 OS caches are not flushed. Keep peak RSS, temporary decode buffers, persistent
 cache footprint and program-live data separate.

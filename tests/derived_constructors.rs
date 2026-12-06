@@ -1,4 +1,4 @@
-use ferroscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
+use offscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
 
 fn run(source: &str, options: JavascriptOptions) -> String {
     let artifact = compile_javascript_with_options(source, options).expect("compile JavaScript");

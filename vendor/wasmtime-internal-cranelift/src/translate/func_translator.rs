@@ -117,7 +117,7 @@ impl FuncTranslator {
 
         parse_function_body(validator, reader, &mut builder, environ)?;
 
-        // Ferroscript: before `finalize`, whose safepoint pass must see the
+        // Offscript: before `finalize`, whose safepoint pass must see the
         // hoisted loads' uses of GC references.
         crate::func_environ::gc::hoist_loop_array_lengths(environ, &mut builder);
 
@@ -377,7 +377,7 @@ fn validate_op_and_get_operand_types<'a>(
         Some(&operand_types[..])
     });
 
-    // Ferroscript: casts compare their operand's validated type with the
+    // Offscript: casts compare their operand's validated type with the
     // target in the validator's canonical form (`cast_facts.rs`).
     if matches!(
         op,

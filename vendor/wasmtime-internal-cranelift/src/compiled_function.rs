@@ -73,7 +73,7 @@ pub struct CompiledFunction {
 }
 
 impl CompiledFunction {
-    // Ferroscript: numeric array-to-Wasm entries differ only in the callee
+    // Offscript: numeric array-to-Wasm entries differ only in the callee
     // relocation when inlining and debugging are disabled. Keep each final
     // entry distinct, but reuse its immutable compilation template.
     pub(crate) fn numeric_entry_copy(&self, callee: wasmtime_environ::FuncKey) -> Option<Self> {

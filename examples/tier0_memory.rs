@@ -8,7 +8,7 @@ mod entry_template;
 #[path = "tier0/memory.rs"]
 mod memory;
 use anyhow::{Context, Result, ensure};
-use ferroscript::{embedding, lazy::LazyOptions, timings, units::{self, Variant}};
+use offscript::{embedding, lazy::LazyOptions, timings, units::{self, Variant}};
 use std::{sync::{Arc, Mutex}, time::Instant};
 use support::{Host, error, linker};
 use wasmtime::{Engine, Module, Store};
@@ -19,14 +19,14 @@ fn native(engine: &Engine, wasm: &[u8], quick: bool) -> Result<Module> {
 fn start(engine: &Engine, base: &Module, module: &Module) -> Result<(Store<Host>, wasmtime::Instance)> {
     let mut store = Store::new(engine, Host::default());
     store.set_epoch_deadline(1);
-    ferroscript::configure_gc_heap(&mut store);
+    offscript::configure_gc_heap(&mut store);
     let (instance, unit) = units::instantiate(&mut store, &linker(engine)?, base, module).map_err(error)?;
     embedding::enable_dynamic(&mut store, instance, Variant::Script, Default::default())?;
     ensure!(unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").map_err(error)?.call(&mut store, ()).map_err(error)? == 0, "shell failed");
     Ok((store, instance))
 }
 fn main() -> Result<()> {
-    ferroscript::target::on_compiler_thread("tier0-prepare", |_| run())
+    offscript::target::on_compiler_thread("tier0-prepare", |_| run())
 }
 fn run() -> Result<()> {
     eprintln!("memory_layout runtime_bytes={} native_view_bytes={}", std::mem::size_of::<units::Runtime>(), std::mem::size_of::<jawsm::WasmTranslator>());
@@ -38,13 +38,13 @@ fn run() -> Result<()> {
     let source_bytes = source.len();
     let phase = args.get(2).context("phase")?.clone();
     let quick = std::env::var("PROBE_CONFIG").as_deref() == Ok("bowser");
-    ferroscript::set_wat_text(false);
-    let mut config = ferroscript::runtime_config();
+    offscript::set_wat_text(false);
+    let mut config = offscript::runtime_config();
     config.gc_heap_initial_size(8 << 20);
     if quick {
         config.consume_fuel(false).epoch_interruption(true).compiler_inlining(wasmtime::Inlining::No)
             .gc_heap_initial_size(1 << 20).async_stack_size(8 << 20).max_wasm_stack(4 << 20)
-            .ferroscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
+            .offscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
     }
     let engine = Engine::new(&config).map_err(error)?;
     let runtime = units::runtime(Variant::Script, Default::default())?;

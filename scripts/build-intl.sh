@@ -12,9 +12,9 @@ target="$toplevel/target/intl-engine"
 # The engine imports its memory (env.memory), so the same module links
 # statically into a whole program or loads into a runtime's store on first
 # use (docs/lazy-engines.md). It also exports that memory under the name the
-# ferroscript:intl host functions read from their caller.
-export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C link-arg=-zstack-size=65536 -C link-arg=--import-memory -C link-arg=--export-memory=ferroscript.intl.memory"
+# offscript:intl host functions read from their caller.
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C link-arg=-zstack-size=65536 -C link-arg=--import-memory -C link-arg=--export-memory=offscript.intl.memory"
 "$toplevel/scripts/cargo.sh" build --offline --locked --release --target wasm32-unknown-unknown \
     --manifest-path "$toplevel/crates/intl/Cargo.toml" --target-dir "$target"
-cp "$target/wasm32-unknown-unknown/release/ferroscript_intl.wasm" "$toplevel/src/intl.wasm"
+cp "$target/wasm32-unknown-unknown/release/offscript_intl.wasm" "$toplevel/src/intl.wasm"
 printf 'build-intl: wrote src/intl.wasm (%s bytes)\n' "$(stat -c %s "$toplevel/src/intl.wasm")"

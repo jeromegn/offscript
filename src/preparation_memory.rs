@@ -21,7 +21,7 @@ struct Scratch {
     arena: Option<Allocator>,
     scopes: Option<Scoping>,
     catalog: Option<CatalogBuffers>,
-    buffers: Arc<Mutex<ferroscript_preparation_buffer::Pool>>,
+    buffers: Arc<Mutex<offscript_preparation_buffer::Pool>>,
     returned: Option<Instant>,
 }
 impl Scratch {
@@ -127,7 +127,7 @@ fn local() -> Arc<Mutex<Scratch>> {
                 registry.states.lock().unwrap().scratch.push(Arc::downgrade(&state));
                 REAPER.call_once(|| {
                     std::thread::Builder::new()
-                        .name("ferro-preparation-idle".into())
+                        .name("offscript-preparation-idle".into())
                         .spawn(reap)
                         .expect("preparation idle worker");
                 });
@@ -136,7 +136,7 @@ fn local() -> Arc<Mutex<Scratch>> {
             })
             .clone()
     });
-    ferroscript_preparation_buffer::attach(&state.lock().unwrap().buffers);
+    offscript_preparation_buffer::attach(&state.lock().unwrap().buffers);
     state
 }
 fn reap() {
@@ -234,14 +234,14 @@ pub(crate) fn release() {
 }
 
 pub(crate) struct Arena {
-    pause: Option<ferroscript_preparation_buffer::CachePause>,
+    pause: Option<offscript_preparation_buffer::CachePause>,
     value: Option<Allocator>,
     state: Arc<Mutex<Scratch>>,
 }
 impl Arena {
     pub fn new() -> Self {
         let state = local();
-        let pause = Some(ferroscript_preparation_buffer::pause_returns());
+        let pause = Some(offscript_preparation_buffer::pause_returns());
         // Grow compactly on a cold parse. A large speculative first chunk
         // prevented the system allocator from reusing later phase buffers.
         let value = state.lock().unwrap().arena.take().unwrap_or_default();
@@ -268,7 +268,7 @@ impl Drop for Arena {
             // Lend dead chunks to later phases without retaining an AST.
             drop(arena);
             returned(&self.state, |_| {});
-            ferroscript_preparation_buffer::finished_large_parse();
+            offscript_preparation_buffer::finished_large_parse();
             return;
         }
         arena.reset();
@@ -402,7 +402,7 @@ mod tests {
     #[test]
     fn chunks_lend_pages_to_bytes_and_preserve_alignment() {
         std::thread::spawn(|| {
-            use ferroscript_preparation_buffer as buffers;
+            use offscript_preparation_buffer as buffers;
             let pool = Arc::new(Mutex::new(buffers::Pool::default()));
             buffers::attach(&pool);
             for align in [1, 16, 4096, 262144] {
@@ -435,7 +435,7 @@ mod tests {
     #[test]
     fn early_packed_placement_borrows_dead_pages_and_clears_padding() {
         std::thread::spawn(|| {
-            use ferroscript_preparation_buffer as buffers;
+            use offscript_preparation_buffer as buffers;
             for compact in [false, true] {
                 let pool = Arc::new(Mutex::new(buffers::Pool::default()));
                 buffers::attach(&pool);
@@ -475,7 +475,7 @@ mod tests {
     #[test]
     fn payload_sized_chunks_coexist_with_smaller_table_reserves() {
         std::thread::spawn(|| {
-            use ferroscript_preparation_buffer as buffers;
+            use offscript_preparation_buffer as buffers;
             let pool = Arc::new(Mutex::new(buffers::Pool::default()));
             buffers::attach(&pool);
             buffers::recycle(vec![1; 1 << 20]);
@@ -495,7 +495,7 @@ mod tests {
     #[test]
     fn oversized_misses_release_an_unusable_reserve() {
         std::thread::spawn(|| {
-            use ferroscript_preparation_buffer as buffers;
+            use offscript_preparation_buffer as buffers;
             let pool = Arc::new(Mutex::new(buffers::Pool::default()));
             buffers::attach(&pool);
             buffers::recycle(vec![1; 4 << 20]);
@@ -508,7 +508,7 @@ mod tests {
     #[test]
     fn live_ast_can_borrow_without_accumulating_dead_scratch() {
         std::thread::spawn(|| {
-            use ferroscript_preparation_buffer as buffers;
+            use offscript_preparation_buffer as buffers;
             let pool = Arc::new(Mutex::new(buffers::Pool::default()));
             buffers::attach(&pool);
             let mut existing = vec![1; 512 << 10];
@@ -532,7 +532,7 @@ mod tests {
     #[test]
     fn warm_preparations_keep_the_native_allocation_layout() {
         std::thread::spawn(|| {
-            use ferroscript_preparation_buffer as buffers;
+            use offscript_preparation_buffer as buffers;
             let pool = Arc::new(Mutex::new(buffers::Pool::default()));
             buffers::attach(&pool);
             let layout = std::alloc::Layout::from_size_align(256 << 10, 16).unwrap();
@@ -556,7 +556,7 @@ mod tests {
     #[test]
     fn packing_misses_release_chunks_that_cannot_supply_the_payload() {
         std::thread::spawn(|| {
-            use ferroscript_preparation_buffer as buffers;
+            use offscript_preparation_buffer as buffers;
             let pool = Arc::new(Mutex::new(buffers::Pool::default()));
             buffers::attach(&pool);
             buffers::recycle(vec![1; 4 << 20]);
@@ -571,15 +571,15 @@ mod tests {
     fn shared_budget_and_idle_release_include_dead_chunks() {
         let mut scratch = Scratch::default();
         scratch.buffers.lock().unwrap().set_limit(LIMIT);
-        ferroscript_preparation_buffer::attach(&scratch.buffers);
-        ferroscript_preparation_buffer::recycle(vec![7; 4 << 20]);
+        offscript_preparation_buffer::attach(&scratch.buffers);
+        offscript_preparation_buffer::recycle(vec![7; 4 << 20]);
         assert_eq!(scratch.bytes(), 4 << 20);
         let now = Instant::now();
         scratch.trim(now);
         scratch.expire(now + IDLE);
         assert_eq!(scratch.bytes(), 0);
-        ferroscript_preparation_buffer::attach(&scratch.buffers);
-        ferroscript_preparation_buffer::recycle(vec![7; 4 << 20]);
+        offscript_preparation_buffer::attach(&scratch.buffers);
+        offscript_preparation_buffer::recycle(vec![7; 4 << 20]);
         scratch.arena = Some(Allocator::with_capacity(LIMIT - (2 << 20)));
         scratch.trim(now);
         assert!(scratch.bytes() <= LIMIT);
@@ -761,7 +761,7 @@ mod tests {
 #[cfg(test)]
 mod table_tests {
     use super::*;
-    use ferroscript_preparation_buffer::{Pool, attach, recycle, take, table};
+    use offscript_preparation_buffer::{Pool, attach, recycle, take, table};
     #[test]
     fn typed_tables_borrow_byte_pages_and_return_the_true_layout() {
         std::thread::spawn(|| {
@@ -828,7 +828,7 @@ mod native_table_tests {
     #[test]
     fn native_tables_leave_the_pool_and_allocation_layout_alone() {
         std::thread::spawn(|| {
-            use ferroscript_preparation_buffer as buffers;
+            use offscript_preparation_buffer as buffers;
             let pool = std::sync::Arc::new(std::sync::Mutex::new(buffers::Pool::default()));
             buffers::attach(&pool);
             buffers::recycle(vec![0xa5; 1 << 20]);

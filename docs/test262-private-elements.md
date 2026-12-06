@@ -23,7 +23,7 @@ ignored.
 The combined fixed 559-variant stratified sample improved from 439 to 443
 passes, with four expected readonly-accessor and duplicate-initialization
 variants changing status and no other changes. This sample is not an overall
-conformance rate; report: `/data/ferro-private-every-integrated-sample-559`.
+conformance rate; report: `/data/offscript-private-every-integrated-sample-559`.
 
 No field was added to the common Scope, Object or PropertyMap representations.
 One private-brand reference was added to the cold Interner: under Wasmtime 50's

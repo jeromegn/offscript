@@ -82,7 +82,7 @@ What the table shows:
 - Implement the docs/modules.md loader for embedders: a load hook the host
   answers with a compiled (cached) module unit, and a page entry for
   `<script type="module">` and import maps.
-- Delivers module pages in Bowser's Ferroscript engines. Today they fail.
+- Delivers module pages in Bowser's Offscript engines. Today they fail.
 - Mostly API and host work. The runtime side exists.
 
 **Stage 2. Lazy and tiered function bodies inside natively compiled module top levels (1–2 weeks).**

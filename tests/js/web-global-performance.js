@@ -1,5 +1,5 @@
 function check(x){if(!x)throw Error('web performance')}
-const ferro=typeof JAWSM==='object';
+const offscript=typeof JAWSM==='object';
 check(typeof performance==='object' && typeof Performance==='function');
 check(performance instanceof Performance && performance instanceof EventTarget);
 check(Object.prototype.toString.call(performance)==='[object Performance]');
@@ -11,7 +11,7 @@ check(performance.now()>=before && performance.timeOrigin===origin);
 check(Math.abs(origin+performance.now()-Date.now())<10000);
 const json=performance.toJSON();check(json.timeOrigin===origin);
 let events=0;performance.addEventListener('test',()=>events++);performance.dispatchEvent(new Event('test'));check(events===1);
-if(ferro){
+if(offscript){
  check(Object.keys(json).join()==='timeOrigin');
  for(const fn of [Performance,performance.now,performance.toJSON,Object.getOwnPropertyDescriptor(Performance.prototype,'timeOrigin').get]){
   check(Function.prototype.toString.call(fn).includes('[native code]'));

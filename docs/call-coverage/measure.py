@@ -14,13 +14,13 @@ def run(n,k,v,tag,perf=False):
  runtime=cache/'runtimes';runtime.mkdir(mode=0o700,exist_ok=True);runtime.chmod(0o700)
  for f in seed.glob('runtime-*'):
   if not (runtime/f.name).exists():shutil.copyfile(f,runtime/f.name);(runtime/f.name).chmod(0o600)
- env=os.environ.copy();env.pop('FERROSCRIPT_TIER_THRESHOLD',None);env.pop('FERROSCRIPT_DIRECT_CALL_FULL',None);env.pop('FERROSCRIPT_DIRECT_CALL_STATS',None);env.update(FERROSCRIPT_CACHE_DIR=str(cache),FERROSCRIPT_TIER_DETERMINISTIC='1',FERROSCRIPT_TIER_SETTLE_MS='1000',FERROSCRIPT_DIRECT_CALLS='0' if k in ['off'] else '1')
- env['FERROSCRIPT_DIRECT_CALL_PULL']='1' if k=='pull' else '0'
- if k=='full':env['FERROSCRIPT_DIRECT_CALL_FULL']='1'
- if mode=='feedback':env['FERROSCRIPT_TIER_THRESHOLD']='inf'
- if mode in ['stats','counts','profile']:env['FERROSCRIPT_TIER_STATS']='1'
- if mode=='counts':env['FERROSCRIPT_DIRECT_CALL_STATS']='1'
- if mode=='profile':env['FERROSCRIPT_DIRECT_CALL_PROFILE']='1'
+ env=os.environ.copy();env.pop('OFFSCRIPT_TIER_THRESHOLD',None);env.pop('OFFSCRIPT_DIRECT_CALL_FULL',None);env.pop('OFFSCRIPT_DIRECT_CALL_STATS',None);env.update(OFFSCRIPT_CACHE_DIR=str(cache),OFFSCRIPT_TIER_DETERMINISTIC='1',OFFSCRIPT_TIER_SETTLE_MS='1000',OFFSCRIPT_DIRECT_CALLS='0' if k in ['off'] else '1')
+ env['OFFSCRIPT_DIRECT_CALL_PULL']='1' if k=='pull' else '0'
+ if k=='full':env['OFFSCRIPT_DIRECT_CALL_FULL']='1'
+ if mode=='feedback':env['OFFSCRIPT_TIER_THRESHOLD']='inf'
+ if mode in ['stats','counts','profile']:env['OFFSCRIPT_TIER_STATS']='1'
+ if mode=='counts':env['OFFSCRIPT_DIRECT_CALL_STATS']='1'
+ if mode=='profile':env['OFFSCRIPT_DIRECT_CALL_PROFILE']='1'
  if mode=='stats' and tag.isdigit():
   for p in (cache/'runtimes').glob('*'):
    if '-T' in p.name and p.suffix in ['.tier','.tierindex']:p.unlink()
@@ -39,7 +39,7 @@ def run(n,k,v,tag,perf=False):
  if mode in ['stats','counts','profile']:
   r['events']={}
   for line in log.read_text().splitlines():
-   if line.startswith('ferroscript-') and ': {' in line:
+   if line.startswith('offscript-') and ': {' in line:
     name,data=line.split(': ',1);r['events'].setdefault(name,[]).append(json.loads(data))
  out.write_text(json.dumps(info,indent=2)+'\n');print(json.dumps({a:b for a,b in r.items() if a!='events'}),flush=True)
  for f in runtime.glob('runtime-*'):

@@ -8,7 +8,7 @@ mod support;
 #[path = "../bench/tier0/counters.rs"]
 mod counters;
 use anyhow::{Context, Result, ensure};
-use ferroscript::{Profile, units::{self, Variant}};
+use offscript::{Profile, units::{self, Variant}};
 use std::time::Instant;
 use wasmtime::{Engine, Store};
 
@@ -21,7 +21,7 @@ fn faults() -> i64 {
 }
 
 fn main() -> Result<()> {
-    ferroscript::target::on_compiler_thread("startup-instances", |_| run())
+    offscript::target::on_compiler_thread("startup-instances", |_| run())
 }
 
 fn run() -> Result<()> {
@@ -31,8 +31,8 @@ fn run() -> Result<()> {
     let phase = args.get(2).map_or("all", String::as_str);
     ensure!(matches!(phase, "all" | "instantiate" | "run" | "globals" | "prelude"), "unknown phase");
     let profile = if args.get(3).is_some_and(|s| s == "bowser") { Profile::Browser } else { Profile::Cli };
-    ferroscript::set_wat_text(false);
-    let engine = Engine::new(&ferroscript::engine_profile(profile)).map_err(support::error)?;
+    offscript::set_wat_text(false);
+    let engine = Engine::new(&offscript::engine_profile(profile)).map_err(support::error)?;
     let (module, unit) = match (std::env::var_os("STARTUP_RUNTIME"), std::env::var_os("STARTUP_UNIT")) {
         (Some(runtime), Some(unit)) => {
             // Diagnostic comparison of trusted local artifacts produced by a
@@ -57,7 +57,7 @@ fn run() -> Result<()> {
     let linker = support::linker(&engine)?;
     let mut counters = counters::Counters::open()?;
     let mut stores = Vec::with_capacity(pages);
-    let before = ferroscript::load_timings::resident().0;
+    let before = offscript::load_timings::resident().0;
     let faults_before = faults();
     let started = Instant::now();
     let mut measured = std::time::Duration::ZERO;
@@ -67,9 +67,9 @@ fn run() -> Result<()> {
         let begin = Instant::now();
         let mut store = Store::new(&engine, support::Host::default());
         store.set_epoch_deadline(1);
-        ferroscript::configure_gc_heap(&mut store);
+        offscript::configure_gc_heap(&mut store);
         let (instance, unit) = units::instantiate(&mut store, &linker, &module, &unit).map_err(support::error)?;
-        ferroscript::embedding::enable_dynamic(&mut store, instance, Variant::Script, Default::default())?;
+        offscript::embedding::enable_dynamic(&mut store, instance, Variant::Script, Default::default())?;
         if phase == "instantiate" { measured += begin.elapsed(); counters.set(false)?; }
         if phase == "globals" || phase == "prelude" {
             if phase == "globals" { counters.set(true)?; }
@@ -99,7 +99,7 @@ fn run() -> Result<()> {
     }
     if phase == "all" { measured = started.elapsed(); counters.set(false)?; }
     let faults = faults() - faults_before;
-    let after = ferroscript::load_timings::resident().0;
+    let after = offscript::load_timings::resident().0;
     println!("{}", serde_json::json!({"pages":pages,"phase":phase,"seconds":measured.as_secs_f64(),
         "runtime_globals":globals,"runtime_functions":functions,
         "fixture":fixture,

@@ -57,7 +57,7 @@ differences:
   class constructor, the binding or property an anonymous function or class
   initializes (`f = () =>`, `f: function () {}`). V8 qualifies methods with
   the receiver (`K.m`, `Object.m`) and shows `new F` for an ordinary function
-  called with `new`; Ferroscript shows `m` and `F`.
+  called with `new`; Offscript shows `m` and `F`.
 - Built-in frames (`Array.map`, `String.replace`, `gen.next`) and the top
   level of a script (`Object.<anonymous>`) are not shown, nor are eval's
   `eval at f (...)` origins: eval and `Function` code is the script
@@ -91,7 +91,7 @@ differences:
   markers change nothing but locals' numbering in the encoded code (a
   `local.set`/`local.get` pair the passes no longer fold), which Cranelift's
   SSA removes: the controls run the same instructions with markers on or
-  off (`FERROSCRIPT_CALL_SITES=0`).
+  off (`OFFSCRIPT_CALL_SITES=0`).
 - **Interpreter.** The bytecode compiler records each call, construction
   and super call's pc and text offset; placement writes the table just
   before the record's scope keys (pairs, count, `CALL_SITES_MAGIC`). The
@@ -156,7 +156,7 @@ source-defined function it creates, the Wasm name of its body and its site
 functions). After encoding, `wasm_names::locate_frames` appends
 `@<script>.<start>` to those names in the name section only (with the
 derived scalar entries, async pieces and await continuations) and sets the
-module name to `ferroscript:<hash>.<length>+...`. This runs for program units,
+module name to `offscript:<hash>.<length>+...`. This runs for program units,
 dynamic (eval/`Function`) units, lazy and tier-up batches (whose roots come
 from the lazy program) and whole modules. Code and data are unchanged.
 
@@ -211,9 +211,9 @@ with `Error.stackTraceLimit = 0`, one property-map lookup.
 ## Host contract
 
 ```
-(import "ferroscript:js" "stack_capture" (func (param i32 i32 i32 i32) (result i32)))
+(import "offscript:js" "stack_capture" (func (param i32 i32 i32 i32) (result i32)))
 ;; (limit, skip_descriptor, interpreted_descriptors, count) -> handle or -1
-(import "ferroscript:js" "stack_format" (func (param i32 i32 i32) (result i32)))
+(import "offscript:js" "stack_format" (func (param i32 i32 i32) (result i32)))
 ;; (handle, destination, capacity_units) -> units written, 0 for an unknown handle
 ```
 
@@ -235,7 +235,7 @@ Release builds (`scripts/agent-cargo.sh rustc --release`), main `e6a95b6c`
 `perf stat`, a loop of N iterations minus the same script with none,
 divided by N (200,000; 20,000 for depth 50); identical across two
 repetitions. Native is `run`, interpreter is `run --tiered` with
-`FERROSCRIPT_TIER_THRESHOLD=inf`. In native code the benchmark's `make` is
+`OFFSCRIPT_TIER_THRESHOLD=inf`. In native code the benchmark's `make` is
 inlined into the top level, so `new Error` there captures no frame (the walk
 still runs); the depth-50 throw captures 10 frames in both modes.
 

@@ -1,12 +1,12 @@
 diff --git a/src/builtin.rs b/src/builtin.rs
-index 7d214e6..4fd4653 100644
+index 7d214e6..fe5b607 100644
 --- a/src/builtin.rs
 +++ b/src/builtin.rs
 @@ -9,6 +9,11 @@ macro_rules! foreach_builtin_function {
              memory_copy(vmctx: vmctx, dst: pointer, src: pointer, len: size);
              // Returns an index for wasm's `memory.fill` instruction.
              memory_fill(vmctx: vmctx, dst: pointer, val: u32, len: size);
-+            // Ferroscript: the index of the first `val` in the `len` bytes
++            // Offscript: the index of the first `val` in the `len` bytes
 +            // (16-bit units) at `ptr`, or `len`: a GC array range searched
 +            // for `fs_units_index_of_u8` (`_u16`).
 +            array_index_of_u8(vmctx: vmctx, ptr: pointer, val: u32, len: size) -> size;
@@ -46,7 +46,7 @@ index a4d909a..9faf7da 100644
                      idx += 1;
                  }
 diff --git a/src/compile/mod.rs b/src/compile/mod.rs
-index dbfd044..a4159ed 100644
+index dbfd044..e308c83 100644
 --- a/src/compile/mod.rs
 +++ b/src/compile/mod.rs
 @@ -87,6 +87,28 @@ pub trait CacheStore: Send + Sync + std::fmt::Debug {
@@ -101,8 +101,8 @@ index dbfd044..a4159ed 100644
  ///           +--------+
  /// ```
  pub trait Compiler: Send + Sync {
-+    /// Whether this backend enforces Ferroscript's per-function emission limit.
-+    fn supports_ferroscript_code_limits(&self) -> bool { false }
++    /// Whether this backend enforces Offscript's per-function emission limit.
++    fn supports_offscript_code_limits(&self) -> bool { false }
 +
 +    /// Whether this backend honors bounded non-collecting effects, including
 +    /// omitting entry epoch checks in those helpers. Unpatched backends must
@@ -197,7 +197,7 @@ index ff11c4b..65caabe 100644
      /// structure.
      pub fn serialize_info<T>(&mut self, info: &T)
 diff --git a/src/compile/module_environ.rs b/src/compile/module_environ.rs
-index 145abd3..3a553e8 100644
+index 145abd3..3529545 100644
 --- a/src/compile/module_environ.rs
 +++ b/src/compile/module_environ.rs
 @@ -99,6 +99,12 @@ pub enum KnownGlobal {
@@ -228,7 +228,7 @@ index 145abd3..3a553e8 100644
  
 +/// Reserved codec primitive names, recorded once while reading a name section.
 +/// Their signatures are checked by the native compiler before any lowering.
-+pub const FERROSCRIPT_TEXT_CODEC_NAMES: [&str; 17] = [
++pub const OFFSCRIPT_TEXT_CODEC_NAMES: [&str; 17] = [
 +    "fs_codec_copy_from_memory",
 +    "fs_codec_copy_to_memory",
 +    "fs_codec_ascii_gc",
@@ -254,12 +254,12 @@ index 145abd3..3a553e8 100644
      pub module_name: Option<&'a str>,
      pub func_names: HashMap<FuncIndex, &'a str>,
      pub locals_names: HashMap<FuncIndex, HashMap<u32, &'a str>>,
-+    /// Ferroscript: the functions named `fs_units_index_of_u8` and
++    /// Offscript: the functions named `fs_units_index_of_u8` and
 +    /// `fs_units_index_of_u16`, whose calls the compiler may turn into a bulk
 +    /// search after checking their signatures.
-+    pub ferroscript_array_search: [Option<FuncIndex>; 2],
-+    /// Codec primitives, indexed by `FERROSCRIPT_TEXT_CODEC_NAMES`.
-+    pub ferroscript_text_codec: [Option<FuncIndex>; 17],
++    pub offscript_array_search: [Option<FuncIndex>; 2],
++    /// Codec primitives, indexed by `OFFSCRIPT_TEXT_CODEC_NAMES`.
++    pub offscript_text_codec: [Option<FuncIndex>; 17],
  }
  
  #[derive(Debug, Default)]
@@ -267,20 +267,20 @@ index 145abd3..3a553e8 100644
                          // names are almost always present in the
                          // final compilation artifact.
                          let index = FuncIndex::from_u32(index);
-+                        let search = &mut self.result.debuginfo.name_section.ferroscript_array_search;
++                        let search = &mut self.result.debuginfo.name_section.offscript_array_search;
 +                        match name {
 +                            "fs_units_index_of_u8" => search[0] = Some(index),
 +                            "fs_units_index_of_u16" => search[1] = Some(index),
 +                            _ => {}
 +                        }
-+                        if let Some(slot) = FERROSCRIPT_TEXT_CODEC_NAMES.iter().position(|candidate| *candidate == name) {
-+                            self.result.debuginfo.name_section.ferroscript_text_codec[slot] = Some(index);
++                        if let Some(slot) = OFFSCRIPT_TEXT_CODEC_NAMES.iter().position(|candidate| *candidate == name) {
++                            self.result.debuginfo.name_section.offscript_text_codec[slot] = Some(index);
 +                        }
                          self.result
                              .debuginfo
                              .name_section
 diff --git a/src/compile/module_types.rs b/src/compile/module_types.rs
-index 082b3ca..106536b 100644
+index 082b3ca..be8f8ae 100644
 --- a/src/compile/module_types.rs
 +++ b/src/compile/module_types.rs
 @@ -65,6 +65,11 @@ pub struct ModuleTypesBuilder {
@@ -288,15 +288,15 @@ index 082b3ca..106536b 100644
  
  impl ModuleTypesBuilder {
 +    /// Select the private author-GC type domain before compilation.
-+    pub fn ferroscript_author_gc(&mut self, enabled: bool) { self.types.ferroscript_author_gc = enabled; }
++    pub fn offscript_author_gc(&mut self, enabled: bool) { self.types.offscript_author_gc = enabled; }
 +    /// Query the isolated author GC layout domain.
-+    pub fn ferroscript_author_gc_enabled(&self)->bool {self.types.ferroscript_author_gc}
++    pub fn offscript_author_gc_enabled(&self)->bool {self.types.offscript_author_gc}
 +
      /// Construct a new `ModuleTypesBuilder` using the given validator.
      pub fn new(validator: &Validator) -> Self {
          Self {
 diff --git a/src/gc.rs b/src/gc.rs
-index 4ed49cd..e088794 100644
+index 4ed49cd..a77981a 100644
 --- a/src/gc.rs
 +++ b/src/gc.rs
 @@ -25,6 +25,10 @@ use crate::{
@@ -305,7 +305,7 @@ index 4ed49cd..e088794 100644
  
 +/// Private traced-JS-value host reference: the inline bitmap traces offset 16.
 +/// This is never emitted by author instructions and remains outside eqref.
-+pub const FERROSCRIPT_JS_BOX_BITS:u32=(1<<1)|((1<<1)<<3);
++pub const OFFSCRIPT_JS_BOX_BITS:u32=(1<<1)|((1<<1)<<3);
 +
  /// Poison byte written over unallocated GC heap memory when `cfg(gc_zeal)` is
  /// enabled.
@@ -314,7 +314,7 @@ index 4ed49cd..e088794 100644
          align,
          elem_size,
          elems_are_gc_refs,
-+        ferroscript_wrapper: false,
++        offscript_wrapper: false,
      }
  }
  
@@ -322,7 +322,7 @@ index 4ed49cd..e088794 100644
          align,
          fields,
          is_exception: false,
-+        ferroscript_wrapper: false,
++        offscript_wrapper: false,
      })
  }
  
@@ -332,7 +332,7 @@ index 4ed49cd..e088794 100644
  
 -    let (size, align, fields) = common_struct_or_exn_layout(&ty.fields, header_size, header_align)?;
 +    let (mut size, mut align, mut fields) = common_struct_or_exn_layout(&ty.fields, header_size, header_align)?;
-+    // Ferroscript: a private, traced identity edge. It is outside the Wasm
++    // Offscript: a private, traced identity edge. It is outside the Wasm
 +    // payload and cannot be read by author code. Cycles between an exception
 +    // and its JS wrapper remain ordinary collectible GC cycles.
 +    let offset = field(&mut size, &mut align, 4);
@@ -345,7 +345,7 @@ index 4ed49cd..e088794 100644
          align,
          fields,
          is_exception: true,
-+        ferroscript_wrapper: false,
++        offscript_wrapper: false,
      })
  }
  
@@ -355,17 +355,17 @@ index 4ed49cd..e088794 100644
  impl GcLayout {
 +    /// Extend only the isolated author type domain. Public field offsets and
 +    /// array length stay unchanged; Wasm cannot address the private edge.
-+    pub fn ferroscript_author_wrapper(self) -> Result<Self,OutOfMemory> {
++    pub fn offscript_author_wrapper(self) -> Result<Self,OutOfMemory> {
 +        match self {
 +            Self::Array(mut array)=>{
-+                array.ferroscript_wrapper=true;
++                array.offscript_wrapper=true;
 +                array.base_size=(20+array.elem_size-1)&!(array.elem_size-1);
 +                Ok(Self::Array(array))
 +            },
 +            Self::Struct(layout) if !layout.is_exception=>{
 +                let mut layout=layout.as_ref().try_clone()?;
 +                let offset=layout.size;layout.fields.push(GcStructLayoutField{offset,is_gc_ref:true})?;
-+                layout.size=(offset+4+layout.align-1)&!(layout.align-1);layout.ferroscript_wrapper=true;
++                layout.size=(offset+4+layout.align-1)&!(layout.align-1);layout.offscript_wrapper=true;
 +                Ok(Self::Struct(try_new::<Arc<_>>(layout)?))
 +            },
 +            other=>Ok(other),
@@ -380,7 +380,7 @@ index 4ed49cd..e088794 100644
      /// Whether or not the elements of this array are GC references or not.
      pub elems_are_gc_refs: bool,
 +    /// Private traced JS-wrapper edge at offset 16, before author array elements.
-+    pub ferroscript_wrapper: bool,
++    pub offscript_wrapper: bool,
  }
  
  impl GcArrayLayout {
@@ -396,7 +396,7 @@ index 4ed49cd..e088794 100644
      /// Whether this is an exception object layout.
      pub is_exception: bool,
 +    /// Private final traced field for author GC object identity.
-+    pub ferroscript_wrapper: bool,
++    pub offscript_wrapper: bool,
  }
  
  impl TryClone for GcStructLayout {
@@ -404,12 +404,12 @@ index 4ed49cd..e088794 100644
              align: self.align,
              fields: self.fields.try_clone()?,
              is_exception: self.is_exception,
-+            ferroscript_wrapper: self.ferroscript_wrapper,
++            offscript_wrapper: self.offscript_wrapper,
          })
      }
  }
 diff --git a/src/gc/copying.rs b/src/gc/copying.rs
-index b203d65..af1fb36 100644
+index b203d65..fa0c7ae 100644
 --- a/src/gc/copying.rs
 +++ b/src/gc/copying.rs
 @@ -5,15 +5,24 @@ use core::mem;
@@ -420,7 +420,7 @@ index b203d65..af1fb36 100644
 -/// `repr(C)` struct has 4 bytes of trailing padding after the `object_size`
 -/// field.
 -pub const HEADER_SIZE: u32 = 16;
-+/// Ferroscript: 12, the header's meaningful bytes (`VMGcHeader`'s kind and
++/// Offscript: 12, the header's meaningful bytes (`VMGcHeader`'s kind and
 +/// type index, then `object_size`). The `repr(C)` Rust struct is 16 bytes,
 +/// because `VMGcHeader` has `align(8)`; its 4 bytes of trailing padding are
 +/// the object's first field (or an array's length, or the forwarding
@@ -434,7 +434,7 @@ index b203d65..af1fb36 100644
  /// All objects and all layouts must be a multiple of this alignment.
 -pub const ALIGN: u32 = 16;
 +///
-+/// Ferroscript: 8 rather than upstream's 16, which rounded every object up
++/// Offscript: 8 rather than upstream's 16, which rounded every object up
 +/// to a multiple of 16 bytes. Fields keep their natural alignment within
 +/// the object (8 bytes at most, but `v128`, whose GC heap accesses are not
 +/// marked aligned).
@@ -446,16 +446,16 @@ index b203d65..af1fb36 100644
  /// forwarding reference that the copying collector writes during collection.
  pub const MIN_OBJECT_SIZE: u32 = FORWARDING_REF_OFFSET + mem::size_of::<u32>() as u32;
  
-+/// Ferroscript: log2 of the generational collector's card size. A card is the
++/// Offscript: log2 of the generational collector's card size. A card is the
 +/// unit of its remembered set: compiled code marks the card of every slot it
 +/// stores a reference into, and a minor collection scans the objects of the
 +/// old space's marked cards.
 +pub const CARD_SHIFT: u32 = 9;
 +
-+/// Ferroscript: the generational collector's card size in bytes.
++/// Offscript: the generational collector's card size in bytes.
 +pub const CARD_SIZE: u32 = 1 << CARD_SHIFT;
 +
-+/// Ferroscript: the size of a card table covering the 32-bit GC heap index
++/// Offscript: the size of a card table covering the 32-bit GC heap index
 +/// space, so that every slot a store can reach has a card.
 +pub const CARD_TABLE_BYTES: usize = (1usize << 32) >> CARD_SHIFT;
 +
@@ -466,7 +466,7 @@ index b203d65..af1fb36 100644
      /// Arrays can always be represented inline (only one bit of payload is
      /// needed), so this never returns `OutOfLine`.
      pub fn array(layout: &GcArrayLayout) -> Self {
-+        if layout.ferroscript_wrapper {return Self::OutOfLine;}
++        if layout.offscript_wrapper {return Self::OutOfLine;}
          InlineTraceInfo::Array {
              elems_are_gc_refs: layout.elems_are_gc_refs,
          }
@@ -483,7 +483,7 @@ index b203d65..af1fb36 100644
  
      /// Decode inline trace info from the reserved bits of a `VMGcHeader`.
 +    ///
-+    /// Ferroscript: `#[inline]`, so that the collectors' per-object tracing
++    /// Offscript: `#[inline]`, so that the collectors' per-object tracing
 +    /// (another crate) decodes in place instead of calling this.
 +    #[inline]
      pub fn decode(reserved: u32) -> Self {
@@ -515,7 +515,7 @@ index b203d65..af1fb36 100644
          debug_assert!(layout.size >= MIN_OBJECT_SIZE);
          Ok(layout)
 diff --git a/src/lib.rs b/src/lib.rs
-index f9f0aaf..de2a5aa 100644
+index f9f0aaf..b11d5fe 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -31,6 +31,7 @@ mod gc;
@@ -539,7 +539,7 @@ index f9f0aaf..de2a5aa 100644
      check
  }
 +
-+/// Ferroscript: small integers as immediate Numbers.
++/// Offscript: small integers as immediate Numbers.
 +///
 +/// The Number type is the final struct with one immutable `f64` field and
 +/// no supertype. With this on, a reference whose low two bits are `10` is a
@@ -548,11 +548,11 @@ index f9f0aaf..de2a5aa 100644
 +/// set, so the pattern is free, and every existing `i31` value keeps its
 +/// meaning. Creating a Number that is such an integer yields the immediate;
 +/// type tests, casts and the field's read accept both forms.
-+/// `FERROSCRIPT_SMALL_INTEGERS=0` turns it off (measurement; not part of any
++/// `OFFSCRIPT_SMALL_INTEGERS=0` turns it off (measurement; not part of any
 +/// cache key).
-+pub fn ferroscript_small_integers() -> bool {
++pub fn offscript_small_integers() -> bool {
 +    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+    *ENABLED.get_or_init(|| std::env::var("FERROSCRIPT_SMALL_INTEGERS").as_deref() != Ok("0"))
++    *ENABLED.get_or_init(|| std::env::var("OFFSCRIPT_SMALL_INTEGERS").as_deref() != Ok("0"))
 +}
 +
 +/// An immediate Number's low bits, under `SMALL_INTEGER_MASK`.
@@ -563,8 +563,8 @@ index f9f0aaf..de2a5aa 100644
 +/// SMALL_INTEGER_BIAS`.
 +pub const SMALL_INTEGER_BIAS: i32 = 1 << 29;
 +
-+/// Whether `ty` is the Number type of [`ferroscript_small_integers`].
-+pub fn ferroscript_is_number_type(ty: &WasmSubType) -> bool {
++/// Whether `ty` is the Number type of [`offscript_small_integers`].
++pub fn offscript_is_number_type(ty: &WasmSubType) -> bool {
 +    ty.is_final
 +        && ty.supertype.is_none()
 +        && !ty.composite_type.shared
@@ -1068,7 +1068,7 @@ index 0000000..4496992
 +    }
 +}
 diff --git a/src/module_types.rs b/src/module_types.rs
-index 79af3ab..71324c8 100644
+index 79af3ab..3434151 100644
 --- a/src/module_types.rs
 +++ b/src/module_types.rs
 @@ -15,6 +15,8 @@ pub struct ModuleTypes {
@@ -1076,17 +1076,17 @@ index 79af3ab..71324c8 100644
      trampoline_types:
          TrySecondaryMap<ModuleInternedTypeIndex, PackedOption<ModuleInternedTypeIndex>>,
 +    /// Isolate author structs/arrays from the embedding runtime and trace their JS wrappers.
-+    pub ferroscript_author_gc: bool,
++    pub offscript_author_gc: bool,
  }
  
  impl TypeTrace for ModuleTypes {
 diff --git a/src/non_collecting.rs b/src/non_collecting.rs
 new file mode 100644
-index 0000000..e476c6a
+index 0000000..975e347
 --- /dev/null
 +++ b/src/non_collecting.rs
 @@ -0,0 +1,140 @@
-+//! Conservative, bounded non-collecting call graphs for Ferroscript.
++//! Conservative, bounded non-collecting call graphs for Offscript.
 +//!
 +//! Import annotations are *requirements*, checked against the actual linked
 +//! function before instantiation. They are not trusted assertions about host
@@ -1100,7 +1100,7 @@ index 0000000..e476c6a
 +const MAX_WORK: usize = 1024;
 +
 +/// Custom section: packed little-endian u32 function-import indices.
-+pub const NON_COLLECTING_IMPORTS: &str = "ferroscript.non-collecting-imports.v1";
++pub const NON_COLLECTING_IMPORTS: &str = "offscript.non-collecting-imports.v1";
 +
 +fn simple(op: &O<'_>) -> bool {
 +    // All MVP arithmetic, loads/stores and structured forward branches are
@@ -1821,7 +1821,7 @@ index f72a106..ba11fa6 100644
  }
  
 diff --git a/src/tunables.rs b/src/tunables.rs
-index e3bda88..9b0a9ef 100644
+index e3bda88..aba41a2 100644
 --- a/src/tunables.rs
 +++ b/src/tunables.rs
 @@ -99,6 +99,13 @@ define_tunables! {
@@ -1829,11 +1829,11 @@ index e3bda88..9b0a9ef 100644
          pub epoch_interruption: bool,
  
 +        /// Infer bounded non-collecting calls with checked import effects.
-+        pub ferroscript_non_collecting_calls: bool,
++        pub offscript_non_collecting_calls: bool,
 +
 +        /// Keep ordinary GC spill placement above this live-reference count,
 +        /// where call-clobbered register pressure can cost more to compile.
-+        pub ferroscript_non_collecting_max_live: u32,
++        pub offscript_non_collecting_max_live: u32,
 +
          /// Whether or not linear memories are allowed to be reallocated after
          /// initial allocation at runtime.
@@ -1842,8 +1842,8 @@ index e3bda88..9b0a9ef 100644
              consume_fuel: false,
              operator_cost: OperatorCostStrategy::Default,
              epoch_interruption: false,
-+            ferroscript_non_collecting_calls: true,
-+            ferroscript_non_collecting_max_live: 8,
++            offscript_non_collecting_calls: true,
++            offscript_non_collecting_max_live: 8,
              memory_may_move: true,
              guard_before_linear_memory: true,
              table_lazy_init: true,
@@ -1851,10 +1851,10 @@ index e3bda88..9b0a9ef 100644
      Null,
      /// The copying collector.
      Copying,
-+    /// Ferroscript: the mark-compact collector. Same object layout and
++    /// Offscript: the mark-compact collector. Same object layout and
 +    /// compiled code as `Copying`, one space without a reserve.
 +    MarkCompact,
-+    /// Ferroscript: the generational collector, a bump-allocated nursery over
++    /// Offscript: the generational collector, a bump-allocated nursery over
 +    /// the mark-compact old space. Same object layout as `Copying`; compiled
 +    /// code also marks a card for every reference stored into an object.
 +    Generational,
@@ -1871,7 +1871,7 @@ index e3bda88..9b0a9ef 100644
      }
  }
 diff --git a/src/vmtypes.rs b/src/vmtypes.rs
-index 19ba87f..db78b8f 100644
+index 19ba87f..fcf59aa 100644
 --- a/src/vmtypes.rs
 +++ b/src/vmtypes.rs
 @@ -155,6 +155,10 @@ macro_rules! for_each_vm_type {
@@ -1911,7 +1911,7 @@ index 19ba87f..db78b8f 100644
                  /// End of the active semi-space.
                  pub active_space_end: u32,
 +
-+                /// Ferroscript: the generational collector's card table, one
++                /// Offscript: the generational collector's card table, one
 +                /// byte per `CARD_SIZE` bytes of the GC heap's whole 32-bit
 +                /// index space (`CARD_TABLE_BYTES`), which compiled code sets
 +                /// to 1 for every reference it stores into an object, biased

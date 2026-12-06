@@ -26,7 +26,7 @@ with their function/map. There is no new queue or retained host bookkeeping.
 ## Measurement
 
 Local baseline: HEAD `524d03db`, before this patch; saved release CLI under
-`target/startup/ferroscript-before`. Main probe resolves to `7f7a0309` and is
+`target/startup/offscript-before`. Main probe resolves to `7f7a0309` and is
 older than this branch. Both controls are reported to distinguish inherited
 improvements. Builds use `scripts/agent-cargo.sh rustc --release`: the wrapper's
 `build` command injects test262 profile arguments incompatible with --release.

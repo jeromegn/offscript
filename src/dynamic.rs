@@ -1907,7 +1907,7 @@ impl UnitImports {
     fn instantiate(
         &self, store: impl wasmtime::AsContextMut, module: &wasmtime::Module,
     ) -> wasmtime::Result<wasmtime::Instance> {
-        wasmtime::Instance::ferroscript_new_with_i32_imports(store, module, &self.externs, &self.constants)
+        wasmtime::Instance::offscript_new_with_i32_imports(store, module, &self.externs, &self.constants)
     }
 }
 
@@ -1993,7 +1993,7 @@ fn runtime_imports_with<T: crate::embedding::Host, S: wasmtime::AsContextMut<Dat
 ) -> Result<UnitImports> {
     let (managed, cache, mut imports) = {
         let mut context = store.as_context_mut();
-        let state = context.data_mut().ferroscript_mut().dynamic.as_mut();
+        let state = context.data_mut().offscript_mut().dynamic.as_mut();
         match state.filter(|state| state.runtime == runtime) {
             Some(state) => {
                 // One batch has no other lazy unit to share these names with.
@@ -2010,7 +2010,7 @@ fn runtime_imports_with<T: crate::embedding::Host, S: wasmtime::AsContextMut<Dat
     // Instance::new, which can execute a start function and reenter the host.
     let result = imports.resolve(store, runtime, module, cache, relocation);
     if managed {
-        store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().imports = imports;
+        store.as_context_mut().data_mut().offscript_mut().dynamic.as_mut().unwrap().imports = imports;
     }
     result
 }
@@ -2020,7 +2020,7 @@ fn recycle_runtime_imports<T: crate::embedding::Host>(
     runtime: wasmtime::Instance,
     imports: Vec<wasmtime::Extern>,
 ) {
-    if let Some(state) = store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().filter(|state| state.runtime == runtime) {
+    if let Some(state) = store.as_context_mut().data_mut().offscript_mut().dynamic.as_mut().filter(|state| state.runtime == runtime) {
         // Nested instantiation may have returned a scratch buffer meanwhile;
         // keep the larger bounded one without disturbing its export cache.
         state.imports.recycle(imports);
@@ -2049,14 +2049,14 @@ struct ExpressionCache {
 }
 
 fn root_entry<T: crate::embedding::Host>(caller: &mut wasmtime::Caller<'_, T>, record: u32) -> std::result::Result<wasmtime::Func, Failure> {
-    let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+    let state = caller.data().offscript().dynamic.as_ref().unwrap();
     if state.eval_entry.is_none() {
         let runtime = state.runtime;
         let global = runtime.get_global(&mut *caller, "global/fs_tier0_root_record").context("eval root record")?;
         let entry = runtime.get_cached_func(&mut *caller, export_key!("func/fs_tier0_eval_data")).context("eval root entry")?;
-        caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().eval_entry = Some(Box::new((global, entry)));
+        caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().eval_entry = Some(Box::new((global, entry)));
     }
-    let &(global, entry) = caller.data().ferroscript().dynamic.as_ref().unwrap().eval_entry.as_deref().unwrap();
+    let &(global, entry) = caller.data().offscript().dynamic.as_ref().unwrap().eval_entry.as_deref().unwrap();
     global.set(&mut *caller, wasmtime::Val::I32(record as i32)).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
     Ok(entry)
 }
@@ -2066,7 +2066,7 @@ fn expression_entry<T: crate::embedding::Host>(
 ) -> std::result::Result<wasmtime::Func, Failure> {
     // Export lookup is stable for the Store. Resolve both handles once on
     // the first supported expression, rather than twice on every cache hit.
-    let cache = caller.data().ferroscript().dynamic.as_ref().unwrap().expressions.as_ref().unwrap();
+    let cache = caller.data().offscript().dynamic.as_ref().unwrap().expressions.as_ref().unwrap();
     let (global, entry) = (cache.record_global, cache.entry);
     global.set(&mut *caller, wasmtime::Val::I32(record as i32))
         .map_err(|error| Failure::Trap(anyhow::anyhow!("{error:#}")))?;
@@ -2077,16 +2077,16 @@ fn compile_expression<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, memory: wasmtime::Memory,
     variant: Variant, options: crate::JavascriptOptions, source: &str, key: [u8; 32],
 ) -> std::result::Result<Option<wasmtime::Func>, Failure> {
-    let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+    let state = caller.data().offscript().dynamic.as_ref().unwrap();
     if !state.tiered || source.len() > EXPRESSION_SOURCE_BYTES
         || state.expressions.as_ref().is_some_and(|cache| cache.entries.len() >= EXPRESSION_ENTRIES || cache.bytes >= EXPRESSION_BYTES)
     { return Ok(None); }
     let Some(body) = crate::units::on_compiler_thread(|| Ok(crate::tier0::expressions::emit(source)))? else { return Ok(None); };
     let bound = crate::tier0::expressions::storage_bound(&body);
-    let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+    let state = caller.data().offscript().dynamic.as_ref().unwrap();
     if bound > EXPRESSION_BYTES - state.expressions.as_ref().map_or(0, |cache| cache.bytes) { return Ok(None); }
     let names = link_names(caller, runtime, memory)?;
-    let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+    let state = caller.data().offscript().dynamic.as_ref().unwrap();
     let names_key = (state.id, state.names_generation);
     let start = unit_arena(caller, memory, bound)?;
     let unit = crate::units::on_compiler_thread(|| {
@@ -2098,14 +2098,14 @@ fn compile_expression<T: crate::embedding::Host>(
     set_arena(caller, runtime, start + unit.data.len() as u32, end)?;
     drop(names);
     register_names(caller, runtime, memory, borrowed_names(&unit.names))?;
-    if caller.data().ferroscript().dynamic.as_ref().unwrap().expressions.is_none() {
+    if caller.data().offscript().dynamic.as_ref().unwrap().expressions.is_none() {
         let record_global = runtime.get_global(&mut *caller, "global/fs_tier0_eval_record").context("interpreted eval record")?;
         let entry = runtime.get_func(&mut *caller, "func/fs_tier0_eval").context("interpreted eval entry")?;
-        caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().expressions = Some(Box::new(ExpressionCache {
+        caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().expressions = Some(Box::new(ExpressionCache {
             entries: Default::default(), bytes: 0, record_global, entry,
         }));
     }
-    let cache = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().expressions.as_mut().unwrap();
+    let cache = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().expressions.as_mut().unwrap();
     cache.bytes += unit.data.len();
     cache.entries.insert(key, unit.record);
     expression_entry(caller, unit.record).map(Some)
@@ -2227,7 +2227,7 @@ fn eval_tier0_policy() -> u8 {
     static ENV: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
     match EVAL_TIER0.load(std::sync::atomic::Ordering::Relaxed) {
         value @ (1 | 2) => value,
-        _ => *ENV.get_or_init(|| match std::env::var("FERROSCRIPT_EVAL_TIER0").as_deref() {
+        _ => *ENV.get_or_init(|| match std::env::var("OFFSCRIPT_EVAL_TIER0").as_deref() {
             Ok("0") => 2, Ok("1") => 1, _ => 3,
         }),
     }
@@ -2238,10 +2238,10 @@ pub(crate) fn eval_tier0_enabled() -> bool { eval_tier0_policy() != 2 }
 // This control does not participate in lazy::forced. Parse it once per Store;
 // dynamic requests read the existing State field without another conversion.
 fn eval_tier0_threshold() -> Result<u32> {
-    match std::env::var("FERROSCRIPT_EVAL_TIER_THRESHOLD").ok() {
+    match std::env::var("OFFSCRIPT_EVAL_TIER_THRESHOLD").ok() {
         Some(value) if value == "inf" => Ok(u32::MAX),
         Some(value) => value.parse()
-            .context("FERROSCRIPT_EVAL_TIER_THRESHOLD must be an unsigned integer or inf"),
+            .context("OFFSCRIPT_EVAL_TIER_THRESHOLD must be an unsigned integer or inf"),
         None => Ok(crate::tier0::threshold()?.unwrap_or(1000)),
     }
 }
@@ -2249,7 +2249,7 @@ fn eval_tier0_threshold() -> Result<u32> {
 fn configure_eval_tier0<T: crate::embedding::Host>(
     store: &mut wasmtime::Store<T>, threshold: u32,
 ) -> Result<()> {
-    let state = store.data_mut().ferroscript_mut().dynamic.as_mut().context("dynamic compiler not enabled")?;
+    let state = store.data_mut().offscript_mut().dynamic.as_mut().context("dynamic compiler not enabled")?;
     // Unindexed wrappers and an already tiered script keep their policy.
     if !state.options.optimize_function_tables
         || (state.tiered && state.eval_threshold.is_none()) { return Ok(()); }
@@ -2272,7 +2272,7 @@ pub fn enable<T: crate::embedding::Host>(
     let mut state = State::new(runtime, variant, options);
     state.tiered = lazy.as_ref().is_some_and(|program| program.tiered);
     state.lazy = lazy;
-    store.data_mut().ferroscript_mut().dynamic = Some(Box::new(state));
+    store.data_mut().offscript_mut().dynamic = Some(Box::new(state));
     let eval_policy = eval_tier0_policy();
     if eval_policy != 2 {
         configure_eval_tier0(store, eval_tier0_threshold()?)?;
@@ -2288,7 +2288,7 @@ pub fn enable<T: crate::embedding::Host>(
             match compile(&mut caller, kind, at, parameters, body) {
                 Ok(entry) => Ok(Some(entry)),
                 Err(Failure::Report(code)) => {
-                    let runtime = caller.data().ferroscript().dynamic.as_ref().map(|state| state.runtime);
+                    let runtime = caller.data().offscript().dynamic.as_ref().map(|state| state.runtime);
                     if let Some(runtime) = runtime {
                         if let Some(global) = runtime.get_cached_global(&mut caller, export_key!("global/fs_dynamic_error")) {
                             global.set(&mut caller, wasmtime::Val::I32(code))?;
@@ -2314,7 +2314,7 @@ pub fn enable<T: crate::embedding::Host>(
         .set(&mut *store, wasmtime::Val::FuncRef(Some(compiler)))
         .map_err(convert)?;
     if lazy_diagnostic::enabled() {lazy_diagnostic::install(store,runtime)?;}
-    let asynchronous = std::env::var("FERROSCRIPT_TIER_ASYNC");
+    let asynchronous = std::env::var("OFFSCRIPT_TIER_ASYNC");
     if asynchronous.as_deref() == Ok("1")
         || (eval_policy == 1 && asynchronous.as_deref() != Ok("0")) {
         background::enable_from_env(store, None)?;
@@ -2480,7 +2480,7 @@ fn runtime_global<T: crate::embedding::Host>(
     runtime: wasmtime::Instance,
     name: RuntimeGlobal,
 ) -> Result<wasmtime::Global> {
-    if let Some(global) = caller.as_context().data().ferroscript().dynamic.as_ref()
+    if let Some(global) = caller.as_context().data().offscript().dynamic.as_ref()
         .filter(|state| state.runtime == runtime)
         .and_then(|state| state.globals.as_ref())
         .and_then(|globals| globals[name as usize])
@@ -2490,7 +2490,7 @@ fn runtime_global<T: crate::embedding::Host>(
     let key = name.export();
     let global = runtime.get_cached_global(&mut *caller, key)
         .with_context(|| format!("runtime global {}", key.name()))?;
-    if let Some(state) = caller.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut()
+    if let Some(state) = caller.as_context_mut().data_mut().offscript_mut().dynamic.as_mut()
         .filter(|state| state.runtime == runtime)
     {
         state.globals.get_or_insert_with(|| Box::new([None; RUNTIME_GLOBAL_COUNT]))[name as usize] = Some(global);
@@ -2528,13 +2528,13 @@ fn compile<T: crate::embedding::Host>(
     body: i32,
 ) -> std::result::Result<wasmtime::Func, Failure> {
     let (runtime, variant, options) = {
-        let state = caller.data().ferroscript().dynamic.as_ref().context("dynamic state")?;
+        let state = caller.data().offscript().dynamic.as_ref().context("dynamic state")?;
         (state.runtime, state.variant, state.options)
     };
     caller.data_mut().runtime_charge(0).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
     if kind == -3 {
         background::visit::checkpoint(caller)?;
-        return Ok(caller.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().context("background checkpoint")?.acknowledge());
+        return Ok(caller.data().offscript().dynamic.as_ref().unwrap().background.as_ref().context("background checkpoint")?.acknowledge());
     }
     if kind == -2 {
         prepare_realm_gc_caches(caller,runtime)?;
@@ -2542,7 +2542,7 @@ fn compile<T: crate::embedding::Host>(
     }
     let installed = background::poll_tier_up(caller)?;
     if installed != 0 && background::tier_stats() {
-        eprintln!("ferroscript-tier-poll: {}", serde_json::json!({"kind":kind, "at":at, "installed":installed}));
+        eprintln!("offscript-tier-poll: {}", serde_json::json!({"kind":kind, "at":at, "installed":installed}));
     }
     let kind_and_flags = kind;
     let flags = kind >> 8;
@@ -2591,7 +2591,7 @@ fn compile<T: crate::embedding::Host>(
         // scope object: the returned entry receives that scope on every call.
         let key = (!matches!(kind, DynamicKind::Module | DynamicKind::ModuleLoad))
             .then(|| source_digest(kind_and_flags, parameters, body));
-        let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+        let state = caller.data().offscript().dynamic.as_ref().unwrap();
         if let Some(linked) = key.as_ref().and_then(|key| state.linked.get(key)).copied() {
             return if linked.root == 0 { Ok(linked.entry) } else { root_entry(caller, linked.root) };
         }
@@ -2631,7 +2631,7 @@ fn compile<T: crate::embedding::Host>(
             // Flag 8: the `import.meta.url` of the module keyed `parameters`,
             // from the host's answer ("" if it gave none; __fsModuleMeta).
             if flags == 8 {
-                let units = caller.data().ferroscript().module_urls.get(&module_realm)
+                let units = caller.data().offscript().module_urls.get(&module_realm)
                     .and_then(|urls| urls.get(&parameters))
                     .map(|url| url.encode_utf16().collect()).unwrap_or_default();
                 return literal_entry(caller, runtime, Literal::String(units));
@@ -2649,7 +2649,7 @@ fn compile<T: crate::embedding::Host>(
                     if !crate::web_assembly::enabled(options, Some(variant)) {
                         return Err(Failure::Report(UNSUPPORTED));
                     }
-                    if kind == crate::embedding::ModuleKind::JavaScript && caller.data().ferroscript().dynamic.as_ref().unwrap().modules.get(&module_realm).is_some_and(|keys| keys.contains(&key)) {
+                    if kind == crate::embedding::ModuleKind::JavaScript && caller.data().offscript().dynamic.as_ref().unwrap().modules.get(&module_realm).is_some_and(|keys| keys.contains(&key)) {
                         return literal_entry(caller, runtime, Literal::String(key.encode_utf16().collect()));
                     }
                     let (source, failed, bridge, cache) = crate::web_assembly::import_source(caller, &bytes, kind != crate::embedding::ModuleKind::JavaScript)?;
@@ -2678,7 +2678,7 @@ fn compile<T: crate::embedding::Host>(
                         set.call(&mut *caller, &[record[0].clone(), name, wasmtime::Val::AnyRef(Some(yes))], &mut [])
                             .map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
                     }
-                    let state = caller.data_mut().ferroscript_mut();
+                    let state = caller.data_mut().offscript_mut();
                     if cache && !url.is_empty() { state.module_urls.entry(module_realm).or_default().insert(key.clone(), url); }
                     if cache { state.dynamic.as_mut().unwrap().modules.entry(module_realm).or_default().insert(key); }
                     return literal_entry(caller, runtime, Literal::Value(record[0].clone()));
@@ -2688,9 +2688,9 @@ fn compile<T: crate::embedding::Host>(
                 }
             };
             if !url.is_empty() {
-                caller.data_mut().ferroscript_mut().module_urls.entry(module_realm).or_default().insert(key.clone(), url);
+                caller.data_mut().offscript_mut().module_urls.entry(module_realm).or_default().insert(key.clone(), url);
             }
-            let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+            let state = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap();
             if state.modules.get(&module_realm).is_some_and(|keys| keys.contains(&key)) {
                 let units = key.encode_utf16().collect();
                 return literal_entry(caller, runtime, Literal::String(units));
@@ -2726,7 +2726,7 @@ fn compile<T: crate::embedding::Host>(
         if cache || lazy.is_some() {
             let entry = module_unit(caller, runtime, memory, variant, options, &parameters, &body,
                 module_realm, lazy.as_ref(), cache, fill)?;
-            caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().modules.entry(module_realm).or_default().insert(parameters);
+            caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().modules.entry(module_realm).or_default().insert(parameters);
             return Ok(entry);
         }
     }
@@ -2744,7 +2744,7 @@ fn compile<T: crate::embedding::Host>(
     let names = link_names(caller, runtime, memory)?;
     crate::timings::size("dynamic request names", names.len());
     let names_key = {
-        let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+        let state = caller.data().offscript().dynamic.as_ref().unwrap();
         (state.id, state.names_generation)
     };
     let table_length = runtime
@@ -2778,8 +2778,8 @@ fn compile<T: crate::embedding::Host>(
             param_feedback: Default::default(),
             script_call_feedback: Default::default(),
         };
-    let threshold = if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::Function | DynamicKind::Generator | DynamicKind::AsyncFunction | DynamicKind::AsyncGenerator) && options.optimize_function_tables && caller.data().ferroscript().dynamic.as_ref().unwrap().tiered {
-        let eval_threshold = caller.data().ferroscript().dynamic.as_ref().unwrap().eval_threshold;
+    let threshold = if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::Function | DynamicKind::Generator | DynamicKind::AsyncFunction | DynamicKind::AsyncGenerator) && options.optimize_function_tables && caller.data().offscript().dynamic.as_ref().unwrap().tiered {
+        let eval_threshold = caller.data().offscript().dynamic.as_ref().unwrap().eval_threshold;
         Some(match eval_threshold {
             Some(threshold) => threshold.get(),
             None => global_i32(caller, runtime, RuntimeGlobal::Tier0PolicyThreshold)? as u32,
@@ -2804,7 +2804,7 @@ fn compile<T: crate::embedding::Host>(
     }
     let below_floor = request.names_start.is_some() && kind != DynamicKind::DirectEval;
     let switched = reclaimable_kind && switch_to_free_region(caller, runtime, reserve, below_floor)?;
-    let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+    let state = caller.data().offscript().dynamic.as_ref().unwrap();
     let revisit = threshold.is_some().then(|| state.background.as_ref()).flatten()
         .filter(|queue| queue.checkpoints()).map(|_| state.next_lazy_base());
     let placed = place_and_link(caller, runtime, memory, variant, options, kind, key, table_length, threshold, &mut request, reserve, module_realm);
@@ -2816,16 +2816,16 @@ fn compile<T: crate::embedding::Host>(
         background::visit::linked(caller, base, instance)?;
     }
     if kind == DynamicKind::Module {
-        caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().modules.entry(module_realm).or_default().insert(request.parameters.clone());
+        caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().modules.entry(module_realm).or_default().insert(request.parameters.clone());
     }
     Ok(entry)
 }
 
-/// `FERROSCRIPT_EVAL_RECLAIM=0` keeps released eval data, as before
+/// `OFFSCRIPT_EVAL_RECLAIM=0` keeps released eval data, as before
 /// (`regions`), for comparison. Read once per process.
 fn reclaim_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_EVAL_RECLAIM").is_none_or(|value| value != "0"))
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_EVAL_RECLAIM").is_none_or(|value| value != "0"))
 }
 
 /// Bytes of a names segment, and the most an eval unit may reserve in one.
@@ -2838,16 +2838,16 @@ const NAMES_SEGMENT: usize = 16 << 10;
 fn reserve_names<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, memory: wasmtime::Memory, bound: usize,
 ) -> Result<u32> {
-    let (cursor, end) = caller.data().ferroscript().dynamic.as_ref().unwrap().names_segment;
+    let (cursor, end) = caller.data().offscript().dynamic.as_ref().unwrap().names_segment;
     // Names placed elsewhere since (inline in a unit, a first-call body, the
     // runtime) may lie above the segment: it is then behind them.
     if (end - cursor) as usize >= bound && cursor >= name_floor(caller, runtime, memory)? { return Ok(cursor); }
     let size = regions::align(bound.max(NAMES_SEGMENT));
     let floor = name_floor(caller, runtime, memory)?;
-    let reused = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.take(size as usize, floor);
+    let reused = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().regions.take(size as usize, floor);
     let start = match reused {
         Some((start, region_end)) => {
-            caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.free((start + size, region_end));
+            caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().regions.free((start + size, region_end));
             start
         }
         None => {
@@ -2857,7 +2857,7 @@ fn reserve_names<T: crate::embedding::Host>(
             start
         }
     };
-    let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+    let state = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap();
     // The old segment's unused rest is still zero.
     state.regions.free((cursor, end));
     state.names_segment = (start, start + size);
@@ -2874,10 +2874,10 @@ fn switch_to_free_region<T: crate::embedding::Host>(
 ) -> std::result::Result<bool, Failure> {
     let memory = runtime.get_cached_memory(&mut *caller, export_key!("memory")).context("runtime memory")?;
     let floor = if below_floor { 0 } else { name_floor(caller, runtime, memory)? };
-    let Some(region) = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.take(reserve, floor) else { return Ok(false) };
+    let Some(region) = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().regions.take(reserve, floor) else { return Ok(false) };
     let top = arena_bounds(caller, runtime)?;
     set_arena(caller, runtime, region.0, region.1)?;
-    caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().switch = Some(Switched { top, region, placed: None, left_at: None });
+    caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().switch = Some(Switched { top, region, placed: None, left_at: None });
     Ok(true)
 }
 
@@ -2890,7 +2890,7 @@ fn switch_to_free_region<T: crate::embedding::Host>(
 fn restore_arena<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance,
 ) -> std::result::Result<(), Failure> {
-    let Some(Switched { top, region, placed, left_at }) = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().switch.take()
+    let Some(Switched { top, region, placed, left_at }) = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().switch.take()
     else { return Ok(()) };
     let (start, end) = arena_bounds(caller, runtime)?;
     let inside = |at: u32| at >= region.0 && at <= region.1;
@@ -2903,7 +2903,7 @@ fn restore_arena<T: crate::embedding::Host>(
         // Outgrew the region before placing anything in it.
         None => region.0
     };
-    let regions = &mut caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions;
+    let regions = &mut caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().regions;
     regions.free((used_end.clamp(region.0, region.1), region.1));
     if still_here {
         set_arena(caller, runtime, top.0, top.1)?;
@@ -2928,7 +2928,7 @@ fn place_and_link<T: crate::embedding::Host>(
                 // The SyntaxError a script sees has no location; the CLI
                 // names the module and the parser's position.
                 if kind == DynamicKind::Module && variant == Variant::Script {
-                    eprintln!("ferroscript: {}: {message}", request.parameters);
+                    eprintln!("offscript: {}: {message}", request.parameters);
                 }
                 return Err(Failure::Report(SYNTAX_ERROR));
             }
@@ -2943,13 +2943,13 @@ fn place_and_link<T: crate::embedding::Host>(
             // pipeline ignores the segment), or past the segment's end: place
             // the unit at the top with its strings inline instead.
             let main = request.data_start..request.data_start + unit.unit.data.len() as u32;
-            let segment_end = caller.data().ferroscript().dynamic.as_ref().unwrap().names_segment.1;
+            let segment_end = caller.data().offscript().dynamic.as_ref().unwrap().names_segment.1;
             let inline = unit.unit.names.iter().any(|(at, _)| main.contains(at));
             let overflow = unit.unit.names.iter().any(|(at, bytes)| !main.contains(at) && at + regions::align(bytes.len().max(1)) > segment_end);
             if overflow || inline && request.data_start < name_floor(caller, runtime, memory)? {
                 for source in unit.unit.sources.drain(..) { source.release(); }
                 restore_arena(caller, runtime)?;
-                let stats = &mut caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.stats;
+                let stats = &mut caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().regions.stats;
                 if overflow { stats.segment_overflows += 1; } else { stats.inline_retries += 1; }
                 request.names_start = None;
                 continue;
@@ -2974,8 +2974,8 @@ fn place_and_link<T: crate::embedding::Host>(
     // The store's name cache must be the only holder of its list again
     // before linking appends to it (`link_names`), or the append copies it.
     request.names = Default::default();
-    if let Some(switch) = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().switch.as_mut() { switch.placed = Some(data_start); }
-    let base = caller.data().ferroscript().dynamic.as_ref().unwrap().next_lazy_base();
+    if let Some(switch) = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().switch.as_mut() { switch.placed = Some(data_start); }
+    let base = caller.data().offscript().dynamic.as_ref().unwrap().next_lazy_base();
     if let Some(program) = &compiled.lazy_program {
         if u64::from(base) + program.functions() as u64 > i32::MAX as u64 { return Err(anyhow::anyhow!("lazy namespace exhausted").into()); }
         for &at in &compiled.lazy_sites {
@@ -2994,7 +2994,7 @@ fn place_and_link<T: crate::embedding::Host>(
         segment = Some(segment.map_or((*at, end), |(start, high)| (start.min(*at), high.max(end))));
     }
     if let Some((_, end)) = segment {
-        let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+        let state = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap();
         state.names_segment.0 = state.names_segment.0.max(end);
     }
     let inline_names = unit.names.iter().any(|(at, _)| main.contains(at));
@@ -3014,7 +3014,7 @@ fn place_and_link<T: crate::embedding::Host>(
             lazy_script::register_tier0_data(caller, runtime, memory, data_start, &tier0, base)?;
         }
         lazy_script::pin(caller, program, base, usize::MAX);
-        caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().lazy_scripts.last_mut().unwrap().dynamic_key = key;
+        caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().lazy_scripts.last_mut().unwrap().dynamic_key = key;
         Some(base)
     } else { None };
     let count = code_count(&unit.wasm);
@@ -3037,7 +3037,7 @@ fn place_and_link<T: crate::embedding::Host>(
     let region = region.map(|region| regions::Region { frames: compiled.suspends, ..region });
     let names_region = segment.filter(|_| data_root && registered == 0)
         .map(|(start, end)| regions::Region { start, end, strings: true, frames: false });
-    let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+    let state = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap();
     let stats = &mut state.regions.stats;
     if compiled.reclaimable {
         stats.direct_units += 1; stats.direct_bytes += unit.data.len() as u64; stats.direct_name_bytes += name_bytes as u64;
@@ -3105,7 +3105,7 @@ fn census_types<T: crate::embedding::Host>(
 /// entry; and through the reuse map's entry. So after a collection, a unit
 /// is unreachable when no `Function` in the heap holds an index in its range
 /// and none of its frames is on the stack, which Wasmtime checks along with
-/// every function reference it can see (`wasmtime::ferroscript`). Its entry
+/// every function reference it can see (`wasmtime::offscript`). Its entry
 /// leaves the reuse map: the same source compiles again. Its data stays: its
 /// names are canonical and strings may point into it.
 fn release_units<T: crate::embedding::Host>(
@@ -3113,7 +3113,7 @@ fn release_units<T: crate::embedding::Host>(
     runtime: wasmtime::Instance,
 ) -> std::result::Result<(), Failure> {
     let (ty, units) = {
-        let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+        let state = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap();
         if state.release_pending < state.release_min_weight.max(state.release_kept) {
             return Ok(());
         }
@@ -3125,12 +3125,12 @@ fn release_units<T: crate::embedding::Host>(
         Some(ty) => ty,
         None => {
             let ty = census_types(caller, runtime);
-            caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().census_types = Some(ty.clone());
+            caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().census_types = Some(ty.clone());
             ty
         }
     };
     let restore = |caller: &mut wasmtime::Caller<'_, T>, units: Vec<Releasable>| {
-        let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+        let state = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap();
         state.release_kept = units.iter().map(|unit| unit.weight).sum();
         // Nothing links a unit during a pass.
         debug_assert!(state.releasable.is_empty());
@@ -3148,11 +3148,11 @@ fn release_units<T: crate::embedding::Host>(
         // units that are not running (a site recreates its cache on its next
         // construction) so that they do not keep their units.
         let instances: Vec<_> = units.iter().filter_map(|unit| unit.instance).collect();
-        let mut native_running = wasmtime::ferroscript::instances_on_stack(&*caller, &instances).into_iter();
+        let mut native_running = wasmtime::offscript::instances_on_stack(&*caller, &instances).into_iter();
         let mut running: Vec<_> = units.iter().map(|unit| unit.instance.is_some() && native_running.next().unwrap()).collect();
         for (unit, &active) in units.iter().zip(&running) {
             if let Some(instance) = unit.instance.filter(|_| !active) {
-                wasmtime::ferroscript::clear_struct_globals(&mut *caller, instance, &new_site).map_err(trap)?;
+                wasmtime::offscript::clear_struct_globals(&mut *caller, instance, &new_site).map_err(trap)?;
             }
         }
         // Data roots share runtime code. Their active records form a linked
@@ -3198,7 +3198,7 @@ fn release_units<T: crate::embedding::Host>(
             let memory = runtime.get_cached_memory(&mut *caller, export_key!("memory"))
                 .context("runtime memory")?;
             let data = memory.data(&*caller);
-            wasmtime::ferroscript::gc_heap_struct_i32_queries(
+            wasmtime::offscript::gc_heap_struct_i32_queries(
                 &*caller,
                 &mut [
                     (&ty, FUNCTION_CODE_FIELD, &mut record_code),
@@ -3208,12 +3208,12 @@ fn release_units<T: crate::embedding::Host>(
                 ],
             )
         } else {
-            wasmtime::ferroscript::gc_heap_struct_i32_values(
+            wasmtime::offscript::gc_heap_struct_i32_values(
                 &*caller, &ty, FUNCTION_CODE_FIELD, record_code,
             )
         }.map_err(trap)?;
         if !walked {
-            caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().census_types = Some(None);
+            caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().census_types = Some(None);
             restore(caller, units);
             return Ok(());
         }
@@ -3227,7 +3227,7 @@ fn release_units<T: crate::embedding::Host>(
             }
         }
         // Worker requests pin their namespace until installation/cancellation.
-        for script in &caller.data().ferroscript().dynamic.as_ref().unwrap().lazy_scripts {
+        for script in &caller.data().offscript().dynamic.as_ref().unwrap().lazy_scripts {
             if let Some(key) = script.dynamic_key {
                 if std::sync::Arc::strong_count(&script.program) > 1 { blocked.insert(key); }
             }
@@ -3240,12 +3240,12 @@ fn release_units<T: crate::embedding::Host>(
         let released = if instances.is_empty() {
             Vec::new()
         } else {
-            unsafe { wasmtime::ferroscript::release_instances(&mut *caller, &instances, &clear) }.map_err(trap)?
+            unsafe { wasmtime::offscript::release_instances(&mut *caller, &instances, &clear) }.map_err(trap)?
         };
         let mut gone = vec![false; units.len()];
         let mut released = released.into_iter();
         for i in candidates { gone[i] = if units[i].instance.is_some() { released.next().unwrap() } else { true }; }
-        let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+        let state = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap();
         let mut kept = Vec::new();
         let mut removed = Vec::new();
         for (unit, gone) in units.into_iter().zip(gone) {
@@ -3348,7 +3348,7 @@ fn static_string_type<T: crate::embedding::Host>(
 fn reclaim_regions<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance,
 ) -> std::result::Result<(), Failure> {
-    let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+    let state = caller.data().offscript().dynamic.as_ref().unwrap();
     if !state.regions.has_pending() { return Ok(()); }
     // Regions that hold text need a census of StaticString offsets.
     // Suspended generator and async frames can also pin a function record.
@@ -3356,23 +3356,23 @@ fn reclaim_regions<T: crate::embedding::Host>(
     let string_span = state.regions.census_span().filter(|_| census_due);
     let frame_span = state.regions.frame_span().filter(|_| census_due);
     let string = string_span.and_then(|_| {
-        let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+        let state = caller.data().offscript().dynamic.as_ref().unwrap();
         match state.static_string_type.clone() {
             Some(ty) => ty,
             None => {
                 let ty = static_string_type(caller, runtime);
-                caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().static_string_type = Some(ty.clone());
+                caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().static_string_type = Some(ty.clone());
                 ty
             }
         }
     });
     let frame = frame_span.and_then(|_| {
-        let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+        let state = caller.data().offscript().dynamic.as_ref().unwrap();
         match state.frame_type.clone() {
             Some(ty) => ty,
             None => {
                 let ty = frame_type(caller, runtime);
-                caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().frame_type = Some(ty.clone());
+                caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().frame_type = Some(ty.clone());
                 ty
             }
         }
@@ -3394,14 +3394,14 @@ fn reclaim_regions<T: crate::embedding::Host>(
         }
     };
     let walked = match (&string, &frame) {
-        (Some(string), Some(frame)) => wasmtime::ferroscript::gc_heap_struct_i32_queries(
+        (Some(string), Some(frame)) => wasmtime::offscript::gc_heap_struct_i32_queries(
             &*caller,
             &mut [(string, 0, &mut record_offset), (frame, 0, &mut record_frame)],
         ),
-        (Some(string), None) => wasmtime::ferroscript::gc_heap_struct_i32_values(
+        (Some(string), None) => wasmtime::offscript::gc_heap_struct_i32_values(
             &*caller, string, 0, record_offset,
         ),
-        (None, Some(frame)) => wasmtime::ferroscript::gc_heap_struct_i32_values(
+        (None, Some(frame)) => wasmtime::offscript::gc_heap_struct_i32_values(
             &*caller, frame, 0, record_frame,
         ),
         (None, None) => Ok(false),
@@ -3413,7 +3413,7 @@ fn reclaim_regions<T: crate::embedding::Host>(
         values.dedup();
     }
     // Without a census, regions that may hold text or frames stay pending.
-    let freed = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.census(live.as_deref(), frames.as_deref());
+    let freed = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().regions.census(live.as_deref(), frames.as_deref());
     if freed.is_empty() { return Ok(()); }
     let memory = runtime.get_cached_memory(&mut *caller, export_key!("memory")).context("runtime memory")?;
     for &(start, end) in &freed {
@@ -3422,7 +3422,7 @@ fn reclaim_regions<T: crate::embedding::Host>(
     }
     let (mut top, end) = arena_bounds(caller, runtime)?;
     let floor = name_floor(caller, runtime, memory)?;
-    let regions = &mut caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions;
+    let regions = &mut caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().regions;
     for region in freed {
         regions.stats.reclaimed_bytes += u64::from(region.1 - region.0);
         regions.free(region);
@@ -3446,7 +3446,7 @@ fn source_descriptor_identity(data: &[u8], source: i32) -> Option<(u64, u32)> {
 }
 
 /// One stderr line on what the dynamic compiler has placed, released and
-/// reclaimed (`FERROSCRIPT_TIMINGS=1` or `FERROSCRIPT_RETENTION_REPORT=1`):
+/// reclaimed (`OFFSCRIPT_TIMINGS=1` or `OFFSCRIPT_RETENTION_REPORT=1`):
 /// docs/eval-direct-path.md, "Retention".
 /// The arena moves to fresh memory (`lazy_script::register_tier0_data`):
 /// the old arena's unused remainder and a superseded host-grown directory
@@ -3459,7 +3459,7 @@ pub(super) fn arena_moved<T: crate::embedding::Host>(
         if let Some(bytes) = memory.data_mut(&mut *store).get_mut(start as usize..end as usize) { bytes.fill(0); } else { return; }
     }
     let mut context = store.as_context_mut();
-    let state = context.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+    let state = context.data_mut().offscript_mut().dynamic.as_mut().unwrap();
     // Inside a free region, `restore_arena` frees its rest and the old top.
     match state.switch.as_mut() {
         Some(switch) if switch.left_at.is_none() && remainder.1 == switch.region.1 => switch.left_at = Some(remainder.0),
@@ -3470,9 +3470,9 @@ pub(super) fn arena_moved<T: crate::embedding::Host>(
 
 pub(crate) fn retention_report<T: crate::embedding::Host>(store: &mut wasmtime::Store<T>) {
     static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let requested = *REQUESTED.get_or_init(|| std::env::var_os("FERROSCRIPT_RETENTION_REPORT").is_some_and(|value| value != "0"));
+    let requested = *REQUESTED.get_or_init(|| std::env::var_os("OFFSCRIPT_RETENTION_REPORT").is_some_and(|value| value != "0"));
     if !requested && !crate::timings::enabled() { return; }
-    let Some(state) = store.data().ferroscript().dynamic.as_ref() else { return };
+    let Some(state) = store.data().offscript().dynamic.as_ref() else { return };
     let runtime = state.runtime;
     let r = &state.regions;
     let s = r.stats;
@@ -3490,7 +3490,7 @@ pub(crate) fn retention_report<T: crate::embedding::Host>(store: &mut wasmtime::
 }
 
 pub(crate) fn flush_module_bodies<T: crate::embedding::Host>(store: &mut wasmtime::Store<T>) {
-    let Some(state) = store.data_mut().ferroscript_mut().dynamic.as_mut() else { return };
+    let Some(state) = store.data_mut().offscript_mut().dynamic.as_mut() else { return };
     for script in &mut state.lazy_scripts {
         if let Some(record) = &mut script.module_bodies { record.flush(); }
     }
@@ -3502,10 +3502,10 @@ fn emit_tier0<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, id: u32, record: u32,
 ) -> std::result::Result<wasmtime::Func, Failure> {
     let _phase = crate::timings::phase("tier0 first-call emission");
-    let started = caller.data().ferroscript().lazy_profiles.is_some().then(std::time::Instant::now);
+    let started = caller.data().offscript().lazy_profiles.is_some().then(std::time::Instant::now);
     let memory = runtime.get_cached_memory(&mut *caller, export_key!("memory")).context("runtime memory")?;
     let (program, local_id, linked_index) = {
-        let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+        let state = caller.data().offscript().dynamic.as_ref().unwrap();
         let at = state.lazy_scripts.partition_point(|script| script.base <= id);
         if let Some(script) = at.checked_sub(1).and_then(|at| state.lazy_scripts.get(at))
             .filter(|script| (id - script.base) < script.program.functions() as u32) {
@@ -3521,11 +3521,11 @@ fn emit_tier0<T: crate::embedding::Host>(
     let header: [u8; 36] = memory.data(&*caller).get(record as usize..record as usize + 36)
         .context("deferred function header")?.try_into().context("deferred header length")?;
     let translation_started = started.map(|_| std::time::Instant::now());
-    let dynamic = caller.data().ferroscript().dynamic.as_ref().unwrap();
+    let dynamic = caller.data().offscript().dynamic.as_ref().unwrap();
     let legacy_timers = crate::web_global::legacy_timers(dynamic.variant, dynamic.options);
     let emitted = if script.module {
         let record = linked_index.and_then(|at| {
-            caller.data_mut().ferroscript_mut().dynamic.as_mut()?.lazy_scripts.get_mut(at)?.module_bodies.as_deref_mut()
+            caller.data_mut().offscript_mut().dynamic.as_mut()?.lazy_scripts.get_mut(at)?.module_bodies.as_deref_mut()
         });
         crate::tier0::deferred::cached_module(source, candidate.kind, legacy_timers, record)
     } else {
@@ -3538,7 +3538,7 @@ fn emit_tier0<T: crate::embedding::Host>(
         // A reclaimable namespace's body may take a free region (`regions`).
         let floor = name_floor(caller, runtime, memory)?;
         let region = {
-            let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+            let state = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap();
             let at = state.lazy_scripts.partition_point(|script| script.base <= id);
             let base = at.checked_sub(1).and_then(|at| state.lazy_scripts.get(at)).map(|script| script.base);
             base.filter(|&base| state.regions.tracks(base)).and_then(|_| state.regions.take(bound, floor))
@@ -3569,7 +3569,7 @@ fn emit_tier0<T: crate::embedding::Host>(
         memory.write(&mut *caller, start as usize, &unit.data).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
         match region {
             // The rest of the region is still zero.
-            Some((_, region_end)) => caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap()
+            Some((_, region_end)) => caller.data_mut().offscript_mut().dynamic.as_mut().unwrap()
                 .regions.free((start + regions::align(unit.data.len()), region_end)),
             None => set_arena(caller, runtime, start + unit.data.len() as u32, end)?,
         }
@@ -3577,7 +3577,7 @@ fn emit_tier0<T: crate::embedding::Host>(
         {
             // A reclaimable namespace's body that made no canonical name
             // is released with the namespace (`regions`).
-            let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+            let state = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap();
             let at = state.lazy_scripts.partition_point(|script| script.base <= id);
             let base = at.checked_sub(1).and_then(|at| state.lazy_scripts.get(at)).map(|script| script.base);
             let name_bytes: usize = unit.names.iter().map(|(_, bytes)| bytes.len()).sum();
@@ -3603,7 +3603,7 @@ fn emit_tier0<T: crate::embedding::Host>(
     // The bytecode request uses the dynamic compiler's existing result type;
     // fs_lazy_enter discards it and reads the published directory record.
     if let Some(started) = started {
-        let totals = &mut caller.data_mut().ferroscript_mut().lazy_totals;
+        let totals = &mut caller.data_mut().offscript_mut().lazy_totals;
         totals.bytecode_requests += 1;
         totals.bytecode_translation_ms += translation_ms;
         totals.bytecode_link_ms += started.elapsed().as_secs_f64() * 1000. - translation_ms;
@@ -3637,7 +3637,7 @@ fn compile_lazy<T: crate::embedding::Host>(
         .i64()
         .context("lazy key type")? as u64;
     let (program, id_base, script_index) = {
-        let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+        let state = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap();
         let at = state.lazy_scripts.partition_point(|script| script.base <= id);
         if let Some(script) = at.checked_sub(1).and_then(|at| state.lazy_scripts.get(at))
             .filter(|script| (id - script.base) < script.program.functions() as u32) {
@@ -3655,7 +3655,7 @@ fn compile_lazy<T: crate::embedding::Host>(
         } }
     };
     let module = program.scripts.first().is_some_and(|script| script.module);
-    let dynamic_eval = caller.data().ferroscript().dynamic.as_ref().unwrap().eval_key(id_base).is_some();
+    let dynamic_eval = caller.data().offscript().dynamic.as_ref().unwrap().eval_key(id_base).is_some();
     let local_id = id - id_base;
     let Some(batch) = program.function_batch(local_id as usize) else {
         crate::units::report(&anyhow::anyhow!("no lazy function {id}"));
@@ -3682,7 +3682,7 @@ fn compile_lazy<T: crate::embedding::Host>(
     let mut cache;
     let mut lookup_time = std::time::Duration::ZERO;
     let mut translation_time = std::time::Duration::ZERO;
-    let profiling = caller.data().ferroscript().lazy_profiles.is_some();
+    let profiling = caller.data().offscript().lazy_profiles.is_some();
     // The directory is authoritative even for independently linked namespaces
     // and native-only function bodies (which have no preparation context tag).
     let heat_promotion = if profiling || crate::lazy::stats() {
@@ -3707,7 +3707,7 @@ fn compile_lazy<T: crate::embedding::Host>(
             };
             constructs[kind] += 1;
         }
-        eprintln!("ferroscript-lazy-constructs: {} class={} object={} template={} suspension-creation={} regexp={} pattern={} other-context={} body={}",
+        eprintln!("offscript-lazy-constructs: {} class={} object={} template={} suspension-creation={} regexp={} pattern={} other-context={} body={}",
             if heat_promotion { "heat" } else { "first-use" }, constructs[0], constructs[1], constructs[2], constructs[3], constructs[4], constructs[5], constructs[6], constructs[7]);
     }
     let first_use_body = !heat_promotion && program.contexts.get(&local_id).is_none_or(|context| context.preparation.is_none());
@@ -3734,8 +3734,8 @@ fn compile_lazy<T: crate::embedding::Host>(
             caller.engine(), variant, options, &program, batch, data_start, table_length, param_digest,
         ) } else { None };
         if crate::lazy::stats() {
-            eprintln!("ferroscript-lazy-state: store {} program {key:016x} batch {batch} data {data_start} table {table_length} native {}",
-                caller.data().ferroscript().dynamic.as_ref().unwrap().id, cache.as_ref().map_or("disabled", |cache| cache.state_key()));
+            eprintln!("offscript-lazy-state: store {} program {key:016x} batch {batch} data {data_start} table {table_length} native {}",
+                caller.data().offscript().dynamic.as_ref().unwrap().id, cache.as_ref().map_or("disabled", |cache| cache.state_key()));
         }
         if let Some(cached) = cache.as_ref().and_then(|cache| {
             let available = arena_bounds(caller, runtime).ok()?.1 - data_start;
@@ -3746,23 +3746,23 @@ fn compile_lazy<T: crate::embedding::Host>(
         }) {
             lookup_time += lookup.elapsed();
             #[cfg(test)]
-            { caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().lazy_native_hits += 1; }
+            { caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().lazy_native_hits += 1; }
             let linking = std::time::Instant::now();
             let link_cpu = if profiling { crate::timings::cpu_ms() } else { 0. };
             let (entry, instance) = link_unit_with_hashed_names(caller, runtime, memory, cached.record.data(), cached.record.hashed_names(),
                 Some(&cached.module), None, None, false)?;
             let caches:Vec<_>=cached.record.gc_caches().collect();
-            wasmtime::ferroscript::register_gc_cache_globals(&mut *caller,instance,&caches).map_err(|e|Failure::Trap(anyhow::anyhow!("cached unit globals: {e:#}")))?;
+            wasmtime::offscript::register_gc_cache_globals(&mut *caller,instance,&caches).map_err(|e|Failure::Trap(anyhow::anyhow!("cached unit globals: {e:#}")))?;
             track_script_instance_count(caller,instance,table_length as u32,cached.record.code_count,Some(id_base))?;
             lazy_diagnostic::record(caller,id,lazy_diagnostic::Action::NativeCache);
             if crate::lazy::stats() {
-                eprintln!("ferroscript-lazy: batch {batch} ({} functions, {text} bytes) for function {id}: compile {:.1} ms, Wasmtime and link {:.1} ms, total {:.1} ms; unit {} bytes; native cache hit, lookup {:.3} ms, link {:.3} ms, data {} bytes, names {}, compiler attempts {attempts}",
+                eprintln!("offscript-lazy: batch {batch} ({} functions, {text} bytes) for function {id}: compile {:.1} ms, Wasmtime and link {:.1} ms, total {:.1} ms; unit {} bytes; native cache hit, lookup {:.3} ms, link {:.3} ms, data {} bytes, names {}, compiler attempts {attempts}",
                     ids.len(), translation_time.as_secs_f64() * 1e3, (lookup_time + linking.elapsed()).as_secs_f64() * 1e3,
                     started.elapsed().as_secs_f64() * 1e3, cached.record.wasm_bytes,
                     lookup_time.as_secs_f64() * 1e3, linking.elapsed().as_secs_f64() * 1e3,
                     cached.record.data().len(), cached.record.names().len());
             }
-            let host = caller.data_mut().ferroscript_mut();
+            let host = caller.data_mut().offscript_mut();
             host.record_linked_lazy_batch(id_base, batch, program.batches());
             if profiling {
                 host.lazy_totals.compilations += 1;
@@ -3788,7 +3788,7 @@ fn compile_lazy<T: crate::embedding::Host>(
             } else {
                 Default::default()
             };
-            let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+            let state = caller.data().offscript().dynamic.as_ref().unwrap();
             request = Some(crate::lazy::LazyRequest { call_feedback, param_feedback: param_feedback.clone(), compiled_call_targets: Default::default(), compiled_construct_targets: Default::default(), id_base, program: program.clone(), batch, names,
                 names_key: (state.id, state.names_generation), data_start, table_length });
         }
@@ -3798,7 +3798,7 @@ fn compile_lazy<T: crate::embedding::Host>(
         let translation_cpu = if profiling { crate::timings::cpu_ms() } else { 0. };
         attempts += 1;
         #[cfg(test)]
-        { caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().lazy_translation_attempts += 1; }
+        { caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().lazy_translation_attempts += 1; }
         let (reply, measured) = crate::timings::time("lazy batch", || {
             crate::units::on_compiler_thread(|| {
                 let compile = || crate::timings::time("lazy compiler runtime", || crate::units::runtime_metadata(variant, options))
@@ -3819,7 +3819,7 @@ fn compile_lazy<T: crate::embedding::Host>(
             Err(DynamicError::Syntax(message) | DynamicError::Unsupported(message)) => {
                 crate::units::report(&anyhow::anyhow!("lazy batch {batch}: {message}"));
                 if crate::lazy::stats() {
-                    eprintln!("ferroscript-lazy: batch {batch} failed: {message}");
+                    eprintln!("offscript-lazy: batch {batch} failed: {message}");
                 }
                 return Err(Failure::Report(UNSUPPORTED));
             }
@@ -3856,7 +3856,7 @@ fn compile_lazy<T: crate::embedding::Host>(
     }
     let link_time = linking.elapsed();
     if profiling {
-        let totals = &mut caller.data_mut().ferroscript_mut().lazy_totals;
+        let totals = &mut caller.data_mut().offscript_mut().lazy_totals;
         totals.compilations += 1;
         if heat_promotion { totals.heat_promotions += 1; }
         else {
@@ -3868,11 +3868,11 @@ fn compile_lazy<T: crate::embedding::Host>(
         totals.native_cpu_ms += native_cpu;
         totals.link_cpu_ms += crate::timings::cpu_ms() - link_cpu;
     }
-    caller.data_mut().ferroscript_mut().record_linked_lazy_batch(id_base, batch, program.batches());
+    caller.data_mut().offscript_mut().record_linked_lazy_batch(id_base, batch, program.batches());
     let persist = std::time::Instant::now();
     if let Some(cache) = cache { cache.store(&module, &unit, &dependencies); }
     let persist_time = persist.elapsed();
-    if let Some(profiles) = caller.data_mut().ferroscript_mut().lazy_profiles.as_mut()
+    if let Some(profiles) = caller.data_mut().offscript_mut().lazy_profiles.as_mut()
         && profiles.len() < 128 {
         let candidate = &program.function(local_id as usize).expect("validated lazy function").candidate;
         profiles.push(crate::embedding::LazyCompilation {
@@ -3886,7 +3886,7 @@ fn compile_lazy<T: crate::embedding::Host>(
     }
     if crate::lazy::stats() {
         eprintln!(
-            "ferroscript-lazy: batch {batch} ({} functions, {text} bytes) for function {id}: compile {:.1} ms, Wasmtime and link {:.1} ms, total {:.1} ms; unit {} bytes; native cache miss, lookup {:.3} ms, native {:.3} ms, link {:.3} ms, persist {:.3} ms, data {} bytes, names {}, compiler attempts {attempts}",
+            "offscript-lazy: batch {batch} ({} functions, {text} bytes) for function {id}: compile {:.1} ms, Wasmtime and link {:.1} ms, total {:.1} ms; unit {} bytes; native cache miss, lookup {:.3} ms, native {:.3} ms, link {:.3} ms, persist {:.3} ms, data {} bytes, names {}, compiler attempts {attempts}",
             ids.len(),
             compiled.as_secs_f64() * 1e3,
             (native_time + link_time).as_secs_f64() * 1e3,
@@ -3923,7 +3923,7 @@ fn retain_eval_promotion<T: crate::embedding::Host>(
     instance: wasmtime::Instance, code: std::ops::Range<u32>, module: &wasmtime::Module,
 ) {
     let mut context = store.as_context_mut();
-    let state = context.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+    let state = context.data_mut().offscript_mut().dynamic.as_mut().unwrap();
     let Some(key) = state.eval_key(base) else { return; };
     let image = module.image_range();
     let weight = (image.end as usize).saturating_sub(image.start as usize) + UNIT_OVERHEAD;
@@ -4003,7 +4003,7 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
     }
     if let Some(wasm) = wasm {
         if let Some(tier0) = crate::tier0::linked::Data::read(wasm).map_err(Failure::Trap)? {
-            let base = caller.data().ferroscript().dynamic.as_ref().unwrap().next_lazy_base();
+            let base = caller.data().offscript().dynamic.as_ref().unwrap().next_lazy_base();
             tier0.bind_namespace(wasm, &mut memory.data_mut(&mut *caller)[data_start as usize..data_start as usize + data.len()], base).map_err(Failure::Trap)?;
         }
     }
@@ -4011,13 +4011,13 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
     let module = module.context("native unit module")?;
     let record = wasm.map(crate::units::script_record::read).transpose().map_err(Failure::Trap)?.flatten();
     let imports = runtime_imports_with(caller, runtime, module, |caller, import| {
-        if import.module()=="ferroscript:wasm" && import.name()=="bootstrap" {return Ok(Some(UnitImport::Extern(crate::web_assembly::bootstrap_func(caller).into())));}
-        if import.module() != "ferroscript:unit" { return Ok(None); }
+        if import.module()=="offscript:wasm" && import.name()=="bootstrap" {return Ok(Some(UnitImport::Extern(crate::web_assembly::bootstrap_func(caller).into())));}
+        if import.module() != "offscript:unit" { return Ok(None); }
         let base = if matches!(import.name(), "fs_unit_record" | "fs_unit_policy_threshold") {
             let record = record.context("script entry record missing")?;
             if import.name() == "fs_unit_record" { record.root } else { record.threshold }
         } else if import.name() == "fs_unit_lazy_base" {
-            caller.data().ferroscript().dynamic.as_ref().unwrap().next_lazy_base()
+            caller.data().offscript().dynamic.as_ref().unwrap().next_lazy_base()
         } else { return Ok(None); };
         Ok(Some(UnitImport::I32(base as i32)))
     })?;
@@ -4026,11 +4026,11 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
     let instance = instance.map_err(convert)?;
     if let Some(wasm)=wasm {register_unit_gc_caches(caller,instance,wasm).map_err(Failure::Trap)?;}
     if record.is_some() {
-        instance.get_typed_func::<(), ()>(&mut *caller, "ferroscript.dynamic.link").map_err(convert)?
+        instance.get_typed_func::<(), ()>(&mut *caller, "offscript.dynamic.link").map_err(convert)?
             .call(&mut *caller, ()).map_err(convert)?;
     }
     let entry = instance
-        .get_func(&mut *caller, "ferroscript.dynamic")
+        .get_func(&mut *caller, "offscript.dynamic")
         .context("dynamic entry")
         .map_err(Failure::Trap)?;
     Ok((entry, instance))
@@ -4039,18 +4039,18 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
 /// Cold first-realm setup; no cache-hit or single-realm startup work.
 pub(crate) fn prepare_realm_gc_caches<T:crate::embedding::Host>(
     store:&mut impl wasmtime::AsContextMut<Data=T>,runtime:wasmtime::Instance)->Result<()> {
-    if store.as_context().data().ferroscript().dynamic.as_ref().is_some_and(|s|s.realm_caches_ready){return Ok(())}
+    if store.as_context().data().offscript().dynamic.as_ref().is_some_and(|s|s.realm_caches_ready){return Ok(())}
     if let Some(make)=runtime.get_cached_func(&mut *store,export_key!("func/fs_new_site")) {
         if let Some(wasmtime::ValType::Ref(reference))=make.ty(&*store).results().next() {
             if let wasmtime::HeapType::ConcreteStruct(ty)=reference.heap_type() {
-                wasmtime::ferroscript::register_struct_gc_caches(&mut *store,runtime,ty).map_err(|e|anyhow::anyhow!("runtime NewSite cache: {e:#}"))?;
+                wasmtime::offscript::register_struct_gc_caches(&mut *store,runtime,ty).map_err(|e|anyhow::anyhow!("runtime NewSite cache: {e:#}"))?;
             }
         }
     }
     if runtime.get_cached_global(&mut *store,export_key!("global/fs_holder_refs")).is_some() {
-        wasmtime::ferroscript::register_gc_cache_arrays(&mut *store,runtime,&[("global/fs_holder_refs",None),("global/fs_global_read_properties",Some("global/fs_global_read_epoch"))]).map_err(|e|anyhow::anyhow!("lookup caches: {e:#}"))?;
+        wasmtime::offscript::register_gc_cache_arrays(&mut *store,runtime,&[("global/fs_holder_refs",None),("global/fs_global_read_properties",Some("global/fs_global_read_epoch"))]).map_err(|e|anyhow::anyhow!("lookup caches: {e:#}"))?;
     }
-    if let Some(state)=store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut(){state.realm_caches_ready=true;}
+    if let Some(state)=store.as_context_mut().data_mut().offscript_mut().dynamic.as_mut(){state.realm_caches_ready=true;}
     Ok(())
 }
 
@@ -4075,8 +4075,8 @@ pub(crate) fn diagnostic_instance<T: crate::embedding::Host>(
     source_label: impl Fn((u64, u32)) -> String,
 ) -> Option<String> {
     use sha2::{Digest, Sha256};
-    let state = store.data().ferroscript().dynamic.as_ref()?;
-    let number_of = wasmtime::ferroscript::instance_number;
+    let state = store.data().offscript().dynamic.as_ref()?;
+    let number_of = wasmtime::offscript::instance_number;
     if let Some((instance, code, owner)) = state.script_instances.iter()
         .find(|(instance, _, _)| number_of(*instance) == number)
     {
@@ -4111,7 +4111,7 @@ fn track_script_instance_count<T:crate::embedding::Host>(store:&mut impl wasmtim
 fn track_instance<T: crate::embedding::Host>(store: &mut impl wasmtime::AsContextMut<Data=T>,
     instance: wasmtime::Instance, base: u32, count: u32, owner: InstanceOwner) -> Result<()> {
     let end = base.checked_add(count).context("instance code range")?;
-    store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap()
+    store.as_context_mut().data_mut().offscript_mut().dynamic.as_mut().unwrap()
         .script_instances.push((instance, base..end, owner));
     Ok(())
 }
@@ -4145,7 +4145,7 @@ fn collect_retired_shapes<T: crate::embedding::Host>(
     store.gc(None).map_err(|e| anyhow::anyhow!("{e:#}"))?;
     if pending[0].unwrap_i32() != 0 {
         let mut scope = RootScope::new(&mut *store);
-        let live = wasmtime::ferroscript::gc_heap_exact_struct_refs(&mut scope, &shape)
+        let live = wasmtime::offscript::gc_heap_exact_struct_refs(&mut scope, &shape)
             .map_err(|e| anyhow::anyhow!("{e:#}"))?
             .context("shape census unavailable")?;
         let alloc = ArrayRefPre::new(&mut scope, array);
@@ -4170,7 +4170,7 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
     store:&mut impl wasmtime::AsContextMut<Data=T>)->Result<usize> {
     ensure!(wasmtime::WasmBacktrace::force_capture(&*store).frames().is_empty(),"script release is only allowed between guest turns");
     let mut context=store.as_context_mut();let store=&mut context;
-    let state=store.data_mut().ferroscript_mut().dynamic.as_mut().context("dynamic state")?;
+    let state=store.data_mut().offscript_mut().dynamic.as_mut().context("dynamic state")?;
     let runtime=state.runtime;
     let has_units=!state.script_instances.is_empty();
     if let Some(history)=state.lazy_diagnostic.as_mut(){history.begin();}
@@ -4182,7 +4182,7 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
     }
     collect_retired_shapes(store, runtime)?;
     let binary_released = crate::web_assembly::retire_private_module_instances(store)?;
-    use wasmtime::ferroscript::{StructI32Query, gc_heap_struct_i32_queries};
+    use wasmtime::offscript::{StructI32Query, gc_heap_struct_i32_queries};
     use wasmtime::{Memory, StorageType, StructType, ValType};
 
     let concrete_struct = |value: ValType| -> Option<StructType> {
@@ -4255,7 +4255,7 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
 
     // Scalar module keys and URLs become reclaimable after their realm dies.
     let live_module_realms = if walked && realm.is_some() {
-        let state = store.data_mut().ferroscript_mut();
+        let state = store.data_mut().offscript_mut();
         state.dynamic.as_mut().unwrap().modules.retain(|tag, _| tags.contains(tag));
         state.module_urls.retain(|tag, _| tags.contains(tag));
         Some(tags)
@@ -4271,7 +4271,7 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
         return Ok(binary_released);
     }
     let source_live = source_live.into_inner();
-    let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+    let state = store.data().offscript().dynamic.as_ref().unwrap();
     let retained_modules: std::collections::HashSet<u32> = state.script_instances.iter()
         .filter_map(|(_, _, owner)| match owner {
             InstanceOwner::Module(tag, base) if live_module_realms.as_ref().is_none_or(|tags| tags.contains(tag)) => *base,
@@ -4281,7 +4281,7 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
         .filter(|script| script.dynamic_key.is_none() && !retained_modules.contains(&script.base)
             && !script.program.scripts.iter().any(|s| source_live.contains(&s.identity))).map(|script| script.base).collect();
     background::retire_namespaces(store,&dead);
-    let state=store.data().ferroscript().dynamic.as_ref().unwrap();
+    let state=store.data().offscript().dynamic.as_ref().unwrap();
     let mut protected=std::collections::HashSet::new();let mut clear_ranges=Vec::new();
     // An eval or `Function` namespace is not retired here, whatever the
     // census says: its unit stays in the reuse map (`linked`), so the same
@@ -4296,26 +4296,26 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
         } else {clear_ranges.push((script.base,script.program.functions() as u32));}
     }
     {
-        let state=store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+        let state=store.data_mut().offscript_mut().dynamic.as_mut().unwrap();
         if let Some(history)=state.lazy_diagnostic.as_mut(){for script in &state.lazy_scripts {
             if protected.contains(&script.base){history.record(script.base,script.program.functions() as u32,lazy_diagnostic::Action::Protected);}
         }}
     }
     clear_lazy_bodies(store,runtime,&clear_ranges)?;
-    if let Some(history)=store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().lazy_diagnostic.as_mut(){
+    if let Some(history)=store.data_mut().offscript_mut().dynamic.as_mut().unwrap().lazy_diagnostic.as_mut(){
         for (base,count) in clear_ranges {history.record(base,count,lazy_diagnostic::Action::Cleared);}
     }
     // Ordinary public links no longer have an executable owner once neither a
     // Function, suspended frame nor worker protects their namespace. IDs stay
     // monotonic; sparse namespace lookup already supports retired eval units.
     {
-        let state=store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+        let state=store.data_mut().offscript_mut().dynamic.as_mut().unwrap();
         if let Some(history)=state.lazy_diagnostic.as_mut(){for script in &state.lazy_scripts {
             if script.dynamic_key.is_none() && !protected.contains(&script.base){history.record(script.base,script.program.functions() as u32,lazy_diagnostic::Action::Retired);}
         }}
         state.lazy_scripts.retain(|script|script.dynamic_key.is_some() || protected.contains(&script.base));
     }
-    let units=&store.data().ferroscript().dynamic.as_ref().unwrap().script_instances;
+    let units=&store.data().offscript().dynamic.as_ref().unwrap().script_instances;
     let instances: Vec<_> = units.iter().filter(|(_, code, owner)| {
         let kept = match owner {
             InstanceOwner::Script => false,
@@ -4331,15 +4331,15 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
     let clear:Vec<_>=CODE_TABLES.iter().filter_map(|&key|runtime.get_cached_table(&mut *store,key)).collect();
     // SAFETY: host-owned script handles were discarded by the caller; JS code
     // indices are absent from Function objects. Wasmtime checks stack/other refs.
-    let released=unsafe{wasmtime::ferroscript::release_instances(&mut *store,&instances,&clear)}.map_err(|e|anyhow::anyhow!("{e:#}"))?;
+    let released=unsafe{wasmtime::offscript::release_instances(&mut *store,&instances,&clear)}.map_err(|e|anyhow::anyhow!("{e:#}"))?;
     let gone:Vec<_>=instances.into_iter().zip(released).filter_map(|(instance,gone)|gone.then_some(instance)).collect();
-    if store.data().ferroscript().dynamic.as_ref().unwrap().lazy_diagnostic.is_some() {
-        let state=store.data().ferroscript().dynamic.as_ref().unwrap();
+    if store.data().offscript().dynamic.as_ref().unwrap().lazy_diagnostic.is_some() {
+        let state=store.data().offscript().dynamic.as_ref().unwrap();
         for (instance,code,namespace) in &state.script_instances {if gone.contains(instance){
-            eprintln!("ferroscript-lazy-released: store={} instance={instance:?} code={code:?} namespace={namespace:?}",state.id);
+            eprintln!("offscript-lazy-released: store={} instance={instance:?} code={code:?} namespace={namespace:?}",state.id);
         }}
     }
-    store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().script_instances.retain(|(instance,_,_)|!gone.contains(instance));
+    store.data_mut().offscript_mut().dynamic.as_mut().unwrap().script_instances.retain(|(instance,_,_)|!gone.contains(instance));
     // Immutable primitive constants belonged to the released instances too.
     store.gc(None).map_err(|e|anyhow::anyhow!("{e:#}"))?;
     #[cfg(test)]
@@ -4352,7 +4352,7 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
 #[cfg(test)]
 pub(crate) fn assert_script_retirement_invariants<T:crate::embedding::Host>(
     store:&mut impl wasmtime::AsContextMut<Data=T>)->Result<()> {
-    let runtime=store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?.runtime;
+    let runtime=store.as_context().data().offscript().dynamic.as_ref().context("dynamic state")?.runtime;
     if let Some(compiler)=runtime.get_cached_global(&mut *store,export_key!("global/fs_dynamic_compiler")).and_then(|g|g.get(&mut *store).funcref().flatten().copied()) {
         compiler.typed::<(i32,i32,i32,i32),Option<wasmtime::Func>>(&*store).map_err(|e|anyhow::anyhow!("dynamic compiler signature after maintenance: {e:#}"))?;
     }
@@ -4362,7 +4362,7 @@ pub(crate) fn assert_script_retirement_invariants<T:crate::embedding::Host>(
     let wasmtime::HeapType::ConcreteStruct(function)=reference.heap_type() else {return Ok(())};
     let mut codes = Vec::new();
     let mut sites = Vec::new();
-    ensure!(wasmtime::ferroscript::gc_heap_struct_i32_queries(
+    ensure!(wasmtime::offscript::gc_heap_struct_i32_queries(
         &*store,
         &mut [
             (function, FUNCTION_CODE_FIELD, &mut |code| codes.push(code)),
@@ -4375,7 +4375,7 @@ pub(crate) fn assert_script_retirement_invariants<T:crate::embedding::Host>(
         let code=u32::try_from(code).context("negative Function code")?;
         let entry=table.get(&mut *store,code as u64).and_then(|r|r.as_func().flatten().copied()).with_context(||format!("live Function points at cleared code {code}"))?;
         {
-            let state=store.as_context().data().ferroscript().dynamic.as_ref().unwrap();
+            let state=store.as_context().data().offscript().dynamic.as_ref().unwrap();
             for (_,range,base) in &state.script_instances {
                 if range.contains(&code) {if let InstanceOwner::Lazy(base)=base {
                     ensure!(state.lazy_scripts.iter().any(|s|s.base==*base),"live native Function code {code} lost namespace {base}");
@@ -4384,7 +4384,7 @@ pub(crate) fn assert_script_retirement_invariants<T:crate::embedding::Host>(
         }
         if Some(entry.to_raw(&mut *store))==trampoline {
             let id=read_u32(memory.data(&*store),site as usize+16)?;
-            let state=store.as_context().data().ferroscript().dynamic.as_ref().unwrap();
+            let state=store.as_context().data().offscript().dynamic.as_ref().unwrap();
             ensure!(state.lazy_scripts.iter().any(|s|id>=s.base && id-s.base<s.program.functions() as u32)
                 || state.lazy.as_ref().is_some_and(|p|id<p.functions() as u32),
                 "live lazy Function id {id} lost its Program (source {site}, code {code})");
@@ -4415,9 +4415,9 @@ pub(crate) fn assert_script_retirement_invariants<T:crate::embedding::Host>(
 fn register_unit_gc_caches<T>(store: &mut impl wasmtime::AsContextMut<Data=T>,
     instance: wasmtime::Instance, wasm: &[u8]) -> Result<()> {
     #[cfg(test)]
-    if std::env::var_os("FERROSCRIPT_RETENTION_REFERENCE").is_some(){return Ok(())}
+    if std::env::var_os("OFFSCRIPT_RETENTION_REFERENCE").is_some(){return Ok(())}
     let caches=unit_gc_caches(wasm)?;
-    if !caches.is_empty() {wasmtime::ferroscript::register_gc_cache_globals(store,instance,&caches).map_err(|e|anyhow::anyhow!("unit cache globals: {e:#}"))?;}
+    if !caches.is_empty() {wasmtime::offscript::register_gc_cache_globals(store,instance,&caches).map_err(|e|anyhow::anyhow!("unit cache globals: {e:#}"))?;}
     Ok(())
 }
 
@@ -4429,7 +4429,7 @@ fn script_code_count(unit:&ScriptUnit)->Result<u32> {
 }
 fn register_script_gc_caches<T>(store:&mut impl wasmtime::AsContextMut<Data=T>,instance:wasmtime::Instance,unit:&ScriptUnit)->Result<()> {
     if let Some(ownership)=&unit.cache_ownership {
-        wasmtime::ferroscript::register_gc_cache_globals(store,instance,&ownership.cache_globals).map_err(|e|anyhow::anyhow!("script cache globals: {e:#}"))
+        wasmtime::offscript::register_gc_cache_globals(store,instance,&ownership.cache_globals).map_err(|e|anyhow::anyhow!("script cache globals: {e:#}"))
     } else {register_unit_gc_caches(store,instance,&unit.wasm)}
 }
 
@@ -4501,7 +4501,7 @@ pub struct ScriptUnit {
 fn link_state<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>,
 ) -> Result<(wasmtime::Instance, wasmtime::Memory, [u8; 32], u32, u32)> {
-    let runtime = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?.runtime;
+    let runtime = store.as_context().data().offscript().dynamic.as_ref().context("dynamic state")?.runtime;
     let memory = runtime.get_cached_memory(&mut *store, export_key!("memory")).context("runtime memory")?;
     let digest = names_digest(store, runtime, memory)?;
     let table_length = runtime
@@ -4552,12 +4552,12 @@ pub(crate) fn script_compiler_policy() -> &'static [u8; 32] {
         use sha2::{Digest, Sha256};
         let mut options: Vec<_> = std::env::vars_os().filter(|(name, _)| {
             let name = name.as_encoded_bytes();
-            name.starts_with(b"FERROSCRIPT_") && !matches!(name,
-                b"FERROSCRIPT_CACHE_DIR" | b"FERROSCRIPT_TEST262_CACHE_DIR" | b"FERROSCRIPT_TIERED_MODULES"
-                | b"FERROSCRIPT_TIMINGS" | b"FERROSCRIPT_UNITS_WASM_DUMP" | b"FERROSCRIPT_UNITS_DUMP"
-                | b"FERROSCRIPT_PARAM_FEEDBACK" | b"FERROSCRIPT_PARAM_FEEDBACK_STATS"
-                | b"FERROSCRIPT_LOAD_TIMINGS" | b"FERROSCRIPT_LOAD_CPU" | b"FERROSCRIPT_LOAD_SMAPS_DIR"
-                | b"FERROSCRIPT_MODULE_CACHE_TRACE")
+            name.starts_with(b"OFFSCRIPT_") && !matches!(name,
+                b"OFFSCRIPT_CACHE_DIR" | b"OFFSCRIPT_TEST262_CACHE_DIR" | b"OFFSCRIPT_TIERED_MODULES"
+                | b"OFFSCRIPT_TIMINGS" | b"OFFSCRIPT_UNITS_WASM_DUMP" | b"OFFSCRIPT_UNITS_DUMP"
+                | b"OFFSCRIPT_PARAM_FEEDBACK" | b"OFFSCRIPT_PARAM_FEEDBACK_STATS"
+                | b"OFFSCRIPT_LOAD_TIMINGS" | b"OFFSCRIPT_LOAD_CPU" | b"OFFSCRIPT_LOAD_SMAPS_DIR"
+                | b"OFFSCRIPT_MODULE_CACHE_TRACE")
         }).collect();
         options.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
         let mut key = Sha256::new();
@@ -4788,7 +4788,7 @@ impl ScriptUnit {
 }
 
 pub(crate) fn enable_native_extensions<T:crate::embedding::Host>(c:&mut wasmtime::Caller<'_,T>,runtime:wasmtime::Instance,variant:Variant,options:crate::JavascriptOptions) {
-    c.data_mut().ferroscript_mut().dynamic=Some(Box::new(State::new(runtime,variant,options)));
+    c.data_mut().offscript_mut().dynamic=Some(Box::new(State::new(runtime,variant,options)));
 }
 
 /// Trusted engine code, linked at the current arena/code-table positions.
@@ -4804,7 +4804,7 @@ pub(crate) fn web_assembly_namespace<T:crate::embedding::Host>(c:&mut wasmtime::
     })?;
     let engine=c.engine().clone();
     let module=if disk {crate::units::cached_module(&engine,&unit.wasm)?}else {crate::units::script_module(&engine,&unit.wasm,true)?};
-    let runtime=c.data().ferroscript().dynamic.as_ref().context("dynamic state")?.runtime;
+    let runtime=c.data().offscript().dynamic.as_ref().context("dynamic state")?.runtime;
     let memory=runtime.get_cached_memory(&mut *c,export_key!("memory")).context("runtime memory")?;
     let previous=arena_bounds(c,runtime)?;
     let pages=unit.data.len().div_ceil(65_536).max(1) as u64;
@@ -4828,11 +4828,11 @@ pub fn snapshot_script_unit<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>, source: &str,
 ) -> Result<ScriptSnapshot> {snapshot_unit(store,source,false)}
 fn snapshot_unit<T:crate::embedding::Host>(store:&mut impl wasmtime::AsContextMut<Data=T>,source:&str,position_independent:bool)->Result<ScriptSnapshot> {
-    let state = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?;
+    let state = store.as_context().data().offscript().dynamic.as_ref().context("dynamic state")?;
     let (variant, options) = (state.variant, state.options);
     let (runtime, memory, names_digest, data_start, table_length) = link_state(store)?;
     let names = if position_independent {Default::default()}else{link_names(store, runtime, memory)?};
-    let state = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?;
+    let state = store.as_context().data().offscript().dynamic.as_ref().context("dynamic state")?;
     let names_key = (state.id, state.names_generation);
         let request = DynamicRequest {
             kind: DynamicKind::Script,
@@ -4911,7 +4911,7 @@ fn link_script_unit_with_lazy<T: crate::embedding::Host>(
     let _link_phase = crate::timings::phase("script link");
     ensure!(!unit.wasm.is_empty() || unit.cache_ownership.is_some(),"script unit lacks cache ownership metadata");
     if unit.position_independent {
-        let runtime = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?.runtime;
+        let runtime = store.as_context().data().offscript().dynamic.as_ref().context("dynamic state")?.runtime;
         let memory = runtime.get_cached_memory(&mut *store, export_key!("memory")).context("runtime memory")?;
         let data_start = u32::try_from(memory.data_size(&*store))?;
         let table_length = runtime.get_cached_table(&mut *store, export_key!("table/fs_js_code_table")).map_or(0, |table| table.size(&*store) as u32);
@@ -4926,13 +4926,13 @@ fn link_script_unit_with_lazy<T: crate::embedding::Host>(
     let bound = lazy.map(|(lazy, base)| lazy.program.bind(base, Ok)).transpose()?;
     let mut imports = UnitImports::default();
     for (position, import) in module.imports().enumerate() {
-        if import.module() == "ferroscript:unit" && matches!(import.name(), "fs_unit_record" | "fs_unit_policy_threshold") {
+        if import.module() == "offscript:unit" && matches!(import.name(), "fs_unit_record" | "fs_unit_policy_threshold") {
             let record = crate::units::script_record::read(&unit.wasm)?.context("script entry record missing")?;
             let value = if import.name() == "fs_unit_record" { record.root } else { record.threshold };
             imports.constants.push((position, value as i32));
             continue;
         }
-        if import.module() == "ferroscript:unit" && import.name() == "fs_unit_lazy_base" {
+        if import.module() == "offscript:unit" && import.name() == "fs_unit_lazy_base" {
             let base = lazy.context("lazy namespace missing")?.1;
             imports.constants.push((position, base as i32));
             continue;
@@ -4960,10 +4960,10 @@ fn link_script_unit_with_lazy<T: crate::embedding::Host>(
     track_script_instance_count(store,instance,table_length as u32,script_code_count(unit)?,lazy.map(|(_,base)|base))?;
     // Its functions join the code tables now, before the next unit links.
     instance
-        .get_typed_func::<(), ()>(&mut *store, "ferroscript.dynamic.link")
+        .get_typed_func::<(), ()>(&mut *store, "offscript.dynamic.link")
         .and_then(|link| link.call(&mut *store, ()))
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
-    let entry = instance.get_func(&mut *store, "ferroscript.dynamic").context("script unit entry")?;
+    let entry = instance.get_func(&mut *store, "offscript.dynamic").context("script unit entry")?;
     if let Some(program) = bound {
         let (lazy, base) = lazy.unwrap();
         lazy_script::register_tier0(store, runtime, memory, data_start, lazy, base)?;
@@ -4987,7 +4987,7 @@ fn link_independent_script<T:crate::embedding::Host>(
     // Reuse the runtime's unused arena tail when the entire relocated unit
     // fits. The arena bump pointer includes run-time name allocations, so no
     // live data is overwritten. Otherwise retain the fresh-page placement.
-    let key_table=module.imports().any(|import|import.module()=="ferroscript:unit" && import.name()=="fs_unit_key_table");
+    let key_table=module.imports().any(|import|import.module()=="offscript:unit" && import.name()=="fs_unit_key_table");
     let aligned_bytes=data_len.checked_add(3).context("unit data size overflow")? & !3;
     let key_bytes=if key_table {unit_names.len().checked_mul(4).context("unit key table size overflow")?} else {0};
     let bytes=aligned_bytes.checked_add(key_bytes).context("unit data size overflow")?;
@@ -5060,7 +5060,7 @@ fn link_independent_script<T:crate::embedding::Host>(
     drop(names_phase);
     let imports_phase = crate::timings::phase("script link: imports");
     let imports=runtime_imports_with(store,runtime,module, |_,import| {
-        if import.module()=="ferroscript:unit" {
+        if import.module()=="offscript:unit" {
             let name=import.name();
             let value=if name=="fs_unit_record" || name=="fs_unit_policy_threshold" {
                 let record = crate::units::script_record::read(&unit.wasm)?.context("script entry record missing")?;
@@ -5135,8 +5135,8 @@ fn link_independent_script<T:crate::embedding::Host>(
     let instance=instance.map_err(|e|anyhow::anyhow!("{e:#}"))?;
     register_script_gc_caches(store,instance,unit)?;
     if promotion.is_none() {track_instance(store, instance, table_length, script_code_count(unit)?, owner)?;}
-    instance.get_typed_func::<(),()>(&mut *store,"ferroscript.dynamic.link").map_err(|e|anyhow::anyhow!("{e:#}"))?.call(&mut *store,()).map_err(|e|anyhow::anyhow!("{e:#}"))?;
-    let entry = instance.get_func(&mut *store,"ferroscript.dynamic").context("script unit entry")?;
+    instance.get_typed_func::<(),()>(&mut *store,"offscript.dynamic.link").map_err(|e|anyhow::anyhow!("{e:#}"))?.call(&mut *store,()).map_err(|e|anyhow::anyhow!("{e:#}"))?;
+    let entry = instance.get_func(&mut *store,"offscript.dynamic").context("script unit entry")?;
     if let Some(program) = bound {
         let (lazy, base) = lazy.unwrap();
         lazy_script::register_tier0(store, runtime, memory, data_start, lazy, base)?;
@@ -5155,7 +5155,7 @@ fn link_tier_up_unit<T: crate::embedding::Host>(
 ) -> Result<wasmtime::Func> {
     ensure!(unit.position_independent, "tier-up unit must be relocatable");
     let context = store.as_context();
-    let state = context.data().ferroscript().dynamic.as_ref().context("dynamic state")?;
+    let state = context.data().offscript().dynamic.as_ref().context("dynamic state")?;
     let runtime = state.runtime;
     let promotion = state.eval_key(base).map(|_| base);
     let memory = runtime.get_cached_memory(&mut *store, export_key!("memory")).context("runtime memory")?;
@@ -5378,12 +5378,12 @@ fn literal(source: &str, direct: bool, strict: bool) -> Option<Literal> {
 /// future loader hook can share it. Module units are fetched resources, not
 /// eval code: they use the private disk cache whatever `dynamic_disk_cache`
 /// says, unless the host's `module_cache` answers false (or
-/// `FERROSCRIPT_MODULE_CACHE=0`): then they compile as before, keyed and
+/// `OFFSCRIPT_MODULE_CACHE=0`): then they compile as before, keyed and
 /// store-specific, and nothing is written or kept. Native code is compiled
 /// by the host (`Host::compile_native`).
 pub(crate) fn tiered_modules() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_TIERED_MODULES").is_none_or(|value| value != "0"))
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_TIERED_MODULES").is_none_or(|value| value != "0"))
 }
 
 #[derive(Default)]
@@ -5493,7 +5493,7 @@ fn module_unit<T: crate::embedding::Host>(
     let mut digest = key_for(if fill { None } else { lazy });
     let candidate = if fill && caller.data().share_tier_up_history()
         && let Some((eager, hash)) = digest.zip(source_hash)
-        && let Some(history) = caller.data().ferroscript().dynamic.as_ref()
+        && let Some(history) = caller.data().offscript().dynamic.as_ref()
             .and_then(|state| state.background.as_ref()).and_then(background::Queue::history)
     {
         let feedback = ModuleFeedback::from_history(hash, history);
@@ -5547,7 +5547,7 @@ fn module_unit<T: crate::embedding::Host>(
                 Ok(compiled) => compiled,
                 Err(DynamicError::Syntax(message)) => {
                     crate::units::report(&anyhow::anyhow!("dynamic source is a SyntaxError: {message}"));
-                    if variant == Variant::Script { eprintln!("ferroscript: {key}: {message}"); }
+                    if variant == Variant::Script { eprintln!("offscript: {key}: {message}"); }
                     return Err(Failure::Report(SYNTAX_ERROR));
                 }
                 Err(DynamicError::Unsupported(message)) => {
@@ -5571,7 +5571,7 @@ fn module_unit<T: crate::embedding::Host>(
     if module_cache::trace() {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
         let tier = if shared.0.lazy().is_some() { "lazy" } else { "eager" };
-        eprintln!("ferroscript-module-cache: {now} {tier} {how} {key}");
+        eprintln!("offscript-module-cache: {now} {tier} {how} {key}");
     }
     if let Some(digest) = digest {
         module_cache::keep(digest, shared.clone());
@@ -5586,7 +5586,7 @@ fn module_unit<T: crate::embedding::Host>(
     let data_start = u32::try_from(memory.data_size(&*caller)).context("memory size")?;
     let table_length = runtime.get_cached_table(&mut *caller, export_key!("table/fs_js_code_table")).map_or(0, |table| table.size(&*caller) as u32);
     let lazy = shared.0.lazy().map(|unit| {
-        let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+        let state = caller.data().offscript().dynamic.as_ref().unwrap();
         let base = state.next_lazy_base();
         ensure!(u64::from(base) + unit.program.functions() as u64 <= i32::MAX as u64, "module lazy namespace exhausted");
         Ok((unit, base))
@@ -5595,7 +5595,7 @@ fn module_unit<T: crate::embedding::Host>(
     let entry = link_independent_script(caller, runtime, memory, data_start, table_length,
         shared.0.script(), &shared.1, lazy, None, owner)?;
     if let Some((unit, base)) = lazy {
-        let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+        let state = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap();
         if let Some(script) = state.lazy_scripts.last_mut().filter(|script| script.base == base) {
             script.share_history &= cache;
             if unit.program.tiered && crate::tier0::deferred::storable()
@@ -5724,7 +5724,7 @@ fn arena<T: crate::embedding::Host>(
     memory: wasmtime::Memory,
     bytes: usize,
 ) -> Result<u32> {
-    let runtime = caller.as_context().data().ferroscript().dynamic.as_ref().unwrap().runtime;
+    let runtime = caller.as_context().data().offscript().dynamic.as_ref().unwrap().runtime;
     let (start, end) = arena_bounds(caller, runtime)?;
     if start != 0 && (end - start) as usize >= bytes {
         return Ok(start);
@@ -5734,7 +5734,7 @@ fn arena<T: crate::embedding::Host>(
         .grow(&mut *caller, pages)
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
     // The old arena's rest is free, or a switched placement records it.
-    if start != 0 && caller.as_context().data().ferroscript().dynamic.is_some() { arena_moved(caller, memory, (start, end), None); }
+    if start != 0 && caller.as_context().data().offscript().dynamic.is_some() { arena_moved(caller, memory, (start, end), None); }
     let start = u32::try_from(previous * 65_536)?;
     let end = u32::try_from((previous + pages) * 65_536)?;
     set_arena(caller, runtime, start, end)?;
@@ -5754,7 +5754,7 @@ fn unit_arena<T: crate::embedding::Host>(
     memory: wasmtime::Memory,
     bytes: usize,
 ) -> Result<u32> {
-    let runtime = caller.as_context().data().ferroscript().dynamic.as_ref().unwrap().runtime;
+    let runtime = caller.as_context().data().offscript().dynamic.as_ref().unwrap().runtime;
     let (start, end) = arena_bounds(caller, runtime)?;
     if start != 0 && (end as usize) < start as usize + bytes && u64::from(end) == memory.data_size(&*caller) as u64 {
         let pages = (start as usize + bytes - end as usize).div_ceil(65_536) as u64;
@@ -5794,7 +5794,7 @@ fn lazy_arena<T: crate::embedding::Host>(
     memory: wasmtime::Memory,
     bytes: usize,
 ) -> Result<u32> {
-    let runtime = caller.as_context().data().ferroscript().dynamic.as_ref().unwrap().runtime;
+    let runtime = caller.as_context().data().offscript().dynamic.as_ref().unwrap().runtime;
     let (start, end) = arena_bounds(caller, runtime)?;
     ensure!(start <= end, "invalid lazy arena bounds");
     if let Some(aligned) = aligned_lazy_start(start, end, bytes) {
@@ -5841,12 +5841,12 @@ fn set_arena<T: crate::embedding::Host>(
 fn free_host_allocation<T: crate::embedding::Host>(
     caller: &mut impl wasmtime::AsContextMut<Data = T>, memory: wasmtime::Memory, at: u32,
 ) -> Result<()> {
-    let Some(bytes) = caller.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().host_allocations.remove(&at) else { return Ok(()) };
+    let Some(bytes) = caller.as_context_mut().data_mut().offscript_mut().dynamic.as_mut().unwrap().host_allocations.remove(&at) else { return Ok(()) };
     let (start, end) = (at as usize, (at + bytes) as usize);
     memory.data_mut(&mut *caller).get_mut(start..end).context("freed memory out of bounds")?.fill(0);
     let region = (u32::try_from(start)?, u32::try_from(end)?);
     let mut context = caller.as_context_mut();
-    context.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.free(region);
+    context.data_mut().offscript_mut().dynamic.as_mut().unwrap().regions.free(region);
     Ok(())
 }
 
@@ -5858,12 +5858,12 @@ fn allocate_reusing<T: crate::embedding::Host>(
 ) -> Result<u32> {
     let aligned = regions::align(bytes);
     let mut context = caller.as_context_mut();
-    let state = context.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+    let state = context.data_mut().offscript_mut().dynamic.as_mut().unwrap();
     let start = match state.regions.take(aligned as usize, 0) {
         Some((start, end)) => { state.regions.free((start + aligned, end)); start }
         None => allocate(caller, memory, bytes)?,
     };
-    caller.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().host_allocations.insert(start, aligned);
+    caller.as_context_mut().data_mut().offscript_mut().dynamic.as_mut().unwrap().host_allocations.insert(start, aligned);
     Ok(start)
 }
 
@@ -5873,7 +5873,7 @@ fn allocate<T: crate::embedding::Host>(
     bytes: usize,
 ) -> Result<u32> {
     let start = arena(caller, memory, bytes)?;
-    let runtime = caller.as_context().data().ferroscript().dynamic.as_ref().unwrap().runtime;
+    let runtime = caller.as_context().data().offscript().dynamic.as_ref().unwrap().runtime;
     let (_, end) = arena_bounds(caller, runtime)?;
     set_arena(caller, runtime, start + ((bytes as u32 + 3) & !3), end)?;
     Ok(start)
@@ -5946,10 +5946,10 @@ fn link_names<T: crate::embedding::Host>(
     if table == 0 {
         return Ok(Default::default());
     }
-    let cached = caller.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().names.take();
+    let cached = caller.as_context_mut().data_mut().offscript_mut().dynamic.as_mut().unwrap().names.take();
     let (mut names, fresh) = match cached {
         Some((_, cached, names)) if cached == count => {
-            caller.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().names = Some((table, count, names.clone()));
+            caller.as_context_mut().data_mut().offscript_mut().dynamic.as_mut().unwrap().names = Some((table, count, names.clone()));
             return Ok(names);
         }
         Some((_, cached, names)) if cached < count && cached as usize == names.len() => {
@@ -5970,7 +5970,7 @@ fn link_names<T: crate::embedding::Host>(
     // The store's cache is the only holder once requests are done.
     std::sync::Arc::make_mut(&mut names).extend(added);
     let mut context = caller.as_context_mut();
-    let state = context.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+    let state = context.data_mut().offscript_mut().dynamic.as_mut().unwrap();
     if fresh {
         state.names_generation += 1;
     }
@@ -6065,13 +6065,13 @@ fn names_digest<T: crate::embedding::Host>(
     let (table, count) = name_table(caller, runtime, memory)?;
     let (table, count) = (table as usize, count as usize);
     let (read, previous) = {
-        let state = caller.as_context().data().ferroscript().dynamic.as_ref().unwrap();
+        let state = caller.as_context().data().offscript().dynamic.as_ref().unwrap();
         (state.digest_read, state.names_digest)
     };
     if count <= read {
         return Ok(previous);
     }
-    let mut hasher=caller.as_context().data().ferroscript().dynamic.as_ref().unwrap().names_hasher.clone();
+    let mut hasher=caller.as_context().data().offscript().dynamic.as_ref().unwrap().names_hasher.clone();
     let data = memory.data(&*caller);
     for i in read..count {
         let offset = read_u32(data, table + 4 + i * 8)?;
@@ -6083,7 +6083,7 @@ fn names_digest<T: crate::embedding::Host>(
     }
     let digest: [u8; 32] = hasher.clone().finalize().into();
     let mut context = caller.as_context_mut();
-    let state = context.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+    let state = context.data_mut().offscript_mut().dynamic.as_mut().unwrap();
     state.names_digest = digest;
     state.names_hasher = hasher;
     state.digest_read = count;
@@ -6116,9 +6116,9 @@ fn register_hashed_names<'a, T: crate::embedding::Host>(
     // Keep a previously materialized compiler view current, but native-only
     // visits need no host copy of every canonical string. Rebuilding the
     // guest index below reads the ordered guest table directly.
-    let mut existing = if caller.as_context().data().ferroscript().dynamic.as_ref().unwrap().names.is_some() {
+    let mut existing = if caller.as_context().data().offscript().dynamic.as_ref().unwrap().names.is_some() {
         let existing = link_names(caller, runtime, memory)?;
-        caller.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().names = None;
+        caller.as_context_mut().data_mut().offscript_mut().dynamic.as_mut().unwrap().names = None;
         Some(std::sync::Arc::try_unwrap(existing).unwrap_or_else(|shared| (*shared).clone()))
     } else { None };
     let count = first + names.len();
@@ -6158,7 +6158,7 @@ fn register_hashed_names<'a, T: crate::embedding::Host>(
         data.get_mut(table..table + 4).context("name table out of bounds")?.copy_from_slice(&(count as u32).to_le_bytes());
     }
     if let Some(existing) = &mut existing { existing.extend(names.clone().map(|(offset, text, _)| (offset, text.to_vec()))); }
-    caller.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().names =
+    caller.as_context_mut().data_mut().offscript_mut().dynamic.as_mut().unwrap().names =
         existing.map(|existing| (table as u32, count as u32, std::sync::Arc::new(existing)));
     // A fresh shared runtime has no unit index yet. Its absence does not
     // disable indexed lookup: that is the immutable runtime index's policy.
@@ -6233,7 +6233,7 @@ type Reply = std::result::Result<crate::units::CompiledLazyUnit, DynamicError>;
 /// Opt-in native-only deferral; never enables interpretation or tiering.
 fn native_lazy_eval() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("FERROSCRIPT_LAZY_EVAL").is_ok_and(|value| value == "1"))
+    *ENABLED.get_or_init(|| std::env::var("OFFSCRIPT_LAZY_EVAL").is_ok_and(|value| value == "1"))
 }
 
 /// Compile on a compiler thread (`units::on_compiler_thread`), which has the
@@ -6265,7 +6265,7 @@ mod tests {
 
     #[test]
     fn gc_heap_struct_i32_census_matches_subtypes_and_validates_queries() {
-        use wasmtime::ferroscript::{gc_heap_struct_i32_queries, gc_heap_struct_i32_values};
+        use wasmtime::offscript::{gc_heap_struct_i32_queries, gc_heap_struct_i32_values};
         use wasmtime::{
             Collector, Config, Engine, FieldType, Finality, Mutability, StorageType, Store,
             StructRef, StructRefPre, StructType, Val, ValType,
@@ -6427,7 +6427,7 @@ mod tests {
 
         // Optional perf-stat control FIFOs bracket just the warmed module
         // workload. Both modes use the same preload and training sequence.
-        if let Ok(mode) = std::env::var("FERROSCRIPT_S3_MODULE_BENCH") {
+        if let Ok(mode) = std::env::var("OFFSCRIPT_S3_MODULE_BENCH") {
             use std::io::{BufRead, Write};
             let store = match mode.as_str() {
                 "feedback" => &mut trained,
@@ -6438,7 +6438,7 @@ mod tests {
             let unit = super::compile_script_unit(store, driver).unwrap();
             let native = wasmtime::Module::new(engine, &unit.wasm).unwrap();
             let entry = super::link_script_unit(store, &unit, &native).unwrap();
-            let dir = std::path::PathBuf::from(std::env::var_os("FERROSCRIPT_S3_PERF_FIFOS").unwrap());
+            let dir = std::path::PathBuf::from(std::env::var_os("OFFSCRIPT_S3_PERF_FIFOS").unwrap());
             let mut control = std::fs::OpenOptions::new().write(true).open(dir.join("control")).unwrap();
             let mut ack = std::io::BufReader::new(std::fs::File::open(dir.join("ack")).unwrap());
             let mut counter = |command: &str| {
@@ -6507,7 +6507,7 @@ mod tests {
                 RELEASE_MIN_WEIGHT.with(|cell| cell.set(None));
                 assert_eq!(result.unwrap(), 0);
                 assert_eq!(store.data().stdout, expected);
-                let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+                let state = store.data().offscript().dynamic.as_ref().unwrap();
                 if source.contains("tier0 eval functions ok") || source.contains("tier0 function constructors ok") {
                     assert!(state.lazy_scripts.iter().any(|script| script.dynamic_key.is_some()), "live dynamic functions must keep their descriptors");
                 }
@@ -6525,7 +6525,7 @@ mod tests {
                         99, &policy).unwrap();
                     let module = crate::units::quick_module(testing::engine(), &linked.unit.wasm).unwrap();
                     let entry = super::link_lazy_script_unit(&mut store, &linked, &module).unwrap();
-                    assert_eq!(store.data().ferroscript().dynamic.as_ref().unwrap().lazy_scripts.last().unwrap().base, high_water,
+                    assert_eq!(store.data().offscript().dynamic.as_ref().unwrap().lazy_scripts.last().unwrap().base, high_water,
                         "a new classic script must not reuse retired eval IDs");
                     entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
                     // Released units leave no published body behind them.
@@ -6546,17 +6546,17 @@ mod tests {
             let (mut store, runtime, result) = testing::start(options, &empty, true);
             assert_eq!(result.unwrap(), 0);
             let script_threshold = super::global_i32(&mut store, runtime, RuntimeGlobal::Tier0PolicyThreshold).unwrap();
-            assert_eq!(store.data().ferroscript().dynamic.as_ref().unwrap().eval_threshold.is_some(),
+            assert_eq!(store.data().offscript().dynamic.as_ref().unwrap().eval_threshold.is_some(),
                 super::eval_tier0_enabled(), "embedding Store adopts the process default");
             super::configure_eval_tier0(&mut store, threshold).unwrap();
-            assert_eq!(store.data().ferroscript().dynamic.as_ref().unwrap().eval_threshold.unwrap().get(), threshold,
+            assert_eq!(store.data().offscript().dynamic.as_ref().unwrap().eval_threshold.unwrap().get(), threshold,
                 "an eval-only Store policy can replace the default threshold");
             assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::Tier0PolicyThreshold).unwrap(), script_threshold,
                 "eval-only policy must not change the ordinary script threshold");
             // Independently linked script records can overwrite this global.
             super::set_global_i32(&mut store, runtime, RuntimeGlobal::Tier0PolicyThreshold, 0).unwrap();
             eprintln!("eval policy State layout: {} bytes", std::mem::size_of::<super::State>());
-            store.data_mut().ferroscript_mut().enable_lazy_profiling(true);
+            store.data_mut().offscript_mut().enable_lazy_profiling(true);
             super::background::enable_background_tier_up_workers(&mut store, 64, 1, true,
                 |engine, wasm, full| crate::units::script_module(engine, wasm, full)).unwrap();
             for (source, expected) in [
@@ -6589,7 +6589,7 @@ mod tests {
                 super::background::finish_tier_up(&mut store).unwrap();
                 assert_eq!(String::from_utf8_lossy(&store.data().stdout), expected);
             }
-            let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+            let state = store.data().offscript().dynamic.as_ref().unwrap();
             assert!(state.lazy.is_none(), "ordinary scripts must stay native");
             assert!(state.lazy_scripts.iter().any(|script| script.dynamic_key.is_some()), "dynamic bodies use tier 0 namespaces");
             let totals = super::background::take_tier_up_totals(&mut store);
@@ -6630,7 +6630,7 @@ mod tests {
                 RELEASE_MIN_WEIGHT.with(|cell| cell.set(None));
                 assert_eq!(result.unwrap(), 0, "{}", String::from_utf8_lossy(&store.data().stdout));
                 let (start, _) = super::arena_bounds(&mut store, runtime).unwrap();
-                let stats = store.data().ferroscript().dynamic.as_ref().unwrap().regions.stats;
+                let stats = store.data().offscript().dynamic.as_ref().unwrap().regions.stats;
                 (start, stats.reclaimed_bytes, String::from_utf8_lossy(&store.data().stdout).into_owned())
             };
             let (small, _, _) = run(1500);
@@ -6695,7 +6695,7 @@ mod tests {
                 let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
                 assert_eq!(result.unwrap(), 0);
                 assert_eq!(store.data().stdout, include_bytes!("../tests/js/tier0-eval-data-only.stdout"));
-                let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+                let state = store.data().offscript().dynamic.as_ref().unwrap();
                 if threshold == 0 && !(options.optimize_function_tables && super::eval_tier0_enabled()) {
                     assert!(state.expressions.is_none());
                 }
@@ -6721,7 +6721,7 @@ mod tests {
             let (store, _, result) = testing::start(options, &artifact.wasm, true);
             assert_eq!(result.unwrap(), 0);
             assert_eq!(store.data().stdout, include_bytes!("../tests/js/tier0-eval-cache-bound.stdout"));
-            let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+            let state = store.data().offscript().dynamic.as_ref().unwrap();
             let cache = state.expressions.as_ref().unwrap();
             assert_eq!(cache.entries.len(), super::EXPRESSION_ENTRIES);
             assert!(cache.bytes <= super::EXPRESSION_BYTES);
@@ -6747,7 +6747,7 @@ mod tests {
         if let Err(error) = result {
             panic!("script failed: {error:#}\n{stdout}");
         }
-        (stdout, store.data().ferroscript().dynamic.as_ref().unwrap().released)
+        (stdout, store.data().offscript().dynamic.as_ref().unwrap().released)
     }
 
     /// Units nothing refers to are released while the program runs; the
@@ -6851,10 +6851,10 @@ mod tests {
         for indexed in [true,false] {
             let (mut store,_,result)=testing::start(options,&artifact.wasm,true);assert_eq!(result.unwrap(),0);
             for _ in 0..2 {
-                let runtime=store.data().ferroscript().dynamic.as_ref().unwrap().runtime;
+                let runtime=store.data().offscript().dynamic.as_ref().unwrap().runtime;
                 if !indexed {super::set_global_i32(&mut store,runtime, RuntimeGlobal::UnitIndexCount,0).unwrap();}
                 let entry=super::link_script_unit(&mut store,&unit,&native).unwrap();
-                if indexed {assert!(store.data().ferroscript().dynamic.as_ref().unwrap().names.is_none(),"indexed linking should not materialize a host name table");}
+                if indexed {assert!(store.data().offscript().dynamic.as_ref().unwrap().names.is_none(),"indexed linking should not materialize a host name table");}
                 entry.call(&mut store,&[],&mut [wasmtime::Val::AnyRef(None)]).unwrap();
             }
             assert_eq!(store.data().stdout,b"42\n44\n");
@@ -6884,13 +6884,13 @@ mod tests {
         let artifact=crate::units::on_compiler_thread(||crate::units::runtime(Variant::Script,options)?.compile(&["var digestSamplingExisting = 40;"],|_,_|{})).unwrap();
         let (mut first,_,result)=testing::start(options,&artifact.wasm,true);assert_eq!(result.unwrap(),0);
         let (mut second,_,result)=testing::start(options,&artifact.wasm,true);assert_eq!(result.unwrap(),0);
-        let runtime=first.data().ferroscript().dynamic.as_ref().unwrap().runtime;
+        let runtime=first.data().offscript().dynamic.as_ref().unwrap().runtime;
         let memory=runtime.get_memory(&mut first,"memory").unwrap();
         assert_ne!(super::names_digest(&mut first,runtime,memory).unwrap(),[0;32]);
         // Both stores acquire the exact same immutable canonical-name table,
         // but only the first has observed its prefix before this append.
         for store in [&mut first,&mut second] {
-            let runtime=store.data().ferroscript().dynamic.as_ref().unwrap().runtime;
+            let runtime=store.data().offscript().dynamic.as_ref().unwrap().runtime;
             let memory=runtime.get_memory(&mut *store,"memory").unwrap();
             let offset=memory.data_size(&*store) as u32;memory.grow(&mut *store,1).unwrap();
             let text:Vec<u8>="digestSamplingAppended".encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -6919,7 +6919,7 @@ mod tests {
         let (mut first,_,result)=testing::start(options,&artifact.wasm,true);assert_eq!(result.unwrap(),0);
         let (mut second,_,result)=testing::start(options,&artifact.wasm,true);assert_eq!(result.unwrap(),0);
         for (store,text) in [(&mut first,"irrelevantAlpha"),(&mut second,"irrelevantBravo")] {
-            let runtime=store.data().ferroscript().dynamic.as_ref().unwrap().runtime;
+            let runtime=store.data().offscript().dynamic.as_ref().unwrap().runtime;
             let memory=runtime.get_memory(&mut *store,"memory").unwrap();let offset=memory.data_size(&*store) as u32;
             memory.grow(&mut *store,1).unwrap();let text:Vec<u8>=text.encode_utf16().flat_map(u16::to_le_bytes).collect();
             memory.write(&mut *store,offset as usize,&text).unwrap();
@@ -7030,7 +7030,7 @@ mod tests {
             let runtime = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
             let mut state = State::new(runtime, Variant::Script, Default::default());
             state.lazy = Some(program.clone());
-            store.data_mut().ferroscript_mut().dynamic = Some(Box::new(state));
+            store.data_mut().offscript_mut().dynamic = Some(Box::new(state));
             match first {
                 0 => {
                     let imports = runtime_imports(&mut store, runtime, &unit).unwrap();
@@ -7046,7 +7046,7 @@ mod tests {
                     recycle_runtime_imports(&mut store, runtime, imports);
                 }
             }
-            let cache = &store.data().ferroscript().dynamic.as_ref().unwrap().imports;
+            let cache = &store.data().offscript().dynamic.as_ref().unwrap().imports;
             assert_eq!(cache.runtime, Some(runtime), "even failed first attempts restore the marker");
             assert_eq!((cache.exports.len(), cache.exports.capacity(), cache.name_bytes), (0, 0, 0));
             assert!(cache.scratch.capacity() > 0);
@@ -7056,17 +7056,17 @@ mod tests {
                 let instance = wasmtime::Instance::new(&mut store, &unit, &imports).unwrap();
                 recycle_runtime_imports(&mut store, runtime, imports);
                 assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "read").unwrap().call(&mut store, ()).unwrap(), value);
-                let cache = &store.data().ferroscript().dynamic.as_ref().unwrap().imports;
+                let cache = &store.data().offscript().dynamic.as_ref().unwrap().imports;
                 assert_eq!(cache.exports.len(), 2, "second populates, third reuses, duplicates deduplicate");
                 assert_eq!(cache.name_bytes, "func/identity".len() + "global/value".len());
             }
-            let capacity = store.data().ferroscript().dynamic.as_ref().unwrap().imports.exports.capacity();
+            let capacity = store.data().offscript().dynamic.as_ref().unwrap().imports.exports.capacity();
             let other = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
             let imports = runtime_imports(&mut store, other, &unit).unwrap();
             let instance = wasmtime::Instance::new(&mut store, &unit, &imports).unwrap();
             recycle_runtime_imports(&mut store, other, imports);
             assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "read").unwrap().call(&mut store, ()).unwrap(), 7);
-            let cache = &store.data().ferroscript().dynamic.as_ref().unwrap().imports;
+            let cache = &store.data().offscript().dynamic.as_ref().unwrap().imports;
             assert_eq!(cache.runtime, Some(runtime));
             assert_eq!(cache.exports.capacity(), capacity, "other runtime cannot replace the managed cache");
         }
@@ -7076,16 +7076,16 @@ mod tests {
             let runtime = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
             let mut state = State::new(runtime, Variant::Script, Default::default());
             state.lazy = program;
-            store.data_mut().ferroscript_mut().dynamic = Some(Box::new(state));
+            store.data_mut().offscript_mut().dynamic = Some(Box::new(state));
             let imports = runtime_imports(&mut store, runtime, &unit).unwrap();
             wasmtime::Instance::new(&mut store, &unit, &imports).unwrap();
             recycle_runtime_imports(&mut store, runtime, imports);
-            assert_eq!(store.data().ferroscript().dynamic.as_ref().unwrap().imports.exports.len(), 2);
+            assert_eq!(store.data().offscript().dynamic.as_ref().unwrap().imports.exports.len(), 2);
             // Installing a known single program must not disable an existing cache.
-            store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().lazy = Some(import_context_program(1));
+            store.data_mut().offscript_mut().dynamic.as_mut().unwrap().lazy = Some(import_context_program(1));
             let imports = runtime_imports(&mut store, runtime, &unit).unwrap();
             recycle_runtime_imports(&mut store, runtime, imports);
-            assert_eq!(store.data().ferroscript().dynamic.as_ref().unwrap().imports.exports.len(), 2);
+            assert_eq!(store.data().offscript().dynamic.as_ref().unwrap().imports.exports.len(), 2);
         }
     }
 
@@ -7167,12 +7167,12 @@ mod tests {
         let bytes=native.serialize().unwrap();
         // SAFETY: these bytes came from this Engine's serialization above.
         let cached=unsafe {wasmtime::Module::deserialize(testing::engine(), &bytes)}.unwrap();
-        let private_count=cached.imports().filter(|import|import.module()=="ferroscript:unit").count();
+        let private_count=cached.imports().filter(|import|import.module()=="offscript:unit").count();
         assert!(private_count > 0);
         for store in [&mut first,&mut second] {
             super::link_script_unit(&mut *store,&unit,&cached).unwrap()
                 .call(&mut *store,&[],&mut [wasmtime::Val::AnyRef(None)]).unwrap();
-            let stats=wasmtime::ferroscript::instance_retention_statistics(&*store);
+            let stats=wasmtime::offscript::instance_retention_statistics(&*store);
             assert_eq!(stats.host_globals, 0);
             assert_eq!(stats.private_i32_imports, private_count);
         }
@@ -7190,12 +7190,12 @@ mod tests {
                 super::link_script_unit(&mut scope,&transient,&ephemeral).unwrap()
                     .call(&mut scope,&[],&mut [wasmtime::Val::AnyRef(None)]).unwrap();
             }
-            let stats=wasmtime::ferroscript::instance_retention_statistics(&*store);
+            let stats=wasmtime::offscript::instance_retention_statistics(&*store);
             assert!(stats.private_i32_imports > private_count);
             // SAFETY: the host holds no linked entry handles. Guest Functions
             // are kept by the code-index reachability walk.
             assert!(unsafe {crate::embedding::release_unused_script_units(store)}.unwrap() > 0);
-            let stats=wasmtime::ferroscript::instance_retention_statistics(&*store);
+            let stats=wasmtime::offscript::instance_retention_statistics(&*store);
             assert_eq!(stats.private_i32_imports, private_count);
             let verify=super::compile_script_unit(store,
                 "if(cachedClosure(1)!==configuration.answer+3)throw Error('retired live relocation');").unwrap();
@@ -7265,14 +7265,14 @@ mod tests {
         let observed = calls.clone();
         let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
         let reenter = wasmtime::Func::wrap(&mut store, move |mut caller: wasmtime::Caller<'_, crate::host::Host>| {
-            let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+            let state = caller.data().offscript().dynamic.as_ref().unwrap();
             let runtime = state.runtime;
             assert_eq!(state.imports.runtime, Some(runtime));
             assert!(state.imports.exports.is_empty(), "outer first resolution deferred its map");
             let imports = runtime_imports(&mut caller, runtime, &inner).unwrap();
             let instance = wasmtime::Instance::new(&mut caller, &inner, &imports).unwrap();
             recycle_runtime_imports(&mut caller, runtime, imports);
-            assert_eq!(caller.data().ferroscript().dynamic.as_ref().unwrap().imports.exports.len(), 1, "nested second resolution caches");
+            assert_eq!(caller.data().offscript().dynamic.as_ref().unwrap().imports.exports.len(), 1, "nested second resolution caches");
             runtime.get_global(&mut caller, "global/value").unwrap().set(&mut caller, wasmtime::Val::I32(29)).unwrap();
             assert_eq!(instance.get_typed_func::<(), i32>(&mut caller, "read").unwrap().call(&mut caller, ()).unwrap(), 29);
             observed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -7280,13 +7280,13 @@ mod tests {
         let runtime = wasmtime::Instance::new(&mut store, &provider, &[reenter.into()]).unwrap();
         let mut state = State::new(runtime, Variant::Script, Default::default());
         state.lazy = Some(import_context_program(1));
-        store.data_mut().ferroscript_mut().dynamic = Some(Box::new(state));
+        store.data_mut().offscript_mut().dynamic = Some(Box::new(state));
         let imports = runtime_imports(&mut store, runtime, &outer).unwrap();
         let instance = wasmtime::Instance::new(&mut store, &outer, &imports).unwrap();
         recycle_runtime_imports(&mut store, runtime, imports);
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1, "actual Wasm start reentered the host");
         assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "read").unwrap().call(&mut store, ()).unwrap(), 29);
-        let cache = &store.data().ferroscript().dynamic.as_ref().unwrap().imports;
+        let cache = &store.data().offscript().dynamic.as_ref().unwrap().imports;
         assert_eq!(cache.exports.len(), 1, "outer scratch return preserves nested cache");
         assert!(cache.scratch.capacity() >= 2 && cache.scratch.capacity() <= super::IMPORT_SCRATCH_ENTRIES);
     }
@@ -7315,7 +7315,7 @@ mod tests {
             for visit in 0..2 {
                 let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
                 assert_eq!(result.unwrap(), 0);
-                let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+                let state = store.data().offscript().dynamic.as_ref().unwrap();
                 assert_eq!((state.lazy_native_hits, state.lazy_translation_attempts), if visit == 0 { (0, 1) } else { (1, 0) });
                 assert_eq!(state.imports.runtime, Some(runtime));
                 assert_eq!((state.imports.exports.len(), state.imports.name_bytes), (0, 0));
@@ -7333,7 +7333,7 @@ mod tests {
                 let module = wasmtime::Module::new(testing::engine(), &unit.wasm).unwrap();
                 let entry = super::link_script_unit(&mut store, &unit, &module).unwrap();
                 entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
-                assert!(!store.data().ferroscript().dynamic.as_ref().unwrap().imports.exports.is_empty());
+                assert!(!store.data().offscript().dynamic.as_ref().unwrap().imports.exports.is_empty());
                 assert_eq!(store.data().stdout, b"single imports ok\nlater imports ok\n");
             }
         }
@@ -7376,7 +7376,7 @@ mod tests {
             (func (export "read") (result i32) global.get $value call $identity))"#).unwrap();
         let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
         let first = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
-        store.data_mut().ferroscript_mut().dynamic = Some(Box::new(State::new(first, Variant::Script, Default::default())));
+        store.data_mut().offscript_mut().dynamic = Some(Box::new(State::new(first, Variant::Script, Default::default())));
         assert_eq!(super::global_i32(&mut store, first, RuntimeGlobal::ArenaStart).unwrap(), 7);
         first.get_global(&mut store, "global/fs_arena_start").unwrap().set(&mut store, wasmtime::Val::I32(41)).unwrap();
         assert_eq!(super::global_i32(&mut store, first, RuntimeGlobal::ArenaStart).unwrap(), 41,
@@ -7384,7 +7384,7 @@ mod tests {
         super::set_global_i32(&mut store, first, RuntimeGlobal::ArenaStart, 42).unwrap();
         assert_eq!(first.get_global(&mut store, "global/fs_arena_start").unwrap().get(&mut store).i32(), Some(42));
         let outer = runtime_imports(&mut store, first, &unit).unwrap();
-        assert_eq!(store.data().ferroscript().dynamic.as_ref().unwrap().imports.exports.len(), 2);
+        assert_eq!(store.data().offscript().dynamic.as_ref().unwrap().imports.exports.len(), 2);
         // Simulate a start function requesting another unit while outer's
         // arguments remain live. Its scratch return cannot overwrite outer.
         let nested = runtime_imports(&mut store, first, &unit).unwrap();
@@ -7410,11 +7410,11 @@ mod tests {
         recycle_runtime_imports(&mut store, second, imports);
         assert_eq!(fresh.get_typed_func::<(), i32>(&mut store, "read").unwrap().call(&mut store, ()).unwrap(), 7,
             "another runtime uses its own exports rather than the State cache");
-        assert_eq!(store.data().ferroscript().dynamic.as_ref().unwrap().imports.runtime, Some(first));
+        assert_eq!(store.data().offscript().dynamic.as_ref().unwrap().imports.runtime, Some(first));
         assert_eq!(super::global_i32(&mut store, second, RuntimeGlobal::ArenaStart).unwrap(), 7,
             "another runtime bypasses the State's global handles");
         assert_eq!(super::global_i32(&mut store, first, RuntimeGlobal::ArenaStart).unwrap(), 42);
-        store.data_mut().ferroscript_mut().dynamic = Some(Box::new(State::new(second, Variant::Script, Default::default())));
+        store.data_mut().offscript_mut().dynamic = Some(Box::new(State::new(second, Variant::Script, Default::default())));
         assert_eq!(super::global_i32(&mut store, second, RuntimeGlobal::ArenaStart).unwrap(), 7,
             "replacing dynamic State starts with fresh handles");
         assert!(super::global_i32(&mut store, second, RuntimeGlobal::ArenaEnd).is_err());
@@ -7433,29 +7433,29 @@ mod tests {
         let provider = wasmtime::Module::new(engine, r#"(module (global (export "global/value") i32 (i32.const 7)))"#).unwrap();
         let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
         let runtime = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
-        store.data_mut().ferroscript_mut().dynamic = Some(Box::new(State::new(runtime, Variant::Script, Default::default())));
-        store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().lazy = program.clone();
+        store.data_mut().offscript_mut().dynamic = Some(Box::new(State::new(runtime, Variant::Script, Default::default())));
+        store.data_mut().offscript_mut().dynamic.as_mut().unwrap().lazy = program.clone();
         let repeated = format!("(module {})", r#"(import "runtime" "global/value" (global i32))"#.repeat(IMPORT_SCRATCH_ENTRIES + 1));
         let unit = wasmtime::Module::new(engine, repeated).unwrap();
         let imports = runtime_imports(&mut store, runtime, &unit).unwrap();
         wasmtime::Instance::new(&mut store, &unit, &imports).unwrap();
         assert!(imports.capacity() > IMPORT_SCRATCH_ENTRIES);
         recycle_runtime_imports(&mut store, runtime, imports);
-        let cache = &store.data().ferroscript().dynamic.as_ref().unwrap().imports;
+        let cache = &store.data().offscript().dynamic.as_ref().unwrap().imports;
         assert_eq!(cache.exports.len(), usize::from(program.is_none()));
         assert_eq!(cache.scratch.capacity(), 0, "oversized scratch is dropped");
         let long = "x".repeat(IMPORT_CACHE_NAME_BYTES + 1);
         let provider = wasmtime::Module::new(engine, format!("(module (global (export \"{long}\") i32 (i32.const 1)))")).unwrap();
         let runtime = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
-        store.data_mut().ferroscript_mut().dynamic = Some(Box::new(State::new(runtime, Variant::Script, Default::default())));
-        store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().lazy = program.clone();
+        store.data_mut().offscript_mut().dynamic = Some(Box::new(State::new(runtime, Variant::Script, Default::default())));
+        store.data_mut().offscript_mut().dynamic.as_mut().unwrap().lazy = program.clone();
         let unit = wasmtime::Module::new(engine, format!("(module (import \"runtime\" \"{long}\" (global i32)))")).unwrap();
         for _ in 0..2 {
             let imports = runtime_imports(&mut store, runtime, &unit).unwrap();
             wasmtime::Instance::new(&mut store, &unit, &imports).unwrap();
             recycle_runtime_imports(&mut store, runtime, imports);
         }
-        let cache = &store.data().ferroscript().dynamic.as_ref().unwrap().imports;
+        let cache = &store.data().offscript().dynamic.as_ref().unwrap().imports;
         assert!(cache.exports.is_empty(), "long names retain the ordinary resolution fallback");
         assert_eq!(cache.name_bytes, 0);
         let count = super::IMPORT_CACHE_ENTRIES + 1;
@@ -7463,8 +7463,8 @@ mod tests {
             "(global (export \"global/value{i}\") i32 (i32.const {i}))")).collect::<String>());
         let provider = wasmtime::Module::new(engine, provider).unwrap();
         let runtime = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
-        store.data_mut().ferroscript_mut().dynamic = Some(Box::new(State::new(runtime, Variant::Script, Default::default())));
-        store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().lazy = program.clone();
+        store.data_mut().offscript_mut().dynamic = Some(Box::new(State::new(runtime, Variant::Script, Default::default())));
+        store.data_mut().offscript_mut().dynamic.as_mut().unwrap().lazy = program.clone();
         let unit = format!("(module {})", (0..count).map(|i| format!(
             "(import \"runtime\" \"global/value{i}\" (global i32))")).collect::<String>());
         let unit = wasmtime::Module::new(engine, unit).unwrap();
@@ -7473,7 +7473,7 @@ mod tests {
             wasmtime::Instance::new(&mut store, &unit, &imports).unwrap();
             recycle_runtime_imports(&mut store, runtime, imports);
         }
-        let cache = &store.data().ferroscript().dynamic.as_ref().unwrap().imports;
+        let cache = &store.data().offscript().dynamic.as_ref().unwrap().imports;
         assert_eq!(cache.exports.len(), super::IMPORT_CACHE_ENTRIES);
         assert!(cache.name_bytes <= IMPORT_CACHE_NAME_BYTES);
         assert_eq!(cache.scratch.capacity(), 0);
@@ -7680,7 +7680,7 @@ mod tests {
                 assert_eq!(next % 65_536, 0);
                 entries[1].call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
                 assert_eq!(store.data().stdout, b"alignment-first-value|Request timed out\nRequest timed out\n");
-                let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+                let state = store.data().offscript().dynamic.as_ref().unwrap();
                 assert_eq!(state.lazy_native_hits, expected_hits, "padding={padding}, digits={digits}, options={options:?}");
                 assert_eq!(state.lazy_translation_attempts, 2 - expected_hits, "padding={padding}, digits={digits}, options={options:?}");
             }
@@ -7737,7 +7737,7 @@ mod tests {
                 assert_eq!(*placement.get_or_insert((start, code)), (start, code), "only the dependency moves");
                 entries[1].call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
                 assert_eq!(store.data().stdout, b"lazyQuantumDependency\n");
-                let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+                let state = store.data().offscript().dynamic.as_ref().unwrap();
                 assert_eq!(state.lazy_native_hits, usize::from(hit), "digits={digits}, options={options:?}");
                 assert_eq!(state.lazy_translation_attempts, usize::from(!hit), "digits={digits}, options={options:?}");
             }
@@ -7760,7 +7760,7 @@ mod tests {
             for visit in 0..2 {
                 let (store, _, result) = testing::start(options, &artifact.wasm, true);
                 assert_eq!(result.unwrap(), 0, "visit={visit}, options={options:?}");
-                let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+                let state = store.data().offscript().dynamic.as_ref().unwrap();
                 if visit == 0 { assert!(state.lazy_translation_attempts > 0); }
                 else {
                     assert!(state.lazy_native_hits > 0);
@@ -7826,7 +7826,7 @@ mod tests {
             if append { assert_ne!(Some(placement), placements[0], "resize genuinely changes the data base"); }
             entries[1].call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
             assert_eq!(store.data().stdout, b"17|resize-deferred-result\n");
-            let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+            let state = store.data().offscript().dynamic.as_ref().unwrap();
             assert_eq!(state.lazy_native_hits, visit % 2, "unchanged placement reuses; resized placement first misses");
             assert_eq!(state.lazy_translation_attempts, 1 - visit % 2);
         }
@@ -7914,7 +7914,7 @@ mod tests {
                 assert!(grown_count >= initial_count + 260);
                 assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::UnitIndexCount).unwrap() as u32,
                     if options.optimize_lookups { grown_count } else { 0 });
-                let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+                let state = store.data().offscript().dynamic.as_ref().unwrap();
                 assert_eq!(state.lazy_native_hits, usize::from(visit != 0));
                 assert_eq!(state.lazy_translation_attempts, usize::from(visit == 0));
             }
@@ -7956,7 +7956,7 @@ mod tests {
                 }
                 entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
                 assert_eq!(store.data().stdout, b"native-value-abc\nnative-value-abc\n");
-                let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+                let state = store.data().offscript().dynamic.as_ref().unwrap();
                 assert_eq!(state.lazy_native_hits, usize::from(hit), "names={names:?}, hit={hit}, options={options:?}");
                 assert_eq!(state.lazy_translation_attempts, usize::from(!hit), "names={names:?}, hit={hit}, options={options:?}");
             }
@@ -8183,7 +8183,7 @@ mod tests {
 /// Optional process diagnostics; reads counters only at a host boundary.
 pub(crate) fn direct_call_counts<T: crate::embedding::Host>(store: &mut wasmtime::Store<T>) -> serde_json::Value {
     let mut counts = serde_json::Map::new();
-    if let Some(runtime) = store.data().ferroscript().dynamic.as_ref().map(|state| state.runtime) {
+    if let Some(runtime) = store.data().offscript().dynamic.as_ref().map(|state| state.runtime) {
         for name in ["sites", "hits", "misses", "unavailable_sites", "construct_sites", "construct_hits", "construct_misses", "construct_protocol_sites", "construct_protocol_hits", "construct_protocol_misses"] {
             if let Some(global) = runtime.get_global(&mut *store, &format!("global/fs_feedback_{name}")) {
                 counts.insert(name.into(), serde_json::json!(global.get(&mut *store).i64().unwrap_or(0)));

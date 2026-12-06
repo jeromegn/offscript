@@ -33,7 +33,7 @@ spec = importlib.util.spec_from_file_location('agents', SCRIPTS / 'agents.py')
 agents = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(agents)
 ROOT = agents.AGENT_ROOT
-TRUNK = Path(os.environ.get('FERROSCRIPT_TRUNK_WORKTREE', ROOT / 'trunk'))
+TRUNK = Path(os.environ.get('OFFSCRIPT_TRUNK_WORKTREE', ROOT / 'trunk'))
 STATUSES = ROOT / 'trunk-status.json'
 LOG = ROOT / 'merges.jsonl'
 NATIVE_TESTS = ('pipeline', 'retained', 'buffers', 'modules', 'cli', 'benchmark')
@@ -41,8 +41,8 @@ NATIVE_TESTS = ('pipeline', 'retained', 'buffers', 'modules', 'cli', 'benchmark'
 
 # One merge runs at a time, so it gets one slot of each pool of its own and never
 # waits behind agent builds and test runs.
-POOLS = {'FERROSCRIPT_AGENT_SLOT_POOL': 'merge-', 'FERROSCRIPT_AGENT_BUILD_SLOTS': '1',
-         'FERROSCRIPT_AGENT_UNIT_SLOTS': '1', 'FERROSCRIPT_AGENT_TEST_SLOTS': '1'}
+POOLS = {'OFFSCRIPT_AGENT_SLOT_POOL': 'merge-', 'OFFSCRIPT_AGENT_BUILD_SLOTS': '1',
+         'OFFSCRIPT_AGENT_UNIT_SLOTS': '1', 'OFFSCRIPT_AGENT_TEST_SLOTS': '1'}
 
 
 def run(*command, env=None, check=True):
@@ -63,17 +63,17 @@ def results(report):
 
 def test262(selection, output):
     """Run a Test262 selection in the shipping configuration; return its statuses."""
-    env = {'FERROSCRIPT_AGENT_TEST_OPTIMIZED': '1',
-           'FERROSCRIPT_AGENT_TEST_JOBS': os.environ.get('FERROSCRIPT_MERGE_TEST_JOBS', '8')}
+    env = {'OFFSCRIPT_AGENT_TEST_OPTIMIZED': '1',
+           'OFFSCRIPT_AGENT_TEST_JOBS': os.environ.get('OFFSCRIPT_MERGE_TEST_JOBS', '8')}
     run(TRUNK / 'scripts/agent-test262.sh', *selection, '--output', output, env=env)
     return results(output)
 
 
 # Timed scores swing tens of percent on this shared, busy host while the
 # instruction counts barely move, so scores are reported, not gated.
-SCORE_BUDGET = os.environ.get('FERROSCRIPT_MERGE_SCORE_BUDGET', '10')
+SCORE_BUDGET = os.environ.get('OFFSCRIPT_MERGE_SCORE_BUDGET', '10')
 SCORES = ['--score-budget', SCORE_BUDGET, '--identical-score-budget', SCORE_BUDGET,
-          '--repetitions', os.environ.get('FERROSCRIPT_MERGE_SCORE_REPETITIONS', '1')]
+          '--repetitions', os.environ.get('OFFSCRIPT_MERGE_SCORE_REPETITIONS', '1')]
 
 
 class Rejected(Exception):
@@ -85,11 +85,11 @@ def release_build():
     The performance gate measures it: the test262 profile keeps every crate's
     debug assertions, which make Wasmtime's collector about 1.5 times slower."""
     command = ['systemd-run', '--user', '--scope', '--quiet', '--property=MemoryMax=16G',
-               '--property=MemorySwapMax=0', 'taskset', '-c', os.environ.get('FERROSCRIPT_AGENT_CPUS', '0,1,4-17,20-31'),
-               TRUNK / 'scripts/cargo.sh', 'build', '--locked', '--offline', '--release', '--bin', 'ferroscript']
+               '--property=MemorySwapMax=0', 'taskset', '-c', os.environ.get('OFFSCRIPT_AGENT_CPUS', '0,1,4-17,20-31'),
+               TRUNK / 'scripts/cargo.sh', 'build', '--locked', '--offline', '--release', '--bin', 'offscript']
     if run(*command, env={'CARGO_TARGET_DIR': str(TRUNK / 'target')}, check=False).returncode:
         return None
-    return TRUNK / 'target/release/ferroscript'
+    return TRUNK / 'target/release/offscript'
 
 
 def gates(head, paths, work, skip_perf, budgets, reference, allowed, accepted, full_tests=False, skip_test262=False):
@@ -97,7 +97,7 @@ def gates(head, paths, work, skip_perf, budgets, reference, allowed, accepted, f
     blocked = [name for name in changed if agents.protected(name) and name not in allowed]
     if blocked:
         raise Rejected(f'protected paths changed: {", ".join(blocked)}')
-    if run(TRUNK / 'scripts/agent-cargo.sh', 'build', '--bin', 'ferroscript', check=False).returncode:
+    if run(TRUNK / 'scripts/agent-cargo.sh', 'build', '--bin', 'offscript', check=False).returncode:
         raise Rejected('build failed')
     # The native TypeScript path shares the runtime but none of the Test262 or
     # js_regressions coverage, so its integration tests always run.
@@ -111,9 +111,9 @@ def gates(head, paths, work, skip_perf, budgets, reference, allowed, accepted, f
                 and Path(name).stem not in NATIVE_TESTS):
             tests += ['--test', Path(name).stem]
     if run(TRUNK / 'scripts/agent-cargo.sh', 'test', *tests,
-           env={'FERROSCRIPT_JS_VARIANTS': 'default,unoptimized',
+           env={'OFFSCRIPT_JS_VARIANTS': 'default,unoptimized',
                 # Tests share one runtime per process; this bounds a regression.
-                'FERROSCRIPT_AGENT_TEST_MEMORY_MAX': os.environ.get('FERROSCRIPT_MERGE_TEST_MEMORY_MAX', '8G')},
+                'OFFSCRIPT_AGENT_TEST_MEMORY_MAX': os.environ.get('OFFSCRIPT_MERGE_TEST_MEMORY_MAX', '8G')},
            check=False).returncode:
         raise Rejected('Rust or JavaScript regression tests failed')
     recorded = json.loads(STATUSES.read_text())['statuses']
@@ -130,12 +130,12 @@ def gates(head, paths, work, skip_perf, budgets, reference, allowed, accepted, f
         raise Rejected(f'{len(regressed)} Test262 variants regressed, e.g. {regressed[:5]}')
     perf = None
     if not skip_perf:
-        ferro = release_build()
-        if ferro is None:
+        offscript = release_build()
+        if offscript is None:
             raise Rejected('release build failed')
         for attempt in range(2):  # Rerun once: shared-host noise is a few percent.
             perf = work / f'perf-{attempt}.json'
-            if run(sys.executable, SCRIPTS / 'perf-gate.py', '--ferro', ferro, '--reference', reference,
+            if run(sys.executable, SCRIPTS / 'perf-gate.py', '--offscript', offscript, '--reference', reference,
                    '--output', perf, *SCORES, *budgets, check=False).returncode == 0:
                 break
             failed = {row['metric'] for row in json.loads(perf.read_text())['comparison'] if row['failed']}
@@ -169,7 +169,7 @@ def merge(args):
         with tempfile.TemporaryDirectory(prefix='merge-', dir=ROOT) as work:
             work = Path(work)
             # The trunk's own release CLI is the performance reference.
-            reference = work / 'reference-ferroscript'
+            reference = work / 'reference-offscript'
             if not args.skip_perf:
                 built = release_build()
                 if built is None:

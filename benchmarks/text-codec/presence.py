@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Alternate warm page visits; run inside an 8 GiB systemd scope."""
 import argparse,json,os,pathlib,re,subprocess,time
-p=argparse.ArgumentParser();p.add_argument('--baseline',required=True);p.add_argument('--candidate',default='target/test262/ferroscript');p.add_argument('--page',default='/data/ferro-agents/shared-bench/page.js');p.add_argument('--out',default='target/text-codec/presence-final');p.add_argument('--cpu',default='16');p.add_argument('--repeats',type=int,default=3);a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--baseline',required=True);p.add_argument('--candidate',default='target/test262/offscript');p.add_argument('--page',default='/data/ferro-agents/shared-bench/page.js');p.add_argument('--out',default='target/text-codec/presence-final');p.add_argument('--cpu',default='16');p.add_argument('--repeats',type=int,default=3);a=p.parse_args()
 root=pathlib.Path(a.out).resolve();root.mkdir(parents=True,exist_ok=True)
 rows=[];sizes={}
 for name,binary in [('baseline',a.baseline),('candidate',a.candidate)]:
- environment=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(root/name/'cache'),FERROSCRIPT_LOAD_TIMINGS='1')
+ environment=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(root/name/'cache'),OFFSCRIPT_LOAD_TIMINGS='1')
  result=subprocess.run(['taskset','-c',a.cpu,str(pathlib.Path(binary).resolve()),'run','--tiered',a.page],env=environment,text=True,capture_output=True,timeout=900)
  (root/(name+'-warmup.log')).write_text(result.stdout+result.stderr)
  if result.returncode:raise RuntimeError(result.stderr)
@@ -17,7 +17,7 @@ for name,binary in [('baseline',a.baseline),('candidate',a.candidate)]:
  sizes[name]={'wasm_bytes':wasm.stat().st_size,'native_text_bytes':size,'runtime_wasm':str(wasm),'runtime_native':str(native)}
 for rep in range(a.repeats):
  for name,binary in [('baseline',a.baseline),('candidate',a.candidate)]:
-  environment={k:v for k,v in os.environ.items() if k not in ['FERROSCRIPT_LOAD_TIMINGS','FERROSCRIPT_LOAD_CPU','FERROSCRIPT_TIMINGS']};environment['FERROSCRIPT_CACHE_DIR']=str(root/name/'cache')
+  environment={k:v for k,v in os.environ.items() if k not in ['OFFSCRIPT_LOAD_TIMINGS','OFFSCRIPT_LOAD_CPU','OFFSCRIPT_TIMINGS']};environment['OFFSCRIPT_CACHE_DIR']=str(root/name/'cache')
   stat=root/f'{name}-{rep}.perf';start=time.monotonic_ns()
   result=subprocess.run(['taskset','-c',a.cpu,'perf','stat','-x,','-e','instructions:u,page-faults,minor-faults,major-faults','-o',str(stat),str(pathlib.Path(binary).resolve()),'run','--tiered',a.page],env=environment,text=True,capture_output=True,timeout=120)
   if result.returncode:raise RuntimeError(result.stdout+result.stderr)

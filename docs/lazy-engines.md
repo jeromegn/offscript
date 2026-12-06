@@ -37,7 +37,7 @@ enters it.
  │ table $fs_engines (funcref)  │                  └──────────────────────────┘ │
  │   initially: trampoline k    │                                               │
  │ memory $fs_regex_memory (0p) ┼◄──────────────────────── same memory ─────────┘
- │ import ferroscript:engines/load                                             │
+ │ import offscript:engines/load                                             │
  └─────────────────────────────┘
 ```
 
@@ -47,7 +47,7 @@ enters it.
   module imports `env.memory` instead of defining its memory. Its data
   segments stay active at the same addresses; its `__stack_pointer` and heap
   stay internal. The import's minimum is the engine's need (data plus shadow
-  stack). The Temporal engine keeps its `ferroscript:temporal` host imports
+  stack). The Temporal engine keeps its `offscript:temporal` host imports
   (time-zone data and clock).
 - One build serves both linking modes. Static linking (`regex_engine::link`,
   used for whole modules and the REPL) maps the imported memory to the
@@ -84,7 +84,7 @@ an empty table set):
   per engine). The first call loads the
   engine and re-dispatches; later calls go straight to the engine. There is
   no per-call check.
-- `$fs_engine_load` is an import, `ferroscript:engines` `load (param i32)
+- `$fs_engine_load` is an import, `offscript:engines` `load (param i32)
   (result i32)`, declared only in the runtime unit: whole modules do not
   import it, so they still need nothing new from their host.
 - `$fs_engine_unavailable_<engine>` throws a TypeError naming the feature
@@ -99,7 +99,7 @@ builtins through their imports.
 
 ### The host import
 
-`ferroscript:engines/load(engine)` (`src/engines.rs`, registered by
+`offscript:engines/load(engine)` (`src/engines.rs`, registered by
 `host::linker`, which every Wasmtime host uses):
 
 1. Look up the engine by index in `regex_engine::ENGINES`. A host built
@@ -111,13 +111,13 @@ builtins through their imports.
    the slot globals.
 4. Grow the memory to the engine import's minimum and instantiate the engine
    into the same store with a `Linker` that defines that memory and the
-   engine's host functions (`Spec::host`; Temporal's `ferroscript:temporal`
+   engine's host functions (`Spec::host`; Temporal's `offscript:temporal`
    functions, which read the engine memory through the engine's own export
    of it).
 5. Store each exported entry point in its slot, return 1.
 
 A store loads an engine at most once; nothing crosses stores.
-`FERROSCRIPT_ENGINES_DEBUG=1` prints each load and its time. Browser hosts
+`OFFSCRIPT_ENGINES_DEBUG=1` prints each load and its time. Browser hosts
 implement the same import with `WebAssembly.Instance` (synchronous) over a
 module compiled ahead of time, typically from the browser's code cache, and
 `WebAssembly.Table.prototype.set`.
@@ -133,7 +133,7 @@ engine-specific code.
    imports `env.memory` and defines none. It may also import host functions
    (any module and names); if those read engine memory from their caller,
    also pass `-C link-arg=--export-memory=<name>` and read that export, as
-   Temporal's do (`ferroscript.temporal.memory`). No table or tag imports. A
+   Temporal's do (`offscript.temporal.memory`). No table or tag imports. A
    start function may only zero memory (wasm-ld's `.bss` clear under
    `--import-memory`); a linked engine's memory starts zeroed, so static
    linking drops it.
@@ -150,7 +150,7 @@ engine-specific code.
    the engine reports: "<feature> is not available in this host", a
    TypeError) and `host` (the function that registers its host imports on a
    `Linker`, if any). Append it to `ENGINES`. Its position is its engine
-   number in `ferroscript:engines` `load`; never reorder the list.
+   number in `offscript:engines` `load`; never reorder the list.
 4. **Reachability** (whole modules only): a `may_use_<x>` analysis in
    `src/feature_use.rs` and a `link_engine` call in `src/backend.rs`, as for
    RegExp, the normalizer and Temporal.
@@ -194,7 +194,7 @@ The rest of the runtime's growth with Temporal is its JavaScript prelude
 (`src/temporal.js`), which is runtime code, not an engine.
 
 First use of an engine in a process (`run` of a script that calls it once,
-`FERROSCRIPT_ENGINES_DEBUG=1`):
+`OFFSCRIPT_ENGINES_DEBUG=1`):
 
 | Engine | Compile, cold cache (once) | Load native code, warm cache | Instantiate and fill slots |
 | --- | ---: | ---: | ---: |
@@ -214,7 +214,7 @@ unchanged.
 
 Test262, shipping configuration:
 
-| Selection | Units (lazy engines), vs recorded trunk statuses | Whole modules (`FERROSCRIPT_UNITS=0`), vs c1b5f83 whole |
+| Selection | Units (lazy engines), vs recorded trunk statuses | Whole modules (`OFFSCRIPT_UNITS=0`), vs c1b5f83 whole |
 | --- | --- | --- |
 | Stratified sample (559 variants) | 557 pass, 0 regressed | 515 pass, identical |
 | `built-ins/RegExp`, `built-ins/Temporal`, `String.prototype.{normalize,localeCompare}` (13,000) | 12,994 pass, 0 regressed | (below) |

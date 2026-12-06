@@ -38,8 +38,8 @@ pub(crate) struct Host {
 }
 
 impl crate::embedding::Host for Host {
-    fn ferroscript(&self) -> &crate::embedding::State { &self.embedded }
-    fn ferroscript_mut(&mut self) -> &mut crate::embedding::State { &mut self.embedded }
+    fn offscript(&self) -> &crate::embedding::State { &self.embedded }
+    fn offscript_mut(&mut self) -> &mut crate::embedding::State { &mut self.embedded }
     #[cfg(test)]
     fn share_tier_up_history(&self) -> bool { !self.deny_tier_up_history }
     fn shared_memory_state(&mut self) -> &mut crate::embedding::SharedMemoryState { &mut self.shared }
@@ -87,7 +87,7 @@ impl crate::embedding::Host for Host {
     }
     #[cfg(test)]
     fn allow_local_fetch(&self,realm:u64,_:&str)->bool {self.fetch_probe.as_ref().is_none_or(|p|p.deny_local!=Some(realm))}
-    // The CLI's answer is its switch, FERROSCRIPT_MODULE_CACHE.
+    // The CLI's answer is its switch, OFFSCRIPT_MODULE_CACHE.
     fn module_cache(&self) -> bool { self.module_cache.unwrap_or_else(crate::units::module_cache::enabled) }
     fn module_policy(&self, _: crate::embedding::RealmId, _: &str, _: &str) -> crate::embedding::ModulePolicy {
         use crate::embedding::ModulePolicy;
@@ -99,7 +99,7 @@ impl crate::embedding::Host for Host {
         self.module_lazy.as_deref().or_else(|| MODULES.get_or_init(|| {
             // Allow the shared CLI host to test modules through the Test262
             // adapter, which has no run flags. Require a positive threshold.
-            if std::env::var("FERROSCRIPT_TIERED_MODULES").as_deref() != Ok("1") { return None; }
+            if std::env::var("OFFSCRIPT_TIERED_MODULES").as_deref() != Ok("1") { return None; }
             crate::lazy::LazyOptions::from_env().ok().filter(|policy| {
                 policy.tier_threshold.is_some_and(|threshold| threshold != 0)
             })
@@ -180,7 +180,7 @@ fn bounded_file_read(path: impl AsRef<std::path::Path>, limit: u64) -> std::io::
 fn declared_module_types() -> &'static std::result::Result<Option<std::collections::HashMap<String, String>>, String> {
     static TYPES: std::sync::OnceLock<std::result::Result<Option<std::collections::HashMap<String, String>>, String>> = std::sync::OnceLock::new();
     TYPES.get_or_init(|| {
-        let Some(path) = std::env::var_os("FERROSCRIPT_MODULE_CONTENT_TYPES") else { return Ok(None) };
+        let Some(path) = std::env::var_os("OFFSCRIPT_MODULE_CONTENT_TYPES") else { return Ok(None) };
         let data = bounded_file_read(path, 1024 * 1024 + 1).map_err(|e| format!("Cannot read module content types: {e}"))?;
         if data.len() > 1024 * 1024 { return Err("Module content-type manifest exceeds 1 MiB".into()); }
         let types: std::collections::HashMap<String, String> = serde_json::from_slice(&data)
@@ -316,8 +316,8 @@ pub struct RunOptions {
     pub max_call_depth: Option<u32>,
 }
 
-/// The microtask budget export of the Ferroscript runtime.
-pub const MICROTASK_BUDGET_EXPORT: &str = "ferroscript.microtask_budget";
+/// The microtask budget export of the Offscript runtime.
+pub const MICROTASK_BUDGET_EXPORT: &str = "offscript.microtask_budget";
 
 /// Set how many jobs one microtask checkpoint (`__fsDrain`) may run before it
 /// throws "Microtask budget exceeded"; 0 removes the limit. The default of
@@ -338,8 +338,8 @@ pub fn set_microtask_budget<T>(
     Ok(true)
 }
 
-/// The call depth export of the Ferroscript runtime.
-pub const MAX_CALL_DEPTH_EXPORT: &str = "ferroscript.max_call_depth";
+/// The call depth export of the Offscript runtime.
+pub const MAX_CALL_DEPTH_EXPORT: &str = "offscript.max_call_depth";
 
 /// Set how deep JavaScript calls may nest (functions, getters, callbacks and
 /// built-ins invoked from compiled or runtime code each count one) before the
@@ -374,7 +374,7 @@ fn run_engine(options: &RunOptions) -> Result<Engine> {
     Ok(engine)
 }
 
-/// Validate, compile and execute a Ferroscript core Wasm artifact.
+/// Validate, compile and execute an Offscript core Wasm artifact.
 pub fn run_program(wasm: &[u8], options: RunOptions) -> anyhow::Result<String> {
     run_program_for(wasm, None, options)
 }
@@ -533,7 +533,7 @@ fn run_lazy_source_with_identity(
         let js = crate::JavascriptOptions::default();
         let engine = run_engine(&options)?;
         if lazy.tier_threshold.is_some_and(|threshold| threshold != 0)
-            && std::env::var_os("FERROSCRIPT_PROBE_FUNCTIONS").is_none() {
+            && std::env::var_os("OFFSCRIPT_PROBE_FUNCTIONS").is_none() {
             let shell = crate::units::tier0_program_shell(&engine, js)
                 .map_err(|error| wasmtime::format_err!("{error:#}"))?;
             let source_len = source.len();
@@ -580,7 +580,7 @@ fn run_lazy_source_with_identity(
             None => {
                 let artifact = crate::timings::time("compile", || crate::units::compile_program_lazy(source, js, lazy))
                     .map_err(|error| wasmtime::format_err!("{error:#}"))?;
-                crate::load_timings::mark("ferroscript");
+                crate::load_timings::mark("offscript");
                 let module = crate::units::cached_lazy_module_for(&engine, &artifact.wasm, source, js, lazy)
                     .map_err(|error| wasmtime::format_err!("{error:#}"))
                     .context("Wasmtime validation/compilation")?;
@@ -716,7 +716,7 @@ pub fn run_page(external: &[&str], order: &[PageScript<'_>], options: RunOptions
 }
 
 /// How long a finished page waits for tier-up compiles already running when
-/// FERROSCRIPT_TIER_SETTLE_MS is not set: 0, no wait, unless the process sets
+/// OFFSCRIPT_TIER_SETTLE_MS is not set: 0, no wait, unless the process sets
 /// one (`crate::set_tier_settle_default`; the CLI does).
 static TIER_SETTLE_DEFAULT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -724,12 +724,12 @@ pub(crate) fn set_tier_settle_default(ms: u64) {
     TIER_SETTLE_DEFAULT_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// FERROSCRIPT_TIER_SETTLE_MS=N overrides the process default (0 turns the
+/// OFFSCRIPT_TIER_SETTLE_MS=N overrides the process default (0 turns the
 /// wait off): see `settle_tier_up_compiles`.
 fn settle_tier_up(store: &mut Store<Host>) {
     static BOUND: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     let bound = *BOUND.get_or_init(|| {
-        std::env::var("FERROSCRIPT_TIER_SETTLE_MS").ok().and_then(|value| value.parse().ok())
+        std::env::var("OFFSCRIPT_TIER_SETTLE_MS").ok().and_then(|value| value.parse().ok())
             .or_else(|| Some(TIER_SETTLE_DEFAULT_MS.load(std::sync::atomic::Ordering::Relaxed)))
             .filter(|&ms| ms != 0)
     });
@@ -738,7 +738,7 @@ fn settle_tier_up(store: &mut Store<Host>) {
         if crate::timings::enabled() { eprintln!("[timings] tier-up compiles settled at exit: {settled}"); }
     }
     if crate::call_feedback::stats() {
-        eprintln!("ferroscript-direct-call-counts: {}", crate::dynamic::direct_call_counts(store));
+        eprintln!("offscript-direct-call-counts: {}", crate::dynamic::direct_call_counts(store));
     }
 
 }
@@ -801,8 +801,8 @@ fn run_module_preloaded(
         ensure!(
             module
                 .exports()
-                .all(|e| e.name() != "ferroscript.http.dispatch"),
-            "HTTP programs must be run with `ferroscript serve`"
+                .all(|e| e.name() != "offscript.http.dispatch"),
+            "HTTP programs must be run with `offscript serve`"
         );
         let mut instantiating = crate::timings::phase("load runtime and instantiate");
         let runtime_module = match runtime {
@@ -818,9 +818,9 @@ fn run_module_preloaded(
         if runtime_module.is_some() {
             crate::load_timings::mark("runtime native");
         }
-        // FERROSCRIPT_LOAD_PAGES=N runs the program in N stores that all stay
+        // OFFSCRIPT_LOAD_PAGES=N runs the program in N stores that all stay
         // alive, as N pages of one process would (docs/lazy-compilation.md).
-        let pages: usize = std::env::var("FERROSCRIPT_LOAD_PAGES")
+        let pages: usize = std::env::var("OFFSCRIPT_LOAD_PAGES")
             .ok()
             .and_then(|n| n.parse().ok())
             .filter(|&n| n >= 1)
@@ -842,9 +842,9 @@ fn run_module_preloaded(
             configure_gc_heap(&mut store);
             if page == 0 && crate::timings::enabled() {
                 store.enable_gc_diagnostics();
-                // FERROSCRIPT_TIMINGS=1 FERROSCRIPT_GC_TRACE=1 also prints
-                // every collection and growth (`FERROSCRIPT_GC {...}` lines).
-                if std::env::var_os("FERROSCRIPT_GC_TRACE").is_some() {
+                // OFFSCRIPT_TIMINGS=1 OFFSCRIPT_GC_TRACE=1 also prints
+                // every collection and growth (`OFFSCRIPT_GC {...}` lines).
+                if std::env::var_os("OFFSCRIPT_GC_TRACE").is_some() {
                     store.set_gc_trace_context(Some((0, 0)));
                 }
             }
@@ -878,7 +878,7 @@ fn run_module_preloaded(
             let instantiated = (page == 0).then(|| crate::timings::phase("run"));
             if (tiered || store.data().embedded.dynamic.as_ref().is_some_and(|state| state.is_tiered()))
                 && store.data().embedded.dynamic.is_some()
-                && std::env::var("FERROSCRIPT_TIER_ASYNC").as_deref() != Ok("0") {
+                && std::env::var("OFFSCRIPT_TIER_ASYNC").as_deref() != Ok("0") {
                 crate::dynamic::enable_from_env(&mut store, reclaim).map_err(|e| wasmtime::format_err!("{e:#}"))?;
             }
             if let Some(budget) = options.microtask_budget {
@@ -919,7 +919,7 @@ fn run_module_preloaded(
                     instance.get_typed_func::<(), i32>(&mut store, crate::units::PAGE_FINISH)?.call(&mut store, ())
                 } else {
                     instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
-                        .context("expected a Ferroscript core Wasm artifact")?.call(&mut store, ())
+                        .context("expected an Offscript core Wasm artifact")?.call(&mut store, ())
                 }
             })().with_context(|| {
                 format!(
@@ -932,11 +932,11 @@ fn run_module_preloaded(
                 crate::timings::gc_report(&store);
                 crate::timings::runtime_names_report(&mut store, &runtime);
                 crate::dynamic::retention_report(&mut store);
-                if std::env::var_os("FERROSCRIPT_FAULT_RANGES").is_some() {
+                if std::env::var_os("OFFSCRIPT_FAULT_RANGES").is_some() {
                     if let Some(memory) = runtime.get_cached_memory(&mut store, export_key!("memory")) {
-                        eprintln!("ferroscript-fault runtime linear range: {:#x} + {:#x}", memory.data_ptr(&store) as usize, memory.data_size(&store));
+                        eprintln!("offscript-fault runtime linear range: {:#x} + {:#x}", memory.data_ptr(&store) as usize, memory.data_size(&store));
                     }
-                    eprintln!("ferroscript-fault GC base: {:#x}, space ranges: {:?}", store.gc_heap_base_address(), store.gc_heap_space_ranges());
+                    eprintln!("offscript-fault GC base: {:#x}, space ranges: {:?}", store.gc_heap_base_address(), store.gc_heap_space_ranges());
                 }
                 crate::load_timings::mark("top level");
                 if crate::load_timings::memory_enabled() {
@@ -955,7 +955,7 @@ fn run_module_preloaded(
             // No guest code runs on this store after its page has finished,
             // so tier-up work still pending (an open coalescing window or a
             // compile in flight) is dropped with the store, not compiled;
-            // FERROSCRIPT_TIER_SETTLE_MS=N first lets compiles in flight
+            // OFFSCRIPT_TIER_SETTLE_MS=N first lets compiles in flight
             // finish, for up to N ms, so they are stored for the next run.
             ensure!(code == 0, "guest returned exit code {code}");
             // A page's scripts each report their own uncaught exception.
@@ -1012,7 +1012,7 @@ fn report_instance_memory<T>(store: &mut Store<T>, runtime: &Instance, unit: &In
         ));
     }
     let gc_resident = crate::load_timings::range_resident(store.gc_heap_base_address(), store.gc_heap_capacity());
-    eprintln!("ferroscript-fault GC base: {:#x}, space ranges: {:?}", store.gc_heap_base_address(), store.gc_heap_space_ranges());
+    eprintln!("offscript-fault GC base: {:#x}, space ranges: {:?}", store.gc_heap_base_address(), store.gc_heap_space_ranges());
     crate::load_timings::note(&format!(
         "GC heap: capacity {:.2} MiB, {} resident, {:.2} MiB allocated",
         store.gc_heap_capacity() as f64 / (1 << 20) as f64,
@@ -1060,7 +1060,7 @@ fn execute_inner(wasm: &[u8]) -> Result<Execution> {
 }
 
 /// The Wasm stack [`runtime_config`] gives the guest. The runtime's default
-/// call depth (1,000 nested calls, `ferroscript.max_call_depth`) is chosen for
+/// call depth (1,000 nested calls, `offscript.max_call_depth`) is chosen for
 /// it: the deepest recursion that goes through getters, `toString`, Proxy
 /// traps and built-ins measured about 1.2 KiB of stack per counted call, plain
 /// recursion about 0.45 KiB, so at most about 1.2 MiB of these 2 MiB are used
@@ -1098,7 +1098,7 @@ pub fn guest_thread_builder() -> std::thread::Builder {
 pub fn with_guest_stack<R: Send>(work: impl FnOnce() -> R + Send) -> R {
     std::thread::scope(|scope| {
         guest_thread_builder()
-            .name("ferroscript-guest".into())
+            .name("offscript-guest".into())
             .spawn_scoped(scope, work)
             .expect("spawning the guest thread")
             .join()
@@ -1144,7 +1144,7 @@ pub const MARK_COMPACT_TARGET_UTILIZATION_PERCENT: u8 = 40;
 /// and a cap holds half the live data.
 ///
 /// The default is three times the live set's requirement at every size, the
-/// proportion of [`configure_gc_heap`]. Ferroscript's own stores keep that:
+/// proportion of [`configure_gc_heap`]. Offscript's own stores keep that:
 /// tighter large ratios save memory on large live sets for more collection
 /// work (docs/memory.md has the measurements, with the copying collector).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1168,7 +1168,7 @@ impl Default for GcHeapPolicy {
     }
 }
 
-/// Ferroscript's GC heap policy for a store: grow in proportion to the live
+/// Offscript's GC heap policy for a store: grow in proportion to the live
 /// set ([`GC_HEAP_GROWTH_TARGET_PERCENT`]) rather than doubling. The heap
 /// still grows only when a collection leaves less than half of it free
 /// (Wasmtime's grow-or-collect heuristic), or with the mark-compact
@@ -1201,7 +1201,7 @@ pub fn configure_gc_heap_policy<T>(store: &mut Store<T>, policy: GcHeapPolicy) -
     )))
 }
 
-/// Ferroscript's default Wasmtime configuration, without fuel metering.
+/// Offscript's default Wasmtime configuration, without fuel metering.
 ///
 /// The 8 MiB initial GC heap capacity amortizes collection for allocation-heavy
 /// scripts with small live sets. Pages are committed on access, and the heap
@@ -1229,31 +1229,31 @@ pub fn runtime_config() -> Config {
         .shared_memory(true)
         // Hosts call guest functions only through exports, so other functions
         // need no host entry trampolines (docs/large-scripts.md).
-        .ferroscript_host_entries_for_exports_only(true)
+        .offscript_host_entries_for_exports_only(true)
         // Units compiled while their script waits (inline scripts, `eval`,
         // `Function`: `units::quick_module`) compile quickly
         // (docs/compiler-throughput.md).
-        .ferroscript_quick_compiler(Some(quick_compiler()));
-    // FERROSCRIPT_PERF_MAP=1 writes /tmp/perf-<pid>.map, so `perf record` can
+        .offscript_quick_compiler(Some(quick_compiler()));
+    // OFFSCRIPT_PERF_MAP=1 writes /tmp/perf-<pid>.map, so `perf record` can
     // name the Wasm functions of the program and runtime it samples
     // (scripts/bench.py profile).
     // Experiment hooks: Wasmtime's inlining thresholds.
-    for (variable, flag) in [("FERROSCRIPT_INLINE_SMALL", "wasmtime_inlining_small_callee_size"),
-        ("FERROSCRIPT_INLINE_SUM", "wasmtime_inlining_sum_size_threshold")] {
+    for (variable, flag) in [("OFFSCRIPT_INLINE_SMALL", "wasmtime_inlining_small_callee_size"),
+        ("OFFSCRIPT_INLINE_SUM", "wasmtime_inlining_sum_size_threshold")] {
         if let Ok(value) = std::env::var(variable) {
             unsafe { config.cranelift_flag_set(flag, &value); }
         }
     }
     // Experiment hook: run Cranelift's IR verifier between passes.
-    if std::env::var_os("FERROSCRIPT_VERIFY_CLIF").is_some() {
+    if std::env::var_os("OFFSCRIPT_VERIFY_CLIF").is_some() {
         config.cranelift_debug_verifier(true);
     }
     // Experiment hook: write every compiled function's CLIF into this directory.
-    if let Some(directory) = std::env::var_os("FERROSCRIPT_EMIT_CLIF") {
+    if let Some(directory) = std::env::var_os("OFFSCRIPT_EMIT_CLIF") {
         config.emit_clif(std::path::Path::new(&directory));
     }
     if crate::tier0::profiling::enabled()
-        || std::env::var_os("FERROSCRIPT_PERF_MAP").is_some_and(|value| value != "0")
+        || std::env::var_os("OFFSCRIPT_PERF_MAP").is_some_and(|value| value != "0")
     {
         config.profiler(wasmtime::ProfilingStrategy::PerfMap);
     }
@@ -1262,13 +1262,13 @@ pub fn runtime_config() -> Config {
 
 /// The collector `runtime_config` selects: the generational collector (a
 /// nursery over the mark-compact old space, docs/gc-generational.md) unless
-/// `FERROSCRIPT_GC=copying` selects Wasmtime's copying collector or
-/// `FERROSCRIPT_GC=mark-compact` the mark-compact one alone. An artifact
+/// `OFFSCRIPT_GC=copying` selects Wasmtime's copying collector or
+/// `OFFSCRIPT_GC=mark-compact` the mark-compact one alone. An artifact
 /// compiled for one collector is refused by an engine using another, and the
 /// engine's compatibility hash, which keys the native-code caches, differs.
 /// Embedders select one with `Config::collector`.
 pub fn collector_from_environment() -> wasmtime::Collector {
-    match std::env::var("FERROSCRIPT_GC").as_deref() {
+    match std::env::var("OFFSCRIPT_GC").as_deref() {
         Ok("copying") => wasmtime::Collector::Copying,
         Ok("mark-compact") => wasmtime::Collector::MarkCompact,
         _ => wasmtime::Collector::Generational,
@@ -1279,12 +1279,12 @@ pub fn collector_from_environment() -> wasmtime::Collector {
 /// optimization, the usual register allocator. Compiles 12-37% faster than
 /// the engine's own settings for 4-11% more code and at most 1% more
 /// instructions in the program's code (docs/compiler-throughput.md).
-/// Measurement only: `FERROSCRIPT_QUICK_COMPILER=speed` gives quick units the
+/// Measurement only: `OFFSCRIPT_QUICK_COMPILER=speed` gives quick units the
 /// engine's optimization, `single_pass` adds Cranelift's single-pass
 /// register allocator, which Wasmtime does not support for untrusted code.
 fn quick_compiler() -> (wasmtime::OptLevel, wasmtime::RegallocAlgorithm) {
     use wasmtime::{OptLevel, RegallocAlgorithm};
-    match std::env::var("FERROSCRIPT_QUICK_COMPILER").as_deref() {
+    match std::env::var("OFFSCRIPT_QUICK_COMPILER").as_deref() {
         Ok("speed") => (OptLevel::Speed, RegallocAlgorithm::Backtracking),
         Ok("single_pass") => (OptLevel::None, RegallocAlgorithm::SinglePass),
         _ => (OptLevel::None, RegallocAlgorithm::Backtracking),
@@ -1341,7 +1341,7 @@ pub(crate) fn initialize_with_deadline(
         )
     })?;
     ensure!(code == 0, "guest returned exit code {code}");
-    if let Some(setup) = instance.get_func(&mut store, "ferroscript.setup") {
+    if let Some(setup) = instance.get_func(&mut store, "offscript.setup") {
         let setup = setup.typed::<(), ()>(&store)?;
         let start = std::time::Instant::now();
         setup.call(&mut store, ())?;
@@ -1465,13 +1465,13 @@ mod uint8_fallback_probe {
             let module = Module::new(&engine, counted).unwrap();
             let (mut store, instance) = initialize(&engine, &module, false).unwrap();
             let allocations = instance
-                .get_global(&mut store, "ferroscript.allocations")
+                .get_global(&mut store, "offscript.allocations")
                 .unwrap()
                 .get(&mut store)
                 .i64()
                 .unwrap();
             let numbers = instance
-                .get_global(&mut store, "ferroscript.number_allocations")
+                .get_global(&mut store, "offscript.number_allocations")
                 .unwrap()
                 .get(&mut store)
                 .i64()
@@ -1496,14 +1496,14 @@ mod membership_allocation_probe {
         let engine = engine(false).unwrap();
         let module = Module::new(&engine, crate::benchmark::instrument_allocations(&artifact.wat)).unwrap();
         let (mut store, instance) = initialize(&engine, &module, false).unwrap();
-        let allocations = instance.get_global(&mut store, "ferroscript.allocations").unwrap().get(&mut store).i64().unwrap();
-        let numbers = instance.get_global(&mut store, "ferroscript.number_allocations").unwrap().get(&mut store).i64().unwrap();
+        let allocations = instance.get_global(&mut store, "offscript.allocations").unwrap().get(&mut store).i64().unwrap();
+        let numbers = instance.get_global(&mut store, "offscript.number_allocations").unwrap().get(&mut store).i64().unwrap();
         println!("membership-probe calls={} gc_allocations={allocations} number_allocations={numbers}", store.data().import_calls);
     }
 }
 
 /// Modules compile host entries only for exports
-/// (`Config::ferroscript_host_entries_for_exports_only`, docs/large-scripts.md):
+/// (`Config::offscript_host_entries_for_exports_only`, docs/large-scripts.md):
 /// every way the host enters guest code must go through an export. This
 /// program drives each of them that a script reaches (the run export,
 /// microtasks, timers, FinalizationRegistry cleanup, lazily loaded engines,
@@ -1517,7 +1517,7 @@ mod host_entry_tests {
         use std::hash::{Hash, Hasher};
         let mut config = crate::runtime_config();
         config.compiler_inlining(wasmtime::Inlining::No)
-            .ferroscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
+            .offscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
         let engine = wasmtime::Engine::new(&config).unwrap();
         let hash = |engine: &wasmtime::Engine| {
             let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -1527,11 +1527,11 @@ mod host_entry_tests {
         let before = hash(&engine);
         assert!(engine.get_cranelift_opt_level().is_some());
         assert!(engine.get_native_unwind_info().is_some());
-        assert!(engine.ferroscript_has_quick_compiler());
-        assert!(!engine.ferroscript_compiler_initialized());
+        assert!(engine.offscript_has_quick_compiler());
+        assert!(!engine.offscript_compiler_initialized());
         let wasm = b"(module (func (export \"answer\") (result i32) i32.const 42))";
         let bytes = wasmtime::Module::new(&engine, wasm).unwrap().serialize().unwrap();
-        assert!(engine.ferroscript_compiler_initialized());
+        assert!(engine.offscript_compiler_initialized());
         assert_eq!(hash(&engine), before);
         let fresh = wasmtime::Engine::new(&config).unwrap();
         assert_eq!(hash(&fresh), before);
@@ -1540,17 +1540,17 @@ mod host_entry_tests {
         let mut store = wasmtime::Store::new(&fresh, ());
         let instance = wasmtime::Instance::new(&mut store, &module, &[]).unwrap();
         assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "answer").unwrap().call(&mut store, ()).unwrap(), 42);
-        assert!(!fresh.ferroscript_compiler_initialized());
+        assert!(!fresh.offscript_compiler_initialized());
         std::thread::scope(|scope| {
             for _ in 0..4 {
                 scope.spawn(|| {
                     let mut builder = wasmtime::CodeBuilder::new(&fresh);
-                    builder.wasm_binary_or_text(wasm, None).unwrap().ferroscript_quick(true);
+                    builder.wasm_binary_or_text(wasm, None).unwrap().offscript_quick(true);
                     builder.compile_module().unwrap();
                 });
             }
         });
-        assert!(fresh.ferroscript_compiler_initialized());
+        assert!(fresh.offscript_compiler_initialized());
         assert_eq!(hash(&fresh), before);
         // Invalid compiler settings continue to fail during Engine creation.
         unsafe { config.cranelift_flag_set("not_a_flag", "true"); }
@@ -1570,14 +1570,14 @@ mod host_entry_tests {
             let engine = super::run_engine(&Default::default()).unwrap();
             let options = Default::default();
             let shell = crate::units::tier0_program_shell(&engine, options).unwrap();
-            assert!(!engine.ferroscript_compiler_initialized(), "fixed shell cache miss");
+            assert!(!engine.offscript_compiler_initialized(), "fixed shell cache miss");
             let (unit, module, _) = crate::units::tier0_program_script(
                 &engine, "function answer() { return 42; } print(answer());".into(), options, &lazy,
             ).unwrap();
-            assert!(!engine.ferroscript_compiler_initialized(), "fixed entry cache miss");
+            assert!(!engine.offscript_compiler_initialized(), "fixed entry cache miss");
             let output = super::run_module_with_script(&engine, &shell, Default::default(), Some((unit, module)), true, None).unwrap();
             assert_eq!(output, "42\n");
-            assert!(!engine.ferroscript_compiler_initialized());
+            assert!(!engine.offscript_compiler_initialized());
         });
     }
 
@@ -1854,18 +1854,18 @@ mod gc_census_probe {
     use super::*;
 
     /// Live GC objects by WAT type after a full collection, for the script in
-    /// `FERROSCRIPT_CENSUS_SOURCE` (default: an empty program), largest first.
+    /// `OFFSCRIPT_CENSUS_SOURCE` (default: an empty program), largest first.
     #[test]
     #[ignore = "manual live-heap census"]
     fn measure() {
-        let source = std::env::var("FERROSCRIPT_CENSUS_SOURCE")
+        let source = std::env::var("OFFSCRIPT_CENSUS_SOURCE")
             .map(|path| std::fs::read_to_string(path).unwrap())
             .unwrap_or_default();
-        if std::env::var_os("FERROSCRIPT_CENSUS_UNIT").is_some() {
+        if std::env::var_os("OFFSCRIPT_CENSUS_UNIT").is_some() {
             let engine = crate::units::testing::engine();
-            let (mut store, instance, result) = if let Some(path) = std::env::var_os("FERROSCRIPT_CENSUS_RUNTIME") {
+            let (mut store, instance, result) = if let Some(path) = std::env::var_os("OFFSCRIPT_CENSUS_RUNTIME") {
                 let runtime = Module::from_file(engine, path).unwrap();
-                let unit = Module::from_file(engine, std::env::var_os("FERROSCRIPT_CENSUS_UNIT_FILE").unwrap()).unwrap();
+                let unit = Module::from_file(engine, std::env::var_os("OFFSCRIPT_CENSUS_UNIT_FILE").unwrap()).unwrap();
                 let mut store = wasmtime::Store::new(engine, Host::default());
                 let linker = linker(engine).unwrap();
                 let (runtime, unit) = crate::units::instantiate(&mut store, &linker, &runtime, &unit).unwrap();
@@ -1881,7 +1881,7 @@ mod gc_census_probe {
                 let global = instance.get_global(&mut store, &format!("global/{name}")).unwrap();
                 println!("{name}: {}", global.get(&mut store).i32().unwrap());
             }
-            if std::env::var_os("FERROSCRIPT_CENSUS_SHAPES").is_some() {
+            if std::env::var_os("OFFSCRIPT_CENSUS_SHAPES").is_some() {
                 let global = instance.get_global(&mut store, "global/fs_property_shape_hints").unwrap();
                 let hints = global.get(&mut store).unwrap_anyref().unwrap().as_array(&store).unwrap().unwrap();
                 let mut classes = std::collections::BTreeMap::new();
@@ -1922,12 +1922,12 @@ mod gc_census_probe {
         }
         // A frozen whole-module artifact permits allocation comparisons with
         // an older compiler without rebuilding that compiler's test harness.
-        let mut wat = if let Some(path) = std::env::var_os("FERROSCRIPT_CENSUS_WASM") {
+        let mut wat = if let Some(path) = std::env::var_os("OFFSCRIPT_CENSUS_WASM") {
             wasmprinter::print_bytes(std::fs::read(path).unwrap()).unwrap()
         } else {
             crate::compile_javascript(&source).unwrap().wat
         };
-        if let Some(path) = std::env::var_os("FERROSCRIPT_CENSUS_WAT") {
+        if let Some(path) = std::env::var_os("OFFSCRIPT_CENSUS_WAT") {
             std::fs::write(path, &wat).unwrap();
         }
         // One exported global per named struct or array type; its type gives
@@ -1951,11 +1951,11 @@ mod gc_census_probe {
             (export "census_shape_count" (global $fs_property_shape_count))
             (export "census_shape_words" (global $fs_property_shape_words))
         "#);
-        // With FERROSCRIPT_CENSUS_SITES, count allocations per function and
+        // With OFFSCRIPT_CENSUS_SITES, count allocations per function and
         // allocated type as well (the whole run, not only what survives).
         let mut sites = Vec::new();
         let mut boxes = Vec::new();
-        if std::env::var_os("FERROSCRIPT_CENSUS_SITES").is_some() {
+        if std::env::var_os("OFFSCRIPT_CENSUS_SITES").is_some() {
             // Raw helper bodies can contain several operators per line. The
             // binary printer puts each on its own line so none are missed.
             wat = wasmprinter::print_bytes(wat::parse_str(&wat).unwrap()).unwrap();
@@ -2119,14 +2119,14 @@ mod mark_compact_collector {
         assert!(c.get_cached_export(&mut store, export_key!("only_fresh")).is_none());
         // Only the instance-owned cache still contains exported handles.
         unsafe {
-            assert!(wasmtime::ferroscript::release_instances(&mut store,&[a,a],&[]).is_err());
-            assert_eq!(wasmtime::ferroscript::release_instances(&mut store,&[a,b],&[])?,[true,true]);
+            assert!(wasmtime::offscript::release_instances(&mut store,&[a,a],&[]).is_err());
+            assert_eq!(wasmtime::offscript::release_instances(&mut store,&[a,b],&[])?,[true,true]);
         }
         assert_eq!(read(&mut store, c)?, 42);
         unsafe {
-            assert_eq!(wasmtime::ferroscript::release_instances(&mut store,&[c],&[])?,[true]);
+            assert_eq!(wasmtime::offscript::release_instances(&mut store,&[c],&[])?,[true]);
         }
-        assert_eq!(wasmtime::ferroscript::instance_retention_statistics(&store).instances,0);
+        assert_eq!(wasmtime::offscript::instance_retention_statistics(&store).instances,0);
         let other = Module::new(&engine, r#"(module
             (func (export "n") (result i32) i32.const 7)
             (func (export "only_fresh")))"#)?;
@@ -2334,7 +2334,7 @@ mod mark_compact_collector {
 mod source_identity_tests {
     #[test]
     fn supplied_source_identity_never_replays_other_source() {
-        const CHILD: &str = "FERROSCRIPT_SOURCE_IDENTITY_TEST_CHILD";
+        const CHILD: &str = "OFFSCRIPT_SOURCE_IDENTITY_TEST_CHILD";
         if std::env::var_os(CHILD).is_some() {
             let identity = crate::SourceIdentity::new(crate::SourceDigestAlgorithm::Sha256, [7; 32]);
             let lazy = crate::lazy::LazyOptions { tier_threshold: Some(1000), batch_bytes: 1, ..Default::default() };
@@ -2359,7 +2359,7 @@ mod source_identity_tests {
         let _ = std::fs::remove_dir_all(&cache); std::fs::create_dir(&cache).unwrap();
         let output = std::process::Command::new(crate::units::testing::executable())
             .args(["--exact", "host::source_identity_tests::supplied_source_identity_never_replays_other_source", "--nocapture"])
-            .env(CHILD, "1").env("FERROSCRIPT_CACHE_DIR", &cache).output().unwrap();
+            .env(CHILD, "1").env("OFFSCRIPT_CACHE_DIR", &cache).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         assert!(String::from_utf8_lossy(&output.stdout).contains("source identity execution checked")); std::fs::remove_dir_all(cache).unwrap();
     }

@@ -156,7 +156,7 @@ impl GcStore {
             .capacity_required_for_live_bytes(self.last_post_gc_allocated_bytes.unwrap_or(0))
     }
 
-    /// Ferroscript: the heap capacity that `bytes` of new objects require,
+    /// Offscript: the heap capacity that `bytes` of new objects require,
     /// with the collector's reserve (both semi-spaces for a copying heap).
     pub fn capacity_required_for_bytes(&self, bytes: usize) -> usize {
         self.gc_heap.capacity_required_for_live_bytes(bytes)
@@ -489,7 +489,7 @@ pub enum TraceInfo {
         /// Start of array elements, accounting for private author fields.
         base_size: u32,
         /// Trace the private author wrapper at offset 16.
-        ferroscript_wrapper: bool,
+        offscript_wrapper: bool,
     },
 
     /// How to trace a struct.
@@ -506,7 +506,7 @@ impl TraceInfo {
             GcLayout::Array(l) => TraceInfo::Array {
                 gc_ref_elems: l.elems_are_gc_refs,
                 base_size:l.base_size,
-                ferroscript_wrapper:l.ferroscript_wrapper,
+                offscript_wrapper:l.offscript_wrapper,
             },
             GcLayout::Struct(l) => TraceInfo::Struct {
                 gc_ref_offsets: l

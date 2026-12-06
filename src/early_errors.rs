@@ -178,9 +178,9 @@ mod tests {
     // Development audit of a pinned Test262 source selection, independent of
     // the conformance adapter's preflight. No runtime is built.
     #[test]
-    #[ignore = "set FERROSCRIPT_OXC_CASES to a JSON source inventory"]
+    #[ignore = "set OFFSCRIPT_OXC_CASES to a JSON source inventory"]
     fn test262_source_audit() {
-        let path = std::env::var("FERROSCRIPT_OXC_CASES").unwrap();
+        let path = std::env::var("OFFSCRIPT_OXC_CASES").unwrap();
         let cases: serde_json::Value =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         let mut failures = Vec::new();

@@ -57,7 +57,7 @@ a digest of the entire hint table in its build-scoped key; disabled hints retain
 the ordinary JavaScript key. Hint contents are streamed into the digest, and no
 side table is retained by the cache. Plain `.js` output is unchanged.
 `--no-type-hints` (`run`, `compile`) compiles `--mode js` output without hints.
-`FERROSCRIPT_LOAD_CPU=1` (or `FERROSCRIPT_LOAD_TIMINGS=1`) reports
+`OFFSCRIPT_LOAD_CPU=1` (or `OFFSCRIPT_LOAD_TIMINGS=1`) reports
 `type hints: hinted_functions=... hinted_instructions=... typed_functions=...
 typed_calls=...` when a hinted linked unit is compiled; a cache hit instead
 reports `unit: loaded from the cache`. Hinted TypeScript takes eager lowering
@@ -265,7 +265,7 @@ Rerun on the trunk at `1287ed3`, which includes `agent/performance-3`,
 | vectors | 19.609 | 19.607 | 19.605 | -0.0% | — |
 | navier | 161.148 | 161.150 | 161.150 | +0.0% | 0.464 |
 
-Output size and Ferroscript compile instructions (`--mode js`), with
+Output size and Offscript compile instructions (`--mode js`), with
 `agent/performance-3`:
 
 | Program | Wasm bytes before → after | compile instructions (G) before → after |

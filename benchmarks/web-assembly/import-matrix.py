@@ -33,14 +33,14 @@ rows=[]
 for mode in a.modes.split(','):
  for kind in a.kinds.split(','):
   callback={'i32':'function callback(a,b){return a+b}', 'f64':'function callback(a){return a+0.25}', 'void':'function callback(){}', 'externref':'function callback(a){return a}'}[kind]
-  for engine,exe in [('ferro',binary),('node',node)]:
-   n=200000 if mode=='inf'and engine=='ferro'else a.tiered_iterations if mode=='2'and engine=='ferro'else 2000000 if engine=='ferro'else 20000000
+  for engine,exe in [('offscript',binary),('node',node)]:
+   n=200000 if mode=='inf'and engine=='offscript'else a.tiered_iterations if mode=='2'and engine=='offscript'else 2000000 if engine=='offscript'else 20000000
    # Keep the loop in author Wasm: interpreted callback results do not include
    # an interpreted JS caller loop. Warm the callback before the measured call.
    setup=callback+';var object={x:1};var e=new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array('+json.dumps(wasm(kind))+')),{e:{f:callback}}).exports;function work(n){return e.run(n'+(',object'if kind=='externref'else'')+')}for(var w=0;w<100;w++)work(1000);performance.now();'
-   env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(out/'cache'))
-   for k in ['FERROSCRIPT_TIER_THRESHOLD','FERROSCRIPT_LAZY','FERROSCRIPT_PERF_MAP']:env.pop(k,None)
-   if mode!='native'and engine=='ferro':env['FERROSCRIPT_TIER_THRESHOLD']=mode
+   env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(out/'cache'))
+   for k in ['OFFSCRIPT_TIER_THRESHOLD','OFFSCRIPT_LAZY','OFFSCRIPT_PERF_MAP']:env.pop(k,None)
+   if mode!='native'and engine=='offscript':env['OFFSCRIPT_TIER_THRESHOLD']=mode
    files={}
    for count in [0,n]:
     f=out/f'{mode}-{kind}-{engine}-{count}.js';f.write_text(setup+f'var start=performance.now();var answer=work({count});console.log("RESULT",answer===object?"object":answer,performance.now()-start);');files[count]=f
@@ -49,7 +49,7 @@ for mode in a.modes.split(','):
     cmd=['systemd-run','--user','--scope','-q','-p','MemoryMax=24G','-p','MemorySwapMax=0','--','timeout','180','taskset','-c',a.cpu]
     counter=out/(stem+'.perf');load=os.getloadavg()
     if measured:cmd+=['perf','stat','-x,','-e','instructions:u','-o',str(counter),'--']
-    cmd +=[exe]+(['run']if engine=='ferro'else[])+[str(files[count])]+(['--tiered']if engine=='ferro'and mode!='native'else[])
+    cmd +=[exe]+(['run']if engine=='offscript'else[])+[str(files[count])]+(['--tiered']if engine=='offscript'and mode!='native'else[])
     r=subprocess.run(cmd,env=env,capture_output=True,text=True,check=True);(out/(stem+'.log')).write_text(r.stdout+r.stderr)
     if not r.stdout.startswith('RESULT '):raise RuntimeError((stem,r.stdout,r.stderr))
     instructions=next(int(l.split(',')[0])for l in counter.read_text().splitlines()if ',instructions:u,'in l)if measured else 0
@@ -61,6 +61,6 @@ for mode in a.modes.split(','):
 summary=[]
 for mode in a.modes.split(','):
  for kind in a.kinds.split(','):
-  for engine in ['ferro','node']:
+  for engine in ['offscript','node']:
    rr=[r for r in rows if(r['mode'],r['kind'],r['engine'])==(mode,kind,engine)];summary.append(dict(mode=mode,kind=kind,engine=engine,instructions=statistics.median(r['instructions']for r in rr),ns=statistics.median(r['ns']for r in rr)))
 (out/'summary.json').write_text(json.dumps(summary,indent=2)+'\n');(out/'conditions.json').write_text(json.dumps(dict(binary=binary,sha256=hashlib.file_digest(open(binary,'rb'),'sha256').hexdigest(),cpu=a.cpu,runs=a.runs,tiered_iterations=a.tiered_iterations),indent=2)+'\n');print(json.dumps(summary,indent=2))

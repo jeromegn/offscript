@@ -1,10 +1,10 @@
 # Date local time
 
 `Date`'s local time is the host's time zone (ECMAScript's LocalTZA). The
-runtime asks the host through memory-free `ferroscript:js` imports and caches
+runtime asks the host through memory-free `offscript:js` imports and caches
 the answers; a host without zone data answers UTC.
 
-## Host imports (`ferroscript:js`)
+## Host imports (`offscript:js`)
 
 | Import | Meaning |
 | --- | --- |
@@ -15,7 +15,7 @@ the answers; a host without zone data answers UTC.
 | `local_zone_push(code: f64) -> f64`, `local_zone_select() -> f64` | tests: assemble a zone name one character at a time, then make it the store's local zone (1 if found) |
 
 The CLI host (src/temporal.rs) implements them with jiff over the same
-system TZif data as Temporal's `ferroscript:temporal` imports. The local zone
+system TZif data as Temporal's `offscript:temporal` imports. The local zone
 is `TZ` or the system zone, read once per store (there is no notification of
 a change at run time). `system_time_zone`, which Temporal.Now and Intl's
 default zone read, now reports the same zone, so all three agree, including

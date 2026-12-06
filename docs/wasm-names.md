@@ -1,6 +1,6 @@
 # Names in the emitted Wasm
 
-Ferroscript wrote its module as text and encoded it with `wat`, which turns
+Offscript wrote its module as text and encoded it with `wat`, which turns
 every `$identifier` into the `name` custom section. (Modules are now encoded
 from their syntax trees through `wast`, with the same names after pruning:
 docs/compiler-throughput.md.) Most of those names are
@@ -20,7 +20,7 @@ program at `a1ac9d6` the name section was 652,014 of 1,434,146 bytes:
 | field, type, tag, table, memory, other | 3,831 | disassemblers |
 
 Of the local names, 189 KB end in a generated `-N` counter, 111 KB carry the
-`fs_`/`__` prefixes of Ferroscript's passes, 56 KB are the repeated JS ABI
+`fs_`/`__` prefixes of Offscript's passes, 56 KB are the repeated JS ABI
 parameters, and about 54 KB are variable names written in the runtime DSL.
 
 `src/wasm_names.rs` now drops the local and label subsections after encoding:
@@ -35,7 +35,7 @@ the name section's bytes in place (`Vec::splice`) and reads only section and
 subsection framing, so it does not depend on the data or string layout; a
 module without those subsections is returned unchanged.
 
-`FERROSCRIPT_WASM_NAMES=all` keeps every name, for reading output with
+`OFFSCRIPT_WASM_NAMES=all` keeps every name, for reading output with
 `wasm-tools print` or a debugger; the output is then byte-identical to the
 previous encoding. The separately compiled runtime that units link against is
 cached under a different name in that mode, so a debugging session never reuses
@@ -66,7 +66,7 @@ First measured on 2026-10-30 against the trunk CLI at `a1ac9d6` with
 | splay | 1,504,657 | 904,803 | -39.9% |
 | crypto | 2,050,921 | 1,365,652 | -33.4% |
 
-With `FERROSCRIPT_WASM_NAMES=all` each is byte-identical to the `324fdf6` CLI's
+With `OFFSCRIPT_WASM_NAMES=all` each is byte-identical to the `324fdf6` CLI's
 output. The measurements below are from `a1ac9d6`:
 
 | Program | Before | After | Change |
@@ -81,8 +81,8 @@ output. The measurements below are from `a1ac9d6`:
 | `print(1)` unit (`--link runtime`) | 10,180 | 9,971 | -2.1% |
 | richards unit (`--link runtime`) | 94,736 | 60,210 | -36.4% |
 
-All other sections are byte-identical, and with `FERROSCRIPT_WASM_NAMES=all`
-the whole module is. Ferroscript compile instructions changed by at most
+All other sections are byte-identical, and with `OFFSCRIPT_WASM_NAMES=all`
+the whole module is. Offscript compile instructions changed by at most
 ±0.01% (the rewrite is one pass over the section headers and one splice), and
 the Zoo workload instruction counts by at most 0.1%. Wasmtime's cost of loading
 each module (a `run` of the minimal program, and of each Zoo driver with only
@@ -101,7 +101,7 @@ The stratified Test262 sample (559 variants, shipping configuration) matched
 every recorded trunk status (502 pass); its runs use separately compiled
 runtimes and units, and trap diagnostics still name the trapping functions.
 The merge-gate test binaries passed with
-`FERROSCRIPT_JS_VARIANTS=default,unoptimized`.
+`OFFSCRIPT_JS_VARIANTS=default,unoptimized`.
 
 Running the precompiled minimal program still takes 33 G instructions and
 about 1 GB of peak memory, with or without names; a sampled profile of a Zoo

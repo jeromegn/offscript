@@ -1,6 +1,6 @@
 # Equality, type tests and branches in a linked Browser realm
 
-The [follow-up on the integration head](#equal-text-and-realm-reuse-after-integration-at-40042430) covers equal text in separate allocations, realm reuse and cold compilation. The original baseline below is 93dce983. The ignored library test `equality_operand_costs` runs a separately linked script in a Browser child realm. Each callback consumes live operands selected outside the loop. The control receives the same operands and a precomputed answer, takes the same side exit on a sentinel and writes its result to the same array. A value row returns the result. A branch row takes one of two integer-returning arms. The counter covers only entry execution. Setup, collection, compilation and installation between turns are outside the interval. Each figure subtracts the control from the median of three 8,192-iteration samples. The promoted run uses threshold 2 and a host-driven background worker. The interpreter run uses threshold infinity. Use `FERROSCRIPT_BRAND_RELEASE=1` and optionally `FERROSCRIPT_EQUALITY_ROW=eq/literal-` with the test.
+The [follow-up on the integration head](#equal-text-and-realm-reuse-after-integration-at-40042430) covers equal text in separate allocations, realm reuse and cold compilation. The original baseline below is 93dce983. The ignored library test `equality_operand_costs` runs a separately linked script in a Browser child realm. Each callback consumes live operands selected outside the loop. The control receives the same operands and a precomputed answer, takes the same side exit on a sentinel and writes its result to the same array. A value row returns the result. A branch row takes one of two integer-returning arms. The counter covers only entry execution. Setup, collection, compilation and installation between turns are outside the interval. Each figure subtracts the control from the median of three 8,192-iteration samples. The promoted run uses threshold 2 and a host-driven background worker. The interpreter run uses threshold infinity. Use `OFFSCRIPT_BRAND_RELEASE=1` and optionally `OFFSCRIPT_EQUALITY_ROW=eq/literal-` with the test.
 
 The [operand measurements](benchmarks/equality-operands.csv) include equality and inequality, five quoted `typeof` names against seventeen input kinds, both branch directions, truth conversion, operand-returning logical operators, nullish coalescing, array detection and prototype chains. For an operand-returning expression used as a condition, the control branches on an already computed Boolean with the same outcome. Negative differences are possible when the test consumes a predicate directly and the control loads and tests a callback argument. These are increments over a complete callback, not disassembled instruction counts for the Wasm operator.
 
@@ -37,8 +37,8 @@ The earlier 82-instruction same-string figure in the JSX study used a different 
 For reproducing the two PMU runs, set the threshold separately on each invocation.
 
 ```sh
-FERROSCRIPT_BRAND_RELEASE=1 FERROSCRIPT_TIER_THRESHOLD=2 scripts/agent-cargo.sh test --lib -- equality_operand_costs --ignored --nocapture
-FERROSCRIPT_BRAND_RELEASE=1 FERROSCRIPT_TIER_THRESHOLD=inf scripts/agent-cargo.sh test --lib -- equality_operand_costs --ignored --nocapture
+OFFSCRIPT_BRAND_RELEASE=1 OFFSCRIPT_TIER_THRESHOLD=2 scripts/agent-cargo.sh test --lib -- equality_operand_costs --ignored --nocapture
+OFFSCRIPT_BRAND_RELEASE=1 OFFSCRIPT_TIER_THRESHOLD=inf scripts/agent-cargo.sh test --lib -- equality_operand_costs --ignored --nocapture
 ```
 
 The semantic regression in `tests/js/equality-operands.js` uses Node's output and covers boxed/immediate numbers, NaN, signed zero, independent strings, a rope, BigInts, symbols, an undeclared identifier, a shadowed undefined, revoked proxies, custom and bound constructors and observable getters. Browser embedding tests exercise eval's shadowed undefined after promotion and foreign constructors before and after installing a hasInstance getter. A public custom-target test supplies its own host callable and selects its own marker for the three operations affected by IsHTMLDDA.
@@ -167,7 +167,7 @@ Each application used five alternating candidate and reference compilations on C
 
 ### Zoo landing gate
 
-The reference executable is cand-93dce983-ferroscript. Percentages compare the reported candidate and reference statistics.
+The reference executable is cand-93dce983-offscript. Percentages compare the reported candidate and reference statistics.
 
 | Zoo workload | Run instructions | Score | Compile time | Compile instructions | Output bytes | Run peak RSS |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -185,7 +185,7 @@ At `feb3c556c`, all 1,856 default and unoptimized JavaScript regression cases pa
 - `tier0 corpus: threshold=2 cases=1856 interpreter_entries=133224 compilations=10034 failures=0`
 - `tier0 corpus: threshold=4294967295 cases=1856 interpreter_entries=26872803 compilations=0 failures=0`
 
-The second run used `FERROSCRIPT_TIER_THRESHOLD=inf`. The corpus prints this threshold as the maximum u32 value.
+The second run used `OFFSCRIPT_TIER_THRESHOLD=inf`. The corpus prints this threshold as the maximum u32 value.
 
 ## Equal text and realm reuse after integration at 40042430
 
@@ -199,7 +199,7 @@ A syntactic literal still gets a unit-local positive check for a matching reloca
 
 `realm_equality_sites_across_retirement` uses the same linked entry in the root and child of a Browser Store, and also calls the root's warmed function on the child's bundle of values. It checks results against an independent truth table and a fresh Store, in the interpreter and after actual background installation. Each realm has a distinct host-marked IsHTMLDDA callable, string wrapper, object and generated string. The first child retires down to one live Realm. The replacement child uses the same relocatable script snapshot but a different enumeration key. The test verifies that deliberately different Store name placements really did produce different positive canonical offsets. The [realm cache audit](realms.md) records which facts belong to the source, which belong to a Store and which live on the primitive string.
 
-To reproduce the text rows in the existing library target, select `equality_text_costs --ignored --nocapture`, set `FERROSCRIPT_BRAND_RELEASE=1`, and run separately with `FERROSCRIPT_TIER_THRESHOLD=2` and `inf`. Set `FERROSCRIPT_EQUALITY_LOADED_LITERAL=1` to load the literal into a binding and exercise the general operator in both operand orders. All four operand forms, including the one-unit first/last cases, are in the [text measurements](benchmarks/equality-text.csv).
+To reproduce the text rows in the existing library target, select `equality_text_costs --ignored --nocapture`, set `OFFSCRIPT_BRAND_RELEASE=1`, and run separately with `OFFSCRIPT_TIER_THRESHOLD=2` and `inf`. Set `OFFSCRIPT_EQUALITY_LOADED_LITERAL=1` to load the literal into a binding and exercise the general operator in both operand orders. All four operand forms, including the one-unit first/last cases, are in the [text measurements](benchmarks/equality-text.csv).
 
 A split that put a loaded left-hand literal behind a second call gave the five-unit row 145/196, but added up to 12 interpreted instructions over the parent when a variable held the literal on the left. Keeping both string representations in a single runtime entry gives 156/207 and improves every measured operand order. Against 40042430, independently allocated dynamic pairs save 6 promoted and 1 interpreted instruction at every measured width, length and mismatch position. A syntactic literal saves 4–15 promoted and 169–180 interpreted. For a literal loaded into a variable, the savings are 11–22 and 6–17 with the literal on the left, and 14–25 and 9–20 on the right. The larger differences for a syntactic literal in tier 0 include the previously landed equality specialization.
 
@@ -316,11 +316,11 @@ Outlining keeps the identity and canonical-literal rows unchanged and recovers t
 
 Cold CLI CPU time was more variable. The geometric mean was +5.14% before repair and −1.25% after repair against the integration parent. Resampling the eight paired rounds within each of the sixteen units gives a 95% interval of −7.39% to +6.38% for the latter ratio. The independent single-engine run measured −1.47% geometric mean thread CPU time. In particular, its Richards medians were 178.5, 178.7 and 178.9 ms for parent, before repair and final, and its compiler instruction difference was +1.04%. The cold CLI's +42.14% Richards median did not repeat in that run. Compiler instructions are the repeatable evidence for the remaining cost.
 
-The compiler probe is `equality_unit_compilation_costs --ignored --nocapture` in the library target. Point `FERROSCRIPT_EQUALITY_COMPILE_UNITS` at a JSON array of groups of already emitted files. Each group holds the same application from the binaries being compared. The test primes the compiler, rotates and reverses the order, and counts only single-threaded module compilation. Set `FERROSCRIPT_EQUALITY_NOINLINE=1` for the inlining-off comparison.
+The compiler probe is `equality_unit_compilation_costs --ignored --nocapture` in the library target. Point `OFFSCRIPT_EQUALITY_COMPILE_UNITS` at a JSON array of groups of already emitted files. Each group holds the same application from the binaries being compared. The test primes the compiler, rotates and reverses the order, and counts only single-threaded module compilation. Set `OFFSCRIPT_EQUALITY_NOINLINE=1` for the inlining-off comparison.
 
 #### Six-workload landing gate
 
-All 54 comparisons passed against the supplied `cand-40042430-ferroscript`. The fixed whole-program Richards driver retained its original +1.26% instruction difference. The measured linked application version of Richards improved by 4.27%. The gate and the application table use different drivers and compilation paths.
+All 54 comparisons passed against the supplied `cand-40042430-offscript`. The fixed whole-program Richards driver retained its original +1.26% instruction difference. The measured linked application version of Richards improved by 4.27%. The gate and the application table use different drivers and compilation paths.
 
 | Workload | Run instructions | Score | Compilation CPU | Wasm bytes |
 | --- | --- | --- | --- | --- |
@@ -342,7 +342,7 @@ All 54 comparisons passed against the supplied `cand-40042430-ferroscript`. The 
 | Encoded interpreter corpus, inf | 1,860 passed, 26,890,187 interpreter entries, 0 compilations. |
 | Agent worktree check | Passed. |
 | Vendor replay | Changed JAWSM tree reproduced byte-for-byte from 40042430. The broader patch-only replay has two inherited discrepancies, detailed below. |
-| Zoo gate | 54/54 comparisons passed against cand-40042430-ferroscript. |
+| Zoo gate | 54/54 comparisons passed against cand-40042430-offscript. |
 
 The archive and patch checksums matched for all five provenance-tracked crates. Wasmtime, its internal Cranelift crate and reqwest replayed directly. The cranelift-frontend patch at 36305a630 predates two changes to its safepoint source and its accompanying notes on the integration parent. The wasmtime-environ patch omits `src/module_exports.rs` and `src/non_collecting.rs`. Both files are listed with hashes in its provenance manifest. Replaying the intervening frontend revisions and supplying the two manifest-verified blobs from c73f0435b reproduced the checked-in sources. Both discrepancies also occur at 40042430. This branch's vendor changes are confined to JAWSM.
 
@@ -428,4 +428,4 @@ The merged build passed 1,862 JavaScript cases (default and unoptimized), 742 li
 | 2 | 1,862 | 133,264 | 10,048 | 0 |
 | inf | 1,862 | 26,890,201 | 0 | 0 |
 
-The worktree check passed. Reapplying the complete JAWSM delta to the tree at 6fc36775 reproduced every vendored JAWSM file byte-for-byte. The six-workload gate passed all 54 comparisons against `cand-6fc36775-ferroscript`.
+The worktree check passed. Reapplying the complete JAWSM delta to the tree at 6fc36775 reproduced every vendored JAWSM file byte-for-byte. The six-workload gate passed all 54 comparisons against `cand-6fc36775-offscript`.

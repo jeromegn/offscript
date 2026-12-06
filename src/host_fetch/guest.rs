@@ -25,7 +25,7 @@ pub(crate) fn configure(m: &mut WatModule, browser: bool) {
         ("blob", vec![T::I64, T::Anyref, T::Anyref], T::Anyref),
     ] {
         m.add_import(
-            "ferroscript:fetch",
+            "offscript:fetch",
             name,
             T::Func {
                 name: Some(format!("$fs_web_fetch_host_{name}").into()),
@@ -37,7 +37,7 @@ pub(crate) fn configure(m: &mut WatModule, browser: bool) {
         );
     }
     m.add_import(
-        "ferroscript:fetch",
+        "offscript:fetch",
         "upload",
         T::Func {
             name: Some("$fs_web_fetch_host_upload".into()),
@@ -59,7 +59,7 @@ pub(crate) fn configure(m: &mut WatModule, browser: bool) {
         crate::allocator::flat_body("call $fs_realm_host_id local.get $url call $fs_web_fetch_utf8 local.get $key call $fs_web_fetch_host_blob")
     )]);
     m.add_export(
-        "ferroscript.fetch.blob_lookup",
+        "offscript.fetch.blob_lookup",
         "func",
         "$fs_web_blob_registry_lookup",
     );
@@ -410,5 +410,5 @@ pub(crate) fn configure(m: &mut WatModule, browser: bool) {
         local.get $meta
         local.get $bytes call $create_arguments_3 ref.null any call $call_function drop"#,
     );
-    m.add_export("ferroscript.fetch.deliver", "func", "$fs_web_fetch_deliver");
+    m.add_export("offscript.fetch.deliver", "func", "$fs_web_fetch_deliver");
 }

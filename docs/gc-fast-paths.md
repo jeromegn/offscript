@@ -3,7 +3,7 @@
 Lane E2. Codegen changes in the vendored Wasmtime translator
 (`vendor/wasmtime-internal-cranelift/src/func_environ/gc.rs`, `gc/copying.rs`)
 and one in `vendor/wasmtime-environ/src/gc/copying.rs`. Stock Wasm-GC: the
-`.wasm` that Ferroscript emits is unchanged and still runs on upstream
+`.wasm` that Offscript emits is unchanged and still runs on upstream
 Wasmtime; only the machine code Wasmtime generates for it differs. The
 copying, mark-compact and generational collectors share these paths
 (`CopyingCompiler`); the DRC and null collectors are untouched.
@@ -35,7 +35,7 @@ copying, mark-compact and generational collectors share these paths
      without `translate_entity_fill`'s null check, length load and bounds
      check, and without the defensive heap-range check, which cannot fail
      for an object just allocated. Funcref arrays keep the general fill.
-   `FERROSCRIPT_FRESH_ARRAY_INIT=0` restores the checked paths.
+   `OFFSCRIPT_FRESH_ARRAY_INIT=0` restores the checked paths.
 
 3. **Dynamic array sizes checked on the slow path only.** A dynamic-length
    array's size is `len * elem_size + base_size` in 64 bits, which cannot
@@ -46,7 +46,7 @@ copying, mark-compact and generational collectors share these paths
    traps (`imul` high bits, `uadd_overflow_trap`) on every allocation. The
    traps are the same: sizes above `u32::MAX` trap `AllocationTooLarge`,
    sizes that fit but round past it fail in the libcall as before.
-   `FERROSCRIPT_WIDE_ARRAY_SIZE=0` restores `emit_array_size`.
+   `OFFSCRIPT_WIDE_ARRAY_SIZE=0` restores `emit_array_size`.
 
 4. **Fewer card marks (generational collector).**
    - A store of a value that is never a heap reference gets no card mark:
@@ -67,7 +67,7 @@ copying, mark-compact and generational collectors share these paths
      host until the next collection, and incremental marking traces objects
      allocated since its last slice at its next one. The search is bounded
      (64 blocks backwards from the store); a loop around the store counts
-     its whole block. `FERROSCRIPT_FRESH_CARD_MARKS=1` keeps every mark.
+     its whole block. `OFFSCRIPT_FRESH_CARD_MARKS=1` keeps every mark.
 
 5. **`InlineTraceInfo::decode`/`encode` are `#[inline]`.** The collectors
    (another crate) called `decode` once per traced object.
@@ -79,7 +79,7 @@ The runtime's compiled code (`runtime-v24-script` cwasm) shrinks from 11.30 to
 
 The brief proposed an inline supertype display for `ref.test`/`ref.cast`
 against non-final types (`$Object` tested on `$Array`, `$Function`, ...).
-Ferroscript's output has no non-final types: the runtime module declares
+Offscript's output has no non-final types: the runtime module declares
 974 types and no `sub`, `$Array` is not a subtype of `$Object` (they are
 unrelated final structs), and every concrete test is already the inline
 comparison `is_subtype` emits for a final target. The compiled runtime,
@@ -97,7 +97,7 @@ display's width. Left as a follow-up for when such modules matter.
 
 Test262-profile CLIs (`scripts/agent-cargo.sh build`: opt-level 2, no LTO),
 base `7372aec58` against this branch, `perf stat -e instructions:u`, median
-of 3 warm runs of `ferroscript run X.js` (linked runtime, private native-code
+of 3 warm runs of `offscript run X.js` (linked runtime, private native-code
 cache per binary and collector), the N-iteration run minus the same program
 with N = 0 (so compilation and setup cancel out), default generational
 collector, CLI default heap. Workloads: `bench/gc/*.js`, two stress programs
@@ -179,7 +179,7 @@ that keeps cold callees out of line would fix it.
   of every length to 140, strings, closures, old objects given young
   values, a large fresh array), passing with each collector.
 - `scripts/agent-cargo.sh test --lib`: 805 passed, 0 failed (60 ignored).
-  `FERROSCRIPT_JS_VARIANTS=default,unoptimized` `js_regressions`: 2,026
+  `OFFSCRIPT_JS_VARIANTS=default,unoptimized` `js_regressions`: 2,026
   passed, 0 failed. `scripts/agents.py check --path .` passes (it warns
   that `tests/gc_fast_paths.rs` adds a test binary: these are Wasm-level
   checks of the vendored Wasmtime on all three collectors, which a

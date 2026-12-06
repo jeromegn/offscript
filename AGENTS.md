@@ -42,7 +42,7 @@ Many agents may build and test on the same host; see `docs/agent-workflow.md`.
   `scripts/agent-test262.sh`. They share host-wide build and test limits.
   For speed, the latter compiles without the optional optimization passes;
   before handing back, rerun your selection once with
-  `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`.
+  `OFFSCRIPT_AGENT_TEST_OPTIMIZED=1`.
   Select test targets (`--test js_regressions`, `--lib`); never build every
   integration test, and do not change `RUSTC_WRAPPER` or `CARGO_TARGET_DIR`.
 - Never use `git stash`. Every worktree shares one stash with the user's own

@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn bigint_as_n_converts_in_order_and_truncates_fixed_width_twos_complement() {

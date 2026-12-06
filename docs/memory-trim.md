@@ -2,7 +2,7 @@
 
 Call `embedding::trim_memory` when a tab backgrounds or the host receives memory
 pressure, after a guest turn returns. It accepts the host's existing Store context
-and its Ferroscript runtime instance (the whole artifact for standalone/HTTP).
+and its Offscript runtime instance (the whole artifact for standalone/HTTP).
 A Wasm stack check rejects calls from guest imports, before changing anything;
 no call-hook installation or per-request bookkeeping is required.
 
@@ -22,7 +22,7 @@ whole unused GC pages beyond allocated extents, queued dead large-ArrayBuffer
 runs, known free eval arena regions and the arena's unused tail. Dead-buffer
 notices remain queued, marked zero-filled: the next ordinary runtime poll still
 adds them to its free list. Partial live pages and file-mapped placed data are
-skipped by the existing discard path (`wasmtime::ferroscript_file_mapped`).
+skipped by the existing discard path (`wasmtime::offscript_file_mapped`).
 External buffers' foreign memories are never discarded.
 
 Full trim first calls the existing `gc(None)`, which requests a **full**, synchronous
@@ -86,7 +86,7 @@ The latter can return the native capacity released by cache eviction. The older
 preparation-release API also invokes a glibc purge and is not called by trim.
 
 `serve --memory-details` enables the operator endpoint
-`POST /__ferroscript/diagnostics/trim?level=light|full` (default light). Each worker
+`POST /__offscript/diagnostics/trim?level=light|full` (default light). Each worker
 trims between dispatches; then the CLI purges its selected allocator on the
 blocking pool and returns worker and allocator reports. One admission permit
 bounds pending snapshots/trims, including after client timeout. Ordinary
@@ -161,7 +161,7 @@ normal cancellation/release, and C atexit hooks (including jemalloc statistics)
 still run. Perf-map entries are written directly as functions are registered.
 Load/GC/retention/direct-call diagnostics are emitted before the boundary.
 
-`FERROSCRIPT_RUN_FAST_EXIT=0` forces full teardown for leak checking and tests.
+`OFFSCRIPT_RUN_FAST_EXIT=0` forces full teardown for leak checking and tests.
 This environment variable alone never enables retention in library use: only
 the CLI's explicit non-returning `cli_process_exit::run` boundary can do so.
 `serve`, REPL, compiler commands, Store drops and all trim/release APIs in a live

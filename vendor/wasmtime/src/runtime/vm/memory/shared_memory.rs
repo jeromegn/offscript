@@ -26,9 +26,9 @@ struct SharedMemoryInner {
     memory: RwLock<LocalMemory>,
     growing: AtomicBool,
     generation: AtomicU64,
-    attachments: Mutex<Vec<Weak<crate::FerroscriptSharedCharge>>>,
+    attachments: Mutex<Vec<Weak<crate::OffscriptSharedCharge>>>,
     spot: ParkingSpot,
-    queue: OnceLock<Arc<dyn crate::FerroscriptSharedWait>>,
+    queue: OnceLock<Arc<dyn crate::OffscriptSharedWait>>,
     ty: wasmtime_environ::Memory,
     def: LongTermVMMemoryDefinition,
 }
@@ -80,37 +80,37 @@ impl SharedMemory {
         })?))
     }
 
-    pub fn ferroscript_growth_generation(&self)->u64 {self.0.generation.load(Ordering::Acquire)}
-    pub fn ferroscript_buffer_snapshot(&self)->(usize,u64) {
+    pub fn offscript_growth_generation(&self)->u64 {self.0.generation.load(Ordering::Acquire)}
+    pub fn offscript_buffer_snapshot(&self)->(usize,u64) {
         let memory=self.0.memory.read().unwrap();
         (memory.byte_size(),self.0.generation.load(Ordering::Acquire))
     }
 
-    pub fn ferroscript_attach_quota(&self,quota:Arc<crate::FerroscriptResourceQuota>)->Result<Option<Arc<crate::FerroscriptSharedCharge>>> {
-        use crate::runtime::ferroscript_quota::ResourceCharge;
+    pub fn offscript_attach_quota(&self,quota:Arc<crate::OffscriptResourceQuota>)->Result<Option<Arc<crate::OffscriptSharedCharge>>> {
+        use crate::runtime::offscript_quota::ResourceCharge;
         // Same lock order as grow: allocation, then attachment list/charges.
         let memory=self.0.memory.read().unwrap();
-        if memory.ferroscript_quota.as_ref().is_some_and(|c|c.is_for(&quota)) {return Ok(None);}
+        if memory.offscript_quota.as_ref().is_some_and(|c|c.is_for(&quota)) {return Ok(None);}
         let mut attachments=self.0.attachments.lock().unwrap();
         attachments.retain(|w|w.strong_count()!=0);
         for charge in attachments.iter().filter_map(Weak::upgrade) {
             if charge.0.lock().unwrap().is_for(&quota) {return Ok(Some(charge));}
         }
         ensure!(attachments.len()<256,"shared store attachment quota exceeded");
-        let charge=Arc::new(crate::FerroscriptSharedCharge(Mutex::new(ResourceCharge::allocate_for(quota,0,memory.byte_size())?)));
+        let charge=Arc::new(crate::OffscriptSharedCharge(Mutex::new(ResourceCharge::allocate_for(quota,0,memory.byte_size())?)));
         attachments.push(Arc::downgrade(&charge));
         Ok(Some(charge))
     }
 
-    pub fn ferroscript_set_wait_queue(&self, queue: Arc<dyn crate::FerroscriptSharedWait>) -> Result<()> {
+    pub fn offscript_set_wait_queue(&self, queue: Arc<dyn crate::OffscriptSharedWait>) -> Result<()> {
         self.0.queue.set(queue).map_err(|_| crate::format_err!("shared wait queue already installed"))
     }
 
-    pub fn ferroscript_wait_queue(&self)->Option<Arc<dyn crate::FerroscriptSharedWait>> {self.0.queue.get().cloned()}
+    pub fn offscript_wait_queue(&self)->Option<Arc<dyn crate::OffscriptSharedWait>> {self.0.queue.get().cloned()}
 
-    pub fn ferroscript_has_wait_queue(&self) -> bool { self.0.queue.get().is_some() }
+    pub fn offscript_has_wait_queue(&self) -> bool { self.0.queue.get().is_some() }
 
-    pub fn ferroscript_wait(&self, address: u64, expected: u64, wide: bool,
+    pub fn offscript_wait(&self, address: u64, expected: u64, wide: bool,
         timeout: Option<Duration>, poll: &mut dyn FnMut() -> Result<()>) -> Result<u32> {
         let width = if wide { 8 } else { 4 };
         let ptr = validate_atomic_addr(&self.0.def.0, address, width, width)?;
@@ -140,19 +140,19 @@ impl SharedMemory {
 
     /// Same as `RuntimeLinearMemory::grow`, except with `&self`.
     pub fn grow(&self, delta_pages: u64) -> Result<Option<(usize, usize)>, Error> {
-        vm::assert_ready(self.ferroscript_grow(delta_pages, None))
+        vm::assert_ready(self.offscript_grow(delta_pages, None))
     }
 
     /// A callback may re-enter the Store: never hold the memory lock while
     /// consulting its limiter. A concurrent/re-entrant grow may fail, as for
     /// any unavailable allocation. The permit is released on every exit.
-    pub async fn ferroscript_grow(&self,delta:u64,limiter:Option<&mut crate::store::StoreResourceLimiter<'_>>)->Result<Option<(usize,usize)>> {
-        self.ferroscript_grow_inner(delta,limiter,None).await
+    pub async fn offscript_grow(&self,delta:u64,limiter:Option<&mut crate::store::StoreResourceLimiter<'_>>)->Result<Option<(usize,usize)>> {
+        self.offscript_grow_inner(delta,limiter,None).await
     }
-    pub async fn ferroscript_grow_to(&self,target:usize,limiter:Option<&mut crate::store::StoreResourceLimiter<'_>>)->Result<Option<(usize,usize)>> {
-        self.ferroscript_grow_inner(0,limiter,Some(target)).await
+    pub async fn offscript_grow_to(&self,target:usize,limiter:Option<&mut crate::store::StoreResourceLimiter<'_>>)->Result<Option<(usize,usize)>> {
+        self.offscript_grow_inner(0,limiter,Some(target)).await
     }
-    async fn ferroscript_grow_inner(&self, mut delta_pages:u64,
+    async fn offscript_grow_inner(&self, mut delta_pages:u64,
         mut limiter:Option<&mut crate::store::StoreResourceLimiter<'_>>,target:Option<usize>) -> Result<Option<(usize,usize)>> {
         if delta_pages==0 && target.is_none() {
             let size=self.0.def.0.current_length.load(Ordering::SeqCst);
@@ -246,8 +246,8 @@ impl SharedMemory {
         expected: u32,
         timeout: Option<Duration>,
     ) -> Result<WaitResult, Trap> {
-        if self.ferroscript_has_wait_queue() {
-            let value=self.ferroscript_wait(addr_index,expected as u64,false,timeout,&mut ||Ok(()))
+        if self.offscript_has_wait_queue() {
+            let value=self.offscript_wait(addr_index,expected as u64,false,timeout,&mut ||Ok(()))
                 .map_err(|e|e.downcast_ref::<Trap>().copied().unwrap_or(Trap::Interrupt))?;
             return Ok(match value {0=>WaitResult::Ok,1=>WaitResult::Mismatch,_=>WaitResult::TimedOut});
         }
@@ -283,8 +283,8 @@ impl SharedMemory {
         expected: u64,
         timeout: Option<Duration>,
     ) -> Result<WaitResult, Trap> {
-        if self.ferroscript_has_wait_queue() {
-            let value=self.ferroscript_wait(addr_index,expected as u64,true,timeout,&mut ||Ok(()))
+        if self.offscript_has_wait_queue() {
+            let value=self.offscript_wait(addr_index,expected as u64,true,timeout,&mut ||Ok(()))
                 .map_err(|e|e.downcast_ref::<Trap>().copied().unwrap_or(Trap::Interrupt))?;
             return Ok(match value {0=>WaitResult::Ok,1=>WaitResult::Mismatch,_=>WaitResult::TimedOut});
         }

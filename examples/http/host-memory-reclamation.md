@@ -26,7 +26,7 @@ Two fresh-process rounds per engine/workload; 128 clients, two workers, initial 
 
 All no-op controls had zero RSS change. Guest GC/linear residency and GC collection counts were unchanged across trimming. Rust outstanding requested-byte counts were unchanged as well. Each process successfully served and validated another 256 requests plus full-body checks afterward. Across traces and trim runs, 99,765 load/warmup/resume requests were validated.
 
-The proxy result demonstrates substantial allocator-retained resident memory. In the first Ferro proxy run, glibc reported about 52.6 MiB of free arena chunks before trimming. Its logical arena size barely changed afterward while process RSS fell by 48.5 MiB: freed physical backing can be returned without giving up most virtual capacity. Free-chunk totals are not exact reclaimable RSS, since partially occupied pages, caches and metadata constrain release.
+The proxy result demonstrates substantial allocator-retained resident memory. In the first Offscript proxy run, glibc reported about 52.6 MiB of free arena chunks before trimming. Its logical arena size barely changed afterward while process RSS fell by 48.5 MiB: freed physical backing can be returned without giving up most virtual capacity. Free-chunk totals are not exact reclaimable RSS, since partially occupied pages, caches and metadata constrain release.
 
 These one-shot diagnostics did not change the production default. The subsequent
 idle-policy experiment adds opt-in `--native-heap-idle-ms 1000` to both CLIs;

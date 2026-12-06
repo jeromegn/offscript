@@ -19,14 +19,14 @@ function assert_unreached(m){throw Error(m||'unreachable');}
 function format_value(x){return String(x);}
 var self=globalThis;self.GLOBAL={isWindow(){return false}};function done(){};function assert_throws_dom(name,fn){try{fn()}catch(e){assert_equals(e.name,name);return;}throw Error("expected "+name);}
 '''
-env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(root.resolve()/'cache'))
+env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(root.resolve()/'cache'))
 for path in sorted(src.glob('*.any.js')):
  if 'idlharness' in path.name or 'tentative' in path.name or 'fetch(' in path.read_text():continue
  if args.pattern and path.name not in ['urlpattern-constructor.any.js','urlpattern-hasregexpgroups.any.js']:continue
  text=path.read_text()
  if args.pattern and 'hasregexpgroups' in path.name:text+='\n'+(src/'urlpattern-hasregexpgroups-tests.js').read_text()
  driver=root/(path.name+'.driver.js');driver.write_text(shim+'\n'+text+'\nconsole.log(JSON.stringify(__results));\n')
- r=subprocess.run(['target/test262/ferroscript','run',str(driver)],env=env,capture_output=True,text=True,timeout=180)
+ r=subprocess.run(['target/test262/offscript','run',str(driver)],env=env,capture_output=True,text=True,timeout=180)
  try:res=json.loads(r.stdout.strip().splitlines()[-1])
  except Exception:res={'passed':0,'failed':1,'error':r.stderr+r.stdout}
  res['file']=path.name;results.append(res);print(path.name,res.get('passed'),res.get('failed'),res.get('skipped'),flush=True)

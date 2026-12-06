@@ -75,7 +75,7 @@
 //! they should be merged together.
 
 use crate::Engine;
-use crate::runtime::ferroscript_quota::ResourceCharge;
+use crate::runtime::offscript_quota::ResourceCharge;
 use crate::prelude::*;
 use crate::runtime::store::StoreResourceLimiter;
 use crate::runtime::vm::vmcontext::VMMemoryDefinition;
@@ -238,8 +238,8 @@ pub enum Memory {
 }
 
 impl Memory {
-    pub fn ferroscript_growth_generation(&self) -> u64 {
-        match self { Self::Local(m) => m.ferroscript_growth_generation, Self::Shared(_) => 0 }
+    pub fn offscript_growth_generation(&self) -> u64 {
+        match self { Self::Local(m) => m.offscript_growth_generation, Self::Shared(_) => 0 }
     }
 
     /// Create a new dynamic (movable) memory instance for the specified plan.
@@ -288,7 +288,7 @@ impl Memory {
         assert!(memory.memory_image.is_none());
         memory.memory_image = Some(memory_image);
         memory.memory_may_move = false;
-        memory.ferroscript_pooled = true;
+        memory.offscript_pooled = true;
 
         Ok(if ty.shared {
             // FIXME(#4244): not supported with the pooling allocator (which
@@ -429,7 +429,7 @@ impl Memory {
             Memory::Local(mem) => mem.grow(delta_pages, limiter).await?,
             Memory::Shared(mem) => {
                 #[cfg(feature="threads")]
-                {mem.ferroscript_grow(delta_pages,limiter).await?}
+                {mem.offscript_grow(delta_pages,limiter).await?}
                 #[cfg(not(feature="threads"))]
                 {mem.grow(delta_pages)?}
             },
@@ -454,12 +454,12 @@ impl Memory {
             };
             // MADV_DONTNEED restores a file mapping's original contents. Only
             // anonymous heaps with no initialization image are eligible here
-            // (Ferroscript: and with no file range mapped into them).
+            // (Offscript: and with no file range mapped into them).
             if memory
                 .memory_image
                 .as_ref()
                 .is_some_and(|image| image.has_image())
-                || !memory.ferroscript_file_ranges.0.is_empty()
+                || !memory.offscript_file_ranges.0.is_empty()
             {
                 return Ok(0);
             }
@@ -520,14 +520,14 @@ impl Memory {
         }
     }
 
-    /// Ferroscript: see `LocalMemory::ferroscript_map_file_private`; a shared
+    /// Offscript: see `LocalMemory::offscript_map_file_private`; a shared
     /// memory never maps files.
     ///
     /// # Safety
     ///
-    /// As for `LocalMemory::ferroscript_map_file_private`.
+    /// As for `LocalMemory::offscript_map_file_private`.
     #[cfg(all(has_native_signals, has_virtual_memory, target_os = "linux", feature = "std"))]
-    pub unsafe fn ferroscript_map_file_private(
+    pub unsafe fn offscript_map_file_private(
         &mut self,
         offset: usize,
         fd: i32,
@@ -537,16 +537,16 @@ impl Memory {
         match self {
             // SAFETY: forwarded to the caller.
             Memory::Local(memory) => unsafe {
-                memory.ferroscript_map_file_private(offset, fd, file_offset, len)
+                memory.offscript_map_file_private(offset, fd, file_offset, len)
             },
             Memory::Shared(_) => Ok(Err("shared memory")),
         }
     }
 
-    /// Ferroscript: see `LocalMemory::ferroscript_file_map_damaged`.
-    pub fn ferroscript_file_map_damaged(&self) -> bool {
+    /// Offscript: see `LocalMemory::offscript_file_map_damaged`.
+    pub fn offscript_file_map_damaged(&self) -> bool {
         match self {
-            Memory::Local(memory) => memory.ferroscript_file_map_damaged(),
+            Memory::Local(memory) => memory.offscript_file_map_damaged(),
             Memory::Shared(_) => false,
         }
     }
@@ -636,15 +636,15 @@ impl Memory {
 /// example.
 pub struct LocalMemory {
     // Includes successful grow(0), whose byte length cannot reveal a change.
-    ferroscript_growth_generation: u64,
-    ferroscript_quota: Option<ResourceCharge>,
-    /// Ferroscript: registered file ranges mapped into this memory. Declared
+    offscript_growth_generation: u64,
+    offscript_quota: Option<ResourceCharge>,
+    /// Offscript: registered file ranges mapped into this memory. Declared
     /// first so it is dropped (unregistered) before `alloc` unmaps them.
-    ferroscript_file_ranges: FerroscriptFileRanges,
-    /// Ferroscript: a pooled slot is reset for reuse by `madvise`, which on a
+    offscript_file_ranges: OffscriptFileRanges,
+    /// Offscript: a pooled slot is reset for reuse by `madvise`, which on a
     /// private file mapping would bring the file back instead of zeros, so
     /// pooled memories never map files.
-    ferroscript_pooled: bool,
+    offscript_pooled: bool,
     alloc: Box<dyn RuntimeLinearMemory>,
     ty: wasmtime_environ::Memory,
     memory_may_move: bool,
@@ -697,10 +697,10 @@ impl LocalMemory {
             None => None,
         };
         Ok(LocalMemory {
-            ferroscript_growth_generation: 0,
-            ferroscript_quota: quota,
-            ferroscript_file_ranges: FerroscriptFileRanges::default(),
-            ferroscript_pooled: false,
+            offscript_growth_generation: 0,
+            offscript_quota: quota,
+            offscript_file_ranges: OffscriptFileRanges::default(),
+            offscript_pooled: false,
             ty: *ty,
             alloc,
             memory_may_move: ty.memory_may_move(memory_tunables),
@@ -729,8 +729,8 @@ impl LocalMemory {
 
         // Wasm spec: when growing by 0 pages, always return the current size.
         if delta_pages == 0 {
-            self.ferroscript_growth_generation = self.ferroscript_growth_generation.wrapping_add(1);
-            if !self.ty.shared {if let Some(charge)=&self.ferroscript_quota {charge.grew();}}
+            self.offscript_growth_generation = self.offscript_growth_generation.wrapping_add(1);
+            if !self.ty.shared {if let Some(charge)=&self.offscript_quota {charge.grew();}}
             return Ok(Some((old_byte_size, old_byte_size)));
         }
 
@@ -776,7 +776,7 @@ impl LocalMemory {
             }
         }
 
-        let growth = match &self.ferroscript_quota {
+        let growth = match &self.offscript_quota {
             Some(quota) => match quota.grow(new_byte_size) {Ok(g)=>Some(g),Err(_)=>return Ok(None)},
             None=>None,
         };
@@ -834,15 +834,15 @@ impl LocalMemory {
                 if required_to_not_move_memory {
                     assert_eq!(base_ptr_before, self.alloc.base().as_mut_ptr());
                 }
-                // Ferroscript: a moved memory copied its mapped ranges into
+                // Offscript: a moved memory copied its mapped ranges into
                 // anonymous memory; the old mappings are gone.
                 if base_ptr_before != self.alloc.base().as_mut_ptr() {
-                    self.ferroscript_file_ranges = FerroscriptFileRanges::default();
+                    self.offscript_file_ranges = OffscriptFileRanges::default();
                 }
 
-                if let Some(growth)=growth {self.ferroscript_quota.as_mut().unwrap().commit(growth);}
-                self.ferroscript_growth_generation = self.ferroscript_growth_generation.wrapping_add(1);
-            if !self.ty.shared {if let Some(charge)=&self.ferroscript_quota {charge.grew();}}
+                if let Some(growth)=growth {self.offscript_quota.as_mut().unwrap().commit(growth);}
+                self.offscript_growth_generation = self.offscript_growth_generation.wrapping_add(1);
+            if !self.ty.shared {if let Some(charge)=&self.offscript_quota {charge.grew();}}
                 Ok(Some((old_byte_size, new_byte_size)))
             }
             Err(e) => {
@@ -894,7 +894,7 @@ impl LocalMemory {
         self.memory_image.unwrap()
     }
 
-    /// Ferroscript: maps `len` bytes of `fd` from `file_offset` over this
+    /// Offscript: maps `len` bytes of `fd` from `file_offset` over this
     /// memory's bytes `offset..offset + len`, `MAP_PRIVATE | MAP_FIXED`, so
     /// the pages are read from the page cache and copied only when written.
     ///
@@ -909,18 +909,18 @@ impl LocalMemory {
     ///
     /// The file must not be modified in place while the memory lives: pages
     /// not yet copied show the file's current contents. A truncation is
-    /// survived (zero pages, counted by `ferroscript_file_map_faults`).
+    /// survived (zero pages, counted by `offscript_file_map_faults`).
     #[cfg(all(has_native_signals, has_virtual_memory, target_os = "linux", feature = "std"))]
-    pub unsafe fn ferroscript_map_file_private(
+    pub unsafe fn offscript_map_file_private(
         &mut self,
         offset: usize,
         fd: i32,
         file_offset: u64,
         len: usize,
     ) -> Result<Result<(), &'static str>> {
-        use crate::runtime::vm::sys::ferroscript_file_map as registry;
+        use crate::runtime::vm::sys::offscript_file_map as registry;
         let page = crate::runtime::vm::host_page_size();
-        if self.ferroscript_pooled {
+        if self.offscript_pooled {
             return Ok(Err("pooled memory"));
         }
         if len == 0 || offset % page != 0 || len % page != 0 || file_offset % page as u64 != 0 {
@@ -978,35 +978,35 @@ impl LocalMemory {
                 }
                 return Ok(Err("mmap failed"));
             }
-            self.ferroscript_file_ranges.0.push(slot);
+            self.offscript_file_ranges.0.push(slot);
         }
         Ok(Ok(()))
     }
 
-    /// Ferroscript: whether a page of a file range mapped into this memory
+    /// Offscript: whether a page of a file range mapped into this memory
     /// faulted beyond its file's end and now reads as zeros.
-    pub fn ferroscript_file_map_damaged(&self) -> bool {
+    pub fn offscript_file_map_damaged(&self) -> bool {
         #[cfg(all(has_native_signals, has_virtual_memory, target_os = "linux", feature = "std"))]
         return self
-            .ferroscript_file_ranges
+            .offscript_file_ranges
             .0
             .iter()
-            .any(|&slot| crate::runtime::vm::sys::ferroscript_file_map::damaged(slot));
+            .any(|&slot| crate::runtime::vm::sys::offscript_file_map::damaged(slot));
         #[allow(unreachable_code)]
         false
     }
 }
 
-/// Ferroscript: registry slots of a memory's file-mapped ranges, released
+/// Offscript: registry slots of a memory's file-mapped ranges, released
 /// with the memory.
 #[derive(Default)]
-struct FerroscriptFileRanges(Vec<usize>);
+struct OffscriptFileRanges(Vec<usize>);
 
-impl Drop for FerroscriptFileRanges {
+impl Drop for OffscriptFileRanges {
     fn drop(&mut self) {
         #[cfg(all(has_native_signals, has_virtual_memory, target_os = "linux", feature = "std"))]
         for &slot in &self.0 {
-            crate::runtime::vm::sys::ferroscript_file_map::unregister(slot);
+            crate::runtime::vm::sys::offscript_file_map::unregister(slot);
         }
     }
 }

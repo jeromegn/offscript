@@ -48,7 +48,7 @@ See the implementation notes for [native metadata and startup](lazy-warm-native-
 [imports](lazy-warm-imports-20261101.md), and
 [canonical names](lazy-warm-names-20261101.md).
 
-Ferro remains eager by default. The measured lazy mode is explicitly requested;
+Offscript remains eager by default. The measured lazy mode is explicitly requested;
 Full bootstrap, the existing quick body tier and 64 KiB batches are unchanged.
 No eager-profile training is introduced.
 
@@ -118,15 +118,15 @@ isolated compiler peak, JS heap measurement or steady-runtime memory result.
 ## Same-window stock QuickJS-ng comparison
 
 This separate five-process-per-cell comparison uses the same v3 inputs and
-final Ferro release against standard, unpatched QuickJS-ng 0.16.2: source tree
+final Offscript release against standard, unpatched QuickJS-ng 0.16.2: source tree
 `be7aaa16bbe96f785db3d92980817d71594343e0`, binary SHA256
 `fdad083813a5c57dacc58f4ec3e82daeec8d3a5619965b5bb508e2dc2f7ef3be`.
-NG runs `--script` and parses/compiles source per fresh process. Ferro loads
+NG runs `--script` and parses/compiles source per fresh process. Offscript loads
 learned native artifacts. No persistent NG bytecode artifact is loaded by this
 control, so it does not establish an advantage over the separately preserved
 known-bytecode control or compare first-ever compilation costs.
 
-| Case | Ferro eager instructions | Ferro lazy | Stock NG | Lazy/NG instruction ratio | Lazy / NG peak MiB |
+| Case | Offscript eager instructions | Offscript lazy | Stock NG | Lazy/NG instruction ratio | Lazy / NG peak MiB |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Network | 47.626 M | 48.942 M | 22.168 M | 2.208× | 25.484 / 3.953 |
 | Base | 265.623 M | 275.580 M | 1.909502 G | 0.144× | 64.121 / 35.004 |
@@ -181,7 +181,7 @@ physical reflink storage, write traffic or resident pages.
 
 The [published evidence manifest](https://github.com/jeromegn/ferro/blob/736311619d94c3303065fb084d4d37f46c12b001/lazy-warm-fix-20261101-v1-manifest.json)
 indexes the source bundle and archived evidence with per-member digests.
-Artifact IDs below are paths relative to `$FERROSCRIPT_AGENT_ROOT` after restore;
+Artifact IDs below are paths relative to `$OFFSCRIPT_AGENT_ROOT` after restore;
 they do not depend on a developer's absolute checkout path.
 
 | Evidence | Artifact ID |

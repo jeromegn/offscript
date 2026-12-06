@@ -20,13 +20,13 @@ use wasmtime_environ::{
     WasmRefType, WasmResult, WasmStorageType, WasmValType, copying::CopyingTypeLayouts,
 };
 
-/// Ferroscript: whether a dynamic-length array's size is computed in 64 bits
+/// Offscript: whether a dynamic-length array's size is computed in 64 bits
 /// and checked only on the allocation's slow path (`emit_inline_alloc`);
-/// `FERROSCRIPT_WIDE_ARRAY_SIZE=0` restores the two overflow traps of
+/// `OFFSCRIPT_WIDE_ARRAY_SIZE=0` restores the two overflow traps of
 /// `emit_array_size`, for measurement.
-fn ferroscript_wide_array_size() -> bool {
+fn offscript_wide_array_size() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("FERROSCRIPT_WIDE_ARRAY_SIZE").as_deref() != Ok("0"))
+    *ON.get_or_init(|| std::env::var("OFFSCRIPT_WIDE_ARRAY_SIZE").as_deref() != Ok("0"))
 }
 
 #[derive(Default)]
@@ -72,7 +72,7 @@ impl CopyingCompiler {
 
     /// Store the new bump pointer into the given `*mut VMCopyingHeapData`.
     ///
-    /// Ferroscript: `end_of_object` is the `i64` end that the capacity check
+    /// Offscript: `end_of_object` is the `i64` end that the capacity check
     /// compared, stored as its low 32 bits (it fits: it is at most the active
     /// space's end). On x64 that stores the register's low half directly; an
     /// `ireduce` would be folded into a second, 32-bit, addition.
@@ -113,7 +113,7 @@ impl CopyingCompiler {
     /// Emit inline bump allocation, falling back to `gc_alloc_raw` on failure.
     ///
     /// `size` must be an `i32` value >= `size_of(VMCopyingHeader)`.
-    /// Ferroscript: or an `i64` below 2^63 that may exceed `u32::MAX`, which
+    /// Offscript: or an `i64` below 2^63 that may exceed `u32::MAX`, which
     /// then traps with `TRAP_ALLOCATION_TOO_LARGE` on the slow path (the fast
     /// path's bump-region check fails for any such size).
     ///
@@ -147,7 +147,7 @@ impl CopyingCompiler {
         let ptr_to_heap_data = Self::load_vmcopying_heap_data_ptr(func_env, builder);
         let (bump_ptr, active_space_end) =
             Self::load_bump_state(func_env, builder, ptr_to_heap_data);
-        // Ferroscript: a constant size (every struct, and an array of constant
+        // Offscript: a constant size (every struct, and an array of constant
         // length) is aligned here, and its header's object size is stored as
         // a 32-bit immediate rather than through an `i64` constant (which x64
         // materializes in a register first).
@@ -267,7 +267,7 @@ impl CopyingCompiler {
         let ptr_to_object = builder.append_block_param(merge_block, pointer_type);
         builder.seal_block(merge_block);
         builder.declare_value_needs_stack_map(gc_ref);
-        // Ferroscript: stores into the new object before the next safepoint
+        // Offscript: stores into the new object before the next safepoint
         // need no card mark (`gc::elide_fresh_card_marks`).
         if func_env.tunables.collector == Some(Collector::Generational) {
             func_env.stacks.array_lengths.record_fresh(gc_ref, merge_block);
@@ -314,7 +314,7 @@ impl GcCompiler for CopyingCompiler {
 
         // First, compute the array's total size.
         //
-        // Ferroscript: for a constant length, at compile time. Otherwise as
+        // Offscript: for a constant length, at compile time. Otherwise as
         // an `i64`, which cannot overflow (`u32::MAX * 16 + base_size`):
         // `emit_inline_alloc` checks that it fits in the bump region (so in
         // 32 bits) on its fast path, and only its slow path traps on a size
@@ -324,7 +324,7 @@ impl GcCompiler for CopyingCompiler {
             .and_then(|len| array_layout.size_for_len(len));
         let size = match constant_size {
             Some(size) => builder.ins().iconst(ir::types::I32, i64::from(size)),
-            None if ferroscript_wide_array_size() => {
+            None if offscript_wide_array_size() => {
                 let len_64 = builder.ins().uextend(ir::types::I64, len);
                 let elems_size = builder
                     .ins()
@@ -348,7 +348,7 @@ impl GcCompiler for CopyingCompiler {
         let len_addr = builder.ins().iadd_imm_s(object_addr, i64::from(len_offset));
         let flags = func_env.gc_memflags(&mut builder.func, GcAccess::ArrayLength);
         builder.ins().store(flags, len, len_addr, 0);
-        if array_layout.ferroscript_wrapper {
+        if array_layout.offscript_wrapper {
             let zero=builder.ins().iconst(ir::types::I32,0);
             let flags=func_env.gc_memflags(&mut builder.func,GcAccess::ExnPayload {exn_ty:interned_type_index,field:u32::MAX});
             builder.ins().store(flags,zero,object_addr,16);

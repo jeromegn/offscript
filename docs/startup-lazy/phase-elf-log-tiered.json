@@ -140,7 +140,7 @@
       6
      ],
      [
-      "<wasmtime::runtime::linker::Linker<ferroscript::host::Host>>::_instantiate_pre",
+      "<wasmtime::runtime::linker::Linker<offscript::host::Host>>::_instantiate_pre",
       2
      ],
      [

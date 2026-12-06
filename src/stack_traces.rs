@@ -1,7 +1,7 @@
 //! The host half of `Error.prototype.stack` (docs/error-stack.md).
 //!
 //! A program that creates an error asks the host for its stack through the
-//! `ferroscript:js` import `stack_capture`: the host walks the Wasm stack with
+//! `offscript:js` import `stack_capture`: the host walks the Wasm stack with
 //! a walk bounded by the number of frames asked for, and recognises
 //!
 //! - native frames of source-defined functions by the ending of their Wasm
@@ -245,9 +245,9 @@ fn for_sites(table: &str, mut visit: impl FnMut(i64, i64, i64) -> bool) {
 }
 
 /// The identity of script `index` in a module's name
-/// (`ferroscript:<hash>.<length>+<hash>.<length>`).
+/// (`offscript:<hash>.<length>+<hash>.<length>`).
 fn module_script(module_name: &str, index: usize) -> Option<(u64, u32)> {
-    let list = module_name.strip_prefix("ferroscript:")?;
+    let list = module_name.strip_prefix("offscript:")?;
     let (hash, length) = list.split('+').nth(index)?.split_once('.')?;
     Some((u64::from_str_radix(hash, 16).ok()?, length.parse().ok()?))
 }
@@ -557,7 +557,7 @@ fn capture<T: crate::embedding::Host>(
         (hash ^ u64::from(length) << 32 ^ u64::from(start)).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1
     });
     let key = (chain, limit as u64, skipped);
-    if let Some(&handle) = caller.data().ferroscript().stacks.chains.get(&key) {
+    if let Some(&handle) = caller.data().offscript().stacks.chains.get(&key) {
         return Ok(handle);
     }
 
@@ -587,18 +587,18 @@ fn capture<T: crate::embedding::Host>(
         list.len() == limit
     };
     for &pc in pcs {
-        let known = caller.data().ferroscript().stacks.pcs.get(&pc).copied();
+        let known = caller.data().offscript().stacks.pcs.get(&pc).copied();
         let learnt = match known {
             Some(learnt) => learnt,
             None => {
                 let names = frame_names(&caller, pc);
-                caller.data_mut().ferroscript_mut().stacks.learn(pc, names)
+                caller.data_mut().offscript_mut().stacks.learn(pc, names)
             }
         };
         // A frame of a function inlined at this call, before the frame of
         // the function that holds the code.
         if learnt.inlined != NOT_JAVASCRIPT && learnt.inlined != learnt.id {
-            let entry = &caller.data().ferroscript().stacks.entries[learnt.inlined as usize];
+            let entry = &caller.data().offscript().stacks.entries[learnt.inlined as usize];
             let key = (entry.identity, entry.start);
             if take(u64::from(learnt.inlined) | u64::from(learnt.inlined_site) << 32, key, &mut list) {
                 break;
@@ -621,7 +621,7 @@ fn capture<T: crate::embedding::Host>(
                 let data = memory.data(&caller);
                 let Some((identity, start)) = read_descriptor(data, descriptor) else { continue };
                 let site = interpreted_site(data, record, call);
-                let id = caller.data_mut().ferroscript_mut().stacks.entry(identity, start, "");
+                let id = caller.data_mut().offscript_mut().stacks.entry(identity, start, "");
                 ((identity, start), u64::from(id) | u64::from(site) << 32)
             }
             id => {
@@ -630,7 +630,7 @@ fn capture<T: crate::embedding::Host>(
                 if same_call {
                     continue;
                 }
-                let entry = &caller.data().ferroscript().stacks.entries[id as usize];
+                let entry = &caller.data().offscript().stacks.entries[id as usize];
                 ((entry.identity, entry.start), u64::from(id) | u64::from(learnt.site) << 32)
             }
         };
@@ -642,13 +642,13 @@ fn capture<T: crate::embedding::Host>(
     if skipping {
         list = all;
     }
-    let stacks = &mut caller.data_mut().ferroscript_mut().stacks;
+    let stacks = &mut caller.data_mut().offscript_mut().stacks;
     for &item in &list {
         if item >> 32 != 0 && stacks.entries.get(item as u32 as usize).is_some_and(|entry| entry.transient) {
             stacks.frame_line(item);
         }
     }
-    let stacks = &mut caller.data_mut().ferroscript_mut().stacks;
+    let stacks = &mut caller.data_mut().offscript_mut().stacks;
     let handle = if list.is_empty() { -1 } else { stacks.handle(list) };
     // Forgetting which stacks were seen costs only lookups; handles stay good.
     if stacks.chains.len() >= MAX_LISTS {
@@ -674,7 +674,7 @@ fn format<T: crate::embedding::Host>(
     };
     let mut units: Vec<u16> = Vec::new();
     {
-        let stacks = &mut caller.data_mut().ferroscript_mut().stacks;
+        let stacks = &mut caller.data_mut().offscript_mut().stacks;
         let Some(index) = stacks.list_index(handle) else { return Ok(0) };
         let items = stacks.lists[index].clone();
         for item in items.iter() {
@@ -702,16 +702,16 @@ fn format<T: crate::embedding::Host>(
 /// Provide the `stack_capture` and `stack_format` imports to every guest
 /// linked here.
 pub(crate) fn link<T: crate::embedding::Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
-    linker.func_wrap("ferroscript:js", "stack_capture", capture::<T>)?;
-    linker.func_wrap("ferroscript:js", "stack_format", format::<T>)?;
+    linker.func_wrap("offscript:js", "stack_capture", capture::<T>)?;
+    linker.func_wrap("offscript:js", "stack_format", format::<T>)?;
     Ok(())
 }
 
 /// The imports for a standalone artifact: no frames, so errors show their
 /// header only.
 pub(crate) fn link_without_frames<T: crate::embedding::Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
-    linker.func_wrap("ferroscript:js", "stack_capture", |_: i32, _: i32, _: i32, _: i32| -> i32 { -1 })?;
-    linker.func_wrap("ferroscript:js", "stack_format", |_: i32, _: i32, _: i32| -> i32 { 0 })?;
+    linker.func_wrap("offscript:js", "stack_capture", |_: i32, _: i32, _: i32, _: i32| -> i32 { -1 })?;
+    linker.func_wrap("offscript:js", "stack_format", |_: i32, _: i32, _: i32| -> i32 { 0 })?;
     Ok(())
 }
 
@@ -791,7 +791,7 @@ mod tests {
 
     #[test]
     fn module_names_list_their_scripts() {
-        let name = "ferroscript:00000000000000ff.10+0000000000000001.2";
+        let name = "offscript:00000000000000ff.10+0000000000000001.2";
         assert_eq!(module_script(name, 0), Some((255, 10)));
         assert_eq!(module_script(name, 1), Some((1, 2)));
         assert_eq!(module_script(name, 2), None);

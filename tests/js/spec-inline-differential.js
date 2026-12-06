@@ -8,7 +8,7 @@
 // Each direct caller is warmed so spec_inline triggers, then compared against
 // a non-inlined try/finally oracle on result (Object.is), thrown error name &
 // message, and side-effect counters, plus a full FNV-1a digest for
-// FERROSCRIPT_SPEC_INLINE=1 vs FERROSCRIPT_SPEC_INLINE=0 verification.
+// OFFSCRIPT_SPEC_INLINE=1 vs OFFSCRIPT_SPEC_INLINE=0 verification.
 
 var valueOfHits = 0;
 var getterHits = 0;

@@ -387,7 +387,7 @@ pub trait MachInst: Clone + Debug {
     /// Is this a safepoint?
     fn is_safepoint(&self) -> bool;
 
-    /// Ferroscript: for a call in a cold block, the registers its callee may
+    /// Offscript: for a call in a cold block, the registers its callee may
     /// clobber that the register allocator was not told about
     /// (`CallInfo::cold_saves`); emission saves the live ones around it.
     /// Empty for every other instruction.

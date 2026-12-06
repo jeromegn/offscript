@@ -1,4 +1,4 @@
-//! Conservative, bounded non-collecting call graphs for Ferroscript.
+//! Conservative, bounded non-collecting call graphs for Offscript.
 //!
 //! Import annotations are *requirements*, checked against the actual linked
 //! function before instantiation. They are not trusted assertions about host
@@ -12,7 +12,7 @@ use wasmparser::{Operator as O, Parser, Payload, TypeRef};
 const MAX_WORK: usize = 1024;
 
 /// Custom section: packed little-endian u32 function-import indices.
-pub const NON_COLLECTING_IMPORTS: &str = "ferroscript.non-collecting-imports.v1";
+pub const NON_COLLECTING_IMPORTS: &str = "offscript.non-collecting-imports.v1";
 
 fn simple(op: &O<'_>) -> bool {
     // All MVP arithmetic, loads/stores and structured forward branches are

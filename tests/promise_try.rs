@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn promise_try_forwards_arguments_and_resolves_with_the_receiver_constructor() {

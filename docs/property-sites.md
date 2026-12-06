@@ -95,8 +95,8 @@ What remains, by kind:
 ## Script units
 
 `lookups::read_sites` ran only in `backend::finish_with_partition`, so whole
-modules (the perf gate's Zoo drivers, `ferroscript compile`) had site cells
-and script units did not: `ferroscript run script.js`, page scripts, linked
+modules (the perf gate's Zoo drivers, `offscript compile`) had site cells
+and script units did not: `offscript run script.js`, page scripts, linked
 script units and eval code all called `fs_read_named_property`,
 `fs_get_call_property` and `set_property_value`, which use the shared
 512-entry slot cache, and every inherited read walked the prototype chain.

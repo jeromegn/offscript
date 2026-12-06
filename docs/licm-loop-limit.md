@@ -4,7 +4,7 @@ Cranelift's mid-end hoists a loop-invariant pure value to the block ahead of
 its loop. The value is then live across the whole loop. The vendored
 elaborator (`vendor/cranelift-codegen/src/egraph/elaborate.rs`) no longer
 hoists anything out of a loop of more than 1,024 blocks
-(`FERROSCRIPT_LICM_MAX_LOOP_BLOCKS`; 0 removes the limit). Values still
+(`OFFSCRIPT_LICM_MAX_LOOP_BLOCKS`; 0 removes the limit). Values still
 leave the smaller loops nested inside such a loop.
 
 ## The case that showed it
@@ -24,7 +24,7 @@ ahead of the loop: 2,037 additions and 878 loads, each live across more than
 a quarter of the function's blocks, against none in the program unit. With
 the limit the tier-up unit compiles in **0.40 s**.
 
-`FERROSCRIPT_SLOW_COMPILE_MS=N` (with `FERROSCRIPT_SLOW_COMPILE_DIR`) reports
+`OFFSCRIPT_SLOW_COMPILE_MS=N` (with `OFFSCRIPT_SLOW_COMPILE_DIR`) reports
 each function whose compile takes at least N ms and writes its optimized
 CLIF; it is how the function was found.
 

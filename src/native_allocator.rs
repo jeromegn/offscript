@@ -1,4 +1,4 @@
-//! Native allocation backend used by the Ferroscript executables.
+//! Native allocation backend used by the Offscript executables.
 //! The library leaves global allocator selection to its embedding application.
 
 /// Configure glibc for phase reuse during source-cold preparation. This favors
@@ -14,7 +14,7 @@
 /// # Safety
 ///
 /// Call during single-threaded process startup, before spawning any threads.
-/// glibc documents mallopt as MT-Unsafe; serializing Ferroscript initializers
+/// glibc documents mallopt as MT-Unsafe; serializing Offscript initializers
 /// cannot protect unrelated host allocations or allocator-policy changes.
 pub unsafe fn configure_system_allocator_for_preparation() -> bool {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]

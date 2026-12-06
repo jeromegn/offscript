@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Turn a FERROSCRIPT_PROBE_FUNCTIONS run into a FERROSCRIPT_LAZY_EAGER list.
+"""Turn a OFFSCRIPT_PROBE_FUNCTIONS run into a OFFSCRIPT_LAZY_EAGER list.
 
-    FERROSCRIPT_PROBE_FUNCTIONS=probe.table ferroscript run script.js > probe.out
+    OFFSCRIPT_PROBE_FUNCTIONS=probe.table offscript run script.js > probe.out
     scripts/lazy-eager-list.py probe.table probe.out > eager.txt
-    FERROSCRIPT_LAZY_EAGER=eager.txt ferroscript run --lazy script.js
+    OFFSCRIPT_LAZY_EAGER=eager.txt offscript run --lazy script.js
 
 The table has one line per function (`id script line column end-line
 end-column`); the run prints `probe <id>` the first time a function runs.

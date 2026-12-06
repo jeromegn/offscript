@@ -3,13 +3,13 @@
 ## Symptom
 
 TypeScript 5.9.3's `lib/typescript.js` (9.1 MB) did not compile as a
-runtime-linked unit, which `ferroscript run FILE` uses by default:
+runtime-linked unit, which `offscript run FILE` uses by default:
 
-    ferroscript compile typescript.js --link runtime -o out.wasm
+    offscript compile typescript.js --link runtime -o out.wasm
     error: external multi-value block requires a preassigned type at byte offset 0
 
 The same file compiled whole, but only because that failure was hidden:
-with `FERROSCRIPT_ENCODE_DEBUG=1` the whole-module compile, and every build
+with `OFFSCRIPT_ENCODE_DEBUG=1` the whole-module compile, and every build
 of the shared runtime, printed
 `encoding through text: external multi-value block requires a preassigned type`
 and fell back to printing and parsing WAT.
@@ -82,7 +82,7 @@ Instructions (`perf stat -e instructions:u`, CPU 14, 8 iterations minus 0):
 
 | engine | N=8 | N=0 | N − 0 |
 |---|---|---|---|
-| ferroscript (unit) | 8.198e9 | 0.276e9 | 7.921e9 |
+| offscript (unit) | 8.198e9 | 0.276e9 | 7.921e9 |
 | node --jitless | 9.030e9 | 1.059–1.081e9 | 7.95–7.97e9 |
 | QuickJS-ng | 21.991e9 | 6.326e9 | 15.664e9 |
 

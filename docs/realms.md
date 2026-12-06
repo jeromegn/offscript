@@ -168,7 +168,7 @@ The foreign `Object.getPrototypeOf` loop from the realm-policy study took **4,91
 
 The three small loops ran 32,768 iterations; their loop control took 10.2 instructions on both builds. The modified chain costs about **1,242 extra instructions per stringify** in this fixture because the writer checks it again. Reusing that answer would require watching every additional mutable map whose absence contributed to it. The three application/benchmark digests matched. These instruction counts exclude linking.
 
-All 928 JavaScript regressions, 729 library tests and 29 CLI tests passed. The encoded interpreter corpus passed all 1,856 cases at both thresholds (133,202 entries and 10,016 compilations at two; 26,872,695 entries and zero compilations at infinity). The agent-worktree check passed. The gate against `main-d7e54c62-ferroscript` passed 54/54 comparisons.
+All 928 JavaScript regressions, 729 library tests and 29 CLI tests passed. The encoded interpreter corpus passed all 1,856 cases at both thresholds (133,202 entries and 10,016 compilations at two; 26,872,695 entries and zero compilations at infinity). The agent-worktree check passed. The gate against `main-d7e54c62-offscript` passed 54/54 comparisons.
 
 No history-free run produced the reported `ReferenceError: completed`. Both tiers also passed the defaults-copy churn on the unmodified merge. The confirmed failures above establish independent cache faults. They do not establish what went wrong during the embedder's history-adopted run.
 

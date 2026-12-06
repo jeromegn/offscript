@@ -3,7 +3,7 @@
 Lane: builtin-fast-paths. Branch `agent/builtin-fast-paths`, on trunk
 `741bf41b`. It follows docs/builtin-calls.md ("What is left"). Every number
 is user-space instructions (`perf stat -e instructions:u`), release builds
-(`scripts/cargo.sh build --release`), unit mode (`ferroscript run x.js`, a
+(`scripts/cargo.sh build --release`), unit mode (`offscript run x.js`, a
 cached unit, as Bowser runs page scripts). Per-operation rows are
 instructions per iteration of `for (...) { BODY }` inside a function, minus
 the empty loop `t = i` (56 on trunk, 36 here: see "Unit-local helpers");
@@ -203,7 +203,7 @@ its `.stdout`, Node's output).
 
 ## Allocation
 
-Bytes the collector reclaimed (`FERROSCRIPT_TIMINGS=1`, N iterations minus
+Bytes the collector reclaimed (`OFFSCRIPT_TIMINGS=1`, N iterations minus
 zero, the same scripts as `bench.py`), and the collections, trunk and branch:
 
 | Workload | Trunk | Branch | Change |

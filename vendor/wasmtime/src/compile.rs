@@ -71,8 +71,8 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
     T,
     Option<(CompiledModuleInfo, CompiledFunctionsTable, ModuleTypes)>,
 )> {
-    // Ferroscript: `CodeBuilder::ferroscript_quick`.
-    ensure!(!author_gc || (code_limit.is_some() && matches!(engine.get_collector(), Some(crate::Collector::Copying | crate::Collector::MarkCompact | crate::Collector::Generational)) && wasmtime_environ::copying::HEADER_SIZE==12 && wasmtime_environ::copying::ALIGN==8),"author GC requires bounded compilation with Ferroscript's tracing collectors");
+    // Offscript: `CodeBuilder::offscript_quick`.
+    ensure!(!author_gc || (code_limit.is_some() && matches!(engine.get_collector(), Some(crate::Collector::Copying | crate::Collector::MarkCompact | crate::Collector::Generational)) && wasmtime_environ::copying::HEADER_SIZE==12 && wasmtime_environ::copying::ALIGN==8),"author GC requires bounded compilation with Offscript's tracing collectors");
     #[cfg(feature = "stack-switching")]
     if owned_continuations { validate_owned_adapter(wasm)?; }
     // The public limit setter may follow the private opt-in. It can lower
@@ -82,7 +82,7 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
         let (function, module) = code_limit.context("private continuations require bounded compilation")?;
         Some((function.min(256 << 10), module.min(1 << 20)))
     } else { code_limit };
-    let quick = quick && engine.ferroscript_has_quick_compiler();
+    let quick = quick && engine.offscript_has_quick_compiler();
     #[cfg(feature = "stack-switching")]
     let compiler = if owned_continuations {
         ensure!(code_limit.is_some(), "private continuations require bounded compilation");
@@ -90,11 +90,11 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
     } else { engine.try_compiler_for(quick)? };
     #[cfg(not(feature = "stack-switching"))]
     let compiler = engine.try_compiler_for(quick)?;
-    ensure!(code_limit.is_none() || compiler.supports_ferroscript_code_limits(),"compiler does not support bounded native code emission");
+    ensure!(code_limit.is_none() || compiler.supports_offscript_code_limits(),"compiler does not support bounded native code emission");
     let tunables = engine.tunables();
 
     #[cfg(feature = "cranelift-timing")]
-    let timings = std::env::var_os("FERROSCRIPT_WASM_PHASES")
+    let timings = std::env::var_os("OFFSCRIPT_WASM_PHASES")
         .map(|_| std::time::Instant::now());
     // First a `ModuleEnvironment` is created which records type information
     // about the wasm module. This is where the WebAssembly is parsed and
@@ -115,11 +115,11 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
     )
     .translate(parser, wasm)
     .context("failed to parse WebAssembly module")?;
-    types.ferroscript_author_gc(author_gc);
+    types.offscript_author_gc(author_gc);
     // Infer effects on the parsed core module; ordinary function validation
     // must still succeed before exposing it. Instrumented code and DRC's reentrant
     // drop barriers do not satisfy the operator-level proof.
-    if compiler.supports_non_collecting_calls() && tunables.ferroscript_non_collecting_calls && !tunables.consume_fuel && !tunables.debug_guest && !engine.config().wmemcheck
+    if compiler.supports_non_collecting_calls() && tunables.offscript_non_collecting_calls && !tunables.consume_fuel && !tunables.debug_guest && !engine.config().wmemcheck
         && matches!(tunables.collector, Some(wasmtime_environ::Collector::Copying | wasmtime_environ::Collector::MarkCompact | wasmtime_environ::Collector::Generational))
     {
         let effects = wasmtime_environ::non_collecting_functions(wasm)?;
@@ -127,7 +127,7 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
             function.non_collecting = effects.get(index.as_u32() as usize).copied().unwrap_or(false);
         }
     }
-    // Ferroscript shared adapters snapshot an internal dispatch channel on
+    // Offscript shared adapters snapshot an internal dispatch channel on
     // entry. StoreHookState prevents epoch/call hooks from reentering or
     // collecting. Guest-debug hooks and unproven collector prologues cannot
     // honor that ABI; the source compiler can use ordinary unshared entries.
@@ -136,8 +136,8 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
         parser.set_features(wasmparser::WasmFeatures::all());
         for payload in parser.parse_all(wasm) {
             if let wasmparser::Payload::CustomSection(section) = payload? {
-                if section.name() == "ferroscript.non-reentrant-entries.v1" {
-                    bail!("configuration cannot honor the Ferroscript non-reentrant entry ABI; disable scalar call-argument optimization");
+                if section.name() == "offscript.non-reentrant-entries.v1" {
+                    bail!("configuration cannot honor the Offscript non-reentrant entry ABI; disable scalar call-argument optimization");
                 }
             }
         }
@@ -219,7 +219,7 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
 #[cfg(feature = "cranelift-timing")]
 fn wasm_phase(started: Option<std::time::Instant>, name: &str) -> Option<std::time::Instant> {
     started.map(|start| {
-        eprintln!("ferroscript-wasm-phase {name} ns={}", start.elapsed().as_nanos());
+        eprintln!("offscript-wasm-phase {name} ns={}", start.elapsed().as_nanos());
         std::time::Instant::now()
     })
 }
@@ -371,7 +371,7 @@ struct CompileOutput<'a> {
     // Only present when `self.key` is a `FuncKey::DefinedWasmFunction(..)`.
     func_body: Option<wasmparser::FunctionBody<'a>>,
 
-    // Ferroscript: what translating the function again needs (with
+    // Offscript: what translating the function again needs (with
     // `func_body` and `translation`), for a `FuncKey::DefinedWasmFunction`.
     validator: Option<wasmparser::FuncToValidate<wasmparser::ValidatorResources>>,
 }
@@ -589,7 +589,7 @@ impl<'a> CompileInputs<'a> {
         pretranslation_cache: bool,
     ) {
         for (module, translation, functions) in translations {
-            // Ferroscript: see `Config::ferroscript_host_entries_for_exports_only`.
+            // Offscript: see `Config::offscript_host_entries_for_exports_only`.
             let exported: Option<HashSet<FuncIndex>> = host_entries_for_exports_only.then(|| {
                 translation
                     .module
@@ -757,7 +757,7 @@ the use case.
         let charge=|compiled:&CompileOutput<'_>|->Result<()> {
             if let Some((per_function,total))=code_limit {
                 #[cfg(feature="cranelift")]
-                let bytes=wasmtime_cranelift::ferroscript_function_code_size(&*compiled.function.code).context("bounded compilation requires Cranelift")?;
+                let bytes=wasmtime_cranelift::offscript_function_code_size(&*compiled.function.code).context("bounded compilation requires Cranelift")?;
                 #[cfg(not(feature="cranelift"))]
                 let bytes={bail!("bounded compilation requires Cranelift");0usize};
                 ensure!(bytes<=per_function,"WebAssembly function native code limit exceeded");
@@ -778,7 +778,7 @@ the use case.
             if let Some((per_function,total))=code_limit {
                 ensure!(used.load(std::sync::atomic::Ordering::Relaxed)<=total,"WebAssembly native code limit exceeded");
                 #[cfg(feature="cranelift")]
-                {return wasmtime_cranelift::ferroscript_with_code_limit(per_function,work);}
+                {return wasmtime_cranelift::offscript_with_code_limit(per_function,work);}
                 #[cfg(not(feature="cranelift"))]
                 {let _=per_function;bail!("bounded compilation requires Cranelift");}
             }
@@ -863,7 +863,7 @@ the use case.
         inlining_compiler: &dyn InliningCompiler,
         types: &ModuleTypesBuilder,
     ) -> Result<Vec<CompileOutput<'a>>, Error> {
-        // Ferroscript: every function's IR waits here for the call graph, so
+        // Offscript: every function's IR waits here for the call graph, so
         // compiling a large module took far more memory than compiling its
         // functions one at a time (a 12 MB code section peaked at 10.7 GiB
         // instead of 1.3 GiB). Two things kept memory alive:
@@ -1025,7 +1025,7 @@ the use case.
                     log::trace!("processing inlining for {:?}", output.key);
                     debug_assert!(is_inlining_function(output.key));
 
-                    // Ferroscript: translate a dropped function again.
+                    // Offscript: translate a dropped function again.
                     if output.function.code.is::<Dropped>() {
                         let data = FunctionBodyData {
                             body: output.func_body.clone().unwrap(),
@@ -1047,7 +1047,7 @@ the use case.
                     inlining_compiler.inline(caller, &mut |callee_key: FuncKey| {
                         log::trace!("  --> considering call to {callee_key:?}");
                         let callee_output_index: OutputIndex = key_to_output[&callee_key];
-                        // Ferroscript: a finished or dropped function is too
+                        // Offscript: a finished or dropped function is too
                         // large to inline, which `should_inline` would also
                         // decide.
                         if finished[callee_output_index] || dropped[callee_output_index] {
@@ -1087,7 +1087,7 @@ the use case.
                         }
                     })?;
 
-                    // Ferroscript: no later caller can inline a function
+                    // Offscript: no later caller can inline a function
                     // larger than the callee ceiling, so finish it now
                     // rather than keeping its IR to the end.
                     if inlining_compiler.size(&output.function) > INLINING_CALLEE_CEILING {
@@ -1247,13 +1247,13 @@ the use case.
             return true;
         }
 
-        // Ferroscript: a combined caller/callee budget alone can duplicate
+        // Offscript: a combined caller/callee budget alone can duplicate
         // large helpers into many small callers. Keep those helpers shared,
         // while preserving small-callee inlining and the existing total budget.
         // This also bounds expansion through nested helper calls.
         let ceiling = {
             static CEILING: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-            *CEILING.get_or_init(|| std::env::var("FERROSCRIPT_INLINE_CEILING").ok()
+            *CEILING.get_or_init(|| std::env::var("OFFSCRIPT_INLINE_CEILING").ok()
                 .and_then(|value| value.parse().ok()).unwrap_or(INLINING_CALLEE_CEILING))
         };
         let inline = callee_size <= ceiling;
@@ -1262,13 +1262,13 @@ the use case.
     }
 }
 
-/// Ferroscript: the largest callee `should_inline` accepts.
+/// Offscript: the largest callee `should_inline` accepts.
 const INLINING_CALLEE_CEILING: u32 = 250;
 
-/// Ferroscript: the code of a function whose IR waits to be translated again.
+/// Offscript: the code of a function whose IR waits to be translated again.
 struct Dropped;
 
-/// Ferroscript: a second validator for a function, to translate it again.
+/// Offscript: a second validator for a function, to translate it again.
 fn copy_validator(
     validator: &wasmparser::FuncToValidate<wasmparser::ValidatorResources>,
 ) -> wasmparser::FuncToValidate<wasmparser::ValidatorResources> {

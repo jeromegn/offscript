@@ -34,7 +34,7 @@ for name in ['empty','page']:
   text=subprocess.check_output(['perf','script','-i',str(p)],text=True,stderr=subprocess.DEVNULL)
   for block in text.split('\n\n'):
    if 'cycles:k:' not in block:continue
-   if args.jitter and not block.splitlines()[0].lstrip().startswith(('baseline ', 'ferroscript-gue ', 'jemalloc_bg_thd ')):continue
+   if args.jitter and not block.splitlines()[0].lstrip().startswith(('baseline ', 'offscript-gue ', 'jemalloc_bg_thd ')):continue
    stack=block.splitlines()[1:];c=cause(stack)
    if args.jitter and c=='exec transition / ELF setup':continue
    counts[c]+=1

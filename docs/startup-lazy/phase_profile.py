@@ -13,8 +13,8 @@ for name in a.programs.split(','):
  source=PROGRAMS[name]
  for mode in a.modes.split(','):
   key=name+'-'+mode;result[key]={}
-  env={**os.environ,'STARTUP_PROBE':'1','FERROSCRIPT_CACHE_DIR':str(ROOT/'target/startup-lazy/cache/final-control'/key)}
-  if a.map:env['FERROSCRIPT_PERF_MAP']='1'
+  env={**os.environ,'STARTUP_PROBE':'1','OFFSCRIPT_CACHE_DIR':str(ROOT/'target/startup-lazy/cache/final-control'/key)}
+  if a.map:env['OFFSCRIPT_PERF_MAP']='1'
   cmd=[str(ROOT/'target/startup-lazy/bin/experiment-final'),'run',*(['--tiered'] if mode=='tiered' else []),str(source)]
   for event,period in [('instructions:u',8000009),('cycles:u',a.cycles_period)]:
    if event.split(':')[0] not in a.events.split(','):continue
@@ -38,7 +38,7 @@ for name in a.programs.split(','):
     for line in script.splitlines():
      m=re.match(r'\s*(\S+)\s+(\d+)/(\d+)\s+([\d.]+):\s+\S+:\s+[0-9a-f]+ (.*) \((.*)\)$',line)
      if not m:continue
-     t=round(float(m[4])*1e9);matches=[s for s in spans if s[0]<=t<s[1]] if m[1]=='ferroscript-gue' else []
+     t=round(float(m[4])*1e9);matches=[s for s in spans if s[0]<=t<s[1]] if m[1]=='offscript-gue' else []
      group=min(matches,key=lambda s:s[1]-s[0])[2] if matches else 'outside recorded spans'
      groups[group][m[5]]+=1;samples+=1
    result[key][event]={'period':period,'samples':samples,'throttle_records':throttle,'lost_records':lost,'excluded_throttled_runs':excluded,'included_runs':a.reps-len(excluded),'phases':{g:{'samples':sum(c.values()),'top_leaves':c.most_common(8)} for g,c in groups.items()}}

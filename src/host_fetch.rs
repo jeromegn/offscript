@@ -146,15 +146,15 @@ impl Pending {
 }
 
 fn bridge<T: Host>(c: &mut Caller<'_, T>) -> wasmtime::Result<Arc<Bridge>> {
-    let runtime = c.ferroscript_instance();
-    let state = c.data_mut().ferroscript_mut().init_fetches();
+    let runtime = c.offscript_instance();
+    let state = c.data_mut().offscript_mut().init_fetches();
     if let Some(b) = &state.bridge {
         if b.runtime == runtime {
             return Ok(b.clone());
         }
     }
     let f = runtime
-        .get_cached_func(&mut *c, export_key!("ferroscript.fetch.deliver"))
+        .get_cached_func(&mut *c, export_key!("offscript.fetch.deliver"))
         .ok_or_else(|| wasmtime::format_err!("missing Fetch completion"))?;
     let ty = f
         .ty(&*c)
@@ -170,7 +170,7 @@ fn bridge<T: Host>(c: &mut Caller<'_, T>) -> wasmtime::Result<Arc<Bridge>> {
         bytes: ArrayRefPre::new(&mut *c, ty),
     });
     c.data_mut()
-        .ferroscript_mut()
+        .offscript_mut()
         .pending_fetches()
         .unwrap()
         .bridge = Some(b.clone());
@@ -296,7 +296,7 @@ fn visit_parts<T: Host>(
     count: u32,
     mut consume: impl FnMut(&[u8]),
 ) -> wasmtime::Result<()> {
-    let runtime = c.ferroscript_instance();
+    let runtime = c.offscript_instance();
     let mut memory = None;
     for i in 0..count {
         let mut scope = RootScope::new(&mut *c);
@@ -350,11 +350,11 @@ fn buffered_upload<T: Host>(
     Ok(bytes)
 }
 pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
-    linker.func_wrap("ferroscript:fetch", "integrity", integrity::verify::<T>)?;
+    linker.func_wrap("offscript:fetch", "integrity", integrity::verify::<T>)?;
     blob::link(linker)?;
     upload::link(linker)?;
     linker.func_wrap(
-        "ferroscript:fetch",
+        "offscript:fetch",
         "start",
         |mut c: Caller<'_, T>,
          realm: i64,
@@ -396,7 +396,7 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
                             let n = part_number(&mut c, descriptor, 2)?;
                             c.data_mut().runtime_charge(n as usize)?;
                             let mut out = Vec::with_capacity(n as usize);
-                            let runtime = c.ferroscript_instance();
+                            let runtime = c.offscript_instance();
                             with_storage(
                                 &mut c, runtime, &mut None, storage, offset, n, |bytes| out.extend_from_slice(bytes),
                             )?;
@@ -431,7 +431,7 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
                 return Ok(0.);
             }
             c.data_mut()
-                .ferroscript_mut()
+                .offscript_mut()
                 .pending_fetches()
                 .unwrap()
                 .entries
@@ -440,13 +440,13 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
         },
     )?;
     linker.func_wrap(
-        "ferroscript:fetch",
+        "offscript:fetch",
         "buffered",
         |mut c: Caller<'_, T>, id: f64, pages: Option<Rooted<AnyRef>>| -> wasmtime::Result<i32> {
             let id = FetchId(id as u64);
             let Some(entry) = c
                 .data_mut()
-                .ferroscript_mut()
+                .offscript_mut()
                 .pending_fetches()
                 .and_then(|p| p.entries.get_mut(&id))
             else {
@@ -459,7 +459,7 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
             // Remove before copying so an interrupted transfer releases its roots.
             let entry = c
                 .data_mut()
-                .ferroscript_mut()
+                .offscript_mut()
                 .pending_fetches()
                 .unwrap()
                 .entries
@@ -473,7 +473,7 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
                 return Ok(0);
             }
             c.data_mut()
-                .ferroscript_mut()
+                .offscript_mut()
                 .pending_fetches()
                 .unwrap()
                 .entries
@@ -482,11 +482,11 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
         },
     )?;
     linker.func_wrap(
-        "ferroscript:fetch",
+        "offscript:fetch",
         "event",
         |mut c: Caller<'_, T>, id: f64, op: i32, wanted: i32| -> i32 {
             let id = FetchId(id as u64);
-            let Some(p) = c.data_mut().ferroscript_mut().pending_fetches() else {
+            let Some(p) = c.data_mut().offscript_mut().pending_fetches() else {
                 return 0;
             };
             let Some(e) = p.entries.get_mut(&id) else {
@@ -517,7 +517,7 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
         },
     )?;
     linker.func_wrap(
-        "ferroscript:fetch",
+        "offscript:fetch",
         "base",
         |mut c: Caller<'_, T>, realm: i64| -> wasmtime::Result<Option<Rooted<AnyRef>>> {
             let Some(url) = c.data().fetch_base_url(realm as u64) else {
@@ -531,7 +531,7 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
         },
     )?;
     linker.func_wrap(
-        "ferroscript:fetch",
+        "offscript:fetch",
         "snapshot",
         |c: Caller<'_, T>, realm: i64| -> i32 {
             c.data()
@@ -540,7 +540,7 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
         },
     )?;
     linker.func_wrap(
-        "ferroscript:fetch",
+        "offscript:fetch",
         "limit",
         |c: Caller<'_, T>, realm: i64| -> i32 {
             c.data()
@@ -549,7 +549,7 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
         },
     )?;
     linker.func_wrap(
-        "ferroscript:fetch",
+        "offscript:fetch",
         "local",
         |mut c: Caller<'_, T>, realm: i64, url: Option<Rooted<AnyRef>>| -> wasmtime::Result<i32> {
             let bytes = copy_bytes(
@@ -659,7 +659,7 @@ pub fn deliver_fetch<T: Host>(
 ) -> wasmtime::Result<bool> {
     let mut scope = RootScope::new(store);
     let mut s = scope.as_context_mut();
-    let Some(p) = s.data_mut().ferroscript_mut().pending_fetches() else {
+    let Some(p) = s.data_mut().offscript_mut().pending_fetches() else {
         return Ok(false);
     };
     let Some(e) = p.entries.get(&id) else {
@@ -707,7 +707,7 @@ pub fn deliver_fetch<T: Host>(
     let body = bytes.map(&mut allocate).transpose()?;
     let entries = &mut s
         .data_mut()
-        .ferroscript_mut()
+        .offscript_mut()
         .pending_fetches()
         .unwrap()
         .entries;
@@ -725,7 +725,7 @@ pub fn deliver_fetch<T: Host>(
         .call(&mut s, (callback, mode, metadata, body))
     {
         s.data_mut()
-            .ferroscript_mut()
+            .offscript_mut()
             .pending_fetches()
             .unwrap()
             .entries
@@ -742,7 +742,7 @@ pub fn retire_fetches<T: Host>(
 ) -> wasmtime::Result<usize> {
     let mut scope = RootScope::new(store);
     let mut s = scope.as_context_mut();
-    let Some(p) = s.data_mut().ferroscript_mut().pending_fetches() else {
+    let Some(p) = s.data_mut().offscript_mut().pending_fetches() else {
         return Ok(0);
     };
     p.registries.retain(|registry| registry.owner != realm);
@@ -761,7 +761,7 @@ pub fn retire_fetches<T: Host>(
         let mut context = scope.as_context_mut();
         let entry = &context
             .data_mut()
-            .ferroscript_mut()
+            .offscript_mut()
             .pending_fetches()
             .unwrap()
             .entries[&id];
@@ -771,7 +771,7 @@ pub fn retire_fetches<T: Host>(
         deliver.call(&mut context, (packet, 5, None, None))?;
         context
             .data_mut()
-            .ferroscript_mut()
+            .offscript_mut()
             .pending_fetches()
             .unwrap()
             .entries

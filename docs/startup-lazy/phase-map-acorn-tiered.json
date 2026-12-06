@@ -216,7 +216,7 @@
     "samples": 10,
     "top_leaves": [
      [
-      "ferroscript::dynamic::link_script_unit_with_lazy::<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>",
+      "offscript::dynamic::link_script_unit_with_lazy::<offscript::host::Host, wasmtime::runtime::store::Store<offscript::host::Host>>",
       8
      ],
      [
@@ -224,7 +224,7 @@
       1
      ],
      [
-      "ferroscript::dynamic::interned_hashed_names_with_values::<core::iter::adapters::map::Map<core::slice::iter::Iter<ferroscript::dynamic::link_independent_script::AddedName>, ferroscript::dynamic::link_independent_script<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>::{closure#9}>, ferroscript::dynamic::link_independent_script<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>::{closure#10}>",
+      "offscript::dynamic::interned_hashed_names_with_values::<core::iter::adapters::map::Map<core::slice::iter::Iter<offscript::dynamic::link_independent_script::AddedName>, offscript::dynamic::link_independent_script<offscript::host::Host, wasmtime::runtime::store::Store<offscript::host::Host>>::{closure#9}>, offscript::dynamic::link_independent_script<offscript::host::Host, wasmtime::runtime::store::Store<offscript::host::Host>>::{closure#10}>",
       1
      ]
     ]
@@ -314,7 +314,7 @@
       1
      ],
      [
-      "<core::slice::iter::Iter<ferroscript::lazy::Function> as core::iter::traits::iterator::Iterator>::all::<ferroscript::lazy::decode::{closure#0}>",
+      "<core::slice::iter::Iter<offscript::lazy::Function> as core::iter::traits::iterator::Iterator>::all::<offscript::lazy::decode::{closure#0}>",
       1
      ]
     ]

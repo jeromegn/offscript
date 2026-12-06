@@ -40,7 +40,7 @@
       "python3",
       "benchmarks/web-builtins/presence.py",
       "--baseline",
-      "target/web-fetch/baseline/ferroscript",
+      "target/web-fetch/baseline/offscript",
       "--out",
       "target/web-fetch/bookkeeping-presence",
       "--sample-interval",

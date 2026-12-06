@@ -20,7 +20,7 @@ fn main() -> Result<()> {
         "usage: intl_guest_probe GUEST.wasm compile|trace|decode|split|batch [args]"
     );
     let mut bytes = std::fs::read(&args[0])?;
-    let mut config = ferroscript::runtime_config();
+    let mut config = offscript::runtime_config();
     for argument in &args[2..] {
         match argument.as_str() {
             "--serial" => {
@@ -182,7 +182,7 @@ fn instrument(bytes: &[u8]) -> Result<(Vec<u8>, usize)> {
             for import in section.into_imports() {
                 let import = import?;
                 if matches!(import.ty, TypeRef::Func(_)) {
-                    if import.module == "ferroscript:intl" && import.name == "locale_op" {
+                    if import.module == "offscript:intl" && import.name == "locale_op" {
                         locale_import = Some(imported);
                     }
                     imported += 1;
@@ -201,15 +201,15 @@ fn instrument(bytes: &[u8]) -> Result<(Vec<u8>, usize)> {
 
 struct Trace {
     entries: Vec<usize>,
-    payload: Option<ferroscript_intl_host::Payload>,
+    payload: Option<offscript_intl_host::Payload>,
     requests: Vec<(u32, String, usize)>,
     decode_begin: Option<(u32, Instant)>,
     decodes: Vec<(u32, u128)>,
 }
-const IMPORT: &str = "ferroscript:intl";
+const IMPORT: &str = "offscript:intl";
 fn memory(caller: &mut Caller<'_, Trace>) -> Memory {
     caller
-        .get_export("ferroscript.intl.memory")
+        .get_export("offscript.intl.memory")
         .unwrap()
         .into_memory()
         .unwrap()
@@ -250,7 +250,7 @@ fn trace_decimal(engine: &Engine, module: &Module, sizes: &[usize], offset: usiz
                 let mem = memory(&mut caller);
                 let bytes = &mem.data(&caller)[ptr as usize..(ptr + len) as usize];
                 let id = std::str::from_utf8(bytes).unwrap().to_owned();
-                match ferroscript_intl_host::serve(marker as u32, &id, flags & 1 != 0) {
+                match offscript_intl_host::serve(marker as u32, &id, flags & 1 != 0) {
                     Ok(payload) => {
                         let len = payload.bytes.len();
                         caller.data_mut().payload = Some(payload);

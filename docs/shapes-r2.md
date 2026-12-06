@@ -87,7 +87,7 @@ Test/performance runs use immutable executable copies, avoiding input changes
 while a test inventory is running. All caches, logs, profiles and scratch files
 are inside this worktree.
 
-`bench/objects/op-costs.py --ferro <release executable>` used CPU 14 for the
+`bench/objects/op-costs.py --offscript <release executable>` used CPU 14 for the
 reference and CPU 12 for the candidate, with three samples, subtracting an empty
 loop. Counts are instructions per operation;
 the empty-loop row itself is not subtracted. V8 is Node 26.13.0 with `--jitless`.
@@ -189,8 +189,8 @@ instruction budget also passed):
 
 ```sh
 python3 scripts/perf-gate.py \
-  --ferro target/r2-scratch/ferroscript-saturated-release \
-  --reference target/r2-reference/test262/ferroscript --cpus 14,15 \
+  --offscript target/r2-scratch/offscript-saturated-release \
+  --reference target/r2-reference/test262/offscript --cpus 14,15 \
   --repetitions 9 --compiles 11 --score-budget 0.05 --compile-budget 0.15 \
   --output target/r2-scratch/perf-handoff.json
 ```
@@ -279,7 +279,7 @@ After merging `test262/trunk`, the complete required Rust/JS command passed on
 the restored final source (`bde10057`, runtime code identical to `b10aa3d2`):
 
 ```sh
-FERROSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test \
+OFFSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test \
   --lib --test js_regressions --test pipeline --test retained --test buffers \
   --test modules --test cli --test benchmark
 ```

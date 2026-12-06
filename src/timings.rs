@@ -1,4 +1,4 @@
-//! Compile phase report, enabled by `FERROSCRIPT_TIMINGS=1`.
+//! Compile phase report, enabled by `OFFSCRIPT_TIMINGS=1`.
 //!
 //! Each phase prints its wall time, the resident set size at its end and the
 //! peak resident set size reached during it to stderr, indented by nesting.
@@ -77,7 +77,7 @@ pub fn enabled() -> bool {
         1 => false,
         2 => true,
         _ => {
-            let on = std::env::var_os("FERROSCRIPT_TIMINGS").is_some_and(|value| value != "0");
+            let on = std::env::var_os("OFFSCRIPT_TIMINGS").is_some_and(|value| value != "0");
             STATE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
             on
         }

@@ -16,18 +16,18 @@ for mode in ('tiered','native','feedback','stats','counts'):
     def events(run):
      result={}
      for line in pathlib.Path(run['log']).read_text().splitlines():
-      if line.startswith('ferroscript-') and ': {' in line:
+      if line.startswith('offscript-') and ': {' in line:
        key, val=line.split(': ',1)
        result.setdefault(key,[]).append(json.loads(val))
      return result
     cold=events(next(r for r in runs if r['tag']=='cold' and r['variant']=='n'))
     warm=events(next(r for r in runs if r['tag']=='0' and r['variant']=='n'))
-    comp=cold.get('ferroscript-tier-up-compile',[])
-    feedback=cold.get('ferroscript-call-feedback',[])
-    row[label]={'warm_counts':warm.get('ferroscript-direct-call-counts',[]),'cold_counts':cold.get('ferroscript-direct-call-counts',[]),
+    comp=cold.get('offscript-tier-up-compile',[])
+    feedback=cold.get('offscript-call-feedback',[])
+    row[label]={'warm_counts':warm.get('offscript-direct-call-counts',[]),'cold_counts':cold.get('offscript-direct-call-counts',[]),
       'text':sum(e['text'] for e in comp),'wasm':sum(e['wasm'] for e in comp),'frontend_ms':sum(e['frontend_ms'] for e in comp),
       'native_ms':sum(e['native_ms'] for e in comp),'mono_sites':sum(e['sites'] for e in feedback),'outside_batch':sum(e['outside_batch'] for e in feedback),
-      'cold_specialised':sum(e['specialised'] for e in cold.get('ferroscript-direct-calls',[])),'cold_events':cold,'warm_events':warm}
+      'cold_specialised':sum(e['specialised'] for e in cold.get('offscript-direct-calls',[])),'cold_events':cold,'warm_events':warm}
    else:
     samples={k:[] for k in ('instructions','cycles')}
     for rep in sorted(set(r['tag'] for r in runs if r['tag'].isdigit())):

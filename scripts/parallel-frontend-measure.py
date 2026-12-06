@@ -23,11 +23,11 @@ def digest(path):
 
 
 def measure(binary, source, out, tag, threads, cpus, cache, timings=True, page=False):
-    env = {**os.environ, 'FERROSCRIPT_COMPILER_THREADS': str(threads),
-           'FERROSCRIPT_TIMINGS': '1' if timings else '0', 'FERROSCRIPT_CACHE_DIR': str(cache)}
+    env = {**os.environ, 'OFFSCRIPT_COMPILER_THREADS': str(threads),
+           'OFFSCRIPT_TIMINGS': '1' if timings else '0', 'OFFSCRIPT_CACHE_DIR': str(cache)}
     wasm, log, perf = (out / (tag + suffix) for suffix in ('.wasm', '.log', '.perf'))
     # GNU time is supplied by Nix on this host; allow an explicit path elsewhere.
-    timer = os.environ.get('FERROSCRIPT_MEASURE_TIME', '/run/current-system/sw/bin/time')
+    timer = os.environ.get('OFFSCRIPT_MEASURE_TIME', '/run/current-system/sw/bin/time')
     arguments = [str(source), str(wasm)] if page else ['compile', str(source), '--link', 'runtime', '-o', str(wasm)]
     command = ['taskset', '-c', cpus, 'perf', 'stat', '-x,', '-e', 'instructions:u', '-o', str(perf),
                timer, '-f', 'RESOURCE %e %U %S %M', str(binary), *arguments]

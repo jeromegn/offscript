@@ -3,7 +3,7 @@
 Lane: cast-elision. Status: implemented, measured against trunk `864012ef`.
 Code: `vendor/wasmtime-internal-cranelift/src/translate/cast_facts.rs` and its
 callers in `code_translator.rs`, `func_environ/gc.rs` and `bounds_checks.rs`
-(recorded in that crate's `ferroscript.patch` and provenance), and
+(recorded in that crate's `offscript.patch` and provenance), and
 `narrow_casts` in `src/late_cleanup.rs`. Regression: `tests/js/cast-facts.js`.
 
 ## What a check cost
@@ -96,7 +96,7 @@ A typical program unit (app-objects) has 30 casts (19 answered by facts),
    dropped. It runs after every pass that models the stack, so no pass sees
    the new instruction; tarnik-ast gains `WatInstruction::RefAsNonNull` for
    printing, encoding (`src/encode.rs`) and its own stack model. The text
-   and tree encodings still agree (`FERROSCRIPT_CHECK_ENCODE=1`).
+   and tree encodings still agree (`OFFSCRIPT_CHECK_ENCODE=1`).
 
 2. **Static types in Cranelift.** Before validating a cast, test or
    `br_on_cast`, the translator records the validator's type of its operand
@@ -164,7 +164,7 @@ A typical program unit (app-objects) has 30 casts (19 answered by facts),
    guard, as the general path's 32-bit arithmetic keeps it.
 
 The facts cost a hash lookup per cast, test, `if`, `br_if` and `i32.eqz` and
-an entry per established fact, freed with the function. Ferroscript's own
+an entry per established fact, freed with the function. Offscript's own
 compile gains the narrowing walk (+0.1% instructions below); Wasmtime
 compiles less code.
 
@@ -191,8 +191,8 @@ richards -38.6%, deltablue -35.3%, raytrace -31.4%, crypto -29.8%, splay
 
 ### Benchmark-lane workloads
 
-`scripts/bench.py run --quick`, both CLIs as engines in one run (`ferro`
-and `ferro-t262`), interleaved, five repetitions; per iteration; digests
+`scripts/bench.py run --quick`, both CLIs as engines in one run (`offscript`
+and `offscript-t262`), interleaved, five repetitions; per iteration; digests
 equal.
 
 | Workload | Instructions | Cycles | Unit native code |
@@ -220,7 +220,7 @@ clamp, whose constant offsets now fold). The TypeScript unit
 102.4 to 96.5 MB; Wasmtime's compile of it on one CPU took 81.8 s with a
 3,358 MiB phase peak before and 44.2 s with 1,503 MiB after (one compile
 each on a loaded host: less CLIF per cast, and the inliner retains every
-function's CLIF). Ferroscript's own compile of it: 93.92 G to 93.83 G
+function's CLIF). Offscript's own compile of it: 93.92 G to 93.83 G
 instructions. Its run's peak RSS fell from 139 to 121 MiB.
 
 ### Which part did what

@@ -40,7 +40,7 @@ the nested export map. Both lookup errors and instantiation errors release or
 recycle bounded scratch. Wasmtime's safe `Instance::new` still validates import
 count, engine/store ownership and all function/global/memory/table/tag types.
 
-With `FERROSCRIPT_TIMINGS=1`, each resolution prints total imports, cache hits,
+With `OFFSCRIPT_TIMINGS=1`, each resolution prints total imports, cache hits,
 ordinary resolutions, retained map entries/capacity, key bytes, vector capacity
 and Extern size. This is for the per-batch overlap/retention census; normal
 measurements must disable diagnostics. The diagnostic counts do not establish

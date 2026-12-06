@@ -127,10 +127,10 @@ its counts must not be substituted for perf or wait4 results. Source:
   Default Linux builds use tikv jemalloc 0.7, with one-second dirty decay,
   4 KiB tcache max, 512 KiB oversize arena threshold, and explicit startup/
   post-view purge boundaries. Without the feature it selects System/glibc.
-* tier0_prepare: no global_allocator declaration. Linking Ferroscript with
+* tier0_prepare: no global_allocator declaration. Linking Offscript with
   default features does **not** select jemalloc. Rust System/glibc owns the
   probe heap; Wasmtime also directly maps memory/code.
-* Bowser: its Cargo.toml disables Ferroscript default features. No app global
+* Bowser: its Cargo.toml disables Offscript default features. No app global
   allocator is declared in src/ or crates/ in the read-only checkout. It uses
   Rust System (glibc on this Linux host), plus Wasmtime mappings. The library
   never installs its allocator in an embedding application.

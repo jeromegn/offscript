@@ -1,12 +1,12 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 0dcfd27..d34830c 100644
+index 0dcfd27..aeba7c3 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -41,6 +41,8 @@ pulley = [
      "dep:pulley-interpreter",
  ]
  trace-log = ["cranelift-codegen/trace-log"]
-+# Ferroscript: pass clocks/boxed timing tokens are diagnostic, not production work.
++# Offscript: pass clocks/boxed timing tokens are diagnostic, not production work.
 +timing = ["cranelift-codegen/timing"]
  
  [lib]
@@ -39,12 +39,12 @@ index 0dcfd27..d34830c 100644
 +[build-dependencies.sha2]
 +version = "0.10"
 diff --git a/build.rs b/build.rs
-index dfb67d8..e788f54 100644
+index dfb67d8..8ce19cb 100644
 --- a/build.rs
 +++ b/build.rs
 @@ -1,4 +1,5 @@
  fn main() {
-+    ferroscript_cache_build_key();
++    offscript_cache_build_key();
      if std::env::var("CARGO_CFG_FUZZING").is_ok() {
          println!("cargo:rustc-cfg=gc_zeal");
      }
@@ -56,7 +56,7 @@ index dfb67d8..e788f54 100644
 +// A pre-translation hit cannot rely on CLIF to invalidate generated code after
 +// compiler/runtime edits. Hash the actual vendored source and build mode, not
 +// only a manually maintained patch/version: development builds must miss too.
-+fn ferroscript_cache_build_key() {
++fn offscript_cache_build_key() {
 +    use sha2::{Digest, Sha256};
 +    use std::{
 +        env, fs,
@@ -102,7 +102,7 @@ index dfb67d8..e788f54 100644
 +    }
 +    files.sort();
 +    let mut hash = Sha256::new();
-+    part(&mut hash, b"ferroscript-native-compiler-build-v1");
++    part(&mut hash, b"offscript-native-compiler-build-v1");
 +    for path in files {
 +        part(
 +            &mut hash,
@@ -144,13 +144,13 @@ index dfb67d8..e788f54 100644
 +    assert!(version.status.success());
 +    part(&mut hash, &version.stdout);
 +    fs::write(
-+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("ferroscript-cache-build-key"),
++        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("offscript-cache-build-key"),
 +        hash.finalize(),
 +    )
 +    .unwrap();
 +}
 diff --git a/src/alias_region.rs b/src/alias_region.rs
-index a6022b2..7582b4d 100644
+index a6022b2..c323cdd 100644
 --- a/src/alias_region.rs
 +++ b/src/alias_region.rs
 @@ -189,6 +189,10 @@ enum AliasRegionKey {
@@ -158,7 +158,7 @@ index a6022b2..7582b4d 100644
      /// An access of an exception object's tag-defined word.
      GcExnTagDefined,
 +
-+    /// Ferroscript: a byte of the generational collector's card table, which
++    /// Offscript: a byte of the generational collector's card table, which
 +    /// only the write barrier's stores touch.
 +    GcCardTable,
  }
@@ -168,7 +168,7 @@ index a6022b2..7582b4d 100644
          introducer
      }
  
-+    /// Ferroscript: the alias region of the generational collector's card
++    /// Offscript: the alias region of the generational collector's card
 +    /// table.
 +    pub fn gc_card_table_region(&mut self, func: &mut ir::Function) -> ir::AliasRegion {
 +        self.region(func, AliasRegionKey::GcCardTable)
@@ -178,14 +178,14 @@ index a6022b2..7582b4d 100644
      /// and whose definition we do not statically know.
      pub fn public_memory_region(&mut self, func: &mut ir::Function) -> ir::AliasRegion {
 diff --git a/src/bounds_checks.rs b/src/bounds_checks.rs
-index 3c72fd0..2ae445a 100644
+index 3c72fd0..477b3cd 100644
 --- a/src/bounds_checks.rs
 +++ b/src/bounds_checks.rs
 @@ -164,6 +164,41 @@ pub fn bounds_check_and_compute_addr(
      }
  }
  
-+/// Ferroscript: when every access at a 32-bit index into `heap` needs no
++/// Offscript: when every access at a 32-bit index into `heap` needs no
 +/// explicit bounds check (the condition under which
 +/// `bounds_check_field_access` elides one), how far past 4 GiB the
 +/// reservation and guard region extend: an access of `size` bytes at any
@@ -208,7 +208,7 @@ index 3c72fd0..2ae445a 100644
 +    (memory_tunables.reservation() + memory_tunables.guard_size()).checked_sub(1 << 32)
 +}
 +
-+/// Ferroscript: `value`'s constant, if an `iconst` defines it.
++/// Offscript: `value`'s constant, if an `iconst` defines it.
 +pub(crate) fn constant_u32(func: &ir::Function, value: ir::Value) -> Option<u32> {
 +    let inst = func.dfg.value_def(value).inst()?;
 +    match func.dfg.insts[inst] {
@@ -273,7 +273,7 @@ index 0000000..f687bf5
 +    if let Some(observer) = observer { observer(bytes); }
 +}
 diff --git a/src/compiled_function.rs b/src/compiled_function.rs
-index 5672bb9..1efffe6 100644
+index 5672bb9..31d6ac7 100644
 --- a/src/compiled_function.rs
 +++ b/src/compiled_function.rs
 @@ -38,7 +38,7 @@ pub struct FunctionAddressMap {
@@ -289,7 +289,7 @@ index 5672bb9..1efffe6 100644
  }
  
  impl CompiledFunction {
-+    // Ferroscript: numeric array-to-Wasm entries differ only in the callee
++    // Offscript: numeric array-to-Wasm entries differ only in the callee
 +    // relocation when inlining and debugging are disabled. Keep each final
 +    // entry distinct, but reuse its immutable compilation template.
 +    pub(crate) fn numeric_entry_copy(&self, callee: wasmtime_environ::FuncKey) -> Option<Self> {
@@ -316,7 +316,7 @@ index 5672bb9..1efffe6 100644
      /// This function uses the information in the machine buffer to derive the traps and relocations
      /// fields. The compiled function metadata is loaded with the default values.
 diff --git a/src/compiler.rs b/src/compiler.rs
-index 29fee69..87bb340 100644
+index 29fee69..a140a0b 100644
 --- a/src/compiler.rs
 +++ b/src/compiler.rs
 @@ -1,4 +1,6 @@
@@ -648,7 +648,7 @@ index 29fee69..87bb340 100644
  }
  
  impl wasmtime_environ::Compiler for Compiler {
-+    fn supports_ferroscript_code_limits(&self)->bool { true }
++    fn supports_offscript_code_limits(&self)->bool { true }
 +    fn supports_non_collecting_calls(&self) -> bool { true }
 +
      fn inlining_compiler(&self) -> Option<&dyn wasmtime_environ::InliningCompiler> {
@@ -827,7 +827,7 @@ index 29fee69..87bb340 100644
 +
 +fn loop_first_inlining() -> bool {
 +    static ON: OnceLock<bool> = OnceLock::new();
-+    *ON.get_or_init(|| std::env::var_os("FERROSCRIPT_INLINE_LOOPS_FIRST").is_none_or(|v| v != "0"))
++    *ON.get_or_init(|| std::env::var_os("OFFSCRIPT_INLINE_LOOPS_FIRST").is_none_or(|v| v != "0"))
 +}
 +
 +/// The function's direct calls by loop depth, deepest first, when inlining
@@ -906,7 +906,7 @@ index 29fee69..87bb340 100644
          let cx = code.as_mut().unwrap();
  
 -        cx.codegen_context.inline(Inliner(get_callee))?;
-+        // Ferroscript: the caller's size budget is spent in the order its
++        // Offscript: the caller's size budget is spent in the order its
 +        // calls are offered. In layout order a large function gave it to the
 +        // helpers at its start and kept the calls of its innermost loops.
 +        // Offer the deepest loops first (docs/loop-first-inlining.md).
@@ -1102,7 +1102,7 @@ index 29fee69..87bb340 100644
                  .map(|mut ctx| {
                      ctx.codegen_context.clear();
 +                    ctx.numeric_entry = None;
-+                    // Ferroscript: `DataFlowGraph::clear` (Cranelift 0.137)
++                    // Offscript: `DataFlowGraph::clear` (Cranelift 0.137)
 +                    // keeps the exception tables of earlier functions. They
 +                    // are hashed into the incremental cache key, so without
 +                    // this a function's key depended on what the context
@@ -1166,17 +1166,17 @@ index 29fee69..87bb340 100644
          let compilation_result =
 -            compile_maybe_cached(context, isa, self.cx.incremental_cache_ctx.as_mut());
 +            compile_maybe_cached(context, isa, self.cx.incremental_cache_ctx.as_mut(), &mut compiled_key, self.compiler.profile_cache);
-+        // Ferroscript: `FERROSCRIPT_SLOW_COMPILE_MS=N` reports each function
++        // Offscript: `OFFSCRIPT_SLOW_COMPILE_MS=N` reports each function
 +        // whose compile takes at least N ms (and writes its optimized CLIF
-+        // under `FERROSCRIPT_SLOW_COMPILE_DIR`), to find compile-time cliffs.
++        // under `OFFSCRIPT_SLOW_COMPILE_DIR`), to find compile-time cliffs.
 +        static SLOW_COMPILE_MS: std::sync::OnceLock<Option<u128>> = std::sync::OnceLock::new();
-+        if let Some(limit) = *SLOW_COMPILE_MS.get_or_init(|| std::env::var("FERROSCRIPT_SLOW_COMPILE_MS").ok().and_then(|v| v.parse::<u128>().ok())) {
++        if let Some(limit) = *SLOW_COMPILE_MS.get_or_init(|| std::env::var("OFFSCRIPT_SLOW_COMPILE_MS").ok().and_then(|v| v.parse::<u128>().ok())) {
 +            let elapsed = slow_probe_started.elapsed().as_millis();
 +            if elapsed >= limit {
 +                let blocks = context.func.layout.blocks().count();
 +                let insts: usize = context.func.layout.blocks().map(|b| context.func.layout.block_insts(b).count()).sum();
-+                eprintln!("FERROSCRIPT_SLOW_COMPILE {symbol} ms={elapsed} blocks={blocks} insts={insts} values={}", context.func.dfg.num_values());
-+                if let Ok(dir) = std::env::var("FERROSCRIPT_SLOW_COMPILE_DIR") {
++                eprintln!("OFFSCRIPT_SLOW_COMPILE {symbol} ms={elapsed} blocks={blocks} insts={insts} values={}", context.func.dfg.num_values());
++                if let Ok(dir) = std::env::var("OFFSCRIPT_SLOW_COMPILE_DIR") {
 +                    use std::io::Write;
 +                    let name = format!("{}-{}ms.clif", symbol.replace(":", "-").replace("/", "_"), elapsed);
 +                    if let Ok(mut output) = std::fs::File::create(std::path::Path::new(&dir).join(name)) {
@@ -1291,7 +1291,7 @@ index 29fee69..87bb340 100644
  
          Ok(compiled_function)
 diff --git a/src/func_environ.rs b/src/func_environ.rs
-index 493e6d7..b8b1c5e 100644
+index 493e6d7..433255f 100644
 --- a/src/func_environ.rs
 +++ b/src/func_environ.rs
 @@ -1,4 +1,4 @@
@@ -1313,7 +1313,7 @@ index 493e6d7..b8b1c5e 100644
      /// spill, and this isn't any worse than reloading each time.
      epoch_ptr_var: cranelift_frontend::Variable,
  
-+    /// Ferroscript: the `*mut VMStoreContext`, loaded once at the top of the
++    /// Offscript: the `*mut VMStoreContext`, loaded once at the top of the
 +    /// entry block of functions compiled without optimization (which has no
 +    /// GVN to merge the reloads). Fuel saves and reloads around every call,
 +    /// epoch checks and GC heap accesses each reloaded it from the vmctx:
@@ -1328,14 +1328,14 @@ index 493e6d7..b8b1c5e 100644
      /// into the host to trap when signal handlers are disabled.
      pub(crate) stack_limit_at_function_entry: Option<VmctxLoadChain>,
  
-+    /// Ferroscript: the function `fs_small_integer` of this module (its
++    /// Offscript: the function `fs_small_integer` of this module (its
 +    /// export or import `func/fs_small_integer`), looked up at the first call.
-+    pub(crate) ferroscript_small_integer: Option<[Option<FuncIndex>; 2]>,
++    pub(crate) offscript_small_integer: Option<[Option<FuncIndex>; 2]>,
 +
-+    /// Ferroscript: this module's `fs_units_index_of_u8` and `_u16`
-+    /// (`ferroscript_array_search_functions`), looked up at the first call.
-+    ferroscript_codec: Option<text_codec::Primitives>,
-+    ferroscript_array_search: Option<[Option<(FuncIndex, ModuleInternedTypeIndex)>; 2]>,
++    /// Offscript: this module's `fs_units_index_of_u8` and `_u16`
++    /// (`offscript_array_search_functions`), looked up at the first call.
++    offscript_codec: Option<text_codec::Primitives>,
++    offscript_array_search: Option<[Option<(FuncIndex, ModuleInternedTypeIndex)>; 2]>,
 +
      /// Function-local support for translating stack-switching operations.
      stack_switching: StackSwitchingSupport,
@@ -1370,9 +1370,9 @@ index 493e6d7..b8b1c5e 100644
              translation,
  
              stack_limit_at_function_entry: None,
-+            ferroscript_small_integer: None,
-+            ferroscript_codec: None,
-+            ferroscript_array_search: None,
++            offscript_small_integer: None,
++            offscript_codec: None,
++            offscript_array_search: None,
  
              stack_switching: StackSwitchingSupport::default(),
  
@@ -1383,7 +1383,7 @@ index 493e6d7..b8b1c5e 100644
 +        if let Some(ptr) = self.vmstore_context_ptr {
 +            return ptr;
 +        }
-+        // Ferroscript: without optimization, load it once, at the top of
++        // Offscript: without optimization, load it once, at the top of
 +        // the entry block, where it dominates every use.
 +        if self.isa.flags().opt_level() == cranelift_codegen::settings::OptLevel::None
 +            && let Some(entry) = builder.func.layout.entry_block()
@@ -1501,17 +1501,17 @@ index 493e6d7..b8b1c5e 100644
          self.post_translate_bulk_op(builder, fuel)
      }
  
-+    /// Ferroscript: `Some(false)` when `function` is `fs_is_small_integer`
++    /// Offscript: `Some(false)` when `function` is `fs_is_small_integer`
 +    /// and `Some(true)` when it is `fs_small_integer_value`, whose calls
 +    /// compile to the test and the decode of an immediate Number
-+    /// (`wasmtime_environ::ferroscript_small_integers`). The functions' own
++    /// (`wasmtime_environ::offscript_small_integers`). The functions' own
 +    /// bodies compute the same results from the Number's value.
-+    pub fn ferroscript_small_integer_call(&mut self, function: FuncIndex) -> Option<bool> {
-+        if !wasmtime_environ::ferroscript_small_integers() {
++    pub fn offscript_small_integer_call(&mut self, function: FuncIndex) -> Option<bool> {
++        if !wasmtime_environ::offscript_small_integers() {
 +            return None;
 +        }
 +        let module = self.module;
-+        let found = *self.ferroscript_small_integer.get_or_insert_with(|| {
++        let found = *self.offscript_small_integer.get_or_insert_with(|| {
 +            ["func/fs_is_small_integer", "func/fs_small_integer_value"].map(|name| {
 +                let atom = module.strings.get_atom(name)?;
 +                if let Some(wasmtime_environ::EntityIndex::Function(index)) = module.exports.get(&atom) {
@@ -1530,32 +1530,32 @@ index 493e6d7..b8b1c5e 100644
 +        found.iter().position(|index| *index == Some(function)).map(|position| position == 1)
 +    }
 +
-+    /// Ferroscript: when `function` is this module's `fs_units_index_of_u8`
-+    /// or `fs_units_index_of_u16` (`ferroscript_array_search_functions`),
++    /// Offscript: when `function` is this module's `fs_units_index_of_u8`
++    /// or `fs_units_index_of_u16` (`offscript_array_search_functions`),
 +    /// the element size its calls search (1 or 2) and the array type.
-+    pub fn ferroscript_array_search_call(
++    pub fn offscript_array_search_call(
 +        &mut self,
 +        function: FuncIndex,
 +    ) -> Option<(u8, ModuleInternedTypeIndex)> {
 +        let (translation, types) = (self.translation, self.types);
 +        let found = *self
-+            .ferroscript_array_search
-+            .get_or_insert_with(|| ferroscript_array_search_functions(translation, types));
++            .offscript_array_search
++            .get_or_insert_with(|| offscript_array_search_functions(translation, types));
 +        found.iter().enumerate().find_map(|(position, entry)| match *entry {
 +            Some((index, ty)) if index == function => Some((position as u8 + 1, ty)),
 +            _ => None,
 +        })
 +    }
 +
-+    /// Ferroscript: a call to `fs_units_index_of_u8`/`_u16`, which search
++    /// Offscript: a call to `fs_units_index_of_u8`/`_u16`, which search
 +    /// `array[max(start, 0) .. min(end, len)]` for the first element equal to
 +    /// `code` and return its index or -1, trapping only on a null array (their
 +    /// Wasm bodies do exactly this). A range of at least
-+    /// `ferroscript_array_search_min()` elements calls the host's
++    /// `offscript_array_search_min()` elements calls the host's
 +    /// `array_index_of_u8`/`_u16` (`memchr`; SSE2 for 16-bit units) on the
 +    /// elements' native address; a shorter one calls the function itself,
 +    /// whose loop costs less than the crossing.
-+    pub fn translate_ferroscript_array_search(
++    pub fn translate_offscript_array_search(
 +        &mut self,
 +        builder: &mut FunctionBuilder,
 +        function: FuncIndex,
@@ -1563,7 +1563,7 @@ index 493e6d7..b8b1c5e 100644
 +        args: &[ir::Value],
 +    ) -> WasmResult<ir::Value> {
 +        let &[array, code, start, end] = args else {
-+            unreachable!("checked by ferroscript_array_search_functions");
++            unreachable!("checked by offscript_array_search_functions");
 +        };
 +        let len = self.translate_array_len(builder, array)?;
 +        let zero = builder.ins().iconst(I32, 0);
@@ -1588,7 +1588,7 @@ index 493e6d7..b8b1c5e 100644
 +        let short = builder.ins().icmp_imm(
 +            IntCC::SignedLessThan,
 +            count,
-+            i64::from(ferroscript_array_search_min()),
++            i64::from(offscript_array_search_min()),
 +        );
 +        builder.ins().brif(short, wasm, &[], host, &[]);
 +
@@ -1639,7 +1639,7 @@ index 493e6d7..b8b1c5e 100644
 +    }
 +
 +    /// Whether `value` is an immediate Number, as an `i32`.
-+    pub fn ferroscript_is_small_integer(&mut self, builder: &mut FunctionBuilder, value: ir::Value) -> ir::Value {
++    pub fn offscript_is_small_integer(&mut self, builder: &mut FunctionBuilder, value: ir::Value) -> ir::Value {
 +        let bits = builder
 +            .ins()
 +            .band_imm_u(value, i64::from(wasmtime_environ::SMALL_INTEGER_MASK));
@@ -1651,7 +1651,7 @@ index 493e6d7..b8b1c5e 100644
 +    }
 +
 +    /// The integer of an immediate Number.
-+    pub fn ferroscript_small_integer_value(&mut self, builder: &mut FunctionBuilder, value: ir::Value) -> ir::Value {
++    pub fn offscript_small_integer_value(&mut self, builder: &mut FunctionBuilder, value: ir::Value) -> ir::Value {
 +        builder.ins().sshr_imm_u(value, 2)
 +    }
 +
@@ -1679,7 +1679,7 @@ index 493e6d7..b8b1c5e 100644
          if entity.allows_memset(self)
              && let Some(value) = self.fill_value_as_memset(builder, elem_ty, value)
          {
-+            // Ferroscript: a fresh array's zeros, when few, are stored inline
++            // Offscript: a fresh array's zeros, when few, are stored inline
 +            // as whole words. The libcall's fixed cost (the transition to
 +            // the host and `memset`'s own dispatch) is several times the
 +            // work for a short string's backing array. A fresh object's size
@@ -1690,7 +1690,7 @@ index 493e6d7..b8b1c5e 100644
 +                ty,
 +                ..
 +            } = entity
-+                && ferroscript_inline_zero_fill()
++                && offscript_inline_zero_fill()
 +                && self.array_layout(ty)?.base_size % 8 == 0
 +                && matches!(
 +                    builder.func.dfg.value_def(value).inst().map(|inst| builder.func.dfg.insts[inst]),
@@ -1777,7 +1777,7 @@ index 493e6d7..b8b1c5e 100644
              );
          }
  
-+        // Ferroscript: the copying and null collectors read and write GC
++        // Offscript: the copying and null collectors read and write GC
 +        // references in the GC heap as plain 32-bit loads and stores, with no
 +        // barriers (`gc::copying`, `gc::null`), and nothing in a copy can
 +        // collect, so between two GC arrays a copy of references can be a
@@ -1874,7 +1874,7 @@ index 493e6d7..b8b1c5e 100644
      }
  
      pub fn before_translate_function(&mut self, builder: &mut FunctionBuilder) -> WasmResult<()> {
-+        builder.set_non_collecting_reference_limit(self.tunables.ferroscript_non_collecting_max_live);
++        builder.set_non_collecting_reference_limit(self.tunables.offscript_non_collecting_max_live);
          // If an explicit stack limit is requested, emit one here at the start
          // of the function.
          if let Some(limit) = self.stack_limit_at_function_entry.take() {
@@ -1897,51 +1897,51 @@ index 493e6d7..b8b1c5e 100644
  }
 +
 +/// Whether a fresh array's few zeros are stored inline rather than through
-+/// the fill libcall (`FERROSCRIPT_INLINE_ZERO_FILL=0` turns it off for
++/// the fill libcall (`OFFSCRIPT_INLINE_ZERO_FILL=0` turns it off for
 +/// measurement).
-+fn ferroscript_inline_zero_fill() -> bool {
++fn offscript_inline_zero_fill() -> bool {
 +    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+    *ON.get_or_init(|| std::env::var("FERROSCRIPT_INLINE_ZERO_FILL").as_deref() != Ok("0"))
++    *ON.get_or_init(|| std::env::var("OFFSCRIPT_INLINE_ZERO_FILL").as_deref() != Ok("0"))
 +}
 +
-+/// Ferroscript: whether calls to the runtime's `fs_units_index_of_u8`/`_u16`
-+/// become a bulk search (`FERROSCRIPT_ARRAY_SEARCH=0` keeps them calls).
-+fn ferroscript_array_search_enabled() -> bool {
++/// Offscript: whether calls to the runtime's `fs_units_index_of_u8`/`_u16`
++/// become a bulk search (`OFFSCRIPT_ARRAY_SEARCH=0` keeps them calls).
++fn offscript_array_search_enabled() -> bool {
 +    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+    *ON.get_or_init(|| std::env::var("FERROSCRIPT_ARRAY_SEARCH").as_deref() != Ok("0"))
++    *ON.get_or_init(|| std::env::var("OFFSCRIPT_ARRAY_SEARCH").as_deref() != Ok("0"))
 +}
 +
-+/// Ferroscript: the shortest range, in elements, searched by the host rather
-+/// than by the function's own loop (`FERROSCRIPT_ARRAY_SEARCH_MIN`).
-+fn ferroscript_array_search_min() -> u32 {
++/// Offscript: the shortest range, in elements, searched by the host rather
++/// than by the function's own loop (`OFFSCRIPT_ARRAY_SEARCH_MIN`).
++fn offscript_array_search_min() -> u32 {
 +    static MIN: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 +    *MIN.get_or_init(|| {
-+        std::env::var("FERROSCRIPT_ARRAY_SEARCH_MIN")
++        std::env::var("OFFSCRIPT_ARRAY_SEARCH_MIN")
 +            .ok()
 +            .and_then(|value| value.parse().ok())
-+            .unwrap_or(FERROSCRIPT_ARRAY_SEARCH_MIN)
++            .unwrap_or(OFFSCRIPT_ARRAY_SEARCH_MIN)
 +    })
 +}
 +
-+/// See `ferroscript_array_search_min` and docs/gc-array-access.md.
-+const FERROSCRIPT_ARRAY_SEARCH_MIN: u32 = 16;
++/// See `offscript_array_search_min` and docs/gc-array-access.md.
++const OFFSCRIPT_ARRAY_SEARCH_MIN: u32 = 16;
 +
-+/// Ferroscript: the module's functions `fs_units_index_of_u8` and
++/// Offscript: the module's functions `fs_units_index_of_u8` and
 +/// `fs_units_index_of_u16`, with their array type: defined functions found by
 +/// their name-section name (the runtime's), imported ones by their import
 +/// name `func/NAME` (a unit's), when the signature is `(ref null? $a, i32,
 +/// i32, i32) -> i32` and `$a` is an array of `i8` (`i16`). Also part of the
 +/// pre-translation cache's function fingerprint, since calls to them
 +/// translate differently. Without a name section, calls stay calls.
-+pub(crate) fn ferroscript_array_search_functions(
++pub(crate) fn offscript_array_search_functions(
 +    translation: &ModuleTranslation<'_>,
 +    types: &ModuleTypesBuilder,
 +) -> [Option<(FuncIndex, ModuleInternedTypeIndex)>; 2] {
-+    if !ferroscript_array_search_enabled() {
++    if !offscript_array_search_enabled() {
 +        return [None, None];
 +    }
 +    let module = &translation.module;
-+    let named = translation.debuginfo.name_section.ferroscript_array_search;
++    let named = translation.debuginfo.name_section.offscript_array_search;
 +    let find = |position: usize, name: &str, storage: WasmStorageType| {
 +        let index = match named[position] {
 +            Some(index) if module.defined_func_index(index).is_some() => index,
@@ -1981,16 +1981,16 @@ index 493e6d7..b8b1c5e 100644
 +
 +
 +mod text_codec;
-+pub(crate) use text_codec::{ferroscript_codec_functions, ferroscript_codec_bulk_enabled};
++pub(crate) use text_codec::{offscript_codec_functions, offscript_codec_bulk_enabled};
 diff --git a/src/func_environ/gc.rs b/src/func_environ/gc.rs
-index 96cbbf8..daf05c8 100644
+index 96cbbf8..35b69bb 100644
 --- a/src/func_environ/gc.rs
 +++ b/src/func_environ/gc.rs
 @@ -44,6 +44,22 @@ pub trait GcCompiler {
          len: ir::Value,
      ) -> WasmResult<ir::Value>;
  
-+    /// Ferroscript: `alloc_uninit_array`, plus the new array's native address
++    /// Offscript: `alloc_uninit_array`, plus the new array's native address
 +    /// when this collector has it at hand (its inline allocation does). The
 +    /// array is then known to be non-null, exactly `len` elements long and
 +    /// inside the GC heap, so its initialization needs no null, bounds or
@@ -2014,9 +2014,9 @@ index 96cbbf8..daf05c8 100644
          Some(Collector::Null) => Ok(Box::new(null::NullCompiler::default())),
  
 -        Some(Collector::Copying) => Ok(Box::new(copying::CopyingCompiler::default())),
-+        // Ferroscript: the mark-compact collector allocates and lays out
++        // Offscript: the mark-compact collector allocates and lays out
 +        // objects as the copying collector does, without barriers.
-+        // Ferroscript: the mark-compact and generational collectors allocate
++        // Offscript: the mark-compact and generational collectors allocate
 +        // and lay out objects as the copying collector does; the generational
 +        // one adds a card mark to heap reference stores (`write_field_at_addr`).
 +        Some(Collector::Copying | Collector::MarkCompact | Collector::Generational) => {
@@ -2029,7 +2029,7 @@ index 96cbbf8..daf05c8 100644
      Ok(())
  }
  
-+/// Ferroscript: the generational collector's biased card table
++/// Offscript: the generational collector's biased card table
 +/// (`VMCopyingHeapData::card_table_biased`).
 +fn load_biased_card_table(
 +    func_env: &mut FuncEnvironment<'_>,
@@ -2048,7 +2048,7 @@ index 96cbbf8..daf05c8 100644
 +        .load(&mut builder.cursor(), heap_data)
 +}
 +
-+/// Ferroscript: the generational collector's write barrier. Mark the card of
++/// Offscript: the generational collector's write barrier. Mark the card of
 +/// the GC heap slot at the native address `field_addr`, into which a reference
 +/// was just stored: `card_table_biased[field_addr >> CARD_SHIFT] = 1`, which
 +/// is the card table's entry for the slot's heap index. The store came first,
@@ -2075,7 +2075,7 @@ index 96cbbf8..daf05c8 100644
 +    Ok(store)
 +}
 +
-+/// Ferroscript: the generational collector's barrier for a bulk copy of
++/// Offscript: the generational collector's barrier for a bulk copy of
 +/// references (`array.copy` as `memmove`): mark the cards of the `len` bytes
 +/// from the native address `addr` in the GC heap, one store per card.
 +pub(crate) fn emit_card_range_mark(
@@ -2121,7 +2121,7 @@ index 96cbbf8..daf05c8 100644
 +    Ok(())
 +}
 +
-+/// Ferroscript: whether a reference that compiled code stores into a GC object
++/// Offscript: whether a reference that compiled code stores into a GC object
 +/// is statically never a GC heap reference, so that the generational
 +/// collector's card mark can be left out: a minor collection only follows
 +/// heap references (`is_young` rejects null and every value with a
@@ -2133,7 +2133,7 @@ index 96cbbf8..daf05c8 100644
 +/// that is null or has a not-in-heap bit (a heap index is never a
 +/// compile-time constant, but this does not rely on it), and for an `or` with
 +/// such a constant (`ref.i31`, a small-integer immediate).
-+fn ferroscript_never_heap_reference(
++fn offscript_never_heap_reference(
 +    builder: &FunctionBuilder<'_>,
 +    ty: WasmRefType,
 +    value: ir::Value,
@@ -2162,17 +2162,17 @@ index 96cbbf8..daf05c8 100644
 +    }
 +}
 +
-+/// Ferroscript: whether a fresh array's initialization (`array.new`,
++/// Offscript: whether a fresh array's initialization (`array.new`,
 +/// `array.new_default`, `array.new_fixed`) stores through the address that
 +/// its inline allocation computed, without the null, bounds and heap-range
-+/// checks of a general access (`FERROSCRIPT_FRESH_ARRAY_INIT=0` restores
++/// checks of a general access (`OFFSCRIPT_FRESH_ARRAY_INIT=0` restores
 +/// them, for measurement).
-+fn ferroscript_fresh_array_init() -> bool {
++fn offscript_fresh_array_init() -> bool {
 +    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+    *ON.get_or_init(|| std::env::var("FERROSCRIPT_FRESH_ARRAY_INIT").as_deref() != Ok("0"))
++    *ON.get_or_init(|| std::env::var("OFFSCRIPT_FRESH_ARRAY_INIT").as_deref() != Ok("0"))
 +}
 +
-+/// Ferroscript: fill the `len` elements of an array that was just allocated
++/// Offscript: fill the `len` elements of an array that was just allocated
 +/// at native address `object` with `elem`. This is `translate_entity_fill`'s
 +/// work (through `emit_raw_array_or_table_fill`) without its checks: the
 +/// array is not null, exactly `len` elements long, and its allocation placed
@@ -2217,7 +2217,7 @@ index 96cbbf8..daf05c8 100644
 +        && let Some(byte) = func_env.fill_value_as_memset(builder, elem_ty, elem)
 +    {
 +        let zero = matches!(crate::bounds_checks::constant_u32(&builder.func, byte), Some(0));
-+        if !(zero && super::ferroscript_inline_zero_fill() && base_size % 8 == 0) {
++        if !(zero && super::offscript_inline_zero_fill() && base_size % 8 == 0) {
 +            return func_env.raw_bulk_memory_operation(
 +                builder,
 +                super::BulkOp::MemoryFill {
@@ -2332,7 +2332,7 @@ index 96cbbf8..daf05c8 100644
 +}
 +
 +/// `write_field_at_addr` into a field of `object`, when the caller knows the
-+/// object (Ferroscript: for `elide_fresh_card_marks`).
++/// object (Offscript: for `elide_fresh_card_marks`).
 +fn write_field_of(
 +    func_env: &mut FuncEnvironment<'_>,
 +    builder: &mut FunctionBuilder<'_>,
@@ -2349,7 +2349,7 @@ index 96cbbf8..daf05c8 100644
                      func_env, builder, r, field_addr, new_val, flags,
                  )?;
 +                if func_env.tunables.collector == Some(Collector::Generational)
-+                    && !ferroscript_never_heap_reference(builder, r, new_val)
++                    && !offscript_never_heap_reference(builder, r, new_val)
 +                {
 +                    let store = emit_card_mark(func_env, builder, field_addr)?;
 +                    if let Some(object) = object {
@@ -2363,14 +2363,14 @@ index 96cbbf8..daf05c8 100644
      struct_type_index: TypeIndex,
      fields: &[ir::Value],
  ) -> WasmResult<ir::Value> {
-+    // Ferroscript: a Number that is a small integer is created as an
-+    // immediate (`wasmtime_environ::ferroscript_small_integers`), so that
++    // Offscript: a Number that is a small integer is created as an
++    // immediate (`wasmtime_environ::offscript_small_integers`), so that
 +    // equal small integers are always the same reference. The value must
 +    // convert to an `i32` and back to the same bits, which excludes
 +    // fractions, NaN and -0, and lie in the immediate range.
 +    let interned = func_env.module.types[struct_type_index].unwrap_module_type_index();
-+    if wasmtime_environ::ferroscript_small_integers()
-+        && wasmtime_environ::ferroscript_is_number_type(&func_env.types[interned])
++    if wasmtime_environ::offscript_small_integers()
++        && wasmtime_environ::offscript_is_number_type(&func_env.types[interned])
 +    {
 +        let bias = i64::from(wasmtime_environ::SMALL_INTEGER_BIAS);
 +        let value = fields[0];
@@ -2452,17 +2452,17 @@ index 96cbbf8..daf05c8 100644
 -    func_env.trapz(builder, struct_ref, crate::TRAP_NULL_REFERENCE);
 -
 -    emit_gc_kind_assert(func_env, builder, struct_ref, VMGcKind::StructRef);
-+    // Ferroscript: no `trapz` when the reference is known not to be null
-+    // (`ferroscript_gc_access`).
++    // Offscript: no `trapz` when the reference is known not to be null
++    // (`offscript_gc_access`).
 +    trap_null_access(func_env, builder, struct_ref);
  
      let field_index = usize::try_from(field_index).unwrap();
      let interned_type_index = func_env.module.types[struct_type_index].unwrap_module_type_index();
  
-+    // Ferroscript: an immediate Number's value is its payload, not a field
-+    // in the heap (`wasmtime_environ::ferroscript_small_integers`).
-+    if wasmtime_environ::ferroscript_small_integers()
-+        && wasmtime_environ::ferroscript_is_number_type(&func_env.types[interned_type_index])
++    // Offscript: an immediate Number's value is its payload, not a field
++    // in the heap (`wasmtime_environ::offscript_small_integers`).
++    if wasmtime_environ::offscript_small_integers()
++        && wasmtime_environ::offscript_is_number_type(&func_env.types[interned_type_index])
 +    {
 +        let immediate_block = builder.create_block();
 +        let boxed_block = builder.create_block();
@@ -2525,7 +2525,7 @@ index 96cbbf8..daf05c8 100644
  
 -    // TODO: See comment in `translate_struct_get` about the `trapz`.
 -    func_env.trapz(builder, struct_ref, crate::TRAP_NULL_REFERENCE);
-+    // Ferroscript: see `translate_struct_get` about the `trapz`.
++    // Offscript: see `translate_struct_get` about the `trapz`.
 +    trap_null_access(func_env, builder, struct_ref);
  
      emit_gc_kind_assert(func_env, builder, struct_ref, VMGcKind::StructRef);
@@ -2564,7 +2564,7 @@ index 96cbbf8..daf05c8 100644
 -        len,
 -    )?;
 +    match object {
-+        Some(object) if ferroscript_fresh_array_init() => {
++        Some(object) if offscript_fresh_array_init() => {
 +            fill_fresh_array(func_env, builder, result, ty, object, elem, len)?;
 +        }
 +        _ => {
@@ -2608,7 +2608,7 @@ index 96cbbf8..daf05c8 100644
 -        len,
 -    )?;
 +    match object {
-+        Some(object) if ferroscript_fresh_array_init() => {
++        Some(object) if offscript_fresh_array_init() => {
 +            fill_fresh_array(func_env, builder, result, interned_ty, object, elem, len)?;
 +        }
 +        _ => {
@@ -2640,14 +2640,14 @@ index 96cbbf8..daf05c8 100644
      log::trace!("translate_array_new_fixed(..) -> {result:?}");
      let ty = func_env.module.types[array_type_index].unwrap_module_type_index();
      let array_ty = func_env.types.unwrap_array(ty)?;
-+    // Ferroscript: the elements of the fresh array are at constant offsets
++    // Offscript: the elements of the fresh array are at constant offsets
 +    // from the address its allocation computed, all in bounds. A funcref
 +    // element's interning is a libcall, so those keep the checked path.
 +    let is_funcref = matches!(
 +        array_ty.0.element_type,
 +        WasmStorageType::Val(WasmValType::Ref(r)) if r.heap_type.top() == WasmHeapTopType::Func
 +    );
-+    let object = object.filter(|_| ferroscript_fresh_array_init() && !is_funcref);
++    let object = object.filter(|_| offscript_fresh_array_init() && !is_funcref);
 +    let (elem_size, base_size) = {
 +        let layout = func_env.array_layout(ty)?;
 +        (layout.elem_size, layout.base_size)
@@ -2680,7 +2680,7 @@ index 96cbbf8..daf05c8 100644
      log::trace!("translate_array_len({array_ref:?})");
  
 -    func_env.trapz(builder, array_ref, crate::TRAP_NULL_REFERENCE);
-+    // Ferroscript: see `translate_struct_get` about the `trapz`.
++    // Offscript: see `translate_struct_get` about the `trapz`.
 +    trap_null_access(func_env, builder, array_ref);
  
      let len_offset = gc_compiler(func_env)?.layouts().array_length_field_offset();
@@ -2697,7 +2697,7 @@ index 96cbbf8..daf05c8 100644
      Ok(result)
  }
  
-+/// Ferroscript: what `hoist_loop_array_lengths` needs, gathered while a
++/// Offscript: what `hoist_loop_array_lengths` needs, gathered while a
 +/// function is translated. Empty unless the function has loops that read an
 +/// array-typed local.
 +#[derive(Default)]
@@ -2713,11 +2713,11 @@ index 96cbbf8..daf05c8 100644
 +    params: std::collections::HashMap<ir::Value, ir::Block>,
 +    /// The array length loads of such parameters: header, reference, load.
 +    loads: Vec<(ir::Block, ir::Value, ir::Inst)>,
-+    /// Ferroscript: the generational collector's card marks of `struct.set`
++    /// Offscript: the generational collector's card marks of `struct.set`
 +    /// and `array.set` (the card's store and the object stored into), for
 +    /// `elide_fresh_card_marks`.
 +    card_marks: Vec<(ir::Inst, ir::Value)>,
-+    /// Ferroscript: objects allocated inline under the generational
++    /// Offscript: objects allocated inline under the generational
 +    /// collector, with the block that defines each (its allocation's merge
 +    /// block, of which the reference is a parameter).
 +    fresh: std::collections::HashMap<ir::Value, ir::Block>,
@@ -2732,15 +2732,15 @@ index 96cbbf8..daf05c8 100644
 +        self.fresh.clear();
 +    }
 +
-+    /// Ferroscript: record an inline allocation's result (see `fresh`).
++    /// Offscript: record an inline allocation's result (see `fresh`).
 +    pub(crate) fn record_fresh(&mut self, gc_ref: ir::Value, block: ir::Block) {
-+        if ferroscript_elide_fresh_card_marks() {
++        if offscript_elide_fresh_card_marks() {
 +            self.fresh.insert(gc_ref, block);
 +        }
 +    }
 +
 +    pub(crate) fn record_loop(&mut self, header: ir::Block, preheader: ir::Block, blocks: usize) {
-+        if ferroscript_hoist_array_lengths() {
++        if offscript_hoist_array_lengths() {
 +            // Until the loop's `end`, `u32::MAX - blocks` (the count is
 +            // `blocks_at_end - blocks_now`).
 +            let start = u32::try_from(blocks).unwrap_or(u32::MAX);
@@ -2771,34 +2771,34 @@ index 96cbbf8..daf05c8 100644
 +    }
 +}
 +
-+/// Ferroscript: whether loop-invariant array lengths are loaded once before
++/// Offscript: whether loop-invariant array lengths are loaded once before
 +/// the loop (`hoist_loop_array_lengths`). Off unless
-+/// `FERROSCRIPT_HOIST_ARRAY_LENGTHS=1`: it gains under 1% and loads through a
++/// `OFFSCRIPT_HOIST_ARRAY_LENGTHS=1`: it gains under 1% and loads through a
 +/// possibly null reference (docs/gc-array-access.md).
-+fn ferroscript_hoist_array_lengths() -> bool {
++fn offscript_hoist_array_lengths() -> bool {
 +    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+    *ON.get_or_init(|| std::env::var("FERROSCRIPT_HOIST_ARRAY_LENGTHS").as_deref() == Ok("1"))
++    *ON.get_or_init(|| std::env::var("OFFSCRIPT_HOIST_ARRAY_LENGTHS").as_deref() == Ok("1"))
 +}
 +
-+/// Ferroscript: how many length loads of one array a loop needs before its
-+/// length is hoisted (`FERROSCRIPT_HOIST_ARRAY_LENGTHS_MIN`, default 2).
-+fn ferroscript_min_hoisted_loads() -> u32 {
++/// Offscript: how many length loads of one array a loop needs before its
++/// length is hoisted (`OFFSCRIPT_HOIST_ARRAY_LENGTHS_MIN`, default 2).
++fn offscript_min_hoisted_loads() -> u32 {
 +    static MIN: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 +    *MIN.get_or_init(|| {
-+        std::env::var("FERROSCRIPT_HOIST_ARRAY_LENGTHS_MIN")
++        std::env::var("OFFSCRIPT_HOIST_ARRAY_LENGTHS_MIN")
 +            .ok()
 +            .and_then(|value| value.parse().ok())
 +            .unwrap_or(2)
 +    })
 +}
 +
-+/// Ferroscript: the largest loop, in blocks created while translating it,
++/// Offscript: the largest loop, in blocks created while translating it,
 +/// that an array length is hoisted out of; the egraph's LICM limit
-+/// (`FERROSCRIPT_LICM_MAX_LOOP_BLOCKS`, default 1,024; 0: no limit).
-+fn ferroscript_hoist_max_loop_blocks() -> u32 {
++/// (`OFFSCRIPT_LICM_MAX_LOOP_BLOCKS`, default 1,024; 0: no limit).
++fn offscript_hoist_max_loop_blocks() -> u32 {
 +    static MAX: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 +    *MAX.get_or_init(|| {
-+        match std::env::var("FERROSCRIPT_LICM_MAX_LOOP_BLOCKS")
++        match std::env::var("OFFSCRIPT_LICM_MAX_LOOP_BLOCKS")
 +            .ok()
 +            .and_then(|value| value.parse().ok())
 +            .unwrap_or(1024)
@@ -2809,7 +2809,7 @@ index 96cbbf8..daf05c8 100644
 +    })
 +}
 +
-+/// Ferroscript: load the length of an array that a loop reads through an
++/// Offscript: load the length of an array that a loop reads through an
 +/// unchanged local once, in the loop's preheader, instead of on every access.
 +///
 +/// Cranelift cannot hoist the length load itself: it may trap (a corrupt
@@ -2877,8 +2877,8 @@ index 96cbbf8..daf05c8 100644
 +            let (preheader, size) = *preheaders.get(&header)?;
 +            // A huge loop (the interpreter's dispatch loop): a length held in
 +            // a register across it costs more in spills than it saves, as the
-+            // egraph's LICM limit (`FERROSCRIPT_LICM_MAX_LOOP_BLOCKS`) found.
-+            if size > ferroscript_hoist_max_loop_blocks() {
++            // egraph's LICM limit (`OFFSCRIPT_LICM_MAX_LOOP_BLOCKS`) found.
++            if size > offscript_hoist_max_loop_blocks() {
 +                return None;
 +            }
 +            let jump = func.layout.last_inst(preheader)?;
@@ -2923,7 +2923,7 @@ index 96cbbf8..daf05c8 100644
 +        let Some((value, jump)) = *entry else {
 +            continue;
 +        };
-+        if counts[&(header, value)] < ferroscript_min_hoisted_loads() {
++        if counts[&(header, value)] < offscript_min_hoisted_loads() {
 +            continue;
 +        }
 +        let func = &mut builder.func;
@@ -2955,15 +2955,15 @@ index 96cbbf8..daf05c8 100644
 +    func_env.stacks.array_lengths.loads.clear();
 +}
 +
-+/// Ferroscript: whether `elide_fresh_card_marks` runs
-+/// (`FERROSCRIPT_FRESH_CARD_MARKS=1` keeps every card mark, for
++/// Offscript: whether `elide_fresh_card_marks` runs
++/// (`OFFSCRIPT_FRESH_CARD_MARKS=1` keeps every card mark, for
 +/// measurement).
-+fn ferroscript_elide_fresh_card_marks() -> bool {
++fn offscript_elide_fresh_card_marks() -> bool {
 +    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+    *ON.get_or_init(|| std::env::var("FERROSCRIPT_FRESH_CARD_MARKS").as_deref() != Ok("1"))
++    *ON.get_or_init(|| std::env::var("OFFSCRIPT_FRESH_CARD_MARKS").as_deref() != Ok("1"))
 +}
 +
-+/// Ferroscript: remove the generational collector's card marks of stores
++/// Offscript: remove the generational collector's card marks of stores
 +/// into objects that the same function allocated inline, when no safepoint
 +/// can run between the allocation and the store.
 +///
@@ -3022,7 +3022,7 @@ index 96cbbf8..daf05c8 100644
 +    state.fresh.clear();
 +}
 +
-+/// Ferroscript: whether every path from the start of `start` (an
++/// Offscript: whether every path from the start of `start` (an
 +/// allocation's merge block) to `store` that does not pass through `start`
 +/// again is free of safepoints (`elide_fresh_card_marks`).
 +fn no_safepoint_between(
@@ -3086,7 +3086,7 @@ index 96cbbf8..daf05c8 100644
      let in_bounds = builder.ins().icmp(IntCC::UnsignedLessThan, index, len);
      func_env.trapz(builder, in_bounds, TRAP_ARRAY_OUT_OF_BOUNDS);
  
-+    // Ferroscript: when the GC heap's reservation and guard region cover the
++    // Offscript: when the GC heap's reservation and guard region cover the
 +    // whole 32-bit index space (so that field accesses need no bounds check),
 +    // the implementation-internal check below only has to keep the element
 +    // inside that space. Computed in 64 bits, `array_ref + base_size + index *
@@ -3115,8 +3115,8 @@ index 96cbbf8..daf05c8 100644
 +            .map(|index| u64::from(index) * u64::from(elem_size) + u64::from(base_size))
 +            .and_then(|offset| u32::try_from(offset).ok())
 +            .filter(|offset| u64::from(*offset) + u64::from(elem_size) <= slack);
-+        if ferroscript_elide_gc_address_check() {
-+            // Ferroscript: no heap-range check. The address is formed so that
++        if offscript_elide_gc_address_check() {
++            // Offscript: no heap-range check. The address is formed so that
 +            // it cannot leave the reservation and guard region whatever the
 +            // array's length field says, so the check below only turns a
 +            // corrupt length into `TRAP_GC_HEAP_CORRUPT` instead of an access
@@ -3137,7 +3137,7 @@ index 96cbbf8..daf05c8 100644
 +            // is below the array's end and does not wrap. Under a mispredicted
 +            // index check the address is still inside the reservation, as
 +            // before. On x64 the sum is one 32-bit `lea`, which also
-+            // zero-extends it. `FERROSCRIPT_GC_ADDRESS_CHECK=1` restores the
++            // zero-extends it. `OFFSCRIPT_GC_ADDRESS_CHECK=1` restores the
 +            // check.
 +            let (address_index, address_offset) = match constant_offset {
 +                Some(offset) => (builder.ins().uextend(ir::types::I64, array_ref), offset),
@@ -3198,16 +3198,16 @@ index 96cbbf8..daf05c8 100644
      let non_null_non_i31_block = builder.create_block();
      let continue_block = builder.create_block();
  
-+    // Ferroscript: a test for the Number type first asks whether the
++    // Offscript: a test for the Number type first asks whether the
 +    // reference is an immediate Number, which most Numbers are: one mask and
 +    // compare, and no load.
-+    let number_test = wasmtime_environ::ferroscript_small_integers()
++    let number_test = wasmtime_environ::offscript_small_integers()
 +        && is_any_hierarchy
 +        && matches!(test_ty.heap_type, WasmHeapType::ConcreteStruct(ty)
-+            if wasmtime_environ::ferroscript_is_number_type(&func_env.types[ty.unwrap_module_type_index()]));
++            if wasmtime_environ::offscript_is_number_type(&func_env.types[ty.unwrap_module_type_index()]));
 +    if number_test {
 +        let boxed_block = builder.create_block();
-+        let immediate = ferroscript_is_immediate_number(builder, val);
++        let immediate = offscript_is_immediate_number(builder, val);
 +        let one = builder.ins().iconst(ir::types::I32, 1);
 +        builder.ins().brif(immediate, continue_block, &[one.into()], boxed_block, &[]);
 +        builder.switch_to_block(boxed_block);
@@ -3222,9 +3222,9 @@ index 96cbbf8..daf05c8 100644
              i64::from(wasmtime_environ::I31_DISCRIMINANT),
          );
 -        let is_i31 = builder.ins().band(val, i31_mask);
-+        // Ferroscript: with small integers, neither an `i31` nor an
++        // Offscript: with small integers, neither an `i31` nor an
 +        // immediate Number is in the heap.
-+        let is_i31 = if wasmtime_environ::ferroscript_small_integers() {
++        let is_i31 = if wasmtime_environ::offscript_small_integers() {
 +            builder.ins().band_imm_u(val, i64::from(wasmtime_environ::SMALL_INTEGER_MASK))
 +        } else {
 +            builder.ins().band(val, i31_mask)
@@ -3245,13 +3245,13 @@ index 96cbbf8..daf05c8 100644
 -            non_null_non_i31_block,
 -            &[],
 -        );
-+        // Ferroscript: an immediate Number is a struct, and of the Number
++        // Offscript: an immediate Number is a struct, and of the Number
 +        // type; an `i31` is neither. Both are `eq` and `any`.
-+        let small = wasmtime_environ::ferroscript_small_integers();
++        let small = wasmtime_environ::offscript_small_integers();
 +        let number_or_struct = small
 +            && match test_ty.heap_type {
 +                WasmHeapType::Struct => true,
-+                WasmHeapType::ConcreteStruct(ty) => wasmtime_environ::ferroscript_is_number_type(
++                WasmHeapType::ConcreteStruct(ty) => wasmtime_environ::offscript_is_number_type(
 +                    &func_env.types[ty.unwrap_module_type_index()],
 +                ),
 +                _ => false,
@@ -3261,7 +3261,7 @@ index 96cbbf8..daf05c8 100644
 +        builder.switch_to_block(low_block);
 +        builder.seal_block(low_block);
 +        let result_when_is_i31 = if number_or_struct && !number_test {
-+            let immediate = ferroscript_is_immediate_number(builder, val);
++            let immediate = offscript_is_immediate_number(builder, val);
 +            builder.ins().uextend(ir::types::I32, immediate)
 +        } else if small && test_ty.heap_type == WasmHeapType::I31 {
 +            builder.ins().band(val, i31_mask)
@@ -3284,7 +3284,7 @@ index 96cbbf8..daf05c8 100644
              // kind before reading it.
 -            if val_ty.heap_type == WasmHeapType::Any {
 +            //
-+            // Ferroscript: unless the expected type is final. Then the subtype
++            // Offscript: unless the expected type is final. Then the subtype
 +            // check below is a comparison with the expected type's index,
 +            // which is a registered one and never the reserved index.
 +            let expected_is_final = func_env.types[ty.unwrap_module_type_index()].is_final;
@@ -3296,16 +3296,16 @@ index 96cbbf8..daf05c8 100644
      Ok(result)
  }
  
-+/// Ferroscript: whether a GC array element address in a guard-covered GC heap
++/// Offscript: whether a GC array element address in a guard-covered GC heap
 +/// is formed without the heap-range check (`array_elem_addr`).
-+/// `FERROSCRIPT_GC_ADDRESS_CHECK=1` keeps the check, for measurement.
-+fn ferroscript_elide_gc_address_check() -> bool {
++/// `OFFSCRIPT_GC_ADDRESS_CHECK=1` keeps the check, for measurement.
++fn offscript_elide_gc_address_check() -> bool {
 +    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+    *ON.get_or_init(|| std::env::var("FERROSCRIPT_GC_ADDRESS_CHECK").as_deref() != Ok("1"))
++    *ON.get_or_init(|| std::env::var("OFFSCRIPT_GC_ADDRESS_CHECK").as_deref() != Ok("1"))
 +}
 +
-+/// Ferroscript: whether `val` is an immediate Number (an `i8` condition).
-+fn ferroscript_is_immediate_number(builder: &mut FunctionBuilder<'_>, val: ir::Value) -> ir::Value {
++/// Offscript: whether `val` is an immediate Number (an `i8` condition).
++fn offscript_is_immediate_number(builder: &mut FunctionBuilder<'_>, val: ir::Value) -> ir::Value {
 +    let bits = builder
 +        .ins()
 +        .band_imm_u(val, i64::from(wasmtime_environ::SMALL_INTEGER_MASK));
@@ -3316,8 +3316,8 @@ index 96cbbf8..daf05c8 100644
 +    )
 +}
 +
-+/// Ferroscript: trap if a struct or array access's reference is null, unless
-+/// it is known not to be (`ferroscript_gc_access` in `code_translator.rs`).
++/// Offscript: trap if a struct or array access's reference is null, unless
++/// it is known not to be (`offscript_gc_access` in `code_translator.rs`).
 +fn trap_null_access(
 +    func_env: &mut FuncEnvironment<'_>,
 +    builder: &mut FunctionBuilder<'_>,
@@ -3336,8 +3336,8 @@ index 96cbbf8..daf05c8 100644
      let struct_size = struct_layout.size;
      let field_offsets: SmallVec<[_; 8]> = struct_layout.fields.iter().map(|f| f.offset).collect();
 -    assert_eq!(field_offsets.len(), field_values.len());
-+    assert_eq!(field_offsets.len(), field_values.len() + usize::from(struct_layout.is_exception || struct_layout.ferroscript_wrapper));
-+    let private_author=struct_layout.ferroscript_wrapper;
++    assert_eq!(field_offsets.len(), field_values.len() + usize::from(struct_layout.is_exception || struct_layout.offscript_wrapper));
++    let private_author=struct_layout.offscript_wrapper;
 +    let identity_offset=(struct_layout.is_exception||private_author).then(|| *field_offsets.last().unwrap());
  
      assert!(!func_env.types[struct_ty].composite_type.shared);
@@ -3369,25 +3369,25 @@ index 96cbbf8..daf05c8 100644
                  .gc_layout(ty)
                  .expect("gc_layout should not OOM at compile time")
                  .expect("should only call `FuncEnvironment::gc_layout` for GC types");
-+            if self.types.ferroscript_author_gc_enabled() {layout=layout.ferroscript_author_wrapper().expect("author wrapper layout");}
++            if self.types.offscript_author_gc_enabled() {layout=layout.offscript_author_wrapper().expect("author wrapper layout");}
              self.ty_to_gc_layout.insert(type_index, layout);
          }
  
 diff --git a/src/func_environ/gc/copying.rs b/src/func_environ/gc/copying.rs
-index c6bd02c..2deaca9 100644
+index c6bd02c..ee3e455 100644
 --- a/src/func_environ/gc/copying.rs
 +++ b/src/func_environ/gc/copying.rs
 @@ -20,6 +20,15 @@ use wasmtime_environ::{
      WasmRefType, WasmResult, WasmStorageType, WasmValType, copying::CopyingTypeLayouts,
  };
  
-+/// Ferroscript: whether a dynamic-length array's size is computed in 64 bits
++/// Offscript: whether a dynamic-length array's size is computed in 64 bits
 +/// and checked only on the allocation's slow path (`emit_inline_alloc`);
-+/// `FERROSCRIPT_WIDE_ARRAY_SIZE=0` restores the two overflow traps of
++/// `OFFSCRIPT_WIDE_ARRAY_SIZE=0` restores the two overflow traps of
 +/// `emit_array_size`, for measurement.
-+fn ferroscript_wide_array_size() -> bool {
++fn offscript_wide_array_size() -> bool {
 +    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+    *ON.get_or_init(|| std::env::var("FERROSCRIPT_WIDE_ARRAY_SIZE").as_deref() != Ok("0"))
++    *ON.get_or_init(|| std::env::var("OFFSCRIPT_WIDE_ARRAY_SIZE").as_deref() != Ok("0"))
 +}
 +
  #[derive(Default)]
@@ -3398,7 +3398,7 @@ index c6bd02c..2deaca9 100644
  
      /// Store the new bump pointer into the given `*mut VMCopyingHeapData`.
 +    ///
-+    /// Ferroscript: `end_of_object` is the `i64` end that the capacity check
++    /// Offscript: `end_of_object` is the `i64` end that the capacity check
 +    /// compared, stored as its low 32 bits (it fits: it is at most the active
 +    /// space's end). On x64 that stores the register's low half directly; an
 +    /// `ireduce` would be folded into a second, 32-bit, addition.
@@ -3430,7 +3430,7 @@ index c6bd02c..2deaca9 100644
      /// Emit inline bump allocation, falling back to `gc_alloc_raw` on failure.
      ///
      /// `size` must be an `i32` value >= `size_of(VMCopyingHeader)`.
-+    /// Ferroscript: or an `i64` below 2^63 that may exceed `u32::MAX`, which
++    /// Offscript: or an `i64` below 2^63 that may exceed `u32::MAX`, which
 +    /// then traps with `TRAP_ALLOCATION_TOO_LARGE` on the slow path (the fast
 +    /// path's bump-region check fails for any such size).
      ///
@@ -3451,7 +3451,7 @@ index c6bd02c..2deaca9 100644
          let (bump_ptr, active_space_end) =
              Self::load_bump_state(func_env, builder, ptr_to_heap_data);
 -        let aligned_size_64 = Self::aligned_size(builder, size);
-+        // Ferroscript: a constant size (every struct, and an array of constant
++        // Offscript: a constant size (every struct, and an array of constant
 +        // length) is aligned here, and its header's object size is stored as
 +        // a 32-bit immediate rather than through an `i64` constant (which x64
 +        // materializes in a register first).
@@ -3524,7 +3524,7 @@ index c6bd02c..2deaca9 100644
          let ptr_to_object = builder.append_block_param(merge_block, pointer_type);
          builder.seal_block(merge_block);
          builder.declare_value_needs_stack_map(gc_ref);
-+        // Ferroscript: stores into the new object before the next safepoint
++        // Offscript: stores into the new object before the next safepoint
 +        // need no card mark (`gc::elide_fresh_card_marks`).
 +        if func_env.tunables.collector == Some(Collector::Generational) {
 +            func_env.stacks.array_lengths.record_fresh(gc_ref, merge_block);
@@ -3557,7 +3557,7 @@ index c6bd02c..2deaca9 100644
          // First, compute the array's total size.
 -        let size = emit_array_size(func_env, builder, &array_layout, len);
 +        //
-+        // Ferroscript: for a constant length, at compile time. Otherwise as
++        // Offscript: for a constant length, at compile time. Otherwise as
 +        // an `i64`, which cannot overflow (`u32::MAX * 16 + base_size`):
 +        // `emit_inline_alloc` checks that it fits in the bump region (so in
 +        // 32 bits) on its fast path, and only its slow path traps on a size
@@ -3567,7 +3567,7 @@ index c6bd02c..2deaca9 100644
 +            .and_then(|len| array_layout.size_for_len(len));
 +        let size = match constant_size {
 +            Some(size) => builder.ins().iconst(ir::types::I32, i64::from(size)),
-+            None if ferroscript_wide_array_size() => {
++            None if offscript_wide_array_size() => {
 +                let len_64 = builder.ins().uextend(ir::types::I64, len);
 +                let elems_size = builder
 +                    .ins()
@@ -3585,7 +3585,7 @@ index c6bd02c..2deaca9 100644
          let len_addr = builder.ins().iadd_imm_s(object_addr, i64::from(len_offset));
          let flags = func_env.gc_memflags(&mut builder.func, GcAccess::ArrayLength);
          builder.ins().store(flags, len, len_addr, 0);
-+        if array_layout.ferroscript_wrapper {
++        if array_layout.offscript_wrapper {
 +            let zero=builder.ins().iconst(ir::types::I32,0);
 +            let flags=func_env.gc_memflags(&mut builder.func,GcAccess::ExnPayload {exn_ty:interned_type_index,field:u32::MAX});
 +            builder.ins().store(flags,zero,object_addr,16);
@@ -3611,7 +3611,7 @@ index 8a74ea2..19b8a98 100644
  
 diff --git a/src/func_environ/text_codec.rs b/src/func_environ/text_codec.rs
 new file mode 100644
-index 0000000..d7e85ec
+index 0000000..926f839
 --- /dev/null
 +++ b/src/func_environ/text_codec.rs
 @@ -0,0 +1,583 @@
@@ -3638,7 +3638,7 @@ index 0000000..d7e85ec
 +    entries: [Option<Primitive>; KINDS],
 +}
 +
-+/// Primitive kinds, indexed like `FERROSCRIPT_TEXT_CODEC_NAMES`. Kinds 13 and
++/// Primitive kinds, indexed like `OFFSCRIPT_TEXT_CODEC_NAMES`. Kinds 13 and
 +/// 14 fill a one-byte (low bytes) or two-byte GC string array from UTF-16 in
 +/// memory 0; kinds 15 and 16 write such an array's units as UTF-16 into the
 +/// memory the runtime exports for the RegExp engine.
@@ -3672,15 +3672,15 @@ index 0000000..d7e85ec
 +    }
 +}
 +
-+pub(crate) fn ferroscript_codec_bulk_enabled() -> bool {
-+    std::env::var_os("FERROSCRIPT_CODEC_BULK").is_none_or(|value| value != "0")
++pub(crate) fn offscript_codec_bulk_enabled() -> bool {
++    std::env::var_os("OFFSCRIPT_CODEC_BULK").is_none_or(|value| value != "0")
 +}
 +
-+pub(crate) fn ferroscript_codec_functions(
++pub(crate) fn offscript_codec_functions(
 +    translation: &ModuleTranslation<'_>,
 +    types: &ModuleTypesBuilder,
 +) -> [Option<Primitive>; KINDS] {
-+    if !ferroscript_codec_bulk_enabled() {
++    if !offscript_codec_bulk_enabled() {
 +        return [None; KINDS];
 +    }
 +    let module = &translation.module;
@@ -3699,7 +3699,7 @@ index 0000000..d7e85ec
 +        (field.element_type == storage && field.mutable && !array.nullable).then_some(ty)
 +    };
 +    let find = |kind: usize, import_name: &str, storage, source| {
-+        let index = translation.debuginfo.name_section.ferroscript_text_codec[kind]
++        let index = translation.debuginfo.name_section.offscript_text_codec[kind]
 +            .filter(|index| module.defined_func_index(*index).is_some())
 +            .or_else(|| {
 +                let atom = module.strings.get_atom(import_name)?;
@@ -3793,13 +3793,13 @@ index 0000000..d7e85ec
 +}
 +
 +impl FuncEnvironment<'_> {
-+    pub fn ferroscript_codec_call(&mut self, function: FuncIndex) -> Option<Primitive> {
++    pub fn offscript_codec_call(&mut self, function: FuncIndex) -> Option<Primitive> {
 +        if self.pointer_type() != I64 {
 +            return None;
 +        }
 +        let (translation, types) = (self.translation, self.types);
-+        let primitives = self.ferroscript_codec.get_or_insert_with(|| {
-+            Primitives::new(ferroscript_codec_functions(translation, types))
++        let primitives = self.offscript_codec.get_or_insert_with(|| {
++            Primitives::new(offscript_codec_functions(translation, types))
 +        });
 +        let index = function.as_u32();
 +        if index < primitives.first || index > primitives.last {
@@ -3813,7 +3813,7 @@ index 0000000..d7e85ec
 +            .copied()
 +    }
 +
-+    pub fn translate_ferroscript_codec(
++    pub fn translate_offscript_codec(
 +        &mut self,
 +        builder: &mut FunctionBuilder,
 +        primitive: Primitive,
@@ -4302,7 +4302,7 @@ index 0000000..16c9b14
 +    None
 +}
 diff --git a/src/lib.rs b/src/lib.rs
-index 1664aad..f166309 100644
+index 1664aad..f9650ae 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -34,6 +34,7 @@ pub use builder::builder;
@@ -4318,12 +4318,12 @@ index 1664aad..f166309 100644
  use self::compiler::Compiler;
  
 +/// Bound machine emission on the current compiler worker; restore on unwind.
-+pub fn ferroscript_with_code_limit<R>(limit:usize,task:impl FnOnce()->R)->R {
-+    cranelift_codegen::ferroscript_with_code_limit(limit.min(u32::MAX as usize) as u32,task)
++pub fn offscript_with_code_limit<R>(limit:usize,task:impl FnOnce()->R)->R {
++    cranelift_codegen::offscript_with_code_limit(limit.min(u32::MAX as usize) as u32,task)
 +}
 +
 +/// Size, including final constants, of a completed native function.
-+pub fn ferroscript_function_code_size(function:&dyn std::any::Any)->Option<usize> {
++pub fn offscript_function_code_size(function:&dyn std::any::Any)->Option<usize> {
 +    function.downcast_ref::<CompiledFunction>().map(|f|f.buffer.data().len())
 +}
 +
@@ -4340,7 +4340,7 @@ index 1664aad..f166309 100644
 +pub mod function_cache_stats;
 diff --git a/src/pretranslation_cache.rs b/src/pretranslation_cache.rs
 new file mode 100644
-index 0000000..a17ffc6
+index 0000000..6ee3ea5
 --- /dev/null
 +++ b/src/pretranslation_cache.rs
 @@ -0,0 +1,660 @@
@@ -4473,11 +4473,11 @@ index 0000000..a17ffc6
 +        // VMFunctionImport slot. It does not read VMFuncRef placement. Keeping
 +        // escape layout here would invalidate every escaping function whenever
 +        // an unrelated defined global moves the func_refs array.
-+        // Ferroscript: calls to the bulk-search functions translate to the
-+        // search (`ferroscript_array_search_functions`), so that is part of
++        // Offscript: calls to the bulk-search functions translate to the
++        // search (`offscript_array_search_functions`), so that is part of
 +        // the callee's fingerprint.
-+        let searches = crate::func_environ::ferroscript_array_search_functions(t, types);
-+        let codecs = crate::func_environ::ferroscript_codec_functions(t, types);
++        let searches = crate::func_environ::offscript_array_search_functions(t, types);
++        let codecs = crate::func_environ::offscript_codec_functions(t, types);
 +        let functions: Vec<_> = m
 +            .functions
 +            .iter()
@@ -4650,7 +4650,7 @@ index 0000000..a17ffc6
 +        .get_or_init(|| {
 +            let mut hash = Sha256::new();
 +            hash.update(Sha256::digest(t.wasm));
-+            hash.update([types.ferroscript_author_gc_enabled() as u8]);
++            hash.update([types.offscript_author_gc_enabled() as u8]);
 +            // Module preparation can depend on engine settings outside Tunables,
 +            // e.g. the guaranteed dense-image size. Hash its *result*, including
 +            // segment remapping and all canonical types, rather than assuming that
@@ -4736,12 +4736,12 @@ index 0000000..a17ffc6
 +    let mut hash = HashState(Sha256::new());
 +    // The diagnostic fallback changes direct-call lowering even with module-
 +    // wide inlining, whose exact-module key does not use callee metadata.
-+    crate::func_environ::ferroscript_codec_bulk_enabled().hash(&mut hash);
++    crate::func_environ::offscript_codec_bulk_enabled().hash(&mut hash);
 +    // A separate namespace and exact vendored compiler/runtime ABI revision.
-+    hash.write(b"ferroscript.pretranslation.v2\0");
++    hash.write(b"offscript.pretranslation.v2\0");
 +    hash.write(include_bytes!(concat!(
 +        env!("OUT_DIR"),
-+        "/ferroscript-cache-build-key"
++        "/offscript-cache-build-key"
 +    )));
 +    isa.name().hash(&mut hash);
 +    isa.triple().hash(&mut hash);
@@ -4770,7 +4770,7 @@ index 0000000..a17ffc6
 +        .as_ref()?;
 +    let mut h = Sha256::new();
 +    h.update(engine);
-+    h.update([types.ferroscript_author_gc_enabled() as u8]);
++    h.update([types.offscript_author_gc_enabled() as u8]);
 +    h.update(t.module_index().as_u32().to_le_bytes());
 +    h.update(meta.functions.get(func.as_u32() as usize)?);
 +    let mut scan = Scan { meta, h };
@@ -5006,11 +5006,11 @@ index 0000000..a17ffc6
 +}
 diff --git a/src/translate/cast_facts.rs b/src/translate/cast_facts.rs
 new file mode 100644
-index 0000000..98b39b7
+index 0000000..6fbbf81
 --- /dev/null
 +++ b/src/translate/cast_facts.rs
 @@ -0,0 +1,287 @@
-+//! Ferroscript: what a function's earlier type tests and casts already proved
++//! Offscript: what a function's earlier type tests and casts already proved
 +//! about a reference, so that a later `ref.test`, `ref.cast`, `br_on_cast`
 +//! or null check of the same reference can be answered without inspecting the
 +//! object again.
@@ -5298,7 +5298,7 @@ index 0000000..98b39b7
 +    }
 +}
 diff --git a/src/translate/code_translator.rs b/src/translate/code_translator.rs
-index 027f0a0..481138d 100644
+index 027f0a0..a47bd02 100644
 --- a/src/translate/code_translator.rs
 +++ b/src/translate/code_translator.rs
 @@ -74,6 +74,7 @@
@@ -5313,7 +5313,7 @@ index 027f0a0..481138d 100644
          panic!("should always have operand types available for valid, reachable ops; op = {op:?}")
      });
  
-+    ferroscript_gc_access(validator, op, operand_types, environ);
++    offscript_gc_access(validator, op, operand_types, environ);
 +
      // This big match treats all Wasm code operators.
      match op {
@@ -5322,7 +5322,7 @@ index 027f0a0..481138d 100644
           ***********************************************************************************/
          Operator::LocalGet { local_index } => {
              let val = builder.use_var(Variable::from_u32(*local_index));
-+            // Ferroscript: a loop header's parameter for a local of an array
++            // Offscript: a loop header's parameter for a local of an array
 +            // type may be loop-invariant; its length can then be loaded once
 +            // before the loop (`gc::hoist_loop_array_lengths`).
 +            if let ir::ValueDef::Param(block, _) = builder.func.dfg.value_def(val)
@@ -5364,7 +5364,7 @@ index 027f0a0..481138d 100644
                  *blockty,
                  else_is_cold,
              );
-+            ferroscript_check_scopes(environ)?;
++            offscript_check_scopes(environ)?;
 +            environ.stacks.cast_facts.enter_if(val);
          }
          Operator::Else => {
@@ -5373,11 +5373,11 @@ index 027f0a0..481138d 100644
                  }
                  _ => unreachable!(),
              }
-+            ferroscript_enter_else(environ, i)?;
++            offscript_enter_else(environ, i)?;
          }
          Operator::End => {
              let frame = environ.stacks.control_stack.pop().unwrap();
-+            ferroscript_leave_frame(environ, &frame, true)?;
++            offscript_leave_frame(environ, &frame, true)?;
              let next_block = frame.following_code();
              let return_count = frame.num_return_values();
  
@@ -5409,28 +5409,28 @@ index 027f0a0..481138d 100644
           ************************************************************************************/
          Operator::Call { function_index } => {
              let function_index = FuncIndex::from_u32(*function_index);
-+            if let Some(value_of) = environ.ferroscript_small_integer_call(function_index) {
++            if let Some(value_of) = environ.offscript_small_integer_call(function_index) {
 +                let value = environ.stacks.pop1();
 +                let result = if value_of {
-+                    environ.ferroscript_small_integer_value(builder, value)
++                    environ.offscript_small_integer_value(builder, value)
 +                } else {
-+                    environ.ferroscript_is_small_integer(builder, value)
++                    environ.offscript_is_small_integer(builder, value)
 +                };
 +                environ.stacks.push1(result);
 +                return Ok(());
 +            }
-+            if let Some(codec) = environ.ferroscript_codec_call(function_index) {
++            if let Some(codec) = environ.offscript_codec_call(function_index) {
 +                let count = codec.args();
 +                let args = environ.stacks.peekn(count).to_vec();
-+                let result = environ.translate_ferroscript_codec(builder, codec, &args)?;
++                let result = environ.translate_offscript_codec(builder, codec, &args)?;
 +                environ.stacks.popn(count);
 +                if let Some(result) = result { environ.stacks.push1(result); }
 +                return Ok(());
 +            }
-+            if let Some(search) = environ.ferroscript_array_search_call(function_index) {
++            if let Some(search) = environ.offscript_array_search_call(function_index) {
 +                let args = environ.stacks.peekn(4).to_vec();
 +                let result =
-+                    environ.translate_ferroscript_array_search(builder, function_index, search, &args)?;
++                    environ.translate_offscript_array_search(builder, function_index, search, &args)?;
 +                environ.stacks.popn(4);
 +                environ.stacks.push1(result);
 +                return Ok(());
@@ -5496,10 +5496,10 @@ index 027f0a0..481138d 100644
              let [.., WasmValType::Ref(r_ty)] = operand_types else {
                  unreachable!("validation")
              };
-+            let target = ferroscript_cast_target(validator, nullable, *hty);
++            let target = offscript_cast_target(validator, nullable, *hty);
              let heap_type = environ.convert_heap_type(*hty)?;
 -            let result = environ.translate_ref_test(
-+            let result = ferroscript_ref_test(
++            let result = offscript_ref_test(
 +                validator,
                  builder,
 +                environ,
@@ -5553,8 +5553,8 @@ index 027f0a0..481138d 100644
 -                *r_ty,
 -            )?;
 -            environ.trapz(builder, cast_okay, crate::TRAP_CAST_FAILURE);
-+            let target = ferroscript_cast_target(validator, nullable, *hty);
-+            let known = ferroscript_known(validator, environ, r, target);
++            let target = offscript_cast_target(validator, nullable, *hty);
++            let known = offscript_known(validator, environ, r, target);
 +            match known {
 +                Known::Always => {}
 +                Known::UnlessNull => {
@@ -5586,10 +5586,10 @@ index 027f0a0..481138d 100644
              };
  
 +            let target =
-+                ferroscript_cast_target(validator, to_ref_type.is_nullable(), to_ref_type.heap_type());
++                offscript_cast_target(validator, to_ref_type.is_nullable(), to_ref_type.heap_type());
              let to_ref_type = environ.convert_ref_type(*to_ref_type)?;
 -            let cast_is_okay = environ.translate_ref_test(builder, to_ref_type, r, *r_ty)?;
-+            let cast_is_okay = ferroscript_ref_test(
++            let cast_is_okay = offscript_ref_test(
 +                validator, builder, environ, to_ref_type, target, r, *r_ty,
 +            )?;
  
@@ -5600,10 +5600,10 @@ index 027f0a0..481138d 100644
              };
  
 +            let target =
-+                ferroscript_cast_target(validator, to_ref_type.is_nullable(), to_ref_type.heap_type());
++                offscript_cast_target(validator, to_ref_type.is_nullable(), to_ref_type.heap_type());
              let to_ref_type = environ.convert_ref_type(*to_ref_type)?;
 -            let cast_is_okay = environ.translate_ref_test(builder, to_ref_type, r, *r_ty)?;
-+            let cast_is_okay = ferroscript_ref_test(
++            let cast_is_okay = offscript_ref_test(
 +                validator, builder, environ, to_ref_type, target, r, *r_ty,
 +            )?;
  
@@ -5623,11 +5623,11 @@ index 027f0a0..481138d 100644
                  }
                  _ => unreachable!(),
              }
-+            ferroscript_enter_else(environ, i)?;
++            offscript_enter_else(environ, i)?;
          }
          Operator::End => {
              let frame = environ.stacks.control_stack.pop().unwrap();
-+            ferroscript_leave_frame(environ, &frame, false)?;
++            offscript_leave_frame(environ, &frame, false)?;
  
              frame.restore_catch_handlers(&mut environ.stacks.handlers, builder);
  
@@ -5644,7 +5644,7 @@ index 027f0a0..481138d 100644
                  _ => false,
              };
  
-+            // Ferroscript: a likely-taken hint on an `if` without an `else`
++            // Offscript: a likely-taken hint on an `if` without an `else`
 +            // (`else_is_cold`, deferred from `Operator::If`) whose consequent
 +            // just ended unreachable and never branches to the `if`'s end:
 +            // the code after the `if` is entered only from the head's false
@@ -5670,8 +5670,8 @@ index 027f0a0..481138d 100644
          .push1(builder.ins().fcmp(cc, bitcast_a, bitcast_b))
  }
  
-+/// Ferroscript: the validator's canonical form of a cast's target type.
-+fn ferroscript_cast_target(
++/// Offscript: the validator's canonical form of a cast's target type.
++fn offscript_cast_target(
 +    validator: &FuncValidator<impl WasmModuleResources>,
 +    nullable: bool,
 +    mut heap_type: wasmparser::HeapType,
@@ -5683,9 +5683,9 @@ index 027f0a0..481138d 100644
 +    wasmparser::RefType::new(nullable, heap_type)
 +}
 +
-+/// Ferroscript: what the operand's validated type and earlier tests already
++/// Offscript: what the operand's validated type and earlier tests already
 +/// say about testing `value` against `target` (`cast_facts.rs`).
-+fn ferroscript_known(
++fn offscript_known(
 +    validator: &FuncValidator<impl WasmModuleResources>,
 +    environ: &mut FuncEnvironment<'_>,
 +    value: Value,
@@ -5703,9 +5703,9 @@ index 027f0a0..481138d 100644
 +    }
 +}
 +
-+/// Ferroscript: `ref.test`, answered without inspecting the object when the
++/// Offscript: `ref.test`, answered without inspecting the object when the
 +/// operand's type or an earlier test decides it.
-+fn ferroscript_ref_test(
++fn offscript_ref_test(
 +    validator: &FuncValidator<impl WasmModuleResources>,
 +    builder: &mut FunctionBuilder,
 +    environ: &mut FuncEnvironment<'_>,
@@ -5714,7 +5714,7 @@ index 027f0a0..481138d 100644
 +    value: Value,
 +    value_ty: WasmRefType,
 +) -> WasmResult<Value> {
-+    Ok(match ferroscript_known(validator, environ, value, target) {
++    Ok(match offscript_known(validator, environ, value, target) {
 +        Known::Always => builder.ins().iconst(I32, 1),
 +        Known::UnlessNull => {
 +            let is_null = environ.translate_ref_is_null(builder.cursor(), value, value_ty)?;
@@ -5724,8 +5724,8 @@ index 027f0a0..481138d 100644
 +    })
 +}
 +
-+/// Ferroscript: the kind of fact scope that belongs to `frame`.
-+fn ferroscript_frame_kind(frame: &ControlStackFrame) -> FrameKind {
++/// Offscript: the kind of fact scope that belongs to `frame`.
++fn offscript_frame_kind(frame: &ControlStackFrame) -> FrameKind {
 +    match frame {
 +        ControlStackFrame::If { .. } => FrameKind::If,
 +        ControlStackFrame::Block { .. } => FrameKind::Block,
@@ -5733,12 +5733,12 @@ index 027f0a0..481138d 100644
 +    }
 +}
 +
-+/// Ferroscript: fail the function's compilation unless there is one fact
++/// Offscript: fail the function's compilation unless there is one fact
 +/// scope per control frame and the innermost belongs to the innermost frame
 +/// (`cast_facts.rs`). A frame pushed or popped without its scope would leave
 +/// facts in force outside the code they hold in.
-+fn ferroscript_check_scopes(environ: &FuncEnvironment<'_>) -> WasmResult<()> {
-+    let innermost = environ.stacks.control_stack.last().map(ferroscript_frame_kind);
++fn offscript_check_scopes(environ: &FuncEnvironment<'_>) -> WasmResult<()> {
++    let innermost = environ.stacks.control_stack.last().map(offscript_frame_kind);
 +    if environ
 +        .stacks
 +        .cast_facts
@@ -5747,14 +5747,14 @@ index 027f0a0..481138d 100644
 +        Ok(())
 +    } else {
 +        Err(wasm_unsupported!(
-+            "Ferroscript: cast facts out of step with the control stack"
++            "Offscript: cast facts out of step with the control stack"
 +        ))
 +    }
 +}
 +
-+/// Ferroscript: an `if` at control stack index `index` turns to its `else`.
-+fn ferroscript_enter_else(environ: &mut FuncEnvironment<'_>, index: usize) -> WasmResult<()> {
-+    ferroscript_check_scopes(environ)?;
++/// Offscript: an `if` at control stack index `index` turns to its `else`.
++fn offscript_enter_else(environ: &mut FuncEnvironment<'_>, index: usize) -> WasmResult<()> {
++    offscript_check_scopes(environ)?;
 +    let reachable = matches!(
 +        environ.stacks.control_stack[index],
 +        ControlStackFrame::If {
@@ -5766,21 +5766,21 @@ index 027f0a0..481138d 100644
 +    Ok(())
 +}
 +
-+/// Ferroscript: the facts of a frame that just ended no longer hold, except
++/// Offscript: the facts of a frame that just ended no longer hold, except
 +/// what an `if`'s condition proved when only one of its arms reaches the code
 +/// after it. `end_reachable` is whether the end of the arm that just ended is.
-+fn ferroscript_leave_frame(
++fn offscript_leave_frame(
 +    environ: &mut FuncEnvironment<'_>,
 +    frame: &ControlStackFrame,
 +    end_reachable: bool,
 +) -> WasmResult<()> {
 +    let scope: Option<Scope> = environ.stacks.cast_facts.pop_scope();
-+    let Some(scope) = scope.filter(|scope| scope.kind == ferroscript_frame_kind(frame)) else {
++    let Some(scope) = scope.filter(|scope| scope.kind == offscript_frame_kind(frame)) else {
 +        return Err(wasm_unsupported!(
-+            "Ferroscript: cast facts out of step with the control stack"
++            "Offscript: cast facts out of step with the control stack"
 +        ));
 +    };
-+    ferroscript_check_scopes(environ)?;
++    offscript_check_scopes(environ)?;
 +    let fact = match *frame {
 +        ControlStackFrame::If {
 +            head_is_reachable: true,
@@ -5803,10 +5803,10 @@ index 027f0a0..481138d 100644
 +    Ok(())
 +}
 +
-+/// Ferroscript: a struct or array access needs no null check when its
++/// Offscript: a struct or array access needs no null check when its
 +/// reference is known not to be null, and proves it is not when it did not
 +/// trap.
-+fn ferroscript_gc_access(
++fn offscript_gc_access(
 +    validator: &FuncValidator<impl WasmModuleResources>,
 +    op: &Operator,
 +    operand_types: &[WasmValType],
@@ -5853,7 +5853,7 @@ index 027f0a0..481138d 100644
 +            ty: wasmparser::AbstractHeapType::Array,
 +        },
 +    };
-+    if let Some(ty) = ferroscript_cast_target(validator, false, heap_type) {
++    if let Some(ty) = offscript_cast_target(validator, false, heap_type) {
 +        environ.stacks.cast_facts.add(reference, ty);
 +    }
 +}
@@ -5862,14 +5862,14 @@ index 027f0a0..481138d 100644
      relative_depth: u32,
      builder: &mut FunctionBuilder,
 diff --git a/src/translate/func_translator.rs b/src/translate/func_translator.rs
-index d1b0857..508e766 100644
+index d1b0857..35d1227 100644
 --- a/src/translate/func_translator.rs
 +++ b/src/translate/func_translator.rs
 @@ -117,6 +117,10 @@ impl FuncTranslator {
  
          parse_function_body(validator, reader, &mut builder, environ)?;
  
-+        // Ferroscript: before `finalize`, whose safepoint pass must see the
++        // Offscript: before `finalize`, whose safepoint pass must see the
 +        // hoisted loads' uses of GC references.
 +        crate::func_environ::gc::hoist_loop_array_lengths(environ, &mut builder);
 +
@@ -5880,7 +5880,7 @@ index d1b0857..508e766 100644
          Some(&operand_types[..])
      });
  
-+    // Ferroscript: casts compare their operand's validated type with the
++    // Offscript: casts compare their operand's validated type with the
 +    // target in the validator's canonical form (`cast_facts.rs`).
 +    if matches!(
 +        op,
@@ -5914,17 +5914,17 @@ index 19f0b5d..a457d02 100644
  mod environ;
  mod func_translator;
 diff --git a/src/translate/stack.rs b/src/translate/stack.rs
-index 8fb6a67..3fdff0e 100644
+index 8fb6a67..04044ef 100644
 --- a/src/translate/stack.rs
 +++ b/src/translate/stack.rs
 @@ -293,6 +293,11 @@ pub struct FuncTranslationStacks {
      /// Is the current translation state still reachable? This is false when translating operators
      /// like End, Return, or Unreachable.
      pub(crate) reachable: bool,
-+    /// Ferroscript: what earlier tests and casts proved about references,
++    /// Offscript: what earlier tests and casts proved about references,
 +    /// with one scope per control frame (`cast_facts.rs`).
 +    pub(crate) cast_facts: super::cast_facts::CastFacts,
-+    /// Ferroscript: loop-invariant array lengths (`gc::hoist_loop_array_lengths`).
++    /// Offscript: loop-invariant array lengths (`gc::hoist_loop_array_lengths`).
 +    pub(crate) array_lengths: crate::func_environ::gc::LoopArrayLengths,
  }
  

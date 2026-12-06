@@ -181,10 +181,10 @@ impl<'a> NameKeys<'a> {
     }
 }
 
-/// Streaming diagnostics on stderr, only when `FERROSCRIPT_STREAM_STATS` is set (read once).
+/// Streaming diagnostics on stderr, only when `OFFSCRIPT_STREAM_STATS` is set (read once).
 pub(crate) fn stream_stats() -> bool {
     static STATS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *STATS.get_or_init(|| std::env::var_os("FERROSCRIPT_STREAM_STATS").is_some_and(|value| value != "0"))
+    *STATS.get_or_init(|| std::env::var_os("OFFSCRIPT_STREAM_STATS").is_some_and(|value| value != "0"))
 }
 
 /// Validate every body with oxc. Unsupported bodies and script roots keep source
@@ -198,7 +198,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
 /// caller's environments, before any bytecode is emitted.
 pub(crate) fn prepare_code(source: &str, legacy_timers: bool, independent_only: bool) -> Result<Option<Prepared>> {
     if independent_only && source.len() >= 64 << 10 { return Ok(None); }
-    if let Some(selection) = std::env::var_os("FERROSCRIPT_STREAM_SCOPE_BODIES")
+    if let Some(selection) = std::env::var_os("OFFSCRIPT_STREAM_SCOPE_BODIES")
         .or_else(|| (source.len() >= 64 << 10).then(|| "auto".into()))
         .filter(|selection| selection != "off" && (selection != "auto" || source.len() >= 64 << 10))
     {
@@ -209,21 +209,21 @@ pub(crate) fn prepare_code(source: &str, legacy_timers: bool, independent_only: 
         };
         match prepared {
             Ok(prepared) => return Ok(Some(prepared)),
-            Err(reason) => if stream_stats() { eprintln!("ferroscript-stream: fallback={reason}") },
+            Err(reason) => if stream_stats() { eprintln!("offscript-stream: fallback={reason}") },
         }
     }
-    prepare_with_regions(source, legacy_timers, std::env::var_os("FERROSCRIPT_STATEMENT_REGIONS").is_some_and(|value| value != "0"), independent_only)
+    prepare_with_regions(source, legacy_timers, std::env::var_os("OFFSCRIPT_STATEMENT_REGIONS").is_some_and(|value| value != "0"), independent_only)
 }
 
 fn prepare_with_regions(source: &str, legacy_timers: bool, statement_regions: bool, independent_only: bool) -> Result<Option<Prepared>> {
-    let account = std::env::var_os("FERROSCRIPT_PREPARSE_STATS").is_some();
-    let compact = std::env::var_os("FERROSCRIPT_PREPARSE_COMPACT").is_some();
-    let trivial = !compact && std::env::var_os("FERROSCRIPT_PREPARSE_TRIVIAL").is_some();
-    let scratch = !compact && std::env::var_os("FERROSCRIPT_PREPARSE_SCRATCH").is_none_or(|value| value != "0");
+    let account = std::env::var_os("OFFSCRIPT_PREPARSE_STATS").is_some();
+    let compact = std::env::var_os("OFFSCRIPT_PREPARSE_COMPACT").is_some();
+    let trivial = !compact && std::env::var_os("OFFSCRIPT_PREPARSE_TRIVIAL").is_some();
+    let scratch = !compact && std::env::var_os("OFFSCRIPT_PREPARSE_SCRATCH").is_none_or(|value| value != "0");
     // Keep the region owner outside every AST borrow. The opt-in path finishes
     // semantic/catalog visitors before retiring any statement storage.
     let regions = statement_regions.then(|| {
-        match std::env::var("FERROSCRIPT_STATEMENT_REGION_KIB").ok().and_then(|n| n.parse::<usize>().ok()) {
+        match std::env::var("OFFSCRIPT_STATEMENT_REGION_KIB").ok().and_then(|n| n.parse::<usize>().ok()) {
             Some(kib) => oxc_parser::StatementRegions::with_capacity(kib.clamp(64, 16 * 1024) * 1024),
             None => oxc_parser::StatementRegions::default(),
         }
@@ -238,7 +238,7 @@ fn prepare_with_regions(source: &str, legacy_timers: bool, statement_regions: bo
                 preparse_literal_functions: trivial,
                 preparse_function_body: scratch.then_some(super::preparse::summarize_function),
                 preparse_eager_invocations: source.len() <= 64 * 1024,
-                preparse_syntax_only: scratch && std::env::var_os("FERROSCRIPT_PREPARSE_AST").is_none(),
+                preparse_syntax_only: scratch && std::env::var_os("OFFSCRIPT_PREPARSE_AST").is_none(),
                 ..crate::early_errors::options(Default::default())
             });
         if let Some(regions) = regions.as_ref().filter(|_| scratch) { parser.parse_with_statement_regions(regions) }
@@ -279,7 +279,7 @@ fn prepare_with_regions(source: &str, legacy_timers: bool, statement_regions: bo
         FunctionCatalog::build_with_preparsed(source, &parsed.program, scopes, &parsed.preparsed_scopes)
     });
     if account {
-        eprintln!("ferroscript-preparse-name-buffer: names={} capacity_bytes={}", parsed.preparsed_names.len(), parsed.preparsed_names.capacity() * std::mem::size_of::<&str>());
+        eprintln!("offscript-preparse-name-buffer: names={} capacity_bytes={}", parsed.preparsed_names.len(), parsed.preparsed_names.capacity() * std::mem::size_of::<&str>());
     }
     // The spellings borrow source/the arena. Transfer the pointer vector to
     // the consumer so its capacity dies now, rather than after emission.
@@ -298,7 +298,7 @@ fn prepare_with_regions(source: &str, legacy_timers: bool, statement_regions: bo
         if let Some(regions) = &regions {
             let (used, capacity) = regions.memory();
             accounting.include_regions(used, capacity);
-            eprintln!("ferroscript-statement-regions-before: used={used} capacity={capacity}");
+            eprintln!("offscript-statement-regions-before: used={used} capacity={capacity}");
         }
         accounting
     });
@@ -323,7 +323,7 @@ fn prepare_with_regions(source: &str, legacy_timers: bool, statement_regions: bo
             parsed.program.clone_in_with_semantic_ids(&compact_arena));
         program.source_text = source;
         if accounting.is_some() {
-            eprintln!("ferroscript-preparse-compact: leaves={} arena_bytes={}", plans.len(), compact_arena.used_bytes());
+            eprintln!("offscript-preparse-compact: leaves={} arena_bytes={}", plans.len(), compact_arena.used_bytes());
         }
         drop(parsed);
         drop(arena);
@@ -335,7 +335,7 @@ fn prepare_with_regions(source: &str, legacy_timers: bool, statement_regions: bo
         let (_, bytes) = parsed.preparsed_functions.iter().fold((0, 0usize), |(end, bytes), (span, ..)| {
             (end.max(span.end), bytes + span.end.saturating_sub(end.max(span.start)) as usize)
         });
-        eprintln!("ferroscript-preparse-{}: functions={} syntax_only={} source_bytes={bytes}", if scratch { "scratch" } else { "trivial" }, parsed.preparsed_functions.len(), parsed.preparsed_syntax_only);
+        eprintln!("offscript-preparse-{}: functions={} syntax_only={} source_bytes={bytes}", if scratch { "scratch" } else { "trivial" }, parsed.preparsed_functions.len(), parsed.preparsed_syntax_only);
     }
     let plans = parsed.preparsed_functions.into_iter().map(|(span, nodes, shareable)| (span.start,
         super::deferred::Leaf { arrow: false, suspension: 0, constructor: 0, estimated: nodes * 8, shareable }
@@ -383,7 +383,7 @@ fn emit_prepared<'a>(
     // emitter only borrows the catalog. Large direct scripts can now release
     // the full semantic arena before allocating root/reachable bytecode.
     let mut full = Some(scoping);
-    let mode = std::env::var_os("FERROSCRIPT_EMISSION_SCOPES");
+    let mode = std::env::var_os("OFFSCRIPT_EMISSION_SCOPES");
     let compact = if mode.as_ref().is_some_and(|v| v == "full")
         || (program.source_text.len() < 128 * 1024 && mode.as_ref().is_none_or(|v| v != "compact")) {
         None
@@ -418,7 +418,7 @@ fn emit_prepared<'a>(
     });
     let deferred_root = root.is_none();
     let root = if deferred_root {
-        if crate::lazy::stats() { eprintln!("ferroscript-direct-root-native: {reason}"); }
+        if crate::lazy::stats() { eprintln!("offscript-direct-root-native: {reason}"); }
         // The script still validates in full. Only execution asks the native
         // compiler for an unsupported root; preparation retains no native AST.
         super::emit_body_scoped(
@@ -450,7 +450,7 @@ fn emit_prepared<'a>(
     if let Some(accounting) = accounting {
         if let Some(regions) = regions {
             let (used, capacity) = regions.memory();
-            eprintln!("ferroscript-statement-regions-after: used={used} capacity={capacity}");
+            eprintln!("offscript-statement-regions-after: used={used} capacity={capacity}");
         }
         accounting.report(scopes, &catalog, &bodies, &root);
     }
@@ -619,7 +619,7 @@ fn emit_initializers<'a>(params: &'a FormalParameters<'a>, statements: &'a [Stat
                     &mut reason,
                 );
                 if body.is_none() && crate::lazy::stats() {
-                    eprintln!("ferroscript-direct-initializer-native: {}..{} {reason}", p.span.start, p.span.end);
+                    eprintln!("offscript-direct-initializer-native: {}..{} {reason}", p.span.start, p.span.end);
                 }
                 self.retain(id, body);
             }
@@ -649,7 +649,7 @@ fn emit_initializers<'a>(params: &'a FormalParameters<'a>, statements: &'a [Stat
                 &mut reason,
             );
             if body.is_none() && crate::lazy::stats() {
-                eprintln!("ferroscript-direct-initializer-native: {}..{} {reason}", block.span.start, block.span.end);
+                eprintln!("offscript-direct-initializer-native: {}..{} {reason}", block.span.start, block.span.end);
             }
             self.retain(id, body);
             walk::walk_static_block(self, block);
@@ -922,7 +922,7 @@ fn emit_reachable<'a>(source: &'a str, statements: &'a [Statement<'a>], scopes: 
             if let Err(reason) = &body {
                 if crate::lazy::stats() {
                     eprintln!(
-                        "ferroscript-direct-native: {}..{} {reason}",
+                        "offscript-direct-native: {}..{} {reason}",
                         facts.start.byte, facts.end.byte
                     );
                 }
@@ -1342,7 +1342,7 @@ pub(crate) fn emit_showing(
             }
         });
         eprintln!(
-            "ferroscript-direct: {} descriptors, {} interpreted bodies ({} deferred), {} first-call native bodies, {} non-global capture keys ({} in interpreted slots)",
+            "offscript-direct: {} descriptors, {} interpreted bodies ({} deferred), {} first-call native bodies, {} non-global capture keys ({} in interpreted slots)",
             active.len(),
             interpreted,
             lazy,
@@ -2166,7 +2166,7 @@ mod tests {
         sources.push(format!("(function(seed) {{ var value = seed; function read() {{ return value; }} {statements} try {{ value++; }} finally {{ value++; }} return [read(), function() {{ return value; }}]; }})(1);"));
         let arguments = vec!["0"; 260].join(",");
         sources.push(format!("(function(seed) {{ var value = seed; var read = function() {{ return value; }}; {statements} return Math.max({arguments}); }})(1);"));
-        if let Ok(paths) = std::env::var("FERROSCRIPT_REGION_ORACLE_SOURCES") {
+        if let Ok(paths) = std::env::var("OFFSCRIPT_REGION_ORACLE_SOURCES") {
             for path in paths.split(':') { sources.push(std::fs::read_to_string(path).unwrap()); }
         }
         for source in sources {
@@ -2176,7 +2176,7 @@ mod tests {
                 module.unit_data_base = Some(module.data_offset);
                 module.unit_lazy_sites = Some(Vec::new());
                 module.pack_data();
-                let mut translator = jawsm::WasmTranslator::new(ferroscript_interner::Interner::default(), module);
+                let mut translator = jawsm::WasmTranslator::new(offscript_interner::Interner::default(), module);
                 let emitted = super::emit(prepared, &mut translator, &source, (42, 7), 2, 0, 0).unwrap().unwrap();
                 (emitted.root, emitted.directory, emitted.count, translator.module.take_packed_data())
             };
@@ -2248,7 +2248,7 @@ mod tests {
                         if compact { module.stage_compact_packed_data(); }
                         else if staged { module.stage_packed_data(); } else { module.pack_data(); }
                     }
-                    let mut translator = jawsm::WasmTranslator::new(ferroscript_interner::Interner::default(), module);
+                    let mut translator = jawsm::WasmTranslator::new(offscript_interner::Interner::default(), module);
                     let emitted = super::emit(prepared, &mut translator, source, (42, 7), 2, id_base, 0)
                         .unwrap().expect("emitted fixture");
                     super::super::DIRECT_ROOT_PLAN_ORACLE.with(|force| force.set(previous));

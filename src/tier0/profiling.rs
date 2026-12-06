@@ -14,7 +14,7 @@ fn directory() -> Option<&'static Path> {
             if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
                 return None;
             }
-            std::env::var_os("FERROSCRIPT_TIER0_PROFILE_DIR")
+            std::env::var_os("OFFSCRIPT_TIER0_PROFILE_DIR")
                 .filter(|path| !path.is_empty())
                 .map(PathBuf::from)
         })
@@ -49,7 +49,7 @@ pub(super) fn install(module: &mut WatModule) {
         return;
     }
     module.add_import(
-        "ferroscript:js",
+        "offscript:js",
         "tier0_profile_source",
         T::Func {
             name: Some("$fs_tier0_profile_source".into()),
@@ -169,7 +169,7 @@ pub(crate) fn link<T: crate::embedding::Host>(
         }
     });
     linker.func_wrap(
-        "ferroscript:js",
+        "offscript:js",
         "tier0_profile_source",
         move |hash: i64, position: i64| {
             catalog.as_ref().map_or(TOKEN_TAG, |catalog| {

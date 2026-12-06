@@ -105,7 +105,7 @@ work in this worktree. Independent component medians are not additive timings.
 | --- | --- | --- |
 | Boa syntax + scopes | 3.477 (0.484) → 3.491 (0.973) | 3.476 (0.524) → 3.489 (0.580) |
 | Oxc parse/scopes/bytecode | 0.952 (0.165) → 0.952 (0.362) | 0.952 (0.178) → 0.951 (0.177) |
-| Ferroscript lowering + passes | 1.943 (0.266) → 1.902 (0.918) | 1.944 (0.306) → 1.898 (0.287) |
+| Offscript lowering + passes | 1.943 (0.266) → 1.902 (0.918) | 1.944 (0.306) → 1.898 (0.287) |
 | Other frontend, instructions by subtraction | 2.020 → 1.662 | 2.016 → 1.671 |
 | Entire frontend | 8.391 (1.176) → 8.007 (1.440) | 8.388 (1.300) → 8.009 (1.732) |
 | Initial Wasmtime compilation | 6.091 (0.520) → **1.286 (0.184)** | 4.779 (0.429) → **1.091 (0.094)** |
@@ -113,7 +113,7 @@ work in this worktree. Independent component medians are not additive timings.
 | Whole embedding window | 14.763 (1.763) → **9.589 (1.517)** | 13.508 (1.749) → **9.465 (3.108)** |
 
 For the same shim + base + marker source, **QuickJS-NG compile-only is 1.563 G /
-0.139 s**. Ferroscript's frontend + initial-native preparation is approximately
+0.139 s**. Offscript's frontend + initial-native preparation is approximately
 14.482 → 9.293 G Full and 13.167 → 9.100 G quick. This comparison excludes JS
 execution on both sides; it is still far from the QuickJS goal. The remaining
 **~8 G frontend**, including **~1.9 G lowering/passes**, is explicit evidence that
@@ -199,7 +199,7 @@ QuickJS compile-only for the remaining actual corpus, G instructions / ms:
 inline0 0.13704 / 6.688; inline1 0.03689 / 1.731; inline2 0.00482 / 0.298;
 intersection-observer 0.00317 / 0.352; network 0.00908 / 0.900; scheduler
 0.00514 / 0.532; spf 0.02545 / 2.354; web-animations 0.03532 / 3.166;
-webcomponents 0.04575 / 4.199. The corresponding **Ferroscript actual-small-script
+webcomponents 0.04575 / 4.199. The corresponding **Offscript actual-small-script
 and per-phase independent-API census remains unfinished**, rather than being
 represented by the synthetic inline replay. This is an explicit next-checkpoint
 measurement gap.
@@ -331,7 +331,7 @@ changes are introduced.
 Positive-tier policy identity is
 `tier0-oxc-leaf-facts-early-setup-sites-v42`; independent snapshot identity is
 `tier0-script-v5`. Off-mode policy strings are unchanged. The optional
-`FERROSCRIPT_TIER_SETUP_DUMP` diagnostics also show roots and implicit bodies.
+`OFFSCRIPT_TIER_SETUP_DUMP` diagnostics also show roots and implicit bodies.
 
 ### Entry-template experiment and current boundary
 
@@ -394,7 +394,7 @@ that last number is a new-head cross-check, not a paired CLI comparison.
 Independent-unit tables use the actual eleven corpus files through
 `LazyScriptSnapshot::independent` → `compile_lazy_script_snapshot` →
 `link_lazy_script_unit`. There is no source execution or snapshot serialization
-in these windows. Each cell is **M instructions / milliseconds**; Ferroscript
+in these windows. Each cell is **M instructions / milliseconds**; Offscript
 cells show before → after. QuickJS is compile-only eval of the same file.
 
 #### Full independent units
@@ -755,7 +755,7 @@ Combined load, **G instructions / seconds**, before → after.
 QuickJS-NG combined compile-only: **1.563 / 0.135 G instructions / seconds**. Context creation, source I/O, disposal and execution are excluded.
 
 
-Full independent units, **M instructions / milliseconds**. Ferroscript cells show before → after; QuickJS is compile-only.
+Full independent units, **M instructions / milliseconds**. Offscript cells show before → after; QuickJS is compile-only.
 
 | Script | QuickJS | Frontend | Native | Link | Total |
 |---|---|---|---|---|---|
@@ -771,7 +771,7 @@ Full independent units, **M instructions / milliseconds**. Ferroscript cells sho
 | web-animations-next-lite.min.js | 35.321 / 3.077 | 154.791 / 19.087 → 142.059 / 18.020 | 7.120 / 1.293 → 0.007 / 0.001 | 1.569 / 0.262 → 1.569 / 0.270 | 163.472 / 20.736 → 143.620 / 18.811 |
 | webcomponents-sd.js | 45.754 / 4.087 | 214.401 / 25.846 → 201.594 / 24.481 | 7.130 / 1.313 → 0.007 / 0.002 | 2.632 / 0.363 → 2.645 / 0.386 | 224.196 / 29.036 → 204.161 / 26.140 |
 
-Quick independent units, **M instructions / milliseconds**. Ferroscript cells show before → after; QuickJS is compile-only.
+Quick independent units, **M instructions / milliseconds**. Offscript cells show before → after; QuickJS is compile-only.
 
 | Script | QuickJS | Frontend | Native | Link | Total |
 |---|---|---|---|---|---|
@@ -937,7 +937,7 @@ improves. Context creation, I/O and execution are excluded from these API window
 Final combined load is **4.902G / 0.712 s Full** and **4.955G / 0.728 s quick**,
 against the starting paired **4.985G / 0.734 s** and **5.024G / 0.732 s**.
 QuickJS's combined compile-only control is **1.563G / 0.135 s**. These differ in
-execution semantics: Ferroscript's combined load includes the marker execution,
+execution semantics: Offscript's combined load includes the marker execution,
 which costs 0.229G / 0.286G Full / quick; QuickJS's window only compiles. Neither
 measurement establishes browser navigation-to-first-script latency.
 

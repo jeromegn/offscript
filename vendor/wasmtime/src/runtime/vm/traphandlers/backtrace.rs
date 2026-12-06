@@ -111,7 +111,7 @@ impl Backtrace {
         Backtrace(frames)
     }
 
-    /// Ferroscript: give `f` the program counter of each Wasm frame of the
+    /// Offscript: give `f` the program counter of each Wasm frame of the
     /// current stack, innermost first, stopping after `limit` frames or when
     /// `f` breaks.
     ///

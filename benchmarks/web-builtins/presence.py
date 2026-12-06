@@ -4,11 +4,11 @@ RssAnon uses /proc sampling (default 2 ms; --sample-interval overrides it).
 Reported peaks are lower bounds.
 """
 import argparse,json,os,pathlib,re,subprocess,time,statistics
-p=argparse.ArgumentParser();p.add_argument('--baseline',required=True);p.add_argument('--candidate',default='target/test262/ferroscript');p.add_argument('--out',required=True);p.add_argument('--cpu',default='16');p.add_argument('--repeats',type=int,default=7);p.add_argument('--sample-interval',type=float,default=.002);a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--baseline',required=True);p.add_argument('--candidate',default='target/test262/offscript');p.add_argument('--out',required=True);p.add_argument('--cpu',default='16');p.add_argument('--repeats',type=int,default=7);p.add_argument('--sample-interval',type=float,default=.002);a=p.parse_args()
 root=pathlib.Path(a.out).resolve();root.mkdir(parents=True,exist_ok=True)
 rows=[];sizes={}
 for name,binary in [('baseline',a.baseline),('candidate',a.candidate)]:
- env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(root/name/'cache'))
+ env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(root/name/'cache'))
  result=subprocess.run(['taskset','-c',a.cpu,str(pathlib.Path(binary).resolve()),'run','--tiered','/data/ferro-agents/shared-bench/page.js'],env=env,text=True,capture_output=True,timeout=900)
  (root/(name+'-warmup.log')).write_text(result.stdout+result.stderr)
  if result.returncode:raise RuntimeError(result.stderr)
@@ -20,7 +20,7 @@ for name,binary in [('baseline',a.baseline),('candidate',a.candidate)]:
  sizes[name]={'wasm_bytes':wasm.stat().st_size,'native_text_bytes':size}
 for rep in range(a.repeats):
  for name,binary in [('baseline',a.baseline),('candidate',a.candidate)]:
-  env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(root/name/'cache'))
+  env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(root/name/'cache'))
   stat=root/f'{name}-{rep}.perf'
   with (root/f'{name}-{rep}.log').open('w') as log:
    process=subprocess.Popen(['taskset','-c',a.cpu,'perf','stat','-x,','-e','instructions:u,page-faults,minor-faults,major-faults','-o',str(stat),str(pathlib.Path(binary).resolve()),'run','--tiered','/data/ferro-agents/shared-bench/page.js'],env=env,stdout=log,stderr=log)

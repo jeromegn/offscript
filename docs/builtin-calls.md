@@ -2,7 +2,7 @@
 
 Lane: perf-builtins. Branch `agent/perf-builtins`, on trunk `b14156e7`.
 Every number here is user-space instructions (`perf stat -e
-instructions:u`), unit mode (`ferroscript run x.js`, as Bowser runs a
+instructions:u`), unit mode (`offscript run x.js`, as Bowser runs a
 cached script). Per-operation rows are instructions per iteration of
 `for (...) { BODY }` inside a function, minus the empty loop `t = i`
 (test262-profile build; its Wasm is the release build's). Workload rows are

@@ -1,6 +1,6 @@
 // Programs that reach normalize or localeCompare without naming them must
 // still get the Unicode normalizer (docs/string-normalize.md). Without it, the
-// first one throws "Unicode normalizer not linked; this is a Ferroscript bug".
+// first one throws "Unicode normalizer not linked; this is an Offscript bug".
 function check(value, label) { if (!value) throw new Error(label); }
 
 // A computed key built at run time.

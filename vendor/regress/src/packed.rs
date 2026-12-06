@@ -1,4 +1,4 @@
-//! Ferroscript: compact Unicode tables, decoded on first use.
+//! Offscript: compact Unicode tables, decoded on first use.
 //!
 //! `scripts/pack-regress-tables.py` encodes the generated range and emoji
 //! sequence tables as byte strings. A table is decoded into a leaked

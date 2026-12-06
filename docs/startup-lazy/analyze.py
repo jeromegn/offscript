@@ -44,8 +44,8 @@ def phases(directory):
      b=line.split(',');name=b[1]
      for i,v in enumerate(b[2:8]):current[name][i]+=float(v)
     elif line.startswith('smeta,') and path==p: meta.append(dict((k,int(v)) for k,v in (pair.split('=') for pair in line.split(',')[1:])))
-    elif line.startswith('ferroscript-load '):
-     m=re.match(r'ferroscript-load (.*?)\s+([\d.]+) ms total\s+([\d.]+) ms user\s+([\d.]+) ms sys\s+([\d.]+) ms minor faults (\d+)',line)
+    elif line.startswith('offscript-load '):
+     m=re.match(r'offscript-load (.*?)\s+([\d.]+) ms total\s+([\d.]+) ms user\s+([\d.]+) ms sys\s+([\d.]+) ms minor faults (\d+)',line)
      if m:
       name,wall,total,user,sys,fault=m.groups();current['load '+name]=[0,0,float(user)*1000,float(sys)*1000,float(fault),float(wall)*1e6]
    for name,row in current.items(): values[name].append(row)

@@ -7,7 +7,7 @@ fn main() -> Result<()> {
         arguments.len() == 4,
         "usage: frontend_layout_probe PARTS.json PREVIOUS.layout|- OUT.wasm OUT.layout"
     );
-    ferroscript::with_guest_stack(|| -> Result<()> {
+    offscript::with_guest_stack(|| -> Result<()> {
         let paths: Vec<std::path::PathBuf> =
             serde_json::from_slice(&std::fs::read(&arguments[0])?)?;
         let sources = paths
@@ -18,14 +18,14 @@ fn main() -> Result<()> {
         let previous = if arguments[1] == "-" {
             None
         } else {
-            Some(ferroscript::layout::LayoutRecord::decode(&std::fs::read(
+            Some(offscript::layout::LayoutRecord::decode(&std::fs::read(
                 &arguments[1],
             )?)?)
         };
         let runtime =
-            ferroscript::units::runtime(ferroscript::units::Variant::Script, Default::default())?;
+            offscript::units::runtime(offscript::units::Variant::Script, Default::default())?;
         let (artifact, record) =
-            ferroscript::layout::session(previous, || runtime.compile_page(&sources))?;
+            offscript::layout::session(previous, || runtime.compile_page(&sources))?;
         std::fs::write(&arguments[2], artifact.wasm)?;
         std::fs::write(&arguments[3], record.encode()?)?;
         Ok(())

@@ -101,7 +101,7 @@ a function with no usable name, in the place in the runtime's data it had.
 `strict` says it is there), then asks the host
 for the text through one import:
 
-    (import "ferroscript:js" "script_source"
+    (import "offscript:js" "script_source"
       (func (param i32 i32 i32 i32 i32 i32) (result i32)))
     ;; (hash_low, hash_high, script_length, start, destination, count)
 
@@ -132,7 +132,7 @@ script. ASCII text is widened per fetch with no copy kept. Test262's batches of
 
 A module compiled by one process and run by another has no registry entry. For
 that, `--embed-source` (and `test262 compile`, whose output the runner runs in
-another process) appends `ferroscript.sources`, a custom section of
+another process) appends `offscript.sources`, a custom section of
 `(hash, length, UTF-8 text)` records, to the module. It costs file size but no
 instantiated memory, and `run`, `serve` and `test262 run` register it
 (`script_sources::load_embedded`) before instantiating. Without the section,

@@ -32,8 +32,8 @@ record={'cpu':a.cpu,'max_load':a.max_load,'binaries':{k:{'path':v,'sha256':hashl
 for i in range(-1,a.runs):
  for kind in (['candidate','node'] if i%2==0 else ['node','candidate']):
   while i>=0 and os.getloadavg()[0]>a.max_load:time.sleep(5)
-  env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(out/'cache'))
-  for k in ['FERROSCRIPT_TIER_THRESHOLD','FERROSCRIPT_LAZY','FERROSCRIPT_WASM_TRACE','FERROSCRIPT_PERF_MAP']:env.pop(k,None)
+  env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(out/'cache'))
+  for k in ['OFFSCRIPT_TIER_THRESHOLD','OFFSCRIPT_LAZY','OFFSCRIPT_WASM_TRACE','OFFSCRIPT_PERF_MAP']:env.pop(k,None)
   cmd=['systemd-run','--user','--scope','-q','-p','MemoryMax=24G','-p','MemorySwapMax=0','--','timeout','180','taskset','-c',a.cpu,binaries[kind]]+(['run'] if kind=='candidate' else [])+[str(script)]
   load=list(os.getloadavg());r=subprocess.run(cmd,env=env,capture_output=True,text=True,timeout=200)
   (out/f'{kind}-{i}.log').write_text(r.stdout+r.stderr)

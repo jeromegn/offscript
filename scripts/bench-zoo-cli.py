@@ -25,7 +25,7 @@ def sha(path):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--cli', type=Path, default=ROOT/'target/release/ferroscript')
+    p.add_argument('--cli', type=Path, default=ROOT/'target/release/offscript')
     p.add_argument('--system-cli', type=Path, help='optional equivalent compiler/runtime before allocator change')
     p.add_argument('--previous-runner', type=Path, help='frozen legacy js --run-wasm host')
     p.add_argument('--previous-artifacts', type=Path, help='previous Zoo comparison directory with optimized/program.wasm')

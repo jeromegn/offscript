@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the identical, pinned Zoo NavierStokes script on Ferroscript and QuickJS."""
+"""Compare the identical, pinned Zoo NavierStokes script on Offscript and QuickJS."""
 import argparse
 import hashlib
 import json
@@ -24,7 +24,7 @@ def main():
     parser.add_argument("--timeout", type=float, default=600)
     parser.add_argument("--output", type=Path, default=ROOT / "target/zoo-navier-stock")
     parser.add_argument("--quickjs", type=Path, default=Path(os.environ.get(
-        "FERROSCRIPT_QJS", ROOT / "target/tools/quickjs/quickjs-2026-06-04/qjs")))
+        "OFFSCRIPT_QJS", ROOT / "target/tools/quickjs/quickjs-2026-06-04/qjs")))
     parser.add_argument("--skip-build", action="store_true")
     parser.add_argument("--no-bindings", action="store_true",
                         help="disable the generic JS binding optimization for A/B comparisons")
@@ -57,34 +57,34 @@ def main():
         "zoo_revision": REVISION, "source_sha256": SHA256,
         "source_bytes": len(source), "repetitions": args.repetitions,
         "quickjs_version": quickjs_version, "wasmtime_version": args.wasmtime_version,
-        "ferroscript_path": "generic JavaScript through patched JAWSM; native TS lowering disabled",
+        "offscript_path": "generic JavaScript through patched JAWSM; native TS lowering disabled",
         "optimize_bindings": not args.no_bindings,
         "compare_bindings": args.compare_bindings,
         "timing": "guest harness; compilation/setup excluded from score, included in process_seconds",
         "suite_completed": 0, "suite_total": 8, "runs": [],
-        "ferroscript_binary_sha256": hashlib.sha256(runner.read_bytes()).hexdigest(),
+        "offscript_binary_sha256": hashlib.sha256(runner.read_bytes()).hexdigest(),
         "quickjs_binary_sha256": hashlib.sha256(quickjs.read_bytes()).hexdigest(),
         "wasm_sha256_by_variant": {},
     }
     if args.baseline_runner:
         args.baseline_runner = args.baseline_runner.resolve()
         report["baseline_binary_sha256"] = hashlib.sha256(args.baseline_runner.read_bytes()).hexdigest()
-    engines = ["ferroscript", "quickjs"]
+    engines = ["offscript", "quickjs"]
     if args.compare_bindings:
-        engines.append("ferroscript-no-bindings")
+        engines.append("offscript-no-bindings")
     if args.baseline_runner:
-        engines.append("ferroscript-before")
+        engines.append("offscript-before")
     for repetition in range(args.repetitions):
         offset = repetition % len(engines)
         order = engines[offset:] + engines[:offset]
         for engine in order:
             stem = f"{engine}-{repetition}"
-            disable = args.no_bindings or engine == "ferroscript-no-bindings"
-            active_runner = args.baseline_runner if engine == "ferroscript-before" else runner
-            ferroscript = [str(active_runner)] + (["--no-bindings"] if disable else [])
-            artifact_name = {"ferroscript-no-bindings": "artifacts-no-bindings", "ferroscript-before": "artifacts-before"}.get(engine, "artifacts")
+            disable = args.no_bindings or engine == "offscript-no-bindings"
+            active_runner = args.baseline_runner if engine == "offscript-before" else runner
+            offscript = [str(active_runner)] + (["--no-bindings"] if disable else [])
+            artifact_name = {"offscript-no-bindings": "artifacts-no-bindings", "offscript-before": "artifacts-before"}.get(engine, "artifacts")
             artifacts = output / artifact_name
-            command = [str(quickjs), str(input_path)] if engine == "quickjs" else ferroscript + [str(input_path), str(artifacts)]
+            command = [str(quickjs), str(input_path)] if engine == "quickjs" else offscript + [str(input_path), str(artifacts)]
             print(f"Running {stem}...", flush=True)
             start = time.monotonic()
             result = subprocess.run(command, capture_output=True, text=True, timeout=args.timeout)
@@ -102,26 +102,26 @@ def main():
             if input_path.read_bytes() != source:
                 raise RuntimeError("Benchmark input was modified")
             if engine != "quickjs" and (artifacts / "input.js").read_bytes() != source:
-                raise RuntimeError("Ferroscript compiled a different input")
+                raise RuntimeError("Offscript compiled a different input")
             if engine != "quickjs":
                 report["suite_completed"] = 1
                 wasm_hash = hashlib.sha256((artifacts / "program.wasm").read_bytes()).hexdigest()
                 report["wasm_sha256_by_variant"][engine] = wasm_hash
-                if engine == "ferroscript":
+                if engine == "offscript":
                     report["wasm_sha256"] = wasm_hash
             print(f"  score {score:g}; process {elapsed:.2f}s", flush=True)
     report["median_scores"] = {engine: statistics.median(
         run["score"] for run in report["runs"] if run["engine"] == engine)
         for engine in engines}
-    report["quickjs_over_ferroscript"] = report["median_scores"]["quickjs"] / report["median_scores"]["ferroscript"]
+    report["quickjs_over_offscript"] = report["median_scores"]["quickjs"] / report["median_scores"]["offscript"]
     if args.compare_bindings:
-        report["binding_speedup"] = report["median_scores"]["ferroscript"] / report["median_scores"]["ferroscript-no-bindings"]
+        report["binding_speedup"] = report["median_scores"]["offscript"] / report["median_scores"]["offscript-no-bindings"]
     if args.baseline_runner:
-        report["baseline_speedup"] = report["median_scores"]["ferroscript"] / report["median_scores"]["ferroscript-before"]
+        report["baseline_speedup"] = report["median_scores"]["offscript"] / report["median_scores"]["offscript-before"]
         if hashlib.sha256(args.baseline_runner.read_bytes()).hexdigest() != report["baseline_binary_sha256"]:
             raise RuntimeError("Baseline executable changed during the comparison")
-    if hashlib.sha256(runner.read_bytes()).hexdigest() != report["ferroscript_binary_sha256"]:
-        raise RuntimeError("Ferroscript binary changed during the comparison")
+    if hashlib.sha256(runner.read_bytes()).hexdigest() != report["offscript_binary_sha256"]:
+        raise RuntimeError("Offscript binary changed during the comparison")
     (output / "comparison.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report["median_scores"], indent=2), flush=True)
 

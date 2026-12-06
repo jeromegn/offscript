@@ -75,7 +75,7 @@ the mapped-parameter case). These sizes include the full runtime.
   no passing variant regressed. Shipping results were recorded using
   `scripts/test262-progress.py record`; the unoptimized sample is kept only
   as a local report, since that command excludes unoptimized measurements.
-- Full native gate passed with `FERROSCRIPT_JS_VARIANTS=default,unoptimized`:
+- Full native gate passed with `OFFSCRIPT_JS_VARIANTS=default,unoptimized`:
   `scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline
   --test retained --test buffers --test modules --test cli --test benchmark`.
   JavaScript: 604 passed; library: 299 passed, 15 ignored; integration targets:

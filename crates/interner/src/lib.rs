@@ -161,7 +161,7 @@ pub struct Interner {
 unsafe impl Send for Interner {}
 unsafe impl Sync for Interner {}
 
-/// FerroScript: the UTF-8 form of UTF-16 units, or `None` if they are not
+/// Offscript: the UTF-8 form of UTF-16 units, or `None` if they are not
 /// valid UTF-16 (lone surrogates), as `String::from_utf16` gives it. ASCII,
 /// most of a script's strings, is narrowed without decoding.
 fn utf16_to_utf8(units: &[u16]) -> Option<String> {

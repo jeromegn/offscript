@@ -6,5 +6,5 @@
   "parts": [
     "bench.js"
   ],
-  "notes": "Ferroscript digest agrees but is ~14x slower than QuickJS per iteration (about 1.25 s vs 87 ms). Per pass (3 iterations summed, ms, Ferro vs QJS): JSON.parse of 1 MB 1624 vs 47 (34x), parse with reviver 3048 vs 115 (26x), stringify 415 vs 79, stringify with replacer 610 vs 110, stringify with indent 54 vs 8."
+  "notes": "Offscript digest agrees but is ~14x slower than QuickJS per iteration (about 1.25 s vs 87 ms). Per pass (3 iterations summed, ms, Offscript vs QJS): JSON.parse of 1 MB 1624 vs 47 (34x), parse with reviver 3048 vs 115 (26x), stringify 415 vs 79, stringify with replacer 610 vs 110, stringify with indent 54 vs 8."
 }

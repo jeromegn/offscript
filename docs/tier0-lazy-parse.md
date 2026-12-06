@@ -284,7 +284,7 @@ python3 bench/tier0/prepare-measure.py --reference BEFORE/tier0_prepare \
   --work target/repeat-independent --cpu 14 --repetitions 3 \
   /data/ferro-agents/bench/youtube/*.js
 # Current targeted conformance selection, compared with an off run.
-FERROSCRIPT_AGENT_TEST_OPTIMIZED=1 FERROSCRIPT_TIER_THRESHOLD=2 \
+OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 OFFSCRIPT_TIER_THRESHOLD=2 \
   scripts/agent-test262.sh --paths-from bench/tier0/lazy-parse-test262-paths.txt
 ```
 
@@ -943,7 +943,7 @@ Final merged-source gates:
 - Both compiler configurations pass all **716 JS corpus cases** at infinity and
   threshold 2. Infinity has 4,809,883 interpreter entries and no compilation;
   threshold 2 has 7,498 entries and 3,295 compilations.
-- The additional `FERROSCRIPT_CHECK_ENCODE=1` corpus passes all 716 cases at 2,
+- The additional `OFFSCRIPT_CHECK_ENCODE=1` corpus passes all 716 cases at 2,
   checking direct encoding against the WAT text path. No raw instruction-string
   formatting is introduced by this change.
 - Seven preparation proofs pass, including exact planned/general candidate and
@@ -1067,7 +1067,7 @@ changes only test observation, with no production profiler/runtime change.
 Before the merge commit, both compiler variants pass the full linked corpus:
 **728/728 at infinity**, with **4,810,648 interpreter entries / zero compilations**,
 and **728/728 at 2**, with **7,727 entries / 3,484 compilations**. Both runs set
-`FERROSCRIPT_CHECK_ENCODE=1`. The ordinary whole-module `js_regressions` suite
+`OFFSCRIPT_CHECK_ENCODE=1`. The ordinary whole-module `js_regressions` suite
 also passes all **728 cases in default/unoptimized variants**. The seven
 preparation proofs, thirteen embedding tests, three background tests, four eval
 host tests, caller-scope release, active/native release and focused independent

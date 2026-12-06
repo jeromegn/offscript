@@ -1,4 +1,4 @@
-use ferroscript::{compile, execute};
+use offscript::{compile, execute};
 
 #[test]
 fn hybrid_program_matches_jawsm_and_keeps_arithmetic_unboxed() {

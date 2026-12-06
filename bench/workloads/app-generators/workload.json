@@ -6,5 +6,5 @@
   "parts": [
     "bench.js"
   ],
-  "notes": "Ferroscript digest agrees but is ~6.7x slower. Per section (3 iterations summed, ms, Ferro vs QJS): chained generator pipeline 479 vs 36, built-in iterables with spread/Array.from/destructuring 181 vs 10, recursive yield* tree walk 341 vs 71, permutations 304 vs 46, coroutines 138 vs 21."
+  "notes": "Offscript digest agrees but is ~6.7x slower. Per section (3 iterations summed, ms, Offscript vs QJS): chained generator pipeline 479 vs 36, built-in iterables with spread/Array.from/destructuring 181 vs 10, recursive yield* tree walk 341 vs 71, permutations 304 vs 46, coroutines 138 vs 21."
 }

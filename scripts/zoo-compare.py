@@ -76,7 +76,7 @@ REFERENCES = {
         "binary_sha256": "2b0f3c8d6acd68f2b605e306792ffa4590013be139d6ca1a0dbfaca091eff1f2",
     },
 }
-FERRO = ["ferro-default-cold", "ferro-default-warm", "ferro-tiered-cold", "ferro-tiered-warm"]
+OFFSCRIPT = ["offscript-default-cold", "offscript-default-warm", "offscript-tiered-cold", "offscript-tiered-warm"]
 PUBLISHED_URL = "https://zoo.js.org/engines.json"
 NUMBER = r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 
@@ -351,7 +351,7 @@ def run(args):
     scripts_dir = output / "scripts"
     scripts_dir.mkdir()
     prepared = prepare(cache, scripts_dir, args.benchmarks)
-    engines = [*REFERENCES, *FERRO] if args.engines is None else args.engines
+    engines = [*REFERENCES, *OFFSCRIPT] if args.engines is None else args.engines
     result = {"schema": 1, "started": datetime.now(timezone.utc).isoformat(), "complete": False,
               "cpu": args.cpu, "repetitions": args.repetitions, "timeout_seconds": args.timeout,
               "host": platform.platform(), "cpu_model": cpu_model(), "load_start": list(os.getloadavg()),
@@ -374,16 +374,16 @@ def run(args):
         seed = output / "runtime-seed"
         tiny = scripts_dir / "seed.js"
         tiny.write_text("print(0);\n")
-        ferro_env = {**os.environ, "FERROSCRIPT_CACHE_DIR": str(seed)}
+        offscript_env = {**os.environ, "OFFSCRIPT_CACHE_DIR": str(seed)}
         # Remove tuning inherited from a developer shell. Record the environment
         # below; default and --tiered must mean the shipping defaults.
-        for key in list(ferro_env):
-            if key.startswith("FERROSCRIPT_") and key != "FERROSCRIPT_CACHE_DIR":
-                del ferro_env[key]
-        result["ferro_environment"] = {k: v for k, v in ferro_env.items() if k.startswith("FERROSCRIPT_")}
-        if any(e in FERRO for e in engines):
+        for key in list(offscript_env):
+            if key.startswith("OFFSCRIPT_") and key != "OFFSCRIPT_CACHE_DIR":
+                del offscript_env[key]
+        result["offscript_environment"] = {k: v for k, v in offscript_env.items() if k.startswith("OFFSCRIPT_")}
+        if any(e in OFFSCRIPT for e in engines):
             for mode in ([], ["--tiered"]):
-                priming = execute([str(cli), "run", *mode, str(tiny)], ferro_env,
+                priming = execute([str(cli), "run", *mode, str(tiny)], offscript_env,
                                   output / ("seed-tiered" if mode else "seed-default"), args.timeout, args.cpu)
                 if priming["exit_code"]:
                     raise RuntimeError(f"Runtime priming failed; see {priming['stderr']}")
@@ -395,7 +395,7 @@ def run(args):
             directory.mkdir()
             caches = {}
             for engine in engines:
-                if engine in FERRO:
+                if engine in OFFSCRIPT:
                     private = directory / engine
                     seed_cache(seed, private)
                     caches[engine] = private
@@ -406,9 +406,9 @@ def run(args):
                     if engine in failed:
                         continue
                     env = dict(os.environ)
-                    if engine in FERRO:
+                    if engine in OFFSCRIPT:
                         command = [str(cli), "run", *(["--tiered"] if "tiered" in engine else []), prepared[name]["path"]]
-                        env = {**ferro_env, "FERROSCRIPT_CACHE_DIR": str(caches[engine])}
+                        env = {**offscript_env, "OFFSCRIPT_CACHE_DIR": str(caches[engine])}
                         if engine.endswith("cold"):
                             clear_units(caches[engine])
                         elif engine not in primed:
@@ -431,7 +431,7 @@ def run(args):
                         tool = manifest["engines"][engine]
                         command = [*tool["command"], prepared[name]["path"]]
                         env.update(tool["environment"])
-                    inventory = cache_inventory(caches[engine]) if engine in FERRO else None
+                    inventory = cache_inventory(caches[engine]) if engine in OFFSCRIPT else None
                     if engine.endswith("cold") and inventory["script_artifacts"]:
                         raise RuntimeError("Cold script cache is not empty")
                     sample = execute(command, env, directory / f"{engine}-{repetition}", args.timeout, args.cpu)
@@ -503,7 +503,7 @@ def report_data(result):
     local, pub = medians(result), result["published"]
     print(f"\nHost: {result['cpu_model']}; CPU {result['cpu']}; {result['uptime_start']}")
     print(f"Complete: {result['complete']}; {result['repetitions']} repetitions; median harness scores.")
-    print(f"Ferroscript release CLI: {result['cli']}; SHA-256 {result['cli_sha256']}")
+    print(f"Offscript release CLI: {result['cli']}; SHA-256 {result['cli_sha256']}")
     for engine, tool in result["reference_tools"]["engines"].items():
         metadata = tool["metadata"]
         print(f"{engine}: {metadata.get('version') or 'Hermes V1'}; revision {tool['revision']}; "
@@ -519,7 +519,7 @@ def report_data(result):
             value = local.get(engine, {}).get(key)
             cells.append(f"{fmt(pub[engine].get(key))} / {fmt(value)} / {fmt(value / qjs if value and qjs else None)}")
         print(f"| {key} | " + " | ".join(cells) + " |")
-    for engine in FERRO:
+    for engine in OFFSCRIPT:
         if engine not in local:
             continue
         estimate = estimates(local, pub, engine)
@@ -567,14 +567,14 @@ def main():
     commands = parser.add_subparsers(dest="subcommand", required=True)
     commands.add_parser("tools", help="fetch checksummed exact Zoo Linux amd64 release tools and sources")
     measure = commands.add_parser("run", help="serial, interleaved, fresh-process measurements")
-    measure.add_argument("--cli", type=Path, default=ROOT / "target/release/ferroscript")
+    measure.add_argument("--cli", type=Path, default=ROOT / "target/release/offscript")
     measure.add_argument("--cpu", type=int, default=15)
     measure.add_argument("--lock-file", help="override measurement lock on another host")
     measure.add_argument("--repetitions", type=int, choices=range(3, 6), default=3)
     measure.add_argument("--timeout", type=float, default=1800,
                          help="per-process seconds (Zoo's default: 1800); failures are retained")
     measure.add_argument("--benchmarks", nargs="+", choices=ORDER, default=ORDER)
-    measure.add_argument("--engines", nargs="+", choices=[*REFERENCES, *FERRO])
+    measure.add_argument("--engines", nargs="+", choices=[*REFERENCES, *OFFSCRIPT])
     measure.add_argument("--output", type=Path, required=True)
     show = commands.add_parser("report", help="report a frozen results.json without refetching published data")
     show.add_argument("results", type=Path)

@@ -61,11 +61,11 @@
         "estimated_cycles_per_process": 3947388.772845953,
         "top_first_user_frames": [
           [
-            "ferroscript::call_feedback::cache_tag+0x0 (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
+            "offscript::call_feedback::cache_tag+0x0 (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
             5
           ],
           [
-            "<core::result::Result<wasmtime::runtime::func::typed::TypedFunc<core::option::Option<wasmtime::runtime::func::Func>, i32>, wasmtime_internal_core::error::error::Error> as wasmtime_internal_core::error::context::Context<wasmtime::runtime::func::typed::TypedFunc<core::option::Option<wasmtime::runtime::func::Func>, i32>, wasmtime_internal_core::error::error::Error>>::with_context::<alloc::string::String, <wasmtime::runtime::instance::Instance>::get_typed_func<core::option::Option<wasmtime::runtime::func::Func>, i32, &mut wasmtime::runtime::store::Store<ferroscript::host::Host>>::{closure#2}>+0x0 (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
+            "<core::result::Result<wasmtime::runtime::func::typed::TypedFunc<core::option::Option<wasmtime::runtime::func::Func>, i32>, wasmtime_internal_core::error::error::Error> as wasmtime_internal_core::error::context::Context<wasmtime::runtime::func::typed::TypedFunc<core::option::Option<wasmtime::runtime::func::Func>, i32>, wasmtime_internal_core::error::error::Error>>::with_context::<alloc::string::String, <wasmtime::runtime::instance::Instance>::get_typed_func<core::option::Option<wasmtime::runtime::func::Func>, i32, &mut wasmtime::runtime::store::Store<offscript::host::Host>>::{closure#2}>+0x0 (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
             4
           ],
           [
@@ -73,7 +73,7 @@
             4
           ],
           [
-            "ferroscript::dynamic::runtime_global::<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>+0x0 (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
+            "offscript::dynamic::runtime_global::<offscript::host::Host, wasmtime::runtime::store::Store<offscript::host::Host>>+0x0 (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
             4
           ],
           [
@@ -127,7 +127,7 @@
             2
           ],
           [
-            "wasmtime::runtime::vm::traphandlers::catch_traps::<ferroscript::host::Host, <wasmtime::runtime::func::typed::TypedFunc<core::option::Option<wasmtime::runtime::func::Func>, i32>>::call_raw<ferroscript::host::Host>::{closure#0}>+0x1 (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
+            "wasmtime::runtime::vm::traphandlers::catch_traps::<offscript::host::Host, <wasmtime::runtime::func::typed::TypedFunc<core::option::Option<wasmtime::runtime::func::Func>, i32>>::call_raw<offscript::host::Host>::{closure#0}>+0x1 (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
             2
           ],
           [
@@ -150,11 +150,11 @@
             6
           ],
           [
-            "<ferroscript::runtime_cache::FileStore>::open_file+0x2d3 (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
+            "<offscript::runtime_cache::FileStore>::open_file+0x2d3 (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
             3
           ],
           [
-            "<ferroscript::runtime_cache::FileStore>::open+0x4ee (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
+            "<offscript::runtime_cache::FileStore>::open+0x4ee (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
             3
           ],
           [
@@ -325,7 +325,7 @@
         "estimated_cycles_per_process": 11752903.023828436,
         "top_first_user_frames": [
           [
-            "<alloc::vec::into_iter::IntoIter<(u32, &[u8])> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::adapters::map::map_fold<(u32, &[u8]), (u32, alloc::vec::Vec<u8>), (), <ferroscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}, core::iter::traits::iterator::Iterator::for_each::call<(u32, alloc::vec::Vec<u8>), <alloc::vec::Vec<(u32, alloc::vec::Vec<u8>)>>::extend_trusted<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<(u32, &[u8])>, <ferroscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}>>::{closure#0}>::{closure#0}>::{closure#0}>+0xb6 (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
+            "<alloc::vec::into_iter::IntoIter<(u32, &[u8])> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::adapters::map::map_fold<(u32, &[u8]), (u32, alloc::vec::Vec<u8>), (), <offscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}, core::iter::traits::iterator::Iterator::for_each::call<(u32, alloc::vec::Vec<u8>), <alloc::vec::Vec<(u32, alloc::vec::Vec<u8>)>>::extend_trusted<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<(u32, &[u8])>, <offscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}>>::{closure#0}>::{closure#0}>::{closure#0}>+0xb6 (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
             32
           ],
           [
@@ -364,7 +364,7 @@
             5
           ],
           [
-            "<alloc::vec::into_iter::IntoIter<(u32, &[u8])> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::adapters::map::map_fold<(u32, &[u8]), (u32, alloc::vec::Vec<u8>), (), <ferroscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}, core::iter::traits::iterator::Iterator::for_each::call<(u32, alloc::vec::Vec<u8>), <alloc::vec::Vec<(u32, alloc::vec::Vec<u8>)>>::extend_trusted<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<(u32, &[u8])>, <ferroscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}>>::{closure#0}>::{closure#0}>::{closure#0}>+0xba (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
+            "<alloc::vec::into_iter::IntoIter<(u32, &[u8])> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::adapters::map::map_fold<(u32, &[u8]), (u32, alloc::vec::Vec<u8>), (), <offscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}, core::iter::traits::iterator::Iterator::for_each::call<(u32, alloc::vec::Vec<u8>), <alloc::vec::Vec<(u32, alloc::vec::Vec<u8>)>>::extend_trusted<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<(u32, &[u8])>, <offscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}>>::{closure#0}>::{closure#0}>::{closure#0}>+0xba (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
             4
           ],
           [
@@ -394,7 +394,7 @@
         "estimated_cycles_per_process": 4229418.389197776,
         "top_first_user_frames": [
           [
-            "<alloc::vec::into_iter::IntoIter<(u32, &[u8])> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::adapters::map::map_fold<(u32, &[u8]), (u32, alloc::vec::Vec<u8>), (), <ferroscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}, core::iter::traits::iterator::Iterator::for_each::call<(u32, alloc::vec::Vec<u8>), <alloc::vec::Vec<(u32, alloc::vec::Vec<u8>)>>::extend_trusted<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<(u32, &[u8])>, <ferroscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}>>::{closure#0}>::{closure#0}>::{closure#0}>+0xb6 (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
+            "<alloc::vec::into_iter::IntoIter<(u32, &[u8])> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::adapters::map::map_fold<(u32, &[u8]), (u32, alloc::vec::Vec<u8>), (), <offscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}, core::iter::traits::iterator::Iterator::for_each::call<(u32, alloc::vec::Vec<u8>), <alloc::vec::Vec<(u32, alloc::vec::Vec<u8>)>>::extend_trusted<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<(u32, &[u8])>, <offscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}>>::{closure#0}>::{closure#0}>::{closure#0}>+0xb6 (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
             8
           ],
           [
@@ -448,7 +448,7 @@
             5
           ],
           [
-            "<alloc::vec::into_iter::IntoIter<(u32, &[u8])> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::adapters::map::map_fold<(u32, &[u8]), (u32, alloc::vec::Vec<u8>), (), <ferroscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}, core::iter::traits::iterator::Iterator::for_each::call<(u32, alloc::vec::Vec<u8>), <alloc::vec::Vec<(u32, alloc::vec::Vec<u8>)>>::extend_trusted<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<(u32, &[u8])>, <ferroscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}>>::{closure#0}>::{closure#0}>::{closure#0}>+0x0 (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
+            "<alloc::vec::into_iter::IntoIter<(u32, &[u8])> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::adapters::map::map_fold<(u32, &[u8]), (u32, alloc::vec::Vec<u8>), (), <offscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}, core::iter::traits::iterator::Iterator::for_each::call<(u32, alloc::vec::Vec<u8>), <alloc::vec::Vec<(u32, alloc::vec::Vec<u8>)>>::extend_trusted<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<(u32, &[u8])>, <offscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}>>::{closure#0}>::{closure#0}>::{closure#0}>+0x0 (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
             5
           ],
           [
@@ -456,7 +456,7 @@
             4
           ],
           [
-            "<alloc::vec::Vec<(u32, alloc::vec::Vec<u8>)> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<(u32, alloc::vec::Vec<u8>), core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<(u32, &[u8])>, <ferroscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}>>>::from_iter+0x0 (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
+            "<alloc::vec::Vec<(u32, alloc::vec::Vec<u8>)> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<(u32, alloc::vec::Vec<u8>), core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<(u32, &[u8])>, <offscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}>>>::from_iter+0x0 (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
             2
           ],
           [
@@ -517,11 +517,11 @@
             5
           ],
           [
-            "<ferroscript::runtime_cache::FileStore>::open+0x4ee (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
+            "<offscript::runtime_cache::FileStore>::open+0x4ee (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
             2
           ],
           [
-            "<ferroscript::runtime_cache::FileStore>::open_file+0x2d3 (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
+            "<offscript::runtime_cache::FileStore>::open_file+0x2d3 (/data/ferro-agents/agents/startup-lazy/target/startup-build/bin/baseline)",
             1
           ],
           [

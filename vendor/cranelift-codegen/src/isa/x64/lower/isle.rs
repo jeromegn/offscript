@@ -709,20 +709,20 @@ impl Context for IsleContext<'_, '_, MInst, X64Backend> {
         XmmMem128::unwrap_new(RegMem::mem(self.sink_load(&load.0)))
     }
 
-    fn ferroscript_load_zeros_upper(&mut self) -> bool {
+    fn offscript_load_zeros_upper(&mut self) -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| std::env::var("FERROSCRIPT_LOAD_ZEROS_UPPER").as_deref() != Ok("0"))
+        *ON.get_or_init(|| std::env::var("OFFSCRIPT_LOAD_ZEROS_UPPER").as_deref() != Ok("0"))
     }
 
     fn sink_load(&mut self, load: &SinkableLoad) -> SyntheticAmode {
         self.lower_ctx.sink_inst(load.inst);
-        // Ferroscript: form the sunk load's address with the same rules as
+        // Offscript: form the sunk load's address with the same rules as
         // an ordinary load (`to_amode`), which look through nested `iadd`s
         // for a base, an index and a displacement. `lower_to_amode` looks
         // one `iadd` deep, so `load (iadd (iadd base (uextend ref)) 12)`
         // folded into a `cmp` became `mov; add; cmp 0xc(reg)` instead of
         // `cmp 0xc(base,ref,1)`: the array bounds check's length operand.
-        if ferroscript_sink_load_full_amode() {
+        if offscript_sink_load_full_amode() {
             if let InstructionData::Load {
                 opcode: Opcode::Load,
                 flags,
@@ -2119,10 +2119,10 @@ const I8X16_USHR_MASKS: [u8; 128] = [
     0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
 ];
 
-/// Ferroscript: whether a load sunk into another instruction gets the full
-/// `to_amode` address folding (`FERROSCRIPT_SINK_LOAD_AMODE=0` keeps the
+/// Offscript: whether a load sunk into another instruction gets the full
+/// `to_amode` address folding (`OFFSCRIPT_SINK_LOAD_AMODE=0` keeps the
 /// one-level `lower_to_amode`, for measurement).
-fn ferroscript_sink_load_full_amode() -> bool {
+fn offscript_sink_load_full_amode() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("FERROSCRIPT_SINK_LOAD_AMODE").as_deref() != Ok("0"))
+    *ON.get_or_init(|| std::env::var("OFFSCRIPT_SINK_LOAD_AMODE").as_deref() != Ok("0"))
 }

@@ -63,7 +63,7 @@ function make(which){
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--candidate', default='target/test262/ferroscript')
+    p.add_argument('--candidate', default='target/test262/offscript')
     p.add_argument('--baseline', default='target/web-assembly-study/baseline-92860212')
     p.add_argument('--node', default=NODE)
     p.add_argument('--page', default='/data/ferro-agents/shared-bench/page.js')
@@ -84,15 +84,15 @@ def main():
     a = p.parse_args()
     out = Path(a.out).resolve(); out.mkdir(parents=True, exist_ok=True)
     candidate = str(Path(a.candidate).resolve()); baseline = str(Path(a.baseline).resolve())
-    env = dict(os.environ, FERROSCRIPT_CACHE_DIR=str(out/'cache'))
-    env.pop('FERROSCRIPT_TIER_THRESHOLD',None)
-    env.pop('FERROSCRIPT_LAZY',None)
+    env = dict(os.environ, OFFSCRIPT_CACHE_DIR=str(out/'cache'))
+    env.pop('OFFSCRIPT_TIER_THRESHOLD',None)
+    env.pop('OFFSCRIPT_LAZY',None)
     if a.tier_threshold is not None:
         if a.execution!='tiered':p.error('--tier-threshold requires --execution tiered')
-        env['FERROSCRIPT_TIER_THRESHOLD']=a.tier_threshold
+        env['OFFSCRIPT_TIER_THRESHOLD']=a.tier_threshold
     execution_args=['--tiered'] if a.execution=='tiered' else []
-    env.pop('FERROSCRIPT_WASM_TRACE', None)
-    env['FERROSCRIPT_WASM_COMPILER']=a.compiler
+    env.pop('OFFSCRIPT_WASM_TRACE', None)
+    env['OFFSCRIPT_WASM_COMPILER']=a.compiler
     env['LC_ALL']='C'
     results = {'profile':a.profile,'execution':a.execution,'tier_threshold':a.tier_threshold, 'author_compiler':a.compiler,
                'cpu':a.cpu, 'runs':a.runs,'warmup_calls':a.warmup_calls, 'iterations':a.iterations, 'load_at_start':list(os.getloadavg()), 'measurements':{}}
@@ -225,13 +225,13 @@ def main():
             results['measurements']['compute_'+shape]=rows;save()
     if a.phase in ('all','code'):
         rows={}
-        env['FERROSCRIPT_WASM_TRACE']='1'
+        env['OFFSCRIPT_WASM_TRACE']='1'
         for expose,label in [(False,'internal'),(True,'exported')]:
             file=out/f'code-{label}.js'
             file.write_text(ENCODER+COMPILE+f'\nvar bytes=synthetic(4096,82,{str(expose).lower()});var compiled=new WebAssembly.Module(bytes);console.log("CODE",bytes.length);\n')
             print(f'code {label}',flush=True)
             rows[label]=[run([candidate,'run',str(file),*execution_args],f'code-{label}',False)]
-        env.pop('FERROSCRIPT_WASM_TRACE',None)
+        env.pop('OFFSCRIPT_WASM_TRACE',None)
         results['measurements']['code']=rows;save()
     print(json.dumps({key:{kind:{field:statistics.median([r[field] for r in rows]) for field in ['instructions','duration_ns','cpu_ms','process_seconds','max_rss_kib','instructions_per_call','nanoseconds_per_call','compile_ms'] if rows and field in rows[0]} for kind,rows in value.items()} for key,value in results['measurements'].items()},indent=2),flush=True)
 

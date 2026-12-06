@@ -202,19 +202,19 @@ components. The package index binds the SHA-256 of each component's actual
 Wasm and the SHA-256 of Wasmtime's framed target and compilation
 compatibility record. That record includes the ISA and compiler flags,
 WebAssembly features, tunables and artifact ABI. The outer package identity
-also binds the Ferroscript and vendored source, semantic Cargo features and
+also binds the Offscript and vendored source, semantic Cargo features and
 build target. A mismatch is a package miss. Wasmtime independently validates
 compatible artifacts before mapping them. The private cache and JIT remain
 available after a miss.
 
-`ferroscript precompile --out DIR --target native --config cli` produces
+`offscript precompile --out DIR --target native --config cli` produces
 the exact-target CLI package on the deployment architecture. An embedder
-can pass its own configured engine to `ferroscript::precompile_runtimes`.
-The existing `FERROSCRIPT_PRECOMPILED_DIR` environment variable and
+can pass its own configured engine to `offscript::precompile_runtimes`.
+The existing `OFFSCRIPT_PRECOMPILED_DIR` environment variable and
 `set_precompiled_runtime_dir` API apply to external packages without a
 Cargo feature. For the optional single-file distribution, embedders can
 enable `embed-precompiled-runtimes` with `default-features = false`.
-`FERROSCRIPT_PRECOMPILE_TARGET=native` selects the native target for that
+`OFFSCRIPT_PRECOMPILE_TARGET=native` selects the native target for that
 build. Match the deployed engine's exact configuration and target.
 
 The measured native CLI package contains 2,306,496 bytes of Intl code,
@@ -453,7 +453,7 @@ and 2% output-size budgets.
 
 ## Batched follow-up measurements
 
-The reference is the supplied `main-894d700f-ferroscript` from the
+The reference is the supplied `main-894d700f-offscript` from the
 `tiered-gap` worktree, copied unchanged into this worktree. The measured
 batching binary was built at `f7b4db37` with the wrapper's default feature
 set. Both binaries use the CLI's default heap. The first-use and RssAnon
@@ -740,7 +740,7 @@ and no private Intl native cache entry, computed mixed completed in
 and 0.758 million instructions. A compatible package maps the whole
 guest. The ordinary number-only build keeps the smaller batch and
 lower warm instruction cost. The supplied package is optional through
-`FERROSCRIPT_PRECOMPILED_DIR` or the existing
+`OFFSCRIPT_PRECOMPILED_DIR` or the existing
 `embed-precompiled-runtimes` Cargo feature. The batched loader itself
 requires no additional Cargo feature.
 

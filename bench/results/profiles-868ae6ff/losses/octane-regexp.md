@@ -11,7 +11,7 @@
 | 1.96 | Wasm | `wasm[0]::function[267]` |
 | 1.58 | Wasm | `fs_string_write` |
 | 1.14 | Wasm | `fs_regexp_require_object` |
-| 1.04 | ferroscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
+| 1.04 | offscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
 | 1.00 | Wasm | `fs_require_call` |
 | 0.98 | Wasm | `fs_get_property_value_walk` |
 | 0.98 | Wasm | `fs_regex_load_subject` |

@@ -5,7 +5,7 @@ use wasmtime::{
 
 #[test]
 fn scattered_byte_arrays_validate_types_lengths_and_survive_collection() {
-    let engine = ferroscript::http::prepared::engine_with_gc_heap(Some(256 * 1024)).unwrap();
+    let engine = offscript::http::prepared::engine_with_gc_heap(Some(256 * 1024)).unwrap();
     let mut store = Store::new(&engine, ());
     let ty = ArrayType::new(&engine, FieldType::new(Mutability::Var, StorageType::I8));
     let allocator = ArrayRefPre::new(&mut store, ty);

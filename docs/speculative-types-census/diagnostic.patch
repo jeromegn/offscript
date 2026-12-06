@@ -6,12 +6,12 @@ index 1b19c426..1a92a8e6 100644
      store:&mut impl wasmtime::AsContextMut<Data=T>)->Result<usize> {
      ensure!(wasmtime::WasmBacktrace::force_capture(&*store).frames().is_empty(),"script release is only allowed between guest turns");
      let mut context=store.as_context_mut();let store=&mut context;
--    let state=store.data_mut().ferroscript_mut().dynamic.as_mut().context("dynamic state")?;
+-    let state=store.data_mut().offscript_mut().dynamic.as_mut().context("dynamic state")?;
 -    let runtime=state.runtime;
 -    let has_units=!state.script_instances.is_empty();
 -    if let Some(history)=state.lazy_diagnostic.as_mut(){history.begin();}
 +    let (runtime, has_units) = {
-+        let state=store.data_mut().ferroscript_mut().dynamic.as_mut().context("dynamic state")?;
++        let state=store.data_mut().offscript_mut().dynamic.as_mut().context("dynamic state")?;
 +        if let Some(history)=state.lazy_diagnostic.as_mut(){history.begin();}
 +        (state.runtime, !state.script_instances.is_empty())
 +    };
@@ -51,14 +51,14 @@ index 00000000..91520d45
 --- /dev/null
 +++ b/src/tier0/probe.rs
 @@ -0,0 +1,473 @@
-+//! Local diagnostic probe for Speedometer Step-1 census (`FERROSCRIPT_SPEC_PROBE_DIR`).
-+//! Gated completely behind `FERROSCRIPT_SPEC_PROBE_DIR`; zero overhead when unset.
++//! Local diagnostic probe for Speedometer Step-1 census (`OFFSCRIPT_SPEC_PROBE_DIR`).
++//! Gated completely behind `OFFSCRIPT_SPEC_PROBE_DIR`; zero overhead when unset.
 +use anyhow::Result;
 +use std::sync::atomic::{AtomicUsize, Ordering};
 +use tarnik_ast::{Global, WasmType as T, WatInstruction as W, WatModule};
 +
 +pub(crate) fn enabled() -> bool {
-+    std::env::var_os("FERROSCRIPT_SPEC_PROBE_DIR").is_some()
++    std::env::var_os("OFFSCRIPT_SPEC_PROBE_DIR").is_some()
 +}
 +
 +pub(super) fn install(m: &mut WatModule) -> Result<()> {
@@ -391,7 +391,7 @@ index 00000000..91520d45
 +    store: &mut impl wasmtime::AsContextMut<Data = T>,
 +    runtime: wasmtime::Instance,
 +) -> Result<()> {
-+    let Some(dir) = std::env::var_os("FERROSCRIPT_SPEC_PROBE_DIR") else {
++    let Some(dir) = std::env::var_os("OFFSCRIPT_SPEC_PROBE_DIR") else {
 +        return Ok(());
 +    };
 +    let mut store = store.as_context_mut();
@@ -466,7 +466,7 @@ index 00000000..91520d45
 +        }));
 +    }
 +    let mut names = Vec::new();
-+    if let Some(d) = &store.data().ferroscript().dynamic {
++    if let Some(d) = &store.data().offscript().dynamic {
 +        let mut programs = Vec::new();
 +        if let Some(p) = &d.lazy {
 +            programs.push((0u32, p));

@@ -126,8 +126,8 @@ def dispatch_targets(memory, symbols, tables):
 
 
 def histogram(options, directory, row, decodes, names):
-    env = dict(os.environ, FERROSCRIPT_PERF_MAP='1', FERROSCRIPT_PROP_TRACE='1',
-               FERROSCRIPT_PROP_SAMPLES='2')
+    env = dict(os.environ, OFFSCRIPT_PERF_MAP='1', OFFSCRIPT_PROP_TRACE='1',
+               OFFSCRIPT_PROP_SAMPLES='2')
     command = [options.probe, options.realm, options.mode, directory, row]
     with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
         pid = child.pid

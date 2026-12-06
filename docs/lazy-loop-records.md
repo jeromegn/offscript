@@ -80,7 +80,7 @@ older generated code.
 
 ## Counters and validation
 
-Existing `FERROSCRIPT_LAZY_STATS` enables one compile-time census line per Full-selected batch:
+Existing `OFFSCRIPT_LAZY_STATS` enables one compile-time census line per Full-selected batch:
 eligible generic read names/sites, selected names and rewritten read sites,
 emitted reader helpers, record globals, and `reader_wasm_body_bytes`. The last
 field is encoded locals/instructions in reader definitions, excluding body-length

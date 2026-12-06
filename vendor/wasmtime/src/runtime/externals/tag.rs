@@ -21,7 +21,7 @@ pub struct Tag {
 }
 
 impl Tag {
-    /// Ferroscript's private trap landing pad, in a trusted runtime only.
+    /// Offscript's private trap landing pad, in a trusted runtime only.
     ///
     /// # Safety
     /// Every catch of this empty tag must use `catch`, never `catch_ref`, and
@@ -29,22 +29,22 @@ impl Tag {
     /// reference exists: the exception ABI passes null to an empty, non-ref
     /// landing pad, which performs no payload loads. Author Wasm must never
     /// receive this tag, its index, or this host permission.
-    pub unsafe fn ferroscript_trap_boundary(&self, store: impl AsContext) -> Result<()> {
+    pub unsafe fn offscript_trap_boundary(&self, store: impl AsContext) -> Result<()> {
         let store = store.as_context();
         ensure!(self.ty(&store).ty().params().len() == 0, "trap tag must be empty");
         let instance = &store[self.instance];
         let module = instance.runtime_module().ok_or_else(|| format_err!("trap boundary requires a module"))?;
         let tag = instance.env_module().tag_index(self.index).as_u32();
-        module.engine_code().ferroscript_trap_boundary(tag);
+        module.engine_code().offscript_trap_boundary(tag);
         if let Some(code) = store.0.modules().store_code(module.engine_code()) {
-            code.code_memory().ferroscript_trap_boundary.store(tag, core::sync::atomic::Ordering::Release);
+            code.code_memory().offscript_trap_boundary.store(tag, core::sync::atomic::Ordering::Release);
         }
         Ok(())
     }
 
     /// Stable VM definition identity, including imported aliases.
     #[doc(hidden)]
-    pub fn ferroscript_identity(&self,store:impl AsContext)->usize {
+    pub fn offscript_identity(&self,store:impl AsContext)->usize {
         self.vmimport(store.as_context().0).from.as_ptr() as usize
     }
 

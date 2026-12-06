@@ -3,9 +3,9 @@
 use anyhow::{Context, Result, ensure};
 use tarnik_ast::WatModule;
 use foldhash::HashMap;
-pub(crate) const NAMES_SECTION: &str = "ferroscript.tier0.names.v1";
-const FIXED_SECTION: &str = "ferroscript.tier0.link.fixed.v4";
-const SECTION: &str = "ferroscript.tier0.link.v4";
+pub(crate) const NAMES_SECTION: &str = "offscript.tier0.names.v1";
+const FIXED_SECTION: &str = "offscript.tier0.link.fixed.v4";
+const SECTION: &str = "offscript.tier0.link.v4";
 
 pub(crate) struct Data {
     pub directory: u32,
@@ -295,7 +295,7 @@ impl Data {
                 let compact = match section.name() {
                     SECTION => true,
                     FIXED_SECTION => false,
-                    name if name.starts_with("ferroscript.tier0.link.") => {
+                    name if name.starts_with("offscript.tier0.link.") => {
                         anyhow::bail!("incompatible tier0 bytecode directory {name}");
                     }
                     _ => continue,

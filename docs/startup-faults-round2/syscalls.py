@@ -5,8 +5,8 @@ from measure import ROOT,P
 os.sched_setaffinity(0,{15});base=ROOT/'target/startup-faults-round2';out=base/'syscalls5';out.mkdir(exist_ok=True);rows={}
 for case,source in P.items():
  for variant in ['old','all']:
-  env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(base/'cache/final5'/case)}
-  env.update({k:'0'if variant=='old'else'1'for k in ['FERROSCRIPT_SKIP_FRESH_ZERO','FERROSCRIPT_MAP_LINK_HEADER','FERROSCRIPT_MAP_LINK_NAMES']})
+  env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(base/'cache/final5'/case)}
+  env.update({k:'0'if variant=='old'else'1'for k in ['OFFSCRIPT_SKIP_FRESH_ZERO','OFFSCRIPT_MAP_LINK_HEADER','OFFSCRIPT_MAP_LINK_NAMES']})
   cmd=[str(base/'bin/final5/baseline'),'run',*(['--tiered']if case.endswith('tiered')else[]),str(source)];stats=[]
   for n in range(7):
    path=out/(case+'.'+variant+'.'+str(n)+'.strace')

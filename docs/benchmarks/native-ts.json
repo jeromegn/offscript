@@ -15,7 +15,7 @@
       "/data/ferro-agents/.measure-cpu-15.lock",
       "/data/ferro-agents/tools/.measure-cpu-15.lock"
     ],
-    "cache_policy": "fresh process; runtime cache retained; script/native-unit caches cleared before each Ferro invocation",
+    "cache_policy": "fresh process; runtime cache retained; script/native-unit caches cleared before each Offscript invocation",
     "wall_rss_fault_statistic": "median of 3",
     "instructions": "median of 3; perf stat -e instructions:u; same generated commands; stdout rechecked",
     "host_load_warning": "Host load exceeded 16; large wins are supported by stable instruction counts.",
@@ -24,7 +24,7 @@
   "binarytrees": [
     {
       "input": "15",
-      "engine": "ferro-native",
+      "engine": "offscript-native",
       "wall_s": 1.8056044350378215,
       "peak_rss_mib": 116.21875,
       "minor_faults": 19654,
@@ -37,7 +37,7 @@
     },
     {
       "input": "15",
-      "engine": "ferro-ts-hints",
+      "engine": "offscript-ts-hints",
       "wall_s": 0.6201333180069923,
       "peak_rss_mib": 87.76953125,
       "minor_faults": 11370,
@@ -50,7 +50,7 @@
     },
     {
       "input": "15",
-      "engine": "ferro-js",
+      "engine": "offscript-js",
       "wall_s": 0.6137724241707474,
       "peak_rss_mib": 79.95703125,
       "minor_faults": 10462,
@@ -89,7 +89,7 @@
     },
     {
       "input": "18",
-      "engine": "ferro-native",
+      "engine": "offscript-native",
       "wall_s": 2.2355897780507803,
       "peak_rss_mib": 160.8515625,
       "minor_faults": 36325,
@@ -102,7 +102,7 @@
     },
     {
       "input": "18",
-      "engine": "ferro-ts-hints",
+      "engine": "offscript-ts-hints",
       "wall_s": 6.291167265037075,
       "peak_rss_mib": 274.578125,
       "minor_faults": 60581,
@@ -115,7 +115,7 @@
     },
     {
       "input": "18",
-      "engine": "ferro-js",
+      "engine": "offscript-js",
       "wall_s": 6.39905323414132,
       "peak_rss_mib": 266.60546875,
       "minor_faults": 59686,
@@ -243,7 +243,7 @@
     {
       "input": 15,
       "phases": {
-        "ferroscript": {
+        "offscript": {
           "wall_ms": 100.565,
           "user_ms": 79.502,
           "sys_ms": 19.843,
@@ -270,7 +270,7 @@
     {
       "input": 18,
       "phases": {
-        "ferroscript": {
+        "offscript": {
           "wall_ms": 92.783,
           "user_ms": 68.302,
           "sys_ms": 23.774,

@@ -12,7 +12,7 @@ completes compressed single-file distributions and startup warm-up. See
   diagnostic and temporary in-memory decoding. External packages still map
   directly, with no consumer writes/copies into the private cache.
 - Default embedded profiles: `cli,bowser`; select with
-  `FERROSCRIPT_PRECOMPILE_CONFIGS`. Public `engine_profile(Profile::Browser)`
+  `OFFSCRIPT_PRECOMPILE_CONFIGS`. Public `engine_profile(Profile::Browser)`
   matches the Bowser preset. `scripts/build-embedded.sh` bootstraps and builds
   the final CLI; downstream Cargo instructions are documented.
 - Tiny compatibility probes avoid decompressing large artifacts for the wrong
@@ -101,7 +101,7 @@ release profiles: base preparation 0.9014G/0.9197G instructions (main/candidate)
 RSS 63.2/61.9 MiB; TypeScript 1.3556G/1.3827G, RSS 86.6/85.7 MiB. The roughly 2%
 instruction gap includes newer main work; do not attribute it to packaging.
 `vs-quickjs.py` (3 runs): base preparation 0.153/0.176 s, TypeScript 0.362/0.364 s,
-page 0.186/0.195 s (Ferro/QuickJS); RSS 62.0/34.9, 85.3/66.2, 64.8/35.1 MiB.
+page 0.186/0.195 s (Offscript/QuickJS); RSS 62.0/34.9, 85.3/66.2, 64.8/35.1 MiB.
 The existing warm-memory gap remains. Initial O2-vs-release comparisons and
 sampler-on-workload-CPU timings were discarded.
 

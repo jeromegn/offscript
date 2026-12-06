@@ -1,5 +1,5 @@
 // Sloppy-mode scripts allow legacy octal escapes in string literals (Annex B.1.2): "\034" is
-// U+001C. ferroscript rejects the script at compile time: "Octal escape sequences are not
+// U+001C. offscript rejects the script at compile time: "Octal escape sequences are not
 // allowed. Use the syntax '\x1c'." (octane-earley-boyer has 80 of them.)
 // Expected on a correct engine: prints ok.
 var s = "\034";

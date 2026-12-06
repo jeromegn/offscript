@@ -1,4 +1,4 @@
-use ferroscript::{compile_javascript, execute_javascript};
+use offscript::{compile_javascript, execute_javascript};
 
 #[test]
 fn hyperbolic_and_compensated_math_obey_numeric_conversion_and_edges() {

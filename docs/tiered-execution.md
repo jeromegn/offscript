@@ -24,14 +24,14 @@ the same way, ahead of its first run. The system can neither skip code that
 never runs nor afford to specialize code that runs hot. The first part
 proposes a bytecode interpreter inside the precompiled runtime as tier 0,
 with today's compiler as tier 1 for hot functions. The second part lists the
-runtime changes that V8 jitless's speed depends on and that Ferroscript
+runtime changes that V8 jitless's speed depends on and that Offscript
 lacks. V8 jitless is an interpreter, yet it runs the benchmark suite in 2.6x
-fewer instructions than Ferroscript's compiled code.
+fewer instructions than Offscript's compiled code.
 
 Measurements: trunk `7ef9b3a1`, release build
 (`/data/ferro-agents/trunk/target/release/ferroscript`), Ryzen 9 7950X
 shared with other agents (load 7-23), one pinned CPU,
-`FERROSCRIPT_COMPILER_THREADS=1`. Node v24.21.0 `--jitless` is the V8
+`OFFSCRIPT_COMPILER_THREADS=1`. Node v24.21.0 `--jitless` is the V8
 reference (the scoreboard used v26). Instructions are `perf stat -e
 instructions:u` and are the primary metric. Times are single runs on a
 loaded host and only indicative.
@@ -40,7 +40,7 @@ loaded host and only indicative.
 
 From source to code that can run, one CPU:
 
-| Script | Ferroscript | V8 bytecode (`--jitless`, `new vm.Script`) |
+| Script | Offscript | V8 bytecode (`--jitless`, `new vm.Script`) |
 | --- | --- | --- |
 | `dom-shim.js` + `base.js` (2.67 MB; V8: `base.js` alone) | our compile 7.25 s (53.9 G instructions, 560 MiB peak) to 11.85 MB of Wasm, then Wasmtime ~10.9 s (quick tier, no fuel) to 56.8 MB of native code: **~18 s, 158 G instructions** | **161 ms** with every function compiled (`--no-lazy`), 8.2 MB of code cache; 50 ms lazily |
 | `spf.js` (38 KB) | our compile 0.07 s (0.8 G) to 198 KB of Wasm, Wasmtime ~0.2 s (1.9-2.4 G) to 0.89-0.97 MB of native code | **3.4 ms** (`--no-lazy`), 119 KB |
@@ -80,11 +80,11 @@ What the existing notes already establish:
 
 ## Where run time goes
 
-`bench/objects/op-costs.py` runs one operation in a loop, in Ferroscript
+`bench/objects/op-costs.py` runs one operation in a loop, in Offscript
 (cached unit) and in V8 jitless. Results are instructions per operation,
 with the empty loop subtracted:
 
-| Operation | Ferroscript | V8 jitless | ratio |
+| Operation | Offscript | V8 jitless | ratio |
 | --- | ---: | ---: | ---: |
 | empty loop iteration (not subtracted) | 32 | 130 | 0.25 |
 | direct call `f(t)` | 61 | 194 | 0.31 |
@@ -108,7 +108,7 @@ The compiled code (loops, locals, direct calls) costs a quarter to a third
 of what V8's interpreter spends on it. Every operation that enters the
 runtime costs 1.2-3.2x V8's handler. The scoreboard agrees
 (bench/RESULTS.md, `868ae6ff`): compiled JavaScript is 4.7% of real code's
-cycles. Shares of real-code cycles, each with Ferroscript's instruction
+cycles. Shares of real-code cycles, each with Offscript's instruction
 ratio to the best reference:
 
 | Family | Share of cycles | Instruction ratio |
@@ -196,7 +196,7 @@ Most of the mechanism that tier 0 needs already exists for lazy compilation
 - **Per function.** A parameter count, a register count, Scope layout and
   depth, a handler table (pc range → handler pc, for `try`/`catch`/
   `finally`), and a source position table for `Error.stack` and
-  `FERROSCRIPT_PERF_MAP`.
+  `OFFSCRIPT_PERF_MAP`.
 - **Bindings.** A binding that is not captured, not reachable by direct
   `eval` or `with`, and not in TDZ-checked shared storage is a register.
   Captured bindings are Scope slots, with the same rule and layout
@@ -244,7 +244,7 @@ Most of the mechanism that tier 0 needs already exists for lazy compilation
 - **Installation.** The descriptor receives the tier-1 entry. The next call
   through `fs_interp_entry` finds it, tail-calls it and heals the closure
   being called. Closures created afterwards get the compiled code directly.
-- **Controls:** `FERROSCRIPT_TIER_THRESHOLD`:
+- **Controls:** `OFFSCRIPT_TIER_THRESHOLD`:
   - `0`: compile before the first run, which is today's behaviour;
   - `inf`: tier 0 only;
   - a small number such as `2`: stresses tier changes in the middle of a
@@ -278,7 +278,7 @@ These are estimates to be checked by the spike and the phases:
 Other effects:
 
 - For Bowser, a realm no longer needs every external script cached to run on
-  Ferroscript (docs/lazy-compilation.md, "Deployment model"). An uncached
+  Offscript (docs/lazy-compilation.md, "Deployment model"). An uncached
   script starts in tier 0 in the same realm. Whether first visits keep
   running on QuickJS becomes Bowser's choice rather than a requirement.
 - Tier 0's speed is unknown until the spike. Bowser runs first visits on
@@ -460,13 +460,13 @@ per-function parallelism.
 
 ```sh
 F=/data/ferro-agents/trunk/target/release/ferroscript
-bench/objects/op-costs.py --ferro $F
+bench/objects/op-costs.py --offscript $F
 # compile phases, one CPU (DOM shim + base.js as the benchmark lane assembles it)
 cat /data/ferro-agents/bench/youtube/dom-shim.js /data/ferro-agents/bench/youtube/base.js > base-page.js
-FERROSCRIPT_COMPILER_THREADS=1 FERROSCRIPT_TIMINGS=1 perf stat -e instructions:u \
+OFFSCRIPT_COMPILER_THREADS=1 OFFSCRIPT_TIMINGS=1 perf stat -e instructions:u \
   taskset -c 6 $F compile base-page.js --link runtime -o base.wasm
 # compile and Wasmtime's quick tier, from a cache holding only the runtime
-FERROSCRIPT_QUICK_UNITS=1 RAYON_NUM_THREADS=1 FERROSCRIPT_COMPILER_THREADS=1 FERROSCRIPT_TIMINGS=1 \
+OFFSCRIPT_QUICK_UNITS=1 RAYON_NUM_THREADS=1 OFFSCRIPT_COMPILER_THREADS=1 OFFSCRIPT_TIMINGS=1 \
   perf stat -e instructions:u taskset -c 6 $F run base-page.js
 # V8's bytecode compile: vm.Script on the file's text, with and without --no-lazy
 node --jitless --no-lazy -e "const t=require('fs').readFileSync(process.argv[1],'utf8');let a=process.hrtime.bigint();new (require('vm').Script)(t);console.log(Number(process.hrtime.bigint()-a)/1e6,'ms')" /data/ferro-agents/bench/youtube/base.js
@@ -551,7 +551,7 @@ best of three process counts. Interpreter rows above include its extra
 register traffic and opcode dispatch: that overhead must not be subtracted
 again when applying the go/no-go limit.
 
-| JS operation | Compiled Ferro | V8 jitless | QuickJS-NG in Wasm |
+| JS operation | Compiled Offscript | V8 jitless | QuickJS-NG in Wasm |
 | --- | ---: | ---: | ---: |
 | Empty loop, not subtracted | 32.00 | 134.16 | 312.01 |
 | Own read, local receiver | 83.02 | 47.15 | 223.00 |
@@ -731,7 +731,7 @@ the AST/source/interner and parser allocations dominate this measurement.
 oxc parses with **14.77x fewer instructions than Boa syntax**, and 2.02x
 fewer than tsrs. tsrs is a TypeScript compiler port maintained by the oxc
 project; it is not oxc's JavaScript parser. The independent pinned probe
-crate keeps oxc and its lockfile out of Ferroscript's production dependency
+crate keeps oxc and its lockfile out of Offscript's production dependency
 graph. oxc syntax alone does not supply the early-error/scope/layout work
 that Boa's subsequent phase performs. Do not add oxc's parse time to the
 Boa scope time and call that a measured working frontend, or translate its
@@ -748,7 +748,7 @@ shipping passes also does not establish correct plain/protocol marking for
 arbitrary interpreted bodies or reflective calls.
 
 **Zero threshold-driven Test262 variants were run.** There is no shipping
-`--tiered`/`FERROSCRIPT_TIER_THRESHOLD` implementation in this branch. No
+`--tiered`/`OFFSCRIPT_TIER_THRESHOLD` implementation in this branch. No
 claim is made for descriptor healing, independently emitted shared Scope
 layouts, recursive register windows, interpreter catch tables, or exceptions
 crossing those frames. No `tests/js` tier regression was added that would
@@ -796,13 +796,13 @@ python3 bench/tier0/frontend-measure.py \
   /data/ferro-agents/bench/youtube/dom-shim.js \
   /data/ferro-agents/bench/youtube/base.js
 python3 bench/objects/op-costs.py \
-  --ferro target/tier0-base-release/release/ferroscript \
+  --offscript target/tier0-base-release/release/offscript \
   --node target/tools/node-v26.13.0/bin/node \
   --qjs-wasm-host target/tier0-qjs-release/release/qjs-wasm-host \
   --cpu 12 --iterations 1000000 --json target/tier0/op-costs.json
 ```
 
-`PROBE_EPOCH=0` and `FERROSCRIPT_GC=mark-compact` are controlled follow-ups;
+`PROBE_EPOCH=0` and `OFFSCRIPT_GC=mark-compact` are controlled follow-ups;
 `PROBE_INLINING=0 PROBE_CLIF=DIR` exposes handler call stack maps when
 preparing artifacts. `prepare`/`run` accept only trusted same-build native
 artifacts produced by this local example. Measurements and artifacts stay
@@ -818,7 +818,7 @@ relative to that trunk revision. The new reference and candidate release
 builds use separate private target directories inside this worktree; their
 production source is identical to that trunk revision.
 
-* The post-merge `FERROSCRIPT_JS_VARIANTS=default,unoptimized` selection
+* The post-merge `OFFSCRIPT_JS_VARIANTS=default,unoptimized` selection
   passes: **584 JS variants**, **294 library tests**, 15 ignored; CLI 12,
   buffers 5, benchmark 4, retained 6, pipeline 9, modules 20. The pre-merge
   library count was 281; the added cache tests came from trunk.
@@ -871,7 +871,7 @@ starts integration under the new gate; it does **not** complete ES5 phase 1.
 
 ### Executable scope
 
-`run --tiered file.js` is opt-in. `FERROSCRIPT_TIER_THRESHOLD` accepts an
+`run --tiered file.js` is opt-in. `OFFSCRIPT_TIER_THRESHOLD` accepts an
 unsigned integer or `inf`; the flag defaults to 1000. Setting the variable
 also enables the in-process unit path used by Test262. Zero selects eager
 bodies. The existing whole-module compiler, `compile`, modules, pages, dynamic
@@ -1003,8 +1003,8 @@ A randomized tier-at-call differential mode is not implemented. Passing eager
 fallback cases does not extend interpreter coverage.
 
 **Cold-load gate: fails.** On CPU 10, with
-`FERROSCRIPT_COMPILER_THREADS=1`, `RAYON_NUM_THREADS=1`,
-`FERROSCRIPT_QUICK_UNITS=1`, and a fresh private cache containing only the
+`OFFSCRIPT_COMPILER_THREADS=1`, `RAYON_NUM_THREADS=1`,
+`OFFSCRIPT_QUICK_UNITS=1`, and a fresh private cache containing only the
 binary's prepared shared runtime, dom-shim + base.js reaches the load-end
 marker correctly in every run. Three final process runs:
 
@@ -1018,7 +1018,7 @@ six digests are `object,object,object,undefined`. The current emitter selects
 401 stubs on this input (about 40 KiB of headers/bytecode and a 1,604-byte
 directory). The large top-level/fallback code still goes through Boa,
 lowering, passes and Wasmtime. The lazy bootstrap retains its full native
-tier; `FERROSCRIPT_QUICK_UNITS` selects quick native compilation for ordinary
+tier; `OFFSCRIPT_QUICK_UNITS` selects quick native compilation for ordinary
 units, not that bootstrap. This policy difference is included in the numbers;
 no latency win or isolated emitter slowdown is inferred from the comparison.
 An earlier loaded-host series is retained separately in the receipt.
@@ -1067,15 +1067,15 @@ Reproduction uses only the worktree's agent wrapper for builds, with release
 # Counter windows exclude runtime preparation, unit/native compilation and warmup.
 python3 bench/tier0/steady.py \
   --probe target/tier0-candidate/release/examples/tier0_steady \
-  --cli target/tier0-candidate/release/ferroscript --cpu 10 --repetitions 3 \
+  --cli target/tier0-candidate/release/offscript --cpu 10 --repetitions 3 \
   --output target/tier0-steady-net.json
 python3 bench/tier0/e2e.py \
-  --reference target/tier0-reference/release/ferroscript \
-  --candidate target/tier0-candidate/release/ferroscript \
+  --reference target/tier0-reference/release/offscript \
+  --candidate target/tier0-candidate/release/offscript \
   --cpu 10 --repetitions 3 --work target/tier0-corrected-e2e
-FERROSCRIPT_TIER_THRESHOLD=inf scripts/agent-cargo.sh test --lib -- \
+OFFSCRIPT_TIER_THRESHOLD=inf scripts/agent-cargo.sh test --lib -- \
   tier0::tests::tier0_js_corpus --ignored --nocapture
-# Repeat with FERROSCRIPT_TIER_THRESHOLD=2.
+# Repeat with OFFSCRIPT_TIER_THRESHOLD=2.
 ```
 
 The next checkpoint must emit control flow, objects/arrays and captured Scope
@@ -1289,7 +1289,7 @@ namespace API has not been promoted to an interpreter tier.
 The census now attributes **each function’s own code**, including scalar/wide
 entries, split helpers, async states and generator continuations, to its source
 function. It does not charge an outer function for all nested bodies.
-`FERROSCRIPT_TIER_CENSUS=<private prefix>` writes the oxc direct-body blocker
+`OFFSCRIPT_TIER_CENSUS=<private prefix>` writes the oxc direct-body blocker
 sets and compiler source origins beside the unit Wasm. `native_probe` with
 `PROBE_CONFIG=cli PROBE_NATIVE_ROWS=<private file>` supplies exact Wasm body
 and machine-code lengths; `bench/tier0/census.py` joins them. The diagnostic
@@ -2145,7 +2145,7 @@ identical passing sets. The separate shipping and unoptimized samples each
 pass **3,955 / 3,962 variants**, with identical passing sets; the same three
 runtime failures and four shipping timeouts/unoptimized crashes remain.
 The complete shipping matrix also reruns the development selection with
-`FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`. No runner, adapter, gate or protected
+`OFFSCRIPT_AGENT_TEST_OPTIMIZED=1`. No runner, adapter, gate or protected
 aggregate ledger was changed.
 
 `agent/tier0-phase1` (`44e1c31d`) was merged before the checkpoint gate and
@@ -2229,7 +2229,7 @@ regexp, suspending-child creation and safe self-contained for-in remain native
 islands. The positive-tier cache identity is v16. These are the current boundaries;
 the initial outer-lane island description above records the pre-integration design.
 
-Builds use `scripts/agent-cargo.sh build --bin ferroscript --example tier0_steady
+Builds use `scripts/agent-cargo.sh build --bin offscript --example tier0_steady
 --example native_probe`. Because that wrapper fixes the profile name to `test262`,
 the measurement overrides that profile to inherit release, opt-level 3, thin LTO,
 debug assertions and overflow checks off, and opt-level 3 for all dependencies
@@ -2238,7 +2238,7 @@ settings. All logs, caches and intermediates remain under this worktree's `targe
 
 **Cold-load target remains unmet.** `bench/tier0/e2e.py` uses the same merged CLI
 for eager and tiered modes, CPU 10, one compiler thread, `RAYON_NUM_THREADS=1`,
-`FERROSCRIPT_QUICK_UNITS=1`, threshold 1000 and three fresh program caches per
+`OFFSCRIPT_QUICK_UNITS=1`, threshold 1000 and three fresh program caches per
 mode containing only the shared runtime. Census/native attribution runs separately,
 outside the timed windows. The shim, base and workload hashes match the previous
 checkpoint. All six loads print exactly `object,object,object,undefined`.
@@ -2404,8 +2404,8 @@ claim a merge-ready correctness gate.
 
 **Cold-load target remains unmet.** CPU 10, one compiler/Rayon thread, three
 fresh program caches per mode containing only the shared runtime. The final
-series explicitly sets both `FERROSCRIPT_QUICK_UNITS=1` and
-`FERROSCRIPT_LAZY_BOOTSTRAP_TIER=quick`, threshold 1000. The latter is a separate
+series explicitly sets both `OFFSCRIPT_QUICK_UNITS=1` and
+`OFFSCRIPT_LAZY_BOOTSTRAP_TIER=quick`, threshold 1000. The latter is a separate
 bootstrap control; QUICK_UNITS alone leaves the lazy bootstrap full. All loads
 print exactly `object,object,object,undefined`.
 
@@ -2544,7 +2544,7 @@ through load. The combined unit has **16,971 initial machine bodies plus 8 in
 the hot batch**; these counts include helpers and adapters, not just source
 functions.
 
-**Native accounting correction.** `FERROSCRIPT_QUICK_UNITS=1` does **not**
+**Native accounting correction.** `OFFSCRIPT_QUICK_UNITS=1` does **not**
 select quick compilation for a lazy bootstrap: `LazyBootstrapTier` defaults to
 **Full**, unless its separate override is set. The earlier checkpoint's
 17.5-MB "actual quick" label must be read as its explicit opt-none probe
@@ -2901,7 +2901,7 @@ The selection is `bench/tier0/templates-test262-paths.txt`: requested optional
 chaining, coalesce, templates and labelled statements, plus the touched delete,
 exponentiation, compound assignment, new.target, for-in, method, function-code and
 default-parameter cases. Shipping Test262 runs used
-`FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`; measurements were recorded with
+`OFFSCRIPT_AGENT_TEST_OPTIMIZED=1`; measurements were recorded with
 `scripts/test262-progress.py record`. Passing-set SHA-256 is
 `6c0935921536f255f103a64bb79bf48cfbaef93cad047dc5a13ad50479a2f9bc`.
 The class and template directory union is checked in as
@@ -2927,7 +2927,7 @@ instruction medians, with the existing benchmark drivers and guards unchanged.
 Same frozen release CLI for eager/tiered controls, one pinned CPU (10), one
 compiler thread, threshold 1000, three fresh program/native caches, shared
 precompiled runtime seeded before timing. Lazy bootstrap uses the CLI's default
-**Full** Wasmtime optimization; `FERROSCRIPT_QUICK_UNITS=1` does not change that
+**Full** Wasmtime optimization; `OFFSCRIPT_QUICK_UNITS=1` does not change that
 bootstrap. This matters when comparing older opt-none native probes with actual
 load artifacts. Measurements, phase probes and census ran sequentially; test
 workers avoided CPU 10 and its SMT sibling.
@@ -3116,7 +3116,7 @@ compiler/Rayon thread, three fresh-process program caches containing only the
 precompiled runtime. The workload is unchanged dom-shim.js + base.js + the probe;
 all processes print exactly `object,object,object,undefined`. QUICK_UNITS is set
 in every mode. The lazy bootstrap is a separate control: full is its default;
-quick requires `FERROSCRIPT_LAZY_BOOTSTRAP_TIER=quick`.
+quick requires `OFFSCRIPT_LAZY_BOOTSTRAP_TIER=quick`.
 
 | Cold configuration | Median instructions | Median seconds |
 | --- | ---: | ---: |
@@ -3263,7 +3263,7 @@ Cache-cell placement had another recurring cost: a stale list still named
 roughly 14,500 deleted stubs, and every failed lookup scanned all functions for
 compatibility with in-place renames. A local set rejects known-absent names;
 present names retain the existing lookup, alias and ordering rules. Same merged
-binary and JS input, with `FERROSCRIPT_PROFILE_LINEAR_READ_SITES=1` selecting the
+binary and JS input, with `OFFSCRIPT_PROFILE_LINEAR_READ_SITES=1` selecting the
 old lookup work:
 
 | Merged lookup comparison | Linear missing-name scans | Presence filter |
@@ -3459,7 +3459,7 @@ host compilations and empty register stacks. Both-variant full linked corpus:
 
 The full expanded off/0/infinity/2 Test262 matrix and stratified samples were not
 run under the user's lighter checkpoint rule. The targeted shipping runs use
-FERROSCRIPT_AGENT_TEST_OPTIMIZED=1. Seven default-off output hashes (minimal and
+OFFSCRIPT_AGENT_TEST_OPTIMIZED=1. Seven default-off output hashes (minimal and
 six Zoo scripts) match the integration 409f0490 receipt byte for byte, so the
 user's output-identity waiver skips a new release perf gate. That comparison is
 to 409f0490, whose repeated release perf passed, not to f48a8487 or d06bc112.
@@ -4380,7 +4380,7 @@ receipt adds the unoptimized selection, fresh threshold-2 repeat and gates.
 Tiering remains opt-in.
 
 Every full run selects **47,792 core/Annex B files / 91,698 variants** from the
-pinned inventory. Shipping runs use `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1` through
+pinned inventory. Shipping runs use `OFFSCRIPT_AGENT_TEST_OPTIMIZED=1` through
 `scripts/agent-test262.sh`. This is the expanded full selection, beyond the
 previous 9,964-file checkpoint. Off is the shipping baseline. “Before → after”
 records the unchanged result because no implementation fix was needed; shipping
@@ -4494,7 +4494,7 @@ instruction medians fall **14.763 → 9.589 G Full** and **13.508 → 9.465 G qu
 QuickJS-NG compile-only for the same shim/base/marker source is **1.563 G / 0.139 s**.
 This is a partial checkpoint: roughly 8 G frontend instructions remain, Boa is
 unchanged, field hooks and several helper categories stay native, and data-only
-units are not implemented. Actual-small-script Ferroscript/API phase measurements
+units are not implemented. Actual-small-script Offscript/API phase measurements
 remain open; the independent replay here uses shim, base and a synthetic inline.
 
 Both linked JS corpus thresholds pass 694/694 cases; shipping off/2 preserve the

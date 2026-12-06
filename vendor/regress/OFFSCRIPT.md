@@ -1,4 +1,4 @@
-# Ferroscript's regress patch
+# Offscript's regress patch
 
 This is `regress` 0.12.0 from crates.io (repository commit
 `aae35dee1596cc9a9caaad2425b088081c09e5d5`) with its license files.

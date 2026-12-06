@@ -2,8 +2,8 @@
 
 Base `98287ce1`, branch `agent/interp-scopes`, 2026-11-13. Sizing was performed
 before implementing frame-backed block bindings. Baseline binary is retained as
-`target/interp-scopes/ferroscript-base`; the diagnostic binary as
-`ferroscript-probe`. Both are `test262` profile builds through the agent wrapper.
+`target/interp-scopes/offscript-base`; the diagnostic binary as
+`offscript-probe`. Both are `test262` profile builds through the agent wrapper.
 
 ## Initial sizing
 
@@ -120,7 +120,7 @@ actual heap environment list. Frame layouts are filtered from creation/island
 owner metadata and static/cached hop counts; no child can name a frame binding
 because capture/native visibility disqualifies the whole block.
 
-`FERROSCRIPT_TIER0_BLOCK_SLOTS=0` retains the old heap path for A/B comparison;
+`OFFSCRIPT_TIER0_BLOCK_SLOTS=0` retains the old heap path for A/B comparison;
 default/1 enables slots. The tiered lazy identity includes a new layout revision
 and the switch value. Stored deferred bodies change magic from `fsbody1` to
 `fsbody3` (2 was the intermediate diagnostic schema), rejecting old records.
@@ -199,13 +199,13 @@ check TDZ, so the implementation does not rely on it.
 The requested merge is `b333725c`, including origin/main `9921b89b` (built-in
 TextEncoder/TextDecoder). Main's runtime addition is separate from this change.
 The original `98287ce1` baseline remains available, and same-binary A/B controls
-use `FERROSCRIPT_TIER0_BLOCK_SLOTS=0`. Deterministic promotion is used for the
+use `OFFSCRIPT_TIER0_BLOCK_SLOTS=0`. Deterministic promotion is used for the
 13-workload tiered comparison to avoid background compilation timing changing
 instruction counts. The encoder and warm page also retain default scheduling
 and threshold 1000 measurements.
 
 Both full interpreter corpus settings pass on the integrated implementation,
-with `FERROSCRIPT_CHECK_ENCODE=1`: threshold 2 and threshold inf, each **1,526
+with `OFFSCRIPT_CHECK_ENCODE=1`: threshold 2 and threshold inf, each **1,526
 cases, zero failures**. The ordinary regression and library checks are
 recorded below. Later source edits only tighten diagnostic proof
 and compact host metadata; runtime frame operations are unchanged.
@@ -327,7 +327,7 @@ Interpreter-only long calls improve 13.27% ASCII and 10.00% mixed.
 | zoo-deltablue | 32.69378 | 32.73830 | +0.136% | -0.000% | -0.010% | +0.000% | -0.064% |
 | zoo-navier-stokes | 41.81853 | 41.85095 | +0.078% | -0.000% | +0.003% | +0.000% | +0.000% |
 
-A/B compares the same binary with `FERROSCRIPT_TIER0_BLOCK_SLOTS=0`/`1`.
+A/B compares the same binary with `OFFSCRIPT_TIER0_BLOCK_SLOTS=0`/`1`.
 Original-base columns also include the shared-dispatch register-allocation
 effect and the upstream codec merge. Deterministic promotion is used for the
 principal tiered comparison; default background results remain in the JSON.
@@ -424,9 +424,9 @@ guarantee fewer faults.
 Use the required wrapper and memory scopes. For example:
 
 ```sh
-systemd-run --user --scope -q -p MemoryMax=24G -p MemorySwapMax=0 -- timeout 3000 scripts/agent-cargo.sh build --bin ferroscript
-systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 -- timeout 3600 python3 bench/interp-scopes/sweep.py --binary target/interp-scopes/ferroscript-current --baseline target/interp-scopes/ferroscript-base
-systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 -- timeout 1800 python3 bench/interp-scopes/promotion.py --binary target/interp-scopes/ferroscript-current --baseline target/interp-scopes/ferroscript-base
+systemd-run --user --scope -q -p MemoryMax=24G -p MemorySwapMax=0 -- timeout 3000 scripts/agent-cargo.sh build --bin offscript
+systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 -- timeout 3600 python3 bench/interp-scopes/sweep.py --binary target/interp-scopes/offscript-current --baseline target/interp-scopes/offscript-base
+systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 -- timeout 1800 python3 bench/interp-scopes/promotion.py --binary target/interp-scopes/offscript-current --baseline target/interp-scopes/offscript-base
 python3 bench/interp-scopes/report.py --prefix current --source 268560e5
 ```
 

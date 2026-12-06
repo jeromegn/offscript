@@ -1,12 +1,12 @@
 //! Fixed-work, stateful Navier–Stokes comparison with the upstream Zoo kernel.
 use anyhow::{Context, Result, ensure};
-use ferroscript::{
+use offscript::{
     BenchmarkOptions, StatefulEntrypoints, benchmark, capture_state, compile_stateful,
 };
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, process::Command};
 
-fn measurements(result: ferroscript::Benchmark, bytes: usize) -> Value {
+fn measurements(result: offscript::Benchmark, bytes: usize) -> Value {
     json!({
         "median_ms": result.median().as_secs_f64() * 1000.0,
         "samples_ms": result.samples.iter().map(|s| s.as_secs_f64()*1000.0).collect::<Vec<_>>(),
@@ -22,7 +22,7 @@ fn main() -> Result<()> {
     // The guest runs on the thread that calls into it; the main thread's stack
     // is the process limit, so use one with the stack Wasmtime's limit assumes
     // (docs/stack-overflow.md).
-    ferroscript::with_guest_stack(run)
+    offscript::with_guest_stack(run)
 }
 
 fn run() -> Result<()> {
@@ -50,11 +50,11 @@ fn run() -> Result<()> {
     let original = original
         .canonicalize()
         .context("obtain the pinned javascript-zoo checkout first (see README)")?;
-    let qjs = std::env::var_os("FERROSCRIPT_QJS").unwrap_or_else(|| "qjs".into());
+    let qjs = std::env::var_os("OFFSCRIPT_QJS").unwrap_or_else(|| "qjs".into());
     let help = Command::new(&qjs)
         .arg("--help")
         .output()
-        .context("set FERROSCRIPT_QJS to the QuickJS executable")?;
+        .context("set OFFSCRIPT_QJS to the QuickJS executable")?;
     let help_text = String::from_utf8(help.stdout)?;
     let version = help_text.lines().next().unwrap_or_default();
     ensure!(
@@ -63,7 +63,7 @@ fn run() -> Result<()> {
     );
     println!(
         "Checking TypeScript {} and building native artifacts",
-        ferroscript::typescript_version()
+        offscript::typescript_version()
     );
     let source = if let Some(path) = &source_path {
         fs::read_to_string(path)?
@@ -135,7 +135,7 @@ fn run() -> Result<()> {
     );
     let report = json!({
         "workload": "Navier–Stokes derived from Zoo/Octane; not an official Zoo score",
-        "typescript":ferroscript::typescript_version(), "quickjs":version, "quickjs_executable":qjs.to_string_lossy(),
+        "typescript":offscript::typescript_version(), "quickjs":version, "quickjs_executable":qjs.to_string_lossy(),
         "original_path":original, "grid":[128,128], "solver_iterations":20,
         "source_path":source_path,
         "warmup_runs":options.warmup_runs, "samples":options.samples, "calls_per_sample":options.calls_per_sample,
@@ -149,7 +149,7 @@ fn run() -> Result<()> {
     )?;
     let mut summary = format!(
         "TypeScript {}; {version}\nValidation: {}\n",
-        ferroscript::typescript_version(),
+        offscript::typescript_version(),
         report["validation"]
     );
     for name in [

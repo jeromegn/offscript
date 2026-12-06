@@ -1,4 +1,4 @@
-use ferroscript::conformance::{self, Request};
+use offscript::conformance::{self, Request};
 
 fn run(source: &str, harness: &str) -> conformance::Outcome {
     let request = Request {
@@ -395,11 +395,11 @@ fn html_dda_object_is_only_in_structured_modules_and_follows_annex_b() {
     );
 
     // Ordinary modules have no way to name or create such an object.
-    let artifact = ferroscript::compile_javascript(
+    let artifact = offscript::compile_javascript(
         "if (typeof __fs_test262_html_dda !== 'undefined') throw new Error('leaked');",
     )
     .unwrap();
-    ferroscript::execute_javascript(&artifact.wasm).unwrap();
+    offscript::execute_javascript(&artifact.wasm).unwrap();
 }
 
 #[test]

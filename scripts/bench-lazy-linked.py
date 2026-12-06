@@ -39,13 +39,13 @@ def main():
         expected_errors = None
         for mode in args.modes + (['probe'] if args.probe else []):
             stem = out / (manifest.parent.name + '-' + mode)
-            env = dict(os.environ, RAYON_NUM_THREADS='2', FERROSCRIPT_LAZY_STATS='1')
-            for key in ['FERROSCRIPT_LAZY', 'FERROSCRIPT_LAZY_BATCH_BYTES', 'FERROSCRIPT_LAZY_COALESCE', 'FERROSCRIPT_LAZY_TIER']:
+            env = dict(os.environ, RAYON_NUM_THREADS='2', OFFSCRIPT_LAZY_STATS='1')
+            for key in ['OFFSCRIPT_LAZY', 'OFFSCRIPT_LAZY_BATCH_BYTES', 'OFFSCRIPT_LAZY_COALESCE', 'OFFSCRIPT_LAZY_TIER']:
                 env.pop(key, None)
             profile = out / (manifest.parent.name + '.profile.json')
-            if mode == 'source': env['FERROSCRIPT_BATCH_PROFILE_OUT'] = str(profile)
-            if mode == 'profiled': env['FERROSCRIPT_BATCH_PROFILE'] = str(profile)
-            if mode == 'probe': env['FERROSCRIPT_PROBE_FUNCTIONS'] = str(stem.with_suffix('.functions'))
+            if mode == 'source': env['OFFSCRIPT_BATCH_PROFILE_OUT'] = str(profile)
+            if mode == 'profiled': env['OFFSCRIPT_BATCH_PROFILE'] = str(profile)
+            if mode == 'probe': env['OFFSCRIPT_PROBE_FUNCTIONS'] = str(stem.with_suffix('.functions'))
             begin = time.monotonic()
             with stem.with_suffix('.jsonl').open('w') as stdout, stem.with_suffix('.log').open('w') as stderr:
                 command = ['taskset', '-c', args.cpus, str(binary), str(manifest.resolve()), mode, str(args.visits)]

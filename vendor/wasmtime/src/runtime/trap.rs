@@ -280,7 +280,7 @@ impl WasmBacktrace {
         }
     }
 
-    /// Ferroscript: visit the program counters of at most `limit` Wasm frames
+    /// Offscript: visit the program counters of at most `limit` Wasm frames
     /// on the store's current stack, innermost first, without allocating or
     /// symbolizing them. `visit` returns `Break` to stop early.
     ///
@@ -298,7 +298,7 @@ impl WasmBacktrace {
         crate::runtime::vm::Backtrace::visit_pcs(store.0, limit, visit);
     }
 
-    /// Ferroscript: the frame a program counter from
+    /// Offscript: the frame a program counter from
     /// [`WasmBacktrace::visit_pcs`] belongs to, looked up as a backtrace
     /// frame's would be (at the call instruction before the return address).
     /// `None` for a pc outside the store's modules.
@@ -663,7 +663,7 @@ impl FrameInfo {
         Some((instr_offset - self.func_start.file_offset()?) as usize)
     }
 
-    /// Ferroscript: the defined function of this frame's module whose code
+    /// Offscript: the defined function of this frame's module whose code
     /// this frame's instruction comes from, when it is not the frame's own
     /// function: Cranelift inlined it. Its index in the module's function
     /// index space, its name, and the instruction's offset from the start of

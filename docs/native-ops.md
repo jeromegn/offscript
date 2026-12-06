@@ -15,8 +15,8 @@ mode and workload/configuration; the first run is discarded. Commands run in
 8 GiB, no-swap systemd scopes with foreground timeouts and logs. Raw rows carry
 load averages. Times are secondary and include their accompanying load.
 
-The three startup switches are `FERROSCRIPT_NATIVE_LENGTH=0`,
-`FERROSCRIPT_NATIVE_STRING=0`, `FERROSCRIPT_NATIVE_STORE=0`. Their configuration
+The three startup switches are `OFFSCRIPT_NATIVE_LENGTH=0`,
+`OFFSCRIPT_NATIVE_STRING=0`, `OFFSCRIPT_NATIVE_STORE=0`. Their configuration
 is part of the disk cache identity; separate directories are still used for
 measurements. Default is enabled. Later sections distinguish completed changes
 from structural work that remains.
@@ -447,7 +447,7 @@ measurements; none is presented as the collector’s live-data size.
 - Independent complete UTF-8 byte/progress validation matches Node for
   **118 cases × 3 modes = 354**, including malformed surrogate cases and small
   destinations. Every final focused benchmark exits successfully.
-- `FERROSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test
+- `OFFSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test
   --test js_regressions`: **1,530 passed, zero failed**, after the upstream
   merge and final UTF-16 refinement. Build/test memory limits are 24 GiB;
   only one build/test ran at a time.
@@ -472,8 +472,8 @@ must retain the general arms. This round does not bypass those effects.
 `bench/native-ops/measure.py` takes `--binary`, `--label`, `--out`,
 `--modes native,tiered`, `--reps`, and input paths. Reconstruct the family with
 `python3 bench/generic-loop/generate.py`, and the pure length probe with
-`python3 bench/native-ops/generate.py`. Native is `ferroscript run FILE`;
-tiered adds `FERROSCRIPT_TIER_DETERMINISTIC=1` and `--tiered` with its default
+`python3 bench/native-ops/generate.py`. Native is `offscript run FILE`;
+tiered adds `OFFSCRIPT_TIER_DETERMINISTIC=1` and `--tiered` with its default
 threshold. The focused semantic runner supplies threshold 2 or inf explicitly.
 
 Run benchmark scripts in the task's 8 GiB/no-swap scope with a foreground

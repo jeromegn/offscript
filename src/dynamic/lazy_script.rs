@@ -81,7 +81,7 @@ impl MappedNames {
         -> Option<(Vec<(u32, u32, u32)>, std::ops::Range<usize>)> {
         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if !independent || !view.is_mapped() || names.len() < 128
-            || !*ENABLED.get_or_init(|| std::env::var("FERROSCRIPT_MAP_LINK_NAMES").as_deref() != Ok("0")) { return None; }
+            || !*ENABLED.get_or_init(|| std::env::var("OFFSCRIPT_MAP_LINK_NAMES").as_deref() != Ok("0")) { return None; }
         let base = view.bytes().as_ptr().addr();
         let mut range = view.bytes().len()..0;
         let mut old = names.len().checked_mul(std::mem::size_of::<(u32, Vec<u8>)>())?;
@@ -330,7 +330,7 @@ impl LazyScriptUnit {
         out.write_all(&[0; DATA_ALIGN][..data_at - LINK_PREFIX - header_len])?;
         out.write_all(&self.unit.data)?;
         out.write_all(&[0; DATA_ALIGN][..self.unit.data.len().next_multiple_of(DATA_ALIGN) - self.unit.data.len()])?;
-        ferroscript_preparation_buffer::recycle(descriptors);
+        offscript_preparation_buffer::recycle(descriptors);
         Ok(out)
     }
 
@@ -362,12 +362,12 @@ impl LazyScriptUnit {
         ensure!((LINK_PREFIX + header_len) as u64 <= size, "lazy script link record truncated");
         static MAP_HEADER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let mapped = header_len >= 64 << 10 && *MAP_HEADER.get_or_init(||
-            std::env::var("FERROSCRIPT_MAP_LINK_HEADER").as_deref() != Ok("0"));
+            std::env::var("OFFSCRIPT_MAP_LINK_HEADER").as_deref() != Ok("0"));
         let header = if mapped {
             crate::cache_mapping::CacheView::map_or_read(&file, 0, LINK_PREFIX + header_len)?
         } else { crate::cache_mapping::CacheView::read(&file, LINK_PREFIX as u64, header_len)? };
         static POPULATE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *POPULATE.get_or_init(|| std::env::var("FERROSCRIPT_POPULATE_LINK_HEADER").as_deref() == Ok("1")) { header.populate(); }
+        if *POPULATE.get_or_init(|| std::env::var("OFFSCRIPT_POPULATE_LINK_HEADER").as_deref() == Ok("1")) { header.populate(); }
         let bytes = if mapped { &header.bytes()[LINK_PREFIX..] } else { header.bytes() };
         // Deserialize strings from a stable owned byte copy: a repaired
         // mapping must never invalidate a borrowed UTF-8 reference.
@@ -475,7 +475,7 @@ pub fn link_lazy_script_unit<T: crate::embedding::Host>(
         crate::units::script_record::validate(&unit.unit.wasm, &unit.unit.data, unit.unit.data_start)?;
         if let Some(data) = &unit.tier0 { data.validate(&unit.unit.wasm, &unit.unit.data, unit.program.functions())?; }
     }
-    let state = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?;
+    let state = store.as_context().data().offscript().dynamic.as_ref().context("dynamic state")?;
     ensure!(state.variant == unit.variant && crate::units::option_bits(state.options) == crate::units::option_bits(unit.options), "lazy script compiler configuration mismatch");
     ensure!(crate::units::runtime_id(module).as_deref() == Some(unit.runtime_id.as_str()), "lazy script runtime mismatch");
     let base = state.next_lazy_base();
@@ -514,11 +514,11 @@ pub(super) fn patch_sites<T: crate::embedding::Host>(
 pub(super) fn pin<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data=T>, program: Arc<crate::lazy::Program>, base: u32, script_index: usize,
 ) {
-    store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().tiered |= program.tiered;
+    store.as_context_mut().data_mut().offscript_mut().dynamic.as_mut().unwrap().tiered |= program.tiered;
     if program.functions() == 0 { return; }
     let mut context = store.as_context_mut();
     let share_history = context.data().share_tier_up_history();
-    let host = context.data_mut().ferroscript_mut();
+    let host = context.data_mut().offscript_mut();
     let promotion = host.lazy_promotion_enabled().then(Vec::new);
     let state = host.dynamic.as_mut().unwrap();
     state.lazy_next = base + program.functions() as u32;
@@ -543,7 +543,7 @@ pub(super) fn register_tier0_data<T: crate::embedding::Host>(
     let count = base.checked_add(tier0.count).context("tier0 directory overflow")?;
     let old_count = global_i32(store, runtime, RuntimeGlobal::Tier0Count)? as u32;
     let mut directory = global_i32(store, runtime, RuntimeGlobal::Tier0Directory)? as u32;
-    let capacity = store.as_context().data().ferroscript().dynamic.as_ref().unwrap().tier0_capacity;
+    let capacity = store.as_context().data().offscript().dynamic.as_ref().unwrap().tier0_capacity;
     if count > capacity {
         let capacity = count.checked_next_power_of_two().context("tier0 directory capacity overflow")?.max(16384);
         let pages = (u64::from(capacity) * 4).div_ceil(65536);
@@ -556,14 +556,14 @@ pub(super) fn register_tier0_data<T: crate::embedding::Host>(
         // The old arena's rest and a superseded host-grown directory can be
         // reused (`regions`); the initial unit's directory is part of its data.
         let (arena_start, arena_end) = super::arena_bounds(store, runtime)?;
-        let old = store.as_context().data().ferroscript().dynamic.as_ref().unwrap().tier0_capacity;
+        let old = store.as_context().data().offscript().dynamic.as_ref().unwrap().tier0_capacity;
         let superseded = (old != 0).then(|| (directory, directory + old * 4));
         super::arena_moved(store, memory, (arena_start, arena_end), superseded);
         directory = start;
         set_arena(store, runtime, start + capacity * 4, end)?;
         runtime.get_cached_global(&mut *store, export_key!("global/fs_tier0_directory")).context("tier0 directory")?
             .set(&mut *store, wasmtime::Val::I32(directory as i32)).map_err(|e| anyhow::anyhow!("{e:#}"))?;
-        store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().tier0_capacity = capacity;
+        store.as_context_mut().data_mut().offscript_mut().dynamic.as_mut().unwrap().tier0_capacity = capacity;
     }
     ensure!(base >= old_count, "overlapping tier0 namespace");
     let data = memory.data_mut(&mut *store);
@@ -635,8 +635,8 @@ mod source_ownership_tests {
         let (file, size) = files.open_file("unit-large.lazy-link", u64::MAX).unwrap();
         let restored = LazyScriptUnit::restore_file(wasm.clone(), file, size, source, [43; 32], None).unwrap();
         assert_eq!(restored.name_entries().collect::<Vec<_>>(), owned.name_entries().collect::<Vec<_>>());
-        if cfg!(target_os = "linux") && std::env::var("FERROSCRIPT_MAP_LINK_HEADER").as_deref() != Ok("0")
-            && std::env::var("FERROSCRIPT_MAP_LINK_NAMES").as_deref() != Ok("0") {
+        if cfg!(target_os = "linux") && std::env::var("OFFSCRIPT_MAP_LINK_HEADER").as_deref() != Ok("0")
+            && std::env::var("OFFSCRIPT_MAP_LINK_NAMES").as_deref() != Ok("0") {
             let names = restored.mapped_names.as_ref().expect("large file path should use bounded mapped names");
             assert_eq!(names.entries.capacity(), names.entries.len(), "compact index must honor the byte bound");
         }
@@ -644,7 +644,7 @@ mod source_ownership_tests {
         let truncate = std::fs::OpenOptions::new().write(true).open(root.join("runtimes/unit-large.lazy-link")).unwrap();
         drop(files);
         std::fs::remove_dir_all(root).unwrap();
-        let encoded = std::env::var("FERROSCRIPT_ENCODED_DESCRIPTORS").as_deref() != Ok("0");
+        let encoded = std::env::var("OFFSCRIPT_ENCODED_DESCRIPTORS").as_deref() != Ok("0");
         assert_eq!(matches!(restored.program.tables, crate::lazy::Tables::Encoded(_)), encoded);
         let engine = crate::units::testing::engine();
         let runtime = crate::units::testing::linked(Variant::Script, options);

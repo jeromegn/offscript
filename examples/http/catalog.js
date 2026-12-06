@@ -1,5 +1,5 @@
 // Behavioral port of Perry's examples/wasi_http_component/app.ts.
-// Both Ferroscript and QuickJS run this exact file. See catalog.md for the
+// Both Offscript and QuickJS run this exact file. See catalog.md for the
 // supported URL/case-folding subset and benchmark methodology.
 
 function catalogLower(text) {

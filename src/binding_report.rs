@@ -1,14 +1,14 @@
 //! A measurement aid for the binding passes (docs/bindings-lexical.md).
 //!
-//! `FERROSCRIPT_BINDING_REPORT=1` prints to stderr, after the binding
+//! `OFFSCRIPT_BINDING_REPORT=1` prints to stderr, after the binding
 //! passes, the name-keyed binding operations left in translated code: by
 //! operation, by why their function kept its Scope, and by the kind of
 //! binding they name (where it is declared: in the same function, in an
 //! enclosing one, or nowhere, which is a global).
-//! `FERROSCRIPT_BINDING_PROBE=1` also counts how often each category runs:
+//! `OFFSCRIPT_BINDING_PROBE=1` also counts how often each category runs:
 //! every site increments its category's counter, and top-level code prints
 //! `binding-probe` and the counters when it finishes. It changes the
-//! program's output and code; use a separate `FERROSCRIPT_CACHE_DIR`.
+//! program's output and code; use a separate `OFFSCRIPT_CACHE_DIR`.
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -29,11 +29,11 @@ thread_local! {
 
 pub(crate) fn enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_BINDING_REPORT").is_some() || probing())
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_BINDING_REPORT").is_some() || probing())
 }
 
 fn probing() -> bool {
-    std::env::var_os("FERROSCRIPT_BINDING_PROBE").is_some()
+    std::env::var_os("OFFSCRIPT_BINDING_PROBE").is_some()
 }
 
 /// The binding operations, and which argument holds the name.
@@ -218,7 +218,7 @@ pub(crate) fn report(module: &mut WatModule, names: &[String], program: bool) {
     let Some(state) = STATE.with(|cell| cell.borrow_mut().take()) else { return };
     let top = crate::backend::top_level(module);
     let probe = probing() && program;
-    let by_function = std::env::var_os("FERROSCRIPT_BINDING_PROBE").is_some_and(|value| value == "functions");
+    let by_function = std::env::var_os("OFFSCRIPT_BINDING_PROBE").is_some_and(|value| value == "functions");
     eprintln!("binding-report: {}", if program { "program" } else { "runtime" });
     let mut categories = BTreeMap::<String, usize>::new();
     let mut order = Vec::<String>::new();

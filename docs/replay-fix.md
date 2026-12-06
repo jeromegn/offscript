@@ -46,19 +46,19 @@ The 3,000 run checked 204,800 renders and the between-visit release call reclaim
 ## Running the Browser model
 
 ```sh
-FERROSCRIPT_AGENT_BUILD_MEMORY_MAX=20G timeout --foreground 1200 scripts/agent-cargo.sh build --example visit_tiers
-FERROSCRIPT_TIER_STATS=1 FERROSCRIPT_EVAL_TIER_THRESHOLD=3000 \
+OFFSCRIPT_AGENT_BUILD_MEMORY_MAX=20G timeout --foreground 1200 scripts/agent-cargo.sh build --example visit_tiers
+OFFSCRIPT_TIER_STATS=1 OFFSCRIPT_EVAL_TIER_THRESHOLD=3000 \
   timeout --foreground 600 target/test262/examples/visit_tiers --replay-stress 3000 2048 0,45,5,80 72 0
 ```
 
-The positional arguments give the page threshold, visits, cyclic worker delays in milliseconds, generated filler programs per visit and starting phase. The environment sets the dynamic-code threshold separately. Each visit gets a fresh child realm in one epoch-enabled Store, one shared history and one compiler thread. The filler rotates among eight sets, so actual dynamic-unit maintenance runs and the two interesting namespaces appear in different orders. A collection runs between setup and render. The host restores the parent, drops the child handles, cancels outstanding tickets, collects again, releases unused script units, then consumes late completions. The installer must reject each cancelled ticket. Each render checks 100 individual results, both templates and an independently computed per-phase digest. The examples record individual offers and installs. With `FERROSCRIPT_TIER_STATS=1` the installer also logs the namespace base and whether it is generated.
+The positional arguments give the page threshold, visits, cyclic worker delays in milliseconds, generated filler programs per visit and starting phase. The environment sets the dynamic-code threshold separately. Each visit gets a fresh child realm in one epoch-enabled Store, one shared history and one compiler thread. The filler rotates among eight sets, so actual dynamic-unit maintenance runs and the two interesting namespaces appear in different orders. A collection runs between setup and render. The host restores the parent, drops the child handles, cancels outstanding tickets, collects again, releases unused script units, then consumes late completions. The installer must reject each cancelled ticket. Each render checks 100 individual results, both templates and an independently computed per-phase digest. The examples record individual offers and installs. With `OFFSCRIPT_TIER_STATS=1` the installer also logs the namespace base and whether it is generated.
 
 ## Embedder action
 
-Update to the fixed build and keep the existing checkpoint and history calls. On the affected build, restart with `FERROSCRIPT_EVAL_TIER_THRESHOLD=inf` to keep generated templates interpreted while ordinary page helpers can still promote. For a comparison with batch reuse and the portable manual compilation path disabled, use `FERROSCRIPT_TIER_CACHE=0`. The unfixed model passed 64 visits with both settings. A process restart discards installed bodies.
+Update to the fixed build and keep the existing checkpoint and history calls. On the affected build, restart with `OFFSCRIPT_EVAL_TIER_THRESHOLD=inf` to keep generated templates interpreted while ordinary page helpers can still promote. For a comparison with batch reuse and the portable manual compilation path disabled, use `OFFSCRIPT_TIER_CACHE=0`. The unfixed model passed 64 visits with both settings. A process restart discards installed bodies.
 
 ## Landing checks
 
-The library suite passed 723 tests and the CLI passed 29. Both linked corpus runs passed 1,846 cases with encoding checks enabled. Threshold 2 recorded 133,026 interpreted entries and 9,922 compilations. Threshold `inf` recorded 26,844,713 entries and zero compilations. The protected-path check passed, and the performance gate passed all 54 comparisons against `main-d7e54c62-ferroscript`.
+The library suite passed 723 tests and the CLI passed 29. Both linked corpus runs passed 1,846 cases with encoding checks enabled. Threshold 2 recorded 133,026 interpreted entries and 9,922 compilations. Threshold `inf` recorded 26,844,713 entries and zero compilations. The protected-path check passed, and the performance gate passed all 54 comparisons against `main-d7e54c62-offscript`.
 
 The initial whole-module JavaScript run passed 922 cases and failed the new fixture because that harness has no dynamic Function compiler. The fixture now uses an equivalent source function in that harness. Its targeted rerun passed and Node matched the checked-in output. Every Browser model visit takes the dynamic Function path, including the repeat of the entire threshold matrix on the final fixture.

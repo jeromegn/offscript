@@ -1,5 +1,5 @@
 // uglify-js's lib/minify.js assigns `atob` and `btoa` at load time when there
-// is no Buffer (they are only used for inline source maps). Ferroscript has
+// is no Buffer (they are only used for inline source maps). Offscript has
 // neither; define them where missing so every engine runs the same code.
 (function () {
   var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';

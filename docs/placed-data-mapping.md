@@ -13,9 +13,9 @@ file instead:
 
 Either way there is no host buffer.
 
-## The Wasmtime API (vendored, `ferroscript.patch`)
+## The Wasmtime API (vendored, `offscript.patch`)
 
-`wasmtime::Memory::ferroscript_map_file_private(store, offset, file,
+`wasmtime::Memory::offscript_map_file_private(store, offset, file,
 file_offset, len)` (unsafe) maps a file range over an accessible range of a
 linear memory. It returns `Ok(Ok(()))`, or `Ok(Err(reason))` when it does not
 map. The reasons are: unsupported platform, no signal-based traps, shared
@@ -25,13 +25,13 @@ the caller writes the bytes itself.
 
 What it establishes against Wasmtime's own bookkeeping:
 
-- **Image slot and reset on reuse.** Ferroscript uses the on-demand
+- **Image slot and reset on reuse.** Offscript uses the on-demand
   allocator, and no pooling allocator anywhere in `src`.
   - An on-demand memory's `MemoryImageSlot` is never reused. Dropping the
     store drops the `MmapMemory`, which unmaps the whole reservation, file
     ranges included.
   - The registry entries are released first. `LocalMemory` declares its
-    `ferroscript_file_ranges` field before `alloc`, so it drops first.
+    `offscript_file_ranges` field before `alloc`, so it drops first.
   - A pooled slot is reset with `madvise(DONTNEED)` or by remapping
     anonymous memory (`clear_and_remain_ready`). On a private file mapping,
     DONTNEED reads the file again instead of giving zeros. So
@@ -49,8 +49,8 @@ What it establishes against Wasmtime's own bookkeeping:
 - **Code that assumes anonymous zero-fill.** Each case is handled:
   - Wasmtime's `discard_unused_pages` (DONTNEED, used by the GC heaps'
     reclaim) refuses a memory that has file ranges.
-  - Ferroscript's `discard_linear_run` (DONTNEED on a dead large
-    `ArrayBuffer`'s run) checks `wasmtime::ferroscript_file_mapped` and
+  - Offscript's `discard_linear_run` (DONTNEED on a dead large
+    `ArrayBuffer`'s run) checks `wasmtime::offscript_file_mapped` and
     keeps such a run.
   - The pooling decommit paths are excluded, as above.
   - No other DONTNEED or remap reaches an on-demand linear memory.
@@ -69,7 +69,7 @@ What it establishes against Wasmtime's own bookkeeping:
 ## Truncation (SIGBUS)
 
 Mapped ranges live in a fixed array of 256 atomic `(start, end, damaged)`
-slots (`vm/sys/unix/ferroscript_file_map.rs`). The array is lock-free and
+slots (`vm/sys/unix/offscript_file_map.rs`). The array is lock-free and
 allocation-free, so the signal handler can read it on any thread, including
 one that holds a lock.
 
@@ -92,8 +92,8 @@ to the previously installed handler: Rust's stack-overflow handler, or
 - **Host code.** Validation, relocation, `memory.data()` readers and any
   thread: the same zero page, no crash. The GC never scans linear memory.
 - **Detection.** Either way the memory is damaged:
-  - `Memory::ferroscript_file_map_damaged` and `placed_data::intact` report
-    it, and `wasmtime::ferroscript_file_map_faults()` counts it.
+  - `Memory::offscript_file_map_damaged` and `placed_data::intact` report
+    it, and `wasmtime::offscript_file_map_faults()` counts it.
   - The link calls `intact` after validating the placed bytes and before the
     guest runs, so a damaged script fails with an error at link.
   - The page runner should check `intact` again after the page's scripts,
@@ -154,14 +154,14 @@ The same case was run end to end on the experiment branch:
   in-place modification by another process would be visible to the guest.
   The mapped `.cwasm` code already depends on the same property.
 - **An embedder whose cache is shared or less trusted** must keep the switch
-  off (`placed_data::set_default(false)` or `FERROSCRIPT_MAP_PLACED_DATA=0`),
+  off (`placed_data::set_default(false)` or `OFFSCRIPT_MAP_PLACED_DATA=0`),
   or verify the file out of band.
 
 ## Switch
 
-- `FERROSCRIPT_MAP_PLACED_DATA=0` or `1` overrides the default.
+- `OFFSCRIPT_MAP_PLACED_DATA=0` or `1` overrides the default.
 - The default is off for the library and on in the CLI (`src/main.rs`).
-- `FERROSCRIPT_TIMINGS=1` prints `placed data: mapped N bytes, read M`, or
+- `OFFSCRIPT_TIMINGS=1` prints `placed data: mapped N bytes, read M`, or
   `read N bytes (reason)`.
 
 ## Measured (experiment branch `exp/cow-map`)
@@ -173,8 +173,8 @@ one in so the change can be measured, not for landing:
 - `link_independent_script` calls `place`, then validates over the placed
   bytes, then calls `intact`.
 
-`FERROSCRIPT_EXP_MAP=0` is today's path. `FERROSCRIPT_EXP_MAP=1
-FERROSCRIPT_MAP_PLACED_DATA=0` reads straight into linear memory. The
+`OFFSCRIPT_EXP_MAP=0` is today's path. `OFFSCRIPT_EXP_MAP=1
+OFFSCRIPT_MAP_PLACED_DATA=0` reads straight into linear memory. The
 default with `EXP_MAP=1` maps.
 
 **Relocation writes have to change first.** The first measurement mapped,

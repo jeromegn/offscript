@@ -3,7 +3,7 @@
 #[path = "tier0/support.rs"]
 mod support;
 use anyhow::{Context, Result, ensure};
-use ferroscript::{
+use offscript::{
     embedding,
     lazy::LazyOptions,
     timings,
@@ -77,7 +77,7 @@ fn sample(phase: &str) {
     // Diagnostic only. Keep raw per-mapping evidence as well as the summary;
     // addresses can be matched with the GC/linear-memory ranges below and
     // /proc task maps to distinguish reservations from touched pages.
-    if let Some(directory) = std::env::var_os("FERROSCRIPT_MEMORY_SMAPS_DIR") {
+    if let Some(directory) = std::env::var_os("OFFSCRIPT_MEMORY_SMAPS_DIR") {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static SAMPLE: AtomicUsize = AtomicUsize::new(0);
         let directory = std::path::PathBuf::from(directory);
@@ -125,11 +125,11 @@ fn sample(phase: &str) {
         serde_json::json!({"phase": phase,
         "rss_kib": field("VmRSS:"), "peak_kib": field("VmHWM:"),
         "anon_kib": field("RssAnon:"), "file_kib": field("RssFile:"),
-        "mappings": std::env::var_os("FERROSCRIPT_MEMORY_DETAILS").map(|_| mappings())})
+        "mappings": std::env::var_os("OFFSCRIPT_MEMORY_DETAILS").map(|_| mappings())})
     );
 }
 fn main() -> Result<()> {
-    ferroscript::target::on_compiler_thread("page-memory", |_| run())
+    offscript::target::on_compiler_thread("page-memory", |_| run())
 }
 fn run() -> Result<()> {
     let mut paths: Vec<_> = std::env::args().skip(1).collect();
@@ -141,7 +141,7 @@ fn run() -> Result<()> {
         warming || !paths.is_empty(),
         "[--warm] source.js... required"
     );
-    ferroscript::set_wat_text(false);
+    offscript::set_wat_text(false);
     sample("start");
     if std::env::var_os("PROBE_STANDALONE").is_some() {
         timings::set_phase_completion_observer(Some(Arc::new(|name| {
@@ -151,7 +151,7 @@ fn run() -> Result<()> {
         })));
         for path in paths {
             let source = std::fs::read_to_string(path)?;
-            let output = ferroscript::run_lazy_program(&source, &LazyOptions {
+            let output = offscript::run_lazy_program(&source, &LazyOptions {
                 tier_threshold: Some(u32::MAX), batch_bytes: 1, ..Default::default()
             }, Default::default())?;
             print!("{output}");
@@ -160,13 +160,13 @@ fn run() -> Result<()> {
         timings::set_phase_completion_observer(None);
         return Ok(());
     }
-    let mut config = ferroscript::runtime_config();
+    let mut config = offscript::runtime_config();
     config.gc_heap_initial_size(8 << 20);
     let quick = std::env::var("PROBE_CONFIG").as_deref() == Ok("bowser");
     if quick {
         config.consume_fuel(false).epoch_interruption(true).compiler_inlining(wasmtime::Inlining::No)
             .gc_heap_initial_size(1 << 20).async_stack_size(8 << 20).max_wasm_stack(4 << 20)
-            .ferroscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
+            .offscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
     }
     let engine = Engine::new(&config).map_err(error)?;
     sample("engine");
@@ -194,7 +194,7 @@ fn run() -> Result<()> {
     let module = units::script_module(&engine, &empty.wasm, !quick)?;
     let mut store = Store::new(&engine, Host::default());
     store.set_epoch_deadline(1);
-    ferroscript::configure_gc_heap(&mut store);
+    offscript::configure_gc_heap(&mut store);
     let (instance, unit) =
         units::instantiate(&mut store, &linker(&engine)?, &base, &module).map_err(error)?;
     embedding::enable_dynamic(&mut store, instance, Variant::Script, Default::default())?;
@@ -253,7 +253,7 @@ fn run() -> Result<()> {
         }));
         sample(&format!("{path}: prepared"));
         if std::env::var_os("PROBE_RELEASE_PREPARATION").is_some() {
-            ferroscript::target::release_preparation_memory();
+            offscript::target::release_preparation_memory();
             sample(&format!("{path}: preparation pool released"));
         }
         let module = if unit.uses_shared_entry()? {
@@ -273,12 +273,12 @@ fn run() -> Result<()> {
         sample(&format!("{path}: executed"));
         guest(&mut store, instance);
     }
-    ferroscript::target::release_preparation_memory();
+    offscript::target::release_preparation_memory();
     sample("preparation pool released");
     if std::env::var_os("PROBE_IDLE_RELEASE").is_some() {
         std::thread::sleep(std::time::Duration::from_secs(3));
         sample("idle after release");
-        let purged = ferroscript::native_allocator::release_unused_memory();
+        let purged = offscript::native_allocator::release_unused_memory();
         sample(if purged { "allocator purged" } else { "allocator release unavailable" });
     }
     timings::set_phase_observer(None);

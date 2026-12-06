@@ -1,9 +1,9 @@
 # Zoo comparison
 
-`scripts/zoo-compare.py` estimates the scores Ferroscript might obtain on
+`scripts/zoo-compare.py` estimates the scores Offscript might obtain on
 [zoo.js.org](https://zoo.js.org/) using, separately for each benchmark:
 
-`estimate = published_QuickJS × local_Ferroscript / local_QuickJS`.
+`estimate = published_QuickJS × local_Offscript / local_QuickJS`.
 
 These estimate Octane scores, not startup, preparation CPU, RSS or faults.
 Higher throughput/latency scores are better. Zoo takes medians across GitHub
@@ -13,7 +13,7 @@ and GC differences need not cancel. Validation against Hermes V1/V8 jitless uses
 
 ## Sources and reference builds
 
-Only six Zoo files are vendored in Ferroscript; they are not Zoo's complete
+Only six Zoo files are vendored in Offscript; they are not Zoo's complete
 Octane set. This tool also downloads the nine remaining files, covering all
 17 scores, including SplayLatency and MandreelLatency. Both the complete
 17-score geometric mean and the six-vendored-throughput-score mean are
@@ -58,11 +58,11 @@ plain benchmark shells; the release configuration uses the print prelude.
 
 ## Running elsewhere
 
-Given an existing **release** CLI at `target/release/ferroscript`, this one
+Given an existing **release** CLI at `target/release/offscript`, this one
 shell command fetches tools, measures and renders the frozen report:
 
 ```sh
-python3 scripts/zoo-compare.py tools && python3 scripts/zoo-compare.py run --cli target/release/ferroscript --cpu 2 --repetitions 3 --timeout 1800 --output target/zoo-raptor && python3 scripts/zoo-compare.py report target/zoo-raptor/results.json > target/zoo-raptor/report.md
+python3 scripts/zoo-compare.py tools && python3 scripts/zoo-compare.py run --cli target/release/offscript --cpu 2 --repetitions 3 --timeout 1800 --output target/zoo-raptor && python3 scripts/zoo-compare.py report target/zoo-raptor/results.json > target/zoo-raptor/report.md
 ```
 
 Replace CPU **2** with a verified Raptor Lake **P-core** logical CPU; use
@@ -76,14 +76,14 @@ all local measurement jobs. Engines and repetitions run serially, rotating
 engine order between repetitions. `--benchmarks richards` is a focused smoke
 run, not a complete comparison. `--engines` can select a diagnostic subset.
 
-Every run starts a fresh engine process. Ferroscript has four configurations:
+Every run starts a fresh engine process. Offscript has four configurations:
 default/cold, default/warm, `--tiered`/cold, `--tiered`/warm. Both cold and warm
 have a precompiled runtime seeded by a separate tiny-script process. Cold
 runs remove every non-runtime artifact before each sample. Warm runs prime
 the script in a separate unmeasured process before the first sample. Private
 caches are deleted after each benchmark; immutable runtime files use hardlinks,
 so the harness does not retain a corpus of large compiled modules. Inherited
-`FERROSCRIPT_*` tuning is removed. The snapshot records the CLI checksum,
+`OFFSCRIPT_*` tuning is removed. The snapshot records the CLI checksum,
 source/prelude hashes, exact commands, affinity, timeouts, load and raw logs.
 `report` uses the saved published JSON snapshot, never changing earlier results
 because the live website has moved to another engine revision.
@@ -96,7 +96,7 @@ governor: powersave. Busy host; these estimates need a quiet-machine repeat.
 Frozen release CLI: `ee320280` (not a new runtime build from this tooling lane).
 CLI SHA-256: `4fab53aa5e1a58ca57bb3c38058cff574b25bb98fc366c2d3d8ff0f2de832cee`.
 
-Cells for references are **published/local**; the four Ferroscript columns
+Cells for references are **published/local**; the four Offscript columns
 are **estimated Zoo scores**. Original per-run/local scores and full errors
 are in the generated report and `target/zoo-compare/first/results.json`.
 
@@ -127,14 +127,14 @@ Geometric means below use all requested scores; FAIL means unavailable.
 | quickjs-ng | 1,933 | 1,078 |
 | hermes-v1 | 4,127 | 2,682 |
 | v8-jitless | 3,881 | 2,280 |
-| ferro-default-cold | FAIL | 1,919 |
-| ferro-default-warm | FAIL | 1,911 |
-| ferro-tiered-cold | FAIL | 1,761 |
-| ferro-tiered-warm | FAIL | 1,774 |
+| offscript-default-cold | FAIL | 1,919 |
+| offscript-default-warm | FAIL | 1,911 |
+| offscript-tiered-cold | FAIL | 1,761 |
+| offscript-tiered-warm | FAIL | 1,774 |
 
 hermes-v1 validation (17/17): median absolute ratio error 6.3%; maximum 45.3% (SplayLatency).
 v8-jitless validation (17/17): median absolute ratio error 5.4%; maximum 52.5% (SplayLatency).
-Failures: zlib — ferro-default-cold, ferro-default-warm, ferro-tiered-cold, ferro-tiered-warm: priming timed out; timeout; zlib: missing score.
+Failures: zlib — offscript-default-cold, offscript-default-warm, offscript-tiered-cold, offscript-tiered-warm: priming timed out; timeout; zlib: missing score.
 CodeLoad is a clear gap: local default/cold 370 vs QuickJS 19,576;
 `--tiered`/cold reaches 3,041. Calibration errors preclude treating the
 estimates as precise forecasts; timeouts identify this budget, not permanent incompatibility.

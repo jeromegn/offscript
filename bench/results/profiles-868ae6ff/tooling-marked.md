@@ -8,7 +8,7 @@
 | 5.40 | Wasm | `wasm[0]::function[100]` |
 | 4.41 | Wasm | `wasm[0]::function[179]` |
 | 2.85 | Wasm | `fs_call_scalar_flip` |
-| 2.60 | ferroscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
+| 2.60 | offscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
 | 2.13 | Wasm | `wasm[0]::function[35]` |
 | 2.12 | Wasm | `fs_scalar_body_Math_imul` |
 | 2.10 | Wasm | `fs_call_scalar_explicit` |

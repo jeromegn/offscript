@@ -1,6 +1,6 @@
 Oxc allocator 0.157.0, from the crates.io release, MIT (package metadata).
 
-Ferroscript lends ordinary arena chunks of at least 128 KiB from its bounded
+Offscript lends ordinary arena chunks of at least 128 KiB from its bounded
 preparation buffer pool. Large chunks use byte backing allocations, aligned
 inside the owned allocation. ChunkFooter already records a separate backing
 pointer and Layout; destruction uses that actual layout. The logical growth

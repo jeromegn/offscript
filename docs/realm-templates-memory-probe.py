@@ -15,8 +15,8 @@ def smaps(pid):
   if m:rows.append({'start':int(m[1],16),'end':int(m[2],16),'perms':m[3],'offset':int(m[4],16),'path':m[5]})
   elif rows and (m:=re.match(r'^(\w+):\s+(\d+) kB',l)):rows[-1][m[1]]=int(m[2])
  return rows
-base={k:v for k,v in os.environ.items() if k not in ['LD_PRELOAD','MALLOC_CONF','_RJEM_MALLOC_CONF','FERROSCRIPT_TIMINGS','FERROSCRIPT_LOAD_TIMINGS','FERROSCRIPT_GC_LOG']}
-envs={k:{**base,'FERROSCRIPT_CACHE_DIR':str(R/('cache-'+k))} for k in B}
+base={k:v for k,v in os.environ.items() if k not in ['LD_PRELOAD','MALLOC_CONF','_RJEM_MALLOC_CONF','OFFSCRIPT_TIMINGS','OFFSCRIPT_LOAD_TIMINGS','OFFSCRIPT_GC_LOG']}
+envs={k:{**base,'OFFSCRIPT_CACHE_DIR':str(R/('cache-'+k))} for k in B}
 for w in W:
  s=(pathlib.Path('vendor/javascript-zoo/bench')/(w+'.js')).read_text()
  for held in (False,True):
@@ -55,7 +55,7 @@ for rep in range(3):
    stem=w+('-held' if held else '')
    for k in (list(B) if rep%2==0 else list(reversed(B))):
     n=prime();label=f'{stem}-{k}-{rep}';env=envs[k].copy()
-    if held:env.update(FERROSCRIPT_TIMINGS='1',FERROSCRIPT_LOAD_TIMINGS='1',FERROSCRIPT_FAULT_RANGES='1',FERROSCRIPT_GC_LOG='1')
+    if held:env.update(OFFSCRIPT_TIMINGS='1',OFFSCRIPT_LOAD_TIMINGS='1',OFFSCRIPT_FAULT_RANGES='1',OFFSCRIPT_GC_LOG='1')
     start=time.monotonic();samples=[];peaks={};best={};lastmap=0
     with (R/(label+'.out')).open('w') as out,(R/(label+'.err')).open('w') as err:
      cmd=['taskset','-c','2',str(B[k]),'run',str(R/(stem+'-'+k+'.wasm')),'--gc-heap-mib','8']

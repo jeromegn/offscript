@@ -100,11 +100,11 @@ define_tunables! {
         pub epoch_interruption: bool,
 
         /// Infer bounded non-collecting calls with checked import effects.
-        pub ferroscript_non_collecting_calls: bool,
+        pub offscript_non_collecting_calls: bool,
 
         /// Keep ordinary GC spill placement above this live-reference count,
         /// where call-clobbered register pressure can cost more to compile.
-        pub ferroscript_non_collecting_max_live: u32,
+        pub offscript_non_collecting_max_live: u32,
 
         /// Whether or not linear memories are allowed to be reallocated after
         /// initial allocation at runtime.
@@ -278,8 +278,8 @@ impl Tunables {
             consume_fuel: false,
             operator_cost: OperatorCostStrategy::Default,
             epoch_interruption: false,
-            ferroscript_non_collecting_calls: true,
-            ferroscript_non_collecting_max_live: 8,
+            offscript_non_collecting_calls: true,
+            offscript_non_collecting_max_live: 8,
             memory_may_move: true,
             guard_before_linear_memory: true,
             table_lazy_init: true,
@@ -455,10 +455,10 @@ pub enum Collector {
     Null,
     /// The copying collector.
     Copying,
-    /// Ferroscript: the mark-compact collector. Same object layout and
+    /// Offscript: the mark-compact collector. Same object layout and
     /// compiled code as `Copying`, one space without a reserve.
     MarkCompact,
-    /// Ferroscript: the generational collector, a bump-allocated nursery over
+    /// Offscript: the generational collector, a bump-allocated nursery over
     /// the mark-compact old space. Same object layout as `Copying`; compiled
     /// code also marks a card for every reference stored into an object.
     Generational,

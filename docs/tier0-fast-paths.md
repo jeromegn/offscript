@@ -1,7 +1,7 @@
 # Tier 0 interpreter: inline fast paths and fewer loop bytecodes
 
 Measured on 2026-11-09, test262-profile builds, linked units, pure tier 0
-(`FERROSCRIPT_TIER_THRESHOLD=inf`, `run --tiered`), instructions:u.
+(`OFFSCRIPT_TIER_THRESHOLD=inf`, `run --tiered`), instructions:u.
 
 ## Where the interpreter's time went
 
@@ -50,7 +50,7 @@ inline and calls the same helper otherwise:
 **Back-edges.** A back-edge counts heat inline, with the same test as
 `fs_tier0_backedge`.
 
-**Calls (`vendor/cranelift-codegen/FERROSCRIPT.md`).** The interpreter calls
+**Calls (`vendor/cranelift-codegen/OFFSCRIPT.md`).** The interpreter calls
 `fs_call_scalar`, which has eight parameters, so four arguments go on the
 stack. Each call stalled on a store that cannot be forwarded to the wider
 load after it; Cranelift now stores the arguments as wide as it reloads them.
@@ -107,7 +107,7 @@ The cold tiered YouTube page is flat: 1.143 G → 1.149 G instructions, 0.148 �
 
 ## Primary and extended dispatch
 
-Append an instruction to `enum Op` in `src/tier0.rs` with no wire number and add its handler and operand length in the same logical order. It then has a two-byte encoding. Assign an unused primary number when a dispatch census demonstrates application frequency, or when a documented fixed-width patch needs a one-byte instruction. Count with `FERROSCRIPT_TIER0_OPCODE_COUNTS=1 FERROSCRIPT_TIER_THRESHOLD=inf` on the ignored `tier0_js_corpus` library test and the `interp_props child inf` application fixtures. Compare instruction costs with counting disabled. Preserve the numbers of existing primary instructions. Keep fall-through pairs and one-byte patch families on the same primary path. A new extended handler can use an existing helper when it shares an operation with a primary handler. On a wire change, version the runtime manifest and all independently restorable bytecode records listed below. Relative operand offsets start at the opcode byte immediately before the operands. Absolute jump targets point at the first byte of the complete instruction.
+Append an instruction to `enum Op` in `src/tier0.rs` with no wire number and add its handler and operand length in the same logical order. It then has a two-byte encoding. Assign an unused primary number when a dispatch census demonstrates application frequency, or when a documented fixed-width patch needs a one-byte instruction. Count with `OFFSCRIPT_TIER0_OPCODE_COUNTS=1 OFFSCRIPT_TIER_THRESHOLD=inf` on the ignored `tier0_js_corpus` library test and the `interp_props child inf` application fixtures. Compare instruction costs with counting disabled. Preserve the numbers of existing primary instructions. Keep fall-through pairs and one-byte patch families on the same primary path. A new extended handler can use an existing helper when it shares an operation with a primary handler. On a wire change, version the runtime manifest and all independently restorable bytecode records listed below. Relative operand offsets start at the opcode byte immediately before the operands. Absolute jump targets point at the first byte of the complete instruction.
 
 At `40042430` all 256 primary bytes were assigned. Of the 256 logical operations, 223 keep one-byte encodings. The other 33 share escape byte 121 (0x79), leaving **32 free primary bytes** and 223 free secondary bytes. Both `BuildLiteral` and `ApplyStringLiteral` keep their original bytes. `WithReadReference` and `WithReferenceThis` keep primary slots because they were the two most executed candidates in the original corpus census (798 and 730 arrivals). Each table branches directly to its handlers. Only a secondary handler advances the operand cursor past the prefix. The compiler calculates relocations and jump targets as it emits, and the deferred linker patches the same fixed-width primary instructions as before. The logical enum index selects a handler and its operand length independently of its wire representation. Duplicate primary bytes, reuse of the escape, and overflow of either table fail at compile time.
 
@@ -210,4 +210,4 @@ Single-stepping an extra iteration reproduced all three differences. The inherit
 
 The Browser runtime Wasm grew by 242 bytes (2,177,944 → 2,178,186). Its native dispatch function shrank by 896 bytes (136,576 → 135,680). The complete serialized runtime shrank by 4,096 bytes (15,161,256 → 15,157,160). The compiler emits both branches directly in Wasm. A differential instruction trace of an unqualified delete attributed 11 instructions to the prefix and 25 to the `DeleteName` handler.
 
-The JavaScript regressions passed 930 cases, the library passed 736 with 52 ignored, and the CLI passed 29. The encode-checked corpus passed 1,860 cases at each threshold, with 10,024 compilations at threshold 2 and zero at infinity. The agent worktree check passed. All 54 gate comparisons passed against `cand-40042430-ferroscript`. Each of the six Zoo programs produced byte-identical Wasm.
+The JavaScript regressions passed 930 cases, the library passed 736 with 52 ignored, and the CLI passed 29. The encode-checked corpus passed 1,860 cases at each threshold, with 10,024 compilations at threshold 2 and zero at infinity. The agent worktree check passed. All 54 gate comparisons passed against `cand-40042430-offscript`. Each of the six Zoo programs produced byte-identical Wasm.

@@ -4,7 +4,7 @@ Lane: op-survey (follow-up to `docs/operation-survey-tooling.md`). Branch
 `agent/op-survey`, from main `c5799739`. Commits `3dc32ca8` and `f08a14f6`
 (compiler), `b1ca31b8` (regression). Counts are user-space instructions
 (`taskset -c 14 perf stat -e instructions:u`), release CLI, one cache
-directory per workload and mode, `FERROSCRIPT_TIER_DETERMINISTIC=1` for tiered
+directory per workload and mode, `OFFSCRIPT_TIER_DETERMINISTIC=1` for tiered
 counts, N minus 0 iterations, median of three. Profiles used a separate
 frame-pointer build (`RUSTFLAGS=-C force-frame-pointers=yes`) with
 `perf record --call-graph fp --user-callchains`; the release build's DWARF
@@ -27,7 +27,7 @@ source hits the Store's reuse map (`linked`) and costs well under 1 M
 ## Which path each form takes
 
 Unchanged by this work; read from `dynamic.rs`/`units.rs` and confirmed with
-`FERROSCRIPT_TIMINGS=1` and `FERROSCRIPT_LAZY_STATS=1`.
+`OFFSCRIPT_TIMINGS=1` and `OFFSCRIPT_LAZY_STATS=1`.
 
 | Form | `run` (native scripts) | `run --tiered` | interpreter only |
 | --- | --- | --- | --- |
@@ -157,7 +157,7 @@ commit):
   `cached_sites: false` on purpose: their NewSite caches would live in the
   Store-wide recipe constant table, which has no group ownership to release
   them with the eval unit). Single-pass register allocation for the quick
-  compiler (`FERROSCRIPT_QUICK_COMPILER=single_pass`) saves only 8.5% of the
+  compiler (`OFFSCRIPT_QUICK_COMPILER=single_pass`) saves only 8.5% of the
   workload.
 - **Parsing and preparing the source: about 19%**, of which eager tier-0
   bodies for every function (`tier0::eval_bodies`) 8%, oxc parse 4%, semantic
@@ -195,16 +195,16 @@ per-runtime memo of that check never hit and was dropped), and the
 On `623bf5c3` (the last code commit; `9235d847` and `623bf5c3` only move a
 doc comment and fix a library unit test's set type), test262 profile:
 
-- `js_regressions`, `FERROSCRIPT_JS_VARIANTS=default,unoptimized`, all 689
+- `js_regressions`, `OFFSCRIPT_JS_VARIANTS=default,unoptimized`, all 689
   scripts in 14 filtered batches (the binary built at `b1ca31b8`, whose
   non-test code equals `623bf5c3`'s): 0 failures.
 - `scripts/agent-cargo.sh test --lib`: 477 passed, 0 failed, 22 ignored.
-- `tier0_js_corpus`, `FERROSCRIPT_CHECK_ENCODE=1`, both variants:
+- `tier0_js_corpus`, `OFFSCRIPT_CHECK_ENCODE=1`, both variants:
   threshold inf 1,378 cases, 0 compilations, 0 failures; threshold 2
   1,378 cases, 7,103 compilations, 0 failures.
 - `tier0_independent_js_corpus`, threshold inf: 1,378 cases, 0 regressions.
 - `scripts/agents.py check --path .`: clean.
-- CLI, eval-related `tests/js` scripts through `ferroscript run` (native,
+- CLI, eval-related `tests/js` scripts through `offscript run` (native,
   interpreter only, tiered at 2), baseline against final: identical results.
   `tier0-eval-function-environments.js` fails under plain `run` with both
   binaries (it is a linked-unit fixture); everything else passes.

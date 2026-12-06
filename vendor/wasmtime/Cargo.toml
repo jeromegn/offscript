@@ -32,7 +32,7 @@ resolver = "2"
 all-features = true
 
 [features]
-# Ferroscript: opt in to compiler pass timing when diagnosing compilation.
+# Offscript: opt in to compiler pass timing when diagnosing compilation.
 cranelift-timing = ["cranelift", "wasmtime-cranelift/timing"]
 addr2line = [
     "dep:addr2line",

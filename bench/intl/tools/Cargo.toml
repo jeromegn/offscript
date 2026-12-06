@@ -2,7 +2,7 @@
 # module's bytes by section and its code by crate, and `subset-data` writes an
 # ICU4X_DATA_DIR that keeps only some locales of ICU4X's compiled data.
 [package]
-name = "ferroscript-intl-tools"
+name = "offscript-intl-tools"
 version = "0.1.0"
 edition = "2024"
 publish = false

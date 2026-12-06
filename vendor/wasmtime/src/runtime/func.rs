@@ -1214,10 +1214,10 @@ impl Func {
         self.unsafe_func_ref.as_non_null()
     }
 
-    /// Ferroscript: find the defining core instance for a store-owned function.
+    /// Offscript: find the defining core instance for a store-owned function.
     /// Host/component contexts have no core exports and return None. This cold
     /// lookup does not execute code, enter a second store or retain a new root.
-    pub fn ferroscript_defining_instance(&self, mut store: impl AsContextMut) -> Option<Instance> {
+    pub fn offscript_defining_instance(&self, mut store: impl AsContextMut) -> Option<Instance> {
         let store=store.as_context_mut().0;
         // vm_func_ref verifies store ownership before any pointer is read.
         let reference=unsafe {self.vm_func_ref(store).as_ref()};
@@ -2043,13 +2043,13 @@ pub struct Caller<'a, T: 'static> {
 }
 
 impl<T> Caller<'_, T> {
-    /// Ferroscript: the instance that directly called this host function.
+    /// Offscript: the instance that directly called this host function.
     /// The returned handle belongs to this caller's store.
-    pub fn ferroscript_instance(&self) -> Instance { self.caller }
+    pub fn offscript_instance(&self) -> Instance { self.caller }
 
     /// Read a compiled Browser instance's private realm key, if it exports one.
     #[cfg(feature = "std")]
-    pub fn ferroscript_page_realm_id(&self) -> Option<u64> {
+    pub fn offscript_page_realm_id(&self) -> Option<u64> {
         self.caller.id.get(self.store.0).page_realm_id()
     }
 

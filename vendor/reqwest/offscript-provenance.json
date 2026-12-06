@@ -3,7 +3,7 @@
   "version": "0.13.5",
   "source": "https://static.crates.io/crates/reqwest/reqwest-0.13.5.crate",
   "archive_sha256": "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029",
-  "purpose": "Expose Hyper HTTP/1 max_buf_size through ClientBuilder; default behavior unchanged. Ferroscript configures 128 KiB, above its 64 KiB guest metadata budget.",
+  "purpose": "Expose Hyper HTTP/1 max_buf_size through ClientBuilder; default behavior unchanged. Offscript configures 128 KiB, above its 64 KiB guest metadata budget.",
   "patch_sha256": "45877f2249a8d8832f644b7d680e413a62d24ef4e7ef1a865e374d955b96e9a4",
   "pristine_sha256": {
     ".cargo_vcs_info.json": "dbafdf8a7d169124d6e1a995ad00745d0e78324d96ecee0472333a6956d61fa9",

@@ -6,7 +6,7 @@
 | 9.64 | Wasm | `fs_call_scalar_explicit` |
 | 6.41 | Wasm | `fs_get_property_value_walk` |
 | 6.02 | Wasm | `variablemap_get` |
-| 5.19 | ferroscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
+| 5.19 | offscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
 | 3.31 | Wasm | `get_value_of_property` |
 | 2.98 | Wasm | `get_own_property` |
 | 2.69 | Wasm | `strict_equal` |

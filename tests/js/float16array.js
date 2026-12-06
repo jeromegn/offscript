@@ -27,7 +27,7 @@ same(bits(new Float16Array([1, -2, Infinity, -0, 2 ** -24])), '3c00,c000,7c00,80
 var nan = new Float16Array([NaN]);
 same(nan[0], NaN, 'NaN element');
 var nanBits = new Uint16Array(nan.buffer)[0];
-same((nanBits & 0x7c00) === 0x7c00 && (nanBits & 0x3ff) !== 0, true, 'a NaN encoding (Ferroscript stores 0x7e00)');
+same((nanBits & 0x7c00) === 0x7c00 && (nanBits & 0x3ff) !== 0, true, 'a NaN encoding (Offscript stores 0x7e00)');
 var payload = new Uint16Array([0x7c01, 0xfe00]);
 var fromBits = new Float16Array(payload.buffer);
 same(fromBits[0], NaN, 'signalling NaN bits read as NaN');

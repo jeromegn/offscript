@@ -43,7 +43,7 @@
   for (const words of [new Uint32Array([0x61616161, 0x61616161, 0x61616161, 0x61616161, 0x61a9c361]),
                        new Float64Array([0, 0, 0, 0])]) {
     const copy = new Uint8Array(words.byteLength);
-    // Reading this view in JS would materialize Ferro's wide storage. Decode
+    // Reading this view in JS would materialize Offscript's wide storage. Decode
     // first, so the decoder's own byte-range snapshot is exercised.
     const actual = new TextDecoder().decode(new DataView(words.buffer, 1, words.byteLength - 2));
     copy.set(new Uint8Array(words.buffer));

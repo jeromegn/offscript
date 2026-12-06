@@ -7,7 +7,7 @@ from measure import ROOT,PROGRAMS
 out={}
 for name,path in PROGRAMS.items():
  cache=ROOT/'target/startup-lazy/cache/census-v6'/(name+'-tiered');cache.mkdir(mode=0o700,parents=True,exist_ok=True)
- env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(cache),'STARTUP_CENSUS':'1'}
+ env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(cache),'STARTUP_CENSUS':'1'}
  cmd=['taskset','-c','14',str(ROOT/'target/startup-lazy/bin/census-v6'),'run','--tiered',str(path)]
  r=subprocess.run(cmd,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=240)
  (ROOT/'target/startup-lazy'/('census-'+name+'.log')).write_bytes(r.stdout+r.stderr)

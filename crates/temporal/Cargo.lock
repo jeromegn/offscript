@@ -162,6 +162,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "offscript-temporal"
+version = "0.1.0"
+dependencies = [
+ "dlmalloc",
+ "temporal_rs",
+ "timezone_provider",
+]
+
+[[package]]
 name = "potential_utf"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -285,15 +294,6 @@ dependencies = [
  "displaydoc",
  "serde_core",
  "zerovec",
-]
-
-[[package]]
-name = "ferroscript-temporal"
-version = "0.1.0"
-dependencies = [
- "dlmalloc",
- "temporal_rs",
- "timezone_provider",
 ]
 
 [[package]]

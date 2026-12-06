@@ -75,7 +75,7 @@ impl CacheIndex {
 /// once every 256 of its entries, so the first function of a batch runs at
 /// most the window times 256 more interpreted entries. Counting crossings
 /// rather than time keeps a deterministic run's batches reproducible.
-/// `FERROSCRIPT_TIER_BATCH_WINDOW`, `_IDLE_WINDOW`, `_FUNCTIONS` and `_BYTES`
+/// `OFFSCRIPT_TIER_BATCH_WINDOW`, `_IDLE_WINDOW`, `_FUNCTIONS` and `_BYTES`
 /// override the defaults (16, 2, 32, 32 KiB).
 #[derive(Clone, Copy)]
 struct Window {
@@ -92,10 +92,10 @@ impl Window {
             let read = |name: &str, default: usize| std::env::var(name).ok()
                 .and_then(|value| value.parse::<usize>().ok()).unwrap_or(default);
             Window {
-                crossings: read("FERROSCRIPT_TIER_BATCH_WINDOW", 16) as u64,
-                idle_crossings: read("FERROSCRIPT_TIER_BATCH_IDLE_WINDOW", 2) as u64,
-                functions: read("FERROSCRIPT_TIER_BATCH_FUNCTIONS", 32).max(1),
-                bytes: read("FERROSCRIPT_TIER_BATCH_BYTES", 32 << 10).max(1),
+                crossings: read("OFFSCRIPT_TIER_BATCH_WINDOW", 16) as u64,
+                idle_crossings: read("OFFSCRIPT_TIER_BATCH_IDLE_WINDOW", 2) as u64,
+                functions: read("OFFSCRIPT_TIER_BATCH_FUNCTIONS", 32).max(1),
+                bytes: read("OFFSCRIPT_TIER_BATCH_BYTES", 32 << 10).max(1),
             }
         })
     }
@@ -173,7 +173,7 @@ impl CompiledTierUp {
 }
 
 impl TierUpRequest {
-    /// Monotonic opening time when FERROSCRIPT_TIER_STATS is enabled.
+    /// Monotonic opening time when OFFSCRIPT_TIER_STATS is enabled.
     pub fn opened_at(&self) -> Option<std::time::Instant> { self.opened_at }
 
     pub fn ticket(&self) -> TierUpTicket {
@@ -212,7 +212,7 @@ impl TierUpRequest {
         let entry = crate::units::tier_up_cache::Entry { ids: self.ids.clone(), batches: self.batches.clone(), heat: self.heat, param_digest };
         let (unit, module) = cache.load(engine, &entry, self.full_tier(), param_digest)?;
         if tier_stats() {
-            eprintln!("ferroscript-tier-up-cached: {}", serde_json::json!({
+            eprintln!("offscript-tier-up-cached: {}", serde_json::json!({
                 "ticket": self.ticket.serial, "functions": self.ids.len(), "ids": self.ids,
                 "wasm": unit.wasm.len(), "data": unit.data.len(), "text": module.text().len()}));
         }
@@ -252,7 +252,7 @@ impl TierUpRequest {
         let compiled = self.compile_native(unit, dependencies, engine, native);
         crate::load_timings::mark("tier native done");
         if let (Some(started), Some(frontend), Ok(compiled)) = (started, frontend, &compiled) {
-            eprintln!("ferroscript-tier-up-compile: {}", serde_json::json!({
+            eprintln!("offscript-tier-up-compile: {}", serde_json::json!({
                 "ticket": self.ticket.serial, "functions": self.ids.len(), "ids": self.ids,
                 "wasm": wasm, "data": data, "names": names, "text": compiled.module.text().len(),
                 "frontend_ms": frontend, "native_ms": thread_cpu_ms() - started - frontend,
@@ -287,10 +287,10 @@ impl TierUpRequest {
     }
 }
 
-/// `FERROSCRIPT_TIER_STATS=1`: one line per tier-up compile and install.
+/// `OFFSCRIPT_TIER_STATS=1`: one line per tier-up compile and install.
 pub(super) fn tier_stats() -> bool {
     static STATS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *STATS.get_or_init(|| std::env::var_os("FERROSCRIPT_TIER_STATS").is_some())
+    *STATS.get_or_init(|| std::env::var_os("OFFSCRIPT_TIER_STATS").is_some())
 }
 
 /// This thread's CPU time, for the per-batch statistics.
@@ -317,7 +317,7 @@ pub fn enable_background_tier_up<T: crate::embedding::Host>(
     );
     let state = store
         .data()
-        .ferroscript()
+        .offscript()
         .dynamic
         .as_ref()
         .context("enable_dynamic first")?;
@@ -334,7 +334,7 @@ pub fn enable_background_tier_up<T: crate::embedding::Host>(
     set_global_i32(store, runtime, RuntimeGlobal::Tier0Background, 1)?;
     store
         .data_mut()
-        .ferroscript_mut()
+        .offscript_mut()
         .dynamic
         .as_mut()
         .unwrap()
@@ -364,13 +364,13 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
     batch: u32,
     entered: std::time::Instant,
 ) -> Result<Option<wasmtime::Func>> {
-    let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+    let state = caller.data().offscript().dynamic.as_ref().unwrap();
     if state.background.as_ref().is_some_and(|q| q.workers.is_some()) && !state.options.optimize_function_tables {
         return Ok(None);
     }
     if caller
         .data()
-        .ferroscript()
+        .offscript()
         .dynamic
         .as_ref()
         .unwrap()
@@ -381,7 +381,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
     }
     let started = caller
         .data()
-        .ferroscript()
+        .offscript()
         .lazy_profiles
         .is_some()
         .then_some(entered);
@@ -397,14 +397,14 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
     // A completion installed at this host crossing may include this function.
     let threshold = read_u32(memory.data(&*caller), record as usize + 12)?;
     if threshold == 0 || threshold == u32::MAX {
-        return Ok(Some(caller.data().ferroscript().dynamic.as_ref().unwrap()
+        return Ok(Some(caller.data().offscript().dynamic.as_ref().unwrap()
             .background.as_ref().unwrap().acknowledge));
     }
     let heat = tier_stats().then(|| read_u32(memory.data(&*caller), record as usize + 8)).transpose()?;
     let replay = cached_batch(caller, memory, directory, base, program, batch)?;
     let state = caller
         .data_mut()
-        .ferroscript_mut()
+        .offscript_mut()
         .dynamic
         .as_mut()
         .unwrap();
@@ -426,7 +426,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
         .iter()
         .position(|pending| pending.base == base && pending.batches.contains(&batch));
     if duplicate.is_none() && tier_stats() {
-        eprintln!("ferroscript-tier-hot: {}", serde_json::json!({
+        eprintln!("offscript-tier-hot: {}", serde_json::json!({
             "crossing":queue.crossings, "id":id-base, "batch":batch, "threshold":threshold,
             "heat":heat,
         }));
@@ -488,7 +488,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
     if let Some(started) = started {
         let totals = &mut caller
             .data_mut()
-            .ferroscript_mut()
+            .offscript_mut()
             .dynamic
             .as_mut()
             .unwrap()
@@ -499,7 +499,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
         totals.requests += u64::from(duplicate.is_none());
         totals.enqueue_ms += started.elapsed().as_secs_f64() * 1e3;
     }
-    if caller.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().manual.is_some() { visit::checkpoint(caller)?; }
+    if caller.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().manual.is_some() { visit::checkpoint(caller)?; }
     workers::dispatch(caller)?;
     Ok(Some(acknowledge))
 }
@@ -515,10 +515,10 @@ fn cached_batch<T: crate::embedding::Host>(
     program: &Arc<crate::lazy::Program>,
     batch: u32,
 ) -> Result<Option<Vec<u32>>> {
-    let known = caller.data().ferroscript().dynamic.as_ref().unwrap()
+    let known = caller.data().offscript().dynamic.as_ref().unwrap()
         .background.as_ref().unwrap().caches.contains_key(&base);
     if !known {
-        let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+        let state = caller.data().offscript().dynamic.as_ref().unwrap();
         let dynamic = state.eval_key(base);
         // Modules train eager precompiles through the source history.
         // Their lazy batches and sidecars retain the module cache policy.
@@ -530,10 +530,10 @@ fn cached_batch<T: crate::embedding::Host>(
                 crate::units::tier_up_cache::Identity::new(caller.engine(), state.variant, state.options, program, base)
             } else { None };
         let index = identity.map(|identity| CacheIndex::new(identity, caller.engine(), program));
-        caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap()
+        caller.data_mut().offscript_mut().dynamic.as_mut().unwrap()
             .background.as_mut().unwrap().caches.insert(base, index);
     }
-    let queue = caller.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
+    let queue = caller.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
     let Some(Some(index)) = queue.caches.get(&base) else { return Ok(None) };
     let Some(candidates) = index.by_batch.get(&batch) else { return Ok(None) };
     let data = memory.data(&*caller);
@@ -583,13 +583,13 @@ fn take_requests<T: crate::embedding::Host>(
     let mut store = store.as_context_mut();
     let started = store
         .data()
-        .ferroscript()
+        .offscript()
         .lazy_profiles
         .is_some()
         .then(std::time::Instant::now);
     let state = store
         .data()
-        .ferroscript()
+        .offscript()
         .dynamic
         .as_ref()
         .context("dynamic state")?;
@@ -604,14 +604,14 @@ fn take_requests<T: crate::embedding::Host>(
     let memory = runtime
         .get_cached_memory(&mut store, export_key!("memory"))
         .context("runtime memory")?;
-    let queue = store.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
+    let queue = store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
     let capture_allowed = queue.manual.is_some() && store.data().share_tier_up_history();
     let stable = queue.manual.is_none().then(|| queue.stable_names.clone()).flatten();
     let (names, names_generation) = match stable {
         Some(stable) => stable,
         None => {
             let names = link_names(&mut store, runtime, memory)?;
-            (names, store.data().ferroscript().dynamic.as_ref().unwrap().names_generation)
+            (names, store.data().offscript().dynamic.as_ref().unwrap().names_generation)
         }
     };
     let data_start = u32::try_from(memory.data_size(&store))?;
@@ -620,7 +620,7 @@ fn take_requests<T: crate::embedding::Host>(
         .map_or(0, |t| t.size(&store) as usize);
     let directory = global_i32(&mut store, runtime, RuntimeGlobal::Tier0Directory)? as usize;
     let (data, host) = memory.data_and_store_mut(&mut store);
-    let state = host.ferroscript_mut().dynamic.as_mut().unwrap();
+    let state = host.offscript_mut().dynamic.as_mut().unwrap();
     let mut requests = Vec::new();
     let queue = state.background.as_mut().unwrap();
     let mut ready: Vec<_> = queue.pending.iter().enumerate().filter(|(_, p)| dispatchable(queue, finish)(p)).map(|(at, _)| at).collect();
@@ -655,7 +655,7 @@ fn take_requests<T: crate::embedding::Host>(
         ids.sort_unstable();
         if tier_stats() {
             let spans: Vec<_> = ids.iter().map(|id| pending.program.function_span(*id as usize)).collect();
-            eprintln!("ferroscript-tier-dispatch: {}", serde_json::json!({
+            eprintln!("offscript-tier-dispatch: {}", serde_json::json!({
                 "ticket":pending.ticket.serial, "opened":pending.opened, "crossing":queue.crossings,
                 "base":pending.base, "ids":ids, "spans":spans, "cached":pending.cached, "finish":finish,
             }));
@@ -707,7 +707,7 @@ fn take_requests<T: crate::embedding::Host>(
         if crate::param_feedback::stats() && !param_feedback.is_empty() {
             let num_fns = param_feedback.values().filter(|p| p.iter().any(|k| k.is_number())).count();
             eprintln!(
-                "ferroscript-param-feedback: base={} batch_ids={} recorded={} numeric_fns={}",
+                "offscript-param-feedback: base={} batch_ids={} recorded={} numeric_fns={}",
                 pending.base,
                 ids.len(),
                 param_feedback.len(),
@@ -802,12 +802,12 @@ fn take_requests<T: crate::embedding::Host>(
                         else if !request.request.compiled_call_targets.contains(target) { "outside_no_scalar" } else { "outside_scalar_ready" });
                 }
             }
-            eprintln!("ferroscript-call-feedback: {}", serde_json::Value::Object(counts));
-            eprintln!("ferroscript-call-entry-snapshot: {}", serde_json::json!({"queries": queries, "failures": failures, "cpu_ms": query_cpu}));
+            eprintln!("offscript-call-feedback: {}", serde_json::Value::Object(counts));
+            eprintln!("offscript-call-entry-snapshot: {}", serde_json::json!({"queries": queries, "failures": failures, "cpu_ms": query_cpu}));
         }
     }
     if let Some(started) = started {
-        store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap().totals.snapshot_ms +=
+        store.data_mut().offscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap().totals.snapshot_ms +=
             started.elapsed().as_secs_f64() * 1e3;
     }
     Ok(requests)
@@ -818,7 +818,7 @@ pub fn take_tier_up_totals<T: crate::embedding::Host>(
 ) -> TierUpTotals {
     store
         .data_mut()
-        .ferroscript_mut()
+        .offscript_mut()
         .dynamic
         .as_mut()
         .and_then(|s| s.background.as_mut())
@@ -834,7 +834,7 @@ pub fn cancel_tier_up<T: crate::embedding::Host>(
     ticket: TierUpTicket,
 ) -> bool {
     let mut store = store.as_context_mut();
-    let Some(state) = store.data_mut().ferroscript_mut().dynamic.as_mut() else {
+    let Some(state) = store.data_mut().offscript_mut().dynamic.as_mut() else {
         return false;
     };
     if state.id != ticket.store {
@@ -870,10 +870,10 @@ pub fn cancel_tier_up<T: crate::embedding::Host>(
 /// return false from install. No guest callback is executed.
 pub(super) fn retire_namespaces<T:crate::embedding::Host>(store:&mut impl wasmtime::AsContextMut<Data=T>,dead:&std::collections::HashSet<u32>) {
     if dead.is_empty(){return;}
-    let tickets:Vec<_>=store.as_context().data().ferroscript().dynamic.as_ref().and_then(|s|s.background.as_ref())
+    let tickets:Vec<_>=store.as_context().data().offscript().dynamic.as_ref().and_then(|s|s.background.as_ref())
         .map(|q|q.pending.iter().filter(|p|dead.contains(&p.base)).map(|p|p.ticket).collect()).unwrap_or_default();
     for ticket in tickets {cancel_tier_up(store,ticket);}
-    if let Some(queue)=store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().and_then(|s|s.background.as_mut()) {
+    if let Some(queue)=store.as_context_mut().data_mut().offscript_mut().dynamic.as_mut().and_then(|s|s.background.as_mut()) {
         queue.caches.retain(|base,_|!dead.contains(base));
     }
 }
@@ -888,13 +888,13 @@ pub fn install_tier_up<T: crate::embedding::Host>(
     let mut store = store.as_context_mut();
     let started = store
         .data()
-        .ferroscript()
+        .offscript()
         .lazy_profiles
         .is_some()
         .then(std::time::Instant::now);
     let state = store
         .data()
-        .ferroscript()
+        .offscript()
         .dynamic
         .as_ref()
         .context("dynamic state")?;
@@ -924,7 +924,7 @@ pub fn install_tier_up<T: crate::embedding::Host>(
         let memory = runtime.get_cached_memory(&mut store, export_key!("memory")).context("runtime memory")?;
         let dependencies = compiled.unit.dependencies.iter().map(|(offset, text)| (*offset, text.as_slice()));
         if !validate_native_names(&mut store, runtime, memory, std::iter::empty(), dependencies)? {
-            let queue = store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap();
+            let queue = store.data_mut().offscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap();
             let crossings = queue.crossings;
             let window = Window::get().crossings(queue);
             if let Some(pending) = queue.pending.iter_mut().find(|p| p.ticket == compiled.ticket) {
@@ -932,14 +932,14 @@ pub fn install_tier_up<T: crate::embedding::Host>(
                 pending.dispatched = false;
                 pending.opened = crossings.saturating_sub(window);
             }
-            if tier_stats() { eprintln!("ferroscript-tier-up-cached: {{\"ticket\":{},\"stale\":true}}", compiled.ticket.serial); }
+            if tier_stats() { eprintln!("offscript-tier-up-cached: {{\"ticket\":{},\"stale\":true}}", compiled.ticket.serial); }
             return Ok(false);
         }
     }
-    if store.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().is_some_and(|q| q.manual.is_none() && q.stable_names.is_none()) {
+    if store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().is_some_and(|q| q.manual.is_none() && q.stable_names.is_none()) {
         let memory = runtime.get_cached_memory(&mut store, export_key!("memory")).context("runtime memory")?;
         let names = link_names(&mut store, runtime, memory)?;
-        let state = store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+        let state = store.data_mut().offscript_mut().dynamic.as_mut().unwrap();
         let generation = state.names_generation;
         state.background.as_mut().unwrap().stable_names = Some((names, generation));
     }
@@ -951,14 +951,14 @@ pub fn install_tier_up<T: crate::embedding::Host>(
     set_global_i32(&mut store, runtime, RuntimeGlobal::StrictMode, strict as u32)?;
     result.map_err(|e| anyhow::anyhow!("{e:#}"))?;
     if let (Some(started), Some(linked)) = (stats, linked) {
-        let generated = store.data().ferroscript().dynamic.as_ref().unwrap().eval_key(base).is_some();
-        eprintln!("ferroscript-tier-up-install: {}", serde_json::json!({
+        let generated = store.data().offscript().dynamic.as_ref().unwrap().eval_key(base).is_some();
+        eprintln!("offscript-tier-up-install: {}", serde_json::json!({
             "ticket": compiled.ticket.serial, "base": base, "generated": generated, "link_ms": linked, "run_ms": thread_cpu_ms() - started - linked,
             "data": compiled.unit.data.len(), "names": compiled.unit.names.len(),
             "since_open_ms": opened_at.map_or(0., |at| at.elapsed().as_secs_f64() * 1e3), "cached": compiled.cached,
         }));
     }
-    let state = store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+    let state = store.data_mut().offscript_mut().dynamic.as_mut().unwrap();
     let queue = state.background.as_mut().unwrap();
     let at = queue
         .pending
@@ -988,7 +988,7 @@ pub fn install_tier_up<T: crate::embedding::Host>(
                 }
             }
         }
-        store.data_mut().ferroscript_mut().record_linked_lazy_batch(
+        store.data_mut().offscript_mut().record_linked_lazy_batch(
             pending.base,
             *batch,
             pending.program.batches(),
@@ -998,7 +998,7 @@ pub fn install_tier_up<T: crate::embedding::Host>(
         let mid_turn = global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top)? != 0;
         let totals = &mut store
             .data_mut()
-            .ferroscript_mut()
+            .offscript_mut()
             .dynamic
             .as_mut()
             .unwrap()
@@ -1074,16 +1074,16 @@ mod tests {
                     count.fetch_add(1, Ordering::Relaxed);
                     crate::units::script_module(engine, wasm, full)
                 }).unwrap();
-            store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap()
+            store.data_mut().offscript_mut().dynamic.as_mut().unwrap()
                 .background.as_mut().unwrap().workers.as_mut().unwrap().reclaim = Some(|| {
-                    assert!(std::thread::current().name().unwrap().starts_with("ferroscript-tier-"));
+                    assert!(std::thread::current().name().unwrap().starts_with("offscript-tier-"));
                     RECLAIMS.fetch_add(1, Ordering::Relaxed);
                     true
                 });
             turn(&mut store, "print('cold');");
             assert_eq!(compiles.load(Ordering::Relaxed), 0, "tiny scripts start no worker/compiler");
             assert_eq!(RECLAIMS.load(Ordering::Relaxed), mode, "cold entries do not reclaim");
-            assert!(!store.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().workers.as_ref().unwrap().started());
+            assert!(!store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().workers.as_ref().unwrap().started());
             let policy = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
             let unit = crate::embedding::compile_lazy_script_unit(&mut store,
                 include_str!("../../tests/js/tier0-midturn.js"), 1, &policy).unwrap();
@@ -1097,7 +1097,7 @@ mod tests {
             assert_eq!(RECLAIMS.load(Ordering::Relaxed), mode + 1, "reclaim once on the worker's first native view");
             turn(&mut store, "__fsDrain();");
             assert!(take_tier_up_requests(&mut store).unwrap().is_empty());
-            assert!(store.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().pending.is_empty());
+            assert!(store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().pending.is_empty());
             assert_eq!(global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top).unwrap(), 0);
             assert_eq!(store.data().stdout, b"cold\nmid-turn tier-up ok\n");
         }
@@ -1188,7 +1188,7 @@ mod tests {
         assert!(history.usage().1 > 0);
         for _ in 0..2 {
             let entry = link_lazy_script_unit(&mut store, &unit, &module).unwrap();
-            let base = store.data().ferroscript().dynamic.as_ref().unwrap().lazy_scripts.last().unwrap().base;
+            let base = store.data().offscript().dynamic.as_ref().unwrap().lazy_scripts.last().unwrap().base;
             let dir = global_i32(&mut store, rt, RuntimeGlobal::Tier0Directory).unwrap() as usize;
             let memory = rt.get_memory(&mut store, "memory").unwrap();
             for &id in &hot {
@@ -1225,14 +1225,14 @@ mod tests {
         // Keep both old closures callable, so a mistaken absolute function id
         // or a write into a previous namespace is visible on either side.
         let (mut store, _) = setup(Default::default(), 64);
-        let state = store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+        let state = store.data_mut().offscript_mut().dynamic.as_mut().unwrap();
         state.eval_threshold = std::num::NonZeroU32::new(3);
         let history = TierUpHistory::default();
         let offers = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = offers.clone();
         enable_tier_up_checkpoints(&mut store, history, move |mut store| {
             for result in take_cached_tier_ups(&mut store, 64) {
-                let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+                let state = store.data().offscript().dynamic.as_ref().unwrap();
                 let base = state
                     .background
                     .as_ref()
@@ -1272,7 +1272,7 @@ mod tests {
         );
         // Simulate a reuse-map miss without retiring the live original code.
         // The production linker must allocate fresh bases for both programs.
-        let state = store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+        let state = store.data_mut().offscript_mut().dynamic.as_mut().unwrap();
         let old: Vec<_> = state
             .lazy_scripts
             .iter()
@@ -1341,7 +1341,7 @@ mod tests {
     }
 
     fn cache_directory(name: &str) -> std::path::PathBuf {
-        let directory = std::env::temp_dir().join(format!("ferroscript-tier-cache-{name}-{}", std::process::id()));
+        let directory = std::env::temp_dir().join(format!("offscript-tier-cache-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         directory
     }
@@ -1482,7 +1482,7 @@ for (var i = 0; i < 30; i++) { feedbackCaller(feedbackTarget, i); new FeedbackCt
         finish_tier_up(&mut store).unwrap();
         assert!(take_tier_up_requests(&mut store).unwrap().is_empty());
         assert_eq!(attempts.load(Ordering::Relaxed), 1, "the in-progress crossing must not requeue a cancelled ticket");
-        assert!(store.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().pending.is_empty());
+        assert!(store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().pending.is_empty());
         turn(&mut store, "for (var j=0;j<2000;j++) bgPendingOnly(j); print('cancelled');");
         assert!(take_tier_up_requests(&mut store).unwrap().is_empty());
         assert_eq!(store.data().stdout, b"cancelled\n");
@@ -1496,7 +1496,7 @@ for (var i = 0; i < 30; i++) { feedbackCaller(feedbackTarget, i); new FeedbackCt
         turn(&mut store, "for (var j=0;j<2000;j++) bgPendingOnly(j); print(bgPendingOnly(21));");
         finish_tier_up(&mut store).unwrap();
         assert_eq!(global_i32(&mut store, runtime, RuntimeGlobal::Tier0Background).unwrap(), 0);
-        let queue = store.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
+        let queue = store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
         assert!(!queue.workers.as_ref().unwrap().started());
         assert!(queue.pending.is_empty());
         assert_eq!(store.data().stdout, b"42\n");
@@ -1546,7 +1546,7 @@ for (var i = 0; i < 30; i++) { feedbackCaller(feedbackTarget, i); new FeedbackCt
             let (mut store, runtime) = setup(options, 64);
             let before = store
                 .data()
-                .ferroscript()
+                .offscript()
                 .dynamic
                 .as_ref()
                 .unwrap()
@@ -1555,7 +1555,7 @@ for (var i = 0; i < 30; i++) { feedbackCaller(feedbackTarget, i); new FeedbackCt
             assert_eq!(
                 store
                     .data()
-                    .ferroscript()
+                    .offscript()
                     .dynamic
                     .as_ref()
                     .unwrap()
@@ -1628,7 +1628,7 @@ for (var i = 0; i < 30; i++) { feedbackCaller(feedbackTarget, i); new FeedbackCt
             worker.join().unwrap();
             let pending = &store
                 .data()
-                .ferroscript()
+                .offscript()
                 .dynamic
                 .as_ref()
                 .unwrap()
@@ -1656,7 +1656,7 @@ for (var i = 0; i < 30; i++) { feedbackCaller(feedbackTarget, i); new FeedbackCt
             assert_eq!(
                 store
                     .data()
-                    .ferroscript()
+                    .offscript()
                     .dynamic
                     .as_ref()
                     .unwrap()
@@ -1680,7 +1680,7 @@ for (var i = 0; i < 30; i++) { feedbackCaller(feedbackTarget, i); new FeedbackCt
         let request = take_tier_up_requests(&mut store).unwrap().remove(0);
         let queued: usize = store
             .data()
-            .ferroscript()
+            .offscript()
             .dynamic
             .as_ref()
             .unwrap()
@@ -2014,7 +2014,7 @@ for (let i = 0; i < 30; i++) {
     fn polymorphic_history_overrides_numeric_disk_replay() {
         use crate::param_feedback::{KIND_SMALL_INT, KIND_STRING, ParamKind, SHAPE_NONE, source_hash};
         let dir = std::env::temp_dir().join(format!(
-            "ferro-poly-replay-{}-{}",
+            "offscript-poly-replay-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -3035,7 +3035,7 @@ function isoCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nf
         let key = |setting| {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "dynamic::background::tests::revcallfb2_slot_distinguishes_param_feedback_policy", "--nocapture"])
-                .env(CHILD, "1").env("FERROSCRIPT_PARAM_FEEDBACK", setting).output().unwrap();
+                .env(CHILD, "1").env("OFFSCRIPT_PARAM_FEEDBACK", setting).output().unwrap();
             assert!(output.status.success());
             String::from_utf8(output.stdout).unwrap().lines().find(|line| line.starts_with("SLOT_KEY=")).unwrap().to_owned()
         };

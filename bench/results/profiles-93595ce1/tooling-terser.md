@@ -8,7 +8,7 @@
 | 5.54 | Wasm | `fs_get_property_value_walk` |
 | 4.88 | Wasm | `get_own_prototype` |
 | 3.86 | Wasm | `strict_equal` |
-| 3.31 | ferroscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
+| 3.31 | offscript | `<copying::CopyingCollection as GarbageCollection>::collect_increment` |
 | 2.79 | Wasm | `get_value_of_property` |
 | 2.46 | Wasm | `get_variable_slow` |
 | 2.14 | Wasm | `fs_scope_read` |

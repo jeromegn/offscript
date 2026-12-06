@@ -32,7 +32,7 @@ for name in ['empty','page']:
   if not runtimes.exists():
    shutil.copytree(ROOT/'target/startup-lazy/cache/baseline'/key/'runtimes',runtimes)
   source=cache/(name+'.js');shutil.copy2(PROGRAMS[name],source)
-  files=list(runtimes.iterdir())+[source];env={**os.environ,'FERROSCRIPT_CACHE_DIR':str(cache)}
+  files=list(runtimes.iterdir())+[source];env={**os.environ,'OFFSCRIPT_CACHE_DIR':str(cache)}
   cmd=[str(ROOT/'target/startup-lazy/bin/baseline'),'run',*(['--tiered'] if mode=='tiered' else []),str(source)]
   discarded=spawn(cmd,env,3);assert discarded['exit']==0
   rows=[]

@@ -1,8 +1,8 @@
-# Ferroscript changes to cranelift-codegen
+# Offscript changes to cranelift-codegen
 
 Source: crates.io `cranelift-codegen` 0.137.0 (Cargo.lock checksum
 ``), selected through `[patch.crates-io]` in the root `Cargo.toml`.
-The whole change is `ferroscript.patch`.
+The whole change is `offscript.patch`.
 
 - `src/isa/x64/abi.rs`, `gen_store_stack`: integers narrower than 64 bits
   are stored as 64 bits, as `gen_load_stack` reloads them. Before, a
@@ -29,7 +29,7 @@ Effect: instruction counts are unchanged, and only cycles move.
   optimization level but `none`. It folds branches and conditional traps
   whose outcome an earlier branch decided and threads edges past blocks that
   only re-test a known condition. Design and measurements:
-  docs/codegen-passes.md. This file is not in `ferroscript.patch` yet.
+  docs/codegen-passes.md. This file is not in `offscript.patch` yet.
 
 - `src/inline.rs`, `inline_one`: a call instruction copied from an inlined
   callee keeps the callee's source location (rebased to the caller's base
@@ -46,25 +46,25 @@ Effect: instruction counts are unchanged, and only cycles move.
   `lower_to_amode`. `load (iadd (iadd base (uextend ref)) 12)` folded into a
   `cmp` (every Wasm GC array bounds check's length operand) was `mov; add;
   cmp 0xc(reg)` and is `cmp 0xc(base,ref,1)`. Instruction selection only.
-  `FERROSCRIPT_SINK_LOAD_AMODE=0` restores the old path. In
-  `ferroscript.patch`.
+  `OFFSCRIPT_SINK_LOAD_AMODE=0` restores the old path. In
+  `offscript.patch`.
 - `src/branch_facts.rs`, `branch_past`: a `jump` into a threadable block
   whose only instruction is `brif p, a, b` on a value the edge passes
   becomes that `brif` with the edge's arguments substituted, so a boolean
   computed for the jump feeds the branch instead of being materialized and
-  tested again. `FERROSCRIPT_BRANCH_PAST=0` turns it off. Design and
+  tested again. `OFFSCRIPT_BRANCH_PAST=0` turns it off. Design and
   measurements of both: docs/runtime-code-classes.md.
 - `src/isa/x64/inst.isle`, `value32_zeros_upper32`: an i32 `load`, `uload8`
   or `uload16` (little-endian or native) counts as having zero upper bits,
   so `uextend.i64` of it, the zero extension of a GC reference read from a
   field before it indexes the heap, needs no `mov r32, r32`. Those loads lower
   to `movl`/`movzbq`/`movzwq`, which write the whole register; integer
-  spills and moves are 64-bit. `FERROSCRIPT_LOAD_ZEROS_UPPER=0` turns it
-  off. In `ferroscript.patch`.
+  spills and moves are 64-bit. `OFFSCRIPT_LOAD_ZEROS_UPPER=0` turns it
+  off. In `offscript.patch`.
 - `src/machinst/abi.rs` (`CallInfo::cold_saves`, `Callee::make_cold_call`,
   `ABIMachineSpec::cold_call_saves_supported`), `src/machinst/lower.rs`
   (`Lower::gen_call_info`), `src/machinst/vcode.rs`
-  (`VCode::ferroscript_cold_call_saves` and emission), `src/machinst/mod.rs`
+  (`VCode::offscript_cold_call_saves` and emission), `src/machinst/mod.rs`
   and `src/isa/x64/{abi.rs,inst/mod.rs}` (`MachInst::cold_call_saves`): an
   ordinary call in a cold block (Wasmtime's allocation slow paths, epoch and
   lazy-table paths, blocks ending in a trap, hinted branches) tells the
@@ -81,7 +81,7 @@ Effect: instruction counts are unchanged, and only cycles move.
   self-contained (callees are unchanged), so code compiled with and without
   it mixes freely in caches. GC references are unaffected: a reference live
   across a collecting call is in a stack-map slot (`cranelift-frontend`), and
-  the stack pointer does not move. `FERROSCRIPT_COLD_PRESERVE_ALL=0` turns it
+  the stack pointer does not move. `OFFSCRIPT_COLD_PRESERVE_ALL=0` turns it
   off; the caches do not key on it.
   - Zoo instructions (run minus setup, perf-gate driver, 2026-11-26, against
     7372aec58): raytrace -0.6%, richards -0.3%, navier-stokes -1.7%,

@@ -1,12 +1,12 @@
 # Tiered ES modules: Speedometer census (2026-11-23)
 
-The census used Ferroscript f620f002 and Bowser base9. The released 32-suite
+The census used Offscript f620f002 and Bowser base9. The released 32-suite
 run supplies the first scored iteration denominator. Two additional base9
 runs bracketed suite preparation and scored steps. The first collected page
 PMU counters and inherited instruction samples. The second collected CPU
 samples and a Wasmtime symbol map through five iterations. Module paths came
 from the engine's compile diagnostics and compiler workers were matched by PID,
-request size and order. Both diagnostic runs used FERROSCRIPT_DIRECT_CALL_STATS.
+request size and order. Both diagnostic runs used OFFSCRIPT_DIRECT_CALL_STATS.
 A separate five-iteration run instrumented module functions at body entry in
 the loopback mirror. It recorded the first eight plain parameters and completed
 all 170 expected steps. This was a source-level adaptation of the parameter

@@ -88,7 +88,7 @@ validates, so compaction needs no other invalidation.
 ## Measurements
 
 Release builds of trunk `b14156e7` and this branch. Workloads:
-`scripts/bench.py run --engines ferro` (unit mode, a cached visit), three
+`scripts/bench.py run --engines offscript` (unit mode, a cached visit), three
 runs each, user-space instructions per iteration (N iterations minus zero;
 they repeat to within 0.01%) and the whole process's peak RSS:
 
@@ -107,7 +107,7 @@ they repeat to within 0.01%) and the whole process's peak RSS:
 Digests are unchanged. Peak RSS of the same trunk binary moved by about
 2 MiB between two recordings (the ranges), and the branch measured 0.6 to
 5 MiB higher, including `tooling-acorn`, whose collected heap is identical:
-after its last collection, `FERROSCRIPT_TIMINGS` reports 41.82 MB live in a
+after its last collection, `OFFSCRIPT_TIMINGS` reports 41.82 MB live in a
 253 MB heap on both. The live data that does change is the index:
 `app-mapset` peaks at 5.05 MB live after a collection instead of 4.57 MB
 (heap 26.5 instead of 26.3 MB), `tooling-source-map` at 11.05 MB instead of

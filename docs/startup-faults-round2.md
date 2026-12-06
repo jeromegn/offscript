@@ -264,18 +264,18 @@ heap populate is not used (the preceding study made empty 1.1 ms slower).
 
 ### Switches, ownership and failure handling
 
-* `FERROSCRIPT_SKIP_FRESH_ZERO=0` restores the old initializer; default `1`
+* `OFFSCRIPT_SKIP_FRESH_ZERO=0` restores the old initializer; default `1`
   skips only the intersection outside the pre-grow memory size. Existing bytes
   are still cleared, including when a retained Store reuses memory. The check
   keeps page counts until the partial-page boundary, including the 4 GiB case.
   Separate unit cache tokens prevent either A/B arm using the other's code.
-* `FERROSCRIPT_MAP_LINK_HEADER=0` restores an owned read buffer; default `1`
+* `OFFSCRIPT_MAP_LINK_HEADER=0` restores an owned read buffer; default `1`
   maps headers at least 64 KiB. Small records keep the cheaper read path. The
   temporary placed-data validation alias now uses the same guard. Unsupported
   platforms, exhausted guard slots and mmap failures fall back to exact reads.
   The record format and all collision-resistant source/configuration checks
   are unchanged.
-* `FERROSCRIPT_MAP_LINK_NAMES=0` restores each name's owned allocation; default
+* `OFFSCRIPT_MAP_LINK_NAMES=0` restores each name's owned allocation; default
   `1` retains raw UTF-16 bytes with a 12-byte offset/length index for eligible
   independent file-restored units. Public in-memory restore and mutable
   `ScriptUnit` names retain their old representation. Eligibility bounds both
@@ -284,7 +284,7 @@ heap populate is not used (the preceding study made empty 1.1 ms slower).
   Decoder-only pages are discarded with DONTNEED after restore; the view is
   reused when the same transport links another Store. It is dropped when the
   transport is dropped; there is no global mapping cache.
-* `FERROSCRIPT_POPULATE_LINK_HEADER=1` is an opt-in experiment. It requests
+* `OFFSCRIPT_POPULATE_LINK_HEADER=1` is an opt-in experiment. It requests
   MADV_POPULATE_READ only for the header that will be fully parsed. Unsupported
   advice falls back to demand faults. It does not populate the heap, code,
   unused functions or script data.
@@ -399,7 +399,7 @@ Final-merge confirmation with **two live Stores and retained Modules**, full tea
 The diagnostic creates N Stores with one Engine, runtime, shell, script Module
 and restored transport. Earlier Stores stay alive: N2−N1 is an incremental
 concurrent-Store estimate, including eventual normal destruction, not a
-sequential navigation latency. `FERROSCRIPT_RUN_FAST_EXIT=0` forces full
+sequential navigation latency. `OFFSCRIPT_RUN_FAST_EXIT=0` forces full
 release in both arms. The separate large file-restore regression executes two
 **sequentially dropped** Stores with retained Modules and real tier-up.
 

@@ -18,7 +18,7 @@ index ebb02836..e38cae0a 100644
              } else {
                  crate::load_timings::mark(&format!("page {}", page + 1));
              }
-+            if let Ok(spec) = std::env::var("FERROSCRIPT_SPEC_KERNEL") {
++            if let Ok(spec) = std::env::var("OFFSCRIPT_SPEC_KERNEL") {
 +                let (kind,n) = spec.split_once(',').context("kernel kind,n")?;
 +                let modes=["spec_empty","spec_read_helper","spec_read_current","spec_read_inline","spec_write_helper","spec_write_current","spec_write_inline","spec_method_generic","spec_method_direct","spec_method_inlined","spec_counter_boxed","spec_counter_i32","spec_counter_f64","spec_element_current","spec_element_inline","spec_sum_boxed","spec_sum_i32","spec_sum_f64","spec_counter_current","spec_sum_current"];
 +                instance.get_typed_func::<(),()>(&mut store,"spec_setup")?.call(&mut store,())?;
@@ -405,7 +405,7 @@ index d413c0fd..5a5fce8f 100644
                  .and_then(|scope| fields.functions.get(scope.function as usize))
                  .is_some_and(|function| matches!(function.kind, crate::function_catalog::Kind::Function | crate::function_catalog::Kind::BaseConstructor | crate::function_catalog::Kind::DerivedConstructor));
 -            let (run_start, run_length) = if constructible && consumed.is_none() && !script && !arrow && suspension == 0 && !completion {
-+            let (run_start, run_length) = if std::env::var_os("FERROSCRIPT_SPEC_PROBE_DIR").is_none() && constructible && consumed.is_none() && !script && !arrow && suspension == 0 && !completion {
++            let (run_start, run_length) = if std::env::var_os("OFFSCRIPT_SPEC_PROBE_DIR").is_none() && constructible && consumed.is_none() && !script && !arrow && suspension == 0 && !completion {
                  jawsm::oxc::field_run(statements, params)
              } else { (0, 0) };
              let mut run = None;
@@ -574,7 +574,7 @@ index 00000000..74df8606
 +Ok(())
 +}
 +pub(crate) fn dump(store: &mut wasmtime::Store<crate::host::Host>, runtime: wasmtime::Instance) -> anyhow::Result<()> {
-+ let Some(dir) = std::env::var_os("FERROSCRIPT_SPEC_PROBE_DIR") else { return Ok(()) };
++ let Some(dir) = std::env::var_os("OFFSCRIPT_SPEC_PROBE_DIR") else { return Ok(()) };
 + let Some(g) = runtime.get_global(&mut *store,"global/probe_head") else { anyhow::bail!("probe runtime absent") };
 + let mut row = g.get(&mut *store).i32().unwrap() as usize;
 + let directory = runtime.get_global(&mut *store,"global/fs_tier0_directory").unwrap().get(&mut *store).i32().unwrap() as usize;
@@ -629,7 +629,7 @@ index 00000000..74df8606
 + Ok(())
 +}
 +pub(crate) fn dump_sites(store: &mut wasmtime::Store<crate::host::Host>, runtime: wasmtime::Instance) -> anyhow::Result<()> {
-+ let Ok(path)=std::env::var("FERROSCRIPT_SPEC_READ_SITES") else {return Ok(())};
++ let Ok(path)=std::env::var("OFFSCRIPT_SPEC_READ_SITES") else {return Ok(())};
 + let sites:Vec<u32>=serde_json::from_slice(&std::fs::read(&path)?)?;
 + let memory=runtime.get_memory(&mut *store,"memory").unwrap();let bytes=memory.data(&*store);
 + let rows:Vec<_>=sites.into_iter().map(|s|serde_json::json!({"site":s,"words":(0..8).map(|i|u32::from_le_bytes(bytes[s as usize+i*4..s as usize+i*4+4].try_into().unwrap())).collect::<Vec<_>>()})).collect();
@@ -643,7 +643,7 @@ index 0e47a3f4..2b43a211 100644
  use tarnik_ast::{Global, WasmType as T, WatInstruction as W, WatModule};
 
  pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: bool) -> Result<()> {
-+    let probe = std::env::var_os("FERROSCRIPT_SPEC_PROBE_DIR").is_some();
++    let probe = std::env::var_os("OFFSCRIPT_SPEC_PROBE_DIR").is_some();
 +    if probe { super::probe::install(module)?; }
      // Borrowed helpers use the raw frame ABI; no Function allocation, healing,
      // protocol entry or call-count adjustment belongs at this boundary.
@@ -705,7 +705,7 @@ index 1280bc51..22e22163 100644
              .unwrap()
              .prepend_instructions(vec![W::Identifier(crate::allocator::flat_body(&link))]);
      }
-+    if std::env::var_os("FERROSCRIPT_SPEC_KERNEL").is_some() && sources.iter().any(|s| s.contains("probeTarget")) {
++    if std::env::var_os("OFFSCRIPT_SPEC_KERNEL").is_some() && sources.iter().any(|s| s.contains("probeTarget")) {
 +        let names = runtime.compact_names()?;
 +        let key = names.offset(&"value".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()).context("value key")? as i32;
 +        let method = names.offset(&"next".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()).context("next key")? as i32;
@@ -715,7 +715,7 @@ index 1280bc51..22e22163 100644
          &module,
          manifest,
 @@ -3205,6 +3211,9 @@ fn print_unit<'m>(
-             exports.push_str("(export \"ferroscript.dynamic.link\" (func $fs_dynamic_link))\n");
+             exports.push_str("(export \"offscript.dynamic.link\" (func $fs_dynamic_link))\n");
          }
      }
 +    if module.get_function("spec_kernel").is_some() {

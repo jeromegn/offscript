@@ -1,4 +1,4 @@
-// Small C embedding host for the existing Ferroscript Navier Wasm binary.
+// Small C embedding host for the existing Offscript Navier Wasm binary.
 // The Python driver supplies lossless snapshots and records artifact identity.
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
@@ -128,13 +128,13 @@ static Host initialize(const char *path, enum WasmEdge_RunMode mode) {
     fail("Nonzero startup result");
   double setup_start = now_ms();
   check(WasmEdge_ExecutorInvoke(h.executor,
-                                find_function(&h, "ferroscript.setup"), NULL, 0,
+                                find_function(&h, "offscript.setup"), NULL, 0,
                                 NULL, 0),
         "setup");
   h.setup_ms = now_ms() - setup_start;
   h.startup_ms = now_ms() - start;
-  h.step = find_function(&h, "ferroscript.benchmark");
-  h.inspect = find_function(&h, "ferroscript.inspect");
+  h.step = find_function(&h, "offscript.benchmark");
+  h.inspect = find_function(&h, "offscript.inspect");
   return h;
 }
 static void destroy(Host *h) {

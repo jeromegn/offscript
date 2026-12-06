@@ -45,7 +45,7 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         ("local_zone_select", "hostLocalZoneSelect", vec![], T::F64),
     ] {
         translator.module.add_import(
-            "ferroscript:js",
+            "offscript:js",
             name,
             T::Func {
                 name: Some(format!("$fs_js_host_{name}").into()),
@@ -140,7 +140,7 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         ("local_abbreviation", "fs_date_host_abbreviation", T::I64),
     ] {
         translator.module.add_import(
-            "ferroscript:js",
+            "offscript:js",
             name,
             T::Func {
                 name: Some(format!("$fs_js_host_{name}").into()),
@@ -423,9 +423,9 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         W::i32_const(f16round_key as i32), W::i32_const(1), W::call("$fs_named_builtin"),
         W::i32_const(5), W::i32_const(0), W::struct_new("$Property"), W::call("$set_property"),
     ]);
-    // Replace the standalone JAWSM TypeError stub with Ferroscript's Number
+    // Replace the standalone JAWSM TypeError stub with Offscript's Number
     // host operation and shared BigInt implementation. The base runtime itself
-    // never references Ferroscript-only host imports.
+    // never references Offscript-only host imports.
     let mut exponentiation_module = tarnik_ast::WatModule::new();
     crate::ecmascript::raw(
         &mut exponentiation_module,
@@ -465,7 +465,7 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
     );
     let replacement = exponentiation_module
         .get_function("exp")
-        .context("failed to build Ferroscript exponentiation function")?
+        .context("failed to build Offscript exponentiation function")?
         .clone();
     translator
         .module
@@ -553,7 +553,7 @@ pub(crate) fn discard_linear_range<T: 'static>(
         if start >= end { return 0; }
         let data = memory.data_mut(store);
         let Some(run) = data.get_mut(start..end) else { return 0 };
-        if wasmtime::ferroscript_file_mapped(run.as_ptr(), run.len()) { return 0; }
+        if wasmtime::offscript_file_mapped(run.as_ptr(), run.len()) { return 0; }
         // SAFETY: this checked range contains only complete pages that the
         // caller proved dead. It stays mapped and becomes zero-filled.
         if unsafe { rustix::mm::madvise(run.as_mut_ptr().cast(), run.len(),
@@ -566,21 +566,21 @@ pub(crate) fn discard_linear_range<T: 'static>(
 pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
     crate::host_fetch::link(linker)?;
     linker.func_wrap(
-        "ferroscript:weak", "ref",
+        "offscript:weak", "ref",
         |mut caller: Caller<'_, T>, operation: i32, value: Option<wasmtime::Rooted<wasmtime::AnyRef>>|
             -> wasmtime::Result<Option<wasmtime::Rooted<wasmtime::AnyRef>>> {
             match operation {
                 0 | 3 => {
                     caller.data_mut().runtime_charge(0)?;
                     let target = value.ok_or_else(|| wasmtime::format_err!("missing WeakRef target"))?;
-                    Ok(Some(wasmtime::ferroscript::weak_ref_new(&mut caller, target, operation == 3)?))
+                    Ok(Some(wasmtime::offscript::weak_ref_new(&mut caller, target, operation == 3)?))
                 }
                 1 => {
                     let guard = value.ok_or_else(|| wasmtime::format_err!("missing WeakRef guard"))?;
-                    wasmtime::ferroscript::weak_ref_get(&mut caller, guard)
+                    wasmtime::offscript::weak_ref_get(&mut caller, guard)
                 }
                 2 => {
-                    wasmtime::ferroscript::clear_kept_objects(&mut caller);
+                    wasmtime::offscript::clear_kept_objects(&mut caller);
                     Ok(None)
                 }
                 _ => wasmtime::bail!("unknown WeakRef operation"),
@@ -588,7 +588,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
         },
     )?;
     linker.func_wrap(
-        "ferroscript:weak",
+        "offscript:weak",
         "sentinel",
         |mut caller: Caller<'_, T>,
          kind: i32,
@@ -596,31 +596,31 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
          order: f64|
          -> wasmtime::Result<Option<wasmtime::Rooted<wasmtime::AnyRef>>> {
             caller.data_mut().runtime_charge(0)?;
-            let state = caller.data().ferroscript();
+            let state = caller.data().offscript();
             wasmtime::ensure!(state.weak().reserve(state.weak_limit), "Weak-reference host quota exceeded");
             let sentinel = crate::host::Sentinel {
                 kind,
                 id: id as u64,
                 order: order as u64,
-                deaths: caller.data().ferroscript().weak().clone(),
+                deaths: caller.data().offscript().weak().clone(),
             };
             let extern_ref = wasmtime::ExternRef::new(&mut caller, sentinel)?;
             Ok(Some(wasmtime::AnyRef::convert_extern(&mut caller, extern_ref)?))
         },
     )?;
-    wasmtime::ferroscript::link_weak_table_publisher(linker, |state| state.runtime_charge(0))?;
+    wasmtime::offscript::link_weak_table_publisher(linker, |state| state.runtime_charge(0))?;
     linker.func_wrap(
-        "ferroscript:weak",
+        "offscript:weak",
         "pop_slot",
         |caller: Caller<'_, T>| -> i32 {
-            caller.data().ferroscript().weak().pop_slot().map_or(-1, |slot| slot as i32)
+            caller.data().offscript().weak().pop_slot().map_or(-1, |slot| slot as i32)
         },
     )?;
     linker.func_wrap(
-        "ferroscript:weak",
+        "offscript:weak",
         "pop_cell",
         |mut caller: Caller<'_, T>, kind: i32| -> f64 {
-            let Some(cell) = caller.data().ferroscript().weak().pop_cell(kind) else {
+            let Some(cell) = caller.data().offscript().weak().pop_cell(kind) else {
                 return -1.0;
             };
             // Kind -1 is a dead large ArrayBuffer's run of the runtime's
@@ -634,7 +634,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
         },
     )?;
     linker.func_wrap(
-        "ferroscript:weak",
+        "offscript:weak",
         "collect",
         |mut caller: Caller<'_, T>| -> wasmtime::Result<()> {
             caller.data_mut().runtime_charge(0)?;
@@ -642,7 +642,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
         },
     )?;
     linker.func_wrap(
-        "ferroscript:js",
+        "offscript:js",
         "random",
         |mut caller: Caller<'_, T>| -> wasmtime::Result<f64> {
             caller.data_mut().runtime_charge(0)?;
@@ -650,7 +650,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
         },
     )?;
     linker.func_wrap(
-        "ferroscript:js",
+        "offscript:js",
         "now",
         |mut caller: Caller<'_, T>| -> wasmtime::Result<f64> {
             caller.data_mut().runtime_charge(0)?;
@@ -660,7 +660,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
         },
     )?;
     linker.func_wrap(
-        "ferroscript:js",
+        "offscript:js",
         "log",
         |mut caller: Caller<'_, T>, value: f64| -> wasmtime::Result<f64> {
             caller.data_mut().runtime_charge(0)?;
@@ -668,7 +668,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
         },
     )?;
     linker.func_wrap(
-        "ferroscript:js",
+        "offscript:js",
         "log2",
         |mut caller: Caller<'_, T>, value: f64| -> wasmtime::Result<f64> {
             caller.data_mut().runtime_charge(0)?;
@@ -676,7 +676,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
         },
     )?;
     linker.func_wrap(
-        "ferroscript:js",
+        "offscript:js",
         "log10",
         |mut caller: Caller<'_, T>, value: f64| -> wasmtime::Result<f64> {
             caller.data_mut().runtime_charge(0)?;
@@ -684,7 +684,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
         },
     )?;
     linker.func_wrap(
-        "ferroscript:js",
+        "offscript:js",
         "exp",
         |mut caller: Caller<'_, T>, value: f64| -> wasmtime::Result<f64> {
             caller.data_mut().runtime_charge(0)?;
@@ -692,7 +692,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
         },
     )?;
     linker.func_wrap(
-        "ferroscript:js",
+        "offscript:js",
         "cbrt",
         |mut caller: Caller<'_, T>, value: f64| -> wasmtime::Result<f64> {
             caller.data_mut().runtime_charge(0)?;
@@ -700,7 +700,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
         },
     )?;
     linker.func_wrap(
-        "ferroscript:js",
+        "offscript:js",
         "atan2",
         |mut caller: Caller<'_, T>, y: f64, x: f64| -> wasmtime::Result<f64> {
             caller.data_mut().runtime_charge(0)?;
@@ -708,7 +708,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
         },
     )?;
     linker.func_wrap(
-        "ferroscript:js",
+        "offscript:js",
         "sin",
         |mut caller: Caller<'_, T>, value: f64| -> wasmtime::Result<f64> {
             caller.data_mut().runtime_charge(0)?;
@@ -716,7 +716,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
         },
     )?;
     linker.func_wrap(
-        "ferroscript:js",
+        "offscript:js",
         "cos",
         |mut caller: Caller<'_, T>, value: f64| -> wasmtime::Result<f64> {
             caller.data_mut().runtime_charge(0)?;
@@ -724,7 +724,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
         },
     )?;
     linker.func_wrap(
-        "ferroscript:js",
+        "offscript:js",
         "tan",
         |mut caller: Caller<'_, T>, value: f64| -> wasmtime::Result<f64> {
             caller.data_mut().runtime_charge(0)?;
@@ -732,7 +732,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
         },
     )?;
     linker.func_wrap(
-        "ferroscript:js",
+        "offscript:js",
         "asin",
         |mut caller: Caller<'_, T>, value: f64| -> wasmtime::Result<f64> {
             caller.data_mut().runtime_charge(0)?;
@@ -740,7 +740,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
         },
     )?;
     linker.func_wrap(
-        "ferroscript:js",
+        "offscript:js",
         "acos",
         |mut caller: Caller<'_, T>, value: f64| -> wasmtime::Result<f64> {
             caller.data_mut().runtime_charge(0)?;
@@ -748,7 +748,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
         },
     )?;
     linker.func_wrap(
-        "ferroscript:js",
+        "offscript:js",
         "atan",
         |mut caller: Caller<'_, T>, value: f64| -> wasmtime::Result<f64> {
             caller.data_mut().runtime_charge(0)?;
@@ -758,7 +758,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
     macro_rules! host_unary_math {
         ($name:literal, $method:path) => {
             linker.func_wrap(
-                "ferroscript:js",
+                "offscript:js",
                 $name,
                 |mut caller: Caller<'_, T>, value: f64| -> wasmtime::Result<f64> {
                     caller.data_mut().runtime_charge(0)?;
@@ -776,7 +776,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
     host_unary_math!("acosh", crate::musl_math::acosh);
     host_unary_math!("atanh", libm::atanh);
     linker.func_wrap(
-        "ferroscript:js",
+        "offscript:js",
         "sqrt",
         |mut caller: Caller<'_, T>, value: f64| -> wasmtime::Result<f64> {
             caller.data_mut().runtime_charge(0)?;
@@ -784,7 +784,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
         },
     )?;
     linker.func_wrap(
-        "ferroscript:js",
+        "offscript:js",
         "hypot",
         |mut caller: Caller<'_, T>, x: f64, y: f64| -> wasmtime::Result<f64> {
             caller.data_mut().runtime_charge(0)?;
@@ -792,7 +792,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
         },
     )?;
     linker.func_wrap(
-        "ferroscript:js",
+        "offscript:js",
         "pow",
         |mut caller: Caller<'_, T>, base: f64, exponent: f64| -> wasmtime::Result<f64> {
             caller.data_mut().runtime_charge(0)?;

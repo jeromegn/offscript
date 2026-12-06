@@ -9,7 +9,7 @@
 //! cargo run --release --example unit_reuse_probe -- diff OLD.wasm NEW.wasm
 //! ```
 //!
-//! `cache` compiles each module with `ferroscript::runtime_config()` (or its
+//! `cache` compiles each module with `offscript::runtime_config()` (or its
 //! quick tier) and one in-memory `CacheStore`, and prints per module the
 //! lookups, hits, the bytes stored and the compile time. It needs Wasmtime's
 //! `incremental-cache` feature, which `test262-cache` enables.
@@ -166,7 +166,7 @@ fn cache(args: Vec<String>) -> Result<()> {
     let clif = args.iter().find_map(|a| a.strip_prefix("--clif=")).map(std::path::PathBuf::from);
     let store = Arc::new(store::Memory::default());
     let new_engine = |index: usize| -> Result<wasmtime::Engine> {
-        let mut config = ferroscript::runtime_config();
+        let mut config = offscript::runtime_config();
         config.parallel_compilation(!serial);
         if args.iter().any(|a| a == "--page") {
             config.consume_fuel(false).epoch_interruption(true).compiler_inlining(wasmtime::Inlining::No);
@@ -199,7 +199,7 @@ fn cache(args: Vec<String>) -> Result<()> {
         let cpu = cpu_ms();
         let start = std::time::Instant::now();
         let module = if quick {
-            ferroscript::units::quick_module(&engine, &wasm)?
+            offscript::units::quick_module(&engine, &wasm)?
         } else {
             wasmtime::Module::new(&engine, &wasm).map_err(|e| anyhow::anyhow!("{e:#}"))?
         };

@@ -26,9 +26,9 @@ console.log(JSON.stringify({file:'urlpatterntestdata.json',passed,failed:failure
 '''
 driver=root/'urlpattern-driver.js';driver.write_text('const data=JSON.parse('+json.dumps(json.dumps(data,ensure_ascii=True))+');\n'+source)
 node='/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node'
-cmd=[node] if a.node else ['target/test262/ferroscript','run']
-env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(root.resolve()/'cache'))
+cmd=[node] if a.node else ['target/test262/offscript','run']
+env=dict(os.environ,OFFSCRIPT_CACHE_DIR=str(root.resolve()/'cache'))
 r=subprocess.run(cmd+[str(driver)],capture_output=True,text=True,env=env,timeout=600)
-out=root/('urlpattern-'+('node' if a.node else 'ferro')+'-result.json');out.with_suffix('.log').write_text(r.stdout+r.stderr)
+out=root/('urlpattern-'+('node' if a.node else 'offscript')+'-result.json');out.with_suffix('.log').write_text(r.stdout+r.stderr)
 if r.returncode or not r.stdout.strip():raise RuntimeError(r.stderr[-2000:])
 res=json.loads(r.stdout);out.write_text(json.dumps(res,indent=2)+'\n');print(res['passed'],res['failed'])

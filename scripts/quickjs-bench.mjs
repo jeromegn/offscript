@@ -32,7 +32,7 @@ const bits = new DataView(new ArrayBuffer(8));
 bits.setBigUint64(0, BigInt(`0x${expectedBits}`));
 const expected = bits.getFloat64(0);
 const module = await import(sourcePath);
-const fn = module.__ferroscript_benchmark;
+const fn = module.__offscript_benchmark;
 console.log = () => {
   throw new Error("Benchmark function must not print");
 };

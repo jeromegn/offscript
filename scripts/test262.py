@@ -317,9 +317,9 @@ def adapter_blocker(entry, source, harness, engine, structured=False):
     if 'metadata_error' in entry:
         return 'metadata: ' + entry['metadata_error']
     flags = set(entry['flags'])
-    if 'module' in flags and not (structured and engine == 'ferro'):
+    if 'module' in flags and not (structured and engine == 'offscript'):
         return 'module realm/loader adapter not implemented (not a claim that all modules are unsupported)'
-    if flags & {'CanBlockIsFalse', 'CanBlockIsTrue'} and not (structured and engine == 'ferro'):
+    if flags & {'CanBlockIsFalse', 'CanBlockIsTrue'} and not (structured and engine == 'offscript'):
         return 'agent CanBlock capability not implemented'
     negative = entry.get('negative') or {}
     if (negative.get('phase') == 'resolution' and 'module' not in flags) or (negative.get('phase') == 'runtime' and not structured):
@@ -413,22 +413,22 @@ def invoke(command, directory, phase, timeout, env, time_tool):
 def wasmtime_cache_environment(env, enabled, persistent=None):
     """Create an ephemeral, private per-run cache directory when requested."""
     process_env = env.copy()
-    process_env.pop('FERROSCRIPT_TEST262_CACHE_DIR', None)
-    process_env.pop('FERROSCRIPT_TEST262_CACHE_PARENT', None)
-    process_env.pop('FERROSCRIPT_TEST262_CACHE_FAILURE', None)
+    process_env.pop('OFFSCRIPT_TEST262_CACHE_DIR', None)
+    process_env.pop('OFFSCRIPT_TEST262_CACHE_PARENT', None)
+    process_env.pop('OFFSCRIPT_TEST262_CACHE_FAILURE', None)
     if not enabled:
         yield process_env
         return
     if persistent is not None:
         # Reuse compiled functions across runs, e.g. by local agents. The same
         # private two-level layout satisfies the executable's directory checks.
-        parent = Path(persistent).resolve() / 'ferroscript-test262-cache-root-persistent'
-        cache = parent / 'ferroscript-test262-cache-persistent'
+        parent = Path(persistent).resolve() / 'offscript-test262-cache-root-persistent'
+        cache = parent / 'offscript-test262-cache-persistent'
         cache.mkdir(parents=True, exist_ok=True)
         parent.chmod(0o700)
         cache.chmod(0o700)
-        process_env['FERROSCRIPT_TEST262_CACHE_DIR'] = str(cache)
-        process_env['FERROSCRIPT_TEST262_CACHE_PARENT'] = str(parent)
+        process_env['OFFSCRIPT_TEST262_CACHE_DIR'] = str(cache)
+        process_env['OFFSCRIPT_TEST262_CACHE_PARENT'] = str(parent)
         yield process_env
         return
     trusted_parent = None
@@ -438,9 +438,9 @@ def wasmtime_cache_environment(env, enabled, persistent=None):
         if not parent.is_dir():
             raise OSError('runner temp parent is not a directory')
         trusted_parent = tempfile.TemporaryDirectory(
-            prefix='ferroscript-test262-cache-root-', dir=parent)
+            prefix='offscript-test262-cache-root-', dir=parent)
         cache_directory = tempfile.TemporaryDirectory(
-            prefix='ferroscript-test262-cache-', dir=trusted_parent.name)
+            prefix='offscript-test262-cache-', dir=trusted_parent.name)
     except OSError:
         if cache_directory is not None:
             cache_directory.cleanup()
@@ -448,14 +448,14 @@ def wasmtime_cache_environment(env, enabled, persistent=None):
             trusted_parent.cleanup()
         print('test262-cache disabled: runner could not create private cache directory',
               file=sys.stderr)
-        process_env['FERROSCRIPT_TEST262_CACHE_FAILURE'] = 'runner could not create private cache directory'
+        process_env['OFFSCRIPT_TEST262_CACHE_FAILURE'] = 'runner could not create private cache directory'
         yield process_env
         return
     # System temp roots such as /tmp are commonly world-writable. Put the
     # cache in a private 0700 wrapper, then make the cache a direct child of
     # that wrapper so the Rust side can safely use openat/no-follow checks.
-    process_env['FERROSCRIPT_TEST262_CACHE_DIR'] = str(Path(cache_directory.name).resolve())
-    process_env['FERROSCRIPT_TEST262_CACHE_PARENT'] = str(Path(trusted_parent.name).resolve())
+    process_env['OFFSCRIPT_TEST262_CACHE_DIR'] = str(Path(cache_directory.name).resolve())
+    process_env['OFFSCRIPT_TEST262_CACHE_PARENT'] = str(Path(trusted_parent.name).resolve())
     try:
         yield process_env
     finally:
@@ -595,13 +595,13 @@ def execute(suite, entry, mode, engine, executable, timeout, work, env, time_too
         harness = harness_source(suite, entry)
     except ValueError as error:
         return dict(result, status='harness-blocked', reason=str(error))
-    structured = adapter == 'structured' and engine == 'ferro'
+    structured = adapter == 'structured' and engine == 'offscript'
     blocker = adapter_blocker(entry, source, harness, engine, structured)
     if blocker:
         return dict(result, status='harness-blocked', reason=blocker)
     if structured and 'CanBlockIsFalse' in entry['flags']:
         harness = CANNOT_BLOCK + harness
-    ready = '__FERROSCRIPT_TEST262_READY_' + digest((entry['path'] + ':' + mode).encode())[:20]
+    ready = '__OFFSCRIPT_TEST262_READY_' + digest((entry['path'] + ':' + mode).encode())[:20]
     prepared = assemble(source, harness, mode, ready)
     prepared_bytes = prepared.encode('utf-8')
     result['prepared_sha256'] = digest(prepared_bytes)
@@ -613,7 +613,7 @@ def execute(suite, entry, mode, engine, executable, timeout, work, env, time_too
         if not structured:
             source_path.write_bytes(prepared_bytes)
         del prepared_bytes
-        if engine == 'ferro':
+        if engine == 'offscript':
             wasm = directory / 'test.wasm'
             if structured:
                 request = {'source': source, 'harness': harness, 'strict': mode == 'strict', 'raw': mode == 'raw'}
@@ -668,9 +668,9 @@ def execute_batch(suite, tasks, executable, timeout, work, env, time_tool):
                 adapter_blocker(entry, source, harness, engine, True)):
             rows.append(execute(suite, entry, mode, engine, executable, timeout, work, env, time_tool, 'structured'))
             continue
-        if engine == 'ferro' and 'CanBlockIsFalse' in entry['flags']:
+        if engine == 'offscript' and 'CanBlockIsFalse' in entry['flags']:
             harness = CANNOT_BLOCK + harness
-        ready = '__FERROSCRIPT_TEST262_READY_' + digest((entry['path'] + ':' + mode).encode())[:20]
+        ready = '__OFFSCRIPT_TEST262_READY_' + digest((entry['path'] + ':' + mode).encode())[:20]
         request = {'source': source, 'harness': harness, 'strict': mode == 'strict', 'raw': mode == 'raw'}
         row = {'path': entry['path'], 'mode': mode, 'engine': engine,
                'category': entry['category'], 'scope': entry['scope'],
@@ -761,7 +761,7 @@ def execute_batch(suite, tasks, executable, timeout, work, env, time_tool):
             result[0]['processes'].append(step)
             return result
         if (not process_failure(step) and step['exit_code'] != 0 and budget[0] > 0 and
-                'FERROSCRIPT_TEST262_BATCH_COMPILE_ERROR' in step['stderr'].splitlines()):
+                'OFFSCRIPT_TEST262_BATCH_COMPILE_ERROR' in step['stderr'].splitlines()):
             mid = len(items) // 2
             result = run_group(items[:mid]) + run_group(items[mid:])
         else:
@@ -871,8 +871,8 @@ def load_prepared_manifest(directory, args):
         raise ValueError('prepared manifest must be a complete inventory-only run')
     if settings.get('shard_count', 1) != 1 or settings.get('shard_index', 0) != 0:
         raise ValueError('prepared manifest must contain the complete unsharded selection')
-    if settings.get('engines') != ['ferro'] or settings.get('adapter') != 'structured':
-        raise ValueError('prepared manifest must use structured Ferro inventory')
+    if settings.get('engines') != ['offscript'] or settings.get('adapter') != 'structured':
+        raise ValueError('prepared manifest must use structured Offscript inventory')
     if report.get('pin') != PIN:
         raise ValueError('prepared manifest Test262 pin mismatch')
     for name in ('runner.py', 'test262-bootstrap.js', 'pin.json', 'test262_groups.py', 'inventory.jsonl', 'selection.json'):
@@ -1059,20 +1059,20 @@ def main():
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--prepared-manifest', type=Path,
                    help='reuse a verified inventory-only manifest instead of reparsing Test262 metadata')
-    p.add_argument('--engines', nargs='+', choices=['ferro', 'quickjs'], default=['ferro'])
+    p.add_argument('--engines', nargs='+', choices=['offscript', 'quickjs'], default=['offscript'])
     p.add_argument('--reuse-results', type=Path, help='reuse completed matching results from an earlier/interrupted run')
     p.add_argument('--merge-results', nargs='+', type=Path, default=[], help='merge disjoint completed shards; execute any remaining selected cases')
     p.add_argument('--group', action='append', choices=GROUPS, default=[], help='implementation ownership group; repeatable')
     p.add_argument('--shard-count', type=int, default=1)
     p.add_argument('--shard-index', type=int, default=0, help='zero-based stable file shard')
-    p.add_argument('--ferro', type=Path, default=ROOT / 'target/release/ferroscript')
+    p.add_argument('--offscript', type=Path, default=ROOT / 'target/release/offscript')
     p.add_argument('--quickjs', type=Path, default=ROOT / 'target/tools/quickjs/quickjs-2026-06-04/qjs')
     p.add_argument('--scopes', nargs='+', choices=['core', 'annexB', 'proposals', 'intl402', 'staging', 'harness'], default=['core', 'annexB'])
     p.add_argument('--sample-per-group', type=int, default=8, help='per category/negative-phase stratum; 0 selects all')
-    p.add_argument('--seed', default='ferroscript-test262-v1')
+    p.add_argument('--seed', default='offscript-test262-v1')
     p.add_argument('--path', action='append', default=[], help='exact test path or directory under test/; repeatable')
     p.add_argument('--jobs', type=int, default=4)
-    p.add_argument('--batch-size', type=int, default=1, help='experimental structured Ferro batch size (1 to 32)')
+    p.add_argument('--batch-size', type=int, default=1, help='experimental structured Offscript batch size (1 to 32)')
     p.add_argument('--timeout', type=float, default=20)
     p.add_argument('--wasmtime-cache', action='store_true',
                    help='enable the Linux Test262-only ephemeral per-run Wasmtime cache')
@@ -1092,14 +1092,14 @@ def main():
         p.error('positive jobs/timeout and nonnegative sample size required')
     if args.shard_count < 1 or not 0 <= args.shard_index < args.shard_count:
         p.error('shard count must be positive and index in [0, count)')
-    if args.wasmtime_cache and (args.inventory_only or args.engines != ['ferro'] or args.adapter != 'structured'):
-        p.error('--wasmtime-cache requires a structured Ferro execution run')
-    if args.unoptimized and (args.inventory_only or args.engines != ['ferro'] or args.adapter != 'structured'):
-        p.error('--unoptimized requires a structured Ferro execution run')
+    if args.wasmtime_cache and (args.inventory_only or args.engines != ['offscript'] or args.adapter != 'structured'):
+        p.error('--wasmtime-cache requires a structured Offscript execution run')
+    if args.unoptimized and (args.inventory_only or args.engines != ['offscript'] or args.adapter != 'structured'):
+        p.error('--unoptimized requires a structured Offscript execution run')
     if args.inventory_cache and args.prepared_manifest:
         p.error('--inventory-cache and --prepared-manifest are alternatives')
-    if not 1 <= args.batch_size <= 32 or (args.batch_size > 1 and (args.inventory_only or args.engines != ['ferro'] or args.adapter != 'structured')):
-        p.error('--batch-size must be 1 to 32 and batching requires a structured Ferro execution run')
+    if not 1 <= args.batch_size <= 32 or (args.batch_size > 1 and (args.inventory_only or args.engines != ['offscript'] or args.adapter != 'structured')):
+        p.error('--batch-size must be 1 to 32 and batching requires a structured Offscript execution run')
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     if (out / 'report.json').exists():
@@ -1167,7 +1167,7 @@ def main():
         raise ValueError('cached inventory harness files differ from extracted pinned suite')
     for name, value in helpers.items():
         hashes[str((suite / 'harness' / name).resolve())] = value
-    binaries = {'ferro': args.ferro.resolve(), 'quickjs': args.quickjs.resolve()}
+    binaries = {'offscript': args.offscript.resolve(), 'quickjs': args.quickjs.resolve()}
     if not args.inventory_only:
         for engine in args.engines:
             hashes[str(binaries[engine])] = stream_file_hash(binaries[engine])
@@ -1209,7 +1209,7 @@ def main():
                   for group, title in GROUPS.items()},
               'limitations': ['A deterministic stratified sample unless --sample-per-group 0; not a percentage of the ES specification.',
                   'Proposal classification follows features.txt in the pinned revision, not an ES-edition mapping.',
-                  'Module execution and advanced $262 hooks are unmeasured adapter gaps; runtime-negative identity requires the structured Ferro adapter.',
+                  'Module execution and advanced $262 hooks are unmeasured adapter gaps; runtime-negative identity requires the structured Offscript adapter.',
                   'Host-hook detection is conservative and also sees references in comments, strings and included helpers.',
                   'Stock harness scripts and test bodies are unchanged; non-raw scripts receive print/$262.global bindings; legacy mode adds a readiness marker.',
                   'Standalone script runtime only; native TypeScript and WHATWG/HTTP APIs are outside this report.',
@@ -1226,10 +1226,10 @@ def main():
         env['RAYON_NUM_THREADS'] = '1'
         env['RUST_BACKTRACE'] = '0'
         env['TZ'] = 'UTC'
-        for key in ('LD_PRELOAD', 'MALLOC_CONF', '_RJEM_MALLOC_CONF', 'FERROSCRIPT_TEST262_UNOPTIMIZED'):
+        for key in ('LD_PRELOAD', 'MALLOC_CONF', '_RJEM_MALLOC_CONF', 'OFFSCRIPT_TEST262_UNOPTIMIZED'):
             env.pop(key, None)
         if args.unoptimized:
-            env['FERROSCRIPT_TEST262_UNOPTIMIZED'] = '1'
+            env['OFFSCRIPT_TEST262_UNOPTIMIZED'] = '1'
         tasks = [(e, mode, engine) for e in selected for mode in e['variants'] for engine in args.engines]
         pending_tasks = [(e, mode, engine) for e, mode, engine in tasks if (e['path'], mode, engine) not in complete_keys]
         print(f'Reusing {reused_count} results; scheduling {len(pending_tasks)} variants', flush=True)
@@ -1250,7 +1250,7 @@ def main():
                 groups = (pending_tasks[i:i + args.batch_size] for i in range(0, len(pending_tasks), args.batch_size))
                 def run(group):
                     if args.batch_size > 1:
-                        return execute_batch(suite, group, binaries['ferro'], args.timeout, work, process_env, time_tool)
+                        return execute_batch(suite, group, binaries['offscript'], args.timeout, work, process_env, time_tool)
                     e, mode, engine = group[0]
                     return [execute(suite, e, mode, engine, binaries[engine], args.timeout, work, process_env, time_tool, args.adapter)]
                 batches = bounded_results(pool, groups, run, args.jobs * 2)

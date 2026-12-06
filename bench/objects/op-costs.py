@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""User-space instructions per JavaScript operation, Ferroscript against V8 jitless
+"""User-space instructions per JavaScript operation, Offscript against V8 jitless
 (docs/tiered-execution.md, "Where run time goes").
 
 Each case runs a loop of N iterations and of zero inside `run`, both engines
 print the same result (checked), and the row is (N run - zero run) / N minus
-the `empty` row, the best of three runs each. Ferroscript runs cached units
+the `empty` row, the best of three runs each. Offscript runs cached units
 from a private cache filled by a first run, so compilation is not counted.
 
-  bench/objects/op-costs.py --ferro target/release/ferroscript [--node node] [CASE ...]
+  bench/objects/op-costs.py --offscript target/release/offscript [--node node] [CASE ...]
 """
 import argparse
 import os
@@ -70,7 +70,7 @@ def instructions(command, env, repetitions=3):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--ferro', required=True)
+    parser.add_argument('--offscript', required=True)
     parser.add_argument('--node', default='node')
     parser.add_argument('--qjs-wasm-host', help='QuickJS Wasm host (scripts/bench.py qjs-wasm setup)')
     parser.add_argument('--qjs-wasm', default='target/tools/quickjs-wasm/quickjs.wasm')
@@ -87,9 +87,9 @@ def main():
         parser.error('iterations and repetitions must be positive')
     with tempfile.TemporaryDirectory(prefix='op-costs-') as temporary:
         work = Path(temporary)
-        env = dict(os.environ, FERROSCRIPT_CACHE_DIR=str(work / 'cache'))
+        env = dict(os.environ, OFFSCRIPT_CACHE_DIR=str(work / 'cache'))
         engines = {
-            'ferroscript': ['taskset', '-c', args.cpu, str(Path(args.ferro).resolve()), 'run'],
+            'offscript': ['taskset', '-c', args.cpu, str(Path(args.offscript).resolve()), 'run'],
             'v8 jitless': ['taskset', '-c', args.cpu, args.node, '--jitless'],
         }
         if args.qjs_wasm_host:
