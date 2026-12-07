@@ -469,6 +469,29 @@ fn numeric_constant(value: &Expression, locals: &BTreeMap<LocalId, f64>) -> Opti
     value.is_finite().then_some(value)
 }
 
+/// Whether TypeScript's type for an expression agrees with the IR's proven
+/// value kind (`expected`). `any`/`unknown` never agree. `never` (the
+/// uninhabited bottom type, e.g. a value narrowed away by control flow) agrees
+/// with every kind: no runtime value can contradict it. A union agrees when
+/// its flags already admit `expected` (nullable values expect unions), or
+/// otherwise when every constituent agrees, so `1 | -1` is a number while
+/// `number | string` or `number | undefined` is not.
+fn checked_type_agrees(ty: &tsrs_checker::Type, expected: TypeFlags) -> bool {
+    let flags = ty.flags();
+    if flags.intersects(TypeFlags::AnyOrUnknown) {
+        return false;
+    }
+    if flags.intersects(expected) || flags.contains(TypeFlags::Never) {
+        return true;
+    }
+    flags.intersects(TypeFlags::Union)
+        && !ty.types().is_empty()
+        && ty
+            .types()
+            .iter()
+            .all(|member| checked_type_agrees(member.get(), expected))
+}
+
 pub fn build(file: P<SourceFile>, checker: &mut Checker) -> Result<Program> {
     build_with_state(file, checker, None)
 }
@@ -1497,7 +1520,8 @@ impl<'a> Builder<'a> {
         let expression = self
             .expression_inner(node)
             .with_context(|| format!("lowering {:?} at byte {}", node.kind(), node.pos()))?;
-        let flags = self.checker.get_type_at_location(node).get().flags();
+        let checked = self.checker.get_type_at_location(node);
+        let flags = checked.get().flags();
         let expected = match expression.ty {
             Type::Void => TypeFlags::Void,
             Type::Null => TypeFlags::Null,
@@ -1513,9 +1537,10 @@ impl<'a> Builder<'a> {
             Type::Record(_) | Type::Array { .. } | Type::Buffer(_) => TypeFlags::Object,
         };
         ensure!(
-            (flags.intersects(expected)
-                || node.kind() == Kind::ThisKeyword && flags.intersects(TypeFlags::TypeParameter))
-                && !flags.intersects(TypeFlags::AnyOrUnknown),
+            checked_type_agrees(checked.get(), expected)
+                || node.kind() == Kind::ThisKeyword
+                    && flags.intersects(TypeFlags::TypeParameter)
+                    && !flags.intersects(TypeFlags::AnyOrUnknown),
             "checked type {flags:?} disagrees with proven value at byte {}",
             node.pos()
         );
@@ -1942,4 +1967,155 @@ fn is_console_log(node: P<Node>) -> bool {
         && property.expression().kind() == Kind::Identifier
         && property.expression().text() == "console"
         && property.name().text() == "log"
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    /// Compile `source` with both strict native pipelines (standalone and
+    /// linked against the cached script runtime), validate and run each, and
+    /// require the same stdout from both.
+    pub(crate) fn run_native(source: &str) -> String {
+        let standalone = crate::compile_native(source)
+            .unwrap_or_else(|error| panic!("compile_native failed: {error:#}\n{source}"));
+        wasmtime::Module::validate(crate::units::testing::engine(), &standalone.wasm).unwrap();
+        let standalone = crate::execute(&standalone.wasm).unwrap().stdout;
+        let linked = crate::compile_native_linked(source)
+            .unwrap_or_else(|error| panic!("compile_native_linked failed: {error:#}\n{source}"));
+        wasmtime::Module::validate(crate::units::testing::engine(), &linked.wasm).unwrap();
+        let linked = crate::units::testing::try_run_unit(&linked.wasm, None).unwrap();
+        assert_eq!(standalone, linked, "standalone and linked native output differ");
+        standalone
+    }
+
+    /// The error from strict native compilation; both pipelines must reject.
+    pub(crate) fn native_error(source: &str) -> String {
+        let error = match crate::compile_native(source) {
+            Ok(_) => panic!("compile_native accepted\n{source}"),
+            Err(error) => format!("{error:#}"),
+        };
+        assert!(
+            crate::compile_native_linked(source).is_err(),
+            "compile_native_linked accepted\n{source}"
+        );
+        error
+    }
+
+    #[test]
+    fn native_ir_numeric_literal_union_conditionals_agree_with_checker() {
+        let source = r#"
+            function sign(a: number): number {
+                return a > 0 ? 1 : -1;
+            }
+            function sign3(a: number): number {
+                return a > 0 ? 1 : a < 0 ? -1 : 0;
+            }
+            function flag(a: number): number {
+                const x: number = a === 1 ? 1 : 0;
+                const y = a === 1 ? 10 : 20;
+                return x + y;
+            }
+            function half(a: number): number {
+                return (a > 0 ? 0.5 : -2.5) * 2;
+            }
+            console.log(sign(2));
+            console.log(sign(-3));
+            console.log(sign3(4));
+            console.log(sign3(-4));
+            console.log(sign3(0));
+            console.log(flag(1));
+            console.log(flag(3));
+            console.log(half(1));
+            console.log(half(-1));
+        "#;
+        assert_eq!(run_native(source), "1\n-1\n1\n-1\n0\n11\n20\n1\n-5\n");
+    }
+
+    #[test]
+    fn native_ir_literal_union_annotations_are_rejected_by_type_syntax() {
+        // Literal types in annotations are outside the native type syntax;
+        // they fail there, not in checker agreement.
+        let error = native_error("function f(x: 1 | 2): number { return x; } console.log(f(2));");
+        assert!(error.contains("only null literal types supported"), "{error}");
+    }
+
+    #[test]
+    fn native_ir_checked_type_agreement_inspects_union_members() {
+        use tsrs_checker::TypeFlags;
+        // The IR cannot express casts, so check agreement directly on the
+        // checker's types for each parameter of `f`.
+        let source = r#"
+            function f(a: number, n: 1 | -1, e: 1 | 2 | 3.5, s: string | number,
+                u: number | undefined, t: 1 | "a", b: 1 | true, x: any, y: unknown,
+                z: never, q: "a" | "b", r: number | null, flag: boolean): void {}
+        "#;
+        let expected = [
+            ("a", true, false),
+            ("n", true, false),
+            ("e", true, false),
+            ("s", false, false),
+            ("u", false, false),
+            ("t", false, false),
+            ("b", false, false),
+            ("x", false, false),
+            ("y", false, false),
+            ("z", true, true),
+            ("q", false, true),
+            ("r", false, false),
+            ("flag", false, false),
+        ];
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                let region = tsrs_core::arena::Region::new(1 << 20);
+                let _scope = region.enter();
+                let checked = crate::frontend::check(source).unwrap();
+                let mut checker = checked
+                    .program
+                    .get_type_checker_for_file(&checked.context, checked.file);
+                let function = checked.file.get().statements().get().nodes()[0];
+                let parameters = function.as_function_declaration().parameters().unwrap();
+                let actual: Vec<_> = parameters
+                    .get()
+                    .nodes()
+                    .iter()
+                    .map(|&parameter| {
+                        let name = parameter.as_parameter_declaration().name();
+                        let ty = checker.get_type_at_location(name).get();
+                        (
+                            super::identifier(name).unwrap().to_string(),
+                            super::checked_type_agrees(ty, TypeFlags::NumberLike),
+                            super::checked_type_agrees(ty, TypeFlags::StringLike),
+                        )
+                    })
+                    .collect();
+                let expected: Vec<_> = expected
+                    .iter()
+                    .map(|&(n, number, string)| (n.to_string(), number, string))
+                    .collect();
+                assert_eq!(actual, expected);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn native_ir_values_narrowed_to_never_are_accepted() {
+        let source = r#"
+            function testNull(p: number | null): number {
+                let a: number | null = p;
+                let res: number = 0;
+                if (a !== null) {
+                    a = null;
+                }
+                if (a !== null) {
+                    res = res + a;
+                }
+                return res;
+            }
+            console.log(testNull(1));
+            console.log(testNull(null));
+        "#;
+        assert_eq!(run_native(source), "0\n0\n");
+    }
 }
