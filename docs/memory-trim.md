@@ -65,8 +65,11 @@ not release native instances or their code.
 A full trim has the same weak/finalization behavior as an ordinary full
 collection. Rust externref finalizers enqueue death notices; JavaScript
 FinalizationRegistry callbacks wait for the next ordinary runtime job checkpoint,
-not the trim call. The current WeakRef implementation keeps its target strongly
-(`src/collections.js`, `docs/weak-references.md`); trim does not add weak clearing.
+not the trim call. WeakRef targets are weak: the collector clears the slot of a
+dead target, and a target is held strongly only on the agent's kept-object list
+from construction or a successful `deref()` until the next job boundary
+(ClearKeptObjects; `docs/weak-references.md`). A trim clears dead WeakRef slots
+like any full collection, but does not itself clear the kept-object list.
 
 ## Allocator ordering and serve
 

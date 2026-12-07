@@ -306,7 +306,7 @@ pub(crate) fn configure(m: &mut WatModule, browser: bool) {
           ref.test (ref $ExternalBytes) if
             local.get $storage ref.cast (ref $ExternalBytes) struct.get $ExternalBytes $base ref.i31 local.set $storage end
           local.get $id call $ToNumber struct.get $Number $value local.get $storage local.get $offset local.get $n call $fs_web_fetch_host_upload
-        end local.get $n call $new_boolean"#,
+        end local.get $n i32.const 0 i32.ne call $new_boolean"#,
     );
     raw(m, "fs_web_fetch_document_transport", &[], Some(T::I32), &[],
         if browser { "i32.const 1" } else { "i32.const 0" });

@@ -865,6 +865,25 @@ pub fn cancel_tier_up<T: crate::embedding::Host>(
     true
 }
 
+/// Forget a dispatched request whose result was discarded without being
+/// installed (`settle_tier_up_compiles`). Unlike cancellation, its functions
+/// keep their finite polling threshold, so a later hot entry requests them
+/// again; the queue entry, its program and its batch-limit share are released.
+pub(super) fn release_tier_up<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>,
+    ticket: TierUpTicket,
+) -> bool {
+    let mut store = store.as_context_mut();
+    let Some(state) = store.data_mut().offscript_mut().dynamic.as_mut() else { return false };
+    if state.id != ticket.store { return false; }
+    let Some(queue) = &mut state.background else { return false };
+    let Some(index) = queue.pending.iter().position(|p| p.ticket == ticket) else { return false };
+    if let Some(manual) = &mut queue.manual { manual.cancel(ticket); }
+    // Keep FIFO dispatch order for the remaining requests.
+    queue.pending.remove(index);
+    true
+}
+
 /// An immutable artifact cache is not an instantiated namespace owner. Cancel
 /// ordinary namespaces with no live Function/frame; stale worker results already
 /// return false from install. No guest callback is executed.
@@ -1101,6 +1120,71 @@ mod tests {
             assert_eq!(global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top).unwrap(), 0);
             assert_eq!(store.data().stdout, b"cold\nmid-turn tier-up ok\n");
         }
+    }
+
+    /// Settling mid-run discards finished compiles. Their queue entries must
+    /// leave with them: an orphaned "dispatched" entry has no job behind it,
+    /// is never installed or dispatched again, keeps its program alive and
+    /// holds its share of the batch limit for the Store's lifetime.
+    #[test]
+    fn settle_mid_run_releases_discarded_batches() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let (mut store, _) = setup_base(Default::default());
+        store.data_mut().embedded.enable_lazy_profiling(true);
+        // Compiles wait at this gate, so none installs during a round and
+        // every settle discards finished results deterministically.
+        let open = Arc::new(AtomicBool::new(false));
+        let compiles = Arc::new(AtomicUsize::new(0));
+        let (gate, count) = (open.clone(), compiles.clone());
+        enable_background_tier_up_workers(&mut store, 64, 2, false, move |engine, wasm, full| {
+            while !gate.load(Ordering::Acquire) { std::thread::sleep(std::time::Duration::from_millis(1)); }
+            count.fetch_add(1, Ordering::Relaxed);
+            crate::units::script_module(engine, wasm, full)
+        }).unwrap();
+        let policy = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
+        let run = |store: &mut wasmtime::Store<crate::host::Host>, source: &str| {
+            let unit = crate::embedding::compile_lazy_script_unit(store, source, 1, &policy).unwrap();
+            let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
+            let entry = crate::embedding::link_lazy_script_unit(store, &unit, &module).unwrap();
+            entry.call(&mut *store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+        };
+        let hot = |name: &str| {
+            let mut source = String::new();
+            for i in 0..16 { source += &format!("function {name}{i}(x) {{ var y = x * {i}; return y + {i}; }}\n"); }
+            source += &format!("var {name}Sum = 0;\nfor (var r = 0; r < 40; r++) {{\n");
+            for i in 0..16 { source += &format!("  {name}Sum += {name}{i}(r);\n"); }
+            source += "}\n";
+            source
+        };
+        let queued = |store: &wasmtime::Store<crate::host::Host>| {
+            let queue = store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
+            (queue.pending.len(), queue.pending.iter().map(|p| p.batches.len()).sum::<usize>())
+        };
+        let mut settled = 0;
+        for round in 0..4 {
+            open.store(false, Ordering::Release);
+            run(&mut store, &hot(&format!("round{round}_")));
+            open.store(true, Ordering::Release);
+            settled += settle_tier_up_compiles(&mut store, std::time::Duration::from_secs(120));
+            let queue = store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
+            assert!(queue.pending.iter().all(|p| !p.dispatched), "round {round}: a settled batch stayed dispatched");
+        }
+        assert!(settled > 0, "the rounds must leave compiles for settling");
+        take_tier_up_totals(&mut store);
+        // A fresh hot script, and a settled script's functions run again,
+        // both still tier up.
+        open.store(true, Ordering::Release);
+        let mut again = hot("fresh_");
+        again += "for (var k = 0; k < 600; k++) { round0_0(k); round0_1(k); }\n";
+        run(&mut store, &again);
+        finish_tier_up(&mut store).unwrap();
+        let totals = take_tier_up_totals(&mut store);
+        assert!(totals.installations > 0, "tier-up stopped after mid-run settles: {totals:?}");
+        assert_eq!(queued(&store), (0, 0), "queue entries leaked");
+        // The installed functions keep working.
+        turn(&mut store, "print(fresh_Sum + ' ' + round0_Sum + ' ' + round0_1(2));");
+        let expected = (0..40).map(|r| (0..16).map(|i| r * i + i).sum::<i64>()).sum::<i64>();
+        assert_eq!(String::from_utf8_lossy(&store.data().stdout), format!("{expected} {expected} 3\n"));
     }
 
     #[test]

@@ -293,6 +293,12 @@ fn dispatch_to<T: crate::embedding::Host>(
 /// late in a short run otherwise never finishes before the process exits,
 /// is never stored, and starts again, and is lost again, in every run
 /// (docs/tier-up-batching.md). Returns how many finished.
+///
+/// A discarded batch leaves the queue, so it releases its program and its
+/// share of the batch limit; its functions stay at their polling threshold and
+/// may request again (loading the stored batch) if the Store keeps running.
+/// A failed compile is cancelled, as when polling. Compiles still running at
+/// the deadline stay outstanding and install at a later poll as usual.
 pub fn settle_tier_up_compiles<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>,
     bound: std::time::Duration,
@@ -304,9 +310,10 @@ pub fn settle_tier_up_compiles<T: crate::embedding::Host>(
         while pool.outstanding != 0 {
             let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else { break };
             match pool.results.recv_timeout(left) {
-                Ok(_) => {
+                Ok((ticket, result)) => {
                     pool.outstanding -= 1;
                     settled += 1;
+                    if result.is_ok() { release_tier_up(store, ticket); } else { cancel_tier_up(store, ticket); }
                 }
                 Err(_) => break,
             }

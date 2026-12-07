@@ -917,15 +917,19 @@ fn configure_esm(m: &mut tarnik_ast::WatModule, extension: bool) -> anyhow::Resu
         W::i32_const(7), W::i32_const(0), W::StructNew("$Property".into()), W::call("$set_property"),
     ]);
     let (global_kind, _) = m.add_data("global".encode_utf16().flat_map(u16::to_le_bytes).collect());
+    let (function_kind, _) = m.add_data("function".encode_utf16().flat_map(u16::to_le_bytes).collect());
+    // Op 0 links a Wasm ESM instance. It mirrors `fs_web_asm_imports`: every
+    // import is read and normalized in order, then a function import whose
+    // value is not callable (and not a suspending wrapper) is a LinkError.
     crate::ecmascript::raw(m, "fs_web_asm_esm", &[("$op", T::I32), ("$value", T::Anyref), ("$argument", T::Anyref)], Some(T::Anyref),
-        &[("$list", T::ref_null("$Array")), ("$values", T::ref_null("$JSArgs")), ("$length", T::I32), ("$i", T::I32), ("$record", T::ref_null("$AnyrefArray")), ("$info", T::Anyref), ("$import", T::Anyref), ("$native", T::Anyref)],
+        &[("$list", T::ref_null("$Array")), ("$values", T::ref_null("$JSArgs")), ("$length", T::I32), ("$i", T::I32), ("$record", T::ref_null("$AnyrefArray")), ("$info", T::Anyref), ("$import", T::Anyref), ("$native", T::Anyref), ("$kind", T::ref_null("$String")), ("$bad", T::I32)],
         &format!("local.get $op i32.eqz if
             local.get $argument ref.cast (ref $Array) local.tee $list struct.get $Array $length local.tee $length array.new_default $JSArgs local.set $values
             local.get $value i32.const 0 call $fs_web_asm_record i32.const 21 call $fs_web_asm_info local.set $info
             block $done loop $next
               local.get $i local.get $length i32.ge_u br_if $done
               local.get $list ref.as_non_null local.get $i call $get_array_element local.set $import
-              local.get $info local.get $i call $get_array_element i32.const 24 call $fs_web_asm_field call $ToString
+              local.get $info local.get $i call $get_array_element i32.const 24 call $fs_web_asm_field call $ToString local.tee $kind ref.as_non_null
               i32.const {global_kind} call $offset_to_string call $ToString call $fs_string_equals
               if
                 local.get $import i32.const -1 call $fs_web_asm_record local.tee $native ref.is_null i32.eqz
@@ -933,10 +937,16 @@ fn configure_esm(m: &mut tarnik_ast::WatModule, extension: bool) -> anyhow::Resu
                   local.get $native ref.cast (ref $AnyrefArray) i32.const 1 array.get $AnyrefArray ref.cast (ref i31) i31.get_s i32.const 4 i32.eq
                   if local.get $native ref.cast (ref $AnyrefArray) i32.const 2 array.get $AnyrefArray local.set $import end
                 end
-              else local.get $import call $fs_web_asm_import local.set $import end
+              else
+                local.get $import local.tee $native call $fs_web_asm_import local.set $import
+                local.get $kind ref.as_non_null i32.const {function_kind} call $offset_to_string call $ToString call $fs_string_equals
+                if local.get $native call $fs_web_asm_callable i32.eqz local.get $import ref.test (ref $JSArgs) i32.eqz i32.and
+                  if i32.const 1 local.set $bad end end
+              end
               local.get $values ref.as_non_null local.get $i local.get $import array.set $JSArgs
               local.get $i i32.const 1 i32.add local.set $i br $next
             end end
+            local.get $bad if i32.const 1 call $fs_web_asm_fail drop end
             local.get $value local.get $values ref.as_non_null ref.null any call $fs_web_asm_instance_prepared return end
           local.get $op i32.const 1 i32.eq if
             local.get $value i32.const 1 call $fs_web_asm_record ref.cast (ref $AnyrefArray) i32.const 3 array.get $AnyrefArray return end
@@ -4695,6 +4705,90 @@ mod tests {
             drop(roots);store.gc(None).unwrap();
             assert!(store.gc_heap_diagnostics().into_iter().find(|(key,_)|*key=="last_post_gc_occupied_bytes").unwrap().1<=8,"collector {collector:?} retained a private wrapper cycle beyond the null slot");
         }
+    }
+
+    /// Wasm ESM links function imports like the JS API: a non-callable
+    /// binding is a LinkError at instantiation, before any call.
+    #[test]
+    fn esm_function_imports_require_callables() {
+        let function: Arc<[u8]> = wat::parse_str(r#"(module
+            (import "./j.js" "h" (func $h (param i32) (result i32)))
+            (func (export "run") (param i32) (result i32) local.get 0 call $h))"#).unwrap().into();
+        let memory: Arc<[u8]> = wat::parse_str(r#"(module
+            (import "./j.js" "h" (memory 1))
+            (func (export "run") (param i32) (result i32) local.get 0))"#).unwrap().into();
+        let link = "LinkError";
+        let cases: &[(&str, &Arc<[u8]>, &str)] = &[
+            ("export const h = 5;", &function, link),
+            ("export const h = null;", &function, link),
+            ("export const h = undefined;", &function, link),
+            ("export const h = {};", &function, link),
+            ("export const h = Symbol();", &function, link),
+            ("export function h(x) { return x + 1; }", &function, "ok 42"),
+            ("export const h = new Proxy(function (x) { return x + 1; }, {});", &function, "ok 42"),
+            ("export const h = function (y, x) { return x + y; }.bind(null, 1);", &function, "ok 42"),
+            ("export const h = (x) => x + 1;", &function, "ok 42"),
+            ("export const h = 5;", &memory, link),
+            ("export function h() {}", &memory, link),
+        ];
+        for &(js, wasm, expected) in cases {
+            let options = JavascriptOptions::default();
+            let unit = testing::units(Variant::Script, options, &["__es.module_set_referrer('');"]).remove(0);
+            let (mut store, runtime, result) = testing::start(options, &unit, true);
+            assert_eq!(result.unwrap(), 0);
+            let bytes = wasm.clone();
+            let source_text = js.to_string();
+            store.data_mut().module_loader = Some(Box::new(move |_, _, specifier, _| {
+                if specifier.ends_with("m.wasm") {
+                    return crate::embedding::ModuleAnswer::Wasm {
+                        key: "m.wasm".into(), url: "https://example.test/m.wasm".into(), bytes: bytes.clone(),
+                    };
+                }
+                let source = if specifier.ends_with("j.js") { source_text.clone() } else {
+                    "import('./m.wasm').then(m => print('ok ' + m.run(41)), e => print(e instanceof WebAssembly.LinkError && e.constructor === WebAssembly.LinkError ? 'LinkError' : 'other ' + e));".into()
+                };
+                crate::embedding::ModuleAnswer::Ready {
+                    key: specifier.into(),
+                    url: format!("https://example.test/{}", specifier.rsplit('/').next().unwrap()),
+                    source,
+                }
+            }));
+            crate::embedding::import_module(&mut store, runtime, "https://example.test/root.js").unwrap();
+            let drain = runtime.get_func(&mut store, "func/fs_promise_drain").unwrap();
+            drain.call(&mut store, &[], &mut []).unwrap();
+            assert_eq!(String::from_utf8_lossy(&store.data().stdout).trim_end(), expected, "{js}");
+        }
+    }
+
+    /// A binding the JS module does not export fails module linking.
+    #[test]
+    fn esm_missing_import_fails_linking() {
+        let function: Arc<[u8]> = wat::parse_str(r#"(module
+            (import "./j.js" "h" (func $h (param i32) (result i32)))
+            (func (export "run") (param i32) (result i32) local.get 0 call $h))"#).unwrap().into();
+        let options = JavascriptOptions::default();
+        let unit = testing::units(Variant::Script, options, &["__es.module_set_referrer('');"]).remove(0);
+        let (mut store, runtime, result) = testing::start(options, &unit, true);
+        assert_eq!(result.unwrap(), 0);
+        store.data_mut().module_loader = Some(Box::new(move |_, _, specifier, _| {
+            if specifier.ends_with("m.wasm") {
+                return crate::embedding::ModuleAnswer::Wasm {
+                    key: "m.wasm".into(), url: "https://example.test/m.wasm".into(), bytes: function.clone(),
+                };
+            }
+            let source = if specifier.ends_with("j.js") { "export const other = 1;" } else {
+                "import('./m.wasm').then(m => print('ok ' + m.run(41)), e => print(e.name));"
+            };
+            crate::embedding::ModuleAnswer::Ready {
+                key: specifier.into(),
+                url: format!("https://example.test/{}", specifier.rsplit('/').next().unwrap()),
+                source: source.into(),
+            }
+        }));
+        crate::embedding::import_module(&mut store, runtime, "https://example.test/root.js").unwrap();
+        let drain = runtime.get_func(&mut store, "func/fs_promise_drain").unwrap();
+        drain.call(&mut store, &[], &mut []).unwrap();
+        assert_eq!(String::from_utf8_lossy(&store.data().stdout).trim_end(), "SyntaxError");
     }
 
     #[test]

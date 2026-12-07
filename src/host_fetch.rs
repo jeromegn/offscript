@@ -802,3 +802,104 @@ pub(crate) struct Probe {
     pub limit: usize,
     pub deny_local: Option<RealmId>,
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::embedding::{deliver_fetch, pull_fetch_upload, FetchReply, FetchUpload};
+
+    fn driver(source: &str) -> (wasmtime::Store<crate::host::Host>, wasmtime::Instance) {
+        use crate::units::{self, testing, Variant};
+        let options = crate::JavascriptOptions { host_fetch: true, ..Default::default() };
+        let linked = testing::linked(Variant::Script, options);
+        let wasm = testing::units(Variant::Script, options, &[source]).remove(0);
+        let module = wasmtime::Module::new(testing::engine(), wasm).unwrap();
+        let mut store = wasmtime::Store::new(testing::engine(), crate::host::Host::default());
+        store.data_mut().fetch_probe = Some(Default::default());
+        let (runtime, unit) = units::instantiate(
+            &mut store,
+            &crate::host::linker(testing::engine()).unwrap(),
+            &linked.module,
+            &module,
+        )
+        .unwrap();
+        unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
+            .unwrap()
+            .call(&mut store, ())
+            .unwrap();
+        (store, runtime)
+    }
+
+    /// Every upload piece size, including 2 bytes (the tagged `null`), must
+    /// report "sent" so the guest waits for the next credit instead of reading
+    /// again with no credit left.
+    #[test]
+    fn streaming_upload_piece_sizes() {
+        let chunks: &[&[u8]] = &[&[1], &[2, 3], &[4, 5, 6], &[7, 8, 9, 10, 11], &[12, 13]];
+        let expected: Vec<u8> = chunks.concat();
+        let list = chunks
+            .iter()
+            .map(|c| format!("{c:?}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        for bytes in [false, true] {
+            for credit in [1usize, 2, 3, 5, 65536] {
+                let source = format!(
+                    r#"
+                    const body=new ReadableStream({{{kind}start(c){{for(const a of [{list}])c.enqueue(new Uint8Array(a));c.close()}}}});
+                    fetch('https://upload.test/stream-upload',{{method:'POST',duplex:'half',body}})
+                      .then(r=>console.log('status',r.status),e=>console.log('error',String(e)));
+                    "#,
+                    kind = if bytes { "type:'bytes'," } else { "" }
+                );
+                let (mut store, runtime) = driver(&source);
+                let drain = runtime
+                    .get_typed_func::<(), ()>(&mut store, "func/fs_promise_drain")
+                    .unwrap();
+                drain.call(&mut store, ()).unwrap();
+                let (_, id, request) =
+                    store.data_mut().fetch_probe.as_mut().unwrap().starts.pop().unwrap();
+                assert!(request.streaming_body && request.body.is_none());
+                let mut received = Vec::new();
+                let mut pieces = Vec::new();
+                loop {
+                    assert!(
+                        pull_fetch_upload(&mut store, id, credit).unwrap(),
+                        "bytes={bytes} credit={credit}: upload ended early"
+                    );
+                    drain.call(&mut store, ()).unwrap_or_else(|e| {
+                        panic!("bytes={bytes} credit={credit}: {e:?}")
+                    });
+                    let uploads = &mut store.data_mut().fetch_probe.as_mut().unwrap().uploads;
+                    assert_eq!(uploads.len(), 1, "bytes={bytes} credit={credit}: one piece per credit");
+                    match uploads.pop().unwrap().2 {
+                        FetchUpload::Chunk(b) => {
+                            assert!(!b.is_empty() && b.len() <= credit);
+                            pieces.push(b.len());
+                            received.extend_from_slice(&b);
+                        }
+                        FetchUpload::End => break,
+                        FetchUpload::Failed => panic!("bytes={bytes} credit={credit}: upload failed"),
+                    }
+                }
+                assert_eq!(received, expected, "bytes={bytes} credit={credit}");
+                if credit == 65536 && !bytes {
+                    assert_eq!(pieces, [1, 2, 3, 5, 2]);
+                }
+                if credit == 2 {
+                    assert!(pieces.iter().all(|&n| n <= 2) && pieces.contains(&2));
+                }
+                let head = crate::embedding::FetchHead {
+                    kind: crate::embedding::FetchKind::Basic,
+                    status: 200,
+                    status_text: String::new(),
+                    url: None,
+                    redirected: false,
+                    headers: vec![],
+                };
+                deliver_fetch(&mut store, id, FetchReply::Complete(head, None)).unwrap();
+                drain.call(&mut store, ()).unwrap();
+                assert_eq!(store.data().stdout, b"status 200\n", "bytes={bytes} credit={credit}");
+            }
+        }
+    }
+}
