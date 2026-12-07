@@ -3446,20 +3446,20 @@ pub fn generate_module() -> WatModule {
             // data properties can skip boxing, but an inherited getter must
             // observe the boxed receiver mandated by the algorithm.
             let tag: anyref = null;
-            let tag_proxy: Nullable<ProxyRecord> = fs_proxy_record(this);
-            // A Proxy's [[Get]] runs its get trap or forwards to its target.
-            if !ref_test!(tag_proxy, null) {
-                tag = fs_proxy_get_with_record(tag_proxy as ProxyRecord, symbol_to_string_tag, this);
-            }
-            let property: Nullable<Property> = null;
-            if ref_test!(tag_proxy, null) { property = get_property_sym(this, symbol_to_string_tag as Symbol); }
-            if !ref_test!(property, null) {
-                let receiver: anyref = this;
-                let value: anyref = (property as Property).value;
-                if !is_object(this) && ref_test!(value, AccessorMethod) {
-                    if !ref_test!((value as AccessorMethod).get, null) { receiver = ToObject(this); }
+            if is_object(this) {
+                // Full [[Get]] for objects: handles Proxy receivers and Proxy
+                // prototypes (e.g. Object.create(proxy) / module namespaces).
+                tag = fs_read_symbol_key(this, symbol_to_string_tag as Symbol);
+            } else {
+                let property: Nullable<Property> = get_property_sym(this, symbol_to_string_tag as Symbol);
+                if !ref_test!(property, null) {
+                    let receiver: anyref = this;
+                    let value: anyref = (property as Property).value;
+                    if ref_test!(value, AccessorMethod) {
+                        if !ref_test!((value as AccessorMethod).get, null) { receiver = ToObject(this); }
+                    }
+                    tag = get_value_of_property(property, receiver);
                 }
-                tag = get_value_of_property(property, receiver);
             }
             if ref_test!(tag, String) || ref_test!(tag, StaticString) { builtin = tag; }
             else {

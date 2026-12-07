@@ -55,3 +55,10 @@ show("ordinary array", () => toString.call([]));
 show("string", () => toString.call("s"));
 show("map direct", () => toString.call(new Map()));
 show("String(proxy)", () => String(new Proxy(tagged, {})));
+show("proto proxy target", () => toString.call(Object.create(new Proxy(tagged, {}))));
+show("proto proxy trap receiver", () => {
+  var child;
+  var p = new Proxy({}, { get(t, k, r) { return k === Symbol.toStringTag ? String(r === child) : undefined; } });
+  child = Object.create(p);
+  return toString.call(child);
+});
