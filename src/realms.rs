@@ -7530,6 +7530,174 @@ mod tests {
     }
 
 
+    // The five lazy Intl members (docs/intl-parts.md) are runtime setup, not
+    // author code: CSP, Trusted Types and a host's dynamic-code policy must
+    // neither block them nor see their private source or capabilities.
+    const INTL_PARTS_PROBE: &str = r#"
+        (function () {
+            function check(ok, label) { if (!ok) throw Error('Intl parts: ' + label); }
+            var d = Object.getOwnPropertyDescriptor(Intl, 'Locale');
+            check(typeof d.value === 'function' && d.writable === !Object.isFrozen(Intl) && !d.enumerable && d.configurable === Object.isExtensible(Intl), 'Locale descriptor ' + [typeof d.value, d.writable, d.enumerable, d.configurable]);
+            check(new Intl.Locale('en-latn-us').toString() === 'en-Latn-US', 'Locale');
+            var segments = 0;
+            for (var it = new Intl.Segmenter('en', { granularity: 'word' }).segment('a b')[Symbol.iterator](); !it.next().done;) segments++;
+            check(segments === 3, 'Segmenter');
+            check(new Intl.DisplayNames('en', { type: 'region' }).of('US') === 'United States', 'DisplayNames');
+            check(new Intl.DurationFormat('en', { style: 'digital' }).format({ hours: 1, minutes: 2, seconds: 3 }) === '1:02:03', 'DurationFormat');
+            check(Intl.supportedValuesOf('calendar').indexOf('gregory') >= 0, 'supportedValuesOf');
+            var members = [Intl.Locale, Intl.Segmenter, Intl.DisplayNames, Intl.DurationFormat, Intl.supportedValuesOf];
+            for (var i = 0; i < members.length; i++) {
+                check(Object.getPrototypeOf(members[i]) === Function.prototype, 'realm Function.prototype ' + i);
+                check(!/context|slotsOf/.test(Function.prototype.toString.call(members[i])), 'native source ' + i);
+            }
+            check(Object.getPrototypeOf(Intl.Locale.prototype) === Object.prototype, 'realm Object.prototype');
+            check(!('partContext' in globalThis) && !('context' in globalThis), 'no leaked context');
+        })();
+    "#;
+
+    // The Script fixture has no page bridge to decode an exception, so
+    // report the probe's outcome on stdout.
+    fn intl_parts_probe_stdout(f: &mut PolicyFixture, variant: crate::units::Variant) {
+        f.store.data_mut().stdout.clear();
+        f.script(&format!("try {{ {INTL_PARTS_PROBE} print('intl ok'); }} catch (e) {{ print('intl ' + e); }}"));
+        let out = String::from_utf8_lossy(&f.store.data().stdout).into_owned();
+        assert_eq!(out, "intl ok\n", "{variant:?}");
+    }
+
+    fn intl_parts_author_gates(f: &mut PolicyFixture, expected: &str) {
+        // The author's own dynamic code stays gated after the parts load.
+        f.store.data_mut().stdout.clear();
+        f.script(&format!(r#"
+            (function () {{
+                function name(f) {{ try {{ f(); return 'ok'; }} catch (e) {{ return e.name; }} }}
+                var gates = [name(function () {{ return eval('1'); }}), name(function () {{ return Function('return 1')(); }}),
+                    name(function () {{ return Intl.Locale.constructor('return 1')(); }})];
+                print('gates ' + gates.join());
+            }})();
+        "#));
+        let out = String::from_utf8_lossy(&f.store.data().stdout).into_owned();
+        assert_eq!(out, format!("gates {expected},{expected},{expected}\n"));
+    }
+
+    #[test]
+    fn intl_parts_load_under_csp_and_trusted_types() {
+        let mut f = PolicyFixture::new();
+        f.gate(false);
+        intl_parts_author_gates(&mut f, "EvalError");
+        f.script(INTL_PARTS_PROBE);
+        intl_parts_author_gates(&mut f, "EvalError");
+        // A child realm whose Trusted Types hooks record every call: reading
+        // the parts must call neither hook nor hand either one Intl's source.
+        let child = wasmtime::Val::AnyRef(crate::embedding::create_realm(&mut f.store, f.runtime, 444).unwrap());
+        let probe = f.get(child, "Object");
+            let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+        f.call("func/bp_install", &[]);
+        f.script(r#"
+            globalThis.ttSeen = [];
+            __offscriptTTInstall(function (x) { ttSeen.push('eval:' + x); return x; },
+                function (args) { ttSeen.push('function:' + Array.prototype.join.call(args, '|')); return args; });
+        "#);
+        f.gate(false);
+        f.script(INTL_PARTS_PROBE);
+        f.script("if (ttSeen.length !== 0) throw Error('Trusted Types hook saw ' + ttSeen.join(';').slice(0, 200));");
+        intl_parts_author_gates(&mut f, "EvalError");
+        f.script(r#"
+            if (ttSeen.length !== 3 || ttSeen[0] !== 'eval:1' || ttSeen[1] !== 'function:return 1' || ttSeen[2] !== 'function:return 1')
+                throw Error('author hooks ' + ttSeen.join(';'));
+            for (var i = 0; i < ttSeen.length; i++) if (/slotsOf|context|createLocale/.test(ttSeen[i])) throw Error('leaked source');
+        "#);
+        f.call("func/fs_realm_restore", &[previous]);
+        // Each realm materializes its own intrinsics.
+        f.expose("frame", child);
+        f.script(r#"
+            (function () {
+                function check(ok, label) { if (!ok) throw Error('Intl realms: ' + label); }
+                var names = ['Locale', 'Segmenter', 'DisplayNames', 'DurationFormat', 'supportedValuesOf'];
+                for (var i = 0; i < names.length; i++) {
+                    check(frame.Intl[names[i]] !== Intl[names[i]], 'distinct ' + names[i]);
+                    check(Object.getPrototypeOf(frame.Intl[names[i]]) === frame.Function.prototype, 'child Function.prototype ' + names[i]);
+                }
+                var locale = new frame.Intl.Locale('en');
+                check(locale instanceof frame.Intl.Locale && !(locale instanceof Intl.Locale), 'instance realm');
+                check(Object.getPrototypeOf(frame.Intl.Locale.prototype) === frame.Object.prototype, 'child Object.prototype');
+                check(Object.getPrototypeOf(frame.Intl.supportedValuesOf('unit')) === frame.Array.prototype, 'child Array');
+                var error; try { frame.Intl.Locale(); } catch (e) { error = e; }
+                check(error instanceof frame.TypeError, 'child TypeError');
+            })();
+        "#);
+        // Cold integrity operations and reflection materialize all members
+        // in a realm that blocks dynamic code.
+        for (id, first) in [(445, "Object.freeze(Intl); if (!Object.isFrozen(Intl)) throw Error('freeze');"),
+                            (446, "Object.seal(Intl); if (!Object.isSealed(Intl)) throw Error('seal');"),
+                            (447, "if (typeof Object.getOwnPropertyDescriptor(Intl, 'DurationFormat').value !== 'function') throw Error('descriptor');")] {
+            let child = wasmtime::Val::AnyRef(crate::embedding::create_realm(&mut f.store, f.runtime, id).unwrap());
+            let probe = f.get(child, "Object");
+            let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+            f.call("func/bp_install", &[]);
+            f.script("globalThis.ttSeen = []; __offscriptTTInstall(function (x) { ttSeen.push(x); return x; }, function (a) { ttSeen.push(a); return a; });");
+            f.gate(false);
+            f.script(first);
+            f.script(INTL_PARTS_PROBE);
+            f.script("if (ttSeen.length !== 0) throw Error('Trusted Types hook called');");
+            intl_parts_author_gates(&mut f, "EvalError");
+            f.call("func/fs_realm_restore", &[previous]);
+        }
+    }
+
+    #[test]
+    fn intl_parts_load_when_host_denies_dynamic_code() {
+        use crate::units::{Variant, testing};
+        use std::sync::{Arc, Mutex};
+        for variant in [Variant::Browser, Variant::Script] {
+            let mut f = if variant == Variant::Browser {
+                let mut f = PolicyFixture::new();
+                f.gate(true);
+                f
+            } else {
+                let options = Default::default();
+                let linked = testing::linked(variant, options);
+                let linker = crate::host::linker(testing::engine()).unwrap();
+                let mut store = wasmtime::Store::new(testing::engine(), crate::host::Host::default());
+                let runtime = linker.instantiate(&mut store, &linked.module).unwrap();
+                crate::dynamic::enable(&mut store, runtime, variant, options).unwrap();
+                runtime.get_typed_func::<(), ()>(&mut store, "func/fs_runtime_start").unwrap().call(&mut store, ()).unwrap();
+                PolicyFixture { store, runtime }
+            };
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let seen = log.clone();
+            f.store.data_mut().compilation_policy = Some(Box::new(move |_, kind| {
+                seen.lock().unwrap().push(kind);
+                kind.is_none()
+            }));
+            // The lazy factories also define their properties with
+            // null-prototype descriptors: poison every descriptor field first.
+            f.script(r#"
+                globalThis.intlPoison = { get: function () { return 1; }, set: function () {}, value: 'poison',
+                    writable: false, enumerable: false, configurable: false };
+                for (var key in intlPoison) {
+                    var descriptor = Object.create(null);
+                    descriptor.value = intlPoison[key]; descriptor.writable = true; descriptor.configurable = true;
+                    Object.defineProperty(Object.prototype, key, descriptor);
+                }
+            "#);
+            intl_parts_probe_stdout(&mut f, variant);
+            f.script("for (var key in intlPoison) delete Object.prototype[key];");
+            assert!(log.lock().unwrap().is_empty(), "{variant:?}: Intl asked the author-code policy: {:?}", log.lock().unwrap());
+            intl_parts_author_gates(&mut f, "TypeError");
+            assert!(log.lock().unwrap().contains(&Some(crate::units::DynamicKind::Function)), "{variant:?}: author Function consults the policy");
+            // A second realm reuses the compiled factories, still ungated. The
+            // fixture's realm helpers use the browser page bridge.
+            if variant != Variant::Browser { continue; }
+            let child = wasmtime::Val::AnyRef(crate::embedding::create_realm(&mut f.store, f.runtime, 555).unwrap());
+            let probe = f.get(child, "Object");
+            let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+            log.lock().unwrap().clear();
+            intl_parts_probe_stdout(&mut f, variant);
+            assert!(log.lock().unwrap().is_empty(), "{variant:?}: child realm asked the policy");
+            f.call("func/fs_realm_restore", &[previous]);
+        }
+    }
+
     fn host_fetch_fixture() -> PolicyFixture {
         let mut f = PolicyFixture::with_options(crate::JavascriptOptions {
             web_abort:Some(true),web_headers:Some(true),web_blob:Some(true),web_form_data:Some(true),

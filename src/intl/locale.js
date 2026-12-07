@@ -23,7 +23,6 @@ var builtin=context[26];
 var constructorFor=context[27];
 var getter=context[28];
 var methods=context[29];
-var defineProperty=context[30];
 var call=context[34];
 var OP_CANONICALIZE=context[35];
 var OP_DEFAULT_LOCALE=context[36];
@@ -33,6 +32,7 @@ var unicodeExtension=context[39];
 var unicodeKeyword=context[40];
 var ToString=context[51];
 var isObject=context[53];
+var createData=context[58];
   function createLocale() {
     var LOCALE = 7;
     function record(value) {
@@ -135,7 +135,7 @@ var isObject=context[53];
     function hours(s){return s[9]===undefined?[info(s,2)]:[s[9]];}
     function numbers(s){return s[12]===undefined?[info(s,3)]:[s[12]];}
     function zones(s){if(s[4]===undefined)return undefined;return arrayFromList(info(s,4));}
-    function textInfo(s){var r={};defineProperty(r,'direction',{value:info(s,5),writable:true,enumerable:true,configurable:true});return r;}
+    function textInfo(s){var r={};createData(r,'direction',info(s,5));return r;}
     function weekInfo(s){var fields=info(s,6);return {firstDay:fields[0],weekend:arrayFromList(fields[1])};}
     methods(prototype,[
       'toString',({toString(){return record(this)[0];}}).toString,

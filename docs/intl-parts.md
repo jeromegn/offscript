@@ -258,12 +258,26 @@ regression poisons that hook and the public split/toUpperCase methods.
 ## Constructor code lifetime
 
 The shared runtime carries only five lazy property descriptors and a loader.
-The five factory bodies live as host-held source, fetched through the existing
-Intl locale-service import and compiled on the first read of each name. The
-loader captures the realm's original Function constructor and private intrinsics;
-replacing public globals does not alter construction. First touch therefore
-includes compilation, and subsequent construction reuses that realm's factory.
-Source does not enter the guest runtime when its API is untouched.
+The five factory bodies live as host-held source and are compiled on the first
+read of each name. The loader asks the host's dynamic compiler for a private
+kind (`intl::PART_KIND`, through `intl_init` kind -6) that carries only the
+part's index; the host compiles its own `part_source(index)` as
+`function (context) { ... }`. It does not use the public Function
+constructor, so the gates for author code do not apply to this runtime setup:
+a browser CSP without `'unsafe-eval'`, Trusted Types hooks (which never see the
+source or the private `context`) and `Host::allow_dynamic`. No guest string can
+reach the compiler through that kind, and author `eval`/`Function` remain
+gated. The loader captures private intrinsics; replacing public globals does
+not alter construction. First touch therefore includes compilation; later
+realms reuse the linked unit and get their own realm's factory. Source does not
+enter the guest runtime when its API is untouched. A shared runtime always has
+the compiler: script units cannot be linked without `dynamic::enable`.
+
+Intl's internal property creation (CreateDataPropertyOrThrow,
+CreateArrayFromList and the built-ins' DefinePropertyOrThrow) uses
+`__proto__: null` descriptor literals (`createData`, `define`, `getter`), so fields a
+program adds to `Object.prototype` (`get`, `set`, `value`, ...) cannot change
+or break it. Options bags are still read with ordinary property lookup.
 
 Whole-module compilation, which has no dynamic compiler, includes those same
 factory bodies as static lazy factories only when the module can reach Intl.

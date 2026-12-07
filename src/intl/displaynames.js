@@ -22,13 +22,13 @@ var ObjectCtor=context[25];
 var builtin=context[26];
 var constructorFor=context[27];
 var methods=context[29];
-var defineProperty=context[30];
 var call=context[34];
 var OP_CANONICALIZE=context[35];
 var ToString=context[51];
 var isObject=context[53];
 var indexIn=context[56];
 var GetOptionsObject=context[57];
+var createData=context[58];
   function createDisplayNames() {
     var KIND=8,types=['language','region','script','currency','calendar','dateTimeField'],styles=['long','short','narrow'],nextId=1;
     var prototype=create(ObjectCtor.prototype);
@@ -59,7 +59,7 @@ var GetOptionsObject=context[57];
     methods(DisplayNames,['supportedLocalesOf',({supportedLocalesOf(locales){return SupportedLocales(CanonicalizeLocaleList(locales),arguments[1]);}}).supportedLocalesOf]);
     methods(prototype,[
       'of',({of(code){var s=record(this);code=canonical(s[2],ToString(code));var result=call(600,s[1],s[6],indexIn(types,s[2]),indexIn(styles,s[3]),s[5]==='standard'?1:0,s[4]==='none'?1:0,code);return result===undefined&&s[4]==='code'?code:result;}}).of,
-      'resolvedOptions',({resolvedOptions(){var s=record(this),result={locale:s[0],style:s[3],type:s[2],fallback:s[4]};if(s[2]==='language')defineProperty(result,'languageDisplay',{value:s[5],writable:true,enumerable:true,configurable:true});return result;}}).resolvedOptions
+      'resolvedOptions',({resolvedOptions(){var s=record(this),result={locale:s[0],style:s[3],type:s[2],fallback:s[4]};if(s[2]==='language')createData(result,'languageDisplay',s[5]);return result;}}).resolvedOptions
     ]);
     return DisplayNames;
   }

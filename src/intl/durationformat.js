@@ -18,7 +18,6 @@ var ObjectCtor=context[25];
 var builtin=context[26];
 var constructorFor=context[27];
 var methods=context[29];
-var defineProperty=context[30];
 var floor=context[33];
 var call=context[34];
 var numberToDecimal=context[41];
@@ -35,6 +34,7 @@ var ToString=context[51];
 var ToNumber=context[52];
 var isObject=context[53];
 var GetOptionsObject=context[57];
+var createData=context[58];
   function createDurationFormat() {
     var KIND=12,names=['years','months','weeks','days','hours','minutes','seconds','milliseconds','microseconds','nanoseconds'];
     var units=['year','month','week','day','hour','minute','second','millisecond','microsecond','nanosecond'];
@@ -84,7 +84,8 @@ var GetOptionsObject=context[57];
         var i=order[j],value=input[names[i]];if(value===undefined)continue;seen=true;value=ToNumber(value);
         if(value!==value||value===Infinity||value===-Infinity||floor(value)!==value)throw new RangeErrorCtor('Duration fields must be finite integers');
         var current=value<0?-1:value>0?1:0;if(current!==0){if(sign!==0&&sign!==current)mixed=true;sign=current;}
-        values[i]=value<0?-value:value;
+        // Magnitudes only: the sign is kept apart, and -0 (not < 0) becomes +0.
+        values[i]=value<0?-value:value+0;
       }
       if(!seen)throw new TypeErrorCtor('Duration has no supported fields');
       if(mixed)throw new RangeErrorCtor('Mixed duration signs');
@@ -123,7 +124,7 @@ var GetOptionsObject=context[57];
       var decimal=(negative?'-':'')+a[0],nf=formatter(s,i,a[3]);
       if(!parts)return FormatNumeric(nf,decimal);
       var result=partsArray(numberCall(OP_NF_FORMAT_PARTS,nf,decimal));
-      for(var j=0;j<result.length;j++)defineProperty(result[j],'unit',{value:units[i],writable:true,enumerable:true,configurable:true});return result;
+      for(var j=0;j<result.length;j++)createData(result[j],'unit',units[i]);return result;
     }
     function literal(text){return {type:'literal',value:text};}
     function partition(s,input,parts){
@@ -166,8 +167,8 @@ var GetOptionsObject=context[57];
       'format',({format(input){return partition(record(this),input,false);}}).format,
       'formatToParts',({formatToParts(input){return partition(record(this),input,true);}}).formatToParts,
       'resolvedOptions',({resolvedOptions(){var s=record(this),result={locale:s[0],numberingSystem:s[2],style:s[3]};
-        for(var i=0;i<names.length;i++){defineProperty(result,names[i],{value:s[4][i]==='fractional'?'numeric':s[4][i],writable:true,enumerable:true,configurable:true});defineProperty(result,names[i]+'Display',{value:s[5][i],writable:true,enumerable:true,configurable:true});}
-        if(s[6]!==undefined)defineProperty(result,'fractionalDigits',{value:s[6],writable:true,enumerable:true,configurable:true});return result;
+        for(var i=0;i<names.length;i++){createData(result,names[i],s[4][i]==='fractional'?'numeric':s[4][i]);createData(result,names[i]+'Display',s[5][i]);}
+        if(s[6]!==undefined)createData(result,'fractionalDigits',s[6]);return result;
       }}).resolvedOptions
     ]);
     return DurationFormat;

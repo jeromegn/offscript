@@ -50,8 +50,13 @@ pub(crate) fn is_source(source: &str) -> bool {
         })
 }
 
+/// The private dynamic-compiler kind that compiles `part_source(at)` as a
+/// `function (context) { ... }` (src/dynamic.rs). The guest passes only the
+/// index; it cannot supply source through this kind.
+pub(crate) const PART_KIND: i32 = -4;
+
 /// Read only the requested factory; unused constructor source stays host-held.
-fn part_source(index: usize) -> Option<&'static str> {
+pub(crate) fn part_source(index: usize) -> Option<&'static str> {
     [
         include_str!("intl/locale.js"),
         include_str!("intl/supportedvaluesof.js"),
@@ -468,6 +473,11 @@ fn natives(m: &mut tarnik_ast::WatModule) -> Result<()> {
     let initializer = format!(
         r#"local.get $arguments i32.const 1 call $get_arguments_element call $ToNumber struct.get $Number $value i32.trunc_sat_f64_s local.set $kind
             local.get $kind i32.const -3 i32.eq if global.get $global_iterator_prototype return end
+            local.get $kind i32.const -6 i32.eq
+            if
+              local.get $arguments i32.const 2 call $get_arguments_element call $ToNumber struct.get $Number $value i32.trunc_sat_f64_s
+              call $fs_intl_part return
+            end
             local.get $arguments i32.const 0 call $get_arguments_element local.set $value
             local.get $kind i32.const -5 i32.eq
             if
@@ -516,6 +526,11 @@ fn natives(m: &mut tarnik_ast::WatModule) -> Result<()> {
             local.get $arguments i32.const 2 call $get_arguments_element i64.const 0
             struct.new $IntlState struct.set $Object $value local.get $value"#
     );
+    // intl_init(_, -6, index): the shared runtime's factory for a lazy Intl
+    // constructor, compiled from host-held source. dynamic::install replaces
+    // this body in runtimes with a compiler; whole modules carry the factories
+    // statically and never reach it.
+    crate::ecmascript::raw(m, "fs_intl_part", &[("$index", T::I32)], Some(T::Anyref), &[], "ref.null any");
     let natives: [(&str, &str); 5] = [
         // intl_init(object, kind, slots): give a new object its slots.
         ("intl_init", &initializer),
@@ -709,9 +724,10 @@ pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker
         |mut caller: Caller<'_, T>, op: i32, input: i32, length: i32, out: i32, capacity: i32| -> wasmtime::Result<i32> {
             let memory = memory(&mut caller)?;
             let input = read_string(&mut caller, memory, input, length)?;
-            let result = if op == 12 {
-                input.parse::<usize>().ok().and_then(part_source).map(Cow::Borrowed)
-            } else {
+            // Op 12 once returned a lazy constructor's source to the guest.
+            // The host now compiles that source itself (PART_KIND), so no
+            // guest call can read it.
+            let result = {
                 let result = match op {
                     0 => offscript_intl_host::canonicalize(&input),
                     1 => Some(offscript_intl_host::default_locale().to_string()),
@@ -730,7 +746,7 @@ pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker
                     11 => Some(offscript_intl_host::segmenter_dictionaries().to_string()),
                     _ => None,
                 };
-                result.map(Cow::Owned)
+                result
             };
             let Some(result) = result else { return Ok(-1) };
             if result.len() <= capacity.max(0) as usize {

@@ -1,0 +1,42 @@
+getCanonicalLocales [0:wec="en-US",1:wec="de-DE",length:w--=2]
+NumberFormat.format "1,234.56"
+NumberFormat.formatToParts [0:wec={type:wec="minusSign",value:wec="-"},1:wec={type:wec="currency",value:wec="€"},2:wec={type:wec="integer",value:wec="1"},3:wec={type:wec="group",value:wec=","},4:wec={type:wec="integer",value:wec="234"},5:wec={type:wec="decimal",value:wec="."},6:wec={type:wec="fraction",value:wec="50"},length:w--=7]
+NumberFormat.formatRange "€1.00 – €5.00"
+NumberFormat.formatRangeToParts [0:wec={type:wec="currency",value:wec="€",source:wec="startRange"},1:wec={type:wec="integer",value:wec="1",source:wec="startRange"},2:wec={type:wec="decimal",value:wec=".",source:wec="startRange"},3:wec={type:wec="fraction",value:wec="00",source:wec="startRange"},4:wec={type:wec="literal",value:wec=" – ",source:wec="shared"},5:wec={type:wec="currency",value:wec="€",source:wec="endRange"},6:wec={type:wec="integer",value:wec="5",source:wec="endRange"},7:wec={type:wec="decimal",value:wec=".",source:wec="endRange"},8:wec={type:wec="fraction",value:wec="00",source:wec="endRange"},length:w--=9]
+NumberFormat.resolvedOptions {locale:wec="en-US",numberingSystem:wec="latn",style:wec="currency",currency:wec="EUR",currencyDisplay:wec="symbol",currencySign:wec="standard",minimumIntegerDigits:wec=1,minimumFractionDigits:wec=2,maximumFractionDigits:wec=2,useGrouping:wec="auto",notation:wec="standard",signDisplay:wec="auto",roundingIncrement:wec=1,roundingMode:wec="halfExpand",roundingPriority:wec="auto",trailingZeroDisplay:wec="auto"}
+NumberFormat.supportedLocalesOf [0:wec="en-US",1:wec="de",length:w--=2]
+Number.toLocaleString "1.234,5"
+BigInt.toLocaleString "12,345"
+DateTimeFormat.format "Jan 1, 1970, 12:00 AM"
+DateTimeFormat.formatToParts [0:wec={type:wec="month",value:wec="Jan"},1:wec={type:wec="literal",value:wec=" "},2:wec={type:wec="day",value:wec="1"},3:wec={type:wec="literal",value:wec=", "},4:wec={type:wec="year",value:wec="1970"},5:wec={type:wec="literal",value:wec=", "},6:wec={type:wec="hour",value:wec="12"},7:wec={type:wec="literal",value:wec=":"},8:wec={type:wec="minute",value:wec="00"},9:wec={type:wec="literal",value:wec=" "},10:wec={type:wec="dayPeriod",value:wec="AM"},length:w--=11]
+DateTimeFormat.formatRange "Jan 1, 1970, 12:00 AM – Jan 2, 1970, 12:00 AM"
+DateTimeFormat.formatRangeToParts 23
+DateTimeFormat.resolvedOptions {locale:wec="en-US",calendar:wec="gregory",numberingSystem:wec="latn",timeZone:wec="UTC",hourCycle:wec="h12",hour12:wec=true,dateStyle:wec="medium",timeStyle:wec="short"}
+Date.toLocaleString "1/1/1970, 12:00:00 AM"
+Collator.compare [0:wec=0,1:wec=-1,length:w--=2]
+Collator.resolvedOptions {locale:wec="de",usage:wec="sort",sensitivity:wec="base",ignorePunctuation:wec=false,collation:wec="default",numeric:wec=false,caseFirst:wec="false"}
+PluralRules.select [0:wec="one",1:wec="two",2:wec="few",3:wec="other",length:w--=4]
+PluralRules.selectRange "other"
+PluralRules.resolvedOptions {locale:wec="en-US",type:wec="ordinal",notation:wec="standard",minimumIntegerDigits:wec=1,minimumFractionDigits:wec=0,maximumFractionDigits:wec=3,pluralCategories:wec=[0:wec="one",1:wec="two",2:wec="few",3:wec="other",length:w--=4],roundingIncrement:wec=1,roundingMode:wec="halfExpand",roundingPriority:wec="auto",trailingZeroDisplay:wec="auto"}
+ListFormat.format "a, b, or c"
+ListFormat.formatToParts [0:wec={type:wec="element",value:wec="a"},1:wec={type:wec="literal",value:wec=" or "},2:wec={type:wec="element",value:wec="b"},length:w--=3]
+ListFormat.resolvedOptions {locale:wec="en",type:wec="disjunction",style:wec="long"}
+RelativeTimeFormat.format [0:wec="yesterday",1:wec="in 3 hours",length:w--=2]
+RelativeTimeFormat.formatToParts [0:wec={type:wec="literal",value:wec="in "},1:wec={type:wec="integer",value:wec="100",unit:wec="day"},2:wec={type:wec="literal",value:wec=" days"},length:w--=3]
+RelativeTimeFormat.resolvedOptions {locale:wec="en",style:wec="long",numeric:wec="auto",numberingSystem:wec="latn"}
+Locale [0:wec="en-Latn-US-u-ca-gregory-hc-h12",1:wec="en-Latn-US",2:wec="gregory",3:wec="h12",4:wec="en-Latn-US-u-ca-gregory-hc-h12",5:wec="en",length:w--=6]
+Locale.getTextInfo {direction:wec="rtl"}
+Locale.getWeekInfo 7
+Locale.getCalendars [0:wec="gregory",1:wec="japanese",length:w--=2]
+Segmenter.segment [0:wec={segment:wec="Hi",index:wec=0,input:wec="Hi, you",isWordLike:wec=true},1:wec={segment:wec=",",index:wec=2,input:wec="Hi, you",isWordLike:wec=false},2:wec={segment:wec=" ",index:wec=3,input:wec="Hi, you",isWordLike:wec=false},3:wec={segment:wec="you",index:wec=4,input:wec="Hi, you",isWordLike:wec=true},length:w--=4]
+Segmenter.containing {segment:wec="you",index:wec=4,input:wec="Hi, you",isWordLike:wec=true}
+Segmenter.resolvedOptions {locale:wec="en",granularity:wec="word"}
+DisplayNames.of [0:wec="French (Canada)",1:wec="Germany",length:w--=2]
+DisplayNames.resolvedOptions {locale:wec="en",style:wec="long",type:wec="language",fallback:wec="code",languageDisplay:wec="standard"}
+DurationFormat.format "1 hr, 2 min, 3 sec"
+DurationFormat.formatToParts [0:wec={type:wec="integer",value:wec="1",unit:wec="hour"},1:wec={type:wec="literal",value:wec=" ",unit:wec="hour"},2:wec={type:wec="unit",value:wec="hr",unit:wec="hour"},3:wec={type:wec="literal",value:wec=", "},4:wec={type:wec="integer",value:wec="2",unit:wec="minute"},5:wec={type:wec="literal",value:wec=" ",unit:wec="minute"},6:wec={type:wec="unit",value:wec="min",unit:wec="minute"},length:w--=7]
+DurationFormat.digital [0:wec={type:wec="integer",value:wec="0",unit:wec="hour"},1:wec={type:wec="literal",value:wec=":"},2:wec={type:wec="integer",value:wec="01",unit:wec="minute"},3:wec={type:wec="literal",value:wec=":"},4:wec={type:wec="integer",value:wec="02",unit:wec="second"},5:wec={type:wec="decimal",value:wec=".",unit:wec="second"},6:wec={type:wec="fraction",value:wec="34",unit:wec="second"},length:w--=7]
+DurationFormat.resolvedOptions {locale:wec="en",numberingSystem:wec="latn",style:wec="short",years:wec="short",yearsDisplay:wec="auto",months:wec="short",monthsDisplay:wec="auto",weeks:wec="short",weeksDisplay:wec="auto",days:wec="short",daysDisplay:wec="auto",hours:wec="short",hoursDisplay:wec="auto",minutes:wec="short",minutesDisplay:wec="auto",seconds:wec="short",secondsDisplay:wec="auto",milliseconds:wec="short",millisecondsDisplay:wec="auto",microseconds:wec="short",microsecondsDisplay:wec="auto",nanoseconds:wec="short",nanosecondsDisplay:wec="auto"}
+supportedValuesOf [0:wec="buddhist",1:wec="chinese",2:wec="coptic",length:w--=3]
+Intl [0:wec="function",1:wec="[object Intl]",2:wec=0,length:w--=3]
+no differences

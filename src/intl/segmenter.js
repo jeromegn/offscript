@@ -24,6 +24,8 @@ var ToNumber=context[52];
 var isObject=context[53];
 var indexIn=context[56];
 var GetOptionsObject=context[57];
+var createData=context[58];
+var define=context[59];
   function createSegmenter() {
     var KIND=9,SEGMENTS=10,ITERATOR=11,granularities=['grapheme','word','sentence'],nextId=1;
     var prototype=create(ObjectCtor.prototype),segmentsPrototype=create(ObjectCtor.prototype),iteratorPrototype=create(init(undefined,-3));
@@ -42,7 +44,7 @@ var GetOptionsObject=context[57];
       var a=text===''?[]:invoke(stringSplit,text,',');for(var i=0;i<a.length;i++)a[i]=+a[i];s[2]=a;return a;
     }
     function data(s,a,i){var start=i===0?0:a[i-2],result={segment:invoke(stringSlice,s[1],start,a[i]),index:start,input:s[1]};
-      if(s[0][2]==='word')defineProperty(result,'isWordLike',{value:a[i+1]!==0,writable:true,enumerable:true,configurable:true});return result;
+      if(s[0][2]==='word')createData(result,'isWordLike',a[i+1]!==0);return result;
     }
     methods(Segmenter,['supportedLocalesOf',({supportedLocalesOf(locales){return SupportedLocales(CanonicalizeLocaleList(locales),arguments[1]);}}).supportedLocalesOf]);
     methods(prototype,[
@@ -54,11 +56,11 @@ var GetOptionsObject=context[57];
       var a=boundaries(s),lo=0,hi=a.length/2;while(lo<hi){var mid=floor((lo+hi)/2);if(a[mid*2]<=index)lo=mid+1;else hi=mid;}
       return data(s,a,lo*2);
     }}).containing]);
-    defineProperty(segmentsPrototype,iteratorSymbol,{value:builtin(function(){var s=record(this,SEGMENTS);return init(create(iteratorPrototype),ITERATOR,[s,0]);},'[Symbol.iterator]'),writable:true,enumerable:false,configurable:true});
+    define(segmentsPrototype,iteratorSymbol,builtin(function(){var s=record(this,SEGMENTS);return init(create(iteratorPrototype),ITERATOR,[s,0]);},'[Symbol.iterator]'));
     methods(iteratorPrototype,['next',({next(){var state=record(this,ITERATOR),s=state[0];if(s===undefined)return {value:undefined,done:true};var a=boundaries(s),i=state[1];
       if(i>=a.length){state[0]=undefined;return {value:undefined,done:true};}state[1]=i+2;return {value:data(s,a,i),done:false};
     }}).next]);
-    defineProperty(iteratorPrototype,toStringTag,{value:'Segmenter String Iterator',writable:false,enumerable:false,configurable:true});
+    defineProperty(iteratorPrototype,toStringTag,{__proto__:null,value:'Segmenter String Iterator',writable:false,enumerable:false,configurable:true});
     return Segmenter;
   }
 

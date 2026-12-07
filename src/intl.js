@@ -17,7 +17,7 @@
 // This prelude must not name RegExp's entry points or use a regular
 // expression literal (src/feature_use.rs checks the preludes).
 (function (es, ObjectCtor, SymbolCtor, NumberPrototype, BigIntPrototype, TypeErrorCtor, RangeErrorCtor,
-  StringPrototype, MathObject, FunctionPrototype, DatePrototype, DateNow, BigIntCtor) {
+  StringPrototype, MathObject, DatePrototype, DateNow, BigIntCtor) {
   'use strict';
   var call = es.intl_call;
   var builtin = es.intl_builtin;
@@ -46,7 +46,7 @@
     for(var i=0;i<splitSeparators.length;i+=2)if(splitSeparators[i]===separator){wrapper=splitSeparators[i+1];break;}
     if(wrapper===undefined){
       wrapper=create(null);
-      defineProperty(wrapper,'toString',{value:function(){return separator;}});
+      defineProperty(wrapper,'toString',{__proto__:null,value:function(){return separator;}});
       if(splitSeparators.length<16){append(splitSeparators,separator);append(splitSeparators,wrapper);}
     }
     return invoke(nativeSplit,this,wrapper);
@@ -54,7 +54,6 @@
   var numberValueOf = NumberPrototype.valueOf;
   var bigintValueOf = BigIntPrototype.valueOf;
   var objectIs = ObjectCtor.is;
-  var FunctionCtor = FunctionPrototype.constructor;
   var dateValueOf = DatePrototype.valueOf;
   var getTime = DatePrototype.getTime;
 
@@ -122,10 +121,19 @@
     return length > 9007199254740991 ? 9007199254740991 : length;
   }
 
+  // Internal property creation (CreateDataPropertyOrThrow, CreateArrayFromList
+  // and the built-ins' DefinePropertyOrThrow) must not read descriptor fields a
+  // program added to Object.prototype, so every internal descriptor has a null
+  // prototype. A `__proto__: null` literal also takes the engine's cheapest
+  // descriptor path: it needs no prototype-chain lookups for absent fields.
+  function createData(target, key, value) {
+    defineProperty(target, key, { __proto__: null, value: value, writable: true, enumerable: true, configurable: true });
+  }
+
   // Internal lists are filled by definition, never [[Set]], so setters on
   // Object.prototype or Array.prototype cannot observe them.
   function append(list, value) {
-    defineProperty(list, list.length, { value: value, writable: true, enumerable: true, configurable: true });
+    createData(list, list.length, value);
   }
 
   function includes(list, value) {
@@ -371,7 +379,7 @@
   // ==== Defining built-ins ====
 
   function define(target, name, value) {
-    defineProperty(target, name, { value: value, writable: true, enumerable: false, configurable: true });
+    defineProperty(target, name, { __proto__: null, value: value, writable: true, enumerable: false, configurable: true });
   }
 
   function methods(target, list) {
@@ -381,7 +389,7 @@
   }
 
   function getter(target, name, fn) {
-    defineProperty(target, name, { get: builtin(fn, `get ${name}`), enumerable: false, configurable: true });
+    defineProperty(target, name, { __proto__: null, get: builtin(fn, `get ${name}`), enumerable: false, configurable: true });
   }
 
   function constructorFor(fn, prototype, tag, length) {
@@ -759,12 +767,12 @@
     for (var i = 0; i < records.length; i++) {
       var record = invoke(stringSplit, records[i], '\x1f');
       var part = {};
-      defineProperty(part, 'type', { value: record[0], writable: true, enumerable: true, configurable: true });
-      defineProperty(part, 'value', { value: record[1], writable: true, enumerable: true, configurable: true });
+      createData(part, 'type', record[0]);
+      createData(part, 'value', record[1]);
       if (record.length > 2) {
-        defineProperty(part, 'source', { value: record[2], writable: true, enumerable: true, configurable: true });
+        createData(part, 'source', record[2]);
       }
-      defineProperty(result, i, { value: part, writable: true, enumerable: true, configurable: true });
+      createData(result, i, part);
     }
     return result;
   }
@@ -832,7 +840,7 @@
       var result = {};
       var add = function (name, value) {
         if (value !== undefined) {
-          defineProperty(result, name, { value: value, writable: true, enumerable: true, configurable: true });
+          createData(result, name, value);
         }
       };
       add('locale', s[S_LOCALE]);
@@ -917,7 +925,7 @@
       var result = {};
       var add = function (name, value) {
         if (value !== undefined) {
-          defineProperty(result, name, { value: value, writable: true, enumerable: true, configurable: true });
+          createData(result, name, value);
         }
       };
       add('locale', s[S_LOCALE]);
@@ -1032,7 +1040,7 @@
     var result = {};
     var add = function (name, value) {
       if (value !== undefined) {
-        defineProperty(result, name, { value: value, writable: true, enumerable: true, configurable: true });
+        createData(result, name, value);
       }
     };
     add('locale', c[C_LOCALE]);
@@ -1158,9 +1166,9 @@
       var count = 0;
       var add = function (type, value) {
         var part = {};
-        defineProperty(part, 'type', { value: type, writable: true, enumerable: true, configurable: true });
-        defineProperty(part, 'value', { value: value, writable: true, enumerable: true, configurable: true });
-        defineProperty(result, count++, { value: part, writable: true, enumerable: true, configurable: true });
+        createData(part, 'type', type);
+        createData(part, 'value', value);
+        createData(result, count++, part);
       };
       for (var i = 0; i <= strings.length; i++) {
         if (literals[i] !== '') add('literal', literals[i]);
@@ -1171,9 +1179,9 @@
     'resolvedOptions', ({ resolvedOptions() {
       var l = listFormatSlots(this, 'resolvedOptions');
       var result = {};
-      defineProperty(result, 'locale', { value: l[L_LOCALE], writable: true, enumerable: true, configurable: true });
-      defineProperty(result, 'type', { value: l[L_TYPE], writable: true, enumerable: true, configurable: true });
-      defineProperty(result, 'style', { value: l[L_STYLE], writable: true, enumerable: true, configurable: true });
+      createData(result, 'locale', l[L_LOCALE]);
+      createData(result, 'type', l[L_TYPE]);
+      createData(result, 'style', l[L_STYLE]);
       return result;
     } }).resolvedOptions,
   ]);
@@ -1255,12 +1263,12 @@
 
   function relativeDataPart(result, count, type, value, unit) {
     var part = {};
-    defineProperty(part, 'type', { value: type, writable: true, enumerable: true, configurable: true });
-    defineProperty(part, 'value', { value: value, writable: true, enumerable: true, configurable: true });
+    createData(part, 'type', type);
+    createData(part, 'value', value);
     if (unit !== undefined) {
-      defineProperty(part, 'unit', { value: unit, writable: true, enumerable: true, configurable: true });
+      createData(part, 'unit', unit);
     }
-    defineProperty(result, count, { value: part, writable: true, enumerable: true, configurable: true });
+    createData(result, count, part);
   }
 
   methods(RelativeTimeFormatPrototype, [
@@ -1296,11 +1304,10 @@
     'resolvedOptions', ({ resolvedOptions() {
       var r = relativeTimeFormatSlots(this, 'resolvedOptions');
       var result = {};
-      defineProperty(result, 'locale', { value: r[R_LOCALE], writable: true, enumerable: true, configurable: true });
-      defineProperty(result, 'style', { value: r[R_STYLE], writable: true, enumerable: true, configurable: true });
-      defineProperty(result, 'numeric', { value: r[R_NUMERIC], writable: true, enumerable: true, configurable: true });
-      defineProperty(result, 'numberingSystem',
-        { value: r[R_NUMBERING_SYSTEM], writable: true, enumerable: true, configurable: true });
+      createData(result, 'locale', r[R_LOCALE]);
+      createData(result, 'style', r[R_STYLE]);
+      createData(result, 'numeric', r[R_NUMERIC]);
+      createData(result, 'numberingSystem', r[R_NUMBERING_SYSTEM]);
       return result;
     } }).resolvedOptions,
   ]);
@@ -1621,7 +1628,7 @@
       var add = function (encoded, source) {
         var parts = partsArray(encoded);
         for (var i = 0; i < parts.length; i++) {
-          defineProperty(parts[i], 'source', { value: source, writable: true, enumerable: true, configurable: true });
+          createData(parts[i], 'source', source);
           append(result, parts[i]);
         }
       };
@@ -1639,7 +1646,7 @@
       var result = {};
       var add = function (name, value) {
         if (value !== undefined) {
-          defineProperty(result, name, { value: value, writable: true, enumerable: true, configurable: true });
+          createData(result, name, value);
         }
       };
       add('locale', d[D_LOCALE]);
@@ -1714,11 +1721,12 @@
         OP_CANONICALIZE,OP_DEFAULT_LOCALE,OP_BEST_AVAILABLE,removeUnicodeExtension,unicodeExtension,unicodeKeyword,numberToDecimal,
         NumberFormatPrototype,InitializeNumberFormat,NUMBER_FORMAT,FormatNumeric,numberCall,OP_NF_FORMAT_PARTS,partsArray,
         listLiterals,BigIntCtor,ToString,ToNumber,isObject,CALENDARS,SANCTIONED_UNITS,
-        indexIn,GetOptionsObject
+        indexIn,GetOptionsObject,createData,define
       ];
-      var source=call(21,''+index);
-      var maker=invoke(FunctionCtor,undefined,'context',source);
-      value=invoke(maker,undefined,partContext);
+      // The host compiles its own source for this index (intl_init kind -6),
+      // not the public Function constructor: CSP, Trusted Types and the
+      // host's dynamic-code policy govern author code, not runtime setup.
+      value=invoke(init(undefined,-6,index),undefined,partContext);
     }
     init(Intl,-2,name,value);return value;
   }
@@ -1729,7 +1737,7 @@
   define(Intl, 'Collator', Collator);
   define(Intl, 'ListFormat', ListFormat);
   define(Intl, 'RelativeTimeFormat', RelativeTimeFormat);
-  defineProperty(Intl, toStringTag, { value: 'Intl', writable: false, enumerable: false, configurable: true });
+  defineProperty(Intl, toStringTag, { __proto__: null, value: 'Intl', writable: false, enumerable: false, configurable: true });
   es.intl_install(Intl);
 })(__es, Object, Symbol, Number.prototype, BigInt.prototype, TypeError, RangeError,
-  String.prototype, Math, Function.prototype, Date.prototype, Date.now, BigInt);
+  String.prototype, Math, Date.prototype, Date.now, BigInt);

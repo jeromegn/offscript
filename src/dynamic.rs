@@ -322,6 +322,26 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
              local.get $result"
         ),
     );
+    // A lazy Intl constructor's factory (src/intl.rs, docs/intl-parts.md):
+    // the host compiles its own source for the index, bypassing the public
+    // Function constructor and so the author-code gates it carries.
+    if let Some(function) = module.get_function_mut("fs_intl_part") {
+        function.add_local_exact("$entry", T::Ref("func".into(), tarnik_ast::Nullable::True));
+        function.add_local_exact("$strict", T::I32);
+        function.add_local_exact("$result", T::Anyref);
+        function.set_body(vec![W::Identifier(crate::allocator::flat_body(&format!(
+            "global.get $fs_dynamic_compiler ref.is_null if {unavailable} end
+             i32.const {} local.get $index i32.const 0 i32.const 0
+             global.get $fs_dynamic_compiler ref.cast (ref $fs_dynamic_compile_type)
+             call_ref $fs_dynamic_compile_type local.tee $entry ref.is_null if {unsupported} end
+             global.get $global_strict_mode local.set $strict
+             local.get $entry ref.cast (ref $fs_dynamic_entry_type) call_ref $fs_dynamic_entry_type
+             local.set $result
+             local.get $strict global.set $global_strict_mode
+             local.get $result",
+            crate::intl::PART_KIND
+        )))]);
+    }
     let (type_error, _) = module.add_data(utf16("TypeError"));
     crate::ecmascript::raw(
         module,
@@ -2544,25 +2564,46 @@ fn compile<T: crate::embedding::Host>(
     if installed != 0 && background::tier_stats() {
         eprintln!("offscript-tier-poll: {}", serde_json::json!({"kind":kind, "at":at, "installed":installed}));
     }
+    // An Intl constructor factory (docs/intl-parts.md): `at` selects one of
+    // the host-held sources, so no guest string reaches the compiler on this
+    // path. It is runtime initialization, not author code: the host's
+    // dynamic-code policy, CSP and Trusted Types gate only the latter.
+    let intl_part = if kind == crate::intl::PART_KIND {
+        Some(crate::intl::part_source(at as usize).ok_or(Failure::Report(UNSUPPORTED))?)
+    } else {
+        None
+    };
     let kind_and_flags = kind;
-    let flags = kind >> 8;
-    if kind & 0xff == crate::lazy::LAZY_KIND {
+    let flags = if intl_part.is_some() { 0 } else { kind >> 8 };
+    if intl_part.is_none() && kind & 0xff == crate::lazy::LAZY_KIND {
         if flags & 1 != 0 { return emit_tier0(caller, runtime, at as u32, parameters as u32); }
         return compile_lazy(caller, runtime, variant, options, at as u32, flags & crate::lazy::LAZY_DEMAND != 0);
     }
-    let kind = DynamicKind::from_i32(kind & 0xff).context("dynamic kind")?;
+    let kind = if intl_part.is_some() {
+        DynamicKind::Function
+    } else {
+        DynamicKind::from_i32(kind & 0xff).context("dynamic kind")?
+    };
     let realm_global = runtime_global(caller, runtime, RuntimeGlobal::Realm)?;
     let first = runtime_global(caller, runtime, RuntimeGlobal::FirstRealmHostId)?;
     let realm = crate::embedding::realm_id_from_globals(caller, realm_global, first)?;
-    if !caller.data().allow_dynamic(realm, kind) {
+    if intl_part.is_none() && !caller.data().allow_dynamic(realm, kind) {
         if kind == DynamicKind::ModuleLoad { return module_failure_entry(caller, runtime, "Module loading denied by host policy"); }
         return Err(Failure::Report(UNSUPPORTED));
     }
     let memory = runtime
         .get_cached_memory(&mut *caller, export_key!("memory"))
         .context("runtime memory")?;
+    let (key, parameters, body) = if let Some(source) = intl_part {
+        let key = source_digest(kind_and_flags, &[], &(at as u32).to_le_bytes());
+        let state = caller.data().offscript().dynamic.as_ref().unwrap();
+        if let Some(linked) = state.linked.get(&key).copied() {
+            return if linked.root == 0 { Ok(linked.entry) } else { root_entry(caller, linked.root) };
+        }
+        (Some(key), Some("context".to_owned()), Some(source.to_owned()))
+    } else {
     let (at, parameters, body) = (at as usize, parameters as usize, body as usize);
-    let (key, parameters, body) = {
+    {
         let data = memory.data(&*caller);
         let parameters = data.get(at..at + parameters * 2).context("source out of bounds")?;
         let body = data.get(at + parameters.len()..at + parameters.len() + body * 2).context("source out of bounds")?;
@@ -2601,6 +2642,7 @@ fn compile<T: crate::embedding::Host>(
             }
         }
         (key, utf16_string(parameters), utf16_string(body))
+    }
     };
     let (Some(parameters), Some(body)) = (parameters, body)
     else {
