@@ -3446,7 +3446,13 @@ pub fn generate_module() -> WatModule {
             // data properties can skip boxing, but an inherited getter must
             // observe the boxed receiver mandated by the algorithm.
             let tag: anyref = null;
-            let property: Nullable<Property> = get_property_sym(this, symbol_to_string_tag as Symbol);
+            let tag_proxy: Nullable<ProxyRecord> = fs_proxy_record(this);
+            // A Proxy's [[Get]] runs its get trap or forwards to its target.
+            if !ref_test!(tag_proxy, null) {
+                tag = fs_proxy_get_with_record(tag_proxy as ProxyRecord, symbol_to_string_tag, this);
+            }
+            let property: Nullable<Property> = null;
+            if ref_test!(tag_proxy, null) { property = get_property_sym(this, symbol_to_string_tag as Symbol); }
             if !ref_test!(property, null) {
                 let receiver: anyref = this;
                 let value: anyref = (property as Property).value;
@@ -40064,6 +40070,12 @@ pub fn generate_module() -> WatModule {
                     return fs_get_compact_property_value(target, offset);
                 }
             }
+            // A primitive string's in-range canonical index is an own code
+            // unit (StringGetOwnProperty); other names use String.prototype.
+            if ref_test!(target, String) || ref_test!(target, StaticString) {
+                let code_unit: anyref = fs_primitive_string_named_index(target, offset);
+                if !ref_test!(code_unit, null) { return code_unit; }
+            }
             if ref_test!(target, ArgumentsObject) && offset == data!("length") {
                 let args: ArgumentsObject = target as ArgumentsObject;
                 if ref_test!(args.properties, null) {
@@ -40077,6 +40089,27 @@ pub fn generate_module() -> WatModule {
                 return new_number((target as Array).length as f64);
             }
             return fs_get_property_value_walk(target, offset, target, 1);
+        }
+
+        // The code unit of primitive string `target` named by the interned
+        // `name` when it is a canonical array index below the length, or
+        // null (undefined is never such a value) for any other name.
+        fn fs_primitive_string_named_index(target: anyref, name: i32) -> anyref {
+            let text: Nullable<String> = null;
+            if name == 0 { text = current_string_lookup; }
+            else {
+                // Only a name starting with a digit can be an index; method
+                // names such as "charAt" need not be materialized.
+                if name > 0 {
+                    let first: i32 = memory::<u16>[name];
+                    if first < 48 || first > 57 { return null; }
+                }
+                text = offset_to_string(name);
+            }
+            if ref_test!(text, null) { return null; }
+            let index: i64 = fs_array_index_key(text as String);
+            if index < (0 as i64) || index >= (fs_regex_string_length(target) as i64) { return null; }
+            return fs_char_string(fs_regex_string_code(target, index as i32));
         }
 
         // An Object with this internal value has ordinary own properties: no

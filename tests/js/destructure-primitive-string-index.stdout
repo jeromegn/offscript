@@ -1,0 +1,29 @@
+const numeric: "ab" 2
+let string keys: "xy" 2
+var: "q3" 2
+computed: "ac" 2
+rest: "a{\"1\":\"b\",\"2\":\"c\"}" 18
+assignment: "mn" 2
+param: "hi" 2
+arrow param: "z" 1
+default param: "d" 1
+for-of: "ab" 2
+for-of: "cd" 2
+for-in: "a,b" 3
+for-of assign: "q" 1
+non-canonical: "undefined,undefined,undefined,undefined,undefined,undefined" 59
+1.0 literal: "b" 1
+out of bounds: "undefined,undefined" 19
+inherited: "proto5" 6
+own shadows prototype: "a" 1
+empty with proto: "proto0" 6
+empty: undefined
+surrogate high: "d83d" 4
+surrogate low: "de00" 4
+surrogate matches: true
+emoji length: 2
+two-byte: true
+built: "ho" 2
+length: 2
+method: "b" 1
+boxed: "a" 1

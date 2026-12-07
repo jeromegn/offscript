@@ -1,0 +1,32 @@
+target tag: [object X]
+inherited target tag: [object X]
+plain proxy: [object Object]
+trap string: [object Trap]
+trap number: [object Object]
+trap null: [object Object]
+trap object: [object Object]
+trap receiver: [object true]
+trap throws: throws RangeError
+nested: [object X]
+nested trap: [object Inner]
+array: [object Array]
+array custom: [object Custom]
+array non-string: [object Array]
+array undefined: [object Array]
+nested array: [object Array]
+revoked: throws TypeError
+revoked array: throws TypeError
+revoked inner: throws TypeError
+function: [object Function]
+function custom: [object Fn]
+date: [object Object]
+regexp: [object Object]
+error: [object Object]
+arguments: [object Object]
+map: [object Map]
+ordinary getter: [object Getter] 1
+ordinary: [object Object]
+ordinary array: [object Array]
+string: [object String]
+map direct: [object Map]
+String(proxy): [object X]
