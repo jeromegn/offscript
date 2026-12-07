@@ -4950,6 +4950,109 @@ fn link_script_unit_with_lazy<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>, unit: &ScriptUnit, module: &wasmtime::Module,
     lazy: Option<(&LazyScriptUnit, u32)>,
 ) -> Result<wasmtime::Func> {
+    let entry = link_script_unit_entry(store, unit, module, lazy)?;
+    let runtime = store.as_context().data().offscript().dynamic.as_ref().context("dynamic state")?.runtime;
+    Ok(RealmTrapGuard::new(&mut *store, runtime).map_or(entry, |guard| guard.wrap(store, entry)))
+}
+
+/// Restores the caller's realm when a Wasm trap unwinds a host entry.
+///
+/// Guest code switches realms only through `fs_call_in_function_realm` and
+/// its kin, which restore the caller's realm on return and on both JS
+/// exception tags. A trap (`unreachable`, fuel, epoch, stack exhaustion)
+/// unwinds straight out of Wasm, past those handlers, and would leave the
+/// next host entry running in the callee's realm, with its globals and its
+/// dynamic-code gate. The guard reads two globals at entry and does nothing
+/// more unless the entry fails *and* the running realm changed, which a
+/// guest JS exception never does: its pending exception is left untouched.
+#[derive(Clone, Copy)]
+pub(crate) struct RealmTrapGuard {
+    realm: wasmtime::Global,
+    this: wasmtime::Global,
+    eval: Option<wasmtime::Global>,
+    restore: wasmtime::Func,
+    enter: wasmtime::Func,
+}
+
+/// The realm a host entry started in (see [`RealmTrapGuard`]).
+pub(crate) struct RealmEntry {
+    realm: Option<wasmtime::Rooted<wasmtime::AnyRef>>,
+    this: Option<wasmtime::Rooted<wasmtime::AnyRef>>,
+    /// The first realm's %eval%, when no realm record exists yet: a realm
+    /// created during the entry gives the first realm its record only then.
+    probe: Option<wasmtime::Rooted<wasmtime::AnyRef>>,
+}
+
+impl RealmTrapGuard {
+    /// Fuel lent to the restoring call after the trap, then taken back.
+    const RESTORE_FUEL: u64 = 1 << 20;
+
+    /// None for a runtime that cannot switch realms.
+    pub(crate) fn new(mut store: impl wasmtime::AsContextMut, runtime: wasmtime::Instance) -> Option<Self> {
+        Some(Self {
+            realm: runtime.get_cached_global(&mut store, export_key!("global/fs_realm"))?,
+            this: runtime.get_cached_global(&mut store, export_key!("global/global_this"))?,
+            eval: runtime.get_cached_global(&mut store, export_key!("global/fs_intrinsic_eval")),
+            restore: runtime.get_cached_func(&mut store, export_key!("func/fs_realm_restore"))?,
+            enter: runtime.get_cached_func(&mut store, export_key!("func/fs_realm_enter_probe"))?,
+        })
+    }
+
+    /// The entry's realm. Its roots belong to the caller's root scope.
+    pub(crate) fn save(&self, mut store: impl wasmtime::AsContextMut) -> RealmEntry {
+        let realm = self.realm.get(&mut store).anyref().flatten().copied();
+        let this = self.this.get(&mut store).anyref().flatten().copied();
+        let probe = match (realm, self.eval) {
+            (None, Some(eval)) => eval.get(&mut store).anyref().flatten().copied(),
+            _ => None,
+        };
+        RealmEntry { realm, this, probe }
+    }
+
+    /// After a failed entry: re-enter `saved` if a trap left another realm
+    /// running. Never replaces `error`; a failed restore leaves it to the host.
+    pub(crate) fn recover(&self, mut store: impl wasmtime::AsContextMut, saved: &RealmEntry, error: &wasmtime::Error) {
+        let mut store = store.as_context_mut();
+        let now = self.this.get(&mut store).anyref().flatten().copied();
+        let unchanged = match (saved.this, now) {
+            (Some(before), Some(now)) => wasmtime::Rooted::ref_eq(&store, &before, &now).unwrap_or(false),
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged { return; }
+        let (function, argument) = match (saved.realm, saved.probe) {
+            (Some(realm), _) => (self.restore, realm),
+            (None, Some(probe)) => (self.enter, probe),
+            (None, None) => return,
+        };
+        // The trap may have spent the Store's budget. Lend the restoring call
+        // its own and return the Store to the state the trap left it in.
+        let fuel = store.get_fuel().ok();
+        if let Some(fuel) = fuel { let _ = store.set_fuel(fuel.saturating_add(Self::RESTORE_FUEL)); }
+        let interrupted = matches!(error.downcast_ref::<wasmtime::Trap>(), Some(wasmtime::Trap::Interrupt));
+        if interrupted { store.set_epoch_deadline(1 << 32); }
+        let mut result = [wasmtime::Val::null_any_ref()];
+        let results = function.ty(&store).results().len().min(1);
+        let _ = function.call(&mut store, &[wasmtime::Val::AnyRef(Some(argument))], &mut result[..results]);
+        if interrupted { store.set_epoch_deadline(0); }
+        if let Some(fuel) = fuel { let _ = store.set_fuel(fuel); }
+    }
+
+    /// `entry` behind a host function that recovers the caller's realm.
+    pub(crate) fn wrap<T: 'static>(self, store: &mut impl wasmtime::AsContextMut<Data = T>, entry: wasmtime::Func) -> wasmtime::Func {
+        let ty = entry.ty(&*store);
+        wasmtime::Func::new(store, ty, move |mut caller, params, results| {
+            // Roots taken here end with this host call.
+            let saved = self.save(&mut caller);
+            entry.call(&mut caller, params, results).inspect_err(|error| self.recover(&mut caller, &saved, error))
+        })
+    }
+}
+
+fn link_script_unit_entry<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>, unit: &ScriptUnit, module: &wasmtime::Module,
+    lazy: Option<(&LazyScriptUnit, u32)>,
+) -> Result<wasmtime::Func> {
     let _link_phase = crate::timings::phase("script link");
     ensure!(!unit.wasm.is_empty() || unit.cache_ownership.is_some(),"script unit lacks cache ownership metadata");
     if unit.position_independent {

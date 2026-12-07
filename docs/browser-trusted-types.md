@@ -21,12 +21,28 @@ when a default-policy callback reenters eval. All four function constructors
 check their original arguments before coercion loses trusted-value identity.
 The constructors retain their internal argument/source adapter natively.
 Bootstrap removes `dynamic_compile`, `dynamic_function`, `scoped_function`,
-`module_compile` and the compiler-returning `module_set_compile`
-from the runtime's `__es` object, whose binding can otherwise be reached through
-an identifier even though it is not a property of `globalThis`. The retained
-adapter closes over the raw compiler; scripts cannot obtain that capability by
-replacing the public properties. Module loading is separately denied by the
-browser host.
+`module_compile`, the compiler-returning `module_set_compile` and the CLI/Test262
+module entries `module_link_entry` (which compiles a caller-supplied source
+text), `module_evaluate_entry` and `module_check` from the runtime's `__es`
+object, whose binding can otherwise be reached through an identifier even
+though it is not a property of `globalThis`. The retained adapter closes over
+the raw compiler; scripts cannot obtain that capability by replacing the public
+properties. What stays on `__es` compiles no author-supplied text:
+`module_import` and `module_host` (the path `embedding::import_module` takes)
+resolve specifiers through the host's loader, and `module_register`,
+`module_native` and `module_parse` are the natives that compiled module units
+and JSON modules call. The Intl prelude's natives (`intl_call`, `intl_init`,
+`intl_slots`, `intl_builtin`, `intl_install`) leave `__es` in every realm as
+soon as the prelude has captured them, and throw a `TypeError` on wrong operand
+types rather than failing a Wasm cast. Module loading is separately governed by
+the browser host's loader and `DynamicKind::Module` policy.
+
+`__offscriptTTInstall` validates both callbacks, and the retained adapter,
+before it changes anything: a rejected call throws a `TypeError` and leaves the
+realm uninstalled, so a later valid call succeeds. Until a realm is installed,
+`eval` and all four function constructors throw a `TypeError`. The
+`__offscriptDocument` and `__offscriptIo` bridges throw a `TypeError` when the
+host reports a reply length outside the 64 KiB reply slot (negative included).
 
 The embedder updates `page_set_eval_allowed` from CSP; TrustedScript acceptance
 does not waive that gate. Tests in Bowser's `src/page_offscript_tests.rs` use

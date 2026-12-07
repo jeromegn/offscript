@@ -141,6 +141,11 @@ pub(super) fn install(m: &mut WatModule) -> Result<()> {
     // The internal __es binding is not a global-object property, but script
     // identifier lookup can reach it. Retain the trusted constructor adapter
     // natively and remove its raw compiler capabilities before author code.
+    // The module entries compile caller-supplied source (`module_link_entry`
+    // with a source text) and run it; only the CLI and Test262 use them.
+    // Loader-resolved entries (module_import, module_host for
+    // embedding::import_module) and the natives that compiled module units
+    // call (module_register, module_native, module_parse) stay.
     let es = super::data(m, "__es");
     let dynamic_function = super::data(m, "dynamic_function");
     let mut hide_compilers = String::new();
@@ -150,18 +155,26 @@ pub(super) fn install(m: &mut WatModule) -> Result<()> {
         "scoped_function",
         "module_compile",
         "module_set_compile",
+        "module_link_entry",
+        "module_evaluate_entry",
+        "module_check",
     ] {
         let key = super::data(m, name);
         hide_compilers.push_str(&format!(
             " local.get $es i32.const {key} call $delete_property "
         ));
     }
-    raw(m,"bp_tt_install_js",&js,Some(T::Anyref),&[("$es",T::Anyref)],&format!(
+    // Validate every input before the first write: a rejected call leaves the
+    // realm uninstalled, and a later valid call still succeeds.
+    raw(m,"bp_tt_install_js",&js,Some(T::Anyref),&[("$es",T::Anyref),("$eval",T::Anyref),("$function",T::Anyref),("$dynamic",T::Anyref)],&format!(
         "global.get $bp_tt_eval ref.is_null i32.eqz if {bad} end
+         {} local.tee $eval ref.test (ref $Function) i32.eqz if {bad} end
+         {} local.tee $function ref.test (ref $Function) i32.eqz if {bad} end
          global.get $global_scope ref.cast (ref $Scope) i32.const {es} call $get_variable local.tee $es
-         i32.const {dynamic_function} call $get_property_value ref.cast (ref $Function) global.set $bp_tt_dynamic_function
+         i32.const {dynamic_function} call $get_property_value local.tee $dynamic ref.test (ref $Function) i32.eqz if {bad} end
+         local.get $dynamic global.set $bp_tt_dynamic_function
          {hide_compilers}
-         {} ref.cast (ref $Function) global.set $bp_tt_eval {} ref.cast (ref $Function) global.set $bp_tt_function ref.null any",argument(0),argument(1)));
+         local.get $eval global.set $bp_tt_eval local.get $function global.set $bp_tt_function ref.null any",argument(0),argument(1)));
     raw(m,"bp_eval_value",&[("$v",T::Anyref)],Some(T::Anyref),&[("$result",T::Anyref)],&format!(
         "global.get $bp_tt_eval ref.is_null if {bad} end
          global.get $bp_tt_eval ref.cast (ref $Function) ref.null any local.get $v call $create_arguments_1 ref.null any call $call_function local.tee $result
@@ -200,7 +213,10 @@ pub(super) fn install(m: &mut WatModule) -> Result<()> {
         for w in f.body.borrow_mut().iter_mut() {
             if let W::Identifier(text) = w {
                 if text.contains(&lookup) {
-                    *text = text.replace(&lookup, "global.get $bp_tt_dynamic_function");
+                    // Before __offscriptTTInstall the adapter is null: throw
+                    // the same TypeError as eval instead of failing the cast.
+                    *text = text.replace(&lookup, &format!(
+                        "global.get $bp_tt_dynamic_function ref.is_null if {bad} end global.get $bp_tt_dynamic_function"));
                     private = true;
                 }
                 let from = "local.get $arguments call $fs_proxy_argument_array";

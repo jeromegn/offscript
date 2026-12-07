@@ -390,6 +390,8 @@ fn helpers(m: &mut tarnik_ast::WatModule) {
             local.get $op i32.const 2 i32.ne
             if
                 local.get $arguments local.get $first call $get_arguments_element local.set $text
+                local.get $text ref.test (ref $String) local.get $text ref.test (ref $StaticString) i32.or i32.eqz
+                if {fallback} end
                 local.get $text call $fs_regex_string_length local.tee $length i32.const 480 i32.gt_u
                 if {fallback} end
             end
@@ -431,6 +433,16 @@ fn natives(m: &mut tarnik_ast::WatModule) -> Result<()> {
     let (length_key, _) = m.add_data(utf16("length"));
     let (prototype_key, _) = m.add_data(utf16("prototype"));
     let (constructor_key, _) = m.add_data(utf16("constructor"));
+    // These natives are the Intl prelude's private capabilities. Wrong
+    // operand types throw a catchable TypeError instead of failing a cast,
+    // and intl_install removes all five from __es once the prelude holds them.
+    let bad = {
+        let (kind, _) = m.add_data(utf16("TypeError"));
+        let message = "Invalid Intl internal operation";
+        let (text, _) = m.add_data(utf16(message));
+        format!("i32.const {kind} i32.const {text} i32.const {} call $new_static_string call $ToString call $create_error throw $JSException", message.len())
+    };
+    let (es, _) = m.add_data(utf16("__es"));
     let mut lazy_properties = String::from(
         "ref.null $Scope call $new_scope local.set $bound_scope local.get $bound_scope ref.as_non_null local.get $arguments i32.const 2 call $get_arguments_element array.new_fixed $EntriesArray 1 struct.set $Scope $entries\n",
     );
@@ -479,6 +491,15 @@ fn natives(m: &mut tarnik_ast::WatModule) -> Result<()> {
               call $fs_intl_part return
             end
             local.get $arguments i32.const 0 call $get_arguments_element local.set $value
+            local.get $kind i32.const -4 i32.eq
+            if (result i32)
+              local.get $value ref.test (ref $Function)
+              local.get $arguments i32.const 2 call $get_arguments_element ref.test (ref $Object) i32.and
+            else
+              local.get $kind i32.const -5 i32.eq
+              if (result i32) local.get $value ref.test (ref $Array) else local.get $value ref.test (ref $Object) end
+            end
+            i32.eqz if {bad} end
             local.get $kind i32.const -5 i32.eq
             if
               local.get $value ref.cast (ref $Array) struct.get $Array $length local.set $count
@@ -531,6 +552,11 @@ fn natives(m: &mut tarnik_ast::WatModule) -> Result<()> {
     // this body in runtimes with a compiler; whole modules carry the factories
     // statically and never reach it.
     crate::ecmascript::raw(m, "fs_intl_part", &[("$index", T::I32)], Some(T::Anyref), &[], "ref.null any");
+    let mut hidden = String::new();
+    for native in ["intl_init", "intl_slots", "intl_call", "intl_install", "intl_builtin"] {
+        let (key, _) = m.add_data(utf16(native));
+        hidden.push_str(&format!(" local.get $value i32.const {key} call $delete_property"));
+    }
     let natives: [(&str, &str); 5] = [
         // intl_init(object, kind, slots): give a new object its slots.
         ("intl_init", &initializer),
@@ -556,13 +582,15 @@ fn natives(m: &mut tarnik_ast::WatModule) -> Result<()> {
         // intl_call(op, ...operands)
         (
             "intl_call",
-            "local.get $arguments i32.const 0 call $get_arguments_element ref.cast (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s local.set $op local.get $op i32.const 1 i32.sub i32.const 3 i32.lt_u if local.get $op local.get $arguments i32.const 1 call $fs_intl_locale_early return end local.get $op local.get $arguments i32.const 1 call $fs_intl_invoke",
+            &format!("local.get $arguments i32.const 0 call $get_arguments_element local.tee $value ref.test (ref $Number) i32.eqz if {bad} end local.get $value ref.cast (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s local.set $op local.get $op i32.const 1 i32.sub i32.const 3 i32.lt_u if local.get $op local.get $arguments i32.const 1 call $fs_intl_locale_early return end local.get $op local.get $arguments i32.const 1 call $fs_intl_invoke"),
         ),
         // intl_install(namespace): the global Intl property.
         (
             "intl_install",
             &format!(
-                "global.get $global_this i32.const {intl} local.get $arguments i32.const 0 call $get_arguments_element i32.const 5 i32.const 0 struct.new $Property call $set_property ref.null any"
+                "global.get $global_this i32.const {intl} local.get $arguments i32.const 0 call $get_arguments_element i32.const 5 i32.const 0 struct.new $Property call $set_property
+                 global.get $global_scope ref.cast (ref $Scope) i32.const {es} call $get_variable local.set $value
+                 {hidden} ref.null any"
             ),
         ),
         // intl_builtin(function, name): a built-in method, without
@@ -570,7 +598,8 @@ fn natives(m: &mut tarnik_ast::WatModule) -> Result<()> {
         (
             "intl_builtin",
             &format!(
-                r#"local.get $arguments i32.const 0 call $get_arguments_element ref.cast (ref $Function) local.set $function
+                r#"local.get $arguments i32.const 0 call $get_arguments_element local.tee $value ref.test (ref $Function) i32.eqz if {bad} end
+            local.get $value ref.cast (ref $Function) local.set $function
             local.get $function local.get $function struct.get $Function $builtin i32.const 11 i32.or struct.set $Function $builtin
             local.get $function struct.get $Function $strict i32.const 16 i32.and
             if local.get $function ref.as_non_null local.get $function struct.get $Function $source i32.load offset=12 call $fs_function_with_length drop end
@@ -594,7 +623,6 @@ fn natives(m: &mut tarnik_ast::WatModule) -> Result<()> {
     let scope = T::r#ref("$Scope");
     let mut setup = WatFunction::new("fs_intl_setup");
     setup.add_local_exact("$object", T::Anyref);
-    let (es, _) = m.add_data(utf16("__es"));
     setup.add_instructions(vec![
         W::global_get("$global_scope"),
         W::ref_cast(scope.clone()),

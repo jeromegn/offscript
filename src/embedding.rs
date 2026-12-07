@@ -590,7 +590,14 @@ fn module_host<T: Host>(
 ) -> anyhow::Result<Option<wasmtime::Rooted<wasmtime::AnyRef>>> {
     let call = runtime.get_cached_typed_func::<(i32, Option<wasmtime::Rooted<wasmtime::AnyRef>>), Option<wasmtime::Rooted<wasmtime::AnyRef>>>(
         &mut *store, export_key!("func/fs_module_host")).map_err(|error| anyhow::anyhow!("{error:#}"))?;
-    call.call(&mut *store, (operation, argument)).map_err(|error| anyhow::anyhow!("{error:#}"))
+    // A trap in a module body (or in a function of another realm that it
+    // calls) must not leave that realm running for the next entry.
+    let guard = crate::dynamic::RealmTrapGuard::new(&mut *store, runtime);
+    let saved = guard.map(|guard| guard.save(&mut *store));
+    call.call(&mut *store, (operation, argument)).map_err(|error| {
+        if let (Some(guard), Some(saved)) = (guard, &saved) { guard.recover(&mut *store, saved, &error); }
+        anyhow::anyhow!("{error:#}")
+    })
 }
 
 /// The prelude's entry result: true fulfilled, false pending, or the

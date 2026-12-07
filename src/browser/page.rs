@@ -133,6 +133,14 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
         m.globals.insert(format!("${name}"),Global{name:format!("${name}"),ty:T::I32,mutable:true,init:vec![W::i32_const(0)]});
     }
     let mut setup = WatFunction::new("bp_install");
+    // A host reply length outside the 64 KiB reply slot (negative included,
+    // as u32) would read past it or fail a Wasm bounds check.
+    let bad_reply = {
+        let kind = super::data(m, "TypeError");
+        let message = "Invalid browser host reply";
+        let text = super::data(m, message);
+        format!("i32.const {kind} i32.const {text} i32.const {} call $new_static_string call $ToString call $create_error throw $JSException", message.len())
+    };
     for (name, namespace, entry, console) in [
         ("__offscriptDocument", "bowser_document_v1", "call", false),
         ("__offscriptIo", "bowser_page_io_v1", "call", false),
@@ -149,7 +157,7 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
         let body = if console {
             format!("global.get $br_memory local.get $n call ${internal} ref.null any")
         } else {
-            format!("global.get $br_memory local.get $n global.get $br_memory i32.const 65536 i32.add i32.const {REPLY} call ${internal} local.set $n global.get $br_memory i32.const 65536 i32.add local.get $n call $br_decode")
+            format!("global.get $br_memory local.get $n global.get $br_memory i32.const 65536 i32.add i32.const {REPLY} call ${internal} local.set $n local.get $n i32.const {REPLY} i32.gt_u if {bad_reply} end global.get $br_memory i32.const 65536 i32.add local.get $n call $br_decode")
         };
         let target = format!("bp_js_{name}");
         raw(m, &target, &[

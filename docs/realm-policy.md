@@ -52,6 +52,20 @@ services stay outside it; [realms.md](realms.md) describes the general bank.
 `fs_call_explicit` and its generated scalar counterpart compare the function's
 realm tag, then `fs_call_in_function_realm` enters the callee, calls it and
 restores the prior realm on both exception tags and normal return.
+An uncatchable Wasmtime trap (fuel or epoch exhaustion, a host import that
+fails, stack exhaustion) unwinds past those handlers. Script unit entries from
+`link_script_unit`/`link_lazy_script_unit` and `embedding::import_module` /
+`settled_module_entries` therefore record the running realm (two global reads)
+and, only when the entry fails *and* a different realm is running, re-enter
+the caller's realm with `fs_realm_restore` (or, when the first realm had no
+record yet, through its `%eval%`). A JS exception never meets that condition,
+so its pending exception is left untouched. The restoring call gets its own
+fuel and, after an epoch interrupt, its own deadline; both are put back as the
+trap left them. Other host entries (`PageEntry`, direct calls to exports) keep
+the earlier contract: the host restores its saved realm token after a trap.
+A Wasm instance's own trap (`unreachable` in `WebAssembly.Instance` code)
+reaches JavaScript as a catchable `WebAssembly.RuntimeError` and is restored
+by the guest.
 `fs_function_own_realm` finds the private record below the function's root
 scope. Detached bound/proxy forwarding functions adopt the running tag and
 forward through the ordinary dispatcher. Getters, constructors and callbacks

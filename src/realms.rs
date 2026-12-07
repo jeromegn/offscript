@@ -7557,6 +7557,269 @@ mod tests {
 
     // The Script fixture has no page bridge to decode an exception, so
     // report the probe's outcome on stdout.
+    // ==== Ephyra cross-realm / Trusted Types hardening ====
+
+    fn try_script(f: &mut PolicyFixture, text: &str) -> wasmtime::Result<()> {
+        let unit = crate::dynamic::compile_script_unit(&mut f.store, text).unwrap();
+        let module = crate::units::quick_module(f.store.engine(), &unit.wasm).unwrap();
+        let entry = crate::dynamic::link_script_unit(&mut f.store, &unit, &module).unwrap();
+        entry.call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()])
+    }
+
+    fn decode(f: &mut PolicyFixture, value: wasmtime::Val) -> String {
+        let p = f.call("page_alloc", &[wasmtime::Val::I32(65536)])[0].unwrap_i32();
+        let n = f.call("func/br_encode", &[value, wasmtime::Val::I32(p)])[0].unwrap_i32();
+        let memory = f.runtime.get_memory(&mut f.store, "memory").unwrap();
+        String::from_utf8_lossy(&memory.data(&f.store)[p as usize..(p + n) as usize]).into_owned()
+    }
+
+    /// A child realm with the page bindings but no Trusted Types hooks yet.
+    /// Returns its global object and the token that restores the caller.
+    fn browser_tt_bare_child(f: &mut PolicyFixture, id: u64) -> (wasmtime::Val, wasmtime::Val) {
+        let child = wasmtime::Val::AnyRef(crate::embedding::create_realm(&mut f.store, f.runtime, id).unwrap());
+        let probe = f.get(child, "Object");
+        let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+        f.call("func/bp_install", &[]);
+        (child, previous)
+    }
+
+    const BROWSER_TT_HIDDEN: &str = r#"
+        (function () {
+            var hidden = ['dynamic_compile', 'dynamic_function', 'scoped_function', 'module_compile',
+                'module_set_compile', 'module_link_entry', 'module_evaluate_entry', 'module_check',
+                'intl_call', 'intl_builtin', 'intl_init', 'intl_slots', 'intl_install'];
+            for (var i = 0; i < hidden.length; i++)
+                if (hidden[i] in __es) throw Error('__es still exposes ' + hidden[i]);
+            var kept = ['module_import', 'module_host', 'module_register', 'module_native', 'module_parse'];
+            for (var i = 0; i < kept.length; i++)
+                if (typeof __es[kept[i]] !== 'function') throw Error('__es lost ' + kept[i]);
+            var raw;
+            try { __es.module_link_entry('injected', 'globalThis.injected = 1'); __es.module_evaluate_entry(); raw = 'ran'; }
+            catch (e) { raw = e.name; }
+            if (raw !== 'TypeError' || globalThis.injected !== undefined) throw Error('module entry ' + raw);
+            if (new Intl.NumberFormat('en').format(1234.5) !== '1,234.5') throw Error('Intl after hiding');
+            if (new Intl.Locale('en-latn-us').script !== 'Latn') throw Error('Intl lazy part after hiding');
+        })();
+    "#;
+
+    #[test]
+    fn browser_tt_hides_raw_compilers_and_intl_natives() {
+        let mut f = PolicyFixture::new();
+        f.script(BROWSER_TT_HIDDEN);
+        f.script(r#"
+            var names = [];
+            function t(f) { try { f(); names.push('ok'); } catch (e) { names.push(e.name); } }
+            t(function () { __es.intl_call('x'); });
+            t(function () { __es.intl_builtin({}); });
+            t(function () { __es.intl_init(1, 0, []); });
+            if (names.join() !== 'TypeError,TypeError,TypeError') throw Error('intl natives ' + names);
+        "#);
+        let child = f.prepared_child(2);
+        let probe = f.get(child, "Object");
+        let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+        f.script(BROWSER_TT_HIDDEN);
+        f.call("func/fs_realm_restore", &[previous]);
+        // The embedder's module entry still loads, links and evaluates, in
+        // the root and in the child realm.
+        f.store.data_mut().module_loader = Some(Box::new(|_, _, _, _| crate::embedding::ModuleAnswer::Ready {
+            key: "browser-tt-module".into(), url: "https://example.test/tt.js".into(),
+            source: "import.meta; globalThis.moduleRealmRuns = (globalThis.moduleRealmRuns || 0) + 1; export const n = 1;".into(),
+        }));
+        assert_eq!(crate::embedding::import_module(&mut f.store, f.runtime, "tt.js").unwrap(), crate::embedding::ModuleEntry::Evaluated);
+        f.script("if (moduleRealmRuns !== 1) throw Error('root module');");
+        let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+        assert_eq!(crate::embedding::import_module(&mut f.store, f.runtime, "tt.js").unwrap(), crate::embedding::ModuleEntry::Evaluated);
+        f.script("if (moduleRealmRuns !== 1) throw Error('child module');");
+        f.call("func/fs_realm_restore", &[previous]);
+    }
+
+    #[test]
+    fn browser_tt_constructors_before_install_and_atomic_install() {
+        let mut f = PolicyFixture::new();
+        let (_, previous) = browser_tt_bare_child(&mut f, 3);
+        f.script(r#"
+            globalThis.before = (function () {
+                var GF = (function* () {}).constructor, AF = (async function () {}).constructor,
+                    AGF = (async function* () {}).constructor;
+                var makers = [function () { return eval('1'); }, function () { return Function('return 1'); },
+                    function () { return GF('yield 1'); }, function () { return AF('return 1'); },
+                    function () { return AGF('yield 1'); }, function () { return new Function('return 1'); }];
+                var names = [];
+                for (var i = 0; i < makers.length; i++) {
+                    try { makers[i](); names.push('ok'); } catch (e) { names.push(e instanceof TypeError ? 'TypeError' : String(e)); }
+                }
+                return names.join();
+            })();
+            if (before !== 'TypeError,TypeError,TypeError,TypeError,TypeError,TypeError') throw Error('before install: ' + before);
+            var hook = function (x) { return x; };
+            var rejected = [];
+            [[hook, null], [1, hook], [hook, {}], [undefined, undefined]].forEach(function (args) {
+                try { __offscriptTTInstall(args[0], args[1]); rejected.push('installed'); }
+                catch (e) { rejected.push(e instanceof TypeError ? 'TypeError' : String(e)); }
+            });
+            if (rejected.join() !== 'TypeError,TypeError,TypeError,TypeError') throw Error('install validation: ' + rejected);
+            if (typeof __es.dynamic_compile !== 'function' || typeof __es.dynamic_function !== 'function')
+                throw Error('a rejected install changed __es');
+            var stillBlocked; try { Function('return 1'); stillBlocked = 'ok'; } catch (e) { stillBlocked = e.name; }
+            if (stillBlocked !== 'TypeError') throw Error('a rejected install changed Function: ' + stillBlocked);
+            __offscriptTTInstall(hook, hook);
+            if (eval('1') !== 1 || Function('return 2')() !== 2 || (function* () {}).constructor('yield 3')().next().value !== 3)
+                throw Error('valid retry');
+            if ('dynamic_compile' in __es) throw Error('valid retry kept the compiler');
+            var again; try { __offscriptTTInstall(hook, hook); again = 'ok'; } catch (e) { again = e.name; }
+            if (again !== 'TypeError') throw Error('second install ' + again);
+        "#);
+        f.call("func/fs_realm_restore", &[previous]);
+    }
+
+    #[test]
+    fn browser_tt_host_reply_length_is_bounded() {
+        use std::sync::{Arc, atomic::{AtomicI32, Ordering}};
+        let reply = Arc::new(AtomicI32::new(0));
+        let (document, io) = (reply.clone(), reply.clone());
+        let mut f = PolicyFixture::with_imports(Default::default(), move |linker| {
+            linker.allow_shadowing(true);
+            linker.func_wrap("bowser_document_v1", "call", move |_: i32, _: i32, _: i32, _: i32| -> i32 { document.load(Ordering::SeqCst) }).unwrap();
+            linker.func_wrap("bowser_page_io_v1", "call", move |_: i32, _: i32, _: i32, _: i32| -> i32 { io.load(Ordering::SeqCst) }).unwrap();
+        });
+        for (length, expected) in [(-1, "TypeError"), (65537, "TypeError"), (i32::MAX, "TypeError"), (i32::MIN, "TypeError"),
+                                   (65536, "65536"), (0, "0")] {
+            reply.store(length, Ordering::SeqCst);
+            f.script(&format!(r#"
+                [__offscriptDocument, __offscriptIo].forEach(function (call) {{
+                    var got; try {{ got = String(call('{{}}').length); }} catch (e) {{ got = e instanceof TypeError ? 'TypeError' : String(e); }}
+                    if (got !== '{expected}') throw Error('reply {length}: ' + got);
+                }});
+            "#));
+        }
+    }
+
+    #[test]
+    fn browser_tt_cross_realm_trap_restores_caller_realm() {
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        let trap = Arc::new(AtomicBool::new(false));
+        let host = trap.clone();
+        // A document call that fails the way an epoch interrupt does.
+        let mut f = PolicyFixture::with_imports(Default::default(), move |linker| {
+            linker.allow_shadowing(true);
+            linker.func_wrap("bowser_document_v1", "call", move |_: i32, _: i32, _: i32, _: i32| -> wasmtime::Result<i32> {
+                if host.load(Ordering::SeqCst) { return Err(wasmtime::Trap::Interrupt.into()); }
+                Ok(0)
+            }).unwrap();
+        });
+        crate::embedding::set_realm_id(&mut f.store, f.runtime, 1).unwrap();
+        f.script("globalThis.realmMarker = 'root';");
+        let child = f.prepared_child(2);
+        let probe = f.get(child, "Object");
+        let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+        let wasm = wat::parse_str(r#"(module (func (export "trap") unreachable))"#).unwrap();
+        f.script(&format!(r#"
+            globalThis.realmMarker = 'child';
+            var instance = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array({wasm:?})));
+            globalThis.boom = function () {{ instance.exports.trap(); }};
+            globalThis.hostTrap = function () {{ __offscriptDocument('x'); }};
+            globalThis.fail = function () {{ throw 'exact cross-realm exception'; }};
+            globalThis.deep = function (callback) {{ return callback(); }};
+        "#));
+        f.call("func/fs_realm_restore", &[previous]);
+        f.gate(false);
+        f.expose("frame", child);
+        f.script("globalThis.rootReenter = function () { return frame.boom(); };");
+        trap.store(true, Ordering::SeqCst);
+        let check_root = |f: &mut PolicyFixture, label: &str| {
+            assert_eq!(crate::embedding::current_realm_id(&mut f.store, f.runtime).unwrap(), 1, "{label}");
+            f.script(r#"
+                if (realmMarker !== 'root' || typeof frame.boom !== 'function') throw Error('root globals');
+                var denied; try { eval('1'); denied = 'ok'; } catch (e) { denied = e.name; }
+                if (denied !== 'EvalError') throw Error('root CSP gate: ' + denied);
+            "#);
+        };
+        for (source, wasm_trap) in [("frame.boom()", true), ("frame.hostTrap()", false),
+                                    ("frame.deep(rootReenter)", true), ("frame.deep(function () { return frame.hostTrap(); })", false),
+                                    ("frame.deep(function () { return frame.deep(frame.hostTrap); })", false)] {
+            let error = try_script(&mut f, source).unwrap_err();
+            if wasm_trap {
+                // Offscript reports a Wasm instance's trap to JS as a
+                // WebAssembly.RuntimeError, a catchable exception.
+                assert!(error.downcast_ref::<wasmtime::Trap>().is_none(), "{source}: {error:#}");
+                assert!(wasmtime::AsContextMut::as_context_mut(&mut f.store).take_pending_exception().is_some());
+            } else {
+                assert_eq!(error.downcast_ref::<wasmtime::Trap>(), Some(&wasmtime::Trap::Interrupt), "{source}: {error:#}");
+            }
+            check_root(&mut f, source);
+        }
+        // An embedder module entry gets the same protection.
+        f.store.data_mut().module_loader = Some(Box::new(|_, _, _, _| crate::embedding::ModuleAnswer::Ready {
+            key: "browser-tt-trap".into(), url: "https://example.test/trap.js".into(), source: "frame.hostTrap();".into(),
+        }));
+        assert!(crate::embedding::import_module(&mut f.store, f.runtime, "trap.js").is_err());
+        check_root(&mut f, "module");
+        // A JS exception is not a trap: the guest restored the realm and the
+        // exact pending exception is still the host's to take.
+        trap.store(false, Ordering::SeqCst);
+        let error = try_script(&mut f, "frame.fail()").unwrap_err();
+        assert!(error.downcast_ref::<wasmtime::Trap>().is_none(), "{error:#}");
+        let exception = wasmtime::AsContextMut::as_context_mut(&mut f.store).take_pending_exception().expect("pending exception");
+        let value = exception.field(&mut f.store, 0).unwrap();
+        assert_eq!(decode(&mut f, value), "exact cross-realm exception");
+        check_root(&mut f, "exception");
+        // The child itself still runs in its own realm afterwards.
+        let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+        assert_eq!(crate::embedding::current_realm_id(&mut f.store, f.runtime).unwrap(), 2);
+        f.script("if (realmMarker !== 'child' || eval('40+2') !== 42) throw Error('child realm');");
+        f.call("func/fs_realm_restore", &[previous]);
+    }
+
+    /// Fuel and epoch exhaustion: the guard lends the restoring call its own
+    /// budget and hands the Store back exhausted, as the trap left it.
+    #[test]
+    fn browser_tt_realm_guard_restores_after_fuel_and_epoch() {
+        let wat = r#"(module
+            (type $realm (struct (field anyref)))
+            (global $root (mut (ref null $realm)) (ref.null $realm))
+            (global $child (mut (ref null $realm)) (ref.null $realm))
+            (global (export "global/fs_realm") (mut (ref null $realm)) (ref.null $realm))
+            (global (export "global/global_this") (mut anyref) (ref.null any))
+            (func $init (export "init")
+                i32.const 1 ref.i31 struct.new $realm global.set $root
+                i32.const 2 ref.i31 struct.new $realm global.set $child
+                global.get $root call $restore)
+            (func $restore (export "func/fs_realm_restore") (param $realm (ref null $realm)) (local $i i32)
+                ;; A loop with an interruption check, as the real realm copy has.
+                loop $l local.get $i i32.const 1 i32.add local.tee $i i32.const 8 i32.lt_u br_if $l end
+                local.get $realm global.set 2
+                local.get $realm ref.as_non_null struct.get $realm 0 global.set 3)
+            (func (export "func/fs_realm_enter_probe") (param anyref) (result (ref null $realm)) ref.null $realm)
+            (func (export "spin") global.get $child call $restore loop $forever br $forever end)
+            (func (export "which") (result i32) global.get 3 ref.cast (ref i31) i31.get_s))"#;
+        for (epoch, fuel) in [(true, false), (false, true)] {
+            let mut config = wasmtime::Config::new();
+            config.wasm_gc(true).wasm_function_references(true).epoch_interruption(epoch).consume_fuel(fuel);
+            let engine = wasmtime::Engine::new(&config).unwrap();
+            let module = wasmtime::Module::new(&engine, wat).unwrap();
+            let mut store = wasmtime::Store::new(&engine, ());
+            store.set_epoch_deadline(1 << 20);
+            if fuel { store.set_fuel(1_000_000).unwrap(); }
+            let instance = wasmtime::Instance::new(&mut store, &module, &[]).unwrap();
+            instance.get_typed_func::<(), ()>(&mut store, "init").unwrap().call(&mut store, ()).unwrap();
+            let guard = crate::dynamic::RealmTrapGuard::new(&mut store, instance).unwrap();
+            let inner = instance.get_func(&mut store, "spin").unwrap();
+            let spin = guard.wrap(&mut store, inner);
+            if epoch {
+                let clock = engine.clone();
+                std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(20)); clock.increment_epoch(); });
+                store.set_epoch_deadline(1);
+            }
+            let error = spin.call(&mut store, &[], &mut []).unwrap_err();
+            let expected = if epoch { wasmtime::Trap::Interrupt } else { wasmtime::Trap::OutOfFuel };
+            assert_eq!(error.downcast_ref::<wasmtime::Trap>(), Some(&expected));
+            if fuel { assert_eq!(store.get_fuel().unwrap(), 0, "the lent fuel is taken back"); store.set_fuel(1_000).unwrap(); }
+            if epoch { store.set_epoch_deadline(1 << 20); }
+            let which = instance.get_typed_func::<(), i32>(&mut store, "which").unwrap();
+            assert_eq!(which.call(&mut store, ()).unwrap(), 1, "epoch {epoch} fuel {fuel}: caller realm restored");
+        }
+    }
+
     fn intl_parts_probe_stdout(f: &mut PolicyFixture, variant: crate::units::Variant) {
         f.store.data_mut().stdout.clear();
         f.script(&format!("try {{ {INTL_PARTS_PROBE} print('intl ok'); }} catch (e) {{ print('intl ' + e); }}"));
