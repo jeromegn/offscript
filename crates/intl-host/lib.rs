@@ -330,11 +330,27 @@ fn restore_language(locale: Locale, names: LongLanguages) -> String {
         tag = format!("{language}{}", &tag[tag.find('-').unwrap_or(tag.len())..]);
     }
     if let Some(language) = names.transform {
-        if let Some(at) = tag.find("-t-und") {
-            tag.replace_range(at + 3..at + 6, &language);
+        // Other extensions' subtags are 2–8 characters, so the first `-t-` is
+        // the transform singleton (private use sorts last). Replace tlang's
+        // language subtag in place, whatever canonicalization left there.
+        if let Some(at) = tag.find("-t-") {
+            let start = at + 3;
+            let end = tag[start..].find('-').map_or(tag.len(), |i| start + i);
+            tag.replace_range(start..end, &language);
         }
     }
     tag
+}
+
+/// UTS #35 Annex C canonicalizes `tlang` as a full Unicode language
+/// identifier; ICU4X 2.3 applies only its language rules there. Tags without
+/// a transform language skip this entirely.
+fn canonicalize_transform_language(locale: &mut Locale) {
+    if let Some(lang) = locale.extensions.transform.lang.take() {
+        let mut t = Locale::from(lang);
+        canonicalizer().canonicalize(&mut t);
+        locale.extensions.transform.lang = Some(t.id);
+    }
 }
 
 /// ICU4X 2.3 explicitly omits the BCP47 type alias data (issue 746).
@@ -401,6 +417,7 @@ pub fn canonicalize(tag: &str) -> Option<String> {
     }
     let (mut locale, long) = parse_locale(tag)?;
     canonicalizer().canonicalize(&mut locale);
+    canonicalize_transform_language(&mut locale);
     canonicalize_extension_aliases(&mut locale);
     Some(restore_language(locale, long))
 }
@@ -740,6 +757,35 @@ mod tests {
         assert_eq!(serve(1, "en", false).err(), Some(UNKNOWN_MARKER));
         assert!(best_available("en-US").is_some());
         assert!(is_available("zh-TW"));
+    }
+
+    /// tlang gets full Unicode language identifier canonicalization.
+    #[test]
+    fn canonicalizes_transform_language() {
+        for (tag, expected) in [
+            ("en-t-en-dd", "en-t-en-de"),
+            ("en-t-en-qaai", "en-t-en-zinh"),
+            ("en-t-ja-latn-hepburn-heploc", "en-t-ja-latn-alalc97"),
+            ("en-t-en-arevela", "en-t-en"),
+            ("en-t-aa-saaho", "en-t-ssy"),
+            ("en-t-sgn-us", "en-t-ase"),
+            ("en-t-und-su", "en-t-und-ru"),
+            ("en-t-hy-su", "en-t-hy-am"),
+            ("en-t-und-an", "en-t-und-cw"),
+            ("en-t-iw", "en-t-he"),
+            ("en-t-sh", "en-t-sr-latn"),
+            ("en-t-en-dd-m0-names", "en-t-en-de-m0-prprname"),
+            ("en-u-ca-gregory-t-en-dd", "en-t-en-de-u-ca-gregory"),
+            ("en-t-abcde-SU", "en-t-abcde-ru"),
+            ("en-t-abcde-hepburn-heploc", "en-t-abcde-alalc97"),
+            ("en-t-abcde-arevela", "en-t-abcde"),
+            ("en-t-abcde-x-t-und", "en-t-abcde-x-t-und"),
+            ("abcde-t-abcdef-dd", "abcde-t-abcdef-de"),
+        ] {
+            let canonical = canonicalize(tag).unwrap();
+            assert_eq!(canonical, expected, "{tag}");
+            assert_eq!(canonicalize(&canonical).unwrap(), canonical, "{tag} idempotent");
+        }
     }
 }
 
