@@ -292,7 +292,9 @@ fn alloc_guest_bytes<T: Host>(
     caller: &mut Caller<'_, T>,
     data: &[u8],
 ) -> wasmtime::Result<Option<Rooted<AnyRef>>> {
-    wasmtime::ensure!(data.len() <= MAX_IO_BYTES, "Node.js I/O output exceeds limit");
+    if data.len() > MAX_IO_BYTES {
+        return fail_i31(caller, "EFBIG", "EFBIG: I/O output exceeds maximum size");
+    }
     caller.data_mut().runtime_charge(data.len())?;
     let allocator = caller
         .data_mut()
@@ -726,6 +728,7 @@ fn deliver_event<T: Host>(
         return Ok(false);
     };
     let bridge = entry.bridge.clone();
+    let realm = entry.realm;
     let callback = entry.callback.clone().to_rooted(&mut s);
     let mut allocate = |data: &[u8]| -> wasmtime::Result<Rooted<ArrayRef>> {
         wasmtime::ensure!(data.len() <= i32::MAX as usize, "TCP buffer too large");
@@ -740,8 +743,13 @@ fn deliver_event<T: Host>(
         }
     }
     if let Err(err) = bridge.deliver.call(&mut s, (callback, event, meta_arr, bytes_arr)) {
-        if let Some(node) = s.data_mut().offscript_mut().node_state_opt_mut() {
-            node.io.sockets.remove(&id);
+        let removed = s
+            .data_mut()
+            .offscript_mut()
+            .node_state_opt_mut()
+            .and_then(|node| node.io.sockets.remove(&id));
+        if removed.is_some() {
+            s.data_mut().tcp_destroy(realm, id);
         }
         return Err(err);
     }
@@ -818,6 +826,8 @@ pub fn deliver_tcp_error<T: Host>(
 }
 
 /// Detach and notify all virtual TCP sockets owned by `realm`.
+/// Always removes every socket belonging to `realm` and invokes
+/// `Host::tcp_destroy` on each, even if guest delivery fails (e.g. out of fuel).
 pub fn retire_tcp_sockets<T: Host>(
     store: &mut impl AsContextMut<Data = T>,
     realm: RealmId,
@@ -834,11 +844,31 @@ pub fn retire_tcp_sockets<T: Host>(
             .collect()
     };
     let mut retired = 0usize;
+    let mut first_err: Option<wasmtime::Error> = None;
     for id in ids {
-        if deliver_event(store, id, EV_RETIRED, None, None, true)? {
-            store.as_context_mut().data_mut().tcp_destroy(realm, id);
-            retired += 1;
+        match deliver_event(store, id, EV_RETIRED, None, None, true) {
+            Ok(true) => {
+                store.as_context_mut().data_mut().tcp_destroy(realm, id);
+                retired += 1;
+            }
+            Ok(false) => {}
+            Err(err) => {
+                // Ensure the root is dropped and the host socket is torn down
+                // even when guest execution traps during retirement.
+                let mut s = store.as_context_mut();
+                if let Some(node) = s.data_mut().offscript_mut().node_state_opt_mut() {
+                    node.io.sockets.remove(&id);
+                }
+                s.data_mut().tcp_destroy(realm, id);
+                retired += 1;
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
         }
+    }
+    if let Some(err) = first_err {
+        return Err(err);
     }
     Ok(retired)
 }

@@ -153,8 +153,13 @@ fn input<T: Host>(
         .get_cached_export(export_key!("memory"))
         .and_then(wasmtime::Extern::into_memory)
         .ok_or_else(|| wasmtime::format_err!("missing runtime memory"))?;
-    let start = address + from as usize;
-    Ok(Input::Linear(memory, start, start + count as usize))
+    let start = address
+        .checked_add(from as usize)
+        .ok_or_else(|| wasmtime::format_err!("node:zlib linear range"))?;
+    let end = start
+        .checked_add(count as usize)
+        .ok_or_else(|| wasmtime::format_err!("node:zlib linear range"))?;
+    Ok(Input::Linear(memory, start, end))
 }
 
 /// Feed `input` to `update` in `CHUNK` pieces, charging each before it is read.

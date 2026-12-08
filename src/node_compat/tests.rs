@@ -2144,3 +2144,121 @@ fn https_request_with_long_timeout_in_nonblocking_host() {
     }
     assert!(output.contains("PASS https long timeout\n"), "{output}");
 }
+
+/// Security audit regressions: crypto key/document size caps, KDF bounds,
+/// zlib decompression bomb protection, and virtual FS path normalization.
+#[test]
+fn security_crypto_zlib_and_fs_bounds() {
+    // 1. Rust-side virtual path canonicalization invariants.
+    use crate::node_compat::io_host::normalize_virtual_path;
+    assert_eq!(normalize_virtual_path("/a/b/../c").unwrap(), "/a/c");
+    assert_eq!(normalize_virtual_path("/../../../../etc/passwd").unwrap(), "/etc/passwd");
+    assert_eq!(normalize_virtual_path("///foo//./bar///").unwrap(), "/foo/bar");
+    assert_eq!(normalize_virtual_path("/").unwrap(), "/");
+    assert_eq!(normalize_virtual_path("").unwrap_err().code, "ENOENT");
+    assert_eq!(normalize_virtual_path("/bad\0path").unwrap_err().code, "EINVAL");
+    assert_eq!(normalize_virtual_path(&"a".repeat(5000)).unwrap_err().code, "ENAMETOOLONG");
+
+    // 2. Guest-side crypto & zlib bounds.
+    pass(
+        "security bounds",
+        r#"
+        import crypto from 'node:crypto';
+        import zlib from 'node:zlib';
+
+        // Oversize secret key (> 1 MiB) rejected cleanly.
+        let secretErr = null;
+        try { crypto.createSecretKey(Buffer.alloc((1 << 20) + 1)); }
+        catch (e) { secretErr = e.code; }
+        same('oversize secret key', secretErr, 'ERR_OUT_OF_RANGE');
+
+        // Oversize key document (> 1 MiB) rejected cleanly before copy.
+        let docErr = null;
+        try { crypto.createPublicKey({ key: Buffer.alloc((1 << 20) + 1), format: 'der', type: 'spki' }); }
+        catch (e) { docErr = e.code; }
+        same('oversize key doc', docErr, 'ERR_OUT_OF_RANGE');
+
+        // PBKDF2 excessive iterations rejected cleanly.
+        let pbkdfErr = null;
+        try { crypto.pbkdf2Sync('pw', 'salt', 20_000_000, 32, 'sha256'); }
+        catch (e) { pbkdfErr = e.code; }
+        check('excessive pbkdf2 rejected', pbkdfErr !== null);
+
+        // scrypt excessive memory rejected cleanly.
+        let scryptErr = null;
+        try { crypto.scryptSync('pw', 'salt', 32, { N: 1 << 20, r: 8, p: 1 }); }
+        catch (e) { scryptErr = e.code; }
+        same('excessive scrypt rejected', scryptErr, 'ERR_CRYPTO_INVALID_SCRYPT_PARAMS');
+
+        // timingSafeEqual rejects mismatched lengths.
+        let tseErr = null;
+        try { crypto.timingSafeEqual(Buffer.from('ab'), Buffer.from('abc')); }
+        catch (e) { tseErr = e.code; }
+        same('timingSafeEqual length mismatch', tseErr, 'ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH');
+
+        // Zlib decompression bomb (gzip of 1 MiB zeros -> tiny payload -> maxOutputLength=4096).
+        const bomb = zlib.gzipSync(Buffer.alloc(1 << 20));
+        check('bomb is tiny', bomb.length < 4096);
+        let bombErr = null;
+        try { zlib.gunzipSync(bomb, { maxOutputLength: 4096 }); }
+        catch (e) { bombErr = e.code; }
+        same('gzip bomb stopped', bombErr, 'ERR_BUFFER_TOO_LARGE');
+
+        // Brotli decompression bomb stopped too.
+        const brBomb = zlib.brotliCompressSync(Buffer.alloc(1 << 20));
+        check('br bomb is tiny', brBomb.length < 4096);
+        let brErr = null;
+        try { zlib.brotliDecompressSync(brBomb, { maxOutputLength: 4096 }); }
+        catch (e) { brErr = e.code; }
+        same('brotli bomb stopped', brErr, 'ERR_BUFFER_TOO_LARGE');
+        "#,
+    );
+}
+
+/// Security regression: if a guest TCP 'data' callback throws an uncaught
+/// exception during `deliver_tcp_data`, the host must still drop the socket
+/// root and invoke `Host::tcp_destroy` so OS sockets are never leaked; and
+/// `retire_tcp_sockets` tears down all open sockets for the realm.
+#[test]
+fn security_tcp_destroys_on_callback_error_and_retire() {
+    use crate::embedding::{
+        deliver_tcp_connected, deliver_tcp_data, retire_tcp_sockets, set_shared_memory_can_block,
+    };
+    let main = r#"
+        import net from 'node:net';
+        const s1 = net.connect({ host: 'one.local', port: 5432 });
+        s1.on('data', () => { throw new Error('boom-in-data'); });
+        const s2 = net.connect({ host: 'two.local', port: 5432 });
+        s2.on('error', () => {});
+        const s3 = net.connect({ host: 'three.local', port: 5432 });
+        s3.on('error', () => {});
+        globalThis.__sockets = [s1, s2, s3];
+    "#;
+    let host = VirtualIoHost::new(&[("main.js", main)]);
+    let (mut store, runtime) = start_virtual_io(host);
+    set_shared_memory_can_block(&mut store, false);
+    assert_eq!(
+        crate::embedding::import_module(&mut store, runtime, "./main.js").unwrap(),
+        ModuleEntry::Evaluated
+    );
+    let connects = std::mem::take(&mut store.data_mut().tcp_connects);
+    assert_eq!(connects.len(), 3);
+    let id1 = connects[0].0;
+    let id2 = connects[1].0;
+    let id3 = connects[2].0;
+    assert!(deliver_tcp_connected(&mut store, id1, None, Some(("10.0.0.1", 5432))).unwrap());
+    assert!(deliver_tcp_connected(&mut store, id2, None, Some(("10.0.0.2", 5432))).unwrap());
+    assert!(deliver_tcp_connected(&mut store, id3, None, Some(("10.0.0.3", 5432))).unwrap());
+    // Guest callback throws synchronously during deliver_tcp_data:
+    let err = deliver_tcp_data(&mut store, id1, b"trigger");
+    assert!(err.is_err(), "expected uncaught callback error");
+    // Host::tcp_destroy MUST have been called for id1 even on callback trap!
+    assert!(store.data().tcp_destroys.contains(&id1), "id1 leaked without tcp_destroy");
+    // Subsequent delivery to id1 returns false (root already dropped).
+    assert!(!deliver_tcp_data(&mut store, id1, b"after").unwrap());
+    // Retiring realm 0 cleans up both remaining sockets (id2 and id3).
+    assert_eq!(retire_tcp_sockets(&mut store, 0).unwrap(), 2);
+    assert!(store.data().tcp_destroys.contains(&id2));
+    assert!(store.data().tcp_destroys.contains(&id3));
+    assert_eq!(retire_tcp_sockets(&mut store, 0).unwrap(), 0);
+}

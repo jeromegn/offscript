@@ -32,6 +32,9 @@ use wasmtime::{AnyRef, Caller, I31, Linker, Rooted};
 pub(crate) const MAX_CRYPTO_HANDLES: usize = 4096;
 /// Largest `meta` text.
 const MAX_META: usize = 64 << 10;
+/// Largest symmetric secret key or encoded key document accepted by host calls.
+const MAX_SECRET_KEY_BYTES: usize = 1 << 20;
+const MAX_KEY_DOC_BYTES: usize = 1 << 20;
 
 // Operations. `h` = handle, `m` = meta, `a`/`b` = byte inputs.
 /// `m` = digest name → hash handle.
@@ -321,8 +324,13 @@ mod enabled {
             .get_cached_export(export_key!("memory"))
             .and_then(wasmtime::Extern::into_memory)
             .ok_or_else(|| wasmtime::format_err!("missing runtime memory"))?;
-        let start = address + from as usize;
-        Ok(Input::Linear(memory, start, start + count as usize))
+        let start = address
+            .checked_add(from as usize)
+            .ok_or_else(|| wasmtime::format_err!("node:crypto linear range"))?;
+        let end = start
+            .checked_add(count as usize)
+            .ok_or_else(|| wasmtime::format_err!("node:crypto linear range"))?;
+        Ok(Input::Linear(memory, start, end))
     }
 
     /// Run `read` over the input bytes in place (no host copy).
@@ -620,12 +628,29 @@ mod enabled {
                 let (iterations, keylen, digest): (u32, usize, String) = json(meta)?;
                 let (password, salt) = (copy(caller, a)?, copy(caller, b)?);
                 charge_output(caller, keylen)?;
+                if iterations <= nc::PBKDF2_MAX_ITERATIONS {
+                    caller.data_mut().runtime_charge((iterations as usize).saturating_mul(64))?;
+                }
                 Ok(Out::Secret(nc::pbkdf2(&password, &salt, iterations, keylen, &digest)?))
             }
             OP_SCRYPT => {
                 let (keylen, n, r, p, maxmem): (usize, u64, u32, u32, u64) = json(meta)?;
                 let (password, salt) = (copy(caller, a)?, copy(caller, b)?);
                 charge_output(caller, keylen)?;
+                if r > 0 && p > 0 && n >= 2 && n.is_power_of_two() {
+                    let limit = if maxmem == 0 {
+                        nc::SCRYPT_DEFAULT_MAXMEM
+                    } else {
+                        maxmem
+                    }
+                    .min(nc::SCRYPT_MAX_MAXMEM);
+                    let work = 128u64
+                        .saturating_mul(u64::from(r))
+                        .saturating_mul(n.saturating_add(u64::from(p)).saturating_add(2));
+                    if work <= limit {
+                        caller.data_mut().runtime_charge(work as usize)?;
+                    }
+                }
                 Ok(Out::Secret(nc::scrypt(&password, &salt, keylen, n, r, p, maxmem)?))
             }
             OP_HKDF => {
@@ -648,6 +673,13 @@ mod enabled {
                 Ok(Out::New(Object::Cipher(cipher, encrypt)))
             }
             OP_CIPHER_UPDATE => {
+                if a.len() > nc::MAX_OUTPUT_BYTES {
+                    return Err(CryptoError::new(
+                        codes::OUT_OF_RANGE,
+                        "Cipher input exceeds maximum size",
+                    )
+                    .into());
+                }
                 let mut slot = lock(need(handle)?);
                 let Some(Object::Cipher(cipher, _)) = slot.object.as_mut() else {
                     return Err(cipher_state(op).into());
@@ -701,11 +733,27 @@ mod enabled {
                 cipher.set_auto_padding(auto)?;
                 Ok(Out::Void)
             }
-            OP_KEY_SECRET => Ok(Out::New(Object::Key(KeyObject::from_secret(&copy(caller, a)?)))),
+            OP_KEY_SECRET => {
+                if a.len() > MAX_SECRET_KEY_BYTES {
+                    return Err(CryptoError::new(
+                        codes::OUT_OF_RANGE,
+                        "Secret key exceeds maximum size",
+                    )
+                    .into());
+                }
+                Ok(Out::New(Object::Key(KeyObject::from_secret(&copy(caller, a)?))))
+            }
             OP_KEY_PUBLIC | OP_KEY_PRIVATE => {
                 if let (OP_KEY_PUBLIC, Some(handle), Input::Empty) = (op, handle, a) {
                     let public = key(&lock(handle))?.derive_public()?;
                     return Ok(Out::New(Object::Key(public)));
+                }
+                if a.len() > MAX_KEY_DOC_BYTES {
+                    return Err(CryptoError::new(
+                        codes::OUT_OF_RANGE,
+                        "Key document exceeds maximum size",
+                    )
+                    .into());
                 }
                 let (format, ty): (String, Option<String>) = json(meta)?;
                 let document = copy(caller, a)?;
@@ -736,6 +784,11 @@ mod enabled {
             OP_KEY_GENERATE_PAIR => {
                 let (ty, modulus_length, curve, exponent): (String, Option<u32>, Option<String>, Option<u64>) =
                     json(meta)?;
+                let work = match ty.as_str() {
+                    "rsa" | "rsa-pss" => (modulus_length.unwrap_or(2048).min(4096) as usize) * 256,
+                    _ => 64 << 10,
+                };
+                caller.data_mut().runtime_charge(work)?;
                 let (_, private) = match (ty.as_str(), exponent) {
                     ("rsa" | "rsa-pss", Some(e)) => {
                         nc::generate_rsa_key_pair(modulus_length.unwrap_or(2048), e, ty == "rsa-pss")?
@@ -764,6 +817,13 @@ mod enabled {
                 }
             }
             OP_DIFFIE_HELLMAN => {
+                if a.len() > MAX_KEY_DOC_BYTES {
+                    return Err(CryptoError::new(
+                        codes::OUT_OF_RANGE,
+                        "Key document exceeds maximum size",
+                    )
+                    .into());
+                }
                 let document = copy(caller, a)?;
                 let public = KeyObject::from_public_pem_or_der(&document, "der", Some("spki"))?;
                 let secret = nc::diffie_hellman(key(&lock(need(handle)?))?, &public)?;
