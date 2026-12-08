@@ -49,7 +49,8 @@ const OP_HASH_CREATE = 1, OP_HASH_UPDATE = 2, OP_HASH_DIGEST = 3, OP_HASH_COPY =
   OP_CIPHER_UPDATE = 15, OP_CIPHER_FINAL = 16, OP_CIPHER_SET_AAD = 17, OP_CIPHER_SET_AUTH_TAG = 18,
   OP_CIPHER_GET_AUTH_TAG = 19, OP_CIPHER_SET_AUTO_PADDING = 20, OP_KEY_SECRET = 21, OP_KEY_PUBLIC = 22,
   OP_KEY_PRIVATE = 23, OP_KEY_INFO = 24, OP_KEY_EXPORT = 25, OP_KEY_GENERATE_PAIR = 26, OP_SIGN = 27,
-  OP_VERIFY = 28, OP_DIFFIE_HELLMAN = 29, OP_LIST = 30, OP_RELEASE = 31;
+  OP_VERIFY = 28, OP_DIFFIE_HELLMAN = 29, OP_LIST = 30, OP_RELEASE = 31, OP_PUBLIC_ENCRYPT = 32,
+  OP_PRIVATE_DECRYPT = 33, OP_PRIVATE_ENCRYPT = 34, OP_PUBLIC_DECRYPT = 35, OP_CIPHER_INFO = 36;
 
 // Largest output of one host call (node_crypto.rs MAX_OUTPUT_BYTES).
 const kHostMaxOutput = 64 * 1024 * 1024;
@@ -1311,12 +1312,14 @@ const kKeyTypes = ['string', 'ArrayBuffer', 'Buffer', 'TypedArray', 'DataView', 
 // A key argument as { keyObject } or { data, format, type } for the host.
 function prepareAsymmetricKey(key, name) {
   if (isKeyObject(key)) return { keyObject: key };
+  if (isCryptoKeyValue(key)) return { keyObject: KeyObject.from(key) };
   if (typeof key === 'string' || isView(key) || isAnyArrayBuffer(key)) {
     return { data: binary(key, name), format: 'pem', type: null };
   }
   if (key !== null && typeof key === 'object') {
     const data = key.key;
     if (isKeyObject(data)) return { keyObject: data };
+    if (isCryptoKeyValue(data)) return { keyObject: KeyObject.from(data) };
     const format = key.format === undefined ? 'pem' : key.format;
     if (format === 'jwk') {
       validateObject(data, name + '.key');
@@ -1435,6 +1438,17 @@ function generateKeyPair(type, options, callback) {
   }
   defer(callback, null, pair.publicKey, pair.privateKey);
 }
+ObjectDefineProperty(generateKeyPair, Symbol.for('nodejs.util.promisify.custom'), {
+  value: function generateKeyPairPromisified(type, options) {
+    return new Promise((resolve, reject) => {
+      generateKeyPair(type, options, (err, publicKey, privateKey) => {
+        if (err) reject(err);
+        else resolve({ publicKey, privateKey });
+      });
+    });
+  },
+  configurable: true,
+});
 
 function secretKeyLength(type, options) {
   validateString(type, 'type');
@@ -1705,6 +1719,125 @@ function verify(algorithm, data, key, signature, callback) {
 }
 
 // ---------------------------------------------------------------------------
+// Asymmetric encryption & decryption (RSA-OAEP, RSA PKCS#1 v1.5, RSA raw).
+
+function asymCryptOptions(key, allowOaep) {
+  let padding = null, oaepHash = null, oaepLabel = null;
+  if (key !== null && typeof key === 'object' && !isKeyObject(key) && !isCryptoKeyValue(key) &&
+      !isView(key) && !isAnyArrayBuffer(key)) {
+    if (key.padding !== undefined) {
+      validateInt32(key.padding, 'key.padding', 0);
+      padding = key.padding;
+    }
+    if (allowOaep && key.oaepHash !== undefined) {
+      validateString(key.oaepHash, 'key.oaepHash');
+      oaepHash = key.oaepHash;
+    }
+    if (allowOaep && key.oaepLabel !== undefined && key.oaepLabel !== null) {
+      if (!isView(key.oaepLabel) && !isAnyArrayBuffer(key.oaepLabel)) {
+        throw ERR_INVALID_ARG_TYPE('key.oaepLabel', ['ArrayBuffer', 'Buffer', 'TypedArray', 'DataView'], key.oaepLabel);
+      }
+      oaepLabel = binary(key.oaepLabel, 'key.oaepLabel');
+    }
+  }
+  return [padding, oaepHash, oaepLabel];
+}
+
+function publicEncrypt(key, buffer) {
+  const data = binary(buffer, 'buffer');
+  const [padding, oaepHash, oaepLabel] = asymCryptOptions(key, true);
+  const [handle, temporary] = verifyingKey(key);
+  try {
+    const meta = jsonMeta([padding, oaepHash]);
+    return wrap(call(OP_PUBLIC_ENCRYPT, handle, meta, orNull(data), oaepLabel ? orNull(oaepLabel) : null));
+  } finally {
+    if (temporary) call(OP_RELEASE, handle, null, null, null);
+  }
+}
+
+function privateDecrypt(key, buffer) {
+  const data = binary(buffer, 'buffer');
+  const [padding, oaepHash, oaepLabel] = asymCryptOptions(key, true);
+  const [handle, temporary] = signingKey(key);
+  try {
+    const meta = jsonMeta([padding, oaepHash]);
+    return wrap(call(OP_PRIVATE_DECRYPT, handle, meta, orNull(data), oaepLabel ? orNull(oaepLabel) : null));
+  } finally {
+    if (temporary) call(OP_RELEASE, handle, null, null, null);
+  }
+}
+
+function privateEncrypt(key, buffer) {
+  const data = binary(buffer, 'buffer');
+  const [padding] = asymCryptOptions(key, false);
+  const [handle, temporary] = signingKey(key);
+  try {
+    const meta = jsonMeta([padding]);
+    return wrap(call(OP_PRIVATE_ENCRYPT, handle, meta, orNull(data), null));
+  } finally {
+    if (temporary) call(OP_RELEASE, handle, null, null, null);
+  }
+}
+
+function publicDecrypt(key, buffer) {
+  const data = binary(buffer, 'buffer');
+  const [padding] = asymCryptOptions(key, false);
+  const [handle, temporary] = verifyingKey(key);
+  try {
+    const meta = jsonMeta([padding]);
+    return wrap(call(OP_PUBLIC_DECRYPT, handle, meta, orNull(data), null));
+  } finally {
+    if (temporary) call(OP_RELEASE, handle, null, null, null);
+  }
+}
+
+function getCipherInfo(nameOrNid, options) {
+  if (typeof nameOrNid !== 'string' && typeof nameOrNid !== 'number') {
+    throw ERR_INVALID_ARG_TYPE('nameOrNid', ['string', 'number'], nameOrNid);
+  }
+  if (options !== undefined) validateObject(options, 'options');
+  if (typeof nameOrNid !== 'string') return undefined;
+  const raw = call(OP_CIPHER_INFO, null, utf8(nameOrNid), null, null);
+  if (raw == null) return undefined;
+  const info = fromJson(raw);
+  if (options !== undefined) {
+    if (options.keyLength !== undefined) {
+      validateInt32(options.keyLength, 'options.keyLength', 1);
+      if (info.keyLength !== options.keyLength) return undefined;
+    }
+    if (options.ivLength !== undefined) {
+      validateInt32(options.ivLength, 'options.ivLength', 0);
+      if (info.mode === 'gcm') {
+        if (options.ivLength < 1) return undefined;
+      } else if (info.ivLength !== options.ivLength) {
+        return undefined;
+      }
+    }
+  }
+  return info;
+}
+
+function randomUUIDv7() {
+  const b = call(OP_RANDOM_BYTES, null, utf8('16'), null, null);
+  const ts = Date.now();
+  const hi = Math.floor(ts / 0x10000);
+  const lo = ts % 0x10000;
+  b[0] = (hi >>> 24) & 0xff;
+  b[1] = (hi >>> 16) & 0xff;
+  b[2] = (hi >>> 8) & 0xff;
+  b[3] = hi & 0xff;
+  b[4] = (lo >>> 8) & 0xff;
+  b[5] = lo & 0xff;
+  b[6] = (b[6] & 0x0f) | 0x70;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  return kHex[b[0]] + kHex[b[1]] + kHex[b[2]] + kHex[b[3]] + '-' +
+    kHex[b[4]] + kHex[b[5]] + '-' +
+    kHex[b[6]] + kHex[b[7]] + '-' +
+    kHex[b[8]] + kHex[b[9]] + '-' +
+    kHex[b[10]] + kHex[b[11]] + kHex[b[12]] + kHex[b[13]] + kHex[b[14]] + kHex[b[15]];
+}
+
+// ---------------------------------------------------------------------------
 // WebCrypto and constants.
 
 const webcrypto = globalThis.crypto;
@@ -1734,6 +1867,13 @@ function getFips() {
   return 0;
 }
 
+function setFips(val) {
+  validateBoolean(Boolean(val), 'bool');
+  if (val) {
+    throw makeNodeError(Error, 'ERR_CRYPTO_FIPS_UNAVAILABLE', 'Cannot set FIPS mode in a non-FIPS build.');
+  }
+}
+
 const cryptoObj = {
   Hash,
   Hmac,
@@ -1750,12 +1890,15 @@ const cryptoObj = {
   hash,
   getHashes,
   getCiphers,
+  getCipherInfo,
   getCurves,
   getFips,
+  setFips,
   randomBytes,
   randomFill,
   randomFillSync,
   randomUUID,
+  randomUUIDv7,
   randomInt,
   getRandomValues,
   timingSafeEqual,
@@ -1779,6 +1922,10 @@ const cryptoObj = {
   createVerify,
   sign,
   verify,
+  publicEncrypt,
+  privateDecrypt,
+  privateEncrypt,
+  publicDecrypt,
 };
 
 export default cryptoObj;
@@ -1798,12 +1945,15 @@ export {
   hash,
   getHashes,
   getCiphers,
+  getCipherInfo,
   getCurves,
   getFips,
+  setFips,
   randomBytes,
   randomFill,
   randomFillSync,
   randomUUID,
+  randomUUIDv7,
   randomInt,
   getRandomValues,
   timingSafeEqual,
@@ -1827,4 +1977,8 @@ export {
   createVerify,
   sign,
   verify,
+  publicEncrypt,
+  privateDecrypt,
+  privateEncrypt,
+  publicDecrypt,
 };

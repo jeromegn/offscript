@@ -1749,6 +1749,7 @@ declare module "node:crypto" {
   }
 
   export function randomUUID(options?: RandomUUIDOptions): UUID;
+  export function randomUUIDv7(): UUID;
   /** A uniformly distributed integer in [min, max); `min` defaults to 0. */
   export function randomInt(max: number): number;
   export function randomInt(min: number, max: number): number;
@@ -1757,6 +1758,45 @@ declare module "node:crypto" {
   export function getRandomValues<T extends webcrypto.IntegerTypedArray>(typedArray: T): T;
   /** Constant-time comparison of two views of equal byte length. */
   export function timingSafeEqual(a: NodeJS.ArrayBufferView, b: NodeJS.ArrayBufferView): boolean;
+
+  export interface RsaPublicKey {
+    key: KeyLike;
+    padding?: number | undefined;
+    oaepHash?: string | undefined;
+    oaepLabel?: NodeJS.ArrayBufferView | undefined;
+    passphrase?: string | Buffer | undefined;
+    format?: KeyFormat | undefined;
+    type?: "pkcs1" | "spki" | "pkcs8" | "sec1" | undefined;
+  }
+
+  export interface RsaPrivateKey {
+    key: KeyLike;
+    padding?: number | undefined;
+    oaepHash?: string | undefined;
+    oaepLabel?: NodeJS.ArrayBufferView | undefined;
+    passphrase?: string | Buffer | undefined;
+    format?: KeyFormat | undefined;
+    type?: "pkcs1" | "pkcs8" | "sec1" | undefined;
+  }
+
+  export function publicEncrypt(key: RsaPublicKey | RsaPrivateKey | KeyLike, buffer: NodeJS.ArrayBufferView): Buffer<ArrayBuffer>;
+  export function privateDecrypt(key: RsaPrivateKey | KeyLike, buffer: NodeJS.ArrayBufferView): Buffer<ArrayBuffer>;
+  export function privateEncrypt(key: RsaPrivateKey | KeyLike, buffer: NodeJS.ArrayBufferView): Buffer<ArrayBuffer>;
+  export function publicDecrypt(key: RsaPublicKey | RsaPrivateKey | KeyLike, buffer: NodeJS.ArrayBufferView): Buffer<ArrayBuffer>;
+
+  export interface CipherInfo {
+    name: string;
+    blockSize?: number | undefined;
+    ivLength?: number | undefined;
+    keyLength: number;
+    mode: string;
+  }
+
+  export function getCipherInfo(
+    nameOrNid: string | number,
+    options?: { keyLength?: number | undefined; ivLength?: number | undefined },
+  ): CipherInfo | undefined;
+  export function setFips(bool: boolean): void;
 
   export const constants: {
     readonly RSA_PKCS1_PADDING: number;
@@ -2550,6 +2590,28 @@ declare module "node:util" {
   }
 
   export function parseArgs<const T extends ParseArgsConfig>(config?: T): ParsedResults<T>;
+
+  export class MIMEParams {
+    delete(name: string): void;
+    entries(): IterableIterator<[string, string]>;
+    get(name: string): string | null;
+    has(name: string): boolean;
+    keys(): IterableIterator<string>;
+    set(name: string, value: string): void;
+    values(): IterableIterator<string>;
+    [Symbol.iterator](): IterableIterator<[string, string]>;
+    toString(): string;
+  }
+
+  export class MIMEType {
+    constructor(input: string);
+    type: string;
+    subtype: string;
+    readonly essence: string;
+    readonly params: MIMEParams;
+    toString(): string;
+    toJSON(): string;
+  }
 
   const util: Omit<typeof import("node:util"), "default">;
   export default util;

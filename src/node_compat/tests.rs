@@ -2262,3 +2262,86 @@ fn security_tcp_destroys_on_callback_error_and_retire() {
     assert!(store.data().tcp_destroys.contains(&id3));
     assert_eq!(retire_tcp_sockets(&mut store, 0).unwrap(), 0);
 }
+
+#[test]
+fn crypto_rsa_encrypt_decrypt_and_aes_kw() {
+    pass(
+        "rsa crypt + aeskw",
+        r#"
+        import crypto, {
+          publicEncrypt, privateDecrypt, privateEncrypt, publicDecrypt,
+          getCipherInfo, getCiphers, randomUUIDv7, constants,
+        } from 'node:crypto';
+
+        // 1. RSA-OAEP (default sha1, sha256, sha384, sha512, custom oaepLabel) & PKCS1 v1.5
+        const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+        const msg = Buffer.from('hello jose v5 rsaes!');
+
+        const ctDefault = publicEncrypt(publicKey, msg);
+        same('oaep default', privateDecrypt(privateKey, ctDefault).toString('utf8'), 'hello jose v5 rsaes!');
+
+        for (const oaepHash of ['sha1', 'sha256', 'sha384', 'sha512']) {
+          const ct = publicEncrypt({ key: publicKey, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash }, msg);
+          const pt = privateDecrypt({ key: privateKey, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash }, ct);
+          same(`oaep ${oaepHash}`, pt.toString('utf8'), 'hello jose v5 rsaes!');
+        }
+
+        const label = Buffer.from('custom-label');
+        const ctLabel = publicEncrypt({ key: publicKey, oaepHash: 'sha256', oaepLabel: label }, msg);
+        same('oaep label ok', privateDecrypt({ key: privateKey, oaepHash: 'sha256', oaepLabel: label }, ctLabel).toString('utf8'), 'hello jose v5 rsaes!');
+        let badLabelThrew = false;
+        try { privateDecrypt({ key: privateKey, oaepHash: 'sha256', oaepLabel: Buffer.from('wrong') }, ctLabel); }
+        catch { badLabelThrew = true; }
+        same('oaep wrong label throws', badLabelThrew, true);
+
+        const ctPkcs1 = publicEncrypt({ key: publicKey, padding: constants.RSA_PKCS1_PADDING }, msg);
+        same('pkcs1', privateDecrypt({ key: privateKey, padding: constants.RSA_PKCS1_PADDING }, ctPkcs1).toString('utf8'), 'hello jose v5 rsaes!');
+
+        // 2. privateEncrypt / publicDecrypt (PKCS1 v1.5 block type 1)
+        const signed = privateEncrypt(privateKey, msg);
+        same('privEnc->pubDec', publicDecrypt(publicKey, signed).toString('utf8'), 'hello jose v5 rsaes!');
+        // Also works when passing privateKey to publicDecrypt/publicEncrypt (Node behavior)
+        same('pubDec with privKey', publicDecrypt(privateKey, signed).toString('utf8'), 'hello jose v5 rsaes!');
+
+        // 3. RFC 3394 AES Key Wrap (aes128-wrap, aes192-wrap, aes256-wrap)
+        check('getCiphers includes aes256-wrap', getCiphers().includes('aes256-wrap') && getCiphers().includes('aes128-wrap'));
+        const k = Buffer.alloc(32, 0x11);
+        const iv = Buffer.alloc(8, 0xa6);
+        const cek = Buffer.alloc(32, 0x22);
+        const enc = crypto.createCipheriv('aes256-wrap', k, iv);
+        const wrapped = Buffer.concat([enc.update(cek), enc.final()]);
+        same('aes256-wrap matches Node 24 vector', wrapped.toString('hex'),
+          '87ca1088b05590d44c4f867da9ccf5f78ee09ffa6b0b193be942fcdeead5ec3558b9a2f43e1a683e');
+        const dec = crypto.createDecipheriv('aes256-wrap', k, iv);
+        const unwrapped = Buffer.concat([dec.update(wrapped), dec.final()]);
+        same('aes256-unwrap matches cek', unwrapped.equals(cek), true);
+        // Tampered ciphertext must fail integrity check!
+        const badWrap = Buffer.from(wrapped);
+        badWrap[0] ^= 0x01;
+        let badWrapThrew = false;
+        try {
+          const d2 = crypto.createDecipheriv('aes256-wrap', k, iv);
+          d2.update(badWrap);
+          d2.final();
+        } catch { badWrapThrew = true; }
+        same('aes256-unwrap rejects tamper', badWrapThrew, true);
+
+        // 4. getCipherInfo & randomUUIDv7
+        const gcmInfo = getCipherInfo('aes-256-gcm');
+        same('getCipherInfo gcm', [gcmInfo.name, gcmInfo.keyLength, gcmInfo.ivLength, gcmInfo.mode], ['aes-256-gcm', 32, 12, 'gcm']);
+        const wrapInfo = getCipherInfo('aes256-wrap');
+        same('getCipherInfo wrap', [wrapInfo.keyLength, wrapInfo.ivLength, wrapInfo.mode], [32, 8, 'wrap']);
+        same('getCipherInfo unknown', getCipherInfo('not-a-cipher'), undefined);
+        const u7 = randomUUIDv7();
+        check('uuidv7 format', u7.length === 36 && u7[14] === '7' && '89ab'.includes(u7[19]));
+
+        // 5. util.promisify(crypto.generateKeyPair) custom multi-arg return + util.MIMEType
+        const { promisify, MIMEType } = await import('node:util');
+        const genPairAsync = promisify(crypto.generateKeyPair);
+        const ecPair = await genPairAsync('ec', { namedCurve: 'P-256' });
+        same('promisify generateKeyPair', [ecPair.publicKey.type, ecPair.privateKey.type], ['public', 'private']);
+        const mt = new MIMEType('Text/HTML; Charset=UTF-8; foo="bar\\"baz"');
+        same('MIMEType', [mt.essence, mt.params.get('charset'), mt.params.get('foo')], ['text/html', 'UTF-8', 'bar"baz']);
+        "#,
+    );
+}

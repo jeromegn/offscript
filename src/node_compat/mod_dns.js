@@ -178,6 +178,11 @@ function lookupPromise(hostname, options) {
   });
 }
 
+Object.defineProperty(lookup, Symbol.for('nodejs.util.promisify.custom'), {
+  value: lookupPromise,
+  configurable: true,
+});
+
 function makeResolveFn(family) {
   return function resolveHost(hostname, options, callback) {
     if (typeof options === 'function') {

@@ -3517,6 +3517,181 @@ const isUndefined = (arg) => arg === undefined;
 const TextEncoder = globalThis.TextEncoder;
 const TextDecoder = globalThis.TextDecoder;
 
+// ---------------------------------------------------------------------------
+// WHATWG MIMEType & MIMEParams (zero RegExp).
+
+function isHttpTokenCode(c) {
+  if ((c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a)) return true;
+  switch (c) {
+    case 0x21: case 0x23: case 0x24: case 0x25: case 0x26: case 0x27: case 0x2a:
+    case 0x2b: case 0x2d: case 0x2e: case 0x5e: case 0x5f: case 0x60: case 0x7c: case 0x7e:
+      return true;
+    default:
+      return false;
+  }
+}
+
+function isHttpTokenStr(s) {
+  if (s.length === 0) return false;
+  for (let i = 0; i < s.length; i++) {
+    if (!isHttpTokenCode(s.charCodeAt(i))) return false;
+  }
+  return true;
+}
+
+function isHttpQuotedStringTokenStr(s) {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c !== 0x09 && !(c >= 0x20 && c <= 0x7e) && !(c >= 0x80 && c <= 0xff)) return false;
+  }
+  return true;
+}
+
+function isHttpWs(c) {
+  return c === 0x09 || c === 0x0a || c === 0x0d || c === 0x20;
+}
+
+function trimHttpWs(s) {
+  let start = 0;
+  let end = s.length;
+  while (start < end && isHttpWs(s.charCodeAt(start))) start++;
+  while (end > start && isHttpWs(s.charCodeAt(end - 1))) end--;
+  return s.slice(start, end);
+}
+
+function quoteMimeValue(v) {
+  if (v.length > 0 && isHttpTokenStr(v)) return v;
+  let out = '"';
+  for (let i = 0; i < v.length; i++) {
+    const ch = v[i];
+    if (ch === '"' || ch === '\\') out += '\\';
+    out += ch;
+  }
+  return out + '"';
+}
+
+const kMimeMap = Symbol('kMimeMap');
+
+class MIMEParams {
+  constructor() {
+    this[kMimeMap] = new Map();
+  }
+  delete(name) {
+    this[kMimeMap].delete(String(name));
+  }
+  get(name) {
+    const v = this[kMimeMap].get(String(name));
+    return v === undefined ? null : v;
+  }
+  has(name) {
+    return this[kMimeMap].has(String(name));
+  }
+  set(name, value) {
+    const n = String(name);
+    const v = String(value);
+    if (!isHttpTokenStr(n)) {
+      throw makeNodeError(TypeError, 'ERR_INVALID_MIME_SYNTAX', `The MIME parameter name "${n}" is invalid`);
+    }
+    if (!isHttpQuotedStringTokenStr(v)) {
+      throw makeNodeError(TypeError, 'ERR_INVALID_MIME_SYNTAX', `The MIME parameter value "${v}" is invalid`);
+    }
+    this[kMimeMap].set(n, v);
+  }
+  entries() { return this[kMimeMap].entries(); }
+  keys() { return this[kMimeMap].keys(); }
+  values() { return this[kMimeMap].values(); }
+  [Symbol.iterator]() { return this[kMimeMap].entries(); }
+  toString() {
+    let out = '';
+    for (const [k, v] of this[kMimeMap]) {
+      if (out.length > 0) out += ';';
+      out += k + '=' + quoteMimeValue(v);
+    }
+    return out;
+  }
+}
+
+class MIMEType {
+  constructor(input) {
+    const str = trimHttpWs(String(input));
+    const slash = str.indexOf('/');
+    if (slash <= 0) {
+      throw makeNodeError(TypeError, 'ERR_INVALID_MIME_SYNTAX', `The MIME type "${input}" is invalid`);
+    }
+    const rawType = str.slice(0, slash);
+    if (!isHttpTokenStr(rawType)) {
+      throw makeNodeError(TypeError, 'ERR_INVALID_MIME_SYNTAX', `The MIME type "${input}" is invalid`);
+    }
+    let semi = str.indexOf(';', slash + 1);
+    const rawSub = trimHttpWs(semi === -1 ? str.slice(slash + 1) : str.slice(slash + 1, semi));
+    if (!isHttpTokenStr(rawSub)) {
+      throw makeNodeError(TypeError, 'ERR_INVALID_MIME_SYNTAX', `The MIME type "${input}" is invalid`);
+    }
+    this._type = rawType.toLowerCase();
+    this._subtype = rawSub.toLowerCase();
+    this._params = new MIMEParams();
+    let pos = semi === -1 ? str.length : semi + 1;
+    while (pos < str.length) {
+      while (pos < str.length && isHttpWs(str.charCodeAt(pos))) pos++;
+      const nameStart = pos;
+      while (pos < str.length && str.charCodeAt(pos) !== 0x3b && str.charCodeAt(pos) !== 0x3d) pos++;
+      const pName = str.slice(nameStart, pos).toLowerCase();
+      if (pos >= str.length) break;
+      if (str.charCodeAt(pos) === 0x3b) { pos++; continue; }
+      pos++; // skip '='
+      let pVal = '';
+      if (pos < str.length && str.charCodeAt(pos) === 0x22) {
+        pos++; // skip '"'
+        while (pos < str.length) {
+          const ch = str.charCodeAt(pos);
+          if (ch === 0x22) { pos++; break; }
+          if (ch === 0x5c && pos + 1 < str.length) {
+            pVal += str[pos + 1];
+            pos += 2;
+          } else {
+            pVal += str[pos];
+            pos++;
+          }
+        }
+        while (pos < str.length && str.charCodeAt(pos) !== 0x3b) pos++;
+        if (pos < str.length) pos++;
+      } else {
+        const valStart = pos;
+        while (pos < str.length && str.charCodeAt(pos) !== 0x3b) pos++;
+        pVal = trimHttpWs(str.slice(valStart, pos));
+        if (pos < str.length) pos++;
+      }
+      if (
+        pName.length > 0 &&
+        isHttpTokenStr(pName) &&
+        isHttpQuotedStringTokenStr(pVal) &&
+        !this._params[kMimeMap].has(pName)
+      ) {
+        this._params[kMimeMap].set(pName, pVal);
+      }
+    }
+  }
+  get type() { return this._type; }
+  set type(v) {
+    const s = String(v);
+    if (!isHttpTokenStr(s)) throw makeNodeError(TypeError, 'ERR_INVALID_MIME_SYNTAX', `Invalid MIME type "${s}"`);
+    this._type = s.toLowerCase();
+  }
+  get subtype() { return this._subtype; }
+  set subtype(v) {
+    const s = String(v);
+    if (!isHttpTokenStr(s)) throw makeNodeError(TypeError, 'ERR_INVALID_MIME_SYNTAX', `Invalid MIME subtype "${s}"`);
+    this._subtype = s.toLowerCase();
+  }
+  get essence() { return `${this._type}/${this._subtype}`; }
+  get params() { return this._params; }
+  toString() {
+    const p = this._params.toString();
+    return p.length > 0 ? `${this.essence};${p}` : this.essence;
+  }
+  toJSON() { return this.toString(); }
+}
+
 if (core !== null) core.inspect = inspect;
 
 const util = {
@@ -3550,6 +3725,8 @@ const util = {
   isSymbol,
   isUndefined,
   markPromiseAsHandled,
+  MIMEParams,
+  MIMEType,
   parseArgs,
   promisify,
   stripVTControlCharacters,
@@ -3592,6 +3769,8 @@ export {
   isSymbol,
   isUndefined,
   markPromiseAsHandled,
+  MIMEParams,
+  MIMEType,
   parseArgs,
   promisify,
   stripVTControlCharacters,

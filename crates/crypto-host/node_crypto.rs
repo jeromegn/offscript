@@ -22,7 +22,8 @@
 #![allow(clippy::too_many_arguments)]
 
 use aes::cipher::{
-    BlockCipherEncrypt, BlockModeDecrypt, BlockModeEncrypt, KeyInit, KeyIvInit, StreamCipher,
+    BlockCipherDecrypt, BlockCipherEncrypt, BlockModeDecrypt, BlockModeEncrypt, KeyInit, KeyIvInit,
+    StreamCipher,
 };
 use base64ct::{Base64, Base64UrlUnpadded, Encoding};
 use core::hint::black_box;
@@ -1213,6 +1214,9 @@ pub enum CipherAlgorithm {
     Aes192Gcm,
     Aes256Gcm,
     ChaCha20Poly1305,
+    Aes128Wrap,
+    Aes192Wrap,
+    Aes256Wrap,
 }
 
 const SUPPORTED_CIPHERS: &[&str] = &[
@@ -1226,12 +1230,18 @@ const SUPPORTED_CIPHERS: &[&str] = &[
     "aes-256-ctr",
     "aes-256-gcm",
     "aes128",
+    "aes128-wrap",
     "aes192",
+    "aes192-wrap",
     "aes256",
+    "aes256-wrap",
     "chacha20-poly1305",
     "id-aes128-gcm",
+    "id-aes128-wrap",
     "id-aes192-gcm",
+    "id-aes192-wrap",
     "id-aes256-gcm",
+    "id-aes256-wrap",
 ];
 
 impl CipherAlgorithm {
@@ -1254,6 +1264,15 @@ impl CipherAlgorithm {
             ("aes-256-gcm", CipherAlgorithm::Aes256Gcm),
             ("id-aes256-gcm", CipherAlgorithm::Aes256Gcm),
             ("chacha20-poly1305", CipherAlgorithm::ChaCha20Poly1305),
+            ("aes128-wrap", CipherAlgorithm::Aes128Wrap),
+            ("id-aes128-wrap", CipherAlgorithm::Aes128Wrap),
+            ("aes-128-wrap", CipherAlgorithm::Aes128Wrap),
+            ("aes192-wrap", CipherAlgorithm::Aes192Wrap),
+            ("id-aes192-wrap", CipherAlgorithm::Aes192Wrap),
+            ("aes-192-wrap", CipherAlgorithm::Aes192Wrap),
+            ("aes256-wrap", CipherAlgorithm::Aes256Wrap),
+            ("id-aes256-wrap", CipherAlgorithm::Aes256Wrap),
+            ("aes-256-wrap", CipherAlgorithm::Aes256Wrap),
         ];
         NAMES
             .iter()
@@ -1273,13 +1292,16 @@ impl CipherAlgorithm {
             Self::Aes192Gcm => "aes-192-gcm",
             Self::Aes256Gcm => "aes-256-gcm",
             Self::ChaCha20Poly1305 => "chacha20-poly1305",
+            Self::Aes128Wrap => "id-aes128-wrap",
+            Self::Aes192Wrap => "id-aes192-wrap",
+            Self::Aes256Wrap => "id-aes256-wrap",
         }
     }
 
     pub fn key_len(self) -> usize {
         match self {
-            Self::Aes128Cbc | Self::Aes128Ctr | Self::Aes128Gcm => 16,
-            Self::Aes192Cbc | Self::Aes192Ctr | Self::Aes192Gcm => 24,
+            Self::Aes128Cbc | Self::Aes128Ctr | Self::Aes128Gcm | Self::Aes128Wrap => 16,
+            Self::Aes192Cbc | Self::Aes192Ctr | Self::Aes192Gcm | Self::Aes192Wrap => 24,
             _ => 32,
         }
     }
@@ -1288,6 +1310,7 @@ impl CipherAlgorithm {
     pub fn iv_len(self) -> usize {
         match self {
             Self::Aes128Gcm | Self::Aes192Gcm | Self::Aes256Gcm | Self::ChaCha20Poly1305 => 12,
+            Self::Aes128Wrap | Self::Aes192Wrap | Self::Aes256Wrap => 8,
             _ => 16,
         }
     }
@@ -1296,6 +1319,7 @@ impl CipherAlgorithm {
     pub fn block_size(self) -> usize {
         match self {
             Self::Aes128Cbc | Self::Aes192Cbc | Self::Aes256Cbc => 16,
+            Self::Aes128Wrap | Self::Aes192Wrap | Self::Aes256Wrap => 8,
             _ => 1,
         }
     }
@@ -1307,6 +1331,7 @@ impl CipherAlgorithm {
             Self::Aes128Ctr | Self::Aes192Ctr | Self::Aes256Ctr => "ctr",
             Self::Aes128Gcm | Self::Aes192Gcm | Self::Aes256Gcm => "gcm",
             Self::ChaCha20Poly1305 => "stream",
+            Self::Aes128Wrap | Self::Aes192Wrap | Self::Aes256Wrap => "wrap",
         }
     }
 
@@ -2153,11 +2178,135 @@ impl ChaChaPoly {
     }
 }
 
+/// RFC 3394 AES Key Wrap (`aes{128,192,256}-wrap` / `id-aes*-wrap`).
+enum AesKey {
+    A128(aes::Aes128),
+    A192(aes::Aes192),
+    A256(aes::Aes256),
+}
+
+impl AesKey {
+    fn new(key: &[u8]) -> Result<Self> {
+        let bad = |_| invalid_key_len();
+        match key.len() {
+            16 => Ok(Self::A128(aes::Aes128::new_from_slice(key).map_err(bad)?)),
+            24 => Ok(Self::A192(aes::Aes192::new_from_slice(key).map_err(bad)?)),
+            32 => Ok(Self::A256(aes::Aes256::new_from_slice(key).map_err(bad)?)),
+            _ => Err(invalid_key_len()),
+        }
+    }
+
+    fn encrypt_block(&self, block: &mut aes::Block) {
+        match self {
+            Self::A128(c) => c.encrypt_block(block),
+            Self::A192(c) => c.encrypt_block(block),
+            Self::A256(c) => c.encrypt_block(block),
+        }
+    }
+
+    fn decrypt_block(&self, block: &mut aes::Block) {
+        match self {
+            Self::A128(c) => c.decrypt_block(block),
+            Self::A192(c) => c.decrypt_block(block),
+            Self::A256(c) => c.decrypt_block(block),
+        }
+    }
+}
+
+struct AesKw {
+    cipher: AesKey,
+    iv: [u8; 8],
+}
+
+impl Drop for AesKw {
+    fn drop(&mut self) {
+        self.iv.zeroize();
+    }
+}
+
+impl AesKw {
+    fn new(key: &[u8], iv: &[u8]) -> Result<Self> {
+        let iv_arr: [u8; 8] = if iv.is_empty() {
+            [0xa6; 8]
+        } else {
+            iv.try_into()
+                .map_err(|_| CryptoError::new(codes::INVALID_IV, "Invalid initialization vector"))?
+        };
+        Ok(Self {
+            cipher: AesKey::new(key)?,
+            iv: iv_arr,
+        })
+    }
+
+    fn update(&self, data: &[u8], encrypt: bool) -> Result<Vec<u8>> {
+        if data.is_empty() {
+            return Ok(Vec::new());
+        }
+        if encrypt {
+            if data.len() < 16 || data.len() % 8 != 0 {
+                return err(codes::CIPHER_ERROR, "Invalid AES key wrap input length");
+            }
+            let n = data.len() / 8;
+            let mut out = vec![0u8; data.len() + 8];
+            let mut a = self.iv;
+            out[8..].copy_from_slice(data);
+            let mut b = aes::Block::default();
+            for j in 0..6u64 {
+                for i in 1..=n {
+                    b[..8].copy_from_slice(&a);
+                    b[8..].copy_from_slice(&out[i * 8..(i + 1) * 8]);
+                    self.cipher.encrypt_block(&mut b);
+                    let t = (n as u64) * j + (i as u64);
+                    let t_bytes = t.to_be_bytes();
+                    for k in 0..8 {
+                        a[k] = b[k] ^ t_bytes[k];
+                    }
+                    out[i * 8..(i + 1) * 8].copy_from_slice(&b[8..]);
+                }
+            }
+            b.as_mut_slice().zeroize();
+            out[..8].copy_from_slice(&a);
+            a.zeroize();
+            Ok(out)
+        } else {
+            if data.len() < 24 || data.len() % 8 != 0 {
+                return err(codes::CIPHER_ERROR, "Invalid AES key unwrap input length");
+            }
+            let n = data.len() / 8 - 1;
+            let mut a = [0u8; 8];
+            a.copy_from_slice(&data[..8]);
+            let mut r = Zeroizing::new(data[8..].to_vec());
+            let mut b = aes::Block::default();
+            for j in (0..6u64).rev() {
+                for i in (1..=n).rev() {
+                    let t = (n as u64) * j + (i as u64);
+                    let t_bytes = t.to_be_bytes();
+                    for k in 0..8 {
+                        b[k] = a[k] ^ t_bytes[k];
+                    }
+                    b[8..].copy_from_slice(&r[(i - 1) * 8..i * 8]);
+                    self.cipher.decrypt_block(&mut b);
+                    a.copy_from_slice(&b[..8]);
+                    r[(i - 1) * 8..i * 8].copy_from_slice(&b[8..]);
+                }
+            }
+            b.as_mut_slice().zeroize();
+            let ok = ct_eq(&a, &self.iv);
+            a.zeroize();
+            if !ok {
+                return err(codes::CIPHER_ERROR, "bad decrypt");
+            }
+            Ok(std::mem::take(&mut *r))
+        }
+    }
+}
+
 enum CipherMode {
     Cbc(Box<Cbc>),
     Ctr(Box<AesCtr128>),
     Gcm(Box<Gcm>),
     ChaCha(Box<ChaChaPoly>),
+    Kw(Box<AesKw>),
 }
 
 /// Streaming cipher backing `createCipheriv` / `createDecipheriv`.
@@ -2262,6 +2411,11 @@ impl CipherState {
                 }
                 CipherMode::ChaCha(Box::new(ChaChaPoly::new(key, iv)?))
             }
+            CipherAlgorithm::Aes128Wrap
+            | CipherAlgorithm::Aes192Wrap
+            | CipherAlgorithm::Aes256Wrap => {
+                CipherMode::Kw(Box::new(AesKw::new(key, iv)?))
+            }
         };
         Ok(Self {
             alg: a,
@@ -2339,6 +2493,7 @@ impl CipherState {
             }
             CipherMode::Gcm(g) => g.update(data, encrypt),
             CipherMode::ChaCha(c) => c.update(data, encrypt),
+            CipherMode::Kw(kw) => kw.update(data, encrypt),
         }
     }
 
@@ -2351,7 +2506,7 @@ impl CipherState {
         let encrypt = self.encrypt;
         let mut tag = match &mut self.mode {
             CipherMode::Cbc(c) => return c.finish(encrypt),
-            CipherMode::Ctr(_) => return Ok(Vec::new()),
+            CipherMode::Ctr(_) | CipherMode::Kw(_) => return Ok(Vec::new()),
             CipherMode::Gcm(g) => g.tag(),
             CipherMode::ChaCha(c) => c.tag(),
         };
@@ -3564,6 +3719,10 @@ pub fn diffie_hellman(private: &KeyObject, public: &KeyObject) -> Result<Vec<u8>
 
 /// `crypto.constants.RSA_PKCS1_PADDING`.
 pub const RSA_PKCS1_PADDING: u32 = 1;
+/// `crypto.constants.RSA_NO_PADDING`.
+pub const RSA_NO_PADDING: u32 = 3;
+/// `crypto.constants.RSA_PKCS1_OAEP_PADDING`.
+pub const RSA_PKCS1_OAEP_PADDING: u32 = 4;
 /// `crypto.constants.RSA_PKCS1_PSS_PADDING`.
 pub const RSA_PKCS1_PSS_PADDING: u32 = 6;
 /// `crypto.constants.RSA_PSS_SALTLEN_DIGEST`.
@@ -3875,6 +4034,186 @@ pub fn verify_data(
         _ => err(
             codes::UNSUPPORTED_OPERATION,
             "operation not supported for this keytype",
+        ),
+    }
+}
+
+/// Computes `input^e mod n` (exact modulus byte length, big-endian) for public
+/// RSA operations (`publicDecrypt` and `publicEncrypt` with `RSA_NO_PADDING`).
+fn rsa_public_raw(pub_key: &rsa::PublicKey, input: &[u8]) -> Result<Vec<u8>> {
+    let k_len = pub_key.size();
+    if input.len() != k_len {
+        return err(
+            codes::DATA_TOO_LARGE_FOR_KEY_SIZE,
+            "data length does not match modulus size",
+        );
+    }
+    let n_nz = pub_key.n();
+    let n_bits = n_nz.bits_precision();
+    let c = rsa::BoxedUint::from_be_slice(input, n_bits)
+        .map_err(|_| CryptoError::new(codes::OPERATION_FAILED, "RSA input conversion failed"))?;
+    if c >= **n_nz {
+        return err(codes::DATA_TOO_LARGE_FOR_KEY_SIZE, "data greater than mod len");
+    }
+    let e_bytes = pub_key.e_bytes();
+    let mut acc = rsa::BoxedUint::one_with_precision(n_bits);
+    let base = c;
+    for &byte in e_bytes.iter() {
+        for bit in (0..8).rev() {
+            #[allow(deprecated)]
+            {
+                acc = acc.mul(&acc).rem_vartime(n_nz);
+                if (byte >> bit) & 1 != 0 {
+                    acc = acc.mul(&base).rem_vartime(n_nz);
+                }
+            }
+        }
+    }
+    let be = acc.to_be_bytes();
+    let mut out = vec![0u8; k_len];
+    if be.len() >= k_len {
+        out.copy_from_slice(&be[be.len() - k_len..]);
+    } else {
+        out[k_len - be.len()..].copy_from_slice(&be);
+    }
+    Ok(out)
+}
+
+fn rsa_public_from_key(key: &KeyObject) -> Result<std::borrow::Cow<'_, rsa::PublicKey>> {
+    match &key.material {
+        Material::RsaPublic { key: k, .. } => Ok(std::borrow::Cow::Borrowed(k)),
+        Material::RsaPrivate { key: k, .. } => Ok(std::borrow::Cow::Owned(k.to_public_key())),
+        _ => err(codes::UNSUPPORTED_OPERATION, "operation not supported for this keytype"),
+    }
+}
+
+fn oaep_digest(name: Option<&str>) -> Result<HashAlgorithm> {
+    let alg = name.unwrap_or("sha1");
+    HashAlgorithm::from_name(alg)
+        .ok_or_else(|| CryptoError::new(codes::INVALID_DIGEST, format!("Invalid digest: {alg}")))
+}
+
+/// `crypto.publicEncrypt(key, buffer)`.
+pub fn public_encrypt(
+    key: &KeyObject,
+    data: &[u8],
+    padding: Option<u32>,
+    oaep_hash: Option<&str>,
+    oaep_label: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    let pub_key = rsa_public_from_key(key)?;
+    match padding.unwrap_or(RSA_PKCS1_OAEP_PADDING) {
+        RSA_PKCS1_OAEP_PADDING => {
+            let hash = oaep_digest(oaep_hash)?;
+            let label = oaep_label.unwrap_or(&[]);
+            with_rsa_digest!(hash, D => {
+                let scheme = rsa::Oaep::<D>::new_with_label(label.to_vec());
+                pub_key
+                    .encrypt(&mut getrandom::SysRng, scheme, data)
+                    .map_err(|_| CryptoError::new(codes::DATA_TOO_LARGE_FOR_KEY_SIZE, "data too large for key size"))
+            })
+        }
+        RSA_PKCS1_PADDING => pub_key
+            .encrypt(&mut getrandom::SysRng, rsa::Pkcs1v15Encrypt, data)
+            .map_err(|_| CryptoError::new(codes::DATA_TOO_LARGE_FOR_KEY_SIZE, "data too large for key size")),
+        RSA_NO_PADDING => rsa_public_raw(&pub_key, data),
+        other => err(
+            codes::INVALID_ARG_VALUE,
+            format!("Unsupported RSA padding mode: {other}"),
+        ),
+    }
+}
+
+/// `crypto.privateDecrypt(key, buffer)`.
+pub fn private_decrypt(
+    key: &KeyObject,
+    data: &[u8],
+    padding: Option<u32>,
+    oaep_hash: Option<&str>,
+    oaep_label: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    let Material::RsaPrivate { key: priv_key, .. } = &key.material else {
+        return err(
+            codes::UNSUPPORTED_OPERATION,
+            "operation not supported for this keytype",
+        );
+    };
+    match padding.unwrap_or(RSA_PKCS1_OAEP_PADDING) {
+        RSA_PKCS1_OAEP_PADDING => {
+            let hash = oaep_digest(oaep_hash)?;
+            let label = oaep_label.unwrap_or(&[]);
+            with_rsa_digest!(hash, D => {
+                let scheme = rsa::Oaep::<D>::new_with_label(label.to_vec());
+                priv_key
+                    .decrypt_blinded(&mut getrandom::SysRng, scheme, data)
+                    .map_err(|_| CryptoError::new(codes::OPERATION_FAILED, "oaep decoding error"))
+            })
+        }
+        RSA_PKCS1_PADDING => priv_key
+            .decrypt_blinded(&mut getrandom::SysRng, rsa::Pkcs1v15Encrypt, data)
+            .map_err(|_| CryptoError::new(codes::OPERATION_FAILED, "pkcs1 decoding error")),
+        other => err(
+            codes::INVALID_ARG_VALUE,
+            format!("Unsupported RSA padding mode: {other}"),
+        ),
+    }
+}
+
+/// `crypto.privateEncrypt(key, buffer)`.
+pub fn private_encrypt(
+    key: &KeyObject,
+    data: &[u8],
+    padding: Option<u32>,
+) -> Result<Vec<u8>> {
+    let Material::RsaPrivate { key: priv_key, .. } = &key.material else {
+        return err(
+            codes::UNSUPPORTED_OPERATION,
+            "operation not supported for this keytype",
+        );
+    };
+    match padding.unwrap_or(RSA_PKCS1_PADDING) {
+        RSA_PKCS1_PADDING => priv_key
+            .sign_with_rng(&mut getrandom::SysRng, rsa::Pkcs1v15Sign::new_unprefixed(), data)
+            .map_err(|_| {
+                CryptoError::new(
+                    codes::DATA_TOO_LARGE_FOR_KEY_SIZE,
+                    "data too large for key size",
+                )
+            }),
+        other => err(
+            codes::INVALID_ARG_VALUE,
+            format!("Unsupported RSA padding mode: {other}"),
+        ),
+    }
+}
+
+/// `crypto.publicDecrypt(key, buffer)`.
+pub fn public_decrypt(
+    key: &KeyObject,
+    data: &[u8],
+    padding: Option<u32>,
+) -> Result<Vec<u8>> {
+    let pub_key = rsa_public_from_key(key)?;
+    match padding.unwrap_or(RSA_PKCS1_PADDING) {
+        RSA_PKCS1_PADDING => {
+            let em = rsa_public_raw(&pub_key, data)?;
+            // RFC 8017 PKCS#1 v1.5 block type 1: 0x00 0x01 (0xFF >= 8) 0x00 M
+            if em.len() < 11 || em[0] != 0x00 || em[1] != 0x01 {
+                return err(codes::OPERATION_FAILED, "block type is not 01");
+            }
+            let mut i = 2;
+            while i < em.len() && em[i] == 0xff {
+                i += 1;
+            }
+            if i - 2 < 8 || i >= em.len() || em[i] != 0x00 {
+                return err(codes::OPERATION_FAILED, "bad pad byte count");
+            }
+            Ok(em[i + 1..].to_vec())
+        }
+        RSA_NO_PADDING => rsa_public_raw(&pub_key, data),
+        other => err(
+            codes::INVALID_ARG_VALUE,
+            format!("Unsupported RSA padding mode: {other}"),
         ),
     }
 }

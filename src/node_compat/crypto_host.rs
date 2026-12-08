@@ -105,6 +105,16 @@ pub(crate) const OP_DIFFIE_HELLMAN: i32 = 29;
 pub(crate) const OP_LIST: i32 = 30;
 /// `h` = any handle → null; frees its state and quota now.
 pub(crate) const OP_RELEASE: i32 = 31;
+/// `h` = key, `m` = `[padding|null, oaepHash|null]`, `a` = data, `b` = oaepLabel → ciphertext.
+pub(crate) const OP_PUBLIC_ENCRYPT: i32 = 32;
+/// `h` = private key, `m` = `[padding|null, oaepHash|null]`, `a` = ciphertext, `b` = oaepLabel → plaintext.
+pub(crate) const OP_PRIVATE_DECRYPT: i32 = 33;
+/// `h` = private key, `m` = `[padding|null]`, `a` = data → ciphertext.
+pub(crate) const OP_PRIVATE_ENCRYPT: i32 = 34;
+/// `h` = key, `m` = `[padding|null]`, `a` = ciphertext → plaintext.
+pub(crate) const OP_PUBLIC_DECRYPT: i32 = 35;
+/// `m` = cipher name → JSON `{name, blockSize, ivLength, keyLength, mode}` or null.
+pub(crate) const OP_CIPHER_INFO: i32 = 36;
 
 #[cfg(feature = "web-crypto")]
 pub(crate) use enabled::CryptoState;
@@ -843,6 +853,44 @@ mod enabled {
                     drop(object);
                 }
                 Ok(Out::Void)
+            }
+            OP_PUBLIC_ENCRYPT | OP_PRIVATE_DECRYPT => {
+                let (padding, oaep_hash): (Option<u32>, Option<String>) = json(meta)?;
+                let label = if b.len() > 0 { Some(copy(caller, b)?) } else { None };
+                let data = copy(caller, a)?;
+                let slot = lock(need(handle)?);
+                let k = key(&slot)?;
+                let label_slice = label.as_deref();
+                if op == OP_PUBLIC_ENCRYPT {
+                    Ok(Out::Bytes(nc::public_encrypt(k, &data, padding, oaep_hash.as_deref(), label_slice)?))
+                } else {
+                    Ok(Out::Secret(nc::private_decrypt(k, &data, padding, oaep_hash.as_deref(), label_slice)?))
+                }
+            }
+            OP_PRIVATE_ENCRYPT | OP_PUBLIC_DECRYPT => {
+                let (padding,): (Option<u32>,) = json(meta)?;
+                let data = copy(caller, a)?;
+                let slot = lock(need(handle)?);
+                let k = key(&slot)?;
+                if op == OP_PRIVATE_ENCRYPT {
+                    Ok(Out::Bytes(nc::private_encrypt(k, &data, padding)?))
+                } else {
+                    Ok(Out::Secret(nc::public_decrypt(k, &data, padding)?))
+                }
+            }
+            OP_CIPHER_INFO => {
+                let name = text(meta)?;
+                let Some(alg) = nc::CipherAlgorithm::from_name(name) else {
+                    return Ok(Out::Void);
+                };
+                let value = serde_json::json!({
+                    "name": alg.name(),
+                    "blockSize": alg.block_size(),
+                    "ivLength": alg.iv_len(),
+                    "keyLength": alg.key_len(),
+                    "mode": alg.mode(),
+                });
+                Ok(Out::Bytes(serde_json::to_vec(&value).map_err(|_| bad_request())?))
             }
             _ => Err(bad_request().into()),
         }
