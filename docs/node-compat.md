@@ -49,6 +49,12 @@ etc.) to run inside sandboxed Wasmtime realms.
 ```sh
 offscript run --node-compat app.mjs
 offscript compile --node-compat app.mjs -o app.wasm
+offscript compile --link runtime --node-compat app.mjs -o app.wasm
+
+# TypeScript end-to-end (type-checked by TS7 against NODE_COMPAT_DTS):
+offscript run --mode js --node-compat app.ts
+offscript compile --mode js --node-compat app.ts -o app.wasm
+offscript compile --mode js --link runtime --node-compat app.ts -o app.wasm
 ```
 
 ### Rust Embedder
@@ -67,8 +73,11 @@ Complete `.d.ts` declarations for all 6 globals and all 44 built-in modules
 - `offscript::node_compat_dts()`
 - `offscript::target::NODE_COMPAT_DECLARATIONS`
 
-Verified with **0 diagnostics** under `tsrs` alongside `src/script.d.ts` and
-`src/http/host.d.ts`.
+Verified with **0 diagnostics** under `tsrs` both standalone with `src/script.d.ts`
+and alongside `src/http/host.d.ts`. Automatically loaded by `offscript run` /
+`offscript compile` when `--mode js --node-compat` is passed for `.ts` scripts
+and multi-file `.ts` module graphs (`modules::bundle_native_with_options` /
+`modules::bundle_file_with_options`).
 
 ## Supported Surface
 
@@ -93,19 +102,19 @@ and `WebSocket` (Node 22+ fallback when no host `WebSocket` is defined).
 | `node:dns` | `dns` | `lookup` (literal IP fast-path + `Host::dns_lookup`, `util.promisify.custom`), `lookupService`, `resolve*`, `Resolver` |
 | `node:dns/promises` | `dns/promises` | Promise-based `lookup`, `resolve*`, `Resolver` |
 | `node:events` | `events` | Full `EventEmitter`, `once`, `on`, `getEventListeners`, `setMaxListeners`, `addAbortListener`, `EventEmitterAsyncResource` |
-| `node:fs` | `fs` | Virtual FS over `Host::fs_*`: `readFile`/`writeFile`/`appendFile`/`mkdir`/`readdir`/`stat`/`lstat`/`exists`/`access`/`unlink`/`rm`/`rmdir`/`rename`/`copyFile`/`realpath`/`mkdtemp`/`truncate`/`cp` (sync + callback), virtual fd table (`open`/`close`/`fstat`/`read`/`write`/`ftruncate`/`fsync`/`fdatasync`), `ReadStream`/`WriteStream` (`FileReadStream`/`FileWriteStream`) with real virtual `.fd`, `Stats`, `Dirent`, `constants`, `promises` |
-| `node:fs/promises` | `fs/promises` | Promise-based virtual FS + `open()` returning `FileHandle` (`stat`, `read`, `write`, `readFile`, `writeFile`, `truncate`, `sync`, `datasync`, `close`, `[Symbol.asyncDispose]`) |
-| `node:http` | `http` | Client (`request`/`get`/`ClientRequest`/`IncomingMessage`/`Agent`) over `fetch()`, `Server`/`ServerResponse` with `Server#handleFetch(Request)` (populates `host` and `transfer-encoding: chunked` for Express/Koa/body-parser), ES5-callable `IncomingMessage`/`OutgoingMessage`/`ServerResponse` (unblocking Fastify/`light-my-request`), `METHODS`, `STATUS_CODES`, `validateHeaderName`/`Value` |
+| `node:fs` | `fs` | Virtual FS over `Host::fs_*`: `readFile`/`writeFile`/`appendFile`/`mkdir`/`readdir`/`stat`/`lstat`/`statfs`/`exists`/`access`/`unlink`/`rm`/`rmdir`/`rename`/`copyFile`/`realpath`/`mkdtemp`/`mkdtempDisposableSync`/`truncate`/`cp` (sync + callback), virtual fd table (`open`/`close`/`fstat`/`read`/`write`/`readv`/`writev`/`ftruncate`/`fsync`/`fdatasync`), `Dir`/`opendir(Sync)`, `openAsBlob`, `ReadStream`/`WriteStream` (`FileReadStream`/`FileWriteStream`) with real virtual `.fd`, `Stats`, `Dirent`, `constants`, `promises` |
+| `node:fs/promises` | `fs/promises` | Promise-based virtual FS (`opendir`, `statfs`, `mkdtempDisposable`, etc.) + `open()` returning `FileHandle` (`stat`, `read`, `write`, `readFile`, `writeFile`, `truncate`, `sync`, `datasync`, `close`, `[Symbol.asyncDispose]`) |
+| `node:http` | `http` | Client (`request`/`get`/`ClientRequest`/`IncomingMessage`/`Agent`) over `fetch()`, `Server`/`ServerResponse` with `Server#handleFetch(Request)` (populates `host` and `transfer-encoding: chunked` for Express/Koa/body-parser), ES5-callable `IncomingMessage`/`OutgoingMessage`/`ServerResponse` (unblocking Fastify/`light-my-request`), `WebSocket`/`CloseEvent`/`MessageEvent`, `METHODS`, `STATUS_CODES`, `validateHeaderName`/`Value` |
 | `node:http2` | `http2` | Full `constants`, `getDefaultSettings`/`getPackedSettings`/`getUnpackedSettings`, `createServer`/`createSecureServer`, `Http2ServerRequest`/`Http2ServerResponse`, `connect` (emits `ERR_HTTP2_UNSUPPORTED_PROTOCOL`) |
 | `node:https` | `https` | HTTPS defaults (`port: 443`, `protocol: 'https:'`), `Agent`, `request`, `get`, `createServer` |
-| `node:module` | `module` | `builtinModules`, `isBuiltin`, synchronous `createRequire()` for all 44 built-ins (throws `ERR_UNKNOWN_BUILTIN_MODULE` for unknown `node:*`, `MODULE_NOT_FOUND` otherwise), `Module` |
+| `node:module` | `module` | `builtinModules`, `isBuiltin`, synchronous `createRequire()` for all 44 built-ins (throws `ERR_UNKNOWN_BUILTIN_MODULE` for unknown `node:*`, `MODULE_NOT_FOUND` otherwise), `Module`, `constants`, `SourceMap`, `getSourceMapsSupport`/`setSourceMapsSupport`, `register`/`registerHooks` |
 | `node:net` | `net` | Virtual TCP `Socket` (`Duplex` subclass) over `Host::start_tcp_connect`/`tcp_write`/`tcp_end`/`tcp_destroy`, `connect`/`createConnection`, `isIP`/`isIPv4`/`isIPv6`, `BlockList`, `SocketAddress`, `Server` |
 | `node:os` | `os` | Sandboxed POSIX metadata (`EOL`, `devNull`, `platform`, `arch`, `endianness`, `hostname`, `homedir`, `tmpdir`, `cpus`, `availableParallelism`, `constants.{errno,signals,priority}`) |
 | `node:path` | `path` | POSIX default + `.posix` & `.win32` (`join`, `resolve`, `relative`, `normalize`, `parse`, `format`, `dirname`, `basename`, `extname`, `isAbsolute`, `matchesGlob`) |
 | `node:path/posix` | `path/posix` | POSIX path operations |
 | `node:path/win32` | `path/win32` | Win32 path operations (drive letters, UNC paths, backslashes) |
 | `node:perf_hooks` | `perf_hooks` | `performance` (`now`, `timeOrigin`, `mark`, `measure`, `clearMarks`, `clearMeasures`, `getEntries*`, `timerify`, `eventLoopUtilization`), top-level `timerify`/`eventLoopUtilization`, `PerformanceObserver`, `PerformanceEntry`/`Mark`/`Measure`, `monitorEventLoopDelay`, `constants` |
-| `node:process` | `process` | `env` (lazy host proxy), `cwd`/`chdir`, `nextTick`, `hrtime`/`hrtime.bigint`, `uptime`, `stdout`/`stderr`/`stdin`, `emitWarning`, `exit`/`exitCode`, `getBuiltinModule` (lazy single-module sync loader), `setUncaughtExceptionCaptureCallback`/`hasUncaughtExceptionCaptureCallback`, `EventEmitter` methods |
+| `node:process` | `process` | `env` (lazy host proxy), `cwd`/`chdir`, `nextTick`, `hrtime`/`hrtime.bigint`, `uptime`, `stdout`/`stderr`/`stdin`, `emitWarning`, `exit`/`exitCode`, `getBuiltinModule` (lazy single-module sync loader), `loadEnvFile`, `getuid`/`geteuid`/`getgid`/`getegid`/`getgroups`, `setUncaughtExceptionCaptureCallback`/`hasUncaughtExceptionCaptureCallback`, `EventEmitter` methods |
 | `node:punycode` | `punycode` | RFC 3492 `encode`, `decode`, `toASCII`, `toUnicode`, `ucs2.{encode,decode}` |
 | `node:querystring` | `querystring` | `parse`/`decode`, `stringify`/`encode`, `escape`, `unescape` |
 | `node:readline` | `readline` | Streaming line-by-line `Interface`, `createInterface`, `for await (const line of rl)`, `question`, `Readline`, cursor helpers, `promises` |
@@ -117,14 +126,14 @@ and `WebSocket` (Node 22+ fallback when no host `WebSocket` is defined).
 | `node:string_decoder` | `string_decoder` | Stateful UTF-8/UTF-16LE/Base64/Latin1 `StringDecoder` |
 | `node:timers` | `timers` | `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`, `setImmediate`, `clearImmediate` with `ref()`/`unref()`/`refresh()`/`hasRef()` |
 | `node:timers/promises` | `timers/promises` | `setTimeout`, `setImmediate`, `setInterval` (async iterator), `scheduler.{wait,yield}` with `AbortSignal` |
-| `node:tls` | `tls` | `TLSSocket`, `connect` supporting both direct TLS (`tls.connect({ host, port, servername })`) and in-place STARTTLS upgrade (`tls.connect({ socket, servername })`, e.g. PostgreSQL `SSLRequest`) with symmetric parent/TLS socket teardown |
+| `node:tls` | `tls` | `TLSSocket`, `connect` supporting both direct TLS (`tls.connect({ host, port, servername })`) and in-place STARTTLS upgrade (`tls.connect({ socket, servername })`, e.g. PostgreSQL `SSLRequest`) with symmetric parent/TLS socket teardown, `convertALPNProtocols`, `getCACertificates` |
 | `node:tty` | `tty` | `isatty` (`false` in sandbox), `ReadStream`, `WriteStream` |
-| `node:url` | `url` | `URL`, `URLSearchParams`, `parse`, `format`, `resolve`, `fileURLToPath`, `pathToFileURL`, `urlToHttpOptions`, `domainToASCII`, `domainToUnicode` |
-| `node:util` | `util` | `format`, `formatWithOptions`, `inspect` (with `inspect.custom`), `promisify` (with `promisify.custom`), `callbackify`, `inherits`, `deprecate`, `debuglog`, `isDeepStrictEqual`, `parseArgs`, `parseEnv`, `MIMEType`, `MIMEParams`, `stripVTControlCharacters`, `styleText`, `aborted`, `TextEncoder`/`TextDecoder`, `getSystemErrorName`/`Map`/`Message`, `types` |
+| `node:url` | `url` | `URL`, `URLPattern`, `URLSearchParams`, `parse`, `format`, `resolve`, `fileURLToPath`, `fileURLToPathBuffer`, `pathToFileURL`, `urlToHttpOptions`, `domainToASCII`, `domainToUnicode` |
+| `node:util` | `util` | `format`, `formatWithOptions`, `inspect` (with `inspect.custom`), `promisify` (with `promisify.custom`), `callbackify`, `inherits`, `deprecate`, `debuglog`, `isDeepStrictEqual`, `parseArgs`, `parseEnv`, `MIMEType`, `MIMEParams`, `stripVTControlCharacters`, `styleText`, `getCallSites`, `convertProcessSignalToExitCode`, `transferableAbortController`/`Signal`, `aborted`, `TextEncoder`/`TextDecoder`, `getSystemErrorName`/`Map`/`Message`, `types` |
 | `node:util/types` | `util/types` | Engine-backed brand checks (`isPromise`, `isDate`, `isRegExp`, `isMap`, `isSet`, `isProxy`, `isModuleNamespaceObject`, `isTypedArray`, `isArrayBuffer`, `isAsyncFunction`, `isGeneratorFunction`, `isBoxedPrimitive`, `isNativeError`, etc.) |
 | `node:v8` | `v8` | `startupSnapshot`, `getHeapStatistics`/`Space`/`CodeStatistics`, `cachedDataVersionTag`, `Serializer`/`Deserializer`/`DefaultSerializer`/`DefaultDeserializer`, `serialize`/`deserialize` |
 | `node:worker_threads` | `worker_threads` | `isMainThread` (`true`), `threadId` (`0`), `parentPort` (`null`), `workerData` (`null`), `SHARE_ENV`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `getEnvironmentData`/`setEnvironmentData`, `markAsUntransferable`/`isMarkedAsUntransferable`/`markAsUncloneable`, `Worker` (throws `ERR_NOT_IMPLEMENTED`) |
-| `node:zlib` | `zlib` | Pure-Rust `gzip`/`gunzip`/`deflate`/`inflate`/`deflateRaw`/`inflateRaw`/`unzip`/`brotliCompress`/`brotliDecompress` (sync + callback + `Transform` streams), `crc32`, `constants` |
+| `node:zlib` | `zlib` | Pure-Rust `gzip`/`gunzip`/`deflate`/`inflate`/`deflateRaw`/`inflateRaw`/`unzip`/`brotliCompress`/`brotliDecompress` (sync + callback + `Transform` streams + ES5 subclassing & lazy `_handle.writeSync` compatibility for `pngjs`/`qrcode`), `crc32`, `constants` |
 
 ## Embedding Host Integration (`embedding::Host`)
 
@@ -270,23 +279,22 @@ future timers remain.
 
 ## Performance & Verification
 
-### Default Path (`node_compat: false`) — Official `scripts/perf-gate.py` vs `origin/main`
+### Default Path (`node_compat: false`) — Official `scripts/perf-gate.py` vs `origin/main` (54/54 `ok`)
 
 | Metric | `origin/main` (`a74fb3b43`) | `feat/node-compat` | Delta |
 | --- | ---: | ---: | ---: |
 | `minimal.wasm_bytes` | 1,092,254 B | 1,092,305 B | +51 B (+0.005%) |
-| `minimal.compile_seconds` | 0.33 s | 0.33 s | -0.6% |
-| `minimal.compile_peak_rss_kib` | 123,160 KiB | 122,592 KiB | -0.5% |
+| `minimal.compile_instructions` | 3,558,741,868 | 3,556,065,895 | -0.1% |
+| `minimal.compile_peak_rss_kib` | 123,160 KiB | 122,384 KiB | -0.6% |
 | `string-append.scaling` | 4.00 | 3.99 | -0.2% |
-| Zoo instructions (6 workloads) | baseline | 0.0% delta across all 6 | 0.0% |
-| Zoo scores (6 workloads) | baseline | +0.0% to +1.2% | pass |
+| Zoo instructions (6 workloads) | baseline | +0.0% across all 6 | 0.0% |
+| Zoo scores (6 workloads) | baseline | -0.4% to +0.5% | pass |
+| Zoo run peak RSS (6 workloads) | baseline | -0.4% to -4.4% | pass |
 | Zoo `wasm_bytes` (6 workloads) | baseline | +80 B each (+0.005%) | pass |
 
-### `--node-compat` Runtime Measurements
+### `--node-compat` Runtime & Concurrency Soak Measurements
 
-On a combined benchmark (200x 1 KB SHA-256, 10x 1 MB SHA-256, 1 MB AES-256-GCM
-roundtrip, 100x 1 KB gzip, 1 MB gzip + brotli roundtrips, 50 concurrent
-`AsyncLocalStorage` + `pipeline(gzip -> gunzip)` streams):
+On a combined crypto/zlib/ALS benchmark (200x 1 KB SHA-256, 10x 1 MB SHA-256, 1 MB AES-256-GCM roundtrip, 100x 1 KB gzip, 1 MB gzip + brotli roundtrips, 50 concurrent `AsyncLocalStorage` + `pipeline(gzip -> gunzip)` streams):
 
 - AOT `compile --node-compat`: 1.30 s, 272.0 MiB compile peak RSS, 4,972 KiB `.wasm`
 - Warm-cached AOT `run`: **71 ms** total wall time, **74.4 MiB** peak RSS
@@ -294,32 +302,22 @@ roundtrip, 100x 1 KB gzip, 1 MB gzip + brotli roundtrips, 50 concurrent
   roundtrip in 15.3 ms, 1 MB gzip roundtrip in 2.5 ms, 1 MB brotli roundtrip in
   3.4 ms, 50 concurrent ALS stream pipelines in 22.5 ms.
 
+On a **5,000-request concurrency & memory-retention soak** (100 batches x 50 concurrent requests; each request runs AES-256-GCM encrypt/decrypt, HMAC-SHA256, streaming `pipeline(Readable -> Gzip -> Gunzip -> Writable)`, `http.Server#handleFetch`, `AsyncLocalStorage` isolation checks, and `performance.mark`/`measure`):
+
+- **500 requests (10 batches):** 250 ms warm wall time, **76.9 MiB** peak RSS (`78,788 KiB`), 21.7–27.8 ms/batch
+- **5,000 requests (100 batches — 10x load):** 2.55 s warm wall time (~0.51 ms/req), **77.5 MiB** peak RSS (`79,372 KiB`, **+0.6 MiB** total over 4,500 extra requests), flat latency (first 5 batches: 21.6–28.6 ms; middle 5: 24.3–26.3 ms; last 5: 25.3–28.5 ms), `perfEntries` bounded at ~10,000, **0 AsyncLocalStorage leaks** across 5,000 interleaved requests, and **0 handle table exhaustions** across 15,000 crypto + 10,000 zlib + 5,000 HTTP handles.
+
 ### Test & Ecosystem Coverage
 
-- **75/75** Rust unit and integration tests (`node_compat`, `zlib_host`,
-  `baseline_regenerates_the_bodies_it_needs`, `web_platform`, `web_global`)
+- **84/84** Rust unit & integration tests (`node_compat`, `zlib_host`, `modules`, `module_bundle`, `baseline_regenerates_the_bodies_it_needs`, `web_platform`, `web_global`)
 - **26/26** pure-Rust crypto unit tests in `crates/crypto-host/node_crypto.rs`
+- **1,026/1,026** `js_regressions` integration tests
+- **597/597** Test262 `language/module-code` + **1,280/1,280** Test262 `built-ins/Promise` (both unoptimized and `OFFSCRIPT_AGENT_TEST_OPTIMIZED=1`)
+- **31/44** built-in modules at 100% static ESM export parity with Node v24.22.2 (including `crypto`, `dns`, `dns/promises`, `fs/promises`, `http`, `http2`, `https`, `module`, `tls`, `url`, `os`, `path`, `stream`, `events`, `buffer`, `timers`, `async_hooks`, `diagnostics_channel`, `util/types`)
 - **7/7** Node v24.22.2 differential conformance suites (byte-identical stdout)
-- **76 real unmodified npm packages** verified across 6 waves (including 12
-  direct unbundled ESM imports from `node_modules` with zero bundler):
-  - Web frameworks & routers: `hono`, `express`, `koa` + `@koa/router`,
-    `fastify`, `itty-router`, `@trpc/server`
-  - Databases & caches (over virtual TCP + STARTTLS / RESP2): `drizzle-orm`,
-    `kysely`, `knex`, `postgres` (`postgres.js`), `pg` (`node-postgres`), `ioredis`
-  - Cloud, AI, Auth & Payments SDKs: `stripe` (webhooks + Fetch + default
-    `NodeHttpClient` over `node:https`), `better-auth` (`@oslojs/crypto`,
-    `@oslojs/encoding`), Vercel `ai`, `openai` (JSON + SSE streaming),
-    `@anthropic-ai/sdk`, `@supabase/supabase-js`, `resend`,
-    `@aws-sdk/client-s3`, `@smithy/signature-v4`, `@aws-crypto/sha256-js`,
-    `aws4fetch`, `oauth4webapi`
-  - Crypto, Auth & Validation: `jose` (v5.10.0 unbundled + v6.3.0),
-    `jsonwebtoken`, `bcryptjs`, `otpauth`, `zod`, `valibot`, `ajv`, `graphql`
-  - Documents, Mail, Streams & Utilities: `nodemailer` (MIME + attachments +
-    DKIM RSA-SHA256 + IDN punycode), `cheerio`, `linkedom`, `marked`,
-    `markdown-it`, `unified` + `remark-parse` + `remark-html`, `turndown`,
-    `handlebars`, `liquidjs`, `ejs`, `mustache`, `pdf-lib`, `jszip`,
-    `tar-stream`, `busboy`, `protobufjs`, `yaml`, `js-yaml`, `fast-xml-parser`,
-    `xml2js`, `csv-parse`, `csv-stringify`, `papaparse`, `pino`, `debug`,
-    `dotenv`, `chalk`, `semver`, `uuid`, `nanoid`, `ulid`, `lru-cache`,
-    `superjson`, `qs`, `cookie`, `sqlstring`, `mime-types`, `ms`, `immer`,
-    `date-fns`, `p-limit`, `cron-parser`
+- **109 real unmodified npm packages** verified across 8 waves (including **24 direct unbundled ESM imports** straight from `node_modules` with zero bundler):
+  - Web frameworks, routers & SSR: `react` 19 + `react-dom/server` (`renderToString`, `renderToPipeableStream` over `node:stream`, `renderToReadableStream` over Web Streams), `hono`, `express`, `koa` + `@koa/router`, `fastify`, `itty-router`, `@trpc/server`
+  - Databases & caches (over virtual TCP + STARTTLS / RESP2): `drizzle-orm`, `kysely`, `knex`, `postgres` (`postgres.js`), `pg` (`node-postgres`), `ioredis`
+  - Cloud, AI, Auth, HTTP & Payments SDKs: `stripe` (webhooks + Fetch + default `NodeHttpClient` over `node:https`), `axios` (`adapter: 'http'` over `node:https` + `adapter: 'fetch'`), `form-data`, `better-auth` (`@oslojs/crypto`, `@oslojs/encoding`), Vercel `ai`, `openai` (JSON + SSE streaming), `@anthropic-ai/sdk`, `@supabase/supabase-js`, `resend`, `@aws-sdk/client-s3`, `@smithy/signature-v4`, `@aws-crypto/sha256-js`, `aws4fetch`, `oauth4webapi`
+  - Crypto, Auth & Validation: `jose` (v5.10.0 unbundled JWS+JWE + v6.3.0), `jsonwebtoken`, `bcryptjs`, `otpauth`, `@noble/hashes`, `@noble/curves`, `tweetnacl`, `node-forge`, `zod`, `valibot`, `ajv` + `ajv-formats`, `graphql`
+  - Documents, Images, Mail, Streams & Utilities: `nodemailer` (MIME + attachments + DKIM RSA-SHA256 + IDN punycode), `pngjs`, `qrcode`, `pdf-lib`, `jszip`, `tar-stream`, `busboy`, `cheerio`, `linkedom`, `sanitize-html`, `marked`, `markdown-it`, `unified` + `remark-parse` + `remark-html`, `turndown`, `gray-matter`, `highlight.js`, `handlebars`, `liquidjs`, `ejs`, `mustache`, `nunjucks`, `protobufjs`, `yaml`, `js-yaml`, `smol-toml`, `ini`, `fast-xml-parser`, `xml2js`, `csv-parse`, `csv-stringify`, `papaparse`, `eventsource-parser`, `pino`, `debug`, `dotenv`, `commander`, `chalk`, `picocolors`, `semver`, `uuid`, `nanoid`, `ulid`, `lru-cache`, `superjson`, `devalue`, `qs`, `cookie`, `sqlstring`, `mime`, `mime-types`, `ms`, `immer`, `dayjs`, `luxon`, `date-fns`, `lodash-es`, `ramda`, `ts-pattern`, `he`, `diff`, `minimatch`, `picomatch`, `slugify`, `change-case`, `p-limit`, `cron-parser`
