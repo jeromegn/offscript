@@ -3502,3 +3502,118 @@ fn create_require_json_over_virtual_fs() {
     let output = String::from_utf8_lossy(&store.data().stdout).into_owned();
     assert!(output.contains("PASS createRequire json\n"), "{output}");
 }
+
+#[test]
+fn http_server_handle_fetch_streaming_sse_binary_and_null_body() {
+    pass(
+        "http Server#handleFetch streaming/gzip/binary/null-body/ALS",
+        r#"
+        import http from 'node:http';
+        import zlib from 'node:zlib';
+        import { AsyncLocalStorage } from 'node:async_hooks';
+
+        const als = new AsyncLocalStorage();
+        const finishLog = [];
+
+        const server = http.createServer((req, res) => {
+          const rid = String(req.headers['x-rid'] || 'none');
+          als.run({ rid }, async () => {
+            res.on('finish', () => {
+              finishLog.push(`${rid}:${res.statusCode}:${als.getStore()?.rid}`);
+            });
+
+            if (req.url === '/gz-post' && req.method === 'POST') {
+              const gunzip = zlib.createGunzip();
+              req.pipe(gunzip);
+              const chunks = [];
+              for await (const c of gunzip) chunks.push(c);
+              const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+              res.setHeader('content-type', 'application/json');
+              res.setHeader('set-cookie', ['a=1; Path=/', 'b=2; HttpOnly']);
+              res.statusCode = 201;
+              res.end(JSON.stringify({ rid: als.getStore()?.rid, echo: payload.msg }));
+              return;
+            }
+            if (req.url === '/sse') {
+              res.writeHead(200, { 'content-type': 'text/event-stream' });
+              res.flushHeaders();
+              for (let i = 1; i <= 3; i++) {
+                await new Promise((r) => setTimeout(r, 1));
+                res.write(`data: ${i}-${als.getStore()?.rid}\n\n`);
+              }
+              res.end();
+              return;
+            }
+            if (req.url === '/bin') {
+              res.setHeader('content-type', 'application/octet-stream');
+              res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe]));
+              return;
+            }
+            if (req.url === '/no-content') {
+              res.statusCode = 204;
+              res.end();
+              return;
+            }
+            if (req.url === '/not-modified') {
+              res.statusCode = 304;
+              res.end();
+              return;
+            }
+            if (req.url === '/head-check') {
+              res.statusCode = 200;
+              res.setHeader('x-ok', '1');
+              res.end('should-be-stripped-on-head');
+              return;
+            }
+            res.statusCode = 404;
+            res.end('miss');
+          });
+        });
+
+        const gzBody = zlib.gzipSync(Buffer.from(JSON.stringify({ msg: 'zipped' })));
+        const [rGz, rSse, rBin, r204, r304, rHead] = await Promise.all([
+          server.handleFetch(new Request('https://space.local/gz-post', {
+            method: 'POST',
+            headers: { 'content-encoding': 'gzip', 'x-rid': 'gz' },
+            body: gzBody,
+          })),
+          server.handleFetch(new Request('https://space.local/sse', { headers: { 'x-rid': 'sse' } })),
+          server.handleFetch(new Request('https://space.local/bin', { headers: { 'x-rid': 'bin' } })),
+          server.handleFetch(new Request('https://space.local/no-content', { method: 'DELETE', headers: { 'x-rid': '204' } })),
+          server.handleFetch(new Request('https://space.local/not-modified', { headers: { 'x-rid': '304' } })),
+          server.handleFetch(new Request('https://space.local/head-check', { method: 'HEAD', headers: { 'x-rid': 'head' } })),
+        ]);
+
+        same('gz status', rGz.status, 201);
+        same('gz json', await rGz.json(), { rid: 'gz', echo: 'zipped' });
+        same('gz multi Set-Cookie', rGz.headers.getSetCookie(), ['a=1; Path=/', 'b=2; HttpOnly']);
+
+        const sseParts = [];
+        const reader = rSse.body.getReader();
+        const dec = new TextDecoder();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sseParts.push(dec.decode(value));
+        }
+        same('sse streamed chunks', sseParts.length, 3);
+        same('sse body', sseParts.join(''), 'data: 1-sse\n\ndata: 2-sse\n\ndata: 3-sse\n\n');
+
+        same('bin hex', Buffer.from(await rBin.arrayBuffer()).toString('hex'), '89504e4700fffe');
+        same('204 null body', [r204.status, await r204.text()], [204, '']);
+        same('304 null body', [r304.status, await r304.text()], [304, '']);
+        same('HEAD empty body + header', [rHead.status, rHead.headers.get('x-ok'), await rHead.text()], [200, '1', '']);
+
+        await new Promise((r) => setImmediate(r));
+        finishLog.sort();
+        same('finish ALS isolation', finishLog, [
+          '204:204:204',
+          '304:304:304',
+          'bin:200:bin',
+          'gz:201:gz',
+          'head:200:head',
+          'sse:200:sse',
+        ]);
+        "#,
+    );
+}
