@@ -4961,6 +4961,32 @@ declare module "node:fs" {
   export function mkdtempSync(prefix: string | Uint8Array, options: { encoding: "buffer" } | "buffer"): Buffer;
   export function truncateSync(path: PathLike, len?: number | null): void;
   export function cpSync(source: PathLike, destination: PathLike, opts?: CopySyncOptions): void;
+  export function openSync(path: PathLike, flags?: string | number, mode?: string | number | null): number;
+  export function closeSync(fd: number): void;
+  export function fstatSync(fd: number, options?: { bigint?: false | undefined }): Stats;
+  export function ftruncateSync(fd: number, len?: number | null): void;
+  export function fsyncSync(fd: number): void;
+  export function fdatasyncSync(fd: number): void;
+  export function readSync(
+    fd: number,
+    buffer: NodeJS.ArrayBufferView,
+    offset?: number | { offset?: number | undefined; length?: number | undefined; position?: number | null | undefined },
+    length?: number,
+    position?: number | null,
+  ): number;
+  export function writeSync(
+    fd: number,
+    buffer: NodeJS.ArrayBufferView,
+    offset?: number | null,
+    length?: number | null,
+    position?: number | null,
+  ): number;
+  export function writeSync(
+    fd: number,
+    string: string,
+    position?: number | null,
+    encoding?: BufferEncoding | null,
+  ): number;
 
   export function readFile(path: PathLike, callback: (err: NodeJS.ErrnoException | null, data: Buffer) => void): void;
   export function readFile(path: PathLike, options: { encoding: BufferEncoding; flag?: string | undefined } | BufferEncoding, callback: (err: NodeJS.ErrnoException | null, data: string) => void): void;
@@ -4995,6 +5021,36 @@ declare module "node:fs" {
   export function truncate(path: PathLike, len: number | null | undefined, callback: NoParamCallback): void;
   export function cp(source: PathLike, destination: PathLike, callback: NoParamCallback): void;
   export function cp(source: PathLike, destination: PathLike, opts: CopySyncOptions, callback: NoParamCallback): void;
+  export function open(path: PathLike, callback: (err: NodeJS.ErrnoException | null, fd: number) => void): void;
+  export function open(path: PathLike, flags: string | number | undefined, callback: (err: NodeJS.ErrnoException | null, fd: number) => void): void;
+  export function open(path: PathLike, flags: string | number | undefined, mode: string | number | null | undefined, callback: (err: NodeJS.ErrnoException | null, fd: number) => void): void;
+  export function close(fd: number, callback?: NoParamCallback): void;
+  export function fstat(fd: number, callback: (err: NodeJS.ErrnoException | null, stats: Stats) => void): void;
+  export function ftruncate(fd: number, callback: NoParamCallback): void;
+  export function ftruncate(fd: number, len: number | null | undefined, callback: NoParamCallback): void;
+  export function fsync(fd: number, callback: NoParamCallback): void;
+  export function fdatasync(fd: number, callback: NoParamCallback): void;
+  export function read<TBuffer extends NodeJS.ArrayBufferView>(
+    fd: number,
+    buffer: TBuffer,
+    offset: number,
+    length: number,
+    position: number | null,
+    callback: (err: NodeJS.ErrnoException | null, bytesRead: number, buffer: TBuffer) => void,
+  ): void;
+  export function write<TBuffer extends NodeJS.ArrayBufferView>(
+    fd: number,
+    buffer: TBuffer,
+    offset: number | null | undefined,
+    length: number | null | undefined,
+    position: number | null | undefined,
+    callback: (err: NodeJS.ErrnoException | null, written: number, buffer: TBuffer) => void,
+  ): void;
+  export function write(
+    fd: number,
+    string: string,
+    callback: (err: NodeJS.ErrnoException | null, written: number, str: string) => void,
+  ): void;
   export const FileReadStream: typeof ReadStream;
   export const FileWriteStream: typeof WriteStream;
   export function createReadStream(path: PathLike, options?: BufferEncoding | ReadStreamOptions): ReadStream;
@@ -5014,7 +5070,32 @@ declare module "fs" {
 declare module "node:fs/promises" {
   import { CopySyncOptions, Dirent, MakeDirectoryOptions, PathLike, RmOptions, Stats, WriteFileOptions, constants as fsConstants } from "node:fs";
 
+  export interface FileHandle {
+    readonly fd: number;
+    stat(options?: { bigint?: false | undefined }): Promise<Stats>;
+    read<T extends NodeJS.ArrayBufferView = Buffer>(
+      buffer?: T,
+      offset?: number | null,
+      length?: number | null,
+      position?: number | null,
+    ): Promise<{ bytesRead: number; buffer: T }>;
+    write<T extends NodeJS.ArrayBufferView>(
+      data: T,
+      offset?: number | null,
+      length?: number | null,
+      position?: number | null,
+    ): Promise<{ bytesWritten: number; buffer: T }>;
+    write(data: string, position?: number | null, encoding?: BufferEncoding | null): Promise<{ bytesWritten: number; buffer: string }>;
+    readFile(options?: { encoding?: BufferEncoding | null | undefined; flag?: string | undefined } | BufferEncoding | null): Promise<string | Buffer>;
+    writeFile(data: string | ArrayBufferView, options?: WriteFileOptions | BufferEncoding | null): Promise<void>;
+    truncate(len?: number): Promise<void>;
+    sync(): Promise<void>;
+    datasync(): Promise<void>;
+    close(): Promise<void>;
+  }
+
   export const constants: typeof fsConstants;
+  export function open(path: PathLike, flags?: string | number, mode?: string | number): Promise<FileHandle>;
   export function readFile(path: PathLike, options?: { encoding?: null | undefined; flag?: string | undefined } | null): Promise<Buffer>;
   export function readFile(path: PathLike, options: { encoding: BufferEncoding; flag?: string | undefined } | BufferEncoding): Promise<string>;
   export function readFile(path: PathLike, options?: { encoding?: BufferEncoding | null | undefined; flag?: string | undefined } | BufferEncoding | null): Promise<string | Buffer>;
@@ -5477,4 +5558,75 @@ declare module "node:console" {
 declare module "console" {
   export * from "node:console";
   export { default } from "node:console";
+}
+
+declare module "node:worker_threads" {
+  import { EventEmitter } from "node:events";
+
+  export interface MessagePortLike {
+    postMessage(value: unknown, transferList?: readonly unknown[]): void;
+    start(): void;
+    close(): void;
+    onmessage: ((event: { data: unknown }) => void) | null;
+    onmessageerror: ((event: { data: unknown }) => void) | null;
+    addEventListener(type: string, listener: (event: { data: unknown }) => void): void;
+    removeEventListener(type: string, listener: (event: { data: unknown }) => void): void;
+    ref?(): this;
+    unref?(): this;
+  }
+
+  export class MessagePort implements MessagePortLike {
+    postMessage(value: unknown, transferList?: readonly unknown[]): void;
+    start(): void;
+    close(): void;
+    onmessage: ((event: { data: unknown }) => void) | null;
+    onmessageerror: ((event: { data: unknown }) => void) | null;
+    addEventListener(type: string, listener: (event: { data: unknown }) => void): void;
+    removeEventListener(type: string, listener: (event: { data: unknown }) => void): void;
+  }
+
+  export class MessageChannel {
+    readonly port1: MessagePort;
+    readonly port2: MessagePort;
+  }
+
+  export const isMainThread: boolean;
+  export const threadId: number;
+  export const parentPort: MessagePort | null;
+  export const workerData: unknown;
+  export const resourceLimits: Record<string, number | undefined>;
+  export const SHARE_ENV: unique symbol;
+
+  export class BroadcastChannel {
+    readonly name: string;
+    onmessage: ((event: { data: unknown }) => void) | null;
+    onmessageerror: ((event: { data: unknown }) => void) | null;
+    constructor(name: string);
+    postMessage(message: unknown): void;
+    close(): void;
+    addEventListener(type: string, listener: (event: { data: unknown }) => void): void;
+    removeEventListener(type: string, listener: (event: { data: unknown }) => void): void;
+    ref(): this;
+    unref(): this;
+  }
+
+  export class Worker extends EventEmitter {
+    constructor(filename: string | URL, options?: Record<string, unknown>);
+  }
+
+  export function getEnvironmentData(key: unknown): unknown;
+  export function setEnvironmentData(key: unknown, value?: unknown): void;
+  export function markAsUntransferable(object: object): void;
+  export function isMarkedAsUntransferable(object: object): boolean;
+  export function markAsUncloneable(object: object): void;
+  export function moveMessagePortToContext(port: MessagePort, contextifiedSandbox: object): MessagePort;
+  export function receiveMessageOnPort(port: MessagePort): { message: unknown } | undefined;
+
+  const workerThreads: Omit<typeof import("node:worker_threads"), "default">;
+  export default workerThreads;
+}
+
+declare module "worker_threads" {
+  export * from "node:worker_threads";
+  export { default } from "node:worker_threads";
 }

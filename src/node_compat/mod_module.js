@@ -37,6 +37,7 @@ import ttyMod from 'node:tty';
 import urlMod from 'node:url';
 import utilMod from 'node:util';
 import utilTypesMod from 'node:util/types';
+import workerThreadsMod from 'node:worker_threads';
 import zlibMod from 'node:zlib';
 
 const BUILTIN_MAP = new Map([
@@ -75,6 +76,7 @@ const BUILTIN_MAP = new Map([
   ['url', urlMod],
   ['util', utilMod],
   ['util/types', utilTypesMod],
+  ['worker_threads', workerThreadsMod],
   ['zlib', zlibMod],
 ]);
 
@@ -96,9 +98,15 @@ export function createRequire(_filename) {
       err.code = 'ERR_INVALID_ARG_TYPE';
       throw err;
     }
-    const bare = id.startsWith('node:') ? id.slice(5) : id;
+    const isNodePrefixed = id.startsWith('node:');
+    const bare = isNodePrefixed ? id.slice(5) : id;
     if (bare === 'module') return Module;
     if (BUILTIN_MAP.has(bare)) return BUILTIN_MAP.get(bare);
+    if (isNodePrefixed) {
+      const err = new Error(`No such built-in module: ${id}`);
+      err.code = 'ERR_UNKNOWN_BUILTIN_MODULE';
+      throw err;
+    }
     const err = new Error(`Cannot find module '${id}'`);
     err.code = 'MODULE_NOT_FOUND';
     throw err;

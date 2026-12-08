@@ -621,7 +621,7 @@ const BUILTIN_NAMES: &[&str] = &[
     "crypto", "zlib", "util", "util/types", "async_hooks", "diagnostics_channel",
     "stream", "stream/web", "stream/promises", "stream/consumers", "http", "https",
     "net", "tls", "dns", "dns/promises", "fs", "fs/promises",
-    "os", "perf_hooks", "constants", "module", "tty", "console",
+    "os", "perf_hooks", "constants", "module", "tty", "console", "worker_threads",
 ];
 
 #[test]
@@ -632,7 +632,7 @@ fn resolves_prefixed_and_bare_builtins() {
         assert_eq!(super::resolve_builtin(key), Some((key, source)));
         assert!(super::is_source(source));
     }
-    assert_eq!(BUILTIN_NAMES.len(), 37);
+    assert_eq!(BUILTIN_NAMES.len(), 38);
     for specifier in [
         "child_process", "node:child_process", "./path", "file:///path", "blobtree:x", "node:",
         "crypto/x", "node:util/", "node:http2", "stream/", "node:stream/x",
@@ -2739,4 +2739,180 @@ fn virtual_tcp_redis_resp_pipelining_and_backpressure() {
         panic!("redis resp failed: {err}\noutput: {output}");
     }
     assert!(output.contains("PASS redis resp\n"), "{output}");
+}
+
+#[test]
+fn worker_threads_prepare_stack_trace_and_http_fetch_body_headers() {
+    pass_on(
+        http_options(),
+        "wave3 compat",
+        r#"
+        import wt, {
+          isMainThread, threadId, parentPort, workerData, SHARE_ENV,
+          MessageChannel, BroadcastChannel, Worker,
+          getEnvironmentData, setEnvironmentData,
+          markAsUntransferable, isMarkedAsUntransferable, markAsUncloneable,
+        } from 'node:worker_threads';
+        import { createRequire } from 'node:module';
+        import http from 'node:http';
+
+        // 1. node:worker_threads surface
+        same('wt identity', [isMainThread, threadId, parentPort, workerData, typeof SHARE_ENV], [true, 0, null, null, 'symbol']);
+        setEnvironmentData('k', { ok: 1 });
+        same('wt envData', getEnvironmentData('k'), { ok: 1 });
+        const obj = {};
+        same('wt untransferable default', isMarkedAsUntransferable(obj), false);
+        markAsUntransferable(obj);
+        markAsUncloneable(obj);
+        same('wt untransferable set', isMarkedAsUntransferable(obj), true);
+        const mc = new MessageChannel();
+        check('wt MessageChannel', Boolean(mc.port1 && mc.port2));
+        const mcMsg = await new Promise((resolve) => {
+          mc.port2.onmessage = (ev) => resolve(ev.data);
+          mc.port1.postMessage('port-hello');
+        });
+        same('wt MessageChannel message', mcMsg, 'port-hello');
+        mc.port1.close();
+        mc.port2.close();
+        const bc1 = new BroadcastChannel('chan-a');
+        const bc2 = new BroadcastChannel('chan-a');
+        const bcMsg = await new Promise((resolve) => {
+          bc2.onmessage = (ev) => resolve(ev.data);
+          bc1.postMessage({ ping: 7 });
+        });
+        same('wt BroadcastChannel', bcMsg, { ping: 7 });
+        bc1.close();
+        bc2.close();
+        let workerErr = null;
+        try { new Worker('x.js'); } catch (e) { workerErr = e.code; }
+        same('wt Worker denied', workerErr, 'ERR_NOT_IMPLEMENTED');
+
+        // 2. node:module throws ERR_UNKNOWN_BUILTIN_MODULE for unknown node:* (undici probe!)
+        const req = createRequire(import.meta.url);
+        let unknownNodeCode = null;
+        try { req('node:sqlite'); } catch (e) { unknownNodeCode = e.code; }
+        same('unknown node:* code', unknownNodeCode, 'ERR_UNKNOWN_BUILTIN_MODULE');
+        let unknownBareCode = null;
+        try { req('definitely-not-installed'); } catch (e) { unknownBareCode = e.code; }
+        same('unknown bare code', unknownBareCode, 'MODULE_NOT_FOUND');
+
+        // 3. V8 Error.prepareStackTrace + CallSite objects (depd / express / body-parser!)
+        function innerFrame() {
+          const orig = Error.prepareStackTrace;
+          Error.prepareStackTrace = (_err, sites) => sites;
+          const holder = {};
+          Error.captureStackTrace(holder);
+          Error.prepareStackTrace = orig;
+          return holder.stack;
+        }
+        function outerFrame() { return innerFrame(); }
+        const sites = outerFrame();
+        check('prepareStackTrace returns array', Array.isArray(sites) && sites.length >= 2);
+        same('CallSite inner/outer names', [sites[0].getFunctionName(), sites[1].getFunctionName()], ['innerFrame', 'outerFrame']);
+        check('CallSite file/line/col', typeof sites[0].getFileName() === 'string' && sites[0].getLineNumber() > 0 && sites[0].getColumnNumber() > 0 && sites[0].isEval() === false);
+
+        // 4. http.Server.handleFetch populates host & transfer-encoding for body-parser/express.json()
+        const srv = http.createServer((req, res) => {
+          const chunks = [];
+          req.on('data', (c) => chunks.push(c));
+          req.on('end', () => {
+            res.setHeader('content-type', 'application/json');
+            res.end(JSON.stringify({
+              host: req.headers.host,
+              te: req.headers['transfer-encoding'],
+              body: Buffer.concat(chunks).toString('utf8'),
+            }));
+          });
+        });
+        const resp = await srv.handleFetch(new Request('http://space.local:8080/echo', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: '{"hello":"express"}',
+        }));
+        same('handleFetch host + te + body', await resp.json(), {
+          host: 'space.local:8080',
+          te: 'chunked',
+          body: '{"hello":"express"}',
+        });
+        "#,
+        &[],
+        |_| {},
+    );
+}
+
+#[test]
+fn virtual_fs_file_descriptors_and_file_handle() {
+    let main = format!(
+        "import './check.js';\n{}\nfinish('fs fds');",
+        r#"
+        import fs, { openSync, closeSync, fstatSync, readSync, writeSync, ftruncateSync, fsyncSync, fdatasyncSync } from 'node:fs';
+        import * as fsp from 'node:fs/promises';
+
+        // 1. Sync fd lifecycle: openSync('w+'), writeSync, fstatSync, readSync, ftruncateSync, closeSync
+        const fd = openSync('/work/fd.txt', 'w+');
+        check('fd is integer >= 10', Number.isInteger(fd) && fd >= 10);
+        same('writeSync string', writeSync(fd, 'hello world'), 11);
+        same('fstatSync size', fstatSync(fd).size, 11);
+        const buf = Buffer.alloc(5);
+        same('readSync at pos 6', readSync(fd, buf, 0, 5, 6), 5);
+        same('readSync text', buf.toString('utf8'), 'world');
+        ftruncateSync(fd, 5);
+        same('fstatSync after ftruncate', fstatSync(fd).size, 5);
+        fsyncSync(fd);
+        fdatasyncSync(fd);
+        closeSync(fd);
+
+        let closedCode = null;
+        try { fstatSync(fd); } catch (e) { closedCode = e.code; }
+        same('fstatSync after close throws EBADF', closedCode, 'EBADF');
+
+        // 2. fstatSync(readStream.fd) works while ReadStream is open (@smithy/util-stream!)
+        const rsSize = await new Promise((resolve, reject) => {
+          const rs = fs.createReadStream('/work/fd.txt');
+          rs.on('open', (streamFd) => {
+            try {
+              const st = fstatSync(streamFd);
+              rs.destroy();
+              resolve(st.size);
+            } catch (err) { reject(err); }
+          });
+          rs.on('error', reject);
+        });
+        same('fstatSync(readStream.fd)', rsSize, 5);
+
+        // 3. fsp.open FileHandle
+        const fh = await fsp.open('/work/fh.txt', 'w+');
+        await fh.write('abcdef');
+        same('FileHandle stat', (await fh.stat()).size, 6);
+        same('FileHandle readFile', await fh.readFile('utf8'), 'abcdef');
+        await fh.truncate(3);
+        const rbuf = Buffer.alloc(3);
+        const rres = await fh.read(rbuf, 0, 3, 0);
+        same('FileHandle read after truncate', [rres.bytesRead, rbuf.toString('utf8')], [3, 'abc']);
+        await fh.close();
+        "#
+    );
+    let mut host = VirtualIoHost::new(&[("main.js", &main)]);
+    host.fs_entries.insert("/work".to_owned(), VirtualFsEntry { is_dir: true, data: Vec::new() });
+    let (mut store, runtime) = start_virtual_io(host);
+    let mut outcome = match crate::embedding::import_module(&mut store, runtime, "./main.js").unwrap() {
+        ModuleEntry::Evaluated => Some(Ok(())),
+        ModuleEntry::Threw(e) => Some(Err(e)),
+        ModuleEntry::Pending => None,
+    };
+    let drain = runtime.get_typed_func::<(), ()>(&mut store, "func/fs_promise_drain").unwrap();
+    let mut steps = 0;
+    while outcome.is_none() {
+        steps += 1;
+        assert!(steps < 20, "fs fds stalled");
+        drain.call(&mut store, ()).unwrap();
+        if let Some((_, res)) = crate::embedding::settled_module_entries(&mut store, runtime).unwrap().into_iter().next() {
+            outcome = Some(res);
+        }
+    }
+    let output = String::from_utf8_lossy(&store.data().stdout).into_owned();
+    if let Some(Err(err)) = outcome {
+        panic!("fs fds failed: {err}\noutput: {output}");
+    }
+    assert!(output.contains("PASS fs fds\n"), "{output}");
 }

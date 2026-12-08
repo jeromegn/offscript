@@ -497,6 +497,169 @@ export function cpSync(src, dest, options) {
 }
 
 // ---------------------------------------------------------------------------
+// Virtual file descriptor table (openSync, closeSync, fstatSync, readSync,
+// writeSync, ftruncateSync, fsyncSync, fdatasyncSync, promises.open).
+
+const MAX_OPEN_FDS = 1024;
+const _openFds = new Map();
+let _nextFd = 10;
+
+function getOpenFd(fd, syscall) {
+  if (typeof fd !== 'number' || !Number.isInteger(fd) || fd < 0) {
+    throw ERR_INVALID_ARG_TYPE('fd', 'integer', fd);
+  }
+  const entry = _openFds.get(fd);
+  if (!entry) {
+    throw makeFsError('EBADF', `EBADF: bad file descriptor, ${syscall}`, syscall);
+  }
+  return entry;
+}
+
+function allocFdEntry(path, flags, pos) {
+  if (_openFds.size >= MAX_OPEN_FDS) {
+    throw makeFsError('EMFILE', `EMFILE: too many open files, open '${path}'`, 'open', path);
+  }
+  const fd = _nextFd++;
+  _openFds.set(fd, { path, flags, pos });
+  return fd;
+}
+
+function normalizeFlags(flags) {
+  if (flags === undefined || flags === null) return 'r';
+  if (typeof flags === 'string') return flags;
+  if (typeof flags === 'number') {
+    const rdwr = (flags & constants.O_RDWR) !== 0;
+    const wronly = (flags & constants.O_WRONLY) !== 0;
+    const append = (flags & constants.O_APPEND) !== 0;
+    const excl = (flags & constants.O_EXCL) !== 0;
+    if (append) return excl ? (rdwr ? 'ax+' : 'ax') : (rdwr ? 'a+' : 'a');
+    if (wronly || rdwr) {
+      if ((flags & constants.O_CREAT) !== 0 || (flags & constants.O_TRUNC) !== 0) {
+        return excl ? (rdwr ? 'wx+' : 'wx') : (rdwr ? 'w+' : 'w');
+      }
+      return rdwr ? 'r+' : 'w';
+    }
+    return 'r';
+  }
+  throw ERR_INVALID_ARG_TYPE('flags', ['string', 'number'], flags);
+}
+
+export function openSync(pathInput, flags = 'r', _mode) {
+  const p = normalizePathArg(pathInput);
+  const f = normalizeFlags(flags);
+  const isReadOnly = f === 'r' || f === 'rs';
+  const isReadPlus = f === 'r+' || f === 'rs+';
+  const isExcl = f === 'wx' || f === 'wx+' || f === 'ax' || f === 'ax+';
+  const isAppend = f === 'a' || f === 'a+' || f === 'ax' || f === 'ax+';
+  const isWriteTrunc = f === 'w' || f === 'w+' || f === 'wx' || f === 'wx+';
+
+  if (isExcl && existsSync(p)) {
+    throw makeFsError('EEXIST', `EEXIST: file already exists, open '${p}'`, 'open', p);
+  }
+  let pos = 0;
+  if (isReadOnly || isReadPlus) {
+    statSync(p);
+  } else if (isWriteTrunc) {
+    writeFileSync(p, Buffer.alloc(0));
+  } else if (isAppend) {
+    if (!existsSync(p)) {
+      writeFileSync(p, Buffer.alloc(0));
+    } else {
+      pos = statSync(p).size;
+    }
+  } else {
+    throw ERR_INVALID_ARG_VALUE('flags', flags);
+  }
+  return allocFdEntry(p, f, pos);
+}
+
+export function closeSync(fd) {
+  getOpenFd(fd, 'close');
+  _openFds.delete(fd);
+}
+
+export function fstatSync(fd, options) {
+  const entry = getOpenFd(fd, 'fstat');
+  return statSync(entry.path, options);
+}
+
+export function ftruncateSync(fd, len = 0) {
+  const entry = getOpenFd(fd, 'ftruncate');
+  truncateSync(entry.path, len);
+  const nextLen = typeof len === 'number' && len > 0 ? len : 0;
+  if (entry.pos > nextLen) entry.pos = nextLen;
+}
+
+export function fsyncSync(fd) {
+  getOpenFd(fd, 'fsync');
+}
+
+export function fdatasyncSync(fd) {
+  getOpenFd(fd, 'fdatasync');
+}
+
+export function readSync(fd, buffer, offsetOrOptions, length, position) {
+  const entry = getOpenFd(fd, 'read');
+  if (!ArrayBuffer.isView(buffer)) {
+    throw ERR_INVALID_ARG_TYPE('buffer', ['Buffer', 'TypedArray', 'DataView'], buffer);
+  }
+  let offset = 0;
+  let len = buffer.byteLength;
+  let pos = null;
+  if (offsetOrOptions !== null && typeof offsetOrOptions === 'object') {
+    offset = offsetOrOptions.offset ?? 0;
+    len = offsetOrOptions.length ?? (buffer.byteLength - offset);
+    pos = offsetOrOptions.position ?? null;
+  } else {
+    if (offsetOrOptions !== undefined) offset = offsetOrOptions;
+    if (length !== undefined) len = length;
+    if (position !== undefined) pos = position;
+  }
+  const start = pos !== null && pos !== undefined && pos >= 0 ? pos : entry.pos;
+  const data = readFileSync(entry.path);
+  if (start >= data.byteLength || len <= 0) return 0;
+  const n = Math.min(len, data.byteLength - start, buffer.byteLength - offset);
+  const dst = new Uint8Array(buffer.buffer, buffer.byteOffset + offset, n);
+  dst.set(data.subarray(start, start + n));
+  if (pos === null || pos === undefined || pos < 0) {
+    entry.pos = start + n;
+  }
+  return n;
+}
+
+export function writeSync(fd, bufferOrString, offsetOrPosition, lengthOrEncoding, position) {
+  const entry = getOpenFd(fd, 'write');
+  let slice;
+  let pos = null;
+  if (typeof bufferOrString === 'string') {
+    const enc = typeof lengthOrEncoding === 'string' ? lengthOrEncoding : 'utf8';
+    slice = Buffer.from(bufferOrString, enc);
+    if (typeof offsetOrPosition === 'number') pos = offsetOrPosition;
+  } else if (ArrayBuffer.isView(bufferOrString)) {
+    const off = typeof offsetOrPosition === 'number' ? offsetOrPosition : 0;
+    const len = typeof lengthOrEncoding === 'number' ? lengthOrEncoding : (bufferOrString.byteLength - off);
+    slice = new Uint8Array(bufferOrString.buffer, bufferOrString.byteOffset + off, len);
+    if (typeof position === 'number') pos = position;
+  } else {
+    throw ERR_INVALID_ARG_TYPE('buffer', ['string', 'Buffer', 'TypedArray', 'DataView'], bufferOrString);
+  }
+  const existing = existsSync(entry.path) ? readFileSync(entry.path) : Buffer.alloc(0);
+  const isAppend = entry.flags.startsWith('a');
+  const start = isAppend
+    ? existing.byteLength
+    : (pos !== null && pos >= 0 ? pos : entry.pos);
+  const end = start + slice.byteLength;
+  const out = Buffer.alloc(Math.max(existing.byteLength, end));
+  existing.copy(out, 0);
+  out.set(slice, start);
+  writeFileSync(entry.path, out);
+  if (pos === null || pos < 0 || isAppend) {
+    entry.pos = end;
+  }
+  return slice.byteLength;
+}
+
+// ---------------------------------------------------------------------------
 // Callback-based async wrappers (defer cleanly via nextTick, preserving ALS).
 
 function wrapAsync(syncFn) {
@@ -534,6 +697,38 @@ realpath.native = realpath;
 export const mkdtemp = wrapAsync(mkdtempSync);
 export const truncate = wrapAsync(truncateSync);
 export const cp = wrapAsync(cpSync);
+export const open = wrapAsync(openSync);
+export const close = wrapAsync(closeSync);
+export const fstat = wrapAsync(fstatSync);
+export const ftruncate = wrapAsync(ftruncateSync);
+export const fsync = wrapAsync(fsyncSync);
+export const fdatasync = wrapAsync(fdatasyncSync);
+
+export function read(fd, buffer, ...rest) {
+  const cb = rest.pop();
+  if (typeof cb !== 'function') throw ERR_INVALID_ARG_TYPE('cb', 'function', cb);
+  nextTick(() => {
+    try {
+      const bytesRead = readSync(fd, buffer, ...rest);
+      cb(null, bytesRead, buffer);
+    } catch (err) {
+      cb(err);
+    }
+  });
+}
+
+export function write(fd, data, ...rest) {
+  const cb = rest.pop();
+  if (typeof cb !== 'function') throw ERR_INVALID_ARG_TYPE('cb', 'function', cb);
+  nextTick(() => {
+    try {
+      const bytesWritten = writeSync(fd, data, ...rest);
+      cb(null, bytesWritten, data);
+    } catch (err) {
+      cb(err);
+    }
+  });
+}
 
 export function exists(pathInput, cb) {
   if (typeof cb !== 'function') throw ERR_INVALID_ARG_TYPE('cb', 'function', cb);
@@ -560,6 +755,7 @@ export class ReadStream extends Readable {
     this.start = opts.start !== undefined ? opts.start : 0;
     this.end = opts.end !== undefined ? opts.end : Infinity;
     this.bytesRead = 0;
+    this.fd = null;
     this.pending = true;
     this._buffer = null;
     this._pos = 0;
@@ -577,9 +773,10 @@ export class ReadStream extends Readable {
           : raw.byteLength;
         this._buffer = start <= endExclusive ? raw.subarray(start, endExclusive) : Buffer.alloc(0);
         this._pos = 0;
+        this.fd = allocFdEntry(this.path, this.flags, start);
         this.pending = false;
         this._opened = true;
-        this.emit('open', 3);
+        this.emit('open', this.fd);
         this.emit('ready');
         callback();
       } catch (err) {
@@ -606,6 +803,10 @@ export class ReadStream extends Readable {
   }
 
   _destroy(err, callback) {
+    if (this.fd !== null) {
+      _openFds.delete(this.fd);
+      this.fd = null;
+    }
     this._buffer = null;
     callback(err);
   }
@@ -626,6 +827,7 @@ export class WriteStream extends Writable {
     this.path = normalizePathArg(pathInput);
     this.flags = opts.flags || 'w';
     this.bytesWritten = 0;
+    this.fd = null;
     this.pending = true;
     this._chunks = [];
     this._append = this.flags === 'a' || this.flags === 'a+' || this.flags === 'ax' || this.flags === 'ax+';
@@ -637,8 +839,9 @@ export class WriteStream extends Writable {
         if ((this.flags === 'wx' || this.flags === 'ax') && existsSync(this.path)) {
           throw makeFsError('EEXIST', `EEXIST: file already exists, open '${this.path}'`, 'open', this.path);
         }
+        this.fd = allocFdEntry(this.path, this.flags, 0);
         this.pending = false;
-        this.emit('open', 4);
+        this.emit('open', this.fd);
         this.emit('ready');
         callback();
       } catch (err) {
@@ -673,6 +876,10 @@ export class WriteStream extends Writable {
   }
 
   _destroy(err, callback) {
+    if (this.fd !== null) {
+      _openFds.delete(this.fd);
+      this.fd = null;
+    }
     this._chunks = [];
     callback(err);
   }
@@ -706,8 +913,63 @@ function wrapPromise(syncFn) {
   };
 }
 
+class FileHandle {
+  constructor(fd) {
+    this.fd = fd;
+    this._closed = false;
+  }
+
+  async stat(options) {
+    return fstatSync(this.fd, options);
+  }
+
+  async read(buffer, offset, length, position) {
+    const buf = buffer || Buffer.alloc(16384);
+    const bytesRead = readSync(this.fd, buf, offset, length, position);
+    return { bytesRead, buffer: buf };
+  }
+
+  async write(data, offset, length, position) {
+    const bytesWritten = writeSync(this.fd, data, offset, length, position);
+    return { bytesWritten, buffer: data };
+  }
+
+  async readFile(options) {
+    const entry = getOpenFd(this.fd, 'readFile');
+    return readFileSync(entry.path, options);
+  }
+
+  async writeFile(data, options) {
+    const entry = getOpenFd(this.fd, 'writeFile');
+    writeFileSync(entry.path, data, options);
+  }
+
+  async truncate(len = 0) {
+    ftruncateSync(this.fd, len);
+  }
+
+  async sync() {
+    fsyncSync(this.fd);
+  }
+
+  async datasync() {
+    fdatasyncSync(this.fd);
+  }
+
+  async close() {
+    if (this._closed) return;
+    this._closed = true;
+    closeSync(this.fd);
+  }
+
+  async [Symbol.asyncDispose]() {
+    await this.close();
+  }
+}
+
 export const promises = {
   constants,
+  open: wrapPromise((pathInput, flags = 'r', mode) => new FileHandle(openSync(pathInput, flags, mode))),
   readFile: wrapPromise(readFileSync),
   writeFile: wrapPromise(writeFileSync),
   appendFile: wrapPromise(appendFileSync),
@@ -735,6 +997,14 @@ const fsExports = {
   WriteStream,
   FileReadStream,
   FileWriteStream,
+  openSync,
+  closeSync,
+  fstatSync,
+  readSync,
+  writeSync,
+  ftruncateSync,
+  fsyncSync,
+  fdatasyncSync,
   readFileSync,
   writeFileSync,
   appendFileSync,
@@ -753,6 +1023,14 @@ const fsExports = {
   mkdtempSync,
   truncateSync,
   cpSync,
+  open,
+  close,
+  fstat,
+  read,
+  write,
+  ftruncate,
+  fsync,
+  fdatasync,
   readFile,
   writeFile,
   appendFile,

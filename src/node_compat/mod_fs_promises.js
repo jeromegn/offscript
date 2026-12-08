@@ -3,6 +3,7 @@ import { promises } from 'node:fs';
 
 export const {
   constants,
+  open,
   readFile,
   writeFile,
   appendFile,

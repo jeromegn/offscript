@@ -681,7 +681,7 @@
     'http', 'https', 'module', 'net', 'os', 'path', 'path/posix', 'path/win32',
     'perf_hooks', 'process', 'querystring', 'stream', 'stream/consumers',
     'stream/promises', 'stream/web', 'string_decoder', 'timers', 'timers/promises',
-    'tls', 'tty', 'url', 'util', 'util/types', 'zlib',
+    'tls', 'tty', 'url', 'util', 'util/types', 'worker_threads', 'zlib',
   ]);
 
   function getBuiltinModule(id) {
@@ -761,6 +761,121 @@
 
   // Node installs its default warning printer as an ordinary listener.
   process.on('warning', onWarning);
+
+  // V8 Error.prepareStackTrace support for packages like depd / express / callsite.
+  // Zero overhead when Error.prepareStackTrace is not a function; zero RegExp literals.
+  if (typeof Error.captureStackTrace === 'function') {
+    const origCaptureStackTrace = Error.captureStackTrace;
+    let preparingStack = false;
+
+    function parseLocation(loc) {
+      let file = loc;
+      let line = null;
+      let col = null;
+      const lastColon = loc.lastIndexOf(':');
+      if (lastColon > 0) {
+        const colNum = Number(loc.slice(lastColon + 1));
+        if (Number.isInteger(colNum) && colNum >= 0) {
+          const prevColon = loc.lastIndexOf(':', lastColon - 1);
+          if (prevColon > 0) {
+            const lineNum = Number(loc.slice(prevColon + 1, lastColon));
+            if (Number.isInteger(lineNum) && lineNum >= 0) {
+              file = loc.slice(0, prevColon);
+              line = lineNum;
+              col = colNum;
+            }
+          }
+        }
+      }
+      return { file, line, col };
+    }
+
+    function makeCallSite(rawLine) {
+      let body = rawLine.trim();
+      if (body.startsWith('at ')) body = body.slice(3);
+      let isAsync = false;
+      if (body.startsWith('async ')) {
+        isAsync = true;
+        body = body.slice(6);
+      }
+      let isCtor = false;
+      if (body.startsWith('new ')) {
+        isCtor = true;
+        body = body.slice(4);
+      }
+      let fnName = null;
+      let loc = body;
+      const openParen = body.indexOf(' (');
+      if (openParen !== -1 && body.endsWith(')')) {
+        fnName = body.slice(0, openParen);
+        loc = body.slice(openParen + 2, -1);
+      }
+      const { file, line, col } = parseLocation(loc);
+      let typeName = null;
+      let methodName = null;
+      if (fnName !== null) {
+        const dot = fnName.lastIndexOf('.');
+        if (dot > 0) {
+          typeName = fnName.slice(0, dot);
+          methodName = fnName.slice(dot + 1);
+        }
+      }
+      const isNative = loc === 'native' || file === '<native>';
+      return {
+        getThis() { return undefined; },
+        getTypeName() { return typeName; },
+        getFunction() { return undefined; },
+        getFunctionName() { return fnName; },
+        getMethodName() { return methodName; },
+        getFileName() { return file || null; },
+        getScriptNameOrSourceURL() { return file || null; },
+        getLineNumber() { return line; },
+        getColumnNumber() { return col; },
+        getEvalOrigin() { return undefined; },
+        isToplevel() { return typeName === null; },
+        isEval() { return false; },
+        isNative() { return isNative; },
+        isConstructor() { return isCtor; },
+        isAsync() { return isAsync; },
+        isPromiseAll() { return false; },
+        getPromiseIndex() { return null; },
+        toString() { return body; },
+      };
+    }
+
+    function parseCallSites(rawStack) {
+      if (typeof rawStack !== 'string' || rawStack.length === 0) return [];
+      const lines = rawStack.split('\n');
+      const sites = [];
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i].startsWith('    at ')) {
+          sites.push(makeCallSite(lines[i]));
+        }
+      }
+      return sites;
+    }
+
+    Error.captureStackTrace = function captureStackTrace(targetObject, constructorOpt) {
+      origCaptureStackTrace.call(Error, targetObject, constructorOpt || captureStackTrace);
+      const prep = Error.prepareStackTrace;
+      if (typeof prep === 'function' && !preparingStack && targetObject !== null && (typeof targetObject === 'object' || typeof targetObject === 'function')) {
+        const raw = targetObject.stack;
+        const sites = parseCallSites(raw);
+        preparingStack = true;
+        try {
+          const formatted = prep(targetObject, sites);
+          ObjectDefineProperty(targetObject, 'stack', {
+            value: formatted,
+            writable: true,
+            enumerable: false,
+            configurable: true,
+          });
+        } finally {
+          preparingStack = false;
+        }
+      }
+    };
+  }
 
   Object.defineProperty(globalThis, 'process', { value: process, writable: true, enumerable: false, configurable: true });
   core.process = process;

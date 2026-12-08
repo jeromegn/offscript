@@ -1510,6 +1510,21 @@ function requestTarget(url) {
   return url.charCodeAt(i) === 47 ? url.slice(i, end) : '/' + url.slice(i, end);
 }
 
+// authority (host[:port]) of an absolute URL string, without parsing it.
+function requestHost(url) {
+  const i = url.indexOf('://');
+  if (i === -1) return '';
+  const start = i + 3;
+  let end = url.indexOf('/', start);
+  const q = url.indexOf('?', start);
+  const h = url.indexOf('#', start);
+  if (q !== -1 && (end === -1 || q < end)) end = q;
+  if (h !== -1 && (end === -1 || h < end)) end = h;
+  const auth = end === -1 ? url.slice(start) : url.slice(start, end);
+  const at = auth.lastIndexOf('@');
+  return at === -1 ? auth : auth.slice(at + 1);
+}
+
 function closeServerNT(server, cb, notRunning) {
   server.emit('close');
   if (typeof cb === 'function') {
@@ -1613,8 +1628,20 @@ class Server extends EventEmitter {
       if (server.joinDuplicateHeaders) req.joinDuplicateHeaders = true;
       req.method = request.method;
       req.url = requestTarget(url);
+      const hasBody = request.method !== 'GET' && request.method !== 'HEAD' && request.body !== null && request.body !== undefined;
       req._setWebHeaders(request.headers);
-      req._setWebBody(request.method === 'GET' || request.method === 'HEAD' ? null : request.body);
+      if (req.headers.host === undefined) {
+        const hostVal = requestHost(url);
+        if (hostVal) {
+          req.headers.host = hostVal;
+          req.rawHeaders.push('host', hostVal);
+        }
+      }
+      if (hasBody && req.headers['content-length'] === undefined && req.headers['transfer-encoding'] === undefined) {
+        req.headers['transfer-encoding'] = 'chunked';
+        req.rawHeaders.push('transfer-encoding', 'chunked');
+      }
+      req._setWebBody(hasBody ? request.body : null);
       const res = new server[kServerResponse](req);
       res.socket = socket;
       res[kSink] = { resolve, reject };
