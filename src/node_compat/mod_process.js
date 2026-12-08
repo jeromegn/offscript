@@ -9,7 +9,9 @@ const bind = (name) => {
 export const {
   env, version, versions, release, platform, arch, argv, argv0, execArgv, execPath, pid, ppid, title, stdout,
   stderr, stdin, config, features, allowedNodeEnvironmentFlags, nextTick, cwd, chdir, hrtime, emitWarning, uptime,
-  memoryUsage, exit, kill, umask, cpuUsage, resourceUsage, abort, reallyExit, binding, dlopen,
+  memoryUsage, exit, exitCode, kill, umask, cpuUsage, resourceUsage, abort, reallyExit, binding, dlopen,
+  getBuiltinModule, setUncaughtExceptionCaptureCallback, hasUncaughtExceptionCaptureCallback,
+  setSourceMapsEnabled, getActiveResourcesInfo, constrainedMemory, availableMemory,
 } = p;
 export const on = bind('on');
 export const once = bind('once');

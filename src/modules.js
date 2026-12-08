@@ -766,5 +766,12 @@ __es.module_host = function (operation, argument) {
     __fsModuleSettledResult = __fsModuleEntryResult(entry[1]);
     return entry[0];
   }
+  if (operation === 3) {
+    var m = __fsModuleLoaded(__fsModuleCompile(7, '', `${argument}`));
+    if (m.status <= 1) __fsModuleLink(m);
+    var p = __fsModuleEvaluate(m);
+    if (__es.promise_state(p) === 2) throw __es.promise_result(p);
+    return __fsModuleNamespace(m);
+  }
   return __fsModuleSettledResult;
 };

@@ -675,13 +675,44 @@
     throw E.makeNodeError(Error, 'ERR_DLOPEN_FAILED', 'Cannot load native addon: ' + filename);
   }
 
+  const BUILTIN_NAMES = new Set([
+    'assert', 'assert/strict', 'async_hooks', 'buffer', 'constants', 'crypto',
+    'diagnostics_channel', 'dns', 'dns/promises', 'events', 'fs', 'fs/promises',
+    'http', 'https', 'module', 'net', 'os', 'path', 'path/posix', 'path/win32',
+    'perf_hooks', 'process', 'querystring', 'stream', 'stream/consumers',
+    'stream/promises', 'stream/web', 'string_decoder', 'timers', 'timers/promises',
+    'tls', 'url', 'util', 'util/types', 'zlib',
+  ]);
+
+  function getBuiltinModule(id) {
+    V.validateString(id, 'id');
+    const bare = id.startsWith('node:') ? id.slice(5) : id;
+    if (!BUILTIN_NAMES.has(bare)) return undefined;
+    if (bare === 'process') return process;
+    if (bare === 'events') return core.events;
+    if (bare === 'buffer') return core.buffer;
+    if (typeof core.getBuiltinModule === 'function') return core.getBuiltinModule(bare);
+    if (core.loadedBuiltins && bare in core.loadedBuiltins) return core.loadedBuiltins[bare];
+    if (typeof __es.module_host === 'function') {
+      try {
+        const ns = __es.module_host(3, 'node:' + bare);
+        const mod = ns && ns.default !== undefined ? ns.default : ns;
+        (core.loadedBuiltins || (core.loadedBuiltins = Object.create(null)))[bare] = mod;
+        return mod;
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined;
+  }
+
   let uncaughtCaptureCallback = null;
 
   // ---------------------------------------------------------------------------
   // Assemble.
   const methods = {
     nextTick, cwd, chdir, hrtime, uptime, memoryUsage, cpuUsage, resourceUsage, emitWarning, exit,
-    reallyExit, abort, kill, umask, binding, _linkedBinding: binding, dlopen,
+    reallyExit, abort, kill, umask, binding, _linkedBinding: binding, dlopen, getBuiltinModule,
     setUncaughtExceptionCaptureCallback(fn) {
       if (fn !== null) V.validateFunction(fn, 'fn');
       uncaughtCaptureCallback = fn;

@@ -382,6 +382,120 @@ export function realpathSync(pathInput, options) {
 }
 realpathSync.native = realpathSync;
 
+const MKDTEMP_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+const MAX_TRUNCATE_BYTES = 64 * 1024 * 1024;
+
+function randomSuffix6() {
+  const bytes = new Uint8Array(6);
+  if (globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 6; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let out = '';
+  for (let i = 0; i < 6; i++) {
+    out += MKDTEMP_CHARS[bytes[i] % MKDTEMP_CHARS.length];
+  }
+  return out;
+}
+
+export function mkdtempSync(prefix, options) {
+  let str;
+  if (typeof prefix === 'string') {
+    str = prefix;
+  } else if (Buffer.isBuffer(prefix) || prefix instanceof Uint8Array) {
+    str = Buffer.from(prefix.buffer, prefix.byteOffset, prefix.byteLength).toString('utf8');
+  } else {
+    throw ERR_INVALID_ARG_TYPE('prefix', ['string', 'Buffer', 'Uint8Array'], prefix);
+  }
+  if (str.indexOf('\0') !== -1) {
+    throw ERR_INVALID_ARG_VALUE('prefix', str, 'must be a string or Uint8Array without null bytes');
+  }
+  if (str.length === 0) {
+    throw makeFsError('ENOENT', "ENOENT: no such file or directory, mkdtemp ''", 'mkdtemp', '');
+  }
+  const hadTrailingSlash = str.endsWith('/');
+  let base = pathPosix.resolve(core.process.cwd(), str);
+  if (hadTrailingSlash && !base.endsWith('/')) base += '/';
+
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const candidate = base + randomSuffix6();
+    if (existsSync(candidate)) continue;
+    callHost(FS_OP_MKDIR, JSON.stringify([candidate, false]), null, 'mkdtemp', candidate);
+    const enc = normalizeEncoding(options);
+    return enc === 'buffer' ? Buffer.from(candidate, 'utf8') : candidate;
+  }
+  throw makeFsError('EEXIST', `EEXIST: file already exists, mkdtemp '${base}XXXXXX'`, 'mkdtemp', base);
+}
+
+export function truncateSync(pathInput, len = 0) {
+  const p = normalizePathArg(pathInput);
+  let targetLen = 0;
+  if (len !== undefined && len !== null) {
+    if (typeof len !== 'number' || !Number.isInteger(len)) {
+      throw ERR_INVALID_ARG_TYPE('len', 'integer', len);
+    }
+    targetLen = len < 0 ? 0 : len;
+  }
+  if (targetLen > MAX_TRUNCATE_BYTES) {
+    throw makeFsError('EFBIG', `EFBIG: file too large, truncate '${p}'`, 'truncate', p);
+  }
+  const existing = readFileSync(p);
+  if (targetLen === existing.byteLength) return;
+  if (targetLen < existing.byteLength) {
+    writeFileSync(p, existing.subarray(0, targetLen));
+  } else {
+    const next = Buffer.alloc(targetLen);
+    existing.copy(next, 0);
+    writeFileSync(p, next);
+  }
+}
+
+export function cpSync(src, dest, options) {
+  const srcPath = normalizePathArg(src, 'src');
+  const destPath = normalizePathArg(dest, 'dest');
+  const opts = options && typeof options === 'object' ? options : {};
+  const recursive = Boolean(opts.recursive);
+  const force = opts.force !== false;
+  const errorOnExist = Boolean(opts.errorOnExist);
+  const filter = typeof opts.filter === 'function' ? opts.filter : null;
+
+  const copyOne = (from, to) => {
+    if (filter && !filter(from, to)) return;
+    const st = statSync(from);
+    if (st.isDirectory()) {
+      if (!recursive) {
+        throw makeNodeError(Error, 'ERR_FS_EISDIR', `Path is a directory: cp returned EISDIR (${from})`);
+      }
+      if (!existsSync(to)) {
+        mkdirSync(to, { recursive: true });
+      }
+      const entries = readdirSync(from, { withFileTypes: true });
+      for (let i = 0; i < entries.length; i++) {
+        const name = entries[i].name;
+        copyOne(pathPosix.join(from, name), pathPosix.join(to, name));
+      }
+      return;
+    }
+    if (existsSync(to)) {
+      if (!force) {
+        if (errorOnExist) {
+          throw makeFsError('EEXIST', `EEXIST: file already exists, cp '${from}' -> '${to}'`, 'cp', to);
+        }
+        return;
+      }
+    }
+    const parent = pathPosix.dirname(to);
+    if (parent && parent !== '/' && !existsSync(parent)) {
+      mkdirSync(parent, { recursive: true });
+    }
+    const bytes = readFileSync(from);
+    writeFileSync(to, bytes);
+  };
+
+  copyOne(srcPath, destPath);
+}
+
 // ---------------------------------------------------------------------------
 // Callback-based async wrappers (defer cleanly via nextTick, preserving ALS).
 
@@ -417,6 +531,9 @@ export const rename = wrapAsync(renameSync);
 export const copyFile = wrapAsync(copyFileSync);
 export const realpath = wrapAsync(realpathSync);
 realpath.native = realpath;
+export const mkdtemp = wrapAsync(mkdtempSync);
+export const truncate = wrapAsync(truncateSync);
+export const cp = wrapAsync(cpSync);
 
 export function exists(pathInput, cb) {
   if (typeof cb !== 'function') throw ERR_INVALID_ARG_TYPE('cb', 'function', cb);
@@ -561,6 +678,9 @@ export class WriteStream extends Writable {
   }
 }
 
+export const FileReadStream = ReadStream;
+export const FileWriteStream = WriteStream;
+
 export function createReadStream(pathInput, options) {
   return new ReadStream(pathInput, options);
 }
@@ -602,6 +722,9 @@ export const promises = {
   rename: wrapPromise(renameSync),
   copyFile: wrapPromise(copyFileSync),
   realpath: wrapPromise(realpathSync),
+  mkdtemp: wrapPromise(mkdtempSync),
+  truncate: wrapPromise(truncateSync),
+  cp: wrapPromise(cpSync),
 };
 
 const fsExports = {
@@ -610,6 +733,8 @@ const fsExports = {
   Dirent,
   ReadStream,
   WriteStream,
+  FileReadStream,
+  FileWriteStream,
   readFileSync,
   writeFileSync,
   appendFileSync,
@@ -625,6 +750,9 @@ const fsExports = {
   renameSync,
   copyFileSync,
   realpathSync,
+  mkdtempSync,
+  truncateSync,
+  cpSync,
   readFile,
   writeFile,
   appendFile,
@@ -640,6 +768,9 @@ const fsExports = {
   rename,
   copyFile,
   realpath,
+  mkdtemp,
+  truncate,
+  cp,
   createReadStream,
   createWriteStream,
   promises,

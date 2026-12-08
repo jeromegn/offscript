@@ -2345,3 +2345,216 @@ fn crypto_rsa_encrypt_decrypt_and_aes_kw() {
         "#,
     );
 }
+
+#[test]
+fn phase5e_constants_perf_process_util_and_ecdh() {
+    pass(
+        "phase5e exports",
+        r#"
+        // 1. process.getBuiltinModule works BEFORE node:module is ever imported!
+        const pPath = process.getBuiltinModule('node:path');
+        same('getBuiltinModule node:path', pPath.join('/a', 'b'), '/a/b');
+        const pUrl = process.getBuiltinModule('url');
+        same('getBuiltinModule bare url', typeof pUrl.fileURLToPath, 'function');
+        same('getBuiltinModule unknown', process.getBuiltinModule('not-a-builtin'), undefined);
+        let badArgCode = null;
+        try { process.getBuiltinModule(123); } catch (e) { badArgCode = e.code; }
+        same('getBuiltinModule bad arg', badArgCode, 'ERR_INVALID_ARG_TYPE');
+
+        const {
+          getBuiltinModule,
+          setUncaughtExceptionCaptureCallback,
+          hasUncaughtExceptionCaptureCallback,
+        } = await import('node:process');
+        same('node:process getBuiltinModule', getBuiltinModule('path') === pPath, true);
+        same('uncaught default false', hasUncaughtExceptionCaptureCallback(), false);
+        setUncaughtExceptionCaptureCallback(() => {});
+        same('uncaught set true', hasUncaughtExceptionCaptureCallback(), true);
+        setUncaughtExceptionCaptureCallback(null);
+        same('uncaught cleared', hasUncaughtExceptionCaptureCallback(), false);
+
+        // 2. node:constants named exports
+        const { ENOENT, SIGTERM, O_RDONLY, RSA_PKCS1_OAEP_PADDING } = await import('node:constants');
+        same('constants named exports', [ENOENT, SIGTERM, O_RDONLY, RSA_PKCS1_OAEP_PADDING], [2, 15, 0, 4]);
+
+        // 3. node:perf_hooks top-level timerify and eventLoopUtilization
+        const { performance, timerify, eventLoopUtilization } = await import('node:perf_hooks');
+        same('timerify identical', timerify === performance.timerify, true);
+        const fn = timerify((x) => x * 2);
+        same('timerify call', fn(21), 42);
+        const elu = eventLoopUtilization();
+        check('eventLoopUtilization shape', typeof elu.idle === 'number' && typeof elu.active === 'number' && typeof elu.utilization === 'number');
+
+        // 4. util.parseEnv matching Node 24 Dotenv::ParseContent
+        const { parseEnv } = await import('node:util');
+        const parsed = parseEnv([
+          '# leading comment',
+          'FOO=bar',
+          '  BAR = baz  ',
+          'EMPTY=',
+          'export EXPORTED=hello # inline comment',
+          'INLINE_HASH=val#cut',
+          "SINGLE='hello \\n world # not comment'",
+          'DOUBLE="line1\\nline2\\t\\\\"',
+          'BACKTICK=`a\nb`',
+          'MULTILINE="m1\r\nm2"',
+          'DUP=first',
+          'DUP=second',
+          'NO_EQUALS',
+          '=NO_KEY',
+          'UNTERM="unterminated',
+          'AFTER=ok',
+        ].join('\r\n'));
+        same('parseEnv null proto', Object.getPrototypeOf(parsed), null);
+        same('parseEnv values', Object.assign({}, parsed), {
+          FOO: 'bar',
+          BAR: 'baz',
+          EMPTY: '',
+          EXPORTED: 'hello',
+          INLINE_HASH: 'val',
+          SINGLE: 'hello \\n world # not comment',
+          DOUBLE: 'line1\nline2\\t\\\\',
+          BACKTICK: 'a\nb',
+          MULTILINE: 'm1\nm2',
+          DUP: 'second',
+          UNTERM: '"unterminated',
+          AFTER: 'ok',
+        });
+
+        // 5. crypto.createECDH & ECDH.convertKey (P-256, P-384, P-521)
+        const { createECDH, ECDH } = await import('node:crypto');
+        for (const [curve, pubLen, compLen, secLen] of [
+          ['prime256v1', 65, 33, 32],
+          ['secp384r1', 97, 49, 48],
+          ['secp521r1', 133, 67, 66],
+        ]) {
+          const a = createECDH(curve);
+          const b = createECDH(curve);
+          check(`${curve} instanceof ECDH`, a instanceof ECDH);
+          const pubA = a.generateKeys();
+          const pubB = b.generateKeys();
+          same(`${curve} uncompressed len`, [pubA.length, pubA[0]], [pubLen, 4]);
+          const compA = a.getPublicKey(null, 'compressed');
+          const hybA = a.getPublicKey(null, 'hybrid');
+          same(`${curve} compressed len`, [compA.length, compA[0] === 2 || compA[0] === 3], [compLen, true]);
+          same(`${curve} hybrid len`, [hybA.length, hybA[0] === 6 || hybA[0] === 7], [pubLen, true]);
+
+          const sAB = a.computeSecret(pubB);
+          const sBA = b.computeSecret(pubA);
+          const sBAComp = b.computeSecret(compA);
+          const sBAHyb = b.computeSecret(hybA);
+          same(`${curve} secret len`, sAB.length, secLen);
+          same(`${curve} secret match`, [sAB.equals(sBA), sAB.equals(sBAComp), sAB.equals(sBAHyb)], [true, true, true]);
+
+          // setPrivateKey round-trip (including stripping leading zero bytes if present)
+          const privA = a.getPrivateKey();
+          const c = createECDH(curve);
+          c.setPrivateKey(privA);
+          same(`${curve} setPrivateKey pub`, c.getPublicKey().equals(pubA), true);
+          same(`${curve} setPrivateKey secret`, c.computeSecret(pubB).equals(sAB), true);
+
+          // ECDH.convertKey round-trip
+          const rtUncomp = ECDH.convertKey(compA, curve, undefined, undefined, 'uncompressed');
+          const rtComp = ECDH.convertKey(pubA, curve, undefined, undefined, 'compressed');
+          const rtHex = ECDH.convertKey(pubA.toString('hex'), curve, 'hex', 'hex', 'compressed');
+          same(`${curve} convertKey`, [rtUncomp.equals(pubA), rtComp.equals(compA), rtHex === compA.toString('hex')], [true, true, true]);
+        }
+
+        // Fixed deterministic scalar test (short scalar left-padded): d = 1 -> generator G on P-256!
+        const gTest = createECDH('prime256v1');
+        gTest.setPrivateKey(Buffer.from([1]));
+        same('P-256 generator G uncompressed', gTest.getPublicKey('hex'),
+          '046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5');
+        same('P-256 generator G compressed', gTest.getPublicKey('hex', 'compressed'),
+          '036b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296');
+
+        // Error cases
+        let badCurveCode = null;
+        try { createECDH('no-such-curve'); } catch (e) { badCurveCode = e.code; }
+        same('invalid curve error', badCurveCode, 'ERR_CRYPTO_ECDH_INVALID_CURVE');
+        let badPtCode = null;
+        try { gTest.computeSecret(Buffer.alloc(65, 4)); } catch (e) { badPtCode = e.code; }
+        same('invalid point error', badPtCode, 'ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY');
+        "#,
+    );
+}
+
+#[test]
+fn phase5e_fs_mkdtemp_truncate_and_cp() {
+    let main = format!(
+        "import './check.js';\n{}\nfinish('phase5e fs');",
+        r#"
+        import fs from 'node:fs';
+        import * as fsp from 'node:fs/promises';
+
+        same('FileStream aliases', [fs.FileReadStream === fs.ReadStream, fs.FileWriteStream === fs.WriteStream], [true, true]);
+
+        // 1. mkdtempSync & fsp.mkdtemp
+        const tmp1 = fs.mkdtempSync('/work/run-');
+        check('mkdtemp prefix', tmp1.startsWith('/work/run-') && tmp1.length === '/work/run-'.length + 6);
+        same('mkdtemp created dir', fs.statSync(tmp1).isDirectory(), true);
+        const tmpSlash = fs.mkdtempSync('/work/');
+        check('mkdtemp trailing slash', tmpSlash.startsWith('/work/') && tmpSlash.length === '/work/'.length + 6);
+        const tmpAsync = await fsp.mkdtemp('/work/async-');
+        check('fsp.mkdtemp created', tmpAsync.startsWith('/work/async-') && fs.statSync(tmpAsync).isDirectory());
+
+        // 2. truncateSync & fsp.truncate (shrink and zero-extend)
+        const tf = tmp1 + '/data.bin';
+        fs.writeFileSync(tf, 'hello world');
+        fs.truncateSync(tf, 5);
+        same('truncate shrink', fs.readFileSync(tf, 'utf8'), 'hello');
+        await fsp.truncate(tf, 8);
+        same('truncate grow zero-fill', fs.readFileSync(tf).toString('hex'), '68656c6c6f000000');
+
+        // 3. cpSync & fsp.cp (recursive + filter + errorOnExist + EISDIR)
+        fs.mkdirSync('/work/src/sub', { recursive: true });
+        fs.writeFileSync('/work/src/a.txt', 'alpha');
+        fs.writeFileSync('/work/src/skip.txt', 'ignored');
+        fs.writeFileSync('/work/src/sub/b.txt', 'beta');
+
+        let nonRecCode = null;
+        try { fs.cpSync('/work/src', '/work/dest0'); } catch (e) { nonRecCode = e.code; }
+        same('cpSync dir without recursive', nonRecCode, 'ERR_FS_EISDIR');
+
+        fs.cpSync('/work/src', '/work/dest1', {
+          recursive: true,
+          filter: (src) => !src.endsWith('skip.txt'),
+        });
+        same('cpSync copied a', fs.readFileSync('/work/dest1/a.txt', 'utf8'), 'alpha');
+        same('cpSync copied nested b', fs.readFileSync('/work/dest1/sub/b.txt', 'utf8'), 'beta');
+        same('cpSync filtered skip', fs.existsSync('/work/dest1/skip.txt'), false);
+
+        let existErrCode = null;
+        try {
+          fs.cpSync('/work/src/a.txt', '/work/dest1/a.txt', { force: false, errorOnExist: true });
+        } catch (e) { existErrCode = e.code; }
+        same('cpSync errorOnExist', existErrCode, 'EEXIST');
+
+        await fsp.cp('/work/src', '/work/dest2', { recursive: true });
+        same('fsp.cp copied all', fs.readFileSync('/work/dest2/skip.txt', 'utf8'), 'ignored');
+        "#
+    );
+    let mut host = VirtualIoHost::new(&[("main.js", &main)]);
+    host.fs_entries.insert("/work".to_owned(), VirtualFsEntry { is_dir: true, data: Vec::new() });
+    let (mut store, runtime) = start_virtual_io(host);
+    let mut outcome = match crate::embedding::import_module(&mut store, runtime, "./main.js").unwrap() {
+        ModuleEntry::Evaluated => Some(Ok(())),
+        ModuleEntry::Threw(e) => Some(Err(e)),
+        ModuleEntry::Pending => None,
+    };
+    let drain = runtime.get_typed_func::<(), ()>(&mut store, "func/fs_promise_drain").unwrap();
+    let mut steps = 0;
+    while outcome.is_none() {
+        steps += 1;
+        assert!(steps < 20, "phase5e fs stalled");
+        drain.call(&mut store, ()).unwrap();
+        if let Some((_, res)) = crate::embedding::settled_module_entries(&mut store, runtime).unwrap().into_iter().next() {
+            outcome = Some(res);
+        }
+    }
+    let output = String::from_utf8_lossy(&store.data().stdout).into_owned();
+    if let Some(Err(err)) = outcome {
+        panic!("phase5e fs failed: {err}\noutput: {output}");
+    }
+    assert!(output.contains("PASS phase5e fs\n"), "{output}");
+}

@@ -132,4 +132,10 @@ Module.createRequire = createRequire;
 Module.syncBuiltinESMExports = syncBuiltinESMExports;
 Module.Module = Module;
 
+if (typeof __es !== 'undefined' && __es !== null && __es.node_core) {
+  __es.node_core.getBuiltinModule = function getBuiltinModuleFromMap(bare) {
+    return bare === 'module' ? Module : BUILTIN_MAP.get(bare);
+  };
+}
+
 export default Module;

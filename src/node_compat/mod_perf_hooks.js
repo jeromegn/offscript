@@ -292,6 +292,8 @@ export class Performance {
 }
 
 export const performance = new Performance();
+export const timerify = performance.timerify;
+export const eventLoopUtilization = performance.eventLoopUtilization;
 
 export const constants = Object.freeze({
   NODE_PERFORMANCE_GC_MAJOR: 4,
@@ -329,6 +331,8 @@ const perfExports = {
   PerformanceObserverEntryList,
   constants,
   monitorEventLoopDelay,
+  timerify,
+  eventLoopUtilization,
 };
 
 export default perfExports;

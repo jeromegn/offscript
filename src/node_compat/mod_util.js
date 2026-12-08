@@ -3692,6 +3692,82 @@ class MIMEType {
   toJSON() { return this.toString(); }
 }
 
+// ---------------------------------------------------------------------------
+// util.parseEnv — Node.js .env parser (matches Node 24 Dotenv::ParseContent).
+// Zero RegExp literals.
+function parseEnv(content) {
+  validateString(content, 'content');
+  const result = Object.create(null);
+  const s = content.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  const len = s.length;
+  let pos = 0;
+
+  while (pos < len) {
+    // Skip leading whitespace and blank lines.
+    while (pos < len) {
+      const c = s.charCodeAt(pos);
+      if (c === 32 || c === 9 || c === 10) pos++;
+      else break;
+    }
+    if (pos >= len) break;
+
+    let nl = s.indexOf('\n', pos);
+    if (nl === -1) nl = len;
+
+    // Comment line.
+    if (s.charCodeAt(pos) === 35 /* '#' */) {
+      pos = nl + 1;
+      continue;
+    }
+
+    const eq = s.indexOf('=', pos);
+    if (eq === -1 || eq > nl) {
+      pos = nl + 1;
+      continue;
+    }
+
+    let key = s.slice(pos, eq).trim();
+    if (key.startsWith('export ')) {
+      key = key.slice(7).trim();
+    }
+    pos = eq + 1;
+
+    if (key.length === 0) {
+      pos = nl + 1;
+      continue;
+    }
+
+    // Skip horizontal whitespace after '='.
+    while (pos < nl) {
+      const c = s.charCodeAt(pos);
+      if (c === 32 || c === 9) pos++;
+      else break;
+    }
+
+    const q = pos < nl ? s[pos] : '';
+    if (q === '"' || q === "'" || q === '`') {
+      const endQuote = s.indexOf(q, pos + 1);
+      if (endQuote !== -1) {
+        let val = s.slice(pos + 1, endQuote);
+        if (q === '"') val = val.replaceAll('\\n', '\n');
+        result[key] = val;
+        const nextNl = s.indexOf('\n', endQuote + 1);
+        pos = nextNl === -1 ? len : nextNl + 1;
+        continue;
+      }
+      // Unterminated quote falls through to single-line unquoted parsing.
+    }
+
+    let end = nl;
+    const hash = s.indexOf('#', pos);
+    if (hash !== -1 && hash < end) end = hash;
+    result[key] = s.slice(pos, end).trim();
+    pos = nl + 1;
+  }
+
+  return result;
+}
+
 if (core !== null) core.inspect = inspect;
 
 const util = {
@@ -3728,6 +3804,7 @@ const util = {
   MIMEParams,
   MIMEType,
   parseArgs,
+  parseEnv,
   promisify,
   stripVTControlCharacters,
   styleText,
@@ -3772,6 +3849,7 @@ export {
   MIMEParams,
   MIMEType,
   parseArgs,
+  parseEnv,
   promisify,
   stripVTControlCharacters,
   styleText,

@@ -1532,6 +1532,248 @@ function diffieHellman(options, callback) {
 }
 
 // ---------------------------------------------------------------------------
+// Classical ECDH class & createECDH() (P-256, P-384, P-521).
+
+const kEcdhCurves = Object.freeze({
+  prime256v1: Object.freeze({
+    crv: 'P-256',
+    namedCurve: 'prime256v1',
+    len: 32,
+    oid: [0xa0, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07],
+    p: 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn,
+    b: 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn,
+  }),
+  secp384r1: Object.freeze({
+    crv: 'P-384',
+    namedCurve: 'secp384r1',
+    len: 48,
+    oid: [0xa0, 0x07, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22],
+    p: 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffffn,
+    b: 0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aefn,
+  }),
+  secp521r1: Object.freeze({
+    crv: 'P-521',
+    namedCurve: 'secp521r1',
+    len: 66,
+    oid: [0xa0, 0x07, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x23],
+    p: 0x01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffn,
+    b: 0x0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00n,
+  }),
+});
+
+function lookupEcdhCurve(curveName) {
+  validateString(curveName, 'curve');
+  if (curveName === 'prime256v1' || curveName === 'secp256r1' || curveName === 'P-256') return kEcdhCurves.prime256v1;
+  if (curveName === 'secp384r1' || curveName === 'P-384') return kEcdhCurves.secp384r1;
+  if (curveName === 'secp521r1' || curveName === 'P-521') return kEcdhCurves.secp521r1;
+  throw makeNodeError(TypeError, 'ERR_CRYPTO_ECDH_INVALID_CURVE', 'Invalid EC curve name');
+}
+
+function ecdhBytesToBigInt(bytes) {
+  let v = 0n;
+  for (let i = 0; i < bytes.length; i++) v = (v << 8n) | BigInt(bytes[i]);
+  return v;
+}
+
+function ecdhBigIntToBytes(v, len) {
+  const out = new U8(len);
+  let cur = v;
+  for (let i = len - 1; i >= 0; i--) {
+    out[i] = Number(cur & 0xffn);
+    cur >>= 8n;
+  }
+  return out;
+}
+
+function ecdhModPow(base, exp, mod) {
+  let result = 1n;
+  let b = base % mod;
+  let e = exp;
+  while (e > 0n) {
+    if (e & 1n) result = (result * b) % mod;
+    b = (b * b) % mod;
+    e >>= 1n;
+  }
+  return result;
+}
+
+function ecdhCurveRhs(c, x) {
+  const p = c.p;
+  let r = (((x * x) % p) * x - 3n * x + c.b) % p;
+  if (r < 0n) r += p;
+  return r;
+}
+
+function ecdhDecodePoint(c, buf) {
+  const len = c.len;
+  const tag = buf.length > 0 ? buf[0] : -1;
+  if (buf.length === 1 + 2 * len && (tag === 4 || tag === 6 || tag === 7)) {
+    const x = buf.subarray(1, 1 + len);
+    const y = buf.subarray(1 + len, 1 + 2 * len);
+    const xi = ecdhBytesToBigInt(x);
+    const yi = ecdhBytesToBigInt(y);
+    if (xi >= c.p || yi >= c.p) {
+      throw makeNodeError(Error, 'ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY', 'Public key is not valid for specified curve');
+    }
+    if ((tag === 6 || tag === 7) && (y[len - 1] & 1) !== (tag & 1)) {
+      throw makeNodeError(Error, 'ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY', 'Public key is not valid for specified curve');
+    }
+    if ((yi * yi) % c.p !== ecdhCurveRhs(c, xi)) {
+      throw makeNodeError(Error, 'ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY', 'Public key is not valid for specified curve');
+    }
+    return { x: Buffer.from(x), y: Buffer.from(y) };
+  }
+  if (buf.length === 1 + len && (tag === 2 || tag === 3)) {
+    const x = buf.subarray(1, 1 + len);
+    const xi = ecdhBytesToBigInt(x);
+    if (xi >= c.p) {
+      throw makeNodeError(Error, 'ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY', 'Public key is not valid for specified curve');
+    }
+    const rhs = ecdhCurveRhs(c, xi);
+    let yi = ecdhModPow(rhs, (c.p + 1n) >> 2n, c.p);
+    if ((yi * yi) % c.p !== rhs) {
+      throw makeNodeError(Error, 'ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY', 'Public key is not valid for specified curve');
+    }
+    if ((yi & 1n) !== BigInt(tag & 1)) yi = c.p - yi;
+    return { x: Buffer.from(x), y: Buffer.from(ecdhBigIntToBytes(yi, len)) };
+  }
+  throw makeNodeError(Error, 'ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY', 'Public key is not valid for specified curve');
+}
+
+function ecdhEncodePoint(c, x, y, format) {
+  const fmt = format === undefined || format === null ? 'uncompressed' : format;
+  if (fmt === 'uncompressed') {
+    const out = Buffer.allocUnsafe(1 + 2 * c.len);
+    out[0] = 4;
+    x.copy(out, 1);
+    y.copy(out, 1 + c.len);
+    return out;
+  }
+  if (fmt === 'compressed') {
+    const out = Buffer.allocUnsafe(1 + c.len);
+    out[0] = (y[c.len - 1] & 1) ? 3 : 2;
+    x.copy(out, 1);
+    return out;
+  }
+  if (fmt === 'hybrid') {
+    const out = Buffer.allocUnsafe(1 + 2 * c.len);
+    out[0] = (y[c.len - 1] & 1) ? 7 : 6;
+    x.copy(out, 1);
+    y.copy(out, 1 + c.len);
+    return out;
+  }
+  throw makeNodeError(TypeError, 'ERR_CRYPTO_ECDH_INVALID_FORMAT', 'Invalid ECDH format: ' + fmt);
+}
+
+function ecdhBuildSec1Der(c, dPadded) {
+  const bodyLen = 3 + 2 + c.len + c.oid.length;
+  const der = new U8(2 + bodyLen);
+  let o = 0;
+  der[o++] = 0x30;
+  der[o++] = bodyLen;
+  der[o++] = 0x02;
+  der[o++] = 0x01;
+  der[o++] = 0x01;
+  der[o++] = 0x04;
+  der[o++] = c.len;
+  der.set(dPadded, o);
+  o += c.len;
+  for (let i = 0; i < c.oid.length; i++) der[o++] = c.oid[i];
+  return der;
+}
+
+class ECDH {
+  constructor(curveName) {
+    this._curve = lookupEcdhCurve(curveName);
+    this._privateKey = null;
+    this._x = null;
+    this._y = null;
+    this._d = null;
+  }
+
+  _storeFromPrivateKey(keyObj) {
+    const jwk = keyObj.export({ format: 'jwk' });
+    this._privateKey = keyObj;
+    this._x = Buffer.from(jwk.x, 'base64url');
+    this._y = Buffer.from(jwk.y, 'base64url');
+    this._d = Buffer.from(jwk.d, 'base64url');
+  }
+
+  generateKeys(encoding, format) {
+    const { privateKey } = generateKeyPairSync('ec', { namedCurve: this._curve.namedCurve });
+    this._storeFromPrivateKey(privateKey);
+    return this.getPublicKey(encoding, format);
+  }
+
+  setPrivateKey(privateKey, encoding) {
+    const raw = binary(privateKey, 'privateKey', encoding);
+    const c = this._curve;
+    if (raw.length === 0 || raw.length > c.len) {
+      throw makeNodeError(Error, 'ERR_CRYPTO_INVALID_KEYLEN', 'Private key is not valid for specified curve');
+    }
+    const padded = new U8(c.len);
+    padded.set(raw, c.len - raw.length);
+    const der = ecdhBuildSec1Der(c, padded);
+    const keyObj = createPrivateKey({ key: der, format: 'der', type: 'sec1' });
+    this._storeFromPrivateKey(keyObj);
+    return this;
+  }
+
+  setPublicKey(publicKey, encoding) {
+    const raw = binary(publicKey, 'publicKey', encoding);
+    const { x, y } = ecdhDecodePoint(this._curve, raw);
+    this._x = x;
+    this._y = y;
+    return this;
+  }
+
+  getPrivateKey(encoding) {
+    if (this._d === null) {
+      throw makeNodeError(Error, 'ERR_CRYPTO_ECDH_INVALID_PRIVATE_KEY', 'Failed to get ECDH private key');
+    }
+    return encodeOutput(Buffer.from(this._d), encoding);
+  }
+
+  getPublicKey(encoding, format) {
+    if (this._x === null || this._y === null) {
+      throw makeNodeError(Error, 'ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY', 'Failed to get ECDH public key');
+    }
+    return encodeOutput(ecdhEncodePoint(this._curve, this._x, this._y, format), encoding);
+  }
+
+  computeSecret(otherPublicKey, inputEncoding, outputEncoding) {
+    if (this._privateKey === null) {
+      throw makeNodeError(Error, 'ERR_CRYPTO_ECDH_INVALID_PRIVATE_KEY', 'ECDH key pair not generated');
+    }
+    const raw = binary(otherPublicKey, 'otherPublicKey', inputEncoding);
+    const c = this._curve;
+    const { x, y } = ecdhDecodePoint(c, raw);
+    const peerKey = createPublicKey({
+      key: {
+        kty: 'EC',
+        crv: c.crv,
+        x: x.toString('base64url'),
+        y: y.toString('base64url'),
+      },
+      format: 'jwk',
+    });
+    const secret = diffieHellman({ privateKey: this._privateKey, publicKey: peerKey });
+    return encodeOutput(secret, outputEncoding);
+  }
+
+  static convertKey(key, curve, inputEncoding, outputEncoding, format) {
+    const c = lookupEcdhCurve(curve);
+    const raw = binary(key, 'key', inputEncoding);
+    const { x, y } = ecdhDecodePoint(c, raw);
+    return encodeOutput(ecdhEncodePoint(c, x, y, format), outputEncoding);
+  }
+}
+
+function createECDH(curveName) {
+  return new ECDH(curveName);
+}
+
+// ---------------------------------------------------------------------------
 // Sign and Verify.
 
 function signOptions(key) {
@@ -1882,6 +2124,7 @@ const cryptoObj = {
   Sign,
   Verify,
   KeyObject,
+  ECDH,
   constants,
   webcrypto,
   subtle,
@@ -1918,6 +2161,7 @@ const cryptoObj = {
   generateKey,
   generateKeySync,
   diffieHellman,
+  createECDH,
   createSign,
   createVerify,
   sign,
@@ -1937,6 +2181,7 @@ export {
   Sign,
   Verify,
   KeyObject,
+  ECDH,
   constants,
   webcrypto,
   subtle,
@@ -1973,6 +2218,7 @@ export {
   generateKey,
   generateKeySync,
   diffieHellman,
+  createECDH,
   createSign,
   createVerify,
   sign,

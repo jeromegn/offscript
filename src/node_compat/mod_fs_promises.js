@@ -17,6 +17,9 @@ export const {
   rename,
   copyFile,
   realpath,
+  mkdtemp,
+  truncate,
+  cp,
 } = promises;
 
 export default promises;

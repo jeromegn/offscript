@@ -459,6 +459,13 @@ declare namespace NodeJS {
     emit(event: "exit", code: number): boolean;
     emit(event: "warning", warning: Error): boolean;
     emit(eventName: string | symbol, ...args: any[]): boolean;
+    getBuiltinModule(id: string): Record<string, unknown> | undefined;
+    setUncaughtExceptionCaptureCallback(fn: ((err: Error) => void) | null): void;
+    hasUncaughtExceptionCaptureCallback(): boolean;
+    setSourceMapsEnabled(val: boolean): void;
+    getActiveResourcesInfo(): string[];
+    constrainedMemory(): number;
+    availableMemory(): number;
   }
 
   interface RefCounted {
@@ -1205,6 +1212,7 @@ declare module "node:process" {
   export const cwd: NodeJS.Process["cwd"];
   export const chdir: NodeJS.Process["chdir"];
   export const exit: NodeJS.Process["exit"];
+  export const exitCode: NodeJS.Process["exitCode"];
   export const abort: NodeJS.Process["abort"];
   export const kill: NodeJS.Process["kill"];
   export const nextTick: NodeJS.Process["nextTick"];
@@ -1212,6 +1220,13 @@ declare module "node:process" {
   export const cpuUsage: NodeJS.Process["cpuUsage"];
   export const umask: NodeJS.Process["umask"];
   export const emitWarning: NodeJS.Process["emitWarning"];
+  export const getBuiltinModule: NodeJS.Process["getBuiltinModule"];
+  export const setUncaughtExceptionCaptureCallback: NodeJS.Process["setUncaughtExceptionCaptureCallback"];
+  export const hasUncaughtExceptionCaptureCallback: NodeJS.Process["hasUncaughtExceptionCaptureCallback"];
+  export const setSourceMapsEnabled: NodeJS.Process["setSourceMapsEnabled"];
+  export const getActiveResourcesInfo: NodeJS.Process["getActiveResourcesInfo"];
+  export const constrainedMemory: NodeJS.Process["constrainedMemory"];
+  export const availableMemory: NodeJS.Process["availableMemory"];
   export const on: NodeJS.Process["on"];
   export const once: NodeJS.Process["once"];
   export const off: NodeJS.Process["off"];
@@ -1797,6 +1812,41 @@ declare module "node:crypto" {
     options?: { keyLength?: number | undefined; ivLength?: number | undefined },
   ): CipherInfo | undefined;
   export function setFips(bool: boolean): void;
+
+  export type ECDHKeyFormat = "compressed" | "uncompressed" | "hybrid";
+
+  export class ECDH {
+    generateKeys(): Buffer<ArrayBuffer>;
+    generateKeys(encoding: BinaryToTextEncoding, format?: ECDHKeyFormat): string;
+    computeSecret(otherPublicKey: NodeJS.ArrayBufferView): Buffer<ArrayBuffer>;
+    computeSecret(otherPublicKey: string, inputEncoding: BinaryToTextEncoding): Buffer<ArrayBuffer>;
+    computeSecret(otherPublicKey: NodeJS.ArrayBufferView, outputEncoding: BinaryToTextEncoding): string;
+    computeSecret(otherPublicKey: string, inputEncoding: BinaryToTextEncoding, outputEncoding: BinaryToTextEncoding): string;
+    getPrivateKey(): Buffer<ArrayBuffer>;
+    getPrivateKey(encoding: BinaryToTextEncoding): string;
+    getPublicKey(encoding?: null, format?: ECDHKeyFormat): Buffer<ArrayBuffer>;
+    getPublicKey(encoding: BinaryToTextEncoding, format?: ECDHKeyFormat): string;
+    setPrivateKey(privateKey: NodeJS.ArrayBufferView): this;
+    setPrivateKey(privateKey: string, encoding: BinaryToTextEncoding): this;
+    setPublicKey(publicKey: NodeJS.ArrayBufferView): this;
+    setPublicKey(publicKey: string, encoding: BinaryToTextEncoding): this;
+    static convertKey(
+      key: BinaryLike,
+      curve: string,
+      inputEncoding?: BinaryToTextEncoding,
+      outputEncoding?: undefined,
+      format?: ECDHKeyFormat,
+    ): Buffer<ArrayBuffer>;
+    static convertKey(
+      key: BinaryLike,
+      curve: string,
+      inputEncoding: BinaryToTextEncoding | undefined,
+      outputEncoding: BinaryToTextEncoding,
+      format?: ECDHKeyFormat,
+    ): string;
+  }
+
+  export function createECDH(curveName: string): ECDH;
 
   export const constants: {
     readonly RSA_PKCS1_PADDING: number;
@@ -2590,6 +2640,7 @@ declare module "node:util" {
   }
 
   export function parseArgs<const T extends ParseArgsConfig>(config?: T): ParsedResults<T>;
+  export function parseEnv(content: string): NodeJS.Dict<string>;
 
   export class MIMEParams {
     delete(name: string): void;
@@ -4894,8 +4945,22 @@ declare module "node:fs" {
   export function rmSync(path: PathLike, options?: RmOptions): void;
   export function rmdirSync(path: PathLike, options?: { recursive?: boolean | undefined }): void;
   export function renameSync(oldPath: PathLike, newPath: PathLike): void;
+  export interface CopySyncOptions {
+    dereference?: boolean | undefined;
+    errorOnExist?: boolean | undefined;
+    filter?: ((source: string, destination: string) => boolean) | undefined;
+    force?: boolean | undefined;
+    preserveTimestamps?: boolean | undefined;
+    recursive?: boolean | undefined;
+    verbatimSymlinks?: boolean | undefined;
+  }
+
   export function copyFileSync(src: PathLike, dest: PathLike, mode?: number): void;
   export function realpathSync(path: PathLike, options?: { encoding?: BufferEncoding | null | undefined } | BufferEncoding | null): string;
+  export function mkdtempSync(prefix: string | Uint8Array, options?: { encoding?: BufferEncoding | null | undefined } | BufferEncoding | null): string;
+  export function mkdtempSync(prefix: string | Uint8Array, options: { encoding: "buffer" } | "buffer"): Buffer;
+  export function truncateSync(path: PathLike, len?: number | null): void;
+  export function cpSync(source: PathLike, destination: PathLike, opts?: CopySyncOptions): void;
 
   export function readFile(path: PathLike, callback: (err: NodeJS.ErrnoException | null, data: Buffer) => void): void;
   export function readFile(path: PathLike, options: { encoding: BufferEncoding; flag?: string | undefined } | BufferEncoding, callback: (err: NodeJS.ErrnoException | null, data: string) => void): void;
@@ -4924,6 +4989,14 @@ declare module "node:fs" {
   export function copyFile(src: PathLike, dest: PathLike, mode: number, callback: NoParamCallback): void;
   export function realpath(path: PathLike, callback: (err: NodeJS.ErrnoException | null, resolvedPath: string) => void): void;
   export function realpath(path: PathLike, options: { encoding?: BufferEncoding | null | undefined } | BufferEncoding | null | undefined, callback: (err: NodeJS.ErrnoException | null, resolvedPath: string) => void): void;
+  export function mkdtemp(prefix: string | Uint8Array, callback: (err: NodeJS.ErrnoException | null, folder: string) => void): void;
+  export function mkdtemp(prefix: string | Uint8Array, options: { encoding?: BufferEncoding | null | undefined } | BufferEncoding | null | undefined, callback: (err: NodeJS.ErrnoException | null, folder: string) => void): void;
+  export function truncate(path: PathLike, callback: NoParamCallback): void;
+  export function truncate(path: PathLike, len: number | null | undefined, callback: NoParamCallback): void;
+  export function cp(source: PathLike, destination: PathLike, callback: NoParamCallback): void;
+  export function cp(source: PathLike, destination: PathLike, opts: CopySyncOptions, callback: NoParamCallback): void;
+  export const FileReadStream: typeof ReadStream;
+  export const FileWriteStream: typeof WriteStream;
   export function createReadStream(path: PathLike, options?: BufferEncoding | ReadStreamOptions): ReadStream;
   export function createWriteStream(path: PathLike, options?: BufferEncoding | WriteStreamOptions): WriteStream;
 
@@ -4939,7 +5012,7 @@ declare module "fs" {
 }
 
 declare module "node:fs/promises" {
-  import { Dirent, MakeDirectoryOptions, PathLike, RmOptions, Stats, WriteFileOptions, constants as fsConstants } from "node:fs";
+  import { CopySyncOptions, Dirent, MakeDirectoryOptions, PathLike, RmOptions, Stats, WriteFileOptions, constants as fsConstants } from "node:fs";
 
   export const constants: typeof fsConstants;
   export function readFile(path: PathLike, options?: { encoding?: null | undefined; flag?: string | undefined } | null): Promise<Buffer>;
@@ -4959,6 +5032,10 @@ declare module "node:fs/promises" {
   export function rename(oldPath: PathLike, newPath: PathLike): Promise<void>;
   export function copyFile(src: PathLike, dest: PathLike, mode?: number): Promise<void>;
   export function realpath(path: PathLike, options?: { encoding?: BufferEncoding | null | undefined } | BufferEncoding | null): Promise<string>;
+  export function mkdtemp(prefix: string | Uint8Array, options?: { encoding?: BufferEncoding | null | undefined } | BufferEncoding | null): Promise<string>;
+  export function mkdtemp(prefix: string | Uint8Array, options: { encoding: "buffer" } | "buffer"): Promise<Buffer>;
+  export function truncate(path: PathLike, len?: number | null): Promise<void>;
+  export function cp(source: PathLike, destination: PathLike, opts?: CopySyncOptions): Promise<void>;
 
   const fsPromises: Omit<typeof import("node:fs/promises"), "default">;
   export default fsPromises;
@@ -5074,6 +5151,8 @@ declare module "node:perf_hooks" {
   }
   export const constants: Record<string, number>;
   export function monitorEventLoopDelay(options?: { resolution?: number | undefined }): Record<string, unknown>;
+  export const timerify: PerformanceLike["timerify"];
+  export const eventLoopUtilization: PerformanceLike["eventLoopUtilization"];
 
   const perfHooks: Omit<typeof import("node:perf_hooks"), "default">;
   export default perfHooks;
@@ -5085,7 +5164,172 @@ declare module "perf_hooks" {
 }
 
 declare module "node:constants" {
-  const constants: Readonly<Record<string, number>>;
+  export const E2BIG: number;
+  export const EACCES: number;
+  export const EADDRINUSE: number;
+  export const EADDRNOTAVAIL: number;
+  export const EAFNOSUPPORT: number;
+  export const EAGAIN: number;
+  export const EALREADY: number;
+  export const EBADF: number;
+  export const EBADMSG: number;
+  export const EBUSY: number;
+  export const ECANCELED: number;
+  export const ECHILD: number;
+  export const ECONNABORTED: number;
+  export const ECONNREFUSED: number;
+  export const ECONNRESET: number;
+  export const EDEADLK: number;
+  export const EDESTADDRREQ: number;
+  export const EDOM: number;
+  export const EDQUOT: number;
+  export const EEXIST: number;
+  export const EFAULT: number;
+  export const EFBIG: number;
+  export const EHOSTUNREACH: number;
+  export const EIDRM: number;
+  export const EILSEQ: number;
+  export const EINPROGRESS: number;
+  export const EINTR: number;
+  export const EINVAL: number;
+  export const EIO: number;
+  export const EISCONN: number;
+  export const EISDIR: number;
+  export const ELOOP: number;
+  export const EMFILE: number;
+  export const EMLINK: number;
+  export const EMSGSIZE: number;
+  export const EMULTIHOP: number;
+  export const ENAMETOOLONG: number;
+  export const ENETDOWN: number;
+  export const ENETRESET: number;
+  export const ENETUNREACH: number;
+  export const ENFILE: number;
+  export const ENOBUFS: number;
+  export const ENODATA: number;
+  export const ENODEV: number;
+  export const ENOENT: number;
+  export const ENOEXEC: number;
+  export const ENOLCK: number;
+  export const ENOLINK: number;
+  export const ENOMEM: number;
+  export const ENOMSG: number;
+  export const ENOPROTOOPT: number;
+  export const ENOSPC: number;
+  export const ENOSR: number;
+  export const ENOSTR: number;
+  export const ENOSYS: number;
+  export const ENOTCONN: number;
+  export const ENOTDIR: number;
+  export const ENOTEMPTY: number;
+  export const ENOTSOCK: number;
+  export const ENOTSUP: number;
+  export const ENOTTY: number;
+  export const ENXIO: number;
+  export const EOPNOTSUPP: number;
+  export const EOVERFLOW: number;
+  export const EPERM: number;
+  export const EPIPE: number;
+  export const EPROTO: number;
+  export const EPROTONOSUPPORT: number;
+  export const EPROTOTYPE: number;
+  export const ERANGE: number;
+  export const EROFS: number;
+  export const ESPIPE: number;
+  export const ESRCH: number;
+  export const ESTALE: number;
+  export const ETIME: number;
+  export const ETIMEDOUT: number;
+  export const ETXTBSY: number;
+  export const EWOULDBLOCK: number;
+  export const EXDEV: number;
+  export const SIGHUP: number;
+  export const SIGINT: number;
+  export const SIGQUIT: number;
+  export const SIGILL: number;
+  export const SIGTRAP: number;
+  export const SIGABRT: number;
+  export const SIGBUS: number;
+  export const SIGFPE: number;
+  export const SIGKILL: number;
+  export const SIGUSR1: number;
+  export const SIGSEGV: number;
+  export const SIGUSR2: number;
+  export const SIGPIPE: number;
+  export const SIGALRM: number;
+  export const SIGTERM: number;
+  export const SIGCHLD: number;
+  export const SIGCONT: number;
+  export const SIGSTOP: number;
+  export const SIGTSTP: number;
+  export const SIGTTIN: number;
+  export const SIGTTOU: number;
+  export const SIGURG: number;
+  export const SIGXCPU: number;
+  export const SIGXFSZ: number;
+  export const SIGVTALRM: number;
+  export const SIGPROF: number;
+  export const SIGWINCH: number;
+  export const SIGIO: number;
+  export const SIGSYS: number;
+  export const F_OK: number;
+  export const R_OK: number;
+  export const W_OK: number;
+  export const X_OK: number;
+  export const COPYFILE_EXCL: number;
+  export const COPYFILE_FICLONE: number;
+  export const COPYFILE_FICLONE_FORCE: number;
+  export const O_RDONLY: number;
+  export const O_WRONLY: number;
+  export const O_RDWR: number;
+  export const O_CREAT: number;
+  export const O_EXCL: number;
+  export const O_NOCTTY: number;
+  export const O_TRUNC: number;
+  export const O_APPEND: number;
+  export const O_DIRECTORY: number;
+  export const O_NOATIME: number;
+  export const O_NOFOLLOW: number;
+  export const O_SYNC: number;
+  export const O_DSYNC: number;
+  export const O_NONBLOCK: number;
+  export const S_IFMT: number;
+  export const S_IFREG: number;
+  export const S_IFDIR: number;
+  export const S_IFCHR: number;
+  export const S_IFBLK: number;
+  export const S_IFIFO: number;
+  export const S_IFLNK: number;
+  export const S_IFSOCK: number;
+  export const S_IRWXU: number;
+  export const S_IRUSR: number;
+  export const S_IWUSR: number;
+  export const S_IXUSR: number;
+  export const S_IRWXG: number;
+  export const S_IRGRP: number;
+  export const S_IWGRP: number;
+  export const S_IXGRP: number;
+  export const S_IRWXO: number;
+  export const S_IROTH: number;
+  export const S_IWOTH: number;
+  export const S_IXOTH: number;
+  export const OPENSSL_VERSION_NUMBER: number;
+  export const RSA_PKCS1_PADDING: number;
+  export const RSA_NO_PADDING: number;
+  export const RSA_PKCS1_OAEP_PADDING: number;
+  export const RSA_X931_PADDING: number;
+  export const RSA_PKCS1_PSS_PADDING: number;
+  export const RSA_PSS_SALTLEN_DIGEST: number;
+  export const RSA_PSS_SALTLEN_MAX_SIGN: number;
+  export const RSA_PSS_SALTLEN_AUTO: number;
+  export const TLS1_VERSION: number;
+  export const TLS1_1_VERSION: number;
+  export const TLS1_2_VERSION: number;
+  export const TLS1_3_VERSION: number;
+  export const POINT_CONVERSION_COMPRESSED: number;
+  export const POINT_CONVERSION_UNCOMPRESSED: number;
+  export const POINT_CONVERSION_HYBRID: number;
+  const constants: Omit<typeof import("node:constants"), "default">;
   export default constants;
 }
 
