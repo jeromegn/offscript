@@ -621,7 +621,7 @@ const BUILTIN_NAMES: &[&str] = &[
     "crypto", "zlib", "util", "util/types", "async_hooks", "diagnostics_channel",
     "stream", "stream/web", "stream/promises", "stream/consumers", "http", "https",
     "net", "tls", "dns", "dns/promises", "fs", "fs/promises",
-    "os", "perf_hooks", "constants", "module",
+    "os", "perf_hooks", "constants", "module", "tty", "console",
 ];
 
 #[test]
@@ -632,7 +632,7 @@ fn resolves_prefixed_and_bare_builtins() {
         assert_eq!(super::resolve_builtin(key), Some((key, source)));
         assert!(super::is_source(source));
     }
-    assert_eq!(BUILTIN_NAMES.len(), 35);
+    assert_eq!(BUILTIN_NAMES.len(), 37);
     for specifier in [
         "child_process", "node:child_process", "./path", "file:///path", "blobtree:x", "node:",
         "crypto/x", "node:util/", "node:http2", "stream/", "node:stream/x",
@@ -2557,4 +2557,186 @@ fn phase5e_fs_mkdtemp_truncate_and_cp() {
         panic!("phase5e fs failed: {err}\noutput: {output}");
     }
     assert!(output.contains("PASS phase5e fs\n"), "{output}");
+}
+
+#[test]
+fn tty_and_console_builtins() {
+    pass(
+        "tty and console",
+        r#"
+        import tty, { isatty, ReadStream, WriteStream } from 'node:tty';
+        import consoleMod, { Console } from 'node:console';
+        import { Writable } from 'node:stream';
+
+        // 1. node:tty
+        same('isatty sandboxed', [isatty(0), isatty(1), isatty(2), isatty(99), isatty('bad')], [false, false, false, false, false]);
+        same('tty default export', tty.isatty === isatty && tty.ReadStream === ReadStream, true);
+        const rs = new ReadStream(0);
+        same('ReadStream', [rs.isTTY, rs.isRaw, rs.setRawMode(true) === rs, rs.isRaw], [true, false, true, true]);
+        const ws = new WriteStream(1);
+        same('WriteStream', [ws.isTTY, ws.getColorDepth(), ws.hasColors(), ws.getWindowSize()], [true, 1, false, [80, 24]]);
+
+        // 2. node:console Console class with custom stdout/stderr streams
+        let outText = '';
+        let errText = '';
+        const outStream = new Writable({
+          write(chunk, _enc, cb) { outText += chunk.toString('utf8'); cb(); },
+        });
+        const errStream = new Writable({
+          write(chunk, _enc, cb) { errText += chunk.toString('utf8'); cb(); },
+        });
+        const c = new Console({ stdout: outStream, stderr: errStream, groupIndentation: 2 });
+        c.log('hello %s %d', 'world', 42);
+        c.group('grp');
+        c.info('nested');
+        c.groupEnd();
+        c.count('k');
+        c.count('k');
+        c.countReset('k');
+        c.count('k');
+        c.assert(false, 'boom %d', 7);
+        c.warn('careful');
+        c.time('op');
+        c.timeLog('op', 'mid');
+        c.timeEnd('op');
+        c.dir({ a: 1 });
+        check('console stdout lines',
+          outText.includes('hello world 42\n') &&
+          outText.includes('grp\n  nested\n') &&
+          outText.includes('k: 1\nk: 2\nk: 1\n') &&
+          outText.includes('op: ') &&
+          outText.includes('{ a: 1 }\n'));
+        check('console stderr lines',
+          errText.includes('Assertion failed: boom 7\n') &&
+          errText.includes('careful\n'));
+        same('node:console exports Console', consoleMod.Console === Console && typeof consoleMod.log === 'function', true);
+        "#,
+    );
+}
+
+#[test]
+fn virtual_tcp_redis_resp_pipelining_and_backpressure() {
+    use crate::embedding::{deliver_tcp_connected, deliver_tcp_data, deliver_tcp_eof, retire_tcp_sockets};
+    let main = format!(
+        "import './check.js';\n{}\nfinish('redis resp');",
+        r#"
+        import net from 'node:net';
+        import tty from 'node:tty';
+
+        same('tty available alongside net', tty.isatty(1), false);
+
+        const sock = net.connect({ host: 'redis.internal', port: 6379 });
+        await new Promise((resolve, reject) => {
+          sock.once('connect', resolve);
+          sock.once('error', reject);
+        });
+
+        // Pipeline 3 RESP2 commands in a single burst (SET + INCR + GET + QUIT)
+        const respCmd = (...parts) =>
+          `*${parts.length}\r\n` + parts.map((p) => `$${Buffer.byteLength(p)}\r\n${p}\r\n`).join('');
+        sock.write(
+          respCmd('SET', 'k', 'hello-pipeline') +
+          respCmd('INCR', 'n') +
+          respCmd('GET', 'k') +
+          respCmd('QUIT'),
+        );
+
+        // Exercise pause/resume backpressure and fragmented TCP delivery
+        const chunks = [];
+        let pausedOnce = false;
+        const done = new Promise((resolve, reject) => {
+          sock.on('data', (buf) => {
+            chunks.push(buf);
+            if (!pausedOnce) {
+              pausedOnce = true;
+              sock.pause();
+              queueMicrotask(() => sock.resume());
+            }
+          });
+          sock.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+          sock.on('error', reject);
+        });
+
+        const wire = await done;
+        same('pipelined RESP2 wire', wire, '+OK\r\n:1\r\n$14\r\nhello-pipeline\r\n+OK\r\n');
+        "#
+    );
+    let host = VirtualIoHost::new(&[("main.js", &main)]);
+    let (mut store, runtime) = start_virtual_io(host);
+    crate::embedding::set_shared_memory_can_block(&mut store, false);
+    let mut outcome = match crate::embedding::import_module(&mut store, runtime, "./main.js").unwrap() {
+        ModuleEntry::Evaluated => Some(Ok(())),
+        ModuleEntry::Threw(e) => Some(Err(e)),
+        ModuleEntry::Pending => None,
+    };
+    let drain = runtime.get_typed_func::<(), ()>(&mut store, "func/fs_promise_drain").unwrap();
+    let mut kv: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut rx_buf: Vec<u8> = Vec::new();
+    let mut steps = 0;
+    while outcome.is_none() {
+        steps += 1;
+        assert!(steps < 40, "redis resp stalled");
+        for (id, req) in std::mem::take(&mut store.data_mut().tcp_connects) {
+            assert_eq!(req.host, "redis.internal");
+            assert_eq!(req.port, 6379);
+            assert!(deliver_tcp_connected(&mut store, id, None, Some(("10.0.0.5", 6379))).unwrap());
+        }
+        for (id, bytes) in std::mem::take(&mut store.data_mut().tcp_writes) {
+            rx_buf.extend_from_slice(&bytes);
+            let mut reply = Vec::new();
+            let mut send_eof = false;
+            loop {
+                if !rx_buf.starts_with(b"*") { break; }
+                let text = String::from_utf8_lossy(&rx_buf).into_owned();
+                let mut parts = Vec::new();
+                let mut pos = 0usize;
+                let Some(nl) = text[pos..].find("\r\n") else { break };
+                let count: usize = text[pos + 1..pos + nl].parse().unwrap_or(0);
+                pos += nl + 2;
+                let mut complete = true;
+                for _ in 0..count {
+                    if !text[pos..].starts_with('$') { complete = false; break; }
+                    let Some(len_nl) = text[pos..].find("\r\n") else { complete = false; break };
+                    let blen: usize = text[pos + 1..pos + len_nl].parse().unwrap_or(0);
+                    pos += len_nl + 2;
+                    if pos + blen + 2 > text.len() { complete = false; break; }
+                    parts.push(text[pos..pos + blen].to_owned());
+                    pos += blen + 2;
+                }
+                if !complete { break; }
+                rx_buf.drain(..pos);
+                match parts.first().map(|s| s.as_str()).unwrap_or("") {
+                    "SET" => { kv.insert(parts[1].clone(), parts[2].clone()); reply.extend_from_slice(b"+OK\r\n"); }
+                    "GET" => {
+                        let v = &kv[&parts[1]];
+                        reply.extend_from_slice(format!("${}\r\n{}\r\n", v.len(), v).as_bytes());
+                    }
+                    "INCR" => {
+                        let cur: i64 = kv.get(&parts[1]).and_then(|v| v.parse().ok()).unwrap_or(0) + 1;
+                        kv.insert(parts[1].clone(), cur.to_string());
+                        reply.extend_from_slice(format!(":{cur}\r\n").as_bytes());
+                    }
+                    "QUIT" => { reply.extend_from_slice(b"+OK\r\n"); send_eof = true; }
+                    other => panic!("unexpected RESP command: {other}"),
+                }
+            }
+            // Deliver in fragmented 7-byte slices to stress TCP stream reassembly + pause/resume.
+            for chunk in reply.chunks(7) {
+                assert!(deliver_tcp_data(&mut store, id, chunk).unwrap());
+            }
+            if send_eof {
+                assert!(deliver_tcp_eof(&mut store, id).unwrap());
+            }
+        }
+        drain.call(&mut store, ()).unwrap();
+        if let Some((_, res)) = crate::embedding::settled_module_entries(&mut store, runtime).unwrap().into_iter().next() {
+            outcome = Some(res);
+        }
+    }
+    assert_eq!(retire_tcp_sockets(&mut store, 0).unwrap(), 0);
+    let output = String::from_utf8_lossy(&store.data().stdout).into_owned();
+    if let Some(Err(err)) = outcome {
+        panic!("redis resp failed: {err}\noutput: {output}");
+    }
+    assert!(output.contains("PASS redis resp\n"), "{output}");
 }

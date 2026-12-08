@@ -95,6 +95,8 @@ const BUILTINS: &[(&str, &str, &str)] = &[
     ("perf_hooks", "node:perf_hooks", include_str!("node_compat/mod_perf_hooks.js")),
     ("constants", "node:constants", include_str!("node_compat/mod_constants.js")),
     ("module", "node:module", include_str!("node_compat/mod_module.js")),
+    ("tty", "node:tty", include_str!("node_compat/mod_tty.js")),
+    ("console", "node:console", include_str!("node_compat/mod_console.js")),
 ];
 
 /// The canonical `node:` key and ES module source of a built-in module named

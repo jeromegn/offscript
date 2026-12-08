@@ -5378,3 +5378,103 @@ declare module "module" {
   export * from "node:module";
   export { default } from "node:module";
 }
+
+declare module "node:tty" {
+  import { Socket } from "node:net";
+
+  export function isatty(fd: number): boolean;
+
+  export class ReadStream extends Socket {
+    constructor(fd: number, options?: Record<string, unknown>);
+    fd: number;
+    isTTY: boolean;
+    isRaw: boolean;
+    setRawMode(mode: boolean): this;
+  }
+
+  export class WriteStream extends Socket {
+    constructor(fd: number);
+    fd: number;
+    isTTY: boolean;
+    columns: number;
+    rows: number;
+    getColorDepth(env?: Record<string, string | undefined>): number;
+    hasColors(count?: number, env?: Record<string, string | undefined>): boolean;
+    getWindowSize(): [number, number];
+    clearLine(dir: -1 | 0 | 1, callback?: () => void): boolean;
+    clearScreenDown(callback?: () => void): boolean;
+    cursorTo(x: number, y?: number | (() => void), callback?: () => void): boolean;
+    moveCursor(dx: number, dy: number, callback?: () => void): boolean;
+  }
+
+  const tty: Omit<typeof import("node:tty"), "default">;
+  export default tty;
+}
+
+declare module "tty" {
+  export * from "node:tty";
+  export { default } from "node:tty";
+}
+
+declare module "node:console" {
+  export interface ConsoleConstructorOptions {
+    stdout: NodeJS.WritableStream;
+    stderr?: NodeJS.WritableStream | undefined;
+    ignoreErrors?: boolean | undefined;
+    colorMode?: boolean | "auto" | undefined;
+    inspectOptions?: Record<string, unknown> | undefined;
+    groupIndentation?: number | undefined;
+  }
+
+  export class Console {
+    constructor(stdout: NodeJS.WritableStream, stderr?: NodeJS.WritableStream, ignoreErrors?: boolean);
+    constructor(options: ConsoleConstructorOptions);
+    log(...data: unknown[]): void;
+    info(...data: unknown[]): void;
+    debug(...data: unknown[]): void;
+    warn(...data: unknown[]): void;
+    error(...data: unknown[]): void;
+    dir(item?: unknown, options?: Record<string, unknown>): void;
+    dirxml(...data: unknown[]): void;
+    trace(...data: unknown[]): void;
+    assert(condition?: unknown, ...data: unknown[]): void;
+    clear(): void;
+    count(label?: string): void;
+    countReset(label?: string): void;
+    group(...label: unknown[]): void;
+    groupCollapsed(...label: unknown[]): void;
+    groupEnd(): void;
+    time(label?: string): void;
+    timeLog(label?: string, ...data: unknown[]): void;
+    timeEnd(label?: string): void;
+    table(tabularData: unknown, properties?: readonly string[]): void;
+  }
+
+  export function log(...data: unknown[]): void;
+  export function info(...data: unknown[]): void;
+  export function debug(...data: unknown[]): void;
+  export function warn(...data: unknown[]): void;
+  export function error(...data: unknown[]): void;
+  export function dir(item?: unknown, options?: Record<string, unknown>): void;
+  export function dirxml(...data: unknown[]): void;
+  export function trace(...data: unknown[]): void;
+  export function assert(condition?: unknown, ...data: unknown[]): void;
+  export function clear(): void;
+  export function count(label?: string): void;
+  export function countReset(label?: string): void;
+  export function group(...label: unknown[]): void;
+  export function groupCollapsed(...label: unknown[]): void;
+  export function groupEnd(): void;
+  export function time(label?: string): void;
+  export function timeLog(label?: string, ...data: unknown[]): void;
+  export function timeEnd(label?: string): void;
+  export function table(tabularData: unknown, properties?: readonly string[]): void;
+
+  const consoleModule: Omit<typeof import("node:console"), "default">;
+  export default consoleModule;
+}
+
+declare module "console" {
+  export * from "node:console";
+  export { default } from "node:console";
+}

@@ -6,6 +6,7 @@ import assertMod from 'node:assert';
 import assertStrictMod from 'node:assert/strict';
 import asyncHooksMod from 'node:async_hooks';
 import bufferMod from 'node:buffer';
+import consoleMod from 'node:console';
 import constantsMod from 'node:constants';
 import cryptoMod from 'node:crypto';
 import diagnosticsChannelMod from 'node:diagnostics_channel';
@@ -32,6 +33,7 @@ import stringDecoderMod from 'node:string_decoder';
 import timersMod from 'node:timers';
 import timersPromisesMod from 'node:timers/promises';
 import tlsMod from 'node:tls';
+import ttyMod from 'node:tty';
 import urlMod from 'node:url';
 import utilMod from 'node:util';
 import utilTypesMod from 'node:util/types';
@@ -42,6 +44,7 @@ const BUILTIN_MAP = new Map([
   ['assert/strict', assertStrictMod],
   ['async_hooks', asyncHooksMod],
   ['buffer', bufferMod],
+  ['console', consoleMod],
   ['constants', constantsMod],
   ['crypto', cryptoMod],
   ['diagnostics_channel', diagnosticsChannelMod],
@@ -68,6 +71,7 @@ const BUILTIN_MAP = new Map([
   ['timers', timersMod],
   ['timers/promises', timersPromisesMod],
   ['tls', tlsMod],
+  ['tty', ttyMod],
   ['url', urlMod],
   ['util', utilMod],
   ['util/types', utilTypesMod],
