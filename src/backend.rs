@@ -173,7 +173,7 @@ pub(crate) const RUNTIME_SOURCES: &[&str] = &[
 /// the list above is retained by every program (the minimal program's output
 /// size shows it).
 pub(crate) fn is_runtime_source(source: &str) -> bool {
-    if crate::intl::is_source(source) { return true; }
+    if crate::intl::is_source(source) || crate::node_compat::is_source(source) { return true; }
     crate::web_platform::is_runtime_source(source) || RUNTIME_SOURCES.iter().any(|runtime| {
         runtime.len() == source.len() && (runtime.as_ptr() == source.as_ptr() || *runtime == source)
     })
@@ -431,6 +431,9 @@ fn start_scripts_options(
         if !sources.iter().any(|source|*source==crate::web_compression::SOURCE) {
             crate::web_compression::configure(&mut module,false);
         }
+        if !sources.iter().any(|source| *source == crate::node_compat::PRELUDE_SOURCE) {
+            crate::node_compat::configure(&mut module, false)?;
+        }
         // Shared/raw runtimes choose preludes by options rather than standalone
         // names. Omit the unused bridge before __es publishes native aliases.
         if !sources.iter().any(|source| *source == crate::web_crypto::SOURCE) {
@@ -541,6 +544,7 @@ pub fn finish(translator: WasmTranslator) -> Result<crate::Artifact> {
         web_compression: None,
         web_linking: crate::WebLinking::Names,
         web_assembly: None,
+        node_compat: false,
             optimize_bindings: false,
             optimize_numbers: false,
             optimize_additions: false,
@@ -712,6 +716,7 @@ fn finish_partition(
         crate::web_builtins::configure(&mut translator.module, options, None, false)?;
         crate::web_streams::configure(&mut translator.module, options.web_streams, options.text_codecs && translator.web_features & crate::web_platform::bit(crate::web_platform::Group::TextStreams) != 0);
         crate::web_compression::configure(&mut translator.module,crate::web_compression::enabled(options,None));
+        crate::node_compat::configure(&mut translator.module, crate::node_compat::enabled(options, None))?;
     }
     let mut module = time("copy module", || if compact_native {
         std::mem::take(&mut translator.module)
@@ -730,6 +735,7 @@ fn finish_partition(
         crate::web_builtins::configure(&mut module, options, None, compact_native)?;
         crate::web_streams::configure(&mut module, options.web_streams && !compact_native, options.text_codecs);
         crate::web_compression::configure(&mut module,!compact_native && crate::web_compression::enabled(options,None));
+        crate::node_compat::configure(&mut module, !compact_native && crate::node_compat::enabled(options, None))?;
     }
     crate::allocator::install(&mut module);
     crate::shared_memory::install(&mut module)?;

@@ -1,0 +1,28 @@
+true true function 10
+4 ["newListener","removeListener","x"] 4 ["function","undefined","undefined","function"]
+true true false
+1
+0 ["newListener","removeListener"]
+new:removeListener,new:x,new:x,new:x,new:x,rm:x,d,b,a,rm:x,c,b,a,rm:x,rm:x
+true 1
+err boom
+err2 Error ERR_UNHANDLED_ERROR Unhandled error. ('str')
+monitor m
+thrown m
+sym
+1 symbol
+2 2
+this true 5
+once [1,2]
+once err bad
+once abort AbortError ABORT_ERR
+listeners after 0 0
+on abort AbortError
+on [1,2,3] 0
+on break a
+0 0
+capture rej
+custom capture rz z [9]
+function
+aborted listener
+warnings ["MaxListenersExceededWarning:Possible EventEmitter memory leak detected. 2 y listeners added to [EventEmitter]. MaxListeners is 1. Use emitter.setMaxListeners() to increase limit"]

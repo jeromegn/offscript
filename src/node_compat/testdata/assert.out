@@ -1,0 +1,65 @@
+true true true true true "function" true
+"ok1" "ok"
+"ok0" "AssertionError" "ERR_ASSERTION" true "==" true
+"ok-msg" "AssertionError" "ERR_ASSERTION" true "==" false
+"eq" "ok"
+"eq-fail" "AssertionError" "ERR_ASSERTION" true "==" true
+"neq" "ok"
+"eqNaN" "ok"
+"seq" "AssertionError" "ERR_ASSERTION" true "strictEqual" true
+"nseq" "ok"
+"strict.equal" "AssertionError" "ERR_ASSERTION" true "strictEqual" true
+"deep" "ok"
+"deepStrictFail" "AssertionError" "ERR_ASSERTION" true "deepStrictEqual" true
+"strict.deepEqual" "AssertionError" "ERR_ASSERTION" true "deepStrictEqual" true
+"circular" "ok"
+"map" "ok"
+"map-fail" "AssertionError" "ERR_ASSERTION" true "deepStrictEqual" true
+"set" "ok"
+"set-fail" "AssertionError" "ERR_ASSERTION" true "deepStrictEqual" true
+"date" "ok"
+"date-fail" "AssertionError" "ERR_ASSERTION" true "deepStrictEqual" true
+"re" "ok"
+"re-fail" "AssertionError" "ERR_ASSERTION" true "deepStrictEqual" true
+"ta" "ok"
+"ta-fail" "AssertionError" "ERR_ASSERTION" true "deepStrictEqual" true
+"buf" "ok"
+"buf-u8" "AssertionError" "ERR_ASSERTION" true "deepStrictEqual" true
+"buf-loose" "ok"
+"nan" "ok"
+"zero" "AssertionError" "ERR_ASSERTION" true "deepStrictEqual" true
+"zero-loose" "ok"
+"zero-obj" "AssertionError" "ERR_ASSERTION" true "deepStrictEqual" true
+"sym" "ok"
+"sym-fail" "AssertionError" "ERR_ASSERTION" true "deepStrictEqual" true
+"err" "ok"
+"err-fail" "AssertionError" "ERR_ASSERTION" true "deepStrictEqual" true
+"err-msg" "AssertionError" "ERR_ASSERTION" true "deepStrictEqual" true
+"proto" "AssertionError" "ERR_ASSERTION" true "deepStrictEqual" true
+"proto-loose" "ok"
+"arr-holes" "AssertionError" "ERR_ASSERTION" true "deepStrictEqual" true
+"boxed" "AssertionError" "ERR_ASSERTION" true "deepStrictEqual" true
+"notDeep" "ok"
+"notDeepFail" "AssertionError" "ERR_ASSERTION" true "notDeepEqual" true
+"throws" "ok"
+"throws-re" "ok"
+"throws-obj" "ok"
+"throws-none" "AssertionError" "ERR_ASSERTION" true "throws" false
+"throws-fn" "ok"
+"throws-wrong" "AssertionError" "ERR_ASSERTION" true "throws" true
+"throws-obj-fail" "AssertionError" "ERR_ASSERTION" true "throws" true
+"dnt" "ok"
+"dnt-fail" "AssertionError" "ERR_ASSERTION" true "doesNotThrow" false
+"match" "ok"
+"match-fail" "AssertionError" "ERR_ASSERTION" true "match" true
+"dnm" "ok"
+"match-type" "AssertionError" "ERR_ASSERTION" true "match" true
+"fail" "AssertionError" "ERR_ASSERTION" true "fail" false
+"fail-default" "AssertionError" "ERR_ASSERTION" true "fail" true
+"ifError" "ok"
+"ifError-fail" "AssertionError" "ERR_ASSERTION" true "ifError" false
+"fail-err" "RangeError"  false  
+"AssertionError" "ERR_ASSERTION" 1 2 "strictEqual" true true
+"msg here\n\n1 !== 2\n" false
+"1 == 2"
+["rejects ok","rejects fn ok","rejects fail ERR_ASSERTION","dnr ok","dnr fail ERR_ASSERTION doesNotReject"]

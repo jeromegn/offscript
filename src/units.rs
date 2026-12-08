@@ -118,6 +118,8 @@ pub(crate) fn option_bits(options: crate::JavascriptOptions) -> u64 {
         // unit artifact identities. The receiving process selects it locally.
         crate::tier0::profiling::enabled(),
         crate::tier0::census_enabled(),
+        // Bit 50. Zero when disabled, so existing identities are unchanged.
+        options.node_compat,
     ]
     .iter()
     .enumerate()
@@ -136,7 +138,7 @@ pub(crate) fn options_from_bits(bits:u64)->crate::JavascriptOptions {
         text_codecs:yes(11),web_exceptions:yes(12),web_base64:yes(13),web_events:tri(14),web_abort:tri(16),
         web_clone:yes(18),web_url:yes(19),web_url_pattern:yes(20),web_streams:yes(21),web_global_events:tri(22),
         web_timers:tri(24),web_performance:tri(26),web_navigator:tri(28),web_messaging:tri(30),web_headers:tri(32),
-        web_blob:tri(34),web_form_data:tri(36),web_fetch:tri(38),web_fetch_browser_rules:yes(40),web_compression:tri(41),web_crypto:yes(44),web_assembly:tri(45),host_fetch:yes(47),..Default::default()
+        web_blob:tri(34),web_form_data:tri(36),web_fetch:tri(38),web_fetch_browser_rules:yes(40),web_compression:tri(41),web_crypto:yes(44),web_assembly:tri(45),host_fetch:yes(47),node_compat:yes(50),..Default::default()
     }
 }
 
@@ -579,6 +581,7 @@ fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmT
     if crate::web_fetch::fetch(options,Some(variant)) { sources.push(crate::web_fetch::source(options)); }
     if crate::web_crypto::enabled(options,Some(variant)) { sources.push(crate::web_crypto::SOURCE); }
     if crate::web_assembly::enabled(options,Some(variant)) { sources.push(crate::web_assembly::SOURCE); }
+    if crate::node_compat::enabled(options,Some(variant)) { sources.push(crate::node_compat::PRELUDE_SOURCE); }
     let (forwarding, scalar) = call_options(variant, options);
     let mut translator =
         // Shared browser bindings are translated here, before install() can
@@ -598,6 +601,7 @@ fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::Ja
     crate::web_builtins::configure(&mut translator.module, options, Some(variant), false)?;
     crate::web_streams::configure(&mut translator.module, options.web_streams && variant != Variant::Test262, options.text_codecs);
     crate::web_compression::configure(&mut translator.module, crate::web_compression::enabled(options, Some(variant)));
+    crate::node_compat::configure(&mut translator.module, crate::node_compat::enabled(options, Some(variant)))?;
     crate::javascript::install(translator)?;
     crate::equality::install_linked(&mut translator.module);
     if options.optimize_strings { crate::string_lengths::install_literal_rest(&mut translator.module); }
@@ -639,6 +643,8 @@ const INSTALL_BODIES: &[&str] = &[
     "fs_eval_builtin",
     "fs_direct_eval",
     "br_encode",
+    // node_compat::configure patches the nextTick drain hook.
+    "fs_tick_poll",
 ];
 
 fn baseline_body(name: &str) -> bool {
@@ -709,9 +715,10 @@ fn unit_baseline_from(
     translator.module.data = names.into();
     translator.function_name_counters =
         manifest.counters.iter().map(|(name, count)| (name.clone(), *count)).collect();
-    // Browser runtime bindings contain literal-site caches. Units own their
-    // regex/template/new-site globals, rather than aliasing those host sites.
-    if variant==Variant::Browser {translator.tagged_template_namespace="bowser_unit".into();}
+    // Browser runtime bindings and the Node.js prelude contain literal-site
+    // caches. Units own their regex/template/new-site/field globals, rather
+    // than aliasing those host sites.
+    if let Some(namespace) = unit_site_namespace(variant, options) { translator.tagged_template_namespace = namespace.into(); }
     translator.tagged_template_source = manifest.template_source;
     translator.tagged_template_site_count = manifest.template_sites;
     translator.new_sites = manifest.new_sites;
@@ -5694,6 +5701,20 @@ impl RuntimeImage {
     }
 }
 
+/// The site-global namespace of units of a runtime whose own sources
+/// translated literal sites (regex, template, `new`, constructor field runs)
+/// into runtime globals named in the default namespace. Units of such a
+/// runtime name theirs apart, so they never collide with the runtime's.
+fn unit_site_namespace(variant: Variant, options: crate::JavascriptOptions) -> Option<&'static str> {
+    if variant == Variant::Browser {
+        Some("bowser_unit")
+    } else if crate::node_compat::enabled(options, Some(variant)) {
+        Some("node_unit")
+    } else {
+        None
+    }
+}
+
 /// Process-owned metadata has no Rc/RefCell instruction lists. Each compiler
 /// thread restores its small mutable handles once; scripts share their frozen
 /// indexes and Arc tables. Lifetime/bounds match BUILT's configuration slots.
@@ -5720,7 +5741,7 @@ impl RuntimeBaseline {
         translator.data_literal_text_keys = self.text_keys;
         translator.functions = self.functions.clone();
         translator.function_name_counters = self.counters.clone();
-        if variant == Variant::Browser { translator.tagged_template_namespace = "bowser_unit".into(); }
+        if let Some(namespace) = unit_site_namespace(variant, options) { translator.tagged_template_namespace = namespace.into(); }
         translator.tagged_template_source = manifest.template_source;
         translator.tagged_template_site_count = manifest.template_sites;
         translator.new_sites = manifest.new_sites;
@@ -7113,6 +7134,14 @@ fn cached_lazy_module_for_with_tier(
 /// its imports from the file system (docs/modules.md). Parse errors of the
 /// entry are reported here, with the file's name.
 pub fn compile_module_entry(path: &std::path::Path) -> Result<crate::Artifact> {
+    compile_module_entry_with_options(path, crate::JavascriptOptions::default())
+}
+
+/// `compile_module_entry` against the runtime for `options` (for example the
+/// opt-in Node.js layer, whose runtime resolves `node:` built-ins).
+pub fn compile_module_entry_with_options(
+    path: &std::path::Path, options: crate::JavascriptOptions,
+) -> Result<crate::Artifact> {
     let path = std::fs::canonicalize(path).with_context(|| format!("reading {}", path.display()))?;
     let source = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     let link = format!(
@@ -7124,7 +7153,6 @@ pub fn compile_module_entry(path: &std::path::Path) -> Result<crate::Artifact> {
     // The entry embeds the module's path and text, so a cached entry is one
     // whose module passed the early-error check below: a warm run neither
     // parses the module here nor compiles its entry again.
-    let options = crate::JavascriptOptions::default();
     cached_program(&sources, options, "-module-entry", || {
         crate::early_errors::module(&source).with_context(|| path.display().to_string())?;
         on_compiler_thread(|| runtime_metadata(Variant::Script, options)?.compile(&sources, |_, _| {}))
@@ -7133,18 +7161,58 @@ pub fn compile_module_entry(path: &std::path::Path) -> Result<crate::Artifact> {
 
 /// A program unit of the given scripts against the script runtime.
 pub fn compile_script_unit(scripts: &[&str]) -> Result<crate::Artifact> {
-    on_compiler_thread(|| runtime_metadata(Variant::Script, crate::JavascriptOptions::default())?.compile(scripts, |_, _| {}))
+    compile_script_unit_with_options(scripts, crate::JavascriptOptions::default())
+}
+
+/// `compile_script_unit` against the script runtime for `options`.
+pub fn compile_script_unit_with_options(
+    scripts: &[&str], options: crate::JavascriptOptions,
+) -> Result<crate::Artifact> {
+    on_compiler_thread(|| runtime_metadata(Variant::Script, options)?.compile(scripts, |_, _| {}))
 }
 
 /// The ordinary runtime with id `id`, compiled for `engine`.
 pub fn script_runtime_module(engine: &wasmtime::Engine, id: &str) -> Result<wasmtime::Module> {
-    let options = crate::JavascriptOptions::default();
-    runtime_module_bytes(engine, Variant::Script, options, id, || {
-        on_compiler_thread(|| {
-            let runtime = runtime_metadata(Variant::Script, options)?;
-            // The temporary mapping/owner lives only through compilation.
-            runtime_image(&runtime)?.bytes(runtime.manifest.wasm_check)
-        })
+    script_runtime_module_with_options(engine, id).map(|(module, _)| module)
+}
+
+/// `script_runtime_module`, with the options the runtime was built with: a
+/// configuration this process already built with that id, else the default
+/// runtime, else the opt-in Node.js compatibility runtime.
+pub fn script_runtime_module_with_options(
+    engine: &wasmtime::Engine, id: &str,
+) -> Result<(wasmtime::Module, crate::JavascriptOptions)> {
+    let default = crate::JavascriptOptions::default();
+    let mut candidates = Vec::with_capacity(2);
+    candidates.extend(built_runtime_options(Variant::Script, id));
+    for options in [default, crate::JavascriptOptions { node_compat: true, ..default }] {
+        if !candidates.iter().any(|known| option_bits(*known) == option_bits(options)) {
+            candidates.push(options);
+        }
+    }
+    let mut first = None;
+    for options in candidates {
+        match runtime_module_bytes(engine, Variant::Script, options, id, || {
+            on_compiler_thread(|| {
+                let runtime = runtime_metadata(Variant::Script, options)?;
+                // The temporary mapping/owner lives only through compilation.
+                runtime_image(&runtime)?.bytes(runtime.manifest.wasm_check)
+            })
+        }) {
+            Ok(module) => return Ok((module, options)),
+            Err(error) => { first.get_or_insert(error); }
+        }
+    }
+    Err(first.unwrap_or_else(|| anyhow::anyhow!("unit was compiled against another runtime")))
+}
+
+/// The options of a runtime this process built or loaded with id `id`.
+fn built_runtime_options(variant: Variant, id: &str) -> Option<crate::JavascriptOptions> {
+    let built = BUILT.lock().unwrap_or_else(|error| error.into_inner());
+    built.as_ref()?.iter().find_map(|(&(built_variant, bits), slot)| {
+        (built_variant == variant
+            && slot.get().is_some_and(|runtime| runtime.as_ref().is_ok_and(|runtime| runtime.manifest.id == id)))
+        .then(|| options_from_bits(bits))
     })
 }
 

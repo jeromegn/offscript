@@ -1,0 +1,16 @@
+true true true true "object" true
+"object" "function" true true false true "number" "function"
+"object" "function"
+"args" ["x","y"]
+"imm arg" "im"
+"interval" 3
+"refresh before" 0
+"refresh after" 1
+"sleep val" "v" "iv"
+"abort" "AbortError" "ABORT_ERR" "The operation was aborted"
+"pre-abort" "AbortError" "why"
+"imm abort" "AbortError"
+"every" ["tick","tick","tick"]
+"every abort" "AbortError" 2
+"scheduler" "function" true
+"TypeError" "ERR_INVALID_ARG_TYPE"

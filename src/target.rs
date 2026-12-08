@@ -49,6 +49,8 @@ pub mod typescript {
 /// The declarations every checked script sees (`console`, `print`, ...).
 /// A target checks against these followed by its own.
 pub const SCRIPT_DECLARATIONS: &str = include_str!("script.d.ts");
+/// Declarations of the opt-in Node.js compatibility layer (`node_compat`).
+pub const NODE_COMPAT_DECLARATIONS: &str = crate::node_compat::NODE_COMPAT_DTS;
 
 /// The runtime's JavaScript built-ins (`Date`, iterator helpers, `Map`,
 /// `Set`, ...), to translate before every other script, in this order.

@@ -1,0 +1,37 @@
+true
+["a","","é","","","€","","","","🚀","b",""]
+["","","�A","","","��","","�"]
+["","","","�"]
+["","","���","","��","�",""]
+["","a","","é","","\ud83d","","\ude80",""]
+["","a","","\ud83d",""]
+"base64" 1 "aGVsbG8gd29ybGQhIPCfmoA="
+"base64" 2 "aGVsbG8gd29ybGQhIPCfmoA="
+"base64" 3 "aGVsbG8gd29ybGQhIPCfmoA="
+"base64" 4 "aGVsbG8gd29ybGQhIPCfmoA="
+"base64" 5 "aGVsbG8gd29ybGQhIPCfmoA="
+"base64url" 1 "aGVsbG8gd29ybGQhIPCfmoA"
+"base64url" 2 "aGVsbG8gd29ybGQhIPCfmoA"
+"base64url" 3 "aGVsbG8gd29ybGQhIPCfmoA"
+"base64url" 4 "aGVsbG8gd29ybGQhIPCfmoA"
+"base64url" 5 "aGVsbG8gd29ybGQhIPCfmoA"
+"hex" 1 "68656c6c6f20776f726c642120f09f9a80"
+"hex" 2 "68656c6c6f20776f726c642120f09f9a80"
+"hex" 3 "68656c6c6f20776f726c642120f09f9a80"
+"hex" 4 "68656c6c6f20776f726c642120f09f9a80"
+"hex" 5 "68656c6c6f20776f726c642120f09f9a80"
+"latin1" 1 "hello world! ð"
+"latin1" 2 "hello world! ð"
+"latin1" 3 "hello world! ð"
+"latin1" 4 "hello world! ð"
+"latin1" 5 "hello world! ð"
+"ascii" 1 "hello world! p\u001f\u001a\u0000"
+"ascii" 2 "hello world! p\u001f\u001a\u0000"
+"ascii" 3 "hello world! p\u001f\u001a\u0000"
+"ascii" 4 "hello world! p\u001f\u001a\u0000"
+"ascii" 5 "hello world! p\u001f\u001a\u0000"
+"" "€" "" "utf8"
+"utf16le" "" "x" "" "utf8" "latin1"
+"TypeError" "ERR_UNKNOWN_ENCODING" "Unknown encoding: nope"
+2 4 4
+"YWI=" "text"

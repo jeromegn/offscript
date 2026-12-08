@@ -26,6 +26,8 @@ struct NativeServices {
     temporal: Option<Box<crate::temporal::Zones>>,
     web_assembly: Option<Box<crate::web_assembly::State>>,
     shared_memory: Option<Box<crate::shared_memory::State>>,
+    /// Opt-in Node.js compatibility state, created on first use.
+    pub(crate) node: Option<Box<crate::node_compat::NodeState>>,
 }
 
 /// Cost of an explicit between-turn memory-pressure action.
@@ -236,6 +238,13 @@ impl State {
     pub(crate) fn web_assembly(&self)->Option<&crate::web_assembly::State> {
         self.native.as_ref()?.web_assembly.as_deref()
     }
+    #[allow(dead_code)]
+    pub(crate) fn node_state(&self) -> Option<&crate::node_compat::NodeState> {
+        self.native.as_ref()?.node.as_deref()
+    }
+    pub(crate) fn node_state_mut(&mut self) -> &mut crate::node_compat::NodeState {
+        self.native.get_or_insert_with(Default::default).node.get_or_insert_with(Default::default)
+    }
     pub(crate) fn web_assembly_mut(&mut self)->&mut crate::web_assembly::State {
         self.native.get_or_insert_with(Default::default).web_assembly.get_or_insert_with(Default::default)
     }
@@ -416,6 +425,17 @@ pub trait Host: 'static {
     fn fetch_upload_limit(&self, _realm: RealmId) -> usize { 0 }
     /// Maximum encoded size of a body snapshot made by Request or Response in this realm.
     fn fetch_snapshot_limit(&self, _realm: RealmId) -> Option<usize> { None }
+
+    /// Environment variables exposed via `process.env` when `node_compat` is
+    /// enabled. Default: empty.
+    fn env_vars(&self) -> Vec<(String, String)> { Vec::new() }
+    /// Current working directory exposed via `process.cwd()` when
+    /// `node_compat` is enabled. Default: `None` (the guest uses `"/"`).
+    fn cwd(&self) -> Option<String> { None }
+    /// Optional sink for `process.stdout.write` (`fd == 1`) and
+    /// `process.stderr.write` (`fd == 2`). Default: `false` (unhandled; the
+    /// guest falls back).
+    fn write_stdio(&mut self, _realm: RealmId, _fd: u32, _bytes: &[u8]) -> bool { false }
 
     /// Extra permission for fetching another document's blob URL. Defaults to same-registry access only.
     fn allow_cross_realm_blob_fetch(&self, _realm: RealmId, _url: &str, _owner: RealmId) -> bool { false }

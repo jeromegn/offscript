@@ -1,0 +1,64 @@
+true true true
+"http://user:pass@host.com:8080/p/a/t/h?query=string&a=1&a=2#hash" {"protocol":"http:","slashes":true,"auth":"user:pass","host":"host.com:8080","port":"8080","hostname":"host.com","hash":"#hash","search":"?query=string&a=1&a=2","query":"query=string&a=1&a=2","pathname":"/p/a/t/h","path":"/p/a/t/h?query=string&a=1&a=2","href":"http://user:pass@host.com:8080/p/a/t/h?query=string&a=1&a=2#hash"}
+"http://user:pass@host.com:8080/p/a/t/h?query=string&a=1&a=2#hash" {"query":"string","a":["1","2"]} "?query=string&a=1&a=2"
+"http://user:pass@host.com:8080/p/a/t/h?query=string&a=1&a=2#hash" {"protocol":"http:","slashes":true,"auth":"user:pass","host":"host.com:8080","port":"8080","hostname":"host.com","hash":"#hash","search":"?query=string&a=1&a=2","query":"query=string&a=1&a=2","pathname":"/p/a/t/h","path":"/p/a/t/h?query=string&a=1&a=2","href":"http://user:pass@host.com:8080/p/a/t/h?query=string&a=1&a=2#hash"}
+"http://user:pass@host.com:8080/p/a/t/h?query=string&a=1&a=2#hash" "http://user:pass@host.com:8080/p/a/t/h?query=string&a=1&a=2#hash"
+"HTTP://EXAMPLE.com/A?B" {"protocol":"http:","slashes":true,"auth":null,"host":"example.com","port":null,"hostname":"example.com","hash":null,"search":"?B","query":"B","pathname":"/A","path":"/A?B","href":"http://example.com/A?B"}
+"HTTP://EXAMPLE.com/A?B" {"B":""} "?B"
+"HTTP://EXAMPLE.com/A?B" {"protocol":"http:","slashes":true,"auth":null,"host":"example.com","port":null,"hostname":"example.com","hash":null,"search":"?B","query":"B","pathname":"/A","path":"/A?B","href":"http://example.com/A?B"}
+"HTTP://EXAMPLE.com/A?B" "http://example.com/A?B"
+"/relative/path?x=1" {"protocol":null,"slashes":null,"auth":null,"host":null,"port":null,"hostname":null,"hash":null,"search":"?x=1","query":"x=1","pathname":"/relative/path","path":"/relative/path?x=1","href":"/relative/path?x=1"}
+"/relative/path?x=1" {"x":"1"} "?x=1"
+"/relative/path?x=1" {"protocol":null,"slashes":null,"auth":null,"host":null,"port":null,"hostname":null,"hash":null,"search":"?x=1","query":"x=1","pathname":"/relative/path","path":"/relative/path?x=1","href":"/relative/path?x=1"}
+"/relative/path?x=1" "/relative/path?x=1"
+"//host/path" {"protocol":null,"slashes":null,"auth":null,"host":null,"port":null,"hostname":null,"hash":null,"search":null,"query":null,"pathname":"//host/path","path":"//host/path","href":"//host/path"}
+"//host/path" {} null
+"//host/path" {"protocol":null,"slashes":true,"auth":null,"host":"host","port":null,"hostname":"host","hash":null,"search":null,"query":null,"pathname":"/path","path":"/path","href":"//host/path"}
+"//host/path" "//host/path"
+"mailto:user@example.com" {"protocol":"mailto:","slashes":null,"auth":"user","host":"example.com","port":null,"hostname":"example.com","hash":null,"search":null,"query":null,"pathname":null,"path":null,"href":"mailto:user@example.com"}
+"mailto:user@example.com" {} null
+"mailto:user@example.com" {"protocol":"mailto:","slashes":null,"auth":"user","host":"example.com","port":null,"hostname":"example.com","hash":null,"search":null,"query":null,"pathname":null,"path":null,"href":"mailto:user@example.com"}
+"mailto:user@example.com" "mailto:user@example.com"
+"file:///etc/passwd" {"protocol":"file:","slashes":true,"auth":null,"host":"","port":null,"hostname":"","hash":null,"search":null,"query":null,"pathname":"/etc/passwd","path":"/etc/passwd","href":"file:///etc/passwd"}
+"file:///etc/passwd" {} null
+"file:///etc/passwd" {"protocol":"file:","slashes":true,"auth":null,"host":"","port":null,"hostname":"","hash":null,"search":null,"query":null,"pathname":"/etc/passwd","path":"/etc/passwd","href":"file:///etc/passwd"}
+"file:///etc/passwd" "file:///etc/passwd"
+"https://例え.jp/" {"protocol":"https:","slashes":true,"auth":null,"host":"xn--r8jz45g.jp","port":null,"hostname":"xn--r8jz45g.jp","hash":null,"search":null,"query":null,"pathname":"/","path":"/","href":"https://xn--r8jz45g.jp/"}
+"https://例え.jp/" {} null
+"https://例え.jp/" {"protocol":"https:","slashes":true,"auth":null,"host":"xn--r8jz45g.jp","port":null,"hostname":"xn--r8jz45g.jp","hash":null,"search":null,"query":null,"pathname":"/","path":"/","href":"https://xn--r8jz45g.jp/"}
+"https://例え.jp/" "https://xn--r8jz45g.jp/"
+"http://x.com/a b?c d#e f" {"protocol":"http:","slashes":true,"auth":null,"host":"x.com","port":null,"hostname":"x.com","hash":"#e%20f","search":"?c%20d","query":"c%20d","pathname":"/a%20b","path":"/a%20b?c%20d","href":"http://x.com/a%20b?c%20d#e%20f"}
+"http://x.com/a b?c d#e f" {"c d":""} "?c%20d"
+"http://x.com/a b?c d#e f" {"protocol":"http:","slashes":true,"auth":null,"host":"x.com","port":null,"hostname":"x.com","hash":"#e%20f","search":"?c%20d","query":"c%20d","pathname":"/a%20b","path":"/a%20b?c%20d","href":"http://x.com/a%20b?c%20d#e%20f"}
+"http://x.com/a b?c d#e f" "http://x.com/a%20b?c%20d#e%20f"
+"?q" {"protocol":null,"slashes":null,"auth":null,"host":null,"port":null,"hostname":null,"hash":null,"search":"?q","query":"q","pathname":null,"path":"?q","href":"?q"}
+"?q" {"q":""} "?q"
+"?q" {"protocol":null,"slashes":null,"auth":null,"host":null,"port":null,"hostname":null,"hash":null,"search":"?q","query":"q","pathname":null,"path":"?q","href":"?q"}
+"?q" "?q"
+"javascript:alert(1)" {"protocol":"javascript:","slashes":null,"auth":null,"host":null,"port":null,"hostname":null,"hash":null,"search":null,"query":null,"pathname":"alert(1)","path":"alert(1)","href":"javascript:alert(1)"}
+"javascript:alert(1)" {} null
+"javascript:alert(1)" {"protocol":"javascript:","slashes":null,"auth":null,"host":null,"port":null,"hostname":null,"hash":null,"search":null,"query":null,"pathname":"alert(1)","path":"alert(1)","href":"javascript:alert(1)"}
+"javascript:alert(1)" "javascript:alert(1)"
+"http://[::1]:3000/x" {"protocol":"http:","slashes":true,"auth":null,"host":"[::1]:3000","port":"3000","hostname":"::1","hash":null,"search":null,"query":null,"pathname":"/x","path":"/x","href":"http://[::1]:3000/x"}
+"http://[::1]:3000/x" {} null
+"http://[::1]:3000/x" {"protocol":"http:","slashes":true,"auth":null,"host":"[::1]:3000","port":"3000","hostname":"::1","hash":null,"search":null,"query":null,"pathname":"/x","path":"/x","href":"http://[::1]:3000/x"}
+"http://[::1]:3000/x" "http://[::1]:3000/x"
+"foo" {"protocol":null,"slashes":null,"auth":null,"host":null,"port":null,"hostname":null,"hash":null,"search":null,"query":null,"pathname":"foo","path":"foo","href":"foo"}
+"foo" {} null
+"foo" {"protocol":null,"slashes":null,"auth":null,"host":null,"port":null,"hostname":null,"hash":null,"search":null,"query":null,"pathname":"foo","path":"foo","href":"foo"}
+"foo" "foo"
+"http://a.com#h" {"protocol":"http:","slashes":true,"auth":null,"host":"a.com","port":null,"hostname":"a.com","hash":"#h","search":null,"query":null,"pathname":"/","path":"/","href":"http://a.com/#h"}
+"http://a.com#h" {} null
+"http://a.com#h" {"protocol":"http:","slashes":true,"auth":null,"host":"a.com","port":null,"hostname":"a.com","hash":"#h","search":null,"query":null,"pathname":"/","path":"/","href":"http://a.com/#h"}
+"http://a.com#h" "http://a.com/#h"
+"https://example.com/some/path?page=1&format=json&arr=a&arr=b"
+"http://a.com:80?y=1#x" "mailto:a@b.c" "http://a.com/x"
+"https://user:pw@xn--r8jz45g.jp:8443/p?q=1#f" "https://例え.jp:8443/p"
+"/one/two/four" "http://example.com/one" "http://example.com/two" "http://a.com/d" "http://a.com/b/c?y" "https://c/d"
+"/tmp/a b.txt" "/x/y" "file:///tmp/a%20b%23c%3F.txt" "file:///tmp/dir/"
+"TypeError" "ERR_INVALID_URL_SCHEME"
+"TypeError" "ERR_INVALID_FILE_URL_HOST"
+{"protocol":"https:","hostname":"x.com","hash":"#h","search":"?q","pathname":"/p","path":"/p?q","href":"https://a:b@x.com:99/p?q#h","port":99,"auth":"a:b"}
+"xn--espaol-zwa.com" "español.com"
+"a=1&a=3&b=2&c=x+y" ["1","3"] 4
+"http://h/a/x?y#z" "/%7Efoo" false

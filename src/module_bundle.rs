@@ -216,32 +216,51 @@ fn analyze(source: &str, name: &str, units: bool, discover_requests: bool, needs
 
 /// Read and check the graph; returns its modules (entry first), the loader
 /// table from (referrer key, specifier, type) to key, and what it needs.
-fn graph(entry: &Path, units: bool, policy:crate::WebLinking) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs)> {
+/// A module of the graph still to read: a file, or an embedded Node.js
+/// built-in (canonical `node:` key and source) when `node_compat` is on.
+enum Pending {
+    File(PathBuf),
+    Builtin(&'static str, &'static str),
+}
+
+fn graph(entry: &Path, units: bool, policy:crate::WebLinking, node: bool) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs)> {
     let entry = std::fs::canonicalize(entry).with_context(|| format!("reading {}", entry.display()))?;
     let base = entry.parent().context("entry directory")?.to_path_buf();
     let mut modules = Vec::new();
     let mut table = BTreeMap::new();
     let mut seen = std::collections::HashSet::new();
     let mut needs = Needs{policy,..Default::default()};
-    let mut queue = VecDeque::from([(entry.clone(), 0u8)]);
+    let mut queue = VecDeque::from([(Pending::File(entry.clone()), 0u8)]);
     let entry_key = relative(&base, &entry);
     seen.insert(entry_key.clone());
-    while let Some((path, kind)) = queue.pop_front() {
-        let key = typed_key(&relative(&base, &path), kind);
-        let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-        let source = synthesized(kind, text, &path)?;
-        let requests = analyze(&source, &path.display().to_string(), units, true, &mut needs)?;
+    while let Some((pending, kind)) = queue.pop_front() {
+        let (key, source, name, path) = match pending {
+            Pending::File(path) => {
+                let key = typed_key(&relative(&base, &path), kind);
+                let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+                let source = synthesized(kind, text, &path)?;
+                (key, source, path.display().to_string(), Some(path))
+            }
+            Pending::Builtin(key, source) => (key.to_owned(), source.to_owned(), key.to_owned(), None),
+        };
+        let requests = analyze(&source, &name, units, true, &mut needs)?;
         if kind == 0 {
             for Request { specifier, kind: request_kind, static_import } in requests {
-                let Some(target) = resolve(&path, &specifier) else {
-                    // A static import must resolve; a literal import() that
-                    // does not is left to reject at run time.
-                    if static_import {
-                        bail!("{}: cannot resolve {specifier:?}", path.display());
-                    }
-                    continue;
+                let builtin = || (node && request_kind == 0).then(|| crate::node_compat::resolve_builtin(&specifier)).flatten();
+                let (target_key, target) = match path.as_deref().and_then(|path| resolve(path, &specifier)) {
+                    Some(target) => (typed_key(&relative(&base, &target), request_kind), Pending::File(target)),
+                    None => match builtin() {
+                        Some((key, source)) => (key.to_owned(), Pending::Builtin(key, source)),
+                        None => {
+                            // A static import must resolve; a literal import() that
+                            // does not is left to reject at run time.
+                            if static_import {
+                                bail!("{name}: cannot resolve {specifier:?}");
+                            }
+                            continue;
+                        }
+                    },
                 };
-                let target_key = typed_key(&relative(&base, &target), request_kind);
                 table.insert(format!("{key}\0{specifier}\0{request_kind}"), target_key.clone());
                 if seen.insert(target_key) {
                     queue.push_back((target, request_kind));
@@ -300,15 +319,22 @@ const RESOLVE: &str = r#"function __fsBundleResolve(referrer, specifier) {
 /// the runtime (`compile --link runtime`): the graph's sources are embedded,
 /// and the runtime's compiler compiles each module when it is first loaded.
 pub fn compile_linked(entry: &Path) -> Result<crate::Artifact> {
-    let (modules, table, _) = graph(entry, true,crate::WebLinking::Names)?;
+    compile_linked_with_options(entry, crate::JavascriptOptions::default())
+}
+
+/// `compile_linked` against the runtime for `options`; with `node_compat`,
+/// `node:` built-ins (and their bare names) are embedded in the bundle.
+pub fn compile_linked_with_options(entry: &Path, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
+    let node = crate::node_compat::enabled(options, Some(crate::units::Variant::Script));
+    let (modules, table, _) = graph(entry, true, crate::WebLinking::Names, node)?;
     let base = std::fs::canonicalize(entry)?
         .parent()
         .map(|dir| format!("{}/", dir.display()))
         .unwrap_or_default();
-    linked(modules, table, &base)
+    linked(modules, table, &base, options)
 }
 
-fn linked(modules: Vec<Module>, table: BTreeMap<String, String>, base: &str) -> Result<crate::Artifact> {
+fn linked(modules: Vec<Module>, table: BTreeMap<String, String>, base: &str, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
     let sources: BTreeMap<&str, &str> = modules.iter().map(|m| (m.key.as_str(), m.source.as_str())).collect();
     let loader = format!(
         r#"(function () {{
@@ -343,18 +369,18 @@ __es.module_set_file_urls({base});
         base = serde_json::to_string(&base)?,
     );
     let link = format!("__es.module_link_entry({}, '');", serde_json::to_string(&modules[0].key)?);
-    crate::units::compile_script_unit(&[
+    crate::units::compile_script_unit_with_options(&[
         loader.as_str(),
         link.as_str(),
         "__es.module_evaluate_entry();",
         "__fsDrain();",
         "__es.module_check();",
-    ])
+    ], options)
 }
 
 /// Compile the module graph at `entry` into one whole module.
 pub fn compile(entry: &Path, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
-    let (modules, table, needs) = graph(entry, false,options.web_linking)?;
+    let (modules, table, needs) = graph(entry, false, options.web_linking, crate::node_compat::enabled(options, None))?;
     // import.meta.url: the compile-time location of each module.
     let base = std::fs::canonicalize(entry)?
         .parent()
@@ -398,8 +424,13 @@ pub fn compile_graph(graph: Graph, options: crate::JavascriptOptions) -> Result<
 
 /// Compile an in-memory module graph into a linked program unit.
 pub fn compile_graph_linked(graph: Graph) -> Result<crate::Artifact> {
+    compile_graph_linked_with_options(graph, crate::JavascriptOptions::default())
+}
+
+/// `compile_graph_linked` against the runtime for `options`.
+pub fn compile_graph_linked_with_options(graph: Graph, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
     let (modules, table, _, base) = graph.prepare(true,crate::WebLinking::Names)?;
-    linked(modules, table, &base)
+    linked(modules, table, &base, options)
 }
 
 fn compile_whole(

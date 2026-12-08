@@ -19395,6 +19395,9 @@ pub fn generate_module() -> WatModule {
         // Runs microtasks until the queue is empty, at most
         // fs_microtask_budget of them when that is positive.
         fn fs_task_poll() -> i32 { return 0; }
+        // Node.js process.nextTick queue (src/node_compat.rs). Without the
+        // opt-in layer this stays a constant 0 and adds no drain work.
+        fn fs_tick_poll() -> i32 { return 0; }
         fn fs_weak_job_checkpoint() { }
         fn fs_rejection_checkpoint() { }
         fn fs_host_promise_rejected(promise: Object) { }
@@ -19404,17 +19407,22 @@ pub fn generate_module() -> WatModule {
         fn fs_promise_drain() {
             let turns: i32 = 0;
             let budget: i32 = fs_microtask_budget;
+            // Ticks queued by synchronous script code run before its promise jobs.
+            let ticked: i32 = fs_tick_poll();
             while 1 {
                 process_thenables();
                 if fs_jobs_count == 0 && !ref_test!(fs_finalization_poll, null) {
                     call_function(fs_finalization_poll, null, create_arguments_0(), null);
                 }
                 if fs_jobs_count == 0 {
+                    // Ticks queued by microtasks run once the job queue
+                    // empties; their own jobs run before rejection reports.
+                    if fs_tick_poll() { continue; }
                     fs_rejection_checkpoint();
-                    if fs_task_poll() { turns = 0; continue; }
+                    if fs_task_poll() { ticked = fs_tick_poll(); turns = 0; continue; }
                     // Each timer is one task, followed by a full checkpoint.
                     if fs_atomics_waiters != 0 {
-                        if fs_atomics_poll() { turns = 0; continue; }
+                        if fs_atomics_poll() { ticked = fs_tick_poll(); turns = 0; continue; }
                     }
                     break;
                 }
@@ -19459,6 +19467,95 @@ pub fn generate_module() -> WatModule {
                 fs_jobs = [];
                 fs_jobs_mask = -1;
             }
+        }
+
+        // Opt-in Node.js compatibility natives (src/node_compat.rs). Every
+        // item has the fs_node_ prefix; node_compat::configure removes them,
+        // including the offscript:node imports, unless the layer is enabled.
+        #[import("offscript:node", "text")]
+        fn fs_node_host_text(kind: i32) -> i32;
+        #[import("offscript:node", "take")]
+        fn fs_node_host_take(units: anyref);
+        #[import("offscript:node", "hrtime")]
+        fn fs_node_host_hrtime() -> i64;
+        #[import("offscript:node", "write_std")]
+        fn fs_node_host_write_std(fd: i32, bytes: anyref, offset: i32, length: i32) -> i32;
+        static mut fs_node_ticks_pending: i32 = 0;
+        static mut fs_node_tick_drain: anyref = null;
+        // The drain-loop hook: runs the registered nextTick drain only while
+        // the guest reports pending ticks. True when any tick ran.
+        fn fs_node_tick_run() -> i32 {
+            if fs_node_ticks_pending == 0 { return 0; }
+            if ref_test!(fs_node_tick_drain, null) { return 0; }
+            return cast_ref_to_i32_bool(call_function(fs_node_tick_drain, null, create_arguments_0(), null));
+        }
+        fn fs_node_set_tick_pending(flag: anyref) -> anyref {
+            fs_node_ticks_pending = cast_ref_to_i32_bool(flag);
+            return null;
+        }
+        fn fs_node_register_tick_drain(drain: anyref) -> anyref {
+            fs_node_tick_drain = drain;
+            return null;
+        }
+        // Host text (0: environment JSON, 1: working directory), or null.
+        // The host returns length << 2 | (two-byte units) | (ASCII) << 1 and
+        // then fills a UTF-16 array of exactly that length.
+        fn fs_node_text(kind: i32) -> anyref {
+            let info: i32 = fs_node_host_text(kind);
+            if info < 0 { return null; }
+            let length: i32 = info >> 2;
+            let chars: StringChars = [0; length];
+            if length > 0 { fs_node_host_take(chars); }
+            if info & 1 { return String { data: chars, info: 0, length: length }; }
+            let bytes: StringBytes = [0; length];
+            let i: i32 = 0;
+            while i < length {
+                bytes[i] = chars[i];
+                i += 1;
+            }
+            return fs_string_wrap(bytes, length, (info >> 1) & 1);
+        }
+        // [seconds, nanoseconds] of the host monotonic clock.
+        fn fs_node_hrtime() -> anyref {
+            let ns: i64 = fs_node_host_hrtime();
+            let seconds: i64 = ns / (1000000000 as i64);
+            let nanos: i64 = ns - seconds * (1000000000 as i64);
+            let pair: Array = create_array(2);
+            let elements: AnyrefArray = fs_array_cells(pair);
+            elements[0] = new_number(seconds as f64);
+            elements[1] = new_number(nanos as f64);
+            return pair;
+        }
+        // Writes a non-shared, attached Uint8Array (or subclass such as
+        // Buffer) to host fd 1 or 2. False when the view is unsuitable or the
+        // host has no sink; the guest then falls back.
+        fn fs_node_write_std(fd: i32, value: anyref) -> i32 {
+            if !ref_test!(value, Object) { return 0; }
+            let payload: anyref = (value as Object).value;
+            if !ref_test!(payload, Uint8ArrayRecord) { return 0; }
+            let view: Uint8ArrayRecord = payload as Uint8ArrayRecord;
+            let owner: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
+            // Detached, or a SharedArrayBuffer (docs/atomics.md).
+            if owner.detached != 0 { return 0; }
+            let available: i32 = fs_buffer_byte_length(owner);
+            let offset: i32 = view.byte_offset;
+            let length: i32 = 0;
+            if offset <= available {
+                if view.length_tracking & 1 {
+                    length = available - offset;
+                    if (view.length_tracking & 8) == 0 { let size: i32 = fs_uint8array_element_size(view); length = (length / size) * size; }
+                } else if view.byte_length <= available - offset { length = view.byte_length; }
+            }
+            if length <= 0 { return fs_node_host_write_std(fd, fs_empty_binary_bytes, 0, 0); }
+            let storage: anyref = owner.storage;
+            if !ref_test!(storage, ArrayBufferBytes) && !ref_test!(storage, LinearBytes) {
+                // Wide or external storage: copy only the written range.
+                let snapshot: ArrayBufferBytes = [0; length];
+                fs_storage_copy_bytes(snapshot, 0, storage, offset, length);
+                storage = snapshot;
+                offset = 0;
+            }
+            return fs_node_host_write_std(fd, storage, offset, length);
         }
 
         // Host API: the deepest nesting of JavaScript calls (every function,

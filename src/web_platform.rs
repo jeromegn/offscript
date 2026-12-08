@@ -95,6 +95,8 @@ groups! {
     CryptoAlgorithms { names: [], deps: [Crypto], option: [], enabled: |o| crate::web_crypto::enabled(o,None), prelude: Some(|_,_|crate::web_crypto::SOURCE), kernel: "fs_web_crypto_algorithm_", sources: [crate::web_crypto::SOURCE], private: [Clone, Exceptions, Codecs] },
     Wasm { names: ["WebAssembly"], deps: [Fetch], option: [web_assembly = Some(false)], enabled: |o| crate::web_assembly::enabled(o,None), prelude: Some(|_,_|crate::web_assembly::SOURCE), kernel: "fs_web_asm_", sources: [crate::web_assembly::SOURCE], native: ["fs_web_wasm_"], host: ["offscript:engines.load", "offscript:wasm.bootstrap"] },
     Interop { names: ["JAWSM", "__es"], deps: [Codecs, Exceptions, Base64, Events, Abort, Clone, Url, Pattern, Streams, TextStreams, Console, GlobalEvents, Timers, Performance, Navigator, Messaging, Headers, Blob, FormData, Compression, Fetch, Crypto, CryptoAlgorithms, Wasm], option: [], enabled: |_| true, prelude: None },
+    // Opt-in Node.js layer (src/node_compat.rs). Last, so earlier rows keep their bits.
+    NodeCompat { names: ["Buffer", "process", "setImmediate", "clearImmediate", "global"], deps: [Codecs, Exceptions, Base64, Events, Abort, Clone, Url, Streams, Console, Timers, Performance, Blob, Fetch, Crypto, CryptoAlgorithms, Compression], option: [node_compat = false], enabled: |o| o.node_compat, prelude: Some(|_, _| crate::node_compat::PRELUDE_SOURCE), kernel: "fs_node_", sources: [crate::node_compat::PRELUDE_SOURCE], host: ["offscript:node.text", "offscript:node.take", "offscript:node.hrtime", "offscript:node.write_std"] },
 }
 const _: () = assert!(GROUPS.len() < 64);
 pub(crate) const ALL: Mask = (1 << GROUPS.len()) - 1;

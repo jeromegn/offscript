@@ -27,6 +27,10 @@ pub(crate) struct Host {
     pub(crate) module_lazy: Option<std::sync::Arc<crate::lazy::LazyOptions>>,
     /// A test's `allow_dynamic(ModuleLoad)` answer (a browser refuses it).
     pub allow_module_load: Option<bool>,
+    /// `process.env` entries for the opt-in Node.js layer; `None` is empty.
+    pub node_env: Option<Vec<(String, String)>>,
+    /// `process.cwd()` for the opt-in Node.js layer; `None` lets the guest use `/`.
+    pub node_cwd: Option<String>,
     #[cfg(test)]
     pub fetch_probe: Option<crate::host_fetch::Probe>,
     #[cfg(test)]
@@ -44,6 +48,28 @@ impl crate::embedding::Host for Host {
     fn share_tier_up_history(&self) -> bool { !self.deny_tier_up_history }
     fn shared_memory_state(&mut self) -> &mut crate::embedding::SharedMemoryState { &mut self.shared }
     fn runtime_charge(&mut self, _: usize) -> wasmtime::Result<()> { self.import_calls += 1; Ok(()) }
+    fn env_vars(&self) -> Vec<(String, String)> { self.node_env.clone().unwrap_or_default() }
+    fn cwd(&self) -> Option<String> { self.node_cwd.clone() }
+    /// As WASI fd_write: streamed to the process's stdout/stderr, or kept
+    /// with the captured output.
+    fn write_stdio(&mut self, _: crate::embedding::RealmId, fd: u32, bytes: &[u8]) -> bool {
+        use std::io::Write;
+        match (fd, self.stream_output) {
+            (1, true) => {
+                let mut output = std::io::stdout().lock();
+                output.write_all(bytes).and_then(|()| output.flush()).is_ok()
+            }
+            (2, true) => {
+                let mut output = std::io::stderr().lock();
+                output.write_all(bytes).and_then(|()| output.flush()).is_ok()
+            }
+            (1 | 2, false) => {
+                self.stdout.extend_from_slice(bytes);
+                true
+            }
+            _ => false,
+        }
+    }
     #[cfg(test)]
     fn start_fetch(&mut self, realm:u64, id:crate::embedding::FetchId, request:crate::embedding::FetchRequest)->bool {
         let Some(probe)=&mut self.fetch_probe else{return false};
@@ -805,13 +831,18 @@ fn run_module_preloaded(
             "HTTP programs must be run with `offscript serve`"
         );
         let mut instantiating = crate::timings::phase("load runtime and instantiate");
+        // A unit's runtime carries its configuration (e.g. node_compat);
+        // dynamic compilation must target that same runtime.
+        let mut runtime_options = crate::JavascriptOptions::default();
         let runtime_module = match runtime {
             Some(runtime) => Some(runtime),
             None => match crate::units::runtime_id(&module) {
-                Some(id) => Some(
-                    crate::units::script_runtime_module(&engine, &id)
-                        .map_err(|error| wasmtime::format_err!("{error:#}"))?,
-                ),
+                Some(id) => {
+                    let (runtime, options) = crate::units::script_runtime_module_with_options(&engine, &id)
+                        .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+                    runtime_options = options;
+                    Some(runtime)
+                }
                 None => None,
             },
         };
@@ -826,6 +857,13 @@ fn run_module_preloaded(
             .filter(|&n| n >= 1)
             .unwrap_or(1);
         let linker = linker(&engine)?;
+        // The CLI host gives an opt-in Node.js runtime (one that imports
+        // offscript:node) the process's environment and working directory.
+        let node = runtime_module.as_ref().unwrap_or(&module).imports().any(|import| import.module() == "offscript:node");
+        let node_env: Option<Vec<(String, String)>> = node.then(|| {
+            std::env::vars_os().filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?))).collect()
+        });
+        let node_cwd = node.then(|| std::env::current_dir().ok()?.into_os_string().into_string().ok()).flatten();
         let mut stores = Vec::with_capacity(pages);
         for page in 0..pages {
             let mut store = crate::cli_process_exit::RunStore::new(
@@ -833,6 +871,8 @@ fn run_module_preloaded(
                 Host {
                     stream_output: options.stream_output && page == 0,
                     module_lazy: module_lazy.clone(),
+                    node_env: node_env.clone(),
+                    node_cwd: node_cwd.clone(),
                     ..Host::default()
                 },
             );
@@ -858,7 +898,7 @@ fn run_module_preloaded(
                         &mut store,
                         runtime,
                         crate::units::Variant::Script,
-                        crate::JavascriptOptions::default(),
+                        runtime_options,
                     )
                     .map_err(|error| wasmtime::format_err!("{error:#}"))?;
                     (runtime, unit)

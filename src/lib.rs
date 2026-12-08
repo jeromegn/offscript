@@ -96,6 +96,8 @@ mod native_ops;
 mod numeric_helpers;
 mod numeric_arguments;
 mod numeric_locals;
+pub mod node_compat;
+pub use node_compat::{NODE_COMPAT_DTS, node_compat_dts};
 mod numeric_returns;
 mod wide_calls;
 mod parallel;
@@ -264,6 +266,10 @@ pub struct JavascriptOptions {
     /// WebAssembly JS interface. Script and Browser on; Test262 off.
     #[serde(default)]
     pub web_assembly: Option<bool>,
+    /// Opt-in Node.js compatibility layer (Buffer, process, node: built-ins).
+    /// Script runtimes only; off by default.
+    #[serde(default)]
+    pub node_compat: bool,
     pub optimize_bindings: bool,
     pub optimize_numbers: bool,
     /// Keep non-escaping dynamic additions unboxed; requires optimize_numbers.
@@ -371,6 +377,7 @@ impl JavascriptOptions {
         web_compression: None,
         web_linking: WebLinking::Names,
         web_assembly: None,
+        node_compat: false,
         optimize_bindings: false,
         optimize_numbers: false,
         optimize_additions: false,
@@ -414,6 +421,7 @@ impl Default for JavascriptOptions {
         web_compression: None,
         web_linking: WebLinking::Names,
         web_assembly: None,
+        node_compat: false,
             optimize_bindings: true,
             optimize_numbers: true,
             optimize_additions: true,

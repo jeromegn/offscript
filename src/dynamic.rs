@@ -2685,7 +2685,23 @@ fn compile<T: crate::embedding::Host>(
                 2 => crate::embedding::ModuleKind::Text,
                 _ => crate::embedding::ModuleKind::JavaScript,
             };
-            let (key, url, text) = match caller.data_mut().load_module(realm, &parameters, &body, kind) {
+            // Opt-in Node.js built-ins (`node:buffer`, bare `events`, ...)
+            // resolve to embedded sources before the host is asked.
+            let builtin = (flags & 15 == 0 && crate::node_compat::enabled(options, Some(variant)))
+                .then(|| crate::node_compat::resolve_builtin(&body))
+                .flatten();
+            let answer = match builtin {
+                // Already linked in this realm: no source copy.
+                Some((key, _)) if caller.data().offscript().dynamic.as_ref()
+                    .is_some_and(|state| state.modules.get(&module_realm).is_some_and(|keys| keys.contains(key))) => {
+                    return literal_entry(caller, runtime, Literal::String(key.encode_utf16().collect()));
+                }
+                Some((key, source)) => crate::embedding::ModuleAnswer::Ready {
+                    key: key.to_owned(), url: key.to_owned(), source: source.to_owned(),
+                },
+                None => caller.data_mut().load_module(realm, &parameters, &body, kind),
+            };
+            let (key, url, text) = match answer {
                 crate::embedding::ModuleAnswer::Ready { key, url, source } => (key, url, source),
                 crate::embedding::ModuleAnswer::Wasm { key, url, bytes } => {
                     if !crate::web_assembly::enabled(options, Some(variant)) {

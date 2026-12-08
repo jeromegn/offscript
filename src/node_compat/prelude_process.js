@@ -1,0 +1,727 @@
+// Node.js compatibility: the global `process` object.
+(function () {
+  'use strict';
+  const core = __es.node_core;
+  const E = core.errors;
+  const V = core.validators;
+  const EventEmitter = core.EventEmitter;
+  const ReflectApply = Reflect.apply;
+  const ObjectDefineProperty = Object.defineProperty;
+
+  const hostEnv = typeof __es.node_env === 'function' ? __es.node_env : null;
+  const hostCwd = typeof __es.node_cwd === 'function' ? __es.node_cwd : null;
+  const hostHrtime = typeof __es.node_hrtime === 'function' ? __es.node_hrtime : null;
+  const hostWriteStd = typeof __es.node_write_std === 'function' ? __es.node_write_std : null;
+  const setTickPending = typeof __es.node_set_tick_pending === 'function' ? __es.node_set_tick_pending : null;
+  const registerTickDrain = typeof __es.node_register_tick_drain === 'function' ? __es.node_register_tick_drain : null;
+  // Optional hooks; used when a host provides them.
+  const hostExit = typeof __es.node_exit === 'function' ? __es.node_exit : null;
+  const hostChdir = typeof __es.node_chdir === 'function' ? __es.node_chdir : null;
+
+  // ---------------------------------------------------------------------------
+  // process object: an EventEmitter whose prototype is tagged `process`.
+  const processProto = Object.create(EventEmitter.prototype);
+  ObjectDefineProperty(processProto, Symbol.toStringTag, {
+    value: 'process', writable: false, enumerable: false, configurable: true,
+  });
+  const process = Object.create(processProto);
+  EventEmitter.call(process);
+
+  // ---------------------------------------------------------------------------
+  // nextTick: flat FIFO of (callback, args) pairs; capacity is released when drained.
+  let tickQueue = [];
+  let tickHead = 0;
+  let draining = false;
+  let microtaskDrainScheduled = false;
+
+  function signalTickPending() {
+    if (setTickPending !== null) {
+      setTickPending(1);
+    } else if (!microtaskDrainScheduled) {
+      // Without the host hook, drain from a microtask.
+      microtaskDrainScheduled = true;
+      queueMicrotask(drainFromMicrotask);
+    }
+  }
+
+  function drainFromMicrotask() {
+    microtaskDrainScheduled = false;
+    drainTicks();
+  }
+
+  function nextTick(callback) {
+    V.validateFunction(callback, 'callback');
+    if (process._exiting) return;
+    const n = arguments.length;
+    let args;
+    if (n > 1) {
+      args = new Array(n - 1);
+      for (let i = 1; i < n; i++) args[i - 1] = arguments[i];
+    }
+    if (!draining && tickHead === tickQueue.length) signalTickPending();
+    tickQueue.push(callback, args);
+  }
+
+  // Runs every queued tick, including ticks queued meanwhile. If a callback throws,
+  // the remaining ticks stay queued and pending.
+  function drainTicks() {
+    if (tickHead === tickQueue.length) return false;
+    draining = true;
+    try {
+      do {
+        const queue = tickQueue;
+        const head = tickHead;
+        const callback = queue[head];
+        const args = queue[head + 1];
+        queue[head] = undefined;
+        queue[head + 1] = undefined;
+        const next = head + 2;
+        if (next === queue.length) {
+          tickQueue = [];
+          tickHead = 0;
+        } else if (next >= 2048 && next * 2 >= queue.length) {
+          queue.splice(0, next);
+          tickHead = 0;
+        } else {
+          tickHead = next;
+        }
+        if (args === undefined) callback();
+        else ReflectApply(callback, undefined, args);
+      } while (tickHead !== tickQueue.length);
+    } finally {
+      draining = false;
+      if (tickHead !== tickQueue.length) signalTickPending();
+      else if (setTickPending !== null) setTickPending(0);
+    }
+    return true;
+  }
+
+  if (registerTickDrain !== null) registerTickDrain(drainTicks);
+  core.drainTicks = drainTicks;
+
+  // ---------------------------------------------------------------------------
+  // process.env: loaded from the host on first use.
+  const envStore = {};
+  let envLoaded = false;
+
+  function defineEnv(key, value) {
+    ObjectDefineProperty(envStore, key, { value, writable: true, enumerable: true, configurable: true });
+  }
+
+  function loadEnv() {
+    envLoaded = true;
+    const json = hostEnv !== null ? hostEnv() : null;
+    if (typeof json !== 'string' || json.length === 0) return;
+    const pairs = JSON.parse(json);
+    for (let i = 0; i < pairs.length; i++) {
+      const pair = pairs[i];
+      defineEnv(String(pair[0]), String(pair[1]));
+    }
+  }
+
+  function ERR_INVALID_OBJECT_DEFINE_PROPERTY(message) {
+    return E.makeNodeError(TypeError, 'ERR_INVALID_OBJECT_DEFINE_PROPERTY', message);
+  }
+
+  const envHandler = {
+    get(target, key) {
+      if (!envLoaded) loadEnv();
+      return target[key];
+    },
+    set(target, key, value) {
+      if (!envLoaded) loadEnv();
+      if (typeof key === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
+      defineEnv(key, String(value));
+      return true;
+    },
+    has(target, key) {
+      if (!envLoaded) loadEnv();
+      return key in target;
+    },
+    deleteProperty(target, key) {
+      if (!envLoaded) loadEnv();
+      delete target[key];
+      return true;
+    },
+    ownKeys(target) {
+      if (!envLoaded) loadEnv();
+      return Reflect.ownKeys(target);
+    },
+    getOwnPropertyDescriptor(target, key) {
+      if (!envLoaded) loadEnv();
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    },
+    defineProperty(target, key, desc) {
+      if (!envLoaded) loadEnv();
+      if ('get' in desc || 'set' in desc) {
+        throw ERR_INVALID_OBJECT_DEFINE_PROPERTY("'process.env' does not accept an accessor(getter/setter) descriptor");
+      }
+      if (!desc.configurable || !desc.writable || !desc.enumerable || !('value' in desc)) {
+        throw ERR_INVALID_OBJECT_DEFINE_PROPERTY("'process.env' only accepts a configurable, writable, and enumerable data descriptor");
+      }
+      if (typeof key === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
+      defineEnv(key, String(desc.value));
+      return true;
+    },
+  };
+  const env = new Proxy(envStore, envHandler);
+
+  // ---------------------------------------------------------------------------
+  // cwd / chdir.
+  let cwdValue = null;
+  function cwd() {
+    if (cwdValue === null) {
+      const c = hostCwd !== null ? hostCwd() : null;
+      cwdValue = typeof c === 'string' && c.length > 0 ? c : '/';
+    }
+    return cwdValue;
+  }
+
+  function resolvePath(base, path) {
+    const input = path.charCodeAt(0) === 47 ? path : base + '/' + path;
+    const parts = input.split('/');
+    const out = [];
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (p === '' || p === '.') continue;
+      if (p === '..') {
+        if (out.length > 0) out.pop();
+      } else {
+        out.push(p);
+      }
+    }
+    return '/' + out.join('/');
+  }
+
+  function chdir(directory) {
+    V.validateString(directory, 'directory');
+    if (directory.length === 0) {
+      const err = new Error("ENOENT: no such file or directory, chdir " + cwd() + " -> ''");
+      err.errno = -2;
+      err.code = 'ENOENT';
+      err.syscall = 'chdir';
+      err.path = cwd();
+      err.dest = '';
+      throw err;
+    }
+    const next = resolvePath(cwd(), directory);
+    if (hostChdir !== null) hostChdir(next);
+    cwdValue = next;
+  }
+
+  // ---------------------------------------------------------------------------
+  // hrtime / uptime.
+  function now() {
+    if (hostHrtime !== null) return hostHrtime();
+    const ms = performance.timeOrigin + performance.now();
+    const sec = Math.floor(ms / 1000);
+    return [sec, Math.floor((ms - sec * 1000) * 1e6)];
+  }
+
+  function hrtime(time) {
+    const t = now();
+    if (time !== undefined) {
+      V.validateArray(time, 'time');
+      if (time.length !== 2) throw E.ERR_OUT_OF_RANGE('time', 2, time.length);
+      const sec = t[0] - time[0];
+      const nsec = t[1] - time[1];
+      const borrow = nsec < 0;
+      return [borrow ? sec - 1 : sec, borrow ? nsec + 1e9 : nsec];
+    }
+    return t;
+  }
+  hrtime.bigint = function bigint() {
+    const t = now();
+    return BigInt(t[0]) * 1000000000n + BigInt(t[1]);
+  };
+
+  const startTime = now();
+  function elapsedSeconds() {
+    const t = now();
+    return (t[0] - startTime[0]) + (t[1] - startTime[1]) / 1e9;
+  }
+  function uptime() {
+    return elapsedSeconds();
+  }
+
+  function memoryUsage() {
+    return { rss: 0, heapTotal: 0, heapUsed: 0, external: 0, arrayBuffers: 0 };
+  }
+  memoryUsage.rss = function rss() { return 0; };
+
+  function cpuUsage(prevValue) {
+    const user = Math.round(elapsedSeconds() * 1e6);
+    if (prevValue !== undefined) {
+      V.validateObject(prevValue, 'prevValue');
+      V.validateNumber(prevValue.user, 'prevValue.user');
+      V.validateNumber(prevValue.system, 'prevValue.system');
+      return { user: user - prevValue.user, system: 0 - prevValue.system };
+    }
+    return { user, system: 0 };
+  }
+
+  function resourceUsage() {
+    return {
+      userCPUTime: Math.round(elapsedSeconds() * 1e6),
+      systemCPUTime: 0,
+      maxRSS: 0,
+      sharedMemorySize: 0,
+      unsharedDataSize: 0,
+      unsharedStackSize: 0,
+      minorPageFault: 0,
+      majorPageFault: 0,
+      swappedOut: 0,
+      fsRead: 0,
+      fsWrite: 0,
+      ipcSent: 0,
+      ipcReceived: 0,
+      signalsCount: 0,
+      voluntaryContextSwitches: 0,
+      involuntaryContextSwitches: 0,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // stdio.
+  let textEncoder = null;
+  function utf8Bytes(s) {
+    return (textEncoder || (textEncoder = new TextEncoder())).encode(s);
+  }
+  let textDecoder = null;
+  function bytesToText(bytes) {
+    return (textDecoder || (textDecoder = new TextDecoder())).decode(bytes);
+  }
+
+  // Console fallback when the host does not take raw bytes: emit whole lines only.
+  const pendingText = ['', '', ''];
+  let fallbackFlushScheduled = false;
+  function fallbackWrite(fd, text) {
+    let pending = pendingText[fd] + text;
+    const nl = pending.lastIndexOf('\n');
+    if (nl !== -1) {
+      const out = pending.slice(0, nl);
+      pending = pending.slice(nl + 1);
+      if (fd === 2) console.error(out);
+      else console.log(out);
+    }
+    pendingText[fd] = pending;
+    if (pending.length > 0 && !fallbackFlushScheduled) {
+      fallbackFlushScheduled = true;
+      queueMicrotask(flushFallback);
+    }
+  }
+  function flushFallback() {
+    fallbackFlushScheduled = false;
+    for (let fd = 1; fd <= 2; fd++) {
+      const pending = pendingText[fd];
+      if (pending.length > 0) {
+        pendingText[fd] = '';
+        if (fd === 2) console.error(pending);
+        else console.log(pending);
+      }
+    }
+  }
+
+  function writeStd(fd, chunk, encoding) {
+    let bytes;
+    let text;
+    if (typeof chunk === 'string') {
+      if (encoding === undefined || encoding === null || encoding === 'utf8' || encoding === 'utf-8' || encoding === 'buffer') {
+        text = chunk;
+        bytes = hostWriteStd !== null ? utf8Bytes(chunk) : null;
+      } else {
+        bytes = core.Buffer.from(chunk, encoding);
+      }
+    } else if (core.bufferInternals.isUint8Array(chunk)) {
+      bytes = chunk;
+    } else if (ArrayBuffer.isView(chunk)) {
+      bytes = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    } else if (chunk === null) {
+      throw E.makeNodeError(TypeError, 'ERR_STREAM_NULL_VALUES', 'May not write null values to stream');
+    } else {
+      throw E.ERR_INVALID_ARG_TYPE('chunk', ['string', 'Buffer', 'TypedArray', 'DataView'], chunk);
+    }
+    if (hostWriteStd !== null && bytes !== null && hostWriteStd(fd, bytes) === true) return;
+    if (text === undefined) text = bytesToText(bytes);
+    fallbackWrite(fd, text);
+  }
+
+  class WriteStream extends EventEmitter {
+    constructor(fd) {
+      super();
+      this.fd = fd;
+      this._type = 'pipe';
+      this._isStdio = true;
+      this.isTTY = false;
+      this.writable = true;
+      this.destroyed = false;
+      this.writableEnded = false;
+      this.writableFinished = false;
+      this.writableLength = 0;
+      this.writableHighWaterMark = 16384;
+      this.writableObjectMode = false;
+      this.writableCorked = 0;
+      this.writableNeedDrain = false;
+      this._defaultEncoding = 'utf8';
+    }
+
+    write(chunk, encoding, cb) {
+      if (typeof encoding === 'function') {
+        cb = encoding;
+        encoding = undefined;
+      }
+      if (this.writableEnded) {
+        const err = E.makeNodeError(Error, 'ERR_STREAM_WRITE_AFTER_END', 'write after end');
+        if (typeof cb === 'function') nextTick(cb, err);
+        nextTick(() => this.emit('error', err));
+        return false;
+      }
+      writeStd(this.fd, chunk, encoding === undefined ? this._defaultEncoding : encoding);
+      if (typeof cb === 'function') nextTick(cb, null);
+      return true;
+    }
+
+    end(chunk, encoding, cb) {
+      if (typeof chunk === 'function') {
+        cb = chunk;
+        chunk = undefined;
+      } else if (typeof encoding === 'function') {
+        cb = encoding;
+        encoding = undefined;
+      }
+      if (chunk !== undefined && chunk !== null) this.write(chunk, encoding);
+      if (!this.writableEnded) {
+        this.writableEnded = true;
+        nextTick(() => {
+          this.writableFinished = true;
+          this.emit('finish');
+        });
+      }
+      if (typeof cb === 'function') nextTick(cb);
+      return this;
+    }
+
+    cork() { this.writableCorked++; }
+    uncork() { if (this.writableCorked > 0) this.writableCorked--; }
+    setDefaultEncoding(encoding) {
+      if (typeof encoding === 'string') encoding = encoding.toLowerCase();
+      if (!core.Buffer.isEncoding(encoding)) {
+        throw E.makeNodeError(TypeError, 'ERR_UNKNOWN_ENCODING', 'Unknown encoding: ' + encoding);
+      }
+      this._defaultEncoding = encoding;
+      return this;
+    }
+    destroy(err) {
+      if (err) nextTick(() => this.emit('error', err));
+      return this;
+    }
+    destroySoon() { return this; }
+    ref() { return this; }
+    unref() { return this; }
+    // Non-TTY streams report no color support.
+    hasColors() { return false; }
+    getColorDepth() { return 1; }
+  }
+
+  class ReadStream extends EventEmitter {
+    constructor(fd) {
+      super();
+      this.fd = fd;
+      this.isTTY = false;
+      this.readable = false;
+      this.readableEnded = false;
+      this.readableFlowing = null;
+      this.destroyed = false;
+      this._encoding = null;
+    }
+    resume() { this.readableFlowing = true; return this; }
+    pause() { this.readableFlowing = false; return this; }
+    isPaused() { return this.readableFlowing === false; }
+    setEncoding(encoding) { this._encoding = encoding; return this; }
+    read() { return null; }
+    pipe(dest) { return dest; }
+    unpipe() { return this; }
+    destroy() { this.destroyed = true; return this; }
+    ref() { return this; }
+    unref() { return this; }
+  }
+
+  let stdout, stderr, stdin;
+  function lazyStdio(name, create) {
+    ObjectDefineProperty(process, name, {
+      configurable: true,
+      enumerable: false,
+      get() {
+        const value = create();
+        ObjectDefineProperty(process, name, { value, writable: true, configurable: true, enumerable: false });
+        return value;
+      },
+      set(value) {
+        ObjectDefineProperty(process, name, { value, writable: true, configurable: true, enumerable: false });
+      },
+    });
+  }
+  lazyStdio('stdout', () => stdout || (stdout = new WriteStream(1)));
+  lazyStdio('stderr', () => stderr || (stderr = new WriteStream(2)));
+  lazyStdio('stdin', () => stdin || (stdin = new ReadStream(0)));
+
+  function writeStderr(text) {
+    const s = process.stderr;
+    if (s && typeof s.write === 'function') s.write(text);
+    else writeStd(2, text, undefined);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Warnings.
+  let traceWarningHelperShown = false;
+
+  function onWarning(warning) {
+    if (!(warning instanceof Error)) return;
+    const isDeprecation = warning.name === 'DeprecationWarning';
+    if (isDeprecation && process.noDeprecation) return;
+    if (process.noProcessWarnings) return;
+    if (env.NODE_NO_WARNINGS === '1') return;
+    const trace = process.traceProcessWarnings || (isDeprecation && process.traceDeprecation);
+    let msg = '(' + process.release.name + ':' + process.pid + ') ';
+    if (warning.code) msg += '[' + warning.code + '] ';
+    if (trace && warning.stack) msg += warning.stack;
+    else msg += typeof warning.toString === 'function' ? warning.toString() : Error.prototype.toString.call(warning);
+    if (typeof warning.detail === 'string') msg += '\n' + warning.detail;
+    if (!trace && !traceWarningHelperShown) {
+      const flag = isDeprecation ? '--trace-deprecation' : '--trace-warnings';
+      msg += '\n(Use `node ' + flag + ' ...` to show where the warning was created)';
+      traceWarningHelperShown = true;
+    }
+    writeStderr(msg + '\n');
+  }
+
+  function createWarningObject(warning, type, code, ctor, detail) {
+    const warningErr = new Error(warning);
+    warningErr.name = String(type || 'Warning');
+    if (code !== undefined) warningErr.code = code;
+    if (detail !== undefined) warningErr.detail = detail;
+    if (typeof Error.captureStackTrace === 'function') Error.captureStackTrace(warningErr, ctor || emitWarning);
+    return warningErr;
+  }
+
+  function doEmitWarning(warning) {
+    process.emit('warning', warning);
+  }
+
+  function emitWarning(warning, type, code, ctor) {
+    let detail;
+    if (type !== null && typeof type === 'object' && !Array.isArray(type)) {
+      ctor = type.ctor;
+      code = type.code;
+      if (typeof type.detail === 'string') detail = type.detail;
+      type = type.type || 'Warning';
+    } else if (typeof type === 'function') {
+      ctor = type;
+      code = undefined;
+      type = 'Warning';
+    }
+    if (type !== undefined) V.validateString(type, 'type');
+    if (typeof code === 'function') {
+      ctor = code;
+      code = undefined;
+    } else if (code !== undefined) {
+      V.validateString(code, 'code');
+    }
+    if (typeof warning === 'string') {
+      warning = createWarningObject(warning, type, code, ctor, detail);
+    } else if (!(warning instanceof Error)) {
+      throw E.ERR_INVALID_ARG_TYPE('warning', ['Error', 'string'], warning);
+    }
+    if (warning.name === 'DeprecationWarning') {
+      if (process.noDeprecation) return;
+      if (process.throwDeprecation) throw warning;
+    }
+    nextTick(doEmitWarning, warning);
+  }
+
+  // ---------------------------------------------------------------------------
+  // exit / kill.
+  const kProcessExit = Symbol.for('offscript.node.processExit');
+
+  function toExitCode(code) {
+    if (code === undefined || code === null) return 0;
+    const n = +code;
+    return Number.isInteger(n) ? n : 0;
+  }
+
+  function validateExitCode(code) {
+    if (code === undefined || code === null) return;
+    if (typeof code === 'string' && code !== '' && Number.isInteger(+code)) return;
+    V.validateInteger(code, 'code');
+  }
+
+  function flushStdio() {
+    if (fallbackFlushScheduled) flushFallback();
+  }
+
+  // Emits 'exit' once and returns the final exit code. Hosts may call this at shutdown.
+  function emitProcessExit(code) {
+    if (code !== undefined) process.exitCode = code;
+    if (!process._exiting) {
+      process._exiting = true;
+      process.emit('exit', toExitCode(process.exitCode));
+    }
+    flushStdio();
+    return toExitCode(process.exitCode);
+  }
+
+  function reallyExit(code) {
+    const finalCode = toExitCode(code);
+    flushStdio();
+    if (hostExit !== null) hostExit(finalCode);
+    const err = new Error('process.exit(' + finalCode + ')');
+    err.name = 'ProcessExit';
+    err.exitCode = finalCode;
+    err[kProcessExit] = true;
+    throw err;
+  }
+
+  function exit(code) {
+    validateExitCode(code);
+    if (code !== undefined) process.exitCode = code;
+    const finalCode = emitProcessExit();
+    process.reallyExit(finalCode);
+  }
+
+  function abort() {
+    process.reallyExit(134);
+  }
+
+  const signals = {
+    SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGILL: 4, SIGTRAP: 5, SIGABRT: 6, SIGBUS: 7, SIGFPE: 8, SIGKILL: 9,
+    SIGUSR1: 10, SIGSEGV: 11, SIGUSR2: 12, SIGPIPE: 13, SIGALRM: 14, SIGTERM: 15, SIGCHLD: 17, SIGCONT: 18,
+    SIGSTOP: 19, SIGTSTP: 20, SIGTTIN: 21, SIGTTOU: 22, SIGURG: 23, SIGXCPU: 24, SIGXFSZ: 25, SIGVTALRM: 26,
+    SIGPROF: 27, SIGWINCH: 28, SIGIO: 29, SIGPWR: 30, SIGSYS: 31,
+  };
+
+  function kill(pid, sig) {
+    if (pid != (pid | 0)) throw E.ERR_INVALID_ARG_TYPE('pid', 'number', pid);
+    let name;
+    let num;
+    if (sig === undefined) sig = 'SIGTERM';
+    if (typeof sig === 'number') {
+      num = sig;
+      for (const key in signals) if (signals[key] === sig) { name = key; break; }
+      if (name === undefined && sig !== 0) {
+        throw E.makeNodeError(TypeError, 'ERR_UNKNOWN_SIGNAL', 'Unknown signal: ' + sig);
+      }
+    } else {
+      name = String(sig);
+      num = signals[name];
+      if (num === undefined) throw E.makeNodeError(TypeError, 'ERR_UNKNOWN_SIGNAL', 'Unknown signal: ' + sig);
+    }
+    if (pid == process.pid || pid == 0 || pid == -1) {
+      if (num === 0) return true;
+      if (process.listenerCount(name) > 0) {
+        nextTick(() => process.emit(name, name));
+        return true;
+      }
+      process.reallyExit(128 + num);
+    }
+    const err = new Error('kill ESRCH');
+    err.errno = -3;
+    err.code = 'ESRCH';
+    err.syscall = 'kill';
+    throw err;
+  }
+
+  // /^[0-7]+$/ without a RegExp (see isClassName in prelude_events.js).
+  function isOctal(text) {
+    if (text.length === 0) return false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      if (c < 48 || c > 55) return false;
+    }
+    return true;
+  }
+
+  let umaskValue = 0o22;
+  function umask(mask) {
+    const old = umaskValue;
+    if (mask !== undefined) {
+      if (typeof mask === 'string') {
+        if (!isOctal(mask)) throw E.ERR_INVALID_ARG_VALUE('mask', mask, 'must be a 32-bit unsigned integer or an octal string');
+        mask = parseInt(mask, 8);
+      }
+      V.validateInteger(mask, 'mask', 0, 0xffffffff);
+      umaskValue = mask & 0o777;
+    }
+    return old;
+  }
+
+  function binding(name) {
+    const err = new Error('No such module: ' + name);
+    err.code = 'ERR_INVALID_MODULE';
+    throw err;
+  }
+
+  function dlopen(module, filename) {
+    throw E.makeNodeError(Error, 'ERR_DLOPEN_FAILED', 'Cannot load native addon: ' + filename);
+  }
+
+  let uncaughtCaptureCallback = null;
+
+  // ---------------------------------------------------------------------------
+  // Assemble.
+  const methods = {
+    nextTick, cwd, chdir, hrtime, uptime, memoryUsage, cpuUsage, resourceUsage, emitWarning, exit,
+    reallyExit, abort, kill, umask, binding, _linkedBinding: binding, dlopen,
+    setUncaughtExceptionCaptureCallback(fn) {
+      if (fn !== null) V.validateFunction(fn, 'fn');
+      uncaughtCaptureCallback = fn;
+    },
+    hasUncaughtExceptionCaptureCallback() { return uncaughtCaptureCallback !== null; },
+    setSourceMapsEnabled() {},
+    getActiveResourcesInfo() { return []; },
+    constrainedMemory() { return 0; },
+    availableMemory() { return 0; },
+  };
+  const methodNames = Object.keys(methods);
+  for (let i = 0; i < methodNames.length; i++) {
+    const name = methodNames[i];
+    ObjectDefineProperty(process, name, { value: methods[name], writable: true, enumerable: true, configurable: true });
+  }
+
+  process.title = 'offscript';
+  process.version = 'v22.0.0';
+  process.versions = {
+    node: '22.0.0', v8: '0.0.0', uv: '0.0.0', zlib: '1.3.1', brotli: '1.1.0', openssl: '3.0.0', offscript: '0.1.0',
+  };
+  process.arch = 'x64';
+  process.platform = 'linux';
+  process.release = { name: 'node' };
+  process.argv = ['node'];
+  process.argv0 = 'node';
+  process.execArgv = [];
+  process.execPath = '/usr/bin/node';
+  process.pid = 1;
+  process.ppid = 0;
+  process.exitCode = undefined;
+  process.config = { target_defaults: {}, variables: {} };
+  process.features = {
+    inspector: false, debug: false, uv: false, ipv6: true, tls_alpn: true, tls_sni: true, tls_ocsp: false, tls: true,
+    cached_builtins: true, require_module: false, typescript: false,
+  };
+  process.env = env;
+  process.allowedNodeEnvironmentFlags = new Set();
+  process.noDeprecation = false;
+  process.throwDeprecation = false;
+  process.traceDeprecation = false;
+  process.moduleLoadList = [];
+  process.domain = null;
+  process._exiting = false;
+  process.sourceMapsEnabled = false;
+
+  // Node installs its default warning printer as an ordinary listener.
+  process.on('warning', onWarning);
+
+  Object.defineProperty(globalThis, 'process', { value: process, writable: true, enumerable: false, configurable: true });
+  core.process = process;
+  core.emitProcessExit = emitProcessExit;
+  core.kProcessExit = kProcessExit;
+})();

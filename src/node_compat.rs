@@ -1,0 +1,240 @@
+//! Opt-in Node.js compatibility layer (`JavascriptOptions::node_compat`).
+//!
+//! Script runtimes only. When disabled, `configure` removes every `fs_node_`
+//! native, global and `offscript:node` import, and `fs_tick_poll` keeps its
+//! constant-zero body, so the default runtime is unchanged. When enabled, the
+//! prelude (`PRELUDE_SOURCE`) installs `Buffer`, `process`, `setImmediate`,
+//! `clearImmediate` and `global`, and `node:` built-in modules resolve to the
+//! embedded sources below before the host's module loader is asked.
+//!
+//! Guest interface (`__es`, src/ecmascript/mod.rs):
+//! - `node_env()`: JSON text `[["KEY","VALUE"],...]`, or null when empty.
+//! - `node_cwd()`: the host's working directory, or null.
+//! - `node_hrtime()`: `[seconds, nanoseconds]` of a per-Store monotonic clock.
+//! - `node_write_std(fd, view)`: writes a Uint8Array (or subclass) to fd 1/2;
+//!   false when the view is detached/shared/not a Uint8Array or the host has
+//!   no sink.
+//! - `node_set_tick_pending(flag)` / `node_register_tick_drain(fn)`: the
+//!   microtask drain calls `fn()` (truthy when it ran any tick) whenever the
+//!   flag is set: before the first job, whenever the job queue empties, and
+//!   after each task (timer/atomics wake-up) before that task's microtasks.
+use crate::embedding::Host;
+use wasmtime::{AnyRef, AsContextMut, Caller, Linker, Rooted};
+
+/// TypeScript declarations of the Node.js compatibility surface.
+pub const NODE_COMPAT_DTS: &str = include_str!("node_compat.d.ts");
+
+/// `NODE_COMPAT_DTS`, for embedders preferring a function.
+pub fn node_compat_dts() -> &'static str {
+    NODE_COMPAT_DTS
+}
+
+/// Global prelude: events, Buffer, timers (setImmediate), process.
+pub(crate) const PRELUDE_SOURCE: &str = concat!(
+    include_str!("node_compat/prelude_events.js"),
+    "\n",
+    include_str!("node_compat/prelude_buffer.js"),
+    "\n",
+    include_str!("node_compat/prelude_timers.js"),
+    "\n",
+    include_str!("node_compat/prelude_process.js"),
+);
+
+/// Built-in modules: (bare name, canonical key, ES module source).
+const BUILTINS: &[(&str, &str, &str)] = &[
+    ("buffer", "node:buffer", include_str!("node_compat/mod_buffer.js")),
+    ("events", "node:events", include_str!("node_compat/mod_events.js")),
+    ("path", "node:path", include_str!("node_compat/mod_path.js")),
+    ("path/posix", "node:path/posix", include_str!("node_compat/mod_path_posix.js")),
+    ("path/win32", "node:path/win32", include_str!("node_compat/mod_path_win32.js")),
+    ("url", "node:url", include_str!("node_compat/mod_url.js")),
+    ("querystring", "node:querystring", include_str!("node_compat/mod_querystring.js")),
+    ("string_decoder", "node:string_decoder", include_str!("node_compat/mod_string_decoder.js")),
+    ("assert", "node:assert", include_str!("node_compat/mod_assert.js")),
+    ("assert/strict", "node:assert/strict", include_str!("node_compat/mod_assert_strict.js")),
+    ("timers", "node:timers", include_str!("node_compat/mod_timers.js")),
+    ("timers/promises", "node:timers/promises", include_str!("node_compat/mod_timers_promises.js")),
+    ("process", "node:process", include_str!("node_compat/mod_process.js")),
+];
+
+/// The canonical `node:` key and ES module source of a built-in module named
+/// by `node:<name>` or a bare `<name>`.
+pub(crate) fn resolve_builtin(specifier: &str) -> Option<(&'static str, &'static str)> {
+    let name = specifier.strip_prefix("node:").unwrap_or(specifier);
+    BUILTINS
+        .iter()
+        .find(|(bare, _, _)| *bare == name)
+        .map(|&(_, key, source)| (key, source))
+}
+
+/// Whether `source` is trusted runtime text of this layer.
+pub(crate) fn is_source(source: &str) -> bool {
+    let same = |runtime: &str| {
+        runtime.len() == source.len() && (runtime.as_ptr() == source.as_ptr() || runtime == source)
+    };
+    same(PRELUDE_SOURCE) || BUILTINS.iter().any(|(_, _, module)| same(module))
+}
+
+/// The layer is opt-in and belongs to Script runtimes (and whole programs).
+pub(crate) fn enabled(
+    options: crate::JavascriptOptions,
+    variant: Option<crate::units::Variant>,
+) -> bool {
+    options.node_compat && matches!(variant, None | Some(crate::units::Variant::Script))
+}
+
+const PREFIX: &str = "fs_node_";
+
+/// Keep or remove the `fs_node_` natives (vendor/jawsm/src/wasm.rs). Disabled
+/// removes them with their imports and globals; enabled routes the drain's
+/// `fs_tick_poll` hook to the guest's registered nextTick drain.
+pub(crate) fn configure(module: &mut tarnik_ast::WatModule, enabled: bool) -> anyhow::Result<()> {
+    if !enabled {
+        module.imports.retain(|(_, _, ty)| {
+            !matches!(ty, tarnik_ast::WasmType::Func { name: Some(name), .. }
+                if name.trim_start_matches('$').starts_with(PREFIX))
+        });
+        module.retain_functions(|f| !f.name.starts_with(PREFIX));
+        module.globals.retain(|name, _| !name.trim_start_matches('$').starts_with(PREFIX));
+        return Ok(());
+    }
+    // A whole-program build may already have pruned an unselected group.
+    if module.get_function("fs_node_tick_run").is_none() {
+        return Ok(());
+    }
+    let poll = module
+        .get_function_mut("fs_tick_poll")
+        .ok_or_else(|| anyhow::anyhow!("runtime lacks fs_tick_poll"))?;
+    poll.set_body(vec![tarnik_ast::WatInstruction::call("$fs_node_tick_run")]);
+    Ok(())
+}
+
+/// Per-Store state, created on first use (`embedding::State::node_state_mut`).
+#[derive(Default)]
+pub(crate) struct NodeState {
+    /// Origin of `process.hrtime`, set by its first call.
+    epoch: Option<std::time::Instant>,
+    /// UTF-16LE text awaiting `take`; released as soon as it is transferred.
+    pending: Vec<u8>,
+}
+
+/// Largest host text transferred to the guest (UTF-16 bytes).
+const MAX_TEXT_BYTES: usize = 64 << 20;
+/// Bytes copied per host write from GC storage; bounds the temporary buffer.
+const WRITE_CHUNK: usize = 64 << 10;
+
+/// Host text: returns `units << 2 | two_byte | ascii << 1`, or -1 for none.
+fn text<T: Host>(mut caller: Caller<'_, T>, kind: i32) -> wasmtime::Result<i32> {
+    caller.data_mut().runtime_charge(0)?;
+    let value = match kind {
+        0 => {
+            let vars = caller.data().env_vars();
+            if vars.is_empty() { None } else { Some(serde_json::to_string(&vars)?) }
+        }
+        1 => caller.data().cwd(),
+        _ => None,
+    };
+    let state = caller.data_mut().offscript_mut().node_state_mut();
+    state.pending = Vec::new();
+    let Some(value) = value else { return Ok(-1) };
+    let mut units = 0usize;
+    let (mut wide, mut ascii) = (false, true);
+    for unit in value.encode_utf16() {
+        units += 1;
+        wide |= unit > 0xff;
+        ascii &= unit < 0x80;
+    }
+    wasmtime::ensure!(units * 2 <= MAX_TEXT_BYTES, "Node.js host text is too large");
+    caller.data_mut().runtime_charge(units * 2)?;
+    let mut bytes = Vec::with_capacity(units * 2);
+    bytes.extend(value.encode_utf16().flat_map(u16::to_le_bytes));
+    caller.data_mut().offscript_mut().node_state_mut().pending = bytes;
+    Ok(((units as i32) << 2) | i32::from(wide) | (i32::from(ascii) << 1))
+}
+
+/// Fill the guest's UTF-16 array with the text the last `text` call staged.
+fn take<T: Host>(mut caller: Caller<'_, T>, units: Option<Rooted<AnyRef>>) -> wasmtime::Result<()> {
+    caller.data_mut().runtime_charge(0)?;
+    let pending = std::mem::take(&mut caller.data_mut().offscript_mut().node_state_mut().pending);
+    let array = units
+        .and_then(|units| units.as_array(&caller).ok().flatten())
+        .ok_or_else(|| wasmtime::format_err!("Node.js text target"))?;
+    wasmtime::ensure!(array.len(&caller)? as usize * 2 == pending.len(), "Node.js text length");
+    array.offscript_write_i16_bytes(&mut caller, 0, &pending)
+}
+
+/// Nanoseconds since this Store's first `hrtime` call.
+fn hrtime<T: Host>(mut caller: Caller<'_, T>) -> wasmtime::Result<i64> {
+    caller.data_mut().runtime_charge(0)?;
+    let state = caller.data_mut().offscript_mut().node_state_mut();
+    let epoch = *state.epoch.get_or_insert_with(std::time::Instant::now);
+    Ok(i64::try_from(epoch.elapsed().as_nanos()).unwrap_or(i64::MAX))
+}
+
+/// Write `length` bytes of guest storage from `offset` to the host's fd 1/2.
+/// Storage is an `ArrayBufferBytes` GC array or a `LinearBytes` record.
+fn write_std<T: Host>(
+    mut caller: Caller<'_, T>,
+    fd: i32,
+    storage: Option<Rooted<AnyRef>>,
+    offset: i32,
+    length: i32,
+) -> wasmtime::Result<i32> {
+    caller.data_mut().runtime_charge(0)?;
+    if !matches!(fd, 1 | 2) || offset < 0 || length < 0 {
+        return Ok(0);
+    }
+    let Some(storage) = storage else { return Ok(0) };
+    let (from, count) = (offset as u32, length as u32);
+    let end = from.checked_add(count).ok_or_else(|| wasmtime::format_err!("Node.js write range"))?;
+    let runtime = caller.offscript_instance();
+    // Whole-program modules without realm globals write as realm 0.
+    let realm = crate::embedding::current_realm_id(&mut caller, runtime).unwrap_or(0);
+    let fd = fd as u32;
+    if let Some(array) = storage.as_array(&caller)? {
+        wasmtime::ensure!(end <= array.len(&caller)?, "Node.js write range");
+        if count == 0 {
+            return Ok(i32::from(caller.data_mut().write_stdio(realm, fd, &[])));
+        }
+        let mut chunk = Vec::with_capacity((count as usize).min(WRITE_CHUNK));
+        let mut at = from;
+        while at < end {
+            let next = end.min(at.saturating_add(WRITE_CHUNK as u32));
+            caller.data_mut().runtime_charge((next - at) as usize)?;
+            chunk.clear();
+            array.with_i8_range(&mut caller, at..next, |bytes| chunk.extend_from_slice(bytes))?;
+            if !caller.data_mut().write_stdio(realm, fd, &chunk) {
+                return Ok(0);
+            }
+            at = next;
+        }
+        return Ok(1);
+    }
+    // LinearBytes { address, length, sentinel }: bytes in runtime memory.
+    let Ok(record) = storage.unwrap_struct(&caller) else { return Ok(0) };
+    let address = record.field(&mut caller, 0)?.unwrap_i32() as u32 as usize;
+    wasmtime::ensure!(end <= record.field(&mut caller, 1)?.unwrap_i32() as u32, "Node.js linear range");
+    let memory = caller
+        .get_cached_export(export_key!("memory"))
+        .and_then(wasmtime::Extern::into_memory)
+        .ok_or_else(|| wasmtime::format_err!("missing runtime memory"))?;
+    caller.data_mut().runtime_charge(count as usize)?;
+    let (data, host) = memory.data_and_store_mut(caller.as_context_mut());
+    let bytes = data
+        .get(address..)
+        .and_then(|data| data.get(from as usize..end as usize))
+        .ok_or_else(|| wasmtime::format_err!("Node.js linear range"))?;
+    Ok(i32::from(host.write_stdio(realm, fd, bytes)))
+}
+
+/// Link the `offscript:node` imports. Runtimes without the layer import none.
+pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
+    linker.func_wrap("offscript:node", "text", text::<T>)?;
+    linker.func_wrap("offscript:node", "take", take::<T>)?;
+    linker.func_wrap("offscript:node", "hrtime", hrtime::<T>)?;
+    linker.func_wrap("offscript:node", "write_std", write_std::<T>)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

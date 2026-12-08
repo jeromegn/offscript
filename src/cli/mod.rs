@@ -15,12 +15,12 @@ Usage:
   offscript run INPUT [--mode native|js] [--gc-heap-mib N] [--fuel N] [--microtask-budget N] [--max-call-depth N]
                     [--link whole|runtime] [--module]
                     [--regexp-engine auto|always|never] [--normalizer auto|always|never]
-                    [--no-type-hints]
+                    [--no-type-hints] [--node-compat]
   offscript run SCRIPT.js [SCRIPT.js | --inline SCRIPT.js] ... [--gc-heap-mib N] [--fuel N]
   offscript run SCRIPT.js --lazy
   offscript compile INPUT [-o OUTPUT.wasm] [--mode native|js] [--runtime script|http] [--link whole|runtime]
                       [--regexp-engine auto|always|never] [--normalizer auto|always|never] [--web-linking names|conservative|all] [--embed-source]
-                      [--no-type-hints]
+                      [--no-type-hints] [--node-compat]
   offscript serve INPUT [--mode js] [--listen IP:PORT] [--workers N]
   offscript repl [--lang js|ts] [--mode js] [--gc-heap-mib N]
   offscript precompile --out DIR [--config cli|bowser] [--target baseline|x86-64-v2|x86-64-v3|native]
@@ -65,6 +65,10 @@ the guest's stack (docs/stack-overflow.md).
 --regexp-engine auto (the default) links the RegExp engine unless the program
 provably cannot create or run a regular expression; never omits it, and
 creating a RegExp then throws an error (JavaScript-mode scripts only).
+--node-compat (run and compile, JavaScript; experimental) adds the opt-in Node.js
+layer: Buffer, process, setImmediate, global and node: built-in modules
+(node:buffer, node:events, node:path, ...). Run gives it the process's
+environment and working directory; a compiled unit runs with its runtime.
 --web-linking names (compile, whole JavaScript; default) selects named web globals.
 conservative preserves capability analysis; all carries every enabled web group.
 --normalizer works the same for the Unicode normalizer behind
@@ -151,6 +155,8 @@ struct Options {
     regexp_engine: Option<offscript::RegExpEngine>,
     normalizer: Option<offscript::Normalizer>,
     web_linking: Option<offscript::WebLinking>,
+    /// The opt-in Node.js compatibility layer (`JavascriptOptions::node_compat`).
+    node_compat: bool,
     /// Carry the scripts' text in the output for Function.prototype.toString.
     embed_source: bool,
     /// Use TypeScript types as guarded hints in --mode js (on by default).
@@ -195,6 +201,7 @@ impl Options {
             regexp_engine: None,
             normalizer: None,
             web_linking: None,
+            node_compat: false,
             embed_source: false,
             type_hints: true,
             lazy: false,
@@ -282,6 +289,7 @@ impl Options {
                     result.web_linking=Some(value()?.parse().context("--web-linking must be names, conservative or all")?);
                 }
                 "--embed-source" if command == "compile" => result.embed_source = true,
+                "--node-compat" if command == "compile" || command == "run" => result.node_compat = true,
                 "--no-type-hints" if command == "compile" || command == "run" => {
                     result.type_hints = false
                 }
@@ -371,9 +379,11 @@ impl Options {
                     && !result.link_explicit
                     && result.regexp_engine.is_none()
                     && result.normalizer.is_none()
-                    && result.runtime == Runtime::Script,
+                    && result.runtime == Runtime::Script
+                    && !result.node_compat,
             "several inputs are a page: classic .js scripts linked against the runtime"
         );
+        ensure!(!(result.node_compat && result.lazy), "--node-compat does not support --lazy or --tiered yet");
         if result.lazy {
             ensure!(result.page.is_empty() && !result.is_wasm() && (!result.is_module() || command == "run")
                 && result.language()? == Language::Js && result.runtime == Runtime::Script
@@ -426,6 +436,11 @@ impl Options {
             && self.runtime == Runtime::Script)
     }
 
+    /// Default options with this command's opt-in layers.
+    fn js_options(&self) -> offscript::JavascriptOptions {
+        offscript::JavascriptOptions { node_compat: self.node_compat, ..Default::default() }
+    }
+
     fn is_wasm(&self) -> bool {
         self.input
             .as_ref()
@@ -474,6 +489,8 @@ impl Options {
         );
         ensure!(self.web_linking.is_none() || (mode==Mode::Js && self.runtime==Runtime::Script && !self.link_runtime),
             "--web-linking applies to whole-program JavaScript compilation");
+        ensure!(!self.node_compat || (mode == Mode::Js && self.runtime == Runtime::Script),
+            "--node-compat applies to JavaScript-mode script programs");
         // run links JavaScript-mode scripts and modules against the cached
         // runtime unless --link says otherwise (or a whole-module option is
         // given). Native runs use their source-cache path below; portable
@@ -493,10 +510,10 @@ impl Options {
             // run links units that load the graph from the file system;
             // compile embeds it in a linked unit or bundles it whole.
             if link && self.run {
-                return offscript::units::compile_module_entry(path);
+                return offscript::units::compile_module_entry_with_options(path, self.js_options());
             }
             if link {
-                return offscript::module_bundle::compile_linked(path);
+                return offscript::module_bundle::compile_linked_with_options(path, self.js_options());
             }
             return offscript::module_bundle::compile(
                 path,
@@ -504,7 +521,7 @@ impl Options {
                     regexp_engine: self.regexp_engine.unwrap_or_default(),
                     normalizer: self.normalizer.unwrap_or_default(),
                     web_linking: self.web_linking.unwrap_or_default(),
-                    ..Default::default()
+                    ..self.js_options()
                 },
             );
         }
@@ -533,7 +550,7 @@ impl Options {
                     );
                 }
                 if link {
-                    return offscript::module_bundle::compile_graph_linked(graph);
+                    return offscript::module_bundle::compile_graph_linked_with_options(graph, self.js_options());
                 }
                 return offscript::module_bundle::compile_graph(
                     graph,
@@ -541,7 +558,7 @@ impl Options {
                         regexp_engine: self.regexp_engine.unwrap_or_default(),
                         normalizer: self.normalizer.unwrap_or_default(),
                     web_linking: self.web_linking.unwrap_or_default(),
-                        ..Default::default()
+                        ..self.js_options()
                     },
                 );
             }
@@ -584,13 +601,13 @@ impl Options {
         if link && self.lazy {
             ensure!(language == Language::Js, "--lazy applies to JavaScript scripts");
             let lazy = offscript::lazy::LazyOptions::from_env()?;
-            return offscript::units::compile_program_lazy(&javascript, Default::default(), &lazy);
+            return offscript::units::compile_program_lazy(&javascript, self.js_options(), &lazy);
         }
         if link {
             // run keeps the unit by source hash; compile always compiles.
             if self.run {
                 self.plain_script.set(language == Language::Js);
-                return offscript::units::compile_script_cached_with_hints(&javascript, Default::default(), &hints);
+                return offscript::units::compile_script_cached_with_hints(&javascript, self.js_options(), &hints);
             }
             // OFFSCRIPT_LAYOUT_OUT=FILE writes the unit's layout record,
             // and OFFSCRIPT_LAYOUT_FROM=FILE numbers the unit like the one
@@ -600,11 +617,11 @@ impl Options {
                     Some(path) => Some(offscript::layout::LayoutRecord::decode(&fs::read(&path).with_context(|| format!("reading {}", Path::new(&path).display()))?)?),
                     None => None,
                 };
-                let (artifact, record) = offscript::units::compile_script_layout_with_hints(&javascript, Default::default(), previous, &hints)?;
+                let (artifact, record) = offscript::units::compile_script_layout_with_hints(&javascript, self.js_options(), previous, &hints)?;
                 fs::write(&out, record.encode()?).with_context(|| format!("writing {}", Path::new(&out).display()))?;
                 return Ok(artifact);
             }
-            return offscript::units::compile_script_with_hints(&javascript, Default::default(), &hints);
+            return offscript::units::compile_script_with_hints(&javascript, self.js_options(), &hints);
         }
         offscript::compile_javascript_with_hints(
             &javascript,
@@ -612,7 +629,7 @@ impl Options {
                 regexp_engine: self.regexp_engine.unwrap_or_default(),
                 normalizer: self.normalizer.unwrap_or_default(),
                     web_linking: self.web_linking.unwrap_or_default(),
-                ..Default::default()
+                ..self.js_options()
             },
             &hints,
         )
@@ -808,6 +825,7 @@ pub fn run() -> Result<()> {
                 && options.mode.is_none_or(|mode| mode == Mode::Native)
                 && options.runtime == Runtime::Script
                 && options.regexp_engine.is_none() && options.normalizer.is_none()
+                && !options.node_compat
             {
                 let path = options.input.as_ref().context("missing input")?;
                 let source = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
@@ -854,7 +872,7 @@ pub fn run() -> Result<()> {
                 options.cacheable_script()?.map(offscript::script_sources::register_owned)
             };
             if let Some(source) = &source {
-                if offscript::run_cached_program(&[source], Default::default(), run_options())?.is_some() {
+                if offscript::run_cached_program(&[source], options.js_options(), run_options())?.is_some() {
                     return Ok(());
                 }
             }
@@ -864,7 +882,7 @@ pub fn run() -> Result<()> {
             let keyed_sources = keyed.map(|source| [source]);
             offscript::run_program_for(
                 &wasm,
-                keyed_sources.as_ref().map(|sources| (&sources[..], offscript::JavascriptOptions::default())),
+                keyed_sources.as_ref().map(|sources| (&sources[..], options.js_options())),
                 run_options(),
             )?;
             Ok(())

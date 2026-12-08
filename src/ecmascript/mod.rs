@@ -393,6 +393,14 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         ("fetch_register", vec![T::Anyref], "local.get $a0 call $fs_web_fetch_register"),
         ("compression_register", vec![T::Anyref], "local.get $a0 call $fs_web_compression_register ref.null any"),
         ("compression", vec![T::Anyref; 3], "local.get $a0 call $ToInt32 local.get $a1 local.get $a2 call $fs_web_compression_op"),
+        // Opt-in Node.js compatibility (src/node_compat.rs); present only
+        // when node_compat::configure kept its fs_node_ natives.
+        ("node_env", vec![], "i32.const 0 call $fs_node_text"),
+        ("node_cwd", vec![], "i32.const 1 call $fs_node_text"),
+        ("node_hrtime", vec![], "call $fs_node_hrtime"),
+        ("node_write_std", vec![T::I32, T::Anyref], "local.get $a0 local.get $a1 call $fs_node_write_std call $new_boolean"),
+        ("node_set_tick_pending", vec![T::Anyref], "local.get $a0 call $fs_node_set_tick_pending"),
+        ("node_register_tick_drain", vec![T::Anyref], "local.get $a0 call $fs_node_register_tick_drain"),
         ("streams_register", vec![T::Anyref; 2], "local.get $a0 local.get $a1 call $ToInt32 call $fs_web_streams_register ref.null any"),
         ("streams_codec", vec![T::Anyref; 3], "local.get $a0 call $ToInt32 local.get $a1 local.get $a2 call $fs_web_streams_codec_op"),
         ("streams_bytes", vec![T::Anyref; 2], "local.get $a0 call $ToInt32 local.get $a1 call $fs_web_streams_bytes"),
@@ -730,6 +738,7 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         .filter(|_| async_iteration),
     ) {
         if name.starts_with("compression") && m.get_function("fs_web_compression_op").is_none() { continue; }
+        if name.starts_with("node_") && m.get_function("fs_node_text").is_none() { continue; }
         if name.starts_with("crypto_") && m.get_function("fs_web_crypto_algorithm_register").is_none() { continue; }
         if name == "wasm_register" && m.get_function("fs_web_asm_register").is_none() { continue; }
         if name.starts_with("fetch_") && m.get_function("fs_web_fetch_op").is_none() { continue; }

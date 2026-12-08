@@ -1,0 +1,23 @@
+true true true null
+"foo=bar&abc=xyz&abc=123" {"foo":"bar","abc":["xyz","123"]}
+"a=1&a=2&a=3" {"a":["1","2","3"]}
+"a" {"a":""}
+"a=" {"a":""}
+"=b" {"":"b"}
+"a=%20b+c" {"a":" b c"}
+"%E9%A5%BF=1" {"饿":"1"}
+"a=%ZZ" {"a":"%ZZ"}
+"a=%e9" {"a":"�"}
+"&&a=1&&" {"a":"1"}
+"a[b]=1" {"a[b]":"1"}
+"a=1;b=2" {"a":"1;b=2"}
+"a=b=c" {"a":"b=c"}
+"__proto__=x" {}
+"hasOwnProperty=1" {"hasOwnProperty":"1"}
+"" {}
+"a=%F0%9F%9A%80" {"a":"🚀"}
+{"a":"1","b":["2","3"]} {"a":"1","b":"2"} {"a":"1","b":"2"}
+{"w":"%d6%d0%ce%c4"}
+"foo=bar&baz=qux&baz=quux&corge=" "a=1&b=true&c=&d=&e=&f=&g=1&h=" "w:%E4%B8%AD%E6%96%87;foo:bar" "" "a%20b=c%26d%3De"
+"A=X Y"
+"a%20b%26c%3Dd%2F%C3%A9%F0%9F%9A%80~!*()'" "a b%zz�" "🚀+" "a b"
