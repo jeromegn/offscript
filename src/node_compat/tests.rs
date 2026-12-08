@@ -275,13 +275,13 @@ fn node_runtime_globals_and_loader_routing() {
         // Dynamic imports resolve the same way, to the same instances.
         const dynamic = await import('node:buffer');
         check('dynamic identity', dynamic.Buffer === Buffer && (await import('path')).default === (await import('node:path')).default);
-        try { await import('node:http2'); check('node:http2', false); }
-        catch (error) { check('node:http2 goes to the host', String(error).includes('Cannot find module node:http2'), String(error)); }
+        try { await import('node:inspector'); check('node:inspector', false); }
+        catch (error) { check('node:inspector goes to the host', String(error).includes('Cannot find module node:inspector'), String(error)); }
     "#, &[
         ("blobtree:kv", "export function get(key) { return 'kv:' + key; }"),
         ("local.js", "export const local = 'local';"),
     ], |_| {});
-    assert_eq!(page.requests(), ["./main.js", "./check.js", "blobtree:kv", "./local.js", "node:http2"]);
+    assert_eq!(page.requests(), ["./main.js", "./check.js", "blobtree:kv", "./local.js", "node:inspector"]);
 }
 
 // ---------------------------------------------------------------------------
@@ -622,7 +622,7 @@ const BUILTIN_NAMES: &[&str] = &[
     "stream", "stream/web", "stream/promises", "stream/consumers", "http", "https",
     "net", "tls", "dns", "dns/promises", "fs", "fs/promises",
     "os", "perf_hooks", "constants", "module", "tty", "console", "worker_threads",
-    "v8", "punycode",
+    "v8", "punycode", "child_process", "http2", "readline", "readline/promises",
 ];
 
 #[test]
@@ -633,10 +633,10 @@ fn resolves_prefixed_and_bare_builtins() {
         assert_eq!(super::resolve_builtin(key), Some((key, source)));
         assert!(super::is_source(source));
     }
-    assert_eq!(BUILTIN_NAMES.len(), 40);
+    assert_eq!(BUILTIN_NAMES.len(), 44);
     for specifier in [
-        "child_process", "node:child_process", "./path", "file:///path", "blobtree:x", "node:",
-        "crypto/x", "node:util/", "node:http2", "stream/", "node:stream/x",
+        "inspector", "node:inspector", "node:sqlite", "dgram", "./path", "file:///path", "blobtree:x", "node:",
+        "crypto/x", "node:util/", "stream/", "node:stream/x",
     ] {
         assert!(super::resolve_builtin(specifier).is_none(), "{specifier}");
     }
@@ -2964,6 +2964,118 @@ fn v8_and_punycode_builtins() {
         same('punycode email', toASCII('user@münchen.de'), 'user@xn--mnchen-3ya.de');
         same('punycode ucs2', [ucs2.decode('😀'), ucs2.encode([0x1f600])], [[0x1f600], '😀']);
         same('punycode default', punycode.toASCII === toASCII, true);
+        "#,
+    );
+}
+
+#[test]
+fn child_process_and_http2_builtins() {
+    pass(
+        "child_process and http2",
+        r#"
+        import cp, { spawn, spawnSync, exec, execSync, execFile, execFileSync, fork, ChildProcess } from 'node:child_process';
+        import http2, {
+          constants, getDefaultSettings, getPackedSettings, getUnpackedSettings,
+          createServer, createSecureServer, connect, sensitiveHeaders,
+          Http2ServerRequest, Http2ServerResponse,
+        } from 'node:http2';
+
+        // 1. node:child_process is strictly deny-by-default (EACCES)
+        for (const [name, fn] of [
+          ['spawn', () => spawn('echo', ['hi'])],
+          ['spawnSync', () => spawnSync('echo', ['hi'])],
+          ['exec', () => exec('echo hi')],
+          ['execSync', () => execSync('echo hi')],
+          ['execFile', () => execFile('echo')],
+          ['execFileSync', () => execFileSync('echo')],
+          ['fork', () => fork('worker.js')],
+          ['ChildProcess', () => new ChildProcess()],
+        ]) {
+          let code = null;
+          try { fn(); } catch (e) { code = e.code; }
+          same(`child_process.${name} denied`, code, 'EACCES');
+        }
+        same('cp default export', cp.spawn === spawn, true);
+
+        // 2. node:http2 constants, settings pack/unpack, and server/connect behavior
+        same('http2 constants', [
+          constants.HTTP2_HEADER_STATUS,
+          constants.HTTP2_HEADER_METHOD,
+          constants.HTTP2_HEADER_PATH,
+          constants.NGHTTP2_NO_ERROR,
+          constants.NGHTTP2_CANCEL,
+          constants.HTTP_STATUS_OK,
+        ], [':status', ':method', ':path', 0, 8, 200]);
+        const packed = getPackedSettings({ headerTableSize: 8192, enablePush: false, maxFrameSize: 32768 });
+        const unpacked = getUnpackedSettings(packed);
+        same('http2 settings roundtrip', [unpacked.headerTableSize, unpacked.enablePush, unpacked.maxFrameSize], [8192, false, 32768]);
+        check('http2 defaultSettings', getDefaultSettings().initialWindowSize === 65535);
+        same('http2 sensitiveHeaders', typeof sensitiveHeaders, 'symbol');
+        check('http2 exports', typeof createServer === 'function' && typeof createSecureServer === 'function' && typeof Http2ServerRequest === 'function' && typeof Http2ServerResponse === 'function' && http2.constants === constants);
+        const errCode = await new Promise((resolve) => {
+          const s = connect('https://example.com');
+          s.on('error', (err) => resolve(err.code));
+        });
+        same('http2.connect emits ERR_HTTP2_UNSUPPORTED_PROTOCOL', errCode, 'ERR_HTTP2_UNSUPPORTED_PROTOCOL');
+        "#,
+    );
+}
+
+#[test]
+fn readline_and_es5_http_subclassing() {
+    pass(
+        "readline and http es5",
+        r#"
+        import readline from 'node:readline';
+        import readlineP from 'node:readline/promises';
+        import http from 'node:http';
+        import util from 'node:util';
+        import { PassThrough, Readable } from 'node:stream';
+
+        // 1. node:readline async iterator + CRLF/LF splitting across chunk boundaries
+        const src = Readable.from(['alpha\r', '\nbeta\ngamma\rdelta', '\nepsilon']);
+        const rl = readline.createInterface({ input: src, crlfDelay: Infinity });
+        const lines = [];
+        for await (const line of rl) lines.push(line);
+        same('readline lines', lines, ['alpha', 'beta', 'gamma', 'delta', 'epsilon']);
+
+        // 2. node:readline/promises question()
+        const input = new PassThrough();
+        const outChunks = [];
+        const output = { write(s) { outChunks.push(s); return true; } };
+        const rlp = readlineP.createInterface({ input, output });
+        const ansPromise = rlp.question('name? ');
+        input.write('Ada\n');
+        const ans = await ansPromise;
+        rlp.close();
+        same('readline/promises question', [ans, outChunks.join('')], ['Ada', 'name? ']);
+
+        // 3. ES5 util.inherits + .call(this, ...) on http.IncomingMessage & http.ServerResponse (light-my-request/fastify!)
+        function SubReq(sock) { http.IncomingMessage.call(this, sock); }
+        util.inherits(SubReq, http.IncomingMessage);
+        function SubRes(req) { http.ServerResponse.call(this, req); }
+        util.inherits(SubRes, http.ServerResponse);
+
+        const sr = new SubReq(null);
+        sr.method = 'GET';
+        const sw = new SubRes(sr);
+        sw.setHeader('x-sub', 'yes');
+        sw.writeHead(201, { 'content-type': 'text/plain' });
+        same('ES5 subclassing http', [
+          sr instanceof http.IncomingMessage,
+          sw instanceof http.ServerResponse,
+          sw.statusCode,
+          sw.getHeader('x-sub'),
+        ], [true, true, 201, 'yes']);
+
+        // 4. Node 22+ global WebSocket (checked eagerly by @supabase/supabase-js)
+        same('WebSocket constants', [typeof WebSocket, WebSocket.CONNECTING, WebSocket.OPEN, WebSocket.CLOSING, WebSocket.CLOSED], ['function', 0, 1, 2, 3]);
+        const ws = new WebSocket('https://demo.example/ws');
+        same('WebSocket scheme normalization', [ws.url, ws.readyState], ['wss://demo.example/ws', 0]);
+        const closedCode = await new Promise((resolve) => {
+          ws.onclose = (ev) => resolve(ev.code);
+        });
+        same('WebSocket clean close without transport', [closedCode, ws.readyState], [1006, 3]);
         "#,
     );
 }

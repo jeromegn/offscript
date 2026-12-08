@@ -504,35 +504,47 @@ function setHttp11(msg) {
   msg.httpVersion = '1.1';
 }
 
-class IncomingMessage extends Readable {
-  constructor(socket) {
-    super({ autoDestroy: true });
-    this.socket = socket || null;
-    this.httpVersionMajor = null;
-    this.httpVersionMinor = null;
-    this.httpVersion = null;
-    this.complete = false;
-    this.rawHeaders = [];
-    this.rawTrailers = [];
-    this.headers = {};
-    this.trailers = {};
-    this.joinDuplicateHeaders = false;
-    this.aborted = false;
-    this.upgrade = false;
-    this.url = '';
-    this.method = null;
-    this.statusCode = null;
-    this.statusMessage = null;
-    this.client = this.socket;
-    this._consuming = false;
-    this._dumped = false;
-    this[kReader] = undefined;
-    this[kPulling] = false;
-    this[kNoBody] = false;
-    this[kQuiet] = false;
-    this[kOnRead] = undefined;
-    this[kOnReadError] = undefined;
-  }
+function inheritMethods(Ctor, Super, MethodsClass) {
+  Object.setPrototypeOf(Ctor.prototype, Super.prototype);
+  Object.setPrototypeOf(Ctor, Super);
+  const descs = Object.getOwnPropertyDescriptors(MethodsClass.prototype);
+  delete descs.constructor;
+  Object.defineProperties(Ctor.prototype, descs);
+}
+
+// ES5-callable constructor so both `class X extends IncomingMessage` and
+// `util.inherits(X, IncomingMessage)` + `IncomingMessage.call(this, socket)` work.
+function IncomingMessage(socket) {
+  if (!(this instanceof IncomingMessage)) return new IncomingMessage(socket);
+  Readable.call(this, { autoDestroy: true });
+  this.socket = socket || null;
+  this.httpVersionMajor = null;
+  this.httpVersionMinor = null;
+  this.httpVersion = null;
+  this.complete = false;
+  this.rawHeaders = [];
+  this.rawTrailers = [];
+  this.headers = {};
+  this.trailers = {};
+  this.joinDuplicateHeaders = false;
+  this.aborted = false;
+  this.upgrade = false;
+  this.url = '';
+  this.method = null;
+  this.statusCode = null;
+  this.statusMessage = null;
+  this.client = this.socket;
+  this._consuming = false;
+  this._dumped = false;
+  this[kReader] = undefined;
+  this[kPulling] = false;
+  this[kNoBody] = false;
+  this[kQuiet] = false;
+  this[kOnRead] = undefined;
+  this[kOnReadError] = undefined;
+}
+
+class _IncomingMessageMethods {
   get connection() { return this.socket; }
   set connection(value) { this.socket = value; }
 
@@ -653,6 +665,7 @@ class IncomingMessage extends Readable {
     }
   }
 }
+inheritMethods(IncomingMessage, Readable, _IncomingMessageMethods);
 
 // ---------------------------------------------------------------------------
 // OutgoingMessage: a case-insensitive header map with original names.
@@ -714,29 +727,31 @@ function closeBody(msg, error) {
   if (cb !== null) { msg[kPendingCb] = null; cb(); }
 }
 
-class OutgoingMessage extends Writable {
-  constructor() {
-    super({ autoDestroy: false, emitClose: true, decodeStrings: true });
-    this.sendDate = false;
-    this.chunkedEncoding = false;
-    this.shouldKeepAlive = true;
-    this.useChunkedEncodingByDefault = true;
-    this.strictContentLength = false;
-    this.maxRequestsOnConnectionReached = false;
-    this._last = false;
-    this._header = null;
-    this._headerSent = false;
-    this._hasBody = true;
-    this._trailer = '';
-    this.socket = null;
-    this[kOutHeaders] = null;
-    this[kChunks] = null;
-    this[kChunkBytes] = 0;
-    this[kCtl] = null;
-    this[kPendingCb] = null;
-    this[kStreaming] = false;
-    this[kEnding] = false;
-  }
+function OutgoingMessage() {
+  if (!(this instanceof OutgoingMessage)) return new OutgoingMessage();
+  Writable.call(this, { autoDestroy: false, emitClose: true, decodeStrings: true });
+  this.sendDate = false;
+  this.chunkedEncoding = false;
+  this.shouldKeepAlive = true;
+  this.useChunkedEncodingByDefault = true;
+  this.strictContentLength = false;
+  this.maxRequestsOnConnectionReached = false;
+  this._last = false;
+  this._header = null;
+  this._headerSent = false;
+  this._hasBody = true;
+  this._trailer = '';
+  this.socket = null;
+  this[kOutHeaders] = null;
+  this[kChunks] = null;
+  this[kChunkBytes] = 0;
+  this[kCtl] = null;
+  this[kPendingCb] = null;
+  this[kStreaming] = false;
+  this[kEnding] = false;
+}
+
+class _OutgoingMessageMethods {
 
   get connection() { return this.socket; }
   set connection(value) { this.socket = value; }
@@ -902,7 +917,7 @@ class OutgoingMessage extends Writable {
     if (!this._header && !this.writableEnded && !this.destroyed) {
       this._implicitHeader();
     }
-    return super.write(chunk, encoding, callback);
+    return Writable.prototype.write.call(this, chunk, encoding, callback);
   }
 
   end(chunk, encoding, callback) {
@@ -917,8 +932,8 @@ class OutgoingMessage extends Writable {
     }
     if (!this._header && !this.destroyed) this._implicitHeader();
     this[kEnding] = true;
-    if (chunk !== null && chunk !== undefined) super.end(chunk, encoding || undefined, callback);
-    else super.end(callback);
+    if (chunk !== null && chunk !== undefined) Writable.prototype.end.call(this, chunk, encoding || undefined, callback);
+    else Writable.prototype.end.call(this, callback);
     return this;
   }
 
@@ -961,6 +976,7 @@ class OutgoingMessage extends Writable {
   assignSocket(socket) { this.socket = socket; this.emit('socket', socket); }
   detachSocket() { this.socket = null; }
 }
+inheritMethods(OutgoingMessage, Writable, _OutgoingMessageMethods);
 
 // ---------------------------------------------------------------------------
 // ClientRequest.
@@ -1356,20 +1372,22 @@ function isNullBodyStatus(status) {
   return status === 101 || status === 103 || status === 204 || status === 205 || status === 304;
 }
 
-class ServerResponse extends OutgoingMessage {
-  constructor(req) {
-    super();
-    this.req = req;
-    this.statusCode = 200;
-    this.statusMessage = undefined;
-    this.sendDate = true;
-    this._sent100 = false;
-    this._expect_continue = false;
-    if (req && req.method === 'HEAD') this._hasBody = false;
-    if (req && req.socket) this.socket = req.socket;
-    this[kSink] = null;
-    this.on('finish', resOnFinish);
-  }
+function ServerResponse(req) {
+  if (!(this instanceof ServerResponse)) return new ServerResponse(req);
+  OutgoingMessage.call(this);
+  this.req = req;
+  this.statusCode = 200;
+  this.statusMessage = undefined;
+  this.sendDate = true;
+  this._sent100 = false;
+  this._expect_continue = false;
+  if (req && req.method === 'HEAD') this._hasBody = false;
+  if (req && req.socket) this.socket = req.socket;
+  this[kSink] = null;
+  this.on('finish', resOnFinish);
+}
+
+class _ServerResponseMethods {
 
   writeHead(statusCode, reason, obj) {
     if (this._header) throw ERR_HTTP_HEADERS_SENT('write');
@@ -1427,7 +1445,7 @@ class ServerResponse extends OutgoingMessage {
       if (!this._header) this._implicitHeader();
       this._startBodyStream();
     }
-    return super.write(chunk, encoding, callback);
+    return OutgoingMessage.prototype.write.call(this, chunk, encoding, callback);
   }
 
   // Resolves the pending handleFetch() with a streaming body.
@@ -1486,6 +1504,7 @@ class ServerResponse extends OutgoingMessage {
     cb(err);
   }
 }
+inheritMethods(ServerResponse, OutgoingMessage, _ServerResponseMethods);
 
 // ---------------------------------------------------------------------------
 // Server.

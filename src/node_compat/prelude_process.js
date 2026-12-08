@@ -676,10 +676,11 @@
   }
 
   const BUILTIN_NAMES = new Set([
-    'assert', 'assert/strict', 'async_hooks', 'buffer', 'console', 'constants', 'crypto',
+    'assert', 'assert/strict', 'async_hooks', 'buffer', 'child_process', 'console', 'constants', 'crypto',
     'diagnostics_channel', 'dns', 'dns/promises', 'events', 'fs', 'fs/promises',
-    'http', 'https', 'module', 'net', 'os', 'path', 'path/posix', 'path/win32',
-    'perf_hooks', 'process', 'punycode', 'querystring', 'stream', 'stream/consumers',
+    'http', 'http2', 'https', 'module', 'net', 'os', 'path', 'path/posix', 'path/win32',
+    'perf_hooks', 'process', 'punycode', 'querystring', 'readline', 'readline/promises',
+    'stream', 'stream/consumers',
     'stream/promises', 'stream/web', 'string_decoder', 'timers', 'timers/promises',
     'tls', 'tty', 'url', 'util', 'util/types', 'v8', 'worker_threads', 'zlib',
   ]);
@@ -881,4 +882,83 @@
   core.process = process;
   core.emitProcessExit = emitProcessExit;
   core.kProcessExit = kProcessExit;
+
+  // Node 22+ exposes a global WebSocket class (checked eagerly by SDKs like
+  // @supabase/supabase-js when process.versions.node >= 22).
+  if (typeof globalThis.WebSocket === 'undefined' && typeof EventTarget === 'function') {
+    class NodeWebSocket extends EventTarget {
+      constructor(url, protocols) {
+        super();
+        const parsed = new URL(String(url));
+        if (parsed.protocol === 'http:') parsed.protocol = 'ws:';
+        else if (parsed.protocol === 'https:') parsed.protocol = 'wss:';
+        if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
+          throw new SyntaxError(`The URL's scheme must be either 'ws' or 'wss'. '${parsed.protocol}' is not allowed.`);
+        }
+        this._url = parsed.href;
+        this._readyState = 0; // CONNECTING
+        this._bufferedAmount = 0;
+        this._extensions = '';
+        this._protocol = Array.isArray(protocols) ? (protocols[0] || '') : (typeof protocols === 'string' ? protocols : '');
+        this._binaryType = 'blob';
+        this.onopen = null;
+        this.onmessage = null;
+        this.onerror = null;
+        this.onclose = null;
+        nextTick(() => {
+          if (this._readyState !== 0) return;
+          this._readyState = 3; // CLOSED
+          const errEv = new Event('error');
+          if (typeof this.onerror === 'function') this.onerror(errEv);
+          this.dispatchEvent(errEv);
+          const closeEv = Object.assign(new Event('close'), {
+            code: 1006,
+            reason: 'WebSocket transport not configured',
+            wasClean: false,
+          });
+          if (typeof this.onclose === 'function') this.onclose(closeEv);
+          this.dispatchEvent(closeEv);
+        });
+      }
+      get url() { return this._url; }
+      get readyState() { return this._readyState; }
+      get bufferedAmount() { return this._bufferedAmount; }
+      get extensions() { return this._extensions; }
+      get protocol() { return this._protocol; }
+      get binaryType() { return this._binaryType; }
+      set binaryType(v) {
+        if (v === 'blob' || v === 'arraybuffer') this._binaryType = v;
+      }
+      send(_data) {
+        if (this._readyState === 0) {
+          throw new DOMException('WebSocket is still in CONNECTING state.', 'InvalidStateError');
+        }
+      }
+      close(code = 1000, reason = '') {
+        if (this._readyState >= 2) return;
+        this._readyState = 2;
+        nextTick(() => {
+          if (this._readyState === 3) return;
+          this._readyState = 3;
+          const closeEv = Object.assign(new Event('close'), {
+            code: Number(code) || 1000,
+            reason: String(reason || ''),
+            wasClean: true,
+          });
+          if (typeof this.onclose === 'function') this.onclose(closeEv);
+          this.dispatchEvent(closeEv);
+        });
+      }
+    }
+    NodeWebSocket.CONNECTING = NodeWebSocket.prototype.CONNECTING = 0;
+    NodeWebSocket.OPEN = NodeWebSocket.prototype.OPEN = 1;
+    NodeWebSocket.CLOSING = NodeWebSocket.prototype.CLOSING = 2;
+    NodeWebSocket.CLOSED = NodeWebSocket.prototype.CLOSED = 3;
+    Object.defineProperty(globalThis, 'WebSocket', {
+      value: NodeWebSocket,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+  }
 })();

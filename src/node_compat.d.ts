@@ -501,6 +501,32 @@ declare function clearImmediate(immediateId: NodeJS.Immediate | undefined): void
 
 declare const global: typeof globalThis;
 
+declare class WebSocket {
+  static readonly CONNECTING: 0;
+  static readonly OPEN: 1;
+  static readonly CLOSING: 2;
+  static readonly CLOSED: 3;
+  readonly CONNECTING: 0;
+  readonly OPEN: 1;
+  readonly CLOSING: 2;
+  readonly CLOSED: 3;
+  readonly url: string;
+  readonly readyState: number;
+  readonly bufferedAmount: number;
+  readonly extensions: string;
+  readonly protocol: string;
+  binaryType: "blob" | "arraybuffer";
+  onopen: ((event: unknown) => void) | null;
+  onmessage: ((event: { data: unknown }) => void) | null;
+  onerror: ((event: unknown) => void) | null;
+  onclose: ((event: { code: number; reason: string; wasClean: boolean }) => void) | null;
+  constructor(url: string | URL, protocols?: string | string[]);
+  send(data: string | ArrayBufferLike | ArrayBufferView): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: string, listener: (event: unknown) => void): void;
+  removeEventListener(type: string, listener: (event: unknown) => void): void;
+}
+
 // ---------------------------------------------------------------------------
 // node:buffer
 // ---------------------------------------------------------------------------
@@ -5722,4 +5748,186 @@ declare module "node:punycode" {
 declare module "punycode" {
   export * from "node:punycode";
   export { default } from "node:punycode";
+}
+
+declare module "node:child_process" {
+  import { EventEmitter } from "node:events";
+
+  export class ChildProcess extends EventEmitter {
+    readonly pid?: number | undefined;
+    readonly exitCode: number | null;
+    readonly killed: boolean;
+    kill(signal?: string | number): boolean;
+  }
+
+  export function spawn(command: string, args?: readonly string[], options?: Record<string, unknown>): ChildProcess;
+  export function spawnSync(command: string, args?: readonly string[], options?: Record<string, unknown>): Record<string, unknown>;
+  export function exec(command: string, options?: Record<string, unknown> | ((err: Error | null, stdout: string, stderr: string) => void), callback?: (err: Error | null, stdout: string, stderr: string) => void): ChildProcess;
+  export function execSync(command: string, options?: Record<string, unknown>): Buffer | string;
+  export function execFile(file: string, args?: readonly string[] | Record<string, unknown> | ((err: Error | null, stdout: string, stderr: string) => void), options?: Record<string, unknown> | ((err: Error | null, stdout: string, stderr: string) => void), callback?: (err: Error | null, stdout: string, stderr: string) => void): ChildProcess;
+  export function execFileSync(file: string, args?: readonly string[], options?: Record<string, unknown>): Buffer | string;
+  export function fork(modulePath: string, args?: readonly string[], options?: Record<string, unknown>): ChildProcess;
+
+  const childProcess: Omit<typeof import("node:child_process"), "default">;
+  export default childProcess;
+}
+
+declare module "child_process" {
+  export * from "node:child_process";
+  export { default } from "node:child_process";
+}
+
+declare module "node:http2" {
+  import { EventEmitter } from "node:events";
+  import { IncomingMessage, Server, ServerResponse } from "node:http";
+
+  export const sensitiveHeaders: unique symbol;
+  export const constants: Readonly<Record<string, number | string>>;
+
+  export interface Settings {
+    headerTableSize?: number | undefined;
+    enablePush?: boolean | undefined;
+    initialWindowSize?: number | undefined;
+    maxFrameSize?: number | undefined;
+    maxConcurrentStreams?: number | undefined;
+    maxHeaderSize?: number | undefined;
+    maxHeaderListSize?: number | undefined;
+    enableConnectProtocol?: boolean | undefined;
+  }
+
+  export function getDefaultSettings(): Settings;
+  export function getPackedSettings(settings?: Settings): Buffer;
+  export function getUnpackedSettings(buf: NodeJS.ArrayBufferView): Settings;
+
+  export class Http2ServerRequest extends IncomingMessage {}
+  export class Http2ServerResponse extends ServerResponse {}
+
+  export interface ClientHttp2Session extends EventEmitter {
+    readonly closed: boolean;
+    readonly destroyed: boolean;
+    close(callback?: () => void): void;
+    destroy(error?: Error, code?: number): void;
+    setTimeout(msecs: number, callback?: () => void): this;
+    ref(): this;
+    unref(): this;
+    request(headers?: Record<string, unknown>, options?: Record<string, unknown>): unknown;
+  }
+
+  export function createServer(onRequestHandler?: (req: IncomingMessage, res: ServerResponse) => void): Server;
+  export function createServer(options: Record<string, unknown>, onRequestHandler?: (req: IncomingMessage, res: ServerResponse) => void): Server;
+  export function createSecureServer(onRequestHandler?: (req: IncomingMessage, res: ServerResponse) => void): Server;
+  export function createSecureServer(options: Record<string, unknown>, onRequestHandler?: (req: IncomingMessage, res: ServerResponse) => void): Server;
+  export function connect(authority: string | URL, options?: Record<string, unknown>, listener?: (session: ClientHttp2Session) => void): ClientHttp2Session;
+  export function performServerHandshake(socket: unknown, options?: Record<string, unknown>): unknown;
+
+  const http2: Omit<typeof import("node:http2"), "default">;
+  export default http2;
+}
+
+declare module "http2" {
+  export * from "node:http2";
+  export { default } from "node:http2";
+}
+
+declare module "node:readline" {
+  import { EventEmitter } from "node:events";
+
+  export interface ReadLineOptions {
+    input: NodeJS.ReadableStream;
+    output?: NodeJS.WritableStream | undefined;
+    completer?: ((line: string) => [string[], string]) | undefined;
+    terminal?: boolean | undefined;
+    prompt?: string | undefined;
+    crlfDelay?: number | undefined;
+    signal?: NodeJS.AbortSignalLike | undefined;
+  }
+
+  export class Interface extends EventEmitter {
+    readonly line: string;
+    readonly cursor: number;
+    readonly terminal: boolean;
+    readonly closed: boolean;
+    setPrompt(prompt: string): void;
+    getPrompt(): string;
+    prompt(preserveCursor?: boolean): void;
+    question(query: string, callback: (answer: string) => void): void;
+    question(query: string, options: { signal?: NodeJS.AbortSignalLike | undefined }, callback: (answer: string) => void): void;
+    pause(): this;
+    resume(): this;
+    write(data: string | null | undefined, key?: Record<string, unknown>): void;
+    close(): void;
+    [Symbol.asyncIterator](): AsyncIterableIterator<string>;
+  }
+
+  export class Readline {
+    constructor(stream: NodeJS.WritableStream);
+    clearLine(dir: -1 | 0 | 1): this;
+    clearScreenDown(): this;
+    cursorTo(x: number, y?: number): this;
+    moveCursor(dx: number, dy: number): this;
+    rollback(): this;
+    commit(): Promise<void>;
+  }
+
+  export function createInterface(
+    input: NodeJS.ReadableStream,
+    output?: NodeJS.WritableStream,
+    completer?: (line: string) => [string[], string],
+    terminal?: boolean,
+  ): Interface;
+  export function createInterface(options: ReadLineOptions): Interface;
+  export function clearLine(stream: NodeJS.WritableStream, dir: -1 | 0 | 1, callback?: () => void): boolean;
+  export function clearScreenDown(stream: NodeJS.WritableStream, callback?: () => void): boolean;
+  export function cursorTo(stream: NodeJS.WritableStream, x: number, y?: number | (() => void), callback?: () => void): boolean;
+  export function moveCursor(stream: NodeJS.WritableStream, dx: number, dy: number, callback?: () => void): boolean;
+  export function emitKeypressEvents(stream: NodeJS.ReadableStream, readlineInterface?: Interface): void;
+
+  export const promises: typeof import("node:readline/promises");
+
+  const readline: Omit<typeof import("node:readline"), "default">;
+  export default readline;
+}
+
+declare module "readline" {
+  export * from "node:readline";
+  export { default } from "node:readline";
+}
+
+declare module "node:readline/promises" {
+  import { EventEmitter } from "node:events";
+  import { ReadLineOptions, Readline } from "node:readline";
+
+  export { Readline };
+
+  export class Interface extends EventEmitter {
+    readonly line: string;
+    readonly cursor: number;
+    readonly terminal: boolean;
+    readonly closed: boolean;
+    setPrompt(prompt: string): void;
+    getPrompt(): string;
+    prompt(preserveCursor?: boolean): void;
+    question(query: string, options?: { signal?: NodeJS.AbortSignalLike | undefined }): Promise<string>;
+    pause(): this;
+    resume(): this;
+    write(data: string | null | undefined, key?: Record<string, unknown>): void;
+    close(): void;
+    [Symbol.asyncIterator](): AsyncIterableIterator<string>;
+  }
+
+  export function createInterface(
+    input: NodeJS.ReadableStream,
+    output?: NodeJS.WritableStream,
+    completer?: (line: string) => [string[], string],
+    terminal?: boolean,
+  ): Interface;
+  export function createInterface(options: ReadLineOptions): Interface;
+
+  const readlinePromises: Omit<typeof import("node:readline/promises"), "default">;
+  export default readlinePromises;
+}
+
+declare module "readline/promises" {
+  export * from "node:readline/promises";
+  export { default } from "node:readline/promises";
 }

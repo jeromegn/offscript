@@ -6,6 +6,7 @@ import assertMod from 'node:assert';
 import assertStrictMod from 'node:assert/strict';
 import asyncHooksMod from 'node:async_hooks';
 import bufferMod from 'node:buffer';
+import childProcessMod from 'node:child_process';
 import consoleMod from 'node:console';
 import constantsMod from 'node:constants';
 import cryptoMod from 'node:crypto';
@@ -16,6 +17,7 @@ import eventsMod from 'node:events';
 import fsMod from 'node:fs';
 import fsPromisesMod from 'node:fs/promises';
 import httpMod from 'node:http';
+import http2Mod from 'node:http2';
 import httpsMod from 'node:https';
 import netMod from 'node:net';
 import osMod from 'node:os';
@@ -26,6 +28,8 @@ import perfHooksMod from 'node:perf_hooks';
 import processMod from 'node:process';
 import punycodeMod from 'node:punycode';
 import querystringMod from 'node:querystring';
+import readlineMod from 'node:readline';
+import readlinePromisesMod from 'node:readline/promises';
 import streamMod from 'node:stream';
 import streamConsumersMod from 'node:stream/consumers';
 import streamPromisesMod from 'node:stream/promises';
@@ -47,6 +51,7 @@ const BUILTIN_MAP = new Map([
   ['assert/strict', assertStrictMod],
   ['async_hooks', asyncHooksMod],
   ['buffer', bufferMod],
+  ['child_process', childProcessMod],
   ['console', consoleMod],
   ['constants', constantsMod],
   ['crypto', cryptoMod],
@@ -57,6 +62,7 @@ const BUILTIN_MAP = new Map([
   ['fs', fsMod],
   ['fs/promises', fsPromisesMod],
   ['http', httpMod],
+  ['http2', http2Mod],
   ['https', httpsMod],
   ['net', netMod],
   ['os', osMod],
@@ -67,6 +73,8 @@ const BUILTIN_MAP = new Map([
   ['process', processMod],
   ['punycode', punycodeMod],
   ['querystring', querystringMod],
+  ['readline', readlineMod],
+  ['readline/promises', readlinePromisesMod],
   ['stream', streamMod],
   ['stream/consumers', streamConsumersMod],
   ['stream/promises', streamPromisesMod],

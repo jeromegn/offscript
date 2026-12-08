@@ -100,6 +100,10 @@ const BUILTINS: &[(&str, &str, &str)] = &[
     ("worker_threads", "node:worker_threads", include_str!("node_compat/mod_worker_threads.js")),
     ("v8", "node:v8", include_str!("node_compat/mod_v8.js")),
     ("punycode", "node:punycode", include_str!("node_compat/mod_punycode.js")),
+    ("child_process", "node:child_process", include_str!("node_compat/mod_child_process.js")),
+    ("http2", "node:http2", include_str!("node_compat/mod_http2.js")),
+    ("readline", "node:readline", include_str!("node_compat/mod_readline.js")),
+    ("readline/promises", "node:readline/promises", include_str!("node_compat/mod_readline_promises.js")),
 ];
 
 /// The canonical `node:` key and ES module source of a built-in module named
