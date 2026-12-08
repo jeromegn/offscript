@@ -115,6 +115,9 @@ pub(crate) const OP_PRIVATE_ENCRYPT: i32 = 34;
 pub(crate) const OP_PUBLIC_DECRYPT: i32 = 35;
 /// `m` = cipher name → JSON `{name, blockSize, ivLength, keyLength, mode}` or null.
 pub(crate) const OP_CIPHER_INFO: i32 = 36;
+/// `m` = `[algorithm, parallelism, tagLength, memory, passes, nonceLen, secretLen]`,
+/// `a` = message, `b` = nonce ‖ secret ‖ associatedData → derived tag bytes.
+pub(crate) const OP_ARGON2: i32 = 37;
 
 #[cfg(feature = "web-crypto")]
 pub(crate) use enabled::CryptoState;
@@ -672,6 +675,43 @@ mod enabled {
                 let (salt, info) = rest.split_at(salt_len);
                 charge_output(caller, keylen)?;
                 Ok(Out::Secret(nc::hkdf(&digest, &ikm, salt, info, keylen)?))
+            }
+            OP_ARGON2 => {
+                let (algorithm, parallelism, tag_len, memory, passes, nonce_len, secret_len): (
+                    String,
+                    u32,
+                    usize,
+                    u32,
+                    u32,
+                    usize,
+                    usize,
+                ) = json(meta)?;
+                let (message, rest) = (copy(caller, a)?, copy(caller, b)?);
+                let ad_start = nonce_len
+                    .checked_add(secret_len)
+                    .filter(|&n| n <= rest.len())
+                    .ok_or_else(bad_request)?;
+                let nonce = &rest[..nonce_len];
+                let secret = &rest[nonce_len..ad_start];
+                let ad = &rest[ad_start..];
+                charge_output(caller, tag_len)?;
+                if memory <= nc::ARGON2_MAX_MEMORY_KIB && passes > 0 && passes <= nc::ARGON2_MAX_PASSES {
+                    let work = (memory as usize)
+                        .saturating_mul(1024)
+                        .saturating_mul((passes as usize).min(16));
+                    caller.data_mut().runtime_charge(work)?;
+                }
+                Ok(Out::Secret(nc::argon2(
+                    &algorithm,
+                    &message,
+                    nonce,
+                    parallelism,
+                    tag_len,
+                    memory,
+                    passes,
+                    secret,
+                    ad,
+                )?))
             }
             OP_CIPHER_CREATE => {
                 let (alg, encrypt, tag_len): (String, bool, Option<usize>) = json(meta)?;

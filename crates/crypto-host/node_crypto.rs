@@ -501,9 +501,14 @@ struct Blake2b {
 
 impl Blake2b {
     fn new() -> Self {
+        Self::new_with_len(64)
+    }
+
+    fn new_with_len(out_len: usize) -> Self {
+        debug_assert!((1..=64).contains(&out_len));
         let mut h = BLAKE2B_IV;
-        // Parameter block: digest length 64, key length 0, fanout 1, depth 1.
-        h[0] ^= 0x0101_0040;
+        // Parameter block: digest length `out_len`, key length 0, fanout 1, depth 1.
+        h[0] ^= 0x0101_0000 | (out_len as u64);
         Self {
             h,
             buf: [0; 128],
@@ -541,9 +546,13 @@ impl Blake2b {
         self.t += self.buf_len as u128;
         self.buf[self.buf_len..].fill(0);
         blake2b_compress(&mut self.h, &self.buf, self.t, true);
-        for (o, w) in out.chunks_exact_mut(8).zip(self.h) {
+        let mut full = [0u8; 64];
+        for (o, w) in full.chunks_exact_mut(8).zip(self.h) {
             o.copy_from_slice(&w.to_le_bytes());
         }
+        let n = out.len().min(64);
+        out[..n].copy_from_slice(&full[..n]);
+        full.zeroize();
     }
 }
 
@@ -1194,6 +1203,343 @@ pub fn scrypt(
     if keylen > 0 {
         pbkdf2::pbkdf2_hmac::<sha2::Sha256>(password, &b, 1, &mut out);
     }
+    Ok(out)
+}
+
+/// Hard ceiling on Argon2 memory in KiB (256 MiB, matching scrypt's ceiling).
+pub const ARGON2_MAX_MEMORY_KIB: u32 = 256 * 1024;
+/// Hard ceiling on Argon2 passes.
+pub const ARGON2_MAX_PASSES: u32 = 1024;
+/// Hard ceiling on Argon2 parallelism lanes.
+pub const ARGON2_MAX_PARALLELISM: u32 = 64;
+
+#[inline]
+fn argon2_gb(a: &mut u64, b: &mut u64, c: &mut u64, d: &mut u64) {
+    let mul = |x: u64, y: u64| 2u64.wrapping_mul((x as u32 as u64).wrapping_mul(y as u32 as u64));
+    *a = a.wrapping_add(*b).wrapping_add(mul(*a, *b));
+    *d = (*d ^ *a).rotate_right(32);
+    *c = c.wrapping_add(*d).wrapping_add(mul(*c, *d));
+    *b = (*b ^ *c).rotate_right(24);
+    *a = a.wrapping_add(*b).wrapping_add(mul(*a, *b));
+    *d = (*d ^ *a).rotate_right(16);
+    *c = c.wrapping_add(*d).wrapping_add(mul(*c, *d));
+    *b = (*b ^ *c).rotate_right(63);
+}
+
+#[inline]
+fn argon2_p(v: &mut [u64; 16]) {
+    macro_rules! g {
+        ($a:expr, $b:expr, $c:expr, $d:expr) => {{
+            let (mut a, mut b, mut c, mut d) = (v[$a], v[$b], v[$c], v[$d]);
+            argon2_gb(&mut a, &mut b, &mut c, &mut d);
+            v[$a] = a;
+            v[$b] = b;
+            v[$c] = c;
+            v[$d] = d;
+        }};
+    }
+    g!(0, 4, 8, 12);
+    g!(1, 5, 9, 13);
+    g!(2, 6, 10, 14);
+    g!(3, 7, 11, 15);
+    g!(0, 5, 10, 15);
+    g!(1, 6, 11, 12);
+    g!(2, 7, 8, 13);
+    g!(3, 4, 9, 14);
+}
+
+fn argon2_compress(x: &[u64; 128], y: &[u64; 128], out: &mut [u64; 128], xor_dest: bool) {
+    let mut r = [0u64; 128];
+    for i in 0..128 {
+        r[i] = x[i] ^ y[i];
+    }
+    let mut z = r;
+    // Row-wise P across 8 rows of 16 u64s.
+    for row in 0..8 {
+        let base = row * 16;
+        let mut s = [0u64; 16];
+        s.copy_from_slice(&z[base..base + 16]);
+        argon2_p(&mut s);
+        z[base..base + 16].copy_from_slice(&s);
+    }
+    // Column-wise P across 8 columns of 16 u64s (pairs of adjacent words per row).
+    for col in 0..8 {
+        let mut s = [0u64; 16];
+        for row in 0..8 {
+            let idx = row * 16 + col * 2;
+            s[row * 2] = z[idx];
+            s[row * 2 + 1] = z[idx + 1];
+        }
+        argon2_p(&mut s);
+        for row in 0..8 {
+            let idx = row * 16 + col * 2;
+            z[idx] = s[row * 2];
+            z[idx + 1] = s[row * 2 + 1];
+        }
+    }
+    if xor_dest {
+        for i in 0..128 {
+            out[i] ^= z[i] ^ r[i];
+        }
+    } else {
+        for i in 0..128 {
+            out[i] = z[i] ^ r[i];
+        }
+    }
+    r.zeroize();
+    z.zeroize();
+}
+
+/// RFC 9106 variable-length hash `H'(input, out.len())`.
+fn argon2_h_prime(chunks: &[&[u8]], out: &mut [u8]) {
+    let tau = out.len();
+    if tau <= 64 {
+        let mut b = Blake2b::new_with_len(tau);
+        b.update(&(tau as u32).to_le_bytes());
+        for c in chunks {
+            b.update(c);
+        }
+        b.finalize_into(out);
+        return;
+    }
+    let r = tau.div_ceil(32) - 2;
+    let mut v = Zeroizing::new([0u8; 64]);
+    let mut b = Blake2b::new_with_len(64);
+    b.update(&(tau as u32).to_le_bytes());
+    for c in chunks {
+        b.update(c);
+    }
+    b.finalize_into(&mut v[..]);
+    out[..32].copy_from_slice(&v[..32]);
+    let mut pos = 32;
+    for _ in 2..=r {
+        let mut next = Zeroizing::new([0u8; 64]);
+        let mut h = Blake2b::new_with_len(64);
+        h.update(&v[..]);
+        h.finalize_into(&mut next[..]);
+        out[pos..pos + 32].copy_from_slice(&next[..32]);
+        pos += 32;
+        v = next;
+    }
+    let rem = tau - pos;
+    let mut h = Blake2b::new_with_len(rem);
+    h.update(&v[..]);
+    h.finalize_into(&mut out[pos..]);
+}
+
+/// RFC 9106 Argon2 (`argon2d`, `argon2i`, `argon2id`, version 0x13).
+#[allow(clippy::too_many_arguments)]
+pub fn argon2(
+    algorithm: &str,
+    message: &[u8],
+    nonce: &[u8],
+    parallelism: u32,
+    tag_length: usize,
+    memory_kib: u32,
+    passes: u32,
+    secret: &[u8],
+    associated_data: &[u8],
+) -> Result<Vec<u8>> {
+    let alg_type: u32 = match algorithm {
+        "argon2d" => 0,
+        "argon2i" => 1,
+        "argon2id" => 2,
+        _ => {
+            return err(
+                codes::INVALID_ARG_VALUE,
+                format!("Unsupported argon2 algorithm: {algorithm}"),
+            );
+        }
+    };
+    if tag_length < 4 || tag_length > MAX_OUTPUT_BYTES {
+        return err(
+            codes::OUT_OF_RANGE,
+            format!("The value of \"tagLength\" is out of range. It must be >= 4 && <= {MAX_OUTPUT_BYTES}. Received {tag_length}"),
+        );
+    }
+    if parallelism == 0 || parallelism > ARGON2_MAX_PARALLELISM {
+        return err(
+            codes::OUT_OF_RANGE,
+            format!("The value of \"parallelism\" is out of range. It must be >= 1 && <= {ARGON2_MAX_PARALLELISM}. Received {parallelism}"),
+        );
+    }
+    if passes == 0 || passes > ARGON2_MAX_PASSES {
+        return err(
+            codes::OUT_OF_RANGE,
+            format!("The value of \"passes\" is out of range. It must be >= 1 && <= {ARGON2_MAX_PASSES}. Received {passes}"),
+        );
+    }
+    if nonce.len() < 8 {
+        return err(
+            codes::OUT_OF_RANGE,
+            format!("The value of \"nonce\" byte length must be >= 8. Received {}", nonce.len()),
+        );
+    }
+    let min_mem = parallelism.saturating_mul(8);
+    if memory_kib < min_mem || memory_kib > ARGON2_MAX_MEMORY_KIB {
+        return err(
+            codes::OUT_OF_RANGE,
+            format!("The value of \"memory\" is out of range. It must be >= {min_mem} && <= {ARGON2_MAX_MEMORY_KIB}. Received {memory_kib}"),
+        );
+    }
+
+    let p = parallelism as usize;
+    let t = passes as usize;
+    let m_prime = 4 * p * ((memory_kib as usize) / (4 * p));
+    let q = m_prime / p;
+    let segment_len = q / 4;
+
+    // H_0 = BLAKE2b-512(...)
+    let mut h0 = Zeroizing::new([0u8; 64]);
+    {
+        let mut b = Blake2b::new_with_len(64);
+        b.update(&parallelism.to_le_bytes());
+        b.update(&(tag_length as u32).to_le_bytes());
+        b.update(&memory_kib.to_le_bytes());
+        b.update(&passes.to_le_bytes());
+        b.update(&0x13u32.to_le_bytes());
+        b.update(&alg_type.to_le_bytes());
+        b.update(&(message.len() as u32).to_le_bytes());
+        b.update(message);
+        b.update(&(nonce.len() as u32).to_le_bytes());
+        b.update(nonce);
+        b.update(&(secret.len() as u32).to_le_bytes());
+        b.update(secret);
+        b.update(&(associated_data.len() as u32).to_le_bytes());
+        b.update(associated_data);
+        b.finalize_into(&mut h0[..]);
+    }
+
+    // Allocate memory matrix: m_prime blocks of 128 u64s (1024 bytes each).
+    let mut blocks: Vec<[u64; 128]> = Vec::new();
+    blocks
+        .try_reserve_exact(m_prime)
+        .map_err(|_| CryptoError::new(codes::OPERATION_FAILED, "Argon2 memory allocation failed"))?;
+    blocks.resize(m_prime, [0u64; 128]);
+
+    let mut block_bytes = Zeroizing::new([0u8; 1024]);
+    for lane in 0..p {
+        for j in 0..2u32 {
+            let j_le = j.to_le_bytes();
+            let lane_le = (lane as u32).to_le_bytes();
+            argon2_h_prime(&[&h0[..], &j_le, &lane_le], &mut block_bytes[..]);
+            let dst = &mut blocks[lane * q + (j as usize)];
+            for (w, c) in dst.iter_mut().zip(block_bytes.chunks_exact(8)) {
+                *w = u64::from_le_bytes(c.try_into().unwrap());
+            }
+        }
+    }
+
+    let zero_block = [0u64; 128];
+    let mut addr_input = [0u64; 128];
+    let mut addr_tmp = [0u64; 128];
+    let mut addr_block = [0u64; 128];
+
+    for pass in 0..t {
+        for slice in 0..4usize {
+            let data_independent = alg_type == 1 || (alg_type == 2 && pass == 0 && slice < 2);
+            for lane in 0..p {
+                let start_index = if pass == 0 && slice == 0 { 2 } else { 0 };
+                let mut addr_counter: u64 = 0;
+                if data_independent {
+                    addr_input.fill(0);
+                    addr_input[0] = pass as u64;
+                    addr_input[1] = lane as u64;
+                    addr_input[2] = slice as u64;
+                    addr_input[3] = m_prime as u64;
+                    addr_input[4] = t as u64;
+                    addr_input[5] = alg_type as u64;
+                    // For pass 0 slice 0, indices 0 and 1 are skipped so pre-generate counter=1.
+                    if start_index > 0 {
+                        addr_counter = 1;
+                        addr_input[6] = addr_counter;
+                        argon2_compress(&zero_block, &addr_input, &mut addr_tmp, false);
+                        argon2_compress(&zero_block, &addr_tmp, &mut addr_block, false);
+                    }
+                }
+                for index in start_index..segment_len {
+                    let cur_col = slice * segment_len + index;
+                    let prev_col = if cur_col == 0 { q - 1 } else { cur_col - 1 };
+                    let prev_idx = lane * q + prev_col;
+
+                    let j_word = if data_independent {
+                        let slot = index % 128;
+                        if slot == 0 {
+                            addr_counter += 1;
+                            addr_input[6] = addr_counter;
+                            argon2_compress(&zero_block, &addr_input, &mut addr_tmp, false);
+                            argon2_compress(&zero_block, &addr_tmp, &mut addr_block, false);
+                        }
+                        addr_block[slot]
+                    } else {
+                        blocks[prev_idx][0]
+                    };
+
+                    let j1 = j_word & 0xFFFF_FFFF;
+                    let j2 = j_word >> 32;
+                    let ref_lane = if pass == 0 && slice == 0 {
+                        lane
+                    } else {
+                        (j2 as usize) % p
+                    };
+
+                    let w = if pass == 0 {
+                        if slice == 0 {
+                            index - 1
+                        } else if ref_lane == lane {
+                            slice * segment_len + index - 1
+                        } else {
+                            slice * segment_len - usize::from(index == 0)
+                        }
+                    } else if ref_lane == lane {
+                        q - segment_len + index - 1
+                    } else {
+                        q - segment_len - usize::from(index == 0)
+                    };
+
+                    let x = (j1 * j1) >> 32;
+                    let y = ((w as u64) * x) >> 32;
+                    let rel_pos = w - 1 - (y as usize);
+                    let start_pos = if pass == 0 || slice == 3 {
+                        0
+                    } else {
+                        (slice + 1) * segment_len
+                    };
+                    let ref_col = (start_pos + rel_pos) % q;
+                    let ref_idx = ref_lane * q + ref_col;
+                    let cur_idx = lane * q + cur_col;
+
+                    let prev_copy = blocks[prev_idx];
+                    let ref_copy = blocks[ref_idx];
+                    argon2_compress(&prev_copy, &ref_copy, &mut blocks[cur_idx], pass > 0);
+                }
+            }
+        }
+    }
+
+    // Final block C = XOR of last column across all lanes.
+    let mut final_block = [0u64; 128];
+    for lane in 0..p {
+        let last = &blocks[lane * q + (q - 1)];
+        for i in 0..128 {
+            final_block[i] ^= last[i];
+        }
+    }
+    for (c, w) in block_bytes.chunks_exact_mut(8).zip(final_block.iter()) {
+        c.copy_from_slice(&w.to_le_bytes());
+    }
+
+    // Zeroize memory matrix & temporaries before returning tag.
+    for blk in &mut blocks {
+        blk.zeroize();
+    }
+    final_block.zeroize();
+    addr_input.zeroize();
+    addr_tmp.zeroize();
+    addr_block.zeroize();
+
+    let mut out = vec![0u8; tag_length];
+    argon2_h_prime(&[&block_bytes[..]], &mut out);
     Ok(out)
 }
 
@@ -6043,5 +6389,58 @@ MCowBQYDK2VuAyEAtd7FRlK5Tcgbl3tinbc77yb9S+yCMPE4G/uxrqgfA3s=\n\
             "comment\n-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n-----END EC PARAMETERS-----\n{EC_P256_SEC1_PEM}"
         );
         assert!(private_pem(&with_params).equals(&private_pem(EC_P256_SEC1_PEM)));
+    }
+
+    #[test]
+    fn argon2_rfc9106_vectors_and_limits() {
+        // Basic vectors matching Node 24.22.2 crypto.argon2Sync
+        assert_eq!(
+            argon2("argon2d", b"password", b"somesalt", 1, 32, 64, 2, b"", b"").unwrap(),
+            hex("f920d95538648465abeeba6ae06ea532ed26df314aff60150237d8fe116f62cd")
+        );
+        assert_eq!(
+            argon2("argon2i", b"password", b"somesalt", 1, 32, 64, 2, b"", b"").unwrap(),
+            hex("989da65458e8be1440ae555d0b3c8ac3a6584e0d2290b9dcc915a68a71e41c1e")
+        );
+        assert_eq!(
+            argon2("argon2id", b"password", b"somesalt", 1, 32, 64, 2, b"", b"").unwrap(),
+            hex("16a1a498734609dd01456da406de9f3d9da93e6c86c300a12fc1465214ce4922")
+        );
+
+        // RFC 9106 Section 5 official test vectors (p=4, m=32, t=3, secret, associatedData)
+        let msg = [0x01u8; 32];
+        let nonce = [0x02u8; 16];
+        let secret = [0x03u8; 8];
+        let ad = [0x04u8; 12];
+        assert_eq!(
+            argon2("argon2d", &msg, &nonce, 4, 32, 32, 3, &secret, &ad).unwrap(),
+            hex("512b391b6f1162975371d30919734294f868e3be3984f3c1a13a4db9fabe4acb")
+        );
+        assert_eq!(
+            argon2("argon2i", &msg, &nonce, 4, 32, 32, 3, &secret, &ad).unwrap(),
+            hex("c814d9d1dc7f37aa13f0d77f2494bda1c8de6b016dd388d29952a4c4672b6ce8")
+        );
+        assert_eq!(
+            argon2("argon2id", &msg, &nonce, 4, 32, 32, 3, &secret, &ad).unwrap(),
+            hex("0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659")
+        );
+
+        // Bounds checks
+        assert_eq!(
+            argon2("argon2x", b"pw", b"12345678", 1, 32, 64, 1, b"", b"").unwrap_err().code,
+            codes::INVALID_ARG_VALUE
+        );
+        assert_eq!(
+            argon2("argon2id", b"pw", b"short", 1, 32, 64, 1, b"", b"").unwrap_err().code,
+            codes::OUT_OF_RANGE
+        );
+        assert_eq!(
+            argon2("argon2id", b"pw", b"12345678", 1, 32, 4, 1, b"", b"").unwrap_err().code,
+            codes::OUT_OF_RANGE
+        );
+        assert_eq!(
+            argon2("argon2id", b"pw", b"12345678", 1, 32, ARGON2_MAX_MEMORY_KIB + 1, 1, b"", b"").unwrap_err().code,
+            codes::OUT_OF_RANGE
+        );
     }
 }

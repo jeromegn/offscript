@@ -50,7 +50,8 @@ const OP_HASH_CREATE = 1, OP_HASH_UPDATE = 2, OP_HASH_DIGEST = 3, OP_HASH_COPY =
   OP_CIPHER_GET_AUTH_TAG = 19, OP_CIPHER_SET_AUTO_PADDING = 20, OP_KEY_SECRET = 21, OP_KEY_PUBLIC = 22,
   OP_KEY_PRIVATE = 23, OP_KEY_INFO = 24, OP_KEY_EXPORT = 25, OP_KEY_GENERATE_PAIR = 26, OP_SIGN = 27,
   OP_VERIFY = 28, OP_DIFFIE_HELLMAN = 29, OP_LIST = 30, OP_RELEASE = 31, OP_PUBLIC_ENCRYPT = 32,
-  OP_PRIVATE_DECRYPT = 33, OP_PRIVATE_ENCRYPT = 34, OP_PUBLIC_DECRYPT = 35, OP_CIPHER_INFO = 36;
+  OP_PRIVATE_DECRYPT = 33, OP_PRIVATE_ENCRYPT = 34, OP_PUBLIC_DECRYPT = 35, OP_CIPHER_INFO = 36,
+  OP_ARGON2 = 37;
 
 // Largest output of one host call (node_crypto.rs MAX_OUTPUT_BYTES).
 const kHostMaxOutput = 64 * 1024 * 1024;
@@ -2179,10 +2180,53 @@ function createMac() { throw cryptoNotImpl('createMac'); }
 function encapsulate() { throw cryptoNotImpl('encapsulate'); }
 function decapsulate() { throw cryptoNotImpl('decapsulate'); }
 function parsePKCS12() { throw cryptoNotImpl('parsePKCS12'); }
-function argon2Sync() { throw cryptoNotImpl('argon2Sync'); }
-function argon2(_algorithm, _params, callback) {
-  if (typeof callback === 'function') { nextTick(callback, cryptoNotImpl('argon2')); return; }
-  throw cryptoNotImpl('argon2');
+function argon2Job(algorithm, parameters) {
+  if (typeof algorithm !== 'string') {
+    throw ERR_INVALID_ARG_TYPE('algorithm', 'string', algorithm);
+  }
+  if (algorithm !== 'argon2d' && algorithm !== 'argon2i' && algorithm !== 'argon2id') {
+    throw ERR_INVALID_ARG_VALUE('algorithm', algorithm, 'must be argon2d, argon2i, or argon2id');
+  }
+  if (parameters === null || typeof parameters !== 'object') {
+    throw ERR_INVALID_ARG_TYPE('parameters', 'Object', parameters);
+  }
+  const message = byteSource(parameters.message, 'parameters.message');
+  const nonce = byteSource(parameters.nonce, 'parameters.nonce');
+  const parallelism = parameters.parallelism;
+  const tagLength = parameters.tagLength;
+  const memory = parameters.memory;
+  const passes = parameters.passes;
+  validateInteger(parallelism, 'parameters.parallelism', 1, 64);
+  validateInteger(tagLength, 'parameters.tagLength', 4, kHostMaxOutput);
+  validateInteger(memory, 'parameters.memory', parallelism * 8, 256 * 1024);
+  validateInteger(passes, 'parameters.passes', 1, 1024);
+  if (nonce.byteLength < 8) {
+    throw ERR_OUT_OF_RANGE('parameters.nonce', '>= 8', nonce.byteLength);
+  }
+  const secret = parameters.secret !== undefined ? byteSource(parameters.secret, 'parameters.secret') : new U8(0);
+  const ad = parameters.associatedData !== undefined ? byteSource(parameters.associatedData, 'parameters.associatedData') : new U8(0);
+  let rest;
+  if (secret.byteLength === 0 && ad.byteLength === 0) {
+    rest = nonce;
+  } else {
+    rest = Buffer.concat([nonce, secret, ad]);
+  }
+  return [
+    jsonMeta([algorithm, parallelism, tagLength, memory, passes, nonce.byteLength, secret.byteLength]),
+    orNull(message),
+    orNull(rest),
+  ];
+}
+
+function argon2Sync(algorithm, parameters) {
+  const job = argon2Job(algorithm, parameters);
+  return wrap(call(OP_ARGON2, null, job[0], job[1], job[2]));
+}
+
+function argon2(algorithm, parameters, callback) {
+  validateFunction(callback, 'callback');
+  const job = argon2Job(algorithm, parameters);
+  runJob(OP_ARGON2, job, callback, wrap);
 }
 
 const cryptoObj = {

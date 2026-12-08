@@ -391,9 +391,9 @@ pub(crate) fn realm_id_from_globals(
 pub use crate::host_fetch::{FetchId, FetchRequest, FetchPriority, FetchHead, FetchKind, FetchEvent, FetchReply,
     deliver_fetch, retire_fetches, pull_fetch_upload, FetchUpload};
 pub use crate::node_compat::{
-    DnsRecord, FsDirEntry, FsError, FsMetadata, TcpConnectRequest, TcpId, deliver_tcp_connected,
-    deliver_tcp_data, deliver_tcp_eof, deliver_tcp_error, deliver_tcp_tls_upgraded,
-    retire_tcp_sockets,
+    DnsRecord, FsDirEntry, FsError, FsMetadata, SqliteStorage, TcpConnectRequest, TcpId,
+    deliver_tcp_connected, deliver_tcp_data, deliver_tcp_eof, deliver_tcp_error,
+    deliver_tcp_tls_upgraded, retire_tcp_sockets,
 };
 
 /// Body compilation policy for a linked ES module. The wrapper stays native.
@@ -483,6 +483,23 @@ pub trait Host: 'static {
     fn fs_rm(&mut self, _realm: RealmId, _path: &str, _recursive: bool, _force: bool) -> Result<(), FsError> { Err(FsError::eacces(_path)) }
     fn fs_rename(&mut self, _realm: RealmId, _from: &str, _to: &str) -> Result<(), FsError> { Err(FsError::eacces(_from)) }
     fn fs_realpath(&mut self, _realm: RealmId, _path: &str) -> Result<String, FsError> { Err(FsError::eacces(_path)) }
+
+    /// Optional random-access / page-level storage backend for `node:sqlite`.
+    ///
+    /// Returning `None` (the default) makes `node:sqlite` transparently
+    /// piggyback on [`Host::fs_read_file`] / [`Host::fs_write_file`] (inheriting
+    /// the host's deny-by-default virtual FS policy) without ever touching host
+    /// OS disks. Returning `Some(...)` binds SQLite's custom in-process VFS
+    /// directly to the returned [`SqliteStorage`] (e.g. an object-storage
+    /// backend with a local page cache).
+    fn sqlite_open(
+        &mut self,
+        _realm: RealmId,
+        _path: &str,
+        _read_only: bool,
+    ) -> Option<Result<Box<dyn SqliteStorage>, FsError>> {
+        None
+    }
 
     /// Extra permission for fetching another document's blob URL. Defaults to same-registry access only.
     fn allow_cross_realm_blob_fetch(&self, _realm: RealmId, _url: &str, _owner: RealmId) -> bool { false }

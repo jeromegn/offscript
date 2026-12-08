@@ -30,6 +30,7 @@ import punycodeMod from 'node:punycode';
 import querystringMod from 'node:querystring';
 import readlineMod from 'node:readline';
 import readlinePromisesMod from 'node:readline/promises';
+import sqliteMod from 'node:sqlite';
 import streamMod from 'node:stream';
 import streamConsumersMod from 'node:stream/consumers';
 import streamPromisesMod from 'node:stream/promises';
@@ -43,6 +44,7 @@ import urlMod from 'node:url';
 import utilMod from 'node:util';
 import utilTypesMod from 'node:util/types';
 import v8Mod from 'node:v8';
+import wasiMod from 'node:wasi';
 import workerThreadsMod from 'node:worker_threads';
 import zlibMod from 'node:zlib';
 
@@ -75,6 +77,7 @@ const BUILTIN_MAP = new Map([
   ['querystring', querystringMod],
   ['readline', readlineMod],
   ['readline/promises', readlinePromisesMod],
+  ['sqlite', sqliteMod],
   ['stream', streamMod],
   ['stream/consumers', streamConsumersMod],
   ['stream/promises', streamPromisesMod],
@@ -88,6 +91,7 @@ const BUILTIN_MAP = new Map([
   ['util', utilMod],
   ['util/types', utilTypesMod],
   ['v8', v8Mod],
+  ['wasi', wasiMod],
   ['worker_threads', workerThreadsMod],
   ['zlib', zlibMod],
 ]);

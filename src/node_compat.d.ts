@@ -2356,8 +2356,23 @@ declare module "node:crypto" {
   export function encapsulate(...args: unknown[]): unknown;
   export function decapsulate(...args: unknown[]): unknown;
   export function parsePKCS12(...args: unknown[]): unknown;
-  export function argon2Sync(...args: unknown[]): Buffer;
-  export function argon2(...args: unknown[]): void;
+  export type Argon2Algorithm = "argon2d" | "argon2i" | "argon2id";
+  export interface Argon2Parameters {
+    message: BinaryLike;
+    nonce: BinaryLike;
+    parallelism: number;
+    tagLength: number;
+    memory: number;
+    passes: number;
+    secret?: BinaryLike | undefined;
+    associatedData?: BinaryLike | undefined;
+  }
+  export function argon2Sync(algorithm: Argon2Algorithm, parameters: Argon2Parameters): Buffer<ArrayBuffer>;
+  export function argon2(
+    algorithm: Argon2Algorithm,
+    parameters: Argon2Parameters,
+    callback: (err: Error | null, derivedKey: Buffer<ArrayBuffer>) => void,
+  ): void;
 
   const crypto: Omit<typeof import("node:crypto"), "default">;
   export default crypto;
@@ -2407,6 +2422,20 @@ declare module "node:zlib" {
     maxOutputLength?: number | undefined;
   }
 
+  export interface ZstdOptions {
+    /** Defaults to `constants.ZSTD_e_continue`. */
+    flush?: number | undefined;
+    /** Defaults to `constants.ZSTD_e_end`. */
+    finishFlush?: number | undefined;
+    /** Defaults to 16 KiB. */
+    chunkSize?: number | undefined;
+    /** Zstd parameters keyed by `constants.ZSTD_c_*` / `constants.ZSTD_d_*`. */
+    params?: { [key: number]: boolean | number } | undefined;
+    dictionary?: NodeJS.ArrayBufferView | ArrayBuffer | undefined;
+    info?: boolean | undefined;
+    maxOutputLength?: number | undefined;
+  }
+
   export interface Zlib {
     readonly bytesWritten: number;
     shell?: boolean | string | undefined;
@@ -2426,6 +2455,8 @@ declare module "node:zlib" {
   /** Transform streams created by the `create*` functions. */
   export interface BrotliCompress extends NodeJS.ReadWriteStream, Zlib {}
   export interface BrotliDecompress extends NodeJS.ReadWriteStream, Zlib {}
+  export interface ZstdCompress extends NodeJS.ReadWriteStream, Zlib {}
+  export interface ZstdDecompress extends NodeJS.ReadWriteStream, Zlib {}
   export interface Gzip extends NodeJS.ReadWriteStream, Zlib, ZlibParams, ZlibReset {}
   export interface Gunzip extends NodeJS.ReadWriteStream, Zlib, ZlibReset {}
   export interface Deflate extends NodeJS.ReadWriteStream, Zlib, ZlibParams, ZlibReset {}
@@ -2436,6 +2467,8 @@ declare module "node:zlib" {
 
   export function createBrotliCompress(options?: BrotliOptions): BrotliCompress;
   export function createBrotliDecompress(options?: BrotliOptions): BrotliDecompress;
+  export function createZstdCompress(options?: ZstdOptions): ZstdCompress;
+  export function createZstdDecompress(options?: ZstdOptions): ZstdDecompress;
   export function createGzip(options?: ZlibOptions): Gzip;
   export function createGunzip(options?: ZlibOptions): Gunzip;
   export function createDeflate(options?: ZlibOptions): Deflate;
@@ -2450,6 +2483,12 @@ declare module "node:zlib" {
   export function brotliDecompress(buf: InputType, options: BrotliOptions, callback: CompressCallback): void;
   export function brotliDecompress(buf: InputType, callback: CompressCallback): void;
   export function brotliDecompressSync(buf: InputType, options?: BrotliOptions): Buffer<ArrayBuffer>;
+  export function zstdCompress(buf: InputType, options: ZstdOptions, callback: CompressCallback): void;
+  export function zstdCompress(buf: InputType, callback: CompressCallback): void;
+  export function zstdCompressSync(buf: InputType, options?: ZstdOptions): Buffer<ArrayBuffer>;
+  export function zstdDecompress(buf: InputType, options: ZstdOptions, callback: CompressCallback): void;
+  export function zstdDecompress(buf: InputType, callback: CompressCallback): void;
+  export function zstdDecompressSync(buf: InputType, options?: ZstdOptions): Buffer<ArrayBuffer>;
   export function deflate(buf: InputType, callback: CompressCallback): void;
   export function deflate(buf: InputType, options: ZlibOptions, callback: CompressCallback): void;
   export function deflateSync(buf: InputType, options?: ZlibOptions): Buffer<ArrayBuffer>;
@@ -2566,6 +2605,70 @@ declare module "node:zlib" {
     readonly BROTLI_DECODER_SUCCESS: number;
     readonly BROTLI_DECODER_NEEDS_MORE_INPUT: number;
     readonly BROTLI_DECODER_NEEDS_MORE_OUTPUT: number;
+    // Zstd modes, operations, parameters, and errors.
+    readonly ZSTD_COMPRESS: number;
+    readonly ZSTD_DECOMPRESS: number;
+    readonly ZSTD_CLEVEL_DEFAULT: number;
+    readonly ZSTD_e_continue: number;
+    readonly ZSTD_e_flush: number;
+    readonly ZSTD_e_end: number;
+    readonly ZSTD_fast: number;
+    readonly ZSTD_dfast: number;
+    readonly ZSTD_greedy: number;
+    readonly ZSTD_lazy: number;
+    readonly ZSTD_lazy2: number;
+    readonly ZSTD_btlazy2: number;
+    readonly ZSTD_btopt: number;
+    readonly ZSTD_btultra: number;
+    readonly ZSTD_btultra2: number;
+    readonly ZSTD_c_compressionLevel: number;
+    readonly ZSTD_c_windowLog: number;
+    readonly ZSTD_c_hashLog: number;
+    readonly ZSTD_c_chainLog: number;
+    readonly ZSTD_c_searchLog: number;
+    readonly ZSTD_c_minMatch: number;
+    readonly ZSTD_c_targetLength: number;
+    readonly ZSTD_c_strategy: number;
+    readonly ZSTD_c_enableLongDistanceMatching: number;
+    readonly ZSTD_c_ldmHashLog: number;
+    readonly ZSTD_c_ldmMinMatch: number;
+    readonly ZSTD_c_ldmBucketSizeLog: number;
+    readonly ZSTD_c_ldmHashRateLog: number;
+    readonly ZSTD_c_contentSizeFlag: number;
+    readonly ZSTD_c_checksumFlag: number;
+    readonly ZSTD_c_dictIDFlag: number;
+    readonly ZSTD_c_nbWorkers: number;
+    readonly ZSTD_c_jobSize: number;
+    readonly ZSTD_c_overlapLog: number;
+    readonly ZSTD_d_windowLogMax: number;
+    readonly ZSTD_error_no_error: number;
+    readonly ZSTD_error_GENERIC: number;
+    readonly ZSTD_error_prefix_unknown: number;
+    readonly ZSTD_error_version_unsupported: number;
+    readonly ZSTD_error_frameParameter_unsupported: number;
+    readonly ZSTD_error_frameParameter_windowTooLarge: number;
+    readonly ZSTD_error_corruption_detected: number;
+    readonly ZSTD_error_checksum_wrong: number;
+    readonly ZSTD_error_literals_headerWrong: number;
+    readonly ZSTD_error_dictionary_corrupted: number;
+    readonly ZSTD_error_dictionary_wrong: number;
+    readonly ZSTD_error_dictionaryCreation_failed: number;
+    readonly ZSTD_error_parameter_unsupported: number;
+    readonly ZSTD_error_parameter_combination_unsupported: number;
+    readonly ZSTD_error_parameter_outOfBound: number;
+    readonly ZSTD_error_tableLog_tooLarge: number;
+    readonly ZSTD_error_maxSymbolValue_tooLarge: number;
+    readonly ZSTD_error_maxSymbolValue_tooSmall: number;
+    readonly ZSTD_error_stabilityCondition_notRespected: number;
+    readonly ZSTD_error_stage_wrong: number;
+    readonly ZSTD_error_init_missing: number;
+    readonly ZSTD_error_memory_allocation: number;
+    readonly ZSTD_error_workSpace_tooSmall: number;
+    readonly ZSTD_error_dstSize_tooSmall: number;
+    readonly ZSTD_error_srcSize_wrong: number;
+    readonly ZSTD_error_dstBuffer_null: number;
+    readonly ZSTD_error_noForwardProgress_destFull: number;
+    readonly ZSTD_error_noForwardProgress_inputEmpty: number;
   };
 
   const zlib: Omit<typeof import("node:zlib"), "default">;
@@ -6429,4 +6532,202 @@ declare module "node:readline/promises" {
 declare module "readline/promises" {
   export * from "node:readline/promises";
   export { default } from "node:readline/promises";
+}
+
+// ---------------------------------------------------------------------------
+// node:sqlite
+// ---------------------------------------------------------------------------
+
+declare module "node:sqlite" {
+  import type { URL } from "node:url";
+  export type SQLInputValue = null | number | bigint | string | NodeJS.ArrayBufferView;
+  export type SQLOutputValue = null | number | bigint | string | Uint8Array;
+  export type SupportedValueType = SQLInputValue;
+
+  export interface DatabaseSyncOptions {
+    open?: boolean | undefined;
+    readOnly?: boolean | undefined;
+    enableForeignKeyConstraints?: boolean | undefined;
+    enableDoubleQuotedStringLiterals?: boolean | undefined;
+    allowExtension?: boolean | undefined;
+    timeout?: number | undefined;
+    readBigInts?: boolean | undefined;
+    returnArrays?: boolean | undefined;
+    allowBareNamedParameters?: boolean | undefined;
+    allowUnknownNamedParameters?: boolean | undefined;
+    defensive?: boolean | undefined;
+  }
+
+  export interface StatementResultingChanges {
+    changes: number | bigint;
+    lastInsertRowid: number | bigint;
+  }
+
+  export interface StatementColumnMetadata {
+    column: string | null;
+    database: string | null;
+    name: string;
+    table: string | null;
+    type: string | null;
+  }
+
+  export interface SerializeOptions {
+    name?: string | undefined;
+  }
+
+  export interface BackupOptions {
+    source?: string | undefined;
+    target?: string | undefined;
+    rate?: number | undefined;
+    progress?: ((progressInfo: { totalPages: number; remainingPages: number }) => void) | undefined;
+  }
+
+  export class StatementSync {
+    readonly sourceSQL: string;
+    readonly expandedSQL: string | null;
+    all(...anonymousParameters: SQLInputValue[]): Record<string, SQLOutputValue>[];
+    all(namedParameters: Record<string, SQLInputValue>, ...anonymousParameters: SQLInputValue[]): Record<string, SQLOutputValue>[];
+    get(...anonymousParameters: SQLInputValue[]): Record<string, SQLOutputValue> | undefined;
+    get(namedParameters: Record<string, SQLInputValue>, ...anonymousParameters: SQLInputValue[]): Record<string, SQLOutputValue> | undefined;
+    run(...anonymousParameters: SQLInputValue[]): StatementResultingChanges;
+    run(namedParameters: Record<string, SQLInputValue>, ...anonymousParameters: SQLInputValue[]): StatementResultingChanges;
+    iterate(...anonymousParameters: SQLInputValue[]): IterableIterator<Record<string, SQLOutputValue>>;
+    iterate(namedParameters: Record<string, SQLInputValue>, ...anonymousParameters: SQLInputValue[]): IterableIterator<Record<string, SQLOutputValue>>;
+    columns(): StatementColumnMetadata[];
+    setAllowBareNamedParameters(enabled: boolean): void;
+    setAllowUnknownNamedParameters(enabled: boolean): void;
+    setReadBigInts(enabled: boolean): void;
+    setReturnArrays(enabled: boolean): void;
+    close(): void;
+  }
+
+  export class SQLTagStore {
+    readonly db: DatabaseSync;
+    readonly capacity: number;
+    readonly size: number;
+    clear(): void;
+    all(strings: TemplateStringsArray, ...values: SQLInputValue[]): Record<string, SQLOutputValue>[];
+    get(strings: TemplateStringsArray, ...values: SQLInputValue[]): Record<string, SQLOutputValue> | undefined;
+    run(strings: TemplateStringsArray, ...values: SQLInputValue[]): StatementResultingChanges;
+    iterate(strings: TemplateStringsArray, ...values: SQLInputValue[]): IterableIterator<Record<string, SQLOutputValue>>;
+  }
+
+  export class Session {
+    changeset(): Uint8Array;
+    patchset(): Uint8Array;
+    close(): void;
+  }
+
+  export class DatabaseSync {
+    constructor(location: string | Buffer | URL, options?: DatabaseSyncOptions);
+    readonly isOpen: boolean;
+    readonly isTransaction: boolean;
+    open(): void;
+    close(): void;
+    exec(sql: string): void;
+    prepare(sql: string): StatementSync;
+    location(dbName?: string): string | null;
+    enableDefensive(active: boolean): void;
+    enableLoadExtension(allow: boolean): void;
+    loadExtension(path: string, entryPoint?: string): void;
+    serialize(options?: SerializeOptions): Uint8Array;
+    deserialize(buffer: NodeJS.ArrayBufferView, options?: SerializeOptions): void;
+    createTagStore(maxSize?: number): SQLTagStore;
+  }
+
+  export function backup(sourceDb: DatabaseSync, path: string | Buffer | URL, options?: BackupOptions): Promise<number>;
+
+  export const constants: {
+    readonly SQLITE_CHANGESET_OMIT: number;
+    readonly SQLITE_CHANGESET_REPLACE: number;
+    readonly SQLITE_CHANGESET_ABORT: number;
+    readonly SQLITE_CHANGESET_DATA: number;
+    readonly SQLITE_CHANGESET_NOTFOUND: number;
+    readonly SQLITE_CHANGESET_CONFLICT: number;
+    readonly SQLITE_CHANGESET_CONSTRAINT: number;
+    readonly SQLITE_CHANGESET_FOREIGN_KEY: number;
+    readonly SQLITE_OK: number;
+    readonly SQLITE_DENY: number;
+    readonly SQLITE_IGNORE: number;
+    readonly SQLITE_CREATE_INDEX: number;
+    readonly SQLITE_CREATE_TABLE: number;
+    readonly SQLITE_CREATE_TEMP_INDEX: number;
+    readonly SQLITE_CREATE_TEMP_TABLE: number;
+    readonly SQLITE_CREATE_TEMP_TRIGGER: number;
+    readonly SQLITE_CREATE_TEMP_VIEW: number;
+    readonly SQLITE_CREATE_TRIGGER: number;
+    readonly SQLITE_CREATE_VIEW: number;
+    readonly SQLITE_DELETE: number;
+    readonly SQLITE_DROP_INDEX: number;
+    readonly SQLITE_DROP_TABLE: number;
+    readonly SQLITE_DROP_TEMP_INDEX: number;
+    readonly SQLITE_DROP_TEMP_TABLE: number;
+    readonly SQLITE_DROP_TEMP_TRIGGER: number;
+    readonly SQLITE_DROP_TEMP_VIEW: number;
+    readonly SQLITE_DROP_TRIGGER: number;
+    readonly SQLITE_DROP_VIEW: number;
+    readonly SQLITE_INSERT: number;
+    readonly SQLITE_PRAGMA: number;
+    readonly SQLITE_READ: number;
+    readonly SQLITE_SELECT: number;
+    readonly SQLITE_TRANSACTION: number;
+    readonly SQLITE_UPDATE: number;
+    readonly SQLITE_ATTACH: number;
+    readonly SQLITE_DETACH: number;
+    readonly SQLITE_ALTER_TABLE: number;
+    readonly SQLITE_REINDEX: number;
+    readonly SQLITE_ANALYZE: number;
+    readonly SQLITE_CREATE_VTABLE: number;
+    readonly SQLITE_DROP_VTABLE: number;
+    readonly SQLITE_FUNCTION: number;
+    readonly SQLITE_SAVEPOINT: number;
+    readonly SQLITE_COPY: number;
+    readonly SQLITE_RECURSIVE: number;
+  };
+
+  const sqlite: Omit<typeof import("node:sqlite"), "default">;
+  export default sqlite;
+}
+
+declare module "sqlite" {
+  export * from "node:sqlite";
+  export { default } from "node:sqlite";
+}
+
+// ---------------------------------------------------------------------------
+// node:wasi
+// ---------------------------------------------------------------------------
+
+declare module "node:wasi" {
+  export interface WASIOptions {
+    version: "preview1" | "unstable";
+    args?: string[] | undefined;
+    env?: Record<string, string | undefined> | undefined;
+    preopens?: Record<string, string> | undefined;
+    returnOnExit?: boolean | undefined;
+    stdin?: number | undefined;
+    stdout?: number | undefined;
+    stderr?: number | undefined;
+  }
+
+  export interface FinalizeBindingsOptions {
+    memory?: unknown;
+  }
+
+  export class WASI {
+    constructor(options: WASIOptions);
+    readonly wasiImport: Record<string, (...args: unknown[]) => unknown>;
+    getImportObject(): Record<string, Record<string, (...args: unknown[]) => unknown>>;
+    finalizeBindings(instance: object, options?: FinalizeBindingsOptions): void;
+    start(instance: object): number;
+    initialize(instance: object): void;
+  }
+
+  const wasi: Omit<typeof import("node:wasi"), "default">;
+  export default wasi;
+}
+
+declare module "wasi" {
+  export * from "node:wasi";
+  export { default } from "node:wasi";
 }

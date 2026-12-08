@@ -864,9 +864,15 @@ mod codec {
     const UNZIP: i32 = 6;
     const BROTLI_ENCODE: i32 = 7;
     const BROTLI_DECODE: i32 = 8;
+    const ZSTD_ENCODE: i32 = 9;
+    const ZSTD_DECODE: i32 = 10;
 
     const BROTLI_DEFAULT_QUALITY: i32 = 5;
     const BROTLI_DEFAULT_WINDOW: i32 = 22;
+    const ZSTD_DEFAULT_LEVEL: i32 = 3;
+    const ZSTD_MIN_LEVEL: i32 = -131_072;
+    const ZSTD_MAX_LEVEL: i32 = 22;
+    const ZSTD_MAX_WINDOW_LOG: u32 = 27;
 
     type BrEncoder = brotli::enc::encode::BrotliEncoderStateStruct<brotli::enc::StandardAlloc>;
     type BrDecoder = brotli::BrotliState<
@@ -880,6 +886,8 @@ mod codec {
         Inflate(Box<Inflate>),
         BrotliEncode(Box<BrotliEncode>),
         BrotliDecode(Box<BrotliDecode>),
+        ZstdEncode(Box<ZstdEncode>),
+        ZstdDecode(Box<ZstdDecode>),
     }
 
     impl Codec {
@@ -891,7 +899,13 @@ mod codec {
                 GZIP..=UNZIP if !(window_bits == -1 || window_bits == 0 || (8..=15).contains(&window_bits)) => {
                     Err(invalid)
                 }
-                GZIP..=BROTLI_DECODE => Ok(()),
+                ZSTD_ENCODE if !(ZSTD_MIN_LEVEL..=ZSTD_MAX_LEVEL).contains(&level) => Err(invalid),
+                ZSTD_ENCODE | ZSTD_DECODE
+                    if !(window_bits <= 0 || (10..=(ZSTD_MAX_WINDOW_LOG as i32)).contains(&window_bits)) =>
+                {
+                    Err(invalid)
+                }
+                GZIP..=ZSTD_DECODE => Ok(()),
                 _ => Err(invalid),
             }
         }
@@ -939,29 +953,56 @@ mod codec {
                         if window_bits <= 0 { BROTLI_DEFAULT_WINDOW } else { window_bits.clamp(10, 24) };
                     Self::BrotliEncode(Box::new(BrotliEncode { state, finished: false }))
                 }
-                _ => Self::BrotliDecode(Box::new(BrotliDecode {
+                BROTLI_DECODE => Self::BrotliDecode(Box::new(BrotliDecode {
                     state: BrDecoder::new_strict(Default::default(), Default::default(), Default::default()),
                     ended: false,
                 })),
+                ZSTD_ENCODE => {
+                    let effective_level = if level == 0 { ZSTD_DEFAULT_LEVEL } else { level };
+                    let mut encoder = zstd::stream::raw::Encoder::new(effective_level)
+                        .map_err(|_| Failure::data(ERR_ARGUMENT, "zstd encoder initialization failed"))?;
+                    if window_bits > 0 {
+                        encoder
+                            .set_parameter(zstd::stream::raw::CParameter::WindowLog(window_bits as u32))
+                            .map_err(|_| Failure::data(ERR_ARGUMENT, "invalid zstd windowLog"))?;
+                    }
+                    Self::ZstdEncode(Box::new(ZstdEncode { encoder, finished: false }))
+                }
+                _ => {
+                    let mut decoder = zstd::stream::raw::Decoder::new()
+                        .map_err(|_| Failure::data(ERR_ARGUMENT, "zstd decoder initialization failed"))?;
+                    let max_log = if window_bits > 0 { window_bits as u32 } else { ZSTD_MAX_WINDOW_LOG };
+                    decoder
+                        .set_parameter(zstd::stream::raw::DParameter::WindowLogMax(max_log))
+                        .map_err(|_| Failure::data(ERR_ARGUMENT, "invalid zstd windowLogMax"))?;
+                    Self::ZstdDecode(Box::new(ZstdDecode { decoder, started: false, at_boundary: false }))
+                }
             })
         }
 
         /// Whether this codec compresses (sizes the first output buffer).
         pub(crate) fn compresses(&self) -> bool {
-            matches!(self, Self::Deflate(_) | Self::BrotliEncode(_))
+            matches!(self, Self::Deflate(_) | Self::BrotliEncode(_) | Self::ZstdEncode(_))
         }
 
         /// The whole input is `length` bytes (one-shot use): a Brotli encoder
-        /// shrinks its window to fit, as `BrotliEncoderCompress` does.
+        /// shrinks its window to fit, as `BrotliEncoderCompress` does, and a
+        /// Zstd encoder pledges its source size in the frame header.
         pub(crate) fn size_hint(&mut self, length: usize) {
-            if let Self::BrotliEncode(encoder) = self {
-                let params = &mut encoder.state.params;
-                params.size_hint = length;
-                let mut lgwin = 10;
-                while lgwin < params.lgwin && (1usize << lgwin) - 16 < length {
-                    lgwin += 1;
+            match self {
+                Self::BrotliEncode(encoder) => {
+                    let params = &mut encoder.state.params;
+                    params.size_hint = length;
+                    let mut lgwin = 10;
+                    while lgwin < params.lgwin && (1usize << lgwin) - 16 < length {
+                        lgwin += 1;
+                    }
+                    params.lgwin = lgwin;
                 }
-                params.lgwin = lgwin;
+                Self::ZstdEncode(encoder) => {
+                    let _ = encoder.encoder.set_pledged_src_size(Some(length as u64));
+                }
+                _ => {}
             }
         }
 
@@ -972,6 +1013,8 @@ mod codec {
                 Self::Inflate(s) => matches!(s.phase, Phase::Between | Phase::Done),
                 Self::BrotliEncode(s) => s.finished,
                 Self::BrotliDecode(s) => s.ended,
+                Self::ZstdEncode(s) => s.finished,
+                Self::ZstdDecode(s) => s.at_boundary,
             }
         }
 
@@ -983,6 +1026,8 @@ mod codec {
                 Self::Inflate(s) => s.step(input, out),
                 Self::BrotliEncode(s) => s.step(input, flush, out),
                 Self::BrotliDecode(s) => s.step(input, out),
+                Self::ZstdEncode(s) => s.step(input, flush, out),
+                Self::ZstdDecode(s) => s.step(input, out),
             }
         }
     }
@@ -1399,6 +1444,98 @@ mod codec {
         }
     }
 
+    pub(crate) struct ZstdEncode {
+        encoder: zstd::stream::raw::Encoder<'static>,
+        finished: bool,
+    }
+    impl ZstdEncode {
+        fn step(&mut self, input: &[u8], flush: Flush, out: &mut Vec<u8>) -> Result<Progress, Failure> {
+            use zstd::stream::raw::{InBuffer, Operation, OutBuffer};
+            if self.finished {
+                return if input.is_empty() { Ok(Progress { read: 0, done: true }) } else { Err(Failure::closed()) };
+            }
+            let start = open_spare(out);
+            let mut in_buf = InBuffer::around(input);
+            let mut out_buf = OutBuffer::around(&mut out[start..]);
+            if !input.is_empty() {
+                self.encoder
+                    .run(&mut in_buf, &mut out_buf)
+                    .map_err(|_| Failure::data(ERR_DATA, "zstd compression failed"))?;
+            }
+            let read = in_buf.pos();
+            let done = if read == input.len() {
+                match flush {
+                    Flush::None => true,
+                    Flush::Sync | Flush::Full => {
+                        let rem = self
+                            .encoder
+                            .flush(&mut out_buf)
+                            .map_err(|_| Failure::data(ERR_DATA, "zstd flush failed"))?;
+                        rem == 0
+                    }
+                    Flush::Finish => {
+                        let rem = self
+                            .encoder
+                            .finish(&mut out_buf, true)
+                            .map_err(|_| Failure::data(ERR_DATA, "zstd finish failed"))?;
+                        if rem == 0 {
+                            self.finished = true;
+                        }
+                        self.finished
+                    }
+                }
+            } else {
+                false
+            };
+            let written = out_buf.pos();
+            out.truncate(start + written);
+            Ok(Progress { read, done })
+        }
+    }
+
+    pub(crate) struct ZstdDecode {
+        decoder: zstd::stream::raw::Decoder<'static>,
+        started: bool,
+        at_boundary: bool,
+    }
+    impl ZstdDecode {
+        fn map_decode_error(err: &std::io::Error) -> Failure {
+            let msg = err.to_string();
+            let static_msg = if msg.contains("Unknown frame descriptor") {
+                "Unknown frame descriptor"
+            } else if msg.contains("checksum") {
+                "Restored data doesn't match checksum"
+            } else if msg.contains("Window size") || msg.contains("window") {
+                "Frame requires too much memory for decoding"
+            } else {
+                "zstd decompression failed"
+            };
+            Failure::data(ERR_DATA, static_msg)
+        }
+
+        fn step(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<Progress, Failure> {
+            use zstd::stream::raw::{InBuffer, Operation, OutBuffer};
+            if input.is_empty() && (!self.started || self.at_boundary) {
+                return Ok(Progress { read: 0, done: true });
+            }
+            let start = open_spare(out);
+            let cap = out.len() - start;
+            let mut in_buf = InBuffer::around(input);
+            let mut out_buf = OutBuffer::around(&mut out[start..]);
+            let rem = self.decoder.run(&mut in_buf, &mut out_buf).map_err(|e| Self::map_decode_error(&e))?;
+            let read = in_buf.pos();
+            let written = out_buf.pos();
+            out.truncate(start + written);
+            if read > 0 || written > 0 {
+                self.started = true;
+            }
+            self.at_boundary = self.started && rem == 0;
+            let full = written == cap;
+            let done = read == input.len() && (rem == 0 || !full);
+            Ok(Progress { read, done })
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -1443,7 +1580,8 @@ mod codec {
             Ok(out)
         }
         fn oneshot(kind: i32, input: &[u8]) -> Result<Vec<u8>, Failure> {
-            let mut codec = Codec::new(kind, -1, -1)?;
+            let level = if kind == ZSTD_ENCODE { ZSTD_DEFAULT_LEVEL } else { -1 };
+            let mut codec = Codec::new(kind, level, -1)?;
             codec.size_hint(input.len());
             run(&mut codec, input, Flush::Finish, 64 << 20)
         }
@@ -1463,7 +1601,15 @@ mod codec {
         fn roundtrips() {
             for size in [0, 1, 100, 70_000, 300_000] {
                 let data = sample(size);
-                for (enc, dec) in [(GZIP, GUNZIP), (DEFLATE, INFLATE), (DEFLATE_RAW, INFLATE_RAW), (BROTLI_ENCODE, BROTLI_DECODE), (GZIP, UNZIP), (DEFLATE, UNZIP)] {
+                for (enc, dec) in [
+                    (GZIP, GUNZIP),
+                    (DEFLATE, INFLATE),
+                    (DEFLATE_RAW, INFLATE_RAW),
+                    (BROTLI_ENCODE, BROTLI_DECODE),
+                    (ZSTD_ENCODE, ZSTD_DECODE),
+                    (GZIP, UNZIP),
+                    (DEFLATE, UNZIP),
+                ] {
                     let packed = oneshot(enc, &data).unwrap();
                     assert_eq!(oneshot(dec, &packed).unwrap(), data, "{enc}->{dec} size {size}");
                     // One byte at a time, then finish.
@@ -1530,7 +1676,7 @@ mod codec {
         #[test]
         fn limits_and_flushes() {
             let zeros = vec![0u8; 8 << 20];
-            for (enc, dec) in [(GZIP, GUNZIP), (BROTLI_ENCODE, BROTLI_DECODE)] {
+            for (enc, dec) in [(GZIP, GUNZIP), (BROTLI_ENCODE, BROTLI_DECODE), (ZSTD_ENCODE, ZSTD_DECODE)] {
                 let bomb = oneshot(enc, &zeros).unwrap();
                 let mut codec = Codec::new(dec, -1, -1).unwrap();
                 assert_eq!(run(&mut codec, &bomb, Flush::Finish, 1 << 20).unwrap_err().code, ERR_LIMIT);
@@ -1538,8 +1684,14 @@ mod codec {
                 assert_eq!(run(&mut codec, &bomb, Flush::Finish, 8 << 20).unwrap().len(), 8 << 20);
             }
             // Sync flush makes everything so far decodable.
-            for (enc, dec) in [(DEFLATE, INFLATE), (GZIP, GUNZIP), (BROTLI_ENCODE, BROTLI_DECODE)] {
-                let mut encoder = Codec::new(enc, -1, -1).unwrap();
+            for (enc, dec) in [
+                (DEFLATE, INFLATE),
+                (GZIP, GUNZIP),
+                (BROTLI_ENCODE, BROTLI_DECODE),
+                (ZSTD_ENCODE, ZSTD_DECODE),
+            ] {
+                let level = if enc == ZSTD_ENCODE { ZSTD_DEFAULT_LEVEL } else { -1 };
+                let mut encoder = Codec::new(enc, level, -1).unwrap();
                 let first = run(&mut encoder, b"partial ", Flush::Sync, 1 << 20).unwrap();
                 let mut decoder = Codec::new(dec, -1, -1).unwrap();
                 assert_eq!(run(&mut decoder, &first, Flush::Sync, 1 << 20).unwrap(), b"partial ");
@@ -1548,8 +1700,16 @@ mod codec {
                 assert!(encoder.complete() && decoder.complete());
                 assert_eq!(encoder.step(b"x", Flush::None, &mut Vec::with_capacity(64)).unwrap_err().code, ERR_CLOSED);
             }
+            // Zstd multi-frame, empty input, and invalid data.
+            let frame = oneshot(ZSTD_ENCODE, b"hello world").unwrap();
+            let mut two_frames = frame.clone();
+            two_frames.extend_from_slice(&frame);
+            assert_eq!(oneshot(ZSTD_DECODE, &two_frames).unwrap(), b"hello worldhello world");
+            assert_eq!(oneshot(ZSTD_DECODE, &[]).unwrap_err().code, ERR_TRUNCATED);
+            assert_eq!(oneshot(ZSTD_DECODE, b"not a zstd frame").unwrap_err().code, ERR_DATA);
             assert!(Codec::new(42, -1, -1).is_err());
             assert!(Codec::new(GZIP, 10, -1).is_err());
+            assert!(Codec::new(ZSTD_ENCODE, 23, -1).is_err());
         }
 
         #[test]

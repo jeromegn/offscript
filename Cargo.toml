@@ -72,6 +72,7 @@ reqwest = { version = "=0.13.5", default-features = false, features = ["rustls",
 rquickjs = { version = "0.14.0", optional = true }
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"], optional = true }
 brotli = { version = "9.1.1", default-features = false, features = ["std"], optional = true }
+libsqlite3-sys = { version = "0.39.1", optional = true, features = ["bundled", "column_metadata"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -93,7 +94,7 @@ wasmprinter = "=0.261.0"
 wasm-owned-continuations = ["wasmtime/stack-switching"]
 # Diagnostic pass clocks and timing-token allocations; disabled in production.
 compiler-timing = ["wasmtime/cranelift-timing"]
-default = ["jemalloc", "web-crypto", "web-compression", "wasm-owned-continuations"]
+default = ["jemalloc", "web-crypto", "web-compression", "node-sqlite", "wasm-owned-continuations"]
 # Diagnostic allocator for tier0_prepare; keep performance probes uninstrumented.
 # Two-stage single-file packaging; build.rs invokes OFFSCRIPT_PRECOMPILE_BIN.
 embed-precompiled-runtimes = ["dep:zstd"]
@@ -116,7 +117,9 @@ intl-all-locales = ["offscript-intl-host/all-locales"]
 intl-segmenter-dictionaries = ["offscript-intl-host/segmenter-dictionaries"]
 web-crypto = ["dep:offscript-crypto-host"]
 # Optional pure-Rust Compression Standard host services.
-web-compression = ["dep:flate2", "dep:brotli"]
+web-compression = ["dep:flate2", "dep:brotli", "dep:zstd"]
+# Sandboxed SQLite (`node:sqlite`) backed by Offscript's virtual VFS (never touches OS disk).
+node-sqlite = ["dep:libsqlite3-sys"]
 
 [build-dependencies]
 anyhow = "1"

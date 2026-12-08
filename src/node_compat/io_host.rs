@@ -234,7 +234,7 @@ fn store_error<T: Host>(caller: &mut Caller<'_, T>, code: &str, message: &str) {
         .set_last_error(format!("{code}\n{message}"));
 }
 
-fn fail_i31<T: Host>(
+pub(crate) fn fail_i31<T: Host>(
     caller: &mut Caller<'_, T>,
     code: &str,
     message: &str,
@@ -243,7 +243,7 @@ fn fail_i31<T: Host>(
     Ok(Some(AnyRef::from_i31(&mut *caller, I31::wrapping_i32(-1))))
 }
 
-fn read_guest_bytes<T: Host>(
+pub(crate) fn read_guest_bytes<T: Host>(
     caller: &mut Caller<'_, T>,
     storage: Option<Rooted<AnyRef>>,
     offset: i32,
@@ -288,7 +288,7 @@ fn read_guest_bytes<T: Host>(
     Ok(slice.to_vec())
 }
 
-fn alloc_guest_bytes<T: Host>(
+pub(crate) fn alloc_guest_bytes<T: Host>(
     caller: &mut Caller<'_, T>,
     data: &[u8],
 ) -> wasmtime::Result<Option<Rooted<AnyRef>>> {
@@ -373,7 +373,7 @@ pub(crate) fn normalize_virtual_path(raw: &str) -> Result<String, FsError> {
     }
 }
 
-fn current_realm<T: Host>(caller: &mut Caller<'_, T>) -> RealmId {
+pub(crate) fn current_realm<T: Host>(caller: &mut Caller<'_, T>) -> RealmId {
     let runtime = caller.offscript_instance();
     crate::embedding::current_realm_id(caller, runtime).unwrap_or(0)
 }
@@ -533,6 +533,11 @@ fn fs_call<T: Host>(
     data_len: i32,
 ) -> wasmtime::Result<Option<Rooted<AnyRef>>> {
     caller.data_mut().runtime_charge(0)?;
+    if op >= 100 {
+        return super::sqlite_host::dispatch(
+            caller, op, meta, meta_off, meta_len, data, data_off, data_len,
+        );
+    }
     let meta_bytes = read_guest_bytes(&mut caller, meta, meta_off, meta_len, MAX_META_BYTES)?;
     let realm = current_realm(&mut caller);
     match op {

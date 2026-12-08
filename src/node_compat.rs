@@ -274,6 +274,8 @@ const BUILTINS: &[(&str, &str, &str)] = &[
     ("http2", "node:http2", include_str!("node_compat/mod_http2.js")),
     ("readline", "node:readline", include_str!("node_compat/mod_readline.js")),
     ("readline/promises", "node:readline/promises", include_str!("node_compat/mod_readline_promises.js")),
+    ("sqlite", "node:sqlite", include_str!("node_compat/mod_sqlite.js")),
+    ("wasi", "node:wasi", include_str!("node_compat/mod_wasi.js")),
 ];
 
 /// The canonical `node:` key and ES module source of a built-in module named
@@ -361,6 +363,8 @@ pub(crate) struct NodeState {
     pub(crate) crypto: crypto_host::CryptoState,
     /// node:net / node:tls / node:dns / node:fs virtual I/O state.
     pub(crate) io: io_host::IoState,
+    /// node:sqlite sandboxed database & statement state.
+    pub(crate) sqlite: sqlite_host::SqliteState,
 }
 
 impl NodeState {
@@ -497,6 +501,7 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
 
 mod crypto_host;
 mod io_host;
+mod sqlite_host;
 mod zlib_host;
 
 pub use io_host::{
@@ -504,6 +509,7 @@ pub use io_host::{
     deliver_tcp_data, deliver_tcp_eof, deliver_tcp_error, deliver_tcp_tls_upgraded,
     retire_tcp_sockets,
 };
+pub use sqlite_host::SqliteStorage;
 
 #[cfg(test)]
 mod tests;

@@ -622,7 +622,7 @@ const BUILTIN_NAMES: &[&str] = &[
     "stream", "stream/web", "stream/promises", "stream/consumers", "http", "https",
     "net", "tls", "dns", "dns/promises", "fs", "fs/promises",
     "os", "perf_hooks", "constants", "module", "tty", "console", "worker_threads",
-    "v8", "punycode", "child_process", "http2", "readline", "readline/promises",
+    "v8", "punycode", "child_process", "http2", "readline", "readline/promises", "sqlite", "wasi",
 ];
 
 #[test]
@@ -633,9 +633,9 @@ fn resolves_prefixed_and_bare_builtins() {
         assert_eq!(super::resolve_builtin(key), Some((key, source)));
         assert!(super::is_source(source));
     }
-    assert_eq!(BUILTIN_NAMES.len(), 44);
+    assert_eq!(BUILTIN_NAMES.len(), 46);
     for specifier in [
-        "inspector", "node:inspector", "node:sqlite", "dgram", "./path", "file:///path", "blobtree:x", "node:",
+        "inspector", "node:inspector", "cluster", "node:cluster", "dgram", "./path", "file:///path", "blobtree:x", "node:",
         "crypto/x", "node:util/", "stream/", "node:stream/x",
     ] {
         assert!(super::resolve_builtin(specifier).is_none(), "{specifier}");
@@ -1218,6 +1218,9 @@ struct VirtualIoHost {
     // Virtual in-memory FS (canonical POSIX paths).
     fs_entries: HashMap<String, VirtualFsEntry>,
     fs_paths_seen: Vec<String>,
+    // Optional page-level SQLite storage (tests `Host::sqlite_open` object-storage hook).
+    sqlite_pages: Option<std::sync::Arc<std::sync::Mutex<HashMap<String, Vec<u8>>>>>,
+    sqlite_ops: std::sync::Arc<std::sync::Mutex<Vec<(&'static str, u64, usize)>>>,
 }
 
 impl VirtualIoHost {
@@ -1244,7 +1247,53 @@ impl VirtualIoHost {
             dns_records: HashMap::new(),
             fs_entries,
             fs_paths_seen: Vec::new(),
+            sqlite_pages: None,
+            sqlite_ops: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         }
+    }
+}
+
+struct TrackingPageStorage {
+    path: String,
+    store: std::sync::Arc<std::sync::Mutex<HashMap<String, Vec<u8>>>>,
+    ops: std::sync::Arc<std::sync::Mutex<Vec<(&'static str, u64, usize)>>>,
+}
+
+impl crate::embedding::SqliteStorage for TrackingPageStorage {
+    fn file_size(&mut self) -> Result<u64, crate::embedding::FsError> {
+        let map = self.store.lock().unwrap();
+        Ok(map.get(&self.path).map_or(0, |v| v.len() as u64))
+    }
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, crate::embedding::FsError> {
+        self.ops.lock().unwrap().push(("read", offset, buf.len()));
+        let map = self.store.lock().unwrap();
+        let Some(data) = map.get(&self.path) else { return Ok(0) };
+        let off = offset as usize;
+        if off >= data.len() { return Ok(0); }
+        let n = (data.len() - off).min(buf.len());
+        buf[..n].copy_from_slice(&data[off..off + n]);
+        Ok(n)
+    }
+    fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), crate::embedding::FsError> {
+        self.ops.lock().unwrap().push(("write", offset, bytes.len()));
+        let mut map = self.store.lock().unwrap();
+        let data = map.entry(self.path.clone()).or_default();
+        let off = offset as usize;
+        let end = off + bytes.len();
+        if end > data.len() { data.resize(end, 0); }
+        data[off..end].copy_from_slice(bytes);
+        Ok(())
+    }
+    fn truncate(&mut self, size: u64) -> Result<(), crate::embedding::FsError> {
+        self.ops.lock().unwrap().push(("truncate", size, 0));
+        let mut map = self.store.lock().unwrap();
+        let data = map.entry(self.path.clone()).or_default();
+        data.resize(size as usize, 0);
+        Ok(())
+    }
+    fn sync(&mut self) -> Result<(), crate::embedding::FsError> {
+        self.ops.lock().unwrap().push(("sync", 0, 0));
+        Ok(())
     }
 }
 
@@ -1508,6 +1557,22 @@ impl crate::embedding::Host for VirtualIoHost {
             return Err(crate::embedding::FsError::enoent(path));
         }
         Ok(path.to_owned())
+    }
+    fn sqlite_open(
+        &mut self,
+        _realm: crate::embedding::RealmId,
+        path: &str,
+        read_only: bool,
+    ) -> Option<Result<Box<dyn crate::embedding::SqliteStorage>, crate::embedding::FsError>> {
+        let store = self.sqlite_pages.as_ref()?.clone();
+        if read_only && !store.lock().unwrap().contains_key(path) {
+            return Some(Err(crate::embedding::FsError::enoent(path)));
+        }
+        Some(Ok(Box::new(TrackingPageStorage {
+            path: path.to_owned(),
+            store,
+            ops: self.sqlite_ops.clone(),
+        })))
     }
 }
 
@@ -2791,7 +2856,7 @@ fn worker_threads_prepare_stack_trace_and_http_fetch_body_headers() {
         // 2. node:module throws ERR_UNKNOWN_BUILTIN_MODULE for unknown node:* (undici probe!)
         const req = createRequire(import.meta.url);
         let unknownNodeCode = null;
-        try { req('node:sqlite'); } catch (e) { unknownNodeCode = e.code; }
+        try { req('node:inspector'); } catch (e) { unknownNodeCode = e.code; }
         same('unknown node:* code', unknownNodeCode, 'ERR_UNKNOWN_BUILTIN_MODULE');
         let unknownBareCode = null;
         try { req('definitely-not-installed'); } catch (e) { unknownBareCode = e.code; }
@@ -3616,4 +3681,485 @@ fn http_server_handle_fetch_streaming_sse_binary_and_null_body() {
         ]);
         "#,
     );
+}
+
+#[test]
+fn crypto_argon2_end_to_end() {
+    pass(
+        "crypto argon2 + argon2Sync RFC 9106",
+        r#"
+        import crypto, { argon2, argon2Sync } from 'node:crypto';
+
+        // Match Node v24.22.2 / RFC 9106 test vectors byte-for-byte.
+        const basic = { message: 'password', nonce: 'somesalt', parallelism: 1, tagLength: 32, memory: 64, passes: 2 };
+        same('argon2d basic', argon2Sync('argon2d', basic).toString('hex'),
+          'f920d95538648465abeeba6ae06ea532ed26df314aff60150237d8fe116f62cd');
+        same('argon2i basic', argon2Sync('argon2i', basic).toString('hex'),
+          '989da65458e8be1440ae555d0b3c8ac3a6584e0d2290b9dcc915a68a71e41c1e');
+        same('argon2id basic', argon2Sync('argon2id', basic).toString('hex'),
+          '16a1a498734609dd01456da406de9f3d9da93e6c86c300a12fc1465214ce4922');
+
+        const rfc = {
+          message: Buffer.alloc(32, 1),
+          nonce: Buffer.alloc(16, 2),
+          secret: Buffer.alloc(8, 3),
+          associatedData: Buffer.alloc(12, 4),
+          parallelism: 4,
+          tagLength: 32,
+          memory: 32,
+          passes: 3,
+        };
+        same('argon2d rfc', argon2Sync('argon2d', rfc).toString('hex'),
+          '512b391b6f1162975371d30919734294f868e3be3984f3c1a13a4db9fabe4acb');
+        same('argon2i rfc', argon2Sync('argon2i', rfc).toString('hex'),
+          'c814d9d1dc7f37aa13f0d77f2494bda1c8de6b016dd388d29952a4c4672b6ce8');
+        same('argon2id rfc', crypto.argon2Sync('argon2id', rfc).toString('hex'),
+          '0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659');
+
+        const asyncHex = await new Promise((resolve, reject) => {
+          argon2('argon2id', rfc, (err, derived) => {
+            if (err) reject(err);
+            else resolve(derived.toString('hex'));
+          });
+        });
+        same('argon2 async', asyncHex,
+          '0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659');
+
+        // Validation errors.
+        let badAlg = null;
+        try { argon2Sync('argon3', basic); } catch (e) { badAlg = e.code; }
+        same('bad algorithm', badAlg, 'ERR_INVALID_ARG_VALUE');
+        let badMem = null;
+        try { argon2Sync('argon2id', { ...basic, memory: 4 }); } catch (e) { badMem = e.code; }
+        same('memory too small', badMem, 'ERR_OUT_OF_RANGE');
+        "#,
+    );
+}
+
+#[test]
+fn zlib_zstd_end_to_end() {
+    pass(
+        "zlib zstd sync/async/stream/limits",
+        r#"
+        import zlib, {
+          ZstdCompress, ZstdDecompress, createZstdCompress, createZstdDecompress,
+          zstdCompress, zstdCompressSync, zstdDecompress, zstdDecompressSync, constants,
+        } from 'node:zlib';
+        import { Readable } from 'node:stream';
+        import { pipeline } from 'node:stream/promises';
+
+        same('zstd constants', [
+          constants.ZSTD_CLEVEL_DEFAULT,
+          constants.ZSTD_COMPRESS,
+          constants.ZSTD_DECOMPRESS,
+          constants.ZSTD_e_continue,
+          constants.ZSTD_e_flush,
+          constants.ZSTD_e_end,
+          constants.ZSTD_c_compressionLevel,
+          zlib.ZSTD_CLEVEL_DEFAULT,
+        ], [3, 10, 11, 0, 1, 2, 100, 3]);
+
+        // Wire-compatible empty & basic frames (matches Node v24.22.2).
+        const emptyPacked = zstdCompressSync(Buffer.alloc(0));
+        same('zstd empty hex', emptyPacked.toString('hex'), '28b52ffd2000010000');
+        same('zstd empty roundtrip', zstdDecompressSync(emptyPacked).length, 0);
+
+        const text = 'hello zstd world! '.repeat(500);
+        const packed = zstdCompressSync(text, { params: { [constants.ZSTD_c_compressionLevel]: 6 } });
+        same('zstd shrinks payload', packed.byteLength < text.length / 4, true);
+        same('zstd sync roundtrip', zstdDecompressSync(packed).toString('utf8'), text);
+
+        // Multi-frame concatenation.
+        const multi = zstdDecompressSync(Buffer.concat([
+          zstdCompressSync('part-one-'),
+          zstdCompressSync('part-two'),
+        ]));
+        same('zstd multi-frame', multi.toString('utf8'), 'part-one-part-two');
+
+        // Async callback APIs.
+        const asyncRoundtrip = await new Promise((resolve, reject) => {
+          zstdCompress('async zstd payload', (err, comp) => {
+            if (err) return reject(err);
+            zstdDecompress(comp, (err2, out) => {
+              if (err2) return reject(err2);
+              resolve(out.toString('utf8'));
+            });
+          });
+        });
+        same('zstd async', asyncRoundtrip, 'async zstd payload');
+
+        // Streaming Transform pipeline.
+        const compStream = createZstdCompress({ params: { [constants.ZSTD_c_compressionLevel]: 3 } });
+        const decompStream = createZstdDecompress();
+        same('stream instances', [compStream instanceof ZstdCompress, decompStream instanceof ZstdDecompress], [true, true]);
+        const pieces = [];
+        await pipeline(
+          Readable.from(['chunk-1 ', 'chunk-2 ', 'chunk-3 '.repeat(200)]),
+          compStream,
+          decompStream,
+          async function* (src) {
+            for await (const c of src) pieces.push(c);
+          },
+        );
+        same('zstd pipeline', Buffer.concat(pieces).toString('utf8'), 'chunk-1 chunk-2 ' + 'chunk-3 '.repeat(200));
+
+        // Bomb guard & error handling.
+        const bomb = zstdCompressSync(Buffer.alloc(2 * 1024 * 1024, 0));
+        let limitCode = null;
+        try { zstdDecompressSync(bomb, { maxOutputLength: 64 * 1024 }); } catch (e) { limitCode = e.code; }
+        same('zstd bomb limit', limitCode, 'ERR_BUFFER_TOO_LARGE');
+
+        let truncCode = null;
+        try { zstdDecompressSync(packed.subarray(0, packed.length - 1)); } catch (e) { truncCode = e.code; }
+        same('zstd truncated', truncCode, 'Z_BUF_ERROR');
+
+        let badParamCode = null;
+        try { zstdCompressSync('x', { params: { 99999: 1 } }); } catch (e) { badParamCode = e.code; }
+        same('zstd bad param', badParamCode, 'ERR_ZSTD_INVALID_PARAM');
+        "#,
+    );
+}
+
+#[cfg(feature = "node-sqlite")]
+#[test]
+fn sqlite_memory_api_and_security() {
+    pass(
+        "sqlite :memory: CRUD/types/FTS5/JSON1/serialize/security",
+        r#"
+        import sqlite, { DatabaseSync, StatementSync, constants } from 'node:sqlite';
+        import { isBuiltin } from 'node:module';
+
+        same('sqlite builtin', [isBuiltin('node:sqlite'), isBuiltin('sqlite')], [true, true]);
+        same('sqlite constants', [constants.SQLITE_OK, constants.SQLITE_DENY], [0, 1]);
+
+        const db = new DatabaseSync(':memory:');
+        same('open state', [db.isOpen, db.isTransaction, db.location()], [true, false, null]);
+
+        db.exec(`
+          CREATE TABLE items (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            payload BLOB,
+            score REAL,
+            big INTEGER
+          );
+          CREATE VIRTUAL TABLE docs USING fts5(title, body);
+        `);
+
+        const ins = db.prepare('INSERT INTO items (name, payload, score, big) VALUES (:name, :payload, :score, :big)');
+        same('stmt instanceof', ins instanceof StatementSync, true);
+        const r1 = ins.run({ name: 'alpha', payload: new Uint8Array([1, 2, 3, 255]), score: 9.25, big: 9007199254740993n });
+        same('run changes', r1, { changes: 1, lastInsertRowid: 1 });
+        same('expandedSQL has blob', ins.expandedSQL.includes("x'010203ff'"), true);
+        ins.run({ name: 'beta', payload: null, score: -1.5, big: 42n });
+
+        // Columns metadata (null prototype objects matching Node 24).
+        const sel = db.prepare('SELECT id, name, payload, score, big FROM items ORDER BY id');
+        const cols = sel.columns();
+        same('columns count', cols.length, 5);
+        same('col 0 meta', [cols[0].column, cols[0].database, cols[0].name, cols[0].table, cols[0].type, Object.getPrototypeOf(cols[0])],
+          ['id', 'main', 'id', 'items', 'INTEGER', null]);
+
+        // Unsafe integer throws ERR_OUT_OF_RANGE unless readBigInts is enabled.
+        let rangeCode = null;
+        try { sel.get(); } catch (e) { rangeCode = e.code; }
+        same('unsafe int range error', rangeCode, 'ERR_OUT_OF_RANGE');
+
+        sel.setReadBigInts(true);
+        const first = sel.get();
+        same('row null proto', Object.getPrototypeOf(first), null);
+        same('row bigints', [typeof first.id, first.id === 1n, typeof first.big, first.big === 9007199254740993n],
+          ['bigint', true, 'bigint', true]);
+        same('row values', [first.name, Array.from(first.payload), first.score, first.payload instanceof Uint8Array],
+          ['alpha', [1, 2, 3, 255], 9.25, true]);
+
+        sel.setReturnArrays(true);
+        const arrRows = sel.all();
+        same('returnArrays', [arrRows.length, arrRows[1][0] === 2n, arrRows[1][1], arrRows[1][2], arrRows[1][4] === 42n], [2, true, 'beta', null, true]);
+
+        // iterate() with early break resets cleanly.
+        sel.setReturnArrays(false);
+        const iterSeen = [];
+        for (const row of sel.iterate()) {
+          iterSeen.push(row.name);
+          break;
+        }
+        same('iterate early break', iterSeen, ['alpha']);
+        same('all after early break', sel.all().map((r) => r.name), ['alpha', 'beta']);
+
+        // Named + positional combined & SQLTagStore.
+        same('named + positional', db.prepare('SELECT :b as b, ?2 as a').get({ b: 'hi' }, 77).a, 77);
+        const tag = db.createTagStore(16);
+        same('tagStore get', tag.get`SELECT name FROM items WHERE id = ${2}`.name, 'beta');
+        same('tagStore size', tag.size, 1);
+
+        // Transactions & rollback.
+        db.exec('BEGIN');
+        same('in tx', db.isTransaction, true);
+        db.prepare('INSERT INTO items (name) VALUES (?)').run('rolled-back');
+        db.exec('ROLLBACK');
+        same('after rollback', [db.isTransaction, db.prepare('SELECT COUNT(*) as c FROM items').get().c], [false, 2]);
+
+        // FTS5 + JSON1 built in.
+        db.prepare('INSERT INTO docs (title, body) VALUES (?, ?)').run('Offscript', 'Sandboxed SQLite over object storage');
+        const ftsHit = db.prepare("SELECT title FROM docs WHERE docs MATCH 'object'").get();
+        same('fts5 match', ftsHit.title, 'Offscript');
+        same('json1 extract', db.prepare("SELECT json_extract('{\"a\":[10,20]}', '$.a[1]') as v").get().v, 20);
+
+        // Serialize -> Deserialize round-trip.
+        const snap = db.serialize();
+        same('serialize header', Buffer.from(snap.subarray(0, 15)).toString('utf8'), 'SQLite format 3');
+        const db2 = new DatabaseSync(':memory:');
+        db2.deserialize(snap);
+        same('deserialized count', db2.prepare('SELECT COUNT(*) as c FROM items').get().c, 2);
+        db2.close();
+
+        // Security invariants: loadExtension blocked, ATTACH blocked, infinite CTE interrupted,
+        // and file paths on default Host denied with EACCES.
+        let extErr = null;
+        try { db.loadExtension('/tmp/evil.so'); } catch (e) { extErr = e.code; }
+        same('loadExtension blocked', extErr, 'ERR_SQLITE_ERROR');
+
+        let attachErr = null;
+        try { db.exec("ATTACH DATABASE '/etc/passwd' AS p"); } catch (e) { attachErr = e.code; }
+        same('ATTACH blocked', attachErr, 'ERR_SQLITE_ERROR');
+
+        let cteErr = null;
+        try {
+          db.prepare('WITH RECURSIVE c(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM c) SELECT COUNT(*) FROM c').get();
+        } catch (e) { cteErr = [e.code, e.errcode]; }
+        same('infinite CTE interrupted', cteErr, ['ERR_SQLITE_ERROR', 9]);
+
+        let deniedFs = null;
+        try { new DatabaseSync('/forbidden/app.db'); } catch (e) { deniedFs = e.message.includes('EACCES'); }
+        same('default host denies file sqlite', deniedFs, true);
+
+        db.close();
+        same('closed state', db.isOpen, false);
+        "#,
+    );
+}
+
+#[cfg(feature = "node-sqlite")]
+#[test]
+fn sqlite_virtual_fs_piggyback_and_page_storage() {
+    // Part A: Zero-setup piggyback over Host::fs_read_file / Host::fs_write_file
+    // (Host::sqlite_open returns None; ZERO host OS disk files touched!).
+    let main_vfs = format!(
+        "import './check.js';\n{}\nfinish('sqlite vfs piggyback');",
+        r#"
+        import { DatabaseSync, backup } from 'node:sqlite';
+        import fs from 'node:fs';
+
+        const db = new DatabaseSync('/work/app.db');
+        same('vfs location', db.location(), '/work/app.db');
+        db.exec('CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)');
+        db.prepare('INSERT INTO kv VALUES (?, ?)').run('engine', 'offscript');
+        // Uncommitted transaction rolled back must not persist.
+        db.exec('BEGIN');
+        db.prepare('INSERT INTO kv VALUES (?, ?)').run('temp', 'nope');
+        db.exec('ROLLBACK');
+        const pages = await backup(db, '/work/backup.db');
+        same('backup pages > 0', pages > 0, true);
+        db.close();
+
+        // Reopen from virtual FS in a brand new DatabaseSync instance!
+        const db2 = new DatabaseSync('/work/app.db', { readOnly: true });
+        same('persisted row', db2.prepare('SELECT k, v FROM kv').all().map((r) => [r.k, r.v]), [['engine', 'offscript']]);
+        let roErr = null;
+        try { db2.exec("INSERT INTO kv VALUES ('x', 'y')"); } catch (e) { roErr = e.code; }
+        same('readonly rejects writes', roErr, 'ERR_SQLITE_ERROR');
+        db2.close();
+
+        // Verify backup file is also a valid SQLite database in virtual FS.
+        const b = fs.readFileSync('/work/backup.db');
+        same('backup sqlite header', b.subarray(0, 15).toString('utf8'), 'SQLite format 3');
+        "#
+    );
+    let mut host_a = VirtualIoHost::new(&[("main.js", &main_vfs)]);
+    host_a.fs_entries.insert("/work".to_owned(), VirtualFsEntry { is_dir: true, data: Vec::new() });
+    let (mut store_a, runtime_a) = start_virtual_io(host_a);
+    let mut outcome_a = match crate::embedding::import_module(&mut store_a, runtime_a, "./main.js").unwrap() {
+        ModuleEntry::Evaluated => Some(Ok(())),
+        ModuleEntry::Threw(e) => Some(Err(e)),
+        ModuleEntry::Pending => None,
+    };
+    let drain_a = runtime_a.get_typed_func::<(), ()>(&mut store_a, "func/fs_promise_drain").unwrap();
+    while outcome_a.is_none() {
+        drain_a.call(&mut store_a, ()).unwrap();
+        if let Some((_, res)) = crate::embedding::settled_module_entries(&mut store_a, runtime_a).unwrap().into_iter().next() {
+            outcome_a = Some(res);
+        }
+    }
+    let out_a = String::from_utf8_lossy(&store_a.data().stdout).into_owned();
+    if let Some(Err(e)) = outcome_a {
+        panic!("sqlite vfs failed: {e}\n{out_a}");
+    }
+    assert!(out_a.contains("PASS sqlite vfs piggyback\n"), "{out_a}");
+    assert!(store_a.data().fs_entries["/work/app.db"].data.starts_with(b"SQLite format 3\0"));
+    assert!(store_a.data().fs_entries["/work/backup.db"].data.starts_with(b"SQLite format 3\0"));
+    assert!(!std::path::Path::new("/work/app.db").exists(), "must never touch host OS disk");
+
+    // Part B: Custom page-level `Host::sqlite_open` returning `Box<dyn SqliteStorage>`
+    // (models object-storage + local page cache embedder).
+    let main_pages = format!(
+        "import './check.js';\n{}\nfinish('sqlite page storage');",
+        r#"
+        import { DatabaseSync } from 'node:sqlite';
+
+        const db = new DatabaseSync('/obj/tenant.db');
+        db.exec('CREATE TABLE events (id INTEGER PRIMARY KEY, msg TEXT)');
+        const ins = db.prepare('INSERT INTO events (msg) VALUES (?)');
+        for (let i = 0; i < 20; i++) ins.run('event-' + i);
+        db.close();
+
+        const db2 = new DatabaseSync('/obj/tenant.db');
+        same('page storage count', db2.prepare('SELECT COUNT(*) as c FROM events').get().c, 20);
+        same('page storage row 19', db2.prepare('SELECT msg FROM events WHERE id = 20').get().msg, 'event-19');
+        db2.close();
+        "#
+    );
+    let mut host_b = VirtualIoHost::new(&[("main.js", &main_pages)]);
+    let page_map = std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()));
+    host_b.sqlite_pages = Some(page_map.clone());
+    let ops_log = host_b.sqlite_ops.clone();
+    let (mut store_b, runtime_b) = start_virtual_io(host_b);
+    match crate::embedding::import_module(&mut store_b, runtime_b, "./main.js").unwrap() {
+        ModuleEntry::Evaluated => {}
+        ModuleEntry::Threw(e) => panic!("sqlite page storage failed: {e}"),
+        ModuleEntry::Pending => panic!("unexpected pending"),
+    }
+    let out_b = String::from_utf8_lossy(&store_b.data().stdout).into_owned();
+    assert!(out_b.contains("PASS sqlite page storage\n"), "{out_b}");
+    // Confirm Host::fs_* was NEVER invoked for /obj/tenant.db and page ops went directly to SqliteStorage!
+    assert!(!store_b.data().fs_entries.contains_key("/obj/tenant.db"));
+    assert!(page_map.lock().unwrap()["/obj/tenant.db"].starts_with(b"SQLite format 3\0"));
+    let ops = ops_log.lock().unwrap();
+    assert!(ops.iter().any(|&(k, _, len)| k == "write" && len == 4096), "expected 4KiB page writes: {ops:?}");
+    assert!(ops.iter().any(|&(k, _, _)| k == "read"), "expected page reads: {ops:?}");
+    assert!(ops.iter().any(|&(k, _, _)| k == "sync"), "expected commit syncs: {ops:?}");
+}
+
+#[test]
+fn wasi_preview1_sandbox_end_to_end() {
+    // Real WASI Preview 1 module compiled from WAT:
+    // 1. Writes "hello from wasi\n" to fd 1 (stdout) via fd_write
+    // 2. Queries args_sizes_get, environ_sizes_get, clock_time_get, random_get
+    // 3. Opens "in.txt" inside preopen fd 3 (/sandbox), reads it, writes "out.txt"
+    // 4. Attempts path traversal "../secret.txt" on fd 3 and verifies ENOTCAPABLE (76)
+    // 5. Calls proc_exit(42)
+    let wat_src = r#"
+      (module
+        (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+        (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
+        (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+        (import "wasi_snapshot_preview1" "args_sizes_get" (func $args_sizes_get (param i32 i32) (result i32)))
+        (import "wasi_snapshot_preview1" "environ_sizes_get" (func $environ_sizes_get (param i32 i32) (result i32)))
+        (import "wasi_snapshot_preview1" "clock_time_get" (func $clock_time_get (param i32 i64 i32) (result i32)))
+        (import "wasi_snapshot_preview1" "random_get" (func $random_get (param i32 i32) (result i32)))
+        (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+        (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+        (memory (export "memory") 1)
+        (data (i32.const 100) "hello from wasi\n")
+        (data (i32.const 200) "in.txt")
+        (data (i32.const 220) "out.txt")
+        (data (i32.const 240) "../secret.txt")
+        (func (export "_start")
+          (local $in_fd i32)
+          (local $out_fd i32)
+          (local $nread i32)
+          (local $escape_rc i32)
+
+          ;; 1. Write "hello from wasi\n" to stdout (fd 1).
+          (i32.store (i32.const 0) (i32.const 100))
+          (i32.store (i32.const 4) (i32.const 16))
+          (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8)))
+
+          ;; 2. Check args/env/clock/random into scratch memory [512..600].
+          (drop (call $args_sizes_get (i32.const 512) (i32.const 516)))
+          (drop (call $environ_sizes_get (i32.const 520) (i32.const 524)))
+          (drop (call $clock_time_get (i32.const 0) (i64.const 0) (i32.const 528)))
+          (drop (call $random_get (i32.const 544) (i32.const 16)))
+
+          ;; 3. Open "in.txt" on preopen fd 3 and read into offset 1024.
+          (if (i32.ne (call $path_open (i32.const 3) (i32.const 0) (i32.const 200) (i32.const 6)
+                        (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 300))
+                      (i32.const 0))
+            (then (call $proc_exit (i32.const 10))))
+          (local.set $in_fd (i32.load (i32.const 300)))
+          (i32.store (i32.const 0) (i32.const 1024))
+          (i32.store (i32.const 4) (i32.const 64))
+          (drop (call $fd_read (local.get $in_fd) (i32.const 0) (i32.const 1) (i32.const 304)))
+          (local.set $nread (i32.load (i32.const 304)))
+          (drop (call $fd_close (local.get $in_fd)))
+
+          ;; 4. Create "out.txt" (oflags = CREAT|TRUNC = 9) on preopen fd 3 and write what we read.
+          (if (i32.ne (call $path_open (i32.const 3) (i32.const 0) (i32.const 220) (i32.const 7)
+                        (i32.const 9) (i64.const 64) (i64.const 0) (i32.const 0) (i32.const 308))
+                      (i32.const 0))
+            (then (call $proc_exit (i32.const 11))))
+          (local.set $out_fd (i32.load (i32.const 308)))
+          (i32.store (i32.const 0) (i32.const 1024))
+          (i32.store (i32.const 4) (local.get $nread))
+          (drop (call $fd_write (local.get $out_fd) (i32.const 0) (i32.const 1) (i32.const 312)))
+          (drop (call $fd_close (local.get $out_fd)))
+
+          ;; 5. Attempt escaping preopen jail via "../secret.txt": must return ENOTCAPABLE (76).
+          (local.set $escape_rc
+            (call $path_open (i32.const 3) (i32.const 0) (i32.const 240) (i32.const 13)
+                  (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 316)))
+          (i32.store (i32.const 560) (local.get $escape_rc))
+
+          (call $proc_exit (i32.const 42))
+        )
+      )
+    "#;
+    let wasm_bytes = wat::parse_str(wat_src).expect("valid WASI WAT");
+    let hex_wasm: String = wasm_bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let main = format!(
+        "import './check.js';\nconst WASM_HEX = '{hex_wasm}';\n{}\nfinish('wasi preview1');",
+        r#"
+        import { WASI } from 'node:wasi';
+        import fs from 'node:fs';
+        import { isBuiltin } from 'node:module';
+
+        same('wasi builtin', [isBuiltin('node:wasi'), isBuiltin('wasi')], [true, true]);
+
+        const wasi = new WASI({
+          version: 'preview1',
+          args: ['prog', '--flag'],
+          env: { MODE: 'sandbox' },
+          preopens: { '/sandbox': '/work/jail' },
+          returnOnExit: true,
+        });
+        const mod = new WebAssembly.Module(Buffer.from(WASM_HEX, 'hex'));
+        const instance = new WebAssembly.Instance(mod, wasi.getImportObject());
+        const exitCode = wasi.start(instance);
+        same('wasi exit code', exitCode, 42);
+
+        const dv = new DataView(instance.exports.memory.buffer);
+        same('args count', dv.getUint32(512, true), 2);
+        same('env count', dv.getUint32(520, true), 1);
+        same('clock > 0', dv.getBigUint64(528, true) > 0n, true);
+        const rnd = new Uint8Array(instance.exports.memory.buffer, 544, 16);
+        same('random non-zero', rnd.some((b) => b !== 0), true);
+        same('traversal blocked with ENOTCAPABLE (76)', dv.getUint32(560, true), 76);
+
+        same('wasi copied virtual file', fs.readFileSync('/work/jail/out.txt', 'utf8'), 'jailed-payload');
+        "#
+    );
+    let mut host = VirtualIoHost::new(&[("main.js", &main)]);
+    host.fs_entries.insert("/work".to_owned(), VirtualFsEntry { is_dir: true, data: Vec::new() });
+    host.fs_entries.insert("/work/jail".to_owned(), VirtualFsEntry { is_dir: true, data: Vec::new() });
+    host.fs_entries.insert("/work/jail/in.txt".to_owned(), VirtualFsEntry { is_dir: false, data: b"jailed-payload".to_vec() });
+    host.fs_entries.insert("/work/secret.txt".to_owned(), VirtualFsEntry { is_dir: false, data: b"TOP-SECRET".to_vec() });
+    let (mut store, runtime) = start_virtual_io(host);
+    match crate::embedding::import_module(&mut store, runtime, "./main.js").unwrap() {
+        ModuleEntry::Evaluated => {}
+        ModuleEntry::Threw(e) => panic!("wasi failed: {e}"),
+        ModuleEntry::Pending => panic!("unexpected pending"),
+    }
+    let out = String::from_utf8_lossy(&store.data().stdout).into_owned();
+    assert!(out.contains("hello from wasi\n"), "missing WASI stdout: {out}");
+    assert!(out.contains("PASS wasi preview1\n"), "{out}");
 }

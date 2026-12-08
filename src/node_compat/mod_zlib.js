@@ -1,5 +1,5 @@
-// node:zlib — gzip, deflate (zlib and raw), unzip and Brotli over the host's
-// pure-Rust codecs (src/node_compat/zlib_host.rs).
+// node:zlib — gzip, deflate (zlib and raw), unzip, Brotli, and Zstd over the
+// host's codecs (src/node_compat/zlib_host.rs).
 //
 // Host bridge (`__es`):
 // - node_zlib_oneshot(kind, level, windowBits, maxOut, u8) → Uint8Array | -code
@@ -60,7 +60,7 @@ const hostLastError = typeof __es.node_last_error === 'function' ? __es.node_las
 
 // Codec kinds and flush values of the host interface.
 const K_GZIP = 0, K_GUNZIP = 1, K_DEFLATE = 2, K_INFLATE = 3, K_DEFLATE_RAW = 4, K_INFLATE_RAW = 5,
-  K_UNZIP = 6, K_BROTLI_ENCODE = 7, K_BROTLI_DECODE = 8;
+  K_UNZIP = 6, K_BROTLI_ENCODE = 7, K_BROTLI_DECODE = 8, K_ZSTD_ENCODE = 9, K_ZSTD_DECODE = 10;
 const H_FINISH = 4;
 // Host error codes (negated in results).
 const E_DATA = 1, E_LIMIT = 2, E_TRUNCATED = 3, E_ARGUMENT = 4, E_QUOTA = 5, E_CLOSED = 6,
@@ -70,7 +70,7 @@ const kDefaultMaxOutput = 64 * 1024 * 1024;
 const kHardMaxOutput = 256 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
-// Constants (Node.js 24, without zstd).
+// Constants (Node.js 24, including Brotli and Zstd).
 
 const constants = {
   Z_NO_FLUSH: 0, Z_PARTIAL_FLUSH: 1, Z_SYNC_FLUSH: 2, Z_FULL_FLUSH: 3, Z_FINISH: 4, Z_BLOCK: 5,
@@ -79,7 +79,7 @@ const constants = {
   Z_NO_COMPRESSION: 0, Z_BEST_SPEED: 1, Z_BEST_COMPRESSION: 9, Z_DEFAULT_COMPRESSION: -1,
   Z_FILTERED: 1, Z_HUFFMAN_ONLY: 2, Z_RLE: 3, Z_FIXED: 4, Z_DEFAULT_STRATEGY: 0, ZLIB_VERNUM: 4896,
   DEFLATE: 1, INFLATE: 2, GZIP: 3, GUNZIP: 4, DEFLATERAW: 5, INFLATERAW: 6, UNZIP: 7,
-  BROTLI_DECODE: 8, BROTLI_ENCODE: 9,
+  BROTLI_DECODE: 8, BROTLI_ENCODE: 9, ZSTD_COMPRESS: 10, ZSTD_DECOMPRESS: 11,
   Z_MIN_WINDOWBITS: 8, Z_MAX_WINDOWBITS: 15, Z_DEFAULT_WINDOWBITS: 15,
   Z_MIN_CHUNK: 64, Z_MAX_CHUNK: Infinity, Z_DEFAULT_CHUNK: 16384,
   Z_MIN_MEMLEVEL: 1, Z_MAX_MEMLEVEL: 9, Z_DEFAULT_MEMLEVEL: 8,
@@ -113,6 +113,32 @@ const constants = {
   BROTLI_DECODER_ERROR_ALLOC_TREE_GROUPS: -22, BROTLI_DECODER_ERROR_ALLOC_CONTEXT_MAP: -25,
   BROTLI_DECODER_ERROR_ALLOC_RING_BUFFER_1: -26, BROTLI_DECODER_ERROR_ALLOC_RING_BUFFER_2: -27,
   BROTLI_DECODER_ERROR_ALLOC_BLOCK_TYPE_TREES: -30, BROTLI_DECODER_ERROR_UNREACHABLE: -31,
+  ZSTD_e_continue: 0, ZSTD_e_flush: 1, ZSTD_e_end: 2,
+  ZSTD_fast: 1, ZSTD_dfast: 2, ZSTD_greedy: 3, ZSTD_lazy: 4, ZSTD_lazy2: 5,
+  ZSTD_btlazy2: 6, ZSTD_btopt: 7, ZSTD_btultra: 8, ZSTD_btultra2: 9,
+  ZSTD_c_compressionLevel: 100, ZSTD_c_windowLog: 101, ZSTD_c_hashLog: 102,
+  ZSTD_c_chainLog: 103, ZSTD_c_searchLog: 104, ZSTD_c_minMatch: 105,
+  ZSTD_c_targetLength: 106, ZSTD_c_strategy: 107,
+  ZSTD_c_enableLongDistanceMatching: 160, ZSTD_c_ldmHashLog: 161,
+  ZSTD_c_ldmMinMatch: 162, ZSTD_c_ldmBucketSizeLog: 163, ZSTD_c_ldmHashRateLog: 164,
+  ZSTD_c_contentSizeFlag: 200, ZSTD_c_checksumFlag: 201, ZSTD_c_dictIDFlag: 202,
+  ZSTD_c_nbWorkers: 400, ZSTD_c_jobSize: 401, ZSTD_c_overlapLog: 402,
+  ZSTD_d_windowLogMax: 100,
+  ZSTD_CLEVEL_DEFAULT: 3,
+  ZSTD_error_no_error: 0, ZSTD_error_GENERIC: 1, ZSTD_error_prefix_unknown: 10,
+  ZSTD_error_version_unsupported: 12, ZSTD_error_frameParameter_unsupported: 14,
+  ZSTD_error_frameParameter_windowTooLarge: 16, ZSTD_error_corruption_detected: 20,
+  ZSTD_error_checksum_wrong: 22, ZSTD_error_literals_headerWrong: 24,
+  ZSTD_error_dictionary_corrupted: 30, ZSTD_error_dictionary_wrong: 32,
+  ZSTD_error_dictionaryCreation_failed: 34, ZSTD_error_parameter_unsupported: 40,
+  ZSTD_error_parameter_combination_unsupported: 41, ZSTD_error_parameter_outOfBound: 42,
+  ZSTD_error_tableLog_tooLarge: 44, ZSTD_error_maxSymbolValue_tooLarge: 46,
+  ZSTD_error_maxSymbolValue_tooSmall: 48, ZSTD_error_stabilityCondition_notRespected: 50,
+  ZSTD_error_stage_wrong: 60, ZSTD_error_init_missing: 62,
+  ZSTD_error_memory_allocation: 64, ZSTD_error_workSpace_tooSmall: 66,
+  ZSTD_error_dstSize_tooSmall: 70, ZSTD_error_srcSize_wrong: 72,
+  ZSTD_error_dstBuffer_null: 74, ZSTD_error_noForwardProgress_destFull: 80,
+  ZSTD_error_noForwardProgress_inputEmpty: 82,
 };
 Object.freeze(constants);
 
@@ -128,7 +154,16 @@ const { Z_NO_FLUSH, Z_BLOCK, Z_FINISH, Z_FULL_FLUSH, Z_MIN_CHUNK, Z_DEFAULT_CHUN
   Z_DEFAULT_COMPRESSION, Z_MIN_MEMLEVEL, Z_MAX_MEMLEVEL, Z_DEFAULT_MEMLEVEL, Z_DEFAULT_STRATEGY,
   Z_FIXED, BROTLI_OPERATION_PROCESS, BROTLI_OPERATION_FLUSH, BROTLI_OPERATION_FINISH,
   BROTLI_OPERATION_EMIT_METADATA, BROTLI_PARAM_QUALITY, BROTLI_PARAM_LGWIN,
-  BROTLI_PARAM_NDIRECT } = constants;
+  BROTLI_PARAM_NDIRECT, ZSTD_e_continue, ZSTD_e_flush, ZSTD_e_end, ZSTD_CLEVEL_DEFAULT,
+  ZSTD_c_compressionLevel, ZSTD_c_windowLog, ZSTD_d_windowLogMax } = constants;
+
+const ZSTD_C_PARAMS = new Set([
+  100, 101, 102, 103, 104, 105, 106, 107,
+  160, 161, 162, 163, 164,
+  200, 201, 202,
+  400, 401, 402,
+]);
+const ZSTD_D_PARAMS = new Set([100]);
 
 // ---------------------------------------------------------------------------
 // Errors.
@@ -222,24 +257,30 @@ function isBrotli(kind) {
   return kind === K_BROTLI_ENCODE || kind === K_BROTLI_DECODE;
 }
 
-// Validated options of one codec (Node.js Zlib/Brotli constructors).
+function isZstd(kind) {
+  return kind === K_ZSTD_ENCODE || kind === K_ZSTD_DECODE;
+}
+
+// Validated options of one codec (Node.js Zlib/Brotli/Zstd constructors).
 function parseOptions(kind, opts) {
   if (opts !== undefined && opts !== null && typeof opts !== 'object') {
     throw ERR_INVALID_ARG_TYPE('options', 'Object', opts);
   }
   opts = opts || {};
   const brotli = isBrotli(kind);
+  const zstd = isZstd(kind);
   let chunkSize = opts.chunkSize;
   if (!checkFiniteNumber(chunkSize, 'options.chunkSize')) chunkSize = Z_DEFAULT_CHUNK;
   else if (chunkSize < Z_MIN_CHUNK) throw ERR_OUT_OF_RANGE('options.chunkSize', '>= ' + Z_MIN_CHUNK, chunkSize);
-  const flushMax = brotli ? BROTLI_OPERATION_EMIT_METADATA : Z_BLOCK;
+  const flushMax = brotli ? BROTLI_OPERATION_EMIT_METADATA : zstd ? ZSTD_e_end : Z_BLOCK;
   const flush = checkRangesOrGetDefault(opts.flush, 'options.flush', 0, flushMax,
-    brotli ? BROTLI_OPERATION_PROCESS : Z_NO_FLUSH);
+    brotli ? BROTLI_OPERATION_PROCESS : zstd ? ZSTD_e_continue : Z_NO_FLUSH);
   const finishFlush = checkRangesOrGetDefault(opts.finishFlush, 'options.finishFlush', 0, flushMax,
-    brotli ? BROTLI_OPERATION_FINISH : Z_FINISH);
+    brotli ? BROTLI_OPERATION_FINISH : zstd ? ZSTD_e_end : Z_FINISH);
   const maxOutputLength = checkRangesOrGetDefault(opts.maxOutputLength, 'options.maxOutputLength',
     1, kMaxLength, 0);
-  let level = -1, windowBits = -1, memLevel = Z_DEFAULT_MEMLEVEL, strategy = Z_DEFAULT_STRATEGY;
+  let level = zstd ? ZSTD_CLEVEL_DEFAULT : -1;
+  let windowBits = -1, memLevel = Z_DEFAULT_MEMLEVEL, strategy = Z_DEFAULT_STRATEGY;
   if (brotli) {
     const params = opts.params;
     if (params !== undefined && params !== null) {
@@ -260,6 +301,45 @@ function parseOptions(kind, opts) {
           if (!(value >= 10 && value <= 24)) throw initializationFailed();
           windowBits = value | 0;
         }
+      }
+    }
+  } else if (zstd) {
+    const params = opts.params;
+    const validSet = kind === K_ZSTD_ENCODE ? ZSTD_C_PARAMS : ZSTD_D_PARAMS;
+    if (params !== undefined && params !== null) {
+      for (const origKey of Object.keys(params)) {
+        const key = +origKey;
+        if (NumberIsNaN(key) || !NumberIsInteger(key) || !validSet.has(key)) {
+          throw makeNodeError(RangeError, 'ERR_ZSTD_INVALID_PARAM', origKey + ' is not a valid zstd parameter');
+        }
+        const value = params[origKey];
+        if (typeof value !== 'number' && typeof value !== 'boolean') {
+          throw ERR_INVALID_ARG_TYPE('options.params[key]', 'number', value);
+        }
+        const num = typeof value === 'boolean' ? (value ? 1 : 0) : (value | 0);
+        if (kind === K_ZSTD_ENCODE) {
+          if (key === ZSTD_c_compressionLevel) {
+            level = num < -131072 ? -131072 : num > 22 ? 22 : num;
+          } else if (key === ZSTD_c_windowLog) {
+            if (num !== 0 && !(num >= 10 && num <= 27)) throw initializationFailed();
+            windowBits = num === 0 ? -1 : num;
+          }
+        } else if (key === ZSTD_d_windowLogMax) {
+          if (num !== 0 && !(num >= 10 && num <= 27)) throw initializationFailed();
+          windowBits = num === 0 ? -1 : num;
+        }
+      }
+    }
+    const dictionary = opts.dictionary;
+    if (dictionary !== undefined) {
+      if (!isView(dictionary) && !(dictionary instanceof ArrayBuffer)) {
+        throw ERR_INVALID_ARG_TYPE('options.dictionary', ['Buffer', 'TypedArray', 'DataView', 'ArrayBuffer'],
+          dictionary);
+      }
+      if (dictionary.byteLength > 0) {
+        const error = initializationFailed();
+        error.cause = 'preset dictionaries are not supported';
+        throw error;
       }
     }
   } else {
@@ -293,7 +373,7 @@ function parseOptions(kind, opts) {
     }
   }
   return {
-    kind, brotli, chunkSize, flush, finishFlush, level, windowBits, memLevel, strategy,
+    kind, brotli, zstd, chunkSize, flush, finishFlush, level, windowBits, memLevel, strategy,
     // 0 lets the host apply its default limit.
     hostMax: maxOutputLength,
     maxOutputLength: Math.min(maxOutputLength || kDefaultMaxOutput, kHardMaxOutput),
@@ -305,11 +385,11 @@ function initializationFailed() {
   return makeNodeError(Error, 'ERR_ZLIB_INITIALIZATION_FAILED', 'Initialization failed');
 }
 
-// A zlib or Brotli flush value as the host's (0 none, 2 sync, 3 full, 4 finish).
-function hostFlush(brotli, flag) {
-  if (!brotli) return flag;
-  if (flag === BROTLI_OPERATION_FLUSH) return 2;
-  if (flag === BROTLI_OPERATION_FINISH) return H_FINISH;
+// A zlib, Brotli, or Zstd flush value as the host's (0 none, 2 sync, 3 full, 4 finish).
+function hostFlush(cfg, flag) {
+  if (!cfg.brotli && !cfg.zstd) return flag;
+  if (flag === 1) return 2;
+  if (flag === 2) return H_FINISH;
   return 0;
 }
 
@@ -317,7 +397,7 @@ function hostFlush(brotli, flag) {
 // One-shot use (sync and callback APIs).
 
 function processSync(cfg, bytes) {
-  const finish = hostFlush(cfg.brotli, cfg.finishFlush);
+  const finish = hostFlush(cfg, cfg.finishFlush);
   let result;
   if (finish === H_FINISH) {
     result = hostOneshot(cfg.kind, cfg.level, cfg.windowBits, cfg.hostMax, bytes);
@@ -394,12 +474,12 @@ function ZlibBase(opts, kind, noHandle) {
   this._chunkSize = cfg.chunkSize;
   this._defaultFlushFlag = cfg.flush;
   this._finishFlushFlag = cfg.finishFlush;
-  this._defaultFullFlushFlag = cfg.brotli ? BROTLI_OPERATION_FLUSH : Z_FULL_FLUSH;
+  this._defaultFullFlushFlag = cfg.brotli ? BROTLI_OPERATION_FLUSH : cfg.zstd ? ZSTD_e_flush : Z_FULL_FLUSH;
   this._maxOutputLength = cfg.maxOutputLength;
   this._level = cfg.level;
   this._strategy = cfg.strategy;
   this._decodes = kind === K_GUNZIP || kind === K_INFLATE || kind === K_INFLATE_RAW || kind === K_UNZIP ||
-    kind === K_BROTLI_DECODE;
+    kind === K_BROTLI_DECODE || kind === K_ZSTD_DECODE;
   this._rawHandle = noHandle === kNoHandle ? null : createHandle(cfg);
   this._handleShim = null;
   this._lazyOutBuffer = null;
@@ -428,7 +508,7 @@ function makeHandleShim(self) {
         const slice = inBuf && inLen > 0
           ? toBytes(inBuf, 'chunk').subarray(inOff, inOff + inLen)
           : kEmpty;
-        const hf = hostFlush(self._cfg.brotli, flushFlag);
+        const hf = hostFlush(self._cfg, flushFlag);
         const result = hostPush(self._rawHandle, hf, slice);
         if (typeof result === 'number') {
           self._rawHandle = null;
@@ -516,7 +596,7 @@ const kDecodeSlice = 16384;
 // was fed to a decompressor in slices.
 function processChunk(self, chunk, flushFlag) {
   if (chunk === null || chunk.byteLength <= kDecodeSlice || !self._decodes) {
-    return processSlice(self, chunk, hostFlush(self._cfg.brotli, flushFlag));
+    return processSlice(self, chunk, hostFlush(self._cfg, flushFlag));
   }
   const parts = [];
   const length = chunk.byteLength;
@@ -525,7 +605,7 @@ function processChunk(self, chunk, flushFlag) {
     const output = processSlice(self, chunk.subarray(at, at + kDecodeSlice), 0);
     if (output !== null) parts.push(output);
   }
-  const last = processSlice(self, chunk.subarray(at), hostFlush(self._cfg.brotli, flushFlag));
+  const last = processSlice(self, chunk.subarray(at), hostFlush(self._cfg, flushFlag));
   if (last !== null) parts.push(last);
   return parts.length === 0 ? null : parts.length === 1 ? parts[0] : parts;
 }
@@ -661,6 +741,12 @@ function Brotli(opts, kind, noHandle) {
 Object.setPrototypeOf(Brotli.prototype, ZlibBase.prototype);
 Object.setPrototypeOf(Brotli, ZlibBase);
 
+function Zstd(opts, kind, noHandle) {
+  ZlibBase.call(this, opts, kind, noHandle);
+}
+Object.setPrototypeOf(Zstd.prototype, ZlibBase.prototype);
+Object.setPrototypeOf(Zstd, ZlibBase);
+
 function Gzip(opts) {
   if (!(this instanceof Gzip)) return new Gzip(opts);
   Zlib.call(this, opts, K_GZIP, arguments[1]);
@@ -697,6 +783,14 @@ function BrotliDecompress(opts) {
   if (!(this instanceof BrotliDecompress)) return new BrotliDecompress(opts);
   Brotli.call(this, opts, K_BROTLI_DECODE, arguments[1]);
 }
+function ZstdCompress(opts) {
+  if (!(this instanceof ZstdCompress)) return new ZstdCompress(opts);
+  Zstd.call(this, opts, K_ZSTD_ENCODE, arguments[1]);
+}
+function ZstdDecompress(opts) {
+  if (!(this instanceof ZstdDecompress)) return new ZstdDecompress(opts);
+  Zstd.call(this, opts, K_ZSTD_DECODE, arguments[1]);
+}
 for (const C of [Gzip, Gunzip, Deflate, Inflate, DeflateRaw, InflateRaw, Unzip]) {
   Object.setPrototypeOf(C.prototype, Zlib.prototype);
   Object.setPrototypeOf(C, Zlib);
@@ -704,6 +798,10 @@ for (const C of [Gzip, Gunzip, Deflate, Inflate, DeflateRaw, InflateRaw, Unzip])
 for (const C of [BrotliCompress, BrotliDecompress]) {
   Object.setPrototypeOf(C.prototype, Brotli.prototype);
   Object.setPrototypeOf(C, Brotli);
+}
+for (const C of [ZstdCompress, ZstdDecompress]) {
+  Object.setPrototypeOf(C.prototype, Zstd.prototype);
+  Object.setPrototypeOf(C, Zstd);
 }
 
 // ---------------------------------------------------------------------------
@@ -718,6 +816,8 @@ const createInflateRaw = (opts) => new InflateRaw(opts);
 const createUnzip = (opts) => new Unzip(opts);
 const createBrotliCompress = (opts) => new BrotliCompress(opts);
 const createBrotliDecompress = (opts) => new BrotliDecompress(opts);
+const createZstdCompress = (opts) => new ZstdCompress(opts);
+const createZstdDecompress = (opts) => new ZstdDecompress(opts);
 
 function gzipSync(buffer, opts) { return zlibBufferSync(Gzip, K_GZIP, buffer, opts); }
 function gunzipSync(buffer, opts) { return zlibBufferSync(Gunzip, K_GUNZIP, buffer, opts); }
@@ -732,6 +832,12 @@ function brotliCompressSync(buffer, opts) {
 function brotliDecompressSync(buffer, opts) {
   return zlibBufferSync(BrotliDecompress, K_BROTLI_DECODE, buffer, opts);
 }
+function zstdCompressSync(buffer, opts) {
+  return zlibBufferSync(ZstdCompress, K_ZSTD_ENCODE, buffer, opts);
+}
+function zstdDecompressSync(buffer, opts) {
+  return zlibBufferSync(ZstdDecompress, K_ZSTD_DECODE, buffer, opts);
+}
 
 function gzip(buffer, opts, callback) { zlibBuffer(K_GZIP, buffer, opts, callback); }
 function gunzip(buffer, opts, callback) { zlibBuffer(K_GUNZIP, buffer, opts, callback); }
@@ -742,6 +848,8 @@ function inflateRaw(buffer, opts, callback) { zlibBuffer(K_INFLATE_RAW, buffer, 
 function unzip(buffer, opts, callback) { zlibBuffer(K_UNZIP, buffer, opts, callback); }
 function brotliCompress(buffer, opts, callback) { zlibBuffer(K_BROTLI_ENCODE, buffer, opts, callback); }
 function brotliDecompress(buffer, opts, callback) { zlibBuffer(K_BROTLI_DECODE, buffer, opts, callback); }
+function zstdCompress(buffer, opts, callback) { zlibBuffer(K_ZSTD_ENCODE, buffer, opts, callback); }
+function zstdDecompress(buffer, opts, callback) { zlibBuffer(K_ZSTD_DECODE, buffer, opts, callback); }
 
 // Node.js 22 zlib.crc32(data[, value]).
 function crc32(data, value = 0) {
@@ -755,12 +863,15 @@ function crc32(data, value = 0) {
 }
 
 const zlib = {
-  Gzip, Gunzip, Deflate, Inflate, DeflateRaw, InflateRaw, Unzip, BrotliCompress, BrotliDecompress,
+  Gzip, Gunzip, Deflate, Inflate, DeflateRaw, InflateRaw, Unzip,
+  BrotliCompress, BrotliDecompress, ZstdCompress, ZstdDecompress,
   createGzip, createGunzip, createDeflate, createInflate, createDeflateRaw, createInflateRaw,
   createUnzip, createBrotliCompress, createBrotliDecompress,
+  createZstdCompress, createZstdDecompress,
   gzip, gzipSync, gunzip, gunzipSync, deflate, deflateSync, inflate, inflateSync,
   deflateRaw, deflateRawSync, inflateRaw, inflateRawSync, unzip, unzipSync,
   brotliCompress, brotliCompressSync, brotliDecompress, brotliDecompressSync,
+  zstdCompress, zstdCompressSync, zstdDecompress, zstdDecompressSync,
   crc32, codes, constants,
 };
 // Legacy aliases: every non-Brotli constant, non-enumerable (as in Node.js).
@@ -771,12 +882,15 @@ for (const key of Object.keys(constants)) {
 
 export default zlib;
 export {
-  Gzip, Gunzip, Deflate, Inflate, DeflateRaw, InflateRaw, Unzip, BrotliCompress, BrotliDecompress,
+  Gzip, Gunzip, Deflate, Inflate, DeflateRaw, InflateRaw, Unzip,
+  BrotliCompress, BrotliDecompress, ZstdCompress, ZstdDecompress,
   createGzip, createGunzip, createDeflate, createInflate, createDeflateRaw, createInflateRaw,
   createUnzip, createBrotliCompress, createBrotliDecompress,
+  createZstdCompress, createZstdDecompress,
   gzip, gzipSync, gunzip, gunzipSync, deflate, deflateSync, inflate, inflateSync,
   deflateRaw, deflateRawSync, inflateRaw, inflateRawSync, unzip, unzipSync,
   brotliCompress, brotliCompressSync, brotliDecompress, brotliDecompressSync,
+  zstdCompress, zstdCompressSync, zstdDecompress, zstdDecompressSync,
   crc32, codes, constants,
 };
 // Legacy Z_* aliases as named exports too.
