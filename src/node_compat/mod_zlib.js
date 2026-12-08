@@ -400,7 +400,11 @@ function ZlibBase(opts, kind, noHandle) {
   this._strategy = cfg.strategy;
   this._decodes = kind === K_GUNZIP || kind === K_INFLATE || kind === K_INFLATE_RAW || kind === K_UNZIP ||
     kind === K_BROTLI_DECODE;
-  this._handle = noHandle === kNoHandle ? null : createHandle(cfg);
+  this._rawHandle = noHandle === kNoHandle ? null : createHandle(cfg);
+  this._handleShim = null;
+  this._lazyOutBuffer = null;
+  this._outOffset = 0;
+  this._hadError = false;
 }
 Object.setPrototypeOf(ZlibBase.prototype, Transform.prototype);
 Object.setPrototypeOf(ZlibBase, Transform);
@@ -413,6 +417,85 @@ function createHandle(cfg) {
   return handle;
 }
 
+// Lazy compatibility wrapper for packages (e.g. pngjs) that access Node's
+// internal zlib._handle.writeSync / _handle.close / _outBuffer directly.
+function makeHandleShim(self) {
+  let pending = null;
+  let pendingOff = 0;
+  return {
+    writeSync(flushFlag, inBuf, inOff, inLen, outBuf, outOff, outLen) {
+      if (pending === null && self._rawHandle !== null) {
+        const slice = inBuf && inLen > 0
+          ? toBytes(inBuf, 'chunk').subarray(inOff, inOff + inLen)
+          : kEmpty;
+        const hf = hostFlush(self._cfg.brotli, flushFlag);
+        const result = hostPush(self._rawHandle, hf, slice);
+        if (typeof result === 'number') {
+          self._rawHandle = null;
+          self._hadError = true;
+          self.emit('error', zlibError(result, kDefaultMaxOutput));
+          return [0, outLen];
+        }
+        self.bytesWritten += slice.byteLength;
+        if (hf === H_FINISH) self._rawHandle = null;
+        if (result.byteLength > 0) {
+          pending = result;
+          pendingOff = 0;
+        }
+      }
+      const avail = pending !== null ? pending.byteLength - pendingOff : 0;
+      const take = avail < outLen ? avail : outLen;
+      if (take > 0) {
+        outBuf.set(pending.subarray(pendingOff, pendingOff + take), outOff);
+        pendingOff += take;
+      }
+      if (pending !== null && pendingOff >= pending.byteLength) {
+        pending = null;
+        pendingOff = 0;
+      }
+      return [0, outLen - take];
+    },
+    close() {
+      pending = null;
+      pendingOff = 0;
+      if (self._rawHandle !== null) {
+        hostClose(self._rawHandle);
+        self._rawHandle = null;
+      }
+      self._handleShim = null;
+    },
+  };
+}
+
+ObjectDefineProperty(ZlibBase.prototype, '_handle', {
+  configurable: true, enumerable: false,
+  get() {
+    if (this._handleShim !== null) return this._handleShim;
+    if (this._rawHandle === null) return null;
+    this._handleShim = makeHandleShim(this);
+    return this._handleShim;
+  },
+  set(value) {
+    if (value === null || value === undefined) {
+      this._rawHandle = null;
+      this._handleShim = null;
+    } else {
+      this._handleShim = value;
+    }
+  },
+});
+
+ObjectDefineProperty(ZlibBase.prototype, '_outBuffer', {
+  configurable: true, enumerable: false,
+  get() {
+    if (this._lazyOutBuffer === null) this._lazyOutBuffer = Buffer.allocUnsafe(this._chunkSize);
+    return this._lazyOutBuffer;
+  },
+  set(value) {
+    this._lazyOutBuffer = value;
+  },
+});
+
 ObjectDefineProperty(ZlibBase.prototype, 'bytesRead', {
   configurable: true, enumerable: true,
   get() { return this.bytesWritten; },
@@ -421,7 +504,7 @@ ObjectDefineProperty(ZlibBase.prototype, 'bytesRead', {
 
 ObjectDefineProperty(ZlibBase.prototype, '_closed', {
   configurable: true, enumerable: true,
-  get() { return this._handle === null; },
+  get() { return this._rawHandle === null; },
 });
 
 // Decompressor input per push: deflate expands at most about 1032:1, so one
@@ -448,16 +531,20 @@ function processChunk(self, chunk, flushFlag) {
 }
 
 function processSlice(self, chunk, flush) {
-  const handle = self._handle;
+  const handle = self._rawHandle;
   if (handle === null) throw new Error('zlib binding closed');
   const result = hostPush(handle, flush, chunk !== null ? chunk : kEmpty);
   if (typeof result === 'number') {
     // The host released the context.
-    self._handle = null;
+    self._rawHandle = null;
+    self._handleShim = null;
     throw zlibError(result, kDefaultMaxOutput);
   }
   if (chunk !== null) self.bytesWritten += chunk.byteLength;
-  if (flush === H_FINISH) self._handle = null;
+  if (flush === H_FINISH) {
+    self._rawHandle = null;
+    self._handleShim = null;
+  }
   return result.byteLength > 0 ? wrap(result) : null;
 }
 
@@ -485,7 +572,7 @@ ZlibBase.prototype._transform = function _transform(chunk, encoding, cb) {
     flushFlag = maxFlush(flushFlag, this._finishFlushFlag);
   }
   let output = null;
-  if (this._handle !== null) {
+  if (this._rawHandle !== null) {
     try {
       output = processChunk(this, chunk.byteLength === 0 ? null : chunk, flushFlag);
     } catch (error) {
@@ -506,10 +593,12 @@ ZlibBase.prototype._final = function _final(cb) {
 };
 
 ZlibBase.prototype._destroy = function _destroy(error, cb) {
-  if (this._handle !== null) {
-    hostClose(this._handle);
-    this._handle = null;
+  if (this._rawHandle !== null) {
+    hostClose(this._rawHandle);
+    this._rawHandle = null;
   }
+  this._handleShim = null;
+  this._lazyOutBuffer = null;
   cb(error);
 };
 
@@ -543,9 +632,10 @@ ZlibBase.prototype.close = function close(callback) {
 
 // Codec state is reset by replacing the host context.
 ZlibBase.prototype.reset = function reset() {
-  if (this._handle !== null) hostClose(this._handle);
-  this._handle = null;
-  this._handle = createHandle(this._cfg);
+  if (this._rawHandle !== null) hostClose(this._rawHandle);
+  this._rawHandle = null;
+  this._handleShim = null;
+  this._rawHandle = createHandle(this._cfg);
 };
 
 function Zlib(opts, kind, noHandle) {
@@ -572,39 +662,39 @@ Object.setPrototypeOf(Brotli.prototype, ZlibBase.prototype);
 Object.setPrototypeOf(Brotli, ZlibBase);
 
 function Gzip(opts) {
-  if (!new.target) return new Gzip(opts);
+  if (!(this instanceof Gzip)) return new Gzip(opts);
   Zlib.call(this, opts, K_GZIP, arguments[1]);
 }
 function Gunzip(opts) {
-  if (!new.target) return new Gunzip(opts);
+  if (!(this instanceof Gunzip)) return new Gunzip(opts);
   Zlib.call(this, opts, K_GUNZIP, arguments[1]);
 }
 function Deflate(opts) {
-  if (!new.target) return new Deflate(opts);
+  if (!(this instanceof Deflate)) return new Deflate(opts);
   Zlib.call(this, opts, K_DEFLATE, arguments[1]);
 }
 function Inflate(opts) {
-  if (!new.target) return new Inflate(opts);
+  if (!(this instanceof Inflate)) return new Inflate(opts);
   Zlib.call(this, opts, K_INFLATE, arguments[1]);
 }
 function DeflateRaw(opts) {
-  if (!new.target) return new DeflateRaw(opts);
+  if (!(this instanceof DeflateRaw)) return new DeflateRaw(opts);
   Zlib.call(this, opts, K_DEFLATE_RAW, arguments[1]);
 }
 function InflateRaw(opts) {
-  if (!new.target) return new InflateRaw(opts);
+  if (!(this instanceof InflateRaw)) return new InflateRaw(opts);
   Zlib.call(this, opts, K_INFLATE_RAW, arguments[1]);
 }
 function Unzip(opts) {
-  if (!new.target) return new Unzip(opts);
+  if (!(this instanceof Unzip)) return new Unzip(opts);
   Zlib.call(this, opts, K_UNZIP, arguments[1]);
 }
 function BrotliCompress(opts) {
-  if (!new.target) return new BrotliCompress(opts);
+  if (!(this instanceof BrotliCompress)) return new BrotliCompress(opts);
   Brotli.call(this, opts, K_BROTLI_ENCODE, arguments[1]);
 }
 function BrotliDecompress(opts) {
-  if (!new.target) return new BrotliDecompress(opts);
+  if (!(this instanceof BrotliDecompress)) return new BrotliDecompress(opts);
   Brotli.call(this, opts, K_BROTLI_DECODE, arguments[1]);
 }
 for (const C of [Gzip, Gunzip, Deflate, Inflate, DeflateRaw, InflateRaw, Unzip]) {

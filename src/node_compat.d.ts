@@ -520,7 +520,7 @@ declare class WebSocket {
   onmessage: ((event: { data: unknown }) => void) | null;
   onerror: ((event: unknown) => void) | null;
   onclose: ((event: { code: number; reason: string; wasClean: boolean }) => void) | null;
-  constructor(url: string | URL, protocols?: string | string[]);
+  constructor(url: string | { readonly href: string }, protocols?: string | string[]);
   send(data: string | ArrayBufferLike | ArrayBufferView): void;
   close(code?: number, reason?: string): void;
   addEventListener(type: string, listener: (event: unknown) => void): void;
@@ -5588,6 +5588,7 @@ declare module "console" {
 
 declare module "node:worker_threads" {
   import { EventEmitter } from "node:events";
+  import { URL } from "node:url";
 
   export interface MessagePortLike {
     postMessage(value: unknown, transferList?: readonly unknown[]): void;
@@ -5780,6 +5781,7 @@ declare module "child_process" {
 declare module "node:http2" {
   import { EventEmitter } from "node:events";
   import { IncomingMessage, Server, ServerResponse } from "node:http";
+  import { URL } from "node:url";
 
   export const sensitiveHeaders: unique symbol;
   export const constants: Readonly<Record<string, number | string>>;

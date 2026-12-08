@@ -539,7 +539,9 @@ impl Options {
         // A checked module graph for the script runtime: TypeScript 7 emits
         // ES modules, which run on the native module records.
         if self.runtime == Runtime::Script {
-            if let Some((graph, sources)) = offscript::modules::bundle_native(path, language_of_bundle)? {
+            if let Some((graph, sources)) =
+                offscript::modules::bundle_native_with_options(path, language_of_bundle, self.node_compat)?
+            {
                 ensure!(!self.lazy, "--lazy does not support module graphs");
                 if let Some(output) = output.filter(|p| p.exists()) {
                     let output = fs::canonicalize(output)?;
@@ -564,7 +566,7 @@ impl Options {
             }
         }
         let bundle = offscript::timings::time("read and bundle", || {
-            offscript::modules::bundle_file(
+            offscript::modules::bundle_file_with_options(
                 path,
                 if language == Language::Ts {
                     offscript::modules::Language::TypeScript
@@ -572,6 +574,7 @@ impl Options {
                     offscript::modules::Language::JavaScript
                 },
                 self.runtime == Runtime::Http,
+                self.node_compat,
             )
         })?;
         if let Some(output) = output.filter(|p| p.exists()) {

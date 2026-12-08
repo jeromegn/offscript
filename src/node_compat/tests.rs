@@ -3079,3 +3079,198 @@ fn readline_and_es5_http_subclassing() {
         "#,
     );
 }
+
+#[test]
+fn typescript_module_graph_and_script_with_node_compat() {
+    let root = std::env::temp_dir().join(format!("offscript-ts-node-compat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("helper.ts"),
+        r#"
+        import crypto from 'node:crypto';
+        export interface DigestInfo { hex: string; len: number; }
+        export function sha(input: string): DigestInfo {
+          const hex = crypto.createHash('sha256').update(input).digest('hex');
+          return { hex, len: hex.length };
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("app.ts"),
+        r#"
+        import path from 'node:path';
+        import type * as qsMod from 'node:querystring';
+        import { createRequire } from 'node:module';
+        import { sha, type DigestInfo } from './helper';
+        const info: DigestInfo = sha('ts-node');
+        const require = createRequire(import.meta.url);
+        const qs = require('node:querystring') as typeof qsMod;
+        console.log(path.join('/a', 'b'), info.hex.slice(0, 8), info.len, qs.stringify({ k: 'v' }), Buffer.from('ok').toString('hex'));
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("script.ts"),
+        r#"
+        const buf: Buffer = Buffer.from('script', 'utf8');
+        console.log(buf.toString('hex'), process.cwd().length > 0);
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("bad.ts"),
+        r#"
+        import crypto from 'node:crypto';
+        const wrong: number = crypto.createHash('sha256').update('x').digest('hex');
+        console.log(wrong);
+        "#,
+    )
+    .unwrap();
+
+    // 1. Multi-file TypeScript ES module graph with node:* built-ins + import type + createRequire
+    let (graph, _) = crate::modules::bundle_native_with_options(
+        &root.join("app.ts"),
+        crate::modules::Language::TypeScript,
+        true,
+    )
+    .expect("TS node_compat graph")
+    .expect("ES module graph");
+    let linked = crate::module_bundle::compile_graph_linked_with_options(graph, node()).unwrap();
+    let linked_out = crate::run_program(
+        &linked.wasm,
+        crate::RunOptions { stream_output: false, ..Default::default() },
+    )
+    .expect("TS linked graph run_program");
+    assert_eq!(linked_out.trim(), "/a/b 1892370e 64 k=v 6f6b");
+
+    // 1b. Same TypeScript ES module graph compiled as a whole-program AOT Wasm module
+    let (whole_graph, _) = crate::modules::bundle_native_with_options(
+        &root.join("app.ts"),
+        crate::modules::Language::TypeScript,
+        true,
+    )
+    .expect("TS node_compat whole graph")
+    .expect("ES module graph");
+    let whole = crate::module_bundle::compile_graph(whole_graph, node()).unwrap();
+    let whole_out = crate::run_program(
+        &whole.wasm,
+        crate::RunOptions { stream_output: false, ..Default::default() },
+    )
+    .expect("TS whole graph run_program");
+    assert_eq!(whole_out.trim(), "/a/b 1892370e 64 k=v 6f6b");
+
+    // 2. Classic TypeScript script using Buffer & process globals
+    let bundle = crate::modules::bundle_file_with_options(
+        &root.join("script.ts"),
+        crate::modules::Language::TypeScript,
+        false,
+        true,
+    )
+    .expect("TS classic script with node_compat");
+    let unit = testing::units(Variant::Script, node(), &[bundle.javascript.as_str()]).remove(0);
+    let (store, _, result) = testing::start(node(), &unit, true);
+    let stdout = String::from_utf8_lossy(&store.data().stdout).into_owned();
+    assert_eq!(result.unwrap_or_else(|e| panic!("TS script failed: {e:#}; stdout: {stdout}")), 0);
+    assert_eq!(stdout.trim(), "736372697074 true");
+
+    // 3. Genuine TypeScript type error against NODE_COMPAT_DTS is caught cleanly
+    let err = crate::modules::bundle_native_with_options(
+        &root.join("bad.ts"),
+        crate::modules::Language::TypeScript,
+        true,
+    )
+    .err()
+    .expect("type error must fail");
+    let msg = format!("{err:#}");
+    assert!(msg.contains("not assignable to type 'number'"), "unexpected error: {msg}");
+    assert!(!msg.contains("node_compat.d.ts"), "node_compat.d.ts itself must have zero diagnostics: {msg}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn aot_bundle_process_get_builtin_module_without_node_module() {
+    let root = std::env::temp_dir().join(format!("offscript-aot-node-builtin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("main.mjs"),
+        r#"
+        import path from 'node:path';
+        const p2 = process.getBuiltinModule('node:path');
+        console.log(path === p2, p2.join('/x', 'y'));
+        "#,
+    )
+    .unwrap();
+    let linked = crate::module_bundle::compile_linked_with_options(&root.join("main.mjs"), node()).unwrap();
+    let (store, _, result) = testing::start(node(), &linked.wasm, true);
+    assert_eq!(result.unwrap(), 0);
+    assert_eq!(
+        String::from_utf8_lossy(&store.data().stdout).trim(),
+        "true /x/y"
+    );
+
+    // Also verify whole-program AOT compilation under strict --web-linking names
+    let opts = crate::JavascriptOptions {
+        node_compat: true,
+        web_linking: crate::WebLinking::Names,
+        ..Default::default()
+    };
+    let whole = crate::module_bundle::compile(&root.join("main.mjs"), opts).unwrap();
+    let output = crate::run_program(
+        &whole.wasm,
+        crate::RunOptions { stream_output: false, ..Default::default() },
+    )
+    .unwrap();
+    assert_eq!(output.trim(), "true /x/y");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn zlib_es5_subclass_and_handle_write_sync() {
+    pass(
+        "zlib es5 subclass",
+        r#"
+        import zlib from 'node:zlib';
+        import util from 'node:util';
+
+        function SyncInflate(opts) {
+          zlib.Inflate.call(this, opts);
+        }
+        util.inherits(SyncInflate, zlib.Inflate);
+
+        const payload = Buffer.from('hello pngjs inflate world! '.repeat(200), 'utf8');
+        const compressed = zlib.deflateSync(payload);
+        // Use small chunkSize to verify multi-iteration writeSync output draining
+        const inf = new SyncInflate({ chunkSize: 128 });
+        check('instanceof Inflate', inf instanceof zlib.Inflate);
+        check('has _handle', Boolean(inf._handle) && typeof inf._handle.writeSync === 'function');
+        check('has _outBuffer', Buffer.isBuffer(inf._outBuffer) && inf._outBuffer.length === 128);
+        same('_outOffset', inf._outOffset, 0);
+
+        const parts = [];
+        let availIn = compressed.length;
+        let inOff = 0;
+        let buf = inf._outBuffer;
+        while (true) {
+          const res = inf._handle.writeSync(zlib.constants.Z_FINISH, compressed, inOff, availIn, buf, 0, buf.length);
+          const have = buf.length - res[1];
+          if (have > 0) parts.push(Buffer.from(buf.subarray(0, have)));
+          if (res[1] === 0) {
+            inOff += availIn - res[0];
+            availIn = res[0];
+            buf = Buffer.allocUnsafe(128);
+            continue;
+          }
+          break;
+        }
+        inf._handle.close();
+        inf._handle = null;
+        same('reconstructed matches payload', Buffer.concat(parts).equals(payload), true);
+        same('closed after close()', inf._closed, true);
+        "#,
+    );
+}

@@ -285,6 +285,7 @@ __es.module_set_compile(function (kind, referrer, specifier) {{
   var type = kind >> 8;
   if ((kind & 255) === 6) return __fsModuleMap[referrer];
   var key = __fsBundleTable[referrer + '\u0000' + specifier + '\u0000' + type];
+  if (key === undefined && type === 0 && specifier in __fsModuleMap) key = specifier;
   if (key === undefined) {{
     key = __fsBundleResolve(referrer, specifier);
     if (key !== undefined && type === 1) key = 'json:' + key;
@@ -353,6 +354,7 @@ __fsBundleCompile = __es.module_set_compile(function (kind, referrer, specifier)
   var type = kind >> 8;
   if ((kind & 255) === 6) return __fsBundleLoad(referrer, referrer);
   var key = __fsBundleTable[referrer + '\u0000' + specifier + '\u0000' + type];
+  if (key === undefined && type === 0 && (specifier in __fsModuleMap || specifier in __fsBundleSources)) key = specifier;
   if (key === undefined) {{
     key = __fsBundleResolve(referrer, specifier);
     if (key !== undefined && type === 1) key = 'json:' + key;
@@ -400,25 +402,63 @@ pub struct Graph {
 }
 
 impl Graph {
-    fn prepare(self, units: bool, policy:crate::WebLinking) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs, String)> {
+    fn prepare(
+        self,
+        units: bool,
+        policy: crate::WebLinking,
+        node: bool,
+    ) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs, String)> {
         let mut needs = Needs{policy,..Default::default()};
         let mut modules = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for (key, source) in self.modules {
             analyze(&source, &key, units, false, &mut needs)?;
+            seen.insert(key.clone());
             modules.push(Module { key, source });
         }
-        let table = self
+        let mut table: BTreeMap<String, String> = self
             .edges
             .into_iter()
             .map(|((referrer, specifier), key)| (format!("{referrer}\0{specifier}\00"), key))
             .collect();
+        if node {
+            let mut queue = VecDeque::new();
+            for target in table.values() {
+                if let Some((canonical, source)) = crate::node_compat::resolve_builtin(target)
+                    && seen.insert(canonical.to_owned())
+                {
+                    queue.push_back((canonical, source));
+                }
+            }
+            while let Some((key, source)) = queue.pop_front() {
+                let requests = analyze(source, key, units, true, &mut needs)?;
+                for Request { specifier, kind: request_kind, static_import } in requests {
+                    if request_kind != 0 {
+                        continue;
+                    }
+                    match crate::node_compat::resolve_builtin(&specifier) {
+                        Some((dep_key, dep_source)) => {
+                            table.insert(format!("{key}\0{specifier}\00"), dep_key.to_owned());
+                            if seen.insert(dep_key.to_owned()) {
+                                queue.push_back((dep_key, dep_source));
+                            }
+                        }
+                        None if static_import => bail!("{key}: cannot resolve {specifier:?}"),
+                        None => {}
+                    }
+                }
+                modules.push(Module { key: key.to_owned(), source: source.to_owned() });
+            }
+            ensure!(modules.len() <= u16::MAX as usize, "too many modules");
+        }
         Ok((modules, table, needs, self.base.unwrap_or_default()))
     }
 }
 
 /// Compile an in-memory module graph into one whole module.
 pub fn compile_graph(graph: Graph, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
-    let (modules, table, needs, base) = graph.prepare(false,options.web_linking)?;
+    let node = crate::node_compat::enabled(options, None);
+    let (modules, table, needs, base) = graph.prepare(false, options.web_linking, node)?;
     compile_whole(modules, table, needs, &base, options)
 }
 
@@ -429,7 +469,8 @@ pub fn compile_graph_linked(graph: Graph) -> Result<crate::Artifact> {
 
 /// `compile_graph_linked` against the runtime for `options`.
 pub fn compile_graph_linked_with_options(graph: Graph, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
-    let (modules, table, _, base) = graph.prepare(true,crate::WebLinking::Names)?;
+    let node = crate::node_compat::enabled(options, Some(crate::units::Variant::Script));
+    let (modules, table, _, base) = graph.prepare(true, crate::WebLinking::Names, node)?;
     linked(modules, table, &base, options)
 }
 
@@ -443,9 +484,18 @@ fn compile_whole(
     let asynchronous = needs.asynchronous;
     // Imported bindings can move global aliases/callables between lexical
     // scopes; retain all rows until that cross-module flow is proven.
-    let roots = if options.web_linking==crate::WebLinking::Conservative && modules.len() > 1 { crate::web_platform::ALL } else { needs.web };
+    let node_builtins = options.node_compat && modules.iter().any(|m| m.key.starts_with("node:"));
+    let mut roots = if options.web_linking==crate::WebLinking::Conservative && modules.len() > 1 { crate::web_platform::ALL } else { needs.web };
+    if node_builtins {
+        roots |= crate::web_platform::bit(crate::web_platform::Group::NodeCompat);
+    }
     let (selected_web, web_mask) = crate::web_platform::select(options, roots);
-    let sections: Vec<&str> = [("meta", needs.meta), ("namespace", needs.namespace), ("async", asynchronous), ("import", needs.import)]
+    let sections: Vec<&str> = [
+        ("meta", needs.meta),
+        ("namespace", needs.namespace || node_builtins),
+        ("async", asynchronous),
+        ("import", needs.import || node_builtins),
+    ]
         .into_iter()
         .filter_map(|(name, needed)| needed.then_some(name))
         .collect();

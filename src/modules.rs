@@ -28,6 +28,15 @@ pub struct Bundle {
 }
 
 pub fn bundle_file(path: &Path, language: Language, http: bool) -> Result<Bundle> {
+    bundle_file_with_options(path, language, http, false)
+}
+
+pub fn bundle_file_with_options(
+    path: &Path,
+    language: Language,
+    http: bool,
+    node_compat: bool,
+) -> Result<Bundle> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("offscript-modules".into())
@@ -35,7 +44,7 @@ pub fn bundle_file(path: &Path, language: Language, http: bool) -> Result<Bundle
             .spawn_scoped(scope, || {
                 let region = tsrs_core::arena::Region::new(1 << 20);
                 let _region = region.enter();
-                build(path, language, http)
+                build(path, language, http, node_compat)
             })?
             .join()
             .unwrap_or_else(|p| std::panic::resume_unwind(p))
@@ -48,6 +57,14 @@ pub fn bundle_file(path: &Path, language: Language, http: bool) -> Result<Bundle
 /// keeps the script path. Every front-end restriction of `bundle_file`
 /// still applies. The script runtime only.
 pub fn bundle_native(path: &Path, language: Language) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
+    bundle_native_with_options(path, language, false)
+}
+
+pub fn bundle_native_with_options(
+    path: &Path,
+    language: Language,
+    node_compat: bool,
+) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("offscript-modules".into())
@@ -55,14 +72,18 @@ pub fn bundle_native(path: &Path, language: Language) -> Result<Option<(crate::m
             .spawn_scoped(scope, || {
                 let region = tsrs_core::arena::Region::new(1 << 20);
                 let _region = region.enter();
-                build_native(path, language)
+                build_native(path, language, node_compat)
             })?
             .join()
             .unwrap_or_else(|p| std::panic::resume_unwind(p))
     })
 }
 
-fn build_native(path: &Path, language: Language) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
+fn build_native(
+    path: &Path,
+    language: Language,
+    node_compat: bool,
+) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
     let path = path
         .canonicalize()
         .with_context(|| format!("reading {}", path.display()))?;
@@ -74,12 +95,13 @@ fn build_native(path: &Path, language: Language) -> Result<Option<(crate::module
     if !tsrs_ast::is_external_module(ast) {
         return Ok(None);
     }
-    let (graph, mut outputs, _) = checked_emit(&path, language, false, ModuleKind::ES_NEXT)?;
+    let (graph, mut outputs, _) = checked_emit(&path, language, false, node_compat, ModuleKind::ES_NEXT)?;
     // Runtime edges are the emitted import and export-from declarations
     // and string-literal import() calls: the emitter drops type-only
     // imports, as it drops their requires.
     let mut javascript = vec![None; graph.files.len()];
     let mut edges = vec![vec![]; graph.files.len()];
+    let mut builtin_edges: Vec<Vec<(String, String)>> = vec![vec![]; graph.files.len()];
     for (id, file) in graph.files.iter().enumerate() {
         let Some(emitted) = outputs.remove(&file.virtual_path) else {
             continue;
@@ -102,14 +124,21 @@ fn build_native(path: &Path, language: Language) -> Result<Option<(crate::module
             Ok(())
         })?;
         for specifier in specifiers {
-            let dependency = file
+            if let Some(dependency) = file
                 .dependencies
                 .iter()
                 .find(|(name, _)| *name == specifier)
                 .map(|&(_, id)| id)
-                .context("emitter introduced an unknown dependency")?;
-            if !edges[id].contains(&dependency) {
-                edges[id].push(dependency);
+            {
+                if !edges[id].contains(&dependency) {
+                    edges[id].push(dependency);
+                }
+            } else if node_compat
+                && let Some((canonical, _)) = crate::node_compat::resolve_builtin(&specifier)
+            {
+                builtin_edges[id].push((specifier, canonical.to_owned()));
+            } else {
+                bail!("emitter introduced an unknown dependency");
             }
         }
         javascript[id] = Some(emitted);
@@ -140,6 +169,9 @@ fn build_native(path: &Path, language: Language) -> Result<Option<(crate::module
                 table.insert((key(id), name.clone()), key(*dependency));
             }
         }
+        for (specifier, canonical) in &builtin_edges[id] {
+            table.insert((key(id), specifier.clone()), canonical.clone());
+        }
         modules.push((key(id), javascript));
     }
     let sources = graph.files.iter().map(|f| f.path.clone()).collect();
@@ -162,6 +194,9 @@ struct Graph {
     /// imports and re-exports, top-level await, `import()` and
     /// `import.meta` are allowed. The CommonJS bundle keeps rejecting them.
     native: bool,
+    /// When `true`, Node.js built-ins (`node:*` and bare names) are accepted
+    /// and type-checked against `NODE_COMPAT_DTS`.
+    node_compat: bool,
 }
 
 fn parse(path: &str, source: &str, language: Language) -> Result<P<SourceFile>> {
@@ -317,6 +352,7 @@ impl Graph {
         }
         let ast = parse(&path.to_string_lossy(), &source, language)?;
         let native = self.native;
+        let node_compat = self.node_compat;
         ensure!(
             ast.referenced_files().is_empty()
                 && ast.type_reference_directives().is_empty()
@@ -402,8 +438,9 @@ impl Graph {
                     if !property_name(node, depth.parent)
                         && (matches!(
                             node.text(),
-                            "require" | "exports" | "eval" | "__createBinding" | "__exportStar"
-                        ) || node.text().starts_with("__offscript_bundle_")) =>
+                            "exports" | "eval" | "__createBinding" | "__exportStar"
+                        ) || (node.text() == "require" && !(native && node_compat))
+                            || node.text().starts_with("__offscript_bundle_")) =>
                 {
                     bail!(
                         "identifier {:?} is reserved in the module subset",
@@ -449,6 +486,12 @@ impl Graph {
                 specifier.kind() == Kind::StringLiteral,
                 "module specifier must be a string literal"
             );
+            if self.node_compat
+                && self.native
+                && crate::node_compat::resolve_builtin(specifier.text()).is_some()
+            {
+                continue;
+            }
             let target = resolve(&path, specifier.text())?;
             let language = if target.extension().is_some_and(|e| e == "ts") {
                 Language::TypeScript
@@ -542,9 +585,14 @@ fn checked_emit(
     path: &Path,
     language: Language,
     http: bool,
+    node_compat: bool,
     module: ModuleKind,
 ) -> Result<(Graph, HashMap<String, String>, Vec<crate::TypeHints>)> {
-    let mut graph = Graph { native: module == ModuleKind::ES_NEXT, ..Default::default() };
+    let mut graph = Graph {
+        native: module == ModuleKind::ES_NEXT,
+        node_compat,
+        ..Default::default()
+    };
     graph.load(path, language)?;
     let host_types = if http {
         format!(
@@ -558,6 +606,7 @@ fn checked_emit(
     } else {
         include_str!("script.d.ts").into()
     };
+    let node_dts = node_compat.then_some(("/offscript/node_compat.d.ts", crate::node_compat::NODE_COMPAT_DTS));
     let fs = tsrs_vfs::vfstest::from_map(
         graph
             .files
@@ -566,7 +615,8 @@ fn checked_emit(
             .chain(std::iter::once((
                 "/offscript/host.d.ts",
                 host_types.as_str(),
-            ))),
+            )))
+            .chain(node_dts),
         true,
     );
     let host = new_compiler_host(
@@ -588,12 +638,16 @@ fn checked_emit(
     options.target = ScriptTarget::ES2024;
     options.lib = Some(vec!["lib.es2024.d.ts".into()]);
     options.out_dir = "/offscript/output".into();
+    let mut root_files = vec![
+        graph.files[0].virtual_path.clone(),
+        "/offscript/host.d.ts".into(),
+    ];
+    if node_compat {
+        root_files.push("/offscript/node_compat.d.ts".into());
+    }
     let config = tsrs_tsoptions::new_parsed_command_line(
         P::new(options),
-        vec![
-            graph.files[0].virtual_path.clone(),
-            "/offscript/host.d.ts".into(),
-        ],
+        root_files,
         vec![],
         Default::default(),
     );
@@ -684,7 +738,7 @@ fn checked_emit(
     Ok((graph, outputs, hints))
 }
 
-fn build(path: &Path, language: Language, http: bool) -> Result<Bundle> {
+fn build(path: &Path, language: Language, http: bool, node_compat: bool) -> Result<Bundle> {
     let canonical = path
         .canonicalize()
         .with_context(|| format!("reading {}", path.display()))?;
@@ -711,7 +765,7 @@ fn build(path: &Path, language: Language, http: bool) -> Result<Bundle> {
     })?;
     if !module {
         let (javascript, hints) = if language == Language::TypeScript {
-            crate::checked_javascript_with_hints(&source, http)?
+            crate::checked_javascript_with_node_compat_and_hints(&source, http, node_compat)?
         } else {
             (source, crate::TypeHints::default())
         };
@@ -723,7 +777,7 @@ fn build(path: &Path, language: Language, http: bool) -> Result<Bundle> {
         });
     }
     let (graph, mut outputs, mut file_hints) =
-        checked_emit(path, language, http, ModuleKind::COMMON_JS)?;
+        checked_emit(path, language, http, node_compat, ModuleKind::COMMON_JS)?;
     let mut javascript = vec![None; graph.files.len()];
     let mut edges = vec![vec![]; graph.files.len()];
     for (id, file) in graph.files.iter().enumerate() {

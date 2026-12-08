@@ -20,18 +20,29 @@ pub fn check(source: &str) -> Result<Checked> {
     )
 }
 
+pub fn check_with_host(source: &str, host_types: &str, checked_indexes: bool) -> Result<Checked> {
+    check_with_host_files(source, &[("/host.d.ts", host_types)], checked_indexes)
+}
+
 #[expect(
     clippy::field_reassign_with_default,
     reason = "CompilerOptions has private fields, preventing external struct-update initialization"
 )]
-pub fn check_with_host(source: &str, host_types: &str, checked_indexes: bool) -> Result<Checked> {
+pub fn check_with_host_files(
+    source: &str,
+    host_files: &[(&str, &str)],
+    checked_indexes: bool,
+) -> Result<Checked> {
     for directive in ["@ts-ignore", "@ts-nocheck", "@ts-expect-error"] {
         ensure!(
             !source.contains(directive),
             "diagnostic suppression {directive} is unsupported"
         );
     }
-    let fs = tsrs_vfs::vfstest::from_map([("/input.ts", source), ("/host.d.ts", host_types)], true);
+    let fs = tsrs_vfs::vfstest::from_map(
+        std::iter::once(("/input.ts", source)).chain(host_files.iter().copied()),
+        true,
+    );
     let host = new_compiler_host(
         "/",
         Arc::new(tsrs_vfs::bundled::wrap_fs(fs)),
@@ -55,9 +66,14 @@ pub fn check_with_host(source: &str, host_types: &str, checked_indexes: bool) ->
     options.target = ScriptTarget::ES2024;
     options.module = ModuleKind::ES_NEXT;
     options.lib = Some(vec!["lib.es2024.d.ts".into()]);
+    let mut root_files = Vec::with_capacity(1 + host_files.len());
+    root_files.push("/input.ts".into());
+    for (name, _) in host_files {
+        root_files.push((*name).into());
+    }
     let config = tsrs_tsoptions::new_parsed_command_line(
         P::new(options),
-        vec!["/input.ts".into(), "/host.d.ts".into()],
+        root_files,
         vec![],
         Default::default(),
     );

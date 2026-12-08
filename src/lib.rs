@@ -613,6 +613,14 @@ pub fn checked_javascript(source: &str, http: bool) -> Result<String> {
 /// `checked_javascript`, also returning the checker's facts about the
 /// emitted functions for `compile_javascript_with_hints`.
 pub fn checked_javascript_with_hints(source: &str, http: bool) -> Result<(String, TypeHints)> {
+    checked_javascript_with_node_compat_and_hints(source, http, false)
+}
+
+pub(crate) fn checked_javascript_with_node_compat_and_hints(
+    source: &str,
+    http: bool,
+    node_compat: bool,
+) -> Result<(String, TypeHints)> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("offscript-check".into())
@@ -629,7 +637,18 @@ pub fn checked_javascript_with_hints(source: &str, http: bool) -> Result<(String
                 } else {
                     include_str!("script.d.ts").to_owned()
                 };
-                let checked = frontend::check_with_host(source, &host, true)?;
+                let checked = if node_compat {
+                    frontend::check_with_host_files(
+                        source,
+                        &[
+                            ("/host.d.ts", host.as_str()),
+                            ("/node_compat.d.ts", crate::node_compat::NODE_COMPAT_DTS),
+                        ],
+                        true,
+                    )?
+                } else {
+                    frontend::check_with_host(source, &host, true)?
+                };
                 let hints = {
                     let mut checker = checked
                         .program
