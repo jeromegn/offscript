@@ -1,0 +1,325 @@
+# Node.js Compatibility Layer (`--node-compat`)
+
+Offscript includes an **opt-in** Node.js compatibility layer for `Variant::Script`
+runtimes and whole-program JavaScript builds, enabling unmodified Node.js and
+TypeScript server packages (Hono, Express, Koa, Fastify, Drizzle ORM, Kysely,
+`postgres`, `pg`, `ioredis`, Stripe, Better Auth, Vercel AI SDK, OpenAI,
+Anthropic, Supabase, Resend, AWS SDK v3, tRPC, GraphQL, `jose`, `nodemailer`,
+etc.) to run inside sandboxed Wasmtime realms.
+
+## Design Principles
+
+1. **Opt-in with zero default overhead.** Disabled by default
+   (`JavascriptOptions::node_compat = false`, bit 50 in `units::option_bits`).
+   When disabled, `node_compat::configure` strips every `fs_node_` native,
+   global, and `offscript:node` Wasm import, leaving `fs_tick_poll` as a
+   constant-zero stub. `scripts/perf-gate.py` against `origin/main` measures
+   **+51 bytes (+0.005%)** on the minimal program, **0.0%** instruction delta
+   across all 6 Zoo workloads, and **-0.5%** compile peak RSS.
+2. **100% backwards-compatible `embedding::Host` trait.** Every new host hook is
+   defaulted and **deny-by-default** (empty env, `"/"` cwd, stdio fallback,
+   `ECONNREFUSED` on TCP, `ENOTSUP` on STARTTLS, `ENOTFOUND` on DNS, `EACCES` on
+   FS). Existing hosts compile and behave identically with zero changes.
+3. **Pure-Rust crypto and compression (zero `ring`, zero `Cargo.lock` changes).**
+   `node:crypto` runs over existing pinned RustCrypto crates in
+   `crates/crypto-host/node_crypto.rs` (`sha2`, `sha1`, `md-5`, `blake2`,
+   `hmac`, `pbkdf2`, `scrypt`, `hkdf`, `aes`, `aes-gcm`, `cbc`, `ctr`,
+   `chacha20`, `chacha20poly1305`, `rsa`, `p256`, `p384`, `p521`,
+   `ed25519-dalek`, `x25519-dalek`, `getrandom`). `node:zlib` runs over `flate2`
+   and `brotli`.
+4. **Native engine integration.**
+   - `process.nextTick` drains through the runtime's `fs_tick_poll` hook ahead
+     of Promise microtasks and timers.
+   - `AsyncLocalStorage` binds directly to the runtime's job-owner hooks
+     (`fs_job_owner_get` / `fs_job_owner_set`), so context survives Promises,
+     `async`/`await`, timers, `nextTick`, `fetch()`, `node:http`, and virtual
+     TCP/TLS callbacks.
+   - `util/types` reads internal object brands directly via `fs_node_type_of`
+     (Proxy- and forgery-resistant).
+   - `Error.captureStackTrace` supports V8 `Error.prepareStackTrace(err, callSites)`.
+5. **Dual specifier routing.** Built-ins resolve under both `node:<name>` and
+   bare `<name>` before `Host::load_module` is consulted. Non-built-ins
+   (relative imports, `blobtree:*`, unknown `node:*` modules such as
+   `node:inspector`) continue to route to `Host::load_module`.
+
+## Enabling the Layer
+
+### CLI
+
+```sh
+offscript run --node-compat app.mjs
+offscript compile --node-compat app.mjs -o app.wasm
+```
+
+### Rust Embedder
+
+```rust
+let mut options = offscript::JavascriptOptions::default();
+options.node_compat = true;
+```
+
+### TypeScript Declarations
+
+Complete `.d.ts` declarations for all 6 globals and all 44 built-in modules
+(both `node:<name>` and bare `<name>`) are exported as:
+
+- `offscript::NODE_COMPAT_DTS` (`&'static str`)
+- `offscript::node_compat_dts()`
+- `offscript::target::NODE_COMPAT_DECLARATIONS`
+
+Verified with **0 diagnostics** under `tsrs` alongside `src/script.d.ts` and
+`src/http/host.d.ts`.
+
+## Supported Surface
+
+### Globals (6)
+
+`Buffer`, `process`, `setImmediate`, `clearImmediate`, `global` (`=== globalThis`),
+and `WebSocket` (Node 22+ fallback when no host `WebSocket` is defined).
+
+### Built-in Modules (44)
+
+| Module | Bare Alias | Highlights |
+| --- | --- | --- |
+| `node:assert` | `assert` | `ok`, `strictEqual`, `deepStrictEqual`, `rejects`, `doesNotReject`, `throws`, `match`, `AssertionError`, `strict` |
+| `node:assert/strict` | `assert/strict` | Strict-mode default export |
+| `node:async_hooks` | `async_hooks` | Native `AsyncLocalStorage` (`run`, `enterWith`, `exit`, `bind`, `snapshot`, `getStore`, `disable`), `AsyncResource` |
+| `node:buffer` | `buffer` | `Buffer` (`utf8`/`hex`/`base64`/`base64url`/`latin1`/`utf16le`/`ascii`, int/float/BigInt read/write), `Blob`, `File`, `atob`/`btoa`, `isUtf8`, `isAscii`, `transcode`, `kMaxLength` |
+| `node:child_process` | `child_process` | Sandbox deny-by-default surface (`spawn`, `exec`, `execFile`, `fork`, `*Sync`, `ChildProcess` throw `EACCES`) so SDKs that statically import it load cleanly |
+| `node:console` | `console` | `Console` class (`stdout`/`stderr` streams, `group`/`count`/`time`/`dir`/`trace`/`assert`/`table`) + module methods |
+| `node:constants` | `constants` | Default and named POSIX/OS/FS/crypto constants (`ENOENT`, `SIGTERM`, `O_RDONLY`, `RSA_PKCS1_OAEP_PADDING`, etc.) |
+| `node:crypto` | `crypto` | Pure-Rust hashes/HMAC (`md5`, `sha1`, `sha224..512`, `sha3-*`, `blake2b512`/`blake2s256`, `shake*`), ciphers (`aes-*-cbc/ctr/ecb/gcm`, `aes128/192/256-wrap` RFC 3394, `chacha20`, `chacha20-poly1305`), KDFs (`pbkdf2`, `scrypt`, `hkdf`), `randomBytes`/`randomFill`/`randomUUID`/`randomUUIDv7`/`randomInt`/`timingSafeEqual`, `KeyObject`/`KeyObject.from(CryptoKey)`, `generateKeyPair(Sync)` (RSA/RSA-PSS/EC P-256/P-384/P-521/Ed25519/X25519, with `util.promisify.custom`), `sign`/`verify`, `publicEncrypt`/`privateDecrypt`/`privateEncrypt`/`publicDecrypt` (RSA-OAEP/PKCS1/NO_PADDING), `diffieHellman`, `createECDH`/`ECDH`/`ECDH.convertKey`, `getCipherInfo`, `webcrypto`/`subtle` |
+| `node:diagnostics_channel` | `diagnostics_channel` | `channel`, `subscribe`, `unsubscribe`, `hasSubscribers`, `tracingChannel`, `TracingChannel` |
+| `node:dns` | `dns` | `lookup` (literal IP fast-path + `Host::dns_lookup`, `util.promisify.custom`), `lookupService`, `resolve*`, `Resolver` |
+| `node:dns/promises` | `dns/promises` | Promise-based `lookup`, `resolve*`, `Resolver` |
+| `node:events` | `events` | Full `EventEmitter`, `once`, `on`, `getEventListeners`, `setMaxListeners`, `addAbortListener`, `EventEmitterAsyncResource` |
+| `node:fs` | `fs` | Virtual FS over `Host::fs_*`: `readFile`/`writeFile`/`appendFile`/`mkdir`/`readdir`/`stat`/`lstat`/`exists`/`access`/`unlink`/`rm`/`rmdir`/`rename`/`copyFile`/`realpath`/`mkdtemp`/`truncate`/`cp` (sync + callback), virtual fd table (`open`/`close`/`fstat`/`read`/`write`/`ftruncate`/`fsync`/`fdatasync`), `ReadStream`/`WriteStream` (`FileReadStream`/`FileWriteStream`) with real virtual `.fd`, `Stats`, `Dirent`, `constants`, `promises` |
+| `node:fs/promises` | `fs/promises` | Promise-based virtual FS + `open()` returning `FileHandle` (`stat`, `read`, `write`, `readFile`, `writeFile`, `truncate`, `sync`, `datasync`, `close`, `[Symbol.asyncDispose]`) |
+| `node:http` | `http` | Client (`request`/`get`/`ClientRequest`/`IncomingMessage`/`Agent`) over `fetch()`, `Server`/`ServerResponse` with `Server#handleFetch(Request)` (populates `host` and `transfer-encoding: chunked` for Express/Koa/body-parser), ES5-callable `IncomingMessage`/`OutgoingMessage`/`ServerResponse` (unblocking Fastify/`light-my-request`), `METHODS`, `STATUS_CODES`, `validateHeaderName`/`Value` |
+| `node:http2` | `http2` | Full `constants`, `getDefaultSettings`/`getPackedSettings`/`getUnpackedSettings`, `createServer`/`createSecureServer`, `Http2ServerRequest`/`Http2ServerResponse`, `connect` (emits `ERR_HTTP2_UNSUPPORTED_PROTOCOL`) |
+| `node:https` | `https` | HTTPS defaults (`port: 443`, `protocol: 'https:'`), `Agent`, `request`, `get`, `createServer` |
+| `node:module` | `module` | `builtinModules`, `isBuiltin`, synchronous `createRequire()` for all 44 built-ins (throws `ERR_UNKNOWN_BUILTIN_MODULE` for unknown `node:*`, `MODULE_NOT_FOUND` otherwise), `Module` |
+| `node:net` | `net` | Virtual TCP `Socket` (`Duplex` subclass) over `Host::start_tcp_connect`/`tcp_write`/`tcp_end`/`tcp_destroy`, `connect`/`createConnection`, `isIP`/`isIPv4`/`isIPv6`, `BlockList`, `SocketAddress`, `Server` |
+| `node:os` | `os` | Sandboxed POSIX metadata (`EOL`, `devNull`, `platform`, `arch`, `endianness`, `hostname`, `homedir`, `tmpdir`, `cpus`, `availableParallelism`, `constants.{errno,signals,priority}`) |
+| `node:path` | `path` | POSIX default + `.posix` & `.win32` (`join`, `resolve`, `relative`, `normalize`, `parse`, `format`, `dirname`, `basename`, `extname`, `isAbsolute`, `matchesGlob`) |
+| `node:path/posix` | `path/posix` | POSIX path operations |
+| `node:path/win32` | `path/win32` | Win32 path operations (drive letters, UNC paths, backslashes) |
+| `node:perf_hooks` | `perf_hooks` | `performance` (`now`, `timeOrigin`, `mark`, `measure`, `clearMarks`, `clearMeasures`, `getEntries*`, `timerify`, `eventLoopUtilization`), top-level `timerify`/`eventLoopUtilization`, `PerformanceObserver`, `PerformanceEntry`/`Mark`/`Measure`, `monitorEventLoopDelay`, `constants` |
+| `node:process` | `process` | `env` (lazy host proxy), `cwd`/`chdir`, `nextTick`, `hrtime`/`hrtime.bigint`, `uptime`, `stdout`/`stderr`/`stdin`, `emitWarning`, `exit`/`exitCode`, `getBuiltinModule` (lazy single-module sync loader), `setUncaughtExceptionCaptureCallback`/`hasUncaughtExceptionCaptureCallback`, `EventEmitter` methods |
+| `node:punycode` | `punycode` | RFC 3492 `encode`, `decode`, `toASCII`, `toUnicode`, `ucs2.{encode,decode}` |
+| `node:querystring` | `querystring` | `parse`/`decode`, `stringify`/`encode`, `escape`, `unescape` |
+| `node:readline` | `readline` | Streaming line-by-line `Interface`, `createInterface`, `for await (const line of rl)`, `question`, `Readline`, cursor helpers, `promises` |
+| `node:readline/promises` | `readline/promises` | Promise-based `createInterface` / `Interface#question` |
+| `node:stream` | `stream` | Full Node v24 stream port: `Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `Stream`, `pipeline`, `finished`, `addAbortSignal`, `compose`, `duplexPair`, `Readable.{from,fromWeb,toWeb,wrap}`, `Writable.{fromWeb,toWeb}`, `Duplex.{from,fromWeb,toWeb}` |
+| `node:stream/consumers` | `stream/consumers` | `arrayBuffer`, `blob`, `buffer`, `json`, `text` |
+| `node:stream/promises` | `stream/promises` | Promise-based `pipeline` and `finished` |
+| `node:stream/web` | `stream/web` | Re-exports native WHATWG Web Streams (`ReadableStream`, `WritableStream`, `TransformStream`, `*QueueingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`) |
+| `node:string_decoder` | `string_decoder` | Stateful UTF-8/UTF-16LE/Base64/Latin1 `StringDecoder` |
+| `node:timers` | `timers` | `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`, `setImmediate`, `clearImmediate` with `ref()`/`unref()`/`refresh()`/`hasRef()` |
+| `node:timers/promises` | `timers/promises` | `setTimeout`, `setImmediate`, `setInterval` (async iterator), `scheduler.{wait,yield}` with `AbortSignal` |
+| `node:tls` | `tls` | `TLSSocket`, `connect` supporting both direct TLS (`tls.connect({ host, port, servername })`) and in-place STARTTLS upgrade (`tls.connect({ socket, servername })`, e.g. PostgreSQL `SSLRequest`) with symmetric parent/TLS socket teardown |
+| `node:tty` | `tty` | `isatty` (`false` in sandbox), `ReadStream`, `WriteStream` |
+| `node:url` | `url` | `URL`, `URLSearchParams`, `parse`, `format`, `resolve`, `fileURLToPath`, `pathToFileURL`, `urlToHttpOptions`, `domainToASCII`, `domainToUnicode` |
+| `node:util` | `util` | `format`, `formatWithOptions`, `inspect` (with `inspect.custom`), `promisify` (with `promisify.custom`), `callbackify`, `inherits`, `deprecate`, `debuglog`, `isDeepStrictEqual`, `parseArgs`, `parseEnv`, `MIMEType`, `MIMEParams`, `stripVTControlCharacters`, `styleText`, `aborted`, `TextEncoder`/`TextDecoder`, `getSystemErrorName`/`Map`/`Message`, `types` |
+| `node:util/types` | `util/types` | Engine-backed brand checks (`isPromise`, `isDate`, `isRegExp`, `isMap`, `isSet`, `isProxy`, `isModuleNamespaceObject`, `isTypedArray`, `isArrayBuffer`, `isAsyncFunction`, `isGeneratorFunction`, `isBoxedPrimitive`, `isNativeError`, etc.) |
+| `node:v8` | `v8` | `startupSnapshot`, `getHeapStatistics`/`Space`/`CodeStatistics`, `cachedDataVersionTag`, `Serializer`/`Deserializer`/`DefaultSerializer`/`DefaultDeserializer`, `serialize`/`deserialize` |
+| `node:worker_threads` | `worker_threads` | `isMainThread` (`true`), `threadId` (`0`), `parentPort` (`null`), `workerData` (`null`), `SHARE_ENV`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `getEnvironmentData`/`setEnvironmentData`, `markAsUntransferable`/`isMarkedAsUntransferable`/`markAsUncloneable`, `Worker` (throws `ERR_NOT_IMPLEMENTED`) |
+| `node:zlib` | `zlib` | Pure-Rust `gzip`/`gunzip`/`deflate`/`inflate`/`deflateRaw`/`inflateRaw`/`unzip`/`brotliCompress`/`brotliDecompress` (sync + callback + `Transform` streams), `crc32`, `constants` |
+
+## Embedding Host Integration (`embedding::Host`)
+
+All hooks are defaulted on `offscript::embedding::Host` and re-exported under
+`offscript::embedding::*`.
+
+### Environment, CWD, and Stdio
+
+```rust
+fn env_vars(&self) -> Vec<(String, String)> { Vec::new() }
+fn cwd(&self) -> Option<String> { None }
+fn write_stdio(&mut self, _realm: RealmId, _fd: u32, _bytes: &[u8]) -> bool { false }
+```
+
+### Virtual TCP & TLS (`node:net` / `node:tls`)
+
+```rust
+fn start_tcp_connect(&mut self, _realm: RealmId, _id: TcpId, _request: TcpConnectRequest) -> bool { false }
+fn start_tcp_upgrade_tls(&mut self, _realm: RealmId, _id: TcpId, _server_name: &str) -> bool { false }
+fn tcp_write(&mut self, _realm: RealmId, _id: TcpId, _bytes: &[u8]) -> bool { false }
+fn tcp_end(&mut self, _realm: RealmId, _id: TcpId) {}
+fn tcp_destroy(&mut self, _realm: RealmId, _id: TcpId) {}
+```
+
+Between turns, the host delivers socket events using the public functions in
+`offscript::embedding` (followed by draining `func/fs_promise_drain`):
+
+```rust
+pub fn deliver_tcp_connected<T: Host>(
+    store: &mut impl AsContextMut<Data = T>,
+    id: TcpId,
+    local: Option<(&str, u16)>,
+    remote: Option<(&str, u16)>,
+) -> wasmtime::Result<bool>;
+
+pub fn deliver_tcp_tls_upgraded<T: Host>(
+    store: &mut impl AsContextMut<Data = T>,
+    id: TcpId,
+    alpn: Option<&str>,
+) -> wasmtime::Result<bool>;
+
+pub fn deliver_tcp_data<T: Host>(
+    store: &mut impl AsContextMut<Data = T>,
+    id: TcpId,
+    data: &[u8],
+) -> wasmtime::Result<bool>;
+
+pub fn deliver_tcp_eof<T: Host>(
+    store: &mut impl AsContextMut<Data = T>,
+    id: TcpId,
+) -> wasmtime::Result<bool>;
+
+pub fn deliver_tcp_error<T: Host>(
+    store: &mut impl AsContextMut<Data = T>,
+    id: TcpId,
+    code: &str,
+    message: &str,
+) -> wasmtime::Result<bool>;
+
+pub fn retire_tcp_sockets<T: Host>(
+    store: &mut impl AsContextMut<Data = T>,
+    realm: RealmId,
+) -> wasmtime::Result<usize>;
+```
+
+Supporting types: `TcpId` (`id.raw() -> u64`), `TcpConnectRequest { host: String, port: u16, tls_server_name: Option<String> }`.
+
+### Virtual DNS (`node:dns` / `node:dns/promises`)
+
+```rust
+fn dns_lookup(
+    &mut self,
+    _realm: RealmId,
+    _hostname: &str,
+    _family: u8,
+) -> Result<Vec<DnsRecord>, (String, String)>
+```
+
+`DnsRecord { address: String, family: u8 }`. Literal IPv4/IPv6 addresses resolve
+in guest JS without calling the host.
+
+### Virtual Filesystem (`node:fs` / `node:fs/promises`)
+
+Every path is canonicalized as an absolute POSIX path without NUL bytes or `..`
+traversal before the host is invoked:
+
+```rust
+fn fs_read_file(&mut self, _realm: RealmId, _path: &str) -> Result<Vec<u8>, FsError>
+fn fs_write_file(&mut self, _realm: RealmId, _path: &str, _data: &[u8], _append: bool) -> Result<(), FsError>
+fn fs_mkdir(&mut self, _realm: RealmId, _path: &str, _recursive: bool) -> Result<(), FsError>
+fn fs_readdir(&mut self, _realm: RealmId, _path: &str) -> Result<Vec<FsDirEntry>, FsError>
+fn fs_stat(&mut self, _realm: RealmId, _path: &str, _follow_symlinks: bool) -> Result<FsMetadata, FsError>
+fn fs_unlink(&mut self, _realm: RealmId, _path: &str) -> Result<(), FsError>
+fn fs_rm(&mut self, _realm: RealmId, _path: &str, _recursive: bool, _force: bool) -> Result<(), FsError>
+fn fs_rename(&mut self, _realm: RealmId, _from: &str, _to: &str) -> Result<(), FsError>
+fn fs_realpath(&mut self, _realm: RealmId, _path: &str) -> Result<String, FsError>
+```
+
+Supporting types: `FsError`, `FsMetadata`, `FsDirEntry`.
+
+### Critical Note for Async Event-Loop Hosts (e.g. Tokio)
+
+If your embedder drives `fetch()` or virtual TCP sockets on an async host loop
+and also enables shared memory (`enable_shared_memory`), call:
+
+```rust
+offscript::embedding::set_shared_memory_can_block(&mut store, false);
+```
+
+When `can_block` is `true`, `fs_atomics_poll` synchronously sleeps for future
+guest timers before returning from `import_module` / `fs_promise_drain`. Packages
+like `stripe` install long idle request timers (e.g. `req.setTimeout(80_000)` on
+`node:https`), which would block the host thread from servicing `Host::start_fetch`
+or `Host::start_tcp_connect`. Setting `can_block = false` ensures
+`fs_promise_drain` fires already-due timers and returns immediately when only
+future timers remain.
+
+## Security, Bounds, and Retention
+
+- **Bounded host allocations & handles:**
+  - `crypto_host.rs`: 1 MiB cap on secret keys (`OP_KEY_SECRET`) and encoded key
+    documents (`OP_KEY_PUBLIC`/`OP_KEY_PRIVATE`/`OP_DIFFIE_HELLMAN`);
+    `MAX_OUTPUT_BYTES` (64 MiB) cap on cipher/KDF/random outputs; proportional
+    `Host::runtime_charge` work charging before PBKDF2, scrypt, and keypair
+    generation; checked linear-memory slice arithmetic.
+  - `zlib_host.rs`: bounded output caps (preventing zip-bomb OOMs), checked
+    linear-memory bounds, handle caps.
+  - `io_host.rs`: `MAX_TCP_SOCKETS = 1024`, `MAX_PATH_BYTES = 4096`,
+    `MAX_IO_BYTES = 64 MiB` (returns clean `EFBIG` instead of trapping),
+    64 KiB chunked TCP delivery (`MAX_DELIVER_CHUNK`), guest callback throw
+    triggers `Host::tcp_destroy` and drops the socket root, `retire_tcp_sockets`
+    unconditionally removes every realm socket and invokes `Host::tcp_destroy`
+    even if guest teardown traps mid-loop.
+  - `mod_fs.js`: `MAX_OPEN_FDS = 1024` virtual file descriptors (`EMFILE`),
+    `MAX_TRUNCATE_BYTES = 64 MiB` (`EFBIG`) checked before allocation.
+  - `mod_net.js`: `_destroy` clears `_asyncFrame`, TLS callbacks, and abort
+    signal listeners so closed sockets never retain AsyncLocalStorage stores.
+  - `mod_perf_hooks.js`: amortized batch trimming at 10,000 entries and bounded
+    per-observer queues.
+- **Sandboxed defaults:** `child_process.*` throws `EACCES`, `worker_threads.Worker`
+  throws `ERR_NOT_IMPLEMENTED`, `net`/`tls`/`dns`/`fs` deny by default unless
+  explicitly backed by the embedder's `Host` implementation.
+
+## Performance & Verification
+
+### Default Path (`node_compat: false`) — Official `scripts/perf-gate.py` vs `origin/main`
+
+| Metric | `origin/main` (`a74fb3b43`) | `feat/node-compat` | Delta |
+| --- | ---: | ---: | ---: |
+| `minimal.wasm_bytes` | 1,092,254 B | 1,092,305 B | +51 B (+0.005%) |
+| `minimal.compile_seconds` | 0.33 s | 0.33 s | -0.6% |
+| `minimal.compile_peak_rss_kib` | 123,160 KiB | 122,592 KiB | -0.5% |
+| `string-append.scaling` | 4.00 | 3.99 | -0.2% |
+| Zoo instructions (6 workloads) | baseline | 0.0% delta across all 6 | 0.0% |
+| Zoo scores (6 workloads) | baseline | +0.0% to +1.2% | pass |
+| Zoo `wasm_bytes` (6 workloads) | baseline | +80 B each (+0.005%) | pass |
+
+### `--node-compat` Runtime Measurements
+
+On a combined benchmark (200x 1 KB SHA-256, 10x 1 MB SHA-256, 1 MB AES-256-GCM
+roundtrip, 100x 1 KB gzip, 1 MB gzip + brotli roundtrips, 50 concurrent
+`AsyncLocalStorage` + `pipeline(gzip -> gunzip)` streams):
+
+- AOT `compile --node-compat`: 1.30 s, 272.0 MiB compile peak RSS, 4,972 KiB `.wasm`
+- Warm-cached AOT `run`: **71 ms** total wall time, **74.4 MiB** peak RSS
+- Pure-Rust throughput: 1 MB SHA-256 x10 in 4.6 ms (~2.2 GB/s), 1 MB AES-256-GCM
+  roundtrip in 15.3 ms, 1 MB gzip roundtrip in 2.5 ms, 1 MB brotli roundtrip in
+  3.4 ms, 50 concurrent ALS stream pipelines in 22.5 ms.
+
+### Test & Ecosystem Coverage
+
+- **75/75** Rust unit and integration tests (`node_compat`, `zlib_host`,
+  `baseline_regenerates_the_bodies_it_needs`, `web_platform`, `web_global`)
+- **26/26** pure-Rust crypto unit tests in `crates/crypto-host/node_crypto.rs`
+- **7/7** Node v24.22.2 differential conformance suites (byte-identical stdout)
+- **76 real unmodified npm packages** verified across 6 waves (including 12
+  direct unbundled ESM imports from `node_modules` with zero bundler):
+  - Web frameworks & routers: `hono`, `express`, `koa` + `@koa/router`,
+    `fastify`, `itty-router`, `@trpc/server`
+  - Databases & caches (over virtual TCP + STARTTLS / RESP2): `drizzle-orm`,
+    `kysely`, `knex`, `postgres` (`postgres.js`), `pg` (`node-postgres`), `ioredis`
+  - Cloud, AI, Auth & Payments SDKs: `stripe` (webhooks + Fetch + default
+    `NodeHttpClient` over `node:https`), `better-auth` (`@oslojs/crypto`,
+    `@oslojs/encoding`), Vercel `ai`, `openai` (JSON + SSE streaming),
+    `@anthropic-ai/sdk`, `@supabase/supabase-js`, `resend`,
+    `@aws-sdk/client-s3`, `@smithy/signature-v4`, `@aws-crypto/sha256-js`,
+    `aws4fetch`, `oauth4webapi`
+  - Crypto, Auth & Validation: `jose` (v5.10.0 unbundled + v6.3.0),
+    `jsonwebtoken`, `bcryptjs`, `otpauth`, `zod`, `valibot`, `ajv`, `graphql`
+  - Documents, Mail, Streams & Utilities: `nodemailer` (MIME + attachments +
+    DKIM RSA-SHA256 + IDN punycode), `cheerio`, `linkedom`, `marked`,
+    `markdown-it`, `unified` + `remark-parse` + `remark-html`, `turndown`,
+    `handlebars`, `liquidjs`, `ejs`, `mustache`, `pdf-lib`, `jszip`,
+    `tar-stream`, `busboy`, `protobufjs`, `yaml`, `js-yaml`, `fast-xml-parser`,
+    `xml2js`, `csv-parse`, `csv-stringify`, `papaparse`, `pino`, `debug`,
+    `dotenv`, `chalk`, `semver`, `uuid`, `nanoid`, `ulid`, `lru-cache`,
+    `superjson`, `qs`, `cookie`, `sqlstring`, `mime-types`, `ms`, `immer`,
+    `date-fns`, `p-limit`, `cron-parser`
