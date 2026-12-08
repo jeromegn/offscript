@@ -614,13 +614,14 @@ fn typescript_declarations_cover_the_surface() {
     }
 }
 
-/// Every built-in module name, Milestones 1, 2, 3 and 4.
+/// Every built-in module name, Milestones 1 to 5.
 const BUILTIN_NAMES: &[&str] = &[
     "buffer", "events", "path", "path/posix", "path/win32", "url", "querystring",
     "string_decoder", "assert", "assert/strict", "timers", "timers/promises", "process",
     "crypto", "zlib", "util", "util/types", "async_hooks", "diagnostics_channel",
     "stream", "stream/web", "stream/promises", "stream/consumers", "http", "https",
     "net", "tls", "dns", "dns/promises", "fs", "fs/promises",
+    "os", "perf_hooks", "constants", "module",
 ];
 
 #[test]
@@ -631,7 +632,7 @@ fn resolves_prefixed_and_bare_builtins() {
         assert_eq!(super::resolve_builtin(key), Some((key, source)));
         assert!(super::is_source(source));
     }
-    assert_eq!(BUILTIN_NAMES.len(), 31);
+    assert_eq!(BUILTIN_NAMES.len(), 35);
     for specifier in [
         "child_process", "node:child_process", "./path", "file:///path", "blobtree:x", "node:",
         "crypto/x", "node:util/", "node:http2", "stream/", "node:stream/x",
@@ -1905,4 +1906,241 @@ fn virtual_dns_fs_and_tls_lifecycle() {
         panic!("m4 io failed: {err}\noutput: {output}");
     }
     assert!(output.contains("PASS m4 io\n"), "{output}");
+}
+
+#[test]
+fn os_perf_hooks_constants_and_module() {
+    pass(
+        "os+perf+constants+module",
+        r#"
+        import os from 'node:os';
+        import perfHooks, { performance, PerformanceObserver } from 'node:perf_hooks';
+        import constants from 'node:constants';
+        import mod, { createRequire, isBuiltin, builtinModules } from 'node:module';
+
+        // os
+        same('os.EOL', os.EOL, '\n');
+        same('os.platform', os.platform(), 'linux');
+        same('os.type', os.type(), 'Linux');
+        same('os.arch', typeof os.arch(), 'string');
+        same('os.endianness', os.endianness(), 'LE');
+        same('os.tmpdir', os.tmpdir(), '/tmp');
+        same('os.homedir', os.homedir(), '/');
+        same('os.hostname', os.hostname(), 'offscript');
+        same('os.userInfo', os.userInfo().username, 'user');
+        check('os.cpus', Array.isArray(os.cpus()) && os.cpus().length >= 1);
+        check('os.availableParallelism', os.availableParallelism() >= 1);
+        check('os.constants.errno.ENOENT', typeof os.constants.errno.ENOENT === 'number');
+        same('os.networkInterfaces', typeof os.networkInterfaces(), 'object');
+
+        // perf_hooks
+        check('performance.now', typeof performance.now() === 'number' && performance.now() >= 0);
+        check('performance.timeOrigin', typeof performance.timeOrigin === 'number');
+        performance.mark('m5-a');
+        performance.mark('m5-b');
+        const m = performance.measure('m5-ab', 'm5-a', 'm5-b');
+        same('measure name', m.name, 'm5-ab');
+        same('measure entryType', m.entryType, 'measure');
+        check('getEntriesByName', performance.getEntriesByName('m5-ab').length >= 1);
+        const observed = [];
+        const obs = new PerformanceObserver((list) => {
+          for (const e of list.getEntries()) observed.push(e.name);
+        });
+        obs.observe({ entryTypes: ['mark'] });
+        performance.mark('m5-c');
+        await new Promise((r) => setTimeout(r, 0));
+        check('PerformanceObserver saw m5-c', observed.includes('m5-c'));
+        obs.disconnect();
+        check('perfHooks.constants', typeof perfHooks.constants.NODE_PERFORMANCE_GC_MAJOR === 'number');
+
+        // constants
+        check('constants.ENOENT', typeof constants.ENOENT === 'number');
+        check('constants.O_RDONLY', typeof constants.O_RDONLY === 'number');
+        check('constants.S_IFREG', typeof constants.S_IFREG === 'number');
+
+        // module
+        check('builtinModules includes os', builtinModules.includes('os') && builtinModules.includes('crypto'));
+        same('isBuiltin node:fs', isBuiltin('node:fs'), true);
+        same('isBuiltin crypto', isBuiltin('crypto'), true);
+        same('isBuiltin bogus', isBuiltin('not-a-real-builtin'), false);
+        const req = createRequire(import.meta.url);
+        const reqOs = req('os');
+        same('createRequire os', reqOs.EOL, '\n');
+        const reqCrypto = req('node:crypto');
+        same('createRequire crypto sha256', reqCrypto.createHash('sha256').update('abc').digest('hex'),
+          'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+        const reqPath = req('path');
+        same('createRequire path.join', reqPath.join('/a', 'b', '..', 'c'), '/a/c');
+        const reqBuf = req('buffer');
+        same('createRequire buffer', reqBuf.Buffer.from('hi').toString('hex'), '6869');
+        const reqStream = req('stream');
+        check('createRequire stream.Readable', typeof reqStream.Readable === 'function');
+        const reqUtil = req('util');
+        same('createRequire util.format', reqUtil.format('%s:%d', 'x', 7), 'x:7');
+        const reqEvents = req('events');
+        check('createRequire events is EE fn', typeof reqEvents === 'function' && typeof reqEvents.EventEmitter === 'function');
+        let errCode = null;
+        try { req('./nonexistent'); } catch (e) { errCode = e.code; }
+        same('createRequire unknown throws MODULE_NOT_FOUND', errCode, 'MODULE_NOT_FOUND');
+        same('mod.createRequire === createRequire', mod.createRequire, createRequire);
+        "#,
+    );
+}
+
+/// Regression for node-postgres (`pg`): `pg` attaches its `'close'` listener
+/// to the raw `net.Socket` before calling `tls.connect({ socket })` for
+/// STARTTLS, and awaits that `'close'` event during `client.end()`. Closing
+/// the upgraded `TLSSocket` must propagate `'close'` to the adopted parent
+/// socket (and destroying the parent must tear down the `TLSSocket`).
+#[test]
+fn starttls_close_propagates_to_parent_socket() {
+    use crate::embedding::{
+        deliver_tcp_connected, deliver_tcp_data, deliver_tcp_eof, deliver_tcp_tls_upgraded,
+        set_shared_memory_can_block,
+    };
+    let main = format!(
+        "import './check.js';\n{}\nfinish('starttls close');",
+        r#"
+        import net from 'node:net';
+        import tls from 'node:tls';
+
+        // Case 1: TLSSocket finishes (end + peer EOF) -> parent net.Socket emits 'close'.
+        const events1 = await new Promise((resolve, reject) => {
+          const ev = [];
+          const raw = net.connect({ host: 'db.local', port: 5432 });
+          raw.on('error', reject);
+          raw.on('close', () => { ev.push('raw:close'); resolve(ev); });
+          raw.once('connect', () => raw.write('SSL'));
+          raw.once('data', () => {
+            const sec = tls.connect({ socket: raw, servername: 'db.local' });
+            sec.on('error', reject);
+            sec.on('close', () => ev.push('tls:close'));
+            sec.once('secureConnect', () => {
+              sec.write('BYE', () => sec.end());
+            });
+            sec.resume();
+          });
+        });
+        check('tls closed and parent closed', events1.includes('tls:close') && events1.includes('raw:close'));
+
+        // Case 2: Destroying raw parent socket while TLS is active tears down TLSSocket too.
+        const events2 = await new Promise((resolve, reject) => {
+          const ev = [];
+          const raw = net.connect({ host: 'db.local', port: 5432 });
+          raw.on('error', reject);
+          raw.once('connect', () => raw.write('SSL'));
+          raw.once('data', () => {
+            const sec = tls.connect({ socket: raw, servername: 'db.local' });
+            sec.on('error', reject);
+            sec.on('close', () => { ev.push('tls:close'); resolve(ev); });
+            sec.once('secureConnect', () => raw.destroy());
+          });
+        });
+        same('parent destroy closes tls', events2, ['tls:close']);
+        "#
+    );
+    let host = VirtualIoHost::new(&[("main.js", &main)]);
+    let (mut store, runtime) = start_virtual_io(host);
+    set_shared_memory_can_block(&mut store, false);
+    let mut outcome = match crate::embedding::import_module(&mut store, runtime, "./main.js").unwrap() {
+        ModuleEntry::Evaluated => Some(Ok(())),
+        ModuleEntry::Threw(e) => Some(Err(e)),
+        ModuleEntry::Pending => None,
+    };
+    let drain = runtime.get_typed_func::<(), ()>(&mut store, "func/fs_promise_drain").unwrap();
+    let mut steps = 0;
+    while outcome.is_none() {
+        steps += 1;
+        assert!(steps < 50, "starttls close test stalled");
+        for (id, _) in std::mem::take(&mut store.data_mut().tcp_connects) {
+            assert!(deliver_tcp_connected(&mut store, id, None, Some(("10.0.0.5", 5432))).unwrap());
+        }
+        for (id, _) in std::mem::take(&mut store.data_mut().tcp_tls_upgrades) {
+            assert!(deliver_tcp_tls_upgraded(&mut store, id, Some("postgresql")).unwrap());
+        }
+        for (id, bytes) in std::mem::take(&mut store.data_mut().tcp_writes) {
+            if bytes == b"SSL" {
+                assert!(deliver_tcp_data(&mut store, id, b"S").unwrap());
+            } else if bytes == b"BYE" {
+                assert!(deliver_tcp_eof(&mut store, id).unwrap());
+            }
+        }
+        drain.call(&mut store, ()).unwrap();
+        if let Some((_, res)) = crate::embedding::settled_module_entries(&mut store, runtime).unwrap().into_iter().next() {
+            outcome = Some(res);
+        }
+    }
+    let output = String::from_utf8_lossy(&store.data().stdout).into_owned();
+    if let Some(Err(err)) = outcome {
+        panic!("starttls close failed: {err}\noutput: {output}");
+    }
+    assert!(output.contains("PASS starttls close\n"), "{output}");
+}
+
+/// Regression for Stripe's default `NodeHttpClient`: setting an 80-second
+/// request timeout (`req.setTimeout(80000, cb)`) in a non-blocking host
+/// (`set_shared_memory_can_block(&mut store, false)`) must not stall
+/// `import_module` / `fs_promise_drain` before `Host::start_fetch` is served.
+#[test]
+fn https_request_with_long_timeout_in_nonblocking_host() {
+    use crate::embedding::{FetchReply, deliver_fetch, set_shared_memory_can_block};
+    let main = format!(
+        "import './check.js';\n{}\nfinish('https long timeout');",
+        r#"
+        import https from 'node:https';
+        const body = await new Promise((resolve, reject) => {
+          const req = https.request({
+            host: 'api.example.test',
+            port: 443,
+            path: '/v1/ping',
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+          }, (res) => {
+            let chunks = '';
+            res.setEncoding('utf8');
+            res.on('data', (c) => { chunks += c; });
+            res.on('end', () => resolve({ status: res.statusCode, body: chunks }));
+          });
+          req.setTimeout(80000, () => req.destroy(new Error('unexpected timeout')));
+          req.on('error', reject);
+          req.write('{"ping":true}');
+          req.end();
+        });
+        same('https reply', body, { status: 200, body: '{"pong":true}' });
+        "#
+    );
+    let mut page = Page::new(http_options(), &[("main.js", main.as_str())], |host| {
+        host.fetch_probe = Some(crate::host_fetch::Probe { limit: 1 << 20, ..Default::default() });
+    });
+    set_shared_memory_can_block(&mut page.store, false);
+    let mut outcome = match page.import("./main.js") {
+        ModuleEntry::Evaluated => Some(Ok(())),
+        ModuleEntry::Threw(error) => Some(Err(error)),
+        ModuleEntry::Pending => None,
+    };
+    let drain = page.runtime.get_typed_func::<(), ()>(&mut page.store, "func/fs_promise_drain").unwrap();
+    let mut steps = 0;
+    while outcome.is_none() {
+        steps += 1;
+        assert!(steps < 20, "https long timeout stalled");
+        let starts = std::mem::take(&mut page.store.data_mut().fetch_probe.as_mut().unwrap().starts);
+        for (_, id, req) in starts {
+            assert_eq!(req.method, "POST");
+            assert_eq!(req.url, "https://api.example.test/v1/ping");
+            let reply = FetchReply::Complete(
+                fetch_head(200, &[("content-type", "application/json")]),
+                Some(br#"{"pong":true}"#),
+            );
+            assert!(deliver_fetch(&mut page.store, id, reply).unwrap());
+        }
+        drain.call(&mut page.store, ()).unwrap();
+        if let Some((_, res)) = crate::embedding::settled_module_entries(&mut page.store, page.runtime).unwrap().into_iter().next() {
+            outcome = Some(res);
+        }
+    }
+    let output = page.output();
+    if let Some(Err(err)) = outcome {
+        panic!("https long timeout failed: {err}\noutput: {output}");
+    }
+    assert!(output.contains("PASS https long timeout\n"), "{output}");
 }

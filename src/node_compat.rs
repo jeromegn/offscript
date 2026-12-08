@@ -91,6 +91,10 @@ const BUILTINS: &[(&str, &str, &str)] = &[
     ("dns/promises", "node:dns/promises", include_str!("node_compat/mod_dns_promises.js")),
     ("fs", "node:fs", include_str!("node_compat/mod_fs.js")),
     ("fs/promises", "node:fs/promises", include_str!("node_compat/mod_fs_promises.js")),
+    ("os", "node:os", include_str!("node_compat/mod_os.js")),
+    ("perf_hooks", "node:perf_hooks", include_str!("node_compat/mod_perf_hooks.js")),
+    ("constants", "node:constants", include_str!("node_compat/mod_constants.js")),
+    ("module", "node:module", include_str!("node_compat/mod_module.js")),
 ];
 
 /// The canonical `node:` key and ES module source of a built-in module named

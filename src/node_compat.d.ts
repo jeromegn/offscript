@@ -4906,3 +4906,169 @@ declare module "fs/promises" {
   export * from "node:fs/promises";
   export { default } from "node:fs/promises";
 }
+
+
+// ============================================================================
+// Additional Built-ins: node:os, node:perf_hooks, node:constants, node:module
+// ============================================================================
+
+declare module "node:os" {
+  export interface CpuInfo {
+    model: string;
+    speed: number;
+    times: { user: number; nice: number; sys: number; idle: number; irq: number };
+  }
+  export interface UserInfo<T> {
+    username: T;
+    uid: number;
+    gid: number;
+    shell: T | null;
+    homedir: T;
+  }
+  export const EOL: string;
+  export const devNull: string;
+  export function arch(): string;
+  export function platform(): string;
+  export function type(): string;
+  export function release(): string;
+  export function version(): string;
+  export function machine(): string;
+  export function endianness(): "BE" | "LE";
+  export function hostname(): string;
+  export function homedir(): string;
+  export function tmpdir(): string;
+  export function uptime(): number;
+  export function loadavg(): number[];
+  export function totalmem(): number;
+  export function freemem(): number;
+  export function availableParallelism(): number;
+  export function cpus(): CpuInfo[];
+  export function networkInterfaces(): Record<string, unknown[] | undefined>;
+  export function userInfo(options?: { encoding?: "utf8" | undefined }): UserInfo<string>;
+  export function userInfo(options: { encoding: "buffer" }): UserInfo<Buffer>;
+  export function getPriority(pid?: number): number;
+  export function setPriority(priority: number): void;
+  export function setPriority(pid: number, priority: number): void;
+  export const constants: {
+    readonly UV_UDP_REUSEADDR: number;
+    readonly errno: Record<string, number>;
+    readonly signals: Record<string, number>;
+    readonly priority: Record<string, number>;
+  };
+
+  const os: Omit<typeof import("node:os"), "default">;
+  export default os;
+}
+
+declare module "os" {
+  export * from "node:os";
+  export { default } from "node:os";
+}
+
+declare module "node:perf_hooks" {
+  export interface PerformanceLike {
+    now(): number;
+    readonly timeOrigin: number;
+    mark(name: string, options?: { detail?: unknown; startTime?: number | undefined }): PerformanceMark;
+    measure(
+      name: string,
+      startOrMeasureOptions?: string | { detail?: unknown; start?: string | number | undefined; end?: string | number | undefined; duration?: number | undefined },
+      endMark?: string,
+    ): PerformanceMeasure;
+    clearMarks(name?: string): void;
+    clearMeasures(name?: string): void;
+    getEntries(): PerformanceEntry[];
+    getEntriesByName(name: string, type?: string): PerformanceEntry[];
+    getEntriesByType(type: string): PerformanceEntry[];
+    timerify<T extends (...args: any[]) => any>(fn: T): T;
+    eventLoopUtilization(u1?: { idle: number; active: number; utilization: number }, u2?: { idle: number; active: number; utilization: number }): { idle: number; active: number; utilization: number };
+    toJSON(): { timeOrigin: number };
+  }
+  export const performance: PerformanceLike;
+  export class PerformanceEntry {
+    readonly name: string;
+    readonly entryType: string;
+    readonly startTime: number;
+    readonly duration: number;
+    toJSON(): Record<string, unknown>;
+  }
+  export class PerformanceMark extends PerformanceEntry {
+    readonly detail: unknown;
+  }
+  export class PerformanceMeasure extends PerformanceEntry {
+    readonly detail: unknown;
+  }
+  export class PerformanceObserverEntryList {
+    getEntries(): PerformanceEntry[];
+    getEntriesByName(name: string, type?: string): PerformanceEntry[];
+    getEntriesByType(type: string): PerformanceEntry[];
+  }
+  export class PerformanceObserver {
+    constructor(callback: (list: PerformanceObserverEntryList, observer: PerformanceObserver) => void);
+    observe(options: { entryTypes?: string[] | undefined; type?: string | undefined; buffered?: boolean | undefined }): void;
+    disconnect(): void;
+    takeRecords(): PerformanceEntry[];
+    static readonly supportedEntryTypes: readonly string[];
+  }
+  export const constants: Record<string, number>;
+  export function monitorEventLoopDelay(options?: { resolution?: number | undefined }): Record<string, unknown>;
+
+  const perfHooks: Omit<typeof import("node:perf_hooks"), "default">;
+  export default perfHooks;
+}
+
+declare module "perf_hooks" {
+  export * from "node:perf_hooks";
+  export { default } from "node:perf_hooks";
+}
+
+declare module "node:constants" {
+  const constants: Readonly<Record<string, number>>;
+  export default constants;
+}
+
+declare module "constants" {
+  export * from "node:constants";
+  export { default } from "node:constants";
+}
+
+declare module "node:module" {
+  import { URL } from "node:url";
+
+  export interface NodeRequire {
+    (id: string): unknown;
+    resolve: {
+      (id: string): string;
+      paths(request: string): string[] | null;
+    };
+    cache: Record<string, unknown>;
+    extensions: Record<string, unknown>;
+    main: unknown;
+  }
+
+  export const builtinModules: readonly string[];
+  export function isBuiltin(moduleName: string): boolean;
+  export function createRequire(filename: string | URL): NodeRequire;
+  export function syncBuiltinESMExports(): void;
+  export class Module {
+    id: string;
+    path: string;
+    exports: unknown;
+    parent: Module | null;
+    filename: string | null;
+    loaded: boolean;
+    children: Module[];
+    constructor(id?: string, parent?: Module | null);
+    static readonly builtinModules: readonly string[];
+    static isBuiltin: typeof isBuiltin;
+    static createRequire: typeof createRequire;
+    static syncBuiltinESMExports: typeof syncBuiltinESMExports;
+  }
+
+  export default Module;
+}
+
+declare module "module" {
+  export * from "node:module";
+  export { default } from "node:module";
+}

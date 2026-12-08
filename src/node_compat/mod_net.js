@@ -242,6 +242,7 @@ export class Socket extends Duplex {
     this._hadError = false;
     this._asyncFrame = null;
     this._tlsForward = null;
+    this._adoptedParent = null;
     this._onTlsUpgraded = null;
     this._tlsServerName = null;
     this._autoSelectFamilyAttemptedAddresses = [];
@@ -437,6 +438,7 @@ export class Socket extends Duplex {
     this._connecting = true;
     this._pending = false;
     this._onTlsUpgraded = onUpgraded;
+    this._adoptedParent = parentSocket;
     parentSocket._tlsForward = this;
     parentSocket[kTcpId] = 0;
     parentSocket._clearTimeout();
@@ -646,6 +648,20 @@ export class Socket extends Duplex {
     this[kTcpId] = 0;
     if (id && hostTcpCtl) {
       hostTcpCtl(TCP_OP_DESTROY, id, null);
+    }
+    const parent = this._adoptedParent;
+    this._adoptedParent = null;
+    if (parent) {
+      parent._tlsForward = null;
+      if (!parent.destroyed) {
+        parent.destroy();
+      }
+    }
+    const tlsChild = this._tlsForward;
+    this._tlsForward = null;
+    if (tlsChild && !tlsChild.destroyed) {
+      tlsChild._adoptedParent = null;
+      tlsChild.destroy(err);
     }
     callback(err);
   }

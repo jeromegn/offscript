@@ -1,0 +1,135 @@
+// node:module — builtinModules, isBuiltin, and synchronous createRequire() for
+// Node built-ins (enables esbuild/Rollup/Vite ESM bundles of CJS npm packages
+// like pg, stripe, and pg-protocol using standard createRequire(import.meta.url)).
+// Zero RegExp literals (runtime source rule).
+import assertMod from 'node:assert';
+import assertStrictMod from 'node:assert/strict';
+import asyncHooksMod from 'node:async_hooks';
+import bufferMod from 'node:buffer';
+import constantsMod from 'node:constants';
+import cryptoMod from 'node:crypto';
+import diagnosticsChannelMod from 'node:diagnostics_channel';
+import dnsMod from 'node:dns';
+import dnsPromisesMod from 'node:dns/promises';
+import eventsMod from 'node:events';
+import fsMod from 'node:fs';
+import fsPromisesMod from 'node:fs/promises';
+import httpMod from 'node:http';
+import httpsMod from 'node:https';
+import netMod from 'node:net';
+import osMod from 'node:os';
+import pathMod from 'node:path';
+import pathPosixMod from 'node:path/posix';
+import pathWin32Mod from 'node:path/win32';
+import perfHooksMod from 'node:perf_hooks';
+import processMod from 'node:process';
+import querystringMod from 'node:querystring';
+import streamMod from 'node:stream';
+import streamConsumersMod from 'node:stream/consumers';
+import streamPromisesMod from 'node:stream/promises';
+import streamWebMod from 'node:stream/web';
+import stringDecoderMod from 'node:string_decoder';
+import timersMod from 'node:timers';
+import timersPromisesMod from 'node:timers/promises';
+import tlsMod from 'node:tls';
+import urlMod from 'node:url';
+import utilMod from 'node:util';
+import utilTypesMod from 'node:util/types';
+import zlibMod from 'node:zlib';
+
+const BUILTIN_MAP = new Map([
+  ['assert', assertMod],
+  ['assert/strict', assertStrictMod],
+  ['async_hooks', asyncHooksMod],
+  ['buffer', bufferMod],
+  ['constants', constantsMod],
+  ['crypto', cryptoMod],
+  ['diagnostics_channel', diagnosticsChannelMod],
+  ['dns', dnsMod],
+  ['dns/promises', dnsPromisesMod],
+  ['events', eventsMod],
+  ['fs', fsMod],
+  ['fs/promises', fsPromisesMod],
+  ['http', httpMod],
+  ['https', httpsMod],
+  ['net', netMod],
+  ['os', osMod],
+  ['path', pathMod],
+  ['path/posix', pathPosixMod],
+  ['path/win32', pathWin32Mod],
+  ['perf_hooks', perfHooksMod],
+  ['process', processMod],
+  ['querystring', querystringMod],
+  ['stream', streamMod],
+  ['stream/consumers', streamConsumersMod],
+  ['stream/promises', streamPromisesMod],
+  ['stream/web', streamWebMod],
+  ['string_decoder', stringDecoderMod],
+  ['timers', timersMod],
+  ['timers/promises', timersPromisesMod],
+  ['tls', tlsMod],
+  ['url', urlMod],
+  ['util', utilMod],
+  ['util/types', utilTypesMod],
+  ['zlib', zlibMod],
+]);
+
+export const builtinModules = Object.freeze([
+  ...Array.from(BUILTIN_MAP.keys()),
+  'module',
+]);
+
+export function isBuiltin(moduleName) {
+  if (typeof moduleName !== 'string') return false;
+  const bare = moduleName.startsWith('node:') ? moduleName.slice(5) : moduleName;
+  return bare === 'module' || BUILTIN_MAP.has(bare);
+}
+
+export function createRequire(_filename) {
+  function requireFn(id) {
+    if (typeof id !== 'string') {
+      const err = new TypeError(`The "id" argument must be of type string. Received ${typeof id}`);
+      err.code = 'ERR_INVALID_ARG_TYPE';
+      throw err;
+    }
+    const bare = id.startsWith('node:') ? id.slice(5) : id;
+    if (bare === 'module') return Module;
+    if (BUILTIN_MAP.has(bare)) return BUILTIN_MAP.get(bare);
+    const err = new Error(`Cannot find module '${id}'`);
+    err.code = 'MODULE_NOT_FOUND';
+    throw err;
+  }
+  requireFn.resolve = function resolve(id) {
+    if (isBuiltin(id)) return id;
+    const err = new Error(`Cannot find module '${id}'`);
+    err.code = 'MODULE_NOT_FOUND';
+    throw err;
+  };
+  requireFn.resolve.paths = function paths() { return null; };
+  requireFn.cache = Object.create(null);
+  requireFn.extensions = Object.create(null);
+  requireFn.main = undefined;
+  return requireFn;
+}
+
+export function syncBuiltinESMExports() {}
+
+export class Module {
+  constructor(id = '', parent = null) {
+    this.id = id;
+    this.path = '';
+    this.exports = {};
+    this.parent = parent;
+    this.filename = null;
+    this.loaded = false;
+    this.children = [];
+  }
+}
+
+Module.builtinModules = builtinModules;
+Module.isBuiltin = isBuiltin;
+Module.createRequire = createRequire;
+Module.syncBuiltinESMExports = syncBuiltinESMExports;
+Module.Module = Module;
+
+export default Module;
