@@ -485,6 +485,10 @@ function __fsModuleNamespace(m) {
 }
 
 var __fsModuleProxy = Proxy;
+// The prototype of every namespace handler: a brand util.types (node_compat
+// runtimes only) uses to tell namespaces from other Proxies.
+var __fsModuleNamespaceHandler = __fsModuleObjectCreate(null);
+if (typeof __es.node_namespace_brand === 'function') __es.node_namespace_brand(__fsModuleNamespaceHandler);
 var __fsModulePreventExtensions = Object.preventExtensions;
 var __fsModuleToStringTag = Symbol.toStringTag;
 var __fsModuleSort = Array.prototype.sort;
@@ -513,7 +517,7 @@ function __fsModuleNamespaceCreate(exports) {
   }
   __fsModuleDefineProperty(target, __fsModuleToStringTag, {value: 'Module', writable: false, enumerable: false, configurable: false});
   __fsModulePreventExtensions(target);
-  var handler = __fsModuleObjectCreate(null);
+  var handler = __fsModuleObjectCreate(__fsModuleNamespaceHandler);
   handler.get = function (t, key, receiver) {
     var resolution = __fsModuleBinding(exports, key);
     if (resolution === null) return typeof key === 'symbol' ? t[key] : undefined;

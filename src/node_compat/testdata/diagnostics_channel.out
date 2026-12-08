@@ -1,0 +1,21 @@
+"identity" true "function" true true
+"fresh" "my-channel" false false true
+"subscribed" true true
+"published" [[{"a":1},"my-channel"],["second","my-channel"]]
+"unsubscribe" true false false
+"after unsubscribe" 2
+"module subscribe" [[5,"by-name"]] true false false
+"errors" ["TypeError","ERR_INVALID_ARG_TYPE"] ["TypeError","ERR_INVALID_ARG_TYPE"]
+"runStores" "ret" [["sub",{"id":1},{"wrapped":{"id":1}}],["fn",{"wrapped":{"id":1}},"this","arg"]] 
+"hasSubscribers with store only" true
+"unbindStore" true false 
+"bindStore identity" "direct"
+"tracing channels" "tracing:op:start" "tracing:op:end" "tracing:op:asyncStart" "tracing:op:asyncEnd" "tracing:op:error" false
+"traceSync" 5 ["start:[\"name\"]","end:[\"name\",\"result\"]:5"]
+"traceSync error" "sync fail" ["start:[\"name\"]","error:[\"error\",\"name\"]:sync fail","end:[\"error\",\"name\"]:sync fail"]
+"tracePromise" 42 ["start:[\"name\"]","end:[\"name\"]","asyncStart:[\"name\",\"result\"]:42","asyncEnd:[\"name\",\"result\"]:42"]
+"tracePromise error" "async fail" ["start:[\"name\"]","end:[\"name\"]","error:[\"error\",\"name\"]:async fail","asyncStart:[\"error\",\"name\"]:async fail","asyncEnd:[\"error\",\"name\"]:async fail"]
+"traceCallback" [null,42] ["start:[\"name\"]","end:[\"name\"]","asyncStart:[\"name\",\"result\"]:42","asyncEnd:[\"name\",\"result\"]:42"]
+"traceCallback error" "cb fail" ["start:[\"name\"]","end:[\"name\"]","error:[\"error\",\"name\"]:cb fail","asyncStart:[\"error\",\"name\"]:cb fail","asyncEnd:[\"error\",\"name\"]:cb fail"]
+"untraced" false "plain" 0
+"tracing store" "ctx-store" 

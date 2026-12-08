@@ -1,0 +1,64 @@
+"identity" true true true 9 1 2 2
+"gzip" "gunzip" "empty" true true true "H4sIAAAAAAAAAwMAAAAAAAAA"
+"gzip" "gunzip" "small" true true true "H4sIAAAAAAAAA8tIzcnJV8hA"
+"gzip" "gunzip" "large" true true true true
+"deflate" "inflate" "empty" true true true "eJwDAAAAAAE="
+"deflate" "inflate" "small" true true true "eJzLSM3JyVfIQCKrcjKTAF+f"
+"deflate" "inflate" "large" true true true true
+"deflateRaw" "inflateRaw" "empty" true true true "AwA="
+"deflateRaw" "inflateRaw" "small" true true true "y0jNyclXyEAiq3IykwA="
+"deflateRaw" "inflateRaw" "large" true true true true
+"gzip" "unzip" "empty" true true true "H4sIAAAAAAAAAwMAAAAAAAAA"
+"gzip" "unzip" "small" true true true "H4sIAAAAAAAAA8tIzcnJV8hA"
+"gzip" "unzip" "large" true true true true
+"deflate" "unzip" "empty" true true true "eJwDAAAAAAE="
+"deflate" "unzip" "small" true true true "eJzLSM3JyVfIQCKrcjKTAF+f"
+"deflate" "unzip" "large" true true true true
+"brotliCompress" "brotliDecompress" "empty" true true true true
+"brotliCompress" "brotliDecompress" "small" true true true true
+"brotliCompress" "brotliDecompress" "large" true true true true
+"gzip bytes" "1f8b08000000000000034b4c4a0600c241243503000000"
+"deflate bytes" "789c4b4c4a0600024d0127" "4b4c4a0600"
+"deflate levels" [true,true,true,true] "7801010a00f5ff6161616161616161616114e103cb" "78da4b4c84010014e103cb"
+"deflate options" "abcabc"
+"brotli bytes" "abc" 0
+"brotli params" true "aaaaaaaaaaaaaaaaaaaa"
+"string input" "héllo" "010203" "BA"
+"multi member" "one two"
+"bomb sizes" [true,true,true,true]
+"bomb sync" "gzip" "gunzip" ["RangeError","ERR_BUFFER_TOO_LARGE",null,true]
+"bomb async" "gzip" "gunzip" {"error":["RangeError","ERR_BUFFER_TOO_LARGE",null]}
+"bomb exact" "gzip" 1048576
+"bomb sync" "deflate" "inflate" ["RangeError","ERR_BUFFER_TOO_LARGE",null,true]
+"bomb async" "deflate" "inflate" {"error":["RangeError","ERR_BUFFER_TOO_LARGE",null]}
+"bomb exact" "deflate" 1048576
+"bomb sync" "deflateRaw" "inflateRaw" ["RangeError","ERR_BUFFER_TOO_LARGE",null,true]
+"bomb async" "deflateRaw" "inflateRaw" {"error":["RangeError","ERR_BUFFER_TOO_LARGE",null]}
+"bomb exact" "deflateRaw" 1048576
+"bomb sync" "gzip" "unzip" ["RangeError","ERR_BUFFER_TOO_LARGE",null,true]
+"bomb async" "gzip" "unzip" {"error":["RangeError","ERR_BUFFER_TOO_LARGE",null]}
+"bomb exact" "gzip" 1048576
+"bomb sync" "brotli" "brotliDecompress" ["RangeError","ERR_BUFFER_TOO_LARGE",null,true]
+"bomb async" "brotli" "brotliDecompress" {"error":["RangeError","ERR_BUFFER_TOO_LARGE",null]}
+"bomb exact" "brotli" 1048576
+"maxOutputLength range" ["RangeError","ERR_OUT_OF_RANGE",null,true]
+"corrupt" ["Error","Z_DATA_ERROR",-3,true] ["Error","Z_DATA_ERROR",-3,true] ["Error","Z_DATA_ERROR",-3,true]
+"truncated" ["Error","Z_BUF_ERROR",-5,true] ["Error","Z_BUF_ERROR",-5,true] ["Error","Z_BUF_ERROR",-5,true]
+"corrupt async" {"error":["Error","Z_DATA_ERROR",-3]} {"error":["Error","Z_DATA_ERROR",-3]} "Error"
+"bad args" ["TypeError","ERR_INVALID_ARG_TYPE",null,true] ["RangeError","ERR_OUT_OF_RANGE",null,true] ["RangeError","ERR_OUT_OF_RANGE",null,true]
+"stream" "Gzip" "Gunzip" true true true "function"
+"stream" "Deflate" "Inflate" true true true "function"
+"stream" "DeflateRaw" "InflateRaw" true true true "function"
+"stream" "Gzip" "Unzip" true true true "function"
+"stream" "BrotliCompress" "BrotliDecompress" true true true "function"
+"stream empty" 0
+"stream error" ["Error","Z_DATA_ERROR",-3]
+"stream maxOutputLength" "end" 1048576
+"stream > 64 MiB" "end" 75497472 16384 0
+"flush" "flush me"
+"bytesWritten" 8
+"close cb"
+"crc32" 907060870 907060870 222957957 222957957 0 5 3500027409 2900314162 235179326
+"crc32 errors" ["TypeError","ERR_INVALID_ARG_TYPE",null,true] ["RangeError","ERR_OUT_OF_RANGE",null,true]
+"promisify" "via promisify"
+"codes" -3 "Z_DATA_ERROR" -5

@@ -1,0 +1,28 @@
+"identity" true true "function" "function" "function"
+"outside" 
+"interleaved" true true true 17 []
+"after run" 
+"run return" [1,"x","y"]
+"nested" ["outer","inner","outer"]
+"exit" [null,"s","arg"]
+"throw restores" "t" 
+"enterWith" "entered"
+"enterWith timer" "entered"
+"enterWith scoped" 
+"multiple" ["A","B",null,"B"]  
+"cross" [null,"only2"]
+"snapshot" "snap" ">snap" 
+"bind" "bound" "bound"
+"snapshot multi" ["m1","m2"]
+"disable" 
+"disable after await" 
+"reenable" "y"
+"resource" ["resource","thisArg","arg"] "number" "number" 
+"resource.bind" ["rb",true] "object"
+"AsyncResource.bind" "static!"
+"bind thisArg" "thisArg"
+"emitDestroy" true
+"resource errors" ["TypeError","ERR_INVALID_ARG_TYPE"]
+"resolved outside" "later"
+"thenable outside" 
+"instances" "string" "n" "dv"

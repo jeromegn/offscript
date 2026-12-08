@@ -401,6 +401,37 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         ("node_write_std", vec![T::I32, T::Anyref], "local.get $a0 local.get $a1 call $fs_node_write_std call $new_boolean"),
         ("node_set_tick_pending", vec![T::Anyref], "local.get $a0 call $fs_node_set_tick_pending"),
         ("node_register_tick_drain", vec![T::Anyref], "local.get $a0 call $fs_node_register_tick_drain"),
+        // The message of the last failed node:zlib/node:crypto host call.
+        ("node_last_error", vec![], "i32.const 2 call $fs_node_text"),
+        ("node_zlib_bind", vec![T::Anyref], "local.get $a0 call $fs_node_zlib_bind"),
+        (
+            "node_zlib_oneshot",
+            vec![T::I32, T::I32, T::I32, T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 local.get $a2 local.get $a3 local.get $a4 call $fs_node_zlib_oneshot",
+        ),
+        (
+            "node_zlib_create",
+            vec![T::I32, T::I32, T::I32, T::Anyref],
+            "local.get $a0 local.get $a1 local.get $a2 local.get $a3 call $fs_node_zlib_create",
+        ),
+        ("node_zlib_push", vec![T::Anyref, T::I32, T::Anyref], "local.get $a0 local.get $a1 local.get $a2 call $fs_node_zlib_push"),
+        ("node_zlib_close", vec![T::Anyref], "local.get $a0 call $fs_node_zlib_close"),
+        ("node_zlib_crc32", vec![T::I32, T::Anyref], "local.get $a0 local.get $a1 call $fs_node_zlib_crc32"),
+        ("node_crypto_bind", vec![T::Anyref], "local.get $a0 call $fs_node_crypto_bind"),
+        (
+            "node_crypto_call",
+            vec![T::I32, T::Anyref, T::Anyref, T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 local.get $a2 local.get $a3 local.get $a4 call $fs_node_crypto_call",
+        ),
+        // KeyObject.from: a CryptoKey's secret bytes (a1 = byte length) or
+        // its SPKI (a1 = 1) / PKCS #8 (a1 = 2) DER, through the Web Crypto
+        // export operations, whose host still enforces extractability.
+        ("node_crypto_key_raw", vec![T::Anyref, T::Anyref], "i32.const 6 local.get $a0 local.get $a1 call $fs_web_crypto_algorithm_op"),
+        ("node_crypto_key_der", vec![T::Anyref, T::Anyref], "i32.const 33 local.get $a0 local.get $a1 call $fs_web_crypto_algorithm_op"),
+        ("node_type_of", vec![T::Anyref], "local.get $a0 call $fs_node_type_of"),
+        ("node_namespace_brand", vec![T::Anyref], "local.get $a0 call $fs_node_namespace_brand_set"),
+        ("node_async_frame_get", vec![], "call $fs_node_async_frame_get"),
+        ("node_async_frame_set", vec![T::Anyref], "local.get $a0 call $fs_node_async_frame_set"),
         ("streams_register", vec![T::Anyref; 2], "local.get $a0 local.get $a1 call $ToInt32 call $fs_web_streams_register ref.null any"),
         ("streams_codec", vec![T::Anyref; 3], "local.get $a0 call $ToInt32 local.get $a1 local.get $a2 call $fs_web_streams_codec_op"),
         ("streams_bytes", vec![T::Anyref; 2], "local.get $a0 call $ToInt32 local.get $a1 call $fs_web_streams_bytes"),
@@ -739,6 +770,7 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
     ) {
         if name.starts_with("compression") && m.get_function("fs_web_compression_op").is_none() { continue; }
         if name.starts_with("node_") && m.get_function("fs_node_text").is_none() { continue; }
+        if name.starts_with("node_crypto_key_") && m.get_function("fs_web_crypto_algorithm_op").is_none() { continue; }
         if name.starts_with("crypto_") && m.get_function("fs_web_crypto_algorithm_register").is_none() { continue; }
         if name == "wasm_register" && m.get_function("fs_web_asm_register").is_none() { continue; }
         if name.starts_with("fetch_") && m.get_function("fs_web_fetch_op").is_none() { continue; }

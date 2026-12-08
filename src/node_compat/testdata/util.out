@@ -1,0 +1,78 @@
+"identity" true true true true true "symbol" true
+"promisify" 5 "boom"
+"promisify.custom" "custom!" true true
+"promisify setTimeout" "st" "si"
+"promisify errors" ["TypeError","ERR_INVALID_ARG_TYPE"]
+"callbackify" [null,42]
+"callbackify rejection" "rej"
+"callbackify null" ["Error","ERR_FALSY_VALUE_REJECTION",null]
+"inherits" "hi" true true ["TypeError","ERR_INVALID_ARG_TYPE"]
+"deprecate" 2 3
+"warnings" [["DeprecationWarning","old() is deprecated","DEP_TEST"]]
+"format" "str:42.5:42:1.5:{\"a\":1}:[ 1, [length]: 1 ]:{ b: 2 }:%" "1n" "1n" "a b 3" "1 2" "only %s" "" "Symbol(s)" "x" "null" "undefined" "-0" "NaN"
+"format objects" "{ a: [Object] }" "[ 1, [Array] ]"
+"formatWithOptions" "{ a: \u001b[33m1\u001b[39m }" "{\n  a: 1\n}"
+"inspect circular" "<ref *1> { name: 'c', self: [Circular *1], arr: [ [Circular *1] ] }"
+"inspect depth" "{ a: { b: { c: [Object] } } }" "{ a: [Object] }" "{\n  a: { b: { c: { d: 1 } } }\n}"
+"inspect colors" "{ s: \u001b[32m'str'\u001b[39m, n: \u001b[33m1\u001b[39m, b: \u001b[33mtrue\u001b[39m, u: \u001b[90mundefined\u001b[39m, nl: \u001b[1mnull\u001b[22m, sym: \u001b[32mSymbol(x)\u001b[39m }"
+"inspect custom" "Custom<2,true>" "{ nested: Custom<1,true> }"
+"inspect buffer" "<Buffer 68 65 6c 6c 6f>" "<Buffer 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 ... 10 more bytes>" "Uint8Array(3) [ 1, 2, 3 ]"
+"inspect collections" "Map(2) { 'a' => 1, { k: 1 } => [ 2 ] }" "Set(3) { 1, 'two', [ 3 ] }" "Map(0) {}" "WeakMap { <items unknown> }"
+"inspect date/regexp" "1970-01-01T00:00:00.000Z" "/ab+c/gi" "Invalid Date"
+"inspect error" true true true
+"inspect misc" "'str'" "[ 1, <1 empty item>, 3 ]" "[ <5 empty items> ]" "{ 'a-b': 1, b: [] }" "-0" "123456789n" "Symbol(s)" "[Function (anonymous)]" "[Function: named]" "[class A]" "[Object: null prototype] {}" "Foo { x: 1 }" "Promise { 4 }" "{ a: 1 }" 12
+"inspect strings" "\"a'b\"" "`a'b\"c`" "'xx'... 3 more characters" 114 "[ 'a\\nb' ]"
+"inspect options" "{ a: 2, b: 1 }" "[ 1, 2, ... 2 more items ]" "{\n  a: [\n    1,\n    2\n  ]\n}" "{ x: [Getter] }" "{ x: [Getter: 1] }" "Map(1) { 1 => 2 }"
+"inspect boxed" "[String: 's']" "[Number: 1]" "[BigInt: 1n]" "[Symbol: Symbol(q)]" "[Boolean: false]"
+"inspect typed" "Float64Array(2) [ 1.5, -0 ]" "ArrayBuffer { [Uint8Contents]: <00 00 00>, [byteLength]: 3 }" "DataView {\n  [byteLength]: 2,\n  [byteOffset]: 0,\n  [buffer]: ArrayBuffer { [Uint8Contents]: <00 00>, [byteLength]: 2 }\n}" "BigInt64Array(1) [ 0n ]"
+"stripVTControlCharacters" "red" "{ a: 1 }"
+"isDeepStrictEqual" true false true false true true false
+"TextEncoder" true true "héllo"
+"parseArgs" {"values":{"foo":true,"bar":"b","color":false,"n":"3"},"positionals":["pos"]}
+"parseArgs tokens" ["option:a","option:b","option:x","option-terminator:","positional:--y"]
+"parseArgs errors" ["TypeError","ERR_PARSE_ARGS_UNKNOWN_OPTION"] ["TypeError","ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL"] ["TypeError","ERR_PARSE_ARGS_INVALID_OPTION_VALUE"]
+"getSystemErrorName" "ENOENT" "EACCES" "EADDRINUSE" ["RangeError","ERR_OUT_OF_RANGE"] ["TypeError","ERR_INVALID_ARG_TYPE"]
+"misc" true "a�" true "function" "function" false "function" "x"
+"getSystemErrorMap" ["ENOENT","no such file or directory"]
+"types.keys" ["isAnyArrayBuffer","isArgumentsObject","isArrayBuffer","isArrayBufferView","isAsyncFunction","isBigInt64Array","isBigIntObject","isBigUint64Array","isBooleanObject","isBoxedPrimitive","isCryptoKey","isDataView","isDate","isExternal","isFloat16Array","isFloat32Array","isFloat64Array","isGeneratorFunction","isGeneratorObject","isInt16Array","isInt32Array","isInt8Array","isKeyObject","isMap","isMapIterator","isModuleNamespaceObject","isNativeError","isNumberObject","isPromise","isProxy","isRegExp","isSet","isSetIterator","isSharedArrayBuffer","isStringObject","isSymbolObject","isTypedArray","isUint16Array","isUint32Array","isUint8Array","isUint8ClampedArray","isWeakMap","isWeakSet"]
+"Buffer" ["isArrayBufferView","isTypedArray","isUint8Array"]
+"Uint8Array" ["isArrayBufferView","isTypedArray","isUint8Array"]
+"Int8Array" ["isArrayBufferView","isInt8Array","isTypedArray"]
+"Uint8ClampedArray" ["isArrayBufferView","isTypedArray","isUint8ClampedArray"]
+"Float64Array" ["isArrayBufferView","isFloat64Array","isTypedArray"]
+"BigInt64Array" ["isArrayBufferView","isBigInt64Array","isTypedArray"]
+"Float16Array" ["isArrayBufferView","isFloat16Array","isTypedArray"]
+"ArrayBuffer" ["isAnyArrayBuffer","isArrayBuffer"]
+"SharedArrayBuffer" ["isAnyArrayBuffer","isSharedArrayBuffer"]
+"DataView" ["isArrayBufferView","isDataView"]
+"Date" ["isDate"]
+"RegExp" ["isRegExp"]
+"Promise" ["isPromise"]
+"Map" ["isMap"]
+"Set" ["isSet"]
+"WeakMap" ["isWeakMap"]
+"WeakSet" ["isWeakSet"]
+"Proxy Date" ["isProxy"]
+"Proxy fn" ["isProxy"]
+"Proxy revoked" ["isProxy"]
+"Error" ["isNativeError"]
+"TypeError" ["isNativeError"]
+"fake error" []
+"DOMException" ["isNativeError"]
+"async fn" ["isAsyncFunction"]
+"generator fn" ["isGeneratorFunction"]
+"async generator fn" ["isAsyncFunction","isGeneratorFunction"]
+"plain fn" []
+"class" []
+"generator obj" ["isGeneratorObject"]
+"async generator obj" ["isGeneratorObject"]
+"arguments" ["isArgumentsObject"]
+"array" []
+"boxed" ["isBoxedPrimitive","isStringObject"] ["isBoxedPrimitive","isNumberObject"] ["isBooleanObject","isBoxedPrimitive"] ["isBoxedPrimitive","isSymbolObject"] ["isBigIntObject","isBoxedPrimitive"]
+"primitives" [] [] [] [] []
+"iterators" ["isMapIterator"] ["isSetIterator"] []
+"module ns" [] ["isModuleNamespaceObject"]
+"KeyObject" ["isKeyObject"]
+"CryptoKey" ["isCryptoKey"]
+"fake typed" [] [] []
+"subclass" ["isMap"] ["isArrayBufferView","isTypedArray","isUint8Array"]

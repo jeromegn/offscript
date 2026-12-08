@@ -19480,6 +19480,24 @@ pub fn generate_module() -> WatModule {
         fn fs_node_host_hrtime() -> i64;
         #[import("offscript:node", "write_std")]
         fn fs_node_host_write_std(fd: i32, bytes: anyref, offset: i32, length: i32) -> i32;
+        // node:zlib codecs (src/node_compat/zlib_host.rs).
+        #[import("offscript:node", "zlib_oneshot")]
+        fn fs_node_host_zlib_oneshot(kind: i32, level: i32, window_bits: i32, max_out: i64, storage: anyref, offset: i32, length: i32) -> anyref;
+        #[import("offscript:node", "zlib_create")]
+        fn fs_node_host_zlib_create(kind: i32, level: i32, window_bits: i32, max_out: i64) -> anyref;
+        #[import("offscript:node", "zlib_push")]
+        fn fs_node_host_zlib_push(handle: anyref, flush: i32, storage: anyref, offset: i32, length: i32) -> anyref;
+        #[import("offscript:node", "zlib_close")]
+        fn fs_node_host_zlib_close(handle: anyref);
+        #[import("offscript:node", "zlib_crc32")]
+        fn fs_node_host_zlib_crc32(init: i32, storage: anyref, offset: i32, length: i32) -> i32;
+        #[import("offscript:node", "zlib_bind")]
+        fn fs_node_host_zlib_bind(bytes: anyref);
+        // node:crypto primitives (src/node_compat/crypto_host.rs).
+        #[import("offscript:node", "crypto_bind")]
+        fn fs_node_host_crypto_bind(bytes: anyref);
+        #[import("offscript:node", "crypto_call")]
+        fn fs_node_host_crypto_call(op: i32, handle: anyref, meta: anyref, meta_offset: i32, meta_length: i32, a: anyref, a_offset: i32, a_length: i32, b: anyref, b_offset: i32, b_length: i32) -> anyref;
         static mut fs_node_ticks_pending: i32 = 0;
         static mut fs_node_tick_drain: anyref = null;
         // The drain-loop hook: runs the registered nextTick drain only while
@@ -19526,17 +19544,24 @@ pub fn generate_module() -> WatModule {
             elements[1] = new_number(nanos as f64);
             return pair;
         }
-        // Writes a non-shared, attached Uint8Array (or subclass such as
-        // Buffer) to host fd 1 or 2. False when the view is unsuitable or the
-        // host has no sink; the guest then falls back.
-        fn fs_node_write_std(fd: i32, value: anyref) -> i32 {
-            if !ref_test!(value, Object) { return 0; }
+        // The byte range of an attached, non-shared ArrayBuffer view (any
+        // typed array, Buffer or DataView) for a host import: returns its
+        // storage, an ArrayBufferBytes array or LinearBytes record, with the
+        // range in fs_node_view_offset/fs_node_view_length. Wide or external
+        // storage is copied, only the range. Length -1 (null storage): not
+        // such a view. An empty or out-of-bounds view is the empty bytes.
+        static mut fs_node_view_offset: i32 = 0;
+        static mut fs_node_view_length: i32 = 0;
+        fn fs_node_view_storage(value: anyref) -> anyref {
+            fs_node_view_offset = 0;
+            fs_node_view_length = -1;
+            if !ref_test!(value, Object) { return null; }
             let payload: anyref = (value as Object).value;
-            if !ref_test!(payload, Uint8ArrayRecord) { return 0; }
+            if !ref_test!(payload, Uint8ArrayRecord) { return null; }
             let view: Uint8ArrayRecord = payload as Uint8ArrayRecord;
             let owner: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
             // Detached, or a SharedArrayBuffer (docs/atomics.md).
-            if owner.detached != 0 { return 0; }
+            if owner.detached != 0 { return null; }
             let available: i32 = fs_buffer_byte_length(owner);
             let offset: i32 = view.byte_offset;
             let length: i32 = 0;
@@ -19546,16 +19571,224 @@ pub fn generate_module() -> WatModule {
                     if (view.length_tracking & 8) == 0 { let size: i32 = fs_uint8array_element_size(view); length = (length / size) * size; }
                 } else if view.byte_length <= available - offset { length = view.byte_length; }
             }
-            if length <= 0 { return fs_node_host_write_std(fd, fs_empty_binary_bytes, 0, 0); }
+            if length <= 0 { fs_node_view_length = 0; return fs_empty_binary_bytes; }
             let storage: anyref = owner.storage;
             if !ref_test!(storage, ArrayBufferBytes) && !ref_test!(storage, LinearBytes) {
-                // Wide or external storage: copy only the written range.
                 let snapshot: ArrayBufferBytes = [0; length];
                 fs_storage_copy_bytes(snapshot, 0, storage, offset, length);
                 storage = snapshot;
                 offset = 0;
             }
-            return fs_node_host_write_std(fd, storage, offset, length);
+            fs_node_view_offset = offset;
+            fs_node_view_length = length;
+            return storage;
+        }
+        // Writes a non-shared, attached view (Uint8Array, Buffer, ...) to
+        // host fd 1 or 2. False when the view is unsuitable or the host has
+        // no sink; the guest then falls back.
+        fn fs_node_write_std(fd: i32, value: anyref) -> i32 {
+            let storage: anyref = fs_node_view_storage(value);
+            if fs_node_view_length < 0 { return 0; }
+            return fs_node_host_write_std(fd, storage, fs_node_view_offset, fs_node_view_length);
+        }
+        // Input bytes of a host import, as fs_node_view_storage: null or
+        // undefined is no input (null storage, length 0); a value that is
+        // not an attached, non-shared view throws a TypeError.
+        fn fs_node_input(value: anyref) -> anyref {
+            if is_null_or_undefined(value) {
+                fs_node_view_offset = 0;
+                fs_node_view_length = 0;
+                return null;
+            }
+            let storage: anyref = fs_node_view_storage(value);
+            if fs_node_view_length < 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Expected an attached, non-shared ArrayBuffer view")));
+            }
+            return storage;
+        }
+        // A host handle (an externref) for the guest: a null-prototype object
+        // holding it, which no other engine path reads. fs_node_handle
+        // returns it back, or null for any other value.
+        fn fs_node_wrap_handle(handle: anyref) -> anyref {
+            let none: i31ref = 2 as i31ref;
+            return fs_new_object(none, handle);
+        }
+        fn fs_node_handle(value: anyref) -> anyref {
+            if !ref_test!(value, Object) { return null; }
+            let object: Object = value as Object;
+            if !ref_test!(object.own_prototype, i31ref) { return null; }
+            return object.value;
+        }
+        // A host result for the guest: null, an i31 status as a (signed)
+        // Number, fresh bytes as a new Uint8Array over a new ArrayBuffer, or
+        // an opaque host handle (fs_node_wrap_handle).
+        fn fs_node_wrap_host_result(result: anyref) -> anyref {
+            if ref_test!(result, null) { return null; }
+            if ref_test!(result, i31ref) { return new_number(((result as i31ref) as i32) as f64); }
+            if ref_test!(result, ArrayBufferBytes) {
+                let bytes: ArrayBufferBytes = result as ArrayBufferBytes;
+                let buffer: Object = fs_new_object(global_arraybuffer_prototype, ArrayBufferRecord { storage: bytes, max_byte_length: len!(bytes), resizable: 0, detached: 0 });
+                return fs_uint8array_wrap(buffer, 0, len!(bytes), 0, global_uint8array_prototype);
+            }
+            return fs_node_wrap_handle(result);
+        }
+        // A non-negative integer argument as i64 (NaN and negatives are 0;
+        // the host clamps large limits).
+        fn fs_node_to_i64(value: anyref) -> i64 {
+            let number: f64 = ToNumber(value).value;
+            if number != number || number <= 0.0 { return 0 as i64; }
+            if number > 9007199254740991.0 { number = 9007199254740991.0; }
+            return number as i64;
+        }
+        fn fs_node_zlib_bind(value: anyref) -> anyref {
+            // Only the runtime's byte-array type matters to the host.
+            fs_node_host_zlib_bind(fs_empty_binary_bytes);
+            return null;
+        }
+        fn fs_node_zlib_oneshot(kind: i32, level: i32, window_bits: i32, max_out: anyref, value: anyref) -> anyref {
+            let limit: i64 = fs_node_to_i64(max_out);
+            let storage: anyref = fs_node_input(value);
+            return fs_node_wrap_host_result(fs_node_host_zlib_oneshot(kind, level, window_bits, limit, storage, fs_node_view_offset, fs_node_view_length));
+        }
+        fn fs_node_zlib_create(kind: i32, level: i32, window_bits: i32, max_out: anyref) -> anyref {
+            return fs_node_wrap_host_result(fs_node_host_zlib_create(kind, level, window_bits, fs_node_to_i64(max_out)));
+        }
+        fn fs_node_zlib_push(handle: anyref, flush: i32, value: anyref) -> anyref {
+            let storage: anyref = fs_node_input(value);
+            return fs_node_wrap_host_result(fs_node_host_zlib_push(fs_node_handle(handle), flush, storage, fs_node_view_offset, fs_node_view_length));
+        }
+        fn fs_node_zlib_close(handle: anyref) -> anyref {
+            fs_node_host_zlib_close(fs_node_handle(handle));
+            return null;
+        }
+        // CRC-32 as an unsigned 32-bit Number.
+        fn fs_node_zlib_crc32(init: i32, value: anyref) -> anyref {
+            let storage: anyref = fs_node_input(value);
+            let crc: i32 = fs_node_host_zlib_crc32(init, storage, fs_node_view_offset, fs_node_view_length);
+            let number: f64 = crc as f64;
+            if crc < 0 { number = number + 4294967296.0; }
+            return new_number(number);
+        }
+        fn fs_node_crypto_bind(value: anyref) -> anyref {
+            fs_node_host_crypto_bind(fs_empty_binary_bytes);
+            return null;
+        }
+        fn fs_node_crypto_call(op: i32, handle: anyref, meta: anyref, a: anyref, b: anyref) -> anyref {
+            let meta_storage: anyref = fs_node_input(meta);
+            let meta_offset: i32 = fs_node_view_offset;
+            let meta_length: i32 = fs_node_view_length;
+            let a_storage: anyref = fs_node_input(a);
+            let a_offset: i32 = fs_node_view_offset;
+            let a_length: i32 = fs_node_view_length;
+            let b_storage: anyref = fs_node_input(b);
+            return fs_node_wrap_host_result(fs_node_host_crypto_call(op, fs_node_handle(handle), meta_storage, meta_offset, meta_length, a_storage, a_offset, a_length, b_storage, fs_node_view_offset, fs_node_view_length));
+        }
+
+        // The current AsyncLocalStorage frame (src/node_compat/mod_async_hooks.js):
+        // null or an immutable Map. node_compat::configure routes the job
+        // owner hooks here, so promise jobs, async resumptions, tasks and
+        // timers run in the frame current when they were registered.
+        static mut fs_node_async_frame: anyref = null;
+        fn fs_node_async_frame_get() -> anyref {
+            return fs_node_async_frame;
+        }
+        fn fs_node_async_frame_set(frame: anyref) -> anyref {
+            fs_node_async_frame = frame;
+            return null;
+        }
+        fn fs_node_owner_get() -> anyref {
+            return fs_node_async_frame;
+        }
+        // The drain resets the owner to Number 0 when no job runs.
+        fn fs_node_owner_set(owner: anyref) {
+            if ref_test!(owner, Number) { fs_node_async_frame = null; }
+            else { fs_node_async_frame = owner; }
+        }
+
+        // The util.types brand tag of a value (src/node_compat/mod_util_types.js),
+        // read from internal slots: a Proxy is a Proxy (23) and runs no trap.
+        fn fs_node_type_of(value: anyref) -> anyref {
+            return new_number(fs_node_type_tag(value) as f64);
+        }
+        // The prototype of every module namespace Proxy's handler
+        // (src/modules.js): namespaces are not Proxies to util.types.
+        static mut fs_node_namespace_brand: anyref = null;
+        fn fs_node_namespace_brand_set(brand: anyref) -> anyref {
+            fs_node_namespace_brand = brand;
+            return null;
+        }
+        fn fs_node_type_tag(value: anyref) -> i32 {
+            let proxy: Nullable<ProxyRecord> = fs_proxy_record(value);
+            if !ref_test!(proxy, null) {
+                let record: ProxyRecord = proxy as ProxyRecord;
+                let handler: anyref = record.handler;
+                if ref_test!(handler, Object) && ref_test!(fs_node_namespace_brand, Object) {
+                    let handler_prototype: anyref = (handler as Object).own_prototype;
+                    if ref_test!(handler_prototype, Object) {
+                        if (handler_prototype as Object) == (fs_node_namespace_brand as Object) { return 38; }
+                    }
+                }
+                return 23;
+            }
+            if ref_test!(value, Function) {
+                let function: Function = value as Function;
+                let builtin: i32 = function.builtin;
+                if builtin & (1 << 30) != 0 {
+                    if builtin & (1 << 29) != 0 { return 37; }
+                    return 36;
+                }
+                // Source async functions inherit %AsyncFunction.prototype%;
+                // bound functions and natives (bit 0) only copy prototypes.
+                if (builtin & 1) == 0 && ref_test!(function.own_prototype, Object) && !ref_test!(async_function_prototype, null) {
+                    if (function.own_prototype as Object) == (async_function_prototype as Object) { return 35; }
+                }
+                return 0;
+            }
+            if ref_test!(value, ArgumentsObject) { return 25; }
+            if ref_test!(value, Generator) { return 26; }
+            if ref_test!(value, AsyncGenerator) { return 27; }
+            if ref_test!(value, Promise) { return 18; }
+            if !ref_test!(value, Object) { return 0; }
+            if fs_is_error(value) { return 24; }
+            let inner: anyref = (value as Object).value;
+            if ref_test!(inner, null) { return 0; }
+            if ref_test!(inner, Uint8ArrayRecord) {
+                let flags: i32 = (inner as Uint8ArrayRecord).length_tracking;
+                // The precedence of TypedArray_toStringTag.
+                if flags & 8 != 0 { return 3; }
+                if flags & 64 != 0 { return 12; }
+                if flags & 128 != 0 { return 13; }
+                if flags & 1024 != 0 { return 11; }
+                if flags & 258 == 258 { return 14; }
+                if flags & 512 != 0 { return 15; }
+                if flags & 32 != 0 { if flags & 2 != 0 { return 9; } return 10; }
+                if flags & 16 != 0 { if flags & 2 != 0 { return 7; } return 8; }
+                if flags & 4 != 0 { return 6; }
+                if flags & 2 != 0 { return 4; }
+                return 5;
+            }
+            if ref_test!(inner, ArrayBufferRecord) { return 1; }
+            if ref_test!(inner, SharedArrayBufferRecord) { return 2; }
+            if ref_test!(inner, DateRecord) { return 16; }
+            if ref_test!(inner, RegExpRecord) { return 17; }
+            if ref_test!(inner, PromiseRecord) { return 18; }
+            if ref_test!(inner, CollectionTable) { return 19 + ((inner as CollectionTable).flags & 1); }
+            if ref_test!(inner, WeakCollection) {
+                let kind: i32 = (inner as WeakCollection).kind;
+                if kind == 3 { return 21; }
+                if kind == 4 { return 22; }
+                return 0;
+            }
+            if ref_test!(inner, CollectionIteratorRecord) {
+                if ((inner as CollectionIteratorRecord).kind >> 2) != 0 { return 34; }
+                return 33;
+            }
+            if is_boolean(inner) { return 28; }
+            if ref_test!(inner, Number) { return 29; }
+            if is_string(inner) { return 30; }
+            if ref_test!(inner, Symbol) { return 31; }
+            if ref_test!(inner, BigInt) { return 32; }
+            return 0;
         }
 
         // Host API: the deepest nesting of JavaScript calls (every function,
@@ -54818,12 +55051,16 @@ pub fn generate_module() -> WatModule {
             // stored next-task level avoids i31 wrap in long-lived intervals.
             let next_level: i32 = 7;
             if fs_web_timer_nesting < 6 { next_level = fs_web_timer_nesting + 1; }
+            // Slot 8 keeps the job owner of the scheduling code (an HTTP
+            // request, or a Node.js async context), restored around each
+            // callback; an interval caches its fire function in slot 9.
+            let owner: anyref = fs_job_owner_get();
             let record: anyref = null;
             if repeat {
-                let interval: AnyrefArray = [id, callback, args, new_number(delay as f64), next_level as i31ref, repeat as i31ref, null, null, null];
+                let interval: AnyrefArray = [id, callback, args, new_number(delay as f64), next_level as i31ref, repeat as i31ref, null, null, owner, null];
                 record = interval;
             } else {
-                let timeout: AnyrefArray = [id, callback, args, new_number(delay as f64), next_level as i31ref, repeat as i31ref, null, null];
+                let timeout: AnyrefArray = [id, callback, args, new_number(delay as f64), next_level as i31ref, repeat as i31ref, null, null, owner];
                 record = timeout;
             }
             // Publish only after the host accepted scheduling. A host trap
@@ -54840,11 +55077,11 @@ pub fn generate_module() -> WatModule {
             let delay: f64 = (record[3] as Number).value;
             if (record[4] as i31ref as i32) > 6 && delay < 4.0 { delay = 4.0; }
             let callback: anyref = null;
-            if len!(record) > 8 { callback = record[8]; }
+            if len!(record) > 9 { callback = record[9]; }
             if ref_test!(callback, null) {
                 let scope: Scope = Scope { parent: global_scope, entries: [record], size: 0, index: null };
                 callback = fs_named_builtin(new_function(scope, fs_web_timer_fire, null), fs_web_timer_text(14), 0);
-                if len!(record) > 8 { record[8] = callback; }
+                if len!(record) > 9 { record[9] = callback; }
             }
             if ref_test!(fs_timeout_hook, null) { record[6] = set_timeout(callback, new_number(delay)); }
             else {
@@ -54893,8 +55130,13 @@ pub fn generate_module() -> WatModule {
             // record, so cleanup cannot remove a later timer reusing the ID.
             let previous: i32 = fs_web_timer_nesting;
             fs_web_timer_nesting = record[4] as i31ref as i32;
+            // The callback runs as its scheduler's job owner; the catch below
+            // keeps the restore on both outcomes. An interval keeps its owner.
+            let owner: anyref = fs_job_owner_get();
+            fs_job_owner_set(record[8]);
             try { call_function(callback, global_this, args, null); }
             catch(JSException, error: anyref) { fs_report_uncaught(error); }
+            fs_job_owner_set(owner);
             fs_web_timer_nesting = previous;
             if repeat && !ref_test!(record[1], null) {
                 let level: i32 = record[4] as i31ref as i32;

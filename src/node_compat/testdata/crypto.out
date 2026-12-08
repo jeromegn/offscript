@@ -1,0 +1,89 @@
+"identity" true true true true true
+"hash" "md5" "5eb63bbbe01eeed093cb22bb8f5acdc3"
+"hash" "sha1" "2aae6c35c94fcfb415dbe95f408b9ce91ee846ed"
+"hash" "sha256" "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+"hash" "sha384" "fdbd8e75a67f29f701a4e040385e2e23986303ea10239211af907fcbb83578b3e417cb71ce646efd0819dd8c088de1bd"
+"hash" "sha512" "309ecc489c12d6eb4cc40f50c902f2b4d0ed77ee511a7c7a9bcd3ca86d4cd86f989dd35bc5ff499670da34255b45b0cfd830e81f605dcf7dc5542e93ae9cd76f"
+"hash" "blake2b512" "021ced8799296ceca557832ab941a50b4a11f83478cf141f51f933f653ab9fbcc05a037cddbed06e309bf334942c4e58cdf1a46e237911ccd7fcf9787cbc7fd0"
+"hash" "sha224" "2f05477fc24bb4faefd86517156dafdecec45b8ad3cf2522a563582b"
+"hash" "sha512-256" "0ac561fac838104e3f2e4ad107b4bee3e938bf15f2b15f009ccccd61a913f017"
+"hash" "SHA256" "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+"hash" "RSA-SHA256" "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+"hash empty" "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
+"multi" "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9" "7509e5bda0c762d2bac7f90d758b5b2263fa01ccbc542ab5e3df163be08e6ca9"
+"digest twice" ["Error","ERR_CRYPTO_HASH_FINALIZED",true]
+"update after digest" ["Error","ERR_CRYPTO_HASH_FINALIZED",true]
+"unknown" ["Error",null,true]
+"digest buffer" true 16
+"base64url" "EfatjsUqKYSrqv18O1FlA3hcIHI"
+"latin1 enc" "1a722f7e6c801d9e470a10cb91ba406d" "be50e8478cf24ff3595bc7307fb91b50"
+"big" "8286b53aa6c45b9fd68e261c5097fb5c73c2dd3ecf10a57b3014a8287c0139bc" "61bd087b5742452b8eb02227123853c75c17f6fd"
+"chunked" true
+"one-shot" "a9993e364706816aba3e25717850c26c9cd0d89d" "kAFQmDzST7DWlj99KOF/cg==" 32
+"getHashes" true true true true
+"hmac" "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
+"hmac md5" "IOa++2iJPNA8wpkh9zZj7A=="
+"hmac sha512 long key" "ce5f00cf170d247e7cbcb19231db4101"
+"hmac KeyObject" "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
+"secret key" "secret" 3 "key" {"kty":"oct","k":"a2V5"} true
+"randomBytes" true 16
+"randomBytes cb" 8
+"randomFillSync" true 4
+"randomFill" 10
+"uuid" true
+"randomInt" true true
+"randomInt cb" true
+"randomInt errors" ["RangeError","ERR_OUT_OF_RANGE",true] ["TypeError","ERR_INVALID_ARG_TYPE",true]
+"getRandomValues" 4 true
+"randomBytes errors" ["RangeError","ERR_OUT_OF_RANGE",true] ["TypeError","ERR_INVALID_ARG_TYPE",true]
+"tse" true false ["RangeError","ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH",true] true
+"pbkdf2Sync" "0c60c80f961f0e71f3a9b524af6012062fe037a6" "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"
+"pbkdf2" "3d2eec4fe41c849b80c8d83662c0e44a8b291a964cf2f07038"
+"pbkdf2 errors" ["RangeError","ERR_OUT_OF_RANGE",true] ["TypeError","ERR_CRYPTO_INVALID_DIGEST",true]
+"scryptSync" "77d6576238657b203b19ca42c18a0497f16b4844e3074ae8dfdffa3fede21442fcd0069ded0948f8326a753a0fc81f17e8d3e0fb2e0d3628cf35e20c38d18906"
+"scrypt rfc2" "fdbabe1c9d3472007856e7190d01e9fe7c6ad7cbc8237830e77376634b3731622eaf30d92e22a3886ff109279d9830dac727afb94a83ee6d8360cbdfa2cc0640"
+"scrypt cb" "7023bdcb3afd7348461c06cd81fd38eb"
+"scrypt maxmem" ["RangeError","ERR_CRYPTO_INVALID_SCRYPT_PARAMS",true]
+"scrypt maxmem cb" ["sync","RangeError","ERR_CRYPTO_INVALID_SCRYPT_PARAMS"]
+"scrypt bad N" ["RangeError","ERR_CRYPTO_INVALID_SCRYPT_PARAMS",true]
+"hkdfSync" "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
+"hkdf" true "24156e2c35525baaf3d0fbb92b734c80"
+"hkdf errors" ["RangeError","ERR_CRYPTO_INVALID_KEYLEN",true]
+"aes-256-gcm" "0584eac5f5cbcc63b4a7af401752" "da6f97c3cf0406d676fb9bcab9b03671" "secret message" ["Error","Unsupported state or unable to authenticate data",null] ["Error","Unsupported state or unable to authenticate data",null]
+"aes-128-gcm" "5fb60031eb671a00a0e07800154d" "6885fd517f4b5fe5132b016ffdf3fc0d" "secret message" ["Error","Unsupported state or unable to authenticate data",null] ["Error","Unsupported state or unable to authenticate data",null]
+"gcm short tag" 12
+"tag before final" ["Error","ERR_CRYPTO_INVALID_STATE",true]
+"aes-256-cbc" "f909f1f067a1e3e9dd61d0ebb1c55b0389b177e307442354533080191df3526d5863206dab95ced3e7e6e14f47b7a736" "0123456789abcdefghijklmnopqrstuvwxyz"
+"aes-128-cbc" "5d46015a0456707679cf6c3d2b10fe69651c627169c7f75764d7443345b49d9783791b222097bebd1d6da829dcd66819" "0123456789abcdefghijklmnopqrstuvwxyz"
+"nopad" 32 "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"nopad partial" ["Error","ERR_OSSL_WRONG_FINAL_BLOCK_LENGTH",true]
+"bad padding" ["Error","ERR_OSSL_BAD_DECRYPT",true]
+"aes-256-ctr" "a5455b1545afb4950c15daabba1104853983" "counter mode text!"
+"chacha20-poly1305" "142fed7bff" "be1dbd195ba5758e6c878fa07ccc1707" "hello" ["Error","Unsupported state or unable to authenticate data"]
+"cipher errors" ["RangeError","ERR_CRYPTO_INVALID_KEYLEN",true] ["TypeError","ERR_CRYPTO_INVALID_IV",true] ["Error","ERR_CRYPTO_UNKNOWN_CIPHER",true]
+"rsa" "public" "private" "rsa" 2048 65537n
+"rsa pem" true true
+"rsa pkcs8" true
+"rsa pkcs1" true
+"rsa der" true 48
+"rsa jwk" ["d","dp","dq","e","kty","n","p","q","qi"] "RSA" "AQAB"
+"rsa reimport" true true true true true true true
+"rsa pkcs1 sign" 256 true false
+"rsa pkcs1 deterministic" true
+"rsa pss" 256 true false
+"sign hex" "string"
+"ec" "P-256" "ec" {"namedCurve":"prime256v1"} "P-256" ["crv","d","kty","x","y"] true 48 64 true true false true true true true
+"ec" "P-384" "ec" {"namedCurve":"secp384r1"} "P-384" ["crv","d","kty","x","y"] true 48 96 true true false true true true true
+"ec" "prime256v1" "ec" {"namedCurve":"prime256v1"} "P-256" ["crv","d","kty","x","y"] true 48 64 true true false true true true true
+"ec" "secp384r1" "ec" {"namedCurve":"secp384r1"} "P-384" ["crv","d","kty","x","y"] true 48 96 true true false true true true true
+"ed25519" "ed25519" 64 true false true "Ed25519" "OKP" ["crv","d","kty","x"] true true 48 44
+"ed25519 rfc8032" "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+"x25519" "x25519" 32 true "X25519" true true
+"ecdh" true
+"encoded pair" "string" "string" true
+"generateKeyPair cb" ["public","private"]
+"key errors" ["Error","ERR_OSSL_UNSUPPORTED",true] ["TypeError","ERR_CRYPTO_INVALID_JWK",true]
+"KeyObject" true true "function"
+"generateKeySync" "secret" 16
+"subtle digest" "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+"KeyObject.from" "secret" 64

@@ -14,12 +14,18 @@
   const rawClearInterval = globalThis.clearInterval;
   // Optional host hook: whether a runtime timer keeps the event loop alive.
   const timerRefHook = typeof __es.node_timer_ref === 'function' ? __es.node_timer_ref : null;
+  // AsyncLocalStorage frame hooks (mod_async_hooks.js). A Timeout or
+  // Immediate runs in the frame current when it was created (refresh() and
+  // interval re-arms keep it), as Node.js runs it in its resource's context.
+  const getAsyncFrame = typeof __es.node_async_frame_get === 'function' ? __es.node_async_frame_get : null;
+  const setAsyncFrame = typeof __es.node_async_frame_set === 'function' ? __es.node_async_frame_set : null;
 
   const TIMEOUT_MAX = 2 ** 31 - 1;
   const kRefed = Symbol('refed');
   const kHasPrimitive = Symbol('kHasPrimitive');
   const kRawId = Symbol('kRawId');
   const kAsyncId = Symbol('asyncId');
+  const kFrame = Symbol('kFrame');
   const customPromisify = Symbol.for('nodejs.util.promisify.custom');
 
   // Only timers whose numeric primitive was requested are indexed here.
@@ -32,6 +38,8 @@
   }
 
   function arm(timer) {
+    // Legacy enroll()/active() items take the frame of their first arming.
+    if (getAsyncFrame !== null && timer[kFrame] === undefined) timer[kFrame] = getAsyncFrame();
     const id = rawSetTimeout(onRawTimeout, timer._idleTimeout, timer);
     timer[kRawId] = id;
     if (timerRefHook !== null && timer[kRefed] === false) timerRefHook(id, false);
@@ -50,11 +58,14 @@
     timer[kRawId] = 0;
     const callback = timer._onTimeout;
     if (typeof callback !== 'function') return;
+    const prevFrame = setAsyncFrame !== null ? getAsyncFrame() : null;
     try {
+      if (setAsyncFrame !== null) setAsyncFrame(timer[kFrame]);
       const args = timer._timerArgs;
       if (args === undefined) timer._onTimeout();
       else ReflectApply(callback, timer, args);
     } finally {
+      if (setAsyncFrame !== null) setAsyncFrame(prevFrame);
       if (timer._repeat && timer._idleTimeout !== -1) {
         if (!timer[kRawId]) {
           timer._idleTimeout = timer._repeat;
@@ -94,6 +105,7 @@
       this[kHasPrimitive] = false;
       this[kRawId] = 0;
       this[kAsyncId] = nextAsyncId++;
+      this[kFrame] = getAsyncFrame !== null ? getAsyncFrame() : null;
     }
 
     refresh() {
@@ -239,6 +251,7 @@
       this._argv = args;
       this._destroyed = false;
       this[kRefed] = true;
+      this[kFrame] = getAsyncFrame !== null ? getAsyncFrame() : null;
       if (immTail === null) immHead = this;
       else immTail._idleNext = this;
       this._idlePrev = immTail;
@@ -273,6 +286,7 @@
     let rest = immHead;
     const batchTail = immTail;
     immHead = immTail = null;
+    const prevFrame = setAsyncFrame !== null ? getAsyncFrame() : null;
     try {
       while (rest !== null) {
         const imm = rest;
@@ -286,6 +300,10 @@
         imm[kRefed] = null;
         const argv = imm._argv;
         imm._argv = undefined;
+        if (setAsyncFrame !== null) {
+          setAsyncFrame(imm[kFrame]);
+          imm[kFrame] = null;
+        }
         if (argv === undefined) callback.call(imm);
         else ReflectApply(callback, imm, argv);
         // Node runs the nextTick queue between immediates.
@@ -295,6 +313,7 @@
         }
       }
     } finally {
+      if (setAsyncFrame !== null) setAsyncFrame(prevFrame);
       if (rest !== null) {
         // A callback threw: keep the remainder of this batch ahead of newer immediates.
         batchTail._idleNext = immHead;
@@ -329,6 +348,7 @@
     immediate._onImmediate = null;
     immediate._argv = undefined;
     immediate[kRefed] = null;
+    immediate[kFrame] = null;
   }
 
   // ---------------------------------------------------------------------------

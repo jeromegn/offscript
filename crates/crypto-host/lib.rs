@@ -5,6 +5,7 @@ mod cipher;
 mod derive;
 #[path = "web_crypto_ec.rs"]
 mod ec;
+pub mod node_crypto;
 use hmac::Mac;
 use sha2::Digest;
 use std::sync::{

@@ -1,4 +1,4 @@
-//! Milestone 1 of the opt-in Node.js layer (`JavascriptOptions::node_compat`).
+//! Milestones 1 and 2 of the opt-in Node.js layer (`JavascriptOptions::node_compat`).
 //!
 //! Every test that runs JavaScript shares the process's one compiled runtime
 //! per configuration (`units::testing::linked`): an empty classic unit is
@@ -15,11 +15,16 @@ fn node() -> crate::JavascriptOptions {
     crate::JavascriptOptions { node_compat: true, ..Default::default() }
 }
 
-/// An empty classic unit for `options`' runtime, compiled once per process.
+/// An empty classic unit for `options`' runtime, compiled once per process
+/// and configuration (a unit links only against its own runtime).
 fn empty_unit(options: crate::JavascriptOptions) -> &'static [u8] {
-    static NODE: OnceLock<Vec<u8>> = OnceLock::new();
-    static DEFAULT: OnceLock<Vec<u8>> = OnceLock::new();
-    let slot = if options.node_compat { &NODE } else { &DEFAULT };
+    static UNITS: OnceLock<Mutex<HashMap<u64, &'static OnceLock<Vec<u8>>>>> = OnceLock::new();
+    let slot: &'static OnceLock<Vec<u8>> = *UNITS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .entry(units::option_bits(options))
+        .or_insert_with(|| Box::leak(Box::new(OnceLock::new())));
     slot.get_or_init(|| testing::units(Variant::Script, options, &[""]).remove(0))
 }
 
@@ -194,6 +199,18 @@ golden_tests! {
     golden_string_decoder => "string_decoder",
     golden_assert => "assert",
     golden_timers => "timers",
+}
+
+// Every Milestone 2 built-in, through both `node:<name>` and `<name>`. The
+// fixtures leave out what legitimately differs: compressed bytes of large or
+// Brotli inputs (miniz/brotli-rs, not zlib/libbrotli), error stacks (no
+// frames here) and uncaught subscriber errors (no `uncaughtException`).
+golden_tests! {
+    golden_crypto => "crypto",
+    golden_zlib => "zlib",
+    golden_util => "util",
+    golden_async_hooks => "async_hooks",
+    golden_diagnostics_channel => "diagnostics_channel",
 }
 
 // ---------------------------------------------------------------------------
@@ -562,28 +579,39 @@ fn typescript_declarations_cover_the_surface() {
     ] {
         assert!(dts.contains(declaration), "{declaration}");
     }
-    for name in [
-        "buffer", "events", "path", "path/posix", "path/win32", "url", "querystring",
-        "string_decoder", "assert", "assert/strict", "timers", "timers/promises", "process",
-    ] {
+    for name in BUILTIN_NAMES {
         for module in [format!("declare module \"node:{name}\""), format!("declare module \"{name}\"")] {
             assert!(dts.contains(&module), "{module}");
         }
     }
+    for declaration in [
+        "class KeyObject", "function createCipheriv", "function scryptSync", "function hkdfSync",
+        "function timingSafeEqual", "function generateKeyPairSync", "webcrypto",
+        "function brotliCompressSync", "function createGunzip", "function crc32",
+        "function promisify", "function inspect", "function parseArgs", "function isDeepStrictEqual",
+        "function isProxy", "function isModuleNamespaceObject",
+        "class AsyncLocalStorage", "class AsyncResource", "class Channel", "function tracingChannel",
+    ] {
+        assert!(dts.contains(declaration), "{declaration}");
+    }
 }
+
+/// Every built-in module name, Milestone 1 then Milestone 2.
+const BUILTIN_NAMES: &[&str] = &[
+    "buffer", "events", "path", "path/posix", "path/win32", "url", "querystring",
+    "string_decoder", "assert", "assert/strict", "timers", "timers/promises", "process",
+    "crypto", "zlib", "util", "util/types", "async_hooks", "diagnostics_channel",
+];
 
 #[test]
 fn resolves_prefixed_and_bare_builtins() {
-    for name in [
-        "buffer", "events", "path", "path/posix", "path/win32", "url", "querystring",
-        "string_decoder", "assert", "assert/strict", "timers", "timers/promises", "process",
-    ] {
+    for &name in BUILTIN_NAMES {
         let (key, source) = super::resolve_builtin(name).unwrap();
         assert_eq!(key, format!("node:{name}"));
         assert_eq!(super::resolve_builtin(key), Some((key, source)));
         assert!(super::is_source(source));
     }
-    for specifier in ["fs", "node:fs", "./path", "file:///path", "blobtree:x", "node:"] {
+    for specifier in ["fs", "node:fs", "./path", "file:///path", "blobtree:x", "node:", "crypto/x", "node:util/"] {
         assert!(super::resolve_builtin(specifier).is_none(), "{specifier}");
     }
     assert!(super::is_source(super::PRELUDE_SOURCE));
@@ -620,4 +648,124 @@ fn default_runtime_has_no_node_imports_or_natives() {
         Ok(())
     })
     .unwrap();
+}
+
+
+// ---------------------------------------------------------------------------
+// Milestone 2: what the golden fixtures cannot show.
+
+/// AsyncLocalStorage survives host-delivered I/O: three concurrent requests
+/// each await a `fetch` the host answers between turns, in reverse order,
+/// and each continuation sees its own store.
+#[test]
+fn async_local_storage_survives_host_delivered_fetch() {
+    use crate::embedding::{FetchReply, deliver_fetch};
+    let options = crate::JavascriptOptions { host_fetch: true, ..node() };
+    let main = r#"
+        import './check.js';
+        import { AsyncLocalStorage } from 'node:async_hooks';
+        const als = new AsyncLocalStorage();
+        const other = new AsyncLocalStorage();
+        const results = await Promise.all(['req-1', 'req-2', 'req-3'].map((id) => als.run(id, () => other.run(id + '/b', async () => {
+          const response = await fetch('https://als.test/' + id);
+          const afterFetch = [als.getStore(), other.getStore()];
+          const body = await response.text();
+          const afterBody = als.getStore();
+          await new Promise((resolve) => process.nextTick(resolve));
+          await new Promise((resolve) => queueMicrotask(resolve));
+          return [afterFetch, body, afterBody, als.getStore(), other.getStore()];
+        }))));
+        same('stores', results, ['req-1', 'req-2', 'req-3'].map((id) => [[id, id + '/b'], 'body:' + id, id, id, id + '/b']));
+        same('outside', [als.getStore(), other.getStore()], [undefined, undefined]);
+        finish('fetch');
+    "#;
+    let mut page = Page::new(options, &[("main.js", main)], |host| host.fetch_probe = Some(Default::default()));
+    assert!(matches!(page.import("./main.js"), ModuleEntry::Pending));
+    let mut starts = std::mem::take(&mut page.store.data_mut().fetch_probe.as_mut().unwrap().starts);
+    assert_eq!(starts.len(), 3, "{}", page.output());
+    // Answer the last request first.
+    starts.reverse();
+    for (_, id, request) in starts {
+        let body = format!("body:{}", request.url.rsplit('/').next().unwrap());
+        let head = crate::embedding::FetchHead {
+            kind: crate::embedding::FetchKind::Basic,
+            status: 200,
+            status_text: "OK".into(),
+            url: None,
+            redirected: false,
+            headers: vec![],
+        };
+        assert!(deliver_fetch(&mut page.store, id, FetchReply::Complete(head, Some(body.as_bytes()))).unwrap());
+    }
+    // As a worker between turns: the microtask checkpoint after delivery.
+    let drain = page.runtime.get_typed_func::<(), ()>(&mut page.store, "func/fs_promise_drain").unwrap();
+    drain.call(&mut page.store, ()).unwrap();
+    let settled = crate::embedding::settled_module_entries(&mut page.store, page.runtime).unwrap();
+    assert_eq!(settled.len(), 1, "{}", page.output());
+    let (_, outcome) = settled.into_iter().next().unwrap();
+    outcome.unwrap_or_else(|error| panic!("{error}\noutput: {}", page.output()));
+    assert!(page.output().contains("PASS fetch\n"), "{}", page.output());
+}
+
+/// Brand checks run no Proxy traps and cannot be forged: revoked Proxies,
+/// objects inheriting a brand's prototype, and module namespaces (runtime
+/// Proxies that are not Proxies to util.types).
+#[test]
+fn util_types_brands_resist_proxies_and_forgery() {
+    pass_on(node(), "brands", r#"
+        import types from 'node:util/types';
+        import util from 'node:util';
+        import crypto from 'node:crypto';
+        import * as local from './local.js';
+        const key = crypto.createSecretKey(Buffer.alloc(8));
+        const ck = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 128 }, true, ['encrypt']);
+        const revoked = Proxy.revocable({}, {}); revoked.revoke();
+        let traps = 0;
+        const counting = new Proxy(key, { get() { traps++; }, getPrototypeOf() { traps++; return null; } });
+        const all = Object.keys(types).filter((name) => typeof types[name] === 'function');
+        for (const value of [revoked.proxy, counting, new Proxy(ck, {})]) {
+          same('only isProxy', all.filter((name) => types[name](value)), ['isProxy']);
+        }
+        same('no traps', traps, 0);
+        same('forged', [types.isKeyObject(Object.create(crypto.KeyObject.prototype)), types.isKeyObject({ __proto__: key }),
+          types.isCryptoKey(Object.create(CryptoKey.prototype)), types.isKeyObject(key), types.isCryptoKey(ck)], [false, false, false, true, true]);
+        try { crypto.createHmac('sha256', Object.create(crypto.KeyObject.prototype)); check('forged key', false); }
+        catch (error) { same('forged key', error.code, 'ERR_INVALID_ARG_TYPE'); }
+        same('namespace', [types.isModuleNamespaceObject(local), types.isProxy(local), types.isModuleNamespaceObject({ [Symbol.toStringTag]: 'Module', __proto__: null })], [true, false, false]);
+        same('namespace inspect', util.inspect(local), "[Module: null prototype] { a: 1, b: 'two' }");
+    "#, &[("local.js", "export const a = 1; export let b = 'two';")], |_| {});
+}
+
+/// KeyObject.from imports an extractable CryptoKey of every kind and
+/// reports a non-extractable one as unsupported (the host keeps it sealed).
+#[test]
+fn key_object_from_crypto_key() {
+    pass("KeyObject.from", r#"
+        import crypto from 'node:crypto';
+        const { subtle } = crypto;
+        const hmac = await subtle.importKey('raw', new Uint8Array([1, 2, 3, 4, 5]), { name: 'HMAC', hash: 'SHA-256' }, true, ['sign']);
+        const secret = crypto.KeyObject.from(hmac);
+        same('hmac', [secret.type, secret.symmetricKeySize, secret.export().toString('hex')], ['secret', 5, '0102030405']);
+        const mac = Buffer.from(await subtle.sign('HMAC', hmac, new TextEncoder().encode('m')));
+        check('same mac', mac.equals(crypto.createHmac('sha256', secret).update('m').digest()));
+        const aes = await subtle.generateKey({ name: 'AES-CBC', length: 256 }, true, ['encrypt']);
+        same('aes', crypto.KeyObject.from(aes).symmetricKeySize, 32);
+        const ec = await subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-384' }, true, ['sign', 'verify']);
+        const ecPrivate = crypto.KeyObject.from(ec.privateKey), ecPublic = crypto.KeyObject.from(ec.publicKey);
+        same('ec', [ecPrivate.type, ecPublic.type, ecPrivate.asymmetricKeyType, ecPublic.asymmetricKeyDetails.namedCurve], ['private', 'public', 'ec', 'secp384r1']);
+        check('ec pair', crypto.verify('sha384', Buffer.from('x'), ecPublic, crypto.sign('sha384', Buffer.from('x'), ecPrivate)));
+        const ed = await subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+        const edPublic = crypto.KeyObject.from(ed.publicKey);
+        const signature = Buffer.from(await subtle.sign('Ed25519', ed.privateKey, new TextEncoder().encode('y')));
+        check('ed25519', crypto.verify(null, Buffer.from('y'), edPublic, signature));
+        const rsa = await subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
+        same('rsa', crypto.KeyObject.from(rsa.publicKey).asymmetricKeyDetails.modulusLength, 2048);
+        const sealed = await subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+        try { crypto.KeyObject.from(sealed); check('sealed', false); }
+        catch (error) { same('sealed', [error.name, error.code], ['Error', 'ERR_CRYPTO_UNSUPPORTED_OPERATION']); }
+        for (const value of [{}, null, new Proxy(hmac, {}), secret]) {
+          try { crypto.KeyObject.from(value); check('not a CryptoKey', false); }
+          catch (error) { same('not a CryptoKey', error.code, 'ERR_INVALID_ARG_TYPE'); }
+        }
+    "#);
 }

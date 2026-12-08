@@ -18,6 +18,24 @@
 //!   microtask drain calls `fn()` (truthy when it ran any tick) whenever the
 //!   flag is set: before the first job, whenever the job queue empties, and
 //!   after each task (timer/atomics wake-up) before that task's microtasks.
+//! - `node_last_error()`: the message of the last failed zlib/crypto host
+//!   call (taken once), or null.
+//! - `node_zlib_*` (zlib_host.rs) and `node_crypto_bind`/`node_crypto_call`
+//!   (crypto_host.rs): byte arguments are attached, non-shared views (or
+//!   null); results are null, a signed Number (a status or `-code`), a new
+//!   Uint8Array, or an opaque handle object; `node_zlib_crc32` returns an
+//!   unsigned 32-bit Number.
+//! - `node_type_of(value)`: the util.types brand tag of an object
+//!   (mod_util_types.js), from internal slots; Proxies report 23 and module
+//!   namespaces (whose handler inherits the object src/modules.js passes to
+//!   `node_namespace_brand(object)`) 38.
+//! - `node_crypto_key_raw(key, length)` / `node_crypto_key_der(key, 1|2)`:
+//!   an extractable CryptoKey's secret bytes or SPKI/PKCS #8 DER (an
+//!   ArrayBuffer), for `KeyObject.from`.
+//! - `node_async_frame_get()` / `node_async_frame_set(frame)`: the current
+//!   AsyncLocalStorage frame. `configure` routes the job owner hooks to it,
+//!   so promise jobs, async resumptions, tasks and timers run in the frame
+//!   current when they were registered.
 use crate::embedding::Host;
 use wasmtime::{AnyRef, AsContextMut, Caller, Linker, Rooted};
 
@@ -55,6 +73,12 @@ const BUILTINS: &[(&str, &str, &str)] = &[
     ("timers", "node:timers", include_str!("node_compat/mod_timers.js")),
     ("timers/promises", "node:timers/promises", include_str!("node_compat/mod_timers_promises.js")),
     ("process", "node:process", include_str!("node_compat/mod_process.js")),
+    ("crypto", "node:crypto", include_str!("node_compat/mod_crypto.js")),
+    ("zlib", "node:zlib", include_str!("node_compat/mod_zlib.js")),
+    ("util", "node:util", include_str!("node_compat/mod_util.js")),
+    ("util/types", "node:util/types", include_str!("node_compat/mod_util_types.js")),
+    ("async_hooks", "node:async_hooks", include_str!("node_compat/mod_async_hooks.js")),
+    ("diagnostics_channel", "node:diagnostics_channel", include_str!("node_compat/mod_diagnostics_channel.js")),
 ];
 
 /// The canonical `node:` key and ES module source of a built-in module named
@@ -87,7 +111,8 @@ const PREFIX: &str = "fs_node_";
 
 /// Keep or remove the `fs_node_` natives (vendor/jawsm/src/wasm.rs). Disabled
 /// removes them with their imports and globals; enabled routes the drain's
-/// `fs_tick_poll` hook to the guest's registered nextTick drain.
+/// `fs_tick_poll` hook to the guest's registered nextTick drain and the job
+/// owner hooks to the AsyncLocalStorage frame.
 pub(crate) fn configure(module: &mut tarnik_ast::WatModule, enabled: bool) -> anyhow::Result<()> {
     if !enabled {
         module.imports.retain(|(_, _, ty)| {
@@ -106,6 +131,17 @@ pub(crate) fn configure(module: &mut tarnik_ast::WatModule, enabled: bool) -> an
         .get_function_mut("fs_tick_poll")
         .ok_or_else(|| anyhow::anyhow!("runtime lacks fs_tick_poll"))?;
     poll.set_body(vec![tarnik_ast::WatInstruction::call("$fs_node_tick_run")]);
+    if module.get_function("fs_node_owner_get").is_some() {
+        use tarnik_ast::WatInstruction as W;
+        let get = module
+            .get_function_mut("fs_job_owner_get")
+            .ok_or_else(|| anyhow::anyhow!("runtime lacks fs_job_owner_get"))?;
+        get.set_body(vec![W::call("$fs_node_owner_get")]);
+        let set = module
+            .get_function_mut("fs_job_owner_set")
+            .ok_or_else(|| anyhow::anyhow!("runtime lacks fs_job_owner_set"))?;
+        set.set_body(vec![W::local_get("$owner"), W::call("$fs_node_owner_set")]);
+    }
     Ok(())
 }
 
@@ -116,6 +152,23 @@ pub(crate) struct NodeState {
     epoch: Option<std::time::Instant>,
     /// UTF-16LE text awaiting `take`; released as soon as it is transferred.
     pending: Vec<u8>,
+    /// Message of the last failed zlib/crypto host call, until
+    /// `node_last_error` takes it.
+    pub(crate) last_error: Option<String>,
+    /// node:zlib streaming contexts.
+    pub(crate) zlib: zlib_host::ZlibState,
+    /// node:crypto host state.
+    pub(crate) crypto: crypto_host::CryptoState,
+}
+
+impl NodeState {
+    pub(crate) fn set_last_error(&mut self, msg: String) {
+        self.last_error = Some(msg);
+    }
+
+    pub(crate) fn take_last_error(&mut self) -> Option<String> {
+        self.last_error.take()
+    }
 }
 
 /// Largest host text transferred to the guest (UTF-16 bytes).
@@ -132,6 +185,7 @@ fn text<T: Host>(mut caller: Caller<'_, T>, kind: i32) -> wasmtime::Result<i32> 
             if vars.is_empty() { None } else { Some(serde_json::to_string(&vars)?) }
         }
         1 => caller.data().cwd(),
+        2 => caller.data_mut().offscript_mut().node_state_mut().take_last_error(),
         _ => None,
     };
     let state = caller.data_mut().offscript_mut().node_state_mut();
@@ -233,8 +287,13 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
     linker.func_wrap("offscript:node", "take", take::<T>)?;
     linker.func_wrap("offscript:node", "hrtime", hrtime::<T>)?;
     linker.func_wrap("offscript:node", "write_std", write_std::<T>)?;
+    zlib_host::link(linker)?;
+    crypto_host::link(linker)?;
     Ok(())
 }
+
+mod crypto_host;
+mod zlib_host;
 
 #[cfg(test)]
 mod tests;

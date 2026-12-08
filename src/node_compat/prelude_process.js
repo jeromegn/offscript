@@ -14,6 +14,10 @@
   const hostWriteStd = typeof __es.node_write_std === 'function' ? __es.node_write_std : null;
   const setTickPending = typeof __es.node_set_tick_pending === 'function' ? __es.node_set_tick_pending : null;
   const registerTickDrain = typeof __es.node_register_tick_drain === 'function' ? __es.node_register_tick_drain : null;
+  // AsyncLocalStorage frame hooks (mod_async_hooks.js): each tick runs in the
+  // frame current when it was queued.
+  const getAsyncFrame = typeof __es.node_async_frame_get === 'function' ? __es.node_async_frame_get : null;
+  const setAsyncFrame = typeof __es.node_async_frame_set === 'function' ? __es.node_async_frame_set : null;
   // Optional hooks; used when a host provides them.
   const hostExit = typeof __es.node_exit === 'function' ? __es.node_exit : null;
   const hostChdir = typeof __es.node_chdir === 'function' ? __es.node_chdir : null;
@@ -28,7 +32,7 @@
   EventEmitter.call(process);
 
   // ---------------------------------------------------------------------------
-  // nextTick: flat FIFO of (callback, args) pairs; capacity is released when drained.
+  // nextTick: flat FIFO of (callback, args, frame) triples; capacity is released when drained.
   let tickQueue = [];
   let tickHead = 0;
   let draining = false;
@@ -59,7 +63,7 @@
       for (let i = 1; i < n; i++) args[i - 1] = arguments[i];
     }
     if (!draining && tickHead === tickQueue.length) signalTickPending();
-    tickQueue.push(callback, args);
+    tickQueue.push(callback, args, getAsyncFrame !== null ? getAsyncFrame() : null);
   }
 
   // Runs every queued tick, including ticks queued meanwhile. If a callback throws,
@@ -67,28 +71,35 @@
   function drainTicks() {
     if (tickHead === tickQueue.length) return false;
     draining = true;
+    // Each tick sets its own frame; the drain's frame returns at the end,
+    // also when a callback throws.
+    const prevFrame = getAsyncFrame !== null ? getAsyncFrame() : null;
     try {
       do {
         const queue = tickQueue;
         const head = tickHead;
         const callback = queue[head];
         const args = queue[head + 1];
+        const frame = queue[head + 2];
         queue[head] = undefined;
         queue[head + 1] = undefined;
-        const next = head + 2;
+        queue[head + 2] = undefined;
+        const next = head + 3;
         if (next === queue.length) {
           tickQueue = [];
           tickHead = 0;
-        } else if (next >= 2048 && next * 2 >= queue.length) {
+        } else if (next >= 3072 && next * 2 >= queue.length) {
           queue.splice(0, next);
           tickHead = 0;
         } else {
           tickHead = next;
         }
+        if (setAsyncFrame !== null) setAsyncFrame(frame);
         if (args === undefined) callback();
         else ReflectApply(callback, undefined, args);
       } while (tickHead !== tickQueue.length);
     } finally {
+      if (setAsyncFrame !== null) setAsyncFrame(prevFrame);
       draining = false;
       if (tickHead !== tickQueue.length) signalTickPending();
       else if (setTickPending !== null) setTickPending(0);
