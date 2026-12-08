@@ -1,0 +1,28 @@
+same-exports true true function function function function function
+ip "" 0 false false
+ip "0.0.0.0" 4 true false
+ip "127.0.0.1" 4 true false
+ip "255.255.255.255" 4 true false
+ip "256.0.0.1" 0 false false
+ip "01.2.3.4" 0 false false
+ip "1.2.3" 0 false false
+ip "1.2.3.4.5" 0 false false
+ip "1.2.3.4." 0 false false
+ip "::" 6 false true
+ip "::1" 6 false true
+ip "fe80::1" 6 false true
+ip "2001:db8::8a2e:370:7334" 6 false true
+ip "2001:0db8:0000:0000:0000:ff00:0042:8329" 6 false true
+ip "::ffff:192.0.2.128" 6 false true
+ip "::ffff:256.0.2.128" 0 false false
+ip "1:2:3:4:5:6:7:8:9" 0 false false
+ip "1::2::3" 0 false false
+ip ":1" 0 false false
+ip "1:" 0 false false
+ip "gggg::1" 0 false false
+ip "localhost" 0 false false
+ip "127.0.0.1:80" 0 false false
+sa 10.0.0.1 ipv4 5432 ::1 ipv6 443
+bl true false true
+dns-lit [{"address":"127.0.0.1","family":4},{"address":"::1","family":6},[{"address":"127.0.0.1","family":4}]]
+fs-const 0 4 2 1 1

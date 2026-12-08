@@ -242,6 +242,9 @@ impl State {
     pub(crate) fn node_state(&self) -> Option<&crate::node_compat::NodeState> {
         self.native.as_ref()?.node.as_deref()
     }
+    pub(crate) fn node_state_opt_mut(&mut self) -> Option<&mut crate::node_compat::NodeState> {
+        self.native.as_mut()?.node.as_deref_mut()
+    }
     pub(crate) fn node_state_mut(&mut self) -> &mut crate::node_compat::NodeState {
         self.native.get_or_insert_with(Default::default).node.get_or_insert_with(Default::default)
     }
@@ -387,6 +390,11 @@ pub(crate) fn realm_id_from_globals(
 
 pub use crate::host_fetch::{FetchId, FetchRequest, FetchPriority, FetchHead, FetchKind, FetchEvent, FetchReply,
     deliver_fetch, retire_fetches, pull_fetch_upload, FetchUpload};
+pub use crate::node_compat::{
+    DnsRecord, FsDirEntry, FsError, FsMetadata, TcpConnectRequest, TcpId, deliver_tcp_connected,
+    deliver_tcp_data, deliver_tcp_eof, deliver_tcp_error, deliver_tcp_tls_upgraded,
+    retire_tcp_sockets,
+};
 
 /// Body compilation policy for a linked ES module. The wrapper stays native.
 pub enum ModulePolicy {
@@ -436,6 +444,45 @@ pub trait Host: 'static {
     /// `process.stderr.write` (`fd == 2`). Default: `false` (unhandled; the
     /// guest falls back).
     fn write_stdio(&mut self, _realm: RealmId, _fd: u32, _bytes: &[u8]) -> bool { false }
+
+    /// Start an outbound virtual TCP (or direct TLS when
+    /// `request.tls_server_name.is_some()`) connection for `node:net` /
+    /// `node:tls`. Return `true` to accept and deliver events between turns
+    /// with `deliver_tcp_*`, or `false` to refuse with `ECONNREFUSED`
+    /// (default).
+    fn start_tcp_connect(&mut self, _realm: RealmId, _id: TcpId, _request: TcpConnectRequest) -> bool { false }
+    /// Start an in-place STARTTLS upgrade on an already-connected virtual TCP
+    /// socket (e.g. PostgreSQL `SSLRequest` followed by `tls.connect({ socket })`).
+    /// Return `true` to accept and deliver `deliver_tcp_tls_upgraded` or
+    /// `deliver_tcp_error`, or `false` to refuse with `ENOTSUP` (default).
+    fn start_tcp_upgrade_tls(&mut self, _realm: RealmId, _id: TcpId, _server_name: &str) -> bool { false }
+    /// Write bytes to an accepted virtual TCP/TLS socket. Return `false` on
+    /// write error (`EPIPE`). Default: `false`.
+    fn tcp_write(&mut self, _realm: RealmId, _id: TcpId, _bytes: &[u8]) -> bool { false }
+    /// Half-close the write side (`FIN`) of an accepted virtual TCP/TLS socket.
+    fn tcp_end(&mut self, _realm: RealmId, _id: TcpId) {}
+    /// Close and release host resources for a virtual TCP/TLS socket.
+    fn tcp_destroy(&mut self, _realm: RealmId, _id: TcpId) {}
+
+    /// Virtual DNS lookup for `node:dns` / `node:dns/promises`. `family` is
+    /// `0` (any), `4` (IPv4), or `6` (IPv6). Literal IP addresses are handled
+    /// in guest JS without calling this hook. Default: `ENOTFOUND`.
+    fn dns_lookup(&mut self, _realm: RealmId, _hostname: &str, _family: u8) -> Result<Vec<DnsRecord>, (String, String)> {
+        Err(("ENOTFOUND".into(), format!("getaddrinfo ENOTFOUND {_hostname}")))
+    }
+
+    /// Virtual filesystem hooks for `node:fs` / `node:fs/promises`. Every path
+    /// is canonicalized as an absolute POSIX path without NUL bytes before the
+    /// host is called. All hooks deny by default with `EACCES`.
+    fn fs_read_file(&mut self, _realm: RealmId, _path: &str) -> Result<Vec<u8>, FsError> { Err(FsError::eacces(_path)) }
+    fn fs_write_file(&mut self, _realm: RealmId, _path: &str, _data: &[u8], _append: bool) -> Result<(), FsError> { Err(FsError::eacces(_path)) }
+    fn fs_mkdir(&mut self, _realm: RealmId, _path: &str, _recursive: bool) -> Result<(), FsError> { Err(FsError::eacces(_path)) }
+    fn fs_readdir(&mut self, _realm: RealmId, _path: &str) -> Result<Vec<FsDirEntry>, FsError> { Err(FsError::eacces(_path)) }
+    fn fs_stat(&mut self, _realm: RealmId, _path: &str, _follow_symlinks: bool) -> Result<FsMetadata, FsError> { Err(FsError::eacces(_path)) }
+    fn fs_unlink(&mut self, _realm: RealmId, _path: &str) -> Result<(), FsError> { Err(FsError::eacces(_path)) }
+    fn fs_rm(&mut self, _realm: RealmId, _path: &str, _recursive: bool, _force: bool) -> Result<(), FsError> { Err(FsError::eacces(_path)) }
+    fn fs_rename(&mut self, _realm: RealmId, _from: &str, _to: &str) -> Result<(), FsError> { Err(FsError::eacces(_from)) }
+    fn fs_realpath(&mut self, _realm: RealmId, _path: &str) -> Result<String, FsError> { Err(FsError::eacces(_path)) }
 
     /// Extra permission for fetching another document's blob URL. Defaults to same-registry access only.
     fn allow_cross_realm_blob_fetch(&self, _realm: RealmId, _url: &str, _owner: RealmId) -> bool { false }

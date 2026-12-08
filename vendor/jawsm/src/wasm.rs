@@ -19498,6 +19498,15 @@ pub fn generate_module() -> WatModule {
         fn fs_node_host_crypto_bind(bytes: anyref);
         #[import("offscript:node", "crypto_call")]
         fn fs_node_host_crypto_call(op: i32, handle: anyref, meta: anyref, meta_offset: i32, meta_length: i32, a: anyref, a_offset: i32, a_length: i32, b: anyref, b_offset: i32, b_length: i32) -> anyref;
+        // node:net / node:tls / node:dns / node:fs virtual host hooks (src/node_compat/io_host.rs).
+        #[import("offscript:node", "io_bind")]
+        fn fs_node_host_io_bind(bytes: anyref);
+        #[import("offscript:node", "tcp_start")]
+        fn fs_node_host_tcp_start(meta: anyref, meta_offset: i32, meta_length: i32, callback: anyref) -> f64;
+        #[import("offscript:node", "tcp_ctl")]
+        fn fs_node_host_tcp_ctl(op: i32, id: f64, data: anyref, offset: i32, length: i32) -> i32;
+        #[import("offscript:node", "fs_call")]
+        fn fs_node_host_fs_call(op: i32, meta: anyref, meta_offset: i32, meta_length: i32, data: anyref, data_offset: i32, data_length: i32) -> anyref;
         static mut fs_node_ticks_pending: i32 = 0;
         static mut fs_node_tick_drain: anyref = null;
         // The drain-loop hook: runs the registered nextTick drain only while
@@ -19682,6 +19691,37 @@ pub fn generate_module() -> WatModule {
             let a_length: i32 = fs_node_view_length;
             let b_storage: anyref = fs_node_input(b);
             return fs_node_wrap_host_result(fs_node_host_crypto_call(op, fs_node_handle(handle), meta_storage, meta_offset, meta_length, a_storage, a_offset, a_length, b_storage, fs_node_view_offset, fs_node_view_length));
+        }
+        fn fs_node_io_bind(value: anyref) -> anyref {
+            fs_node_host_io_bind(fs_empty_binary_bytes);
+            return null;
+        }
+        fn fs_node_tcp_start(meta: anyref, callback: anyref) -> anyref {
+            let meta_storage: anyref = fs_node_input(meta);
+            let id: f64 = fs_node_host_tcp_start(meta_storage, fs_node_view_offset, fs_node_view_length, callback);
+            return new_number(id);
+        }
+        fn fs_node_tcp_ctl(op: i32, id: anyref, data: anyref) -> anyref {
+            let raw_id: f64 = ToNumber(id).value;
+            let data_storage: anyref = fs_node_input(data);
+            return new_number(fs_node_host_tcp_ctl(op, raw_id, data_storage, fs_node_view_offset, fs_node_view_length) as f64);
+        }
+        fn fs_node_fs_call(op: i32, meta: anyref, data: anyref) -> anyref {
+            let meta_storage: anyref = fs_node_input(meta);
+            let meta_offset: i32 = fs_node_view_offset;
+            let meta_length: i32 = fs_node_view_length;
+            let data_storage: anyref = fs_node_input(data);
+            return fs_node_wrap_host_result(fs_node_host_fs_call(op, meta_storage, meta_offset, meta_length, data_storage, fs_node_view_offset, fs_node_view_length));
+        }
+        // Host-to-guest virtual TCP/TLS event delivery (exported as
+        // "offscript.node.tcp_deliver" when node_compat is enabled).
+        fn fs_node_tcp_deliver(callback: anyref, event: i32, meta: Nullable<ArrayBufferBytes>, bytes: Nullable<ArrayBufferBytes>) {
+            let saved: anyref = fs_node_async_frame;
+            fs_node_async_frame = null;
+            let m: anyref = fs_node_wrap_host_result(meta);
+            let b: anyref = fs_node_wrap_host_result(bytes);
+            call_function(callback, null, create_arguments_3(new_number(event as f64), m, b), null);
+            fs_node_async_frame = saved;
         }
 
         // The current AsyncLocalStorage frame (src/node_compat/mod_async_hooks.js):

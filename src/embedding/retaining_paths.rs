@@ -707,6 +707,9 @@ pub fn named_retaining_paths<T: Host>(
     if let Some(wasm) = state.web_assembly() {
         wasm.diagnostic_roots(&mut engine_root);
     }
+    if let Some(node) = state.node_state() {
+        node.io.diagnostic_roots(&mut engine_root);
+    }
     for (v, name) in labels.roots {
         hosts
             .entry(v.offscript_root_id())

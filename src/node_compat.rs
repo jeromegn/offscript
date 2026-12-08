@@ -85,6 +85,12 @@ const BUILTINS: &[(&str, &str, &str)] = &[
     ("stream/consumers", "node:stream/consumers", include_str!("node_compat/mod_stream_consumers.js")),
     ("http", "node:http", include_str!("node_compat/mod_http.js")),
     ("https", "node:https", include_str!("node_compat/mod_https.js")),
+    ("net", "node:net", include_str!("node_compat/mod_net.js")),
+    ("tls", "node:tls", include_str!("node_compat/mod_tls.js")),
+    ("dns", "node:dns", include_str!("node_compat/mod_dns.js")),
+    ("dns/promises", "node:dns/promises", include_str!("node_compat/mod_dns_promises.js")),
+    ("fs", "node:fs", include_str!("node_compat/mod_fs.js")),
+    ("fs/promises", "node:fs/promises", include_str!("node_compat/mod_fs_promises.js")),
 ];
 
 /// The canonical `node:` key and ES module source of a built-in module named
@@ -148,6 +154,11 @@ pub(crate) fn configure(module: &mut tarnik_ast::WatModule, enabled: bool) -> an
             .ok_or_else(|| anyhow::anyhow!("runtime lacks fs_job_owner_set"))?;
         set.set_body(vec![W::local_get("$owner"), W::call("$fs_node_owner_set")]);
     }
+    if module.get_function("fs_node_tcp_deliver").is_some()
+        && !module.exports.iter().any(|(name, _, _)| name == "offscript.node.tcp_deliver")
+    {
+        module.add_export("offscript.node.tcp_deliver", "func", "$fs_node_tcp_deliver");
+    }
     Ok(())
 }
 
@@ -158,13 +169,15 @@ pub(crate) struct NodeState {
     epoch: Option<std::time::Instant>,
     /// UTF-16LE text awaiting `take`; released as soon as it is transferred.
     pending: Vec<u8>,
-    /// Message of the last failed zlib/crypto host call, until
+    /// Message of the last failed zlib/crypto/io host call, until
     /// `node_last_error` takes it.
     pub(crate) last_error: Option<String>,
     /// node:zlib streaming contexts.
     pub(crate) zlib: zlib_host::ZlibState,
     /// node:crypto host state.
     pub(crate) crypto: crypto_host::CryptoState,
+    /// node:net / node:tls / node:dns / node:fs virtual I/O state.
+    pub(crate) io: io_host::IoState,
 }
 
 impl NodeState {
@@ -295,11 +308,19 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
     linker.func_wrap("offscript:node", "write_std", write_std::<T>)?;
     zlib_host::link(linker)?;
     crypto_host::link(linker)?;
+    io_host::link(linker)?;
     Ok(())
 }
 
 mod crypto_host;
+mod io_host;
 mod zlib_host;
+
+pub use io_host::{
+    DnsRecord, FsDirEntry, FsError, FsMetadata, TcpConnectRequest, TcpId, deliver_tcp_connected,
+    deliver_tcp_data, deliver_tcp_eof, deliver_tcp_error, deliver_tcp_tls_upgraded,
+    retire_tcp_sockets,
+};
 
 #[cfg(test)]
 mod tests;

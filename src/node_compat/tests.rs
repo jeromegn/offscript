@@ -219,6 +219,7 @@ golden_tests! {
 golden_tests! {
     golden_stream => "stream",
     golden_http => "http",
+    golden_net_ip => "net_ip",
 }
 
 // ---------------------------------------------------------------------------
@@ -274,13 +275,13 @@ fn node_runtime_globals_and_loader_routing() {
         // Dynamic imports resolve the same way, to the same instances.
         const dynamic = await import('node:buffer');
         check('dynamic identity', dynamic.Buffer === Buffer && (await import('path')).default === (await import('node:path')).default);
-        try { await import('node:fs'); check('node:fs', false); }
-        catch (error) { check('node:fs goes to the host', String(error).includes('Cannot find module node:fs'), String(error)); }
+        try { await import('node:http2'); check('node:http2', false); }
+        catch (error) { check('node:http2 goes to the host', String(error).includes('Cannot find module node:http2'), String(error)); }
     "#, &[
         ("blobtree:kv", "export function get(key) { return 'kv:' + key; }"),
         ("local.js", "export const local = 'local';"),
     ], |_| {});
-    assert_eq!(page.requests(), ["./main.js", "./check.js", "blobtree:kv", "./local.js", "node:fs"]);
+    assert_eq!(page.requests(), ["./main.js", "./check.js", "blobtree:kv", "./local.js", "node:http2"]);
 }
 
 // ---------------------------------------------------------------------------
@@ -605,17 +606,21 @@ fn typescript_declarations_cover_the_surface() {
         "class IncomingMessage", "class ServerResponse", "class ClientRequest", "class Agent",
         "function createServer", "function request", "function validateHeaderName", "handleFetch",
         "const METHODS", "const STATUS_CODES",
+        "class Socket extends Duplex", "function isIPv4", "function isIPv6", "class TLSSocket",
+        "function lookup(", "function readFileSync", "function writeFileSync", "function createReadStream",
+        "function createWriteStream", "interface Stats", "interface Dirent",
     ] {
         assert!(dts.contains(declaration), "{declaration}");
     }
 }
 
-/// Every built-in module name, Milestones 1, 2 and 3.
+/// Every built-in module name, Milestones 1, 2, 3 and 4.
 const BUILTIN_NAMES: &[&str] = &[
     "buffer", "events", "path", "path/posix", "path/win32", "url", "querystring",
     "string_decoder", "assert", "assert/strict", "timers", "timers/promises", "process",
     "crypto", "zlib", "util", "util/types", "async_hooks", "diagnostics_channel",
     "stream", "stream/web", "stream/promises", "stream/consumers", "http", "https",
+    "net", "tls", "dns", "dns/promises", "fs", "fs/promises",
 ];
 
 #[test]
@@ -626,10 +631,10 @@ fn resolves_prefixed_and_bare_builtins() {
         assert_eq!(super::resolve_builtin(key), Some((key, source)));
         assert!(super::is_source(source));
     }
-    assert_eq!(BUILTIN_NAMES.len(), 25);
+    assert_eq!(BUILTIN_NAMES.len(), 31);
     for specifier in [
-        "fs", "node:fs", "./path", "file:///path", "blobtree:x", "node:", "crypto/x", "node:util/",
-        "net", "node:http2", "stream/", "node:stream/x",
+        "child_process", "node:child_process", "./path", "file:///path", "blobtree:x", "node:",
+        "crypto/x", "node:util/", "node:http2", "stream/", "node:stream/x",
     ] {
         assert!(super::resolve_builtin(specifier).is_none(), "{specifier}");
     }
@@ -1120,4 +1125,784 @@ fn async_local_storage_survives_http_get() {
         same('outside', als.getStore(), undefined);
     "#, |_| Answer::Stream(200, &[], &["x-", "y"]));
     assert_eq!(exchange.requests.len(), 3);
+}
+
+
+// ---------------------------------------------------------------------------
+// Milestone 4: Virtual Host I/O hooks (node:net, node:tls, node:dns, node:fs).
+
+/// Default `Host` denies virtual TCP, TLS, hostname DNS, and every virtual FS
+/// operation cleanly without crashing or leaking host state.
+#[test]
+fn default_host_denies_net_tls_dns_and_fs() {
+    pass("m4 default deny", r#"
+        import net from 'node:net';
+        import tls from 'node:tls';
+        import dns from 'node:dns';
+        import dnsP from 'node:dns/promises';
+        import fs from 'node:fs';
+        import fsp from 'node:fs/promises';
+
+        const tcpErr = await new Promise((resolve) => {
+          const s = net.connect({ host: '127.0.0.1', port: 5432 });
+          s.on('error', resolve);
+        });
+        same('tcp refused', tcpErr.code, 'ECONNREFUSED');
+
+        const tlsErr = await new Promise((resolve) => {
+          const s = tls.connect({ host: 'db.local', port: 5432 });
+          s.on('error', resolve);
+        });
+        same('tls refused', tlsErr.code, 'ECONNREFUSED');
+
+        const dnsErr = await new Promise((resolve) => {
+          dns.lookup('example.com', (err) => resolve(err));
+        });
+        same('dns denied', dnsErr.code, 'ENOTFOUND');
+        const lit = await dnsP.lookup('127.0.0.1');
+        same('dns literal ip', lit, { address: '127.0.0.1', family: 4 });
+
+        for (const [name, fn] of [
+          ['readFileSync', () => fs.readFileSync('/secret')],
+          ['writeFileSync', () => fs.writeFileSync('/secret', 'x')],
+          ['mkdirSync', () => fs.mkdirSync('/dir')],
+          ['readdirSync', () => fs.readdirSync('/')],
+          ['statSync', () => fs.statSync('/secret')],
+          ['lstatSync', () => fs.lstatSync('/secret')],
+          ['unlinkSync', () => fs.unlinkSync('/secret')],
+          ['rmSync', () => fs.rmSync('/secret')],
+          ['renameSync', () => fs.renameSync('/a', '/b')],
+          ['realpathSync', () => fs.realpathSync('/a')],
+        ]) {
+          let code = null;
+          try { fn(); } catch (e) { code = e.code; }
+          same('fs ' + name, code, 'EACCES');
+        }
+        same('existsSync denied', fs.existsSync('/secret'), false);
+        let pCode = null;
+        try { await fsp.readFile('/secret'); } catch (e) { pCode = e.code; }
+        same('fsp readFile denied', pCode, 'EACCES');
+
+        // Embedded NUL byte rejected in JS before calling Host.
+        let nulCode = null;
+        try { fs.readFileSync('/bad\0path'); } catch (e) { nulCode = e.code; }
+        same('fs nul byte', nulCode, 'ERR_INVALID_ARG_VALUE');
+    "#);
+}
+
+#[derive(Default)]
+struct VirtualFsEntry {
+    is_dir: bool,
+    data: Vec<u8>,
+}
+
+/// Embedder-style custom `Host` proving external embedders can implement
+/// virtual TCP/TLS, DNS, and FS directly over `crate::embedding::Host`.
+struct VirtualIoHost {
+    state: crate::embedding::State,
+    stdout: Vec<u8>,
+    modules: HashMap<String, String>,
+    cwd: Option<String>,
+    // Virtual TCP/TLS state.
+    tcp_connects: Vec<(crate::embedding::TcpId, crate::embedding::TcpConnectRequest)>,
+    tcp_writes: Vec<(crate::embedding::TcpId, Vec<u8>)>,
+    tcp_tls_upgrades: Vec<(crate::embedding::TcpId, String)>,
+    tcp_ends: Vec<crate::embedding::TcpId>,
+    tcp_destroys: Vec<crate::embedding::TcpId>,
+    allow_tcp: bool,
+    allow_tls_upgrade: bool,
+    // Virtual DNS map.
+    dns_records: HashMap<String, Vec<crate::embedding::DnsRecord>>,
+    // Virtual in-memory FS (canonical POSIX paths).
+    fs_entries: HashMap<String, VirtualFsEntry>,
+    fs_paths_seen: Vec<String>,
+}
+
+impl VirtualIoHost {
+    fn new(modules: &[(&str, &str)]) -> Self {
+        let mut map = HashMap::new();
+        map.insert("check.js".to_owned(), CHECK.to_owned());
+        for &(k, v) in modules {
+            map.insert(k.to_owned(), v.to_owned());
+        }
+        let mut fs_entries = HashMap::new();
+        fs_entries.insert("/".to_owned(), VirtualFsEntry { is_dir: true, data: Vec::new() });
+        Self {
+            state: crate::embedding::State::default(),
+            stdout: Vec::new(),
+            modules: map,
+            cwd: Some("/work".to_owned()),
+            tcp_connects: Vec::new(),
+            tcp_writes: Vec::new(),
+            tcp_tls_upgrades: Vec::new(),
+            tcp_ends: Vec::new(),
+            tcp_destroys: Vec::new(),
+            allow_tcp: true,
+            allow_tls_upgrade: true,
+            dns_records: HashMap::new(),
+            fs_entries,
+            fs_paths_seen: Vec::new(),
+        }
+    }
+}
+
+impl crate::embedding::Host for VirtualIoHost {
+    fn offscript(&self) -> &crate::embedding::State { &self.state }
+    fn offscript_mut(&mut self) -> &mut crate::embedding::State { &mut self.state }
+    fn runtime_charge(&mut self, _bytes: usize) -> wasmtime::Result<()> { Ok(()) }
+    fn cwd(&self) -> Option<String> { self.cwd.clone() }
+    fn write_stdio(&mut self, _realm: crate::embedding::RealmId, fd: u32, bytes: &[u8]) -> bool {
+        if fd == 1 {
+            self.stdout.extend_from_slice(bytes);
+            true
+        } else {
+            false
+        }
+    }
+    fn load_module(
+        &mut self,
+        _realm: crate::embedding::RealmId,
+        _referrer: &str,
+        specifier: &str,
+        _kind: ModuleKind,
+    ) -> ModuleAnswer {
+        let name = specifier.trim_start_matches("./");
+        match self.modules.get(name) {
+            Some(source) => ModuleAnswer::Ready {
+                key: format!("file:///app/{name}"),
+                url: format!("file:///app/{name}"),
+                source: source.clone(),
+            },
+            None => ModuleAnswer::Failed(format!("Cannot find module {specifier}")),
+        }
+    }
+    fn start_tcp_connect(
+        &mut self,
+        _realm: crate::embedding::RealmId,
+        id: crate::embedding::TcpId,
+        request: crate::embedding::TcpConnectRequest,
+    ) -> bool {
+        if !self.allow_tcp {
+            return false;
+        }
+        self.tcp_connects.push((id, request));
+        true
+    }
+    fn start_tcp_upgrade_tls(
+        &mut self,
+        _realm: crate::embedding::RealmId,
+        id: crate::embedding::TcpId,
+        server_name: &str,
+    ) -> bool {
+        if !self.allow_tls_upgrade {
+            return false;
+        }
+        self.tcp_tls_upgrades.push((id, server_name.to_owned()));
+        true
+    }
+    fn tcp_write(
+        &mut self,
+        _realm: crate::embedding::RealmId,
+        id: crate::embedding::TcpId,
+        bytes: &[u8],
+    ) -> bool {
+        self.tcp_writes.push((id, bytes.to_vec()));
+        true
+    }
+    fn tcp_end(&mut self, _realm: crate::embedding::RealmId, id: crate::embedding::TcpId) {
+        self.tcp_ends.push(id);
+    }
+    fn tcp_destroy(&mut self, _realm: crate::embedding::RealmId, id: crate::embedding::TcpId) {
+        self.tcp_destroys.push(id);
+    }
+    fn dns_lookup(
+        &mut self,
+        _realm: crate::embedding::RealmId,
+        hostname: &str,
+        family: u8,
+    ) -> Result<Vec<crate::embedding::DnsRecord>, (String, String)> {
+        let Some(records) = self.dns_records.get(hostname) else {
+            return Err(("ENOTFOUND".into(), format!("getaddrinfo ENOTFOUND {hostname}")));
+        };
+        let filtered: Vec<_> = records
+            .iter()
+            .filter(|r| family == 0 || r.family == family)
+            .cloned()
+            .collect();
+        if filtered.is_empty() {
+            Err(("ENOTFOUND".into(), format!("getaddrinfo ENOTFOUND {hostname}")))
+        } else {
+            Ok(filtered)
+        }
+    }
+    fn fs_read_file(
+        &mut self,
+        _realm: crate::embedding::RealmId,
+        path: &str,
+    ) -> Result<Vec<u8>, crate::embedding::FsError> {
+        self.fs_paths_seen.push(path.to_owned());
+        match self.fs_entries.get(path) {
+            Some(e) if e.is_dir => Err(crate::embedding::FsError::eisdir(path)),
+            Some(e) => Ok(e.data.clone()),
+            None => Err(crate::embedding::FsError::enoent(path)),
+        }
+    }
+    fn fs_write_file(
+        &mut self,
+        _realm: crate::embedding::RealmId,
+        path: &str,
+        data: &[u8],
+        append: bool,
+    ) -> Result<(), crate::embedding::FsError> {
+        self.fs_paths_seen.push(path.to_owned());
+        if let Some(parent) = path.rsplit_once('/').map(|(p, _)| if p.is_empty() { "/" } else { p }) {
+            if !self.fs_entries.get(parent).is_some_and(|e| e.is_dir) {
+                return Err(crate::embedding::FsError::enoent(path));
+            }
+        }
+        let entry = self.fs_entries.entry(path.to_owned()).or_default();
+        if entry.is_dir {
+            return Err(crate::embedding::FsError::eisdir(path));
+        }
+        if append {
+            entry.data.extend_from_slice(data);
+        } else {
+            entry.data = data.to_vec();
+        }
+        Ok(())
+    }
+    fn fs_mkdir(
+        &mut self,
+        _realm: crate::embedding::RealmId,
+        path: &str,
+        recursive: bool,
+    ) -> Result<(), crate::embedding::FsError> {
+        self.fs_paths_seen.push(path.to_owned());
+        if self.fs_entries.contains_key(path) {
+            if recursive && self.fs_entries[path].is_dir {
+                return Ok(());
+            }
+            return Err(crate::embedding::FsError::eexist(path));
+        }
+        if recursive {
+            let mut cur = String::new();
+            for part in path.split('/').filter(|s| !s.is_empty()) {
+                cur.push('/');
+                cur.push_str(part);
+                self.fs_entries.entry(cur.clone()).or_insert_with(|| VirtualFsEntry {
+                    is_dir: true,
+                    data: Vec::new(),
+                });
+            }
+            Ok(())
+        } else {
+            let parent = path.rsplit_once('/').map(|(p, _)| if p.is_empty() { "/" } else { p }).unwrap_or("/");
+            if !self.fs_entries.get(parent).is_some_and(|e| e.is_dir) {
+                return Err(crate::embedding::FsError::enoent(path));
+            }
+            self.fs_entries.insert(path.to_owned(), VirtualFsEntry { is_dir: true, data: Vec::new() });
+            Ok(())
+        }
+    }
+    fn fs_readdir(
+        &mut self,
+        _realm: crate::embedding::RealmId,
+        path: &str,
+    ) -> Result<Vec<crate::embedding::FsDirEntry>, crate::embedding::FsError> {
+        self.fs_paths_seen.push(path.to_owned());
+        match self.fs_entries.get(path) {
+            None => return Err(crate::embedding::FsError::enoent(path)),
+            Some(e) if !e.is_dir => return Err(crate::embedding::FsError::enotdir(path)),
+            _ => {}
+        }
+        let prefix = if path == "/" { "/".to_owned() } else { format!("{path}/") };
+        let mut out = Vec::new();
+        for (k, v) in &self.fs_entries {
+            if let Some(rest) = k.strip_prefix(&prefix) {
+                if !rest.is_empty() && !rest.contains('/') {
+                    out.push(crate::embedding::FsDirEntry {
+                        name: rest.to_owned(),
+                        is_file: !v.is_dir,
+                        is_directory: v.is_dir,
+                        is_symlink: false,
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+    fn fs_stat(
+        &mut self,
+        _realm: crate::embedding::RealmId,
+        path: &str,
+        _follow_symlinks: bool,
+    ) -> Result<crate::embedding::FsMetadata, crate::embedding::FsError> {
+        self.fs_paths_seen.push(path.to_owned());
+        let Some(e) = self.fs_entries.get(path) else {
+            return Err(crate::embedding::FsError::enoent(path));
+        };
+        Ok(crate::embedding::FsMetadata {
+            is_file: !e.is_dir,
+            is_directory: e.is_dir,
+            is_symlink: false,
+            size: e.data.len() as u64,
+            mode: if e.is_dir { 0o40755 } else { 0o100644 },
+            atime_ms: 1_700_000_000_000.0,
+            mtime_ms: 1_700_000_000_000.0,
+            ctime_ms: 1_700_000_000_000.0,
+            birthtime_ms: 1_700_000_000_000.0,
+        })
+    }
+    fn fs_unlink(
+        &mut self,
+        _realm: crate::embedding::RealmId,
+        path: &str,
+    ) -> Result<(), crate::embedding::FsError> {
+        match self.fs_entries.get(path) {
+            None => Err(crate::embedding::FsError::enoent(path)),
+            Some(e) if e.is_dir => Err(crate::embedding::FsError::eisdir(path)),
+            Some(_) => {
+                self.fs_entries.remove(path);
+                Ok(())
+            }
+        }
+    }
+    fn fs_rm(
+        &mut self,
+        _realm: crate::embedding::RealmId,
+        path: &str,
+        recursive: bool,
+        force: bool,
+    ) -> Result<(), crate::embedding::FsError> {
+        if !self.fs_entries.contains_key(path) {
+            return if force { Ok(()) } else { Err(crate::embedding::FsError::enoent(path)) };
+        }
+        if self.fs_entries[path].is_dir && !recursive {
+            return Err(crate::embedding::FsError::eisdir(path));
+        }
+        let prefix = format!("{path}/");
+        self.fs_entries.retain(|k, _| k != path && !k.starts_with(&prefix));
+        Ok(())
+    }
+    fn fs_rename(
+        &mut self,
+        _realm: crate::embedding::RealmId,
+        from: &str,
+        to: &str,
+    ) -> Result<(), crate::embedding::FsError> {
+        let Some(entry) = self.fs_entries.remove(from) else {
+            return Err(crate::embedding::FsError::enoent(from));
+        };
+        self.fs_entries.insert(to.to_owned(), entry);
+        Ok(())
+    }
+    fn fs_realpath(
+        &mut self,
+        _realm: crate::embedding::RealmId,
+        path: &str,
+    ) -> Result<String, crate::embedding::FsError> {
+        if !self.fs_entries.contains_key(path) {
+            return Err(crate::embedding::FsError::enoent(path));
+        }
+        Ok(path.to_owned())
+    }
+}
+
+fn start_virtual_io(host: VirtualIoHost) -> (wasmtime::Store<VirtualIoHost>, wasmtime::Instance) {
+    let options = node();
+    let engine = testing::engine();
+    let linked = testing::linked(Variant::Script, options);
+    let unit = wasmtime::Module::new(engine, empty_unit(options)).unwrap();
+    let mut store = wasmtime::Store::new(engine, host);
+    crate::configure_gc_heap(&mut store);
+    let mut linker = wasmtime::Linker::<VirtualIoHost>::new(engine);
+    crate::embedding::link_page(&mut linker).unwrap();
+    linker
+        .func_wrap("wasi_snapshot_preview1", "fd_write", |mut caller: wasmtime::Caller<'_, VirtualIoHost>, fd: i32, iovs: i32, count: i32, written: i32| -> wasmtime::Result<i32> {
+            let mem = caller.get_export("memory").and_then(wasmtime::Extern::into_memory).unwrap();
+            let mut total = 0u32;
+            for i in 0..count {
+                let base = (iovs + i * 8) as usize;
+                let data = mem.data(&caller);
+                let ptr = u32::from_le_bytes(data[base..base + 4].try_into().unwrap()) as usize;
+                let len = u32::from_le_bytes(data[base + 4..base + 8].try_into().unwrap()) as usize;
+                let slice = data[ptr..ptr + len].to_vec();
+                if fd == 1 || fd == 2 {
+                    caller.data_mut().stdout.extend_from_slice(&slice);
+                }
+                total += len as u32;
+            }
+            mem.data_mut(&mut caller)[written as usize..written as usize + 4].copy_from_slice(&total.to_le_bytes());
+            Ok(0)
+        })
+        .unwrap();
+    linker
+        .func_wrap("wasi_snapshot_preview1", "proc_exit", |_: wasmtime::Caller<'_, VirtualIoHost>, code: i32| -> wasmtime::Result<()> {
+            wasmtime::bail!("proc_exit({code})")
+        })
+        .unwrap();
+    linker
+        .func_wrap("wasi:io/poll@0.2.1", "poll", |_: wasmtime::Caller<'_, VirtualIoHost>, _: i32, _: i32, _: i32| -> wasmtime::Result<()> {
+            Ok(())
+        })
+        .unwrap();
+    linker
+        .func_wrap("wasi:clocks/monotonic-clock@0.2.1", "subscribe-duration", |_: wasmtime::Caller<'_, VirtualIoHost>, _: i64| -> wasmtime::Result<i32> {
+            wasmtime::bail!("wasi timers unused")
+        })
+        .unwrap();
+    linker
+        .func_wrap("wasi_snapshot_preview1", "clock_time_get", |mut caller: wasmtime::Caller<'_, VirtualIoHost>, _: i32, _: i64, out: i32| -> wasmtime::Result<i32> {
+            let mem = caller.get_export("memory").and_then(wasmtime::Extern::into_memory).unwrap();
+            let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
+            mem.data_mut(&mut caller)[out as usize..out as usize + 8].copy_from_slice(&ns.to_le_bytes());
+            Ok(0)
+        })
+        .unwrap();
+    linker
+        .func_wrap("wasi_snapshot_preview1", "random_get", |mut caller: wasmtime::Caller<'_, VirtualIoHost>, ptr: i32, len: i32| -> wasmtime::Result<i32> {
+            let mem = caller.get_export("memory").and_then(wasmtime::Extern::into_memory).unwrap();
+            for (i, b) in mem.data_mut(&mut caller)[ptr as usize..(ptr + len) as usize].iter_mut().enumerate() {
+                *b = (i as u8).wrapping_mul(31).wrapping_add(7);
+            }
+            Ok(0)
+        })
+        .unwrap();
+    let (runtime, entry) = units::instantiate(&mut store, &linker, &linked.module, &unit).unwrap();
+    crate::web_crypto::enable(&mut store, runtime).unwrap();
+    crate::embedding::enable_shared_memory(&mut store, runtime).unwrap();
+    crate::dynamic::enable(&mut store, runtime, Variant::Script, options).unwrap();
+    let result = entry.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap().call(&mut store, ()).unwrap();
+    assert_eq!(result, 0);
+    (store, runtime)
+}
+
+fn pg_msg(tag: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(5 + payload.len());
+    out.push(tag);
+    out.extend_from_slice(&((4 + payload.len()) as u32).to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// Full PostgreSQL v3 binary wire protocol over `node:net.Socket` + STARTTLS
+/// upgrade via `node:tls.connect({ socket, servername })`: SSLRequest -> 'S' ->
+/// TLS upgrade -> StartupMessage -> AuthenticationOk/ReadyForQuery -> corked
+/// Parse+Bind+Describe+Execute+Sync -> RowDescription+DataRow+CommandComplete
+/// -> Terminate -> EOF!
+#[test]
+fn virtual_tcp_postgres_v3_handshake_and_starttls() {
+    use crate::embedding::{
+        deliver_tcp_connected, deliver_tcp_data, deliver_tcp_eof, deliver_tcp_tls_upgraded,
+    };
+    let main = format!(
+        "import './check.js';\n{}\nfinish('pg v3');",
+        r#"
+        import net from 'node:net';
+        import tls from 'node:tls';
+        import { AsyncLocalStorage } from 'node:async_hooks';
+
+        const als = new AsyncLocalStorage();
+        const result = await als.run('pg-req-1', () => new Promise((resolve, reject) => {
+          const raw = net.connect({ host: 'db.internal', port: 5432, noDelay: true, keepAlive: true });
+          const trace = [];
+          raw.on('error', reject);
+          raw.on('connect', () => {
+            trace.push(['connect', als.getStore(), raw.remoteAddress, raw.remotePort]);
+            // Send PG v3 SSLRequest: len=8, code=80877103 (0x04d2162f).
+            const sslReq = Buffer.alloc(8);
+            sslReq.writeInt32BE(8, 0);
+            sslReq.writeInt32BE(80877103, 4);
+            raw.write(sslReq);
+          });
+          raw.once('data', (chunk) => {
+            trace.push(['ssl-reply', chunk.toString('ascii'), als.getStore()]);
+            same('ssl ack', chunk.toString('ascii'), 'S');
+            const secure = tls.connect({ socket: raw, servername: 'db.internal' });
+            secure.on('error', reject);
+            secure.on('secureConnect', () => {
+              trace.push(['secure', secure.encrypted, secure.authorized, secure.alpnProtocol, als.getStore()]);
+              // Send PG v3 StartupMessage (protocol 3.0 = 196608).
+              const params = Buffer.from('user\0postgres\0database\0space\0\0', 'utf8');
+              const startup = Buffer.alloc(8 + params.length);
+              startup.writeInt32BE(startup.length, 0);
+              startup.writeInt32BE(196608, 4);
+              params.copy(startup, 8);
+              secure.write(startup);
+            });
+
+            let rx = Buffer.alloc(0);
+            let sentQuery = false;
+            const rows = [];
+            let commandTag = null;
+            secure.on('data', (buf) => {
+              rx = Buffer.concat([rx, buf]);
+              while (rx.length >= 5) {
+                const tag = String.fromCharCode(rx[0]);
+                const len = rx.readInt32BE(1);
+                if (rx.length < 1 + len) break;
+                const payload = rx.subarray(5, 1 + len);
+                rx = rx.subarray(1 + len);
+                if (tag === 'Z') {
+                  if (!sentQuery) {
+                    sentQuery = true;
+                    // Coalesce Parse + Bind + Execute + Sync using cork/uncork!
+                    secure.cork();
+                    const pBody = Buffer.from('\0SELECT $1::int AS id, $2::text AS name\0\x00\x00', 'utf8');
+                    const parse = Buffer.alloc(5 + pBody.length);
+                    parse[0] = 0x50; parse.writeInt32BE(4 + pBody.length, 1); pBody.copy(parse, 5);
+                    const bBody = Buffer.from('\0\0\x00\x00\x00\x02\x00\x00\x00\x0242\x00\x00\x00\x09offscript\x00\x00', 'utf8');
+                    const bind = Buffer.alloc(5 + bBody.length);
+                    bind[0] = 0x42; bind.writeInt32BE(4 + bBody.length, 1); bBody.copy(bind, 5);
+                    const exec = Buffer.from([0x45, 0, 0, 0, 9, 0, 0, 0, 0, 0]);
+                    const sync = Buffer.from([0x53, 0, 0, 0, 4]);
+                    secure.write(parse);
+                    secure.write(bind);
+                    secure.write(exec);
+                    secure.write(sync);
+                    secure.uncork();
+                  } else {
+                    // Send Terminate ('X', len=4) and finish!
+                    secure.end(Buffer.from([0x58, 0, 0, 0, 4]));
+                  }
+                } else if (tag === 'D') {
+                  const cols = payload.readInt16BE(0);
+                  let off = 2;
+                  const row = [];
+                  for (let c = 0; c < cols; c++) {
+                    const clen = payload.readInt32BE(off);
+                    off += 4;
+                    row.push(payload.subarray(off, off + clen).toString('utf8'));
+                    off += clen;
+                  }
+                  rows.push(row);
+                } else if (tag === 'C') {
+                  commandTag = payload.subarray(0, payload.length - 1).toString('utf8');
+                }
+              }
+            });
+            secure.on('end', () => {
+              trace.push(['end', als.getStore()]);
+              resolve({ trace, rows, commandTag, bytesRead: secure.bytesRead, bytesWritten: secure.bytesWritten });
+            });
+          });
+        }));
+        same('rows', result.rows, [['42', 'offscript']]);
+        same('commandTag', result.commandTag, 'SELECT 1');
+        same('trace', result.trace, [
+          ['connect', 'pg-req-1', '10.0.0.5', 5432],
+          ['ssl-reply', 'S', 'pg-req-1'],
+          ['secure', true, true, 'postgresql', 'pg-req-1'],
+          ['end', 'pg-req-1'],
+        ]);
+        check('byte counters', result.bytesRead > 0 && result.bytesWritten > 0);
+        "#
+    );
+    let host = VirtualIoHost::new(&[("main.js", &main)]);
+    let (mut store, runtime) = start_virtual_io(host);
+    let mut outcome = match crate::embedding::import_module(&mut store, runtime, "./main.js").unwrap() {
+        ModuleEntry::Evaluated => Some(Ok(())),
+        ModuleEntry::Threw(e) => Some(Err(e)),
+        ModuleEntry::Pending => None,
+    };
+    let drain = runtime.get_typed_func::<(), ()>(&mut store, "func/fs_promise_drain").unwrap();
+    let mut stage = 0u8;
+    let mut active_id = None;
+    let mut steps = 0;
+    while outcome.is_none() {
+        steps += 1;
+        assert!(steps < 20, "PG handshake stalled at stage {stage}");
+        let connects = std::mem::take(&mut store.data_mut().tcp_connects);
+        for (id, req) in connects {
+            assert_eq!(req.host, "db.internal");
+            assert_eq!(req.port, 5432);
+            assert_eq!(req.tls_server_name, None);
+            active_id = Some(id);
+            assert!(deliver_tcp_connected(&mut store, id, Some(("127.0.0.1", 51000)), Some(("10.0.0.5", 5432))).unwrap());
+        }
+        let upgrades = std::mem::take(&mut store.data_mut().tcp_tls_upgrades);
+        for (id, sni) in upgrades {
+            assert_eq!(sni, "db.internal");
+            assert!(deliver_tcp_tls_upgraded(&mut store, id, Some("postgresql")).unwrap());
+        }
+        let writes = std::mem::take(&mut store.data_mut().tcp_writes);
+        for (id, bytes) in writes {
+            if stage == 0 && bytes == [0, 0, 0, 8, 4, 210, 22, 47] {
+                stage = 1;
+                assert!(deliver_tcp_data(&mut store, id, b"S").unwrap());
+            } else if stage == 1 && bytes.len() >= 8 && u32::from_be_bytes(bytes[4..8].try_into().unwrap()) == 196608 {
+                stage = 2;
+                let mut reply = Vec::new();
+                reply.extend(pg_msg(b'R', &0u32.to_be_bytes()));
+                reply.extend(pg_msg(b'S', b"server_version\016.0\0"));
+                reply.extend(pg_msg(b'K', &[0, 0, 0, 1, 0, 0, 0, 2]));
+                reply.extend(pg_msg(b'Z', b"I"));
+                assert!(deliver_tcp_data(&mut store, id, &reply).unwrap());
+            } else if stage == 2 && bytes.first() == Some(&b'P') {
+                // Verify cork() coalesced Parse + Bind + Execute + Sync into ONE write!
+                assert!(bytes.contains(&b'B') && bytes.contains(&b'E') && bytes.ends_with(&[b'S', 0, 0, 0, 4]));
+                stage = 3;
+                let mut reply = Vec::new();
+                reply.extend(pg_msg(b'1', &[]));
+                reply.extend(pg_msg(b'2', &[]));
+                // DataRow: 2 cols: "42" and "offscript"
+                let mut row = Vec::new();
+                row.extend_from_slice(&2i16.to_be_bytes());
+                row.extend_from_slice(&2i32.to_be_bytes());
+                row.extend_from_slice(b"42");
+                row.extend_from_slice(&9i32.to_be_bytes());
+                row.extend_from_slice(b"offscript");
+                reply.extend(pg_msg(b'D', &row));
+                reply.extend(pg_msg(b'C', b"SELECT 1\0"));
+                reply.extend(pg_msg(b'Z', b"I"));
+                assert!(deliver_tcp_data(&mut store, id, &reply).unwrap());
+            } else if stage == 3 && bytes == [b'X', 0, 0, 0, 4] {
+                stage = 4;
+                assert!(deliver_tcp_eof(&mut store, id).unwrap());
+            }
+        }
+        drain.call(&mut store, ()).unwrap();
+        if let Some((_, res)) = crate::embedding::settled_module_entries(&mut store, runtime).unwrap().into_iter().next() {
+            outcome = Some(res);
+        }
+    }
+    let output = String::from_utf8_lossy(&store.data().stdout).into_owned();
+    if let Some(Err(err)) = outcome {
+        panic!("pg v3 failed: {err}\noutput: {output}");
+    }
+    assert!(output.contains("PASS pg v3\n"), "{output}");
+    assert_eq!(stage, 4);
+    assert!(active_id.is_some());
+}
+
+/// Direct TLS, error delivery, socket retirement, DNS lookup, and virtual FS
+/// (sync, callback async, promises, streams + gzip pipeline, path traversal).
+#[test]
+fn virtual_dns_fs_and_tls_lifecycle() {
+    use crate::embedding::{
+        DnsRecord, deliver_tcp_connected, deliver_tcp_data, deliver_tcp_error, retire_tcp_sockets,
+    };
+    let main = format!(
+        "import './check.js';\n{}\nfinish('m4 io');",
+        r#"
+        import tls from 'node:tls';
+        import dns from 'node:dns';
+        import dnsP from 'node:dns/promises';
+        import fs from 'node:fs';
+        import fsp from 'node:fs/promises';
+        import zlib from 'node:zlib';
+        import { pipeline } from 'node:stream/promises';
+
+        // 1. Virtual DNS
+        const one = await dnsP.lookup('api.space');
+        same('dns one', one, { address: '10.1.2.3', family: 4 });
+        const all = await dnsP.lookup('api.space', { all: true });
+        same('dns all', all, [{ address: '10.1.2.3', family: 4 }, { address: 'fd00::1', family: 6 }]);
+        const v6 = await dnsP.lookup('api.space', 6);
+        same('dns v6', v6, { address: 'fd00::1', family: 6 });
+        const cbRes = await new Promise((resolve, reject) => {
+          dns.lookup('api.space', 4, (err, addr, fam) => err ? reject(err) : resolve([addr, fam]));
+        });
+        same('dns cb', cbRes, ['10.1.2.3', 4]);
+
+        // 2. Virtual FS (sync, callback, promises, path normalization & URL paths)
+        fs.mkdirSync('nested/sub', { recursive: true });
+        fs.writeFileSync('nested/sub/hello.txt', 'hello ');
+        fs.appendFileSync('nested/sub/hello.txt', 'world');
+        same('read utf8', fs.readFileSync('/work/nested/sub/hello.txt', 'utf8'), 'hello world');
+        same('read traversal normalized', fs.readFileSync('/work/nested/sub/../../nested/./sub/hello.txt', 'utf8'), 'hello world');
+        same('read file URL', fs.readFileSync(new URL('file:///work/nested/sub/hello.txt'), 'utf8'), 'hello world');
+        same('exists', [fs.existsSync('/work/nested/sub/hello.txt'), fs.existsSync('/work/nope')], [true, false]);
+        const st = fs.statSync('nested/sub/hello.txt');
+        same('stat', [st.isFile(), st.isDirectory(), st.size], [true, false, 11]);
+        same('stat missing no-throw', fs.statSync('/missing', { throwIfNoEntry: false }), undefined);
+        const entries = fs.readdirSync('/work/nested', { withFileTypes: true });
+        same('readdir dirent', entries.map((d) => [d.name, d.isDirectory(), d.isFile()]), [['sub', true, false]]);
+
+        await fsp.copyFile('/work/nested/sub/hello.txt', '/work/nested/sub/copy.txt');
+        let exclCode = null;
+        try { fs.copyFileSync('/work/nested/sub/hello.txt', '/work/nested/sub/copy.txt', fs.constants.COPYFILE_EXCL); }
+        catch (e) { exclCode = e.code; }
+        same('copy excl', exclCode, 'EEXIST');
+        await fsp.rename('/work/nested/sub/copy.txt', '/work/nested/sub/moved.txt');
+        same('realpath', await fsp.realpath('/work/nested/../nested/sub/moved.txt'), '/work/nested/sub/moved.txt');
+        await fsp.unlink('/work/nested/sub/moved.txt');
+        same('unlinked', fs.existsSync('/work/nested/sub/moved.txt'), false);
+
+        // 3. FS streams piped through node:zlib Transform!
+        await pipeline(
+          fs.createReadStream('/work/nested/sub/hello.txt', { highWaterMark: 4 }),
+          zlib.createGzip(),
+          fs.createWriteStream('/work/nested/sub/hello.txt.gz'),
+        );
+        const outChunks = [];
+        await pipeline(
+          fs.createReadStream('/work/nested/sub/hello.txt.gz', { highWaterMark: 8 }),
+          zlib.createGunzip(),
+          async function* (src) {
+            for await (const c of src) outChunks.push(c);
+          },
+        );
+        same('fs+zlib pipeline', Buffer.concat(outChunks).toString('utf8'), 'hello world');
+
+        await fsp.rm('/work/nested', { recursive: true, force: true });
+        same('rm recursive', fs.existsSync('/work/nested'), false);
+
+        // 4. Direct TLS + deliver_tcp_error
+        const tlsData = await new Promise((resolve, reject) => {
+          const s = tls.connect({ host: 'tls.space', port: 443, servername: 'tls.space' });
+          let got = '';
+          s.on('secureConnect', () => s.write('PING'));
+          s.on('data', (c) => { got += c.toString('utf8'); });
+          s.on('error', (err) => resolve({ got, code: err.code }));
+        });
+        same('direct tls + error', tlsData, { got: 'PONG', code: 'ECONNRESET' });
+        "#
+    );
+    let mut host = VirtualIoHost::new(&[("main.js", &main)]);
+    host.fs_entries.insert("/work".to_owned(), VirtualFsEntry { is_dir: true, data: Vec::new() });
+    host.dns_records.insert(
+        "api.space".to_owned(),
+        vec![
+            DnsRecord { address: "10.1.2.3".to_owned(), family: 4 },
+            DnsRecord { address: "fd00::1".to_owned(), family: 6 },
+        ],
+    );
+    let (mut store, runtime) = start_virtual_io(host);
+    let mut outcome = match crate::embedding::import_module(&mut store, runtime, "./main.js").unwrap() {
+        ModuleEntry::Evaluated => Some(Ok(())),
+        ModuleEntry::Threw(e) => Some(Err(e)),
+        ModuleEntry::Pending => None,
+    };
+    let drain = runtime.get_typed_func::<(), ()>(&mut store, "func/fs_promise_drain").unwrap();
+    let mut steps = 0;
+    while outcome.is_none() {
+        steps += 1;
+        assert!(steps < 20, "m4 io stalled");
+        for (id, req) in std::mem::take(&mut store.data_mut().tcp_connects) {
+            assert_eq!(req.host, "tls.space");
+            assert_eq!(req.port, 443);
+            assert_eq!(req.tls_server_name.as_deref(), Some("tls.space"));
+            assert!(deliver_tcp_connected(&mut store, id, None, Some(("10.9.9.9", 443))).unwrap());
+        }
+        for (id, bytes) in std::mem::take(&mut store.data_mut().tcp_writes) {
+            assert_eq!(bytes, b"PING");
+            assert!(deliver_tcp_data(&mut store, id, b"PONG").unwrap());
+            assert!(deliver_tcp_error(&mut store, id, "ECONNRESET", "peer reset").unwrap());
+        }
+        drain.call(&mut store, ()).unwrap();
+        if let Some((_, res)) = crate::embedding::settled_module_entries(&mut store, runtime).unwrap().into_iter().next() {
+            outcome = Some(res);
+        }
+    }
+    // Verify no leaked sockets remain after error & retire is idempotent.
+    assert_eq!(retire_tcp_sockets(&mut store, 0).unwrap(), 0);
+    // Verify host NEVER saw an unnormalized `..` path!
+    assert!(store.data().fs_paths_seen.iter().all(|p| !p.contains("..")));
+    let output = String::from_utf8_lossy(&store.data().stdout).into_owned();
+    if let Some(Err(err)) = outcome {
+        panic!("m4 io failed: {err}\noutput: {output}");
+    }
+    assert!(output.contains("PASS m4 io\n"), "{output}");
 }

@@ -4297,3 +4297,612 @@ declare module "https" {
   export * from "node:https";
   export { default } from "node:https";
 }
+
+
+// ============================================================================
+// Milestone 4 — Virtual Host I/O Modules:
+// node:net, node:tls, node:dns, node:dns/promises, node:fs, node:fs/promises
+// ============================================================================
+
+declare module "node:net" {
+  import { Duplex, DuplexOptions } from "node:stream";
+  import { EventEmitter } from "node:events";
+
+  export type IPVersion = "ipv4" | "ipv6";
+
+  export interface AddressInfo {
+    address: string;
+    family: string;
+    port: number;
+  }
+
+  export interface SocketConstructorOpts extends DuplexOptions {
+    fd?: number | undefined;
+    allowHalfOpen?: boolean | undefined;
+    readable?: boolean | undefined;
+    writable?: boolean | undefined;
+    signal?: NodeJS.AbortSignalLike | undefined;
+  }
+
+  export interface TcpSocketConnectOpts {
+    port: number;
+    host?: string | undefined;
+    localAddress?: string | undefined;
+    localPort?: number | undefined;
+    family?: number | undefined;
+    hints?: number | undefined;
+    noDelay?: boolean | undefined;
+    keepAlive?: boolean | undefined;
+    keepAliveInitialDelay?: number | undefined;
+    timeout?: number | undefined;
+    signal?: NodeJS.AbortSignalLike | undefined;
+  }
+
+  export interface IpcSocketConnectOpts {
+    path: string;
+  }
+
+  export type SocketConnectOpts = TcpSocketConnectOpts | IpcSocketConnectOpts;
+  export type NetConnectOpts = (TcpSocketConnectOpts & SocketConstructorOpts) | (IpcSocketConnectOpts & SocketConstructorOpts);
+
+  export class Socket extends Duplex {
+    constructor(options?: SocketConstructorOpts);
+    readonly connecting: boolean;
+    readonly pending: boolean;
+    readonly readyState: "opening" | "open" | "readOnly" | "writeOnly" | "closed";
+    readonly bytesRead: number;
+    readonly bytesWritten: number;
+    readonly bufferSize: number;
+    readonly remoteAddress: string | undefined;
+    readonly remotePort: number | undefined;
+    readonly remoteFamily: string | undefined;
+    readonly localAddress: string | undefined;
+    readonly localPort: number | undefined;
+    readonly timeout: number | undefined;
+    readonly autoSelectFamilyAttemptedAddresses: string[];
+    address(): AddressInfo | {};
+    connect(options: SocketConnectOpts, connectionListener?: () => void): this;
+    connect(port: number, host: string, connectionListener?: () => void): this;
+    connect(port: number, connectionListener?: () => void): this;
+    connect(path: string, connectionListener?: () => void): this;
+    setNoDelay(noDelay?: boolean): this;
+    setKeepAlive(enable?: boolean, initialDelay?: number): this;
+    setTimeout(timeout: number, callback?: () => void): this;
+    ref(): this;
+    unref(): this;
+    resetAndDestroy(): this;
+    destroySoon(): this;
+  }
+
+  export { Socket as Stream };
+
+  export interface ServerOpts {
+    allowHalfOpen?: boolean | undefined;
+    pauseOnConnect?: boolean | undefined;
+    noDelay?: boolean | undefined;
+    keepAlive?: boolean | undefined;
+    keepAliveInitialDelay?: number | undefined;
+  }
+
+  export class Server extends EventEmitter {
+    constructor(connectionListener?: (socket: Socket) => void);
+    constructor(options?: ServerOpts, connectionListener?: (socket: Socket) => void);
+    listening: boolean;
+    maxConnections: number | undefined;
+    listen(port?: number, hostname?: string, backlog?: number, listeningListener?: () => void): this;
+    listen(port?: number, hostname?: string, listeningListener?: () => void): this;
+    listen(port?: number, listeningListener?: () => void): this;
+    listen(options: { port?: number | undefined; host?: string | undefined; path?: string | undefined }, listeningListener?: () => void): this;
+    address(): AddressInfo | string | null;
+    close(callback?: (err?: Error) => void): this;
+    getConnections(cb: (error: Error | null, count: number) => void): void;
+    ref(): this;
+    unref(): this;
+  }
+
+  export interface SocketAddressInitOptions {
+    address?: string | undefined;
+    family?: IPVersion | undefined;
+    port?: number | undefined;
+    flowlabel?: number | undefined;
+  }
+
+  export class SocketAddress {
+    constructor(options?: SocketAddressInitOptions);
+    readonly address: string;
+    readonly family: IPVersion;
+    readonly port: number;
+    readonly flowlabel: number;
+  }
+
+  export class BlockList {
+    constructor();
+    addAddress(address: string | SocketAddress, type?: IPVersion): void;
+    check(address: string | SocketAddress, type?: IPVersion): boolean;
+    readonly rules: string[];
+  }
+
+  export function connect(options: NetConnectOpts, connectionListener?: () => void): Socket;
+  export function connect(port: number, host?: string, connectionListener?: () => void): Socket;
+  export function connect(path: string, connectionListener?: () => void): Socket;
+  export const createConnection: typeof connect;
+  export function createServer(connectionListener?: (socket: Socket) => void): Server;
+  export function createServer(options?: ServerOpts, connectionListener?: (socket: Socket) => void): Server;
+  export function isIP(input: string): 0 | 4 | 6;
+  export function isIPv4(input: string): boolean;
+  export function isIPv6(input: string): boolean;
+  export function getDefaultAutoSelectFamily(): boolean;
+  export function setDefaultAutoSelectFamily(value: boolean): void;
+  export function getDefaultAutoSelectFamilyAttemptTimeout(): number;
+  export function setDefaultAutoSelectFamilyAttemptTimeout(value: number): void;
+
+  const net: Omit<typeof import("node:net"), "default">;
+  export default net;
+}
+
+declare module "net" {
+  export * from "node:net";
+  export { default } from "node:net";
+}
+
+declare module "node:tls" {
+  import { Socket } from "node:net";
+  import { EventEmitter } from "node:events";
+
+  export interface SecureContextOptions {
+    ca?: string | Buffer | Array<string | Buffer> | undefined;
+    cert?: string | Buffer | Array<string | Buffer> | undefined;
+    key?: string | Buffer | Array<string | Buffer> | undefined;
+    passphrase?: string | undefined;
+    ciphers?: string | undefined;
+    minVersion?: string | undefined;
+    maxVersion?: string | undefined;
+    ALPNProtocols?: string[] | Uint8Array | undefined;
+  }
+
+  export interface ConnectionOptions extends SecureContextOptions {
+    host?: string | undefined;
+    port?: number | undefined;
+    socket?: Socket | undefined;
+    servername?: string | undefined;
+    rejectUnauthorized?: boolean | undefined;
+    timeout?: number | undefined;
+    signal?: NodeJS.AbortSignalLike | undefined;
+  }
+
+  export interface CipherNameAndProtocol {
+    name: string;
+    standardName: string;
+    version: string;
+  }
+
+  export class SecureContext {
+    constructor(options?: SecureContextOptions);
+    readonly options: SecureContextOptions;
+  }
+
+  export class TLSSocket extends Socket {
+    constructor(socket: Socket | null, options?: ConnectionOptions);
+    readonly encrypted: true;
+    authorized: boolean;
+    authorizationError: Error | null;
+    alpnProtocol: string | false;
+    servername: string | null;
+    getProtocol(): string | null;
+    getCipher(): CipherNameAndProtocol;
+    getPeerCertificate(detailed?: boolean): Record<string, unknown>;
+    getCertificate(): Record<string, unknown>;
+    getSession(): Buffer | undefined;
+    isSessionReused(): boolean;
+    setServername(name: string): void;
+    setMaxSendFragment(size: number): boolean;
+    renegotiate(options: Record<string, unknown>, callback: (err: Error | null) => void): boolean;
+    getEphemeralKeyInfo(): Record<string, unknown>;
+  }
+
+  export class Server extends EventEmitter {
+    constructor(secureConnectionListener?: (socket: TLSSocket) => void);
+    constructor(options: SecureContextOptions, secureConnectionListener?: (socket: TLSSocket) => void);
+    listening: boolean;
+    listen(port?: number, hostname?: string, listeningListener?: () => void): this;
+    close(callback?: (err?: Error) => void): this;
+    address(): { address: string; family: string; port: number } | string | null;
+  }
+
+  export const DEFAULT_ECDH_CURVE: string;
+  export const DEFAULT_MAX_VERSION: string;
+  export const DEFAULT_MIN_VERSION: string;
+  export const DEFAULT_CIPHERS: string;
+  export const rootCertificates: readonly string[];
+  export function createSecureContext(options?: SecureContextOptions): SecureContext;
+  export function getCiphers(): string[];
+  export function checkServerIdentity(hostname: string, cert: Record<string, unknown>): Error | undefined;
+  export function connect(options: ConnectionOptions, secureConnectListener?: () => void): TLSSocket;
+  export function connect(port: number, host?: string, options?: ConnectionOptions, secureConnectListener?: () => void): TLSSocket;
+  export function connect(port: number, options?: ConnectionOptions, secureConnectListener?: () => void): TLSSocket;
+  export function createServer(secureConnectionListener?: (socket: TLSSocket) => void): Server;
+  export function createServer(options: SecureContextOptions, secureConnectionListener?: (socket: TLSSocket) => void): Server;
+
+  const tls: Omit<typeof import("node:tls"), "default">;
+  export default tls;
+}
+
+declare module "tls" {
+  export * from "node:tls";
+  export { default } from "node:tls";
+}
+
+declare module "node:dns" {
+  export interface LookupAddress {
+    address: string;
+    family: number;
+  }
+
+  export interface LookupOptions {
+    family?: number | "IPv4" | "IPv6" | undefined;
+    hints?: number | undefined;
+    all?: boolean | undefined;
+    verbatim?: boolean | undefined;
+    order?: "ipv4first" | "ipv6first" | "verbatim" | undefined;
+  }
+
+  export interface LookupOneOptions extends LookupOptions {
+    all?: false | undefined;
+  }
+
+  export interface LookupAllOptions extends LookupOptions {
+    all: true;
+  }
+
+  export const ADDRCONFIG: number;
+  export const V4MAPPED: number;
+  export const ALL: number;
+
+  export const NODATA: string;
+  export const FORMERR: string;
+  export const SERVFAIL: string;
+  export const NOTFOUND: string;
+  export const NOTIMP: string;
+  export const REFUSED: string;
+  export const BADQUERY: string;
+  export const BADNAME: string;
+  export const BADFAMILY: string;
+  export const BADRESP: string;
+  export const CONNREFUSED: string;
+  export const TIMEOUT: string;
+  export const EOF: string;
+  export const FILE: string;
+  export const NOMEM: string;
+  export const DESTRUCTION: string;
+  export const BADSTR: string;
+  export const BADFLAGS: string;
+  export const NONAME: string;
+  export const BADHINTS: string;
+  export const NOTINITIALIZED: string;
+  export const LOADIPHLPAPI: string;
+  export const ADDRGETNETWORKPARAMS: string;
+  export const CANCELLED: string;
+
+  export function lookup(
+    hostname: string,
+    callback: (err: NodeJS.ErrnoException | null, address: string, family: number) => void,
+  ): void;
+  export function lookup(
+    hostname: string,
+    family: number,
+    callback: (err: NodeJS.ErrnoException | null, address: string, family: number) => void,
+  ): void;
+  export function lookup(
+    hostname: string,
+    options: LookupOneOptions,
+    callback: (err: NodeJS.ErrnoException | null, address: string, family: number) => void,
+  ): void;
+  export function lookup(
+    hostname: string,
+    options: LookupAllOptions,
+    callback: (err: NodeJS.ErrnoException | null, addresses: LookupAddress[]) => void,
+  ): void;
+  export function lookup(
+    hostname: string,
+    options: LookupOptions,
+    callback: (err: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void,
+  ): void;
+
+  export function resolve(
+    hostname: string,
+    callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void,
+  ): void;
+  export function resolve(
+    hostname: string,
+    rrtype: string,
+    callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void,
+  ): void;
+  export function resolve4(
+    hostname: string,
+    callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void,
+  ): void;
+  export function resolve6(
+    hostname: string,
+    callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void,
+  ): void;
+
+  export class Resolver {
+    constructor();
+    getServers(): string[];
+    setServers(servers: readonly string[]): void;
+    resolve(hostname: string, rrtype: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void;
+    resolve4(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void;
+    resolve6(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void;
+    cancel(): void;
+  }
+
+  export function getServers(): string[];
+  export function setServers(servers: readonly string[]): void;
+  export function getDefaultResultOrder(): "ipv4first" | "ipv6first" | "verbatim";
+  export function setDefaultResultOrder(order: "ipv4first" | "ipv6first" | "verbatim"): void;
+
+  export const promises: typeof import("node:dns/promises");
+
+  const dns: Omit<typeof import("node:dns"), "default">;
+  export default dns;
+}
+
+declare module "dns" {
+  export * from "node:dns";
+  export { default } from "node:dns";
+}
+
+declare module "node:dns/promises" {
+  import { LookupAddress, LookupAllOptions, LookupOneOptions, LookupOptions } from "node:dns";
+
+  export function lookup(hostname: string, options?: number | LookupOneOptions): Promise<LookupAddress>;
+  export function lookup(hostname: string, options: LookupAllOptions): Promise<LookupAddress[]>;
+  export function lookup(hostname: string, options?: number | LookupOptions): Promise<LookupAddress | LookupAddress[]>;
+  export function resolve(hostname: string, rrtype?: string): Promise<string[]>;
+  export function resolve4(hostname: string): Promise<string[]>;
+  export function resolve6(hostname: string): Promise<string[]>;
+
+  export class Resolver {
+    constructor();
+    getServers(): string[];
+    setServers(servers: readonly string[]): void;
+    resolve(hostname: string, rrtype?: string): Promise<string[]>;
+    resolve4(hostname: string): Promise<string[]>;
+    resolve6(hostname: string): Promise<string[]>;
+    cancel(): void;
+  }
+
+  export function getServers(): string[];
+  export function setServers(servers: readonly string[]): void;
+  export function getDefaultResultOrder(): "ipv4first" | "ipv6first" | "verbatim";
+  export function setDefaultResultOrder(order: "ipv4first" | "ipv6first" | "verbatim"): void;
+
+  const dnsPromises: Omit<typeof import("node:dns/promises"), "default">;
+  export default dnsPromises;
+}
+
+declare module "dns/promises" {
+  export * from "node:dns/promises";
+  export { default } from "node:dns/promises";
+}
+
+declare module "node:fs" {
+  import { Readable, Writable } from "node:stream";
+  import { URL } from "node:url";
+
+  export type PathLike = string | Buffer | URL;
+  export type NoParamCallback = (err: NodeJS.ErrnoException | null) => void;
+
+  export interface Stats {
+    dev: number;
+    ino: number;
+    mode: number;
+    nlink: number;
+    uid: number;
+    gid: number;
+    rdev: number;
+    size: number;
+    blksize: number;
+    blocks: number;
+    atimeMs: number;
+    mtimeMs: number;
+    ctimeMs: number;
+    birthtimeMs: number;
+    atime: Date;
+    mtime: Date;
+    ctime: Date;
+    birthtime: Date;
+    isFile(): boolean;
+    isDirectory(): boolean;
+    isSymbolicLink(): boolean;
+    isBlockDevice(): boolean;
+    isCharacterDevice(): boolean;
+    isFIFO(): boolean;
+    isSocket(): boolean;
+  }
+
+  export interface Dirent<Name = string> {
+    readonly name: Name;
+    readonly parentPath: string;
+    readonly path: string;
+    isFile(): boolean;
+    isDirectory(): boolean;
+    isSymbolicLink(): boolean;
+    isBlockDevice(): boolean;
+    isCharacterDevice(): boolean;
+    isFIFO(): boolean;
+    isSocket(): boolean;
+  }
+
+  export interface MakeDirectoryOptions {
+    recursive?: boolean | undefined;
+    mode?: number | string | undefined;
+  }
+
+  export interface RmOptions {
+    force?: boolean | undefined;
+    recursive?: boolean | undefined;
+    maxRetries?: number | undefined;
+    retryDelay?: number | undefined;
+  }
+
+  export interface StatSyncOptions {
+    bigint?: boolean | undefined;
+    throwIfNoEntry?: boolean | undefined;
+  }
+
+  export interface WriteFileOptions {
+    encoding?: BufferEncoding | null | undefined;
+    mode?: number | string | undefined;
+    flag?: string | undefined;
+    signal?: NodeJS.AbortSignalLike | undefined;
+  }
+
+  export interface ReadStreamOptions {
+    flags?: string | undefined;
+    encoding?: BufferEncoding | undefined;
+    start?: number | undefined;
+    end?: number | undefined;
+    highWaterMark?: number | undefined;
+    autoDestroy?: boolean | undefined;
+    emitClose?: boolean | undefined;
+    signal?: NodeJS.AbortSignalLike | undefined;
+  }
+
+  export interface WriteStreamOptions {
+    flags?: string | undefined;
+    encoding?: BufferEncoding | undefined;
+    highWaterMark?: number | undefined;
+    autoDestroy?: boolean | undefined;
+    emitClose?: boolean | undefined;
+    signal?: NodeJS.AbortSignalLike | undefined;
+  }
+
+  export class ReadStream extends Readable {
+    readonly path: string;
+    readonly bytesRead: number;
+    readonly pending: boolean;
+  }
+
+  export class WriteStream extends Writable {
+    readonly path: string;
+    readonly bytesWritten: number;
+    readonly pending: boolean;
+  }
+
+  export const constants: {
+    readonly F_OK: number;
+    readonly R_OK: number;
+    readonly W_OK: number;
+    readonly X_OK: number;
+    readonly COPYFILE_EXCL: number;
+    readonly COPYFILE_FICLONE: number;
+    readonly COPYFILE_FICLONE_FORCE: number;
+    readonly O_RDONLY: number;
+    readonly O_WRONLY: number;
+    readonly O_RDWR: number;
+    readonly O_CREAT: number;
+    readonly O_EXCL: number;
+    readonly O_TRUNC: number;
+    readonly O_APPEND: number;
+    readonly S_IFMT: number;
+    readonly S_IFREG: number;
+    readonly S_IFDIR: number;
+    readonly S_IFLNK: number;
+  };
+
+  export function readFileSync(path: PathLike, options?: { encoding?: null | undefined; flag?: string | undefined } | null): Buffer;
+  export function readFileSync(path: PathLike, options: { encoding: BufferEncoding; flag?: string | undefined } | BufferEncoding): string;
+  export function readFileSync(path: PathLike, options?: { encoding?: BufferEncoding | null | undefined; flag?: string | undefined } | BufferEncoding | null): string | Buffer;
+
+  export function writeFileSync(path: PathLike, data: string | ArrayBufferView, options?: WriteFileOptions | BufferEncoding | null): void;
+  export function appendFileSync(path: PathLike, data: string | ArrayBufferView, options?: WriteFileOptions | BufferEncoding | null): void;
+  export function mkdirSync(path: PathLike, options?: MakeDirectoryOptions | number | string | null): string | undefined;
+  export function readdirSync(path: PathLike, options?: { encoding?: BufferEncoding | null | undefined; withFileTypes?: false | undefined; recursive?: boolean | undefined } | BufferEncoding | null): string[];
+  export function readdirSync(path: PathLike, options: { encoding?: BufferEncoding | null | undefined; withFileTypes: true; recursive?: boolean | undefined }): Dirent[];
+  export function statSync(path: PathLike, options?: { throwIfNoEntry?: true | undefined }): Stats;
+  export function statSync(path: PathLike, options: { throwIfNoEntry: false }): Stats | undefined;
+  export function statSync(path: PathLike, options?: StatSyncOptions): Stats | undefined;
+  export function lstatSync(path: PathLike, options?: { throwIfNoEntry?: true | undefined }): Stats;
+  export function lstatSync(path: PathLike, options: { throwIfNoEntry: false }): Stats | undefined;
+  export function lstatSync(path: PathLike, options?: StatSyncOptions): Stats | undefined;
+  export function existsSync(path: PathLike): boolean;
+  export function accessSync(path: PathLike, mode?: number): void;
+  export function unlinkSync(path: PathLike): void;
+  export function rmSync(path: PathLike, options?: RmOptions): void;
+  export function rmdirSync(path: PathLike, options?: { recursive?: boolean | undefined }): void;
+  export function renameSync(oldPath: PathLike, newPath: PathLike): void;
+  export function copyFileSync(src: PathLike, dest: PathLike, mode?: number): void;
+  export function realpathSync(path: PathLike, options?: { encoding?: BufferEncoding | null | undefined } | BufferEncoding | null): string;
+
+  export function readFile(path: PathLike, callback: (err: NodeJS.ErrnoException | null, data: Buffer) => void): void;
+  export function readFile(path: PathLike, options: { encoding: BufferEncoding; flag?: string | undefined } | BufferEncoding, callback: (err: NodeJS.ErrnoException | null, data: string) => void): void;
+  export function readFile(path: PathLike, options: { encoding?: BufferEncoding | null | undefined; flag?: string | undefined } | BufferEncoding | null | undefined, callback: (err: NodeJS.ErrnoException | null, data: string | Buffer) => void): void;
+  export function writeFile(path: PathLike, data: string | ArrayBufferView, callback: NoParamCallback): void;
+  export function writeFile(path: PathLike, data: string | ArrayBufferView, options: WriteFileOptions | BufferEncoding | null | undefined, callback: NoParamCallback): void;
+  export function appendFile(path: PathLike, data: string | ArrayBufferView, callback: NoParamCallback): void;
+  export function appendFile(path: PathLike, data: string | ArrayBufferView, options: WriteFileOptions | BufferEncoding | null | undefined, callback: NoParamCallback): void;
+  export function mkdir(path: PathLike, callback: (err: NodeJS.ErrnoException | null, path?: string) => void): void;
+  export function mkdir(path: PathLike, options: MakeDirectoryOptions | number | string | null | undefined, callback: (err: NodeJS.ErrnoException | null, path?: string) => void): void;
+  export function readdir(path: PathLike, callback: (err: NodeJS.ErrnoException | null, files: string[]) => void): void;
+  export function readdir(path: PathLike, options: { withFileTypes: true; recursive?: boolean | undefined }, callback: (err: NodeJS.ErrnoException | null, files: Dirent[]) => void): void;
+  export function readdir(path: PathLike, options: { encoding?: BufferEncoding | null | undefined; withFileTypes?: boolean | undefined; recursive?: boolean | undefined } | BufferEncoding | null | undefined, callback: (err: NodeJS.ErrnoException | null, files: string[] | Dirent[]) => void): void;
+  export function stat(path: PathLike, callback: (err: NodeJS.ErrnoException | null, stats: Stats) => void): void;
+  export function lstat(path: PathLike, callback: (err: NodeJS.ErrnoException | null, stats: Stats) => void): void;
+  export function exists(path: PathLike, callback: (exists: boolean) => void): void;
+  export function access(path: PathLike, callback: NoParamCallback): void;
+  export function access(path: PathLike, mode: number | undefined, callback: NoParamCallback): void;
+  export function unlink(path: PathLike, callback: NoParamCallback): void;
+  export function rm(path: PathLike, callback: NoParamCallback): void;
+  export function rm(path: PathLike, options: RmOptions, callback: NoParamCallback): void;
+  export function rmdir(path: PathLike, callback: NoParamCallback): void;
+  export function rmdir(path: PathLike, options: { recursive?: boolean | undefined }, callback: NoParamCallback): void;
+  export function rename(oldPath: PathLike, newPath: PathLike, callback: NoParamCallback): void;
+  export function copyFile(src: PathLike, dest: PathLike, callback: NoParamCallback): void;
+  export function copyFile(src: PathLike, dest: PathLike, mode: number, callback: NoParamCallback): void;
+  export function realpath(path: PathLike, callback: (err: NodeJS.ErrnoException | null, resolvedPath: string) => void): void;
+  export function realpath(path: PathLike, options: { encoding?: BufferEncoding | null | undefined } | BufferEncoding | null | undefined, callback: (err: NodeJS.ErrnoException | null, resolvedPath: string) => void): void;
+  export function createReadStream(path: PathLike, options?: BufferEncoding | ReadStreamOptions): ReadStream;
+  export function createWriteStream(path: PathLike, options?: BufferEncoding | WriteStreamOptions): WriteStream;
+
+  export const promises: typeof import("node:fs/promises");
+
+  const fs: Omit<typeof import("node:fs"), "default">;
+  export default fs;
+}
+
+declare module "fs" {
+  export * from "node:fs";
+  export { default } from "node:fs";
+}
+
+declare module "node:fs/promises" {
+  import { Dirent, MakeDirectoryOptions, PathLike, RmOptions, Stats, WriteFileOptions, constants as fsConstants } from "node:fs";
+
+  export const constants: typeof fsConstants;
+  export function readFile(path: PathLike, options?: { encoding?: null | undefined; flag?: string | undefined } | null): Promise<Buffer>;
+  export function readFile(path: PathLike, options: { encoding: BufferEncoding; flag?: string | undefined } | BufferEncoding): Promise<string>;
+  export function readFile(path: PathLike, options?: { encoding?: BufferEncoding | null | undefined; flag?: string | undefined } | BufferEncoding | null): Promise<string | Buffer>;
+  export function writeFile(path: PathLike, data: string | ArrayBufferView, options?: WriteFileOptions | BufferEncoding | null): Promise<void>;
+  export function appendFile(path: PathLike, data: string | ArrayBufferView, options?: WriteFileOptions | BufferEncoding | null): Promise<void>;
+  export function mkdir(path: PathLike, options?: MakeDirectoryOptions | number | string | null): Promise<string | undefined>;
+  export function readdir(path: PathLike, options?: { encoding?: BufferEncoding | null | undefined; withFileTypes?: false | undefined; recursive?: boolean | undefined } | BufferEncoding | null): Promise<string[]>;
+  export function readdir(path: PathLike, options: { encoding?: BufferEncoding | null | undefined; withFileTypes: true; recursive?: boolean | undefined }): Promise<Dirent[]>;
+  export function stat(path: PathLike): Promise<Stats>;
+  export function lstat(path: PathLike): Promise<Stats>;
+  export function access(path: PathLike, mode?: number): Promise<void>;
+  export function unlink(path: PathLike): Promise<void>;
+  export function rm(path: PathLike, options?: RmOptions): Promise<void>;
+  export function rmdir(path: PathLike, options?: { recursive?: boolean | undefined }): Promise<void>;
+  export function rename(oldPath: PathLike, newPath: PathLike): Promise<void>;
+  export function copyFile(src: PathLike, dest: PathLike, mode?: number): Promise<void>;
+  export function realpath(path: PathLike, options?: { encoding?: BufferEncoding | null | undefined } | BufferEncoding | null): Promise<string>;
+
+  const fsPromises: Omit<typeof import("node:fs/promises"), "default">;
+  export default fsPromises;
+}
+
+declare module "fs/promises" {
+  export * from "node:fs/promises";
+  export { default } from "node:fs/promises";
+}

@@ -418,11 +418,14 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         ("node_zlib_close", vec![T::Anyref], "local.get $a0 call $fs_node_zlib_close"),
         ("node_zlib_crc32", vec![T::I32, T::Anyref], "local.get $a0 local.get $a1 call $fs_node_zlib_crc32"),
         ("node_crypto_bind", vec![T::Anyref], "local.get $a0 call $fs_node_crypto_bind"),
-        (
-            "node_crypto_call",
+        ("node_crypto_call",
             vec![T::I32, T::Anyref, T::Anyref, T::Anyref, T::Anyref],
             "local.get $a0 local.get $a1 local.get $a2 local.get $a3 local.get $a4 call $fs_node_crypto_call",
         ),
+        ("node_io_bind", vec![T::Anyref], "local.get $a0 call $fs_node_io_bind"),
+        ("node_tcp_start", vec![T::Anyref, T::Anyref], "local.get $a0 local.get $a1 call $fs_node_tcp_start"),
+        ("node_tcp_ctl", vec![T::I32, T::Anyref, T::Anyref], "local.get $a0 local.get $a1 local.get $a2 call $fs_node_tcp_ctl"),
+        ("node_fs_call", vec![T::I32, T::Anyref, T::Anyref], "local.get $a0 local.get $a1 local.get $a2 call $fs_node_fs_call"),
         // KeyObject.from: a CryptoKey's secret bytes (a1 = byte length) or
         // its SPKI (a1 = 1) / PKCS #8 (a1 = 2) DER, through the Web Crypto
         // export operations, whose host still enforces extractability.
