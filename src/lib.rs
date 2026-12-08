@@ -634,6 +634,12 @@ pub(crate) fn checked_javascript_with_node_compat_and_hints(
                         include_str!("script.d.ts"),
                         include_str!("http/host.d.ts")
                     )
+                } else if node_compat {
+                    format!(
+                        "{}\n{}",
+                        include_str!("script.d.ts"),
+                        crate::node_compat::NODE_WEB_GLOBALS_DTS,
+                    )
                 } else {
                     include_str!("script.d.ts").to_owned()
                 };

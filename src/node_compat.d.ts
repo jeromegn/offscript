@@ -538,6 +538,185 @@ declare class WebSocket {
   removeEventListener(type: string, listener: (event: unknown) => void): void;
 }
 
+declare function setInterval<TArgs extends unknown[]>(
+  callback: (...args: TArgs) => void,
+  delay?: number,
+  ...args: TArgs
+): NodeJS.Timeout;
+declare function clearInterval(id: NodeJS.Timeout | number | undefined): void;
+declare function queueMicrotask(callback: () => void): void;
+declare function structuredClone<T>(value: T, options?: { transfer?: unknown[] }): T;
+declare function atob(data: string): string;
+declare function btoa(data: string): string;
+
+declare class Event {
+  constructor(type: string, eventInitDict?: { bubbles?: boolean; cancelable?: boolean; composed?: boolean });
+  readonly type: string;
+  readonly target: EventTarget | null;
+  readonly currentTarget: EventTarget | null;
+  readonly bubbles: boolean;
+  readonly cancelable: boolean;
+  readonly composed: boolean;
+  readonly defaultPrevented: boolean;
+  readonly timeStamp: number;
+  preventDefault(): void;
+  stopPropagation(): void;
+  stopImmediatePropagation(): void;
+}
+
+declare class CustomEvent<T = unknown> extends Event {
+  constructor(type: string, eventInitDict?: { bubbles?: boolean; cancelable?: boolean; composed?: boolean; detail?: T });
+  readonly detail: T;
+}
+
+declare class EventTarget {
+  addEventListener(
+    type: string,
+    listener: ((event: Event) => void) | { handleEvent(event: Event): void } | null,
+    options?: boolean | { capture?: boolean; once?: boolean; passive?: boolean; signal?: unknown },
+  ): void;
+  removeEventListener(
+    type: string,
+    listener: ((event: Event) => void) | { handleEvent(event: Event): void } | null,
+    options?: boolean | { capture?: boolean },
+  ): void;
+  dispatchEvent(event: Event): boolean;
+}
+
+declare class Blob {
+  constructor(
+    blobParts?: ReadonlyArray<string | ArrayBufferLike | ArrayBufferView | Blob>,
+    options?: { type?: string; endings?: "transparent" | "native" },
+  );
+  readonly size: number;
+  readonly type: string;
+  arrayBuffer(): Promise<ArrayBuffer>;
+  bytes(): Promise<Uint8Array<ArrayBuffer>>;
+  text(): Promise<string>;
+  slice(start?: number, end?: number, contentType?: string): Blob;
+  stream(): unknown;
+}
+
+declare class File extends Blob {
+  constructor(
+    fileBits: ReadonlyArray<string | ArrayBufferLike | ArrayBufferView | Blob>,
+    fileName: string,
+    options?: { type?: string; endings?: "transparent" | "native"; lastModified?: number },
+  );
+  readonly name: string;
+  readonly lastModified: number;
+}
+
+declare class FormData implements Iterable<[string, string | File]> {
+  append(name: string, value: string | Blob, fileName?: string): void;
+  delete(name: string): void;
+  get(name: string): string | File | null;
+  getAll(name: string): Array<string | File>;
+  has(name: string): boolean;
+  set(name: string, value: string | Blob, fileName?: string): void;
+  forEach(callback: (value: string | File, key: string, parent: FormData) => void, thisArg?: unknown): void;
+  entries(): IterableIterator<[string, string | File]>;
+  keys(): IterableIterator<string>;
+  values(): IterableIterator<string | File>;
+  [Symbol.iterator](): IterableIterator<[string, string | File]>;
+}
+
+declare class WritableStream<W = unknown> {
+  constructor(
+    underlyingSink?: {
+      start?: (controller: { error(e?: unknown): void; readonly signal: unknown }) => void | Promise<void>;
+      write?: (chunk: W, controller: { error(e?: unknown): void; readonly signal: unknown }) => void | Promise<void>;
+      close?: () => void | Promise<void>;
+      abort?: (reason?: unknown) => void | Promise<void>;
+    },
+    strategy?: { highWaterMark?: number; size?: (chunk: W) => number },
+  );
+  readonly locked: boolean;
+  abort(reason?: unknown): Promise<void>;
+  close(): Promise<void>;
+  getWriter(): {
+    readonly closed: Promise<void>;
+    readonly desiredSize: number | null;
+    readonly ready: Promise<void>;
+    abort(reason?: unknown): Promise<void>;
+    close(): Promise<void>;
+    releaseLock(): void;
+    write(chunk?: W): Promise<void>;
+  };
+}
+
+declare class TransformStream<I = unknown, O = unknown> {
+  constructor(
+    transformer?: {
+      start?: (controller: { enqueue(chunk?: O): void; error(reason?: unknown): void; terminate(): void; readonly desiredSize: number | null }) => void | Promise<void>;
+      transform?: (chunk: I, controller: { enqueue(chunk?: O): void; error(reason?: unknown): void; terminate(): void; readonly desiredSize: number | null }) => void | Promise<void>;
+      flush?: (controller: { enqueue(chunk?: O): void; error(reason?: unknown): void; terminate(): void; readonly desiredSize: number | null }) => void | Promise<void>;
+    },
+    writableStrategy?: { highWaterMark?: number; size?: (chunk: I) => number },
+    readableStrategy?: { highWaterMark?: number; size?: (chunk: O) => number },
+  );
+  readonly readable: unknown;
+  readonly writable: WritableStream<I>;
+}
+
+declare class MessagePort extends EventTarget {
+  onmessage: ((event: { data: unknown }) => void) | null;
+  onmessageerror: ((event: Event) => void) | null;
+  postMessage(message: unknown, transfer?: unknown[]): void;
+  start(): void;
+  close(): void;
+}
+
+declare class MessageChannel {
+  readonly port1: MessagePort;
+  readonly port2: MessagePort;
+}
+
+declare class BroadcastChannel extends EventTarget {
+  constructor(name: string);
+  readonly name: string;
+  onmessage: ((event: { data: unknown }) => void) | null;
+  onmessageerror: ((event: Event) => void) | null;
+  postMessage(message: unknown): void;
+  close(): void;
+}
+
+declare const performance: {
+  readonly timeOrigin: number;
+  now(): number;
+  mark(name: string, options?: { detail?: unknown; startTime?: number }): unknown;
+  measure(
+    name: string,
+    startOrOptions?: string | { detail?: unknown; start?: string | number; duration?: number; end?: string | number },
+    endMark?: string,
+  ): unknown;
+  clearMarks(name?: string): void;
+  clearMeasures(name?: string): void;
+  getEntries(): unknown[];
+  getEntriesByName(name: string, type?: string): unknown[];
+  getEntriesByType(type: string): unknown[];
+  toJSON(): Record<string, unknown>;
+};
+
+declare const crypto: {
+  getRandomValues<T extends ArrayBufferView>(array: T): T;
+  randomUUID(): string;
+  readonly subtle: {
+    digest(algorithm: unknown, data: ArrayBufferLike | ArrayBufferView): Promise<ArrayBuffer>;
+    encrypt(algorithm: unknown, key: unknown, data: ArrayBufferLike | ArrayBufferView): Promise<ArrayBuffer>;
+    decrypt(algorithm: unknown, key: unknown, data: ArrayBufferLike | ArrayBufferView): Promise<ArrayBuffer>;
+    sign(algorithm: unknown, key: unknown, data: ArrayBufferLike | ArrayBufferView): Promise<ArrayBuffer>;
+    verify(algorithm: unknown, key: unknown, signature: ArrayBufferLike | ArrayBufferView, data: ArrayBufferLike | ArrayBufferView): Promise<boolean>;
+    generateKey(algorithm: unknown, extractable: boolean, keyUsages: ReadonlyArray<string>): Promise<any>;
+    importKey(format: string, keyData: unknown, algorithm: unknown, extractable: boolean, keyUsages: ReadonlyArray<string>): Promise<any>;
+    exportKey(format: string, key: unknown): Promise<any>;
+    deriveBits(algorithm: unknown, baseKey: unknown, length: number): Promise<ArrayBuffer>;
+    deriveKey(algorithm: unknown, baseKey: unknown, derivedKeyType: unknown, extractable: boolean, keyUsages: ReadonlyArray<string>): Promise<any>;
+    wrapKey(format: string, key: unknown, wrappingKey: unknown, wrapAlgorithm: unknown): Promise<ArrayBuffer>;
+    unwrapKey(format: string, wrappedKey: ArrayBufferLike | ArrayBufferView, unwrappingKey: unknown, unwrapAlgorithm: unknown, unwrappedKeyAlgorithm: unknown, extractable: boolean, keyUsages: ReadonlyArray<string>): Promise<any>;
+  };
+};
+
 // ---------------------------------------------------------------------------
 // node:buffer
 // ---------------------------------------------------------------------------
@@ -4353,11 +4532,19 @@ declare module "node:http" {
     unref(): this;
 
     /**
-     * Offscript: present when the host dispatches requests to this server
-     * directly. Takes a host Request and resolves to its Response, without a
+     * Offscript: dispatches a host Web `Request` directly to this server's
+     * `'request'` listeners and resolves to its Web `Response`, without a TCP
      * socket.
      */
-    handleFetch?(request: unknown): Promise<unknown>;
+    handleFetch(
+      request: unknown,
+      info?: {
+        remoteAddress?: string;
+        remotePort?: number;
+        remoteFamily?: string;
+        encrypted?: boolean;
+      },
+    ): Promise<FetchResponseLike>;
 
     addListener<K extends keyof ServerEventMap>(event: K, listener: (...args: ServerEventMap[K]) => void): this;
     addListener(event: string | symbol, listener: (...args: any[]) => void): this;
@@ -4365,6 +4552,28 @@ declare module "node:http" {
     on(event: string | symbol, listener: (...args: any[]) => void): this;
     once<K extends keyof ServerEventMap>(event: K, listener: (...args: ServerEventMap[K]) => void): this;
     once(event: string | symbol, listener: (...args: any[]) => void): this;
+  }
+
+  export interface FetchHeadersLike {
+    get(name: string): string | null;
+    has(name: string): boolean;
+    getSetCookie?(): string[];
+    forEach(callback: (value: string, key: string) => void): void;
+    entries?(): IterableIterator<[string, string]>;
+    [Symbol.iterator]?(): IterableIterator<[string, string]>;
+  }
+
+  export interface FetchResponseLike {
+    readonly status: number;
+    readonly statusText?: string;
+    readonly ok: boolean;
+    readonly headers: FetchHeadersLike;
+    readonly body: unknown;
+    readonly bodyUsed: boolean;
+    text(): Promise<string>;
+    json(): Promise<any>;
+    arrayBuffer?(): Promise<ArrayBuffer>;
+    bytes?(): Promise<Uint8Array>;
   }
 
   // Functions and constants.

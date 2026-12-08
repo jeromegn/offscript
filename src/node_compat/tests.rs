@@ -3383,3 +3383,122 @@ fn phase5k_export_parity_dir_readv_writev_open_as_blob_and_call_sites() {
     }
     assert!(output.contains("PASS phase5k export parity\n"), "{output}");
 }
+
+#[test]
+fn typescript_node_compat_web_globals_and_handle_fetch() {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("offscript-ts-web-globals-{nonce}"));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("main.ts"),
+        r#"
+        import http from "node:http";
+        import type { IncomingMessage, ServerResponse } from "node:http";
+        import { AsyncLocalStorage } from "node:async_hooks";
+
+        const als = new AsyncLocalStorage<{ rid: string }>();
+        const server = http.createServer((req: IncomingMessage, res: ServerResponse) => {
+          const rid = String(req.headers["x-rid"] ?? "none");
+          als.run({ rid }, async () => {
+            const t0 = performance.now();
+            await new Promise<void>((resolve) => setTimeout(resolve, 1));
+            res.statusCode = 200;
+            res.setHeader("content-type", "application/json");
+            res.setHeader("set-cookie", ["a=1", "b=2"]);
+            res.end(JSON.stringify({
+              rid: als.getStore()?.rid,
+              uuidLen: crypto.randomUUID().length,
+              okTime: performance.now() >= t0,
+              url: req.url,
+            }));
+          });
+        });
+
+        const resp = await server.handleFetch(new Request("https://space.local/ping", {
+          method: "GET",
+          headers: { "x-rid": "ts-42" },
+        }));
+        const data = await resp.json() as { rid: string; uuidLen: number; okTime: boolean; url: string };
+        const cookies = resp.headers.getSetCookie ? resp.headers.getSetCookie() : [];
+        console.log(resp.status, data.rid, data.uuidLen, data.okTime, data.url, cookies.length);
+        "#,
+    )
+    .unwrap();
+
+    let (graph, _) = crate::modules::bundle_native_with_options(
+        &root.join("main.ts"),
+        crate::modules::Language::TypeScript,
+        true,
+    )
+    .expect("TS web globals graph")
+    .expect("ES module graph");
+    let whole = crate::module_bundle::compile_graph(graph, node()).unwrap();
+    let output = crate::run_program(
+        &whole.wasm,
+        crate::RunOptions { stream_output: false, ..Default::default() },
+    )
+    .unwrap();
+    assert_eq!(output.trim(), "200 ts-42 36 true /ping 2");
+
+    // Classic TS script with --node-compat also sees Web Platform globals (setTimeout, URL, Request, crypto, performance).
+    let (js, _) = crate::checked_javascript_with_node_compat_and_hints(
+        r#"
+        const u = new URL("https://example.com/x");
+        const id: string = crypto.randomUUID();
+        const t = setTimeout(() => {}, 1);
+        clearTimeout(t);
+        console.log(u.pathname, id.length, typeof performance.now);
+        "#,
+        false,
+        true,
+    )
+    .unwrap();
+    assert!(js.contains("randomUUID"), "{js}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn create_require_json_over_virtual_fs() {
+    let main = format!(
+        "import './check.js';\n{}\nfinish('createRequire json');",
+        r#"
+            import { createRequire } from 'node:module';
+
+            const req = createRequire('file:///pkg/src/index.mjs');
+            const cfg = req('../data/patch.json');
+            same('loaded json value', cfg, { name: 'css-tree', version: 2 });
+            same('resolved json path', req.resolve('../data/patch.json'), '/pkg/data/patch.json');
+            // Second require hits require.cache and returns the exact same object identity.
+            check('require.cache identity', req('../data/patch.json') === cfg);
+            check('cache entry metadata', req.cache['/pkg/data/patch.json']?.loaded === true);
+
+            // Missing JSON throws MODULE_NOT_FOUND cleanly.
+            let missingCode = null;
+            try { req('../data/missing.json'); } catch (e) { missingCode = e.code; }
+            same('missing json code', missingCode, 'MODULE_NOT_FOUND');
+
+            // Built-ins still resolve directly without touching FS.
+            same('builtin path join', req('node:path').posix.join('/a', 'b'), '/a/b');
+        "#
+    );
+    let mut host = VirtualIoHost::new(&[("main.js", &main)]);
+    host.fs_entries.insert(
+        "/pkg/data/patch.json".to_owned(),
+        VirtualFsEntry {
+            is_dir: false,
+            data: br#"{"name":"css-tree","version":2}"#.to_vec(),
+        },
+    );
+    let (mut store, runtime) = start_virtual_io(host);
+    match crate::embedding::import_module(&mut store, runtime, "./main.js").unwrap() {
+        ModuleEntry::Evaluated => {}
+        ModuleEntry::Threw(e) => panic!("threw: {e}"),
+        ModuleEntry::Pending => panic!("unexpected pending"),
+    }
+    let output = String::from_utf8_lossy(&store.data().stdout).into_owned();
+    assert!(output.contains("PASS createRequire json\n"), "{output}");
+}

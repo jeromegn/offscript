@@ -600,9 +600,21 @@ fn checked_emit(
             include_str!("script.d.ts"),
             include_str!("http/host.d.ts")
         )
+    } else if graph.native && node_compat {
+        format!(
+            "{}\n{}\ninterface ImportMeta {{ url: string }}\n",
+            include_str!("script.d.ts"),
+            crate::node_compat::NODE_WEB_GLOBALS_DTS,
+        )
     } else if graph.native {
         // The module records give import.meta a file: URL.
         format!("{}\ninterface ImportMeta {{ url: string }}\n", include_str!("script.d.ts"))
+    } else if node_compat {
+        format!(
+            "{}\n{}",
+            include_str!("script.d.ts"),
+            crate::node_compat::NODE_WEB_GLOBALS_DTS,
+        )
     } else {
         include_str!("script.d.ts").into()
     };

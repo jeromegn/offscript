@@ -103,7 +103,34 @@ export function isBuiltin(moduleName) {
   return bare === 'module' || BUILTIN_MAP.has(bare);
 }
 
-export function createRequire(_filename) {
+function filenameToDir(filename) {
+  if (filename === null || filename === undefined) return null;
+  let pathStr = null;
+  if (typeof filename === 'string') {
+    if (filename.startsWith('file:')) {
+      try { pathStr = urlMod.fileURLToPath(filename); } catch (_) { return null; }
+    } else {
+      pathStr = filename;
+    }
+  } else if (typeof filename === 'object' && typeof filename.href === 'string' && filename.protocol === 'file:') {
+    try { pathStr = urlMod.fileURLToPath(filename); } catch (_) { return null; }
+  }
+  if (!pathStr) return null;
+  return pathMod.posix.dirname(pathStr);
+}
+
+function resolveJsonPath(baseDir, id) {
+  if (!id.endsWith('.json')) return null;
+  if (id.startsWith('/')) return pathMod.posix.resolve(id);
+  if ((id.startsWith('./') || id.startsWith('../')) && baseDir !== null) {
+    return pathMod.posix.resolve(baseDir, id);
+  }
+  return null;
+}
+
+export function createRequire(filename) {
+  const baseDir = filenameToDir(filename);
+  let jsonCacheCount = 0;
   function requireFn(id) {
     if (typeof id !== 'string') {
       const err = new TypeError(`The "id" argument must be of type string. Received ${typeof id}`);
@@ -119,12 +146,44 @@ export function createRequire(_filename) {
       err.code = 'ERR_UNKNOWN_BUILTIN_MODULE';
       throw err;
     }
+    const jsonPath = resolveJsonPath(baseDir, id);
+    if (jsonPath !== null) {
+      const cached = requireFn.cache[jsonPath];
+      if (cached !== undefined) return cached.exports;
+      let text;
+      try {
+        text = fsMod.readFileSync(jsonPath, 'utf8');
+      } catch (_) {
+        text = null;
+      }
+      if (text !== null) {
+        const parsed = JSON.parse(text);
+        if (jsonCacheCount < 1024) {
+          requireFn.cache[jsonPath] = {
+            id: jsonPath,
+            filename: jsonPath,
+            loaded: true,
+            exports: parsed,
+          };
+          jsonCacheCount++;
+        }
+        return parsed;
+      }
+    }
     const err = new Error(`Cannot find module '${id}'`);
     err.code = 'MODULE_NOT_FOUND';
     throw err;
   }
   requireFn.resolve = function resolve(id) {
     if (isBuiltin(id)) return id;
+    if (typeof id === 'string') {
+      const jsonPath = resolveJsonPath(baseDir, id);
+      if (jsonPath !== null) {
+        try {
+          if (fsMod.existsSync(jsonPath)) return jsonPath;
+        } catch (_) {}
+      }
+    }
     const err = new Error(`Cannot find module '${id}'`);
     err.code = 'MODULE_NOT_FOUND';
     throw err;

@@ -42,6 +42,176 @@ use wasmtime::{AnyRef, AsContextMut, Caller, Linker, Rooted};
 /// TypeScript declarations of the Node.js compatibility surface.
 pub const NODE_COMPAT_DTS: &str = include_str!("node_compat.d.ts");
 
+/// Web Platform globals enabled by `node_compat` when compiling non-HTTP
+/// TypeScript (`--mode js --node-compat`), where `http/host.d.ts` is not
+/// loaded. Kept separate from `NODE_COMPAT_DTS` so `NODE_COMPAT_DTS` stays
+/// conflict-free alongside `http/host.d.ts`.
+pub(crate) const NODE_WEB_GLOBALS_DTS: &str = r#"
+declare class TextEncoder {
+  readonly encoding: string;
+  encode(input?: string): Uint8Array<ArrayBuffer>;
+  encodeInto(source: string, destination: Uint8Array): { read: number; written: number };
+}
+declare class TextDecoder {
+  constructor(label?: string, options?: { fatal?: boolean; ignoreBOM?: boolean });
+  readonly encoding: string;
+  readonly fatal: boolean;
+  readonly ignoreBOM: boolean;
+  decode(input?: ArrayBufferLike | ArrayBufferView, options?: { stream?: boolean }): string;
+}
+declare class DOMException extends Error {
+  constructor(message?: string, name?: string);
+  readonly code: number;
+}
+declare class AbortSignal extends EventTarget {
+  readonly aborted: boolean;
+  readonly reason: unknown;
+  onabort: ((event: Event) => void) | null;
+  throwIfAborted(): void;
+  static abort(reason?: unknown): AbortSignal;
+  static timeout(milliseconds: number): AbortSignal;
+  static any(signals: Iterable<AbortSignal>): AbortSignal;
+}
+declare class AbortController {
+  readonly signal: AbortSignal;
+  abort(reason?: unknown): void;
+}
+declare function setTimeout<TArgs extends unknown[]>(
+  callback: (...args: TArgs) => void,
+  delay?: number,
+  ...args: TArgs
+): NodeJS.Timeout;
+declare function clearTimeout(id: NodeJS.Timeout | number | undefined): void;
+declare class URLSearchParams implements Iterable<[string, string]> {
+  constructor(init?: string | Record<string, string> | Iterable<[string, string]> | URLSearchParams);
+  readonly size: number;
+  append(name: string, value: string): void;
+  delete(name: string, value?: string): void;
+  get(name: string): string | null;
+  getAll(name: string): string[];
+  has(name: string, value?: string): boolean;
+  set(name: string, value: string): void;
+  sort(): void;
+  toString(): string;
+  entries(): IterableIterator<[string, string]>;
+  keys(): IterableIterator<string>;
+  values(): IterableIterator<string>;
+  [Symbol.iterator](): IterableIterator<[string, string]>;
+  forEach(callback: (value: string, key: string, parent: URLSearchParams) => void, thisArg?: unknown): void;
+}
+declare class URL {
+  constructor(input: string | URL, base?: string | URL);
+  href: string;
+  readonly origin: string;
+  protocol: string;
+  username: string;
+  password: string;
+  host: string;
+  hostname: string;
+  port: string;
+  pathname: string;
+  search: string;
+  hash: string;
+  readonly searchParams: URLSearchParams;
+  toString(): string;
+  toJSON(): string;
+  static canParse(input: string | URL, base?: string | URL): boolean;
+  static parse(input: string | URL, base?: string | URL): URL | null;
+}
+type HeadersInit = Headers | Record<string, string> | ReadonlyArray<[string, string]>;
+declare class Headers implements Iterable<[string, string]> {
+  constructor(init?: HeadersInit);
+  append(name: string, value: string): void;
+  delete(name: string): void;
+  get(name: string): string | null;
+  getSetCookie(): string[];
+  has(name: string): boolean;
+  set(name: string, value: string): void;
+  forEach(callback: (value: string, key: string, parent: Headers) => void, thisArg?: unknown): void;
+  entries(): IterableIterator<[string, string]>;
+  keys(): IterableIterator<string>;
+  values(): IterableIterator<string>;
+  [Symbol.iterator](): IterableIterator<[string, string]>;
+}
+declare class ReadableStream<R = Uint8Array<ArrayBuffer>> {
+  constructor(
+    source?: {
+      type?: "bytes";
+      start?: (controller: { enqueue(chunk?: R): void; close(): void; error(e?: unknown): void; readonly desiredSize: number | null }) => void | Promise<void>;
+      pull?: (controller: { enqueue(chunk?: R): void; close(): void; error(e?: unknown): void; readonly desiredSize: number | null }) => void | Promise<void>;
+      cancel?: (reason?: unknown) => void | Promise<void>;
+    },
+    strategy?: { highWaterMark?: number; size?: (chunk: R) => number },
+  );
+  readonly locked: boolean;
+  cancel(reason?: unknown): Promise<void>;
+  getReader(): {
+    readonly closed: Promise<void>;
+    cancel(reason?: unknown): Promise<void>;
+    read(): Promise<{ done: false; value: R } | { done: true; value?: undefined }>;
+    releaseLock(): void;
+  };
+  pipeThrough<T>(transform: { readable: ReadableStream<T>; writable: WritableStream<R> }, options?: { preventClose?: boolean; preventAbort?: boolean; preventCancel?: boolean; signal?: AbortSignal }): ReadableStream<T>;
+  pipeTo(destination: WritableStream<R>, options?: { preventClose?: boolean; preventAbort?: boolean; preventCancel?: boolean; signal?: AbortSignal }): Promise<void>;
+  tee(): [ReadableStream<R>, ReadableStream<R>];
+  [Symbol.asyncIterator](): AsyncIterableIterator<R>;
+}
+type BodyInit = string | ArrayBufferLike | ArrayBufferView | Blob | FormData | URLSearchParams | ReadableStream<Uint8Array>;
+interface RequestInit {
+  method?: string;
+  headers?: HeadersInit;
+  body?: BodyInit | null;
+  signal?: AbortSignal | null;
+  redirect?: "follow" | "error" | "manual";
+  duplex?: "half";
+}
+interface ResponseInit {
+  status?: number;
+  statusText?: string;
+  headers?: HeadersInit;
+}
+declare class Request {
+  constructor(input: string | URL | Request, init?: RequestInit);
+  readonly url: string;
+  readonly method: string;
+  readonly headers: Headers;
+  readonly signal: AbortSignal;
+  readonly body: ReadableStream<Uint8Array<ArrayBuffer>> | null;
+  readonly bodyUsed: boolean;
+  readonly redirect: "follow" | "error" | "manual";
+  clone(): Request;
+  arrayBuffer(): Promise<ArrayBuffer>;
+  blob(): Promise<Blob>;
+  bytes(): Promise<Uint8Array<ArrayBuffer>>;
+  formData(): Promise<FormData>;
+  json(): Promise<any>;
+  text(): Promise<string>;
+}
+declare class Response {
+  constructor(body?: BodyInit | null, init?: ResponseInit);
+  readonly status: number;
+  readonly statusText: string;
+  readonly ok: boolean;
+  readonly url: string;
+  readonly redirected: boolean;
+  readonly type: string;
+  readonly headers: Headers;
+  readonly body: ReadableStream<Uint8Array<ArrayBuffer>> | null;
+  readonly bodyUsed: boolean;
+  clone(): Response;
+  arrayBuffer(): Promise<ArrayBuffer>;
+  blob(): Promise<Blob>;
+  bytes(): Promise<Uint8Array<ArrayBuffer>>;
+  formData(): Promise<FormData>;
+  json(): Promise<any>;
+  text(): Promise<string>;
+  static error(): Response;
+  static redirect(url: string | URL, status?: number): Response;
+  static json(data: unknown, init?: ResponseInit): Response;
+}
+declare function fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
+"#;
+
 /// `NODE_COMPAT_DTS`, for embedders preferring a function.
 pub fn node_compat_dts() -> &'static str {
     NODE_COMPAT_DTS

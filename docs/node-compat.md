@@ -66,15 +66,17 @@ options.node_compat = true;
 
 ### TypeScript Declarations
 
-Complete `.d.ts` declarations for all 6 globals and all 44 built-in modules
-(both `node:<name>` and bare `<name>`) are exported as:
+Complete `.d.ts` declarations for all Node/Web globals and all 44 built-in
+modules (both `node:<name>` and bare `<name>`, including strongly typed
+`Server#handleFetch`) are exported as:
 
 - `offscript::NODE_COMPAT_DTS` (`&'static str`)
 - `offscript::node_compat_dts()`
 - `offscript::target::NODE_COMPAT_DECLARATIONS`
 
 Verified with **0 diagnostics** under `tsrs` both standalone with `src/script.d.ts`
-and alongside `src/http/host.d.ts`. Automatically loaded by `offscript run` /
+and alongside `src/http/host.d.ts`. Automatically loaded (together with standard
+Web Platform globals when not on `--target http`) by `offscript run` /
 `offscript compile` when `--mode js --node-compat` is passed for `.ts` scripts
 and multi-file `.ts` module graphs (`modules::bundle_native_with_options` /
 `modules::bundle_file_with_options`).
@@ -107,7 +109,7 @@ and `WebSocket` (Node 22+ fallback when no host `WebSocket` is defined).
 | `node:http` | `http` | Client (`request`/`get`/`ClientRequest`/`IncomingMessage`/`Agent`) over `fetch()`, `Server`/`ServerResponse` with `Server#handleFetch(Request)` (populates `host` and `transfer-encoding: chunked` for Express/Koa/body-parser), ES5-callable `IncomingMessage`/`OutgoingMessage`/`ServerResponse` (unblocking Fastify/`light-my-request`), `WebSocket`/`CloseEvent`/`MessageEvent`, `METHODS`, `STATUS_CODES`, `validateHeaderName`/`Value` |
 | `node:http2` | `http2` | Full `constants`, `getDefaultSettings`/`getPackedSettings`/`getUnpackedSettings`, `createServer`/`createSecureServer`, `Http2ServerRequest`/`Http2ServerResponse`, `connect` (emits `ERR_HTTP2_UNSUPPORTED_PROTOCOL`) |
 | `node:https` | `https` | HTTPS defaults (`port: 443`, `protocol: 'https:'`), `Agent`, `request`, `get`, `createServer` |
-| `node:module` | `module` | `builtinModules`, `isBuiltin`, synchronous `createRequire()` for all 44 built-ins (throws `ERR_UNKNOWN_BUILTIN_MODULE` for unknown `node:*`, `MODULE_NOT_FOUND` otherwise), `Module`, `constants`, `SourceMap`, `getSourceMapsSupport`/`setSourceMapsSupport`, `register`/`registerHooks` |
+| `node:module` | `module` | `builtinModules`, `isBuiltin`, synchronous `createRequire()` for all 44 built-ins plus relative/absolute `.json` files via virtual `node:fs` (bounded `require.cache`; throws `ERR_UNKNOWN_BUILTIN_MODULE` for unknown `node:*`, `MODULE_NOT_FOUND` otherwise), `Module`, `constants`, `SourceMap`, `getSourceMapsSupport`/`setSourceMapsSupport`, `register`/`registerHooks` |
 | `node:net` | `net` | Virtual TCP `Socket` (`Duplex` subclass) over `Host::start_tcp_connect`/`tcp_write`/`tcp_end`/`tcp_destroy`, `connect`/`createConnection`, `isIP`/`isIPv4`/`isIPv6`, `BlockList`, `SocketAddress`, `Server` |
 | `node:os` | `os` | Sandboxed POSIX metadata (`EOL`, `devNull`, `platform`, `arch`, `endianness`, `hostname`, `homedir`, `tmpdir`, `cpus`, `availableParallelism`, `constants.{errno,signals,priority}`) |
 | `node:path` | `path` | POSIX default + `.posix` & `.win32` (`join`, `resolve`, `relative`, `normalize`, `parse`, `format`, `dirname`, `basename`, `extname`, `isAbsolute`, `matchesGlob`) |
@@ -273,6 +275,8 @@ future timers remain.
     signal listeners so closed sockets never retain AsyncLocalStorage stores.
   - `mod_perf_hooks.js`: amortized batch trimming at 10,000 entries and bounded
     per-observer queues.
+  - `mod_module.js`: `createRequire` `.json` cache capped at 1,024 entries per
+    require instance and gated through sandboxed `Host::fs_read_file`.
 - **Sandboxed defaults:** `child_process.*` throws `EACCES`, `worker_threads.Worker`
   throws `ERR_NOT_IMPLEMENTED`, `net`/`tls`/`dns`/`fs` deny by default unless
   explicitly backed by the embedder's `Host` implementation.
@@ -309,15 +313,15 @@ On a **5,000-request concurrency & memory-retention soak** (100 batches x 50 con
 
 ### Test & Ecosystem Coverage
 
-- **84/84** Rust unit & integration tests (`node_compat`, `zlib_host`, `modules`, `module_bundle`, `baseline_regenerates_the_bodies_it_needs`, `web_platform`, `web_global`)
+- **86/86** Rust unit & integration tests (`node_compat`, `zlib_host`, `modules`, `module_bundle`, `baseline_regenerates_the_bodies_it_needs`, `web_platform`, `web_global`)
 - **26/26** pure-Rust crypto unit tests in `crates/crypto-host/node_crypto.rs`
 - **1,026/1,026** `js_regressions` integration tests
-- **597/597** Test262 `language/module-code` + **1,280/1,280** Test262 `built-ins/Promise` (both unoptimized and `OFFSCRIPT_AGENT_TEST_OPTIMIZED=1`)
+- **3,078/3,078** Test262 (`language/module-code` 597/597, `built-ins/Promise` 1,280/1,280, `language/expressions/dynamic-import` 1,165/1,165, `built-ins/AsyncFunction` 36/36 — verified with `OFFSCRIPT_AGENT_TEST_OPTIMIZED=1`)
 - **31/44** built-in modules at 100% static ESM export parity with Node v24.22.2 (including `crypto`, `dns`, `dns/promises`, `fs/promises`, `http`, `http2`, `https`, `module`, `tls`, `url`, `os`, `path`, `stream`, `events`, `buffer`, `timers`, `async_hooks`, `diagnostics_channel`, `util/types`)
 - **7/7** Node v24.22.2 differential conformance suites (byte-identical stdout)
-- **109 real unmodified npm packages** verified across 8 waves (including **24 direct unbundled ESM imports** straight from `node_modules` with zero bundler):
-  - Web frameworks, routers & SSR: `react` 19 + `react-dom/server` (`renderToString`, `renderToPipeableStream` over `node:stream`, `renderToReadableStream` over Web Streams), `hono`, `express`, `koa` + `@koa/router`, `fastify`, `itty-router`, `@trpc/server`
-  - Databases & caches (over virtual TCP + STARTTLS / RESP2): `drizzle-orm`, `kysely`, `knex`, `postgres` (`postgres.js`), `pg` (`node-postgres`), `ioredis`
-  - Cloud, AI, Auth, HTTP & Payments SDKs: `stripe` (webhooks + Fetch + default `NodeHttpClient` over `node:https`), `axios` (`adapter: 'http'` over `node:https` + `adapter: 'fetch'`), `form-data`, `better-auth` (`@oslojs/crypto`, `@oslojs/encoding`), Vercel `ai`, `openai` (JSON + SSE streaming), `@anthropic-ai/sdk`, `@supabase/supabase-js`, `resend`, `@aws-sdk/client-s3`, `@smithy/signature-v4`, `@aws-crypto/sha256-js`, `aws4fetch`, `oauth4webapi`
-  - Crypto, Auth & Validation: `jose` (v5.10.0 unbundled JWS+JWE + v6.3.0), `jsonwebtoken`, `bcryptjs`, `otpauth`, `@noble/hashes`, `@noble/curves`, `tweetnacl`, `node-forge`, `zod`, `valibot`, `ajv` + `ajv-formats`, `graphql`
-  - Documents, Images, Mail, Streams & Utilities: `nodemailer` (MIME + attachments + DKIM RSA-SHA256 + IDN punycode), `pngjs`, `qrcode`, `pdf-lib`, `jszip`, `tar-stream`, `busboy`, `cheerio`, `linkedom`, `sanitize-html`, `marked`, `markdown-it`, `unified` + `remark-parse` + `remark-html`, `turndown`, `gray-matter`, `highlight.js`, `handlebars`, `liquidjs`, `ejs`, `mustache`, `nunjucks`, `protobufjs`, `yaml`, `js-yaml`, `smol-toml`, `ini`, `fast-xml-parser`, `xml2js`, `csv-parse`, `csv-stringify`, `papaparse`, `eventsource-parser`, `pino`, `debug`, `dotenv`, `commander`, `chalk`, `picocolors`, `semver`, `uuid`, `nanoid`, `ulid`, `lru-cache`, `superjson`, `devalue`, `qs`, `cookie`, `sqlstring`, `mime`, `mime-types`, `ms`, `immer`, `dayjs`, `luxon`, `date-fns`, `lodash-es`, `ramda`, `ts-pattern`, `he`, `diff`, `minimatch`, `picomatch`, `slugify`, `change-case`, `p-limit`, `cron-parser`
+- **139 real unmodified npm packages** verified across 10 waves (including **30 direct unbundled ESM imports** straight from `node_modules` with zero bundler):
+  - Web frameworks, routers & SSR: `react` 19 + `react-dom/server` (`renderToString`, `renderToPipeableStream` over `node:stream`, `renderToReadableStream` over Web Streams), `vue` 3 + `@vue/server-renderer` (`renderToString`, `renderToNodeStream`, `renderToWebStream`), `preact` + `preact-render-to-string`, `hono`, `express`, `koa` + `@koa/router`, `fastify`, `itty-router`, `@trpc/server`, `ws` (RFC 6455 framing + handshake)
+  - Databases & caches (over virtual TCP + STARTTLS / RESP2 / MySQL v10): `drizzle-orm`, `kysely`, `knex`, `postgres` (`postgres.js`), `pg` (`node-postgres`), `mysql2`, `ioredis`
+  - Cloud, AI, Auth, HTTP & Payments SDKs: `stripe` (webhooks + Fetch + default `NodeHttpClient` over `node:https`), `axios` (`adapter: 'http'` over `node:https` + `adapter: 'fetch'`), `form-data`, `@octokit/rest`, `better-auth` (`@oslojs/crypto`, `@oslojs/encoding`), Vercel `ai`, `openai` (JSON + SSE streaming), `@anthropic-ai/sdk`, `@supabase/supabase-js`, `resend`, `@aws-sdk/client-s3`, `@smithy/signature-v4`, `@aws-crypto/sha256-js`, `aws4fetch`, `oauth4webapi`
+  - Crypto, Auth & Validation: `jose` (v5.10.0 unbundled JWS+JWE + v6.3.0), `jsonwebtoken`, `bcryptjs`, `otpauth`, `@noble/hashes`, `@noble/curves`, `tweetnacl`, `node-forge`, `zod`, `valibot`, `ajv` + `ajv-formats`, `joi`, `graphql`
+  - Documents, Images, Archives, Compilers, Mail, Streams & Utilities: `nodemailer` (MIME + attachments + DKIM RSA-SHA256 + IDN punycode), `archiver`, `exceljs`, `fflate`, `pngjs`, `qrcode`, `pdf-lib`, `jszip`, `tar-stream`, `busboy`, `postcss`, `@babel/parser`, `acorn`, `terser`, `css-tree`, `svgo`, `katex`, `jsonata`, `bson`, `@msgpack/msgpack`, `cheerio`, `linkedom`, `htmlparser2`, `sanitize-html`, `marked`, `markdown-it`, `unified` + `remark-parse` + `remark-html`, `turndown`, `gray-matter`, `highlight.js`, `handlebars`, `liquidjs`, `ejs`, `pug`, `mustache`, `nunjucks`, `eta`, `i18next`, `protobufjs`, `yaml`, `js-yaml`, `smol-toml`, `ini`, `fast-xml-parser`, `xml2js`, `xmlbuilder2`, `csv-parse`, `csv-stringify`, `papaparse`, `eventsource-parser`, `winston`, `pino`, `debug`, `dotenv`, `commander`, `yargs`, `chalk`, `picocolors`, `semver`, `uuid`, `nanoid`, `ulid`, `lru-cache`, `superjson`, `devalue`, `qs`, `cookie`, `sqlstring`, `mime`, `mime-types`, `ms`, `immer`, `decimal.js`, `dayjs`, `luxon`, `date-fns`, `rrule`, `lodash-es`, `ramda`, `ts-pattern`, `he`, `diff`, `minimatch`, `picomatch`, `slugify`, `change-case`, `p-limit`, `cron-parser`
