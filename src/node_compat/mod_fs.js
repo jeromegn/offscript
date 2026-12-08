@@ -649,6 +649,9 @@ export function writeSync(fd, bufferOrString, offsetOrPosition, lengthOrEncoding
     ? existing.byteLength
     : (pos !== null && pos >= 0 ? pos : entry.pos);
   const end = start + slice.byteLength;
+  if (end > MAX_TRUNCATE_BYTES) {
+    throw makeFsError('EFBIG', `EFBIG: file too large, write '${entry.path}'`, 'write', entry.path);
+  }
   const out = Buffer.alloc(Math.max(existing.byteLength, end));
   existing.copy(out, 0);
   out.set(slice, start);

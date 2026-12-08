@@ -98,6 +98,8 @@ const BUILTINS: &[(&str, &str, &str)] = &[
     ("tty", "node:tty", include_str!("node_compat/mod_tty.js")),
     ("console", "node:console", include_str!("node_compat/mod_console.js")),
     ("worker_threads", "node:worker_threads", include_str!("node_compat/mod_worker_threads.js")),
+    ("v8", "node:v8", include_str!("node_compat/mod_v8.js")),
+    ("punycode", "node:punycode", include_str!("node_compat/mod_punycode.js")),
 ];
 
 /// The canonical `node:` key and ES module source of a built-in module named

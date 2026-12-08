@@ -642,6 +642,9 @@ export class Socket extends Duplex {
   _destroy(err, callback) {
     this._clearTimeout();
     this._connecting = false;
+    this._asyncFrame = null;
+    this._onTlsUpgraded = null;
+    this._onDirectTlsConnect = null;
     if (err) this._hadError = true;
     this._failPendingWrites(err || makeSysError('ERR_SOCKET_CLOSED', 'Socket is closed'));
     const id = this[kTcpId];

@@ -88,13 +88,15 @@ export class PerformanceObserverEntryList {
 }
 
 function _recordEntry(entry) {
-  if (_entries.length >= MAX_PERF_ENTRIES) {
-    _entries.shift();
-  }
   _entries.push(entry);
+  if (_entries.length >= MAX_PERF_ENTRIES + 1024) {
+    _entries.splice(0, _entries.length - MAX_PERF_ENTRIES);
+  }
   for (const obs of _observers) {
     if (obs._types.has(entry.entryType)) {
-      obs._queue.push(entry);
+      if (obs._queue.length < MAX_PERF_ENTRIES) {
+        obs._queue.push(entry);
+      }
       obs._schedule();
     }
   }

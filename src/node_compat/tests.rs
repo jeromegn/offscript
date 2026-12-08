@@ -622,6 +622,7 @@ const BUILTIN_NAMES: &[&str] = &[
     "stream", "stream/web", "stream/promises", "stream/consumers", "http", "https",
     "net", "tls", "dns", "dns/promises", "fs", "fs/promises",
     "os", "perf_hooks", "constants", "module", "tty", "console", "worker_threads",
+    "v8", "punycode",
 ];
 
 #[test]
@@ -632,7 +633,7 @@ fn resolves_prefixed_and_bare_builtins() {
         assert_eq!(super::resolve_builtin(key), Some((key, source)));
         assert!(super::is_source(source));
     }
-    assert_eq!(BUILTIN_NAMES.len(), 38);
+    assert_eq!(BUILTIN_NAMES.len(), 40);
     for specifier in [
         "child_process", "node:child_process", "./path", "file:///path", "blobtree:x", "node:",
         "crypto/x", "node:util/", "node:http2", "stream/", "node:stream/x",
@@ -2915,4 +2916,54 @@ fn virtual_fs_file_descriptors_and_file_handle() {
         panic!("fs fds failed: {err}\noutput: {output}");
     }
     assert!(output.contains("PASS fs fds\n"), "{output}");
+}
+
+#[test]
+fn v8_and_punycode_builtins() {
+    pass(
+        "v8 and punycode",
+        r#"
+        import v8, { serialize, deserialize, getHeapStatistics, startupSnapshot } from 'node:v8';
+        import punycode, { encode, decode, toASCII, toUnicode, ucs2 } from 'node:punycode';
+
+        // 1. node:v8
+        same('startupSnapshot false', startupSnapshot.isBuildingSnapshot(), false);
+        check('heap stats shape', typeof getHeapStatistics().total_heap_size === 'number');
+        const original = {
+          n: 42.5,
+          b: true,
+          u: undefined,
+          nil: null,
+          bi: 90071992547409931234n,
+          d: new Date('2026-01-01T00:00:00Z'),
+          buf: Buffer.from([1, 2, 3, 4]),
+          map: new Map([['k', 'v']]),
+          set: new Set([1, 2, 3]),
+        };
+        original.self = original;
+        const bin = serialize(original);
+        check('v8.serialize Buffer', Buffer.isBuffer(bin) && bin.length > 0);
+        const restored = deserialize(bin);
+        same('v8.deserialize primitives & Date & Buffer', [
+          restored.n, restored.b, restored.u, restored.nil, restored.bi === 90071992547409931234n,
+          restored.d.toISOString(), restored.buf.toString('hex'),
+          restored.map.get('k'), restored.set.has(2), restored.self === restored,
+        ], [
+          42.5, true, undefined, null, true,
+          '2026-01-01T00:00:00.000Z', '01020304',
+          'v', true, true,
+        ]);
+        same('v8 default export', v8.serialize === serialize, true);
+
+        // 2. node:punycode (RFC 3492 test vectors)
+        same('punycode encode', encode('mañana'), 'maana-pta');
+        same('punycode decode', decode('maana-pta'), 'mañana');
+        same('punycode emoji', [encode('☃-⌘'), decode('--dqo34k')], ['--dqo34k', '☃-⌘']);
+        same('punycode toASCII', toASCII('mañana.com'), 'xn--maana-pta.com');
+        same('punycode toUnicode', toUnicode('xn--maana-pta.com'), 'mañana.com');
+        same('punycode email', toASCII('user@münchen.de'), 'user@xn--mnchen-3ya.de');
+        same('punycode ucs2', [ucs2.decode('😀'), ucs2.encode([0x1f600])], [[0x1f600], '😀']);
+        same('punycode default', punycode.toASCII === toASCII, true);
+        "#,
+    );
 }

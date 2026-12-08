@@ -5630,3 +5630,96 @@ declare module "worker_threads" {
   export * from "node:worker_threads";
   export { default } from "node:worker_threads";
 }
+
+declare module "node:v8" {
+  export interface HeapInfo {
+    total_heap_size: number;
+    total_heap_size_executable: number;
+    total_physical_size: number;
+    total_available_size: number;
+    used_heap_size: number;
+    heap_size_limit: number;
+    malloced_memory: number;
+    peak_malloced_memory: number;
+    does_zap_garbage: number;
+    number_of_native_contexts: number;
+    number_of_detached_contexts: number;
+    total_global_handles_size: number;
+    used_global_handles_size: number;
+    external_memory: number;
+  }
+
+  export interface HeapCodeStatistics {
+    code_and_metadata_size: number;
+    bytecode_and_metadata_size: number;
+    external_script_source_size: number;
+    cpu_profiler_metadata_size: number;
+  }
+
+  export function cachedDataVersionTag(): number;
+  export function getHeapStatistics(): HeapInfo;
+  export function getHeapSpaceStatistics(): Record<string, unknown>[];
+  export function getHeapCodeStatistics(): HeapCodeStatistics;
+  export function setFlagsFromString(flags: string): void;
+  export function takeCoverage(): void;
+  export function stopCoverage(): void;
+
+  export const startupSnapshot: {
+    readonly addSerializeCallback: (callback: (data: unknown) => void, data?: unknown) => void;
+    readonly addDeserializeCallback: (callback: (data: unknown) => void, data?: unknown) => void;
+    readonly setDeserializeMainFunction: (callback: (data: unknown) => void, data?: unknown) => void;
+    readonly isBuildingSnapshot: () => boolean;
+  };
+
+  export class Serializer {
+    writeHeader(): void;
+    writeValue(value: unknown): void;
+    releaseBuffer(): Buffer;
+    writeUint32(value: number): void;
+    writeDouble(value: number): void;
+    writeRawBytes(buffer: NodeJS.ArrayBufferView): void;
+  }
+
+  export class Deserializer {
+    constructor(buffer: NodeJS.ArrayBufferView);
+    readHeader(): boolean;
+    readValue(): unknown;
+    readUint32(): number;
+    readDouble(): number;
+    readRawBytes(length: number): Buffer;
+  }
+
+  export class DefaultSerializer extends Serializer {}
+  export class DefaultDeserializer extends Deserializer {}
+
+  export function serialize(value: unknown): Buffer;
+  export function deserialize(buffer: NodeJS.ArrayBufferView): unknown;
+
+  const v8: Omit<typeof import("node:v8"), "default">;
+  export default v8;
+}
+
+declare module "v8" {
+  export * from "node:v8";
+  export { default } from "node:v8";
+}
+
+declare module "node:punycode" {
+  export const version: string;
+  export const ucs2: {
+    decode(string: string): number[];
+    encode(codePoints: readonly number[]): string;
+  };
+  export function decode(string: string): string;
+  export function encode(string: string): string;
+  export function toASCII(domain: string): string;
+  export function toUnicode(domain: string): string;
+
+  const punycode: Omit<typeof import("node:punycode"), "default">;
+  export default punycode;
+}
+
+declare module "punycode" {
+  export * from "node:punycode";
+  export { default } from "node:punycode";
+}

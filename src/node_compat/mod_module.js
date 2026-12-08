@@ -24,6 +24,7 @@ import pathPosixMod from 'node:path/posix';
 import pathWin32Mod from 'node:path/win32';
 import perfHooksMod from 'node:perf_hooks';
 import processMod from 'node:process';
+import punycodeMod from 'node:punycode';
 import querystringMod from 'node:querystring';
 import streamMod from 'node:stream';
 import streamConsumersMod from 'node:stream/consumers';
@@ -37,6 +38,7 @@ import ttyMod from 'node:tty';
 import urlMod from 'node:url';
 import utilMod from 'node:util';
 import utilTypesMod from 'node:util/types';
+import v8Mod from 'node:v8';
 import workerThreadsMod from 'node:worker_threads';
 import zlibMod from 'node:zlib';
 
@@ -63,6 +65,7 @@ const BUILTIN_MAP = new Map([
   ['path/win32', pathWin32Mod],
   ['perf_hooks', perfHooksMod],
   ['process', processMod],
+  ['punycode', punycodeMod],
   ['querystring', querystringMod],
   ['stream', streamMod],
   ['stream/consumers', streamConsumersMod],
@@ -76,6 +79,7 @@ const BUILTIN_MAP = new Map([
   ['url', urlMod],
   ['util', utilMod],
   ['util/types', utilTypesMod],
+  ['v8', v8Mod],
   ['worker_threads', workerThreadsMod],
   ['zlib', zlibMod],
 ]);
