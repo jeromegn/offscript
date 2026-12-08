@@ -12,6 +12,8 @@ export const {
   memoryUsage, exit, exitCode, kill, umask, cpuUsage, resourceUsage, abort, reallyExit, binding, dlopen,
   getBuiltinModule, setUncaughtExceptionCaptureCallback, hasUncaughtExceptionCaptureCallback,
   setSourceMapsEnabled, getActiveResourcesInfo, constrainedMemory, availableMemory,
+  getuid, geteuid, getgid, getegid, getgroups, openStdin, ref, unref, threadCpuUsage, loadEnvFile,
+  noDeprecation, debugPort, sourceMapsEnabled, moduleLoadList, domain,
 } = p;
 export const on = bind('on');
 export const once = bind('once');

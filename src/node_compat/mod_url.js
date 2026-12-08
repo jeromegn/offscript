@@ -1464,6 +1464,11 @@ function urlToHttpOptions(url) {
   return options;
 }
 
+const URLPattern = globalThis.URLPattern;
+function fileURLToPathBuffer(path, options) {
+  return Buffer.from(fileURLToPath(path, options), 'utf8');
+}
+
 export {
   // Original API
   Url,
@@ -1474,6 +1479,7 @@ export {
 
   // WHATWG API
   URL,
+  URLPattern,
   URLSearchParams,
   domainToASCII,
   domainToUnicode,
@@ -1481,6 +1487,7 @@ export {
   // Utilities
   pathToFileURL,
   fileURLToPath,
+  fileURLToPathBuffer,
   urlToHttpOptions,
 };
 
@@ -1491,10 +1498,12 @@ export default {
   resolveObject: urlResolveObject,
   format: urlFormat,
   URL,
+  URLPattern,
   URLSearchParams,
   domainToASCII,
   domainToUnicode,
   pathToFileURL,
   fileURLToPath,
+  fileURLToPathBuffer,
   urlToHttpOptions,
 };

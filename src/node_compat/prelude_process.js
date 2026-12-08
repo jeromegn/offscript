@@ -723,6 +723,27 @@
     getActiveResourcesInfo() { return []; },
     constrainedMemory() { return 0; },
     availableMemory() { return 0; },
+    getuid() { return 0; },
+    geteuid() { return 0; },
+    getgid() { return 0; },
+    getegid() { return 0; },
+    getgroups() { return [0]; },
+    openStdin() { return process.stdin; },
+    ref() {},
+    unref() {},
+    threadCpuUsage() { return { user: 0, system: 0 }; },
+    loadEnvFile(path = '.env') {
+      const fs = getBuiltinModule('fs');
+      const util = getBuiltinModule('util');
+      if (!fs || !util) throw E.makeNodeError(Error, 'ERR_NOT_IMPLEMENTED', 'process.loadEnvFile requires fs and util');
+      const text = fs.readFileSync(path, 'utf8');
+      const parsed = util.parseEnv(text);
+      const keys = Object.keys(parsed);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (!(k in process.env)) process.env[k] = parsed[k];
+      }
+    },
   };
   const methodNames = Object.keys(methods);
   for (let i = 0; i < methodNames.length; i++) {
@@ -757,6 +778,8 @@
   process.traceDeprecation = false;
   process.moduleLoadList = [];
   process.domain = null;
+  process.debugPort = 9229;
+  process.sourceMapsEnabled = false;
   process._exiting = false;
   process.sourceMapsEnabled = false;
 

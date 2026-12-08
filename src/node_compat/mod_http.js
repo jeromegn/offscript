@@ -1732,7 +1732,12 @@ const httpObj = {
   WebSocket: globalThis.WebSocket,
   CloseEvent: globalThis.CloseEvent,
   MessageEvent: globalThis.MessageEvent,
+  setGlobalProxyFromEnv: function setGlobalProxyFromEnv() { return noop; },
 };
+const WebSocket = httpObj.WebSocket;
+const CloseEvent = httpObj.CloseEvent;
+const MessageEvent = httpObj.MessageEvent;
+const setGlobalProxyFromEnv = httpObj.setGlobalProxyFromEnv;
 Object.defineProperty(httpObj, 'globalAgent', {
   __proto__: null,
   configurable: true,
@@ -1745,4 +1750,5 @@ export default httpObj;
 export {
   Agent, ClientRequest, IncomingMessage, OutgoingMessage, Server, ServerResponse,
   createServer, request, get, setMaxIdleHTTPParsers,
+  WebSocket, CloseEvent, MessageEvent, setGlobalProxyFromEnv,
 };

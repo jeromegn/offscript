@@ -3274,3 +3274,112 @@ fn zlib_es5_subclass_and_handle_write_sync() {
         "#,
     );
 }
+
+#[test]
+fn phase5k_export_parity_dir_readv_writev_open_as_blob_and_call_sites() {
+    let main = format!(
+        "import './check.js';\n{}\nfinish('phase5k export parity');",
+        r#"
+            import fs, { Dir, opendirSync, readvSync, writevSync, openAsBlob, mkdtempDisposableSync, statfsSync, chmodSync } from 'node:fs';
+            import fsp from 'node:fs/promises';
+            import dns, { resolveSrv, lookupService } from 'node:dns';
+            import dnsp from 'node:dns/promises';
+            import { fileURLToPathBuffer } from 'node:url';
+            import { WebSocket as HttpWS, setGlobalProxyFromEnv } from 'node:http';
+            import { CLIENT_RENEG_LIMIT, convertALPNProtocols, getCACertificates } from 'node:tls';
+            import { secureHeapUsed, X509Certificate, createDiffieHellman, getMacs } from 'node:crypto';
+            import { getCallSites, convertProcessSignalToExitCode, transferableAbortController, transferableAbortSignal } from 'node:util';
+            import { constants as modConst, SourceMap, getSourceMapsSupport, setSourceMapsSupport } from 'node:module';
+            import { getuid, geteuid, getgid, getegid, getgroups, debugPort, loadEnvFile } from 'node:process';
+            import { UV_FS_COPYFILE_EXCL, UV_DIRENT_DIR, PRIORITY_HIGH, defaultCoreCipherList } from 'node:constants';
+
+            // 1. fs Dir + opendirSync + async iteration + readvSync/writevSync + openAsBlob + statfsSync + mkdtempDisposableSync
+            fs.mkdirSync('/box', { recursive: true });
+            fs.writeFileSync('/box/a.txt', 'alpha');
+            fs.writeFileSync('/box/b.txt', 'beta');
+            const dir = opendirSync('/box');
+            check('dir instanceof Dir', dir instanceof Dir);
+            const names = [];
+            for await (const ent of dir) names.push(ent.name);
+            names.sort();
+            same('Dir async iter', names, ['a.txt', 'b.txt']);
+
+            const wfd = fs.openSync('/box/vec.bin', 'w');
+            const written = writevSync(wfd, [Buffer.from('hello '), Buffer.from('scatter-gather')]);
+            fs.closeSync(wfd);
+            same('writevSync bytes', written, 20);
+            const rfd = fs.openSync('/box/vec.bin', 'r');
+            const b1 = Buffer.alloc(6);
+            const b2 = Buffer.alloc(14);
+            const readN = readvSync(rfd, [b1, b2]);
+            fs.closeSync(rfd);
+            same('readvSync result', [readN, b1.toString('utf8'), b2.toString('utf8')], [20, 'hello ', 'scatter-gather']);
+
+            const blob = await openAsBlob('/box/a.txt', { type: 'text/plain' });
+            same('openAsBlob', [blob.type, await blob.text()], ['text/plain', 'alpha']);
+            const sfs = statfsSync('/box');
+            same('statfsSync bsize', sfs.bsize, 4096);
+
+            const tmp = mkdtempDisposableSync('/box/tmp-');
+            check('mkdtempDisposableSync exists', fs.existsSync(tmp.path));
+            tmp.remove();
+            same('mkdtempDisposableSync removed', fs.existsSync(tmp.path), false);
+
+            let chmodCode = null;
+            try { chmodSync('/box/a.txt', 0o644); } catch (e) { chmodCode = e.code; }
+            same('chmodSync ENOSYS', chmodCode, 'ENOSYS');
+            same('fsp exports', [typeof fsp.opendir, typeof fsp.chmod, typeof fsp.statfs, typeof fsp.mkdtempDisposable], ['function', 'function', 'function', 'function']);
+
+            // 2. process.loadEnvFile over virtual FS + uid/gid/debugPort
+            fs.writeFileSync('/box/.env', 'LOADED_FROM_ENV=yes_5k\n');
+            loadEnvFile('/box/.env');
+            same('loadEnvFile', process.env.LOADED_FROM_ENV, 'yes_5k');
+            same('process ids', [getuid(), geteuid(), getgid(), getegid(), getgroups(), debugPort], [0, 0, 0, 0, [0], 9229]);
+
+            // 3. dns + dns/promises named exports
+            let srvErr = null;
+            try { await dnsp.resolveSrv('_http._tcp.example.com'); } catch (e) { srvErr = e.code; }
+            same('dns/promises resolveSrv ENOTIMP', srvErr, 'ENOTIMP');
+            same('dns named exports', [typeof resolveSrv, typeof lookupService, typeof dns.reverse], ['function', 'function', 'function']);
+
+            // 4. url, http, tls, crypto, util, module, constants exports
+            same('fileURLToPathBuffer', fileURLToPathBuffer('file:///tmp/x.txt').toString('utf8'), '/tmp/x.txt');
+            check('http WebSocket & proxy', HttpWS === WebSocket && typeof setGlobalProxyFromEnv === 'function');
+            const alpnOut = {};
+            convertALPNProtocols(['h2', 'http/1.1'], alpnOut);
+            same('tls convertALPNProtocols', [CLIENT_RENEG_LIMIT, alpnOut.ALPNProtocols.toString('hex'), Array.isArray(getCACertificates())], [3, '02683208687474702f312e31', true]);
+            same('crypto secureHeapUsed & getMacs', [secureHeapUsed().total, getMacs(), typeof X509Certificate, typeof createDiffieHellman], [0, [], 'function', 'function']);
+            same('util signal exit code', [convertProcessSignalToExitCode('SIGTERM'), convertProcessSignalToExitCode('SIGINT')], [143, 130]);
+            const ac = transferableAbortController();
+            check('util transferableAbortSignal', transferableAbortSignal(ac.signal) === ac.signal);
+            const sites = getCallSites(5);
+            check('util getCallSites', Array.isArray(sites));
+            setSourceMapsSupport(true);
+            same('module exports', [modConst.compileCacheStatus.DISABLED, typeof SourceMap, getSourceMapsSupport().enabled], [3, 'function', true]);
+            same('constants extras', [UV_FS_COPYFILE_EXCL, UV_DIRENT_DIR, PRIORITY_HIGH, typeof defaultCoreCipherList], [1, 2, -14, 'string']);
+        "#
+    );
+    let mut host = VirtualIoHost::new(&[("main.js", &main)]);
+    host.fs_entries.insert("/box".to_owned(), VirtualFsEntry { is_dir: true, data: Vec::new() });
+    let (mut store, runtime) = start_virtual_io(host);
+    let mut outcome = match crate::embedding::import_module(&mut store, runtime, "./main.js").unwrap() {
+        ModuleEntry::Evaluated => Some(Ok(())),
+        ModuleEntry::Threw(e) => Some(Err(e)),
+        ModuleEntry::Pending => None,
+    };
+    let drain = runtime.get_typed_func::<(), ()>(&mut store, "func/fs_promise_drain").unwrap();
+    let mut steps = 0;
+    while outcome.is_none() {
+        steps += 1;
+        assert!(steps < 20, "phase5k stalled");
+        drain.call(&mut store, ()).unwrap();
+        if let Some((_, res)) = crate::embedding::settled_module_entries(&mut store, runtime).unwrap().into_iter().next() {
+            outcome = Some(res);
+        }
+    }
+    let output = String::from_utf8_lossy(&store.data().stdout).into_owned();
+    if let Some(Err(err)) = outcome {
+        panic!("phase5k failed: {err}\noutput: {output}");
+    }
+    assert!(output.contains("PASS phase5k export parity\n"), "{output}");
+}

@@ -970,9 +970,310 @@ class FileHandle {
   }
 }
 
+export class Dir {
+  constructor(dirPath, entries) {
+    this.path = dirPath;
+    this._entries = entries;
+    this._index = 0;
+    this._closed = false;
+  }
+
+  readSync() {
+    if (this._closed) {
+      throw makeNodeError(Error, 'ERR_DIR_CLOSED', 'Directory handle was closed');
+    }
+    if (this._index >= this._entries.length) return null;
+    return this._entries[this._index++];
+  }
+
+  read(callback) {
+    if (typeof callback === 'function') {
+      nextTick(() => {
+        try {
+          callback(null, this.readSync());
+        } catch (err) {
+          callback(err);
+        }
+      });
+      return;
+    }
+    return new Promise((resolve, reject) => {
+      nextTick(() => {
+        try {
+          resolve(this.readSync());
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
+  }
+
+  closeSync() {
+    if (this._closed) {
+      throw makeNodeError(Error, 'ERR_DIR_CLOSED', 'Directory handle was closed');
+    }
+    this._closed = true;
+    this._entries = [];
+  }
+
+  close(callback) {
+    if (typeof callback === 'function') {
+      nextTick(() => {
+        try {
+          this.closeSync();
+          callback(null);
+        } catch (err) {
+          callback(err);
+        }
+      });
+      return;
+    }
+    return new Promise((resolve, reject) => {
+      nextTick(() => {
+        try {
+          this.closeSync();
+          resolve();
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
+  }
+
+  [Symbol.dispose]() {
+    if (!this._closed) this.closeSync();
+  }
+
+  async [Symbol.asyncDispose]() {
+    if (!this._closed) this.closeSync();
+  }
+
+  async *[Symbol.asyncIterator]() {
+    try {
+      while (true) {
+        const entry = this.readSync();
+        if (entry === null) break;
+        yield entry;
+      }
+    } finally {
+      if (!this._closed) this.closeSync();
+    }
+  }
+}
+
+export function opendirSync(pathInput, options) {
+  const p = normalizePathArg(pathInput);
+  const opts = options && typeof options === 'object'
+    ? Object.assign({}, options, { withFileTypes: true })
+    : { withFileTypes: true };
+  const entries = readdirSync(p, opts);
+  return new Dir(p, entries);
+}
+
+export function opendir(pathInput, options, callback) {
+  if (typeof options === 'function') {
+    callback = options;
+    options = undefined;
+  }
+  if (typeof callback !== 'function') {
+    throw ERR_INVALID_ARG_TYPE('callback', 'function', callback);
+  }
+  nextTick(() => {
+    try {
+      callback(null, opendirSync(pathInput, options));
+    } catch (err) {
+      callback(err);
+    }
+  });
+}
+
+export function readvSync(fd, buffers, position) {
+  if (!Array.isArray(buffers)) {
+    throw ERR_INVALID_ARG_TYPE('buffers', 'ArrayBufferView[]', buffers);
+  }
+  let total = 0;
+  let pos = typeof position === 'number' ? position : null;
+  for (let i = 0; i < buffers.length; i++) {
+    const view = buffers[i];
+    if (!ArrayBuffer.isView(view)) {
+      throw ERR_INVALID_ARG_TYPE(`buffers[${i}]`, 'ArrayBufferView', view);
+    }
+    const n = readSync(fd, view, 0, view.byteLength, pos);
+    total += n;
+    if (pos !== null) pos += n;
+    if (n < view.byteLength) break;
+  }
+  return total;
+}
+
+export function readv(fd, buffers, position, callback) {
+  if (typeof position === 'function') {
+    callback = position;
+    position = null;
+  }
+  if (typeof callback !== 'function') {
+    throw ERR_INVALID_ARG_TYPE('callback', 'function', callback);
+  }
+  nextTick(() => {
+    try {
+      const bytesRead = readvSync(fd, buffers, position);
+      callback(null, bytesRead, buffers);
+    } catch (err) {
+      callback(err);
+    }
+  });
+}
+
+export function writevSync(fd, buffers, position) {
+  if (!Array.isArray(buffers)) {
+    throw ERR_INVALID_ARG_TYPE('buffers', 'ArrayBufferView[]', buffers);
+  }
+  let total = 0;
+  let pos = typeof position === 'number' ? position : null;
+  for (let i = 0; i < buffers.length; i++) {
+    const view = buffers[i];
+    if (!ArrayBuffer.isView(view)) {
+      throw ERR_INVALID_ARG_TYPE(`buffers[${i}]`, 'ArrayBufferView', view);
+    }
+    const n = writeSync(fd, view, 0, view.byteLength, pos);
+    total += n;
+    if (pos !== null) pos += n;
+  }
+  return total;
+}
+
+export function writev(fd, buffers, position, callback) {
+  if (typeof position === 'function') {
+    callback = position;
+    position = null;
+  }
+  if (typeof callback !== 'function') {
+    throw ERR_INVALID_ARG_TYPE('callback', 'function', callback);
+  }
+  nextTick(() => {
+    try {
+      const bytesWritten = writevSync(fd, buffers, position);
+      callback(null, bytesWritten, buffers);
+    } catch (err) {
+      callback(err);
+    }
+  });
+}
+
+export async function openAsBlob(pathInput, options) {
+  const bytes = readFileSync(pathInput);
+  const type = options && typeof options === 'object' && options.type ? String(options.type) : '';
+  return new Blob([bytes], { type });
+}
+
+export function mkdtempDisposableSync(prefix, options) {
+  const dirPath = mkdtempSync(prefix, options);
+  let removed = false;
+  const remove = () => {
+    if (removed) return;
+    removed = true;
+    rmSync(dirPath, { recursive: true, force: true });
+  };
+  return {
+    path: dirPath,
+    remove,
+    [Symbol.dispose]: remove,
+  };
+}
+
+export function statfsSync(pathInput, options) {
+  const p = normalizePathArg(pathInput);
+  statSync(p);
+  const bigint = Boolean(options && typeof options === 'object' && options.bigint);
+  const v = (n) => (bigint ? BigInt(n) : n);
+  return {
+    type: v(0),
+    bsize: v(4096),
+    blocks: v(0),
+    bfree: v(0),
+    bavail: v(0),
+    files: v(0),
+    ffree: v(0),
+  };
+}
+
+export function statfs(pathInput, options, callback) {
+  if (typeof options === 'function') {
+    callback = options;
+    options = undefined;
+  }
+  if (typeof callback !== 'function') {
+    throw ERR_INVALID_ARG_TYPE('callback', 'function', callback);
+  }
+  nextTick(() => {
+    try {
+      callback(null, statfsSync(pathInput, options));
+    } catch (err) {
+      callback(err);
+    }
+  });
+}
+
+function makeUnsupportedSync(syscall) {
+  return function unsupportedFsSync(p) {
+    const pathStr = typeof p === 'string' || p instanceof URL || ArrayBuffer.isView(p)
+      ? normalizePathArg(p)
+      : undefined;
+    throw makeFsError('ENOSYS', `${syscall} is not supported in the sandboxed virtual filesystem`, syscall, pathStr);
+  };
+}
+
+function makeUnsupportedCb(syscall) {
+  const syncFn = makeUnsupportedSync(syscall);
+  return function unsupportedFsCb(...args) {
+    const cb = args[args.length - 1];
+    if (typeof cb !== 'function') {
+      throw ERR_INVALID_ARG_TYPE('callback', 'function', cb);
+    }
+    nextTick(() => {
+      try {
+        syncFn(args[0]);
+      } catch (err) {
+        cb(err);
+      }
+    });
+  };
+}
+
+export const chmodSync = makeUnsupportedSync('chmod');
+export const chmod = makeUnsupportedCb('chmod');
+export const chownSync = makeUnsupportedSync('chown');
+export const chown = makeUnsupportedCb('chown');
+export const lchmodSync = makeUnsupportedSync('lchmod');
+export const lchmod = makeUnsupportedCb('lchmod');
+export const lchownSync = makeUnsupportedSync('lchown');
+export const lchown = makeUnsupportedCb('lchown');
+export const fchmodSync = makeUnsupportedSync('fchmod');
+export const fchmod = makeUnsupportedCb('fchmod');
+export const fchownSync = makeUnsupportedSync('fchown');
+export const fchown = makeUnsupportedCb('fchown');
+export const utimesSync = makeUnsupportedSync('utimes');
+export const utimes = makeUnsupportedCb('utimes');
+export const lutimesSync = makeUnsupportedSync('lutimes');
+export const lutimes = makeUnsupportedCb('lutimes');
+export const futimesSync = makeUnsupportedSync('futimes');
+export const futimes = makeUnsupportedCb('futimes');
+export const linkSync = makeUnsupportedSync('link');
+export const link = makeUnsupportedCb('link');
+export const symlinkSync = makeUnsupportedSync('symlink');
+export const symlink = makeUnsupportedCb('symlink');
+export const readlinkSync = makeUnsupportedSync('readlink');
+export const readlink = makeUnsupportedCb('readlink');
+export const watch = makeUnsupportedSync('watch');
+export const watchFile = makeUnsupportedSync('watchFile');
+export function unwatchFile() {}
+export const globSync = makeUnsupportedSync('glob');
+export const glob = makeUnsupportedCb('glob');
+
 export const promises = {
   constants,
   open: wrapPromise((pathInput, flags = 'r', mode) => new FileHandle(openSync(pathInput, flags, mode))),
+  opendir: wrapPromise(opendirSync),
   readFile: wrapPromise(readFileSync),
   writeFile: wrapPromise(writeFileSync),
   appendFile: wrapPromise(appendFileSync),
@@ -980,6 +1281,7 @@ export const promises = {
   readdir: wrapPromise(readdirSync),
   stat: wrapPromise(statSync),
   lstat: wrapPromise(lstatSync),
+  statfs: wrapPromise(statfsSync),
   access: wrapPromise(accessSync),
   unlink: wrapPromise(unlinkSync),
   rm: wrapPromise(rmSync),
@@ -988,14 +1290,34 @@ export const promises = {
   copyFile: wrapPromise(copyFileSync),
   realpath: wrapPromise(realpathSync),
   mkdtemp: wrapPromise(mkdtempSync),
+  mkdtempDisposable: wrapPromise((prefix, options) => {
+    const dir = mkdtempDisposableSync(prefix, options);
+    return {
+      path: dir.path,
+      async remove() { dir.remove(); },
+      async [Symbol.asyncDispose]() { dir.remove(); },
+    };
+  }),
   truncate: wrapPromise(truncateSync),
   cp: wrapPromise(cpSync),
+  chmod: wrapPromise(chmodSync),
+  chown: wrapPromise(chownSync),
+  lchmod: wrapPromise(lchmodSync),
+  lchown: wrapPromise(lchownSync),
+  utimes: wrapPromise(utimesSync),
+  lutimes: wrapPromise(lutimesSync),
+  link: wrapPromise(linkSync),
+  symlink: wrapPromise(symlinkSync),
+  readlink: wrapPromise(readlinkSync),
+  watch: wrapPromise(watch),
+  glob: wrapPromise(globSync),
 };
 
 const fsExports = {
   constants,
   Stats,
   Dirent,
+  Dir,
   ReadStream,
   WriteStream,
   FileReadStream,
@@ -1005,9 +1327,12 @@ const fsExports = {
   fstatSync,
   readSync,
   writeSync,
+  readvSync,
+  writevSync,
   ftruncateSync,
   fsyncSync,
   fdatasyncSync,
+  opendirSync,
   readFileSync,
   writeFileSync,
   appendFileSync,
@@ -1015,6 +1340,7 @@ const fsExports = {
   readdirSync,
   statSync,
   lstatSync,
+  statfsSync,
   existsSync,
   accessSync,
   unlinkSync,
@@ -1024,16 +1350,34 @@ const fsExports = {
   copyFileSync,
   realpathSync,
   mkdtempSync,
+  mkdtempDisposableSync,
   truncateSync,
   cpSync,
+  chmodSync,
+  chownSync,
+  lchmodSync,
+  lchownSync,
+  fchmodSync,
+  fchownSync,
+  utimesSync,
+  lutimesSync,
+  futimesSync,
+  linkSync,
+  symlinkSync,
+  readlinkSync,
+  globSync,
   open,
   close,
   fstat,
   read,
   write,
+  readv,
+  writev,
   ftruncate,
   fsync,
   fdatasync,
+  opendir,
+  openAsBlob,
   readFile,
   writeFile,
   appendFile,
@@ -1041,6 +1385,7 @@ const fsExports = {
   readdir,
   stat,
   lstat,
+  statfs,
   exists,
   access,
   unlink,
@@ -1052,6 +1397,22 @@ const fsExports = {
   mkdtemp,
   truncate,
   cp,
+  chmod,
+  chown,
+  lchmod,
+  lchown,
+  fchmod,
+  fchown,
+  utimes,
+  lutimes,
+  futimes,
+  link,
+  symlink,
+  readlink,
+  watch,
+  watchFile,
+  unwatchFile,
+  glob,
   createReadStream,
   createWriteStream,
   promises,

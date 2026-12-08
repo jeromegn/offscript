@@ -2116,6 +2116,75 @@ function setFips(val) {
   }
 }
 
+function cryptoNotImpl(name) {
+  return makeNodeError(Error, 'ERR_NOT_IMPLEMENTED', `crypto.${name} is not implemented in this runtime`);
+}
+
+function secureHeapUsed() {
+  return { total: 0, min: 0, used: 0, utilization: 0 };
+}
+
+function setEngine(engine) {
+  throw makeNodeError(Error, 'ERR_CRYPTO_ENGINE_UNKNOWN', `Engine "${engine}" was not found`);
+}
+
+function getMacs() {
+  return [];
+}
+
+class X509Certificate {
+  constructor() {
+    throw cryptoNotImpl('X509Certificate');
+  }
+}
+
+class DiffieHellman {
+  constructor() {
+    throw cryptoNotImpl('DiffieHellman');
+  }
+}
+
+class DiffieHellmanGroup {
+  constructor() {
+    throw cryptoNotImpl('DiffieHellmanGroup');
+  }
+}
+
+function Certificate() {
+  if (!(this instanceof Certificate)) return new Certificate();
+}
+Certificate.exportChallenge = function exportChallenge() { throw cryptoNotImpl('Certificate.exportChallenge'); };
+Certificate.exportPublicKey = function exportPublicKey() { throw cryptoNotImpl('Certificate.exportPublicKey'); };
+Certificate.verifySpkac = function verifySpkac() { throw cryptoNotImpl('Certificate.verifySpkac'); };
+Certificate.prototype.exportChallenge = Certificate.exportChallenge;
+Certificate.prototype.exportPublicKey = Certificate.exportPublicKey;
+Certificate.prototype.verifySpkac = Certificate.verifySpkac;
+
+function createDiffieHellman() { throw cryptoNotImpl('createDiffieHellman'); }
+function createDiffieHellmanGroup() { throw cryptoNotImpl('createDiffieHellmanGroup'); }
+function getDiffieHellman() { throw cryptoNotImpl('getDiffieHellman'); }
+function checkPrimeSync() { throw cryptoNotImpl('checkPrimeSync'); }
+function checkPrime(_candidate, options, callback) {
+  const cb = typeof options === 'function' ? options : callback;
+  if (typeof cb === 'function') { nextTick(cb, cryptoNotImpl('checkPrime')); return; }
+  throw cryptoNotImpl('checkPrime');
+}
+function generatePrimeSync() { throw cryptoNotImpl('generatePrimeSync'); }
+function generatePrime(_size, options, callback) {
+  const cb = typeof options === 'function' ? options : callback;
+  if (typeof cb === 'function') { nextTick(cb, cryptoNotImpl('generatePrime')); return; }
+  throw cryptoNotImpl('generatePrime');
+}
+function createMac() { throw cryptoNotImpl('createMac'); }
+function encapsulate() { throw cryptoNotImpl('encapsulate'); }
+function decapsulate() { throw cryptoNotImpl('decapsulate'); }
+function parsePKCS12() { throw cryptoNotImpl('parsePKCS12'); }
+function argon2Sync() { throw cryptoNotImpl('argon2Sync'); }
+function argon2(_algorithm, _params, callback) {
+  if (typeof callback === 'function') { nextTick(callback, cryptoNotImpl('argon2')); return; }
+  throw cryptoNotImpl('argon2');
+}
+
 const cryptoObj = {
   Hash,
   Hmac,
@@ -2125,6 +2194,10 @@ const cryptoObj = {
   Verify,
   KeyObject,
   ECDH,
+  Certificate,
+  DiffieHellman,
+  DiffieHellmanGroup,
+  X509Certificate,
   constants,
   webcrypto,
   subtle,
@@ -2137,6 +2210,9 @@ const cryptoObj = {
   getCurves,
   getFips,
   setFips,
+  getMacs,
+  secureHeapUsed,
+  setEngine,
   randomBytes,
   randomFill,
   randomFillSync,
@@ -2151,6 +2227,8 @@ const cryptoObj = {
   scryptSync,
   hkdf,
   hkdfSync,
+  argon2,
+  argon2Sync,
   createCipheriv,
   createDecipheriv,
   createSecretKey,
@@ -2162,6 +2240,17 @@ const cryptoObj = {
   generateKeySync,
   diffieHellman,
   createECDH,
+  createDiffieHellman,
+  createDiffieHellmanGroup,
+  getDiffieHellman,
+  checkPrime,
+  checkPrimeSync,
+  generatePrime,
+  generatePrimeSync,
+  createMac,
+  encapsulate,
+  decapsulate,
+  parsePKCS12,
   createSign,
   createVerify,
   sign,
@@ -2182,6 +2271,10 @@ export {
   Verify,
   KeyObject,
   ECDH,
+  Certificate,
+  DiffieHellman,
+  DiffieHellmanGroup,
+  X509Certificate,
   constants,
   webcrypto,
   subtle,
@@ -2194,6 +2287,9 @@ export {
   getCurves,
   getFips,
   setFips,
+  getMacs,
+  secureHeapUsed,
+  setEngine,
   randomBytes,
   randomFill,
   randomFillSync,
@@ -2208,6 +2304,8 @@ export {
   scryptSync,
   hkdf,
   hkdfSync,
+  argon2,
+  argon2Sync,
   createCipheriv,
   createDecipheriv,
   createSecretKey,
@@ -2219,6 +2317,17 @@ export {
   generateKeySync,
   diffieHellman,
   createECDH,
+  createDiffieHellman,
+  createDiffieHellmanGroup,
+  getDiffieHellman,
+  checkPrime,
+  checkPrimeSync,
+  generatePrime,
+  generatePrimeSync,
+  createMac,
+  encapsulate,
+  decapsulate,
+  parsePKCS12,
   createSign,
   createVerify,
   sign,

@@ -210,6 +210,43 @@ export function resolve(hostname, rrtype, callback) {
   return resolve4(hostname, callback);
 }
 
+function makeUnsupportedResolve(syscall) {
+  return function unsupportedResolve(hostname, callback) {
+    if (typeof callback !== 'function') {
+      throw ERR_INVALID_ARG_TYPE('callback', 'function', callback);
+    }
+    const err = makeDnsError(NOTIMP, syscall, String(hostname));
+    nextTick(() => callback(err));
+  };
+}
+
+function makeUnsupportedResolvePromise(syscall) {
+  return function unsupportedResolvePromise(hostname) {
+    return Promise.reject(makeDnsError(NOTIMP, syscall, String(hostname)));
+  };
+}
+
+export const resolveAny = makeUnsupportedResolve('queryAny');
+export const resolveCaa = makeUnsupportedResolve('queryCaa');
+export const resolveCname = makeUnsupportedResolve('queryCname');
+export const resolveMx = makeUnsupportedResolve('queryMx');
+export const resolveNaptr = makeUnsupportedResolve('queryNaptr');
+export const resolveNs = makeUnsupportedResolve('queryNs');
+export const resolvePtr = makeUnsupportedResolve('queryPtr');
+export const resolveSoa = makeUnsupportedResolve('querySoa');
+export const resolveSrv = makeUnsupportedResolve('querySrv');
+export const resolveTlsa = makeUnsupportedResolve('queryTlsa');
+export const resolveTxt = makeUnsupportedResolve('queryTxt');
+export const reverse = makeUnsupportedResolve('getHostByAddr');
+
+export function lookupService(address, port, callback) {
+  if (typeof callback !== 'function') {
+    throw ERR_INVALID_ARG_TYPE('callback', 'function', callback);
+  }
+  const err = makeDnsError(NOTIMP, 'getnameinfo', String(address));
+  nextTick(() => callback(err));
+}
+
 export class Resolver {
   constructor() {
     this._servers = getServers();
@@ -219,6 +256,18 @@ export class Resolver {
   resolve(hostname, rrtype, cb) { return resolve(hostname, rrtype, cb); }
   resolve4(hostname, opts, cb) { return resolve4(hostname, opts, cb); }
   resolve6(hostname, opts, cb) { return resolve6(hostname, opts, cb); }
+  resolveAny(hostname, cb) { return resolveAny(hostname, cb); }
+  resolveCaa(hostname, cb) { return resolveCaa(hostname, cb); }
+  resolveCname(hostname, cb) { return resolveCname(hostname, cb); }
+  resolveMx(hostname, cb) { return resolveMx(hostname, cb); }
+  resolveNaptr(hostname, cb) { return resolveNaptr(hostname, cb); }
+  resolveNs(hostname, cb) { return resolveNs(hostname, cb); }
+  resolvePtr(hostname, cb) { return resolvePtr(hostname, cb); }
+  resolveSoa(hostname, cb) { return resolveSoa(hostname, cb); }
+  resolveSrv(hostname, cb) { return resolveSrv(hostname, cb); }
+  resolveTlsa(hostname, cb) { return resolveTlsa(hostname, cb); }
+  resolveTxt(hostname, cb) { return resolveTxt(hostname, cb); }
+  reverse(ip, cb) { return reverse(ip, cb); }
   cancel() {}
 }
 
@@ -241,11 +290,26 @@ class PromisesResolver {
     const records = await lookupPromise(hostname, { family: 6, all: true });
     return records.map((r) => r.address);
   }
+  resolveAny(hostname) { return promises.resolveAny(hostname); }
+  resolveCaa(hostname) { return promises.resolveCaa(hostname); }
+  resolveCname(hostname) { return promises.resolveCname(hostname); }
+  resolveMx(hostname) { return promises.resolveMx(hostname); }
+  resolveNaptr(hostname) { return promises.resolveNaptr(hostname); }
+  resolveNs(hostname) { return promises.resolveNs(hostname); }
+  resolvePtr(hostname) { return promises.resolvePtr(hostname); }
+  resolveSoa(hostname) { return promises.resolveSoa(hostname); }
+  resolveSrv(hostname) { return promises.resolveSrv(hostname); }
+  resolveTlsa(hostname) { return promises.resolveTlsa(hostname); }
+  resolveTxt(hostname) { return promises.resolveTxt(hostname); }
+  reverse(ip) { return promises.reverse(ip); }
   cancel() {}
 }
 
 export const promises = {
   lookup: lookupPromise,
+  async lookupService(address, _port) {
+    throw makeDnsError(NOTIMP, 'getnameinfo', String(address));
+  },
   async resolve(hostname, rrtype = 'A') {
     const family = rrtype === 'AAAA' ? 6 : 4;
     const records = await lookupPromise(hostname, { family, all: true });
@@ -259,6 +323,18 @@ export const promises = {
     const records = await lookupPromise(hostname, { family: 6, all: true });
     return records.map((r) => r.address);
   },
+  resolveAny: makeUnsupportedResolvePromise('queryAny'),
+  resolveCaa: makeUnsupportedResolvePromise('queryCaa'),
+  resolveCname: makeUnsupportedResolvePromise('queryCname'),
+  resolveMx: makeUnsupportedResolvePromise('queryMx'),
+  resolveNaptr: makeUnsupportedResolvePromise('queryNaptr'),
+  resolveNs: makeUnsupportedResolvePromise('queryNs'),
+  resolvePtr: makeUnsupportedResolvePromise('queryPtr'),
+  resolveSoa: makeUnsupportedResolvePromise('querySoa'),
+  resolveSrv: makeUnsupportedResolvePromise('querySrv'),
+  resolveTlsa: makeUnsupportedResolvePromise('queryTlsa'),
+  resolveTxt: makeUnsupportedResolvePromise('queryTxt'),
+  reverse: makeUnsupportedResolvePromise('getHostByAddr'),
   Resolver: PromisesResolver,
   getServers,
   setServers,
@@ -275,9 +351,22 @@ export const promises = {
 
 const dnsExports = {
   lookup,
+  lookupService,
   resolve,
   resolve4,
   resolve6,
+  resolveAny,
+  resolveCaa,
+  resolveCname,
+  resolveMx,
+  resolveNaptr,
+  resolveNs,
+  resolvePtr,
+  resolveSoa,
+  resolveSrv,
+  resolveTlsa,
+  resolveTxt,
+  reverse,
   Resolver,
   promises,
   getServers,

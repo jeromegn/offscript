@@ -4,6 +4,7 @@ import { promises } from 'node:fs';
 export const {
   constants,
   open,
+  opendir,
   readFile,
   writeFile,
   appendFile,
@@ -11,6 +12,7 @@ export const {
   readdir,
   stat,
   lstat,
+  statfs,
   access,
   unlink,
   rm,
@@ -19,8 +21,20 @@ export const {
   copyFile,
   realpath,
   mkdtemp,
+  mkdtempDisposable,
   truncate,
   cp,
+  chmod,
+  chown,
+  lchmod,
+  lchown,
+  utimes,
+  lutimes,
+  link,
+  symlink,
+  readlink,
+  watch,
+  glob,
 } = promises;
 
 export default promises;

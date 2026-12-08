@@ -429,10 +429,21 @@ declare namespace NodeJS {
     emitWarning(warning: string | Error, type?: string, ctor?: Function): void;
     emitWarning(warning: string | Error, type?: string, code?: string, ctor?: Function): void;
     emitWarning(warning: string | Error, options?: EmitWarningOptions): void;
-    getuid?: (() => number) | undefined;
-    getgid?: (() => number) | undefined;
-    geteuid?: (() => number) | undefined;
-    getegid?: (() => number) | undefined;
+    getuid(): number;
+    getgid(): number;
+    geteuid(): number;
+    getegid(): number;
+    getgroups(): number[];
+    openStdin(): ReadStream;
+    ref(): void;
+    unref(): void;
+    threadCpuUsage(previousValue?: CpuUsage): CpuUsage;
+    loadEnvFile(path?: string): void;
+    noDeprecation: boolean;
+    debugPort: number;
+    sourceMapsEnabled: boolean;
+    moduleLoadList: string[];
+    domain: unknown;
 
     addListener(event: "beforeExit", listener: (code: number) => void): this;
     addListener(event: "exit", listener: (code: number) => void): this;
@@ -945,11 +956,14 @@ declare module "node:url" {
   export function domainToASCII(domain: string): string;
   export function domainToUnicode(domain: string): string;
   export function fileURLToPath(url: string | URL, options?: FileUrlToPathOptions): string;
+  export function fileURLToPathBuffer(url: string | URL, options?: FileUrlToPathOptions): Buffer;
   export function pathToFileURL(path: string, options?: PathToFileUrlOptions): URL;
   export function urlToHttpOptions(url: URL): UrlToHttpOptions;
+  export const URLPattern: unknown;
 
   const url: {
     URL: typeof URL;
+    URLPattern: typeof URLPattern;
     URLSearchParams: typeof URLSearchParams;
     parse: typeof parse;
     format: typeof format;
@@ -957,6 +971,7 @@ declare module "node:url" {
     domainToASCII: typeof domainToASCII;
     domainToUnicode: typeof domainToUnicode;
     fileURLToPath: typeof fileURLToPath;
+    fileURLToPathBuffer: typeof fileURLToPathBuffer;
     pathToFileURL: typeof pathToFileURL;
     urlToHttpOptions: typeof urlToHttpOptions;
   };
@@ -1253,6 +1268,21 @@ declare module "node:process" {
   export const getActiveResourcesInfo: NodeJS.Process["getActiveResourcesInfo"];
   export const constrainedMemory: NodeJS.Process["constrainedMemory"];
   export const availableMemory: NodeJS.Process["availableMemory"];
+  export const getuid: NodeJS.Process["getuid"];
+  export const geteuid: NodeJS.Process["geteuid"];
+  export const getgid: NodeJS.Process["getgid"];
+  export const getegid: NodeJS.Process["getegid"];
+  export const getgroups: NodeJS.Process["getgroups"];
+  export const openStdin: NodeJS.Process["openStdin"];
+  export const ref: NodeJS.Process["ref"];
+  export const unref: NodeJS.Process["unref"];
+  export const threadCpuUsage: NodeJS.Process["threadCpuUsage"];
+  export const loadEnvFile: NodeJS.Process["loadEnvFile"];
+  export const noDeprecation: NodeJS.Process["noDeprecation"];
+  export const debugPort: NodeJS.Process["debugPort"];
+  export const sourceMapsEnabled: NodeJS.Process["sourceMapsEnabled"];
+  export const moduleLoadList: NodeJS.Process["moduleLoadList"];
+  export const domain: NodeJS.Process["domain"];
   export const on: NodeJS.Process["on"];
   export const once: NodeJS.Process["once"];
   export const off: NodeJS.Process["off"];
@@ -2117,6 +2147,39 @@ declare module "node:crypto" {
     }
   }
 
+  export function secureHeapUsed(): { total: number; min: number; used: number; utilization: number };
+  export function setEngine(engine: string, flags?: number): void;
+  export function getMacs(): string[];
+  export class X509Certificate { constructor(buffer: BinaryLike); }
+  export class DiffieHellman { constructor(); }
+  export class DiffieHellmanGroup { constructor(); }
+  export interface Certificate {
+    exportChallenge(spkac: BinaryLike, encoding?: BufferEncoding): Buffer;
+    exportPublicKey(spkac: BinaryLike, encoding?: BufferEncoding): Buffer;
+    verifySpkac(spkac: NodeJS.ArrayBufferView): boolean;
+  }
+  export interface CertificateConstructor {
+    new (): Certificate;
+    (): Certificate;
+    exportChallenge(spkac: BinaryLike, encoding?: BufferEncoding): Buffer;
+    exportPublicKey(spkac: BinaryLike, encoding?: BufferEncoding): Buffer;
+    verifySpkac(spkac: NodeJS.ArrayBufferView): boolean;
+  }
+  export const Certificate: CertificateConstructor;
+  export function createDiffieHellman(...args: unknown[]): DiffieHellman;
+  export function createDiffieHellmanGroup(name: string): DiffieHellmanGroup;
+  export function getDiffieHellman(name: string): DiffieHellmanGroup;
+  export function checkPrimeSync(candidate: BinaryLike | bigint, options?: Record<string, unknown>): boolean;
+  export function checkPrime(candidate: BinaryLike | bigint, optionsOrCb?: Record<string, unknown> | ((err: Error | null, result: boolean) => void), cb?: (err: Error | null, result: boolean) => void): void;
+  export function generatePrimeSync(size: number, options?: Record<string, unknown>): ArrayBuffer | bigint;
+  export function generatePrime(size: number, optionsOrCb?: Record<string, unknown> | ((err: Error | null, prime: ArrayBuffer | bigint) => void), cb?: (err: Error | null, prime: ArrayBuffer | bigint) => void): void;
+  export function createMac(...args: unknown[]): unknown;
+  export function encapsulate(...args: unknown[]): unknown;
+  export function decapsulate(...args: unknown[]): unknown;
+  export function parsePKCS12(...args: unknown[]): unknown;
+  export function argon2Sync(...args: unknown[]): Buffer;
+  export function argon2(...args: unknown[]): void;
+
   const crypto: Omit<typeof import("node:crypto"), "default">;
   export default crypto;
 }
@@ -2689,6 +2752,19 @@ declare module "node:util" {
     toString(): string;
     toJSON(): string;
   }
+
+  export interface CallSiteObject {
+    functionName: string;
+    scriptName: string;
+    scriptId: string;
+    lineNumber: number;
+    columnNumber: number;
+  }
+  export function getCallSites(frameCount?: number | { sourceMap?: boolean | undefined }, options?: { sourceMap?: boolean | undefined }): CallSiteObject[];
+  export function convertProcessSignalToExitCode(signal: string | number): number;
+  export function transferableAbortController(): unknown;
+  export function transferableAbortSignal<T>(signal: T): T;
+  export function setTraceSigInt(enable: boolean): void;
 
   const util: Omit<typeof import("node:util"), "default">;
   export default util;
@@ -4330,6 +4406,11 @@ declare module "node:http" {
   export function validateHeaderName(name: string, label?: string): void;
   /** Throws ERR_HTTP_INVALID_HEADER_VALUE or ERR_INVALID_CHAR for an invalid value. */
   export function validateHeaderValue(name: string, value: unknown): void;
+  const WebSocket_: typeof WebSocket;
+  export { WebSocket_ as WebSocket };
+  export const CloseEvent: unknown;
+  export const MessageEvent: unknown;
+  export function setGlobalProxyFromEnv(): () => void;
 
   const http: Omit<typeof import("node:http"), "default">;
   export default http;
@@ -4648,6 +4729,8 @@ declare module "node:tls" {
     address(): { address: string; family: string; port: number } | string | null;
   }
 
+  export const CLIENT_RENEG_LIMIT: number;
+  export const CLIENT_RENEG_WINDOW: number;
   export const DEFAULT_ECDH_CURVE: string;
   export const DEFAULT_MAX_VERSION: string;
   export const DEFAULT_MIN_VERSION: string;
@@ -4655,6 +4738,10 @@ declare module "node:tls" {
   export const rootCertificates: readonly string[];
   export function createSecureContext(options?: SecureContextOptions): SecureContext;
   export function getCiphers(): string[];
+  export function convertALPNProtocols(protocols: readonly string[] | string | NodeJS.ArrayBufferView, out: Record<string, unknown>): void;
+  export function getCACertificates(type?: "default" | "system" | "bundled" | "extra"): string[];
+  export function setDefaultCACertificates(certs: readonly string[]): void;
+  export function getCertificateCompressionAlgorithms(): string[];
   export function checkServerIdentity(hostname: string, cert: Record<string, unknown>): Error | undefined;
   export function connect(options: ConnectionOptions, secureConnectListener?: () => void): TLSSocket;
   export function connect(port: number, host?: string, options?: ConnectionOptions, secureConnectListener?: () => void): TLSSocket;
@@ -4764,6 +4851,23 @@ declare module "node:dns" {
     hostname: string,
     callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void,
   ): void;
+  export function lookupService(
+    address: string,
+    port: number,
+    callback: (err: NodeJS.ErrnoException | null, hostname: string, service: string) => void,
+  ): void;
+  export function resolveAny(hostname: string, callback: (err: NodeJS.ErrnoException | null, records: unknown[]) => void): void;
+  export function resolveCaa(hostname: string, callback: (err: NodeJS.ErrnoException | null, records: unknown[]) => void): void;
+  export function resolveCname(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void;
+  export function resolveMx(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: Array<{ exchange: string; priority: number }>) => void): void;
+  export function resolveNaptr(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: unknown[]) => void): void;
+  export function resolveNs(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void;
+  export function resolvePtr(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void;
+  export function resolveSoa(hostname: string, callback: (err: NodeJS.ErrnoException | null, address: Record<string, unknown>) => void): void;
+  export function resolveSrv(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: Array<{ name: string; port: number; priority: number; weight: number }>) => void): void;
+  export function resolveTlsa(hostname: string, callback: (err: NodeJS.ErrnoException | null, records: unknown[]) => void): void;
+  export function resolveTxt(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[][]) => void): void;
+  export function reverse(ip: string, callback: (err: NodeJS.ErrnoException | null, hostnames: string[]) => void): void;
 
   export class Resolver {
     constructor();
@@ -4772,6 +4876,18 @@ declare module "node:dns" {
     resolve(hostname: string, rrtype: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void;
     resolve4(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void;
     resolve6(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void;
+    resolveAny(hostname: string, callback: (err: NodeJS.ErrnoException | null, records: unknown[]) => void): void;
+    resolveCaa(hostname: string, callback: (err: NodeJS.ErrnoException | null, records: unknown[]) => void): void;
+    resolveCname(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void;
+    resolveMx(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: Array<{ exchange: string; priority: number }>) => void): void;
+    resolveNaptr(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: unknown[]) => void): void;
+    resolveNs(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void;
+    resolvePtr(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void): void;
+    resolveSoa(hostname: string, callback: (err: NodeJS.ErrnoException | null, address: Record<string, unknown>) => void): void;
+    resolveSrv(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: Array<{ name: string; port: number; priority: number; weight: number }>) => void): void;
+    resolveTlsa(hostname: string, callback: (err: NodeJS.ErrnoException | null, records: unknown[]) => void): void;
+    resolveTxt(hostname: string, callback: (err: NodeJS.ErrnoException | null, addresses: string[][]) => void): void;
+    reverse(ip: string, callback: (err: NodeJS.ErrnoException | null, hostnames: string[]) => void): void;
     cancel(): void;
   }
 
@@ -4797,9 +4913,22 @@ declare module "node:dns/promises" {
   export function lookup(hostname: string, options?: number | LookupOneOptions): Promise<LookupAddress>;
   export function lookup(hostname: string, options: LookupAllOptions): Promise<LookupAddress[]>;
   export function lookup(hostname: string, options?: number | LookupOptions): Promise<LookupAddress | LookupAddress[]>;
+  export function lookupService(address: string, port: number): Promise<{ hostname: string; service: string }>;
   export function resolve(hostname: string, rrtype?: string): Promise<string[]>;
   export function resolve4(hostname: string): Promise<string[]>;
   export function resolve6(hostname: string): Promise<string[]>;
+  export function resolveAny(hostname: string): Promise<unknown[]>;
+  export function resolveCaa(hostname: string): Promise<unknown[]>;
+  export function resolveCname(hostname: string): Promise<string[]>;
+  export function resolveMx(hostname: string): Promise<Array<{ exchange: string; priority: number }>>;
+  export function resolveNaptr(hostname: string): Promise<unknown[]>;
+  export function resolveNs(hostname: string): Promise<string[]>;
+  export function resolvePtr(hostname: string): Promise<string[]>;
+  export function resolveSoa(hostname: string): Promise<Record<string, unknown>>;
+  export function resolveSrv(hostname: string): Promise<Array<{ name: string; port: number; priority: number; weight: number }>>;
+  export function resolveTlsa(hostname: string): Promise<unknown[]>;
+  export function resolveTxt(hostname: string): Promise<string[][]>;
+  export function reverse(ip: string): Promise<string[]>;
 
   export class Resolver {
     constructor();
@@ -4808,6 +4937,18 @@ declare module "node:dns/promises" {
     resolve(hostname: string, rrtype?: string): Promise<string[]>;
     resolve4(hostname: string): Promise<string[]>;
     resolve6(hostname: string): Promise<string[]>;
+    resolveAny(hostname: string): Promise<unknown[]>;
+    resolveCaa(hostname: string): Promise<unknown[]>;
+    resolveCname(hostname: string): Promise<string[]>;
+    resolveMx(hostname: string): Promise<Array<{ exchange: string; priority: number }>>;
+    resolveNaptr(hostname: string): Promise<unknown[]>;
+    resolveNs(hostname: string): Promise<string[]>;
+    resolvePtr(hostname: string): Promise<string[]>;
+    resolveSoa(hostname: string): Promise<Record<string, unknown>>;
+    resolveSrv(hostname: string): Promise<Array<{ name: string; port: number; priority: number; weight: number }>>;
+    resolveTlsa(hostname: string): Promise<unknown[]>;
+    resolveTxt(hostname: string): Promise<string[][]>;
+    reverse(ip: string): Promise<string[]>;
     cancel(): void;
   }
 
@@ -5077,6 +5218,72 @@ declare module "node:fs" {
     string: string,
     callback: (err: NodeJS.ErrnoException | null, written: number, str: string) => void,
   ): void;
+  export class Dir implements AsyncIterable<Dirent> {
+    readonly path: string;
+    read(): Promise<Dirent | null>;
+    read(cb: (err: NodeJS.ErrnoException | null, dirEnt: Dirent | null) => void): void;
+    readSync(): Dirent | null;
+    close(): Promise<void>;
+    close(cb: NoParamCallback): void;
+    closeSync(): void;
+    [Symbol.asyncIterator](): AsyncIterableIterator<Dirent>;
+  }
+  export interface StatFsBase<T> {
+    type: T;
+    bsize: T;
+    blocks: T;
+    bfree: T;
+    bavail: T;
+    files: T;
+    ffree: T;
+  }
+  export function opendirSync(path: PathLike, options?: Record<string, unknown>): Dir;
+  export function opendir(path: PathLike, callback: (err: NodeJS.ErrnoException | null, dir: Dir) => void): void;
+  export function opendir(path: PathLike, options: Record<string, unknown>, callback: (err: NodeJS.ErrnoException | null, dir: Dir) => void): void;
+  export function readvSync(fd: number, buffers: readonly NodeJS.ArrayBufferView[], position?: number | null): number;
+  export function readv(fd: number, buffers: readonly NodeJS.ArrayBufferView[], callback: (err: NodeJS.ErrnoException | null, bytesRead: number, buffers: readonly NodeJS.ArrayBufferView[]) => void): void;
+  export function readv(fd: number, buffers: readonly NodeJS.ArrayBufferView[], position: number | null, callback: (err: NodeJS.ErrnoException | null, bytesRead: number, buffers: readonly NodeJS.ArrayBufferView[]) => void): void;
+  export function writevSync(fd: number, buffers: readonly NodeJS.ArrayBufferView[], position?: number | null): number;
+  export function writev(fd: number, buffers: readonly NodeJS.ArrayBufferView[], callback: (err: NodeJS.ErrnoException | null, bytesWritten: number, buffers: readonly NodeJS.ArrayBufferView[]) => void): void;
+  export function writev(fd: number, buffers: readonly NodeJS.ArrayBufferView[], position: number | null, callback: (err: NodeJS.ErrnoException | null, bytesWritten: number, buffers: readonly NodeJS.ArrayBufferView[]) => void): void;
+  export function openAsBlob(path: PathLike, options?: { type?: string | undefined }): Promise<unknown>;
+  export function mkdtempDisposableSync(prefix: string, options?: Record<string, unknown>): { path: string; remove(): void };
+  export function statfsSync(path: PathLike, options?: { bigint?: false | undefined }): StatFsBase<number>;
+  export function statfsSync(path: PathLike, options: { bigint: true }): StatFsBase<bigint>;
+  export function statfs(path: PathLike, callback: (err: NodeJS.ErrnoException | null, stats: StatFsBase<number>) => void): void;
+  export function statfs(path: PathLike, options: Record<string, unknown>, callback: (err: NodeJS.ErrnoException | null, stats: StatFsBase<number> | StatFsBase<bigint>) => void): void;
+  export function chmodSync(path: PathLike, mode: string | number): void;
+  export function chmod(path: PathLike, mode: string | number, callback: NoParamCallback): void;
+  export function chownSync(path: PathLike, uid: number, gid: number): void;
+  export function chown(path: PathLike, uid: number, gid: number, callback: NoParamCallback): void;
+  export function lchmodSync(path: PathLike, mode: string | number): void;
+  export function lchmod(path: PathLike, mode: string | number, callback: NoParamCallback): void;
+  export function lchownSync(path: PathLike, uid: number, gid: number): void;
+  export function lchown(path: PathLike, uid: number, gid: number, callback: NoParamCallback): void;
+  export function fchmodSync(fd: number, mode: string | number): void;
+  export function fchmod(fd: number, mode: string | number, callback: NoParamCallback): void;
+  export function fchownSync(fd: number, uid: number, gid: number): void;
+  export function fchown(fd: number, uid: number, gid: number, callback: NoParamCallback): void;
+  export function utimesSync(path: PathLike, atime: string | number | Date, mtime: string | number | Date): void;
+  export function utimes(path: PathLike, atime: string | number | Date, mtime: string | number | Date, callback: NoParamCallback): void;
+  export function lutimesSync(path: PathLike, atime: string | number | Date, mtime: string | number | Date): void;
+  export function lutimes(path: PathLike, atime: string | number | Date, mtime: string | number | Date, callback: NoParamCallback): void;
+  export function futimesSync(fd: number, atime: string | number | Date, mtime: string | number | Date): void;
+  export function futimes(fd: number, atime: string | number | Date, mtime: string | number | Date, callback: NoParamCallback): void;
+  export function linkSync(existingPath: PathLike, newPath: PathLike): void;
+  export function link(existingPath: PathLike, newPath: PathLike, callback: NoParamCallback): void;
+  export function symlinkSync(target: PathLike, path: PathLike, type?: string | null): void;
+  export function symlink(target: PathLike, path: PathLike, callback: NoParamCallback): void;
+  export function symlink(target: PathLike, path: PathLike, type: string | null | undefined, callback: NoParamCallback): void;
+  export function readlinkSync(path: PathLike, options?: Record<string, unknown> | BufferEncoding | null): string | Buffer;
+  export function readlink(path: PathLike, callback: (err: NodeJS.ErrnoException | null, linkString: string) => void): void;
+  export function readlink(path: PathLike, options: Record<string, unknown> | BufferEncoding | null, callback: (err: NodeJS.ErrnoException | null, linkString: string | Buffer) => void): void;
+  export function watch(filename: PathLike, optionsOrListener?: unknown, listener?: unknown): unknown;
+  export function watchFile(filename: PathLike, optionsOrListener: unknown, listener?: unknown): unknown;
+  export function unwatchFile(filename: PathLike, listener?: unknown): void;
+  export function globSync(pattern: string | readonly string[], options?: Record<string, unknown>): string[];
+  export function glob(pattern: string | readonly string[], callback: (err: NodeJS.ErrnoException | null, matches: string[]) => void): void;
+  export function glob(pattern: string | readonly string[], options: Record<string, unknown>, callback: (err: NodeJS.ErrnoException | null, matches: string[]) => void): void;
   export const FileReadStream: typeof ReadStream;
   export const FileWriteStream: typeof WriteStream;
   export function createReadStream(path: PathLike, options?: BufferEncoding | ReadStreamOptions): ReadStream;
@@ -5094,7 +5301,7 @@ declare module "fs" {
 }
 
 declare module "node:fs/promises" {
-  import { CopySyncOptions, Dirent, MakeDirectoryOptions, PathLike, RmOptions, Stats, WriteFileOptions, constants as fsConstants } from "node:fs";
+  import { CopySyncOptions, Dir, Dirent, MakeDirectoryOptions, PathLike, RmOptions, StatFsBase, Stats, WriteFileOptions, constants as fsConstants } from "node:fs";
 
   export interface FileHandle {
     readonly fd: number;
@@ -5143,6 +5350,21 @@ declare module "node:fs/promises" {
   export function mkdtemp(prefix: string | Uint8Array, options: { encoding: "buffer" } | "buffer"): Promise<Buffer>;
   export function truncate(path: PathLike, len?: number | null): Promise<void>;
   export function cp(source: PathLike, destination: PathLike, opts?: CopySyncOptions): Promise<void>;
+  export function opendir(path: PathLike, options?: Record<string, unknown>): Promise<Dir>;
+  export function statfs(path: PathLike, options?: { bigint?: false | undefined }): Promise<StatFsBase<number>>;
+  export function statfs(path: PathLike, options: { bigint: true }): Promise<StatFsBase<bigint>>;
+  export function mkdtempDisposable(prefix: string, options?: Record<string, unknown>): Promise<{ path: string; remove(): Promise<void> }>;
+  export function chmod(path: PathLike, mode: string | number): Promise<void>;
+  export function chown(path: PathLike, uid: number, gid: number): Promise<void>;
+  export function lchmod(path: PathLike, mode: string | number): Promise<void>;
+  export function lchown(path: PathLike, uid: number, gid: number): Promise<void>;
+  export function utimes(path: PathLike, atime: string | number | Date, mtime: string | number | Date): Promise<void>;
+  export function lutimes(path: PathLike, atime: string | number | Date, mtime: string | number | Date): Promise<void>;
+  export function link(existingPath: PathLike, newPath: PathLike): Promise<void>;
+  export function symlink(target: PathLike, path: PathLike, type?: string | null): Promise<void>;
+  export function readlink(path: PathLike, options?: Record<string, unknown> | BufferEncoding | null): Promise<string | Buffer>;
+  export function watch(filename: PathLike, options?: Record<string, unknown>): AsyncIterable<{ eventType: string; filename: string | null }>;
+  export function glob(pattern: string | readonly string[], options?: Record<string, unknown>): AsyncIterable<string>;
 
   const fsPromises: Omit<typeof import("node:fs/promises"), "default">;
   export default fsPromises;
@@ -5436,6 +5658,32 @@ declare module "node:constants" {
   export const POINT_CONVERSION_COMPRESSED: number;
   export const POINT_CONVERSION_UNCOMPRESSED: number;
   export const POINT_CONVERSION_HYBRID: number;
+  export const UV_DIRENT_UNKNOWN: number;
+  export const UV_DIRENT_FILE: number;
+  export const UV_DIRENT_DIR: number;
+  export const UV_DIRENT_LINK: number;
+  export const UV_DIRENT_FIFO: number;
+  export const UV_DIRENT_SOCKET: number;
+  export const UV_DIRENT_CHAR: number;
+  export const UV_DIRENT_BLOCK: number;
+  export const UV_FS_COPYFILE_EXCL: number;
+  export const UV_FS_COPYFILE_FICLONE: number;
+  export const UV_FS_COPYFILE_FICLONE_FORCE: number;
+  export const UV_FS_SYMLINK_DIR: number;
+  export const UV_FS_SYMLINK_JUNCTION: number;
+  export const PRIORITY_LOW: number;
+  export const PRIORITY_BELOW_NORMAL: number;
+  export const PRIORITY_NORMAL: number;
+  export const PRIORITY_ABOVE_NORMAL: number;
+  export const PRIORITY_HIGH: number;
+  export const PRIORITY_HIGHEST: number;
+  export const RSA_SSLV23_PADDING: number;
+  export const O_DIRECT: number;
+  export const SIGIOT: number;
+  export const SIGPOLL: number;
+  export const SIGPWR: number;
+  export const SIGSTKFLT: number;
+  export const defaultCoreCipherList: string;
   const constants: Omit<typeof import("node:constants"), "default">;
   export default constants;
 }
@@ -5460,6 +5708,32 @@ declare module "node:module" {
   }
 
   export const builtinModules: readonly string[];
+  export const globalPaths: string[];
+  export const constants: {
+    readonly compileCacheStatus: {
+      readonly FAILED: number;
+      readonly ENABLED: number;
+      readonly ALREADY_ENABLED: number;
+      readonly DISABLED: number;
+    };
+  };
+  export class SourceMap {
+    readonly payload: unknown;
+    constructor(payload: unknown, lineLengths?: readonly number[]);
+    findEntry(lineOffset: number, columnOffset: number): Record<string, unknown>;
+    findOrigin(lineNumber: number, columnNumber: number): Record<string, unknown>;
+  }
+  export function findSourceMap(path: string): SourceMap | undefined;
+  export function getSourceMapsSupport(): { enabled: boolean; nodeModules: boolean; generatedCode: boolean };
+  export function setSourceMapsSupport(enabled: boolean, options?: { nodeModules?: boolean; generatedCode?: boolean }): void;
+  export function enableCompileCache(cacheDir?: string): { status: number; message?: string; directory?: string };
+  export function flushCompileCache(): void;
+  export function getCompileCacheDir(): string | undefined;
+  export function findPackageJSON(specifier: string | URL, base?: string | URL): string | undefined;
+  export function register(specifier: string | URL, parentURL?: string | URL, options?: Record<string, unknown>): void;
+  export function registerHooks(hooks: Record<string, unknown>): { deregister(): void };
+  export function runMain(): void;
+  export function stripTypeScriptTypes(code: string, options?: Record<string, unknown>): string;
   export function isBuiltin(moduleName: string): boolean;
   export function createRequire(filename: string | URL): NodeRequire;
   export function syncBuiltinESMExports(): void;
@@ -5473,6 +5747,20 @@ declare module "node:module" {
     children: Module[];
     constructor(id?: string, parent?: Module | null);
     static readonly builtinModules: readonly string[];
+    static readonly globalPaths: string[];
+    static readonly constants: typeof constants;
+    static SourceMap: typeof SourceMap;
+    static findSourceMap: typeof findSourceMap;
+    static getSourceMapsSupport: typeof getSourceMapsSupport;
+    static setSourceMapsSupport: typeof setSourceMapsSupport;
+    static enableCompileCache: typeof enableCompileCache;
+    static flushCompileCache: typeof flushCompileCache;
+    static getCompileCacheDir: typeof getCompileCacheDir;
+    static findPackageJSON: typeof findPackageJSON;
+    static register: typeof register;
+    static registerHooks: typeof registerHooks;
+    static runMain: typeof runMain;
+    static stripTypeScriptTypes: typeof stripTypeScriptTypes;
     static isBuiltin: typeof isBuiltin;
     static createRequire: typeof createRequire;
     static syncBuiltinESMExports: typeof syncBuiltinESMExports;

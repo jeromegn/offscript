@@ -188,6 +188,42 @@ export class Server extends EventEmitter {
   address() { return null; }
 }
 
+export const CLIENT_RENEG_LIMIT = 3;
+export const CLIENT_RENEG_WINDOW = 600;
+
+export function convertALPNProtocols(protocols, out) {
+  if (!out || typeof out !== 'object') return;
+  if (Array.isArray(protocols)) {
+    const parts = [];
+    for (let i = 0; i < protocols.length; i++) {
+      const b = Buffer.from(String(protocols[i]), 'utf8');
+      if (b.length > 0 && b.length < 256) {
+        parts.push(Buffer.from([b.length]), b);
+      }
+    }
+    out.ALPNProtocols = Buffer.concat(parts);
+  } else if (typeof protocols === 'string') {
+    const b = Buffer.from(protocols, 'utf8');
+    out.ALPNProtocols = Buffer.concat([Buffer.from([b.length & 0xff]), b]);
+  } else if (ArrayBuffer.isView(protocols)) {
+    out.ALPNProtocols = Buffer.from(protocols.buffer, protocols.byteOffset, protocols.byteLength);
+  }
+}
+
+let customCACertificates = [];
+export function getCACertificates(type = 'default') {
+  if (type === 'extra') return customCACertificates.slice();
+  return type === 'default' || type === 'system' || type === 'bundled'
+    ? rootCertificates.slice()
+    : [];
+}
+export function setDefaultCACertificates(certs) {
+  customCACertificates = Array.isArray(certs) ? certs.map(String) : [];
+}
+export function getCertificateCompressionAlgorithms() {
+  return [];
+}
+
 export function createServer(options, listener) {
   return new Server(options, listener);
 }
@@ -201,6 +237,12 @@ const tlsExports = {
   createSecureContext,
   checkServerIdentity,
   getCiphers,
+  convertALPNProtocols,
+  getCACertificates,
+  setDefaultCACertificates,
+  getCertificateCompressionAlgorithms,
+  CLIENT_RENEG_LIMIT,
+  CLIENT_RENEG_WINDOW,
   DEFAULT_ECDH_CURVE,
   DEFAULT_MAX_VERSION,
   DEFAULT_MIN_VERSION,

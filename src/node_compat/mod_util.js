@@ -3770,15 +3770,79 @@ function parseEnv(content) {
 
 if (core !== null) core.inspect = inspect;
 
+const SIGNAL_NUMBERS = Object.assign(Object.create(null), {
+  SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGILL: 4, SIGTRAP: 5, SIGABRT: 6,
+  SIGBUS: 7, SIGFPE: 8, SIGKILL: 9, SIGUSR1: 10, SIGSEGV: 11, SIGUSR2: 12,
+  SIGPIPE: 13, SIGALRM: 14, SIGTERM: 15, SIGCHLD: 17, SIGCONT: 18, SIGSTOP: 19,
+  SIGTSTP: 20, SIGTTIN: 21, SIGTTOU: 22, SIGURG: 23, SIGXCPU: 24, SIGXFSZ: 25,
+  SIGVTALRM: 26, SIGPROF: 27, SIGWINCH: 28, SIGIO: 29, SIGSYS: 31,
+});
+
+function convertProcessSignalToExitCode(signal) {
+  if (typeof signal === 'number') return 128 + signal;
+  if (typeof signal === 'string' && signal in SIGNAL_NUMBERS) return 128 + SIGNAL_NUMBERS[signal];
+  throw makeNodeError(TypeError, 'ERR_UNKNOWN_SIGNAL', `Unknown signal: ${signal}`);
+}
+
+function getCallSites(frameCountOrOptions, maybeOptions) {
+  let limit = 10;
+  if (typeof frameCountOrOptions === 'number') {
+    limit = frameCountOrOptions;
+  } else if (maybeOptions && typeof maybeOptions === 'object' && typeof maybeOptions.frameCount === 'number') {
+    limit = maybeOptions.frameCount;
+  }
+  const prevPrepare = Error.prepareStackTrace;
+  const holder = {};
+  let sites = [];
+  try {
+    Error.prepareStackTrace = (_err, callSites) => callSites;
+    if (typeof Error.captureStackTrace === 'function') {
+      Error.captureStackTrace(holder, getCallSites);
+      const raw = holder.stack;
+      if (Array.isArray(raw)) {
+        const count = Math.min(limit, raw.length);
+        for (let i = 0; i < count; i++) {
+          const s = raw[i];
+          sites.push({
+            functionName: (typeof s.getFunctionName === 'function' ? s.getFunctionName() : '') || '',
+            scriptName: (typeof s.getFileName === 'function' ? s.getFileName() : '') || '',
+            scriptId: '',
+            lineNumber: typeof s.getLineNumber === 'function' ? (s.getLineNumber() || 0) : 0,
+            columnNumber: typeof s.getColumnNumber === 'function' ? (s.getColumnNumber() || 0) : 0,
+          });
+        }
+      }
+    }
+  } finally {
+    Error.prepareStackTrace = prevPrepare;
+  }
+  return sites;
+}
+
+function transferableAbortController() {
+  return new AbortController();
+}
+
+function transferableAbortSignal(signal) {
+  if (!signal || typeof signal !== 'object' || !('aborted' in signal)) {
+    throw ERR_INVALID_ARG_TYPE('signal', 'AbortSignal', signal);
+  }
+  return signal;
+}
+
+function setTraceSigInt() {}
+
 const util = {
   _extend,
   aborted,
   callbackify,
+  convertProcessSignalToExitCode,
   debug: debuglog,
   debuglog,
   deprecate,
   format,
   formatWithOptions,
+  getCallSites,
   getSystemErrorMap,
   getSystemErrorMessage,
   getSystemErrorName,
@@ -3806,11 +3870,14 @@ const util = {
   parseArgs,
   parseEnv,
   promisify,
+  setTraceSigInt,
   stripVTControlCharacters,
   styleText,
   TextDecoder,
   TextEncoder,
   toUSVString,
+  transferableAbortController,
+  transferableAbortSignal,
   types,
 };
 
@@ -3819,11 +3886,13 @@ export {
   _extend,
   aborted,
   callbackify,
+  convertProcessSignalToExitCode,
   debuglog,
   debuglog as debug,
   deprecate,
   format,
   formatWithOptions,
+  getCallSites,
   getSystemErrorMap,
   getSystemErrorMessage,
   getSystemErrorName,
@@ -3851,10 +3920,13 @@ export {
   parseArgs,
   parseEnv,
   promisify,
+  setTraceSigInt,
   stripVTControlCharacters,
   styleText,
   TextDecoder,
   TextEncoder,
   toUSVString,
+  transferableAbortController,
+  transferableAbortSignal,
   types,
 };

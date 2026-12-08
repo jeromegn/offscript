@@ -138,6 +138,52 @@ export function createRequire(_filename) {
 
 export function syncBuiltinESMExports() {}
 
+export const constants = Object.freeze({
+  compileCacheStatus: Object.freeze({
+    FAILED: 0,
+    ENABLED: 1,
+    ALREADY_ENABLED: 2,
+    DISABLED: 3,
+  }),
+});
+
+export const globalPaths = [];
+
+export class SourceMap {
+  constructor(payload, lineLengths) {
+    this.payload = payload;
+    this._lineLengths = lineLengths;
+  }
+  findEntry() { return {}; }
+  findOrigin() { return {}; }
+}
+
+let sourceMapsSupport = {
+  enabled: false,
+  nodeModules: false,
+  generatedCode: false,
+};
+
+export function findSourceMap() { return undefined; }
+export function getSourceMapsSupport() { return Object.assign({}, sourceMapsSupport); }
+export function setSourceMapsSupport(enabled, options) {
+  sourceMapsSupport.enabled = Boolean(enabled);
+  if (options && typeof options === 'object') {
+    if (options.nodeModules !== undefined) sourceMapsSupport.nodeModules = Boolean(options.nodeModules);
+    if (options.generatedCode !== undefined) sourceMapsSupport.generatedCode = Boolean(options.generatedCode);
+  }
+}
+export function enableCompileCache() {
+  return { status: constants.compileCacheStatus.DISABLED, message: 'Compile cache is disabled in sandbox' };
+}
+export function flushCompileCache() {}
+export function getCompileCacheDir() { return undefined; }
+export function findPackageJSON() { return undefined; }
+export function register() {}
+export function registerHooks() { return { deregister() {} }; }
+export function runMain() {}
+export function stripTypeScriptTypes(code) { return String(code); }
+
 export class Module {
   constructor(id = '', parent = null) {
     this.id = id;
@@ -154,6 +200,20 @@ Module.builtinModules = builtinModules;
 Module.isBuiltin = isBuiltin;
 Module.createRequire = createRequire;
 Module.syncBuiltinESMExports = syncBuiltinESMExports;
+Module.constants = constants;
+Module.globalPaths = globalPaths;
+Module.SourceMap = SourceMap;
+Module.findSourceMap = findSourceMap;
+Module.getSourceMapsSupport = getSourceMapsSupport;
+Module.setSourceMapsSupport = setSourceMapsSupport;
+Module.enableCompileCache = enableCompileCache;
+Module.flushCompileCache = flushCompileCache;
+Module.getCompileCacheDir = getCompileCacheDir;
+Module.findPackageJSON = findPackageJSON;
+Module.register = register;
+Module.registerHooks = registerHooks;
+Module.runMain = runMain;
+Module.stripTypeScriptTypes = stripTypeScriptTypes;
 Module.Module = Module;
 
 if (typeof __es !== 'undefined' && __es !== null && __es.node_core) {
