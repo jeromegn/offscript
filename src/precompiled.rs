@@ -99,21 +99,39 @@ pub fn bowser_runtime_config() -> Config {
 
 /// Stable engine presets shared by producers and embedders. Apply additional
 /// settings before Engine::new only when producing a matching custom package.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
+    /// Matches `offscript::runtime_config()` verbatim (8 MiB initial guest heap).
+    Default,
+    /// Matches ordinary CLI runs (16 MiB initial guest heap, fuel disabled).
     Cli,
+    /// Matches Bowser's engine configuration.
     Browser,
+}
+
+impl std::str::FromStr for Profile {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value.trim() {
+            "default" => Ok(Self::Default),
+            "cli" => Ok(Self::Cli),
+            "bowser" | "browser" => Ok(Self::Browser),
+            other => anyhow::bail!("unknown precompile config '{other}' (expected default|cli|bowser)"),
+        }
+    }
 }
 
 pub fn engine_profile(profile: Profile) -> Config {
     match profile {
+        Profile::Default => crate::runtime_config(),
         Profile::Cli => cli_runtime_config(),
         Profile::Browser => bowser_runtime_config(),
     }
 }
 
 /// A runtime variant and JavaScript compilation settings to distribute.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct RuntimeTarget {
     pub variant: crate::units::Variant,
     pub options: crate::JavascriptOptions,
@@ -125,6 +143,110 @@ impl Default for RuntimeTarget {
             options: Default::default(),
         }
     }
+}
+
+impl RuntimeTarget {
+    /// Parse a single runtime target spec such as `"script"`, `"default"`,
+    /// `"script+host_fetch"`, `"script+host_fetch+node_compat"`,
+    /// `"host_fetch+node_compat"`, or `"browser"`. Both `-` and `_` are
+    /// accepted in option modifiers.
+    pub fn parse(spec: &str) -> Result<Self> {
+        let trimmed = spec.trim();
+        ensure!(!trimmed.is_empty(), "empty runtime target specification");
+        let mut variant: Option<crate::units::Variant> = None;
+        let mut options = crate::JavascriptOptions::default();
+        for token in trimmed.split('+') {
+            let token = token.trim();
+            ensure!(!token.is_empty(), "empty token in runtime target '{spec}'");
+            match token {
+                "default" | "script" => {
+                    ensure!(
+                        variant.replace(crate::units::Variant::Script).is_none(),
+                        "duplicate runtime variant in '{spec}'"
+                    );
+                }
+                "browser" => {
+                    ensure!(
+                        variant.replace(crate::units::Variant::Browser).is_none(),
+                        "duplicate runtime variant in '{spec}'"
+                    );
+                }
+                "test262" => {
+                    ensure!(
+                        variant.replace(crate::units::Variant::Test262).is_none(),
+                        "duplicate runtime variant in '{spec}'"
+                    );
+                }
+                "host_fetch" | "host-fetch" => options.host_fetch = true,
+                "node_compat" | "node-compat" => options.node_compat = true,
+                "web_fetch_browser_rules"
+                | "web-fetch-browser-rules"
+                | "fetch_browser_rules"
+                | "fetch-browser-rules" => options.web_fetch_browser_rules = true,
+                other => anyhow::bail!(
+                    "unknown runtime target token '{other}' in '{spec}' \
+                     (expected script|browser|test262|default and/or +host_fetch|+node_compat|+web_fetch_browser_rules)"
+                ),
+            }
+        }
+        let variant = variant.unwrap_or(crate::units::Variant::Script);
+        ensure!(
+            !options.node_compat || variant == crate::units::Variant::Script,
+            "node_compat is only supported with the script runtime variant (got '{spec}')"
+        );
+        Ok(Self { variant, options })
+    }
+
+    /// Canonical human-readable description matching `RuntimeTarget::parse`.
+    pub fn describe(self) -> String {
+        let mut out = match self.variant {
+            crate::units::Variant::Script => String::from("script"),
+            crate::units::Variant::Browser => String::from("browser"),
+            crate::units::Variant::Test262 => String::from("test262"),
+        };
+        if self.options.host_fetch {
+            out.push_str("+host_fetch");
+        }
+        if self.options.node_compat {
+            out.push_str("+node_compat");
+        }
+        if self.options.web_fetch_browser_rules {
+            out.push_str("+web_fetch_browser_rules");
+        }
+        out
+    }
+}
+
+impl std::str::FromStr for RuntimeTarget {
+    type Err = anyhow::Error;
+
+    fn from_str(spec: &str) -> Result<Self> {
+        Self::parse(spec)
+    }
+}
+
+/// Parse a comma-separated list of [`RuntimeTarget`] specs, preserving order
+/// and deduplicating identical `(variant, option_bits)` targets.
+pub fn parse_runtime_targets(specs: &str) -> Result<Vec<RuntimeTarget>> {
+    let mut targets = Vec::new();
+    let mut seen = Vec::new();
+    for item in specs.split(',') {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let target = RuntimeTarget::parse(item)?;
+        let key = (target.variant, crate::units::option_bits(target.options));
+        if !seen.contains(&key) {
+            seen.push(key);
+            targets.push(target);
+        }
+    }
+    ensure!(
+        !targets.is_empty(),
+        "select at least one runtime target specification"
+    );
+    Ok(targets)
 }
 
 static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
@@ -611,5 +733,64 @@ mod tests {
         )]
         .into();
         assert!(decode_index(&serde_json::to_vec(&index).unwrap()).is_none());
+    }
+
+    #[test]
+    fn parse_profile_and_runtime_targets() {
+        assert_eq!("default".parse::<Profile>().unwrap(), Profile::Default);
+        assert_eq!("cli".parse::<Profile>().unwrap(), Profile::Cli);
+        assert_eq!("bowser".parse::<Profile>().unwrap(), Profile::Browser);
+        assert_eq!("browser".parse::<Profile>().unwrap(), Profile::Browser);
+        assert!("unknown".parse::<Profile>().is_err());
+
+        // Profile::Default must match offscript::runtime_config() verbatim.
+        let default_engine = Engine::new(&engine_profile(Profile::Default)).unwrap();
+        let raw_engine = Engine::new(&crate::runtime_config()).unwrap();
+        assert_eq!(
+            crate::units::engine_hash(&default_engine),
+            crate::units::engine_hash(&raw_engine),
+        );
+
+        let default_t = RuntimeTarget::parse("default").unwrap();
+        assert_eq!(default_t.variant, crate::units::Variant::Script);
+        assert!(!default_t.options.host_fetch && !default_t.options.node_compat);
+        assert_eq!(default_t.describe(), "script");
+
+        let hf = RuntimeTarget::parse("script+host-fetch").unwrap();
+        assert_eq!(hf.variant, crate::units::Variant::Script);
+        assert!(hf.options.host_fetch && !hf.options.node_compat);
+        assert_eq!(hf.describe(), "script+host_fetch");
+
+        let both = RuntimeTarget::parse("host_fetch+node_compat").unwrap();
+        assert_eq!(both.variant, crate::units::Variant::Script);
+        assert!(both.options.host_fetch && both.options.node_compat);
+        assert_eq!(both.describe(), "script+host_fetch+node_compat");
+
+        let browser = RuntimeTarget::parse("browser+fetch-browser-rules").unwrap();
+        assert_eq!(browser.variant, crate::units::Variant::Browser);
+        assert!(browser.options.web_fetch_browser_rules);
+        assert_eq!(browser.describe(), "browser+web_fetch_browser_rules");
+
+        // Comma-separated parsing deduplicates equivalent spellings while keeping order.
+        let parsed =
+            parse_runtime_targets("script+host_fetch, host-fetch, script+host_fetch+node_compat")
+                .unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].describe(), "script+host_fetch");
+        assert_eq!(parsed[1].describe(), "script+host_fetch+node_compat");
+
+        for invalid in [
+            "",
+            "   ",
+            "script+",
+            "+host_fetch",
+            "script+browser",
+            "browser+node_compat",
+            "test262+node_compat",
+            "script+bogus_flag",
+        ] {
+            assert!(RuntimeTarget::parse(invalid).is_err(), "expected error for {invalid:?}");
+        }
+        assert!(parse_runtime_targets(" , ").is_err());
     }
 }

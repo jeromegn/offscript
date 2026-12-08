@@ -99,6 +99,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=OFFSCRIPT_PRECOMPILE_BIN");
     println!("cargo:rerun-if-env-changed=OFFSCRIPT_PRECOMPILE_CONFIGS");
     println!("cargo:rerun-if-env-changed=OFFSCRIPT_PRECOMPILE_TARGET");
+    println!("cargo:rerun-if-env-changed=OFFSCRIPT_PRECOMPILE_RUNTIMES");
     #[cfg(feature = "embed-precompiled-runtimes")]
     embed_runtimes(&identity);
     // Cache hits must not fault in the embedded engines just to hash their
@@ -176,19 +177,36 @@ fn embed_runtimes(identity: &str) {
     let _ = std::fs::remove_dir_all(&output);
     std::fs::create_dir_all(&output).unwrap();
     let cache = output.join("producer-cache");
-    let configs =
+    let configs_raw =
         env::var("OFFSCRIPT_PRECOMPILE_CONFIGS").unwrap_or_else(|_| "cli,bowser".into());
+    let configs: Vec<&str> = configs_raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
     assert!(!configs.is_empty(), "select at least one embedded config");
     let target = env::var("OFFSCRIPT_PRECOMPILE_TARGET").unwrap_or_else(|_| "baseline".into());
-    for config in configs.split(',') {
+    let runtimes: Vec<String> = match env::var("OFFSCRIPT_PRECOMPILE_RUNTIMES") {
+        Ok(raw) if !raw.trim().is_empty() => raw
+            .split(',')
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    };
+    for config in configs {
         assert!(
-            matches!(config, "cli" | "bowser"),
-            "unknown embedded config: {config}"
+            matches!(config, "default" | "cli" | "bowser"),
+            "unknown embedded config: {config} (expected default, cli, or bowser)"
         );
-        let status = std::process::Command::new(&producer)
-            .args(["precompile", "--out"])
+        let mut cmd = std::process::Command::new(&producer);
+        cmd.args(["precompile", "--out"])
             .arg(&output)
-            .args(["--config", config, "--target", &target])
+            .args(["--config", config, "--target", &target]);
+        for runtime in &runtimes {
+            cmd.args(["--runtime", runtime]);
+        }
+        let status = cmd
             .env("OFFSCRIPT_CACHE_DIR", &cache)
             .env_remove("OFFSCRIPT_PRECOMPILED_DIR")
             .status()

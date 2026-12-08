@@ -12,8 +12,10 @@ use anyhow::{Context, Result, ensure};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, open, openat};
 
 /// At most this many stored runtime files remain after a write, oldest
-/// removed first.
-const STORED_FILES: usize = 48;
+/// removed first. Sized to hold multiple runtime targets (e.g. `host_fetch`
+/// plus `host_fetch+node_compat`), optional engines, and extracted embedded
+/// artifacts without self-eviction.
+const STORED_FILES: usize = 128;
 const STORED_PREFIX: &str = "runtime-";
 /// Compiled program units and native code (docs/lazy-compilation.md): at most
 /// this many bytes remain after a write, least recently used removed first.
@@ -129,7 +131,7 @@ impl FileStore {
             let entry = entry.ok()?;
             let name = entry.file_name().to_str().ok()?;
             if name.starts_with(STORED_PREFIX) {
-                if names.len() == 128 { return None; }
+                if names.len() >= STORED_FILES * 2 { return None; }
                 names.push(name.to_owned());
             }
         }
@@ -469,8 +471,8 @@ mod tests {
         let mut expected: Vec<String> = kept.iter().chain([&current]).map(|n| n.to_string()).collect();
         expected.sort();
         assert_eq!(names, expected);
-        // The global bound: 48 files at most, oldest removed first.
-        for index in 0..60 {
+        // The global bound: STORED_FILES at most, oldest removed first.
+        for index in 0..(super::STORED_FILES + 12) {
             store.write(&format!("runtime-v8-script-7ff-p{index:016x}-b0000000000000001.wasm"), b"z").unwrap();
         }
         let count = std::fs::read_dir(root.join("runtimes")).unwrap().count();

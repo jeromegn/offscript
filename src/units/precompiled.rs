@@ -297,6 +297,255 @@ mod tests {
         }
         std::fs::remove_dir_all(path).unwrap();
     }
+
+    #[test]
+    fn precompiled_default_profile_host_fetch_and_node_compat_round_trip() {
+        let root = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join(format!("precompiled-embedder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dist = root.join("dist");
+        let cache = root.join("fresh-cache");
+        let targets = crate::parse_runtime_targets("script+host_fetch,script+host_fetch+node_compat")
+            .unwrap();
+        assert_eq!(targets.len(), 2);
+
+        let mut producer_cfg = crate::engine_profile(crate::Profile::Default);
+        crate::configure_precompile_target(&mut producer_cfg, crate::PrecompileTarget::Baseline)
+            .unwrap();
+        let producer = wasmtime::Engine::new(&producer_cfg).unwrap();
+        crate::precompile_runtimes(&producer, &dist, &targets).unwrap();
+
+        // Verify direct distribution hits for both targets under Profile::Default.
+        let files = FileStore::distribution(&dist, false).unwrap();
+        let index: crate::precompiled::Index = serde_json::from_slice(
+            &files
+                .read(&crate::precompiled::index_name(), 1 << 20)
+                .unwrap(),
+        )
+        .unwrap();
+        let consumer = wasmtime::Engine::new(&crate::runtime_config()).unwrap();
+        for target in &targets {
+            on_compiler_thread(|| {
+                let (runtime, _) = load_from(
+                    &files,
+                    &distribution_stem(target.variant, target.options),
+                    target.variant,
+                    target.options,
+                    false,
+                )
+                .expect("packaged runtime metadata + wasm");
+                assert!(
+                    crate::precompiled::map_candidates(
+                        &consumer,
+                        &files,
+                        &index,
+                        &runtime_key(target.variant, target.options, &runtime.manifest.id),
+                    )
+                    .is_some(),
+                    "runtime native miss for {}",
+                    target.describe()
+                );
+                assert!(
+                    crate::precompiled::map_candidates(
+                        &consumer,
+                        &files,
+                        &index,
+                        &shell_key(target.options),
+                    )
+                    .is_some(),
+                    "shell native miss for {}",
+                    target.describe()
+                );
+                let entry = script_record::template(&runtime, 0, 0)?;
+                let end = script_record::read(&entry)?.unwrap().code_end;
+                for full in [true, false] {
+                    assert!(
+                        crate::precompiled::map_candidates(
+                            &consumer,
+                            &files,
+                            &index,
+                            &entry_key(&consumer, &entry[..end], full),
+                        )
+                        .is_some(),
+                        "entry (full={full}) miss for {}",
+                        target.describe()
+                    );
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+
+        // Spawn an isolated child process with a fresh empty user cache and
+        // OFFSCRIPT_PRECOMPILED_DIR pointing at `dist` to prove ZERO runtime
+        // compilation occurs on a fresh cache AND multi-target warm-up fits
+        // cleanly inside FileStore::STORED_FILES without self-eviction.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "units::precompiled::tests::precompiled_default_profile_fresh_cache_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("OFFSCRIPT_CACHE_DIR", &cache)
+            .env("OFFSCRIPT_PRECOMPILED_DIR", &dist)
+            .env_remove("OFFSCRIPT_TEST262_CACHE_DIR")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "fresh-cache child failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "isolated child cache; invoked by precompiled_default_profile_host_fetch_and_node_compat_round_trip"]
+    fn precompiled_default_profile_fresh_cache_child() {
+        crate::set_wat_text(false);
+        let targets = crate::parse_runtime_targets("script+host_fetch,script+host_fetch+node_compat")
+            .unwrap();
+        let engine = wasmtime::Engine::new(&crate::runtime_config()).unwrap();
+
+        // 1. Fresh cache load of BOTH targets + shells + entries + linked optional engines
+        // must hit the precompiled distribution with ZERO compilations!
+        let ((), compiled) = crate::runtime::track(|| {
+            on_compiler_thread(|| {
+                for target in &targets {
+                    let prep = runtime_preparation(target.variant, target.options)?;
+                    let _module = prep.module(&engine)?;
+                    let runtime = runtime_metadata(target.variant, target.options)?;
+                    let _shell = tier0_program_shell_with_runtime(
+                        &engine,
+                        target.options,
+                        Some(&runtime),
+                    )?;
+                    let _entry_full = prepare_tier0_entry(&engine, &runtime, true)?;
+                    let _entry_quick = prepare_tier0_entry(&engine, &runtime, false)?;
+                }
+                for spec in linked_engine_specs() {
+                    let _eng = cached_engine_module(&engine, spec)?;
+                }
+                Ok(())
+            })
+        })
+        .unwrap();
+        assert!(
+            compiled.is_empty(),
+            "expected zero runtime compilations from precompiled distribution, got: {compiled:?}"
+        );
+
+        // 2. Multi-target private warm-up (both targets + all optional engines + Intl batches)
+        // must succeed without self-evicting within FileStore::STORED_FILES.
+        let report = crate::runtime::precompile(&engine, &targets).unwrap();
+        assert!(crate::runtime::is_precompiled(&engine, &targets));
+        assert!(
+            !report.restored.is_empty() || !report.skipped.is_empty(),
+            "expected restored/skipped artifacts from distribution"
+        );
+        // Immediate re-check must be a pure skip (zero compiles, zero restores).
+        let second = crate::runtime::precompile(&engine, &targets).unwrap();
+        assert!(
+            second.compiled.is_empty() && second.restored.is_empty(),
+            "expected steady-state cache hit, got: {second:?}"
+        );
+    }
+
+    #[cfg(feature = "embed-precompiled-runtimes")]
+    #[test]
+    fn embedded_precompiled_runtimes_zero_compile_hit() {
+        let root = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join(format!("embedded-precompiled-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "units::precompiled::tests::embedded_precompiled_runtimes_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("OFFSCRIPT_CACHE_DIR", root.join("cache"))
+            .env("OFFSCRIPT_PRECOMPILED_DIR", root.join("absent"))
+            .env_remove("OFFSCRIPT_TEST262_CACHE_DIR")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "embedded child failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        eprint!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(feature = "embed-precompiled-runtimes")]
+    #[test]
+    #[ignore = "isolated child cache; invoked by embedded_precompiled_runtimes_zero_compile_hit"]
+    fn embedded_precompiled_runtimes_child() {
+        crate::set_wat_text(false);
+        let profile: crate::Profile = std::env::var("OFFSCRIPT_EMBEDDED_TEST_CONFIG")
+            .unwrap_or_else(|_| "default".into())
+            .parse()
+            .unwrap();
+        let target_spec = std::env::var("OFFSCRIPT_EMBEDDED_TEST_RUNTIMES")
+            .or_else(|_| std::env::var("OFFSCRIPT_PRECOMPILE_RUNTIMES"))
+            .unwrap_or_else(|_| "script".into());
+        let targets = crate::parse_runtime_targets(&target_spec).unwrap();
+        let mut config = crate::engine_profile(profile);
+        // runtime_config intentionally disables inlining in #[cfg(test)]; match
+        // the production bootstrap CLI's inlining setting.
+        if !matches!(profile, crate::Profile::Browser) {
+            config.compiler_inlining(wasmtime::Inlining::Yes);
+        }
+        let engine = wasmtime::Engine::new(&config).unwrap();
+        assert!(
+            crate::precompiled::module(&engine, "compatibility").is_some(),
+            "embedded binary does not contain compatibility probe for {profile:?}"
+        );
+        let ((), compiled) = crate::runtime::track(|| {
+            on_compiler_thread(|| {
+                for target in &targets {
+                    let prep = runtime_preparation(target.variant, target.options)?;
+                    let _module = prep.module(&engine)?;
+                    let runtime = runtime_metadata(target.variant, target.options)?;
+                    let _shell = tier0_program_shell_with_runtime(
+                        &engine,
+                        target.options,
+                        Some(&runtime),
+                    )?;
+                    let _entry_full = prepare_tier0_entry(&engine, &runtime, true)?;
+                    let _entry_quick = prepare_tier0_entry(&engine, &runtime, false)?;
+                }
+                for spec in linked_engine_specs() {
+                    let _eng = cached_engine_module(&engine, spec)?;
+                }
+                Ok(())
+            })
+        })
+        .unwrap();
+        assert!(
+            compiled.is_empty(),
+            "embedded runtimes should load with zero JIT compilation, compiled: {compiled:?}"
+        );
+        let cache = std::path::PathBuf::from(std::env::var_os("OFFSCRIPT_CACHE_DIR").unwrap())
+            .join("runtimes");
+        let extracted = std::fs::read_dir(&cache).unwrap().count();
+        eprintln!(
+            "embedded hit OK ({profile:?}, targets={}): {extracted} extracted cache files, 0 compiles",
+            targets.iter().map(|t| t.describe()).collect::<Vec<_>>().join(",")
+        );
+    }
 }
 
 pub(super) fn private_engine_name(

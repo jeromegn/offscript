@@ -23,7 +23,8 @@ Usage:
                       [--no-type-hints] [--node-compat]
   offscript serve INPUT [--mode js] [--listen IP:PORT] [--workers N]
   offscript repl [--lang js|ts] [--mode js] [--gc-heap-mib N]
-  offscript precompile --out DIR [--config cli|bowser] [--target baseline|x86-64-v2|x86-64-v3|native]
+  offscript precompile --out DIR [--config default|cli|bowser] [--target baseline|x86-64-v2|x86-64-v3|native]
+                       [--runtime SPEC[,SPEC...] | --host-fetch --node-compat]
   offscript compare [input.ts] [output-directory] [--bench ...]
 
 INPUT is a .ts, .js, .mjs or .wasm file. Use --lang ts|js for other source extensions.

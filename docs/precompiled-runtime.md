@@ -10,14 +10,42 @@ and source compilation settings are unchanged.
 Build the CLI, then run:
 
 ```sh
+offscript precompile --out /absolute/staging/offscript-runtimes --config default
 offscript precompile --out /absolute/staging/offscript-runtimes --config cli
 offscript precompile --out /absolute/staging/offscript-runtimes --config bowser
 ```
 
-`--config cli` matches ordinary CLI runs (16 MiB initial heap, fuel disabled).
-Heap/fuel overrides need their own variants through the library API. The prepare
-probe's `PROBE_CONFIG=cli` instead uses an 8 MiB heap; package that exact config
-through the API if needed.
+- `--config default` matches `Engine::new(&offscript::runtime_config())` verbatim
+  (8 MiB initial heap, fuel disabled; `offscript::Profile::Default`).
+- `--config cli` (the CLI default when `--config` is omitted) matches ordinary
+  CLI runs (16 MiB initial heap, fuel disabled; `offscript::Profile::Cli`).
+- `--config bowser` matches Bowser's engine configuration
+  (`offscript::Profile::Browser`).
+
+Heap/fuel overrides beyond these presets need their own variants through the
+library API.
+
+To precompile non-default `RuntimeTarget` / `JavascriptOptions` combinations
+(for example `host_fetch: true` and/or `node_compat: true`), pass `--runtime`
+(repeatable or comma-separated) or the single-target convenience flags
+`--host-fetch` / `--node-compat`:
+
+```sh
+# Single target via convenience flags:
+offscript precompile --out /absolute/staging/offscript-runtimes \
+  --config default --host-fetch --node-compat
+
+# Multiple targets in one package (optional engines are shared once):
+offscript precompile --out /absolute/staging/offscript-runtimes \
+  --config default \
+  --runtime script+host_fetch,script+host_fetch+node_compat
+```
+
+Target spec syntax: `[script|browser|test262|default][+host_fetch][+node_compat][+web_fetch_browser_rules]`
+(both `-` and `_` are accepted in modifiers; omitting the leading variant
+defaults to `script`, and `node_compat` requires `script`). When neither
+`--runtime` nor `--host-fetch`/`--node-compat` is supplied, `precompile`
+packages `RuntimeTarget::default()` (`script`).
 
 Each invocation adds its engine configuration to the package index. Run packaging
 invocations sequentially. The default CPU target is `baseline`: x86-64-v2 on
@@ -136,23 +164,40 @@ quick compiler settings, ordered targets, runtime build identity and JS options.
 A ready call reads this small receipt and opens/checks the listed artifacts:
 no Module deserialization, runtime metadata decoding or compiler worker. When an ordinary page load seeded the cache before any receipt existed, a bounded
 directory scan and a hash of the small entry template discover the same artifacts
-without deserialization. Normal cache eviction invalidates readiness. `is_precompiled` is an existence/security
-hint, not content validation; ordinary loads still reject corrupt native files
-and compile a replacement. Missing/unwritable private caches return an error from
-`precompile`; page loading keeps its existing fallback. Receipts share FileStore's
-48-file bound; large target sets can exceed it and return an error.
+without deserialization. Normal cache eviction invalidates readiness. `is_precompiled` is an existence/security hint, not content validation; ordinary
+loads still reject corrupt native files and compile a replacement.
+Missing/unwritable private caches return an error from `precompile`; page
+loading keeps its existing fallback. Receipts share `FileStore`'s 128-file
+bound (sized to hold multiple runtime targets such as `script+host_fetch` plus
+`script+host_fetch+node_compat`, optional engines, and extracted embedded
+artifacts without self-eviction); very large target sets can still exceed it
+and return an error.
 
 ## Optional single-file build
 
 `embed-precompiled-runtimes` embeds individually zstd-compressed artifacts at
-level 19. The default profiles are **cli,bowser**, with the conservative baseline
-CPU target. Produce the bootstrap CLI and final CLI in one command:
+level 19. When environment overrides are unset, the defaults are
+`OFFSCRIPT_PRECOMPILE_CONFIGS=cli,bowser`, `OFFSCRIPT_PRECOMPILE_TARGET=baseline`,
+and `RuntimeTarget::default()` (`script`). Produce the bootstrap CLI and final
+CLI in one command:
 
 ```sh
 scripts/build-embedded.sh
-# Or include only one profile:
-OFFSCRIPT_PRECOMPILE_CONFIGS=bowser scripts/build-embedded.sh
+# Or include only one profile and custom runtime targets:
+OFFSCRIPT_PRECOMPILE_CONFIGS=default \
+OFFSCRIPT_PRECOMPILE_RUNTIMES=script+host_fetch,script+host_fetch+node_compat \
+scripts/build-embedded.sh
 ```
+
+Build-time environment variables (all wired to `cargo:rerun-if-env-changed` in
+`build.rs`):
+
+| Variable | Default | Accepted values |
+| --- | --- | --- |
+| `OFFSCRIPT_PRECOMPILE_BIN` | *(required)* | Absolute path to an exact-source bootstrap `offscript` CLI built with matching semantic Cargo features |
+| `OFFSCRIPT_PRECOMPILE_CONFIGS` | `cli,bowser` | Comma-separated engine configs: `default`, `cli`, `bowser` |
+| `OFFSCRIPT_PRECOMPILE_TARGET` | `baseline` | CPU target: `baseline`, `x86-64-v2`, `x86-64-v3`, `native` |
+| `OFFSCRIPT_PRECOMPILE_RUNTIMES` | *(unset → `script`)* | Comma-separated `RuntimeTarget` specs, e.g. `script+host_fetch,script+host_fetch+node_compat` |
 
 Set `OFFSCRIPT_PRECOMPILE_TARGET=native` for an exact-CPU deployment.
 The package carries one full Intl guest. Its native artifact requires an
@@ -165,27 +210,49 @@ adds the same comma-separated semantic features to both builds. `build.rs` invok
 the bootstrap's packaging API, checks its source/feature identity and generates
 compressed include files in OUT_DIR. A stale bootstrap fails the build.
 
-For a downstream Bowser Cargo build, enable this dependency feature:
+### Downstream embedder setup (e.g. `host_fetch` + `node_compat` hosts)
 
-```toml
-offscript = { path = "../offscript", features = ["embed-precompiled-runtimes"] }
-```
+1. Enable `embed-precompiled-runtimes` on the `offscript` dependency in the
+   downstream crate's `Cargo.toml` (keeping semantic features such as
+   `web-crypto`, `web-compression`, `node-sqlite`, or `http` aligned):
 
-First build the exact-source Offscript bootstrap CLI without embedding (the
-script keeps it in `target/embedded-bootstrap/offscript`). Then set these
-variables in Bowser's normal build environment:
+   ```toml
+   offscript = { path = "../offscript", features = ["embed-precompiled-runtimes"] }
+   ```
 
-```sh
-export OFFSCRIPT_PRECOMPILE_BIN=/absolute/offscript/target/embedded-bootstrap/offscript
-export OFFSCRIPT_PRECOMPILE_CONFIGS=bowser
-# Run Bowser's normal Cargo build here.
-```
+2. Build an exact-source bootstrap `offscript` CLI **without**
+   `embed-precompiled-runtimes`, matching the exact same semantic Cargo features
+   enabled on `offscript` by the downstream crate (for example,
+   `target/embedded-bootstrap/offscript`).
 
-Match bootstrap semantic features to the features enabled by the downstream
-crate. Use `engine_profile(Profile::Browser)` when creating Bowser's Engine to
-match the embedded Bowser preset. Custom configurations can instead use the
-packaging API and an external distribution. Serialized custom config files are
-not implemented. A mismatched engine/config still falls back to compilation.
+3. Export the producer environment variables when building the downstream binary:
+
+   ```sh
+   export OFFSCRIPT_PRECOMPILE_BIN=/absolute/offscript/target/embedded-bootstrap/offscript
+   export OFFSCRIPT_PRECOMPILE_CONFIGS=default
+   export OFFSCRIPT_PRECOMPILE_RUNTIMES=script+host_fetch,script+host_fetch+node_compat
+   # Run the downstream crate's normal Cargo build here.
+   ```
+
+4. Create the embedder's Wasmtime `Engine` with `offscript::runtime_config()`
+   (equivalently `offscript::engine_profile(offscript::Profile::Default)`) for
+   `--config default`, `engine_profile(Profile::Cli)` for `--config cli`, or
+   `engine_profile(Profile::Browser)` for `--config bowser`. Custom engine
+   configs beyond these presets can instead use the `precompile_runtimes`
+   library API with an external distribution directory. A mismatched
+   engine/config still falls back safely to JIT compilation.
+
+### Measured embedded artifact sizes (`--config default`, `--target baseline`, zstd-19)
+
+| `OFFSCRIPT_PRECOMPILE_RUNTIMES` | Files | Index keys | Uncompressed | zstd-19 binary payload |
+| --- | ---: | ---: | ---: | ---: |
+| *(unset / `script`)* | 13 | 9 | 22.88 MiB | 5.61 MiB |
+| `script+host_fetch` | 13 | 9 | 23.09 MiB | 5.65 MiB |
+| `script+host_fetch+node_compat` | 13 | 9 | 26.75 MiB | 6.35 MiB |
+| `script+host_fetch,script+host_fetch+node_compat` | 20 | 13 | 46.15 MiB | 10.71 MiB |
+
+Shared optional engines (RegExp, Normalizer, Temporal, Intl) are packaged once
+across all targets in a distribution.
 
 Lookup checks a trusted external directory first. Embedded native artifacts are
 **never executed from embedded bytes when the private cache is writable**. On

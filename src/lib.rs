@@ -133,7 +133,7 @@ mod cache_mapping;
 pub mod units;
 pub mod precompiled;
 pub use precompiled::{precompile_runtimes, configure_precompile_target, set_precompiled_runtime_dir,
-    bowser_runtime_config, engine_profile, Profile, PrecompileTarget, RuntimeTarget};
+    bowser_runtime_config, engine_profile, parse_runtime_targets, Profile, PrecompileTarget, RuntimeTarget};
 pub mod runtime;
 #[cfg(test)]
 mod wasm_cast_checks;
