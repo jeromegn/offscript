@@ -3,6 +3,8 @@
 // path, url, querystring, string_decoder, assert, timers and process modules.
 // Milestone 2: node:crypto, zlib, util, util/types, async_hooks and
 // diagnostics_channel.
+// Milestone 3: node:stream, stream/web, stream/promises, stream/consumers,
+// http and https.
 //
 // This is a global script (no top-level import or export), so it can be
 // concatenated after script.d.ts and http/host.d.ts. It deliberately does not
@@ -2729,4 +2731,1569 @@ declare module "node:diagnostics_channel" {
 declare module "diagnostics_channel" {
   export * from "node:diagnostics_channel";
   export { default } from "node:diagnostics_channel";
+}
+
+// ===========================================================================
+// Milestone 3
+// ===========================================================================
+
+// ---------------------------------------------------------------------------
+// node:stream/web
+// ---------------------------------------------------------------------------
+//
+// The WHATWG Streams classes. They are module-scoped, so they neither clash
+// with nor depend on the smaller global ReadableStream of http/host.d.ts.
+
+declare module "node:stream/web" {
+  export type BufferSource = ArrayBufferView | ArrayBuffer;
+  export type ReadableStreamType = "bytes";
+  export type ReadableStreamReaderMode = "byob";
+  export type CompressionFormat = "deflate" | "deflate-raw" | "gzip";
+
+  // Queuing strategies.
+
+  export interface QueuingStrategySize<T = any> {
+    (chunk: T): number;
+  }
+
+  export interface QueuingStrategy<T = any> {
+    highWaterMark?: number | undefined;
+    size?: QueuingStrategySize<T> | undefined;
+  }
+
+  export interface QueuingStrategyInit {
+    /** Counted in bytes (ByteLengthQueuingStrategy) or chunks (CountQueuingStrategy). */
+    highWaterMark: number;
+  }
+
+  export class ByteLengthQueuingStrategy implements QueuingStrategy<ArrayBufferView> {
+    constructor(init: QueuingStrategyInit);
+    readonly highWaterMark: number;
+    readonly size: QueuingStrategySize<ArrayBufferView>;
+  }
+
+  export class CountQueuingStrategy implements QueuingStrategy {
+    constructor(init: QueuingStrategyInit);
+    readonly highWaterMark: number;
+    readonly size: QueuingStrategySize;
+  }
+
+  // Readable side.
+
+  export interface ReadableStreamReadValueResult<T> {
+    done: false;
+    value: T;
+  }
+
+  export interface ReadableStreamReadDoneResult<T> {
+    done: true;
+    value: T | undefined;
+  }
+
+  export type ReadableStreamReadResult<T> = ReadableStreamReadValueResult<T> | ReadableStreamReadDoneResult<T>;
+
+  export type ReadableStreamController<T> = ReadableStreamDefaultController<T> | ReadableByteStreamController;
+
+  export interface UnderlyingSourceStartCallback<R> {
+    (controller: ReadableStreamController<R>): any;
+  }
+
+  export interface UnderlyingSourcePullCallback<R> {
+    (controller: ReadableStreamController<R>): void | PromiseLike<void>;
+  }
+
+  export interface UnderlyingSourceCancelCallback {
+    (reason?: any): void | PromiseLike<void>;
+  }
+
+  export interface UnderlyingDefaultSource<R = any> {
+    start?: ((controller: ReadableStreamDefaultController<R>) => any) | undefined;
+    pull?: ((controller: ReadableStreamDefaultController<R>) => void | PromiseLike<void>) | undefined;
+    cancel?: UnderlyingSourceCancelCallback | undefined;
+    type?: undefined;
+  }
+
+  export interface UnderlyingByteSource {
+    start?: ((controller: ReadableByteStreamController) => any) | undefined;
+    pull?: ((controller: ReadableByteStreamController) => void | PromiseLike<void>) | undefined;
+    cancel?: UnderlyingSourceCancelCallback | undefined;
+    type: "bytes";
+    autoAllocateChunkSize?: number | undefined;
+  }
+
+  export interface UnderlyingSource<R = any> {
+    start?: UnderlyingSourceStartCallback<R> | undefined;
+    pull?: UnderlyingSourcePullCallback<R> | undefined;
+    cancel?: UnderlyingSourceCancelCallback | undefined;
+    type?: ReadableStreamType | undefined;
+    autoAllocateChunkSize?: number | undefined;
+  }
+
+  export interface StreamPipeOptions extends NodeJS.Abortable {
+    preventAbort?: boolean | undefined;
+    preventCancel?: boolean | undefined;
+    preventClose?: boolean | undefined;
+  }
+
+  export interface ReadableWritablePair<R = any, W = any> {
+    readable: ReadableStream<R>;
+    /** Data written here is what appears, transformed, on `readable`. */
+    writable: WritableStream<W>;
+  }
+
+  export interface ReadableStreamGetReaderOptions {
+    mode?: ReadableStreamReaderMode | undefined;
+  }
+
+  export interface ReadableStreamIteratorOptions {
+    /** Keep the stream open when the iteration ends early. */
+    preventCancel?: boolean | undefined;
+  }
+
+  export interface ReadableStreamAsyncIterator<T> extends AsyncIterableIterator<T> {
+    [Symbol.asyncIterator](): ReadableStreamAsyncIterator<T>;
+  }
+
+  export interface ReadableStream<R = any> {
+    readonly locked: boolean;
+    cancel(reason?: unknown): Promise<void>;
+    getReader(options: { mode: "byob" }): ReadableStreamBYOBReader;
+    getReader(): ReadableStreamDefaultReader<R>;
+    getReader(options?: ReadableStreamGetReaderOptions): ReadableStreamReader<R>;
+    pipeThrough<T>(transform: ReadableWritablePair<T, R>, options?: StreamPipeOptions): ReadableStream<T>;
+    pipeTo(destination: WritableStream<R>, options?: StreamPipeOptions): Promise<void>;
+    tee(): [ReadableStream<R>, ReadableStream<R>];
+    values(options?: ReadableStreamIteratorOptions): ReadableStreamAsyncIterator<R>;
+    [Symbol.asyncIterator](options?: ReadableStreamIteratorOptions): ReadableStreamAsyncIterator<R>;
+  }
+
+  export const ReadableStream: {
+    readonly prototype: ReadableStream;
+    new (
+      underlyingSource: UnderlyingByteSource,
+      strategy?: { highWaterMark?: number | undefined },
+    ): ReadableStream<Uint8Array<ArrayBuffer>>;
+    new <R = any>(underlyingSource: UnderlyingDefaultSource<R>, strategy?: QueuingStrategy<R>): ReadableStream<R>;
+    new <R = any>(underlyingSource?: UnderlyingSource<R>, strategy?: QueuingStrategy<R>): ReadableStream<R>;
+    from<T>(iterable: Iterable<T | PromiseLike<T>> | AsyncIterable<T>): ReadableStream<T>;
+  };
+
+  export type ReadableStreamReader<T> = ReadableStreamDefaultReader<T> | ReadableStreamBYOBReader;
+
+  export class ReadableStreamDefaultReader<R = any> {
+    constructor(stream: ReadableStream<R>);
+    readonly closed: Promise<void>;
+    cancel(reason?: unknown): Promise<void>;
+    read(): Promise<ReadableStreamReadResult<R>>;
+    releaseLock(): void;
+  }
+
+  export interface ReadableStreamBYOBReaderReadOptions {
+    /** Resolve only once at least this many elements are filled. */
+    min?: number | undefined;
+  }
+
+  export class ReadableStreamBYOBReader {
+    constructor(stream: ReadableStream<Uint8Array>);
+    readonly closed: Promise<void>;
+    cancel(reason?: unknown): Promise<void>;
+    read<T extends ArrayBufferView>(view: T, options?: ReadableStreamBYOBReaderReadOptions): Promise<ReadableStreamReadResult<T>>;
+    releaseLock(): void;
+  }
+
+  export class ReadableStreamDefaultController<R = any> {
+    private constructor();
+    readonly desiredSize: number | null;
+    close(): void;
+    enqueue(chunk?: R): void;
+    error(e?: unknown): void;
+  }
+
+  export class ReadableByteStreamController {
+    private constructor();
+    readonly byobRequest: ReadableStreamBYOBRequest | null;
+    readonly desiredSize: number | null;
+    close(): void;
+    enqueue(chunk: ArrayBufferView): void;
+    error(e?: unknown): void;
+  }
+
+  export class ReadableStreamBYOBRequest {
+    private constructor();
+    readonly view: ArrayBufferView | null;
+    respond(bytesWritten: number): void;
+    respondWithNewView(view: ArrayBufferView): void;
+  }
+
+  // Writable side.
+
+  export interface UnderlyingSinkStartCallback {
+    (controller: WritableStreamDefaultController): any;
+  }
+
+  export interface UnderlyingSinkWriteCallback<W> {
+    (chunk: W, controller: WritableStreamDefaultController): void | PromiseLike<void>;
+  }
+
+  export interface UnderlyingSinkCloseCallback {
+    (): void | PromiseLike<void>;
+  }
+
+  export interface UnderlyingSinkAbortCallback {
+    (reason?: any): void | PromiseLike<void>;
+  }
+
+  export interface UnderlyingSink<W = any> {
+    start?: UnderlyingSinkStartCallback | undefined;
+    write?: UnderlyingSinkWriteCallback<W> | undefined;
+    close?: UnderlyingSinkCloseCallback | undefined;
+    abort?: UnderlyingSinkAbortCallback | undefined;
+    type?: undefined;
+  }
+
+  export class WritableStream<W = any> {
+    constructor(underlyingSink?: UnderlyingSink<W>, strategy?: QueuingStrategy<W>);
+    readonly locked: boolean;
+    abort(reason?: unknown): Promise<void>;
+    close(): Promise<void>;
+    getWriter(): WritableStreamDefaultWriter<W>;
+  }
+
+  export class WritableStreamDefaultWriter<W = any> {
+    constructor(stream: WritableStream<W>);
+    readonly closed: Promise<void>;
+    readonly desiredSize: number | null;
+    readonly ready: Promise<void>;
+    abort(reason?: unknown): Promise<void>;
+    close(): Promise<void>;
+    releaseLock(): void;
+    write(chunk?: W): Promise<void>;
+  }
+
+  export class WritableStreamDefaultController {
+    private constructor();
+    /** Aborts when the stream is aborted, so a pending sink write can stop. */
+    readonly signal: NodeJS.AbortSignalLike;
+    error(e?: unknown): void;
+  }
+
+  // Transforms.
+
+  export interface TransformerStartCallback<O> {
+    (controller: TransformStreamDefaultController<O>): any;
+  }
+
+  export interface TransformerTransformCallback<I, O> {
+    (chunk: I, controller: TransformStreamDefaultController<O>): void | PromiseLike<void>;
+  }
+
+  export interface TransformerFlushCallback<O> {
+    (controller: TransformStreamDefaultController<O>): void | PromiseLike<void>;
+  }
+
+  export interface TransformerCancelCallback {
+    (reason: any): void | PromiseLike<void>;
+  }
+
+  export interface Transformer<I = any, O = any> {
+    start?: TransformerStartCallback<O> | undefined;
+    transform?: TransformerTransformCallback<I, O> | undefined;
+    flush?: TransformerFlushCallback<O> | undefined;
+    cancel?: TransformerCancelCallback | undefined;
+    readableType?: undefined;
+    writableType?: undefined;
+  }
+
+  export class TransformStream<I = any, O = any> {
+    constructor(
+      transformer?: Transformer<I, O>,
+      writableStrategy?: QueuingStrategy<I>,
+      readableStrategy?: QueuingStrategy<O>,
+    );
+    readonly readable: ReadableStream<O>;
+    readonly writable: WritableStream<I>;
+  }
+
+  export class TransformStreamDefaultController<O = any> {
+    private constructor();
+    readonly desiredSize: number | null;
+    enqueue(chunk?: O): void;
+    error(reason?: unknown): void;
+    terminate(): void;
+  }
+
+  // Encoding and compression transforms.
+
+  export class TextEncoderStream {
+    constructor();
+    readonly encoding: "utf-8";
+    readonly readable: ReadableStream<Uint8Array<ArrayBuffer>>;
+    readonly writable: WritableStream<string>;
+  }
+
+  export interface TextDecoderStreamOptions {
+    fatal?: boolean | undefined;
+    ignoreBOM?: boolean | undefined;
+  }
+
+  export class TextDecoderStream {
+    constructor(encoding?: string, options?: TextDecoderStreamOptions);
+    readonly encoding: string;
+    readonly fatal: boolean;
+    readonly ignoreBOM: boolean;
+    readonly readable: ReadableStream<string>;
+    readonly writable: WritableStream<BufferSource>;
+  }
+
+  export class CompressionStream {
+    constructor(format: CompressionFormat);
+    readonly readable: ReadableStream<Uint8Array<ArrayBuffer>>;
+    readonly writable: WritableStream<BufferSource>;
+  }
+
+  export class DecompressionStream {
+    constructor(format: CompressionFormat);
+    readonly readable: ReadableStream<Uint8Array<ArrayBuffer>>;
+    readonly writable: WritableStream<BufferSource>;
+  }
+
+  const web: Omit<typeof import("node:stream/web"), "default">;
+  export default web;
+}
+
+declare module "stream/web" {
+  export * from "node:stream/web";
+  export { default } from "node:stream/web";
+}
+
+// ---------------------------------------------------------------------------
+// node:stream
+// ---------------------------------------------------------------------------
+
+declare module "node:stream" {
+  import { EventEmitter } from "node:events";
+  import {
+    ReadableStream as WebReadableStream,
+    WritableStream as WebWritableStream,
+    QueuingStrategy as WebQueuingStrategy,
+  } from "node:stream/web";
+  import type { Blob } from "node:stream/consumers";
+
+  /**
+   * Any WHATWG-style readable stream, including the global ReadableStream
+   * (`response.body`) as well as node:stream/web's.
+   */
+  export interface WebReadableStreamLike {
+    readonly locked: boolean;
+    getReader(): {
+      read(): Promise<{ done: boolean; value?: unknown }>;
+      releaseLock(): void;
+      cancel(reason?: unknown): Promise<void>;
+    };
+    cancel(reason?: unknown): Promise<void>;
+  }
+
+  /** Every stream shape the module-level helpers accept. */
+  export type AnyStream =
+    | NodeJS.ReadableStream
+    | NodeJS.WritableStream
+    | NodeJS.ReadWriteStream
+    | WebReadableStream<any>
+    | WebWritableStream<any>;
+
+  // Options.
+
+  export interface StreamOptions<T extends Stream> extends NodeJS.Abortable {
+    /** Emit "close" after destruction. Defaults to true. */
+    emitClose?: boolean | undefined;
+    highWaterMark?: number | undefined;
+    objectMode?: boolean | undefined;
+    construct?(this: T, callback: (error?: Error | null) => void): void;
+    destroy?(this: T, error: Error | null, callback: (error?: Error | null) => void): void;
+    autoDestroy?: boolean | undefined;
+  }
+
+  export interface ReadableOptions<T extends Readable = Readable> extends StreamOptions<T> {
+    encoding?: BufferEncoding | undefined;
+    read?(this: T, size: number): void;
+  }
+
+  export interface WritableOptions<T extends Writable = Writable> extends StreamOptions<T> {
+    decodeStrings?: boolean | undefined;
+    defaultEncoding?: BufferEncoding | undefined;
+    write?(this: T, chunk: any, encoding: BufferEncoding, callback: (error?: Error | null) => void): void;
+    writev?(
+      this: T,
+      chunks: Array<{ chunk: any; encoding: BufferEncoding }>,
+      callback: (error?: Error | null) => void,
+    ): void;
+    final?(this: T, callback: (error?: Error | null) => void): void;
+  }
+
+  export interface DuplexOptions<T extends Duplex = Duplex> extends ReadableOptions<T>, WritableOptions<T> {
+    /** Keep the writable side open after the readable side ends. Defaults to true. */
+    allowHalfOpen?: boolean | undefined;
+    readableObjectMode?: boolean | undefined;
+    writableObjectMode?: boolean | undefined;
+    readableHighWaterMark?: number | undefined;
+    writableHighWaterMark?: number | undefined;
+    writableCorked?: number | undefined;
+  }
+
+  export type TransformCallback = (error?: Error | null, data?: any) => void;
+
+  export interface TransformOptions<T extends Transform = Transform> extends DuplexOptions<T> {
+    transform?(this: T, chunk: any, encoding: BufferEncoding, callback: TransformCallback): void;
+    flush?(this: T, callback: TransformCallback): void;
+  }
+
+  export interface ArrayOptions extends NodeJS.Abortable {
+    /** Calls of the callback allowed to run at once. Defaults to 1. */
+    concurrency?: number | undefined;
+  }
+
+  export interface ReadableIteratorOptions {
+    /** Destroy the stream when the loop exits early. Defaults to true. */
+    destroyOnReturn?: boolean | undefined;
+  }
+
+  export interface FinishedOptions extends NodeJS.Abortable {
+    error?: boolean | undefined;
+    readable?: boolean | undefined;
+    writable?: boolean | undefined;
+    /** Remove the listeners `finished` added once the callback runs. */
+    cleanup?: boolean | undefined;
+  }
+
+  export interface PipelineOptions extends NodeJS.Abortable {
+    /** End the destination when the source ends. Defaults to true. */
+    end?: boolean | undefined;
+  }
+
+  /** A pipe handle (`process.stdin._handle` and the like). */
+  export interface Pipe {
+    close(): void;
+    hasRef(): boolean;
+    ref(): void;
+    unref(): void;
+  }
+
+  // Event maps.
+
+  export interface ReadableEventMap {
+    close: [];
+    data: [chunk: any];
+    end: [];
+    error: [err: Error];
+    pause: [];
+    readable: [];
+    resume: [];
+  }
+
+  export interface WritableEventMap {
+    close: [];
+    drain: [];
+    error: [err: Error];
+    finish: [];
+    pipe: [src: Readable];
+    unpipe: [src: Readable];
+  }
+
+  export interface DuplexEventMap extends ReadableEventMap, WritableEventMap {}
+
+  // Classes.
+
+  /** The legacy base class of every Node.js stream. */
+  export class Stream extends EventEmitter {
+    constructor(options?: StreamOptions<Stream>);
+    pipe<T extends NodeJS.WritableStream>(destination: T, options?: { end?: boolean | undefined }): T;
+  }
+
+  export class Readable extends Stream implements NodeJS.ReadableStream {
+    constructor(options?: ReadableOptions);
+
+    static from(iterable: Iterable<any> | AsyncIterable<any>, options?: ReadableOptions): Readable;
+    static fromWeb(
+      readableStream: WebReadableStream<any> | WebReadableStreamLike,
+      options?: Pick<ReadableOptions, "encoding" | "highWaterMark" | "objectMode" | "signal">,
+    ): Readable;
+    static toWeb(
+      streamReadable: Readable,
+      options?: { strategy?: WebQueuingStrategy | undefined },
+    ): WebReadableStream;
+    /** Whether the stream has been read from or cancelled. */
+    static isDisturbed(stream: Readable | NodeJS.ReadableStream | WebReadableStream<any>): boolean;
+
+    readable: boolean;
+    readonly readableAborted: boolean;
+    readonly readableDidRead: boolean;
+    readonly readableEncoding: BufferEncoding | null;
+    readonly readableEnded: boolean;
+    readonly readableFlowing: boolean | null;
+    readonly readableHighWaterMark: number;
+    readonly readableLength: number;
+    readonly readableObjectMode: boolean;
+    destroyed: boolean;
+    readonly closed: boolean;
+    readonly errored: Error | null;
+
+    _construct?(callback: (error?: Error | null) => void): void;
+    _read(size: number): void;
+    _destroy(error: Error | null, callback: (error?: Error | null) => void): void;
+
+    read(size?: number): any;
+    setEncoding(encoding: BufferEncoding): this;
+    pause(): this;
+    resume(): this;
+    isPaused(): boolean;
+    unpipe(destination?: NodeJS.WritableStream): this;
+    unshift(chunk: any, encoding?: BufferEncoding): void;
+    wrap(stream: NodeJS.ReadableStream): this;
+    push(chunk: any, encoding?: BufferEncoding): boolean;
+    destroy(error?: Error): this;
+
+    iterator(options?: ReadableIteratorOptions): AsyncIterableIterator<any>;
+    map(fn: (data: any, options?: NodeJS.Abortable) => any, options?: ArrayOptions): Readable;
+    filter(fn: (data: any, options?: NodeJS.Abortable) => boolean | Promise<boolean>, options?: ArrayOptions): Readable;
+    forEach(fn: (data: any, options?: NodeJS.Abortable) => void | Promise<void>, options?: ArrayOptions): Promise<void>;
+    toArray(options?: ArrayOptions): Promise<any[]>;
+    some(fn: (data: any, options?: NodeJS.Abortable) => boolean | Promise<boolean>, options?: ArrayOptions): Promise<boolean>;
+    find<T>(fn: (data: any, options?: NodeJS.Abortable) => data is T, options?: ArrayOptions): Promise<T | undefined>;
+    find(fn: (data: any, options?: NodeJS.Abortable) => boolean | Promise<boolean>, options?: ArrayOptions): Promise<any>;
+    every(fn: (data: any, options?: NodeJS.Abortable) => boolean | Promise<boolean>, options?: ArrayOptions): Promise<boolean>;
+    flatMap(fn: (data: any, options?: NodeJS.Abortable) => any, options?: ArrayOptions): Readable;
+    drop(limit: number, options?: NodeJS.Abortable): Readable;
+    take(limit: number, options?: NodeJS.Abortable): Readable;
+    reduce<T = any>(fn: (previous: any, data: any, options?: NodeJS.Abortable) => T, initial?: undefined, options?: NodeJS.Abortable): Promise<T>;
+    reduce<T = any>(fn: (previous: T, data: any, options?: NodeJS.Abortable) => T, initial: T, options?: NodeJS.Abortable): Promise<T>;
+
+    addListener<K extends keyof ReadableEventMap>(event: K, listener: (...args: ReadableEventMap[K]) => void): this;
+    addListener(event: string | symbol, listener: (...args: any[]) => void): this;
+    on<K extends keyof ReadableEventMap>(event: K, listener: (...args: ReadableEventMap[K]) => void): this;
+    on(event: string | symbol, listener: (...args: any[]) => void): this;
+    once<K extends keyof ReadableEventMap>(event: K, listener: (...args: ReadableEventMap[K]) => void): this;
+    once(event: string | symbol, listener: (...args: any[]) => void): this;
+
+    [Symbol.asyncIterator](): AsyncIterableIterator<any>;
+  }
+
+  export class Writable extends Stream implements NodeJS.WritableStream {
+    constructor(options?: WritableOptions);
+
+    static fromWeb(
+      writableStream: WebWritableStream<any>,
+      options?: Pick<WritableOptions, "decodeStrings" | "highWaterMark" | "objectMode" | "signal">,
+    ): Writable;
+    static toWeb(streamWritable: Writable): WebWritableStream;
+
+    writable: boolean;
+    readonly writableAborted: boolean;
+    readonly writableEnded: boolean;
+    readonly writableFinished: boolean;
+    readonly writableHighWaterMark: number;
+    readonly writableLength: number;
+    readonly writableObjectMode: boolean;
+    readonly writableCorked: number;
+    readonly writableNeedDrain: boolean;
+    destroyed: boolean;
+    readonly closed: boolean;
+    readonly errored: Error | null;
+
+    _write(chunk: any, encoding: BufferEncoding, callback: (error?: Error | null) => void): void;
+    _writev?(chunks: Array<{ chunk: any; encoding: BufferEncoding }>, callback: (error?: Error | null) => void): void;
+    _construct?(callback: (error?: Error | null) => void): void;
+    _destroy(error: Error | null, callback: (error?: Error | null) => void): void;
+    _final(callback: (error?: Error | null) => void): void;
+
+    write(chunk: any, callback?: (error: Error | null | undefined) => void): boolean;
+    write(chunk: any, encoding: BufferEncoding, callback?: (error: Error | null | undefined) => void): boolean;
+    setDefaultEncoding(encoding: BufferEncoding): this;
+    end(cb?: () => void): this;
+    end(chunk: any, cb?: () => void): this;
+    end(chunk: any, encoding: BufferEncoding, cb?: () => void): this;
+    cork(): void;
+    uncork(): void;
+    destroy(error?: Error): this;
+
+    addListener<K extends keyof WritableEventMap>(event: K, listener: (...args: WritableEventMap[K]) => void): this;
+    addListener(event: string | symbol, listener: (...args: any[]) => void): this;
+    on<K extends keyof WritableEventMap>(event: K, listener: (...args: WritableEventMap[K]) => void): this;
+    on(event: string | symbol, listener: (...args: any[]) => void): this;
+    once<K extends keyof WritableEventMap>(event: K, listener: (...args: WritableEventMap[K]) => void): this;
+    once(event: string | symbol, listener: (...args: any[]) => void): this;
+  }
+
+  /**
+   * Both a Readable and a Writable. At runtime it inherits Readable's
+   * prototype; here it restates both sides so that it is assignable to each.
+   */
+  export class Duplex extends Stream implements NodeJS.ReadWriteStream, Readable, Writable {
+    constructor(options?: DuplexOptions);
+
+    static from(
+      src:
+        | Stream
+        | NodeJS.ReadableStream
+        | NodeJS.WritableStream
+        | Blob
+        | string
+        | Iterable<any>
+        | AsyncIterable<any>
+        | ((source: AsyncIterable<any>) => AsyncIterable<any> | Promise<any>)
+        | Promise<any>
+        | WebReadableStream<any>
+        | WebWritableStream<any>
+        | { readable?: Readable | WebReadableStream<any> | undefined; writable?: Writable | WebWritableStream<any> | undefined },
+    ): Duplex;
+    static fromWeb(
+      pair: { readable: WebReadableStream<any>; writable: WebWritableStream<any> },
+      options?: Pick<DuplexOptions, "allowHalfOpen" | "decodeStrings" | "encoding" | "highWaterMark" | "objectMode" | "signal">,
+    ): Duplex;
+    static toWeb(streamDuplex: Duplex): { readable: WebReadableStream; writable: WebWritableStream };
+
+    readonly allowHalfOpen: boolean;
+
+    // Readable side.
+    readable: boolean;
+    readonly readableAborted: boolean;
+    readonly readableDidRead: boolean;
+    readonly readableEncoding: BufferEncoding | null;
+    readonly readableEnded: boolean;
+    readonly readableFlowing: boolean | null;
+    readonly readableHighWaterMark: number;
+    readonly readableLength: number;
+    readonly readableObjectMode: boolean;
+    _read(size: number): void;
+    read(size?: number): any;
+    setEncoding(encoding: BufferEncoding): this;
+    pause(): this;
+    resume(): this;
+    isPaused(): boolean;
+    unpipe(destination?: NodeJS.WritableStream): this;
+    unshift(chunk: any, encoding?: BufferEncoding): void;
+    wrap(stream: NodeJS.ReadableStream): this;
+    push(chunk: any, encoding?: BufferEncoding): boolean;
+    iterator(options?: ReadableIteratorOptions): AsyncIterableIterator<any>;
+    map(fn: (data: any, options?: NodeJS.Abortable) => any, options?: ArrayOptions): Readable;
+    filter(fn: (data: any, options?: NodeJS.Abortable) => boolean | Promise<boolean>, options?: ArrayOptions): Readable;
+    forEach(fn: (data: any, options?: NodeJS.Abortable) => void | Promise<void>, options?: ArrayOptions): Promise<void>;
+    toArray(options?: ArrayOptions): Promise<any[]>;
+    some(fn: (data: any, options?: NodeJS.Abortable) => boolean | Promise<boolean>, options?: ArrayOptions): Promise<boolean>;
+    find<T>(fn: (data: any, options?: NodeJS.Abortable) => data is T, options?: ArrayOptions): Promise<T | undefined>;
+    find(fn: (data: any, options?: NodeJS.Abortable) => boolean | Promise<boolean>, options?: ArrayOptions): Promise<any>;
+    every(fn: (data: any, options?: NodeJS.Abortable) => boolean | Promise<boolean>, options?: ArrayOptions): Promise<boolean>;
+    flatMap(fn: (data: any, options?: NodeJS.Abortable) => any, options?: ArrayOptions): Readable;
+    drop(limit: number, options?: NodeJS.Abortable): Readable;
+    take(limit: number, options?: NodeJS.Abortable): Readable;
+    reduce<T = any>(fn: (previous: any, data: any, options?: NodeJS.Abortable) => T, initial?: undefined, options?: NodeJS.Abortable): Promise<T>;
+    reduce<T = any>(fn: (previous: T, data: any, options?: NodeJS.Abortable) => T, initial: T, options?: NodeJS.Abortable): Promise<T>;
+    [Symbol.asyncIterator](): AsyncIterableIterator<any>;
+
+    // Writable side.
+    writable: boolean;
+    readonly writableAborted: boolean;
+    readonly writableEnded: boolean;
+    readonly writableFinished: boolean;
+    readonly writableHighWaterMark: number;
+    readonly writableLength: number;
+    readonly writableObjectMode: boolean;
+    readonly writableCorked: number;
+    readonly writableNeedDrain: boolean;
+    _write(chunk: any, encoding: BufferEncoding, callback: (error?: Error | null) => void): void;
+    _writev?(chunks: Array<{ chunk: any; encoding: BufferEncoding }>, callback: (error?: Error | null) => void): void;
+    _final(callback: (error?: Error | null) => void): void;
+    write(chunk: any, callback?: (error: Error | null | undefined) => void): boolean;
+    write(chunk: any, encoding: BufferEncoding, callback?: (error: Error | null | undefined) => void): boolean;
+    setDefaultEncoding(encoding: BufferEncoding): this;
+    end(cb?: () => void): this;
+    end(chunk: any, cb?: () => void): this;
+    end(chunk: any, encoding: BufferEncoding, cb?: () => void): this;
+    cork(): void;
+    uncork(): void;
+
+    // Both.
+    destroyed: boolean;
+    readonly closed: boolean;
+    readonly errored: Error | null;
+    _construct?(callback: (error?: Error | null) => void): void;
+    _destroy(error: Error | null, callback: (error?: Error | null) => void): void;
+    destroy(error?: Error): this;
+
+    addListener<K extends keyof DuplexEventMap>(event: K, listener: (...args: DuplexEventMap[K]) => void): this;
+    addListener(event: string | symbol, listener: (...args: any[]) => void): this;
+    on<K extends keyof DuplexEventMap>(event: K, listener: (...args: DuplexEventMap[K]) => void): this;
+    on(event: string | symbol, listener: (...args: any[]) => void): this;
+    once<K extends keyof DuplexEventMap>(event: K, listener: (...args: DuplexEventMap[K]) => void): this;
+    once(event: string | symbol, listener: (...args: any[]) => void): this;
+  }
+
+  export class Transform extends Duplex {
+    constructor(options?: TransformOptions);
+    _transform(chunk: any, encoding: BufferEncoding, callback: TransformCallback): void;
+    _flush(callback: TransformCallback): void;
+  }
+
+  export class PassThrough extends Transform {}
+
+  // pipeline() and finished().
+
+  export type PipelineSourceFunction<T> = (options: { signal: NodeJS.AbortSignalLike }) => Iterable<T> | AsyncIterable<T>;
+  export type PipelineSource<T> = Iterable<T> | AsyncIterable<T> | NodeJS.ReadableStream | PipelineSourceFunction<T>;
+  export type PipelineTransform<S extends PipelineTransformSource<any>, U> =
+    | NodeJS.ReadWriteStream
+    | ((
+        source: S extends (...args: any[]) => Iterable<infer ST> | AsyncIterable<infer ST> ? AsyncIterable<ST> : S,
+        options: { signal: NodeJS.AbortSignalLike },
+      ) => AsyncIterable<U>);
+  export type PipelineTransformSource<T> = PipelineSource<T> | PipelineTransform<any, T>;
+  export type PipelineDestinationIterableFunction<T> = (
+    source: AsyncIterable<T>,
+    options: { signal: NodeJS.AbortSignalLike },
+  ) => AsyncIterable<any>;
+  export type PipelineDestinationPromiseFunction<T, P> = (
+    source: AsyncIterable<T>,
+    options: { signal: NodeJS.AbortSignalLike },
+  ) => Promise<P>;
+  export type PipelineDestination<S extends PipelineTransformSource<any>, P> =
+    S extends PipelineTransformSource<infer ST>
+      ? NodeJS.WritableStream | PipelineDestinationIterableFunction<ST> | PipelineDestinationPromiseFunction<ST, P>
+      : never;
+  export type PipelineCallback<S extends PipelineDestination<any, any>> =
+    S extends PipelineDestinationPromiseFunction<any, infer P>
+      ? (err: NodeJS.ErrnoException | null, value: P) => void
+      : (err: NodeJS.ErrnoException | null) => void;
+  export type PipelinePromise<S extends PipelineDestination<any, any>> =
+    S extends PipelineDestinationPromiseFunction<any, infer P> ? Promise<P> : Promise<void>;
+  type PipelineResult<B> = B extends NodeJS.WritableStream ? B : NodeJS.WritableStream;
+
+  export function pipeline<A extends PipelineSource<any>, B extends PipelineDestination<A, any>>(
+    source: A,
+    destination: B,
+    callback: PipelineCallback<B>,
+  ): PipelineResult<B>;
+  export function pipeline<
+    A extends PipelineSource<any>,
+    T1 extends PipelineTransform<A, any>,
+    B extends PipelineDestination<T1, any>,
+  >(source: A, transform1: T1, destination: B, callback: PipelineCallback<B>): PipelineResult<B>;
+  export function pipeline<
+    A extends PipelineSource<any>,
+    T1 extends PipelineTransform<A, any>,
+    T2 extends PipelineTransform<T1, any>,
+    B extends PipelineDestination<T2, any>,
+  >(source: A, transform1: T1, transform2: T2, destination: B, callback: PipelineCallback<B>): PipelineResult<B>;
+  export function pipeline<
+    A extends PipelineSource<any>,
+    T1 extends PipelineTransform<A, any>,
+    T2 extends PipelineTransform<T1, any>,
+    T3 extends PipelineTransform<T2, any>,
+    B extends PipelineDestination<T3, any>,
+  >(
+    source: A,
+    transform1: T1,
+    transform2: T2,
+    transform3: T3,
+    destination: B,
+    callback: PipelineCallback<B>,
+  ): PipelineResult<B>;
+  export function pipeline(
+    streams: ReadonlyArray<NodeJS.ReadableStream | NodeJS.WritableStream | NodeJS.ReadWriteStream>,
+    callback: (err: NodeJS.ErrnoException | null) => void,
+  ): NodeJS.WritableStream;
+  export function pipeline(
+    stream1: NodeJS.ReadableStream,
+    stream2: NodeJS.ReadWriteStream | NodeJS.WritableStream,
+    ...rest: [
+      ...streams: Array<NodeJS.ReadWriteStream | NodeJS.WritableStream>,
+      callback: (err: NodeJS.ErrnoException | null) => void,
+    ]
+  ): NodeJS.WritableStream;
+
+  /** Calls `callback` once `stream` has ended, finished or failed; returns a listener cleanup. */
+  export function finished(
+    stream: AnyStream,
+    options: FinishedOptions,
+    callback: (err?: NodeJS.ErrnoException | null) => void,
+  ): () => void;
+  export function finished(stream: AnyStream, callback: (err?: NodeJS.ErrnoException | null) => void): () => void;
+
+  // Utilities.
+
+  /** Destroys `stream` with an AbortError when `signal` aborts. */
+  export function addAbortSignal<T extends AnyStream>(signal: NodeJS.AbortSignalLike, stream: T): T;
+  /** Chains `streams` into one Duplex that writes to the first and reads from the last. */
+  export function compose(
+    ...streams: Array<
+      | Stream
+      | NodeJS.ReadableStream
+      | NodeJS.WritableStream
+      | Iterable<any>
+      | AsyncIterable<any>
+      | ((source: any) => any)
+      | WebReadableStream<any>
+      | WebWritableStream<any>
+    >
+  ): Duplex;
+  export function getDefaultHighWaterMark(objectMode: boolean): number;
+  export function setDefaultHighWaterMark(objectMode: boolean, value: number): void;
+  export function isErrored(stream: AnyStream): boolean;
+  export function isReadable(stream: NodeJS.ReadableStream | WebReadableStream<any>): boolean;
+  export function isWritable(stream: NodeJS.WritableStream | WebWritableStream<any>): boolean;
+  export function isDestroyed(stream: AnyStream): boolean;
+
+  export const promises: Omit<typeof import("node:stream/promises"), "default">;
+  export const consumers: Omit<typeof import("node:stream/consumers"), "default">;
+
+  /** The module itself is the legacy Stream class, carrying every export. */
+  const stream: typeof Stream & Omit<typeof import("node:stream"), "default">;
+  export default stream;
+}
+
+declare module "stream" {
+  export * from "node:stream";
+  export { default } from "node:stream";
+}
+
+// ---------------------------------------------------------------------------
+// node:stream/promises
+// ---------------------------------------------------------------------------
+
+declare module "node:stream/promises" {
+  import type {
+    AnyStream,
+    FinishedOptions,
+    PipelineDestination,
+    PipelineOptions,
+    PipelinePromise,
+    PipelineSource,
+    PipelineTransform,
+  } from "node:stream";
+
+  export function pipeline<A extends PipelineSource<any>, B extends PipelineDestination<A, any>>(
+    source: A,
+    destination: B,
+    options?: PipelineOptions,
+  ): PipelinePromise<B>;
+  export function pipeline<
+    A extends PipelineSource<any>,
+    T1 extends PipelineTransform<A, any>,
+    B extends PipelineDestination<T1, any>,
+  >(source: A, transform1: T1, destination: B, options?: PipelineOptions): PipelinePromise<B>;
+  export function pipeline<
+    A extends PipelineSource<any>,
+    T1 extends PipelineTransform<A, any>,
+    T2 extends PipelineTransform<T1, any>,
+    B extends PipelineDestination<T2, any>,
+  >(source: A, transform1: T1, transform2: T2, destination: B, options?: PipelineOptions): PipelinePromise<B>;
+  export function pipeline<
+    A extends PipelineSource<any>,
+    T1 extends PipelineTransform<A, any>,
+    T2 extends PipelineTransform<T1, any>,
+    T3 extends PipelineTransform<T2, any>,
+    B extends PipelineDestination<T3, any>,
+  >(
+    source: A,
+    transform1: T1,
+    transform2: T2,
+    transform3: T3,
+    destination: B,
+    options?: PipelineOptions,
+  ): PipelinePromise<B>;
+  export function pipeline(
+    streams: ReadonlyArray<NodeJS.ReadableStream | NodeJS.WritableStream | NodeJS.ReadWriteStream>,
+    options?: PipelineOptions,
+  ): Promise<void>;
+  export function pipeline(
+    stream1: NodeJS.ReadableStream,
+    stream2: NodeJS.ReadWriteStream | NodeJS.WritableStream,
+    ...streams: Array<NodeJS.ReadWriteStream | NodeJS.WritableStream | PipelineOptions>
+  ): Promise<void>;
+
+  export function finished(stream: AnyStream, options?: FinishedOptions): Promise<void>;
+
+  const promises: {
+    pipeline: typeof pipeline;
+    finished: typeof finished;
+  };
+  export default promises;
+}
+
+declare module "stream/promises" {
+  export * from "node:stream/promises";
+  export { default } from "node:stream/promises";
+}
+
+// ---------------------------------------------------------------------------
+// node:stream/consumers
+// ---------------------------------------------------------------------------
+
+declare module "node:stream/consumers" {
+  import type { ReadableStream as WebReadableStream } from "node:stream/web";
+
+  /** The Blob that `blob()` resolves to. */
+  export interface Blob {
+    readonly size: number;
+    readonly type: string;
+    arrayBuffer(): Promise<ArrayBuffer>;
+    bytes(): Promise<Uint8Array<ArrayBuffer>>;
+    text(): Promise<string>;
+    slice(start?: number, end?: number, type?: string): Blob;
+    stream(): WebReadableStream<Uint8Array<ArrayBuffer>>;
+  }
+
+  /** Anything the consumers drain: Node.js and WHATWG streams and async iterables. */
+  export type ConsumerSource = NodeJS.ReadableStream | WebReadableStream<any> | AsyncIterable<any>;
+
+  export function arrayBuffer(stream: ConsumerSource): Promise<ArrayBuffer>;
+  export function blob(stream: ConsumerSource): Promise<Blob>;
+  export function buffer(stream: ConsumerSource): Promise<Buffer<ArrayBuffer>>;
+  /** Parses the UTF-8 text of `stream` as JSON. */
+  export function json(stream: ConsumerSource): Promise<unknown>;
+  export function text(stream: ConsumerSource): Promise<string>;
+
+  const consumers: {
+    arrayBuffer: typeof arrayBuffer;
+    blob: typeof blob;
+    buffer: typeof buffer;
+    json: typeof json;
+    text: typeof text;
+  };
+  export default consumers;
+}
+
+declare module "stream/consumers" {
+  export * from "node:stream/consumers";
+  export { default } from "node:stream/consumers";
+}
+
+// ---------------------------------------------------------------------------
+// node:http
+// ---------------------------------------------------------------------------
+
+declare module "node:http" {
+  import { EventEmitter } from "node:events";
+  import { Duplex, Readable, Writable, ReadableEventMap, WritableEventMap } from "node:stream";
+  import { URL } from "node:url";
+
+  /** The connection under a request (a net.Socket in Node.js). */
+  interface Socket extends Duplex {
+    readonly remoteAddress?: string | undefined;
+    readonly remoteFamily?: string | undefined;
+    readonly remotePort?: number | undefined;
+    readonly localAddress?: string | undefined;
+    readonly localPort?: number | undefined;
+    readonly bytesRead: number;
+    readonly bytesWritten: number;
+    readonly connecting: boolean;
+    readonly pending: boolean;
+    readonly timeout?: number | undefined;
+    setTimeout(timeout: number, callback?: () => void): this;
+    setNoDelay(noDelay?: boolean): this;
+    setKeepAlive(enable?: boolean, initialDelay?: number): this;
+    address(): AddressInfo | {};
+    ref(): this;
+    unref(): this;
+  }
+
+  interface AddressInfo {
+    address: string;
+    family: string;
+    port: number;
+  }
+
+  interface ListenOptions extends NodeJS.Abortable {
+    port?: number | undefined;
+    host?: string | undefined;
+    backlog?: number | undefined;
+    path?: string | undefined;
+    exclusive?: boolean | undefined;
+    readableAll?: boolean | undefined;
+    writableAll?: boolean | undefined;
+    ipv6Only?: boolean | undefined;
+    reusePort?: boolean | undefined;
+  }
+
+  type LookupFunction = (
+    hostname: string,
+    options: { family?: number | undefined; all?: boolean | undefined; hints?: number | undefined },
+    callback: (err: NodeJS.ErrnoException | null, address: string | Array<{ address: string; family: number }>, family?: number) => void,
+  ) => void;
+
+  // Headers.
+
+  export interface IncomingHttpHeaders extends NodeJS.Dict<string | string[]> {
+    accept?: string | undefined;
+    "accept-encoding"?: string | undefined;
+    "accept-language"?: string | undefined;
+    "accept-patch"?: string | undefined;
+    "accept-ranges"?: string | undefined;
+    "access-control-allow-credentials"?: string | undefined;
+    "access-control-allow-headers"?: string | undefined;
+    "access-control-allow-methods"?: string | undefined;
+    "access-control-allow-origin"?: string | undefined;
+    "access-control-expose-headers"?: string | undefined;
+    "access-control-max-age"?: string | undefined;
+    "access-control-request-headers"?: string | undefined;
+    "access-control-request-method"?: string | undefined;
+    age?: string | undefined;
+    allow?: string | undefined;
+    "alt-svc"?: string | undefined;
+    authorization?: string | undefined;
+    "cache-control"?: string | undefined;
+    connection?: string | undefined;
+    "content-disposition"?: string | undefined;
+    "content-encoding"?: string | undefined;
+    "content-language"?: string | undefined;
+    "content-length"?: string | undefined;
+    "content-location"?: string | undefined;
+    "content-range"?: string | undefined;
+    "content-type"?: string | undefined;
+    cookie?: string | undefined;
+    date?: string | undefined;
+    etag?: string | undefined;
+    expect?: string | undefined;
+    expires?: string | undefined;
+    forwarded?: string | undefined;
+    from?: string | undefined;
+    host?: string | undefined;
+    "if-match"?: string | undefined;
+    "if-modified-since"?: string | undefined;
+    "if-none-match"?: string | undefined;
+    "if-unmodified-since"?: string | undefined;
+    "last-modified"?: string | undefined;
+    location?: string | undefined;
+    origin?: string | undefined;
+    pragma?: string | undefined;
+    "proxy-authenticate"?: string | undefined;
+    "proxy-authorization"?: string | undefined;
+    "public-key-pins"?: string | undefined;
+    range?: string | undefined;
+    referer?: string | undefined;
+    "retry-after"?: string | undefined;
+    "sec-websocket-accept"?: string | undefined;
+    "sec-websocket-extensions"?: string | undefined;
+    "sec-websocket-key"?: string | undefined;
+    "sec-websocket-protocol"?: string | undefined;
+    "sec-websocket-version"?: string | undefined;
+    "set-cookie"?: string[] | undefined;
+    "strict-transport-security"?: string | undefined;
+    tk?: string | undefined;
+    trailer?: string | undefined;
+    "transfer-encoding"?: string | undefined;
+    upgrade?: string | undefined;
+    "user-agent"?: string | undefined;
+    vary?: string | undefined;
+    via?: string | undefined;
+    warning?: string | undefined;
+    "www-authenticate"?: string | undefined;
+  }
+
+  export type OutgoingHttpHeader = number | string | string[];
+
+  export interface OutgoingHttpHeaders extends NodeJS.Dict<OutgoingHttpHeader> {
+    accept?: string | string[] | undefined;
+    "accept-charset"?: string | string[] | undefined;
+    "accept-encoding"?: string | string[] | undefined;
+    "accept-language"?: string | string[] | undefined;
+    "accept-ranges"?: string | undefined;
+    "access-control-allow-credentials"?: string | undefined;
+    "access-control-allow-headers"?: string | undefined;
+    "access-control-allow-methods"?: string | undefined;
+    "access-control-allow-origin"?: string | undefined;
+    "access-control-expose-headers"?: string | undefined;
+    "access-control-max-age"?: string | undefined;
+    "access-control-request-headers"?: string | undefined;
+    "access-control-request-method"?: string | undefined;
+    age?: string | undefined;
+    allow?: string | undefined;
+    authorization?: string | undefined;
+    "cache-control"?: string | undefined;
+    "cdn-cache-control"?: string | undefined;
+    connection?: string | string[] | undefined;
+    "content-disposition"?: string | undefined;
+    "content-encoding"?: string | undefined;
+    "content-language"?: string | undefined;
+    "content-length"?: string | number | undefined;
+    "content-location"?: string | undefined;
+    "content-range"?: string | undefined;
+    "content-security-policy"?: string | undefined;
+    "content-security-policy-report-only"?: string | undefined;
+    "content-type"?: string | undefined;
+    cookie?: string | string[] | undefined;
+    dav?: string | string[] | undefined;
+    dnt?: string | undefined;
+    date?: string | undefined;
+    etag?: string | undefined;
+    expect?: string | undefined;
+    expires?: string | undefined;
+    forwarded?: string | undefined;
+    from?: string | undefined;
+    host?: string | undefined;
+    "if-match"?: string | undefined;
+    "if-modified-since"?: string | undefined;
+    "if-none-match"?: string | undefined;
+    "if-range"?: string | undefined;
+    "if-unmodified-since"?: string | undefined;
+    "last-modified"?: string | undefined;
+    link?: string | string[] | undefined;
+    location?: string | undefined;
+    "max-forwards"?: string | undefined;
+    origin?: string | undefined;
+    pragma?: string | string[] | undefined;
+    "proxy-authenticate"?: string | string[] | undefined;
+    "proxy-authorization"?: string | undefined;
+    "public-key-pins"?: string | undefined;
+    "public-key-pins-report-only"?: string | undefined;
+    range?: string | undefined;
+    referer?: string | undefined;
+    "referrer-policy"?: string | undefined;
+    refresh?: string | undefined;
+    "retry-after"?: string | undefined;
+    "sec-websocket-accept"?: string | undefined;
+    "sec-websocket-extensions"?: string | string[] | undefined;
+    "sec-websocket-key"?: string | undefined;
+    "sec-websocket-protocol"?: string | string[] | undefined;
+    "sec-websocket-version"?: string | undefined;
+    server?: string | undefined;
+    "set-cookie"?: string | string[] | undefined;
+    "strict-transport-security"?: string | undefined;
+    te?: string | undefined;
+    trailer?: string | undefined;
+    "transfer-encoding"?: string | undefined;
+    "user-agent"?: string | undefined;
+    upgrade?: string | undefined;
+    "upgrade-insecure-requests"?: string | undefined;
+    vary?: string | undefined;
+    via?: string | string[] | undefined;
+    warning?: string | undefined;
+    "www-authenticate"?: string | string[] | undefined;
+    "x-content-type-options"?: string | undefined;
+    "x-dns-prefetch-control"?: string | undefined;
+    "x-frame-options"?: string | undefined;
+    "x-xss-protection"?: string | undefined;
+  }
+
+  /** What `setHeaders` accepts besides a Map: anything with Headers' `forEach`. */
+  interface HeadersLike {
+    forEach(callback: (value: string, name: string, headers: any) => void): void;
+  }
+
+  // Options.
+
+  export interface ClientRequestArgs extends NodeJS.Abortable {
+    _defaultAgent?: Agent | undefined;
+    /** An Agent, or false for a fresh connection per request. */
+    agent?: Agent | boolean | undefined;
+    auth?: string | null | undefined;
+    createConnection?: ((options: ClientRequestArgs, oncreate: (err: Error | null, socket: Duplex) => void) => Duplex | null | undefined) | undefined;
+    defaultPort?: number | string | undefined;
+    family?: number | undefined;
+    headers?: OutgoingHttpHeaders | readonly string[] | undefined;
+    hints?: number | undefined;
+    host?: string | null | undefined;
+    hostname?: string | null | undefined;
+    insecureHTTPParser?: boolean | undefined;
+    localAddress?: string | undefined;
+    localPort?: number | undefined;
+    lookup?: LookupFunction | undefined;
+    maxHeaderSize?: number | undefined;
+    method?: string | undefined;
+    path?: string | null | undefined;
+    port?: number | string | null | undefined;
+    protocol?: string | null | undefined;
+    setDefaultHeaders?: boolean | undefined;
+    setHost?: boolean | undefined;
+    socketPath?: string | undefined;
+    timeout?: number | undefined;
+    uniqueHeaders?: Array<string | string[]> | undefined;
+    joinDuplicateHeaders?: boolean | undefined;
+  }
+
+  export interface RequestOptions extends ClientRequestArgs {}
+
+  export interface AgentOptions {
+    /** Keep idle sockets for reuse. Defaults to false. */
+    keepAlive?: boolean | undefined;
+    keepAliveMsecs?: number | undefined;
+    maxSockets?: number | undefined;
+    maxTotalSockets?: number | undefined;
+    maxFreeSockets?: number | undefined;
+    timeout?: number | undefined;
+    scheduling?: "fifo" | "lifo" | undefined;
+  }
+
+  export interface ServerOptions {
+    IncomingMessage?: typeof IncomingMessage | undefined;
+    ServerResponse?: typeof ServerResponse | undefined;
+    requestTimeout?: number | undefined;
+    headersTimeout?: number | undefined;
+    keepAliveTimeout?: number | undefined;
+    connectionsCheckingInterval?: number | undefined;
+    highWaterMark?: number | undefined;
+    insecureHTTPParser?: boolean | undefined;
+    maxHeaderSize?: number | undefined;
+    noDelay?: boolean | undefined;
+    keepAlive?: boolean | undefined;
+    keepAliveInitialDelay?: number | undefined;
+    joinDuplicateHeaders?: boolean | undefined;
+    uniqueHeaders?: Array<string | string[]> | undefined;
+    rejectNonStandardBodyWrites?: boolean | undefined;
+    requireHostHeader?: boolean | undefined;
+  }
+
+  export type RequestListener = (request: IncomingMessage, response: ServerResponse) => void;
+
+  export interface InformationEvent {
+    statusCode: number;
+    statusMessage: string;
+    httpVersion: string;
+    httpVersionMajor: number;
+    httpVersionMinor: number;
+    headers: IncomingHttpHeaders;
+    rawHeaders: string[];
+  }
+
+  // Event maps.
+
+  export interface ServerEventMap {
+    close: [];
+    connection: [socket: Socket];
+    error: [err: Error];
+    listening: [];
+    request: [request: IncomingMessage, response: ServerResponse];
+    checkContinue: [request: IncomingMessage, response: ServerResponse];
+    checkExpectation: [request: IncomingMessage, response: ServerResponse];
+    clientError: [err: Error, socket: Duplex];
+    connect: [request: IncomingMessage, socket: Duplex, head: Buffer];
+    upgrade: [request: IncomingMessage, socket: Duplex, head: Buffer];
+    dropRequest: [request: IncomingMessage, socket: Duplex];
+  }
+
+  export interface IncomingMessageEventMap extends ReadableEventMap {
+    aborted: [];
+  }
+
+  export interface ClientRequestEventMap extends WritableEventMap {
+    abort: [];
+    connect: [response: IncomingMessage, socket: Socket, head: Buffer];
+    continue: [];
+    information: [info: InformationEvent];
+    response: [response: IncomingMessage];
+    socket: [socket: Socket];
+    timeout: [];
+    upgrade: [response: IncomingMessage, socket: Socket, head: Buffer];
+  }
+
+  // Classes.
+
+  export class Agent extends EventEmitter {
+    constructor(options?: AgentOptions);
+    maxFreeSockets: number;
+    maxSockets: number;
+    maxTotalSockets: number;
+    readonly freeSockets: NodeJS.ReadOnlyDict<Socket[]>;
+    readonly sockets: NodeJS.ReadOnlyDict<Socket[]>;
+    readonly requests: NodeJS.ReadOnlyDict<IncomingMessage[]>;
+    /** The key under which sockets for `options` are pooled. */
+    getName(options?: ClientRequestArgs): string;
+    destroy(): void;
+  }
+
+  export class IncomingMessage extends Readable {
+    constructor(socket: Socket);
+    /** @deprecated Listen for "close" and check `complete` instead. */
+    aborted: boolean;
+    httpVersion: string;
+    httpVersionMajor: number;
+    httpVersionMinor: number;
+    /** Whether the whole message was received. */
+    complete: boolean;
+    /** @deprecated Use `socket`. */
+    connection: Socket;
+    socket: Socket;
+    headers: IncomingHttpHeaders;
+    headersDistinct: NodeJS.Dict<string[]>;
+    rawHeaders: string[];
+    trailers: NodeJS.Dict<string>;
+    trailersDistinct: NodeJS.Dict<string[]>;
+    rawTrailers: string[];
+    /** Request only. */
+    method?: string | undefined;
+    /** Request only: the request target, such as "/path?query". */
+    url?: string | undefined;
+    /** Response only. */
+    statusCode?: number | undefined;
+    /** Response only. */
+    statusMessage?: string | undefined;
+    setTimeout(msecs: number, callback?: () => void): this;
+
+    addListener<K extends keyof IncomingMessageEventMap>(event: K, listener: (...args: IncomingMessageEventMap[K]) => void): this;
+    addListener(event: string | symbol, listener: (...args: any[]) => void): this;
+    on<K extends keyof IncomingMessageEventMap>(event: K, listener: (...args: IncomingMessageEventMap[K]) => void): this;
+    on(event: string | symbol, listener: (...args: any[]) => void): this;
+    once<K extends keyof IncomingMessageEventMap>(event: K, listener: (...args: IncomingMessageEventMap[K]) => void): this;
+    once(event: string | symbol, listener: (...args: any[]) => void): this;
+  }
+
+  export class OutgoingMessage<Request extends IncomingMessage = IncomingMessage> extends Writable {
+    constructor();
+    readonly req: Request;
+    chunkedEncoding: boolean;
+    shouldKeepAlive: boolean;
+    useChunkedEncodingByDefault: boolean;
+    sendDate: boolean;
+    /** @deprecated Use `writableEnded`. */
+    finished: boolean;
+    readonly headersSent: boolean;
+    /** @deprecated Use `socket`. */
+    readonly connection: Socket | null;
+    readonly socket: Socket | null;
+    setTimeout(msecs: number, callback?: () => void): this;
+    setHeader(name: string, value: number | string | readonly string[]): this;
+    setHeaders(headers: HeadersLike | Map<string, number | string | readonly string[]>): this;
+    appendHeader(name: string, value: string | readonly string[]): this;
+    getHeader(name: string): number | string | string[] | undefined;
+    getHeaders(): OutgoingHttpHeaders;
+    getHeaderNames(): string[];
+    hasHeader(name: string): boolean;
+    removeHeader(name: string): void;
+    addTrailers(headers: OutgoingHttpHeaders | ReadonlyArray<[string, string]>): void;
+    flushHeaders(): void;
+  }
+
+  export class ServerResponse<Request extends IncomingMessage = IncomingMessage> extends OutgoingMessage<Request> {
+    constructor(req: Request);
+    statusCode: number;
+    statusMessage: string;
+    /** Check that the body length matches Content-Length. */
+    strictContentLength: boolean;
+    assignSocket(socket: Socket): void;
+    detachSocket(socket: Socket): void;
+    writeContinue(callback?: () => void): void;
+    writeEarlyHints(hints: Record<string, string | string[]>, callback?: () => void): void;
+    writeHead(
+      statusCode: number,
+      statusMessage?: string,
+      headers?: OutgoingHttpHeaders | OutgoingHttpHeader[],
+    ): this;
+    writeHead(statusCode: number, headers?: OutgoingHttpHeaders | OutgoingHttpHeader[]): this;
+    writeProcessing(): void;
+  }
+
+  export class ClientRequest extends OutgoingMessage {
+    constructor(url: string | URL | ClientRequestArgs, callback?: (response: IncomingMessage) => void);
+    /** @deprecated Check `destroyed`. */
+    aborted: boolean;
+    host: string;
+    protocol: string;
+    /** Whether the request went over a reused keep-alive socket. */
+    reusedSocket: boolean;
+    maxHeadersCount: number;
+    method: string;
+    path: string;
+    /** @deprecated Use `destroy()`. */
+    abort(): void;
+    onSocket(socket: Socket): void;
+    setTimeout(timeout: number, callback?: () => void): this;
+    setNoDelay(noDelay?: boolean): void;
+    setSocketKeepAlive(enable?: boolean, initialDelay?: number): void;
+    getRawHeaderNames(): string[];
+
+    addListener<K extends keyof ClientRequestEventMap>(event: K, listener: (...args: ClientRequestEventMap[K]) => void): this;
+    addListener(event: string | symbol, listener: (...args: any[]) => void): this;
+    on<K extends keyof ClientRequestEventMap>(event: K, listener: (...args: ClientRequestEventMap[K]) => void): this;
+    on(event: string | symbol, listener: (...args: any[]) => void): this;
+    once<K extends keyof ClientRequestEventMap>(event: K, listener: (...args: ClientRequestEventMap[K]) => void): this;
+    once(event: string | symbol, listener: (...args: any[]) => void): this;
+  }
+
+  export class Server extends EventEmitter {
+    constructor(requestListener?: RequestListener);
+    constructor(options: ServerOptions, requestListener?: RequestListener);
+
+    listening: boolean;
+    maxConnections: number;
+    maxHeadersCount: number | null;
+    maxRequestsPerSocket: number | null;
+    timeout: number;
+    headersTimeout: number;
+    keepAliveTimeout: number;
+    requestTimeout: number;
+
+    listen(port?: number, hostname?: string, backlog?: number, listeningListener?: () => void): this;
+    listen(port?: number, hostname?: string, listeningListener?: () => void): this;
+    listen(port?: number, backlog?: number, listeningListener?: () => void): this;
+    listen(port?: number, listeningListener?: () => void): this;
+    listen(path: string, backlog?: number, listeningListener?: () => void): this;
+    listen(path: string, listeningListener?: () => void): this;
+    listen(options: ListenOptions, listeningListener?: () => void): this;
+    close(callback?: (err?: Error) => void): this;
+    closeAllConnections(): void;
+    closeIdleConnections(): void;
+    address(): AddressInfo | string | null;
+    getConnections(callback: (error: Error | null, count: number) => void): this;
+    setTimeout(msecs?: number, callback?: (socket: Socket) => void): this;
+    setTimeout(callback: (socket: Socket) => void): this;
+    ref(): this;
+    unref(): this;
+
+    /**
+     * Offscript: present when the host dispatches requests to this server
+     * directly. Takes a host Request and resolves to its Response, without a
+     * socket.
+     */
+    handleFetch?(request: unknown): Promise<unknown>;
+
+    addListener<K extends keyof ServerEventMap>(event: K, listener: (...args: ServerEventMap[K]) => void): this;
+    addListener(event: string | symbol, listener: (...args: any[]) => void): this;
+    on<K extends keyof ServerEventMap>(event: K, listener: (...args: ServerEventMap[K]) => void): this;
+    on(event: string | symbol, listener: (...args: any[]) => void): this;
+    once<K extends keyof ServerEventMap>(event: K, listener: (...args: ServerEventMap[K]) => void): this;
+    once(event: string | symbol, listener: (...args: any[]) => void): this;
+  }
+
+  // Functions and constants.
+
+  export const METHODS: string[];
+  export const STATUS_CODES: {
+    [errorCode: number]: string | undefined;
+    [errorCode: string]: string | undefined;
+  };
+  /** The largest accepted header block, in bytes. */
+  export const maxHeaderSize: number;
+  export let globalAgent: Agent;
+
+  export function createServer(requestListener?: RequestListener): Server;
+  export function createServer(options: ServerOptions, requestListener?: RequestListener): Server;
+
+  export function request(
+    options: RequestOptions | string | URL,
+    callback?: (response: IncomingMessage) => void,
+  ): ClientRequest;
+  export function request(
+    url: string | URL,
+    options: RequestOptions,
+    callback?: (response: IncomingMessage) => void,
+  ): ClientRequest;
+
+  /** Like `request`, with method GET, and ends the request. */
+  export function get(
+    options: RequestOptions | string | URL,
+    callback?: (response: IncomingMessage) => void,
+  ): ClientRequest;
+  export function get(
+    url: string | URL,
+    options: RequestOptions,
+    callback?: (response: IncomingMessage) => void,
+  ): ClientRequest;
+
+  /** Throws a TypeError with code ERR_INVALID_HTTP_TOKEN for an invalid name. */
+  export function validateHeaderName(name: string, label?: string): void;
+  /** Throws ERR_HTTP_INVALID_HEADER_VALUE or ERR_INVALID_CHAR for an invalid value. */
+  export function validateHeaderValue(name: string, value: unknown): void;
+
+  const http: Omit<typeof import("node:http"), "default">;
+  export default http;
+}
+
+declare module "http" {
+  export * from "node:http";
+  export { default } from "node:http";
+}
+
+// ---------------------------------------------------------------------------
+// node:https
+// ---------------------------------------------------------------------------
+
+declare module "node:https" {
+  import * as http from "node:http";
+  import { URL } from "node:url";
+
+  type PEM = string | Buffer;
+
+  /** TLS credentials and parameters, as tls.createSecureContext takes them. */
+  interface SecureContextOptions {
+    ca?: PEM | PEM[] | undefined;
+    cert?: PEM | PEM[] | undefined;
+    key?: PEM | Array<PEM | { pem: PEM; passphrase?: string | undefined }> | undefined;
+    pfx?: PEM | Array<PEM | { buf: PEM; passphrase?: string | undefined }> | undefined;
+    passphrase?: string | undefined;
+    ciphers?: string | undefined;
+    ecdhCurve?: string | undefined;
+    honorCipherOrder?: boolean | undefined;
+    minVersion?: "TLSv1.3" | "TLSv1.2" | "TLSv1.1" | "TLSv1" | undefined;
+    maxVersion?: "TLSv1.3" | "TLSv1.2" | "TLSv1.1" | "TLSv1" | undefined;
+    sessionIdContext?: string | undefined;
+    sigalgs?: string | undefined;
+  }
+
+  interface TlsServerOptions extends SecureContextOptions {
+    ALPNProtocols?: string[] | Uint8Array[] | Uint8Array | undefined;
+    handshakeTimeout?: number | undefined;
+    requestCert?: boolean | undefined;
+    rejectUnauthorized?: boolean | undefined;
+    sessionTimeout?: number | undefined;
+    ticketKeys?: Buffer | undefined;
+  }
+
+  interface TlsConnectOptions extends SecureContextOptions {
+    ALPNProtocols?: string[] | Uint8Array[] | Uint8Array | undefined;
+    checkServerIdentity?: ((hostname: string, cert: object) => Error | undefined) | undefined;
+    rejectUnauthorized?: boolean | undefined;
+    servername?: string | undefined;
+    session?: Buffer | undefined;
+  }
+
+  export type ServerOptions = http.ServerOptions & TlsServerOptions;
+
+  export type RequestOptions = http.RequestOptions & TlsConnectOptions;
+
+  export interface AgentOptions extends http.AgentOptions, TlsConnectOptions {
+    maxCachedSessions?: number | undefined;
+  }
+
+  export class Agent extends http.Agent {
+    constructor(options?: AgentOptions);
+    options: AgentOptions;
+  }
+
+  // As in Node.js, not an http.Server at run time, but it has every member of one.
+  export interface Server extends http.Server {}
+  export class Server {
+    constructor(requestListener?: http.RequestListener);
+    constructor(options: ServerOptions, requestListener?: http.RequestListener);
+  }
+
+  export let globalAgent: Agent;
+
+  export function createServer(requestListener?: http.RequestListener): Server;
+  export function createServer(options: ServerOptions, requestListener?: http.RequestListener): Server;
+
+  export function request(
+    options: RequestOptions | string | URL,
+    callback?: (response: http.IncomingMessage) => void,
+  ): http.ClientRequest;
+  export function request(
+    url: string | URL,
+    options: RequestOptions,
+    callback?: (response: http.IncomingMessage) => void,
+  ): http.ClientRequest;
+
+  export function get(
+    options: RequestOptions | string | URL,
+    callback?: (response: http.IncomingMessage) => void,
+  ): http.ClientRequest;
+  export function get(
+    url: string | URL,
+    options: RequestOptions,
+    callback?: (response: http.IncomingMessage) => void,
+  ): http.ClientRequest;
+
+  const https: Omit<typeof import("node:https"), "default">;
+  export default https;
+}
+
+declare module "https" {
+  export * from "node:https";
+  export { default } from "node:https";
 }

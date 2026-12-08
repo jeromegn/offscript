@@ -13,17 +13,15 @@
 // Output is bounded: without maxOutputLength the host stops at 64 MiB, and no
 // request exceeds 256 MiB. As in Node.js, streams ignore maxOutputLength and
 // have no total limit: the host bounds each push, and a decompressing stream
-// feeds it at most kDecodeSlice input bytes per push. Streams process
-// each write synchronously; the small Readable/Writable core below
-// (MiniTransform) stands in for stream.Transform: ZlibBase only uses the
-// Transform hooks (_transform, _flush, _destroy, push), so its base can become
-// Transform without other changes.
-import { StringDecoder } from 'node:string_decoder';
+// feeds it at most kDecodeSlice input bytes per push. The streams are
+// stream.Transform instances (autoDestroy, as in Node.js) that process each
+// write synchronously; flush() queues a zero-length write carrying its flag,
+// so it runs after earlier writes.
+import { Transform, finished } from 'node:stream';
 
 const core = __es.node_core;
 const Buffer = core.Buffer;
 const FastBuffer = core.FastBuffer;
-const EventEmitter = core.EventEmitter;
 const { makeNodeError, ERR_INVALID_ARG_TYPE, ERR_OUT_OF_RANGE } = core.errors;
 const { validateFunction } = core.validators;
 const nextTick = core.process.nextTick;
@@ -366,364 +364,31 @@ function zlibBuffer(kind, buffer, opts, callback) {
   });
 }
 
-// ---------------------------------------------------------------------------
-// MiniTransform: the subset of stream.Transform the zlib streams need.
-
-const kMini = Symbol('kMiniTransformState');
 const kNoHandle = Symbol('kNoHandle');
-
-function MiniTransform(opts) {
-  EventEmitter.call(this, opts);
-  const hwm = opts && NumberIsFinite(opts.highWaterMark) ? opts.highWaterMark : 65536;
-  this[kMini] = {
-    queue: [], head: 0, length: 0, hwm,
-    flowing: null, scheduled: false, readRequested: false,
-    ended: false, endEmitted: false,
-    ending: false, finishEmitted: false,
-    destroyed: false, closeEmitted: false, errored: null,
-    needDrain: false, decoder: null, waiter: null, pipes: null,
-  };
+// Zero-length writes carrying a flush flag (ZlibBase#flush), in write order.
+const kFlushFlag = Symbol('kFlushFlag');
+const kFlushBuffers = [];
+const kEmptyBuffer = Buffer.alloc(0);
+// Flush flags from least to most flushing (zlib and Brotli share the order).
+const flushiness = [];
+{
+  const order = [Z_NO_FLUSH, Z_BLOCK, constants.Z_PARTIAL_FLUSH, constants.Z_SYNC_FLUSH, Z_FULL_FLUSH, Z_FINISH];
+  for (let i = 0; i < order.length; i++) flushiness[order[i]] = i;
 }
-Object.setPrototypeOf(MiniTransform.prototype, EventEmitter.prototype);
-Object.setPrototypeOf(MiniTransform, EventEmitter);
-
-function scheduleFlow(stream) {
-  const s = stream[kMini];
-  if (s.scheduled) return;
-  s.scheduled = true;
-  nextTick(flow, stream);
+function maxFlush(a, b) {
+  return flushiness[a] > flushiness[b] ? a : b;
 }
-
-function shiftChunk(s) {
-  if (s.head === s.queue.length) return null;
-  const chunk = s.queue[s.head];
-  s.queue[s.head++] = undefined;
-  if (s.head === s.queue.length) {
-    s.queue = [];
-    s.head = 0;
-  } else if (s.head >= 1024 && s.head * 2 >= s.queue.length) {
-    s.queue.splice(0, s.head);
-    s.head = 0;
-  }
-  s.length -= chunk.length;
-  return chunk;
+for (let flag = 0; flag <= 5; flag++) {
+  kFlushBuffers[flag] = Buffer.alloc(0);
+  kFlushBuffers[flag][kFlushFlag] = flag;
 }
-
-function decodeChunk(s, chunk) {
-  return s.decoder === null ? chunk : s.decoder.write(chunk);
-}
-
-function flow(stream) {
-  const s = stream[kMini];
-  s.scheduled = false;
-  if (s.destroyed) return;
-  while (s.flowing === true && s.head < s.queue.length && !s.destroyed) {
-    const value = decodeChunk(s, shiftChunk(s));
-    if (s.decoder === null || value.length > 0) stream.emit('data', value);
-  }
-  if (s.needDrain && s.length < s.hwm) {
-    s.needDrain = false;
-    stream.emit('drain');
-  }
-  if (s.waiter !== null) {
-    const waiter = s.waiter;
-    s.waiter = null;
-    waiter();
-  }
-  if (s.ended && !s.endEmitted && s.head === s.queue.length && s.finishEmitted &&
-      (s.flowing === true || s.readRequested) && !s.destroyed) {
-    s.endEmitted = true;
-    if (s.decoder !== null) {
-      const tail = s.decoder.end();
-      if (tail.length > 0 && s.flowing === true) stream.emit('data', tail);
-    }
-    stream.emit('end');
-    maybeClose(stream);
-  }
-}
-
-function maybeClose(stream) {
-  const s = stream[kMini];
-  // autoDestroy: both sides done.
-  if (s.endEmitted && s.finishEmitted && !s.destroyed) stream.destroy();
-}
-
-MiniTransform.prototype.on = function on(type, listener) {
-  const result = EventEmitter.prototype.on.call(this, type, listener);
-  if (type === 'data' && this[kMini].flowing !== false) this.resume();
-  return result;
-};
-MiniTransform.prototype.addListener = MiniTransform.prototype.on;
-
-MiniTransform.prototype.push = function push(chunk) {
-  const s = this[kMini];
-  if (s.destroyed) return false;
-  if (chunk === null) {
-    s.ended = true;
-  } else if (chunk.length > 0) {
-    s.queue.push(chunk);
-    s.length += chunk.length;
-  }
-  scheduleFlow(this);
-  return s.length < s.hwm;
-};
-
-MiniTransform.prototype.read = function read() {
-  const s = this[kMini];
-  s.readRequested = true;
-  const chunk = shiftChunk(s);
-  if (chunk === null) {
-    if (s.ended) scheduleFlow(this);
-    return null;
-  }
-  if (s.needDrain || s.ended) scheduleFlow(this);
-  return decodeChunk(s, chunk);
-};
-
-MiniTransform.prototype.pause = function pause() {
-  const s = this[kMini];
-  if (s.flowing !== false) {
-    s.flowing = false;
-    this.emit('pause');
-  }
-  return this;
-};
-
-MiniTransform.prototype.resume = function resume() {
-  const s = this[kMini];
-  if (s.flowing !== true) {
-    s.flowing = true;
-    this.emit('resume');
-    scheduleFlow(this);
-  }
-  return this;
-};
-
-MiniTransform.prototype.isPaused = function isPaused() {
-  return this[kMini].flowing === false;
-};
-
-MiniTransform.prototype.setEncoding = function setEncoding(encoding) {
-  this[kMini].decoder = new StringDecoder(encoding);
-  return this;
-};
-
-MiniTransform.prototype.cork = function cork() {};
-MiniTransform.prototype.uncork = function uncork() {};
-
-function writeError(stream, error, cb) {
-  if (typeof cb === 'function') nextTick(cb, error);
-  stream.destroy(error);
-  return false;
-}
-
-MiniTransform.prototype.write = function write(chunk, encoding, cb) {
-  const s = this[kMini];
-  if (typeof encoding === 'function') {
-    cb = encoding;
-    encoding = null;
-  }
-  if (chunk === null) {
-    throw makeNodeError(TypeError, 'ERR_STREAM_NULL_VALUES', 'May not write null values to stream');
-  }
-  if (typeof chunk === 'string') {
-    chunk = Buffer.from(chunk, encoding || 'utf8');
-  } else if (!isView(chunk) || getTypedArrayTag.call(chunk) !== 'Uint8Array') {
-    throw ERR_INVALID_ARG_TYPE('chunk', ['string', 'Buffer', 'TypedArray', 'DataView'], chunk);
-  }
-  if (s.ending) {
-    return writeError(this, makeNodeError(Error, 'ERR_STREAM_WRITE_AFTER_END', 'write after end'), cb);
-  }
-  if (s.destroyed) {
-    return writeError(this, makeNodeError(Error, 'ERR_STREAM_DESTROYED',
-      'Cannot call write after a stream was destroyed'), cb);
-  }
-  let failure = null;
-  this._transform(chunk, encoding, (error, data) => {
-    if (error) failure = error;
-    else if (data !== undefined && data !== null) this.push(data);
-  });
-  if (failure !== null) return writeError(this, failure, cb);
-  if (typeof cb === 'function') nextTick(cb, null);
-  if (s.length >= s.hwm) {
-    s.needDrain = true;
-    return false;
-  }
-  return true;
-};
-
-MiniTransform.prototype.end = function end(chunk, encoding, cb) {
-  const s = this[kMini];
-  if (typeof chunk === 'function') {
-    cb = chunk;
-    chunk = null;
-    encoding = null;
-  } else if (typeof encoding === 'function') {
-    cb = encoding;
-    encoding = null;
-  }
-  if (chunk !== null && chunk !== undefined) this.write(chunk, encoding);
-  if (typeof cb === 'function') {
-    if (s.finishEmitted) nextTick(cb, null);
-    else if (s.errored !== null || s.destroyed) nextTick(cb, s.errored);
-    else this.once('finish', () => cb(null));
-  }
-  if (s.ending || s.destroyed) return this;
-  s.ending = true;
-  let failure = null;
-  this._flush((error, data) => {
-    if (error) failure = error;
-    else if (data !== undefined && data !== null) this.push(data);
-  });
-  if (failure !== null) {
-    this.destroy(failure);
-    return this;
-  }
-  this.push(null);
-  nextTick(emitFinish, this);
-  return this;
-};
-
-function emitFinish(stream) {
-  const s = stream[kMini];
-  if (s.destroyed) return;
-  s.finishEmitted = true;
-  stream.emit('prefinish');
-  stream.emit('finish');
-  scheduleFlow(stream);
-}
-
-MiniTransform.prototype.destroy = function destroy(error, cb) {
-  const s = this[kMini];
-  if (s.destroyed) {
-    if (typeof cb === 'function') nextTick(cb, s.errored);
-    return this;
-  }
-  s.destroyed = true;
-  this._destroy(error || null, (failure) => {
-    if (failure) s.errored = failure;
-    nextTick(emitClose, this, failure || null, cb);
-  });
-  return this;
-};
-
-function emitClose(stream, error, cb) {
-  const s = stream[kMini];
-  if (error) stream.emit('error', error);
-  s.closeEmitted = true;
-  stream.emit('close');
-  if (typeof cb === 'function') cb(error);
-  if (s.waiter !== null) {
-    const waiter = s.waiter;
-    s.waiter = null;
-    waiter();
-  }
-}
-
-MiniTransform.prototype._destroy = function _destroy(error, cb) {
-  cb(error);
-};
-
-MiniTransform.prototype.pipe = function pipe(dest, options) {
-  const src = this;
-  const s = this[kMini];
-  function ondata(chunk) {
-    if (dest.write(chunk) === false) src.pause();
-  }
-  function ondrain() {
-    src.resume();
-  }
-  function onend() {
-    dest.end();
-  }
-  const entry = { dest, ondata, ondrain, onend: null };
-  src.on('data', ondata);
-  dest.on('drain', ondrain);
-  if (!options || options.end !== false) {
-    entry.onend = onend;
-    src.once('end', onend);
-  }
-  (s.pipes || (s.pipes = [])).push(entry);
-  if (typeof dest.emit === 'function') dest.emit('pipe', src);
-  src.resume();
-  return dest;
-};
-
-MiniTransform.prototype.unpipe = function unpipe(dest) {
-  const s = this[kMini];
-  if (s.pipes === null) return this;
-  const keep = [];
-  for (const entry of s.pipes) {
-    if (dest === undefined || entry.dest === dest) {
-      this.removeListener('data', entry.ondata);
-      entry.dest.removeListener('drain', entry.ondrain);
-      if (entry.onend !== null) this.removeListener('end', entry.onend);
-      if (typeof entry.dest.emit === 'function') entry.dest.emit('unpipe', this);
-    } else {
-      keep.push(entry);
-    }
-  }
-  s.pipes = keep.length > 0 ? keep : null;
-  if (s.pipes === null) this.pause();
-  return this;
-};
-
-MiniTransform.prototype[Symbol.asyncIterator] = function asyncIterator() {
-  const stream = this;
-  const s = this[kMini];
-  s.readRequested = true;
-  let error = null;
-  stream.on('error', (e) => { error = e; });
-  return {
-    next() {
-      return new Promise((resolve, reject) => {
-        const attempt = () => {
-          const value = stream.read();
-          if (value !== null) return resolve({ value, done: false });
-          const failure = error || s.errored;
-          if (failure) return reject(failure);
-          if (s.endEmitted || s.destroyed || (s.ended && s.head === s.queue.length && s.finishEmitted)) {
-            return resolve({ value: undefined, done: true });
-          }
-          s.waiter = attempt;
-        };
-        attempt();
-      });
-    },
-    return() {
-      stream.destroy();
-      return Promise.resolve({ value: undefined, done: true });
-    },
-    [Symbol.asyncIterator]() { return this; },
-  };
-};
-
-function streamGetter(name, get) {
-  ObjectDefineProperty(MiniTransform.prototype, name, { get, enumerable: false, configurable: true });
-}
-streamGetter('readable', function () { const s = this[kMini]; return !s.destroyed && !s.endEmitted; });
-streamGetter('writable', function () { const s = this[kMini]; return !s.destroyed && !s.ending; });
-streamGetter('destroyed', function () { return this[kMini].destroyed; });
-streamGetter('closed', function () { return this[kMini].closeEmitted; });
-streamGetter('errored', function () { return this[kMini].errored; });
-streamGetter('writableEnded', function () { return this[kMini].ending; });
-streamGetter('writableFinished', function () { return this[kMini].finishEmitted; });
-streamGetter('writableNeedDrain', function () { return this[kMini].needDrain; });
-streamGetter('writableLength', function () { return 0; });
-streamGetter('writableHighWaterMark', function () { return this[kMini].hwm; });
-streamGetter('writableObjectMode', function () { return false; });
-streamGetter('readableEnded', function () { return this[kMini].endEmitted; });
-streamGetter('readableFlowing', function () { return this[kMini].flowing; });
-streamGetter('readableLength', function () { return this[kMini].length; });
-streamGetter('readableHighWaterMark', function () { return this[kMini].hwm; });
-streamGetter('readableObjectMode', function () { return false; });
 
 // ---------------------------------------------------------------------------
 // Zlib streams.
 
 function ZlibBase(opts, kind, noHandle) {
   const cfg = parseOptions(kind, opts);
-  MiniTransform.call(this, opts);
+  Reflect.apply(Transform, this, [{ autoDestroy: true, ...opts }]);
   this._cfg = cfg;
   this.bytesWritten = 0;
   this._chunkSize = cfg.chunkSize;
@@ -737,8 +402,8 @@ function ZlibBase(opts, kind, noHandle) {
     kind === K_BROTLI_DECODE;
   this._handle = noHandle === kNoHandle ? null : createHandle(cfg);
 }
-Object.setPrototypeOf(ZlibBase.prototype, MiniTransform.prototype);
-Object.setPrototypeOf(ZlibBase, MiniTransform);
+Object.setPrototypeOf(ZlibBase.prototype, Transform.prototype);
+Object.setPrototypeOf(ZlibBase, Transform);
 
 // Streams ignore maxOutputLength (Node.js applies it to the convenience
 // methods only); 0 lets the host bound each push by its default.
@@ -812,28 +477,31 @@ function pushOutput(self, output) {
 }
 
 ZlibBase.prototype._transform = function _transform(chunk, encoding, cb) {
-  let output;
-  try {
-    output = processChunk(this, chunk, this._defaultFlushFlag);
-  } catch (error) {
-    cb(error);
-    return;
+  let flushFlag = this._defaultFlushFlag;
+  // A flush() request: a zero-length chunk carrying its flag.
+  if (typeof chunk[kFlushFlag] === 'number') flushFlag = chunk[kFlushFlag];
+  // The last chunk also applies the finish flag.
+  if (this.writableEnded && this.writableLength === chunk.byteLength) {
+    flushFlag = maxFlush(flushFlag, this._finishFlushFlag);
   }
-  pushOutput(this, output);
-  cb();
-};
-
-ZlibBase.prototype._flush = function _flush(cb) {
   let output = null;
   if (this._handle !== null) {
     try {
-      output = processChunk(this, null, this._finishFlushFlag);
+      output = processChunk(this, chunk.byteLength === 0 ? null : chunk, flushFlag);
     } catch (error) {
       cb(error);
       return;
     }
   }
   pushOutput(this, output);
+  cb();
+};
+
+ZlibBase.prototype._flush = function _flush(cb) {
+  this._transform(kEmptyBuffer, '', cb);
+};
+
+ZlibBase.prototype._final = function _final(cb) {
   cb();
 };
 
@@ -863,24 +531,13 @@ ZlibBase.prototype.flush = function flush(kind, callback) {
     if (typeof callback === 'function') nextTick(callback);
   } else if (this.writableEnded) {
     if (typeof callback === 'function') this.once('end', callback);
-  } else if (this.destroyed) {
-    if (typeof callback === 'function') nextTick(callback);
   } else {
-    try {
-      pushOutput(this, processChunk(this, null, kind));
-    } catch (error) {
-      this.destroy(error);
-      return;
-    }
-    if (typeof callback === 'function') nextTick(callback);
+    this.write(kFlushBuffers[kind] || kFlushBuffers[this._defaultFullFlushFlag], '', callback);
   }
 };
 
 ZlibBase.prototype.close = function close(callback) {
-  if (typeof callback === 'function') {
-    if (this.closed) nextTick(callback);
-    else this.once('close', callback);
-  }
+  if (typeof callback === 'function') finished(this, callback);
   this.destroy();
 };
 

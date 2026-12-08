@@ -1,0 +1,52 @@
+identity true true true true function function function 16384 16384
+methods 35 ["ACL","BIND","CHECKOUT","CONNECT","COPY","DELETE","GET","HEAD","LINK","LOCK","M-SEARCH","MERGE","MKACTIVITY","MKCALENDAR","MKCOL","MOVE","NOTIFY","OPTIONS","PATCH","POST","PROPFIND","PROPPATCH","PURGE","PUT","QUERY","REBIND","REPORT","SEARCH","SOURCE","SUBSCRIBE","TRACE","UNBIND","UNLINK","UNLOCK","UNSUBSCRIBE"]
+status codes 63 {"100":"Continue","101":"Switching Protocols","102":"Processing","103":"Early Hints","200":"OK","201":"Created","202":"Accepted","203":"Non-Authoritative Information","204":"No Content","205":"Reset Content","206":"Partial Content","207":"Multi-Status","208":"Already Reported","226":"IM Used","300":"Multiple Choices","301":"Moved Permanently","302":"Found","303":"See Other","304":"Not Modified","305":"Use Proxy","307":"Temporary Redirect","308":"Permanent Redirect","400":"Bad Request","401":"Unauthorized","402":"Payment Required","403":"Forbidden","404":"Not Found","405":"Method Not Allowed","406":"Not Acceptable","407":"Proxy Authentication Required","408":"Request Timeout","409":"Conflict","410":"Gone","411":"Length Required","412":"Precondition Failed","413":"Payload Too Large","414":"URI Too Long","415":"Unsupported Media Type","416":"Range Not Satisfiable","417":"Expectation Failed","418":"I'm a Teapot","421":"Misdirected Request","422":"Unprocessable Entity","423":"Locked","424":"Failed Dependency","425":"Too Early","426":"Upgrade Required","428":"Precondition Required","429":"Too Many Requests","431":"Request Header Fields Too Large","451":"Unavailable For Legal Reasons","500":"Internal Server Error","501":"Not Implemented","502":"Bad Gateway","503":"Service Unavailable","504":"Gateway Timeout","505":"HTTP Version Not Supported","506":"Variant Also Negotiates","507":"Insufficient Storage","508":"Loop Detected","509":"Bandwidth Limit Exceeded","510":"Not Extended","511":"Network Authentication Required"}
+validateHeaderName "content-type" no throw
+validateHeaderName "X-Custom_1" no throw
+validateHeaderName "!#$%&'*+-.^_`|~" no throw
+validateHeaderName "" ["TypeError","ERR_INVALID_HTTP_TOKEN","Header name must be a valid HTTP token [\"\"]"]
+validateHeaderName "bad name" ["TypeError","ERR_INVALID_HTTP_TOKEN","Header name must be a valid HTTP token [\"bad name\"]"]
+validateHeaderName "a:b" ["TypeError","ERR_INVALID_HTTP_TOKEN","Header name must be a valid HTTP token [\"a:b\"]"]
+validateHeaderName "ü" ["TypeError","ERR_INVALID_HTTP_TOKEN","Header name must be a valid HTTP token [\"ü\"]"]
+validateHeaderName "tab\t" ["TypeError","ERR_INVALID_HTTP_TOKEN","Header name must be a valid HTTP token [\"tab\t\"]"]
+validateHeaderName label ["TypeError","ERR_INVALID_HTTP_TOKEN","Trailer name must be a valid HTTP token [\"x y\"]"]
+validateHeaderValue "text/plain" no throw
+validateHeaderValue "tab\tok" no throw
+validateHeaderValue "latin1 é" no throw
+validateHeaderValue "line\nbreak" ["TypeError","ERR_INVALID_CHAR","Invalid character in header content [\"x-test\"]"]
+validateHeaderValue "nul\u0000" ["TypeError","ERR_INVALID_CHAR","Invalid character in header content [\"x-test\"]"]
+validateHeaderValue 42 no throw
+validateHeaderValue ["a","b"] no throw
+validateHeaderValue undefined ["TypeError","ERR_HTTP_INVALID_HEADER_VALUE","Invalid value \"undefined\" for header \"x-test\""]
+validateHeaderName number ["TypeError","ERR_INVALID_HTTP_TOKEN","Header name must be a valid HTTP token [\"5\"]"]
+agent defaults 80 http: false 1000 null 256 null lifo 0 [] [] []
+agent options true 4 1000 fifo null true
+getName localhost:: example.com:8080:10.0.0.1 h:::6
+globalAgent true 80 http: true true lifo 5000
+agent errors ["TypeError","ERR_INVALID_ARG_VALUE","The argument 'scheduling' must be one of: 'fifo', 'lifo'. Received 'random'"] no throw
+https agent true 443 https: 100
+https getName secure.test:443::::::::false:other.test::::::::::::
+https globalAgent true 443 https: true true
+https exports ["Agent","Server","createServer","get","globalAgent","request"]
+incoming true null null  null null false false {} [] {} [] {} {}
+incoming headers setter {"x-set":"1"}
+response true 200  false true false false true false
+setHeader chain true
+getHeader text/plain ["a","b","c"] 7 
+getHeaderNames ["content-type","x-multi","x-num","set-cookie"] ["Content-Type","X-Multi","x-num","Set-Cookie"]
+getHeaders null {"content-type":"text/plain","x-multi":["a","b","c"],"x-num":7,"set-cookie":["a=1","b=2","c=3"]}
+hasHeader true false
+removeHeader false 3
+setHeader errors ["TypeError","ERR_INVALID_HTTP_TOKEN","Header name must be a valid HTTP token [\"bad header\"]"] ["TypeError","ERR_HTTP_INVALID_HEADER_VALUE","Invalid value \"undefined\" for header \"x-a\""] ["TypeError","ERR_INVALID_CHAR","Invalid character in header content [\"x-a\"]"] ["TypeError","ERR_INVALID_ARG_TYPE","The \"name\" argument must be of type string. Received type number (1)"] ["TypeError","ERR_INVALID_ARG_TYPE","The \"name\" argument must be of type string. Received type number (2)"]
+writeHead status ["RangeError","ERR_HTTP_INVALID_STATUS_CODE","Invalid status code: 99"] ["RangeError","ERR_HTTP_INVALID_STATUS_CODE","Invalid status code: 1000"]
+statusCode 404 Not Found
+setHeaders {"x-one":"1","x-two":"2","x-three":"3"}
+setHeaders error ["TypeError","ERR_INVALID_ARG_TYPE","The \"headers\" argument must be an instance of Headers or Map. Received type string ('nope')"]
+server true false function function 0 5000 60000 300000 null 0
+https server true false
+ClientRequest function true
+bad method ["TypeError","ERR_INVALID_HTTP_TOKEN","Method must be a valid HTTP token [\"BAD METHOD\"]"]
+bad protocol ["TypeError","ERR_INVALID_PROTOCOL","Protocol \"ftp:\" not supported. Expected \"http:\""]
+https on http ["TypeError","ERR_INVALID_PROTOCOL","Protocol \"https:\" not supported. Expected \"http:\""]
+bad path ["TypeError","ERR_UNESCAPED_CHARACTERS","Request path contains unescaped characters"]
+done

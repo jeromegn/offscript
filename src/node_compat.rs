@@ -79,6 +79,12 @@ const BUILTINS: &[(&str, &str, &str)] = &[
     ("util/types", "node:util/types", include_str!("node_compat/mod_util_types.js")),
     ("async_hooks", "node:async_hooks", include_str!("node_compat/mod_async_hooks.js")),
     ("diagnostics_channel", "node:diagnostics_channel", include_str!("node_compat/mod_diagnostics_channel.js")),
+    ("stream", "node:stream", include_str!("node_compat/mod_stream.js")),
+    ("stream/web", "node:stream/web", include_str!("node_compat/mod_stream_web.js")),
+    ("stream/promises", "node:stream/promises", include_str!("node_compat/mod_stream_promises.js")),
+    ("stream/consumers", "node:stream/consumers", include_str!("node_compat/mod_stream_consumers.js")),
+    ("http", "node:http", include_str!("node_compat/mod_http.js")),
+    ("https", "node:https", include_str!("node_compat/mod_https.js")),
 ];
 
 /// The canonical `node:` key and ES module source of a built-in module named

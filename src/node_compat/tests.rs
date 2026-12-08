@@ -1,4 +1,4 @@
-//! Milestones 1 and 2 of the opt-in Node.js layer (`JavascriptOptions::node_compat`).
+//! Milestones 1 to 3 of the opt-in Node.js layer (`JavascriptOptions::node_compat`).
 //!
 //! Every test that runs JavaScript shares the process's one compiled runtime
 //! per configuration (`units::testing::linked`): an empty classic unit is
@@ -211,6 +211,14 @@ golden_tests! {
     golden_util => "util",
     golden_async_hooks => "async_hooks",
     golden_diagnostics_channel => "diagnostics_channel",
+}
+
+// Milestone 3: streams (with zlib streams as Transforms) and the parts of
+// node:http/node:https that need no I/O. HTTP exchanges over the host's
+// fetch() are covered by the tests below.
+golden_tests! {
+    golden_stream => "stream",
+    golden_http => "http",
 }
 
 // ---------------------------------------------------------------------------
@@ -591,16 +599,23 @@ fn typescript_declarations_cover_the_surface() {
         "function promisify", "function inspect", "function parseArgs", "function isDeepStrictEqual",
         "function isProxy", "function isModuleNamespaceObject",
         "class AsyncLocalStorage", "class AsyncResource", "class Channel", "function tracingChannel",
+        "class Readable", "class Writable", "class Duplex", "class Transform", "class PassThrough",
+        "function pipeline", "function finished", "function addAbortSignal", "function compose",
+        "function arrayBuffer", "function blob", "function buffer", "function json", "function text",
+        "class IncomingMessage", "class ServerResponse", "class ClientRequest", "class Agent",
+        "function createServer", "function request", "function validateHeaderName", "handleFetch",
+        "const METHODS", "const STATUS_CODES",
     ] {
         assert!(dts.contains(declaration), "{declaration}");
     }
 }
 
-/// Every built-in module name, Milestone 1 then Milestone 2.
+/// Every built-in module name, Milestones 1, 2 and 3.
 const BUILTIN_NAMES: &[&str] = &[
     "buffer", "events", "path", "path/posix", "path/win32", "url", "querystring",
     "string_decoder", "assert", "assert/strict", "timers", "timers/promises", "process",
     "crypto", "zlib", "util", "util/types", "async_hooks", "diagnostics_channel",
+    "stream", "stream/web", "stream/promises", "stream/consumers", "http", "https",
 ];
 
 #[test]
@@ -611,7 +626,11 @@ fn resolves_prefixed_and_bare_builtins() {
         assert_eq!(super::resolve_builtin(key), Some((key, source)));
         assert!(super::is_source(source));
     }
-    for specifier in ["fs", "node:fs", "./path", "file:///path", "blobtree:x", "node:", "crypto/x", "node:util/"] {
+    assert_eq!(BUILTIN_NAMES.len(), 25);
+    for specifier in [
+        "fs", "node:fs", "./path", "file:///path", "blobtree:x", "node:", "crypto/x", "node:util/",
+        "net", "node:http2", "stream/", "node:stream/x",
+    ] {
         assert!(super::resolve_builtin(specifier).is_none(), "{specifier}");
     }
     assert!(super::is_source(super::PRELUDE_SOURCE));
@@ -768,4 +787,337 @@ fn key_object_from_crypto_key() {
           catch (error) { same('not a CryptoKey', error.code, 'ERR_INVALID_ARG_TYPE'); }
         }
     "#);
+}
+
+// ---------------------------------------------------------------------------
+// Milestone 3: node:http and node:https over the host's fetch().
+
+fn http_options() -> crate::JavascriptOptions {
+    crate::JavascriptOptions { node_compat: true, host_fetch: true, ..Default::default() }
+}
+
+/// How the host answers one fetch.
+enum Answer {
+    /// One buffered reply.
+    Complete(u16, &'static [(&'static str, &'static str)], &'static str),
+    /// A head, then each chunk on its own pull credit, then the end.
+    Stream(u16, &'static [(&'static str, &'static str)], &'static [&'static str]),
+    /// No answer: the request stays in flight.
+    Hold,
+}
+
+fn fetch_head(status: u16, headers: &[(&str, &str)]) -> crate::embedding::FetchHead {
+    crate::embedding::FetchHead {
+        kind: crate::embedding::FetchKind::Basic,
+        status,
+        status_text: String::new(),
+        url: None,
+        redirected: false,
+        headers: headers.iter().map(|&(n, v)| (n.to_owned(), v.to_owned())).collect(),
+    }
+}
+
+/// What the host saw of the exchanges `http_exchange` served.
+struct Exchange {
+    output: String,
+    requests: Vec<(crate::embedding::FetchId, crate::embedding::FetchRequest)>,
+    events: Vec<(crate::embedding::FetchId, crate::embedding::FetchEvent)>,
+}
+
+/// Run `main` (prefixed with the check helpers) as a worker would: answer
+/// each fetch it starts with `answer`, deliver streamed chunks as the guest
+/// grants pull credit, and run the microtask checkpoint between turns until
+/// the entry settles; panics unless it printed `PASS <label>`.
+#[track_caller]
+fn http_exchange(label: &str, main: &str, mut answer: impl FnMut(&crate::embedding::FetchRequest) -> Answer) -> Exchange {
+    use crate::embedding::{FetchEvent, FetchReply, deliver_fetch};
+    let main = format!("import './check.js';\n{main}\nfinish({label:?});");
+    let mut page = Page::new(http_options(), &[("main.js", main.as_str())], |host| {
+        // The probe's default upload limit (0) refuses request bodies.
+        host.fetch_probe = Some(crate::host_fetch::Probe { limit: 1 << 20, ..Default::default() })
+    });
+    let mut outcome = match page.import("./main.js") {
+        ModuleEntry::Evaluated => Some(Ok(())),
+        ModuleEntry::Threw(error) => Some(Err(error)),
+        ModuleEntry::Pending => None,
+    };
+    let drain = page.runtime.get_typed_func::<(), ()>(&mut page.store, "func/fs_promise_drain").unwrap();
+    let mut requests = Vec::new();
+    let mut events = Vec::new();
+    // Chunks still to send, per streaming fetch.
+    let mut streams: Vec<(crate::embedding::FetchId, std::collections::VecDeque<&'static str>)> = Vec::new();
+    let mut idle = 0;
+    while outcome.is_none() {
+        let probe = page.store.data_mut().fetch_probe.as_mut().unwrap();
+        let starts = std::mem::take(&mut probe.starts);
+        let new_events = std::mem::take(&mut probe.events);
+        let progressed = !starts.is_empty() || !new_events.is_empty();
+        for (_, id, request) in starts {
+            match answer(&request) {
+                Answer::Complete(status, headers, body) => {
+                    let reply = FetchReply::Complete(fetch_head(status, headers), Some(body.as_bytes()));
+                    assert!(deliver_fetch(&mut page.store, id, reply).unwrap());
+                }
+                Answer::Stream(status, headers, chunks) => {
+                    assert!(deliver_fetch(&mut page.store, id, FetchReply::Head(fetch_head(status, headers))).unwrap());
+                    streams.push((id, chunks.iter().copied().collect()));
+                }
+                Answer::Hold => {}
+            }
+            requests.push((id, request));
+        }
+        for &(_, id, event) in &new_events {
+            if let FetchEvent::Pull(credit) = event
+                && let Some(at) = streams.iter().position(|(stream, _)| *stream == id)
+            {
+                let chunk = streams[at].1.pop_front().unwrap();
+                assert!(chunk.len() <= credit);
+                assert!(deliver_fetch(&mut page.store, id, FetchReply::Chunk(chunk.as_bytes())).unwrap());
+                if streams[at].1.is_empty() {
+                    assert!(deliver_fetch(&mut page.store, id, FetchReply::End).unwrap());
+                    streams.remove(at);
+                }
+            }
+            events.push((id, event));
+        }
+        drain.call(&mut page.store, ()).unwrap_or_else(|error| panic!("{label}: {error:?}\noutput: {}", page.output()));
+        if let Some((_, result)) = crate::embedding::settled_module_entries(&mut page.store, page.runtime).unwrap().into_iter().next() {
+            outcome = Some(result);
+        }
+        idle = if progressed { 0 } else { idle + 1 };
+        assert!(idle < 3, "{label}: stalled\noutput: {}", page.output());
+    }
+    let output = page.output();
+    if let Some(Err(error)) = outcome {
+        panic!("{label}: {error}\noutput: {output}");
+    }
+    assert!(output.contains(&format!("PASS {label}\n")), "{label}: {output}");
+    // What happened during the last turn, or during import_module when the
+    // entry settled without waiting for the host.
+    let probe = page.store.data_mut().fetch_probe.as_mut().unwrap();
+    requests.extend(std::mem::take(&mut probe.starts).into_iter().map(|(_, id, request)| (id, request)));
+    events.extend(std::mem::take(&mut probe.events).into_iter().map(|(_, id, event)| (id, event)));
+    Exchange { output, requests, events }
+}
+
+fn header<'a>(request: &'a crate::embedding::FetchRequest, name: &str) -> Vec<&'a str> {
+    request
+        .headers
+        .chunks(2)
+        .filter(|pair| pair[0].eq_ignore_ascii_case(name))
+        .map(|pair| pair[1].as_str())
+        .collect()
+}
+
+/// http.request: a POST with a JSON body written in two parts, custom and
+/// repeated headers and Basic auth; a 302 reaches the caller unfollowed, with
+/// repeated headers joined and Set-Cookie lines kept apart; a streamed multi-chunk response is read through
+/// 'data'/'end' and through `for await`.
+#[test]
+fn http_request_post_redirect_and_streamed_response() {
+    let exchange = http_exchange("http client", r#"
+        import http from 'node:http';
+        const body = JSON.stringify({ hello: 'world', list: [1, 2, 3] });
+        const res1 = await new Promise((resolve, reject) => {
+          const req = http.request({
+            host: 'api.test', port: 8080, path: '/submit?x=1', method: 'post', auth: 'user:pa ss',
+            headers: { 'Content-Type': 'application/json', 'X-Custom': ['a', 'b'], 'Content-Length': Buffer.byteLength(body) },
+          }, resolve);
+          req.on('error', reject);
+          same('request', [req.method, req.path, req.host, req.port, req.protocol], ['POST', '/submit?x=1', 'api.test', 8080, 'http:']);
+          same('request headers', req.getHeaders(), {
+            'content-type': 'application/json', 'x-custom': ['a', 'b'], 'content-length': body.length,
+            host: 'api.test:8080', authorization: 'Basic ' + Buffer.from('user:pa ss').toString('base64'),
+          });
+          req.write(body.slice(0, 7));
+          req.end(body.slice(7));
+        });
+        same('302', [res1.statusCode, res1.statusMessage, res1.httpVersion, res1.headers.location], [302, 'Found', '1.1', '/elsewhere']);
+        // The host's fetch transport withholds Set-Cookie (docs/host-fetch.md);
+        // what reaches a response is parsed as Node.js does: one array entry
+        // and one raw pair per line.
+        same('set-cookie withheld', res1.headers['set-cookie'], undefined);
+        const parsed = new http.IncomingMessage(null);
+        parsed._setWebHeaders(new Headers([['set-cookie', 'a=1; Path=/'], ['Set-Cookie', 'b=2; Expires=Wed, 21 Oct 2026 07:28:00 GMT'], ['x-dup', 'one']]));
+        same('set-cookie', parsed.headers['set-cookie'], ['a=1; Path=/', 'b=2; Expires=Wed, 21 Oct 2026 07:28:00 GMT']);
+        same('raw set-cookie', parsed.rawHeaders, ['x-dup', 'one', 'set-cookie', 'a=1; Path=/', 'set-cookie', 'b=2; Expires=Wed, 21 Oct 2026 07:28:00 GMT']);
+        same('joined', res1.headers['x-dup'], 'one, two');
+        let moved = '';
+        for await (const chunk of res1) moved += chunk;
+        same('302 body', [moved, res1.complete], ['moved', true]);
+
+        const res2 = await new Promise((resolve, reject) => http.get('http://api.test:8080/stream', resolve).on('error', reject));
+        res2.setEncoding('utf8');
+        const parts = [];
+        res2.on('data', (chunk) => parts.push(chunk));
+        await new Promise((resolve) => res2.on('end', resolve));
+        same('data/end', [res2.statusCode, res2.headers['content-type'], parts.join('|'), res2.complete], [200, 'text/plain', 'one,|two,|three', true]);
+
+        const res3 = await new Promise((resolve) => http.get('http://api.test:8080/stream', resolve));
+        const chunks = [];
+        for await (const chunk of res3) chunks.push(Buffer.isBuffer(chunk) ? chunk.toString() : 'not a Buffer');
+        same('for await', chunks.join('|'), 'one,|two,|three');
+        await new Promise((resolve) => setImmediate(resolve));
+        same('closed', [res3.destroyed, res3.req.destroyed], [true, true]);
+    "#, |request| {
+        if request.url.ends_with("/stream") {
+            Answer::Stream(200, &[("content-type", "text/plain")], &["one,", "two,", "three"])
+        } else {
+            Answer::Complete(
+                302,
+                &[("location", "/elsewhere"), ("set-cookie", "a=1; Path=/"), ("set-cookie", "b=2; HttpOnly"), ("x-dup", "one"), ("x-dup", "two")],
+                "moved",
+            )
+        }
+    });
+    assert_eq!(exchange.requests.len(), 3, "the 302 is not followed: {}", exchange.output);
+    let (_, post) = &exchange.requests[0];
+    assert_eq!(post.url, "http://api.test:8080/submit?x=1");
+    assert_eq!(post.method, "POST");
+    assert_eq!(post.redirect, "manual");
+    assert_eq!(post.body.as_deref(), Some(br#"{"hello":"world","list":[1,2,3]}"#.as_slice()));
+    assert_eq!(header(post, "content-type"), ["application/json"]);
+    assert_eq!(header(post, "x-custom"), ["a, b"]);
+    assert_eq!(header(post, "authorization"), ["Basic dXNlcjpwYSBzcw=="]);
+    // Framing and Host belong to the host's transport.
+    assert!(header(post, "content-length").is_empty() && header(post, "host").is_empty(), "{:?}", post.headers);
+    for (_, get) in &exchange.requests[1..] {
+        assert_eq!((get.method.as_str(), get.url.as_str(), get.body.is_none()), ("GET", "http://api.test:8080/stream", true));
+    }
+}
+
+/// https.get uses the https: scheme, port 443 and https.globalAgent.
+#[test]
+fn https_get_defaults() {
+    let exchange = http_exchange("https", r#"
+        import https from 'node:https';
+        import http from 'node:http';
+        const { req, res } = await new Promise((resolve, reject) => {
+          const req = https.get('https://secure.test/path?q=1', (res) => resolve({ req, res }));
+          req.on('error', reject);
+        });
+        same('request', [req.protocol, req.port, req.host, req.path, req.agent === https.globalAgent], ['https:', 443, 'secure.test', '/path?q=1', true]);
+        same('socket', [req.socket.encrypted, req.socket.remotePort], [true, 443]);
+        same('host header', req.getHeader('host'), 'secure.test');
+        same('response', [res.statusCode, res.headers['x-tls']], [200, 'yes']);
+        same('body', await new Promise((resolve) => { let s = ''; res.on('data', (c) => { s += c; }); res.on('end', () => resolve(s)); }), 'secure');
+        const explicit = await new Promise((resolve) => https.get({ host: 'secure.test', port: 8443, path: '/p' }, resolve));
+        same('explicit port', [explicit.req.port, explicit.req.getHeader('host')], [8443, 'secure.test:8443']);
+        explicit.resume();
+        let error;
+        try { http.get('https://secure.test/'); } catch (e) { error = e.code; }
+        same('http rejects https:', error, 'ERR_INVALID_PROTOCOL');
+    "#, |_| Answer::Complete(200, &[("x-tls", "yes")], "secure"));
+    let urls: Vec<&str> = exchange.requests.iter().map(|(_, r)| r.url.as_str()).collect();
+    assert_eq!(urls, ["https://secure.test/path?q=1", "https://secure.test:8443/p"]);
+}
+
+/// An AbortSignal aborting an in-flight request destroys it with an
+/// AbortError and aborts the host's fetch; `timeout` emits 'timeout' while
+/// the host has not answered, and destroying the request then aborts it too.
+#[test]
+fn http_request_abort_signal_and_timeout() {
+    use crate::embedding::FetchEvent;
+    let exchange = http_exchange("abort", r#"
+        import http from 'node:http';
+        const controller = new AbortController();
+        const events = [];
+        const error = await new Promise((resolve) => {
+          const req = http.request('http://slow.test/abort', { signal: controller.signal });
+          req.on('response', () => events.push('response'));
+          req.on('error', resolve);
+          req.on('close', () => events.push('close'));
+          req.end();
+          setTimeout(() => controller.abort(), 5);
+        });
+        same('abort error', [error.name, error.code], ['AbortError', 'ABORT_ERR']);
+        await new Promise((resolve) => setImmediate(resolve));
+        same('abort events', events, ['close']);
+
+        const timed = [];
+        const req = http.get('http://slow.test/timeout', { timeout: 10 });
+        req.on('error', (e) => timed.push('error:' + e.code));
+        req.on('close', () => timed.push('close'));
+        await new Promise((resolve) => req.on('timeout', () => { timed.push('timeout'); resolve(); }));
+        same('timeout value', req.timeout, 10);
+        req.destroy();
+        await new Promise((resolve) => setImmediate(resolve));
+        same('timeout events', timed, ['timeout', 'error:ECONNRESET', 'close']);
+    "#, |_| Answer::Hold);
+    assert_eq!(exchange.requests.len(), 2, "{}", exchange.output);
+    for (id, request) in &exchange.requests {
+        assert!(
+            exchange.events.contains(&(*id, FetchEvent::Aborted)),
+            "{}: {:?}", request.url, exchange.events
+        );
+    }
+}
+
+/// http.createServer answers Web Requests through server.handleFetch: a
+/// buffered body, a streamed one, headers, status codes, 204 without a
+/// body, the query string and a request body.
+#[test]
+fn http_server_handle_fetch() {
+    pass_on(http_options(), "server", r#"
+        import http from 'node:http';
+        const seen = [];
+        const server = http.createServer((req, res) => {
+          seen.push([req.method, req.url, req.headers['x-in'], req.httpVersion, !!req.socket.encrypted]);
+          if (req.url === '/empty') { res.statusCode = 204; res.end(); return; }
+          if (req.url.startsWith('/stream')) {
+            res.writeHead(201, { 'Content-Type': 'text/plain', 'X-Out': ['1', '2'] });
+            res.write('a');
+            setTimeout(() => { res.write('b'); res.end('c'); }, 1);
+            return;
+          }
+          if (req.method === 'POST') {
+            let body = '';
+            req.setEncoding('utf8');
+            req.on('data', (c) => { body += c; });
+            req.on('end', () => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ echo: body })); });
+            return;
+          }
+          res.setHeader('Set-Cookie', ['s=1', 't=2']);
+          res.end('hello ' + new URL(req.url, 'http://x').searchParams.get('name'));
+        });
+        server.listen(0);
+        const buffered = await server.handleFetch(new Request('http://local.test/greet?name=node', { headers: { 'x-in': 'yes' } }));
+        same('buffered', [buffered.status, buffered.statusText, await buffered.text(), buffered.headers.getSetCookie()], [200, 'OK', 'hello node', ['s=1', 't=2']]);
+        check('date', buffered.headers.has('date'));
+        const streamed = await server.handleFetch(new Request('https://local.test/stream?x=1'));
+        same('streamed head', [streamed.status, streamed.statusText, streamed.headers.get('content-type'), streamed.headers.get('x-out')], [201, 'Created', 'text/plain', '1, 2']);
+        same('streamed body', await streamed.text(), 'abc');
+        const empty = await server.handleFetch(new Request('http://local.test/empty'));
+        same('204', [empty.status, empty.body, await empty.text()], [204, null, '']);
+        const posted = await server.handleFetch(new Request('http://local.test/echo', { method: 'POST', body: 'payload' }));
+        same('post', await posted.json(), { echo: 'payload' });
+        same('requests', seen, [
+          ['GET', '/greet?name=node', 'yes', '1.1', false], ['GET', '/stream?x=1', undefined, '1.1', true],
+          ['GET', '/empty', undefined, '1.1', false], ['POST', '/echo', undefined, '1.1', false],
+        ]);
+        server.close();
+    "#, &[], |_| {});
+}
+
+/// AsyncLocalStorage follows each request through 'response', 'data' and
+/// 'end' while the host streams the bodies of concurrent requests.
+#[test]
+fn async_local_storage_survives_http_get() {
+    let exchange = http_exchange("http als", r#"
+        import http from 'node:http';
+        import { AsyncLocalStorage } from 'node:async_hooks';
+        const als = new AsyncLocalStorage();
+        const results = await Promise.all(['r1', 'r2', 'r3'].map((id) => als.run(id, () => new Promise((resolve, reject) => {
+          const seen = { request: als.getStore() };
+          http.get('http://als.test/' + id, (res) => {
+            seen.response = als.getStore();
+            let body = '';
+            res.on('data', (chunk) => { body += chunk; seen.data = als.getStore(); });
+            res.on('end', () => { seen.end = als.getStore(); seen.body = body; resolve(seen); });
+          }).on('error', reject);
+        }))));
+        same('stores', results, ['r1', 'r2', 'r3'].map((id) => ({ request: id, response: id, data: id, end: id, body: 'x-y' })));
+        same('outside', als.getStore(), undefined);
+    "#, |_| Answer::Stream(200, &[], &["x-", "y"]));
+    assert_eq!(exchange.requests.len(), 3);
 }
