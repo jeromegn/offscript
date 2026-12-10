@@ -282,15 +282,6 @@ text_eq!(str);
 text_eq!(&str);
 text_eq!(String);
 
-// Only the procedural macro enables this host-side feature. Runtime builds do
-// not acquire a token-stream dependency for their names.
-#[cfg(feature = "tokens")]
-impl quote::ToTokens for Name {
-    fn to_tokens(&self, tokens: &mut proc_macro2::TokenStream) {
-        quote::ToTokens::to_tokens(self.as_str(), tokens);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

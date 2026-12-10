@@ -1,4 +1,5 @@
 pub mod owned;
+pub mod dsl;
 mod name;
 mod shared;
 mod overlay;

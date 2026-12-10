@@ -149,7 +149,7 @@ fn start_configured(
 /// analysis (src/feature_use.rs) covers every other script; these never name
 /// the engine's entry points, which a test checks.
 pub(crate) const RUNTIME_SOURCES: &[&str] = &[
-    include_str!("../vendor/jawsm/prepend.js"),
+    include_str!("../crates/wasm-runtime/prepend.js"),
     include_str!("javascript.js"),
     crate::ecmascript::SOURCE,
     include_str!("iterables.js"),
@@ -332,7 +332,7 @@ fn start_scripts_options(
     hints: Option<(usize, &crate::type_hints::TypeHints)>,
     web_options: Option<crate::JavascriptOptions>,
 ) -> Result<WasmTranslator> {
-    let texts: Vec<_> = std::iter::once(include_str!("../vendor/jawsm/prepend.js"))
+    let texts: Vec<_> = std::iter::once(include_str!("../crates/wasm-runtime/prepend.js"))
         .chain(sources.iter().copied()).collect();
     let arena = oxc_allocator::Allocator::default();
     let scripts = frontend::scripts(&arena, &texts, runtime, web_options.map_or(crate::WebLinking::Conservative,|o|o.web_linking))?;

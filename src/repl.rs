@@ -362,7 +362,7 @@ fn compile_cell(
     let mut sources = Vec::new();
     if first {
         sources.extend([
-            include_str!("../vendor/jawsm/prepend.js"),
+            include_str!("../crates/wasm-runtime/prepend.js"),
             include_str!("javascript.js"),
             crate::ecmascript::SOURCE,
             include_str!("iterables.js"),

@@ -1,0 +1,16 @@
+[package]
+name = "offscript-wasm-dsl"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "The wasm! macro: a Rust-like language for Wasm GC runtime code, compiled to offscript-wasm-ir"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+
+[dev-dependencies]
+tarnik-ast = { package = "offscript-wasm-ir", path = "../wasm-ir" }

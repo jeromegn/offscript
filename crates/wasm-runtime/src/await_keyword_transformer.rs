@@ -5,14 +5,12 @@ use std::{
     usize,
 };
 
-use rand::Rng;
 use tarnik_ast::{
     cursor::{InstructionsCursor, StackState},
     FunctionKey, IndexMap, InstructionsList, Nullable, StructField, TypeDefinition, VecDebug,
     WasmType, WatFunction, WatInstruction as W, WatModule,
 };
 use velcro::vec;
-use walrus::Type;
 
 use crate::{VarType, WasmTranslator};
 

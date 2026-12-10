@@ -834,7 +834,7 @@ mod interned_names_tests {
 // collision tests through the selected root library target as well.
 #[cfg(test)]
 #[allow(unexpected_cfgs)]
-#[path = "../vendor/tarnik-ast/src/name.rs"]
+#[path = "../crates/wasm-ir/src/name.rs"]
 mod name_implementation_tests;
 
 mod name_collections;

@@ -36,9 +36,11 @@ oxc_syntax = "=0.157.0"
 oxc_parser = { path = "vendor/oxc_parser" }
 oxc_span = "=0.157.0"
 offscript_interner = { package = "offscript-interner", path = "crates/interner" }
-# Upstream provenance; the patch below selects our maintained in-tree fork.
-jawsm = { git = "https://github.com/drogus/jawsm.git", rev = "6b3dd22479e7bb3cec102b42d2c2c44b0a9b8666" }
-tarnik-ast = { git = "https://github.com/drogus/tarnik.git", rev = "303de23d370a06f7a3656af714765df42d1b2893" }
+# First-party Wasm runtime and IR (crates/wasm-runtime, crates/wasm-ir),
+# under their historical crate names so `jawsm::` and `tarnik_ast::` paths
+# stay unchanged.
+jawsm = { package = "offscript-wasm-runtime", path = "crates/wasm-runtime" }
+tarnik-ast = { package = "offscript-wasm-ir", path = "crates/wasm-ir" }
 tsrs_ast = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
 tsrs_checker = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
 tsrs_compiler = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
@@ -148,13 +150,6 @@ required-features = ["bench-tools"]
 name = "js_regressions"
 harness = false
 
-[patch."https://github.com/drogus/jawsm.git"]
-jawsm = { path = "vendor/jawsm" }
-
-[patch."https://github.com/drogus/tarnik.git"]
-tarnik-ast = { path = "vendor/tarnik-ast" }
-tarnik = { path = "vendor/tarnik" }
-
 [patch.crates-io]
 oxc_allocator = { path = "vendor/oxc_allocator" }
 oxc_ast = { path = "vendor/oxc_ast" }
@@ -186,7 +181,7 @@ opt-level = 2
 [profile.test262.package."*"]
 opt-level = 2
 
-[profile.test262.package.jawsm]
+[profile.test262.package."offscript-wasm-runtime"]
 opt-level = 0
 
 [profile.release]
@@ -201,7 +196,7 @@ codegen-units = 256
 incremental = true
 debug = false
 
-[profile.runtime-loop.package.jawsm]
+[profile.runtime-loop.package."offscript-wasm-runtime"]
 opt-level = 0
 
 [[example]]

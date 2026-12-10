@@ -1,4 +1,4 @@
-use tarnik::wasm;
+use offscript_wasm_dsl::wasm;
 use tarnik_ast::WatModule;
 
 pub fn generate_module() -> WatModule {
@@ -516,7 +516,7 @@ pub fn generate_module() -> WatModule {
         // Function types
         type JSArgs = [mut anyref];
         // TODO: I would prefer meta to be of type Nullable<FunctionMetadata>, but passing null
-        // of a certain type is not well supported in tarnik yet, so for now I'm going with anyref
+        // of a certain type is not well supported by the wasm! DSL yet, so for now I'm going with anyref
         type JSFunc = fn(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref;
 
         struct Function {
@@ -3765,7 +3765,7 @@ pub fn generate_module() -> WatModule {
         // works on an Array's dense storage only when everything it skips is
         // unobservable, which it decides before any user code can run; every
         // other receiver or argument calls the method's complete algorithm in
-        // vendor/jawsm/prepend.js, which JAWSM.ArrayNativeMethod keeps in the
+        // crates/wasm-runtime/prepend.js, which JAWSM.ArrayNativeMethod keeps in the
         // native function's scope, with the same receiver and arguments.
 
         // fs_array_generic from a native's scalar reads: its arguments as

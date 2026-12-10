@@ -1,0 +1,24 @@
+[package]
+name = "offscript-wasm-runtime"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Offscript's Wasm GC runtime and JavaScript-to-Wasm lowering, derived from JAWSM"
+
+[dependencies]
+oxc_ast = "=0.157.0"
+oxc_allocator = "=0.157.0"
+oxc_span = "=0.157.0"
+oxc_ast_visit = "=0.157.0"
+oxc_parser = { path = "../../vendor/oxc_parser" }
+oxc_syntax = { version = "=0.157.0", features = ["to_js_string"] }
+offscript_interner = { package = "offscript-interner", path = "../interner" }
+serde = { version = "1.0", features = ["derive"] }
+tarnik-ast = { package = "offscript-wasm-ir", path = "../wasm-ir" }
+offscript-wasm-dsl = { path = "../wasm-dsl" }
+velcro = "0.5"
+wast = "224.0.0"
+similar = "2.7.0"
+bytemuck = "1.22.0"
+utf16string = "0.2.0"

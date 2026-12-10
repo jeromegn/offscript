@@ -1,6 +1,7 @@
-Vendored from https://github.com/drogus/tarnik at
-`303de23d370a06f7a3656af714765df42d1b2893`, `ast/` subtree.
-The upstream Apache 2.0 license is included as `LICENSE.md`.
+Originally vendored from https://github.com/drogus/tarnik at
+`303de23d370a06f7a3656af714765df42d1b2893`, `ast/` subtree (Apache-2.0, included
+as `LICENSE.md`), as `vendor/tarnik-ast`. It is now the first-party crate
+`offscript-wasm-ir`; dependents keep the historical import name `tarnik_ast`.
 
 Local changes:
 
@@ -21,7 +22,6 @@ Local changes:
   local analysis can clone names without copying bytes. Global declarations
   keep their String API for adapter compatibility; external text and layout
   serialization remain strings. See `docs/interned-names.md` in Offscript.
-  The optional host-side `tokens` feature supports the procedural macro.
 - Add `WatModule::reference_tables` for bounded collector-visible `anyref`
   scratch tables. They are printed in deterministic name order after the code
   tables; tier 0 keeps its recursive register windows here. Default is empty.
@@ -34,3 +34,7 @@ Local changes:
   [typed Browser bindings](../../docs/typed-bindings.md).
 - Use the same global declaration order in both encoders. A linked Browser
   runtime groups its exported realm-bank cells in field order for bulk transfer.
+- `dsl`: the decoder for the compact programs `offscript-wasm-dsl`'s `wasm!`
+  macro produces (see that module's documentation for the format). Function
+  signatures and exports are always registered; locals, bodies and their data
+  are decoded only for functions `keep_body` accepts.
