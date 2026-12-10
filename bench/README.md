@@ -276,3 +276,11 @@ workload manifests by `scripts/bench.py sources`. Nothing third-party is
 committed. The YouTube scripts are read from `/data/ferro-agents/bench/youtube`
 (override with `BENCH_EXTERNAL_PAGE_YOUTUBE_ALL` / `..._BASE`); they are Google's
 and are not redistributed.
+
+## Web Platform benchmarks (`bench/web/`)
+
+`bench/web/` holds the Web Platform measurements and conformance drivers
+(console, text codecs, typed arrays, `WebAssembly`, web built-ins,
+`CompressionStream`, Web Crypto, `fetch`, web globals, streams and
+`URL`/`URLPattern`). Run its scripts from the repository root, e.g.
+`python3 bench/web/web-platform/conformance.py`.

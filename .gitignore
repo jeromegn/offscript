@@ -1,3 +1,22 @@
+# Build output
 target/
+
+# Python
 __pycache__/
 *.py[cod]
+
+# Local agent and tool state
+.claude/
+.ephyra/
+
+# Editors and OS
+.DS_Store
+*.swp
+*~
+
+# Scratch output at the repository root
+/1.json
+/1.wasm
+/ephyra-tests/
+/reports/
+/research_notes/
