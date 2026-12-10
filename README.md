@@ -221,11 +221,16 @@ JIT), plus the 49-workload suite ([`docs/benchmarks.md`](docs/benchmarks.md),
   peak RSS (`3.02×` slower than V8 JIT overall; ahead of V8 JIT on `app-json`
   and `tooling-marked`). Across all 49 workloads: `1.01×` QuickJS-NG
   instructions.
-- **HTTP server & `--node-compat` soak:** 5,000 concurrent requests (crypto,
-  gzip `pipeline`, `http.Server#handleFetch`, `AsyncLocalStorage`) complete in
-  **2.55 s** (~0.51 ms/request) at **77.5 MiB** peak RSS (+0.6 MiB over 500
-  requests), staying 6–54% below Node.js peak RSS across compute and allocation
-  workloads.
+- **HTTP server & `--node-compat` vs. Node.js 26:** Real TCP HTTP/1.1 (`GET
+  /fixed`, `c=128`): **35 → 38 MiB** RSS (`70k req/s`, p50 `1.74 ms`, p99
+  `2.82 ms`, max **`25.7 ms`**) on 1 worker vs. Node `78 → 94 MiB` (`124k req/s`,
+  `0.99 / 1.60 / 32.5 ms`), and **41 → 49 MiB** (`186k req/s`) on 4 workers vs.
+  Node `cluster` `320 → 400 MiB` (`284k req/s`, **~8× less RAM**). On identical
+  `node:*` code, `--node-compat` leads Node 26 on middleware +
+  `AsyncLocalStorage` + HMAC + gzip (**`7.1k` vs. `5.8k req/s`**, p99 **`7.4`
+  vs. `15.1 ms`**, **`78` vs. `151 MiB`**) and grows only **`+6.3 MiB`**
+  (`93 → 99 MiB`, p99 `35.1 ms`) from 500 to 5,000 soak requests vs. Node
+  **`+52.6 MiB`** (`118 → 171 MiB`, p99 `45.2 ms`).
 - **Startup & standalone:** `compile --standalone` binaries start in **7.5 ms**
   at **24.7 MiB** peak RSS when cached (**26 ms / 25.4 MiB** cacheless `memfd`),
   vs. 19–22 ms / 42–45 MiB for Node.js and 2.2 ms / 3.1 MiB for QuickJS.

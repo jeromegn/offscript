@@ -188,12 +188,14 @@ impl Host for App {
 - **Default-path gate (`node_compat: false`, `scripts/perf-gate.py` 54/54 ok):**
   `+51 B` (`+0.005%`) minimal Wasm, `0.0%` Zoo instruction delta, `-0.6%`
   compile peak RSS.
-- **Soak & throughput (`--node-compat`):** 5,000-request concurrency soak
-  (100 × 50 concurrent requests running AES-256-GCM, HMAC, gzip/gunzip
-  `pipeline`, `http.Server#handleFetch`, `AsyncLocalStorage`, `perf_hooks`):
-  2.55 s warm wall (~0.51 ms/req), 77.5 MiB peak RSS (**+0.6 MiB** over 4,500
-  extra requests vs. 500-req baseline), flat latency, 0 ALS leaks, 0 handle
-  exhaustions.
+- **Soak & throughput (`--node-compat`, [`benchmarks.md`](benchmarks.md)):** on
+  identical `node:*` code vs. Node.js 26, middleware + `AsyncLocalStorage` +
+  HMAC + gzip hits **7.1k vs. 5.8k req/s** (**7.4 vs. 15.1 ms** p99, **78 vs.
+  151 MiB** RSS). The 5,000-request concurrency soak (AES-256-GCM, HMAC,
+  gzip/gunzip `pipeline`, `http.Server#handleFetch`, `AsyncLocalStorage`,
+  `perf_hooks`) completes in 2.95 s with **35.1 vs. 45.2 ms** p99 and 99 MiB
+  peak RSS (**+6.3 MiB** over the 500-req baseline vs. Node **+52.6 MiB**),
+  0 ALS leaks, and 0 handle exhaustions.
 - **Test & ecosystem coverage:** 92/92 Rust unit/integration tests, 27/27
   pure-Rust crypto tests (incl. RFC 9106 Argon2), 1,026/1,026 `js_regressions`,
   9,375/9,375 Test262 across 14 core suites, 34/46 modules at 100% static ESM
