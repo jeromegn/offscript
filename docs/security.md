@@ -1,0 +1,188 @@
+# Security
+
+Offscript's isolation model, host surface, DoS limits, and lockdown recipe for untrusted JS/TS (defaults verified against source). Related: [node-compat.md](node-compat.md), [web-platform.md](web-platform.md), [native-typescript.md](native-typescript.md), [benchmarks.md](benchmarks.md).
+
+## 1. Threat model
+
+- **Wasm sandbox:** Guest code compiles to validated Wasm run by Wasmtime 50 (pinned fork) via Cranelift—no C++ JS JIT. Guest objects live in the type-checked Wasm GC heap (`struct`, `array`, `i31ref`), bytes in bounds-checked linear memories, with no raw host pointers.
+- **No runtime compiler required:** `eval`, `new Function`, `import()`, and `WebAssembly.compile` are gated by host hooks (§2). The HTTP serving engine sets `Config::enable_compiler(false)` and maps only precompiled code (`src/http/prepared.rs`).
+- **No ambient authority in the library:** `src/embedding.rs` exposes no files, networking, shell, or credentials by default.
+- **Host responsibilities:** OS/container defense in depth (seccomp, namespaces, cgroups, non-root); SSRF/egress filtering on **resolved IPs at connect time** in `start_fetch`/`start_tcp_connect`/`dns_lookup` (hostname checks fail against DNS rebinding); CPU/memory quotas (§3: epochs/fuel, `runtime_charge`, `ResourceLimiter`, `GcHeapPolicy`); and side-channel isolation (≥1 `Store`/tenant, separate process per trust domain for Spectre-class isolation; enable `SharedArrayBuffer` via `embedding::enable_shared_memory` only if needed—it provides a high-resolution timer).
+
+### Library host vs CLI host
+
+| Capability | `embedding::Host` default (library) | `offscript run` (CLI host, `src/host.rs`) |
+|---|---|---|
+| Module loading | none (`load_module` → `Failed`) | **reads any user-readable file** (relative/absolute/`file:` URL), incl. `with { type: "text" }` / `"json"` |
+| `process.env` | `[]` | **entire process environment** with `--node-compat` |
+| `process.cwd()` | `None` → `"/"` | real working directory with `--node-compat` |
+| `process.argv` | `Host::argv` → `[]` (guest sees `["node"]`) | CLI arguments |
+| stdout / stderr | `write_stdio` → `false` | streamed to terminal |
+| `node:fs`, `net`, `tls`, `dns`, `child_process` | denied | **still denied** (`fs_*`/TCP/DNS unimplemented; `child_process` always throws `EACCES`) |
+| Microtask budget | 100,000 | **unlimited** unless `--microtask-budget N` |
+| Disk cache | on | on (`~/.cache/offscript`) |
+
+> **CLI warnings:** `offscript run --node-compat` is **not** env- or file-isolated (reads all env vars and any readable file via text/JSON imports)—use the CLI host only for trusted code. `offscript serve` (`src/http/server.rs`) allows **unfiltered outbound HTTP(S)** via `reqwest` (no proxy, manual redirects, no IP filtering), so guests can reach loopback, RFC 1918, and `169.254.169.254`—put it behind an egress firewall.
+
+## 2. Host surface (`offscript::embedding::Host`)
+
+Required methods: `offscript()`, `offscript_mut()`, `runtime_charge(&mut self, bytes: usize) -> wasmtime::Result<()>`. Override `compile_native` to isolate codegen in a killable, resource-bounded process.
+
+### ⚠ Allow-by-default hooks (review for untrusted code)
+
+| Hook | Default | Grants | Lockdown |
+|---|---|---|---|
+| `allow_dynamic(realm, kind: DynamicKind)` | `true` | `eval`/direct eval, `Function`/generator/async ctors, `Script`, `Module`, runtime `import()` (`ModuleLoad`) | `false` or filter by `DynamicKind` (CSP no `unsafe-eval`; blocks guest-triggered Cranelift compiles) |
+| `allow_web_assembly(realm)` | `true` | `WebAssembly.Module`/`compile`/`instantiate` from bytes, Wasm memory/table/fn allocation, sharing | `false`, or `JavascriptOptions { web_assembly: Some(false), .. }` |
+| `allow_local_fetch(realm, url)` | `true` | `data:` and same-registry `blob:` fetches | usually fine (`allow_cross_realm_blob_fetch` is already `false`) |
+| `dynamic_disk_cache()` / `module_cache()` | `true` | writes eval/Function units, tier-up records, module native code under `$OFFSCRIPT_CACHE_DIR` / `$XDG_CACHE_HOME/offscript` / `~/.cache/offscript` (SHA-256 of source + config) + process reuse list | `false` for multi-tenant/private/ephemeral hosts (`OFFSCRIPT_MODULE_CACHE=0` disables module cache globally) |
+| `share_tier_up_history()` | `true` | shares tier-up observations via Store checkpoint history | `false` when principals share a `Store` (prefer 1 `Store`/tenant) |
+
+### Deny-by-default hooks
+
+| Group | Hooks: default → guest sees |
+|---|---|
+| Fetch | `start_fetch` → `false`; `stream_fetch_upload` → `false`; `fetch_upload_limit` → `0`; `fetch_snapshot_limit` → `None` (**unbounded**: set `Some(n)`); `allow_fetch_scheme` → `false`; `fetch_base_url` → `None` |
+| Process | `env_vars` → `[]`; `cwd` → `None` (`"/"`); `argv` → `[]` (`["node"]`); `write_stdio` → `false` |
+| TCP / TLS | `start_tcp_connect` → `false` (`ECONNREFUSED`); `start_tcp_upgrade_tls` → `false` (`ENOTSUP`); `tcp_write` → `false` (`EPIPE`) |
+| DNS | `dns_lookup` → `Err(ENOTFOUND)` (literal IPs resolve in guest JS without calling host) |
+| FS | `fs_read_file`, `fs_write_file`, `fs_mkdir`, `fs_readdir`, `fs_stat`, `fs_unlink`, `fs_rm`, `fs_rename`, `fs_realpath` → `EACCES` |
+| SQLite | `sqlite_open` → `None` (falls back to `fs_read_file`/`fs_write_file`, inheriting deny policy; never touches OS disk) |
+| Modules | `load_module` → `Failed("this host loads no modules")`; `precompile_module` → `false` |
+
+FS paths are normalized before reaching the host (`normalize_virtual_path`: absolute POSIX, no NUL, ≤ 4096 bytes, `.`/`..` resolved lexically, clamped at `/`). Symlink handling is the host's job—never follow links out of your jail.
+
+### Compile-time surface reduction
+
+| Knob | Default | Effect |
+|---|---|---|
+| `JavascriptOptions::node_compat` | `false` | omits `offscript:node`, `Buffer`, `process`, `node:*` |
+| `JavascriptOptions::web_assembly` | `None` (Script/Browser on) | `Some(false)` drops WebAssembly JS API |
+| `web_fetch`, `web_compression`, `web_timers`, `web_messaging`, … | Script on / Browser off | set `Some(false)` per group |
+| `web_crypto`, `web_url`, `web_streams`, `text_codecs`, … | `true` | set `false` |
+| `web_linking` (whole-program only) | `WebLinking::Names` | links only globals referenced by the program |
+| `regexp_engine`, `normalizer` | `EngineLinking::Auto` | `Never` omits the engine |
+| Cargo features | `jemalloc web-crypto web-compression node-sqlite wasm-owned-continuations` | build with `--no-default-features` and add back only what you need (`http` is opt-in) |
+
+## 3. CPU, stack, async, and memory controls
+
+| Control | Configure | Default | Cost / notes |
+|---|---|---|---|
+| **Epoch interruption** (recommended) | `Config::epoch_interruption(true)`, `Store::set_epoch_deadline(n)`, `Engine::increment_epoch()` | off in `runtime_config()`; `serve`: 10 ms ticks, `--timeout-ms/10` deadline (default 30000 ms, max 1 h) | cheap check at fn entries/loop headers; changes engine compatibility hash (artifacts must match; `serve` enables it) |
+| **Fuel** (deterministic) | `Config::consume_fuel(true)`, `Store::set_fuel(n)`, CLI `run --fuel N` | off; REPL 100M/cell (`FUEL_LIMIT`) | counts every Wasm op (noticeable slowdown); changes compat hash (no sharing with fuel-off `.cwasm`/caches); `execute_javascript_module` refuses fuel engines. Use for gas metering/reproducibility |
+| **`Host::runtime_charge(bytes)`** | return `Err` to abort | CLI host: always `Ok` | epochs/fuel don't interrupt host calls; charged *before* native work: PBKDF2 (`iterations×64`), scrypt/Argon2 (`memory×passes`), KDF/random output, fetch bytes, FS/TCP I/O, SQLite (64 KiB / 1,024 rows), dynamic compile (`0`). Check wall-clock deadlines here too |
+| **Call depth** | `RunOptions::max_call_depth`, `set_max_call_depth`, `run --max-call-depth N` (`0` = off) | 1000 | catchable `RangeError`; keep ≤ `max_wasm_stack / RECOMMENDED_STACK_PER_CALL` (2 MiB / 2 KiB) |
+| **Stack** | `WASM_STACK_BYTES` (2 MiB `max_wasm_stack`); run on `GUEST_THREAD_STACK_BYTES` (16 MiB) via `with_guest_stack` / `guest_thread_builder` | — | smaller native stacks (Rust 2 MiB default, Tokio workers) can SIGSEGV; run guests on dedicated threads |
+| **Microtask budget** | `RunOptions::microtask_budget`, `set_microtask_budget`, `run --microtask-budget N` (`0` = off) | library 100,000; CLI `run` unlimited | 1 counter/job; aborts `Promise.then` loops with "Microtask budget exceeded" |
+| **GC heap size** | `Config::gc_heap_initial_size` | library 8 MiB; `run` 16 MiB; `repl` 4 MiB; `serve` 2 MiB/worker; `offscript-http` 8 MiB | pages committed on touch; per `src/cli/mod.rs`, 16 vs 4 MiB cuts instructions 9–14% (short) / 2–3% (long) for ~4 MiB RSS (7 MiB peak) |
+| **Hard memory caps** | `Store::limiter(...)` (`StoreLimits`); `configure_gc_heap_policy(store, GcHeapPolicy { max_capacity_bytes: Some(n), .. })` | uncapped | without either, only the OS limits a tenant; `--gc-target-percent` is a growth heuristic, not a cap |
+| **`trim_memory(store, runtime, level)`** | between turns only (errors if re-entrant) | — | `Light`: discards unused GC/linear pages + evicts caches (no GC/guest code). `Full`: adds blocking full GC. `TrimReport.duration_micros` measures cost; doesn't purge allocator |
+| **`serve` workers** | `--workers N` (1–256), `--max-requests N`, `--gc-idle-ms N` | 1, 256, 1000 | 1 thread + 1 `Store`/worker; **app globals persist across requests**. `--max-requests` caps concurrent in-flight requests (semaphore) and does *not* recycle workers; trap/timeout returns 500 on the same `Store` |
+| **Shared memory blocking** | `set_shared_memory_can_block(store, bool)` | `false` for custom hosts | keep `false` on async/Tokio executors so `Atomics.wait` can't block; `true` only on dedicated worker threads |
+
+### Built-in hard limits (non-configurable)
+
+| Subsystem | Limits (source) |
+|---|---|
+| RegExp (`crates/regex-engine`) | runs in Wasm (epochs/fuel interrupt catastrophic backtracking); 1 GiB heap + 32 MiB backtrack stack (`OFFSCRIPT_REGEX_MEMORY_LIMIT` / `OFFSCRIPT_REGEX_BACKTRACK_LIMIT`). **No step budget**: epochs/fuel required for CPU DoS |
+| `node:zlib` (`zlib_host.rs`) | 64 MiB default output/call, 256 MiB cap, 64 KiB growth steps (zip bombs fail before allocating); 256 live contexts/Store; zstd level ≤ 22, `windowLog` ≤ 27 |
+| `CompressionStream` (`web_compression_host.rs`) | 256 live contexts; 64 KiB codec chunks |
+| `node:crypto` (`node_crypto.rs`, `crypto_host.rs`) | 4096 handles/Store; 1 MiB secret keys/key docs; 64 MiB KDF/`randomBytes` output; PBKDF2 ≤ 10M iters; scrypt `maxmem` 32 MiB default / 256 MiB cap; Argon2 ≤ 256 MiB, ≤ 1024 passes, parallelism ≤ 64; RSA ≤ 8192 bits |
+| WebCrypto keys (`crates/crypto-host/lib.rs`) | 256 MiB live key bytes, 16,384 keys, 64 MiB/key; `Zeroizing` key bytes |
+| `node:sqlite` (`sqlite_host.rs`) | custom in-memory VFS, no `xDlOpen`, no URI names; `ENABLE_LOAD_EXTENSION=0`, `TRUSTED_SCHEMA=0`, `LIMIT_ATTACHED=0`, attach create/write off; `DEFENSIVE` on by default (guest may pass `defensive: false`, as in Node); 64 DBs, 512 stmts, 64 MiB/DB & result, `all()` ≤ 1M rows, `LIMIT_LENGTH` 16 MiB, SQL 1 MiB, 2000 cols, expr depth 250; progress handler every 10,000 VM steps aborts at 5,000 ticks (~50M steps/call, halting runaway recursive CTEs) |
+| `node:wasi` (`mod_wasi.js`) | preopens map to virtual `fs_*` hooks; `..` escapes → `ENOTCAPABLE`; 1024 fds; 64 MiB/file |
+| `node:net`/`fs` I/O (`io_host.rs`) | 1024 TCP sockets/Store, 64 KiB metadata, 4096-byte paths, 64 MiB/FS call, 64 KiB delivery chunks; `retire_tcp_sockets(store, realm)` always calls `tcp_destroy` even on guest trap |
+| `serve` diagnostics | `/__offscript/diagnostics/{memory,trim}` need `--memory-details`; `/gc` needs `offscript-http --memory-diagnostics` (both off by default); `offscript-http` enables `/__offscript/metrics` by default (`offscript serve` doesn't). Never expose on public listeners |
+
+## 4. Precompiled native code (`.cwasm`) and `FileStore` trust checks
+
+`Module::deserialize*` is `unsafe` (crafted bytes = arbitrary native code). Offscript never deserializes `.cwasm` from user input (`offscript run foo.wasm` validates + compiles via Cranelift); it loads native code only from stores passing these checks (`src/runtime_cache.rs`, `src/precompiled.rs`):
+
+| Check | Private cache (`<cache>/runtimes`) | Distribution (`$OFFSCRIPT_PRECOMPILED_DIR` or `<exe dir>/offscript-runtimes`) |
+|---|---|---|
+| Open | `O_NOFOLLOW` dir fd, then `openat`/`fstat` | every path component opened `O_NOFOLLOW` from `/` |
+| Owner | effective uid | root or effective uid |
+| Mode | dir `0700`; regular files `0600`, `nlink == 1` | no group/world write (`mode & 0o022 == 0`), e.g. `0755`/`0644` |
+| Names | `runtime-*` / `unit-*`, no `/` | index ≤ 1 MiB, ≤ 128 keys, ≤ 8 candidates, `runtime-package-*.cwasm` |
+| Writes | `O_CREAT\|O_EXCL\|O_NOFOLLOW` `0600` temp + atomic `renameat`; mapped inodes never edited | read-only |
+| Binding | filenames carry `OFFSCRIPT_RUNTIME_BUILD_ID` + engine `precompile_compatibility_hash` (config, GC, ISA, fuel, epoch); Wasmtime re-checks | same |
+| Bounds | 128 runtime files; 512 MiB units (LRU) | — |
+
+Failed checks become cache misses (with a one-line `ignoring unsafe precompiled runtime` warning for distributions). **Operator rules:** never point `OFFSCRIPT_CACHE_DIR` or `OFFSCRIPT_PRECOMPILED_DIR` at shared/world-writable volumes; publish `.cwasm` by atomic rename (never edit mapped files in place); isolate caches per tenant or disable caching (§2).
+
+## 5. Lockdown recipe
+
+```rust
+use offscript::embedding::{self, FetchId, FetchRequest, RealmId};
+use std::net::IpAddr;
+use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
+
+struct Tenant {
+    state: embedding::State, limits: StoreLimits, charged: usize, budget: usize,
+    egress: Egress, // resolves DNS, re-checks every IP with `forbidden`, then connects
+}
+
+impl embedding::Host for Tenant {
+    fn offscript(&self) -> &embedding::State { &self.state }
+    fn offscript_mut(&mut self) -> &mut embedding::State { &mut self.state }
+    fn runtime_charge(&mut self, bytes: usize) -> wasmtime::Result<()> {
+        self.charged = self.charged.saturating_add(bytes);
+        if self.charged > self.budget { wasmtime::bail!("tenant host-work budget exceeded"); }
+        Ok(())
+    }
+    fn allow_dynamic(&self, _: RealmId, _: offscript::units::DynamicKind) -> bool { false }
+    fn allow_web_assembly(&self, _: RealmId) -> bool { false }
+    fn dynamic_disk_cache(&self) -> bool { false }
+    fn module_cache(&self) -> bool { false }
+    fn share_tier_up_history(&self) -> bool { false }
+    fn fetch_snapshot_limit(&self, _: RealmId) -> Option<usize> { Some(1 << 20) }
+    fn start_fetch(&mut self, _: RealmId, id: FetchId, req: FetchRequest) -> bool {
+        let Ok(url) = url::Url::parse(&req.url) else { return false };
+        if url.scheme() != "https" { return false; }
+        if let Some(Ok(ip)) = url.host_str().map(|h| h.trim_matches(['[', ']']).parse::<IpAddr>()) {
+            if forbidden(ip) { return false; }
+        }
+        self.egress.start(id, req, forbidden) // deliver via embedding::deliver_fetch
+    }
+}
+
+/// Loopback, RFC 1918, link-local (incl. 169.254.169.254), CGNAT, ULA, unspecified.
+fn forbidden(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
+            || v4.is_broadcast() || (v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified() || (v6.segments()[0] & 0xfe00) == 0xfc00
+            || (v6.segments()[0] & 0xffc0) == 0xfe80 || v6.to_ipv4_mapped().is_some_and(|v4| forbidden(IpAddr::V4(v4))),
+    }
+}
+
+fn tenant_store(engine: &Engine, egress: Egress) -> Store<Tenant> {
+    let limits = StoreLimitsBuilder::new().memory_size(64 << 20).instances(16).build();
+    let mut store = Store::new(engine, Tenant { state: embedding::State::default(), limits, charged: 0, budget: 256 << 20, egress });
+    store.limiter(|t| &mut t.limits);
+    offscript::configure_gc_heap_policy(&mut store, offscript::GcHeapPolicy { max_capacity_bytes: Some(64 << 20), ..Default::default() }).unwrap();
+    store.set_epoch_deadline(50);
+    store
+}
+
+fn engine() -> wasmtime::Result<Engine> {
+    let mut config: Config = offscript::runtime_config();
+    config.epoch_interruption(true).consume_fuel(false).gc_heap_initial_size(2 << 20);
+    let engine = Engine::new(&config)?;
+    let ticker = engine.clone();
+    std::thread::spawn(move || loop { std::thread::sleep(std::time::Duration::from_millis(10)); ticker.increment_epoch(); });
+    Ok(engine)
+}
+// Link via `embedding::link`/`link_page`, run on `guest_thread_builder()` threads, reset `charged`
+// & epoch deadline each turn, and call `retire_tcp_sockets`/`retire_fetches` on realm teardown.
+```
+
+## Production checklist
+
+1. Isolate tenants in separate `Store`s (separate processes per trust domain); never run untrusted code on the CLI host.
+2. Disable allow-by-default hooks (`allow_dynamic`, `allow_web_assembly`, `dynamic_disk_cache`, `module_cache`, `share_tier_up_history`, or set `OFFSCRIPT_MODULE_CACHE=0`) unless required.
+3. Enable epoch interruption with a watchdog thread and per-turn deadlines (fuel only for deterministic metering), and enforce per-turn host-work + wall-clock budgets in `runtime_charge`.
+4. Cap memory via `Store::limiter` and `GcHeapPolicy::max_capacity_bytes`; call `trim_memory(Light)` between turns.
+5. Keep call depth ≤ 1000, microtask budget set (library default 100,000), and run guests on `GUEST_THREAD_STACK_BYTES` threads.
+6. Validate resolved IPs at connect time in `start_fetch`/`start_tcp_connect`/`dns_lookup`; set `fetch_upload_limit` and `fetch_snapshot_limit`; firewall `serve` egress.
+7. Compile out unused surface (`node_compat: false`, `JavascriptOptions` web groups, Cargo features), keep `--memory-details` off on public listeners, keep cache/precompiled dirs private (`0700`, owner-only) with atomic `.cwasm` renames, and run non-root inside a container/seccomp sandbox.
