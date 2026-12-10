@@ -4,18 +4,20 @@ version = "0.1.0"
 edition = "2024"
 default-run = "offscript"
 rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+description = "TypeScript and JavaScript compiler and runtime targeting WebAssembly GC on Wasmtime"
 
 [dependencies]
 offscript-crypto-host = { path = "crates/crypto-host", optional = true }
 zstd = { version = "0.13.3", optional = true, default-features = false }
 offscript-preparation-buffer = { path = "crates/preparation-buffer" }
 anyhow = "1"
-# Intl: payloads and locale services for the engine (docs/intl.md).
+# Intl: payloads and locale services for the engine.
 offscript-intl-host = { path = "crates/intl-host" }
 # Math results match musl libm (QuickJS on wasi-libc in Bowser) on every platform.
 # This crate supplies sin, cos, tan, asin, acos, atan, atan2, log10, expm1, log1p,
-# tanh and atanh; src/musl_math.rs ports the rest from musl 1.2.3. See
-# docs/math-musl.md. Exact pin: these results must not change between builds.
+# tanh and atanh; src/musl_math.rs ports the rest from musl 1.2.3. See NOTICE.
+# Exact pin: these results must not change between builds.
 libm = "=0.2.16"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"

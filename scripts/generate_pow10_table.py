@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate vendor/jawsm/src/pow10_table.bin for the decimal conversion in
+"""Generate crates/wasm-runtime/src/pow10_table.bin for the decimal conversion in
 src/ecmascript/numbers.rs (fs_decimal_eisel_lemire).
 
 Entry q (for q in -342..308) is a 128-bit integer T with bit 127 set, such that
@@ -65,7 +65,7 @@ def check(q, t, e):
 
 def main():
     out = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else
-                       pathlib.Path(__file__).resolve().parent.parent / "vendor/jawsm/src/pow10_table.bin")
+                       pathlib.Path(__file__).resolve().parent.parent / "crates/wasm-runtime/src/pow10_table.bin")
     records = bytearray()
     for q in range(Q_MIN, Q_MAX + 1):
         t, e = entry(q)

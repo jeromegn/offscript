@@ -62,7 +62,7 @@ sets no limit on them by default; --microtask-budget N throws once one
 checkpoint has run N jobs (library and test harness default: 100000).
 Calls that nest deeper than the call depth (default 1000; --max-call-depth N, 0
 for none) throw a RangeError the program can catch, instead of exhausting
-the guest's stack (docs/stack-overflow.md).
+the guest's stack.
 --regexp-engine auto (the default) links the RegExp engine unless the program
 provably cannot create or run a regular expression; never omits it, and
 creating a RegExp then throws an error (JavaScript-mode scripts only).
@@ -76,7 +76,7 @@ conservative preserves capability analysis; all carries every enabled web group.
 String.prototype.normalize and localeCompare.
 --tiered (run, JavaScript; experimental) interprets supported functions and
 compiles them when hot. ES modules keep their top levels native. OFFSCRIPT_TIER_THRESHOLD=0,inf,2 selects
-eager, interpreter-only, or a low threshold. See docs/tiered-execution.md.
+eager, interpreter-only, or a low threshold.
 
 Eval and Function constructor code starts in tier 0 by default, promoting hot
 functions in the background. Ordinary scripts stay eager. --no-eval-tier0 (run)
@@ -86,8 +86,8 @@ sets its promotion threshold without selecting tiering for ordinary scripts.
 
 --lazy (run and compile --link runtime, one .js script; experimental) compiles the
 script's top level and the functions that may run at load, and every other
-function on its first call, in batches compiled while the program runs
-(docs/lazy-compilation.md). Running a module graph also supports --lazy.
+function on its first call, in batches compiled while the program runs.
+Running a module graph also supports --lazy.
 OFFSCRIPT_TIERED_MODULES=0 selects eager modules for both run flags.
 Top-level units can be cached; batches compile per store.
 Compiled modules hold only the position of each function in its script: the host

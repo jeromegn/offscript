@@ -15,23 +15,24 @@ vendored work, the vendored sources carry the changes, and an OFFSCRIPT.md file
 in that directory describes them where present.
 
 -------------------------------------------------------------------------------
-JAWSM and Tarnik
+JAWSM and Tarnik AST
 -------------------------------------------------------------------------------
 
 JAWSM -- https://github.com/drogus/jawsm
-Tarnik and Tarnik AST -- https://github.com/drogus/tarnik
+Tarnik AST (tarnik-ast) -- https://github.com/drogus/tarnik
 Copyright (c) Piotr Sarnacki (@drogus)
 Licensed under the Apache License, Version 2.0.
 
 JAWSM, a JavaScript-to-WebAssembly-GC compiler and runtime, is the original
-foundation of Offscript's generic JavaScript backend and runtime. Tarnik
+foundation of Offscript's generic JavaScript backend and runtime. Tarnik AST
 provides the WebAssembly IR (AST) data structures and text/binary emission
 Offscript's code generators build on. Both were vendored (originally as
-vendor/jawsm, vendor/tarnik and vendor/tarnik-ast) and have been extensively
-modified and evolved; they are integrated as crates/wasm-runtime
-(offscript-wasm-runtime) and crates/wasm-ir (offscript-wasm-ir). These
-derived components remain under the Apache License 2.0; the full license text
-is in LICENSE-APACHE.
+vendor/jawsm and vendor/tarnik-ast) and have been extensively modified and
+evolved; they are integrated as crates/wasm-runtime (offscript-wasm-runtime)
+and crates/wasm-ir (offscript-wasm-ir). These derived components remain under
+the Apache License 2.0; the full license text is in LICENSE-APACHE. (The
+separate procedural macro in crates/wasm-dsl is an original clean-room
+implementation licensed under MIT OR Apache-2.0.)
 
 -------------------------------------------------------------------------------
 Wasmtime and Cranelift

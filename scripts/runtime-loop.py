@@ -339,7 +339,7 @@ def report(result, label, previous, baseline):
     guest = collections.Counter()
     for row in result['workloads'].values():
         guest.update(row.get('guest', {}))
-    runtime = set(re.findall(r'\bfn (\w+)\(', (ROOT / 'vendor/jawsm/src/wasm.rs').read_text()))
+    runtime = set(re.findall(r'\bfn (\w+)\(', (ROOT / 'crates/wasm-runtime/src/wasm.rs').read_text()))
     runtime_counted = set(result.get('counted_runtime_helpers', []))
     helpers = {k: v for k, v in guest.items() if k in runtime or k in runtime_counted or k.startswith('fs_')
                and not k.startswith(('fs_scalar_body_', 'fs_local_'))}

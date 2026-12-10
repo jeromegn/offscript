@@ -310,12 +310,8 @@ fn standalone_promises_and_await_share_microtask_order_and_errors() {
 
 // Split from json_stringify_uses_length_of_array_like_for_proxy_arrays.
 // SerializeJSONArray reads index 0 before the result could exceed any string
-// limit, so the trap's error must propagate. Since f6c5dbba5 ("Write
-// JSON.stringify with a replacer function natively"), fs_json_general_array
-// in vendor/jawsm/src/wasm.rs throws the implementation-limit RangeError for
-// lengths above 2^31-1 before any element Get, so this regressed there.
+// limit, so the trap's error must propagate.
 #[test]
-#[ignore = "engine regression in vendor/jawsm fs_json_general_array (f6c5dbba5): RangeError before element Get"]
 fn json_stringify_infinite_proxy_length_propagates_index_errors() {
     let source = r#"
       function check(value, message) { if (!value) throw new Error(message); }

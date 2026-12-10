@@ -17,7 +17,7 @@ env:
   CARGO_TERM_COLOR: always
   RUSTC_WRAPPER: ''
   # Test threads each compile complete Wasm modules and run guest code above a
-  # 2 MiB guest stack (docs/stack-overflow.md).
+  # 2 MiB guest stack.
   RUST_TEST_THREADS: 4
   RUST_MIN_STACK: 8388608
 
@@ -60,6 +60,9 @@ jobs:
       - name: cargo test --test js_regressions
         shell: bash
         run: cargo test --locked --test js_regressions
-      - name: cargo test --test cli
+      - name: cargo test --test cli --test modules --test pipeline
         shell: bash
-        run: cargo test --locked --test cli
+        run: cargo test --locked --test cli --test modules --test pipeline
+      - name: cargo test --test engine_suite
+        shell: bash
+        run: cargo test --locked --test engine_suite

@@ -32239,8 +32239,8 @@ pub fn generate_module() -> WatModule {
             let length: f64 = 0.0;
             if ref_test!(value, Array) { length = (value as Array).length as f64; }
             else { length = (fs_json_guest(5, value, null, null) as Number).value; }
-            if length > 2147483647.0 { fs_generated_string_limit(); }
-            let count: i32 = length as i32;
+            let count: i32 = 2147483647;
+            if length < 2147483647.0 { count = length as i32; }
             fs_json_put(91);
             let i: i32 = 0;
             while i < count {
@@ -32249,6 +32249,7 @@ pub fn generate_module() -> WatModule {
                 if fs_json_general_property(value, null, i, depth + 1, replacer, list) == 0 { fs_json_put_null(); }
                 i += 1;
             }
+            if length > (count as f64) { fs_generated_string_limit(); }
             if count != 0 && fs_json_gap_length != 0 { fs_json_put_indent(depth); }
             fs_json_put(93);
         }
@@ -58979,7 +58980,7 @@ pub fn generate_module() -> WatModule {
         // Size the encoded snapshot before allocating storage, including CRLF
         // normalization and quoted disposition parameters in multipart fields.
         fn fs_web_fetch_form_fit(entries: Array, limit: i32) {
-            let delimiter: i32=fs_web_form_string(25).length+47;
+            let delimiter: i32=fs_web_form_string(25).length+46;
             let size: f64=(delimiter+fs_web_form_string(32).length) as f64;
             let prefix: i32=delimiter+fs_web_form_string(26).length+fs_web_form_string(27).length+
                 fs_web_form_string(30).length+fs_web_form_string(31).length;

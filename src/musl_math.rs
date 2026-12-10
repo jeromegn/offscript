@@ -1,21 +1,21 @@
 //! Math functions with the results of musl libc's libm.
 //!
 //! Bowser runs QuickJS-NG on wasi-libc, whose libm is musl 1.2.3 (wasi-libc
-//! commit b9ef79d7, see docs/math-musl.md). Offscript must return the same
+//! commit b9ef79d7; see NOTICE). Offscript must return the same
 //! bits on every platform, so these functions port that musl code operation for
 //! operation, using the wasi-libc variant of each file: round-to-nearest only
 //! (`WANT_ROUNDING 0`), `__expo2(x)` without a sign argument, and no fused
 //! multiply-add. Other Math functions come from the `libm` crate where it
 //! matches musl on the differential corpus.
 //!
-//! Copyright notices (kept from the sources, see docs/math-musl.md):
+//! Copyright notices (kept from the sources; see NOTICE):
 //! - exp, log, log2, pow: Copyright (c) 2018, Arm Limited. SPDX-License-Identifier: MIT
 //! - cbrt: Copyright (C) 1993 by Sun Microsystems, Inc. (FreeBSD s_cbrt.c, "Optimized
-//!   by Bruce D. Evans"), permissive notice preserved in docs/math-musl.md.
+//!   by Bruce D. Evans"), permissive notice preserved in NOTICE.
 //! - cosh, sinh, asinh, acosh, hypot, __expo2: musl libc, Copyright 2005-2020 Rich
 //!   Felker, et al. MIT License.
 //!
-//! The musl MIT license text and the full notice list are in docs/math-musl.md.
+//! The musl MIT license text and the full notice list are in NOTICE.
 //!
 //! cbrt is musl's cbrt, which is not correctly rounded for some inputs. The `libm`
 //! crate's cbrt is correctly rounded and disagrees with musl on those inputs, so

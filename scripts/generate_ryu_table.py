@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Generate vendor/jawsm/src/ryu_table.bin for the shortest round-trip number
-formatting in vendor/jawsm/src/wasm.rs (fs_ryu_shortest, docs/number-format.md).
+"""Generate crates/wasm-runtime/src/ryu_table.bin for the shortest round-trip number
+formatting in crates/wasm-runtime/src/wasm.rs (fs_ryu_shortest).
 
 Ryu (Ulf Adams, "Ryu: fast float-to-string conversion", PLDI 2018) multiplies
 by two tables of 125-bit values:
@@ -52,7 +52,7 @@ def pow5_inv(q):
 
 def main():
     out = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else (
-        pathlib.Path(__file__).resolve().parent.parent / 'vendor/jawsm/src/ryu_table.bin')
+        pathlib.Path(__file__).resolve().parent.parent / 'crates/wasm-runtime/src/ryu_table.bin')
     for i in range(POW5_SIZE):
         assert pow5bits(i) == (5 ** i).bit_length(), i
     pow5_bases = [pow5(STEP * b) for b in range((POW5_SIZE - 1) // STEP + 1)]
