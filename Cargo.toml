@@ -87,6 +87,11 @@ rustix = { version = "1", features = ["fs", "mm", "param", "process", "time"] }
 tikv-jemallocator = { version = "0.7", features = ["background_threads"], optional = true }
 tikv-jemalloc-sys = { version = "0.7", optional = true }
 
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+offscript-unikernel-vmm = { path = "crates/unikernel-vmm", optional = true }
+offscript-unikernel-abi = { path = "crates/unikernel-abi", optional = true }
+kvm-ioctls = { version = "0.19", optional = true }
+
 # examples/native_probe.rs reads Wasmtime's per-function compile log.
 [dev-dependencies]
 log = "0.4"
@@ -124,6 +129,8 @@ web-crypto = ["dep:offscript-crypto-host"]
 web-compression = ["dep:flate2", "dep:brotli"]
 # Sandboxed SQLite (`node:sqlite`) backed by Offscript's virtual VFS (never touches OS disk).
 node-sqlite = ["dep:libsqlite3-sys"]
+# Bare-metal Ring-0 Wasmtime AoT KVM microVM runner (`offscript vm ...`, Linux x86_64).
+unikernel-vm = ["dep:offscript-unikernel-vmm", "dep:offscript-unikernel-abi", "dep:kvm-ioctls"]
 
 [build-dependencies]
 anyhow = "1"
