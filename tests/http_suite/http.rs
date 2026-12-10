@@ -641,3 +641,178 @@ async fn read_windows_preserve_large_headers_and_streamed_payloads() {
     let final_metrics = server.shutdown().await.unwrap();
     assert_eq!(final_metrics["active_requests"], 0);
 }
+
+/// Writes `files` into a fresh directory, bundles the first one as an HTTP
+/// program, and returns the bundled JavaScript.
+fn bundle_http(name: &str, files: &[(&str, &str)]) -> anyhow::Result<String> {
+    bundle_http_with(name, files, false)
+}
+
+fn bundle_http_with(name: &str, files: &[(&str, &str)], node_compat: bool) -> anyhow::Result<String> {
+    let dir = std::env::temp_dir().join(format!(
+        "offscript-http-entry-{name}-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, source) in files {
+        std::fs::write(dir.join(file), source).unwrap();
+    }
+    let entry = dir.join(files[0].0);
+    let language = if files[0].0.ends_with(".ts") {
+        offscript::modules::Language::TypeScript
+    } else {
+        offscript::modules::Language::JavaScript
+    };
+    let bundle = offscript::modules::bundle_file_with_options(&entry, language, true, node_compat);
+    std::fs::remove_dir_all(&dir).ok();
+    Ok(bundle?.javascript)
+}
+
+async fn get_text(source: String, paths: &[&str]) -> Vec<String> {
+    let server = http::start(config(&source)).await.unwrap();
+    let client = reqwest::Client::new();
+    let mut out = vec![];
+    for path in paths {
+        let response = client
+            .get(format!("http://{}{path}", server.address))
+            .send()
+            .await
+            .unwrap();
+        out.push(format!("{} {}", response.status().as_u16(), response.text().await.unwrap()));
+    }
+    server.shutdown().await.unwrap();
+    out
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn standard_default_export_fetch_handlers() {
+    // JavaScript module: object literal with `this` preserved.
+    let js = bundle_http(
+        "js-object",
+        &[(
+            "main.js",
+            "export default { greeting: 'hi', fetch(request) { return new Response(this.greeting + ' ' + new URL(request.url).pathname); } };",
+        )],
+    )
+    .unwrap();
+    assert_eq!(get_text(js, &["/a", "/b"]).await, ["200 hi /a", "200 hi /b"]);
+
+    // JavaScript module: class instance exported from a dependency.
+    let js = bundle_http(
+        "js-class",
+        &[
+            ("main.js", "import { App } from './app.js';\nexport default new App('router');"),
+            (
+                "app.js",
+                "export class App { constructor(name) { this.name = name; this.count = 0; }\n  fetch(request) { this.count++; return new Response(this.name + ' ' + this.count); } }",
+            ),
+        ],
+    )
+    .unwrap();
+    assert_eq!(get_text(js, &["/", "/"]).await, ["200 router 1", "200 router 2"]);
+
+    // TypeScript: async method with annotated types, `satisfies ExportedHandler`.
+    let ts = bundle_http(
+        "ts-async",
+        &[(
+            "main.ts",
+            "const prefix: string = 'ts';\nexport default {\n  async fetch(request: Request): Promise<Response> {\n    await Promise.resolve();\n    return Response.json({ prefix, method: request.method });\n  },\n} satisfies ExportedHandler;\n",
+        )],
+    )
+    .unwrap();
+    assert_eq!(get_text(ts, &["/"]).await, [r#"200 {"prefix":"ts","method":"GET"}"#]);
+
+    // TypeScript class instance.
+    let ts = bundle_http(
+        "ts-class",
+        &[(
+            "main.ts",
+            "class Router implements ExportedHandler {\n  private hits = 0;\n  fetch(request: Request): Response { this.hits++; return new Response(`${request.method} ${this.hits}`); }\n}\nexport default new Router();\n",
+        )],
+    )
+    .unwrap();
+    assert_eq!(get_text(ts, &["/", "/"]).await, ["200 GET 1", "200 GET 2"]);
+
+    // An explicit serve() in a module wins over the default export.
+    let js = bundle_http(
+        "js-serve-wins",
+        &[(
+            "main.js",
+            "serve(() => new Response('serve'));\nexport default { fetch() { return new Response('default'); } };",
+        )],
+    )
+    .unwrap();
+    assert_eq!(get_text(js, &["/"]).await, ["200 serve"]);
+
+    // The HTTP declarations coexist with the Node compatibility declarations.
+    for (name, source) in [
+        ("ts-node-default", "export default { fetch(request: Request) { return new Response(request.method); } } satisfies ExportedHandler;\n"),
+        ("ts-node-listener", "self.addEventListener('fetch', (event: FetchEvent) => event.respondWith(new Response(event.request.method)));\nexport {};\n"),
+        ("ts-node-script", "addEventListener('fetch', (event: FetchEvent) => event.respondWith(new Response(event.request.method)));\n"),
+    ] {
+        let js = bundle_http_with(name, &[("main.ts", source)], true).unwrap();
+        assert_eq!(get_text(js, &["/"]).await, ["200 GET"], "{name}");
+    }
+
+    // Type errors in the handler are still reported.
+    let error = bundle_http(
+        "ts-type-error",
+        &[(
+            "main.ts",
+            "export default { fetch(request: Request): Response { return request.url; } } satisfies ExportedHandler;",
+        )],
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("Response"), "{error:#}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn service_worker_fetch_event_listeners() {
+    // Classic script, both direct source and bundled.
+    let classic = "addEventListener('fetch', function (event) {\n  if (event.type !== 'fetch' || self !== globalThis) throw new Error('bad event');\n  event.waitUntil(Promise.resolve());\n  event.respondWith(new Response('sw ' + new URL(event.request.url).pathname));\n});\n";
+    assert_eq!(get_text(classic.into(), &["/x"]).await, ["200 sw /x"]);
+    assert_eq!(
+        get_text(bundle_http("sw-classic", &[("main.js", classic)]).unwrap(), &["/y"]).await,
+        ["200 sw /y"]
+    );
+
+    // JavaScript module with an async response and a skipped first listener.
+    let module = bundle_http(
+        "sw-module",
+        &[(
+            "main.js",
+            "export {};\nself.addEventListener('fetch', () => {});\naddEventListener('fetch', (event) => event.respondWith(Promise.resolve(new Response('async'))));\naddEventListener('fetch', () => { throw new Error('not reached'); });\n",
+        )],
+    )
+    .unwrap();
+    assert_eq!(get_text(module, &["/"]).await, ["200 async"]);
+
+    // TypeScript classic script and module.
+    let ts = "addEventListener('fetch', (event: FetchEvent) => {\n  event.respondWith(handle(event.request));\n});\nasync function handle(request: Request): Promise<Response> { return new Response(`ts ${request.method}`); }\n";
+    assert_eq!(
+        get_text(bundle_http("sw-ts", &[("main.ts", ts)]).unwrap(), &["/"]).await,
+        ["200 ts GET"]
+    );
+    let ts_module = format!("export {{}};\n{ts}");
+    assert_eq!(
+        get_text(bundle_http("sw-ts-module", &[("main.ts", &ts_module)]).unwrap(), &["/"]).await,
+        ["200 ts GET"]
+    );
+
+    // A request no listener answers fails, and the program keeps serving.
+    let source = "addEventListener('fetch', (event) => { if (event.request.url.endsWith('/ok')) event.respondWith(new Response('ok')); });".to_string();
+    let results = get_text(source, &["/missing", "/ok"]).await;
+    assert_eq!(results[1], "200 ok");
+    assert!(results[0].starts_with("500"), "{results:?}");
+
+    // serve() keeps working unchanged, and mixing it with listeners is rejected.
+    assert_eq!(get_text("serve(() => new Response('plain'));".into(), &["/"]).await, ["200 plain"]);
+    let mixed = http::compile_http(
+        "serve(() => new Response('a'));\ntry { addEventListener('fetch', () => {}); } catch (e) { console.log(e.name, e.message); }\ntry { removeEventListener('fetch', () => {}); serve(() => new Response('b')); } catch (e) { console.log(e.name, e.message); }",
+    )
+    .unwrap();
+    assert_eq!(
+        offscript::execute_javascript(&mixed.wasm).unwrap(),
+        "TypeError One handler required\nTypeError One handler required\n"
+    );
+}

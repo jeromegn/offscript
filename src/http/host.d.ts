@@ -66,3 +66,13 @@ declare class Response {
 }
 declare function fetch(url:string|URL|Request,init?:RequestInit):Promise<Response>;
 declare function serve(handler:(request:Request)=>Response|Promise<Response>):void;
+/** The event passed to `addEventListener('fetch', ...)` listeners. */
+interface FetchEvent {
+  readonly type:'fetch';readonly request:Request;
+  respondWith(response:Response|Promise<Response>):void;waitUntil(promise:Promise<unknown>):void;
+}
+/** The shape of `export default { fetch(request) { ... } }` (WinterCG / Workers style). */
+interface ExportedHandler {fetch(request:Request):Response|Promise<Response>;}
+declare function addEventListener(type:'fetch',listener:((event:FetchEvent)=>void)|{handleEvent(event:FetchEvent):void}):void;
+declare function removeEventListener(type:'fetch',listener:((event:FetchEvent)=>void)|{handleEvent(event:FetchEvent):void}):void;
+declare var self:typeof globalThis;

@@ -215,6 +215,40 @@ Response.prototype.json = Request.prototype.json;
 Response.json = function (value, init) { var text = JSON.stringify(value); if (text === undefined) throw new TypeError('Value is not JSON serializable'); var r = new Response(text, init); if (!r.headers.has('content-type')) r.headers.set('content-type', 'application/json'); return r; };
 function serve(handler) { if (typeof handler !== 'function' || __fsHandler !== null) throw new TypeError('One handler required'); __fsHandler = handler; }
 function __fsReady() { return typeof __fsHandler === 'function'; }
+// Service Worker style addEventListener('fetch', ...). Fetch listeners share
+// serve()'s single handler slot: the first one installs the dispatcher, and
+// mixing listeners with serve() is rejected like a second serve() call.
+var __fsFetchListeners = [];
+var self = globalThis;
+function FetchEvent(request) { this.request = request; this._response = undefined; this._state = 0; }
+FetchEvent.prototype.type = 'fetch';
+FetchEvent.prototype.respondWith = function (response) {
+  if (this._state !== 0) throw new DOMException(this._state === 1 ? 'respondWith already called' : 'respondWith called after dispatch', 'InvalidStateError');
+  this._state = 1; this._response = response;
+};
+FetchEvent.prototype.waitUntil = function (promise) { Promise.resolve(promise).then(undefined, function () {}); };
+function __fsDispatchFetch(request) {
+  var event = new FetchEvent(request), listeners = __fsFetchListeners;
+  for (var i = 0; i < listeners.length && event._state === 0; i++) {
+    var listener = listeners[i];
+    if (typeof listener === 'function') listener.call(self, event); else listener.handleEvent(event);
+  }
+  if (event._state !== 1) { event._state = 2; throw new TypeError('No fetch listener called respondWith'); }
+  return event._response;
+}
+function addEventListener(type, listener) {
+  if (type !== 'fetch' || listener === null || listener === undefined) return;
+  if (typeof listener !== 'function' && (typeof listener !== 'object' || typeof listener.handleEvent !== 'function')) throw new TypeError('Listener must be a function or have handleEvent');
+  if (__fsHandler !== null && __fsHandler !== __fsDispatchFetch) throw new TypeError('One handler required');
+  if (__fsFetchListeners.indexOf(listener) < 0) __fsFetchListeners.push(listener);
+  __fsHandler = __fsDispatchFetch;
+}
+function removeEventListener(type, listener) {
+  if (type !== 'fetch') return;
+  var index = __fsFetchListeners.indexOf(listener);
+  if (index >= 0) __fsFetchListeners.splice(index, 1);
+  if (__fsFetchListeners.length === 0 && __fsHandler === __fsDispatchFetch) __fsHandler = null;
+}
 function __fsBufferedChunk(body) {
   // The emit operation immediately copies into transport-owned storage, so
   // a sole chunk needs no intermediate concatenation or exposed alias.

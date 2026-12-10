@@ -859,6 +859,18 @@ fn build(path: &Path, language: Language, http: bool, node_compat: bool) -> Resu
             "throw new Error('Unknown bundled module');\n}}, __offscript_bundle_{id});\n"
         ));
     }
+    if http {
+        // Standard WinterCG/Workers entry: `export default { fetch(request) }`.
+        // An explicit serve() or fetch listener during initialization wins.
+        // A method call keeps `this` bound to the exported object.
+        output.push_str(
+            "if (typeof __fsReady === \"function\" && !__fsReady()) {\n\
+             var __fsDefault = __offscript_bundle_0.default;\n\
+             if (__fsDefault !== null && (typeof __fsDefault === \"object\" || typeof __fsDefault === \"function\") && typeof __fsDefault.fetch === \"function\") {\n\
+             serve(function (request) { return __fsDefault.fetch(request); });\n\
+             }\n}\n",
+        );
+    }
     output.push_str("})();\n");
     Ok(Bundle {
         javascript: output,
