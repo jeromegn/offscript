@@ -1,0 +1,666 @@
+use offscript::http::{self, EngineKind, ServerConfig};
+use std::time::Duration;
+fn config(source: &str) -> ServerConfig {
+    ServerConfig {
+        source: source.into(),
+        timeout: Duration::from_secs(5),
+        ..Default::default()
+    }
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prepared_module_serves_retained_state_and_preserves_deadlines() {
+    let compiled = http::prepared::compile_application(
+        "var calls = 0; serve(function (r) { if (r.url.indexOf('/loop') >= 0) { while (true) {} } return new Response('call ' + (++calls)); });",
+        false,
+    ).unwrap();
+    let bytes = compiled.module.serialize().unwrap();
+    drop(compiled);
+    // SAFETY: these exact bytes were just produced by Module::serialize above.
+    let module =
+        unsafe { wasmtime::Module::deserialize(&http::prepared::engine().unwrap(), &bytes) }
+            .unwrap();
+    // Invalid source deliberately proves start() uses the supplied module.
+    let mut settings = config("this is not valid JavaScript (");
+    settings.prepared_module = Some(module);
+    settings.timeout = Duration::from_millis(200);
+    let server = http::start(settings).await.unwrap();
+    let client = reqwest::Client::new();
+    let base = format!("http://{}", server.address);
+    for n in 1..=3 {
+        assert_eq!(
+            client
+                .get(&base)
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            format!("call {n}")
+        );
+    }
+    assert!(
+        client
+            .get(format!("{base}/loop"))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_server_error()
+    );
+    assert_eq!(
+        client
+            .get(&base)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "call 4"
+    );
+    server.shutdown().await.unwrap();
+}
+#[test]
+fn guest_runtime_value_semantics() {
+    let artifact = http::compile_http(
+        r#"
+      console.log(JSON.stringify([['content-type', 'text/plain']]));
+      console.log(JSON.stringify(new Headers([['x-hello', 'world']])._pairs));
+      console.log(JSON.stringify(new Response('saved').headers._pairs));
+      console.log(__fsHeaderName('content-type'));
+      console.log(__fsHeaderValue('text/plain'));
+    "#,
+    )
+    .unwrap();
+    let output = offscript::execute_javascript(&artifact.wasm).unwrap();
+    assert_eq!(
+        output,
+        "[[\"content-type\",\"text/plain\"]]\n[[\"x-hello\",\"world\"]]\n[[\"content-type\",\"text/plain;charset=UTF-8\"]]\ncontent-type\ntext/plain\n"
+    );
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn persistent_handler_headers_json_owned_bytes_and_failure_recovery() {
+    let server = http::start(config(include_str!("../../examples/http/app.js")))
+        .await
+        .unwrap();
+    let client = reqwest::Client::new();
+    let base = format!("http://{}", server.address);
+    for _ in 0..3 {
+        assert_eq!(
+            client
+                .get(format!("{base}/fixed"))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "Hello, world!"
+        );
+    }
+    assert_eq!(
+        client
+            .get(format!("{base}/headers"))
+            .header("x-name", "reader")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "Hello, reader!"
+    );
+    let bytes: Vec<_> = (0..65536).map(|i| (i % 256) as u8).collect();
+    assert_eq!(
+        client
+            .post(format!("{base}/echo"))
+            .body(bytes.clone())
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap()
+            .as_ref(),
+        bytes
+    );
+    let response = client
+        .post(format!("{base}/json"))
+        .body(r#"{"name":"héllo 😀","count":41}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let value: serde_json::Value =
+        serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(value, serde_json::json!({"name":"héllo 😀","total":42}));
+    assert_eq!(
+        client
+            .post(format!("{base}/json"))
+            .body("{bad")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        500
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/fixed"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let metrics = server.shutdown().await.unwrap();
+    assert!(metrics["requests"].as_u64().unwrap() >= 8);
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn callbacks_are_async_and_buffers_survive_subsequent_requests() {
+    let server=http::start(config(r#"
+      var retained = null, calls = 0;
+      serve(function (request) {
+        calls++;
+        if (calls === 1) return request.bytes().then(function (b) { retained = b; return new Response('saved'); });
+        var order = '';
+        var p = Promise.resolve().then(function () { order += 'later'; return retained; });
+        order += 'now';
+        return p.then(function (b) { if (order !== 'nowlater') throw new Error(order); return new Response(b); });
+      });
+    "#)).await.unwrap();
+    let client = reqwest::Client::new();
+    let url = format!("http://{}", server.address);
+    assert_eq!(
+        client
+            .post(&url)
+            .body(vec![0, 255, 128, 42])
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "saved"
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            client
+                .get(&url)
+                .send()
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap()
+                .as_ref(),
+            [0, 255, 128, 42]
+        );
+    }
+    server.shutdown().await.unwrap();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn outbound_parallel_requests_do_not_block_worker_and_streaming_is_bounded() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap();
+    let (arrivals, mut arrived) = tokio::sync::mpsc::channel(2);
+    let release = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    let upstream_release = release.clone();
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let arrivals = arrivals.clone();
+            let release = upstream_release.clone();
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut bytes = [0; 4096];
+                let _ = socket.read(&mut bytes).await;
+                arrivals.send(()).await.unwrap();
+                let _permit = release.acquire().await.unwrap();
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
+                    .await;
+            });
+        }
+    });
+    let server = http::start(config(include_str!("../../examples/http/app.js")))
+        .await
+        .unwrap();
+    let client = reqwest::Client::new();
+    let base = format!("http://{}", server.address);
+    let pending = tokio::spawn(
+        client
+            .get(format!("{base}/parallel"))
+            .header("x-upstream", format!("http://{upstream}/"))
+            .send(),
+    );
+    // Both upstream requests must be in flight before either is allowed to finish.
+    for _ in 0..2 {
+        tokio::time::timeout(Duration::from_secs(5), arrived.recv())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let fast = tokio::time::timeout(
+        Duration::from_secs(1),
+        client.get(format!("{base}/fixed")).send(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(fast.status(), 200);
+    assert!(!pending.is_finished());
+    release.add_permits(2);
+    assert_eq!(
+        pending.await.unwrap().unwrap().text().await.unwrap(),
+        "okok"
+    );
+    let bytes: Vec<_> = (0..1024 * 1024).map(|i| (i % 251) as u8).collect();
+    let result = client
+        .post(format!("{base}/stream"))
+        .body(bytes.clone())
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(result.as_ref(), bytes);
+    let metrics = server.shutdown().await.unwrap();
+    assert_eq!(metrics["fetches"], 2);
+    assert!(metrics["body_pulls"].as_u64().unwrap() > 5);
+    task.abort();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fetch_abort_and_rejection_propagate() {
+    let server=http::start(config(r#"
+      serve(function (request) {
+        var c = new AbortController();
+        var p = fetch('http://127.0.0.1:1/', { signal: c.signal }); c.abort(new Error('stop'));
+        return p.then(function () { return new Response('wrong'); }, function (e) { return new Response('cancelled'); });
+      });
+    "#)).await.unwrap();
+    assert_eq!(
+        reqwest::get(format!("http://{}", server.address))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "cancelled"
+    );
+    server.shutdown().await.unwrap();
+}
+#[cfg(feature = "http-quickjs")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quickjs_uses_the_same_transport_and_application() {
+    for native_json in [false, true] {
+        let mut c = config(include_str!("../../examples/http/app.js"));
+        c.engine = EngineKind::QuickJs;
+        c.quickjs_native_json = native_json;
+        let server = http::start(c).await.unwrap();
+        let client = reqwest::Client::new();
+        let url = format!("http://{}/json", server.address);
+        let response = client
+            .post(url)
+            .body(r#"{"name":"reference","count":4}"#)
+            .send()
+            .await
+            .unwrap();
+        let value: serde_json::Value =
+            serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(value, serde_json::json!({"name":"reference","total":5}));
+        server.shutdown().await.unwrap();
+    }
+}
+
+#[test]
+fn guest_promises_codecs_json_and_headers() {
+    let artifact=http::compile_http(r#"
+      function check(ok) { if (!ok) throw new Error('assertion failed'); }
+      var order = '';
+      Promise.resolve({then: function (resolve) { order += 'adopt'; resolve(7); resolve(9); }}).then(function (v) { check(v === 7); order += 'then'; });
+      order += 'sync'; __fsDrain(); check(order === 'syncadoptthen');
+      Promise.all([Promise.resolve(1), 2]).then(function (v) { check(v[0] === 1 && v[1] === 2); });
+      var caught = false;
+      Promise.resolve().then(function () { throw new Error('test'); }).finally(function () { order += 'finally'; }).catch(function (e) { check(e.message === 'test'); caught = true; });
+      __fsDrain(); check(caught);
+      var text = 'héllo 😀'; check(__fsDecoder.decode(__fsEncoder.encode(text)) === text);
+      check(JSON.stringify([0.5,-0.5,1e21,-1e21,1e-7,5e-324,1.2345678901234567]) === '[0.5,-0.5,1e+21,-1e+21,1e-7,5e-324,1.2345678901234567]');
+      check(JSON.parse('1.2345678901234567') === 1.2345678901234567);
+      check(JSON.parse('9007199254740993') === 9007199254740992);
+      check(JSON.parse('5e-324') === 5e-324);
+      check(__fsDecoder.decode(__fsEncoder.encode('\uD800')) === '\uFFFD');
+      var bytes = new ByteBuffer(4); bytes.set(0,239); bytes.set(1,187); bytes.set(2,191); bytes.set(3,97);
+      check(__fsDecoder.decode(bytes) === 'a'); bytes.set(0,255); check(__fsDecoder.decode(bytes).charCodeAt(0) === 65533);
+      var object = JSON.parse('{"__proto__":{"polluted":true},"x":[null,true,false,1.25,-2e2]}');
+      check(object.__proto__.polluted === true && ({}).polluted === undefined && object.x[4] === -200);
+      check(JSON.stringify({a:undefined,b:[undefined,NaN],c:'\uD800'}) === '{"b":[null,null],"c":"\\ud800"}');
+      var calls = '', root = {a:1,b:2,c:3};
+      check(JSON.stringify(root, ['b','a','b']) === '{"b":2,"a":1}');
+      check(JSON.stringify(root, function (key, value) { calls += key; return key === 'a' ? undefined : value; }) === '{"b":2,"c":3}' && calls === 'abc');
+      check(JSON.stringify({a:[1,{b:2}]}, null, 2) === '{\n  "a": [\n    1,\n    {\n      "b": 2\n    }\n  ]\n}');
+      check(JSON.stringify([1,2], null, 'abcdefghijk') === '[\nabcdefghij1,\nabcdefghij2\n]');
+      var invalid = false; try { JSON.parse('[1,]'); } catch (e) { invalid = true; } check(invalid);
+      invalid = false; var cycle = {}; cycle.x = cycle; try { JSON.stringify(cycle); } catch (e) { invalid = true; } check(invalid);
+      var h = new Headers([['X-Test',' one '],['x-test','two']]); check(h.get('X-Test') === 'one, two');
+      invalid = false; try { h.set('x-test', 'bad\r\nvalue'); } catch (e) { invalid = true; } check(invalid);
+      console.log('HTTP primitives ok');
+    "#).unwrap();
+    assert_eq!(
+        offscript::execute_javascript(&artifact.wasm).unwrap(),
+        "HTTP primitives ok\n"
+    );
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn large_owned_response_streams_without_overflowing_packet_storage() {
+    let server=http::start(config("var b = new ByteBuffer(3 * 1024 * 1024); b.set(0, 42); b.set(b.byteLength - 1, 255); serve(function () { return new Response(b); });")).await.unwrap();
+    let body = reqwest::get(format!("http://{}", server.address))
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(body.len(), 3 * 1024 * 1024);
+    assert_eq!(body[0], 42);
+    assert_eq!(body[body.len() - 1], 255);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disconnect_cancels_outbound_work_and_cpu_deadlines_interrupt_loops() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap();
+    let (arrived, arrival) = tokio::sync::oneshot::channel();
+    let upstream_task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0; 4096];
+        assert!(socket.read(&mut buf).await.unwrap() > 0);
+        let _ = arrived.send(());
+        // Cancellation closes the abandoned outbound socket.
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), socket.read(&mut buf))
+                .await
+                .unwrap()
+                .unwrap(),
+            0
+        );
+    });
+    let mut c = config(
+        r#"
+      var cancelled = 0;
+      serve(function (request) {
+        if (request.url.indexOf('/cancelled') >= 0) return new Response('' + cancelled);
+        request.signal.addEventListener('abort', function () { cancelled++; });
+        return fetch(request.headers.get('x-upstream')).then(function (response) { return new Response(response.body); });
+      });
+    "#,
+    );
+    c.timeout = Duration::from_secs(2);
+    let server = http::start(c).await.unwrap();
+    let mut client = tokio::net::TcpStream::connect(server.address)
+        .await
+        .unwrap();
+    client
+        .write_all(
+            format!(
+                "GET /upstream HTTP/1.1\r\nHost: local\r\nx-upstream: http://{upstream}/\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    arrival.await.unwrap();
+    drop(client);
+    upstream_task.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(server.metrics()["active_fetches"], 0);
+    assert_eq!(server.metrics()["pending_responses"], 0);
+    assert_eq!(
+        reqwest::get(format!("http://{}/cancelled", server.address))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "1"
+    );
+    server.shutdown().await.unwrap();
+
+    let mut c = config("serve(function () { while (true) {} });");
+    c.timeout = Duration::from_millis(100);
+    let server = http::start(c).await.unwrap();
+    let response = tokio::time::timeout(
+        Duration::from_secs(2),
+        reqwest::get(format!("http://{}", server.address)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(response.status().is_server_error());
+    tokio::time::timeout(Duration::from_secs(2), server.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
+fn packet_lengths_are_checked_and_binary_data_round_trips() {
+    let packet = http::Packet::new(
+        1,
+        7,
+        42,
+        serde_json::json!({"headers":[["x","é"]]}),
+        (0..=255).collect(),
+    );
+    let encoded = packet.encode().unwrap();
+    for length in 1..encoded.len() {
+        assert!(http::Packet::decode_all(&encoded[..length]).is_err());
+    }
+    let mut two = encoded.clone();
+    two.extend_from_slice(&encoded);
+    let decoded = http::Packet::decode_all(&two).unwrap();
+    assert_eq!(decoded.len(), 2);
+    assert_eq!(decoded[0].meta, packet.meta);
+    assert_eq!(decoded[0].body, packet.body);
+    let mut bad = encoded;
+    bad[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(http::Packet::decode_all(&bad).is_err());
+}
+
+#[test]
+fn logging_uses_owned_storage_beyond_legacy_scratch_capacity() {
+    let artifact = http::compile_http(
+        "var s='x'; for(var i=0;i<18;i++) s+=s; console.log(s); console.log('done');",
+    )
+    .unwrap();
+    let output = offscript::execute_javascript(&artifact.wasm).unwrap();
+    assert_eq!(output.len(), 262150);
+    assert!(output.ends_with("\ndone\n"));
+    assert!(output.as_bytes()[..262144].iter().all(|b| *b == b'x'));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn outbound_upload_and_download_stream_without_collecting_the_body() {
+    let upstream = http::start(config(
+        "serve(function (request) { return new Response(request.body); });",
+    ))
+    .await
+    .unwrap();
+    let server = http::start(config(
+        r#"
+      serve(function (request) {
+        return fetch(request.headers.get('x-upstream'), { method: 'POST', body: request.body })
+          .then(function (response) { return new Response(response.body); });
+      });
+    "#,
+    ))
+    .await
+    .unwrap();
+    let bytes: Vec<_> = (0..3 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+    let result = reqwest::Client::new()
+        .post(format!("http://{}", server.address))
+        .header("x-upstream", format!("http://{}", upstream.address))
+        .body(bytes.clone())
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(result.as_ref(), bytes);
+    let metrics = server.shutdown().await.unwrap();
+    assert_eq!(metrics["fetches"], 1);
+    assert!(metrics["body_pulls"].as_u64().unwrap() > 32);
+    assert_eq!(metrics["application_host_calls"], 0);
+    upstream.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn utf8_decoding_matches_replacement_semantics_for_arbitrary_bytes() {
+    let server=http::start(config("serve(function (request) { return request.text().then(function (text) { return new Response(text); }); });")).await.unwrap();
+    let mut bytes = Vec::new();
+    for a in 0..=255 {
+        for b in 0..=255 {
+            bytes.extend_from_slice(&[a, b, b' ']);
+        }
+    }
+    let mut state = 42u32;
+    for _ in 0..8192 {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        bytes.push(state as u8);
+    }
+    let expected = String::from_utf8_lossy(&bytes).as_bytes().to_vec();
+    let response = reqwest::Client::new()
+        .post(format!("http://{}", server.address))
+        .body(bytes)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.bytes().await.unwrap().as_ref(), expected);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guest_generated_stream_obeys_pulls_and_exposes_body_consumption() {
+    let server = http::start(config(
+        r#"
+      serve(function () {
+        var i = 0;
+        var stream = new ReadableStream({pull: function (controller) {
+          if (controller.desiredSize !== 1) throw new Error('backpressure');
+          if (i === 128) { controller.close(); return; }
+          var chunk = new ByteBuffer(1024); chunk.set(0, i++); controller.enqueue(chunk);
+        }});
+        var response = new Response(stream);
+        if (response.bodyUsed) throw new Error('premature consumption');
+        return response;
+      });
+    "#,
+    ))
+    .await
+    .unwrap();
+    let body = reqwest::get(format!("http://{}", server.address))
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(body.len(), 128 * 1024);
+    for i in 0..128 {
+        assert_eq!(body[i * 1024], i as u8);
+    }
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn response_framing_and_byte_string_headers_are_owned_by_transport() {
+    let server=http::start(config(r#"
+      serve(function (request) {
+        return new Response('ok', {headers: [['x-copy',request.headers.get('x-value')],['content-length','999'],['transfer-encoding','chunked']]});
+      });
+    "#)).await.unwrap();
+    let response = reqwest::Client::new()
+        .get(format!("http://{}", server.address))
+        .header(
+            "x-value",
+            hyper::header::HeaderValue::from_bytes(&[0xe9]).unwrap(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.headers()["x-copy"].as_bytes(), [0xe9]);
+    assert_eq!(response.headers()["content-length"], "2");
+    assert_eq!(response.text().await.unwrap(), "ok");
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_immediate_fetch_failures_release_all_io_resources() {
+    let server=http::start(config(r#"
+      serve(function () {
+        return fetch('not a URL').then(function () { return new Response('wrong'); },function () { return new Response('caught'); });
+      });
+    "#)).await.unwrap();
+    let client = reqwest::Client::new();
+    let url = format!("http://{}", server.address);
+    for _ in 0..50 {
+        assert_eq!(
+            client.get(&url).send().await.unwrap().text().await.unwrap(),
+            "caught"
+        );
+    }
+    let metrics = server.metrics();
+    assert_eq!(metrics["active_fetches"], 0);
+    assert_eq!(metrics["active_io_tasks"], 0);
+    assert_eq!(metrics["active_inputs"], 0);
+    assert_eq!(metrics["streaming_responses"], 0);
+    server.shutdown().await.unwrap();
+}
+#[test]
+fn unsupported_async_generators_are_rejected_before_execution() {
+    assert!(
+        http::compile_http("async function* values() { yield 1; }")
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("async generators")
+    );
+    assert!(
+        http::compile_http("serve(async function () { for await (var x of []) {} });")
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("for-await-of")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_windows_preserve_large_headers_and_streamed_payloads() {
+    let server = http::start(config("serve(async function(r) { var size = r.headers.get('x-large').length; return new Response(await r.bytes(), {headers:{'x-size':''+size}}); });")).await.unwrap();
+    let client = reqwest::Client::new();
+    let payload: Vec<u8> = (0..300_000).map(|i| (i % 251) as u8).collect();
+    for _ in 0..2 {
+        let response = client
+            .post(format!("http://{}/", server.address))
+            .header("x-large", "a".repeat(60_000))
+            .body(payload.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["x-size"], "60000");
+        assert_eq!(response.bytes().await.unwrap().as_ref(), payload);
+    }
+    let final_metrics = server.shutdown().await.unwrap();
+    assert_eq!(final_metrics["active_requests"], 0);
+}
