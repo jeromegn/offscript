@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="542" viewBox="0 0 980 542" role="img" aria-label="Memory footprint &amp; start-up">
+<title>Memory footprint &amp; start-up</title>
+<rect x="0.5" y="0.5" width="979" height="541" rx="10" fill="#ffffff" stroke="#d8d5c8"/>
+<text x="24" y="34" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#1d1d1b" text-anchor="start">Memory footprint &amp; start-up</text>
+<text x="24" y="54" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5c5c57" text-anchor="start">console.log(&quot;ok&quot;): median of 20 processes on CPU 2. Peak RSS from wait4. Lower = better.</text>
+<text x="24" y="92" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1d1d1b" text-anchor="start">Start-up wall time (ms)</text>
+<line x1="234" y1="104" x2="234" y2="252" stroke="#e8e6de" stroke-width="1"/>
+<text x="234" y="266" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#5c5c57" text-anchor="middle">0</text>
+<line x1="324.3" y1="104" x2="324.3" y2="252" stroke="#e8e6de" stroke-width="1"/>
+<text x="324.3" y="266" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#5c5c57" text-anchor="middle">10</text>
+<line x1="414.6" y1="104" x2="414.6" y2="252" stroke="#e8e6de" stroke-width="1"/>
+<text x="414.6" y="266" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#5c5c57" text-anchor="middle">20</text>
+<text x="468" y="280" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#5c5c57" text-anchor="end">ms</text>
+<text x="226" y="120" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1d1d1b" text-anchor="end">Offscript compile --standalone</text>
+<rect x="234" y="108" width="67.7" height="16" rx="2" fill="#257de0"><title>Offscript compile --standalone: 7.5 ms</title></rect>
+<text x="306.7" y="120" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1d1d1b" text-anchor="start">7.5</text>
+<text x="226" y="144" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1d1d1b" text-anchor="end">Offscript run (cached)</text>
+<rect x="234" y="132" width="76.7" height="16" rx="2" fill="#257de0"><title>Offscript run (cached): 8.5 ms</title></rect>
+<text x="315.7" y="144" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1d1d1b" text-anchor="start">8.5</text>
+<text x="226" y="168" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1d1d1b" text-anchor="end">QuickJS</text>
+<rect x="234" y="156" width="19.9" height="16" rx="2" fill="#1d1d1b"><title>QuickJS: 2.2 ms</title></rect>
+<text x="258.9" y="168" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1d1d1b" text-anchor="start">2.2</text>
+<text x="226" y="192" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1d1d1b" text-anchor="end">Hermes (.hbc)</text>
+<rect x="234" y="180" width="22.6" height="16" rx="2" fill="#00a383"><title>Hermes (.hbc): 2.5 ms</title></rect>
+<text x="261.6" y="192" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1d1d1b" text-anchor="start">2.5</text>
+<text x="226" y="216" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1d1d1b" text-anchor="end">Node --jitless</text>
+<rect x="234" y="204" width="195" height="16" rx="2" fill="#f47230"><title>Node --jitless: 21.6 ms</title></rect>
+<text x="434" y="216" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1d1d1b" text-anchor="start">21.6</text>
+<text x="226" y="240" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1d1d1b" text-anchor="end">Node (V8 JIT)</text>
+<rect x="234" y="228" width="171.5" height="16" rx="2" fill="#55554f"><title>Node (V8 JIT): 19 ms</title></rect>
+<text x="410.5" y="240" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1d1d1b" text-anchor="start">19</text>
+<line x1="234" y1="104" x2="234" y2="252" stroke="#5c5c57" stroke-width="1"/>
+<text x="502" y="92" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1d1d1b" text-anchor="start">Start-up peak RSS (MiB)</text>
+<line x1="712" y1="104" x2="712" y2="252" stroke="#e8e6de" stroke-width="1"/>
+<text x="712" y="266" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#5c5c57" text-anchor="middle">0</text>
+<line x1="798.7" y1="104" x2="798.7" y2="252" stroke="#e8e6de" stroke-width="1"/>
+<text x="798.7" y="266" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#5c5c57" text-anchor="middle">20</text>
+<line x1="885.3" y1="104" x2="885.3" y2="252" stroke="#e8e6de" stroke-width="1"/>
+<text x="885.3" y="266" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#5c5c57" text-anchor="middle">40</text>
+<text x="946" y="280" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#5c5c57" text-anchor="end">MiB</text>
+<text x="704" y="120" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1d1d1b" text-anchor="end">Offscript compile --standalone</text>
+<rect x="712" y="108" width="107" height="16" rx="2" fill="#257de0"><title>Offscript compile --standalone: 24.7 MiB</title></rect>
+<text x="824" y="120" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1d1d1b" text-anchor="start">24.7</text>
+<text x="704" y="144" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1d1d1b" text-anchor="end">Offscript run (cached)</text>
+<rect x="712" y="132" width="160.8" height="16" rx="2" fill="#257de0"><title>Offscript run (cached): 37.1 MiB</title></rect>
+<text x="877.8" y="144" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1d1d1b" text-anchor="start">37.1</text>
+<text x="704" y="168" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1d1d1b" text-anchor="end">QuickJS</text>
+<rect x="712" y="156" width="13.4" height="16" rx="2" fill="#1d1d1b"><title>QuickJS: 3.1 MiB</title></rect>
+<text x="730.4" y="168" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1d1d1b" text-anchor="start">3.1</text>
+<text x="704" y="192" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1d1d1b" text-anchor="end">Hermes (.hbc)</text>
+<rect x="712" y="180" width="16.9" height="16" rx="2" fill="#00a383"><title>Hermes (.hbc): 3.9 MiB</title></rect>
+<text x="733.9" y="192" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1d1d1b" text-anchor="start">3.9</text>
+<text x="704" y="216" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1d1d1b" text-anchor="end">Node --jitless</text>
+<rect x="712" y="204" width="183.7" height="16" rx="2" fill="#f47230"><title>Node --jitless: 42.4 MiB</title></rect>
+<text x="900.7" y="216" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1d1d1b" text-anchor="start">42.4</text>
+<text x="704" y="240" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#1d1d1b" text-anchor="end">Node (V8 JIT)</text>
+<rect x="712" y="228" width="195" height="16" rx="2" fill="#55554f"><title>Node (V8 JIT): 45 MiB</title></rect>
+<text x="912" y="240" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1d1d1b" text-anchor="start">45</text>
+<line x1="712" y1="104" x2="712" y2="252" stroke="#5c5c57" stroke-width="1"/>
+<text x="24" y="292" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5c5c57" text-anchor="start">Offscript cached run, /proc/PID/smaps_rollup: ~33 MiB RSS = 5.1 MiB Private_Dirty (GC heap, allocator, stacks) + ~28 MiB clean file-backed pages (binary 19.6, runtime .cwasm 8.3), reclaimable page cache.</text>
+<text x="24" y="326" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1d1d1b" text-anchor="start">Peak RSS under load (MiB, log scale)</text>
+<circle cx="336" cy="322" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="1.5"></circle>
+<text x="346" y="326" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="start">Offscript</text>
+<rect x="416.4" y="317.1" width="9.9" height="9.9" fill="#f47230" stroke="#ffffff" stroke-width="1.5"></rect>
+<text x="431.4" y="326" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="start">Node --jitless</text>
+<path d="M539.8 315.1L546.7 322L539.8 328.9L532.9 322Z" fill="#00a383" stroke="#ffffff" stroke-width="1.5"></path>
+<text x="549.8" y="326" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="start">Hermes</text>
+<path d="M605.4 315.4L612 327.3L598.8 327.3Z" fill="none" stroke="#55554f" stroke-width="2"></path>
+<text x="615.4" y="326" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="start">Node (V8 JIT)</text>
+<circle cx="717.2" cy="322" r="4.5" fill="none" stroke="#1d1d1b" stroke-width="2"></circle>
+<text x="727.2" y="326" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="start">QuickJS </text>
+<line x1="200" y1="344" x2="200" y2="498" stroke="#e8e6de" stroke-width="1"/>
+<text x="200" y="512" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#5c5c57" text-anchor="middle">2</text>
+<line x1="309.5" y1="344" x2="309.5" y2="498" stroke="#e8e6de" stroke-width="1"/>
+<text x="309.5" y="512" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#5c5c57" text-anchor="middle">5</text>
+<line x1="392.4" y1="344" x2="392.4" y2="498" stroke="#e8e6de" stroke-width="1"/>
+<text x="392.4" y="512" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#5c5c57" text-anchor="middle">10</text>
+<line x1="475.2" y1="344" x2="475.2" y2="498" stroke="#e8e6de" stroke-width="1"/>
+<text x="475.2" y="512" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#5c5c57" text-anchor="middle">20</text>
+<line x1="584.8" y1="344" x2="584.8" y2="498" stroke="#e8e6de" stroke-width="1"/>
+<text x="584.8" y="512" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#5c5c57" text-anchor="middle">50</text>
+<line x1="667.6" y1="344" x2="667.6" y2="498" stroke="#e8e6de" stroke-width="1"/>
+<text x="667.6" y="512" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#5c5c57" text-anchor="middle">100</text>
+<line x1="750.5" y1="344" x2="750.5" y2="498" stroke="#e8e6de" stroke-width="1"/>
+<text x="750.5" y="512" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#5c5c57" text-anchor="middle">200</text>
+<line x1="860" y1="344" x2="860" y2="498" stroke="#e8e6de" stroke-width="1"/>
+<text x="860" y="512" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#5c5c57" text-anchor="middle">500</text>
+<text x="860" y="526" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#5c5c57" text-anchor="end">MiB (log), lower = better</text>
+<rect x="30" y="348" width="920" height="30" rx="0" fill="#f6f5f0"></rect>
+<text x="188" y="367" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="end">zoo-richards</text>
+<line x1="266.9" y1="363" x2="597" y2="363" stroke="#b9b7ad" stroke-width="2"/>
+<circle cx="556.6" cy="363" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="1.5"><title>zoo-richards: Offscript 39.5 MiB</title></circle>
+<rect x="564.8" y="358.1" width="9.9" height="9.9" fill="#f47230" stroke="#ffffff" stroke-width="1.5"><title>zoo-richards: Node --jitless 44.1 MiB</title></rect>
+<path d="M302.1 356.1L309 363L302.1 369.9L295.3 363Z" fill="#00a383" stroke="#ffffff" stroke-width="1.5"><title>zoo-richards: Hermes 4.7 MiB</title></path>
+<path d="M597 356.4L603.6 368.3L590.4 368.3Z" fill="none" stroke="#55554f" stroke-width="2"><title>zoo-richards: Node (V8 JIT) 55.4 MiB</title></path>
+<circle cx="266.9" cy="363" r="4.5" fill="none" stroke="#1d1d1b" stroke-width="2"><title>zoo-richards: QuickJS 3.5 MiB</title></circle>
+<text x="874" y="367" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#1d1d1b" text-anchor="start">39.5 MiB</text>
+<text x="188" y="397" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="end">zoo-navier-stokes</text>
+<line x1="325.2" y1="393" x2="605.4" y2="393" stroke="#b9b7ad" stroke-width="2"/>
+<circle cx="565.9" cy="393" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="1.5"><title>zoo-navier-stokes: Offscript 42.7 MiB</title></circle>
+<rect x="576.9" y="388.1" width="9.9" height="9.9" fill="#f47230" stroke="#ffffff" stroke-width="1.5"><title>zoo-navier-stokes: Node --jitless 48.8 MiB</title></rect>
+<path d="M437.6 386.1L444.5 393L437.6 399.9L430.7 393Z" fill="#00a383" stroke="#ffffff" stroke-width="1.5"><title>zoo-navier-stokes: Hermes 14.6 MiB</title></path>
+<path d="M605.4 386.4L612 398.3L598.8 398.3Z" fill="none" stroke="#55554f" stroke-width="2"><title>zoo-navier-stokes: Node (V8 JIT) 59.4 MiB</title></path>
+<circle cx="325.2" cy="393" r="4.5" fill="none" stroke="#1d1d1b" stroke-width="2"><title>zoo-navier-stokes: QuickJS 5.7 MiB</title></circle>
+<text x="874" y="397" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#1d1d1b" text-anchor="start">42.7 MiB</text>
+<rect x="30" y="408" width="920" height="30" rx="0" fill="#f6f5f0"></rect>
+<text x="188" y="427" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="end">app-json</text>
+<line x1="485.5" y1="423" x2="743.1" y2="423" stroke="#b9b7ad" stroke-width="2"/>
+<circle cx="650.3" cy="423" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="1.5"><title>app-json: Offscript 86.5 MiB</title></circle>
+<rect x="720.3" y="418.1" width="9.9" height="9.9" fill="#f47230" stroke="#ffffff" stroke-width="1.5"><title>app-json: Node --jitless 162 MiB</title></rect>
+<path d="M485.5 416.1L492.4 423L485.5 429.9L478.7 423Z" fill="#00a383" stroke="#ffffff" stroke-width="1.5"><title>app-json: Hermes 21.8 MiB</title></path>
+<path d="M743.1 416.4L749.7 428.3L736.5 428.3Z" fill="none" stroke="#55554f" stroke-width="2"><title>app-json: Node (V8 JIT) 188 MiB</title></path>
+<circle cx="509.3" cy="423" r="4.5" fill="none" stroke="#1d1d1b" stroke-width="2"><title>app-json: QuickJS 26.6 MiB</title></circle>
+<text x="874" y="427" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#1d1d1b" text-anchor="start">86.5 MiB</text>
+<text x="188" y="457" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="end">tooling-acorn</text>
+<line x1="552" y1="453" x2="749.9" y2="453" stroke="#b9b7ad" stroke-width="2"/>
+<circle cx="694.3" cy="453" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="1.5"><title>tooling-acorn: Offscript 125 MiB</title></circle>
+<rect x="725.4" y="448.1" width="9.9" height="9.9" fill="#f47230" stroke="#ffffff" stroke-width="1.5"><title>tooling-acorn: Node --jitless 169 MiB</title></rect>
+<path d="M552 446.1L558.8 453L552 459.9L545.1 453Z" fill="#00a383" stroke="#ffffff" stroke-width="1.5"><title>tooling-acorn: Hermes 38 MiB</title></path>
+<path d="M749.9 446.4L756.5 458.3L743.3 458.3Z" fill="none" stroke="#55554f" stroke-width="2"><title>tooling-acorn: Node (V8 JIT) 199 MiB</title></path>
+<circle cx="684.3" cy="453" r="4.5" fill="none" stroke="#1d1d1b" stroke-width="2"><title>tooling-acorn: QuickJS 115 MiB</title></circle>
+<text x="874" y="457" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#1d1d1b" text-anchor="start">125 MiB</text>
+<rect x="30" y="468" width="920" height="30" rx="0" fill="#f6f5f0"></rect>
+<text x="188" y="487" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="end">zoo-splay</text>
+<line x1="687.4" y1="483" x2="821.4" y2="483" stroke="#b9b7ad" stroke-width="2"/>
+<circle cx="796.5" cy="483" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="1.5"><title>zoo-splay: Offscript 294 MiB</title></circle>
+<rect x="816.4" y="478.1" width="9.9" height="9.9" fill="#f47230" stroke="#ffffff" stroke-width="1.5"><title>zoo-splay: Node --jitless 362 MiB</title></rect>
+<path d="M687.4 476.1L694.3 483L687.4 489.9L680.5 483Z" fill="#00a383" stroke="#ffffff" stroke-width="1.5"><title>zoo-splay: Hermes 118 MiB</title></path>
+<path d="M804.4 476.4L811 488.3L797.8 488.3Z" fill="none" stroke="#55554f" stroke-width="2"><title>zoo-splay: Node (V8 JIT) 314 MiB</title></path>
+<circle cx="711.2" cy="483" r="4.5" fill="none" stroke="#1d1d1b" stroke-width="2"><title>zoo-splay: QuickJS 144 MiB</title></circle>
+<text x="874" y="487" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#1d1d1b" text-anchor="start">294 MiB</text>
+<text x="944" y="340" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5c5c57" text-anchor="end">Offscript</text>
+</svg>

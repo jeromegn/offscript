@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="596" viewBox="0 0 860 596" role="img" aria-label="JavaScript Zoo / Octane: score relative to QuickJS">
+<title>JavaScript Zoo / Octane: score relative to QuickJS</title>
+<rect x="0.5" y="0.5" width="859" height="595" rx="10" fill="#ffffff" stroke="#d8d5c8"/>
+<text x="24" y="34" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#1d1d1b" text-anchor="start">JavaScript Zoo / Octane: score relative to QuickJS</text>
+<text x="24" y="54" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5c5c57" text-anchor="start">Higher = faster. Log scale; dashed line = QuickJS (1.0×). Median of 3, CPU 2, same input bytes.</text>
+<circle cx="30" cy="80" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="1.5"></circle>
+<text x="40" y="84" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="start">Offscript</text>
+<rect x="110.5" y="75" width="9.9" height="9.9" fill="#f47230" stroke="#ffffff" stroke-width="1.5"></rect>
+<text x="125.4" y="84" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="start">Node --jitless</text>
+<path d="M233.8 73.1L240.7 80L233.8 86.9L226.9 80Z" fill="#00a383" stroke="#ffffff" stroke-width="1.5"></path>
+<text x="243.8" y="84" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="start">Hermes</text>
+<line x1="299.4" y1="73" x2="299.4" y2="87" stroke="#1d1d1b" stroke-width="2.5" stroke-dasharray="4 2"></line>
+<text x="309.4" y="84" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="start">QuickJS = 1.0× (dashed)</text>
+<text x="836" y="84" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5c5c57" text-anchor="end">Offscript ×</text>
+<line x1="211.7" y1="114" x2="211.7" y2="484" stroke="#e8e6de" stroke-width="1"/>
+<text x="211.7" y="500" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5c5c57" text-anchor="middle">0.5×</text>
+<line x1="341.3" y1="114" x2="341.3" y2="484" stroke="#e8e6de" stroke-width="1"/>
+<text x="341.3" y="500" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5c5c57" text-anchor="middle">1×</text>
+<line x1="470.9" y1="114" x2="470.9" y2="484" stroke="#e8e6de" stroke-width="1"/>
+<text x="470.9" y="500" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5c5c57" text-anchor="middle">2×</text>
+<line x1="600.4" y1="114" x2="600.4" y2="484" stroke="#e8e6de" stroke-width="1"/>
+<text x="600.4" y="500" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5c5c57" text-anchor="middle">4×</text>
+<line x1="730" y1="114" x2="730" y2="484" stroke="#e8e6de" stroke-width="1"/>
+<text x="730" y="500" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5c5c57" text-anchor="middle">8×</text>
+<line x1="341.3" y1="106" x2="341.3" y2="486" stroke="#1d1d1b" stroke-width="1.6" stroke-dasharray="5 3"/>
+<text x="341.3" y="102" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#1d1d1b" text-anchor="middle">1.0× QuickJS</text>
+<rect x="20" y="120" width="820" height="26" rx="0" fill="#f6f5f0"></rect>
+<text x="158" y="137" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="end">Richards</text>
+<line x1="346.6" y1="133" x2="509.2" y2="133" stroke="#b9b7ad" stroke-width="2"/>
+<circle cx="509.2" cy="133" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="1.5"><title>Richards: Offscript 2.46×</title></circle>
+<rect x="368.3" y="128.1" width="9.9" height="9.9" fill="#f47230" stroke="#ffffff" stroke-width="1.5"><title>Richards: Node --jitless 1.19×</title></rect>
+<path d="M346.6 126.1L353.5 133L346.6 139.9L339.7 133Z" fill="#00a383" stroke="#ffffff" stroke-width="1.5"><title>Richards: Hermes 1.03×</title></path>
+<text x="744" y="137" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#1d1d1b" text-anchor="start">2.46×</text>
+<text x="158" y="163" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="end">DeltaBlue</text>
+<line x1="415.9" y1="159" x2="484.7" y2="159" stroke="#b9b7ad" stroke-width="2"/>
+<circle cx="445.9" cy="159" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="1.5"><title>DeltaBlue: Offscript 1.75×</title></circle>
+<rect x="479.7" y="154.1" width="9.9" height="9.9" fill="#f47230" stroke="#ffffff" stroke-width="1.5"><title>DeltaBlue: Node --jitless 2.15×</title></rect>
+<path d="M415.9 152.1L422.8 159L415.9 165.9L409 159Z" fill="#00a383" stroke="#ffffff" stroke-width="1.5"><title>DeltaBlue: Hermes 1.49×</title></path>
+<text x="744" y="163" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#1d1d1b" text-anchor="start">1.75×</text>
+<rect x="20" y="172" width="820" height="26" rx="0" fill="#f6f5f0"></rect>
+<text x="158" y="189" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="end">Crypto</text>
+<line x1="386.1" y1="185" x2="540.9" y2="185" stroke="#b9b7ad" stroke-width="2"/>
+<circle cx="540.9" cy="185" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="1.5"><title>Crypto: Offscript 2.91×</title></circle>
+<rect x="381.1" y="180.1" width="9.9" height="9.9" fill="#f47230" stroke="#ffffff" stroke-width="1.5"><title>Crypto: Node --jitless 1.27×</title></rect>
+<path d="M427.6 178.1L434.4 185L427.6 191.9L420.7 185Z" fill="#00a383" stroke="#ffffff" stroke-width="1.5"><title>Crypto: Hermes 1.59×</title></path>
+<text x="744" y="189" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#1d1d1b" text-anchor="start">2.91×</text>
+<text x="158" y="215" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="end">RayTrace</text>
+<line x1="376.2" y1="211" x2="509.5" y2="211" stroke="#b9b7ad" stroke-width="2"/>
+<circle cx="509.5" cy="211" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="1.5"><title>RayTrace: Offscript 2.46×</title></circle>
+<rect x="504.2" y="206.1" width="9.9" height="9.9" fill="#f47230" stroke="#ffffff" stroke-width="1.5"><title>RayTrace: Node --jitless 2.45×</title></rect>
+<path d="M376.2 204.1L383.1 211L376.2 217.9L369.3 211Z" fill="#00a383" stroke="#ffffff" stroke-width="1.5"><title>RayTrace: Hermes 1.21×</title></path>
+<text x="744" y="215" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#1d1d1b" text-anchor="start">2.46×</text>
+<rect x="20" y="224" width="820" height="26" rx="0" fill="#f6f5f0"></rect>
+<text x="158" y="241" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="end">NavierStokes</text>
+<line x1="328.8" y1="237" x2="538.1" y2="237" stroke="#b9b7ad" stroke-width="2"/>
+<circle cx="538.1" cy="237" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="1.5"><title>NavierStokes: Offscript 2.87×</title></circle>
+<rect x="331.2" y="232.1" width="9.9" height="9.9" fill="#f47230" stroke="#ffffff" stroke-width="1.5"><title>NavierStokes: Node --jitless 0.97×</title></rect>
+<path d="M328.8 230.1L335.7 237L328.8 243.9L322 237Z" fill="#00a383" stroke="#ffffff" stroke-width="1.5"><title>NavierStokes: Hermes 0.94×</title></path>
+<text x="744" y="241" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#1d1d1b" text-anchor="start">2.87×</text>
+<text x="158" y="267" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="end">Splay</text>
+<line x1="329.8" y1="263" x2="452.1" y2="263" stroke="#b9b7ad" stroke-width="2"/>
+<circle cx="452.1" cy="263" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="1.5"><title>Splay: Offscript 1.81×</title></circle>
+<rect x="415.7" y="258.1" width="9.9" height="9.9" fill="#f47230" stroke="#ffffff" stroke-width="1.5"><title>Splay: Node --jitless 1.53×</title></rect>
+<path d="M329.8 256.1L336.7 263L329.8 269.9L322.9 263Z" fill="#00a383" stroke="#ffffff" stroke-width="1.5"><title>Splay: Hermes 0.94×</title></path>
+<text x="744" y="267" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#1d1d1b" text-anchor="start">1.81×</text>
+<rect x="20" y="276" width="820" height="26" rx="0" fill="#f6f5f0"></rect>
+<text x="158" y="293" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="end">EarleyBoyer</text>
+<line x1="450.1" y1="289" x2="572.9" y2="289" stroke="#b9b7ad" stroke-width="2"/>
+<circle cx="572.9" cy="289" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="1.5"><title>EarleyBoyer: Offscript 3.45×</title></circle>
+<rect x="553" y="284.1" width="9.9" height="9.9" fill="#f47230" stroke="#ffffff" stroke-width="1.5"><title>EarleyBoyer: Node --jitless 3.19×</title></rect>
+<path d="M450.1 282.1L457 289L450.1 295.9L443.2 289Z" fill="#00a383" stroke="#ffffff" stroke-width="1.5"><title>EarleyBoyer: Hermes 1.79×</title></path>
+<text x="744" y="293" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#1d1d1b" text-anchor="start">3.45×</text>
+<text x="158" y="319" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="end">RegExp</text>
+<line x1="410.1" y1="315" x2="694" y2="315" stroke="#b9b7ad" stroke-width="2"/>
+<circle cx="572" cy="315" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="1.5"><title>RegExp: Offscript 3.44×</title></circle>
+<rect x="689" y="310.1" width="9.9" height="9.9" fill="#f47230" stroke="#ffffff" stroke-width="1.5"><title>RegExp: Node --jitless 6.60×</title></rect>
+<path d="M410.1 308.1L417 315L410.1 321.9L403.2 315Z" fill="#00a383" stroke="#ffffff" stroke-width="1.5"><title>RegExp: Hermes 1.45×</title></path>
+<text x="744" y="319" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#1d1d1b" text-anchor="start">3.44×</text>
+<rect x="20" y="328" width="820" height="26" rx="0" fill="#f6f5f0"></rect>
+<text x="158" y="345" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="end">PdfJS</text>
+<line x1="370.8" y1="341" x2="505.7" y2="341" stroke="#b9b7ad" stroke-width="2"/>
+<circle cx="505.7" cy="341" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="1.5"><title>PdfJS: Offscript 2.41×</title></circle>
+<rect x="481.3" y="336.1" width="9.9" height="9.9" fill="#f47230" stroke="#ffffff" stroke-width="1.5"><title>PdfJS: Node --jitless 2.17×</title></rect>
+<path d="M370.8 334.1L377.6 341L370.8 347.9L363.9 341Z" fill="#00a383" stroke="#ffffff" stroke-width="1.5"><title>PdfJS: Hermes 1.17×</title></path>
+<text x="744" y="345" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#1d1d1b" text-anchor="start">2.41×</text>
+<text x="158" y="371" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="end">Gameboy</text>
+<line x1="320" y1="367" x2="358.3" y2="367" stroke="#b9b7ad" stroke-width="2"/>
+<circle cx="339.9" cy="367" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="1.5"><title>Gameboy: Offscript 0.99×</title></circle>
+<rect x="353.3" y="362.1" width="9.9" height="9.9" fill="#f47230" stroke="#ffffff" stroke-width="1.5"><title>Gameboy: Node --jitless 1.10×</title></rect>
+<path d="M320 360.1L326.9 367L320 373.9L313.1 367Z" fill="#00a383" stroke="#ffffff" stroke-width="1.5"><title>Gameboy: Hermes 0.89×</title></path>
+<text x="744" y="371" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#1d1d1b" text-anchor="start">0.99×</text>
+<rect x="20" y="380" width="820" height="26" rx="0" fill="#f6f5f0"></rect>
+<text x="158" y="397" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="end">Box2D</text>
+<line x1="373.1" y1="393" x2="408.8" y2="393" stroke="#b9b7ad" stroke-width="2"/>
+<circle cx="387.7" cy="393" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="1.5"><title>Box2D: Offscript 1.28×</title></circle>
+<rect x="368.1" y="388.1" width="9.9" height="9.9" fill="#f47230" stroke="#ffffff" stroke-width="1.5"><title>Box2D: Node --jitless 1.19×</title></rect>
+<path d="M408.8 386.1L415.7 393L408.8 399.9L402 393Z" fill="#00a383" stroke="#ffffff" stroke-width="1.5"><title>Box2D: Hermes 1.44×</title></path>
+<text x="744" y="397" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#1d1d1b" text-anchor="start">1.28×</text>
+<text x="158" y="423" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="end">zlib</text>
+<line x1="290.5" y1="419" x2="374.8" y2="419" stroke="#b9b7ad" stroke-width="2"/>
+<circle cx="374.8" cy="419" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="1.5"><title>zlib: Offscript 1.20×</title></circle>
+<rect x="346.2" y="414.1" width="9.9" height="9.9" fill="#f47230" stroke="#ffffff" stroke-width="1.5"><title>zlib: Node --jitless 1.05×</title></rect>
+<path d="M290.5 412.1L297.4 419L290.5 425.9L283.7 419Z" fill="#00a383" stroke="#ffffff" stroke-width="1.5"><title>zlib: Hermes 0.76×</title></path>
+<text x="744" y="423" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#1d1d1b" text-anchor="start">1.20×</text>
+<rect x="20" y="432" width="820" height="26" rx="0" fill="#f6f5f0"></rect>
+<text x="158" y="449" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1d1d1b" text-anchor="end">Typescript</text>
+<line x1="397.6" y1="445" x2="459.6" y2="445" stroke="#b9b7ad" stroke-width="2"/>
+<circle cx="459.6" cy="445" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="1.5"><title>Typescript: Offscript 1.88×</title></circle>
+<rect x="435.4" y="440.1" width="9.9" height="9.9" fill="#f47230" stroke="#ffffff" stroke-width="1.5"><title>Typescript: Node --jitless 1.70×</title></rect>
+<path d="M397.6 438.1L404.5 445L397.6 451.9L390.7 445Z" fill="#00a383" stroke="#ffffff" stroke-width="1.5"><title>Typescript: Hermes 1.35×</title></path>
+<text x="744" y="449" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#1d1d1b" text-anchor="start">1.88×</text>
+<text x="158" y="475" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#1d1d1b" text-anchor="end">Geomean (13)</text>
+<line x1="374.8" y1="471" x2="477.6" y2="471" stroke="#b9b7ad" stroke-width="2"/>
+<circle cx="477.6" cy="471" r="5.5" fill="#257de0" stroke="#ffffff" stroke-width="1.5"><title>Geomean (13): Offscript 2.07×</title></circle>
+<rect x="439" y="466.1" width="9.9" height="9.9" fill="#f47230" stroke="#ffffff" stroke-width="1.5"><title>Geomean (13): Node --jitless 1.73×</title></rect>
+<path d="M374.8 464.1L381.7 471L374.8 477.9L368 471Z" fill="#00a383" stroke="#ffffff" stroke-width="1.5"><title>Geomean (13): Hermes 1.20×</title></path>
+<text x="744" y="475" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#1d1d1b" text-anchor="start">2.07×</text>
+<rect x="24" y="520" width="812" height="40" rx="6" fill="#f1efe6"></rect>
+<text x="36" y="537" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#1d1d1b" text-anchor="start">Off scale: Node.js with its V8 JIT (Sparkplug/Maglev/TurboFan) scores 23.7× QuickJS geomean (11.5× Offscript).</text>
+<text x="36" y="552" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5c5c57" text-anchor="start">Offscript compiles ahead of time with no runtime JIT; the comparison set is the interpreters, including V8 Ignition (--jitless).</text>
+</svg>

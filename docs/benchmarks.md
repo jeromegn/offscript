@@ -1,37 +1,83 @@
 # Benchmarks
 
-Same-window, identical-input comparisons of Offscript against QuickJS, Hermes, Node.js `--jitless`, and Node.js (V8 JIT). See [`bench/README.md`](../bench/README.md) and [`bench/RESULTS.md`](../bench/RESULTS.md) for the recorded 49-workload scoreboard, and [`native-typescript.md`](native-typescript.md), [`web-platform.md`](web-platform.md), [`node-compat.md`](node-compat.md), and [`security.md`](security.md) for architecture and runtime details.
+Same-window, identical-input comparisons of Offscript against Node.js 26, QuickJS, Hermes, and Node.js `--jitless`. Complete numbers sit under each chart; see [`bench/README.md`](../bench/README.md) and [`bench/RESULTS.md`](../bench/RESULTS.md) for the 49-workload scoreboard, and [`web-platform.md`](web-platform.md), [`node-compat.md`](node-compat.md), and [`security.md`](security.md) for runtime details.
 
 ## Headlines
 
-| Comparison (Offscript, cached) | vs QuickJS | vs Hermes | vs Node `--jitless` | vs Node (V8 JIT) |
-| --- | ---: | ---: | ---: | ---: |
-| Zoo/Octane score, 13 benchmarks, geomean (higher = faster) | **2.07×** | **1.73×** | **1.20×** | 0.087× |
-| 17 workloads, time per iteration, geomean (lower = faster) | **0.36×** | **0.49×** | **0.86×** | 3.02× |
-| 17 workloads, instructions per iteration, geomean | 0.42× | 0.53× | 0.95× | 4.46× |
-| 17 workloads, peak RSS, geomean | 6.24× | 4.45× | **0.83×** | **0.70×** |
-| `console.log("ok")` wall (Offscript 8.5 ms) | 2.2 ms | 2.5 ms | 21.6 ms | 19.0 ms |
-| `console.log("ok")` peak RSS (Offscript 37 MiB) | 3.1 MiB | 3.9 MiB | 42 MiB | 45 MiB |
-
-- Beats every interpreter (including V8 Ignition) on the Zoo geomean and most fixed-iteration workloads, and beats V8's JIT on `app-json` (0.90×) and `tooling-marked` (0.87×); V8 Maglev/TurboFan remains 3–11× faster overall.
-- Native TypeScript (`offscript run x.ts`) runs numeric, record, and fluid-solver kernels 20–100× faster than QuickJS with zero number boxes and zero GC allocations under scalar replacement; V8 JIT stays 1.2–3.4× faster.
-- Memory floor is 37 MiB on this build (23.9 MiB on release-LTO) vs 3–4 MiB for QuickJS/Hermes; peak RSS stays below Node on all 17 fixed-iteration workloads (not on Octane zlib or Gameboy).
+| | Offscript | Compared with |
+| --- | --- | --- |
+| HTTP server RSS, 1 worker idle → peak | **35 → 39 MiB** | Node.js 26: 78 → 102 MiB |
+| HTTP server RSS, 4 workers idle → peak | **41 → 50 MiB** | Node.js 26 `node:cluster`: 320 → 415 MiB |
+| HTTP req/s, 1 core, `GET /fixed` / `POST /json` | 70k / 37k | Node.js 26: **124k / 88k** |
+| `--node-compat` middleware + ALS + HMAC + gzip | **7.1k req/s, p99 7.4 ms, 78 MiB** | Node.js 26 (same code): 5.8k req/s, p99 15.1 ms, 151 MiB |
+| Zoo/Octane geomean (13 benchmarks), × QuickJS | **2.07×** | Node `--jitless` 1.73×, Hermes 1.20×, Node (V8 JIT) 23.8× |
+| 16 workloads with a QuickJS baseline, speedup over QuickJS (geomean) | **2.77×** | Hermes 1.16× (14 supported), Node `--jitless` 2.31×, Node (V8 JIT) 8.54× |
 
 ## Setup
 
 | | |
 | --- | --- |
-| Host | AMD Ryzen 9 7950X (16C/32T), Linux 7.3.0; shared host, load average 2.3–14.7 (2026-12-10) |
-| Pinning | Every measured process on CPU 2 (`taskset -c 2`; agent builds avoid CPUs 2, 3, 18, 19 via `scripts/agent-cargo.sh`). Multi-threaded engines (V8 concurrent compiler, Offscript tier-up) share that core. |
-| Offscript | `b8db0482c`, `target/test262/offscript` (`test262` profile: opt-level 2, no LTO — **not** the release-LTO build of `bench/RESULTS.md`, so release performance is understated). `--features http`; `OFFSCRIPT_CACHE_DIR` primed. |
-| QuickJS | Upstream `2026-06-04` (`Makefile`, `-O2`), `qjs --script`. |
-| Hermes | v0.13.0 release CLI (reports `0.12.0`, HBC v96). `hermesc -O -emit-binary` AoT, then `hermes x.hbc`. |
-| Node.js | v26.13.0 (V8 14.6.202.34): `node --jitless` (Ignition only) and `node` (Sparkplug, Maglev, TurboFan), run as global classic scripts via `bench/lib/node-launch.js`. |
+| Host | AMD Ryzen 9 7950X (16C/32T), Linux 7.3.0; shared host (load 2.3–14.7 on 2026-12-10) — compare runtimes within a table only. |
+| Pinning | Servers/engines on CPU 2 (`taskset -c 2`), or CPUs 2–5 for 4-worker servers; HTTP load on CPUs 6–7 (6–11 for 4 workers). Agent builds avoid CPUs 2, 3, 18, 19 (`scripts/agent-cargo.sh`). |
+| Offscript | `target/test262/offscript` (`test262` profile: opt-level 2, no LTO — understates release-LTO in `bench/RESULTS.md`), `--features http`, warm `OFFSCRIPT_CACHE_DIR`. HTTP taken at `9f129696c`. |
+| Node.js | v26.13.0 (V8 14.6.202.34): `node` (Sparkplug/Maglev/TurboFan) and `node --jitless` (Ignition only). |
+| QuickJS / Hermes | QuickJS `2026-06-04` (`-O2`, `qjs --script`); Hermes v0.13.0 (`hermesc -O -emit-binary` AOT, then `hermes x.hbc`). |
 
-- **Inputs & verification:** Identical bytes per engine — Zoo (`harness/prelude-print.js` + unmodified Octane, SHA-256 verified), workloads (`scripts/bench.py` `assemble`), and TS (example + one untyped driver). All workload digests and TS checksums match across engines.
-- **Sampling & cache:** Engines interleaved per rep with rotating start; medians of 3 (Zoo), 5 (workloads/TS), and 20 (start-up) reps. Measured via `perf stat -e instructions:u,cycles:u` and engine-only peak RSS from `wait4` (`bench/rsswrap.c`). *Cached* = unit native code in cache; *First run* = runtime cached, script compiled + Wasmtime-compiled + run.
+**Method:** identical input bytes per engine (SHA-256 verified Octane/Zoo prelude, `scripts/bench.py assemble`, shared HTTP JS) with verified outputs; interleaved repetitions, medians of 3 (Zoo, HTTP), 5 (workloads), or 20 (start-up); peak RSS from `wait4` (`bench/rsswrap.c`) or summed `VmHWM`.
 
-## A. JavaScript Zoo / Octane (higher is better)
+## 1. HTTP server & `--node-compat` vs Node.js
+
+![HTTP throughput, latency and memory of Offscript vs Node.js 26](charts/http-vs-node.svg)
+
+- **Memory:** 1 worker uses **35 → 39 MiB** vs Node's 78 → 102 MiB (2.3–2.6× less); 4 threaded workers in one process use **41 → 50 MiB** vs Node `node:cluster` at **320 → 415 MiB** (~8× less).
+- **Throughput & latency:** Node serves 1.5–2.4× more req/s with lower p50/p99; Offscript has lower max latency in 11 of 12 cells.
+- **`--node-compat`:** On middleware + `AsyncLocalStorage` + HMAC + gzip, Offscript is **1.23× faster** with half the p99 (**7.4 vs 15.1 ms**) and half the RSS (**78 vs 151 MiB**); over a 5,000-request soak, Node's JIT reaches 1.73× throughput while Offscript keeps lower p99/max and grows only **+6 vs +53 MiB**.
+
+**Real TCP HTTP/1.1** (medians of 3 runs): `offscript compile --standalone --runtime http` (`examples/http/app.js`) vs Node 26 `node:http` / `node:cluster` on identical routes. `http-bench` runs 5 s after 2 s warmup with exact response verification; 1 worker on CPU 2 (client CPUs 6–7), 4 workers on CPUs 2–5 (3 clients on CPUs 6–11); idle RSS is post-warmup and peak RSS is summed `VmHWM`.
+
+| Route | Workers | Conns | Offscript req/s | Node req/s | Offscript p50 / p99 / max (ms) | Node p50 / p99 / max (ms) | Offscript idle → peak RSS (MiB) | Node idle → peak RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `GET /fixed` | 1 | 32 | 65,621 | **128,302** | 0.47 / 0.81 / **3.7** | **0.23 / 0.47** / 5.5 | **34.6 → 36.2** | 78.0 → 84.7 |
+| `GET /fixed` | 1 | 128 | 70,194 | **124,453** | 1.74 / 2.82 / **25.7** | **0.99 / 1.60** / 32.5 | **34.6 → 38.3** | 78.0 → 94.4 |
+| `GET /headers` | 1 | 32 | 63,734 | **121,685** | 0.48 / 0.86 / **2.2** | **0.24 / 0.50** / 7.9 | **35.0 → 36.2** | 77.6 → 85.4 |
+| `GET /headers` | 1 | 128 | 69,690 | **118,560** | 1.75 / 2.86 / **28.4** | **1.03 / 2.00** / 33.5 | **35.0 → 38.6** | 77.6 → 95.5 |
+| `POST /json` (1 KB) | 1 | 32 | 35,290 | **87,839** | 0.87 / 1.58 / **4.5** | **0.32 / 0.67** / 15.6 | **35.9 → 36.6** | 79.4 → 89.6 |
+| `POST /json` (1 KB) | 1 | 128 | 37,156 | **87,590** | 3.52 / 5.49 / 33.7 | **1.37 / 3.57 / 29.3** | **35.9 → 39.4** | 79.4 → 101.5 |
+| `GET /fixed` | 4 | 32 | 186,892 | **289,099** | 0.17 / 0.38 / **5.4** | **0.10 / 0.29** / 9.3 | **41.4 → 45.3** | 319.6 → 396.2 |
+| `GET /fixed` | 4 | 128 | 186,235 | **283,675** | 0.67 / **1.51 / 22.7** | **0.40** / 1.57 / 38.4 | **41.4 → 49.4** | 319.6 → 400.0 |
+| `GET /headers` | 4 | 32 | 181,728 | **330,577** | 0.17 / 0.42 / **3.9** | **0.09 / 0.26** / 7.9 | **41.3 → 45.5** | 319.7 → 394.5 |
+| `GET /headers` | 4 | 128 | 190,350 | **330,620** | 0.67 / 1.32 / **25.7** | **0.35 / 0.97** / 37.0 | **41.3 → 49.3** | 319.7 → 402.0 |
+| `POST /json` (1 KB) | 4 | 32 | 91,648 | **212,754** | 0.30 / 1.10 / **5.5** | **0.13 / 0.46** / 8.1 | **41.3 → 45.3** | 321.9 → 409.4 |
+| `POST /json` (1 KB) | 4 | 128 | 108,505 | **222,037** | 1.03 / 3.51 / **26.4** | **0.51 / 1.83** / 42.4 | **41.3 → 49.8** | 321.9 → 415.3 |
+
+**`--node-compat`** (medians of 3 interleaved runs on CPU 2, warm cache): byte-identical `node:*` module (`node:http`, `crypto`, `zlib`, `stream`, `async_hooks`, `perf_hooks`), 5,000 reqs (500 warmup; none on Soak) at c=50 with verified responses/signatures and `AsyncLocalStorage` isolation, peak RSS via `wait4`. Offscript dispatches via `Server#handleFetch`; Node runs in-process `http.createServer` (skips header serialization, favors Node) plus loopback TCP `fetch` for reference.
+- **Routes:** **JSON API** (`GET /api/users/:id?fields=all`); **Middleware + gzip** (3 middlewares, ALS, HMAC-SHA256, async gzip of 4 KB JSON); **Soak** (1.9 KB `POST`, AES-256-GCM, HMAC, streaming gzip/gunzip pipeline, ALS check, `performance.mark`).
+
+| Route (requests) | Runtime & transport | req/s | Wall | p50 / p99 / max (ms) | Peak RSS (MiB) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| JSON API (5,000) | **Offscript**, `handleFetch` | 14,848 | 337 ms | 1.32 / 18.4 / 32.9 | 144 |
+| | Node 26, in process | **45,050** | **111 ms** | **0.38 / 6.6 / 10.3** | **116** |
+| | Node 26, loopback TCP | 8,142 | 614 ms | 2.75 / 19.0 / 25.1 | 186 |
+| Middleware + gzip (5,000) | **Offscript**, `handleFetch` | **7,132** | **701 ms** | 5.48 / **7.4 / 8.4** | **78** |
+| | Node 26, in process | 5,788 | 864 ms | **4.77** / 15.1 / 20.0 | 151 |
+| | Node 26, loopback TCP | 2,426 | 2,061 ms | 16.0 / 41.3 / 41.7 | 195 |
+| Soak (500) | **Offscript**, `handleFetch` | 1,648 | 303 ms | 27.1 / **39.1 / 39.8** | **93** |
+| | Node 26, in process | **1,730** | **289 ms** | **24.3** / 45.8 / 48.7 | 118 |
+| | Node 26, loopback TCP | 874 | 572 ms | 42.9 / 130 / 132 | 142 |
+| Soak (5,000) | **Offscript**, `handleFetch` | 1,696 | 2.95 s | 28.4 / **35.1 / 38.6** | **99** (+6.3 vs 500) |
+| | Node 26, in process | **2,938** | **1.70 s** | **11.1** / 45.2 / 50.3 | 171 (+52.6 vs 500) |
+| | Node 26, loopback TCP | 1,704 | 2.93 s | 21.3 / 66.0 / 124 | 207 (+65.0 vs 500) |
+
+Offscript's JSON API peak (144 vs 78 MiB on middleware) points to unprofiled GC-heap headroom under short-lived `Request`/`Response` churn.
+
+## 2. JavaScript Zoo / Octane
+
+![Octane scores relative to QuickJS for Offscript, Node --jitless and Hermes](charts/zoo-octane.svg)
+
+- **Fastest non-JIT engine:** **2.07× QuickJS**, 1.73× Hermes, and 1.20× Node `--jitless` (13-benchmark geomean).
+- **Trails:** non-JIT on RegExp (0.52× Node `--jitless` Irregexp), DeltaBlue (0.81×), Gameboy (0.91×), and Box2D (0.89× Hermes); Node's V8 JIT is 11.5× Offscript's geomean (Offscript is AOT, no runtime JIT).
+
+<details><summary>Full data table: Octane scores and peak RSS</summary>
 
 | Benchmark (median of 3, bold = best non-JIT) | Offscript | QuickJS | Hermes | Node `--jitless` | Node (V8 JIT) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -59,10 +105,19 @@ Same-window, identical-input comparisons of Offscript against QuickJS, Hermes, N
 | Node `--jitless` | 45 | 50 | 365 | 109 | 143 | 88 | 48 | 283 |
 | Node (V8 JIT) | 57 | 60 | 370 | 125 | 232 | 153 | 68 | 304 |
 
-- Non-JIT losses: RegExp (0.52× Node `--jitless`, V8 Irregexp), DeltaBlue (0.81×), Gameboy (0.91×), and Box2D (0.89× Hermes).
-- `SplayLatency` is lowest among interpreters due to GC pauses under a large retained tree; only ratios within this table are meaningful (not comparable to zoo.js.org's `d8` runs on different hardware).
+`SplayLatency` is excluded from the geomean (GC pauses on a large retained tree). Compare ratios within this table only.
 
-## B. Identical application and tooling workloads
+</details>
+
+## 3. Application & tooling workloads
+
+![Speedup over QuickJS on 17 application and tooling workloads](charts/js-workloads.svg)
+
+- **Geomean (17 workloads):** **0.36× QuickJS** time/iter (faster on 15/16), 0.49× Hermes (14/14), and 0.86× Node `--jitless` (13/17).
+- **Leads:** numeric kernels (`zoo-navier-stokes`, `zoo-crypto`: 2.3–3.2× faster than Node `--jitless`), parsers (`acorn`, `esprima`, `marked`), array callbacks, VDOM, and JSON; beats V8 JIT on `app-json` (0.90×) and `tooling-marked` (0.87×).
+- **Trails:** `octane-regexp` (2.0× Node `--jitless`), `micro-json-stringify` (1.8×), `app-async` (1.5×), `micro-int-math` (1.3× QuickJS), and dictionary-mode polymorphic property access (`bench/RESULTS.md`); V8 JIT is 3.0× faster overall.
+
+<details><summary>Full data table: ms per iteration and geomeans</summary>
 
 | Workload (mean ms/iter, steady state, lower = better) | Offscript | QuickJS | Hermes | Node `--jitless` | Node (V8 JIT) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -89,49 +144,24 @@ Same-window, identical-input comparisons of Offscript against QuickJS, Hermes, N
 | Offscript ÷ engine, geomean | QuickJS (16) | Hermes (14) | Node `--jitless` (17) | Node (V8 JIT) (17) |
 | --- | ---: | ---: | ---: | ---: |
 | time per iteration | 0.36× (faster on 15) | 0.49× (14) | 0.86× (13) | 3.02× (2) |
-| instructions per iteration | 0.42× | 0.53× | 0.95× | 4.46× |
+| instructions per iteration (`perf stat`) | 0.42× | 0.53× | 0.95× | 4.46× |
 | peak RSS | 6.24× | 4.45× | 0.83× | 0.70× |
 
-- **Leads:** Numeric kernels (`zoo-navier-stokes`, `zoo-crypto`: 2.3–3.2× faster than Node `--jitless`), parsers/tooling (`acorn`, `esprima`, `marked` — 47× faster than QuickJS's backtracking RegExp), array callbacks, VDOM, and JSON-heavy code (`app-json` beats V8 JIT).
-- **Trails:** Backtracking RegExp (`octane-regexp`, 2.0× Node `--jitless`/Irregexp), `JSON.stringify` (1.8×), `app-async` (1.5×), `micro-int-math` (half QuickJS's instructions but lower IPC, 1.3× time), and dictionary-mode polymorphic property access (`app-objects`, `app-mapset`, `tooling-source-map` in `bench/RESULTS.md`).
+**49-workload scoreboard** (`bench/RESULTS.md`, release-LTO `868ae6ff`): 1.01× QuickJS-NG instructions (fewer on 22), 2.62× V8 `--jitless`, 1.35× Hermes (37 workloads); peak RSS 5.11× QuickJS-NG and 0.75× V8 `--jitless`. HEAD's 17-workload subset is 0.95× Node `--jitless` instructions; remaining losses are property-access/prototype lookups (23% of real-code cycles), RegExp, GC, and number boxing.
 
-### Recorded 49-workload scoreboard (`bench/RESULTS.md`, release-LTO trunk `868ae6ff` vs QuickJS-NG)
+</details>
 
-| Offscript ÷ reference, geomean | QuickJS-NG | V8 `--jitless` | Hermes (37) |
-| --- | ---: | ---: | ---: |
-| instructions, 49 workloads | 1.01× (fewer on 22) | 2.62× | 1.35× |
-| cycles, 12 workloads re-measured in one quiet window | 0.84× | 2.77× | 1.75× |
-| peak RSS | 5.11× | 0.75× | 4.04× |
+## 4. Memory footprint & start-up
 
-- **YouTube watch page (cached):** **81 ms**, **0.49 G** instructions, 0.23 G cycles, 131 MiB (QuickJS-NG: 276–300 ms, 1.95 G instructions, 37 MiB). First visit: 20.7 s, 942 MiB.
-- HEAD's 17-workload subset (0.95× Node `--jitless` instructions vs 2.62× on `868ae6ff`) suggests progress, though only a full 49-workload rerun at HEAD settles it. Ranked remaining losses: property-access hash lookups and prototype walks (23% of real code's cycles), RegExp, GC, and number boxing.
+![Start-up time, start-up peak RSS and peak RSS under load](charts/memory-startup.svg)
 
-## C. TypeScript: native Wasm GC vs `--mode js` vs other engines
+- **Start-up:** cached `run` takes **8.5 ms / 37 MiB** (23.9 MiB release-LTO) and `compile --standalone` takes **7.5 ms / 24.7 MiB**, vs Node (19–22 ms / 42–45 MiB) and QuickJS/Hermes (2–3 ms / 3–4 MiB).
+- **Private vs shared:** only **5.1 MiB** is `Private_Dirty` (GC heap, allocator, stacks); ~28 MiB is clean file-backed code (binary 19.6 MiB, `.cwasm` 8.3 MiB), shared across processes and reclaimable.
+- **Under load:** compute workloads stay within 2–6 MiB of the floor; under allocation pressure Offscript uses 6–54% less RSS than Node on every row and narrows to 1.1–3.3× QuickJS.
 
-See [`native-typescript.md`](native-typescript.md). Identical logic via `offscript run x.ts` (Native), `--mode js` (checked by TypeScript 7), and tsrs-emitted JS (`offscript compare`) for other columns, each driven by the same untyped harness with cost per call = `(run(K=N) − run(K=0)) / N`.
+<details><summary>Full data table: start-up, smaps floor, peak RSS under load, first-run compile cost</summary>
 
-| ms / M-insns per call (lower = better) | Native TS | `--mode js` | Offscript on emitted JS | QuickJS | Node `--jitless` | Node (V8 JIT) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `loop.ts` `numeric(20000)` | **0.0174** / 0.300 | 0.314 / 7.96 | 0.256 / 5.56 | 0.884 / 19.6 | 0.817 / 17.5 | 0.0051 / 0.173 |
-| `loop.ts` `workload(20000)` (temp record/iter) | **0.0174** / 0.300 | 0.443 / 11.3 | 0.360 / 8.91 | 1.773 / 41.5 | 0.935 / 23.0 | 0.0057 / 0.187 |
-| `retained.ts` `workload(10000)` (10k retained) | **0.0717** / 1.55 | 0.709 / 18.2 | 0.700 / 18.1 | 2.193 / 42.7 | 1.157 / 26.7 | 0.0605 / 1.11 |
-| `navier-stokes.ts` frame (128×128) | **3.13**³ / n/a | fails⁴ | 29.1⁵ / 790 | 65.4⁵ / 1,195 | 53.3⁵ / 1,369 | 2.01⁵ / 31.2 |
-
-| Allocations/call (Wasmtime, `offscript compare --bench`, 1k iters) | Generic (legacy) JS path | Native records | Native + scalar replacement |
-| --- | ---: | ---: | ---: |
-| `loop.ts` `workload`: number boxes / GC allocations | 10,003 / 28,012 | 0 / 1,000 | **0 / 0** |
-| `loop.ts` `numeric` | 10,003 / 22,012 | 0 / 0 | 0 / 0 |
-| `retained.ts` `workload` | 12,005 / 39,056 | 0 / 1,009 | 0 / 1,009 (retained, not removable) |
-| `navier-stokes.ts` `step` (`target/test262/navier`) | n/a | 0 / 0 | 0 / 0 |
-
-- Native TS is 10–25× faster than `--mode js` and 20–100× faster than QuickJS; scalar replacement matches the record loop to the pure numeric loop (0.300 M instructions).
-- `--mode js` beats QuickJS by 2.8–4.0× and Node `--jitless` by 1.6–2.6×, costing 1.0–1.25× emitted JS and ~11 MiB higher peak RSS (unprofiled). V8 JIT stays 1.2× (retained) to 3.4× (loops) faster (1.6× on `navier-stokes`, different protocols).
-
-³ At HEAD, `offscript run examples/navier-stokes.ts` fails (`bounds proof in addFields: buffer has no proven allocation length`). Native figure is from `target/test262/navier` (`compile_stateful`, warm in-process median of 9×25 frames after 200 warm-ups, bit-exact vs Zoo; same harness measures QuickJS at 64.4 ms emitted / 45.9 ms original Zoo). ⁴ TS 7 rejects indexed typed-array reads (`Object is possibly 'undefined'`). ⁵ Process-level, 200 frames; JS via `node:module` `stripTypeScriptTypes` (erasable types only) since `offscript compare` rejects this file.
-
-## D. Memory and start-up
-
-`(typeof console === "object" ? console.log : print)("ok")`, median of 20 processes (`wait4` wall time), plus `offscript compile --standalone` (median of 13 runs on a minimal `"hello"` script, same Linux x86_64 `test262`-profile build):
+`(typeof console === "object" ? console.log : print)("ok")`, median of 20 processes (`wait4` wall); `compile --standalone`: median of 13 minimal runs.
 
 | Engine | Wall (ms) | CPU (ms) | Peak RSS (MiB) | Instructions (M) |
 | --- | ---: | ---: | ---: | ---: |
@@ -144,43 +174,29 @@ See [`native-typescript.md`](native-typescript.md). Identical logic via `offscri
 | Node `--jitless` | 21.6 | 19.5 | 42.4 | 117.7 |
 | Node (V8 JIT) | 19.0 | 16.3 | 45.0 | 93.8 |
 
-- Empty-cache build is a one-time agent-build cost; `scripts/build-release.sh` embeds precompiled runtimes (~0.1 s cold start).
-- `compile --standalone` takes **1.0 s**, adding `+2.19 MB` compressed `.cwasm` + `0.36 MB` `.wasm` fallback; at runtime it maps from cache (**7.5 ms, 24.7 MiB**) or falls back to sealed `memfd` on cacheless hosts (**26 ms, 25.4 MiB**).
+Empty-cache builds are one-time (`scripts/build-release.sh` embeds precompiled runtimes for ~0.1 s cold start). `compile --standalone` takes 1.0 s (+2.19 MB compressed `.cwasm`, +0.36 MB `.wasm` fallback) and maps cached native code or falls back to a sealed `memfd` (26 ms, 25.4 MiB).
 
-| `/proc/PID/smaps` floor (38.7 MiB RSS here; 23.9 MiB release-LTO) | Resident | Notes |
+| `/proc/PID/smaps_rollup`, cached `console.log("ok")` (~33 MiB RSS while sleeping) | Resident | Kind |
 | --- | ---: | --- |
-| Shared Wasm GC runtime, native code (`runtime-v24-script-*.cwasm`) | 10.8 MiB | 16 MiB file, mapped from cache and paged in on demand |
-| `offscript` binary text | 10.4 MiB | 48 MiB mapped: Wasmtime, Cranelift, Oxc, the host (smaller in release-LTO) |
-| `offscript` binary read-only data | 8.8 MiB | 38 MiB mapped |
-| Anonymous memory: GC heap pages, allocator, stacks | 6.4 MiB | 25 GiB **virtual** for Wasm memory/GC reservations + guards |
-| Shared libraries | 2.2 MiB | |
+| `offscript` binary (Wasmtime, Cranelift, Oxc, the host) | 19.6 MiB | clean, file-backed (2.5 MiB private dirty) |
+| Cached runtime native code (`runtime-v24-script-*.cwasm`) | 8.3 MiB | clean, file-backed, paged in on demand |
+| Anonymous memory: GC heap pages, allocator, stacks | 2.5 MiB | private dirty |
+| Shared libraries | 2.2 MiB | clean, file-backed |
+| **Total `Private_Dirty`** | **5.1 MiB** | 25 GiB **virtual** is reserved for Wasm memory, GC, and guard pages |
 
-- GC heap is touched on demand: `run` starts at 16 MiB capacity (empty script uses 0.5 MiB, 0.5 MiB resident via `OFFSCRIPT_TIMINGS=1`), `repl` at 4 MiB, and `serve` at 2 MiB per worker (`src/cli/mod.rs`).
+GC heap capacity is touched on demand: `run` 16 MiB (0.5 MiB empty), `repl` 4 MiB, `serve` 2 MiB/worker (`src/cli/mod.rs`).
 
-### Peak RSS under load (MiB, lower is better)
-
-| Workload type | Workload | Offscript | QuickJS | Hermes | Node `--jitless` | Node (V8 JIT) |
+| Peak RSS under load (MiB) | Kind | Offscript | QuickJS | Hermes | Node `--jitless` | Node (V8 JIT) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| compute | `zoo-richards` | 39.5 | 3.5 | 4.7 | 44.1 | 55.4 |
-| compute | `zoo-navier-stokes` | 42.7 | 5.7 | 14.6 | 48.8 | 59.4 |
-| allocation / GC | `zoo-splay` | 294 | 144 | 118 | 362 | 314 |
-| allocation / GC | `tooling-acorn` | 125 | 115 | 38 | 169 | 199 |
-| allocation / GC | `app-json` | 86.5 | 26.6 | 21.8 | 162 | 188 |
+| `zoo-richards` | compute | 39.5 | 3.5 | 4.7 | 44.1 | 55.4 |
+| `zoo-navier-stokes` | compute | 42.7 | 5.7 | 14.6 | 48.8 | 59.4 |
+| `zoo-splay` | allocation / GC | 294 | 144 | 118 | 362 | 314 |
+| `tooling-acorn` | allocation / GC | 125 | 115 | 38 | 169 | 199 |
+| `app-json` | allocation / GC | 86.5 | 26.6 | 21.8 | 162 | 188 |
 
-- Compute workloads sit at floor + 2–6 MiB; under allocation pressure the gap to QuickJS narrows to 1.1–3.3×, and Offscript stays 6–54% below Node on every row.
+**First run (compile + Wasmtime + run) vs cached run:**
 
-### Server and `--node-compat` soak (from [`node-compat.md`](node-compat.md))
-
-| Load | Warm wall | Peak RSS |
-| --- | ---: | ---: |
-| 500 requests (10 batches × 50 concurrent) | 250 ms | **76.9 MiB** |
-| 5,000 requests (100 batches × 50 concurrent) | 2.55 s (~0.51 ms/request) | **77.5 MiB** (+0.6 MiB for 4,500 more requests) |
-
-Each request runs AES-256-GCM, HMAC-SHA256, gzip/gunzip `pipeline`, `http.Server#handleFetch`, `AsyncLocalStorage` checks, and `performance` marks (see [`web-platform.md`](web-platform.md) and [`security.md`](security.md)). Batch latency stays flat (21.6–28.6 ms) with no handle or `AsyncLocalStorage` leaks.
-
-### Compilation cost: first run (compile + Wasmtime + run) vs cached
-
-| Script | Size | First run: wall / peak | Cached run: wall / peak | QuickJS / Node (V8 JIT) wall | `hermesc` CPU |
+| Script | Size | First run: wall / peak | Cached: wall / peak | QuickJS / Node (V8 JIT) wall | `hermesc` CPU |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `zoo-richards` (300 iterations) | 35 KB | 0.60 s / 69 MiB | 0.33 s / 40 MiB | 0.73 s / 0.07 s | 4.5 ms |
 | `tooling-marked` (2 iterations) | 151 KB | 1.24 s / 94 MiB | 0.10 s / 50 MiB | 3.24 s / 0.13 s | unsupported |
@@ -190,22 +206,24 @@ Each request runs AES-256-GCM, HMAC-SHA256, gzip/gunzip `pipeline`, `http.Server
 | Octane Typescript (Zoo harness) | 2.0 MB `.hbc` | 10.4 s / 335 MiB | 3.5 s / 164 MiB | 6.6 s / 1.7 s | 208 ms |
 | Octane EarleyBoyer (Zoo harness) | | 9.3 s / **969 MiB** | 4.1 s / 55 MiB | 6.2 s / 4.1 s | 43 ms |
 
-- AoT compilation is Offscript's main cost: first runs add ~0.3–7 s and up to ~1 GiB (30–120× `hermesc` here; 11× `hermesc` CPU geomean on the release-LTO scoreboard).
-- The unit cache pays this once per program/build; `--lazy` roughly halves large first runs (e.g., YouTube `base.js`: 26.8 s / 817 MiB → 12.4 s / 378 MiB in `bench/RESULTS.md`, "Eager and lazy").
+AOT compilation is Offscript's main cost: first runs add ~0.3–7 s and up to ~1 GiB (30–120× `hermesc` here; 11× on the release-LTO scoreboard). The cache pays this once per program/build, `--lazy` roughly halves large first runs (`bench/RESULTS.md`), and `compile --standalone` moves it to build time.
+
+</details>
 
 ## Reproducing
 
 ```sh
-./scripts/agent-cargo.sh build --features http --bin offscript   # or a release build, passed via --offscript
-./scripts/agent-cargo.sh build --bin navier                       # native navier-stokes frame harness
+./scripts/agent-cargo.sh build --features http --bin offscript --bin offscript-http --bin http-bench
+scripts/bench-http-node-compare.py tcp          # real TCP servers vs Node.js 26 (CPUs 2-5, load on 6,7)
+scripts/bench-http-node-compare.py nodecompat   # identical node:* program on Offscript and Node.js 26
+scripts/bench-http-node-compare.py report target/bench-http-live/{tcp,nodecompat}.json
 BENCH_WORK=$PWD/target/bench-live/work scripts/bench.py fetch tooling-acorn tooling-esprima tooling-marked octane-regexp
 scripts/bench-engine-compare.py --reps 5 startup
 scripts/bench-engine-compare.py --reps 5 workloads        # default 17-workload cross-section; or name workloads
-scripts/bench-engine-compare.py --reps 5 ts
 scripts/bench-engine-compare.py --reps 3 zoo              # all 13 Octane benchmarks; or name them
-scripts/bench-engine-compare.py report target/bench-live/{startup,workloads,ts,zoo}.json
-OFFSCRIPT_QJS=$PWD/target/tools/quickjs/quickjs-2026-06-04/qjs taskset -c 2 target/test262/navier target/bench-live/navier
+scripts/bench-engine-compare.py report target/bench-live/{startup,workloads,zoo}.json
+scripts/render-benchmark-charts.py                        # regenerate docs/charts/*.svg from the tables
 ```
 
-- Results/caches write to `target/bench-live/` (`--out`); engines come from `target/tools/` (`scripts/bench.py tools` + QuickJS `2026-06-04` tarball).
-- `OFFSCRIPT_CACHE_DIR` must be an absolute path (a relative path silently disables the cache and recompiles the runtime every run). Full 49-workload scoreboard: `scripts/bench.py run` ([`bench/README.md`](../bench/README.md)).
+- Outputs/caches go to `target/bench-live/` and `target/bench-http-live/`; engines come from `target/tools/` (`scripts/bench.py tools` + QuickJS `2026-06-04`).
+- `OFFSCRIPT_CACHE_DIR` must be an absolute path (a relative path silently disables the cache). Full 49-workload scoreboard: `scripts/bench.py run` ([`bench/README.md`](../bench/README.md)).
