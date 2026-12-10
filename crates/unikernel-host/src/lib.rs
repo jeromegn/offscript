@@ -22,6 +22,7 @@
 extern crate alloc;
 
 pub mod crypto_compression;
+pub mod dynamic;
 pub mod fetch;
 pub mod intl;
 pub mod math;
@@ -55,6 +56,8 @@ pub struct PlatformCallbacks {
     pub read_tsc: fn() -> u64,
     pub yield_async: fn(u32),
     pub host_call: tz::HostCallFn,
+    pub alloc_code_buf: fn(usize) -> Option<*mut u8>,
+    pub free_code_buf: fn(*mut u8, usize),
 }
 
 /// Per-store Ring-0 guest host state for Offscript modules.
@@ -77,6 +80,7 @@ pub struct UnikernelHostState {
     pub zones: tz::ZoneStore,
     pub intl: intl::IntlStore,
     pub fetch: fetch::FetchState,
+    pub dynamic: dynamic::DynamicGuestState,
 }
 
 impl UnikernelHostState {
@@ -129,6 +133,7 @@ impl UnikernelHostState {
             zones,
             intl,
             fetch: fetch::FetchState::default(),
+            dynamic: dynamic::DynamicGuestState::default(),
         }
     }
 
@@ -759,12 +764,29 @@ fn link_matching(
         )?;
     }
 
-    // Standalone source & stack-trace stubs.
+    // Source text & stack-trace hooks.
     if wanted("offscript:js", "script_source") {
         linker.func_wrap(
             "offscript:js",
             "script_source",
-            |_: i32, _: i32, _: i32, _: i32, _: i32, _: i32| -> i32 { -1 },
+            |mut caller: Caller<'_, UnikernelHostState>,
+             low: i32,
+             high: i32,
+             length: i32,
+             start: i32,
+             destination: i32,
+             count: i32|
+             -> Result<i32> {
+                dynamic::fetch_script_source(
+                    &mut caller,
+                    low,
+                    high,
+                    length,
+                    start,
+                    destination,
+                    count,
+                )
+            },
         )?;
     }
     if wanted("offscript:js", "stack_capture") {

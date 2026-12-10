@@ -90,12 +90,14 @@ pub const HOST_CAP_COMPRESSION: u32 = 1 << 2;
 pub const HOST_CAP_FETCH: u32 = 1 << 3;
 pub const HOST_CAP_INTL: u32 = 1 << 4;
 pub const HOST_CAP_TZ: u32 = 1 << 5;
+pub const HOST_CAP_DYNAMIC: u32 = 1 << 6;
 pub const HOST_CAP_ALL: u32 = HOST_CAP_SYNC_CALL
     | HOST_CAP_CRYPTO
     | HOST_CAP_COMPRESSION
     | HOST_CAP_FETCH
     | HOST_CAP_INTL
-    | HOST_CAP_TZ;
+    | HOST_CAP_TZ
+    | HOST_CAP_DYNAMIC;
 
 pub const HOST_OP_INTL_DATA_LEN: u32 = 0x0100;
 pub const HOST_OP_INTL_LOCALE_OP: u32 = 0x0101;
@@ -114,6 +116,19 @@ pub const HOST_OP_CRYPTO_DIGEST: u32 = 0x0401;
 pub const HOST_OP_CRYPTO_HMAC_SIGN: u32 = 0x0402;
 pub const HOST_OP_CRYPTO_HMAC_VERIFY: u32 = 0x0403;
 pub const HOST_OP_CRYPTO_CIPHER: u32 = 0x0404;
+
+/// Dynamic code compilation (`eval`, `new Function`, ES Modules `import()`, `--lazy`,
+/// Tier-0 -> Native Cranelift JIT). Opcodes strictly in `0x0500..=0x05ff`.
+pub const HOST_OP_DYNAMIC_COMPILE: u32 = 0x0500;
+/// Chunked read for dynamic responses exceeding `SLOT2_HOST_RESP_LEN` (`1 MiB`).
+/// `arg0 = transfer_id`, `arg1 = byte_offset`, `arg2 = max_chunk_len`.
+pub const HOST_OP_DYNAMIC_READ_CHUNK: u32 = 0x0501;
+/// Release a chunked transfer (`arg0 = 0, arg1 = transfer_id`) or retire a
+/// dynamic lazy namespace (`arg0 = 1, arg1 = namespace_base`).
+pub const HOST_OP_DYNAMIC_RELEASE: u32 = 0x0502;
+/// Fetch UTF-16 script source slice for `Function.prototype.toString`.
+/// `arg0 = identity_hash`, `arg1 = identity_len | (start << 32)`, `arg2 = count`.
+pub const HOST_OP_DYNAMIC_SCRIPT_SOURCE: u32 = 0x0503;
 
 /// Magic for Slot 0 indexed IANA `TZif` pack (`"FSTZ"`, version 1).
 pub const TZ_PACK_MAGIC: [u8; 4] = *b"FSTZ";

@@ -314,6 +314,25 @@ pub(crate) fn set_slot1_executable(ptr: *const u8, len: usize, executable: bool)
     if start >= SLOT0_GPA && end <= SLOT0_GPA + SLOT0_MAX_LEN {
         return Ok(());
     }
+    // Dynamically compiled `.cwasm` units live in `PML4[1..256]` (`0x80_0000_0000+`),
+    // backed by 4 KiB PTEs so `W^X` transitions never split `PD1` 2 MiB heap hugepages.
+    if start >= vm_traps::VIRT_ARENA_BASE && end <= vm_traps::VIRT_ARENA_END {
+        ensure!(
+            (start & (PAGE_SIZE - 1)) == 0,
+            "dynamic code range {start:#x}..{end:#x} not 4 KiB-aligned"
+        );
+        let prot = if executable {
+            vm_traps::WASMTIME_PROT_READ | vm_traps::WASMTIME_PROT_EXEC
+        } else {
+            vm_traps::WASMTIME_PROT_READ
+        };
+        let rc = unsafe { vm_traps::wasmtime_mprotect(ptr as *mut u8, len, prot) };
+        ensure!(
+            rc == 0,
+            "mprotect(exec={executable}) failed for dynamic code range {start:#x}..{end:#x}"
+        );
+        return Ok(());
+    }
     let slot1_end = SLOT1_GPA + SLOT1_MAX_LEN;
     if start < SLOT1_GPA || end > slot1_end || (start & (PAGE_SIZE - 1)) != 0 {
         bail!("code range {start:#x}..{end:#x} outside Slot 0/1 window");
@@ -675,6 +694,8 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
             read_tsc: rdtsc,
             yield_async: yield_async_hypercall,
             host_call: host_call_hypercall,
+            alloc_code_buf: vm_traps::alloc_code_buf,
+            free_code_buf: vm_traps::free_code_buf,
         },
     );
     let mut store = Store::new(&engine, host_state);
@@ -702,8 +723,10 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
         let mut linker = Linker::new(&engine);
         link_host(&mut linker, &[&rt_mod])?;
         let rt_inst = linker.instantiate(&mut store, &rt_mod)?;
-        // Install Web Crypto host callback before `fs_runtime_start` so `crypto` is active in L0.
+        // Install Web Crypto & Dynamic Compiler callbacks before `fs_runtime_start`
+        // so `crypto`, `eval`, `Function`, `import()`, and tier-up JIT are active in L0.
         offscript_unikernel_host::crypto_compression::enable_web_crypto(&mut store, &rt_inst)?;
+        offscript_unikernel_host::dynamic::enable_dynamic(&mut store, &rt_inst)?;
         // Run `$install_globals` + runtime JS preludes + `$fs_register_js_intrinsics`
         // ONCE inside L0 so every tenant waking from L0 skips realm bootstrap completely!
         let start = rt_inst
@@ -787,6 +810,7 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
         let pair = if let Some(rt_mod) = &runtime_module {
             let rt_inst = linker.instantiate(&mut store, rt_mod)?;
             offscript_unikernel_host::crypto_compression::enable_web_crypto(&mut store, &rt_inst)?;
+            offscript_unikernel_host::dynamic::enable_dynamic(&mut store, &rt_inst)?;
             let mut imports = Vec::new();
             for import in module.imports() {
                 let ext = rt_inst
@@ -799,6 +823,7 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
         } else {
             let inst = linker.instantiate(&mut store, &module)?;
             offscript_unikernel_host::crypto_compression::enable_web_crypto(&mut store, &inst)?;
+            offscript_unikernel_host::dynamic::enable_dynamic(&mut store, &inst)?;
             (None, inst)
         };
         let t2 = rdtsc();

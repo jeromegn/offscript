@@ -99,7 +99,8 @@ Usage:
   offscript vm prewarm [--cache-dir DIR] [--unikernel-elf PATH] [--force]
   offscript vm snapshot <entry.js|entry.ts> -o <app.uksnap> [--mode js] [--http]
                         [--cache-dir DIR] [--unikernel-elf PATH]
-  offscript vm run <entry.js|entry.ts|app.uksnap> [--mode native|js] [--native]
+  offscript vm run <entry.js|entry.mjs|entry.ts|app.uksnap> [--mode native|js] [--native]
+                   [--tiered] [--tier-threshold N] [--lazy] [--no-eval-tier0] [--module]
                    [--vm-stats] [--request PAYLOAD]
                    [--cache-dir DIR] [--unikernel-elf PATH]
   offscript vm serve <server.js|server.ts|app.uksnap> [--listen IP:PORT]
@@ -320,7 +321,7 @@ pub struct SnapshotReport {
     pub total_ms: f64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct VmRunOptions {
     pub input: PathBuf,
     pub mode: Option<RunMode>,
@@ -328,6 +329,11 @@ pub struct VmRunOptions {
     pub request: Option<String>,
     pub cache_dir: Option<PathBuf>,
     pub unikernel_elf: Option<PathBuf>,
+    pub tiered: bool,
+    pub tier_threshold: Option<u32>,
+    pub lazy: bool,
+    pub eval_tier0: Option<bool>,
+    pub module: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1076,6 +1082,15 @@ pub fn create_snapshot(opts: &SnapshotOptions) -> Result<SnapshotReport> {
         1,
     )
     .context("booting L0 VM for L1 checkpoint")?;
+    vm.set_dynamic_backend(Some(Box::new(
+        crate::unikernel_dynamic::OffscriptDynamicBackend::new(
+            crate::unikernel_dynamic::DynamicBackendConfig {
+                gc_heap_initial_bytes: DEFAULT_GC_HEAP_BYTES,
+                module_base_dir: opts.input.parent().map(Path::to_path_buf),
+                ..Default::default()
+            },
+        ),
+    )));
 
     let enable_request_loop = prepared.handler_kind != HandlerKind::Script;
     let req = default_offscript_run_request();
@@ -1159,6 +1174,17 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
             1,
         )
         .context("restoring [L0 + L1] VM from .uksnap")?;
+        vm.set_dynamic_backend(Some(Box::new(
+            crate::unikernel_dynamic::OffscriptDynamicBackend::new(
+                crate::unikernel_dynamic::DynamicBackendConfig {
+                    gc_heap_initial_bytes: bundle.meta.gc_heap_initial_bytes,
+                    eval_tier0: opts.eval_tier0.unwrap_or(true),
+                    eval_tier_threshold: opts.tier_threshold.unwrap_or(1000),
+                    module_base_dir: opts.input.parent().map(Path::to_path_buf),
+                    ..Default::default()
+                },
+            ),
+        )));
         let setup_us = t_setup.elapsed().as_micros() as u64;
 
         if let Some(ref payload) = opts.request {
@@ -1275,19 +1301,70 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
         });
     }
 
-    // Case 3: ES2025+ `.js` or `.ts --mode js` booted directly on cached `L0` CoW (0 per-app snapshot).
+    // Case 3: ES2025+ `.js`, `.mjs`/`--module`, `--tiered`/`--lazy`, or `.ts --mode js`
+    // booted directly on cached `L0` CoW (0 per-app snapshot).
     let rt_id = current_script_runtime_id()?;
     let cache = load_or_prewarm(&prewarm_opts, Some(&rt_id))?;
 
-    let source = fs::read_to_string(&opts.input)
-        .with_context(|| format!("reading {}", opts.input.display()))?;
-    let (js, hints) = if is_ts {
-        crate::checked_javascript_with_hints(&source, false)
-            .with_context(|| format!("type-checking {}", opts.input.display()))?
+    let is_mjs = opts.module
+        || opts
+            .input
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("mjs"));
+
+    let (unit_cwasm, main_lazy_program, run_kind) = if is_mjs {
+        crate::set_wat_text(false);
+        let artifact = crate::units::compile_module_entry_with_options(
+            &opts.input,
+            crate::JavascriptOptions::default(),
+        )
+        .with_context(|| format!("compiling ES module entry {}", opts.input.display()))?;
+        let cwasm = precompile_for_unikernel(&artifact.wasm, DEFAULT_GC_HEAP_BYTES)
+            .context("precompiling ES module entry .cwasm")?;
+        (cwasm, artifact.lazy_program, "l0-esm")
+    } else if opts.tiered || opts.lazy {
+        ensure!(
+            !is_ts,
+            "--tiered and --lazy currently apply to JavaScript (.js) inputs"
+        );
+        crate::set_wat_text(false);
+        let source = fs::read_to_string(&opts.input)
+            .with_context(|| format!("reading {}", opts.input.display()))?;
+        let mut lazy_opts = crate::lazy::LazyOptions::from_env()?;
+        if opts.tiered {
+            lazy_opts.tier_threshold = Some(opts.tier_threshold.unwrap_or(1000));
+            lazy_opts.batch_bytes = 1;
+        } else if let Some(t) = opts.tier_threshold {
+            lazy_opts.tier_threshold = Some(t);
+        } else {
+            lazy_opts.tier_threshold = None;
+        }
+        let artifact = crate::units::compile_program_lazy(
+            &source,
+            crate::JavascriptOptions::default(),
+            &lazy_opts,
+        )
+        .context("compiling lazy/tiered script unit")?;
+        let cwasm = precompile_for_unikernel(&artifact.wasm, DEFAULT_GC_HEAP_BYTES)
+            .context("precompiling lazy/tiered unit.cwasm")?;
+        (
+            cwasm,
+            artifact.lazy_program,
+            if opts.tiered { "l0-tiered" } else { "l0-lazy" },
+        )
     } else {
-        (source, crate::TypeHints::default())
+        let source = fs::read_to_string(&opts.input)
+            .with_context(|| format!("reading {}", opts.input.display()))?;
+        let (js, hints) = if is_ts {
+            crate::checked_javascript_with_hints(&source, false)
+                .with_context(|| format!("type-checking {}", opts.input.display()))?
+        } else {
+            (source, crate::TypeHints::default())
+        };
+        let (cwasm, _, _) = compile_unit_to_cwasm(&js, &hints)?;
+        (cwasm, None, "l0-es2025")
     };
-    let (unit_cwasm, _, _) = compile_unit_to_cwasm(&js, &hints)?;
 
     let kvm = Kvm::new().context("opening /dev/kvm")?;
     let t_setup = Instant::now();
@@ -1301,6 +1378,18 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
         1,
     )
     .context("restoring L0 VM for ES2025+ script")?;
+    vm.set_dynamic_backend(Some(Box::new(
+        crate::unikernel_dynamic::OffscriptDynamicBackend::new(
+            crate::unikernel_dynamic::DynamicBackendConfig {
+                gc_heap_initial_bytes: DEFAULT_GC_HEAP_BYTES,
+                eval_tier0: opts.eval_tier0.unwrap_or(true),
+                eval_tier_threshold: opts.tier_threshold.unwrap_or(1000),
+                main_lazy_program,
+                module_base_dir: opts.input.parent().map(Path::to_path_buf),
+                ..Default::default()
+            },
+        ),
+    )));
     let setup_us = t_setup.elapsed().as_micros() as u64;
 
     let req = default_offscript_run_request();
@@ -1316,7 +1405,7 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
 
     Ok(VmRunResult {
         stdout: report.console,
-        kind: "l0-es2025",
+        kind: run_kind,
         setup_us,
         kvm_run_us: report.kvm_run_micros,
         dirty_kib: report.dirty_slot3_pages * 4,
@@ -1736,12 +1825,14 @@ pub mod serve {
             // Prepare L0 cache + L1 template + unit.cwasm on a blocking thread so
             // we never stall the Tokio executor or blow its stack during compilation.
             let input = opts.input.clone();
+            let module_base_dir = input.parent().map(|p| p.to_path_buf());
+            let builder_base_dir = module_base_dir.clone();
             let mode_js = opts.mode_js;
             let workers = opts.workers;
             let stateless_reset = opts.stateless_reset;
             let queue_cap = opts.queue_capacity.max(16);
 
-            let (kernel, l1_template, unit_cwasm, handler_kind, l1_pages) =
+            let (kernel, l1_template, unit_cwasm, handler_kind, l1_pages, gc_heap_initial_bytes) =
                 tokio::task::spawn_blocking(move || -> Result<_> {
                     if is_uksnap_path(&input) {
                         let bundle = UksnapBundle::read_from_file(&input)?;
@@ -1766,6 +1857,7 @@ pub mod serve {
                             Arc::new(bundle.unit_cwasm),
                             bundle.meta.handler_kind,
                             l1_pages,
+                            bundle.meta.gc_heap_initial_bytes,
                         ));
                     }
 
@@ -1786,6 +1878,15 @@ pub mod serve {
                         1,
                     )
                     .context("booting L0 builder VM for server L1 template")?;
+                    builder.set_dynamic_backend(Some(Box::new(
+                        crate::unikernel_dynamic::OffscriptDynamicBackend::new(
+                            crate::unikernel_dynamic::DynamicBackendConfig {
+                                gc_heap_initial_bytes: cache.manifest.gc_heap_initial_bytes,
+                                module_base_dir: builder_base_dir,
+                                ..Default::default()
+                            },
+                        ),
+                    )));
                     let req = default_offscript_run_request();
                     let (l1_layer, _) = builder
                         .run_to_l1_checkpoint(&req, cache.l0_sha256, true)
@@ -1803,6 +1904,7 @@ pub mod serve {
                         Arc::new(unit_cwasm),
                         prepared.handler_kind,
                         l1_pages,
+                        cache.manifest.gc_heap_initial_bytes,
                     ))
                 })
                 .await??;
@@ -1824,6 +1926,7 @@ pub mod serve {
                 let kernel = kernel.clone();
                 let template = l1_template.clone();
                 let unit_cwasm = unit_cwasm.clone();
+                let worker_base_dir = module_base_dir.clone();
                 let pin_cpu = cpus.get(worker_id % cpus.len().max(1)).copied();
 
                 let handle = std::thread::Builder::new()
@@ -1841,7 +1944,16 @@ pub mod serve {
                             fresh_rng_seed(),
                             (worker_id as u64) + 10,
                         ) {
-                            Ok(vm) => {
+                            Ok(mut vm) => {
+                                vm.set_dynamic_backend(Some(Box::new(
+                                    crate::unikernel_dynamic::OffscriptDynamicBackend::new(
+                                        crate::unikernel_dynamic::DynamicBackendConfig {
+                                            gc_heap_initial_bytes,
+                                            module_base_dir: worker_base_dir,
+                                            ..Default::default()
+                                        },
+                                    ),
+                                )));
                                 let _ = ready_tx.send(Ok(()));
                                 vm
                             }
@@ -2180,6 +2292,11 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
             let mut request: Option<String> = None;
             let mut cache_dir: Option<PathBuf> = None;
             let mut unikernel_elf: Option<PathBuf> = None;
+            let mut tiered = false;
+            let mut tier_threshold: Option<u32> = None;
+            let mut lazy = false;
+            let mut eval_tier0: Option<bool> = None;
+            let mut module = false;
             let mut it = rest.into_iter();
             while let Some(arg) = it.next() {
                 match arg.as_str() {
@@ -2205,13 +2322,29 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
                             it.next().context("--unikernel-elf requires a path")?,
                         ));
                     }
+                    "--tiered" => tiered = true,
+                    "--tier-threshold" => {
+                        let raw = it
+                            .next()
+                            .context("--tier-threshold requires an integer or `inf`")?;
+                        tier_threshold = Some(if raw.eq_ignore_ascii_case("inf") {
+                            0
+                        } else {
+                            raw.parse::<u32>()
+                                .with_context(|| format!("invalid --tier-threshold `{raw}`"))?
+                        });
+                    }
+                    "--lazy" => lazy = true,
+                    "--eval-tier0" => eval_tier0 = Some(true),
+                    "--no-eval-tier0" => eval_tier0 = Some(false),
+                    "--module" => module = true,
                     _ if !arg.starts_with('-') && input.is_none() => {
                         input = Some(PathBuf::from(arg));
                     }
                     other => bail!("unexpected argument to `vm run`: {other}"),
                 }
             }
-            let input = input.context("vm run requires an input .js, .ts, or .uksnap file")?;
+            let input = input.context("vm run requires an input .js, .mjs, .ts, or .uksnap file")?;
             let res = run_vm(&VmRunOptions {
                 input,
                 mode,
@@ -2219,6 +2352,11 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
                 request,
                 cache_dir,
                 unikernel_elf,
+                tiered,
+                tier_threshold,
+                lazy,
+                eval_tier0,
+                module,
             })?;
             let mut stdout = std::io::stdout().lock();
             stdout.write_all(res.stdout.as_bytes())?;
@@ -2361,6 +2499,7 @@ mod tests {
             request: None,
             cache_dir: Some(cache.dir.clone()),
             unikernel_elf: None,
+            ..Default::default()
         })
         .expect("vm run native TS");
         eprintln!("vm run native TS: {native_res:?}");
@@ -2385,6 +2524,7 @@ Promise.resolve(total).then(v => console.log("vm-js:", m[1], m[2], v));
             request: None,
             cache_dir: Some(cache.dir.clone()),
             unikernel_elf: None,
+            ..Default::default()
         })
         .expect("vm run ES2025 JS on L0");
         eprintln!("vm run ES2025 JS on L0: {js_res:?}");
@@ -2409,6 +2549,7 @@ console.log("ts-js:", sum);
             request: None,
             cache_dir: Some(cache.dir.clone()),
             unikernel_elf: None,
+            ..Default::default()
         })
         .expect("vm run TS --mode js on L0");
         assert_eq!(ts_js_res.stdout, "ts-js: 15\n");
@@ -2436,6 +2577,7 @@ console.log("ts-js:", sum);
             request: None,
             cache_dir: Some(cache.dir.clone()),
             unikernel_elf: None,
+            ..Default::default()
         })
         .expect("vm run .uksnap");
         eprintln!("vm run .uksnap: {snap_run:?}");
@@ -2479,6 +2621,7 @@ console.log("ts-js:", sum);
             request: None,
             cache_dir: Some(cache.dir.clone()),
             unikernel_elf: None,
+            ..Default::default()
         })
         .expect("vm run full host capabilities");
         eprintln!("vm run full capabilities: {caps_run:?}");

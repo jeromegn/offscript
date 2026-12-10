@@ -993,6 +993,16 @@ impl WarmVm {
     pub fn host_call_count(&self) -> u64 {
         self.host_caps.host_call_count
     }
+
+    /// Attach or replace the host-side [`crate::dynamic_host::DynamicCompilerBackend`]
+    /// for Ring-0 `eval`, `new Function`, dynamic ES modules `import()`, `--lazy`,
+    /// and Tier-0 -> Native Cranelift JIT tier-up.
+    pub fn set_dynamic_backend(
+        &mut self,
+        backend: Option<Box<dyn crate::dynamic_host::DynamicCompilerBackend>>,
+    ) {
+        self.host_caps.set_dynamic_backend(backend);
+    }
     /// Build a **Layer 0 (`L0`)** generic ES2025+ base snapshot from `kernel`
     /// (`Slot 0 = unikernel + runtime.cwasm [+ lazy engines]`, NO tenant Slot 1).
     pub fn capture_l0_base(

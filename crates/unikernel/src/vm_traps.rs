@@ -16,6 +16,7 @@
 //! violations are forwarded to Wasmtime's [`TRAP_HANDLER`] via
 //! [`dispatch_wasm_trap`].
 
+use alloc::vec::Vec;
 use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::ptr;
@@ -31,14 +32,14 @@ const PF_ERR_PRESENT: u64 = 1 << 0;
 const PF_ERR_WRITE: u64 = 1 << 1;
 const PF_ERR_INSTR: u64 = 1 << 4;
 
-const WASMTIME_PROT_READ: u32 = 1 << 0;
-const WASMTIME_PROT_WRITE: u32 = 1 << 1;
-const WASMTIME_PROT_EXEC: u32 = 1 << 2;
+pub(crate) const WASMTIME_PROT_READ: u32 = 1 << 0;
+pub(crate) const WASMTIME_PROT_WRITE: u32 = 1 << 1;
+pub(crate) const WASMTIME_PROT_EXEC: u32 = 1 << 2;
 const WASMTIME_PROT_MASK: u32 = WASMTIME_PROT_READ | WASMTIME_PROT_WRITE | WASMTIME_PROT_EXEC;
 
 /// Base of the canonical lower-half virtual reservation arena (`PML4[1..256]`, 127.5 TiB).
-const VIRT_ARENA_BASE: u64 = 0x0000_0080_0000_0000;
-const VIRT_ARENA_END: u64 = 0x0000_8000_0000_0000;
+pub(crate) const VIRT_ARENA_BASE: u64 = 0x0000_0080_0000_0000;
+pub(crate) const VIRT_ARENA_END: u64 = 0x0000_8000_0000_0000;
 /// 64 KiB alignment satisfies 4 KiB paging, Wasm pages, and Generational GC `CARD_SIZE`.
 const VIRT_ALIGN: u64 = 64 * 1024;
 
@@ -57,7 +58,8 @@ pub fn demand_commit_count() -> u64 {
 // Allocation-Free Static VMA Table (Sorted, Non-Overlapping, Coalesced)
 // ---------------------------------------------------------------------------
 
-const MAX_VMAS: usize = 64;
+const STATIC_VMAS: usize = 64;
+const MAX_OVERFLOW_VMAS: usize = 4096;
 
 #[derive(Copy, Clone)]
 struct Vma {
@@ -76,24 +78,39 @@ impl Vma {
 
 struct VmaTable {
     len: usize,
-    entries: [Vma; MAX_VMAS],
+    entries: [Vma; STATIC_VMAS],
+    /// Materialized only when a workload keeps more than `STATIC_VMAS` live
+    /// non-coalescing VMAs simultaneously (e.g. dozens of live dynamic `.cwasm`
+    /// modules). Read-only in `#PF` (`lookup`), never allocated from an ISR.
+    overflow: Vec<Vma>,
 }
 
 impl VmaTable {
     const fn new() -> Self {
         Self {
             len: 0,
-            entries: [Vma::EMPTY; MAX_VMAS],
+            entries: [Vma::EMPTY; STATIC_VMAS],
+            overflow: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn active_slice(&self) -> &[Vma] {
+        if !self.overflow.is_empty() {
+            &self.overflow
+        } else {
+            &self.entries[..self.len]
         }
     }
 
     #[inline]
     fn lookup(&self, addr: u64) -> u32 {
+        let slice = self.active_slice();
         let mut lo = 0usize;
-        let mut hi = self.len;
+        let mut hi = slice.len();
         while lo < hi {
             let mid = lo + ((hi - lo) >> 1);
-            let e = self.entries[mid];
+            let e = slice[mid];
             if addr < e.start {
                 hi = mid;
             } else if addr >= e.end {
@@ -110,48 +127,146 @@ impl VmaTable {
             return Ok(());
         }
         let prot = prot & WASMTIME_PROT_MASK;
-        let mut out = [Vma::EMPTY; MAX_VMAS];
-        let mut out_len = 0usize;
+
+        // Fast allocation-free inline path when staying within STATIC_VMAS (64).
+        if self.overflow.is_empty() && self.len + 2 <= STATIC_VMAS {
+            let mut out = [Vma::EMPTY; STATIC_VMAS];
+            let mut out_len = 0usize;
+            let mut inserted = prot == 0;
+
+            let push = |out: &mut [Vma; STATIC_VMAS], len: &mut usize, v: Vma| -> Result<(), ()> {
+                if v.start >= v.end || v.prot == 0 {
+                    return Ok(());
+                }
+                if *len > 0 {
+                    let prev = &mut out[*len - 1];
+                    if prev.end == v.start && prev.prot == v.prot {
+                        prev.end = v.end;
+                        return Ok(());
+                    }
+                }
+                if *len >= STATIC_VMAS {
+                    return Err(());
+                }
+                out[*len] = v;
+                *len += 1;
+                Ok(())
+            };
+
+            let mut ok = true;
+            for i in 0..self.len {
+                let e = self.entries[i];
+                if e.end <= start {
+                    if push(&mut out, &mut out_len, e).is_err() {
+                        ok = false;
+                        break;
+                    }
+                    continue;
+                }
+                if !inserted && e.start >= start {
+                    if push(&mut out, &mut out_len, Vma { start, end, prot }).is_err() {
+                        ok = false;
+                        break;
+                    }
+                    inserted = true;
+                }
+                if e.start >= end {
+                    if push(&mut out, &mut out_len, e).is_err() {
+                        ok = false;
+                        break;
+                    }
+                    continue;
+                }
+                if e.start < start
+                    && push(
+                        &mut out,
+                        &mut out_len,
+                        Vma {
+                            start: e.start,
+                            end: start,
+                            prot: e.prot,
+                        },
+                    )
+                    .is_err()
+                {
+                    ok = false;
+                    break;
+                }
+                if !inserted {
+                    if push(&mut out, &mut out_len, Vma { start, end, prot }).is_err() {
+                        ok = false;
+                        break;
+                    }
+                    inserted = true;
+                }
+                if e.end > end
+                    && push(
+                        &mut out,
+                        &mut out_len,
+                        Vma {
+                            start: end,
+                            end: e.end,
+                            prot: e.prot,
+                        },
+                    )
+                    .is_err()
+                {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok && !inserted && push(&mut out, &mut out_len, Vma { start, end, prot }).is_err() {
+                ok = false;
+            }
+            if ok {
+                self.entries[..out_len].copy_from_slice(&out[..out_len]);
+                self.len = out_len;
+                return Ok(());
+            }
+        }
+
+        // Dynamic overflow path (non-ISR context only).
+        let src: &[Vma] = if !self.overflow.is_empty() {
+            &self.overflow
+        } else {
+            &self.entries[..self.len]
+        };
+        let mut out = Vec::with_capacity(src.len().saturating_add(2));
         let mut inserted = prot == 0;
 
-        let push = |out: &mut [Vma; MAX_VMAS], len: &mut usize, v: Vma| -> Result<(), ()> {
+        let push = |out: &mut Vec<Vma>, v: Vma| -> Result<(), ()> {
             if v.start >= v.end || v.prot == 0 {
                 return Ok(());
             }
-            if *len > 0 {
-                let prev = &mut out[*len - 1];
+            if let Some(prev) = out.last_mut() {
                 if prev.end == v.start && prev.prot == v.prot {
                     prev.end = v.end;
                     return Ok(());
                 }
             }
-            if *len >= MAX_VMAS {
+            if out.len() >= MAX_OVERFLOW_VMAS {
                 return Err(());
             }
-            out[*len] = v;
-            *len += 1;
+            out.push(v);
             Ok(())
         };
 
-        for i in 0..self.len {
-            let e = self.entries[i];
+        for &e in src {
             if e.end <= start {
-                push(&mut out, &mut out_len, e)?;
+                push(&mut out, e)?;
                 continue;
             }
             if !inserted && e.start >= start {
-                push(&mut out, &mut out_len, Vma { start, end, prot })?;
+                push(&mut out, Vma { start, end, prot })?;
                 inserted = true;
             }
             if e.start >= end {
-                push(&mut out, &mut out_len, e)?;
+                push(&mut out, e)?;
                 continue;
             }
-            // Overlap with [start, end): preserve uncovered prefix/suffix.
             if e.start < start {
                 push(
                     &mut out,
-                    &mut out_len,
                     Vma {
                         start: e.start,
                         end: start,
@@ -160,13 +275,12 @@ impl VmaTable {
                 )?;
             }
             if !inserted {
-                push(&mut out, &mut out_len, Vma { start, end, prot })?;
+                push(&mut out, Vma { start, end, prot })?;
                 inserted = true;
             }
             if e.end > end {
                 push(
                     &mut out,
-                    &mut out_len,
                     Vma {
                         start: end,
                         end: e.end,
@@ -176,11 +290,17 @@ impl VmaTable {
             }
         }
         if !inserted {
-            push(&mut out, &mut out_len, Vma { start, end, prot })?;
+            push(&mut out, Vma { start, end, prot })?;
         }
 
-        self.entries[..out_len].copy_from_slice(&out[..out_len]);
-        self.len = out_len;
+        if out.len() <= STATIC_VMAS {
+            self.entries[..out.len()].copy_from_slice(&out);
+            self.len = out.len();
+            self.overflow.clear();
+        } else {
+            self.len = 0;
+            self.overflow = out;
+        }
         Ok(())
     }
 }
@@ -434,6 +554,106 @@ pub unsafe extern "C" fn wasmtime_mmap_new(
     }
     *ret = vaddr as *mut u8;
     0
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic `.cwasm` Code Buffer Allocator (`PML4[1..256]` 4 KiB W^X Arena)
+// ---------------------------------------------------------------------------
+
+const MAX_RECYCLED_CODE_SPANS: usize = 32;
+
+struct RecycledCodeSpans {
+    len: usize,
+    entries: [(u64, u64); MAX_RECYCLED_CODE_SPANS],
+}
+
+impl RecycledCodeSpans {
+    const fn new() -> Self {
+        Self {
+            len: 0,
+            entries: [(0, 0); MAX_RECYCLED_CODE_SPANS],
+        }
+    }
+
+    fn take(&mut self, aligned_size: u64) -> Option<u64> {
+        let mut best: Option<(usize, u64)> = None;
+        for i in 0..self.len {
+            let (_, span) = self.entries[i];
+            if span >= aligned_size && span <= aligned_size.saturating_mul(4).max(VIRT_ALIGN) {
+                if best.is_none_or(|(_, bspan)| span < bspan) {
+                    best = Some((i, span));
+                }
+            }
+        }
+        let (idx, _) = best?;
+        let vaddr = self.entries[idx].0;
+        self.len -= 1;
+        self.entries[idx] = self.entries[self.len];
+        self.entries[self.len] = (0, 0);
+        Some(vaddr)
+    }
+
+    fn push(&mut self, vaddr: u64, span: u64) {
+        if self.len < MAX_RECYCLED_CODE_SPANS {
+            self.entries[self.len] = (vaddr, span);
+            self.len += 1;
+        }
+    }
+}
+
+struct SyncRecycledCodeSpans(UnsafeCell<RecycledCodeSpans>);
+unsafe impl Sync for SyncRecycledCodeSpans {}
+
+static RECYCLED_CODE_SPANS: SyncRecycledCodeSpans =
+    SyncRecycledCodeSpans(UnsafeCell::new(RecycledCodeSpans::new()));
+
+/// Allocate a 4 KiB-page-aligned `PROT_READ | PROT_WRITE` buffer inside
+/// `PML4[1..256]` for a dynamically compiled `.cwasm` module, avoiding any
+/// split of `PD1` 2 MiB hugepages shared with `dlmalloc`.
+pub(crate) fn alloc_code_buf(size: usize) -> Option<*mut u8> {
+    if size == 0 {
+        return None;
+    }
+    let aligned_size = ((size as u64) + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+    let span = (aligned_size + VIRT_ALIGN - 1) & !(VIRT_ALIGN - 1);
+    let reused = unsafe { (*RECYCLED_CODE_SPANS.0.get()).take(aligned_size) };
+    if let Some(vaddr) = reused {
+        if vma_set_range(vaddr, vaddr + aligned_size, WASMTIME_PROT_READ | WASMTIME_PROT_WRITE)
+            .is_ok()
+        {
+            return Some(vaddr as *mut u8);
+        }
+        return None;
+    }
+    let mut ptr = ptr::null_mut();
+    let rc = unsafe {
+        wasmtime_mmap_new(
+            size,
+            WASMTIME_PROT_READ | WASMTIME_PROT_WRITE,
+            &mut ptr,
+        )
+    };
+    if rc == 0 && !ptr.is_null() {
+        let _ = span;
+        Some(ptr)
+    } else {
+        None
+    }
+}
+
+/// Unmap a dynamic `.cwasm` code buffer, recycle its 4 KiB physical Slot 3
+/// frames back to `FREE_FRAME_HEAD`, and retain its virtual span for reuse so
+/// page-table frames do not grow across repeated `eval()` calls.
+pub(crate) fn free_code_buf(ptr: *mut u8, size: usize) {
+    if ptr.is_null() || size == 0 {
+        return;
+    }
+    let aligned_size = ((size as u64) + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+    let span = (aligned_size + VIRT_ALIGN - 1) & !(VIRT_ALIGN - 1);
+    unsafe {
+        wasmtime_munmap(ptr, size);
+        (*RECYCLED_CODE_SPANS.0.get()).push(ptr as u64, span);
+    }
 }
 
 #[unsafe(no_mangle)]

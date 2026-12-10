@@ -6,6 +6,7 @@
 //! guest exits synchronously via `OUT dx, eax` (`kvm_run.io`) with zero VirtIO,
 //! zero `eventfd`s, and zero extra `KVM_GET_REGS` ioctls on the hot path.
 
+pub mod dynamic_host;
 pub mod host_capabilities;
 pub mod pool;
 pub mod snapshot;
@@ -656,6 +657,18 @@ pub fn run_cwasm_once(
     cwasm_bytes: &[u8],
     req: &RunRequest<'_>,
 ) -> Result<RunReport> {
+    run_cwasm_once_with_dynamic(kvm, kernel, cwasm_bytes, req, None)
+}
+
+/// Boot one fresh microVM with an optional host [`dynamic_host::DynamicCompilerBackend`]
+/// attached for Ring-0 `eval` / `Function` / dynamic ES modules / tier-up JIT.
+pub fn run_cwasm_once_with_dynamic(
+    kvm: &Kvm,
+    kernel: &UnikernelImage,
+    cwasm_bytes: &[u8],
+    req: &RunRequest<'_>,
+    dynamic_backend: Option<Box<dyn dynamic_host::DynamicCompilerBackend>>,
+) -> Result<RunReport> {
     let t_setup = Instant::now();
     let vm = kvm.create_vm().context("kvm.create_vm")?;
 
@@ -773,6 +786,7 @@ pub fn run_cwasm_once(
 
     let mut console = String::new();
     let mut host_caps = host_capabilities::HostCapabilityState::new();
+    host_caps.set_dynamic_backend(dynamic_backend);
     let mut exits = 0u32;
     let t_run = Instant::now();
     loop {

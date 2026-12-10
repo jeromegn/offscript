@@ -1107,11 +1107,22 @@ pub struct HostCapabilityState {
     tz_ids: HashMap<String, i32>,
     last_host_resp_len: usize,
     pub host_call_count: u64,
+    dynamic_backend: Option<Box<dyn crate::dynamic_host::DynamicCompilerBackend>>,
+    pending_dynamic_transfer: Option<(u64, Vec<u8>)>,
+    next_dynamic_transfer_id: u64,
 }
 
 impl HostCapabilityState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn set_dynamic_backend(
+        &mut self,
+        backend: Option<Box<dyn crate::dynamic_host::DynamicCompilerBackend>>,
+    ) {
+        self.pending_dynamic_transfer = None;
+        self.dynamic_backend = backend;
     }
 
     #[inline]
@@ -1137,6 +1148,10 @@ impl HostCapabilityState {
         if !self.tz_zones.is_empty() {
             self.tz_zones.clear();
             self.tz_ids.clear();
+        }
+        self.pending_dynamic_transfer = None;
+        if let Some(backend) = self.dynamic_backend.as_mut() {
+            backend.reset_vm_state();
         }
         self.last_host_resp_len = 0;
         self.host_call_count = 0;
@@ -1530,8 +1545,73 @@ impl HostCapabilityState {
                     Err(code) => (HostCallResponse { status: -code, ..Default::default() }, Vec::new()),
                 }
             }
+            0x0500..=0x05ff => self.dispatch_dynamic(req, req_bytes),
             _ => (HostCallResponse { status: -28, ..Default::default() }, Vec::new()),
         }
+    }
+
+    fn dispatch_dynamic(
+        &mut self,
+        req: &HostCallRequest,
+        req_bytes: &[u8],
+    ) -> (HostCallResponse, Vec<u8>) {
+        if req.op == HOST_OP_DYNAMIC_READ_CHUNK {
+            let transfer_id = req.arg0;
+            let offset = req.arg1 as usize;
+            let want = (req.arg2 as usize).min(MAX_HOST_RESP_PAYLOAD);
+            let Some((active_id, ref buf)) = self.pending_dynamic_transfer else {
+                return (HostCallResponse { status: -3, ..Default::default() }, Vec::new());
+            };
+            if active_id != transfer_id || offset >= buf.len() {
+                return (HostCallResponse { status: -3, ..Default::default() }, Vec::new());
+            }
+            let end = offset.saturating_add(want).min(buf.len());
+            let chunk = buf[offset..end].to_vec();
+            let done = end >= buf.len();
+            if done {
+                self.pending_dynamic_transfer = None;
+            }
+            return (
+                HostCallResponse {
+                    status: 0,
+                    out0: end as u64,
+                    ..Default::default()
+                },
+                chunk,
+            );
+        }
+        if req.op == HOST_OP_DYNAMIC_RELEASE && req.arg0 == 0 {
+            if self
+                .pending_dynamic_transfer
+                .as_ref()
+                .is_some_and(|(id, _)| *id == req.arg1)
+            {
+                self.pending_dynamic_transfer = None;
+            }
+            return (HostCallResponse { status: 0, ..Default::default() }, Vec::new());
+        }
+        let Some(backend) = self.dynamic_backend.as_mut() else {
+            return (HostCallResponse { status: -28, ..Default::default() }, Vec::new());
+        };
+        let (resp, payload) = backend.handle_dynamic_call(req, req_bytes);
+        if resp.status == 0 && payload.len() > MAX_HOST_RESP_PAYLOAD {
+            let total = payload.len();
+            self.next_dynamic_transfer_id = self.next_dynamic_transfer_id.wrapping_add(1).max(1);
+            let id = self.next_dynamic_transfer_id;
+            let first = payload[..MAX_HOST_RESP_PAYLOAD].to_vec();
+            self.pending_dynamic_transfer = Some((id, payload));
+            return (
+                HostCallResponse {
+                    status: 1,
+                    resp_len: first.len() as u32,
+                    out0: total as u64,
+                    out1: id,
+                    out2: 0,
+                },
+                first,
+            );
+        }
+        (resp, payload)
     }
 }
 
