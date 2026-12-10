@@ -1099,6 +1099,8 @@ fn describe(
     }
     let mut start = WatFunction::new("fs_runtime_start");
     start.add_instructions(vec![
+        W::global_get("$fs_intrinsic_registry_ready"),
+        W::r#if(vec![W::Return], None),
         W::call("$install_globals"),
         W::i32_const(1),
         W::global_set("$fs_intrinsic_registry_ready"),

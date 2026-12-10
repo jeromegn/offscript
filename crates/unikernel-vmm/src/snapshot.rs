@@ -1,0 +1,1478 @@
+//! 3-Layer Shippable CoW Snapshots (`L0 -> L1 -> L2`), Arbitrary Cooperative &
+//! Preemptive VM Suspend/Resume, and Multi-Turn `WarmVm` Serving.
+//!
+//! - **Layer 0 (`L0`, Generic Base Runtime):** Built once per Offscript build
+//!   with `Slot 0 = unikernel + runtime.cwasm [+ lazy engines]` and empty Slot 1.
+//!   Pre-runs `func/fs_runtime_start` (`$install_globals` + JS preludes) and
+//!   checkpoints at `HC_SNAPSHOT_L0_READY`. Materialized once into a sparse
+//!   host `memfd` and mapped `MAP_PRIVATE` (CoW) across all tenants.
+//! - **Layer 1 (`L1`, Per-App Post-`$init` Delta):** Booted on `L0` with a
+//!   custom app's `unit.cwasm` in Slot 1, runs top-level `$init` up to
+//!   `HC_READY_FOR_REQUEST`, and stores only the sparse 4 KiB Slot 3 pages
+//!   dirtied *since `L0`* + vCPU state.
+//! - **Layer 2 (`L2`, Cooperative or Preemptive Suspend Delta):** Captures
+//!   lossless vCPU state (`REGS`, `SREGS`, `XSAVE`, `XCRS`, `MSRS`, `MP_STATE`,
+//!   `VCPU_EVENTS`, virtual TSC) + sparse Slot 3 dirty pages at `HC_YIELD_ASYNC`
+//!   or mid-execution via `kvm_run.immediate_exit = 1` + `SIGUSR1`.
+
+use crate::{
+    HostMapping, RunReport, RunRequest, UnikernelImage, configure_vcpu_long_mode,
+    populate_boot_tables,
+};
+use anyhow::{Context, Result, bail, ensure};
+use kvm_bindings::{
+    KVM_MAX_CPUID_ENTRIES, KVM_MEM_LOG_DIRTY_PAGES, KVM_MEM_READONLY, Msrs, kvm_mp_state,
+    kvm_msr_entry, kvm_regs, kvm_sregs, kvm_userspace_memory_region, kvm_vcpu_events, kvm_xcrs,
+    kvm_xsave,
+};
+use kvm_ioctls::{Kvm, VcpuExit, VcpuFd, VmFd};
+use offscript_unikernel_abi::*;
+use sha2::{Digest, Sha256};
+use std::os::fd::RawFd;
+use std::ptr;
+use std::sync::{Arc, Once};
+use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU64, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+const SNAPSHOT_MAGIC: [u8; 8] = *b"OFFSSNP1";
+const SNAPSHOT_VERSION: u32 = 1;
+const SNAPSHOT_FLAG_ZSTD: u32 = 1 << 0;
+
+const MSR_IA32_TSC: u32 = 0x0000_0010;
+const MSR_FS_BASE: u32 = 0xc000_0100;
+const MSR_GS_BASE: u32 = 0xc000_0101;
+const MSR_KERNEL_GS_BASE: u32 = 0xc000_0102;
+
+const CAPTURED_MSRS: [u32; 4] = [
+    MSR_IA32_TSC,
+    MSR_FS_BASE,
+    MSR_GS_BASE,
+    MSR_KERNEL_GS_BASE,
+];
+
+#[inline]
+pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(data);
+    h.finalize().into()
+}
+
+#[repr(u32)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum SnapshotKind {
+    L0Base = 0,
+    L1AppDelta = 1,
+    L2SuspendDelta = 2,
+}
+
+impl SnapshotKind {
+    fn from_u32(v: u32) -> Result<Self> {
+        match v {
+            0 => Ok(Self::L0Base),
+            1 => Ok(Self::L1AppDelta),
+            2 => Ok(Self::L2SuspendDelta),
+            other => bail!("unknown snapshot layer kind {other}"),
+        }
+    }
+}
+
+/// Lossless architectural x86-64 KVM vCPU snapshot.
+#[derive(Clone)]
+pub struct VcpuSnapshot {
+    pub regs: kvm_regs,
+    pub sregs: kvm_sregs,
+    pub xsave_region: [u32; 1024],
+    pub xcrs: kvm_xcrs,
+    pub mp_state: kvm_mp_state,
+    pub vcpu_events: kvm_vcpu_events,
+    pub msrs: Vec<(u32, u64)>,
+    pub tsc_khz: u32,
+}
+
+impl VcpuSnapshot {
+    /// Capture vCPU state. If `advance_pio_out` is true and `regs.rip` still
+    /// points at the 1-byte `out dx, eax` (`0xef`) instruction inside Slot 0
+    /// (because KVM defers PIO completion until the next `KVM_RUN`), advance
+    /// `regs.rip` by 1 so restoring into a fresh `VcpuFd` resumes cleanly at the
+    /// instruction *after* the hypercall.
+    pub fn capture_with_slot0(
+        vcpu: &VcpuFd,
+        slot0: Option<&[u8]>,
+        advance_pio_out: bool,
+    ) -> Result<Self> {
+        let mut regs = vcpu.get_regs().context("get_regs")?;
+        if advance_pio_out
+            && let Some(s0) = slot0
+            && regs.rip >= SLOT0_GPA
+        {
+            let off = (regs.rip - SLOT0_GPA) as usize;
+            if s0.get(off) == Some(&0xef) {
+                regs.rip += 1;
+            }
+        }
+        let sregs = vcpu.get_sregs().context("get_sregs")?;
+        let xsave = vcpu.get_xsave().context("get_xsave")?;
+        let xcrs = vcpu.get_xcrs().context("get_xcrs")?;
+        let mp_state = vcpu.get_mp_state().context("get_mp_state")?;
+        let vcpu_events = vcpu.get_vcpu_events().context("get_vcpu_events")?;
+        let tsc_khz = vcpu.get_tsc_khz().unwrap_or(4_500_000);
+
+        let entries: Vec<kvm_msr_entry> = CAPTURED_MSRS
+            .iter()
+            .map(|&index| kvm_msr_entry {
+                index,
+                ..Default::default()
+            })
+            .collect();
+        let mut msr_buf = Msrs::from_entries(&entries).context("allocating Msrs")?;
+        let n = vcpu.get_msrs(&mut msr_buf).context("get_msrs")?;
+        let msrs = msr_buf.as_slice()[..n]
+            .iter()
+            .map(|m| (m.index, m.data))
+            .collect();
+
+        Ok(Self {
+            regs,
+            sregs,
+            xsave_region: xsave.region,
+            xcrs,
+            mp_state,
+            vcpu_events,
+            msrs,
+            tsc_khz,
+        })
+    }
+
+    pub fn capture(vcpu: &VcpuFd) -> Result<Self> {
+        Self::capture_with_slot0(vcpu, None, false)
+    }
+
+    pub fn restore_into(&self, kvm: &Kvm, vm: &VmFd) -> Result<VcpuFd> {
+        let vcpu = vm.create_vcpu(0).context("create_vcpu(0)")?;
+        let cpuid = kvm
+            .get_supported_cpuid(KVM_MAX_CPUID_ENTRIES)
+            .context("get_supported_cpuid")?;
+        vcpu.set_cpuid2(&cpuid).context("set_cpuid2")?;
+        self.apply_to_existing(&vcpu)?;
+        Ok(vcpu)
+    }
+
+    pub fn apply_to_existing(&self, vcpu: &VcpuFd) -> Result<()> {
+        vcpu.set_sregs(&self.sregs).context("set_sregs")?;
+        let _ = vcpu.set_xcrs(&self.xcrs);
+        let xsave = kvm_xsave {
+            region: self.xsave_region,
+            ..Default::default()
+        };
+        vcpu.set_xsave(&xsave).context("set_xsave")?;
+        vcpu.set_regs(&self.regs).context("set_regs")?;
+        if !self.msrs.is_empty() {
+            let entries: Vec<kvm_msr_entry> = self
+                .msrs
+                .iter()
+                .map(|&(index, data)| kvm_msr_entry {
+                    index,
+                    data,
+                    ..Default::default()
+                })
+                .collect();
+            let msrs = Msrs::from_entries(&entries).context("allocating Msrs")?;
+            vcpu.set_msrs(&msrs).context("set_msrs")?;
+        }
+        vcpu.set_mp_state(self.mp_state).context("set_mp_state")?;
+        vcpu.set_vcpu_events(&self.vcpu_events)
+            .context("set_vcpu_events")?;
+        Ok(())
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        push_pod(out, &self.regs);
+        push_pod(out, &self.sregs);
+        push_pod(out, &self.xsave_region);
+        push_pod(out, &self.xcrs);
+        push_pod(out, &self.mp_state);
+        push_pod(out, &self.vcpu_events);
+        out.extend_from_slice(&self.tsc_khz.to_le_bytes());
+        out.extend_from_slice(&(self.msrs.len() as u32).to_le_bytes());
+        for &(idx, val) in &self.msrs {
+            out.extend_from_slice(&idx.to_le_bytes());
+            out.extend_from_slice(&val.to_le_bytes());
+        }
+    }
+
+    fn decode(cur: &mut &[u8]) -> Result<Self> {
+        let regs: kvm_regs = read_pod(cur)?;
+        let sregs: kvm_sregs = read_pod(cur)?;
+        let xsave_region: [u32; 1024] = read_pod(cur)?;
+        let xcrs: kvm_xcrs = read_pod(cur)?;
+        let mp_state: kvm_mp_state = read_pod(cur)?;
+        let vcpu_events: kvm_vcpu_events = read_pod(cur)?;
+        let tsc_khz = read_u32(cur)?;
+        let msr_count = read_u32(cur)? as usize;
+        ensure!(msr_count <= 64, "excessive MSR count {msr_count}");
+        let mut msrs = Vec::with_capacity(msr_count);
+        for _ in 0..msr_count {
+            let idx = read_u32(cur)?;
+            let val = read_u64(cur)?;
+            msrs.push((idx, val));
+        }
+        Ok(Self {
+            regs,
+            sregs,
+            xsave_region,
+            xcrs,
+            mp_state,
+            vcpu_events,
+            msrs,
+            tsc_khz,
+        })
+    }
+}
+
+/// One self-contained, shippable snapshot layer (`L0`, `L1`, or `L2`).
+#[derive(Clone)]
+pub struct SnapshotLayer {
+    pub kind: SnapshotKind,
+    pub slot3_len: u64,
+    pub slot0_sha256: [u8; 32],
+    pub slot1_sha256: [u8; 32],
+    pub parent_sha256: [u8; 32],
+    pub vcpu: VcpuSnapshot,
+    /// Sparse 4 KiB Slot 3 pages: `(page_index, page_bytes)`.
+    pub pages: Vec<(u32, [u8; 4096])>,
+}
+
+impl SnapshotLayer {
+    pub fn to_bytes(&self, compress: bool) -> Result<Vec<u8>> {
+        let mut raw = Vec::with_capacity(8192 + self.pages.len() * 4100);
+        self.vcpu.encode(&mut raw);
+        raw.extend_from_slice(&(self.pages.len() as u32).to_le_bytes());
+        for (idx, page) in &self.pages {
+            raw.extend_from_slice(&idx.to_le_bytes());
+            raw.extend_from_slice(page);
+        }
+        let payload_sha256 = sha256_bytes(&raw);
+        let (flags, body) = if compress {
+            let compressed = zstd::bulk::compress(&raw, 3).context("zstd compress snapshot")?;
+            (SNAPSHOT_FLAG_ZSTD, compressed)
+        } else {
+            (0u32, raw.clone())
+        };
+
+        let mut out = Vec::with_capacity(172 + body.len());
+        out.extend_from_slice(&SNAPSHOT_MAGIC);
+        out.extend_from_slice(&SNAPSHOT_VERSION.to_le_bytes());
+        out.extend_from_slice(&(self.kind as u32).to_le_bytes());
+        out.extend_from_slice(&self.slot3_len.to_le_bytes());
+        out.extend_from_slice(&self.slot0_sha256);
+        out.extend_from_slice(&self.slot1_sha256);
+        out.extend_from_slice(&self.parent_sha256);
+        out.extend_from_slice(&payload_sha256);
+        out.extend_from_slice(&flags.to_le_bytes());
+        out.extend_from_slice(&(raw.len() as u64).to_le_bytes());
+        out.extend_from_slice(&(body.len() as u64).to_le_bytes());
+        out.extend_from_slice(&body);
+        Ok(out)
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let mut cur = bytes;
+        let magic = read_array::<8>(&mut cur)?;
+        ensure!(magic == SNAPSHOT_MAGIC, "bad snapshot magic");
+        let version = read_u32(&mut cur)?;
+        ensure!(version == SNAPSHOT_VERSION, "unsupported snapshot version {version}");
+        let kind = SnapshotKind::from_u32(read_u32(&mut cur)?)?;
+        let slot3_len = read_u64(&mut cur)?;
+        let slot0_sha256 = read_array::<32>(&mut cur)?;
+        let slot1_sha256 = read_array::<32>(&mut cur)?;
+        let parent_sha256 = read_array::<32>(&mut cur)?;
+        let payload_sha256 = read_array::<32>(&mut cur)?;
+        let flags = read_u32(&mut cur)?;
+        let uncompressed_len = read_u64(&mut cur)? as usize;
+        let compressed_len = read_u64(&mut cur)? as usize;
+        ensure!(
+            cur.len() == compressed_len,
+            "snapshot truncated: expected {compressed_len} payload bytes, got {}",
+            cur.len()
+        );
+
+        let raw = if (flags & SNAPSHOT_FLAG_ZSTD) != 0 {
+            zstd::bulk::decompress(cur, uncompressed_len).context("zstd decompress snapshot")?
+        } else {
+            cur.to_vec()
+        };
+        ensure!(
+            raw.len() == uncompressed_len,
+            "snapshot uncompressed length mismatch"
+        );
+        ensure!(
+            sha256_bytes(&raw) == payload_sha256,
+            "snapshot payload SHA-256 mismatch"
+        );
+
+        let mut pcur = raw.as_slice();
+        let vcpu = VcpuSnapshot::decode(&mut pcur)?;
+        let page_count = read_u32(&mut pcur)? as usize;
+        let max_pages = (slot3_len / PAGE_SIZE) as usize;
+        ensure!(page_count <= max_pages, "page count {page_count} exceeds slot3");
+        let mut pages = Vec::with_capacity(page_count);
+        for _ in 0..page_count {
+            let idx = read_u32(&mut pcur)?;
+            ensure!((idx as usize) < max_pages, "page index {idx} out of range");
+            let data = read_array::<4096>(&mut pcur)?;
+            pages.push((idx, data));
+        }
+        ensure!(pcur.is_empty(), "trailing bytes in snapshot payload");
+
+        Ok(Self {
+            kind,
+            slot3_len,
+            slot0_sha256,
+            slot1_sha256,
+            parent_sha256,
+            vcpu,
+            pages,
+        })
+    }
+}
+
+/// Host `memfd`-backed CoW template materialized once per `L0` (or `L0 + L1`)
+/// snapshot and mapped `MAP_PRIVATE` across thousands of tenant microVMs.
+pub struct MaterializedSnapshot {
+    memfd: RawFd,
+    clean_view: *const u8,
+    pub slot3_len: usize,
+    pub slot0_sha256: [u8; 32],
+    pub slot1_sha256: [u8; 32],
+    pub top_vcpu: VcpuSnapshot,
+    pub base_page_count: usize,
+}
+
+unsafe impl Send for MaterializedSnapshot {}
+unsafe impl Sync for MaterializedSnapshot {}
+
+impl MaterializedSnapshot {
+    /// Materialize `base` (`L0`) plus optional ordered delta layers (`[L1]`, `[L1, L2]`)
+    /// into a single sparse Linux `memfd` for O(1) `MAP_PRIVATE` CoW cloning.
+    pub fn from_layers(base: &SnapshotLayer, deltas: &[&SnapshotLayer]) -> Result<Self> {
+        ensure!(
+            base.kind == SnapshotKind::L0Base,
+            "MaterializedSnapshot base layer must be L0Base"
+        );
+        let slot3_len = base.slot3_len as usize;
+        let name = c"offscript-snap";
+        let fd = unsafe {
+            libc::syscall(libc::SYS_memfd_create, name.as_ptr(), libc::MFD_CLOEXEC) as RawFd
+        };
+        if fd < 0 {
+            bail!("memfd_create failed: {}", std::io::Error::last_os_error());
+        }
+        if unsafe { libc::ftruncate(fd, slot3_len as libc::off_t) } != 0 {
+            let err = std::io::Error::last_os_error();
+            unsafe { libc::close(fd) };
+            bail!("ftruncate(memfd, {slot3_len}) failed: {err}");
+        }
+
+        let write_layer = |layer: &SnapshotLayer| -> Result<()> {
+            ensure!(
+                layer.slot3_len as usize == slot3_len,
+                "layer slot3_len mismatch"
+            );
+            ensure!(
+                layer.slot0_sha256 == base.slot0_sha256,
+                "layer slot0_sha256 mismatch"
+            );
+            for (page_idx, data) in &layer.pages {
+                let off = (*page_idx as libc::off_t) * (PAGE_SIZE as libc::off_t);
+                let written = unsafe {
+                    libc::pwrite(fd, data.as_ptr().cast(), data.len(), off)
+                };
+                if written != data.len() as isize {
+                    bail!(
+                        "pwrite(memfd, off={off}) failed: {}",
+                        std::io::Error::last_os_error()
+                    );
+                }
+            }
+            Ok(())
+        };
+
+        if let Err(e) = write_layer(base) {
+            unsafe { libc::close(fd) };
+            return Err(e);
+        }
+        let mut top_vcpu = base.vcpu.clone();
+        let mut slot1_sha256 = base.slot1_sha256;
+        for delta in deltas {
+            if let Err(e) = write_layer(delta) {
+                unsafe { libc::close(fd) };
+                return Err(e);
+            }
+            top_vcpu = delta.vcpu.clone();
+            if delta.slot1_sha256 != [0u8; 32] {
+                slot1_sha256 = delta.slot1_sha256;
+            }
+        }
+
+        // Read-only shared view used for zero-syscall hot delta resets (`memcpy`).
+        let view = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                slot3_len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                fd,
+                0,
+            )
+        };
+        if view == libc::MAP_FAILED {
+            let err = std::io::Error::last_os_error();
+            unsafe { libc::close(fd) };
+            bail!("mmap(clean_view) failed: {err}");
+        }
+
+        Ok(Self {
+            memfd: fd,
+            clean_view: view.cast(),
+            slot3_len,
+            slot0_sha256: base.slot0_sha256,
+            slot1_sha256,
+            top_vcpu,
+            base_page_count: base.pages.len(),
+        })
+    }
+
+    /// Map a private Copy-on-Write Slot 3 slice backed by this template `memfd` (~2–3 µs).
+    pub fn map_cow_slot3(&self) -> Result<HostMapping> {
+        let raw = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                self.slot3_len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE,
+                self.memfd,
+                0,
+            )
+        };
+        if raw == libc::MAP_FAILED {
+            bail!(
+                "mmap(MAP_PRIVATE, memfd, {}) failed: {}",
+                self.slot3_len,
+                std::io::Error::last_os_error()
+            );
+        }
+        Ok(unsafe { HostMapping::from_raw_parts(raw.cast(), self.slot3_len) })
+    }
+
+    /// Map `MAP_PRIVATE` CoW over `self` and scatter sparse delta layers on top,
+    /// preserving physical CoW sharing of all untouched `L0` pages across apps.
+    pub fn map_cow_with_deltas(&self, extra_deltas: &[&SnapshotLayer]) -> Result<HostMapping> {
+        let mut mapping = self.map_cow_slot3()?;
+        let dst = mapping.as_mut_slice();
+        for delta in extra_deltas {
+            ensure!(
+                delta.slot0_sha256 == self.slot0_sha256,
+                "delta slot0_sha256 mismatch"
+            );
+            ensure!(
+                delta.slot3_len as usize == self.slot3_len,
+                "delta slot3_len mismatch"
+            );
+            for (page_idx, data) in &delta.pages {
+                let off = (*page_idx as usize) * (PAGE_SIZE as usize);
+                dst[off..off + PAGE_SIZE as usize].copy_from_slice(data);
+            }
+        }
+        Ok(mapping)
+    }
+
+    #[inline]
+    pub fn clean_slice(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.clean_view, self.slot3_len) }
+    }
+}
+
+impl Drop for MaterializedSnapshot {
+    fn drop(&mut self) {
+        unsafe {
+            libc::munmap(self.clean_view as *mut libc::c_void, self.slot3_len);
+            libc::close(self.memfd);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Async-Signal-Safe Preemptive `L2` Suspend (`SIGUSR1` + `immediate_exit = 1`)
+// ---------------------------------------------------------------------------
+
+const MAX_PREEMPT_SLOTS: usize = 64;
+
+struct PreemptSlot {
+    tid: AtomicU64,
+    imm_ptr: AtomicPtr<u8>,
+}
+
+impl PreemptSlot {
+    const fn new() -> Self {
+        Self {
+            tid: AtomicU64::new(0),
+            imm_ptr: AtomicPtr::new(ptr::null_mut()),
+        }
+    }
+}
+
+static PREEMPT_SLOTS: [PreemptSlot; MAX_PREEMPT_SLOTS] =
+    [const { PreemptSlot::new() }; MAX_PREEMPT_SLOTS];
+static SIGUSR1_ONCE: Once = Once::new();
+
+extern "C" fn sigusr1_preempt_handler(_sig: libc::c_int) {
+    let me = unsafe { libc::pthread_self() as u64 };
+    for slot in &PREEMPT_SLOTS {
+        if slot.tid.load(Ordering::Acquire) == me {
+            let p = slot.imm_ptr.load(Ordering::Acquire);
+            if !p.is_null() {
+                unsafe { ptr::write_volatile(p, 1u8) };
+            }
+            break;
+        }
+    }
+}
+
+fn ensure_sigusr1_handler() {
+    SIGUSR1_ONCE.call_once(|| unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = sigusr1_preempt_handler as *const () as usize;
+        // Critically omit SA_RESTART so ioctl(KVM_RUN) immediately returns EINTR.
+        sa.sa_flags = 0;
+        libc::sigemptyset(&mut sa.sa_mask);
+        libc::sigaction(libc::SIGUSR1, &sa, ptr::null_mut());
+    });
+}
+
+const PREEMPT_ARMED: u8 = 0;
+const PREEMPT_KICKING: u8 = 1;
+const PREEMPT_DISARMED: u8 = 2;
+
+/// Thread-safe handle allowing an external thread (timer / orchestrator) to
+/// preemptively interrupt a running vCPU mid-execution for lossless `L2` suspend.
+/// Safe even if the target vCPU exits or unwinds before `kick()` runs.
+#[derive(Clone)]
+pub struct PreemptHandle {
+    tid: libc::pthread_t,
+    imm_ptr: usize,
+    state: Arc<AtomicU8>,
+}
+
+unsafe impl Send for PreemptHandle {}
+unsafe impl Sync for PreemptHandle {}
+
+impl PreemptHandle {
+    pub fn kick(&self) {
+        if self
+            .state
+            .compare_exchange(
+                PREEMPT_ARMED,
+                PREEMPT_KICKING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return;
+        }
+        if self.imm_ptr != 0 {
+            unsafe { ptr::write_volatile(self.imm_ptr as *mut u8, 1u8) };
+        }
+        unsafe {
+            libc::pthread_kill(self.tid, libc::SIGUSR1);
+        }
+        self.state.store(PREEMPT_ARMED, Ordering::Release);
+    }
+}
+
+struct PreemptGuard {
+    slot_idx: usize,
+    state: Arc<AtomicU8>,
+}
+
+impl PreemptGuard {
+    fn arm(vcpu: &mut VcpuFd) -> Result<(Self, PreemptHandle)> {
+        ensure_sigusr1_handler();
+        let tid = unsafe { libc::pthread_self() };
+        let tid_u64 = tid as u64;
+        let imm_ptr = &raw mut vcpu.get_kvm_run().immediate_exit;
+        let state = Arc::new(AtomicU8::new(PREEMPT_ARMED));
+        for (i, slot) in PREEMPT_SLOTS.iter().enumerate() {
+            if slot
+                .tid
+                .compare_exchange(0, tid_u64, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+            {
+                slot.imm_ptr.store(imm_ptr, Ordering::Release);
+                return Ok((
+                    Self {
+                        slot_idx: i,
+                        state: state.clone(),
+                    },
+                    PreemptHandle {
+                        tid,
+                        imm_ptr: imm_ptr as usize,
+                        state,
+                    },
+                ));
+            }
+        }
+        bail!("no free PreemptSlot available")
+    }
+}
+
+impl Drop for PreemptGuard {
+    fn drop(&mut self) {
+        // Transition ARMED -> DISARMED (waiting if an external thread is mid-kick)
+        // so `kvm_run` can never be touched after `VcpuFd` exits or drops.
+        while self
+            .state
+            .compare_exchange_weak(
+                PREEMPT_ARMED,
+                PREEMPT_DISARMED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            if self.state.load(Ordering::Acquire) == PREEMPT_DISARMED {
+                break;
+            }
+            std::hint::spin_loop();
+        }
+        PREEMPT_SLOTS[self.slot_idx]
+            .imm_ptr
+            .store(ptr::null_mut(), Ordering::Release);
+        PREEMPT_SLOTS[self.slot_idx].tid.store(0, Ordering::Release);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// High-Level Snapshot Capture, Layered Restore, Suspend/Resume & Multi-Turn Serving
+// ---------------------------------------------------------------------------
+
+#[derive(Debug)]
+pub struct RequestReport {
+    pub response: String,
+    pub kvm_run_micros: u64,
+    pub call_cycles: u64,
+    pub dirty_slot3_pages: usize,
+    pub exits: u32,
+}
+
+pub enum SuspendOutcome {
+    Suspended {
+        layer: SnapshotLayer,
+        cooperative: bool,
+        dirty_pages: usize,
+        console_so_far: String,
+    },
+    Completed(RunReport),
+}
+
+/// Live or idle KVM microVM instance (consumes **0 OS threads** while idle).
+pub struct WarmVm {
+    vm: VmFd,
+    vcpu: VcpuFd,
+    _slot1: Option<HostMapping>,
+    slot2: HostMapping,
+    slot3: HostMapping,
+    slot0_ptr: *const u8,
+    slot0_len: usize,
+    slot0_sha256: [u8; 32],
+    slot1_sha256: [u8; 32],
+    slot3_len: usize,
+    resume_generation: u64,
+    request_seq: u32,
+    /// Cumulative dirty-page bitmap across `serve_request` calls since the last
+    /// `reset_to_template` (because `vm.get_dirty_log` clears KVM's kernel bitmap).
+    pending_dirty_bitmap: Vec<u64>,
+}
+
+unsafe impl Send for WarmVm {}
+
+impl WarmVm {
+    /// Build a **Layer 0 (`L0`)** generic ES2025+ base snapshot from `kernel`
+    /// (`Slot 0 = unikernel + runtime.cwasm [+ lazy engines]`, NO tenant Slot 1).
+    pub fn capture_l0_base(
+        kvm: &Kvm,
+        kernel: &UnikernelImage,
+        slot3_size_bytes: usize,
+        gc_heap_initial_bytes: u64,
+    ) -> Result<SnapshotLayer> {
+        ensure!(
+            kernel.runtime_cwasm.is_some(),
+            "L0 capture requires Slot 0 runtime.cwasm"
+        );
+        let vm = kvm.create_vm().context("create_vm for L0")?;
+        let slot2_len = HUGE_PAGE_SIZE as usize;
+        let slot2 = HostMapping::anonymous(slot2_len, false)?;
+        let slot3_len = slot3_size_bytes
+            .max(4 << 20)
+            .next_multiple_of(HUGE_PAGE_SIZE as usize);
+        let mut slot3 = HostMapping::anonymous(slot3_len, true)?;
+
+        if !kernel.rw_init.is_empty() {
+            let off = (KERNEL_RW_GPA - SLOT3_GPA) as usize;
+            slot3.as_mut_slice()[off..off + kernel.rw_init.len()]
+                .copy_from_slice(&kernel.rw_init);
+        }
+        // Pre-populate Slot 1 page tables (`0x2000_0000 .. 0x3000_0000`) inside L0
+        // so ANY future tenant `unit.cwasm` (4 KiB..256 MiB) can map into Slot 1
+        // on top of L0 with zero missing PTEs.
+        populate_boot_tables(
+            slot3.as_mut_slice(),
+            kernel.slot0.len(),
+            SLOT1_MAX_LEN as usize,
+            slot2.len(),
+            slot3_len,
+        );
+
+        let mut vcpu = configure_vcpu_long_mode(kvm, &vm, kernel.entry_rip)?;
+        let tsc_khz = u64::from(vcpu.get_tsc_khz().unwrap_or(4_500_000));
+        let wall_ns = now_wall_ns();
+        {
+            let ctrl = unsafe { &mut *(slot2.as_mut_ptr() as *mut ControlPage) };
+            ctrl.magic = CONTROL_MAGIC;
+            ctrl.cwasm_gpa = 0;
+            ctrl.cwasm_len = 0;
+            ctrl.slot3_gpa = SLOT3_GPA;
+            ctrl.slot3_len = slot3_len as u64;
+            ctrl.heap_start_gpa = kernel.rw_end_gpa;
+            ctrl.gc_heap_initial_bytes = gc_heap_initial_bytes;
+            ctrl.tsc_khz = tsc_khz;
+            ctrl.wall_clock_ns = wall_ns;
+            ctrl.rng_seed = [
+                0x243f_6a88_85a3_08d3 ^ wall_ns,
+                0x1319_8a2e_0370_7344,
+                0xa409_3822_299f_31d0,
+                0x082e_fa98_ec4e_6c89,
+            ];
+            ctrl.flags = FLAG_CHECKPOINT_L0;
+            if let Some((rt_gpa, rt_len)) = kernel.runtime_cwasm {
+                ctrl.runtime_cwasm_gpa = rt_gpa;
+                ctrl.runtime_cwasm_len = rt_len;
+            }
+            for i in 0..3 {
+                ctrl.engine_cwasm_gpa[i] = kernel.engine_cwasm[i].0;
+                ctrl.engine_cwasm_len[i] = kernel.engine_cwasm[i].1;
+            }
+        }
+
+        unsafe {
+            vm.set_user_memory_region(kvm_userspace_memory_region {
+                slot: 0,
+                flags: KVM_MEM_READONLY,
+                guest_phys_addr: SLOT0_GPA,
+                memory_size: kernel.slot0.len() as u64,
+                userspace_addr: kernel.slot0.as_ptr() as u64,
+            })?;
+            vm.set_user_memory_region(kvm_userspace_memory_region {
+                slot: 2,
+                flags: KVM_MEM_READONLY,
+                guest_phys_addr: SLOT2_GPA,
+                memory_size: slot2.len() as u64,
+                userspace_addr: slot2.as_ptr() as u64,
+            })?;
+            vm.set_user_memory_region(kvm_userspace_memory_region {
+                slot: 3,
+                flags: KVM_MEM_LOG_DIRTY_PAGES,
+                guest_phys_addr: SLOT3_GPA,
+                memory_size: slot3.len() as u64,
+                userspace_addr: slot3.as_mut_ptr() as u64,
+            })?;
+        }
+
+        loop {
+            match vcpu.run().context("vcpu.run() during L0 capture")? {
+                VcpuExit::IoOut(HC_SNAPSHOT_L0_READY, _) => break,
+                VcpuExit::IoOut(HC_CONSOLE_FLUSH, _) => {
+                    let out = unsafe { &mut *(slot3.as_mut_ptr() as *mut OutputPage) };
+                    out.console_len = 0;
+                }
+                VcpuExit::IoOut(HC_PANIC | HC_DONE, _) => {
+                    let out = unsafe { &*(slot3.as_ptr() as *const OutputPage) };
+                    let n = (out.console_len as usize).min(CONSOLE_BUF_CAP);
+                    let msg = String::from_utf8_lossy(&out.console[..n]);
+                    bail!("guest exited before HC_SNAPSHOT_L0_READY: {msg}");
+                }
+                other => bail!("unexpected VcpuExit during L0 capture: {other:?}"),
+            }
+        }
+
+        let vcpu_snap = VcpuSnapshot::capture_with_slot0(&vcpu, Some(kernel.slot0.as_slice()), true)?;
+        let slot0_sha256 = sha256_bytes(kernel.slot0.as_slice());
+
+        // For L0, capture EVERY non-zero 4 KiB page of Slot 3 (includes both
+        // host-populated boot page tables / `.data` and guest-written heap/stack).
+        let raw_s3 = slot3.as_slice();
+        let num_pages = slot3_len / PAGE_SIZE as usize;
+        let mut pages = Vec::new();
+        for idx in 0..num_pages {
+            let off = idx * PAGE_SIZE as usize;
+            let page_slice = &raw_s3[off..off + PAGE_SIZE as usize];
+            if page_slice.iter().any(|&b| b != 0) {
+                let mut arr = [0u8; 4096];
+                arr.copy_from_slice(page_slice);
+                pages.push((idx as u32, arr));
+            }
+        }
+
+        Ok(SnapshotLayer {
+            kind: SnapshotKind::L0Base,
+            slot3_len: slot3_len as u64,
+            slot0_sha256,
+            slot1_sha256: [0u8; 32],
+            parent_sha256: [0u8; 32],
+            vcpu: vcpu_snap,
+            pages,
+        })
+    }
+
+    /// Instantiate a fresh KVM microVM from a materialized `memfd` CoW base
+    /// (`L0` or `L0 + L1`) plus optional additional sparse delta layers (`[L1]`, `[L2]`).
+    pub fn restore_from_layers(
+        kvm: &Kvm,
+        kernel: &UnikernelImage,
+        base_template: &MaterializedSnapshot,
+        extra_deltas: &[&SnapshotLayer],
+        cwasm_bytes: Option<&[u8]>,
+        rng_seed: [u64; 4],
+        resume_generation: u64,
+    ) -> Result<Self> {
+        let slot0_sha256 = sha256_bytes(kernel.slot0.as_slice());
+        ensure!(
+            slot0_sha256 == base_template.slot0_sha256,
+            "Slot 0 SHA-256 does not match snapshot base"
+        );
+
+        let top_vcpu = extra_deltas
+            .last()
+            .map(|d| &d.vcpu)
+            .unwrap_or(&base_template.top_vcpu);
+
+        let slot1_sha256 = match cwasm_bytes {
+            Some(bytes) if !bytes.is_empty() => sha256_bytes(bytes),
+            _ => [0u8; 32],
+        };
+        if let Some(last) = extra_deltas.last()
+            && last.slot1_sha256 != [0u8; 32]
+        {
+            ensure!(
+                last.slot1_sha256 == slot1_sha256,
+                "Slot 1 unit.cwasm SHA-256 does not match delta snapshot"
+            );
+        } else if base_template.slot1_sha256 != [0u8; 32] {
+            ensure!(
+                base_template.slot1_sha256 == slot1_sha256,
+                "Slot 1 unit.cwasm SHA-256 does not match materialized template"
+            );
+        }
+
+        let vm = kvm.create_vm().context("create_vm for restore")?;
+        let slot1 = if let Some(bytes) = cwasm_bytes.filter(|b| !b.is_empty()) {
+            let slot1_len = bytes
+                .len()
+                .max(PAGE_SIZE as usize)
+                .next_multiple_of(
+                    if bytes.len() > (PT_SLOT1_COUNT as usize) * (HUGE_PAGE_SIZE as usize) {
+                        HUGE_PAGE_SIZE as usize
+                    } else {
+                        PAGE_SIZE as usize
+                    },
+                );
+            ensure!(
+                (slot1_len as u64) <= SLOT1_MAX_LEN,
+                "Slot 1 .cwasm exceeds 256 MiB"
+            );
+            let mut m = HostMapping::anonymous(slot1_len, false)?;
+            m.as_mut_slice()[..bytes.len()].copy_from_slice(bytes);
+            Some(m)
+        } else {
+            None
+        };
+
+        let slot2 = HostMapping::anonymous(HUGE_PAGE_SIZE as usize, false)?;
+        let slot3 = if extra_deltas.is_empty() {
+            base_template.map_cow_slot3()?
+        } else {
+            base_template.map_cow_with_deltas(extra_deltas)?
+        };
+
+        // Populate Slot 2 ControlPage with fresh entropy, resume_generation, and Slot 0/1 info.
+        let wall_ns = now_wall_ns();
+        {
+            let ctrl = unsafe { &mut *(slot2.as_mut_ptr() as *mut ControlPage) };
+            ctrl.magic = CONTROL_MAGIC;
+            if let Some(bytes) = cwasm_bytes.filter(|b| !b.is_empty()) {
+                ctrl.cwasm_gpa = SLOT1_GPA;
+                ctrl.cwasm_len = bytes.len() as u64;
+            }
+            ctrl.slot3_gpa = SLOT3_GPA;
+            ctrl.slot3_len = base_template.slot3_len as u64;
+            ctrl.heap_start_gpa = kernel.rw_end_gpa;
+            ctrl.tsc_khz = u64::from(top_vcpu.tsc_khz.max(1_000_000));
+            ctrl.wall_clock_ns = wall_ns;
+            ctrl.rng_seed = rng_seed;
+            ctrl.resume_generation = resume_generation;
+            if let Some((rt_gpa, rt_len)) = kernel.runtime_cwasm {
+                ctrl.runtime_cwasm_gpa = rt_gpa;
+                ctrl.runtime_cwasm_len = rt_len;
+            }
+            for i in 0..3 {
+                ctrl.engine_cwasm_gpa[i] = kernel.engine_cwasm[i].0;
+                ctrl.engine_cwasm_len[i] = kernel.engine_cwasm[i].1;
+            }
+        }
+
+        let vcpu = top_vcpu.restore_into(kvm, &vm)?;
+
+        unsafe {
+            vm.set_user_memory_region(kvm_userspace_memory_region {
+                slot: 0,
+                flags: KVM_MEM_READONLY,
+                guest_phys_addr: SLOT0_GPA,
+                memory_size: kernel.slot0.len() as u64,
+                userspace_addr: kernel.slot0.as_ptr() as u64,
+            })?;
+            if let Some(ref s1) = slot1 {
+                vm.set_user_memory_region(kvm_userspace_memory_region {
+                    slot: 1,
+                    flags: KVM_MEM_READONLY,
+                    guest_phys_addr: SLOT1_GPA,
+                    memory_size: s1.len() as u64,
+                    userspace_addr: s1.as_ptr() as u64,
+                })?;
+            }
+            vm.set_user_memory_region(kvm_userspace_memory_region {
+                slot: 2,
+                flags: KVM_MEM_READONLY,
+                guest_phys_addr: SLOT2_GPA,
+                memory_size: slot2.len() as u64,
+                userspace_addr: slot2.as_ptr() as u64,
+            })?;
+            vm.set_user_memory_region(kvm_userspace_memory_region {
+                slot: 3,
+                flags: KVM_MEM_LOG_DIRTY_PAGES,
+                guest_phys_addr: SLOT3_GPA,
+                memory_size: slot3.len() as u64,
+                userspace_addr: slot3.as_mut_ptr() as u64,
+            })?;
+        }
+
+        // Clear dirty log so subsequent `get_dirty_log` tracks strictly post-restore writes.
+        let _ = vm.get_dirty_log(3, slot3.len());
+
+        let bitmap_words = (base_template.slot3_len / PAGE_SIZE as usize).div_ceil(64);
+        Ok(Self {
+            vm,
+            vcpu,
+            _slot1: slot1,
+            slot2,
+            slot3,
+            slot0_ptr: kernel.slot0.as_ptr(),
+            slot0_len: kernel.slot0.len(),
+            slot0_sha256,
+            slot1_sha256,
+            slot3_len: base_template.slot3_len,
+            resume_generation,
+            request_seq: 0,
+            pending_dirty_bitmap: vec![0u64; bitmap_words],
+        })
+    }
+
+    fn apply_request_to_control(&mut self, req: &RunRequest<'_>, extra_flags: u32) -> Result<()> {
+        let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
+        ctrl.gc_heap_initial_bytes = req.gc_heap_initial_bytes;
+        ctrl.args_f64 = req.args_f64;
+        ctrl.call_kind = req.call_kind;
+        let name_bytes = req.export_name.as_bytes();
+        ensure!(
+            name_bytes.len() <= ctrl.export_name.len(),
+            "export name too long"
+        );
+        ctrl.export_name_len = name_bytes.len() as u32;
+        ctrl.export_name[..name_bytes.len()].copy_from_slice(name_bytes);
+        ctrl.repeat_calls = req.repeat_calls;
+        ctrl.flags = extra_flags;
+        Ok(())
+    }
+
+    /// Run a restored `L0` VM through the tenant app's `$init` up to
+    /// `HC_READY_FOR_REQUEST` and capture its sparse **Layer 1 (`L1`)** delta!
+    pub fn run_to_l1_checkpoint(
+        &mut self,
+        req: &RunRequest<'_>,
+        parent_sha256: [u8; 32],
+        enable_request_loop: bool,
+    ) -> Result<(SnapshotLayer, String)> {
+        let flags = FLAG_CHECKPOINT_L1
+            | if enable_request_loop {
+                FLAG_REQUEST_LOOP
+            } else {
+                0
+            };
+        self.apply_request_to_control(req, flags)?;
+        // Clear dirty log right before guest execution so L1 contains ONLY writes since L0.
+        let _ = self.vm.get_dirty_log(3, self.slot3_len);
+
+        let mut console = String::new();
+        loop {
+            match self.vcpu.run().context("vcpu.run() during L1 capture")? {
+                VcpuExit::IoOut(HC_READY_FOR_REQUEST, _) => break,
+                VcpuExit::IoOut(HC_CONSOLE_FLUSH, data) => {
+                    let arg = decode_pio_arg(data);
+                    let out = unsafe { &mut *(self.slot3.as_mut_ptr() as *mut OutputPage) };
+                    let n = (arg as usize).min(CONSOLE_BUF_CAP);
+                    console.push_str(&String::from_utf8_lossy(&out.console[..n]));
+                    out.console_len = 0;
+                }
+                VcpuExit::IoOut(HC_PANIC | HC_DONE, _) => {
+                    let out = unsafe { &*(self.slot3.as_ptr() as *const OutputPage) };
+                    let n = (out.console_len as usize).min(CONSOLE_BUF_CAP);
+                    console.push_str(&String::from_utf8_lossy(&out.console[..n]));
+                    bail!("guest exited before HC_READY_FOR_REQUEST (L1): {console}");
+                }
+                other => bail!("unexpected VcpuExit during L1 capture: {other:?}"),
+            }
+        }
+
+        let layer = self.capture_delta_layer(SnapshotKind::L1AppDelta, parent_sha256, true)?;
+        Ok((layer, console))
+    }
+
+    /// Run an `L0`-restored VM directly to completion (`HC_DONE`) with zero per-app snapshot.
+    pub fn run_to_completion(&mut self, req: &RunRequest<'_>) -> Result<RunReport> {
+        self.apply_request_to_control(req, 0)?;
+        self.resume_to_completion()
+    }
+
+    /// Resume a restored/suspended VM directly from its saved `RIP` until `HC_DONE`.
+    pub fn resume_to_completion(&mut self) -> Result<RunReport> {
+        let mut console = String::new();
+        let mut exits = 0u32;
+        let t_run = Instant::now();
+        loop {
+            exits += 1;
+            match self.vcpu.run() {
+                Ok(VcpuExit::IoOut(port, data)) => {
+                    let arg = decode_pio_arg(data);
+                    match port {
+                        HC_CONSOLE_FLUSH => {
+                            let out =
+                                unsafe { &mut *(self.slot3.as_mut_ptr() as *mut OutputPage) };
+                            let n = (arg as usize).min(CONSOLE_BUF_CAP);
+                            console.push_str(&String::from_utf8_lossy(&out.console[..n]));
+                            out.console_len = 0;
+                        }
+                        HC_DONE | HC_PANIC => break,
+                        HC_READY_FOR_REQUEST | HC_YIELD_ASYNC => {}
+                        other => bail!("unexpected guest PIO port {other:#x} (arg={arg:#x})"),
+                    }
+                }
+                Ok(VcpuExit::Hlt) => break,
+                Ok(VcpuExit::Intr) => {
+                    self.vcpu.set_kvm_immediate_exit(0);
+                    continue;
+                }
+                Err(e) if e.errno() == libc::EINTR => {
+                    self.vcpu.set_kvm_immediate_exit(0);
+                    continue;
+                }
+                Ok(VcpuExit::Shutdown) => {
+                    let regs = self.vcpu.get_regs().ok();
+                    let sregs = self.vcpu.get_sregs().ok();
+                    bail!("guest triple-fault / shutdown: regs={regs:?} sregs={sregs:?}");
+                }
+                Ok(other) => bail!("unexpected VcpuExit: {other:?}"),
+                Err(e) => bail!("vcpu.run() failed: {e}"),
+            }
+        }
+        let kvm_run_micros = t_run.elapsed().as_micros() as u64;
+        let out = unsafe { &*(self.slot3.as_ptr() as *const OutputPage) };
+        let tail_len = (out.console_len as usize).min(CONSOLE_BUF_CAP);
+        if tail_len > 0 {
+            console.push_str(&String::from_utf8_lossy(&out.console[..tail_len]));
+        }
+        let dirty_bitmap = self
+            .vm
+            .get_dirty_log(3, self.slot3_len)
+            .unwrap_or_default();
+        let mut dirty_slot3_pages = 0usize;
+        for (i, &w) in dirty_bitmap.iter().enumerate() {
+            dirty_slot3_pages += w.count_ones() as usize;
+            if let Some(acc) = self.pending_dirty_bitmap.get_mut(i) {
+                *acc |= w;
+            }
+        }
+
+        Ok(RunReport {
+            status: out.status,
+            result_bits: out.result_bits,
+            console,
+            guest_heap_hwm_bytes: out.heap_hwm_bytes,
+            dirty_slot3_pages,
+            vm_setup_micros: 0,
+            kvm_run_micros,
+            deserialize_cycles: out.deserialize_cycles,
+            instantiate_cycles: out.instantiate_cycles,
+            call_cycles: out.call_cycles,
+            trap_count: out.trap_count,
+            demand_commits: out.demand_commits,
+            exits,
+        })
+    }
+
+    /// Run until either cooperative suspend (`HC_YIELD_ASYNC`), preemptive
+    /// interrupt (`SIGUSR1` + `immediate_exit`), or completion (`HC_DONE`).
+    /// `on_armed` receives a [`PreemptHandle`] right before `KVM_RUN` begins.
+    pub fn run_until_suspend_or_done<F>(
+        &mut self,
+        req: Option<&RunRequest<'_>>,
+        parent_sha256: [u8; 32],
+        on_armed: F,
+    ) -> Result<SuspendOutcome>
+    where
+        F: FnOnce(PreemptHandle),
+    {
+        if let Some(r) = req {
+            self.apply_request_to_control(r, 0)?;
+        }
+        let _ = self.vm.get_dirty_log(3, self.slot3_len);
+
+        let (_guard, handle) = PreemptGuard::arm(&mut self.vcpu)?;
+        on_armed(handle);
+
+        let mut console = String::new();
+        let mut exits = 0u32;
+        let t_run = Instant::now();
+        loop {
+            exits += 1;
+            match self.vcpu.run() {
+                Ok(VcpuExit::IoOut(HC_YIELD_ASYNC, _)) => {
+                    let layer = self.capture_delta_layer(
+                        SnapshotKind::L2SuspendDelta,
+                        parent_sha256,
+                        true,
+                    )?;
+                    let dirty_pages = layer.pages.len();
+                    return Ok(SuspendOutcome::Suspended {
+                        layer,
+                        cooperative: true,
+                        dirty_pages,
+                        console_so_far: console,
+                    });
+                }
+                Ok(VcpuExit::Intr) => {
+                    self.vcpu.set_kvm_immediate_exit(0);
+                    let layer = self.capture_delta_layer(
+                        SnapshotKind::L2SuspendDelta,
+                        parent_sha256,
+                        false,
+                    )?;
+                    let dirty_pages = layer.pages.len();
+                    return Ok(SuspendOutcome::Suspended {
+                        layer,
+                        cooperative: false,
+                        dirty_pages,
+                        console_so_far: console,
+                    });
+                }
+                Err(e) if e.errno() == libc::EINTR => {
+                    self.vcpu.set_kvm_immediate_exit(0);
+                    let layer = self.capture_delta_layer(
+                        SnapshotKind::L2SuspendDelta,
+                        parent_sha256,
+                        false,
+                    )?;
+                    let dirty_pages = layer.pages.len();
+                    return Ok(SuspendOutcome::Suspended {
+                        layer,
+                        cooperative: false,
+                        dirty_pages,
+                        console_so_far: console,
+                    });
+                }
+                Ok(VcpuExit::IoOut(HC_CONSOLE_FLUSH, data)) => {
+                    let arg = decode_pio_arg(data);
+                    let out = unsafe { &mut *(self.slot3.as_mut_ptr() as *mut OutputPage) };
+                    let n = (arg as usize).min(CONSOLE_BUF_CAP);
+                    console.push_str(&String::from_utf8_lossy(&out.console[..n]));
+                    out.console_len = 0;
+                }
+                Ok(VcpuExit::IoOut(HC_DONE | HC_PANIC, _)) | Ok(VcpuExit::Hlt) => {
+                    let kvm_run_micros = t_run.elapsed().as_micros() as u64;
+                    let out = unsafe { &*(self.slot3.as_ptr() as *const OutputPage) };
+                    let tail_len = (out.console_len as usize).min(CONSOLE_BUF_CAP);
+                    if tail_len > 0 {
+                        console.push_str(&String::from_utf8_lossy(&out.console[..tail_len]));
+                    }
+                    let dirty_bitmap = self
+                        .vm
+                        .get_dirty_log(3, self.slot3_len)
+                        .unwrap_or_default();
+                    let dirty_slot3_pages: usize = dirty_bitmap
+                        .iter()
+                        .map(|w| w.count_ones() as usize)
+                        .sum();
+                    return Ok(SuspendOutcome::Completed(RunReport {
+                        status: out.status,
+                        result_bits: out.result_bits,
+                        console,
+                        guest_heap_hwm_bytes: out.heap_hwm_bytes,
+                        dirty_slot3_pages,
+                        vm_setup_micros: 0,
+                        kvm_run_micros,
+                        deserialize_cycles: out.deserialize_cycles,
+                        instantiate_cycles: out.instantiate_cycles,
+                        call_cycles: out.call_cycles,
+                        trap_count: out.trap_count,
+                        demand_commits: out.demand_commits,
+                        exits,
+                    }));
+                }
+                Ok(other) => bail!("unexpected VcpuExit in run_until_suspend_or_done: {other:?}"),
+                Err(e) => bail!("vcpu.run() failed: {e}"),
+            }
+        }
+    }
+
+    /// Serve one synchronous request turn over zero-copy Slot 2 `SLOT2_INGRESS_GPA`
+    /// -> Slot 3 `OutputPage` in **1 `VMEXIT`** (`HC_HTTP_RESPONSE`).
+    pub fn serve_request(&mut self, ingress: &[u8]) -> Result<RequestReport> {
+        let max_ingress = (HUGE_PAGE_SIZE - PAGE_SIZE) as usize;
+        ensure!(ingress.len() <= max_ingress, "ingress payload exceeds Slot 2");
+        self.request_seq = self.request_seq.wrapping_add(1);
+        {
+            let s2 = self.slot2.as_mut_slice();
+            let off = PAGE_SIZE as usize;
+            s2[off..off + ingress.len()].copy_from_slice(ingress);
+            let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
+            ctrl.ingress_len = ingress.len() as u32;
+            ctrl.request_id = self.request_seq;
+            ctrl.flags = FLAG_REQUEST_LOOP;
+        }
+
+        let mut response = String::new();
+        let mut exits = 0u32;
+        let t0 = Instant::now();
+        loop {
+            exits += 1;
+            match self.vcpu.run().context("vcpu.run() in serve_request")? {
+                VcpuExit::IoOut(HC_HTTP_RESPONSE, data) => {
+                    let arg = decode_pio_arg(data);
+                    let out = unsafe { &mut *(self.slot3.as_mut_ptr() as *mut OutputPage) };
+                    let n = (arg as usize).min(CONSOLE_BUF_CAP);
+                    response.push_str(&String::from_utf8_lossy(&out.console[..n]));
+                    out.console_len = 0;
+                    break;
+                }
+                VcpuExit::IoOut(HC_CONSOLE_FLUSH, data) => {
+                    let arg = decode_pio_arg(data);
+                    let out = unsafe { &mut *(self.slot3.as_mut_ptr() as *mut OutputPage) };
+                    let n = (arg as usize).min(CONSOLE_BUF_CAP);
+                    response.push_str(&String::from_utf8_lossy(&out.console[..n]));
+                    out.console_len = 0;
+                }
+                VcpuExit::IoOut(HC_PANIC | HC_DONE, _) => {
+                    let out = unsafe { &*(self.slot3.as_ptr() as *const OutputPage) };
+                    let n = (out.console_len as usize).min(CONSOLE_BUF_CAP);
+                    response.push_str(&String::from_utf8_lossy(&out.console[..n]));
+                    bail!("guest crashed/exited during serve_request: {response}");
+                }
+                other => bail!("unexpected VcpuExit in serve_request: {other:?}"),
+            }
+        }
+        let kvm_run_micros = t0.elapsed().as_micros() as u64;
+        let out = unsafe { &*(self.slot3.as_ptr() as *const OutputPage) };
+        let dirty_bitmap = self
+            .vm
+            .get_dirty_log(3, self.slot3_len)
+            .unwrap_or_default();
+        let mut dirty_slot3_pages = 0usize;
+        for (i, &w) in dirty_bitmap.iter().enumerate() {
+            dirty_slot3_pages += w.count_ones() as usize;
+            if let Some(acc) = self.pending_dirty_bitmap.get_mut(i) {
+                *acc |= w;
+            }
+        }
+
+        Ok(RequestReport {
+            response,
+            kvm_run_micros,
+            call_cycles: out.call_cycles,
+            dirty_slot3_pages,
+            exits,
+        })
+    }
+
+    /// Stateless fast delta reset: restore ONLY the 4 KiB pages dirtied during
+    /// the last request from `template`'s clean view + reset vCPU registers +
+    /// bump `resume_generation` and `rng_seed` in `< 20 µs`.
+    pub fn reset_to_template(
+        &mut self,
+        template: &MaterializedSnapshot,
+        new_rng_seed: [u64; 4],
+    ) -> Result<usize> {
+        let dirty_bitmap = self
+            .vm
+            .get_dirty_log(3, self.slot3_len)
+            .context("get_dirty_log for reset")?;
+        for (i, &w) in dirty_bitmap.iter().enumerate() {
+            if let Some(acc) = self.pending_dirty_bitmap.get_mut(i) {
+                *acc |= w;
+            }
+        }
+        let clean = template.clean_slice();
+        let dst = self.slot3.as_mut_slice();
+        let mut reset_pages = 0usize;
+        for (word_idx, slot) in self.pending_dirty_bitmap.iter_mut().enumerate() {
+            let mut w = *slot;
+            *slot = 0;
+            while w != 0 {
+                let bit = w.trailing_zeros() as usize;
+                let page_idx = word_idx * 64 + bit;
+                let off = page_idx * PAGE_SIZE as usize;
+                if off + PAGE_SIZE as usize <= self.slot3_len {
+                    dst[off..off + PAGE_SIZE as usize]
+                        .copy_from_slice(&clean[off..off + PAGE_SIZE as usize]);
+                    reset_pages += 1;
+                }
+                w &= w - 1;
+            }
+        }
+        template.top_vcpu.apply_to_existing(&self.vcpu)?;
+        self.resume_generation = self.resume_generation.wrapping_add(1);
+        let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
+        ctrl.resume_generation = self.resume_generation;
+        ctrl.rng_seed = new_rng_seed;
+        ctrl.wall_clock_ns = now_wall_ns();
+        // Clear dirty log so the reset copy isn't re-counted on the next turn.
+        let _ = self.vm.get_dirty_log(3, self.slot3_len);
+        Ok(reset_pages)
+    }
+
+    /// Reclaim private CoW pages on an idle VM via `madvise(MADV_DONTNEED)`,
+    /// reverting them back to the shared `memfd` backing (0 private RSS).
+    pub fn reclaim_idle_cow(&mut self) -> Result<()> {
+        let ret = unsafe {
+            libc::madvise(
+                self.slot3.as_mut_ptr().cast(),
+                self.slot3_len,
+                libc::MADV_DONTNEED,
+            )
+        };
+        if ret != 0 {
+            bail!(
+                "madvise(MADV_DONTNEED) failed: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        Ok(())
+    }
+
+    /// Cleanly shut down a waiting `FLAG_REQUEST_LOOP` VM (`HC_DONE`).
+    pub fn shutdown(&mut self) -> Result<()> {
+        let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
+        ctrl.flags = FLAG_REQUEST_LOOP | FLAG_SHUTDOWN;
+        match self.vcpu.run().context("vcpu.run() on shutdown")? {
+            VcpuExit::IoOut(HC_DONE, _) | VcpuExit::Hlt => Ok(()),
+            other => bail!("unexpected exit on shutdown: {other:?}"),
+        }
+    }
+
+    fn capture_delta_layer(
+        &mut self,
+        kind: SnapshotKind,
+        parent_sha256: [u8; 32],
+        advance_pio_out: bool,
+    ) -> Result<SnapshotLayer> {
+        let slot0 = unsafe { std::slice::from_raw_parts(self.slot0_ptr, self.slot0_len) };
+        let vcpu_snap = VcpuSnapshot::capture_with_slot0(&self.vcpu, Some(slot0), advance_pio_out)?;
+        let dirty_bitmap = self
+            .vm
+            .get_dirty_log(3, self.slot3_len)
+            .context("get_dirty_log for delta snapshot")?;
+        let raw_s3 = self.slot3.as_slice();
+        let mut pages = Vec::new();
+        for (word_idx, &word) in dirty_bitmap.iter().enumerate() {
+            let mut w = word;
+            while w != 0 {
+                let bit = w.trailing_zeros() as usize;
+                let page_idx = word_idx * 64 + bit;
+                let off = page_idx * PAGE_SIZE as usize;
+                if off + PAGE_SIZE as usize <= self.slot3_len {
+                    let mut arr = [0u8; 4096];
+                    arr.copy_from_slice(&raw_s3[off..off + PAGE_SIZE as usize]);
+                    pages.push((page_idx as u32, arr));
+                }
+                w &= w - 1;
+            }
+        }
+
+        Ok(SnapshotLayer {
+            kind,
+            slot3_len: self.slot3_len as u64,
+            slot0_sha256: self.slot0_sha256,
+            slot1_sha256: self.slot1_sha256,
+            parent_sha256,
+            vcpu: vcpu_snap,
+            pages,
+        })
+    }
+}
+
+#[inline]
+fn decode_pio_arg(data: &[u8]) -> u32 {
+    match data.len() {
+        4 => u32::from_le_bytes(data.try_into().unwrap()),
+        2 => u16::from_le_bytes(data.try_into().unwrap()) as u32,
+        1 => data[0] as u32,
+        _ => 0,
+    }
+}
+
+#[inline]
+fn now_wall_ns() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64)
+}
+
+fn push_pod<T: Copy>(out: &mut Vec<u8>, val: &T) {
+    let bytes =
+        unsafe { std::slice::from_raw_parts((val as *const T).cast::<u8>(), std::mem::size_of::<T>()) };
+    out.extend_from_slice(bytes);
+}
+
+fn read_pod<T: Copy>(cur: &mut &[u8]) -> Result<T> {
+    let n = std::mem::size_of::<T>();
+    ensure!(cur.len() >= n, "unexpected EOF reading POD struct ({n} B)");
+    let mut val = std::mem::MaybeUninit::<T>::uninit();
+    unsafe {
+        ptr::copy_nonoverlapping(cur.as_ptr(), val.as_mut_ptr().cast::<u8>(), n);
+        *cur = &cur[n..];
+        Ok(val.assume_init())
+    }
+}
+
+fn read_array<const N: usize>(cur: &mut &[u8]) -> Result<[u8; N]> {
+    ensure!(cur.len() >= N, "unexpected EOF reading [{N}] bytes");
+    let mut arr = [0u8; N];
+    arr.copy_from_slice(&cur[..N]);
+    *cur = &cur[N..];
+    Ok(arr)
+}
+
+fn read_u32(cur: &mut &[u8]) -> Result<u32> {
+    Ok(u32::from_le_bytes(read_array::<4>(cur)?))
+}
+
+fn read_u64(cur: &mut &[u8]) -> Result<u64> {
+    Ok(u64::from_le_bytes(read_array::<8>(cur)?))
+}

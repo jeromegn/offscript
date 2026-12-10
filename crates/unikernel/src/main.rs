@@ -18,7 +18,9 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use dlmalloc::Dlmalloc;
 use offscript_unikernel_abi::*;
-use offscript_unikernel_host::{PlatformCallbacks, PrecompiledEngineImage, UnikernelHostState};
+use offscript_unikernel_host::{
+    JsRequestBridge, PlatformCallbacks, PrecompiledEngineImage, UnikernelHostState,
+};
 use wasmtime::{
     Caller, Collector, Config, CustomCodeMemory, Engine, Instance, Linker, Module, Result, Store,
     bail, ensure, format_err,
@@ -47,6 +49,9 @@ global_asm!(
 // Synchronous Hypercall Gate (`OUT dx, eax` -> `kvm_run.io`, 0 extra ioctls)
 // ---------------------------------------------------------------------------
 
+/// Synchronous `OUT dx, eax` hypercall. Deliberately omits `nomem` so LLVM
+/// treats every host exit as a compiler memory barrier over Slot 2 (`ControlPage`
+/// + `SLOT2_INGRESS_GPA`), which the host VMM may update before resuming the vCPU.
 #[inline(always)]
 pub(crate) fn hypercall(opcode: u16, arg: u32) {
     unsafe {
@@ -54,9 +59,13 @@ pub(crate) fn hypercall(opcode: u16, arg: u32) {
             "out dx, eax",
             in("dx") opcode,
             in("eax") arg,
-            options(nomem, nostack, preserves_flags),
+            options(nostack, preserves_flags),
         );
     }
+}
+
+fn yield_async_hypercall(arg: u32) {
+    hypercall(HC_YIELD_ASYNC, arg);
 }
 
 #[inline(always)]
@@ -476,50 +485,230 @@ fn link_host(linker: &mut Linker<UnikernelHostState>, modules: &[&Module]) -> Re
     Ok(())
 }
 
+#[inline(always)]
+fn read_ctrl<T: Copy>(ptr: *const T) -> T {
+    unsafe { core::ptr::read_volatile(ptr) }
+}
+
+fn read_ctrl_export_name<'a>(ctrl: &ControlPage, buf: &'a mut [u8; 64]) -> Result<&'a str> {
+    let name_len = (read_ctrl(&raw const ctrl.export_name_len) as usize).min(buf.len());
+    for i in 0..name_len {
+        buf[i] = read_ctrl(&raw const ctrl.export_name[i]);
+    }
+    core::str::from_utf8(&buf[..name_len]).map_err(|_| format_err!("invalid UTF-8 export name"))
+}
+
+enum RequestDispatcher {
+    HttpPacket {
+        dispatch: wasmtime::TypedFunc<i32, i32>,
+        mem: wasmtime::Memory,
+        in_global: wasmtime::Global,
+        out_global: wasmtime::Global,
+        out_len_global: wasmtime::Global,
+    },
+    JsBridge(JsRequestBridge),
+    F64Pair(wasmtime::TypedFunc<(f64, f64), f64>),
+}
+
+impl RequestDispatcher {
+    fn build(
+        store: &mut Store<UnikernelHostState>,
+        instance: &Instance,
+        rt_inst: Option<&Instance>,
+        export_name: &str,
+    ) -> Result<Self> {
+        if let (Some(disp), Some(mem), Some(in_g), Some(out_g), Some(len_g)) = (
+            instance.get_func(&mut *store, "offscript.http.dispatch"),
+            instance.get_memory(&mut *store, "memory"),
+            instance.get_global(&mut *store, "fs_http_in"),
+            instance.get_global(&mut *store, "fs_http_out"),
+            instance.get_global(&mut *store, "fs_http_out_len"),
+        ) {
+            return Ok(Self::HttpPacket {
+                dispatch: disp.typed(&*store)?,
+                mem,
+                in_global: in_g,
+                out_global: out_g,
+                out_len_global: len_g,
+            });
+        }
+        let bridge_target = rt_inst.unwrap_or(instance);
+        if let Some(bridge) = JsRequestBridge::try_new(&mut *store, bridge_target)? {
+            return Ok(Self::JsBridge(bridge));
+        }
+        let func = instance.get_typed_func::<(f64, f64), f64>(&mut *store, export_name)?;
+        Ok(Self::F64Pair(func))
+    }
+
+    fn handle(
+        &self,
+        store: &mut Store<UnikernelHostState>,
+        ctrl: &ControlPage,
+        ingress: &[u8],
+        resp_buf: &mut Vec<u8>,
+    ) -> Result<()> {
+        resp_buf.clear();
+        match self {
+            Self::HttpPacket {
+                dispatch,
+                mem,
+                in_global,
+                out_global,
+                out_len_global,
+            } => {
+                let in_off = in_global.get(&mut *store).i32().unwrap_or(0) as u32 as usize;
+                if !ingress.is_empty() {
+                    mem.write(&mut *store, in_off, ingress)?;
+                }
+                let _rc = dispatch.call(&mut *store, ingress.len() as i32)?;
+                let out_off = out_global.get(&mut *store).i32().unwrap_or(0) as u32 as usize;
+                let out_len = out_len_global.get(&mut *store).i32().unwrap_or(0).max(0) as usize;
+                if out_len > 0 {
+                    let data = mem.data(&*store);
+                    let end = out_off
+                        .checked_add(out_len)
+                        .ok_or_else(|| format_err!("fs_http_out overflow"))?;
+                    let slice = data
+                        .get(out_off..end)
+                        .ok_or_else(|| format_err!("fs_http_out out of bounds"))?;
+                    resp_buf.extend_from_slice(slice);
+                }
+                Ok(())
+            }
+            Self::JsBridge(bridge) => {
+                let req_str = core::str::from_utf8(ingress)
+                    .map_err(|_| format_err!("non-UTF-8 JS request ingress"))?;
+                bridge.dispatch(store, req_str, resp_buf)
+            }
+            Self::F64Pair(func) => {
+                let a = read_ctrl(&raw const ctrl.args_f64[0]);
+                let b = read_ctrl(&raw const ctrl.args_f64[1]);
+                let ans = func.call(&mut *store, (a, b))?;
+                output_page_mut().result_bits = ans.to_bits();
+                Ok(())
+            }
+        }
+    }
+}
+
+fn serve_request_loop(
+    store: &mut Store<UnikernelHostState>,
+    ctrl: &ControlPage,
+    instance: &Instance,
+    rt_inst: Option<&Instance>,
+    export_name: &str,
+) -> Result<()> {
+    let dispatcher = RequestDispatcher::build(store, instance, rt_inst, export_name)?;
+    let mut resp_buf: Vec<u8> = Vec::with_capacity(256);
+    let max_ingress = (HUGE_PAGE_SIZE - PAGE_SIZE) as usize;
+
+    // Initial Post-$init L1 checkpoint: host captures L1 snapshot here before request #1.
+    output_page_mut().trap_count = idt::wasm_trap_count() as u32;
+    output_page_mut().demand_commits = vm_traps::demand_commit_count() as u32;
+    hypercall(HC_READY_FOR_REQUEST, 0);
+
+    loop {
+        let flags = read_ctrl(&raw const ctrl.flags);
+        if (flags & FLAG_SHUTDOWN) != 0 {
+            break;
+        }
+
+        let t0 = rdtsc();
+        output_page_mut().console_len = 0;
+        let ingress_len = (read_ctrl(&raw const ctrl.ingress_len) as usize).min(max_ingress);
+        let ingress =
+            unsafe { core::slice::from_raw_parts(SLOT2_INGRESS_GPA as *const u8, ingress_len) };
+
+        dispatcher.handle(store, ctrl, ingress, &mut resp_buf)?;
+
+        if !resp_buf.is_empty() {
+            ConsoleWriter::push_bytes(&resp_buf);
+        }
+        // Bound retained scratch buffer capacity after any spike payload.
+        if resp_buf.capacity() > 16 * 1024 {
+            resp_buf.clear();
+            resp_buf.shrink_to(1024);
+        }
+        let t1 = rdtsc();
+        let out = output_page_mut();
+        out.call_cycles = t1.saturating_sub(t0);
+        out.trap_count = idt::wasm_trap_count() as u32;
+        out.demand_commits = vm_traps::demand_commit_count() as u32;
+        // Single VMEXIT delivers this response and blocks for the next request turn.
+        hypercall(HC_HTTP_RESPONSE, out.console_len);
+    }
+    Ok(())
+}
+
 fn run_guest(ctrl: &ControlPage) -> Result<()> {
+    let initial_flags = read_ctrl(&raw const ctrl.flags);
     let t0 = rdtsc();
     let engine = build_engine(ctrl)?;
-    let cwasm =
-        unsafe { core::slice::from_raw_parts(ctrl.cwasm_gpa as *const u8, ctrl.cwasm_len as usize) };
-    let module = unsafe { Module::deserialize_raw(&engine, NonNull::from(cwasm))? };
-    let runtime_module = if ctrl.runtime_cwasm_gpa != 0 && ctrl.runtime_cwasm_len != 0 {
-        let rt_slice = unsafe {
-            core::slice::from_raw_parts(
-                ctrl.runtime_cwasm_gpa as *const u8,
-                ctrl.runtime_cwasm_len as usize,
-            )
-        };
-        Some(unsafe { Module::deserialize_raw(&engine, NonNull::from(rt_slice))? })
-    } else {
-        None
-    };
-    let t1 = rdtsc();
-    output_page_mut().deserialize_cycles = t1.saturating_sub(t0);
-
-    let mut linker = Linker::new(&engine);
-    if let Some(rt_mod) = &runtime_module {
-        link_host(&mut linker, &[rt_mod, &module])?;
-    } else {
-        link_host(&mut linker, &[&module])?;
-    }
 
     let mut host_state = UnikernelHostState::from_control(
         ctrl,
         PlatformCallbacks {
             write_console: ConsoleWriter::push_bytes,
             read_tsc: rdtsc,
+            yield_async: yield_async_hypercall,
         },
     );
     for i in 0..3 {
         host_state.engine_images[i] = PrecompiledEngineImage {
-            gpa: ctrl.engine_cwasm_gpa[i],
-            len: ctrl.engine_cwasm_len[i],
+            gpa: read_ctrl(&raw const ctrl.engine_cwasm_gpa[i]),
+            len: read_ctrl(&raw const ctrl.engine_cwasm_len[i]),
         };
     }
-
     let mut store = Store::new(&engine, host_state);
-    let instance = if let Some(rt_mod) = &runtime_module {
-        let rt_inst = linker.instantiate(&mut store, rt_mod)?;
+
+    let (rt_inst, instance) = if (initial_flags & FLAG_CHECKPOINT_L0) != 0 {
+        // Layer 0 (L0): pre-initialize the generic shared ES2025+ runtime from Slot 0
+        // WITHOUT any tenant `unit.cwasm` in Slot 1 yet.
+        let rt_gpa = read_ctrl(&raw const ctrl.runtime_cwasm_gpa);
+        let rt_len = read_ctrl(&raw const ctrl.runtime_cwasm_len);
+        ensure!(rt_gpa != 0 && rt_len != 0, "L0 boot requires Slot 0 runtime.cwasm");
+        let rt_slice = unsafe { core::slice::from_raw_parts(rt_gpa as *const u8, rt_len as usize) };
+        let rt_mod = unsafe { Module::deserialize_raw(&engine, NonNull::from(rt_slice))? };
+        let t1 = rdtsc();
+        output_page_mut().deserialize_cycles = t1.saturating_sub(t0);
+
+        let mut linker = Linker::new(&engine);
+        link_host(&mut linker, &[&rt_mod])?;
+        let rt_inst = linker.instantiate(&mut store, &rt_mod)?;
+        // Run `$install_globals` + runtime JS preludes + `$fs_register_js_intrinsics`
+        // ONCE inside L0 so every tenant waking from L0 skips realm bootstrap completely!
+        let start = rt_inst
+            .get_typed_func::<(), ()>(&mut store, "func/fs_runtime_start")
+            .map_err(|e| format_err!("L0 runtime missing func/fs_runtime_start: {e:?}"))?;
+        start.call(&mut store, ())?;
+        let t2 = rdtsc();
+        let out = output_page_mut();
+        out.instantiate_cycles = t2.saturating_sub(t1);
+        out.demand_commits = vm_traps::demand_commit_count() as u32;
+        out.trap_count = idt::wasm_trap_count() as u32;
+
+        // L0 snapshot capture point! Host saves vCPU state + Slot 3 pages here,
+        // and future tenant VMs wake up right after this `out dx, eax` with their
+        // `unit.cwasm` mapped into Slot 1 and fresh ControlPage fields in Slot 2.
+        hypercall(HC_SNAPSHOT_L0_READY, 0);
+
+        let wake_flags = read_ctrl(&raw const ctrl.flags);
+        if (wake_flags & FLAG_SHUTDOWN) != 0 {
+            return Ok(());
+        }
+
+        // Tenant wakeup from L0: deserialize ONLY the tiny tenant `unit.cwasm` in Slot 1
+        // and link it against the already-initialized `rt_inst`.
+        let tw0 = rdtsc();
+        let cwasm_gpa = read_ctrl(&raw const ctrl.cwasm_gpa);
+        let cwasm_len = read_ctrl(&raw const ctrl.cwasm_len);
+        ensure!(cwasm_gpa != 0 && cwasm_len != 0, "L0 wakeup missing tenant unit.cwasm in Slot 1");
+        let cwasm =
+            unsafe { core::slice::from_raw_parts(cwasm_gpa as *const u8, cwasm_len as usize) };
+        let module = unsafe { Module::deserialize_raw(&engine, NonNull::from(cwasm))? };
+        let tw1 = rdtsc();
+        output_page_mut().deserialize_cycles = tw1.saturating_sub(tw0);
+
         let mut imports = Vec::new();
         for import in module.imports() {
             let ext = rt_inst
@@ -527,25 +716,76 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
                 .ok_or_else(|| format_err!("runtime lacks {}", import.name()))?;
             imports.push(ext);
         }
-        Instance::new(&mut store, &module, &imports)?
+        let unit_inst = Instance::new(&mut store, &module, &imports)?;
+        let tw2 = rdtsc();
+        output_page_mut().instantiate_cycles = tw2.saturating_sub(tw1);
+        (Some(rt_inst), unit_inst)
     } else {
-        linker.instantiate(&mut store, &module)?
-    };
-    let t2 = rdtsc();
-    output_page_mut().instantiate_cycles = t2.saturating_sub(t1);
+        let cwasm_gpa = read_ctrl(&raw const ctrl.cwasm_gpa);
+        let cwasm_len = read_ctrl(&raw const ctrl.cwasm_len);
+        let cwasm =
+            unsafe { core::slice::from_raw_parts(cwasm_gpa as *const u8, cwasm_len as usize) };
+        let module = unsafe { Module::deserialize_raw(&engine, NonNull::from(cwasm))? };
+        let rt_gpa = read_ctrl(&raw const ctrl.runtime_cwasm_gpa);
+        let rt_len = read_ctrl(&raw const ctrl.runtime_cwasm_len);
+        let runtime_module = if rt_gpa != 0 && rt_len != 0 {
+            let rt_slice =
+                unsafe { core::slice::from_raw_parts(rt_gpa as *const u8, rt_len as usize) };
+            Some(unsafe { Module::deserialize_raw(&engine, NonNull::from(rt_slice))? })
+        } else {
+            None
+        };
+        let t1 = rdtsc();
+        output_page_mut().deserialize_cycles = t1.saturating_sub(t0);
 
-    // Checkpoint ready for Post-$init Zygote snapshot if requested (`flags & 1 != 0`).
-    if ctrl.flags & 1 != 0 {
+        let mut linker = Linker::new(&engine);
+        if let Some(rt_mod) = &runtime_module {
+            link_host(&mut linker, &[rt_mod, &module])?;
+        } else {
+            link_host(&mut linker, &[&module])?;
+        }
+
+        let pair = if let Some(rt_mod) = &runtime_module {
+            let rt_inst = linker.instantiate(&mut store, rt_mod)?;
+            let mut imports = Vec::new();
+            for import in module.imports() {
+                let ext = rt_inst
+                    .get_export(&mut store, import.name())
+                    .ok_or_else(|| format_err!("runtime lacks {}", import.name()))?;
+                imports.push(ext);
+            }
+            let unit_inst = Instance::new(&mut store, &module, &imports)?;
+            (Some(rt_inst), unit_inst)
+        } else {
+            let inst = linker.instantiate(&mut store, &module)?;
+            (None, inst)
+        };
+        let t2 = rdtsc();
+        output_page_mut().instantiate_cycles = t2.saturating_sub(t1);
+        pair
+    };
+
+    let flags = read_ctrl(&raw const ctrl.flags);
+    let call_kind = read_ctrl(&raw const ctrl.call_kind);
+
+    // Non-Offscript modules checkpoint L1 right after instantiation (before `export_name`).
+    if call_kind != CALL_OFFSCRIPT_RUN
+        && (flags & FLAG_CHECKPOINT_L1) != 0
+        && (flags & FLAG_REQUEST_LOOP) == 0
+    {
         hypercall(HC_READY_FOR_REQUEST, 0);
     }
 
-    let name_len = (ctrl.export_name_len as usize).min(ctrl.export_name.len());
-    let export_name = core::str::from_utf8(&ctrl.export_name[..name_len])
-        .map_err(|_| format_err!("invalid UTF-8 export name"))?;
-    let repeats = ctrl.repeat_calls.max(1);
+    let mut name_buf = [0u8; 64];
+    let export_name = read_ctrl_export_name(ctrl, &mut name_buf)?;
+    let repeats = read_ctrl(&raw const ctrl.repeat_calls).max(1);
+
+    if call_kind != CALL_OFFSCRIPT_RUN && (flags & FLAG_REQUEST_LOOP) != 0 {
+        return serve_request_loop(&mut store, ctrl, &instance, rt_inst.as_ref(), export_name);
+    }
 
     let t3 = rdtsc();
-    match ctrl.call_kind {
+    match call_kind {
         CALL_UNIT_TO_UNIT => {
             let func = instance.get_typed_func::<(), ()>(&mut store, export_name)?;
             for _ in 0..repeats {
@@ -562,8 +802,8 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
         }
         CALL_F64_PAIR_TO_F64 => {
             let func = instance.get_typed_func::<(f64, f64), f64>(&mut store, export_name)?;
-            let a = ctrl.args_f64[0];
-            let b = ctrl.args_f64[1];
+            let a = read_ctrl(&raw const ctrl.args_f64[0]);
+            let b = read_ctrl(&raw const ctrl.args_f64[1]);
             let mut last = 0.0f64;
             for _ in 0..repeats {
                 last = func.call(&mut store, (a, b))?;
@@ -586,10 +826,26 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
                 let setup = setup.typed::<(), ()>(&store)?;
                 setup.call(&mut store, ())?;
             }
+            let t_init_done = rdtsc();
+            output_page_mut().call_cycles = t_init_done.saturating_sub(t3);
+
+            // Multi-turn request serving loop (also acts as the Post-$init L1 checkpoint!).
+            if (read_ctrl(&raw const ctrl.flags) & FLAG_REQUEST_LOOP) != 0 {
+                return serve_request_loop(
+                    &mut store,
+                    ctrl,
+                    &instance,
+                    rt_inst.as_ref(),
+                    export_name,
+                );
+            }
+            if (read_ctrl(&raw const ctrl.flags) & FLAG_CHECKPOINT_L1) != 0 {
+                hypercall(HC_READY_FOR_REQUEST, 0);
+            }
             if !export_name.is_empty() && export_name != "wasi:cli/run@0.2.1#run" {
                 let func = instance.get_typed_func::<f64, f64>(&mut store, export_name)?;
                 let mut last = 0.0f64;
-                let arg = ctrl.args_f64[0];
+                let arg = read_ctrl(&raw const ctrl.args_f64[0]);
                 for _ in 0..repeats {
                     last = func.call(&mut store, arg)?;
                 }
@@ -602,6 +858,10 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
     }
     let t4 = rdtsc();
     output_page_mut().call_cycles = t4.saturating_sub(t3);
+    // The host VMM unmaps Slot 3 immediately on `HC_DONE`; skipping Drop of
+    // `Store`/`Engine` avoids CoW-dirtying hundreds of shared `L0` heap/GC
+    // pages via `dlmalloc::free` and intrusive `free_frame` writes at exit.
+    core::mem::forget((instance, rt_inst, store, engine));
     Ok(())
 }
 

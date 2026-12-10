@@ -21,8 +21,8 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::Write as _;
-use core::ptr::NonNull;
-use offscript_unikernel_abi::ControlPage;
+use core::ptr::{NonNull, read_volatile};
+use offscript_unikernel_abi::{ControlPage, SLOT2_GPA};
 use wasmtime::{
     AnyRef, Caller, Extern, ExternRef, Instance, Linker, Module, Result, Rooted, bail, ensure,
     format_err,
@@ -40,6 +40,7 @@ pub struct PrecompiledEngineImage {
 pub struct PlatformCallbacks {
     pub write_console: fn(&[u8]),
     pub read_tsc: fn() -> u64,
+    pub yield_async: fn(u32),
 }
 
 /// Per-store Ring-0 guest host state for Offscript modules.
@@ -48,6 +49,7 @@ pub struct UnikernelHostState {
     tsc_khz: u64,
     wall_clock_ns: u64,
     rng: [u64; 4],
+    seen_resume_gen: u64,
     callbacks: PlatformCallbacks,
     weak: Arc<WeakDeaths>,
     weak_limit: usize,
@@ -61,7 +63,7 @@ pub struct UnikernelHostState {
 
 impl UnikernelHostState {
     pub fn from_control(ctrl: &ControlPage, callbacks: PlatformCallbacks) -> Self {
-        let mut rng = ctrl.rng_seed;
+        let mut rng = unsafe { read_volatile(&raw const ctrl.rng_seed) };
         if rng == [0; 4] {
             rng = [
                 0x9e37_79b9_7f4a_7c15,
@@ -72,9 +74,10 @@ impl UnikernelHostState {
         }
         Self {
             boot_tsc: (callbacks.read_tsc)(),
-            tsc_khz: ctrl.tsc_khz.max(1_000_000),
-            wall_clock_ns: ctrl.wall_clock_ns,
+            tsc_khz: unsafe { read_volatile(&raw const ctrl.tsc_khz) }.max(1_000_000),
+            wall_clock_ns: unsafe { read_volatile(&raw const ctrl.wall_clock_ns) },
             rng,
+            seen_resume_gen: unsafe { read_volatile(&raw const ctrl.resume_generation) },
             callbacks,
             weak: Arc::new(WeakDeaths::default()),
             weak_limit: DEFAULT_WEAK_LIMIT,
@@ -84,20 +87,59 @@ impl UnikernelHostState {
         }
     }
 
+    /// Lazily reseed RNG & refresh wall-clock anchor if the host bumped
+    /// `ControlPage::resume_generation` across a snapshot restore or clone fork.
+    #[inline(always)]
+    fn sync_resume_generation(&mut self) {
+        let ctrl = SLOT2_GPA as *const ControlPage;
+        let generation = unsafe { read_volatile(&raw const (*ctrl).resume_generation) };
+        if generation != self.seen_resume_gen {
+            self.refresh_from_control(ctrl, generation);
+        }
+    }
+
+    #[cold]
+    fn refresh_from_control(&mut self, ctrl: *const ControlPage, generation: u64) {
+        let seed = unsafe { read_volatile(&raw const (*ctrl).rng_seed) };
+        let wall = unsafe { read_volatile(&raw const (*ctrl).wall_clock_ns) };
+        let khz = unsafe { read_volatile(&raw const (*ctrl).tsc_khz) };
+        if seed != [0; 4] {
+            // Mix fresh host entropy with existing state + generation so forked clones
+            // immediately diverge even if they had identical pre-suspend PRNG state.
+            let mix = generation.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            for i in 0..4 {
+                self.rng[i] = seed[i] ^ self.rng[i].rotate_left((i as u32) * 13 + 7) ^ mix;
+            }
+            if self.rng == [0; 4] {
+                self.rng = seed;
+            }
+        }
+        if wall != 0 {
+            self.wall_clock_ns = wall;
+            self.boot_tsc = (self.callbacks.read_tsc)();
+        }
+        if khz != 0 {
+            self.tsc_khz = khz.max(1_000_000);
+        }
+        self.seen_resume_gen = generation;
+    }
+
     #[inline(always)]
     pub fn write_console(&self, bytes: &[u8]) {
         (self.callbacks.write_console)(bytes);
     }
 
     #[inline(always)]
-    pub fn now_ns(&self) -> i64 {
+    pub fn now_ns(&mut self) -> i64 {
+        self.sync_resume_generation();
         let delta_cycles = (self.callbacks.read_tsc)().saturating_sub(self.boot_tsc);
         let elapsed_ns = (delta_cycles as u128 * 1_000_000u128) / (self.tsc_khz as u128);
         self.wall_clock_ns.saturating_add(elapsed_ns as u64) as i64
     }
 
     #[inline(always)]
-    pub fn now_ms(&self) -> f64 {
+    pub fn now_ms(&mut self) -> f64 {
+        self.sync_resume_generation();
         let delta_cycles = (self.callbacks.read_tsc)().saturating_sub(self.boot_tsc);
         let elapsed_ms = (delta_cycles as f64) / (self.tsc_khz as f64);
         (self.wall_clock_ns as f64) / 1_000_000.0 + elapsed_ms
@@ -105,7 +147,8 @@ impl UnikernelHostState {
 
     #[inline(always)]
     pub fn next_random_f64(&mut self) -> f64 {
-        // xoshiro256** — 0 VMEXITs, seeded per-instance via Slot 2 ControlPage.
+        self.sync_resume_generation();
+        // xoshiro256** — 0 VMEXITs, seeded per-instance & lazily reseeded on snapshot fork.
         let s = &mut self.rng;
         let result = (s[1].wrapping_mul(5)).rotate_left(7).wrapping_mul(9);
         let t = s[1] << 17;
@@ -116,6 +159,11 @@ impl UnikernelHostState {
         s[2] ^= t;
         s[3] = s[3].rotate_left(45);
         ((result >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+    }
+
+    #[inline(always)]
+    pub fn yield_async(&self, arg: u32) {
+        (self.callbacks.yield_async)(arg);
     }
 
     #[inline]
@@ -525,7 +573,7 @@ fn link_matching(
         linker.func_wrap(
             "offscript:js",
             "now",
-            |caller: Caller<'_, UnikernelHostState>| -> f64 { caller.data().now_ms() },
+            |mut caller: Caller<'_, UnikernelHostState>| -> f64 { caller.data_mut().now_ms() },
         )?;
     }
     if wanted("offscript:js", "random") {
@@ -710,7 +758,17 @@ fn link_matching(
         linker.func_wrap(
             "offscript:temporal",
             "now_ns",
-            |caller: Caller<'_, UnikernelHostState>| -> i64 { caller.data().now_ns() },
+            |mut caller: Caller<'_, UnikernelHostState>| -> i64 { caller.data_mut().now_ns() },
+        )?;
+    }
+    if wanted("unikernel", "yield_async") {
+        linker.func_wrap(
+            "unikernel",
+            "yield_async",
+            |caller: Caller<'_, UnikernelHostState>, arg: i32| -> i32 {
+                caller.data().yield_async(arg as u32);
+                0
+            },
         )?;
     }
     if wanted("offscript:temporal", "system_time_zone") {
@@ -751,4 +809,93 @@ fn link_matching(
     }
 
     Ok(())
+}
+
+/// Cached Wasmtime handle set for zero-lookup multi-turn JS request dispatch
+/// through `rt_inst`'s `func/fs_module_host` (`__es.module_host(100, reqStr)`).
+pub struct JsRequestBridge {
+    make_string: wasmtime::Func,
+    units_pre: wasmtime::ArrayRefPre,
+    module_host: wasmtime::TypedFunc<(i32, Option<Rooted<AnyRef>>), Option<Rooted<AnyRef>>>,
+    str_len: wasmtime::TypedFunc<Option<Rooted<AnyRef>>, i32>,
+    str_code: wasmtime::TypedFunc<(Option<Rooted<AnyRef>>, i32), i32>,
+}
+
+impl JsRequestBridge {
+    pub fn try_new(
+        store: &mut wasmtime::Store<UnikernelHostState>,
+        runtime: &Instance,
+    ) -> Result<Option<Self>> {
+        let Some(make_string) = runtime.get_func(&mut *store, "func/fs_string_from_units") else {
+            return Ok(None);
+        };
+        let Some(units_type) = make_string
+            .ty(&*store)
+            .param(0)
+            .and_then(|ty| ty.as_ref()?.heap_type().as_concrete_array().cloned())
+        else {
+            return Ok(None);
+        };
+        let Some(mh_func) = runtime.get_func(&mut *store, "func/fs_module_host") else {
+            return Ok(None);
+        };
+        let Some(len_func) = runtime.get_func(&mut *store, "func/fs_regex_string_length") else {
+            return Ok(None);
+        };
+        let Some(code_func) = runtime.get_func(&mut *store, "func/fs_regex_string_code") else {
+            return Ok(None);
+        };
+        let units_pre = wasmtime::ArrayRefPre::new(&mut *store, units_type);
+        let module_host = mh_func.typed(&*store)?;
+        let str_len = len_func.typed(&*store)?;
+        let str_code = code_func.typed(&*store)?;
+        Ok(Some(Self {
+            make_string,
+            units_pre,
+            module_host,
+            str_len,
+            str_code,
+        }))
+    }
+
+    /// Invoke `__es.module_host(100, req_utf8)` inside a bounded `RootScope` and
+    /// write the UTF-8 response bytes into `out`.
+    pub fn dispatch(
+        &self,
+        store: &mut wasmtime::Store<UnikernelHostState>,
+        req_utf8: &str,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        out.clear();
+        let mut scope = wasmtime::RootScope::new(store);
+        let units_vals: Vec<wasmtime::Val> = req_utf8
+            .encode_utf16()
+            .map(|u| wasmtime::Val::I32(u as i32))
+            .collect();
+        let arr = wasmtime::ArrayRef::new_fixed(&mut scope, &self.units_pre, &units_vals)?;
+        let mut made = [wasmtime::Val::AnyRef(None)];
+        self.make_string.call(
+            &mut scope,
+            &[wasmtime::Val::AnyRef(Some(arr.to_anyref()))],
+            &mut made,
+        )?;
+        let req_str = match made[0] {
+            wasmtime::Val::AnyRef(Some(s)) => s,
+            _ => bail!("fs_string_from_units returned null"),
+        };
+        let resp = self.module_host.call(&mut scope, (100, Some(req_str)))?;
+        if let Some(val) = resp {
+            let len = self.str_len.call(&mut scope, Some(val))?.max(0) as usize;
+            let mut utf16 = Vec::with_capacity(len);
+            for i in 0..len {
+                utf16.push(self.str_code.call(&mut scope, (Some(val), i as i32))? as u16);
+            }
+            for ch in core::char::decode_utf16(utf16) {
+                let c = ch.unwrap_or(core::char::REPLACEMENT_CHARACTER);
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            }
+        }
+        Ok(())
+    }
 }

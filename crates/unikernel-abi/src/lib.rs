@@ -57,16 +57,35 @@ pub const GDT_KERNEL_DS: u16 = 0x10;
 // Synchronous `OUT dx, eax` Hypercall Opcodes (`kvm_run.io`, 0 extra ioctls)
 // ---------------------------------------------------------------------------
 
-/// Post-`$init` Zygote snapshot checkpoint; blocks for next request.
+/// Post-`$init` Zygote snapshot checkpoint (`L1`); blocks for next request.
 pub const HC_READY_FOR_REQUEST: u16 = 0x0100;
 /// Execution completed (`eax` = status code: 0 = ok).
 pub const HC_DONE: u16 = 0x0101;
-/// Guest yielded awaiting async host completion (`fetch`, timer).
+/// Guest yielded awaiting async host completion (`fetch`, timer) — cooperative `L2` suspend point.
 pub const HC_YIELD_ASYNC: u16 = 0x0102;
 /// Batched console flush (`eax` = byte count currently in `OutputPage::console`).
 pub const HC_CONSOLE_FLUSH: u16 = 0x0103;
+/// Generic base runtime (`L0`) snapshot checkpoint right after `fs_runtime_start`, before reading Slot 1.
+pub const HC_SNAPSHOT_L0_READY: u16 = 0x0104;
+/// Multi-turn request response ready (`eax` = response byte count in `OutputPage::console`).
+pub const HC_HTTP_RESPONSE: u16 = 0x0105;
 /// Unrecoverable guest panic or trap (`eax` = message length in `OutputPage::console`).
 pub const HC_PANIC: u16 = 0x01ff;
+
+// ---------------------------------------------------------------------------
+// ControlPage Flags
+// ---------------------------------------------------------------------------
+
+/// Emit `HC_READY_FOR_REQUEST` after `$init` (`L1` snapshot checkpoint).
+pub const FLAG_CHECKPOINT_L1: u32 = 1 << 0;
+/// Boot generic `L0` runtime from Slot 0, call `fs_runtime_start`, and emit `HC_SNAPSHOT_L0_READY`
+/// before reading Slot 1 (`cwasm_gpa`/`cwasm_len`).
+pub const FLAG_CHECKPOINT_L0: u32 = 1 << 1;
+/// After `$init` / `HC_READY_FOR_REQUEST`, serve requests in a loop from `SLOT2_INGRESS_GPA`
+/// until `FLAG_SHUTDOWN` is set by the host.
+pub const FLAG_REQUEST_LOOP: u32 = 1 << 2;
+/// Host-set flag instructing a waiting `FLAG_REQUEST_LOOP` guest to exit cleanly with `HC_DONE(0)`.
+pub const FLAG_SHUTDOWN: u32 = 1 << 3;
 
 // ---------------------------------------------------------------------------
 // Entry Call Kinds
@@ -117,7 +136,13 @@ pub struct ControlPage {
     /// Optional shared precompiled lazy engines in Slot 0 (`[0]=regex, [1]=normalizer, [2]=temporal`).
     pub engine_cwasm_gpa: [u64; 3],
     pub engine_cwasm_len: [u64; 3],
-    pub _reserved: [u8; 4096 - 280],
+    /// Monotonic counter bumped by host on every snapshot restore/fork to trigger lazy RNG & clock refresh.
+    pub resume_generation: u64,
+    /// Byte length of the active zero-copy request payload at [`SLOT2_INGRESS_GPA`].
+    pub ingress_len: u32,
+    /// Host-assigned request sequence ID for multi-turn serving.
+    pub request_id: u32,
+    pub _reserved: [u8; 4096 - 296],
 }
 
 const _: () = assert!(core::mem::size_of::<ControlPage>() == 4096);

@@ -6,6 +6,8 @@
 //! guest exits synchronously via `OUT dx, eax` (`kvm_run.io`) with zero VirtIO,
 //! zero `eventfd`s, and zero extra `KVM_GET_REGS` ioctls on the hot path.
 
+pub mod snapshot;
+
 use anyhow::{Context, Result, bail, ensure};
 use kvm_bindings::{
     KVM_MAX_CPUID_ENTRIES, KVM_MEM_LOG_DIRTY_PAGES, KVM_MEM_READONLY, MsrList, Msrs,
@@ -107,6 +109,10 @@ impl HostMapping {
         let mut mapping = Self::anonymous(src.len(), false)?;
         mapping.as_mut_slice().copy_from_slice(src);
         Ok(mapping)
+    }
+
+    pub(crate) unsafe fn from_raw_parts(ptr: *mut u8, len: usize) -> Self {
+        Self { ptr, len }
     }
 
     #[inline]
@@ -383,7 +389,7 @@ impl RunReport {
 /// Write initial 4-level guest page tables + GDT into `slot3` so `KVM_RUN`
 /// starts directly in 64-bit Long Mode with NULL guard, stack guard, 4 KiB
 /// `W^X` PTEs on Slot 1, and 2 MiB hugepages on Slots 0, 2, and 3.
-fn populate_boot_tables(
+pub(crate) fn populate_boot_tables(
     slot3: &mut [u8],
     slot0_len: usize,
     slot1_len: usize,
@@ -460,7 +466,7 @@ fn populate_boot_tables(
     write_u64(slot3, GDT_GPA, 2, 0x00cf_9300_0000_ffff);
 }
 
-fn configure_vcpu_long_mode(kvm: &Kvm, vm: &VmFd, entry_rip: u64) -> Result<VcpuFd> {
+pub(crate) fn configure_vcpu_long_mode(kvm: &Kvm, vm: &VmFd, entry_rip: u64) -> Result<VcpuFd> {
     let vcpu = vm.create_vcpu(0).context("create_vcpu(0)")?;
     let cpuid = kvm
         .get_supported_cpuid(KVM_MAX_CPUID_ENTRIES)
@@ -1335,5 +1341,864 @@ Promise.resolve(acc.total).then(v => {
         assert_eq!(rep_b.status, STATUS_OK, "Tenant B console: {}", rep_b.console);
         assert_eq!(rep_b.console, "tenant-b: 60\n");
         assert_eq!(rep_b.exits, 1);
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 4: 3-Layer Shippable CoW Snapshots (L0 -> L1 -> L2) & Density
+    // -----------------------------------------------------------------------
+
+    struct SharedL0Fixture {
+        kernel: UnikernelImage,
+        cache_dir: PathBuf,
+        l0_layer: snapshot::SnapshotLayer,
+        l0_bytes_raw: Vec<u8>,
+        l0_bytes_zstd: Vec<u8>,
+        l0_sha256: [u8; 32],
+        l0_template: snapshot::MaterializedSnapshot,
+    }
+
+    fn shared_l0_fixture() -> &'static SharedL0Fixture {
+        static FIXTURE: std::sync::OnceLock<SharedL0Fixture> = std::sync::OnceLock::new();
+        FIXTURE.get_or_init(|| {
+            let kvm = Kvm::new().expect("opening /dev/kvm");
+            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            let root = manifest.parent().unwrap().parent().unwrap();
+            let cli = root.join("target/test262/offscript");
+            let elf_bytes = std::fs::read(
+                root.join("target/x86_64-unknown-none/test262/offscript-unikernel"),
+            )
+            .expect("reading built unikernel ELF");
+
+            let pid = std::process::id();
+            let cache_dir = std::env::temp_dir().join(format!("offscript_l0_fixture_{pid}"));
+            let _ = std::fs::remove_dir_all(&cache_dir);
+            std::fs::create_dir_all(&cache_dir).expect("creating L0 temp cache dir");
+
+            // Compile a seed `--link runtime` script to populate the exact matching runtime.wasm.
+            let seed_src = cache_dir.join("seed.js");
+            let seed_out = cache_dir.join("seed.wasm");
+            std::fs::write(&seed_src, "console.log('seed');\n").unwrap();
+            let out = std::process::Command::new(&cli)
+                .env("XDG_CACHE_HOME", &cache_dir)
+                .args(["compile", "--link", "runtime"])
+                .arg(&seed_src)
+                .arg("-o")
+                .arg(&seed_out)
+                .output()
+                .expect("running offscript compile --link runtime for L0 seed");
+            assert!(
+                out.status.success(),
+                "seed compile failed:\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+
+            let runtimes_dir = cache_dir.join("offscript/runtimes");
+            let runtime_wasm_path = std::fs::read_dir(&runtimes_dir)
+                .expect("reading cached runtimes dir")
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .find(|p| {
+                    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    name.starts_with("runtime-v24-script-")
+                        && name.ends_with(".wasm")
+                        && !name.ends_with("-tier0-entry.wasm")
+                })
+                .expect("finding cached runtime-v24-script-*.wasm");
+
+            let runtime_wasm = std::fs::read(&runtime_wasm_path).expect("reading runtime.wasm");
+            let regex_wasm =
+                std::fs::read(root.join("src/regex_engine.wasm")).expect("reading regex_engine.wasm");
+
+            let runtime_cwasm = precompile_for_unikernel(&runtime_wasm, 2 << 20)
+                .expect("precompiling shared runtime");
+            let regex_cwasm = precompile_for_unikernel(&regex_wasm, 2 << 20)
+                .expect("precompiling regex engine");
+
+            let kernel = UnikernelImage::load_elf_with_slot0_blobs(
+                &elf_bytes,
+                Some(&runtime_cwasm),
+                [Some(&regex_cwasm), None, None],
+            )
+            .expect("packing shared Slot 0 for L0");
+
+            let l0_layer =
+                snapshot::WarmVm::capture_l0_base(&kvm, &kernel, 16 << 20, 2 << 20)
+                    .expect("capturing L0 generic ES2025+ base snapshot");
+            let l0_bytes_raw = l0_layer.to_bytes(false).expect("serializing raw L0");
+            let l0_bytes_zstd = l0_layer.to_bytes(true).expect("serializing zstd L0");
+            let l0_sha256 = snapshot::sha256_bytes(&l0_bytes_zstd);
+            // Round-trip deserialize from compressed bytes to verify shippable format!
+            let decoded_l0 =
+                snapshot::SnapshotLayer::from_bytes(&l0_bytes_zstd).expect("deserializing L0");
+            let l0_template = snapshot::MaterializedSnapshot::from_layers(&decoded_l0, &[])
+                .expect("materializing L0 memfd template");
+
+            SharedL0Fixture {
+                kernel,
+                cache_dir,
+                l0_layer: decoded_l0,
+                l0_bytes_raw,
+                l0_bytes_zstd,
+                l0_sha256,
+                l0_template,
+            }
+        })
+    }
+
+    fn compile_split_unit(fixture: &SharedL0Fixture, name: &str, js_source: &str) -> Vec<u8> {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let root = manifest.parent().unwrap().parent().unwrap();
+        let cli = root.join("target/test262/offscript");
+        let src_path = fixture.cache_dir.join(format!("{name}.js"));
+        let out_path = fixture.cache_dir.join(format!("{name}.wasm"));
+        std::fs::write(&src_path, js_source).unwrap();
+        let out = std::process::Command::new(&cli)
+            .env("XDG_CACHE_HOME", &fixture.cache_dir)
+            .args(["compile", "--link", "runtime"])
+            .arg(&src_path)
+            .arg("-o")
+            .arg(&out_path)
+            .output()
+            .expect("running offscript compile --link runtime");
+        assert!(
+            out.status.success(),
+            "offscript compile --link runtime ({name}) failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let wasm = std::fs::read(&out_path).expect("reading compiled unit.wasm");
+        precompile_for_unikernel(&wasm, 2 << 20).expect("precompiling unit.cwasm")
+    }
+
+    fn read_smaps_rollup_kib() -> Option<(usize, usize)> {
+        let text = std::fs::read_to_string("/proc/self/smaps_rollup").ok()?;
+        let mut rss = 0usize;
+        let mut pss = 0usize;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("Rss:") {
+                rss = rest.split_whitespace().next()?.parse().ok()?;
+            } else if let Some(rest) = line.strip_prefix("Pss:") {
+                pss = rest.split_whitespace().next()?.parse().ok()?;
+            }
+        }
+        Some((rss, pss))
+    }
+
+    #[test]
+    fn kvm_l0_generic_es2025_base_snapshot_boots_two_distinct_tenant_apps() {
+        let kvm = Kvm::new().expect("opening /dev/kvm");
+        let fix = shared_l0_fixture();
+
+        let unit_app1 = compile_split_unit(
+            fix,
+            "l0_app1",
+            r#"
+const m = /hello (\w+) (\d+)/.exec("hello layer0 2026");
+const map = new Map([["pow", Math.pow(2, 12)], ["hypot", Math.hypot(6, 8)]]);
+console.log("app1:", m[1], m[2], map.get("pow"), map.get("hypot"));
+"#,
+        );
+        let unit_app2 = compile_split_unit(
+            fix,
+            "l0_app2",
+            r#"
+class Counter {
+    #n = 10;
+    inc(v) { this.#n += v; return this.#n; }
+}
+const c = new Counter();
+const obj = { tag: "from-l0" };
+const wr = new WeakRef(obj);
+Promise.resolve(c.inc(32)).then(v => console.log("app2:", v, wr.deref().tag, Date.now() > 0));
+"#,
+        );
+
+        let req = RunRequest {
+            export_name: "wasi:cli/run@0.2.1#run",
+            call_kind: CALL_OFFSCRIPT_RUN,
+            gc_heap_initial_bytes: 2 << 20,
+            slot3_size_bytes: 16 << 20,
+            ..Default::default()
+        };
+
+        let t1 = Instant::now();
+        let mut vm1 = snapshot::WarmVm::restore_from_layers(
+            &kvm,
+            &fix.kernel,
+            &fix.l0_template,
+            &[],
+            Some(&unit_app1),
+            [11, 22, 33, 44],
+            1,
+        )
+        .expect("restoring App 1 from L0");
+        let setup1_us = t1.elapsed().as_micros() as u64;
+        let rep1 = vm1.run_to_completion(&req).expect("running App 1 on L0");
+
+        let t2 = Instant::now();
+        let mut vm2 = snapshot::WarmVm::restore_from_layers(
+            &kvm,
+            &fix.kernel,
+            &fix.l0_template,
+            &[],
+            Some(&unit_app2),
+            [55, 66, 77, 88],
+            2,
+        )
+        .expect("restoring App 2 from L0");
+        let setup2_us = t2.elapsed().as_micros() as u64;
+        let rep2 = vm2.run_to_completion(&req).expect("running App 2 on L0");
+
+        eprintln!(
+            "Layer 0 (L0) Generic ES2025+ Base Snapshot:\n  L0 pages={}, raw={} KiB, zstd={} KiB\n  App 1 (unit={} KiB, lazy RegExp): restore={} us, KVM_RUN={} us, dirty={} KiB (deser={} cyc, inst={} cyc, call={} cyc, demand_pf={}), exits={}\n  App 2 (unit={} KiB, Promise+WeakRef): restore={} us, KVM_RUN={} us, dirty={} KiB (deser={} cyc, inst={} cyc, call={} cyc, demand_pf={}), exits={}",
+            fix.l0_layer.pages.len(),
+            fix.l0_bytes_raw.len() / 1024,
+            fix.l0_bytes_zstd.len() / 1024,
+            unit_app1.len() / 1024,
+            setup1_us,
+            rep1.kvm_run_micros,
+            rep1.dirty_slot3_pages * 4,
+            rep1.deserialize_cycles,
+            rep1.instantiate_cycles,
+            rep1.call_cycles,
+            rep1.demand_commits,
+            rep1.exits,
+            unit_app2.len() / 1024,
+            setup2_us,
+            rep2.kvm_run_micros,
+            rep2.dirty_slot3_pages * 4,
+            rep2.deserialize_cycles,
+            rep2.instantiate_cycles,
+            rep2.call_cycles,
+            rep2.demand_commits,
+            rep2.exits,
+        );
+
+        assert_eq!(rep1.status, STATUS_OK, "App 1 console: {}", rep1.console);
+        assert_eq!(rep1.console, "app1: layer0 2026 4096 10\n");
+        assert_eq!(rep1.exits, 1);
+
+        assert_eq!(rep2.status, STATUS_OK, "App 2 console: {}", rep2.console);
+        assert_eq!(rep2.console, "app2: 42 from-l0 true\n");
+        assert_eq!(rep2.exits, 1);
+        // Booting App 2 directly from L0 skips runtime deserialize + $install_globals completely
+        // (~608 KiB private dirty vs ~2752 KiB cold start = >4.5x reduction).
+        assert!(
+            rep2.dirty_slot3_pages * 4 < 1024,
+            "expected App 2 private dirty pages on L0 < 1024 KiB, got {} KiB",
+            rep2.dirty_slot3_pages * 4
+        );
+    }
+
+    #[test]
+    fn kvm_l1_layered_custom_app_delta_snapshot_and_multiturn_request_loop() {
+        let kvm = Kvm::new().expect("opening /dev/kvm");
+        let fix = shared_l0_fixture();
+
+        // Heavy custom app: builds a 500-entry Map table during $init (captured ONCE in L1!),
+        // then handles requests via `__es.module_host` in zero-copy Slot 2 -> Slot 3 loop.
+        let unit_app = compile_split_unit(
+            fix,
+            "l1_custom_app",
+            r##"
+const lookup = new Map();
+for (let i = 0; i < 500; i++) {
+    lookup.set("k" + i, i * i + 7);
+}
+let reqCount = 0;
+__es.module_host = (op, req) => {
+    reqCount += 1;
+    const hit = lookup.get(req);
+    return req + "=>" + (hit === undefined ? "miss" : hit) + "#" + reqCount;
+};
+"##,
+        );
+
+        let req = RunRequest {
+            export_name: "wasi:cli/run@0.2.1#run",
+            call_kind: CALL_OFFSCRIPT_RUN,
+            gc_heap_initial_bytes: 2 << 20,
+            slot3_size_bytes: 16 << 20,
+            ..Default::default()
+        };
+
+        // 1. Capture Layer 1 (L1) delta on top of L0 at HC_READY_FOR_REQUEST.
+        let mut builder_vm = snapshot::WarmVm::restore_from_layers(
+            &kvm,
+            &fix.kernel,
+            &fix.l0_template,
+            &[],
+            Some(&unit_app),
+            [101, 202, 303, 404],
+            1,
+        )
+        .expect("booting L1 builder from L0");
+        let (l1_layer, init_console) = builder_vm
+            .run_to_l1_checkpoint(&req, fix.l0_sha256, true)
+            .expect("capturing L1 Post-$init delta");
+        drop(builder_vm);
+
+        let l1_bytes_raw = l1_layer.to_bytes(false).expect("serializing raw L1");
+        let l1_bytes_zstd = l1_layer.to_bytes(true).expect("serializing zstd L1");
+        let decoded_l1 =
+            snapshot::SnapshotLayer::from_bytes(&l1_bytes_zstd).expect("deserializing L1");
+
+        // 2. Restore `[L0, L1]` by layering sparse L1 directly onto shared `l0_memfd` (cross-app CoW!).
+        let t_layered = Instant::now();
+        let mut layered_vm = snapshot::WarmVm::restore_from_layers(
+            &kvm,
+            &fix.kernel,
+            &fix.l0_template,
+            &[&decoded_l1],
+            Some(&unit_app),
+            [9, 8, 7, 6],
+            2,
+        )
+        .expect("restoring [L0, L1] layered onto L0 memfd");
+        let layered_restore_us = t_layered.elapsed().as_micros() as u64;
+
+        let r1 = layered_vm.serve_request(b"k12").expect("L1 req 1");
+        let r2 = layered_vm.serve_request(b"k499").expect("L1 req 2");
+        assert_eq!(r1.response, "k12=>151#1");
+        assert_eq!(r2.response, "k499=>249008#2");
+        assert_eq!(r1.exits, 1, "expected 1 VMEXIT per request turn");
+        assert_eq!(r2.exits, 1, "expected 1 VMEXIT per request turn");
+        layered_vm.shutdown().expect("clean shutdown");
+        drop(layered_vm);
+
+        // 3. Also materialize `[L0, L1]` into a dedicated app CoW template & verify fast delta reset!
+        let l1_template =
+            snapshot::MaterializedSnapshot::from_layers(&fix.l0_layer, &[&decoded_l1])
+                .expect("materializing L0+L1 memfd template");
+        let mut warm_vm = snapshot::WarmVm::restore_from_layers(
+            &kvm,
+            &fix.kernel,
+            &l1_template,
+            &[],
+            Some(&unit_app),
+            [1, 2, 3, 4],
+            3,
+        )
+        .expect("restoring warm VM from materialized L0+L1");
+
+        // Warm once, then measure steady-state back-to-back request latency + stateless delta reset!
+        let first = warm_vm.serve_request(b"k10").expect("warm req 1");
+        assert_eq!(first.response, "k10=>107#1");
+
+        let mut req_latencies = Vec::with_capacity(20);
+        let mut reset_latencies = Vec::with_capacity(20);
+        let mut last_reset_pages = 0usize;
+        for i in 0..20u64 {
+            let t_rst = Instant::now();
+            last_reset_pages = warm_vm
+                .reset_to_template(&l1_template, [i + 1, i + 2, i + 3, i + 4])
+                .expect("stateless delta reset");
+            reset_latencies.push(t_rst.elapsed().as_micros() as u64);
+
+            let rep = warm_vm.serve_request(b"k25").expect("post-reset req");
+            // Stateless reset MUST restore `reqCount` back to 0 so every response ends in `#1`!
+            assert_eq!(rep.response, "k25=>632#1");
+            assert_eq!(rep.exits, 1);
+            req_latencies.push(rep.kvm_run_micros);
+        }
+        req_latencies.sort_unstable();
+        reset_latencies.sort_unstable();
+        let p50_req = req_latencies[req_latencies.len() / 2];
+        let p50_reset = reset_latencies[reset_latencies.len() / 2];
+
+        eprintln!(
+            "Layer 1 (L1) Custom-App Delta Snapshot (layered on L0):\n  L1 delta pages={}, raw={} KiB, zstd={} KiB (init_console={:?})\n  Layered [L0+L1] restore={} us, req1={} us ({} KiB dirty), req2={} us ({} KiB dirty)\n  Stateless delta reset p50={} us ({} pages), post-reset request p50={} us",
+            decoded_l1.pages.len(),
+            l1_bytes_raw.len() / 1024,
+            l1_bytes_zstd.len() / 1024,
+            init_console,
+            layered_restore_us,
+            r1.kvm_run_micros,
+            r1.dirty_slot3_pages * 4,
+            r2.kvm_run_micros,
+            r2.dirty_slot3_pages * 4,
+            p50_reset,
+            last_reset_pages,
+            p50_req,
+        );
+
+        assert!(
+            p50_req < 150,
+            "expected L1 post-reset request p50 < 150 us, got {p50_req} us"
+        );
+    }
+
+    #[test]
+    fn kvm_l2_cooperative_and_preemptive_mid_loop_suspend_resume_and_fork_entropy() {
+        let kvm = Kvm::new().expect("opening /dev/kvm");
+        let fix = shared_l0_fixture();
+
+        // --- Part A: Cooperative L2 suspend at HC_YIELD_ASYNC (Wasm GC + linear mem) ---
+        let coop_wat = br#"
+            (module
+                (import "unikernel" "yield_async" (func $yield (param i32) (result i32)))
+                (memory (export "memory") 1)
+                (func (export "work") (result i32)
+                    (local $i i32)
+                    (local $sum i32)
+                    (loop $p1
+                        (local.set $sum (i32.add (local.get $sum) (local.get $i)))
+                        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                        (br_if $p1 (i32.lt_s (local.get $i) (i32.const 500)))
+                    )
+                    (i32.store (i32.const 0) (local.get $sum))
+                    ;; Cooperatively yield mid-function (`HC_YIELD_ASYNC`)!
+                    (drop (call $yield (i32.const 77)))
+                    (loop $p2
+                        (local.set $sum (i32.add (local.get $sum) (local.get $i)))
+                        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                        (br_if $p2 (i32.lt_s (local.get $i) (i32.const 1000)))
+                    )
+                    ;; Verify memory survived suspend/resume across brand-new VmFd!
+                    (if (i32.ne (i32.load (i32.const 0)) (i32.const 124750))
+                        (then unreachable))
+                    (local.get $sum)
+                )
+            )
+        "#;
+        let coop_cwasm = precompile_for_unikernel(coop_wat, 256 << 10).expect("precompile coop");
+        // Capture clean boot template for coop module by running from L0 (or direct boot?):
+        // We can run it cleanly by capturing a fresh L1 right after instantiate!
+        let kernel_plain = load_built_unikernel();
+        let coop_req = RunRequest {
+            export_name: "work",
+            call_kind: CALL_UNIT_TO_I32,
+            gc_heap_initial_bytes: 256 << 10,
+            slot3_size_bytes: 4 << 20,
+            ..Default::default()
+        };
+        // First capture a clean L0-style base on plain kernel by running up to HC_READY_FOR_REQUEST:
+        // Wait: reuse L0+JS for cooperative + preemptive, AND let's verify coop_cwasm with a 1-step suspend/resume!
+        // Actually, capture a clean base for coop_cwasm using WarmVm on L0? No — `coop_cwasm` is standalone (no runtime.cwasm)!
+        // Let's capture a quick L0-kind base for coop_cwasm via a minimal helper below, OR test BOTH cooperative
+        // and preemptive on our full L0 ES2025+ stack!
+        // Wait: we can ALSO run `coop_cwasm` standalone by suspending it from a fresh VM!
+        {
+            // Boot coop_cwasm in a fresh VM with FLAG_CHECKPOINT_L1 to get a clean base,
+            // then run to HC_YIELD_ASYNC to capture L2!
+            let vm = kvm.create_vm().unwrap();
+            let slot1_len = coop_cwasm.len().next_multiple_of(PAGE_SIZE as usize);
+            let mut slot1 = HostMapping::anonymous(slot1_len, false).unwrap();
+            slot1.as_mut_slice()[..coop_cwasm.len()].copy_from_slice(&coop_cwasm);
+            let slot2 = HostMapping::anonymous(HUGE_PAGE_SIZE as usize, false).unwrap();
+            let slot3_len = 4 << 20;
+            let mut slot3 = HostMapping::anonymous(slot3_len, true).unwrap();
+            let off = (KERNEL_RW_GPA - SLOT3_GPA) as usize;
+            slot3.as_mut_slice()[off..off + kernel_plain.rw_init.len()]
+                .copy_from_slice(&kernel_plain.rw_init);
+            populate_boot_tables(
+                slot3.as_mut_slice(),
+                kernel_plain.slot0.len(),
+                slot1_len,
+                slot2.len(),
+                slot3_len,
+            );
+            let mut vcpu = configure_vcpu_long_mode(&kvm, &vm, kernel_plain.entry_rip).unwrap();
+            {
+                let ctrl = unsafe { &mut *(slot2.as_mut_ptr() as *mut ControlPage) };
+                ctrl.magic = CONTROL_MAGIC;
+                ctrl.cwasm_gpa = SLOT1_GPA;
+                ctrl.cwasm_len = coop_cwasm.len() as u64;
+                ctrl.slot3_gpa = SLOT3_GPA;
+                ctrl.slot3_len = slot3_len as u64;
+                ctrl.heap_start_gpa = kernel_plain.rw_end_gpa;
+                ctrl.gc_heap_initial_bytes = 256 << 10;
+                ctrl.tsc_khz = u64::from(vcpu.get_tsc_khz().unwrap_or(4_500_000));
+                ctrl.call_kind = CALL_UNIT_TO_I32;
+                ctrl.export_name_len = 4;
+                ctrl.export_name[..4].copy_from_slice(b"work");
+                ctrl.repeat_calls = 1;
+            }
+            unsafe {
+                vm.set_user_memory_region(kvm_userspace_memory_region {
+                    slot: 0,
+                    flags: KVM_MEM_READONLY,
+                    guest_phys_addr: SLOT0_GPA,
+                    memory_size: kernel_plain.slot0.len() as u64,
+                    userspace_addr: kernel_plain.slot0.as_ptr() as u64,
+                })
+                .unwrap();
+                vm.set_user_memory_region(kvm_userspace_memory_region {
+                    slot: 1,
+                    flags: KVM_MEM_READONLY,
+                    guest_phys_addr: SLOT1_GPA,
+                    memory_size: slot1.len() as u64,
+                    userspace_addr: slot1.as_ptr() as u64,
+                })
+                .unwrap();
+                vm.set_user_memory_region(kvm_userspace_memory_region {
+                    slot: 2,
+                    flags: KVM_MEM_READONLY,
+                    guest_phys_addr: SLOT2_GPA,
+                    memory_size: slot2.len() as u64,
+                    userspace_addr: slot2.as_ptr() as u64,
+                })
+                .unwrap();
+                vm.set_user_memory_region(kvm_userspace_memory_region {
+                    slot: 3,
+                    flags: KVM_MEM_LOG_DIRTY_PAGES,
+                    guest_phys_addr: SLOT3_GPA,
+                    memory_size: slot3.len() as u64,
+                    userspace_addr: slot3.as_mut_ptr() as u64,
+                })
+                .unwrap();
+            }
+            match vcpu.run().unwrap() {
+                VcpuExit::IoOut(HC_YIELD_ASYNC, _) => {}
+                other => panic!("expected HC_YIELD_ASYNC, got {other:?}"),
+            }
+            // Serialize full snapshot at HC_YIELD_ASYNC, DROP old VM, restore into fresh VM!
+            let vcpu_snap = snapshot::VcpuSnapshot::capture_with_slot0(
+                &vcpu,
+                Some(kernel_plain.slot0.as_slice()),
+                true,
+            )
+            .unwrap();
+            let raw_s3 = slot3.as_slice();
+            let mut pages = Vec::new();
+            for idx in 0..(slot3_len / PAGE_SIZE as usize) {
+                let p = &raw_s3[idx * 4096..(idx + 1) * 4096];
+                if p.iter().any(|&b| b != 0) {
+                    let mut arr = [0u8; 4096];
+                    arr.copy_from_slice(p);
+                    pages.push((idx as u32, arr));
+                }
+            }
+            let coop_snap = snapshot::SnapshotLayer {
+                kind: snapshot::SnapshotKind::L0Base,
+                slot3_len: slot3_len as u64,
+                slot0_sha256: snapshot::sha256_bytes(kernel_plain.slot0.as_slice()),
+                slot1_sha256: snapshot::sha256_bytes(&coop_cwasm),
+                parent_sha256: [0u8; 32],
+                vcpu: vcpu_snap,
+                pages,
+            };
+            let bytes = coop_snap.to_bytes(true).unwrap();
+            drop(vcpu);
+            drop(vm);
+            drop(slot3);
+
+            let decoded = snapshot::SnapshotLayer::from_bytes(&bytes).unwrap();
+            let mat = snapshot::MaterializedSnapshot::from_layers(&decoded, &[]).unwrap();
+            let mut resumed = snapshot::WarmVm::restore_from_layers(
+                &kvm,
+                &kernel_plain,
+                &mat,
+                &[],
+                Some(&coop_cwasm),
+                [7, 7, 7, 7],
+                1,
+            )
+            .unwrap();
+            let rep = resumed.resume_to_completion().unwrap();
+            assert_eq!(rep.status, STATUS_OK, "coop resume console: {}", rep.console);
+            // sum_{i=0..999} i = 499500
+            assert_eq!(rep.result_i32(), 499_500);
+            let _ = coop_req;
+        }
+
+        // --- Part B: Preemptive Mid-Loop L2 Suspend/Resume + Fork Entropy on ES2025+ JS ---
+        // Runs a long deterministic JS loop (~15-30 ms), gets preemptively interrupted mid-loop
+        // via `immediate_exit = 1` + `SIGUSR1`, serializes L2 delta to bytes, drops the VM,
+        // restores TWO forked clones into fresh VmFds, and verifies BOTH finish the exact loop
+        // checksum AND produce distinct `Math.random()` values via `resume_generation`!
+        let unit_loop = compile_split_unit(
+            fix,
+            "l2_preempt_js",
+            r#"
+let acc = 0;
+let obj = { v: 1 };
+for (let i = 1; i <= 250000; i++) {
+    acc = (acc + ((i * 7) ^ (acc >>> 3))) | 0;
+    if ((i & 4095) === 0) {
+        obj = { v: acc, step: i };
+    }
+}
+const r1 = Math.random();
+const r2 = Math.random();
+console.log("preempt-done:" + acc + ":" + obj.step + ":" + r1 + ":" + r2);
+"#,
+        );
+
+        let js_req = RunRequest {
+            export_name: "wasi:cli/run@0.2.1#run",
+            call_kind: CALL_OFFSCRIPT_RUN,
+            gc_heap_initial_bytes: 2 << 20,
+            slot3_size_bytes: 16 << 20,
+            ..Default::default()
+        };
+
+        let mut victim_vm = snapshot::WarmVm::restore_from_layers(
+            &kvm,
+            &fix.kernel,
+            &fix.l0_template,
+            &[],
+            Some(&unit_loop),
+            [0x1111, 0x2222, 0x3333, 0x4444],
+            1,
+        )
+        .expect("restoring preemptive L2 victim from L0");
+
+        let kicker_handle_slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let kicker_clone = kicker_handle_slot.clone();
+        let outcome = victim_vm
+            .run_until_suspend_or_done(Some(&js_req), fix.l0_sha256, |handle| {
+                *kicker_clone.lock().unwrap() = Some(std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    handle.kick();
+                }));
+            })
+            .expect("preemptive suspend");
+        if let Some(t) = kicker_handle_slot.lock().unwrap().take() {
+            let _ = t.join();
+        }
+
+        let (l2_layer, l2_dirty_pages) = match outcome {
+            snapshot::SuspendOutcome::Suspended {
+                layer,
+                cooperative,
+                dirty_pages,
+                ..
+            } => {
+                assert!(!cooperative, "expected preemptive SIGUSR1 interrupt, got cooperative");
+                (layer, dirty_pages)
+            }
+            snapshot::SuspendOutcome::Completed(r) => {
+                panic!(
+                    "expected preemptive mid-loop interrupt before completion, finished in {} us: {}",
+                    r.kvm_run_micros, r.console
+                );
+            }
+        };
+
+        let l2_raw = l2_layer.to_bytes(false).expect("serializing raw L2");
+        let l2_zstd = l2_layer.to_bytes(true).expect("serializing zstd L2");
+
+        // Completely destroy original VmFd / VcpuFd / Slot 3!
+        drop(victim_vm);
+
+        // Deserialize L2 delta from bytes and fork TWO independent clones into fresh VmFds!
+        let decoded_l2 =
+            snapshot::SnapshotLayer::from_bytes(&l2_zstd).expect("deserializing L2 delta");
+
+        let mut clone_a = snapshot::WarmVm::restore_from_layers(
+            &kvm,
+            &fix.kernel,
+            &fix.l0_template,
+            &[&decoded_l2],
+            Some(&unit_loop),
+            [0xaaaa_1111_2222_3333, 0x4444_5555_6666_7777, 0x8888_9999_aaaa_bbbb, 0xcccc_dddd_eeee_ffff],
+            10,
+        )
+        .expect("restoring Clone A from [L0, L2]");
+        let rep_a = clone_a.resume_to_completion().expect("resuming Clone A");
+
+        let mut clone_b = snapshot::WarmVm::restore_from_layers(
+            &kvm,
+            &fix.kernel,
+            &fix.l0_template,
+            &[&decoded_l2],
+            Some(&unit_loop),
+            [0x9999_8888_7777_6666, 0x5555_4444_3333_2222, 0x1111_0000_ffff_eeee, 0xdddd_cccc_bbbb_aaaa],
+            11,
+        )
+        .expect("restoring Clone B from [L0, L2]");
+        let rep_b = clone_b.resume_to_completion().expect("resuming Clone B");
+
+        eprintln!(
+            "Layer 2 (L2) Preemptive Mid-Loop Suspend/Resume + Fork Entropy:\n  L2 delta pages={}, raw={} KiB, zstd={} KiB, saved RIP={:#x}\n  Clone A ({} us): {}\n  Clone B ({} us): {}",
+            l2_dirty_pages,
+            l2_raw.len() / 1024,
+            l2_zstd.len() / 1024,
+            decoded_l2.vcpu.regs.rip,
+            rep_a.kvm_run_micros,
+            rep_a.console.trim(),
+            rep_b.kvm_run_micros,
+            rep_b.console.trim(),
+        );
+
+        assert_eq!(rep_a.status, STATUS_OK, "Clone A: {}", rep_a.console);
+        assert_eq!(rep_b.status, STATUS_OK, "Clone B: {}", rep_b.console);
+
+        let parts_a: Vec<&str> = rep_a.console.trim().split(':').collect();
+        let parts_b: Vec<&str> = rep_b.console.trim().split(':').collect();
+        assert_eq!(parts_a.len(), 5, "unexpected Clone A output: {}", rep_a.console);
+        assert_eq!(parts_b.len(), 5, "unexpected Clone B output: {}", rep_b.console);
+        assert_eq!(parts_a[0], "preempt-done");
+        assert_eq!(parts_b[0], "preempt-done");
+        // Both resumed from the exact interrupted instruction and computed the exact same checksum!
+        assert_eq!(parts_a[1], parts_b[1], "deterministic loop checksum diverged!");
+        assert_eq!(parts_a[2], parts_b[2], "GC survivor step diverged!");
+        // Both diverged Math.random() immediately after fork via `resume_generation`!
+        let ra: f64 = parts_a[3].parse().unwrap();
+        let rb: f64 = parts_b[3].parse().unwrap();
+        assert!((0.0..1.0).contains(&ra) && (0.0..1.0).contains(&rb));
+        assert_ne!(
+            parts_a[3], parts_b[3],
+            "forked clones produced identical Math.random() after resume!"
+        );
+    }
+
+    #[test]
+    fn kvm_high_density_cow_worker_pool_benchmark() {
+        let kvm = std::sync::Arc::new(Kvm::new().expect("opening /dev/kvm"));
+        let fix = shared_l0_fixture();
+
+        let unit_app = compile_split_unit(
+            fix,
+            "density_app",
+            r#"
+const weights = new Map([["a", 3], ["b", 7], ["c", 11]]);
+let hits = 0;
+__es.module_host = (op, req) => {
+    hits += 1;
+    const w = weights.get(req) || 1;
+    return req + ":" + (w * hits);
+};
+"#,
+        );
+
+        let req = RunRequest {
+            export_name: "wasi:cli/run@0.2.1#run",
+            call_kind: CALL_OFFSCRIPT_RUN,
+            gc_heap_initial_bytes: 2 << 20,
+            slot3_size_bytes: 16 << 20,
+            ..Default::default()
+        };
+
+        let mut builder = snapshot::WarmVm::restore_from_layers(
+            &kvm,
+            &fix.kernel,
+            &fix.l0_template,
+            &[],
+            Some(&unit_app),
+            [42, 43, 44, 45],
+            1,
+        )
+        .expect("booting density app L1 builder");
+        let (l1_layer, _) = builder
+            .run_to_l1_checkpoint(&req, fix.l0_sha256, true)
+            .expect("capturing density L1");
+        drop(builder);
+
+        let l1_template = std::sync::Arc::new(
+            snapshot::MaterializedSnapshot::from_layers(&fix.l0_layer, &[&l1_layer])
+                .expect("materializing density L0+L1 memfd"),
+        );
+
+        // Size VM pool safely inside process RLIMIT_NOFILE (each WarmVm holds 2 FDs: vm_fd + vcpu_fd).
+        let mut rlim = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        let nofile = if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim) } == 0 {
+            rlim.rlim_cur as usize
+        } else {
+            1024
+        };
+        let vm_count = ((nofile.saturating_sub(128)) / 2).clamp(64, 300);
+
+        let smaps_before = read_smaps_rollup_kib();
+        let t_spawn = Instant::now();
+        let mut vms = Vec::with_capacity(vm_count);
+        for i in 0..vm_count {
+            let vm = snapshot::WarmVm::restore_from_layers(
+                &kvm,
+                &fix.kernel,
+                &l1_template,
+                &[],
+                Some(&unit_app),
+                [i as u64 + 1, 0x1234, 0x5678, 0x9abc],
+                i as u64 + 10,
+            )
+            .expect("spawning CoW WarmVm");
+            vms.push(vm);
+        }
+        let spawn_ms = t_spawn.elapsed().as_secs_f64() * 1000.0;
+        let smaps_idle = read_smaps_rollup_kib();
+
+        // Multiplex requests across all `vm_count` live VMs on a pinned 4-worker thread pool
+        // (0 OS threads per idle VM!).
+        let num_workers = 4usize.min(vm_count);
+        let turns_per_vm = 4usize;
+        let mut shards: Vec<Vec<snapshot::WarmVm>> = (0..num_workers).map(|_| Vec::new()).collect();
+        for (idx, vm) in vms.into_iter().enumerate() {
+            shards[idx % num_workers].push(vm);
+        }
+
+        let t_bench = Instant::now();
+        let mut all_latencies_us: Vec<u64> = Vec::with_capacity(vm_count * turns_per_vm);
+        let worker_results: Vec<Vec<u64>> = std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(num_workers);
+            for (worker_id, mut shard) in shards.into_iter().enumerate() {
+                handles.push(s.spawn(move || {
+                    // Pin worker thread to a dedicated CPU core (avoiding perf-gate cores 2, 3, 18, 19).
+                    let core_id = [0usize, 1, 4, 5][worker_id % 4];
+                    unsafe {
+                        let mut set: libc::cpu_set_t = std::mem::zeroed();
+                        libc::CPU_ZERO(&mut set);
+                        libc::CPU_SET(core_id, &mut set);
+                        libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
+                    }
+                    let mut lats = Vec::with_capacity(shard.len() * turns_per_vm);
+                    for turn in 1..=turns_per_vm {
+                        for vm in &mut shard {
+                            let rep = vm.serve_request(b"b").expect("worker serve_request");
+                            assert_eq!(rep.response, format!("b:{}", 7 * turn));
+                            assert_eq!(rep.exits, 1);
+                            lats.push(rep.kvm_run_micros);
+                        }
+                    }
+                    // Keep VMs alive until parent samples post-active smaps!
+                    (lats, shard)
+                }));
+            }
+            let mut kept_shards = Vec::with_capacity(num_workers);
+            let mut out = Vec::with_capacity(num_workers);
+            for h in handles {
+                let (lats, shard) = h.join().expect("worker join");
+                out.push(lats);
+                kept_shards.push(shard);
+            }
+            let smaps_active = read_smaps_rollup_kib();
+            let bench_secs = t_bench.elapsed().as_secs_f64();
+            let total_reqs = vm_count * turns_per_vm;
+            let rps = (total_reqs as f64) / bench_secs;
+
+            let (idle_rss_per_vm, idle_pss_per_vm) = match (smaps_before, smaps_idle) {
+                (Some((r0, p0)), Some((r1, p1))) => (
+                    r1.saturating_sub(r0) as f64 / vm_count as f64,
+                    p1.saturating_sub(p0) as f64 / vm_count as f64,
+                ),
+                _ => (0.0, 0.0),
+            };
+            let (active_rss_per_vm, active_pss_per_vm) = match (smaps_before, smaps_active) {
+                (Some((r0, p0)), Some((r2, p2))) => (
+                    r2.saturating_sub(r0) as f64 / vm_count as f64,
+                    p2.saturating_sub(p0) as f64 / vm_count as f64,
+                ),
+                _ => (0.0, 0.0),
+            };
+            eprintln!(
+                "High-Density CoW Pool ({vm_count} live VMs on {num_workers} pinned workers, 0 idle threads/VM):\n  Spawn {vm_count} CoW VMs: {spawn_ms:.2} ms ({:.1} us/VM)\n  Host memory / VM (idle CoW):   RSS={idle_rss_per_vm:.1} KiB, PSS={idle_pss_per_vm:.1} KiB\n  Host memory / VM (post-4-req): RSS={active_rss_per_vm:.1} KiB, PSS={active_pss_per_vm:.1} KiB\n  Aggregate throughput: {total_reqs} reqs in {:.2} ms = {rps:.0} req/s",
+                (spawn_ms * 1000.0) / vm_count as f64,
+                bench_secs * 1000.0,
+            );
+            drop(kept_shards);
+            out
+        });
+
+        for mut l in worker_results {
+            all_latencies_us.append(&mut l);
+        }
+        all_latencies_us.sort_unstable();
+        let p50 = all_latencies_us[all_latencies_us.len() / 2];
+        let p99 = all_latencies_us[(all_latencies_us.len() * 99) / 100];
+        eprintln!("  Request latency across {vm_count} live VMs: p50={p50} us, p99={p99} us");
+        assert!(p50 < 200, "expected p50 request latency < 200 us, got {p50} us");
     }
 }

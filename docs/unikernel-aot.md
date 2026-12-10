@@ -315,3 +315,56 @@ All host builds and checks run through `scripts/agent-cargo.sh` and
   hypercall overhead, timeout preemption, and scale benchmark across **1,000–5,000
   concurrent tenant microVMs** on this 32-thread host (`PSS`/VM, p50/p99 latency,
   aggregate req/s).
+
+---
+
+## 7. 3-Layer Shippable CoW Snapshots (`L0 → L1 → L2`) & Measured Results
+
+Implemented in `crates/unikernel-vmm/src/snapshot.rs`, `crates/unikernel`, and
+`crates/unikernel-host`. Every snapshot layer is a self-contained, SHA-256
+verified, zstd-compressible binary (`OFFSSNP1`) carrying lossless x86-64 KVM
+vCPU state (`REGS`, `SREGS` incl. GDT/IDT/TSS, `XSAVE`, `XCRS`, `MSRS` incl.
+`MSR_GS_BASE` & `MSR_IA32_TSC`, `MP_STATE`, `VCPU_EVENTS`) and sparse 4 KiB
+Slot 3 pages:
+
+```mermaid
+flowchart LR
+    L0["L0 Generic ES2025+ Base (508 KiB zstd)\nSlot 0 runtime.cwasm + fs_runtime_start\nNo Slot 1 tenant yet -> memfd MAP_PRIVATE CoW"]
+    L1["L1 Custom-App Post-$init Delta (246 KiB zstd)\nSparse Slot 3 pages dirtied since L0\nKeyed by slot0_sha256 + slot1_sha256 + parent_sha256"]
+    L2["L2 Cooperative / Preemptive Suspend Delta (120 KiB zstd)\nCaptured at HC_YIELD_ASYNC or mid-loop via\nkvm_run.immediate_exit=1 + SIGUSR1"]
+    Fork["Forked Clones (Fresh VmFd/VcpuFd)\nBumped ControlPage.resume_generation +\nfresh rng_seed -> distinct Math.random()"]
+
+    L0 -->|"Any new ES2025+ unit.cwasm\n(0 per-app snapshot build)"| L1
+    L1 -->|"Mid-computation suspend"| L2
+    L2 -->|"Deserialize & fork"| Fork
+```
+
+- **Idempotent `fs_runtime_start` (`src/units.rs`):** Guarded with
+  `global.get $fs_intrinsic_registry_ready; if return end` so `--link runtime`
+  tenant units waking from `L0` skip `$install_globals` and runtime prelude
+  initialization in 1 instruction.
+- **Zero-`VMEXIT` Fork Entropy (`ControlPage::resume_generation`):** On every
+  snapshot restore or fork, the host writes fresh `rng_seed` + `wall_clock_ns`
+  and bumps `resume_generation` in Slot 2; `UnikernelHostState::next_random_f64`
+  and `now_ms`/`now_ns` lazily detect the generation change via 1 volatile read
+  and mix fresh entropy into `xoshiro256**`.
+- **1-`VMEXIT` Multi-Turn Request Loop (`FLAG_REQUEST_LOOP`):** After `L1`
+  checkpoint (`HC_READY_FOR_REQUEST`), each request reads zero-copy ingress
+  bytes from `SLOT2_INGRESS_GPA`, invokes `offscript.http.dispatch` or
+  `JsRequestBridge` (`__es.module_host`) inside a bounded `RootScope`, writes
+  response bytes to `OutputPage`, and yields via `HC_HTTP_RESPONSE` (**1 exit
+  per request**).
+
+### Measured KVM Results (`OFFSCRIPT_AGENT_TEST_OPTIMIZED=1`, Linux `/dev/kvm`)
+
+| Workload / Gate | Latency | Memory / Snapshot Footprint | Exits / Notes |
+| :--- | ---: | ---: | :--- |
+| Native Wasm GC 20-VM burst (shared 2 MiB Slot 0) | **261 µs** `KVM_RUN` p50 (1,014 µs total) | **160 KiB** dirty Slot 3 (40 pg) | 1 exit/VM |
+| Ring-0 IDT hardware traps (`#PF` OOB, `#DE` div0/ovf, `#UD` unreachable/stack) | 1,920 µs | 5 HW traps caught & recovered | **1 exit total (0 trap `VMEXIT`s)** |
+| Real Offscript Native TS (`examples/loop.ts` → `loop: 100`) | 1,160 µs (`call`: 345k cyc) | **588 KiB** dirty Slot 3 (147 pg) | 1 exit, 11 demand `#PF`s |
+| Real Offscript ES2025+ JS whole-module (cold, no snapshot) | 4,100 µs | 2,088 KiB dirty Slot 3 (522 pg) | 1 exit, 219 demand `#PF`s |
+| Split `--link runtime` cold (shared 14 MiB Slot 0 + 27 KiB unit) | 4,419–4,928 µs | 2,752–2,972 KiB dirty Slot 3 | 1 exit; lazy `RegExp` skips 61 pg when unused |
+| **`L0` Generic ES2025+ Base Snapshot** (booting 2 distinct tenant apps) | **1,724–2,051 µs** `KVM_RUN` | `L0`: **508 KiB zstd** (674 pg); tenant dirty: **608–788 KiB** (**3.8–4.5× reduction**) | 1 exit, 0 per-app snapshot build |
+| **`L1` Layered Custom-App Delta (`L0 + L1`, 500-entry `Map` `$init`)** | **46–52 µs** post-reset req p50; **11 µs** delta reset (36 pg) | `L1` delta: **246 KiB zstd** (370 pg); req2: **120 KiB** dirty | **1 exit/request** (`HC_HTTP_RESPONSE`) |
+| **`L2` Preemptive Mid-Loop Suspend (`SIGUSR1` + `immediate_exit`) + Fork** | Exact checksum across 2 fresh-`VmFd` forks | `L2` delta: **120 KiB zstd** (210 pg) | Distinct `Math.random()` via `resume_generation` |
+| **High-Density CoW Pool (300 live warm VMs on 4 pinned workers)** | **53 µs** p50 / 1,450 µs p99; **10,238 req/s** | **48.0 KiB PSS/VM** idle CoW; **222.0 KiB PSS/VM** post-4-req | **0 OS threads** for idle VMs |
