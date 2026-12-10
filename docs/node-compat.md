@@ -7,6 +7,86 @@ TypeScript server packages (Hono, Express, Koa, Fastify, Drizzle ORM, Kysely,
 Anthropic, Supabase, Resend, AWS SDK v3, tRPC, GraphQL, `jose`, `nodemailer`,
 etc.) to run inside sandboxed Wasmtime realms.
 
+See also: [Web Platform APIs](web-platform.md) (the `fetch`, Streams, Web
+Crypto and `URL` globals this layer builds on), [security](security.md) (capability lockdown and
+resource controls) and [benchmarks](benchmarks.md).
+
+## Quickstart
+
+A small CLI that uses `node:fs`, `node:path`, `process.argv` and an in-process
+`node:http` server answering a Web `Request` through `Server#handleFetch`:
+
+```js
+// cli.mjs
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import http from "node:http";
+import { createHash } from "node:crypto";
+
+const [name = "world"] = process.argv.slice(2);
+const file = join(process.cwd(), "greeting.txt");
+writeFileSync(file, `hello ${name}\n`);
+const body = readFileSync(file, "utf8");
+console.log(body.trim(), createHash("sha256").update(body).digest("hex").slice(0, 12));
+
+// No socket: the server's 'request' listeners answer a Web Request.
+const server = http.createServer((req, res) => {
+  res.setHeader("content-type", "text/plain");
+  res.end(`${req.method} ${req.url} for ${process.env.USER ?? "anonymous"}`);
+});
+const response = await server.handleFetch(new Request("http://local/status"));
+console.log(response.status, await response.text());
+```
+
+```sh
+# The CLI grants the process's environment and working directory.
+offscript run --node-compat cli.mjs -- Ada
+
+# Or ship it as one native executable; its arguments become process.argv.
+offscript compile --standalone --node-compat cli.mjs -o ./cli
+./cli Ada
+```
+
+A Rust embedder decides what the same program may see. This host grants two
+environment variables and an in-memory file system; every other capability
+keeps its deny-by-default hook:
+
+```rust
+use offscript::embedding::{self, FsError, Host, RealmId, State};
+use std::collections::HashMap;
+
+struct App {
+    state: State,
+    files: HashMap<String, Vec<u8>>,
+}
+
+impl Host for App {
+    fn offscript(&self) -> &State { &self.state }
+    fn offscript_mut(&mut self) -> &mut State { &mut self.state }
+    fn runtime_charge(&mut self, _bytes: usize) -> wasmtime::Result<()> { Ok(()) }
+
+    fn env_vars(&self) -> Vec<(String, String)> {
+        vec![("USER".into(), "ada".into()), ("NODE_ENV".into(), "production".into())]
+    }
+    fn cwd(&self) -> Option<String> { Some("/app".into()) }
+    fn argv(&self) -> Vec<String> { vec!["Ada".into()] }
+
+    // Paths arrive canonicalized: absolute, POSIX, no NUL bytes or `..`.
+    fn fs_read_file(&mut self, _realm: RealmId, path: &str) -> Result<Vec<u8>, FsError> {
+        self.files.get(path).cloned().ok_or_else(|| FsError::enoent(path))
+    }
+    fn fs_write_file(&mut self, _realm: RealmId, path: &str, data: &[u8], append: bool) -> Result<(), FsError> {
+        let file = self.files.entry(path.to_owned()).or_default();
+        if !append { file.clear(); }
+        file.extend_from_slice(data);
+        Ok(())
+    }
+}
+```
+
+Compile the program with `JavascriptOptions { node_compat: true, ..Default::default() }`
+and link it with `embedding::link` on a `wasmtime::Linker<App>`.
+
 ## Design Principles
 
 1. **Opt-in with zero default overhead.** Disabled by default
@@ -79,7 +159,7 @@ modules (both `node:<name>` and bare `<name>`, including strongly typed
 
 Verified with **0 diagnostics** under `tsrs` both standalone with `src/script.d.ts`
 and alongside `src/http/host.d.ts`. Automatically loaded (together with standard
-Web Platform globals when not on `--target http`) by `offscript run` /
+[Web Platform globals](web-platform.md) when not compiling with `--runtime http`) by `offscript run` /
 `offscript compile` when `--mode js --node-compat` is passed for `.ts` scripts
 and multi-file `.ts` module graphs (`modules::bundle_native_with_options` /
 `modules::bundle_file_with_options`).
@@ -147,13 +227,26 @@ and `WebSocket` (Node 22+ fallback when no host `WebSocket` is defined).
 All hooks are defaulted on `offscript::embedding::Host` and re-exported under
 `offscript::embedding::*`.
 
-### Environment, CWD, and Stdio
+### Environment, CWD, Arguments, and Stdio
 
 ```rust
 fn env_vars(&self) -> Vec<(String, String)> { Vec::new() }
 fn cwd(&self) -> Option<String> { None }
+fn argv(&self) -> Vec<String> { Vec::new() }
 fn write_stdio(&mut self, _realm: RealmId, _fd: u32, _bytes: &[u8]) -> bool { false }
 ```
+
+- `env_vars` backs `process.env` (a lazy proxy; empty by default).
+- `cwd` backs `process.cwd()`; `None` lets the guest use `/`.
+- `argv` supplies the script arguments that follow `process.argv[0]` and
+  `process.argv[1]` (empty by default). The CLI forwards everything after `--`
+  (`offscript run --node-compat app.mjs -- arg1 arg2`), and a standalone
+  executable forwards its own arguments
+  (`offscript compile --standalone --node-compat app.mjs -o app && ./app arg1 arg2`).
+- `write_stdio` receives `process.stdout` / `process.stderr` bytes (fd 1 / 2);
+  returning `false` falls back to the runtime's console output.
+
+`offscript run` grants the process's environment and working directory.
 
 ### Virtual TCP & TLS (`node:net` / `node:tls`)
 
@@ -329,15 +422,20 @@ future timers remain.
     per-observer queues.
   - `mod_module.js`: `createRequire` `.json` cache capped at 1,024 entries per
     require instance and gated through sandboxed `Host::fs_read_file`.
+- See [`security.md`](security.md) for the overall host surface, capability
+  lockdown and DoS/resource controls.
 - **Sandboxed defaults:** `child_process.*` throws `EACCES`, `worker_threads.Worker`
   throws `ERR_NOT_IMPLEMENTED`, `net`/`tls`/`dns`/`fs` deny by default unless
   explicitly backed by the embedder's `Host` implementation.
 
 ## Performance & Verification
 
-### Default Path (`node_compat: false`) — Official `scripts/perf-gate.py` vs `origin/main` (54/54 `ok`)
+### Default Path (`node_compat: false`)
 
-| Metric | `origin/main` (`a74fb3b43`) | `feat/node-compat` | Delta |
+Measured with `scripts/perf-gate.py` (54/54 `ok`) when the layer landed, against
+the `main` revision it was based on:
+
+| Metric | Base (`a74fb3b43`) | With the layer | Delta |
 | --- | ---: | ---: | ---: |
 | `minimal.wasm_bytes` | 1,092,254 B | 1,092,305 B | +51 B (+0.005%) |
 | `minimal.compile_instructions` | 3,558,741,868 | 3,556,065,895 | -0.1% |
