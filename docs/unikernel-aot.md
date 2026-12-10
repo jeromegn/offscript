@@ -97,16 +97,31 @@ flowchart TD
     degrades into one `PIO` `vmexit` per byte.
   - Deterministic VM exit via `isa-debug-exit` (QEMU test harness), `i8042` /
     ACPI reset, or `hlt` + shutdown notification on Firecracker/Cloud Hypervisor.
-- **Multi-tenant I/O (`virtio-vsock` first, `virtio-net` second):**
-  - At 2,000+ microVMs/host, per-VM Linux TAP devices, NAT rules, and in-guest
-    TCP/IP stacks waste megabytes of host slab and guest RAM.
-  - **`virtio-vsock`** is supported natively by QEMU `microvm`, Firecracker,
-    Cloud Hypervisor, and `libkrun`. It needs **zero guest TCP/IP stack** and
-    can DMA framed HTTP requests directly into Offscript's existing
-    `fs_http_in` / `fs_http_out` linear-memory buffers (`src/http/guest.rs`).
-  - Abstracting queues over a small `VirtioTransport` trait (`MmioTransport`
-    first, `PciTransport` later) keeps `virtio-net`, `virtio-blk`, and
-    `virtio-pmem` cleanly pluggable.
+- **Tiered Multi-Tenant Host↔Guest I/O (One Guest ABI, Zero-Copy Fast Path):**
+  - Inside Wasm, compiled HTTP/RPC guests always read `fs_http_in` and write
+    `fs_http_out` in linear memory (`src/http/guest.rs`). A thin Ring-0
+    `GuestIoChannel` trait backs that boundary with three tiers:
+    1. **Portable baseline — `virtio-vsock` (`VirtioMmio` / `VirtioPci`):**
+       Zero guest TCP/IP stack and zero host TAP/NAT per VM; works out-of-the-box
+       on stock QEMU `microvm` (`vhost-vsock-device`), Firecracker, Cloud
+       Hypervisor, and `libkrun` (~10–25 µs RTT, 2 copies).
+    2. **Zero-QEMU-hop — `vhost-user` / `ivshmem-doorbell` (`memory-backend-memfd,share=on`):**
+       QEMU passes the guest physical RAM `memfd` + KVM `ioeventfd`/`irqfd`
+       directly over `SCM_RIGHTS` to our own Rust host router (`vhost-user-vsock-device`
+       on `virtio-bus` or `ivshmem-doorbell` with `pcie=on`). QEMU leaves the
+       data path completely; the host router reads/writes lock-free SPSC rings in
+       shared guest memory directly (~0.3–2 µs RTT, adaptive polling before
+       `hlt`/`irqfd`, 0 intermediate socket buffers).
+    3. **Max-density endgame — Synchronous `VMEXIT` Call Gate (Embedded `kvm-ioctls` / `libkrun`):**
+       For 2,000–5,000+ VMs/host without QEMU's ~15 MiB userspace process
+       overhead, a host worker thread writes directly into host-mapped
+       `fs_http_in` (mapped Read-Only in guest EPT to prevent double-fetch
+       TOCTOU), runs `ioctl(KVM_RUN)`, and catches a single `PIO`/`vmcall`
+       yield when `fs_http_out` is ready (~0.4–0.7 µs RTT, 0 thread switches,
+       `< 300 KiB` host VMM overhead per VM).
+  - Abstracting VirtIO queues over `VirtioTransport` (`MmioTransport` +
+    `PciTransport`) also keeps `virtio-net`, `virtio-blk`, and `virtio-pmem`
+    pluggable when full standalone devices are needed.
 
 ---
 
@@ -298,10 +313,11 @@ All host-side builds and checks run through `scripts/agent-cargo.sh` and
 `scripts/agents.py check --path .` so shared host build limits, Test262, and
 `scripts/perf-gate.py` remain unaffected.
 
-### Phase 0 — Wasmtime Fork `#![no_std]` Gate
-- **Work:** Add `#[cfg(feature = "std")]` guards around the 6 `std::` sites in
-  the pinned `jeromegn/wasmtime` fork (`crates/environ/src/lib.rs`,
-  `mark_compact.rs`, `free_list.rs`).
+### Phase 0 — Wasmtime Fork `#![no_std]` Gate (Local Path Override)
+- **Work:** Clone `jeromegn/wasmtime` (`e9253ca`) locally, override the
+  `wasmtime`/`cranelift*` `[patch.crates-io]` entries via local `path = "..."`,
+  and add `#[cfg(feature = "std")]` guards around the 6 `std::` sites
+  (`crates/environ/src/lib.rs`, `mark_compact.rs`, `free_list.rs`).
 - **Validation:** `cargo check --target x86_64-unknown-none --no-default-features --features runtime,gc,gc-copying,custom-virtual-memory,custom-native-signals`
   passes cleanly with zero warnings.
 
@@ -345,17 +361,21 @@ All host-side builds and checks run through `scripts/agent-cargo.sh` and
   `qemu -M microvm -enable-kvm` within **±3% of native Linux `offscript`** CPU
   time at **< 2 MiB** committed guest physical pages.
 
-### Phase 4 — Zero-Copy `virtio-vsock` HTTP/RPC + APIC Timers + Page Reclaim
+### Phase 4 — `GuestIoChannel` (Shared-Memory Ring / `vhost-user` + `virtio-vsock`) + APIC Timers + Page Reclaim
 - **Work:**
-  - Implement `VirtioTransport` (`VirtioMmio`) + `virtio-vsock` driver DMA-ing
-    request/response frames directly into `fs_http_in` / `fs_http_out`
-    (`src/http/guest.rs`).
+  - Define `GuestIoChannel` driving `fs_http_in` / `fs_http_out`
+    (`src/http/guest.rs`), with both:
+    - **Portable `virtio-vsock`** (`VirtioMmio`) for stock Firecracker / Cloud
+      Hypervisor / QEMU `microvm`, and
+    - **Zero-copy shared-memory SPSC ring** (`memory-backend-memfd,share=on` +
+      `vhost-user` / `ivshmem-doorbell` on QEMU, or synchronous `PIO`/`vmcall`
+      on an embedded `kvm-ioctls` / `libkrun` runner).
   - Wire Local APIC `TSC-Deadline` interrupts to JS `setTimeout` and Wasmtime
     `increment_epoch()` request timeouts (`--timeout-ms`).
   - Add `virtio-balloon` free-page reporting to `embedding::trim_memory`.
 - **Validation:** End-to-end `serve(req => new Response(...))` unikernel
-  throughput, p99 latency, timeout preemption test, and post-GC host RSS drop
-  verification.
+  throughput and sub-2 µs round-trip latency on the shared-memory channel,
+  timeout preemption test, and post-GC host RSS drop verification.
 
 ### Phase 5 — Multi-VMM Portability & 1,000-VM Density Harness
 - **Work:**
