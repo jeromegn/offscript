@@ -1,0 +1,2664 @@
+//! Top-level Offscript KVM microVM CLI & live multi-tenant HTTP daemon
+//! (`offscript vm prewarm|snapshot|run|serve`).
+//!
+//! Co-designed around `crates/unikernel` (1.36 MiB Ring-0 Wasmtime 50 AoT ELF
+//! in Slot 0) and `crates/unikernel-vmm` (`L0 -> L1 -> L2` shippable CoW
+//! snapshots, 1 `VMEXIT`/request serving, and ~11 µs stateless delta reset).
+
+use anyhow::{Context, Result, bail, ensure};
+use kvm_ioctls::Kvm;
+use offscript_unikernel_abi::{CALL_OFFSCRIPT_RUN, STATUS_OK};
+use offscript_unikernel_vmm::snapshot::{
+    MaterializedSnapshot, SnapshotLayer, WarmVm, sha256_bytes,
+};
+use offscript_unikernel_vmm::{RunRequest, UnikernelImage, run_cwasm_once};
+use oxc_allocator::Allocator;
+use oxc_ast::ast::{ExportDefaultDeclarationKind, Expression, Statement};
+use oxc_parser::Parser;
+use oxc_span::{GetSpan, SourceType};
+use rand::Rng as _;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+const DEFAULT_SLOT3_SIZE: usize = 16 << 20;
+const DEFAULT_GC_HEAP_BYTES: u64 = 2 << 20;
+const NATIVE_SLOT3_SIZE: usize = 4 << 20;
+const NATIVE_GC_HEAP_BYTES: u64 = 512 << 10;
+
+const CACHE_FORMAT_VERSION: u32 = 1;
+const UKSNAP_MAGIC: [u8; 8] = *b"OFFSUKS1";
+const UKSNAP_VERSION: u32 = 1;
+
+/// Precompile Wasm to `.cwasm` matching the bare-metal `#![no_std]` Ring-0
+/// `offscript-unikernel` `Engine` (explicitly disabling `wasm_threads`, which
+/// Cargo feature unification enables in the host `offscript` binary).
+fn precompile_for_unikernel(wasm: &[u8], gc_heap_initial_bytes: u64) -> Result<Vec<u8>> {
+    let mut config = wasmtime::Config::new();
+    config
+        .target("x86_64-unknown-none")
+        .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    config
+        .wasm_threads(false)
+        .wasm_gc(true)
+        .wasm_function_references(true)
+        .wasm_exceptions(true)
+        .collector(wasmtime::Collector::Generational)
+        .gc_heap_initial_size(gc_heap_initial_bytes)
+        .offscript_host_entries_for_exports_only(true)
+        .gc_heap_reservation(4 << 30)
+        .gc_heap_guard_size(2 << 30)
+        .gc_heap_reservation_for_growth(2 << 20)
+        .memory_init_cow(false)
+        .memory_reservation(4 << 30)
+        .memory_guard_size(2 << 30)
+        .memory_reservation_for_growth(2 << 20)
+        .signals_based_traps(true);
+
+    unsafe {
+        // Hardware NPT/EPT already isolates each tenant VM; strip Cranelift's
+        // single-process Spectre `cmov` bounds-check dependency chains.
+        config.cranelift_flag_set("enable_heap_access_spectre_mitigation", "false");
+        config.cranelift_flag_set("enable_table_access_spectre_mitigation", "false");
+        for flag in [
+            "has_sse3",
+            "has_ssse3",
+            "has_sse41",
+            "has_sse42",
+            "has_popcnt",
+            "has_cmpxchg16b",
+            "has_avx",
+            "has_avx2",
+            "has_fma",
+            "has_bmi1",
+            "has_bmi2",
+            "has_lzcnt",
+        ] {
+            config.cranelift_flag_enable(flag);
+        }
+    }
+
+    let engine = wasmtime::Engine::new(&config).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    engine
+        .precompile_module(wasm)
+        .map_err(|e| anyhow::anyhow!("{e:#}"))
+}
+
+const VM_HELP: &str = "\
+Offscript MicroVM — Bare-Metal Ring-0 Wasmtime AoT KVM Runner
+
+Usage:
+  offscript vm prewarm [--cache-dir DIR] [--unikernel-elf PATH] [--force]
+  offscript vm snapshot <entry.js|entry.ts> -o <app.uksnap> [--mode js] [--http]
+                        [--cache-dir DIR] [--unikernel-elf PATH]
+  offscript vm run <entry.js|entry.ts|app.uksnap> [--mode native|js] [--native]
+                   [--vm-stats] [--request PAYLOAD]
+                   [--cache-dir DIR] [--unikernel-elf PATH]
+  offscript vm serve <server.js|server.ts|app.uksnap> [--listen IP:PORT]
+                     [--workers N] [--stateless-reset] [--mode js]
+                     [--cache-dir DIR] [--unikernel-elf PATH]
+
+Commands:
+  prewarm   Compile and cache Slot 0 runtime.cwasm + regex_engine.cwasm and the
+            L0 generic ES2025+ base snapshot (es2025-base.snap) under
+            $OFFSCRIPT_CACHE_DIR/unikernel (or ~/.cache/offscript/unikernel).
+  snapshot  Compile an ES2025+ script/server as a --link runtime unit, run top-level
+            $init on L0 to HC_READY_FOR_REQUEST, and write a shippable .uksnap bundle.
+  run       Execute strict Native .ts, ES2025+ .js/.ts on cached L0 CoW, or a
+            prebuilt .uksnap (L0 + L1 layered restore) inside a KVM microVM.
+  serve     Run a multi-worker HTTP/1.1 server backed by core-pinned KVM microVMs
+            (1 VMEXIT/request; requires building with --features unikernel-vm,http).
+";
+
+/// JS HTTP bridge prelude injected before HTTP handler modules so `serve(...)`
+/// works directly on the shared `Variant::Script` `L0` runtime (which already
+/// carries `Request`, `Response`, `Headers`, `URL`, `TextEncoder`/`TextDecoder`).
+const VM_HTTP_PRELUDE: &str = r#"
+var __offscript_vm_handler = null;
+function serve(handler) {
+  if (typeof handler !== "function") {
+    throw new TypeError("serve() expects a request handler function");
+  }
+  __offscript_vm_handler = handler;
+}
+"#;
+
+/// JS HTTP bridge epilogue wiring `__offscript_vm_handler` or `export default`
+/// onto `__es.module_host` for 1-VMEXIT synchronous request turns over Slot 2/3.
+///
+/// Performance notes:
+/// - Never touches `res.body` (avoids eagerly materializing a `ReadableStream`).
+/// - Invokes `res.text()` directly, which resolves synchronously on the
+///   microtask queue for string/buffer/JSON responses and drains in one `__fsDrain()`.
+/// - Body bytes follow a single `\n` delimiter without JSON re-escaping.
+const VM_HTTP_EPILOGUE: &str = r#"
+if (!__offscript_vm_handler && typeof __offscript_vm_default !== "undefined") {
+  if (typeof __offscript_vm_default === "function") {
+    __offscript_vm_handler = __offscript_vm_default;
+  } else if (__offscript_vm_default && typeof __offscript_vm_default.fetch === "function") {
+    const __offscript_vm_obj = __offscript_vm_default;
+    __offscript_vm_handler = function(req) { return __offscript_vm_obj.fetch(req); };
+  }
+}
+if (__offscript_vm_handler) {
+  __es.module_host = function(_op, raw) {
+    try {
+      const nl = raw.indexOf("\n");
+      const meta = JSON.parse(nl >= 0 ? raw.slice(0, nl) : raw);
+      const bodyStr = nl >= 0 ? raw.slice(nl + 1) : "";
+      const method = meta.m || "GET";
+      const hdrIn = meta.h;
+      let req;
+      if (method === "GET" && (!hdrIn || hdrIn.length === 0) && bodyStr.length === 0) {
+        req = new Request(meta.u);
+      } else {
+        const init = { method: method };
+        if (hdrIn && hdrIn.length > 0) init.headers = hdrIn;
+        if (bodyStr.length > 0 && method !== "GET" && method !== "HEAD") {
+          init.body = bodyStr;
+        }
+        req = new Request(meta.u, init);
+      }
+      let res = __offscript_vm_handler(req);
+      if (res && typeof res.then === "function") {
+        let val, err, settled = false;
+        res.then(
+          function(v) { val = v; settled = true; },
+          function(e) { err = e; settled = true; }
+        );
+        __fsDrain();
+        if (!settled) {
+          return "500\t[[\"content-type\",\"text/plain;charset=UTF-8\"]]\nasync response did not settle synchronously";
+        }
+        if (err !== undefined) throw err;
+        res = val;
+      }
+      if (!(res instanceof Response)) {
+        const text = res === undefined || res === null ? "" : String(res);
+        return "200\t[[\"content-type\",\"text/plain;charset=UTF-8\"]]\n" + text;
+      }
+      const status = res.status;
+      const hdrs = [];
+      res.headers.forEach(function(v, k) { hdrs.push([k, v]); });
+      let outBody = "";
+      if (status !== 204 && status !== 304) {
+        let berr;
+        res.text().then(
+          function(t) { outBody = t; },
+          function(e) { berr = e; }
+        );
+        __fsDrain();
+        if (berr !== undefined) throw berr;
+      }
+      return status + "\t" + JSON.stringify(hdrs) + "\n" + outBody;
+    } catch (e) {
+      const msg = (e && e.stack) ? String(e.stack) : String(e);
+      return "500\t[[\"content-type\",\"text/plain;charset=UTF-8\"]]\n" + msg;
+    }
+  };
+}
+"#;
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HandlerKind {
+    Script,
+    Http,
+    Raw,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunMode {
+    Native,
+    Js,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CacheManifest {
+    pub format_version: u32,
+    pub runtime_id: String,
+    pub elf_sha256: String,
+    pub runtime_cwasm_sha256: String,
+    pub regex_cwasm_sha256: String,
+    pub slot0_sha256: String,
+    pub l0_sha256: String,
+    pub slot3_size_bytes: usize,
+    pub gc_heap_initial_bytes: u64,
+    pub l0_pages: usize,
+    pub runtime_wasm_bytes: usize,
+    pub runtime_cwasm_bytes: usize,
+    pub regex_cwasm_bytes: usize,
+    pub l0_snap_bytes: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PrewarmOptions {
+    pub cache_dir: Option<PathBuf>,
+    pub unikernel_elf: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PrewarmReport {
+    pub cache_dir: PathBuf,
+    pub elf_path: PathBuf,
+    pub runtime_id: String,
+    pub elf_bytes: usize,
+    pub runtime_wasm_bytes: usize,
+    pub runtime_cwasm_bytes: usize,
+    pub regex_cwasm_bytes: usize,
+    pub l0_snap_bytes: usize,
+    pub l0_pages: usize,
+    pub build_runtime_ms: f64,
+    pub precompile_ms: f64,
+    pub capture_l0_ms: f64,
+    pub total_ms: f64,
+    pub reused_cache: bool,
+}
+
+pub struct LoadedL0Cache {
+    pub cache_dir: PathBuf,
+    pub manifest: CacheManifest,
+    pub kernel: Arc<UnikernelImage>,
+    pub l0_layer: SnapshotLayer,
+    pub l0_sha256: [u8; 32],
+    pub l0_template: Arc<MaterializedSnapshot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UksnapMetadata {
+    pub format_version: u32,
+    pub entry_name: String,
+    pub handler_kind: HandlerKind,
+    pub request_loop: bool,
+    pub runtime_id: String,
+    pub slot0_sha256: String,
+    pub slot1_sha256: String,
+    pub l0_sha256: String,
+    pub slot3_size_bytes: usize,
+    pub gc_heap_initial_bytes: u64,
+    pub l1_pages: usize,
+    pub init_console: String,
+}
+
+pub struct UksnapBundle {
+    pub meta: UksnapMetadata,
+    pub unit_cwasm: Vec<u8>,
+    pub l1_layer: SnapshotLayer,
+}
+
+#[derive(Debug, Clone)]
+pub struct SnapshotOptions {
+    pub input: PathBuf,
+    pub output: PathBuf,
+    pub mode_js: bool,
+    pub force_http: bool,
+    pub cache_dir: Option<PathBuf>,
+    pub unikernel_elf: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SnapshotReport {
+    pub output: PathBuf,
+    pub bundle_bytes: usize,
+    pub unit_cwasm_bytes: usize,
+    pub l1_snap_bytes: usize,
+    pub l1_pages: usize,
+    pub handler_kind: HandlerKind,
+    pub compile_ms: f64,
+    pub precompile_ms: f64,
+    pub checkpoint_ms: f64,
+    pub total_ms: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct VmRunOptions {
+    pub input: PathBuf,
+    pub mode: Option<RunMode>,
+    pub vm_stats: bool,
+    pub request: Option<String>,
+    pub cache_dir: Option<PathBuf>,
+    pub unikernel_elf: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+pub struct VmRunResult {
+    pub stdout: String,
+    pub kind: &'static str,
+    pub setup_us: u64,
+    pub kvm_run_us: u64,
+    pub dirty_kib: usize,
+    pub demand_pfs: u32,
+    pub exits: u32,
+    pub trap_count: u32,
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(s, "{b:02x}");
+    }
+    s
+}
+
+fn fresh_rng_seed() -> [u64; 4] {
+    let mut rng = rand::thread_rng();
+    let mut seed: [u64; 4] = rng.r#gen();
+    if seed == [0; 4] {
+        seed[0] = 0x243f_6a88_85a3_08d3;
+    }
+    seed
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("artifact");
+    let tmp_path = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+    let write_res = (|| -> Result<()> {
+        let mut f = fs::File::create(&tmp_path)
+            .with_context(|| format!("creating temp file {}", tmp_path.display()))?;
+        f.write_all(bytes)
+            .with_context(|| format!("writing {}", tmp_path.display()))?;
+        f.flush()
+            .with_context(|| format!("flushing {}", tmp_path.display()))?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e)
+            .with_context(|| format!("renaming {} -> {}", tmp_path.display(), path.display()));
+    }
+    Ok(())
+}
+
+/// Resolve the default unikernel artifact cache directory:
+/// `$OFFSCRIPT_CACHE_DIR/unikernel`, `$XDG_CACHE_HOME/offscript/unikernel`,
+/// or `~/.cache/offscript/unikernel`.
+pub fn resolve_cache_dir(explicit: Option<&Path>) -> Result<PathBuf> {
+    if let Some(dir) = explicit {
+        return Ok(dir.to_path_buf());
+    }
+    if let Some(dir) = std::env::var_os("OFFSCRIPT_CACHE_DIR").filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(dir).join("unikernel"));
+    }
+    if let Some(dir) = std::env::var_os("XDG_CACHE_HOME").filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(dir).join("offscript").join("unikernel"));
+    }
+    let home = std::env::var_os("HOME").context("HOME is not set; pass --cache-dir")?;
+    Ok(PathBuf::from(home).join(".cache/offscript/unikernel"))
+}
+
+/// Locate the built Ring-0 `offscript-unikernel` ELF binary.
+pub fn find_unikernel_elf(
+    explicit: Option<&Path>,
+    cache_dir: Option<&Path>,
+) -> Result<PathBuf> {
+    if let Some(path) = explicit {
+        ensure!(
+            path.is_file(),
+            "unikernel ELF not found at {}",
+            path.display()
+        );
+        return Ok(path.to_path_buf());
+    }
+    if let Some(env_path) = std::env::var_os("OFFSCRIPT_UNIKERNEL_ELF").filter(|p| !p.is_empty()) {
+        let p = PathBuf::from(env_path);
+        ensure!(
+            p.is_file(),
+            "$OFFSCRIPT_UNIKERNEL_ELF points to missing file {}",
+            p.display()
+        );
+        return Ok(p);
+    }
+
+    let mut candidates = Vec::new();
+    // 1. Sibling of current executable (e.g. target/<profile>/offscript -> target/x86_64-unknown-none/{release,test262}/offscript-unikernel)
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            candidates.push(exe_dir.join("offscript-unikernel"));
+            if let Some(target_dir) = exe_dir.parent() {
+                candidates.push(target_dir.join("x86_64-unknown-none/release/offscript-unikernel"));
+                candidates.push(target_dir.join("x86_64-unknown-none/test262/offscript-unikernel"));
+            }
+            if let Some(repo_dir) = exe_dir.parent().and_then(|p| p.parent()) {
+                candidates.push(repo_dir.join("target/x86_64-unknown-none/release/offscript-unikernel"));
+                candidates.push(repo_dir.join("target/x86_64-unknown-none/test262/offscript-unikernel"));
+            }
+        }
+    }
+    // 2. Relative to current working directory
+    candidates.push(PathBuf::from(
+        "target/x86_64-unknown-none/release/offscript-unikernel",
+    ));
+    candidates.push(PathBuf::from(
+        "target/x86_64-unknown-none/test262/offscript-unikernel",
+    ));
+    // 3. Cached copy in cache_dir
+    if let Some(dir) = cache_dir {
+        candidates.push(dir.join("offscript-unikernel"));
+    }
+    // 4. Build-time manifest directory (handy for unit tests invoked from another cwd)
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    candidates.push(manifest_dir.join("target/x86_64-unknown-none/release/offscript-unikernel"));
+    candidates.push(manifest_dir.join("target/x86_64-unknown-none/test262/offscript-unikernel"));
+
+    for candidate in &candidates {
+        if candidate.is_file() {
+            return Ok(candidate.clone());
+        }
+    }
+    bail!(
+        "could not locate offscript-unikernel ELF; pass --unikernel-elf PATH, set \
+         OFFSCRIPT_UNIKERNEL_ELF, or build crates/unikernel for x86_64-unknown-none"
+    )
+}
+
+/// Run a closure on a 16 MiB stack thread (required by `units::runtime` / `Runtime::build`).
+fn on_large_stack<T: Send>(f: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("offscript-vm-compile".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn_scoped(scope, f)?
+            .join()
+            .unwrap_or_else(|p| std::panic::resume_unwind(p))
+    })
+}
+
+fn current_script_runtime_id() -> Result<String> {
+    on_large_stack(|| {
+        let rt = crate::units::runtime_metadata(
+            crate::units::Variant::Script,
+            crate::JavascriptOptions::default(),
+        )?;
+        Ok(rt.manifest.id.clone())
+    })
+}
+
+fn build_script_runtime_wasm() -> Result<(String, Vec<u8>)> {
+    on_large_stack(|| {
+        let rt = crate::units::runtime(
+            crate::units::Variant::Script,
+            crate::JavascriptOptions::default(),
+        )?;
+        Ok((rt.manifest.id.clone(), rt.wasm.clone()))
+    })
+}
+
+fn read_cache_manifest(cache_dir: &Path) -> Option<CacheManifest> {
+    let bytes = fs::read(cache_dir.join("manifest.json")).ok()?;
+    let manifest: CacheManifest = serde_json::from_slice(&bytes).ok()?;
+    if manifest.format_version != CACHE_FORMAT_VERSION {
+        return None;
+    }
+    Some(manifest)
+}
+
+fn cache_artifacts_exist(cache_dir: &Path) -> bool {
+    cache_dir.join("manifest.json").is_file()
+        && cache_dir.join("offscript-unikernel").is_file()
+        && cache_dir.join("runtime.cwasm").is_file()
+        && cache_dir.join("regex_engine.cwasm").is_file()
+        && cache_dir.join("es2025-base.snap").is_file()
+}
+
+/// Prewarm Slot 0 (`runtime.cwasm` + `regex_engine.cwasm`) and the `L0` generic
+/// ES2025+ base snapshot (`es2025-base.snap`) atomically into the cache directory.
+pub fn prewarm(opts: &PrewarmOptions, force: bool) -> Result<PrewarmReport> {
+    let t_total = Instant::now();
+    let cache_dir = resolve_cache_dir(opts.cache_dir.as_deref())?;
+    let elf_path = find_unikernel_elf(opts.unikernel_elf.as_deref(), Some(&cache_dir))?;
+    let elf_bytes = fs::read(&elf_path)
+        .with_context(|| format!("reading unikernel ELF {}", elf_path.display()))?;
+    let elf_sha = hex_encode(&sha256_bytes(&elf_bytes));
+
+    if !force && cache_artifacts_exist(&cache_dir) {
+        if let Some(manifest) = read_cache_manifest(&cache_dir) {
+            let rt_id = current_script_runtime_id()?;
+            if manifest.elf_sha256 == elf_sha && manifest.runtime_id == rt_id {
+                return Ok(PrewarmReport {
+                    cache_dir,
+                    elf_path,
+                    runtime_id: manifest.runtime_id,
+                    elf_bytes: elf_bytes.len(),
+                    runtime_wasm_bytes: manifest.runtime_wasm_bytes,
+                    runtime_cwasm_bytes: manifest.runtime_cwasm_bytes,
+                    regex_cwasm_bytes: manifest.regex_cwasm_bytes,
+                    l0_snap_bytes: manifest.l0_snap_bytes,
+                    l0_pages: manifest.l0_pages,
+                    build_runtime_ms: 0.0,
+                    precompile_ms: 0.0,
+                    capture_l0_ms: 0.0,
+                    total_ms: t_total.elapsed().as_secs_f64() * 1000.0,
+                    reused_cache: true,
+                });
+            }
+        }
+    }
+
+    let t_rt = Instant::now();
+    let (runtime_id, runtime_wasm) = build_script_runtime_wasm()?;
+    let build_runtime_ms = t_rt.elapsed().as_secs_f64() * 1000.0;
+
+    let t_pre = Instant::now();
+    let regex_wasm = crate::regex_engine::REGEX.module();
+    let (runtime_cwasm, regex_cwasm) = std::thread::scope(|s| -> Result<(Vec<u8>, Vec<u8>)> {
+        let rt_handle = s.spawn(|| {
+            precompile_for_unikernel(&runtime_wasm, DEFAULT_GC_HEAP_BYTES)
+                .context("precompiling runtime.cwasm for unikernel")
+        });
+        let regex_cwasm = precompile_for_unikernel(regex_wasm, DEFAULT_GC_HEAP_BYTES)
+            .context("precompiling regex_engine.cwasm for unikernel")?;
+        let runtime_cwasm = rt_handle
+            .join()
+            .unwrap_or_else(|p| std::panic::resume_unwind(p))?;
+        Ok((runtime_cwasm, regex_cwasm))
+    })?;
+    let precompile_ms = t_pre.elapsed().as_secs_f64() * 1000.0;
+
+    let t_l0 = Instant::now();
+    let kernel = UnikernelImage::load_elf_with_slot0_blobs(
+        &elf_bytes,
+        Some(&runtime_cwasm),
+        [Some(&regex_cwasm), None, None],
+    )
+    .context("packing Slot 0 unikernel + runtime.cwasm + regex_engine.cwasm")?;
+    let slot0_sha = hex_encode(&sha256_bytes(kernel.slot0.as_slice()));
+
+    let kvm = Kvm::new().context("opening /dev/kvm for L0 snapshot capture")?;
+    let l0_layer = WarmVm::capture_l0_base(
+        &kvm,
+        &kernel,
+        DEFAULT_SLOT3_SIZE,
+        DEFAULT_GC_HEAP_BYTES,
+    )
+    .context("capturing L0 generic ES2025+ base snapshot")?;
+    let l0_bytes_zstd = l0_layer
+        .to_bytes(true)
+        .context("compressing L0 snapshot with zstd")?;
+    let l0_sha = hex_encode(&sha256_bytes(&l0_bytes_zstd));
+    let capture_l0_ms = t_l0.elapsed().as_secs_f64() * 1000.0;
+
+    // Atomically publish artifacts; write manifest.json last as commit marker.
+    fs::create_dir_all(&cache_dir)
+        .with_context(|| format!("creating cache dir {}", cache_dir.display()))?;
+    write_atomic(&cache_dir.join("offscript-unikernel"), &elf_bytes)?;
+    write_atomic(&cache_dir.join("runtime.cwasm"), &runtime_cwasm)?;
+    write_atomic(&cache_dir.join("regex_engine.cwasm"), &regex_cwasm)?;
+    write_atomic(&cache_dir.join("es2025-base.snap"), &l0_bytes_zstd)?;
+
+    let manifest = CacheManifest {
+        format_version: CACHE_FORMAT_VERSION,
+        runtime_id: runtime_id.clone(),
+        elf_sha256: elf_sha,
+        runtime_cwasm_sha256: hex_encode(&sha256_bytes(&runtime_cwasm)),
+        regex_cwasm_sha256: hex_encode(&sha256_bytes(&regex_cwasm)),
+        slot0_sha256: slot0_sha,
+        l0_sha256: l0_sha,
+        slot3_size_bytes: DEFAULT_SLOT3_SIZE,
+        gc_heap_initial_bytes: DEFAULT_GC_HEAP_BYTES,
+        l0_pages: l0_layer.pages.len(),
+        runtime_wasm_bytes: runtime_wasm.len(),
+        runtime_cwasm_bytes: runtime_cwasm.len(),
+        regex_cwasm_bytes: regex_cwasm.len(),
+        l0_snap_bytes: l0_bytes_zstd.len(),
+    };
+    let manifest_json = serde_json::to_vec_pretty(&manifest)?;
+    write_atomic(&cache_dir.join("manifest.json"), &manifest_json)?;
+
+    Ok(PrewarmReport {
+        cache_dir,
+        elf_path,
+        runtime_id,
+        elf_bytes: elf_bytes.len(),
+        runtime_wasm_bytes: runtime_wasm.len(),
+        runtime_cwasm_bytes: runtime_cwasm.len(),
+        regex_cwasm_bytes: regex_cwasm.len(),
+        l0_snap_bytes: l0_bytes_zstd.len(),
+        l0_pages: l0_layer.pages.len(),
+        build_runtime_ms,
+        precompile_ms,
+        capture_l0_ms,
+        total_ms: t_total.elapsed().as_secs_f64() * 1000.0,
+        reused_cache: false,
+    })
+}
+
+/// Load the cached `L0` runtime + `memfd` CoW template, auto-prewarming if missing or stale.
+pub fn load_or_prewarm(
+    opts: &PrewarmOptions,
+    require_runtime_id: Option<&str>,
+) -> Result<LoadedL0Cache> {
+    let cache_dir = resolve_cache_dir(opts.cache_dir.as_deref())?;
+    let need_prewarm = if !cache_artifacts_exist(&cache_dir) {
+        true
+    } else if let Some(manifest) = read_cache_manifest(&cache_dir) {
+        if let Some(req_rt) = require_runtime_id {
+            manifest.runtime_id != req_rt
+        } else {
+            false
+        }
+    } else {
+        true
+    };
+
+    if need_prewarm {
+        let rep = prewarm(opts, false)?;
+        if !rep.reused_cache {
+            eprintln!(
+                "Prewarmed L0 cache in {} ({:.1} ms; runtime.cwasm={} KiB, L0={} KiB zstd)",
+                rep.cache_dir.display(),
+                rep.total_ms,
+                rep.runtime_cwasm_bytes / 1024,
+                rep.l0_snap_bytes / 1024,
+            );
+        }
+    }
+
+    let manifest = read_cache_manifest(&cache_dir)
+        .with_context(|| format!("reading cache manifest in {}", cache_dir.display()))?;
+    let elf_bytes = fs::read(cache_dir.join("offscript-unikernel"))
+        .context("reading cached offscript-unikernel")?;
+    let runtime_cwasm =
+        fs::read(cache_dir.join("runtime.cwasm")).context("reading cached runtime.cwasm")?;
+    let regex_cwasm = fs::read(cache_dir.join("regex_engine.cwasm"))
+        .context("reading cached regex_engine.cwasm")?;
+    let l0_bytes = fs::read(cache_dir.join("es2025-base.snap"))
+        .context("reading cached es2025-base.snap")?;
+
+    let l0_sha256 = sha256_bytes(&l0_bytes);
+    let l0_layer = SnapshotLayer::from_bytes(&l0_bytes).context("decoding cached L0 snapshot")?;
+    let kernel = UnikernelImage::load_elf_with_slot0_blobs(
+        &elf_bytes,
+        Some(&runtime_cwasm),
+        [Some(&regex_cwasm), None, None],
+    )
+    .context("loading cached Slot 0 image")?;
+    let l0_template = MaterializedSnapshot::from_layers(&l0_layer, &[])
+        .context("materializing L0 memfd CoW template")?;
+
+    Ok(LoadedL0Cache {
+        cache_dir,
+        manifest,
+        kernel: Arc::new(kernel),
+        l0_layer,
+        l0_sha256,
+        l0_template: Arc::new(l0_template),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Shippable `.uksnap` Bundle Encoding / Decoding
+// ---------------------------------------------------------------------------
+
+impl UksnapBundle {
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let meta_bytes = serde_json::to_vec(&self.meta).context("serializing .uksnap metadata")?;
+        let l1_bytes = self
+            .l1_layer
+            .to_bytes(true)
+            .context("serializing zstd L1 layer")?;
+        let meta_len = u32::try_from(meta_bytes.len()).context(".uksnap metadata too large")?;
+        let unit_len = self.unit_cwasm.len() as u64;
+        let l1_len = l1_bytes.len() as u64;
+
+        let total = 8 + 4 + 4 + 8 + 8 + meta_bytes.len() + self.unit_cwasm.len() + l1_bytes.len() + 32;
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(&UKSNAP_MAGIC);
+        out.extend_from_slice(&UKSNAP_VERSION.to_le_bytes());
+        out.extend_from_slice(&meta_len.to_le_bytes());
+        out.extend_from_slice(&unit_len.to_le_bytes());
+        out.extend_from_slice(&l1_len.to_le_bytes());
+        out.extend_from_slice(&meta_bytes);
+        out.extend_from_slice(&self.unit_cwasm);
+        out.extend_from_slice(&l1_bytes);
+        let digest: [u8; 32] = Sha256::digest(&out).into();
+        out.extend_from_slice(&digest);
+        Ok(out)
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        const HEADER_LEN: usize = 8 + 4 + 4 + 8 + 8;
+        ensure!(
+            bytes.len() >= HEADER_LEN + 32,
+            ".uksnap bundle is truncated ({} bytes)",
+            bytes.len()
+        );
+        let (body, trailing_hash) = bytes.split_at(bytes.len() - 32);
+        let actual_hash: [u8; 32] = Sha256::digest(body).into();
+        ensure!(
+            actual_hash.as_slice() == trailing_hash,
+            ".uksnap SHA-256 verification failed (corrupted bundle)"
+        );
+
+        ensure!(&body[0..8] == UKSNAP_MAGIC.as_slice(), "bad .uksnap magic");
+        let version = u32::from_le_bytes(body[8..12].try_into().unwrap());
+        ensure!(
+            version == UKSNAP_VERSION,
+            "unsupported .uksnap version {version}"
+        );
+        let meta_len = u32::from_le_bytes(body[12..16].try_into().unwrap()) as usize;
+        let unit_len = u64::from_le_bytes(body[16..24].try_into().unwrap()) as usize;
+        let l1_len = u64::from_le_bytes(body[24..32].try_into().unwrap()) as usize;
+
+        let expected = HEADER_LEN
+            .checked_add(meta_len)
+            .and_then(|n| n.checked_add(unit_len))
+            .and_then(|n| n.checked_add(l1_len))
+            .context(".uksnap section length overflow")?;
+        ensure!(
+            body.len() == expected,
+            ".uksnap length mismatch: header declares {expected} bytes, got {}",
+            body.len()
+        );
+
+        let mut off = HEADER_LEN;
+        let meta: UksnapMetadata = serde_json::from_slice(&body[off..off + meta_len])
+            .context("parsing .uksnap metadata JSON")?;
+        off += meta_len;
+        let unit_cwasm = body[off..off + unit_len].to_vec();
+        off += unit_len;
+        let l1_layer = SnapshotLayer::from_bytes(&body[off..off + l1_len])
+            .context("decoding .uksnap L1 snapshot layer")?;
+
+        Ok(Self {
+            meta,
+            unit_cwasm,
+            l1_layer,
+        })
+    }
+
+    pub fn write_to_file(&self, path: &Path) -> Result<usize> {
+        let bytes = self.to_bytes()?;
+        write_atomic(path, &bytes)?;
+        Ok(bytes.len())
+    }
+
+    pub fn read_from_file(path: &Path) -> Result<Self> {
+        let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        Self::from_bytes(&bytes)
+            .with_context(|| format!("decoding .uksnap bundle {}", path.display()))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Source Inspection, `export default` Rewrite & `--link runtime` Compilation
+// ---------------------------------------------------------------------------
+
+struct PreparedUnitSource {
+    js_source: String,
+    hints: crate::TypeHints,
+    handler_kind: HandlerKind,
+}
+
+fn is_ts_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ts"))
+}
+
+fn is_uksnap_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("uksnap"))
+}
+
+/// Inspect JS source with `oxc_parser` to:
+/// 1. Detect top-level `export default ...` and rewrite it into `var __offscript_vm_default = ...`
+/// 2. Detect free top-level `serve(...)` calls (when no local `function serve` exists)
+/// 3. Detect direct `__es.module_host = ...` assignments
+fn analyze_and_prepare_http_source(
+    js: &str,
+    force_http: bool,
+) -> (String, HandlerKind) {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, js, SourceType::mjs()).parse();
+
+    let mut export_default_rewrite: Option<(usize, usize)> = None;
+    let mut defines_local_serve = false;
+    let mut calls_serve = false;
+    let mut assigns_module_host = false;
+
+    for stmt in &parsed.program.body {
+        match stmt {
+            Statement::ExportDefaultDeclaration(decl) => {
+                let decl_start = decl.span.start as usize;
+                let inner_start = match &decl.declaration {
+                    ExportDefaultDeclarationKind::FunctionDeclaration(f) => f.span.start as usize,
+                    ExportDefaultDeclarationKind::ClassDeclaration(c) => c.span.start as usize,
+                    other => other.span().start as usize,
+                };
+                if decl_start < inner_start && inner_start <= js.len() {
+                    export_default_rewrite = Some((decl_start, inner_start));
+                }
+            }
+            Statement::FunctionDeclaration(f) => {
+                if f.id.as_ref().is_some_and(|id| id.name == "serve") {
+                    defines_local_serve = true;
+                }
+            }
+            Statement::ExpressionStatement(expr_stmt) => match &expr_stmt.expression {
+                Expression::CallExpression(call) => {
+                    if let Expression::Identifier(id) = &call.callee {
+                        if id.name == "serve" {
+                            calls_serve = true;
+                        }
+                    }
+                }
+                Expression::AssignmentExpression(assign) => {
+                    let span = assign.left.span();
+                    if let Some(lhs) = js.get(span.start as usize..span.end as usize) {
+                        if lhs.contains("__es.module_host") {
+                            assigns_module_host = true;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    if !assigns_module_host && js.contains("__es.module_host") {
+        assigns_module_host = true;
+    }
+
+    let wants_http_shim =
+        export_default_rewrite.is_some() || (calls_serve && !defines_local_serve) || force_http;
+
+    if !wants_http_shim {
+        let kind = if assigns_module_host {
+            HandlerKind::Raw
+        } else {
+            HandlerKind::Script
+        };
+        return (js.to_owned(), kind);
+    }
+
+    // Rewrite `export default <expr>` -> `var __offscript_vm_default = <expr>`.
+    let body_js = if let Some((start, end)) = export_default_rewrite {
+        let mut out = String::with_capacity(js.len() + 32);
+        out.push_str(&js[..start]);
+        out.push_str("var __offscript_vm_default = ");
+        out.push_str(&js[end..]);
+        out
+    } else {
+        js.to_owned()
+    };
+
+    // If the user explicitly wrote a raw `__es.module_host` handler without
+    // `serve(...)` or `export default`, keep `HandlerKind::Raw` even under `vm serve`.
+    if assigns_module_host && export_default_rewrite.is_none() && !calls_serve {
+        return (body_js, HandlerKind::Raw);
+    }
+
+    let mut wrapped =
+        String::with_capacity(VM_HTTP_PRELUDE.len() + body_js.len() + VM_HTTP_EPILOGUE.len() + 4);
+    wrapped.push_str(VM_HTTP_PRELUDE);
+    wrapped.push('\n');
+    wrapped.push_str(&body_js);
+    wrapped.push('\n');
+    wrapped.push_str(VM_HTTP_EPILOGUE);
+    (wrapped, HandlerKind::Http)
+}
+
+fn load_and_prepare_js_source(
+    path: &Path,
+    mode_js: bool,
+    force_http: bool,
+) -> Result<PreparedUnitSource> {
+    let raw = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let is_ts = is_ts_path(path);
+    if is_ts && !mode_js {
+        bail!(
+            "TypeScript input {} requires --mode js for ES2025+ VM snapshots/serving",
+            path.display()
+        );
+    }
+
+    let (js, hints) = if is_ts {
+        // Check TypeScript with HTTP globals (`serve`, `Request`, `Response`, `Headers`)
+        // available so both plain TS scripts and HTTP TS servers type-check cleanly.
+        crate::checked_javascript_with_node_compat_and_hints(&raw, true, false)
+            .with_context(|| format!("type-checking {}", path.display()))?
+    } else {
+        (raw, crate::TypeHints::default())
+    };
+
+    let (js_source, handler_kind) = analyze_and_prepare_http_source(&js, force_http);
+    Ok(PreparedUnitSource {
+        js_source,
+        hints,
+        handler_kind,
+    })
+}
+
+fn compile_unit_to_cwasm(
+    js_source: &str,
+    hints: &crate::TypeHints,
+) -> Result<(Vec<u8>, f64, f64)> {
+    crate::set_wat_text(false);
+    let t_compile = Instant::now();
+    let artifact = crate::units::compile_script_with_hints(
+        js_source,
+        crate::JavascriptOptions::default(),
+        hints,
+    )
+    .context("compiling --link runtime script unit")?;
+    let compile_ms = t_compile.elapsed().as_secs_f64() * 1000.0;
+
+    let t_pre = Instant::now();
+    let unit_cwasm = precompile_for_unikernel(&artifact.wasm, DEFAULT_GC_HEAP_BYTES)
+        .context("precompiling unit.cwasm for unikernel")?;
+    let precompile_ms = t_pre.elapsed().as_secs_f64() * 1000.0;
+    Ok((unit_cwasm, compile_ms, precompile_ms))
+}
+
+fn default_offscript_run_request() -> RunRequest<'static> {
+    RunRequest {
+        export_name: "wasi:cli/run@0.2.1#run",
+        call_kind: CALL_OFFSCRIPT_RUN,
+        gc_heap_initial_bytes: DEFAULT_GC_HEAP_BYTES,
+        slot3_size_bytes: DEFAULT_SLOT3_SIZE,
+        ..Default::default()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Deliverable 2: `offscript vm snapshot`
+// ---------------------------------------------------------------------------
+
+pub fn create_snapshot(opts: &SnapshotOptions) -> Result<SnapshotReport> {
+    let t_total = Instant::now();
+    let prewarm_opts = PrewarmOptions {
+        cache_dir: opts.cache_dir.clone(),
+        unikernel_elf: opts.unikernel_elf.clone(),
+    };
+    let rt_id = current_script_runtime_id()?;
+    let cache = load_or_prewarm(&prewarm_opts, Some(&rt_id))?;
+
+    let prepared = load_and_prepare_js_source(&opts.input, opts.mode_js, opts.force_http)?;
+    let (unit_cwasm, compile_ms, precompile_ms) =
+        compile_unit_to_cwasm(&prepared.js_source, &prepared.hints)?;
+
+    let t_ckpt = Instant::now();
+    let kvm = Kvm::new().context("opening /dev/kvm for L1 snapshot capture")?;
+    let mut vm = WarmVm::restore_from_layers(
+        &kvm,
+        &cache.kernel,
+        &cache.l0_template,
+        &[],
+        Some(&unit_cwasm),
+        fresh_rng_seed(),
+        1,
+    )
+    .context("booting L0 VM for L1 checkpoint")?;
+
+    let enable_request_loop = prepared.handler_kind != HandlerKind::Script;
+    let req = default_offscript_run_request();
+    let (l1_layer, init_console) = vm
+        .run_to_l1_checkpoint(&req, cache.l0_sha256, enable_request_loop)
+        .context("running $init to HC_READY_FOR_REQUEST (L1 checkpoint)")?;
+    drop(vm);
+    let checkpoint_ms = t_ckpt.elapsed().as_secs_f64() * 1000.0;
+
+    let l1_pages = l1_layer.pages.len();
+    let l1_snap_bytes = l1_layer.to_bytes(true)?.len();
+    let entry_name = opts
+        .input
+        .file_name()
+        .map_or_else(|| opts.input.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
+
+    let bundle = UksnapBundle {
+        meta: UksnapMetadata {
+            format_version: UKSNAP_VERSION,
+            entry_name,
+            handler_kind: prepared.handler_kind,
+            request_loop: enable_request_loop,
+            runtime_id: cache.manifest.runtime_id.clone(),
+            slot0_sha256: cache.manifest.slot0_sha256.clone(),
+            slot1_sha256: hex_encode(&sha256_bytes(&unit_cwasm)),
+            l0_sha256: cache.manifest.l0_sha256.clone(),
+            slot3_size_bytes: cache.manifest.slot3_size_bytes,
+            gc_heap_initial_bytes: cache.manifest.gc_heap_initial_bytes,
+            l1_pages,
+            init_console,
+        },
+        unit_cwasm,
+        l1_layer,
+    };
+
+    let bundle_bytes = bundle.write_to_file(&opts.output)?;
+    Ok(SnapshotReport {
+        output: opts.output.clone(),
+        bundle_bytes,
+        unit_cwasm_bytes: bundle.unit_cwasm.len(),
+        l1_snap_bytes,
+        l1_pages,
+        handler_kind: prepared.handler_kind,
+        compile_ms,
+        precompile_ms,
+        checkpoint_ms,
+        total_ms: t_total.elapsed().as_secs_f64() * 1000.0,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Deliverable 3: `offscript vm run`
+// ---------------------------------------------------------------------------
+
+pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
+    let prewarm_opts = PrewarmOptions {
+        cache_dir: opts.cache_dir.clone(),
+        unikernel_elf: opts.unikernel_elf.clone(),
+    };
+
+    // Case 1: Prebuilt `.uksnap` bundle (layered `L0 + L1` CoW restore).
+    if is_uksnap_path(&opts.input) {
+        let bundle = UksnapBundle::read_from_file(&opts.input)?;
+        let cache = load_or_prewarm(&prewarm_opts, None)?;
+        ensure!(
+            cache.manifest.slot0_sha256 == bundle.meta.slot0_sha256,
+            ".uksnap was built against a different L0 Slot 0 ({} != {}); run `offscript vm prewarm` or rebuild the snapshot",
+            &bundle.meta.slot0_sha256[..16],
+            &cache.manifest.slot0_sha256[..16],
+        );
+
+        let kvm = Kvm::new().context("opening /dev/kvm")?;
+        let t_setup = Instant::now();
+        let mut vm = WarmVm::restore_from_layers(
+            &kvm,
+            &cache.kernel,
+            &cache.l0_template,
+            &[&bundle.l1_layer],
+            Some(&bundle.unit_cwasm),
+            fresh_rng_seed(),
+            1,
+        )
+        .context("restoring [L0 + L1] VM from .uksnap")?;
+        let setup_us = t_setup.elapsed().as_micros() as u64;
+
+        if let Some(ref payload) = opts.request {
+            ensure!(
+                bundle.meta.request_loop,
+                "--request requires a .uksnap captured with a request handler"
+            );
+            let rep = vm.serve_request(payload.as_bytes())?;
+            let _ = vm.shutdown();
+            return Ok(VmRunResult {
+                stdout: rep.response,
+                kind: "uksnap-request",
+                setup_us,
+                kvm_run_us: rep.kvm_run_micros,
+                dirty_kib: rep.dirty_slot3_pages * 4,
+                demand_pfs: 0,
+                exits: rep.exits,
+                trap_count: 0,
+            });
+        }
+
+        if bundle.meta.request_loop {
+            let t_run = Instant::now();
+            vm.shutdown().context("cleanly shutting down L1 request-loop VM")?;
+            let kvm_run_us = t_run.elapsed().as_micros() as u64;
+            return Ok(VmRunResult {
+                stdout: bundle.meta.init_console,
+                kind: "uksnap-l1",
+                setup_us,
+                kvm_run_us,
+                dirty_kib: 0,
+                demand_pfs: 0,
+                exits: 1,
+                trap_count: 0,
+            });
+        }
+
+        let report = vm
+            .resume_to_completion()
+            .context("resuming .uksnap VM to completion")?;
+        ensure!(
+            report.status == STATUS_OK,
+            "guest exited with status {}: {}",
+            report.status,
+            report.console
+        );
+        let mut stdout = bundle.meta.init_console;
+        stdout.push_str(&report.console);
+        return Ok(VmRunResult {
+            stdout,
+            kind: "uksnap-l1",
+            setup_us,
+            kvm_run_us: report.kvm_run_micros,
+            dirty_kib: report.dirty_slot3_pages * 4,
+            demand_pfs: report.demand_commits,
+            exits: report.exits,
+            trap_count: report.trap_count,
+        });
+    }
+
+    let is_ts = is_ts_path(&opts.input);
+    let mode = opts.mode.unwrap_or(if is_ts {
+        RunMode::Native
+    } else {
+        RunMode::Js
+    });
+    ensure!(
+        is_ts || mode == RunMode::Js,
+        "--native / --mode native requires TypeScript (.ts) input"
+    );
+
+    // Case 2: Strict Native `.ts` -> `compile_native` -> `.cwasm` -> `run_cwasm_once`.
+    if mode == RunMode::Native {
+        crate::set_wat_text(false);
+        let source = fs::read_to_string(&opts.input)
+            .with_context(|| format!("reading {}", opts.input.display()))?;
+        let artifact = crate::compile_native(&source).context(
+            "native TypeScript compilation (pass --mode js for the ES2025+ JS backend)",
+        )?;
+        let cwasm = precompile_for_unikernel(&artifact.wasm, NATIVE_GC_HEAP_BYTES)
+            .context("precompiling native TS .cwasm")?;
+
+        let cache_dir = resolve_cache_dir(opts.cache_dir.as_deref()).ok();
+        let elf_path = find_unikernel_elf(opts.unikernel_elf.as_deref(), cache_dir.as_deref())?;
+        let elf_bytes = fs::read(&elf_path)
+            .with_context(|| format!("reading unikernel ELF {}", elf_path.display()))?;
+        let kernel = UnikernelImage::load_elf(&elf_bytes)?;
+        let kvm = Kvm::new().context("opening /dev/kvm")?;
+
+        let req = RunRequest {
+            export_name: "wasi:cli/run@0.2.1#run",
+            call_kind: CALL_OFFSCRIPT_RUN,
+            gc_heap_initial_bytes: NATIVE_GC_HEAP_BYTES,
+            slot3_size_bytes: NATIVE_SLOT3_SIZE,
+            ..Default::default()
+        };
+        let report = run_cwasm_once(&kvm, &kernel, &cwasm, &req)
+            .context("running native TS microVM")?;
+        ensure!(
+            report.status == STATUS_OK,
+            "guest exited with status {}: {}",
+            report.status,
+            report.console
+        );
+        return Ok(VmRunResult {
+            stdout: report.console,
+            kind: "native-ts",
+            setup_us: report.vm_setup_micros,
+            kvm_run_us: report.kvm_run_micros,
+            dirty_kib: report.dirty_slot3_pages * 4,
+            demand_pfs: report.demand_commits,
+            exits: report.exits,
+            trap_count: report.trap_count,
+        });
+    }
+
+    // Case 3: ES2025+ `.js` or `.ts --mode js` booted directly on cached `L0` CoW (0 per-app snapshot).
+    let rt_id = current_script_runtime_id()?;
+    let cache = load_or_prewarm(&prewarm_opts, Some(&rt_id))?;
+
+    let source = fs::read_to_string(&opts.input)
+        .with_context(|| format!("reading {}", opts.input.display()))?;
+    let (js, hints) = if is_ts {
+        crate::checked_javascript_with_hints(&source, false)
+            .with_context(|| format!("type-checking {}", opts.input.display()))?
+    } else {
+        (source, crate::TypeHints::default())
+    };
+    let (unit_cwasm, _, _) = compile_unit_to_cwasm(&js, &hints)?;
+
+    let kvm = Kvm::new().context("opening /dev/kvm")?;
+    let t_setup = Instant::now();
+    let mut vm = WarmVm::restore_from_layers(
+        &kvm,
+        &cache.kernel,
+        &cache.l0_template,
+        &[],
+        Some(&unit_cwasm),
+        fresh_rng_seed(),
+        1,
+    )
+    .context("restoring L0 VM for ES2025+ script")?;
+    let setup_us = t_setup.elapsed().as_micros() as u64;
+
+    let req = default_offscript_run_request();
+    let report = vm
+        .run_to_completion(&req)
+        .context("executing ES2025+ script on L0 microVM")?;
+    ensure!(
+        report.status == STATUS_OK,
+        "guest exited with status {}: {}",
+        report.status,
+        report.console
+    );
+
+    Ok(VmRunResult {
+        stdout: report.console,
+        kind: "l0-es2025",
+        setup_us,
+        kvm_run_us: report.kvm_run_micros,
+        dirty_kib: report.dirty_slot3_pages * 4,
+        demand_pfs: report.demand_commits,
+        exits: report.exits,
+        trap_count: report.trap_count,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Deliverable 4: Live Multi-Tenant HTTP MicroVM Daemon (`offscript vm serve`)
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "http")]
+pub mod serve {
+    use super::*;
+    use offscript_unikernel_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
+    use bytes::Bytes;
+    use http_body_util::{BodyExt, Full};
+    use hyper::body::Incoming;
+    use hyper::header::{HeaderName, HeaderValue};
+    use hyper::service::service_fn;
+    use hyper::{Request, Response, StatusCode};
+    use hyper_util::rt::TokioIo;
+    use std::convert::Infallible;
+    use std::net::SocketAddr;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::mpsc::{self, SyncSender};
+    use std::thread::JoinHandle as ThreadHandle;
+    use tokio::net::TcpListener;
+    use tokio::sync::{Notify, oneshot};
+    use tokio::task::JoinHandle;
+
+    /// Cap HTTP request bodies comfortably below Slot 2's 2 MiB - 4 KiB ingress window.
+    const MAX_HTTP_BODY_BYTES: usize = 1536 * 1024;
+    const DEFAULT_WORKER_QUEUE: usize = 512;
+
+    #[derive(Debug, Clone)]
+    pub struct VmServeOptions {
+        pub input: PathBuf,
+        pub listen: SocketAddr,
+        pub workers: usize,
+        pub stateless_reset: bool,
+        pub mode_js: bool,
+        pub cache_dir: Option<PathBuf>,
+        pub unikernel_elf: Option<PathBuf>,
+        pub queue_capacity: usize,
+    }
+
+    impl Default for VmServeOptions {
+        fn default() -> Self {
+            Self {
+                input: PathBuf::new(),
+                listen: ([127, 0, 0, 1], 8000).into(),
+                workers: 1,
+                stateless_reset: false,
+                mode_js: false,
+                cache_dir: None,
+                unikernel_elf: None,
+                queue_capacity: DEFAULT_WORKER_QUEUE,
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Default, Serialize)]
+    pub struct VmServerStats {
+        pub requests: u64,
+        pub errors: u64,
+        pub total_kvm_run_us: u64,
+        pub total_reset_us: u64,
+        pub total_exits: u64,
+        pub resets: u64,
+        pub workers: usize,
+        pub stateless_reset: bool,
+    }
+
+    struct VmCounters {
+        requests: AtomicU64,
+        errors: AtomicU64,
+        total_kvm_run_us: AtomicU64,
+        total_reset_us: AtomicU64,
+        total_exits: AtomicU64,
+        resets: AtomicU64,
+    }
+
+    impl VmCounters {
+        fn new() -> Self {
+            Self {
+                requests: AtomicU64::new(0),
+                errors: AtomicU64::new(0),
+                total_kvm_run_us: AtomicU64::new(0),
+                total_reset_us: AtomicU64::new(0),
+                total_exits: AtomicU64::new(0),
+                resets: AtomicU64::new(0),
+            }
+        }
+
+        fn snapshot(&self, workers: usize, stateless_reset: bool) -> VmServerStats {
+            VmServerStats {
+                requests: self.requests.load(Ordering::Relaxed),
+                errors: self.errors.load(Ordering::Relaxed),
+                total_kvm_run_us: self.total_kvm_run_us.load(Ordering::Relaxed),
+                total_reset_us: self.total_reset_us.load(Ordering::Relaxed),
+                total_exits: self.total_exits.load(Ordering::Relaxed),
+                resets: self.resets.load(Ordering::Relaxed),
+                workers,
+                stateless_reset,
+            }
+        }
+    }
+
+    struct VmReply {
+        response: Result<String>,
+        kvm_run_us: u64,
+        exits: u32,
+        reset_us: u64,
+    }
+
+    enum WorkerCmd {
+        Request {
+            ingress: Vec<u8>,
+            reply: oneshot::Sender<VmReply>,
+        },
+        Shutdown,
+    }
+
+    struct Dispatcher {
+        workers: Vec<SyncSender<WorkerCmd>>,
+        next: AtomicUsize,
+        handler_kind: HandlerKind,
+        counters: Arc<VmCounters>,
+        stateless_reset: bool,
+    }
+
+    /// Return the CPU IDs currently allowed by the process affinity mask (so we
+    /// honor `taskset` / cgroup pinning and stay off reserved benchmark cores).
+    fn allowed_cpus() -> Vec<usize> {
+        let mut cpus = Vec::new();
+        unsafe {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            libc::CPU_ZERO(&mut set);
+            if libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) == 0 {
+                for cpu in 0..libc::CPU_SETSIZE as usize {
+                    if libc::CPU_ISSET(cpu, &set) {
+                        cpus.push(cpu);
+                    }
+                }
+            }
+        }
+        cpus
+    }
+
+    fn pin_current_thread(cpu: usize) {
+        unsafe {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            libc::CPU_ZERO(&mut set);
+            libc::CPU_SET(cpu, &mut set);
+            let _ = libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
+        }
+    }
+
+    fn encode_http_ingress(
+        method: &str,
+        host: &str,
+        path_and_query: &str,
+        headers: &hyper::HeaderMap,
+        body: &[u8],
+    ) -> Result<Vec<u8>> {
+        use serde::ser::{SerializeSeq, Serializer};
+
+        struct HeaderPairs<'a>(&'a hyper::HeaderMap);
+        impl serde::Serialize for HeaderPairs<'_> {
+            fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+                let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+                for (k, v) in self.0.iter() {
+                    if let Ok(val) = v.to_str() {
+                        seq.serialize_element(&(k.as_str(), val))?;
+                    }
+                }
+                seq.end()
+            }
+        }
+
+        let mut out = Vec::with_capacity(96 + host.len() + path_and_query.len() + headers.len() * 32 + body.len());
+        out.extend_from_slice(b"{\"m\":");
+        serde_json::to_writer(&mut out, method)?;
+        out.extend_from_slice(b",\"u\":");
+        // Avoid allocating a separate URL String when host+path contain no quotes/control chars.
+        if !host.bytes().any(|b| b < 0x20 || b == b'"' || b == b'\\')
+            && !path_and_query.bytes().any(|b| b < 0x20 || b == b'"' || b == b'\\')
+        {
+            out.extend_from_slice(b"\"http://");
+            out.extend_from_slice(host.as_bytes());
+            out.extend_from_slice(path_and_query.as_bytes());
+            out.push(b'"');
+        } else {
+            let url = format!("http://{host}{path_and_query}");
+            serde_json::to_writer(&mut out, &url)?;
+        }
+        out.extend_from_slice(b",\"h\":");
+        serde_json::to_writer(&mut out, &HeaderPairs(headers))?;
+        out.extend_from_slice(b"}\n");
+        out.extend_from_slice(body);
+        Ok(out)
+    }
+
+    fn decode_http_response(
+        raw: String,
+        handler_kind: HandlerKind,
+    ) -> Response<Full<Bytes>> {
+        if handler_kind == HandlerKind::Http {
+            if let Some(nl) = raw.find('\n') {
+                let head = &raw[..nl];
+                if let Some((status_str, headers_json)) = head.split_once('\t') {
+                    if let Ok(code) = status_str.parse::<u16>() {
+                        if let Ok(status) = StatusCode::from_u16(code) {
+                            let mut builder = Response::builder().status(status);
+                            if headers_json != "[]" {
+                                if let Ok(hdrs) =
+                                    serde_json::from_str::<Vec<(String, String)>>(headers_json)
+                                {
+                                    for (k, v) in hdrs {
+                                        if let (Ok(name), Ok(val)) = (
+                                            HeaderName::from_bytes(k.as_bytes()),
+                                            HeaderValue::from_str(&v),
+                                        ) {
+                                            builder = builder.header(name, val);
+                                        }
+                                    }
+                                }
+                            }
+                            // Zero-copy slice of the response body out of the owned String buffer.
+                            let body_bytes = Bytes::from(raw).slice(nl + 1..);
+                            if let Ok(resp) = builder.body(Full::new(body_bytes)) {
+                                return resp;
+                            }
+                            return plain_response(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "failed building HTTP response",
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "text/plain; charset=utf-8")
+            .body(Full::new(Bytes::from(raw)))
+            .unwrap()
+    }
+
+    fn plain_response(status: StatusCode, msg: impl Into<Bytes>) -> Response<Full<Bytes>> {
+        Response::builder()
+            .status(status)
+            .header("content-type", "text/plain; charset=utf-8")
+            .body(Full::new(msg.into()))
+            .unwrap()
+    }
+
+    async fn handle_http_request(
+        dispatcher: Arc<Dispatcher>,
+        req: Request<Incoming>,
+    ) -> std::result::Result<Response<Full<Bytes>>, Infallible> {
+        let (parts, mut incoming) = req.into_parts();
+        let method = parts.method.as_str();
+        let path_and_query = parts
+            .uri
+            .path_and_query()
+            .map(|pq| pq.as_str())
+            .unwrap_or("/");
+        let host = parts
+            .headers
+            .get(hyper::header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("127.0.0.1");
+
+        // Skip body buffer allocation completely for empty/GET/HEAD streams.
+        let mut body_bytes = Vec::new();
+        if !hyper::body::Body::is_end_stream(&incoming) {
+            while let Some(frame_res) = incoming.frame().await {
+                match frame_res {
+                    Ok(frame) => {
+                        if let Ok(data) = frame.into_data() {
+                            if body_bytes.len() + data.len() > MAX_HTTP_BODY_BYTES {
+                                return Ok(plain_response(
+                                    StatusCode::PAYLOAD_TOO_LARGE,
+                                    "request body exceeds microVM Slot 2 ingress limit",
+                                ));
+                            }
+                            body_bytes.extend_from_slice(&data);
+                        }
+                    }
+                    Err(e) => {
+                        return Ok(plain_response(
+                            StatusCode::BAD_REQUEST,
+                            format!("error reading request body: {e}"),
+                        ));
+                    }
+                }
+            }
+        }
+
+        let ingress = match dispatcher.handler_kind {
+            HandlerKind::Http => {
+                match encode_http_ingress(method, host, path_and_query, &parts.headers, &body_bytes) {
+                    Ok(buf) => buf,
+                    Err(e) => {
+                        return Ok(plain_response(
+                            StatusCode::BAD_REQUEST,
+                            format!("failed encoding request: {e}"),
+                        ));
+                    }
+                }
+            }
+            HandlerKind::Raw | HandlerKind::Script => {
+                if !body_bytes.is_empty() {
+                    body_bytes
+                } else {
+                    path_and_query.as_bytes().to_vec()
+                }
+            }
+        };
+
+        let max_ingress = (HUGE_PAGE_SIZE - PAGE_SIZE) as usize;
+        if ingress.len() > max_ingress {
+            return Ok(plain_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "encoded request exceeds microVM Slot 2 ingress capacity",
+            ));
+        }
+
+        let worker_idx =
+            dispatcher.next.fetch_add(1, Ordering::Relaxed) % dispatcher.workers.len();
+        let (tx, rx) = oneshot::channel();
+        match dispatcher.workers[worker_idx].try_send(WorkerCmd::Request { ingress, reply: tx }) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(_)) => {
+                dispatcher.counters.errors.fetch_add(1, Ordering::Relaxed);
+                return Ok(plain_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "microVM worker queue full",
+                ));
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                dispatcher.counters.errors.fetch_add(1, Ordering::Relaxed);
+                return Ok(plain_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "microVM worker shut down",
+                ));
+            }
+        }
+
+        match rx.await {
+            Ok(reply) => {
+                dispatcher.counters.requests.fetch_add(1, Ordering::Relaxed);
+                dispatcher
+                    .counters
+                    .total_kvm_run_us
+                    .fetch_add(reply.kvm_run_us, Ordering::Relaxed);
+                dispatcher
+                    .counters
+                    .total_exits
+                    .fetch_add(u64::from(reply.exits), Ordering::Relaxed);
+                if dispatcher.stateless_reset {
+                    dispatcher
+                        .counters
+                        .total_reset_us
+                        .fetch_add(reply.reset_us, Ordering::Relaxed);
+                    dispatcher.counters.resets.fetch_add(1, Ordering::Relaxed);
+                }
+                match reply.response {
+                    Ok(body) => Ok(decode_http_response(body, dispatcher.handler_kind)),
+                    Err(e) => {
+                        dispatcher.counters.errors.fetch_add(1, Ordering::Relaxed);
+                        Ok(plain_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("microVM error: {e:#}"),
+                        ))
+                    }
+                }
+            }
+            Err(_) => {
+                dispatcher.counters.errors.fetch_add(1, Ordering::Relaxed);
+                Ok(plain_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "microVM worker dropped response",
+                ))
+            }
+        }
+    }
+
+    pub struct VmHttpServer {
+        pub address: SocketAddr,
+        pub handler_kind: HandlerKind,
+        pub workers: usize,
+        pub stateless_reset: bool,
+        pub startup_ms: f64,
+        pub l1_pages: usize,
+        stop_flag: Arc<AtomicBool>,
+        stop_notify: Arc<Notify>,
+        accept_task: JoinHandle<()>,
+        worker_senders: Vec<SyncSender<WorkerCmd>>,
+        worker_threads: Vec<ThreadHandle<()>>,
+        counters: Arc<VmCounters>,
+    }
+
+    impl VmHttpServer {
+        pub async fn start(opts: &VmServeOptions) -> Result<Self> {
+            ensure!(opts.workers > 0, "--workers must be positive");
+            let t_start = Instant::now();
+            let prewarm_opts = PrewarmOptions {
+                cache_dir: opts.cache_dir.clone(),
+                unikernel_elf: opts.unikernel_elf.clone(),
+            };
+
+            // Prepare L0 cache + L1 template + unit.cwasm on a blocking thread so
+            // we never stall the Tokio executor or blow its stack during compilation.
+            let input = opts.input.clone();
+            let mode_js = opts.mode_js;
+            let workers = opts.workers;
+            let stateless_reset = opts.stateless_reset;
+            let queue_cap = opts.queue_capacity.max(16);
+
+            let (kernel, l1_template, unit_cwasm, handler_kind, l1_pages) =
+                tokio::task::spawn_blocking(move || -> Result<_> {
+                    if is_uksnap_path(&input) {
+                        let bundle = UksnapBundle::read_from_file(&input)?;
+                        ensure!(
+                            bundle.meta.request_loop,
+                            ".uksnap {} was not captured with a request handler",
+                            input.display()
+                        );
+                        let cache = load_or_prewarm(&prewarm_opts, None)?;
+                        ensure!(
+                            cache.manifest.slot0_sha256 == bundle.meta.slot0_sha256,
+                            ".uksnap Slot 0 SHA-256 mismatch with cached L0; run `offscript vm prewarm` or rebuild snapshot"
+                        );
+                        let l1_pages = bundle.l1_layer.pages.len();
+                        let l1_template = Arc::new(
+                            MaterializedSnapshot::from_layers(&cache.l0_layer, &[&bundle.l1_layer])
+                                .context("materializing [L0 + L1] memfd CoW template")?,
+                        );
+                        return Ok((
+                            cache.kernel,
+                            l1_template,
+                            Arc::new(bundle.unit_cwasm),
+                            bundle.meta.handler_kind,
+                            l1_pages,
+                        ));
+                    }
+
+                    let rt_id = current_script_runtime_id()?;
+                    let cache = load_or_prewarm(&prewarm_opts, Some(&rt_id))?;
+                    let prepared = load_and_prepare_js_source(&input, mode_js, true)?;
+                    let (unit_cwasm, _, _) =
+                        compile_unit_to_cwasm(&prepared.js_source, &prepared.hints)?;
+
+                    let kvm = Kvm::new().context("opening /dev/kvm for L1 server template")?;
+                    let mut builder = WarmVm::restore_from_layers(
+                        &kvm,
+                        &cache.kernel,
+                        &cache.l0_template,
+                        &[],
+                        Some(&unit_cwasm),
+                        fresh_rng_seed(),
+                        1,
+                    )
+                    .context("booting L0 builder VM for server L1 template")?;
+                    let req = default_offscript_run_request();
+                    let (l1_layer, _) = builder
+                        .run_to_l1_checkpoint(&req, cache.l0_sha256, true)
+                        .context("capturing L1 Post-$init server checkpoint")?;
+                    drop(builder);
+
+                    let l1_pages = l1_layer.pages.len();
+                    let l1_template = Arc::new(
+                        MaterializedSnapshot::from_layers(&cache.l0_layer, &[&l1_layer])
+                            .context("materializing server [L0 + L1] memfd CoW template")?,
+                    );
+                    Ok((
+                        cache.kernel,
+                        l1_template,
+                        Arc::new(unit_cwasm),
+                        prepared.handler_kind,
+                        l1_pages,
+                    ))
+                })
+                .await??;
+
+            // Spawn `workers` core-pinned OS threads, each owning a warm CoW KVM microVM.
+            let kvm = Arc::new(Kvm::new().context("opening /dev/kvm for VM worker pool")?);
+            let cpus = allowed_cpus();
+            let mut worker_senders = Vec::with_capacity(workers);
+            let mut worker_threads = Vec::with_capacity(workers);
+            let mut ready_rxs = Vec::with_capacity(workers);
+
+            for worker_id in 0..workers {
+                let (tx, rx) = mpsc::sync_channel::<WorkerCmd>(queue_cap);
+                let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<()>>(1);
+                worker_senders.push(tx);
+                ready_rxs.push(ready_rx);
+
+                let kvm = kvm.clone();
+                let kernel = kernel.clone();
+                let template = l1_template.clone();
+                let unit_cwasm = unit_cwasm.clone();
+                let pin_cpu = cpus.get(worker_id % cpus.len().max(1)).copied();
+
+                let handle = std::thread::Builder::new()
+                    .name(format!("vm-worker-{worker_id}"))
+                    .spawn(move || {
+                        if let Some(cpu) = pin_cpu {
+                            pin_current_thread(cpu);
+                        }
+                        let mut vm = match WarmVm::restore_from_layers(
+                            &kvm,
+                            &kernel,
+                            &template,
+                            &[],
+                            Some(&unit_cwasm),
+                            fresh_rng_seed(),
+                            (worker_id as u64) + 10,
+                        ) {
+                            Ok(vm) => {
+                                let _ = ready_tx.send(Ok(()));
+                                vm
+                            }
+                            Err(e) => {
+                                let _ = ready_tx.send(Err(e));
+                                return;
+                            }
+                        };
+
+                        while let Ok(cmd) = rx.recv() {
+                            match cmd {
+                                WorkerCmd::Request { ingress, reply } => {
+                                    let serve_res = vm.serve_request(&ingress);
+                                    let (response, kvm_run_us, exits) = match serve_res {
+                                        Ok(rep) => (Ok(rep.response), rep.kvm_run_micros, rep.exits),
+                                        Err(e) => {
+                                            // If the guest crashed, immediately reset to clean L1
+                                            // template so the worker stays healthy for future requests!
+                                            let _ = vm.reset_to_template(&template, fresh_rng_seed());
+                                            (Err(e), 0, 1)
+                                        }
+                                    };
+                                    let reset_us = if stateless_reset {
+                                        let t_rst = Instant::now();
+                                        let _ = vm.reset_to_template(&template, fresh_rng_seed());
+                                        t_rst.elapsed().as_micros() as u64
+                                    } else {
+                                        0
+                                    };
+                                    let _ = reply.send(VmReply {
+                                        response,
+                                        kvm_run_us,
+                                        exits,
+                                        reset_us,
+                                    });
+                                }
+                                WorkerCmd::Shutdown => {
+                                    let _ = vm.shutdown();
+                                    break;
+                                }
+                            }
+                        }
+                    })
+                    .with_context(|| format!("spawning vm-worker-{worker_id}"))?;
+                worker_threads.push(handle);
+            }
+
+            for (i, rx) in ready_rxs.into_iter().enumerate() {
+                rx.recv()
+                    .with_context(|| format!("vm-worker-{i} exited before ready"))?
+                    .with_context(|| format!("initializing vm-worker-{i}"))?;
+            }
+
+            let listener = TcpListener::bind(opts.listen)
+                .await
+                .with_context(|| format!("binding HTTP listener on {}", opts.listen))?;
+            let address = listener.local_addr()?;
+
+            let counters = Arc::new(VmCounters::new());
+            let dispatcher = Arc::new(Dispatcher {
+                workers: worker_senders.clone(),
+                next: AtomicUsize::new(0),
+                handler_kind,
+                counters: counters.clone(),
+                stateless_reset,
+            });
+
+            let stop_flag = Arc::new(AtomicBool::new(false));
+            let stop_notify = Arc::new(Notify::new());
+            let accept_stop_flag = stop_flag.clone();
+            let accept_stop_notify = stop_notify.clone();
+
+            let accept_task = tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = accept_stop_notify.notified() => break,
+                        res = listener.accept() => {
+                            let (stream, _) = match res {
+                                Ok(pair) => pair,
+                                Err(_) => {
+                                    if accept_stop_flag.load(Ordering::Relaxed) {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                            };
+                            let _ = stream.set_nodelay(true);
+                            let io = TokioIo::new(stream);
+                            let disp = dispatcher.clone();
+                            tokio::spawn(async move {
+                                let svc = service_fn(move |req| {
+                                    handle_http_request(disp.clone(), req)
+                                });
+                                let _ = hyper::server::conn::http1::Builder::new()
+                                    .keep_alive(true)
+                                    .serve_connection(io, svc)
+                                    .await;
+                            });
+                        }
+                    }
+                }
+            });
+
+            Ok(Self {
+                address,
+                handler_kind,
+                workers,
+                stateless_reset,
+                startup_ms: t_start.elapsed().as_secs_f64() * 1000.0,
+                l1_pages,
+                stop_flag,
+                stop_notify,
+                accept_task,
+                worker_senders,
+                worker_threads,
+                counters,
+            })
+        }
+
+        pub fn stats(&self) -> VmServerStats {
+            self.counters.snapshot(self.workers, self.stateless_reset)
+        }
+
+        pub async fn shutdown(self) -> Result<VmServerStats> {
+            self.stop_flag.store(true, Ordering::Relaxed);
+            self.stop_notify.notify_waiters();
+            let _ = self.accept_task.await;
+            for tx in &self.worker_senders {
+                let _ = tx.send(WorkerCmd::Shutdown);
+            }
+            drop(self.worker_senders);
+            let threads = self.worker_threads;
+            tokio::task::spawn_blocking(move || {
+                for t in threads {
+                    let _ = t.join();
+                }
+            })
+            .await?;
+            Ok(self.counters.snapshot(self.workers, self.stateless_reset))
+        }
+    }
+
+    pub fn run_serve_cli(opts: VmServeOptions) -> Result<()> {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_stack_size(crate::GUEST_THREAD_STACK_BYTES)
+            .enable_all()
+            .build()?
+            .block_on(async move {
+                let server = VmHttpServer::start(&opts).await?;
+                eprintln!(
+                    "Listening on http://{} ({} pinned KVM microVM worker(s), mode={:?}, stateless_reset={}, L1={} pages, startup={:.1} ms)",
+                    server.address,
+                    server.workers,
+                    server.handler_kind,
+                    server.stateless_reset,
+                    server.l1_pages,
+                    server.startup_ms,
+                );
+                #[cfg(unix)]
+                {
+                    let mut term = tokio::signal::unix::signal(
+                        tokio::signal::unix::SignalKind::terminate(),
+                    )?;
+                    tokio::select! {
+                        r = tokio::signal::ctrl_c() => { r?; }
+                        _ = term.recv() => {}
+                    }
+                }
+                #[cfg(not(unix))]
+                tokio::signal::ctrl_c().await?;
+                let stats = server.shutdown().await?;
+                let avg_us = if stats.requests > 0 {
+                    stats.total_kvm_run_us as f64 / stats.requests as f64
+                } else {
+                    0.0
+                };
+                eprintln!(
+                    "VM server stopped: requests={} errors={} avg_kvm_run={:.1} us exits={} resets={}",
+                    stats.requests, stats.errors, avg_us, stats.total_exits, stats.resets,
+                );
+                Ok(())
+            })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Top-Level CLI Dispatch (`offscript vm <prewarm|snapshot|run|serve>`)
+// ---------------------------------------------------------------------------
+
+pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let Some(subcmd) = args.next() else {
+        print!("{VM_HELP}");
+        return Ok(());
+    };
+    if matches!(subcmd.as_str(), "--help" | "-h" | "help") {
+        print!("{VM_HELP}");
+        return Ok(());
+    }
+    let rest: Vec<String> = args.collect();
+    if rest.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{VM_HELP}");
+        return Ok(());
+    }
+
+    match subcmd.as_str() {
+        "prewarm" => {
+            let mut opts = PrewarmOptions::default();
+            let mut force = false;
+            let mut it = rest.into_iter();
+            while let Some(arg) = it.next() {
+                match arg.as_str() {
+                    "--cache-dir" => {
+                        opts.cache_dir = Some(PathBuf::from(
+                            it.next().context("--cache-dir requires a path")?,
+                        ));
+                    }
+                    "--unikernel-elf" => {
+                        opts.unikernel_elf = Some(PathBuf::from(
+                            it.next().context("--unikernel-elf requires a path")?,
+                        ));
+                    }
+                    "--force" => force = true,
+                    other => bail!("unexpected argument to `vm prewarm`: {other}"),
+                }
+            }
+            let rep = prewarm(&opts, force)?;
+            if rep.reused_cache {
+                println!(
+                    "Unikernel L0 cache already warm at {} (runtime_id={}):\n  \
+                     offscript-unikernel: {:.1} KiB ({})\n  \
+                     runtime.cwasm:       {:.1} KiB\n  \
+                     regex_engine.cwasm:  {:.1} KiB\n  \
+                     es2025-base.snap:    {:.1} KiB zstd ({} pages)\n  \
+                     verified in {:.1} ms",
+                    rep.cache_dir.display(),
+                    rep.runtime_id,
+                    rep.elf_bytes as f64 / 1024.0,
+                    rep.elf_path.display(),
+                    rep.runtime_cwasm_bytes as f64 / 1024.0,
+                    rep.regex_cwasm_bytes as f64 / 1024.0,
+                    rep.l0_snap_bytes as f64 / 1024.0,
+                    rep.l0_pages,
+                    rep.total_ms,
+                );
+            } else {
+                println!(
+                    "Prewarmed unikernel L0 cache at {} (runtime_id={}):\n  \
+                     offscript-unikernel: {:.1} KiB ({})\n  \
+                     runtime.wasm:        {:.1} KiB (build {:.1} ms)\n  \
+                     runtime.cwasm:       {:.1} KiB\n  \
+                     regex_engine.cwasm:  {:.1} KiB (precompile {:.1} ms)\n  \
+                     es2025-base.snap:    {:.1} KiB zstd ({} pages, capture {:.1} ms)\n  \
+                     total:               {:.1} ms",
+                    rep.cache_dir.display(),
+                    rep.runtime_id,
+                    rep.elf_bytes as f64 / 1024.0,
+                    rep.elf_path.display(),
+                    rep.runtime_wasm_bytes as f64 / 1024.0,
+                    rep.build_runtime_ms,
+                    rep.runtime_cwasm_bytes as f64 / 1024.0,
+                    rep.regex_cwasm_bytes as f64 / 1024.0,
+                    rep.precompile_ms,
+                    rep.l0_snap_bytes as f64 / 1024.0,
+                    rep.l0_pages,
+                    rep.capture_l0_ms,
+                    rep.total_ms,
+                );
+            }
+            Ok(())
+        }
+        "snapshot" => {
+            let mut input: Option<PathBuf> = None;
+            let mut output: Option<PathBuf> = None;
+            let mut mode_js = false;
+            let mut force_http = false;
+            let mut cache_dir: Option<PathBuf> = None;
+            let mut unikernel_elf: Option<PathBuf> = None;
+            let mut it = rest.into_iter();
+            while let Some(arg) = it.next() {
+                match arg.as_str() {
+                    "-o" | "--output" => {
+                        output = Some(PathBuf::from(it.next().context("-o requires a path")?));
+                    }
+                    "--mode" => {
+                        let m = it.next().context("--mode requires js")?;
+                        ensure!(m == "js", "vm snapshot only supports --mode js");
+                        mode_js = true;
+                    }
+                    "--http" => force_http = true,
+                    "--cache-dir" => {
+                        cache_dir = Some(PathBuf::from(
+                            it.next().context("--cache-dir requires a path")?,
+                        ));
+                    }
+                    "--unikernel-elf" => {
+                        unikernel_elf = Some(PathBuf::from(
+                            it.next().context("--unikernel-elf requires a path")?,
+                        ));
+                    }
+                    _ if !arg.starts_with('-') && input.is_none() => {
+                        input = Some(PathBuf::from(arg));
+                    }
+                    other => bail!("unexpected argument to `vm snapshot`: {other}"),
+                }
+            }
+            let input = input.context("vm snapshot requires an input .js or .ts file")?;
+            let output = output.unwrap_or_else(|| input.with_extension("uksnap"));
+            let rep = create_snapshot(&SnapshotOptions {
+                input,
+                output,
+                mode_js,
+                force_http,
+                cache_dir,
+                unikernel_elf,
+            })?;
+            println!(
+                "Wrote {} ({:.1} KiB total: unit.cwasm={:.1} KiB, L1={:.1} KiB zstd / {} pages, kind={:?}, compile={:.1} ms, aot={:.1} ms, l1={:.1} ms, total={:.1} ms)",
+                rep.output.display(),
+                rep.bundle_bytes as f64 / 1024.0,
+                rep.unit_cwasm_bytes as f64 / 1024.0,
+                rep.l1_snap_bytes as f64 / 1024.0,
+                rep.l1_pages,
+                rep.handler_kind,
+                rep.compile_ms,
+                rep.precompile_ms,
+                rep.checkpoint_ms,
+                rep.total_ms,
+            );
+            Ok(())
+        }
+        "run" => {
+            let mut input: Option<PathBuf> = None;
+            let mut mode: Option<RunMode> = None;
+            let mut vm_stats = false;
+            let mut request: Option<String> = None;
+            let mut cache_dir: Option<PathBuf> = None;
+            let mut unikernel_elf: Option<PathBuf> = None;
+            let mut it = rest.into_iter();
+            while let Some(arg) = it.next() {
+                match arg.as_str() {
+                    "--mode" => {
+                        mode = Some(match it.next().context("--mode requires native|js")?.as_str() {
+                            "native" => RunMode::Native,
+                            "js" => RunMode::Js,
+                            other => bail!("--mode must be native or js, got {other}"),
+                        });
+                    }
+                    "--native" => mode = Some(RunMode::Native),
+                    "--vm-stats" => vm_stats = true,
+                    "--request" => {
+                        request = Some(it.next().context("--request requires a payload")?);
+                    }
+                    "--cache-dir" => {
+                        cache_dir = Some(PathBuf::from(
+                            it.next().context("--cache-dir requires a path")?,
+                        ));
+                    }
+                    "--unikernel-elf" => {
+                        unikernel_elf = Some(PathBuf::from(
+                            it.next().context("--unikernel-elf requires a path")?,
+                        ));
+                    }
+                    _ if !arg.starts_with('-') && input.is_none() => {
+                        input = Some(PathBuf::from(arg));
+                    }
+                    other => bail!("unexpected argument to `vm run`: {other}"),
+                }
+            }
+            let input = input.context("vm run requires an input .js, .ts, or .uksnap file")?;
+            let res = run_vm(&VmRunOptions {
+                input,
+                mode,
+                vm_stats,
+                request,
+                cache_dir,
+                unikernel_elf,
+            })?;
+            let mut stdout = std::io::stdout().lock();
+            stdout.write_all(res.stdout.as_bytes())?;
+            stdout.flush()?;
+            if vm_stats {
+                eprintln!(
+                    "[vm-stats] mode={} setup={} us kvm_run={} us dirty={} KiB demand_pf={} exits={} traps={}",
+                    res.kind,
+                    res.setup_us,
+                    res.kvm_run_us,
+                    res.dirty_kib,
+                    res.demand_pfs,
+                    res.exits,
+                    res.trap_count,
+                );
+            }
+            Ok(())
+        }
+        "serve" => {
+            #[cfg(not(feature = "http"))]
+            {
+                let _ = rest;
+                bail!(
+                    "offscript vm serve requires building with both --features unikernel-vm,http"
+                );
+            }
+            #[cfg(feature = "http")]
+            {
+                let mut opts = serve::VmServeOptions::default();
+                let mut input: Option<PathBuf> = None;
+                let mut it = rest.into_iter();
+                while let Some(arg) = it.next() {
+                    match arg.as_str() {
+                        "--listen" => {
+                            opts.listen = it
+                                .next()
+                                .context("--listen requires IP:PORT")?
+                                .parse()
+                                .context("invalid --listen socket address")?;
+                        }
+                        "--workers" => {
+                            opts.workers = it
+                                .next()
+                                .context("--workers requires a count")?
+                                .parse()
+                                .context("invalid --workers count")?;
+                            ensure!(opts.workers > 0, "--workers must be positive");
+                        }
+                        "--stateless-reset" => opts.stateless_reset = true,
+                        "--mode" => {
+                            let m = it.next().context("--mode requires js")?;
+                            ensure!(m == "js", "vm serve only supports --mode js");
+                            opts.mode_js = true;
+                        }
+                        "--cache-dir" => {
+                            opts.cache_dir = Some(PathBuf::from(
+                                it.next().context("--cache-dir requires a path")?,
+                            ));
+                        }
+                        "--unikernel-elf" => {
+                            opts.unikernel_elf = Some(PathBuf::from(
+                                it.next().context("--unikernel-elf requires a path")?,
+                            ));
+                        }
+                        _ if !arg.starts_with('-') && input.is_none() => {
+                            input = Some(PathBuf::from(arg));
+                        }
+                        other => bail!("unexpected argument to `vm serve`: {other}"),
+                    }
+                }
+                opts.input =
+                    input.context("vm serve requires an input .js, .ts, or .uksnap file")?;
+                serve::run_serve_cli(opts)
+            }
+        }
+        other => bail!("unknown `offscript vm` subcommand `{other}`; see `offscript vm --help`"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::OnceLock;
+
+    struct TestCacheFixture {
+        dir: PathBuf,
+    }
+
+    fn shared_test_cache() -> &'static TestCacheFixture {
+        static FIX: OnceLock<TestCacheFixture> = OnceLock::new();
+        FIX.get_or_init(|| {
+            let dir = std::env::temp_dir()
+                .join(format!("offscript_vm_unit_cache_{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("creating test cache dir");
+            let rep = prewarm(
+                &PrewarmOptions {
+                    cache_dir: Some(dir.clone()),
+                    unikernel_elf: None,
+                },
+                true,
+            )
+            .expect("prewarming L0 cache for tests");
+            eprintln!(
+                "Test L0 prewarm: runtime.cwasm={} KiB, regex.cwasm={} KiB, L0={} KiB zstd ({} pages), total={:.1} ms",
+                rep.runtime_cwasm_bytes / 1024,
+                rep.regex_cwasm_bytes / 1024,
+                rep.l0_snap_bytes / 1024,
+                rep.l0_pages,
+                rep.total_ms,
+            );
+            assert!(!rep.reused_cache);
+            assert!(rep.l0_snap_bytes > 10_000);
+            // Second prewarm call MUST reuse cache cleanly!
+            let rep2 = prewarm(
+                &PrewarmOptions {
+                    cache_dir: Some(dir.clone()),
+                    unikernel_elf: None,
+                },
+                false,
+            )
+            .expect("reusing prewarmed cache");
+            assert!(rep2.reused_cache, "expected second prewarm to hit cache");
+            TestCacheFixture { dir }
+        })
+    }
+
+    #[test]
+    fn vm_run_native_ts_and_es2025_js_on_l0_and_uksnap_roundtrip() {
+        let cache = shared_test_cache();
+        let tmp = cache.dir.join("run_tests");
+        fs::create_dir_all(&tmp).unwrap();
+
+        // 1. Strict Native .ts
+        let native_ts = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/loop.ts");
+        let native_res = run_vm(&VmRunOptions {
+            input: native_ts,
+            mode: Some(RunMode::Native),
+            vm_stats: true,
+            request: None,
+            cache_dir: Some(cache.dir.clone()),
+            unikernel_elf: None,
+        })
+        .expect("vm run native TS");
+        eprintln!("vm run native TS: {native_res:?}");
+        assert_eq!(native_res.stdout, "loop: 100\n");
+        assert_eq!(native_res.exits, 1);
+
+        // 2. ES2025+ .js booted directly on cached L0 CoW (0 per-app snapshot)
+        let js_path = tmp.join("es2025_app.js");
+        fs::write(
+            &js_path,
+            r#"
+const m = /hello (\w+) (\d+)/.exec("hello vmcli 2026");
+const total = [10, 20, 30].reduce((a, b) => a + b, 0);
+Promise.resolve(total).then(v => console.log("vm-js:", m[1], m[2], v));
+"#,
+        )
+        .unwrap();
+        let js_res = run_vm(&VmRunOptions {
+            input: js_path.clone(),
+            mode: None,
+            vm_stats: true,
+            request: None,
+            cache_dir: Some(cache.dir.clone()),
+            unikernel_elf: None,
+        })
+        .expect("vm run ES2025 JS on L0");
+        eprintln!("vm run ES2025 JS on L0: {js_res:?}");
+        assert_eq!(js_res.stdout, "vm-js: vmcli 2026 60\n");
+        assert_eq!(js_res.exits, 1);
+
+        // 3. TypeScript with --mode js on L0
+        let ts_js_path = tmp.join("checked_app.ts");
+        fs::write(
+            &ts_js_path,
+            r#"
+const nums: number[] = [1, 2, 3, 4, 5];
+const sum: number = nums.reduce((a: number, b: number) => a + b, 0);
+console.log("ts-js:", sum);
+"#,
+        )
+        .unwrap();
+        let ts_js_res = run_vm(&VmRunOptions {
+            input: ts_js_path,
+            mode: Some(RunMode::Js),
+            vm_stats: true,
+            request: None,
+            cache_dir: Some(cache.dir.clone()),
+            unikernel_elf: None,
+        })
+        .expect("vm run TS --mode js on L0");
+        assert_eq!(ts_js_res.stdout, "ts-js: 15\n");
+        assert_eq!(ts_js_res.exits, 1);
+
+        // 4. Shippable `.uksnap` bundle build + SHA-256 verification + L0+L1 run
+        let snap_path = tmp.join("es2025_app.uksnap");
+        let snap_rep = create_snapshot(&SnapshotOptions {
+            input: js_path,
+            output: snap_path.clone(),
+            mode_js: false,
+            force_http: false,
+            cache_dir: Some(cache.dir.clone()),
+            unikernel_elf: None,
+        })
+        .expect("vm snapshot");
+        eprintln!("vm snapshot report: {snap_rep:?}");
+        assert_eq!(snap_rep.handler_kind, HandlerKind::Script);
+        assert!(snap_rep.bundle_bytes > 1024);
+
+        let snap_run = run_vm(&VmRunOptions {
+            input: snap_path.clone(),
+            mode: None,
+            vm_stats: true,
+            request: None,
+            cache_dir: Some(cache.dir.clone()),
+            unikernel_elf: None,
+        })
+        .expect("vm run .uksnap");
+        eprintln!("vm run .uksnap: {snap_run:?}");
+        assert_eq!(snap_run.stdout, "vm-js: vmcli 2026 60\n");
+
+        // Verify tamper detection on `.uksnap` SHA-256!
+        let mut tampered = fs::read(&snap_path).unwrap();
+        let mid = tampered.len() / 2;
+        tampered[mid] ^= 0xff;
+        assert!(
+            UksnapBundle::from_bytes(&tampered).is_err(),
+            "tampered .uksnap must fail SHA-256 verification"
+        );
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn vm_serve_live_http_serve_api_export_default_uksnap_and_stateless_reset() {
+        let cache = shared_test_cache();
+        let tmp = cache.dir.join("serve_tests");
+        fs::create_dir_all(&tmp).unwrap();
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_stack_size(crate::GUEST_THREAD_STACK_BYTES)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let client = reqwest::Client::new();
+
+            // --- Part A: `serve(req => new Response(...))` + stateful counter + POST JSON ---
+            let serve_js = tmp.join("api_serve.js");
+            fs::write(
+                &serve_js,
+                r##"
+const lookup = new Map();
+for (let i = 0; i < 200; i++) lookup.set("item-" + i, i * 3 + 1);
+let hits = 0;
+
+serve(async (req) => {
+  hits += 1;
+  const u = new URL(req.url);
+  if (req.method === "POST" && u.pathname === "/echo") {
+    const body = await req.text();
+    return Response.json(
+      { echoed: body, header: req.headers.get("x-tenant"), hits },
+      { status: 201, headers: { "x-vm": "offscript-kvm" } }
+    );
+  }
+  const key = u.searchParams.get("k") || "item-0";
+  return new Response(
+    key + "=" + (lookup.get(key) ?? -1) + "#" + hits,
+    { status: 200, headers: { "x-vm": "offscript-kvm" } }
+  );
+});
+"##,
+            )
+            .unwrap();
+
+            let server = serve::VmHttpServer::start(&serve::VmServeOptions {
+                input: serve_js.clone(),
+                listen: ([127, 0, 0, 1], 0).into(),
+                workers: 1,
+                stateless_reset: false,
+                mode_js: false,
+                cache_dir: Some(cache.dir.clone()),
+                unikernel_elf: None,
+                queue_capacity: 64,
+            })
+            .await
+            .expect("starting VmHttpServer for serve() app");
+            let addr = server.address;
+            assert_eq!(server.handler_kind, HandlerKind::Http);
+
+            let r1 = client
+                .get(format!("http://{addr}/lookup?k=item-10"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r1.status(), 200);
+            assert_eq!(r1.headers().get("x-vm").unwrap(), "offscript-kvm");
+            assert_eq!(r1.text().await.unwrap(), "item-10=31#1");
+
+            let r2 = client
+                .get(format!("http://{addr}/lookup?k=item-42"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r2.status(), 200);
+            assert_eq!(r2.text().await.unwrap(), "item-42=127#2");
+
+            let r3 = client
+                .post(format!("http://{addr}/echo"))
+                .header("x-tenant", "acme-corp")
+                .body("hello-kvm-body")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r3.status(), 201);
+            let json_val: serde_json::Value =
+                serde_json::from_str(&r3.text().await.unwrap()).unwrap();
+            assert_eq!(json_val["echoed"], "hello-kvm-body");
+            assert_eq!(json_val["header"], "acme-corp");
+            assert_eq!(json_val["hits"], 3);
+
+            let stats_a = server.shutdown().await.unwrap();
+            eprintln!("vm serve (serve() stateful) stats: {stats_a:?}");
+            assert_eq!(stats_a.requests, 3);
+            assert_eq!(stats_a.errors, 0);
+            assert_eq!(stats_a.total_exits, 3, "expected strictly 1 VMEXIT per HTTP request");
+
+            // --- Part B: Snapshot HTTP server -> `.uksnap`, then serve `.uksnap` with `--stateless-reset` & 2 pinned workers ---
+            let serve_snap = tmp.join("api_serve.uksnap");
+            let snap_rep = create_snapshot(&SnapshotOptions {
+                input: serve_js,
+                output: serve_snap.clone(),
+                mode_js: false,
+                force_http: false,
+                cache_dir: Some(cache.dir.clone()),
+                unikernel_elf: None,
+            })
+            .expect("snapshotting serve() HTTP app to .uksnap");
+            assert_eq!(snap_rep.handler_kind, HandlerKind::Http);
+
+            let stateless_srv = serve::VmHttpServer::start(&serve::VmServeOptions {
+                input: serve_snap,
+                listen: ([127, 0, 0, 1], 0).into(),
+                workers: 2,
+                stateless_reset: true,
+                mode_js: false,
+                cache_dir: Some(cache.dir.clone()),
+                unikernel_elf: None,
+                queue_capacity: 128,
+            })
+            .await
+            .expect("starting VmHttpServer from .uksnap with --stateless-reset");
+            let addr_b = stateless_srv.address;
+
+            let mut lats = Vec::with_capacity(40);
+            let t_bench = Instant::now();
+            for _ in 0..40 {
+                let t0 = Instant::now();
+                let resp = client
+                    .get(format!("http://{addr_b}/lookup?k=item-7"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), 200);
+                let text = resp.text().await.unwrap();
+                // Stateless delta reset MUST reset `hits` back to 0 every request -> always `#1`!
+                assert_eq!(text, "item-7=22#1");
+                lats.push(t0.elapsed().as_micros() as u64);
+            }
+            let elapsed = t_bench.elapsed().as_secs_f64();
+            lats.sort_unstable();
+            let stats_b = stateless_srv.shutdown().await.unwrap();
+            eprintln!(
+                "vm serve (.uksnap + --stateless-reset, 2 workers): 40 reqs in {:.2} ms ({:.0} req/s), e2e p50={} us, avg_kvm_run={:.1} us, avg_reset={:.1} us, exits={}",
+                elapsed * 1000.0,
+                40.0 / elapsed,
+                lats[lats.len() / 2],
+                stats_b.total_kvm_run_us as f64 / stats_b.requests as f64,
+                stats_b.total_reset_us as f64 / stats_b.resets as f64,
+                stats_b.total_exits,
+            );
+            assert_eq!(stats_b.requests, 40);
+            assert_eq!(stats_b.resets, 40);
+            assert_eq!(stats_b.total_exits, 40);
+
+            // --- Part C: `export default { fetch(req) }` TypeScript server (`--mode js`) ---
+            let workers_ts = tmp.join("worker_default.ts");
+            fs::write(
+                &workers_ts,
+                r#"
+export default {
+  fetch(req: Request): Response {
+    const url = new URL(req.url);
+    return Response.json({
+      runtime: "offscript-unikernel",
+      path: url.pathname,
+      greeting: "hi " + (url.searchParams.get("name") || "world"),
+    });
+  },
+};
+"#,
+            )
+            .unwrap();
+
+            let ts_srv = serve::VmHttpServer::start(&serve::VmServeOptions {
+                input: workers_ts,
+                listen: ([127, 0, 0, 1], 0).into(),
+                workers: 1,
+                stateless_reset: false,
+                mode_js: true,
+                cache_dir: Some(cache.dir.clone()),
+                unikernel_elf: None,
+                queue_capacity: 64,
+            })
+            .await
+            .expect("starting VmHttpServer for export default TS");
+            let addr_c = ts_srv.address;
+
+            let rc = client
+                .get(format!("http://{addr_c}/hello?name=kvm"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(rc.status(), 200);
+            let j: serde_json::Value =
+                serde_json::from_str(&rc.text().await.unwrap()).unwrap();
+            assert_eq!(j["runtime"], "offscript-unikernel");
+            assert_eq!(j["path"], "/hello");
+            assert_eq!(j["greeting"], "hi kvm");
+
+            let stats_c = ts_srv.shutdown().await.unwrap();
+            assert_eq!(stats_c.requests, 1);
+            assert_eq!(stats_c.total_exits, 1);
+
+            // --- Part D: Concurrent 4-worker loopback HTTP benchmark (serve() & raw __es.module_host) ---
+            let raw_js = tmp.join("raw_loop.js");
+            fs::write(
+                &raw_js,
+                r#"
+const tbl = new Map();
+for (let i = 0; i < 128; i++) tbl.set("/k/" + i, "val-" + (i * i));
+__es.module_host = (_op, path) => tbl.get(path) || "miss";
+"#,
+            )
+            .unwrap();
+            let raw_srv = serve::VmHttpServer::start(&serve::VmServeOptions {
+                input: raw_js,
+                listen: ([127, 0, 0, 1], 0).into(),
+                workers: 4,
+                stateless_reset: false,
+                mode_js: false,
+                cache_dir: Some(cache.dir.clone()),
+                unikernel_elf: None,
+                queue_capacity: 256,
+            })
+            .await
+            .expect("starting 4-worker raw VmHttpServer");
+            let addr_d = raw_srv.address;
+            assert_eq!(raw_srv.handler_kind, HandlerKind::Raw);
+
+            // Warm all 4 workers, then run 400 concurrent requests across 8 tasks.
+            for _ in 0..8 {
+                let r = client.get(format!("http://{addr_d}/k/7")).send().await.unwrap();
+                assert_eq!(r.text().await.unwrap(), "val-49");
+            }
+            let t_conc = Instant::now();
+            let mut tasks = Vec::new();
+            for _ in 0..8 {
+                let c = client.clone();
+                let url = format!("http://{addr_d}/k/12");
+                tasks.push(tokio::spawn(async move {
+                    let mut lats = Vec::with_capacity(50);
+                    for _ in 0..50 {
+                        let t0 = Instant::now();
+                        let resp = c.get(&url).send().await.unwrap();
+                        assert_eq!(resp.status(), 200);
+                        let body = resp.text().await.unwrap();
+                        assert_eq!(body, "val-144");
+                        lats.push(t0.elapsed().as_micros() as u64);
+                    }
+                    lats
+                }));
+            }
+            let mut all_lats = Vec::with_capacity(400);
+            for t in tasks {
+                all_lats.extend(t.await.unwrap());
+            }
+            let dt = t_conc.elapsed().as_secs_f64();
+            all_lats.sort_unstable();
+            let stats_d = raw_srv.shutdown().await.unwrap();
+            eprintln!(
+                "vm serve (4 pinned workers, 8 clients, 400 reqs): {:.0} req/s, e2e p50={} us p99={} us, avg_kvm_run={:.1} us, exits={}/{}",
+                400.0 / dt,
+                all_lats[all_lats.len() / 2],
+                all_lats[(all_lats.len() * 99) / 100],
+                stats_d.total_kvm_run_us as f64 / stats_d.requests as f64,
+                stats_d.total_exits,
+                stats_d.requests,
+            );
+            assert_eq!(stats_d.errors, 0);
+            assert_eq!(stats_d.total_exits, stats_d.requests);
+        });
+    }
+}

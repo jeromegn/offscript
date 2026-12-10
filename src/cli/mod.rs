@@ -23,6 +23,7 @@ Usage:
                       [--no-type-hints] [--node-compat]
   offscript compile --standalone INPUT [-o EXECUTABLE] [--target TARGET] [--runner PATH] [compile options]
   offscript serve INPUT [--mode js] [--listen IP:PORT] [--workers N]
+  offscript vm <prewarm|snapshot|run|serve> [options...]
   offscript repl [--lang js|ts] [--mode js] [--gc-heap-mib N]
   offscript precompile --out DIR [--config default|cli|bowser] [--target baseline|x86-64-v2|x86-64-v3|native]
                        [--runtime SPEC[,SPEC...] | --host-fetch --node-compat]
@@ -722,6 +723,10 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
     if command == "precompile" { return precompile::run(args); }
+    if command == "vm" {
+        offscript::set_wat_text(false);
+        return vm_run(args);
+    }
     if command == "compare" {
         return comparison::run(args);
     }
@@ -1023,6 +1028,19 @@ fn standalone(options: &Options, input: &Path, output: &Path, wasm: &[u8]) -> Re
         eprintln!("note: sign it on macOS before running it: codesign --force --sign - {}", output.display());
     }
     Ok(())
+}
+
+#[cfg(not(all(feature = "unikernel-vm", target_os = "linux", target_arch = "x86_64")))]
+fn vm_run(_: impl Iterator<Item = String>) -> Result<()> {
+    bail!(
+        "offscript vm requires building offscript with --features unikernel-vm \
+         (and --features unikernel-vm,http for `vm serve`) on Linux x86_64"
+    )
+}
+
+#[cfg(all(feature = "unikernel-vm", target_os = "linux", target_arch = "x86_64"))]
+fn vm_run(args: impl Iterator<Item = String>) -> Result<()> {
+    offscript::unikernel_vm::run_cli(args)
 }
 
 #[cfg(not(feature = "http"))]
