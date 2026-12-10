@@ -1,193 +1,231 @@
-# Bare-Metal Wasmtime + Native AoT Unikernel Plan
+# Bare-Metal Wasmtime AoT + Custom `kvm-ioctls` MicroVM Plan
 
-Architecture and phased implementation plan for compiling Offscript TypeScript
-and JavaScript programs into native AoT WebAssembly GC (`.cwasm`) images booted
-directly as Ring-0 unikernels inside lightweight hardware microVMs — with no
-guest Linux kernel, initramfs, POSIX userland, or in-guest JIT compiler.
+Architecture and phased implementation plan for executing Offscript TypeScript
+and JavaScript programs as native AoT WebAssembly GC (`.cwasm`) Ring-0
+unikernels inside a **purpose-built, zero-legacy `kvm-ioctls` microVM engine**
+(`crates/unikernel-vmm` + `crates/unikernel`).
+
+Because we control the deployment environment and host VMM, we **eliminate
+QEMU, Firecracker, BIOS/PVH 32-bit boot, VirtIO, `vsock`, `eventfd`/`irqfd`,
+virtual APIC emulation, and per-VM vCPU threads** completely.
 
 Related: [`docs/native-typescript.md`](native-typescript.md),
 [`docs/security.md`](security.md), [`docs/benchmarks.md`](benchmarks.md).
 
 ---
 
-## 1. Goals & Multi-Tenant Operating Envelope
+## 1. Target Operating Envelope (Thousands of MicroVMs per Host)
 
-The target deployment model is **one hardware-isolated microVM per tenant
-program**, packed at **1,000–5,000+ active microVMs per host** with native
-Cranelift machine-code throughput:
-
-| Metric | Linux `compile --standalone` today | Linux microVM (Firecracker + Alpine/vmlinux) | **Offscript AoT Unikernel Target** |
+| Metric | Linux `compile --standalone` | Stock Firecracker + Linux Guest | **Offscript `kvm-ioctls` + AoT Unikernel** |
 | :--- | :--- | :--- | :--- |
-| Isolation boundary | Host OS process | Hardware KVM / Hypervisor | **Hardware KVM / Hypervisor** |
-| Guest OS kernel overhead | 0 (shares host kernel) | ~15–30 MiB RSS + 10–40 ms boot | **0 (Wasmtime *is* Ring 0)** |
-| Cold boot to first JS line | 7.5 ms (cached) / 26 ms (`memfd`) | ~25–120 ms | **1.5–3.0 ms** (`< 0.5 ms` CoW snapshot) |
-| Unique dirty RAM / instance (Native TS) | ~24 MiB | ~40+ MiB | **≤ 768 KiB** guest dirty pages |
-| Unique dirty RAM / instance (ES2025+ HTTP) | ~25–30 MiB | ~45–60 MiB | **1.2–2.5 MiB** guest dirty pages |
-| Code & runtime `.cwasm` sharing across $N$ VMs | Page-cache shared via `~/.cache` | Duplicated in guest RAM unless DAX | **1 host page-cache copy across all $N$ VMs** |
-| Guest compiler attack surface | `enable_compiler(false)` in HTTP | Varies | **None (`cranelift` excluded from binary)** |
+| Tenant isolation | Host OS process | Hardware KVM (`NPT`/`EPT`) | **Hardware KVM (`NPT`/`EPT`)** |
+| Host VMM process RSS / VM | — | ~3–5 MiB + 1+ `pthread`s/VM | **~40–80 KiB** (`0` idle OS threads; multiplexed on $P$ core-pinned workers) |
+| Boot to `main` (cold) | 7.5 ms (cached) | ~25–120 ms | **< 0.5 ms** (direct 64-bit `KVM_SET_SREGS`), **50–150 µs** from Post-`$init` CoW snapshot |
+| Host↔Guest request RTT | In-process | ~15–25 µs (`virtio-vsock`) | **~350–650 ns** (1 `OUT dx, eax` exit via `kvm_run.io`, same CPU thread, 0 copies in) |
+| Unique dirty RAM / VM (Native TS) | ~24 MiB | ~40+ MiB | **≤ 512 KiB** |
+| Unique dirty RAM / VM (ES2025+ HTTP) | ~25–30 MiB | ~45–60 MiB | **0.8–1.8 MiB** (post-`$init` pages shared CoW across clones) |
+| Code & JS runtime `.cwasm` sharing | Page-cache via `~/.cache` | Duplicated unless DAX | **1 physical 2 MiB-hugepage copy across all $N$ VMs (`KVM_MEM_READONLY`)** |
+| In-guest compiler / Spectre tax | `cmov` Spectre guards on | `cmov` Spectre guards on | **No compiler in guest; Cranelift Spectre `cmov`s disabled (+5–15% throughput)** |
 
 ---
 
-## 2. VMM Strategy: Start on `QEMU microvm`, Stay Portable via `PVH + VirtIO`
-
-### Primary Bring-Up VMM: `QEMU -M microvm` (`-enable-kvm`)
-
-We pick **`qemu-system-x86_64 -M microvm -enable-kvm`** as VMM #1 while
-designing the hardware boundary so **Firecracker**, **Cloud Hypervisor**, and
-**`libkrun`** require only tiny transport/boot adapters rather than kernel
-rewrites:
-
-1. **Same minimalist machine model as Firecracker:** QEMU's `microvm` machine
-   type (`-M microvm,x-option-roms=off,pit=off,pic=off,rtc=off`) was modeled
-   directly after Firecracker: PVH direct ELF boot, no BIOS/UEFI firmware delay,
-   no PCI bus required, and `virtio-mmio` transports.
-2. **Superior Ring-0 bring-up ergonomics & CI availability:** `qemu-system-x86_64`
-   (10.2+) and `/dev/kvm` are already present on the development host, support
-   `-gdb` + `-d int,cpu_reset` for debugging Ring-0 page-table/IDT trap faults,
-   and fall back to TCG on unprivileged CI runners without `/dev/kvm`.
-
-### Cross-VMM Hardware Abstraction Contract
+## 2. System Architecture: Co-Designed Host VMM & Ring-0 Unikernel
 
 ```mermaid
-flowchart TD
-    subgraph App["Offscript Guest (.cwasm AoT — Wasm GC + Native Machine Code)"]
-        TS["Strict Native TS (0-GC hot paths / drivers)"]
-        JS["ES2025+ JS & HTTP Handler (fs_http_in / fs_http_out)"]
+flowchart LR
+    subgraph Host["Offscript Host Worker Pool (P threads pinned 1:1 to CPU cores / L3 CCDs)"]
+        Loop["io_uring + KVM_RUN Multiplexer (0 OS threads for idle VMs)"]
+        Snap["Post-$init Zygote Snapshot Cache (vCPU regs + ~1 MiB CoW dirty pages)"]
     end
 
-    subgraph Runtime["Unikernel Ring-0 Runtime (#![no_std] Rust)"]
-        WT["wasmtime (runtime + gc + gc-copying, enable_compiler=false)"]
-        HB["offscript-unikernel-host (libm/musl_math, WeakRef, pvclock, rdrand)"]
-        VM["Ring-0 VM & Traps (4-level PTEs, W^X CustomCodeMemory, IDT #PF/#DE/#UD)"]
+    subgraph Slots["Guest Physical Memory Slots (KVM_SET_USER_MEMORY_REGION)"]
+        S0["Slot 0 (RO, 2 MiB Hugepages): unikernel .text/.rodata + shared runtime.cwasm"]
+        S1["Slot 1 (RO): per-tenant unit.cwasm (Module::deserialize_raw in-place)"]
+        S2["Slot 2 (Guest RO / Host RW): pvclock + 256-bit PRNG seed + fs_http_in ingress"]
+        S3["Slot 3 (Guest RW, CoW): stack, Store/VMContext, fs_http_out, Wasm linear & GC heaps"]
     end
 
-    subgraph HAL["Portable Platform HAL (BootInfo + Clock + VirtioTransport)"]
-        PVH["x86_64 PVH ELF Note (XEN_ELFNOTE_PHYS32_ENTRY) / ARM64 Image+FDT"]
-        MMIO["VirtIO-MMIO (QEMU microvm, Firecracker, libkrun)"]
-        PCI["VirtIO-PCI / PMEM (Cloud Hypervisor, QEMU q35 — Phase 5)"]
+    subgraph Guest["Guest Ring-0 Unikernel (64-bit Long Mode from Instruction #1)"]
+        WT["#![no_std] Wasmtime 50 (runtime + gc + gc-copying, enable_compiler=false)"]
+        Gate["Hypercall Gate: OUT dx, eax -> kvm_run.io (0 extra ioctls)"]
+        IDT["Ring-0 IDT (#PF, #DE, #UD) -> wasmtime_trap_handler_t (0 VMEXIT on Wasm traps)"]
     end
 
-    App --> WT
-    App --> HB
-    WT --> VM
-    HB --> HAL
-    VM --> HAL
+    Loop -->|"ioctl(KVM_RUN)"| Guest
+    Gate -->|"~400 ns synchronous exit"| Loop
+    Snap -.->|"MAP_PRIVATE CoW + RDRAND reseed"| S3
+    Guest --> Slots
 ```
 
-- **One boot binary across x86_64 VMMs (`XEN_ELFNOTE_PHYS32_ENTRY`):**
-  Embedding Xen PVH ELF note `18` (`XEN_ELFNOTE_PHYS32_ENTRY`) lets **QEMU
-  `microvm`**, **Firecracker**, **Cloud Hypervisor**, and **`libkrun`** (`linux-loader`)
-  jump straight into our uncompressed 64-bit ELF without BIOS, UEFI, GRUB, or
-  real-mode trampolines. The VMM passes `hvm_start_info` in `%ebx` with the
-  guest physical memory map (`memmap_paddr`), kernel command line
-  (`cmdline_paddr`), and optional boot modules (`modlist_paddr`).
-  *(On `aarch64`, the equivalent universal contract across all four VMMs is the
-  64-byte ARM64 Linux `Image` header with the Flattened Device Tree pointer in `x0`.)*
-- **Zero-`vmexit` time & randomness:**
-  - `offscript:js::now` (`Date.now()`, `performance.now()`): read `RDTSC` scaled
-    through KVM paravirtualized `kvm-clock` (`MSR_KVM_SYSTEM_TIME_NEW` /
-    `MSR_KVM_WALL_CLOCK_NEW`) in guest memory — **0 `vmexit`s per clock read**.
-  - Preemption & JS timers: Local APIC timer in `TSC-Deadline` mode
-    (`MSR_IA32_TSC_DEADLINE`, 1 MSR write per deadline change).
-  - `offscript:js::random` & Web Crypto: `RDRAND`/`RDSEED` seeding a per-vCPU
-    ChaCha stream (**0 `vmexit`s**), with `virtio-rng` fallback.
-- **Batched console & deterministic exit:**
-  - Buffer `fd_write` lines into 16-byte `rep outsb` bursts (`0x3F8` 16550A FIFO
-    or `0xE9` debugcon) or `virtio-console` DMA descriptors so logging never
-    degrades into one `PIO` `vmexit` per byte.
-  - Deterministic VM exit via `isa-debug-exit` (QEMU test harness), `i8042` /
-    ACPI reset, or `hlt` + shutdown notification on Firecracker/Cloud Hypervisor.
-- **Tiered Multi-Tenant Host↔Guest I/O (One Guest ABI, Zero-Copy Fast Path):**
-  - Inside Wasm, compiled HTTP/RPC guests always read `fs_http_in` and write
-    `fs_http_out` in linear memory (`src/http/guest.rs`). A thin Ring-0
-    `GuestIoChannel` trait backs that boundary with three tiers:
-    1. **Portable baseline — `virtio-vsock` (`VirtioMmio` / `VirtioPci`):**
-       Zero guest TCP/IP stack and zero host TAP/NAT per VM; works out-of-the-box
-       on stock QEMU `microvm` (`vhost-vsock-device`), Firecracker, Cloud
-       Hypervisor, and `libkrun` (~10–25 µs RTT, 2 copies).
-    2. **Zero-QEMU-hop — `vhost-user` / `ivshmem-doorbell` (`memory-backend-memfd,share=on`):**
-       QEMU passes the guest physical RAM `memfd` + KVM `ioeventfd`/`irqfd`
-       directly over `SCM_RIGHTS` to our own Rust host router (`vhost-user-vsock-device`
-       on `virtio-bus` or `ivshmem-doorbell` with `pcie=on`). QEMU leaves the
-       data path completely; the host router reads/writes lock-free SPSC rings in
-       shared guest memory directly (~0.3–2 µs RTT, adaptive polling before
-       `hlt`/`irqfd`, 0 intermediate socket buffers).
-    3. **Max-density endgame — Synchronous `VMEXIT` Call Gate (Embedded `kvm-ioctls` / `libkrun`):**
-       For 2,000–5,000+ VMs/host without QEMU's ~15 MiB userspace process
-       overhead, a host worker thread writes directly into host-mapped
-       `fs_http_in` (mapped Read-Only in guest EPT to prevent double-fetch
-       TOCTOU), runs `ioctl(KVM_RUN)`, and catches a single `PIO`/`vmcall`
-       yield when `fs_http_out` is ready (~0.4–0.7 µs RTT, 0 thread switches,
-       `< 300 KiB` host VMM overhead per VM).
-  - Abstracting VirtIO queues over `VirtioTransport` (`MmioTransport` +
-    `PciTransport`) also keeps `virtio-net`, `virtio-blk`, and `virtio-pmem`
-    pluggable when full standalone devices are needed.
+### 2.1 Zero-Legacy Direct 64-Bit Boot (`crates/unikernel-vmm`)
+
+Instead of simulating 16-bit real mode or 32-bit PVH bootloaders:
+1. The host builds initial guest page tables (`PML4` → `PDPT` → **2 MiB `PDE`s**)
+    directly in Slot 3 before first run.
+2. `KVM_SET_SREGS` + `KVM_SET_REGS` + `KVM_SET_XCFRS`/`XSAVE` initializes the
+   vCPU directly in **64-bit Long Mode** (`CR0.PE | CR0.PG | CR0.MP`,
+   `CR4.PAE | CR4.OSFXSR | CR4.OSXMMEXCPT | CR4.OSXSAVE | CR4.FSGSBASE`,
+   `EFER.LME | EFER.LMA | EFER.NXE`, `XCR0 = SSE | AVX [| AVX-512]`,
+   `IA32_GS_BASE = per_vcpu_tls`, `RIP = _unikernel_start64`, `RSP = stack_top`).
+3. Instruction #1 inside the guest executes 64-bit `#![no_std]` Rust with full
+   hardware SIMD enabled.
+
+### 2.2 Synchronous `OUT dx, eax` Hypercall Gate (Zero VirtIO, Zero `ioctl` Reg Reads)
+
+- **Why `OUT dx, eax` (`KVM_EXIT_IO`) instead of `VirtIO` or `VMCALL`/`VMMCALL`:**
+  1. `VMCALL` (Intel) vs. `VMMCALL` (AMD) is vendor-specific and requires an
+     extra `ioctl(KVM_GET_REGS)` syscall on the host to read arguments.
+  2. `OUT dx, eax` works identically on **AMD SVM and Intel VMX**, and KVM writes
+     `dx` (16-bit hypercall opcode) and `eax` (32-bit length or descriptor slot)
+     **directly into the `mmap`'d `kvm_run.io` page** before `ioctl(KVM_RUN)`
+     returns — **0 extra `ioctl`s, 0 `eventfd`s, 0 thread switches, ~350–650 ns
+     round-trip**.
+- **Core hypercall opcodes (`dx`):**
+  - `HC_READY_FOR_REQUEST (0x100)`: Signals end of `$install_globals` + `$init`
+    (the exact Zygote snapshot capture point) and blocks for the next request.
+  - `HC_HTTP_RESPONSE (0x101)`: `eax = byte_len` in `fs_http_out`; host copies
+    and validates packet headers once into host-private memory (preventing
+    double-fetch TOCTOU) and streams response bytes out.
+  - `HC_YIELD_ASYNC (0x102)`: Guest awaits outbound `fetch`, TCP I/O, or a timer
+    deadline (`sleep_until_tsc` written to Slot 3 control struct); host worker
+    parks this `vcpu_fd` in `io_uring` (`0` host threads blocked) and immediately
+    runs another tenant's `vcpu_fd`.
+  - `HC_CONSOLE_WRITE (0x103)`: Batched `(offset, len)` bulk console/log flush
+    (1 exit per line/buffer, never 1 exit per byte).
+  - `HC_PANIC / HC_TRAP_FATAL (0x1FF)`: Structured panic/trap report to host.
 
 ---
 
-## 3. Cost & Memory Model: Packing Thousands per Host
+## 3. Solving the Six Hidden MicroVM Performance & Density Killers
 
-To pack thousands of VMs on one host, **every 4 KiB page dirtied inside the
-guest multiplies by $N$ tenants**, whereas **unmodified read-only pages backed
-by host files share a single physical page in the Linux host page cache**.
+### 3.1 Killing 2D Page-Walk Amplification & EPT/NPT Fault Storms (`2 MiB` Hugepages)
+- **Problem:** 4-level guest PTEs × 4-level host NPT/EPT turns every TLB miss on
+  pointer-heavy Wasm GC heaps into up to **24 memory reads** (10–25% CPU loss),
+  and 4 KiB first-touches trigger hundreds of host `tdp_page_fault` `VMEXIT`s.
+- **Design:**
+  - Pack `offscript-unikernel` and shared `runtime.cwasm` (`--link runtime`,
+    `src/units.rs`) into **2 MiB-aligned** sections in **Slot 0**, backed on the
+    host by 2 MiB THP / `MAP_HUGETLB` `memfd` mappings and pre-populated with
+    Linux 6.10+ `KVM_PRE_FAULT_MEMORY`.
+  - Map Slots 0, 1, 2, and the active direct-map of Slot 3 with **2 MiB guest
+    `PDE`s (`PS = 1`)**, splitting to 4 KiB PTEs *only* at fine-grained `W^X`
+    boundaries in small `unit.cwasm` artifacts and guard pages.
+  - Result: **0 NPT code faults**, 2 MiB STLB reach per entry, and 2D page walks
+    cut roughly in half.
 
-### Critical Rule: Never Decompress `.cwasm` Inside Guest RAM in Fleet Mode
+### 3.2 Eliminating Redundant Cranelift Spectre `cmov` Chains (+5–15% Raw Speed)
+- **Problem:** Wasmtime defaults to `enable_heap_access_spectre_mitigation = true`
+  and `enable_table_access_spectre_mitigation = true`, inserting `cmp` +
+  serializing `cmov` dependency chains on every linear-memory load/store and
+  `call_indirect` for single-process multi-tenancy.
+- **Design:** Because each tenant runs inside its own hardware NPT/EPT address
+  space with zero cross-tenant secrets mapped into GPA, `.cwasm` compilation for
+  the unikernel target sets:
+  - `cranelift_flag_set("enable_heap_access_spectre_mitigation", "false")`
+  - `cranelift_flag_set("enable_table_access_spectre_mitigation", "false")`
+  - `signals_based_traps(true)` with 4 GiB virtual guard arenas (guest `#PF`,
+    `#DE`, and `#UD` stay cleared in KVM's exception intercept bitmap so **Wasm
+    traps dispatch directly via the Ring-0 IDT with 0 `VMEXIT`s**).
+  - Target ISA tuned to the host fleet (`x86-64-v3` or `native` with
+    AVX2/BMI2/FMA/LZCNT; AVX-512 optional).
 
-On Linux (`src/standalone.rs`), a standalone executable zstd-decompresses its
-`.cwasm` once into `~/.cache/offscript` (or a `memfd`) and `mmap`s it. Inside an
-ephemeral microVM with no persistent disk cache, decompressing zstd inside the
-guest would allocate and dirty megabytes of private guest physical pages in
-*every* VM, defeating cross-VM page sharing.
+### 3.3 Post-`$init` Zygote CoW Snapshots (`50–150 µs` Instantiation)
+- **Problem:** Deserializing `.cwasm` metadata, instantiating `Linker`/`Store`,
+  running `$install_globals` (JS intrinsics/prototypes), and executing top-level
+  module `$init` takes ~2–5 ms and dirties ~0.6–1.5 MiB of identical GC pages on
+  every cold start.
+- **Design:**
+  1. On deploy (or first cold invocation), boot the tenant VM with
+     `KVM_MEM_LOG_DIRTY_PAGES` enabled on Slot 3 until it hits
+     `HC_READY_FOR_REQUEST (0x100)`.
+  2. Capture vCPU state (`KVM_GET_REGS`, `SREGS`, `XSAVE`, `MSRS` — ~8 KiB) +
+     compact dirty Slot 3 frames into an immutable template `memfd`/file.
+  3. Every new instance or horizontal scale-out clone maps Slot 3 `MAP_PRIVATE`
+     (Copy-on-Write) over that template, writes a fresh 256-bit `RDRAND`/OS-RNG
+     seed + request payload into Slot 2, loads vCPU state, and enters `KVM_RUN`
+     **directly inside `fetch(req)` in ~50–150 µs**.
+  4. Stateless/ephemeral mode can reset a dirty VM back to its clean template by
+     re-applying only the pages dirtied during that single request
+     (`KVM_GET_DIRTY_LOG` delta reset in `< 20 µs`!).
 
-Instead, `.cwasm` payloads are **uncompressed, 4 KiB-page-aligned**, and executed
-**in-place** via `unsafe { Module::deserialize_raw(&engine, ptr) }` across two
-packaging modes that share the exact same in-guest loader:
+### 3.4 $M$-to-$P$ Core-Pinned Worker Multiplexing (Zero Idle vCPU Threads, L3-Aware)
+- **Problem:** Spawning 1 OS `pthread` per VM at 3,000+ VMs burns tens of MiB in
+  kernel stacks, thrashes Linux CFS, crosses Zen 4 / Xeon L3 CCDs, and triggers
+  `IBPB` branch-predictor flushes on cross-tenant thread switches.
+- **Design:**
+  - Spawn **$P$ pinned host worker threads** (1 per hardware CPU, partitioned by
+    L3 cache / CCD topology via `sched_setaffinity`).
+  - An idle VM consumes **0 OS threads** — it is an owned `VmInstance` struct
+    holding `(vm_fd, vcpu_fd, slot_mappings)`.
+  - Consistent-hash each tenant to a primary L3 CCD so warm instances keep hot
+    L2/L3 cache lines and ASIDs, stealing across CCDs only under queue overflow.
 
-1. **Developer / Single-File Mode (`offscript compile --unikernel app.js -o app.elf`):**
-   - PVH ELF loaders (`linux-loader`, QEMU `load_elf`) only map `PT_LOAD`
-     segments into guest RAM and ignore bytes appended past the end of the ELF.
-   - The packager writes a 4 KiB-aligned `PT_LOAD` segment carrying the
-     uncompressed `.cwasm` (and optional custom sections) directly into
-     `app.elf` and patches a small descriptor symbol so `app.elf` boots anywhere
-     with `-kernel app.elf` and zero runtime copies.
-2. **Multi-Tenant Fleet Mode (`offscript compile --unikernel-split`):**
-   - Uses Offscript's unit separation (`--link runtime`, `src/units.rs`):
-     1. **`offscript-unikernel.elf`** (~1.5–2.5 MiB stripped `#![no_std]` kernel + Wasmtime runtime) — identical for all VMs.
-     2. **`runtime.cwasm`** (+ optional lazy `regex.cwasm`, `temporal.cwasm`, `intl.cwasm`) — identical for all VMs on an Offscript build.
-     3. **`tenant.cwasm`** — small per-tenant program unit.
-   - Mapped into guest physical address space as read-only host-file-backed
-     memory (`virtio-pmem` / NVDIMM DAX in QEMU & Cloud Hypervisor, or
-     `MAP_PRIVATE` file-backed guest memory / CoW VM snapshot in Firecracker &
-     `libkrun`), located via `offscript.cwasm=<len>@<phys>` on the kernel
-     command line or PVH `hvm_modlist_entry`.
-   - **Result:** 2,000 VMs share **one physical host copy** of the kernel and
-     shared JS runtime `.cwasm`.
+### 3.5 Single-Pass Page Zeroing (High-Watermark Pre-Mapping, No Double Zeroing)
+- **Problem:** Demand-faulting 4 KiB pages via guest `#PF` + `memset(0)` inside
+  the guest immediately triggers a host NPT fault where Linux *also* zeroes the
+  backing page (guest `#PF` + 2× zeroing + host `VMEXIT`).
+- **Design:**
+  - Track a monotonic physical high-watermark `hwm_gpa` in Slot 3. Fresh pages
+    allocated above `hwm_gpa` come from a fresh anonymous `MAP_PRIVATE` host
+    mapping and are **already guaranteed zeroed by Linux** — the guest maps PTEs
+    eagerly on linear-memory / GC-heap growth without guest `#PF`s or a second
+    `memset(0)`.
+  - Pages recycled by the guest free-list below `hwm_gpa` already have warm host
+    NPT entries and are zeroed once inside the guest with **0 `VMEXIT`s**.
 
-### Per-VM Private Dirty Memory Budget (Steady State)
-
-| Subsystem | Virtual Reservation | Committed Physical Pages (Native TS) | Committed Physical Pages (JS / HTTP) | Mechanism |
-| :--- | ---: | ---: | ---: | :--- |
-| Boot structs, GDT/IDT, 4-level PTEs, per-CPU TLS | 64 KiB | **48 KiB** | **64 KiB** | Static BSS + small page-table pool |
-| Kernel + Wasm call stack (with guard page) | 2–4 MiB | **32–64 KiB** | **64–128 KiB** | Demand-faulted on `#PF`, unmapped guard page |
-| Kernel heap (`Engine`, `Store`, `VMContext`, VirtIO rings) | Dynamic | **192 KiB** | **320–512 KiB** | `#![no_std]` allocator (`talc`/`dlmalloc`), lazy `NativeServices` |
-| Wasm linear memory (+ 4 GiB virtual guard) | 4 GiB + guard | **64 KiB** (1 page) | **128–256 KiB** | Demand-faulted 4 KiB frames (`custom-virtual-memory`) |
-| Wasm GC heap (`Generational` / `MarkCompact`) | 512 KiB – 2 MiB initial | **0–64 KiB** | **256 KiB – 1 MiB** | Demand-faulted pages; `gc_heap_initial_size` tuned for microVM |
-| **Total guest unique dirty RAM** | — | **~400–600 KiB** | **~0.9–2.0 MiB** | Reclaimed between requests via free-page reporting |
-
-- **Returning freed guest pages to the host:** Wire Offscript's existing
-  `embedding::trim_memory`, `reclaim_gc_heap_pages`, and `discard_linear_range`
-  (`src/embedding.rs`) to **VirtIO-balloon free-page reporting** (or KVM page
-  discard hypercalls) so post-GC / post-request unused 4 KiB frames trigger
-  `MADV_DONTNEED` in the host VMM immediately.
+### 3.6 Warm Working-Set Floor & Zero-Crossing In-Guest `now` / `random` / `Math`
+- **Avoiding `MADV_DONTNEED` thrashing:** Never zap NPT mappings of the active
+  GC nursery between back-to-back requests. Maintain a configurable warm floor
+  (e.g., `512 KiB–1 MiB` in Slot 3) and call `madvise(MADV_DONTNEED)` on the
+  host `Slot 3` slice only for **spike allocations above the floor** or when an
+  instance goes **idle past cooldown** (mirroring `serve --gc-idle-ms`).
+- **Eliminating Wasm→host crossings on hot JS primitives:**
+  - **Clock (`Date.now()`, `performance.now()`):** Map Slot 2 Page 0 into a tiny
+    read-only Wasm memory (or Cranelift intrinsic) reading `RDTSC` scaled by the
+    host's `pvclock` multiplier/offset — **0 `VMEXIT`s and 0 Wasm→host calls**.
+  - **PRNG (`Math.random()`):** Step an in-guest `xoshiro256**` seeded from Slot
+    2's per-clone 256-bit seed (refreshed automatically on snapshot resume) —
+    **0 `VMEXIT`s and 0 Wasm→host calls**.
+  - **Preemption / Timeouts:** A host timer writes an epoch bump (or sets
+    `kvm_run.immediate_exit = 1` + signal kick as hard backstop) so runaway
+    loops abort cleanly at Cranelift epoch safepoints or reset via CoW delta.
 
 ---
 
-## 4. Wasmtime `#![no_std]` + AoT Technical Design
+## 4. Memory Layout & Per-VM Footprint Budget
 
-### 4.1 Audit of the Pinned Wasmtime 50 Fork (`jeromegn/wasmtime`)
+### Guest Physical Address (`GPA`) Map
 
-`crates/wasmtime` (`#![no_std]` at `crates/wasmtime/src/lib.rs:390`) already
-supports bare-metal AoT execution with:
+| Slot | GPA Range | Host Mapping | Guest Permissions | Contents |
+| :---: | :--- | :--- | :---: | :--- |
+| **0** | `0x0000_0000 .. 0x1fff_ffff` | Shared 2 MiB THP `memfd` (`KVM_MEM_READONLY` + `KVM_PRE_FAULT_MEMORY`) | `RX` / `RO` (2 MiB PDEs) | Unikernel `.text`/`.rodata` + shared `runtime.cwasm` & lazy engine `.cwasm`s |
+| **1** | `0x2000_0000 .. 0x2fff_ffff` | Per-tenant cached file (`KVM_MEM_READONLY`) | `RX` / `RO` (`W^X` PTEs) | Precompiled tenant `unit.cwasm` (`Module::deserialize_raw` in-place) |
+| **2** | `0x3000_0000 .. 0x3fff_ffff` | Per-VM Host-RW / Guest-RO (`KVM_MEM_READONLY`) | `RO` | Page 0: `pvclock`, 256-bit RNG seed, req header; Pages 1+: `fs_http_in` zero-copy ingress |
+| **3** | `0x4000_0000 .. 0x4000_0000 + cap` | Per-VM `MAP_PRIVATE` over Zygote snapshot (or fresh anon) | `RW` (no-exec `NX=1`) | GDT/IDT/PTEs, `GSBASE` TLS, stack, `Store`/`VMContext`, `fs_http_out`, linear + GC heaps |
+
+### Steady-State Private Dirty Memory per Active MicroVM (Post-Snapshot Clone)
+
+| Component in Slot 3 | Native TypeScript | ES2025+ HTTP Handler (Post-`$init` CoW Clone) |
+| :--- | ---: | ---: |
+| Page tables, GDT/IDT, TLS, active stack | 64 KiB | 96 KiB |
+| Request-dirtied `Store` / `VMContext` / `fs_http_out` pages | 64 KiB | 128–256 KiB |
+| Request-dirtied Wasm linear memory pages | 64 KiB | 64–128 KiB |
+| Request-dirtied Wasm Generational GC nursery / heap pages | **0–64 KiB** | **256 KiB – 1.0 MiB** |
+| Host VMM `VmInstance` + KVM kernel structs (`vm_fd` + `vcpu_fd`) | ~64 KiB | ~64 KiB |
+| **Unique physical RAM per warm VM** | **~256–320 KiB** | **~0.6–1.6 MiB** |
+
+At **~1.0–1.5 MiB** unique physical RAM per warm JS microVM (and **< 350 KiB**
+for Native TypeScript), a single **64 GiB** host comfortably packs **30,000+
+warm idle/bursting tenant VMs** or **4,000+ heavily-allocating VMs** within a
+6 GiB slice.
+
+---
+
+## 5. Wasmtime `#![no_std]` Fork Audit (Local Path Override)
+
+We clone `jeromegn/wasmtime` (`e9253ca`, cached locally in
+`~/.cargo/git/db/wasmtime-8d90a74e15ae73e6`) to a sibling path and point
+`[patch.crates-io]` at it. Building `wasmtime` for `x86_64-unknown-none` with:
 
 ```toml
 wasmtime = {
@@ -202,189 +240,78 @@ wasmtime = {
 }
 ```
 
-Auditing the fork (`rev = e9253ca`) reveals **only 6 `std::` sites** outside
-`#[cfg(feature = "std")]` when `compile` and `component-model` are disabled:
-
-1. `crates/environ/src/lib.rs:135`: `offscript_small_integers()` uses
-   `std::sync::OnceLock` + `std::env::var("OFFSCRIPT_SMALL_INTEGERS")` → return
-   `true` under `#[cfg(not(feature = "std"))]`.
-2. `crates/wasmtime/src/runtime/vm/gc/enabled/mark_compact.rs:116`:
-   `survival_limit_override()` (`OnceLock` + `std::env::var`) → return `None`
-   under `#[cfg(not(feature = "std"))]`.
-3. `mark_compact.rs:224–262`: `SweepPolicy` environment overrides → return
-   `SweepPolicy::default()` under `#[cfg(not(feature = "std"))]`.
-4. `mark_compact.rs:847–860, 1027, 4097`: `OFFSCRIPT_GC_PAUSE` / `std::eprintln!`
-   diagnostics (`Clock` at line 831 already gates `std::time::Instant` on
-   `#[cfg(feature = "std")]`) → gate remaining print/time blocks on `std`.
-5. `mark_compact.rs:2608, 3992`: `std::is_x86_feature_detected!("popcnt")` →
-   use `cfg!(target_feature = "popcnt")` under `no_std` (unikernel targets
-   `x86-64-v2`+, which mandates `popcnt`).
-6. `mark_compact.rs:4427` (`OFFSCRIPT_GC_HUGEPAGES`) &
-   `free_list.rs:787` (`std::cmp::min` → `core::cmp::min`).
-
-### 4.2 Ring-0 Implementation of `wasmtime-platform` (`capi.rs`)
-
-1. **Hardware Float ABI & CPU Feature Verification:**
-   Compile the unikernel with hardware SSE/AVX enabled (custom target spec or
-   `-C target-feature=+sse2,+sse3,+ssse3,+sse4.1,+sse4.2,+popcnt,+cmpxchg16b`
-   with soft-float disabled, or `Config::x86_float_abi_ok(true)` + `raw-cpuid`
-   in `Config::detect_host_feature`). Enable `CR0.MP`, `CR4.OSFXSR`,
-   `CR4.OSXMMEXCPT`, and `CR4.OSXSAVE` (`XCR0` for AVX when advertised by CPUID)
-   in the 64-bit boot stub before calling Rust `kmain`.
-2. **Single-Instruction Per-vCPU TLS (`wasmtime_tls_get` / `wasmtime_tls_set`):**
-   Store a per-CPU struct at `IA32_GS_BASE` (`x86_64`) / `TPIDR_EL1` (`aarch64`)
-   holding Wasmtime's 2 TLS pointer slots (`slot 0` and `slot 1`) so TLS reads
-   and writes are a single `mov rax, gs:[slot*8]`.
-3. **`W^X` Zero-Copy Code Publishing (`CustomCodeMemory`):**
-   Implement `wasmtime::CustomCodeMemory` (`required_alignment = 4096`):
-   `publish_executable(ptr, len)` walks the Ring-0 page table for `[ptr, ptr+len)`,
-   splits any 2 MiB hugepage into 4 KiB PTEs, sets `Present` and clears `RW` +
-   `NX` (`RX` only), and executes `invlpg` (or `ic ivau` + `dsb ish` + `isb` on
-   AArch64).
-4. **Virtual Memory & Demand Paging (`wasmtime_mmap_*`, `wasmtime_mprotect`):**
-   Manage a dedicated high-half virtual address arena (e.g. `0xffff_a000_0000_0000..`,
-   capable of ribuan 4 GiB Wasm guard reservations). `wasmtime_mmap_new`
-   allocates virtual address space without allocating physical frames; when
-   `prot_flags` permits read/write, physical 4 KiB frames are allocated and
-   zeroed lazily on `#PF` (or unmapped on `wasmtime_munmap` / `PROT_NONE` guard
-   regions).
-5. **Ring-0 Hardware Trap Handling (`wasmtime_init_traps`):**
-   - If `#PF` hits a lazy-committed RW virtual page, allocate a zeroed 4 KiB
-     physical frame, map the PTE, and `iretq` straight back to Wasm.
-   - If `#PF` hits an unmapped/guard page (Wasm out-of-bounds memory access or
-     stack-overflow guard page), or if `#DE` (integer divide by zero) or `#UD`
-     (Cranelift `ud2` `unreachable` / Wasm trap) fires, pass
-     `(frame.rip, frame.rbp, has_fault_addr, cr2)` to Wasmtime's registered
-     `wasmtime_trap_handler_t`. Because both kernel and Wasm run in Ring 0,
-     `iretq` / unwinder resumption happens without privilege-ring switching.
-
-### 4.3 `#![no_std]` Offscript Runtime Host Crate (`crates/unikernel-host`)
-
-To keep normal `offscript` CLI builds untouched and keep the unikernel free of
-`std`/`tokio`/`hyper`/`oxc`/`tsrs`:
-
-- Factor the pure runtime host imports out of `src/javascript.rs` and
-  `src/embedding.rs` into a small `#![no_std]` + `alloc` crate
-  (`crates/unikernel-host`):
-  - `offscript:js` math (`libm` + `src/musl_math.rs`, both already pure math),
-  - `offscript:js` `now` and `random` via a `PlatformClockRng` trait,
-  - `offscript:weak` (`WeakRef` / `FinalizationRegistry` sentinel queue over
-    `wasmtime::offscript::*`),
-  - `offscript:engines` `load`: instantiates precompiled `regex.cwasm`,
-    `temporal.cwasm`, and `intl.cwasm` slices from memory on first use,
-  - `offscript:compression` (optional pure-Rust `flate2`/`miniz_oxide` under `alloc`).
-- Compilation on the build host uses `src/target.rs`
-  (`Translation::install_host_boundary`) or `src/http/guest.rs` so WASI imports
-  are stripped at compile time down to `fd_write` / `fs_http_in` / `fs_http_out`.
+requires guarding **only 6 `std::` sites** in our fork:
+1. `crates/environ/src/lib.rs:135`: `offscript_small_integers()` → `true` when `not(feature = "std")`.
+2. `crates/wasmtime/src/runtime/vm/gc/enabled/mark_compact.rs:116`: `survival_limit_override()` → `None` when `not(feature = "std")`.
+3. `mark_compact.rs:224–262`: `SweepPolicy` env overrides → `SweepPolicy::default()` when `not(feature = "std")`.
+4. `mark_compact.rs:847–860, 1027, 4097`: `OFFSCRIPT_GC_PAUSE` / `std::eprintln!` diagnostics → gate on `#[cfg(feature = "std")]`.
+5. `mark_compact.rs:2608, 3992`: `std::is_x86_feature_detected!("popcnt")` → `cfg!(target_feature = "popcnt")` under `no_std`.
+6. `mark_compact.rs:4427` (`OFFSCRIPT_GC_HUGEPAGES`) & `free_list.rs:787` (`std::cmp::min` → `core::cmp::min`).
 
 ---
 
-## 5. Direct Hardware & CPU Access from Wasm / Native TypeScript
+## 6. Phased Execution Roadmap & Validation Gates
 
-Because Wasm executes in Ring 0 in the same address space as devices, drivers or
-low-level workloads written in **strict native TypeScript** (or linked Wasm
-modules) can opt into capability-gated hardware primitives:
-
-1. **Zero-Crossing MMIO (`memory $mmio`) & DMA (`memory $dma`):**
-   - Map device BAR physical pages with `PAT` Uncacheable (`PCD | PWT`) flags
-     into a secondary Wasm linear memory. Using Wasm atomic loads/stores
-     (`i32.atomic.load` / `i32.atomic.store`) prevents Cranelift from
-     coalescing or dead-store-eliminating register accesses — **0 host/Wasm
-     crossings per MMIO operation**.
-   - Back `$dma` with pinned physical pages and expose
-     `hw:dma/phys_addr(offset: i32) -> i64` for programming VirtIO / NVMe rings.
-2. **CPU Intrinsics:**
-   - Control-plane host imports (`hw:cpu/cpuid`, `hw:cpu/rdmsr`, `hw:cpu/wrmsr`)
-     cost ~5–10 ns in Ring 0 (ordinary function call, no `syscall`).
-   - Hot-path intrinsics (`hw:intrinsic/rdtsc`, `port_in*`, `port_out*`,
-     `pause`, `mfence`) can lower inline in Cranelift to 1–2 native instructions.
-3. **GC-Safe Interrupt Dispatch (Top-Half ISR + Wasmtime Epoch Safepoints):**
-   - Hardware ISRs never jump directly into Wasm mid-allocation.
-   - A ~20-instruction naked Rust ISR masks/EOIs the APIC, pushes an IRQ mask to
-     a lock-free shared word, and calls `Engine::increment_epoch()`. Wasm wakes
-     immediately from `hlt` (if idle) or yields cleanly at the next Cranelift
-     epoch/GC safepoint to run the bottom-half handler.
-
----
-
-## 6. Phased Implementation Roadmap & Validation Gates
-
-All host-side builds and checks run through `scripts/agent-cargo.sh` and
+All host builds and checks run through `scripts/agent-cargo.sh` and
 `scripts/agents.py check --path .` so shared host build limits, Test262, and
-`scripts/perf-gate.py` remain unaffected.
+`scripts/perf-gate.py` stay 100% green.
 
-### Phase 0 — Wasmtime Fork `#![no_std]` Gate (Local Path Override)
-- **Work:** Clone `jeromegn/wasmtime` (`e9253ca`) locally, override the
-  `wasmtime`/`cranelift*` `[patch.crates-io]` entries via local `path = "..."`,
-  and add `#[cfg(feature = "std")]` guards around the 6 `std::` sites
-  (`crates/environ/src/lib.rs`, `mark_compact.rs`, `free_list.rs`).
-- **Validation:** `cargo check --target x86_64-unknown-none --no-default-features --features runtime,gc,gc-copying,custom-virtual-memory,custom-native-signals`
-  passes cleanly with zero warnings.
+### Phase 0 — Local Wasmtime `#![no_std]` Gate
+- **Work:** Clone `jeromegn/wasmtime` locally, apply the `[patch.crates-io]`
+  path override, and guard the 6 `std::` sites above.
+- **Gate:** `cargo check --target x86_64-unknown-none --no-default-features --features runtime,gc,gc-copying,custom-virtual-memory,custom-native-signals`
+  succeeds with zero errors.
 
-### Phase 1 — Minimal PVH Unikernel Boot + AoT Smoke (`signals_based_traps=false`)
-- **Work:** Create isolated `crates/unikernel` (`#![no_std]` binary crate, not
-  pulled into normal `offscript` CLI builds):
-  - PVH ELF note (`XEN_ELFNOTE_PHYS32_ENTRY`), 32→64-bit transition, SSE/AVX
-    enablement, GDT, `GSBASE` TLS, physical memory map parser (`hvm_start_info`),
-    `talc`/`dlmalloc` global allocator, batched `0x3F8`/`0xE9` console, and
-    `isa-debug-exit`.
-  - Boot with `signals_based_traps(false)` + `CustomCodeMemory` loading an
-    embedded AoT Native TypeScript `.cwasm` (`Module::deserialize_raw`) and
-    verifying console output.
-- **Validation:** Boots and exits cleanly under
-  `qemu-system-x86_64 -M microvm -enable-kvm -nographic -kernel ...` in **< 5 ms**
-  wall time.
-
-### Phase 2 — Ring-0 Page Tables, Demand Paging & IDT Native Traps
+### Phase 1 — Minimal `crates/unikernel-vmm` (`kvm-ioctls`) + `crates/unikernel` 64-Bit Boot & AoT Smoke
 - **Work:**
-  - Implement 4-level Ring-0 page-table manager (`wasmtime_mmap_*`,
-    `wasmtime_mprotect`) with virtual address reservation, `W^X` PTE splits in
-    `CustomCodeMemory`, and lazy 4 KiB physical frame commit on `#PF`.
-  - Wire IDT `#PF`, `#DE`, and `#UD` handlers to `wasmtime_init_traps` and switch
-    AoT compilation to `signals_based_traps(true)` (restoring zero-branch 4 GiB
-    bounds checks and stack guard pages).
-- **Validation:** Dedicated trap test suite in QEMU `microvm` covering:
-  out-of-bounds linear memory traps, integer divide-by-zero traps, `unreachable`,
-  deep recursion `RangeError` / stack-guard recovery, and multi-cycle
-  `Generational` + `MarkCompact` GC stress runs.
+  - Build `crates/unikernel-vmm` (`kvm-ioctls`, direct 64-bit `KVM_SET_SREGS`
+    entry, 4-slot GPA setup, synchronous `OUT dx, eax` hypercall loop reading
+    `kvm_run.io`).
+  - Build `crates/unikernel` (`#![no_std]` `x86_64-unknown-none` ELF: `GSBASE`
+    TLS, high-watermark physical allocator, `CustomCodeMemory`, batched
+    `HC_CONSOLE_WRITE`).
+  - Precompile a strict Native TypeScript module to `.cwasm` (Spectre `cmov`s
+    disabled), map into Slot 1, execute via `Module::deserialize_raw`, and return
+    result over `OUT dx, eax`.
+- **Gate:** Cold VM creation + 64-bit boot + Native TS `.cwasm` execution +
+  teardown completes in **< 1 ms**, with `< 512 KiB` dirty Slot 3 RAM.
 
-### Phase 3 — `#![no_std]` Offscript JS Runtime Bridge & `compile --unikernel`
+### Phase 2 — Ring-0 2 MiB/4 KiB Page Tables, 4 GiB Virtual Guards & 0-`VMEXIT` IDT Traps
 - **Work:**
-  - Extract `crates/unikernel-host` (`offscript:js`, `offscript:weak`, `pvclock`
-    `now`, `rdrand` `random`, lazy `.cwasm` engine loader).
-  - Add `--target unikernel-x86_64` (`x86_64-unknown-none`) packaging to
-    `offscript compile` that emits a self-contained PVH `.elf` with a
-    4 KiB-aligned `PT_LOAD` `.cwasm` segment (plus `--unikernel-split` for
-    shared runtime/unit artifacts).
-- **Validation:** Full ES2025+ scripts, `Promise`/microtask drain, `RegExp`,
-  `WeakRef`/`FinalizationRegistry`, and selected JS Zoo benchmarks execute in
-  `qemu -M microvm -enable-kvm` within **±3% of native Linux `offscript`** CPU
-  time at **< 2 MiB** committed guest physical pages.
+  - Implement `wasmtime_mmap_*` / `wasmtime_mprotect` over the `0xffff_a000_...`
+    virtual guard arena (2 MiB PDEs where possible, 4 KiB `W^X` & guard splits,
+    single-zeroing high-watermark frame commit).
+  - Wire Ring-0 IDT `#PF`, `#DE`, and `#UD` directly to `wasmtime_init_traps`
+    (verifying KVM exception bitmap leaves them non-intercepted so traps take
+    **0 `VMEXIT`s**).
+- **Gate:** Out-of-bounds memory traps, divide-by-zero, `unreachable`, stack
+  overflow recovery, and multi-cycle `Generational` + `MarkCompact` GC stress
+  tests all pass inside KVM.
 
-### Phase 4 — `GuestIoChannel` (Shared-Memory Ring / `vhost-user` + `virtio-vsock`) + APIC Timers + Page Reclaim
+### Phase 3 — `#![no_std]` Offscript JS Runtime (`crates/unikernel-host`) & Zero-Crossing Primitives
 - **Work:**
-  - Define `GuestIoChannel` driving `fs_http_in` / `fs_http_out`
-    (`src/http/guest.rs`), with both:
-    - **Portable `virtio-vsock`** (`VirtioMmio`) for stock Firecracker / Cloud
-      Hypervisor / QEMU `microvm`, and
-    - **Zero-copy shared-memory SPSC ring** (`memory-backend-memfd,share=on` +
-      `vhost-user` / `ivshmem-doorbell` on QEMU, or synchronous `PIO`/`vmcall`
-      on an embedded `kvm-ioctls` / `libkrun` runner).
-  - Wire Local APIC `TSC-Deadline` interrupts to JS `setTimeout` and Wasmtime
-    `increment_epoch()` request timeouts (`--timeout-ms`).
-  - Add `virtio-balloon` free-page reporting to `embedding::trim_memory`.
-- **Validation:** End-to-end `serve(req => new Response(...))` unikernel
-  throughput and sub-2 µs round-trip latency on the shared-memory channel,
-  timeout preemption test, and post-GC host RSS drop verification.
+  - Extract `#![no_std]` `crates/unikernel-host` (`offscript:weak`, lazy `.cwasm`
+    engine loader from Slot 0 for `RegExp`/`Temporal`/`Intl`, `libm`/`musl_math`).
+  - Wire Slot 2 `pvclock` (`RDTSC` `Date.now()` / `performance.now()`) and
+    per-clone 256-bit seeded `xoshiro256**` (`Math.random()`).
+  - Support `--link runtime` split `.cwasm` loading (shared Slot 0
+    `runtime.cwasm` + tenant Slot 1 `unit.cwasm` with 2 MiB hugepage backing +
+    `KVM_PRE_FAULT_MEMORY`).
+- **Gate:** ES2025+ scripts, `Promise` microtasks, `RegExp`, `WeakRef`, and JS
+  Zoo benchmarks run inside the microVM **matching or beating Linux `offscript`
+  throughput** (thanks to disabled Cranelift Spectre `cmov`s + 2 MiB PDEs).
 
-### Phase 5 — Multi-VMM Portability & 1,000-VM Density Harness
+### Phase 4 — Zero-Copy `fs_http_in` / `fs_http_out` Serving, Zygote CoW Snapshots & Worker Pool
 - **Work:**
-  - Verify identical PVH ELF boot + `virtio-vsock` across **Firecracker**,
-    **Cloud Hypervisor** (adding `VirtioPci` + `virtio-pmem` DAX), and
-    **`libkrun`**, plus `aarch64-unknown-none` (`Image` + FDT).
-  - Build `bench/unikernel-density.py` launching 500–2,000 concurrent microVMs
-    sharing one `offscript-unikernel.elf` + `runtime.cwasm` via host file-backed
-    mappings / CoW snapshots.
-- **Validation:** Measure total host physical memory (`PSS` vs `RSS`), cold boot
-  p50/p99, snapshot-restore latency, and aggregate req/s across 1,000 live
-  tenant microVMs.
+  - Connect Offscript's HTTP packet guest (`src/http/guest.rs` `fs_http_in` in
+    read-only Slot 2, `fs_http_out` in Slot 3) to `HC_READY_FOR_REQUEST` /
+    `HC_HTTP_RESPONSE` / `HC_YIELD_ASYNC`.
+  - Implement Post-`$init` Zygote snapshot capture (`KVM_GET_DIRTY_LOG` + vCPU
+    regs) and `MAP_PRIVATE` CoW clone instantiation (+ fast delta reset & warm
+    nursery floor / idle `MADV_DONTNEED` reclaim).
+  - Build the $P$-thread core-pinned / CCD-aware `io_uring` + `KVM_RUN` host
+    multiplexer (`offscript serve-vm` / `http-vm-bench`).
+- **Gate:** Measure **< 150 µs** CoW clone cold-start, **< 1 µs** host↔guest
+  hypercall overhead, timeout preemption, and scale benchmark across **1,000–5,000
+  concurrent tenant microVMs** on this 32-thread host (`PSS`/VM, p50/p99 latency,
+  aggregate req/s).
