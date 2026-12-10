@@ -1,0 +1,35 @@
+[workspace]
+
+[package]
+name = "offscript-unikernel"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Ring-0 #![no_std] Wasmtime AoT unikernel for Offscript KVM microVMs"
+
+[dependencies]
+offscript-unikernel-abi = { path = "../unikernel-abi" }
+wasmtime = { path = "/data/src/github.com/jeromegn/wasmtime/crates/wasmtime", default-features = false, features = ["runtime", "gc", "gc-copying", "custom-virtual-memory"] }
+dlmalloc = "0.2.14"
+raw-cpuid = "11.6.0"
+
+[features]
+default = []
+# Compatibility no-op so scripts/agent-cargo.sh (--features test262-cache) works directly.
+test262-cache = []
+# Phase 2 hardware Ring-0 IDT trap hooks (`#PF` / `#DE` / `#UD`).
+vm-traps = ["wasmtime/custom-native-signals"]
+
+[profile.dev]
+panic = "abort"
+debug = 0
+
+[profile.test262]
+inherits = "dev"
+opt-level = 2
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = "thin"
+codegen-units = 1

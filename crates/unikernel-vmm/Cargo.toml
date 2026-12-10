@@ -1,0 +1,32 @@
+[workspace]
+
+[package]
+name = "offscript-unikernel-vmm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Zero-legacy kvm-ioctls host VMM and AoT precompiler for Offscript Ring-0 unikernels"
+
+[dependencies]
+offscript-unikernel-abi = { path = "../unikernel-abi" }
+wasmtime = { path = "/data/src/github.com/jeromegn/wasmtime/crates/wasmtime", default-features = false, features = ["std", "runtime", "cranelift", "all-arch", "gc", "gc-copying", "wat"] }
+kvm-ioctls = "0.19"
+kvm-bindings = { version = "0.10", features = ["fam-wrappers"] }
+object = { version = "0.40", default-features = false, features = ["read_core", "elf"] }
+anyhow = "1"
+libc = "0.2"
+
+[features]
+default = []
+# Compatibility no-op so scripts/agent-cargo.sh (--features test262-cache) works directly.
+test262-cache = []
+
+[profile.dev]
+debug = 0
+
+[profile.test262]
+inherits = "dev"
+opt-level = 2
+
+[profile.release]
+lto = "thin"

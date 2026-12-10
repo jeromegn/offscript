@@ -1,0 +1,8 @@
+[package]
+name = "offscript-unikernel-abi"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Shared guest/host memory map and hypercall ABI for Offscript KVM microVMs"
+
+[dependencies]
