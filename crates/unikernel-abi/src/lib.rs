@@ -22,9 +22,14 @@ pub const SLOT0_MAX_LEN: u64 = 0x1fe0_0000;
 pub const SLOT1_GPA: u64 = 0x2000_0000;
 pub const SLOT1_MAX_LEN: u64 = 0x1000_0000;
 
-/// Slot 2 (Guest RO / Host RW): [`ControlPage`] at offset 0 + `fs_http_in` ingress.
+/// Slot 2 (Guest RO / Host RW): [`ControlPage`] at offset 0 + `fs_http_in` ingress
+/// (`0x3000_1000 .. 0x3010_0000`) + host capability / async fetch response buffer
+/// (`0x3010_0000 .. 0x3020_0000`).
 pub const SLOT2_GPA: u64 = 0x3000_0000;
 pub const SLOT2_INGRESS_GPA: u64 = SLOT2_GPA + PAGE_SIZE;
+pub const SLOT2_INGRESS_MAX_LEN: u64 = 0x10_0000 - PAGE_SIZE;
+pub const SLOT2_HOST_RESP_GPA: u64 = SLOT2_GPA + 0x10_0000;
+pub const SLOT2_HOST_RESP_LEN: u64 = 0x10_0000;
 
 /// Slot 3 (Guest RW / NX): Output page, page tables, stack, `.data`/`.bss`, and heaps.
 pub const SLOT3_GPA: u64 = 0x4000_0000;
@@ -69,8 +74,120 @@ pub const HC_CONSOLE_FLUSH: u16 = 0x0103;
 pub const HC_SNAPSHOT_L0_READY: u16 = 0x0104;
 /// Multi-turn request response ready (`eax` = response byte count in `OutputPage::console`).
 pub const HC_HTTP_RESPONSE: u16 = 0x0105;
+/// Synchronous host capability RPC (`eax` = Slot 3 GPA of [`HostCallRequest`];
+/// host writes [`HostCallResponse`] + payload to [`SLOT2_HOST_RESP_GPA`]).
+pub const HC_HOST_CALL: u16 = 0x0106;
 /// Unrecoverable guest panic or trap (`eax` = message length in `OutputPage::console`).
 pub const HC_PANIC: u16 = 0x01ff;
+
+// ---------------------------------------------------------------------------
+// Synchronous `HC_HOST_CALL` Opcodes & Capability Flags
+// ---------------------------------------------------------------------------
+
+pub const HOST_CAP_SYNC_CALL: u32 = 1 << 0;
+pub const HOST_CAP_CRYPTO: u32 = 1 << 1;
+pub const HOST_CAP_COMPRESSION: u32 = 1 << 2;
+pub const HOST_CAP_FETCH: u32 = 1 << 3;
+pub const HOST_CAP_INTL: u32 = 1 << 4;
+pub const HOST_CAP_TZ: u32 = 1 << 5;
+pub const HOST_CAP_ALL: u32 = HOST_CAP_SYNC_CALL
+    | HOST_CAP_CRYPTO
+    | HOST_CAP_COMPRESSION
+    | HOST_CAP_FETCH
+    | HOST_CAP_INTL
+    | HOST_CAP_TZ;
+
+pub const HOST_OP_INTL_DATA_LEN: u32 = 0x0100;
+pub const HOST_OP_INTL_LOCALE_OP: u32 = 0x0101;
+
+pub const HOST_OP_TZ_GET: u32 = 0x0200;
+pub const HOST_OP_TZ_OFFSET: u32 = 0x0201;
+pub const HOST_OP_TZ_CANDIDATES: u32 = 0x0202;
+pub const HOST_OP_TZ_TRANSITION: u32 = 0x0203;
+
+pub const HOST_OP_COMPRESS_CREATE: u32 = 0x0300;
+pub const HOST_OP_COMPRESS_STEP: u32 = 0x0301;
+pub const HOST_OP_COMPRESS_DROP: u32 = 0x0302;
+
+pub const HOST_OP_CRYPTO_RANDOM: u32 = 0x0400;
+pub const HOST_OP_CRYPTO_DIGEST: u32 = 0x0401;
+pub const HOST_OP_CRYPTO_HMAC_SIGN: u32 = 0x0402;
+pub const HOST_OP_CRYPTO_HMAC_VERIFY: u32 = 0x0403;
+pub const HOST_OP_CRYPTO_CIPHER: u32 = 0x0404;
+
+/// Magic for Slot 0 indexed IANA `TZif` pack (`"FSTZ"`, version 1).
+pub const TZ_PACK_MAGIC: [u8; 4] = *b"FSTZ";
+pub const TZ_PACK_VERSION: u32 = 1;
+
+/// Magic for [`AsyncFetchYieldDesc`] in Slot 3 (`"FTCH"`).
+pub const ASYNC_FETCH_REQ_MAGIC: u32 = 0x4654_4348;
+/// Magic for [`AsyncFetchRespHeader`] in Slot 2 (`"FRSP"`).
+pub const ASYNC_FETCH_RESP_MAGIC: u32 = 0x4652_5350;
+
+/// Guest-allocated request descriptor in Slot 3 passed via `eax` to [`HC_HOST_CALL`].
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct HostCallRequest {
+    pub op: u32,
+    pub flags: u32,
+    pub arg0: u64,
+    pub arg1: u64,
+    pub arg2: u64,
+    pub req_gpa: u64,
+    pub req_len: u32,
+    pub _pad: u32,
+}
+
+const _: () = assert!(core::mem::size_of::<HostCallRequest>() == 48);
+
+/// Host-populated response header written to [`SLOT2_HOST_RESP_GPA`] on [`HC_HOST_CALL`],
+/// immediately followed by `resp_len` response payload bytes.
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct HostCallResponse {
+    pub status: i32,
+    pub resp_len: u32,
+    pub out0: u64,
+    pub out1: u64,
+    pub out2: u64,
+}
+
+const _: () = assert!(core::mem::size_of::<HostCallResponse>() == 32);
+
+/// Guest-allocated descriptor in Slot 3 passed via `eax` to [`HC_YIELD_ASYNC`]
+/// when yielding for an outbound `fetch()` request.
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct AsyncFetchYieldDesc {
+    pub magic: u32,
+    pub flags: u32,
+    pub fetch_id: u64,
+    pub payload_gpa: u64,
+    pub payload_len: u32,
+    pub _pad: u32,
+}
+
+const _: () = assert!(core::mem::size_of::<AsyncFetchYieldDesc>() == 32);
+
+/// Host-populated response header written to [`SLOT2_HOST_RESP_GPA`] before resuming
+/// a guest suspended at [`HC_YIELD_ASYNC`] for an outbound `fetch()`.
+///
+/// Immediately followed by `head_meta_len` bytes (Offscript `FetchHead::metadata()` wire format)
+/// and then `body_len` bytes (when `has_body != 0`).
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct AsyncFetchRespHeader {
+    pub magic: u32,
+    /// `0` = NetworkError, `1` = Complete (buffered).
+    pub mode: u32,
+    pub fetch_id: u64,
+    pub head_meta_len: u32,
+    pub body_len: u32,
+    pub has_body: u32,
+    pub _pad: u32,
+}
+
+const _: () = assert!(core::mem::size_of::<AsyncFetchRespHeader>() == 32);
 
 // ---------------------------------------------------------------------------
 // ControlPage Flags
@@ -142,7 +259,19 @@ pub struct ControlPage {
     pub ingress_len: u32,
     /// Host-assigned request sequence ID for multi-turn serving.
     pub request_id: u32,
-    pub _reserved: [u8; 4096 - 296],
+    /// Optional shared precompiled `intl.cwasm` lazy engine in Slot 0 (engine index 3).
+    pub intl_cwasm_gpa: u64,
+    pub intl_cwasm_len: u64,
+    /// Optional shared read-only `FSI1` ICU4X Intl payload blob in Slot 0.
+    pub intl_data_gpa: u64,
+    pub intl_data_len: u64,
+    /// Optional shared read-only `FSTZ1` indexed IANA TZif pack in Slot 0.
+    pub tz_data_gpa: u64,
+    pub tz_data_len: u64,
+    /// Bitmask of host-enabled capabilities (`HOST_CAP_*`).
+    pub host_cap_flags: u32,
+    pub _cap_pad: u32,
+    pub _reserved: [u8; 4096 - 352],
 }
 
 const _: () = assert!(core::mem::size_of::<ControlPage>() == 4096);

@@ -19,7 +19,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use dlmalloc::Dlmalloc;
 use offscript_unikernel_abi::*;
 use offscript_unikernel_host::{
-    JsRequestBridge, PlatformCallbacks, PrecompiledEngineImage, UnikernelHostState,
+    JsRequestBridge, PlatformCallbacks, UnikernelHostState,
 };
 use wasmtime::{
     Caller, Collector, Config, CustomCodeMemory, Engine, Instance, Linker, Module, Result, Store,
@@ -66,6 +66,25 @@ pub(crate) fn hypercall(opcode: u16, arg: u32) {
 
 fn yield_async_hypercall(arg: u32) {
     hypercall(HC_YIELD_ASYNC, arg);
+}
+
+fn host_call_hypercall(req: &HostCallRequest) -> (HostCallResponse, &'static [u8]) {
+    hypercall(HC_HOST_CALL, (req as *const HostCallRequest) as u32);
+    let resp = unsafe { core::ptr::read_volatile(SLOT2_HOST_RESP_GPA as *const HostCallResponse) };
+    let hdr_size = core::mem::size_of::<HostCallResponse>();
+    let max_payload = (SLOT2_HOST_RESP_LEN as usize).saturating_sub(hdr_size);
+    let len = (resp.resp_len as usize).min(max_payload);
+    let payload = if len > 0 {
+        unsafe {
+            core::slice::from_raw_parts(
+                (SLOT2_HOST_RESP_GPA as usize + hdr_size) as *const u8,
+                len,
+            )
+        }
+    } else {
+        &[]
+    };
+    (resp, payload)
 }
 
 #[inline(always)]
@@ -600,7 +619,7 @@ fn serve_request_loop(
 ) -> Result<()> {
     let dispatcher = RequestDispatcher::build(store, instance, rt_inst, export_name)?;
     let mut resp_buf: Vec<u8> = Vec::with_capacity(256);
-    let max_ingress = (HUGE_PAGE_SIZE - PAGE_SIZE) as usize;
+    let max_ingress = SLOT2_INGRESS_MAX_LEN as usize;
 
     // Initial Post-$init L1 checkpoint: host captures L1 snapshot here before request #1.
     output_page_mut().trap_count = idt::wasm_trap_count() as u32;
@@ -620,6 +639,10 @@ fn serve_request_loop(
             unsafe { core::slice::from_raw_parts(SLOT2_INGRESS_GPA as *const u8, ingress_len) };
 
         dispatcher.handle(store, ctrl, ingress, &mut resp_buf)?;
+        offscript_unikernel_host::fetch::pump_pending_fetches(
+            store,
+            rt_inst.unwrap_or(instance),
+        )?;
 
         if !resp_buf.is_empty() {
             ConsoleWriter::push_bytes(&resp_buf);
@@ -645,20 +668,15 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
     let t0 = rdtsc();
     let engine = build_engine(ctrl)?;
 
-    let mut host_state = UnikernelHostState::from_control(
+    let host_state = UnikernelHostState::from_control(
         ctrl,
         PlatformCallbacks {
             write_console: ConsoleWriter::push_bytes,
             read_tsc: rdtsc,
             yield_async: yield_async_hypercall,
+            host_call: host_call_hypercall,
         },
     );
-    for i in 0..3 {
-        host_state.engine_images[i] = PrecompiledEngineImage {
-            gpa: read_ctrl(&raw const ctrl.engine_cwasm_gpa[i]),
-            len: read_ctrl(&raw const ctrl.engine_cwasm_len[i]),
-        };
-    }
     let mut store = Store::new(&engine, host_state);
 
     let (rt_inst, instance) = if (initial_flags & FLAG_CHECKPOINT_L0) != 0 {
@@ -675,6 +693,8 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
         let mut linker = Linker::new(&engine);
         link_host(&mut linker, &[&rt_mod])?;
         let rt_inst = linker.instantiate(&mut store, &rt_mod)?;
+        // Install Web Crypto host callback before `fs_runtime_start` so `crypto` is active in L0.
+        offscript_unikernel_host::crypto_compression::enable_web_crypto(&mut store, &rt_inst)?;
         // Run `$install_globals` + runtime JS preludes + `$fs_register_js_intrinsics`
         // ONCE inside L0 so every tenant waking from L0 skips realm bootstrap completely!
         let start = rt_inst
@@ -747,6 +767,7 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
 
         let pair = if let Some(rt_mod) = &runtime_module {
             let rt_inst = linker.instantiate(&mut store, rt_mod)?;
+            offscript_unikernel_host::crypto_compression::enable_web_crypto(&mut store, &rt_inst)?;
             let mut imports = Vec::new();
             for import in module.imports() {
                 let ext = rt_inst
@@ -758,6 +779,7 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
             (Some(rt_inst), unit_inst)
         } else {
             let inst = linker.instantiate(&mut store, &module)?;
+            offscript_unikernel_host::crypto_compression::enable_web_crypto(&mut store, &inst)?;
             (None, inst)
         };
         let t2 = rdtsc();
@@ -822,6 +844,11 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
             let run = instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")?;
             let code = run.call(&mut store, ())?;
             ensure!(code == 0, "guest returned exit code {code}");
+            // Pump any pending outbound `fetch()` calls started during top-level execution.
+            offscript_unikernel_host::fetch::pump_pending_fetches(
+                &mut store,
+                rt_inst.as_ref().unwrap_or(&instance),
+            )?;
             if let Some(setup) = instance.get_func(&mut store, "offscript.setup") {
                 let setup = setup.typed::<(), ()>(&store)?;
                 setup.call(&mut store, ())?;

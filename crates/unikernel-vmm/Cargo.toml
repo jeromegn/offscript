@@ -9,6 +9,7 @@ description = "Zero-legacy kvm-ioctls host VMM and AoT precompiler for Offscript
 
 [dependencies]
 offscript-unikernel-abi = { path = "../unikernel-abi" }
+offscript-intl-host = { path = "../intl-host" }
 wasmtime = { path = "/data/src/github.com/jeromegn/wasmtime/crates/wasmtime", default-features = false, features = ["std", "runtime", "cranelift", "all-arch", "gc", "gc-copying", "wat"] }
 kvm-ioctls = "0.19"
 kvm-bindings = { version = "0.10", features = ["fam-wrappers"] }
@@ -16,6 +17,20 @@ object = { version = "0.40", default-features = false, features = ["read_core", 
 anyhow = "1"
 libc = "0.2"
 sha2 = "0.10"
+sha1 = { version = "0.10", default-features = false }
+hmac = { version = "0.12", default-features = false }
+getrandom = { version = "0.4.3", default-features = false, features = ["sys_rng"] }
+zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
+aes = { version = "0.9", default-features = false, features = ["zeroize"] }
+aes-gcm = { version = "0.11.1", default-features = false, features = ["hazmat", "zeroize"] }
+cbc = { version = "0.2", default-features = false, features = ["block-padding"] }
+ctr = { version = "0.10", default-features = false, features = ["zeroize"] }
+aes-kw = { version = "0.3.1", default-features = false, features = ["zeroize"] }
+hkdf = { version = "0.12", default-features = false }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
+brotli = { version = "9.1.1", default-features = false, features = ["std"] }
+jiff = { version = "=0.2.38", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 zstd = { version = "0.13.3", default-features = false }
 
 [features]
