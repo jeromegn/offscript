@@ -3,6 +3,8 @@ use offscript::{compile_javascript, execute_javascript};
 #[test]
 fn date_constructor_parses_strings_copies_dates_and_normalizes_fields() {
     let source = r#"
+      // These checks assume local time is UTC: pin the zone (docs/date-local-time.md).
+      if (typeof JAWSM !== 'undefined' && JAWSM.hostLocalZoneSelect) { JAWSM.hostLocalZonePush(85); JAWSM.hostLocalZonePush(84); JAWSM.hostLocalZonePush(67); JAWSM.hostLocalZoneSelect(); }
       function check(value, message) { if (!value) throw new Error('Date constructor: ' + message); }
       check(new Date().getTime() === new Date().getTime(), 'zero arguments use host time');
       check(new Date(1234.9).getTime() === 1234 && new Date(-1234.9).getTime() === -1234, 'single numeric argument clips');

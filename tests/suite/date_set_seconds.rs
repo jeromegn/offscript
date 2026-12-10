@@ -3,6 +3,8 @@ use offscript::{compile_javascript, execute_javascript};
 #[test]
 fn date_second_setters_preserve_arity_coercion_order_and_saved_time() {
     let source = r#"
+      // These checks assume local time is UTC: pin the zone (docs/date-local-time.md).
+      if (typeof JAWSM !== 'undefined' && JAWSM.hostLocalZoneSelect) { JAWSM.hostLocalZonePush(85); JAWSM.hostLocalZonePush(84); JAWSM.hostLocalZonePush(67); JAWSM.hostLocalZoneSelect(); }
       function check(value, message) { if (!value) throw new Error('Date second setter: ' + message); }
       var local = Date.prototype.setSeconds, utc = Date.prototype.setUTCSeconds;
       check(local !== utc && local.name === 'setSeconds' && utc.name === 'setUTCSeconds' &&

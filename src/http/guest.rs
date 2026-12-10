@@ -23,11 +23,14 @@ pub fn compile(source: &str) -> Result<crate::Artifact> {
                     "__fsDrain();",
                 ];
                 let mut translator = crate::backend::start_scripts(&sources, true, true, false)?;
+                // Check for-await-of first: any script using async iteration also
+                // lowers the runtime's async_generators.js, which itself contains
+                // an async generator, so the generic check would misreport it.
+                anyhow::ensure!(!translator.has_async_iteration, "HTTP for-await-of is not yet supported; use a body reader with await reader.read()");
                 anyhow::ensure!(
                     translator.async_generator_functions.is_empty(),
                     "HTTP async generators are not yet supported"
                 );
-                anyhow::ensure!(!translator.has_async_iteration, "HTTP for-await-of is not yet supported; use a body reader with await reader.read()");
                 crate::javascript::install(&mut translator)?;
                 crate::ecmascript::install(&mut translator, true)?;
                 install(&mut translator)?;

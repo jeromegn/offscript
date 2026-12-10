@@ -3,6 +3,8 @@ use offscript::{compile_javascript, execute_javascript};
 #[test]
 fn date_get_timezone_offset_uses_utc_and_requires_a_date_brand() {
     let source = r#"
+      // These checks assume local time is UTC: pin the zone (docs/date-local-time.md).
+      if (typeof JAWSM !== 'undefined' && JAWSM.hostLocalZoneSelect) { JAWSM.hostLocalZonePush(85); JAWSM.hostLocalZonePush(84); JAWSM.hostLocalZonePush(67); JAWSM.hostLocalZoneSelect(); }
       function check(value, message) { if (!value) throw new Error('Date.getTimezoneOffset: ' + message); }
       var method = Date.prototype.getTimezoneOffset;
       check(method.name === 'getTimezoneOffset' && method.length === 0, 'metadata');

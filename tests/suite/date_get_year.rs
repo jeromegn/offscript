@@ -3,6 +3,8 @@ use offscript::{compile_javascript, execute_javascript};
 #[test]
 fn date_get_year_preserves_annex_b_time_and_brand_semantics() {
     let source = r#"
+      // These checks assume local time is UTC: pin the zone (docs/date-local-time.md).
+      if (typeof JAWSM !== 'undefined' && JAWSM.hostLocalZoneSelect) { JAWSM.hostLocalZonePush(85); JAWSM.hostLocalZonePush(84); JAWSM.hostLocalZonePush(67); JAWSM.hostLocalZoneSelect(); }
       function check(value, message) { if (!value) throw new Error('Date.getYear: ' + message); }
       var method = Date.prototype.getYear;
       var descriptor = Object.getOwnPropertyDescriptor(Date.prototype, 'getYear');

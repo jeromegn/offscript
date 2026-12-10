@@ -3,6 +3,8 @@ use offscript::{compile_javascript, execute_javascript};
 #[test]
 fn date_month_setters_preserve_arity_coercion_order_and_utc_fields() {
     let source = r#"
+      // These checks assume local time is UTC: pin the zone (docs/date-local-time.md).
+      if (typeof JAWSM !== 'undefined' && JAWSM.hostLocalZoneSelect) { JAWSM.hostLocalZonePush(85); JAWSM.hostLocalZonePush(84); JAWSM.hostLocalZonePush(67); JAWSM.hostLocalZoneSelect(); }
       function check(value, message) { if (!value) throw new Error('Date month setter: ' + message); }
       var local = Date.prototype.setMonth, utc = Date.prototype.setUTCMonth;
       check(local !== utc && local.name === 'setMonth' && utc.name === 'setUTCMonth' &&

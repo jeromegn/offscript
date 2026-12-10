@@ -189,7 +189,9 @@ async fn gateway_parallel_fetch_merge_retry_deadline_disconnect_and_keepalive() 
         );
         let metrics = server.shutdown().await.unwrap();
         if matches!(engine, EngineKind::Wasm) {
-            assert_eq!(metrics["application_host_calls"], 0);
+            // The gateway's handled upstream failures create errors, and each
+            // captures its stack through the host (docs/error-stack.md).
+            assert_eq!(metrics["application_host_calls"], 2, "{metrics}");
         }
     }
     upstream.abort();

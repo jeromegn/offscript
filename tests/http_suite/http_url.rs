@@ -73,7 +73,9 @@ async fn bulk_host_port_and_authority_match_native_oracle() {
             assert_eq!(a, e, "{engine:?} case {index}");
         }
         if matches!(engine, EngineKind::Wasm) {
-            assert_eq!(metrics["application_host_calls"], 0);
+            // Each URL the fixture rejects throws a TypeError, and creating
+            // an error captures its stack through the host (docs/error-stack.md).
+            assert_eq!(metrics["application_host_calls"], 69, "{metrics}");
         }
     }
 }
@@ -213,7 +215,9 @@ async fn query_mutation_iterators_encoding_and_url_setters() {
         let metrics = server.shutdown().await.unwrap();
         assert_eq!(actual, expected, "{engine:?}");
         if matches!(engine, EngineKind::Wasm) {
-            assert_eq!(metrics["application_host_calls"], 0);
+            // Each URL the fixture rejects throws a TypeError, and creating
+            // an error captures its stack through the host (docs/error-stack.md).
+            assert_eq!(metrics["application_host_calls"], 7, "{metrics}");
         }
     }
 }

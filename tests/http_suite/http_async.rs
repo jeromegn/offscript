@@ -55,6 +55,16 @@ async fn startup_microtasks_complete_before_the_first_request() {
 }
 
 async fn run(source: &str, expected: &str) {
+    run_counted(0, source, expected).await;
+}
+
+/// Runs `source` and checks the Wasm engine's exact number of host imports.
+/// Async/await itself makes none. Two runtime services do: creating an Error
+/// captures its stack (`stack_capture`, docs/error-stack.md), and a promise
+/// rejection enters the unhandled-rejection tracker, an ephemeron table the
+/// host publishes (`offscript:weak`). Tests that create errors or reject
+/// promises pass their exact count, so any new crossing still fails.
+async fn run_counted(host_calls: u64, source: &str, expected: &str) {
     for engine in engines() {
         let server = http::start(ServerConfig {
             engine,
@@ -78,14 +88,14 @@ async fn run(source: &str, expected: &str) {
         assert_eq!(status, 200, "{text}");
         assert_eq!(text, expected);
         if matches!(engine, EngineKind::Wasm) {
-            assert_eq!(metrics["application_host_calls"], 0);
+            assert_eq!(metrics["application_host_calls"], host_calls, "{metrics}");
         }
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn await_values_rejections_and_finally() {
-    run(
+    run_counted(2,
         r#"
       serve(async function (request) {
         var value = await 42, trace = '';
@@ -124,7 +134,7 @@ async fn async_arguments_this_nested_calls_and_loops() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn finalizers_preserve_and_override_every_completion() {
-    run(
+    run_counted(3,
         r#"
       var trace = '';
       async function returned() {
@@ -168,7 +178,7 @@ async fn finalizers_preserve_and_override_every_completion() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn thenables_plain_values_reaction_order_and_parallel_activations() {
-    run(r#"
+    run_counted(9, r#"
       var checkIndex=0;
       function check(ok) { checkIndex++; if (!ok) throw new Error('check failed: ' + checkIndex); }
       var order = '';
@@ -617,7 +627,7 @@ async fn unhandled_async_exceptions_fail_promptly_and_worker_recovers() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn escaped_closures_and_nested_reactions_survive_frame_cleanup() {
-    run(r#"
+    run_counted(2, r#"
       var trace = '';
       async function make(seed) {
         var kept = {value:seed};
@@ -643,7 +653,7 @@ async fn escaped_closures_and_nested_reactions_survive_frame_cleanup() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn promoted_async_bindings_keep_captured_mutations_and_exception_reads() {
-    run(
+    run_counted(2,
         r#"
       var saved, trace = '';
       async function work(seed) {
@@ -687,7 +697,7 @@ async fn promoted_async_bindings_keep_captured_mutations_and_exception_reads() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn promise_capabilities_preserve_adoption_cycles_and_subscription_order() {
-    run(r#"
+    run_counted(4, r#"
       serve(async function () {
         var order = '', resolve;
         var parent = new Promise(function (r) { resolve = r; });
@@ -717,7 +727,7 @@ async fn promise_capabilities_preserve_adoption_cycles_and_subscription_order() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn promise_all_preserves_then_accessors_overrides_and_public_chains() {
-    run(r#"
+    run_counted(2, r#"
       serve(async function () {
         var prototype=Object.getPrototypeOf(function () {});
         var reads=0, calls=0, receiver=false, originalCall=prototype.call;
@@ -750,7 +760,7 @@ async fn promise_all_preserves_then_accessors_overrides_and_public_chains() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn async_result_capability_survives_deferred_adoption_and_settles_once() {
-    run(
+    run_counted(1,
         r#"
       var reads=0, calls=0, release;
       var pending=new Promise(function (r) { release=r; });

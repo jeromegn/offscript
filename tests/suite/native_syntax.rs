@@ -333,7 +333,7 @@ fn native_nullable_record_fields_preserve_generic_null_values() {
     let artifact = offscript::compile_native(source).unwrap();
     assert_eq!(
         offscript::execute(&artifact.wasm).unwrap().stdout,
-        "[object Object]\nnull\n3\n4\nnull\n"
+        "{ text: null, n: 3, leaf: null }\nnull\n3\n4\nnull\n"
     );
 }
 

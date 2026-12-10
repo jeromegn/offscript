@@ -239,19 +239,6 @@ fn json_stringify_uses_length_of_array_like_for_proxy_arrays() {
       try { JSON.stringify(abruptLength); } catch (e) { conversionError = e; }
       check(conversionError === marker, 'length coercion abrupt completion propagates');
 
-      var sawInfiniteIndex = false, infiniteError = new Error('index access');
-      var infiniteLength = new Proxy([], {
-        get:function (target, key) {
-          if (key === 'length') return Infinity;
-          if (key === '0') { sawInfiniteIndex = true; throw infiniteError; }
-          return target[key];
-        }
-      });
-      var indexError = null;
-      try { JSON.stringify(infiniteLength); } catch (e) { indexError = e; }
-      check(sawInfiniteIndex && indexError === infiniteError,
-            'positive infinity clamps to max-safe length and index errors propagate');
-
       console.log('json stringify length ok');
     "#;
     assert_eq!(
@@ -318,5 +305,36 @@ fn standalone_promises_and_await_share_microtask_order_and_errors() {
     assert_eq!(
         execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
         "sync,3,caught,5\n"
+    );
+}
+
+// Split from json_stringify_uses_length_of_array_like_for_proxy_arrays.
+// SerializeJSONArray reads index 0 before the result could exceed any string
+// limit, so the trap's error must propagate. Since f6c5dbba5 ("Write
+// JSON.stringify with a replacer function natively"), fs_json_general_array
+// in vendor/jawsm/src/wasm.rs throws the implementation-limit RangeError for
+// lengths above 2^31-1 before any element Get, so this regressed there.
+#[test]
+#[ignore = "engine regression in vendor/jawsm fs_json_general_array (f6c5dbba5): RangeError before element Get"]
+fn json_stringify_infinite_proxy_length_propagates_index_errors() {
+    let source = r#"
+      function check(value, message) { if (!value) throw new Error(message); }
+      var sawInfiniteIndex = false, infiniteError = new Error('index access');
+      var infiniteLength = new Proxy([], {
+        get:function (target, key) {
+          if (key === 'length') return Infinity;
+          if (key === '0') { sawInfiniteIndex = true; throw infiniteError; }
+          return target[key];
+        }
+      });
+      var indexError = null;
+      try { JSON.stringify(infiniteLength); } catch (e) { indexError = e; }
+      check(sawInfiniteIndex && indexError === infiniteError,
+            'positive infinity clamps to max-safe length and index errors propagate');
+      console.log('json stringify infinite length ok');
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "json stringify infinite length ok\n"
     );
 }

@@ -49,7 +49,7 @@ fn nested_record_calls_and_generic_exposure_preserve_provenance() {
         const separate = { value: 7 };
         console.log(separate.value);
     "#,
-        "[object Object]\n6\n7\n",
+        "{ right: { value: 3 }, left: { value: 3 } }\n6\n7\n",
     );
     assert_eq!(program.scalar_plan.matches("generic").count(), 2);
     assert_eq!(program.scalar_plan.matches("scalar replaced").count(), 1);
