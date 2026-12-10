@@ -15,13 +15,21 @@ impl Instructions {
         attr[0] = 64u64 << 32;
         attr[1] = 1; // PERF_COUNT_HW_INSTRUCTIONS
         attr[5] = (u64::from(inherit) << 1) | (1 << 5) | (1 << 6); // exclude kernel and hypervisor
-        let fd = unsafe { libc::syscall(libc::SYS_perf_event_open, attr.as_ptr(), 0, -1, -1, 8) };
-        ensure!(
-            fd >= 0,
-            "perf_event_open: {}",
-            std::io::Error::last_os_error()
-        );
-        Ok(Self(unsafe { OwnedFd::from_raw_fd(fd as i32) }))
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = attr;
+            anyhow::bail!("instruction counting needs Linux perf_event_open");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let fd = unsafe { libc::syscall(libc::SYS_perf_event_open, attr.as_ptr(), 0, -1, -1, 8) };
+            ensure!(
+                fd >= 0,
+                "perf_event_open: {}",
+                std::io::Error::last_os_error()
+            );
+            Ok(Self(unsafe { OwnedFd::from_raw_fd(fd as i32) }))
+        }
     }
 
     pub fn read(&self) -> u64 {

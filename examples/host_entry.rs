@@ -80,7 +80,14 @@ fn trace(name: &str, mut op: impl FnMut()) {
     if std::env::var("HOST_TRACE").as_deref() == Ok(name) {
         eprintln!(
             "TRACE {} {:x} {:x}",
-            unsafe { libc::syscall(libc::SYS_gettid) },
+            // Thread id for perf attach; Linux-only (0 elsewhere).
+            {
+                #[cfg(target_os = "linux")]
+                let tid = unsafe { libc::syscall(libc::SYS_gettid) } as i64;
+                #[cfg(not(target_os = "linux"))]
+                let tid = 0i64;
+                tid
+            },
             trace_start as *const () as usize,
             trace_end as *const () as usize
         );

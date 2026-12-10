@@ -12,11 +12,11 @@ use wasmtime::{
 mod legacy;
 #[path = "web_assembly_gc.rs"]
 mod gc;
-#[cfg(all(test, feature = "wasm-owned-continuations"))]
+#[cfg(all(test, offscript_jspi))]
 #[path = "web_assembly_jspi_tests.rs"]
 pub(crate) mod jspi_tests;
 
-#[cfg(feature = "wasm-owned-continuations")]
+#[cfg(offscript_jspi)]
 #[path = "web_assembly_jspi.rs"]
 mod jspi;
 
@@ -363,7 +363,7 @@ fn configure_inner(
         ],
         false,
     );
-    #[cfg(not(feature = "wasm-owned-continuations"))]
+    #[cfg(not(offscript_jspi))]
     if let Some(install) = m.get_function_mut("fs_web_asm_jspi_install") {
         install.set_body(Vec::new());
     }
@@ -476,7 +476,7 @@ fn configure_inner(
         ] {
             m.add_export(format!("func/{name}"), "func", format!("${name}"));
         }
-        #[cfg(feature = "wasm-owned-continuations")]
+        #[cfg(offscript_jspi)]
         for name in ["fs_web_asm_jspi_await", "fs_web_asm_jspi_attach", "fs_web_asm_jspi_resolve"] {
             m.add_export(format!("func/{name}"), "func", format!("${name}"));
         }
@@ -1243,7 +1243,7 @@ pub(crate) struct State {
     // lazy ArrayBuffer wrapper is exposed. Growth checks run only when dirty.
     memories: Vec<Arc<MemoryData>>,
     shared_memories:Option<Box<Vec<Arc<SharedMemoryData>>>>,
-    #[cfg(feature = "wasm-owned-continuations")]
+    #[cfg(offscript_jspi)]
     jspi: Option<Box<jspi::State>>,
 }
 #[derive(Default)]
@@ -2278,7 +2278,7 @@ fn configure_lazy_namespace(
         descriptors.extend_from_slice(&flags.to_le_bytes());
     }
     let descriptors=m.add_raw_data(descriptors);
-    let jspi_names = if cfg!(feature = "wasm-owned-continuations") {
+    let jspi_names = if cfg!(offscript_jspi) {
         &["Suspending", "promising", "SuspendError"][..]
     } else {
         &[]
@@ -2673,11 +2673,11 @@ fn operation<T: Host>(
     a: Js,
 ) -> Result<Js> {
     match op {
-        #[cfg(feature = "wasm-owned-continuations")]
+        #[cfg(offscript_jspi)]
         70 => jspi::start(r, s, v, a),
-        #[cfg(feature = "wasm-owned-continuations")]
+        #[cfg(offscript_jspi)]
         71 | 72 => jspi::resume(r, s, v, a, op == 72),
-        #[cfg(feature = "wasm-owned-continuations")]
+        #[cfg(offscript_jspi)]
         73 => {
             let Native::Function(f) = native(s, v)? else {return Err(api(3,"Expected Wasm export"));};
             if !f.js_compatible {return Err(api(3,"Promising export signature cannot cross JavaScript"));}
@@ -2769,13 +2769,13 @@ fn operation<T: Host>(
                         } else {
                             imported_functions.push(None);
                             let value=value.ok_or_else(||api(1,"Missing function import"))?;
-                            #[cfg(feature = "wasm-owned-continuations")]
+                            #[cfg(offscript_jspi)]
                             if let Some(callback) = jspi::import_callback(s, value)? {
                                 Extern::Func(jspi::import(r, s, callback, ty)?)
                             } else {
                                 Extern::Func(javascript_import(r,s,value,ty)?)
                             }
-                            #[cfg(not(feature = "wasm-owned-continuations"))]
+                            #[cfg(not(offscript_jspi))]
                             Extern::Func(javascript_import(r,s,value,ty)?)
                         }
                     }
@@ -4519,7 +4519,7 @@ fn compile_with_options(engine: &wasmtime::Engine, bytes: &[u8], options:&Compil
     }
     let prepared = started.elapsed();
     let mut builder = wasmtime::CodeBuilder::new(engine);
-    builder.offscript_author_gc(author_gc(engine) && (parsed.gc_types || cfg!(feature = "wasm-owned-continuations")));
+    builder.offscript_author_gc(author_gc(engine) && (parsed.gc_types || cfg!(offscript_jspi)));
     builder
         .wasm_binary(&transformed, None)
         .map_err(|e| mapped(e, 0))?;

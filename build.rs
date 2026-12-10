@@ -127,6 +127,17 @@ fn main() {
 
     intl_partitions();
 
+    // WebAssembly JSPI runs guest continuations on Wasmtime's stack-switching
+    // fibers, which exist only on x86-64 Unix (Linux and Intel macOS). Elsewhere
+    // (aarch64 Linux/macOS) the vendored Wasmtime rejects private continuation
+    // adapters, so JSPI is not advertised rather than failing at first use.
+    println!("cargo:rustc-check-cfg=cfg(offscript_jspi)");
+    if env::var_os("CARGO_FEATURE_WASM_OWNED_CONTINUATIONS").is_some()
+        && env::var("CARGO_CFG_TARGET_FAMILY").is_ok_and(|f| f.split(',').any(|f| f == "unix"))
+        && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
+    {
+        println!("cargo:rustc-cfg=offscript_jspi");
+    }
     println!("cargo:rustc-check-cfg=cfg(offscript_cli_startup_layout)");
     println!("cargo:rerun-if-changed=link/host-startup.ld");
     println!("cargo:rerun-if-env-changed=OFFSCRIPT_HOST_STARTUP_LAYOUT");

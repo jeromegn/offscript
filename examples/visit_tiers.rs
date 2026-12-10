@@ -80,6 +80,7 @@ fn run(process: &instructions::Instructions) -> Result<()> {
     let mut history = e::TierUpHistory::default();
     let start = Instant::now();
     println!("origin,{:.9}", clock() - start.elapsed().as_secs_f64());
+    #[cfg(target_os = "linux")]
     println!("page_tid,{}", unsafe { libc::gettid() });
     let mut visits = 0;
     while visits < 2 {
