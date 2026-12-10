@@ -73,7 +73,7 @@ source using the pinned Rust 1.99.0 toolchain (`rust-toolchain.toml`):
 
 ```sh
 offscript run app.js                                 # classic JS (or ES module graph for .mjs / --module)
-offscript run examples/navier-stokes.ts              # strict native TypeScript (default for .ts)
+offscript run examples/retained.ts                   # strict native TypeScript (default for .ts)
 offscript run --mode js app.ts                       # any TypeScript (TS7 checked -> JS backend)
 offscript run --node-compat server.mjs               # Node.js compat (experimental); combine with --mode js for .ts
 offscript run --node-compat cli.mjs -- --port 8080   # script args forwarded to process.argv
@@ -200,18 +200,30 @@ checkpoints).
 
 ### Benchmarks
 
-49-workload suite in `bench/` vs. QuickJS-NG, V8 `--jitless`, and Hermes
-([`bench/README.md`](bench/README.md), [`bench/RESULTS.md`](bench/RESULTS.md),
-[`docs/benchmarks.md`](docs/benchmarks.md)):
+Same-window comparisons on identical inputs against QuickJS (`2026-06-04`),
+Hermes (`v0.13.0`), Node.js 26 `--jitless`, and Node.js 26 (V8 JIT), plus the
+49-workload suite ([`docs/benchmarks.md`](docs/benchmarks.md),
+[`bench/RESULTS.md`](bench/RESULTS.md)):
 
-- **Instructions:** `1.01×` QuickJS-NG (geomean); fewer instructions on 22/49 workloads.
-- **Cycles:** `0.84×` QuickJS-NG across the 12 quiet-window workloads.
-- **Real pages:** cached YouTube watch-page scripts execute in **81 ms** (`0.49G` instructions).
+- **JavaScript Zoo / Octane (13 benchmarks, geomean):** **2.07×** QuickJS,
+  **1.73×** Hermes, and **1.20×** Node `--jitless` (`0.087×` full V8 JIT).
+- **App & tooling JS (17 workloads, geomean time/iter):** `0.36×` QuickJS
+  (2.8× faster), `0.49×` Hermes, and `0.86×` Node `--jitless` at **0.83×** Node's
+  peak RSS (`3.02×` slower than V8 JIT overall; ahead of V8 JIT on `app-json`
+  and `tooling-marked`). Across all 49 workloads: `1.01×` QuickJS-NG
+  instructions; **81 ms** (`0.49G` instructions) cached YouTube watch-page visit.
+- **Native TypeScript:** **20–100×** faster than QuickJS (10–25× faster than
+  `--mode js`), with zero number boxes and zero GC allocations after scalar
+  replacement.
+- **Startup & standalone:** `compile --standalone` binaries start in **7.5 ms**
+  at **24.7 MiB** peak RSS when cached (**26 ms / 25.4 MiB** cacheless `memfd`),
+  vs. 19–22 ms / 42–45 MiB for Node.js and 2.2 ms / 3.1 MiB for QuickJS.
 
-**Tradeoffs:** ~24 MiB empty-script RSS floor (vs. 3.4 MiB QuickJS-NG) from
-Wasmtime + GC heap; first-run native compile cost (amortized by
-`~/.cache/offscript`, precompiled runtimes, and `compile --standalone`);
-`--lazy`, `--tiered`, and `--node-compat` remain experimental.
+**Tradeoffs:** ~24 MiB empty-script RSS floor in release builds (vs. 3–4 MiB
+QuickJS/Hermes) from Wasmtime + GC heap; first-run AOT compile cost (amortized
+by `~/.cache/offscript`, precompiled runtimes, and `compile --standalone`);
+optimizing JITs (V8 Maglev/TurboFan) still lead by 3–11× on polymorphic JS and
+RegExp; `--lazy`, `--tiered`, and `--node-compat` remain experimental.
 
 ## Acknowledgments
 
