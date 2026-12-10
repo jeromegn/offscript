@@ -148,11 +148,19 @@ impl VcpuSnapshot {
     }
 
     pub fn restore_into(&self, kvm: &Kvm, vm: &VmFd) -> Result<VcpuFd> {
-        let vcpu = vm.create_vcpu(0).context("create_vcpu(0)")?;
         let cpuid = kvm
             .get_supported_cpuid(KVM_MAX_CPUID_ENTRIES)
             .context("get_supported_cpuid")?;
-        vcpu.set_cpuid2(&cpuid).context("set_cpuid2")?;
+        self.restore_into_with_cpuid(vm, &cpuid)
+    }
+
+    pub fn restore_into_with_cpuid(
+        &self,
+        vm: &VmFd,
+        cpuid: &kvm_bindings::CpuId,
+    ) -> Result<VcpuFd> {
+        let vcpu = vm.create_vcpu(0).context("create_vcpu(0)")?;
+        vcpu.set_cpuid2(cpuid).context("set_cpuid2")?;
         self.apply_to_existing(&vcpu)?;
         Ok(vcpu)
     }
@@ -167,17 +175,28 @@ impl VcpuSnapshot {
         vcpu.set_xsave(&xsave).context("set_xsave")?;
         vcpu.set_regs(&self.regs).context("set_regs")?;
         if !self.msrs.is_empty() {
-            let entries: Vec<kvm_msr_entry> = self
-                .msrs
-                .iter()
-                .map(|&(index, data)| kvm_msr_entry {
-                    index,
-                    data,
-                    ..Default::default()
-                })
-                .collect();
-            let msrs = Msrs::from_entries(&entries).context("allocating Msrs")?;
-            vcpu.set_msrs(&msrs).context("set_msrs")?;
+            if self.msrs.len() <= 8 {
+                let mut stack_entries = [kvm_msr_entry::default(); 8];
+                for (dst, &(index, data)) in stack_entries.iter_mut().zip(self.msrs.iter()) {
+                    dst.index = index;
+                    dst.data = data;
+                }
+                let msrs = Msrs::from_entries(&stack_entries[..self.msrs.len()])
+                    .context("allocating Msrs")?;
+                vcpu.set_msrs(&msrs).context("set_msrs")?;
+            } else {
+                let entries: Vec<kvm_msr_entry> = self
+                    .msrs
+                    .iter()
+                    .map(|&(index, data)| kvm_msr_entry {
+                        index,
+                        data,
+                        ..Default::default()
+                    })
+                    .collect();
+                let msrs = Msrs::from_entries(&entries).context("allocating Msrs")?;
+                vcpu.set_msrs(&msrs).context("set_msrs")?;
+            }
         }
         vcpu.set_mp_state(self.mp_state).context("set_mp_state")?;
         vcpu.set_vcpu_events(&self.vcpu_events)
@@ -336,6 +355,139 @@ impl SnapshotLayer {
     }
 }
 
+/// Fixed 2 MiB sparse `memfd` window for Slot 1 `unit.cwasm` images.
+/// Because every split `--link runtime` tenant `.cwasm` fits comfortably inside
+/// 2 MiB, pre-registering Slot 1 as a `2 MiB` read-only window lets cross-tenant
+/// hot-swap replace Slot 1 in-place via `mmap(PROT_READ, MAP_PRIVATE | MAP_FIXED)`
+/// with **zero `KVM_SET_USER_MEMORY_REGION` ioctls** (avoiding both
+/// `synchronize_srcu_expedited` grace periods and `kvm_mmu_zap_all_fast`!).
+pub const SLOT1_HOTSWAP_WINDOW: usize = HUGE_PAGE_SIZE as usize;
+
+/// Sparse `memfd`-backed Slot 1 tenant image for O(1) cross-tenant hot-swap.
+/// Mapped `KVM_MEM_READONLY` to the guest (enforced by hardware NPT) while
+/// `MAP_PRIVATE` `PROT_READ | PROT_WRITE` on the host so zero-`mmap` delta
+/// hot-swap can overwrite only `cwasm_bytes` (~32 KiB) in-place with zero
+/// `KVM_SET_USER_MEMORY_REGION` ioctls and zero NPT invalidation.
+pub struct MaterializedSlot1 {
+    memfd: RawFd,
+    pub window_len: usize,
+    pub cwasm_len: usize,
+    pub sha256: [u8; 32],
+    pub cwasm_bytes: Vec<u8>,
+}
+
+unsafe impl Send for MaterializedSlot1 {}
+unsafe impl Sync for MaterializedSlot1 {}
+
+impl MaterializedSlot1 {
+    pub fn from_bytes(cwasm_bytes: &[u8]) -> Result<Self> {
+        ensure!(!cwasm_bytes.is_empty(), "MaterializedSlot1 cwasm_bytes is empty");
+        ensure!(
+            cwasm_bytes.len() <= SLOT1_HOTSWAP_WINDOW,
+            "cwasm ({} B) exceeds SLOT1_HOTSWAP_WINDOW ({SLOT1_HOTSWAP_WINDOW} B)",
+            cwasm_bytes.len()
+        );
+        let name = c"offscript-slot1";
+        let fd = unsafe {
+            libc::syscall(libc::SYS_memfd_create, name.as_ptr(), libc::MFD_CLOEXEC) as RawFd
+        };
+        if fd < 0 {
+            bail!("memfd_create(slot1) failed: {}", std::io::Error::last_os_error());
+        }
+        if unsafe { libc::ftruncate(fd, SLOT1_HOTSWAP_WINDOW as libc::off_t) } != 0 {
+            let err = std::io::Error::last_os_error();
+            unsafe { libc::close(fd) };
+            bail!("ftruncate(slot1 memfd) failed: {err}");
+        }
+        let mut written_total = 0usize;
+        while written_total < cwasm_bytes.len() {
+            let n = unsafe {
+                libc::pwrite(
+                    fd,
+                    cwasm_bytes[written_total..].as_ptr().cast(),
+                    cwasm_bytes.len() - written_total,
+                    written_total as libc::off_t,
+                )
+            };
+            if n <= 0 {
+                let err = std::io::Error::last_os_error();
+                unsafe { libc::close(fd) };
+                bail!("pwrite(slot1 memfd) failed: {err}");
+            }
+            written_total += n as usize;
+        }
+        Ok(Self {
+            memfd: fd,
+            window_len: SLOT1_HOTSWAP_WINDOW,
+            cwasm_len: cwasm_bytes.len(),
+            sha256: sha256_bytes(cwasm_bytes),
+            cwasm_bytes: cwasm_bytes.to_vec(),
+        })
+    }
+
+    pub fn map_ro(&self) -> Result<HostMapping> {
+        let raw = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                self.window_len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE,
+                self.memfd,
+                0,
+            )
+        };
+        if raw == libc::MAP_FAILED {
+            bail!(
+                "mmap(PROT_READ|PROT_WRITE, MAP_PRIVATE, slot1 memfd) failed: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        Ok(unsafe { HostMapping::from_raw_parts(raw.cast(), self.window_len) })
+    }
+
+    pub fn remap_ro_fixed(&self, target_ptr: *mut u8, target_len: usize) -> Result<()> {
+        ensure!(
+            target_len == self.window_len,
+            "remap_ro_fixed window mismatch ({target_len} vs {})",
+            self.window_len
+        );
+        let raw = unsafe {
+            libc::mmap(
+                target_ptr.cast(),
+                self.window_len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_FIXED,
+                self.memfd,
+                0,
+            )
+        };
+        if raw == libc::MAP_FAILED {
+            bail!(
+                "mmap(PROT_READ|PROT_WRITE, MAP_PRIVATE | MAP_FIXED, slot1 memfd) failed: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        ensure!(
+            raw == target_ptr.cast(),
+            "slot1 MAP_FIXED returned unexpected address"
+        );
+        Ok(())
+    }
+
+    #[inline]
+    pub fn memfd(&self) -> RawFd {
+        self.memfd
+    }
+}
+
+impl Drop for MaterializedSlot1 {
+    fn drop(&mut self) {
+        unsafe {
+            libc::close(self.memfd);
+        }
+    }
+}
+
 /// Host `memfd`-backed CoW template materialized once per `L0` (or `L0 + L1`)
 /// snapshot and mapped `MAP_PRIVATE` across thousands of tenant microVMs.
 pub struct MaterializedSnapshot {
@@ -344,6 +496,12 @@ pub struct MaterializedSnapshot {
     pub slot3_len: usize,
     pub slot0_sha256: [u8; 32],
     pub slot1_sha256: [u8; 32],
+    /// Deterministic fingerprint of the underlying `L0` base layer so two
+    /// templates sharing the same `L0` can zero-`mmap` delta hot-swap in-place.
+    pub base_l0_hash: [u8; 32],
+    /// Bitset of Slot 3 4 KiB page indices modified by `deltas` on top of `L0`
+    /// (all-zeros for a pure `L0` template).
+    pub delta_page_bitmap: Vec<u64>,
     pub top_vcpu: VcpuSnapshot,
     pub base_page_count: usize,
 }
@@ -360,6 +518,22 @@ impl MaterializedSnapshot {
             "MaterializedSnapshot base layer must be L0Base"
         );
         let slot3_len = base.slot3_len as usize;
+        let bitmap_words = (slot3_len / PAGE_SIZE as usize).div_ceil(64);
+        let mut delta_page_bitmap = vec![0u64; bitmap_words];
+
+        // Fingerprint the `L0` base layer once so any two templates sharing `L0`
+        // can prove untouched `L0` pages are bit-for-bit identical.
+        let mut base_hasher = Sha256::new();
+        base_hasher.update(base.slot0_sha256);
+        base_hasher.update(base.slot3_len.to_le_bytes());
+        base_hasher.update((base.pages.len() as u64).to_le_bytes());
+        base_hasher.update(base.vcpu.regs.rip.to_le_bytes());
+        for (idx, data) in &base.pages {
+            base_hasher.update(idx.to_le_bytes());
+            base_hasher.update(data);
+        }
+        let base_l0_hash: [u8; 32] = base_hasher.finalize().into();
+
         let name = c"offscript-snap";
         let fd = unsafe {
             libc::syscall(libc::SYS_memfd_create, name.as_ptr(), libc::MFD_CLOEXEC) as RawFd
@@ -408,6 +582,12 @@ impl MaterializedSnapshot {
                 unsafe { libc::close(fd) };
                 return Err(e);
             }
+            for &(page_idx, _) in &delta.pages {
+                let idx = page_idx as usize;
+                if let Some(w) = delta_page_bitmap.get_mut(idx / 64) {
+                    *w |= 1u64 << (idx % 64);
+                }
+            }
             top_vcpu = delta.vcpu.clone();
             if delta.slot1_sha256 != [0u8; 32] {
                 slot1_sha256 = delta.slot1_sha256;
@@ -437,6 +617,8 @@ impl MaterializedSnapshot {
             slot3_len,
             slot0_sha256: base.slot0_sha256,
             slot1_sha256,
+            base_l0_hash,
+            delta_page_bitmap,
             top_vcpu,
             base_page_count: base.pages.len(),
         })
@@ -484,6 +666,44 @@ impl MaterializedSnapshot {
             }
         }
         Ok(mapping)
+    }
+
+    #[inline]
+    pub fn memfd(&self) -> RawFd {
+        self.memfd
+    }
+
+    /// Atomically replace an existing Slot 3 VMA at `target_ptr` in-place with
+    /// a fresh `MAP_PRIVATE` CoW mapping of `self.memfd` (zero KVM Slot 3
+    /// memslot ioctl; Linux `mmu_notifier` invalidates old NPT entries).
+    pub fn remap_cow_fixed(&self, target_ptr: *mut u8, target_len: usize) -> Result<()> {
+        ensure!(
+            target_len == self.slot3_len,
+            "remap_cow_fixed slot3_len mismatch ({target_len} vs {})",
+            self.slot3_len
+        );
+        let raw = unsafe {
+            libc::mmap(
+                target_ptr.cast(),
+                self.slot3_len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_FIXED,
+                self.memfd,
+                0,
+            )
+        };
+        if raw == libc::MAP_FAILED {
+            bail!(
+                "mmap(MAP_PRIVATE | MAP_FIXED, memfd, {}) failed: {}",
+                self.slot3_len,
+                std::io::Error::last_os_error()
+            );
+        }
+        ensure!(
+            raw == target_ptr.cast(),
+            "MAP_FIXED returned unexpected address"
+        );
+        Ok(())
     }
 
     #[inline]
@@ -675,20 +895,83 @@ pub enum SuspendOutcome {
     Completed(RunReport),
 }
 
+/// Slot 1 tenant image descriptor passed to `WarmVm::restore_pooled` and hot-swap.
+pub enum Slot1Target<'a> {
+    /// Fixed 2 MiB sparse `memfd` window enabling zero-`KVM_SET_USER_MEMORY_REGION`
+    /// (`MAP_FIXED`) cross-tenant hot-swap without flushing Slot 0 NPT mappings.
+    HotSwapWindow(&'a MaterializedSlot1),
+    /// Arbitrary-size shared read-only mapping (`> 2 MiB` fallback).
+    Shared {
+        mapping: Arc<HostMapping>,
+        cwasm_len: usize,
+        sha256: [u8; 32],
+    },
+}
+
+impl Slot1Target<'_> {
+    #[inline]
+    fn cwasm_len(&self) -> usize {
+        match self {
+            Self::HotSwapWindow(m) => m.cwasm_len,
+            Self::Shared { cwasm_len, .. } => *cwasm_len,
+        }
+    }
+
+    #[inline]
+    fn sha256(&self) -> [u8; 32] {
+        match self {
+            Self::HotSwapWindow(m) => m.sha256,
+            Self::Shared { sha256, .. } => *sha256,
+        }
+    }
+}
+
+enum Slot1Backing {
+    HotSwapWindow(HostMapping),
+    Shared(Arc<HostMapping>),
+}
+
+impl Slot1Backing {
+    #[inline]
+    fn as_ptr(&self) -> *const u8 {
+        match self {
+            Self::HotSwapWindow(m) => m.as_ptr(),
+            Self::Shared(m) => m.as_ptr(),
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::HotSwapWindow(m) => m.len(),
+            Self::Shared(m) => m.len(),
+        }
+    }
+}
+
 /// Live or idle KVM microVM instance (consumes **0 OS threads** while idle).
 pub struct WarmVm {
     vm: VmFd,
     vcpu: VcpuFd,
-    _slot1: Option<HostMapping>,
+    slot1: Option<Slot1Backing>,
+    slot1_written_len: usize,
+    slot1_dirty_from_memfd: bool,
     slot2: HostMapping,
+    last_ingress_len: usize,
     slot3: HostMapping,
+    slot3_memfd: RawFd,
     slot0_ptr: *const u8,
     slot0_len: usize,
     slot0_sha256: [u8; 32],
     slot1_sha256: [u8; 32],
+    base_l0_hash: [u8; 32],
     slot3_len: usize,
     resume_generation: u64,
     request_seq: u32,
+    dirty_log_dirty: bool,
+    /// Bitset of Slot 3 4 KiB page indices currently differing from `L0` due to
+    /// the active tenant's `L1` layer (enables zero-`mmap` cross-tenant delta hot-swap).
+    diverged_from_l0_bitmap: Vec<u64>,
     /// Cumulative dirty-page bitmap across `serve_request` calls since the last
     /// `reset_to_template` (because `vm.get_dirty_log` clears KVM's kernel bitmap).
     pending_dirty_bitmap: Vec<u64>,
@@ -806,7 +1089,7 @@ impl WarmVm {
         }
 
         let vcpu_snap = VcpuSnapshot::capture_with_slot0(&vcpu, Some(kernel.slot0.as_slice()), true)?;
-        let slot0_sha256 = sha256_bytes(kernel.slot0.as_slice());
+        let slot0_sha256 = kernel.slot0_sha256;
 
         // For L0, capture EVERY non-zero 4 KiB page of Slot 3 (includes both
         // host-populated boot page tables / `.data` and guest-written heap/stack).
@@ -845,36 +1128,9 @@ impl WarmVm {
         rng_seed: [u64; 4],
         resume_generation: u64,
     ) -> Result<Self> {
-        let slot0_sha256 = sha256_bytes(kernel.slot0.as_slice());
-        ensure!(
-            slot0_sha256 == base_template.slot0_sha256,
-            "Slot 0 SHA-256 does not match snapshot base"
-        );
-
-        let top_vcpu = extra_deltas
-            .last()
-            .map(|d| &d.vcpu)
-            .unwrap_or(&base_template.top_vcpu);
-
-        let slot1_sha256 = match cwasm_bytes {
-            Some(bytes) if !bytes.is_empty() => sha256_bytes(bytes),
-            _ => [0u8; 32],
-        };
-        if let Some(last) = extra_deltas.last()
-            && last.slot1_sha256 != [0u8; 32]
-        {
-            ensure!(
-                last.slot1_sha256 == slot1_sha256,
-                "Slot 1 unit.cwasm SHA-256 does not match delta snapshot"
-            );
-        } else if base_template.slot1_sha256 != [0u8; 32] {
-            ensure!(
-                base_template.slot1_sha256 == slot1_sha256,
-                "Slot 1 unit.cwasm SHA-256 does not match materialized template"
-            );
-        }
-
-        let vm = kvm.create_vm().context("create_vm for restore")?;
+        let cpuid = kvm
+            .get_supported_cpuid(KVM_MAX_CPUID_ENTRIES)
+            .context("get_supported_cpuid")?;
         let slot1 = if let Some(bytes) = cwasm_bytes.filter(|b| !b.is_empty()) {
             let slot1_len = bytes
                 .len()
@@ -892,11 +1148,77 @@ impl WarmVm {
             );
             let mut m = HostMapping::anonymous(slot1_len, false)?;
             m.as_mut_slice()[..bytes.len()].copy_from_slice(bytes);
-            Some(m)
+            Some(Slot1Target::Shared {
+                mapping: Arc::new(m),
+                cwasm_len: bytes.len(),
+                sha256: sha256_bytes(bytes),
+            })
         } else {
             None
         };
+        Self::restore_pooled(
+            kvm,
+            &cpuid,
+            kernel,
+            base_template,
+            extra_deltas,
+            slot1,
+            rng_seed,
+            resume_generation,
+        )
+    }
 
+    /// Pooled fast-path instantiation using a cached `CpuId`, precomputed
+    /// `kernel.slot0_sha256`, and either a `MaterializedSlot1` hot-swap window or
+    /// a shared `Arc<HostMapping>` (`0` per-VM Slot 0 hashing, `0`
+    /// `KVM_GET_SUPPORTED_CPUID` ioctls, `0` Slot 1 copies).
+    pub fn restore_pooled(
+        kvm: &Kvm,
+        cpuid: &kvm_bindings::CpuId,
+        kernel: &UnikernelImage,
+        base_template: &MaterializedSnapshot,
+        extra_deltas: &[&SnapshotLayer],
+        slot1: Option<Slot1Target<'_>>,
+        rng_seed: [u64; 4],
+        resume_generation: u64,
+    ) -> Result<Self> {
+        let slot0_sha256 = kernel.slot0_sha256;
+        ensure!(
+            slot0_sha256 == base_template.slot0_sha256,
+            "Slot 0 SHA-256 does not match snapshot base"
+        );
+
+        let top_vcpu = extra_deltas
+            .last()
+            .map(|d| &d.vcpu)
+            .unwrap_or(&base_template.top_vcpu);
+
+        let (slot1_backing, slot1_cwasm_len, slot1_sha256) = match slot1 {
+            Some(Slot1Target::HotSwapWindow(m)) => {
+                (Some(Slot1Backing::HotSwapWindow(m.map_ro()?)), m.cwasm_len, m.sha256)
+            }
+            Some(Slot1Target::Shared {
+                mapping,
+                cwasm_len,
+                sha256,
+            }) => (Some(Slot1Backing::Shared(mapping)), cwasm_len, sha256),
+            None => (None, 0, [0u8; 32]),
+        };
+        if let Some(last) = extra_deltas.last()
+            && last.slot1_sha256 != [0u8; 32]
+        {
+            ensure!(
+                last.slot1_sha256 == slot1_sha256,
+                "Slot 1 unit.cwasm SHA-256 does not match delta snapshot"
+            );
+        } else if base_template.slot1_sha256 != [0u8; 32] {
+            ensure!(
+                base_template.slot1_sha256 == slot1_sha256,
+                "Slot 1 unit.cwasm SHA-256 does not match materialized template"
+            );
+        }
+
+        let vm = kvm.create_vm().context("create_vm for restore")?;
         let slot2 = HostMapping::anonymous(HUGE_PAGE_SIZE as usize, false)?;
         let slot3 = if extra_deltas.is_empty() {
             base_template.map_cow_slot3()?
@@ -909,9 +1231,9 @@ impl WarmVm {
         {
             let ctrl = unsafe { &mut *(slot2.as_mut_ptr() as *mut ControlPage) };
             ctrl.magic = CONTROL_MAGIC;
-            if let Some(bytes) = cwasm_bytes.filter(|b| !b.is_empty()) {
+            if slot1_cwasm_len > 0 {
                 ctrl.cwasm_gpa = SLOT1_GPA;
-                ctrl.cwasm_len = bytes.len() as u64;
+                ctrl.cwasm_len = slot1_cwasm_len as u64;
             }
             ctrl.slot3_gpa = SLOT3_GPA;
             ctrl.slot3_len = base_template.slot3_len as u64;
@@ -930,7 +1252,7 @@ impl WarmVm {
             }
         }
 
-        let vcpu = top_vcpu.restore_into(kvm, &vm)?;
+        let vcpu = top_vcpu.restore_into_with_cpuid(&vm, cpuid)?;
 
         unsafe {
             vm.set_user_memory_region(kvm_userspace_memory_region {
@@ -940,7 +1262,7 @@ impl WarmVm {
                 memory_size: kernel.slot0.len() as u64,
                 userspace_addr: kernel.slot0.as_ptr() as u64,
             })?;
-            if let Some(ref s1) = slot1 {
+            if let Some(ref s1) = slot1_backing {
                 vm.set_user_memory_region(kvm_userspace_memory_region {
                     slot: 1,
                     flags: KVM_MEM_READONLY,
@@ -965,25 +1287,53 @@ impl WarmVm {
             })?;
         }
 
-        // Clear dirty log so subsequent `get_dirty_log` tracks strictly post-restore writes.
-        let _ = vm.get_dirty_log(3, slot3.len());
-
         let bitmap_words = (base_template.slot3_len / PAGE_SIZE as usize).div_ceil(64);
+        let mut diverged_from_l0_bitmap = base_template.delta_page_bitmap.clone();
+        for delta in extra_deltas {
+            for &(page_idx, _) in &delta.pages {
+                let idx = page_idx as usize;
+                if let Some(w) = diverged_from_l0_bitmap.get_mut(idx / 64) {
+                    *w |= 1u64 << (idx % 64);
+                }
+            }
+        }
         Ok(Self {
             vm,
             vcpu,
-            _slot1: slot1,
+            slot1: slot1_backing,
+            slot1_written_len: slot1_cwasm_len,
+            slot1_dirty_from_memfd: false,
             slot2,
+            last_ingress_len: 0,
             slot3,
+            slot3_memfd: base_template.memfd(),
             slot0_ptr: kernel.slot0.as_ptr(),
             slot0_len: kernel.slot0.len(),
             slot0_sha256,
             slot1_sha256,
+            base_l0_hash: base_template.base_l0_hash,
             slot3_len: base_template.slot3_len,
             resume_generation,
             request_seq: 0,
+            dirty_log_dirty: false,
+            diverged_from_l0_bitmap,
             pending_dirty_bitmap: vec![0u64; bitmap_words],
         })
+    }
+
+    #[inline]
+    pub fn slot1_sha256(&self) -> [u8; 32] {
+        self.slot1_sha256
+    }
+
+    #[inline]
+    pub fn slot3_len(&self) -> usize {
+        self.slot3_len
+    }
+
+    #[inline]
+    pub fn resume_generation(&self) -> u64 {
+        self.resume_generation
     }
 
     fn apply_request_to_control(&mut self, req: &RunRequest<'_>, extra_flags: u32) -> Result<()> {
@@ -1252,6 +1602,7 @@ impl WarmVm {
             let s2 = self.slot2.as_mut_slice();
             let off = PAGE_SIZE as usize;
             s2[off..off + ingress.len()].copy_from_slice(ingress);
+            self.last_ingress_len = self.last_ingress_len.max(ingress.len());
             let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
             ctrl.ingress_len = ingress.len() as u32;
             ctrl.request_id = self.request_seq;
@@ -1260,6 +1611,7 @@ impl WarmVm {
 
         let mut response = String::new();
         let mut exits = 0u32;
+        self.dirty_log_dirty = true;
         let t0 = Instant::now();
         loop {
             exits += 1;
@@ -1294,6 +1646,7 @@ impl WarmVm {
             .vm
             .get_dirty_log(3, self.slot3_len)
             .unwrap_or_default();
+        self.dirty_log_dirty = false;
         let mut dirty_slot3_pages = 0usize;
         for (i, &w) in dirty_bitmap.iter().enumerate() {
             dirty_slot3_pages += w.count_ones() as usize;
@@ -1319,13 +1672,16 @@ impl WarmVm {
         template: &MaterializedSnapshot,
         new_rng_seed: [u64; 4],
     ) -> Result<usize> {
-        let dirty_bitmap = self
-            .vm
-            .get_dirty_log(3, self.slot3_len)
-            .context("get_dirty_log for reset")?;
-        for (i, &w) in dirty_bitmap.iter().enumerate() {
-            if let Some(acc) = self.pending_dirty_bitmap.get_mut(i) {
-                *acc |= w;
+        if self.dirty_log_dirty {
+            let dirty_bitmap = self
+                .vm
+                .get_dirty_log(3, self.slot3_len)
+                .context("get_dirty_log for reset")?;
+            self.dirty_log_dirty = false;
+            for (i, &w) in dirty_bitmap.iter().enumerate() {
+                if let Some(acc) = self.pending_dirty_bitmap.get_mut(i) {
+                    *acc |= w;
+                }
             }
         }
         let clean = template.clean_slice();
@@ -1352,8 +1708,6 @@ impl WarmVm {
         ctrl.resume_generation = self.resume_generation;
         ctrl.rng_seed = new_rng_seed;
         ctrl.wall_clock_ns = now_wall_ns();
-        // Clear dirty log so the reset copy isn't re-counted on the next turn.
-        let _ = self.vm.get_dirty_log(3, self.slot3_len);
         Ok(reset_pages)
     }
 
@@ -1374,6 +1728,384 @@ impl WarmVm {
             );
         }
         Ok(())
+    }
+
+    /// Reclaim ALL private CoW Slot 3 pages (plus Slot 2 ingress pages beyond
+    /// `ControlPage`) via `MADV_DONTNEED` (or `MAP_FIXED` if the shell was
+    /// previously delta-hot-swapped from another tenant's `memfd`) AND reset
+    /// vCPU architectural state + `resume_generation`/`rng_seed` back to
+    /// `template`, leaving the VM warm at idle CoW footprint (~48 KiB PSS/VM).
+    pub fn reset_and_reclaim_idle(
+        &mut self,
+        template: &MaterializedSnapshot,
+        new_rng_seed: [u64; 4],
+    ) -> Result<()> {
+        ensure!(
+            template.slot0_sha256 == self.slot0_sha256,
+            "reset_and_reclaim_idle slot0_sha256 mismatch"
+        );
+        if self.slot3_memfd == template.memfd() {
+            self.reclaim_idle_cow()?;
+        } else {
+            template.remap_cow_fixed(self.slot3.as_mut_ptr(), self.slot3_len)?;
+            self.slot3_memfd = template.memfd();
+            self.base_l0_hash = template.base_l0_hash;
+        }
+        self.diverged_from_l0_bitmap
+            .copy_from_slice(&template.delta_page_bitmap);
+        // Also discard any touched Slot 2 ingress pages beyond page 0 (`ControlPage`).
+        if self.slot2.len() > PAGE_SIZE as usize {
+            unsafe {
+                libc::madvise(
+                    self.slot2.as_mut_ptr().add(PAGE_SIZE as usize).cast(),
+                    self.slot2.len() - PAGE_SIZE as usize,
+                    libc::MADV_DONTNEED,
+                );
+            }
+            self.last_ingress_len = 0;
+        }
+        template.top_vcpu.apply_to_existing(&self.vcpu)?;
+        self.resume_generation = self.resume_generation.wrapping_add(1);
+        let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
+        ctrl.resume_generation = self.resume_generation;
+        ctrl.rng_seed = new_rng_seed;
+        ctrl.wall_clock_ns = now_wall_ns();
+        self.pending_dirty_bitmap.fill(0);
+        if self.dirty_log_dirty {
+            let _ = self.vm.get_dirty_log(3, self.slot3_len);
+            self.dirty_log_dirty = false;
+        }
+        Ok(())
+    }
+
+    /// Reclaim private CoW pages in Slot 1 on a shell that was previously
+    /// delta-hot-swapped via in-place `memcpy`, re-anchoring Slot 1 back to
+    /// `slot1`'s read-only shared `memfd` (`0` private Slot 1 RSS).
+    pub fn reclaim_slot1_cow(&mut self, slot1: &Slot1Target<'_>) -> Result<()> {
+        if !self.slot1_dirty_from_memfd {
+            return Ok(());
+        }
+        if let (Some(Slot1Backing::HotSwapWindow(map)), Slot1Target::HotSwapWindow(mat)) =
+            (self.slot1.as_mut(), slot1)
+        {
+            mat.remap_ro_fixed(map.as_mut_ptr(), map.len())?;
+            self.slot1_written_len = mat.cwasm_len;
+            self.slot1_dirty_from_memfd = false;
+            self.slot1_sha256 = mat.sha256;
+        }
+        Ok(())
+    }
+
+    fn drain_dirty_log_into_pending(&mut self) -> Result<()> {
+        if self.dirty_log_dirty {
+            let dirty_bitmap = self
+                .vm
+                .get_dirty_log(3, self.slot3_len)
+                .context("get_dirty_log")?;
+            self.dirty_log_dirty = false;
+            for (i, &w) in dirty_bitmap.iter().enumerate() {
+                if let Some(acc) = self.pending_dirty_bitmap.get_mut(i) {
+                    *acc |= w;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn zero_stale_ingress(&mut self) {
+        if self.last_ingress_len > 0 {
+            let off = PAGE_SIZE as usize;
+            let len = self.last_ingress_len.min(self.slot2.len().saturating_sub(off));
+            self.slot2.as_mut_slice()[off..off + len].fill(0);
+            self.last_ingress_len = 0;
+        }
+    }
+
+    /// Replace Slot 1 for a cross-tenant hot-swap.
+    /// - Fast zero-`mmap` path (`prefer_inplace_memcpy == true` and both shell &
+    ///   target use `SLOT1_HOTSWAP_WINDOW`): copies `cwasm_bytes` (~32 KiB) in-place
+    ///   and zeros any tail up to `old_len` (**0 syscalls, 0 `mmap_lock`, 0 NPT flush**,
+    ///   while KVM still enforces `KVM_MEM_READONLY` on the guest!).
+    /// - Fallback path: `MAP_FIXED` onto `mat.memfd()` or `KVM_SET_USER_MEMORY_REGION`.
+    fn swap_slot1(&mut self, target: &Slot1Target<'_>, prefer_inplace_memcpy: bool) -> Result<()> {
+        if let (Some(Slot1Backing::HotSwapWindow(map)), Slot1Target::HotSwapWindow(mat)) =
+            (self.slot1.as_mut(), target)
+        {
+            if prefer_inplace_memcpy {
+                let dst = map.as_mut_slice();
+                let new_len = mat.cwasm_bytes.len();
+                dst[..new_len].copy_from_slice(&mat.cwasm_bytes);
+                if self.slot1_written_len > new_len {
+                    dst[new_len..self.slot1_written_len].fill(0);
+                }
+                self.slot1_written_len = new_len;
+                self.slot1_dirty_from_memfd = true;
+                self.slot1_sha256 = mat.sha256;
+                return Ok(());
+            }
+            mat.remap_ro_fixed(map.as_mut_ptr(), map.len())?;
+            self.slot1_written_len = mat.cwasm_len;
+            self.slot1_dirty_from_memfd = false;
+            self.slot1_sha256 = mat.sha256;
+            return Ok(());
+        }
+
+        // General fallback (e.g. > 2 MiB Slot 1 image or shell initially had no Slot 1).
+        if self.slot1.is_some() {
+            unsafe {
+                self.vm
+                    .set_user_memory_region(kvm_userspace_memory_region {
+                        slot: 1,
+                        flags: 0,
+                        guest_phys_addr: SLOT1_GPA,
+                        memory_size: 0,
+                        userspace_addr: 0,
+                    })
+                    .context("deleting old Slot 1 memslot during hot-swap")?;
+            }
+        }
+        let (new_backing, new_len, new_sha) = match target {
+            Slot1Target::HotSwapWindow(mat) => (
+                Slot1Backing::HotSwapWindow(mat.map_ro()?),
+                mat.cwasm_len,
+                mat.sha256,
+            ),
+            Slot1Target::Shared {
+                mapping,
+                cwasm_len,
+                sha256,
+            } => (
+                Slot1Backing::Shared(Arc::clone(mapping)),
+                *cwasm_len,
+                *sha256,
+            ),
+        };
+        unsafe {
+            self.vm
+                .set_user_memory_region(kvm_userspace_memory_region {
+                    slot: 1,
+                    flags: KVM_MEM_READONLY,
+                    guest_phys_addr: SLOT1_GPA,
+                    memory_size: new_backing.len() as u64,
+                    userspace_addr: new_backing.as_ptr() as u64,
+                })
+                .context("setting new Slot 1 memslot during hot-swap")?;
+        }
+        self.slot1 = Some(new_backing);
+        self.slot1_written_len = new_len;
+        self.slot1_dirty_from_memfd = false;
+        self.slot1_sha256 = new_sha;
+        Ok(())
+    }
+
+    /// Sub-50 µs Tenant Hot-Swap on an existing live `VmFd`/`VcpuFd` shell:
+    /// - **Same tenant:** runs O(dirty pages) `reset_to_template` and returns `Ok(true)`.
+    /// - **Different tenant sharing the same `L0` base:** Zero-`mmap`, zero-`KVM_SET_USER_MEMORY_REGION`
+    ///   in-place delta swap! Overwrites Slot 1 `unit.cwasm` (~32 KiB) in-place,
+    ///   copies ONLY the union of `(old L1 | old guest dirty | new L1)` 4 KiB pages
+    ///   from `template.clean_slice()` (erasing 100% of Tenant A's pages back to `L0`
+    ///   or `L1_B` while keeping ALL ~530+ shared `L0` NPT entries + 14 MiB Slot 0
+    ///   NPT entries 100% HOT in hardware!), restores `template.top_vcpu`, zeros stale
+    ///   Slot 2 ingress bytes, and bumps `resume_generation` + `rng_seed`.
+    /// - **Different `L0` base fallback:** replaces Slot 1 & Slot 3 via `MAP_FIXED`.
+    /// Returns `Ok(same_tenant)`.
+    pub fn hot_swap_fixed(
+        &mut self,
+        slot1: &Slot1Target<'_>,
+        template: &MaterializedSnapshot,
+        new_rng_seed: [u64; 4],
+    ) -> Result<bool> {
+        let target_sha = slot1.sha256();
+        ensure!(
+            template.slot0_sha256 == self.slot0_sha256,
+            "hot_swap_fixed slot0_sha256 mismatch"
+        );
+        ensure!(
+            template.slot1_sha256 == [0u8; 32] || template.slot1_sha256 == target_sha,
+            "hot_swap_fixed slot1_sha256 mismatch with template"
+        );
+        if self.slot1_sha256 == target_sha {
+            self.reset_to_template(template, new_rng_seed)?;
+            return Ok(true);
+        }
+
+        let can_zero_mmap = self.base_l0_hash == template.base_l0_hash
+            && self.slot3_len == template.slot3_len
+            && matches!(
+                (&self.slot1, slot1),
+                (Some(Slot1Backing::HotSwapWindow(_)), Slot1Target::HotSwapWindow(_))
+            );
+
+        self.swap_slot1(slot1, can_zero_mmap)?;
+        if can_zero_mmap {
+            self.drain_dirty_log_into_pending()?;
+            let clean = template.clean_slice();
+            let dst = self.slot3.as_mut_slice();
+            for word_idx in 0..self.diverged_from_l0_bitmap.len() {
+                let prev = self.diverged_from_l0_bitmap[word_idx];
+                let dirty = self.pending_dirty_bitmap[word_idx];
+                let next = template.delta_page_bitmap[word_idx];
+                self.pending_dirty_bitmap[word_idx] = 0;
+                self.diverged_from_l0_bitmap[word_idx] = next;
+                let mut w = prev | dirty | next;
+                while w != 0 {
+                    let bit = w.trailing_zeros() as usize;
+                    let page_idx = word_idx * 64 + bit;
+                    let off = page_idx * PAGE_SIZE as usize;
+                    if off + PAGE_SIZE as usize <= self.slot3_len {
+                        dst[off..off + PAGE_SIZE as usize]
+                            .copy_from_slice(&clean[off..off + PAGE_SIZE as usize]);
+                    }
+                    w &= w - 1;
+                }
+            }
+        } else {
+            template.remap_cow_fixed(self.slot3.as_mut_ptr(), self.slot3_len)?;
+            self.slot3_memfd = template.memfd();
+            self.base_l0_hash = template.base_l0_hash;
+            self.diverged_from_l0_bitmap
+                .copy_from_slice(&template.delta_page_bitmap);
+            self.pending_dirty_bitmap.fill(0);
+            if self.dirty_log_dirty {
+                let _ = self.vm.get_dirty_log(3, self.slot3_len);
+                self.dirty_log_dirty = false;
+            }
+        }
+
+        template.top_vcpu.apply_to_existing(&self.vcpu)?;
+        self.zero_stale_ingress();
+
+        self.resume_generation = self.resume_generation.wrapping_add(1);
+        let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
+        ctrl.cwasm_gpa = SLOT1_GPA;
+        ctrl.cwasm_len = slot1.cwasm_len() as u64;
+        ctrl.ingress_len = 0;
+        ctrl.resume_generation = self.resume_generation;
+        ctrl.rng_seed = new_rng_seed;
+        ctrl.wall_clock_ns = now_wall_ns();
+        ctrl.flags = FLAG_REQUEST_LOOP;
+        Ok(false)
+    }
+
+    /// Layered Tenant Hot-Swap sharing a **single host-wide `L0` `memfd`** across
+    /// arbitrarily many different custom apps (no per-app `memfd` required):
+    /// when `self` shares `l0_template`, performs a zero-`mmap` in-place delta
+    /// swap — scatters `l1_layer.pages`, restores ONLY non-overlapping pages
+    /// dirtied by the previous tenant from `l0_template.clean_slice()`, restores
+    /// `l1_layer.vcpu`, and bumps `resume_generation` + `rng_seed`.
+    /// Returns the number of scattered 4 KiB `L1` delta pages.
+    pub fn hot_swap_layered_on_l0(
+        &mut self,
+        l0_template: &MaterializedSnapshot,
+        l1_layer: &SnapshotLayer,
+        slot1: &Slot1Target<'_>,
+        new_rng_seed: [u64; 4],
+    ) -> Result<usize> {
+        let target_sha = slot1.sha256();
+        ensure!(
+            l0_template.slot0_sha256 == self.slot0_sha256
+                && l1_layer.slot0_sha256 == self.slot0_sha256,
+            "hot_swap_layered_on_l0 slot0_sha256 mismatch"
+        );
+        ensure!(
+            l1_layer.slot1_sha256 == target_sha,
+            "hot_swap_layered_on_l0 slot1_sha256 mismatch"
+        );
+        ensure!(
+            l1_layer.slot3_len as usize == self.slot3_len,
+            "hot_swap_layered_on_l0 slot3_len mismatch"
+        );
+
+        let can_zero_mmap = self.base_l0_hash == l0_template.base_l0_hash
+            && self.slot3_len == l0_template.slot3_len
+            && matches!(
+                (&self.slot1, slot1),
+                (Some(Slot1Backing::HotSwapWindow(_)), Slot1Target::HotSwapWindow(_))
+            );
+
+        if self.slot1_sha256 != target_sha {
+            self.swap_slot1(slot1, can_zero_mmap)?;
+        }
+
+        if can_zero_mmap {
+            self.drain_dirty_log_into_pending()?;
+            for (d, p) in self
+                .diverged_from_l0_bitmap
+                .iter_mut()
+                .zip(self.pending_dirty_bitmap.iter_mut())
+            {
+                *d |= *p;
+                *p = 0;
+            }
+            let dst = self.slot3.as_mut_slice();
+            // 1. Copy target L1 pages and clear their bits so we don't double-copy them from L0.
+            for &(page_idx, ref data) in &l1_layer.pages {
+                let idx = page_idx as usize;
+                let off = idx * PAGE_SIZE as usize;
+                if off + PAGE_SIZE as usize <= self.slot3_len {
+                    dst[off..off + PAGE_SIZE as usize].copy_from_slice(data);
+                    if let Some(w) = self.diverged_from_l0_bitmap.get_mut(idx / 64) {
+                        *w &= !(1u64 << (idx % 64));
+                    }
+                }
+            }
+            // 2. Restore any remaining old-tenant dirty/L1 pages back to clean L0.
+            let clean_l0 = l0_template.clean_slice();
+            for (word_idx, slot) in self.diverged_from_l0_bitmap.iter_mut().enumerate() {
+                let mut w = *slot;
+                *slot = 0;
+                while w != 0 {
+                    let bit = w.trailing_zeros() as usize;
+                    let page_idx = word_idx * 64 + bit;
+                    let off = page_idx * PAGE_SIZE as usize;
+                    if off + PAGE_SIZE as usize <= self.slot3_len {
+                        dst[off..off + PAGE_SIZE as usize]
+                            .copy_from_slice(&clean_l0[off..off + PAGE_SIZE as usize]);
+                    }
+                    w &= w - 1;
+                }
+            }
+            // 3. Record target L1 pages as the active diverged set.
+            for &(page_idx, _) in &l1_layer.pages {
+                let idx = page_idx as usize;
+                if let Some(w) = self.diverged_from_l0_bitmap.get_mut(idx / 64) {
+                    *w |= 1u64 << (idx % 64);
+                }
+            }
+        } else {
+            l0_template.remap_cow_fixed(self.slot3.as_mut_ptr(), self.slot3_len)?;
+            self.slot3_memfd = l0_template.memfd();
+            self.base_l0_hash = l0_template.base_l0_hash;
+            self.diverged_from_l0_bitmap.fill(0);
+            let dst = self.slot3.as_mut_slice();
+            for &(page_idx, ref data) in &l1_layer.pages {
+                let idx = page_idx as usize;
+                let off = idx * PAGE_SIZE as usize;
+                dst[off..off + PAGE_SIZE as usize].copy_from_slice(data);
+                if let Some(w) = self.diverged_from_l0_bitmap.get_mut(idx / 64) {
+                    *w |= 1u64 << (idx % 64);
+                }
+            }
+            self.pending_dirty_bitmap.fill(0);
+            if self.dirty_log_dirty {
+                let _ = self.vm.get_dirty_log(3, self.slot3_len);
+                self.dirty_log_dirty = false;
+            }
+        }
+
+        l1_layer.vcpu.apply_to_existing(&self.vcpu)?;
+        self.zero_stale_ingress();
+
+        self.resume_generation = self.resume_generation.wrapping_add(1);
+        let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
+        ctrl.cwasm_gpa = SLOT1_GPA;
+        ctrl.cwasm_len = slot1.cwasm_len() as u64;
+        ctrl.ingress_len = 0;
+        ctrl.resume_generation = self.resume_generation;
+        ctrl.rng_seed = new_rng_seed;
+        ctrl.wall_clock_ns = now_wall_ns();
+        ctrl.flags = FLAG_REQUEST_LOOP;
+        Ok(l1_layer.pages.len())
     }
 
     /// Cleanly shut down a waiting `FLAG_REQUEST_LOOP` VM (`HC_DONE`).

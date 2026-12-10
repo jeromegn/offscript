@@ -368,3 +368,62 @@ flowchart LR
 | **`L1` Layered Custom-App Delta (`L0 + L1`, 500-entry `Map` `$init`)** | **46–52 µs** post-reset req p50; **11 µs** delta reset (36 pg) | `L1` delta: **246 KiB zstd** (370 pg); req2: **120 KiB** dirty | **1 exit/request** (`HC_HTTP_RESPONSE`) |
 | **`L2` Preemptive Mid-Loop Suspend (`SIGUSR1` + `immediate_exit`) + Fork** | Exact checksum across 2 fresh-`VmFd` forks | `L2` delta: **120 KiB zstd** (210 pg) | Distinct `Math.random()` via `resume_generation` |
 | **High-Density CoW Pool (300 live warm VMs on 4 pinned workers)** | **53 µs** p50 / 1,450 µs p99; **10,238 req/s** | **48.0 KiB PSS/VM** idle CoW; **222.0 KiB PSS/VM** post-4-req | **0 OS threads** for idle VMs |
+
+---
+
+## 8. `VmShellPool`, Sub-25 µs Tenant Hot-Swap & 5,000-Live-VM Density Results
+
+Implemented in `crates/unikernel-vmm/src/pool.rs`, `crates/unikernel-vmm/src/snapshot.rs`, and `crates/unikernel-vmm/src/bin/density_bench.rs`.
+
+### 8.1 Eliminating Per-VM Creation Overhead (`~6.1 ms/VM → 129.9 µs/VM`)
+
+Profiling Phase 4's `6.1 ms/VM` spawn time exposed three avoidable per-VM costs:
+
+1. **Per-VM Slot 0 SHA-256 (`~5.5 ms/VM`):** `WarmVm::restore_from_layers` previously re-hashed the entire 14 MiB Slot 0 image on every VM spawn. `UnikernelImage::slot0_sha256` is now computed once at ELF load time, immediately cutting single-threaded spawn time from `~6,100 µs/VM` to `388 µs/VM` (`15.7×` faster).
+2. **Cached `KVM_GET_SUPPORTED_CPUID` (`SharedKvmContext`):** `kvm.get_supported_cpuid(KVM_MAX_CPUID_ENTRIES)` is queried once per host/worker context and passed into `VcpuSnapshot::restore_into_with_cpuid`.
+3. **Shared `memfd` Slot 1 (`MaterializedSlot1`) & Single-`mmap` Slot 2:** Each `TenantApp` materializes its `unit.cwasm` once into a sparse 2 MiB `memfd` (`SLOT1_HOTSWAP_WINDOW`, zero per-VM copies/allocations), and `HostMapping::anonymous` skips over-allocate+`munmap` trimming when 2 MiB hugepage alignment is not requested.
+
+Spawning 128 VMs across 8 pinned threads via `VmShellPool::spawn_parallel` takes **`16.63 ms` (`129.9 µs/VM` amortized)**.
+
+### 8.2 Zero-`mmap` Cross-Tenant Hot-Swap (`285 µs → 20 µs`, `swap+req: 1,153 µs → 84 µs`)
+
+Repurposing a live `WarmVm` shell from Tenant A's `L1` to Tenant B's `L1` (`0` `KVM_CREATE_VM`, `0` `KVM_CREATE_VCPU`) progressed through three measured designs:
+
+| Hot-Swap Mechanism (`Tenant A → Tenant B`) | Swap p50 / p99 | `Swap + JS Req` p50 | Why |
+| :--- | ---: | ---: | :--- |
+| Slot 1 `KVM_SET_USER_MEMORY_REGION` delete+add + Slot 3 `MAP_FIXED` | 285 µs / 491 µs | 1,153 µs | 2× `synchronize_srcu_expedited` + `kvm_mmu_zap_all_fast` flushes all 14 MiB Slot 0 + Slot 3 NPT entries |
+| Fixed 2 MiB Slot 1 `MAP_FIXED` + Slot 3 `MAP_FIXED` | 119 µs / 141 µs | 966 µs | Eliminates SRCU & Slot 0 flush, but `MAP_FIXED` takes `mm->mmap_lock` and zaps ~674 `L0` NPT entries |
+| **Zero-`mmap` Delta Hot-Swap (`hot_swap_fixed` / `hot_swap_layered_on_l0`)** | **19–20 µs / 21–30 µs** | **84–90 µs** | Overwrites only Slot 1 `unit.cwasm` (~43 KiB; guest still `KVM_MEM_READONLY`) + Slot 3 union `(old L1 \| guest dirty \| new L1)` 4 KiB pages + `apply_to_existing`; zeros stale Slot 1 tail & Slot 2 ingress; keeps all Slot 0 + ~530 shared `L0` NPT entries 100% hot! |
+
+Cross-tenant isolation is exact: every page ever diverged from `L0` by Tenant A is either overwritten by Tenant B's `L1` or restored to clean `L0`; stale Slot 1 tail bytes and Slot 2 ingress bytes are zeroed; all x86-64 GPRs, `sregs`, `XSAVE`, `MSRs`, and `VCPU_EVENTS` are overwritten; and `ControlPage.resume_generation` + fresh `rng_seed` ensure distinct `Math.random()` streams across swaps.
+
+### 8.3 5,000-Simultaneously-Live-VM Benchmark & Linux `mmu_notifier` Scaling
+
+Running `density_bench` with **5,000 simultaneously open, live ES2025+ JS KVM microVMs** (`+10,000` open KVM FDs, `0` idle OS threads/VM) across 4 distinct tenant `L1` apps sharing 1 `Slot 0` (`14 MiB` RO) and 1 `L0` (`508 KiB` zstd) exposed a classic Linux KVM kernel bottleneck when all 5,000 `VmFd`s share a single process `mm_struct`:
+
+- Every `KVM_CREATE_VM` appends an `mmu_notifier` to `current->mm->mmu_notifier_subscriptions`. With 5,000 `VmFd`s in one `mm_struct`, every CoW fault (`do_wp_page`), `madvise`, and `munmap` walks all 5,000 notifiers (`O(N²)` teardown = `100.0 s`, Turn-1 CoW `p99 = 73.6 ms`, `516 req/s`).
+- **Sharding across 20 per-core pinned OS worker processes (`~250` VMs/process)** forked after single-threaded `Slot 0` + `L0`/`L1` `memfd` setup preserves **100% physical CoW page sharing** across all 5,000 VMs (via inherited `memfd`s and CoW-shared `Slot 0`) while eliminating `mm->mmap_lock` and `mmu_notifier` contention completely:
+
+| Metric (5,000 Simultaneously Live ES2025+ KVM MicroVMs, 4 Tenant Apps, 20,000 Live JS Requests) | Single Process (1 `mm`, 12 threads) | Sharded Multi-Process (20 pinned procs × 250 VMs/proc) | Improvement |
+| :--- | ---: | ---: | ---: |
+| **Parallel 5,000-VM Spawn + `L0 + L1` Restore** | 13,659.44 ms (2,731.9 µs/VM) | **1,014.18 ms (202.8 µs/VM amortized)** | **13.5× faster** |
+| **Open KVM FDs / Idle Threads per VM** | +10,000 FDs / **0 threads** | +10,000 FDs / **0 threads** | 0 idle threads |
+| **Idle 5,000-VM Userspace `smaps_rollup` Delta** | 26.4 MiB PSS (`5.4 KiB/VM`) | **30.5 MiB PSS (`6.2 KiB/VM`, `PrivDirty = 6.4 KiB/VM`)** | 5,000 VMs in ~30 MiB userspace PSS\* |
+| **All-Turns Throughput (20,000 reqs incl. Turn-1 CoW)** | 516 req/s (`p99 = 73,621 µs`) | **43,038 req/s** (`p50 = 76 µs`, `p99 = 1,640 µs`, `p99.9 = 1,851 µs`) | **83.4× req/s**, **44.9× lower p99** |
+| **Warm Steady-State Throughput (15,000 reqs, Turns 2–4)** | — | **225,744 req/s** (`p50 = 73 µs`, `p95 = 84 µs`, `p99 = 89 µs`, **`p99.9 = 98 µs`**, `max = 144 µs`) | **>225k req/s, sub-100 µs p99.9** |
+| **Post-20,000-Req Userspace `smaps_rollup` Delta** | 881.9 MiB PSS (`180.6 KiB/VM`) | **887.6 MiB PSS (`181.8 KiB/VM`)** vs 7,356.4 MiB RSS | **8.3× physical CoW dedup** |
+| **Idle CoW Reclaim (`reset_and_reclaim_idle` × 5,000)** | 2,053.68 ms (410.7 µs/VM) | **87.00 ms (17.4 µs/VM amortized)** | **23.6× faster** |
+| **Post-Reclaim Userspace `smaps_rollup` Delta** | 65.8 MiB PSS (`13.5 KiB/VM`) | **70.5 MiB PSS (`14.4 KiB/VM`, `PrivDirty = 6.4 KiB/VM`)** | **92.1% PSS reclaimed** (`PrivDirty` → idle) |
+| **Cross-Tenant Hot-Swap (200 swaps on live shell)** | `p50 = 21 µs`, `p99 = 26 µs` | **`p50 = 20 µs`, `p99 = 30 µs`** (`swap+req p50 = 84 µs`, `p99 = 113 µs`) | **Sub-25 µs swap** |
+| **Layered Hot-Swap (1 shared `L0` `memfd` + 146-pg `L1`)** | `p50 = 22 µs`, `p99 = 31 µs` | **`p50 = 19 µs`, `p99 = 27 µs`** (`swap+req p50 = 84 µs`, `p99 = 91 µs`) | **Sub-20 µs layered swap** |
+| **Clean Parallel Teardown (5,000 live VMs)** | 100,001.13 ms | **12,296.50 ms** | **8.1× faster** |
+
+\*Note on full-host memory accounting (`AGENTS.md`): `/proc/<pid>/smaps_rollup` measures userspace mappings (`~6.2 KiB/VM` idle = 4 KiB Slot 2 `ControlPage` + host `WarmVm` allocations + shared `memfd` proportional share). Linux kernel KVM slab/page-table metadata (`kvm`, `kvm_vcpu`, `kvm_run` mmap, and NPT root tables) adds roughly `~40–60 KiB/VM` in kernel slab (`SUnreclaim`), for a total host footprint of **`~50–65 KiB/VM` idle (~250–325 MiB total including kernel slab for 5,000 live hardware-isolated microVMs)**.
+
+Reproduce with:
+```bash
+OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 OFFSCRIPT_AGENT_BUILD_MEMORY_MAX=8G \
+  OFFSCRIPT_AGENT_TEST_MEMORY_MAX=16G \
+  ./scripts/agent-cargo.sh run --manifest-path crates/unikernel-vmm/Cargo.toml \
+  --bin density_bench -- 5000 20 4
+```

@@ -6,6 +6,7 @@
 //! guest exits synchronously via `OUT dx, eax` (`kvm_run.io`) with zero VirtIO,
 //! zero `eventfd`s, and zero extra `KVM_GET_REGS` ioctls on the hot path.
 
+pub mod pool;
 pub mod snapshot;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -60,14 +61,29 @@ unsafe impl Sync for HostMapping {}
 impl HostMapping {
     pub fn anonymous(len: usize, advise_hugepage: bool) -> Result<Self> {
         ensure!(len > 0 && len.is_multiple_of(PAGE_SIZE as usize), "unaligned mapping size {len}");
+        if !advise_hugepage || len < HUGE_PAGE_SIZE as usize {
+            let raw = unsafe {
+                libc::mmap(
+                    ptr::null_mut(),
+                    len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                    -1,
+                    0,
+                )
+            };
+            if raw == libc::MAP_FAILED {
+                bail!("mmap({len}) failed: {}", std::io::Error::last_os_error());
+            }
+            return Ok(Self {
+                ptr: raw.cast(),
+                len,
+            });
+        }
         // Over-allocate by 2 MiB when hugepage alignment is requested so the
         // returned base pointer is 2 MiB-aligned in host virtual memory too
         // (required for Linux THP / KVM 2 MiB NPT hugepage promotion!).
-        let align = if advise_hugepage && len >= HUGE_PAGE_SIZE as usize {
-            HUGE_PAGE_SIZE as usize
-        } else {
-            PAGE_SIZE as usize
-        };
+        let align = HUGE_PAGE_SIZE as usize;
         let reserve = len + align;
         let raw = unsafe {
             libc::mmap(
@@ -156,6 +172,8 @@ impl Drop for HostMapping {
 pub struct UnikernelImage {
     pub entry_rip: u64,
     pub slot0: HostMapping,
+    /// Precomputed SHA-256 of `slot0` so spawning thousands of VMs never re-hashes Slot 0.
+    pub slot0_sha256: [u8; 32],
     pub rw_init: Vec<u8>,
     pub rw_end_gpa: u64,
     /// Optional shared `runtime.cwasm` slice packed inside Slot 0 (`(gpa, len)`).
@@ -274,9 +292,11 @@ impl UnikernelImage {
             }
         }
 
+        let slot0_sha256 = snapshot::sha256_bytes(slot0.as_slice());
         Ok(Self {
             entry_rip,
             slot0,
+            slot0_sha256,
             rw_init,
             rw_end_gpa: KERNEL_RW_GPA + rw_span as u64,
             runtime_cwasm: rt_loc.map(|(_, gpa, len)| (gpa, len)),
@@ -2200,5 +2220,199 @@ __es.module_host = (op, req) => {
         let p99 = all_latencies_us[(all_latencies_us.len() * 99) / 100];
         eprintln!("  Request latency across {vm_count} live VMs: p50={p50} us, p99={p99} us");
         assert!(p50 < 200, "expected p50 request latency < 200 us, got {p50} us");
+    }
+
+    #[test]
+    fn kvm_vm_shell_pool_parallel_spawn_and_sub50us_tenant_hotswap() {
+        let ctx = pool::SharedKvmContext::new().expect("creating SharedKvmContext");
+        let fix = shared_l0_fixture();
+
+        let unit_alpha = compile_split_unit(
+            fix,
+            "pool_alpha",
+            r#"
+const weights = new Map([["x", 5], ["y", 9]]);
+let hits = 0;
+__es.module_host = (op, req) => {
+    hits += 1;
+    const w = weights.get(req) || 1;
+    return "alpha:" + req + ":" + (w * hits) + ":" + Math.random().toFixed(6);
+};
+"#,
+        );
+        let unit_beta = compile_split_unit(
+            fix,
+            "pool_beta",
+            r#"
+const allow = new Set(["x", "z"]);
+let seq = 0;
+__es.module_host = (op, req) => {
+    seq += 1;
+    const ok = allow.has(req) ? 1 : 0;
+    return "beta:" + req + ":" + (seq * 100 + ok) + ":" + Math.random().toFixed(6);
+};
+"#,
+        );
+
+        let req = RunRequest {
+            export_name: "wasi:cli/run@0.2.1#run",
+            call_kind: CALL_OFFSCRIPT_RUN,
+            gc_heap_initial_bytes: 2 << 20,
+            slot3_size_bytes: 16 << 20,
+            ..Default::default()
+        };
+
+        let build_tenant = |name: &str, unit: &[u8]| -> std::sync::Arc<pool::TenantApp> {
+            let mut b = snapshot::WarmVm::restore_from_layers(
+                ctx.kvm(),
+                &fix.kernel,
+                &fix.l0_template,
+                &[],
+                Some(unit),
+                [7, 8, 9, 10],
+                1,
+            )
+            .expect("booting tenant L1 builder");
+            let (l1, _) = b
+                .run_to_l1_checkpoint(&req, fix.l0_sha256, true)
+                .expect("capturing tenant L1");
+            drop(b);
+            std::sync::Arc::new(
+                pool::TenantApp::from_cwasm_and_l1(name, unit, &fix.l0_layer, l1)
+                    .expect("building TenantApp"),
+            )
+        };
+
+        let alpha = build_tenant("alpha", &unit_alpha);
+        let beta = build_tenant("beta", &unit_beta);
+        let tenants = [alpha.clone(), beta.clone()];
+
+        // 1. Parallel pool spawn (128 VMs across 8 threads) with cached CpuId + shared Slot 1.
+        let vm_count = 128usize;
+        let (mut vms, spawn_dur) =
+            pool::VmShellPool::spawn_parallel(&ctx, &fix.kernel, &tenants, vm_count, 8)
+                .expect("parallel spawn");
+        let amortized_us = spawn_dur.as_secs_f64() * 1e6 / (vm_count as f64);
+
+        // Sanity-check both tenants on spawned shells.
+        let r0 = vms[0].serve_request(b"x").expect("alpha req 1");
+        assert!(r0.response.starts_with("alpha:x:5:"), "got {}", r0.response);
+        let r0b = vms[0].serve_request(b"y").expect("alpha req 2");
+        assert!(r0b.response.starts_with("alpha:y:18:"), "got {}", r0b.response);
+
+        let r1 = vms[1].serve_request(b"x").expect("beta req 1");
+        assert!(r1.response.starts_with("beta:x:101:"), "got {}", r1.response);
+
+        // 2. Sub-50 us cross-tenant hot-swap (`MAP_FIXED` onto tenant L1 memfd) on live shell `vms[0]`.
+        let mut swap_us = Vec::new();
+        let mut swap_plus_req_us = Vec::new();
+        let mut seen_rands = std::collections::HashSet::new();
+        for iter in 0..24usize {
+            let target = if iter % 2 == 0 { &beta } else { &alpha };
+            let seed = [
+                0x1000_0000 + iter as u64,
+                0x2000_0000 ^ (iter as u64 * 17),
+                0x3000_0000 + iter as u64 * 31,
+                0x4000_0000 + iter as u64 * 73,
+            ];
+            let t_all = Instant::now();
+            let stats = pool::VmShellPool::hot_swap(&mut vms[0], target, seed)
+                .expect("cross-tenant hot_swap");
+            assert!(!stats.same_tenant, "expected cross-tenant swap");
+            let rep = vms[0].serve_request(b"x").expect("post-swap serve_request");
+            let total_us = t_all.elapsed().as_micros() as u64;
+            assert_eq!(rep.exits, 1);
+
+            let expected_prefix = if iter % 2 == 0 {
+                "beta:x:101:"
+            } else {
+                "alpha:x:5:"
+            };
+            assert!(
+                rep.response.starts_with(expected_prefix),
+                "iter {iter}: expected prefix {expected_prefix}, got {}",
+                rep.response
+            );
+            let rand_part = rep.response.rsplit(':').next().unwrap().to_string();
+            seen_rands.insert(rand_part);
+
+            // Skip first 4 warmup swaps when evaluating steady-state hot-swap latency.
+            if iter >= 4 {
+                swap_us.push(stats.swap_micros);
+                swap_plus_req_us.push(total_us);
+            }
+        }
+        assert!(
+            seen_rands.len() >= 20,
+            "expected distinct Math.random() values across hot-swaps, got {} unique",
+            seen_rands.len()
+        );
+        swap_us.sort_unstable();
+        swap_plus_req_us.sort_unstable();
+        let swap_p50 = swap_us[swap_us.len() / 2];
+        let swap_p99 = swap_us[(swap_us.len() * 99) / 100];
+        let total_p50 = swap_plus_req_us[swap_plus_req_us.len() / 2];
+
+        // 3. Layered cross-tenant hot-swap sharing a SINGLE host-wide L0 memfd + sparse L1 scatter.
+        let mut layered_us = Vec::new();
+        for iter in 0..10usize {
+            let target = if iter % 2 == 0 { &beta } else { &alpha };
+            let seed = [900 + iter as u64, 901, 902, 903];
+            let stats = pool::VmShellPool::hot_swap_layered(
+                &mut vms[2],
+                &fix.l0_template,
+                target,
+                seed,
+            )
+            .expect("layered hot_swap");
+            let rep = vms[2].serve_request(b"x").expect("post-layered-swap req");
+            let expected_prefix = if iter % 2 == 0 {
+                "beta:x:101:"
+            } else {
+                "alpha:x:5:"
+            };
+            assert!(
+                rep.response.starts_with(expected_prefix),
+                "layered iter {iter}: expected {expected_prefix}, got {}",
+                rep.response
+            );
+            if iter >= 2 {
+                layered_us.push(stats.swap_micros);
+            }
+        }
+        layered_us.sort_unstable();
+        let layered_p50 = layered_us[layered_us.len() / 2];
+
+        // 4. `reset_and_reclaim_idle` reverts Slot 3 back to clean L1 memfd + resets counter.
+        let r_dirty = vms[1].serve_request(b"z").expect("beta req 2 before reclaim");
+        assert!(
+            r_dirty.response.starts_with("beta:z:201:"),
+            "got {}",
+            r_dirty.response
+        );
+        vms[1]
+            .reset_and_reclaim_idle(&beta.l1_template, [0x77, 0x88, 0x99, 0xaa])
+            .expect("reset_and_reclaim_idle");
+        let r_after_reclaim = vms[1].serve_request(b"z").expect("beta req post-reclaim");
+        assert!(
+            r_after_reclaim.response.starts_with("beta:z:101:"),
+            "expected seq reset to 1 after reclaim, got {}",
+            r_after_reclaim.response
+        );
+
+        eprintln!(
+            "VmShellPool + Tenant Hot-Swap:\n  Parallel spawn {vm_count} VMs (8 threads): {:.2} ms ({amortized_us:.1} us/VM)\n  Cross-tenant hot-swap (zero-mmap delta): p50={swap_p50} us, p99={swap_p99} us (swap+req p50={total_p50} us)\n  Cross-tenant hot-swap (L0+L1 zero-mmap delta, {} pages): p50={layered_p50} us",
+            spawn_dur.as_secs_f64() * 1000.0,
+            alpha.l1_layer.pages.len(),
+        );
+
+        assert!(
+            amortized_us < 1000.0,
+            "expected amortized parallel VM spawn < 1000 us/VM, got {amortized_us:.1} us/VM"
+        );
+        assert!(
+            swap_p50 < 50,
+            "expected cross-tenant hot-swap p50 < 50 us, got {swap_p50} us"
+        );
     }
 }
