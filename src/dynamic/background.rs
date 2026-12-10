@@ -2959,6 +2959,7 @@ var t = 0; for (var i = 0; i < 40; i++) t += posCall(posAdd, i) + o[\"ключ\"
     /// Reproduces the author's callback kernel: user instructions of one
     /// million calls through a trained site, plain against the call table.
     #[test]
+    #[cfg(target_os = "linux")]
     #[ignore = "measurement; needs the PMU"]
     fn revcallfb_kernel_instructions() {
         use std::io::Read;
@@ -3217,6 +3218,7 @@ function isoCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nf
     /// What the indexed scalar entry costs: a target that may throw (it reads
     /// a property) against one that cannot, plain against the call table.
     #[test]
+    #[cfg(target_os = "linux")]
     #[ignore = "measurement; needs the PMU"]
     fn revcallfb2_indexed_entry_cost() {
         use std::io::Read;

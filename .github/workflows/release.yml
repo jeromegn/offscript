@@ -1,0 +1,121 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  RUSTC_WRAPPER: ''
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            # Load on glibc < 2.36 (no DT_RELR requirement).
+            elf_relr: '0'
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            elf_relr: '0'
+          - os: macos-14
+            target: aarch64-apple-darwin
+            elf_relr: ''
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.99.0 --profile minimal --no-self-update
+          rustup default 1.99.0
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          test "$host" = "${{ matrix.target }}" || { echo "runner host $host is not ${{ matrix.target }}" >&2; exit 1; }
+      - name: Build two-stage release binary
+        shell: bash
+        env:
+          OFFSCRIPT_ELF_RELR: ${{ matrix.elf_relr }}
+          OFFSCRIPT_PRECOMPILE_TARGET: baseline
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: ./scripts/build-release.sh
+      - name: Smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$PWD/target/release/offscript"
+          "$bin" --version
+          smoke="$(mktemp -d)"
+          echo 'console.log("hello from js", 1 + 2);' > "$smoke/hello.js"
+          echo 'function add(a: number, b: number): number { return a + b; } console.log(add(40, 2));' > "$smoke/hello.ts"
+          (cd "$smoke" && "$bin" run hello.js) | tee "$smoke/js.out"
+          (cd "$smoke" && "$bin" run hello.ts) | tee "$smoke/ts.out"
+          grep -qx 'hello from js 3' "$smoke/js.out"
+          grep -qx '42' "$smoke/ts.out"
+      - name: Package
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version="$GITHUB_REF_NAME"
+          else
+            version="dev-${GITHUB_SHA::12}"
+          fi
+          name="offscript-${version}-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          install -m 0755 target/release/offscript "dist/$name/offscript"
+          for file in README.md LICENSE-MIT LICENSE-APACHE NOTICE; do
+            if [[ -f "$file" ]]; then cp "$file" "dist/$name/"; fi
+          done
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi) > "dist/$name.tar.gz.sha256"
+          cat "dist/$name.tar.gz.sha256"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: |
+            dist/${{ steps.package.outputs.name }}.tar.gz
+            dist/${{ steps.package.outputs.name }}.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: publish GitHub Release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          path: dist
+          pattern: offscript-*
+          merge-multiple: true
+      - name: Create release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          prerelease=()
+          if [[ "$TAG" == *-* ]]; then prerelease=(--prerelease); fi
+          gh release create "$TAG" dist/* --title "Offscript $TAG" --generate-notes --verify-tag "${prerelease[@]}"

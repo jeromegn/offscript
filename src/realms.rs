@@ -3593,7 +3593,7 @@ mod tests {
         // Activation storage/indices live in the Rust Store. Private code
         // provenance is a weak Engine-owned table, with no realm GC roots.
         // Exercise both owners across a realm switch, not banked globals.
-        #[cfg(feature = "wasm-owned-continuations")]
+        #[cfg(offscript_jspi)]
         {
             assert!(module.globals.keys().all(|name| !name.starts_with("$fs_web_asm_jspi_")),
                 "promising activation slots belong to the Store and reactions belong to the heap");
@@ -3601,7 +3601,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "wasm-owned-continuations")]
+    #[cfg(offscript_jspi)]
     fn owned_continuation_realm_ownership() {
         use std::sync::{Arc, Mutex};
         use wasmtime::{ExternRef, OwnedContinuation, Val};
@@ -4233,7 +4233,7 @@ mod tests {
         assert!(failures.is_empty(),"retained realms: {failures:?}");
     }
 
-    #[cfg(feature = "wasm-owned-continuations")]
+    #[cfg(offscript_jspi)]
     #[test]
     fn owned_continuations_protect_units_and_release_abandoned_realms() {
         use wasmtime::{CodeBuilder, ExternRef, Func, Instance, OwnedContinuation, RootScope, Val};
@@ -4326,7 +4326,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "wasm-owned-continuations")]
+    #[cfg(offscript_jspi)]
     #[test]
     fn promising_reaction_owns_native_stack_and_child_realm() {
         use wasmtime::{OwnedContinuation, RootScope, Val};
@@ -4405,7 +4405,7 @@ mod tests {
         assert_eq!(OwnedContinuation::usage(&f.store).active_handles, 0);
     }
 
-    #[cfg(feature = "wasm-owned-continuations")]
+    #[cfg(offscript_jspi)]
     #[test]
     fn promising_export_resumes_in_its_realm_at_store_limit() {
         use wasmtime::OwnedContinuation;

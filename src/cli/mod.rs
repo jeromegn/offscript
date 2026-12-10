@@ -755,7 +755,16 @@ pub fn run() -> Result<()> {
     }
     if !matches!(command.as_str(), "run" | "compile" | "serve" | "repl") {
         if command.ends_with(".ts") {
-            return comparison::run(std::iter::once(command).chain(args));
+            // `offscript app.ts <output-dir>` is the legacy comparison form;
+            // a lone script path is almost always a missing `run`.
+            let rest: Vec<String> = args.collect();
+            if rest.is_empty() {
+                bail!(
+                    "unknown command {command}; did you mean 'offscript run {command}'? \
+                     (or 'offscript compare {command} <output-dir>')"
+                );
+            }
+            return comparison::run(std::iter::once(command).chain(rest));
         }
         bail!("unknown command {command}; see offscript --help");
     }

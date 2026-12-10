@@ -65,15 +65,33 @@ def tree_hashes(root, files=None):
     }
 
 
-def resolve_archive(package, expected):
+def archive_candidates(package):
     name = f"{package}.crate"
     directory = os.environ.get("OFFSCRIPT_VENDOR_ARCHIVES")
     if directory:
-        paths = [Path(directory).expanduser().resolve() / name]
-    else:
-        cargo = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).expanduser()
-        paths = sorted((cargo / "registry/cache").glob(f"*/{name}"))
-    existing = [path for path in paths if path.is_file()]
+        return [Path(directory).expanduser().resolve() / name]
+    cargo = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).expanduser()
+    return sorted((cargo / "registry/cache").glob(f"*/{name}"))
+
+
+def archives_optional():
+    """Fresh clones and CI checkouts build the path-patched crates without ever
+    downloading their pinned .crate archives, so the replay check can only run
+    where they are cached, unless a directory or strict mode is requested."""
+    return (
+        not os.environ.get("OFFSCRIPT_VENDOR_ARCHIVES")
+        and os.environ.get("OFFSCRIPT_REQUIRE_VENDOR_ARCHIVES") != "1"
+    )
+
+
+def pinned_package(crate):
+    package = tomllib.loads((ROOT / "vendor" / crate / "Cargo.toml").read_text())["package"]
+    return f"{package['name']}-{package['version']}"
+
+
+def resolve_archive(package, expected):
+    name = f"{package}.crate"
+    existing = [path for path in archive_candidates(package) if path.is_file()]
     for path in existing:
         if sha256(path) == expected:
             return path
@@ -200,6 +218,21 @@ def main():
         records = [record for record in records if record[0] == args.crate]
     if not records:
         parser.error("no matching vendor patch records")
+    if not regenerate and archives_optional():
+        try:
+            missing = [
+                crate for crate, _, _ in records
+                if not any(path.is_file() for path in archive_candidates(pinned_package(crate)))
+            ]
+        except (OSError, KeyError, tomllib.TOMLDecodeError) as error:
+            parser.error(str(error))
+        if missing:
+            print(
+                "skipping vendor archive replay check: cached .crate archives not present "
+                "(set OFFSCRIPT_REQUIRE_VENDOR_ARCHIVES=1 to require); missing for "
+                + ", ".join(missing)
+            )
+            return 0
     failed = False
     for crate, patch, files in records:
         try:

@@ -1,4 +1,16 @@
-//! A deliberately small, checked TypeScript → Wasm experiment using JAWSM's runtime.
+//! Offscript: an ahead-of-time compiler and embeddable runtime that turns
+//! TypeScript and JavaScript into WebAssembly (Wasm GC + exception handling)
+//! and runs it on Wasmtime, with strict static checks for natively lowered
+//! TypeScript and a JAWSM-derived dynamic runtime for everything else.
+//!
+//! Supported hosts: Linux (x86_64, aarch64) and macOS (aarch64).
+
+#[cfg(not(unix))]
+compile_error!(
+    "Offscript currently supports Linux (x86_64, aarch64) and macOS (aarch64). \
+     Windows support is coming soon."
+);
+
 macro_rules! export_key {
     ($name:expr) => {
         const { wasmtime::ExportKey::new($name) }

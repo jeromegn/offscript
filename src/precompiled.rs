@@ -27,7 +27,8 @@ pub fn configure_precompile_target(config: &mut Config, target: PrecompileTarget
     }
     ensure!(
         cfg!(target_arch = "x86_64") || matches!(target, PrecompileTarget::Baseline),
-        "x86 target on another architecture"
+        "--target x86-64-v2 and x86-64-v3 require an x86_64 host; use baseline or native on {}",
+        std::env::consts::ARCH
     );
     config
         .target(env!("OFFSCRIPT_HOST_TRIPLE"))
