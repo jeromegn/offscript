@@ -427,3 +427,56 @@ OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 OFFSCRIPT_AGENT_BUILD_MEMORY_MAX=8G \
   ./scripts/agent-cargo.sh run --manifest-path crates/unikernel-vmm/Cargo.toml \
   --bin density_bench -- 5000 20 4
 ```
+
+---
+
+## 9. Full Ring-0 Host Capabilities & Scale-to-Zero `L2` Async `fetch()` Hibernation
+
+Implemented in `crates/unikernel-abi`, `crates/unikernel-host/{math,math_tables,tz,intl,crypto_compression,fetch}.rs`, `crates/unikernel/src/main.rs`, and `crates/unikernel-vmm/src/host_capabilities.rs`.
+
+### 9.1 1-Hugepage Guest ELF Invariant Preserved (`1.61 MiB < 2.0 MiB`)
+- **Ring-0 `offscript-unikernel` ELF (`readelf -lW`):** RX `PT_LOAD` = **`1,690,868 B` (`1.61 MiB`, 396 KiB headroom below 2.0 MiB hugepage)**, `ET_EXEC` with **0 relocations**; RW `PT_LOAD` = `136 KiB` (`.data` `110 KiB`).
+- **Shared Read-Only Slot 0 (`24 MiB` total, `0` per-VM dirty bytes):** Packs `offscript-unikernel` (`1.61 MiB`), `runtime.cwasm` (`11,364 KiB`), all 4 lazy engine `.cwasm`s (`regex` `602 KiB`, `normalizer` `171 KiB`, `temporal` `811 KiB`, `intl` `1,680 KiB`), `FSI1` ICU4X `intl-data.bin` (`6,198 KiB` zero-copy `&'static` slice from `offscript-intl-host`), and `FSTZ1` indexed IANA `TZif` pack (~65 curated zones, `90 KiB`).
+
+### 9.2 Zero-`VMEXIT` Guest Capabilities vs Bounded Stateless `HC_HOST_CALL` (`0x0106`)
+- **Bit-exact `musl_math` (`0 VMEXIT`s):** Full `#![no_std]` port of `src/musl_math.rs` (`exp`, `log`, `log2`, `cbrt`, `sinh`, `cosh`, `asinh`, `acosh`, `hypot`, ECMAScript `atan2`/`pow`) matching host `offscript` bit-for-bit.
+- **Zero-copy Slot 0 `Intl` (`FSI1`) & IANA `TZif` (`FSTZ1`):** Exact `(marker, id)` ICU4X payload reads copy directly from Slot 0 into `intl.cwasm` linear memory with zero guest heap allocation; RFC 8536 TZif v2/v3 + POSIX TZ rules evaluate bundled zones (`Temporal` + `Date` local-time queries) at **0 `VMEXIT`s**, falling back seamlessly via `HC_HOST_CALL` to host `offscript_intl_host` (locale canonicalization / fallback chains) and `jiff` (unbundled rare IANA zones).
+- **Web Crypto & Web Compression (0 B guest crypto/compression bloat, `L2`-safe):** Implements `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle` (`SHA-1/256/384/512`, HMAC, AES-GCM/CBC/CTR/KW, HKDF, PBKDF2) and `CompressionStream` / `DecompressionStream` (`gzip`, `deflate`, `deflate-raw`, `brotli`, bounded to `MAX_COMPRESS_CONTEXTS = 256`/VM). Symmetric `CryptoKey` material lives inside guest Slot 3 `ExternRef`s with stateless host RPCs (transient host copies zeroized on drop; `SLOT2_HOST_RESP_GPA` + compression state scrubbed on `reset_to_template` and cross-tenant hot-swaps), so keys survive `L2` hibernation across VM destruction and restoration.
+- **Async Outbound `fetch()` & Scale-to-Zero `L2` Hibernation (`HC_YIELD_ASYNC`):** `pump_pending_fetches` serializes outbound `fetch()` descriptors to Slot 3 and yields via `HC_YIELD_ASYNC`. The host VMM can extract the `OutboundFetchRequest` directly from the `L2` snapshot (`272 KiB` zstd), **destroy the `WarmVm` completely (`0` RAM while awaiting upstream HTTP I/O)**, restore a fresh `VmFd`/`VcpuFd` from `[L0, L2]` when the upstream response arrives, stage `AsyncFetchRespHeader` + body into `SLOT2_HOST_RESP_GPA`, and resume (`offscript.fetch.deliver` + microtask drain).
+
+| Capability Gate (`crates/unikernel-vmm/tests/host_capabilities.rs`) | Measured Latency | Dirty Slot 3 / Snapshot | Exits / Host Calls |
+| :--- | ---: | ---: | ---: |
+| `kvm_musl_math_bit_exact_parity` | 2,006 µs | 616 KiB | `exits=1`, `host_calls=0` |
+| `kvm_slot0_intl_and_iana_tzif_temporal_and_date` (bundled TZif + `Temporal` + `Date` + `Normalizer`) | 2,750 µs | 836 KiB | **`exits=1`, `host_calls=0`** |
+| `kvm_slot0_intl_and_iana_tzif_temporal_and_date` (full `Intl.*` + rare zone `Pacific/Kiritimati`) | 7,132 µs | 1,892 KiB | `37` `HC_HOST_CALL`s (locale canonicalize/fallback + `jiff`) |
+| `kvm_web_crypto_and_web_compression_full_roundtrip` (`SHA-256/512`, HMAC, AES-GCM, `gzip`/`deflate`/`brotli`) | 5,366 µs | 1,964 KiB | `39` `HC_HOST_CALL`s |
+| `kvm_scale_to_zero_durable_fetch_l2_hibernation_and_resume` (2-hop `await fetch()` with full VM destroy/restore + `Intl` + `Temporal` + pre-hibernation `CryptoKey` + `gzip`) | Hop 1: 4,223 µs; fresh-`VmFd` `[L0, L2]` restore: **1,192 µs**; final resume: **408 µs** | Hop 1 `L2`: **272 KiB zstd** (406 pg); Hop 2 `L2`: 319 pg | **0 B RAM held while awaiting network I/O** |
+
+---
+
+## 10. Top-Level `offscript vm` CLI & Live HTTP/1.1 MicroVM Daemon
+
+Implemented in `src/unikernel_vm.rs` and `src/cli/mod.rs` behind the opt-in Linux `x86_64` Cargo feature `unikernel-vm` (**0.0%** compile-time or binary-size impact on default `offscript` builds).
+
+```bash
+# Build opt-in KVM microVM CLI + HTTP daemon
+./scripts/agent-cargo.sh build --features unikernel-vm,http --bin offscript
+
+# 1. Prewarm Slot 0 (runtime + regex/normalizer/temporal/intl + FSI1/FSTZ1) & L0 snapshot
+offscript vm prewarm
+
+# 2. Run Native TypeScript, ES2025+ JS/TS on cached L0 CoW, or a prebuilt .uksnap
+offscript vm run examples/loop.ts --native --vm-stats
+offscript vm run app.js --vm-stats
+
+# 3. Build a shippable SHA-256-verified .uksnap (unit.cwasm + zstd L1 post-$init delta)
+offscript vm snapshot server.js -o server.uksnap
+
+# 4. Serve live HTTP/1.1 keep-alive traffic on core-pinned KVM microVM workers (1 VMEXIT/req)
+offscript vm serve server.uksnap --listen 127.0.0.1:8080 --workers 4 --stateless-reset
+```
+
+- **Supported HTTP entrypoints:** Standard `serve(req => new Response(...))`, WinterCG / Workers `export default { fetch(req) }` (including `.ts --mode js`), and ultra-low-latency raw `__es.module_host` handlers.
+- **Measured `offscript vm serve` HTTP/1.1 loopback performance (4 pinned KVM workers):**
+  - Raw `__es.module_host` over `hyper`: **`34,380–60,229 req/s`**, **`avg_kvm_run = 40.1–45.3 µs`**, strictly **`1.00 VMEXIT/request`**.
+  - Full Web Fetch `serve(req => Response.json(...))` from `.uksnap` with `--stateless-reset`: **`24.0 ms` cold server startup**, **`8,893 req/s`**, `avg_kvm_run = 294.9 µs`, `avg_reset = 19.6 µs`, strictly **`1.00 VMEXIT/request`**.

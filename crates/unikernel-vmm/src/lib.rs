@@ -6,6 +6,7 @@
 //! guest exits synchronously via `OUT dx, eax` (`kvm_run.io`) with zero VirtIO,
 //! zero `eventfd`s, and zero extra `KVM_GET_REGS` ioctls on the hot path.
 
+pub mod host_capabilities;
 pub mod pool;
 pub mod snapshot;
 
@@ -180,6 +181,14 @@ pub struct UnikernelImage {
     pub runtime_cwasm: Option<(u64, u64)>,
     /// Optional shared lazy engine `.cwasm` slices in Slot 0 (`[regex, normalizer, temporal]`).
     pub engine_cwasm: [(u64, u64); 3],
+    /// Optional shared lazy `intl.cwasm` engine slice in Slot 0 (engine index 3).
+    pub intl_cwasm: Option<(u64, u64)>,
+    /// Optional shared read-only `FSI1` ICU4X Intl payload blob in Slot 0.
+    pub intl_data: Option<(u64, u64)>,
+    /// Optional shared read-only `FSTZ1` indexed IANA TZif pack in Slot 0.
+    pub tz_data: Option<(u64, u64)>,
+    /// Bitmask of host-enabled capabilities (`HOST_CAP_*`).
+    pub host_cap_flags: u32,
 }
 
 impl UnikernelImage {
@@ -194,6 +203,32 @@ impl UnikernelImage {
         elf_bytes: &[u8],
         runtime_cwasm_bytes: Option<&[u8]>,
         engine_cwasm_bytes: [Option<&[u8]>; 3],
+    ) -> Result<Self> {
+        Self::load_elf_with_capabilities(
+            elf_bytes,
+            runtime_cwasm_bytes,
+            [
+                engine_cwasm_bytes[0],
+                engine_cwasm_bytes[1],
+                engine_cwasm_bytes[2],
+                None,
+            ],
+            None,
+            None,
+            HOST_CAP_ALL,
+        )
+    }
+
+    /// Load the unikernel ELF and pack shared read-only `runtime.cwasm`, all 4
+    /// lazy engine `.cwasm`s (`[regex, normalizer, temporal, intl]`), `FSI1`
+    /// Intl payload data, and `FSTZ1` IANA TZif zone data into Slot 0.
+    pub fn load_elf_with_capabilities(
+        elf_bytes: &[u8],
+        runtime_cwasm_bytes: Option<&[u8]>,
+        engine_cwasm_bytes: [Option<&[u8]>; 4],
+        intl_data_bytes: Option<&[u8]>,
+        tz_data_bytes: Option<&[u8]>,
+        host_cap_flags: u32,
     ) -> Result<Self> {
         let elf = ElfFile64::<Endianness>::parse(elf_bytes)
             .context("parsing offscript-unikernel ELF64")?;
@@ -230,8 +265,8 @@ impl UnikernelImage {
             }
         }
 
-        // Pack optional shared `.cwasm` blobs on 4 KiB boundaries after the
-        // unikernel's 2 MiB-aligned end so `Module::deserialize_raw` gets page-aligned slices.
+        // Pack optional shared `.cwasm` and RO data blobs on 4 KiB boundaries after
+        // the unikernel's 2 MiB-aligned end so `Module::deserialize_raw` gets page-aligned slices.
         let mut cursor = ((slot0_end - SLOT0_GPA + HUGE_PAGE_SIZE - 1) & !(HUGE_PAGE_SIZE - 1))
             .max(HUGE_PAGE_SIZE);
         let mut place = |blob: Option<&[u8]>| -> Option<(usize, u64, u64)> {
@@ -251,7 +286,10 @@ impl UnikernelImage {
             place(engine_cwasm_bytes[0]),
             place(engine_cwasm_bytes[1]),
             place(engine_cwasm_bytes[2]),
+            place(engine_cwasm_bytes[3]),
         ];
+        let intl_data_loc = place(intl_data_bytes);
+        let tz_data_loc = place(tz_data_bytes);
 
         let slot0_len = ((cursor + HUGE_PAGE_SIZE - 1) & !(HUGE_PAGE_SIZE - 1))
             .max(HUGE_PAGE_SIZE) as usize;
@@ -291,6 +329,24 @@ impl UnikernelImage {
                 engine_cwasm[i] = (gpa, len);
             }
         }
+        let intl_cwasm = if let (Some((off, gpa, len)), Some(bytes)) = (eng_locs[3], engine_cwasm_bytes[3]) {
+            slot0.as_mut_slice()[off..off + bytes.len()].copy_from_slice(bytes);
+            Some((gpa, len))
+        } else {
+            None
+        };
+        let intl_data = if let (Some((off, gpa, len)), Some(bytes)) = (intl_data_loc, intl_data_bytes) {
+            slot0.as_mut_slice()[off..off + bytes.len()].copy_from_slice(bytes);
+            Some((gpa, len))
+        } else {
+            None
+        };
+        let tz_data = if let (Some((off, gpa, len)), Some(bytes)) = (tz_data_loc, tz_data_bytes) {
+            slot0.as_mut_slice()[off..off + bytes.len()].copy_from_slice(bytes);
+            Some((gpa, len))
+        } else {
+            None
+        };
 
         let slot0_sha256 = snapshot::sha256_bytes(slot0.as_slice());
         Ok(Self {
@@ -301,7 +357,35 @@ impl UnikernelImage {
             rw_end_gpa: KERNEL_RW_GPA + rw_span as u64,
             runtime_cwasm: rt_loc.map(|(_, gpa, len)| (gpa, len)),
             engine_cwasm,
+            intl_cwasm,
+            intl_data,
+            tz_data,
+            host_cap_flags,
         })
+    }
+
+    pub(crate) fn populate_slot0_control(&self, ctrl: &mut ControlPage) {
+        if let Some((rt_gpa, rt_len)) = self.runtime_cwasm {
+            ctrl.runtime_cwasm_gpa = rt_gpa;
+            ctrl.runtime_cwasm_len = rt_len;
+        }
+        for i in 0..3 {
+            ctrl.engine_cwasm_gpa[i] = self.engine_cwasm[i].0;
+            ctrl.engine_cwasm_len[i] = self.engine_cwasm[i].1;
+        }
+        if let Some((gpa, len)) = self.intl_cwasm {
+            ctrl.intl_cwasm_gpa = gpa;
+            ctrl.intl_cwasm_len = len;
+        }
+        if let Some((gpa, len)) = self.intl_data {
+            ctrl.intl_data_gpa = gpa;
+            ctrl.intl_data_len = len;
+        }
+        if let Some((gpa, len)) = self.tz_data {
+            ctrl.tz_data_gpa = gpa;
+            ctrl.tz_data_len = len;
+        }
+        ctrl.host_cap_flags = self.host_cap_flags;
     }
 }
 
@@ -592,7 +676,7 @@ pub fn run_cwasm_once(
 
     // Slot 2: 2 MiB-backed so the guest's 2 MiB RO PDE stays strictly inside the KVM slot.
     let slot2_len = HUGE_PAGE_SIZE as usize;
-    let slot2 = HostMapping::anonymous(slot2_len, false)?;
+    let mut slot2 = HostMapping::anonymous(slot2_len, false)?;
 
     let slot3_len = req
         .slot3_size_bytes
@@ -644,14 +728,7 @@ pub fn run_cwasm_once(
         ctrl.export_name_len = name_bytes.len() as u32;
         ctrl.export_name[..name_bytes.len()].copy_from_slice(name_bytes);
         ctrl.repeat_calls = req.repeat_calls;
-        if let Some((rt_gpa, rt_len)) = kernel.runtime_cwasm {
-            ctrl.runtime_cwasm_gpa = rt_gpa;
-            ctrl.runtime_cwasm_len = rt_len;
-        }
-        for i in 0..3 {
-            ctrl.engine_cwasm_gpa[i] = kernel.engine_cwasm[i].0;
-            ctrl.engine_cwasm_len[i] = kernel.engine_cwasm[i].1;
-        }
+        kernel.populate_slot0_control(ctrl);
     }
 
     // Register the 4 KVM memory slots (0..2 = KVM_MEM_READONLY; 3 = RW + dirty log).
@@ -695,6 +772,7 @@ pub fn run_cwasm_once(
     let vm_setup_micros = t_setup.elapsed().as_micros() as u64;
 
     let mut console = String::new();
+    let mut host_caps = host_capabilities::HostCapabilityState::new();
     let mut exits = 0u32;
     let t_run = Instant::now();
     loop {
@@ -713,6 +791,9 @@ pub fn run_cwasm_once(
                         let n = (arg as usize).min(CONSOLE_BUF_CAP);
                         console.push_str(&String::from_utf8_lossy(&out.console[..n]));
                         out.console_len = 0;
+                    }
+                    HC_HOST_CALL => {
+                        host_caps.handle_host_call(arg, slot2.as_mut_slice(), slot3.as_slice());
                     }
                     HC_DONE | HC_PANIC => {
                         break;

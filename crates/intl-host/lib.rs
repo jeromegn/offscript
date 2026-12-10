@@ -25,6 +25,13 @@ use std::sync::OnceLock;
 static BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/intl-data.bin"));
 static CANONICAL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/intl-canonical.bin"));
 
+/// Return the raw immutable `FSI1` ICU4X payload blob (`intl-data.bin`) for
+/// zero-copy read-only sharing (e.g. microVM Slot 0 mappings).
+#[inline]
+pub fn raw_data_blob() -> &'static [u8] {
+    BLOB
+}
+
 include!(concat!(env!("OUT_DIR"), "/intl-unit-markers.rs"));
 
 fn u32_at(at: usize) -> u32 {

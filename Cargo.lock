@@ -2323,14 +2323,29 @@ version = "0.1.0"
 name = "offscript-unikernel-vmm"
 version = "0.1.0"
 dependencies = [
+ "aes",
+ "aes-gcm",
+ "aes-kw",
  "anyhow",
+ "brotli",
+ "cbc",
+ "ctr",
+ "flate2",
+ "getrandom 0.4.3",
+ "hkdf 0.12.4",
+ "hmac 0.12.1",
+ "jiff",
  "kvm-bindings",
  "kvm-ioctls",
  "libc",
  "object",
+ "offscript-intl-host",
  "offscript-unikernel-abi",
+ "pbkdf2",
+ "sha1 0.10.7",
  "sha2 0.10.9",
  "wasmtime",
+ "zeroize",
  "zstd",
 ]
 

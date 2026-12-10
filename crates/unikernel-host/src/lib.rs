@@ -1,31 +1,44 @@
 //! `#![no_std]` Offscript runtime host bridge for Ring-0 Wasmtime AoT unikernels.
 //!
-//! Links Offscript's core host imports without `std`:
+//! Links Offscript's full Ring-0 host capabilities without `std`:
 //! - `wasi_snapshot_preview1` (`fd_write`, `proc_exit`)
 //! - `wasi:io/poll@0.2.1` (`poll`) and `wasi:clocks/monotonic-clock@0.2.1` (`subscribe-duration`)
-//! - `offscript:js` (zero-`VMEXIT` `RDTSC` clock, `xoshiro256**` PRNG, `libm` ECMAScript
-//!   `Math.*`, UTC local-time queries, `script_source`, `stack_capture`/`stack_format`)
+//! - `offscript:js` (zero-`VMEXIT` `RDTSC` clock, `xoshiro256**` PRNG, bit-exact musl 1.2.3
+//!   `Math.*`, Slot 0 IANA `TZif` local-time queries, `script_source`, `stack_capture`/`stack_format`)
 //! - `offscript:weak` (`ref`, `sentinel`, `publish` via `wasmtime::offscript`, `pop_slot`,
 //!   `pop_cell`, `collect`)
-//! - `offscript:engines` (`load` — supports lazy `.cwasm` engine instantiation from Slot 0)
+//! - `offscript:engines` (`load` — lazy `.cwasm` engine instantiation from Slot 0 for
+//!   `RegExp`, `Normalizer`, `Temporal`, and `Intl`)
+//! - `offscript:temporal` (Slot 0 IANA `TZif` + POSIX rules + host `jiff` fallback)
+//! - `offscript:intl` (Slot 0 `FSI1` ICU4X payload reader + host `offscript-intl-host` fallback)
+//! - `offscript:compression` (streaming `deflate`, `deflate-raw`, `gzip`, `brotli`)
+//! - `offscript.crypto.host` (`crypto.getRandomValues`, `randomUUID`, `crypto.subtle.*`,
+//!   stateless host ops so `CryptoKey`s survive `L2` hibernation)
+//! - `offscript:fetch` (async outbound `fetch()` over `HC_YIELD_ASYNC` with `L2` suspend/resume)
 //! - `console` (`print_f64`, `print_i32`, `fd_write`) for lightweight native Wasm tests.
 
 #![no_std]
 
 extern crate alloc;
 
+pub mod crypto_compression;
+pub mod fetch;
+pub mod intl;
 pub mod math;
+mod math_tables;
+pub mod tz;
 pub mod weak;
 
 use alloc::string::String;
 use alloc::sync::Arc;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt::Write as _;
 use core::ptr::{NonNull, read_volatile};
 use offscript_unikernel_abi::{ControlPage, SLOT2_GPA};
 use wasmtime::{
-    AnyRef, Caller, Extern, ExternRef, Instance, Linker, Module, Result, Rooted, bail, ensure,
-    format_err,
+    AnyRef, Caller, Extern, ExternRef, Instance, Linker, Memory, Module, Result, Rooted, bail,
+    ensure, format_err,
 };
 use weak::{DEFAULT_WEAK_LIMIT, Sentinel, WeakDeaths};
 
@@ -41,6 +54,7 @@ pub struct PlatformCallbacks {
     pub write_console: fn(&[u8]),
     pub read_tsc: fn() -> u64,
     pub yield_async: fn(u32),
+    pub host_call: tz::HostCallFn,
 }
 
 /// Per-store Ring-0 guest host state for Offscript modules.
@@ -50,15 +64,19 @@ pub struct UnikernelHostState {
     wall_clock_ns: u64,
     rng: [u64; 4],
     seen_resume_gen: u64,
-    callbacks: PlatformCallbacks,
+    pub host_cap_flags: u32,
+    crypto_store_token: u64,
+    pub callbacks: PlatformCallbacks,
     weak: Arc<WeakDeaths>,
     weak_limit: usize,
-    zone_pending: String,
     /// Optional precompiled engine images indexed by `offscript:engines` ID:
-    /// `[0] = RegExp`, `[1] = Normalizer`, `[2] = Temporal`.
-    pub engine_images: [PrecompiledEngineImage; 3],
+    /// `[0] = RegExp`, `[1] = Normalizer`, `[2] = Temporal`, `[3] = Intl`.
+    pub engine_images: [PrecompiledEngineImage; 4],
     /// Lazily instantiated engine instances (kept alive for the lifetime of the Store).
-    loaded_engines: [Option<Instance>; 3],
+    loaded_engines: [Option<Instance>; 4],
+    pub zones: tz::ZoneStore,
+    pub intl: intl::IntlStore,
+    pub fetch: fetch::FetchState,
 }
 
 impl UnikernelHostState {
@@ -72,19 +90,51 @@ impl UnikernelHostState {
                 0xbf58_476d_1ce4_e5b9,
             ];
         }
+        let boot_tsc = (callbacks.read_tsc)();
+        let host_cap_flags = unsafe { read_volatile(&raw const ctrl.host_cap_flags) };
+        let intl_data_gpa = unsafe { read_volatile(&raw const ctrl.intl_data_gpa) };
+        let intl_data_len = unsafe { read_volatile(&raw const ctrl.intl_data_len) };
+        let tz_data_gpa = unsafe { read_volatile(&raw const ctrl.tz_data_gpa) };
+        let tz_data_len = unsafe { read_volatile(&raw const ctrl.tz_data_len) };
+        let host_call = callbacks.host_call;
+
+        let zones = tz::ZoneStore::new(tz_data_gpa, tz_data_len, host_cap_flags, host_call);
+        let intl = intl::IntlStore::new(intl_data_gpa, intl_data_len, host_cap_flags, host_call);
+
+        let mut engine_images = [PrecompiledEngineImage::default(); 4];
+        for i in 0..3 {
+            engine_images[i] = PrecompiledEngineImage {
+                gpa: unsafe { read_volatile(&raw const ctrl.engine_cwasm_gpa[i]) },
+                len: unsafe { read_volatile(&raw const ctrl.engine_cwasm_len[i]) },
+            };
+        }
+        engine_images[3] = PrecompiledEngineImage {
+            gpa: unsafe { read_volatile(&raw const ctrl.intl_cwasm_gpa) },
+            len: unsafe { read_volatile(&raw const ctrl.intl_cwasm_len) },
+        };
+
         Self {
-            boot_tsc: (callbacks.read_tsc)(),
+            boot_tsc,
             tsc_khz: unsafe { read_volatile(&raw const ctrl.tsc_khz) }.max(1_000_000),
             wall_clock_ns: unsafe { read_volatile(&raw const ctrl.wall_clock_ns) },
             rng,
             seen_resume_gen: unsafe { read_volatile(&raw const ctrl.resume_generation) },
+            host_cap_flags,
+            crypto_store_token: (rng[0] ^ boot_tsc) | 1,
             callbacks,
             weak: Arc::new(WeakDeaths::default()),
             weak_limit: DEFAULT_WEAK_LIMIT,
-            zone_pending: String::new(),
-            engine_images: [PrecompiledEngineImage::default(); 3],
-            loaded_engines: [None, None, None],
+            engine_images,
+            loaded_engines: [None, None, None, None],
+            zones,
+            intl,
+            fetch: fetch::FetchState::default(),
         }
+    }
+
+    #[inline]
+    pub fn crypto_store_token(&self) -> u64 {
+        self.crypto_store_token
     }
 
     /// Lazily reseed RNG & refresh wall-clock anchor if the host bumped
@@ -104,8 +154,6 @@ impl UnikernelHostState {
         let wall = unsafe { read_volatile(&raw const (*ctrl).wall_clock_ns) };
         let khz = unsafe { read_volatile(&raw const (*ctrl).tsc_khz) };
         if seed != [0; 4] {
-            // Mix fresh host entropy with existing state + generation so forked clones
-            // immediately diverge even if they had identical pre-suspend PRNG state.
             let mix = generation.wrapping_mul(0x9e37_79b9_7f4a_7c15);
             for i in 0..4 {
                 self.rng[i] = seed[i] ^ self.rng[i].rotate_left((i as u32) * 13 + 7) ^ mix;
@@ -148,7 +196,6 @@ impl UnikernelHostState {
     #[inline(always)]
     pub fn next_random_f64(&mut self) -> f64 {
         self.sync_resume_generation();
-        // xoshiro256** — 0 VMEXITs, seeded per-instance & lazily reseeded on snapshot fork.
         let s = &mut self.rng;
         let result = (s[1].wrapping_mul(5)).rotate_left(7).wrapping_mul(9);
         let t = s[1] << 17;
@@ -240,7 +287,7 @@ fn write_iovs(
     Ok(0)
 }
 
-const ENGINE_KEYS: [&str; 3] = ["regex", "normalizer", "Temporal"];
+const ENGINE_KEYS: [&str; 4] = ["regex", "normalizer", "Temporal", "Intl"];
 
 fn load_lazy_engine(caller: &mut Caller<'_, UnikernelHostState>, index: i32) -> Result<i32> {
     let Ok(slot_idx) = usize::try_from(index) else {
@@ -322,6 +369,41 @@ fn load_lazy_engine(caller: &mut Caller<'_, UnikernelHostState>, index: i32) -> 
     Ok(1)
 }
 
+fn temporal_memory(caller: &mut Caller<'_, UnikernelHostState>) -> Result<Memory> {
+    caller
+        .get_export("offscript.temporal.memory")
+        .or_else(|| caller.get_export("fs-engine:Temporal:memory"))
+        .or_else(|| caller.get_export("memory"))
+        .and_then(Extern::into_memory)
+        .ok_or_else(|| format_err!("missing Temporal engine memory"))
+}
+
+fn intl_memory(caller: &mut Caller<'_, UnikernelHostState>) -> Result<Memory> {
+    caller
+        .get_export("offscript.intl.memory")
+        .or_else(|| caller.get_export("fs-engine:Intl:memory"))
+        .or_else(|| caller.get_export("memory"))
+        .and_then(Extern::into_memory)
+        .ok_or_else(|| format_err!("missing Intl engine memory"))
+}
+
+fn read_utf8_from_memory(
+    caller: &Caller<'_, UnikernelHostState>,
+    memory: Memory,
+    pointer: i32,
+    length: i32,
+    max_len: usize,
+) -> Result<String> {
+    let len = usize::try_from(length).map_err(|_| format_err!("negative string length"))?;
+    let start = pointer as u32 as usize;
+    let end = start
+        .checked_add(len)
+        .filter(|&e| len <= max_len && e <= memory.data_size(caller))
+        .ok_or_else(|| format_err!("guest string exceeds memory bounds"))?;
+    let slice = &memory.data(caller)[start..end];
+    Ok(String::from(String::from_utf8_lossy(slice)))
+}
+
 /// Register all `#![no_std]` Offscript host imports on `linker`.
 pub fn link_all(linker: &mut Linker<UnikernelHostState>) -> Result<()> {
     link_matching(linker, |_, _| true)
@@ -338,18 +420,14 @@ pub fn link_for_modules(
             .iter()
             .any(|m| m.imports().any(|imp| imp.module() == module && imp.name() == name))
     })?;
-    // For shared `--link runtime` images that declare optional Phase 4 async/web
-    // capabilities (`offscript:fetch`, `offscript:compression`, `offscript:node`),
-    // bind clean trap-on-call stubs matching each declared signature so tenants
-    // that never invoke those APIs instantiate without error.
+    // For shared `--link runtime` images that declare optional `offscript:node`
+    // imports, bind clean trap-on-call stubs so tenants that never invoke Node
+    // builtins instantiate without error.
     let mut seen_stubs: Vec<(&str, &str)> = Vec::new();
     for m in modules {
         for imp in m.imports() {
             let mod_name = imp.module();
-            if !matches!(
-                mod_name,
-                "offscript:fetch" | "offscript:compression" | "offscript:node"
-            ) {
+            if mod_name != "offscript:node" {
                 continue;
             }
             let name = imp.name();
@@ -358,30 +436,10 @@ pub fn link_for_modules(
             }
             if let wasmtime::ExternType::Func(func_ty) = imp.ty() {
                 seen_stubs.push((mod_name, name));
-                let is_probe = matches!(
-                    (mod_name, name),
-                    ("offscript:compression", "create")
-                        | ("offscript:fetch", "registry")
-                        | ("offscript:fetch", "blob")
-                        | ("offscript:fetch", "allow_scheme")
+                let err_msg = alloc::format!(
+                    "optional host capability `{mod_name}::{name}` is not enabled in this unikernel"
                 );
-                if is_probe {
-                    let result_tys: Vec<wasmtime::ValType> = func_ty.results().collect();
-                    linker.func_new(mod_name, name, func_ty, move |_, _, results| {
-                        for (slot, ty) in results.iter_mut().zip(&result_tys) {
-                            *slot = wasmtime::Val::default_for_ty(ty)
-                                .ok_or_else(|| format_err!("no default value for {ty}"))?;
-                        }
-                        Ok(())
-                    })?;
-                } else {
-                    let err_msg = alloc::format!(
-                        "optional host capability `{mod_name}::{name}` is not enabled in this unikernel"
-                    );
-                    linker.func_new(mod_name, name, func_ty, move |_, _, _| {
-                        bail!("{err_msg}")
-                    })?;
-                }
+                linker.func_new(mod_name, name, func_ty, move |_, _, _| bail!("{err_msg}"))?;
             }
         }
     }
@@ -567,7 +625,7 @@ fn link_matching(
     }
 
     // -----------------------------------------------------------------------
-    // `offscript:js` (Zero-VMEXIT clock + PRNG + Math.* + UTC Date + stubs)
+    // `offscript:js` (Zero-VMEXIT clock + PRNG + bit-exact musl Math.* + TZif Date)
     // -----------------------------------------------------------------------
     if wanted("offscript:js", "now") {
         linker.func_wrap(
@@ -593,11 +651,17 @@ fn link_matching(
             }
         };
     }
-    link_unary_math!("log", libm::log);
-    link_unary_math!("log2", libm::log2);
+    // Bit-exact musl 1.2.3 ports (matching src/javascript.rs & src/musl_math.rs)
+    link_unary_math!("log", math::log);
+    link_unary_math!("log2", math::log2);
+    link_unary_math!("exp", math::exp);
+    link_unary_math!("cbrt", math::cbrt);
+    link_unary_math!("sinh", math::sinh);
+    link_unary_math!("cosh", math::cosh);
+    link_unary_math!("asinh", math::asinh);
+    link_unary_math!("acosh", math::acosh);
+    // Remaining Math.* functions supplied by pinned libm =0.2.16
     link_unary_math!("log10", libm::log10);
-    link_unary_math!("exp", libm::exp);
-    link_unary_math!("cbrt", libm::cbrt);
     link_unary_math!("sin", libm::sin);
     link_unary_math!("cos", libm::cos);
     link_unary_math!("tan", libm::tan);
@@ -606,11 +670,7 @@ fn link_matching(
     link_unary_math!("atan", libm::atan);
     link_unary_math!("expm1", libm::expm1);
     link_unary_math!("log1p", libm::log1p);
-    link_unary_math!("sinh", libm::sinh);
-    link_unary_math!("cosh", libm::cosh);
     link_unary_math!("tanh", libm::tanh);
-    link_unary_math!("asinh", libm::asinh);
-    link_unary_math!("acosh", libm::acosh);
     link_unary_math!("atanh", libm::atanh);
     link_unary_math!("sqrt", libm::sqrt);
 
@@ -621,7 +681,7 @@ fn link_matching(
     }
     if wanted("offscript:js", "hypot") {
         linker.func_wrap("offscript:js", "hypot", |x: f64, y: f64| -> f64 {
-            libm::hypot(x, y)
+            math::hypot(x, y)
         })?;
     }
     if wanted("offscript:js", "pow") {
@@ -630,27 +690,48 @@ fn link_matching(
         })?;
     }
 
-    // UTC local-time defaults (0 VMEXITs).
-    const UTC_ABBREV: i64 =
-        (3i64 << 56) | (b'U' as i64) | ((b'T' as i64) << 8) | ((b'C' as i64) << 16);
+    // Slot 0 IANA TZif local-time queries for `Date` (0 VMEXITs for bundled zones!).
     if wanted("offscript:js", "local_offset") {
-        linker.func_wrap("offscript:js", "local_offset", |_time: f64| -> f64 { 0.0 })?;
+        linker.func_wrap(
+            "offscript:js",
+            "local_offset",
+            |mut caller: Caller<'_, UnikernelHostState>, time: f64| -> f64 {
+                caller.data_mut().zones.local_period(time).0
+            },
+        )?;
     }
     if wanted("offscript:js", "local_period_start") {
-        linker.func_wrap("offscript:js", "local_period_start", |_time: f64| -> f64 {
-            f64::NEG_INFINITY
-        })?;
+        linker.func_wrap(
+            "offscript:js",
+            "local_period_start",
+            |mut caller: Caller<'_, UnikernelHostState>, time: f64| -> f64 {
+                caller.data_mut().zones.local_period(time).1
+            },
+        )?;
     }
     if wanted("offscript:js", "local_period_end") {
-        linker.func_wrap("offscript:js", "local_period_end", |_time: f64| -> f64 {
-            f64::INFINITY
-        })?;
+        linker.func_wrap(
+            "offscript:js",
+            "local_period_end",
+            |mut caller: Caller<'_, UnikernelHostState>, time: f64| -> f64 {
+                caller.data_mut().zones.local_period(time).2
+            },
+        )?;
     }
     if wanted("offscript:js", "local_abbreviation") {
         linker.func_wrap(
             "offscript:js",
             "local_abbreviation",
-            |_time: f64| -> i64 { UTC_ABBREV },
+            |mut caller: Caller<'_, UnikernelHostState>, time: f64| -> i64 {
+                let seconds = if time.is_finite() {
+                    libm::floor(time / 1000.0) as i64
+                } else {
+                    0
+                };
+                let zones = &mut caller.data_mut().zones;
+                let id = zones.local_id();
+                zones.abbreviation_packed(id, seconds)
+            },
         )?;
     }
     if wanted("offscript:js", "local_zone_push") {
@@ -658,7 +739,7 @@ fn link_matching(
             "offscript:js",
             "local_zone_push",
             |mut caller: Caller<'_, UnikernelHostState>, code: f64| -> f64 {
-                let pending = &mut caller.data_mut().zone_pending;
+                let pending = &mut caller.data_mut().zones.pending_local_name;
                 if pending.len() < 256 {
                     pending.push(char::from_u32(code as u32).unwrap_or('?'));
                 }
@@ -671,17 +752,14 @@ fn link_matching(
             "offscript:js",
             "local_zone_select",
             |mut caller: Caller<'_, UnikernelHostState>| -> f64 {
-                let name = core::mem::take(&mut caller.data_mut().zone_pending);
-                if name.eq_ignore_ascii_case("UTC") {
-                    1.0
-                } else {
-                    0.0
-                }
+                let zones = &mut caller.data_mut().zones;
+                let name = core::mem::take(&mut zones.pending_local_name);
+                if zones.select_local(&name) { 1.0 } else { 0.0 }
             },
         )?;
     }
 
-    // Standalone source & stack-trace stubs (matching `src/embedding.rs` & `src/stack_traces.rs`).
+    // Standalone source & stack-trace stubs.
     if wanted("offscript:js", "script_source") {
         linker.func_wrap(
             "offscript:js",
@@ -705,7 +783,7 @@ fn link_matching(
     }
 
     // -----------------------------------------------------------------------
-    // `offscript:engines` lazy `.cwasm` loader
+    // `offscript:engines` lazy `.cwasm` loader (RegExp, Normalizer, Temporal, Intl)
     // -----------------------------------------------------------------------
     if wanted("offscript:engines", "load") {
         linker.func_wrap(
@@ -718,40 +796,105 @@ fn link_matching(
     }
 
     // -----------------------------------------------------------------------
-    // `offscript:temporal` & `offscript:intl` minimal UTC stubs
+    // `offscript:temporal` (Slot 0 IANA TZif + POSIX + host fallback)
     // -----------------------------------------------------------------------
     if wanted("offscript:temporal", "tz_get") {
-        linker.func_wrap("offscript:temporal", "tz_get", |_: i32, _: i32| -> i32 {
-            -1
-        })?;
+        linker.func_wrap(
+            "offscript:temporal",
+            "tz_get",
+            |mut caller: Caller<'_, UnikernelHostState>, name: i32, length: i32| -> Result<i32> {
+                let mem = temporal_memory(&mut caller)?;
+                let len = length.clamp(0, 1024) as usize;
+                let mut bytes = vec![0u8; len];
+                mem.read(&caller, name as u32 as usize, &mut bytes)?;
+                let Ok(name_str) = core::str::from_utf8(&bytes) else {
+                    return Ok(-1);
+                };
+                Ok(caller.data_mut().zones.get(name_str).unwrap_or(-1))
+            },
+        )?;
     }
     if wanted("offscript:temporal", "tz_name") {
         linker.func_wrap(
             "offscript:temporal",
             "tz_name",
-            |_: i32, _: i32, _: i32| -> i32 { -1 },
+            |mut caller: Caller<'_, UnikernelHostState>,
+             id: i32,
+             out: i32,
+             capacity: i32|
+             -> Result<i32> {
+                let Some(name) = caller.data().zones.name(id).map(String::from) else {
+                    return Ok(-1);
+                };
+                let bytes = name.as_bytes();
+                if bytes.len() <= capacity.max(0) as usize {
+                    let mem = temporal_memory(&mut caller)?;
+                    mem.write(&mut caller, out as u32 as usize, bytes)?;
+                }
+                Ok(bytes.len() as i32)
+            },
         )?;
     }
     if wanted("offscript:temporal", "tz_primary") {
-        linker.func_wrap("offscript:temporal", "tz_primary", |_: i32| -> i32 { -1 })?;
+        linker.func_wrap(
+            "offscript:temporal",
+            "tz_primary",
+            |caller: Caller<'_, UnikernelHostState>, id: i32| -> i32 {
+                caller.data().zones.primary(id).unwrap_or(-1)
+            },
+        )?;
     }
     if wanted("offscript:temporal", "tz_offset") {
-        linker.func_wrap("offscript:temporal", "tz_offset", |_: i32, _: i64| -> i32 {
-            0
-        })?;
+        linker.func_wrap(
+            "offscript:temporal",
+            "tz_offset",
+            |caller: Caller<'_, UnikernelHostState>, id: i32, seconds: i64| -> i32 {
+                caller.data().zones.offset(id, seconds).unwrap_or(i32::MIN)
+            },
+        )?;
     }
     if wanted("offscript:temporal", "tz_candidates") {
         linker.func_wrap(
             "offscript:temporal",
             "tz_candidates",
-            |_: i32, _: i64, _: i32| -> i32 { 0 },
+            |mut caller: Caller<'_, UnikernelHostState>,
+             id: i32,
+             local: i64,
+             out: i32|
+             -> Result<i32> {
+                let Some((count, words)) = caller.data().zones.candidates(id, local) else {
+                    return Ok(-1);
+                };
+                let mut raw = [0u8; 24];
+                for (i, w) in words.iter().enumerate() {
+                    raw[i * 8..(i + 1) * 8].copy_from_slice(&w.to_le_bytes());
+                }
+                let mem = temporal_memory(&mut caller)?;
+                mem.write(&mut caller, out as u32 as usize, &raw)?;
+                Ok(count)
+            },
         )?;
     }
     if wanted("offscript:temporal", "tz_transition") {
         linker.func_wrap(
             "offscript:temporal",
             "tz_transition",
-            |_: i32, _: i64, _: i32, _: i32| -> i32 { 0 },
+            |mut caller: Caller<'_, UnikernelHostState>,
+             id: i32,
+             seconds: i64,
+             direction: i32,
+             out: i32|
+             -> Result<i32> {
+                let found = caller.data().zones.transition(id, seconds, direction == 0);
+                match found {
+                    Some(sec) => {
+                        let mem = temporal_memory(&mut caller)?;
+                        mem.write(&mut caller, out as u32 as usize, &sec.to_le_bytes())?;
+                        Ok(1)
+                    }
+                    None => Ok(0),
+                }
+            },
         )?;
     }
     if wanted("offscript:temporal", "now_ns") {
@@ -761,6 +904,124 @@ fn link_matching(
             |mut caller: Caller<'_, UnikernelHostState>| -> i64 { caller.data_mut().now_ns() },
         )?;
     }
+    if wanted("offscript:temporal", "system_time_zone") {
+        linker.func_wrap(
+            "offscript:temporal",
+            "system_time_zone",
+            |mut caller: Caller<'_, UnikernelHostState>,
+             out: i32,
+             capacity: i32|
+             -> Result<i32> {
+                let name = {
+                    let zones = &mut caller.data_mut().zones;
+                    let id = zones.local_id();
+                    String::from(zones.name(id).unwrap_or("UTC"))
+                };
+                let bytes = name.as_bytes();
+                if bytes.len() <= capacity.max(0) as usize {
+                    let mem = temporal_memory(&mut caller)?;
+                    mem.write(&mut caller, out as u32 as usize, bytes)?;
+                }
+                Ok(bytes.len() as i32)
+            },
+        )?;
+    }
+
+    // -----------------------------------------------------------------------
+    // `offscript:intl` (Slot 0 FSI1 payload reader + host fallback)
+    // -----------------------------------------------------------------------
+    if wanted("offscript:intl", "data_len") {
+        linker.func_wrap(
+            "offscript:intl",
+            "data_len",
+            |mut caller: Caller<'_, UnikernelHostState>,
+             marker: i32,
+             id: i32,
+             length: i32,
+             flags: i32|
+             -> Result<i32> {
+                let mem = intl_memory(&mut caller)?;
+                let id_str = read_utf8_from_memory(&caller, mem, id, length, 65536)?;
+                Ok(caller
+                    .data_mut()
+                    .intl
+                    .data_len(marker as u32, &id_str, (flags & 1) != 0))
+            },
+        )?;
+    }
+    if wanted("offscript:intl", "data_read") {
+        linker.func_wrap(
+            "offscript:intl",
+            "data_read",
+            |mut caller: Caller<'_, UnikernelHostState>, out: i32| -> Result<()> {
+                let mem = intl_memory(&mut caller)?;
+                let (mem_bytes, state) = mem.data_and_store_mut(&mut caller);
+                if let Some(bytes) = state.intl.staged_bytes() {
+                    let start = out as u32 as usize;
+                    let end = start
+                        .checked_add(bytes.len())
+                        .ok_or_else(|| format_err!("intl data_read overflow"))?;
+                    let dst = mem_bytes
+                        .get_mut(start..end)
+                        .ok_or_else(|| format_err!("intl data_read out of bounds"))?;
+                    dst.copy_from_slice(bytes);
+                }
+                state.intl.clear_staged_bytes();
+                Ok(())
+            },
+        )?;
+    }
+    if wanted("offscript:intl", "data_checksum") {
+        linker.func_wrap(
+            "offscript:intl",
+            "data_checksum",
+            |mut caller: Caller<'_, UnikernelHostState>, out: i32| -> Result<i32> {
+                let mem = intl_memory(&mut caller)?;
+                let Some(checksum) = caller.data_mut().intl.take_checksum() else {
+                    return Ok(0);
+                };
+                mem.write(&mut caller, out as u32 as usize, &checksum.to_le_bytes())?;
+                Ok(1)
+            },
+        )?;
+    }
+    if wanted("offscript:intl", "locale_op") {
+        linker.func_wrap(
+            "offscript:intl",
+            "locale_op",
+            |mut caller: Caller<'_, UnikernelHostState>,
+             op: i32,
+             input: i32,
+             length: i32,
+             out: i32,
+             capacity: i32|
+             -> Result<i32> {
+                let mem = intl_memory(&mut caller)?;
+                let input_str = read_utf8_from_memory(&caller, mem, input, length, 65536)?;
+                let result = {
+                    let state = caller.data_mut();
+                    state.intl.locale_op(op, &input_str, &state.zones)
+                };
+                let Some(res) = result else {
+                    return Ok(-1);
+                };
+                if res.len() <= capacity.max(0) as usize {
+                    mem.write(&mut caller, out as u32 as usize, res.as_bytes())?;
+                }
+                Ok(res.len() as i32)
+            },
+        )?;
+    }
+
+    // -----------------------------------------------------------------------
+    // Web Compression & Async Outbound `fetch()`
+    // -----------------------------------------------------------------------
+    crypto_compression::link_compression(linker, &mut wanted)?;
+    fetch::link_fetch(linker, &mut wanted)?;
+
+    // -----------------------------------------------------------------------
+    // Cooperative `HC_YIELD_ASYNC` test hook
+    // -----------------------------------------------------------------------
     if wanted("unikernel", "yield_async") {
         linker.func_wrap(
             "unikernel",
@@ -769,42 +1030,6 @@ fn link_matching(
                 caller.data().yield_async(arg as u32);
                 0
             },
-        )?;
-    }
-    if wanted("offscript:temporal", "system_time_zone") {
-        linker.func_wrap(
-            "offscript:temporal",
-            "system_time_zone",
-            |mut caller: Caller<'_, UnikernelHostState>, out: i32, capacity: i32| -> Result<i32> {
-                let utc = b"UTC";
-                if capacity >= utc.len() as i32
-                    && let Some(mem) = caller.get_export("memory").and_then(Extern::into_memory)
-                {
-                    mem.write(&mut caller, out as u32 as usize, utc)?;
-                }
-                Ok(utc.len() as i32)
-            },
-        )?;
-    }
-
-    if wanted("offscript:intl", "data_len") {
-        linker.func_wrap(
-            "offscript:intl",
-            "data_len",
-            |_: i32, _: i32, _: i32, _: i32| -> i32 { -1 },
-        )?;
-    }
-    if wanted("offscript:intl", "data_read") {
-        linker.func_wrap("offscript:intl", "data_read", |_: i32| {})?;
-    }
-    if wanted("offscript:intl", "data_checksum") {
-        linker.func_wrap("offscript:intl", "data_checksum", |_: i32| -> i32 { 0 })?;
-    }
-    if wanted("offscript:intl", "locale_op") {
-        linker.func_wrap(
-            "offscript:intl",
-            "locale_op",
-            |_: i32, _: i32, _: i32, _: i32, _: i32| -> i32 { -1 },
         )?;
     }
 

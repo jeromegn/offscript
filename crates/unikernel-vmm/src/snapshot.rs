@@ -975,11 +975,24 @@ pub struct WarmVm {
     /// Cumulative dirty-page bitmap across `serve_request` calls since the last
     /// `reset_to_template` (because `vm.get_dirty_log` clears KVM's kernel bitmap).
     pending_dirty_bitmap: Vec<u64>,
+    host_caps: crate::host_capabilities::HostCapabilityState,
 }
 
 unsafe impl Send for WarmVm {}
 
 impl WarmVm {
+    pub(crate) fn slot2_mut(&mut self) -> &mut [u8] {
+        self.slot2.as_mut_slice()
+    }
+
+    #[inline]
+    pub(crate) fn record_host_resp_written(&mut self, written: usize) {
+        self.host_caps.record_host_resp_written(written);
+    }
+
+    pub fn host_call_count(&self) -> u64 {
+        self.host_caps.host_call_count
+    }
     /// Build a **Layer 0 (`L0`)** generic ES2025+ base snapshot from `kernel`
     /// (`Slot 0 = unikernel + runtime.cwasm [+ lazy engines]`, NO tenant Slot 1).
     pub fn capture_l0_base(
@@ -994,7 +1007,7 @@ impl WarmVm {
         );
         let vm = kvm.create_vm().context("create_vm for L0")?;
         let slot2_len = HUGE_PAGE_SIZE as usize;
-        let slot2 = HostMapping::anonymous(slot2_len, false)?;
+        let mut slot2 = HostMapping::anonymous(slot2_len, false)?;
         let slot3_len = slot3_size_bytes
             .max(4 << 20)
             .next_multiple_of(HUGE_PAGE_SIZE as usize);
@@ -1037,14 +1050,7 @@ impl WarmVm {
                 0x082e_fa98_ec4e_6c89,
             ];
             ctrl.flags = FLAG_CHECKPOINT_L0;
-            if let Some((rt_gpa, rt_len)) = kernel.runtime_cwasm {
-                ctrl.runtime_cwasm_gpa = rt_gpa;
-                ctrl.runtime_cwasm_len = rt_len;
-            }
-            for i in 0..3 {
-                ctrl.engine_cwasm_gpa[i] = kernel.engine_cwasm[i].0;
-                ctrl.engine_cwasm_len[i] = kernel.engine_cwasm[i].1;
-            }
+            kernel.populate_slot0_control(ctrl);
         }
 
         unsafe {
@@ -1071,9 +1077,17 @@ impl WarmVm {
             })?;
         }
 
+        let mut host_caps = crate::host_capabilities::HostCapabilityState::new();
         loop {
             match vcpu.run().context("vcpu.run() during L0 capture")? {
                 VcpuExit::IoOut(HC_SNAPSHOT_L0_READY, _) => break,
+                VcpuExit::IoOut(HC_HOST_CALL, data) => {
+                    host_caps.handle_host_call(
+                        decode_pio_arg(data),
+                        slot2.as_mut_slice(),
+                        slot3.as_slice(),
+                    );
+                }
                 VcpuExit::IoOut(HC_CONSOLE_FLUSH, _) => {
                     let out = unsafe { &mut *(slot3.as_mut_ptr() as *mut OutputPage) };
                     out.console_len = 0;
@@ -1234,6 +1248,9 @@ impl WarmVm {
             if slot1_cwasm_len > 0 {
                 ctrl.cwasm_gpa = SLOT1_GPA;
                 ctrl.cwasm_len = slot1_cwasm_len as u64;
+                if kernel.runtime_cwasm.is_some() {
+                    ctrl.call_kind = CALL_OFFSCRIPT_RUN;
+                }
             }
             ctrl.slot3_gpa = SLOT3_GPA;
             ctrl.slot3_len = base_template.slot3_len as u64;
@@ -1242,14 +1259,7 @@ impl WarmVm {
             ctrl.wall_clock_ns = wall_ns;
             ctrl.rng_seed = rng_seed;
             ctrl.resume_generation = resume_generation;
-            if let Some((rt_gpa, rt_len)) = kernel.runtime_cwasm {
-                ctrl.runtime_cwasm_gpa = rt_gpa;
-                ctrl.runtime_cwasm_len = rt_len;
-            }
-            for i in 0..3 {
-                ctrl.engine_cwasm_gpa[i] = kernel.engine_cwasm[i].0;
-                ctrl.engine_cwasm_len[i] = kernel.engine_cwasm[i].1;
-            }
+            kernel.populate_slot0_control(ctrl);
         }
 
         let vcpu = top_vcpu.restore_into_with_cpuid(&vm, cpuid)?;
@@ -1318,6 +1328,7 @@ impl WarmVm {
             dirty_log_dirty: false,
             diverged_from_l0_bitmap,
             pending_dirty_bitmap: vec![0u64; bitmap_words],
+            host_caps: crate::host_capabilities::HostCapabilityState::new(),
         })
     }
 
@@ -1375,6 +1386,13 @@ impl WarmVm {
         loop {
             match self.vcpu.run().context("vcpu.run() during L1 capture")? {
                 VcpuExit::IoOut(HC_READY_FOR_REQUEST, _) => break,
+                VcpuExit::IoOut(HC_HOST_CALL, data) => {
+                    self.host_caps.handle_host_call(
+                        decode_pio_arg(data),
+                        self.slot2.as_mut_slice(),
+                        self.slot3.as_slice(),
+                    );
+                }
                 VcpuExit::IoOut(HC_CONSOLE_FLUSH, data) => {
                     let arg = decode_pio_arg(data);
                     let out = unsafe { &mut *(self.slot3.as_mut_ptr() as *mut OutputPage) };
@@ -1419,6 +1437,13 @@ impl WarmVm {
                             let n = (arg as usize).min(CONSOLE_BUF_CAP);
                             console.push_str(&String::from_utf8_lossy(&out.console[..n]));
                             out.console_len = 0;
+                        }
+                        HC_HOST_CALL => {
+                            self.host_caps.handle_host_call(
+                                arg,
+                                self.slot2.as_mut_slice(),
+                                self.slot3.as_slice(),
+                            );
                         }
                         HC_DONE | HC_PANIC => break,
                         HC_READY_FOR_REQUEST | HC_YIELD_ASYNC => {}
@@ -1555,6 +1580,13 @@ impl WarmVm {
                     console.push_str(&String::from_utf8_lossy(&out.console[..n]));
                     out.console_len = 0;
                 }
+                Ok(VcpuExit::IoOut(HC_HOST_CALL, data)) => {
+                    self.host_caps.handle_host_call(
+                        decode_pio_arg(data),
+                        self.slot2.as_mut_slice(),
+                        self.slot3.as_slice(),
+                    );
+                }
                 Ok(VcpuExit::IoOut(HC_DONE | HC_PANIC, _)) | Ok(VcpuExit::Hlt) => {
                     let kvm_run_micros = t_run.elapsed().as_micros() as u64;
                     let out = unsafe { &*(self.slot3.as_ptr() as *const OutputPage) };
@@ -1631,6 +1663,13 @@ impl WarmVm {
                     response.push_str(&String::from_utf8_lossy(&out.console[..n]));
                     out.console_len = 0;
                 }
+                VcpuExit::IoOut(HC_HOST_CALL, data) => {
+                    self.host_caps.handle_host_call(
+                        decode_pio_arg(data),
+                        self.slot2.as_mut_slice(),
+                        self.slot3.as_slice(),
+                    );
+                }
                 VcpuExit::IoOut(HC_PANIC | HC_DONE, _) => {
                     let out = unsafe { &*(self.slot3.as_ptr() as *const OutputPage) };
                     let n = (out.console_len as usize).min(CONSOLE_BUF_CAP);
@@ -1703,6 +1742,7 @@ impl WarmVm {
             }
         }
         template.top_vcpu.apply_to_existing(&self.vcpu)?;
+        self.host_caps.reset(self.slot2.as_mut_slice());
         self.resume_generation = self.resume_generation.wrapping_add(1);
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
         ctrl.resume_generation = self.resume_generation;
@@ -1765,6 +1805,7 @@ impl WarmVm {
             self.last_ingress_len = 0;
         }
         template.top_vcpu.apply_to_existing(&self.vcpu)?;
+        self.host_caps.clear_state_only();
         self.resume_generation = self.resume_generation.wrapping_add(1);
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
         ctrl.resume_generation = self.resume_generation;
@@ -1974,6 +2015,7 @@ impl WarmVm {
 
         template.top_vcpu.apply_to_existing(&self.vcpu)?;
         self.zero_stale_ingress();
+        self.host_caps.reset(self.slot2.as_mut_slice());
 
         self.resume_generation = self.resume_generation.wrapping_add(1);
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
@@ -2095,6 +2137,7 @@ impl WarmVm {
 
         l1_layer.vcpu.apply_to_existing(&self.vcpu)?;
         self.zero_stale_ingress();
+        self.host_caps.reset(self.slot2.as_mut_slice());
 
         self.resume_generation = self.resume_generation.wrapping_add(1);
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };

@@ -7,7 +7,10 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use kvm_ioctls::Kvm;
-use offscript_unikernel_abi::{CALL_OFFSCRIPT_RUN, STATUS_OK};
+use offscript_unikernel_abi::{CALL_OFFSCRIPT_RUN, HOST_CAP_ALL, STATUS_OK};
+use offscript_unikernel_vmm::host_capabilities::{
+    default_intl_data_blob_ref, pack_default_tzif_blob,
+};
 use offscript_unikernel_vmm::snapshot::{
     MaterializedSnapshot, SnapshotLayer, WarmVm, sha256_bytes,
 };
@@ -26,12 +29,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-const DEFAULT_SLOT3_SIZE: usize = 16 << 20;
+const DEFAULT_SLOT3_SIZE: usize = 24 << 20;
 const DEFAULT_GC_HEAP_BYTES: u64 = 2 << 20;
 const NATIVE_SLOT3_SIZE: usize = 4 << 20;
 const NATIVE_GC_HEAP_BYTES: u64 = 512 << 10;
 
-const CACHE_FORMAT_VERSION: u32 = 1;
+const CACHE_FORMAT_VERSION: u32 = 2;
 const UKSNAP_MAGIC: [u8; 8] = *b"OFFSUKS1";
 const UKSNAP_VERSION: u32 = 1;
 
@@ -518,11 +521,16 @@ fn cache_artifacts_exist(cache_dir: &Path) -> bool {
         && cache_dir.join("offscript-unikernel").is_file()
         && cache_dir.join("runtime.cwasm").is_file()
         && cache_dir.join("regex_engine.cwasm").is_file()
+        && cache_dir.join("normalizer.cwasm").is_file()
+        && cache_dir.join("temporal.cwasm").is_file()
+        && cache_dir.join("intl.cwasm").is_file()
+        && cache_dir.join("tzif.bin").is_file()
         && cache_dir.join("es2025-base.snap").is_file()
 }
 
-/// Prewarm Slot 0 (`runtime.cwasm` + `regex_engine.cwasm`) and the `L0` generic
-/// ES2025+ base snapshot (`es2025-base.snap`) atomically into the cache directory.
+/// Prewarm Slot 0 (`runtime.cwasm`, `regex_engine.cwasm`, `normalizer.cwasm`,
+/// `temporal.cwasm`, `intl.cwasm`, `FSI1` ICU4X Intl data, `FSTZ1` IANA TZif pack)
+/// and the `L0` generic ES2025+ base snapshot (`es2025-base.snap`) atomically.
 pub fn prewarm(opts: &PrewarmOptions, force: bool) -> Result<PrewarmReport> {
     let t_total = Instant::now();
     let cache_dir = resolve_cache_dir(opts.cache_dir.as_deref())?;
@@ -561,28 +569,64 @@ pub fn prewarm(opts: &PrewarmOptions, force: bool) -> Result<PrewarmReport> {
 
     let t_pre = Instant::now();
     let regex_wasm = crate::regex_engine::REGEX.module();
-    let (runtime_cwasm, regex_cwasm) = std::thread::scope(|s| -> Result<(Vec<u8>, Vec<u8>)> {
-        let rt_handle = s.spawn(|| {
-            precompile_for_unikernel(&runtime_wasm, DEFAULT_GC_HEAP_BYTES)
-                .context("precompiling runtime.cwasm for unikernel")
-        });
-        let regex_cwasm = precompile_for_unikernel(regex_wasm, DEFAULT_GC_HEAP_BYTES)
-            .context("precompiling regex_engine.cwasm for unikernel")?;
-        let runtime_cwasm = rt_handle
-            .join()
-            .unwrap_or_else(|p| std::panic::resume_unwind(p))?;
-        Ok((runtime_cwasm, regex_cwasm))
-    })?;
+    let norm_wasm = crate::regex_engine::NORMALIZER.module();
+    let temporal_wasm = crate::regex_engine::TEMPORAL.module();
+    let intl_wasm = crate::regex_engine::INTL.module();
+    let (runtime_cwasm, regex_cwasm, norm_cwasm, temporal_cwasm, intl_cwasm) =
+        std::thread::scope(|s| -> Result<(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)> {
+            let rt_handle = s.spawn(|| {
+                precompile_for_unikernel(&runtime_wasm, DEFAULT_GC_HEAP_BYTES)
+                    .context("precompiling runtime.cwasm for unikernel")
+            });
+            let intl_handle = s.spawn(|| {
+                precompile_for_unikernel(intl_wasm, DEFAULT_GC_HEAP_BYTES)
+                    .context("precompiling intl.cwasm for unikernel")
+            });
+            let temporal_handle = s.spawn(|| {
+                precompile_for_unikernel(temporal_wasm, DEFAULT_GC_HEAP_BYTES)
+                    .context("precompiling temporal.cwasm for unikernel")
+            });
+            let regex_cwasm = precompile_for_unikernel(regex_wasm, DEFAULT_GC_HEAP_BYTES)
+                .context("precompiling regex_engine.cwasm for unikernel")?;
+            let norm_cwasm = precompile_for_unikernel(norm_wasm, DEFAULT_GC_HEAP_BYTES)
+                .context("precompiling normalizer.cwasm for unikernel")?;
+            let temporal_cwasm = temporal_handle
+                .join()
+                .unwrap_or_else(|p| std::panic::resume_unwind(p))?;
+            let intl_cwasm = intl_handle
+                .join()
+                .unwrap_or_else(|p| std::panic::resume_unwind(p))?;
+            let runtime_cwasm = rt_handle
+                .join()
+                .unwrap_or_else(|p| std::panic::resume_unwind(p))?;
+            Ok((
+                runtime_cwasm,
+                regex_cwasm,
+                norm_cwasm,
+                temporal_cwasm,
+                intl_cwasm,
+            ))
+        })?;
+    let tz_data = pack_default_tzif_blob().unwrap_or_default();
+    let intl_data = default_intl_data_blob_ref();
     let precompile_ms = t_pre.elapsed().as_secs_f64() * 1000.0;
 
     let t_l0 = Instant::now();
-    let kernel = UnikernelImage::load_elf_with_slot0_blobs(
+    let kernel = UnikernelImage::load_elf_with_capabilities(
         &elf_bytes,
         Some(&runtime_cwasm),
-        [Some(&regex_cwasm), None, None],
+        [
+            Some(&regex_cwasm),
+            Some(&norm_cwasm),
+            Some(&temporal_cwasm),
+            Some(&intl_cwasm),
+        ],
+        (!intl_data.is_empty()).then_some(intl_data),
+        (!tz_data.is_empty()).then_some(tz_data.as_slice()),
+        HOST_CAP_ALL,
     )
-    .context("packing Slot 0 unikernel + runtime.cwasm + regex_engine.cwasm")?;
-    let slot0_sha = hex_encode(&sha256_bytes(kernel.slot0.as_slice()));
+    .context("packing Slot 0 unikernel + runtime.cwasm + lazy engines + FSI1/FSTZ1")?;
+    let slot0_sha = hex_encode(&kernel.slot0_sha256);
 
     let kvm = Kvm::new().context("opening /dev/kvm for L0 snapshot capture")?;
     let l0_layer = WarmVm::capture_l0_base(
@@ -604,6 +648,10 @@ pub fn prewarm(opts: &PrewarmOptions, force: bool) -> Result<PrewarmReport> {
     write_atomic(&cache_dir.join("offscript-unikernel"), &elf_bytes)?;
     write_atomic(&cache_dir.join("runtime.cwasm"), &runtime_cwasm)?;
     write_atomic(&cache_dir.join("regex_engine.cwasm"), &regex_cwasm)?;
+    write_atomic(&cache_dir.join("normalizer.cwasm"), &norm_cwasm)?;
+    write_atomic(&cache_dir.join("temporal.cwasm"), &temporal_cwasm)?;
+    write_atomic(&cache_dir.join("intl.cwasm"), &intl_cwasm)?;
+    write_atomic(&cache_dir.join("tzif.bin"), &tz_data)?;
     write_atomic(&cache_dir.join("es2025-base.snap"), &l0_bytes_zstd)?;
 
     let manifest = CacheManifest {
@@ -682,15 +730,31 @@ pub fn load_or_prewarm(
         fs::read(cache_dir.join("runtime.cwasm")).context("reading cached runtime.cwasm")?;
     let regex_cwasm = fs::read(cache_dir.join("regex_engine.cwasm"))
         .context("reading cached regex_engine.cwasm")?;
+    let norm_cwasm = fs::read(cache_dir.join("normalizer.cwasm"))
+        .context("reading cached normalizer.cwasm")?;
+    let temporal_cwasm = fs::read(cache_dir.join("temporal.cwasm"))
+        .context("reading cached temporal.cwasm")?;
+    let intl_cwasm = fs::read(cache_dir.join("intl.cwasm"))
+        .context("reading cached intl.cwasm")?;
+    let tz_data = fs::read(cache_dir.join("tzif.bin")).context("reading cached tzif.bin")?;
+    let intl_data = default_intl_data_blob_ref();
     let l0_bytes = fs::read(cache_dir.join("es2025-base.snap"))
         .context("reading cached es2025-base.snap")?;
 
     let l0_sha256 = sha256_bytes(&l0_bytes);
     let l0_layer = SnapshotLayer::from_bytes(&l0_bytes).context("decoding cached L0 snapshot")?;
-    let kernel = UnikernelImage::load_elf_with_slot0_blobs(
+    let kernel = UnikernelImage::load_elf_with_capabilities(
         &elf_bytes,
         Some(&runtime_cwasm),
-        [Some(&regex_cwasm), None, None],
+        [
+            Some(&regex_cwasm),
+            Some(&norm_cwasm),
+            Some(&temporal_cwasm),
+            Some(&intl_cwasm),
+        ],
+        (!intl_data.is_empty()).then_some(intl_data),
+        (!tz_data.is_empty()).then_some(tz_data.as_slice()),
+        HOST_CAP_ALL,
     )
     .context("loading cached Slot 0 image")?;
     let l0_template = MaterializedSnapshot::from_layers(&l0_layer, &[])
@@ -2384,6 +2448,43 @@ console.log("ts-js:", sum);
         assert!(
             UksnapBundle::from_bytes(&tampered).is_err(),
             "tampered .uksnap must fail SHA-256 verification"
+        );
+
+        // 5. Full Track B capabilities directly through `offscript vm run` (Intl + Temporal + Normalizer + WebCrypto + CompressionStream)
+        let caps_js = tmp.join("full_caps_cli.js");
+        fs::write(
+            &caps_js,
+            r#"
+(async () => {
+  const norm = "\u00e9".normalize("NFD").length;
+  const nf = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(1234.5);
+  const zdt = Temporal.Instant.from("2026-07-04T16:00:00Z").toZonedDateTimeISO("America/New_York");
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("offscript-vm")));
+  const hex4 = Array.from(digest.slice(0, 4)).map(b => b.toString(16).padStart(2, "0")).join("");
+  const cs = new CompressionStream("gzip");
+  const ds = new DecompressionStream("gzip");
+  const raw = new TextEncoder().encode("ring0-gzip-ok");
+  const compResp = new Response(new Blob([raw]).stream().pipeThrough(cs));
+  const compBuf = await compResp.arrayBuffer();
+  const decText = await new Response(new Blob([compBuf]).stream().pipeThrough(ds)).text();
+  console.log("caps:", norm, nf, zdt.hour, zdt.offset, hex4.length, decText);
+})();
+"#,
+        )
+        .unwrap();
+        let caps_run = run_vm(&VmRunOptions {
+            input: caps_js,
+            mode: None,
+            vm_stats: true,
+            request: None,
+            cache_dir: Some(cache.dir.clone()),
+            unikernel_elf: None,
+        })
+        .expect("vm run full host capabilities");
+        eprintln!("vm run full capabilities: {caps_run:?}");
+        assert_eq!(
+            caps_run.stdout,
+            "caps: 2 $1,234.50 12 -04:00 8 ring0-gzip-ok\n"
         );
     }
 
