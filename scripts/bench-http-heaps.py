@@ -25,7 +25,6 @@ def main():
     parser.add_argument("--oracle", type=Path, help="original catalog TypeScript, checked in Deno")
     parser.add_argument("--deno", default=shutil.which("deno"))
     parser.add_argument("--heaps", nargs="+", type=int, default=[8, 1, 4, 2], help="initial MiB per worker")
-    parser.add_argument("--quickjs", action="store_true", help="include QuickJS with native JSON and slice")
     parser.add_argument("--routes", nargs="+", choices=catalog.ROUTES, default=list(catalog.ROUTES))
     parser.add_argument("--seconds", type=float, default=10)
     parser.add_argument("--repetitions", type=int, default=3)
@@ -52,11 +51,11 @@ def main():
         "protocol": "serial HTTP/1.1 keepalive; fresh process per heap/route/repetition; rotated configurations and routes; "
                     "350ms warmup; two-second memory/capacity samples; compiler child exits before serving",
         "limitations": "shared development host; small stateless catalog; capacity is not live bytes or RSS; "
-                       "QuickJS has native JSON and slice; full payload checks before/after, status and byte counts throughout",
+                       "full payload checks before/after, status and byte counts throughout",
         "hashes": {"server": catalog.common.digest(server), "application": catalog.common.digest(source),
                    "script": catalog.common.digest(Path(__file__)), "Cargo.lock": catalog.common.digest(ROOT / "Cargo.lock"),
                    "oha": catalog.common.digest(Path(args.oha))},
-        "versions": {"wasmtime": "50.0.0", "quickjs": "QuickJS-NG 0.16.2 via rquickjs 0.14.0",
+        "versions": {"wasmtime": "50.0.0",
                      "oha": subprocess.check_output([args.oha, "--version"], text=True).strip()},
         "machine": {"uname": list(os.uname()), "logical_cpus": os.cpu_count()},
         "runs": [], "medians": [], "complete": False,
@@ -112,7 +111,7 @@ def main():
                     "validation": catalog.validate(oracle_server.base)}
             finally:
                 oracle_server.close()
-        configs = [("wasm", heap) for heap in dict.fromkeys(args.heaps)] + ([("quickjs", None)] if args.quickjs else [])
+        configs = [("wasm", heap) for heap in dict.fromkeys(args.heaps)]
         for repetition in range(args.repetitions):
             offset = (repetition + args.order_offset) % len(configs)
             order = configs[offset:] + configs[:offset]
@@ -121,7 +120,7 @@ def main():
                 for route in routes:
                     name = f"{engine}-h{heap}-r{repetition}-{route}"
                     command = pin(args.server_cpus, [str(server), "--engine", engine, "--workers", str(args.workers)]
-                        + (["--isolate-compilation", "--gc-heap-mib", str(heap)] if engine == "wasm" else ["--quickjs-native-json"])
+                        + ["--isolate-compilation", "--gc-heap-mib", str(heap)]
                         + (["--memory-details"] if args.memory_details else []) + [str(source)])
                     current = catalog.common.Server(command, output, name)
                     process = None

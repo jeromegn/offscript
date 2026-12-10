@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the same catalog program on Wasm/QuickJS, including TCP reuse."""
+"""Measure a catalog program on the Wasm engine, including TCP reuse."""
 import argparse
 from contextlib import closing
 import hashlib
@@ -128,12 +128,11 @@ def main():
     parser.add_argument("--repetitions", type=int, default=3)
     parser.add_argument("--workers", nargs="+", type=int, default=[1, 2])
     parser.add_argument("--clients", nargs="+", type=int, default=[1, 32])
-    parser.add_argument("--engines", nargs="+", choices=["wasm", "quickjs"], default=["wasm", "quickjs"])
+    parser.add_argument("--engines", nargs="+", choices=["wasm"], default=["wasm"])
     parser.add_argument("--fresh-case", action="store_true",
                         help="restart before every route/client/connection condition to control request-history effects")
     parser.add_argument("--isolate-compilation", action="store_true",
                         help="compile Wasm in a child process so serving RSS excludes compiler memory")
-    parser.add_argument("--quickjs-native-json", action="store_true")
     parser.add_argument("--server-cpus", type=affinity, default="2,3")
     parser.add_argument("--client-cpus", type=affinity, default="6,7")
     parser.add_argument("--validate-only", action="store_true")
@@ -163,9 +162,8 @@ def main():
         "settings": {"seconds": args.seconds, "repetitions": args.repetitions, "workers": args.workers,
                      "clients": args.clients, "engines": args.engines, "server_cpus": args.server_cpus,
                      "client_cpus": args.client_cpus, "keepalive": [True, False], "routes": ROUTES,
-                     "fresh_case": args.fresh_case, "isolated_compilation": args.isolate_compilation,
-                     "quickjs_native_json": args.quickjs_native_json},
-        "versions": {"wasmtime": "50.0.0", "quickjs": "QuickJS-NG 0.16.2 via rquickjs 0.14.0",
+                     "fresh_case": args.fresh_case, "isolated_compilation": args.isolate_compilation},
+        "versions": {"wasmtime": "50.0.0",
                      "oha": subprocess.check_output([args.oha, "--version"], text=True).strip() if args.oha else None},
         "inputs": {"server": str(server), "application": str(source), "oha": args.oha},
         "hashes": {"server": common.digest(server), "application": common.digest(source),
@@ -246,7 +244,7 @@ def main():
         for repetition, workers, engine, name, cases in sessions:
             command = pin(args.server_cpus, [str(server), "--engine", engine, "--workers", str(workers)]
                           + (["--isolate-compilation"] if args.isolate_compilation and engine == "wasm" else [])
-                          + (["--quickjs-native-json"] if args.quickjs_native_json and engine == "quickjs" else []) + [str(source)])
+                          + [str(source)])
             current = common.Server(command, output, name)
             try:
                 checked = validate(current.base)

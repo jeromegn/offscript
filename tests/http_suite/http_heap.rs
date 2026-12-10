@@ -3,13 +3,12 @@ use offscript::http::{self, ServerConfig};
 #[cfg(all(
     target_os = "linux",
     target_env = "gnu",
-    feature = "http-quickjs",
     not(feature = "jemalloc")
 ))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_idle_trim_waits_for_work_and_runs_once_per_server_burst() {
     use std::time::{Duration, Instant};
-    for engine in [http::EngineKind::Wasm, http::EngineKind::QuickJs] {
+    for engine in [http::EngineKind::Wasm] {
         let server = http::start(ServerConfig {
             engine,
             workers: 2,
@@ -94,7 +93,6 @@ async fn native_idle_trim_waits_for_work_and_runs_once_per_server_burst() {
 #[cfg(all(
     target_os = "linux",
     target_env = "gnu",
-    feature = "http-quickjs",
     not(feature = "jemalloc")
 ))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -102,7 +100,6 @@ async fn native_idle_trim_respects_background_timers_and_disabled_policy() {
     use std::time::{Duration, Instant};
     for enabled in [false, true] {
         let server = http::start(ServerConfig {
-            engine: http::EngineKind::QuickJs,
             gc_idle_after: None,
             native_heap_idle_after: enabled.then_some(Duration::from_millis(30)),
             source: "setTimeout(function () {}, 200); serve(function () { return new Response('ok'); });".into(),
@@ -490,43 +487,3 @@ async fn prepared_module_keeps_its_engine_heap_setting() {
     server.shutdown().await.unwrap();
 }
 
-#[cfg(feature = "http-quickjs")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn quickjs_diagnostics_report_live_memory_without_changing_application_state() {
-    let server = http::start(ServerConfig {
-        engine: http::EngineKind::QuickJs,
-        memory_diagnostics: true,
-        source: "var n=0; serve(function(){return new Response(''+(++n));});".into(),
-        ..Default::default()
-    })
-    .await
-    .unwrap();
-    let client = reqwest::Client::new();
-    let base = format!("http://{}", server.address);
-    for n in 1..=2 {
-        assert_eq!(
-            client
-                .get(&base)
-                .send()
-                .await
-                .unwrap()
-                .text()
-                .await
-                .unwrap(),
-            n.to_string()
-        );
-        let response = client
-            .post(format!("{base}/__offscript/diagnostics/gc"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), 200);
-        let report: serde_json::Value =
-            serde_json::from_str(&response.text().await.unwrap()).unwrap();
-        let worker = &report["workers"][0];
-        assert_eq!(worker["engine"], "quickjs");
-        assert!(worker["live_after_gc_bytes"].as_u64().unwrap() > 0);
-        assert!(worker["bytecode_bytes"].as_u64().unwrap() > 0);
-    }
-    server.shutdown().await.unwrap();
-}

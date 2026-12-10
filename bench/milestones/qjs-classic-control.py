@@ -16,7 +16,7 @@ import struct
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
-QJS = ROOT / 'vendor/rquickjs-sys/quickjs'
+QJS = ROOT / 'target/tools/rquickjs-sys-0.14.0/quickjs'  # scripts/quickjs-ng-source.sh
 HELPER = ROOT / 'bench/milestones/qjs-classic-control.c'
 STOCK_TREE = 'be7aaa16bbe96f785db3d92980817d71594343e0'
 STOCK_SHA = 'fdad083813a5c57dacc58f4ec3e82daeec8d3a5619965b5bb508e2dc2f7ef3be'

@@ -24,9 +24,8 @@ def main():
     parser.add_argument("--repetitions", type=int, default=2)
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--clients", type=int, default=32)
-    parser.add_argument("--engines", nargs="+", choices=["wasm", "quickjs"], default=["wasm", "quickjs"])
+    parser.add_argument("--engines", nargs="+", choices=["wasm"], default=["wasm"])
     parser.add_argument("--isolate-compilation", action="store_true")
-    parser.add_argument("--quickjs-native-json", action="store_true")
     parser.add_argument("--server-cpus", type=catalog.affinity, default="2,3")
     parser.add_argument("--client-cpus", type=catalog.affinity, default="6,7")
     args = parser.parse_args()
@@ -60,7 +59,6 @@ def main():
                 current = catalog.common.Server(pinned(args.server_cpus, [str(server), "--engine", engine,
                     "--workers", str(args.workers)]
                     + (["--isolate-compilation"] if args.isolate_compilation and engine == "wasm" else [])
-                    + (["--quickjs-native-json"] if args.quickjs_native_json and engine == "quickjs" else [])
                     + [str(source)]), output, name)
                 process = None
                 try:

@@ -3,7 +3,7 @@
  * See docs/quickjs-classic-cache-control.md for trust/provenance boundaries.
  */
 #define main qjs_stock_main
-#include "../../vendor/rquickjs-sys/quickjs/qjs.c"
+#include "qjs.c" /* compiled with cwd and -I. at scripts/quickjs-ng-source.sh */
 #undef main
 
 #include <sys/stat.h>

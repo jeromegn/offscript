@@ -36,8 +36,6 @@ type ResponseSender = oneshot::Sender<(u16, Vec<(String, String)>, Option<Bytes>
 pub enum EngineKind {
     Wasm,
     Native,
-    #[cfg(feature = "http-quickjs")]
-    QuickJs,
 }
 #[derive(Clone)]
 pub struct ServerConfig {
@@ -67,8 +65,6 @@ pub struct ServerConfig {
     /// Opt-in, process-wide glibc page reclamation once per idle period. Runs
     /// after idle GC, outside the async executor. None leaves allocator policy alone.
     pub native_heap_idle_after: Option<Duration>,
-    /// Reference-engine control: use QuickJS's own JSON implementation.
-    pub quickjs_native_json: bool,
 }
 impl Default for ServerConfig {
     fn default() -> Self {
@@ -88,7 +84,6 @@ impl Default for ServerConfig {
             gc_target_percent: None,
             gc_idle_after: Some(Duration::from_secs(1)),
             native_heap_idle_after: None,
-            quickjs_native_json: false,
         }
     }
 }
@@ -349,7 +344,7 @@ struct Hub {
     metrics: bool,
     diagnostic_permits: Option<u32>,
     memory_details: Option<Arc<Semaphore>>,
-    stopping: Arc<AtomicBool>,
+    stopping: AtomicBool,
 }
 impl Hub {
     fn activity(&self) -> (u64, u64) {
@@ -1307,11 +1302,11 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
     ensure!(config.max_requests > 0, "Invalid concurrency limit");
     ensure!(
         !config.memory_details || !matches!(config.engine, EngineKind::Native),
-        "memory details require the Wasm or QuickJS engine"
+        "memory details require the Wasm engine"
     );
     ensure!(
         !config.memory_diagnostics || !matches!(config.engine, EngineKind::Native),
-        "diagnostic GC requires the Wasm or QuickJS engine"
+        "diagnostic GC requires the Wasm engine"
     );
     let diagnostic_permits = if config.memory_diagnostics {
         Some(u32::try_from(config.max_requests).context("diagnostic concurrency limit")?)
@@ -1333,16 +1328,6 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
     ensure!(
         config.prepared_module.is_none() || config.gc_heap_initial_bytes.is_none(),
         "configure the GC heap on the prepared module's engine"
-    );
-    #[cfg(feature = "http-quickjs")]
-    ensure!(
-        !config.quickjs_native_json || matches!(config.engine, EngineKind::QuickJs),
-        "native QuickJS JSON requires the QuickJS engine"
-    );
-    #[cfg(not(feature = "http-quickjs"))]
-    ensure!(
-        !config.quickjs_native_json,
-        "native QuickJS JSON requires the http-quickjs feature"
     );
     let listener = TcpListener::bind(config.listen).await?;
     let address = listener.local_addr()?;
@@ -1411,9 +1396,8 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
         timers_fired: AtomicU64::new(0),
         stats: Counters::default(),
         client: reqwest::Client::builder()
-            // Keep response-head room above the guest metadata budget while
-            // bounding adaptive read buffers retained by pooled connections.
-            .http1_max_buf_size(2 * super::protocol::MAX_METADATA)
+            // Hyper's default HTTP/1 read-buffer limit (~400 KiB) already
+            // exceeds the 64 KiB guest metadata budget for response heads.
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(config.timeout.min(Duration::from_secs(5)))
@@ -1427,18 +1411,16 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
         metrics: config.metrics_endpoint,
         diagnostic_permits,
         memory_details: config.memory_details.then(|| Arc::new(Semaphore::new(1))),
-        stopping: Arc::new(AtomicBool::new(false)),
+        stopping: AtomicBool::new(false),
     });
     let mut threads = Vec::new();
     for (index, mut receiver) in receivers.into_iter().enumerate() {
         let hub = hub.clone();
         let module = module.clone();
-        let source = config.source.clone();
         let kind = config.engine;
         let timeout = config.timeout;
         let gc_target_percent = config.gc_target_percent;
         let gc_idle_after = config.gc_idle_after;
-        let native_json = config.quickjs_native_json;
         let handle = tokio::runtime::Handle::current();
         let (ready_tx, ready_rx) = oneshot::channel();
         let startup_workers = hub.workers.clone();
@@ -1449,14 +1431,7 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
             .spawn(move || {
                 let _runtime = handle.enter();
                 let trace_gc = std::env::var_os("OFFSCRIPT_HTTP_GC_TRACE").is_some();
-                let guest = Worker::new(
-                    kind,
-                    module.as_ref(),
-                    &source,
-                    timeout,
-                    hub.stopping.clone(),
-                    native_json,
-                );
+                let guest = Worker::new(kind, module.as_ref(), timeout);
                 let mut guest = match guest {
                     Ok(mut g) => {
                         if hub.memory_details.is_some()
@@ -1537,8 +1512,6 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
                         WorkerMessage::CollectMemory(reply) => {
                             let result = match &mut guest {
                                 Worker::Wasm(session) => session.collect_memory(),
-                                #[cfg(feature = "http-quickjs")]
-                                Worker::QuickJs(session) => session.collect_memory(),
                                 _ => Err(anyhow::anyhow!("diagnostic GC requires a guest engine")),
                             };
                             hub.worker_memory[index].update(&guest);
@@ -1548,8 +1521,6 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
                             if !reply.is_closed() {
                                 let result = match &guest {
                                     Worker::Wasm(session) => Ok(session.memory_details()),
-                                    #[cfg(feature = "http-quickjs")]
-                                    Worker::QuickJs(session) => Ok(session.memory_details()),
                                     _ => Err(anyhow::anyhow!(
                                         "memory details require a guest engine"
                                     )),
@@ -1683,8 +1654,6 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
 enum Worker {
     Wasm(Box<Session>),
     Native(super::reference::Native),
-    #[cfg(feature = "http-quickjs")]
-    QuickJs(super::reference::QuickJs),
 }
 impl Worker {
     fn memory_capacities(&self) -> (u64, u64) {
@@ -1696,43 +1665,26 @@ impl Worker {
     fn new(
         kind: EngineKind,
         module: Option<&wasmtime::Module>,
-        source: &str,
         timeout: Duration,
-        _stopping: Arc<AtomicBool>,
-        _native_json: bool,
     ) -> Result<Self> {
         match kind {
             EngineKind::Wasm => Ok(Self::Wasm(Box::new(Session::with_timeout(
                 module.unwrap(),
                 timeout,
             )?))),
-            EngineKind::Native => {
-                let _ = source;
-                Ok(Self::Native(super::reference::Native::default()))
-            }
-            #[cfg(feature = "http-quickjs")]
-            EngineKind::QuickJs => Ok(Self::QuickJs(super::reference::QuickJs::new(
-                source,
-                timeout,
-                _stopping,
-                _native_json,
-            )?)),
+            EngineKind::Native => Ok(Self::Native(super::reference::Native::default())),
         }
     }
     fn dispatch(&mut self, p: &Packet) -> Result<Vec<Packet>> {
         match self {
             Self::Wasm(s) => s.dispatch(p),
             Self::Native(s) => s.dispatch(p),
-            #[cfg(feature = "http-quickjs")]
-            Self::QuickJs(s) => s.dispatch(p),
         }
     }
     fn metrics(&self) -> SessionMetrics {
         match self {
             Self::Wasm(s) => s.metrics.clone(),
             Self::Native(s) => s.metrics.clone(),
-            #[cfg(feature = "http-quickjs")]
-            Self::QuickJs(s) => s.metrics.clone(),
         }
     }
 }

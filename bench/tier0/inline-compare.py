@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Compare source preparation and preparation+execution in persistent realms.
 
-Build examples/tier0_inline.rs with http-quickjs, then run under a quiet CPU lock:
+Build examples/tier0_inline.rs, then run under a quiet CPU lock:
   flock /data/ferro-agents/tools/.measure-cpu-15.lock \
     python3 bench/tier0/inline-compare.py --cpu 15 --work target/inline-compare
 
-Both engines run the same inert DOM setup and regex warmup, outside all measured windows. Each
+Every binary runs the same inert DOM setup and regex warmup, outside all measured windows. Each
 process owns one runtime and one realm; compilation warmups do not execute the
 input. Report the first execution separately because repeated library startup
 can take different paths after globals have been installed. No pending jobs or
@@ -13,7 +13,7 @@ timers are drained: the measurement covers synchronous script evaluation only.
 All temporary compilation handles/results are released within the window.
 Offscript keeps the linked source/bytecode needed by its lazy functions.
 The execute mode prepares and links each script before the timed window,
-isolating execution (and result release) from preparation in both engines.
+isolating execution (and result release) from preparation.
 --prewarm-bytecode is a diagnostic control: Offscript executes the source once in a
 disposable realm on the same engine, then measures a fresh realm. It warms the
 bounded emitted-body cache and engine caches without installing source globals
@@ -111,7 +111,7 @@ def main():
     if args.fixtures_only:
         return
     probe = args.probe.resolve()
-    binaries = {"offscript": probe, "quickjs": probe}
+    binaries = {"offscript": probe}
     if args.reference:
         binaries["reference"] = args.reference.resolve()
     env = dict(os.environ, TMPDIR=str(work / "tmp"), OFFSCRIPT_QUICK_UNITS="1",
@@ -122,7 +122,7 @@ def main():
     env.pop("OFFSCRIPT_TIER_THRESHOLD", None)
     result = {"binaries": {label: str(path) for label, path in binaries.items()}, "cpu": args.cpu, "repeat": args.repeat,
               "batches": args.batches, "warmup": args.warmup, "prewarm_bytecode": args.prewarm_bytecode, "sources": {}}
-    labels = ["reference", "offscript", "quickjs"] if args.reference else ["offscript", "quickjs"]
+    labels = ["reference", "offscript"] if args.reference else ["offscript"]
     columns = [(mode, "median_us") for mode in args.modes]
     columns += [(mode, "first_us") for mode in args.modes if mode != "prepare"]
     print("source bytes | " + " | ".join(f"{mode} {stat}"
@@ -140,15 +140,15 @@ def main():
                 order.reverse()
             for mode, engine in order:
                 command = ["taskset", "-c", args.cpu, str(binaries[engine]),
-                           "offscript" if engine == "reference" else engine, mode,
+                           "offscript", mode,
                            str(args.repeat), str(args.warmup), str(setup), str(path)]
-                if args.prewarm_bytecode and engine != "quickjs":
+                if args.prewarm_bytecode:
                     command.append("prewarm-bytecode")
                 run = subprocess.run(command, env=env, text=True, capture_output=True)
                 if run.returncode:
                     raise RuntimeError(f"{engine} {mode} {name}: {run.stderr[-2500:]}")
                 sample = json.loads(run.stdout.splitlines()[-1])
-                if args.prewarm_bytecode and engine != "quickjs" and sample.get("prewarm_bytecode") is not True:
+                if args.prewarm_bytecode and sample.get("prewarm_bytecode") is not True:
                     raise RuntimeError(f"{engine} probe did not acknowledge bytecode prewarming")
                 rows[mode][engine].append(sample)
         summary = {}

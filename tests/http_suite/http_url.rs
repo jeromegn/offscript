@@ -1,11 +1,7 @@
 use offscript::http::{self, EngineKind, ServerConfig};
 
 fn engines() -> Vec<EngineKind> {
-    vec![
-        EngineKind::Wasm,
-        #[cfg(feature = "http-quickjs")]
-        EngineKind::QuickJs,
-    ]
+    vec![EngineKind::Wasm]
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

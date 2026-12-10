@@ -7,8 +7,6 @@ mod guest;
 #[cfg(feature = "http-memory-diagnostics")]
 pub mod memory_diagnostics;
 mod packet;
-#[cfg(all(test, feature = "http-quickjs"))]
-mod pending_memory_profile;
 pub mod prepared;
 mod protocol;
 mod read_window;

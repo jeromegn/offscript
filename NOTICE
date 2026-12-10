@@ -123,18 +123,13 @@ Schultz, Steven G. Kargl, Bruce D. Evans, Stephen L. Moshier and Arm Limited,
 all under permissive terms.
 
 -------------------------------------------------------------------------------
-regress and reqwest
+regress
 -------------------------------------------------------------------------------
 
 regress -- https://github.com/ridiculousfish/regress
 Copyright (c) the regress authors
 Licensed under the MIT License or the Apache License 2.0.
 Vendored with modifications under vendor/regress (RegExp engine).
-
-reqwest -- https://github.com/seanmonstar/reqwest
-Copyright (c) 2016 Sean McArthur
-Licensed under the MIT License or the Apache License 2.0.
-Vendored under vendor/reqwest (host fetch transport, http feature).
 
 -------------------------------------------------------------------------------
 Benchmarks
@@ -146,6 +141,7 @@ from javascript-zoo; each file retains its upstream license (the Octane
 programs are Copyright the V8 project authors and their respective original
 authors). See vendor/javascript-zoo/README.md for revisions and checksums.
 
-QuickJS-NG (vendor/rquickjs-sys, MIT) is used only by optional benchmark
-comparison tooling. Other third-party benchmark sources are fetched at run
-time, not committed; see bench/sources.md.
+QuickJS-NG (MIT) is used only by optional benchmark comparison tooling; its
+sources are fetched at run time by scripts/quickjs-ng-source.sh. Other
+third-party benchmark sources are fetched at run time, not committed; see
+bench/sources.md.

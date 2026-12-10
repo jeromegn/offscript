@@ -67,8 +67,6 @@ async fn gateway_parallel_fetch_merge_retry_deadline_disconnect_and_keepalive() 
     let configs = vec![
         (EngineKind::Wasm, Some(2 * 1024 * 1024)),
         (EngineKind::Wasm, Some(8 * 1024 * 1024)),
-        #[cfg(feature = "http-quickjs")]
-        (EngineKind::QuickJs, None),
     ];
     for (engine, heap) in configs {
         let server = http::start(ServerConfig {
@@ -76,7 +74,6 @@ async fn gateway_parallel_fetch_merge_retry_deadline_disconnect_and_keepalive() 
             gc_heap_initial_bytes: heap,
             source: source.clone(),
             workers: 2,
-            quickjs_native_json: !matches!(engine, EngineKind::Wasm),
             ..Default::default()
         })
         .await

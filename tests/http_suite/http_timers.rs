@@ -2,11 +2,7 @@ use offscript::http::{self, EngineKind, ServerConfig};
 use std::time::Duration;
 
 fn engines() -> Vec<EngineKind> {
-    vec![
-        EngineKind::Wasm,
-        #[cfg(feature = "http-quickjs")]
-        EngineKind::QuickJs,
-    ]
+    vec![EngineKind::Wasm]
 }
 async fn get(server: &http::Server, path: &str) -> String {
     reqwest::get(format!("http://{}{path}", server.address))

@@ -110,8 +110,8 @@ def main():
     parser.add_argument("--repetitions", type=int, default=3)
     parser.add_argument("--concurrency", type=int, default=8)
     parser.add_argument("--workers", type=int, default=1)
-    parser.add_argument("--engines", nargs="+", choices=["wasm", "quickjs", "native", "deno"],
-                        default=["wasm", "quickjs", "native", "deno"])
+    parser.add_argument("--engines", nargs="+", choices=["wasm", "native", "deno"],
+                        default=["wasm", "native", "deno"])
     parser.add_argument("--routes", nargs="+", choices=ROUTES, default=list(ROUTES))
     parser.add_argument("--count-allocations", action="store_true", help="diagnostic run; do not compare its timings")
     args = parser.parse_args()
@@ -133,7 +133,7 @@ def main():
     """ + source.read_text())
     report = {"protocol": "fresh server per engine/repetition; rotated engine order; serial loopback HTTP/1.1; persistent client connections",
               "limitations": "closed-loop load, shared development host, no CPU pinning; Deno uses its own transport and native web APIs; native Rust routes are buffered only",
-              "versions": {"wasmtime": "50.0.0", "embedded_quickjs": "QuickJS-NG 0.16.2 via rquickjs 0.14.0",
+              "versions": {"wasmtime": "50.0.0",
                            "deno": subprocess.check_output([deno, "--version"], text=True).strip() if deno else None},
               "hashes": {"server": digest(server), "loadgen": digest(loadgen), "application": digest(source), "Cargo.lock": digest(args.source_lockfile.resolve())},
               "inputs": {"server": str(server), "loadgen": str(loadgen), "application": str(source),

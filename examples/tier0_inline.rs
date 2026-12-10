@@ -1,5 +1,4 @@
-//! Repeated independent scripts in one warm realm, compared with QuickJS-NG.
-//! Build with --features http-quickjs. See bench/tier0/inline-compare.py.
+//! Repeated independent scripts in one warm realm. See bench/tier0/inline-compare.py.
 #[path = "tier0/support.rs"]
 mod support;
 #[path = "../bench/tier0/counters.rs"]
@@ -19,7 +18,6 @@ struct Options {
     warmup: usize,
     source: String,
     setup: String,
-    path: String,
 }
 
 struct Samples {
@@ -30,7 +28,7 @@ struct Samples {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     let options = Options {
-        engine: args.get(1).context("ENGINE (offscript|quickjs) MODE (prepare|run|execute) REPEAT WARMUP SETUP.js SOURCE.js")?.clone(),
+        engine: args.get(1).context("ENGINE (offscript) MODE (prepare|run|execute) REPEAT WARMUP SETUP.js SOURCE.js")?.clone(),
         execute: match args.get(2).map(String::as_str) {
             Some("prepare") => false,
             Some("run" | "execute") => true,
@@ -40,7 +38,6 @@ fn main() -> Result<()> {
         repeat: args.get(3).context("repeat")?.parse()?,
         warmup: args.get(4).context("warmup")?.parse()?,
         setup: std::fs::read_to_string(args.get(5).context("setup.js")?)?,
-        path: args.get(6).context("source.js")?.clone(),
         source: std::fs::read_to_string(args.get(6).context("source.js")?)?,
     };
     ensure!(options.repeat > 0, "repeat must be positive");
@@ -63,8 +60,7 @@ fn main() -> Result<()> {
             }
             run_offscript(&engine, &options, true, options.repeat)
         })?,
-        "quickjs" => quickjs(&options)?,
-        _ => anyhow::bail!("engine must be offscript or quickjs"),
+        _ => anyhow::bail!("engine must be offscript"),
     };
     println!("{}", serde_json::json!({"engine":options.engine, "execute":options.execute, "execute_only":options.execute_only,
         "prewarm_bytecode":prewarm_bytecode, "source_bytes":options.source.len(), "repeat":options.repeat, "warmup":options.warmup,
@@ -168,78 +164,4 @@ fn run_offscript(engine: &Engine, options: &Options, measured: bool, repeat: usi
         eprintln!("lazy totals: {:?}\nlazy compilations: {:#?}", store.data_mut().state.take_lazy_totals(), store.data_mut().state.take_lazy_profiles());
     }
     Ok(Samples { seconds: samples, linear_memory: Some([before, memory.data_size(&store)]) })
-}
-
-#[cfg(feature = "http-quickjs")]
-fn quickjs(options: &Options) -> Result<Samples> {
-    use rquickjs::qjs;
-    use std::ffi::{CStr, CString};
-
-    struct Realm(*mut qjs::JSRuntime, *mut qjs::JSContext);
-    impl Drop for Realm {
-        fn drop(&mut self) {
-            // SAFETY: the runtime/context belong to this thread; all values
-            // are released before this owner leaves scope, including on error.
-            unsafe { qjs::JS_FreeContext(self.1); qjs::JS_FreeRuntime(self.0); }
-        }
-    }
-    // SAFETY: all pointers/values are owned by this thread. JS_Eval's buffers
-    // are NUL-terminated and live through the call. EvalFunction consumes its
-    // compiled input; every other returned JSValue is explicitly released.
-    unsafe {
-        let runtime = qjs::JS_NewRuntime();
-        ensure!(!runtime.is_null(), "QuickJS runtime allocation");
-        let context = qjs::JS_NewContext(runtime);
-        if context.is_null() { qjs::JS_FreeRuntime(runtime); anyhow::bail!("QuickJS context allocation"); }
-        let realm = Realm(runtime, context);
-        let name = CString::new(options.path.as_str())?;
-        let source = CString::new(options.source.as_str())?;
-        let setup = CString::new(format!("globalThis.__out = []; globalThis.print = (...a) => {{ __out.push(a.join(' ')); }};\n{}", options.setup))?;
-        let compile = |source: &CString| qjs::JS_Eval(realm.1, source.as_ptr(), source.as_bytes().len() as _, name.as_ptr(),
-                (qjs::JS_EVAL_TYPE_GLOBAL | qjs::JS_EVAL_FLAG_COMPILE_ONLY) as _);
-        let finish = |mut value, execute: bool| -> Result<()> {
-            if execute && !qjs::JS_IsException(value) { value = qjs::JS_EvalFunction(realm.1, value); }
-            let failed = qjs::JS_IsException(value);
-            qjs::JS_FreeValue(realm.1, value);
-            if failed {
-                let exception = qjs::JS_GetException(realm.1);
-                let text = qjs::JS_ToCString(realm.1, exception);
-                let message = if text.is_null() { "exception".into() } else { CStr::from_ptr(text).to_string_lossy().into_owned() };
-                if !text.is_null() { qjs::JS_FreeCString(realm.1, text); }
-                qjs::JS_FreeValue(realm.1, exception);
-                anyhow::bail!("QuickJS: {message}");
-            }
-            Ok(())
-        };
-        let eval = |source: &CString, execute: bool| finish(compile(source), execute);
-        eval(&setup, true).context("setup")?;
-        for _ in 0..options.warmup { eval(&source, false).context("warmup")?; }
-        let mut counters = counters::Counters::open()?;
-        let mut samples = Vec::with_capacity(options.repeat);
-        if !options.execute_only { counters.set(true)?; }
-        for _ in 0..options.repeat {
-            if options.execute_only {
-                let value = compile(&source);
-                if let Err(error) = counters.set(true) {
-                    qjs::JS_FreeValue(realm.1, value);
-                    return Err(error.into());
-                }
-                let start = Instant::now();
-                finish(value, true)?;
-                samples.push(start.elapsed().as_secs_f64());
-                counters.set(false)?;
-            } else {
-                let start = Instant::now();
-                eval(&source, options.execute)?;
-                samples.push(start.elapsed().as_secs_f64());
-            }
-        }
-        if !options.execute_only { counters.set(false)?; }
-        Ok(Samples { seconds: samples, linear_memory: None })
-    }
-}
-
-#[cfg(not(feature = "http-quickjs"))]
-fn quickjs(_: &Options) -> Result<Samples> {
-    anyhow::bail!("build with --features http-quickjs")
 }

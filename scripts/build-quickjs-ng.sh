@@ -4,7 +4,8 @@
 #   scripts/build-quickjs-ng.sh            target/tools/quickjs-ng/qjs
 #   scripts/build-quickjs-ng.sh --bowser   target/tools/quickjs-ng-bowser/qjs
 #
-# The first is the vendored rquickjs-sys 0.16.2 sources as they are. The
+# The first is QuickJS-NG 0.16.2 as bundled, unmodified, by the crates.io
+# rquickjs-sys 0.14.0 package (scripts/quickjs-ng-source.sh). The
 # second follows Bowser's page engine (scripts/build-page-quickjs.sh in the
 # Bowser checkout, $BOWSER_DIR or /data/src/github.com/jeromegn/bowser) as
 # far as a native build can: Bowser's patched quickjs.c/quickjs.h, the same
@@ -16,7 +17,7 @@
 # Bellard's QuickJS: scripts/build-quickjs.sh.
 set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-source="$root/vendor/rquickjs-sys/quickjs"
+source="$("$root/scripts/quickjs-ng-source.sh")"
 bowser=0
 [[ "${1:-}" == "--bowser" ]] && bowser=1
 if (( ! bowser )); then

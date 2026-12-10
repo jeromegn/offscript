@@ -1,4 +1,4 @@
-use offscript::http::{self, EngineKind, ServerConfig};
+use offscript::http::{self, ServerConfig};
 use std::time::Duration;
 fn config(source: &str) -> ServerConfig {
     ServerConfig {
@@ -296,29 +296,6 @@ async fn fetch_abort_and_rejection_propagate() {
     );
     server.shutdown().await.unwrap();
 }
-#[cfg(feature = "http-quickjs")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn quickjs_uses_the_same_transport_and_application() {
-    for native_json in [false, true] {
-        let mut c = config(include_str!("../../examples/http/app.js"));
-        c.engine = EngineKind::QuickJs;
-        c.quickjs_native_json = native_json;
-        let server = http::start(c).await.unwrap();
-        let client = reqwest::Client::new();
-        let url = format!("http://{}/json", server.address);
-        let response = client
-            .post(url)
-            .body(r#"{"name":"reference","count":4}"#)
-            .send()
-            .await
-            .unwrap();
-        let value: serde_json::Value =
-            serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
-        assert_eq!(value, serde_json::json!({"name":"reference","total":5}));
-        server.shutdown().await.unwrap();
-    }
-}
-
 #[test]
 fn guest_promises_codecs_json_and_headers() {
     let artifact=http::compile_http(r#"

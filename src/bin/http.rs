@@ -192,7 +192,6 @@ async fn run() -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--isolate-compilation" => isolate = true,
-            "--quickjs-native-json" => config.quickjs_native_json = true,
             "--internal-compile-http" => internal_compile = true,
             "--compile-only" => {
                 compile_output = Some(std::path::PathBuf::from(
@@ -238,19 +237,14 @@ async fn run() -> Result<()> {
                 config.engine = match args.next().context("--engine name")?.as_str() {
                     "wasm" => EngineKind::Wasm,
                     "native" => EngineKind::Native,
-                    #[cfg(feature = "http-quickjs")]
-                    "quickjs" => EngineKind::QuickJs,
-                    other => bail!(
-                        "Unsupported engine {other}; QuickJS requires --features http-quickjs"
-                    ),
+                    other => bail!("Unsupported engine {other}"),
                 }
             }
             "--help" => {
                 println!(
-                    "offscript-http [--engine wasm|native|quickjs] [--listen IP:PORT] [--workers N] [--timeout-ms N] [--max-requests N] [--isolate-compilation | --compile-only OUTPUT_PREFIX] [app.js]\n\
+                    "offscript-http [--engine wasm|native] [--listen IP:PORT] [--workers N] [--timeout-ms N] [--max-requests N] [--isolate-compilation | --compile-only OUTPUT_PREFIX] [app.js]\n\
                      --isolate-compilation: compile in a child that exits before serving; report compiler peak RSS separately.\n\
-                     --compile-only: write OUTPUT_PREFIX.wasm and .cwasm, print compilation metrics, and exit.\n\
-                     --quickjs-native-json: use built-in JSON in the optional QuickJS reference engine."
+                     --compile-only: write OUTPUT_PREFIX.wasm and .cwasm, print compilation metrics, and exit."
                 );
                 println!(
                     "--gc-heap-mib N: initial GC heap MiB per Wasm worker (default 8); permits subsequent growth.\n\
@@ -323,7 +317,6 @@ async fn run() -> Result<()> {
     } else {
         "none"
     };
-    let native_json = config.quickjs_native_json;
     let native_heap_idle_ms = config.native_heap_idle_after.map(|d| d.as_millis());
     let heap_setting = matches!(config.engine, EngineKind::Wasm)
         .then_some(initial_heap.unwrap_or(8 * 1024 * 1024));
@@ -332,7 +325,7 @@ async fn run() -> Result<()> {
         "{}",
         serde_json::json!({"address":server.address.to_string(),"compile_ms":server.compile_milliseconds,
             "startup_ms":server.startup_milliseconds,"wasmtime":"50.0.0", "compilation_mode":mode,
-            "isolated_compilation":compiler, "quickjs_native_json":native_json,
+            "isolated_compilation":compiler,
             "gc_heap_initial_bytes":heap_setting,
             "native_heap_idle_ms":native_heap_idle_ms,
             "serving_peak_rss_kib_at_startup":offscript::http::prepared::process_peak_rss_kib()})

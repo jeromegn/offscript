@@ -217,6 +217,10 @@ def main():
     if regenerate:
         records = [record for record in records if record[0] == args.crate]
     if not records:
+        if not regenerate:
+            # Every patched crate may live in an external fork instead.
+            print("no vendor patch records to check")
+            return 0
         parser.error("no matching vendor patch records")
     if not regenerate and archives_optional():
         try:

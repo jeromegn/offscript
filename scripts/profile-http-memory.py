@@ -26,7 +26,7 @@ def main():
     p.add_argument('--post-load-census',action='store_true',help='after all production/idle snapshots, force one GC and census; earlier samples remain uncollected')
     p.add_argument('--seconds',type=float,help='production-residency load duration after 0.5s warmup; defaults to fixed request count')
     p.add_argument('--gc-heap-mib',type=int,default=2,help='initial per-worker Wasm heap; capacity may grow (default: 2)')
-    p.add_argument('--engine',choices=['wasm','quickjs'],default='wasm')
+    p.add_argument('--engine',choices=['wasm'],default='wasm')
     p.add_argument('--oha',default=shutil.which('oha'));p.add_argument('--deno',default=shutil.which('deno'))
     a=p.parse_args();assert not a.allocation_sites or a.engine=='wasm'
     assert not (a.defer_initial_gc and a.allocation_sites)
@@ -58,7 +58,7 @@ def main():
         elif a.workload in ['catalog','stats']:source=(ROOT/'examples/http/catalog.js').read_text();route='/api/products?limit=10' if a.workload=='catalog' else '/api/stats';expected=None
         else:source="serve(function(){return new Response('ok');});";route='/';expected=b'ok'
         src=out/'application.js';src.write_text(source)
-        command=g.pin('2,3',[str(a.server.resolve()),'--workers','2','--max-requests','512','--engine',a.engine]+([] if a.production_residency and not a.post_load_census else ['--memory-diagnostics'])+(['--memory-details'] if a.production_residency else [])+(['--isolate-compilation','--gc-heap-mib',str(a.gc_heap_mib)]+([] if a.production_residency else ['--gc-idle-ms','0']) if a.engine=='wasm' else ['--quickjs-native-json'])+(['--count-allocations'] if a.allocation_sites else [])+[str(src)])
+        command=g.pin('2,3',[str(a.server.resolve()),'--workers','2','--max-requests','512','--engine',a.engine]+([] if a.production_residency and not a.post_load_census else ['--memory-diagnostics'])+(['--memory-details'] if a.production_residency else [])+(['--isolate-compilation','--gc-heap-mib',str(a.gc_heap_mib)]+([] if a.production_residency else ['--gc-idle-ms','0']) if a.engine=='wasm' else [])+(['--count-allocations'] if a.allocation_sites else [])+[str(src)])
         report['server_command']=command
         server=g.common.Server(command,out,'server');report['startup']=server.startup;report['hashes']={'server':g.common.digest(a.server.resolve()),'application':g.common.digest(src),'driver':g.common.digest(Path(__file__)), 'memory_helper':g.common.digest(ROOT/'scripts/http_memory.py')}
         shutil.copy2(ROOT/'scripts/http_memory.py',out/'http_memory.py')

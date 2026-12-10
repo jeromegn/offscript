@@ -25,7 +25,6 @@ def main():
     p.add_argument('--order-offset',type=int,default=0,help='rotate engine order across separately controlled rounds')
     p.add_argument('--repetitions',type=int,default=3);p.add_argument('--seconds',type=float,default=5)
     p.add_argument('--diagnostic',action='store_true')
-    p.add_argument('--wasm-only',action='store_true')
     p.add_argument('--gc-target-percent',type=int)
     p.add_argument('--gc-idle-ms',type=int)
     p.add_argument("--memory-details", action="store_true", help="diagnostic residency/GC sampling; timings include observer overhead")
@@ -52,7 +51,7 @@ def main():
     upstream=gateway.common.Server(gateway.pin('4,5',[args.deno,'run','--quiet','--no-config','--no-prompt','--allow-net=127.0.0.1',str(fixture)]),out,'upstream')
     try:
         application=out/'application.js';application.write_text('var WORKLOAD_UPSTREAM='+json.dumps(upstream.base)+';\n'+source.read_text())
-        configs=[('wasm',h) for h in args.heaps]+([] if args.diagnostic or args.wasm_only else [('quickjs',None)])
+        configs=[('wasm',h) for h in args.heaps]
         for repetition in range(args.repetitions):
             offset=(repetition+args.order_offset)%len(configs)
             order=configs[offset:]+configs[:offset]
@@ -61,7 +60,7 @@ def main():
                     for engine,heap in order:
                         name=f'{engine}-h{heap}-c{clients}-{route}-r{repetition}'
                         command=gateway.pin('2,3',[str(server),'--engine',engine,'--workers','2','--max-requests','512']+
-                            (['--isolate-compilation','--gc-heap-mib',str(heap)]+(['--count-allocations'] if args.diagnostic else [])+(['--gc-target-percent',str(args.gc_target_percent)] if args.gc_target_percent is not None else [])+(['--gc-idle-ms',str(args.gc_idle_ms)] if args.gc_idle_ms is not None else []) if engine=='wasm' else ['--quickjs-native-json'])+(['--memory-details'] if args.memory_details else [])+[str(application)])
+                            (['--isolate-compilation','--gc-heap-mib',str(heap)]+(['--count-allocations'] if args.diagnostic else [])+(['--gc-target-percent',str(args.gc_target_percent)] if args.gc_target_percent is not None else [])+(['--gc-idle-ms',str(args.gc_idle_ms)] if args.gc_idle_ms is not None else []) if engine=='wasm' else [])+(['--memory-details'] if args.memory_details else [])+[str(application)])
                         current=gateway.common.Server(command,out,name)
                         try:
                             url=current.base+'/'+route

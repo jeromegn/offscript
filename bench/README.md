@@ -160,7 +160,7 @@ cached in `target/bench/cache`, unpacked into `target/tools`):
 | Node.js (V8 jitless) | v26.13.0 | https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-x64.tar.xz | `d28a96af6c38596f6d9d97c0ee531c13d238d757742387d1928de822d959e997` (nodejs.org SHASUMS256.txt) |
 | Hermes (`hermes`, `hermesc`) | v0.13.0 | https://github.com/facebook/hermes/releases/download/v0.13.0/hermes-cli-linux.tar.gz | `aead6eb0b8f563bb022354352eae32dad96c933330b6c1941b6db17674ca68ae` |
 | Deno (V8 JIT, reference) | v2.9.8 | https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip | `e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609` (the release's .sha256sum) |
-| QuickJS-NG | 0.16.2 (Bowser's patched copy) | built from `vendor/rquickjs-sys` and Bowser's `vendor/page-quickjs` by `scripts/build-quickjs-ng.sh --bowser` | n/a (source build) |
+| QuickJS-NG | 0.16.2 (Bowser's patched copy) | built from crates.io `rquickjs-sys` 0.14.0 (`scripts/quickjs-ng-source.sh`) and Bowser's `vendor/page-quickjs` by `scripts/build-quickjs-ng.sh --bowser` | n/a (source build) |
 
 ## Workload format
 

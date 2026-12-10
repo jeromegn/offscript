@@ -4,8 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-# Exactly the QuickJS-NG fork linked by Offscript's differential tooling.
-rquickjs-sys = { path = "../../../vendor/rquickjs-sys" }
+# QuickJS-NG 0.16.2 as bundled by crates.io rquickjs-sys, the sources
+# scripts/build-quickjs-ng.sh builds for the differential tooling.
+rquickjs-sys = "=0.14.0"
 
 [profile.release]
 opt-level = 3

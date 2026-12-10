@@ -86,7 +86,6 @@ def main():
     parser.add_argument('--client-cpus',default='6,7')
     parser.add_argument('--upstream-cpus',default='4,5')
     parser.add_argument('--diagnostic',action='store_true',help='separate 500-request allocation diagnostic, timings not comparable')
-    parser.add_argument('--wasm-only',action='store_true')
     parser.add_argument('--gc-target-percent',type=int)
     parser.add_argument('--gc-idle-ms',type=int)
     parser.add_argument("--memory-details", action="store_true", help="diagnostic residency/GC sampling; timings include observer overhead")
@@ -101,9 +100,9 @@ def main():
     for p in [source,fixture,Path(__file__),ROOT/'scripts/http_memory.py',ROOT/'scripts/bench-http.py',ROOT/'Cargo.lock']:shutil.copy2(p,out/p.name)
     report={'settings':{k:str(v) if isinstance(v,Path) else v for k,v in vars(args).items()},'complete':False,'runs':[],
         'protocol':'serial fresh process per configuration; rotated engines; HTTP/1.1 keepalive; 0.5s warmup; isolated compiler exits before serving; separate pinned shared upstream; full body checks before and after, status and byte counts during load',
-        'limitations':'shared development machine; small fixed JSON payloads; closed-loop load; QuickJS uses native Map/Set/JSON, shared guest URL/timers and identical Rust transport; Deno only supplies fixture/oracle',
+        'limitations':'shared development machine; small fixed JSON payloads; closed-loop load; Deno only supplies fixture/oracle',
         'hashes':{p.name:common.digest(p) for p in [server,source,fixture,ROOT/'Cargo.lock',Path(__file__)]},
-        'versions':{'wasmtime':'50.0.0','quickjs':'QuickJS-NG 0.16.2 / rquickjs 0.14.0','deno':subprocess.check_output([args.deno,'--version'],text=True).strip(),'oha':subprocess.check_output([args.oha,'--version'],text=True).strip()},
+        'versions':{'wasmtime':'50.0.0','deno':subprocess.check_output([args.deno,'--version'],text=True).strip(),'oha':subprocess.check_output([args.oha,'--version'],text=True).strip()},
         'machine':{'uname':list(os.uname()),'cpus':os.cpu_count()}}
     def save():
         groups={}
@@ -123,7 +122,7 @@ def main():
         oracle=common.Server([args.deno,'run','--quiet','--no-config','--no-prompt','--allow-net=127.0.0.1',str(oracle_source)],out,'oracle')
         try:report['oracle']=validate(oracle.base)
         finally:oracle.close()
-        configs=[('wasm',h) for h in args.heaps]+([] if args.diagnostic or args.wasm_only else [('quickjs',None)])
+        configs=[('wasm',h) for h in args.heaps]
         for repetition in range(args.repetitions):
             offset=(repetition+args.order_offset)%len(configs)
             order=configs[offset:]+configs[:offset]
@@ -132,7 +131,7 @@ def main():
                     for engine,heap in order:
                         name=f'{engine}-h{heap}-c{clients}-d{delay}-r{repetition}'
                         command=pin(args.server_cpus,[str(server),'--engine',engine,'--workers',str(args.workers),'--max-requests','512']+
-                            (['--isolate-compilation','--gc-heap-mib',str(heap)]+(['--count-allocations'] if args.diagnostic else [])+(['--gc-target-percent',str(args.gc_target_percent)] if args.gc_target_percent is not None else [])+(['--gc-idle-ms',str(args.gc_idle_ms)] if args.gc_idle_ms is not None else []) if engine=='wasm' else ['--quickjs-native-json'])+(['--memory-details'] if args.memory_details else [])+[str(application)])
+                            (['--isolate-compilation','--gc-heap-mib',str(heap)]+(['--count-allocations'] if args.diagnostic else [])+(['--gc-target-percent',str(args.gc_target_percent)] if args.gc_target_percent is not None else [])+(['--gc-idle-ms',str(args.gc_idle_ms)] if args.gc_idle_ms is not None else []) if engine=='wasm' else [])+(['--memory-details'] if args.memory_details else [])+[str(application)])
                         current=common.Server(command,out,name);process=None
                         try:
                             assert validate(current.base)==report['oracle']
