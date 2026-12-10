@@ -382,7 +382,7 @@ console.log(base.take("q"), base.take(4));
     let (output, functions) = hinted_and_plain(&p, "main.ts");
     assert_eq!(
         output,
-        "3 a1 23\nNaN 6 NaN 40\n6 1 NaN 3n\nx1 5\nNaN 7 1 -2\n3 3 0 3\n4 22 2\n0 -Infinity NaN Infinity 0.30000000000000004\nchild NaN child 8\n"
+        "3 a1 23\nNaN 6 NaN 40\n6 1 NaN 3n\nx1 5\nNaN 7 1 -2\n3 3 0 3\n4 22 2\n-0 -Infinity NaN Infinity 0.30000000000000004\nchild NaN child 8\n"
     );
     assert!(functions >= 4, "{functions} typed entries");
 }

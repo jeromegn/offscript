@@ -6,6 +6,17 @@ use std::collections::{BTreeSet, HashMap};
 use tarnik_ast::{WasmType as T, WatInstruction as W, WatModule};
 use wasmtime::{Engine, Extern, Instance, Module, Store, Val};
 
+/// Globals of jawsm's constructor field-run caches (`oxc_cached_run`), named
+/// `$fs_field_{what}_{cell namespace}_{n}`. Each cell owns its own.
+const FIELD_RUN_CACHES: [&str; 6] = [
+    "$fs_field_initial_",
+    "$fs_field_final_",
+    "$fs_field_prototype_",
+    "$fs_field_epoch_",
+    "$fs_field_state_",
+    "$fs_field_misses_",
+];
+
 pub struct Repl {
     engine: Engine,
     store: Store<crate::host::Host>,
@@ -164,6 +175,9 @@ impl Repl {
                         || name.starts_with("$fs_new_site_")
                         || name.starts_with(jawsm::CLASS_SELF_PREFIX)
                         || name.starts_with("$fs_field_shape_")
+                        // Constructor field-run caches (jawsm `oxc_cached_run`),
+                        // named per cell; not the runtime's shared `$fs_field_caches`.
+                        || FIELD_RUN_CACHES.iter().any(|prefix| name.starts_with(prefix))
                         || name.starts_with(crate::global_records::RECORD_PREFIX))
                         && !self.shared.contains_key(name)
                     {
@@ -306,6 +320,10 @@ fn compile_cell(
     cell_number: usize,
 ) -> Result<Cell> {
     let mut module = jawsm::wasm::generate_module();
+    // REPL cells never enable Node compatibility (see `node_compat: false`
+    // above). Strip its natives before `ecmascript::install` so it does not
+    // emit `__es` aliases that call them.
+    crate::node_compat::configure(&mut module, false)?;
     if !first {
         ensure!(
             module.data.iter().all(|entry| literals.contains(entry)),
