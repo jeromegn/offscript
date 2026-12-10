@@ -1,0 +1,150 @@
+Offscript
+Copyright (c) 2026 Jerome Gravel-Niquet and Offscript contributors
+
+Offscript is dual-licensed under the MIT License (LICENSE-MIT) or the Apache
+License, Version 2.0 (LICENSE-APACHE), at your option
+(SPDX-License-Identifier: MIT OR Apache-2.0). Components derived from works
+licensed only under the Apache License 2.0 (notably the JAWSM and Tarnik
+derivatives described below) are distributed under the Apache License 2.0,
+which governs those components and their modifications.
+
+Offscript contains, is derived from, or links the third-party works listed
+below. Each retains its own copyright and license; vendored copies keep their
+upstream license files next to their sources. Where Offscript modified a
+vendored work, the vendored sources carry the changes, and an OFFSCRIPT.md file
+in that directory describes them where present.
+
+-------------------------------------------------------------------------------
+JAWSM and Tarnik
+-------------------------------------------------------------------------------
+
+JAWSM -- https://github.com/drogus/jawsm
+Tarnik and Tarnik AST -- https://github.com/drogus/tarnik
+Copyright (c) Piotr Sarnacki (@drogus)
+Licensed under the Apache License, Version 2.0.
+
+JAWSM, a JavaScript-to-WebAssembly-GC compiler and runtime, is the original
+foundation of Offscript's generic JavaScript backend and runtime. Tarnik
+provides the WebAssembly IR (AST) data structures and text/binary emission
+Offscript's code generators build on. Both were vendored (originally as
+vendor/jawsm, vendor/tarnik and vendor/tarnik-ast) and have been extensively
+modified and evolved; they are integrated as crates/wasm-runtime
+(offscript-wasm-runtime) and crates/wasm-ir (offscript-wasm-ir). These
+derived components remain under the Apache License 2.0; the full license text
+is in LICENSE-APACHE.
+
+-------------------------------------------------------------------------------
+Wasmtime and Cranelift
+-------------------------------------------------------------------------------
+
+https://github.com/bytecodealliance/wasmtime
+Copyright (c) the Bytecode Alliance and Wasmtime/Cranelift contributors
+Licensed under the Apache License, Version 2.0, WITH LLVM-exception.
+
+Offscript executes on Wasmtime 50. Patched copies of wasmtime,
+wasmtime-environ, wasmtime-internal-cranelift, cranelift-codegen and
+cranelift-frontend are vendored under vendor/.
+The wast crate (vendor/wast) is licensed Apache-2.0 WITH LLVM-exception OR
+Apache-2.0 OR MIT.
+
+-------------------------------------------------------------------------------
+Oxc and tsrs
+-------------------------------------------------------------------------------
+
+Oxc -- https://github.com/oxc-project/oxc
+tsrs -- https://github.com/oxc-project/tsrs
+Copyright (c) Boshen and Oxc contributors
+Licensed under the MIT License.
+
+Oxc provides the JavaScript/TypeScript parser, AST and semantic analysis
+(oxc_parser, oxc_ast, oxc_ast_macros, oxc_ast_visit, oxc_semantic and
+oxc_allocator are vendored with modifications under vendor/). tsrs provides
+the TypeScript 7 type checker used by native TypeScript and --mode js.
+
+-------------------------------------------------------------------------------
+ICU4X and temporal_rs
+-------------------------------------------------------------------------------
+
+ICU4X -- https://github.com/unicode-org/icu4x
+Copyright (c) Unicode, Inc. and ICU4X contributors
+Licensed under the Unicode License v3 (SPDX: Unicode-3.0).
+Used for Intl, collation, segmentation and Unicode data.
+
+temporal_rs -- https://github.com/boa-dev/temporal
+Copyright (c) the Boa developers
+Licensed under the MIT License or the Apache License 2.0.
+Used for the Temporal built-in.
+
+unicode-id-start (vendor/unicode-id-start) is licensed
+(MIT OR Apache-2.0) AND Unicode-3.0.
+
+-------------------------------------------------------------------------------
+musl libc math functions
+-------------------------------------------------------------------------------
+
+src/musl_math.rs ports math functions from musl libc 1.2.3 (as shipped in
+wasi-libc) operation for operation, so Math results match bit for bit.
+
+musl libc -- https://musl.libc.org/
+Copyright (c) 2005-2020 Rich Felker, et al.
+
+  Permission is hereby granted, free of charge, to any person obtaining
+  a copy of this software and associated documentation files (the
+  "Software"), to deal in the Software without restriction, including
+  without limitation the rights to use, copy, modify, merge, publish,
+  distribute, sublicense, and/or sell copies of the Software, and to
+  permit persons to whom the Software is furnished to do so, subject to
+  the following conditions:
+
+  The above copyright notice and this permission notice shall be
+  included in all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+  EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+  IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+  CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+  TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+  SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Each ported routine keeps its own notice. exp, log, log2, pow and their data
+tables: Copyright (c) 2018, Arm Limited. SPDX-License-Identifier: MIT.
+cbrt carries the following notice:
+
+  Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+  Developed at SunPro, a Sun Microsystems, Inc. business.
+  Permission to use, copy, modify, and distribute this
+  software is freely granted, provided that this notice
+  is preserved.
+
+Upstream's COPYRIGHT lists the math code as covering Sun Microsystems, David
+Schultz, Steven G. Kargl, Bruce D. Evans, Stephen L. Moshier and Arm Limited,
+all under permissive terms.
+
+-------------------------------------------------------------------------------
+regress and reqwest
+-------------------------------------------------------------------------------
+
+regress -- https://github.com/ridiculousfish/regress
+Copyright (c) the regress authors
+Licensed under the MIT License or the Apache License 2.0.
+Vendored with modifications under vendor/regress (RegExp engine).
+
+reqwest -- https://github.com/seanmonstar/reqwest
+Copyright (c) 2016 Sean McArthur
+Licensed under the MIT License or the Apache License 2.0.
+Vendored under vendor/reqwest (host fetch transport, http feature).
+
+-------------------------------------------------------------------------------
+Benchmarks
+-------------------------------------------------------------------------------
+
+javascript-zoo -- https://github.com/ivankra/javascript-zoo
+The Octane benchmark programs under vendor/javascript-zoo are copied unchanged
+from javascript-zoo; each file retains its upstream license (the Octane
+programs are Copyright the V8 project authors and their respective original
+authors). See vendor/javascript-zoo/README.md for revisions and checksums.
+
+QuickJS-NG (vendor/rquickjs-sys, MIT) is used only by optional benchmark
+comparison tooling. Other third-party benchmark sources are fetched at run
+time, not committed; see bench/sources.md.
