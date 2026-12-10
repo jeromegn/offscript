@@ -223,6 +223,7 @@ version = "0.1.0"
 dependencies = [
  "dlmalloc",
  "offscript-unikernel-abi",
+ "offscript-unikernel-host",
  "raw-cpuid",
  "wasmtime",
 ]
@@ -230,6 +231,15 @@ dependencies = [
 [[package]]
 name = "offscript-unikernel-abi"
 version = "0.1.0"
+
+[[package]]
+name = "offscript-unikernel-host"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "offscript-unikernel-abi",
+ "wasmtime",
+]
 
 [[package]]
 name = "postcard"

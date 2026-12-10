@@ -33,6 +33,7 @@ SECTIONS
 
     .data ALIGN(4096) : {
         *(.data .data.*)
+        *(.got .got.*)
     } :rw
 
     .bss ALIGN(4096) (NOLOAD) : {

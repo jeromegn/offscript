@@ -1,17 +1,25 @@
 //! Ring-0 virtual memory manager for Wasmtime's `custom-virtual-memory` C ABI
-//! (+ `wasmtime_init_traps` when `vm-traps` is enabled).
+//! and hardware trap dispatch (`custom-native-signals`).
 //!
-//! Virtual reservations (`prot_flags == 0`) carve canonical 64 KiB-aligned
-//! virtual ranges out of `PML4[1..255]` (`0x0000_0080_0000_0000..`) without
-//! allocating page tables or physical frames. Physical 4 KiB frames from Slot 3
-//! are committed only when Wasmtime marks a sub-range accessible (`PROT_READ` /
-//! `PROT_WRITE`), and recycled onto an intrusive free-frame stack on `munmap`.
+//! Virtual reservations (`prot_flags == 0`) AND accessible mappings
+//! (`PROT_READ | PROT_WRITE`, including Wasmtime's `8 MiB + 4 KiB` Generational
+//! GC `CardTable` and initial GC / linear-memory heaps) reserve canonical 64 KiB-
+//! aligned virtual spans in `PML4[1..256]` (`0x0000_0080_0000_0000 ..
+//! 0x0000_8000_0000_0000`, 127.5 TiB) without eagerly allocating physical Slot 3
+//! frames.
+//!
+//! Accessible virtual intervals are tracked in a small static, allocation-free
+//! sorted VMA table (`MAX_VMAS = 64` in `.bss`). On a non-present `#PF`,
+//! [`try_demand_commit`] checks the VMA table, allocates a single zeroed 4 KiB
+//! Slot 3 frame (lock-free, no `dlmalloc`!), maps the PTE, and returns via
+//! `iretq` with 0 `VMEXIT`s. Faults on guard pages (`prot == 0`) or protection
+//! violations are forwarded to Wasmtime's [`TRAP_HANDLER`] via
+//! [`dispatch_wasm_trap`].
 
 use core::arch::asm;
+use core::cell::UnsafeCell;
 use core::ptr;
-use core::sync::atomic::{AtomicU64, Ordering};
-#[cfg(feature = "vm-traps")]
-use core::sync::atomic::AtomicUsize;
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use offscript_unikernel_abi::{PAGE_SIZE, PML4_GPA};
 
 const PTE_P: u64 = 1 << 0;
@@ -19,20 +27,185 @@ const PTE_RW: u64 = 1 << 1;
 const PTE_NX: u64 = 1 << 63;
 const ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
 
+const PF_ERR_PRESENT: u64 = 1 << 0;
+const PF_ERR_WRITE: u64 = 1 << 1;
+const PF_ERR_INSTR: u64 = 1 << 4;
+
 const WASMTIME_PROT_READ: u32 = 1 << 0;
 const WASMTIME_PROT_WRITE: u32 = 1 << 1;
 const WASMTIME_PROT_EXEC: u32 = 1 << 2;
+const WASMTIME_PROT_MASK: u32 = WASMTIME_PROT_READ | WASMTIME_PROT_WRITE | WASMTIME_PROT_EXEC;
 
-/// Base of the virtual reservation arena (`PML4[1]`, 512 GiB).
+/// Base of the canonical lower-half virtual reservation arena (`PML4[1..256]`, 127.5 TiB).
 const VIRT_ARENA_BASE: u64 = 0x0000_0080_0000_0000;
-/// 64 KiB alignment satisfies both 4 KiB paging and Generational GC `CARD_SIZE`.
+const VIRT_ARENA_END: u64 = 0x0000_8000_0000_0000;
+/// 64 KiB alignment satisfies 4 KiB paging, Wasm pages, and Generational GC `CARD_SIZE`.
 const VIRT_ALIGN: u64 = 64 * 1024;
 
 static VIRT_NEXT: AtomicU64 = AtomicU64::new(VIRT_ARENA_BASE);
 /// Intrusive singly-linked stack of recycled 4 KiB physical frames in Slot 3.
 static FREE_FRAME_HEAD: AtomicU64 = AtomicU64::new(0);
+/// Counter of lazily demand-committed 4 KiB pages (telemetry).
+static DEMAND_COMMITS: AtomicU64 = AtomicU64::new(0);
 
-fn alloc_frame_zeroed() -> Option<u64> {
+#[inline]
+pub fn demand_commit_count() -> u64 {
+    DEMAND_COMMITS.load(Ordering::Relaxed)
+}
+
+// ---------------------------------------------------------------------------
+// Allocation-Free Static VMA Table (Sorted, Non-Overlapping, Coalesced)
+// ---------------------------------------------------------------------------
+
+const MAX_VMAS: usize = 64;
+
+#[derive(Copy, Clone)]
+struct Vma {
+    start: u64,
+    end: u64,
+    prot: u32,
+}
+
+impl Vma {
+    const EMPTY: Self = Self {
+        start: 0,
+        end: 0,
+        prot: 0,
+    };
+}
+
+struct VmaTable {
+    len: usize,
+    entries: [Vma; MAX_VMAS],
+}
+
+impl VmaTable {
+    const fn new() -> Self {
+        Self {
+            len: 0,
+            entries: [Vma::EMPTY; MAX_VMAS],
+        }
+    }
+
+    #[inline]
+    fn lookup(&self, addr: u64) -> u32 {
+        let mut lo = 0usize;
+        let mut hi = self.len;
+        while lo < hi {
+            let mid = lo + ((hi - lo) >> 1);
+            let e = self.entries[mid];
+            if addr < e.start {
+                hi = mid;
+            } else if addr >= e.end {
+                lo = mid + 1;
+            } else {
+                return e.prot;
+            }
+        }
+        0
+    }
+
+    fn set_range(&mut self, start: u64, end: u64, prot: u32) -> Result<(), ()> {
+        if start >= end {
+            return Ok(());
+        }
+        let prot = prot & WASMTIME_PROT_MASK;
+        let mut out = [Vma::EMPTY; MAX_VMAS];
+        let mut out_len = 0usize;
+        let mut inserted = prot == 0;
+
+        let push = |out: &mut [Vma; MAX_VMAS], len: &mut usize, v: Vma| -> Result<(), ()> {
+            if v.start >= v.end || v.prot == 0 {
+                return Ok(());
+            }
+            if *len > 0 {
+                let prev = &mut out[*len - 1];
+                if prev.end == v.start && prev.prot == v.prot {
+                    prev.end = v.end;
+                    return Ok(());
+                }
+            }
+            if *len >= MAX_VMAS {
+                return Err(());
+            }
+            out[*len] = v;
+            *len += 1;
+            Ok(())
+        };
+
+        for i in 0..self.len {
+            let e = self.entries[i];
+            if e.end <= start {
+                push(&mut out, &mut out_len, e)?;
+                continue;
+            }
+            if !inserted && e.start >= start {
+                push(&mut out, &mut out_len, Vma { start, end, prot })?;
+                inserted = true;
+            }
+            if e.start >= end {
+                push(&mut out, &mut out_len, e)?;
+                continue;
+            }
+            // Overlap with [start, end): preserve uncovered prefix/suffix.
+            if e.start < start {
+                push(
+                    &mut out,
+                    &mut out_len,
+                    Vma {
+                        start: e.start,
+                        end: start,
+                        prot: e.prot,
+                    },
+                )?;
+            }
+            if !inserted {
+                push(&mut out, &mut out_len, Vma { start, end, prot })?;
+                inserted = true;
+            }
+            if e.end > end {
+                push(
+                    &mut out,
+                    &mut out_len,
+                    Vma {
+                        start: end,
+                        end: e.end,
+                        prot: e.prot,
+                    },
+                )?;
+            }
+        }
+        if !inserted {
+            push(&mut out, &mut out_len, Vma { start, end, prot })?;
+        }
+
+        self.entries[..out_len].copy_from_slice(&out[..out_len]);
+        self.len = out_len;
+        Ok(())
+    }
+}
+
+struct SyncVmaTable(UnsafeCell<VmaTable>);
+unsafe impl Sync for SyncVmaTable {}
+
+/// Single-vCPU Ring-0 VMA table (lives in permanently mapped Slot 3 `.bss`).
+static VMAS: SyncVmaTable = SyncVmaTable(UnsafeCell::new(VmaTable::new()));
+
+#[inline]
+fn vma_lookup(addr: u64) -> u32 {
+    unsafe { (*VMAS.0.get()).lookup(addr) }
+}
+
+#[inline]
+fn vma_set_range(start: u64, end: u64, prot: u32) -> Result<(), ()> {
+    unsafe { (*VMAS.0.get()).set_range(start, end, prot) }
+}
+
+// ---------------------------------------------------------------------------
+// Lock-Free Physical Frame Allocator & Page Table Helpers
+// ---------------------------------------------------------------------------
+
+pub(crate) fn alloc_frame_zeroed() -> Option<u64> {
     let mut head = FREE_FRAME_HEAD.load(Ordering::Acquire);
     while head != 0 {
         let next = unsafe { core::ptr::read_volatile(head as *const u64) };
@@ -67,6 +240,18 @@ unsafe fn free_frame(gpa: u64) {
 }
 
 #[inline]
+fn prot_to_pte_flags(prot_flags: u32) -> u64 {
+    let mut flags = PTE_P;
+    if (prot_flags & WASMTIME_PROT_WRITE) != 0 {
+        flags |= PTE_RW;
+    }
+    if (prot_flags & WASMTIME_PROT_EXEC) == 0 {
+        flags |= PTE_NX;
+    }
+    flags
+}
+
+#[inline]
 unsafe fn ensure_next_table(parent_gpa: u64, idx: usize) -> Option<u64> {
     let entry_ptr = (parent_gpa as *mut u64).wrapping_add(idx);
     let cur = unsafe { core::ptr::read_volatile(entry_ptr) };
@@ -80,52 +265,99 @@ unsafe fn ensure_next_table(parent_gpa: u64, idx: usize) -> Option<u64> {
     Some(table_gpa)
 }
 
-fn commit_or_protect_range(vaddr_start: u64, size: usize, prot_flags: u32) -> Result<(), ()> {
-    if size == 0 {
-        return Ok(());
+/// Demand-commit a single 4 KiB page from `#PF` if `cr2` falls in an accessible
+/// lazy VMA and the faulting access matches its recorded protections.
+pub fn try_demand_commit(cr2: u64, error_code: u64) -> bool {
+    // Only non-present faults can be demand-committed; protection violations are real traps.
+    if (error_code & PF_ERR_PRESENT) != 0 {
+        return false;
     }
-    let len = (size as u64 + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
-    let end = vaddr_start.checked_add(len).ok_or(())?;
+    if !(VIRT_ARENA_BASE..VIRT_ARENA_END).contains(&cr2) {
+        return false;
+    }
+    let prot = vma_lookup(cr2);
+    if prot == 0 {
+        return false;
+    }
+    if (error_code & PF_ERR_WRITE) != 0 && (prot & WASMTIME_PROT_WRITE) == 0 {
+        return false;
+    }
+    if (error_code & PF_ERR_INSTR) != 0 && (prot & WASMTIME_PROT_EXEC) == 0 {
+        return false;
+    }
 
-    if prot_flags == 0 {
-        // Guard / inaccessible transition: unmap any committed PTEs in range.
-        unmap_range(vaddr_start, len);
-        return Ok(());
-    }
+    let vaddr = cr2 & !(PAGE_SIZE - 1);
+    let pml4_idx = ((vaddr >> 39) & 0x1ff) as usize;
+    let pdpt_idx = ((vaddr >> 30) & 0x1ff) as usize;
+    let pd_idx = ((vaddr >> 21) & 0x1ff) as usize;
+    let pt_idx = ((vaddr >> 12) & 0x1ff) as usize;
+    let flags = prot_to_pte_flags(prot);
 
-    let mut flags = PTE_P;
-    if (prot_flags & WASMTIME_PROT_WRITE) != 0 {
-        flags |= PTE_RW;
+    unsafe {
+        let Some(pdpt) = ensure_next_table(PML4_GPA, pml4_idx) else {
+            return false;
+        };
+        let Some(pd) = ensure_next_table(pdpt, pdpt_idx) else {
+            return false;
+        };
+        let Some(pt) = ensure_next_table(pd, pd_idx) else {
+            return false;
+        };
+        let pte_ptr = (pt as *mut u64).add(pt_idx);
+        let cur = core::ptr::read_volatile(pte_ptr);
+        if (cur & PTE_P) == 0 {
+            let Some(frame) = alloc_frame_zeroed() else {
+                return false;
+            };
+            core::ptr::write_volatile(pte_ptr, frame | flags);
+            DEMAND_COMMITS.fetch_add(1, Ordering::Relaxed);
+        } else {
+            core::ptr::write_volatile(pte_ptr, (cur & ADDR_MASK) | flags);
+            asm!("invlpg [{}]", in(reg) vaddr, options(nostack, preserves_flags));
+        }
     }
-    if (prot_flags & WASMTIME_PROT_EXEC) == 0 {
-        flags |= PTE_NX;
-    }
+    true
+}
 
+/// Update hardware PTE flags ONLY for pages already present in `[vaddr_start, end)`.
+/// Non-present pages remain lazy and will be committed on first touch with the new VMA prot.
+fn update_present_ptes(vaddr_start: u64, len: u64, prot_flags: u32) {
+    let end = vaddr_start.saturating_add(len);
+    let flags = prot_to_pte_flags(prot_flags);
     let mut vaddr = vaddr_start & !(PAGE_SIZE - 1);
     while vaddr < end {
         let pml4_idx = ((vaddr >> 39) & 0x1ff) as usize;
+        let pml4e = unsafe { core::ptr::read_volatile((PML4_GPA as *const u64).add(pml4_idx)) };
+        if (pml4e & PTE_P) == 0 {
+            vaddr = ((vaddr >> 39) + 1) << 39;
+            continue;
+        }
+        let pdpt = pml4e & ADDR_MASK;
         let pdpt_idx = ((vaddr >> 30) & 0x1ff) as usize;
+        let pdpte = unsafe { core::ptr::read_volatile((pdpt as *const u64).add(pdpt_idx)) };
+        if (pdpte & PTE_P) == 0 {
+            vaddr = ((vaddr >> 30) + 1) << 30;
+            continue;
+        }
+        let pd = pdpte & ADDR_MASK;
         let pd_idx = ((vaddr >> 21) & 0x1ff) as usize;
+        let pde = unsafe { core::ptr::read_volatile((pd as *const u64).add(pd_idx)) };
+        if (pde & PTE_P) == 0 {
+            vaddr = ((vaddr >> 21) + 1) << 21;
+            continue;
+        }
+        let pt = pde & ADDR_MASK;
         let pt_idx = ((vaddr >> 12) & 0x1ff) as usize;
-
         unsafe {
-            let pdpt = ensure_next_table(PML4_GPA, pml4_idx).ok_or(())?;
-            let pd = ensure_next_table(pdpt, pdpt_idx).ok_or(())?;
-            let pt = ensure_next_table(pd, pd_idx).ok_or(())?;
             let pte_ptr = (pt as *mut u64).add(pt_idx);
             let cur = core::ptr::read_volatile(pte_ptr);
-            if (cur & PTE_P) == 0 {
-                let frame = alloc_frame_zeroed().ok_or(())?;
-                core::ptr::write_volatile(pte_ptr, frame | flags);
-            } else {
-                let frame = cur & ADDR_MASK;
-                core::ptr::write_volatile(pte_ptr, frame | flags);
+            if (cur & PTE_P) != 0 {
+                core::ptr::write_volatile(pte_ptr, (cur & ADDR_MASK) | flags);
                 asm!("invlpg [{}]", in(reg) vaddr, options(nostack, preserves_flags));
             }
         }
         vaddr += PAGE_SIZE;
     }
-    Ok(())
 }
 
 fn unmap_range(vaddr_start: u64, len: u64) {
@@ -167,6 +399,10 @@ fn unmap_range(vaddr_start: u64, len: u64) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Wasmtime `custom-virtual-memory` C ABI
+// ---------------------------------------------------------------------------
+
 #[repr(C)]
 pub struct WasmtimeMemoryImage {
     _unused: [u8; 0],
@@ -183,12 +419,18 @@ pub unsafe extern "C" fn wasmtime_mmap_new(
     prot_flags: u32,
     ret: &mut *mut u8,
 ) -> i32 {
-    let span = ((size.max(PAGE_SIZE as usize) as u64) + VIRT_ALIGN - 1) & !(VIRT_ALIGN - 1);
+    let aligned_size = ((size.max(PAGE_SIZE as usize) as u64) + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+    let span = (aligned_size + VIRT_ALIGN - 1) & !(VIRT_ALIGN - 1);
     let vaddr = VIRT_NEXT.fetch_add(span, Ordering::Relaxed);
-    if (prot_flags & (WASMTIME_PROT_READ | WASMTIME_PROT_WRITE | WASMTIME_PROT_EXEC)) != 0 {
-        if commit_or_protect_range(vaddr, size, prot_flags).is_err() {
-            return -1;
-        }
+    let Some(end) = vaddr.checked_add(span) else {
+        return -1;
+    };
+    if end > VIRT_ARENA_END {
+        return -1;
+    }
+    let prot = prot_flags & WASMTIME_PROT_MASK;
+    if prot != 0 && vma_set_range(vaddr, vaddr + aligned_size, prot).is_err() {
+        return -1;
     }
     *ret = vaddr as *mut u8;
     0
@@ -203,9 +445,17 @@ pub unsafe extern "C" fn wasmtime_mmap_remap(
     if addr.is_null() {
         return -1;
     }
+    if size == 0 {
+        return 0;
+    }
+    let start = (addr as u64) & !(PAGE_SIZE - 1);
     let len = (size as u64 + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
-    unmap_range(addr as u64, len);
-    if prot_flags != 0 && commit_or_protect_range(addr as u64, size, prot_flags).is_err() {
+    let Some(end) = start.checked_add(len) else {
+        return -1;
+    };
+    unmap_range(start, len);
+    let prot = prot_flags & WASMTIME_PROT_MASK;
+    if vma_set_range(start, end, prot).is_err() {
         return -1;
     }
     0
@@ -214,8 +464,11 @@ pub unsafe extern "C" fn wasmtime_mmap_remap(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wasmtime_munmap(ptr: *mut u8, size: usize) -> i32 {
     if !ptr.is_null() && size > 0 {
+        let start = (ptr as u64) & !(PAGE_SIZE - 1);
         let len = (size as u64 + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
-        unmap_range(ptr as u64, len);
+        let end = start.saturating_add(len);
+        let _ = vma_set_range(start, end, 0);
+        unmap_range(start, len);
     }
     0
 }
@@ -229,12 +482,26 @@ pub unsafe extern "C" fn wasmtime_mprotect(
     if ptr.is_null() {
         return -1;
     }
+    if size == 0 {
+        return 0;
+    }
     let vaddr = ptr as u64;
     if vaddr >= VIRT_ARENA_BASE {
-        match commit_or_protect_range(vaddr, size, prot_flags) {
-            Ok(()) => 0,
-            Err(()) => -1,
+        let start = vaddr & !(PAGE_SIZE - 1);
+        let len = (size as u64 + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+        let Some(end) = start.checked_add(len) else {
+            return -1;
+        };
+        let prot = prot_flags & WASMTIME_PROT_MASK;
+        if vma_set_range(start, end, prot).is_err() {
+            return -1;
         }
+        if prot == 0 {
+            unmap_range(start, len);
+        } else {
+            update_present_ptes(start, len, prot);
+        }
+        0
     } else if (prot_flags & WASMTIME_PROT_EXEC) != 0 {
         match crate::set_slot1_executable(ptr as *const u8, size, true) {
             Ok(()) => 0,
@@ -267,11 +534,13 @@ pub unsafe extern "C" fn wasmtime_memory_image_map_at(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wasmtime_memory_image_free(_image: *mut WasmtimeMemoryImage) {}
 
-#[cfg(feature = "vm-traps")]
+// ---------------------------------------------------------------------------
+// Wasmtime `custom-native-signals` C ABI (`wasmtime_init_traps`)
+// ---------------------------------------------------------------------------
+
 pub type WasmtimeTrapHandler =
     extern "C" fn(ip: usize, fp: usize, has_faulting_addr: bool, faulting_addr: usize);
 
-#[cfg(feature = "vm-traps")]
 static TRAP_HANDLER: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(feature = "vm-traps")]
@@ -279,4 +548,14 @@ static TRAP_HANDLER: AtomicUsize = AtomicUsize::new(0);
 pub unsafe extern "C" fn wasmtime_init_traps(handler: WasmtimeTrapHandler) -> i32 {
     TRAP_HANDLER.store(handler as usize, Ordering::Release);
     0
+}
+
+/// Forward a Ring-0 CPU exception (`#PF`, `#DE`, `#UD`) to Wasmtime's registered
+/// trap handler. Never returns if the fault originated from a Wasm trap PC.
+pub fn dispatch_wasm_trap(ip: usize, fp: usize, has_faulting_addr: bool, faulting_addr: usize) {
+    let raw = TRAP_HANDLER.load(Ordering::Acquire);
+    if raw != 0 {
+        let handler: WasmtimeTrapHandler = unsafe { core::mem::transmute(raw) };
+        handler(ip, fp, has_faulting_addr, faulting_addr);
+    }
 }

@@ -80,6 +80,9 @@ pub const CALL_UNIT_TO_F64: u32 = 1;
 pub const CALL_F64_PAIR_TO_F64: u32 = 2;
 /// Call `() -> i32` export and store sign-extended bits in [`OutputPage::result_bits`].
 pub const CALL_UNIT_TO_I32: u32 = 3;
+/// Call Offscript's `"wasi:cli/run@0.2.1#run"` (`() -> i32`) export (plus optional
+/// `"offscript.setup"` / named follow-up export).
+pub const CALL_OFFSCRIPT_RUN: u32 = 4;
 
 pub const STATUS_RUNNING: u32 = 0;
 pub const STATUS_OK: u32 = 1;
@@ -108,7 +111,13 @@ pub struct ControlPage {
     /// Loop count inside the guest before exiting (for zero-exit throughput & GC stress checks).
     pub repeat_calls: u32,
     pub flags: u32,
-    pub _reserved: [u8; 4096 - 216],
+    /// Optional shared `runtime.cwasm` in Slot 0 for `--link runtime` split mode.
+    pub runtime_cwasm_gpa: u64,
+    pub runtime_cwasm_len: u64,
+    /// Optional shared precompiled lazy engines in Slot 0 (`[0]=regex, [1]=normalizer, [2]=temporal`).
+    pub engine_cwasm_gpa: [u64; 3],
+    pub engine_cwasm_len: [u64; 3],
+    pub _reserved: [u8; 4096 - 280],
 }
 
 const _: () = assert!(core::mem::size_of::<ControlPage>() == 4096);
@@ -131,7 +140,10 @@ pub struct OutputPage {
     pub instantiate_cycles: u64,
     /// Guest `RDTSC` delta measured around the exported Wasm call(s).
     pub call_cycles: u64,
-    pub reserved0: u64,
+    /// Number of Ring-0 hardware exceptions forwarded to Wasmtime's trap handler.
+    pub trap_count: u32,
+    /// Number of 4 KiB pages lazily demand-committed via `#PF`.
+    pub demand_commits: u32,
     pub console: [u8; CONSOLE_BUF_CAP],
 }
 

@@ -3,10 +3,12 @@
 
 extern crate alloc;
 
+mod idt;
 mod mem;
 mod vm_traps;
 
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
@@ -16,8 +18,10 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use dlmalloc::Dlmalloc;
 use offscript_unikernel_abi::*;
+use offscript_unikernel_host::{PlatformCallbacks, PrecompiledEngineImage, UnikernelHostState};
 use wasmtime::{
-    Caller, Collector, Config, CustomCodeMemory, Engine, Linker, Module, Result, Store, bail,
+    Caller, Collector, Config, CustomCodeMemory, Engine, Instance, Linker, Module, Result, Store,
+    bail, ensure, format_err,
 };
 
 // ---------------------------------------------------------------------------
@@ -44,7 +48,7 @@ global_asm!(
 // ---------------------------------------------------------------------------
 
 #[inline(always)]
-fn hypercall(opcode: u16, arg: u32) {
+pub(crate) fn hypercall(opcode: u16, arg: u32) {
     unsafe {
         asm!(
             "out dx, eax",
@@ -76,7 +80,7 @@ fn control_page() -> &'static ControlPage {
 }
 
 #[inline(always)]
-fn output_page_mut() -> &'static mut OutputPage {
+pub(crate) fn output_page_mut() -> &'static mut OutputPage {
     unsafe { &mut *(OUTPUT_PAGE_GPA as *mut OutputPage) }
 }
 
@@ -149,9 +153,9 @@ struct Slot3Backend;
 
 unsafe impl dlmalloc::Allocator for Slot3Backend {
     fn alloc(&self, size: usize) -> (*mut u8, usize, u32) {
-        // Grow in 64 KiB minimum chunks to bound dlmalloc segment metadata while
-        // keeping committed guest pages tight for sub-MiB microVMs.
-        let chunk = size.max(64 * 1024).next_multiple_of(PAGE_SIZE as usize);
+        // Grow in 16 KiB minimum chunks to keep dlmalloc segment metadata tight
+        // while avoiding 48+ KiB tail over-allocation on sub-512 KiB microVMs.
+        let chunk = size.max(16 * 1024).next_multiple_of(PAGE_SIZE as usize);
         match alloc_pages_zeroed(chunk) {
             Some(ptr) => (ptr, chunk, 0),
             None => (ptr::null_mut(), 0, 0),
@@ -238,23 +242,61 @@ unsafe impl GlobalAlloc for GlobalDlmalloc {
 
 const PTE_P: u64 = 1 << 0;
 const PTE_RW: u64 = 1 << 1;
+const PTE_PS: u64 = 1 << 7;
 const PTE_NX: u64 = 1 << 63;
+const ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
+
+/// Ensure `PD0[pd_idx]` points to a 4 KiB page table, splitting a 2 MiB hugepage
+/// on demand if Slot 1 `.cwasm` extends past the 16 MiB pre-allocated PT pool.
+unsafe fn ensure_slot1_pt(pd_idx: usize) -> Result<*mut u64> {
+    let pde_ptr = unsafe { (PD0_GPA as *mut u64).add(pd_idx) };
+    let pde = unsafe { core::ptr::read_volatile(pde_ptr) };
+    if (pde & PTE_P) == 0 {
+        bail!("Slot 1 PDE[{pd_idx}] not present");
+    }
+    if (pde & PTE_PS) == 0 {
+        return Ok((pde & ADDR_MASK) as *mut u64);
+    }
+    let pt_gpa = vm_traps::alloc_frame_zeroed()
+        .ok_or_else(|| format_err!("OOM splitting 2 MiB Slot 1 PDE[{pd_idx}]"))?;
+    let base_2m = pde & !((HUGE_PAGE_SIZE - 1) | PTE_NX);
+    let flags = pde & (PTE_P | PTE_RW | PTE_NX);
+    let pt = pt_gpa as *mut u64;
+    for i in 0..512usize {
+        unsafe {
+            core::ptr::write_volatile(pt.add(i), (base_2m + (i as u64) * PAGE_SIZE) | flags);
+        }
+    }
+    unsafe {
+        core::ptr::write_volatile(pde_ptr, pt_gpa | PTE_P);
+        // Flush stale 2 MiB TLB entry before mutating 4 KiB PTEs.
+        asm!("invlpg [{}]", in(reg) base_2m, options(nostack, preserves_flags));
+    }
+    Ok(pt)
+}
 
 pub(crate) fn set_slot1_executable(ptr: *const u8, len: usize, executable: bool) -> Result<()> {
     let start = ptr as u64;
     let end = start
         .checked_add(len as u64)
-        .ok_or_else(|| wasmtime::format_err!("code range overflow"))?;
-    let slot1_mapped_end = SLOT1_GPA + PT_SLOT1_COUNT * HUGE_PAGE_SIZE;
-    if start < SLOT1_GPA || end > slot1_mapped_end || (start & (PAGE_SIZE - 1)) != 0 {
-        bail!("code range {start:#x}..{end:#x} outside 4K-mapped Slot 1 window");
+        .ok_or_else(|| format_err!("code range overflow"))?;
+    // Slot 0 (unikernel + shared `runtime.cwasm` + lazy engines) is mapped
+    // `KVM_MEM_READONLY` and 2 MiB `RX` (`PTE_P | PTE_PS`, no `PTE_RW`): W^X
+    // holds strictly without splitting 2 MiB hugepages.
+    if start >= SLOT0_GPA && end <= SLOT0_GPA + SLOT0_MAX_LEN {
+        return Ok(());
     }
-    let pt_base = PT_SLOT1_POOL_GPA as *mut u64;
+    let slot1_end = SLOT1_GPA + SLOT1_MAX_LEN;
+    if start < SLOT1_GPA || end > slot1_end || (start & (PAGE_SIZE - 1)) != 0 {
+        bail!("code range {start:#x}..{end:#x} outside Slot 0/1 window");
+    }
     let mut addr = start;
     while addr < end {
-        let pte_idx = ((addr - SLOT1_GPA) >> 12) as usize;
+        let pd_idx = (addr >> 21) as usize;
+        let pt_idx = ((addr >> 12) & 0x1ff) as usize;
         unsafe {
-            let pte = pt_base.add(pte_idx);
+            let pt = ensure_slot1_pt(pd_idx)?;
+            let pte = pt.add(pt_idx);
             let cur = core::ptr::read_volatile(pte);
             let updated = if executable {
                 (cur | PTE_P) & !(PTE_RW | PTE_NX)
@@ -289,7 +331,7 @@ impl CustomCodeMemory for Ring0CodeMemory {
 // Batched Console Buffer + Zero-`VMEXIT` Clock & PRNG
 // ---------------------------------------------------------------------------
 
-struct ConsoleWriter;
+pub(crate) struct ConsoleWriter;
 
 impl ConsoleWriter {
     fn push_bytes(bytes: &[u8]) {
@@ -315,56 +357,6 @@ impl core::fmt::Write for ConsoleWriter {
     }
 }
 
-struct GuestHostState {
-    boot_tsc: u64,
-    tsc_khz: u64,
-    wall_clock_ns: u64,
-    rng: [u64; 4],
-}
-
-impl GuestHostState {
-    fn from_control(ctrl: &ControlPage) -> Self {
-        let mut rng = ctrl.rng_seed;
-        if rng == [0; 4] {
-            rng = [
-                0x9e37_79b9_7f4a_7c15,
-                0xd1b5_4a32_d192_ed03,
-                0x94d0_49bb_1331_11eb,
-                0xbf58_476d_1ce4_e5b9,
-            ];
-        }
-        Self {
-            boot_tsc: rdtsc(),
-            tsc_khz: ctrl.tsc_khz.max(1_000_000),
-            wall_clock_ns: ctrl.wall_clock_ns,
-            rng,
-        }
-    }
-
-    #[inline(always)]
-    fn now_ms(&self) -> f64 {
-        let delta_cycles = rdtsc().saturating_sub(self.boot_tsc);
-        // cycles / (tsc_khz) == milliseconds
-        let elapsed_ms = (delta_cycles as f64) / (self.tsc_khz as f64);
-        (self.wall_clock_ns as f64) / 1_000_000.0 + elapsed_ms
-    }
-
-    #[inline(always)]
-    fn next_random_f64(&mut self) -> f64 {
-        // xoshiro256** — 0 VMEXITs, seeded per-instance via Slot 2 ControlPage.
-        let s = &mut self.rng;
-        let result = (s[1].wrapping_mul(5)).rotate_left(7).wrapping_mul(9);
-        let t = s[1] << 17;
-        s[2] ^= s[0];
-        s[3] ^= s[1];
-        s[1] ^= s[2];
-        s[0] ^= s[3];
-        s[2] ^= t;
-        s[3] = s[3].rotate_left(45);
-        ((result >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Wasmtime Engine Configuration & Execution
 // ---------------------------------------------------------------------------
@@ -382,13 +374,24 @@ fn build_engine(ctrl: &ControlPage) -> Result<Engine> {
         .wasm_exceptions(true)
         .collector(Collector::Generational)
         .gc_heap_initial_size(initial_gc)
-        .gc_heap_reservation(64 << 20)
-        .gc_heap_guard_size(0)
-        .gc_heap_reservation_for_growth(1 << 20)
+        .offscript_host_entries_for_exports_only(true)
         .with_custom_code_memory(Some(Arc::new(Ring0CodeMemory)));
 
-    if !cfg!(feature = "vm-traps") {
+    if cfg!(feature = "vm-traps") {
         config
+            .memory_init_cow(false)
+            .memory_reservation(4 << 30)
+            .memory_guard_size(2 << 30)
+            .memory_reservation_for_growth(2 << 20)
+            .gc_heap_reservation(4 << 30)
+            .gc_heap_guard_size(2 << 30)
+            .gc_heap_reservation_for_growth(2 << 20)
+            .signals_based_traps(true);
+    } else {
+        config
+            .gc_heap_reservation(64 << 20)
+            .gc_heap_guard_size(0)
+            .gc_heap_reservation_for_growth(1 << 20)
             .memory_init_cow(false)
             .memory_reservation(0)
             .memory_guard_size(0)
@@ -425,62 +428,51 @@ fn build_engine(ctrl: &ControlPage) -> Result<Engine> {
     Engine::new(&config)
 }
 
-fn link_minimal_host(linker: &mut Linker<GuestHostState>) -> Result<()> {
-    linker.func_wrap("console", "print_f64", |val: f64| {
-        let _ = writeln!(ConsoleWriter, "{val}");
-    })?;
-    linker.func_wrap("console", "print_i32", |val: i32| {
-        let _ = writeln!(ConsoleWriter, "{val}");
-    })?;
-    linker.func_wrap(
-        "console",
-        "fd_write",
-        |mut caller: Caller<'_, GuestHostState>,
-         _fd: i32,
-         iovs: i32,
-         iovs_len: i32,
-         nwritten_ptr: i32|
-         -> i32 {
-            let Some(mem) = caller
-                .get_export("memory")
-                .and_then(wasmtime::Extern::into_memory)
-            else {
-                return 8;
-            };
-            let data = mem.data(&caller);
-            let mut total = 0usize;
-            for i in 0..(iovs_len.max(0) as usize) {
-                let base = (iovs as usize).saturating_add(i * 8);
-                let Some(entry) = data.get(base..base + 8) else {
-                    return 21;
+fn link_host(linker: &mut Linker<UnikernelHostState>, modules: &[&Module]) -> Result<()> {
+    offscript_unikernel_host::link_for_modules(linker, modules)?;
+    let wants_catch_trap = modules
+        .iter()
+        .any(|m| m.imports().any(|i| i.module() == "unikernel" && i.name() == "catch_trap"));
+    if wants_catch_trap {
+        // Re-entrant trap recovery test hook: invokes exported `() -> ()` function named
+        // by index (`0`="trap_oob", `1`="trap_div0", `2`="trap_unreachable", `3`="trap_stack",
+        // `4`="trap_div_overflow") and returns the caught `wasmtime::Trap` code (or -1 if no trap).
+        linker.func_wrap(
+            "unikernel",
+            "catch_trap",
+            |mut caller: Caller<'_, UnikernelHostState>, which: i32| -> i32 {
+                let name = match which {
+                    0 => "trap_oob",
+                    1 => "trap_div0",
+                    2 => "trap_unreachable",
+                    3 => "trap_stack",
+                    4 => "trap_div_overflow",
+                    _ => return -2,
                 };
-                let ptr = u32::from_le_bytes(entry[0..4].try_into().unwrap()) as usize;
-                let len = u32::from_le_bytes(entry[4..8].try_into().unwrap()) as usize;
-                let Some(slice) = data.get(ptr..ptr.saturating_add(len)) else {
-                    return 21;
+                let Some(func) = caller
+                    .get_export(name)
+                    .and_then(wasmtime::Extern::into_func)
+                else {
+                    return -3;
                 };
-                ConsoleWriter::push_bytes(slice);
-                total += len;
-            }
-            if let Some(dst) = mem
-                .data_mut(&mut caller)
-                .get_mut(nwritten_ptr as usize..(nwritten_ptr as usize).saturating_add(4))
-            {
-                dst.copy_from_slice(&(total as u32).to_le_bytes());
-            }
-            0
-        },
-    )?;
-    linker.func_wrap(
-        "offscript:js",
-        "now",
-        |caller: Caller<'_, GuestHostState>| -> f64 { caller.data().now_ms() },
-    )?;
-    linker.func_wrap(
-        "offscript:js",
-        "random",
-        |mut caller: Caller<'_, GuestHostState>| -> f64 { caller.data_mut().next_random_f64() },
-    )?;
+                let Ok(typed) = func.typed::<(), ()>(&caller) else {
+                    return -4;
+                };
+                match typed.call(&mut caller, ()) {
+                    Ok(()) => -1,
+                    Err(err) => match err.downcast_ref::<wasmtime::Trap>() {
+                        Some(wasmtime::Trap::MemoryOutOfBounds) => 1,
+                        Some(wasmtime::Trap::IntegerDivisionByZero) => 2,
+                        Some(wasmtime::Trap::UnreachableCodeReached) => 3,
+                        Some(wasmtime::Trap::StackOverflow) => 4,
+                        Some(wasmtime::Trap::IntegerOverflow) => 5,
+                        Some(_) => 99,
+                        None => 98,
+                    },
+                }
+            },
+        )?;
+    }
     Ok(())
 }
 
@@ -489,15 +481,56 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
     let engine = build_engine(ctrl)?;
     let cwasm =
         unsafe { core::slice::from_raw_parts(ctrl.cwasm_gpa as *const u8, ctrl.cwasm_len as usize) };
-    let cwasm_ptr = NonNull::from(cwasm);
-    let module = unsafe { Module::deserialize_raw(&engine, cwasm_ptr)? };
+    let module = unsafe { Module::deserialize_raw(&engine, NonNull::from(cwasm))? };
+    let runtime_module = if ctrl.runtime_cwasm_gpa != 0 && ctrl.runtime_cwasm_len != 0 {
+        let rt_slice = unsafe {
+            core::slice::from_raw_parts(
+                ctrl.runtime_cwasm_gpa as *const u8,
+                ctrl.runtime_cwasm_len as usize,
+            )
+        };
+        Some(unsafe { Module::deserialize_raw(&engine, NonNull::from(rt_slice))? })
+    } else {
+        None
+    };
     let t1 = rdtsc();
     output_page_mut().deserialize_cycles = t1.saturating_sub(t0);
 
     let mut linker = Linker::new(&engine);
-    link_minimal_host(&mut linker)?;
-    let mut store = Store::new(&engine, GuestHostState::from_control(ctrl));
-    let instance = linker.instantiate(&mut store, &module)?;
+    if let Some(rt_mod) = &runtime_module {
+        link_host(&mut linker, &[rt_mod, &module])?;
+    } else {
+        link_host(&mut linker, &[&module])?;
+    }
+
+    let mut host_state = UnikernelHostState::from_control(
+        ctrl,
+        PlatformCallbacks {
+            write_console: ConsoleWriter::push_bytes,
+            read_tsc: rdtsc,
+        },
+    );
+    for i in 0..3 {
+        host_state.engine_images[i] = PrecompiledEngineImage {
+            gpa: ctrl.engine_cwasm_gpa[i],
+            len: ctrl.engine_cwasm_len[i],
+        };
+    }
+
+    let mut store = Store::new(&engine, host_state);
+    let instance = if let Some(rt_mod) = &runtime_module {
+        let rt_inst = linker.instantiate(&mut store, rt_mod)?;
+        let mut imports = Vec::new();
+        for import in module.imports() {
+            let ext = rt_inst
+                .get_export(&mut store, import.name())
+                .ok_or_else(|| format_err!("runtime lacks {}", import.name()))?;
+            imports.push(ext);
+        }
+        Instance::new(&mut store, &module, &imports)?
+    } else {
+        linker.instantiate(&mut store, &module)?
+    };
     let t2 = rdtsc();
     output_page_mut().instantiate_cycles = t2.saturating_sub(t1);
 
@@ -508,7 +541,7 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
 
     let name_len = (ctrl.export_name_len as usize).min(ctrl.export_name.len());
     let export_name = core::str::from_utf8(&ctrl.export_name[..name_len])
-        .map_err(|_| wasmtime::format_err!("invalid UTF-8 export name"))?;
+        .map_err(|_| format_err!("invalid UTF-8 export name"))?;
     let repeats = ctrl.repeat_calls.max(1);
 
     let t3 = rdtsc();
@@ -545,6 +578,26 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
             }
             output_page_mut().result_bits = last as i64 as u64;
         }
+        CALL_OFFSCRIPT_RUN => {
+            let run = instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")?;
+            let code = run.call(&mut store, ())?;
+            ensure!(code == 0, "guest returned exit code {code}");
+            if let Some(setup) = instance.get_func(&mut store, "offscript.setup") {
+                let setup = setup.typed::<(), ()>(&store)?;
+                setup.call(&mut store, ())?;
+            }
+            if !export_name.is_empty() && export_name != "wasi:cli/run@0.2.1#run" {
+                let func = instance.get_typed_func::<f64, f64>(&mut store, export_name)?;
+                let mut last = 0.0f64;
+                let arg = ctrl.args_f64[0];
+                for _ in 0..repeats {
+                    last = func.call(&mut store, arg)?;
+                }
+                output_page_mut().result_bits = last.to_bits();
+            } else {
+                output_page_mut().result_bits = code as i64 as u64;
+            }
+        }
         other => bail!("unsupported call_kind {other}"),
     }
     let t4 = rdtsc();
@@ -557,10 +610,14 @@ unsafe extern "C" {
 }
 
 extern "C" fn unikernel_entry() -> ! {
+    idt::init();
+
     let out = output_page_mut();
     out.magic = OUTPUT_MAGIC;
     out.status = STATUS_RUNNING;
     out.console_len = 0;
+    out.trap_count = 0;
+    out.demand_commits = 0;
 
     let ctrl = control_page();
     if ctrl.magic != CONTROL_MAGIC {
@@ -579,10 +636,14 @@ extern "C" fn unikernel_entry() -> ! {
 
     match run_guest(ctrl) {
         Ok(()) => {
+            out.trap_count = idt::wasm_trap_count() as u32;
+            out.demand_commits = vm_traps::demand_commit_count() as u32;
             out.status = STATUS_OK;
             hypercall(HC_DONE, 0);
         }
         Err(err) => {
+            out.trap_count = idt::wasm_trap_count() as u32;
+            out.demand_commits = vm_traps::demand_commit_count() as u32;
             let _ = writeln!(ConsoleWriter, "guest error: {err:?}");
             out.status = STATUS_ERR;
             hypercall(HC_DONE, 1);

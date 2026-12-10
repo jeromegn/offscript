@@ -144,23 +144,40 @@ impl Drop for HostMapping {
 }
 
 /// Parsed Ring-0 `offscript-unikernel` ELF image, split cleanly into:
-/// - immutable Slot 0 image (`0x0020_0000`, shared across all VMs on the host!), and
+/// - immutable Slot 0 image (`0x0020_0000`, shared across all VMs on the host!,
+///   optionally containing 2 MiB-aligned `runtime.cwasm` and lazy engine `.cwasm`s), and
 /// - per-VM initial `.data` template (`0x4020_0000`) + `__unikernel_bss_end`.
 pub struct UnikernelImage {
     pub entry_rip: u64,
     pub slot0: HostMapping,
     pub rw_init: Vec<u8>,
     pub rw_end_gpa: u64,
+    /// Optional shared `runtime.cwasm` slice packed inside Slot 0 (`(gpa, len)`).
+    pub runtime_cwasm: Option<(u64, u64)>,
+    /// Optional shared lazy engine `.cwasm` slices in Slot 0 (`[regex, normalizer, temporal]`).
+    pub engine_cwasm: [(u64, u64); 3],
 }
 
 impl UnikernelImage {
     pub fn load_elf(elf_bytes: &[u8]) -> Result<Self> {
+        Self::load_elf_with_slot0_blobs(elf_bytes, None, [None, None, None])
+    }
+
+    /// Load the unikernel ELF and optionally pack immutable `runtime.cwasm` and
+    /// lazy engine `.cwasm` blobs (`[regex, normalizer, temporal]`) into the
+    /// same read-only 2 MiB-hugepage Slot 0 mapping shared across all microVMs.
+    pub fn load_elf_with_slot0_blobs(
+        elf_bytes: &[u8],
+        runtime_cwasm_bytes: Option<&[u8]>,
+        engine_cwasm_bytes: [Option<&[u8]>; 3],
+    ) -> Result<Self> {
         let elf = ElfFile64::<Endianness>::parse(elf_bytes)
             .context("parsing offscript-unikernel ELF64")?;
         let endian = elf.endian();
         let entry_rip = elf.elf_header().e_entry(endian);
 
         let mut slot0_end = SLOT0_GPA;
+        let mut rw_filesz_end = KERNEL_RW_GPA;
         let mut rw_end = KERNEL_RW_GPA;
         for phdr in elf.elf_program_headers() {
             if phdr.p_type(endian) != PT_LOAD {
@@ -168,6 +185,7 @@ impl UnikernelImage {
             }
             let vaddr = phdr.p_vaddr(endian);
             let memsz = phdr.p_memsz(endian);
+            let filesz = phdr.p_filesz(endian);
             if memsz == 0 {
                 continue;
             }
@@ -183,15 +201,44 @@ impl UnikernelImage {
                     vaddr >= KERNEL_RW_GPA,
                     "RW PT_LOAD {vaddr:#x} below KERNEL_RW_GPA"
                 );
+                rw_filesz_end = rw_filesz_end.max(vaddr + filesz);
                 rw_end = rw_end.max(vaddr + memsz);
             }
         }
 
-        let slot0_len = ((slot0_end - SLOT0_GPA + HUGE_PAGE_SIZE - 1) & !(HUGE_PAGE_SIZE - 1))
+        // Pack optional shared `.cwasm` blobs on 4 KiB boundaries after the
+        // unikernel's 2 MiB-aligned end so `Module::deserialize_raw` gets page-aligned slices.
+        let mut cursor = ((slot0_end - SLOT0_GPA + HUGE_PAGE_SIZE - 1) & !(HUGE_PAGE_SIZE - 1))
+            .max(HUGE_PAGE_SIZE);
+        let mut place = |blob: Option<&[u8]>| -> Option<(usize, u64, u64)> {
+            let bytes = blob?;
+            if bytes.is_empty() {
+                return None;
+            }
+            let off = cursor as usize;
+            let gpa = SLOT0_GPA + cursor;
+            let len = bytes.len() as u64;
+            cursor = (cursor + len + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+            Some((off, gpa, len))
+        };
+
+        let rt_loc = place(runtime_cwasm_bytes);
+        let eng_locs = [
+            place(engine_cwasm_bytes[0]),
+            place(engine_cwasm_bytes[1]),
+            place(engine_cwasm_bytes[2]),
+        ];
+
+        let slot0_len = ((cursor + HUGE_PAGE_SIZE - 1) & !(HUGE_PAGE_SIZE - 1))
             .max(HUGE_PAGE_SIZE) as usize;
+        ensure!(
+            (slot0_len as u64) <= SLOT0_MAX_LEN,
+            "Slot 0 image ({slot0_len} B) exceeds SLOT0_MAX_LEN"
+        );
         let mut slot0 = HostMapping::anonymous(slot0_len, true)?;
+        let rw_filesz_span = (rw_filesz_end - KERNEL_RW_GPA) as usize;
         let rw_span = ((rw_end - KERNEL_RW_GPA + PAGE_SIZE - 1) & !(PAGE_SIZE - 1)) as usize;
-        let mut rw_init = vec![0u8; rw_span];
+        let mut rw_init = vec![0u8; rw_filesz_span];
 
         for phdr in elf.elf_program_headers() {
             if phdr.p_type(endian) != PT_LOAD || phdr.p_filesz(endian) == 0 {
@@ -210,11 +257,24 @@ impl UnikernelImage {
             }
         }
 
+        if let (Some((off, _, _)), Some(bytes)) = (rt_loc, runtime_cwasm_bytes) {
+            slot0.as_mut_slice()[off..off + bytes.len()].copy_from_slice(bytes);
+        }
+        let mut engine_cwasm = [(0u64, 0u64); 3];
+        for i in 0..3 {
+            if let (Some((off, gpa, len)), Some(bytes)) = (eng_locs[i], engine_cwasm_bytes[i]) {
+                slot0.as_mut_slice()[off..off + bytes.len()].copy_from_slice(bytes);
+                engine_cwasm[i] = (gpa, len);
+            }
+        }
+
         Ok(Self {
             entry_rip,
             slot0,
             rw_init,
             rw_end_gpa: KERNEL_RW_GPA + rw_span as u64,
+            runtime_cwasm: rt_loc.map(|(_, gpa, len)| (gpa, len)),
+            engine_cwasm,
         })
     }
 }
@@ -232,14 +292,15 @@ pub fn precompile_for_unikernel(wasm_or_wat: &[u8], gc_heap_initial_bytes: u64) 
         .wasm_exceptions(true)
         .collector(Collector::Generational)
         .gc_heap_initial_size(gc_heap_initial_bytes)
-        .gc_heap_reservation(64 << 20)
-        .gc_heap_guard_size(0)
-        .gc_heap_reservation_for_growth(1 << 20)
+        .offscript_host_entries_for_exports_only(true)
+        .gc_heap_reservation(4 << 30)
+        .gc_heap_guard_size(2 << 30)
+        .gc_heap_reservation_for_growth(2 << 20)
         .memory_init_cow(false)
-        .memory_reservation(0)
-        .memory_guard_size(0)
-        .memory_reservation_for_growth(64 << 10)
-        .signals_based_traps(false);
+        .memory_reservation(4 << 30)
+        .memory_guard_size(2 << 30)
+        .memory_reservation_for_growth(2 << 20)
+        .signals_based_traps(true);
 
     unsafe {
         // Hardware NPT/EPT already isolates each tenant VM; strip Cranelift's
@@ -304,6 +365,8 @@ pub struct RunReport {
     pub deserialize_cycles: u64,
     pub instantiate_cycles: u64,
     pub call_cycles: u64,
+    pub trap_count: u32,
+    pub demand_commits: u32,
     pub exits: u32,
 }
 
@@ -346,8 +409,8 @@ fn populate_boot_tables(
         write_u64(slot3, PD0_GPA, pd_idx, gpa | PTE_P | PTE_PS);
     }
 
-    // Slot 1 (0x2000_0000..): 4 KiB PTEs initially RO + NX; guest Ring0CodeMemory
-    // flips `.cwasm` `.text` pages to RX (`W^X`).
+    // Slot 1 (0x2000_0000..): first 16 MiB as 4 KiB PTEs initially RO + NX;
+    // any bytes beyond 16 MiB as 2 MiB RO + NX PDEs split on demand by Ring0CodeMemory.
     let slot1_4k = slot1_len.div_ceil(PAGE_SIZE as usize);
     let slot1_pts = slot1_4k.div_ceil(512).min(PT_SLOT1_COUNT as usize);
     for pt_i in 0..slot1_pts {
@@ -357,6 +420,11 @@ fn populate_boot_tables(
     for page_i in 0..slot1_4k.min((PT_SLOT1_COUNT as usize) * 512) {
         let gpa = SLOT1_GPA + (page_i as u64) * PAGE_SIZE;
         write_u64(slot3, PT_SLOT1_POOL_GPA, page_i, gpa | PTE_P | PTE_NX);
+    }
+    let slot1_2m_total = slot1_len.div_ceil(HUGE_PAGE_SIZE as usize);
+    for huge_i in (PT_SLOT1_COUNT as usize)..slot1_2m_total {
+        let gpa = SLOT1_GPA + (huge_i as u64) * HUGE_PAGE_SIZE;
+        write_u64(slot3, PD0_GPA, 256 + huge_i, gpa | PTE_P | PTE_PS | PTE_NX);
     }
 
     // Slot 2 (0x3000_0000..): Guest RO + NX (2 MiB PDEs if >= 2 MiB, or 2 MiB covering page).
@@ -484,10 +552,14 @@ pub fn run_cwasm_once(
     let slot1_len = cwasm_bytes
         .len()
         .max(PAGE_SIZE as usize)
-        .next_multiple_of(PAGE_SIZE as usize);
+        .next_multiple_of(if cwasm_bytes.len() > (PT_SLOT1_COUNT as usize) * (HUGE_PAGE_SIZE as usize) {
+            HUGE_PAGE_SIZE as usize
+        } else {
+            PAGE_SIZE as usize
+        });
     ensure!(
-        slot1_len <= (PT_SLOT1_COUNT as usize) * (HUGE_PAGE_SIZE as usize),
-        ".cwasm ({slot1_len} B) exceeds initial 16 MiB Slot 1 PT pool"
+        (slot1_len as u64) <= SLOT1_MAX_LEN,
+        ".cwasm ({slot1_len} B) exceeds 256 MiB Slot 1 window"
     );
     let mut slot1 = HostMapping::anonymous(slot1_len, false)?;
     slot1.as_mut_slice()[..cwasm_bytes.len()].copy_from_slice(cwasm_bytes);
@@ -546,6 +618,14 @@ pub fn run_cwasm_once(
         ctrl.export_name_len = name_bytes.len() as u32;
         ctrl.export_name[..name_bytes.len()].copy_from_slice(name_bytes);
         ctrl.repeat_calls = req.repeat_calls;
+        if let Some((rt_gpa, rt_len)) = kernel.runtime_cwasm {
+            ctrl.runtime_cwasm_gpa = rt_gpa;
+            ctrl.runtime_cwasm_len = rt_len;
+        }
+        for i in 0..3 {
+            ctrl.engine_cwasm_gpa[i] = kernel.engine_cwasm[i].0;
+            ctrl.engine_cwasm_len[i] = kernel.engine_cwasm[i].1;
+        }
     }
 
     // Register the 4 KVM memory slots (0..2 = KVM_MEM_READONLY; 3 = RW + dirty log).
@@ -653,6 +733,8 @@ pub fn run_cwasm_once(
         deserialize_cycles: out.deserialize_cycles,
         instantiate_cycles: out.instantiate_cycles,
         call_cycles: out.call_cycles,
+        trap_count: out.trap_count,
+        demand_commits: out.demand_commits,
         exits,
     })
 }
@@ -863,5 +945,395 @@ mod tests {
             dirty_kib,
             hwm_kib
         );
+        assert!(
+            dirty_kib < 600,
+            "expected < 600 KiB dirty Slot 3 RAM, got {dirty_kib} KiB"
+        );
+    }
+
+    #[test]
+    fn kvm_ring0_idt_traps_recover_oob_div0_unreachable_and_stack_overflow_with_zero_vmexits() {
+        let kvm = Kvm::new().expect("opening /dev/kvm");
+        let kernel = load_built_unikernel();
+
+        let wat = br#"
+            (module
+                (import "unikernel" "catch_trap" (func $catch_trap (param i32) (result i32)))
+                (memory (export "memory") 1)
+                (global $zero (mut i32) (i32.const 0))
+                (global $neg1 (mut i32) (i32.const -1))
+                (global $oob_addr (mut i32) (i32.const 0x20000))
+
+                ;; 0: Out-of-bounds linear memory load -> #PF in 2 GiB virtual guard
+                (func (export "trap_oob")
+                    (drop (i32.load (global.get $oob_addr)))
+                )
+
+                ;; 1: Integer divide by zero -> #DE
+                (func (export "trap_div0")
+                    (drop (i32.div_s (i32.const 42) (global.get $zero)))
+                )
+
+                ;; 2: Explicit unreachable -> #UD
+                (func (export "trap_unreachable")
+                    unreachable
+                )
+
+                ;; 3: Stack overflow -> Wasmtime stack limit #UD
+                (func $recurse (export "trap_stack")
+                    (call $recurse)
+                    (drop (i32.const 1))
+                )
+
+                ;; 4: Signed division overflow (INT32_MIN / -1) -> #DE / #UD
+                (func (export "trap_div_overflow")
+                    (drop (i32.div_s (i32.const -2147483648) (global.get $neg1)))
+                )
+
+                (func (export "run_all_traps") (result i32)
+                    (local $r0 i32)
+                    (local $r1 i32)
+                    (local $r2 i32)
+                    (local $r3 i32)
+                    (local $r4 i32)
+                    ;; Touch valid linear memory page 0 first (triggers lazy demand-commit #PF).
+                    (i32.store (i32.const 64) (i32.const 12345))
+                    (local.set $r0 (call $catch_trap (i32.const 0)))
+                    (local.set $r1 (call $catch_trap (i32.const 1)))
+                    (local.set $r2 (call $catch_trap (i32.const 2)))
+                    (local.set $r3 (call $catch_trap (i32.const 3)))
+                    (local.set $r4 (call $catch_trap (i32.const 4)))
+                    ;; Verify state survived all 5 hardware trap recoveries!
+                    (if (i32.ne (i32.load (i32.const 64)) (i32.const 12345))
+                        (then (return (i32.const -100))))
+                    ;; Encode results: r0*10000 + r1*1000 + r2*100 + r3*10 + r4 == 12345
+                    (i32.add
+                        (i32.mul (local.get $r0) (i32.const 10000))
+                        (i32.add
+                            (i32.mul (local.get $r1) (i32.const 1000))
+                            (i32.add
+                                (i32.mul (local.get $r2) (i32.const 100))
+                                (i32.add
+                                    (i32.mul (local.get $r3) (i32.const 10))
+                                    (local.get $r4)))))
+                )
+            )
+        "#;
+
+        let cwasm = precompile_for_unikernel(wat, 256 << 10).expect("precompiling trap WAT");
+        let req = RunRequest {
+            export_name: "run_all_traps",
+            call_kind: CALL_UNIT_TO_I32,
+            gc_heap_initial_bytes: 256 << 10,
+            slot3_size_bytes: 4 << 20,
+            ..Default::default()
+        };
+
+        let report = run_cwasm_once(&kvm, &kernel, &cwasm, &req).expect("running trap microVM");
+        eprintln!("Ring-0 IDT trap recovery report: {report:#?}");
+
+        assert_eq!(report.status, STATUS_OK, "console: {}", report.console);
+        assert_eq!(report.result_i32(), 12345, "trap code encoding mismatch");
+        assert_eq!(
+            report.exits, 1,
+            "all 5 hardware Wasm traps must resolve in Ring-0 IDT with 0 VMEXITs"
+        );
+        assert_eq!(report.trap_count, 5, "expected exactly 5 hardware traps");
+    }
+
+    fn compile_with_offscript_cli(
+        name: &str,
+        ext: &str,
+        source: &str,
+        extra_args: &[&str],
+    ) -> Vec<u8> {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let root = manifest.parent().unwrap().parent().unwrap();
+        let cli = root.join("target/test262/offscript");
+        assert!(
+            cli.exists(),
+            "missing offscript CLI binary at {} (build with `./scripts/agent-cargo.sh build --bin offscript`)",
+            cli.display()
+        );
+        let pid = std::process::id();
+        let tmp_dir = std::env::temp_dir();
+        let src_path = tmp_dir.join(format!("offscript_unikernel_{name}_{pid}.{ext}"));
+        let wasm_path = tmp_dir.join(format!("offscript_unikernel_{name}_{pid}.wasm"));
+        std::fs::write(&src_path, source).expect("writing temp source file");
+
+        let output = std::process::Command::new(&cli)
+            .arg("compile")
+            .arg(&src_path)
+            .arg("-o")
+            .arg(&wasm_path)
+            .args(extra_args)
+            .output()
+            .expect("invoking offscript compile");
+        let _ = std::fs::remove_file(&src_path);
+        assert!(
+            output.status.success(),
+            "offscript compile failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let bytes = std::fs::read(&wasm_path).expect("reading compiled .wasm");
+        let _ = std::fs::remove_file(&wasm_path);
+        bytes
+    }
+
+    #[test]
+    fn kvm_executes_real_offscript_native_typescript() {
+        let kvm = Kvm::new().expect("opening /dev/kvm");
+        let kernel = load_built_unikernel();
+
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let root = manifest.parent().unwrap().parent().unwrap();
+        let ts_source = std::fs::read_to_string(root.join("examples/loop.ts"))
+            .expect("reading examples/loop.ts");
+        let wasm = compile_with_offscript_cli("native_loop", "ts", &ts_source, &[]);
+        let t_aot = Instant::now();
+        let cwasm = precompile_for_unikernel(&wasm, 512 << 10).expect("precompiling native TS");
+        let aot_ms = t_aot.elapsed().as_millis();
+
+        let req = RunRequest {
+            export_name: "wasi:cli/run@0.2.1#run",
+            call_kind: CALL_OFFSCRIPT_RUN,
+            gc_heap_initial_bytes: 512 << 10,
+            slot3_size_bytes: 4 << 20,
+            ..Default::default()
+        };
+
+        let report = run_cwasm_once(&kvm, &kernel, &cwasm, &req)
+            .expect("running real Offscript Native TS in KVM microVM");
+        eprintln!(
+            "Real Offscript Native TS (examples/loop.ts): wasm={} KiB, cwasm={} KiB, aot={} ms, dirty={} KiB, report={report:#?}",
+            wasm.len() / 1024,
+            cwasm.len() / 1024,
+            aot_ms,
+            report.dirty_slot3_pages * 4,
+        );
+
+        assert_eq!(report.status, STATUS_OK, "console: {}", report.console);
+        assert_eq!(report.result_i32(), 0);
+        assert_eq!(report.console, "loop: 100\n");
+        assert_eq!(report.exits, 1);
+        assert!(
+            report.dirty_slot3_pages * 4 < 600,
+            "Native TS dirty RAM should be < 600 KiB, got {} KiB",
+            report.dirty_slot3_pages * 4
+        );
+    }
+
+    #[test]
+    fn kvm_executes_real_offscript_es2025_javascript_promises_weakref_math_and_regexp() {
+        let kvm = Kvm::new().expect("opening /dev/kvm");
+        let kernel = load_built_unikernel();
+
+        let js_source = r#"
+class Accumulator {
+    #sum = 0;
+    add(x) { this.#sum += x; return this; }
+    get total() { return this.#sum; }
+}
+const acc = new Accumulator();
+for (let i = 1; i <= 100; i++) acc.add(i);
+
+const m = new Map([["a", Math.pow(2, 10)], ["b", Math.hypot(3, 4)]]);
+const wrObj = { label: "alive" };
+const wr = new WeakRef(wrObj);
+const wm = new WeakMap();
+wm.set(wrObj, 42);
+
+let caught = "";
+try {
+    throw new RangeError("boom");
+} catch (e) {
+    caught = e.name + ":" + e.message;
+}
+
+const re = /hello (\w+) (\d+)/.exec("hello unikernel 2026");
+const trig = Math.round((Math.sin(Math.PI / 6) + Math.cos(Math.PI / 3)) * 1000) / 1000;
+const nowOk = Date.now() > 0;
+const rng = Math.random();
+const rngOk = rng >= 0 && rng < 1;
+
+Promise.resolve(acc.total).then(v => {
+    console.log(
+        "es2025:",
+        v,
+        m.get("a"),
+        m.get("b"),
+        wr.deref().label,
+        wm.get(wrObj),
+        caught,
+        re[1],
+        re[2],
+        trig,
+        nowOk,
+        rngOk
+    );
+});
+"#;
+
+        let wasm = compile_with_offscript_cli("es2025_full", "js", js_source, &[]);
+        let t_aot = Instant::now();
+        let cwasm = precompile_for_unikernel(&wasm, 2 << 20).expect("precompiling ES2025 JS");
+        let aot_ms = t_aot.elapsed().as_millis();
+
+        let req = RunRequest {
+            export_name: "wasi:cli/run@0.2.1#run",
+            call_kind: CALL_OFFSCRIPT_RUN,
+            gc_heap_initial_bytes: 2 << 20,
+            slot3_size_bytes: 16 << 20,
+            ..Default::default()
+        };
+
+        let report = run_cwasm_once(&kvm, &kernel, &cwasm, &req)
+            .expect("running real Offscript ES2025 JS in KVM microVM");
+        eprintln!(
+            "Real Offscript ES2025 JS (+RegExp/WeakRef/Promise/Math): wasm={} KiB, cwasm={} KiB, aot={} ms, dirty={} KiB, report={report:#?}",
+            wasm.len() / 1024,
+            cwasm.len() / 1024,
+            aot_ms,
+            report.dirty_slot3_pages * 4,
+        );
+
+        assert_eq!(report.status, STATUS_OK, "console: {}", report.console);
+        assert_eq!(report.result_i32(), 0);
+        assert_eq!(
+            report.console,
+            "es2025: 5050 1024 5 alive 42 RangeError:boom unikernel 2026 1 true true\n"
+        );
+        assert_eq!(report.exits, 1);
+    }
+
+    #[test]
+    fn kvm_executes_split_link_runtime_with_shared_slot0_runtime_and_lazy_regex_engine() {
+        let kvm = Kvm::new().expect("opening /dev/kvm");
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let root = manifest.parent().unwrap().parent().unwrap();
+        let cli = root.join("target/test262/offscript");
+        let elf_bytes =
+            std::fs::read(root.join("target/x86_64-unknown-none/test262/offscript-unikernel"))
+                .expect("reading built unikernel ELF");
+
+        // Compile a tiny `--link runtime` tenant script into an isolated XDG_CACHE_HOME
+        // so we capture the exact matching `runtime-v24-script-*.wasm` produced by this CLI.
+        let pid = std::process::id();
+        let cache_dir = std::env::temp_dir().join(format!("offscript_split_cache_{pid}"));
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        std::fs::create_dir_all(&cache_dir).expect("creating temp cache dir");
+
+        let src_a = std::env::temp_dir().join(format!("offscript_split_a_{pid}.js"));
+        let unit_a_path = std::env::temp_dir().join(format!("offscript_split_a_{pid}.wasm"));
+        std::fs::write(
+            &src_a,
+            "const m = /hello (\\w+) (\\d+)/.exec('hello unikernel 2026');\nconsole.log('tenant-a:', m[1], m[2], Math.pow(3, 4));\n",
+        )
+        .unwrap();
+
+        let src_b = std::env::temp_dir().join(format!("offscript_split_b_{pid}.js"));
+        let unit_b_path = std::env::temp_dir().join(format!("offscript_split_b_{pid}.wasm"));
+        std::fs::write(
+            &src_b,
+            "Promise.resolve([10, 20, 30].reduce((a, b) => a + b, 0)).then(s => console.log('tenant-b:', s));\n",
+        )
+        .unwrap();
+
+        for (src, out) in [(&src_a, &unit_a_path), (&src_b, &unit_b_path)] {
+            let status = std::process::Command::new(&cli)
+                .env("XDG_CACHE_HOME", &cache_dir)
+                .args(["compile", "--link", "runtime"])
+                .arg(src)
+                .arg("-o")
+                .arg(out)
+                .output()
+                .expect("running offscript compile --link runtime");
+            assert!(
+                status.status.success(),
+                "offscript compile --link runtime failed:\n{}",
+                String::from_utf8_lossy(&status.stderr)
+            );
+        }
+
+        let runtimes_dir = cache_dir.join("offscript/runtimes");
+        let runtime_wasm_path = std::fs::read_dir(&runtimes_dir)
+            .expect("reading cached runtimes dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .find(|p| {
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                name.starts_with("runtime-v24-script-")
+                    && name.ends_with(".wasm")
+                    && !name.ends_with("-tier0-entry.wasm")
+            })
+            .expect("finding cached runtime-v24-script-*.wasm");
+
+        let runtime_wasm = std::fs::read(&runtime_wasm_path).expect("reading runtime.wasm");
+        let regex_wasm = std::fs::read(root.join("src/regex_engine.wasm")).expect("reading regex_engine.wasm");
+        let unit_a_wasm = std::fs::read(&unit_a_path).expect("reading unit A .wasm");
+        let unit_b_wasm = std::fs::read(&unit_b_path).expect("reading unit B .wasm");
+
+        let _ = std::fs::remove_file(&src_a);
+        let _ = std::fs::remove_file(&unit_a_path);
+        let _ = std::fs::remove_file(&src_b);
+        let _ = std::fs::remove_file(&unit_b_path);
+        let _ = std::fs::remove_dir_all(&cache_dir);
+
+        // Precompile shared Slot 0 runtime + lazy regex engine ONCE, plus tiny per-tenant units.
+        let runtime_cwasm =
+            precompile_for_unikernel(&runtime_wasm, 2 << 20).expect("precompiling shared runtime");
+        let regex_cwasm =
+            precompile_for_unikernel(&regex_wasm, 2 << 20).expect("precompiling regex engine");
+        let unit_a_cwasm =
+            precompile_for_unikernel(&unit_a_wasm, 2 << 20).expect("precompiling tenant A unit");
+        let unit_b_cwasm =
+            precompile_for_unikernel(&unit_b_wasm, 2 << 20).expect("precompiling tenant B unit");
+
+        let shared_kernel = UnikernelImage::load_elf_with_slot0_blobs(
+            &elf_bytes,
+            Some(&runtime_cwasm),
+            [Some(&regex_cwasm), None, None],
+        )
+        .expect("packing shared Slot 0 unikernel + runtime.cwasm + regex_engine.cwasm");
+
+        let req = RunRequest {
+            export_name: "wasi:cli/run@0.2.1#run",
+            call_kind: CALL_OFFSCRIPT_RUN,
+            gc_heap_initial_bytes: 2 << 20,
+            slot3_size_bytes: 16 << 20,
+            ..Default::default()
+        };
+
+        // Tenant A uses RegExp -> lazily loads `regex_engine.cwasm` in-place from Slot 0!
+        let rep_a = run_cwasm_once(&kvm, &shared_kernel, &unit_a_cwasm, &req)
+            .expect("running split Tenant A (lazy RegExp)");
+        // Tenant B does NOT use RegExp -> never instantiates `regex_engine.cwasm`!
+        let rep_b = run_cwasm_once(&kvm, &shared_kernel, &unit_b_cwasm, &req)
+            .expect("running split Tenant B (Promise, no RegExp)");
+
+        eprintln!(
+            "Split --link runtime (shared Slot 0 = {} MiB RO, regex.cwasm = {} KiB):\n  Tenant A (unit={} KiB, lazy RegExp): kvm_run={} us, dirty={} KiB, demand_commits={}, exits={}\n  Tenant B (unit={} KiB, no RegExp):   kvm_run={} us, dirty={} KiB, demand_commits={}, exits={}",
+            shared_kernel.slot0.len() >> 20,
+            regex_cwasm.len() / 1024,
+            unit_a_cwasm.len() / 1024,
+            rep_a.kvm_run_micros,
+            rep_a.dirty_slot3_pages * 4,
+            rep_a.demand_commits,
+            rep_a.exits,
+            unit_b_cwasm.len() / 1024,
+            rep_b.kvm_run_micros,
+            rep_b.dirty_slot3_pages * 4,
+            rep_b.demand_commits,
+            rep_b.exits,
+        );
+
+        assert_eq!(rep_a.status, STATUS_OK, "Tenant A console: {}", rep_a.console);
+        assert_eq!(rep_a.console, "tenant-a: unikernel 2026 81\n");
+        assert_eq!(rep_a.exits, 1);
+
+        assert_eq!(rep_b.status, STATUS_OK, "Tenant B console: {}", rep_b.console);
+        assert_eq!(rep_b.console, "tenant-b: 60\n");
+        assert_eq!(rep_b.exits, 1);
     }
 }
