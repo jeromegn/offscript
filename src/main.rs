@@ -20,6 +20,16 @@ fn main() -> std::process::ExitCode {
     // the stack Wasmtime's limit assumes (docs/stack-overflow.md).
     let result = offscript::with_guest_stack(|| {
         offscript::load_timings::mark("guest entered");
+        // A standalone executable (`compile --standalone`) runs its bundled
+        // program; an ordinary one only reads its own last 48 bytes here.
+        if let Some(bundle) = offscript::standalone::detect_current_exe() {
+            let bundle = bundle?;
+            if bundle.runtime() == offscript::standalone::Runtime::Script
+                && std::env::var("OFFSCRIPT_RUN_FAST_EXIT").as_deref() != Ok("0") {
+                offscript::cli_process_exit::run(move || bundle.run());
+            }
+            return bundle.run();
+        }
         // Only this explicit non-returning CLI boundary enables retained
         // Stores. Setting the environment in a library process does nothing.
         if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("run"))

@@ -64,6 +64,13 @@ jobs:
           (cd "$smoke" && "$bin" run hello.ts) | tee "$smoke/ts.out"
           grep -qx 'hello from js 3' "$smoke/js.out"
           grep -qx '42' "$smoke/ts.out"
+          # A standalone executable runs with no offscript and no sources
+          # (on macOS, signed ad hoc by compile).
+          (cd "$smoke" && "$bin" compile --standalone hello.js -o "$smoke/hello-app")
+          mkdir "$smoke/elsewhere"
+          mv "$smoke/hello-app" "$smoke/elsewhere/hello-app"
+          (cd "$smoke/elsewhere" && ./hello-app) | tee "$smoke/app.out"
+          grep -qx 'hello from js 3' "$smoke/app.out"
       - name: Package
         id: package
         shell: bash

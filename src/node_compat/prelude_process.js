@@ -10,6 +10,7 @@
 
   const hostEnv = typeof __es.node_env === 'function' ? __es.node_env : null;
   const hostCwd = typeof __es.node_cwd === 'function' ? __es.node_cwd : null;
+  const hostArgv = typeof __es.node_argv === 'function' ? __es.node_argv : null;
   const hostHrtime = typeof __es.node_hrtime === 'function' ? __es.node_hrtime : null;
   const hostWriteStd = typeof __es.node_write_std === 'function' ? __es.node_write_std : null;
   const setTickPending = typeof __es.node_set_tick_pending === 'function' ? __es.node_set_tick_pending : null;
@@ -759,10 +760,31 @@
   process.arch = 'x64';
   process.platform = 'linux';
   process.release = { name: 'node' };
-  process.argv = ['node'];
-  process.argv0 = 'node';
+  // A host that forwards its command line (the CLI's run, standalone
+  // executables) gives [execPath, scriptPath, ...args], read on first use;
+  // others keep the defaults of a script run with no arguments.
+  let hostArgs;
+  function loadArgs() {
+    if (hostArgs === undefined) {
+      const json = hostArgv !== null ? hostArgv() : null;
+      hostArgs = typeof json === 'string' && json.length > 0 ? JSON.parse(json) : null;
+    }
+    return hostArgs;
+  }
+  function defineHostValue(name, compute) {
+    const settle = (value) => ObjectDefineProperty(process, name, {
+      value, writable: true, enumerable: true, configurable: true,
+    });
+    ObjectDefineProperty(process, name, {
+      get() { const value = compute(); settle(value); return value; },
+      set(value) { settle(value); },
+      enumerable: true, configurable: true,
+    });
+  }
+  defineHostValue('argv', () => loadArgs() || ['node']);
+  defineHostValue('argv0', () => (loadArgs() || [])[0] || 'node');
   process.execArgv = [];
-  process.execPath = '/usr/bin/node';
+  defineHostValue('execPath', () => (loadArgs() || [])[0] || '/usr/bin/node');
   process.pid = 1;
   process.ppid = 0;
   process.exitCode = undefined;

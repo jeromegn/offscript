@@ -392,6 +392,10 @@ fn text<T: Host>(mut caller: Caller<'_, T>, kind: i32) -> wasmtime::Result<i32> 
         }
         1 => caller.data().cwd(),
         2 => caller.data_mut().offscript_mut().node_state_mut().take_last_error(),
+        3 => {
+            let argv = caller.data().argv();
+            if argv.is_empty() { None } else { Some(serde_json::to_string(&argv)?) }
+        }
         _ => None,
     };
     let state = caller.data_mut().offscript_mut().node_state_mut();

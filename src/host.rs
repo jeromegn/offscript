@@ -31,6 +31,8 @@ pub(crate) struct Host {
     pub node_env: Option<Vec<(String, String)>>,
     /// `process.cwd()` for the opt-in Node.js layer; `None` lets the guest use `/`.
     pub node_cwd: Option<String>,
+    /// `process.argv` for the opt-in Node.js layer; `None` keeps `['node']`.
+    pub node_argv: Option<Vec<String>>,
     #[cfg(test)]
     pub fetch_probe: Option<crate::host_fetch::Probe>,
     #[cfg(test)]
@@ -50,6 +52,7 @@ impl crate::embedding::Host for Host {
     fn runtime_charge(&mut self, _: usize) -> wasmtime::Result<()> { self.import_calls += 1; Ok(()) }
     fn env_vars(&self) -> Vec<(String, String)> { self.node_env.clone().unwrap_or_default() }
     fn cwd(&self) -> Option<String> { self.node_cwd.clone() }
+    fn argv(&self) -> Vec<String> { self.node_argv.clone().unwrap_or_default() }
     /// As WASI fd_write: streamed to the process's stdout/stderr, or kept
     /// with the captured output.
     fn write_stdio(&mut self, _: crate::embedding::RealmId, fd: u32, bytes: &[u8]) -> bool {
@@ -340,6 +343,9 @@ pub struct RunOptions {
     /// RangeError; see [`set_max_call_depth`]. `None` keeps the module's
     /// default.
     pub max_call_depth: Option<u32>,
+    /// `process.argv` (`[execPath, scriptPath, ...args]`) for a program whose
+    /// runtime includes the opt-in Node.js layer; `None` keeps `['node']`.
+    pub argv: Option<Vec<String>>,
 }
 
 /// The microtask budget export of the Offscript runtime.
@@ -786,6 +792,15 @@ fn run_module(engine: &Engine, module: &Module, options: RunOptions) -> Result<S
     run_module_with_script(engine, module, options, None, false, None)
 }
 
+/// Run a script program whose native code is already loaded (for instance a
+/// `.cwasm` deserialized by a standalone executable): nothing is compiled
+/// unless the module links against a separately compiled runtime. `engine`
+/// must be configured as `options` would configure it (`runtime_config`
+/// with `initial_heap_bytes` and fuel) or the module would not have loaded.
+pub fn run_precompiled_module(engine: &Engine, module: &Module, options: RunOptions) -> anyhow::Result<String> {
+    run_module(engine, module, options).map_err(|e| anyhow::anyhow!("{e:#}"))
+}
+
 fn run_module_with_script(
     engine: &Engine, module: &Module, options: RunOptions,
     script: Option<(crate::embedding::LazyScriptUnit, Module)>,
@@ -864,6 +879,7 @@ fn run_module_preloaded(
             std::env::vars_os().filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?))).collect()
         });
         let node_cwd = node.then(|| std::env::current_dir().ok()?.into_os_string().into_string().ok()).flatten();
+        let node_argv = if node { options.argv } else { None };
         let mut stores = Vec::with_capacity(pages);
         for page in 0..pages {
             let mut store = crate::cli_process_exit::RunStore::new(
@@ -873,6 +889,7 @@ fn run_module_preloaded(
                     module_lazy: module_lazy.clone(),
                     node_env: node_env.clone(),
                     node_cwd: node_cwd.clone(),
+                    node_argv: node_argv.clone(),
                     ..Host::default()
                 },
             );

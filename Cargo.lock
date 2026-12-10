@@ -4437,6 +4437,7 @@ dependencies = [
  "wasmtime-internal-jit-icache-coherence",
  "wasmtime-internal-unwinder",
  "wasmtime-internal-versioned-export-macros",
+ "wasmtime-internal-winch",
  "wat",
  "windows-sys 0.61.2",
 ]
@@ -4567,6 +4568,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmtime-internal-winch"
+version = "50.0.0"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
+dependencies = [
+ "cranelift-codegen",
+ "gimli",
+ "log",
+ "object",
+ "target-lexicon",
+ "wasmparser 0.261.0",
+ "wasmtime-environ",
+ "wasmtime-internal-cranelift",
+ "winch-codegen",
+]
+
+[[package]]
 name = "wast"
 version = "224.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4636,6 +4653,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "winch-codegen"
+version = "50.0.0"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
+dependencies = [
+ "cranelift-assembler-x64",
+ "cranelift-codegen",
+ "gimli",
+ "regalloc2",
+ "smallvec",
+ "target-lexicon",
+ "thiserror",
+ "wasmparser 0.261.0",
+ "wasmtime-environ",
+ "wasmtime-internal-core",
+ "wasmtime-internal-cranelift",
 ]
 
 [[package]]

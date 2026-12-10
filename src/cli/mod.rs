@@ -15,12 +15,13 @@ Usage:
   offscript run INPUT [--mode native|js] [--gc-heap-mib N] [--fuel N] [--microtask-budget N] [--max-call-depth N]
                     [--link whole|runtime] [--module]
                     [--regexp-engine auto|always|never] [--normalizer auto|always|never]
-                    [--no-type-hints] [--node-compat]
+                    [--no-type-hints] [--node-compat] [-- ARGS...]
   offscript run SCRIPT.js [SCRIPT.js | --inline SCRIPT.js] ... [--gc-heap-mib N] [--fuel N]
   offscript run SCRIPT.js --lazy
   offscript compile INPUT [-o OUTPUT.wasm] [--mode native|js] [--runtime script|http] [--link whole|runtime]
                       [--regexp-engine auto|always|never] [--normalizer auto|always|never] [--web-linking names|conservative|all] [--embed-source]
                       [--no-type-hints] [--node-compat]
+  offscript compile --standalone INPUT [-o EXECUTABLE] [--target TARGET] [--runner PATH] [compile options]
   offscript serve INPUT [--mode js] [--listen IP:PORT] [--workers N]
   offscript repl [--lang js|ts] [--mode js] [--gc-heap-mib N]
   offscript precompile --out DIR [--config default|cli|bowser] [--target baseline|x86-64-v2|x86-64-v3|native]
@@ -39,6 +40,21 @@ Compile emits portable Wasm without executing the program. --link runtime instea
 emits a small module linked against this executable's separately compiled runtime
 (JavaScript or native TypeScript scripts); run links it, but other Offscript builds cannot.
 Run accepts source directly or a previously compiled Offscript core Wasm file.
+Arguments after INPUT -- reach a --node-compat program as process.argv
+([offscript, INPUT, ARGS...]).
+Compile --standalone writes one executable (default: INPUT's name without its
+extension, in the current directory) that runs the program with no other files:
+this executable with the program's native code and Wasm appended. Its arguments
+become process.argv; an HTTP program (--runtime http) takes serve's server
+options. --target selects the machine: baseline (default: x86-64-v2 or base
+AArch64), x86-64-v2, x86-64-v3 or native for this one, or x86_64-unknown-linux-gnu
+(linux-x64), aarch64-unknown-linux-gnu (linux-arm64) or aarch64-apple-darwin
+(macos-arm64). Another target needs that target's offscript executable of this
+version: --runner PATH, $OFFSCRIPT_RUNNER_DIR/offscript-TRIPLE, or the cache,
+which is filled from the GitHub release unless OFFSCRIPT_OFFLINE=1. On macOS the
+executable is signed ad hoc; one built elsewhere for macOS needs
+codesign --force --sign - there. A machine the native code does not fit
+compiles the Wasm instead.
 Run links JavaScript-mode programs (.js, .mjs, .ts --mode js) against this
 executable's cached runtime by default; --link whole compiles them as one module
 (native TypeScript, HTTP and --regexp-engine/--normalizer programs run whole).
@@ -162,6 +178,14 @@ struct Options {
     embed_source: bool,
     /// Use TypeScript types as guarded hints in --mode js (on by default).
     type_hints: bool,
+    /// `compile --standalone`: write an executable (src/standalone.rs).
+    standalone: bool,
+    /// `compile --standalone --target`.
+    target: Option<String>,
+    /// `compile --standalone --runner`.
+    runner: Option<PathBuf>,
+    /// `run INPUT -- ARGS...`: the program's `process.argv` after INPUT.
+    script_args: Vec<String>,
     /// Compile functions that need not run at load on their first call
     /// (docs/lazy-compilation.md); a linked JavaScript script only.
     lazy: bool,
@@ -205,6 +229,10 @@ impl Options {
             node_compat: false,
             embed_source: false,
             type_hints: true,
+            standalone: false,
+            target: None,
+            runner: None,
+            script_args: Vec::new(),
             lazy: false,
             tiered: false,
             eval_tier0: None,
@@ -290,6 +318,9 @@ impl Options {
                     result.web_linking=Some(value()?.parse().context("--web-linking must be names, conservative or all")?);
                 }
                 "--embed-source" if command == "compile" => result.embed_source = true,
+                "--standalone" if command == "compile" => result.standalone = true,
+                "--target" if command == "compile" => result.target = Some(value()?),
+                "--runner" if command == "compile" => result.runner = Some(value()?.into()),
                 "--node-compat" if command == "compile" || command == "run" => result.node_compat = true,
                 "--no-type-hints" if command == "compile" || command == "run" => {
                     result.type_hints = false
@@ -343,6 +374,10 @@ impl Options {
                     result.native_heap_idle_ms = value()?.parse()?
                 }
                 "--memory-details" if command == "serve" => result.memory_details = true,
+                // `run INPUT -- ARGS...`: the rest is the program's.
+                "--" if command == "run" && result.input.is_some() => {
+                    result.script_args.extend(args.by_ref());
+                }
                 "--" => {
                     ensure!(
                         command != "repl" && result.input.is_none(),
@@ -385,6 +420,12 @@ impl Options {
             "several inputs are a page: classic .js scripts linked against the runtime"
         );
         ensure!(!(result.node_compat && result.lazy), "--node-compat does not support --lazy or --tiered yet");
+        ensure!(result.standalone || (result.target.is_none() && result.runner.is_none()),
+            "--target and --runner apply to compile --standalone");
+        if result.standalone {
+            ensure!(!result.link_runtime, "--standalone compiles a self-contained whole program; omit --link runtime");
+            ensure!(!result.lazy, "--standalone does not support --lazy");
+        }
         if result.lazy {
             ensure!(result.page.is_empty() && !result.is_wasm() && (!result.is_module() || command == "run")
                 && result.language()? == Language::Js && result.runtime == Runtime::Script
@@ -786,12 +827,20 @@ pub fn run() -> Result<()> {
             if let Some(path) = options.input.as_ref().filter(|_| !options.is_wasm()) {
                 offscript::script_sources::name_file(path);
             }
+            // process.argv for a Node.js-compatible program, as Node's:
+            // [executable, script, ...arguments after --].
+            let argv: Option<Vec<String>> = options.input.as_ref().map(|input| {
+                let exe = std::env::current_exe().map_or_else(|_| "offscript".into(), |path| path.to_string_lossy().into_owned());
+                let script = std::path::absolute(input).unwrap_or_else(|_| input.clone()).to_string_lossy().into_owned();
+                [exe, script].into_iter().chain(options.script_args.iter().cloned()).collect()
+            });
             let run_options = || offscript::RunOptions {
                 initial_heap_bytes: Some(options.heap),
                 fuel: options.fuel,
                 stream_output: true,
                 microtask_budget: Some(options.microtask_budget),
                 max_call_depth: options.max_call_depth,
+                argv: argv.clone(),
             };
             // A page: its external scripts as one page unit, in order, with
             // inline scripts compiled when their turn comes.
@@ -905,16 +954,22 @@ pub fn run() -> Result<()> {
                 offscript::lazy::set_out_of_process();
             }
             let input = options.input.as_ref().unwrap();
-            let output = options
-                .output
-                .clone()
-                .unwrap_or_else(|| input.with_extension("wasm"));
+            let output = match &options.output {
+                Some(output) => output.clone(),
+                None if options.standalone => {
+                    PathBuf::from(input.file_stem().context("cannot derive output executable name; pass -o")?)
+                }
+                None => input.with_extension("wasm"),
+            };
             ensure!(
                 input != &output
                     && !(output.exists() && fs::canonicalize(input)? == fs::canonicalize(&output)?),
                 "output must not overwrite the source file"
             );
             let artifact = offscript::timings::time("compile", || options.compile(Some(&output)))?;
+            if options.standalone {
+                return standalone(&options, input, &output, &artifact.wasm);
+            }
             let engine = wasmtime::Engine::new(&offscript::runtime_config())
                 .map_err(|e| anyhow::anyhow!("{e:#}"))?;
             offscript::timings::time("validate", || wasmtime::Module::validate(&engine, &artifact.wasm))
@@ -928,6 +983,46 @@ pub fn run() -> Result<()> {
         "repl" => repl::run(options),
         _ => unreachable!(),
     }
+}
+
+/// `compile --standalone`: precompile the program for the target and append
+/// it to that target's runner.
+fn standalone(options: &Options, input: &Path, output: &Path, wasm: &[u8]) -> Result<()> {
+    use offscript::standalone::{self, Runtime as Bundled, StandaloneTarget};
+    let target = StandaloneTarget::parse(options.target.as_deref().unwrap_or("baseline"))?;
+    let runtime = match options.runtime {
+        Runtime::Script => Bundled::Script,
+        Runtime::Http => Bundled::Http,
+    };
+    // Wasmtime validates the module as it compiles it.
+    let cwasm = offscript::timings::time("precompile", || standalone::precompile(wasm, runtime, &target))
+        .context("compiling native code")?;
+    let runner = standalone::runner_bytes(&target, options.runner.as_deref())?;
+    let program_name = input.file_name().map_or_else(|| input.to_string_lossy(), |name| name.to_string_lossy());
+    let written = offscript::timings::time("write executable", || {
+        standalone::write_executable(output, runner, &standalone::Program {
+            runtime,
+            target_triple: target.triple(),
+            program_name: &program_name,
+            node_compat: options.node_compat,
+            embed_source: options.embed_source,
+            wasm,
+            cwasm: &cwasm,
+        })
+    })?;
+    eprintln!(
+        "Wrote {} ({} bytes for {}: {} runner, {} native code, {} Wasm)",
+        output.display(),
+        written.total_bytes,
+        target.triple(),
+        written.runner_bytes,
+        written.cwasm_bytes,
+        written.wasm_bytes,
+    );
+    if target.triple().ends_with("apple-darwin") && !cfg!(target_os = "macos") {
+        eprintln!("note: sign it on macOS before running it: codesign --force --sign - {}", output.display());
+    }
+    Ok(())
 }
 
 #[cfg(not(feature = "http"))]

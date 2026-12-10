@@ -440,6 +440,10 @@ pub trait Host: 'static {
     /// Current working directory exposed via `process.cwd()` when
     /// `node_compat` is enabled. Default: `None` (the guest uses `"/"`).
     fn cwd(&self) -> Option<String> { None }
+    /// The command line exposed as `process.argv` when `node_compat` is
+    /// enabled: `[execPath, scriptPath, ...args]`. Default: empty (the guest
+    /// keeps `['node']` and `/usr/bin/node`).
+    fn argv(&self) -> Vec<String> { Vec::new() }
     /// Optional sink for `process.stdout.write` (`fd == 1`) and
     /// `process.stderr.write` (`fd == 2`). Default: `false` (unhandled; the
     /// guest falls back).

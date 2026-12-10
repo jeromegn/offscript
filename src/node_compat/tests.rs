@@ -327,11 +327,24 @@ fn host_environment_working_directory_and_stdout() {
 }
 
 #[test]
+fn host_argv_is_process_argv() {
+    pass_on(node(), "argv", r#"
+        same('argv', process.argv, ['/opt/app/bin', 'app.js', '--flag', 'héllo world']);
+        same('argv0', process.argv0, '/opt/app/bin');
+        same('execPath', process.execPath, '/opt/app/bin');
+        same('args', process.argv.slice(2), ['--flag', 'héllo world']);
+    "#, &[], |host| {
+        host.node_argv = Some(["/opt/app/bin", "app.js", "--flag", "héllo world"].map(String::from).to_vec());
+    });
+}
+
+#[test]
 fn default_host_has_empty_environment_and_root_directory() {
     pass("default host", r#"
         import path from 'path';
         same('keys', Object.keys(process.env), []);
         same('cwd', process.cwd(), '/');
+        same('argv', [process.argv, process.argv0, process.execPath], [['node'], 'node', '/usr/bin/node']);
         same('resolve', path.resolve('a/b'), '/a/b');
         process.env.SET = 'x';
         same('set', Object.keys(process.env), ['SET']);

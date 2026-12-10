@@ -9,7 +9,8 @@ description = "TypeScript and JavaScript compiler and runtime targeting WebAssem
 
 [dependencies]
 offscript-crypto-host = { path = "crates/crypto-host", optional = true }
-zstd = { version = "0.13.3", optional = true, default-features = false }
+# Standalone executables compress their native code and Wasm (src/standalone.rs).
+zstd = { version = "0.13.3", default-features = false }
 offscript-preparation-buffer = { path = "crates/preparation-buffer" }
 anyhow = "1"
 # Intl: payloads and locale services for the engine.
@@ -51,7 +52,7 @@ tsrs_parser = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34
 tsrs_scanner = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
 tsrs_tsoptions = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
 tsrs_vfs = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
-wasmtime = { version = "=50.0.0", default-features = false, features = ["std", "runtime", "cranelift", "gc", "gc-copying", "wat", "threads", "parallel-compilation"] }
+wasmtime = { version = "=50.0.0", default-features = false, features = ["std", "runtime", "cranelift", "all-arch", "gc", "gc-copying", "wat", "threads", "parallel-compilation"] }
 wasmtime-environ = { version = "=50.0.0", optional = true }
 rayon = "1.12"
 wat = "1.244"
@@ -100,6 +101,7 @@ compiler-timing = ["wasmtime/cranelift-timing"]
 default = ["jemalloc", "web-crypto", "web-compression", "node-sqlite", "wasm-owned-continuations"]
 # Diagnostic allocator for tier0_prepare; keep performance probes uninstrumented.
 # Two-stage single-file packaging; build.rs invokes OFFSCRIPT_PRECOMPILE_BIN.
+# (`dep:zstd` activates the optional build dependency; the library always has zstd.)
 embed-precompiled-runtimes = ["dep:zstd"]
 probe-allocation-accounting = []
 # Compare the embedding preparation probe with the executable allocator.
@@ -119,7 +121,7 @@ intl-all-locales = ["offscript-intl-host/all-locales"]
 intl-segmenter-dictionaries = ["offscript-intl-host/segmenter-dictionaries"]
 web-crypto = ["dep:offscript-crypto-host"]
 # Optional pure-Rust Compression Standard host services.
-web-compression = ["dep:flate2", "dep:brotli", "dep:zstd"]
+web-compression = ["dep:flate2", "dep:brotli"]
 # Sandboxed SQLite (`node:sqlite`) backed by Offscript's virtual VFS (never touches OS disk).
 node-sqlite = ["dep:libsqlite3-sys"]
 

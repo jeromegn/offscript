@@ -397,6 +397,7 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         // when node_compat::configure kept its fs_node_ natives.
         ("node_env", vec![], "i32.const 0 call $fs_node_text"),
         ("node_cwd", vec![], "i32.const 1 call $fs_node_text"),
+        ("node_argv", vec![], "i32.const 3 call $fs_node_text"),
         ("node_hrtime", vec![], "call $fs_node_hrtime"),
         ("node_write_std", vec![T::I32, T::Anyref], "local.get $a0 local.get $a1 call $fs_node_write_std call $new_boolean"),
         ("node_set_tick_pending", vec![T::Anyref], "local.get $a0 call $fs_node_set_tick_pending"),

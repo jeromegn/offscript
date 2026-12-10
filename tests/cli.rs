@@ -330,12 +330,17 @@ fn serve_checked_typescript_and_precompiled_http_wasm() {
         ""
     );
     assert!(!dir.call(&["run", "http.wasm"]).status.success());
-    for args in [
-        vec!["serve", "http.ts", "--mode", "js"],
-        vec!["serve", "http.wasm"],
+    // A standalone executable takes serve's options.
+    success(dir.call(&["compile", "--standalone", "http.ts", "--mode", "js", "--runtime", "http", "-o", "http-app"]));
+    assert!(success(Command::new(dir.0.join("http-app")).arg("--help").output().unwrap()).contains("--listen"));
+    let offscript = PathBuf::from(env!("CARGO_BIN_EXE_offscript"));
+    for (program, args) in [
+        (&offscript, vec!["serve", "http.ts", "--mode", "js"]),
+        (&offscript, vec!["serve", "http.wasm"]),
+        (&dir.0.join("http-app"), vec![]),
     ] {
         let mut server = Server(
-            Command::new(env!("CARGO_BIN_EXE_offscript"))
+            Command::new(program)
                 .current_dir(&dir.0)
                 .args(args)
                 .args(["--listen", "127.0.0.1:0", "--workers", "2", "--memory-details"])
@@ -1584,3 +1589,278 @@ fn intl_compiles_one_initial_batch_and_links_later_operations() {
 
 #[path="support/custom_target_corpus.rs"]
 mod custom_target_corpus;
+
+/// `compile --standalone` executables and the file they run from.
+struct Standalone<'a> {
+    dir: &'a Directory,
+    cache: PathBuf,
+}
+impl Standalone<'_> {
+    fn compile(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_offscript"))
+            .current_dir(&self.dir.0)
+            .env("OFFSCRIPT_CACHE_DIR", &self.cache)
+            .arg("compile")
+            .arg("--standalone")
+            .args(args)
+            .output()
+            .unwrap()
+    }
+    fn run(&self, app: &str, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> Output {
+        let mut command = Command::new(self.dir.0.join(app));
+        command.current_dir(&self.dir.0).env("OFFSCRIPT_CACHE_DIR", &self.cache).args(args);
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        command.output().unwrap()
+    }
+}
+
+fn failure(output: Output) -> String {
+    assert!(!output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    String::from_utf8(output.stderr).unwrap()
+}
+
+/// The bundle's metadata, decoded `.cwasm` and start, read as an independent
+/// check of the format: [runner][.cwasm][.wasm][sections][JSON][48-byte
+/// trailer], then on macOS the ad-hoc signature.
+fn standalone_parts(bytes: &[u8]) -> (serde_json::Value, Vec<u8>, usize) {
+    let end = if cfg!(target_os = "macos") {
+        bytes.windows(16).rposition(|window| window == b"OFFSCRIPT_EXE_01").unwrap() + 16
+    } else {
+        bytes.len()
+    };
+    let trailer = &bytes[end - 48..end];
+    assert_eq!(&trailer[32..], b"OFFSCRIPT_EXE_01");
+    let word = |at: usize| u64::from_le_bytes(trailer[at..at + 8].try_into().unwrap()) as usize;
+    let (meta_offset, meta_len) = (word(8), word(16));
+    assert_eq!(meta_offset + meta_len, end - 48);
+    let meta: serde_json::Value = serde_json::from_slice(&bytes[meta_offset..meta_offset + meta_len]).unwrap();
+    let offset = meta["cwasm_offset"].as_u64().unwrap() as usize;
+    let len = meta["cwasm_len"].as_u64().unwrap() as usize;
+    assert_eq!(meta["wasm_offset"].as_u64().unwrap() as usize, offset + len);
+    let cwasm = zstd::stream::decode_all(&bytes[offset..offset + len]).unwrap();
+    (meta, cwasm, word(0))
+}
+
+#[test]
+fn compile_standalone_executables_run_without_other_files() {
+    let dir = Directory::new();
+    let tool = Standalone { dir: &dir, cache: dir.0.join("cache") };
+    fs::write(dir.0.join("hello.js"), "console.log('hello from js', 1 + 2);\n").unwrap();
+    let stderr = String::from_utf8(tool.compile(&["hello.js"]).stderr).unwrap();
+    assert!(stderr.starts_with("Wrote hello ("), "{stderr}");
+    let bytes = fs::read(dir.0.join("hello")).unwrap();
+    let (meta, cwasm, _) = standalone_parts(&bytes);
+    assert_eq!(meta["program_name"], "hello.js");
+    assert_eq!(meta["runtime"], "script");
+    assert_eq!(&cwasm[..4], b"\x7fELF");
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(dir.0.join("hello")).unwrap().permissions()) & 0o111, 0o111);
+
+    // Decoded into the private cache once, then mapped from it.
+    let timed: &[(&str, &std::ffi::OsStr)] = &[("OFFSCRIPT_LOAD_CPU", "1".as_ref())];
+    let first = tool.run("hello", &[], timed);
+    assert!(String::from_utf8_lossy(&first.stderr).contains("standalone native code: decoded into the cache"));
+    assert_eq!(success(first), "hello from js 3\n");
+    let second = tool.run("hello", &[], timed);
+    assert!(String::from_utf8_lossy(&second.stderr).contains("standalone native code: mapped from the cache"));
+    assert_eq!(success(second), "hello from js 3\n");
+    let cached: Vec<_> = fs::read_dir(tool.cache.join("runtimes")).unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("unit-standalone-"))
+        .collect();
+    assert_eq!(cached, [format!("unit-standalone-{}.cwasm", meta["cwasm_sha256"].as_str().unwrap())]);
+
+    // Without a usable cache (a regular file), from a sealed memfd on Linux.
+    fs::write(dir.0.join("not-a-directory"), "").unwrap();
+    let cacheless = tool.run("hello", &[], &[("OFFSCRIPT_CACHE_DIR", dir.0.join("not-a-directory").as_os_str()), timed[0]]);
+    #[cfg(target_os = "linux")]
+    assert!(String::from_utf8_lossy(&cacheless.stderr).contains("sealed memfd"), "{}", String::from_utf8_lossy(&cacheless.stderr));
+    assert_eq!(success(cacheless), "hello from js 3\n");
+    // The Wasm fallback, as on a machine the native code does not fit.
+    let fallback = tool.run("hello", &[], &[("OFFSCRIPT_STANDALONE_FORCE_WASM", "1".as_ref())]);
+    assert_eq!(success(fallback), "hello from js 3\n");
+
+    // Moved away from its sources, it still runs; re-wrapping replaces the bundle.
+    fs::create_dir(dir.0.join("elsewhere")).unwrap();
+    fs::rename(dir.0.join("hello"), dir.0.join("elsewhere/hello")).unwrap();
+    fs::write(dir.0.join("other.js"), "console.log('other');\n").unwrap();
+    success(tool.compile(&["other.js", "--runner", "elsewhere/hello", "-o", "other"]));
+    let other = fs::read(dir.0.join("other")).unwrap();
+    let runner = standalone_parts(&bytes).2;
+    assert_eq!(standalone_parts(&other).2, runner);
+    // (macOS rewrites __LINKEDIT's size in the header.)
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(other[..runner], bytes[..runner]);
+    assert_eq!(success(tool.run("other", &[], &[])), "other\n");
+    assert_eq!(success(tool.run("elsewhere/hello", &[], &[])), "hello from js 3\n");
+
+    // An uncaught exception is reported, with the status, as by `run`.
+    fs::write(dir.0.join("throws.js"), "console.log('before'); throw new Error('boom');\n").unwrap();
+    success(tool.compile(&["throws.js"]));
+    let thrown = tool.run("throws", &[], &[]);
+    let run = dir.call(&["run", "throws.js", "--link", "whole"]);
+    assert_eq!(String::from_utf8_lossy(&thrown.stdout), "before\nerror encountered boom\n");
+    assert_eq!((thrown.stdout, thrown.status.code()), (run.stdout, run.status.code()));
+}
+
+#[test]
+fn compile_standalone_modules_typescript_node_compat_and_sources() {
+    let dir = Directory::new();
+    let tool = Standalone { dir: &dir, cache: dir.0.join("cache") };
+    // An ES module graph.
+    fs::write(dir.0.join("main.mjs"), "import { greet } from './lib.mjs';\nconsole.log(greet('modules'));\n").unwrap();
+    fs::write(dir.0.join("lib.mjs"), "export const greet = (name) => `hello ${name}`;\n").unwrap();
+    success(tool.compile(&["main.mjs", "-o", "modules"]));
+    fs::remove_file(dir.0.join("lib.mjs")).unwrap();
+    assert_eq!(success(tool.run("modules", &[], &[])), "hello modules\n");
+    // Native and checked TypeScript.
+    fs::write(dir.0.join("add.ts"), "function add(a: number, b: number): number { return a + b; }\nconsole.log(add(40, 2));\n").unwrap();
+    success(tool.compile(&["add.ts"]));
+    assert_eq!(success(tool.run("add", &[], &[])), "42\n");
+    success(tool.compile(&["add.ts", "--mode", "js", "-o", "add-js"]));
+    assert_eq!(success(tool.run("add-js", &[], &[])), "42\n");
+    // A Node.js-compatible CLI reads its arguments and environment.
+    fs::write(
+        dir.0.join("cli.js"),
+        "console.log(JSON.stringify(process.argv.slice(2)), process.argv[1], process.argv0 === process.execPath, \
+         process.env.STANDALONE_GREETING);\n",
+    )
+    .unwrap();
+    success(tool.compile(&["cli.js", "--node-compat"]));
+    let output = tool.run("cli", &["one", "--two", "three four"], &[("STANDALONE_GREETING", "hi".as_ref())]);
+    assert_eq!(success(output), "[\"one\",\"--two\",\"three four\"] cli.js true hi\n");
+    let output = tool.run("cli", &["fallback"], &[("STANDALONE_GREETING", "wasm".as_ref()), ("OFFSCRIPT_STANDALONE_FORCE_WASM", "1".as_ref())]);
+    assert_eq!(success(output), "[\"fallback\"] cli.js true wasm\n");
+    // `run` forwards the arguments after --, and keeps Node's defaults without.
+    let run = Command::new(env!("CARGO_BIN_EXE_offscript"))
+        .current_dir(&dir.0)
+        .env("OFFSCRIPT_CACHE_DIR", &tool.cache)
+        .env("STANDALONE_GREETING", "run")
+        .args(["run", "cli.js", "--node-compat", "--", "a", "--mode", "b"])
+        .output()
+        .unwrap();
+    let expected = format!("[\"a\",\"--mode\",\"b\"] {} true run\n", dir.0.join("cli.js").display());
+    assert_eq!(success(run), expected);
+    let run = Command::new(env!("CARGO_BIN_EXE_offscript"))
+        .current_dir(&dir.0)
+        .env("OFFSCRIPT_CACHE_DIR", &tool.cache)
+        .args(["run", "cli.js", "--node-compat"])
+        .output()
+        .unwrap();
+    assert_eq!(success(run), format!("[] {} true undefined\n", dir.0.join("cli.js").display()));
+    // Function.prototype.toString with --embed-source, on both paths.
+    fs::write(dir.0.join("source.js"), "function shown(a) { return a + 1; }\nconsole.log(String(shown));\n").unwrap();
+    success(tool.compile(&["source.js", "--embed-source"]));
+    for force in ["0", "1"] {
+        let output = tool.run("source", &[], &[("OFFSCRIPT_STANDALONE_FORCE_WASM", force.as_ref())]);
+        assert_eq!(success(output), "function shown(a) { return a + 1; }\n", "force wasm {force}");
+    }
+}
+
+#[test]
+fn compile_standalone_options_targets_and_errors() {
+    let dir = Directory::new();
+    let tool = Standalone { dir: &dir, cache: dir.0.join("cache") };
+    fs::write(dir.0.join("app.js"), "console.log('app');\n").unwrap();
+    for (args, message) in [
+        (&["app.js", "--link", "runtime"][..], "omit --link runtime"),
+        (&["app.js", "--lazy"], "--standalone does not support --lazy"),
+        (&["app.js", "--target", "riscv64"], "unknown --target riscv64"),
+    ] {
+        assert!(failure(tool.compile(args)).contains(message), "{args:?}");
+    }
+    assert!(failure(dir.call(&["compile", "app.js", "--target", "native"])).contains("apply to compile --standalone"));
+    // The default output never replaces its input.
+    fs::write(dir.0.join("script"), "console.log('x');\n").unwrap();
+    assert!(failure(tool.compile(&["script", "--lang", "js"])).contains("must not overwrite the source"));
+    // Host CPU presets.
+    for target in ["native", "baseline"] {
+        success(tool.compile(&["app.js", "--target", target, "-o", target]));
+        assert_eq!(success(tool.run(target, &[], &[])), "app\n");
+    }
+    // Another target needs its runner; offline, the error says how to supply one.
+    let offline = Command::new(env!("CARGO_BIN_EXE_offscript"))
+        .current_dir(&dir.0)
+        .env("OFFSCRIPT_CACHE_DIR", &tool.cache)
+        .env("OFFSCRIPT_OFFLINE", "1")
+        .env_remove("OFFSCRIPT_RUNNER_DIR")
+        .args(["compile", "--standalone", "app.js", "--target", "macos-arm64"])
+        .output()
+        .unwrap();
+    assert!(failure(offline).contains("--runner /path/to/offscript-aarch64-apple-darwin"));
+    // On macOS compile signs the executable it writes.
+    #[cfg(target_os = "macos")]
+    assert!(Command::new("/usr/bin/codesign").args(["--verify", "--strict"]).arg(dir.0.join("native")).status().unwrap().success());
+    // A signed Mach-O runner: the signature is removed and __LINKEDIT
+    // extended over the bundle of ARM64 native code (macOS would sign it).
+    #[cfg(not(target_os = "macos"))]
+    {
+        fs::write(dir.0.join("runner-macos"), macho_runner()).unwrap();
+        let stderr = success_stderr(tool.compile(&["app.js", "--target", "aarch64-apple-darwin", "--runner", "runner-macos", "-o", "app-macos"]));
+        assert!(stderr.contains("for aarch64-apple-darwin"), "{stderr}");
+        let bytes = fs::read(dir.0.join("app-macos")).unwrap();
+        assert_eq!(&bytes[..4], &0xfeed_facfu32.to_le_bytes());
+        let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let u64_at = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+        assert_eq!(u32_at(16), 2, "LC_CODE_SIGNATURE removed");
+        assert_eq!(u64_at(32 + 72 + 40) + u64_at(32 + 72 + 48), bytes.len() as u64, "__LINKEDIT ends the file");
+        let (meta, cwasm, _) = standalone_parts(&bytes);
+        assert_eq!(meta["target_triple"], "aarch64-apple-darwin");
+        assert_eq!(u16::from_le_bytes([cwasm[18], cwasm[19]]), 183, "EM_AARCH64");
+    }
+    // The same through $OFFSCRIPT_RUNNER_DIR, for Linux on ARM.
+    fs::create_dir(dir.0.join("runners")).unwrap();
+    fs::write(dir.0.join("runners/offscript-aarch64-unknown-linux-gnu"), b"\x7fELF arm64 runner").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_offscript"))
+        .current_dir(&dir.0)
+        .env("OFFSCRIPT_CACHE_DIR", &tool.cache)
+        .env("OFFSCRIPT_RUNNER_DIR", dir.0.join("runners"))
+        .args(["compile", "--standalone", "app.js", "--target", "linux-arm64", "-o", "app-arm64"])
+        .output()
+        .unwrap();
+    success(output);
+    let bytes = fs::read(dir.0.join("app-arm64")).unwrap();
+    assert!(bytes.starts_with(b"\x7fELF arm64 runner"));
+    let (meta, cwasm, _) = standalone_parts(&bytes);
+    assert_eq!(meta["target_triple"], "aarch64-unknown-linux-gnu");
+    assert_eq!(u16::from_le_bytes([cwasm[18], cwasm[19]]), 183, "EM_AARCH64");
+}
+
+fn success_stderr(output: Output) -> String {
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[cfg(not(target_os = "macos"))]
+/// A minimal signed Mach-O 64 image: __TEXT, __LINKEDIT and a code signature.
+fn macho_runner() -> Vec<u8> {
+    let segment = |name: &[u8], fileoff: u64, filesize: u64| {
+        let mut command = Vec::new();
+        command.extend_from_slice(&0x19u32.to_le_bytes());
+        command.extend_from_slice(&72u32.to_le_bytes());
+        let mut segname = [0u8; 16];
+        segname[..name.len()].copy_from_slice(name);
+        command.extend_from_slice(&segname);
+        command.extend_from_slice(&(0x1_0000_0000 + fileoff).to_le_bytes());
+        command.extend_from_slice(&filesize.next_multiple_of(0x4000).to_le_bytes());
+        command.extend_from_slice(&fileoff.to_le_bytes());
+        command.extend_from_slice(&filesize.to_le_bytes());
+        command.extend_from_slice(&[0; 16]);
+        command
+    };
+    let mut commands = segment(b"__TEXT", 0, 0x4000);
+    commands.extend(segment(b"__LINKEDIT", 0x4000, 0x200));
+    commands.extend_from_slice(&0x1du32.to_le_bytes());
+    commands.extend_from_slice(&16u32.to_le_bytes());
+    commands.extend_from_slice(&0x4100u32.to_le_bytes());
+    commands.extend_from_slice(&0x100u32.to_le_bytes());
+    let mut bytes = Vec::new();
+    for word in [0xfeed_facfu32, 0x0100_000c, 0, 2, 3, commands.len() as u32, 0, 0] {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    bytes.extend_from_slice(&commands);
+    bytes.resize(0x4200, 0);
+    bytes
+}
