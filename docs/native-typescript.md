@@ -1,6 +1,10 @@
-# Native TypeScript
+# Native TypeScript Subset (Experimental)
 
-Offscript's **native mode** (default for `.ts`) compiles a strict, statically
+> **Status: Experimental.** Accepts a small, single-file numeric and record
+> subset of TypeScript and rejects unsupported constructs at compile time. For
+> general TypeScript applications, use `offscript run --mode js app.ts`.
+
+Offscript's **native mode** (default for `.ts`) compiles this strict, statically
 proven TypeScript subset directly to unboxed WebAssembly GC. See also
 [`web-platform.md`](web-platform.md) (JS-mode Web APIs) and
 [`benchmarks.md`](benchmarks.md).
@@ -74,31 +78,44 @@ replacement) → `src/lower.rs` & `src/native_runtime.rs` (Wasm GC).
 | `new Float64Array(CONST)` with statically bounded indexing | Other typed arrays and built-ins beyond `Math.sqrt` |
 | Classes (typed fields, full constructor, methods), `console.log(x)` (1 arg) | Multi-arg `console.log`, Web/Node APIs |
 
-## Inspecting & benchmarking (`offscript compare`)
+## Inspecting compiler passes (`offscript compare`)
 
-`offscript compare` compiles one native `.ts` file through every path, checks
-output agreement, and writes intermediate artifacts:
+`offscript compare` is an internal compiler-pass inspector — it compiles a
+single `.ts` file through four lowering stages inside Offscript itself:
+
+1. `baseline` — TS7-emitted JavaScript compiled through the generic JS backend.
+2. `hybrid` — legacy `f64` + generic-object lowering pass.
+3. `typed` — allocating native Wasm GC structs and fixed arrays.
+4. `scalar` — native lowering with scalar-replaced locals.
+
+It runs the resulting modules to verify every stage prints identical output,
+and writes the intermediate `.ir.txt` and `.wat` files so you can inspect what
+native lowering and scalar replacement eliminated:
 
 ```sh
 offscript compare examples/loop.ts target/inspect
 offscript compare examples/loop.ts target/inspect --bench workload 10000
 ```
 
-Writes `baseline.js`, `program.ir.txt`, `record-plan.txt`, `scalar.ir.txt`,
-`scalar-plan.txt`, `{baseline,hybrid,typed,scalar}.{wat,wasm}`,
+Outputs include `baseline.js`, `program.ir.txt`, `record-plan.txt`,
+`scalar.ir.txt`, `scalar-plan.txt`, `{baseline,hybrid,typed,scalar}.{wat,wasm}`,
 `*-function-N.wat`, `hybrid-unavailable.txt` (if applicable), and
-`benchmark.txt`. `--bench FUNCTION N` calls an exported `(number) => number`
-entrypoint and reports compile/instantiate time, median runtime (`--warmup`,
-`--samples`, `--batch`), fuel, and executed GC/number-box allocations (add
-`--quickjs` / `--deno` for reference runs).
+`benchmark.txt`. Passing `--bench FUNCTION N` times an exported
+`(number) => number` entrypoint across the internal stages and reports
+compile/instantiate time, median runtime (`--warmup`, `--samples`, `--batch`),
+fuel, and executed GC/number-box allocations.
 
-Single-machine sample (`examples/loop.ts`, 2026-10-23, `--bench workload 10000`):
+Internal stage breakdown (`examples/loop.ts`, 2026-10-23, `--bench workload 10000`):
 
-| Variant | Median | Fuel | Number boxes | GC allocations |
+| Stage | Median | Fuel | Number boxes | GC allocations |
 | --- | ---: | ---: | ---: | ---: |
 | Generic JS backend (`baseline`) | 47.265 ms | 45,709,813 | 200,006 | 1,470,046 |
 | Native records (`typed`) | 3.371 ms | 360,011 | 0 | 10,000 |
 | Scalar replaced (`scalar`) | 0.024 ms | 340,011 | **0** | **0** |
+
+As an optional convenience for local inspection, `--bench FUNCTION N` can also
+invoke a locally installed `qjs` or `deno` binary when `--quickjs` or `--deno`
+is passed.
 
 ## Rust embedding API
 
