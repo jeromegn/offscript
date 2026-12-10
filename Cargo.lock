@@ -459,8 +459,7 @@ dependencies = [
 [[package]]
 name = "cranelift-assembler-x64"
 version = "0.137.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3307701abcb90554ee72fdb0db36ee0334a4abe380c4d87a5b04a6942613c3a"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 dependencies = [
  "cranelift-assembler-x64-meta",
 ]
@@ -468,8 +467,7 @@ dependencies = [
 [[package]]
 name = "cranelift-assembler-x64-meta"
 version = "0.137.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e62d0e19f9f5fa0c4243236df1ffdf139d207600b4402ac41ceba8dbe7ca0f3d"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 dependencies = [
  "cranelift-srcgen",
 ]
@@ -477,8 +475,7 @@ dependencies = [
 [[package]]
 name = "cranelift-bforest"
 version = "0.137.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47784bc3c4b57c0182bb8ff04aae5d5f5fc6bae8ba26b1212c9a659b90dab84e"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 dependencies = [
  "cranelift-entity",
  "wasmtime-internal-core",
@@ -487,8 +484,7 @@ dependencies = [
 [[package]]
 name = "cranelift-bitset"
 version = "0.137.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e13d120406f713dbce1940751e77bbb14daad1261379b7200c19285953e79a1d"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 dependencies = [
  "serde",
  "serde_derive",
@@ -498,6 +494,7 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen"
 version = "0.137.0"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 dependencies = [
  "bumpalo",
  "cranelift-assembler-x64",
@@ -527,8 +524,7 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen-meta"
 version = "0.137.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42295b38e9182954cb32a71812e3d64d66a90efc0a2ababb73e465ad4a1efccf"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 dependencies = [
  "cranelift-assembler-x64-meta",
  "cranelift-codegen-shared",
@@ -540,14 +536,12 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen-shared"
 version = "0.137.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5200fa877fb64cd30cabe0603f394333f88f69adf63e4db8d48a111d0c9d0dd"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 
 [[package]]
 name = "cranelift-control"
 version = "0.137.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b86250e480795fbb4425ea703bca7b75282998458ce74f5360843a31949f2bbc"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 dependencies = [
  "arbitrary",
 ]
@@ -555,8 +549,7 @@ dependencies = [
 [[package]]
 name = "cranelift-entity"
 version = "0.137.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "903c6592c7d600c251d20929f143543b7303ac70b072ad3394d65b29caf56f69"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 dependencies = [
  "cranelift-bitset",
  "serde",
@@ -567,6 +560,7 @@ dependencies = [
 [[package]]
 name = "cranelift-frontend"
 version = "0.137.0"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 dependencies = [
  "cranelift-codegen",
  "hashbrown 0.17.1",
@@ -578,14 +572,12 @@ dependencies = [
 [[package]]
 name = "cranelift-isle"
 version = "0.137.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1c5809e8636a37e5a25ecc35242d33d6e7391c49b67488b83446e2898af2a2f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 
 [[package]]
 name = "cranelift-native"
 version = "0.137.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "815c559daf605a5b4ea35530604643c1e87504353c0d1a14763f9c2b9d518493"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 dependencies = [
  "cranelift-codegen",
  "libc",
@@ -596,8 +588,7 @@ dependencies = [
 [[package]]
 name = "cranelift-srcgen"
 version = "0.137.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d633ff621e7f31a943431da0d7dd37c4376766c60bd7171216de1c7ccabfb370"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 
 [[package]]
 name = "crc32fast"
@@ -2357,10 +2348,10 @@ checksum = "7c87def4c32ab89d880effc9e097653c8da5d6ef28e6b539d313baaacfbafcbe"
 [[package]]
 name = "oxc_allocator"
 version = "0.157.0"
+source = "git+https://github.com/jeromegn/oxc.git?rev=fcc9bdf5adab95a204c86064797b2d94d9984240#fcc9bdf5adab95a204c86064797b2d94d9984240"
 dependencies = [
  "allocator-api2",
  "hashbrown 0.17.1",
- "offscript-preparation-buffer",
  "oxc_data_structures",
  "rustc-hash",
 ]
@@ -2368,6 +2359,7 @@ dependencies = [
 [[package]]
 name = "oxc_ast"
 version = "0.157.0"
+source = "git+https://github.com/jeromegn/oxc.git?rev=fcc9bdf5adab95a204c86064797b2d94d9984240#fcc9bdf5adab95a204c86064797b2d94d9984240"
 dependencies = [
  "bitflags 2.13.2",
  "oxc_allocator",
@@ -2384,6 +2376,7 @@ dependencies = [
 [[package]]
 name = "oxc_ast_macros"
 version = "0.157.0"
+source = "git+https://github.com/jeromegn/oxc.git?rev=fcc9bdf5adab95a204c86064797b2d94d9984240#fcc9bdf5adab95a204c86064797b2d94d9984240"
 dependencies = [
  "phf 0.14.0",
  "proc-macro2",
@@ -2394,6 +2387,7 @@ dependencies = [
 [[package]]
 name = "oxc_ast_visit"
 version = "0.157.0"
+source = "git+https://github.com/jeromegn/oxc.git?rev=fcc9bdf5adab95a204c86064797b2d94d9984240#fcc9bdf5adab95a204c86064797b2d94d9984240"
 dependencies = [
  "oxc_allocator",
  "oxc_ast",
@@ -2404,14 +2398,12 @@ dependencies = [
 [[package]]
 name = "oxc_data_structures"
 version = "0.157.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f5a93745ef56da781d571d2f1b73204b6cf798f43576371e025983eeb9a671c"
+source = "git+https://github.com/jeromegn/oxc.git?rev=fcc9bdf5adab95a204c86064797b2d94d9984240#fcc9bdf5adab95a204c86064797b2d94d9984240"
 
 [[package]]
 name = "oxc_diagnostics"
 version = "0.157.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "58c6b5b618484b442fc5de6dc678f4897b3d7e72b38cb07525f7c9981d17e418"
+source = "git+https://github.com/jeromegn/oxc.git?rev=fcc9bdf5adab95a204c86064797b2d94d9984240#fcc9bdf5adab95a204c86064797b2d94d9984240"
 dependencies = [
  "bytecount",
  "cow-utils",
@@ -2428,8 +2420,7 @@ dependencies = [
 [[package]]
 name = "oxc_ecmascript"
 version = "0.157.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db30ae962dfe1bf909976e4eecdc6912e95d033ee2f4a23d130277935d81cb8"
+source = "git+https://github.com/jeromegn/oxc.git?rev=fcc9bdf5adab95a204c86064797b2d94d9984240#fcc9bdf5adab95a204c86064797b2d94d9984240"
 dependencies = [
  "itoa",
  "memchr",
@@ -2446,8 +2437,7 @@ dependencies = [
 [[package]]
 name = "oxc_estree"
 version = "0.157.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c00eabcc7d5192186f18430cf9b715d308bd677d2c759555f340f54da63cab4d"
+source = "git+https://github.com/jeromegn/oxc.git?rev=fcc9bdf5adab95a204c86064797b2d94d9984240#fcc9bdf5adab95a204c86064797b2d94d9984240"
 
 [[package]]
 name = "oxc_index"
@@ -2462,6 +2452,7 @@ dependencies = [
 [[package]]
 name = "oxc_parser"
 version = "0.157.0"
+source = "git+https://github.com/jeromegn/oxc.git?rev=fcc9bdf5adab95a204c86064797b2d94d9984240#fcc9bdf5adab95a204c86064797b2d94d9984240"
 dependencies = [
  "bitflags 2.13.2",
  "cow-utils",
@@ -2485,8 +2476,7 @@ dependencies = [
 [[package]]
 name = "oxc_regular_expression"
 version = "0.157.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f27d21be07f700bbcb2a5ed58ae19bf04e4ffe0a165e883eb87190756c7e4652"
+source = "git+https://github.com/jeromegn/oxc.git?rev=fcc9bdf5adab95a204c86064797b2d94d9984240#fcc9bdf5adab95a204c86064797b2d94d9984240"
 dependencies = [
  "bitflags 2.13.2",
  "oxc_allocator",
@@ -2502,6 +2492,7 @@ dependencies = [
 [[package]]
 name = "oxc_semantic"
 version = "0.157.0"
+source = "git+https://github.com/jeromegn/oxc.git?rev=fcc9bdf5adab95a204c86064797b2d94d9984240#fcc9bdf5adab95a204c86064797b2d94d9984240"
 dependencies = [
  "itertools 0.15.0",
  "memchr",
@@ -2523,8 +2514,7 @@ dependencies = [
 [[package]]
 name = "oxc_span"
 version = "0.157.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f95c05b5dffdef9921037eee90b4b79762cf5dab1fb2daa380253cbf3f053a49"
+source = "git+https://github.com/jeromegn/oxc.git?rev=fcc9bdf5adab95a204c86064797b2d94d9984240#fcc9bdf5adab95a204c86064797b2d94d9984240"
 dependencies = [
  "compact_str",
  "oxc_allocator",
@@ -2536,8 +2526,7 @@ dependencies = [
 [[package]]
 name = "oxc_str"
 version = "0.157.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b840f3ac441b53e08f49c8f63349fa24ae4b943886a54f28a885ba36cf125af4"
+source = "git+https://github.com/jeromegn/oxc.git?rev=fcc9bdf5adab95a204c86064797b2d94d9984240#fcc9bdf5adab95a204c86064797b2d94d9984240"
 dependencies = [
  "compact_str",
  "hashbrown 0.17.1",
@@ -2549,8 +2538,7 @@ dependencies = [
 [[package]]
 name = "oxc_syntax"
 version = "0.157.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f5c900d06effaaca788faba9558bc5520d9de9c6b2bcdc708875751b04db59c"
+source = "git+https://github.com/jeromegn/oxc.git?rev=fcc9bdf5adab95a204c86064797b2d94d9984240#fcc9bdf5adab95a204c86064797b2d94d9984240"
 dependencies = [
  "bitflags 2.13.2",
  "cow-utils",
@@ -2848,8 +2836,7 @@ dependencies = [
 [[package]]
 name = "pulley-interpreter"
 version = "50.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6af498fa3ca312fe5a07178757781059b75a331f24d53aeb3706e51ad73317bd"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 dependencies = [
  "cranelift-bitset",
  "log",
@@ -2860,8 +2847,7 @@ dependencies = [
 [[package]]
 name = "pulley-macros"
 version = "50.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0ba9959a3a286b7a2fb16466b7d1a804a117f81a98b7ac6d86cabd5ba037f3d"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4127,6 +4113,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 [[package]]
 name = "unicode-id-start"
 version = "1.1.2"
+source = "git+https://github.com/jeromegn/unicode-id-start.git?rev=105fd0c8d0c9bade32475a16a1a3eda2c259fd52#105fd0c8d0c9bade32475a16a1a3eda2c259fd52"
 
 [[package]]
 name = "unicode-ident"
@@ -4350,8 +4337,7 @@ dependencies = [
 [[package]]
 name = "wasm-encoder"
 version = "0.262.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4495a6f85dd94c411c749303efcbc5defade0b0cbdbc0541495241ab917a9b5a"
+source = "git+https://github.com/jeromegn/wasm-tools.git?rev=24a6d9632a474d60d5d8298a7255f86713ed1758#24a6d9632a474d60d5d8298a7255f86713ed1758"
 dependencies = [
  "leb128fmt",
  "wasmparser 0.262.0",
@@ -4397,8 +4383,7 @@ dependencies = [
 [[package]]
 name = "wasmparser"
 version = "0.262.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "974d643b125b272607e2fff8012ea14a8328acd7621e4bafa7afb32500052b1b"
+source = "git+https://github.com/jeromegn/wasm-tools.git?rev=24a6d9632a474d60d5d8298a7255f86713ed1758#24a6d9632a474d60d5d8298a7255f86713ed1758"
 dependencies = [
  "bitflags 2.13.2",
  "indexmap",
@@ -4419,6 +4404,7 @@ dependencies = [
 [[package]]
 name = "wasmtime"
 version = "50.0.0"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 dependencies = [
  "addr2line",
  "async-trait",
@@ -4458,6 +4444,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-environ"
 version = "50.0.0"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 dependencies = [
  "anyhow",
  "cpp_demangle",
@@ -4486,14 +4473,12 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-component-util"
 version = "50.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2626398b21bf4b1547fdbadc68afd5cbe69c89ca2a1d6c45fd56fd3b28177b93"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 
 [[package]]
 name = "wasmtime-internal-core"
 version = "50.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83d4ac46034b149aed44335595402503094a04e3b70d0cff8c169d83437318b8"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 dependencies = [
  "hashbrown 0.17.1",
  "libm",
@@ -4503,6 +4488,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-cranelift"
 version = "50.0.0"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 dependencies = [
  "cranelift-codegen",
  "cranelift-control",
@@ -4530,8 +4516,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-fiber"
 version = "50.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2074dc297d5ec7f0cfff65c248798dfe4bbee4d760fc2956cc0eaf49d2eadef1"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 dependencies = [
  "cc",
  "libc",
@@ -4544,8 +4529,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-jit-debug"
 version = "50.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e990e2fb7710dd73af071ecf60908072935be7a5c689b4a07e9a2adc7995151"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 dependencies = [
  "cc",
  "wasmtime-internal-versioned-export-macros",
@@ -4554,8 +4538,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-jit-icache-coherence"
 version = "50.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf25a1b3b925915f845927967554400554db9cebd3a7038a6fca0cf6e9bbaf6a"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 dependencies = [
  "libc",
  "wasmtime-internal-core",
@@ -4565,8 +4548,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-unwinder"
 version = "50.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e69eb39fe5baf9e181269e6ced40f407d31afc8e514864e228ef0e087f4f5348"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 dependencies = [
  "cranelift-codegen",
  "log",
@@ -4577,8 +4559,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-versioned-export-macros"
 version = "50.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a805a26effdf564820580b7c4ce1c00fdee3f4a9465a5aeef944f9e0c254ec2e"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=e9253ca69afe21f10babec0852ff0c62c99ea0b6#e9253ca69afe21f10babec0852ff0c62c99ea0b6"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4601,6 +4582,7 @@ dependencies = [
 [[package]]
 name = "wast"
 version = "262.0.0"
+source = "git+https://github.com/jeromegn/wasm-tools.git?rev=24a6d9632a474d60d5d8298a7255f86713ed1758#24a6d9632a474d60d5d8298a7255f86713ed1758"
 dependencies = [
  "bumpalo",
  "leb128fmt",

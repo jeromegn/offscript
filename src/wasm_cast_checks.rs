@@ -1,6 +1,6 @@
-//! Stress tests for the type, null and array checks the vendored Cranelift
+//! Stress tests for the type, null and array checks the patched Cranelift
 //! answers from validated types and earlier tests (docs/cast-elision.md,
-//! `vendor/wasmtime-internal-cranelift/src/translate/cast_facts.rs`).
+//! `crates/cranelift/src/translate/cast_facts.rs` in the Wasmtime fork).
 //!
 //! Hand-written Wasm runs values of changing types through tests followed by
 //! casts in loops, guards, `br_on_cast` and `br_on_cast_fail` chains and

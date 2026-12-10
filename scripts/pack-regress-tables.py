@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Rewrite vendor/regress/src/unicodetables.rs to compact, lazily decoded tables.
+"""Rewrite regress's src/unicodetables.rs to compact, lazily decoded tables.
 
 regress generates its Unicode tables as `[Interval; N]` constants (8 bytes per
 range) and emoji sequence tables as `&[&[u32]]` (a slice header per sequence
 plus 4 bytes per code point). Every compiled Offscript program embeds the
 engine, so these tables dominate its fixed size. This script replaces them with
-byte strings decoded on first use by `crate::packed` (see vendor/regress/
-OFFSCRIPT.md):
+byte strings decoded on first use by `crate::packed` (see OFFSCRIPT.md in the
+https://github.com/jeromegn/regress fork):
 
 - ranges: LEB128 of the gap from the previous range's end, then of the length;
 - sequences: front coding against the previous sequence (shared prefix
@@ -19,7 +19,9 @@ import re
 import sys
 from pathlib import Path
 
-path = Path(sys.argv[1] if len(sys.argv) > 1 else 'vendor/regress/src/unicodetables.rs')
+if len(sys.argv) != 2:
+    sys.exit('usage: pack-regress-tables.py PATH/TO/regress/src/unicodetables.rs')
+path = Path(sys.argv[1])
 source = path.read_text()
 if 'PackedIntervals' in source:
     sys.exit(f'{path} is already packed')

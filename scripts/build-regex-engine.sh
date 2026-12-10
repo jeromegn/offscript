@@ -35,7 +35,14 @@ target="$toplevel/target/regex-engine"
 # The engine imports its memory (env.memory), so the same module links
 # statically into a whole program or loads into a runtime's store on first
 # use (docs/lazy-engines.md).
-export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C link-arg=-zstack-size=262144 -C link-arg=--import-memory --remap-path-prefix=$toplevel=/offscript --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$std_source"
+# regress comes from a pinned git fork. Map its Cargo checkout to the path it
+# had when vendored, so its panic locations (and the engine) are unchanged.
+manifest="$toplevel/crates/regex-engine/Cargo.toml"
+"$toplevel/scripts/cargo.sh" fetch --locked --manifest-path "$manifest" >/dev/null
+regress_rev="$(sed -n 's|^source = "git+https://github.com/jeromegn/regress.git?rev=[0-9a-f]*#\([0-9a-f]*\)"$|\1|p' "$toplevel/crates/regex-engine/Cargo.lock")"
+regress_source="$(ls -d "$cargo_home"/git/checkouts/regress-*/"${regress_rev:0:7}" 2>/dev/null | head -1)"
+[ -n "$regress_rev" ] && [ -d "$regress_source" ] || { echo "build-regex-engine: no regress checkout for ${regress_rev:-?}" >&2; exit 1; }
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C link-arg=-zstack-size=262144 -C link-arg=--import-memory --remap-path-prefix=$toplevel=/offscript --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$regress_source=/offscript/vendor/regress --remap-path-prefix=$std_source"
 export RUSTC_WRAPPER=""
 if [ "$names" = 1 ]; then
     # wasm-ld keeps the name section unless it strips symbols; the code is
@@ -44,7 +51,7 @@ if [ "$names" = 1 ]; then
     target="$target-names"
 fi
 "$toplevel/scripts/cargo.sh" build --offline --release --target wasm32-unknown-unknown \
-    --manifest-path "$toplevel/crates/regex-engine/Cargo.toml" --target-dir "$target"
+    --manifest-path "$manifest" --target-dir "$target"
 cp "$target/wasm32-unknown-unknown/release/offscript_regex_engine.wasm" "$toplevel/src/regex_engine.wasm"
 printf 'build-regex-engine: wrote src/regex_engine.wasm (%s bytes%s)\n' "$(stat -c %s "$toplevel/src/regex_engine.wasm")" \
     "$([ "$names" = 1 ] && echo ', with names; rebuild without --names before committing')"

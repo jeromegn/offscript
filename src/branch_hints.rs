@@ -6,9 +6,9 @@
 //! A hint marks one side of an `if` or `br_if` unlikely. Wasmtime with
 //! `Config::wasm_branch_hinting` makes the first block of that side cold
 //! (for an `if` without an `else` whose consequent cannot fall through, the
-//! code after it: vendor/wasmtime-internal-cranelift `code_translator.rs`);
+//! code after it: crates/cranelift `code_translator.rs` in the Wasmtime fork);
 //! Cranelift lays cold blocks out after the function's hot code and lets
-//! calls in them keep the caller's registers (vendor/cranelift-codegen
+//! calls in them keep the caller's registers (the fork's cranelift/codegen
 //! `CallInfo::cold_saves`). Engines that do not read the section, Wasmtime
 //! by default among them, ignore it: it is an ordinary custom section, and
 //! hints never change what the module does.
@@ -29,7 +29,7 @@
 //! most inline-cache misses are tail calls at the end of their function,
 //! already out of the way and no call that returns. Calls in the cold blocks
 //! Wasmtime makes itself (allocation slow paths) carry the measured gain
-//! (vendor/cranelift-codegen/OFFSCRIPT.md).
+//! (cranelift/codegen/OFFSCRIPT.md in the Wasmtime fork).
 use std::cell::Cell;
 use wast::core::{BranchHint, Instruction as I};
 use wast::token::Index;
@@ -567,7 +567,7 @@ mod tests {
     /// call that allocates enough to collect, throws through the loop's
     /// frame, or traps under it. Calls in cold blocks keep the caller's
     /// registers by saving the live ones around the call
-    /// (vendor/cranelift-codegen `CallInfo::cold_saves`); the collector moves
+    /// (the Wasmtime fork's cranelift/codegen `CallInfo::cold_saves`); the collector moves
     /// the list's nodes while the loop's values sit in caller-saved
     /// registers, and unwinding discards the frame without restoring them.
     const COLD_CALLS: &str = r#"(module

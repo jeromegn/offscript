@@ -136,8 +136,19 @@ fn local() -> Arc<Mutex<Scratch>> {
             })
             .clone()
     });
-    offscript_preparation_buffer::attach(&state.lock().unwrap().buffers);
+    attach_buffers(&state.lock().unwrap().buffers);
     state
+}
+/// Route Oxc arena chunks through the preparation buffer pool, then make
+/// `pool` this thread's pool. Registration is process-wide and idempotent
+/// (one atomic load after the first call); chunks only pool while a pool is
+/// attached and enabled, so arenas created earlier keep native layouts.
+pub(crate) fn attach_buffers(pool: &Arc<Mutex<offscript_preparation_buffer::Pool>>) {
+    oxc_allocator::set_chunk_hooks(
+        offscript_preparation_buffer::allocate_chunk,
+        offscript_preparation_buffer::deallocate_chunk,
+    );
+    offscript_preparation_buffer::attach(pool);
 }
 fn reap() {
     let registry = REGISTRY.get().unwrap();
@@ -404,7 +415,7 @@ mod tests {
         std::thread::spawn(|| {
             use offscript_preparation_buffer as buffers;
             let pool = Arc::new(Mutex::new(buffers::Pool::default()));
-            buffers::attach(&pool);
+            super::attach_buffers(&pool);
             for align in [1, 16, 4096, 262144] {
                 let layout = std::alloc::Layout::from_size_align(256 << 10, align).unwrap();
                 let (start, base, backing) = buffers::allocate_chunk(layout).unwrap();
@@ -438,7 +449,7 @@ mod tests {
             use offscript_preparation_buffer as buffers;
             for compact in [false, true] {
                 let pool = Arc::new(Mutex::new(buffers::Pool::default()));
-                buffers::attach(&pool);
+                super::attach_buffers(&pool);
                 // Fill the returned backing so a missed zero-fill is visible.
                 let mut backing = vec![0xa5; 512 << 10];
                 let address = backing.as_mut_ptr();
@@ -477,7 +488,7 @@ mod tests {
         std::thread::spawn(|| {
             use offscript_preparation_buffer as buffers;
             let pool = Arc::new(Mutex::new(buffers::Pool::default()));
-            buffers::attach(&pool);
+            super::attach_buffers(&pool);
             buffers::recycle(vec![1; 1 << 20]);
             let mut large = vec![2; (8 << 20) - 1];
             let address = large.as_mut_ptr();
@@ -497,7 +508,7 @@ mod tests {
         std::thread::spawn(|| {
             use offscript_preparation_buffer as buffers;
             let pool = Arc::new(Mutex::new(buffers::Pool::default()));
-            buffers::attach(&pool);
+            super::attach_buffers(&pool);
             buffers::recycle(vec![1; 4 << 20]);
             let fresh = buffers::take(9 << 20);
             assert!(fresh.is_empty());
@@ -510,7 +521,7 @@ mod tests {
         std::thread::spawn(|| {
             use offscript_preparation_buffer as buffers;
             let pool = Arc::new(Mutex::new(buffers::Pool::default()));
-            buffers::attach(&pool);
+            super::attach_buffers(&pool);
             let mut existing = vec![1; 512 << 10];
             let address = existing.as_mut_ptr();
             buffers::recycle(existing);
@@ -534,7 +545,7 @@ mod tests {
         std::thread::spawn(|| {
             use offscript_preparation_buffer as buffers;
             let pool = Arc::new(Mutex::new(buffers::Pool::default()));
-            buffers::attach(&pool);
+            super::attach_buffers(&pool);
             let layout = std::alloc::Layout::from_size_align(256 << 10, 16).unwrap();
             let (_, base, backing) = buffers::allocate_chunk(layout).unwrap();
             assert_eq!(backing.align(), 1);
@@ -558,7 +569,7 @@ mod tests {
         std::thread::spawn(|| {
             use offscript_preparation_buffer as buffers;
             let pool = Arc::new(Mutex::new(buffers::Pool::default()));
-            buffers::attach(&pool);
+            super::attach_buffers(&pool);
             buffers::recycle(vec![1; 4 << 20]);
             let payload = buffers::take_packed(512 << 10);
             assert!(payload.is_empty());
@@ -571,14 +582,14 @@ mod tests {
     fn shared_budget_and_idle_release_include_dead_chunks() {
         let mut scratch = Scratch::default();
         scratch.buffers.lock().unwrap().set_limit(LIMIT);
-        offscript_preparation_buffer::attach(&scratch.buffers);
+        attach_buffers(&scratch.buffers);
         offscript_preparation_buffer::recycle(vec![7; 4 << 20]);
         assert_eq!(scratch.bytes(), 4 << 20);
         let now = Instant::now();
         scratch.trim(now);
         scratch.expire(now + IDLE);
         assert_eq!(scratch.bytes(), 0);
-        offscript_preparation_buffer::attach(&scratch.buffers);
+        attach_buffers(&scratch.buffers);
         offscript_preparation_buffer::recycle(vec![7; 4 << 20]);
         scratch.arena = Some(Allocator::with_capacity(LIMIT - (2 << 20)));
         scratch.trim(now);
@@ -761,7 +772,8 @@ mod tests {
 #[cfg(test)]
 mod table_tests {
     use super::*;
-    use offscript_preparation_buffer::{Pool, attach, recycle, take, table};
+    use offscript_preparation_buffer::{Pool, recycle, take, table};
+    use super::attach_buffers as attach;
     #[test]
     fn typed_tables_borrow_byte_pages_and_return_the_true_layout() {
         std::thread::spawn(|| {
@@ -830,7 +842,7 @@ mod native_table_tests {
         std::thread::spawn(|| {
             use offscript_preparation_buffer as buffers;
             let pool = std::sync::Arc::new(std::sync::Mutex::new(buffers::Pool::default()));
-            buffers::attach(&pool);
+            super::attach_buffers(&pool);
             buffers::recycle(vec![0xa5; 1 << 20]);
             let mut values = buffers::Table::native();
             values.reserve_exact(40_000);

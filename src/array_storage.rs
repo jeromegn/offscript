@@ -196,7 +196,7 @@ fn empty_arrays_share_only_unwritable_backing_storage() {
     call(&mut store, &instance, "populate");
     store.gc(None).unwrap();
     // The copying collector's objects have a 12-byte header and 8-byte
-    // alignment (vendor/wasmtime-environ, docs/gc-heap.md): an Array wrapper
+    // alignment (the Wasmtime fork's crates/environ, docs/gc-heap.md): an Array wrapper
     // occupies 40 bytes. No per-array empty backing survives, and wrappers
     // are distinct.
     assert_eq!(store.gc_heap_allocated_bytes() - before, 1000 * 40);

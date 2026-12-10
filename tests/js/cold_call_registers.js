@@ -1,7 +1,7 @@
 // Calls in cold blocks (allocation slow paths, error paths, inline-cache
 // misses) keep the caller's registers: Cranelift saves the live ones around
 // the call instead of keeping them in callee-saved registers or spilling them
-// on the hot path (vendor/cranelift-codegen `CallInfo::cold_saves`). Integers,
+// on the hot path (cranelift/codegen `CallInfo::cold_saves` in the Wasmtime fork). Integers,
 // doubles and objects stay live across collections, rare throws and misses.
 
 function churn(n) {

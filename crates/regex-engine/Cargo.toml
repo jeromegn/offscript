@@ -12,7 +12,7 @@ crate-type = ["cdylib"]
 path = "lib.rs"
 
 [dependencies]
-regress = { path = "../../vendor/regress", default-features = false, features = ["std", "utf16"] }
+regress = { git = "https://github.com/jeromegn/regress.git", rev = "4195627fc9d09fedf4bba1c931f438d5e60fb663", default-features = false, features = ["std", "utf16"] }
 
 [profile.release]
 opt-level = 3

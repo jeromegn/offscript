@@ -9,10 +9,11 @@ derivatives described below) are distributed under the Apache License 2.0,
 which governs those components and their modifications.
 
 Offscript contains, is derived from, or links the third-party works listed
-below. Each retains its own copyright and license; vendored copies keep their
-upstream license files next to their sources. Where Offscript modified a
-vendored work, the vendored sources carry the changes, and an OFFSCRIPT.md file
-in that directory describes them where present.
+below. Each retains its own copyright and license. Where Offscript modified a
+work, the changes live either in this repository (crates/) or in a fork under
+https://github.com/jeromegn pinned by revision in Cargo.toml; the fork keeps the
+upstream license files, and an OFFSCRIPT.md file next to a modified crate
+describes its changes where present.
 
 -------------------------------------------------------------------------------
 JAWSM and Tarnik AST
@@ -42,11 +43,12 @@ https://github.com/bytecodealliance/wasmtime
 Copyright (c) the Bytecode Alliance and Wasmtime/Cranelift contributors
 Licensed under the Apache License, Version 2.0, WITH LLVM-exception.
 
-Offscript executes on Wasmtime 50. Patched copies of wasmtime,
-wasmtime-environ, wasmtime-internal-cranelift, cranelift-codegen and
-cranelift-frontend are vendored under vendor/.
-The wast crate (vendor/wast) is licensed Apache-2.0 WITH LLVM-exception OR
-Apache-2.0 OR MIT.
+Offscript executes on Wasmtime 50. Patched wasmtime, wasmtime-environ,
+wasmtime-internal-cranelift, cranelift-codegen and cranelift-frontend come
+from the fork https://github.com/jeromegn/wasmtime at a pinned revision
+(Cargo.toml, [patch.crates-io]).
+The wast crate, patched in the fork https://github.com/jeromegn/wasm-tools,
+is licensed Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT.
 
 -------------------------------------------------------------------------------
 Oxc and tsrs
@@ -59,7 +61,8 @@ Licensed under the MIT License.
 
 Oxc provides the JavaScript/TypeScript parser, AST and semantic analysis
 (oxc_parser, oxc_ast, oxc_ast_macros, oxc_ast_visit, oxc_semantic and
-oxc_allocator are vendored with modifications under vendor/). tsrs provides
+oxc_allocator are patched in the fork https://github.com/jeromegn/oxc, used at
+a pinned revision). tsrs provides
 the TypeScript 7 type checker used by native TypeScript and --mode js.
 
 -------------------------------------------------------------------------------
@@ -76,8 +79,8 @@ Copyright (c) the Boa developers
 Licensed under the MIT License or the Apache License 2.0.
 Used for the Temporal built-in.
 
-unicode-id-start (vendor/unicode-id-start) is licensed
-(MIT OR Apache-2.0) AND Unicode-3.0.
+unicode-id-start (patched in the fork https://github.com/jeromegn/unicode-id-start)
+is licensed (MIT OR Apache-2.0) AND Unicode-3.0.
 
 -------------------------------------------------------------------------------
 musl libc math functions
@@ -129,7 +132,8 @@ regress
 regress -- https://github.com/ridiculousfish/regress
 Copyright (c) the regress authors
 Licensed under the MIT License or the Apache License 2.0.
-Vendored with modifications under vendor/regress (RegExp engine).
+Patched in the fork https://github.com/jeromegn/regress (RegExp engine,
+crates/regex-engine), used at a pinned revision.
 
 -------------------------------------------------------------------------------
 Benchmarks
