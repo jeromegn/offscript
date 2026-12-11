@@ -1107,6 +1107,7 @@ pub struct HostCapabilityState {
     tz_ids: HashMap<String, i32>,
     last_host_resp_len: usize,
     pub host_call_count: u64,
+    pub wasi: crate::wasi_host::WasiHostState,
 }
 
 impl HostCapabilityState {
@@ -1140,6 +1141,7 @@ impl HostCapabilityState {
         }
         self.last_host_resp_len = 0;
         self.host_call_count = 0;
+        self.wasi.clear_state_only();
     }
 
     /// Zero any touched bytes in `SLOT2_HOST_RESP_GPA` and release per-tenant
@@ -1530,6 +1532,7 @@ impl HostCapabilityState {
                     Err(code) => (HostCallResponse { status: -code, ..Default::default() }, Vec::new()),
                 }
             }
+            0x0600..=0x06ff => self.wasi.dispatch(req, req_bytes),
             _ => (HostCallResponse { status: -28, ..Default::default() }, Vec::new()),
         }
     }

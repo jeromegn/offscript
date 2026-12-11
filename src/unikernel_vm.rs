@@ -7,13 +7,17 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use kvm_ioctls::Kvm;
-use offscript_unikernel_abi::{CALL_OFFSCRIPT_RUN, HOST_CAP_ALL, STATUS_OK};
+use offscript_unikernel_abi::{
+    CALL_F64_PAIR_TO_F64, CALL_OFFSCRIPT_RUN, CALL_UNIT_TO_F64, CALL_UNIT_TO_I32,
+    CALL_UNIT_TO_UNIT, HOST_CAP_ALL, STATUS_OK,
+};
 use offscript_unikernel_vmm::host_capabilities::{
     default_intl_data_blob_ref, pack_default_tzif_blob,
 };
 use offscript_unikernel_vmm::snapshot::{
     MaterializedSnapshot, SnapshotLayer, WarmVm, sha256_bytes,
 };
+use offscript_unikernel_vmm::wasi_host::{WasiConfig, parse_embedded_script_sources};
 use offscript_unikernel_vmm::{RunRequest, UnikernelImage, run_cwasm_once};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{ExportDefaultDeclarationKind, Expression, Statement};
@@ -96,24 +100,27 @@ const VM_HELP: &str = "\
 Offscript MicroVM — Bare-Metal Ring-0 Wasmtime AoT KVM Runner
 
 Usage:
-  offscript vm prewarm [--cache-dir DIR] [--unikernel-elf PATH] [--force]
+  offscript vm prewarm [--node-compat] [--cache-dir DIR] [--unikernel-elf PATH] [--force]
   offscript vm snapshot <entry.js|entry.ts> -o <app.uksnap> [--mode js] [--http]
                         [--cache-dir DIR] [--unikernel-elf PATH]
-  offscript vm run <entry.js|entry.ts|app.uksnap> [--mode native|js] [--native]
+  offscript vm run <entry.js|entry.ts|app.wasm|app.cwasm|app.uksnap>
+                   [--mode native|js] [--native] [--node-compat]
+                   [--dir GUEST[:HOST]]... [--env KEY=VAL]... [--export NAME]
                    [--vm-stats] [--request PAYLOAD]
-                   [--cache-dir DIR] [--unikernel-elf PATH]
+                   [--cache-dir DIR] [--unikernel-elf PATH] [-- ARGS...]
   offscript vm serve <server.js|server.ts|app.uksnap> [--listen IP:PORT]
                      [--workers N] [--stateless-reset] [--mode js]
                      [--cache-dir DIR] [--unikernel-elf PATH]
 
 Commands:
-  prewarm   Compile and cache Slot 0 runtime.cwasm + regex_engine.cwasm and the
-            L0 generic ES2025+ base snapshot (es2025-base.snap) under
+  prewarm   Compile and cache Slot 0 runtime.cwasm + lazy engines and the
+            L0 generic ES2025+ (or --node-compat) base snapshot under
             $OFFSCRIPT_CACHE_DIR/unikernel (or ~/.cache/offscript/unikernel).
   snapshot  Compile an ES2025+ script/server as a --link runtime unit, run top-level
             $init on L0 to HC_READY_FOR_REQUEST, and write a shippable .uksnap bundle.
-  run       Execute strict Native .ts, ES2025+ .js/.ts on cached L0 CoW, or a
-            prebuilt .uksnap (L0 + L1 layered restore) inside a KVM microVM.
+  run       Execute strict Native .ts, ES2025+ / --node-compat .js/.ts on cached
+            L0 CoW, any .wasm/.cwasm (Offscript or standalone WASI), or a prebuilt
+            .uksnap bundle inside a KVM microVM.
   serve     Run a multi-worker HTTP/1.1 server backed by core-pinned KVM microVMs
             (1 VMEXIT/request; requires building with --features unikernel-vm,http).
 ";
@@ -320,10 +327,15 @@ pub struct SnapshotReport {
     pub total_ms: f64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct VmRunOptions {
     pub input: PathBuf,
     pub mode: Option<RunMode>,
+    pub node_compat: bool,
+    pub dir_mounts: Vec<(String, PathBuf)>,
+    pub env: Vec<(String, String)>,
+    pub args: Vec<String>,
+    pub export: Option<String>,
     pub vm_stats: bool,
     pub request: Option<String>,
     pub cache_dir: Option<PathBuf>,
@@ -487,21 +499,31 @@ fn on_large_stack<T: Send>(f: impl FnOnce() -> Result<T> + Send) -> Result<T> {
     })
 }
 
-fn current_script_runtime_id() -> Result<String> {
-    on_large_stack(|| {
+fn current_script_runtime_id_for(node_compat: bool) -> Result<String> {
+    on_large_stack(move || {
         let rt = crate::units::runtime_metadata(
             crate::units::Variant::Script,
-            crate::JavascriptOptions::default(),
+            crate::JavascriptOptions {
+                node_compat,
+                ..Default::default()
+            },
         )?;
         Ok(rt.manifest.id.clone())
     })
 }
 
-fn build_script_runtime_wasm() -> Result<(String, Vec<u8>)> {
-    on_large_stack(|| {
+fn current_script_runtime_id() -> Result<String> {
+    current_script_runtime_id_for(false)
+}
+
+fn build_script_runtime_wasm_for(node_compat: bool) -> Result<(String, Vec<u8>)> {
+    on_large_stack(move || {
         let rt = crate::units::runtime(
             crate::units::Variant::Script,
-            crate::JavascriptOptions::default(),
+            crate::JavascriptOptions {
+                node_compat,
+                ..Default::default()
+            },
         )?;
         Ok((rt.manifest.id.clone(), rt.wasm.clone()))
     })
@@ -516,35 +538,57 @@ fn read_cache_manifest(cache_dir: &Path) -> Option<CacheManifest> {
     Some(manifest)
 }
 
-fn cache_artifacts_exist(cache_dir: &Path) -> bool {
-    cache_dir.join("manifest.json").is_file()
-        && cache_dir.join("offscript-unikernel").is_file()
-        && cache_dir.join("runtime.cwasm").is_file()
-        && cache_dir.join("regex_engine.cwasm").is_file()
-        && cache_dir.join("normalizer.cwasm").is_file()
-        && cache_dir.join("temporal.cwasm").is_file()
-        && cache_dir.join("intl.cwasm").is_file()
-        && cache_dir.join("tzif.bin").is_file()
-        && cache_dir.join("es2025-base.snap").is_file()
+fn shared_engines_exist(base_dir: &Path) -> bool {
+    base_dir.join("regex_engine.cwasm").is_file()
+        && base_dir.join("normalizer.cwasm").is_file()
+        && base_dir.join("temporal.cwasm").is_file()
+        && base_dir.join("intl.cwasm").is_file()
+        && base_dir.join("tzif.bin").is_file()
+}
+
+fn variant_cache_dir(base_dir: &Path, node_compat: bool) -> PathBuf {
+    if node_compat {
+        base_dir.join("node-compat")
+    } else {
+        base_dir.to_path_buf()
+    }
+}
+
+fn cache_artifacts_exist(base_dir: &Path, node_compat: bool) -> bool {
+    let vdir = variant_cache_dir(base_dir, node_compat);
+    vdir.join("manifest.json").is_file()
+        && base_dir.join("offscript-unikernel").is_file()
+        && vdir.join("runtime.cwasm").is_file()
+        && shared_engines_exist(base_dir)
+        && vdir.join("es2025-base.snap").is_file()
 }
 
 /// Prewarm Slot 0 (`runtime.cwasm`, `regex_engine.cwasm`, `normalizer.cwasm`,
 /// `temporal.cwasm`, `intl.cwasm`, `FSI1` ICU4X Intl data, `FSTZ1` IANA TZif pack)
 /// and the `L0` generic ES2025+ base snapshot (`es2025-base.snap`) atomically.
 pub fn prewarm(opts: &PrewarmOptions, force: bool) -> Result<PrewarmReport> {
+    prewarm_variant(opts, force, false)
+}
+
+pub fn prewarm_variant(
+    opts: &PrewarmOptions,
+    force: bool,
+    node_compat: bool,
+) -> Result<PrewarmReport> {
     let t_total = Instant::now();
-    let cache_dir = resolve_cache_dir(opts.cache_dir.as_deref())?;
-    let elf_path = find_unikernel_elf(opts.unikernel_elf.as_deref(), Some(&cache_dir))?;
+    let base_dir = resolve_cache_dir(opts.cache_dir.as_deref())?;
+    let vdir = variant_cache_dir(&base_dir, node_compat);
+    let elf_path = find_unikernel_elf(opts.unikernel_elf.as_deref(), Some(&base_dir))?;
     let elf_bytes = fs::read(&elf_path)
         .with_context(|| format!("reading unikernel ELF {}", elf_path.display()))?;
     let elf_sha = hex_encode(&sha256_bytes(&elf_bytes));
 
-    if !force && cache_artifacts_exist(&cache_dir) {
-        if let Some(manifest) = read_cache_manifest(&cache_dir) {
-            let rt_id = current_script_runtime_id()?;
+    if !force && cache_artifacts_exist(&base_dir, node_compat) {
+        if let Some(manifest) = read_cache_manifest(&vdir) {
+            let rt_id = current_script_runtime_id_for(node_compat)?;
             if manifest.elf_sha256 == elf_sha && manifest.runtime_id == rt_id {
                 return Ok(PrewarmReport {
-                    cache_dir,
+                    cache_dir: vdir,
                     elf_path,
                     runtime_id: manifest.runtime_id,
                     elf_bytes: elf_bytes.len(),
@@ -564,50 +608,72 @@ pub fn prewarm(opts: &PrewarmOptions, force: bool) -> Result<PrewarmReport> {
     }
 
     let t_rt = Instant::now();
-    let (runtime_id, runtime_wasm) = build_script_runtime_wasm()?;
+    let (runtime_id, runtime_wasm) = build_script_runtime_wasm_for(node_compat)?;
     let build_runtime_ms = t_rt.elapsed().as_secs_f64() * 1000.0;
 
     let t_pre = Instant::now();
-    let regex_wasm = crate::regex_engine::REGEX.module();
-    let norm_wasm = crate::regex_engine::NORMALIZER.module();
-    let temporal_wasm = crate::regex_engine::TEMPORAL.module();
-    let intl_wasm = crate::regex_engine::INTL.module();
-    let (runtime_cwasm, regex_cwasm, norm_cwasm, temporal_cwasm, intl_cwasm) =
-        std::thread::scope(|s| -> Result<(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)> {
-            let rt_handle = s.spawn(|| {
-                precompile_for_unikernel(&runtime_wasm, DEFAULT_GC_HEAP_BYTES)
-                    .context("precompiling runtime.cwasm for unikernel")
-            });
-            let intl_handle = s.spawn(|| {
-                precompile_for_unikernel(intl_wasm, DEFAULT_GC_HEAP_BYTES)
-                    .context("precompiling intl.cwasm for unikernel")
-            });
-            let temporal_handle = s.spawn(|| {
-                precompile_for_unikernel(temporal_wasm, DEFAULT_GC_HEAP_BYTES)
-                    .context("precompiling temporal.cwasm for unikernel")
-            });
-            let regex_cwasm = precompile_for_unikernel(regex_wasm, DEFAULT_GC_HEAP_BYTES)
-                .context("precompiling regex_engine.cwasm for unikernel")?;
-            let norm_cwasm = precompile_for_unikernel(norm_wasm, DEFAULT_GC_HEAP_BYTES)
-                .context("precompiling normalizer.cwasm for unikernel")?;
-            let temporal_cwasm = temporal_handle
-                .join()
-                .unwrap_or_else(|p| std::panic::resume_unwind(p))?;
-            let intl_cwasm = intl_handle
-                .join()
-                .unwrap_or_else(|p| std::panic::resume_unwind(p))?;
-            let runtime_cwasm = rt_handle
-                .join()
-                .unwrap_or_else(|p| std::panic::resume_unwind(p))?;
-            Ok((
+    let reuse_shared = !force && shared_engines_exist(&base_dir);
+    let (runtime_cwasm, regex_cwasm, norm_cwasm, temporal_cwasm, intl_cwasm, tz_data) =
+        if reuse_shared {
+            let runtime_cwasm = precompile_for_unikernel(&runtime_wasm, DEFAULT_GC_HEAP_BYTES)
+                .context("precompiling runtime.cwasm for unikernel")?;
+            let regex_cwasm = fs::read(base_dir.join("regex_engine.cwasm"))?;
+            let norm_cwasm = fs::read(base_dir.join("normalizer.cwasm"))?;
+            let temporal_cwasm = fs::read(base_dir.join("temporal.cwasm"))?;
+            let intl_cwasm = fs::read(base_dir.join("intl.cwasm"))?;
+            let tz_data = fs::read(base_dir.join("tzif.bin"))?;
+            (
                 runtime_cwasm,
                 regex_cwasm,
                 norm_cwasm,
                 temporal_cwasm,
                 intl_cwasm,
-            ))
-        })?;
-    let tz_data = pack_default_tzif_blob().unwrap_or_default();
+                tz_data,
+            )
+        } else {
+            let regex_wasm = crate::regex_engine::REGEX.module();
+            let norm_wasm = crate::regex_engine::NORMALIZER.module();
+            let temporal_wasm = crate::regex_engine::TEMPORAL.module();
+            let intl_wasm = crate::regex_engine::INTL.module();
+            let (rt, re, no, te, inl) = std::thread::scope(
+                |s| -> Result<(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)> {
+                    let rt_handle = s.spawn(|| {
+                        precompile_for_unikernel(&runtime_wasm, DEFAULT_GC_HEAP_BYTES)
+                            .context("precompiling runtime.cwasm for unikernel")
+                    });
+                    let intl_handle = s.spawn(|| {
+                        precompile_for_unikernel(intl_wasm, DEFAULT_GC_HEAP_BYTES)
+                            .context("precompiling intl.cwasm for unikernel")
+                    });
+                    let temporal_handle = s.spawn(|| {
+                        precompile_for_unikernel(temporal_wasm, DEFAULT_GC_HEAP_BYTES)
+                            .context("precompiling temporal.cwasm for unikernel")
+                    });
+                    let regex_cwasm = precompile_for_unikernel(regex_wasm, DEFAULT_GC_HEAP_BYTES)
+                        .context("precompiling regex_engine.cwasm for unikernel")?;
+                    let norm_cwasm = precompile_for_unikernel(norm_wasm, DEFAULT_GC_HEAP_BYTES)
+                        .context("precompiling normalizer.cwasm for unikernel")?;
+                    let temporal_cwasm = temporal_handle
+                        .join()
+                        .unwrap_or_else(|p| std::panic::resume_unwind(p))?;
+                    let intl_cwasm = intl_handle
+                        .join()
+                        .unwrap_or_else(|p| std::panic::resume_unwind(p))?;
+                    let runtime_cwasm = rt_handle
+                        .join()
+                        .unwrap_or_else(|p| std::panic::resume_unwind(p))?;
+                    Ok((
+                        runtime_cwasm,
+                        regex_cwasm,
+                        norm_cwasm,
+                        temporal_cwasm,
+                        intl_cwasm,
+                    ))
+                },
+            )?;
+            let tz_data = pack_default_tzif_blob().unwrap_or_default();
+            (rt, re, no, te, inl, tz_data)
+        };
     let intl_data = default_intl_data_blob_ref();
     let precompile_ms = t_pre.elapsed().as_secs_f64() * 1000.0;
 
@@ -635,24 +701,28 @@ pub fn prewarm(opts: &PrewarmOptions, force: bool) -> Result<PrewarmReport> {
         DEFAULT_SLOT3_SIZE,
         DEFAULT_GC_HEAP_BYTES,
     )
-    .context("capturing L0 generic ES2025+ base snapshot")?;
+    .context("capturing L0 base snapshot")?;
     let l0_bytes_zstd = l0_layer
         .to_bytes(true)
         .context("compressing L0 snapshot with zstd")?;
     let l0_sha = hex_encode(&sha256_bytes(&l0_bytes_zstd));
     let capture_l0_ms = t_l0.elapsed().as_secs_f64() * 1000.0;
 
-    // Atomically publish artifacts; write manifest.json last as commit marker.
-    fs::create_dir_all(&cache_dir)
-        .with_context(|| format!("creating cache dir {}", cache_dir.display()))?;
-    write_atomic(&cache_dir.join("offscript-unikernel"), &elf_bytes)?;
-    write_atomic(&cache_dir.join("runtime.cwasm"), &runtime_cwasm)?;
-    write_atomic(&cache_dir.join("regex_engine.cwasm"), &regex_cwasm)?;
-    write_atomic(&cache_dir.join("normalizer.cwasm"), &norm_cwasm)?;
-    write_atomic(&cache_dir.join("temporal.cwasm"), &temporal_cwasm)?;
-    write_atomic(&cache_dir.join("intl.cwasm"), &intl_cwasm)?;
-    write_atomic(&cache_dir.join("tzif.bin"), &tz_data)?;
-    write_atomic(&cache_dir.join("es2025-base.snap"), &l0_bytes_zstd)?;
+    // Atomically publish shared engines into base_dir and variant runtime/L0 into vdir.
+    fs::create_dir_all(&base_dir)
+        .with_context(|| format!("creating cache dir {}", base_dir.display()))?;
+    fs::create_dir_all(&vdir)
+        .with_context(|| format!("creating variant cache dir {}", vdir.display()))?;
+    write_atomic(&base_dir.join("offscript-unikernel"), &elf_bytes)?;
+    if !reuse_shared {
+        write_atomic(&base_dir.join("regex_engine.cwasm"), &regex_cwasm)?;
+        write_atomic(&base_dir.join("normalizer.cwasm"), &norm_cwasm)?;
+        write_atomic(&base_dir.join("temporal.cwasm"), &temporal_cwasm)?;
+        write_atomic(&base_dir.join("intl.cwasm"), &intl_cwasm)?;
+        write_atomic(&base_dir.join("tzif.bin"), &tz_data)?;
+    }
+    write_atomic(&vdir.join("runtime.cwasm"), &runtime_cwasm)?;
+    write_atomic(&vdir.join("es2025-base.snap"), &l0_bytes_zstd)?;
 
     let manifest = CacheManifest {
         format_version: CACHE_FORMAT_VERSION,
@@ -671,10 +741,10 @@ pub fn prewarm(opts: &PrewarmOptions, force: bool) -> Result<PrewarmReport> {
         l0_snap_bytes: l0_bytes_zstd.len(),
     };
     let manifest_json = serde_json::to_vec_pretty(&manifest)?;
-    write_atomic(&cache_dir.join("manifest.json"), &manifest_json)?;
+    write_atomic(&vdir.join("manifest.json"), &manifest_json)?;
 
     Ok(PrewarmReport {
-        cache_dir,
+        cache_dir: vdir,
         elf_path,
         runtime_id,
         elf_bytes: elf_bytes.len(),
@@ -696,10 +766,19 @@ pub fn load_or_prewarm(
     opts: &PrewarmOptions,
     require_runtime_id: Option<&str>,
 ) -> Result<LoadedL0Cache> {
-    let cache_dir = resolve_cache_dir(opts.cache_dir.as_deref())?;
-    let need_prewarm = if !cache_artifacts_exist(&cache_dir) {
+    load_or_prewarm_variant(opts, require_runtime_id, false)
+}
+
+pub fn load_or_prewarm_variant(
+    opts: &PrewarmOptions,
+    require_runtime_id: Option<&str>,
+    node_compat: bool,
+) -> Result<LoadedL0Cache> {
+    let base_dir = resolve_cache_dir(opts.cache_dir.as_deref())?;
+    let vdir = variant_cache_dir(&base_dir, node_compat);
+    let need_prewarm = if !cache_artifacts_exist(&base_dir, node_compat) {
         true
-    } else if let Some(manifest) = read_cache_manifest(&cache_dir) {
+    } else if let Some(manifest) = read_cache_manifest(&vdir) {
         if let Some(req_rt) = require_runtime_id {
             manifest.runtime_id != req_rt
         } else {
@@ -710,10 +789,11 @@ pub fn load_or_prewarm(
     };
 
     if need_prewarm {
-        let rep = prewarm(opts, false)?;
+        let rep = prewarm_variant(opts, false, node_compat)?;
         if !rep.reused_cache {
             eprintln!(
-                "Prewarmed L0 cache in {} ({:.1} ms; runtime.cwasm={} KiB, L0={} KiB zstd)",
+                "Prewarmed L0 cache{} in {} ({:.1} ms; runtime.cwasm={} KiB, L0={} KiB zstd)",
+                if node_compat { " (--node-compat)" } else { "" },
                 rep.cache_dir.display(),
                 rep.total_ms,
                 rep.runtime_cwasm_bytes / 1024,
@@ -722,23 +802,23 @@ pub fn load_or_prewarm(
         }
     }
 
-    let manifest = read_cache_manifest(&cache_dir)
-        .with_context(|| format!("reading cache manifest in {}", cache_dir.display()))?;
-    let elf_bytes = fs::read(cache_dir.join("offscript-unikernel"))
+    let manifest = read_cache_manifest(&vdir)
+        .with_context(|| format!("reading cache manifest in {}", vdir.display()))?;
+    let elf_bytes = fs::read(base_dir.join("offscript-unikernel"))
         .context("reading cached offscript-unikernel")?;
     let runtime_cwasm =
-        fs::read(cache_dir.join("runtime.cwasm")).context("reading cached runtime.cwasm")?;
-    let regex_cwasm = fs::read(cache_dir.join("regex_engine.cwasm"))
+        fs::read(vdir.join("runtime.cwasm")).context("reading cached runtime.cwasm")?;
+    let regex_cwasm = fs::read(base_dir.join("regex_engine.cwasm"))
         .context("reading cached regex_engine.cwasm")?;
-    let norm_cwasm = fs::read(cache_dir.join("normalizer.cwasm"))
+    let norm_cwasm = fs::read(base_dir.join("normalizer.cwasm"))
         .context("reading cached normalizer.cwasm")?;
-    let temporal_cwasm = fs::read(cache_dir.join("temporal.cwasm"))
+    let temporal_cwasm = fs::read(base_dir.join("temporal.cwasm"))
         .context("reading cached temporal.cwasm")?;
-    let intl_cwasm = fs::read(cache_dir.join("intl.cwasm"))
+    let intl_cwasm = fs::read(base_dir.join("intl.cwasm"))
         .context("reading cached intl.cwasm")?;
-    let tz_data = fs::read(cache_dir.join("tzif.bin")).context("reading cached tzif.bin")?;
+    let tz_data = fs::read(base_dir.join("tzif.bin")).context("reading cached tzif.bin")?;
     let intl_data = default_intl_data_blob_ref();
-    let l0_bytes = fs::read(cache_dir.join("es2025-base.snap"))
+    let l0_bytes = fs::read(vdir.join("es2025-base.snap"))
         .context("reading cached es2025-base.snap")?;
 
     let l0_sha256 = sha256_bytes(&l0_bytes);
@@ -761,7 +841,7 @@ pub fn load_or_prewarm(
         .context("materializing L0 memfd CoW template")?;
 
     Ok(LoadedL0Cache {
-        cache_dir,
+        cache_dir: vdir,
         manifest,
         kernel: Arc::new(kernel),
         l0_layer,
@@ -884,6 +964,259 @@ fn is_uksnap_path(path: &Path) -> bool {
     path.extension()
         .and_then(|s| s.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("uksnap"))
+}
+
+fn is_wasm_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("wasm"))
+}
+
+fn is_cwasm_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cwasm"))
+}
+
+fn parse_dir_mount(spec: &str) -> Result<(String, PathBuf)> {
+    let (guest_raw, host_raw) = match spec.split_once(':') {
+        Some((g, h)) if !g.is_empty() && !h.is_empty() => (g, h),
+        None if !spec.is_empty() => (spec, spec),
+        _ => bail!("invalid --dir mount `{spec}`; expected GUEST[:HOST]"),
+    };
+    let guest = if guest_raw.starts_with('/') {
+        guest_raw.to_owned()
+    } else {
+        format!("/{guest_raw}")
+    };
+    Ok((guest, PathBuf::from(host_raw)))
+}
+
+fn parse_env_spec(spec: &str) -> Result<Option<(String, String)>> {
+    ensure!(!spec.is_empty(), "--env requires KEY=VAL or KEY");
+    if let Some((k, v)) = spec.split_once('=') {
+        ensure!(!k.is_empty(), "invalid --env `{spec}`: empty key");
+        Ok(Some((k.to_owned(), v.to_owned())))
+    } else {
+        Ok(std::env::var(spec).ok().map(|v| (spec.to_owned(), v)))
+    }
+}
+
+struct WasmInspection {
+    runtime_import_id: Option<String>,
+    needs_offscript_slot0: bool,
+    is_js_whole_module: bool,
+    entry_export: String,
+    call_kind: u32,
+    script_sources: std::collections::HashMap<(u64, u32), String>,
+}
+
+fn inspect_wasm_module(wasm: &[u8], explicit_export: Option<&str>) -> Result<WasmInspection> {
+    use wasmparser::{CompositeInnerType, ExternalKind, Parser, Payload, TypeRef, ValType};
+
+    let mut types: Vec<Option<(Vec<ValType>, Vec<ValType>)>> = Vec::new();
+    let mut func_type_indices: Vec<u32> = Vec::new();
+    let mut exports: Vec<(String, u32)> = Vec::new();
+    let mut runtime_import_id: Option<String> = None;
+    let mut needs_offscript_slot0 = false;
+    let mut is_js_whole_module = false;
+
+    for payload in Parser::new(0).parse_all(wasm) {
+        match payload.context("parsing .wasm module")? {
+            Payload::TypeSection(reader) => {
+                for rec_group in reader {
+                    let rec_group = rec_group.context("reading wasm rec group")?;
+                    for sub_ty in rec_group.into_types() {
+                        if let CompositeInnerType::Func(func_ty) = sub_ty.composite_type.inner {
+                            types.push(Some((
+                                func_ty.params().to_vec(),
+                                func_ty.results().to_vec(),
+                            )));
+                        } else {
+                            types.push(None);
+                        }
+                    }
+                }
+            }
+            Payload::ImportSection(reader) => {
+                for import in reader.into_imports() {
+                    let import = import.context("reading wasm import")?;
+                    if runtime_import_id.is_none() {
+                        if let Some(id) = import.module.strip_prefix("offscript-runtime:") {
+                            runtime_import_id = Some(id.to_owned());
+                        }
+                    }
+                    if matches!(
+                        import.module,
+                        "offscript:engines" | "offscript:intl" | "offscript:temporal"
+                    ) {
+                        needs_offscript_slot0 = true;
+                        is_js_whole_module = true;
+                    }
+                    if import.module == "offscript:node" {
+                        is_js_whole_module = true;
+                    }
+                    match import.ty {
+                        TypeRef::Func(idx) | TypeRef::FuncExact(idx) => func_type_indices.push(idx),
+                        _ => {}
+                    }
+                }
+            }
+            Payload::FunctionSection(reader) => {
+                for ty_idx in reader {
+                    func_type_indices.push(ty_idx.context("reading wasm function type")?);
+                }
+            }
+            Payload::ExportSection(reader) => {
+                for export in reader {
+                    let export = export.context("reading wasm export")?;
+                    if export.kind == ExternalKind::Func {
+                        exports.push((export.name.to_owned(), export.index));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let sig_of = |func_idx: u32| -> Option<(&[ValType], &[ValType])> {
+        let ty_idx = *func_type_indices.get(func_idx as usize)? as usize;
+        let (p, r) = types.get(ty_idx)?.as_ref()?;
+        Some((p.as_slice(), r.as_slice()))
+    };
+
+    let pick_call_kind = |name: &str, func_idx: u32| -> Result<u32> {
+        if name == "wasi:cli/run@0.2.1#run" {
+            return Ok(CALL_OFFSCRIPT_RUN);
+        }
+        match sig_of(func_idx) {
+            Some(([], [])) => Ok(CALL_UNIT_TO_UNIT),
+            Some(([], [ValType::I32])) => Ok(CALL_UNIT_TO_I32),
+            Some(([], [ValType::F64])) => Ok(CALL_UNIT_TO_F64),
+            Some(([ValType::F64, ValType::F64], [ValType::F64])) => Ok(CALL_F64_PAIR_TO_F64),
+            Some((params, results)) => bail!(
+                "unsupported entry export `{name}` signature ({params:?}) -> ({results:?}); \
+                 supported: ()->(), ()->i32, ()->f64, (f64,f64)->f64, or wasi:cli/run@0.2.1#run"
+            ),
+            None => Ok(CALL_UNIT_TO_UNIT),
+        }
+    };
+
+    let (entry_export, call_kind) = if let Some(wanted) = explicit_export {
+        let &(_, func_idx) = exports
+            .iter()
+            .find(|(n, _)| n == wanted)
+            .with_context(|| format!(".wasm module does not export function `{wanted}`"))?;
+        (wanted.to_owned(), pick_call_kind(wanted, func_idx)?)
+    } else if runtime_import_id.is_some()
+        || exports.iter().any(|(n, _)| n == "wasi:cli/run@0.2.1#run")
+    {
+        ("wasi:cli/run@0.2.1#run".to_owned(), CALL_OFFSCRIPT_RUN)
+    } else if let Some((_, func_idx)) = exports.iter().find(|(n, _)| n == "_start") {
+        ("_start".to_owned(), pick_call_kind("_start", *func_idx)?)
+    } else if let Some((_, func_idx)) = exports.iter().find(|(n, _)| n == "main") {
+        ("main".to_owned(), pick_call_kind("main", *func_idx)?)
+    } else {
+        bail!(
+            ".wasm module exports neither `wasi:cli/run@0.2.1#run`, `_start`, nor `main` \
+             (pass --export NAME to select a function export)"
+        );
+    };
+
+    let script_sources = parse_embedded_script_sources(wasm);
+    if !script_sources.is_empty() || (call_kind == CALL_OFFSCRIPT_RUN && wasm.len() > 384 * 1024) {
+        is_js_whole_module = true;
+    }
+    Ok(WasmInspection {
+        runtime_import_id,
+        needs_offscript_slot0,
+        is_js_whole_module,
+        entry_export,
+        call_kind,
+        script_sources,
+    })
+}
+
+fn load_engines_only_kernel(opts: &PrewarmOptions) -> Result<UnikernelImage> {
+    let base_dir = resolve_cache_dir(opts.cache_dir.as_deref())?;
+    if !shared_engines_exist(&base_dir) || !base_dir.join("offscript-unikernel").is_file() {
+        let _ = prewarm(opts, false)?;
+    }
+    let elf_bytes = fs::read(base_dir.join("offscript-unikernel"))
+        .context("reading cached offscript-unikernel")?;
+    let regex_cwasm = fs::read(base_dir.join("regex_engine.cwasm"))?;
+    let norm_cwasm = fs::read(base_dir.join("normalizer.cwasm"))?;
+    let temporal_cwasm = fs::read(base_dir.join("temporal.cwasm"))?;
+    let intl_cwasm = fs::read(base_dir.join("intl.cwasm"))?;
+    let tz_data = fs::read(base_dir.join("tzif.bin"))?;
+    let intl_data = default_intl_data_blob_ref();
+    UnikernelImage::load_elf_with_capabilities(
+        &elf_bytes,
+        None,
+        [
+            Some(&regex_cwasm),
+            Some(&norm_cwasm),
+            Some(&temporal_cwasm),
+            Some(&intl_cwasm),
+        ],
+        (!intl_data.is_empty()).then_some(intl_data),
+        (!tz_data.is_empty()).then_some(tz_data.as_slice()),
+        HOST_CAP_ALL,
+    )
+    .context("loading Slot 0 ELF + lazy engines + FSI1/FSTZ1")
+}
+
+fn build_wasi_config(
+    opts: &VmRunOptions,
+    node_argv_script: Option<&Path>,
+    standalone_argv0: Option<&Path>,
+    script_sources: std::collections::HashMap<(u64, u32), String>,
+) -> Option<WasiConfig> {
+    let args = if let Some(script) = node_argv_script {
+        let exe = std::env::current_exe()
+            .map_or_else(|_| "offscript".into(), |p| p.to_string_lossy().into_owned());
+        let abs = std::path::absolute(script)
+            .unwrap_or_else(|_| script.to_path_buf())
+            .to_string_lossy()
+            .into_owned();
+        [exe, abs]
+            .into_iter()
+            .chain(opts.args.iter().cloned())
+            .collect()
+    } else if let Some(prog) = standalone_argv0 {
+        if opts.args.is_empty() && opts.env.is_empty() && opts.dir_mounts.is_empty() {
+            Vec::new()
+        } else {
+            let name = prog
+                .file_name()
+                .map_or_else(|| prog.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
+            std::iter::once(name)
+                .chain(opts.args.iter().cloned())
+                .collect()
+        }
+    } else {
+        opts.args.clone()
+    };
+
+    let cwd = if node_argv_script.is_some() {
+        Some("/".to_owned())
+    } else {
+        None
+    };
+
+    let cfg = WasiConfig {
+        args,
+        env: opts.env.clone(),
+        cwd,
+        preopens: opts.dir_mounts.clone(),
+        stdin: Vec::new(),
+        script_sources,
+    };
+    if cfg.has_host_data() || !cfg.script_sources.is_empty() {
+        Some(cfg)
+    } else {
+        None
+    }
 }
 
 /// Inspect JS source with `oxc_parser` to:
@@ -1219,8 +1552,199 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
         });
     }
 
+    // Case 1b: Direct `.wasm` or `.cwasm` execution (split `--link runtime`
+    // unit, whole/native Offscript Wasm, or standalone WASI/core `.wasm`).
+    if is_wasm_path(&opts.input) || is_cwasm_path(&opts.input) {
+        let bytes = fs::read(&opts.input)
+            .with_context(|| format!("reading {}", opts.input.display()))?;
+        let kvm = Kvm::new().context("opening /dev/kvm")?;
+
+        if is_cwasm_path(&opts.input) {
+            let cache_dir = resolve_cache_dir(opts.cache_dir.as_deref()).ok();
+            let elf_path = find_unikernel_elf(opts.unikernel_elf.as_deref(), cache_dir.as_deref())?;
+            let elf_bytes = fs::read(&elf_path)
+                .with_context(|| format!("reading unikernel ELF {}", elf_path.display()))?;
+            let kernel = UnikernelImage::load_elf(&elf_bytes)?;
+            let wasi_cfg = build_wasi_config(
+                opts,
+                None,
+                Some(&opts.input),
+                std::collections::HashMap::new(),
+            );
+            let export_name = opts.export.as_deref().unwrap_or("wasi:cli/run@0.2.1#run");
+            let call_kind = if opts.export.is_some() {
+                CALL_UNIT_TO_UNIT
+            } else {
+                CALL_OFFSCRIPT_RUN
+            };
+            let req = RunRequest {
+                export_name,
+                call_kind,
+                gc_heap_initial_bytes: DEFAULT_GC_HEAP_BYTES,
+                slot3_size_bytes: DEFAULT_SLOT3_SIZE,
+                wasi: wasi_cfg.as_ref(),
+                ..Default::default()
+            };
+            let report = run_cwasm_once(&kvm, &kernel, &bytes, &req)
+                .context("running precompiled .cwasm microVM")?;
+            ensure!(
+                report.status == STATUS_OK,
+                "guest exited with status {} (code={}): {}",
+                report.status,
+                report.result_i32(),
+                report.console
+            );
+            return Ok(VmRunResult {
+                stdout: report.console,
+                kind: "cwasm",
+                setup_us: report.vm_setup_micros,
+                kvm_run_us: report.kvm_run_micros,
+                dirty_kib: report.dirty_slot3_pages * 4,
+                demand_pfs: report.demand_commits,
+                exits: report.exits,
+                trap_count: report.trap_count,
+            });
+        }
+
+        let info = inspect_wasm_module(&bytes, opts.export.as_deref())?;
+
+        // Subcase A: `--link runtime` split Offscript unit -> execute on matching L0 snapshot!
+        if let Some(ref rt_id) = info.runtime_import_id {
+            let std_id = current_script_runtime_id_for(false)?;
+            let node_id = current_script_runtime_id_for(true)?;
+            let use_node_compat = if rt_id == &node_id {
+                true
+            } else if rt_id == &std_id {
+                false
+            } else {
+                opts.node_compat
+            };
+            let cache = load_or_prewarm_variant(&prewarm_opts, Some(rt_id), use_node_compat)?;
+            let unit_cwasm = precompile_for_unikernel(&bytes, DEFAULT_GC_HEAP_BYTES)
+                .context("precompiling split .wasm unit for unikernel")?;
+            let wasi_cfg = build_wasi_config(
+                opts,
+                use_node_compat.then_some(opts.input.as_path()),
+                (!use_node_compat).then_some(opts.input.as_path()),
+                info.script_sources,
+            );
+            let t_setup = Instant::now();
+            let mut vm = WarmVm::restore_from_layers(
+                &kvm,
+                &cache.kernel,
+                &cache.l0_template,
+                &[],
+                Some(&unit_cwasm),
+                fresh_rng_seed(),
+                1,
+            )
+            .context("restoring L0 VM for .wasm runtime unit")?;
+            let setup_us = t_setup.elapsed().as_micros() as u64;
+            let req = RunRequest {
+                export_name: &info.entry_export,
+                call_kind: info.call_kind,
+                gc_heap_initial_bytes: DEFAULT_GC_HEAP_BYTES,
+                slot3_size_bytes: DEFAULT_SLOT3_SIZE,
+                wasi: wasi_cfg.as_ref(),
+                ..Default::default()
+            };
+            let report = vm
+                .run_to_completion(&req)
+                .context("executing split .wasm unit on L0 microVM")?;
+            ensure!(
+                report.status == STATUS_OK,
+                "guest exited with status {} (code={}): {}",
+                report.status,
+                report.result_i32(),
+                report.console
+            );
+            return Ok(VmRunResult {
+                stdout: report.console,
+                kind: if use_node_compat {
+                    "wasm-unit-node"
+                } else {
+                    "wasm-unit-l0"
+                },
+                setup_us,
+                kvm_run_us: report.kvm_run_micros,
+                dirty_kib: report.dirty_slot3_pages * 4,
+                demand_pfs: report.demand_commits,
+                exits: report.exits,
+                trap_count: report.trap_count,
+            });
+        }
+
+        // Subcase B: Whole / Native Offscript `.wasm` OR standalone WASI/core `.wasm`.
+        let (gc_heap, slot3_size, kernel, kind) = if info.needs_offscript_slot0 {
+            let kernel = load_engines_only_kernel(&prewarm_opts)?;
+            (
+                DEFAULT_GC_HEAP_BYTES,
+                DEFAULT_SLOT3_SIZE,
+                kernel,
+                "wasm-offscript-whole",
+            )
+        } else {
+            let cache_dir = resolve_cache_dir(opts.cache_dir.as_deref()).ok();
+            let elf_path = find_unikernel_elf(opts.unikernel_elf.as_deref(), cache_dir.as_deref())?;
+            let elf_bytes = fs::read(&elf_path)
+                .with_context(|| format!("reading unikernel ELF {}", elf_path.display()))?;
+            let kernel = UnikernelImage::load_elf(&elf_bytes)?;
+            if info.is_js_whole_module {
+                (
+                    DEFAULT_GC_HEAP_BYTES,
+                    DEFAULT_SLOT3_SIZE,
+                    kernel,
+                    "wasm-offscript-whole",
+                )
+            } else {
+                let kind = if info.call_kind == CALL_OFFSCRIPT_RUN {
+                    "wasm-native"
+                } else {
+                    "wasm-wasi"
+                };
+                (NATIVE_GC_HEAP_BYTES, NATIVE_SLOT3_SIZE, kernel, kind)
+            }
+        };
+
+        let cwasm = precompile_for_unikernel(&bytes, gc_heap)
+            .context("precompiling .wasm for unikernel")?;
+        let wasi_cfg = build_wasi_config(
+            opts,
+            opts.node_compat.then_some(opts.input.as_path()),
+            (!opts.node_compat).then_some(opts.input.as_path()),
+            info.script_sources,
+        );
+        let req = RunRequest {
+            export_name: &info.entry_export,
+            call_kind: info.call_kind,
+            gc_heap_initial_bytes: gc_heap,
+            slot3_size_bytes: slot3_size,
+            wasi: wasi_cfg.as_ref(),
+            ..Default::default()
+        };
+        let report = run_cwasm_once(&kvm, &kernel, &cwasm, &req)
+            .context("running .wasm microVM")?;
+        ensure!(
+            report.status == STATUS_OK,
+            "guest exited with status {} (code={}): {}",
+            report.status,
+            report.result_i32(),
+            report.console
+        );
+        return Ok(VmRunResult {
+            stdout: report.console,
+            kind,
+            setup_us: report.vm_setup_micros,
+            kvm_run_us: report.kvm_run_micros,
+            dirty_kib: report.dirty_slot3_pages * 4,
+            demand_pfs: report.demand_commits,
+            exits: report.exits,
+            trap_count: report.trap_count,
+        });
+    }
+
     let is_ts = is_ts_path(&opts.input);
-    let mode = opts.mode.unwrap_or(if is_ts {
+    let mode = opts.mode.unwrap_or(if is_ts && !opts.node_compat {
         RunMode::Native
     } else {
         RunMode::Js
@@ -1228,6 +1752,10 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
     ensure!(
         is_ts || mode == RunMode::Js,
         "--native / --mode native requires TypeScript (.ts) input"
+    );
+    ensure!(
+        !(opts.node_compat && mode == RunMode::Native),
+        "--node-compat requires ES2025+ JS mode (not --mode native)"
     );
 
     // Case 2: Strict Native `.ts` -> `compile_native` -> `.cwasm` -> `run_cwasm_once`.
@@ -1248,11 +1776,18 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
         let kernel = UnikernelImage::load_elf(&elf_bytes)?;
         let kvm = Kvm::new().context("opening /dev/kvm")?;
 
+        let wasi_cfg = build_wasi_config(
+            opts,
+            None,
+            None,
+            parse_embedded_script_sources(&artifact.wasm),
+        );
         let req = RunRequest {
             export_name: "wasi:cli/run@0.2.1#run",
             call_kind: CALL_OFFSCRIPT_RUN,
             gc_heap_initial_bytes: NATIVE_GC_HEAP_BYTES,
             slot3_size_bytes: NATIVE_SLOT3_SIZE,
+            wasi: wasi_cfg.as_ref(),
             ..Default::default()
         };
         let report = run_cwasm_once(&kvm, &kernel, &cwasm, &req)
@@ -1275,19 +1810,93 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
         });
     }
 
-    // Case 3: ES2025+ `.js` or `.ts --mode js` booted directly on cached `L0` CoW (0 per-app snapshot).
-    let rt_id = current_script_runtime_id()?;
-    let cache = load_or_prewarm(&prewarm_opts, Some(&rt_id))?;
+    // Case 3: ES2025+ (or `--node-compat`) `.js` / `.ts --mode js`.
+    let node_compat = opts.node_compat;
+    let js_opts = crate::JavascriptOptions {
+        node_compat,
+        ..Default::default()
+    };
+    crate::set_wat_text(false);
+    let lang = if is_ts {
+        crate::modules::Language::TypeScript
+    } else {
+        crate::modules::Language::JavaScript
+    };
+
+    // Subcase 3a: ES module graph (e.g. `import ... from "node:fs"` or local
+    // ESM imports) -> compile statically via `module_bundle::compile_graph`
+    // (0 dynamic eval) and execute directly in Ring-0 KVM with Slot 0 engines!
+    if let Some((graph, _)) =
+        crate::modules::bundle_native_with_options(&opts.input, lang, node_compat)?
+    {
+        let compiled = on_large_stack(move || {
+            crate::module_bundle::compile_graph(graph, js_opts)
+        })
+        .context("compiling ES module graph")?;
+        let script_sources = parse_embedded_script_sources(&compiled.wasm);
+        let cwasm = precompile_for_unikernel(&compiled.wasm, DEFAULT_GC_HEAP_BYTES)
+            .context("precompiling ES module graph .cwasm for unikernel")?;
+        let kernel = load_engines_only_kernel(&prewarm_opts)?;
+        let kvm = Kvm::new().context("opening /dev/kvm")?;
+        let wasi_cfg = build_wasi_config(
+            opts,
+            node_compat.then_some(opts.input.as_path()),
+            None,
+            script_sources,
+        );
+        let req = RunRequest {
+            export_name: "wasi:cli/run@0.2.1#run",
+            call_kind: CALL_OFFSCRIPT_RUN,
+            gc_heap_initial_bytes: DEFAULT_GC_HEAP_BYTES,
+            slot3_size_bytes: DEFAULT_SLOT3_SIZE,
+            wasi: wasi_cfg.as_ref(),
+            ..Default::default()
+        };
+        let report = run_cwasm_once(&kvm, &kernel, &cwasm, &req)
+            .context("running ES module app in microVM")?;
+        ensure!(
+            report.status == STATUS_OK,
+            "guest exited with status {} (code={}): {}",
+            report.status,
+            report.result_i32(),
+            report.console
+        );
+        return Ok(VmRunResult {
+            stdout: report.console,
+            kind: if node_compat {
+                "node-compat-esm"
+            } else {
+                "es2025-esm"
+            },
+            setup_us: report.vm_setup_micros,
+            kvm_run_us: report.kvm_run_micros,
+            dirty_kib: report.dirty_slot3_pages * 4,
+            demand_pfs: report.demand_commits,
+            exits: report.exits,
+            trap_count: report.trap_count,
+        });
+    }
+
+    // Subcase 3b: Single-file script booted directly on cached `L0` CoW (0 per-app snapshot).
+    let rt_id = current_script_runtime_id_for(node_compat)?;
+    let cache = load_or_prewarm_variant(&prewarm_opts, Some(&rt_id), node_compat)?;
 
     let source = fs::read_to_string(&opts.input)
         .with_context(|| format!("reading {}", opts.input.display()))?;
     let (js, hints) = if is_ts {
-        crate::checked_javascript_with_hints(&source, false)
+        crate::checked_javascript_with_node_compat_and_hints(&source, false, node_compat)
             .with_context(|| format!("type-checking {}", opts.input.display()))?
     } else {
         (source, crate::TypeHints::default())
     };
-    let (unit_cwasm, _, _) = compile_unit_to_cwasm(&js, &hints)?;
+    let compiled = on_large_stack(move || {
+        crate::units::compile_script_with_hints(&js, js_opts, &hints)
+    })
+    .context("compiling --link runtime script unit")?;
+    let artifact_wasm = compiled.wasm;
+    let script_sources = parse_embedded_script_sources(&artifact_wasm);
+    let unit_cwasm = precompile_for_unikernel(&artifact_wasm, DEFAULT_GC_HEAP_BYTES)
+        .context("precompiling unit.cwasm for unikernel")?;
 
     let kvm = Kvm::new().context("opening /dev/kvm")?;
     let t_setup = Instant::now();
@@ -1303,20 +1912,38 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
     .context("restoring L0 VM for ES2025+ script")?;
     let setup_us = t_setup.elapsed().as_micros() as u64;
 
-    let req = default_offscript_run_request();
+    let wasi_cfg = build_wasi_config(
+        opts,
+        node_compat.then_some(opts.input.as_path()),
+        None,
+        script_sources,
+    );
+    let req = RunRequest {
+        export_name: "wasi:cli/run@0.2.1#run",
+        call_kind: CALL_OFFSCRIPT_RUN,
+        gc_heap_initial_bytes: DEFAULT_GC_HEAP_BYTES,
+        slot3_size_bytes: DEFAULT_SLOT3_SIZE,
+        wasi: wasi_cfg.as_ref(),
+        ..Default::default()
+    };
     let report = vm
         .run_to_completion(&req)
         .context("executing ES2025+ script on L0 microVM")?;
     ensure!(
         report.status == STATUS_OK,
-        "guest exited with status {}: {}",
+        "guest exited with status {} (code={}): {}",
         report.status,
+        report.result_i32(),
         report.console
     );
 
     Ok(VmRunResult {
         stdout: report.console,
-        kind: "l0-es2025",
+        kind: if node_compat {
+            "l0-node-compat"
+        } else {
+            "l0-es2025"
+        },
         setup_us,
         kvm_run_us: report.kvm_run_micros,
         dirty_kib: report.dirty_slot3_pages * 4,
@@ -2042,7 +2669,11 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         return Ok(());
     }
     let rest: Vec<String> = args.collect();
-    if rest.iter().any(|a| a == "--help" || a == "-h") {
+    if rest
+        .iter()
+        .take_while(|a| a.as_str() != "--")
+        .any(|a| a == "--help" || a == "-h")
+    {
         print!("{VM_HELP}");
         return Ok(());
     }
@@ -2051,6 +2682,7 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         "prewarm" => {
             let mut opts = PrewarmOptions::default();
             let mut force = false;
+            let mut node_compat = false;
             let mut it = rest.into_iter();
             while let Some(arg) = it.next() {
                 match arg.as_str() {
@@ -2064,11 +2696,12 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
                             it.next().context("--unikernel-elf requires a path")?,
                         ));
                     }
+                    "--node-compat" => node_compat = true,
                     "--force" => force = true,
                     other => bail!("unexpected argument to `vm prewarm`: {other}"),
                 }
             }
-            let rep = prewarm(&opts, force)?;
+            let rep = prewarm_variant(&opts, force, node_compat)?;
             if rep.reused_cache {
                 println!(
                     "Unikernel L0 cache already warm at {} (runtime_id={}):\n  \
@@ -2176,6 +2809,11 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         "run" => {
             let mut input: Option<PathBuf> = None;
             let mut mode: Option<RunMode> = None;
+            let mut node_compat = false;
+            let mut dir_mounts: Vec<(String, PathBuf)> = Vec::new();
+            let mut env: Vec<(String, String)> = Vec::new();
+            let mut guest_args: Vec<String> = Vec::new();
+            let mut export: Option<String> = None;
             let mut vm_stats = false;
             let mut request: Option<String> = None;
             let mut cache_dir: Option<PathBuf> = None;
@@ -2183,6 +2821,10 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
             let mut it = rest.into_iter();
             while let Some(arg) = it.next() {
                 match arg.as_str() {
+                    "--" => {
+                        guest_args.extend(it);
+                        break;
+                    }
                     "--mode" => {
                         mode = Some(match it.next().context("--mode requires native|js")?.as_str() {
                             "native" => RunMode::Native,
@@ -2191,6 +2833,20 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
                         });
                     }
                     "--native" => mode = Some(RunMode::Native),
+                    "--node-compat" => node_compat = true,
+                    "--dir" => {
+                        let spec = it.next().context("--dir requires GUEST[:HOST]")?;
+                        dir_mounts.push(parse_dir_mount(&spec)?);
+                    }
+                    "--env" => {
+                        let spec = it.next().context("--env requires KEY=VAL or KEY")?;
+                        if let Some(pair) = parse_env_spec(&spec)? {
+                            env.push(pair);
+                        }
+                    }
+                    "--export" => {
+                        export = Some(it.next().context("--export requires a function name")?);
+                    }
                     "--vm-stats" => vm_stats = true,
                     "--request" => {
                         request = Some(it.next().context("--request requires a payload")?);
@@ -2211,10 +2867,17 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
                     other => bail!("unexpected argument to `vm run`: {other}"),
                 }
             }
-            let input = input.context("vm run requires an input .js, .ts, or .uksnap file")?;
+            let input = input.context(
+                "vm run requires an input .js, .ts, .wasm, .cwasm, or .uksnap file",
+            )?;
             let res = run_vm(&VmRunOptions {
                 input,
                 mode,
+                node_compat,
+                dir_mounts,
+                env,
+                args: guest_args,
+                export,
                 vm_stats,
                 request,
                 cache_dir,
@@ -2358,9 +3021,8 @@ mod tests {
             input: native_ts,
             mode: Some(RunMode::Native),
             vm_stats: true,
-            request: None,
             cache_dir: Some(cache.dir.clone()),
-            unikernel_elf: None,
+            ..Default::default()
         })
         .expect("vm run native TS");
         eprintln!("vm run native TS: {native_res:?}");
@@ -2380,11 +3042,9 @@ Promise.resolve(total).then(v => console.log("vm-js:", m[1], m[2], v));
         .unwrap();
         let js_res = run_vm(&VmRunOptions {
             input: js_path.clone(),
-            mode: None,
             vm_stats: true,
-            request: None,
             cache_dir: Some(cache.dir.clone()),
-            unikernel_elf: None,
+            ..Default::default()
         })
         .expect("vm run ES2025 JS on L0");
         eprintln!("vm run ES2025 JS on L0: {js_res:?}");
@@ -2406,9 +3066,8 @@ console.log("ts-js:", sum);
             input: ts_js_path,
             mode: Some(RunMode::Js),
             vm_stats: true,
-            request: None,
             cache_dir: Some(cache.dir.clone()),
-            unikernel_elf: None,
+            ..Default::default()
         })
         .expect("vm run TS --mode js on L0");
         assert_eq!(ts_js_res.stdout, "ts-js: 15\n");
@@ -2431,11 +3090,9 @@ console.log("ts-js:", sum);
 
         let snap_run = run_vm(&VmRunOptions {
             input: snap_path.clone(),
-            mode: None,
             vm_stats: true,
-            request: None,
             cache_dir: Some(cache.dir.clone()),
-            unikernel_elf: None,
+            ..Default::default()
         })
         .expect("vm run .uksnap");
         eprintln!("vm run .uksnap: {snap_run:?}");
@@ -2474,17 +3131,399 @@ console.log("ts-js:", sum);
         .unwrap();
         let caps_run = run_vm(&VmRunOptions {
             input: caps_js,
-            mode: None,
             vm_stats: true,
-            request: None,
             cache_dir: Some(cache.dir.clone()),
-            unikernel_elf: None,
+            ..Default::default()
         })
         .expect("vm run full host capabilities");
         eprintln!("vm run full capabilities: {caps_run:?}");
         assert_eq!(
             caps_run.stdout,
             "caps: 2 $1,234.50 12 -04:00 8 ring0-gzip-ok\n"
+        );
+    }
+
+    #[test]
+    fn vm_run_direct_wasm_artifacts_native_whole_embed_source_and_runtime_unit() {
+        let cache = shared_test_cache();
+        let tmp = cache.dir.join("direct_wasm_tests");
+        fs::create_dir_all(&tmp).unwrap();
+
+        // 1. Compiled Native TS -> `.wasm` -> `offscript vm run`
+        let native_src = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/loop.ts"),
+        )
+        .unwrap();
+        crate::set_wat_text(false);
+        let native_art = crate::compile_native(&native_src).expect("compile_native");
+        let native_wasm_path = tmp.join("loop_native.wasm");
+        fs::write(&native_wasm_path, &native_art.wasm).unwrap();
+        let native_res = run_vm(&VmRunOptions {
+            input: native_wasm_path,
+            cache_dir: Some(cache.dir.clone()),
+            ..Default::default()
+        })
+        .expect("vm run native .wasm");
+        eprintln!("vm run native .wasm: {native_res:?}");
+        assert_eq!(native_res.kind, "wasm-native");
+        assert_eq!(native_res.stdout, "loop: 100\n");
+        assert_eq!(native_res.exits, 1);
+
+        // 2. Compiled ES2025 JS (`--link whole` + `--embed-source`) -> `.wasm` -> `offscript vm run`
+        //    Verifies Function.prototype.toString() via embedded `offscript.sources` section
+        //    AND lazy Slot 0 RegExp engine linking!
+        let whole_src = r#"
+function addTwo(a, b) { return a + b; }
+const re = /val=(\d+)/.exec("val=42")[1];
+console.log("whole:", addTwo(19, 23), re, "|", addTwo.toString());
+"#;
+        crate::script_sources::set_embedding(true);
+        let whole_art = on_large_stack(|| {
+            crate::compile_javascript_with_options(whole_src, crate::JavascriptOptions::default())
+        })
+        .expect("compile --link whole + --embed-source");
+        crate::script_sources::set_embedding(false);
+        let whole_wasm_path = tmp.join("whole_embed.wasm");
+        fs::write(&whole_wasm_path, &whole_art.wasm).unwrap();
+        let whole_res = run_vm(&VmRunOptions {
+            input: whole_wasm_path,
+            cache_dir: Some(cache.dir.clone()),
+            ..Default::default()
+        })
+        .expect("vm run whole --embed-source .wasm");
+        eprintln!("vm run whole --embed-source .wasm: {whole_res:?}");
+        assert_eq!(whole_res.kind, "wasm-offscript-whole");
+        assert_eq!(
+            whole_res.stdout,
+            "whole: 42 42 | function addTwo(a, b) { return a + b; }\n"
+        );
+
+        // 3. Compiled ES2025 JS (`--link runtime`) -> `.wasm` -> `offscript vm run` on cached L0!
+        let unit_art = on_large_stack(|| {
+            crate::units::compile_script_with_hints(
+                r#"console.log("unit-wasm:", [1, 2, 3, 4].map(x => x * x).join(","));"#,
+                crate::JavascriptOptions::default(),
+                &crate::TypeHints::default(),
+            )
+        })
+        .expect("compile --link runtime unit");
+        let unit_wasm_path = tmp.join("linked_unit.wasm");
+        fs::write(&unit_wasm_path, &unit_art.wasm).unwrap();
+        let unit_res = run_vm(&VmRunOptions {
+            input: unit_wasm_path,
+            cache_dir: Some(cache.dir.clone()),
+            ..Default::default()
+        })
+        .expect("vm run --link runtime .wasm");
+        eprintln!("vm run --link runtime .wasm: {unit_res:?}");
+        assert_eq!(unit_res.kind, "wasm-unit-l0");
+        assert_eq!(unit_res.stdout, "unit-wasm: 1,4,9,16\n");
+        assert_eq!(unit_res.exits, 1);
+
+        // 4. Standalone WASI Preview 1 `.wasm` and precompiled `.cwasm` via `offscript vm run`
+        let wasi_wat = r#"
+(module
+  (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 64) "standalone-wasi-ok\n")
+  (func (export "_start")
+    (i32.store (i32.const 0) (i32.const 64))
+    (i32.store (i32.const 4) (i32.const 19))
+    (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8)))
+    (call $proc_exit (i32.const 0))
+  )
+)
+"#;
+        let wasi_wasm = wat::parse_str(wasi_wat).expect("parse WASI WAT");
+        let wasi_wasm_path = tmp.join("standalone.wasm");
+        fs::write(&wasi_wasm_path, &wasi_wasm).unwrap();
+        let wasi_res = run_vm(&VmRunOptions {
+            input: wasi_wasm_path,
+            cache_dir: Some(cache.dir.clone()),
+            ..Default::default()
+        })
+        .expect("vm run standalone .wasm");
+        assert_eq!(wasi_res.kind, "wasm-wasi");
+        assert_eq!(wasi_res.stdout, "standalone-wasi-ok\n");
+        assert_eq!(wasi_res.exits, 1);
+
+        let wasi_cwasm = precompile_for_unikernel(&wasi_wasm, DEFAULT_GC_HEAP_BYTES).unwrap();
+        let wasi_cwasm_path = tmp.join("standalone.cwasm");
+        fs::write(&wasi_cwasm_path, &wasi_cwasm).unwrap();
+        let cwasm_res = run_vm(&VmRunOptions {
+            input: wasi_cwasm_path,
+            cache_dir: Some(cache.dir.clone()),
+            ..Default::default()
+        })
+        .expect("vm run standalone .cwasm");
+        assert_eq!(cwasm_res.kind, "cwasm");
+        assert_eq!(cwasm_res.stdout, "standalone-wasi-ok\n");
+        assert_eq!(cwasm_res.exits, 1);
+    }
+
+    #[test]
+    fn vm_run_full_node_compat_app_parity_with_host() {
+        let cache = shared_test_cache();
+        let tmp = cache.dir.join("node_compat_tests");
+        let _ = fs::remove_dir_all(&tmp);
+        let host_data = tmp.join("host_data");
+        let host_ref_data = tmp.join("host_ref_data");
+        let host_ref_tmp = tmp.join("host_ref_tmp");
+        fs::create_dir_all(&host_data).unwrap();
+        fs::create_dir_all(&host_ref_data).unwrap();
+        fs::create_dir_all(&host_ref_tmp).unwrap();
+        fs::write(host_data.join("seed.txt"), "hello-from-seed").unwrap();
+        fs::write(host_ref_data.join("seed.txt"), "hello-from-seed").unwrap();
+
+        let make_app = |data_prefix: &str, tmp_prefix: &str, run_fs: bool| {
+            format!(
+                r#"
+import path from "node:path";
+import {{ EventEmitter }} from "node:events";
+import crypto from "node:crypto";
+import zlib from "node:zlib";
+import fs from "node:fs";
+
+const DATA = {data_prefix:?};
+const TMP = {tmp_prefix:?};
+const RUN_FS = {run_fs};
+
+// 1. Buffer
+const b1 = Buffer.from("offscript-", "utf8");
+const b2 = Buffer.from("kvm", "utf8");
+const joined = Buffer.concat([b1, b2]);
+console.log("buf:", joined.toString("utf8"), joined.toString("hex"), joined.toString("base64"));
+
+// 2. process.argv, process.env, process.cwd(), process.hrtime.bigint()
+const t0 = process.hrtime.bigint();
+const t1 = process.hrtime.bigint();
+console.log("proc:", process.argv.slice(2).join(","), process.env.FOO, typeof process.cwd(), typeof t0, t1 >= t0);
+
+// 3. node:path
+console.log("path:", path.join("/a", "b", "../c/file.txt"), path.basename("/x/y/z.js"), path.dirname("/x/y/z.js"), path.extname("app.ts"));
+
+// 4. node:events
+const ee = new EventEmitter();
+const events = [];
+ee.on("ping", (x) => events.push("on:" + x));
+ee.once("ping", (x) => events.push("once:" + x));
+ee.emit("ping", 1);
+ee.emit("ping", 2);
+console.log("events:", events.join("|"));
+
+// 5. node:crypto (hash, hmac, randomBytes)
+const h = crypto.createHash("sha256").update("offscript-node-compat").digest("hex");
+const mac = crypto.createHmac("sha256", "secret-key").update("payload").digest("hex");
+const rnd = crypto.randomBytes(16);
+console.log("crypto:", h, mac, rnd.length, rnd.some((b) => b !== 0));
+
+// 6. node:zlib (gzip + brotli roundtrip)
+const raw = Buffer.from("the quick brown fox jumps over the lazy dog ".repeat(8));
+const gz = zlib.gzipSync(raw);
+const ungz = zlib.gunzipSync(gz);
+const br = zlib.brotliCompressSync(raw);
+const unbr = zlib.brotliDecompressSync(br);
+console.log("zlib:", ungz.equals(raw), unbr.equals(raw), gz.length < raw.length, br.length < raw.length);
+
+// 7. node:fs on both TMP (0-VMEXIT guest tmpfs in KVM) and DATA (host --dir mount)
+if (RUN_FS) {{
+  fs.mkdirSync(TMP + "/sub", {{ recursive: true }});
+  fs.writeFileSync(TMP + "/sub/a.txt", "tmp-payload-123");
+  const tmpRead = fs.readFileSync(TMP + "/sub/a.txt", "utf8");
+  const tmpStat = fs.statSync(TMP + "/sub/a.txt");
+  const tmpList = fs.readdirSync(TMP + "/sub").sort().join(",");
+  fs.rmSync(TMP + "/sub", {{ recursive: true, force: true }});
+
+  const seed = fs.readFileSync(DATA + "/seed.txt", "utf8");
+  fs.mkdirSync(DATA + "/nested", {{ recursive: true }});
+  fs.writeFileSync(DATA + "/nested/out.txt", "data-payload-456");
+  const dataRead = fs.readFileSync(DATA + "/nested/out.txt", "utf8");
+  const dataStat = fs.statSync(DATA + "/nested/out.txt");
+  const dataList = fs.readdirSync(DATA + "/nested").sort().join(",");
+  fs.rmSync(DATA + "/nested", {{ recursive: true, force: true }});
+  fs.writeFileSync(DATA + "/persisted.txt", "from-kvm-node-fs");
+  console.log("fs:", tmpRead, tmpStat.size, tmpStat.isFile(), tmpList, "|", seed, dataRead, dataStat.size, dataStat.isFile(), dataList);
+}}
+"#
+            )
+        };
+
+        // Part A: Single-file `--node-compat` script booted on cached `--node-compat` L0 CoW snapshot!
+        let l0_node_path = tmp.join("l0_node_script.js");
+        fs::write(
+            &l0_node_path,
+            r#"
+const t0 = process.hrtime.bigint();
+const b = Buffer.from("l0-node:" + process.env.FOO + ":" + process.argv.slice(2).join(","), "utf8");
+const t1 = process.hrtime.bigint();
+console.log(b.toString("utf8"), process.cwd(), t1 >= t0);
+"#,
+        )
+        .unwrap();
+        let l0_node_res = run_vm(&VmRunOptions {
+            input: l0_node_path,
+            node_compat: true,
+            env: vec![("FOO".into(), "bar".into())],
+            args: vec!["arg1".into(), "arg2".into()],
+            vm_stats: true,
+            cache_dir: Some(cache.dir.clone()),
+            ..Default::default()
+        })
+        .expect("vm run single-file --node-compat on L0");
+        eprintln!(
+            "vm run --node-compat L0 script: setup={} us, kvm_run={} us, dirty={} KiB, exits={}, out={:?}",
+            l0_node_res.setup_us, l0_node_res.kvm_run_us, l0_node_res.dirty_kib, l0_node_res.exits, l0_node_res.stdout
+        );
+        assert_eq!(l0_node_res.kind, "l0-node-compat");
+        assert_eq!(l0_node_res.stdout, "l0-node:bar:arg1,arg2 / true\n");
+
+        // Part B: Full ES module `--node-compat` app (Buffer, process, node:path, node:events, node:crypto, node:zlib, node:fs)
+        let vm_app_path = tmp.join("node_app_vm.js");
+        fs::write(&vm_app_path, make_app("/data", "/tmp", true)).unwrap();
+
+        let vm_res = run_vm(&VmRunOptions {
+            input: vm_app_path,
+            node_compat: true,
+            dir_mounts: vec![("/data".into(), host_data.clone())],
+            env: vec![("FOO".into(), "bar".into())],
+            args: vec!["arg1".into(), "arg2".into()],
+            vm_stats: true,
+            cache_dir: Some(cache.dir.clone()),
+            ..Default::default()
+        })
+        .expect("vm run --node-compat app");
+        eprintln!(
+            "vm run --node-compat ESM app: setup={} us, kvm_run={} us, dirty={} KiB, exits={}\n{}",
+            vm_res.setup_us, vm_res.kvm_run_us, vm_res.dirty_kib, vm_res.exits, vm_res.stdout
+        );
+        assert_eq!(vm_res.kind, "node-compat-esm");
+        assert_eq!(
+            fs::read_to_string(host_data.join("persisted.txt")).unwrap(),
+            "from-kvm-node-fs"
+        );
+
+        // Run the equivalent script on host Offscript with --node-compat and assert exact stdout parity!
+        // (Host `run_program` denies `node:fs` by default, so we compare the Buffer/process/path/events/crypto/zlib
+        // output lines directly against host and verify the KVM `fs:` output line + persisted file above.)
+        let host_app_path = tmp.join("node_app_host.js");
+        fs::write(
+            &host_app_path,
+            make_app(
+                &host_ref_data.to_string_lossy(),
+                &host_ref_tmp.to_string_lossy(),
+                false,
+            ),
+        )
+        .unwrap();
+        let host_js_opts = crate::JavascriptOptions {
+            node_compat: true,
+            ..Default::default()
+        };
+        let (graph, _) = crate::modules::bundle_native_with_options(
+            &host_app_path,
+            crate::modules::Language::JavaScript,
+            true,
+        )
+        .unwrap()
+        .expect("bundle host node_compat app");
+        let host_wasm = on_large_stack(move || {
+            crate::module_bundle::compile_graph(graph, host_js_opts)
+        })
+        .expect("compile host node_compat app");
+        // Set FOO=bar for host parity comparison.
+        let prev_foo = std::env::var_os("FOO");
+        unsafe {
+            std::env::set_var("FOO", "bar");
+        }
+        let host_out = crate::run_program(
+            &host_wasm.wasm,
+            crate::RunOptions {
+                argv: Some(vec![
+                    "offscript".into(),
+                    host_app_path.to_string_lossy().into_owned(),
+                    "arg1".into(),
+                    "arg2".into(),
+                ]),
+                ..Default::default()
+            },
+        )
+        .expect("run host node_compat app");
+        match prev_foo {
+            Some(v) => unsafe { std::env::set_var("FOO", v) },
+            None => unsafe { std::env::remove_var("FOO") },
+        }
+
+        let vm_lines: Vec<&str> = vm_res.stdout.lines().collect();
+        let host_lines: Vec<&str> = host_out.lines().collect();
+        assert_eq!(vm_lines.len(), 7);
+        assert_eq!(host_lines.len(), 6);
+        assert_eq!(
+            &vm_lines[..6],
+            &host_lines[..],
+            "KVM --node-compat output must exactly match host offscript --node-compat!"
+        );
+        assert_eq!(
+            vm_lines[6],
+            "fs: tmp-payload-123 15 true a.txt | hello-from-seed data-payload-456 16 true out.txt"
+        );
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn vm_run_shared_array_buffer_and_atomics_parity_with_host() {
+        let cache = shared_test_cache();
+        let tmp = cache.dir.join("sab_tests");
+        fs::create_dir_all(&tmp).unwrap();
+
+        let src = r#"
+const sab = new SharedArrayBuffer(64);
+const i32 = new Int32Array(sab);
+Atomics.store(i32, 0, 10);
+const prevAdd = Atomics.add(i32, 0, 5);
+const prevSub = Atomics.sub(i32, 0, 3);
+const prevOr = Atomics.or(i32, 0, 0x10);
+const prevAnd = Atomics.and(i32, 0, 0x1f);
+const prevXor = Atomics.xor(i32, 0, 0x05);
+const prevEx = Atomics.exchange(i32, 1, 99);
+const casHit = Atomics.compareExchange(i32, 1, 99, 123);
+const casMiss = Atomics.compareExchange(i32, 1, 99, 456);
+const slice = new Int32Array(sab.slice(0, 8));
+console.log(
+  "sab:",
+  sab.byteLength,
+  prevAdd, prevSub, prevOr, prevAnd, prevXor,
+  Atomics.load(i32, 0),
+  prevEx, casHit, casMiss,
+  Atomics.load(i32, 1),
+  slice[0], slice[1]
+);
+"#;
+        let sab_path = tmp.join("sab.js");
+        fs::write(&sab_path, src).unwrap();
+
+        let vm_res = run_vm(&VmRunOptions {
+            input: sab_path,
+            cache_dir: Some(cache.dir.clone()),
+            ..Default::default()
+        })
+        .expect("vm run SharedArrayBuffer + Atomics");
+        eprintln!(
+            "vm run SharedArrayBuffer + Atomics: kvm_run={} us, dirty={} KiB, exits={}, out={:?}",
+            vm_res.kvm_run_us, vm_res.dirty_kib, vm_res.exits, vm_res.stdout
+        );
+        assert_eq!(vm_res.exits, 1, "SharedArrayBuffer + Atomics MUST take 0 host VMEXITs");
+
+        let host_art = on_large_stack(|| {
+            crate::compile_javascript_with_options(src, crate::JavascriptOptions::default())
+        })
+        .expect("compile host SAB test");
+        let host_out = crate::run_program(&host_art.wasm, crate::RunOptions::default())
+            .expect("run host SAB test");
+        assert_eq!(vm_res.stdout, host_out);
+        assert_eq!(
+            vm_res.stdout,
+            "sab: 64 10 15 12 28 28 25 0 99 123 123 25 123\n"
         );
     }
 
