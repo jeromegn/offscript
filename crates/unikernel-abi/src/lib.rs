@@ -265,6 +265,17 @@ pub const FLAG_CHECKPOINT_L0: u32 = 1 << 1;
 pub const FLAG_REQUEST_LOOP: u32 = 1 << 2;
 /// Host-set flag instructing a waiting `FLAG_REQUEST_LOOP` guest to exit cleanly with `HC_DONE(0)`.
 pub const FLAG_SHUTDOWN: u32 = 1 << 3;
+/// Adaptive `0-VMEXIT` shared-memory SPSC request ring (see [`SpscMailbox`]).
+///
+/// After publishing a response (`OutputPage::spsc.resp_seq = ControlPage::request_id`,
+/// Release), a `FLAG_REQUEST_LOOP` guest spins with `pause` for up to
+/// [`ControlPage::spsc_spin_us`] watching `request_id` (Slot 2, Guest-RO) instead of
+/// exiting. A host producer that posts the next request inside that window is served
+/// with **0 VMEXITs**; when the window expires the guest parks with one
+/// `HC_HTTP_RESPONSE` exit. Cleared by the host to detach (the guest then parks).
+pub const FLAG_SPSC_RING: u32 = 1 << 4;
+/// Upper bound accepted by the guest for [`ControlPage::spsc_spin_us`].
+pub const SPSC_MAX_SPIN_US: u32 = 10_000;
 
 // ---------------------------------------------------------------------------
 // Entry Call Kinds
@@ -333,12 +344,37 @@ pub struct ControlPage {
     /// Bitmask of host-enabled capabilities (`HOST_CAP_*`).
     pub host_cap_flags: u32,
     pub _cap_pad: u32,
-    pub _reserved: [u8; 4096 - 352],
+    /// Maximum guest spin window (µs) after each response while [`FLAG_SPSC_RING`] is set.
+    pub spsc_spin_us: u32,
+    pub _spsc_pad: u32,
+    pub _reserved: [u8; 4096 - 360],
 }
 
 const _: () = assert!(core::mem::size_of::<ControlPage>() == 4096);
 
-pub const CONSOLE_BUF_CAP: usize = 4096 - 64;
+pub const CONSOLE_BUF_CAP: usize = 4096 - 128;
+
+/// Cache-line-aligned guest->host half of the `0-VMEXIT` SPSC request ring,
+/// embedded in the Guest-RW [`OutputPage`] (Slot 3). The host->guest half is
+/// `ControlPage::{request_id, ingress_len}` + `SLOT2_INGRESS_GPA` in Slot 2,
+/// which stays `KVM_MEM_READONLY` to the guest, so a malicious guest can
+/// never corrupt host-owned ring state.
+#[repr(C, align(64))]
+#[derive(Copy, Clone, Default)]
+pub struct SpscMailbox {
+    /// `ControlPage::request_id` of the last request whose complete response
+    /// is in `OutputPage::console` (Release-stored after the bytes).
+    pub resp_seq: u32,
+    /// Byte length of that response in `OutputPage::console`.
+    pub resp_len: u32,
+    /// Requests picked up inside the spin window (served with 0 VMEXITs).
+    pub spin_hits: u32,
+    /// Spin windows that expired and parked with `HC_HTTP_RESPONSE`.
+    pub parks: u32,
+    pub _pad: [u32; 12],
+}
+
+const _: () = assert!(core::mem::size_of::<SpscMailbox>() == 64);
 
 /// Guest-writable status, result, telemetry, and batched console buffer at [`OUTPUT_PAGE_GPA`].
 #[repr(C, align(4096))]
@@ -361,6 +397,9 @@ pub struct OutputPage {
     /// Number of 4 KiB pages lazily demand-committed via `#PF`.
     pub demand_commits: u32,
     pub console: [u8; CONSOLE_BUF_CAP],
+    /// Guest->host `0-VMEXIT` SPSC mailbox (last cache line of the page).
+    pub spsc: SpscMailbox,
 }
 
 const _: () = assert!(core::mem::size_of::<OutputPage>() == 4096);
+const _: () = assert!(core::mem::offset_of!(OutputPage, spsc) == 4096 - 64);

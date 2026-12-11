@@ -1703,6 +1703,7 @@ console.log(
             lazy: false,
             eval_tier0: None,
             module: true,
+            ..Default::default()
         })
         .expect("vm run multi-file .mjs");
         eprintln!("[ES Modules + import() + JSON] {res:?}");
@@ -1854,6 +1855,7 @@ serve((req) => {
                         cache_dir: Some(test_cache_dir().clone()),
                         unikernel_elf: None,
                         queue_capacity: 64,
+                        ..Default::default()
                     },
                 )
                 .await

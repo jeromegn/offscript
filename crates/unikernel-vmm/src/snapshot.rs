@@ -37,6 +37,9 @@ use std::sync::{Arc, Once};
 use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+/// Adaptive `0-VMEXIT` shared-memory SPSC request ring ([`WarmVm::serve_spsc`]).
+pub mod spsc;
+
 const SNAPSHOT_MAGIC: [u8; 8] = *b"OFFSSNP1";
 const SNAPSHOT_VERSION: u32 = 1;
 const SNAPSHOT_FLAG_ZSTD: u32 = 1 << 0;
@@ -2017,6 +2020,7 @@ impl WarmVm {
         template.top_vcpu.apply_to_existing(&self.vcpu)?;
         self.host_caps.reset(self.slot2.as_mut_slice());
         self.sync_control_wasi_cap();
+        self.reset_spsc_ring();
         self.resume_generation = self.resume_generation.wrapping_add(1);
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
         ctrl.resume_generation = self.resume_generation;
@@ -2088,6 +2092,7 @@ impl WarmVm {
         }
         template.top_vcpu.apply_to_existing(&self.vcpu)?;
         self.host_caps.clear_state_only();
+        self.reset_spsc_ring();
         self.resume_generation = self.resume_generation.wrapping_add(1);
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
         ctrl.resume_generation = self.resume_generation;
@@ -2151,6 +2156,34 @@ impl WarmVm {
             let len = self.last_ingress_len.min(self.slot2.len().saturating_sub(off));
             self.slot2.as_mut_slice()[off..off + len].fill(0);
             self.last_ingress_len = 0;
+        }
+    }
+
+    /// Cross-tenant / cross-request hygiene for the `0-VMEXIT` SPSC ring: zero
+    /// stale Slot 2 ingress bytes, rewind the host->guest sequence
+    /// (`request_id`), disarm `FLAG_SPSC_RING`, and clear the guest->host
+    /// `OutputPage::spsc` mailbox, so the next request/tenant never observes
+    /// ring bytes or sequence state from the previous one. The mailbox is read
+    /// before writing so already-clean (idle-reclaimed) Slot 3 pages are not
+    /// CoW-dirtied.
+    fn reset_spsc_ring(&mut self) {
+        self.zero_stale_ingress();
+        self.request_seq = 0;
+        let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
+        ctrl.request_id = 0;
+        ctrl.ingress_len = 0;
+        ctrl.spsc_spin_us = 0;
+        ctrl.flags &= !FLAG_SPSC_RING;
+        let mailbox = unsafe { &raw mut (*(self.slot3.as_mut_ptr() as *mut OutputPage)).spsc };
+        let current = unsafe { ptr::read_volatile(mailbox) };
+        let clean = SpscMailbox::default();
+        let dirty = current.resp_seq != 0
+            || current.resp_len != 0
+            || current.spin_hits != 0
+            || current.parks != 0
+            || current._pad != clean._pad;
+        if dirty {
+            unsafe { ptr::write_volatile(mailbox, clean) };
         }
     }
 
@@ -2307,7 +2340,7 @@ impl WarmVm {
         }
 
         template.top_vcpu.apply_to_existing(&self.vcpu)?;
-        self.zero_stale_ingress();
+        self.reset_spsc_ring();
         self.host_caps.reset(self.slot2.as_mut_slice());
         self.sync_control_wasi_cap();
 
@@ -2431,7 +2464,7 @@ impl WarmVm {
         }
 
         l1_layer.vcpu.apply_to_existing(&self.vcpu)?;
-        self.zero_stale_ingress();
+        self.reset_spsc_ring();
         self.host_caps.reset(self.slot2.as_mut_slice());
         self.sync_control_wasi_cap();
 

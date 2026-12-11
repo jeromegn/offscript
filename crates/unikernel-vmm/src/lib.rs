@@ -2736,7 +2736,6 @@ __es.module_host = (op, req) => {
         }
 
         // --- 3. Multi-tenant CoW Slot 3 keeps 4 KiB granularity ------------------
-        // Request-loop tenant (L0 -> L1), like the density benchmark's tenants.
         let unit = compile_split_unit(
             fix,
             "hp_cow_unit",
@@ -2787,8 +2786,6 @@ __es.module_host = (op, req) => {
             .expect("restoring hugepage test VM")
         };
 
-        // Two CoW VMs serve the same request, so template pages they both read
-        // count as shared and Private_Dirty is what each VM really owns.
         let mut cow_vm = restore(HugepageMode::SharedSlot0Only, 1);
         let mut cow_peer = restore(HugepageMode::SharedSlot0Only, 2);
         let rep = cow_vm.serve_request(b"hugepage-2048").expect("CoW VM request");
@@ -2839,14 +2836,12 @@ __es.module_host = (op, req) => {
             assert!(full_st2.pages_2m > cow_st2.pages_2m, "{full_st2:?} vs {cow_st2:?}");
         }
 
-        // No dirty log: reset copies the whole slot; the tenant restarts at hits=1.
         let reset_pages = full_vm
             .reset_to_template(&tenant.l1_template, [9, 9, 9, 9])
             .expect("FullCompute2M reset_to_template");
         assert_eq!(reset_pages, full_vm.slot3_len() / PAGE_SIZE as usize);
         assert_eq!(full_vm.serve_request(b"hugepage-2048").unwrap().response, expect(1));
 
-        // Idle reclaim demotes to a dirty-logged 4 KiB CoW Slot 3.
         full_vm
             .reset_and_reclaim_idle(&tenant.l1_template, [7, 7, 7, 7])
             .expect("FullCompute2M reclaim");
@@ -2859,5 +2854,146 @@ __es.module_host = (op, req) => {
         assert!(rep.dirty_slot3_pages > 0, "dirty logging must be back on");
         let demoted = full_vm.slot3_smaps().unwrap().expect("demoted Slot 3 VMA");
         assert!(demoted.anonymous_kib < 1200, "{demoted:?}");
+    }
+
+    #[test]
+    fn kvm_spsc_ring_zero_vmexit_burst_fault_recovery_and_cross_tenant_hygiene() {
+        let ctx = pool::SharedKvmContext::new().expect("creating SharedKvmContext");
+        let fix = shared_l0_fixture();
+        let unit_alpha = compile_split_unit(
+            fix,
+            "spsc_alpha",
+            r#"
+let hits = 0;
+__es.module_host = (op, req) => {
+    hits += 1;
+    if (req === "boom") throw new Error("guest fault");
+    if (req.startsWith("big:")) return "B".repeat(10000) + hits;
+    return "alpha:" + req.length + ":" + hits;
+};
+"#,
+        );
+        let unit_beta = compile_split_unit(
+            fix,
+            "spsc_beta",
+            r#"
+let seen = 0;
+__es.module_host = (op, req) => { seen += 1; return "beta:" + req + ":" + seen; };
+"#,
+        );
+        let req = RunRequest {
+            export_name: "wasi:cli/run@0.2.1#run",
+            call_kind: CALL_OFFSCRIPT_RUN,
+            gc_heap_initial_bytes: 2 << 20,
+            slot3_size_bytes: 16 << 20,
+            ..Default::default()
+        };
+        let build_tenant = |name: &str, unit: &[u8]| -> std::sync::Arc<pool::TenantApp> {
+            let mut b = snapshot::WarmVm::restore_from_layers(
+                ctx.kvm(), &fix.kernel, &fix.l0_template, &[], Some(unit), [7, 8, 9, 10], 1,
+            )
+            .expect("booting tenant L1 builder");
+            let (l1, _) = b.run_to_l1_checkpoint(&req, fix.l0_sha256, true).expect("capturing tenant L1");
+            drop(b);
+            std::sync::Arc::new(
+                pool::TenantApp::from_cwasm_and_l1(name, unit, &fix.l0_layer, l1).expect("building TenantApp"),
+            )
+        };
+        let alpha = build_tenant("spsc_alpha", &unit_alpha);
+        let beta = build_tenant("spsc_beta", &unit_beta);
+        let (mut vms, _) = pool::VmShellPool::spawn_parallel(&ctx, &fix.kernel, &[alpha.clone()], 1, 1)
+            .expect("spawning SPSC shell");
+        let mut vm = vms.pop().unwrap();
+
+        let secret = vec![b'S'; 9000];
+        let assert_clean = |vm: &snapshot::WarmVm, what: &str| {
+            let (mailbox, request_id, ingress_len, flags, spin) = vm.spsc_debug_state();
+            assert_eq!(
+                (mailbox.resp_seq, mailbox.resp_len, mailbox.spin_hits, mailbox.parks),
+                (0, 0, 0, 0),
+                "{what}: SPSC mailbox not reset"
+            );
+            assert_eq!((request_id, ingress_len, spin), (0, 0, 0), "{what}: ring sequence not reset");
+            assert_eq!(flags & FLAG_SPSC_RING, 0, "{what}: FLAG_SPSC_RING still armed");
+            assert!(vm.ingress_window_is_zero(secret.len()), "{what}: stale Slot 2 ingress bytes");
+        };
+        let template = alpha.l1_template.clone();
+        // One SPSC session: a 0-VMEXIT burst, a >4 KiB response, a guest fault, and recovery.
+        let mut burst = |vm: &mut snapshot::WarmVm, tenant: &str| {
+            let t = Instant::now();
+            let (replies, stats) = vm
+                .serve_spsc(
+                    snapshot::spsc::SpscConfig::default(),
+                    |ring| {
+                        let mut out = Vec::new();
+                        for _ in 0..400 {
+                            out.push(ring.call(b"ping").expect("SPSC call").response);
+                        }
+                        out.push(ring.call(&secret).expect("SPSC secret").response);
+                        if tenant == "alpha" {
+                            out.push(ring.call(b"big:1").expect("SPSC big").response);
+                            let fault = ring.call(b"boom");
+                            assert!(fault.is_err(), "guest fault must fail its request");
+                            out.push(ring.call(b"ping").expect("SPSC after fault").response);
+                        }
+                        out
+                    },
+                    |vm| vm.reset_to_template(&template, [1, 2, 3, 4]).map(|_| ()),
+                )
+                .expect("serve_spsc");
+            let wall = t.elapsed();
+            (replies, stats, wall)
+        };
+
+        let (replies, stats, wall) = burst(&mut vm, "alpha");
+        assert_eq!(replies[0], "alpha:4:1");
+        assert_eq!(replies[399], "alpha:4:400");
+        assert_eq!(replies[400], "alpha:9000:401");
+        assert_eq!(replies[401].len(), 10000 + 3);
+        assert!(replies[401].starts_with("BBBB") && replies[401].ends_with("402"));
+        // The fault reset the VM to its L1 template: `hits` restarts.
+        assert_eq!(replies[402], "alpha:4:1");
+        assert_eq!(stats.faults, 1);
+        let fault_free_exits = stats.exits;
+        eprintln!(
+            "SPSC alpha: {} reqs in {:.2} ms, exits={} parks={} faults={} ({:.4} exits/req)",
+            stats.requests,
+            wall.as_secs_f64() * 1000.0,
+            stats.exits,
+            stats.parks,
+            stats.faults,
+            stats.exits as f64 / stats.requests as f64
+        );
+        assert!(fault_free_exits <= 8, "expected ~0 VMEXITs/request, got {fault_free_exits}");
+        let (mailbox, request_id, ..) = vm.spsc_debug_state();
+        assert_eq!((request_id, mailbox.resp_seq, mailbox.parks), (1, 1, 1));
+        let classic = vm.serve_request(b"after").expect("classic after SPSC");
+        assert_eq!((classic.response.as_str(), classic.exits), ("alpha:5:2", 1));
+
+        // 1. Cross-tenant hot-swap must not leak tenant A's ring/ingress state.
+        burst(&mut vm, "alpha");
+        pool::VmShellPool::hot_swap(&mut vm, &beta, [5, 6, 7, 8]).expect("hot_swap to beta");
+        assert_clean(&vm, "hot_swap_fixed");
+        assert_eq!(vm.serve_request(b"x").unwrap().response, "beta:x:1");
+
+        // 2. Layered hot-swap back to alpha.
+        burst(&mut vm, "beta");
+        pool::VmShellPool::hot_swap_layered(&mut vm, &fix.l0_template, &alpha, [9, 9, 9, 9])
+            .expect("layered hot_swap to alpha");
+        assert_clean(&vm, "hot_swap_layered_on_l0");
+        assert_eq!(vm.serve_request(b"x").unwrap().response, "alpha:1:1");
+
+        // 3. Stateless delta reset.
+        burst(&mut vm, "alpha");
+        vm.reset_to_template(&alpha.l1_template, [3, 3, 3, 3]).expect("reset_to_template");
+        assert_clean(&vm, "reset_to_template");
+        assert_eq!(vm.serve_request(b"yy").unwrap().response, "alpha:2:1");
+
+        // 4. Idle reclaim.
+        burst(&mut vm, "alpha");
+        vm.reset_and_reclaim_idle(&alpha.l1_template, [4, 4, 4, 4]).expect("reset_and_reclaim_idle");
+        assert_clean(&vm, "reset_and_reclaim_idle");
+        assert_eq!(vm.serve_request(b"zzz").unwrap().response, "alpha:3:1");
+        vm.shutdown().expect("clean shutdown");
     }
 }
