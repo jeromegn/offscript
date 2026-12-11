@@ -36,3 +36,19 @@ panic = "abort"
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+
+# The host bridge is mostly Wasmtime `func_wrap` glue; size-optimizing it keeps
+# the RX `PT_LOAD` inside one 2 MiB hugepage. Its hot kernels live in other
+# crates: `offscript-unikernel-crypto` + `miniz_oxide` (built at opt-level 3
+# below), `wasmtime` and `libm`.
+[profile.test262.package.offscript-unikernel-host]
+opt-level = "s"
+
+[profile.release.package.offscript-unikernel-host]
+opt-level = "s"
+
+[profile.test262.package.offscript-unikernel-crypto]
+opt-level = 3
+
+[profile.test262.package.miniz_oxide]
+opt-level = 3

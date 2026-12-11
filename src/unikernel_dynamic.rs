@@ -1703,6 +1703,7 @@ console.log(
             lazy: false,
             eval_tier0: None,
             module: true,
+            ..Default::default()
         })
         .expect("vm run multi-file .mjs");
         eprintln!("[ES Modules + import() + JSON] {res:?}");

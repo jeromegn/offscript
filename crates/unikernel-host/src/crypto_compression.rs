@@ -1,22 +1,26 @@
 //! `#![no_std]` Web Crypto (`offscript.crypto.host`) and Web Compression
-//! (`offscript:compression`) guest bridges over synchronous `HC_HOST_CALL`.
+//! (`offscript:compression`) guest bridges.
 //!
 //! - **Web Crypto:** Symmetric `CryptoKey` material lives inside guest-side
-//!   `ExternRef`s in Slot 3 and all host crypto RPCs are **stateless**, so keys
-//!   survive `L2` snapshot hibernation and restore into brand-new `WarmVm`s!
-//! - **Web Compression:** Streams `deflate`, `deflate-raw`, `gzip`, and `brotli`
-//!   chunks (`<= 64 KiB`) through host `flate2`/`brotli` with zero codec bloat
-//!   in the guest ELF.
+//!   `ExternRef`s in Slot 3. `getRandomValues`/`randomUUID`/`generateKey` use
+//!   `RDRAND`; digest, HMAC, HKDF and PBKDF2 run in Ring 0 (`SHA-NI` SHA-256);
+//!   AES-GCM/CBC/CTR/KW use `AES-NI` + `PCLMULQDQ` ([`crate::hw_crypto`]), so
+//!   Web Crypto takes 0 VMEXITs. Only when `CPUID` lacks `RDRAND` or `AES-NI`
+//!   do those operations fall back to the stateless `HC_HOST_CALL` RPCs, so
+//!   keys still survive `L2` snapshot hibernation either way.
+//! - **Web Compression:** `deflate`, `deflate-raw` and `gzip` streams run in
+//!   Ring 0 ([`crate::deflate`], at most [`deflate::MAX_GUEST_CODECS`] live
+//!   per store); `brotli` and streams past the cap step chunks (`<= 64 KiB`)
+//!   through host `flate2`/`brotli` over `HC_HOST_CALL`.
 
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use offscript_unikernel_abi::{
     HOST_CAP_COMPRESSION, HOST_CAP_CRYPTO, HOST_OP_COMPRESS_CREATE, HOST_OP_COMPRESS_DROP,
-    HOST_OP_COMPRESS_STEP, HOST_OP_CRYPTO_CIPHER, HOST_OP_CRYPTO_DIGEST, HOST_OP_CRYPTO_HMAC_SIGN,
-    HOST_OP_CRYPTO_HMAC_VERIFY, HOST_OP_CRYPTO_RANDOM, HostCallRequest,
+    HOST_OP_COMPRESS_STEP, HOST_OP_CRYPTO_CIPHER, HOST_OP_CRYPTO_RANDOM, HostCallRequest,
 };
 use wasmtime::{
     AnyRef, ArrayRef, ArrayRefPre, Caller, Extern, ExternRef, I31, Instance, Linker, Memory,
@@ -24,6 +28,8 @@ use wasmtime::{
 };
 
 use crate::UnikernelHostState;
+use crate::deflate::{self, GuestCodec};
+use crate::hw_crypto::{self, F_AES};
 use crate::tz::HostCallFn;
 
 // ---------------------------------------------------------------------------
@@ -151,6 +157,8 @@ fn crypto_callback(
     b: i64,
     c: f64,
 ) -> Result<Option<Rooted<AnyRef>>> {
+    // Re-detect CPU features after a snapshot restore (possibly on another host).
+    caller.data_mut().sync_resume_generation();
     let host_call = caller.data().callbacks.host_call;
     let outcome = (|| -> core::result::Result<Option<Arc<CryptoKeyHandle>>, i32> {
         // op 1: crypto.getRandomValues / randomUUID
@@ -162,6 +170,11 @@ fn crypto_callback(
             let data_len = memory.data_size(&caller);
             let r = check_range(a as usize, len, data_len)?;
             if len == 0 {
+                return Ok(None);
+            }
+            // Ring-0 `RDRAND` (bulk: RDRAND-keyed AES-CTR), 0 VMEXITs; host CSPRNG
+            // only if unsupported/failed.
+            if hw_crypto::random_fill(&mut memory.data_mut(&mut caller)[r.clone()]) {
                 return Ok(None);
             }
             let req = HostCallRequest {
@@ -185,27 +198,11 @@ fn crypto_callback(
             }
             let data = memory.data(&caller);
             let input_range = check_packed(a, data.len())?;
-            // Copy input to Slot 3 heap buffer because Wasm linear memory lives in the
-            // high virtual guard arena (`0xffff_a000_...`), not direct-mapped Slot 3 GPA.
-            let input_buf = data[input_range].to_vec();
-            let req = HostCallRequest {
-                op: HOST_OP_CRYPTO_DIGEST,
-                arg0: u64::from(hash_id),
-                req_gpa: if input_buf.is_empty() {
-                    0
-                } else {
-                    input_buf.as_ptr() as u64
-                },
-                req_len: input_buf.len() as u32,
-                ..Default::default()
-            };
-            let (resp, payload) = (host_call)(&req);
-            if resp.status < 0 {
-                return Err(-resp.status);
-            }
-            let out_len = payload.len();
-            let out_range = check_range(b as usize, out_len, memory.data_size(&caller))?;
-            memory.data_mut(&mut caller)[out_range].copy_from_slice(payload);
+            // Ring-0 FIPS 180-4 straight from linear memory (`SHA-NI` SHA-256).
+            let mut digest = [0u8; 64];
+            let out_len = hw_crypto::digest(hash_id, &data[input_range], &mut digest).ok_or(28)?;
+            let out_range = check_range(b as usize, out_len, data.len())?;
+            memory.data_mut(&mut caller)[out_range].copy_from_slice(&digest[..out_len]);
             return Ok(None);
         }
 
@@ -247,8 +244,8 @@ fn crypto_callback(
                     return Err(30);
                 }
                 key_bytes.copy_from_slice(&data[input_range]);
-            } else if byte_len > 0 {
-                // Generate random symmetric key via host OS CSPRNG.
+            } else if byte_len > 0 && !hw_crypto::rdrand_fill(&mut key_bytes) {
+                // `RDRAND` unavailable: generate via the host OS CSPRNG.
                 let mut filled = 0usize;
                 while filled < byte_len {
                     let take = (byte_len - filled).min(65536);
@@ -342,8 +339,49 @@ fn crypto_callback(
                 return Err(29);
             }
             let decrypt = op == 9;
+            let kind = key.kind;
+            if !matches!(kind, 6..=11) || (kind >= 10 && decrypt) {
+                return Err(29);
+            }
+            if kind >= 10 || hw_crypto::features() & F_AES != 0 {
+                let mem = memory.data_mut(&mut caller);
+                let base = mem.as_mut_ptr();
+                // SAFETY: every range was bounds-checked against this memory
+                // above, and no input range overlaps `out_r` (nor the header).
+                let (msg, iv, aad, out) = unsafe {
+                    (
+                        core::slice::from_raw_parts(base.add(msg_r.start), msg_r.len()),
+                        core::slice::from_raw_parts(base.add(iv_r.start), iv_r.len()),
+                        core::slice::from_raw_parts(base.add(aad_r.start), aad_r.len()),
+                        core::slice::from_raw_parts_mut(base.add(out_r.start), out_r.len()),
+                    )
+                };
+                let res = ring0_cipher(
+                    &key,
+                    kind,
+                    hash_value as u8,
+                    decrypt,
+                    param,
+                    requested,
+                    msg,
+                    iv,
+                    aad,
+                    out,
+                );
+                let mem = memory.data_mut(&mut caller);
+                return match res {
+                    Ok(n) => {
+                        mem[header + 32..header + 36].copy_from_slice(&(n as u32).to_le_bytes());
+                        Ok(None)
+                    }
+                    Err(code) => {
+                        mem[out_r].fill(0);
+                        Err(code)
+                    }
+                };
+            }
 
-            // Pack [key || iv || aad || message] into a contiguous Slot 3 buffer.
+            // No AES-NI: pack [key || iv || aad || message] for the host RPC.
             let total_in = key
                 .bytes
                 .len()
@@ -396,29 +434,13 @@ fn crypto_callback(
         let data = memory.data(&caller);
         let input_range = check_packed(a, data.len())?;
         if op == 6 {
-            let mut req_buf = Vec::with_capacity(key.bytes.len() + input_range.len());
-            req_buf.extend_from_slice(&key.bytes);
-            req_buf.extend_from_slice(&data[input_range]);
-            let req = HostCallRequest {
-                op: HOST_OP_CRYPTO_HMAC_SIGN,
-                arg0: u64::from(key.hash),
-                arg1: key.bytes.len() as u64,
-                req_gpa: req_buf.as_ptr() as u64,
-                req_len: req_buf.len() as u32,
-                ..Default::default()
-            };
-            let (resp, payload) = (host_call)(&req);
-            for byte in &mut req_buf[..key.bytes.len()] {
-                unsafe { core::ptr::write_volatile(byte, 0) };
-            }
-            if resp.status < 0 {
-                return Err(-resp.status);
-            }
-            let n = payload.len();
-            let out_r = check_range(b as usize, n + 4, memory.data_size(&caller))?;
+            let mut sig = [0u8; 64];
+            let n = hw_crypto::hmac_sign(key.hash, &key.bytes, &data[input_range], &mut sig)
+                .ok_or(28)?;
+            let out_r = check_range(b as usize, n + 4, data.len())?;
             let dst = &mut memory.data_mut(&mut caller)[out_r];
             dst[..4].copy_from_slice(&(n as u32).to_le_bytes());
-            dst[4..].copy_from_slice(payload);
+            dst[4..].copy_from_slice(&sig[..n]);
             return Ok(None);
         }
         if op == 7 {
@@ -429,28 +451,10 @@ fn crypto_callback(
             let sig_len = c as usize;
             let sig_r = check_range(b as usize, sig_len, data.len())?;
             let out_r = check_range(b as usize, 4, data.len())?;
-            let mut req_buf = Vec::with_capacity(key.bytes.len() + sig_len + input_range.len());
-            req_buf.extend_from_slice(&key.bytes);
-            req_buf.extend_from_slice(&data[sig_r]);
-            req_buf.extend_from_slice(&data[input_range]);
-            let req = HostCallRequest {
-                op: HOST_OP_CRYPTO_HMAC_VERIFY,
-                arg0: u64::from(key.hash),
-                arg1: key.bytes.len() as u64,
-                arg2: sig_len as u64,
-                req_gpa: req_buf.as_ptr() as u64,
-                req_len: req_buf.len() as u32,
-                ..Default::default()
-            };
-            let (resp, _) = (host_call)(&req);
-            for byte in &mut req_buf[..key.bytes.len()] {
-                unsafe { core::ptr::write_volatile(byte, 0) };
-            }
-            if resp.status < 0 {
-                return Err(-resp.status);
-            }
-            let valid = (resp.out0 != 0) as u32;
-            memory.data_mut(&mut caller)[out_r].copy_from_slice(&valid.to_le_bytes());
+            let valid =
+                hw_crypto::hmac_verify(key.hash, &key.bytes, &data[input_range], &data[sig_r])
+                    .ok_or(28)?;
+            memory.data_mut(&mut caller)[out_r].copy_from_slice(&u32::from(valid).to_le_bytes());
             return Ok(None);
         }
 
@@ -467,34 +471,121 @@ fn crypto_callback(
     }
 }
 
+/// Ring-0 AES-GCM/CBC/CTR/KW (`kind` 6..=9, `AES-NI` checked by the caller)
+/// and HKDF/PBKDF2 derivation (`kind` 10/11), with the host RPC's semantics:
+/// KDFs read the salt from the message and the HKDF info from the IV slot.
+#[allow(clippy::too_many_arguments)]
+fn ring0_cipher(
+    key: &CryptoKeyHandle,
+    kind: u8,
+    hash: u8,
+    decrypt: bool,
+    param: u32,
+    requested: u32,
+    msg: &[u8],
+    iv: &[u8],
+    aad: &[u8],
+    out: &mut [u8],
+) -> core::result::Result<usize, i32> {
+    let k = key.bytes.as_slice();
+    match kind {
+        6 => hw_crypto::aes_gcm(k, decrypt, msg, iv, aad, param, out),
+        7 => hw_crypto::aes_cbc(k, decrypt, msg, iv, out),
+        8 => hw_crypto::aes_ctr(k, msg, iv, param, out),
+        9 => hw_crypto::aes_kw(k, decrypt, msg, out),
+        10 | 11 => {
+            // Same error precedence as the host's `crypto_kdf`.
+            if kind == 11 && param == 0 {
+                return Err(3);
+            }
+            if hw_crypto::digest_len(hash) == 0 {
+                return Err(28);
+            }
+            let n = requested as usize;
+            let dst = out.get_mut(..n).ok_or(3)?;
+            if kind == 10 {
+                hw_crypto::hkdf(hash, k, msg, iv, dst)?;
+            } else {
+                hw_crypto::pbkdf2(hash, k, msg, param, dst)?;
+            }
+            Ok(n)
+        }
+        _ => Err(29),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Web Compression (`offscript:compression::{create, process}`)
 // ---------------------------------------------------------------------------
 
-const COMP_CHUNK: usize = 65536;
+const COMP_CHUNK: usize = deflate::CHUNK;
+
+/// Per-store Ring-0 codec budget and the shared 64 KiB output scratch (held
+/// only while in-guest streams are live).
+#[derive(Default)]
+pub struct CompressionState {
+    live: Arc<AtomicUsize>,
+    scratch: Vec<u8>,
+}
+
+impl CompressionState {
+    /// Live in-guest codecs (bounded by [`deflate::MAX_GUEST_CODECS`]).
+    pub fn live_guest_codecs(&self) -> usize {
+        self.live.load(Ordering::Relaxed)
+    }
+}
+
+enum Backend {
+    /// Host `flate2`/`brotli` context stepped over `HC_HOST_CALL`.
+    Host {
+        ctx_id: u32,
+        closed: bool,
+        host_call: HostCallFn,
+    },
+    /// Ring-0 `miniz_oxide` codec counted against the store's budget.
+    Guest {
+        codec: GuestCodec,
+        live: Arc<AtomicUsize>,
+    },
+}
 
 struct CompressionCtx {
-    ctx_id: u32,
-    closed: bool,
+    backend: Backend,
     allocator: Option<Arc<ArrayRefPre>>,
-    host_call: HostCallFn,
 }
 
 impl Drop for CompressionCtx {
     fn drop(&mut self) {
-        if !self.closed {
-            let req = HostCallRequest {
-                op: HOST_OP_COMPRESS_DROP,
-                arg0: u64::from(self.ctx_id),
-                ..Default::default()
-            };
-            let _ = (self.host_call)(&req);
-            self.closed = true;
+        match &mut self.backend {
+            Backend::Host {
+                ctx_id,
+                closed,
+                host_call,
+            } => {
+                if !*closed {
+                    let req = HostCallRequest {
+                        op: HOST_OP_COMPRESS_DROP,
+                        arg0: u64::from(*ctx_id),
+                        ..Default::default()
+                    };
+                    let _ = (host_call)(&req);
+                    *closed = true;
+                }
+            }
+            Backend::Guest { live, .. } => {
+                live.fetch_sub(1, Ordering::Relaxed);
+            }
         }
     }
 }
 
 type CompressionHandle = Arc<SpinMutex<Option<CompressionCtx>>>;
+
+/// Outcome of one `process` step: `(status, bytes_read)` plus the output.
+enum StepOutput<'a> {
+    Host(&'a [u8]),
+    Guest(usize),
+}
 
 pub fn link_compression(
     linker: &mut Linker<UnikernelHostState>,
@@ -517,22 +608,36 @@ pub fn link_compression(
                 if !(0..=3).contains(&format) || !(0..=1).contains(&mode) {
                     return Ok(None);
                 }
-                let host_call = caller.data().callbacks.host_call;
-                let req = HostCallRequest {
-                    op: HOST_OP_COMPRESS_CREATE,
-                    arg0: format as u32 as u64,
-                    arg1: mode as u32 as u64,
-                    ..Default::default()
-                };
-                let (resp, _) = (host_call)(&req);
-                if resp.status < 0 {
-                    return Ok(None);
-                }
+                // `deflate`/`deflate-raw`/`gzip` run in Ring 0 while under budget.
+                let live = &caller.data().compression.live;
+                let backend =
+                    if format <= 2 && live.load(Ordering::Relaxed) < deflate::MAX_GUEST_CODECS {
+                        live.fetch_add(1, Ordering::Relaxed);
+                        Backend::Guest {
+                            codec: GuestCodec::new(format as u8, mode == 1),
+                            live: live.clone(),
+                        }
+                    } else {
+                        let host_call = caller.data().callbacks.host_call;
+                        let req = HostCallRequest {
+                            op: HOST_OP_COMPRESS_CREATE,
+                            arg0: format as u32 as u64,
+                            arg1: mode as u32 as u64,
+                            ..Default::default()
+                        };
+                        let (resp, _) = (host_call)(&req);
+                        if resp.status < 0 {
+                            return Ok(None);
+                        }
+                        Backend::Host {
+                            ctx_id: resp.out0 as u32,
+                            closed: false,
+                            host_call,
+                        }
+                    };
                 let ctx = CompressionCtx {
-                    ctx_id: resp.out0 as u32,
-                    closed: false,
+                    backend,
                     allocator: None,
-                    host_call,
                 };
                 let handle: CompressionHandle = Arc::new(SpinMutex::new(Some(ctx)));
                 let ext = ExternRef::new(&mut caller, handle)?;
@@ -586,46 +691,93 @@ pub fn link_compression(
                     return Ok(None);
                 };
                 let start = offset as u32 as usize;
+                let finish = op == 1;
+                let Some((is_guest, host_ctx, cached_alloc)) = handle.with(|slot| {
+                    let c = slot.as_ref()?;
+                    Some(match &c.backend {
+                        Backend::Host {
+                            ctx_id, host_call, ..
+                        } => (false, Some((*ctx_id, *host_call)), c.allocator.clone()),
+                        Backend::Guest { .. } => (true, None, c.allocator.clone()),
+                    })
+                }) else {
+                    return Ok(None);
+                };
 
-                // Copy input chunk into a Slot 3 buffer for `HC_HOST_CALL`.
-                let input_buf: Vec<u8> = if length < 0 {
-                    let Some(slice) = memory.data(&caller).get(start..start + size) else {
+                // GC byte arrays are copied out; linear-memory chunks are read in place.
+                let array_input: Option<Vec<u8>> = if length < 0 {
+                    if memory.data_size(&caller) < start.saturating_add(size) {
+                        return Ok(None);
+                    }
+                    None
+                } else {
+                    Some(array.to_i8_vec_range(&mut caller, start as u32..(start + size) as u32)?)
+                };
+
+                let mut scratch = Vec::new();
+                let (status_code, bytes_read, out, over) = if is_guest {
+                    scratch = core::mem::take(&mut caller.data_mut().compression.scratch);
+                    if scratch.len() < COMP_CHUNK {
+                        scratch.resize(COMP_CHUNK, 0);
+                    }
+                    let mem = memory.data(&caller);
+                    let input = match &array_input {
+                        Some(v) => v.as_slice(),
+                        None => &mem[start..start + size],
+                    };
+                    let stepped = handle.with(|slot| match slot.as_mut().map(|c| &mut c.backend) {
+                        Some(Backend::Guest { codec, .. }) => {
+                            Some(codec.step(input, &mut scratch[..COMP_CHUNK], finish))
+                        }
+                        _ => None,
+                    });
+                    let Some((status, read, written, over)) = stepped else {
+                        caller.data_mut().compression.scratch = scratch;
                         return Ok(None);
                     };
-                    slice.to_vec()
+                    (status, read as u32, StepOutput::Guest(written), over)
                 } else {
-                    array.to_i8_vec_range(&mut caller, start as u32..(start + size) as u32)?
+                    let Some((ctx_id, host_call)) = host_ctx else {
+                        return Ok(None);
+                    };
+                    // Stage the chunk in a Slot 3 buffer for `HC_HOST_CALL`.
+                    let input_buf = match array_input {
+                        Some(v) => v,
+                        None => memory.data(&caller)[start..start + size].to_vec(),
+                    };
+                    let req = HostCallRequest {
+                        op: HOST_OP_COMPRESS_STEP,
+                        arg0: u64::from(ctx_id),
+                        arg1: op as u32 as u64,
+                        req_gpa: if input_buf.is_empty() {
+                            0
+                        } else {
+                            input_buf.as_ptr() as u64
+                        },
+                        req_len: input_buf.len() as u32,
+                        ..Default::default()
+                    };
+                    let (resp, out_slice) = (host_call)(&req);
+                    // 0 = ok, 1 = more, -1 = error, -2 = deferred error; the host
+                    // releases its context on error or a finished flush.
+                    let over = resp.status < 0 || (finish && resp.status == 0);
+                    (
+                        resp.status,
+                        resp.out0 as u32,
+                        StepOutput::Host(out_slice),
+                        over,
+                    )
                 };
-
-                let (ctx_id, host_call, cached_alloc) = match handle.with(|slot| {
-                    let c = slot.as_ref()?;
-                    Some((c.ctx_id, c.host_call, c.allocator.clone()))
-                }) {
-                    Some(t) => t,
-                    None => return Ok(None),
-                };
-
-                let req = HostCallRequest {
-                    op: HOST_OP_COMPRESS_STEP,
-                    arg0: u64::from(ctx_id),
-                    arg1: op as u32 as u64,
-                    req_gpa: if input_buf.is_empty() {
-                        0
-                    } else {
-                        input_buf.as_ptr() as u64
-                    },
-                    req_len: input_buf.len() as u32,
-                    ..Default::default()
-                };
-                let (resp, out_slice) = (host_call)(&req);
-                let bytes_read = resp.out0 as u32;
-                let status_code = resp.status; // 0 = ok, 1 = more, -1 = error, -2 = deferred error
 
                 let mut status_bytes = [0u8; 8];
                 status_bytes[..4].copy_from_slice(&bytes_read.to_le_bytes());
                 status_bytes[4..].copy_from_slice(&status_code.to_le_bytes());
                 memory.write(&mut caller, result as u32 as usize, &status_bytes)?;
 
+                let out_slice: &[u8] = match out {
+                    StepOutput::Host(s) => s,
+                    StepOutput::Guest(n) => &scratch[..n],
+                };
                 let output = if out_slice.is_empty() {
                     AnyRef::from_i31(&mut caller, I31::wrapping_u32(0))
                 } else {
@@ -645,14 +797,24 @@ pub fn link_compression(
                     ArrayRef::new_from_i8_slice(&mut caller, &alloc, out_slice)?.to_anyref()
                 };
 
-                // Host automatically releases codec context on error or finished flush.
-                if status_code < 0 || (op == 1 && status_code == 0) {
+                if over {
                     handle.with(|slot| {
-                        if let Some(c) = slot.as_mut() {
-                            c.closed = true;
+                        if let Some(CompressionCtx {
+                            backend: Backend::Host { closed, .. },
+                            ..
+                        }) = slot.as_mut()
+                        {
+                            *closed = true;
                         }
                         *slot = None;
                     });
+                }
+                if is_guest {
+                    // Keep the scratch only while some Ring-0 stream is still live.
+                    let state = &mut caller.data_mut().compression;
+                    if state.live.load(Ordering::Relaxed) > 0 {
+                        state.scratch = scratch;
+                    }
                 }
 
                 Ok(Some(output))

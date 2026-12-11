@@ -333,7 +333,11 @@ pub struct ControlPage {
     /// Bitmask of host-enabled capabilities (`HOST_CAP_*`).
     pub host_cap_flags: u32,
     pub _cap_pad: u32,
-    pub _reserved: [u8; 4096 - 352],
+    /// Optional shared read-only `FSIC` locale index in Slot 0 (canonical
+    /// tag bits + ICU4X fallback chains for the `FSI1` blob's locales).
+    pub intl_canonical_gpa: u64,
+    pub intl_canonical_len: u64,
+    pub _reserved: [u8; 4096 - 368],
 }
 
 const _: () = assert!(core::mem::size_of::<ControlPage>() == 4096);
