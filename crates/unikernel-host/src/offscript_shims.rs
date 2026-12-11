@@ -365,7 +365,7 @@ fn ensure_bytes_pre(
     caller: &mut Caller<'_, UnikernelHostState>,
     hint_storage: Option<Rooted<AnyRef>>,
 ) -> Result<ArrayRefPre> {
-    if let Some(pre) = caller.data().node.bytes_pre.clone() {
+    if let Some(pre) = caller.data_mut().node.bytes_pre.take() {
         return Ok(pre);
     }
     let ty = if let Some(s) = hint_storage
@@ -391,9 +391,7 @@ fn ensure_bytes_pre(
             FieldType::new(Mutability::Var, StorageType::I8),
         )
     };
-    let pre = ArrayRefPre::new(&mut *caller, ty);
-    caller.data_mut().node.bytes_pre = Some(pre.clone());
-    Ok(pre)
+    Ok(ArrayRefPre::new(&mut *caller, ty))
 }
 
 pub(crate) fn alloc_guest_bytes(

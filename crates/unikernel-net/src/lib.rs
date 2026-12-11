@@ -13,11 +13,14 @@ extern crate alloc;
 pub mod http_client;
 pub mod http_server;
 pub mod ring0;
+pub mod sockets;
 pub mod stack;
 pub mod tls_provider;
 pub mod virtio_net;
+pub mod x25519;
 
-pub use http_client::{FetchTimings, Request, Response, TlsClient};
+pub use http_client::{ConnPool, FetchTimings, PoolStats, Request, Response, TlsClient};
+pub use sockets::{SocketEvent, SocketStats, SocketTable};
 pub use ring0::{Platform, Ring0Net};
 pub use stack::{NetConfig, NetDevice, NetError, NetStack};
 

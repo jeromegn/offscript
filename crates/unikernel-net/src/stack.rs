@@ -548,8 +548,9 @@ impl<D: NetDevice> NetStack<D> {
         p
     }
 
-    /// Open a TCP connection to `ip:port`.
-    pub fn tcp_connect(
+    /// Start a TCP connection to `ip:port` without waiting for the
+    /// handshake (poll [`tcp::Socket::state`] for `Established`).
+    pub fn tcp_connect_start(
         &mut self,
         ip: Ipv4Address,
         port: u16,
@@ -573,6 +574,19 @@ impl<D: NetDevice> NetStack<D> {
             self.tcp_release(h);
             return Err(NetError::ConnectionRefused);
         }
+        // Emit the SYN now.
+        self.poll();
+        Ok(h)
+    }
+
+    /// Open a TCP connection to `ip:port`.
+    pub fn tcp_connect(
+        &mut self,
+        ip: Ipv4Address,
+        port: u16,
+        deadline_us: u64,
+    ) -> Result<SocketHandle, NetError> {
+        let h = self.tcp_connect_start(ip, port, deadline_us)?;
         let state = self.block_until(deadline_us, |s| match s.tcp(h).state() {
             tcp::State::Established => Some(Ok(())),
             tcp::State::Closed | tcp::State::TimeWait => Some(Err(NetError::ConnectionRefused)),

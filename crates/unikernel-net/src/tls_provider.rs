@@ -6,8 +6,12 @@
 //! - Hash / HMAC / HKDF / TLS 1.2 PRF: SHA-NI SHA-256 and AVX2/BMI2 SHA-384
 //!   ([`hw::Hasher`], [`hw::Hmac`]).
 //! - `SecureRandom`: `RDRAND` (AES-CTR expanded for large requests).
-//! - Key exchange: `secp256r1` (`p256`, constant-time integer arithmetic; the
-//!   guest is a soft-float target, so SIMD X25519 backends cannot be used).
+//! - Key exchange: `X25519` (preferred; [`crate::x25519`], pure 51-bit-limb
+//!   integer arithmetic since the soft-float guest cannot use SIMD backends)
+//!   and `secp256r1` (`p256`).
+//! - Session resumption: [`SessionCache`], a bounded `ClientSessionStore`
+//!   (TLS 1.3 tickets and TLS 1.2 sessions for the last
+//!   [`SESSION_CACHE_SERVERS`] server names).
 //! - Signature verification (certificate chains and `CertificateVerify`):
 //!   ECDSA P-256/P-384 (`p256`/`p384`) and RSA PKCS#1 v1.5 / PSS (`rsa`).
 //!
@@ -34,7 +38,8 @@ use rustls::crypto::{
     SecureRandom, SharedSecret, SupportedKxGroup, WebPkiSupportedAlgorithms, hash, hmac,
 };
 use rustls::pki_types::{
-    AlgorithmIdentifier, InvalidSignature, PrivateKeyDer, SignatureVerificationAlgorithm, alg_id,
+    AlgorithmIdentifier, InvalidSignature, PrivateKeyDer, ServerName, SignatureVerificationAlgorithm,
+    alg_id,
 };
 use rustls::{
     CipherSuite, CipherSuiteCommon, ConnectionTrafficSecrets, ContentType, Error, NamedGroup,
@@ -63,7 +68,7 @@ pub fn provider() -> CryptoProvider {
             TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
             TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
         ],
-        kx_groups: alloc::vec![&SECP256R1 as &dyn SupportedKxGroup],
+        kx_groups: alloc::vec![&X25519 as &dyn SupportedKxGroup, &SECP256R1],
         signature_verification_algorithms: SUPPORTED_SIG_ALGS,
         secure_random: &HwRandom,
         key_provider: &NoKeys,
@@ -594,6 +599,212 @@ impl KeyProvider for NoKeys {
         Err(Error::General(
             "private keys are not supported in Ring 0".into(),
         ))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// X25519 ECDHE
+// ---------------------------------------------------------------------------
+
+#[derive(Debug)]
+struct X25519Group;
+
+static X25519: X25519Group = X25519Group;
+
+struct X25519Exchange {
+    secret: [u8; 32],
+    public: [u8; 32],
+}
+
+impl Drop for X25519Exchange {
+    fn drop(&mut self) {
+        hw::zeroize(&mut self.secret);
+    }
+}
+
+impl SupportedKxGroup for X25519Group {
+    fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
+        let mut secret = [0u8; 32];
+        if !hw::random_fill(&mut secret) {
+            return Err(Error::FailedToGetRandomBytes);
+        }
+        crate::x25519::clamp(&mut secret);
+        let public = crate::x25519::public_key(&secret);
+        Ok(Box::new(X25519Exchange { secret, public }))
+    }
+
+    fn name(&self) -> NamedGroup {
+        NamedGroup::X25519
+    }
+}
+
+impl ActiveKeyExchange for X25519Exchange {
+    fn complete(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
+        let peer: &[u8; 32] = peer_pub_key
+            .try_into()
+            .map_err(|_| Error::from(rustls::PeerMisbehaved::InvalidKeyShare))?;
+        let mut shared = crate::x25519::x25519(&self.secret, peer);
+        // RFC 8446 7.4.2 / RFC 7748 6.1: reject the all-zero (small-order) output.
+        let zero = shared.iter().fold(0u8, |acc, b| acc | b) == 0;
+        let out = SharedSecret::from(&shared[..]);
+        hw::zeroize(&mut shared);
+        if zero {
+            return Err(Error::from(rustls::PeerMisbehaved::InvalidKeyShare));
+        }
+        Ok(out)
+    }
+
+    fn pub_key(&self) -> &[u8] {
+        &self.public
+    }
+
+    fn group(&self) -> NamedGroup {
+        NamedGroup::X25519
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bounded client session cache (TLS 1.3 tickets + TLS 1.2 sessions)
+// ---------------------------------------------------------------------------
+
+/// Server names remembered by [`SessionCache`] (oldest evicted first).
+pub const SESSION_CACHE_SERVERS: usize = 16;
+/// TLS 1.3 tickets kept per server (each resumption consumes one).
+pub const SESSION_TICKETS_PER_SERVER: usize = 4;
+
+struct SessionEntry {
+    name: ServerName<'static>,
+    kx_hint: Option<NamedGroup>,
+    tls12: Option<rustls::client::Tls12ClientSessionValue>,
+    tls13: alloc::collections::VecDeque<rustls::client::Tls13ClientSessionValue>,
+}
+
+/// A bounded [`rustls::client::ClientSessionStore`] for `no_std`. A tiny
+/// spin lock provides the `Sync` interior mutability (`std::sync::Mutex` is
+/// unavailable; contention is impossible on the single guest vCPU).
+pub struct SessionCache {
+    lock: core::sync::atomic::AtomicBool,
+    entries: core::cell::UnsafeCell<Vec<SessionEntry>>,
+}
+
+// SAFETY: every access to `entries` holds `lock`.
+unsafe impl Sync for SessionCache {}
+unsafe impl Send for SessionCache {}
+
+impl fmt::Debug for SessionCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Ring0SessionCache")
+    }
+}
+
+impl Default for SessionCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SessionCache {
+    pub const fn new() -> Self {
+        Self {
+            lock: core::sync::atomic::AtomicBool::new(false),
+            entries: core::cell::UnsafeCell::new(Vec::new()),
+        }
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut Vec<SessionEntry>) -> R) -> R {
+        use core::sync::atomic::Ordering;
+        while self
+            .lock
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        // SAFETY: `lock` is held.
+        let r = f(unsafe { &mut *self.entries.get() });
+        self.lock.store(false, Ordering::Release);
+        r
+    }
+
+    fn edit(&self, name: ServerName<'static>, f: impl FnOnce(&mut SessionEntry)) {
+        self.with(|v| {
+            let i = match v.iter().position(|e| e.name == name) {
+                Some(i) => i,
+                None => {
+                    if v.len() >= SESSION_CACHE_SERVERS {
+                        v.remove(0);
+                    }
+                    v.push(SessionEntry {
+                        name,
+                        kx_hint: None,
+                        tls12: None,
+                        tls13: alloc::collections::VecDeque::new(),
+                    });
+                    v.len() - 1
+                }
+            };
+            f(&mut v[i]);
+        })
+    }
+
+    fn get<R>(&self, name: &ServerName<'_>, f: impl FnOnce(&mut SessionEntry) -> R) -> Option<R> {
+        self.with(|v| v.iter_mut().find(|e| e.name == *name).map(f))
+    }
+
+    /// Number of TLS 1.3 tickets currently cached (all servers).
+    pub fn tls13_tickets(&self) -> usize {
+        self.with(|v| v.iter().map(|e| e.tls13.len()).sum())
+    }
+
+    /// Drop every cached session (e.g. after a snapshot restore).
+    pub fn clear(&self) {
+        self.with(|v| *v = Vec::new());
+    }
+}
+
+impl rustls::client::ClientSessionStore for SessionCache {
+    fn set_kx_hint(&self, name: ServerName<'static>, group: NamedGroup) {
+        self.edit(name, |e| e.kx_hint = Some(group));
+    }
+
+    fn kx_hint(&self, name: &ServerName<'_>) -> Option<NamedGroup> {
+        self.get(name, |e| e.kx_hint).flatten()
+    }
+
+    fn set_tls12_session(
+        &self,
+        name: ServerName<'static>,
+        value: rustls::client::Tls12ClientSessionValue,
+    ) {
+        self.edit(name, |e| e.tls12 = Some(value));
+    }
+
+    fn tls12_session(&self, name: &ServerName<'_>) -> Option<rustls::client::Tls12ClientSessionValue> {
+        self.get(name, |e| e.tls12.clone()).flatten()
+    }
+
+    fn remove_tls12_session(&self, name: &ServerName<'static>) {
+        self.get(name, |e| e.tls12 = None);
+    }
+
+    fn insert_tls13_ticket(
+        &self,
+        name: ServerName<'static>,
+        value: rustls::client::Tls13ClientSessionValue,
+    ) {
+        self.edit(name, |e| {
+            if e.tls13.len() >= SESSION_TICKETS_PER_SERVER {
+                e.tls13.pop_front();
+            }
+            e.tls13.push_back(value);
+        });
+    }
+
+    fn take_tls13_ticket(
+        &self,
+        name: &ServerName<'static>,
+    ) -> Option<rustls::client::Tls13ClientSessionValue> {
+        self.get(name, |e| e.tls13.pop_back()).flatten()
     }
 }
 

@@ -928,6 +928,7 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
     // `FLAG_RING0_NET`: a `fn` pointer only (no allocation, no device access);
     // the NIC is brought up on first use, and only while the flag is set.
     offscript_unikernel_host::fetch::set_ring0_fetch(Some(ring0_net::fetch));
+    offscript_unikernel_host::net_sockets::set_ring0_sockets(Some(&ring0_net::SOCKET_OPS));
     if (initial_flags & FLAG_STOCK_GC_POLICY) == 0 {
         configure_gc_heap(&mut store)?;
     }
@@ -1139,6 +1140,7 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
                         &mut store,
                         rt_inst.as_ref().unwrap_or(&instance),
                     )?;
+                    while offscript_unikernel_host::timers::step_async_event_loop(&mut store, rt_inst.as_ref().unwrap_or(&instance))? {}
                     if let Some(setup) = instance.get_func(&mut store, "offscript.setup") {
                         let setup = setup.typed::<(), ()>(&store)?;
                         setup.call(&mut store, ())?;
