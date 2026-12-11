@@ -11,6 +11,7 @@ pub mod host_capabilities;
 pub mod hugepages;
 pub mod pool;
 pub mod snapshot;
+pub mod virtio_net_emu;
 pub mod wasi_host;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -551,6 +552,9 @@ pub struct RunRequest<'a> {
     pub collect_stage2_stats: bool,
     /// Extra one-shot `ControlPage::flags` (e.g. [`FLAG_LEGACY_GC_LAYOUT`]).
     pub extra_flags: u32,
+    /// Attach the user-mode virtio-net device + switch (PCI `0xCF8..=0xCFF`
+    /// and legacy I/O `BAR0` `0xC000..=0xC0FF`) for `FLAG_RING0_NET` guests.
+    pub virtio_net: Option<&'a virtio_net_emu::VirtioNetEmulator>,
 }
 
 impl<'a> Default for RunRequest<'a> {
@@ -566,6 +570,7 @@ impl<'a> Default for RunRequest<'a> {
             hugepage_mode: HugepageMode::default(),
             collect_stage2_stats: false,
             extra_flags: 0,
+            virtio_net: None,
         }
     }
 }
@@ -794,6 +799,19 @@ pub fn run_cwasm_once_with_slot3_backing(
     run_cwasm_once_inner(kvm, kernel, cwasm_bytes, req, None, slot3_cfg)
 }
 
+/// Forward a [`virtio_net_emu::VirtioNetEmulator::request_shutdown`] to the
+/// guest as `FLAG_SHUTDOWN` (Slot 2 is guest-read-only, host-writable).
+fn virtio_net_shutdown_check(emu: &virtio_net_emu::VirtioNetEmulator, slot2: &mut HostMapping) {
+    if emu.shutdown_requested() {
+        let ctrl = slot2.as_mut_ptr() as *mut ControlPage;
+        // SAFETY: Slot 2 page 0 holds the `ControlPage`; the vCPU is stopped.
+        unsafe {
+            let flags = ptr::read_volatile(&raw const (*ctrl).flags);
+            ptr::write_volatile(&raw mut (*ctrl).flags, flags | FLAG_SHUTDOWN);
+        }
+    }
+}
+
 /// One-shot boot with an explicit Slot 3 backing (`slot3_cfg.private` is
 /// implied: one-shot Slot 3 is always a private anonymous mapping).
 pub(crate) fn run_cwasm_once_inner(
@@ -937,7 +955,26 @@ pub(crate) fn run_cwasm_once_inner(
     loop {
         exits += 1;
         match vcpu.run().context("vcpu.run()")? {
+            VcpuExit::IoOut(port, data)
+                if req.virtio_net.is_some()
+                    && virtio_net_emu::VirtioNetEmulator::handles_port(port) =>
+            {
+                let emu = req.virtio_net.unwrap();
+                emu.pio_out(port, data, slot3.as_mut_slice(), SLOT3_GPA);
+                virtio_net_shutdown_check(emu, &mut slot2);
+            }
+            VcpuExit::IoIn(port, data)
+                if req.virtio_net.is_some()
+                    && virtio_net_emu::VirtioNetEmulator::handles_port(port) =>
+            {
+                let emu = req.virtio_net.unwrap();
+                emu.pio_in(port, data, slot3.as_mut_slice(), SLOT3_GPA);
+                virtio_net_shutdown_check(emu, &mut slot2);
+            }
             VcpuExit::IoOut(port, data) => {
+                if let Some(emu) = req.virtio_net {
+                    emu.note_hypercall(port);
+                }
                 let arg = match data.len() {
                     4 => u32::from_le_bytes(data.try_into().unwrap()),
                     2 => u16::from_le_bytes(data.try_into().unwrap()) as u32,

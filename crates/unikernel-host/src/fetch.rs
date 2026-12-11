@@ -9,21 +9,26 @@
 //!   at `HC_YIELD_ASYNC`, **destroy the VM completely (`0` RAM while waiting)**,
 //!   restore into a brand-new `WarmVm`, write the HTTP response to
 //!   [`SLOT2_HOST_RESP_GPA`], and resume cleanly!
+//! - With `FLAG_RING0_NET` set and a Ring-0 network backend installed
+//!   ([`set_ring0_fetch`]; the kernel's `virtio-net` + `smoltcp` + `rustls`
+//!   stack), each request is instead executed in the guest itself and its
+//!   response delivered on the same microtask turn: 0 `HC_YIELD_ASYNC` and 0
+//!   `HC_HOST_CALL` exits.
 
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ptr::read_volatile;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use offscript_unikernel_abi::{
     ASYNC_FETCH_REQ_MAGIC, ASYNC_FETCH_RESP_MAGIC, AsyncFetchRespHeader, AsyncFetchYieldDesc,
-    HOST_CAP_FETCH, HOST_OP_CRYPTO_DIGEST, HostCallRequest, SLOT2_HOST_RESP_GPA,
-    SLOT2_HOST_RESP_LEN,
+    ControlPage, FLAG_RING0_NET, HOST_CAP_FETCH, HOST_OP_CRYPTO_DIGEST, HostCallRequest, SLOT2_GPA,
+    SLOT2_HOST_RESP_GPA, SLOT2_HOST_RESP_LEN,
 };
 use wasmtime::{
-    AnyRef, ArrayRef, ArrayRefPre, AsContextMut, Caller, Instance, Linker, OwnedRooted,
-    Result, RootScope, Rooted, Store, TypedFunc, bail, ensure, format_err,
+    AnyRef, ArrayRef, ArrayRefPre, AsContextMut, Caller, Instance, Linker, OwnedRooted, Result,
+    RootScope, Rooted, Store, TypedFunc, bail, ensure, format_err,
 };
 
 use crate::UnikernelHostState;
@@ -614,6 +619,71 @@ pub fn link_fetch(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Ring-0 network backend (`FLAG_RING0_NET`)
+// ---------------------------------------------------------------------------
+
+/// A response produced inside the guest by the Ring-0 network stack.
+pub struct Ring0FetchResponse {
+    pub status: u16,
+    pub status_text: String,
+    /// Final URL (after redirects).
+    pub url: String,
+    pub redirected: bool,
+    /// Lower-case header names, in wire order.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// Executes one request to completion in Ring 0; `None` is a network error
+/// (the `fetch()` promise rejects with a `TypeError`).
+pub type Ring0FetchFn = fn(&OutboundFetch) -> Option<Ring0FetchResponse>;
+
+/// Installed backend as a `fn` address (`0` = none). Zero-initialized, so it
+/// lives in `.bss` and costs non-network VMs nothing.
+static RING0_FETCH: AtomicUsize = AtomicUsize::new(0);
+
+/// Install (or remove) the Ring-0 fetch backend. Requests use it only while
+/// `ControlPage::flags` has [`FLAG_RING0_NET`].
+pub fn set_ring0_fetch(f: Option<Ring0FetchFn>) {
+    RING0_FETCH.store(f.map_or(0, |f| f as usize), Ordering::Release);
+}
+
+fn ring0_fetch() -> Option<Ring0FetchFn> {
+    let flags = unsafe { read_volatile(&raw const (*(SLOT2_GPA as *const ControlPage)).flags) };
+    if flags & FLAG_RING0_NET == 0 {
+        return None;
+    }
+    match RING0_FETCH.load(Ordering::Acquire) {
+        0 => None,
+        // SAFETY: only `set_ring0_fetch` stores non-zero values, each a valid `Ring0FetchFn`.
+        f => Some(unsafe { core::mem::transmute::<usize, Ring0FetchFn>(f) }),
+    }
+}
+
+/// Offscript's `FetchHead::metadata()` wire format (byte-identical to the
+/// VMM's `encode_fetch_head_metadata`): flags (`redirected` = bit 2, has-URL
+/// = bit 3), `u16` status, then length-prefixed status text, URL and header
+/// name/value pairs (`set-cookie` filtered, as for any `fetch()` response).
+pub fn encode_fetch_head_metadata(resp: &Ring0FetchResponse, out: &mut Vec<u8>) {
+    fn field(out: &mut Vec<u8>, s: &str) {
+        out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        out.extend_from_slice(s.as_bytes());
+    }
+    out.clear();
+    out.push((u8::from(resp.redirected) << 2) | (1 << 3));
+    out.extend_from_slice(&resp.status.to_le_bytes());
+    field(out, &resp.status_text);
+    field(out, &resp.url);
+    for (k, v) in &resp.headers {
+        if k.eq_ignore_ascii_case("set-cookie") || k.eq_ignore_ascii_case("set-cookie2") {
+            continue;
+        }
+        field(out, k);
+        field(out, v);
+    }
+}
+
 fn serialize_outbound_fetch(req: &OutboundFetch) -> Vec<u8> {
     let pair_count = req.headers.len() / 2;
     let body_len = req.body.as_ref().map_or(0, Vec::len);
@@ -656,11 +726,33 @@ pub fn pump_pending_fetches(
     store: &mut Store<UnikernelHostState>,
     runtime_inst: &Instance,
 ) -> Result<()> {
+    if !store.data().fetch.has_ready() {
+        return Ok(());
+    }
     let drain = runtime_inst
         .get_func(&mut *store, "func/fs_promise_drain")
         .and_then(|f| f.typed::<(), ()>(&*store).ok());
+    let ring0 = ring0_fetch();
+    let mut meta_buf = Vec::new();
 
     while let Some(pending) = store.data_mut().fetch.pop_ready() {
+        if let Some(run) = ring0 {
+            // In-guest DNS + TCP + TLS + HTTP/1.1: no VM exit for the host.
+            match run(&pending.request) {
+                Some(resp) => {
+                    encode_fetch_head_metadata(&resp, &mut meta_buf);
+                    let body = (!pending.head_method && !matches!(resp.status, 204 | 205 | 304))
+                        .then_some(&resp.body[..]);
+                    deliver(store, &pending, 1, Some(&meta_buf), body)?;
+                }
+                None => deliver(store, &pending, 0, None, None)?,
+            }
+            if let Some(ref drain_fn) = drain {
+                drain_fn.call(&mut *store, ())?;
+            }
+            continue;
+        }
+
         let payload = serialize_outbound_fetch(&pending.request);
         let desc = AsyncFetchYieldDesc {
             magic: ASYNC_FETCH_REQ_MAGIC,
@@ -681,58 +773,65 @@ pub fn pump_pending_fetches(
         let hdr_size = core::mem::size_of::<AsyncFetchRespHeader>();
         let max_payload = (SLOT2_HOST_RESP_LEN as usize).saturating_sub(hdr_size);
 
-        let (mode, meta_slice, body_slice): (i32, Option<&[u8]>, Option<&[u8]>) = if hdr.magic
-            == ASYNC_FETCH_RESP_MAGIC
-            && hdr.fetch_id == pending.id
-            && hdr.mode == 1
-        {
-            let mlen = hdr.head_meta_len as usize;
-            let blen = hdr.body_len as usize;
-            if mlen.checked_add(blen).is_some_and(|tot| tot <= max_payload) {
-                let base = (SLOT2_HOST_RESP_GPA as usize + hdr_size) as *const u8;
-                let meta = unsafe { core::slice::from_raw_parts(base, mlen) };
-                let body = if hdr.has_body != 0 && !pending.head_method {
-                    Some(unsafe { core::slice::from_raw_parts(base.add(mlen), blen) })
+        let (mode, meta_slice, body_slice): (i32, Option<&[u8]>, Option<&[u8]>) =
+            if hdr.magic == ASYNC_FETCH_RESP_MAGIC && hdr.fetch_id == pending.id && hdr.mode == 1 {
+                let mlen = hdr.head_meta_len as usize;
+                let blen = hdr.body_len as usize;
+                if mlen.checked_add(blen).is_some_and(|tot| tot <= max_payload) {
+                    let base = (SLOT2_HOST_RESP_GPA as usize + hdr_size) as *const u8;
+                    let meta = unsafe { core::slice::from_raw_parts(base, mlen) };
+                    let body = if hdr.has_body != 0 && !pending.head_method {
+                        Some(unsafe { core::slice::from_raw_parts(base.add(mlen), blen) })
+                    } else {
+                        None
+                    };
+                    (1, Some(meta), body)
                 } else {
-                    None
-                };
-                (1, Some(meta), body)
+                    (0, None, None)
+                }
             } else {
                 (0, None, None)
-            }
-        } else {
-            (0, None, None)
-        };
+            };
 
-        {
-            let mut scope = RootScope::new(&mut *store);
-            let mut ctx = scope.as_context_mut();
-            let packet = pending.packet.to_rooted(&mut ctx);
-            let meta_arr = match meta_slice {
-                Some(m) => Some(ArrayRef::new_from_i8_slice(
-                    &mut ctx,
-                    &pending.bridge.bytes,
-                    m,
-                )?),
-                None => None,
-            };
-            let body_arr = match body_slice {
-                Some(b) => Some(ArrayRef::new_from_i8_slice(
-                    &mut ctx,
-                    &pending.bridge.bytes,
-                    b,
-                )?),
-                None => None,
-            };
-            pending
-                .bridge
-                .deliver
-                .call(&mut ctx, (packet, mode, meta_arr, body_arr))?;
-        }
+        deliver(store, &pending, mode, meta_slice, body_slice)?;
 
         if let Some(ref drain_fn) = drain {
             drain_fn.call(&mut *store, ())?;
         }
     }
     Ok(())
+}
+
+/// Hand one completed request to `offscript.fetch.deliver` (`mode` 1 =
+/// response with `meta` + optional body, 0 = network error).
+fn deliver(
+    store: &mut Store<UnikernelHostState>,
+    pending: &PendingEntry,
+    mode: i32,
+    meta: Option<&[u8]>,
+    body: Option<&[u8]>,
+) -> Result<()> {
+    let mut scope = RootScope::new(&mut *store);
+    let mut ctx = scope.as_context_mut();
+    let packet = pending.packet.to_rooted(&mut ctx);
+    let meta_arr = match meta {
+        Some(m) => Some(ArrayRef::new_from_i8_slice(
+            &mut ctx,
+            &pending.bridge.bytes,
+            m,
+        )?),
+        None => None,
+    };
+    let body_arr = match body {
+        Some(b) => Some(ArrayRef::new_from_i8_slice(
+            &mut ctx,
+            &pending.bridge.bytes,
+            b,
+        )?),
+        None => None,
+    };
+    pending
+        .bridge
+        .deliver
+        .call(&mut ctx, (packet, mode, meta_arr, body_arr))
 }
