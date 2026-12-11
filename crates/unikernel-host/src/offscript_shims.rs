@@ -1567,6 +1567,9 @@ pub fn link_node_compat(
                 WasiState::ensure_preopens(caller.data_mut());
                 let use_guest_tmpfs = !caller.data().wasi.host_mounts_tmp();
 
+                if let Some(res) = try_node_fs_nvme(&mut caller, op, &meta_bytes, &data_bytes, hint)? {
+                    return Ok(res);
+                }
                 if use_guest_tmpfs {
                     if let Some(res) = try_node_fs_tmpfs(&mut caller, op, &meta_bytes, &data_bytes, hint)? {
                         return Ok(res);
@@ -1609,6 +1612,227 @@ pub fn link_node_compat(
     }
 
     Ok(())
+}
+
+// `node:fs` native descriptor ops (`src/node_compat/mod_fs.js`): only NVMe
+// paths open natively; anything else answers -1 so JS keeps its virtual fds.
+const FS_OP_FD_OPEN: i32 = 10;
+const FS_OP_FD_READ: i32 = 11;
+const FS_OP_FD_WRITE: i32 = 12;
+const FS_OP_FD_SYNC: i32 = 13;
+const FS_OP_FD_CLOSE: i32 = 14;
+
+fn nvme_err_to_posix(code: i32) -> (&'static str, &'static str) {
+    match code {
+        crate::wasi::EBADF => ("EBADF", "EBADF: bad file descriptor"),
+        crate::wasi::EFBIG => ("EFBIG", "EFBIG: file too large"),
+        crate::wasi::EIO => ("EIO", "EIO: i/o error"),
+        crate::wasi::ENAMETOOLONG => ("ENAMETOOLONG", "ENAMETOOLONG: name too long"),
+        crate::wasi::EXDEV => ("EXDEV", "EXDEV: cross-device link not permitted"),
+        10 => ("EBUSY", "EBUSY: resource busy or locked"),
+        c => wasi_err_to_posix(c),
+    }
+}
+
+fn node_nvme_result(
+    caller: &mut Caller<'_, UnikernelHostState>,
+    r: core::result::Result<i32, i32>,
+) -> Result<Option<Option<Rooted<AnyRef>>>> {
+    Ok(Some(match r {
+        Ok(v) => Some(AnyRef::from_i31(&mut *caller, I31::wrapping_i32(v))),
+        Err(e) => {
+            let (c, m) = nvme_err_to_posix(e);
+            node_fail_code_msg(caller, c, m)?
+        }
+    }))
+}
+
+/// Parse up to three space-separated decimal integers (`"fd pos len"`).
+fn parse_nvme_fd_meta(meta: &[u8]) -> Option<[i64; 3]> {
+    let s = core::str::from_utf8(meta).ok()?;
+    let mut out = [0i64; 3];
+    for (i, part) in s.split(' ').enumerate() {
+        *out.get_mut(i)? = part.parse().ok()?;
+    }
+    Some(out)
+}
+
+/// 0-`VMEXIT` `node:fs` against the Ring-0 NVMe namespace (`/nvme` FAT32
+/// volume, `/dev/nvme0n1`). `Ok(None)` = not an NVMe path (or no device).
+fn try_node_fs_nvme(
+    caller: &mut Caller<'_, UnikernelHostState>,
+    op: i32,
+    meta: &[u8],
+    data: &[u8],
+    hint: Option<Rooted<AnyRef>>,
+) -> Result<Option<Option<Rooted<AnyRef>>>> {
+    use crate::wasi::{NvmeMutation, NvmePath, nvme_classify};
+    if (FS_OP_FD_READ..=FS_OP_FD_CLOSE).contains(&op) {
+        let Some([fd, a, b]) = parse_nvme_fd_meta(meta) else {
+            return node_nvme_result(caller, Err(crate::wasi::EINVAL));
+        };
+        let fd = fd as i32;
+        let state = caller.data_mut();
+        return match op {
+            FS_OP_FD_READ => {
+                let len = (b.max(0) as usize).min(MAX_IO_BYTES);
+                match crate::wasi::nvme_node_pread(state, fd, a.max(0) as u64, len) {
+                    Ok(bytes) => Ok(Some(alloc_guest_bytes(caller, &bytes, hint)?)),
+                    Err(e) => node_nvme_result(caller, Err(e)),
+                }
+            }
+            FS_OP_FD_WRITE => {
+                let mut buf = Vec::from(data);
+                let pos = (a >= 0).then_some(a as u64);
+                let r = crate::wasi::nvme_node_pwrite(state, fd, pos, &mut buf).map(|n| n as i32);
+                node_nvme_result(caller, r)
+            }
+            _ => {
+                let rc = crate::wasi::nvme_node_sync_close(state, fd, op != FS_OP_FD_SYNC);
+                node_nvme_result(caller, if rc == 0 { Ok(0) } else { Err(rc) })
+            }
+        };
+    }
+    let (raw, raw2, flag_a, flag_b, flags_str) = match op {
+        1 | 4 | 6 | 9 => match core::str::from_utf8(meta) {
+            Ok(r) => (String::from(r), None, false, false, None),
+            Err(_) => return Ok(None),
+        },
+        2 | 3 | 5 => match parse_json_str_bool(meta) {
+            Some((r, b)) => (r, None, b, false, None),
+            None => return Ok(None),
+        },
+        7 => match parse_json_str_bool_bool(meta) {
+            Some((r, a, b)) => (r, None, a, b, None),
+            None => return Ok(None),
+        },
+        8 => match parse_json_str_str(meta) {
+            Some((a, b)) => (a, Some(b), false, false, None),
+            None => return Ok(None),
+        },
+        FS_OP_FD_OPEN => match parse_json_str_str(meta) {
+            Some((a, f)) => (a, None, false, false, Some(f)),
+            None => return node_nvme_result(caller, Err(crate::wasi::EINVAL)),
+        },
+        _ => return Ok(None),
+    };
+    let not_native = |caller: &mut Caller<'_, UnikernelHostState>| {
+        if op == FS_OP_FD_OPEN {
+            node_nvme_result(caller, Err(crate::wasi::ENOSYS))
+        } else {
+            Ok(None)
+        }
+    };
+    let Ok(norm) = normalize_virtual_path(&raw) else {
+        return not_native(caller);
+    };
+    let Some(target) = nvme_classify(&norm) else {
+        return not_native(caller);
+    };
+    if crate::wasi::nvme_system(caller.data_mut()).is_none() {
+        return not_native(caller);
+    }
+    let state = caller.data_mut();
+    let r: core::result::Result<i32, i32> = match op {
+        1 => match crate::wasi::nvme_node_read_file(state, &target, MAX_IO_BYTES) {
+            Ok(bytes) => return Ok(Some(alloc_guest_bytes(caller, &bytes, hint)?)),
+            Err(e) => Err(e),
+        },
+        2 => crate::wasi::nvme_node_write_file(state, &target, data, flag_a).map(|()| 0),
+        3 => match target {
+            NvmePath::Volume(p) => {
+                crate::wasi::nvme_mutate(state, p, NvmeMutation::Mkdir { recursive: flag_a }).map(|()| 0)
+            }
+            _ if flag_a => Ok(0),
+            _ => Err(crate::wasi::EEXIST),
+        },
+        4 => {
+            let listed = match target {
+                NvmePath::Volume(p) => crate::wasi::nvme_list(state, false, p),
+                NvmePath::DevDir => crate::wasi::nvme_list(state, true, ""),
+                NvmePath::Raw => Err(crate::wasi::ENOTDIR),
+            };
+            match listed {
+                Ok(rows) => {
+                    let mut json = String::from("[");
+                    for (i, (name, _, ty)) in rows.iter().enumerate() {
+                        if i > 0 {
+                            json.push(',');
+                        }
+                        let bits: u8 = if *ty == crate::wasi::FILETYPE_DIRECTORY { 2 } else { 1 };
+                        json.push('[');
+                        push_json_str(&mut json, name);
+                        let _ = write!(json, ",{bits}]");
+                    }
+                    json.push(']');
+                    return Ok(Some(alloc_guest_bytes(caller, json.as_bytes(), hint)?));
+                }
+                Err(e) => Err(e),
+            }
+        }
+        5 => match crate::wasi::nvme_node_stat(state, &target) {
+            Ok((is_dir, is_blk, size, mtime, ctime)) => {
+                let mode: u32 = if is_dir {
+                    0o040755
+                } else if is_blk {
+                    0o060660
+                } else {
+                    0o100644
+                };
+                let is_file = !is_dir && !is_blk;
+                let (m, c) = (mtime as f64 / 1e6, ctime as f64 / 1e6);
+                let json = node_stat_json(is_file, is_dir, size, mode, [m, m, c]);
+                return Ok(Some(alloc_guest_bytes(caller, json.as_bytes(), hint)?));
+            }
+            Err(e) => Err(e),
+        },
+        6 => match target {
+            NvmePath::Volume(p) => crate::wasi::nvme_mutate(state, p, NvmeMutation::Unlink).map(|()| 0),
+            _ => Err(crate::wasi::EPERM),
+        },
+        7 => match target {
+            NvmePath::Volume(p) => {
+                let r = if flag_a {
+                    crate::wasi::nvme_mutate(state, p, NvmeMutation::RemoveAll)
+                } else {
+                    match crate::wasi::nvme_node_stat(state, &target) {
+                        Ok((true, ..)) => crate::wasi::nvme_mutate(state, p, NvmeMutation::Rmdir),
+                        Ok(_) => crate::wasi::nvme_mutate(state, p, NvmeMutation::Unlink),
+                        Err(e) => Err(e),
+                    }
+                };
+                match r {
+                    Err(crate::wasi::ENOENT) if flag_b => Ok(0),
+                    r => r.map(|()| 0),
+                }
+            }
+            _ => Err(crate::wasi::EPERM),
+        },
+        8 => {
+            let to = raw2.as_deref().map(normalize_virtual_path);
+            match (target, to) {
+                (NvmePath::Volume(from), Some(Ok(to))) => match nvme_classify(&to) {
+                    Some(NvmePath::Volume(to)) => {
+                        crate::wasi::nvme_mutate(state, from, NvmeMutation::Rename(to)).map(|()| 0)
+                    }
+                    _ => Err(crate::wasi::EXDEV),
+                },
+                (_, Some(Ok(_))) => Err(crate::wasi::EPERM),
+                _ => Err(crate::wasi::EINVAL),
+            }
+        }
+        9 => match crate::wasi::nvme_node_stat(state, &target) {
+            Ok(_) => return Ok(Some(alloc_guest_bytes(caller, norm.as_bytes(), hint)?)),
+            Err(e) => Err(e),
+        },
+        _ => crate::wasi::nvme_node_open(state, &target, flags_str.as_deref().unwrap_or("r")),
+    };
+    node_nvme_result(caller, r)
+}
+
+/// `node:fs` stat row: `[is_file, is_dir, is_sym, size, mode, atime, mtime, ctime, birthtime]` (ms).
+fn node_stat_json(is_file: bool, is_dir: bool, size: u64, mode: u32, [a, m, c]: [f64; 3]) -> String {
+    alloc::format!("[{is_file},{is_dir},false,{size},{mode},{a},{m},{c},{c}]")
 }
 
 /// Fast 0-`VMEXIT` `node:fs` execution against the guest's `/tmp` tmpfs.
@@ -1778,9 +2002,7 @@ fn try_node_fs_tmpfs(
             let atime_ms = (node.atim as f64) / 1_000_000.0;
             let mtime_ms = (node.mtim as f64) / 1_000_000.0;
             let ctime_ms = (node.ctim as f64) / 1_000_000.0;
-            let json = alloc::format!(
-                "[{is_file},{is_dir},false,{size},{mode},{atime_ms},{mtime_ms},{ctime_ms},{ctime_ms}]"
-            );
+            let json = node_stat_json(is_file, is_dir, size, mode, [atime_ms, mtime_ms, ctime_ms]);
             Ok(Some(alloc_guest_bytes(caller, json.as_bytes(), hint)?))
         }
         6 => {

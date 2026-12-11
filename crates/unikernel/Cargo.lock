@@ -574,6 +574,7 @@ dependencies = [
  "libm",
  "offscript-unikernel-abi",
  "offscript-unikernel-crypto",
+ "offscript-unikernel-nvme",
  "wasmtime",
 ]
 
@@ -591,6 +592,10 @@ dependencies = [
  "smoltcp",
  "webpki-roots",
 ]
+
+[[package]]
+name = "offscript-unikernel-nvme"
+version = "0.1.0"
 
 [[package]]
 name = "once_cell"

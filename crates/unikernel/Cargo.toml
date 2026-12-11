@@ -49,6 +49,17 @@ opt-level = "s"
 [profile.release.package.offscript-unikernel-host]
 opt-level = "s"
 
+# Ring-0 NVMe driver + FAT32 (`FLAG_RING0_NVME`): I/O-bound, keep it small.
+# No overflow checks / debug assertions: their panic `Location`s land in
+# `.data`, and every read `.data` page counts as KVM-dirty in non-NVMe VMs.
+[profile.test262.package.offscript-unikernel-nvme]
+opt-level = "s"
+overflow-checks = false
+debug-assertions = false
+
+[profile.release.package.offscript-unikernel-nvme]
+opt-level = "s"
+
 [profile.test262.package.offscript-unikernel-crypto]
 opt-level = 3
 

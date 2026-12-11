@@ -11,11 +11,13 @@
 //! - **Clean exit:** `proc_exit(code)` returns `Err(WasiProcExit(code))` so the
 //!   unikernel catches it cleanly at the call boundary instead of trapping.
 
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use offscript_unikernel_abi::*;
+use offscript_unikernel_nvme::{Fat32, FsError, NvmeSystem, Opened, Ring0Controller};
 use wasmtime::{Caller, Extern, Linker, Memory, Result};
 
 use crate::UnikernelHostState;
@@ -44,6 +46,7 @@ pub const ENOTCAPABLE: i32 = 76;
 
 // WASI file types.
 pub const FILETYPE_UNKNOWN: u8 = 0;
+pub const FILETYPE_BLOCK_DEVICE: u8 = 1;
 pub const FILETYPE_CHARACTER_DEVICE: u8 = 2;
 pub const FILETYPE_DIRECTORY: u8 = 3;
 pub const FILETYPE_REGULAR_FILE: u8 = 4;
@@ -602,6 +605,20 @@ enum OpenFd {
         filetype: u8,
         fdflags: u16,
     },
+    /// `/nvme` FAT32 directory (`dev = false`, `path` relative to the volume)
+    /// or the `/dev` directory holding `nvme0n1` (`dev = true`).
+    NvmeDir {
+        path: String,
+        dev: bool,
+        preopen: bool,
+    },
+    /// `/nvme` FAT32 file handle, or the raw `/dev/nvme0n1` namespace (`raw`).
+    NvmeFile {
+        handle: u32,
+        cursor: u64,
+        fdflags: u16,
+        raw: bool,
+    },
 }
 
 pub struct WasiState {
@@ -612,6 +629,7 @@ pub struct WasiState {
     host_mounts_tmp: bool,
     pub(crate) tmpfs: TmpFs,
     fds: Vec<Option<OpenFd>>,
+    pub(crate) nvme: NvmeState,
 }
 
 impl Default for WasiState {
@@ -635,6 +653,7 @@ impl WasiState {
             host_mounts_tmp: false,
             tmpfs: TmpFs::new(),
             fds,
+            nvme: NvmeState::default(),
         }
     }
 
@@ -647,6 +666,9 @@ impl WasiState {
         self.preopens_loaded = false;
         self.host_mounts_tmp = false;
         self.tmpfs.clear();
+        // Drop the Ring-0 NVMe driver + mount (cache is clean at op boundaries);
+        // the next access re-probes against the (possibly new) controller.
+        self.nvme = NvmeState::default();
         self.fds.truncate(3);
         self.fds[0] = Some(OpenFd::Stdio(0));
         self.fds[1] = Some(OpenFd::Stdio(1));
@@ -807,6 +829,514 @@ impl WasiState {
                 guest_path: String::from("/tmp"),
             });
         }
+        if nvme_system(state).is_some() {
+            for dev in [false, true] {
+                let _ = state.wasi.alloc_fd(OpenFd::NvmeDir {
+                    path: String::new(),
+                    dev,
+                    preopen: true,
+                });
+            }
+        }
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// Ring-0 NVMe: `/nvme` FAT32 + raw `/dev/nvme0n1` (0 `HC_HOST_CALL`s)
+// ---------------------------------------------------------------------------
+
+pub(crate) const NVME_DEV_NAME: &str = "nvme0n1";
+const EBUSY: i32 = 10;
+/// `fd_write | fd_allocate | fd_filestat_set_size` rights.
+const RIGHTS_WRITE_MASK: u64 = (1 << 6) | (1 << 8) | (1 << 22);
+
+/// Lazily probed Ring-0 NVMe driver (dropped on `resume_generation` changes).
+#[derive(Default)]
+pub(crate) struct NvmeState {
+    probed: bool,
+    sys: Option<Box<NvmeSystem>>,
+}
+
+/// Absolute guest path classification for `node:fs`.
+pub(crate) enum NvmePath<'a> {
+    /// Path inside the `/nvme` volume (`""` = volume root).
+    Volume(&'a str),
+    /// `/dev/nvme0n1`.
+    Raw,
+    /// `/dev`.
+    DevDir,
+}
+
+pub(crate) fn nvme_classify(abs: &str) -> Option<NvmePath<'_>> {
+    match abs {
+        "/nvme" => Some(NvmePath::Volume("")),
+        "/dev/nvme0n1" => Some(NvmePath::Raw),
+        "/dev" => Some(NvmePath::DevDir),
+        _ => abs.strip_prefix("/nvme/").map(NvmePath::Volume),
+    }
+}
+
+pub(crate) fn nvme_errno(e: FsError) -> i32 {
+    match e {
+        FsError::NotFound => ENOENT,
+        FsError::Exists => EEXIST,
+        FsError::NotDir => ENOTDIR,
+        FsError::IsDir => EISDIR,
+        FsError::NotEmpty => ENOTEMPTY,
+        FsError::NoSpace => ENOSPC,
+        FsError::InvalidName | FsError::Invalid => EINVAL,
+        FsError::NameTooLong => ENAMETOOLONG,
+        FsError::TooBig => EFBIG,
+        FsError::BadHandle => EBADF,
+        FsError::Busy => EBUSY,
+        FsError::NotFat32 | FsError::Io => EIO,
+    }
+}
+
+/// The Ring-0 NVMe controller, probed on first use when the host set
+/// `FLAG_RING0_NVME` (PCI scan, or `ControlPage::nvme_bar0_gpa`).
+pub(crate) fn nvme_system(state: &mut UnikernelHostState) -> Option<&mut NvmeSystem> {
+    if !state.wasi.nvme.probed {
+        state.wasi.nvme.probed = true;
+        let ctrl = SLOT2_GPA as *const ControlPage;
+        let flags = unsafe { core::ptr::read_volatile(&raw const (*ctrl).flags) };
+        if flags & FLAG_RING0_NVME != 0 {
+            let bar = unsafe { core::ptr::read_volatile(&raw const (*ctrl).nvme_bar0_gpa) };
+            let platform = offscript_unikernel_nvme::Platform {
+                map_mmio_uc: state.callbacks.map_mmio_uc,
+                dma_phys: state.callbacks.ensure_dma_phys,
+            };
+            match NvmeSystem::probe(&platform, bar) {
+                Ok(sys) => state.wasi.nvme.sys = Some(Box::new(sys)),
+                Err(e) => state.write_console(e.message().as_bytes()),
+            }
+        }
+    }
+    state.wasi.nvme.sys.as_deref_mut()
+}
+
+/// The `/nvme` FAT32 volume (mounted, or auto-formatted when blank, on first use).
+pub(crate) fn nvme_volume(
+    state: &mut UnikernelHostState,
+) -> core::result::Result<&mut Fat32<Ring0Controller>, i32> {
+    let t = state.now_ns() as u64;
+    let sys = nvme_system(state).ok_or(ENOENT)?;
+    sys.fs((t ^ (t >> 32)) as u32).map_err(nvme_errno)
+}
+
+fn nvme_io_errno(e: offscript_unikernel_nvme::IoError) -> i32 {
+    match e {
+        offscript_unikernel_nvme::IoError::Range => ENOSPC,
+        offscript_unikernel_nvme::IoError::Device => EIO,
+    }
+}
+
+/// Transfer between an NVMe file and Wasm memory `(ptr, len)` segments,
+/// DMAing straight into/out of linear memory where blocks align. Returns
+/// `(bytes, end_offset)`. Writes end with a metadata write-back.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn nvme_transfer(
+    state: &mut UnikernelHostState,
+    handle: u32,
+    raw: bool,
+    mut pos: u64,
+    append: bool,
+    mem: &mut [u8],
+    specs: &[(usize, usize)],
+    write: bool,
+    now: u64,
+) -> core::result::Result<(usize, u64), i32> {
+    let mut total = 0usize;
+    if raw {
+        let sys = nvme_system(state).ok_or(EIO)?;
+        for &(ptr, len) in specs {
+            let seg = mem.get_mut(ptr..ptr.saturating_add(len)).ok_or(EFAULT)?;
+            let r = if write { sys.raw_write(pos, seg) } else { sys.raw_read(pos, seg) };
+            let n = match r {
+                Ok(n) => n,
+                Err(_) if total > 0 => break,
+                Err(e) => return Err(nvme_io_errno(e)),
+            };
+            total += n;
+            pos += n as u64;
+            if n < len {
+                break;
+            }
+        }
+        return Ok((total, pos));
+    }
+    let fs = nvme_volume(state)?;
+    for &(ptr, len) in specs {
+        let seg = mem.get_mut(ptr..ptr.saturating_add(len)).ok_or(EFAULT)?;
+        let r = if write {
+            fs.write_at(handle, if append { None } else { Some(pos) }, seg, now)
+        } else {
+            fs.read_at(handle, pos, seg).map(|n| (n, pos + n as u64))
+        };
+        match r {
+            Ok((n, end)) => {
+                total += n;
+                pos = end;
+                if n < len {
+                    break;
+                }
+            }
+            Err(_) if total > 0 => break,
+            Err(e) => return Err(nvme_errno(e)),
+        }
+    }
+    if write {
+        fs.writeback().map_err(nvme_errno)?;
+    }
+    Ok((total, pos))
+}
+
+fn nvme_stat_bytes(ft: u8, ino: u64, size: u64, mtime: u64, ctime: u64) -> [u8; 64] {
+    let mut out = [0u8; 64];
+    out[0..8].copy_from_slice(&0x6e76_6d65u64.to_le_bytes()); // dev "nvme"
+    out[8..16].copy_from_slice(&ino.to_le_bytes());
+    out[16] = ft;
+    out[24..32].copy_from_slice(&1u64.to_le_bytes());
+    out[32..40].copy_from_slice(&size.to_le_bytes());
+    out[40..48].copy_from_slice(&mtime.to_le_bytes());
+    out[48..56].copy_from_slice(&mtime.to_le_bytes());
+    out[56..64].copy_from_slice(&ctime.to_le_bytes());
+    out
+}
+
+/// WASI filestat of an NVMe path (`dev` = inside `/dev`).
+pub(crate) fn nvme_path_stat(
+    state: &mut UnikernelHostState,
+    dev: bool,
+    norm: &str,
+) -> core::result::Result<[u8; 64], i32> {
+    if dev {
+        return match norm {
+            "" => Ok(nvme_stat_bytes(FILETYPE_DIRECTORY, 2, 0, 0, 0)),
+            NVME_DEV_NAME => {
+                let cap = nvme_system(state).ok_or(ENOENT)?.capacity();
+                Ok(nvme_stat_bytes(FILETYPE_BLOCK_DEVICE, 3, cap, 0, 0))
+            }
+            _ => Err(ENOENT),
+        };
+    }
+    let st = nvme_volume(state)?.stat(norm).map_err(nvme_errno)?;
+    let ft = if st.is_dir { FILETYPE_DIRECTORY } else { FILETYPE_REGULAR_FILE };
+    Ok(nvme_stat_bytes(ft, st.ino, st.size, st.mtime_ns, st.ctime_ns))
+}
+
+fn nvme_fd_stat(state: &mut UnikernelHostState, entry: &OpenFd) -> core::result::Result<[u8; 64], i32> {
+    match entry {
+        OpenFd::NvmeDir { path, dev, .. } => nvme_path_stat(state, *dev, path),
+        OpenFd::NvmeFile { raw: true, .. } => nvme_path_stat(state, true, NVME_DEV_NAME),
+        OpenFd::NvmeFile { handle, .. } => {
+            let st = nvme_volume(state)?.fstat(*handle).map_err(nvme_errno)?;
+            Ok(nvme_stat_bytes(FILETYPE_REGULAR_FILE, st.ino, st.size, st.mtime_ns, st.ctime_ns))
+        }
+        _ => Err(EBADF),
+    }
+}
+
+/// Directory listing `(name, ino, filetype)` of an NVMe directory.
+pub(crate) fn nvme_list(
+    state: &mut UnikernelHostState,
+    dev: bool,
+    norm: &str,
+) -> core::result::Result<Vec<(String, u64, u8)>, i32> {
+    if dev {
+        nvme_system(state).ok_or(ENOENT)?;
+        return Ok(vec![(String::from(NVME_DEV_NAME), 3, FILETYPE_BLOCK_DEVICE)]);
+    }
+    let entries = nvme_volume(state)?.read_dir(norm).map_err(nvme_errno)?;
+    Ok(entries
+        .into_iter()
+        .map(|e| {
+            let ft = if e.is_dir { FILETYPE_DIRECTORY } else { FILETYPE_REGULAR_FILE };
+            (e.name, e.ino, ft)
+        })
+        .collect())
+}
+
+/// `path_open` below an NVMe directory.
+#[allow(clippy::too_many_arguments)]
+fn nvme_path_open(
+    state: &mut UnikernelHostState,
+    base: &str,
+    dev: bool,
+    rel: &str,
+    oflags: u16,
+    rights: u64,
+    fdflags: u16,
+    now: u64,
+) -> core::result::Result<OpenFd, i32> {
+    let norm = TmpFs::resolve_rel(base, rel)?;
+    let creat = oflags & OFLAGS_CREAT != 0;
+    if dev {
+        return match norm.as_str() {
+            "" => Ok(OpenFd::NvmeDir { path: norm, dev: true, preopen: false }),
+            NVME_DEV_NAME if oflags & OFLAGS_DIRECTORY != 0 => Err(ENOTDIR),
+            NVME_DEV_NAME if creat && oflags & OFLAGS_EXCL != 0 => Err(EEXIST),
+            NVME_DEV_NAME => {
+                nvme_system(state).ok_or(ENOENT)?;
+                Ok(OpenFd::NvmeFile { handle: 0, cursor: 0, fdflags, raw: true })
+            }
+            _ if creat => Err(EPERM),
+            _ => Err(ENOENT),
+        };
+    }
+    let trunc = oflags & OFLAGS_TRUNC != 0;
+    let directory = oflags & OFLAGS_DIRECTORY != 0;
+    let flags = offscript_unikernel_nvme::OpenFlags {
+        read: true,
+        // Directory opens (`opendir`) carry inheritable write rights only.
+        write: !directory
+            && (rights & RIGHTS_WRITE_MASK != 0 || creat || trunc || fdflags & FDFLAGS_APPEND != 0),
+        create: creat,
+        truncate: trunc,
+        exclusive: oflags & OFLAGS_EXCL != 0,
+        append: false,
+        directory,
+    };
+    let fs = nvme_volume(state)?;
+    let opened = fs.open(&norm, flags, now).map_err(nvme_errno)?;
+    fs.writeback().map_err(nvme_errno)?;
+    Ok(match opened {
+        Opened::File(handle) => OpenFd::NvmeFile { handle, cursor: 0, fdflags, raw: false },
+        Opened::Dir => OpenFd::NvmeDir { path: norm, dev: false, preopen: false },
+    })
+}
+
+/// Mutating path operations on the `/nvme` volume (op boundary write-back).
+pub(crate) enum NvmeMutation<'a> {
+    Mkdir { recursive: bool },
+    Rmdir,
+    Unlink,
+    RemoveAll,
+    Rename(&'a str),
+}
+
+pub(crate) fn nvme_mutate(
+    state: &mut UnikernelHostState,
+    norm: &str,
+    op: NvmeMutation<'_>,
+) -> core::result::Result<(), i32> {
+    let now = state.now_ns().max(0) as u64;
+    let fs = nvme_volume(state)?;
+    let r = match op {
+        NvmeMutation::Mkdir { recursive: false } => fs.mkdir(norm, now),
+        NvmeMutation::Mkdir { recursive: true } => fs.mkdir_all(norm, now),
+        NvmeMutation::Rmdir => fs.rmdir(norm),
+        NvmeMutation::Unlink => fs.unlink(norm),
+        NvmeMutation::RemoveAll => fs.remove_all(norm),
+        NvmeMutation::Rename(to) => fs.rename(norm, to, now),
+    };
+    let wb = fs.writeback();
+    r.and(wb).map_err(nvme_errno)
+}
+
+fn nvme_close(state: &mut UnikernelHostState, entry: &OpenFd) {
+    if let OpenFd::NvmeFile { handle, raw: false, .. } = entry {
+        if let Some(sys) = state.wasi.nvme.sys.as_deref_mut() {
+            if let Ok(fs) = sys.fs(0) {
+                let _ = fs.close(*handle);
+                let _ = fs.writeback();
+            }
+        }
+    }
+}
+
+/// `node:fs` stat of an NVMe path: `(is_dir, is_block_device, size, mtime_ns, ctime_ns)`.
+pub(crate) fn nvme_node_stat(
+    state: &mut UnikernelHostState,
+    target: &NvmePath<'_>,
+) -> core::result::Result<(bool, bool, u64, u64, u64), i32> {
+    let b = match target {
+        NvmePath::Volume(p) => nvme_path_stat(state, false, p)?,
+        NvmePath::Raw => nvme_path_stat(state, true, NVME_DEV_NAME)?,
+        NvmePath::DevDir => nvme_path_stat(state, true, "")?,
+    };
+    let [_, _, _, _, size, _, mtime, ctime] =
+        <[[u8; 8]; 8]>::try_from(b.as_chunks::<8>().0).map_or([0; 8], |c| c.map(u64::from_le_bytes));
+    Ok((b[16] == FILETYPE_DIRECTORY, b[16] == FILETYPE_BLOCK_DEVICE, size, mtime, ctime))
+}
+
+/// Whole-file `readFileSync` of an NVMe path (bounded by `max`).
+pub(crate) fn nvme_node_read_file(
+    state: &mut UnikernelHostState,
+    target: &NvmePath<'_>,
+    max: usize,
+) -> core::result::Result<Vec<u8>, i32> {
+    match target {
+        NvmePath::DevDir => Err(EISDIR),
+        NvmePath::Raw => {
+            let sys = nvme_system(state).ok_or(ENOENT)?;
+            let cap = sys.capacity();
+            if cap > max as u64 {
+                return Err(EFBIG);
+            }
+            let mut out = vec![0u8; cap as usize];
+            sys.raw_read(0, &mut out).map_err(nvme_io_errno)?;
+            Ok(out)
+        }
+        NvmePath::Volume(p) => {
+            let fs = nvme_volume(state)?;
+            let flags = offscript_unikernel_nvme::OpenFlags { read: true, ..Default::default() };
+            let Opened::File(h) = fs.open(p, flags, 0).map_err(nvme_errno)? else {
+                return Err(EISDIR);
+            };
+            let size = fs.handle_size(h).map_err(nvme_errno)?;
+            let r = if size > max as u64 {
+                Err(FsError::TooBig)
+            } else {
+                let mut out = vec![0u8; size as usize];
+                fs.read_at(h, 0, &mut out).map(|_| out)
+            };
+            let _ = fs.close(h);
+            r.map_err(nvme_errno)
+        }
+    }
+}
+
+/// Whole-file `writeFileSync` / `appendFileSync` of an NVMe path.
+pub(crate) fn nvme_node_write_file(
+    state: &mut UnikernelHostState,
+    target: &NvmePath<'_>,
+    data: &[u8],
+    append: bool,
+) -> core::result::Result<(), i32> {
+    let now = state.now_ns().max(0) as u64;
+    match target {
+        NvmePath::DevDir => Err(EISDIR),
+        NvmePath::Raw if append => Err(EINVAL),
+        NvmePath::Raw => {
+            let sys = nvme_system(state).ok_or(ENOENT)?;
+            sys.raw_write(0, data).map(|_| ()).map_err(nvme_io_errno)
+        }
+        NvmePath::Volume(p) => {
+            let fs = nvme_volume(state)?;
+            let flags = offscript_unikernel_nvme::OpenFlags {
+                write: true,
+                create: true,
+                truncate: !append,
+                ..Default::default()
+            };
+            let Opened::File(h) = fs.open(p, flags, now).map_err(nvme_errno)? else {
+                return Err(EISDIR);
+            };
+            let r = fs.write_at(h, if append { None } else { Some(0) }, data, now);
+            let c = fs.close(h);
+            let wb = fs.writeback();
+            r.map(|_| ()).and(c).and(wb).map_err(nvme_errno)
+        }
+    }
+}
+
+/// `node:fs` native descriptor open (`fs.openSync`): a WASI fd backed by an
+/// NVMe file or the raw namespace. `flags` is Node's flag string.
+pub(crate) fn nvme_node_open(
+    state: &mut UnikernelHostState,
+    target: &NvmePath<'_>,
+    flags: &str,
+) -> core::result::Result<i32, i32> {
+    let plus = flags.contains('+');
+    let (write, create, truncate, append) = match flags.trim_end_matches('+').trim_end_matches('s') {
+        "r" => (plus, false, false, false),
+        "w" | "wx" => (true, true, true, false),
+        "a" | "ax" => (true, true, false, true),
+        _ => return Err(EINVAL),
+    };
+    let fdflags = if append { FDFLAGS_APPEND } else { 0 };
+    let entry = match target {
+        NvmePath::DevDir => return Err(EISDIR),
+        NvmePath::Raw => {
+            nvme_system(state).ok_or(ENOENT)?;
+            OpenFd::NvmeFile { handle: 0, cursor: 0, fdflags, raw: true }
+        }
+        NvmePath::Volume(p) => {
+            let now = state.now_ns().max(0) as u64;
+            let fs = nvme_volume(state)?;
+            let f = offscript_unikernel_nvme::OpenFlags {
+                read: true,
+                write,
+                create,
+                truncate,
+                exclusive: flags.contains('x'),
+                append: false,
+                directory: false,
+            };
+            let Opened::File(handle) = fs.open(p, f, now).map_err(nvme_errno)? else {
+                return Err(EISDIR);
+            };
+            fs.writeback().map_err(nvme_errno)?;
+            OpenFd::NvmeFile { handle, cursor: 0, fdflags, raw: false }
+        }
+    };
+    state.wasi.alloc_fd(entry.clone()).inspect_err(|_| nvme_close(state, &entry))
+}
+
+fn nvme_node_entry(state: &UnikernelHostState, fd: i32) -> core::result::Result<(u32, bool, u16), i32> {
+    match usize::try_from(fd).ok().and_then(|i| state.wasi.fds.get(i)).and_then(|o| o.as_ref()) {
+        Some(OpenFd::NvmeFile { handle, raw, fdflags, .. }) => Ok((*handle, *raw, *fdflags)),
+        _ => Err(EBADF),
+    }
+}
+
+/// Positional read on a native `node:fs` NVMe descriptor.
+pub(crate) fn nvme_node_pread(
+    state: &mut UnikernelHostState,
+    fd: i32,
+    pos: u64,
+    len: usize,
+) -> core::result::Result<Vec<u8>, i32> {
+    let (handle, raw, _) = nvme_node_entry(state, fd)?;
+    let mut out = vec![0u8; len];
+    let spec = [(0usize, len)];
+    let (n, _) = nvme_transfer(state, handle, raw, pos, false, &mut out, &spec, false, 0)?;
+    out.truncate(n);
+    Ok(out)
+}
+
+/// Positional (or, with `pos = None` / `O_APPEND`, end-of-file) write.
+pub(crate) fn nvme_node_pwrite(
+    state: &mut UnikernelHostState,
+    fd: i32,
+    pos: Option<u64>,
+    data: &mut [u8],
+) -> core::result::Result<usize, i32> {
+    let (handle, raw, fdflags) = nvme_node_entry(state, fd)?;
+    let now = state.now_ns().max(0) as u64;
+    let append = pos.is_none() || fdflags & FDFLAGS_APPEND != 0;
+    let spec = [(0usize, data.len())];
+    let (n, _) = nvme_transfer(state, handle, raw, pos.unwrap_or(0), append && !raw, data, &spec, true, now)?;
+    Ok(n)
+}
+
+/// `fsyncSync` / `closeSync` on a native `node:fs` NVMe descriptor.
+pub(crate) fn nvme_node_sync_close(state: &mut UnikernelHostState, fd: i32, close: bool) -> i32 {
+    if let Err(e) = nvme_node_entry(state, fd) {
+        return e;
+    }
+    if !close {
+        return nvme_sync(state);
+    }
+    match state.wasi.fds.get_mut(fd as usize).and_then(Option::take) {
+        Some(entry) => {
+            nvme_close(state, &entry);
+            ESUCCESS
+        }
+        None => EBADF,
+    }
+}
+
+/// `fsync` / `fdatasync` on any NVMe descriptor: write-back + NVMe `Flush`.
+fn nvme_sync(state: &mut UnikernelHostState) -> i32 {
+    match nvme_system(state) {
+        Some(sys) => match sys.sync() {
+            Ok(()) => ESUCCESS,
+            Err(e) => nvme_io_errno(e),
+        },
+        None => EIO,
     }
 }
 
@@ -913,6 +1443,26 @@ fn host_call_with_bytes(
     (state.callbacks.host_call)(&req)
 }
 
+fn is_nvme_fd(state: &UnikernelHostState, fd: i32) -> bool {
+    matches!(
+        usize::try_from(fd).ok().and_then(|i| state.wasi.fds.get(i)).and_then(|o| o.as_ref()),
+        Some(OpenFd::NvmeFile { .. } | OpenFd::NvmeDir { .. })
+    )
+}
+
+fn set_nvme_cursor(caller: &mut Caller<'_, UnikernelHostState>, fd: i32, pos: u64) {
+    if let Some(Some(OpenFd::NvmeFile { cursor, .. })) = caller.data_mut().wasi.fds.get_mut(fd as usize) {
+        *cursor = pos;
+    }
+}
+
+fn nvme_file_size(state: &mut UnikernelHostState, handle: u32, raw: bool) -> core::result::Result<u64, i32> {
+    if raw {
+        return Ok(nvme_system(state).ok_or(EIO)?.capacity());
+    }
+    nvme_volume(state)?.handle_size(handle).map_err(nvme_errno)
+}
+
 // ---------------------------------------------------------------------------
 // Core WASI Syscall Implementations
 // ---------------------------------------------------------------------------
@@ -960,8 +1510,30 @@ fn wasi_fd_write_impl(
             Ok(ESUCCESS)
         }
         OpenFd::Stdio(_) => Ok(EBADF),
-        OpenFd::TmpPreopen { .. } | OpenFd::TmpDir { .. } | OpenFd::HostPreopen { .. } => {
-            Ok(EISDIR)
+        OpenFd::TmpPreopen { .. }
+        | OpenFd::TmpDir { .. }
+        | OpenFd::HostPreopen { .. }
+        | OpenFd::NvmeDir { .. } => Ok(EISDIR),
+        OpenFd::NvmeFile {
+            handle,
+            cursor,
+            fdflags,
+            raw,
+        } => {
+            let now = caller.data_mut().now_ns().max(0) as u64;
+            let append = pwrite_offset.is_none() && fdflags & FDFLAGS_APPEND != 0;
+            let pos = pwrite_offset.unwrap_or(cursor);
+            let (data, state) = mem.data_and_store_mut(&mut caller);
+            match nvme_transfer(state, handle, raw, pos, append, data, &specs, true, now) {
+                Ok((n, end)) => {
+                    if pwrite_offset.is_none() {
+                        set_nvme_cursor(&mut caller, fd, end);
+                    }
+                    let _ = write_u32(&mut caller, mem, written_ptr, n as u32);
+                    Ok(ESUCCESS)
+                }
+                Err(e) => Ok(e),
+            }
         }
         OpenFd::TmpFile {
             norm_path,
@@ -1115,8 +1687,28 @@ fn wasi_fd_read_impl(
             Ok(ESUCCESS)
         }
         OpenFd::Stdio(_) => Ok(EBADF),
-        OpenFd::TmpPreopen { .. } | OpenFd::TmpDir { .. } | OpenFd::HostPreopen { .. } => {
-            Ok(EISDIR)
+        OpenFd::TmpPreopen { .. }
+        | OpenFd::TmpDir { .. }
+        | OpenFd::HostPreopen { .. }
+        | OpenFd::NvmeDir { .. } => Ok(EISDIR),
+        OpenFd::NvmeFile {
+            handle,
+            cursor,
+            raw,
+            ..
+        } => {
+            let pos = pread_offset.unwrap_or(cursor);
+            let (data, state) = mem.data_and_store_mut(&mut caller);
+            match nvme_transfer(state, handle, raw, pos, false, data, &specs, false, 0) {
+                Ok((n, end)) => {
+                    if pread_offset.is_none() {
+                        set_nvme_cursor(&mut caller, fd, end);
+                    }
+                    let _ = write_u32(&mut caller, mem, nread_ptr, n as u32);
+                    Ok(ESUCCESS)
+                }
+                Err(e) => Ok(e),
+            }
         }
         OpenFd::TmpFile {
             norm_path,
@@ -1209,6 +1801,7 @@ fn dir_base_info(
         OpenFd::TmpPreopen { .. } => Ok(DirTarget::Tmp(String::new())),
         OpenFd::TmpDir { norm_path } => Ok(DirTarget::Tmp(norm_path)),
         OpenFd::HostPreopen { host_fd, .. } => Ok(DirTarget::Host(host_fd)),
+        OpenFd::NvmeDir { path, dev, .. } => Ok(DirTarget::Nvme { path, dev }),
         OpenFd::HostHandle {
             host_fd,
             filetype: FILETYPE_DIRECTORY,
@@ -1221,6 +1814,7 @@ fn dir_base_info(
 enum DirTarget {
     Tmp(String),
     Host(u32),
+    Nvme { path: String, dev: bool },
 }
 
 // ---------------------------------------------------------------------------
@@ -1499,6 +2093,7 @@ pub fn link_wasi(
             {
                 Some(OpenFd::TmpPreopen { guest_path })
                 | Some(OpenFd::HostPreopen { guest_path, .. }) => guest_path.len() as u32,
+                Some(OpenFd::NvmeDir { preopen: true, dev, .. }) => if *dev { 4 } else { 5 },
                 _ => return Ok(EBADF),
             };
             let mut buf = [0u8; 8];
@@ -1528,6 +2123,9 @@ pub fn link_wasi(
                 {
                     Some(OpenFd::TmpPreopen { guest_path })
                     | Some(OpenFd::HostPreopen { guest_path, .. }) => guest_path.clone(),
+                    Some(OpenFd::NvmeDir { preopen: true, dev, .. }) => {
+                        String::from(if *dev { "/dev" } else { "/nvme" })
+                    }
                     _ => return Ok(EBADF),
                 };
                 let Ok(cap) = usize::try_from(path_len) else {
@@ -1620,6 +2218,10 @@ pub fn link_wasi(
                     let _ = (caller.data().callbacks.host_call)(&req);
                     ESUCCESS
                 }
+                Some(e @ OpenFd::NvmeFile { .. }) => {
+                    nvme_close(caller.data_mut(), &e);
+                    ESUCCESS
+                }
                 Some(_) => ESUCCESS,
             }
         })?;
@@ -1678,6 +2280,27 @@ pub fn link_wasi(
                         }
                         Ok(ESUCCESS)
                     }
+                    OpenFd::NvmeFile {
+                        handle, cursor, raw, ..
+                    } => {
+                        let base = match whence {
+                            0 => 0i64,
+                            1 => cursor as i64,
+                            2 => match nvme_file_size(caller.data_mut(), handle, raw) {
+                                Ok(sz) => sz as i64,
+                                Err(e) => return Ok(e),
+                            },
+                            _ => return Ok(EINVAL),
+                        };
+                        let Some(new_pos) = base.checked_add(offset).filter(|&v| v >= 0) else {
+                            return Ok(EINVAL);
+                        };
+                        set_nvme_cursor(&mut caller, fd, new_pos as u64);
+                        if write_u64(&mut caller, mem, newoffset_ptr, new_pos as u64).is_err() {
+                            return Ok(EFAULT);
+                        }
+                        Ok(ESUCCESS)
+                    }
                     OpenFd::HostHandle { host_fd, .. } => {
                         let req = HostCallRequest {
                             op: HOST_OP_WASI_SEEK,
@@ -1717,7 +2340,7 @@ pub fn link_wasi(
             };
             match entry {
                 OpenFd::Stdio(_) => Ok(ESPIPE),
-                OpenFd::TmpFile { cursor, .. } => {
+                OpenFd::TmpFile { cursor, .. } | OpenFd::NvmeFile { cursor, .. } => {
                     if write_u64(&mut caller, mem, offset_ptr, cursor).is_err() {
                         return Ok(EFAULT);
                     }
@@ -1759,6 +2382,10 @@ pub fn link_wasi(
                 | Some(OpenFd::TmpDir { .. })
                 | Some(OpenFd::HostPreopen { .. }) => (FILETYPE_DIRECTORY, 0u16),
                 Some(OpenFd::TmpFile { fdflags, .. }) => (FILETYPE_REGULAR_FILE, *fdflags),
+                Some(OpenFd::NvmeDir { .. }) => (FILETYPE_DIRECTORY, 0u16),
+                Some(OpenFd::NvmeFile { fdflags, raw, .. }) => {
+                    (if *raw { FILETYPE_BLOCK_DEVICE } else { FILETYPE_REGULAR_FILE }, *fdflags)
+                }
                 Some(OpenFd::HostHandle {
                     filetype, fdflags, ..
                 }) => (*filetype, *fdflags),
@@ -1786,7 +2413,7 @@ pub fn link_wasi(
                 return EBADF;
             };
             match entry {
-                OpenFd::TmpFile { fdflags, .. } => {
+                OpenFd::TmpFile { fdflags, .. } | OpenFd::NvmeFile { fdflags, .. } => {
                     *fdflags = flags as u16;
                     ESUCCESS
                 }
@@ -1866,6 +2493,12 @@ pub fn link_wasi(
                     };
                     TmpFs::encode_filestat(node)
                 }
+                e @ (OpenFd::NvmeDir { .. } | OpenFd::NvmeFile { .. }) => {
+                    match nvme_fd_stat(caller.data_mut(), &e) {
+                        Ok(b) => b,
+                        Err(code) => return Ok(code),
+                    }
+                }
                 OpenFd::HostPreopen { host_fd, .. } | OpenFd::HostHandle { host_fd, .. } => {
                     let req = HostCallRequest {
                         op: HOST_OP_WASI_FD_FILESTAT_GET,
@@ -1913,6 +2546,16 @@ pub fn link_wasi(
                         let now = caller.data_mut().now_ns().max(0) as u64;
                         match caller.data_mut().wasi.tmpfs.truncate(&norm_path, sz, now) {
                             Ok(()) => ESUCCESS,
+                            Err(e) => e,
+                        }
+                    }
+                    OpenFd::NvmeFile { handle, raw: false, .. } => {
+                        let now = caller.data_mut().now_ns().max(0) as u64;
+                        match nvme_volume(caller.data_mut()) {
+                            Ok(fs) => match fs.set_len(handle, sz, now).and_then(|()| fs.writeback()) {
+                                Ok(()) => ESUCCESS,
+                                Err(e) => nvme_errno(e),
+                            },
                             Err(e) => e,
                         }
                     }
@@ -1978,6 +2621,7 @@ pub fn link_wasi(
                         };
                         (caller.data().callbacks.host_call)(&req).0.status
                     }
+                    OpenFd::NvmeDir { .. } | OpenFd::NvmeFile { .. } => ESUCCESS,
                     OpenFd::Stdio(_) => EINVAL,
                 }
             },
@@ -2009,8 +2653,13 @@ pub fn link_wasi(
                     Err(e) => return Ok(e),
                 };
                 match target {
-                    DirTarget::Tmp(base) => {
-                        let children = match caller.data().wasi.tmpfs.list_children(&base) {
+                    DirTarget::Tmp(_) | DirTarget::Nvme { .. } => {
+                        let listed = match &target {
+                            DirTarget::Tmp(base) => caller.data().wasi.tmpfs.list_children(base),
+                            DirTarget::Nvme { path, dev } => nvme_list(caller.data_mut(), *dev, path),
+                            DirTarget::Host(_) => Err(EBADF),
+                        };
+                        let children = match listed {
                             Ok(c) => c,
                             Err(e) => return Ok(e),
                         };
@@ -2074,6 +2723,9 @@ pub fn link_wasi(
     if wanted(W, "fd_sync") {
         wrap_1_i32(linker, W, "fd_sync", |mut caller, fd| {
             WasiState::ensure_preopens(caller.data_mut());
+            if is_nvme_fd(caller.data(), fd) {
+                return nvme_sync(caller.data_mut());
+            }
             match usize::try_from(fd)
                 .ok()
                 .and_then(|i| caller.data().wasi.fds.get(i))
@@ -2097,6 +2749,9 @@ pub fn link_wasi(
     if wanted(W, "fd_datasync") {
         wrap_1_i32(linker, W, "fd_datasync", |mut caller, fd| {
             WasiState::ensure_preopens(caller.data_mut());
+            if is_nvme_fd(caller.data(), fd) {
+                return nvme_sync(caller.data_mut());
+            }
             match usize::try_from(fd)
                 .ok()
                 .and_then(|i| caller.data().wasi.fds.get(i))
@@ -2160,6 +2815,23 @@ pub fn link_wasi(
                             ESUCCESS
                         }
                     }
+                    OpenFd::NvmeFile { handle, raw: false, .. } => {
+                        let Some(end) = o.checked_add(l) else {
+                            return EFBIG;
+                        };
+                        let now = caller.data_mut().now_ns().max(0) as u64;
+                        match nvme_volume(caller.data_mut()) {
+                            Ok(fs) => {
+                                let r = match fs.handle_size(handle) {
+                                    Ok(cur) if end > cur => fs.set_len(handle, end, now).and_then(|()| fs.writeback()),
+                                    Ok(_) => Ok(()),
+                                    Err(e) => Err(e),
+                                };
+                                r.map_or_else(nvme_errno, |()| ESUCCESS)
+                            }
+                            Err(e) => e,
+                        }
+                    }
                     OpenFd::HostHandle { host_fd, .. } => {
                         let req = HostCallRequest {
                             op: HOST_OP_WASI_FD_ALLOCATE,
@@ -2198,15 +2870,17 @@ pub fn link_wasi(
             if caller.data().wasi.fds.len() <= t {
                 caller.data_mut().wasi.fds.resize(t + 1, None);
             }
-            if let Some(OpenFd::HostHandle { host_fd, .. }) =
-                caller.data_mut().wasi.fds[t].replace(src)
-            {
-                let req = HostCallRequest {
-                    op: HOST_OP_WASI_CLOSE,
-                    arg0: u64::from(host_fd),
-                    ..Default::default()
-                };
-                let _ = (caller.data().callbacks.host_call)(&req);
+            match caller.data_mut().wasi.fds[t].replace(src) {
+                Some(OpenFd::HostHandle { host_fd, .. }) => {
+                    let req = HostCallRequest {
+                        op: HOST_OP_WASI_CLOSE,
+                        arg0: u64::from(host_fd),
+                        ..Default::default()
+                    };
+                    let _ = (caller.data().callbacks.host_call)(&req);
+                }
+                Some(e @ OpenFd::NvmeFile { .. }) => nvme_close(caller.data_mut(), &e),
+                _ => {}
             }
             ESUCCESS
         })?;
@@ -2267,6 +2941,33 @@ pub fn link_wasi(
                         let new_fd = match caller.data_mut().wasi.alloc_fd(entry) {
                             Ok(fd) => fd,
                             Err(e) => return Ok(e),
+                        };
+                        if write_u32(&mut caller, mem, opened_fd_ptr, new_fd as u32).is_err() {
+                            return Ok(EFAULT);
+                        }
+                        Ok(ESUCCESS)
+                    }
+                    DirTarget::Nvme { path, dev } => {
+                        let now = caller.data_mut().now_ns().max(0) as u64;
+                        let entry = match nvme_path_open(
+                            caller.data_mut(),
+                            &path,
+                            dev,
+                            &rel,
+                            oflags as u16,
+                            rights_base as u64,
+                            fdflags as u16,
+                            now,
+                        ) {
+                            Ok(e) => e,
+                            Err(e) => return Ok(e),
+                        };
+                        let new_fd = match caller.data_mut().wasi.alloc_fd(entry.clone()) {
+                            Ok(fd) => fd,
+                            Err(e) => {
+                                nvme_close(caller.data_mut(), &entry);
+                                return Ok(e);
+                            }
                         };
                         if write_u32(&mut caller, mem, opened_fd_ptr, new_fd as u32).is_err() {
                             return Ok(EFAULT);
@@ -2341,6 +3042,14 @@ pub fn link_wasi(
                             return Ok(ENOENT);
                         };
                         TmpFs::encode_filestat(node)
+                    }
+                    DirTarget::Nvme { path, dev } => {
+                        let stat = TmpFs::resolve_rel(&path, &rel)
+                            .and_then(|norm| nvme_path_stat(caller.data_mut(), dev, &norm));
+                        match stat {
+                            Ok(b) => b,
+                            Err(e) => return Ok(e),
+                        }
                     }
                     DirTarget::Host(host_dir_fd) => {
                         let req = HostCallRequest {
@@ -2418,6 +3127,9 @@ pub fn link_wasi(
                             Ok(ENOENT)
                         }
                     }
+                    DirTarget::Nvme { path, dev } => Ok(TmpFs::resolve_rel(&path, &rel)
+                        .and_then(|norm| nvme_path_stat(caller.data_mut(), dev, &norm))
+                        .map_or_else(|e| e, |_| ESUCCESS)),
                     DirTarget::Host(host_dir_fd) => {
                         let req = HostCallRequest {
                             op: HOST_OP_WASI_PATH_FILESTAT_SET_TIMES,
@@ -2460,6 +3172,12 @@ pub fn link_wasi(
                             Err(e) => e,
                         })
                     }
+                    Ok(DirTarget::Nvme { dev: true, .. }) => Ok(EPERM),
+                    Ok(DirTarget::Nvme { path, .. }) => Ok(match TmpFs::resolve_rel(&path, &rel) {
+                        Ok(norm) => nvme_mutate(caller.data_mut(), &norm, NvmeMutation::Mkdir { recursive: false })
+                            .map_or_else(|e| e, |()| ESUCCESS),
+                        Err(e) => e,
+                    }),
                     Ok(DirTarget::Host(host_dir_fd)) => {
                         let req = HostCallRequest {
                             op: HOST_OP_WASI_PATH_CREATE_DIR,
@@ -2498,6 +3216,12 @@ pub fn link_wasi(
                             Err(e) => e,
                         })
                     }
+                    Ok(DirTarget::Nvme { dev: true, .. }) => Ok(EPERM),
+                    Ok(DirTarget::Nvme { path, .. }) => Ok(match TmpFs::resolve_rel(&path, &rel) {
+                        Ok(norm) => nvme_mutate(caller.data_mut(), &norm, NvmeMutation::Rmdir)
+                            .map_or_else(|e| e, |()| ESUCCESS),
+                        Err(e) => e,
+                    }),
                     Ok(DirTarget::Host(host_dir_fd)) => {
                         let req = HostCallRequest {
                             op: HOST_OP_WASI_PATH_REMOVE_DIR,
@@ -2536,6 +3260,12 @@ pub fn link_wasi(
                             Err(e) => e,
                         })
                     }
+                    Ok(DirTarget::Nvme { dev: true, .. }) => Ok(EPERM),
+                    Ok(DirTarget::Nvme { path, .. }) => Ok(match TmpFs::resolve_rel(&path, &rel) {
+                        Ok(norm) => nvme_mutate(caller.data_mut(), &norm, NvmeMutation::Unlink)
+                            .map_or_else(|e| e, |()| ESUCCESS),
+                        Err(e) => e,
+                    }),
                     Ok(DirTarget::Host(host_dir_fd)) => {
                         let req = HostCallRequest {
                             op: HOST_OP_WASI_PATH_UNLINK,
@@ -2589,6 +3319,18 @@ pub fn link_wasi(
                             Err(e) => e,
                         })
                     }
+                    (DirTarget::Nvme { path: b1, dev: false }, DirTarget::Nvme { path: b2, dev: false }) => {
+                        let n1 = match TmpFs::resolve_rel(&b1, &old_rel) {
+                            Ok(n) => n,
+                            Err(e) => return Ok(e),
+                        };
+                        let n2 = match TmpFs::resolve_rel(&b2, &new_rel) {
+                            Ok(n) => n,
+                            Err(e) => return Ok(e),
+                        };
+                        Ok(nvme_mutate(caller.data_mut(), &n1, NvmeMutation::Rename(&n2))
+                            .map_or_else(|e| e, |()| ESUCCESS))
+                    }
                     (DirTarget::Host(h1), DirTarget::Host(h2)) => {
                         let mut buf = Vec::with_capacity(4 + old_rel.len() + new_rel.len());
                         buf.extend_from_slice(&(old_rel.len() as u32).to_le_bytes());
@@ -2626,7 +3368,7 @@ pub fn link_wasi(
                 };
                 match dir_base_info(caller.data_mut(), dir_fd) {
                     Err(e) => Ok(e),
-                    Ok(DirTarget::Tmp(_)) => Ok(EINVAL),
+                    Ok(DirTarget::Tmp(_) | DirTarget::Nvme { .. }) => Ok(EINVAL),
                     Ok(DirTarget::Host(host_dir_fd)) => {
                         let req = HostCallRequest {
                             op: HOST_OP_WASI_PATH_READLINK,
@@ -2671,7 +3413,7 @@ pub fn link_wasi(
                 };
                 match dir_base_info(caller.data_mut(), dir_fd) {
                     Err(e) => Ok(e),
-                    Ok(DirTarget::Tmp(_)) => Ok(ENOSYS),
+                    Ok(DirTarget::Tmp(_) | DirTarget::Nvme { .. }) => Ok(ENOSYS),
                     Ok(DirTarget::Host(host_dir_fd)) => {
                         let mut buf = Vec::with_capacity(4 + target_str.len() + link_str.len());
                         buf.extend_from_slice(&(target_str.len() as u32).to_le_bytes());

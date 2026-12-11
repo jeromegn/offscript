@@ -1107,6 +1107,8 @@ pub struct WarmVm {
     slot3_dirty_log: bool,
     /// Slot 3 is a private anonymous copy (not a CoW `memfd` mapping).
     slot3_private: bool,
+    /// Emulated PCIe NVMe controller (sets `FLAG_RING0_NVME` on every run).
+    nvme: Option<Box<crate::nvme_emu::NvmeEmulator>>,
 }
 
 unsafe impl Send for WarmVm {}
@@ -1123,6 +1125,36 @@ impl WarmVm {
 
     pub fn host_call_count(&self) -> u64 {
         self.host_caps.host_call_count
+    }
+
+    /// Attach (or replace) the emulated NVMe controller; later runs set
+    /// `FLAG_RING0_NVME`. Returns the previous emulator.
+    pub fn attach_nvme(
+        &mut self,
+        nvme: crate::nvme_emu::NvmeEmulator,
+    ) -> Option<crate::nvme_emu::NvmeEmulator> {
+        self.keep_nvme_dma_dirty();
+        self.nvme.replace(Box::new(nvme)).map(|b| *b)
+    }
+
+    /// Detach the NVMe controller after checking it is quiesced. Pages it
+    /// wrote by DMA stay queued for the next reset.
+    pub fn detach_nvme(&mut self) -> Result<Option<crate::nvme_emu::NvmeEmulator>> {
+        if let Some(n) = &self.nvme {
+            n.quiesce_check()?;
+        }
+        self.keep_nvme_dma_dirty();
+        Ok(self.nvme.take().map(|b| *b))
+    }
+
+    fn keep_nvme_dma_dirty(&mut self) {
+        if let Some(n) = self.nvme.as_deref_mut() {
+            n.take_dma_dirty_into(&mut self.pending_dirty_bitmap);
+        }
+    }
+
+    pub fn nvme(&self) -> Option<&crate::nvme_emu::NvmeEmulator> {
+        self.nvme.as_deref()
     }
 
     /// Attach or replace the host-side [`crate::dynamic_host::DynamicCompilerBackend`]
@@ -1589,6 +1621,7 @@ impl WarmVm {
             hugepage_mode,
             slot3_dirty_log,
             slot3_private,
+            nvme: None,
         })
     }
 
@@ -1674,7 +1707,7 @@ impl WarmVm {
         ctrl.export_name_len = name_bytes.len() as u32;
         ctrl.export_name[..name_bytes.len()].copy_from_slice(name_bytes);
         ctrl.repeat_calls = req.repeat_calls;
-        ctrl.flags = extra_flags;
+        ctrl.flags = extra_flags | if self.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
         Ok(())
     }
 
@@ -1704,6 +1737,15 @@ impl WarmVm {
         loop {
             match self.vcpu.run().context("vcpu.run() during L1 capture")? {
                 VcpuExit::IoOut(HC_READY_FOR_REQUEST, _) => break,
+                exit @ (VcpuExit::IoIn(..)
+                | VcpuExit::IoOut(0xcf8..=0xcff, _)
+                | VcpuExit::MmioRead(..)
+                | VcpuExit::MmioWrite(..)) => {
+                    let ram = unsafe {
+                        crate::nvme_emu::GuestRam::slot3(self.slot3.as_mut_ptr(), self.slot3.len())
+                    };
+                    crate::nvme_emu::service_exit(self.nvme.as_deref_mut(), exit, &ram)?;
+                }
                 VcpuExit::IoOut(HC_HOST_CALL, data) => {
                     self.host_caps.handle_host_call(
                         decode_pio_arg(data),
@@ -1747,6 +1789,15 @@ impl WarmVm {
         loop {
             exits += 1;
             match self.vcpu.run() {
+                Ok(exit @ (VcpuExit::IoIn(..)
+                | VcpuExit::IoOut(0xcf8..=0xcff, _)
+                | VcpuExit::MmioRead(..)
+                | VcpuExit::MmioWrite(..))) => {
+                    let ram = unsafe {
+                        crate::nvme_emu::GuestRam::slot3(self.slot3.as_mut_ptr(), self.slot3.len())
+                    };
+                    crate::nvme_emu::service_exit(self.nvme.as_deref_mut(), exit, &ram)?;
+                }
                 Ok(VcpuExit::IoOut(port, data)) => {
                     let arg = decode_pio_arg(data);
                     match port {
@@ -1844,6 +1895,15 @@ impl WarmVm {
         loop {
             exits += 1;
             match self.vcpu.run() {
+                Ok(exit @ (VcpuExit::IoIn(..)
+                | VcpuExit::IoOut(0xcf8..=0xcff, _)
+                | VcpuExit::MmioRead(..)
+                | VcpuExit::MmioWrite(..))) => {
+                    let ram = unsafe {
+                        crate::nvme_emu::GuestRam::slot3(self.slot3.as_mut_ptr(), self.slot3.len())
+                    };
+                    crate::nvme_emu::service_exit(self.nvme.as_deref_mut(), exit, &ram)?;
+                }
                 Ok(VcpuExit::IoOut(HC_YIELD_ASYNC, _)) => {
                     let layer = self.capture_delta_layer(
                         SnapshotKind::L2SuspendDelta,
@@ -1947,7 +2007,7 @@ impl WarmVm {
             let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
             ctrl.ingress_len = ingress.len() as u32;
             ctrl.request_id = self.request_seq;
-            ctrl.flags = FLAG_REQUEST_LOOP;
+            ctrl.flags = FLAG_REQUEST_LOOP | if self.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
         }
 
         let mut response = String::new();
@@ -1957,6 +2017,15 @@ impl WarmVm {
         loop {
             exits += 1;
             match self.vcpu.run().context("vcpu.run() in serve_request")? {
+                exit @ (VcpuExit::IoIn(..)
+                | VcpuExit::IoOut(0xcf8..=0xcff, _)
+                | VcpuExit::MmioRead(..)
+                | VcpuExit::MmioWrite(..)) => {
+                    let ram = unsafe {
+                        crate::nvme_emu::GuestRam::slot3(self.slot3.as_mut_ptr(), self.slot3.len())
+                    };
+                    crate::nvme_emu::service_exit(self.nvme.as_deref_mut(), exit, &ram)?;
+                }
                 VcpuExit::IoOut(HC_HTTP_RESPONSE, data) => {
                     let arg = decode_pio_arg(data);
                     let out = unsafe { &mut *(self.slot3.as_mut_ptr() as *mut OutputPage) };
@@ -2030,10 +2099,14 @@ impl WarmVm {
     /// `pending_dirty_bitmap`. Every Slot 3 dirty-log fetch goes through here
     /// so no dirtied page is lost before the next reset.
     fn fetch_dirty_log_into_pending(&mut self) -> Result<Vec<u64>> {
-        let dirty_bitmap = self
+        let mut dirty_bitmap = self
             .vm
             .get_dirty_log(3, self.slot3_len)
             .context("KVM_GET_DIRTY_LOG on Slot 3")?;
+        // Device DMA writes bypass KVM's dirty log.
+        if let Some(n) = self.nvme.as_deref_mut() {
+            n.take_dma_dirty_into(&mut dirty_bitmap);
+        }
         self.dirty_log_dirty = false;
         for (acc, &w) in self.pending_dirty_bitmap.iter_mut().zip(&dirty_bitmap) {
             *acc |= w;

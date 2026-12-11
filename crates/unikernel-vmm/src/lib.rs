@@ -10,6 +10,7 @@ pub mod bare_image;
 pub mod dynamic_host;
 pub mod host_capabilities;
 pub mod hugepages;
+pub mod nvme_emu;
 pub mod pool;
 pub mod snapshot;
 pub mod virtio_net_emu;
@@ -556,6 +557,8 @@ pub struct RunRequest<'a> {
     /// Attach the user-mode virtio-net device + switch (PCI `0xCF8..=0xCFF`
     /// and legacy I/O `BAR0` `0xC000..=0xC0FF`) for `FLAG_RING0_NET` guests.
     pub virtio_net: Option<&'a virtio_net_emu::VirtioNetEmulator>,
+    /// Emulated PCIe NVMe controller (`/nvme`, `/dev/nvme0n1`; sets `FLAG_RING0_NVME`).
+    pub nvme: Option<&'a std::sync::Mutex<nvme_emu::NvmeEmulator>>,
 }
 
 impl<'a> Default for RunRequest<'a> {
@@ -572,6 +575,7 @@ impl<'a> Default for RunRequest<'a> {
             collect_stage2_stats: false,
             extra_flags: 0,
             virtio_net: None,
+            nvme: None,
         }
     }
 }
@@ -898,7 +902,7 @@ pub(crate) fn run_cwasm_once_inner(
         ctrl.export_name_len = name_bytes.len() as u32;
         ctrl.export_name[..name_bytes.len()].copy_from_slice(name_bytes);
         ctrl.repeat_calls = req.repeat_calls;
-        ctrl.flags |= req.extra_flags;
+        ctrl.flags |= req.extra_flags | if req.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
         kernel.populate_slot0_control(ctrl);
         if !req.wasi.is_some_and(wasi_host::WasiConfig::has_host_data) {
             ctrl.host_cap_flags &= !HOST_CAP_WASI_FS;
@@ -952,10 +956,43 @@ pub(crate) fn run_cwasm_once_inner(
         host_caps.wasi.set_config(cfg.clone());
     }
     let mut exits = 0u32;
+    let mut nvme = req.nvme.map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
     let t_run = Instant::now();
     loop {
         exits += 1;
         match vcpu.run().context("vcpu.run()")? {
+            VcpuExit::IoOut(port @ 0xcf8..=0xcff, data)
+                if req.virtio_net.is_some() || nvme.is_some() =>
+            {
+                if let Some(emu) = req.virtio_net {
+                    emu.pio_out(port, data, slot3.as_mut_slice(), SLOT3_GPA);
+                    virtio_net_shutdown_check(emu, &mut slot2);
+                }
+                if let Some(n) = nvme.as_deref_mut() {
+                    let _ = n.pio_out(port, data);
+                }
+            }
+            VcpuExit::IoIn(port @ 0xcf8..=0xcff, data)
+                if req.virtio_net.is_some() || nvme.is_some() =>
+            {
+                data.fill(0xff);
+                let mut tmp = [0xffu8; 4];
+                let len = data.len().min(4);
+                if let Some(emu) = req.virtio_net {
+                    emu.pio_in(port, &mut tmp[..len], slot3.as_mut_slice(), SLOT3_GPA);
+                    for (d, &t) in data[..len].iter_mut().zip(&tmp[..len]) {
+                        *d &= t;
+                    }
+                    virtio_net_shutdown_check(emu, &mut slot2);
+                }
+                if let Some(n) = nvme.as_deref_mut() {
+                    tmp.fill(0xff);
+                    let _ = n.pio_in(port, &mut tmp[..len]);
+                    for (d, &t) in data[..len].iter_mut().zip(&tmp[..len]) {
+                        *d &= t;
+                    }
+                }
+            }
             VcpuExit::IoOut(port, data)
                 if req.virtio_net.is_some()
                     && virtio_net_emu::VirtioNetEmulator::handles_port(port) =>
@@ -971,6 +1008,13 @@ pub(crate) fn run_cwasm_once_inner(
                 let emu = req.virtio_net.unwrap();
                 emu.pio_in(port, data, slot3.as_mut_slice(), SLOT3_GPA);
                 virtio_net_shutdown_check(emu, &mut slot2);
+            }
+            exit @ (VcpuExit::IoIn(..)
+            | VcpuExit::IoOut(0xcf8..=0xcff, _)
+            | VcpuExit::MmioRead(..)
+            | VcpuExit::MmioWrite(..)) => {
+                let ram = unsafe { nvme_emu::GuestRam::slot3(slot3.as_mut_ptr(), slot3.len()) };
+                nvme_emu::service_exit(nvme.as_deref_mut(), exit, &ram)?;
             }
             VcpuExit::IoOut(port, data) => {
                 if let Some(emu) = req.virtio_net {
