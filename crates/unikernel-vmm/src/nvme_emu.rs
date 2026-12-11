@@ -53,31 +53,22 @@ const SC_INVALID_QID: u16 = SCT_CMD_SPECIFIC | 0x01;
 const SC_INVALID_QSIZE: u16 = SCT_CMD_SPECIFIC | 0x02;
 const SC_READ_ONLY: u16 = SCT_CMD_SPECIFIC | 0x82;
 
-/// Pluggable host block-storage backend for [`NvmeDisk::from_backend`].
-///
-/// `buf` in [`NvmeBlockBackend::read_at`] and [`NvmeBlockBackend::write_at`]
-/// points directly into the guest's `Slot 3` `PRP` physical pages in host
-/// virtual memory, enabling zero-copy transfers between a custom block/database
-/// storage engine and guest Wasm linear memory.
-pub trait NvmeBlockBackend: Send {
-    /// Total namespace capacity in bytes (must be `>= 1 MiB`; rounded down to 512 B LBAs).
-    fn size(&self) -> u64;
-    /// Whether writes and `Flush` should be rejected with `SC_READ_ONLY`.
-    fn read_only(&self) -> bool {
-        false
-    }
-    /// Read `buf.len()` bytes starting at byte offset `off` directly into guest PRP memory.
-    fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<()>;
-    /// Write `buf.len()` bytes starting at byte offset `off` directly from guest PRP memory.
-    fn write_at(&mut self, off: u64, buf: &[u8]) -> std::io::Result<()>;
-    /// Commit prior writes (`NVMe Flush` opcode `0x00` / guest `fsync`).
-    fn flush(&self) -> std::io::Result<()>;
-}
+pub use crate::nvme_backend::{
+    BoxStorageFuture, INLINE_TOKEN_CAP, NvmeBlockBackend, NvmeOverlayConfig, PendingNvmeCompletion,
+    PendingNvmeIo, PendingNvmeIoMeta, PendingNvmeKind, ReadCompletion, SnapshotTokenBuf,
+    StoragePoll, StorageRestoreMode, block_on_future,
+};
+use crate::nvme_backend::ErasedNvmeBackend;
 
 enum DiskBacking {
     File(File),
     Memory(Vec<u8>),
-    Custom(Box<dyn NvmeBlockBackend>),
+    Custom {
+        backend: Box<dyn ErasedNvmeBackend>,
+        unflushed: Vec<(u64, Vec<u8>)>,
+        unflushed_bytes: usize,
+        config: NvmeOverlayConfig,
+    },
 }
 
 /// Backing store of the emulated namespace.
@@ -147,7 +138,15 @@ impl NvmeDisk {
     }
 
     /// Custom pluggable block/database storage backend ([`NvmeBlockBackend`]).
-    pub fn from_backend(backend: impl NvmeBlockBackend + 'static) -> Result<Self> {
+    pub fn from_backend(backend: impl NvmeBlockBackend) -> Result<Self> {
+        Self::from_backend_with_config(backend, NvmeOverlayConfig::default())
+    }
+
+    /// Custom pluggable block/database storage backend with explicit overlay thresholds.
+    pub fn from_backend_with_config(
+        backend: impl NvmeBlockBackend,
+        config: NvmeOverlayConfig,
+    ) -> Result<Self> {
         let raw_len = backend.size();
         let size = raw_len & !511;
         if size < 1 << 20 {
@@ -155,7 +154,12 @@ impl NvmeDisk {
         }
         let read_only = backend.read_only();
         Ok(Self {
-            backing: DiskBacking::Custom(Box::new(backend)),
+            backing: DiskBacking::Custom {
+                backend: Box::new(backend),
+                unflushed: Vec::new(),
+                unflushed_bytes: 0,
+                config,
+            },
             size,
             read_only,
         })
@@ -173,30 +177,141 @@ impl NvmeDisk {
     pub fn memory_bytes(&self) -> Option<&[u8]> {
         match &self.backing {
             DiskBacking::Memory(m) => Some(m),
-            DiskBacking::File(_) | DiskBacking::Custom(_) => None,
+            DiskBacking::File(_) | DiskBacking::Custom { .. } => None,
+        }
+    }
+
+    /// Current durable checkpoint token of a custom backend (`empty` for file/memory).
+    pub fn durable_token(&self) -> SnapshotTokenBuf {
+        match &self.backing {
+            DiskBacking::Custom { backend, .. } => backend.durable_token_buf(),
+            DiskBacking::File(_) | DiskBacking::Memory(_) => SnapshotTokenBuf::empty(),
+        }
+    }
+
+    fn poll_read_at(&self, off: u64, buf: &mut [u8]) -> StoragePoll<ReadCompletion> {
+        match &self.backing {
+            DiskBacking::File(f) => {
+                StoragePoll::Ready(f.read_exact_at(buf, off).map(|()| ReadCompletion::FilledInPlace))
+            }
+            DiskBacking::Memory(m) => {
+                buf.copy_from_slice(&m[off as usize..off as usize + buf.len()]);
+                StoragePoll::Ready(Ok(ReadCompletion::FilledInPlace))
+            }
+            DiskBacking::Custom {
+                backend, unflushed, ..
+            } => {
+                if unflushed.is_empty() {
+                    return backend.poll_read_at(off, buf);
+                }
+                // Baseline overlay read (Track ST-1 replaces this Vec with the
+                // sector-masked 4 KiB page map in `nvme_overlay.rs`).
+                let pending_overlay: Vec<(usize, Vec<u8>)> = unflushed
+                    .iter()
+                    .filter_map(|(woff, wdata)| {
+                        let start = (*woff).max(off);
+                        let end = (*woff + wdata.len() as u64).min(off + buf.len() as u64);
+                        (start < end).then(|| {
+                            let dst_off = (start - off) as usize;
+                            let src_off = (start - *woff) as usize;
+                            let n = (end - start) as usize;
+                            (dst_off, wdata[src_off..src_off + n].to_vec())
+                        })
+                    })
+                    .collect();
+                match backend.poll_read_at(off, buf) {
+                    StoragePoll::Ready(Ok(ReadCompletion::FilledInPlace)) => {
+                        for (dst_off, patch) in pending_overlay {
+                            buf[dst_off..dst_off + patch.len()].copy_from_slice(&patch);
+                        }
+                        StoragePoll::Ready(Ok(ReadCompletion::FilledInPlace))
+                    }
+                    StoragePoll::Ready(Ok(ReadCompletion::Bytes(mut bytes))) => {
+                        for (dst_off, patch) in pending_overlay {
+                            bytes[dst_off..dst_off + patch.len()].copy_from_slice(&patch);
+                        }
+                        buf.copy_from_slice(&bytes);
+                        StoragePoll::Ready(Ok(ReadCompletion::FilledInPlace))
+                    }
+                    StoragePoll::Ready(Err(e)) => StoragePoll::Ready(Err(e)),
+                    StoragePoll::Pending(fut) => {
+                        if pending_overlay.is_empty() {
+                            StoragePoll::Pending(fut)
+                        } else {
+                            let expected_len = buf.len();
+                            StoragePoll::Pending(Box::pin(async move {
+                                let mut bytes = match fut.await? {
+                                    ReadCompletion::Bytes(b) => b,
+                                    ReadCompletion::FilledInPlace => vec![0u8; expected_len],
+                                };
+                                for (dst_off, patch) in pending_overlay {
+                                    bytes[dst_off..dst_off + patch.len()].copy_from_slice(&patch);
+                                }
+                                Ok(ReadCompletion::Bytes(bytes))
+                            }))
+                        }
+                    }
+                }
+            }
         }
     }
 
     fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
-        match &self.backing {
-            DiskBacking::File(f) => f.read_exact_at(buf, off),
-            DiskBacking::Memory(m) => {
-                buf.copy_from_slice(&m[off as usize..off as usize + buf.len()]);
+        match self.poll_read_at(off, buf) {
+            StoragePoll::Ready(Ok(ReadCompletion::FilledInPlace)) => Ok(()),
+            StoragePoll::Ready(Ok(ReadCompletion::Bytes(b))) => {
+                buf.copy_from_slice(&b);
                 Ok(())
             }
-            DiskBacking::Custom(b) => b.read_at(off, buf),
+            StoragePoll::Ready(Err(e)) => Err(e),
+            StoragePoll::Pending(fut) => match block_on_future(fut)? {
+                ReadCompletion::FilledInPlace => Ok(()),
+                ReadCompletion::Bytes(b) => {
+                    buf.copy_from_slice(&b);
+                    Ok(())
+                }
+            },
+        }
+    }
+
+    fn stage_write(&mut self, off: u64, buf: &[u8]) -> Result<Option<BoxStorageFuture<()>>, std::io::Error> {
+        match &mut self.backing {
+            DiskBacking::File(f) => {
+                f.write_all_at(buf, off)?;
+                Ok(None)
+            }
+            DiskBacking::Memory(m) => {
+                m[off as usize..off as usize + buf.len()].copy_from_slice(buf);
+                Ok(None)
+            }
+            DiskBacking::Custom {
+                backend,
+                unflushed,
+                unflushed_bytes,
+                config,
+            } => {
+                unflushed.push((off, buf.to_vec()));
+                *unflushed_bytes += buf.len();
+                if *unflushed_bytes >= config.max_unflushed_bytes {
+                    let drained = std::mem::take(unflushed);
+                    *unflushed_bytes = 0;
+                    let refs: Vec<(u64, &[u8])> =
+                        drained.iter().map(|(o, b)| (*o, b.as_slice())).collect();
+                    return match backend.poll_commit_batch(&refs) {
+                        StoragePoll::Ready(r) => r.map(|()| None),
+                        StoragePoll::Pending(fut) => Ok(Some(fut)),
+                    };
+                }
+                Ok(None)
+            }
         }
     }
 
     fn write_at(&mut self, off: u64, buf: &[u8]) -> std::io::Result<()> {
-        match &mut self.backing {
-            DiskBacking::File(f) => f.write_all_at(buf, off),
-            DiskBacking::Memory(m) => {
-                m[off as usize..off as usize + buf.len()].copy_from_slice(buf);
-                Ok(())
-            }
-            DiskBacking::Custom(b) => b.write_at(off, buf),
+        if let Some(fut) = self.stage_write(off, buf)? {
+            block_on_future(fut)?;
         }
+        Ok(())
     }
 
     fn zero(&mut self, mut off: u64, mut len: u64) -> std::io::Result<()> {
@@ -210,12 +325,30 @@ impl NvmeDisk {
         Ok(())
     }
 
-    /// `fdatasync` (file backings) or [`NvmeBlockBackend::flush`] (custom backings).
-    pub fn flush(&self) -> std::io::Result<()> {
-        match &self.backing {
-            DiskBacking::File(f) => f.sync_data(),
-            DiskBacking::Memory(_) => Ok(()),
-            DiskBacking::Custom(b) => b.flush(),
+    fn poll_flush(&mut self) -> StoragePoll<()> {
+        match &mut self.backing {
+            DiskBacking::File(f) => StoragePoll::Ready(f.sync_data()),
+            DiskBacking::Memory(_) => StoragePoll::Ready(Ok(())),
+            DiskBacking::Custom {
+                backend,
+                unflushed,
+                unflushed_bytes,
+                ..
+            } => {
+                let drained = std::mem::take(unflushed);
+                *unflushed_bytes = 0;
+                let refs: Vec<(u64, &[u8])> =
+                    drained.iter().map(|(o, b)| (*o, b.as_slice())).collect();
+                backend.poll_commit_batch(&refs)
+            }
+        }
+    }
+
+    /// `fdatasync` (file backings) or synchronous `commit_batch` (custom backings).
+    pub fn flush(&mut self) -> std::io::Result<()> {
+        match self.poll_flush() {
+            StoragePoll::Ready(r) => r,
+            StoragePoll::Pending(fut) => block_on_future(fut),
         }
     }
 }
@@ -304,6 +437,7 @@ pub struct NvmeEmulator {
     cqs: [Option<Cq>; MAX_QUEUES],
     dma_dirty: Vec<u64>,
     dma_dirty_any: bool,
+    pending_io: Option<PendingNvmeIo>,
     stats: NvmeEmuStats,
 }
 
@@ -336,12 +470,17 @@ impl NvmeEmulator {
             cqs: [None; MAX_QUEUES],
             dma_dirty: Vec::new(),
             dma_dirty_any: false,
+            pending_io: None,
             stats: NvmeEmuStats::default(),
         }
     }
 
     pub fn disk(&self) -> &NvmeDisk {
         &self.disk
+    }
+
+    pub fn disk_mut(&mut self) -> &mut NvmeDisk {
+        &mut self.disk
     }
 
     pub fn into_disk(self) -> NvmeDisk {
@@ -367,6 +506,9 @@ impl NvmeEmulator {
     /// `Flush`. Commands complete synchronously on the doorbell exit, so this
     /// only fails if the guest left SQ entries behind a full CQ.
     pub fn quiesce_check(&self) -> Result<()> {
+        if self.pending_io.is_some() {
+            bail!("NVMe controller has an async storage operation in flight");
+        }
         for (qid, sq) in self.sqs.iter().enumerate() {
             if let Some(sq) = sq {
                 if sq.head != sq.tail {
@@ -630,6 +772,9 @@ impl NvmeEmulator {
 
     fn process_sq(&mut self, qid: usize, ram: &GuestRam) {
         loop {
+            if self.pending_io.is_some() {
+                return;
+            }
             let Some(sq) = self.sqs[qid] else { return };
             if sq.head == sq.tail {
                 return;
@@ -651,18 +796,101 @@ impl NvmeEmulator {
             if let Some(s) = self.sqs[qid].as_mut() {
                 s.head = head;
             }
+            let cid = cmd[0] >> 16;
             let (status, dw0) = if qid == 0 {
                 self.stats.admin_commands += 1;
                 self.admin(&cmd, ram)
             } else {
                 self.stats.io_commands += 1;
-                (self.io(&cmd, ram), 0)
+                match self.io_poll(qid, cqid, head as u16, cid, &cmd, ram) {
+                    Some(sc) => (sc, 0),
+                    None => return, // Yielded into `self.pending_io`!
+                }
             };
             if status != SC_SUCCESS {
                 self.stats.errors += 1;
             }
-            self.post_cqe(cqid, qid as u16, head as u16, cmd[0] >> 16, status, dw0, ram);
+            self.post_cqe(cqid, qid as u16, head as u16, cid, status, dw0, ram);
         }
+    }
+
+    /// Take an in-flight async storage operation yielded by the last doorbell exit.
+    pub fn take_pending_io(&mut self) -> Option<PendingNvmeIo> {
+        self.pending_io.take()
+    }
+
+    /// Complete an async storage operation previously taken via [`Self::take_pending_io`],
+    /// scattering read bytes into `ram` (`Slot 3` PRPs), posting the NVMe CQE,
+    /// and draining any subsequent SQ entries queued behind it.
+    pub fn complete_pending_io(
+        &mut self,
+        meta: PendingNvmeIoMeta,
+        completion: PendingNvmeCompletion,
+        ram: &GuestRam,
+    ) {
+        let status = match completion {
+            PendingNvmeCompletion::Read {
+                total_bytes,
+                segments,
+            } => {
+                let mut ok = true;
+                for (gpa, len, res) in segments {
+                    match res {
+                        Ok(ReadCompletion::FilledInPlace) => {
+                            self.mark_dirty(gpa, len);
+                        }
+                        Ok(ReadCompletion::Bytes(bytes)) => {
+                            if bytes.len() == len
+                                && let Some(dst) = ram.slice(gpa, len)
+                            {
+                                dst.copy_from_slice(&bytes);
+                                self.mark_dirty(gpa, len);
+                            } else {
+                                ok = false;
+                            }
+                        }
+                        Err(_) => ok = false,
+                    }
+                }
+                if ok {
+                    self.stats.reads += 1;
+                    self.stats.bytes_read += total_bytes;
+                    SC_SUCCESS
+                } else {
+                    SC_INTERNAL_ERROR
+                }
+            }
+            PendingNvmeCompletion::Commit {
+                is_flush_cmd: _,
+                result,
+                post_spill_write,
+            } => {
+                if result.is_err() {
+                    SC_INTERNAL_ERROR
+                } else if let Some((off, data)) = post_spill_write {
+                    if self.disk.write_at(off, &data).is_ok() {
+                        SC_SUCCESS
+                    } else {
+                        SC_INTERNAL_ERROR
+                    }
+                } else {
+                    SC_SUCCESS
+                }
+            }
+        };
+        if status != SC_SUCCESS {
+            self.stats.errors += 1;
+        }
+        self.post_cqe(
+            meta.cqid,
+            meta.qid as u16,
+            meta.sq_head,
+            meta.cid,
+            status,
+            0,
+            ram,
+        );
+        self.process_sq(meta.qid, ram);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -809,66 +1037,151 @@ impl NvmeEmulator {
         SC_SUCCESS
     }
 
-    fn io(&mut self, cmd: &[u32; 16], ram: &GuestRam) -> u16 {
+    fn io_poll(
+        &mut self,
+        qid: usize,
+        cqid: usize,
+        sq_head: u16,
+        cid: u32,
+        cmd: &[u32; 16],
+        ram: &GuestRam,
+    ) -> Option<u16> {
         let opc = cmd[0] as u8;
         if cmd[1] != 1 {
-            return SC_INVALID_NAMESPACE;
+            return Some(SC_INVALID_NAMESPACE);
         }
         if opc == 0x00 {
             self.stats.flushes += 1;
-            return if self.disk.flush().is_ok() { SC_SUCCESS } else { SC_INTERNAL_ERROR };
+            return match self.disk.poll_flush() {
+                StoragePoll::Ready(Ok(())) => Some(SC_SUCCESS),
+                StoragePoll::Ready(Err(_)) => Some(SC_INTERNAL_ERROR),
+                StoragePoll::Pending(future) => {
+                    self.pending_io = Some(PendingNvmeIo {
+                        qid,
+                        cqid,
+                        sq_head,
+                        cid,
+                        kind: PendingNvmeKind::Commit {
+                            is_flush_cmd: true,
+                            future,
+                            post_spill_write: None,
+                        },
+                    });
+                    None
+                }
+            };
         }
         if !matches!(opc, 0x01 | 0x02 | 0x08 | 0x09) {
-            return SC_INVALID_OPCODE;
+            return Some(SC_INVALID_OPCODE);
         }
         if opc == 0x09 {
-            return SC_SUCCESS; // Dataset Management (deallocate hint)
+            return Some(SC_SUCCESS); // Dataset Management (deallocate hint)
         }
         let slba = u64::from(cmd[10]) | (u64::from(cmd[11]) << 32);
         let nlb = u64::from(cmd[12] & 0xffff) + 1;
         let blocks = self.disk.size >> self.lba_shift;
         if slba.checked_add(nlb).is_none_or(|end| end > blocks) {
-            return SC_LBA_OUT_OF_RANGE;
+            return Some(SC_LBA_OUT_OF_RANGE);
         }
         if opc != 0x02 && self.disk.read_only {
-            return SC_READ_ONLY;
+            return Some(SC_READ_ONLY);
         }
         let off = slba << self.lba_shift;
         let bytes = nlb << self.lba_shift;
         if opc == 0x08 {
             self.stats.writes += 1;
-            return if self.disk.zero(off, bytes).is_ok() { SC_SUCCESS } else { SC_INTERNAL_ERROR };
+            return Some(if self.disk.zero(off, bytes).is_ok() {
+                SC_SUCCESS
+            } else {
+                SC_INTERNAL_ERROR
+            });
         }
         if bytes > MAX_TRANSFER {
-            return SC_INVALID_FIELD;
+            return Some(SC_INVALID_FIELD);
         }
         let mut segs = Vec::with_capacity(4);
         if let Err(sc) = prp_segments(cmd, bytes, ram, &mut segs) {
-            return sc;
+            return Some(sc);
         }
         let mut pos = off;
-        for (gpa, len) in segs {
-            let buf = ram.slice(gpa, len).expect("validated PRP");
-            let r = if opc == 0x02 {
-                let r = self.disk.read_at(pos, buf);
-                self.mark_dirty(gpa, len);
-                r
-            } else {
-                self.disk.write_at(pos, buf)
-            };
-            if r.is_err() {
-                return SC_INTERNAL_ERROR;
-            }
-            pos += len as u64;
-        }
         if opc == 0x02 {
+            let mut pending_segments = Vec::new();
+            for (gpa, len) in segs {
+                let buf = ram.slice(gpa, len).expect("validated PRP");
+                match self.disk.poll_read_at(pos, buf) {
+                    StoragePoll::Ready(Ok(ReadCompletion::FilledInPlace)) => {
+                        self.mark_dirty(gpa, len);
+                    }
+                    StoragePoll::Ready(Ok(ReadCompletion::Bytes(b))) => {
+                        if b.len() != len {
+                            return Some(SC_INTERNAL_ERROR);
+                        }
+                        buf.copy_from_slice(&b);
+                        self.mark_dirty(gpa, len);
+                    }
+                    StoragePoll::Ready(Err(_)) => return Some(SC_INTERNAL_ERROR),
+                    StoragePoll::Pending(fut) => {
+                        pending_segments.push((gpa, len, fut));
+                    }
+                }
+                pos += len as u64;
+            }
+            if !pending_segments.is_empty() {
+                self.pending_io = Some(PendingNvmeIo {
+                    qid,
+                    cqid,
+                    sq_head,
+                    cid,
+                    kind: PendingNvmeKind::Read {
+                        total_bytes: bytes,
+                        pending_segments,
+                    },
+                });
+                return None;
+            }
             self.stats.reads += 1;
             self.stats.bytes_read += bytes;
+            Some(SC_SUCCESS)
         } else {
+            let mut spill_fut: Option<BoxStorageFuture<()>> = None;
+            let mut post_spill_tail: Vec<u8> = Vec::new();
+            let mut post_spill_off: u64 = 0;
+            for (gpa, len) in segs {
+                let buf = ram.slice(gpa, len).expect("validated PRP");
+                if spill_fut.is_some() {
+                    if post_spill_tail.is_empty() {
+                        post_spill_off = pos;
+                    }
+                    post_spill_tail.extend_from_slice(buf);
+                } else {
+                    match self.disk.stage_write(pos, buf) {
+                        Ok(None) => {}
+                        Ok(Some(fut)) => spill_fut = Some(fut),
+                        Err(_) => return Some(SC_INTERNAL_ERROR),
+                    }
+                }
+                pos += len as u64;
+            }
             self.stats.writes += 1;
             self.stats.bytes_written += bytes;
+            if let Some(future) = spill_fut {
+                let post_spill_write =
+                    (!post_spill_tail.is_empty()).then_some((post_spill_off, post_spill_tail));
+                self.pending_io = Some(PendingNvmeIo {
+                    qid,
+                    cqid,
+                    sq_head,
+                    cid,
+                    kind: PendingNvmeKind::Commit {
+                        is_flush_cmd: false,
+                        future,
+                        post_spill_write,
+                    },
+                });
+                return None;
+            }
+            Some(SC_SUCCESS)
         }
-        SC_SUCCESS
     }
 }
 
@@ -931,23 +1244,44 @@ fn prp_segments(cmd: &[u32; 16], len: u64, ram: &GuestRam, out: &mut Vec<(u64, u
     Ok(())
 }
 
-/// Route one PCI/MMIO `VcpuExit` to the attached emulator. Errors when no
-/// emulator is attached or the access falls outside the device.
-pub fn service_exit(
+/// Non-blocking variant of [`service_exit`]: returns `Ok(Some(PendingNvmeIo))`
+/// when a doorbell command triggered an async [`StoragePoll::Pending`] storage
+/// operation so the multi-tenant scheduler can park the VM off the worker thread.
+pub fn service_exit_async(
     nvme: Option<&mut NvmeEmulator>,
     exit: kvm_ioctls::VcpuExit<'_>,
     ram: &GuestRam,
-) -> Result<()> {
+) -> Result<Option<PendingNvmeIo>> {
     use kvm_ioctls::VcpuExit;
-    let handled = match (nvme, exit) {
-        (Some(n), VcpuExit::IoOut(port, data)) => n.pio_out(port, data),
-        (Some(n), VcpuExit::IoIn(port, data)) => n.pio_in(port, data),
-        (Some(n), VcpuExit::MmioRead(addr, data)) => n.mmio_read(addr, data),
-        (Some(n), VcpuExit::MmioWrite(addr, data)) => n.mmio_write(addr, data, ram),
-        (_, other) => bail!("unexpected VcpuExit (no NVMe device attached): {other:?}"),
+    let Some(n) = nvme else {
+        bail!("unexpected VcpuExit (no NVMe device attached): {exit:?}");
+    };
+    let handled = match exit {
+        VcpuExit::IoOut(port, data) => n.pio_out(port, data),
+        VcpuExit::IoIn(port, data) => n.pio_in(port, data),
+        VcpuExit::MmioRead(addr, data) => n.mmio_read(addr, data),
+        VcpuExit::MmioWrite(addr, data) => n.mmio_write(addr, data, ram),
+        other => bail!("unexpected VcpuExit for NVMe device: {other:?}"),
     };
     if !handled {
         bail!("unexpected PCI/MMIO access outside the NVMe device");
+    }
+    Ok(n.take_pending_io())
+}
+
+/// Route one PCI/MMIO `VcpuExit` to the attached emulator synchronously
+/// (blocking on any [`StoragePoll::Pending`] futures inline).
+pub fn service_exit(
+    mut nvme: Option<&mut NvmeEmulator>,
+    exit: kvm_ioctls::VcpuExit<'_>,
+    ram: &GuestRam,
+) -> Result<()> {
+    let mut pending = service_exit_async(nvme.as_deref_mut(), exit, ram)?;
+    while let Some(p) = pending {
+        let (meta, comp) = p.block_on();
+        let n = nvme.as_deref_mut().expect("NVMe attached");
+        n.complete_pending_io(meta, comp, ram);
+        pending = n.take_pending_io();
     }
     Ok(())
 }

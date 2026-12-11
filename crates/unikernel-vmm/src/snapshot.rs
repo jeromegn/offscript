@@ -1157,6 +1157,25 @@ impl WarmVm {
         self.nvme.as_deref()
     }
 
+    pub fn nvme_mut(&mut self) -> Option<&mut crate::nvme_emu::NvmeEmulator> {
+        self.nvme.as_deref_mut()
+    }
+
+    /// Disjoint mutable borrow of `WarmVm`'s execution components for
+    /// non-blocking async schedulers (`crate::async_storage`).
+    pub(crate) fn step_parts_mut(&mut self) -> WarmVmStepParts<'_> {
+        WarmVmStepParts {
+            vcpu: &mut self.vcpu,
+            slot2: &mut self.slot2,
+            slot3: &mut self.slot3,
+            last_ingress_len: &mut self.last_ingress_len,
+            request_seq: &mut self.request_seq,
+            dirty_log_dirty: &mut self.dirty_log_dirty,
+            host_caps: &mut self.host_caps,
+            nvme: self.nvme.as_deref_mut(),
+        }
+    }
+
     /// Attach or replace the host-side [`crate::dynamic_host::DynamicCompilerBackend`]
     /// for Ring-0 `eval`, `new Function`, dynamic ES modules `import()`, `--lazy`,
     /// and Tier-0 -> Native Cranelift JIT tier-up.
@@ -2699,4 +2718,16 @@ fn read_u32(cur: &mut &[u8]) -> Result<u32> {
 
 fn read_u64(cur: &mut &[u8]) -> Result<u64> {
     Ok(u64::from_le_bytes(read_array::<8>(cur)?))
+}
+
+/// Disjoint mutable view of [`WarmVm`] execution fields for `crate::async_storage`.
+pub(crate) struct WarmVmStepParts<'a> {
+    pub vcpu: &'a mut VcpuFd,
+    pub slot2: &'a mut HostMapping,
+    pub slot3: &'a mut HostMapping,
+    pub last_ingress_len: &'a mut usize,
+    pub request_seq: &'a mut u32,
+    pub dirty_log_dirty: &'a mut bool,
+    pub host_caps: &'a mut crate::host_capabilities::HostCapabilityState,
+    pub nvme: Option<&'a mut crate::nvme_emu::NvmeEmulator>,
 }
