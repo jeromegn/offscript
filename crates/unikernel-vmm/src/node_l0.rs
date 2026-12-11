@@ -238,8 +238,41 @@ impl NodeL0Template {
     }
 
     /// Hot-swap `vm` to `tenant` (a delta reset when it already hosts it).
+    /// An attached NVMe disk follows ([`Self::rebind_nvme`]); its time is
+    /// not part of [`HotSwapStats::swap_micros`].
     pub fn hot_swap(&self, vm: &mut WarmVm, tenant: &NodeTenant, rng_seed: [u64; 4]) -> Result<HotSwapStats> {
-        VmShellPool::hot_swap_layered(vm, &self.l0, &tenant.app, rng_seed)
+        let stats = VmShellPool::hot_swap_layered(vm, &self.l0, &tenant.app, rng_seed)?;
+        Self::rebind_nvme(vm, tenant)?;
+        Ok(stats)
+    }
+
+    /// Rewind `vm` to `tenant`'s `L1` for its next turn: RAM and vCPU
+    /// ([`WarmVm::reset_to_template`]), and an attached NVMe controller back
+    /// to its `L1` state (the disk keeps its data unless it can rewind).
+    pub fn reset(vm: &mut WarmVm, tenant: &NodeTenant, rng_seed: [u64; 4]) -> Result<usize> {
+        let pages = vm.reset_to_template(&tenant.app.l1_template, rng_seed)?;
+        if vm.nvme_template().is_none() {
+            Self::rebind_nvme(vm, tenant)?;
+        }
+        Ok(pages)
+    }
+
+    /// Put `vm`'s attached disk under the NVMe controller state `tenant`'s
+    /// `L1` was captured with. The guest driver in that `L1` (probed during
+    /// `$init`, when WASI preopens are listed) owns queues at that state's
+    /// head/tail positions; a disk shared by tenants moves without copying
+    /// its contents (the emulator's [`crate::nvme_emu::NvmeEmuStats`] restart).
+    /// `Ok(false)`: no disk attached, or an `L1` captured without NVMe (its
+    /// guest found none and will not look again).
+    pub fn rebind_nvme(vm: &mut WarmVm, tenant: &NodeTenant) -> Result<bool> {
+        if vm.nvme().is_none() || tenant.app.l1_layer.nvme_snapshot().is_none() {
+            return Ok(false);
+        }
+        let emu = vm.detach_nvme()?.expect("attached");
+        let batch = emu.max_read_batch();
+        vm.attach_restored_nvme(emu.into_disk(), &[&tenant.app.l1_layer])?;
+        vm.nvme_mut().expect("attached").set_max_read_batch(batch);
+        Ok(true)
     }
 
     /// `OFFSBM01` pack of the same Slot 0 inputs plus `unit_cwasm` (borrowed,

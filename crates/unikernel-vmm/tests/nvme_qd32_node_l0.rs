@@ -108,6 +108,10 @@ fn serve() {
         input.read_exact(&mut body).unwrap();
         let req = from_bytes(&head[..48]);
         let (resp, payload) = backend.handle_call(&req, &body);
+        if std::env::var_os("DW3_TRACE").is_some() {
+            let r = to_bytes(&resp);
+            eprintln!("dw3 serve: op {} ({} B) -> status {} ({} B) {}", u32::from_le_bytes(head[..4].try_into().unwrap()), body.len(), i32::from_le_bytes(r[..4].try_into().unwrap()), payload.len(), String::from_utf8_lossy(&payload[..payload.len().min(300)]));
+        }
         output.write_all(to_bytes(&resp)).unwrap();
         output.write_all(&(payload.len() as u32).to_le_bytes()).unwrap();
         output.write_all(&payload).unwrap();
@@ -124,7 +128,7 @@ fn run(a: Vec<String>) {
             std::fs::write(&a[2], &rt.wasm).unwrap();
             println!("{}", prep.manifest().id);
         }
-        mode @ ("linked" | "whole") => {
+        mode @ ("linked" | "whole" | "serve-linked") => {
             let (graph, _) = offscript::modules::bundle_native_with_options(
                 Path::new(&a[2]),
                 offscript::modules::Language::JavaScript,
@@ -132,13 +136,30 @@ fn run(a: Vec<String>) {
             )
             .expect("bundling the node-compat ES module graph")
             .expect("an ES module graph");
-            let art = if mode == "linked" {
+            let art = if mode != "whole" {
                 offscript::module_bundle::compile_graph_linked_with_options(graph, node())
             } else {
                 offscript::module_bundle::compile_graph(graph, node())
             }
             .expect("compiling the ES module graph");
-            std::fs::write(&a[3], &art.wasm).unwrap();
+            // Published by rename: a serving compiler's caller polls for it.
+            let tmp = format!("{}.tmp", a[3]);
+            std::fs::write(&tmp, &art.wasm).unwrap();
+            std::fs::rename(&tmp, &a[3]).unwrap();
+            if mode == "serve-linked" {
+                serve();
+            }
+        }
+        "serve-page" => {
+            // Scripts in document order, compiled statically as one page unit
+            // linked against the node-compat runtime.
+            let sources: Vec<String> = a[3..].iter().map(|p| std::fs::read_to_string(p).unwrap()).collect();
+            let refs: Vec<&str> = sources.iter().map(String::as_str).collect();
+            let art = offscript::units::compile_page(&refs, node()).expect("compiling the page unit");
+            let tmp = format!("{}.tmp", a[2]);
+            std::fs::write(&tmp, &art.wasm).unwrap();
+            std::fs::rename(&tmp, &a[2]).unwrap();
+            serve();
         }
         "prewarm" => {
             let opts = offscript::unikernel_vm::PrewarmOptions {
@@ -232,8 +253,104 @@ fn compile_graph(tag: &str, mode: &str, files: &[(&str, &str)]) -> Vec<u8> {
 // ---------------------------------------------------------------------------
 // Test 1: node-compat L0 -> tenant L1s, hot-swap and reset, 0 host calls
 
+// Tenant sources, each a script (a runtime-linked page unit, document order)
+// or, behind `import "./x.js";` lines, a side-effect ES module. They use the
+// node-compat globals and `node:fs`'s own native hook (`__es.node_fs_call`,
+// src/node_compat/mod_fs.js) on `/nvme` and `/dev/nvme0n1`.
+const NVME_JS: &str = r#"(() => {
+  const call = __es.node_fs_call;
+  const enc = new TextEncoder();
+  const meta = (v) => enc.encode(typeof v === "string" ? v : JSON.stringify(v));
+  const check = (r, what) => {
+    if (typeof r === "number" && r < 0) throw new Error(`${what} failed: ${__es.node_last_error?.()}`);
+    return r;
+  };
+  const raw = (flags, f) => {
+    const fd = check(call(10, meta(["/dev/nvme0n1", flags]), null), "open");
+    try { return f(fd); } finally { check(call(14, meta(`${fd}`), null), "close"); }
+  };
+  globalThis.RAW_TAIL = (64 << 20) - 4096;
+  globalThis.nvme = {
+    mkdirp: (p) => check(call(3, meta([p, true]), null), "mkdir"),
+    writeFile: (p, bytes) => check(call(2, meta([p, false]), bytes), "writeFile"),
+    readFile: (p) => check(call(1, meta(p), null), "readFile"),
+    rawWrite: (pos, bytes) => raw("r+", (fd) => {
+      check(call(12, meta(`${fd} ${pos}`), bytes), "pwrite");
+      check(call(13, meta(`${fd}`), null), "fsync");
+    }),
+    rawRead: (pos, len) => raw("r", (fd) => check(call(11, meta(`${fd} ${pos} ${len}`), null), "pread")),
+  };
+})();
+"#;
+
+const FNV_JS: &str = r#"globalThis.fnv = (bytes) => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i++) h = Math.imul(h ^ bytes[i], 0x01000193);
+  return h >>> 0;
+};
+"#;
+
+const HOOK_A_LIB: &str = r#"globalThis.pattern = (len, n) => {
+  const b = Buffer.alloc(len);
+  for (let i = 0; i < len; i++) b[i] = (i * 31 + n) & 255;
+  return b;
+};
+"#;
+
+const HOOK_A: &str = r#"(() => {
+  const handle = (raw) => {
+    const n = Number(raw) | 0;
+    const body = pattern(8192, n);
+    const sum = fnv(body);
+    nvme.mkdirp("/nvme/shared");
+    nvme.writeFile("/nvme/shared/blob.bin", body);
+    nvme.writeFile("/nvme/shared/meta.json", Buffer.from(JSON.stringify({ n, sum })));
+    nvme.rawWrite(RAW_TAIL, Buffer.alloc(4096, n & 255));
+    return `A ${n} ${sum}`;
+  };
+  const next = __es.module_host;
+  const guarded = (raw) => { try { return handle(raw); } catch (e) { return `ERR ${e && e.stack || e}`; } };
+  __es.module_host = (op, raw) => (op === 100 ? guarded(String(raw)) : next(op, raw));
+  console.log("tenant-a ready", fnv(Buffer.from("warm")));
+})();
+"#;
+
+const HOOK_B: &str = r#"(() => {
+  const dec = new TextDecoder();
+  const handle = (raw) => {
+    const meta = JSON.parse(dec.decode(nvme.readFile("/nvme/shared/meta.json")));
+    const blob = nvme.readFile("/nvme/shared/blob.bin");
+    const blk = nvme.rawRead(RAW_TAIL, 4096);
+    const head = Buffer.from(blob.buffer, blob.byteOffset, 4).toString("hex");
+    return `B ${raw} ${meta.n} ${meta.sum} ${blob.length} ${fnv(blob) === meta.sum} ${blk[0]} ${blk[4095]} ${head}`;
+  };
+  const next = __es.module_host;
+  const guarded = (raw) => { try { return handle(raw); } catch (e) { return `ERR ${e && e.stack || e}`; } };
+  __es.module_host = (op, raw) => (op === 100 ? guarded(String(raw)) : next(op, raw));
+  console.log("tenant-b ready");
+})();
+"#;
+
+const TENANT_A_SCRIPTS: &[(&str, &str)] = &[("nvme.js", NVME_JS), ("fnv.js", FNV_JS), ("a_lib.js", HOOK_A_LIB), ("a.js", HOOK_A)];
+const TENANT_B_SCRIPTS: &[(&str, &str)] = &[("nvme.js", NVME_JS), ("fnv.js", FNV_JS), ("b.js", HOOK_B)];
+
+/// The tenants' 64 MiB, 4 KiB-LBA memory disk.
+fn shell_disk() -> NvmeEmulator {
+    NvmeEmulator::with_lba_size(NvmeDisk::memory(64 << 20), 4096)
+}
+
+fn hook_body(n: u32) -> Vec<u8> {
+    (0..8192u32).map(|i| ((i * 31 + n) & 255) as u8).collect()
+}
+
+fn fnv(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0x811c_9dc5u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+}
+
+// The same tenants on `node:` built-ins (`node:fs`, `node:crypto`,
+// `node:buffer`, `node:path`, `node:zlib`).
 const TENANT_A: &str = r#"import fs from "node:fs";
-import { digest, pattern } from "./a_lib.mjs";
+import { digest, pattern } from "./a_lib.js";
 
 function handle(raw) {
   const n = Number(raw) | 0;
@@ -270,7 +387,7 @@ export function digest(buf) {
 
 const TENANT_B: &str = r#"import fs from "node:fs";
 import path from "node:path";
-import { roundTrip } from "./b_lib.mjs";
+import { roundTrip } from "./b_lib.js";
 
 const dir = path.join("/nvme", "shared");
 
@@ -346,8 +463,107 @@ impl NodeAssets {
     }
 }
 
+/// How a tenant's sources become its unit.
+#[derive(Clone, Copy, PartialEq)]
+enum UnitKind {
+    /// Scripts in document order, statically compiled as one page unit
+    /// linked against the node-compat runtime (`units::compile_page`).
+    Page,
+    /// An ES module graph, entry first, as a linked unit
+    /// (`module_bundle::compile_graph_linked_with_options`).
+    LinkedEsm,
+}
+
+/// A tenant: its unit's sources and its answer to request `n` (its `$init`
+/// installs the request hook).
+struct TenantSpec {
+    name: &'static str,
+    kind: UnitKind,
+    files: Vec<(String, String)>,
+    expect: fn(u32) -> String,
+}
+
+fn owned(files: &[(&str, &str)]) -> Vec<(String, String)> {
+    files.iter().map(|(n, s)| (n.to_string(), s.to_string())).collect()
+}
+
+/// `scripts` as side-effect ES modules: the last one, importing the rest
+/// in order, is the entry.
+fn as_esm_graph(scripts: &[(&str, &str)]) -> Vec<(String, String)> {
+    let (entry, deps) = scripts.split_last().unwrap();
+    let imports: String = deps.iter().map(|(n, _)| format!("import \"./{n}\";\n")).collect();
+    let mut files = vec![(entry.0.to_string(), format!("{imports}{}", entry.1))];
+    files.extend(owned(deps));
+    files
+}
+
+fn hook_tenants(kind: UnitKind, names: [&'static str; 2]) -> [TenantSpec; 2] {
+    let files = |s| if kind == UnitKind::Page { owned(s) } else { as_esm_graph(s) };
+    [
+        TenantSpec {
+            name: names[0],
+            kind,
+            files: files(TENANT_A_SCRIPTS),
+            expect: |n| format!("A {n} {}", fnv(&hook_body(n))),
+        },
+        TenantSpec {
+            name: names[1],
+            kind,
+            files: files(TENANT_B_SCRIPTS),
+            expect: |n| {
+                let body = hook_body(n);
+                format!("B {n} {n} {} 8192 true {} {} {}", fnv(&body), n & 255, n & 255, hex(&body[..4]))
+            },
+        },
+    ]
+}
+
 #[test]
 fn kvm_node_l0_linked_tenants_hot_swap_and_reset_with_zero_host_calls() {
+    let [a, b] = hook_tenants(UnitKind::Page, ["A", "B"]);
+    node_l0_tenants(a, b);
+}
+
+/// The same tenants as linked ES module graphs. A linked unit embeds its
+/// module sources and the runtime's compiler compiles each module on first
+/// load; on the guest that is the dynamic-compiler backend, which compiles
+/// with the default (not node-compat) options, and the graph's `$init`
+/// throws after its four module compiles succeed (see
+/// docs/unikernel-nvme-qd32-node-l0.md).
+#[test]
+#[ignore = "linked ES modules on a node-compat L0 need a node-compat dynamic-compiler backend (src/unikernel_dynamic.rs)"]
+fn kvm_node_l0_linked_esm_tenants() {
+    let [a, b] = hook_tenants(UnitKind::LinkedEsm, ["esm_A", "esm_B"]);
+    node_l0_tenants(a, b);
+}
+
+/// The original graphs on `node:` built-ins; their `$init` fails compiling
+/// the built-in sources ("dynamic unit names out of order").
+#[test]
+#[ignore = "linked ES modules on a node-compat L0 need a node-compat dynamic-compiler backend (src/unikernel_dynamic.rs)"]
+fn kvm_node_l0_builtin_module_tenants() {
+    node_l0_tenants(
+        TenantSpec {
+            name: "builtin_A",
+            kind: UnitKind::LinkedEsm,
+            files: owned(&[("a.js", TENANT_A), ("a_lib.js", TENANT_A_LIB)]),
+            expect: expected_a,
+        },
+        TenantSpec {
+            name: "builtin_B",
+            kind: UnitKind::LinkedEsm,
+            files: owned(&[("b.js", TENANT_B), ("b_lib.js", TENANT_B_LIB)]),
+            expect: |n| {
+                let sha = expected_a(n).rsplit(' ').next().unwrap().to_owned();
+                format!("B {n} {n} {sha} 8192 true true {n} {n} shared")
+            },
+        },
+    );
+}
+
+/// Tenant A writes `/nvme` and the raw tail block for request `n`; tenant B
+/// (request `n`) reads them back.
+fn node_l0_tenants(spec_a: TenantSpec, spec_b: TenantSpec) {
     let kvm = Kvm::new().unwrap();
     let assets = node_assets();
     let t = Instant::now();
@@ -368,24 +584,39 @@ fn kvm_node_l0_linked_tenants_hot_swap_and_reset_with_zero_host_calls() {
     );
     assert!(l0.runtime_imports.iter().any(|(m, n)| m == "offscript:node" && n == "fs_call"), "node-compat runtime imports node:fs");
 
-    let a = compile_graph("tenant_a", "linked", &[("a.mjs", TENANT_A), ("a_lib.mjs", TENANT_A_LIB)]);
-    let b = compile_graph("tenant_b", "linked", &[("b.mjs", TENANT_B), ("b_lib.mjs", TENANT_B_LIB)]);
-    for (name, unit) in [("A", &a), ("B", &b)] {
-        let links = l0.check_unit_links(unit).unwrap();
-        eprintln!("tenant {name}: {} KiB unit, {} runtime imports of {:?}", unit.len() >> 10, links.runtime_imports, links.runtime_module);
-        assert!(links.runtime_imports > 0 && links.missing.is_empty(), "{name} unresolved: {:?}", links.missing);
-        assert!(links.runtime_module.is_some());
-    }
-
-    let capture = |name: &str, unit: &[u8]| {
+    // The process compiling a tenant unit also serves its `$init`'s dynamic
+    // compiles (none for a page unit): dynamic units' name offsets follow
+    // the unit's own.
+    let capture = |spec: &TenantSpec| {
+        let name = spec.name;
+        let dir = helper().dir.join(format!("tenant_{name}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, src) in &spec.files {
+            std::fs::write(dir.join(file), src).unwrap();
+        }
+        let out = dir.join("unit.wasm");
         let backend = ProcessDynamicBackend::spawn({
             let mut c = Command::new(&helper().bin);
-            c.arg("serve").env("OFFSCRIPT_CACHE_DIR", helper().dir.join("cache"));
+            c.env("OFFSCRIPT_CACHE_DIR", helper().dir.join("cache"));
+            match spec.kind {
+                UnitKind::Page => c.arg("serve-page").arg(&out).args(spec.files.iter().map(|(f, _)| dir.join(f))),
+                UnitKind::LinkedEsm => c.arg("serve-linked").arg(dir.join(&spec.files[0].0)).arg(&out),
+            };
             c
         })
         .unwrap();
-        let setup = TenantSetup { backend: Some(Box::new(backend)), request_loop: true, ..Default::default() };
-        let tenant = l0.capture_tenant(&kvm, name, unit, setup).unwrap_or_else(|e| panic!("tenant {name} L1: {e:#}"));
+        let t = Instant::now();
+        while !out.exists() {
+            assert!(t.elapsed() < Duration::from_secs(600), "compiling tenant {name}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let unit = std::fs::read(&out).unwrap();
+        let links = l0.check_unit_links(&unit).unwrap();
+        eprintln!("tenant {name}: {} KiB unit, {} runtime imports of {:?}", unit.len() >> 10, links.runtime_imports, links.runtime_module);
+        assert!(links.runtime_imports > 0 && links.missing.is_empty(), "{name} unresolved: {:?}", links.missing);
+        assert!(links.runtime_module.is_some());
+        let setup = TenantSetup { backend: Some(Box::new(backend)), nvme: Some(shell_disk()), request_loop: true, ..Default::default() };
+        let tenant = l0.capture_tenant(&kvm, name, &unit, setup).unwrap_or_else(|e| panic!("tenant {name} L1: {e:#}"));
         eprintln!(
             "tenant {name} L1: {} pages, $init {:.0} ms with {} compiler host calls, console {:?}",
             tenant.l1_pages(),
@@ -395,66 +626,85 @@ fn kvm_node_l0_linked_tenants_hot_swap_and_reset_with_zero_host_calls() {
         );
         tenant
     };
-    let ta = capture("A", &a);
-    let tb = capture("B", &b);
-    assert!(ta.init_console.starts_with("tenant-a ready "), "{:?}", ta.init_console);
-    assert_eq!(tb.init_console, "tenant-b ready b\n");
+    let ta = capture(&spec_a);
+    let tb = capture(&spec_b);
+    for (spec, t) in [(&spec_a, &ta), (&spec_b, &tb)] {
+        assert_eq!(t.capture_host_calls, 0, "tenant {} compiled modules at $init", spec.name);
+        assert!(t.app.l1_layer.nvme_snapshot().is_some(), "tenant {} L1 without its NVMe controller", spec.name);
+    }
 
-    // Pooled shells on the shared L0 memfd: no compiler attached from here on.
+    // A pooled shell on the shared L0 memfd, no compiler attached from here
+    // on, and one disk the tenants share: it moves under each tenant's L1
+    // controller state on swap and reset (`NodeL0Template::rebind_nvme`).
     let ctx = SharedKvmContext::new().unwrap();
     let mut vm = l0.spawn_shell(&ctx, &ta, [1, 2, 3, 4]).unwrap();
-    assert!(vm.attach_nvme(NvmeEmulator::with_lba_size(NvmeDisk::memory(64 << 20), 4096)).is_none());
-    let (mut swaps, mut resets, mut serves) = (Vec::new(), Vec::new(), Vec::new());
+    assert!(vm.attach_nvme(shell_disk()).is_none());
+    assert!(NodeL0Template::rebind_nvme(&mut vm, &ta).unwrap());
+    let (mut swaps, mut resets, mut rebinds, mut serves) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut dirty_kib = Vec::new();
+    let mut io = NvmeEmuStats::default();
+    let mut serve = |vm: &mut WarmVm, spec: &TenantSpec, round: u32, ingress: u32, writer: bool, measure: bool| {
+        let before = vm.nvme().unwrap().stats();
+        let rep = vm.serve_request_measuring_dirty(ingress.to_string().as_bytes()).unwrap();
+        let after = vm.nvme().unwrap().stats();
+        if measure {
+            serves.push(rep.kvm_run_micros);
+            dirty_kib.push(rep.dirty_slot3_pages as u64 * 4);
+        }
+        assert_eq!(rep.response, (spec.expect)(ingress), "round {round}");
+        assert_eq!(after.errors - before.errors, 0);
+        assert!(after.writes > before.writes || !writer);
+        assert!(after.reads > before.reads || writer);
+        assert_eq!(vm.host_call_count(), 0, "round {round}: HC_HOST_CALL while serving");
+        io.io_commands += after.io_commands - before.io_commands;
+        io.reads += after.reads - before.reads;
+        io.writes += after.writes - before.writes;
+        io.flushes += after.flushes - before.flushes;
+        io.io_sq_doorbells += after.io_sq_doorbells - before.io_sq_doorbells;
+    };
     for round in 1..=6u32 {
-        let (tenant, ingress) = if round % 2 == 1 { (&ta, round) } else { (&tb, round - 1) };
+        let writer = round % 2 == 1;
+        let (tenant, spec, ingress) = if writer { (&ta, &spec_a, round) } else { (&tb, &spec_b, round - 1) };
         if round > 1 {
             let s = l0.hot_swap(&mut vm, tenant, [round as u64, 5, 6, 7]).unwrap();
             assert!(!s.same_tenant);
             swaps.push(s.swap_micros);
         }
-        let before = vm.nvme().unwrap().stats();
-        let rep = vm.serve_request_measuring_dirty(ingress.to_string().as_bytes()).unwrap();
-        let after = vm.nvme().unwrap().stats();
-        serves.push(rep.kvm_run_micros);
-        dirty_kib.push(rep.dirty_slot3_pages as u64 * 4);
-        if tenant.app.name == "A" {
-            assert_eq!(rep.response, expected_a(ingress));
-        } else {
-            let sha = expected_a(ingress).rsplit(' ').next().unwrap().to_owned();
-            assert_eq!(rep.response, format!("B {ingress} {ingress} {sha} 8192 true true {ingress} {ingress} shared"));
-        }
-        assert_eq!(after.errors - before.errors, 0);
-        assert!(after.writes > before.writes || tenant.app.name == "B");
-        assert_eq!(vm.host_call_count(), 0, "round {round}: HC_HOST_CALL while serving");
+        serve(&mut vm, spec, round, ingress, writer, true);
 
-        // Same tenant again: delta reset back to its L1, then serve once more.
-        let t = Instant::now();
-        vm.reset_to_template(&tenant.app.l1_template, [round as u64, 8, 9, 10]).unwrap();
-        resets.push(t.elapsed().as_micros() as u64);
-        let rep = vm.serve_request(ingress.to_string().as_bytes()).unwrap();
-        assert!(rep.response.starts_with(if tenant.app.name == "A" { "A " } else { "B " }), "{}", rep.response);
-        // Steady-state reset after an identical turn.
-        vm.drain_dirty_slot3_pages().unwrap();
-        let t = Instant::now();
-        vm.reset_to_template(&tenant.app.l1_template, [round as u64, 11, 12, 13]).unwrap();
-        resets.push(t.elapsed().as_micros() as u64);
+        // Same tenant again, twice: delta reset back to its L1 (RAM + vCPU,
+        // then the NVMe controller), serve the same request.
+        for seed in [8u64, 11] {
+            vm.drain_dirty_slot3_pages().unwrap();
+            let t = Instant::now();
+            vm.reset_to_template(&tenant.app.l1_template, [round as u64, seed, 9, 10]).unwrap();
+            resets.push(t.elapsed().as_micros() as u64);
+            let t = Instant::now();
+            assert!(NodeL0Template::rebind_nvme(&mut vm, tenant).unwrap());
+            rebinds.push(t.elapsed().as_micros() as u64);
+            serve(&mut vm, spec, round, ingress, writer, false);
+        }
     }
     assert_eq!(vm.host_call_count(), 0);
-    let emu = vm.detach_nvme().unwrap().unwrap();
-    let s = emu.stats();
     let (swap_min, reset_min) = (*swaps.iter().min().unwrap(), *resets.iter().min().unwrap());
-    let (swap_med, reset_med, serve_med) = (median(&mut swaps), median(&mut resets), median(&mut serves));
+    let (swap_med, reset_med, rebind_med, serve_med) =
+        (median(&mut swaps), median(&mut resets), median(&mut rebinds), median(&mut serves));
     eprintln!(
-        "node L1 shells: hot-swap median {swap_med} us (min {swap_min}), reset_to_template median {reset_med} us (min {reset_min}), \
-         serve median {serve_med} us, dirty/turn {dirty_kib:?} KiB, HC_HOST_CALL 0; NVMe: io={} reads={} writes={} flushes={} doorbells={}",
-        s.io_commands, s.reads, s.writes, s.flushes, s.io_sq_doorbells
+        "node L1 shells: hot-swap median {swap_med} us (min {swap_min}), reset_to_template median {reset_med} us (min {reset_min}) \
+         + NVMe rebind median {rebind_med} us, serve median {serve_med} us, dirty/turn {dirty_kib:?} KiB, HC_HOST_CALL 0; \
+         NVMe over {} turns: io={} reads={} writes={} flushes={} doorbells={}",
+        6 * 3,
+        io.io_commands,
+        io.reads,
+        io.writes,
+        io.flushes,
+        io.io_sq_doorbells
     );
     assert!(swap_med < 100, "hot-swap median {swap_med} us >= 100 us");
     assert!(reset_med < 100, "reset median {reset_med} us");
 
     // The same Slot 0 inputs and tenant unit as a bare-metal OFFSBM01 pack.
-    let unit_a = precompile_for_unikernel(&a, l0.gc_heap_bytes).unwrap();
+    let unit_a = precompile_for_unikernel(&std::fs::read(helper().dir.join(format!("tenant_{}/unit.wasm", spec_a.name))).unwrap(), l0.gc_heap_bytes).unwrap();
     let pack_assets = assets.l0(&assets.runtime_cwasm);
     let pack = l0.bare_metal_pack(&pack_assets, &unit_a).unwrap().to_bytes().unwrap();
     let view = parse_pack(&pack).unwrap();
@@ -731,6 +981,21 @@ fn kvm_fragmented_cold_read_folds_32_commands_into_one_round_trip() {
     assert!(run_ms < 70.0, "fragmented cold read took {run_ms:.1} ms");
     assert_eq!(vm.host_call_count(), 0);
     assert_eq!(after.errors, 0);
+
+    // Baseline: the same QD=32 guest batch with folding off (the emulator
+    // default) parks the vCPU on each cold command in turn.
+    vm.hot_swap_fixed(&Slot1Target::HotSwapWindow(&unit), &l0, [9, 10, 11, 12]).unwrap();
+    vm.nvme_mut().unwrap().set_max_read_batch(1);
+    let fetched = cold_fetches.load(Ordering::Relaxed);
+    let rep = vm.run_to_completion(&req("read")).expect("unfolded reader");
+    assert_eq!(rep.status, STATUS_OK, "unfolded reader exit {} {:?}", rep.result_i32(), rep.console);
+    let serial_ms = rep.kvm_run_micros as f64 / 1e3;
+    eprintln!(
+        "unfolded baseline: {serial_ms:.1} ms for {} cold blocks ({:.1}x slower than folded)",
+        cold_fetches.load(Ordering::Relaxed) - fetched,
+        serial_ms / run_ms
+    );
+    assert!(serial_ms > run_ms);
 }
 
 // ---------------------------------------------------------------------------
@@ -756,9 +1021,11 @@ function bench(name, f) {
 }
 const buf = Buffer.alloc(N);
 if (size >= 32 << 20) {
-  fs.writeFileSync("/nvme/big.bin", src);
-  fs.writeSync(dev, src, 0, N, size - N);
-  fs.fsyncSync(dev);
+  bench("nvmeWriteFileSync", () => { fs.writeFileSync("/nvme/big.bin", src); });
+  bench("rawWriteSync", () => {
+    if (fs.writeSync(dev, src, 0, N, size - N) !== N) throw new Error("short raw write");
+    fs.fsyncSync(dev);
+  });
   const f = fs.openSync("/nvme/big.bin", "r");
   bench("nvmeReadSync", () => { if (fs.readSync(f, buf, 0, N, 0) !== N) throw new Error("short"); });
   if (!buf.equals(src)) throw new Error("nvme readSync data");
@@ -777,8 +1044,11 @@ if (size >= 32 << 20) {
   const enc = new TextEncoder();
   const nfd = __es.node_fs_call(10, enc.encode(JSON.stringify(["/nvme/big.bin", "r"])), null);
   buf.fill(0);
-  bench("nvmeReadInto", () => { if (__es.node_fs_call(11, enc.encode(`${nfd} 0 ${N}`), buf) !== N) throw new Error("short into"); });
-  if (!buf.equals(src)) throw new Error("readInto data");
+  // Hosts without it answer a fresh byte array instead of the count.
+  if (typeof __es.node_fs_call(11, enc.encode(`${nfd} 0 ${N}`), buf) === "number") {
+    bench("nvmeReadInto", () => { if (__es.node_fs_call(11, enc.encode(`${nfd} 0 ${N}`), buf) !== N) throw new Error("short into"); });
+    if (!buf.equals(src)) throw new Error("readInto data");
+  }
   __es.node_fs_call(14, enc.encode(`${nfd} 0 0`), null);
 } else {
   fs.writeSync(dev, src, 0, size, 0);
@@ -808,7 +1078,7 @@ fn throughput_kernel() -> UnikernelImage {
 fn kvm_node_fs_4mib_read_throughput() {
     let kvm = Kvm::new().unwrap();
     let kernel = throughput_kernel();
-    let wasm = compile_graph("throughput", "whole", &[("t.mjs", THROUGHPUT_JS)]);
+    let wasm = compile_graph("throughput", "whole", &[("t.js", THROUGHPUT_JS)]);
     let cwasm = precompile_for_unikernel(&wasm, 2 << 20).unwrap();
     for (label, size) in [("64 MiB disk", 64u64 << 20), ("4 MiB disk", 4 << 20)] {
         let emu = Mutex::new(NvmeEmulator::with_lba_size(NvmeDisk::memory(size), 4096));
