@@ -3455,22 +3455,58 @@ pub fn link_wasi(
     // -----------------------------------------------------------------------
     // WASI 0.2 Core Imports (`@0.2.1`)
     // -----------------------------------------------------------------------
+    // Clock pollables live in a bounded table in `TimerState` (0 `VMEXIT`s to
+    // subscribe / test). `poll` and `[method]pollable.block` park once per
+    // earliest deadline via `timers::wait_ns` (host sleep or `HC_YIELD_ASYNC`;
+    // `PAUSE` only on bare metal, for sub-50 µs residuals, or on old hosts).
     if wanted("wasi:io/poll@0.2.1", "poll") {
         linker.func_wrap(
             "wasi:io/poll@0.2.1",
             "poll",
             |mut caller: Caller<'_, UnikernelHostState>,
-             _ptr: i32,
+             in_ptr: i32,
              len: i32,
              out: i32|
              -> Result<()> {
-                if len == 0 {
-                    return Ok(());
+                crate::timers::wasi_poll(&mut caller, in_ptr, len, out)
+            },
+        )?;
+    }
+    if wanted("wasi:io/poll@0.2.1", "[method]pollable.ready") {
+        linker.func_wrap(
+            "wasi:io/poll@0.2.1",
+            "[method]pollable.ready",
+            |mut caller: Caller<'_, UnikernelHostState>, handle: i32| -> i32 {
+                let state = caller.data_mut();
+                match state.timers.pollable_deadline(handle as u32) {
+                    Some(d) => i32::from(crate::timers::pollable_now(state) >= d),
+                    None => 1,
                 }
-                if let Some(mem) = get_memory(&mut caller) {
-                    let _ = write_u32(&mut caller, mem, out, 0);
+            },
+        )?;
+    }
+    if wanted("wasi:io/poll@0.2.1", "[method]pollable.block") {
+        linker.func_wrap(
+            "wasi:io/poll@0.2.1",
+            "[method]pollable.block",
+            |mut caller: Caller<'_, UnikernelHostState>, handle: i32| {
+                let state = caller.data_mut();
+                while let Some(d) = state.timers.pollable_deadline(handle as u32) {
+                    let now = crate::timers::pollable_now(state);
+                    if now >= d {
+                        break;
+                    }
+                    crate::timers::wait_ns(state, d - now);
                 }
-                Ok(())
+            },
+        )?;
+    }
+    if wanted("wasi:io/poll@0.2.1", "[resource-drop]pollable") {
+        linker.func_wrap(
+            "wasi:io/poll@0.2.1",
+            "[resource-drop]pollable",
+            |mut caller: Caller<'_, UnikernelHostState>, handle: i32| {
+                caller.data_mut().timers.drop_pollable(handle as u32);
             },
         )?;
     }
@@ -3486,17 +3522,10 @@ pub fn link_wasi(
         linker.func_wrap(
             "wasi:clocks/monotonic-clock@0.2.1",
             "subscribe-duration",
-            |mut caller: Caller<'_, UnikernelHostState>, duration: i64| -> i32 {
-                if duration > 0 {
-                    let target = caller
-                        .data_mut()
-                        .monotonic_ns()
-                        .saturating_add((duration as u64).min(50_000_000));
-                    while caller.data_mut().monotonic_ns() < target {
-                        core::hint::spin_loop();
-                    }
-                }
-                1
+            |mut caller: Caller<'_, UnikernelHostState>, duration: i64| -> Result<i32> {
+                let state = caller.data_mut();
+                let deadline = crate::timers::pollable_now(state).saturating_add(duration.max(0) as u64);
+                crate::timers::subscribe_pollable(state, deadline)
             },
         )?;
     }
@@ -3504,14 +3533,14 @@ pub fn link_wasi(
         linker.func_wrap(
             "wasi:clocks/monotonic-clock@0.2.1",
             "subscribe-instant",
-            |mut caller: Caller<'_, UnikernelHostState>, instant: i64| -> i32 {
-                let target = instant.max(0) as u64;
-                let cap = caller.data_mut().monotonic_ns().saturating_add(50_000_000);
-                let stop = target.min(cap);
-                while caller.data_mut().monotonic_ns() < stop {
-                    core::hint::spin_loop();
-                }
-                1
+            |mut caller: Caller<'_, UnikernelHostState>, instant: i64| -> Result<i32> {
+                let state = caller.data_mut();
+                // Monotonic instant -> wall-anchored deadline (continuous
+                // across `L2` restores, unlike the monotonic origin).
+                let mono = state.monotonic_ns();
+                let now = crate::timers::pollable_now(state);
+                let deadline = now.saturating_add((instant.max(0) as u64).saturating_sub(mono));
+                crate::timers::subscribe_pollable(state, deadline)
             },
         )?;
     }
