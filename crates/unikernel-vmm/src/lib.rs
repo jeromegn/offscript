@@ -9,6 +9,7 @@
 pub mod dynamic_host;
 pub mod host_capabilities;
 pub mod hugepages;
+pub mod nvme_emu;
 pub mod pool;
 pub mod snapshot;
 pub mod wasi_host;
@@ -551,6 +552,8 @@ pub struct RunRequest<'a> {
     pub collect_stage2_stats: bool,
     /// Extra one-shot `ControlPage::flags` (e.g. [`FLAG_LEGACY_GC_LAYOUT`]).
     pub extra_flags: u32,
+    /// Emulated PCIe NVMe controller (`/nvme`, `/dev/nvme0n1`; sets `FLAG_RING0_NVME`).
+    pub nvme: Option<&'a std::sync::Mutex<nvme_emu::NvmeEmulator>>,
 }
 
 impl<'a> Default for RunRequest<'a> {
@@ -566,6 +569,7 @@ impl<'a> Default for RunRequest<'a> {
             hugepage_mode: HugepageMode::default(),
             collect_stage2_stats: false,
             extra_flags: 0,
+            nvme: None,
         }
     }
 }
@@ -879,7 +883,7 @@ pub(crate) fn run_cwasm_once_inner(
         ctrl.export_name_len = name_bytes.len() as u32;
         ctrl.export_name[..name_bytes.len()].copy_from_slice(name_bytes);
         ctrl.repeat_calls = req.repeat_calls;
-        ctrl.flags |= req.extra_flags;
+        ctrl.flags |= req.extra_flags | if req.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
         kernel.populate_slot0_control(ctrl);
         if !req.wasi.is_some_and(wasi_host::WasiConfig::has_host_data) {
             ctrl.host_cap_flags &= !HOST_CAP_WASI_FS;
@@ -933,10 +937,18 @@ pub(crate) fn run_cwasm_once_inner(
         host_caps.wasi.set_config(cfg.clone());
     }
     let mut exits = 0u32;
+    let mut nvme = req.nvme.map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
     let t_run = Instant::now();
     loop {
         exits += 1;
         match vcpu.run().context("vcpu.run()")? {
+            exit @ (VcpuExit::IoIn(..)
+            | VcpuExit::IoOut(0xcf8..=0xcff, _)
+            | VcpuExit::MmioRead(..)
+            | VcpuExit::MmioWrite(..)) => {
+                let ram = unsafe { nvme_emu::GuestRam::slot3(slot3.as_mut_ptr(), slot3.len()) };
+                nvme_emu::service_exit(nvme.as_deref_mut(), exit, &ram)?;
+            }
             VcpuExit::IoOut(port, data) => {
                 let arg = match data.len() {
                     4 => u32::from_le_bytes(data.try_into().unwrap()),

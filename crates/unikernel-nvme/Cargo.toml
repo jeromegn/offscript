@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "offscript-unikernel-nvme"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "#![no_std] Ring-0 PCIe NVMe 1.4 poll-mode driver, raw block device, and FAT32 filesystem for Offscript unikernels"
+
+[dependencies]
+
+[features]
+default = []
+# Compatibility no-op so scripts/agent-cargo.sh (--features test262-cache) works directly.
+test262-cache = []
+
+[profile.dev]
+debug = 0
+
+[profile.test262]
+inherits = "dev"
+opt-level = 2

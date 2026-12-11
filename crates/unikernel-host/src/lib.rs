@@ -25,6 +25,7 @@ pub mod crypto_compression;
 pub mod dynamic;
 pub mod fetch;
 pub use offscript_unikernel_crypto::{deflate, hw_crypto};
+pub use offscript_unikernel_nvme as nvme;
 pub mod intl;
 pub mod math;
 mod math_tables;
@@ -61,6 +62,10 @@ pub struct PlatformCallbacks {
     pub host_call: tz::HostCallFn,
     pub alloc_code_buf: fn(usize) -> Option<*mut u8>,
     pub free_code_buf: fn(*mut u8, usize),
+    /// Ring-0 NVMe (`FLAG_RING0_NVME`): map a PCIe BAR uncacheable.
+    pub map_mmio_uc: fn(u64, usize) -> Option<*mut u8>,
+    /// Ring-0 NVMe: virtual -> physical DMA address (`true` = device writes).
+    pub ensure_dma_phys: fn(u64, bool) -> Option<u64>,
 }
 
 /// Per-store Ring-0 guest host state for Offscript modules.

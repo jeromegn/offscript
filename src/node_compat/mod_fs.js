@@ -27,6 +27,13 @@ const FS_OP_UNLINK = 6;
 const FS_OP_RM = 7;
 const FS_OP_RENAME = 8;
 const FS_OP_REALPATH = 9;
+// Native descriptors (unikernel Ring-0 NVMe: `/nvme`, `/dev/nvme0n1`). Hosts
+// without them answer < 0 and the virtual descriptor table below is used.
+const FS_OP_FD_OPEN = 10;
+const FS_OP_FD_READ = 11;
+const FS_OP_FD_WRITE = 12;
+const FS_OP_FD_SYNC = 13;
+const FS_OP_FD_CLOSE = 14;
 
 export const constants = Object.freeze({
   F_OK: 0,
@@ -195,7 +202,7 @@ export class Stats {
   isFile() { return this._isFile; }
   isDirectory() { return this._isDirectory; }
   isSymbolicLink() { return this._isSymbolicLink; }
-  isBlockDevice() { return false; }
+  isBlockDevice() { return (this.mode & 0o170000) === 0o060000; }
   isCharacterDevice() { return false; }
   isFIFO() { return false; }
   isSocket() { return false; }
@@ -515,13 +522,26 @@ function getOpenFd(fd, syscall) {
   return entry;
 }
 
-function allocFdEntry(path, flags, pos) {
+function allocFdEntry(path, flags, pos, native = -1) {
   if (_openFds.size >= MAX_OPEN_FDS) {
+    if (native >= 0) hostFsCall(FS_OP_FD_CLOSE, encoder.encode(`${native}`), null);
     throw makeFsError('EMFILE', `EMFILE: too many open files, open '${path}'`, 'open', path);
   }
   const fd = _nextFd++;
-  _openFds.set(fd, { path, flags, pos });
+  _openFds.set(fd, { path, flags, pos, native });
   return fd;
+}
+
+function isNativeFsPath(p) {
+  return p === '/dev/nvme0n1' || p === '/nvme' || p.startsWith('/nvme/');
+}
+
+function nativeFdCall(op, entry, meta, dataBytes, syscall) {
+  const res = hostFsCall(op, encoder.encode(meta), dataBytes);
+  if (typeof res === 'number' && res < 0) {
+    throwHostError(syscall, entry.path);
+  }
+  return res;
 }
 
 function normalizeFlags(flags) {
@@ -553,6 +573,12 @@ export function openSync(pathInput, flags = 'r', _mode) {
   const isAppend = f === 'a' || f === 'a+' || f === 'ax' || f === 'ax+';
   const isWriteTrunc = f === 'w' || f === 'w+' || f === 'wx' || f === 'wx+';
 
+  if (hostFsCall && isNativeFsPath(p)) {
+    const native = hostFsCall(FS_OP_FD_OPEN, encoder.encode(JSON.stringify([p, f])), null);
+    if (typeof native === 'number' && native >= 0) {
+      return allocFdEntry(p, f, 0, native);
+    }
+  }
   if (isExcl && existsSync(p)) {
     throw makeFsError('EEXIST', `EEXIST: file already exists, open '${p}'`, 'open', p);
   }
@@ -574,8 +600,9 @@ export function openSync(pathInput, flags = 'r', _mode) {
 }
 
 export function closeSync(fd) {
-  getOpenFd(fd, 'close');
+  const entry = getOpenFd(fd, 'close');
   _openFds.delete(fd);
+  if (entry.native >= 0) nativeFdCall(FS_OP_FD_CLOSE, entry, `${entry.native}`, null, 'close');
 }
 
 export function fstatSync(fd, options) {
@@ -591,11 +618,13 @@ export function ftruncateSync(fd, len = 0) {
 }
 
 export function fsyncSync(fd) {
-  getOpenFd(fd, 'fsync');
+  const entry = getOpenFd(fd, 'fsync');
+  if (entry.native >= 0) nativeFdCall(FS_OP_FD_SYNC, entry, `${entry.native}`, null, 'fsync');
 }
 
 export function fdatasyncSync(fd) {
-  getOpenFd(fd, 'fdatasync');
+  const entry = getOpenFd(fd, 'fdatasync');
+  if (entry.native >= 0) nativeFdCall(FS_OP_FD_SYNC, entry, `${entry.native}`, null, 'fdatasync');
 }
 
 export function readSync(fd, buffer, offsetOrOptions, length, position) {
@@ -616,6 +645,15 @@ export function readSync(fd, buffer, offsetOrOptions, length, position) {
     if (position !== undefined) pos = position;
   }
   const start = pos !== null && pos !== undefined && pos >= 0 ? pos : entry.pos;
+  if (entry.native >= 0) {
+    const want = Math.min(len, buffer.byteLength - offset);
+    if (want <= 0) return 0;
+    const res = nativeFdCall(FS_OP_FD_READ, entry, `${entry.native} ${start} ${want}`, null, 'read');
+    const n = typeof res === 'number' ? 0 : res.byteLength;
+    if (n > 0) new Uint8Array(buffer.buffer, buffer.byteOffset + offset, n).set(res);
+    if (pos === null || pos === undefined || pos < 0) entry.pos = start + n;
+    return n;
+  }
   const data = readFileSync(entry.path);
   if (start >= data.byteLength || len <= 0) return 0;
   const n = Math.min(len, data.byteLength - start, buffer.byteLength - offset);
@@ -643,8 +681,14 @@ export function writeSync(fd, bufferOrString, offsetOrPosition, lengthOrEncoding
   } else {
     throw ERR_INVALID_ARG_TYPE('buffer', ['string', 'Buffer', 'TypedArray', 'DataView'], bufferOrString);
   }
-  const existing = existsSync(entry.path) ? readFileSync(entry.path) : Buffer.alloc(0);
   const isAppend = entry.flags.startsWith('a');
+  if (entry.native >= 0) {
+    const at = isAppend ? -1 : (pos !== null && pos >= 0 ? pos : entry.pos);
+    const n = nativeFdCall(FS_OP_FD_WRITE, entry, `${entry.native} ${at}`, slice, 'write');
+    if (isAppend || pos === null || pos < 0) entry.pos = (isAppend ? entry.pos : at) + n;
+    return n;
+  }
+  const existing = existsSync(entry.path) ? readFileSync(entry.path) : Buffer.alloc(0);
   const start = isAppend
     ? existing.byteLength
     : (pos !== null && pos >= 0 ? pos : entry.pos);

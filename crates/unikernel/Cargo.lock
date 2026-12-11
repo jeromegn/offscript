@@ -261,8 +261,13 @@ dependencies = [
  "libm",
  "offscript-unikernel-abi",
  "offscript-unikernel-crypto",
+ "offscript-unikernel-nvme",
  "wasmtime",
 ]
+
+[[package]]
+name = "offscript-unikernel-nvme"
+version = "0.1.0"
 
 [[package]]
 name = "postcard"

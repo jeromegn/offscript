@@ -896,6 +896,8 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
             host_call: host_call_hypercall,
             alloc_code_buf: vm_traps::alloc_code_buf,
             free_code_buf: vm_traps::free_code_buf,
+            map_mmio_uc: vm_traps::map_mmio_uc,
+            ensure_dma_phys: vm_traps::ensure_dma_phys,
         },
     );
     let mut store = Store::new(&engine, host_state);
