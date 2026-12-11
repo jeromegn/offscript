@@ -1040,7 +1040,20 @@ fn vm_run(_: impl Iterator<Item = String>) -> Result<()> {
 
 #[cfg(all(feature = "unikernel-vm", target_os = "linux", target_arch = "x86_64"))]
 fn vm_run(args: impl Iterator<Item = String>) -> Result<()> {
-    offscript::unikernel_vm::run_cli(args)
+    let mut args = args.peekable();
+    match args.peek().map(String::as_str) {
+        Some(sub @ ("package" | "inspect" | "deploy")) => {
+            let sub = sub.to_owned();
+            args.next();
+            offscript::unikernel_package::run_cli(&sub, args)
+        }
+        None | Some("--help" | "-h" | "help") => {
+            offscript::unikernel_vm::run_cli(args)?;
+            print!("\n{}", offscript::unikernel_package::PACKAGE_HELP);
+            Ok(())
+        }
+        Some(_) => offscript::unikernel_vm::run_cli(args),
+    }
 }
 
 #[cfg(not(feature = "http"))]

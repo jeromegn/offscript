@@ -90,6 +90,8 @@ tikv-jemalloc-sys = { version = "0.7", optional = true }
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 offscript-unikernel-vmm = { path = "crates/unikernel-vmm", optional = true }
 offscript-unikernel-abi = { path = "crates/unikernel-abi", optional = true }
+# `offscript vm package`: host-side FAT32 `/nvme` seed images (the guest driver's own code).
+offscript-unikernel-nvme = { path = "crates/unikernel-nvme", optional = true }
 kvm-ioctls = { version = "0.19", optional = true }
 
 # examples/native_probe.rs reads Wasmtime's per-function compile log.
@@ -130,7 +132,7 @@ web-compression = ["dep:flate2", "dep:brotli"]
 # Sandboxed SQLite (`node:sqlite`) backed by Offscript's virtual VFS (never touches OS disk).
 node-sqlite = ["dep:libsqlite3-sys"]
 # Bare-metal Ring-0 Wasmtime AoT KVM microVM runner (`offscript vm ...`, Linux x86_64).
-unikernel-vm = ["dep:offscript-unikernel-vmm", "dep:offscript-unikernel-abi", "dep:kvm-ioctls"]
+unikernel-vm = ["dep:offscript-unikernel-vmm", "dep:offscript-unikernel-abi", "dep:offscript-unikernel-nvme", "dep:kvm-ioctls"]
 
 [build-dependencies]
 anyhow = "1"

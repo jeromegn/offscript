@@ -33,8 +33,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-const DEFAULT_SLOT3_SIZE: usize = 24 << 20;
-const DEFAULT_GC_HEAP_BYTES: u64 = 2 << 20;
+pub(crate) const DEFAULT_SLOT3_SIZE: usize = 24 << 20;
+pub(crate) const DEFAULT_GC_HEAP_BYTES: u64 = 2 << 20;
 const NATIVE_SLOT3_SIZE: usize = 4 << 20;
 const NATIVE_GC_HEAP_BYTES: u64 = 512 << 10;
 
@@ -48,7 +48,7 @@ const UKSNAP_VERSION: u32 = 1;
 /// Precompile Wasm to `.cwasm` matching the bare-metal `#![no_std]` Ring-0
 /// `offscript-unikernel` `Engine` (explicitly disabling `wasm_threads`, which
 /// Cargo feature unification enables in the host `offscript` binary).
-fn precompile_for_unikernel(wasm: &[u8], gc_heap_initial_bytes: u64) -> Result<Vec<u8>> {
+pub(crate) fn precompile_for_unikernel(wasm: &[u8], gc_heap_initial_bytes: u64) -> Result<Vec<u8>> {
     let mut config = wasmtime::Config::new();
     config
         .target("x86_64-unknown-none")
@@ -662,7 +662,7 @@ pub struct VmRunResult {
     pub trap_count: u32,
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for &b in bytes {
         use std::fmt::Write as _;
@@ -671,7 +671,7 @@ fn hex_encode(bytes: &[u8]) -> String {
     s
 }
 
-fn fresh_rng_seed() -> [u64; 4] {
+pub(crate) fn fresh_rng_seed() -> [u64; 4] {
     let mut rng = rand::thread_rng();
     let mut seed: [u64; 4] = rng.r#gen();
     if seed == [0; 4] {
@@ -680,7 +680,7 @@ fn fresh_rng_seed() -> [u64; 4] {
     seed
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -796,7 +796,7 @@ pub fn find_unikernel_elf(
 }
 
 /// Run a closure on a 16 MiB stack thread (required by `units::runtime` / `Runtime::build`).
-fn on_large_stack<T: Send>(f: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+pub(crate) fn on_large_stack<T: Send>(f: impl FnOnce() -> Result<T> + Send) -> Result<T> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("offscript-vm-compile".into())
@@ -807,7 +807,7 @@ fn on_large_stack<T: Send>(f: impl FnOnce() -> Result<T> + Send) -> Result<T> {
     })
 }
 
-fn current_script_runtime_id_for(node_compat: bool) -> Result<String> {
+pub(crate) fn current_script_runtime_id_for(node_compat: bool) -> Result<String> {
     on_large_stack(move || {
         let rt = crate::units::runtime_metadata(
             crate::units::Variant::Script,
@@ -1300,7 +1300,7 @@ fn parse_dir_mount(spec: &str) -> Result<(String, PathBuf)> {
     Ok((guest, PathBuf::from(host_raw)))
 }
 
-fn parse_env_spec(spec: &str) -> Result<Option<(String, String)>> {
+pub(crate) fn parse_env_spec(spec: &str) -> Result<Option<(String, String)>> {
     ensure!(!spec.is_empty(), "--env requires KEY=VAL or KEY");
     if let Some((k, v)) = spec.split_once('=') {
         ensure!(!k.is_empty(), "invalid --env `{spec}`: empty key");
@@ -1310,16 +1310,16 @@ fn parse_env_spec(spec: &str) -> Result<Option<(String, String)>> {
     }
 }
 
-struct WasmInspection {
-    runtime_import_id: Option<String>,
-    needs_offscript_slot0: bool,
-    is_js_whole_module: bool,
-    entry_export: String,
-    call_kind: u32,
-    script_sources: std::collections::HashMap<(u64, u32), String>,
+pub(crate) struct WasmInspection {
+    pub(crate) runtime_import_id: Option<String>,
+    pub(crate) needs_offscript_slot0: bool,
+    pub(crate) is_js_whole_module: bool,
+    pub(crate) entry_export: String,
+    pub(crate) call_kind: u32,
+    pub(crate) script_sources: std::collections::HashMap<(u64, u32), String>,
 }
 
-fn inspect_wasm_module(wasm: &[u8], explicit_export: Option<&str>) -> Result<WasmInspection> {
+pub(crate) fn inspect_wasm_module(wasm: &[u8], explicit_export: Option<&str>) -> Result<WasmInspection> {
     use wasmparser::{CompositeInnerType, ExternalKind, Parser, Payload, TypeRef, ValType};
 
     let mut types: Vec<Option<(Vec<ValType>, Vec<ValType>)>> = Vec::new();
@@ -1531,7 +1531,7 @@ fn build_wasi_config(
 /// 1. Detect top-level `export default ...` and rewrite it into `var __offscript_vm_default = ...`
 /// 2. Detect free top-level `serve(...)` calls (when no local `function serve` exists)
 /// 3. Detect direct `__es.module_host = ...` assignments
-fn analyze_and_prepare_http_source(
+pub(crate) fn analyze_and_prepare_http_source(
     js: &str,
     force_http: bool,
 ) -> (String, HandlerKind) {
@@ -2442,16 +2442,16 @@ pub mod serve {
 
     /// Cap HTTP request bodies at Slot 2's ingress window (`SLOT2_INGRESS_MAX_LEN`,
     /// 1 MiB - 4 KiB); the encoded request (head + body) is checked again below.
-    const MAX_HTTP_BODY_BYTES: usize = SLOT2_INGRESS_MAX_LEN as usize;
+    pub(crate) const MAX_HTTP_BODY_BYTES: usize = SLOT2_INGRESS_MAX_LEN as usize;
     /// Body chunks buffered between a streaming microVM turn and its client.
     /// A slow client back-pressures the vCPU instead of growing host memory.
-    const STREAM_CHANNEL_CHUNKS: usize = 8;
+    pub(crate) const STREAM_CHANNEL_CHUNKS: usize = 8;
     /// Outbound `fetch()` responses must fit the 1 MiB Slot 2 response window.
-    const MAX_FETCH_RESPONSE_BYTES: usize = 1 << 20;
+    pub(crate) const MAX_FETCH_RESPONSE_BYTES: usize = 1 << 20;
 
-    type HttpBody = BoxBody<Bytes, std::io::Error>;
+    pub(crate) type HttpBody = BoxBody<Bytes, std::io::Error>;
 
-    fn full_body(bytes: impl Into<Bytes>) -> HttpBody {
+    pub(crate) fn full_body(bytes: impl Into<Bytes>) -> HttpBody {
         Full::new(bytes.into()).map_err(|never| match never {}).boxed()
     }
 
@@ -2859,7 +2859,7 @@ pub mod serve {
     /// Encode one request in the flat bridge framing (see `VM_HTTP_EPILOGUE`):
     /// `L|E` + `METHOD\tURL\n` + `name\tvalue\n`* + `\n` + body. Hyper rejects
     /// CR/LF in targets and header values, and header names contain no tabs.
-    fn encode_http_ingress(
+    pub(crate) fn encode_http_ingress(
         method: &str,
         host: &str,
         path_and_query: &str,
@@ -3036,7 +3036,7 @@ pub mod serve {
     }
 
     /// Response whose head the guest committed; the body arrives live.
-    fn streamed_response(
+    pub(crate) fn streamed_response(
         status: u16,
         headers: &[u8],
         rx: tokio::sync::mpsc::Receiver<std::io::Result<Bytes>>,
@@ -3056,7 +3056,7 @@ pub mod serve {
             .unwrap_or_else(|_| plain_response(StatusCode::INTERNAL_SERVER_ERROR, "failed building HTTP response"))
     }
 
-    fn plain_response(status: StatusCode, msg: impl Into<Bytes>) -> Response<HttpBody> {
+    pub(crate) fn plain_response(status: StatusCode, msg: impl Into<Bytes>) -> Response<HttpBody> {
         Response::builder()
             .status(status)
             .header("content-type", "text/plain; charset=utf-8")

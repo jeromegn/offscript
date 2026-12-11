@@ -168,6 +168,8 @@ pub mod standalone;
 ))]
 pub mod unikernel_dynamic;
 #[cfg(all(feature = "unikernel-vm", target_os = "linux", target_arch = "x86_64"))]
+pub mod unikernel_package;
+#[cfg(all(feature = "unikernel-vm", target_os = "linux", target_arch = "x86_64"))]
 pub mod unikernel_vm;
 #[cfg(test)]
 mod wasm_cast_checks;
