@@ -178,14 +178,14 @@ unicode-id-start = { git = "https://github.com/jeromegn/unicode-id-start.git", r
 wast = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
 wasm-encoder = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
 wasmparser = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
-wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "e9253ca69afe21f10babec0852ff0c62c99ea0b6" }
-wasmtime-internal-cranelift = { git = "https://github.com/jeromegn/wasmtime.git", rev = "e9253ca69afe21f10babec0852ff0c62c99ea0b6" }
+wasmtime = { path = "/data/src/github.com/jeromegn/wasmtime/crates/wasmtime" }
+wasmtime-internal-cranelift = { path = "/data/src/github.com/jeromegn/wasmtime/crates/cranelift" }
 # Faster hashing in the GC safepoint spiller.
-cranelift-frontend = { git = "https://github.com/jeromegn/wasmtime.git", rev = "e9253ca69afe21f10babec0852ff0c62c99ea0b6" }
+cranelift-frontend = { path = "/data/src/github.com/jeromegn/wasmtime/cranelift/frontend" }
 # Store stack arguments as wide as they are reloaded (store-to-load forwarding).
-cranelift-codegen = { git = "https://github.com/jeromegn/wasmtime.git", rev = "e9253ca69afe21f10babec0852ff0c62c99ea0b6" }
+cranelift-codegen = { path = "/data/src/github.com/jeromegn/wasmtime/cranelift/codegen" }
 # The copying collector's object layout (docs/gc-heap.md, "Object layout").
-wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "e9253ca69afe21f10babec0852ff0c62c99ea0b6" }
+wasmtime-environ = { path = "/data/src/github.com/jeromegn/wasmtime/crates/environ" }
 
 [profile.dev]
 debug = 0

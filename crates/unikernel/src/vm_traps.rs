@@ -2,11 +2,17 @@
 //! and hardware trap dispatch (`custom-native-signals`).
 //!
 //! Virtual reservations (`prot_flags == 0`) AND accessible mappings
-//! (`PROT_READ | PROT_WRITE`, including Wasmtime's `8 MiB + 4 KiB` Generational
-//! GC `CardTable` and initial GC / linear-memory heaps) reserve canonical 64 KiB-
-//! aligned virtual spans in `PML4[1..256]` (`0x0000_0080_0000_0000 ..
-//! 0x0000_8000_0000_0000`, 127.5 TiB) without eagerly allocating physical Slot 3
-//! frames.
+//! (`PROT_READ | PROT_WRITE`, including linear-memory heaps and dynamic
+//! `.cwasm` code buffers) reserve canonical 64 KiB-aligned virtual spans in
+//! `PML4[2..256]` (`0x0000_0102_0000_0000 .. 0x0000_8000_0000_0000`, ~127 TiB)
+//! without eagerly allocating physical Slot 3 frames.
+//!
+//! The fixed zone `[LAZY_VMA_MIN, VIRT_ARENA_BASE)` (`2 GiB .. 1 TiB + 8 GiB`) is only
+//! handed out at exact addresses by [`wasmtime_mmap_new_at`], for
+//! `Config::unikernel_fixed_gc_heap`: the Generational GC `CardTable`
+//! (`8 MiB + 4 KiB` at `0x8000_0000`, `PDPT0[2]`) and the GC heap (base
+//! `0x0100_0000_0000`, `PML4[2]`, with its 2 GiB pre-guard below it), so that
+//! compiled code bakes both in and its card mark is `mov byte [a >> 9], 1`.
 //!
 //! Accessible virtual intervals are tracked in a small static, allocation-free
 //! sorted VMA table (`MAX_VMAS = 64` in `.bss`). On a non-present `#PF`,
@@ -37,8 +43,16 @@ pub(crate) const WASMTIME_PROT_WRITE: u32 = 1 << 1;
 pub(crate) const WASMTIME_PROT_EXEC: u32 = 1 << 2;
 const WASMTIME_PROT_MASK: u32 = WASMTIME_PROT_READ | WASMTIME_PROT_WRITE | WASMTIME_PROT_EXEC;
 
-/// Base of the canonical lower-half virtual reservation arena (`PML4[1..256]`, 127.5 TiB).
-pub(crate) const VIRT_ARENA_BASE: u64 = 0x0000_0080_0000_0000;
+/// Lowest lazily committed virtual address: everything below is the boot-time
+/// identity map (Slots 0-3 in `PDPT0[0..2]`, 2 MiB/4 KiB pages) that the `#PF`
+/// handler must never touch. `[LAZY_VMA_MIN, VIRT_ARENA_BASE)` is the fixed zone
+/// for [`wasmtime_mmap_new_at`].
+pub(crate) const LAZY_VMA_MIN: u64 = 0x0000_0000_8000_0000;
+/// Base of the canonical lower-half bump reservation arena (`PML4[2..256]`,
+/// ~127 TiB): right above the fixed GC heap window
+/// `[0x0100_0000_0000, 0x0102_0000_0000)` (4 GiB heap + up to 4 GiB guard), in
+/// the same `PML4[2]` entry so both share one PDPT page-table frame.
+pub(crate) const VIRT_ARENA_BASE: u64 = 0x0000_0102_0000_0000;
 pub(crate) const VIRT_ARENA_END: u64 = 0x0000_8000_0000_0000;
 /// 64 KiB alignment satisfies 4 KiB paging, Wasm pages, and Generational GC `CARD_SIZE`.
 const VIRT_ALIGN: u64 = 64 * 1024;
@@ -392,7 +406,7 @@ pub fn try_demand_commit(cr2: u64, error_code: u64) -> bool {
     if (error_code & PF_ERR_PRESENT) != 0 {
         return false;
     }
-    if !(VIRT_ARENA_BASE..VIRT_ARENA_END).contains(&cr2) {
+    if !(LAZY_VMA_MIN..VIRT_ARENA_END).contains(&cr2) {
         return false;
     }
     let prot = vma_lookup(cr2);
@@ -557,7 +571,79 @@ pub unsafe extern "C" fn wasmtime_mmap_new(
 }
 
 // ---------------------------------------------------------------------------
-// Dynamic `.cwasm` Code Buffer Allocator (`PML4[1..256]` 4 KiB W^X Arena)
+// Fixed-Address Reservations (`Config::unikernel_fixed_gc_heap`)
+// ---------------------------------------------------------------------------
+
+/// The GC heap (pre-guard + 4 GiB + guard) and the card table: one `Store`
+/// per VM, so two live reservations, with room for a dropped-and-recreated
+/// pair while the old one is torn down.
+const MAX_FIXED_RESERVATIONS: usize = 4;
+
+struct FixedReservations {
+    entries: [(u64, u64); MAX_FIXED_RESERVATIONS],
+}
+
+struct SyncFixedReservations(UnsafeCell<FixedReservations>);
+unsafe impl Sync for SyncFixedReservations {}
+
+/// Every live mapping in the fixed zone, accessible or not (the VMA table only
+/// records accessible ranges, so it cannot detect an overlapping reservation).
+static FIXED_RESERVATIONS: SyncFixedReservations =
+    SyncFixedReservations(UnsafeCell::new(FixedReservations {
+        entries: [(0, 0); MAX_FIXED_RESERVATIONS],
+    }));
+
+/// Map `size` bytes at exactly `addr` in the fixed zone
+/// `[LAZY_VMA_MIN, VIRT_ARENA_BASE)`, lazily committed like
+/// [`wasmtime_mmap_new`]. Fails without side effects if `addr` is unaligned,
+/// outside the zone, or overlaps a live fixed mapping.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasmtime_mmap_new_at(addr: *mut u8, size: usize, prot_flags: u32) -> i32 {
+    let start = addr as u64;
+    if start & (PAGE_SIZE - 1) != 0 || size == 0 {
+        return -1;
+    }
+    let len = (size as u64 + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+    let Some(end) = start.checked_add(len) else {
+        return -1;
+    };
+    if start < LAZY_VMA_MIN || end > VIRT_ARENA_BASE {
+        return -1;
+    }
+    let table = unsafe { &mut *FIXED_RESERVATIONS.0.get() };
+    if table
+        .entries
+        .iter()
+        .any(|&(s, e)| s < e && s < end && start < e)
+    {
+        return -1;
+    }
+    let Some(slot) = table.entries.iter_mut().find(|(s, e)| s >= e) else {
+        return -1;
+    };
+    let prot = prot_flags & WASMTIME_PROT_MASK;
+    if prot != 0 && vma_set_range(start, end, prot).is_err() {
+        return -1;
+    }
+    *slot = (start, end);
+    0
+}
+
+/// Forget the fixed-zone reservations that `[start, end)` unmaps entirely.
+fn release_fixed_reservations(start: u64, end: u64) {
+    if start >= VIRT_ARENA_BASE || end <= LAZY_VMA_MIN {
+        return;
+    }
+    let table = unsafe { &mut *FIXED_RESERVATIONS.0.get() };
+    for entry in &mut table.entries {
+        if entry.0 < entry.1 && start <= entry.0 && entry.1 <= end {
+            *entry = (0, 0);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic `.cwasm` Code Buffer Allocator (`PML4[2..256]` 4 KiB W^X Arena)
 // ---------------------------------------------------------------------------
 
 const MAX_RECYCLED_CODE_SPANS: usize = 32;
@@ -608,7 +694,7 @@ static RECYCLED_CODE_SPANS: SyncRecycledCodeSpans =
     SyncRecycledCodeSpans(UnsafeCell::new(RecycledCodeSpans::new()));
 
 /// Allocate a 4 KiB-page-aligned `PROT_READ | PROT_WRITE` buffer inside
-/// `PML4[1..256]` for a dynamically compiled `.cwasm` module, avoiding any
+/// `PML4[2..256]` for a dynamically compiled `.cwasm` module, avoiding any
 /// split of `PD1` 2 MiB hugepages shared with `dlmalloc`.
 pub(crate) fn alloc_code_buf(size: usize) -> Option<*mut u8> {
     if size == 0 {
@@ -689,6 +775,7 @@ pub unsafe extern "C" fn wasmtime_munmap(ptr: *mut u8, size: usize) -> i32 {
         let end = start.saturating_add(len);
         let _ = vma_set_range(start, end, 0);
         unmap_range(start, len);
+        release_fixed_reservations(start, end);
     }
     0
 }
@@ -706,7 +793,7 @@ pub unsafe extern "C" fn wasmtime_mprotect(
         return 0;
     }
     let vaddr = ptr as u64;
-    if vaddr >= VIRT_ARENA_BASE {
+    if vaddr >= LAZY_VMA_MIN {
         let start = vaddr & !(PAGE_SIZE - 1);
         let len = (size as u64 + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
         let Some(end) = start.checked_add(len) else {

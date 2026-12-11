@@ -38,7 +38,8 @@ const DEFAULT_GC_HEAP_BYTES: u64 = 2 << 20;
 const NATIVE_SLOT3_SIZE: usize = 4 << 20;
 const NATIVE_GC_HEAP_BYTES: u64 = 512 << 10;
 
-const CACHE_FORMAT_VERSION: u32 = 2;
+// 3: `unikernel_fixed_gc_heap` (fixed GC heap + zero-bias card table).
+const CACHE_FORMAT_VERSION: u32 = 3;
 const UKSNAP_MAGIC: [u8; 8] = *b"OFFSUKS1";
 const UKSNAP_VERSION: u32 = 1;
 
@@ -61,6 +62,8 @@ fn precompile_for_unikernel(wasm: &[u8], gc_heap_initial_bytes: u64) -> Result<V
         .gc_heap_reservation(4 << 30)
         .gc_heap_guard_size(2 << 30)
         .gc_heap_reservation_for_growth(2 << 20)
+        // Must match the guest `Engine` (`Tunables` are checked on load).
+        .unikernel_fixed_gc_heap(true)
         .memory_init_cow(false)
         .memory_reservation(4 << 30)
         .memory_guard_size(2 << 30)
