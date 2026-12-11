@@ -10,7 +10,7 @@ description = "Ring-0 #![no_std] Wasmtime AoT unikernel for Offscript KVM microV
 [dependencies]
 offscript-unikernel-abi = { path = "../unikernel-abi" }
 offscript-unikernel-host = { path = "../unikernel-host" }
-wasmtime = { path = "/data/src/github.com/jeromegn/wasmtime/crates/wasmtime", default-features = false, features = ["runtime", "gc", "gc-copying", "custom-virtual-memory"] }
+wasmtime = { path = "/home/jerome/.paseo/worktrees/04e7m0s5/wasmtime-opt3-fixed-gc/crates/wasmtime", default-features = false, features = ["runtime", "gc", "gc-copying", "custom-virtual-memory"] }
 dlmalloc = "0.2.14"
 raw-cpuid = "11.6.0"
 

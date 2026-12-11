@@ -457,6 +457,16 @@ impl UnikernelImage {
 /// Precompile Wasm (or WAT) to `.cwasm` for `x86_64-unknown-none` with hardware
 /// `x86-64-v3` SIMD/FMA/AVX2 enabled and single-process Spectre `cmov`s disabled.
 pub fn precompile_for_unikernel(wasm_or_wat: &[u8], gc_heap_initial_bytes: u64) -> Result<Vec<u8>> {
+    precompile_for_unikernel_with_gc_layout(wasm_or_wat, gc_heap_initial_bytes, true)
+}
+
+/// [`precompile_for_unikernel`] with an explicit GC layout: `fixed_gc_heap ==
+/// false` matches a guest booted with [`FLAG_LEGACY_GC_LAYOUT`] (A/B only).
+pub fn precompile_for_unikernel_with_gc_layout(
+    wasm_or_wat: &[u8],
+    gc_heap_initial_bytes: u64,
+    fixed_gc_heap: bool,
+) -> Result<Vec<u8>> {
     let mut config = Config::new();
     config
         .target("x86_64-unknown-none")
@@ -471,6 +481,8 @@ pub fn precompile_for_unikernel(wasm_or_wat: &[u8], gc_heap_initial_bytes: u64) 
         .gc_heap_reservation(4 << 30)
         .gc_heap_guard_size(2 << 30)
         .gc_heap_reservation_for_growth(2 << 20)
+        // Must match the guest `Engine` (`Tunables` are checked on load).
+        .unikernel_fixed_gc_heap(fixed_gc_heap)
         .memory_init_cow(false)
         .memory_reservation(4 << 30)
         .memory_guard_size(2 << 30)
@@ -522,6 +534,8 @@ pub struct RunRequest<'a> {
     /// Read KVM `pages_{4k,2m,1g}` stage-2 counters before teardown into
     /// `RunReport::stage2_pages` (5 extra syscalls; off by default).
     pub collect_stage2_stats: bool,
+    /// Extra one-shot `ControlPage::flags` (e.g. [`FLAG_LEGACY_GC_LAYOUT`]).
+    pub extra_flags: u32,
 }
 
 impl<'a> Default for RunRequest<'a> {
@@ -536,6 +550,7 @@ impl<'a> Default for RunRequest<'a> {
             wasi: None,
             hugepage_mode: HugepageMode::default(),
             collect_stage2_stats: false,
+            extra_flags: 0,
         }
     }
 }
@@ -849,6 +864,7 @@ pub(crate) fn run_cwasm_once_inner(
         ctrl.export_name_len = name_bytes.len() as u32;
         ctrl.export_name[..name_bytes.len()].copy_from_slice(name_bytes);
         ctrl.repeat_calls = req.repeat_calls;
+        ctrl.flags |= req.extra_flags;
         kernel.populate_slot0_control(ctrl);
         if !req.wasi.is_some_and(wasi_host::WasiConfig::has_host_data) {
             ctrl.host_cap_flags &= !HOST_CAP_WASI_FS;

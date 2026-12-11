@@ -339,7 +339,7 @@ extern "C" fn exception_dispatch(frame: &ExceptionFrame) {
             unsafe {
                 asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags));
             }
-            // Fast path: demand-commit lazy accessible virtual pages in `VIRT_ARENA_BASE..`.
+            // Fast path: demand-commit lazy accessible virtual pages in `LAZY_VMA_MIN..`.
             if crate::vm_traps::try_demand_commit(cr2, frame.error_code) {
                 return;
             }

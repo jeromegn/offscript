@@ -274,6 +274,11 @@ pub const FLAG_SHUTDOWN: u32 = 1 << 3;
 /// with **0 VMEXITs**; when the window expires the guest parks with one
 /// `HC_HTTP_RESPONSE` exit. Cleared by the host to detach (the guest then parks).
 pub const FLAG_SPSC_RING: u32 = 1 << 4;
+/// Boot the guest `Engine` WITHOUT `Config::unikernel_fixed_gc_heap` (GC heap
+/// and card table at bump-allocated addresses, loaded through `vmctx`), for
+/// A/B measurements against the default fixed layout. The `.cwasm` must be
+/// precompiled to match (`precompile_for_unikernel_with_gc_layout(.., false)`).
+pub const FLAG_LEGACY_GC_LAYOUT: u32 = 1 << 5;
 /// Upper bound accepted by the guest for [`ControlPage::spsc_spin_us`].
 pub const SPSC_MAX_SPIN_US: u32 = 10_000;
 

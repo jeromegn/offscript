@@ -314,7 +314,7 @@ pub(crate) fn set_slot1_executable(ptr: *const u8, len: usize, executable: bool)
     if start >= SLOT0_GPA && end <= SLOT0_GPA + SLOT0_MAX_LEN {
         return Ok(());
     }
-    // Dynamically compiled `.cwasm` units live in `PML4[1..256]` (`0x80_0000_0000+`),
+    // Dynamically compiled `.cwasm` units live in `PML4[2..256]` (`0x102_0000_0000+`),
     // backed by 4 KiB PTEs so `W^X` transitions never split `PD1` 2 MiB heap hugepages.
     if start >= vm_traps::VIRT_ARENA_BASE && end <= vm_traps::VIRT_ARENA_END {
         ensure!(
@@ -433,6 +433,12 @@ fn build_engine(ctrl: &ControlPage) -> Result<Engine> {
             .gc_heap_reservation(4 << 30)
             .gc_heap_guard_size(2 << 30)
             .gc_heap_reservation_for_growth(2 << 20)
+            // GC heap at 0x0100_0000_0000 + card table at 0x8000_0000
+            // (`vm_traps::wasmtime_mmap_new_at`): constant heap base and
+            // zero-bias card marks in compiled code.
+            .unikernel_fixed_gc_heap(
+                (read_ctrl(&raw const ctrl.flags) & FLAG_LEGACY_GC_LAYOUT) == 0,
+            )
             .signals_based_traps(true);
     } else {
         config

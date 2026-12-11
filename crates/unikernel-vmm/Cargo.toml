@@ -49,8 +49,8 @@ opt-level = 2
 lto = "thin"
 
 [patch.crates-io]
-wasmtime = { path = "/data/src/github.com/jeromegn/wasmtime/crates/wasmtime" }
-wasmtime-internal-cranelift = { path = "/data/src/github.com/jeromegn/wasmtime/crates/cranelift" }
-cranelift-frontend = { path = "/data/src/github.com/jeromegn/wasmtime/cranelift/frontend" }
-cranelift-codegen = { path = "/data/src/github.com/jeromegn/wasmtime/cranelift/codegen" }
-wasmtime-environ = { path = "/data/src/github.com/jeromegn/wasmtime/crates/environ" }
+wasmtime = { path = "/home/jerome/.paseo/worktrees/04e7m0s5/wasmtime-opt3-fixed-gc/crates/wasmtime" }
+wasmtime-internal-cranelift = { path = "/home/jerome/.paseo/worktrees/04e7m0s5/wasmtime-opt3-fixed-gc/crates/cranelift" }
+cranelift-frontend = { path = "/home/jerome/.paseo/worktrees/04e7m0s5/wasmtime-opt3-fixed-gc/cranelift/frontend" }
+cranelift-codegen = { path = "/home/jerome/.paseo/worktrees/04e7m0s5/wasmtime-opt3-fixed-gc/cranelift/codegen" }
+wasmtime-environ = { path = "/home/jerome/.paseo/worktrees/04e7m0s5/wasmtime-opt3-fixed-gc/crates/environ" }

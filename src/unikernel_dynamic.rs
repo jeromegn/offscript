@@ -73,6 +73,8 @@ fn unikernel_precompile_engine(gc_heap_initial_bytes: u64) -> Result<wasmtime::E
         .gc_heap_reservation(4 << 30)
         .gc_heap_guard_size(2 << 30)
         .gc_heap_reservation_for_growth(2 << 20)
+        // Must match the guest `Engine` (`Tunables` are checked on load).
+        .unikernel_fixed_gc_heap(true)
         .memory_init_cow(false)
         .memory_reservation(4 << 30)
         .memory_guard_size(2 << 30)
