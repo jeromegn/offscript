@@ -8,7 +8,8 @@
 offscript vm package app.js -o notes.offspkg
 offscript vm package vault.wasm -o vault.offspkg --name vault --version 1.32.0 \
     --nvme-size-mb 16 --nvme-seed-dir ./seed --memory-mb 64 --healthcheck /alive \
-    --allow-egress 10.0.0.5:5432 --allow-egress '*.example.com'
+    --allow-egress 10.0.0.5:5432 --allow-egress '*.example.com' \
+    --static-dir ./web::/web [--keep-init-state]
 
 # Verify every SHA-256 and summarize (sizes, L0 compatibility, limits, /nvme, egress).
 offscript vm inspect vault.offspkg [--json]
@@ -52,6 +53,30 @@ Two details are synthesized for standalone modules:
   `wasi:*`, `unikernel`, …) from the Ring-0 host and re-exports them. Modules
   must define their own memory, tables and globals. Two imports with the same
   name and different signatures are rejected.
+- **`argv[0]`.** Standalone modules always get `argv = [<app name>]`, because
+  WASI programs (Rust `std::env::args`, argument parsers, C `main`) expect it.
+  This turns on host WASI data (`HOST_CAP_WASI_FS`), so `args_*`, `environ_*`
+  and `fd_prestat_*` cost one host call each, once, at `$init`.
+
+**Static directories.** `--static-dir HOST_DIR::GUEST_PATH` (repeatable, up to
+16) archives a host directory into the package (`static-files` section, zstd)
+and mounts it **read-only** at `GUEST_PATH` through the host-call WASI preopen
+machinery:
+- Creating, truncating, appending, renaming, unlinking or making directories
+  under it fails with `EROFS`. Opening with write rights opens read-only.
+- Guest paths must be absolute and normalized, and cannot be `/nvme`, `/tmp`
+  or `/dev`. Regular files and directories are archived in sorted order;
+  symlinks and special files are skipped.
+- `package` mounts the host directory itself for `$init` and the healthcheck.
+- `deploy` streams the section once per package version into
+  `<state-dir>/<app>/static-<sha16>/`, checking the digest and length while it
+  extracts. Only a complete extraction is renamed into place. When a new
+  version starts, the previous version's directory is removed. The section is
+  never held in memory.
+- Reads are host calls of up to 512 KiB each. Vaultwarden's 15 MB web-vault
+  bundle is served in about 59 ms wall time.
+- Static files belong in the package, not on `/nvme`: the seed is applied only
+  to a fresh disk, so `/nvme` contents would never be upgraded.
 
 Defaults:
 - `--name`: the input stem, normalized to a DNS label. Names route requests and
@@ -85,6 +110,32 @@ Defaults:
    match it exactly.
 4. An all-zero image is not stored; the guest formats a blank disk on first use.
 
+**Per-deployment `$init`.** Rule 3 applies only when `$init` makes no NVMe
+writes. A write means `$init` produced instance state: signing keys, an
+initialized database, or the volume format itself. If that state were shipped
+in the seed, or in an `L1` that has read it, every deployment of the package
+would share it. Vaultwarden's RSA token-signing key is an example.
+
+So when `$init` writes to `/nvme`, `package` sets `per_deployment_init` and
+stores the volume as it was **before** `$init` (`origin: seed-dir`, or no seed
+section for a blank disk), with no `l1.snap`. Each deployment then runs
+`$init` on its own disk at first start. The package-time boot still validates
+`$init` and runs the healthcheck.
+
+`--keep-init-state` opts back into shipping the post-`$init` volume and `L1`.
+Use it only for an app whose `$init` writes nothing secret.
+
+The detection covers `/nvme` only. An `L1` of an app without `/nvme` still
+carries whatever `$init` computed in RAM, including any user-space PRNG
+state, and every worker restored from it shares that state. Generate secrets
+per request, or with `random_get` after `$init`.
+
+Package-time `--env` values are stored in the manifest, and in the `L1` when
+there is one. `package` warns about names that look like credentials
+(`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, …). Pass those at deploy time:
+`vm deploy --env APP:KEY=VAL`. Deploy-time env overrides already disable the
+packaged `L1`.
+
 ## Package format (`OFFSPKG1`, version 1)
 
 ```
@@ -102,6 +153,7 @@ trailer  sha256(everything before the trailer) [32]
 | 3 | `l1.snap` | raw: already a zstd `OFFSSNP1` snapshot layer |
 | 4 | `nvme-seed.fat.zst` | zstd, streamed in 1 MiB chunks |
 | 5 | `runtime.cwasm` | zstd (standalone pass-through runtime) |
+| 6 | `static-files` | zstd `OFFSTAT1` archive (`--static-dir`) |
 
 The manifest records:
 - identity: name, version, kind, handler, source file name and SHA-256
@@ -110,7 +162,8 @@ The manifest records:
   checkpoint was taken on
 - limits: `gc_heap_bytes`, `slot3_bytes`, `host_cap_flags`
 - config: `env`, `egress_allow`, `egress_deny_all`, `host_fetch`,
-  `nvme_size_bytes`, seed statistics, `healthcheck_path`
+  `nvme_size_bytes`, seed statistics, `per_deployment_init`, `static_dirs`
+  (guest path, file/dir counts, bytes), `healthcheck_path`
 - L1: page count, whether it is self-contained, whether it carries NVMe state,
   and the first 4 KiB of `$init` console output
 - every other section's name, sizes, compression and SHA-256
@@ -150,6 +203,13 @@ compatibility with the local cache:
   `vm serve` ingress framing (binary `B` bodies included). Replies come back
   either whole (flat, binary-safe) or streamed: the head is sent as soon as the
   guest commits it, and body chunks follow over an 8-chunk bounded channel.
+- **Guest logs.** The console output of every cold boot (`$init`) is printed
+  to stderr as `[app] line`, including the unflushed tail still in the output
+  page at the checkpoint. For `offscript.http.dispatch` apps, stdout/stderr
+  written during a turn lands in front of a flat reply in the same console
+  buffer. Deploy prints those lines the same way and serves only the reply
+  that follows them. Without this, any log line would corrupt the response.
+  Streamed (large) replies drop such output.
 - **Lazy, bounded workers.** A tenant's VMs start on its first request, behind
   a per-tenant start lock, so a slow start never blocks a tokio worker. A
   bounded queue (`--queue`, default 256) feeds them; a full queue returns 503.
@@ -303,7 +363,12 @@ Vault sections, stored / raw:
 ## Remaining costs
 
 - **Memory held per tenant:**
-  - while loaded: the compressed `unit.cwasm`, `l1.snap` and seed;
+  - while loaded: the **decoded** `unit.cwasm` (`LoadedPackage::load` uses
+    `read_section`), the stored `l1.snap` and the compressed seed. For
+    Vaultwarden that is 54 MiB of unit code (17.6 MiB zstd), resident twice
+    once the tenant runs: the host copy plus the guest's Slot 1 copy.
+    Keeping it compressed would save about 37 MiB per tenant, at about 0.1 s
+    of zstd decoding per cold boot. Not changed here;
   - once started: the materialized `[L0 + L1]` memfd template.
 
   L1 pages are decoded only while a tenant starts. Idle tenants are never

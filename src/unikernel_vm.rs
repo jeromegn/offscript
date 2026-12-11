@@ -1517,6 +1517,7 @@ fn build_wasi_config(
         env: opts.env.clone(),
         cwd,
         preopens: opts.dir_mounts.clone(),
+        read_only_preopens: Vec::new(),
         stdin: Vec::new(),
         script_sources,
     };

@@ -83,6 +83,8 @@ pub enum SectionKind {
     NvmeSeed = 4,
     /// Slot 0 WASI pass-through runtime of a standalone Wasm package.
     RuntimeCwasm = 5,
+    /// Read-only static directories (`--static-dir`), an `OFFSTAT1` archive.
+    StaticFiles = 6,
 }
 
 impl SectionKind {
@@ -93,6 +95,7 @@ impl SectionKind {
             Self::L1Snapshot => "l1.snap",
             Self::NvmeSeed => "nvme-seed.fat.zst",
             Self::RuntimeCwasm => "runtime.cwasm",
+            Self::StaticFiles => "static-files",
         }
     }
 
@@ -103,6 +106,7 @@ impl SectionKind {
             3 => Self::L1Snapshot,
             4 => Self::NvmeSeed,
             5 => Self::RuntimeCwasm,
+            6 => Self::StaticFiles,
             other => bail!("unknown .offspkg section kind {other}"),
         })
     }
@@ -441,6 +445,15 @@ pub struct NvmeSeedInfo {
     pub seed_file_bytes: u64,
 }
 
+/// One `--static-dir HOST::GUEST` directory in the `static-files` section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaticDirInfo {
+    pub guest_path: String,
+    pub files: u64,
+    pub dirs: u64,
+    pub file_bytes: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct L1Info {
     pub pages: u64,
@@ -488,6 +501,15 @@ pub struct PackageManifest {
     pub nvme_size_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nvme_seed: Option<NvmeSeedInfo>,
+    /// `$init` wrote to `/nvme` at package time, so its result is treated as
+    /// per-deployment state (keys, databases): the package carries the
+    /// volume as it was *before* `$init` and no `L1`, and each deployment
+    /// runs `$init` on its own disk at first start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub per_deployment_init: bool,
+    /// Read-only directories mounted into the guest (`--static-dir`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub static_dirs: Vec<StaticDirInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub healthcheck_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -635,6 +657,11 @@ pub struct PackageOptions {
     pub memory_mb: Option<u64>,
     pub healthcheck: Option<String>,
     pub no_l1: bool,
+    /// `(host dir, guest path)`: packaged read-only directories.
+    pub static_dirs: Vec<(PathBuf, String)>,
+    /// Ship the post-`$init` `/nvme` volume and `L1` even when `$init`
+    /// wrote to `/nvme` (every deployment then shares what `$init` made).
+    pub keep_init_state: bool,
     pub cache_dir: Option<PathBuf>,
     pub unikernel_elf: Option<PathBuf>,
 }
@@ -649,6 +676,8 @@ pub struct PackageReport {
     pub precompile_ms: f64,
     pub init_ms: f64,
     pub seed_ms: f64,
+    /// Archiving `--static-dir` directories.
+    pub static_ms: f64,
     pub total_ms: f64,
     /// Status of the package-time healthcheck turn (`--healthcheck`).
     pub healthcheck_status: Option<u16>,
@@ -826,6 +855,8 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
         egress_deny_all: opts.deny_egress,
         nvme_size_bytes: nvme_size,
         nvme_seed: None,
+        per_deployment_init: false,
+        static_dirs: Vec::new(),
         healthcheck_path: healthcheck,
         l1: None,
         sections: Vec::new(),
@@ -846,7 +877,29 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
             seed_stats = format_seed_volume(&file, size, dir, &manifest.name)?;
         }
     }
+    // The volume before `$init`, shipped instead of the post-`$init` one when
+    // `$init` writes per-deployment state (blank without a seed directory).
+    let pre_init_seed = match (nvme_size, &opts.nvme_seed_dir) {
+        (Some(size), Some(_)) if !opts.keep_init_state && !opts.no_l1 => {
+            compress_disk_image(&File::open(&disk_path)?, size)?
+        }
+        _ => None,
+    };
     let mut seed_ms = ms(t_seed);
+
+    // Read-only static directories: archived into the package, and mounted
+    // straight from the host directories for the package-time boot.
+    let t_static = Instant::now();
+    let static_section = build_static_section(&opts.static_dirs)?;
+    let static_ms = ms(t_static);
+    let static_mounts: Vec<(String, PathBuf)> = opts
+        .static_dirs
+        .iter()
+        .map(|(host, guest)| Ok((guest.clone(), fs::canonicalize(host)?)))
+        .collect::<Result<_>>()?;
+    if let Some((_, infos)) = &static_section {
+        manifest.static_dirs = infos.clone();
+    }
 
     // Boot once: `$init` up to `HC_READY_FOR_REQUEST`, capture `L1`. The
     // `/nvme` image is read while the VM is parked at the checkpoint, so the
@@ -861,7 +914,7 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
     let mut keep_cache: Option<LoadedL0Cache> = None;
     let mut keep_base: Option<StandaloneBase> = None;
     let request_loop = built.handler.serves_http();
-    let wasi = wasi_config_for(&manifest, &built.script_sources, &[]);
+    let wasi = wasi_config_for(&manifest, &built.script_sources, &[], &static_mounts);
     let open_disk = || nvme_size.map(|_| NvmeDisk::open_file(&disk_path, None)).transpose();
     match built.kind {
         PackageKind::L0Script | PackageKind::L0Node => {
@@ -919,8 +972,22 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
     }
     let init_ms = ms(t_init);
 
+    // Whatever `$init` writes to `/nvme` (signing keys, a database, a volume
+    // format) belongs to one deployment: shipping it, or an `L1` that has
+    // read it, would hand every deployment of this package the same state.
+    // Ship the volume as it was before `$init` and no `L1` instead; each
+    // deployment then runs `$init` on its own disk at first start.
+    let init_wrote_nvme =
+        healthcheck_vm.as_ref().and_then(WarmVm::nvme).is_some_and(|n| n.stats().writes > 0);
+    if init_wrote_nvme && !opts.keep_init_state {
+        manifest.per_deployment_init = true;
+        manifest.l1 = None;
+        l1_bytes = None;
+    }
+
     let t_compress = Instant::now();
     let seed_section = match nvme_size {
+        _ if manifest.per_deployment_init => pre_init_seed,
         Some(size) => compress_disk_image(&File::open(&disk_path)?, size)?,
         None => None,
     };
@@ -956,6 +1023,9 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
     if let Some((stored, raw_len)) = seed_section {
         sections.push(OutSection { kind: SectionKind::NvmeSeed, flags: SECTION_FLAG_ZSTD, raw_len, stored });
     }
+    if let Some((section, _)) = static_section {
+        sections.push(section);
+    }
     manifest.sections = sections.iter().map(OutSection::info).collect();
     let manifest_json = serde_json::to_vec_pretty(&manifest)?;
     sections.insert(0, OutSection::raw(SectionKind::Manifest, manifest_json));
@@ -970,6 +1040,7 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
         precompile_ms: built.precompile_ms,
         init_ms,
         seed_ms,
+        static_ms,
         total_ms: ms(t_total),
         healthcheck_status,
     })
@@ -1490,9 +1561,23 @@ impl BootSpec<'_> {
             slot3_size_bytes: self.manifest.slot3_bytes as usize,
             ..Default::default()
         };
-        let (layer, console) = vm
+        let (layer, mut console) = vm
             .run_to_l1_checkpoint(&req, self.l0_parent, request_loop)
             .context("running $init to HC_READY_FOR_REQUEST")?;
+        // `run_to_l1_checkpoint` returns only flushed console bytes; the
+        // unflushed tail is still in the `OutputPage` (Slot 3 page 0), and the
+        // first request turn resets it. Recover it from the layer's page 0.
+        if let Some((_, page)) = layer.pages.iter().find(|(idx, _)| *idx == 0) {
+            use offscript_unikernel_abi::{CONSOLE_BUF_CAP, OutputPage};
+            let len_at = std::mem::offset_of!(OutputPage, console_len);
+            let at = std::mem::offset_of!(OutputPage, console);
+            if let Some(len) = page.get(len_at..len_at + 4) {
+                let n = (u32::from_le_bytes(len.try_into().unwrap()) as usize).min(CONSOLE_BUF_CAP);
+                if let Some(tail) = page.get(at..at + n) {
+                    console.push_str(&String::from_utf8_lossy(tail));
+                }
+            }
+        }
         // Persistent volumes never rewind with RAM.
         vm.set_nvme_template(None);
         Ok((vm, layer, console))
@@ -1514,21 +1599,27 @@ fn configure_vm(vm: &mut WarmVm, manifest: &PackageManifest, wasi: Option<&WasiC
     }
 }
 
+/// `static_dirs`: `(guest path, host dir)` read-only mounts.
 fn wasi_config_for(
     manifest: &PackageManifest,
     script_sources: &std::collections::HashMap<(u64, u32), String>,
     overrides: &[(String, String)],
+    static_dirs: &[(String, PathBuf)],
 ) -> Option<WasiConfig> {
     let mut env: BTreeMap<String, String> = manifest.env.clone();
     for (k, v) in overrides {
         env.insert(k.clone(), v.clone());
     }
     let node = manifest.kind == PackageKind::L0Node;
+    // WASI programs (Rust `std::env::args`, C `main(argc, argv)`, argument
+    // parsers) expect `argv[0]`; an empty argv makes some of them panic.
+    let argv0 = !env.is_empty() || node || manifest.kind == PackageKind::StandaloneWasm;
     let cfg = WasiConfig {
-        args: if env.is_empty() && !node { Vec::new() } else { vec![manifest.name.clone()] },
+        args: if argv0 { vec![manifest.name.clone()] } else { Vec::new() },
         env: env.into_iter().collect(),
         cwd: node.then(|| "/".to_owned()),
         preopens: Vec::new(),
+        read_only_preopens: static_dirs.to_vec(),
         stdin: Vec::new(),
         script_sources: script_sources.clone(),
     };
@@ -1576,6 +1667,195 @@ fn parse_status_line(bytes: &[u8]) -> Option<(u16, usize)> {
     }
     let status = std::str::from_utf8(&bytes[..3]).ok()?.parse().ok()?;
     Some((status, nl + 1))
+}
+
+// ---------------------------------------------------------------------------
+// Static directories (`--static-dir HOST::GUEST`)
+// ---------------------------------------------------------------------------
+//
+// `static-files` section (zstd), decoded:
+//   "OFFSTAT1"
+//   entry* : tag u8 (1 = dir, 2 = file) | dir index u8 | path len u16 | path
+//            | file only: len u64 | bytes
+//   0u8    : end
+// Paths are relative, `/`-separated, parents before children.
+
+const STATIC_MAGIC: &[u8; 8] = b"OFFSTAT1";
+const STATIC_END: u8 = 0;
+const STATIC_DIR: u8 = 1;
+const STATIC_FILE: u8 = 2;
+const MAX_STATIC_DIRS: usize = 16;
+
+/// `HOST_DIR::GUEST_PATH`.
+fn parse_static_dir_spec(spec: &str) -> Result<(PathBuf, String)> {
+    let (host, guest) = spec.split_once("::").context("--static-dir expects HOST_DIR::GUEST_PATH")?;
+    Ok((PathBuf::from(host), guest.to_owned()))
+}
+
+/// Guest mount points: absolute, normalized, and not over the guest's own
+/// `/nvme` volume, `/tmp` tmpfs or `/dev`.
+fn validate_static_guest_path(p: &str) -> Result<()> {
+    let rel = p.strip_prefix('/').unwrap_or_default();
+    ensure!(
+        !rel.is_empty() && p.len() <= 255 && static_rel_path_ok(rel),
+        "--static-dir guest path `{p}` must be an absolute, normalized path such as /web-vault"
+    );
+    let top = rel.split('/').next().unwrap_or_default();
+    ensure!(!matches!(top, "nvme" | "tmp" | "dev"), "--static-dir cannot mount over /{top}");
+    Ok(())
+}
+
+/// A relative archive path: no empty, `.` or `..` components, NUL or `\`.
+fn static_rel_path_ok(p: &str) -> bool {
+    !p.is_empty()
+        && p.len() <= usize::from(u16::MAX)
+        && p.split('/').all(|c| !c.is_empty() && c != "." && c != ".." && !c.contains(['\0', '\\']))
+}
+
+fn write_static_head(w: &mut impl Write, tag: u8, dir: usize, path: &str) -> Result<u64> {
+    w.write_all(&[tag, dir as u8])?;
+    w.write_all(&(path.len() as u16).to_le_bytes())?;
+    w.write_all(path.as_bytes())?;
+    Ok(4 + path.len() as u64)
+}
+
+/// Archive `dirs` into a `static-files` section, streaming every file through
+/// the encoder (only the compressed output is held). Regular files and
+/// directories only, in sorted order; symlinks and special files are skipped,
+/// as for `--nvme-seed-dir`.
+fn build_static_section(dirs: &[(PathBuf, String)]) -> Result<Option<(OutSection, Vec<StaticDirInfo>)>> {
+    if dirs.is_empty() {
+        return Ok(None);
+    }
+    ensure!(dirs.len() <= MAX_STATIC_DIRS, "at most {MAX_STATIC_DIRS} --static-dir directories");
+    let mut enc = zstd::stream::Encoder::new(Vec::new(), ZSTD_LEVEL)?;
+    enc.write_all(STATIC_MAGIC)?;
+    let mut raw_len = STATIC_MAGIC.len() as u64;
+    let mut infos = Vec::with_capacity(dirs.len());
+    for (idx, (host, guest)) in dirs.iter().enumerate() {
+        validate_static_guest_path(guest)?;
+        ensure!(dirs[..idx].iter().all(|(_, g)| g != guest), "--static-dir guest path {guest} given twice");
+        ensure!(host.is_dir(), "--static-dir {} is not a directory", host.display());
+        let mut info = StaticDirInfo { guest_path: guest.clone(), files: 0, dirs: 0, file_bytes: 0 };
+        let mut stack = vec![(host.clone(), String::new())];
+        while let Some((dir, rel)) = stack.pop() {
+            let mut entries: Vec<_> = fs::read_dir(&dir)?.collect::<std::io::Result<_>>()?;
+            entries.sort_by_key(|e| e.file_name());
+            for e in entries {
+                let name = e.file_name();
+                let name = name.to_str().with_context(|| format!("non-UTF-8 name in {}", dir.display()))?;
+                let path = if rel.is_empty() { name.to_owned() } else { format!("{rel}/{name}") };
+                ensure!(static_rel_path_ok(&path), "unsupported file name `{path}` in --static-dir");
+                let ty = e.file_type()?;
+                if ty.is_dir() {
+                    raw_len += write_static_head(&mut enc, STATIC_DIR, idx, &path)?;
+                    info.dirs += 1;
+                    stack.push((e.path(), path));
+                } else if ty.is_file() {
+                    let mut src = File::open(e.path())?;
+                    let len = src.metadata()?.len();
+                    raw_len += write_static_head(&mut enc, STATIC_FILE, idx, &path)? + 8 + len;
+                    enc.write_all(&len.to_le_bytes())?;
+                    let copied = std::io::copy(&mut (&mut src).take(len), &mut enc)?;
+                    ensure!(copied == len, "{} changed while packaging", e.path().display());
+                    info.files += 1;
+                    info.file_bytes += len;
+                }
+            }
+        }
+        infos.push(info);
+    }
+    enc.write_all(&[STATIC_END])?;
+    raw_len += 1;
+    let stored = enc.finish()?;
+    Ok(Some((OutSection { kind: SectionKind::StaticFiles, flags: SECTION_FLAG_ZSTD, raw_len, stored }, infos)))
+}
+
+#[cfg(feature = "http")]
+/// Reads a section's stored bytes from the package file, hashing them.
+struct HashingSectionReader<'a> {
+    file: &'a File,
+    off: u64,
+    end: u64,
+    hasher: Sha256,
+}
+
+#[cfg(feature = "http")]
+impl Read for HashingSectionReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = (self.end - self.off).min(buf.len() as u64) as usize;
+        if n == 0 {
+            return Ok(0);
+        }
+        let n = self.file.read_at(&mut buf[..n], self.off)?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        self.hasher.update(&buf[..n]);
+        self.off += n as u64;
+        Ok(n)
+    }
+}
+
+/// Extract a `static-files` section into `dest/d<index>/` (`dest` must be a
+/// new, empty directory), streaming from the package file and checking the
+/// section digest and decoded length. The caller renames `dest` into place
+/// only on success.
+#[cfg(feature = "http")]
+fn extract_static_section(file: &File, entry: &SectionEntry, dirs: usize, dest: &Path) -> Result<()> {
+    ensure!(entry.compressed(), "static-files must be zstd-compressed");
+    let mut src = HashingSectionReader { file, off: entry.offset, end: entry.offset + entry.stored_len, hasher: Sha256::new() };
+    {
+        let mut dec = zstd::stream::Decoder::new(&mut src)?.take(entry.raw_len);
+        let mut magic = [0u8; 8];
+        dec.read_exact(&mut magic)?;
+        ensure!(magic == *STATIC_MAGIC, "static-files: bad magic");
+        for d in 0..dirs {
+            fs::create_dir(dest.join(format!("d{d}")))?;
+        }
+        loop {
+            let mut tag = [0u8; 1];
+            dec.read_exact(&mut tag)?;
+            if tag[0] == STATIC_END {
+                break;
+            }
+            let mut head = [0u8; 3];
+            dec.read_exact(&mut head)?;
+            let d = usize::from(head[0]);
+            ensure!(d < dirs, "static-files: directory index {d} out of range");
+            let mut path = vec![0u8; usize::from(u16::from_le_bytes([head[1], head[2]]))];
+            dec.read_exact(&mut path)?;
+            let path = String::from_utf8(path).context("static-files: non-UTF-8 path")?;
+            ensure!(static_rel_path_ok(&path), "static-files: invalid path `{path}`");
+            let target = dest.join(format!("d{d}")).join(&path);
+            match tag[0] {
+                // Parents come first; a duplicate entry fails here.
+                STATIC_DIR => fs::create_dir(&target).with_context(|| format!("static-files: mkdir {path}"))?,
+                STATIC_FILE => {
+                    let mut len = [0u8; 8];
+                    dec.read_exact(&mut len)?;
+                    let len = u64::from_le_bytes(len);
+                    let mut out = File::options()
+                        .write(true)
+                        .create_new(true)
+                        .open(&target)
+                        .with_context(|| format!("static-files: create {path}"))?;
+                    let copied = std::io::copy(&mut (&mut dec).take(len), &mut out)?;
+                    ensure!(copied == len, "static-files: {path} is truncated");
+                }
+                other => bail!("static-files: unknown entry tag {other}"),
+            }
+        }
+        ensure!(dec.limit() == 0, "static-files: decoded length does not match the directory");
+        let mut inner = dec.into_inner();
+        ensure!(std::io::copy(&mut inner, &mut std::io::sink())? == 0, "static-files: trailing data");
+    }
+    std::io::copy(&mut src, &mut std::io::sink())?;
+    ensure!(
+        src.off == src.end && <[u8; 32]>::from(src.hasher.finalize()) == entry.sha256,
+        "static-files SHA-256 mismatch (corrupted .offspkg)"
+    );
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1906,9 +2186,22 @@ impl InspectReport {
                     if l1.nvme_attached { ", NVMe controller state" } else { "" }
                 );
             }
+            None if m.per_deployment_init => {
+                let _ = writeln!(s, "  L1           none: $init writes per-deployment /nvme state; each deployment runs it at first start");
+            }
             None => {
                 let _ = writeln!(s, "  L1           none (deploy runs $init on first boot)");
             }
+        }
+        for d in &m.static_dirs {
+            let _ = writeln!(
+                s,
+                "  static       {} (read-only): {} files, {} dirs, {}",
+                d.guest_path,
+                d.files,
+                d.dirs,
+                human_bytes(d.file_bytes)
+            );
         }
         match (m.nvme_size_bytes, &m.nvme_seed) {
             (Some(size), Some(seed)) => {
@@ -1957,7 +2250,8 @@ Packaging & self-hosted deployment (docs/unikernel-packaging.md):
   offscript vm package <app.js|app.mjs|app.ts|app.wasm|app.wat|unit.cwasm> -o <app.offspkg>
                        [--name NAME] [--version SEMVER] [--mode js|native] [--node-compat]
                        [--host-fetch|--no-host-fetch] [--export NAME] [--env KEY=VAL]...
-                       [--nvme-size-mb MB] [--nvme-seed-dir DIR]
+                       [--nvme-size-mb MB] [--nvme-seed-dir DIR] [--keep-init-state]
+                       [--static-dir HOST_DIR::GUEST_PATH]...
                        [--allow-egress HOST:PORT|IP|CIDR|NAME]... [--deny-egress]
                        [--gc-heap-mb MB] [--memory-mb MB] [--healthcheck PATH] [--no-l1]
                        [--cache-dir DIR] [--unikernel-elf PATH]
@@ -1990,6 +2284,12 @@ pub fn run_cli(subcmd: &str, args: impl Iterator<Item = String>) -> Result<()> {
         "deploy" => run_deploy_cli(args.into_iter()),
         other => bail!("unknown packaging command `{other}`"),
     }
+}
+
+/// Env names that usually hold credentials (`ADMIN_TOKEN`, `DB_PASSWORD`, …).
+fn looks_secret(key: &str) -> bool {
+    let k = key.to_ascii_uppercase();
+    ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "PRIVATE", "API_KEY", "CREDENTIAL"].iter().any(|w| k.contains(w))
 }
 
 fn run_package_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
@@ -2027,6 +2327,8 @@ fn run_package_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
             "--memory-mb" => opts.memory_mb = Some(parse_mb(&next_value(&mut args, &arg)?, &arg)?),
             "--healthcheck" => opts.healthcheck = Some(next_value(&mut args, &arg)?),
             "--no-l1" => opts.no_l1 = true,
+            "--static-dir" => opts.static_dirs.push(parse_static_dir_spec(&next_value(&mut args, &arg)?)?),
+            "--keep-init-state" => opts.keep_init_state = true,
             "--cache-dir" => opts.cache_dir = Some(PathBuf::from(next_value(&mut args, &arg)?)),
             "--unikernel-elf" => opts.unikernel_elf = Some(PathBuf::from(next_value(&mut args, &arg)?)),
             "--json" => json = true,
@@ -2036,6 +2338,12 @@ fn run_package_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     }
     opts.input = input.context("usage: offscript vm package <INPUT> -o <OUT.offspkg>")?;
     opts.output = output.unwrap_or_else(|| opts.input.with_extension("offspkg"));
+    for (key, _) in opts.env.iter().filter(|(k, _)| looks_secret(k)) {
+        eprintln!(
+            "warning: --env {key} is stored in the package manifest (and any L1); pass secrets at deploy \
+             time instead: `vm deploy --env APP:{key}=...`"
+        );
+    }
     let rep = package(&opts)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&rep.manifest)?);
@@ -2058,12 +2366,18 @@ fn run_package_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     if let Some(l1) = &m.l1 {
         eprintln!("  L1: {} pages{}", l1.pages, if l1.nvme_attached { " + NVMe controller state" } else { "" });
     }
+    if m.per_deployment_init {
+        eprintln!("  $init wrote to /nvme: shipped the pre-$init volume and no L1; each deployment runs $init at first start");
+    }
+    for d in &m.static_dirs {
+        eprintln!("  static {}: {} files, {} dirs, {}", d.guest_path, d.files, d.dirs, human_bytes(d.file_bytes));
+    }
     if let Some(status) = rep.healthcheck_status {
         eprintln!("  healthcheck {}: {status}", m.healthcheck_path.as_deref().unwrap_or("/"));
     }
     eprintln!(
-        "  compile {:.1} ms, precompile {:.1} ms, $init + L1 {:.1} ms, nvme seed {:.1} ms, total {:.1} ms",
-        rep.compile_ms, rep.precompile_ms, rep.init_ms, rep.seed_ms, rep.total_ms
+        "  compile {:.1} ms, precompile {:.1} ms, $init + L1 {:.1} ms, nvme seed {:.1} ms, static {:.1} ms, total {:.1} ms",
+        rep.compile_ms, rep.precompile_ms, rep.init_ms, rep.seed_ms, rep.static_ms, rep.total_ms
     );
     Ok(())
 }
@@ -2117,6 +2431,10 @@ pub(crate) struct LoadedPackage {
     pub(crate) l1_nvme: bool,
     pub(crate) seed: Option<SeedImage>,
     pub(crate) script_sources: std::collections::HashMap<(u64, u32), String>,
+    /// The verified package file and its `static-files` entry. The section
+    /// is streamed from this descriptor (the same inode that was verified)
+    /// when a tenant starts, never held in memory.
+    pub(crate) static_files: Option<(Arc<File>, SectionEntry)>,
 }
 
 #[cfg(feature = "http")]
@@ -2151,7 +2469,20 @@ impl LoadedPackage {
             }
             None => None,
         };
+        let static_files = pkg.entry(SectionKind::StaticFiles).cloned();
+        ensure!(
+            static_files.is_some() == !manifest.static_dirs.is_empty() && manifest.static_dirs.len() <= MAX_STATIC_DIRS,
+            "static-files section does not match the manifest's static_dirs"
+        );
+        for d in &manifest.static_dirs {
+            validate_static_guest_path(&d.guest_path)?;
+        }
+        let static_files = match static_files {
+            Some(e) => Some((Arc::new(pkg.file.try_clone()?), e)),
+            None => None,
+        };
         Ok(Self {
+            static_files,
             manifest,
             package_sha256,
             unit_cwasm: Arc::new(unit),
@@ -2656,11 +2987,15 @@ pub mod deploy {
         fn prepare(&self, ctx: &Ctx) -> Result<TenantRuntime> {
             let m = &self.pkg.manifest;
             let env = ctx.env_for(&self.name);
-            let wasi = wasi_config_for(m, &self.pkg.script_sources, &env);
+            let tenant_dir = ctx.state_dir.join(&self.name);
+            let static_dirs = match &self.pkg.static_files {
+                Some((file, entry)) => static_dirs_for(&tenant_dir, file, entry, m)?,
+                None => Vec::new(),
+            };
+            let wasi = wasi_config_for(m, &self.pkg.script_sources, &env, &static_dirs);
             let kvm = &ctx.kvm;
 
             // `/nvme`: open (or create from the seed) the persistent disk.
-            let tenant_dir = ctx.state_dir.join(&self.name);
             let package_sha256 = hex_encode(&self.pkg.package_sha256);
             let mut disk = None;
             let mut disk_pristine = false;
@@ -2774,6 +3109,48 @@ pub mod deploy {
         }
     }
 
+    /// `(guest path, host dir)` read-only mounts for a package's static
+    /// directories, extracted once per section digest into
+    /// `<tenant>/static-<sha16>/d<N>` (verified while streaming, renamed into
+    /// place only when complete). Other versions' directories are removed:
+    /// a new version prepares only after the old tenant has stopped.
+    fn static_dirs_for(
+        tenant_dir: &Path,
+        file: &File,
+        entry: &SectionEntry,
+        m: &PackageManifest,
+    ) -> Result<Vec<(String, PathBuf)>> {
+        fs::create_dir_all(tenant_dir)?;
+        let name = format!("static-{}", &hex_encode(&entry.sha256)[..16]);
+        let root = tenant_dir.join(&name);
+        if !root.is_dir() {
+            let t = Instant::now();
+            let tmp = tenant_dir.join(format!(".{name}.tmp"));
+            let _ = fs::remove_dir_all(&tmp);
+            fs::create_dir(&tmp)?;
+            if let Err(e) = extract_static_section(file, entry, m.static_dirs.len(), &tmp) {
+                let _ = fs::remove_dir_all(&tmp);
+                return Err(e.context(format!("extracting static files of `{}`", m.name)));
+            }
+            fs::rename(&tmp, &root)?;
+            eprintln!(
+                "[deploy] {}: extracted {} static files ({}) in {:.1} ms",
+                m.name,
+                m.static_dirs.iter().map(|d| d.files).sum::<u64>(),
+                human_bytes(m.static_dirs.iter().map(|d| d.file_bytes).sum()),
+                ms(t)
+            );
+        }
+        for e in fs::read_dir(tenant_dir)?.flatten() {
+            let n = e.file_name();
+            let n = n.to_string_lossy();
+            if (n.starts_with("static-") || n.starts_with(".static-")) && n != name.as_str() {
+                let _ = fs::remove_dir_all(e.path());
+            }
+        }
+        Ok(m.static_dirs.iter().enumerate().map(|(i, d)| (d.guest_path.clone(), root.join(format!("d{i}")))).collect())
+    }
+
     fn open_tenant_disk(
         ctx: &Ctx,
         app: &str,
@@ -2871,7 +3248,9 @@ pub mod deploy {
                 }
                 (None, disk) => {
                     let l0 = self.cold_l0(kvm)?;
-                    Ok(self.boot_spec(&l0).cold_boot(kvm, disk, true)?.0)
+                    let (vm, _, console) = self.boot_spec(&l0).cold_boot(kvm, disk, true)?;
+                    print_guest_lines(&self.manifest.name, console.as_bytes());
+                    Ok(vm)
                 }
             }
         }
@@ -3000,6 +3379,48 @@ pub mod deploy {
                 Err(e)
             }
         }
+    }
+
+    /// Guest console output, one `[app] line` per line on stderr.
+    fn print_guest_lines(app: &str, bytes: &[u8]) {
+        for line in String::from_utf8_lossy(bytes).lines().filter(|l| !l.trim().is_empty()) {
+            eprintln!("[{app}] {line}");
+        }
+    }
+
+    /// `STATUS\n` + `name\tvalue\n`* + `\n`: a well-formed text reply head.
+    fn text_reply_head_ok(b: &[u8]) -> bool {
+        let Some((status, mut pos)) = parse_status_line(b) else { return false };
+        if !(100..=599).contains(&status) {
+            return false;
+        }
+        loop {
+            let Some(eol) = b[pos..].iter().position(|&c| c == b'\n') else { return false };
+            let line = &b[pos..pos + eol];
+            if line.is_empty() {
+                return true;
+            }
+            if !line.contains(&b'\t') {
+                return false;
+            }
+            pos += eol + 1;
+        }
+    }
+
+    /// Length of guest console output (stdout/stderr written during the
+    /// turn) in front of a flat dispatch reply. `None` when the reply starts
+    /// at offset 0, the normal case, or when no reply head can be found.
+    pub(super) fn console_prefix_len(raw: &[u8]) -> Option<usize> {
+        let is_reply =
+            |b: &[u8]| text_reply_head_ok(b) || offscript_unikernel_vmm::snapshot::split_binary_egress(b).is_some();
+        if is_reply(raw) {
+            return None;
+        }
+        raw.iter()
+            .enumerate()
+            .filter(|&(i, &c)| c == b'\n' && i + 1 < raw.len())
+            .map(|(i, _)| i + 1)
+            .find(|&at| is_reply(&raw[at..]))
     }
 
     /// Decode a flat `STATUS\nname\tvalue\n…\n\nbody` reply (binary-safe).
@@ -3307,7 +3728,23 @@ pub mod deploy {
         }
         tenant.requests.fetch_add(1, Ordering::Relaxed);
         match reply_rx.await {
-            Ok(Ok(ReplyBody::Flat(bytes))) => decode_flat_response(bytes, tenant.pkg.manifest.handler),
+            Ok(Ok(ReplyBody::Flat(mut bytes))) => {
+                let handler = tenant.pkg.manifest.handler;
+                if handler == AppHandler::WasmHttpDispatch
+                    && let Some(at) = console_prefix_len(&bytes)
+                {
+                    // Guest stdout/stderr written during the turn precedes
+                    // the reply in the console buffer: log it, serve the rest.
+                    print_guest_lines(&tenant.name, &bytes[..at]);
+                    bytes.drain(..at);
+                    if let Some((status, headers, body)) = offscript_unikernel_vmm::snapshot::split_binary_egress(&bytes) {
+                        let (tx, rx) = tokio::sync::mpsc::channel(1);
+                        let _ = tx.try_send(Ok(Bytes::copy_from_slice(body)));
+                        return streamed_response(status, headers, rx);
+                    }
+                }
+                decode_flat_response(bytes, handler)
+            }
             Ok(Ok(ReplyBody::Stream { status, headers, rx })) => streamed_response(status, &headers, rx),
             Ok(Err(e)) => {
                 tenant.errors.fetch_add(1, Ordering::Relaxed);
@@ -4091,6 +4528,222 @@ serve(async (req) => {
             server.shutdown().await.unwrap();
         });
         assert_eq!(read_fat_file(&img, "data.bin").map(|d| d.len()), Some(payload.len()));
+    }
+
+    /// The vault app plus what a real WASI server (Vaultwarden) does at
+    /// `$init` and per request: it needs `argv[0]`, generates a secret on
+    /// `/nvme` (`key.bin`, from `random_get`), serves files from a read-only
+    /// static mount (`/stat`), and logs to stdout during a request.
+    fn keyed_wat() -> String {
+        let imports = r#"(import "wasi_snapshot_preview1" "args_sizes_get" (func $args_sizes_get (param i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "random_get" (func $random_get (param i32 i32) (result i32)))
+  (memory (export "memory") 32)
+  (global $stat (mut i32) (i32.const -1))
+  (data (i32.const 400) "/stat")
+  (data (i32.const 416) "index.txt")
+  (data (i32.const 432) "key.bin")
+  (data (i32.const 448) "new")
+  (data (i32.const 464) "static log line\n")"#;
+        let funcs = r#"(func $find_pre (param $name i32) (result i32)
+    (local $fd i32)
+    (local.set $fd (i32.const 3))
+    (block $done (loop $l
+      (br_if $done (i32.ge_u (local.get $fd) (i32.const 16)))
+      (if (i32.eqz (call $prestat_get (local.get $fd) (i32.const 16)))
+        (then
+          (if (i32.eq (i32.load (i32.const 20)) (i32.const 5))
+            (then
+              (drop (call $prestat_name (local.get $fd) (i32.const 32) (i32.const 5)))
+              (if (i32.and
+                    (i32.eq (i32.load (i32.const 32)) (i32.load (local.get $name)))
+                    (i32.eq (i32.load8_u (i32.const 36)) (i32.load8_u (i32.add (local.get $name) (i32.const 4)))))
+                (then (return (local.get $fd))))))))
+      (local.set $fd (i32.add (local.get $fd) (i32.const 1)))
+      (br $l)))
+    (i32.const -1))
+
+  ;; fd, or minus the WASI errno.
+  (func $open_at (param $dir i32) (param $p i32) (param $n i32) (param $oflags i32) (result i32)
+    (local $e i32)
+    (if (i32.lt_s (local.get $dir) (i32.const 0)) (then (return (i32.const -1))))
+    (local.set $e (call $path_open (local.get $dir) (i32.const 0) (local.get $p) (local.get $n) (local.get $oflags)
+          (i64.const -1) (i64.const -1) (i32.const 0) (i32.const 12)))
+    (if (local.get $e) (then (return (i32.sub (i32.const 0) (local.get $e)))))
+    (i32.load (i32.const 12)))
+
+  (func (export "_initialize")"#;
+        let init = r#"(call $find_nvme)
+    (drop (call $args_sizes_get (i32.const 24) (i32.const 28)))
+    (if (i32.eqz (i32.load (i32.const 24))) (then unreachable))
+    (global.set $stat (call $find_pre (i32.const 400)))
+    ;; key.bin: generated once per disk.
+    (local.set $fd (call $open (i32.const 432) (i32.const 7) (i32.const 0)))
+    (if (i32.ge_s (local.get $fd) (i32.const 0))
+      (then (drop (call $fd_close (local.get $fd))))
+      (else
+        (drop (call $random_get (i32.const 2048) (i32.const 32)))
+        (local.set $fd (call $open (i32.const 432) (i32.const 7) (i32.const 9)))
+        (if (i32.ge_s (local.get $fd) (i32.const 0))
+          (then
+            (drop (call $write_all (local.get $fd) (i32.const 2048) (i32.const 32)))
+            (drop (call $fd_sync (local.get $fd)))
+            (drop (call $fd_close (local.get $fd)))))))"#;
+        let routes = r#";; GET /key
+    (if (i32.eq (local.get $route) (i32.const 107))
+      (then
+        (local.set $fd (call $open (i32.const 432) (i32.const 7) (i32.const 0)))
+        (if (i32.lt_s (local.get $fd) (i32.const 0)) (then (call $puts (i32.const 288)) (return (i32.const 0))))
+        (local.set $n (call $read_all (local.get $fd) (i32.const 8192) (i32.const 64)))
+        (drop (call $fd_close (local.get $fd)))
+        (call $binary_head)
+        (call $putmem (i32.const 8192) (local.get $n))
+        (return (i32.const 0))))
+    ;; GET /static: /stat/index.txt, after a stdout log line.
+    (if (i32.eq (local.get $route) (i32.const 115))
+      (then
+        (drop (call $write_all (i32.const 1) (i32.const 464) (i32.const 16)))
+        (local.set $fd (call $open_at (global.get $stat) (i32.const 416) (i32.const 9) (i32.const 0)))
+        (if (i32.lt_s (local.get $fd) (i32.const 0)) (then (call $puts (i32.const 288)) (return (i32.const 0))))
+        (local.set $n (call $read_all (local.get $fd) (i32.const 8192) (i32.const 4096)))
+        (drop (call $fd_close (local.get $fd)))
+        (call $puts (i32.const 96))
+        (call $putmem (i32.const 8192) (local.get $n))
+        (return (i32.const 0))))
+    ;; GET /write: creating /stat/new must fail with EROFS (69).
+    (if (i32.eq (local.get $route) (i32.const 119))
+      (then
+        (local.set $fd (call $open_at (global.get $stat) (i32.const 448) (i32.const 3) (i32.const 1)))
+        (if (i32.eq (local.get $fd) (i32.const -69)) (then (call $puts (i32.const 224)) (return (i32.const 0))))
+        (call $puts (i32.const 352))
+        (return (i32.const 0))))
+    (call $puts (i32.const 288))
+    (i32.const 0))
+)"#;
+        let mut wat = VAULT_WAT.to_owned();
+        for (from, to) in [
+            (r#"(memory (export "memory") 32)"#, imports),
+            (r#"(func (export "_initialize")"#, funcs),
+            ("(call $find_nvme)\n    (local.set $fd", &format!("{init}\n    (local.set $fd")),
+            ("(call $puts (i32.const 288))\n    (i32.const 0))\n)", routes),
+        ] {
+            assert_eq!(wat.matches(from).count(), 1, "{from}");
+            wat = wat.replace(from, to);
+        }
+        wat
+    }
+
+    fn package_keyed(dir: &Path, version: &str, static_text: &str) -> (PathBuf, PackageReport) {
+        let seed = dir.join("seed");
+        fs::create_dir_all(&seed).unwrap();
+        fs::write(seed.join("config.json"), VAULT_CONFIG).unwrap();
+        let stat = dir.join(format!("static-{version}"));
+        fs::create_dir_all(stat.join("sub")).unwrap();
+        fs::write(stat.join("index.txt"), static_text).unwrap();
+        fs::write(stat.join("sub/a.bin"), vec![7u8; 3000]).unwrap();
+        let src = dir.join("keyed.wat");
+        fs::write(&src, keyed_wat()).unwrap();
+        let out = dir.join(format!("keyed-{version}.offspkg"));
+        let rep = package(&PackageOptions {
+            input: src,
+            output: out.clone(),
+            name: Some("keyed".into()),
+            version: Some(version.into()),
+            nvme_size_mb: Some(16),
+            nvme_seed_dir: Some(seed),
+            memory_mb: Some(64),
+            healthcheck: Some("/static".into()),
+            static_dirs: vec![(stat, "/stat".into())],
+            ..Default::default()
+        })
+        .expect("packaging keyed.wat");
+        (out, rep)
+    }
+
+    /// Package-time `$init` output on `/nvme` is per-deployment state: the
+    /// package carries the pre-`$init` volume and no `L1`, so two
+    /// deployments generate different keys. Also: `argv[0]` for standalone
+    /// WASI, read-only `--static-dir` mounts (extracted per version, old ones
+    /// removed on upgrade), and guest stdout during a turn kept out of the reply.
+    #[test]
+    fn per_deployment_init_static_dirs_and_argv0() {
+        let dir = scratch("keyed");
+        let (pkg, rep) = package_keyed(&dir, "1.0.0", "static v1\n");
+        let m = &rep.manifest;
+        assert_eq!(rep.healthcheck_status, Some(200));
+        assert!(m.per_deployment_init, "$init wrote key.bin");
+        assert!(m.l1.is_none() && m.section(SectionKind::L1Snapshot).is_none());
+        assert_eq!(m.nvme_seed.as_ref().map(|s| s.origin.as_str()), Some("seed-dir"));
+        assert_eq!(
+            m.static_dirs,
+            vec![StaticDirInfo { guest_path: "/stat".into(), files: 2, dirs: 1, file_bytes: 10 + 3000 }]
+        );
+        // The shipped volume is the seed directory only: no key.
+        let img = dir.join("seed.img");
+        fs::write(&img, PackageFile::open(&pkg).unwrap().read_section(SectionKind::NvmeSeed).unwrap().unwrap()).unwrap();
+        assert_eq!(read_fat_file(&img, "config.json").as_deref(), Some(VAULT_CONFIG.as_bytes()));
+        assert_eq!(read_fat_file(&img, "key.bin"), None);
+        assert!(inspect_package(&pkg, None).unwrap().render().contains("static       /stat (read-only): 2 files"));
+
+        let rt = runtime();
+        let serve = |pkg: &Path, state: &Path| {
+            rt.block_on(async {
+                let server = DeployServerBuilder::new(deploy_opts(vec![pkg.to_path_buf()], state)).start().await.unwrap();
+                let addr = server.address;
+                let c = client(addr, &["keyed"]);
+                let get = |path: &'static str| {
+                    let c = c.clone();
+                    async move {
+                        let r = c.get(format!("http://keyed.localhost:{}{path}", addr.port())).send().await.unwrap();
+                        (r.status().as_u16(), r.bytes().await.unwrap().to_vec())
+                    }
+                };
+                let (status, key) = get("/key").await;
+                assert_eq!((status, key.len()), (200, 32));
+                let (status, text) = get("/static").await;
+                assert_eq!(status, 200, "{}", String::from_utf8_lossy(&text));
+                assert_eq!(get("/write").await.0, 201, "creating a file under a static mount must fail with EROFS");
+                server.shutdown().await.unwrap();
+                (key, text)
+            })
+        };
+        let (state_a, state_b) = (dir.join("state-a"), dir.join("state-b"));
+        let (key_a, text) = serve(&pkg, &state_a);
+        assert_eq!(text, b"static v1\n");
+        let (key_b, _) = serve(&pkg, &state_b);
+        assert_ne!(key_a, key_b, "two deployments of one package must not share $init secrets");
+        let a_bin = |state: &Path| {
+            fs::read_dir(state.join("keyed"))
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("static-"))
+                .map(|e| fs::read(e.path().join("d0/sub/a.bin")).unwrap().len())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(a_bin(&state_a), vec![3000]);
+
+        // Upgrade on the same state: the key survives, the static files are
+        // the new version's, and the old version's directory is gone.
+        let (pkg2, _) = package_keyed(&dir, "2.0.0", "static v2\n");
+        let (key_a2, text) = serve(&pkg2, &state_a);
+        assert_eq!((key_a2, text.as_slice()), (key_a, &b"static v2\n"[..]));
+        assert_eq!(a_bin(&state_a), vec![3000]);
+    }
+
+    #[test]
+    fn console_output_before_a_flat_reply_is_split_off() {
+        use super::deploy::console_prefix_len;
+        assert_eq!(console_prefix_len(b"200\ncontent-type\ttext/plain\n\nok"), None);
+        assert_eq!(console_prefix_len(b"204\n\n"), None);
+        let logged = b"[INFO] GET /alive\nwarn: 200 things\n200\ncontent-type\ttext/plain\n\n200\nok";
+        assert_eq!(console_prefix_len(logged), Some(35));
+        assert_eq!(&logged[35..39], b"200\n");
+        let mut binary = b"log line\nB".to_vec();
+        let head = b"201\nx-a\tb\n";
+        binary.extend_from_slice(&(head.len() as u32).to_le_bytes());
+        binary.extend_from_slice(head);
+        binary.extend_from_slice(b"\x00\x01body");
+        assert_eq!(console_prefix_len(&binary), Some(9));
+        assert_eq!(console_prefix_len(b"no reply here\nat all"), None);
     }
 
     // -- Custom `NvmeBlockBackend` (object-store shaped) -------------------------

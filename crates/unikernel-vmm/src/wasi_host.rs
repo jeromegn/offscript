@@ -36,6 +36,7 @@ const ENOTEMPTY: i32 = 55;
 const EPERM: i32 = 63;
 const EXDEV: i32 = 75;
 const ENOTCAPABLE: i32 = 76;
+const EROFS: i32 = 69;
 
 const FILETYPE_UNKNOWN: u8 = 0;
 const FILETYPE_DIRECTORY: u8 = 3;
@@ -216,6 +217,10 @@ pub struct WasiConfig {
     pub cwd: Option<String>,
     /// Sandboxed directory mounts: `(guest_path, host_path)`.
     pub preopens: Vec<(String, PathBuf)>,
+    /// Like `preopens`, but creating, writing, truncating, renaming,
+    /// unlinking or making directories under them fails with `EROFS`
+    /// (packaged static assets).
+    pub read_only_preopens: Vec<(String, PathBuf)>,
     pub stdin: Vec<u8>,
     /// Registered script sources (`(hash, utf16_units) -> utf8_text`) for
     /// `Function.prototype.toString()` via `offscript:js::script_source`.
@@ -232,6 +237,7 @@ impl WasiConfig {
         !self.args.is_empty()
             || !self.env.is_empty()
             || !self.preopens.is_empty()
+            || !self.read_only_preopens.is_empty()
             || !self.stdin.is_empty()
             || self.cwd.is_some()
     }
@@ -476,6 +482,7 @@ struct PreopenRoot {
     guest_path: String,
     guest_prefix: String,
     canonical_root: PathBuf,
+    read_only: bool,
 }
 
 enum HostOpenEntry {
@@ -1132,8 +1139,10 @@ impl WasiHostState {
             return;
         }
         self.preopens_built = true;
-        let preopens = self.config.preopens.clone();
-        for (guest_path, host_path) in preopens {
+        let writable = self.config.preopens.iter().map(|(g, h)| (g.clone(), h.clone(), false));
+        let read_only = self.config.read_only_preopens.iter().map(|(g, h)| (g.clone(), h.clone(), true));
+        let preopens: Vec<_> = writable.chain(read_only).collect();
+        for (guest_path, host_path, read_only) in preopens {
             let Ok(canonical_root) = fs::canonicalize(&host_path) else {
                 continue;
             };
@@ -1149,6 +1158,7 @@ impl WasiHostState {
                 guest_path,
                 guest_prefix,
                 canonical_root: canonical_root.clone(),
+                read_only,
             });
             self.open_files.insert(
                 host_fd,
@@ -1184,12 +1194,47 @@ impl WasiHostState {
         }
     }
 
+    /// [`Self::resolve_dir_entry`] for an operation that modifies the tree:
+    /// `EROFS` under a read-only preopen.
+    fn resolve_dir_entry_mut(&self, dir_fd: u32) -> std::result::Result<(usize, &Path, &Path), i32> {
+        let entry = self.resolve_dir_entry(dir_fd)?;
+        if self.preopen_roots[entry.0].read_only {
+            return Err(EROFS);
+        }
+        Ok(entry)
+    }
+
+    /// [`Self::resolve_virtual_to_host`] for a `node:fs` call that modifies
+    /// the tree: `EROFS` under a read-only preopen.
+    fn resolve_virtual_to_host_mut(
+        &mut self,
+        raw_path: &str,
+        follow_last: bool,
+        allow_missing_leaf: bool,
+    ) -> std::result::Result<(PathBuf, String), (&'static str, String)> {
+        let (root_idx, host, norm) = self.resolve_virtual_in_root(raw_path, follow_last, allow_missing_leaf)?;
+        if self.preopen_roots[root_idx].read_only {
+            return Err(("EROFS", format!("EROFS: read-only file system, '{norm}'")));
+        }
+        Ok((host, norm))
+    }
+
     fn resolve_virtual_to_host(
         &mut self,
         raw_path: &str,
         follow_last: bool,
         allow_missing_leaf: bool,
     ) -> std::result::Result<(PathBuf, String), (&'static str, String)> {
+        self.resolve_virtual_in_root(raw_path, follow_last, allow_missing_leaf).map(|(_, host, norm)| (host, norm))
+    }
+
+    /// `(preopen root index, host path, normalized guest path)`.
+    fn resolve_virtual_in_root(
+        &mut self,
+        raw_path: &str,
+        follow_last: bool,
+        allow_missing_leaf: bool,
+    ) -> std::result::Result<(usize, PathBuf, String), (&'static str, String)> {
         self.ensure_preopens();
         if raw_path.is_empty() {
             return Err(("ENOENT", String::from("ENOENT: no such file or directory, ''")));
@@ -1237,7 +1282,7 @@ impl WasiHostState {
         };
         let canon_root = self.preopen_roots[root_idx].canonical_root.clone();
         match resolve_confined(&canon_root, &canon_root, rel, follow_last, allow_missing_leaf) {
-            Ok(host_path) => Ok((host_path, norm)),
+            Ok(host_path) => Ok((root_idx, host_path, norm)),
             Err(ENOENT) => Err(("ENOENT", format!("ENOENT: no such file or directory, '{norm}'"))),
             Err(ENOTDIR) => Err(("ENOTDIR", format!("ENOTDIR: not a directory, '{norm}'"))),
             Err(EISDIR) => Err(("EISDIR", format!("EISDIR: illegal operation on a directory, '{norm}'"))),
@@ -1449,7 +1494,13 @@ impl WasiHostState {
                 use std::os::unix::fs::OpenOptionsExt as _;
                 opts.custom_flags(libc::O_NOFOLLOW);
             }
-            let want_write = creat || trunc || append || (req.arg2 & (1 << 6)) != 0;
+            let read_only = self.preopen_roots[root_idx].read_only;
+            if read_only && (creat || trunc || append) {
+                return (HostCallResponse { status: EROFS, ..Default::default() }, Vec::new());
+            }
+            // Write rights under a read-only preopen open the file read-only;
+            // writes through the descriptor then fail (`EBADF`).
+            let want_write = !read_only && (creat || trunc || append || (req.arg2 & (1 << 6)) != 0);
             if want_write {
                 opts.write(true);
             }
@@ -1728,7 +1779,7 @@ impl WasiHostState {
         let Ok(rel) = std::str::from_utf8(req_bytes) else {
             return (HostCallResponse { status: EINVAL, ..Default::default() }, Vec::new());
         };
-        let target = match self.resolve_dir_entry(req.arg0 as u32) {
+        let target = match self.resolve_dir_entry_mut(req.arg0 as u32) {
             Ok((_, root, base)) => match resolve_confined(root, base, rel, false, true) {
                 Ok(p) => p,
                 Err(e) => return (HostCallResponse { status: e, ..Default::default() }, Vec::new()),
@@ -1755,7 +1806,7 @@ impl WasiHostState {
         let Ok(rel) = std::str::from_utf8(req_bytes) else {
             return (HostCallResponse { status: EINVAL, ..Default::default() }, Vec::new());
         };
-        let (root, target) = match self.resolve_dir_entry(req.arg0 as u32) {
+        let (root, target) = match self.resolve_dir_entry_mut(req.arg0 as u32) {
             Ok((_, root, base)) => match resolve_confined(root, base, rel, false, false) {
                 Ok(p) => (root, p),
                 Err(e) => return (HostCallResponse { status: e, ..Default::default() }, Vec::new()),
@@ -1785,7 +1836,7 @@ impl WasiHostState {
         let Ok(rel) = std::str::from_utf8(req_bytes) else {
             return (HostCallResponse { status: EINVAL, ..Default::default() }, Vec::new());
         };
-        let target = match self.resolve_dir_entry(req.arg0 as u32) {
+        let target = match self.resolve_dir_entry_mut(req.arg0 as u32) {
             Ok((_, root, base)) => match resolve_confined(root, base, rel, false, false) {
                 Ok(p) => p,
                 Err(e) => return (HostCallResponse { status: e, ..Default::default() }, Vec::new()),
@@ -1822,14 +1873,14 @@ impl WasiHostState {
         ) else {
             return (HostCallResponse { status: EINVAL, ..Default::default() }, Vec::new());
         };
-        let old_p = match self.resolve_dir_entry(req.arg0 as u32) {
+        let old_p = match self.resolve_dir_entry_mut(req.arg0 as u32) {
             Ok((_, root, base)) => match resolve_confined(root, base, old_rel, false, false) {
                 Ok(p) => p,
                 Err(e) => return (HostCallResponse { status: e, ..Default::default() }, Vec::new()),
             },
             Err(e) => return (HostCallResponse { status: e, ..Default::default() }, Vec::new()),
         };
-        let new_p = match self.resolve_dir_entry(req.arg1 as u32) {
+        let new_p = match self.resolve_dir_entry_mut(req.arg1 as u32) {
             Ok((_, root, base)) => match resolve_confined(root, base, new_rel, false, true) {
                 Ok(p) => p,
                 Err(e) => return (HostCallResponse { status: e, ..Default::default() }, Vec::new()),
@@ -1904,7 +1955,7 @@ impl WasiHostState {
         {
             return (HostCallResponse { status: ENOTCAPABLE, ..Default::default() }, Vec::new());
         }
-        let link_p = match self.resolve_dir_entry(req.arg0 as u32) {
+        let link_p = match self.resolve_dir_entry_mut(req.arg0 as u32) {
             Ok((_, root, base)) => match resolve_confined(root, base, link_rel, false, true) {
                 Ok(p) => p,
                 Err(e) => return (HostCallResponse { status: e, ..Default::default() }, Vec::new()),
@@ -2634,7 +2685,7 @@ impl WasiHostState {
                 let Some((raw, append)) = parse_json_str_bool(meta) else {
                     return fs_fail("EINVAL", "Invalid writeFile metadata");
                 };
-                let (host_p, norm) = match self.resolve_virtual_to_host(&raw, true, true) {
+                let (host_p, norm) = match self.resolve_virtual_to_host_mut(&raw, true, true) {
                     Ok(v) => v,
                     Err((c, m)) => return fs_fail(c, &m),
                 };
@@ -2658,7 +2709,7 @@ impl WasiHostState {
                 let Some((raw, recursive)) = parse_json_str_bool(meta) else {
                     return fs_fail("EINVAL", "Invalid mkdir metadata");
                 };
-                let (host_p, norm) = match self.resolve_virtual_to_host(&raw, true, true) {
+                let (host_p, norm) = match self.resolve_virtual_to_host_mut(&raw, true, true) {
                     Ok(v) => v,
                     Err((c, m)) => return fs_fail(c, &m),
                 };
@@ -2762,7 +2813,7 @@ impl WasiHostState {
                 let Ok(raw) = std::str::from_utf8(meta) else {
                     return fs_fail("EINVAL", "Invalid UTF-8 path");
                 };
-                let (host_p, norm) = match self.resolve_virtual_to_host(raw, false, false) {
+                let (host_p, norm) = match self.resolve_virtual_to_host_mut(raw, false, false) {
                     Ok(v) => v,
                     Err((c, m)) => return fs_fail(c, &m),
                 };
@@ -2779,7 +2830,7 @@ impl WasiHostState {
                 let Some((raw, recursive, force)) = parse_json_str_bool_bool(meta) else {
                     return fs_fail("EINVAL", "Invalid rm metadata");
                 };
-                let (host_p, norm) = match self.resolve_virtual_to_host(&raw, false, false) {
+                let (host_p, norm) = match self.resolve_virtual_to_host_mut(&raw, false, false) {
                     Ok(v) => v,
                     Err(("ENOENT", _)) if force => return fs_void(),
                     Err((c, m)) => return fs_fail(c, &m),
@@ -2815,11 +2866,11 @@ impl WasiHostState {
                 let Some((r1, r2)) = parse_json_str_str(meta) else {
                     return fs_fail("EINVAL", "Invalid rename metadata");
                 };
-                let (p1, n1) = match self.resolve_virtual_to_host(&r1, false, false) {
+                let (p1, n1) = match self.resolve_virtual_to_host_mut(&r1, false, false) {
                     Ok(v) => v,
                     Err((c, m)) => return fs_fail(c, &m),
                 };
-                let (p2, _) = match self.resolve_virtual_to_host(&r2, false, true) {
+                let (p2, _) = match self.resolve_virtual_to_host_mut(&r2, false, true) {
                     Ok(v) => v,
                     Err((c, m)) => return fs_fail(c, &m),
                 };

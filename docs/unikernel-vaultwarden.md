@@ -1,0 +1,287 @@
+# Self-hosting Vaultwarden on the Offscript unikernel (`.offspkg`)
+
+Vaultwarden, compiled to a single `wasm32-wasip1` module, runs as an
+`offscript vm deploy` tenant. SQLite lives on the tenant's persistent `/nvme`
+disk, and the web vault ships inside the package as a read-only static
+directory.
+
+**Status.** Measured on this host. A package built from the real
+`vaultwarden.wasm` with the commands below passes the port's end-to-end check
+(`tools/wasm/e2e.py`):
+- register, password login, cipher create, a 200 KB encrypted attachment
+  round trip, `/api/sync`, refresh token and the admin panel;
+- the web vault at `/`.
+
+It also works with the official `bw` CLI 2026.10.1: login, sync, list,
+attachment download and folder create. Data survives a graceful restart,
+`kill -9`, and upgrades to a new package version, both by hot reload and by
+restart, with migrations running on the existing disk.
+
+The port itself is described in `UNIKERNEL_WASM.md` on the Vaultwarden branch
+`unikernel/wasm`. The package format and `deploy` are described in
+[unikernel-packaging.md](unikernel-packaging.md).
+
+## From a clean checkout to a running vault
+
+Requirements:
+- Linux x86_64 with `/dev/kvm`;
+- Rust 1.99 with the `wasm32-wasip1` target;
+- Nix, which provides the port's clang and wasi-libc.
+
+```sh
+# 1. Offscript CLI and the Ring-0 guest kernel (Offscript checkout).
+#    These are the commands used for the measurements below. The guest ELF must
+#    be built from crates/unikernel so its .cargo/config.toml applies;
+#    `offscript` finds it next to its target directory.
+scripts/agent-cargo.sh build --bin offscript --features unikernel-vm,http
+(cd crates/unikernel && ../../scripts/agent-cargo.sh build --target x86_64-unknown-none)
+OFFSCRIPT=$PWD/target/test262/offscript
+
+# 2. Vaultwarden as wasm32-wasip1 (Vaultwarden checkout, branch unikernel/wasm).
+tools/wasm/build.sh            # -> target/wasm32-wasip1/release/vaultwarden.wasm (~2 min)
+
+# 3. The web vault (bw_web_builds release matching the Vaultwarden version).
+curl -LO https://github.com/dani-garcia/bw_web_builds/releases/download/v2026.7.0/bw_web_v2026.7.0.tar.gz
+echo '002e972bf0d0487ec0324b06d916de33e29de4c29bffd92ee3b843084c300570  bw_web_v2026.7.0.tar.gz' | sha256sum -c
+tar xzf bw_web_v2026.7.0.tar.gz          # -> web-vault/ (279 files, 142 MiB)
+
+# 4. Package.
+$OFFSCRIPT vm package target/wasm32-wasip1/release/vaultwarden.wasm -o vaultwarden.offspkg \
+    --version 2026.6.0 --nvme-size-mb 1024 --memory-mb 512 \
+    --static-dir web-vault::/web-vault --env WEB_VAULT_FOLDER=/web-vault \
+    --healthcheck /alive
+
+# 5. Deploy (one listener, persistent state).
+$OFFSCRIPT vm deploy vaultwarden.offspkg --state-dir /var/lib/offscript \
+    --listen 127.0.0.1:8080 \
+    --env 'vaultwarden:ADMIN_TOKEN=$argon2id$v=19$m=65540,t=3,p=4$...' \
+    --env vaultwarden:DOMAIN=https://vault.example.com
+```
+
+`--apps-dir DIR` instead of an explicit file enables hot reload: an upgraded
+package dropped into the directory replaces the running version. See
+[Upgrades](#upgrades-and-persistence).
+
+**TLS.** `deploy` serves plain HTTP. Bitwarden clients refuse non-HTTPS
+servers (the CLI fails with "Insecure URL not allowed"), so put a TLS reverse
+proxy in front and set `DOMAIN` to its public `https://` URL. The `bw` run
+above went through a local TLS proxy.
+
+### Environment
+
+| Variable | Where | Notes |
+|---|---|---|
+| `WEB_VAULT_FOLDER=/web-vault` | `package --env` | Must match the `--static-dir` guest path. The port's default is `/nvme/web-vault/`. Not a secret. |
+| `ADMIN_TOKEN` | **`deploy --env vaultwarden:...`** | Secret: never `package --env`. Prefer an Argon2 PHC string: command lines are visible in `ps`, and a plain token makes Vaultwarden print a warning. Unset = admin panel disabled. |
+| `DOMAIN` | `deploy --env` | Public URL. Attachment and email links are built from it. |
+| `SIGNUPS_ALLOWED`, `INVITATIONS_ALLOWED`, `PASSWORD_ITERATIONS`, … | `deploy --env` | Any Vaultwarden setting. Deploy-time env does not change the package. |
+| `LOG_FILE=/nvme/data/vaultwarden.log` | either | Logs written during requests go there. Boot logs always appear on `deploy`'s stderr as `[vaultwarden] ...`. |
+| `VW_UNIKERNEL_DISPATCH_LOG=stdout` | either | Request-time logs on `deploy`'s stderr. `deploy` now splits them off the reply. |
+
+Data lives at `/nvme/data`: `db.sqlite3`, `rsa_key.pem`, attachments and
+sends. On the host it is `<state-dir>/vaultwarden/nvme.img`, an ordinary
+FAT32 image. Back it up with the deploy stopped, or copy `db.sqlite3` out with
+`mcopy -i nvme.img ::/data/db.sqlite3 .`.
+
+## What had to change
+
+These are the differences between the port's own host harness (`vw-offscript`)
+and `vm package` / `vm deploy`, and where each was fixed.
+
+| Gap | Symptom with the stock pipeline | Fix (Offscript, general) |
+|---|---|---|
+| **No `argv[0]`.** Standalone packages without `--env` got an empty argv. | `$init` panicked in `pico_args::Arguments::from_env` ("removal index (is 0) should be < len (is 0)"). | Standalone WASI packages always get `argv = [<app name>]`. |
+| **Web vault location.** The harness mounted a host directory (`--dir`). Packages had no equivalent. | `$init` exited with "Web vault is not found at '/nvme/web-vault/'". | `vm package --static-dir HOST::GUEST`: a `static-files` section, extracted per package version by `deploy` and mounted **read-only** (new `WasiConfig::read_only_preopens` in the VMM, `EROFS` on every mutating operation). |
+| **Instance secrets in the artifact** | See [Secrets](#secrets-in-the-package). | Per-deployment `$init`. |
+| **`$init` logs lost.** `deploy` discarded the boot console, and `run_to_l1_checkpoint` returns only flushed bytes. | Startup errors were invisible. | Cold boots print `[app] line` to stderr, including the unflushed tail recovered from the output page. |
+| **Request-time logs corrupt replies.** Guest stdout during a turn precedes the reply in the console buffer. | A flat reply with a log line in front was served as `200 text/plain` containing log and head. | `deploy` finds the reply head after the log lines, prints the lines, and serves the reply. |
+| Guest RAM | Default 256 MiB. | `--memory-mb 512`, as in the harness. Vaultwarden touched about 10 MiB of it in these runs. |
+
+Nothing had to change in the port. Exports, the boot protocol (`wasi:cli/run`
+already present, so there is no init shim), the HttpPacket ABI and the
+`/nvme` layout matched as they were.
+
+## Secrets in the package
+
+**Before** (measured): `vm package` booted Vaultwarden once and stored `/nvme`
+as `$init` left it, together with an L1 that had read it. The package
+therefore contained `/nvme/data/rsa_key.pem`, the RSA-2048 key that signs
+every login JWT, plus an initialized `db.sqlite3`. The L1 held the same key in
+guest RAM, along with any user-space PRNG state seeded at `$init`.
+
+Two deployments of one package had byte-identical keys (same SHA-256). Anyone
+holding the package, or another deployment of it, could mint valid access
+tokens for every deployment.
+
+**Now.** If `$init` writes to `/nvme`, `package` treats the result as
+per-deployment state:
+- the package stores the volume as it was before `$init` (for Vaultwarden, a
+  blank disk, so no seed section at all) and no `l1.snap`;
+- `manifest.per_deployment_init` is set, and `inspect` says so;
+- each deployment runs `$init` on its own disk at first start, which generates
+  its own RSA key and runs the migrations.
+
+Two deployments now have different keys (verified), and the package contains
+no key and no database. The rule is general: any app whose `$init` writes to
+`/nvme` gets it. `--keep-init-state` opts out, for apps whose `$init` writes
+nothing secret.
+
+**Cost.** The first start of a deployment takes 1.52–1.54 s:
+- 155–168 ms to extract the web vault;
+- about 1.2 s in the guest: RSA keygen plus migrations.
+
+Before, a fresh deployment started from the packaged L1 in 326 ms. Every
+later start was already a cold `$init` on the used disk (208–254 ms) and is
+unchanged. The package-time boot still runs, to validate `$init` and the
+healthcheck.
+
+**`ADMIN_TOKEN` and other secrets** must be passed as `deploy --env`.
+Package-time `--env` values are stored in plain text in `manifest.json`.
+`package` now warns about names containing `TOKEN`, `SECRET`, `PASSWORD`,
+`PRIVATE`, `API_KEY` or `CREDENTIAL`. Any deploy-time env override also
+disables the packaged L1, so deploy-time secrets never meet a snapshot taken
+elsewhere.
+
+## Upgrades and persistence
+
+All of these were run against the real module with `tools/wasm/e2e.py`
+(`setup` on the old state, `verify` after the change). v2 was a rebuild with an
+extra probe migration (`2026-12-11-120000_offscript_upgrade_probe`), packaged
+as `--version 2026.6.1`.
+
+| Scenario | Result |
+|---|---|
+| Graceful stop (SIGTERM) + `deploy` again | `verify` PASS. Start on the existing disk: 233 ms. |
+| `kill -9` + `deploy` again | `verify` PASS. Start: 242 ms. SQLite commits are `fsync` → NVMe Flush → `fdatasync`. |
+| Hot reload: v2 copied over the v1 file in `--apps-dir` (`--reload-ms 200`) | Served by v2 after the next poll. v2 start: 254 ms. `verify` PASS. Probe migration present, user and cipher kept. |
+| Restart into v2 (explicit file) | Before: last migration `20261007120000`, no probe table. After: `20261211120000`, probe table present, `verify` PASS. Start: 208 ms. |
+
+On upgrade, the static directory is re-extracted only if its contents
+changed (`static-<sha16>` is keyed by the section digest). The old version's
+directory is removed once the new version starts.
+
+## Measurements
+
+These were taken on this host: a 7950X, with Offscript built by
+`agent-cargo.sh` (the optimized `test262` profile), a 1 GiB `/nvme` and 512
+MiB of guest RAM. "VM time" is `KVM_RUN` time per turn. It was measured with a
+temporary trace line in `run_turn`, which is not committed. "Wall" is
+client-side time from `e2e.py bench` (Python, keep-alive, n = 300).
+
+**Package**
+
+| Item | Value |
+|---|---|
+| `vaultwarden.wasm` build | 119 s (fat LTO, incremental after one migration was added) |
+| `vm package` total | 3.36 s: precompile 1.53 s, `$init` + healthcheck boot 1.19 s, web-vault archive 0.34 s, rest is `unit.cwasm` zstd |
+| Package size | **49.2 MiB**. `unit.cwasm` 17.6 MiB (54.2 MiB raw), `static-files` 31.6 MiB (142.3 MiB raw: 279 files, 81 dirs), runtime 2.9 KiB, no seed, no L1 |
+| `zstd` level for `unit.cwasm` (measured offline) | 3 (used): 17.5 MiB, 0.43 s. 9: 15.4 MiB, 0.62 s. 19: 13.7 MiB, 12.4 s. |
+
+**Start** (first request includes the start)
+
+| Case | Time |
+|---|---|
+| Fresh state dir (extract web vault + first `$init`) | 1,522–1,537 ms |
+| Existing state dir (cold `$init` on the used disk) | 208–254 ms |
+| Before this change, fresh state from the packaged L1 (shared key) | 326 ms |
+
+**Requests** (1 user, 1 cipher with 1 attachment, 1 folder)
+
+| Request | VM time p50 | Exits | Wall p50 / p95 | VW-1 harness: VM / client |
+|---|---|---|---|---|
+| `GET /alive` | 42 µs | 1 | 0.24 / 0.26 ms | 37 µs / 0.19 ms |
+| `GET /api/config` | 49 µs | 1 | 0.24 / 0.29 ms | 55 µs / 0.20 ms |
+| `GET /api/sync` | 6.84 ms | 2 | 7.15 / 7.65 ms | 6.0 ms / 6.2 ms |
+| `POST /identity/connect/token` (password) | 477 ms | 20 | 460–495 ms | 473 ms |
+| `POST /identity/accounts/prelogin` | 0.43 ms | 1 | | |
+| `GET /981.*.js` (15.3 MB web-vault bundle) | | | 59 ms | 50 ms / 63 ms |
+
+**Host memory** (`deploy` process, after E2E + bench)
+
+| Item | Value |
+|---|---|
+| RSS | 150–175 MiB (Pss_Anon 134 MiB) |
+| Decoded `unit.cwasm` in `LoadedPackage` | about 55 MiB |
+| Guest Slot 1 copy of the unit | about 60 MiB |
+| Guest Slot 3 (`memfd` template + Vaultwarden's dirtied pages) | about 10 MiB |
+| `offscript` binary text and data | about 18 MiB |
+| `nvme.img` after the E2E | 1 GiB apparent, **2.3–2.7 MiB allocated** (sparse) |
+| Static files on disk | 142 MiB per state dir (one copy per package version, old ones removed) |
+
+**Comparison with VW-1's harness.** Per-request VM time and login cost are the
+same within noise. `/api/sync` is about 0.8 ms slower, and this vault has one
+more folder (created by `bw`); the cost was not investigated further.
+
+Start on existing data looks about 100 ms slower than the harness's "boot →
+L1 117–125 ms". The two numbers measure different things. The harness figure
+excludes its 84–95 ms L0 capture and image setup. `deploy`'s figure includes
+building the Slot 0 image, capturing the standalone L0, and the cold `$init`.
+That breakdown is inferred from the harness's numbers, not profiled here.
+
+## Limits
+
+- **Uploads are capped at about 1 MiB.** Requests larger than
+  `SLOT2_INGRESS_MAX_LEN` (1 MiB − 4 KiB) get 413. This caps attachments and
+  file Sends. See [below](#raising-the-upload-cap).
+- **Not available in the wasm build:** outbound HTTP (icons, HIBP, push,
+  SSO), email, WebAuthn and WebSocket notifications (see `UNIKERNEL_WASM.md`).
+  Clients sync on login and on manual refresh.
+- **One VM per `/nvme` tenant.** Requests are serialized. A password login
+  occupies the VM for about 0.47 s (server-side PBKDF2, 600,000 iterations).
+- **PostgreSQL** is out of scope: it needs guest TCP sockets.
+
+## Raising the upload cap
+
+Where the cap comes from:
+1. **ABI.** The ingress window is `0x3000_1000..0x3010_0000`
+   (`SLOT2_INGRESS_MAX_LEN`, `crates/unikernel-abi`). The host-call response
+   window follows it directly, inside Slot 2's single 2 MiB hugepage. That
+   page's page-table entries are frozen into every L0/L1.
+2. **Host.** `serve_request_streaming` and the SPSC producer refuse anything
+   larger, and `vm serve` / `vm deploy` return 413.
+3. **Guest kernel.** It clamps to the same constant and copies the request to
+   the module's `fs_http_in`. It does not check that buffer's size.
+4. **Port.** It allocates a 1 MiB `fs_http_in` buffer.
+
+Options, with their costs:
+
+- **Enlarge the window.** This breaks the ABI and forces recapturing every
+  snapshot. It also adds a buffer-size handshake, because the guest copies
+  without a bound. The module would keep a maximum-size buffer resident
+  forever, since a `/nvme` tenant never rewinds RAM. **Not recommended.**
+- **Body as per-request stdin.** **Recommended: smallest.**
+  - The mechanism already exists: `HOST_OP_WASI_STDIN_READ` serves
+    `WasiConfig.stdin`, and the guest's `fd_read(0)` pulls it in 512 KiB host
+    calls.
+  - **Host side, about 100 lines:** `WarmVm::set_request_stdin(body)` (which
+    resets the read position), plus a manifest opt-in. `deploy` then keeps
+    large bodies off the ingress, sends `x-offscript-body-stdin: <len>`, sets
+    stdin before the turn and drops it afterwards.
+  - **Port side, about 10 lines:** read exactly `<len>` bytes from stdin into
+    the Rocket request body.
+  - No ABI change, no guest rebuild, and existing L1s stay valid.
+  - **Cost:** 2 VM exits per MiB, and three copies per chunk. Host memory is
+    the number of queued jobs times the body cap, so cap it (for example
+    64–128 MiB) or spool to a file. Guest memory peaks at about 2× the body:
+    Rocket's `set_body` copies it. Linear memory never shrinks, so
+    `--memory-mb` must cover baseline + 2× the largest upload.
+- **Spool to a host file behind a read-only preopen.** Bounded host memory,
+  but adding a preopen shifts the module's cached WASI fd numbers, so every
+  package needs it from `$init` on. About 150 lines.
+
+The stdin option was not implemented here. It changes `deploy`'s request and
+worker path, which another branch (the `--unix-dir` work) is rewriting, and
+it needs a port change and a memory-cap decision.
+
+## Remaining costs and next steps
+
+- **Duplicated unit code.** The 54 MiB `unit.cwasm` is resident twice per
+  running tenant, once on the host and once in guest Slot 1. Keeping the host
+  copy zstd-compressed (17.6 MiB) and decoding it only for a cold boot would
+  save about 37 MiB per tenant, at about 0.1 s per boot.
+- **Package size.** zstd level 9 would trim 2 MiB for +0.2 s of packaging.
+- **Static files on disk.** Each state dir gets its own extracted copy.
+  Content-addressed sharing across tenants is safe now that the mount is
+  read-only, but it is not implemented.
+- **`ADMIN_TOKEN` on the command line.** `deploy` has no `--env-file` yet.
+  Use an Argon2 hash, not the plain token.
