@@ -156,6 +156,15 @@ function serve(handler) {
 ///   `METHOD` needs no normalization, so a lazy `VmRequest` may return them
 ///   verbatim. A leading `{` is the legacy JSON framing (`vm run --request`).
 /// - Egress: `STATUS\n` + `name\tvalue\n`* + `\n` + body.
+/// - Binary ingress: `B` + `u32` head length + `METHOD\tURL\n` + headers +
+///   raw body bytes. The guest bridge hands the body over as an `ArrayBuffer`
+///   (`module_host(102, buf)`) before `module_host(100, "B" + head)`.
+/// - Multi-tick turns (`docs/unikernel-http-streaming.md`): `100`/`101`
+///   return egress text, `\0P` (pending: the host pumps the event loop and
+///   polls `101`), or `\0B` + head when the body crosses as bytes (binary,
+///   undeclared or non-UTF-8 content types, `ReadableStream`/SSE); `103`
+///   then yields `Uint8Array` chunks, `\0P`, `\0E` (end) or `\0X` + error;
+///   `104` abandons the in-flight response.
 ///
 /// Performance notes:
 /// - `VmRequest` (enabled by `__OFFSCRIPT_VM_LAZY_REQUEST__`, which the host
@@ -185,6 +194,50 @@ if (__offscript_vm_handler) (function() {
   const drain = __fsDrain;
   const noop = function() {};
   const TEXT_500 = "500\ncontent-type\ttext/plain;charset=UTF-8\n\n";
+  // Markers are built (flat runtime strings, read by the host in one copy).
+  const MARK = String.fromCharCode(0);
+  const PENDING = MARK + "P", BYTES = MARK + "B", EOF = MARK + "E", FAIL = MARK + "X";
+  const U8 = Uint8Array, AB = ArrayBuffer, isView = ArrayBuffer.isView;
+  const encoder = new TextEncoder();
+  // In-flight state of the one request turn (module_host is not re-entrant).
+  let ingressBody = null, turn = null, pendingText = null, stream = null;
+
+  function describe(e) { return (e && e.stack) ? String(e.stack) : String(e); }
+  // Whether a body declared as `ct` is UTF-8 text (sent as a string), as
+  // opposed to bytes of any kind or a live stream (sent as `Uint8Array`s).
+  function textual(ct) {
+    if (ct === "application/json" || ct === "text/plain;charset=UTF-8") return true;
+    const c = ct.toLowerCase(), semi = c.indexOf(";");
+    const essence = (semi < 0 ? c : c.slice(0, semi)).trim();
+    if (essence === "text/event-stream" || essence.indexOf("ndjson") >= 0) return false;
+    if (semi >= 0) {
+      const at = c.indexOf("charset=", semi);
+      if (at >= 0) {
+        let cs = c.slice(at + 8);
+        const end = cs.indexOf(";");
+        if (end >= 0) cs = cs.slice(0, end);
+        cs = cs.trim();
+        if (cs.charCodeAt(0) === 34) cs = cs.slice(1, cs.length - 1);
+        return cs === "utf-8" || cs === "utf8";
+      }
+    }
+    // UTF-8 by definition without a charset parameter.
+    return essence === "application/json" || essence.endsWith("+json") ||
+      essence === "application/javascript" || essence === "text/javascript";
+  }
+  function bytesOf(v) {
+    if (v instanceof U8) return v;
+    if (typeof v === "string") return encoder.encode(v);
+    if (v instanceof AB) return new U8(v);
+    if (isView(v)) return new U8(v.buffer, v.byteOffset, v.byteLength);
+    throw new TypeError("response body chunk is not a BufferSource or string");
+  }
+  function abandon() {
+    turn = null; pendingText = null;
+    const s = stream;
+    stream = null;
+    if (s !== null) { try { s.reader.cancel().then(noop, noop); } catch (e) {} }
+  }
 
   // Index of the blank line ending the header block that starts at `hs`.
   function headerEnd(raw, hs) {
@@ -213,6 +266,18 @@ if (__offscript_vm_handler) (function() {
     if (headers !== undefined) init.headers = headers;
     else if (he > hs) init.headers = headerPairs(raw, hs, he);
     if (hasBody) init.body = raw.slice(he + 1);
+    return new RequestCtor(url, init);
+  }
+  // `B` framing: headers from the string, body bytes from the stash.
+  function makeBinaryRequest(raw) {
+    const tab = raw.indexOf("\t"), nl = raw.indexOf("\n");
+    const method = raw.slice(1, tab), url = raw.slice(tab + 1, nl);
+    const body = ingressBody;
+    ingressBody = null;
+    const hs = nl + 1, he = headerEnd(raw, hs);
+    const init = { method: method };
+    if (he > hs) init.headers = headerPairs(raw, hs, he);
+    if (body !== null && body.byteLength > 0 && method !== "GET" && method !== "HEAD") init.body = body;
     return new RequestCtor(url, init);
   }
 
@@ -278,6 +343,7 @@ if (__offscript_vm_handler) (function() {
 
   function parseRequest(raw) {
     const c0 = raw.charCodeAt(0);
+    if (c0 === 66) return makeBinaryRequest(raw);
     if (c0 === 76 || c0 === 69) {
       const tab = raw.indexOf("\t"), nl = raw.indexOf("\n");
       const method = raw.slice(1, tab), url = raw.slice(tab + 1, nl);
@@ -300,57 +366,126 @@ if (__offscript_vm_handler) (function() {
   }
 
   // `drained`: whether this request's microtask checkpoint already ran.
+  // Returns egress text, PENDING (text body still streaming in) or BYTES +
+  // head (the body follows as `Uint8Array` chunks through op 103).
   function serialize(res, drained) {
     if (!(res instanceof ResponseCtor)) {
       const text = res === undefined || res === null ? "" : String(res);
       return "200\ncontent-type\ttext/plain;charset=UTF-8\n\n" + text;
     }
     const status = res.status;
-    let head = status + "\n";
-    res.headers.forEach(function(v, k) { head += k + "\t" + v + "\n"; });
-    let body = "";
-    if (status !== 204 && status !== 304) {
-      const p = res.text();
-      let st = promiseState(p);
-      if (st !== 1) {
-        // Streaming or failed body: observe it, then settle it in the checkpoint.
-        p.then(noop, noop);
-        if (!drained) { drain(); drained = true; st = promiseState(p); }
-      }
-      if (st === 1) body = promiseResult(p);
-      else if (st === 2) throw promiseResult(p);
+    let head = status + "\n", ct = null;
+    res.headers.forEach(function(v, k) {
+      head += k + "\t" + v + "\n";
+      if (k === "content-type") ct = v;
+    });
+    if (status === 204 || status === 304) {
+      if (!drained) drain();
+      return head + "\n";
+    }
+    if (ct === null || !textual(ct)) {
+      // Bytes (binary, undeclared or non-UTF-8 types) and live streams.
+      const body = res.body;
+      if (!drained) drain();
+      if (body === null) return head + "\n";
+      stream = { reader: body.getReader(), p: undefined, watched: false };
+      return BYTES + head;
+    }
+    const p = res.text();
+    let st = promiseState(p);
+    if (st !== 1) {
+      // Streaming or failed body: observe it, then settle it in the checkpoint.
+      p.then(noop, noop);
+      if (!drained) { drain(); drained = true; st = promiseState(p); }
+      if (st === 0) { pendingText = { p: p, head: head }; return PENDING; }
     }
     if (!drained) drain();
-    return head + "\n" + body;
+    if (st === 2) throw promiseResult(p);
+    return head + "\n" + promiseResult(p);
   }
 
   function handle(raw) {
+    turn = null; pendingText = null;
+    if (stream !== null) abandon();
     let res = handler(parseRequest(raw));
     if (res && typeof res.then === "function") {
       if (promiseState(res) === 1) {
         res = promiseResult(res);
         drain();
       } else {
-        let val, err, settled = false;
+        const t = { val: undefined, err: undefined, settled: false, failed: false };
         res.then(
-          function(v) { val = v; settled = true; },
-          function(e) { err = e; settled = true; }
+          function(v) { t.val = v; t.settled = true; },
+          function(e) { t.err = e; t.failed = true; t.settled = true; }
         );
         drain();
-        if (!settled) return TEXT_500 + "async response did not settle synchronously";
-        if (err !== undefined) throw err;
-        res = val;
+        if (!t.settled) { turn = t; return PENDING; }
+        if (t.failed) throw t.err;
+        res = t.val;
       }
       return serialize(res, true);
     }
     return serialize(res, false);
   }
 
-  __es.module_host = function(_op, raw) {
+  // Op 101: one microtask checkpoint, then the pending response if settled.
+  function poll() {
+    drain();
+    const t = turn;
+    if (t !== null) {
+      if (!t.settled) return PENDING;
+      turn = null;
+      if (t.failed) throw t.err;
+      return serialize(t.val, true);
+    }
+    const pt = pendingText;
+    if (pt !== null) {
+      const st = promiseState(pt.p);
+      if (st === 0) return PENDING;
+      pendingText = null;
+      if (st === 2) throw promiseResult(pt.p);
+      return pt.head + "\n" + promiseResult(pt.p);
+    }
+    return TEXT_500 + "no pending response";
+  }
+
+  // Op 103: the next body chunk.
+  function nextChunk() {
+    const s = stream;
+    if (s === null) return EOF;
+    let p = s.p;
+    if (p === undefined) { p = s.reader.read(); s.p = p; s.watched = false; }
+    let st = promiseState(p);
+    if (st === 0) {
+      drain();
+      st = promiseState(p);
+      if (st === 0) {
+        if (!s.watched) { s.watched = true; p.then(noop, noop); }
+        return PENDING;
+      }
+    }
+    s.p = undefined;
+    if (st === 2) {
+      if (!s.watched) p.then(noop, noop);
+      stream = null;
+      return FAIL + describe(promiseResult(p));
+    }
+    const r = promiseResult(p);
+    if (r.done) { stream = null; return EOF; }
+    return bytesOf(r.value);
+  }
+
+  __es.module_host = function(op, arg) {
+    if (op === 103) {
+      try { return nextChunk(); } catch (e) { abandon(); return FAIL + describe(e); }
+    }
+    if (op === 102) { ingressBody = arg; return null; }
+    if (op === 104) { abandon(); ingressBody = null; return null; }
     try {
-      return handle(raw);
+      return op === 101 ? poll() : handle(arg);
     } catch (e) {
-      return TEXT_500 + ((e && e.stack) ? String(e.stack) : String(e));
+      abandon();
+      return TEXT_500 + describe(e);
     }
   };
 
@@ -369,7 +504,16 @@ if (__offscript_vm_handler) (function() {
     lazy.signal;
     serialize(ResponseCtor.json({ warm: true }, { headers: { "x-warm": "1" } }), true);
     serialize(new ResponseCtor("w", { status: 200, headers: { "x-warm": "1" } }), false);
+    // Byte-body path: ArrayBuffer bodies, `res.body` readers and chunk reads.
+    const wb = new RequestCtor("http://localhost/", { method: "POST", body: new AB(1) });
+    wb.arrayBuffer().then(noop, noop);
+    if (serialize(new ResponseCtor(new U8(1)), true) === BYTES + "200\n") {
+      nextChunk(); nextChunk();
+    }
+    abandon();
+    drain();
   } catch (e) {}
+  abandon();
 })();
 "#;
 
@@ -2275,11 +2419,14 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
 #[cfg(feature = "http")]
 pub mod serve {
     use super::*;
-    use offscript_unikernel_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
+    use offscript_unikernel_abi::SLOT2_INGRESS_MAX_LEN;
+    use offscript_unikernel_vmm::host_capabilities::{FetchResponseSpec, OutboundFetchRequest};
     use offscript_unikernel_vmm::snapshot::spsc::{DEFAULT_SPSC_SPIN_US, SpscConfig};
+    use offscript_unikernel_vmm::snapshot::{HttpStreamEvent, StreamTurnReport};
     use bytes::Bytes;
+    use http_body_util::combinators::BoxBody;
     use http_body_util::{BodyExt, Full};
-    use hyper::body::Incoming;
+    use hyper::body::{Frame, Incoming};
     use hyper::header::{HeaderName, HeaderValue};
     use hyper::service::service_fn;
     use hyper::{Request, Response, StatusCode};
@@ -2293,8 +2440,37 @@ pub mod serve {
     use tokio::sync::{Notify, oneshot};
     use tokio::task::JoinHandle;
 
-    /// Cap HTTP request bodies comfortably below Slot 2's 2 MiB - 4 KiB ingress window.
-    const MAX_HTTP_BODY_BYTES: usize = 1536 * 1024;
+    /// Cap HTTP request bodies at Slot 2's ingress window (`SLOT2_INGRESS_MAX_LEN`,
+    /// 1 MiB - 4 KiB); the encoded request (head + body) is checked again below.
+    const MAX_HTTP_BODY_BYTES: usize = SLOT2_INGRESS_MAX_LEN as usize;
+    /// Body chunks buffered between a streaming microVM turn and its client.
+    /// A slow client back-pressures the vCPU instead of growing host memory.
+    const STREAM_CHANNEL_CHUNKS: usize = 8;
+    /// Outbound `fetch()` responses must fit the 1 MiB Slot 2 response window.
+    const MAX_FETCH_RESPONSE_BYTES: usize = 1 << 20;
+
+    type HttpBody = BoxBody<Bytes, std::io::Error>;
+
+    fn full_body(bytes: impl Into<Bytes>) -> HttpBody {
+        Full::new(bytes.into()).map_err(|never| match never {}).boxed()
+    }
+
+    /// Live response body fed by a worker thread over a bounded channel.
+    struct ChannelBody {
+        rx: tokio::sync::mpsc::Receiver<std::io::Result<Bytes>>,
+    }
+
+    impl hyper::body::Body for ChannelBody {
+        type Data = Bytes;
+        type Error = std::io::Error;
+
+        fn poll_frame(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<std::result::Result<Frame<Bytes>, std::io::Error>>> {
+            self.rx.poll_recv(cx).map(|item| item.map(|chunk| chunk.map(Frame::data)))
+        }
+    }
     const DEFAULT_WORKER_QUEUE: usize = 512;
 
     #[derive(Debug, Clone)]
@@ -2379,8 +2555,19 @@ pub mod serve {
         }
     }
 
+    /// A worker's reply: the whole text egress, or a committed head whose
+    /// body chunks follow over `rx` while the microVM is still running.
+    enum ReplyBody {
+        Text(String),
+        Stream {
+            status: u16,
+            headers: Vec<u8>,
+            rx: tokio::sync::mpsc::Receiver<std::io::Result<Bytes>>,
+        },
+    }
+
     struct VmReply {
-        response: Result<String>,
+        response: Result<ReplyBody>,
         kvm_run_us: u64,
         exits: u32,
         reset_us: u64,
@@ -2399,7 +2586,6 @@ pub mod serve {
         next: AtomicUsize,
         handler_kind: HandlerKind,
         counters: Arc<VmCounters>,
-        stateless_reset: bool,
     }
 
     /// Return the CPU IDs currently allowed by the process affinity mask (so we
@@ -2438,7 +2624,7 @@ pub mod serve {
         }
     }
 
-    fn send_reply(reply: oneshot::Sender<VmReply>, response: Result<String>, kvm_run_us: u64, exits: u32, reset_us: u64) {
+    fn send_reply(reply: oneshot::Sender<VmReply>, response: Result<ReplyBody>, kvm_run_us: u64, exits: u32, reset_us: u64) {
         let _ = reply.send(VmReply {
             response,
             kvm_run_us,
@@ -2447,36 +2633,169 @@ pub mod serve {
         });
     }
 
+    /// Host side of guest outbound `fetch()` (`HC_YIELD_ASYNC`): a shared
+    /// `reqwest` client driven from the (non-runtime) worker thread.
+    struct OutboundFetcher {
+        handle: tokio::runtime::Handle,
+        client: reqwest::Client,
+    }
+
+    impl OutboundFetcher {
+        fn fetch(&self, req: OutboundFetchRequest) -> Option<FetchResponseSpec> {
+            let method = reqwest::Method::from_bytes(req.method.as_bytes()).ok()?;
+            let mut builder = self
+                .client
+                .request(method, &req.url)
+                .timeout(std::time::Duration::from_secs(30));
+            for (k, v) in &req.headers {
+                builder = builder.header(k.as_str(), v.as_str());
+            }
+            if let Some(body) = req.body {
+                builder = builder.body(body);
+            }
+            let requested = req.url;
+            self.handle.block_on(async move {
+                let resp = builder.send().await.ok()?;
+                if resp.content_length().is_some_and(|n| n > MAX_FETCH_RESPONSE_BYTES as u64) {
+                    return None;
+                }
+                let status = resp.status();
+                let url = resp.url().to_string();
+                let headers = resp
+                    .headers()
+                    .iter()
+                    .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
+                    .collect();
+                let body = resp.bytes().await.ok()?;
+                (body.len() <= MAX_FETCH_RESPONSE_BYTES).then(|| FetchResponseSpec {
+                    status: status.as_u16(),
+                    status_text: status.canonical_reason().unwrap_or("").to_owned(),
+                    redirected: url != requested,
+                    url: Some(url),
+                    headers,
+                    body: Some(body.to_vec()),
+                })
+            })
+        }
+    }
+
+    enum TurnStart<'a> {
+        Ingress(&'a [u8]),
+        /// Finish a turn the guest handed off from the SPSC ring.
+        Continue,
+    }
+
+    /// Run one request turn and deliver its reply: text replies when the turn
+    /// ends; streamed replies as soon as the guest commits the head, with
+    /// body chunks sent live (bounded channel) while the guest keeps running.
+    fn run_turn(
+        vm: &mut WarmVm,
+        start: TurnStart<'_>,
+        reply: oneshot::Sender<VmReply>,
+        fetcher: &OutboundFetcher,
+        counters: &VmCounters,
+    ) -> Result<StreamTurnReport> {
+        let mut reply = Some(reply);
+        let mut body_tx: Option<tokio::sync::mpsc::Sender<std::io::Result<Bytes>>> = None;
+        let mut text: Option<String> = None;
+        let mut on_event = |ev: HttpStreamEvent<'_>| match ev {
+            HttpStreamEvent::Buffered(b) => {
+                text = Some(match std::str::from_utf8(b) {
+                    Ok(s) => s.to_owned(),
+                    Err(_) => String::from_utf8_lossy(b).into_owned(),
+                });
+            }
+            HttpStreamEvent::Head { status, headers } => {
+                let (tx, rx) = tokio::sync::mpsc::channel(STREAM_CHANNEL_CHUNKS);
+                if let Some(r) = reply.take() {
+                    let body = ReplyBody::Stream {
+                        status,
+                        headers: headers.to_vec(),
+                        rx,
+                    };
+                    send_reply(r, Ok(body), 0, 0, 0);
+                    body_tx = Some(tx);
+                }
+            }
+            HttpStreamEvent::Body(b) => {
+                // A gone client stops delivery; the guest still finishes its turn.
+                if let Some(tx) = &body_tx
+                    && tx.blocking_send(Ok(Bytes::copy_from_slice(b))).is_err()
+                {
+                    body_tx = None;
+                }
+            }
+            HttpStreamEvent::Eof => body_tx = None,
+            HttpStreamEvent::Error => {
+                if let Some(tx) = body_tx.take() {
+                    let _ = tx.blocking_send(Err(std::io::Error::other("microVM response body failed")));
+                }
+            }
+        };
+        let mut fetch = |req: OutboundFetchRequest| fetcher.fetch(req);
+        let res = match start {
+            TurnStart::Ingress(ingress) => vm.serve_request_streaming(ingress, Some(&mut fetch), &mut on_event),
+            TurnStart::Continue => vm.continue_request_streaming(Some(&mut fetch), &mut on_event),
+        };
+        match res {
+            Ok(rep) => {
+                if let Some(r) = reply.take() {
+                    let body = ReplyBody::Text(text.take().unwrap_or_default());
+                    send_reply(r, Ok(body), rep.kvm_run_micros, rep.exits, 0);
+                } else {
+                    // Streamed: the reply went out before these were known.
+                    counters.total_kvm_run_us.fetch_add(rep.kvm_run_micros, Ordering::Relaxed);
+                    counters.total_exits.fetch_add(u64::from(rep.exits), Ordering::Relaxed);
+                }
+                Ok(rep)
+            }
+            Err(e) => {
+                if let Some(r) = reply.take() {
+                    send_reply(r, Err(anyhow::anyhow!("{e:#}")), 0, 1, 0);
+                } else if let Some(tx) = body_tx.take() {
+                    let _ = tx.blocking_send(Err(std::io::Error::other(format!("microVM error: {e:#}"))));
+                }
+                Err(e)
+            }
+        }
+    }
+
     /// Classic worker loop: one `KVM_RUN` (1 `VMEXIT`) per request, optionally
-    /// followed by a stateless delta reset.
+    /// followed by a stateless delta reset. Streaming turns take one extra exit
+    /// per committed chunk; guest `fetch()` yields are served in place.
     fn serve_classic(
         vm: &mut WarmVm,
         rx: &mpsc::Receiver<WorkerCmd>,
         template: &MaterializedSnapshot,
         stateless_reset: bool,
+        fetcher: &OutboundFetcher,
+        counters: &VmCounters,
     ) {
         while let Ok(cmd) = rx.recv() {
             let WorkerCmd::Request { ingress, reply } = cmd else {
                 break;
             };
-            let (response, kvm_run_us, exits) = match vm.serve_request(&ingress) {
-                Ok(rep) => (Ok(rep.response), rep.kvm_run_micros, rep.exits),
-                Err(e) => {
-                    // If the guest crashed, immediately reset to clean L1
-                    // template so the worker stays healthy for future requests!
-                    let _ = vm.reset_to_template(template, fresh_rng_seed());
-                    (Err(e), 0, 1)
-                }
-            };
-            let reset_us = if stateless_reset {
+            let failed = run_turn(vm, TurnStart::Ingress(&ingress), reply, fetcher, counters).is_err();
+            if stateless_reset || failed {
+                // A crashed guest is reset to the clean L1 template so the
+                // worker stays healthy; stateless mode resets after every
+                // request (after its reply has gone out).
                 let t_rst = Instant::now();
                 let _ = vm.reset_to_template(template, fresh_rng_seed());
-                t_rst.elapsed().as_micros() as u64
-            } else {
-                0
-            };
-            send_reply(reply, response, kvm_run_us, exits, reset_us);
+                if stateless_reset {
+                    counters
+                        .total_reset_us
+                        .fetch_add(t_rst.elapsed().as_micros() as u64, Ordering::Relaxed);
+                    counters.resets.fetch_add(1, Ordering::Relaxed);
+                }
+            }
         }
+    }
+
+    /// Whether an SPSC reply is the guest's handoff marker (`\0H`): the turn
+    /// needs exits the ring cannot carry (stream chunks, `fetch()` yields).
+    fn is_spsc_handoff(response: &str) -> bool {
+        response.as_bytes().starts_with(b"\0H")
     }
 
     /// Stateful worker loop over the adaptive `0-VMEXIT` SPSC ring: the vCPU
@@ -2485,6 +2804,10 @@ pub mod serve {
     /// bursts the guest picks up each request inside its spin window, so
     /// `exits << requests`. After the spin window the guest exits once and the
     /// vCPU thread parks (futex) at 0% CPU until the next request.
+    ///
+    /// A turn that must stream or wait on `fetch()` hands itself off: the
+    /// producer stops on its `\0H` marker, the ring detaches, the turn
+    /// finishes on the classic protocol, and the ring re-arms.
     fn serve_spsc(
         vm: &mut WarmVm,
         rx: mpsc::Receiver<WorkerCmd>,
@@ -2492,30 +2815,44 @@ pub mod serve {
         spin_us: u32,
         producer_cpus: &[usize],
         counters: &VmCounters,
+        fetcher: &OutboundFetcher,
     ) -> Result<()> {
         let cfg = SpscConfig { spin_us };
-        let (reported, stats) = vm.serve_spsc(
-            cfg,
-            move |ring| {
-                set_current_thread_affinity(producer_cpus);
-                let mut reported = 0u64;
-                while let Ok(WorkerCmd::Request { ingress, reply }) = rx.recv() {
-                    match ring.call(&ingress) {
-                        Ok(r) => {
-                            reported += r.exits;
-                            send_reply(reply, Ok(r.response), r.service_micros, r.exits as u32, 0);
+        let mut rx = Some(rx);
+        while let Some(rx_in) = rx.take() {
+            let ((reported, handoff, rx_back), stats) = vm.serve_spsc(
+                cfg,
+                move |ring| {
+                    set_current_thread_affinity(producer_cpus);
+                    let mut reported = 0u64;
+                    while let Ok(WorkerCmd::Request { ingress, reply }) = rx_in.recv() {
+                        match ring.call(&ingress) {
+                            Ok(r) if is_spsc_handoff(&r.response) => {
+                                reported += r.exits;
+                                return (reported, Some(reply), Some(rx_in));
+                            }
+                            Ok(r) => {
+                                reported += r.exits;
+                                send_reply(reply, Ok(ReplyBody::Text(r.response)), r.service_micros, r.exits as u32, 0);
+                            }
+                            Err(e) => send_reply(reply, Err(e), 0, 0, 0),
                         }
-                        Err(e) => send_reply(reply, Err(e), 0, 0, 0),
                     }
+                    (reported, None, None)
+                },
+                |vm| vm.reset_to_template(template, fresh_rng_seed()).map(|_| ()),
+            )?;
+            // Exits not attributed to any reply (the final park, fault recovery).
+            counters
+                .total_exits
+                .fetch_add(stats.exits.saturating_sub(reported), Ordering::Relaxed);
+            if let Some(reply) = handoff {
+                if run_turn(vm, TurnStart::Continue, reply, fetcher, counters).is_err() {
+                    let _ = vm.reset_to_template(template, fresh_rng_seed());
                 }
-                reported
-            },
-            |vm| vm.reset_to_template(template, fresh_rng_seed()).map(|_| ()),
-        )?;
-        // Exits not attributed to any reply (the final park, fault recovery).
-        counters
-            .total_exits
-            .fetch_add(stats.exits.saturating_sub(reported), Ordering::Relaxed);
+            }
+            rx = rx_back;
+        }
         Ok(())
     }
 
@@ -2529,11 +2866,19 @@ pub mod serve {
         headers: &hyper::HeaderMap,
         body: &[u8],
     ) -> Vec<u8> {
-        let lazy = is_verbatim_method(method) && is_canonical_http_url(host, path_and_query);
         let mut out = Vec::with_capacity(
             16 + method.len() + host.len() + path_and_query.len() + headers.len() * 32 + body.len(),
         );
-        out.push(if lazy { b'L' } else { b'E' });
+        // Non-ASCII bodies (binary or UTF-8) cross as raw bytes: `B` + `u32`
+        // head length + head + body, one bulk copy into an `ArrayBuffer`.
+        let binary = !body.is_ascii();
+        if binary {
+            out.push(offscript_unikernel_abi::HTTP_INGRESS_PREFIX_BINARY);
+            out.extend_from_slice(&[0; 4]);
+        } else {
+            let lazy = is_verbatim_method(method) && is_canonical_http_url(host, path_and_query);
+            out.push(if lazy { b'L' } else { b'E' });
+        }
         out.extend_from_slice(method.as_bytes());
         out.extend_from_slice(b"\thttp://");
         out.extend_from_slice(host.as_bytes());
@@ -2548,6 +2893,10 @@ pub mod serve {
             }
         }
         out.push(b'\n');
+        if binary {
+            let head_len = (out.len() - 5) as u32;
+            out[1..5].copy_from_slice(&head_len.to_le_bytes());
+        }
         out.extend_from_slice(body);
         out
     }
@@ -2644,7 +2993,7 @@ pub mod serve {
     fn decode_http_response(
         raw: String,
         handler_kind: HandlerKind,
-    ) -> Response<Full<Bytes>> {
+    ) -> Response<HttpBody> {
         if handler_kind == HandlerKind::Http
             && let Some(nl) = raw.find('\n')
             && let Ok(code) = raw[..nl].parse::<u16>()
@@ -2671,7 +3020,7 @@ pub mod serve {
             }
             // Zero-copy slice of the response body out of the owned String buffer.
             let body_bytes = Bytes::from(raw).slice(pos..);
-            return match builder.body(Full::new(body_bytes)) {
+            return match builder.body(full_body(body_bytes)) {
                 Ok(resp) => resp,
                 Err(_) => plain_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -2682,22 +3031,43 @@ pub mod serve {
         Response::builder()
             .status(StatusCode::OK)
             .header("content-type", "text/plain; charset=utf-8")
-            .body(Full::new(Bytes::from(raw)))
+            .body(full_body(Bytes::from(raw)))
             .unwrap()
     }
 
-    fn plain_response(status: StatusCode, msg: impl Into<Bytes>) -> Response<Full<Bytes>> {
+    /// Response whose head the guest committed; the body arrives live.
+    fn streamed_response(
+        status: u16,
+        headers: &[u8],
+        rx: tokio::sync::mpsc::Receiver<std::io::Result<Bytes>>,
+    ) -> Response<HttpBody> {
+        let mut builder =
+            Response::builder().status(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR));
+        for line in headers.split(|&b| b == b'\n') {
+            if let Some(tab) = line.iter().position(|&b| b == b'\t')
+                && let (Ok(name), Ok(val)) =
+                    (HeaderName::from_bytes(&line[..tab]), HeaderValue::from_bytes(&line[tab + 1..]))
+            {
+                builder = builder.header(name, val);
+            }
+        }
+        builder
+            .body(ChannelBody { rx }.boxed())
+            .unwrap_or_else(|_| plain_response(StatusCode::INTERNAL_SERVER_ERROR, "failed building HTTP response"))
+    }
+
+    fn plain_response(status: StatusCode, msg: impl Into<Bytes>) -> Response<HttpBody> {
         Response::builder()
             .status(status)
             .header("content-type", "text/plain; charset=utf-8")
-            .body(Full::new(msg.into()))
+            .body(full_body(msg.into()))
             .unwrap()
     }
 
     async fn handle_http_request(
         dispatcher: Arc<Dispatcher>,
         req: Request<Incoming>,
-    ) -> std::result::Result<Response<Full<Bytes>>, Infallible> {
+    ) -> std::result::Result<Response<HttpBody>, Infallible> {
         let (parts, mut incoming) = req.into_parts();
         let method = parts.method.as_str();
         let path_and_query = parts
@@ -2750,8 +3120,7 @@ pub mod serve {
             }
         };
 
-        let max_ingress = (HUGE_PAGE_SIZE - PAGE_SIZE) as usize;
-        if ingress.len() > max_ingress {
+        if ingress.len() > SLOT2_INGRESS_MAX_LEN as usize {
             return Ok(plain_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "encoded request exceeds microVM Slot 2 ingress capacity",
@@ -2790,15 +3159,13 @@ pub mod serve {
                     .counters
                     .total_exits
                     .fetch_add(u64::from(reply.exits), Ordering::Relaxed);
-                if dispatcher.stateless_reset {
-                    dispatcher
-                        .counters
-                        .total_reset_us
-                        .fetch_add(reply.reset_us, Ordering::Relaxed);
-                    dispatcher.counters.resets.fetch_add(1, Ordering::Relaxed);
-                }
+                // Stateless resets are counted by the worker (after the reply).
+                debug_assert_eq!(reply.reset_us, 0);
                 match reply.response {
-                    Ok(body) => Ok(decode_http_response(body, dispatcher.handler_kind)),
+                    Ok(ReplyBody::Text(body)) => Ok(decode_http_response(body, dispatcher.handler_kind)),
+                    Ok(ReplyBody::Stream { status, headers, rx }) => {
+                        Ok(streamed_response(status, &headers, rx))
+                    }
                     Err(e) => {
                         dispatcher.counters.errors.fetch_add(1, Ordering::Relaxed);
                         Ok(plain_response(
@@ -2932,6 +3299,8 @@ pub mod serve {
                 .await??;
 
             let counters = Arc::new(VmCounters::new());
+            let fetch_handle = tokio::runtime::Handle::current();
+            let fetch_client = reqwest::Client::new();
             // Spawn `workers` core-pinned OS threads, each owning a warm CoW KVM microVM.
             let kvm = Arc::new(Kvm::new().context("opening /dev/kvm for VM worker pool")?);
             let cpus = allowed_cpus();
@@ -2955,6 +3324,10 @@ pub mod serve {
                 let worker_base_dir = module_base_dir.clone();
                 let pin_cpu = cpus.get(worker_id % cpus.len().max(1)).copied();
                 let cpus = cpus.clone();
+                let fetcher = OutboundFetcher {
+                    handle: fetch_handle.clone(),
+                    client: fetch_client.clone(),
+                };
 
                 let handle = std::thread::Builder::new()
                     .name(format!("vm-worker-{worker_id}"))
@@ -2994,10 +3367,16 @@ pub mod serve {
                         let others: Vec<usize> =
                             cpus.iter().copied().filter(|&c| Some(c) != pin_cpu).collect();
                         if stateless_reset || spsc_spin_us == 0 || others.is_empty() {
-                            serve_classic(&mut vm, &rx, &template, stateless_reset);
-                        } else if let Err(e) =
-                            serve_spsc(&mut vm, rx, &template, spsc_spin_us, &others, &worker_counters)
-                        {
+                            serve_classic(&mut vm, &rx, &template, stateless_reset, &fetcher, &worker_counters);
+                        } else if let Err(e) = serve_spsc(
+                            &mut vm,
+                            rx,
+                            &template,
+                            spsc_spin_us,
+                            &others,
+                            &worker_counters,
+                            &fetcher,
+                        ) {
                             eprintln!("vm-worker-{worker_id}: SPSC ring stopped: {e:#}");
                         }
                         let _ = vm.shutdown();
@@ -3022,7 +3401,6 @@ pub mod serve {
                 next: AtomicUsize::new(0),
                 handler_kind,
                 counters: counters.clone(),
-                stateless_reset,
             });
 
             let stop_flag = Arc::new(AtomicBool::new(false));
@@ -4381,6 +4759,111 @@ serve((req) => {
             assert_eq!(stats.faults, 0);
             assert!(ring_ratio < 0.05, "{name}: SPSC exits/request {ring_ratio}");
         }
+    }
+
+    /// `vm serve` end to end over hyper: binary bodies both ways (`B`
+    /// ingress), large text, timer-driven async handlers and a live
+    /// timer-paced `ReadableStream`, under SPSC, classic and stateless reset.
+    #[cfg(feature = "http")]
+    #[test]
+    fn vm_serve_binary_streaming_and_async_handlers() {
+        let cache = shared_test_cache();
+        let tmp = cache.dir.join("serve_streaming");
+        fs::create_dir_all(&tmp).unwrap();
+        let app = tmp.join("app.js");
+        fs::write(
+            &app,
+            r#"
+const enc = new TextEncoder();
+serve(async (req) => {
+  const path = new URL(req.url).pathname;
+  if (path === "/echo") {
+    const b = await req.bytes();
+    return new Response(b, { headers: { "content-type": "application/octet-stream", "x-len": String(b.length) } });
+  }
+  if (path === "/big") return new Response("x".repeat(200000) + "end");
+  if (path === "/sleep") { await new Promise((r) => setTimeout(r, 10)); return Response.json({ slept: true }); }
+  if (path === "/sse") {
+    let n = 0;
+    return new Response(new ReadableStream({
+      async pull(c) {
+        if (n === 3) { c.close(); return; }
+        if (n > 0) await new Promise((r) => setTimeout(r, 40));
+        n++;
+        c.enqueue(enc.encode("data: " + n + "\n\n"));
+      }
+    }, { highWaterMark: 0 }), { headers: { "content-type": "text/event-stream" } });
+  }
+  return Response.json({ ok: true });
+});
+"#,
+        )
+        .unwrap();
+        let payload: Vec<u8> = (0..128 * 1024u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_stack_size(crate::GUEST_THREAD_STACK_BYTES)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let client = reqwest::Client::new();
+            for (mode, stateless, spin) in [
+                ("spsc", false, offscript_unikernel_vmm::snapshot::spsc::DEFAULT_SPSC_SPIN_US),
+                ("classic", false, 0u32),
+                ("stateless", true, 0u32),
+            ] {
+                let srv = serve::VmHttpServer::start(&serve::VmServeOptions {
+                    input: app.clone(),
+                    listen: ([127, 0, 0, 1], 0).into(),
+                    workers: 1,
+                    stateless_reset: stateless,
+                    cache_dir: Some(cache.dir.clone()),
+                    spsc_spin_us: spin,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+                let base = format!("http://{}", srv.address);
+                for round in 0..3 {
+                    let r = client.get(format!("{base}/")).send().await.unwrap();
+                    assert_eq!(r.text().await.unwrap(), "{\"ok\":true}", "{mode} json #{round}");
+
+                    let r = client.post(format!("{base}/echo")).body(payload.clone()).send().await.unwrap();
+                    assert_eq!(r.status(), 200, "{mode} echo");
+                    assert_eq!(r.headers()["x-len"], "131072");
+                    assert_eq!(r.headers()["content-type"], "application/octet-stream");
+                    assert!(r.bytes().await.unwrap() == payload, "{mode} echo body mismatch");
+
+                    let r = client.get(format!("{base}/big")).send().await.unwrap();
+                    let text = r.text().await.unwrap();
+                    assert_eq!(text.len(), 200_003, "{mode} big");
+                    assert!(text.ends_with("xend"));
+
+                    let r = client.get(format!("{base}/sleep")).send().await.unwrap();
+                    assert_eq!(r.text().await.unwrap(), "{\"slept\":true}", "{mode} sleep");
+
+                    let t0 = Instant::now();
+                    let mut r = client.get(format!("{base}/sse")).send().await.unwrap();
+                    let head_ms = t0.elapsed().as_secs_f64() * 1e3;
+                    assert_eq!(r.headers()["content-type"], "text/event-stream");
+                    let (mut body, mut stamps) = (Vec::new(), Vec::new());
+                    while let Some(chunk) = r.chunk().await.unwrap() {
+                        stamps.push(t0.elapsed().as_secs_f64() * 1e3);
+                        body.extend_from_slice(&chunk);
+                    }
+                    assert_eq!(body, b"data: 1\n\ndata: 2\n\ndata: 3\n\n", "{mode} sse");
+                    let last = *stamps.last().unwrap();
+                    if round == 2 {
+                        eprintln!("vm serve {mode}: SSE head at {head_ms:.1} ms, chunks at {stamps:.1?} ms");
+                    }
+                    // Head and the first event arrive a full timer period before the end.
+                    assert!(head_ms + 40.0 < last && stamps[0] + 40.0 < last, "{mode} not live: {head_ms} {stamps:?}");
+                }
+                let stats = srv.shutdown().await.unwrap();
+                assert_eq!(stats.errors, 0, "{mode}");
+            }
+        });
     }
 
     /// Loopback HTTP burst benchmark: `serve(req => Response.json(...))` and a

@@ -20,6 +20,7 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use dlmalloc::Dlmalloc;
 use offscript_unikernel_abi::*;
+use offscript_unikernel_host::http_bridge::{DispatchOutcome, HttpEgress};
 use offscript_unikernel_host::{
     JsRequestBridge, PlatformCallbacks, UnikernelHostState,
 };
@@ -756,9 +757,14 @@ impl RequestDispatcher {
                 Ok(())
             }
             Self::JsBridge(bridge) => {
-                let req_str = core::str::from_utf8(ingress)
-                    .map_err(|_| format_err!("non-UTF-8 JS request ingress"))?;
-                bridge.dispatch(store, req_str, resp_buf)
+                // Buffered (`FLAG_RING0_NET`): classic egress, raw body bytes.
+                bridge.dispatch_ingress(
+                    store,
+                    ingress,
+                    resp_buf,
+                    &mut offscript_unikernel_host::http_bridge::BufferedEgress,
+                )?;
+                Ok(())
             }
             Self::F64Pair(func) => {
                 let a = read_ctrl(&raw const ctrl.args_f64[0]);
@@ -769,6 +775,167 @@ impl RequestDispatcher {
             }
         }
     }
+}
+
+impl RequestDispatcher {
+    /// [`Self::handle`] for the VMM request loop: byte bodies, large text and
+    /// `ReadableStream`s go out through `HC_HTTP_STREAM_CHUNK`, pending
+    /// handlers pump the async event loop. Returns how `resp_buf` must be
+    /// published (`None` = already streamed).
+    fn handle_streaming(
+        &self,
+        store: &mut Store<UnikernelHostState>,
+        ctrl: &ControlPage,
+        ingress: &[u8],
+        resp_buf: &mut Vec<u8>,
+        egress: &mut KernelEgress,
+    ) -> Result<Option<EgressKind>> {
+        let Self::JsBridge(bridge) = self else {
+            self.handle(store, ctrl, ingress, resp_buf)?;
+            return Ok(Some(EgressKind::Text));
+        };
+        resp_buf.clear();
+        Ok(match bridge.dispatch_ingress(store, ingress, resp_buf, egress)? {
+            DispatchOutcome::Egress => Some(EgressKind::Text),
+            DispatchOutcome::BinaryEgress => Some(EgressKind::Binary),
+            DispatchOutcome::Streamed | DispatchOutcome::Dropped => None,
+        })
+    }
+}
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum EgressKind {
+    Text,
+    Binary,
+}
+
+/// Request-loop egress: `HC_HTTP_STREAM_CHUNK` for byte bodies, and an SPSC
+/// handoff before the first exit the `0-VMEXIT` ring cannot carry.
+struct KernelEgress {
+    seq: u32,
+    handed_off: bool,
+    /// The SPSC producer posted a new request instead of detaching.
+    dropped: bool,
+}
+
+impl KernelEgress {
+    #[inline]
+    fn spsc(&self) -> bool {
+        (read_ctrl(&raw const control_page().flags) & FLAG_SPSC_RING) != 0
+    }
+
+    /// Deliver an oversized classic text egress (`> CONSOLE_BUF_CAP`) as one
+    /// zero-copy `HEAD | BODY | EOF` chunk straight out of `resp_buf`.
+    fn large_text(&mut self, egress: &[u8]) {
+        let (status_line, rest) = match egress.iter().position(|&b| b == b'\n') {
+            Some(nl) => (&egress[..nl], &egress[nl + 1..]),
+            None => (egress, &[][..]),
+        };
+        let status = core::str::from_utf8(status_line)
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok());
+        let Some(status) = status else {
+            // Not HTTP egress (raw handler): console flushes keep it intact.
+            ConsoleWriter::push_bytes(egress);
+            return;
+        };
+        let mut pos = 0usize;
+        while pos < rest.len() {
+            let eol = rest[pos..].iter().position(|&b| b == b'\n').map_or(rest.len(), |e| pos + e);
+            if eol == pos {
+                break;
+            }
+            pos = eol + 1;
+        }
+        let headers = &rest[..pos.min(rest.len())];
+        let body = rest.get(pos + 1..).unwrap_or(&[]);
+        if !self.before_exit() {
+            return;
+        }
+        stream_chunk_hypercall(
+            HTTP_STREAM_FLAG_HEAD | HTTP_STREAM_FLAG_BODY | HTTP_STREAM_FLAG_EOF,
+            status,
+            headers,
+            body,
+        );
+    }
+}
+
+impl HttpEgress for KernelEgress {
+    fn streaming(&self) -> bool {
+        true
+    }
+
+    fn inline_binary_limit(&self) -> usize {
+        // The SPSC ring's host side reads the console as UTF-8 text.
+        if self.spsc() { 0 } else { CONSOLE_BUF_CAP }
+    }
+
+    fn utf8_bytes_as_text(&self) -> bool {
+        self.spsc()
+    }
+
+    /// While `FLAG_SPSC_RING` is set the host only handles console flushes,
+    /// host calls and parks. Hand the in-flight request to the classic
+    /// protocol: publish a `\0H` marker reply, then park until the host has
+    /// detached the ring (cleared `FLAG_SPSC_RING`) and resumes this turn.
+    /// A producer that posts its next request instead never resumes the
+    /// turn: drop it (`false`) and serve the new request.
+    fn before_exit(&mut self) -> bool {
+        if self.dropped {
+            return false;
+        }
+        if self.handed_off || !self.spsc() {
+            return true;
+        }
+        self.handed_off = true;
+        let out = output_page_mut();
+        out.console[0] = 0;
+        out.console[1] = b'H';
+        out.console_len = 2;
+        out.spsc.resp_len = 2;
+        spsc_publish(self.seq);
+        let detached = loop {
+            hypercall(HC_HTTP_RESPONSE, 2);
+            let flags = read_ctrl(&raw const control_page().flags);
+            if (flags & (FLAG_SPSC_RING | FLAG_SHUTDOWN)) != FLAG_SPSC_RING {
+                break true;
+            }
+            if spsc_request_seq(control_page()) != self.seq {
+                break false;
+            }
+        };
+        output_page_mut().console_len = 0;
+        self.dropped = !detached;
+        detached
+    }
+
+    fn dropped(&self) -> bool {
+        self.dropped
+    }
+
+    fn chunk(&mut self, flags: u32, status: u32, headers: &[u8], body: &[u8]) -> Result<()> {
+        stream_chunk_hypercall(flags, status, headers, body);
+        Ok(())
+    }
+}
+
+/// `HC_HTTP_STREAM_CHUNK` with a stack [`HttpStreamChunkDesc`]; `headers` and
+/// `body` must be identity-mapped Slot 3 memory (Rust heap/stack).
+fn stream_chunk_hypercall(flags: u32, status: u32, headers: &[u8], body: &[u8]) {
+    let desc = HttpStreamChunkDesc {
+        magic: HTTP_STREAM_MAGIC,
+        flags,
+        status,
+        headers_len: headers.len() as u32,
+        headers_gpa: headers.as_ptr() as u64,
+        body_gpa: body.as_ptr() as u64,
+        body_len: body.len() as u32,
+        _pad: 0,
+    };
+    hypercall(HC_HTTP_STREAM_CHUNK, (&raw const desc) as u32);
+    // Keep `desc` and the slices alive (and written) across the exit.
+    core::hint::black_box(&desc);
 }
 
 fn serve_request_loop(
@@ -805,14 +972,25 @@ fn serve_request_loop(
         let ingress =
             unsafe { core::slice::from_raw_parts(SLOT2_INGRESS_GPA as *const u8, ingress_len) };
 
-        dispatcher.handle(store, ctrl, ingress, &mut resp_buf)?;
+        let mut egress = KernelEgress {
+            seq,
+            handed_off: false,
+            dropped: false,
+        };
+        let kind = dispatcher.handle_streaming(store, ctrl, ingress, &mut resp_buf, &mut egress)?;
         offscript_unikernel_host::fetch::pump_pending_fetches(
             store,
             rt_inst.unwrap_or(instance),
         )?;
 
-        if !resp_buf.is_empty() {
-            ConsoleWriter::push_bytes(&resp_buf);
+        match kind {
+            _ if resp_buf.is_empty() => {}
+            Some(EgressKind::Binary) => ConsoleWriter::push_bytes(&resp_buf),
+            Some(EgressKind::Text) if resp_buf.len() <= CONSOLE_BUF_CAP || egress.spsc() => {
+                ConsoleWriter::push_bytes(&resp_buf)
+            }
+            Some(EgressKind::Text) => egress.large_text(&resp_buf),
+            None => {}
         }
         // Bound retained scratch buffer capacity after any spike payload.
         if resp_buf.capacity() > 16 * 1024 {
