@@ -15,6 +15,7 @@
 //!   `VCPU_EVENTS`, virtual TSC) + sparse Slot 3 dirty pages at `HC_YIELD_ASYNC`
 //!   or mid-execution via `kvm_run.immediate_exit = 1` + `SIGUSR1`.
 
+use crate::nvme_emu::{NvmeDeviceSnapshot, NvmeDisk, NvmeEmulator};
 use crate::hugepages::{
     self, HugepageMode, HugepagePolicy, Slot3Backing, Stage2PageStats, VmaSmaps,
 };
@@ -43,6 +44,10 @@ pub mod spsc;
 const SNAPSHOT_MAGIC: [u8; 8] = *b"OFFSSNP1";
 const SNAPSHOT_VERSION: u32 = 1;
 const SNAPSHOT_FLAG_ZSTD: u32 = 1 << 0;
+/// The payload ends with an encoded [`NvmeDeviceSnapshot`] (`u32` length +
+/// bytes) after the Slot 3 pages. Layers without NVMe never set it, so their
+/// encoding is unchanged.
+const SNAPSHOT_FLAG_HAS_NVME: u32 = 1 << 1;
 
 const MSR_IA32_TSC: u32 = 0x0000_0010;
 const MSR_FS_BASE: u32 = 0xc000_0100;
@@ -93,6 +98,11 @@ pub struct VcpuSnapshot {
     pub vcpu_events: kvm_vcpu_events,
     pub msrs: Vec<(u32, u64)>,
     pub tsc_khz: u32,
+    /// Emulated NVMe controller + disk checkpoint taken with this vCPU state
+    /// (`SNAPSHOT_FLAG_HAS_NVME`). It lives here rather than on
+    /// [`SnapshotLayer`] so `SnapshotLayer` struct literals stay source
+    /// compatible, and so [`MaterializedSnapshot::top_vcpu`] carries it too.
+    nvme: Option<Arc<NvmeDeviceSnapshot>>,
 }
 
 impl VcpuSnapshot {
@@ -146,7 +156,13 @@ impl VcpuSnapshot {
             vcpu_events,
             msrs,
             tsc_khz,
+            nvme: None,
         })
+    }
+
+    /// NVMe checkpoint captured alongside this vCPU state, if any.
+    pub fn nvme_snapshot(&self) -> Option<&NvmeDeviceSnapshot> {
+        self.nvme.as_deref()
     }
 
     pub fn capture(vcpu: &VcpuFd) -> Result<Self> {
@@ -250,6 +266,7 @@ impl VcpuSnapshot {
             vcpu_events,
             msrs,
             tsc_khz,
+            nvme: None,
         })
     }
 }
@@ -276,12 +293,22 @@ impl SnapshotLayer {
             raw.extend_from_slice(&idx.to_le_bytes());
             raw.extend_from_slice(page);
         }
+        let mut flags = 0u32;
+        if let Some(nvme) = self.vcpu.nvme.as_deref() {
+            let len = nvme.encoded_len();
+            ensure!(len <= u32::MAX as usize, "NVMe snapshot too large");
+            raw.reserve(4 + len);
+            raw.extend_from_slice(&(len as u32).to_le_bytes());
+            nvme.encode(&mut raw);
+            flags |= SNAPSHOT_FLAG_HAS_NVME;
+        }
         let payload_sha256 = sha256_bytes(&raw);
-        let (flags, body) = if compress {
-            let compressed = zstd::bulk::compress(&raw, 3).context("zstd compress snapshot")?;
-            (SNAPSHOT_FLAG_ZSTD, compressed)
+        let raw_len = raw.len();
+        let body = if compress {
+            flags |= SNAPSHOT_FLAG_ZSTD;
+            zstd::bulk::compress(&raw, 3).context("zstd compress snapshot")?
         } else {
-            (0u32, raw.clone())
+            raw
         };
 
         let mut out = Vec::with_capacity(172 + body.len());
@@ -294,7 +321,7 @@ impl SnapshotLayer {
         out.extend_from_slice(&self.parent_sha256);
         out.extend_from_slice(&payload_sha256);
         out.extend_from_slice(&flags.to_le_bytes());
-        out.extend_from_slice(&(raw.len() as u64).to_le_bytes());
+        out.extend_from_slice(&(raw_len as u64).to_le_bytes());
         out.extend_from_slice(&(body.len() as u64).to_le_bytes());
         out.extend_from_slice(&body);
         Ok(out)
@@ -336,7 +363,7 @@ impl SnapshotLayer {
         );
 
         let mut pcur = raw.as_slice();
-        let vcpu = VcpuSnapshot::decode(&mut pcur)?;
+        let mut vcpu = VcpuSnapshot::decode(&mut pcur)?;
         let page_count = read_u32(&mut pcur)? as usize;
         let max_pages = (slot3_len / PAGE_SIZE) as usize;
         ensure!(page_count <= max_pages, "page count {page_count} exceeds slot3");
@@ -346,6 +373,15 @@ impl SnapshotLayer {
             ensure!((idx as usize) < max_pages, "page index {idx} out of range");
             let data = read_array::<4096>(&mut pcur)?;
             pages.push((idx, data));
+        }
+        if (flags & SNAPSHOT_FLAG_HAS_NVME) != 0 {
+            let len = read_u32(&mut pcur)? as usize;
+            ensure!(pcur.len() >= len, "snapshot NVMe section truncated");
+            let (nvme, rest) = pcur.split_at(len);
+            vcpu.nvme = Some(Arc::new(
+                NvmeDeviceSnapshot::decode(nvme).context("decoding snapshot NVMe state")?,
+            ));
+            pcur = rest;
         }
         ensure!(pcur.is_empty(), "trailing bytes in snapshot payload");
 
@@ -358,6 +394,26 @@ impl SnapshotLayer {
             vcpu,
             pages,
         })
+    }
+}
+
+impl SnapshotLayer {
+    /// Emulated NVMe controller + disk checkpoint carried by this layer
+    /// (captured automatically when the `WarmVm` had NVMe attached).
+    pub fn nvme_snapshot(&self) -> Option<&NvmeDeviceSnapshot> {
+        self.vcpu.nvme_snapshot()
+    }
+
+    /// The storage backend's durable token at capture time (e.g. the
+    /// `[u8; 8]` little-endian LSN): open or CoW-fork the backend there
+    /// before [`WarmVm::attach_restored_nvme`].
+    pub fn nvme_durable_token(&self) -> Option<&[u8]> {
+        self.nvme_snapshot().map(NvmeDeviceSnapshot::durable_token)
+    }
+
+    /// Attach, replace or strip the layer's NVMe checkpoint.
+    pub fn set_nvme_snapshot(&mut self, snap: Option<NvmeDeviceSnapshot>) {
+        self.vcpu.nvme = snap.map(Arc::new);
     }
 }
 
@@ -805,6 +861,11 @@ impl MaterializedSnapshot {
     pub fn clean_slice(&self) -> &[u8] {
         unsafe { std::slice::from_raw_parts(self.clean_view, self.slot3_len) }
     }
+
+    /// NVMe checkpoint of the top layer this template was materialized from.
+    pub fn nvme_snapshot(&self) -> Option<&NvmeDeviceSnapshot> {
+        self.top_vcpu.nvme_snapshot()
+    }
 }
 
 /// `mmap(MAP_PRIVATE | MAP_FIXED)` `memfd` over `target_ptr..+len` in place.
@@ -1109,6 +1170,10 @@ pub struct WarmVm {
     slot3_private: bool,
     /// Emulated PCIe NVMe controller (sets `FLAG_RING0_NVME` on every run).
     nvme: Option<Box<crate::nvme_emu::NvmeEmulator>>,
+    /// Controller + disk state that `reset_to_template` rewinds `nvme` to
+    /// (registered by `run_to_l1_checkpoint`, `attach_restored_nvme` or
+    /// `set_nvme_template`; cleared whenever the emulator is replaced).
+    nvme_template: Option<Arc<NvmeDeviceSnapshot>>,
 }
 
 unsafe impl Send for WarmVm {}
@@ -1134,7 +1199,93 @@ impl WarmVm {
         nvme: crate::nvme_emu::NvmeEmulator,
     ) -> Option<crate::nvme_emu::NvmeEmulator> {
         self.keep_nvme_dma_dirty();
+        self.nvme_template = None;
         self.nvme.replace(Box::new(nvme)).map(|b| *b)
+    }
+
+    /// Restore the NVMe controller captured in the newest of `layers` that
+    /// carries one (`L1`/`L2`, oldest first) onto `disk` — which the caller
+    /// opened or CoW-forked at that layer's [`SnapshotLayer::nvme_durable_token`]
+    /// — attach it and set `FLAG_RING0_NVME`. The newest `L1` checkpoint
+    /// among `layers` becomes the [`Self::reset_to_template`] rewind target
+    /// when `disk` supports rewinding. Returns `false` (and attaches a fresh
+    /// controller on `disk`) when no layer carries NVMe state.
+    pub fn attach_restored_nvme(&mut self, disk: NvmeDisk, layers: &[&SnapshotLayer]) -> Result<bool> {
+        let state = layers.iter().rev().find_map(|l| l.vcpu.nvme.clone());
+        let template = layers
+            .iter()
+            .rev()
+            .filter(|l| l.kind == SnapshotKind::L1AppDelta)
+            .find_map(|l| l.vcpu.nvme.clone());
+        self.attach_restored_nvme_state(disk, state, template)
+    }
+
+    fn attach_restored_nvme_state(
+        &mut self,
+        disk: NvmeDisk,
+        state: Option<Arc<NvmeDeviceSnapshot>>,
+        template: Option<Arc<NvmeDeviceSnapshot>>,
+    ) -> Result<bool> {
+        let rewindable = disk.supports_rewind();
+        let restored = state.is_some();
+        let emu = match state.as_deref() {
+            Some(snap) => NvmeEmulator::restore_from_snapshot(disk, snap)?,
+            None => NvmeEmulator::new(disk),
+        };
+        self.attach_nvme(emu);
+        self.nvme_template = template.filter(|_| rewindable);
+        let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
+        ctrl.flags |= FLAG_RING0_NVME;
+        Ok(restored)
+    }
+
+    /// [`Self::restore_from_layers`] plus [`Self::attach_restored_nvme`]:
+    /// the NVMe state comes from the newest of `extra_deltas` carrying one,
+    /// else from `base_template`'s top layer, and `base_template`'s own NVMe
+    /// checkpoint (if any) becomes the reset rewind target.
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore_from_layers_with_nvme(
+        kvm: &Kvm,
+        kernel: &UnikernelImage,
+        base_template: &MaterializedSnapshot,
+        extra_deltas: &[&SnapshotLayer],
+        cwasm_bytes: Option<&[u8]>,
+        rng_seed: [u64; 4],
+        resume_generation: u64,
+        disk: NvmeDisk,
+    ) -> Result<Self> {
+        let mut vm = Self::restore_from_layers(
+            kvm,
+            kernel,
+            base_template,
+            extra_deltas,
+            cwasm_bytes,
+            rng_seed,
+            resume_generation,
+        )?;
+        let base = base_template.top_vcpu.nvme.clone();
+        let state = extra_deltas.iter().rev().find_map(|l| l.vcpu.nvme.clone()).or_else(|| base.clone());
+        let template = base.or_else(|| {
+            extra_deltas
+                .iter()
+                .rev()
+                .filter(|l| l.kind == SnapshotKind::L1AppDelta)
+                .find_map(|l| l.vcpu.nvme.clone())
+        });
+        vm.attach_restored_nvme_state(disk, state, template)?;
+        Ok(vm)
+    }
+
+    /// The NVMe state [`Self::reset_to_template`] rewinds to.
+    pub fn nvme_template(&self) -> Option<&NvmeDeviceSnapshot> {
+        self.nvme_template.as_deref()
+    }
+
+    /// Register (or with `None`, clear) the NVMe state that
+    /// [`Self::reset_to_template`] rewinds the controller and storage backend
+    /// to. Clearing it keeps disk writes across resets.
+    pub fn set_nvme_template(&mut self, template: Option<NvmeDeviceSnapshot>) {
+        self.nvme_template = template.map(Arc::new);
     }
 
     /// Detach the NVMe controller after checking it is quiesced. Pages it
@@ -1144,6 +1295,7 @@ impl WarmVm {
             n.quiesce_check()?;
         }
         self.keep_nvme_dma_dirty();
+        self.nvme_template = None;
         Ok(self.nvme.take().map(|b| *b))
     }
 
@@ -1641,6 +1793,7 @@ impl WarmVm {
             slot3_dirty_log,
             slot3_private,
             nvme: None,
+            nvme_template: None,
         })
     }
 
@@ -1790,6 +1943,12 @@ impl WarmVm {
         }
 
         let layer = self.capture_delta_layer(SnapshotKind::L1AppDelta, parent_sha256, true)?;
+        // Stateless turns served from this checkpoint roll the disk back with RAM.
+        if let (Some(snap), Some(n)) = (&layer.vcpu.nvme, self.nvme.as_deref())
+            && n.disk().supports_rewind()
+        {
+            self.nvme_template = Some(snap.clone());
+        }
         Ok((layer, console))
     }
 
@@ -2136,7 +2295,44 @@ impl WarmVm {
     /// Stateless fast delta reset: restore ONLY the 4 KiB pages dirtied during
     /// the last request from `template`'s clean view + reset vCPU registers +
     /// bump `resume_generation` and `rng_seed` in `< 20 µs`.
+    ///
+    /// With a registered NVMe template ([`Self::nvme_template`]) the NVMe
+    /// controller and its storage backend are rewound to it as well
+    /// (unflushed writes dropped, backend rewound to the template's durable
+    /// token), so a failed or finished turn leaves no trace on disk either.
     pub fn reset_to_template(
+        &mut self,
+        template: &MaterializedSnapshot,
+        new_rng_seed: [u64; 4],
+    ) -> Result<usize> {
+        if let Some(snap) = self.nvme_template.clone() {
+            self.rewind_nvme(&snap)?;
+        }
+        self.reset_slot3_and_vcpu(template, new_rng_seed)
+    }
+
+    /// [`Self::reset_to_template`] rewinding NVMe to an explicit checkpoint
+    /// `nvme` instead of the registered template.
+    pub fn reset_to_template_with_nvme(
+        &mut self,
+        template: &MaterializedSnapshot,
+        new_rng_seed: [u64; 4],
+        nvme: &NvmeDeviceSnapshot,
+    ) -> Result<usize> {
+        self.rewind_nvme(nvme)?;
+        self.reset_slot3_and_vcpu(template, new_rng_seed)
+    }
+
+    fn rewind_nvme(&mut self, snap: &NvmeDeviceSnapshot) -> Result<()> {
+        let Some(n) = self.nvme.as_deref_mut() else {
+            bail!("NVMe rewind requested but no NVMe controller is attached");
+        };
+        // Pages the device DMA'd this turn must still be reset.
+        n.take_dma_dirty_into(&mut self.pending_dirty_bitmap);
+        n.rewind_to_snapshot(snap)
+    }
+
+    fn reset_slot3_and_vcpu(
         &mut self,
         template: &MaterializedSnapshot,
         new_rng_seed: [u64; 4],
@@ -2212,6 +2408,9 @@ impl WarmVm {
             template.slot0_sha256 == self.slot0_sha256,
             "reset_and_reclaim_idle slot0_sha256 mismatch"
         );
+        if let Some(snap) = self.nvme_template.clone() {
+            self.rewind_nvme(&snap)?;
+        }
         if self.slot3_memfd == template.memfd() {
             self.reclaim_idle_cow()?;
         } else {
@@ -2634,8 +2833,14 @@ impl WarmVm {
             self.slot3_dirty_log,
             "delta snapshots need Slot 3 dirty logging; restore with HugepageMode::SharedSlot0Only (FullCompute2M VMs have none)"
         );
+        // NVMe first: it may commit an overlay above `max_snapshot_overlay_bytes`.
+        let nvme = match self.nvme.as_deref_mut() {
+            Some(n) => Some(Arc::new(n.capture_snapshot().context("NVMe snapshot")?)),
+            None => None,
+        };
         let slot0 = unsafe { std::slice::from_raw_parts(self.slot0_ptr, self.slot0_len) };
-        let vcpu_snap = VcpuSnapshot::capture_with_slot0(&self.vcpu, Some(slot0), advance_pio_out)?;
+        let mut vcpu_snap = VcpuSnapshot::capture_with_slot0(&self.vcpu, Some(slot0), advance_pio_out)?;
+        vcpu_snap.nvme = nvme;
         // Fetching clears KVM's bitmap; also record the pages as pending so a
         // later reset / hot-swap of this VM still restores them.
         let dirty_bitmap = self
@@ -2730,4 +2935,115 @@ pub(crate) struct WarmVmStepParts<'a> {
     pub dirty_log_dirty: &'a mut bool,
     pub host_caps: &'a mut crate::host_capabilities::HostCapabilityState,
     pub nvme: Option<&'a mut crate::nvme_emu::NvmeEmulator>,
+}
+
+#[cfg(test)]
+mod nvme_layer_tests {
+    use super::*;
+    use crate::nvme_emu::{NvmeBlockBackend, NvmeOverlayConfig, SnapshotTokenBuf};
+
+    fn layer(kind: SnapshotKind) -> SnapshotLayer {
+        let mut page = [0u8; 4096];
+        page[..4].copy_from_slice(b"page");
+        SnapshotLayer {
+            kind,
+            slot3_len: 8 << 20,
+            slot0_sha256: [1; 32],
+            slot1_sha256: [2; 32],
+            parent_sha256: [3; 32],
+            vcpu: VcpuSnapshot {
+                regs: kvm_regs { rip: 0x1234, ..Default::default() },
+                sregs: Default::default(),
+                xsave_region: [7; 1024],
+                xcrs: Default::default(),
+                mp_state: Default::default(),
+                vcpu_events: Default::default(),
+                msrs: vec![(MSR_FS_BASE, 9)],
+                tsc_khz: 3_000_000,
+                nvme: None,
+            },
+            pages: vec![(5, page)],
+        }
+    }
+
+    /// The pre-NVMe `OFFSSNP1` encoder, verbatim.
+    fn legacy_bytes(l: &SnapshotLayer) -> Vec<u8> {
+        let mut raw = Vec::new();
+        l.vcpu.encode(&mut raw);
+        raw.extend_from_slice(&(l.pages.len() as u32).to_le_bytes());
+        for (idx, page) in &l.pages {
+            raw.extend_from_slice(&idx.to_le_bytes());
+            raw.extend_from_slice(page);
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(&SNAPSHOT_MAGIC);
+        out.extend_from_slice(&SNAPSHOT_VERSION.to_le_bytes());
+        out.extend_from_slice(&(l.kind as u32).to_le_bytes());
+        out.extend_from_slice(&l.slot3_len.to_le_bytes());
+        out.extend_from_slice(&l.slot0_sha256);
+        out.extend_from_slice(&l.slot1_sha256);
+        out.extend_from_slice(&l.parent_sha256);
+        out.extend_from_slice(&sha256_bytes(&raw));
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(raw.len() as u64).to_le_bytes());
+        out.extend_from_slice(&(raw.len() as u64).to_le_bytes());
+        out.extend_from_slice(&raw);
+        out
+    }
+
+    struct Lsn(u64);
+    impl NvmeBlockBackend for Lsn {
+        type SnapshotToken = [u8; 8];
+        fn size(&self) -> u64 {
+            1 << 20
+        }
+        fn read_at(&self, _: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            buf.fill(0);
+            Ok(())
+        }
+        fn commit_batch(&mut self, _: &[(u64, &[u8])]) -> std::io::Result<()> {
+            self.0 += 1;
+            Ok(())
+        }
+        fn durable_token(&self) -> [u8; 8] {
+            self.0.to_le_bytes()
+        }
+        fn rewind_to_token(&mut self, t: &[u8]) -> std::io::Result<()> {
+            self.0 = u64::from_le_bytes(t.try_into().unwrap());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn layers_without_nvme_encode_exactly_as_before() {
+        let l = layer(SnapshotKind::L2SuspendDelta);
+        assert_eq!(l.to_bytes(false).unwrap(), legacy_bytes(&l));
+        let back = SnapshotLayer::from_bytes(&legacy_bytes(&l)).unwrap();
+        assert!(back.nvme_snapshot().is_none() && back.nvme_durable_token().is_none());
+        assert_eq!(back.pages, l.pages);
+    }
+
+    #[test]
+    fn nvme_state_rides_inside_the_digest_covered_payload() {
+        let disk = NvmeDisk::from_backend_with_config(Lsn(41), NvmeOverlayConfig::default()).unwrap();
+        let mut emu = NvmeEmulator::new(disk);
+        let snap = emu.capture_snapshot().unwrap();
+        assert_eq!(snap.durable_token, SnapshotTokenBuf::from_slice(&41u64.to_le_bytes()));
+        let mut l = layer(SnapshotKind::L1AppDelta);
+        l.set_nvme_snapshot(Some(snap.clone()));
+        for compress in [false, true] {
+            let bytes = l.to_bytes(compress).unwrap();
+            let back = SnapshotLayer::from_bytes(&bytes).unwrap();
+            assert_eq!(back.nvme_snapshot(), Some(&snap));
+            assert_eq!(back.nvme_durable_token(), Some(&41u64.to_le_bytes()[..]));
+            assert_eq!(back.vcpu.regs.rip, 0x1234);
+        }
+        // Flipping a payload byte breaks the SHA-256 check.
+        let mut bytes = l.to_bytes(false).unwrap();
+        let n = bytes.len();
+        bytes[n - 3] ^= 0xff;
+        assert!(SnapshotLayer::from_bytes(&bytes).is_err());
+        l.set_nvme_snapshot(None);
+        assert_eq!(l.to_bytes(false).unwrap(), legacy_bytes(&l));
+    }
 }
