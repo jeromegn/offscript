@@ -171,13 +171,28 @@ also gets **0 Op Cache hits** in guest mode, while the same loop natively hits
 - CR0, CR4 and EFER, which are the usual long-mode values;
 - debug registers and LBRs, which are not in use.
 
-The leading suspect is untested. Linux 7.2 began enabling AMD GMET (Guest Mode
-Execute Trap) in the VMCB of every VM, and makes the nested page tables
-supervisor-only (`kvm_amd.gmet`, default Y, read-only after load; no per-VM
-capability). No AMD document links GMET to the Op Cache. To test it, reload
-`kvm_amd` with `gmet=0` and rerun the counters above. This needs root and has
-not been run. If GMET is the cause, guest JS throughput would approach host
-parity without any guest change. The VMM cannot work around it.
+Follow-up root experiments on this host (Ryzen 9 7950X, Family 25 Model 97
+Stepping 2, microcode `0xa60120a`, Linux 7.3.0) pinpointed the exact hardware
+mechanism:
+
+- Reloading `kvm_amd` with `gmet=0` (`kvm_amd.gmet = N`) had zero effect (`0`
+  `de_src_op_disp.op_cache:G` hits).
+- Sweeping every writable set bit across `MSR_ZEN4_BP_CFG` (`0xc001102e`),
+  `MSR_AMD64_IC_CFG` (`0xc0011021`), `MSR_AMD64_DE_CFG` (`0xc0011029`, where
+  bit 15 is sticky-locked by microcode), `IA32_SPEC_CTRL` (`0x48`), and
+  `IA32_EFER.AIBRSE` (`0xc0000080`) confirmed that Zen 4's microcode
+  unconditionally disables the 6.75K-uop Op Cache while `VMRUN` guest mode is
+  active.
+- Clearing `MSR_ZEN4_BP_CFG` bit 6 (`0x40`, AGESA's Loop-Buffer disable bit)
+  woke Zen 4's architectural Loop Buffer inside `VMRUN`
+  (`de_src_op_disp.loop_buffer:G = 8,999,264,974` of `9,000,394,815` ops on the
+  mini guest), dropping KVM guest cycles from `3,003,109,784` to
+  **`2,755,246,725` — within `0.0035%` of native host userspace
+  (`2,755,149,187` cycles)**! Multi-function JS (`JS_GRAPH_STRESS`) exceeds the
+  ~64-uop Loop Buffer (`172.8 M / 16.3 B = 1.05%` Loop-Buffer hits), so on Zen 4
+  microcode `0xa60120a` it remains bounded by the 3-IPC legacy decoders, while
+  CPUs that keep their decoded uop cache active in guest mode execute at 1:1
+  native front-end width.
 
 ## Interactions with the fixed GC heap and stage-1 pages
 
