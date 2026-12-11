@@ -6,6 +6,8 @@ PHDRS
     ro PT_LOAD FLAGS(5);
     /* Slot 3 (0x4020_0000): Read + Write (NX in guest PTEs), per-VM private CoW RAM. */
     rw PT_LOAD FLAGS(6);
+    /* Xen PVH `XEN_ELFNOTE_PHYS32_ENTRY` (`qemu -kernel`); ignored by unikernel-vmm. */
+    note PT_NOTE FLAGS(4);
 }
 
 SECTIONS
@@ -13,13 +15,22 @@ SECTIONS
     . = 0x00200000;
 
     .text ALIGN(4096) : {
+        /* Start of the RO segment: the UEFI stub finds its PE copy from here. */
+        __unikernel_ro_start = .;
+        /* Multiboot2 header within the first 32 KiB of the file (bare_metal.rs). */
+        KEEP(*(.text.mb2_header))
         *(.text.boot .text.boot.*)
+        KEEP(*(.text.bm_efi_main))
         *(.text .text.*)
     } :ro
 
     .rodata ALIGN(4096) : {
         *(.rodata .rodata.*)
     } :ro
+
+    .note.Xen ALIGN(4) : {
+        KEEP(*(.note.Xen))
+    } :ro :note
 
     .eh_frame_hdr ALIGN(8) : {
         *(.eh_frame_hdr .eh_frame_hdr.*)
@@ -29,14 +40,28 @@ SECTIONS
         *(.eh_frame .eh_frame.*)
     } :ro
 
+    __unikernel_ro_end = .;
+
     . = 0x40200000;
 
     .data ALIGN(4096) : {
+        /* Library CGUs first (thin-LTO inputs `<crate>.rcgu.o.<n>.rcgu.o`), then the
+           kernel crate: kernel-only changes (e.g. bare-metal boot constants) no
+           longer shift the KVM-hot wasmtime/alloc/core .data across page
+           boundaries, which read-faults count as dirty Slot 3 pages. Without
+           thin LTO the pattern matches nothing and the order is unchanged. */
+        *.rcgu.o.*.rcgu.o(.data .data.*)
         *(.data .data.*)
         *(.got .got.*)
     } :rw
 
     .bss ALIGN(4096) (NOLOAD) : {
+        __unikernel_bss_start = .;
+        /* Bare-metal boot page tables/stack/state (never touched under KVM):
+           first and page-padded so every KVM-hot .bss object keeps its page
+           offset. */
+        *(.bss.bm_boot)
+        . = ALIGN(4096);
         *(.bss .bss.*)
         *(COMMON)
         . = ALIGN(4096);

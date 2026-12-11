@@ -6,6 +6,7 @@
 //! guest exits synchronously via `OUT dx, eax` (`kvm_run.io`) with zero VirtIO,
 //! zero `eventfd`s, and zero extra `KVM_GET_REGS` ioctls on the hot path.
 
+pub mod bare_image;
 pub mod dynamic_host;
 pub mod host_capabilities;
 pub mod hugepages;

@@ -3,6 +3,7 @@
 
 extern crate alloc;
 
+mod bare_metal;
 mod idt;
 mod mem;
 mod vm_traps;
@@ -54,6 +55,10 @@ global_asm!(
 /// + `SLOT2_INGRESS_GPA`), which the host VMM may update before resuming the vCPU.
 #[inline(always)]
 pub(crate) fn hypercall(opcode: u16, arg: u32) {
+    if bare_metal::active() {
+        // `FLAG_BARE_METAL`: no VMM; console/done/panic go to COM1 + shutdown.
+        return bare_metal::hypercall(opcode, arg);
+    }
     unsafe {
         asm!(
             "out dx, eax",
@@ -248,6 +253,7 @@ pub(crate) fn alloc_huge_frame_zeroed() -> Option<u64> {
             Ok(_) => {
                 output_page_mut().heap_hwm_bytes = next - base;
                 stash_gap(cur, aligned);
+                bare_metal::scrub_fresh(aligned, HUGE_PAGE_SIZE);
                 return Some(aligned);
             }
             Err(actual) => cur = actual,
@@ -259,6 +265,7 @@ pub(crate) fn alloc_huge_frame_zeroed() -> Option<u64> {
 pub(crate) fn alloc_pages_zeroed(size: usize) -> Option<*mut u8> {
     let bytes = (size.max(PAGE_SIZE as usize) as u64 + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
     if let Some(addr) = take_gap(bytes) {
+        bare_metal::scrub_fresh(addr, bytes);
         return Some(addr as *mut u8);
     }
     let limit = HEAP_LIMIT.load(Ordering::Acquire);
@@ -272,6 +279,7 @@ pub(crate) fn alloc_pages_zeroed(size: usize) -> Option<*mut u8> {
         match HEAP_NEXT.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Relaxed) {
             Ok(_) => {
                 output_page_mut().heap_hwm_bytes = next - base;
+                bare_metal::scrub_fresh(cur, bytes);
                 return Some(cur as *mut u8);
             }
             Err(actual) => cur = actual,
@@ -484,6 +492,9 @@ pub(crate) struct ConsoleWriter;
 
 impl ConsoleWriter {
     fn push_bytes(bytes: &[u8]) {
+        if bare_metal::active() {
+            bare_metal::uart_write(bytes);
+        }
         let out = output_page_mut();
         let mut cursor = out.console_len as usize;
         for &b in bytes {
@@ -1185,6 +1196,9 @@ extern "C" fn unikernel_entry() -> ! {
     out.console_len = 0;
     out.trap_count = 0;
     out.demand_commits = 0;
+    if bare_metal::active() {
+        bare_metal::init_platform();
+    }
 
     let ctrl = control_page();
     if ctrl.magic != CONTROL_MAGIC {
