@@ -100,7 +100,7 @@ takes under 70 ms.
 | `fs.readFileSync('/dev/nvme0n1')` (4 MiB device) | 1.10–1.20 ms, 13 doorbells | 1.16–1.18 ms, **7 doorbells** | QD=32 batches |
 | `fs.readSync` 4 MiB into a `Buffer` (`/nvme`) | 32.1–32.6 ms (≈124 MiB/s) | 32.1–32.2 ms | JS-side copy; see below |
 | `fs.readSync` 4 MiB into a `Buffer` (`/dev/nvme0n1`) | 34.7–35.1 ms | 34.7 ms | Same |
-| **In-place read: `__es.node_fs_call(11, …, buf)`** | not available | **0.36–0.38 ms (≈10.5–11 GiB/s)** | **≈85× faster than `readSync`** |
+| **In-place read: `__es.node_fs_call(11, …, buf)`** | not available | **0.36–0.41 ms (≈9.5–11 GiB/s), 3 runs** | **≈80–90× faster than `readSync`** |
 | `buf.set(src)` (linear → linear, 4 MiB) | 0.14 ms | 0.13–0.14 ms | Reference |
 | `buf.set(hostArray)` (GC array → linear, 4 MiB) | 32.0 ms | 31.6–31.8 ms | Where `readSync` spends its time |
 
