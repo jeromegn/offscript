@@ -2,8 +2,16 @@
 //!
 //! - Captures outbound `fetch()` requests from guest JS (`offscript:fetch::start`
 //!   and `offscript:fetch::buffered`) without blocking inside the Wasm host call.
-//! - After the current JS turn returns, [`pump_pending_fetches`] serializes each
-//!   ready request into Slot 3 and yields with `HC_YIELD_ASYNC(desc_gpa)`.
+//! - After the current JS turn returns, [`pump_pending_fetches`] hands control
+//!   to the unified event loop ([`crate::timers::drain_async_until_idle`]).
+//!   Each step ([`run_fetch_step`]) batches every ready request (up to
+//!   `MAX_BATCH_FETCHES`, e.g. a whole `Promise.all`) into ONE
+//!   `AsyncBatchYieldDesc` ("AYLD") carrying the earliest timer deadline as
+//!   `sleep_ns`, and leaves the guest with a single `HC_YIELD_ASYNC(desc_gpa)`.
+//!   Requests stay in flight across yields; the host answers with an
+//!   `AsyncBatchRespHeader` ("ARSP") holding whichever responses completed
+//!   (records delivered before any JS runs, then one drain). A lone request
+//!   with nothing else pending keeps the legacy "FTCH"/"FRSP" wire format.
 //! - Because the pending `Promise`, async continuation closures, and `OwnedRooted`
 //!   callback packet all live in Slot 3, the host VMM can capture an `L2` snapshot
 //!   at `HC_YIELD_ASYNC`, **destroy the VM completely (`0` RAM while waiting)**,
@@ -22,7 +30,8 @@ use alloc::vec::Vec;
 use core::ptr::read_volatile;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use offscript_unikernel_abi::{
-    ASYNC_FETCH_REQ_MAGIC, ASYNC_FETCH_RESP_MAGIC, AsyncFetchRespHeader, AsyncFetchYieldDesc,
+    ASYNC_BATCH_REQ_MAGIC, ASYNC_BATCH_RESP_MAGIC, ASYNC_FETCH_REQ_MAGIC, ASYNC_FETCH_RESP_MAGIC,
+    AsyncBatchRespHeader, AsyncBatchYieldDesc, AsyncFetchRespHeader, AsyncFetchYieldDesc,
     ControlPage, FLAG_RING0_NET, HOST_CAP_FETCH, HOST_OP_CRYPTO_DIGEST, HostCallRequest, SLOT2_GPA,
     SLOT2_HOST_RESP_GPA, SLOT2_HOST_RESP_LEN,
 };
@@ -32,6 +41,7 @@ use wasmtime::{
 };
 
 use crate::UnikernelHostState;
+use crate::timers::{ARSP_FLAG_IDLE, MAX_BATCH_FETCHES};
 
 const FETCH_UPLOAD_LIMIT: usize = 4 << 20;
 
@@ -65,11 +75,22 @@ struct PendingEntry {
 pub struct FetchState {
     bridge: Option<Arc<FetchBridge>>,
     entries: VecDeque<PendingEntry>,
+    /// Requests handed to the host in an `HC_YIELD_ASYNC` batch whose
+    /// responses have not arrived yet (bounded by the host's outstanding cap).
+    inflight: Vec<PendingEntry>,
 }
 
 impl FetchState {
     pub fn has_ready(&self) -> bool {
         self.entries.iter().any(|e| !e.awaiting_buffered_body)
+    }
+
+    pub fn has_inflight(&self) -> bool {
+        !self.inflight.is_empty()
+    }
+
+    pub fn inflight_count(&self) -> usize {
+        self.inflight.len()
     }
 
     fn pop_ready(&mut self) -> Option<PendingEntry> {
@@ -549,6 +570,14 @@ pub fn link_fetch(
             "event",
             |mut c: Caller<'_, UnikernelHostState>, id: f64, op: i32, _wanted: i32| -> i32 {
                 let id = id as u64;
+                if matches!(op, 1..=3)
+                    && let Some(pos) = c.data().fetch.inflight.iter().position(|e| e.id == id)
+                {
+                    // Aborted / cancelled / collected while the host runs it:
+                    // a late response for `id` is dropped.
+                    c.data_mut().fetch.inflight.swap_remove(pos);
+                    return 1;
+                }
                 if let Some(pos) = c.data().fetch.entries.iter().position(|e| e.id == id) {
                     let awaiting = c.data().fetch.entries[pos].awaiting_buffered_body;
                     if awaiting {
@@ -719,85 +748,261 @@ fn serialize_outbound_fetch(req: &OutboundFetch) -> Vec<u8> {
     out
 }
 
-/// Pump all pending outbound `fetch()` requests by yielding via `HC_YIELD_ASYNC`
-/// and delivering each host-provided response from [`SLOT2_HOST_RESP_GPA`] back
-/// into the guest runtime (`offscript.fetch.deliver` + `func/fs_promise_drain`).
+/// Pump all pending outbound `fetch()` requests and timers until idle
+/// ([`crate::timers::drain_async_until_idle`]): ready requests go to the host
+/// in one `HC_YIELD_ASYNC` batch, responses are delivered from
+/// [`SLOT2_HOST_RESP_GPA`] (`offscript.fetch.deliver` + `func/fs_promise_drain`),
+/// and pending `setTimeout` / `setInterval` / `AbortSignal.timeout` timers
+/// fire after a non-spinning wait.
 pub fn pump_pending_fetches(
     store: &mut Store<UnikernelHostState>,
     runtime_inst: &Instance,
 ) -> Result<()> {
-    if !store.data().fetch.has_ready() {
+    if !crate::timers::has_pending_async_work(store.data()) && crate::timers::socket_poller().is_none() {
         return Ok(());
     }
-    let drain = runtime_inst
-        .get_func(&mut *store, "func/fs_promise_drain")
-        .and_then(|f| f.typed::<(), ()>(&*store).ok());
-    let ring0 = ring0_fetch();
-    let mut meta_buf = Vec::new();
+    crate::timers::drain_async_until_idle(store, runtime_inst)
+}
 
-    while let Some(pending) = store.data_mut().fetch.pop_ready() {
-        if let Some(run) = ring0 {
-            // In-guest DNS + TCP + TLS + HTTP/1.1: no VM exit for the host.
-            match run(&pending.request) {
-                Some(resp) => {
-                    encode_fetch_head_metadata(&resp, &mut meta_buf);
-                    let body = (!pending.head_method && !matches!(resp.status, 204 | 205 | 304))
-                        .then_some(&resp.body[..]);
-                    deliver(store, &pending, 1, Some(&meta_buf), body)?;
-                }
-                None => deliver(store, &pending, 0, None, None)?,
-            }
-            if let Some(ref drain_fn) = drain {
-                drain_fn.call(&mut *store, ())?;
-            }
-            continue;
-        }
+/// One fetch tick of the event loop: hand every ready request (up to
+/// [`MAX_BATCH_FETCHES`]) to the host in a single `HC_YIELD_ASYNC`, wait at
+/// most `sleep_ns` (`0` = until fetches complete) and deliver what arrived.
+///
+/// A lone request with nothing in flight and no timer pending keeps the
+/// legacy single `"FTCH"` descriptor (byte-identical to older guests).
+pub(crate) fn run_fetch_step(
+    store: &mut Store<UnikernelHostState>,
+    _runtime_inst: &Instance,
+    drain: &Option<TypedFunc<(), ()>>,
+    sleep_ns: u64,
+) -> Result<()> {
+    if let Some(run) = ring0_fetch() {
+        return run_ring0(store, drain, run);
+    }
+    let state = store.data_mut();
+    let mut batch: Vec<PendingEntry> = Vec::new();
+    while batch.len() < MAX_BATCH_FETCHES {
+        let Some(e) = state.fetch.pop_ready() else { break };
+        batch.push(e);
+    }
 
-        let payload = serialize_outbound_fetch(&pending.request);
-        let desc = AsyncFetchYieldDesc {
+    if batch.len() == 1 && state.fetch.inflight.is_empty() && sleep_ns == 0 {
+        let pending = batch.pop().expect("one entry");
+        return run_single(store, drain, pending);
+    }
+
+    // Serialize payloads; descriptors point into these buffers (Slot 3 heap).
+    let payloads: Vec<Vec<u8>> = batch.iter().map(|p| serialize_outbound_fetch(&p.request)).collect();
+    let descs: Vec<AsyncFetchYieldDesc> = batch
+        .iter()
+        .zip(&payloads)
+        .map(|(p, payload)| AsyncFetchYieldDesc {
             magic: ASYNC_FETCH_REQ_MAGIC,
             flags: 0,
-            fetch_id: pending.id,
+            fetch_id: p.id,
             payload_gpa: payload.as_ptr() as u64,
             payload_len: payload.len() as u32,
             _pad: 0,
-        };
-        let yield_fn = store.data().callbacks.yield_async;
-        // Cooperative `HC_YIELD_ASYNC` exit! Host may fulfill synchronously OR capture
-        // an `L2` snapshot, destroy the VM completely, and resume a brand-new `WarmVm`
-        // right at the instruction immediately following this `OUT dx, eax`.
-        (yield_fn)((&desc as *const AsyncFetchYieldDesc) as u32);
+        })
+        .collect();
+    let token = state.timers.next_token();
+    let desc = AsyncBatchYieldDesc {
+        magic: ASYNC_BATCH_REQ_MAGIC,
+        flags: 0,
+        fetch_count: descs.len() as u32,
+        _pad: token,
+        sleep_ns,
+        fetches_gpa: if descs.is_empty() { 0 } else { descs.as_ptr() as u64 },
+    };
+    state.fetch.inflight.append(&mut batch);
+    let yield_fn = state.callbacks.yield_async;
+    // One exit for all `N` requests and the timer deadline. The host may
+    // capture `L2` here and resume a brand-new `WarmVm` after this `OUT`.
+    (yield_fn)((&desc as *const AsyncBatchYieldDesc) as u32);
+    drop(descs);
+    drop(payloads);
 
-        // Read delivered HTTP response from Slot 2 (`SLOT2_HOST_RESP_GPA`).
-        let hdr = unsafe { read_volatile(SLOT2_HOST_RESP_GPA as *const AsyncFetchRespHeader) };
-        let hdr_size = core::mem::size_of::<AsyncFetchRespHeader>();
-        let max_payload = (SLOT2_HOST_RESP_LEN as usize).saturating_sub(hdr_size);
-
-        let (mode, meta_slice, body_slice): (i32, Option<&[u8]>, Option<&[u8]>) =
-            if hdr.magic == ASYNC_FETCH_RESP_MAGIC && hdr.fetch_id == pending.id && hdr.mode == 1 {
-                let mlen = hdr.head_meta_len as usize;
-                let blen = hdr.body_len as usize;
-                if mlen.checked_add(blen).is_some_and(|tot| tot <= max_payload) {
-                    let base = (SLOT2_HOST_RESP_GPA as usize + hdr_size) as *const u8;
-                    let meta = unsafe { core::slice::from_raw_parts(base, mlen) };
-                    let body = if hdr.has_body != 0 && !pending.head_method {
-                        Some(unsafe { core::slice::from_raw_parts(base.add(mlen), blen) })
-                    } else {
-                        None
-                    };
-                    (1, Some(meta), body)
-                } else {
-                    (0, None, None)
-                }
-            } else {
-                (0, None, None)
-            };
-
-        deliver(store, &pending, mode, meta_slice, body_slice)?;
-
-        if let Some(ref drain_fn) = drain {
-            drain_fn.call(&mut *store, ())?;
+    let hdr = unsafe { read_volatile(SLOT2_HOST_RESP_GPA as *const AsyncBatchRespHeader) };
+    let mut delivered = false;
+    if hdr.magic == ASYNC_BATCH_RESP_MAGIC && hdr._pad == token {
+        // Records are delivered (copied into GC arrays) before any JS runs,
+        // so a host call from a callback cannot overwrite unread records.
+        let hdr_size = core::mem::size_of::<AsyncBatchRespHeader>();
+        let mut off = hdr_size;
+        for _ in 0..hdr.resp_count {
+            let Some((rec, next)) = read_record(off) else { break };
+            off = next;
+            if let Some(pos) = store.data().fetch.inflight.iter().position(|e| e.id == rec.fetch_id) {
+                let pending = store.data_mut().fetch.inflight.swap_remove(pos);
+                let body = rec.body.filter(|_| !pending.head_method);
+                deliver(store, &pending, rec.mode, rec.meta, body)?;
+                delivered = true;
+            }
         }
+        if hdr.flags & ARSP_FLAG_IDLE != 0 {
+            // The host has nothing left for us: fail anything it never saw.
+            delivered |= fail_inflight(store)?;
+        }
+    } else {
+        let single = unsafe { read_volatile(SLOT2_HOST_RESP_GPA as *const AsyncFetchRespHeader) };
+        let pos = (single.magic == ASYNC_FETCH_RESP_MAGIC)
+            .then(|| store.data().fetch.inflight.iter().position(|e| e.id == single.fetch_id))
+            .flatten();
+        if let Some(pos) = pos {
+            // Legacy host answering one request of the batch with `"FRSP"`.
+            let pending = store.data_mut().fetch.inflight.swap_remove(pos);
+            let (mode, meta, body) = read_single(&single, pending.head_method);
+            deliver(store, &pending, mode, meta, body)?;
+            delivered = true;
+        } else {
+            // The run loop does not speak the batch protocol (no response at
+            // all): reject every in-flight request as a network error.
+            delivered |= fail_inflight(store)?;
+        }
+    }
+    if delivered {
+        run_drain(store, drain)?;
+    }
+    Ok(())
+}
+
+fn fail_inflight(store: &mut Store<UnikernelHostState>) -> Result<bool> {
+    let lost = core::mem::take(&mut store.data_mut().fetch.inflight);
+    for pending in &lost {
+        deliver(store, pending, 0, None, None)?;
+    }
+    Ok(!lost.is_empty())
+}
+
+#[inline]
+fn run_drain(store: &mut Store<UnikernelHostState>, drain: &Option<TypedFunc<(), ()>>) -> Result<()> {
+    if let Some(f) = drain {
+        f.call(&mut *store, ())?;
+    }
+    Ok(())
+}
+
+/// One response record of an [`AsyncBatchRespHeader`] batch.
+struct Record {
+    fetch_id: u64,
+    mode: i32,
+    meta: Option<&'static [u8]>,
+    body: Option<&'static [u8]>,
+}
+
+/// Parse the record at byte `off` of the Slot 2 response window; returns it
+/// and the 8-byte-aligned offset of the next one.
+fn read_record(off: usize) -> Option<(Record, usize)> {
+    let rec_size = core::mem::size_of::<AsyncFetchRespHeader>();
+    let limit = SLOT2_HOST_RESP_LEN as usize;
+    if off.checked_add(rec_size)? > limit {
+        return None;
+    }
+    let base = SLOT2_HOST_RESP_GPA as usize + off;
+    let h = unsafe { read_volatile(base as *const AsyncFetchRespHeader) };
+    if h.magic != ASYNC_FETCH_RESP_MAGIC {
+        return None;
+    }
+    let mlen = h.head_meta_len as usize;
+    let blen = if h.has_body != 0 { h.body_len as usize } else { 0 };
+    let end = off.checked_add(rec_size)?.checked_add(mlen)?.checked_add(blen)?;
+    if end > limit {
+        return None;
+    }
+    let data = (base + rec_size) as *const u8;
+    let (mode, meta, body) = if h.mode == 1 {
+        // SAFETY: bounds-checked against the Slot 2 response window above.
+        let meta = unsafe { core::slice::from_raw_parts(data, mlen) };
+        let body = (h.has_body != 0).then(|| unsafe { core::slice::from_raw_parts(data.add(mlen), blen) });
+        (1, Some(meta), body)
+    } else {
+        (0, None, None)
+    };
+    Some((
+        Record {
+            fetch_id: h.fetch_id,
+            mode,
+            meta,
+            body,
+        },
+        (end + 7) & !7,
+    ))
+}
+
+fn read_single(
+    hdr: &AsyncFetchRespHeader,
+    head_method: bool,
+) -> (i32, Option<&'static [u8]>, Option<&'static [u8]>) {
+    let hdr_size = core::mem::size_of::<AsyncFetchRespHeader>();
+    let max_payload = (SLOT2_HOST_RESP_LEN as usize).saturating_sub(hdr_size);
+    if hdr.mode != 1 {
+        return (0, None, None);
+    }
+    let mlen = hdr.head_meta_len as usize;
+    let blen = hdr.body_len as usize;
+    if mlen.checked_add(blen).is_none_or(|tot| tot > max_payload) {
+        return (0, None, None);
+    }
+    let base = (SLOT2_HOST_RESP_GPA as usize + hdr_size) as *const u8;
+    let meta = unsafe { core::slice::from_raw_parts(base, mlen) };
+    let body = (hdr.has_body != 0 && !head_method)
+        .then(|| unsafe { core::slice::from_raw_parts(base.add(mlen), blen) });
+    (1, Some(meta), body)
+}
+
+/// Legacy single-request exchange (`"FTCH"` / `"FRSP"`).
+fn run_single(
+    store: &mut Store<UnikernelHostState>,
+    drain: &Option<TypedFunc<(), ()>>,
+    pending: PendingEntry,
+) -> Result<()> {
+    let payload = serialize_outbound_fetch(&pending.request);
+    let desc = AsyncFetchYieldDesc {
+        magic: ASYNC_FETCH_REQ_MAGIC,
+        flags: 0,
+        fetch_id: pending.id,
+        payload_gpa: payload.as_ptr() as u64,
+        payload_len: payload.len() as u32,
+        _pad: 0,
+    };
+    let yield_fn = store.data().callbacks.yield_async;
+    // Cooperative `HC_YIELD_ASYNC` exit! Host may fulfill synchronously OR capture
+    // an `L2` snapshot, destroy the VM completely, and resume a brand-new `WarmVm`
+    // right at the instruction immediately following this `OUT dx, eax`.
+    (yield_fn)((&desc as *const AsyncFetchYieldDesc) as u32);
+    drop(payload);
+    let hdr = unsafe { read_volatile(SLOT2_HOST_RESP_GPA as *const AsyncFetchRespHeader) };
+    let (mode, meta, body) = if hdr.magic == ASYNC_FETCH_RESP_MAGIC && hdr.fetch_id == pending.id {
+        read_single(&hdr, pending.head_method)
+    } else {
+        (0, None, None)
+    };
+    deliver(store, &pending, mode, meta, body)?;
+    run_drain(store, drain)
+}
+
+/// In-guest DNS + TCP + TLS + HTTP/1.1 (`FLAG_RING0_NET`): no VM exit.
+fn run_ring0(
+    store: &mut Store<UnikernelHostState>,
+    drain: &Option<TypedFunc<(), ()>>,
+    run: Ring0FetchFn,
+) -> Result<()> {
+    let mut meta_buf = Vec::new();
+    while let Some(pending) = store.data_mut().fetch.pop_ready() {
+        match run(&pending.request) {
+            Some(resp) => {
+                encode_fetch_head_metadata(&resp, &mut meta_buf);
+                let body = (!pending.head_method && !matches!(resp.status, 204 | 205 | 304))
+                    .then_some(&resp.body[..]);
+                deliver(store, &pending, 1, Some(&meta_buf), body)?;
+            }
+            None => deliver(store, &pending, 0, None, None)?,
+        }
+        run_drain(store, drain)?;
+    }
+    // Anything handed to a host before `FLAG_RING0_NET` was set cannot complete.
+    if fail_inflight(store)? {
+        run_drain(store, drain)?;
     }
     Ok(())
 }

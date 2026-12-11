@@ -24,7 +24,10 @@
 //!
 //! 1. Runtime-agnostic stepper (always compiled): [`begin_request`],
 //!    [`begin_run`], [`step`], [`complete_storage`], [`drive_pending_io`],
-//!    [`outbound_fetch_at_yield`] / [`resume_after_fetch`] (`HC_YIELD_ASYNC`).
+//!    [`outbound_fetch_at_yield`] / [`resume_after_fetch`] (`HC_YIELD_ASYNC`),
+//!    and the blocking drivers [`run_to_completion_blocking`] /
+//!    [`serve_request_blocking`] over a [`BlockingAsyncHost`] (batched
+//!    concurrent `fetch()` + timer waits, docs/unikernel-async-event-loop.md).
 //! 2. With the `async-storage` feature (tokio): [`AsyncWarmVm`]
 //!    (`serve_request_async` / `run_to_completion_async`: vCPU segments run
 //!    on `spawn_blocking`, storage waits are plain `.await`s) and
@@ -33,7 +36,8 @@
 //!    [`AsyncPoolStats`]).
 
 use crate::host_capabilities::{
-    FetchResponseSpec, OutboundFetchRequest, extract_async_fetch_from_slot3,
+    AsyncBatchRequest, AsyncYieldRequest, BlockingAsyncHost, FetchResponseSpec,
+    OutboundFetchRequest, decode_async_yield_from_slot3, extract_async_fetch_from_slot3,
     stage_async_fetch_response,
 };
 use crate::nvme_backend::{
@@ -98,6 +102,12 @@ pub struct TurnStats {
     pub chained_storage_yields: u32,
     /// `HC_YIELD_ASYNC` exits.
     pub async_fetch_yields: u32,
+    /// `HC_YIELD_ASYNC` exits carrying an `"AYLD"` batch (fetches and/or timer).
+    pub async_batch_yields: u32,
+    /// Timer-only `"AYLD"` yields (`setTimeout`, WASI `poll`).
+    pub async_timer_yields: u32,
+    /// Requests delivered through `"AYLD"` batches.
+    pub batched_fetches: u32,
 }
 
 impl TurnStats {
@@ -425,6 +435,93 @@ pub fn resume_after_fetch(
     stage_async_fetch_response(vm, fetch_id, reply)
 }
 
+/// Decode the `HC_YIELD_ASYNC` descriptor at `arg` (legacy fetch, batch, or
+/// cooperative) and count it in `turn`.
+pub fn async_yield_at(vm: &mut WarmVm, turn: &mut VmTurn, arg: u32) -> Result<AsyncYieldRequest> {
+    let p = vm.step_parts_mut();
+    let req = decode_async_yield_from_slot3(arg, p.slot3.as_slice())?;
+    if let AsyncYieldRequest::Batch(b) = &req {
+        turn.stats.async_batch_yields += 1;
+        turn.stats.batched_fetches += b.fetches.len() as u32;
+        if b.timer_only() {
+            turn.stats.async_timer_yields += 1;
+        }
+    }
+    Ok(req)
+}
+
+/// Report of a blocking turn ([`run_to_completion_blocking`] / [`serve_request_blocking`]).
+#[derive(Debug)]
+pub struct BlockingTurnReport {
+    pub output: TurnOutput,
+    pub stats: TurnStats,
+    pub exits: u32,
+    pub vcpu_run_micros: u64,
+    pub total_micros: u64,
+}
+
+/// Drive `turn` to completion on the calling thread: cold storage blocks on
+/// its future, `"FTCH"` / `"AYLD"` yields are served by `host` (parallel
+/// fetches, timer sleeps) and guest timer waits park at `HC_YIELD_ASYNC`.
+pub fn run_turn_blocking(vm: &mut WarmVm, mut turn: VmTurn, host: &mut BlockingAsyncHost) -> Result<BlockingTurnReport> {
+    let t0 = Instant::now();
+    vm.step_parts_mut().host_caps.set_async_timer_yield(true);
+    let res = (|| -> Result<TurnOutput> {
+        loop {
+            match step(vm, &mut turn)? {
+                VmAsyncStep::YieldedStorage(io) => {
+                    let mut next = Some(io);
+                    while let Some(io) = next.take() {
+                        let (meta, completion) = crate::nvme_backend::block_on_future(Box::pin(drive_pending_io(io)));
+                        next = complete_storage(vm, &mut turn, meta, completion)?;
+                    }
+                }
+                VmAsyncStep::YieldedAsyncFetch { arg } => match async_yield_at(vm, &mut turn, arg)? {
+                    AsyncYieldRequest::Fetch(req) => {
+                        let written = host.serve_fetch(vm.step_parts_mut().slot2.as_mut_slice(), req)?;
+                        vm.step_parts_mut().host_caps.record_host_resp_written(written);
+                    }
+                    AsyncYieldRequest::Batch(req) => {
+                        let written = host.serve_batch(vm.step_parts_mut().slot2.as_mut_slice(), req)?;
+                        vm.step_parts_mut().host_caps.record_host_resp_written(written);
+                    }
+                    AsyncYieldRequest::Cooperative => {}
+                },
+                done => return Ok(finish_step(done)),
+            }
+        }
+    })();
+    vm.step_parts_mut().host_caps.set_async_timer_yield(false);
+    let output = res?;
+    Ok(BlockingTurnReport {
+        output,
+        stats: turn.stats,
+        exits: turn.exits,
+        vcpu_run_micros: turn.vcpu_micros,
+        total_micros: t0.elapsed().as_micros() as u64,
+    })
+}
+
+/// Blocking one-shot run with batched async `fetch()` + timers ([`run_turn_blocking`]).
+pub fn run_to_completion_blocking(
+    vm: &mut WarmVm,
+    req: &RunRequest<'_>,
+    host: &mut BlockingAsyncHost,
+) -> Result<BlockingTurnReport> {
+    let turn = begin_run(vm, req)?;
+    run_turn_blocking(vm, turn, host)
+}
+
+/// Blocking request-loop turn with batched async `fetch()` + timers ([`run_turn_blocking`]).
+pub fn serve_request_blocking(
+    vm: &mut WarmVm,
+    ingress: &[u8],
+    host: &mut BlockingAsyncHost,
+) -> Result<BlockingTurnReport> {
+    let turn = begin_request(vm, ingress)?;
+    run_turn_blocking(vm, turn, host)
+}
+
 /// Boxed future produced by an [`AsyncFetchHandler`].
 pub type BoxFetchFuture = Pin<Box<dyn Future<Output = Option<FetchResponseSpec>> + Send + 'static>>;
 
@@ -433,6 +530,20 @@ pub type BoxFetchFuture = Pin<Box<dyn Future<Output = Option<FetchResponseSpec>>
 /// same scheduler. Returning `None` delivers a `NetworkError`.
 pub trait AsyncFetchHandler: Send + Sync + 'static {
     fn fetch(&self, request: OutboundFetchRequest) -> BoxFetchFuture;
+}
+
+/// [`AsyncFetchHandler`] from an async closure:
+/// `Arc::new(FnFetchHandler(|req| async move { Some(FetchResponseSpec::ok_json("{}")) }))`.
+pub struct FnFetchHandler<F>(pub F);
+
+impl<F, Fut> AsyncFetchHandler for FnFetchHandler<F>
+where
+    F: Fn(OutboundFetchRequest) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Option<FetchResponseSpec>> + Send + 'static,
+{
+    fn fetch(&self, request: OutboundFetchRequest) -> BoxFetchFuture {
+        Box::pin((self.0)(request))
+    }
 }
 
 /// Finished one-shot run (the [`VmAsyncStep::CompletedRun`] fields).
@@ -478,8 +589,7 @@ pub struct AsyncTurnReport {
     pub total_micros: u64,
 }
 
-#[cfg(feature = "async-storage")]
-fn finish_output(step: VmAsyncStep) -> TurnOutput {
+fn finish_step(step: VmAsyncStep) -> TurnOutput {
     match step {
         VmAsyncStep::CompletedRequest(r) => TurnOutput::Request(r),
         VmAsyncStep::CompletedRun {
@@ -496,7 +606,7 @@ fn finish_output(step: VmAsyncStep) -> TurnOutput {
             exits,
         }),
         VmAsyncStep::YieldedStorage(_) | VmAsyncStep::YieldedAsyncFetch { .. } => {
-            unreachable!("finish_output on a yielded step")
+            unreachable!("finish_step on a yielded step")
         }
     }
 }
@@ -510,6 +620,12 @@ enum Resume {
         fetch_id: u64,
         reply: Option<FetchResponseSpec>,
     },
+    /// Stage an `"ARSP"` batch from the turn's [`AsyncFetchSet`].
+    Batch {
+        token: u32,
+        elapsed_ns: u64,
+        timer_only: bool,
+    },
 }
 
 #[cfg(feature = "async-storage")]
@@ -517,13 +633,21 @@ enum Resume {
 enum Segment {
     Done(TurnOutput),
     Storage(PendingNvmeIo),
-    Fetch(Option<OutboundFetchRequest>),
+    Fetch(OutboundFetchRequest),
+    Batch(AsyncBatchRequest),
 }
 
 #[cfg(feature = "async-storage")]
 /// Apply `resume`, then step until the turn finishes or must wait. Cooperative
-/// yields without a fetch descriptor resume inline (no hop).
-fn run_segment(vm: &mut WarmVm, turn: &mut VmTurn, resume: Resume) -> Result<Segment> {
+/// yields without a fetch descriptor resume inline (no hop). Guest timer
+/// waits park at `HC_YIELD_ASYNC` while this driver owns the VM.
+fn run_segment(
+    vm: &mut WarmVm,
+    turn: &mut VmTurn,
+    resume: Resume,
+    fetches: &mut Option<Box<AsyncFetchSet>>,
+) -> Result<Segment> {
+    vm.step_parts_mut().host_caps.set_async_timer_yield(true);
     match resume {
         Resume::Continue => {}
         Resume::Storage(meta, completion) => {
@@ -532,17 +656,138 @@ fn run_segment(vm: &mut WarmVm, turn: &mut VmTurn, resume: Resume) -> Result<Seg
             }
         }
         Resume::Fetch { fetch_id, reply } => resume_after_fetch(vm, fetch_id, reply.as_ref())?,
+        Resume::Batch {
+            token,
+            elapsed_ns,
+            timer_only,
+        } => {
+            let set = fetches.get_or_insert_with(Default::default);
+            set.stage(vm, token, elapsed_ns, timer_only)?;
+        }
     }
     loop {
         match step(vm, turn)? {
             VmAsyncStep::YieldedStorage(io) => return Ok(Segment::Storage(io)),
-            VmAsyncStep::YieldedAsyncFetch { arg } => {
-                if let Some(req) = outbound_fetch_at_yield(vm, arg)? {
-                    return Ok(Segment::Fetch(Some(req)));
+            VmAsyncStep::YieldedAsyncFetch { arg } => match async_yield_at(vm, turn, arg)? {
+                AsyncYieldRequest::Fetch(req) => return Ok(Segment::Fetch(req)),
+                AsyncYieldRequest::Batch(req) => return Ok(Segment::Batch(req)),
+                AsyncYieldRequest::Cooperative => {}
+            },
+            done => return Ok(Segment::Done(finish_step(done))),
+        }
+    }
+}
+
+#[cfg(feature = "async-storage")]
+/// Host side of one turn's batched `fetch()`es on tokio: requests run as
+/// tasks on the I/O runtime (progressing even while the VM runs), completed
+/// replies queue here until a batch yield collects them. Dropped (aborting
+/// stragglers) with the turn.
+#[derive(Default)]
+struct AsyncFetchSet {
+    ready: std::collections::VecDeque<crate::host_capabilities::AsyncFetchReply>,
+    inflight: tokio::task::JoinSet<Option<FetchResponseSpec>>,
+    ids: std::collections::HashMap<tokio::task::Id, u64>,
+}
+
+#[cfg(feature = "async-storage")]
+impl AsyncFetchSet {
+    fn collect(
+        &mut self,
+        r: std::result::Result<(tokio::task::Id, Option<FetchResponseSpec>), tokio::task::JoinError>,
+    ) {
+        let (id, reply) = match r {
+            Ok((id, reply)) => (id, reply),
+            Err(e) => (e.id(), None),
+        };
+        if let Some(fetch_id) = self.ids.remove(&id) {
+            self.ready.push_back((fetch_id, reply));
+        }
+    }
+
+    /// Start `req`'s fetches and wait per the batch protocol: a timer-only
+    /// yield sleeps `sleep_ns`; otherwise wake on the first completion (plus a
+    /// short coalescing grace for siblings) or at `sleep_ns`, whichever is
+    /// first. Must run inside the tokio runtime. Returns the wait in ns.
+    async fn serve(&mut self, handler: Option<&std::sync::Arc<dyn AsyncFetchHandler>>, req: AsyncBatchRequest) -> u64 {
+        use crate::host_capabilities::{MAX_OUTSTANDING_FETCHES, coalesce_grace};
+        use std::time::Duration;
+        let start = Instant::now();
+        let timer_only = req.timer_only();
+        for f in req.fetches {
+            let fetch_id = f.fetch_id;
+            match handler {
+                Some(h) if self.inflight.len() < MAX_OUTSTANDING_FETCHES => {
+                    let task = self.inflight.spawn(h.fetch(f));
+                    self.ids.insert(task.id(), fetch_id);
+                }
+                _ => self.ready.push_back((fetch_id, None)),
+            }
+        }
+        let has_deadline = req.sleep_ns > 0;
+        let sleep = tokio::time::sleep(Duration::from_nanos(req.sleep_ns));
+        tokio::pin!(sleep);
+        if timer_only {
+            if has_deadline {
+                sleep.await;
+            }
+            return start.elapsed().as_nanos() as u64;
+        }
+        while let Some(r) = self.inflight.try_join_next_with_id() {
+            self.collect(r);
+        }
+        while self.ready.is_empty() && !self.inflight.is_empty() {
+            tokio::select! {
+                r = self.inflight.join_next_with_id() => match r {
+                    Some(r) => self.collect(r),
+                    None => break,
+                },
+                _ = &mut sleep, if has_deadline => break,
+            }
+        }
+        if !self.ready.is_empty() && !self.inflight.is_empty() {
+            let grace = tokio::time::sleep(coalesce_grace(start.elapsed()));
+            tokio::pin!(grace);
+            loop {
+                tokio::select! {
+                    r = self.inflight.join_next_with_id() => match r {
+                        Some(r) => self.collect(r),
+                        None => break,
+                    },
+                    _ = &mut grace => break,
+                    _ = &mut sleep, if has_deadline => break,
                 }
             }
-            done => return Ok(Segment::Done(finish_output(done))),
         }
+        start.elapsed().as_nanos() as u64
+    }
+
+    /// Stage the `"ARSP"` reply (timer-only yields deliver nothing: queued
+    /// replies wait for the guest's next fetch yield).
+    fn stage(&mut self, vm: &mut WarmVm, token: u32, elapsed_ns: u64, timer_only: bool) -> Result<()> {
+        use crate::host_capabilities::stage_async_batch_response;
+        if timer_only {
+            return stage_async_batch_response(vm, token, elapsed_ns, &mut Default::default(), 1);
+        }
+        stage_async_batch_response(vm, token, elapsed_ns, &mut self.ready, self.inflight.len())
+    }
+}
+
+#[cfg(feature = "async-storage")]
+/// Serve one batch off the vCPU thread; returns the [`Resume`] to stage.
+async fn serve_batch(
+    set: &mut Option<Box<AsyncFetchSet>>,
+    handler: Option<&std::sync::Arc<dyn AsyncFetchHandler>>,
+    req: AsyncBatchRequest,
+) -> Resume {
+    let token = req.token;
+    let timer_only = req.timer_only();
+    let set = set.get_or_insert_with(Default::default);
+    let elapsed_ns = set.serve(handler, req).await;
+    Resume::Batch {
+        token,
+        elapsed_ns,
+        timer_only,
     }
 }
 
@@ -617,15 +862,20 @@ mod tokio_pool {
             let mut vm = self.vm.take().expect("checked by caller");
             let mut resume = Resume::Continue;
             let mut wait_micros = 0u64;
+            let mut fetches: Option<Box<AsyncFetchSet>> = None;
             loop {
-                let (back_vm, back_turn, seg) = tokio::task::spawn_blocking(move || {
-                    let seg = run_segment(&mut vm, &mut turn, resume);
-                    (vm, turn, seg)
+                let (back_vm, back_turn, back_fetches, seg) = tokio::task::spawn_blocking(move || {
+                    let seg = run_segment(&mut vm, &mut turn, resume, &mut fetches);
+                    if !matches!(seg, Ok(Segment::Fetch(_) | Segment::Batch(_) | Segment::Storage(_))) {
+                        vm.step_parts_mut().host_caps.set_async_timer_yield(false);
+                    }
+                    (vm, turn, fetches, seg)
                 })
                 .await
                 .map_err(|e| anyhow::anyhow!("vCPU segment task failed: {e}"))?;
                 vm = back_vm;
                 turn = back_turn;
+                fetches = back_fetches;
                 let seg = match seg {
                     Ok(seg) => seg,
                     Err(e) => {
@@ -652,7 +902,6 @@ mod tokio_pool {
                         Resume::Storage(meta, completion)
                     }
                     Segment::Fetch(req) => {
-                        let req = req.expect("run_segment only surfaces real fetches");
                         let fetch_id = req.fetch_id;
                         let reply = match &self.fetch {
                             Some(h) => h.fetch(req).await,
@@ -660,6 +909,7 @@ mod tokio_pool {
                         };
                         Resume::Fetch { fetch_id, reply }
                     }
+                    Segment::Batch(req) => serve_batch(&mut fetches, self.fetch.as_ref(), req).await,
                 };
                 wait_micros += t_wait.elapsed().as_micros() as u64;
             }
@@ -764,6 +1014,12 @@ mod tokio_pool {
         pub async_commit_yields: u64,
         pub chained_storage_yields: u64,
         pub async_fetch_yields: u64,
+        /// `"AYLD"` batch yields (fetches and/or timer), counted when parked.
+        pub async_batch_yields: u64,
+        /// Timer-only batch yields (`setTimeout`, WASI `poll`).
+        pub async_timer_yields: u64,
+        /// Requests carried by batch yields.
+        pub batched_fetches: u64,
         pub total_vcpu_run_micros: u64,
         pub total_storage_wait_micros: u64,
         pub total_queue_wait_micros: u64,
@@ -786,6 +1042,9 @@ mod tokio_pool {
         async_commit_yields: AtomicU64,
         chained_storage_yields: AtomicU64,
         async_fetch_yields: AtomicU64,
+        async_batch_yields: AtomicU64,
+        async_timer_yields: AtomicU64,
+        batched_fetches: AtomicU64,
         vcpu_run_micros: AtomicU64,
         storage_wait_micros: AtomicU64,
         queue_wait_micros: AtomicU64,
@@ -806,6 +1065,8 @@ mod tokio_pool {
         turn: Option<VmTurn>,
         input: Option<TurnInput>,
         resume: Resume,
+        /// Batched `fetch()`es of this turn (allocated on the first batch).
+        fetches: Option<Box<AsyncFetchSet>>,
         job: Job,
         queue_wait_micros: u64,
         wait_micros: u64,
@@ -983,6 +1244,9 @@ mod tokio_pool {
                 async_commit_yields: c.async_commit_yields.load(Relaxed),
                 chained_storage_yields: c.chained_storage_yields.load(Relaxed),
                 async_fetch_yields: c.async_fetch_yields.load(Relaxed),
+                async_batch_yields: c.async_batch_yields.load(Relaxed),
+                async_timer_yields: c.async_timer_yields.load(Relaxed),
+                batched_fetches: c.batched_fetches.load(Relaxed),
                 total_vcpu_run_micros: c.vcpu_run_micros.load(Relaxed),
                 total_storage_wait_micros: c.storage_wait_micros.load(Relaxed),
                 total_queue_wait_micros: c.queue_wait_micros.load(Relaxed),
@@ -1010,6 +1274,9 @@ mod tokio_pool {
                 &c.async_commit_yields,
                 &c.chained_storage_yields,
                 &c.async_fetch_yields,
+                &c.async_batch_yields,
+                &c.async_timer_yields,
+                &c.batched_fetches,
                 &c.vcpu_run_micros,
                 &c.storage_wait_micros,
                 &c.queue_wait_micros,
@@ -1150,7 +1417,7 @@ mod tokio_pool {
                 }
                 let turn = task.turn.as_mut().expect("staged above");
                 let resume = std::mem::replace(&mut task.resume, Resume::Continue);
-                run_segment(&mut task.vm, turn, resume)
+                run_segment(&mut task.vm, turn, resume, &mut task.fetches)
             })();
             match seg {
                 Ok(Segment::Done(output)) => self.finish(task, Ok(output)),
@@ -1172,8 +1439,26 @@ mod tokio_pool {
                         shared.push(task, true);
                     });
                 }
+                Ok(Segment::Batch(req)) => {
+                    let c = &self.counters;
+                    c.async_batch_yields.fetch_add(1, Relaxed);
+                    if req.timer_only() {
+                        c.async_timer_yields.fetch_add(1, Relaxed);
+                    }
+                    c.batched_fetches.fetch_add(req.fetches.len() as u64, Relaxed);
+                    // Parked: no worker thread is held while fetches / the timer run.
+                    let shared = self.clone();
+                    let parked = Instant::now();
+                    let handler = self.fetch.clone();
+                    self.io.spawn(async move {
+                        let mut fetches = task.fetches.take();
+                        task.resume = serve_batch(&mut fetches, handler.as_ref(), req).await;
+                        task.fetches = fetches;
+                        task.wait_micros += parked.elapsed().as_micros() as u64;
+                        shared.push(task, true);
+                    });
+                }
                 Ok(Segment::Fetch(req)) => {
-                    let req = req.expect("run_segment only surfaces real fetches");
                     let shared = self.clone();
                     let parked = Instant::now();
                     let handler = self.fetch.clone();
@@ -1194,13 +1479,15 @@ mod tokio_pool {
         fn finish(&self, task: Task, output: Result<TurnOutput>) {
             let Task {
                 tenant,
-                vm,
+                mut vm,
                 turn,
                 job,
                 queue_wait_micros,
                 wait_micros,
                 ..
             } = task;
+            // Blocking `WarmVm` loops must see inline timer sleeps again.
+            vm.step_parts_mut().host_caps.set_async_timer_yield(false);
             let c = &self.counters;
             let (stats, exits, vcpu) = turn.map_or((TurnStats::default(), 0, 0), |t| (t.stats, t.exits, t.vcpu_micros));
             c.sync_storage_exits.fetch_add(u64::from(stats.sync_storage_exits), Relaxed);
@@ -1255,6 +1542,7 @@ mod tokio_pool {
                 turn: None,
                 input: Some(input),
                 resume: Resume::Continue,
+                fetches: None,
                 job,
                 queue_wait_micros: 0,
                 wait_micros: 0,

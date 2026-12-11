@@ -20,6 +20,32 @@ const SLOT2_HOST_RESP_OFF: usize = (SLOT2_HOST_RESP_GPA - SLOT2_GPA) as usize;
 const MAX_HOST_REQ_BYTES: usize = 2 << 20;
 const MAX_HOST_RESP_PAYLOAD: usize = (SLOT2_HOST_RESP_LEN as usize) - std::mem::size_of::<HostCallResponse>();
 const COMP_CHUNK: usize = 65536;
+
+// ---------------------------------------------------------------------------
+// Async event loop protocol (Track DW-1; mirrors `unikernel-host::timers`)
+// ---------------------------------------------------------------------------
+
+/// `HC_HOST_CALL` op: the guest waits up to `arg0` ns for a timer; `arg1`
+/// bit 0 = it may park at `HC_YIELD_ASYNC` instead. Mirrors
+/// `offscript_unikernel_host::timers::HOST_OP_TIMER_WAIT`.
+pub const HOST_OP_TIMER_WAIT: u32 = 0x0700;
+/// [`HOST_OP_TIMER_WAIT`] status: slept inline (`out0` = elapsed ns).
+pub const TIMER_WAIT_STATUS_SLEPT: i32 = 0;
+/// [`HOST_OP_TIMER_WAIT`] status: park at `HC_YIELD_ASYNC` with a timer-only batch.
+pub const TIMER_WAIT_STATUS_YIELD: i32 = 1;
+/// [`AsyncBatchYieldDesc::flags`]: timer-only wait; sleep `sleep_ns` and deliver no responses.
+pub const AYLD_FLAG_TIMER_ONLY: u32 = 1 << 0;
+/// [`AsyncBatchRespHeader::flags`]: more completed responses are queued on the host.
+pub const ARSP_FLAG_MORE: u32 = 1 << 0;
+/// [`AsyncBatchRespHeader::flags`]: the host holds no outstanding or queued fetches.
+pub const ARSP_FLAG_IDLE: u32 = 1 << 1;
+/// Upper bound on fetches per [`AsyncBatchYieldDesc`].
+pub const MAX_BATCH_FETCHES: usize = 64;
+/// Upper bound on fetches one VM may have outstanding on a host executor;
+/// excess requests fail with a network error.
+pub const MAX_OUTSTANDING_FETCHES: usize = 256;
+/// Longest single inline [`HOST_OP_TIMER_WAIT`] sleep (the guest asks again).
+const MAX_INLINE_TIMER_SLEEP_NS: u64 = 100_000_000;
 const MAX_COMPRESS_CONTEXTS: usize = 256;
 
 // ---------------------------------------------------------------------------
@@ -1111,6 +1137,12 @@ pub struct HostCapabilityState {
     pending_dynamic_transfer: Option<(u64, Vec<u8>)>,
     next_dynamic_transfer_id: u64,
     pub wasi: crate::wasi_host::WasiHostState,
+    /// The current run loop parks guests at `HC_YIELD_ASYNC` for timer waits
+    /// ([`HOST_OP_TIMER_WAIT`] answers [`TIMER_WAIT_STATUS_YIELD`]); `false`
+    /// sleeps inline in the host call (blocking run loops).
+    async_timer_yield: bool,
+    /// [`HOST_OP_TIMER_WAIT`] calls served by sleeping inline.
+    pub timer_inline_sleeps: u64,
 }
 
 impl HostCapabilityState {
@@ -1124,6 +1156,16 @@ impl HostCapabilityState {
     ) {
         self.pending_dynamic_transfer = None;
         self.dynamic_backend = backend;
+    }
+
+    /// Whether guest timer waits park at `HC_YIELD_ASYNC` (async schedulers,
+    /// `L2` hibernation drivers) or sleep inline inside `HC_HOST_CALL`.
+    pub fn set_async_timer_yield(&mut self, enabled: bool) {
+        self.async_timer_yield = enabled;
+    }
+
+    pub fn async_timer_yield(&self) -> bool {
+        self.async_timer_yield
     }
 
     #[inline]
@@ -1547,6 +1589,25 @@ impl HostCapabilityState {
                     Err(code) => (HostCallResponse { status: -code, ..Default::default() }, Vec::new()),
                 }
             }
+            HOST_OP_TIMER_WAIT => {
+                if self.async_timer_yield && (req.arg1 & 1) != 0 {
+                    return (HostCallResponse { status: TIMER_WAIT_STATUS_YIELD, ..Default::default() }, Vec::new());
+                }
+                // Blocking run loop: sleep here, bounded so preemption and
+                // shutdown stay responsive; the guest re-checks and asks again.
+                let ns = req.arg0.min(MAX_INLINE_TIMER_SLEEP_NS);
+                let t0 = std::time::Instant::now();
+                std::thread::sleep(std::time::Duration::from_nanos(ns));
+                self.timer_inline_sleeps += 1;
+                (
+                    HostCallResponse {
+                        status: TIMER_WAIT_STATUS_SLEPT,
+                        out0: t0.elapsed().as_nanos() as u64,
+                        ..Default::default()
+                    },
+                    Vec::new(),
+                )
+            }
             0x0500..=0x05ff => self.dispatch_dynamic(req, req_bytes),
             0x0600..=0x06ff => self.wasi.dispatch(req, req_bytes),
             _ => (HostCallResponse { status: -28, ..Default::default() }, Vec::new()),
@@ -1724,91 +1785,23 @@ fn parse_serialized_outbound_fetch(fetch_id: u64, mut bytes: &[u8]) -> Result<Ou
     })
 }
 
-/// Extract an outbound `fetch()` request directly from a live Slot 3 slice at `HC_YIELD_ASYNC`.
+/// Extract an outbound `fetch()` request directly from a live Slot 3 slice at
+/// `HC_YIELD_ASYNC` (a legacy `"FTCH"` descriptor or a one-request `"AYLD"` batch).
 pub fn extract_async_fetch_from_slot3(
     desc_gpa: u32,
     slot3: &[u8],
 ) -> Result<Option<OutboundFetchRequest>> {
-    let gpa = u64::from(desc_gpa);
-    if gpa < SLOT3_GPA {
-        return Ok(None);
-    }
-    let off = (gpa - SLOT3_GPA) as usize;
-    let dsz = std::mem::size_of::<AsyncFetchYieldDesc>();
-    if off.checked_add(dsz).is_none_or(|e| e > slot3.len()) {
-        return Ok(None);
-    }
-    let mut desc = AsyncFetchYieldDesc::default();
-    unsafe {
-        std::ptr::copy_nonoverlapping(slot3.as_ptr().add(off), (&raw mut desc).cast::<u8>(), dsz);
-    }
-    if desc.magic != ASYNC_FETCH_REQ_MAGIC {
-        return Ok(None);
-    }
-    ensure!(desc.payload_gpa >= SLOT3_GPA, "fetch payload GPA outside Slot 3");
-    let poff = (desc.payload_gpa - SLOT3_GPA) as usize;
-    let plen = desc.payload_len as usize;
-    let payload = slot3
-        .get(poff..poff.saturating_add(plen))
-        .context("fetch payload out of Slot 3 bounds")?;
-    Ok(Some(parse_serialized_outbound_fetch(desc.fetch_id, payload)?))
+    Ok(single_fetch(decode_async_yield_from_slot3(desc_gpa, slot3)?))
 }
 
 /// Extract an outbound `fetch()` request directly from a hibernated `L2` snapshot stack
 /// (`[base, deltas...]`) **even after the original `WarmVm` has been completely dropped!**
+/// Accepts a legacy `"FTCH"` descriptor or a one-request `"AYLD"` batch.
 pub fn extract_async_fetch_from_snapshot(
     base: &MaterializedSnapshot,
     deltas: &[&SnapshotLayer],
 ) -> Result<Option<OutboundFetchRequest>> {
-    let top_vcpu = deltas
-        .last()
-        .map(|d| &d.vcpu)
-        .unwrap_or(&base.top_vcpu);
-    let desc_gpa = top_vcpu.regs.rax as u32 as u64;
-    if desc_gpa < SLOT3_GPA {
-        return Ok(None);
-    }
-
-    // Build sparse page overlay lookup from ordered delta layers (last write wins).
-    let mut page_overrides: HashMap<u32, &[u8; 4096]> = HashMap::new();
-    for delta in deltas {
-        for (idx, data) in &delta.pages {
-            page_overrides.insert(*idx, data);
-        }
-    }
-    let clean = base.clean_slice();
-    let read_guest = |gpa: u64, len: usize| -> Result<Vec<u8>> {
-        ensure!(gpa >= SLOT3_GPA, "GPA below Slot 3");
-        let start = (gpa - SLOT3_GPA) as usize;
-        let end = start.checked_add(len).context("GPA range overflow")?;
-        ensure!(end <= clean.len(), "GPA range exceeds Slot 3");
-        let mut out = Vec::with_capacity(len);
-        let mut cur = start;
-        while cur < end {
-            let page_idx = (cur / 4096) as u32;
-            let in_page = cur % 4096;
-            let take = (4096 - in_page).min(end - cur);
-            if let Some(page) = page_overrides.get(&page_idx) {
-                out.extend_from_slice(&page[in_page..in_page + take]);
-            } else {
-                out.extend_from_slice(&clean[cur..cur + take]);
-            }
-            cur += take;
-        }
-        Ok(out)
-    };
-
-    let dsz = std::mem::size_of::<AsyncFetchYieldDesc>();
-    let desc_bytes = read_guest(desc_gpa, dsz)?;
-    let mut desc = AsyncFetchYieldDesc::default();
-    unsafe {
-        std::ptr::copy_nonoverlapping(desc_bytes.as_ptr(), (&raw mut desc).cast::<u8>(), dsz);
-    }
-    if desc.magic != ASYNC_FETCH_REQ_MAGIC {
-        return Ok(None);
-    }
-    let payload = read_guest(desc.payload_gpa, desc.payload_len as usize)?;
-    Ok(Some(parse_serialized_outbound_fetch(desc.fetch_id, &payload)?))
+    Ok(single_fetch(decode_async_yield_from_snapshot(base, deltas)?))
 }
 
 /// Encode [`FetchResponseSpec`] into Offscript's exact `FetchHead::metadata()` wire format.
@@ -1927,4 +1920,459 @@ pub fn stage_async_fetch_response(
     stage_async_fetch_response_into_slot2(vm.slot2_mut(), fetch_id, reply)?;
     vm.record_host_resp_written(approx.min(SLOT2_HOST_RESP_LEN as usize));
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Batched `HC_YIELD_ASYNC` (`"AYLD"` / `"ARSP"`): concurrent fetches + timers
+// ---------------------------------------------------------------------------
+
+/// A guest's batched `HC_YIELD_ASYNC` request ([`AsyncBatchYieldDesc`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsyncBatchRequest {
+    /// Echo in [`AsyncBatchRespHeader::_pad`] so the guest accepts the reply.
+    pub token: u32,
+    pub flags: u32,
+    /// Host wakes the guest after at most this long (`0` = when fetches complete).
+    pub sleep_ns: u64,
+    /// New requests (earlier ones may still be outstanding on the host).
+    pub fetches: Vec<OutboundFetchRequest>,
+}
+
+impl AsyncBatchRequest {
+    /// Timer-only wait: sleep `sleep_ns`, deliver no responses.
+    pub fn timer_only(&self) -> bool {
+        self.flags & AYLD_FLAG_TIMER_ONLY != 0
+    }
+}
+
+/// What a guest asked for at `HC_YIELD_ASYNC`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AsyncYieldRequest {
+    /// Legacy single request (`"FTCH"`, answered with [`stage_async_fetch_response`]).
+    Fetch(OutboundFetchRequest),
+    /// Batched fetches and/or timer wait (`"AYLD"`, answered with an `"ARSP"` batch).
+    Batch(AsyncBatchRequest),
+    /// No descriptor: a cooperative yield; resume as-is.
+    Cooperative,
+}
+
+/// Guest memory view for decoding descriptors: a live Slot 3 or `[L0, deltas]`.
+enum GuestMem<'a> {
+    Live(&'a [u8]),
+    Layers {
+        clean: &'a [u8],
+        pages: HashMap<u32, &'a [u8; 4096]>,
+    },
+}
+
+impl<'a> GuestMem<'a> {
+    fn read(&self, gpa: u64, len: usize) -> Result<std::borrow::Cow<'a, [u8]>> {
+        ensure!(gpa >= SLOT3_GPA, "GPA {gpa:#x} below Slot 3");
+        let start = (gpa - SLOT3_GPA) as usize;
+        let end = start.checked_add(len).context("GPA range overflow")?;
+        match self {
+            Self::Live(slot3) => Ok(std::borrow::Cow::Borrowed(
+                slot3.get(start..end).context("GPA range exceeds Slot 3")?,
+            )),
+            Self::Layers { clean, pages } => {
+                ensure!(end <= clean.len(), "GPA range exceeds Slot 3");
+                let mut out = Vec::with_capacity(len);
+                let mut cur = start;
+                while cur < end {
+                    let page_idx = (cur / 4096) as u32;
+                    let in_page = cur % 4096;
+                    let take = (4096 - in_page).min(end - cur);
+                    match pages.get(&page_idx) {
+                        Some(page) => out.extend_from_slice(&page[in_page..in_page + take]),
+                        None => out.extend_from_slice(&clean[cur..cur + take]),
+                    }
+                    cur += take;
+                }
+                Ok(std::borrow::Cow::Owned(out))
+            }
+        }
+    }
+
+    fn read_pod<T: Copy + Default>(&self, gpa: u64) -> Result<T> {
+        let bytes = self.read(gpa, std::mem::size_of::<T>())?;
+        let mut v = T::default();
+        // SAFETY: `T` is a `repr(C)` POD ABI struct and `bytes` has its size.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), (&raw mut v).cast::<u8>(), bytes.len());
+        }
+        Ok(v)
+    }
+
+    fn decode(&self, desc_gpa: u64) -> Result<AsyncYieldRequest> {
+        if desc_gpa < SLOT3_GPA || self.read(desc_gpa, 32).is_err() {
+            return Ok(AsyncYieldRequest::Cooperative);
+        }
+        let magic: u32 = self.read_pod(desc_gpa)?;
+        match magic {
+            ASYNC_FETCH_REQ_MAGIC => {
+                let d: AsyncFetchYieldDesc = self.read_pod(desc_gpa)?;
+                let payload = self.read(d.payload_gpa, d.payload_len as usize)?;
+                Ok(AsyncYieldRequest::Fetch(parse_serialized_outbound_fetch(d.fetch_id, &payload)?))
+            }
+            ASYNC_BATCH_REQ_MAGIC => {
+                let b: AsyncBatchYieldDesc = self.read_pod(desc_gpa)?;
+                let n = b.fetch_count as usize;
+                ensure!(n <= MAX_BATCH_FETCHES, "async batch of {n} fetches exceeds {MAX_BATCH_FETCHES}");
+                let mut fetches = Vec::with_capacity(n);
+                let dsz = std::mem::size_of::<AsyncFetchYieldDesc>() as u64;
+                for i in 0..n as u64 {
+                    let d: AsyncFetchYieldDesc = self.read_pod(b.fetches_gpa + i * dsz)?;
+                    ensure!(d.magic == ASYNC_FETCH_REQ_MAGIC, "bad fetch descriptor #{i} in async batch");
+                    let payload = self.read(d.payload_gpa, d.payload_len as usize)?;
+                    fetches.push(parse_serialized_outbound_fetch(d.fetch_id, &payload)?);
+                }
+                Ok(AsyncYieldRequest::Batch(AsyncBatchRequest {
+                    token: b._pad,
+                    flags: b.flags,
+                    sleep_ns: b.sleep_ns,
+                    fetches,
+                }))
+            }
+            _ => Ok(AsyncYieldRequest::Cooperative),
+        }
+    }
+}
+
+/// Decode the `HC_YIELD_ASYNC` descriptor at `desc_gpa` in a live Slot 3.
+pub fn decode_async_yield_from_slot3(desc_gpa: u32, slot3: &[u8]) -> Result<AsyncYieldRequest> {
+    GuestMem::Live(slot3).decode(u64::from(desc_gpa))
+}
+
+/// Decode the `HC_YIELD_ASYNC` descriptor of a hibernated `[base, deltas...]`
+/// stack (the top layer's `rax`), even after the `WarmVm` was dropped.
+pub fn decode_async_yield_from_snapshot(
+    base: &MaterializedSnapshot,
+    deltas: &[&SnapshotLayer],
+) -> Result<AsyncYieldRequest> {
+    let top_vcpu = deltas.last().map(|d| &d.vcpu).unwrap_or(&base.top_vcpu);
+    let desc_gpa = top_vcpu.regs.rax as u32 as u64;
+    let mut pages: HashMap<u32, &[u8; 4096]> = HashMap::new();
+    for delta in deltas {
+        for (idx, data) in &delta.pages {
+            pages.insert(*idx, data);
+        }
+    }
+    GuestMem::Layers {
+        clean: base.clean_slice(),
+        pages,
+    }
+    .decode(desc_gpa)
+}
+
+/// Legacy view: a single `"FTCH"` request, or the only request of a batch.
+fn single_fetch(req: AsyncYieldRequest) -> Option<OutboundFetchRequest> {
+    match req {
+        AsyncYieldRequest::Fetch(f) => Some(f),
+        AsyncYieldRequest::Batch(mut b) if b.fetches.len() == 1 => b.fetches.pop(),
+        _ => None,
+    }
+}
+
+/// One completed request for an `"ARSP"` batch (`reply = None`: `NetworkError`).
+pub type AsyncFetchReply = (u64, Option<FetchResponseSpec>);
+
+fn meta_len(spec: &FetchResponseSpec) -> usize {
+    let headers: usize = spec
+        .headers
+        .iter()
+        .filter(|(k, _)| !k.eq_ignore_ascii_case("set-cookie") && !k.eq_ignore_ascii_case("set-cookie2"))
+        .map(|(k, v)| 8 + k.len() + v.len())
+        .sum();
+    3 + 4 + spec.status_text.len() + spec.url.as_ref().map_or(0, |u| 4 + u.len()) + headers
+}
+
+/// Bytes one record occupies in Slot 2 (header + meta + body, 8-aligned).
+fn record_len(reply: &Option<FetchResponseSpec>) -> usize {
+    let hdr = std::mem::size_of::<AsyncFetchRespHeader>();
+    let payload = match reply {
+        Some(spec) if (200..=999).contains(&spec.status) => {
+            let body = if matches!(spec.status, 204 | 205 | 304) { 0 } else { spec.body.as_ref().map_or(0, Vec::len) };
+            meta_len(spec) + body
+        }
+        _ => 0,
+    };
+    (hdr + payload + 7) & !7
+}
+
+/// Write one record at `dst[0..]`; returns its 8-aligned length.
+fn write_record(dst: &mut [u8], fetch_id: u64, reply: &Option<FetchResponseSpec>) -> Result<usize> {
+    let hdr_size = std::mem::size_of::<AsyncFetchRespHeader>();
+    let mut hdr = AsyncFetchRespHeader {
+        magic: ASYNC_FETCH_RESP_MAGIC,
+        fetch_id,
+        ..Default::default()
+    };
+    let mut off = hdr_size;
+    if let Some(spec) = reply.as_ref().filter(|s| (200..=999).contains(&s.status)) {
+        let meta = encode_fetch_head_metadata(spec)?;
+        dst[off..off + meta.len()].copy_from_slice(&meta);
+        off += meta.len();
+        hdr.mode = 1;
+        hdr.head_meta_len = meta.len() as u32;
+        if let Some(body) = spec.body.as_deref().filter(|_| !matches!(spec.status, 204 | 205 | 304)) {
+            dst[off..off + body.len()].copy_from_slice(body);
+            off += body.len();
+            hdr.body_len = body.len() as u32;
+            hdr.has_body = 1;
+        }
+    }
+    // SAFETY: `AsyncFetchRespHeader` is a 32-byte `repr(C)` POD struct.
+    unsafe {
+        std::ptr::copy_nonoverlapping((&raw const hdr).cast::<u8>(), dst.as_mut_ptr(), hdr_size);
+    }
+    Ok((off + 7) & !7)
+}
+
+/// Pack an `"ARSP"` batch into `slot2` (`SLOT2_HOST_RESP_GPA`): as many
+/// complete records from the front of `replies` as fit in the 1 MiB window
+/// (always at least one; a single response too large for the window becomes a
+/// `NetworkError`). Unsent replies stay queued (`ARSP_FLAG_MORE`) for the
+/// guest's next yield. `ARSP_FLAG_IDLE` is set when nothing remains queued and
+/// `outstanding == 0`. Returns the bytes written.
+pub fn stage_async_batch_into_slot2(
+    slot2: &mut [u8],
+    token: u32,
+    elapsed_ns: u64,
+    replies: &mut std::collections::VecDeque<AsyncFetchReply>,
+    outstanding: usize,
+) -> Result<usize> {
+    let hdr_size = std::mem::size_of::<AsyncBatchRespHeader>();
+    let window = SLOT2_HOST_RESP_LEN as usize;
+    let dst = &mut slot2[SLOT2_HOST_RESP_OFF..SLOT2_HOST_RESP_OFF + window];
+    let mut off = hdr_size;
+    let mut count = 0u32;
+    while let Some((fetch_id, reply)) = replies.front() {
+        let need = record_len(reply);
+        if off + need > window {
+            if count > 0 {
+                break;
+            }
+            // Can never fit: fail this request rather than wedge the guest.
+            let id = *fetch_id;
+            replies.pop_front();
+            off += write_record(&mut dst[off..], id, &None)?;
+            count += 1;
+            continue;
+        }
+        let (fetch_id, reply) = replies.pop_front().expect("front checked");
+        off += write_record(&mut dst[off..], fetch_id, &reply)?;
+        count += 1;
+    }
+    let mut flags = 0;
+    if !replies.is_empty() {
+        flags |= ARSP_FLAG_MORE;
+    } else if outstanding == 0 {
+        flags |= ARSP_FLAG_IDLE;
+    }
+    let hdr = AsyncBatchRespHeader {
+        magic: ASYNC_BATCH_RESP_MAGIC,
+        resp_count: count,
+        flags,
+        _pad: token,
+        elapsed_ns,
+    };
+    // SAFETY: `AsyncBatchRespHeader` is a 24-byte `repr(C)` POD struct.
+    unsafe {
+        std::ptr::copy_nonoverlapping((&raw const hdr).cast::<u8>(), dst.as_mut_ptr(), hdr_size);
+    }
+    Ok(off)
+}
+
+/// [`stage_async_batch_into_slot2`] on a restored (or live) [`WarmVm`] right
+/// before resuming it (e.g. after `L2` hibernation).
+pub fn stage_async_batch_response(
+    vm: &mut WarmVm,
+    token: u32,
+    elapsed_ns: u64,
+    replies: &mut std::collections::VecDeque<AsyncFetchReply>,
+    outstanding: usize,
+) -> Result<()> {
+    let written = stage_async_batch_into_slot2(vm.slot2_mut(), token, elapsed_ns, replies, outstanding)?;
+    vm.record_host_resp_written(written);
+    Ok(())
+}
+
+/// Let `vm`'s guest park at `HC_YIELD_ASYNC` for timer waits (needed for
+/// `L2` hibernation mid-timer with [`WarmVm::run_until_suspend_or_done`]);
+/// `false` (the default) makes the host sleep inline in `HC_HOST_CALL`.
+pub fn set_async_timer_yield(vm: &mut WarmVm, enabled: bool) {
+    vm.step_parts_mut().host_caps.set_async_timer_yield(enabled);
+}
+
+/// Blocking outbound `fetch()` implementation for [`BlockingAsyncHost`].
+pub type BlockingFetchFn =
+    std::sync::Arc<dyn Fn(&OutboundFetchRequest) -> Option<FetchResponseSpec> + Send + Sync>;
+
+/// Counters of a [`BlockingAsyncHost`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BlockingAsyncStats {
+    pub batch_yields: u64,
+    pub legacy_yields: u64,
+    pub timer_only_yields: u64,
+    pub fetches: u64,
+    pub max_batch: usize,
+    pub fetch_threads: u64,
+    pub wait_micros: u64,
+}
+
+/// Host side of the batched async protocol for blocking VMM loops: runs each
+/// batch's fetches in parallel (one thread per request when `N > 1` or when a
+/// timer may cut the wait short; inline for a lone request), sleeps for
+/// timer-only yields, and keeps unfinished requests running across yields so
+/// a timer can wake the guest first (`AbortSignal.timeout`).
+pub struct BlockingAsyncHost {
+    handler: BlockingFetchFn,
+    tx: std::sync::mpsc::Sender<AsyncFetchReply>,
+    rx: std::sync::mpsc::Receiver<AsyncFetchReply>,
+    outstanding: usize,
+    ready: std::collections::VecDeque<AsyncFetchReply>,
+    pub stats: BlockingAsyncStats,
+}
+
+/// After the first completion, wait this fraction of the elapsed time
+/// (clamped to `[1 ms, 10 ms]`) for siblings so `Promise.all` lands in one batch.
+pub(crate) fn coalesce_grace(elapsed: std::time::Duration) -> std::time::Duration {
+    (elapsed / 8).clamp(std::time::Duration::from_millis(1), std::time::Duration::from_millis(10))
+}
+
+impl BlockingAsyncHost {
+    pub fn new(handler: BlockingFetchFn) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        Self {
+            handler,
+            tx,
+            rx,
+            outstanding: 0,
+            ready: std::collections::VecDeque::new(),
+            stats: BlockingAsyncStats::default(),
+        }
+    }
+
+    /// Requests still running on host threads.
+    pub fn outstanding(&self) -> usize {
+        self.outstanding
+    }
+
+    fn collect(&mut self, reply: AsyncFetchReply) {
+        self.outstanding -= 1;
+        self.ready.push_back(reply);
+    }
+
+    /// Serve a legacy `"FTCH"` yield inline and stage its `"FRSP"` response.
+    pub fn serve_fetch(&mut self, slot2: &mut [u8], req: OutboundFetchRequest) -> Result<usize> {
+        self.stats.legacy_yields += 1;
+        self.stats.fetches += 1;
+        let t0 = std::time::Instant::now();
+        let reply = (self.handler)(&req);
+        self.stats.wait_micros += t0.elapsed().as_micros() as u64;
+        // An oversized body becomes a network error instead of failing the VM.
+        match stage_async_fetch_response_into_slot2(slot2, req.fetch_id, reply.as_ref()) {
+            Ok(()) => Ok(record_len(&reply)),
+            Err(_) => {
+                stage_async_fetch_response_into_slot2(slot2, req.fetch_id, None)?;
+                Ok(std::mem::size_of::<AsyncFetchRespHeader>())
+            }
+        }
+    }
+
+    /// Serve one `"AYLD"` yield and stage the `"ARSP"` reply into `slot2`.
+    /// Returns the bytes written.
+    pub fn serve_batch(&mut self, slot2: &mut [u8], req: AsyncBatchRequest) -> Result<usize> {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let deadline = (req.sleep_ns > 0).then(|| start + Duration::from_nanos(req.sleep_ns));
+        let n = req.fetches.len();
+        self.stats.batch_yields += 1;
+        self.stats.fetches += n as u64;
+        self.stats.max_batch = self.stats.max_batch.max(n);
+        let timer_only = req.timer_only();
+        if timer_only {
+            self.stats.timer_only_yields += 1;
+        }
+        let inline = n == 1 && self.outstanding == 0 && self.ready.is_empty() && deadline.is_none();
+        for f in req.fetches {
+            if inline {
+                let reply = (self.handler)(&f);
+                self.ready.push_back((f.fetch_id, reply));
+                continue;
+            }
+            if self.outstanding >= MAX_OUTSTANDING_FETCHES {
+                self.ready.push_back((f.fetch_id, None));
+                continue;
+            }
+            let fetch_id = f.fetch_id;
+            let handler = self.handler.clone();
+            let tx = self.tx.clone();
+            let spawned = std::thread::Builder::new().name("vm-fetch".into()).spawn(move || {
+                let reply = handler(&f);
+                let _ = tx.send((f.fetch_id, reply));
+            });
+            match spawned {
+                Ok(_) => {
+                    self.outstanding += 1;
+                    self.stats.fetch_threads += 1;
+                }
+                Err(_) => self.ready.push_back((fetch_id, None)),
+            }
+        }
+
+        if timer_only {
+            if let Some(d) = deadline {
+                std::thread::sleep(d.saturating_duration_since(Instant::now()));
+            }
+        } else {
+            while let Ok(r) = self.rx.try_recv() {
+                self.collect(r);
+            }
+            while self.ready.is_empty() && self.outstanding > 0 {
+                let got = match deadline {
+                    Some(d) => {
+                        let left = d.saturating_duration_since(Instant::now());
+                        if left.is_zero() {
+                            break;
+                        }
+                        self.rx.recv_timeout(left).ok()
+                    }
+                    None => self.rx.recv().ok(),
+                };
+                match got {
+                    Some(r) => self.collect(r),
+                    None => break,
+                }
+            }
+            if !self.ready.is_empty() && self.outstanding > 0 {
+                // Coalesce siblings finishing together (`Promise.all`).
+                let mut until = Instant::now() + coalesce_grace(start.elapsed());
+                if let Some(d) = deadline {
+                    until = until.min(d);
+                }
+                while self.outstanding > 0 {
+                    let left = until.saturating_duration_since(Instant::now());
+                    match self.rx.recv_timeout(left) {
+                        Ok(r) => self.collect(r),
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
+        let elapsed = start.elapsed();
+        self.stats.wait_micros += elapsed.as_micros() as u64;
+        if timer_only {
+            // Keep completed replies for the guest's next fetch yield.
+            let mut none = std::collections::VecDeque::new();
+            return stage_async_batch_into_slot2(slot2, req.token, elapsed.as_nanos() as u64, &mut none, 1);
+        }
+        stage_async_batch_into_slot2(
+            slot2,
+            req.token,
+            elapsed.as_nanos() as u64,
+            &mut self.ready,
+            self.outstanding,
+        )
+    }
 }

@@ -1614,9 +1614,38 @@ extern "C" fn efi_stage2(image: EfiHandle, st: *mut EfiSystemTable, base: u64) -
     }
 }
 
-/// Sleep until `target_tsc` on bare metal / Ring 0 (`PAUSE` / `HLT` hook).
+/// Sleep until `target_tsc` on bare metal / Ring 0 (`PlatformCallbacks::sleep_until_tsc`).
+///
+/// Interrupts stay masked and no timer vector is armed in the IDT, so `HLT`
+/// could never wake: waits use `PAUSE` only. Short waits (< 50 µs) re-read the
+/// TSC after every `PAUSE`; longer bare-metal waits run bursts of
+/// [`PAUSE_BURST`] `PAUSE`s (~5-40 µs depending on the core's `PAUSE` latency)
+/// between TSC reads, switching to single `PAUSE`s for the final 50 µs so the
+/// overshoot stays below one burst. Under `unikernel-vmm` the host serves
+/// timer waits (`HOST_OP_TIMER_WAIT` / `HC_YIELD_ASYNC`), so this only runs
+/// for sub-50 µs residuals or hosts without that op.
 pub fn sleep_until_tsc(target_tsc: u64) {
-    while crate::rdtsc() < target_tsc {
-        core::hint::spin_loop();
+    const PAUSE_BURST: u32 = 256;
+    let now = rdtsc();
+    if now >= target_tsc {
+        return;
+    }
+    let khz = unsafe { ptr::read_volatile(&raw const (*control_page_ptr()).tsc_khz) }.max(1);
+    let short = khz / 20; // 50 µs of TSC cycles.
+    if !active() || target_tsc - now <= short {
+        while rdtsc() < target_tsc {
+            core::hint::spin_loop();
+        }
+        return;
+    }
+    loop {
+        let now = rdtsc();
+        if now >= target_tsc {
+            return;
+        }
+        let burst = if target_tsc - now > short { PAUSE_BURST } else { 1 };
+        for _ in 0..burst {
+            core::hint::spin_loop();
+        }
     }
 }
