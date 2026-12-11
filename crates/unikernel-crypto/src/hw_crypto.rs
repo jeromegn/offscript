@@ -35,6 +35,9 @@ pub const F_SHA: u32 = 1 << 2;
 pub const F_CLMUL: u32 = 1 << 3;
 /// `BMI1` + `BMI2` (`RORX` / `ANDN` in the scalar SHA-384/512 rounds).
 pub const F_BMI2: u32 = 1 << 4;
+/// `AVX2` with OS-enabled `YMM` state (`OSXSAVE` + `XCR0[2:1]`), plus `BMI1` +
+/// `BMI2`: the SHA-384/512 `YMM` message-schedule kernel.
+pub const F_AVX2: u32 = 1 << 5;
 
 static FEATURES: AtomicU32 = AtomicU32::new(0);
 
@@ -62,6 +65,7 @@ fn detect() -> u32 {
     let ecx = __cpuid_count(1, 0).ecx;
     let bit = |b: u32| ecx & (1 << b) != 0;
     let (pclmul, ssse3, sse41, aes, rdrand) = (bit(1), bit(9), bit(19), bit(25), bit(30));
+    let (osxsave, avx) = (bit(27), bit(28));
     let mut f = 0;
     if rdrand {
         f |= F_RDRAND;
@@ -79,9 +83,24 @@ fn detect() -> u32 {
         }
         if ebx7 & (1 << 3) != 0 && ebx7 & (1 << 8) != 0 {
             f |= F_BMI2;
+            // `XGETBV` is only defined once the OS set `CR4.OSXSAVE`; XCR0
+            // bits 1 (SSE) and 2 (AVX) say the `YMM` state is enabled.
+            if osxsave && avx && ebx7 & (1 << 5) != 0 && xcr0() & 0x6 == 0x6 {
+                f |= F_AVX2;
+            }
         }
     }
     f
+}
+
+/// `XGETBV(0)`; callers must have checked `CPUID.1:ECX.OSXSAVE`.
+#[inline]
+fn xcr0() -> u64 {
+    let (lo, hi): (u32, u32);
+    unsafe {
+        asm!("xgetbv", in("ecx") 0u32, out("eax") lo, out("edx") hi, options(nomem, nostack, preserves_flags));
+    }
+    u64::from(lo) | (u64::from(hi) << 32)
 }
 
 // ---------------------------------------------------------------------------
@@ -572,12 +591,254 @@ fn sha256_compress(h: &mut [u32; 8], blocks: &[u8]) {
 }
 
 fn sha512_compress(h: &mut [u64; 8], blocks: &[u8]) {
-    if features() & F_BMI2 != 0 {
+    let n = blocks.len() / 128;
+    if n == 0 {
+        return;
+    }
+    let f = features();
+    if f & F_AVX2 != 0 {
+        // SAFETY: AVX2 (with OS-enabled YMM state), BMI1 and BMI2 were just
+        // checked via CPUID/XGETBV; the kernel reads `n` whole blocks.
+        unsafe { offscript_sha512_avx2_blocks(h.as_mut_ptr(), blocks.as_ptr(), n) };
+    } else if f & F_BMI2 != 0 {
         // SAFETY: BMI1/BMI2 presence was just checked via CPUID.
         unsafe { sha512_blocks_bmi2(h, blocks) }
     } else {
         sha512_blocks(h, blocks)
     }
+}
+
+// AVX2 + BMI2 SHA-512 block function.
+// `extern "C" fn(state: *mut [u64; 8], data: *const u8, blocks: usize)`, `blocks > 0`.
+//
+// The message schedule runs four words at a time in `ymm4..ymm7` (one 256-bit
+// register holds W[t..t+4]); each group of four rounds first stores
+// `W[t..t+4] + K[t..t+4]` (one `vpaddq`) to a 128-byte stack ring, then
+// expands the next four words while the scalar rounds consume the ring:
+// independent instruction streams that out-of-order cores overlap. The rounds
+// keep a..h in r8..r15 (renamed per round by the macro arguments) and use
+// `RORX` for the Σ rotations, `ANDN` for Ch, and Maj = b ^ ((a ^ b) & (b ^ c))
+// with `a ^ b` carried into the next round (rax/rsi alternate).
+//
+// σ0/σ1 rotates are shift pairs (AVX2 has no 64-bit vector rotate). The
+// σ1 terms of W[t], W[t+1] need W[t-2], W[t-1] (the high lane of the newest
+// register) and those of W[t+2], W[t+3] need the just-computed W[t], W[t+1],
+// so σ1 is applied twice to lane-isolated copies (`vperm2i128` zeroing).
+//
+// Interrupt safety: only this function touches `ymm` state. Ring-0 handlers
+// save `xmm0..15` with legacy-SSE `movaps` (which preserves `ymm[255:128]`)
+// and are otherwise integer-only. The exit path zeroes the stack ring and all
+// vector registers (`vzeroall`, which also avoids AVX→SSE transition costs).
+global_asm!(
+    ".pushsection .text.offscript_sha512_avx2,\"ax\",@progbits",
+    // σ1(x) = ror19 ^ ror61 ^ shr6 into \out (clobbers ymm8).
+    ".macro offscript_sha512_sigma1 x, out",
+    "vpsrlq $19, \\x, \\out",
+    "vpsllq $45, \\x, %ymm8",
+    "vpxor %ymm8, \\out, \\out",
+    "vpsrlq $61, \\x, %ymm8",
+    "vpxor %ymm8, \\out, \\out",
+    "vpsllq $3, \\x, %ymm8",
+    "vpxor %ymm8, \\out, \\out",
+    "vpsrlq $6, \\x, %ymm8",
+    "vpxor %ymm8, \\out, \\out",
+    ".endm",
+    // \ya..\yd = W[t-16..t-12], W[t-12..t-8], W[t-8..t-4], W[t-4..t];
+    // \ya becomes W[t..t+4].
+    ".macro offscript_sha512_sched ya, yb, yc, yd",
+    "vperm2i128 $0x21, \\yb, \\ya, %ymm1",
+    "vpalignr $8, \\ya, %ymm1, %ymm1", // W[t-15..t-11]
+    "vperm2i128 $0x21, \\yd, \\yc, %ymm2",
+    "vpalignr $8, \\yc, %ymm2, %ymm2", // W[t-7..t-3]
+    "vpaddq \\ya, %ymm2, %ymm2",
+    "vpsrlq $1, %ymm1, %ymm3", // σ0
+    "vpsllq $63, %ymm1, %ymm8",
+    "vpxor %ymm8, %ymm3, %ymm3",
+    "vpsrlq $8, %ymm1, %ymm8",
+    "vpxor %ymm8, %ymm3, %ymm3",
+    "vpsllq $56, %ymm1, %ymm8",
+    "vpxor %ymm8, %ymm3, %ymm3",
+    "vpsrlq $7, %ymm1, %ymm8",
+    "vpxor %ymm8, %ymm3, %ymm3",
+    "vpaddq %ymm3, %ymm2, \\ya",
+    "vperm2i128 $0x81, \\yd, \\yd, %ymm1", // [W[t-2], W[t-1], 0, 0]
+    "offscript_sha512_sigma1 %ymm1, %ymm3",
+    "vpaddq %ymm3, \\ya, \\ya", // W[t], W[t+1] final
+    "vperm2i128 $0x08, \\ya, \\ya, %ymm1", // [0, 0, W[t], W[t+1]]
+    "offscript_sha512_sigma1 %ymm1, %ymm3",
+    "vpaddq %ymm3, \\ya, \\ya",
+    ".endm",
+    // One round; \off is the W+K ring offset. \xbc holds b ^ c on entry,
+    // \xab receives a ^ b.
+    ".macro offscript_sha512_r a, b, c, d, e, f, g, h, off, xab, xbc",
+    "add \\off(%rsp), \\h",
+    "andn \\g, \\e, %rcx",
+    "mov \\f, %rdx",
+    "and \\e, %rdx",
+    "rorx $14, \\e, %rbx",
+    "rorx $18, \\e, %rdi",
+    "lea (%rcx,%rdx), %rcx", // Ch: the two terms are disjoint
+    "xor %rdi, %rbx",
+    "rorx $41, \\e, %rdi",
+    "add %rcx, \\h",
+    "xor %rdi, %rbx", // Σ1(e)
+    "add %rbx, \\h", // T1
+    "mov \\a, \\xab",
+    "rorx $28, \\a, %rbx",
+    "rorx $34, \\a, %rdi",
+    "xor \\b, \\xab",
+    "add \\h, \\d",
+    "xor %rdi, %rbx",
+    "rorx $39, \\a, %rdi",
+    "and \\xab, \\xbc",
+    "xor %rdi, %rbx", // Σ0(a)
+    "xor \\b, \\xbc", // Maj(a, b, c)
+    "add %rbx, \\h",
+    "add \\xbc, \\h",
+    ".endm",
+    // Four rounds on W[t..t+4] = \ya (ring slot \j, K at 32*\j(%rbp)),
+    // optionally expanding the next four schedule words into \ya.
+    ".macro offscript_sha512_4r j, sched, ya, yb, yc, yd, a, b, c, d, e, f, g, h",
+    "vpaddq 32*\\j(%rbp), \\ya, %ymm0",
+    "vmovdqa %ymm0, 32*\\j(%rsp)",
+    ".if \\sched",
+    "offscript_sha512_sched \\ya, \\yb, \\yc, \\yd",
+    ".endif",
+    "offscript_sha512_r \\a, \\b, \\c, \\d, \\e, \\f, \\g, \\h, 32*\\j+0, %rax, %rsi",
+    "offscript_sha512_r \\h, \\a, \\b, \\c, \\d, \\e, \\f, \\g, 32*\\j+8, %rsi, %rax",
+    "offscript_sha512_r \\g, \\h, \\a, \\b, \\c, \\d, \\e, \\f, 32*\\j+16, %rax, %rsi",
+    "offscript_sha512_r \\f, \\g, \\h, \\a, \\b, \\c, \\d, \\e, 32*\\j+24, %rsi, %rax",
+    ".endm",
+    ".macro offscript_sha512_16r sched",
+    "offscript_sha512_4r 0, \\sched, %ymm4, %ymm5, %ymm6, %ymm7, %r8, %r9, %r10, %r11, %r12, %r13, %r14, %r15",
+    "offscript_sha512_4r 1, \\sched, %ymm5, %ymm6, %ymm7, %ymm4, %r12, %r13, %r14, %r15, %r8, %r9, %r10, %r11",
+    "offscript_sha512_4r 2, \\sched, %ymm6, %ymm7, %ymm4, %ymm5, %r8, %r9, %r10, %r11, %r12, %r13, %r14, %r15",
+    "offscript_sha512_4r 3, \\sched, %ymm7, %ymm4, %ymm5, %ymm6, %r12, %r13, %r14, %r15, %r8, %r9, %r10, %r11",
+    ".endm",
+    ".globl offscript_sha512_avx2_blocks",
+    ".p2align 4",
+    "offscript_sha512_avx2_blocks:",
+    "push %rbx",
+    "push %rbp",
+    "push %r12",
+    "push %r13",
+    "push %r14",
+    "push %r15",
+    // Frame (32-byte aligned): [0, 128) W+K ring, 128 state, 136 data,
+    // 144 end, 152 caller rsp.
+    "mov %rsp, %rax",
+    "sub $160, %rsp",
+    "and $-32, %rsp",
+    "mov %rax, 152(%rsp)",
+    "shl $7, %rdx",
+    "add %rsi, %rdx",
+    "mov %rdi, 128(%rsp)",
+    "mov %rdx, 144(%rsp)",
+    "vmovdqu {flip}(%rip), %ymm9",
+    "mov 0(%rdi), %r8",
+    "mov 8(%rdi), %r9",
+    "mov 16(%rdi), %r10",
+    "mov 24(%rdi), %r11",
+    "mov 32(%rdi), %r12",
+    "mov 40(%rdi), %r13",
+    "mov 48(%rdi), %r14",
+    "mov 56(%rdi), %r15",
+    "2:",
+    "vmovdqu 0(%rsi), %ymm4",
+    "vmovdqu 32(%rsi), %ymm5",
+    "vmovdqu 64(%rsi), %ymm6",
+    "vmovdqu 96(%rsi), %ymm7",
+    "vpshufb %ymm9, %ymm4, %ymm4",
+    "vpshufb %ymm9, %ymm5, %ymm5",
+    "vpshufb %ymm9, %ymm6, %ymm6",
+    "vpshufb %ymm9, %ymm7, %ymm7",
+    "mov %rsi, 136(%rsp)",
+    "lea {k}(%rip), %rbp",
+    "mov %r9, %rsi",
+    "xor %r10, %rsi", // b ^ c for round 0
+    // Rounds 0..64 with the schedule for W[16..80].
+    "3:",
+    "offscript_sha512_16r 1",
+    "add $128, %rbp",
+    "lea {k}+512(%rip), %rax", // rax is free between round groups
+    "cmp %rax, %rbp",
+    "jne 3b",
+    // Rounds 64..80.
+    "offscript_sha512_16r 0",
+    "mov 128(%rsp), %rdi",
+    "add 0(%rdi), %r8",
+    "add 8(%rdi), %r9",
+    "add 16(%rdi), %r10",
+    "add 24(%rdi), %r11",
+    "add 32(%rdi), %r12",
+    "add 40(%rdi), %r13",
+    "add 48(%rdi), %r14",
+    "add 56(%rdi), %r15",
+    "mov %r8, 0(%rdi)",
+    "mov %r9, 8(%rdi)",
+    "mov %r10, 16(%rdi)",
+    "mov %r11, 24(%rdi)",
+    "mov %r12, 32(%rdi)",
+    "mov %r13, 40(%rdi)",
+    "mov %r14, 48(%rdi)",
+    "mov %r15, 56(%rdi)",
+    "mov 136(%rsp), %rsi",
+    "add $128, %rsi",
+    "cmp 144(%rsp), %rsi",
+    "jne 2b",
+    // Scrub the W+K ring and every vector register.
+    "vpxor %xmm0, %xmm0, %xmm0",
+    "vmovdqa %ymm0, 0(%rsp)",
+    "vmovdqa %ymm0, 32(%rsp)",
+    "vmovdqa %ymm0, 64(%rsp)",
+    "vmovdqa %ymm0, 96(%rsp)",
+    "vzeroall",
+    "mov 152(%rsp), %rsp",
+    "pop %r15",
+    "pop %r14",
+    "pop %r13",
+    "pop %r12",
+    "pop %rbp",
+    "pop %rbx",
+    "ret",
+    ".purgem offscript_sha512_sigma1",
+    ".purgem offscript_sha512_sched",
+    ".purgem offscript_sha512_r",
+    ".purgem offscript_sha512_4r",
+    ".purgem offscript_sha512_16r",
+    ".popsection",
+    k = sym K512,
+    flip = sym SHA512_FLIP_MASK,
+    options(att_syntax),
+);
+
+/// `vpshufb` mask byte-swapping each 64-bit lane of a `ymm` register.
+static SHA512_FLIP_MASK: [u8; 32] = [
+    7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10,
+    9, 8,
+];
+
+unsafe extern "C" {
+    fn offscript_sha512_avx2_blocks(state: *mut u64, data: *const u8, blocks: usize);
+}
+
+/// Test hook: run one SHA-384/512 compression path (`F_AVX2`, `F_BMI2`, or `0`
+/// for the portable rounds). Returns `false` when the CPU lacks it.
+#[cfg(test)]
+pub(crate) fn sha512_compress_path(path: u32, h: &mut [u64; 8], blocks: &[u8]) -> bool {
+    if path & !features() != 0 {
+        return false;
+    }
+    match path {
+        F_AVX2 => {
+            if blocks.len() >= 128 {
+                unsafe { offscript_sha512_avx2_blocks(h.as_mut_ptr(), blocks.as_ptr(), blocks.len() / 128) }
+            }
+        }
+        F_BMI2 => unsafe { sha512_blocks_bmi2(h, blocks) },
+        _ => sha512_blocks(h, blocks),
+    }
+    true
 }
 
 /// The same rounds compiled with `RORX` (non-destructive rotates) and `ANDN`:

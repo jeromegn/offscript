@@ -1,0 +1,14 @@
+# Integer x86-64-v3 features for the whole guest build (wasmtime, miniz_oxide,
+# dlmalloc, the crypto kernels and the host bridge): native TZCNT/LZCNT/POPCNT,
+# ANDN, SHRX/SHLX/SARX, RORX, MULX and MOVBE. They change neither the ABI nor
+# any XMM/YMM state, unlike `+sse2`, which cannot take effect on this
+# soft-float target (docs/unikernel-ring0-crypto-intl.md).
+#
+# The guest therefore requires an Intel Haswell or AMD Zen (or later) host CPU.
+#
+# Cargo reads this file only when it runs with its working directory inside
+# crates/unikernel; `--manifest-path` from the repository root does not apply
+# it. Build with:
+#   (cd crates/unikernel && ../../scripts/agent-cargo.sh build --target x86_64-unknown-none)
+[target.x86_64-unknown-none]
+rustflags = ["-C", "target-feature=+popcnt,+bmi1,+bmi2,+lzcnt,+movbe"]
