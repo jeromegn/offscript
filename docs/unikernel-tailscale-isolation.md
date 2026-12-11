@@ -397,12 +397,77 @@ Tests (`--lib -- unikernel_tailscale`):
    policy, and silent closing of untrusted peer uids.
 4. Config generation: commands, policy JSON, and input validation.
 
-**Not done here:** `offscript serve` still binds a TCP listener in
-`src/unikernel_vm.rs`, which this track must not edit. To integrate, call
-`IsolatedUnixListeners::serve` with a handler that forwards to the existing
-`Dispatcher` by `route.app()`. The admission check then already runs before
-any VM is woken. Connections are served `with_upgrades()`, but forwarding
-WebSocket upgrades (Vaultwarden's live sync) into a VM needs dispatcher
-support. `Tailscale-App-Capabilities` passes through untouched
-in serve-header mode. Grant-based app capabilities would be a natural next
-step for finer per-user authorization.
+**Wired into `offscript vm deploy --unix-dir DIR`** (`src/unikernel_package.rs`,
+usage in `docs/unikernel-packaging.md`). There is one
+`IsolatedUnixListeners` per deployed app, and the socket set follows hot
+reload. The flags map onto this module as follows:
+- `--allow-login` and `--allow-tag` become `TailscaleAclCheck`.
+- An app with rules, or any app when `--tailscaled-socket` is given, uses
+  `IdentitySource::LocalApiWhoIs`. Every other app uses `Anonymous`.
+- `--trusted-peer-uid` becomes `ListenerOptions::trusted_peer_uids`.
+
+Its health support, also usable on its own, consists of:
+- `ServeHandle::check`: one `lstat` per socket, which detects an unlinked or
+  replaced socket file or an ended accept task. `deploy` rebinds on a fault
+  but never takes over a path held by another live socket.
+- `serve_control_socket` for the `_admin.sock` health endpoint.
+- `probe_tailscaled`: backend state, plus the `unix:` targets in
+  `serve-config`.
+- `LocalApiWhoIsClient::last_error`.
+
+**Still not wired:**
+- **`offscript vm serve`** binds a TCP listener in `src/unikernel_vm.rs`. To
+  integrate it, call `IsolatedUnixListeners::serve` with a handler that
+  forwards to the existing `Dispatcher` by `route.app()`. The admission check
+  already runs before any VM is woken.
+- **WebSocket upgrades into the VM.** Connections are served
+  `with_upgrades()`, but neither `deploy` nor `vm serve` can forward an
+  upgrade into a guest yet, so Vaultwarden's live sync does not work.
+- **App capabilities.** `Tailscale-App-Capabilities` passes through untouched
+  in serve-header mode. Grant-based app capabilities would be a natural next
+  step for finer per-user authorization.
+
+### What the host `tailscaled` exposes (verified read-only, v1.104.5)
+
+Checked against this host's daemon (`OperatorUser` is the offscript user) and
+the v1.104.5 source:
+- **Who can read LocalAPI.** `GET /localapi/v0/status`, `/serve-config` and
+  `/whois` answer 200. The source (`ipn/ipnserver/server.go`,
+  `actor.Permissions`) grants `PermitRead` to every Unix-socket connection,
+  and these three handlers check only `PermitRead`. So any local user who can
+  open the socket can read them. The socket here is `0666`. A non-operator
+  account was not available to test this. If a future release answers 403,
+  the health report shows `serve_config: "unknown: …"` and counts it as
+  degraded. Read access then needs root or
+  `tailscale set --operator=<user>`.
+- **Changing the serve config needs more.** Configuring a `unix:` target needs
+  `PermitWrite` and local admin: root, or the operator user who can also run
+  `sudo tailscale`. `deploy` never writes the config.
+- **Unix target format.** A `unix:` target is stored as the literal string
+  `unix:/path`:
+  - in `HTTPHandler.Proxy`, under `Web["<host>:<port>"].Handlers["/"]`;
+  - for a Service, in `Services["svc:<app>"].Web["<app>.<tailnet>:443"]`;
+  - in `TCPPortHandler.TCPForward`.
+
+  Foreground sessions nest whole configs under `Foreground`.
+  `probe_tailscaled` searches all of these. The live config on this host has
+  no Services and no `unix:` targets, so the Services shape comes from the
+  source only.
+- **Approval.** `GET /localapi/v0/services` lists the Services this node may
+  serve (`{}` here). Its `ServiceDetails` shape is unverified, so the health
+  check reports only whether the serve config maps the socket, not whether
+  control approved the Service.
+- **`tailscaled` pools its connections to our sockets.** The serve reverse
+  proxy keeps one `http.Transport` per target, with keep-alive on,
+  `MaxIdleConns: 100` and `IdleConnTimeout: 90s`, and dials the socket path
+  only when the pool needs a new connection.
+  - A socket rebind or an offscript restart leaves idle pooled connections
+    pointing at the old listener. Connections accepted before a rebind keep
+    working, because the old accept task's connections outlive it.
+  - After a restart they are closed. Go's transport normally notices an idle
+    connection being closed and dials anew, and it retries idempotent requests
+    that fail on a reused connection. A non-idempotent request (a `POST`) that
+    races with the close can still fail with a 502. This is inferred from the
+    source, not observed.
+- **`X-Forwarded-For`** is `Set` (replacing any client value) to the caller's
+  address without a port, which is what WhoIs mode relies on.

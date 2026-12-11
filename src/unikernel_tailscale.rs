@@ -300,9 +300,11 @@ impl IsolatedUnixListeners {
     {
         let handler = Arc::new(handler);
         let mut tasks = Vec::with_capacity(self.apps.len());
+        let mut sockets = Vec::with_capacity(self.apps.len());
         for app in self.apps {
             app.listener.set_nonblocking(true)?;
             let listener = UnixListener::from_std(app.listener)?;
+            sockets.push(app.guard.identity());
             tasks.push(tokio::spawn(accept_loop(
                 listener,
                 app.guard,
@@ -311,17 +313,124 @@ impl IsolatedUnixListeners {
                 handler.clone(),
             )));
         }
-        Ok(ServeHandle { tasks })
+        Ok(ServeHandle { tasks, sockets })
     }
+}
+
+/// Serves a local control endpoint (health, metrics) on `<socket_dir>/<file_name>`
+/// with the given mode. There is no tailnet admission: `handler` sees every
+/// request from any process that can connect, so do not publish this socket
+/// through `tailscale serve`.
+///
+/// `file_name` must start with `_` and contain no `/`. App names never
+/// contain `_` and temporary names start with `.`, so the control socket
+/// cannot collide with `<app>.sock` or a bind in progress.
+pub fn serve_control_socket<H, F, B>(
+    socket_dir: &Path,
+    file_name: &str,
+    mode: SocketMode,
+    handler: H,
+) -> io::Result<ServeHandle>
+where
+    H: Fn(Request<Incoming>) -> F + Send + Sync + 'static,
+    F: Future<Output = Response<B>> + Send + 'static,
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    if !file_name.starts_with('_') || file_name.contains('/') || file_name.len() > 64 {
+        return Err(invalid(format!("control socket name {file_name:?} must start with _ and contain no /")));
+    }
+    prepare_socket_dir(socket_dir)?;
+    let path = socket_dir.join(file_name);
+    let (listener, guard) = bind_socket(socket_dir, file_name, &path, mode)?;
+    listener.set_nonblocking(true)?;
+    let listener = UnixListener::from_std(listener)?;
+    let socket = guard.identity();
+    let handler = Arc::new(handler);
+    let task = tokio::spawn(async move {
+        let _guard = guard;
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                continue;
+            };
+            let handler = handler.clone();
+            tokio::spawn(async move {
+                let service = hyper::service::service_fn(move |req| {
+                    let response = handler(req);
+                    async move { Ok::<_, Infallible>(response.await) }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .timer(TokioTimer::new())
+                    .header_read_timeout(Duration::from_secs(30))
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    Ok(ServeHandle { tasks: vec![task], sockets: vec![socket] })
+}
+
+/// Why a served socket can no longer be reached by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SocketFault {
+    /// Nothing at the path (unlinked by a tmp cleaner, an operator, or a
+    /// recreated runtime directory). The listener still holds a nameless
+    /// inode that nobody can connect to.
+    Missing,
+    /// The path names another file or socket now.
+    Replaced,
+    /// The path cannot be inspected (for example the directory became
+    /// unreadable).
+    Inaccessible,
+    /// The accept task ended (panic or abort).
+    AcceptTaskEnded,
+}
+
+impl std::fmt::Display for SocketFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            SocketFault::Missing => "socket file missing",
+            SocketFault::Replaced => "socket path replaced",
+            SocketFault::Inaccessible => "socket path inaccessible",
+            SocketFault::AcceptTaskEnded => "accept task ended",
+        })
+    }
+}
+
+/// Path and inode of a socket this process bound.
+struct SocketIdentity {
+    path: PathBuf,
+    dev: u64,
+    ino: u64,
 }
 
 /// Stops accepting and removes the socket files when shut down or dropped.
 /// Connections already accepted finish on their own.
 pub struct ServeHandle {
     tasks: Vec<JoinHandle<()>>,
+    /// Parallel to `tasks`.
+    sockets: Vec<SocketIdentity>,
 }
 
 impl ServeHandle {
+    /// Checks that every socket path still names the inode bound here and
+    /// that every accept task runs: one `lstat` per socket, no allocation.
+    pub fn check(&self) -> Result<(), SocketFault> {
+        for (task, socket) in self.tasks.iter().zip(&self.sockets) {
+            if task.is_finished() {
+                return Err(SocketFault::AcceptTaskEnded);
+            }
+            match fs::symlink_metadata(&socket.path) {
+                Ok(meta) if meta.dev() == socket.dev && meta.ino() == socket.ino => {}
+                Ok(_) => return Err(SocketFault::Replaced),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(SocketFault::Missing),
+                Err(_) => return Err(SocketFault::Inaccessible),
+            }
+        }
+        Ok(())
+    }
+
     pub async fn shutdown(mut self) {
         for task in &self.tasks {
             task.abort();
@@ -564,6 +673,12 @@ struct SocketFileGuard {
     ino: u64,
 }
 
+impl SocketFileGuard {
+    fn identity(&self) -> SocketIdentity {
+        SocketIdentity { path: self.path.clone(), dev: self.dev, ino: self.ino }
+    }
+}
+
 impl Drop for SocketFileGuard {
     fn drop(&mut self) {
         if let Ok(meta) = fs::symlink_metadata(&self.path)
@@ -668,6 +783,8 @@ pub struct LocalApiWhoIsClient {
     timeout: Duration,
     cache: Mutex<HashMap<IpAddr, CacheEntry>>,
     queries: AtomicU64,
+    /// Time and message of the most recent failed query.
+    last_error: Mutex<Option<(std::time::SystemTime, String)>>,
 }
 
 impl LocalApiWhoIsClient {
@@ -681,6 +798,7 @@ impl LocalApiWhoIsClient {
             timeout: Duration::from_secs(2),
             cache: Mutex::new(HashMap::new()),
             queries: AtomicU64::new(0),
+            last_error: Mutex::new(None),
         }
     }
 
@@ -701,6 +819,16 @@ impl LocalApiWhoIsClient {
         self.queries.load(Ordering::Relaxed)
     }
 
+    /// When and why the most recent query failed, if any ever did.
+    pub fn last_error(&self) -> Option<(std::time::SystemTime, String)> {
+        self.last_error.lock().unwrap().clone()
+    }
+
+    /// The `tailscaled` socket this client queries.
+    pub fn socket_path(&self) -> &Path {
+        &self.socket_path
+    }
+
     /// The peer owning `addr`, or `None` if `tailscaled` does not know it.
     pub async fn whois(&self, addr: IpAddr) -> io::Result<Option<Arc<TailscalePeer>>> {
         let now = Instant::now();
@@ -710,9 +838,11 @@ impl LocalApiWhoIsClient {
             return Ok(entry.peer.clone());
         }
         self.queries.fetch_add(1, Ordering::Relaxed);
-        let peer = tokio::time::timeout(self.timeout, self.query(addr))
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "tailscaled whois timed out"))??;
+        let peer = match tokio::time::timeout(self.timeout, self.query(addr)).await {
+            Ok(Ok(peer)) => peer,
+            Ok(Err(e)) => return Err(self.record_error(e)),
+            Err(_) => return Err(self.record_error(io::Error::new(io::ErrorKind::TimedOut, "tailscaled whois timed out"))),
+        };
         let ttl = if peer.is_some() { self.ttl } else { self.negative_ttl };
         let mut cache = self.cache.lock().unwrap();
         if cache.len() >= self.capacity && !cache.contains_key(&addr) {
@@ -727,18 +857,115 @@ impl LocalApiWhoIsClient {
         Ok(peer)
     }
 
+    fn record_error(&self, e: io::Error) -> io::Error {
+        *self.last_error.lock().unwrap() = Some((std::time::SystemTime::now(), e.to_string()));
+        e
+    }
+
     async fn query(&self, addr: IpAddr) -> io::Result<Option<Arc<TailscalePeer>>> {
-        let mut stream = UnixStream::connect(&self.socket_path).await?;
-        let request = format!(
-            "GET /localapi/v0/whois?addr={addr} HTTP/1.0\r\nHost: local-tailscaled.sock\r\nConnection: close\r\n\r\n"
-        );
-        stream.write_all(request.as_bytes()).await?;
-        let mut response = Vec::new();
-        (&mut stream).take(MAX_WHOIS_RESPONSE as u64 + 1).read_to_end(&mut response).await?;
-        if response.len() > MAX_WHOIS_RESPONSE {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "whois response too large"));
-        }
+        let response = local_api_get(&self.socket_path, &format!("/localapi/v0/whois?addr={addr}")).await?;
         parse_whois_response(&response)
+    }
+}
+
+/// One LocalAPI `GET` (HTTP/1.0, so the reply ends at EOF); returns the raw
+/// response, at most [`MAX_WHOIS_RESPONSE`] bytes.
+async fn local_api_get(socket: &Path, path_and_query: &str) -> io::Result<Vec<u8>> {
+    let mut stream = UnixStream::connect(socket).await?;
+    let request =
+        format!("GET {path_and_query} HTTP/1.0\r\nHost: local-tailscaled.sock\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await?;
+    let mut response = Vec::new();
+    (&mut stream).take(MAX_WHOIS_RESPONSE as u64 + 1).read_to_end(&mut response).await?;
+    if response.len() > MAX_WHOIS_RESPONSE {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "LocalAPI response too large"));
+    }
+    Ok(response)
+}
+
+/// What `tailscaled` reports about this host, from [`probe_tailscaled`].
+#[derive(Clone, Debug)]
+pub struct TailscaledProbe {
+    /// `BackendState` from `/localapi/v0/status`: `Running` when serving;
+    /// otherwise `NeedsLogin`, `NeedsMachineAuth`, `Stopped`, `Starting`, ….
+    pub backend_state: String,
+    pub serve: ServeTargets,
+}
+
+/// The Unix sockets that `tailscale serve` (node or Services entries)
+/// proxies to, from `/localapi/v0/serve-config`.
+#[derive(Clone, Debug)]
+pub enum ServeTargets {
+    Known(Vec<PathBuf>),
+    /// The serve config could not be read (`403` for a user that is
+    /// neither root nor `tailscale set --operator`), with the reason.
+    Unknown(String),
+}
+
+impl ServeTargets {
+    /// `Some(true)` when some serve handler proxies to `unix:<socket>`;
+    /// `None` when the config is unreadable.
+    pub fn publishes(&self, socket: &Path) -> Option<bool> {
+        match self {
+            ServeTargets::Known(paths) => Some(paths.iter().any(|p| p == socket)),
+            ServeTargets::Unknown(_) => None,
+        }
+    }
+}
+
+/// Reads the backend state and serve targets from `tailscaled`, each request
+/// bounded by `timeout`. Changes nothing.
+pub async fn probe_tailscaled(socket: &Path, timeout: Duration) -> io::Result<TailscaledProbe> {
+    let get = |path: &'static str| async move {
+        tokio::time::timeout(timeout, local_api_get(socket, path))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, format!("tailscaled {path} timed out")))?
+    };
+    let response = get("/localapi/v0/status?peers=false").await?;
+    let (status, body) = parse_http_response(&response)?;
+    if status != 200 {
+        return Err(bad_data(&format!("status returned HTTP {status}")));
+    }
+    #[derive(serde::Deserialize)]
+    struct Status {
+        #[serde(rename = "BackendState")]
+        backend_state: String,
+    }
+    let backend_state = serde_json::from_slice::<Status>(&body).map_err(|e| bad_data(&format!("status JSON: {e}")))?.backend_state;
+    let response = get("/localapi/v0/serve-config").await?;
+    let (status, body) = parse_http_response(&response)?;
+    let serve = if status == 200 {
+        let config: serde_json::Value =
+            serde_json::from_slice(&body).map_err(|e| bad_data(&format!("serve-config JSON: {e}")))?;
+        let mut paths = Vec::new();
+        collect_unix_proxies(&config, &mut paths);
+        ServeTargets::Known(paths)
+    } else {
+        let reason = String::from_utf8_lossy(&body);
+        ServeTargets::Unknown(format!("serve-config returned HTTP {status}: {}", reason.trim()))
+    };
+    Ok(TailscaledProbe { backend_state, serve })
+}
+
+/// Every `unix:<path>` target, wherever it sits: HTTP handlers
+/// (`"Proxy"`, in node `Web`, `Services.<svc>.Web` and `Foreground`
+/// sessions) and raw TCP forwards (`"TCPForward"`). In tailscale v1.104.5
+/// (`ipn/serve.go`) both store the target as the literal `unix:/path` string.
+fn collect_unix_proxies(value: &serde_json::Value, out: &mut Vec<PathBuf>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, v) in map {
+                if (key == "Proxy" || key == "TCPForward")
+                    && let Some(path) = v.as_str().and_then(|p| p.strip_prefix("unix:"))
+                {
+                    out.push(PathBuf::from(path));
+                } else {
+                    collect_unix_proxies(v, out);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|v| collect_unix_proxies(v, out)),
+        _ => {}
     }
 }
 
@@ -747,35 +974,36 @@ fn bad_data(message: &str) -> io::Error {
 }
 
 fn parse_whois_response(response: &[u8]) -> io::Result<Option<Arc<TailscalePeer>>> {
-    let split = response
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| bad_data("whois response has no header terminator"))?;
-    let head = std::str::from_utf8(&response[..split]).map_err(|_| bad_data("whois headers are not UTF-8"))?;
-    let mut lines = head.split("\r\n");
-    let status = lines
-        .next()
-        .and_then(|line| line.split(' ').nth(1))
-        .and_then(|code| code.parse::<u16>().ok())
-        .ok_or_else(|| bad_data("whois response has no status"))?;
+    let (status, body) = parse_http_response(response)?;
     match status {
         200 => {}
         404 => return Ok(None),
         _ => return Err(bad_data(&format!("whois returned HTTP {status}"))),
     }
+    let parsed: WhoIsResponse = serde_json::from_slice(&body).map_err(|e| bad_data(&format!("whois JSON: {e}")))?;
+    Ok(Some(Arc::new(parsed.into_peer())))
+}
+
+/// Status and (de-chunked) body of a LocalAPI response.
+fn parse_http_response(response: &[u8]) -> io::Result<(u16, std::borrow::Cow<'_, [u8]>)> {
+    let split = response
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| bad_data("LocalAPI response has no header terminator"))?;
+    let head = std::str::from_utf8(&response[..split]).map_err(|_| bad_data("LocalAPI headers are not UTF-8"))?;
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| bad_data("LocalAPI response has no status"))?;
     let chunked = lines.any(|line| {
         line.split_once(':').is_some_and(|(name, value)| {
             name.trim().eq_ignore_ascii_case("transfer-encoding") && value.trim().eq_ignore_ascii_case("chunked")
         })
     });
     let body = &response[split + 4..];
-    let parsed: WhoIsResponse = if chunked {
-        serde_json::from_slice(&dechunk(body)?)
-    } else {
-        serde_json::from_slice(body)
-    }
-    .map_err(|e| bad_data(&format!("whois JSON: {e}")))?;
-    Ok(Some(Arc::new(parsed.into_peer())))
+    Ok((status, if chunked { dechunk(body)?.into() } else { body.into() }))
 }
 
 fn dechunk(mut body: &[u8]) -> io::Result<Vec<u8>> {
@@ -965,7 +1193,7 @@ pub fn generate_tailscale_service_config(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
@@ -1096,8 +1324,81 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn serve_config_unix_targets_are_found_wherever_they_are() {
+        // Shapes from tailscale v1.104.5 `ipn/serve.go`.
+        let config = serde_json::json!({
+            "TCP": { "443": { "HTTPS": true }, "5432": { "TCPForward": "unix:/run/apps/db.sock" } },
+            "Web": { "host.t.ts.net:443": { "Handlers": {
+                "/": { "Proxy": "http://127.0.0.1:3773" },
+                "/notes": { "Proxy": "unix:/run/apps/notes.sock" }
+            } } },
+            "Services": { "svc:vault": { "TCP": { "443": { "HTTPS": true } }, "Web": {
+                "vault.t.ts.net:443": { "Handlers": { "/": { "Proxy": "unix:/run/apps/vault.sock" } } }
+            } } },
+            "Foreground": { "session": { "Web": { "host.t.ts.net:8443": { "Handlers": {
+                "/": { "Proxy": "unix:/run/apps/fg.sock" }
+            } } } } }
+        });
+        let mut paths = Vec::new();
+        collect_unix_proxies(&config, &mut paths);
+        paths.sort();
+        let expected: Vec<PathBuf> =
+            ["db", "fg", "notes", "vault"].iter().map(|a| PathBuf::from(format!("/run/apps/{a}.sock"))).collect();
+        assert_eq!(paths, expected);
+        let targets = ServeTargets::Known(paths);
+        assert_eq!(targets.publishes(Path::new("/run/apps/vault.sock")), Some(true));
+        assert_eq!(targets.publishes(Path::new("/run/apps/other.sock")), Some(false));
+        assert_eq!(ServeTargets::Unknown("403".into()).publishes(Path::new("/x")), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn serve_handle_check_detects_unlinked_and_replaced_sockets() {
+        let dir = test_dir();
+        let listeners = IsolatedUnixListeners::bind(&dir, vec![AppListenerConfig::new("app")], ListenerOptions::default()).unwrap();
+        let handle = listeners.serve(echo_handler(Arc::new(AtomicUsize::new(0)))).unwrap();
+        let sock = dir.join("app.sock");
+        assert_eq!(handle.check(), Ok(()));
+        fs::remove_file(&sock).unwrap();
+        assert_eq!(handle.check(), Err(SocketFault::Missing));
+        fs::write(&sock, b"not a socket").unwrap();
+        assert_eq!(handle.check(), Err(SocketFault::Replaced));
+        fs::remove_file(&sock).unwrap();
+        let control = serve_control_socket(&dir, "_admin.sock", SocketMode::OwnerOnly, |_req: Request<Incoming>| {
+            std::future::ready(Response::new(Full::new(Bytes::from_static(b"ok"))))
+        })
+        .unwrap();
+        assert_eq!(control.check(), Ok(()));
+        assert_eq!(request(&dir.join("_admin.sock"), "x", &[]).await, (200, "ok".to_owned()));
+        assert!(serve_control_socket(&dir, "app.sock", SocketMode::OwnerOnly, |_req: Request<Incoming>| {
+            std::future::ready(Response::new(Full::new(Bytes::new())))
+        })
+        .is_err());
+        handle.shutdown().await;
+        control.shutdown().await;
+        assert!(!dir.join("_admin.sock").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Read-only probe of the host's real `tailscaled`:
+    /// `--include-ignored --nocapture live_tailscaled`.
+    #[tokio::test]
+    #[ignore]
+    async fn live_tailscaled_probe() {
+        let socket = Path::new(DEFAULT_TAILSCALED_SOCKET);
+        let probe = probe_tailscaled(socket, Duration::from_secs(2)).await.unwrap();
+        eprintln!("backend_state={} serve={:?}", probe.backend_state, probe.serve);
+        let me = LocalApiWhoIsClient::new(socket);
+        let status = local_api_get(socket, "/localapi/v0/status?peers=false").await.unwrap();
+        let (_, body) = parse_http_response(&status).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let ip: IpAddr = v["TailscaleIPs"][0].as_str().unwrap().parse().unwrap();
+        let peer = me.whois(ip).await.unwrap().expect("whois of this node");
+        eprintln!("whois {ip}: login={:?} node={} tags={:?}", peer.login, peer.node_name, peer.tags);
+    }
+
     /// A stand-in for tailscaled's LocalAPI WhoIs endpoint.
-    async fn mock_tailscaled(path: PathBuf, hits: Arc<AtomicUsize>) -> JoinHandle<()> {
+    pub(crate) async fn mock_tailscaled(path: PathBuf, hits: Arc<AtomicUsize>) -> JoinHandle<()> {
         let listener = UnixListener::bind(&path).unwrap();
         tokio::spawn(async move {
             loop {
