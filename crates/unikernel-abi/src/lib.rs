@@ -183,6 +183,20 @@ pub const HOST_OP_NODE_CRYPTO_DROP: u32 = 0x0651;
 
 pub const HOST_OP_NODE_FS_CALL: u32 = 0x0660;
 
+/// Track DW-1 async timer negotiation over [`HC_HOST_CALL`]:
+/// wait up to `arg0` ns for a guest timer (`arg1` bit 0 = guest may park at [`HC_YIELD_ASYNC`]).
+pub const HOST_OP_TIMER_WAIT: u32 = 0x0700;
+/// [`HOST_OP_TIMER_WAIT`] status: host slept inline (`out0` = elapsed ns).
+pub const TIMER_WAIT_STATUS_SLEPT: i32 = 0;
+/// [`HOST_OP_TIMER_WAIT`] status: guest should park at [`HC_YIELD_ASYNC`] with a timer-only batch.
+pub const TIMER_WAIT_STATUS_YIELD: i32 = 1;
+/// [`AsyncBatchYieldDesc::flags`] bit: timer-only wait; sleep `sleep_ns` and deliver no fetch responses.
+pub const AYLD_FLAG_TIMER_ONLY: u32 = 1 << 0;
+/// [`AsyncBatchRespHeader::flags`] bit: more completed fetch responses remain queued on the host.
+pub const ARSP_FLAG_MORE: u32 = 1 << 0;
+/// [`AsyncBatchRespHeader::flags`] bit: host holds no outstanding or queued fetches for this guest.
+pub const ARSP_FLAG_IDLE: u32 = 1 << 1;
+
 /// Magic for Slot 0 indexed IANA `TZif` pack (`"FSTZ"`, version 1).
 pub const TZ_PACK_MAGIC: [u8; 4] = *b"FSTZ";
 pub const TZ_PACK_VERSION: u32 = 1;

@@ -441,6 +441,7 @@ pub fn pump_sockets(store: &mut Store<UnikernelHostState>, runtime: &Instance) -
     if delivered
         && let Some(drain) = runtime
             .get_func(&mut *store, "func/fs_promise_drain")
+            .or_else(|| runtime.get_func(&mut *store, "offscript.node.promise_drain"))
             .and_then(|f| f.typed::<(), ()>(&*store).ok())
     {
         drain.call(&mut *store, ())?;

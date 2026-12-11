@@ -25,20 +25,8 @@ const COMP_CHUNK: usize = 65536;
 // Async event loop protocol (Track DW-1; mirrors `unikernel-host::timers`)
 // ---------------------------------------------------------------------------
 
-/// `HC_HOST_CALL` op: the guest waits up to `arg0` ns for a timer; `arg1`
-/// bit 0 = it may park at `HC_YIELD_ASYNC` instead. Mirrors
-/// `offscript_unikernel_host::timers::HOST_OP_TIMER_WAIT`.
-pub const HOST_OP_TIMER_WAIT: u32 = 0x0700;
-/// [`HOST_OP_TIMER_WAIT`] status: slept inline (`out0` = elapsed ns).
-pub const TIMER_WAIT_STATUS_SLEPT: i32 = 0;
-/// [`HOST_OP_TIMER_WAIT`] status: park at `HC_YIELD_ASYNC` with a timer-only batch.
-pub const TIMER_WAIT_STATUS_YIELD: i32 = 1;
-/// [`AsyncBatchYieldDesc::flags`]: timer-only wait; sleep `sleep_ns` and deliver no responses.
-pub const AYLD_FLAG_TIMER_ONLY: u32 = 1 << 0;
-/// [`AsyncBatchRespHeader::flags`]: more completed responses are queued on the host.
-pub const ARSP_FLAG_MORE: u32 = 1 << 0;
-/// [`AsyncBatchRespHeader::flags`]: the host holds no outstanding or queued fetches.
-pub const ARSP_FLAG_IDLE: u32 = 1 << 1;
+// `HOST_OP_TIMER_WAIT`, `TIMER_WAIT_STATUS_*`, `AYLD_FLAG_*`, and `ARSP_FLAG_*`
+// are imported via `use offscript_unikernel_abi::*;` above.
 /// Upper bound on fetches per [`AsyncBatchYieldDesc`].
 pub const MAX_BATCH_FETCHES: usize = 64;
 /// Upper bound on fetches one VM may have outstanding on a host executor;

@@ -884,7 +884,10 @@ pub fn enable_shared_memory(
                         .shared
                         .pending
                         .iter()
-                        .position(|p| p.deadline_ns.is_some_and(|d| d <= now))
+                        .enumerate()
+                        .filter(|(_, p)| p.deadline_ns.is_some_and(|d| d <= now))
+                        .min_by_key(|(_, p)| p.deadline_ns)
+                        .map(|(i, _)| i)
                     {
                         let pw = caller.data_mut().shared.pending.remove(pos);
                         return Ok((pw.id as i64) * 4 + 2);

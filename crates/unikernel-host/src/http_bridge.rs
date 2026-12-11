@@ -636,8 +636,10 @@ impl JsRequestBridge {
         egress: &mut dyn HttpEgress,
         wait: &mut TimerWait,
     ) -> Result<bool> {
-        // Fetch completions and sockets may exit to the host; timers do not.
-        if (store.data().fetch.has_ready() || crate::timers::socket_poller().is_some())
+        // Fetch completions, non-spinning host timer sleeps, and sockets may
+        // exit to the host, so detach the SPSC ring first when active.
+        if (crate::timers::has_pending_async_work(store.data())
+            || crate::timers::socket_poller().is_some())
             && !egress.before_exit()
         {
             bail!("request turn dropped before an exit");

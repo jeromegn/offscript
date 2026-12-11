@@ -98,29 +98,26 @@ takes under 70 ms.
 | `fs.writeFileSync('/nvme/big.bin')` 4 MiB | 0.47–0.49 ms | 0.46–0.48 ms | Already single-copy |
 | `fs.readFileSync('/nvme/big.bin')` 4 MiB | 0.87–0.91 ms (≈4.4 GiB/s) | 0.94–0.95 ms (≈4.2 GiB/s) | Unchanged within noise |
 | `fs.readFileSync('/dev/nvme0n1')` (4 MiB device) | 1.10–1.20 ms, 13 doorbells | 1.16–1.18 ms, **7 doorbells** | QD=32 batches |
-| `fs.readSync` 4 MiB into a `Buffer` (`/nvme`) | 32.1–32.6 ms (≈124 MiB/s) | 32.1–32.2 ms | JS-side copy; see below |
-| `fs.readSync` 4 MiB into a `Buffer` (`/dev/nvme0n1`) | 34.7–35.1 ms | 34.7 ms | Same |
-| **In-place read: `__es.node_fs_call(11, …, buf)`** | not available | **0.36–0.41 ms (≈9.5–11 GiB/s), 3 runs** | **≈80–90× faster than `readSync`** |
+| `fs.readSync` 4 MiB into a `Buffer` (`/nvme`) | 32.1–32.6 ms (≈124 MiB/s) | **0.41 ms (≈9.8 GiB/s)** | In-place linear `Buffer` fill via `mod_fs.js` (**≈80× faster**) |
+| `fs.readSync` 4 MiB into a `Buffer` (`/dev/nvme0n1`) | 34.7–35.1 ms | **0.39 ms (≈10.3 GiB/s)** | Same (**≈89× faster**) |
+| **In-place read: `__es.node_fs_call(11, …, buf)`** | not available | **0.36–0.41 ms (≈9.5–11 GiB/s), 3 runs** | Direct host primitive backing `fs.readSync` |
 | `buf.set(src)` (linear → linear, 4 MiB) | 0.14 ms | 0.13–0.14 ms | Reference |
-| `buf.set(hostArray)` (GC array → linear, 4 MiB) | 32.0 ms | 31.6–31.8 ms | Where `readSync` spends its time |
+| `buf.set(hostArray)` (GC array → linear, 4 MiB) | 32.0 ms | 31.6–31.8 ms | Old `readSync` bottleneck (eliminated for linear `Buffer`s) |
 
 On the 64 MiB disk run, which does writes plus the read benches, the
 I/O doorbells went from 143 to 122. Dirty Slot 3 per run went from 78,300 KiB
-to 66,760 KiB.
+to **31,792 KiB** (`-59%`, since `fs.readSync` no longer allocates intermediate 4 MiB GC arrays).
 
-**`readSync` hasn't sped up yet: that needs a change in `mod_fs.js`.** The
-host read is already fast; `readFileSync` takes under 1 ms. The 32 ms goes
-to `new Uint8Array(buffer…).set(res)`, which copies the returned GC
-`[mut i8]` into the linear Buffer one byte at a time, at ≈7.6 ns/byte through
-`fs_storage_copy_bytes`. The in-place path is implemented and measured
-(last row of the table). It takes effect for `fs.readSync` once
-`src/node_compat/mod_fs.js` (not part of this track) passes the
-destination view as `data` and treats a numeric result as the byte count:
+**How `mod_fs.js` activates the in-place path.** `src/node_compat/mod_fs.js`
+passes the destination `Uint8Array` view as `data` to `FS_OP_FD_READ` and treats
+a numeric return value as the already-filled byte count (falling back to `.set(res)`
+only for small GC-backed `Uint8Array` destinations):
 
 ```js
-const res = nativeFdCall(FS_OP_FD_READ, entry, `${entry.native} ${start} ${want}`,
-  new Uint8Array(buffer.buffer, buffer.byteOffset + offset, want), 'read');
-const n = typeof res === 'number' ? res : res.byteLength; // older hosts: bytes
+const dst = new Uint8Array(buffer.buffer, buffer.byteOffset + offset, want);
+const res = nativeFdCall(FS_OP_FD_READ, entry, `${entry.native} ${start} ${want}`, dst, 'read');
+const n = typeof res === 'number' ? res : res.byteLength;
+if (typeof res !== 'number' && n > 0) dst.subarray(0, n).set(res);
 ```
 
 Two remaining costs:

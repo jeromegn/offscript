@@ -648,9 +648,10 @@ export function readSync(fd, buffer, offsetOrOptions, length, position) {
   if (entry.native >= 0) {
     const want = Math.min(len, buffer.byteLength - offset);
     if (want <= 0) return 0;
-    const res = nativeFdCall(FS_OP_FD_READ, entry, `${entry.native} ${start} ${want}`, null, 'read');
-    const n = typeof res === 'number' ? 0 : res.byteLength;
-    if (n > 0) new Uint8Array(buffer.buffer, buffer.byteOffset + offset, n).set(res);
+    const dst = new Uint8Array(buffer.buffer, buffer.byteOffset + offset, want);
+    const res = nativeFdCall(FS_OP_FD_READ, entry, `${entry.native} ${start} ${want}`, dst, 'read');
+    const n = typeof res === 'number' ? res : res.byteLength;
+    if (typeof res !== 'number' && n > 0) dst.subarray(0, n).set(res);
     if (pos === null || pos === undefined || pos < 0) entry.pos = start + n;
     return n;
   }

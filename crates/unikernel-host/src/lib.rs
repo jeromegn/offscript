@@ -259,10 +259,7 @@ impl UnikernelHostState {
 
     #[inline(always)]
     pub fn now_ms(&mut self) -> f64 {
-        self.sync_resume_generation();
-        let delta_cycles = (self.callbacks.read_tsc)().saturating_sub(self.boot_tsc);
-        let elapsed_ms = (delta_cycles as f64) / (self.tsc_khz as f64);
-        (self.wall_clock_ns as f64) / 1_000_000.0 + elapsed_ms
+        (self.now_ns() / 1_000_000) as f64
     }
 
     #[inline(always)]

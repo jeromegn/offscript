@@ -34,25 +34,10 @@ use wasmtime::{Caller, Extern, Instance, Result, Store, TypedFunc, ensure, forma
 
 use crate::UnikernelHostState;
 
-/// `HC_HOST_CALL` op: wait up to `arg0` ns for a guest timer. `arg1` bit 0 =
-/// the guest can park at `HC_YIELD_ASYNC` instead. Mirrored by
-/// `unikernel-vmm::host_capabilities::HOST_OP_TIMER_WAIT`.
-pub const HOST_OP_TIMER_WAIT: u32 = 0x0700;
-/// [`HOST_OP_TIMER_WAIT`] status: the host slept inline (`out0` = elapsed ns).
-pub const TIMER_WAIT_STATUS_SLEPT: i32 = 0;
-/// [`HOST_OP_TIMER_WAIT`] status: park at `HC_YIELD_ASYNC` with a timer-only
-/// [`AsyncBatchYieldDesc`] instead.
-pub const TIMER_WAIT_STATUS_YIELD: i32 = 1;
-/// [`AsyncBatchYieldDesc::flags`] bit: timer-only wait; the host must sleep
-/// `sleep_ns` and must not deliver fetch responses on this yield (it keeps
-/// completed ones for the next batch yield).
-pub const AYLD_FLAG_TIMER_ONLY: u32 = 1 << 0;
-/// [`AsyncBatchRespHeader::flags`] bit: the host holds more completed
-/// responses than fit in Slot 2; yield again to collect them.
-pub const ARSP_FLAG_MORE: u32 = 1 << 0;
-/// [`AsyncBatchRespHeader::flags`] bit: the host has no outstanding or queued
-/// fetches left for this guest.
-pub const ARSP_FLAG_IDLE: u32 = 1 << 1;
+pub use offscript_unikernel_abi::{
+    ARSP_FLAG_IDLE, ARSP_FLAG_MORE, AYLD_FLAG_TIMER_ONLY, HOST_OP_TIMER_WAIT,
+    TIMER_WAIT_STATUS_SLEPT, TIMER_WAIT_STATUS_YIELD,
+};
 /// Upper bound on new fetches handed to the host per `HC_YIELD_ASYNC`.
 pub const MAX_BATCH_FETCHES: usize = 64;
 /// Upper bound on live WASI 0.2 clock pollables per store.
@@ -258,6 +243,7 @@ pub(crate) fn drain_func(
     }
     let f = runtime_inst
         .get_func(&mut *store, "func/fs_promise_drain")
+        .or_else(|| runtime_inst.get_func(&mut *store, "offscript.node.promise_drain"))
         .and_then(|f| f.typed::<(), ()>(&*store).ok());
     store.data_mut().timers.drain = Some((*runtime_inst, f.clone()));
     f
