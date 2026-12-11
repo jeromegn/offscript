@@ -142,6 +142,21 @@ fn bench_kernels() {
         let s = t.elapsed().as_secs_f64();
         std::println!("sha alg {alg}: {:.0} MiB/s", 32.0 / s);
     }
+    for (name, path) in [("avx2", hw_crypto::F_AVX2), ("bmi2", hw_crypto::F_BMI2), ("portable", 0)] {
+        let mut h = [0u64; 8];
+        let t = Instant::now();
+        for _ in 0..32 {
+            if !hw_crypto::sha512_compress_path(path, &mut h, &data) {
+                break;
+            }
+        }
+        std::println!("sha512 compress {name}: {:.0} MiB/s", 32.0 / t.elapsed().as_secs_f64());
+    }
+    let t = Instant::now();
+    for _ in 0..32 {
+        core::hint::black_box(sha2::Sha512::digest(&data));
+    }
+    std::println!("sha512 RustCrypto sha2 (reference CLI): {:.0} MiB/s", 32.0 / t.elapsed().as_secs_f64());
     let mut dk = [0u8; 32];
     let t = Instant::now();
     hw_crypto::pbkdf2(2, b"pw", b"salt", 100_000, &mut dk).unwrap();
@@ -152,4 +167,91 @@ fn bench_kernels() {
         hw_crypto::random_fill(&mut buf);
     }
     std::println!("random_fill 64 KiB: {:.0} MiB/s", 16.0 / t.elapsed().as_secs_f64());
+}
+
+/// Digest through each SHA-384/512 compression path with the same padding as
+/// `Hasher::finalize`.
+fn sha512_family_via(path: u32, alg: u8, data: &[u8]) -> Option<Vec<u8>> {
+    let mut h: [u64; 8] = if alg == 3 {
+        [
+            0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939,
+            0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4,
+        ]
+    } else {
+        [
+            0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+            0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
+        ]
+    };
+    let mut padded = data.to_vec();
+    padded.push(0x80);
+    while padded.len() % 128 != 112 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&(data.len() as u128 * 8).to_be_bytes());
+    if !hw_crypto::sha512_compress_path(path, &mut h, &padded) {
+        return None;
+    }
+    let n = if alg == 3 { 6 } else { 8 };
+    Some(h[..n].iter().flat_map(|w| w.to_be_bytes()).collect())
+}
+
+#[test]
+fn sha384_512_avx2_bmi2_and_portable_match_rustcrypto() {
+    let paths = [hw_crypto::F_AVX2, hw_crypto::F_BMI2, 0];
+    let mut ran = [0usize; 3];
+    let lengths = [0usize, 1, 111, 112, 127, 128, 129, 239, 240, 255, 256, 257, 1000, 4096, 4097, 65_536 + 77];
+    for alg in [3u8, 4] {
+        for &n in &lengths {
+            // Unaligned input (the kernel uses unaligned `vmovdqu` loads).
+            for misalign in [0usize, 1, 7] {
+                let buf = pattern(n + misalign, n as u32 ^ u32::from(alg) << 8 ^ misalign as u32);
+                let data = &buf[misalign..];
+                let want = reference_digest(alg, data);
+                for (i, &path) in paths.iter().enumerate() {
+                    if let Some(got) = sha512_family_via(path, alg, data) {
+                        assert_eq!(got, want, "path {path:#x} alg {alg} len {n} misalign {misalign}");
+                        ran[i] += 1;
+                    }
+                }
+                let mut out = [0u8; 64];
+                let len = hw_crypto::digest(alg, data, &mut out).unwrap();
+                assert_eq!(&out[..len], &want[..], "dispatch alg {alg} len {n}");
+            }
+        }
+    }
+    assert!(ran[2] > 0);
+    std::println!(
+        "SHA-384/512 paths checked: avx2={} bmi2={} portable={} (features {:#x})",
+        ran[0],
+        ran[1],
+        ran[2],
+        hw_crypto::features()
+    );
+}
+
+#[test]
+fn sha512_paths_agree_on_arbitrary_states_and_block_counts() {
+    // Raw compression from non-standard chaining values over 1..=9 blocks.
+    let mut seed = 0x0123_4567_89ab_cdefu64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for blocks in 1..=9usize {
+        for _ in 0..8 {
+            let state: [u64; 8] = core::array::from_fn(|_| next());
+            let data: Vec<u8> = (0..blocks * 128).map(|_| next() as u8).collect();
+            let mut want = state;
+            assert!(hw_crypto::sha512_compress_path(0, &mut want, &data));
+            for path in [hw_crypto::F_AVX2, hw_crypto::F_BMI2] {
+                let mut got = state;
+                if hw_crypto::sha512_compress_path(path, &mut got, &data) {
+                    assert_eq!(got, want, "path {path:#x} blocks {blocks}");
+                }
+            }
+        }
+    }
 }
