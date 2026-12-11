@@ -1021,6 +1021,21 @@ pub(crate) fn run_cwasm_once_inner(
                 emu.pio_in(port, data, slot3.as_mut_slice(), SLOT3_GPA);
                 virtio_net_shutdown_check(emu, &mut slot2);
             }
+            // Modern virtio-net 1.0 (`BAR4`); other MMIO belongs to NVMe.
+            VcpuExit::MmioRead(addr, data)
+                if req.virtio_net.is_some_and(|e| e.handles_mmio(addr)) =>
+            {
+                let emu = req.virtio_net.unwrap();
+                emu.mmio_read(addr, data, slot3.as_mut_slice(), SLOT3_GPA);
+                virtio_net_shutdown_check(emu, &mut slot2);
+            }
+            VcpuExit::MmioWrite(addr, data)
+                if req.virtio_net.is_some_and(|e| e.handles_mmio(addr)) =>
+            {
+                let emu = req.virtio_net.unwrap();
+                emu.mmio_write(addr, data, slot3.as_mut_slice(), SLOT3_GPA);
+                virtio_net_shutdown_check(emu, &mut slot2);
+            }
             exit @ (VcpuExit::IoIn(..)
             | VcpuExit::IoOut(0xcf8..=0xcff, _)
             | VcpuExit::MmioRead(..)

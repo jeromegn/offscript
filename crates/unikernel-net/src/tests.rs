@@ -15,7 +15,7 @@ use smoltcp::socket::tcp;
 use smoltcp::time::Instant;
 use smoltcp::wire::{Ipv4Address, Ipv4Cidr};
 
-use crate::http_client::{self, FetchTimings, Request, TlsClient};
+use crate::http_client::{self, ConnPool, FetchTimings, Request, TlsClient};
 use crate::http_server::HttpServer;
 use crate::stack::{NetConfig, NetDevice, NetError, NetStack};
 
@@ -492,11 +492,13 @@ fn fetch_and_serve_over_two_smoltcp_stacks() {
     let (mut a, peer, pki) = link();
     let tls = TlsClient::new(&[pki.ca_der.as_ref()], unix_secs).unwrap();
     let mut t = FetchTimings::default();
+    let mut pool = ConnPool::new();
 
     // Plain HTTP GET, then POST with a body, answered by `HttpServer`.
     let r = http_client::fetch(
         &mut a,
         Some(&tls),
+        &mut pool,
         &Request {
             method: "GET",
             url: "http://10.0.2.2/items?x=1",
@@ -518,6 +520,7 @@ fn fetch_and_serve_over_two_smoltcp_stacks() {
     let r = http_client::fetch(
         &mut a,
         Some(&tls),
+        &mut pool,
         &Request {
             method: "POST",
             url: "http://localhost/submit",
@@ -536,6 +539,7 @@ fn fetch_and_serve_over_two_smoltcp_stacks() {
     let r = http_client::fetch(
         &mut a,
         Some(&tls),
+        &mut pool,
         &Request {
             method: "POST",
             url: "https://10.0.2.2/secret",
@@ -563,6 +567,7 @@ fn fetch_and_serve_over_two_smoltcp_stacks() {
     let err = http_client::fetch(
         &mut a,
         Some(&tls),
+        &mut pool,
         &Request {
             method: "GET",
             url: "http://10.0.2.2:9/",
@@ -580,5 +585,10 @@ fn fetch_and_serve_over_two_smoltcp_stacks() {
 
     let served = peer.borrow().served.clone();
     assert_eq!(served.len(), 3, "{served:?}");
-    assert!(a.stats.tcp_sockets_allocated <= 2, "{:?}", a.stats);
+    // One pooled keep-alive connection per origin, plus the refused probe.
+    assert!(a.stats.tcp_sockets_allocated <= 4, "{:?}", a.stats);
+    assert_eq!(pool.len(), 2);
 }
+
+#[path = "tests_sockets.rs"]
+mod sockets_tests;

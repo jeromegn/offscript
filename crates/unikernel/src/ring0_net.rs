@@ -11,9 +11,10 @@ use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use offscript_unikernel_host::fetch::{OutboundFetch, Ring0FetchResponse};
+use offscript_unikernel_host::net_sockets::{self, Ring0SocketOps, SocketError};
 use offscript_unikernel_net::http_client::DEFAULT_TIMEOUT_US;
 use offscript_unikernel_net::{
-    FetchTimings, NetConfig, Platform, Request, Ring0Net, tls_provider,
+    FetchTimings, NetConfig, Platform, Request, Ring0Net, SocketEvent, tls_provider,
 };
 
 struct NetCell(UnsafeCell<Option<Box<Ring0Net>>>);
@@ -25,6 +26,8 @@ static INIT_FAILED: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static BOOT_TSC: AtomicU64 = AtomicU64::new(0);
 static BOOT_WALL_NS: AtomicU64 = AtomicU64::new(0);
+/// `ControlPage::resume_generation` the connections belong to.
+static NET_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Maximum device idle per serve-loop iteration (bounded so
 /// `FLAG_SHUTDOWN` is observed promptly).
@@ -79,6 +82,8 @@ fn init(ctrl: &ControlPage) -> Option<Box<Ring0Net>> {
         virt_to_phys: dma_phys,
         clock_us,
         unix_time_secs,
+        map_mmio_uc: Some(vm_traps::map_mmio_uc),
+        mmio_override: read_ctrl(&raw const ctrl.virtio_net_mmio_gpa),
     };
     // SAFETY: Ring 0; the VMM / QEMU emulates PCI configuration mechanism #1.
     unsafe { Ring0Net::probe(8, cfg, platform, u64::from_le_bytes(seed)) }.map(Box::new)
@@ -92,9 +97,19 @@ fn with_net<R>(f: impl FnOnce(&mut Ring0Net) -> R) -> Option<R> {
     }
     // SAFETY: `BUSY` grants exclusive access to `NET`.
     let slot = unsafe { &mut *NET.0.get() };
+    let generation = read_ctrl(&raw const control_page().resume_generation);
     if slot.is_none() && !INIT_FAILED.load(Ordering::Relaxed) {
         *slot = init(control_page());
         INIT_FAILED.store(slot.is_none(), Ordering::Relaxed);
+        NET_GENERATION.store(generation, Ordering::Relaxed);
+    } else if NET_GENERATION.load(Ordering::Relaxed) != generation {
+        // Restored from a snapshot: every peer (and the switch state
+        // behind it) belongs to the VM that took it; resumption tickets
+        // must not be shared between the VMs restored from one snapshot.
+        NET_GENERATION.store(generation, Ordering::Relaxed);
+        if let Some(net) = slot.as_deref_mut() {
+            net.reset_connections();
+        }
     }
     let r = slot.as_deref_mut().map(f);
     BUSY.store(false, Ordering::Release);
@@ -126,6 +141,85 @@ pub fn fetch(req: &OutboundFetch) -> Option<Ring0FetchResponse> {
     })
 }
 
+// ---------------------------------------------------------------------------
+// `node:net` / `node:tls` sockets (`offscript_unikernel_host::net_sockets`)
+// ---------------------------------------------------------------------------
+
+/// Kernel socket backend for `offscript:node::{tcp_start, tcp_ctl}`.
+pub static SOCKET_OPS: Ring0SocketOps = Ring0SocketOps {
+    connect: sock_connect,
+    write: sock_write,
+    end: sock_end,
+    destroy: sock_destroy,
+    upgrade_tls: sock_upgrade_tls,
+    poll: sock_poll,
+};
+
+fn busy() -> SocketError {
+    ("EAGAIN", String::from("network stack busy"))
+}
+
+fn sock_connect(host: &str, port: u16, sni: Option<&str>) -> core::result::Result<u64, SocketError> {
+    match with_net(|net| net.socket_connect(host, port, sni)) {
+        Some(r) => r,
+        None if INIT_FAILED.load(Ordering::Relaxed) => Err((
+            "ENETUNREACH",
+            alloc::format!("connect ENETUNREACH {host}:{port} (no virtio-net device)"),
+        )),
+        None => Err(busy()),
+    }
+}
+
+fn sock_write(id: u64, data: &[u8]) -> bool {
+    with_net(|net| net.socket_write(id, data)).unwrap_or(false)
+}
+
+fn sock_end(id: u64) {
+    with_net(|net| net.socket_end(id));
+}
+
+fn sock_destroy(id: u64) {
+    with_net(|net| net.socket_destroy(id));
+}
+
+fn sock_upgrade_tls(id: u64, sni: &str) -> core::result::Result<(), SocketError> {
+    with_net(|net| net.socket_upgrade_tls(id, sni)).unwrap_or_else(|| Err(busy()))
+}
+
+/// Kernel-side event scratch, reused between polls.
+struct EventCell(UnsafeCell<Vec<(u64, SocketEvent)>>);
+// SAFETY: single vCPU; only touched inside `with_net`.
+unsafe impl Sync for EventCell {}
+static EVENTS: EventCell = EventCell(UnsafeCell::new(Vec::new()));
+
+fn sock_poll(out: &mut Vec<(u64, net_sockets::SocketEvent)>, idle_us: u64) -> usize {
+    with_net(|net| {
+        // SAFETY: `with_net` holds `BUSY`.
+        let events = unsafe { &mut *EVENTS.0.get() };
+        let open = net.poll_sockets(events, idle_us);
+        out.extend(events.drain(..).map(|(id, ev)| {
+            let ev = match ev {
+                SocketEvent::Connected { local, remote } => net_sockets::SocketEvent::Connected {
+                    local: (local.0.octets(), local.1),
+                    remote: (remote.0.octets(), remote.1),
+                },
+                SocketEvent::TlsUpgraded { alpn } => net_sockets::SocketEvent::TlsUpgraded(alpn),
+                SocketEvent::Data(d) => net_sockets::SocketEvent::Data(d),
+                SocketEvent::Eof => net_sockets::SocketEvent::Eof,
+                SocketEvent::Error { code, message } => {
+                    net_sockets::SocketEvent::Error(code, message)
+                }
+            };
+            (id, ev)
+        }));
+        if events.capacity() > 256 {
+            *events = Vec::new();
+        }
+        open
+    })
+    .unwrap_or(0)
+}
+
 /// Inbound HTTP/1.1 request loop over TCP (replaces the
 /// `HC_READY_FOR_REQUEST` / `HC_HTTP_RESPONSE` mailbox).
 pub fn serve(
@@ -143,9 +237,14 @@ pub fn serve(
     let mut egress: Vec<u8> = Vec::with_capacity(256);
 
     while (read_ctrl(&raw const ctrl.flags) & FLAG_SHUTDOWN) == 0 {
-        let Some(tok) =
-            with_net(|net| net.poll_request(&mut ingress, SERVE_IDLE_MAX_US)).flatten()
-        else {
+        // `node:net` sockets opened by earlier requests keep progressing.
+        let sockets_busy = !store.data().net_sockets.is_empty()
+            && offscript_unikernel_host::timers::step_async_event_loop(
+                store,
+                rt_inst.unwrap_or(instance),
+            )?;
+        let idle = if sockets_busy { 0 } else { SERVE_IDLE_MAX_US };
+        let Some(tok) = with_net(|net| net.poll_request(&mut ingress, idle)).flatten() else {
             continue;
         };
         let t0 = rdtsc();
