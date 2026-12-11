@@ -6662,16 +6662,20 @@ fn load(variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool) ->
 #[cfg(target_arch = "wasm32")]
 static SEEDED_RUNTIME: std::sync::Mutex<Option<(Variant, u64, Manifest, Vec<u8>)>> = std::sync::Mutex::new(None);
 
+/// Returns the options the seeded runtime was built with (its manifest's
+/// option bits), which every unit linked against it must be compiled with.
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn seed_runtime(variant: Variant, options: crate::JavascriptOptions, manifest: &[u8], wasm: Vec<u8>) -> Result<()> {
+pub(crate) fn seed_runtime(variant: Variant, manifest: &[u8], wasm: Vec<u8>) -> Result<crate::JavascriptOptions> {
     let mut manifest: Manifest = postcard::from_bytes(manifest).context("runtime manifest")?;
     ensure!(manifest.version == VERSION, "runtime manifest version {} is not {VERSION}", manifest.version);
+    ensure!(manifest.variant == variant.name(), "seeded runtime is {}, not {}", manifest.variant, variant.name());
+    let options = options_from_bits(manifest.options);
     // foldhash output differs between the 64-bit host that stored this pair
     // and wasm32, so `wasm_check` cannot be compared here; the host's Slot 0
     // digest covers the seed. Re-key it for this target's later reads.
     manifest.wasm_check = wasm_check(&wasm);
     *SEEDED_RUNTIME.lock().unwrap_or_else(|error| error.into_inner()) = Some((variant, option_bits(options), manifest, wasm));
-    Ok(())
+    Ok(options)
 }
 
 #[cfg(target_arch = "wasm32")]

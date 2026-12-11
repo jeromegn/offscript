@@ -1083,6 +1083,59 @@ fn spsc_wait_next(ctrl: &ControlPage, done: u32, budget: &mut u64) {
     }
 }
 
+/// At or above the runtime's `RUNTIME_NAME_LIMIT` (32 768, src/dynamic.rs):
+/// `fs_runtime_name` then registers nothing and callers keep their fallback
+/// (uncompacted) property keys.
+const RUNTIME_NAMES_FULL: i32 = 1 << 30;
+
+/// Run the `L0` runtime's `fs_runtime_start` before any unit exists, leaving
+/// its linear memory past the runtime's data as `units::instantiate` would
+/// find it on the host.
+///
+/// On the host a linked unit's `fs_unit_run` lays out its data first
+/// (`memory.init` at the runtime's data end, then its own name table) and
+/// only then starts the runtime. At `L0` the runtime starts first. A
+/// canonical name it registered there (`fs_runtime_name`, an optimization of
+/// property admission) puts a name table, index and text in arena pages that
+/// the tenant unit's data later overwrites. The arena cursor, index size and
+/// table capacity it leaves behind then point into that data: dynamic units
+/// compiled during `$init` (a linked ES module graph's modules and `node:`
+/// built-ins) are placed over the unit ("dynamic unit names out of order"),
+/// and later names are appended in place over its static table. So keep
+/// registration off while `L0` boots, then restore it for the tenant.
+fn start_runtime_without_unit(
+    store: &mut Store<UnikernelHostState>,
+    rt_inst: &Instance,
+    start: wasmtime::TypedFunc<(), ()>,
+) -> Result<()> {
+    let count = rt_inst.get_global(&mut *store, "global/fs_runtime_name_count");
+    let saved = match count {
+        Some(global) => {
+            let saved = global.get(&mut *store);
+            global.set(&mut *store, wasmtime::Val::I32(RUNTIME_NAMES_FULL))?;
+            Some((global, saved))
+        }
+        None => None,
+    };
+    start.call(&mut *store, ())?;
+    if let Some((global, saved)) = saved {
+        global.set(&mut *store, saved)?;
+    }
+    // Nothing else may claim memory a unit will own: fail the `L0` boot
+    // rather than corrupt every tenant.
+    let arena = rt_inst
+        .get_global(&mut *store, "global/fs_arena_start")
+        .and_then(|g| g.get(&mut *store).i32());
+    let names = rt_inst
+        .get_global(&mut *store, "global/fs_unit_names")
+        .and_then(|g| g.get(&mut *store).i32());
+    ensure!(
+        arena.unwrap_or(0) == 0 && names.unwrap_or(0) == 0,
+        "L0 runtime start allocated unit memory"
+    );
+    Ok(())
+}
+
 fn run_guest(ctrl: &ControlPage) -> Result<()> {
     let initial_flags = read_ctrl(&raw const ctrl.flags);
     let t0 = rdtsc();
@@ -1144,7 +1197,7 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
         let start = rt_inst
             .get_typed_func::<(), ()>(&mut store, "func/fs_runtime_start")
             .map_err(|e| format_err!("L0 runtime missing func/fs_runtime_start: {e:?}"))?;
-        start.call(&mut store, ())?;
+        start_runtime_without_unit(&mut store, &rt_inst, start)?;
         let t2 = rdtsc();
         let out = output_page_mut();
         out.instantiate_cycles = t2.saturating_sub(t1);

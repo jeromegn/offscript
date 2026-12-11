@@ -427,3 +427,86 @@ impl State {
         }
     }
 }
+
+/// Largest input (compress) or output (decompress) [`node_oneshot`] serves in
+/// Ring 0. Its result is a temporary guest-heap copy before the GC array, so
+/// larger one-shots stay on the host.
+pub const NODE_ONESHOT_MAX: usize = 1 << 20;
+
+/// The host's `flate2` output chunk per `compress`/`decompress` call
+/// (`NodeZlibCodec::push`, `crates/unikernel-vmm/src/wasi_host.rs`).
+const NODE_CHUNK: usize = 16384;
+
+/// One `node:zlib` `deflateSync` / `inflateSync` / `deflateRawSync` /
+/// `inflateRawSync` (the host `NodeZlibCodec` kinds `2..=5`, one finishing
+/// push) in Ring 0. It replays the host's call sequence on the same
+/// `miniz_oxide` core its `flate2` `rust_backend` drives (format, level,
+/// 16 KiB output chunks, `MZFlush::Finish`), so the bytes are identical.
+///
+/// `None` leaves the call to the host, which then answers exactly as before:
+/// other kinds, an invalid level, a stream that fails or does not end, or a
+/// result past `limit` or [`NODE_ONESHOT_MAX`].
+pub fn node_oneshot(
+    kind: i32,
+    level: i32,
+    input: &[u8],
+    limit: usize,
+) -> Option<alloc::vec::Vec<u8>> {
+    let cap = limit.min(NODE_ONESHOT_MAX);
+    let format = if matches!(kind, 2 | 3) {
+        DataFormat::Zlib
+    } else {
+        DataFormat::Raw
+    };
+    let mut out = alloc::vec::Vec::new();
+    let mut pos = 0usize;
+    match kind {
+        2 | 4 => {
+            if !(-1..=9).contains(&level) || input.len() > NODE_ONESHOT_MAX {
+                return None;
+            }
+            let mut raw: Box<CompressorOxide> = Box::default();
+            raw.set_format_and_level(format, if level < 0 { LEVEL } else { level as u8 });
+            loop {
+                let at = out.len();
+                out.resize(at + NODE_CHUNK, 0);
+                let res = deflate(&mut raw, &input[pos..], &mut out[at..], MZFlush::Finish);
+                out.truncate(at + res.bytes_written);
+                pos += res.bytes_consumed;
+                if out.len() > cap {
+                    return None;
+                }
+                match res.status {
+                    Ok(MZStatus::StreamEnd) => return Some(out),
+                    Ok(MZStatus::Ok) | Err(MZError::Buf) => {}
+                    _ => return None,
+                }
+                if res.bytes_consumed == 0 && res.bytes_written == 0 {
+                    return None;
+                }
+            }
+        }
+        3 | 5 => {
+            let mut raw = InflateState::new_boxed(format);
+            loop {
+                let at = out.len();
+                out.resize(at + NODE_CHUNK, 0);
+                let res = inflate(&mut raw, &input[pos..], &mut out[at..], MZFlush::Finish);
+                out.truncate(at + res.bytes_written);
+                pos += res.bytes_consumed;
+                if out.len() > cap {
+                    return None;
+                }
+                match res.status {
+                    Ok(MZStatus::StreamEnd) => return Some(out),
+                    Ok(MZStatus::Ok) | Err(MZError::Buf) => {}
+                    _ => return None,
+                }
+                if res.bytes_written == 0 && (pos == input.len() || res.bytes_consumed == 0) {
+                    return None;
+                }
+            }
+        }
+        _ => None,
+    }
+}

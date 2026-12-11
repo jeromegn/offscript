@@ -2039,6 +2039,23 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
                 1,
             )
             .context("restoring L0 VM for .wasm runtime unit")?;
+            // Linked ES module units compile their embedded modules (and
+            // `node:` built-ins) at `$init`, against the runtime in Slot 0.
+            vm.set_dynamic_backend(Some(Box::new(
+                crate::unikernel_dynamic::OffscriptDynamicBackend::new(
+                    crate::unikernel_dynamic::DynamicBackendConfig {
+                        options: crate::JavascriptOptions {
+                            node_compat: use_node_compat,
+                            ..Default::default()
+                        },
+                        gc_heap_initial_bytes: DEFAULT_GC_HEAP_BYTES,
+                        eval_tier0: opts.eval_tier0.unwrap_or(true),
+                        eval_tier_threshold: opts.tier_threshold.unwrap_or(1000),
+                        module_base_dir: opts.input.parent().map(Path::to_path_buf),
+                        ..Default::default()
+                    },
+                ),
+            )));
             let setup_us = t_setup.elapsed().as_micros() as u64;
             let req = RunRequest {
                 export_name: &info.entry_export,
@@ -2364,6 +2381,8 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
     vm.set_dynamic_backend(Some(Box::new(
         crate::unikernel_dynamic::OffscriptDynamicBackend::new(
             crate::unikernel_dynamic::DynamicBackendConfig {
+                // The L0 runs the `--node-compat` runtime when `node_compat`.
+                options: js_opts,
                 gc_heap_initial_bytes: DEFAULT_GC_HEAP_BYTES,
                 eval_tier0: opts.eval_tier0.unwrap_or(true),
                 eval_tier_threshold: opts.tier_threshold.unwrap_or(1000),
@@ -4230,6 +4249,52 @@ console.log("whole:", addTwo(19, 23), re, "|", addTwo.toString());
         assert_eq!(cwasm_res.kind, "cwasm");
         assert_eq!(cwasm_res.stdout, "standalone-wasi-ok\n");
         assert_eq!(cwasm_res.exits, 1);
+    }
+
+    /// A linked `--node-compat` ES module graph (`--link runtime`) run as
+    /// `.wasm` on the node-compat `L0`: its `$init` compiles the embedded
+    /// modules and the `node:` built-ins it imports through a backend with
+    /// the node-compat options (without one it failed with status -28).
+    #[test]
+    fn vm_run_linked_node_esm_unit_on_node_l0() {
+        let cache = shared_test_cache();
+        let tmp = cache.dir.join("linked_node_esm");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let entry = tmp.join("main.js");
+        fs::write(
+            &entry,
+            "import path from \"node:path\";\nimport { twice } from \"./lib.js\";\n\
+             console.log(\"linked-esm:\", path.join(\"a\", \"..\", \"b\"), twice(21));\n",
+        )
+        .unwrap();
+        fs::write(tmp.join("lib.js"), "export function twice(n) { return n * 2; }\n").unwrap();
+        let options = crate::JavascriptOptions {
+            node_compat: true,
+            ..Default::default()
+        };
+        let art = on_large_stack(|| {
+            let (graph, _) = crate::modules::bundle_native_with_options(
+                &entry,
+                crate::modules::Language::JavaScript,
+                true,
+            )?
+            .context("an ES module graph")?;
+            crate::module_bundle::compile_graph_linked_with_options(graph, options)
+        })
+        .expect("compiling the linked node-compat ES module graph");
+        let unit = tmp.join("linked_node_esm.wasm");
+        fs::write(&unit, &art.wasm).unwrap();
+        let res = run_vm(&VmRunOptions {
+            input: unit,
+            node_compat: true,
+            cache_dir: Some(cache.dir.clone()),
+            ..Default::default()
+        })
+        .expect("vm run linked node-compat ES module unit");
+        eprintln!("vm run linked node-compat ESM .wasm: {res:?}");
+        assert_eq!(res.kind, "wasm-unit-node");
+        assert_eq!(res.stdout, "linked-esm: b 42\n");
     }
 
     #[test]

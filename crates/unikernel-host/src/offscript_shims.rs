@@ -17,7 +17,8 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::Write as _;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use offscript_unikernel_abi::*;
 use wasmtime::{
     AnyRef, ArrayRef, ArrayRefPre, ArrayType, Caller, Extern, ExternRef, FieldType, Func, FuncType,
@@ -27,6 +28,7 @@ use wasmtime::{
 
 use crate::UnikernelHostState;
 use crate::tz::HostCallFn;
+use crate::{deflate, hw_crypto};
 use crate::wasi::{TmpKind, WasiState};
 
 const MAX_TEXT_BYTES: usize = 16 << 20;
@@ -293,6 +295,150 @@ impl Drop for NodeCryptoHandle {
             };
             let _ = (self.host_call)(&req);
         }
+    }
+}
+
+// `node:crypto` hash ops (src/node_compat/mod_crypto.js `OP_HASH_*`, `OP_RELEASE`).
+const NODE_HASH_CREATE: i32 = 1;
+const NODE_HASH_UPDATE: i32 = 2;
+const NODE_HASH_DIGEST: i32 = 3;
+const NODE_HASH_COPY: i32 = 4;
+const NODE_HASH_ONESHOT: i32 = 5;
+const NODE_CRYPTO_RELEASE: i32 = 31;
+
+/// The `hw_crypto` hash id of a `node:crypto` digest name, spelled as the
+/// host's `HashAlg::from_name` accepts it. Other digests (SHA-224, ...) stay
+/// on the host.
+fn guest_hash_alg(name: &[u8]) -> Option<u8> {
+    let is = |a: &str, b: &str| name.eq_ignore_ascii_case(a.as_bytes()) || name.eq_ignore_ascii_case(b.as_bytes());
+    if is("sha1", "sha-1") {
+        Some(1)
+    } else if is("sha256", "sha-256") {
+        Some(2)
+    } else if is("sha384", "sha-384") {
+        Some(3)
+    } else if is("sha512", "sha-512") {
+        Some(4)
+    } else {
+        None
+    }
+}
+
+/// A `node:crypto` `Hash` computed in Ring 0 (`hw_crypto::Hasher`): its
+/// create / update / digest / copy take no `HC_HOST_CALL`, and the GC owns
+/// the state (no host handle to drop). `None` once digested or released.
+struct GuestNodeHash {
+    busy: AtomicBool,
+    state: UnsafeCell<Option<hw_crypto::Hasher>>,
+}
+
+// SAFETY: `state` is only reached through `with`, which `busy` serializes.
+unsafe impl Sync for GuestNodeHash {}
+
+impl GuestNodeHash {
+    fn with<R>(&self, f: impl FnOnce(&mut Option<hw_crypto::Hasher>) -> R) -> R {
+        while self.busy.swap(true, Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+        // SAFETY: `busy` grants exclusive access until it is released below;
+        // `f` only runs hasher code, which does not unwind.
+        let out = f(unsafe { &mut *self.state.get() });
+        self.busy.store(false, Ordering::Release);
+        out
+    }
+}
+
+fn new_guest_hash(
+    caller: &mut Caller<'_, UnikernelHostState>,
+    hasher: hw_crypto::Hasher,
+) -> Result<Option<Rooted<AnyRef>>> {
+    let hash = GuestNodeHash { busy: AtomicBool::new(false), state: UnsafeCell::new(Some(hasher)) };
+    let ext = ExternRef::new(&mut *caller, hash)?;
+    Ok(Some(AnyRef::convert_extern(&mut *caller, ext)?))
+}
+
+fn guest_hash<'a>(
+    caller: &'a Caller<'_, UnikernelHostState>,
+    ext: Rooted<ExternRef>,
+) -> Result<Option<&'a GuestNodeHash>> {
+    Ok(ext.data(caller)?.and_then(|d| d.downcast_ref::<GuestNodeHash>()))
+}
+
+/// Serve a hash op in Ring 0 when it is one: `Ok(None)` leaves the call to
+/// the host (another op, another digest, or a host handle).
+#[allow(clippy::too_many_arguments)]
+fn node_hash_in_guest(
+    caller: &mut Caller<'_, UnikernelHostState>,
+    op: i32,
+    handle: Option<Rooted<AnyRef>>,
+    meta: Option<Rooted<AnyRef>>,
+    meta_off: i32,
+    meta_len: i32,
+    a: Option<Rooted<AnyRef>>,
+    a_off: i32,
+    a_len: i32,
+) -> Result<Option<Option<Rooted<AnyRef>>>> {
+    match op {
+        NODE_HASH_CREATE | NODE_HASH_ONESHOT => {
+            if handle.is_some() {
+                return Ok(None);
+            }
+            let name = read_guest_bytes(caller, meta, meta_off, meta_len, MAX_META_BYTES)?;
+            let Some(mut hasher) = guest_hash_alg(&name).and_then(hw_crypto::Hasher::new) else {
+                return Ok(None);
+            };
+            if op == NODE_HASH_CREATE {
+                return new_guest_hash(caller, hasher).map(Some);
+            }
+            hasher.update(&read_guest_bytes(caller, a, a_off, a_len, MAX_IO_BYTES)?);
+            let mut out = [0u8; 64];
+            let n = hasher.finalize(&mut out);
+            alloc_guest_bytes(caller, &out[..n], a.or(meta)).map(Some)
+        }
+        NODE_HASH_UPDATE | NODE_HASH_DIGEST | NODE_HASH_COPY | NODE_CRYPTO_RELEASE => {
+            let Some(h) = handle else { return Ok(None) };
+            if h.is_i31(&*caller)? {
+                return Ok(None);
+            }
+            let ext = ExternRef::convert_any(&mut *caller, h)?;
+            if guest_hash(caller, ext)?.is_none() {
+                return Ok(None);
+            }
+            // Read the input before borrowing the state from the store.
+            let data = if op == NODE_HASH_UPDATE {
+                read_guest_bytes(caller, a, a_off, a_len, MAX_IO_BYTES)?
+            } else {
+                Vec::new()
+            };
+            let Some(state) = guest_hash(caller, ext)? else { return Ok(None) };
+            let finalized = |caller: &mut Caller<'_, UnikernelHostState>| {
+                node_fail_code_msg(caller, "ERR_CRYPTO_HASH_FINALIZED", "Digest already called").map(Some)
+            };
+            match op {
+                NODE_HASH_UPDATE => {
+                    if state.with(|s| s.as_mut().map(|h| h.update(&data)).is_some()) {
+                        Ok(Some(None))
+                    } else {
+                        finalized(caller)
+                    }
+                }
+                NODE_HASH_DIGEST => {
+                    let Some(hasher) = state.with(Option::take) else { return finalized(caller) };
+                    let mut out = [0u8; 64];
+                    let n = hasher.finalize(&mut out);
+                    alloc_guest_bytes(caller, &out[..n], None).map(Some)
+                }
+                NODE_HASH_COPY => {
+                    let Some(copy) = state.with(|s| s.clone()) else { return finalized(caller) };
+                    new_guest_hash(caller, copy).map(Some)
+                }
+                _ => {
+                    state.with(|s| *s = None);
+                    Ok(Some(None))
+                }
+            }
+        }
+        _ => Ok(None),
     }
 }
 
@@ -1316,6 +1462,13 @@ pub fn link_node_compat(
                     return node_fail_i31(&mut caller, -7, "node:zlib unavailable");
                 }
                 let data = read_guest_bytes(&mut caller, storage, offset, length, MAX_IO_BYTES)?;
+                // `deflateSync` / `inflateSync` (raw too) in Ring 0, with the
+                // host's bytes; anything else, or a failure, asks the host.
+                let limit = if max_out <= 0 { usize::MAX } else { max_out as usize };
+                let host_limit = (SLOT2_HOST_RESP_LEN as usize).saturating_sub(64);
+                if let Some(out) = deflate::node_oneshot(kind, level, &data, limit.min(host_limit)) {
+                    return alloc_guest_bytes(&mut caller, &out, storage);
+                }
                 let packed = (kind as u16 as u64)
                     | ((level as i16 as u16 as u64) << 16)
                     | ((window_bits as i16 as u16 as u64) << 32);
@@ -1479,6 +1632,11 @@ pub fn link_node_compat(
                         "ERR_CRYPTO_UNAVAILABLE",
                         "node:crypto disabled",
                     );
+                }
+                if let Some(result) = node_hash_in_guest(
+                    &mut caller, op, handle, meta, meta_off, meta_len, a, a_off, a_len,
+                )? {
+                    return Ok(result);
                 }
                 let meta_bytes =
                     read_guest_bytes(&mut caller, meta, meta_off, meta_len, MAX_META_BYTES)?;

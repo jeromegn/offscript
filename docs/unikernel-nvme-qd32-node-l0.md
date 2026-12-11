@@ -187,46 +187,119 @@ turn" repeats: 18 turns in all.
 | NVMe over 18 turns | 313 I/O commands (158 reads, 145 writes, 10 flushes), 0 errors |
 | Bare-metal pack (runtime + engines + Intl + TZ + tenant A) | 29,484 KiB |
 
-### Known gap: linked ES module graphs on the node-compat `L0`
-
-The test tenants are runtime-linked page units: scripts in document order
-compiled statically by `units::compile_page` with the node-compat options.
-They are multi-file and use node-compat globals (`Buffer`, `TextEncoder`,
-`TextDecoder`) and `node:fs`'s native hook (`__es.node_fs_call`) on `/nvme`
-and `/dev/nvme0n1`. They are not linked ES module graphs.
+### Linked ES module graphs on the node-compat `L0`
 
 Linked ES module graphs (`module_bundle::compile_graph_linked_with_options`)
-embed their module sources. The runtime's compiler compiles each module the
-first time it is loaded. On the guest, that compiler is the dynamic-compiler
-backend, and `OffscriptDynamicBackend::new` (`src/unikernel_dynamic.rs`)
-always compiles with `JavascriptOptions::default()`, not the node-compat
-options. Two `#[ignore]`d tests reproduce the result:
+embed their module sources, including the `node:` built-ins they import. The
+runtime compiles each module the first time it is loaded
+(`__fsBundleCompile` → `fs_module_compile_builtin` → `$fs_dynamic_compile`),
+and on the guest that request reaches the compiler backend
+(`HOST_OP_DYNAMIC_COMPILE`). Two tests cover these graphs:
+`kvm_node_l0_linked_esm_tenants` (local modules) and
+`kvm_node_l0_builtin_module_tenants` (graphs importing `node:fs`,
+`node:crypto`, `node:buffer`, `node:path` and `node:zlib`). Both used to be
+`#[ignore]`d. Three separate problems broke them.
 
-- **`kvm_node_l0_linked_esm_tenants`** (local modules only). The same tenant
-  sources are loaded as side-effect modules. All four module compiles
-  succeed (`DW3_TRACE=1` shows them), then `$init` throws a Wasm exception
-  in `fs_unit_run`.
-- **`kvm_node_l0_builtin_module_tenants`** (graphs importing `node:fs`,
-  `node:crypto`, `node:buffer`, `node:path`, `node:zlib`). `$init` fails in
-  `fs_dynamic_compile` ← `fs_module_compile_builtin` with
-  `dynamic unit names out of order`.
+**1. Dynamic units were compiled for the wrong runtime.**
+`OffscriptDynamicBackend` always compiled with `JavascriptOptions::default()`.
+The node-compat runtime has different canonical names, data end and exports,
+so a unit compiled for the default runtime does not link against it. In the
+local-module test, `$init` threw in `fs_unit_run`.
 
-I traced the local-module case only down to the options mismatch; the
-exception's exact cause is not identified. The shipped CLI has the same gap:
-`offscript vm run` of a linked node unit has no backend (status -28) and
-compiles node ES modules whole-program on an engines-only kernel.
+Fix:
 
-Follow-ups, all outside this track's files:
+- `DynamicBackendConfig` and `OffscriptDynamicBackend` now carry the
+  runtime's `options`. They select:
+  - the baseline name table (`baseline_script_names`, a cache bounded to 8
+    entries keyed by `option_bits`, also held per backend);
+  - the compile options;
+  - the `shared_cwasm_cache` key, `Sha256(option_bits ‖ wasm)`.
+- The self-hosted `compiler.cwasm` reads the options from the seeded
+  runtime manifest. `units::seed_runtime` now returns them, and
+  `compiler_seed_runtime` applies them to the session backend.
+- With `node_compat`, `ModuleLoad` resolves `node:` specifiers to their
+  built-in sources instead of the filesystem.
 
-1. Give `DynamicBackendConfig` the unit's `JavascriptOptions` (with
-   `node_compat`), so dynamic units link against the node-compat runtime.
-2. Fix the built-in compile path's name ordering
-   (`fs_module_compile_builtin` → `crates/unikernel-host/src/dynamic.rs`),
-   or precompile the `node:` built-ins into the `L0` runtime.
-3. Make the one-line `mod_fs.js` change above, so `fs.readSync` uses the
-   in-place read.
-4. Add a bulk i8 array write to the Wasmtime fork, for GC-array fills and
-   the SAB copy loop.
+**2. The `L0` runtime start left a unit arena behind.**
+On the host, `fs_unit_run` links a unit first and then starts the runtime.
+The `L0` starts the runtime with no unit loaded. The node runtime's start
+registers a canonical runtime name, which allocated the unit arena,
+the name table and the index just past the runtime's data end (first free
+page: arena 852,548..917,504, names at 852,000). A large tenant unit (884 KiB
+of data from 775,144) is later initialized over that page. The first dynamic
+unit was then placed inside the tenant's data, and `$init` failed with
+`dynamic unit names out of order`.
+
+Fix: `start_runtime_without_unit` (`crates/unikernel/src/main.rs`) starts the
+runtime with `fs_runtime_name_count` set to "full" (`1 << 30`) and then
+restores it. Callers already fall back to uncompacted property keys when
+registration is full. It then checks that `fs_arena_start` and
+`fs_unit_names` are still 0, so a later runtime change that allocates unit
+memory at start fails the boot instead of corrupting a tenant.
+
+**3. The built-in tenants made host calls while serving.**
+`node:crypto` hashes made 6 `HC_HOST_CALL`s per tenant-A turn, and `node:zlib`
+one-shots made 2 per tenant-B turn. Two Ring-0 fast paths in
+`offscript_shims.rs` now handle them in the guest:
+
+- **Hashes.** SHA-1, SHA-256, SHA-384 and SHA-512 (`createHash`, `update`,
+  `digest`, `copy`, release and one-shot) run on `hw_crypto::Hasher`,
+  held in an `ExternRef`. SHA-224, HMAC and every other operation still go
+  to the host, as do handles the host created.
+- **zlib one-shots.** `deflate` and `deflateRaw` (levels -1..=9) and
+  `inflate` and `inflateRaw` run through `deflate::node_oneshot` on
+  miniz_oxide. These are the same compressor and settings as the host's
+  `NodeZlibCodec` (16 KiB chunks, `MZFlush::Finish`), so the bytes are
+  identical. Input and output are each capped at 1 MiB and at the
+  caller's `maxOutputLength`. Anything else (gzip, brotli, zstd, errors,
+  larger payloads) returns `None`, and the host answers exactly as before.
+
+Together these add about 12 KiB of guest text (RX segment 3.03 MiB), with no
+new dependency, because miniz_oxide and the hashers were already linked.
+
+**CLI.**
+
+- `offscript vm run --node-compat` of a linked `.wasm` unit now attaches a
+  backend with the node-compat options. It used to have none and returned
+  status -28 (`vm_run_linked_node_esm_unit_on_node_l0`).
+- The `--node-compat` script path passes its options to its backend.
+- `vm snapshot` and `vm prewarm` stay on the default runtime.
+
+### Measured (`OFFSCRIPT_AGENT_TEST_OPTIMIZED=1`)
+
+Same disk and the same 18-turn schedule as above:
+
+| | Linked ESM tenants | `node:` built-in tenants |
+|---|---|---|
+| Tenant units | 23 / 22 KiB | 884 / 799 KiB |
+| Tenant `L1` | 305 / 287 pages | 4,552 / 4,308 pages (17.8 / 16.8 MiB) |
+| `$init` | 88 / 77 ms, 4 / 3 compiler host calls | 1,384 / 1,251 ms, 15 / 14 compiler host calls |
+| Compiler host calls after `$init` | 0 | 0 |
+| **Cross-tenant hot-swap** | **median 49 µs** (min 41); 53–136 µs over repeated runs with other agents' builds running | **median 1,358 µs** (min 1,316) |
+| **`reset_to_template`** | **median 29 µs** (min 20) | **median 60 µs** (min 23) |
+| Serve, `kvm_run` | median 1.79 ms per turn | median 1.05 ms per turn |
+| Dirty Slot 3 per measured turn | 700–1,596 KiB | 620–1,744 KiB |
+| `HC_HOST_CALL` while serving | **0** over 18 turns | **0** over 18 turns (was 6 / 2 per turn) |
+| Bare-metal pack | 29,436 KiB | 30,300 KiB |
+
+The page tenants are unchanged: hot swap median 37 µs, reset median 23 µs,
+0 compiler host calls.
+
+**Remaining cost: built-in tenant `L1`s.**
+
+- `hot_swap_layered_on_l0` copies every `L1` page (about 0.28 µs a page,
+  ≈ 14 GB/s). The swap therefore scales with the `L1`, and the hot-swap
+  budget in these tests is 0.5 µs a page, never under 100 µs.
+- Most of a built-in tenant's `L1` is its compiled `node:` built-ins.
+  Tenant A receives about 8.5 MB of cwasm during `$init`, and about 6.7 MB of
+  that is built-ins tenant B compiles again.
+- Recommended next step: precompile the `node:` built-ins into the
+  node-compat `L0` (or a shared code layer), so tenants link them instead of
+  carrying copies. That should bring these `L1`s and swaps down to the size
+  of the linked ESM tenants.
+
+Remaining follow-up outside this track: a bulk i8 array write in the Wasmtime
+fork, for GC-array fills and the SAB copy loop.
 
 ## Verification
 
@@ -234,7 +307,8 @@ Follow-ups, all outside this track's files:
   `scripts/cargo.sh test --offline --manifest-path crates/unikernel-nvme/Cargo.toml`.
 - **`crates/unikernel-vmm` integration tests** under
   `OFFSCRIPT_AGENT_TEST_OPTIMIZED=1`:
-  - `--test nvme_qd32_node_l0`
+  - `--test nvme_qd32_node_l0` (5 tests, none ignored)
+  - `--test self_hosted_compiler`
   - `--test nvme_storage`
   - `--test nvme_snapshots`
 - **`crates/unikernel-vmm --lib`:**
@@ -243,6 +317,8 @@ Follow-ups, all outside this track's files:
     - the Wasm import/export reader, including GC reference types;
     - the process-backend frame round trip.
   - The `examples/loop.ts` dirty-Slot-3 budget (< 600 KiB).
+- **Offscript `--lib`** (`--features unikernel-vm,http`): `unikernel_vm::tests`
+  and `unikernel_dynamic::` (filters after `--`).
 - **Fixture.** `nvme_qd32_node_l0` compiles its tenants in a helper binary
   built against the newest `target/test262/deps/liboffscript-*.rlib`. Build it
   first: `scripts/agent-cargo.sh build --bin offscript --features unikernel-vm`.

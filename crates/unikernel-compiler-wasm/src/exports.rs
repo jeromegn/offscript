@@ -12,6 +12,8 @@ struct Session {
 
 thread_local! {
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+    /// The seeded runtime's options, for a session initialized after the seed.
+    static SEEDED_OPTIONS: std::cell::Cell<Option<offscript::JavascriptOptions>> = const { std::cell::Cell::new(None) };
 }
 
 /// Configure the backend for the guest `Engine`: the `.cwasm` of every unit
@@ -25,6 +27,9 @@ pub extern "C" fn compiler_init(gc_heap_initial_bytes: u64, guest_flags: u32, ev
             return 0;
         }
         let mut config = DynamicBackendConfig { gc_heap_initial_bytes, ..Default::default() };
+        if let Some(options) = SEEDED_OPTIONS.get() {
+            config.options = options;
+        }
         if eval_tier_threshold != 0 {
             config.eval_tier_threshold = eval_tier_threshold;
         }
@@ -66,7 +71,16 @@ pub unsafe extern "C" fn compiler_seed_runtime(manifest_ptr: u32, manifest_len: 
     let manifest = unsafe { Vec::from_raw_parts(manifest_ptr as *mut u8, manifest_len as usize, manifest_len as usize) };
     let wasm = unsafe { Vec::from_raw_parts(wasm_ptr as *mut u8, wasm_len as usize, wasm_len as usize) };
     match offscript::unikernel_dynamic::seed_script_runtime(&manifest, wasm) {
-        Ok(()) => 0,
+        Ok(options) => {
+            // Compile for the seeded runtime's options (`--node-compat`, ...).
+            SEEDED_OPTIONS.set(Some(options));
+            SESSION.with(|session| {
+                if let Some(session) = session.borrow_mut().as_mut() {
+                    session.backend.set_options(options);
+                }
+            });
+            0
+        }
         Err(error) => {
             eprintln!("compiler.cwasm: {error:#}");
             -1

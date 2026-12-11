@@ -195,12 +195,15 @@ fn shared_cwasm_cache() -> &'static Mutex<BoundedCwasmCache> {
     CACHE.get_or_init(|| Mutex::new(BoundedCwasmCache::default()))
 }
 
-/// Link units against the KVM host's build of the default script runtime (its
-/// stored `.manifest` and `.wasm`): the runtime the guest runs, which the
-/// self-hosted compiler then never rebuilds itself.
+/// Link units against the KVM host's build of the Script runtime the guest
+/// runs (its stored `.manifest` and `.wasm`), which the self-hosted compiler
+/// then never rebuilds itself. Returns that runtime's options (from its
+/// manifest) for [`OffscriptDynamicBackend::set_options`].
 #[cfg(target_arch = "wasm32")]
-pub fn seed_script_runtime(manifest: &[u8], wasm: Vec<u8>) -> Result<()> {
-    crate::units::seed_runtime(Variant::Script, crate::JavascriptOptions::default(), manifest, wasm)
+pub fn seed_script_runtime(manifest: &[u8], wasm: Vec<u8>) -> Result<crate::JavascriptOptions> {
+    // The seed is whichever runtime Slot 0 runs (default, `--node-compat`,
+    // `host_fetch`, ...): units must link against its options' layout.
+    crate::units::seed_runtime(Variant::Script, manifest, wasm)
 }
 
 /// The lazy descriptors of a program compiled with `compile_program_lazy`, for
@@ -225,10 +228,17 @@ pub fn encode_lazy_descriptors(program: &crate::lazy::Program) -> Vec<u8> {
 
 pub(crate) fn precompile_dynamic_cwasm(
     wasm: &[u8],
+    options: crate::JavascriptOptions,
     gc_heap_initial_bytes: u64,
     telemetry: &DynamicTelemetry,
 ) -> Result<Arc<[u8]>> {
-    let digest: [u8; 32] = Sha256::digest(wasm).into();
+    // Units of different runtimes already differ in their bytes; the option
+    // bits keep the key explicit for runtimes whose unit Wasm could coincide.
+    let digest: [u8; 32] = Sha256::new()
+        .chain_update(crate::units::option_bits(options).to_le_bytes())
+        .chain_update(wasm)
+        .finalize()
+        .into();
     let key = (gc_heap_initial_bytes, digest);
     if let Some(hit) = shared_cwasm_cache()
         .lock()
@@ -254,15 +264,21 @@ pub(crate) fn precompile_dynamic_cwasm(
     Ok(cwasm)
 }
 
+type BaselineNames = Arc<HashMap<Vec<u8>, u32>>;
+
 /// Cached baseline runtime static names (`UTF-16 bytes -> linear memory offset`)
-/// for O(1) canonical name lookup during `EmitTier0`.
-fn baseline_script_names() -> Result<&'static HashMap<Vec<u8>, u32>> {
-    static NAMES: OnceLock<HashMap<Vec<u8>, u32>> = OnceLock::new();
-    if let Some(map) = NAMES.get() {
-        return Ok(map);
+/// of the Script runtime built with `options`, for O(1) canonical name lookup
+/// during `EmitTier0`. One immutable map per runtime configuration (a process
+/// serves a handful: default, `--node-compat`, `host_fetch`), bounded below.
+fn baseline_script_names(options: crate::JavascriptOptions) -> Result<BaselineNames> {
+    static NAMES: OnceLock<Mutex<Vec<(u64, BaselineNames)>>> = OnceLock::new();
+    let bits = crate::units::option_bits(options);
+    let cache = NAMES.get_or_init(|| Mutex::new(Vec::new()));
+    if let Some((_, map)) = cache.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(b, _)| *b == bits) {
+        return Ok(map.clone());
     }
     let built = crate::units::on_compiler_thread(|| -> Result<HashMap<Vec<u8>, u32>> {
-        let rt = crate::units::runtime_metadata(Variant::Script, crate::JavascriptOptions::default())?;
+        let rt = crate::units::runtime_metadata(Variant::Script, options)?;
         let hex_str = rt.manifest.name_bytes.as_bytes();
         ensure!(hex_str.len().is_multiple_of(2), "odd manifest hex length");
         let mut raw = Vec::with_capacity(hex_str.len() / 2);
@@ -287,7 +303,15 @@ fn baseline_script_names() -> Result<&'static HashMap<Vec<u8>, u32>> {
         }
         Ok(map)
     })?;
-    Ok(NAMES.get_or_init(|| built))
+    let built = Arc::new(built);
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, map)) = cache.iter().find(|(b, _)| *b == bits) {
+        return Ok(map.clone());
+    }
+    if cache.len() < 8 {
+        cache.push((bits, built.clone()));
+    }
+    Ok(built)
 }
 
 // ---------------------------------------------------------------------------
@@ -313,6 +337,10 @@ pub struct DynamicTelemetry {
 
 #[derive(Clone)]
 pub struct DynamicBackendConfig {
+    /// The options of the runtime the guest links units against (Slot 0):
+    /// `node_compat`, `host_fetch`, ... A unit compiled with other options
+    /// links against another runtime's names, data layout and exports.
+    pub options: crate::JavascriptOptions,
     pub gc_heap_initial_bytes: u64,
     pub eval_tier0: bool,
     pub eval_tier_threshold: u32,
@@ -324,6 +352,7 @@ pub struct DynamicBackendConfig {
 impl Default for DynamicBackendConfig {
     fn default() -> Self {
         Self {
+            options: crate::JavascriptOptions::default(),
             gc_heap_initial_bytes: 2 << 20,
             eval_tier0: true,
             eval_tier_threshold: 1000,
@@ -351,6 +380,8 @@ pub struct OffscriptDynamicBackend {
     main_lazy_program: Option<Arc<crate::lazy::Program>>,
     module_base_dir: Option<PathBuf>,
     telemetry: Arc<DynamicTelemetry>,
+    /// [`baseline_script_names`] of `options`, fetched on first `EmitTier0`.
+    baseline_names: Option<BaselineNames>,
 
     // Per-VM mutable state (scrubbed on `reset_vm_state` for 0 cross-tenant leakage).
     names_id: u64,
@@ -372,13 +403,14 @@ impl OffscriptDynamicBackend {
             .map_or(0, |p| p.functions() as u32);
         Self {
             variant: Variant::Script,
-            options: crate::JavascriptOptions::default(),
+            options: config.options,
             gc_heap_initial_bytes: config.gc_heap_initial_bytes,
             eval_tier0: config.eval_tier0,
             eval_tier_threshold: config.eval_tier_threshold,
             main_lazy_program: config.main_lazy_program,
             module_base_dir: config.module_base_dir,
             telemetry: config.telemetry,
+            baseline_names: None,
             names_id: BACKEND_STORE_SEQ.fetch_add(1, Ordering::Relaxed),
             names_generation: 0,
             names: Arc::new(Vec::new()),
@@ -393,6 +425,14 @@ impl OffscriptDynamicBackend {
 
     pub fn telemetry(&self) -> &Arc<DynamicTelemetry> {
         &self.telemetry
+    }
+
+    /// Compile for a runtime built with `options` from here on (the
+    /// self-hosted compiler learns them from its seeded runtime, after
+    /// `compiler_init`). Per-VM state is kept: it describes the guest.
+    pub fn set_options(&mut self, options: crate::JavascriptOptions) {
+        self.options = options;
+        self.baseline_names = None;
     }
 
     /// Match a guest `Engine` booted with `FLAG_LEGACY_GC_LAYOUT` /
@@ -588,54 +628,68 @@ impl OffscriptDynamicBackend {
                         return Ok(encode_literal_string(&u16s));
                     }
                     let mod_kind = flags & 15;
-                    let effective_referrer = if parameters.is_empty() {
-                        self.module_base_dir
-                            .as_ref()
-                            .map(|d| d.join("__entry__.mjs").to_string_lossy().into_owned())
-                            .unwrap_or_default()
-                    } else {
-                        parameters.clone()
-                    };
-                    let Some(path) = crate::dynamic::resolve_module(&effective_referrer, &body)
-                    else {
-                        return Ok(encode_module_failed(&format!("Cannot find module {body}")));
-                    };
-                    let key = match mod_kind {
-                        1 => format!("json:{path}"),
-                        2 => format!("text:{path}"),
-                        _ => path.clone(),
-                    };
-                    if self
-                        .modules
-                        .get(&module_realm)
-                        .is_some_and(|keys| keys.contains(&key))
+                    // Node.js built-ins (`node:fs`, bare `path`, ...) resolve
+                    // to their embedded sources on a node-compat runtime,
+                    // before any file lookup (as `dynamic.rs` does).
+                    if mod_kind == 0
+                        && crate::node_compat::enabled(self.options, Some(self.variant))
+                        && let Some((key, source)) = crate::node_compat::resolve_builtin(&body)
                     {
-                        let u16s: Vec<u16> = key.encode_utf16().collect();
-                        return Ok(encode_literal_string(&u16s));
-                    }
-                    let text = match std::fs::read_to_string(&path) {
-                        Ok(s) => s,
-                        Err(e) => {
-                            return Ok(encode_module_failed(&format!(
-                                "Cannot load module {body}: {e}"
-                            )));
+                        if self.modules.get(&module_realm).is_some_and(|keys| keys.contains(key)) {
+                            let u16s: Vec<u16> = key.encode_utf16().collect();
+                            return Ok(encode_literal_string(&u16s));
                         }
-                    };
-                    let source = match mod_kind {
-                        1 => {
-                            if serde_json::from_str::<serde_json::Value>(&text).is_err() {
-                                self.telemetry.syntax_errors.fetch_add(1, Ordering::Relaxed);
-                                return Ok(encode_error(SYNTAX_ERROR));
+                        (DynamicKind::Module, key.to_owned(), source.to_owned())
+                    } else {
+                        let effective_referrer = if parameters.is_empty() {
+                            self.module_base_dir
+                                .as_ref()
+                                .map(|d| d.join("__entry__.mjs").to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        } else {
+                            parameters.clone()
+                        };
+                        let Some(path) = crate::dynamic::resolve_module(&effective_referrer, &body)
+                        else {
+                            return Ok(encode_module_failed(&format!("Cannot find module {body}")));
+                        };
+                        let key = match mod_kind {
+                            1 => format!("json:{path}"),
+                            2 => format!("text:{path}"),
+                            _ => path.clone(),
+                        };
+                        if self
+                            .modules
+                            .get(&module_realm)
+                            .is_some_and(|keys| keys.contains(&key))
+                        {
+                            let u16s: Vec<u16> = key.encode_utf16().collect();
+                            return Ok(encode_literal_string(&u16s));
+                        }
+                        let text = match std::fs::read_to_string(&path) {
+                            Ok(s) => s,
+                            Err(e) => {
+                                return Ok(encode_module_failed(&format!(
+                                    "Cannot load module {body}: {e}"
+                                )));
                             }
-                            format!(
-                                "export default __es.module_parse({});",
-                                serde_json::Value::String(text)
-                            )
-                        }
-                        2 => format!("export default {};", serde_json::Value::String(text)),
-                        _ => text,
-                    };
-                    (DynamicKind::Module, key, source)
+                        };
+                        let source = match mod_kind {
+                            1 => {
+                                if serde_json::from_str::<serde_json::Value>(&text).is_err() {
+                                    self.telemetry.syntax_errors.fetch_add(1, Ordering::Relaxed);
+                                    return Ok(encode_error(SYNTAX_ERROR));
+                                }
+                                format!(
+                                    "export default __es.module_parse({});",
+                                    serde_json::Value::String(text)
+                                )
+                            }
+                            2 => format!("export default {};", serde_json::Value::String(text)),
+                            _ => text,
+                        };
+                        (DynamicKind::Module, key, source)
+                    }
                 }
                 other => (other, parameters, body),
             }
@@ -776,6 +830,7 @@ impl OffscriptDynamicBackend {
             let cc = crate::dynamic::code_count(&compiled.unit.wasm).unwrap_or(0);
             let cw = precompile_dynamic_cwasm(
                 &compiled.unit.wasm,
+                self.options,
                 self.gc_heap_initial_bytes,
                 &self.telemetry,
             )?;
@@ -886,7 +941,10 @@ impl OffscriptDynamicBackend {
             return Ok(encode_need_arena(bound as u32));
         }
 
-        let baseline = baseline_script_names()?;
+        let baseline = match &self.baseline_names {
+            Some(names) => names.clone(),
+            None => self.baseline_names.insert(baseline_script_names(self.options)?).clone(),
+        };
         let free = program.free(local_id);
         let unit = crate::tier0::deferred::place(
             &body,
@@ -980,6 +1038,7 @@ impl OffscriptDynamicBackend {
         let cc = crate::dynamic::code_count(&compiled.unit.wasm).unwrap_or(0);
         let cwasm = precompile_dynamic_cwasm(
             &compiled.unit.wasm,
+            self.options,
             self.gc_heap_initial_bytes,
             &self.telemetry,
         )?;
@@ -1456,7 +1515,7 @@ mod tests {
         )
         .expect("compile script unit");
         let telemetry = Arc::new(DynamicTelemetry::default());
-        let unit_cwasm = precompile_dynamic_cwasm(&artifact.wasm, 2 << 20, &telemetry)
+        let unit_cwasm = precompile_dynamic_cwasm(&artifact.wasm, crate::JavascriptOptions::default(), 2 << 20, &telemetry)
             .expect("precompile unit");
 
         let kvm = Kvm::new().expect("open /dev/kvm");
@@ -1472,6 +1531,7 @@ mod tests {
         .expect("restore L0 VM");
 
         let backend = OffscriptDynamicBackend::new(DynamicBackendConfig {
+            options: crate::JavascriptOptions::default(),
             gc_heap_initial_bytes: 2 << 20,
             eval_tier0,
             eval_tier_threshold,
@@ -1646,7 +1706,7 @@ console.log("tiered-total:", total);
         );
 
         let telemetry = Arc::new(DynamicTelemetry::default());
-        let unit_cwasm = precompile_dynamic_cwasm(&artifact.wasm, 2 << 20, &telemetry)
+        let unit_cwasm = precompile_dynamic_cwasm(&artifact.wasm, crate::JavascriptOptions::default(), 2 << 20, &telemetry)
             .expect("precompile tiered unit");
 
         let kvm = Kvm::new().expect("open /dev/kvm");
@@ -1662,6 +1722,7 @@ console.log("tiered-total:", total);
         .expect("restore L0 VM for tiered");
 
         let backend = OffscriptDynamicBackend::new(DynamicBackendConfig {
+            options: crate::JavascriptOptions::default(),
             gc_heap_initial_bytes: 2 << 20,
             eval_tier0: true,
             eval_tier_threshold: 2,
@@ -1738,7 +1799,7 @@ console.log("lazy-res:", coldHelper(7, 42));
         )
         .expect("compile lazy program");
         let lazy_tel = Arc::new(DynamicTelemetry::default());
-        let lazy_cwasm = precompile_dynamic_cwasm(&lazy_art.wasm, 2 << 20, &lazy_tel)
+        let lazy_cwasm = precompile_dynamic_cwasm(&lazy_art.wasm, crate::JavascriptOptions::default(), 2 << 20, &lazy_tel)
             .expect("precompile lazy unit");
 
         let mut lazy_vm = WarmVm::restore_from_layers(
@@ -1753,6 +1814,7 @@ console.log("lazy-res:", coldHelper(7, 42));
         .expect("restore L0 VM for lazy");
         lazy_vm.set_dynamic_backend(Some(Box::new(OffscriptDynamicBackend::new(
             DynamicBackendConfig {
+                options: crate::JavascriptOptions::default(),
                 gc_heap_initial_bytes: 2 << 20,
                 eval_tier0: false,
                 eval_tier_threshold: 1000,
@@ -1916,6 +1978,7 @@ serve((req) => {
         let telemetry = Arc::new(DynamicTelemetry::default());
         vm.set_dynamic_backend(Some(Box::new(OffscriptDynamicBackend::new(
             DynamicBackendConfig {
+                options: crate::JavascriptOptions::default(),
                 gc_heap_initial_bytes: 2 << 20,
                 eval_tier0: true,
                 eval_tier_threshold: 1000,
