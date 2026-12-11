@@ -639,6 +639,7 @@ fn serve_request_loop(
     let dispatcher = RequestDispatcher::build(store, instance, rt_inst, export_name)?;
     let mut resp_buf: Vec<u8> = Vec::with_capacity(256);
     let max_ingress = SLOT2_INGRESS_MAX_LEN as usize;
+    let mut spin_budget = 0u64;
 
     // Initial Post-$init L1 checkpoint: host captures L1 snapshot here before request #1.
     output_page_mut().trap_count = idt::wasm_trap_count() as u32;
@@ -650,6 +651,7 @@ fn serve_request_loop(
         if (flags & FLAG_SHUTDOWN) != 0 {
             break;
         }
+        let seq = spsc_request_seq(ctrl);
         store.data_mut().sync_resume_generation();
 
         let t0 = rdtsc();
@@ -677,10 +679,77 @@ fn serve_request_loop(
         out.call_cycles = t1.saturating_sub(t0);
         out.trap_count = idt::wasm_trap_count() as u32;
         out.demand_commits = vm_traps::demand_commit_count() as u32;
-        // Single VMEXIT delivers this response and blocks for the next request turn.
-        hypercall(HC_HTTP_RESPONSE, out.console_len);
+        // Publish the completed response into the SPSC mailbox (Release after bytes).
+        out.spsc.resp_len = out.console_len;
+        spsc_publish(seq);
+        if (read_ctrl(&raw const ctrl.flags) & FLAG_SPSC_RING) != 0 {
+            spsc_wait_next(ctrl, seq, &mut spin_budget);
+        } else {
+            // Single VMEXIT delivers this response and blocks for the next request turn.
+            hypercall(HC_HTTP_RESPONSE, out.console_len);
+        }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Adaptive `0-VMEXIT` SPSC Request Ring (`FLAG_SPSC_RING`)
+// ---------------------------------------------------------------------------
+
+#[inline(always)]
+fn spsc_request_seq(ctrl: &ControlPage) -> u32 {
+    // Acquire: observing a new `request_id` implies its ingress bytes are visible.
+    unsafe { &*(&raw const ctrl.request_id as *const core::sync::atomic::AtomicU32) }
+        .load(Ordering::Acquire)
+}
+
+#[inline(always)]
+fn spsc_publish(seq: u32) {
+    let mailbox = &raw mut output_page_mut().spsc;
+    unsafe { &*(&raw mut (*mailbox).resp_seq as *const core::sync::atomic::AtomicU32) }
+        .store(seq, Ordering::Release);
+}
+
+/// Spin (`pause`) for the next request while the host producer is active.
+/// The window adapts between `max/4` and `max`: it doubles after a hit and
+/// halves after each park, bounding wasted spinning under sparse traffic.
+#[inline(never)]
+fn spsc_wait_next(ctrl: &ControlPage, done: u32, budget: &mut u64) {
+    let khz = match read_ctrl(&raw const ctrl.tsc_khz) {
+        0 => 2_000_000,
+        k => k,
+    };
+    let max_us = read_ctrl(&raw const ctrl.spsc_spin_us).clamp(1, SPSC_MAX_SPIN_US) as u64;
+    let max = max_us * khz / 1000;
+    if *budget == 0 || *budget > max {
+        *budget = max;
+    }
+    let mut start = rdtsc();
+    loop {
+        if spsc_request_seq(ctrl) != done {
+            *budget = (*budget * 2).min(max);
+            output_page_mut().spsc.spin_hits += 1;
+            return;
+        }
+        let flags = read_ctrl(&raw const ctrl.flags);
+        if (flags & FLAG_SHUTDOWN) != 0 {
+            return;
+        }
+        if (flags & FLAG_SPSC_RING) == 0 || rdtsc().wrapping_sub(start) >= *budget {
+            *budget = (*budget / 2).max(max / 4);
+            let out = output_page_mut();
+            out.spsc.parks += 1;
+            // Park: one VMEXIT; the host resumes us for a new request, shutdown, or detach.
+            hypercall(HC_HTTP_RESPONSE, out.console_len);
+            if (read_ctrl(&raw const ctrl.flags) & (FLAG_SPSC_RING | FLAG_SHUTDOWN)) != FLAG_SPSC_RING
+                || spsc_request_seq(ctrl) != done
+            {
+                return;
+            }
+            start = rdtsc();
+        }
+        core::hint::spin_loop();
+    }
 }
 
 fn run_guest(ctrl: &ControlPage) -> Result<()> {

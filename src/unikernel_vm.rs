@@ -110,7 +110,7 @@ Usage:
                    [--vm-stats] [--request PAYLOAD]
                    [--cache-dir DIR] [--unikernel-elf PATH] [-- ARGS...]
   offscript vm serve <server.js|server.ts|app.uksnap> [--listen IP:PORT]
-                     [--workers N] [--stateless-reset] [--mode js]
+                     [--workers N] [--stateless-reset] [--spsc-spin-us US] [--mode js]
                      [--cache-dir DIR] [--unikernel-elf PATH]
 
 Commands:
@@ -123,7 +123,9 @@ Commands:
             L0 CoW, any .wasm/.cwasm (Offscript or standalone WASI), or a prebuilt
             .uksnap bundle inside a KVM microVM.
   serve     Run a multi-worker HTTP/1.1 server backed by core-pinned KVM microVMs
-            (1 VMEXIT/request; requires building with --features unikernel-vm,http).
+            (adaptive 0-VMEXIT shared-memory request ring during bursts, tuned by
+            --spsc-spin-us (default 100, 0 = 1 VMEXIT/request); --stateless-reset
+            uses 1 VMEXIT/request; requires --features unikernel-vm,http).
 ";
 
 /// JS HTTP bridge prelude injected before HTTP handler modules so `serve(...)`
@@ -140,13 +142,25 @@ function serve(handler) {
 "#;
 
 /// JS HTTP bridge epilogue wiring `__offscript_vm_handler` or `export default`
-/// onto `__es.module_host` for 1-VMEXIT synchronous request turns over Slot 2/3.
+/// onto `__es.module_host` for synchronous request turns over Slot 2/3.
+///
+/// Wire format (no JSON on the hot path; see `docs/unikernel-http-bridge.md`):
+/// - Ingress: `L|E` + `METHOD\tURL\n` + `name\tvalue\n`* + `\n` + body. `L`
+///   means the host verified that `URL` is already WHATWG-serialized and
+///   `METHOD` needs no normalization, so a lazy `VmRequest` may return them
+///   verbatim. A leading `{` is the legacy JSON framing (`vm run --request`).
+/// - Egress: `STATUS\n` + `name\tvalue\n`* + `\n` + body.
 ///
 /// Performance notes:
-/// - Never touches `res.body` (avoids eagerly materializing a `ReadableStream`).
-/// - Invokes `res.text()` directly, which resolves synchronously on the
-///   microtask queue for string/buffer/JSON responses and drains in one `__fsDrain()`.
-/// - Body bytes follow a single `\n` delimiter without JSON re-escaping.
+/// - `VmRequest` (enabled by `__OFFSCRIPT_VM_LAZY_REQUEST__`, which the host
+///   sets only when the handler source cannot brand-check or forward a
+///   request) answers `method`/`url` from the ingress string, builds `headers`
+///   on first use, and materializes one real `Request` for everything else.
+/// - Settled bodies (`Response.json`, string/buffer bodies) are read straight
+///   from the already-fulfilled `res.text()` promise; each request runs exactly
+///   one `__fsDrain()` checkpoint, ordered as before relative to body reads.
+/// - Fetch/URL classes are initialized during `$init`, so the `L1` template
+///   already contains them and stateless resets do not re-initialize them.
 const VM_HTTP_EPILOGUE: &str = r#"
 if (!__offscript_vm_handler && typeof __offscript_vm_default !== "undefined") {
   if (typeof __offscript_vm_default === "function") {
@@ -156,63 +170,201 @@ if (!__offscript_vm_handler && typeof __offscript_vm_default !== "undefined") {
     __offscript_vm_handler = function(req) { return __offscript_vm_obj.fetch(req); };
   }
 }
-if (__offscript_vm_handler) {
-  __es.module_host = function(_op, raw) {
-    try {
-      const nl = raw.indexOf("\n");
-      const meta = JSON.parse(nl >= 0 ? raw.slice(0, nl) : raw);
-      const bodyStr = nl >= 0 ? raw.slice(nl + 1) : "";
-      const method = meta.m || "GET";
-      const hdrIn = meta.h;
-      let req;
-      if (method === "GET" && (!hdrIn || hdrIn.length === 0) && bodyStr.length === 0) {
-        req = new Request(meta.u);
-      } else {
-        const init = { method: method };
-        if (hdrIn && hdrIn.length > 0) init.headers = hdrIn;
-        if (bodyStr.length > 0 && method !== "GET" && method !== "HEAD") {
-          init.body = bodyStr;
-        }
-        req = new Request(meta.u, init);
+if (__offscript_vm_handler) (function() {
+  "use strict";
+  const handler = __offscript_vm_handler;
+  const lazyRequests = __OFFSCRIPT_VM_LAZY_REQUEST__;
+  const RequestCtor = Request, ResponseCtor = Response, HeadersCtor = Headers;
+  const promiseState = __es.promise_state, promiseResult = __es.promise_result;
+  const drain = __fsDrain;
+  const noop = function() {};
+  const TEXT_500 = "500\ncontent-type\ttext/plain;charset=UTF-8\n\n";
+
+  // Index of the blank line ending the header block that starts at `hs`.
+  function headerEnd(raw, hs) {
+    if (raw.charCodeAt(hs) === 10) return hs;
+    const e = raw.indexOf("\n\n", hs - 1);
+    return e < 0 ? raw.length : e + 1;
+  }
+  function headerPairs(raw, hs, he) {
+    const out = [];
+    let i = hs;
+    while (i < he) {
+      let nl = raw.indexOf("\n", i);
+      if (nl < 0 || nl > he) nl = he;
+      const tab = raw.indexOf("\t", i);
+      if (tab >= 0 && tab < nl) out.push([raw.slice(i, tab), raw.slice(tab + 1, nl)]);
+      else out.push([raw.slice(i, nl), ""]);
+      i = nl + 1;
+    }
+    return out;
+  }
+  function makeRequest(url, method, raw, hs, headers) {
+    const he = headerEnd(raw, hs);
+    const hasBody = he + 1 < raw.length && method !== "GET" && method !== "HEAD";
+    if (method === "GET" && he === hs && headers === undefined) return new RequestCtor(url);
+    const init = { method: method };
+    if (headers !== undefined) init.headers = headers;
+    else if (he > hs) init.headers = headerPairs(raw, hs, he);
+    if (hasBody) init.body = raw.slice(he + 1);
+    return new RequestCtor(url, init);
+  }
+
+  // Lazy `Request` view over one ingress string (`L` framing only).
+  class VmRequest {
+    #raw; #method; #url; #hs; #headers; #real;
+    constructor(raw, method, url, hs) {
+      this.#raw = raw; this.#method = method; this.#url = url; this.#hs = hs;
+      this.#headers = undefined; this.#real = undefined;
+    }
+    #request() {
+      let r = this.#real;
+      if (r === undefined) {
+        r = makeRequest(this.#url, this.#method, this.#raw, this.#hs, this.#headers);
+        this.#real = r;
+        if (this.#headers === undefined) this.#headers = r.headers;
+        this.#raw = undefined;
       }
-      let res = __offscript_vm_handler(req);
-      if (res && typeof res.then === "function") {
+      return r;
+    }
+    get method() { return this.#method; }
+    get url() { return this.#url; }
+    get headers() {
+      let h = this.#headers;
+      if (h === undefined) {
+        const raw = this.#raw, hs = this.#hs;
+        h = new HeadersCtor(headerPairs(raw, hs, headerEnd(raw, hs)));
+        this.#headers = h;
+      }
+      return h;
+    }
+    get body() { return this.#request().body; }
+    get bodyUsed() { return this.#request().bodyUsed; }
+    get signal() { return this.#request().signal; }
+    get destination() { return this.#request().destination; }
+    get referrer() { return this.#request().referrer; }
+    get referrerPolicy() { return this.#request().referrerPolicy; }
+    get mode() { return this.#request().mode; }
+    get credentials() { return this.#request().credentials; }
+    get cache() { return this.#request().cache; }
+    get redirect() { return this.#request().redirect; }
+    get integrity() { return this.#request().integrity; }
+    get keepalive() { return this.#request().keepalive; }
+    get duplex() { return this.#request().duplex; }
+    get isReloadNavigation() { return this.#request().isReloadNavigation; }
+    get isHistoryNavigation() { return this.#request().isHistoryNavigation; }
+    text() { return this.#request().text(); }
+    json() { return this.#request().json(); }
+    arrayBuffer() { return this.#request().arrayBuffer(); }
+    bytes() { return this.#request().bytes(); }
+    blob() { return this.#request().blob(); }
+    formData() { return this.#request().formData(); }
+    clone() { return this.#request().clone(); }
+  }
+  const proto = VmRequest.prototype;
+  Object.setPrototypeOf(proto, RequestCtor.prototype);
+  const names = Object.getOwnPropertyNames(proto);
+  for (let i = 0; i < names.length; i++) {
+    const d = Object.getOwnPropertyDescriptor(proto, names[i]);
+    if (names[i] === "constructor") d.value = RequestCtor; else d.enumerable = true;
+    Object.defineProperty(proto, names[i], d);
+  }
+
+  function parseRequest(raw) {
+    const c0 = raw.charCodeAt(0);
+    if (c0 === 76 || c0 === 69) {
+      const tab = raw.indexOf("\t"), nl = raw.indexOf("\n");
+      const method = raw.slice(1, tab), url = raw.slice(tab + 1, nl);
+      if (c0 === 76 && lazyRequests) return new VmRequest(raw, method, url, nl + 1);
+      return makeRequest(url, method, raw, nl + 1, undefined);
+    }
+    // Legacy JSON framing: {"m":..,"u":..,"h":[[k,v]..]}\nBODY
+    const nl = raw.indexOf("\n");
+    const meta = JSON.parse(nl >= 0 ? raw.slice(0, nl) : raw);
+    const bodyStr = nl >= 0 ? raw.slice(nl + 1) : "";
+    const method = meta.m || "GET";
+    const hdrIn = meta.h;
+    if (method === "GET" && (!hdrIn || hdrIn.length === 0) && bodyStr.length === 0) {
+      return new RequestCtor(meta.u);
+    }
+    const init = { method: method };
+    if (hdrIn && hdrIn.length > 0) init.headers = hdrIn;
+    if (bodyStr.length > 0 && method !== "GET" && method !== "HEAD") init.body = bodyStr;
+    return new RequestCtor(meta.u, init);
+  }
+
+  // `drained`: whether this request's microtask checkpoint already ran.
+  function serialize(res, drained) {
+    if (!(res instanceof ResponseCtor)) {
+      const text = res === undefined || res === null ? "" : String(res);
+      return "200\ncontent-type\ttext/plain;charset=UTF-8\n\n" + text;
+    }
+    const status = res.status;
+    let head = status + "\n";
+    res.headers.forEach(function(v, k) { head += k + "\t" + v + "\n"; });
+    let body = "";
+    if (status !== 204 && status !== 304) {
+      const p = res.text();
+      let st = promiseState(p);
+      if (st !== 1) {
+        // Streaming or failed body: observe it, then settle it in the checkpoint.
+        p.then(noop, noop);
+        if (!drained) { drain(); drained = true; st = promiseState(p); }
+      }
+      if (st === 1) body = promiseResult(p);
+      else if (st === 2) throw promiseResult(p);
+    }
+    if (!drained) drain();
+    return head + "\n" + body;
+  }
+
+  function handle(raw) {
+    let res = handler(parseRequest(raw));
+    if (res && typeof res.then === "function") {
+      if (promiseState(res) === 1) {
+        res = promiseResult(res);
+        drain();
+      } else {
         let val, err, settled = false;
         res.then(
           function(v) { val = v; settled = true; },
           function(e) { err = e; settled = true; }
         );
-        __fsDrain();
-        if (!settled) {
-          return "500\t[[\"content-type\",\"text/plain;charset=UTF-8\"]]\nasync response did not settle synchronously";
-        }
+        drain();
+        if (!settled) return TEXT_500 + "async response did not settle synchronously";
         if (err !== undefined) throw err;
         res = val;
       }
-      if (!(res instanceof Response)) {
-        const text = res === undefined || res === null ? "" : String(res);
-        return "200\t[[\"content-type\",\"text/plain;charset=UTF-8\"]]\n" + text;
-      }
-      const status = res.status;
-      const hdrs = [];
-      res.headers.forEach(function(v, k) { hdrs.push([k, v]); });
-      let outBody = "";
-      if (status !== 204 && status !== 304) {
-        let berr;
-        res.text().then(
-          function(t) { outBody = t; },
-          function(e) { berr = e; }
-        );
-        __fsDrain();
-        if (berr !== undefined) throw berr;
-      }
-      return status + "\t" + JSON.stringify(hdrs) + "\n" + outBody;
+      return serialize(res, true);
+    }
+    return serialize(res, false);
+  }
+
+  __es.module_host = function(_op, raw) {
+    try {
+      return handle(raw);
     } catch (e) {
-      const msg = (e && e.stack) ? String(e.stack) : String(e);
-      return "500\t[[\"content-type\",\"text/plain;charset=UTF-8\"]]\n" + msg;
+      return TEXT_500 + ((e && e.stack) ? String(e.stack) : String(e));
     }
   };
-}
+
+  // Initialize Fetch/URL/Headers state during `$init` so the `L1` template
+  // carries it (no per-request first-use initialization after resets).
+  try {
+    const wr = new RequestCtor("http://localhost/__offscript_vm_warm?k=v", {
+      method: "POST", headers: [["x-warm", "1"]], body: "w"
+    });
+    new URL(wr.url).searchParams.get("k");
+    wr.headers.get("x-warm");
+    wr.text().then(noop, noop);
+    const w = "LGET\thttp://localhost/\nx-warm\t1\n\n";
+    const lazy = new VmRequest(w, "GET", "http://localhost/", w.indexOf("\n") + 1);
+    lazy.headers.get("x-warm");
+    lazy.signal;
+    serialize(ResponseCtor.json({ warm: true }, { headers: { "x-warm": "1" } }), true);
+    serialize(new ResponseCtor("w", { status: 200, headers: { "x-warm": "1" } }), false);
+  } catch (e) {}
+})();
 "#;
 
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1314,14 +1466,75 @@ fn analyze_and_prepare_http_source(
         return (body_js, HandlerKind::Raw);
     }
 
+    let lazy = if lazy_request_safe(&parsed.program) { "true" } else { "false" };
     let mut wrapped =
         String::with_capacity(VM_HTTP_PRELUDE.len() + body_js.len() + VM_HTTP_EPILOGUE.len() + 4);
     wrapped.push_str(VM_HTTP_PRELUDE);
     wrapped.push('\n');
     wrapped.push_str(&body_js);
     wrapped.push('\n');
-    wrapped.push_str(VM_HTTP_EPILOGUE);
+    wrapped.push_str(&VM_HTTP_EPILOGUE.replacen("__OFFSCRIPT_VM_LAZY_REQUEST__", lazy, 1));
     (wrapped, HandlerKind::Http)
+}
+
+/// Whether handler code can observe that a lazy `VmRequest` is not a real
+/// `Request`. Lazy requests are used only when the source never references
+/// `Request` except as an `instanceof` operand, never names `fetch`, and has
+/// no code the scan cannot see (`eval`, `Function`, imports, `with`, global
+/// object access, `.constructor`).
+fn lazy_request_safe(program: &oxc_ast::ast::Program<'_>) -> bool {
+    use oxc_ast::ast::*;
+    use oxc_ast_visit::{Visit, walk};
+    struct Guard {
+        safe: bool,
+    }
+    impl<'a> Visit<'a> for Guard {
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            if matches!(
+                id.name.as_str(),
+                "Request"
+                    | "fetch"
+                    | "eval"
+                    | "Function"
+                    | "globalThis"
+                    | "self"
+                    | "window"
+                    | "global"
+                    | "Reflect"
+                    | "structuredClone"
+                    | "require"
+            ) {
+                self.safe = false;
+            }
+        }
+        fn visit_binary_expression(&mut self, e: &BinaryExpression<'a>) {
+            if e.operator == BinaryOperator::Instanceof
+                && matches!(e.right.without_parentheses(), Expression::Identifier(id) if id.name == "Request")
+            {
+                self.visit_expression(&e.left);
+                return;
+            }
+            walk::walk_binary_expression(self, e);
+        }
+        fn visit_static_member_expression(&mut self, m: &StaticMemberExpression<'a>) {
+            if m.property.name == "constructor" {
+                self.safe = false;
+            }
+            walk::walk_static_member_expression(self, m);
+        }
+        fn visit_import_expression(&mut self, _: &ImportExpression<'a>) {
+            self.safe = false;
+        }
+        fn visit_import_declaration(&mut self, _: &ImportDeclaration<'a>) {
+            self.safe = false;
+        }
+        fn visit_with_statement(&mut self, _: &WithStatement<'a>) {
+            self.safe = false;
+        }
+    }
+    let mut guard = Guard { safe: true };
+    guard.visit_program(program);
+    guard.safe
 }
 
 fn load_and_prepare_js_source(
@@ -2043,6 +2256,7 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
 pub mod serve {
     use super::*;
     use offscript_unikernel_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
+    use offscript_unikernel_vmm::snapshot::spsc::{DEFAULT_SPSC_SPIN_US, SpscConfig};
     use bytes::Bytes;
     use http_body_util::{BodyExt, Full};
     use hyper::body::Incoming;
@@ -2073,6 +2287,10 @@ pub mod serve {
         pub cache_dir: Option<PathBuf>,
         pub unikernel_elf: Option<PathBuf>,
         pub queue_capacity: usize,
+        /// Guest spin window (µs) of the adaptive `0-VMEXIT` SPSC request ring
+        /// used by stateful workers; `0` keeps the 1-`VMEXIT`/request protocol.
+        /// Ignored with `stateless_reset` (which pauses the vCPU every request).
+        pub spsc_spin_us: u32,
     }
 
     impl Default for VmServeOptions {
@@ -2086,6 +2304,7 @@ pub mod serve {
                 cache_dir: None,
                 unikernel_elf: None,
                 queue_capacity: DEFAULT_WORKER_QUEUE,
+                spsc_spin_us: DEFAULT_SPSC_SPIN_US,
             }
         }
     }
@@ -2100,6 +2319,8 @@ pub mod serve {
         pub resets: u64,
         pub workers: usize,
         pub stateless_reset: bool,
+        /// Whether workers served over the `0-VMEXIT` SPSC ring.
+        pub spsc: bool,
     }
 
     struct VmCounters {
@@ -2123,7 +2344,7 @@ pub mod serve {
             }
         }
 
-        fn snapshot(&self, workers: usize, stateless_reset: bool) -> VmServerStats {
+        fn snapshot(&self, workers: usize, stateless_reset: bool, spsc: bool) -> VmServerStats {
             VmServerStats {
                 requests: self.requests.load(Ordering::Relaxed),
                 errors: self.errors.load(Ordering::Relaxed),
@@ -2133,6 +2354,7 @@ pub mod serve {
                 resets: self.resets.load(Ordering::Relaxed),
                 workers,
                 stateless_reset,
+                spsc,
             }
         }
     }
@@ -2179,97 +2401,263 @@ pub mod serve {
     }
 
     fn pin_current_thread(cpu: usize) {
+        set_current_thread_affinity(&[cpu]);
+    }
+
+    fn set_current_thread_affinity(cpus: &[usize]) {
+        if cpus.is_empty() {
+            return;
+        }
         unsafe {
             let mut set: libc::cpu_set_t = std::mem::zeroed();
             libc::CPU_ZERO(&mut set);
-            libc::CPU_SET(cpu, &mut set);
+            for &cpu in cpus {
+                libc::CPU_SET(cpu, &mut set);
+            }
             let _ = libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
         }
     }
 
+    fn send_reply(reply: oneshot::Sender<VmReply>, response: Result<String>, kvm_run_us: u64, exits: u32, reset_us: u64) {
+        let _ = reply.send(VmReply {
+            response,
+            kvm_run_us,
+            exits,
+            reset_us,
+        });
+    }
+
+    /// Classic worker loop: one `KVM_RUN` (1 `VMEXIT`) per request, optionally
+    /// followed by a stateless delta reset.
+    fn serve_classic(
+        vm: &mut WarmVm,
+        rx: &mpsc::Receiver<WorkerCmd>,
+        template: &MaterializedSnapshot,
+        stateless_reset: bool,
+    ) {
+        while let Ok(cmd) = rx.recv() {
+            let WorkerCmd::Request { ingress, reply } = cmd else {
+                break;
+            };
+            let (response, kvm_run_us, exits) = match vm.serve_request(&ingress) {
+                Ok(rep) => (Ok(rep.response), rep.kvm_run_micros, rep.exits),
+                Err(e) => {
+                    // If the guest crashed, immediately reset to clean L1
+                    // template so the worker stays healthy for future requests!
+                    let _ = vm.reset_to_template(template, fresh_rng_seed());
+                    (Err(e), 0, 1)
+                }
+            };
+            let reset_us = if stateless_reset {
+                let t_rst = Instant::now();
+                let _ = vm.reset_to_template(template, fresh_rng_seed());
+                t_rst.elapsed().as_micros() as u64
+            } else {
+                0
+            };
+            send_reply(reply, response, kvm_run_us, exits, reset_us);
+        }
+    }
+
+    /// Stateful worker loop over the adaptive `0-VMEXIT` SPSC ring: the vCPU
+    /// stays on this pinned thread while a producer thread (kept off the vCPU
+    /// core) feeds Slot 2 and collects responses from the Slot 3 mailbox. During
+    /// bursts the guest picks up each request inside its spin window, so
+    /// `exits << requests`. After the spin window the guest exits once and the
+    /// vCPU thread parks (futex) at 0% CPU until the next request.
+    fn serve_spsc(
+        vm: &mut WarmVm,
+        rx: mpsc::Receiver<WorkerCmd>,
+        template: &MaterializedSnapshot,
+        spin_us: u32,
+        producer_cpus: &[usize],
+        counters: &VmCounters,
+    ) -> Result<()> {
+        let cfg = SpscConfig { spin_us };
+        let (reported, stats) = vm.serve_spsc(
+            cfg,
+            move |ring| {
+                set_current_thread_affinity(producer_cpus);
+                let mut reported = 0u64;
+                while let Ok(WorkerCmd::Request { ingress, reply }) = rx.recv() {
+                    match ring.call(&ingress) {
+                        Ok(r) => {
+                            reported += r.exits;
+                            send_reply(reply, Ok(r.response), r.service_micros, r.exits as u32, 0);
+                        }
+                        Err(e) => send_reply(reply, Err(e), 0, 0, 0),
+                    }
+                }
+                reported
+            },
+            |vm| vm.reset_to_template(template, fresh_rng_seed()).map(|_| ()),
+        )?;
+        // Exits not attributed to any reply (the final park, fault recovery).
+        counters
+            .total_exits
+            .fetch_add(stats.exits.saturating_sub(reported), Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Encode one request in the flat bridge framing (see `VM_HTTP_EPILOGUE`):
+    /// `L|E` + `METHOD\tURL\n` + `name\tvalue\n`* + `\n` + body. Hyper rejects
+    /// CR/LF in targets and header values, and header names contain no tabs.
     fn encode_http_ingress(
         method: &str,
         host: &str,
         path_and_query: &str,
         headers: &hyper::HeaderMap,
         body: &[u8],
-    ) -> Result<Vec<u8>> {
-        use serde::ser::{SerializeSeq, Serializer};
+    ) -> Vec<u8> {
+        let lazy = is_verbatim_method(method) && is_canonical_http_url(host, path_and_query);
+        let mut out = Vec::with_capacity(
+            16 + method.len() + host.len() + path_and_query.len() + headers.len() * 32 + body.len(),
+        );
+        out.push(if lazy { b'L' } else { b'E' });
+        out.extend_from_slice(method.as_bytes());
+        out.extend_from_slice(b"\thttp://");
+        out.extend_from_slice(host.as_bytes());
+        out.extend_from_slice(path_and_query.as_bytes());
+        out.push(b'\n');
+        for (k, v) in headers.iter() {
+            if let Ok(val) = v.to_str() {
+                out.extend_from_slice(k.as_str().as_bytes());
+                out.push(b'\t');
+                out.extend_from_slice(val.as_bytes());
+                out.push(b'\n');
+            }
+        }
+        out.push(b'\n');
+        out.extend_from_slice(body);
+        out
+    }
 
-        struct HeaderPairs<'a>(&'a hyper::HeaderMap);
-        impl serde::Serialize for HeaderPairs<'_> {
-            fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-                let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
-                for (k, v) in self.0.iter() {
-                    if let Ok(val) = v.to_str() {
-                        seq.serialize_element(&(k.as_str(), val))?;
-                    }
-                }
-                seq.end()
+    /// Methods `new Request` keeps byte-for-byte (not forbidden, and already
+    /// uppercase when they are one of the names it normalizes).
+    fn is_verbatim_method(m: &str) -> bool {
+        const NORMALIZED: [&str; 6] = ["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"];
+        const FORBIDDEN: [&str; 3] = ["CONNECT", "TRACE", "TRACK"];
+        if FORBIDDEN.iter().any(|f| m.eq_ignore_ascii_case(f)) {
+            return false;
+        }
+        match NORMALIZED.iter().find(|n| m.eq_ignore_ascii_case(n)) {
+            Some(n) => m == *n,
+            None => !m.is_empty(),
+        }
+    }
+
+    /// Conservative check that `http://{host}{path_and_query}` is already the
+    /// WHATWG URL serialization of itself (lowercase ASCII domain or canonical
+    /// IPv4, canonical non-default port, no dot segments, and only bytes the
+    /// path/query states keep verbatim). `false` only disables the lazy path.
+    fn is_canonical_http_url(host: &str, path_and_query: &str) -> bool {
+        let (name, port) = match host.rsplit_once(':') {
+            Some((n, p)) => (n, Some(p)),
+            None => (host, None),
+        };
+        if let Some(p) = port {
+            let ok = !p.is_empty()
+                && p.len() <= 5
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && (p == "0" || !p.starts_with('0'))
+                && p.parse::<u32>().is_ok_and(|n| n <= 65535 && n != 80);
+            if !ok {
+                return false;
+            }
+        }
+        if name.is_empty() {
+            return false;
+        }
+        let label_ok = |l: &str| {
+            !l.is_empty()
+                && !l.starts_with("xn--")
+                && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        };
+        if !name.split('.').all(label_ok) {
+            return false;
+        }
+        let last = name.rsplit('.').next().unwrap_or(name);
+        if last.bytes().all(|b| b.is_ascii_digit()) || last.starts_with("0x") {
+            // Numeric hosts are IPv4-parsed: accept only canonical dotted quads.
+            let octet = |l: &str| {
+                l.bytes().all(|b| b.is_ascii_digit())
+                    && (l == "0" || !l.starts_with('0'))
+                    && l.parse::<u32>().is_ok_and(|n| n <= 255)
+            };
+            if name.split('.').count() != 4 || !name.split('.').all(octet) {
+                return false;
             }
         }
 
-        let mut out = Vec::with_capacity(96 + host.len() + path_and_query.len() + headers.len() * 32 + body.len());
-        out.extend_from_slice(b"{\"m\":");
-        serde_json::to_writer(&mut out, method)?;
-        out.extend_from_slice(b",\"u\":");
-        // Avoid allocating a separate URL String when host+path contain no quotes/control chars.
-        if !host.bytes().any(|b| b < 0x20 || b == b'"' || b == b'\\')
-            && !path_and_query.bytes().any(|b| b < 0x20 || b == b'"' || b == b'\\')
-        {
-            out.extend_from_slice(b"\"http://");
-            out.extend_from_slice(host.as_bytes());
-            out.extend_from_slice(path_and_query.as_bytes());
-            out.push(b'"');
-        } else {
-            let url = format!("http://{host}{path_and_query}");
-            serde_json::to_writer(&mut out, &url)?;
+        let (path, query) = match path_and_query.split_once('?') {
+            Some((p, q)) => (p, Some(q)),
+            None => (path_and_query, None),
+        };
+        if !path.starts_with('/') {
+            return false;
         }
-        out.extend_from_slice(b",\"h\":");
-        serde_json::to_writer(&mut out, &HeaderPairs(headers))?;
-        out.extend_from_slice(b"}\n");
-        out.extend_from_slice(body);
-        Ok(out)
+        let path_ok = path.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/%".contains(&b)
+        });
+        if !path_ok || path.split('/').any(is_dot_segment) {
+            return false;
+        }
+        query.is_none_or(|q| {
+            q.bytes()
+                .all(|b| (0x21..=0x7e).contains(&b) && !b"\"#<>'".contains(&b))
+        })
     }
 
+    fn is_dot_segment(seg: &str) -> bool {
+        let s = seg.as_bytes();
+        let dot = |b: &[u8]| b == b"." || b.eq_ignore_ascii_case(b"%2e");
+        match s.len() {
+            1 | 3 => dot(s),
+            2 => s == b"..",
+            4 => (dot(&s[..1]) && dot(&s[1..])) || (dot(&s[..3]) && dot(&s[3..])),
+            6 => dot(&s[..3]) && dot(&s[3..]),
+            _ => false,
+        }
+    }
+
+    /// Decode the guest's flat `STATUS\n` + `name\tvalue\n`* + `\n` + body reply.
     fn decode_http_response(
         raw: String,
         handler_kind: HandlerKind,
     ) -> Response<Full<Bytes>> {
-        if handler_kind == HandlerKind::Http {
-            if let Some(nl) = raw.find('\n') {
-                let head = &raw[..nl];
-                if let Some((status_str, headers_json)) = head.split_once('\t') {
-                    if let Ok(code) = status_str.parse::<u16>() {
-                        if let Ok(status) = StatusCode::from_u16(code) {
-                            let mut builder = Response::builder().status(status);
-                            if headers_json != "[]" {
-                                if let Ok(hdrs) =
-                                    serde_json::from_str::<Vec<(String, String)>>(headers_json)
-                                {
-                                    for (k, v) in hdrs {
-                                        if let (Ok(name), Ok(val)) = (
-                                            HeaderName::from_bytes(k.as_bytes()),
-                                            HeaderValue::from_str(&v),
-                                        ) {
-                                            builder = builder.header(name, val);
-                                        }
-                                    }
-                                }
-                            }
-                            // Zero-copy slice of the response body out of the owned String buffer.
-                            let body_bytes = Bytes::from(raw).slice(nl + 1..);
-                            if let Ok(resp) = builder.body(Full::new(body_bytes)) {
-                                return resp;
-                            }
-                            return plain_response(
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                "failed building HTTP response",
-                            );
-                        }
-                    }
+        if handler_kind == HandlerKind::Http
+            && let Some(nl) = raw.find('\n')
+            && let Ok(code) = raw[..nl].parse::<u16>()
+            && let Ok(status) = StatusCode::from_u16(code)
+        {
+            let mut builder = Response::builder().status(status);
+            let mut pos = nl + 1;
+            loop {
+                let rest = &raw[pos..];
+                let Some(eol) = rest.find('\n') else {
+                    pos = raw.len();
+                    break;
+                };
+                pos += eol + 1;
+                if eol == 0 {
+                    break;
+                }
+                if let Some((k, v)) = rest[..eol].split_once('\t')
+                    && let (Ok(name), Ok(val)) =
+                        (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v))
+                {
+                    builder = builder.header(name, val);
                 }
             }
+            // Zero-copy slice of the response body out of the owned String buffer.
+            let body_bytes = Bytes::from(raw).slice(pos..);
+            return match builder.body(Full::new(body_bytes)) {
+                Ok(resp) => resp,
+                Err(_) => plain_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "failed building HTTP response",
+                ),
+            };
         }
         Response::builder()
             .status(StatusCode::OK)
@@ -2331,15 +2719,7 @@ pub mod serve {
 
         let ingress = match dispatcher.handler_kind {
             HandlerKind::Http => {
-                match encode_http_ingress(method, host, path_and_query, &parts.headers, &body_bytes) {
-                    Ok(buf) => buf,
-                    Err(e) => {
-                        return Ok(plain_response(
-                            StatusCode::BAD_REQUEST,
-                            format!("failed encoding request: {e}"),
-                        ));
-                    }
-                }
+                encode_http_ingress(method, host, path_and_query, &parts.headers, &body_bytes)
             }
             HandlerKind::Raw | HandlerKind::Script => {
                 if !body_bytes.is_empty() {
@@ -2423,6 +2803,8 @@ pub mod serve {
         pub handler_kind: HandlerKind,
         pub workers: usize,
         pub stateless_reset: bool,
+        /// Whether workers serve over the `0-VMEXIT` SPSC ring.
+        pub spsc: bool,
         pub startup_ms: f64,
         pub l1_pages: usize,
         stop_flag: Arc<AtomicBool>,
@@ -2529,9 +2911,12 @@ pub mod serve {
                 })
                 .await??;
 
+            let counters = Arc::new(VmCounters::new());
             // Spawn `workers` core-pinned OS threads, each owning a warm CoW KVM microVM.
             let kvm = Arc::new(Kvm::new().context("opening /dev/kvm for VM worker pool")?);
             let cpus = allowed_cpus();
+            // The ring needs a core for the producer besides the pinned vCPU.
+            let spsc_spin_us = if stateless_reset || cpus.len() < 2 { 0 } else { opts.spsc_spin_us };
             let mut worker_senders = Vec::with_capacity(workers);
             let mut worker_threads = Vec::with_capacity(workers);
             let mut ready_rxs = Vec::with_capacity(workers);
@@ -2545,9 +2930,11 @@ pub mod serve {
                 let kvm = kvm.clone();
                 let kernel = kernel.clone();
                 let template = l1_template.clone();
+                let worker_counters = counters.clone();
                 let unit_cwasm = unit_cwasm.clone();
                 let worker_base_dir = module_base_dir.clone();
                 let pin_cpu = cpus.get(worker_id % cpus.len().max(1)).copied();
+                let cpus = cpus.clone();
 
                 let handle = std::thread::Builder::new()
                     .name(format!("vm-worker-{worker_id}"))
@@ -2583,39 +2970,17 @@ pub mod serve {
                             }
                         };
 
-                        while let Ok(cmd) = rx.recv() {
-                            match cmd {
-                                WorkerCmd::Request { ingress, reply } => {
-                                    let serve_res = vm.serve_request(&ingress);
-                                    let (response, kvm_run_us, exits) = match serve_res {
-                                        Ok(rep) => (Ok(rep.response), rep.kvm_run_micros, rep.exits),
-                                        Err(e) => {
-                                            // If the guest crashed, immediately reset to clean L1
-                                            // template so the worker stays healthy for future requests!
-                                            let _ = vm.reset_to_template(&template, fresh_rng_seed());
-                                            (Err(e), 0, 1)
-                                        }
-                                    };
-                                    let reset_us = if stateless_reset {
-                                        let t_rst = Instant::now();
-                                        let _ = vm.reset_to_template(&template, fresh_rng_seed());
-                                        t_rst.elapsed().as_micros() as u64
-                                    } else {
-                                        0
-                                    };
-                                    let _ = reply.send(VmReply {
-                                        response,
-                                        kvm_run_us,
-                                        exits,
-                                        reset_us,
-                                    });
-                                }
-                                WorkerCmd::Shutdown => {
-                                    let _ = vm.shutdown();
-                                    break;
-                                }
-                            }
+                        // Producer threads inherit the vCPU pin; keep them off this core.
+                        let others: Vec<usize> =
+                            cpus.iter().copied().filter(|&c| Some(c) != pin_cpu).collect();
+                        if stateless_reset || spsc_spin_us == 0 || others.is_empty() {
+                            serve_classic(&mut vm, &rx, &template, stateless_reset);
+                        } else if let Err(e) =
+                            serve_spsc(&mut vm, rx, &template, spsc_spin_us, &others, &worker_counters)
+                        {
+                            eprintln!("vm-worker-{worker_id}: SPSC ring stopped: {e:#}");
                         }
+                        let _ = vm.shutdown();
                     })
                     .with_context(|| format!("spawning vm-worker-{worker_id}"))?;
                 worker_threads.push(handle);
@@ -2632,7 +2997,6 @@ pub mod serve {
                 .with_context(|| format!("binding HTTP listener on {}", opts.listen))?;
             let address = listener.local_addr()?;
 
-            let counters = Arc::new(VmCounters::new());
             let dispatcher = Arc::new(Dispatcher {
                 workers: worker_senders.clone(),
                 next: AtomicUsize::new(0),
@@ -2682,6 +3046,7 @@ pub mod serve {
                 handler_kind,
                 workers,
                 stateless_reset,
+                spsc: spsc_spin_us != 0,
                 startup_ms: t_start.elapsed().as_secs_f64() * 1000.0,
                 l1_pages,
                 stop_flag,
@@ -2694,7 +3059,7 @@ pub mod serve {
         }
 
         pub fn stats(&self) -> VmServerStats {
-            self.counters.snapshot(self.workers, self.stateless_reset)
+            self.counters.snapshot(self.workers, self.stateless_reset, self.spsc)
         }
 
         pub async fn shutdown(self) -> Result<VmServerStats> {
@@ -2712,7 +3077,7 @@ pub mod serve {
                 }
             })
             .await?;
-            Ok(self.counters.snapshot(self.workers, self.stateless_reset))
+            Ok(self.counters.snapshot(self.workers, self.stateless_reset, self.spsc))
         }
     }
 
@@ -2725,11 +3090,12 @@ pub mod serve {
             .block_on(async move {
                 let server = VmHttpServer::start(&opts).await?;
                 eprintln!(
-                    "Listening on http://{} ({} pinned KVM microVM worker(s), mode={:?}, stateless_reset={}, L1={} pages, startup={:.1} ms)",
+                    "Listening on http://{} ({} pinned KVM microVM worker(s), mode={:?}, stateless_reset={}, spsc_ring={}, L1={} pages, startup={:.1} ms)",
                     server.address,
                     server.workers,
                     server.handler_kind,
                     server.stateless_reset,
+                    server.spsc,
                     server.l1_pages,
                     server.startup_ms,
                 );
@@ -2757,6 +3123,73 @@ pub mod serve {
                 );
                 Ok(())
             })
+    }
+
+    #[cfg(test)]
+    mod framing_tests {
+        use super::*;
+
+        #[test]
+        fn http_bridge_framing_and_lazy_url_guard() {
+            for (host, pq) in [
+                ("127.0.0.1:8080", "/lookup?k=item-7"),
+                ("example.com", "/a/b.c/%7Ex?q=1&r=a/b:c@d|e"),
+                ("api-1.internal:0", "/"),
+                ("localhost", "/x?"),
+            ] {
+                assert!(is_canonical_http_url(host, pq), "{host}{pq} should be canonical");
+            }
+            for (host, pq) in [
+                ("Example.com", "/"),
+                ("example.com:80", "/"),
+                ("example.com:", "/"),
+                ("example.com:08080", "/"),
+                ("127.1", "/"),
+                ("127.0.0.01", "/"),
+                ("10.0.0.256", "/"),
+                ("a..b", "/"),
+                ("xn--nxasmq6b.com", "/"),
+                ("user@host", "/"),
+                ("[::1]:8080", "/"),
+                ("h", "/a/../b"),
+                ("h", "/a/./b"),
+                ("h", "/a/%2E%2e/b"),
+                ("h", "/a/.%2e"),
+                ("h", "/a b"),
+                ("h", "/a\\b"),
+                ("h", "/a{b}"),
+                ("h", "/q?x='1'"),
+                ("h", "/q?x=\"1\""),
+                ("h", "/caf\u{e9}"),
+                ("h", "*"),
+            ] {
+                assert!(!is_canonical_http_url(host, pq), "{host}{pq} must not be canonical");
+            }
+            assert!(is_verbatim_method("GET") && is_verbatim_method("PATCH") && is_verbatim_method("PROPFIND"));
+            assert!(!is_verbatim_method("get") && !is_verbatim_method("Delete") && !is_verbatim_method("TRACE"));
+
+            let mut headers = hyper::HeaderMap::new();
+            headers.insert("x-a", HeaderValue::from_static("v\tw"));
+            headers.append("x-a", HeaderValue::from_static("2"));
+            let ing = encode_http_ingress("POST", "h:1", "/p?q", &headers, b"a\n\nb");
+            assert_eq!(ing, b"LPOST\thttp://h:1/p?q\nx-a\tv\tw\nx-a\t2\n\na\n\nb");
+            assert!(encode_http_ingress("GET", "H", "/", &headers, b"").starts_with(b"EGET\thttp://H/\n"));
+
+            let resp = decode_http_response(
+                "201\ncontent-type\ttext/plain\nx-a\tv\tw\n\nbody\n\nmore".to_owned(),
+                HandlerKind::Http,
+            );
+            assert_eq!(resp.status(), 201);
+            assert_eq!(resp.headers()["x-a"], "v\tw");
+            assert_eq!(resp.headers()["content-type"], "text/plain");
+            let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            let body = rt.block_on(resp.into_body().collect()).unwrap().to_bytes();
+            assert_eq!(&body[..], b"body\n\nmore");
+            let empty = decode_http_response("204\nx-e\t1\n\n".to_owned(), HandlerKind::Http);
+            assert_eq!((empty.status().as_u16(), empty.headers()["x-e"].to_str().unwrap()), (204, "1"));
+            let raw = decode_http_response("not-a-status\nx".to_owned(), HandlerKind::Http);
+            assert_eq!(raw.status(), 200);
+        }
     }
 }
 
@@ -3062,6 +3495,13 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
                             ensure!(opts.workers > 0, "--workers must be positive");
                         }
                         "--stateless-reset" => opts.stateless_reset = true,
+                        "--spsc-spin-us" => {
+                            opts.spsc_spin_us = it
+                                .next()
+                                .context("--spsc-spin-us requires microseconds (0 disables)")?
+                                .parse()
+                                .context("invalid --spsc-spin-us value")?;
+                        }
                         "--mode" => {
                             let m = it.next().context("--mode requires js")?;
                             ensure!(m == "js", "vm serve only supports --mode js");
@@ -3095,6 +3535,7 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use offscript_unikernel_vmm::snapshot::spsc::SpscConfig;
     use std::sync::OnceLock;
 
     struct TestCacheFixture {
@@ -3658,6 +4099,363 @@ console.log(
         );
     }
 
+    /// One loaded `L0` cache for the test process: restored VMs keep raw
+    /// pointers into its Slot 0 kernel image, so it must outlive them.
+    fn shared_l0() -> &'static LoadedL0Cache {
+        static L0: OnceLock<LoadedL0Cache> = OnceLock::new();
+        L0.get_or_init(|| {
+            let opts = PrewarmOptions { cache_dir: Some(shared_test_cache().dir.clone()), unikernel_elf: None };
+            load_or_prewarm(&opts, Some(&current_script_runtime_id().unwrap())).unwrap()
+        })
+    }
+
+    /// Compile `js` as a request-loop app and capture its `[L0 + L1]` template.
+    fn request_loop_template(
+        cache: &TestCacheFixture,
+        name: &str,
+        js: &str,
+        http: bool,
+    ) -> (Vec<u8>, Arc<MaterializedSnapshot>, usize, HandlerKind) {
+        let tmp = cache.dir.join("bridge_bench");
+        fs::create_dir_all(&tmp).unwrap();
+        let path = tmp.join(format!("{}.js", name.replace('+', "_")));
+        fs::write(&path, js).unwrap();
+        let mut prepared = load_and_prepare_js_source(&path, false, http).unwrap();
+        if name.ends_with("+no-warmup") {
+            // A/B only: drop the `$init` Fetch/URL warm-up block from the epilogue.
+            let start = prepared.js_source.find("  // Initialize Fetch/URL/Headers state").unwrap();
+            let end = prepared.js_source[start..].find("  } catch (e) {}\n").unwrap() + start + 17;
+            prepared.js_source.replace_range(start..end, "");
+        }
+        let (unit, _, _) = compile_unit_to_cwasm(&prepared.js_source, &prepared.hints).unwrap();
+        let l0 = shared_l0();
+        let kvm = Kvm::new().unwrap();
+        let mut vm = WarmVm::restore_from_layers(&kvm, &l0.kernel, &l0.l0_template, &[], Some(&unit), fresh_rng_seed(), 1).unwrap();
+        let (l1, _) = vm.run_to_l1_checkpoint(&default_offscript_run_request(), l0.l0_sha256, true).unwrap();
+        drop(vm);
+        let pages = l1.pages.len();
+        let tmpl = Arc::new(MaterializedSnapshot::from_layers(&l0.l0_layer, &[&l1]).unwrap());
+        (unit, tmpl, pages, prepared.handler_kind)
+    }
+
+    fn fresh_request_vm(unit: &[u8], tmpl: &MaterializedSnapshot) -> WarmVm {
+        let kvm = Kvm::new().unwrap();
+        WarmVm::restore_from_layers(&kvm, &shared_l0().kernel, tmpl, &[], Some(unit), fresh_rng_seed(), 2).unwrap()
+    }
+
+    fn pct(sorted: &[u64], p: usize) -> u64 {
+        sorted[((sorted.len() - 1) * p) / 100]
+    }
+
+    #[test]
+    fn vm_http_lazy_request_bridge_matches_eager_request_semantics() {
+        let cache = shared_test_cache();
+        let handler = r#"
+let n = 0;
+serve((req) => {
+  n++;
+  const p = new URL(req.url).pathname;
+  if (p === "/info") {
+    return Response.json({
+      m: req.method, url: req.url, inst: req instanceof Request,
+      tag: Object.prototype.toString.call(req), keys: Object.keys(req).length,
+      json: JSON.stringify(req), a: req.headers.get("x-a"), host: req.headers.get("host"),
+      same: req.headers === req.headers, cache: req.cache, mode: req.mode, used: req.bodyUsed, n
+    }, { headers: { "x-n": String(n) } });
+  }
+  if (p === "/echo") {
+    return req.text().then((body) => new Response(
+      req.method + ":" + body + ":" + req.headers.get("content-type") + ":" + req.bodyUsed,
+      { status: 201, headers: [["x-a", "1"], ["x-a", "2"]] }));
+  }
+  if (p === "/wait") return (async () => { await null; await null; return new Response("waited " + n); })();
+  if (p === "/throw") throw new Error("boom");
+  if (p === "/reject") return Promise.reject(new Error("nope"));
+  if (p === "/empty") return new Response(null, { status: 204, headers: { "x-e": "1" } });
+  if (p === "/stream") {
+    return new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode("chunk")); c.close(); } }));
+  }
+  if (p === "/clone") { const c = req.clone(); return new Response(c.url + "|" + c.method + "|" + c.headers.get("x-a")); }
+  if (p === "/text") return "plain " + req.method;
+  if (p === "/micro") {
+    Promise.resolve().then(() => { n += 100; });
+    return new Response("micro " + n);
+  }
+  return new Response("nf", { status: 404 });
+});
+"#;
+        // Naming `fetch` disables lazy requests (the eager, real-`Request` reference).
+        let eager_src = format!("const __uses_fetch = typeof fetch;\n{handler}");
+        let ingress: Vec<&[u8]> = vec![
+            b"LGET\thttp://127.0.0.1:8080/info?q=1\nhost\t127.0.0.1:8080\nx-a\t  spaced  \n\n",
+            b"LPOST\thttp://127.0.0.1:8080/echo\ncontent-type\ttext/plain\nx-a\tv\n\nhello\n\nworld",
+            b"LGET\thttp://127.0.0.1:8080/wait\n\n",
+            b"LGET\thttp://127.0.0.1:8080/throw\n\n",
+            b"LGET\thttp://127.0.0.1:8080/reject\n\n",
+            b"LGET\thttp://127.0.0.1:8080/empty\n\n",
+            b"LGET\thttp://127.0.0.1:8080/stream\n\n",
+            b"LGET\thttp://127.0.0.1:8080/clone\nx-a\tc\n\n",
+            b"LGET\thttp://127.0.0.1:8080/text\n\n",
+            b"LGET\thttp://127.0.0.1:8080/micro\n\n",
+            b"LGET\thttp://127.0.0.1:8080/info\n\n",
+            b"EGET\thttp://LOCALHOST:80/a/../info\n\n",
+            b"{\"m\":\"POST\",\"u\":\"http://127.0.0.1/echo\",\"h\":[[\"content-type\",\"a/b\"]]}\nlegacy",
+        ];
+        let run = |name: &str, src: &str, spsc: bool| -> Vec<String> {
+            let (unit, tmpl, _, kind) = request_loop_template(cache, name, src, true);
+            assert_eq!(kind, HandlerKind::Http);
+            let mut vm = fresh_request_vm(&unit, &tmpl);
+            let out = if spsc {
+                let ing = ingress.clone();
+                let (out, stats) = vm
+                    .serve_spsc(
+                        SpscConfig::default(),
+                        move |ring| ing.iter().map(|i| ring.call(i).unwrap().response).collect::<Vec<_>>(),
+                        |vm| vm.reset_to_template(&tmpl, fresh_rng_seed()).map(|_| ()),
+                    )
+                    .unwrap();
+                assert_eq!(stats.faults, 0);
+                out
+            } else {
+                ingress.iter().map(|i| vm.serve_request(i).unwrap().response).collect()
+            };
+            vm.shutdown().unwrap();
+            out
+        };
+        let lazy = run("bridge_lazy", handler, false);
+        let eager = run("bridge_eager", &eager_src, false);
+        let lazy_ring = run("bridge_lazy", handler, true);
+        // Error stacks carry source positions, which differ between the two sources.
+        let strip = |r: &String| if r.starts_with("500\n") { r.lines().take(4).collect::<Vec<_>>().join("\n") } else { r.clone() };
+        for (i, ((l, e), s)) in lazy.iter().zip(&eager).zip(&lazy_ring).enumerate() {
+            eprintln!("bridge[{i}] lazy={l:?}");
+            assert_eq!(strip(l), strip(e), "lazy vs eager request {i}");
+            assert_eq!(l, s, "classic vs SPSC request {i}");
+        }
+        assert!(lazy[0].starts_with("200\ncontent-type\tapplication/json\nx-n\t1\n\n{"));
+        for frag in ["\"inst\":true", "\"tag\":\"[object Request]\"", "\"keys\":0", "\"json\":\"{}\"",
+                     "\"a\":\"spaced\"", "\"same\":true", "\"cache\":\"default\"", "\"used\":false",
+                     "\"url\":\"http://127.0.0.1:8080/info?q=1\""] {
+            assert!(lazy[0].contains(frag), "missing {frag} in {}", lazy[0]);
+        }
+        assert_eq!(lazy[1], "201\ncontent-type\ttext/plain;charset=UTF-8\nx-a\t1, 2\n\nPOST:hello\n\nworld:text/plain:true");
+        assert_eq!(lazy[2], "200\ncontent-type\ttext/plain;charset=UTF-8\n\nwaited 3");
+        assert!(lazy[3].starts_with("500\ncontent-type\ttext/plain;charset=UTF-8\n\n") && lazy[3].contains("boom"));
+        assert!(lazy[4].starts_with("500\n") && lazy[4].contains("nope"));
+        assert_eq!(lazy[5], "204\nx-e\t1\n\n");
+        assert_eq!(lazy[6], "200\n\nchunk");
+        assert_eq!(lazy[7], "200\ncontent-type\ttext/plain;charset=UTF-8\n\nhttp://127.0.0.1:8080/clone|GET|c");
+        assert_eq!(lazy[8], "200\ncontent-type\ttext/plain;charset=UTF-8\n\nplain GET");
+        assert_eq!(lazy[9], "200\ncontent-type\ttext/plain;charset=UTF-8\n\nmicro 10");
+        // The /micro job ran in that request's checkpoint (n: 11 -> 111).
+        assert!(lazy[10].contains("\"n\":111"), "{}", lazy[10]);
+        assert!(lazy[11].contains("\"url\":\"http://localhost/info\""), "{}", lazy[11]);
+        assert_eq!(lazy[12], "201\ncontent-type\ttext/plain;charset=UTF-8\nx-a\t1, 2\n\nPOST:legacy:a/b:true");
+    }
+
+    /// WarmVm-level A/B of one request turn: classic 1-`VMEXIT` `serve_request`,
+    /// `--stateless-reset` (delta reset + request), and the adaptive SPSC ring.
+    #[test]
+    fn vm_http_bridge_and_spsc_ring_benchmark() {
+        let cache = shared_test_cache();
+        let lazy_get: &str = "LGET\thttp://127.0.0.1:41234/lookup?k=item-7\nhost\t127.0.0.1:41234\naccept\t*/*\n\n";
+        let legacy_get: &str = "{\"m\":\"GET\",\"u\":\"http://127.0.0.1:41234/lookup?k=item-7\",\"h\":[[\"host\",\"127.0.0.1:41234\"],[\"accept\",\"*/*\"]]}\n";
+        let variants: Vec<(&str, &str, bool, &str)> = vec![
+            ("raw-lookup", "const tbl = new Map(); for (let i = 0; i < 128; i++) tbl.set(\"/k/\" + i, \"val-\" + (i * i));\n__es.module_host = (_op, path) => tbl.get(path) || \"miss\";", false, "/k/12"),
+            ("serve-json-method", "serve((req) => Response.json({ ok: true, m: req.method }));", true, lazy_get),
+            ("serve-json-method-legacy-in", "serve((req) => Response.json({ ok: true, m: req.method }));", true, legacy_get),
+            ("serve-json-url", "serve((req) => Response.json({ ok: true, path: new URL(req.url).pathname }));", true, lazy_get),
+            ("serve-json-url+no-warmup", "serve((req) => Response.json({ ok: true, path: new URL(req.url).pathname }));", true, lazy_get),
+            ("serve-async-text", "serve(async (req) => { const u = new URL(req.url); return new Response(\"k=\" + u.searchParams.get(\"k\"), { status: 200, headers: { \"x-vm\": \"offscript-kvm\" } }); });", true, lazy_get),
+        ];
+        for (name, js, http, ingress) in variants {
+            let (unit, tmpl, l1_pages, _) = request_loop_template(cache, name, js, http);
+            let ingress = ingress.as_bytes();
+
+            // Classic: 1 KVM_RUN + get_dirty_log per request.
+            let mut vm = fresh_request_vm(&unit, &tmpl);
+            let first = vm.serve_request(ingress).unwrap();
+            let (first_us, first_dirty) = (first.kvm_run_micros, first.dirty_slot3_pages);
+            let expected = first.response.clone();
+            let mut lats = Vec::new();
+            let (mut exits, mut dirty) = (0u64, 0usize);
+            for _ in 0..300 {
+                let rep = vm.serve_request(ingress).unwrap();
+                lats.push(rep.kvm_run_micros);
+                exits += u64::from(rep.exits);
+                dirty = rep.dirty_slot3_pages;
+            }
+            lats.sort_unstable();
+
+            // Stateless: delta reset to L1 + 1 request.
+            let mut slats = Vec::new();
+            let mut resets = Vec::new();
+            let mut sdirty = 0usize;
+            for _ in 0..100 {
+                let t = Instant::now();
+                vm.reset_to_template(&tmpl, fresh_rng_seed()).unwrap();
+                resets.push(t.elapsed().as_micros() as u64);
+                let rep = vm.serve_request(ingress).unwrap();
+                slats.push(rep.kvm_run_micros);
+                sdirty = rep.dirty_slot3_pages;
+                if !http || name.starts_with("serve-json") {
+                    assert_eq!(rep.response, expected, "{name} stateless response");
+                }
+            }
+            slats.sort_unstable();
+            resets.sort_unstable();
+            vm.shutdown().unwrap();
+
+            // SPSC ring: back-to-back producer on its own thread.
+            let mut vm = fresh_request_vm(&unit, &tmpl);
+            let n = 3000usize;
+            let ((mut rlats, wall, first_resp), stats) = vm
+                .serve_spsc(
+                    SpscConfig::default(),
+                    |ring| {
+                        let first = ring.call(ingress).unwrap().response;
+                        let t = Instant::now();
+                        let mut v = Vec::with_capacity(n);
+                        for _ in 0..n {
+                            let r = ring.call(ingress).unwrap();
+                            v.push(r.service_micros);
+                        }
+                        (v, t.elapsed(), first)
+                    },
+                    |vm| vm.reset_to_template(&tmpl, fresh_rng_seed()).map(|_| ()),
+                )
+                .unwrap();
+            vm.shutdown().unwrap();
+            rlats.sort_unstable();
+            if !http || name.starts_with("serve-json") {
+                assert_eq!(first_resp, expected, "{name} SPSC response");
+            }
+            let ring_ratio = stats.exits as f64 / stats.requests as f64;
+            eprintln!(
+                "BENCH {name:>28}: L1={l1_pages} pg | 1st req={first_us} us ({first_dirty} pg) | classic p50={} p90={} us exits/req={:.2} dirty={dirty} pg | \
+                 stateless p50={} us (+reset p50={} us) dirty={sdirty} pg | \
+                 SPSC p50={} p99={} us {:.0} req/s exits={} parks={} exits/req={:.4} | resp={:?}",
+                pct(&lats, 50), pct(&lats, 90), exits as f64 / 300.0,
+                pct(&slats, 50), pct(&resets, 50),
+                pct(&rlats, 50), pct(&rlats, 99), n as f64 / wall.as_secs_f64(),
+                stats.exits, stats.parks, ring_ratio,
+                &expected[..expected.len().min(70)],
+            );
+            assert_eq!(stats.requests, n as u64 + 1);
+            assert_eq!(stats.faults, 0);
+            assert!(ring_ratio < 0.05, "{name}: SPSC exits/request {ring_ratio}");
+        }
+    }
+
+    /// Loopback HTTP burst benchmark: `serve(req => Response.json(...))` and a
+    /// raw `__es.module_host` app under the SPSC ring, the classic
+    /// 1-`VMEXIT`/request protocol, and `--stateless-reset`.
+    #[cfg(feature = "http")]
+    #[test]
+    fn vm_serve_spsc_ring_burst_http_benchmark() {
+        let cache = shared_test_cache();
+        let tmp = cache.dir.join("spsc_http_bench");
+        fs::create_dir_all(&tmp).unwrap();
+        let json_app = tmp.join("json_app.js");
+        fs::write(
+            &json_app,
+            "let hits = 0;\nserve((req) => { hits++; return Response.json({ ok: true, path: new URL(req.url).pathname, m: req.method }); });\n",
+        )
+        .unwrap();
+        let raw_app = tmp.join("raw_app.js");
+        fs::write(
+            &raw_app,
+            "const tbl = new Map();\nfor (let i = 0; i < 128; i++) tbl.set(\"/k/\" + i, \"val-\" + (i * i));\n__es.module_host = (_op, path) => tbl.get(path) || \"miss\";\n",
+        )
+        .unwrap();
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .thread_stack_size(crate::GUEST_THREAD_STACK_BYTES)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let client = reqwest::Client::builder().pool_max_idle_per_host(64).build().unwrap();
+            let (clients, per_client, workers) = (8usize, 250usize, 2usize);
+            for (app, path, expect) in [
+                (&json_app, "/bench?k=1", "{\"ok\":true,\"path\":\"/bench\",\"m\":\"GET\"}"),
+                (&raw_app, "/k/12", "val-144"),
+            ] {
+                for (mode, stateless, spin) in [
+                    ("spsc", false, offscript_unikernel_vmm::snapshot::spsc::DEFAULT_SPSC_SPIN_US),
+                    ("classic", false, 0u32),
+                    ("stateless", true, offscript_unikernel_vmm::snapshot::spsc::DEFAULT_SPSC_SPIN_US),
+                ] {
+                    let srv = serve::VmHttpServer::start(&serve::VmServeOptions {
+                        input: app.clone(),
+                        listen: ([127, 0, 0, 1], 0).into(),
+                        workers,
+                        stateless_reset: stateless,
+                        cache_dir: Some(cache.dir.clone()),
+                        queue_capacity: 1024,
+                        spsc_spin_us: spin,
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap();
+                    assert_eq!(srv.spsc, mode == "spsc");
+                    let url = format!("http://{}{path}", srv.address);
+                    for _ in 0..16 {
+                        let r = client.get(&url).send().await.unwrap();
+                        assert_eq!(r.text().await.unwrap(), expect);
+                    }
+                    let warm = srv.stats();
+                    let t = Instant::now();
+                    let mut tasks = Vec::new();
+                    for _ in 0..clients {
+                        let (c, url) = (client.clone(), url.clone());
+                        tasks.push(tokio::spawn(async move {
+                            let mut lats = Vec::with_capacity(per_client);
+                            for _ in 0..per_client {
+                                let t0 = Instant::now();
+                                let r = c.get(&url).send().await.unwrap();
+                                assert_eq!(r.status(), 200);
+                                assert_eq!(r.text().await.unwrap(), expect);
+                                lats.push(t0.elapsed().as_micros() as u64);
+                            }
+                            lats
+                        }));
+                    }
+                    let mut lats = Vec::new();
+                    for task in tasks {
+                        lats.extend(task.await.unwrap());
+                    }
+                    let dt = t.elapsed().as_secs_f64();
+                    lats.sort_unstable();
+                    let mid = srv.stats();
+                    let stats = srv.shutdown().await.unwrap();
+                    let reqs = (mid.requests - warm.requests) as f64;
+                    let burst_exits = (mid.total_exits - warm.total_exits) as f64;
+                    eprintln!(
+                        "HTTP {:>8} {:>9} ({workers} workers, {clients}x{per_client}): {:.0} req/s, e2e p50={} p99={} us, \
+                         avg_vm_service={:.1} us, burst exits/req={:.4}, total exits/req={:.4}, avg_reset={:.1} us",
+                        app.file_stem().unwrap().to_string_lossy(),
+                        mode,
+                        reqs / dt,
+                        pct(&lats, 50),
+                        pct(&lats, 99),
+                        (mid.total_kvm_run_us - warm.total_kvm_run_us) as f64 / reqs,
+                        burst_exits / reqs,
+                        stats.total_exits as f64 / stats.requests as f64,
+                        if stats.resets > 0 { stats.total_reset_us as f64 / stats.resets as f64 } else { 0.0 },
+                    );
+                    assert_eq!(stats.errors, 0);
+                    assert_eq!(stats.requests, (clients * per_client + 16) as u64);
+                    match mode {
+                        "spsc" => assert!(burst_exits / reqs < 0.25, "SPSC burst exits/request {}", burst_exits / reqs),
+                        _ => assert_eq!(stats.total_exits, stats.requests),
+                    }
+                }
+            }
+        });
+    }
+
     #[cfg(feature = "http")]
     #[test]
     fn vm_serve_live_http_serve_api_export_default_uksnap_and_stateless_reset() {
@@ -3713,6 +4511,7 @@ serve(async (req) => {
                 cache_dir: Some(cache.dir.clone()),
                 unikernel_elf: None,
                 queue_capacity: 64,
+                ..Default::default()
             })
             .await
             .expect("starting VmHttpServer for serve() app");
@@ -3754,7 +4553,8 @@ serve(async (req) => {
             eprintln!("vm serve (serve() stateful) stats: {stats_a:?}");
             assert_eq!(stats_a.requests, 3);
             assert_eq!(stats_a.errors, 0);
-            assert_eq!(stats_a.total_exits, 3, "expected strictly 1 VMEXIT per HTTP request");
+            assert!(stats_a.spsc);
+            assert!(stats_a.total_exits <= 3, "SPSC ring: at most 1 park VMEXIT per request");
 
             // --- Part B: Snapshot HTTP server -> `.uksnap`, then serve `.uksnap` with `--stateless-reset` & 2 pinned workers ---
             let serve_snap = tmp.join("api_serve.uksnap");
@@ -3778,6 +4578,7 @@ serve(async (req) => {
                 cache_dir: Some(cache.dir.clone()),
                 unikernel_elf: None,
                 queue_capacity: 128,
+                ..Default::default()
             })
             .await
             .expect("starting VmHttpServer from .uksnap with --stateless-reset");
@@ -3842,6 +4643,7 @@ export default {
                 cache_dir: Some(cache.dir.clone()),
                 unikernel_elf: None,
                 queue_capacity: 64,
+                ..Default::default()
             })
             .await
             .expect("starting VmHttpServer for export default TS");
@@ -3861,7 +4663,7 @@ export default {
 
             let stats_c = ts_srv.shutdown().await.unwrap();
             assert_eq!(stats_c.requests, 1);
-            assert_eq!(stats_c.total_exits, 1);
+            assert!(stats_c.total_exits <= 1);
 
             // --- Part D: Concurrent 4-worker loopback HTTP benchmark (serve() & raw __es.module_host) ---
             let raw_js = tmp.join("raw_loop.js");
@@ -3883,6 +4685,7 @@ __es.module_host = (_op, path) => tbl.get(path) || "miss";
                 cache_dir: Some(cache.dir.clone()),
                 unikernel_elf: None,
                 queue_capacity: 256,
+                ..Default::default()
             })
             .await
             .expect("starting 4-worker raw VmHttpServer");
@@ -3929,7 +4732,7 @@ __es.module_host = (_op, path) => tbl.get(path) || "miss";
                 stats_d.requests,
             );
             assert_eq!(stats_d.errors, 0);
-            assert_eq!(stats_d.total_exits, stats_d.requests);
+            assert!(stats_d.total_exits <= stats_d.requests);
         });
     }
 }
