@@ -145,6 +145,44 @@ impl IoBuf {
     }
 }
 
+/// Direct (cache-bypassing) extents gathered per file operation: one device
+/// batch, i.e. one NVMe SQ doorbell for up to 32 non-contiguous cluster runs.
+const SCATTER_MAX: usize = 32;
+
+/// Stack-only scatter list (no heap allocation per operation).
+struct Scatter {
+    entries: [(u64, IoBuf); SCATTER_MAX],
+    len: usize,
+}
+
+impl Scatter {
+    fn new() -> Self {
+        Scatter {
+            entries: [(0, IoBuf { ptr: core::ptr::null_mut(), len: 0 }); SCATTER_MAX],
+            len: 0,
+        }
+    }
+
+    /// Extend the last extent when `buf` continues it on the device and in memory.
+    fn merge(&mut self, lba: u64, buf: IoBuf, bs: u64) -> bool {
+        let Some((last_lba, last)) = self.len.checked_sub(1).and_then(|i| self.entries.get_mut(i)) else {
+            return false;
+        };
+        if *last_lba + (last.len as u64) / bs == lba && last.ptr.wrapping_add(last.len) == buf.ptr {
+            last.len += buf.len;
+            return true;
+        }
+        false
+    }
+
+    fn push(&mut self, lba: u64, buf: IoBuf) {
+        if let Some(slot) = self.entries.get_mut(self.len) {
+            *slot = (lba, buf);
+            self.len += 1;
+        }
+    }
+}
+
 struct Node {
     loc: Loc,
     first_cluster: u32,
@@ -1580,8 +1618,19 @@ impl<D: BlockDevice> Fat32<D> {
     }
 
     /// Transfer between a file region and `buf`, merging physically contiguous
-    /// clusters; 4 KiB-aligned spans go straight to the device.
-    fn file_io(&mut self, ni: usize, mut pos: u64, buf: IoBuf, write: bool) -> FsResult<()> {
+    /// clusters; 4 KiB-aligned spans go straight to the device, and the
+    /// direct spans of a fragmented chain are submitted together
+    /// ([`BlockDevice::read_scatter`] / [`BlockDevice::write_scatter`]).
+    fn file_io(&mut self, ni: usize, pos: u64, buf: IoBuf, write: bool) -> FsResult<()> {
+        let mut batch = Scatter::new();
+        let r = self.file_io_batched(ni, pos, buf, write, &mut batch);
+        // Submit what was gathered even after an error: earlier spans may
+        // already be accounted for (e.g. allocated clusters for a write).
+        let flushed = self.flush_scatter(&mut batch, write);
+        r.and(flushed)
+    }
+
+    fn file_io_batched(&mut self, ni: usize, mut pos: u64, buf: IoBuf, write: bool, batch: &mut Scatter) -> FsResult<()> {
         let cb = u64::from(self.cluster_bytes);
         let mut done = 0usize;
         while done < buf.len {
@@ -1621,9 +1670,36 @@ impl<D: BlockDevice> Fat32<D> {
                 n.cur_cluster = c;
                 span += cb.min(buf.len as u64 - done as u64 - span);
             }
-            self.data_io(dev_off, buf.sub(done, span as usize), write)?;
+            self.data_io(dev_off, buf.sub(done, span as usize), write, batch)?;
             done += span as usize;
             pos += span;
+        }
+        Ok(())
+    }
+
+    /// Submit the gathered direct spans (one device batch).
+    fn flush_scatter(&mut self, batch: &mut Scatter, write: bool) -> FsResult<()> {
+        let n = core::mem::take(&mut batch.len);
+        let Some(entries) = batch.entries.get(..n) else {
+            return Err(FsError::Io);
+        };
+        if n == 0 {
+            return Ok(());
+        }
+        if write {
+            let mut reqs: [(u64, &[u8]); SCATTER_MAX] = [(0, &[]); SCATTER_MAX];
+            for (r, &(lba, b)) in reqs.iter_mut().zip(entries) {
+                // Write transfers only ever read through the pointer.
+                *r = (lba, unsafe { b.as_slice() });
+            }
+            self.dev.write_scatter(reqs.get(..n).ok_or(FsError::Io)?)?;
+        } else {
+            let mut reqs: [(u64, &mut [u8]); SCATTER_MAX] = core::array::from_fn(|_| (0, &mut [][..]));
+            for (r, &(lba, b)) in reqs.iter_mut().zip(entries) {
+                // Disjoint sub-ranges of the caller's read buffer.
+                *r = (lba, unsafe { b.as_mut_slice() });
+            }
+            self.dev.read_scatter(reqs.get_mut(..n).ok_or(FsError::Io)?)?;
         }
         Ok(())
     }
@@ -1637,7 +1713,11 @@ impl<D: BlockDevice> Fat32<D> {
         Ok(())
     }
 
-    fn data_io(&mut self, off: u64, buf: IoBuf, write: bool) -> FsResult<()> {
+    /// Partial 4 KiB blocks go through the cache now; the aligned middle is
+    /// queued in `batch` (its cached copies written back and dropped first).
+    /// Queued spans never share a 4 KiB block with any cached access, since
+    /// clusters are disjoint and only whole blocks inside a span are queued.
+    fn data_io(&mut self, off: u64, buf: IoBuf, write: bool, batch: &mut Scatter) -> FsResult<()> {
         let blk = CACHE_BLOCK as u64;
         let end = off + buf.len as u64;
         let mid_start = off.next_multiple_of(blk);
@@ -1653,10 +1733,12 @@ impl<D: BlockDevice> Fat32<D> {
         self.cache.invalidate(&mut self.dev, mid_start, mid as u64)?;
         let bs = self.dev.block_size() as u64;
         let m = buf.sub(head, mid);
-        if write {
-            self.dev.write_blocks(mid_start / bs, unsafe { m.as_slice() })?;
-        } else {
-            self.dev.read_blocks(mid_start / bs, unsafe { m.as_mut_slice() })?;
+        let lba = mid_start / bs;
+        if !batch.merge(lba, m, bs) {
+            if batch.len == SCATTER_MAX {
+                self.flush_scatter(batch, write)?;
+            }
+            batch.push(lba, m);
         }
         if head + mid < buf.len {
             self.cached_io(mid_end, buf.sub(head + mid, buf.len - head - mid), write)?;
@@ -2014,5 +2096,122 @@ mod tests {
         let h = file(&mut fs, "again", rw());
         fs.write_at(h, None, &chunk, NOW).unwrap();
         fs.close(h).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod scatter_tests {
+    use super::*;
+    use crate::{IoError, MemDisk};
+    use std::vec::Vec;
+
+    const NOW: u64 = 1_765_400_000 * 1_000_000_000;
+
+    /// Records every device call so tests can count batches.
+    struct Counting {
+        disk: MemDisk,
+        scatter_reads: Vec<usize>,
+        scatter_writes: Vec<usize>,
+        block_reads: usize,
+    }
+
+    impl BlockDevice for Counting {
+        fn block_size(&self) -> usize {
+            self.disk.block_size()
+        }
+        fn num_blocks(&self) -> u64 {
+            self.disk.num_blocks()
+        }
+        fn read_blocks(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), IoError> {
+            self.block_reads += 1;
+            self.disk.read_blocks(lba, buf)
+        }
+        fn write_blocks(&mut self, lba: u64, data: &[u8]) -> Result<(), IoError> {
+            self.disk.write_blocks(lba, data)
+        }
+        fn flush(&mut self) -> Result<(), IoError> {
+            self.disk.flush()
+        }
+        fn read_scatter(&mut self, reqs: &mut [(u64, &mut [u8])]) -> Result<(), IoError> {
+            self.scatter_reads.push(reqs.len());
+            reqs.iter_mut().try_for_each(|(l, b)| self.disk.read_blocks(*l, b))
+        }
+        fn write_scatter(&mut self, reqs: &[(u64, &[u8])]) -> Result<(), IoError> {
+            self.scatter_writes.push(reqs.len());
+            reqs.iter().try_for_each(|(l, d)| self.disk.write_blocks(*l, d))
+        }
+    }
+
+    fn pattern(seed: usize, len: usize) -> Vec<u8> {
+        (0..len).map(|i| ((i * 7 + seed * 13) % 251) as u8).collect()
+    }
+
+    /// Two files written cluster by cluster in turn: each chain alternates,
+    /// so a whole-file read touches 40 separate 4 KiB runs.
+    #[test]
+    fn fragmented_chain_reads_and_writes_in_qd32_batches() {
+        let mut d = MemDisk::new(64 << 20, 4096);
+        format(&mut d, 0, 64 << 20, 7).unwrap();
+        let dev = Counting { disk: d, scatter_reads: Vec::new(), scatter_writes: Vec::new(), block_reads: 0 };
+        let mut fs = Fat32::mount(dev, 0).map_err(|(_, e)| e).unwrap();
+        assert_eq!(fs.cluster_bytes(), 4096);
+        let rw = OpenFlags { read: true, write: true, create: true, ..Default::default() };
+        let Opened::File(a) = fs.open("a.bin", rw, NOW).unwrap() else { panic!() };
+        let Opened::File(b) = fs.open("b.bin", rw, NOW).unwrap() else { panic!() };
+        let (pa, pb) = (pattern(1, 40 * 4096), pattern(2, 40 * 4096));
+        for i in 0..40 {
+            let r = i * 4096..(i + 1) * 4096;
+            fs.write_at(a, None, &pa[r.clone()], NOW).unwrap();
+            fs.write_at(b, None, &pb[r], NOW).unwrap();
+        }
+        fs.writeback().unwrap();
+
+        // Whole-file read of the fragmented chain: 40 runs = 32 + 8.
+        fs.device().scatter_reads.clear();
+        let mut back = vec![0u8; pa.len()];
+        assert_eq!(fs.read_at(a, 0, &mut back).unwrap(), pa.len());
+        assert_eq!(back, pa);
+        assert_eq!(fs.device().scatter_reads, vec![32, 8]);
+        // Unaligned window: cached head/tail, 9 direct runs in one batch.
+        fs.device().scatter_reads.clear();
+        let mut win = vec![0u8; 10 * 4096];
+        assert_eq!(fs.read_at(b, 4096 + 100, &mut win).unwrap(), win.len());
+        assert_eq!(&win[..], &pb[4096 + 100..4096 + 100 + win.len()]);
+        assert_eq!(fs.device().scatter_reads, vec![9]);
+
+        // Overwrite across the fragmented chain: one write batch per 32 runs.
+        fs.device().scatter_writes.clear();
+        let pc = pattern(3, 40 * 4096);
+        fs.write_at(a, Some(0), &pc, NOW).unwrap();
+        assert_eq!(fs.device().scatter_writes, vec![32, 8]);
+        let mut back = vec![0u8; pc.len()];
+        fs.read_at(a, 0, &mut back).unwrap();
+        assert_eq!(back, pc);
+        let mut back_b = vec![0u8; pb.len()];
+        fs.read_at(b, 0, &mut back_b).unwrap();
+        assert_eq!(back_b, pb, "neighbouring chain untouched");
+
+        // A contiguous file is one merged extent.
+        let Opened::File(c) = fs.open("c.bin", rw, NOW).unwrap() else { panic!() };
+        let pd = pattern(4, 64 * 4096);
+        fs.write_at(c, None, &pd, NOW).unwrap();
+        fs.device().scatter_reads.clear();
+        let mut back = vec![0u8; pd.len()];
+        fs.read_at(c, 0, &mut back).unwrap();
+        assert_eq!(back, pd);
+        assert_eq!(fs.device().scatter_reads, vec![1]);
+        for h in [a, b, c] {
+            fs.close(h).unwrap();
+        }
+        // Persisted state survives a remount.
+        let (dev, r) = fs.unmount();
+        r.unwrap();
+        let mut fs = Fat32::mount(dev, 0).map_err(|(_, e)| e).unwrap();
+        let Opened::File(a) = fs.open("a.bin", OpenFlags { read: true, ..Default::default() }, NOW).unwrap() else {
+            panic!()
+        };
+        let mut back = vec![0u8; pc.len()];
+        fs.read_at(a, 0, &mut back).unwrap();
+        assert_eq!(back, pc);
     }
 }
