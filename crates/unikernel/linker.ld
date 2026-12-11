@@ -26,6 +26,12 @@ SECTIONS
 
     .rodata ALIGN(4096) : {
         *(.rodata .rodata.*)
+        /* Static ET_EXEC has 0 runtime relocations: vtables, Location tables,
+           TLS root tables and GOT entries are immutable link-time constants.
+           Keeping them in shared read-only Slot 0 avoids per-VM Slot 3 .data
+           read-fault dirty logging and CoW duplication. */
+        *(.data.rel.ro .data.rel.ro.*)
+        *(.got .got.*)
     } :ro
 
     .note.Xen ALIGN(4) : {
@@ -52,7 +58,6 @@ SECTIONS
            thin LTO the pattern matches nothing and the order is unchanged. */
         *.rcgu.o.*.rcgu.o(.data .data.*)
         *(.data .data.*)
-        *(.got .got.*)
     } :rw
 
     .bss ALIGN(4096) (NOLOAD) : {
