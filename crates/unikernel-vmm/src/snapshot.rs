@@ -1066,6 +1066,128 @@ pub struct RequestReport {
     pub exits: u32,
 }
 
+/// Host handler for guest outbound `fetch()` during a request turn
+/// (`None` = network error).
+pub type FetchHandlerFn<'a> = dyn FnMut(
+        crate::host_capabilities::OutboundFetchRequest,
+    ) -> Option<crate::host_capabilities::FetchResponseSpec>
+    + 'a;
+
+/// One piece of a request turn's response ([`WarmVm::serve_request_streaming`]).
+/// Slices borrow guest memory and are valid only during the callback.
+#[derive(Debug)]
+pub enum HttpStreamEvent<'a> {
+    /// Whole reply from the console: classic `STATUS\nname\tvalue\n\nbody`
+    /// egress (or a raw handler's text), unchanged 1-`VMEXIT` path.
+    Buffered(&'a [u8]),
+    /// Status + `name\tvalue\n` header block, committed before the body.
+    Head { status: u16, headers: &'a [u8] },
+    /// Next body bytes, in order.
+    Body(&'a [u8]),
+    /// End of the body.
+    Eof,
+    /// The body failed after `Head` was committed (truncated response).
+    Error,
+}
+
+/// Telemetry for one [`WarmVm::serve_request_streaming`] turn.
+#[derive(Debug, Default, Clone)]
+pub struct StreamTurnReport {
+    pub kvm_run_micros: u64,
+    pub call_cycles: u64,
+    pub exits: u32,
+    /// The reply came as `Head`/`Body`/`Eof` events (stream or `B` egress).
+    pub streamed: bool,
+    /// `HC_HTTP_STREAM_CHUNK` exits.
+    pub stream_chunks: u32,
+    /// Guest `fetch()` yields served during the turn.
+    pub fetches: u32,
+    pub body_bytes: u64,
+    /// Guest physical-frame high watermark (monotonic over the VM's life).
+    pub guest_heap_hwm_bytes: u64,
+}
+
+/// Folds [`HttpStreamEvent`]s into classic egress text (`serve_request`).
+#[derive(Default)]
+pub struct CollectedResponse {
+    bytes: Vec<u8>,
+    errored: bool,
+}
+
+impl CollectedResponse {
+    pub fn push(&mut self, ev: HttpStreamEvent<'_>) {
+        match ev {
+            HttpStreamEvent::Buffered(b) | HttpStreamEvent::Body(b) => self.bytes.extend_from_slice(b),
+            HttpStreamEvent::Head { status, headers } => {
+                self.bytes.extend_from_slice(status.to_string().as_bytes());
+                self.bytes.push(b'\n');
+                self.bytes.extend_from_slice(headers);
+                self.bytes.push(b'\n');
+            }
+            HttpStreamEvent::Eof => {}
+            HttpStreamEvent::Error => self.errored = true,
+        }
+    }
+
+    /// Whether the guest reported a mid-body failure.
+    pub fn errored(&self) -> bool {
+        self.errored
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+
+    pub fn into_string(self) -> String {
+        match String::from_utf8(self.bytes) {
+            Ok(s) => s,
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        }
+    }
+}
+
+/// Parse `B`-framed binary console egress ([`HTTP_EGRESS_PREFIX_BINARY`]):
+/// `B` + `u32 head_len` + `STATUS\nname\tvalue\n...` + raw body. Strict (3-digit
+/// status line) so a raw handler's text starting with `B` is never misread.
+pub fn split_binary_egress(console: &[u8]) -> Option<(u16, &[u8], &[u8])> {
+    let (&first, rest) = console.split_first()?;
+    if first != HTTP_EGRESS_PREFIX_BINARY || rest.len() < 4 {
+        return None;
+    }
+    let head_len = u32::from_le_bytes(rest[..4].try_into().ok()?) as usize;
+    let rest = &rest[4..];
+    let head = rest.get(..head_len)?;
+    let body = &rest[head_len..];
+    let nl = head.iter().position(|&b| b == b'\n')?;
+    if nl != 3 || !head[..3].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let status = std::str::from_utf8(&head[..3]).ok()?.parse::<u16>().ok()?;
+    Some((status, &head[nl + 1..], body))
+}
+
+fn read_stream_desc(slot3: &[u8], gpa: u32) -> Result<HttpStreamChunkDesc> {
+    let bytes = slot3_range(slot3, u64::from(gpa), std::mem::size_of::<HttpStreamChunkDesc>() as u32)?;
+    // SAFETY: plain-old-data `repr(C)` descriptor, bounds checked above.
+    let desc = unsafe { ptr::read_unaligned(bytes.as_ptr() as *const HttpStreamChunkDesc) };
+    ensure!(desc.magic == HTTP_STREAM_MAGIC, "bad HttpStreamChunkDesc magic {:#x}", desc.magic);
+    Ok(desc)
+}
+
+/// Bounds-checked view of guest Slot 3 memory at `gpa .. gpa + len`.
+fn slot3_range(slot3: &[u8], gpa: u64, len: u32) -> Result<&[u8]> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    let off = gpa
+        .checked_sub(SLOT3_GPA)
+        .context("HTTP stream range below Slot 3")? as usize;
+    slot3
+        .get(off..off.saturating_add(len as usize))
+        .filter(|s| s.len() == len as usize)
+        .context("HTTP stream range outside Slot 3")
+}
+
 pub enum SuspendOutcome {
     Suspended {
         layer: SnapshotLayer,
@@ -2173,9 +2295,44 @@ impl WarmVm {
 
     /// Serve one synchronous request turn over zero-copy Slot 2 `SLOT2_INGRESS_GPA`
     /// -> Slot 3 `OutputPage` in **1 `VMEXIT`** (`HC_HTTP_RESPONSE`).
+    ///
+    /// Streamed (`HC_HTTP_STREAM_CHUNK`) and `B`-framed binary responses are
+    /// folded back into classic `STATUS\nname\tvalue\n\nbody` text; body bytes
+    /// that are not UTF-8 become U+FFFD here; use
+    /// [`Self::serve_request_streaming`] for lossless bytes. Guest `fetch()`
+    /// yields get a network error (no fetch handler).
     pub fn serve_request(&mut self, ingress: &[u8]) -> Result<RequestReport> {
-        let max_ingress = (HUGE_PAGE_SIZE - PAGE_SIZE) as usize;
-        ensure!(ingress.len() <= max_ingress, "ingress payload exceeds Slot 2");
+        let mut collected = CollectedResponse::default();
+        let rep = self.serve_request_streaming(ingress, None, &mut |ev| collected.push(ev))?;
+        Ok(RequestReport {
+            response: collected.into_string(),
+            kvm_run_micros: rep.kvm_run_micros,
+            call_cycles: rep.call_cycles,
+            dirty_slot3_pages: 0,
+            exits: rep.exits,
+        })
+    }
+
+    /// Serve one request turn, delivering the response as [`HttpStreamEvent`]s
+    /// while the guest produces it: `Head` + `Body` chunks arrive over
+    /// `HC_HTTP_STREAM_CHUNK` exits (byte bodies, `ReadableStream`/SSE bodies,
+    /// text over `CONSOLE_BUF_CAP`) before the turn completes. Small text
+    /// replies stay one console `Buffered` event (1 `VMEXIT`).
+    ///
+    /// Guest outbound `fetch()` yields (`HC_YIELD_ASYNC`) call `fetch`
+    /// (`None` reply or handler = network error) and resume the same turn.
+    pub fn serve_request_streaming(
+        &mut self,
+        ingress: &[u8],
+        fetch: Option<&mut FetchHandlerFn<'_>>,
+        on_event: &mut dyn FnMut(HttpStreamEvent<'_>),
+    ) -> Result<StreamTurnReport> {
+        ensure!(
+            ingress.len() <= SLOT2_INGRESS_MAX_LEN as usize,
+            "ingress payload ({} B) exceeds the Slot 2 ingress window ({} B)",
+            ingress.len(),
+            SLOT2_INGRESS_MAX_LEN
+        );
         self.request_seq = self.request_seq.wrapping_add(1);
         {
             let s2 = self.slot2.as_mut_slice();
@@ -2187,13 +2344,36 @@ impl WarmVm {
             ctrl.request_id = self.request_seq;
             ctrl.flags = FLAG_REQUEST_LOOP | if self.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
         }
+        self.run_request_turn(fetch, on_event)
+    }
 
-        let mut response = String::new();
-        let mut exits = 0u32;
+    /// Resume a request turn that the guest handed off from the SPSC ring
+    /// (its `\0H` marker reply; see `docs/unikernel-http-streaming.md`) after
+    /// [`Self::serve_spsc`] detached. Same events as
+    /// [`Self::serve_request_streaming`]; no new ingress is posted.
+    pub fn continue_request_streaming(
+        &mut self,
+        fetch: Option<&mut FetchHandlerFn<'_>>,
+        on_event: &mut dyn FnMut(HttpStreamEvent<'_>),
+    ) -> Result<StreamTurnReport> {
+        {
+            let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
+            ctrl.flags = FLAG_REQUEST_LOOP | if self.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
+        }
+        self.run_request_turn(fetch, on_event)
+    }
+
+    fn run_request_turn(
+        &mut self,
+        mut fetch: Option<&mut FetchHandlerFn<'_>>,
+        on_event: &mut dyn FnMut(HttpStreamEvent<'_>),
+    ) -> Result<StreamTurnReport> {
+        let mut console: Vec<u8> = Vec::new();
+        let mut report = StreamTurnReport::default();
         self.dirty_log_dirty = true;
         let t0 = Instant::now();
         loop {
-            exits += 1;
+            report.exits += 1;
             match self.vcpu.run().context("vcpu.run() in serve_request")? {
                 exit @ (VcpuExit::IoIn(..)
                 | VcpuExit::IoOut(0xcf8..=0xcff, _)
@@ -2208,15 +2388,55 @@ impl WarmVm {
                     let arg = decode_pio_arg(data);
                     let out = unsafe { &mut *(self.slot3.as_mut_ptr() as *mut OutputPage) };
                     let n = (arg as usize).min(CONSOLE_BUF_CAP);
-                    response.push_str(&String::from_utf8_lossy(&out.console[..n]));
+                    console.extend_from_slice(&out.console[..n]);
                     out.console_len = 0;
                     break;
+                }
+                VcpuExit::IoOut(HC_HTTP_STREAM_CHUNK, data) => {
+                    let desc_gpa = decode_pio_arg(data);
+                    report.stream_chunks += 1;
+                    report.streamed = true;
+                    let slot3 = self.slot3.as_slice();
+                    let desc = read_stream_desc(slot3, desc_gpa)?;
+                    if desc.flags & HTTP_STREAM_FLAG_HEAD != 0 {
+                        let headers = slot3_range(slot3, desc.headers_gpa, desc.headers_len)?;
+                        on_event(HttpStreamEvent::Head {
+                            status: u16::try_from(desc.status).unwrap_or(500),
+                            headers,
+                        });
+                    }
+                    if desc.flags & HTTP_STREAM_FLAG_BODY != 0 && desc.body_len > 0 {
+                        let body = slot3_range(slot3, desc.body_gpa, desc.body_len)?;
+                        report.body_bytes += body.len() as u64;
+                        on_event(HttpStreamEvent::Body(body));
+                    }
+                    if desc.flags & HTTP_STREAM_FLAG_ERROR != 0 {
+                        on_event(HttpStreamEvent::Error);
+                    } else if desc.flags & HTTP_STREAM_FLAG_EOF != 0 {
+                        on_event(HttpStreamEvent::Eof);
+                    }
+                }
+                VcpuExit::IoOut(HC_YIELD_ASYNC, data) => {
+                    let arg = decode_pio_arg(data);
+                    if let Some(req) =
+                        crate::host_capabilities::extract_async_fetch_from_slot3(arg, self.slot3.as_slice())?
+                    {
+                        report.fetches += 1;
+                        let id = req.fetch_id;
+                        let reply = fetch.as_deref_mut().and_then(|f| f(req));
+                        if crate::host_capabilities::stage_async_fetch_response(self, id, reply.as_ref())
+                            .is_err()
+                        {
+                            // Oversized for Slot 2: the guest sees a network error.
+                            crate::host_capabilities::stage_async_fetch_response(self, id, None)?;
+                        }
+                    }
                 }
                 VcpuExit::IoOut(HC_CONSOLE_FLUSH, data) => {
                     let arg = decode_pio_arg(data);
                     let out = unsafe { &mut *(self.slot3.as_mut_ptr() as *mut OutputPage) };
                     let n = (arg as usize).min(CONSOLE_BUF_CAP);
-                    response.push_str(&String::from_utf8_lossy(&out.console[..n]));
+                    console.extend_from_slice(&out.console[..n]);
                     out.console_len = 0;
                 }
                 VcpuExit::IoOut(HC_HOST_CALL, data) => {
@@ -2229,26 +2449,38 @@ impl WarmVm {
                 VcpuExit::IoOut(HC_PANIC | HC_DONE, _) => {
                     let out = unsafe { &*(self.slot3.as_ptr() as *const OutputPage) };
                     let n = (out.console_len as usize).min(CONSOLE_BUF_CAP);
-                    response.push_str(&String::from_utf8_lossy(&out.console[..n]));
-                    bail!("guest crashed/exited during serve_request: {response}");
+                    console.extend_from_slice(&out.console[..n]);
+                    bail!(
+                        "guest crashed/exited during serve_request: {}",
+                        String::from_utf8_lossy(&console)
+                    );
                 }
                 other => bail!("unexpected VcpuExit in serve_request: {other:?}"),
             }
         }
-        let kvm_run_micros = t0.elapsed().as_micros() as u64;
+        report.kvm_run_micros = t0.elapsed().as_micros() as u64;
         let out = unsafe { &*(self.slot3.as_ptr() as *const OutputPage) };
+        report.call_cycles = out.call_cycles;
+        report.guest_heap_hwm_bytes = out.heap_hwm_bytes;
         // The Slot 3 dirty log is NOT fetched here: KVM's bitmap keeps
         // accumulating across turns until `reset_to_template` / `hot_swap_*` /
         // `drain_dirty_slot3_pages` reads it. Fetching it per turn costs one
         // `KVM_GET_DIRTY_LOG` and re-write-protects every dirtied page, so the
         // next turn takes a stage-2 write fault on each of them again.
-        Ok(RequestReport {
-            response,
-            kvm_run_micros,
-            call_cycles: out.call_cycles,
-            dirty_slot3_pages: 0,
-            exits,
-        })
+        if !report.streamed {
+            if let Some((status, headers, body)) = split_binary_egress(&console) {
+                on_event(HttpStreamEvent::Head { status, headers });
+                if !body.is_empty() {
+                    report.body_bytes += body.len() as u64;
+                    on_event(HttpStreamEvent::Body(body));
+                }
+                on_event(HttpStreamEvent::Eof);
+                report.streamed = true;
+            } else {
+                on_event(HttpStreamEvent::Buffered(&console));
+            }
+        }
+        Ok(report)
     }
 
     /// [`Self::serve_request`] plus a dirty-log drain, so `dirty_slot3_pages`
