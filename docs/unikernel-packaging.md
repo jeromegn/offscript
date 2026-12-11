@@ -17,6 +17,10 @@ offscript vm inspect vault.offspkg [--json]
 offscript vm deploy --apps-dir ./apps --state-dir /var/lib/offscript \
     --listen 0.0.0.0:8080 [--workers 4] [--default-app notes] [--admin]
 curl -H 'Host: vault.localhost:8080' http://127.0.0.1:8080/config
+
+# Or: no TCP port, one Unix socket per app for a host tailscaled (see `--unix-dir`).
+offscript vm deploy --apps-dir ./apps --unix-dir /run/offscript/apps --admin
+curl --unix-socket /run/offscript/apps/vault.sock http://vault/config
 ```
 
 ## `vm package`
@@ -175,6 +179,106 @@ compatibility with the local cache:
   - A removed file stops its tenant.
   - Two files claiming the same app name are rejected.
 
+### `--unix-dir`: per-app sockets behind one `tailscaled`
+
+```sh
+offscript vm deploy --apps-dir /var/lib/offscript/apps --unix-dir /run/offscript/apps \
+    --allow-login vaultwarden:me@example.com --allow-tag vaultwarden:tag:personal \
+    --trusted-peer-uid 0 --admin --print-tailscale example-tailnet.ts.net
+# as root, once per app:
+tailscale serve --service=svc:vaultwarden --https=443 unix:/run/offscript/apps/vaultwarden.sock
+```
+
+With `--unix-dir DIR`, `deploy` opens **no TCP port**. Each app gets its own
+`DIR/<app>.sock` socket, served by `IsolatedUnixListeners`. The design and the
+threat model are in `docs/unikernel-tailscale-isolation.md`.
+- **The socket decides the app.** `X-Offscript-App`, `Host` and
+  `--default-app` are ignored, so a request on `a.sock` reaches `a` whatever
+  its headers say. `/__offscript/health` on an app socket is an ordinary path
+  of that app.
+- **Files.** Sockets are mode `0600`. `DIR` is created with mode `0750`, and a
+  group- or world-writable `DIR` is refused. Sockets are bound under a
+  temporary name and renamed into place; a stale socket is replaced, but a
+  socket that still accepts connections is never taken over.
+- **Hot reload.** The socket set follows the app table. A package added to
+  `--apps-dir` gets its socket after the reload pass that loads it, and a
+  removed package loses its socket. An app being replaced keeps its socket and
+  answers 503 until the new version is up.
+- **Self-repair.** Every second, even with `--no-watch`, every socket is
+  checked: the path must still name the inode that was bound, and the accept
+  task must still run. A socket that was unlinked (tmp cleaner, recreated
+  `/run`, an operator's `rm`) or whose task ended is rebound. A path now held
+  by another live socket, or by a non-socket file, is left alone; the app is
+  reported unhealthy and the bind is retried every second. The check costs
+  one `lstat` per socket and allocates nothing when all is well.
+
+**Access policy**, checked before a tenant's VM is started or woken:
+
+| Flags | Who is served |
+|---|---|
+| `--unix-dir` only | Any process that can connect (`0600`: this user and root). Client-supplied `Tailscale-*` headers are removed. |
+| An `--allow-login` or `--allow-tag` rule applies to the app | Only callers that `tailscaled` WhoIs identifies (from `X-Forwarded-For`) as an allowed login, or as a node with an allowed tag. If `tailscaled` cannot be reached, the request gets 503 (fail closed). An unknown or missing caller gets 403. |
+| `--tailscaled-socket PATH` given | Every app requires a verified tailnet identity, even with no rules. |
+
+- **Rule syntax.** `--allow-login [APP:]USER@DOMAIN` and
+  `--allow-tag [APP:]tag:NAME`. Without `APP:`, a rule applies to every app.
+  The `tag:` prefix is required: `vault:personal` is an error, not a guess.
+  `APP` must be a valid app name, and a rule naming an app that is not
+  deployed produces a startup warning.
+- **Socket path.** WhoIs uses `/run/tailscale/tailscaled.sock` unless
+  `--tailscaled-socket` is given. Results are cached (256 entries, 60 s, and
+  5 s for unknown addresses). Verified `Tailscale-User-Login` and
+  `Tailscale-User-Name` headers replace any client copies.
+- **Trust in `X-Forwarded-For`.** The WhoIs address comes from
+  `X-Forwarded-For`, so it is only as trustworthy as the set of processes
+  that can connect. `--trusted-peer-uid 0` (repeatable) closes connections
+  from any uid other than a root `tailscaled` before a byte is read.
+- **Rejected combinations.** The rule flags, `--tailscaled-socket`,
+  `--trusted-peer-uid` and `--tailscale-check-ms` are rejected without
+  `--unix-dir`, because the TCP listener would silently ignore them.
+  `--listen` together with `--unix-dir` is also rejected.
+
+**Health and monitoring.** With `--admin`, the health JSON is served only on
+`DIR/_admin.sock` (mode `0600`, `GET /__offscript/health`). It is never
+reachable through an app socket, and its name cannot collide with an app,
+because app names contain no `_`. Use it as a systemd or monitor check:
+
+```sh
+curl -fsS --unix-socket /run/offscript/apps/_admin.sock http://localhost/__offscript/health
+```
+
+It returns 200 when everything is healthy and 503 when anything is degraded.
+- **Per app,** it adds `socket: {path, state, error}`. The state is one of
+  `ok`, `missing`, `replaced`, `inaccessible`, `accept-task-ended` or
+  `unbound`, checked when the report is built.
+- **`tailscale` block.** When a `tailscaled` socket is in use (rules or
+  `--tailscaled-socket`), or with `--tailscale-check-ms MS`, one task polls
+  LocalAPI every 10 s (or every `MS`) with a 2 s timeout. It reads
+  `GET /localapi/v0/status?peers=false` and `GET /localapi/v0/serve-config`
+  and only reports; it never reconfigures Tailscale. The block contains:
+  - `backend_state`;
+  - `published.<app>`: whether some serve or Services handler proxies to
+    `unix:DIR/<app>.sock`, or `null` when the config is unreadable;
+  - `checked_at`, `error` and `problems`;
+  - `last_whois_error`: the time and message of the last failed WhoIs.
+
+  The block is unhealthy when `tailscaled` cannot be reached, the backend is
+  not `Running`, an app is not published, or the serve config cannot be read
+  (unknown never counts as healthy).
+- **Logging.** Transitions are logged once each: a socket fault, a rebind,
+  each new bind error and the recovery, and every change in the `tailscale`
+  summary.
+
+`--print-tailscale TAILNET` prints:
+- the `tailscale serve --service` commands;
+- the single-node fallback commands (one HTTPS port per app, numbered from
+  8443 in app order at startup);
+- a policy fragment;
+- the app URLs.
+
+An app's grant sources are its `--allow-login`/`--allow-tag` rules, or
+`autogroup:member` when it has none.
+
 ### Persistent `/nvme` per tenant
 
 The default backend is `<state-dir>/<app>/nvme.img`:
@@ -299,6 +403,31 @@ Vault sections, stored / raw:
   logged and ignored.
 - After SIGTERM and a restart, the 5,000-byte `/nvme/data.bin` was served back
   byte-identical (cold `$init` start: 32.6 ms).
+
+**`--unix-dir` vs TCP** (measured 2026-12-11). The setup:
+- the `target/test262/offscript` CLI with `--features unikernel-vm,http`;
+- a small JS notes app, `--no-watch`, with the server and `curl` sharing
+  cores 8–9;
+- 2000 sequential keep-alive requests on one connection, after one warm-up
+  pass, repeated 5 times per server start and over 2 starts.
+
+| Server | Time for 2000 requests | Per request |
+|---|---|---|
+| TCP, before this change (HEAD build) | 244–255 ms | about 123 µs |
+| TCP, after | 245–247 ms | about 123 µs |
+| `--unix-dir`, anonymous | 213–224 ms | about 109 µs |
+| `--unix-dir`, WhoIs-verified (real `tailscaled`, cached identity) | 218–221 ms | about 110 µs |
+
+The TCP path is unchanged. The socket path is about 14 µs faster, because
+it skips TCP loopback. Admission and the cached WhoIs cost about 1–2 µs.
+These figures are lower than the 190 µs above because the host load
+differed; compare within this table only. They do not include `tailscaled`'s
+own proxy hop, which needs a live tailnet to measure.
+
+**Background costs of `--unix-dir`** (estimated from the code, not measured):
+- one `lstat` per socket per second;
+- with monitoring on, two LocalAPI requests every 10 s;
+- about one socket path, an `Option<String>` and a `ServeHandle` per app.
 
 ## Remaining costs
 

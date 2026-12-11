@@ -1966,7 +1966,22 @@ Packaging & self-hosted deployment (docs/unikernel-packaging.md):
                       [--listen IP:PORT] [--workers N] [--default-app NAME]
                       [--env [APP:]KEY=VAL]... [--admin] [--no-watch] [--reload-ms MS]
                       [--queue N] [--cache-dir DIR] [--unikernel-elf PATH]
+                      [--unix-dir DIR [--allow-login [APP:]USER@DOMAIN]... [--allow-tag [APP:]tag:NAME]...
+                       [--tailscaled-socket PATH] [--trusted-peer-uid UID]... [--tailscale-check-ms MS]
+                       [--print-tailscale TAILNET [--host-tag tag:NAME]]]
                       (requires --features unikernel-vm,http)
+    --unix-dir DIR  serve each app on DIR/<app>.sock (0600) instead of TCP, for one host
+                    tailscaled (`tailscale serve --service=svc:<app> unix:DIR/<app>.sock`);
+                    sockets follow hot reload and are re-created if unlinked. --admin then
+                    serves the health JSON on DIR/_admin.sock only (503 when degraded).
+    --allow-login / --allow-tag  verify the caller with tailscaled WhoIs before the app's VM
+                    starts (fail closed); without APP: the rule applies to every app.
+    --tailscaled-socket PATH  LocalAPI socket (default /run/tailscale/tailscaled.sock);
+                    given explicitly, every app requires a verified tailnet identity.
+    --trusted-peer-uid UID  accept socket connections only from these uids (0: root tailscaled).
+    --tailscale-check-ms MS  poll tailscaled for the health report (default 10000 when a
+                    tailscaled socket is in use).
+    --print-tailscale TAILNET  print the serve commands and a policy fragment for the apps.
 ";
 
 fn next_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String> {
@@ -2206,7 +2221,7 @@ pub mod deploy {
     use std::sync::{Mutex, RwLock, mpsc};
     use std::time::{Duration, SystemTime};
     use tokio::net::TcpListener;
-    use tokio::sync::{Notify, oneshot};
+    use tokio::sync::oneshot;
     use tokio::task::JoinHandle;
 
     const DEFAULT_QUEUE: usize = 256;
@@ -2242,6 +2257,31 @@ pub mod deploy {
         pub queue_capacity: usize,
         pub cache_dir: Option<PathBuf>,
         pub unikernel_elf: Option<PathBuf>,
+        /// `--unix-dir DIR`: serve every app on its own `DIR/<app>.sock`
+        /// (mode `0600`) instead of the TCP `listen` address, for fronting
+        /// with one host `tailscaled`. The socket set follows hot reload.
+        pub unix_dir: Option<PathBuf>,
+        /// `--tailscaled-socket PATH`: LocalAPI socket for WhoIs. When set,
+        /// every app requires a verified tailnet identity; otherwise only apps
+        /// with an `allow_logins`/`allow_tags` rule do, through
+        /// `/run/tailscale/tailscaled.sock`. Needs `unix_dir`.
+        pub tailscaled_socket: Option<PathBuf>,
+        /// `--allow-login [APP:]LOGIN` (`None` app = every app). Needs `unix_dir`.
+        pub allow_logins: Vec<(Option<String>, String)>,
+        /// `--allow-tag [APP:]tag:NAME` (`None` app = every app). Needs `unix_dir`.
+        pub allow_tags: Vec<(Option<String>, String)>,
+        /// `--trusted-peer-uid UID`: when non-empty, socket connections from
+        /// other uids are closed before a byte is read. Needs `unix_dir`.
+        pub trusted_peer_uids: Vec<u32>,
+        /// How often `--unix-dir` sockets are checked and repaired (also with
+        /// `--no-watch`).
+        pub socket_check_interval: Duration,
+        /// `--tailscale-check-ms`: how often `tailscaled` is polled for the
+        /// health report. Polling runs when a `tailscaled` socket is in use
+        /// (default every 10 s) or when this is set (then through
+        /// `/run/tailscale/tailscaled.sock` unless `tailscaled_socket`).
+        /// Needs `unix_dir`.
+        pub tailscale_check_interval: Option<Duration>,
     }
 
     impl Default for DeployOptions {
@@ -2260,8 +2300,149 @@ pub mod deploy {
                 queue_capacity: DEFAULT_QUEUE,
                 cache_dir: None,
                 unikernel_elf: None,
+                unix_dir: None,
+                tailscaled_socket: None,
+                allow_logins: Vec::new(),
+                allow_tags: Vec::new(),
+                trusted_peer_uids: Vec::new(),
+                socket_check_interval: DEFAULT_SOCKET_CHECK,
+                tailscale_check_interval: None,
             }
         }
+    }
+
+    impl DeployOptions {
+        /// Rejects combinations that would be silently ignored, in
+        /// particular access rules that only the Unix-socket front enforces.
+        fn validate(&self) -> Result<()> {
+            ensure!(self.workers > 0, "--workers must be positive");
+            ensure!(
+                !self.packages.is_empty() || self.apps_dir.is_some(),
+                "nothing to deploy: pass .offspkg files and/or --apps-dir"
+            );
+            if let Some(d) = &self.default_app {
+                validate_app_name(d)?;
+            }
+            if self.unix_dir.is_none() {
+                let unenforced = [
+                    (!self.allow_logins.is_empty(), "--allow-login"),
+                    (!self.allow_tags.is_empty(), "--allow-tag"),
+                    (self.tailscaled_socket.is_some(), "--tailscaled-socket"),
+                    (!self.trusted_peer_uids.is_empty(), "--trusted-peer-uid"),
+                    (self.tailscale_check_interval.is_some(), "--tailscale-check-ms"),
+                ];
+                if let Some((_, flag)) = unenforced.iter().find(|(set, _)| *set) {
+                    bail!("{flag} is enforced only on --unix-dir sockets; the TCP listener would ignore it");
+                }
+            }
+            ensure!(!self.socket_check_interval.is_zero(), "the socket check interval must be positive");
+            ensure!(self.tailscale_check_interval.is_none_or(|d| !d.is_zero()), "--tailscale-check-ms must be positive");
+            for (app, login) in &self.allow_logins {
+                if let Some(app) = app {
+                    validate_app_name(app).context("--allow-login APP")?;
+                }
+                validate_login(login)?;
+            }
+            for (app, tag) in &self.allow_tags {
+                if let Some(app) = app {
+                    validate_app_name(app).context("--allow-tag APP")?;
+                }
+                validate_tag(tag)?;
+            }
+            Ok(())
+        }
+
+        /// `--allow-login` values that apply to `app`.
+        fn logins_for(&self, app: &str) -> Vec<String> {
+            rules_for(&self.allow_logins, app)
+        }
+
+        /// `--allow-tag` values that apply to `app`.
+        fn tags_for(&self, app: &str) -> Vec<String> {
+            rules_for(&self.allow_tags, app)
+        }
+
+        /// The `tailscaled` socket polled for health, and how often.
+        fn tailscale_monitor(&self) -> Option<(PathBuf, Duration)> {
+            self.unix_dir.as_ref()?;
+            let socket = match (self.whois_socket(), self.tailscale_check_interval) {
+                (Some(socket), _) => socket,
+                (None, Some(_)) => PathBuf::from(crate::unikernel_tailscale::DEFAULT_TAILSCALED_SOCKET),
+                (None, None) => return None,
+            };
+            Some((socket, self.tailscale_check_interval.unwrap_or(DEFAULT_TAILSCALE_CHECK)))
+        }
+
+        /// The LocalAPI socket WhoIs goes through, if any app may need it.
+        pub(super) fn whois_socket(&self) -> Option<PathBuf> {
+            self.unix_dir.as_ref()?;
+            match &self.tailscaled_socket {
+                Some(path) => Some(path.clone()),
+                None if !self.allow_logins.is_empty() || !self.allow_tags.is_empty() => {
+                    Some(PathBuf::from(crate::unikernel_tailscale::DEFAULT_TAILSCALED_SOCKET))
+                }
+                None => None,
+            }
+        }
+    }
+
+    fn rules_for(rules: &[(Option<String>, String)], app: &str) -> Vec<String> {
+        rules
+            .iter()
+            .filter(|(a, _)| a.as_deref().is_none_or(|a| a == app))
+            .map(|(_, v)| v.clone())
+            .collect()
+    }
+
+    /// Tailscale login names are `user@domain` (`alice@example.com`,
+    /// `alice@github`).
+    fn validate_login(login: &str) -> Result<()> {
+        ensure!(
+            login.split_once('@').is_some_and(|(user, domain)| !user.is_empty() && !domain.is_empty())
+                && !login.bytes().any(|b| b == b':' || b.is_ascii_whitespace() || b.is_ascii_control()),
+            "invalid login `{login}`: expected [APP:]USER@DOMAIN (use --allow-tag for tag:NAME)"
+        );
+        Ok(())
+    }
+
+    /// Tailscale tags are `tag:` plus letters, digits and `-`, starting with
+    /// a letter.
+    fn validate_tag(tag: &str) -> Result<()> {
+        let name = tag.strip_prefix("tag:").unwrap_or("");
+        ensure!(
+            name.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+            "invalid tag `{tag}`: expected [APP:]tag:NAME"
+        );
+        Ok(())
+    }
+
+    /// `[APP:]USER@DOMAIN`. Neither part may contain `:`, so the split is
+    /// unambiguous.
+    fn parse_login_rule(spec: &str) -> Result<(Option<String>, String)> {
+        let (app, login) = match spec.split_once(':') {
+            Some((app, login)) => (Some(app), login),
+            None => (None, spec),
+        };
+        if let Some(app) = app {
+            validate_app_name(app).with_context(|| format!("--allow-login `{spec}`"))?;
+        }
+        validate_login(login).with_context(|| format!("--allow-login `{spec}`"))?;
+        Ok((app.map(str::to_owned), login.to_owned()))
+    }
+
+    /// `[APP:]tag:NAME`. The `tag:` prefix is required, so `vault:personal`
+    /// is an error rather than a guess.
+    fn parse_tag_rule(spec: &str) -> Result<(Option<String>, String)> {
+        let (app, tag) = match spec.split_once(':') {
+            Some((app, rest)) if rest.starts_with("tag:") => (Some(app), rest),
+            _ => (None, spec),
+        };
+        if let Some(app) = app {
+            validate_app_name(app).with_context(|| format!("--allow-tag `{spec}`"))?;
+        }
+        validate_tag(tag).with_context(|| format!("--allow-tag `{spec}`"))?;
+        Ok((app.map(str::to_owned), tag.to_owned()))
     }
 
     /// What a tenant's `/nvme` disk factory is asked for.
@@ -3230,23 +3411,40 @@ pub mod deploy {
         }
     }
 
+    /// TCP front: admin endpoint, then header/host routing.
     async fn handle(
         ctx: Arc<Ctx>,
         apps: Arc<Apps>,
         req: Request<Incoming>,
     ) -> std::result::Result<Response<HttpBody>, Infallible> {
+        Ok(handle_with_pinned_app(ctx, apps, None, req).await)
+    }
+
+    /// Serves one request. `pinned_app` is the app a `--unix-dir` socket
+    /// belongs to: it replaces routing, so `X-Offscript-App` / `Host` cannot
+    /// reach another tenant, and the admin endpoint does not exist there.
+    async fn handle_with_pinned_app(
+        ctx: Arc<Ctx>,
+        apps: Arc<Apps>,
+        pinned_app: Option<&str>,
+        req: Request<Incoming>,
+    ) -> Response<HttpBody> {
         let (parts, mut incoming) = req.into_parts();
         let path_and_query = parts.uri.path_and_query().map_or("/", |pq| pq.as_str());
-        if ctx.opts.admin && parts.uri.path() == ADMIN_PATH {
-            return Ok(admin_response(&ctx, &apps, parts.uri.query().is_some_and(|q| q.contains("probe=1"))).await);
+        if pinned_app.is_none() && ctx.opts.admin && parts.uri.path() == ADMIN_PATH {
+            return admin_response(&ctx, &apps, None, parts.uri.query().is_some_and(|q| q.contains("probe=1"))).await;
         }
-        let Some((name, tenant)) = route(&apps, ctx.opts.default_app.as_deref(), &parts.headers) else {
-            return Ok(plain_response(StatusCode::NOT_FOUND, "no app matches this request (use X-Offscript-App or <app>.<host>)"));
+        let routed = match pinned_app {
+            Some(app) => Some((std::borrow::Cow::Borrowed(app), apps.get(app))),
+            None => route(&apps, ctx.opts.default_app.as_deref(), &parts.headers),
+        };
+        let Some((name, tenant)) = routed else {
+            return plain_response(StatusCode::NOT_FOUND, "no app matches this request (use X-Offscript-App or <app>.<host>)");
         };
         let tenant = match tenant {
             Some(Ok(t)) => t,
-            Some(Err(())) => return Ok(plain_response(StatusCode::SERVICE_UNAVAILABLE, "app is reloading")),
-            None => return Ok(plain_response(StatusCode::NOT_FOUND, format!("unknown app `{name}`"))),
+            Some(Err(())) => return plain_response(StatusCode::SERVICE_UNAVAILABLE, "app is reloading"),
+            None => return plain_response(StatusCode::NOT_FOUND, format!("unknown app `{name}`")),
         };
 
         let mut body = Vec::new();
@@ -3256,12 +3454,12 @@ pub mod deploy {
                     Ok(frame) => {
                         if let Ok(data) = frame.into_data() {
                             if body.len() + data.len() > MAX_HTTP_BODY_BYTES {
-                                return Ok(plain_response(StatusCode::PAYLOAD_TOO_LARGE, "request body exceeds the microVM ingress window"));
+                                return plain_response(StatusCode::PAYLOAD_TOO_LARGE, "request body exceeds the microVM ingress window");
                             }
                             body.extend_from_slice(&data);
                         }
                     }
-                    Err(e) => return Ok(plain_response(StatusCode::BAD_REQUEST, format!("error reading request body: {e}"))),
+                    Err(e) => return plain_response(StatusCode::BAD_REQUEST, format!("error reading request body: {e}")),
                 }
             }
         }
@@ -3271,9 +3469,9 @@ pub mod deploy {
             _ => encode_http_ingress(parts.method.as_str(), host, path_and_query, &parts.headers, &body),
         };
         if ingress.len() > SLOT2_INGRESS_MAX_LEN as usize {
-            return Ok(plain_response(StatusCode::PAYLOAD_TOO_LARGE, "encoded request exceeds the microVM ingress window"));
+            return plain_response(StatusCode::PAYLOAD_TOO_LARGE, "encoded request exceeds the microVM ingress window");
         }
-        Ok(dispatch(&ctx, &tenant, ingress).await)
+        dispatch(&ctx, &tenant, ingress).await
     }
 
     async fn dispatch(ctx: &Arc<Ctx>, tenant: &Arc<Tenant>, ingress: Vec<u8>) -> Response<HttpBody> {
@@ -3320,11 +3518,21 @@ pub mod deploy {
         }
     }
 
-    async fn admin_response(ctx: &Arc<Ctx>, apps: &Arc<Apps>, probe: bool) -> Response<HttpBody> {
+    /// `GET /__offscript/health`: `200` when every check passes, `503`
+    /// otherwise. With `--unix-dir` (`front`), each app also reports its
+    /// socket, and a `tailscale` block reports the last LocalAPI poll.
+    async fn admin_response(ctx: &Arc<Ctx>, apps: &Arc<Apps>, front: Option<&UnixFront>, probe: bool) -> Response<HttpBody> {
         let mut out = Vec::new();
-        for name in apps.names() {
-            let Some(Ok(t)) = apps.get(&name) else {
-                out.push(serde_json::json!({ "name": name, "state": "reloading" }));
+        let mut sockets_ok = true;
+        let names = apps.names();
+        for name in &names {
+            let socket = front.map(|f| {
+                let (block, ok) = f.socket_health(name);
+                sockets_ok &= ok;
+                block
+            });
+            let Some(Ok(t)) = apps.get(name) else {
+                out.push(serde_json::json!({ "name": name, "state": "reloading", "socket": socket }));
                 continue;
             };
             let m = &t.pkg.manifest;
@@ -3348,10 +3556,16 @@ pub mod deploy {
                 "errors": t.errors.load(Ordering::Relaxed),
                 "healthcheck": probe_status,
                 "nvme_bytes": m.nvme_size_bytes,
+                "socket": socket,
             }));
         }
-        let ok = out.iter().all(|a| a["healthcheck"].as_u64().is_none_or(|s| s < 500));
-        let body = serde_json::to_vec_pretty(&serde_json::json!({ "ok": ok, "apps": out })).unwrap_or_default();
+        let (tailscale, tailscale_ok) = front.map_or((serde_json::Value::Null, true), |f| f.tailscale_health(&names));
+        let ok = sockets_ok && tailscale_ok && out.iter().all(|a| a["healthcheck"].as_u64().is_none_or(|s| s < 500));
+        let mut report = serde_json::json!({ "ok": ok, "apps": out });
+        if front.is_some() {
+            report["tailscale"] = tailscale;
+        }
+        let body = serde_json::to_vec_pretty(&report).unwrap_or_default();
         Response::builder()
             .status(if ok { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE })
             .header("content-type", "application/json")
@@ -3359,27 +3573,405 @@ pub mod deploy {
             .unwrap()
     }
 
+    // -- Per-app Unix sockets (`--unix-dir`) ------------------------------------
+
+    use crate::unikernel_tailscale::{
+        AppListenerConfig, AppRequestContext, IdentitySource, IsolatedUnixListeners, ListenerOptions,
+        LocalApiWhoIsClient, ServeHandle, ServeTargets, SocketMode, TailscaleAclCheck, TailscaleAuthPolicy,
+        TailscaleServiceConfig, TailscaleServiceSpec, TailscaledProbe,
+    };
+
+    /// The `--admin` control socket in `--unix-dir`. App names never contain
+    /// `_`, so it cannot collide with `<app>.sock`.
+    const ADMIN_SOCKET: &str = "_admin.sock";
+    const DEFAULT_SOCKET_CHECK: Duration = Duration::from_secs(1);
+    const DEFAULT_TAILSCALE_CHECK: Duration = Duration::from_secs(10);
+    const TAILSCALE_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+    /// A socket this process should be serving: bound (`handle`), or not,
+    /// with the last bind error.
+    #[derive(Default)]
+    struct BoundSocket {
+        handle: Option<ServeHandle>,
+        error: Option<String>,
+    }
+
+    impl BoundSocket {
+        /// `("ok", None)` or the fault, checked now (one `lstat`).
+        fn state(&self) -> (&'static str, Option<&str>) {
+            match &self.handle {
+                Some(h) => match h.check() {
+                    Ok(()) => ("ok", None),
+                    Err(crate::unikernel_tailscale::SocketFault::Missing) => ("missing", None),
+                    Err(crate::unikernel_tailscale::SocketFault::Replaced) => ("replaced", None),
+                    Err(crate::unikernel_tailscale::SocketFault::Inaccessible) => ("inaccessible", None),
+                    Err(crate::unikernel_tailscale::SocketFault::AcceptTaskEnded) => ("accept-task-ended", None),
+                },
+                None => ("unbound", self.error.as_deref()),
+            }
+        }
+
+        fn healthy(&self) -> bool {
+            self.handle.as_ref().is_some_and(|h| h.check().is_ok())
+        }
+    }
+
+    /// Last LocalAPI poll, and the logged summary for transition logging.
+    #[derive(Default)]
+    struct TailscaleState {
+        checked_at: Option<SystemTime>,
+        probe: Option<std::result::Result<TailscaledProbe, String>>,
+        logged: Option<String>,
+    }
+
+    struct TailscaleMonitor {
+        socket: PathBuf,
+        interval: Duration,
+        state: Mutex<TailscaleState>,
+    }
+
+    /// One `<dir>/<app>.sock` (mode `0600`) per deployed app, kept in step
+    /// with the app table, plus the optional `_admin.sock`.
+    ///
+    /// - `reconcile` (start, and after every hot-reload pass) binds sockets
+    ///   for new apps and removes those of removed apps. An app in
+    ///   [`Slot::Reloading`] keeps its socket (its requests get the `503`).
+    /// - `heal` (every `socket_check_interval`, with or without `--watch`)
+    ///   rebinds a socket whose path was unlinked or replaced or whose accept
+    ///   task ended, and retries failed binds. A path now held by another
+    ///   live socket or a non-socket file is never taken over.
+    /// - the `tailscale` monitor polls LocalAPI; report only.
+    ///
+    /// Cost: one listening fd and one accept task per app. A reload pass with
+    /// no change compares the sorted keys under two locks, and a heal tick
+    /// with everything intact is one `lstat` per socket; neither allocates.
+    /// Nothing here runs per request.
+    struct UnixFront {
+        dir: PathBuf,
+        /// Shared by every app that needs an identity (one WhoIs cache).
+        whois: Option<Arc<LocalApiWhoIsClient>>,
+        options: ListenerOptions,
+        sockets: Mutex<BTreeMap<String, BoundSocket>>,
+        /// `Some` with `--admin`.
+        admin: Option<Mutex<BoundSocket>>,
+        tailscale: Option<TailscaleMonitor>,
+    }
+
+    impl UnixFront {
+        fn new(dir: PathBuf, opts: &DeployOptions) -> Self {
+            let trusted = &opts.trusted_peer_uids;
+            Self {
+                dir,
+                whois: opts.whois_socket().map(|path| Arc::new(LocalApiWhoIsClient::new(path))),
+                options: ListenerOptions { trusted_peer_uids: (!trusted.is_empty()).then(|| trusted.clone()) },
+                sockets: Mutex::new(BTreeMap::new()),
+                admin: opts.admin.then(|| Mutex::new(BoundSocket::default())),
+                tailscale: opts.tailscale_monitor().map(|(socket, interval)| TailscaleMonitor {
+                    socket,
+                    interval,
+                    state: Mutex::new(TailscaleState::default()),
+                }),
+            }
+        }
+
+        /// Binds sockets for new apps and removes those of removed apps.
+        /// With `initial`, the first bind error is returned; later, failures
+        /// are logged once and retried by `heal`.
+        async fn reconcile(&self, ctx: &Arc<Ctx>, apps: &Arc<Apps>, initial: bool) -> Result<()> {
+            let (add, remove) = {
+                let table = apps.by_name.read().unwrap_or_else(|e| e.into_inner());
+                let mut sockets = self.sockets.lock().unwrap_or_else(|e| e.into_inner());
+                if table.keys().eq(sockets.keys()) {
+                    return Ok(());
+                }
+                let gone: Vec<String> = sockets.keys().filter(|n| !table.contains_key(*n)).cloned().collect();
+                let remove: Vec<(String, BoundSocket)> =
+                    gone.into_iter().filter_map(|n| sockets.remove(&n).map(|s| (n, s))).collect();
+                let add: Vec<String> = table.keys().filter(|n| !sockets.contains_key(*n)).cloned().collect();
+                (add, remove)
+            };
+            for (name, socket) in remove {
+                if let Some(handle) = socket.handle {
+                    handle.shutdown().await;
+                }
+                eprintln!("[deploy] {name}: removed {}", self.socket_path(&name).display());
+            }
+            for name in add {
+                let mut socket = BoundSocket::default();
+                match self.bind(ctx, apps, &name) {
+                    Ok(handle) => {
+                        eprintln!("[deploy] {name}: listening on {}", self.socket_path(&name).display());
+                        socket.handle = Some(handle);
+                    }
+                    Err(e) if initial => return Err(e),
+                    Err(e) => {
+                        let msg = format!("{e:#}");
+                        eprintln!("[deploy] {name}: unhealthy, cannot bind its socket (retrying): {msg}");
+                        socket.error = Some(msg);
+                    }
+                }
+                self.sockets.lock().unwrap_or_else(|e| e.into_inner()).insert(name, socket);
+            }
+            Ok(())
+        }
+
+        /// Repairs what this process owns. Logs each fault once when found,
+        /// a failed rebind once per distinct error, and the recovery.
+        async fn heal(self: &Arc<Self>, ctx: &Arc<Ctx>, apps: &Arc<Apps>) {
+            let broken: Vec<String> = {
+                let sockets = self.sockets.lock().unwrap_or_else(|e| e.into_inner());
+                if sockets.values().all(BoundSocket::healthy) {
+                    Vec::new()
+                } else {
+                    sockets.iter().filter(|(_, s)| !s.healthy()).map(|(n, _)| n.clone()).collect()
+                }
+            };
+            for name in broken {
+                let path = self.socket_path(&name);
+                let old = {
+                    let mut sockets = self.sockets.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(socket) = sockets.get_mut(&name) else { continue };
+                    if let Some(Err(fault)) = socket.handle.as_ref().map(ServeHandle::check) {
+                        eprintln!("[deploy] {name}: unhealthy, {fault} ({}); rebinding", path.display());
+                    }
+                    socket.handle.take()
+                };
+                if let Some(handle) = old {
+                    handle.shutdown().await;
+                }
+                let result = self.bind(ctx, apps, &name);
+                let mut sockets = self.sockets.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(socket) = sockets.get_mut(&name) else { continue };
+                Self::settle(&name, &path, socket, result);
+            }
+            if let Some(admin) = &self.admin {
+                let old = {
+                    let mut admin = admin.lock().unwrap_or_else(|e| e.into_inner());
+                    if admin.healthy() {
+                        return;
+                    }
+                    if let Some(Err(fault)) = admin.handle.as_ref().map(ServeHandle::check) {
+                        eprintln!("[deploy] admin: unhealthy, {fault}; rebinding");
+                    }
+                    admin.handle.take()
+                };
+                if let Some(handle) = old {
+                    handle.shutdown().await;
+                }
+                let result = self.bind_admin(ctx, apps);
+                let path = self.dir.join(ADMIN_SOCKET);
+                Self::settle("admin", &path, &mut admin.lock().unwrap_or_else(|e| e.into_inner()), result);
+            }
+        }
+
+        /// Records a (re)bind result, logging transitions only.
+        fn settle(name: &str, path: &Path, socket: &mut BoundSocket, result: Result<ServeHandle>) {
+            match result {
+                Ok(handle) => {
+                    socket.error = None;
+                    socket.handle = Some(handle);
+                    eprintln!("[deploy] {name}: healthy, listening on {}", path.display());
+                }
+                Err(e) => {
+                    let msg = format!("{e:#}");
+                    if socket.error.as_deref() != Some(&msg) {
+                        eprintln!("[deploy] {name}: unhealthy, cannot bind {} (retrying): {msg}", path.display());
+                        socket.error = Some(msg);
+                    }
+                }
+            }
+        }
+
+        fn bind(&self, ctx: &Arc<Ctx>, apps: &Arc<Apps>, app: &str) -> Result<ServeHandle> {
+            let allowed_logins = ctx.opts.logins_for(app);
+            let allowed_tags = ctx.opts.tags_for(app);
+            let require_tailscale_identity =
+                !allowed_logins.is_empty() || !allowed_tags.is_empty() || ctx.opts.tailscaled_socket.is_some();
+            let identity = match &self.whois {
+                Some(client) if require_tailscale_identity => IdentitySource::LocalApiWhoIs(client.clone()),
+                // `bind` refuses an ACL without an identity source.
+                _ => IdentitySource::Anonymous,
+            };
+            let mut config = AppListenerConfig::new(app);
+            config.policy = TailscaleAuthPolicy {
+                identity,
+                acl: TailscaleAclCheck { allowed_logins, allowed_tags, require_tailscale_identity },
+            };
+            let listeners = IsolatedUnixListeners::bind(&self.dir, vec![config], self.options.clone())
+                .with_context(|| format!("binding {}", self.socket_path(app).display()))?;
+            let (ctx, apps) = (ctx.clone(), apps.clone());
+            let handle = listeners.serve(move |app: AppRequestContext, req| {
+                let (ctx, apps) = (ctx.clone(), apps.clone());
+                async move { handle_with_pinned_app(ctx, apps, Some(app.route.app()), req).await }
+            })?;
+            Ok(handle)
+        }
+
+        /// `_admin.sock`: `GET /__offscript/health` only, mode `0600`, no
+        /// peer-uid filter (the monitor need not run as `tailscaled`'s uid).
+        fn bind_admin(self: &Arc<Self>, ctx: &Arc<Ctx>, apps: &Arc<Apps>) -> Result<ServeHandle> {
+            let (ctx, apps, front) = (ctx.clone(), apps.clone(), Arc::downgrade(self));
+            let handle = crate::unikernel_tailscale::serve_control_socket(
+                &self.dir,
+                ADMIN_SOCKET,
+                SocketMode::OwnerOnly,
+                move |req: Request<Incoming>| {
+                    let (ctx, apps, front) = (ctx.clone(), apps.clone(), front.upgrade());
+                    async move {
+                        if req.uri().path() != ADMIN_PATH {
+                            return plain_response(StatusCode::NOT_FOUND, format!("only {ADMIN_PATH} is served here"));
+                        }
+                        let probe = req.uri().query().is_some_and(|q| q.contains("probe=1"));
+                        admin_response(&ctx, &apps, front.as_deref(), probe).await
+                    }
+                },
+            )
+            .with_context(|| format!("binding {}", self.dir.join(ADMIN_SOCKET).display()))?;
+            Ok(handle)
+        }
+
+        /// Polls `tailscaled` until `stop`; logs healthy/degraded transitions.
+        async fn monitor_tailscale(self: Arc<Self>, apps: Arc<Apps>, mut stop: tokio::sync::watch::Receiver<bool>) {
+            let Some(monitor) = &self.tailscale else { return };
+            let mut tick = tokio::time::interval(monitor.interval);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    _ = stopped(&mut stop) => break,
+                    _ = tick.tick() => {}
+                }
+                let probe = crate::unikernel_tailscale::probe_tailscaled(&monitor.socket, TAILSCALE_PROBE_TIMEOUT)
+                    .await
+                    .map_err(|e| e.to_string());
+                let mut state = monitor.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.checked_at = Some(SystemTime::now());
+                state.probe = Some(probe);
+                let problems = self.tailscale_problems(&state, &apps.names());
+                let summary = if problems.is_empty() { String::from("healthy") } else { problems.join("; ") };
+                if state.logged.as_deref() != Some(&summary) {
+                    let prefix = if problems.is_empty() { "" } else { "degraded: " };
+                    eprintln!("[deploy] tailscale ({}): {prefix}{summary}", monitor.socket.display());
+                    state.logged = Some(summary);
+                }
+            }
+        }
+
+        /// Everything wrong with the last poll (empty: healthy).
+        fn tailscale_problems(&self, state: &TailscaleState, apps: &[String]) -> Vec<String> {
+            match &state.probe {
+                None => vec!["not checked yet".to_owned()],
+                Some(Err(e)) => vec![format!("tailscaled unreachable: {e}")],
+                Some(Ok(probe)) => {
+                    let mut problems = Vec::new();
+                    if probe.backend_state != "Running" {
+                        problems.push(format!("backend state {}", probe.backend_state));
+                    }
+                    match &probe.serve {
+                        ServeTargets::Unknown(why) => problems.push(format!("publication unknown: {why}")),
+                        ServeTargets::Known(_) => {
+                            for app in apps {
+                                if probe.serve.publishes(&self.socket_path(app)) == Some(false) {
+                                    problems.push(format!("{app} is not published by tailscale serve"));
+                                }
+                            }
+                        }
+                    }
+                    problems
+                }
+            }
+        }
+
+        /// The `tailscale` block of the health JSON, and whether it is healthy.
+        fn tailscale_health(&self, apps: &[String]) -> (serde_json::Value, bool) {
+            let Some(monitor) = &self.tailscale else { return (serde_json::Value::Null, true) };
+            let unix_secs = |t: SystemTime| t.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let state = monitor.state.lock().unwrap_or_else(|e| e.into_inner());
+            let problems = self.tailscale_problems(&state, apps);
+            let probe = state.probe.as_ref().and_then(|p| p.as_ref().ok());
+            let published: serde_json::Map<String, serde_json::Value> = apps
+                .iter()
+                .map(|app| {
+                    let p = probe.and_then(|p| p.serve.publishes(&self.socket_path(app)));
+                    (app.clone(), p.map_or(serde_json::Value::Null, serde_json::Value::Bool))
+                })
+                .collect();
+            let last_whois_error = self.whois.as_ref().and_then(|w| w.last_error());
+            let ok = problems.is_empty();
+            let block = serde_json::json!({
+                "ok": ok,
+                "socket": monitor.socket.display().to_string(),
+                "checked_at": state.checked_at.map(unix_secs),
+                "backend_state": probe.map(|p| p.backend_state.clone()),
+                "error": state.probe.as_ref().and_then(|p| p.as_ref().err()),
+                "serve_config": match probe.map(|p| &p.serve) {
+                    Some(ServeTargets::Known(_)) => serde_json::json!("ok"),
+                    Some(ServeTargets::Unknown(why)) => serde_json::json!(format!("unknown: {why}")),
+                    None => serde_json::Value::Null,
+                },
+                "published": published,
+                "last_whois_error": last_whois_error.map(|(at, error)| serde_json::json!({ "at": unix_secs(at), "error": error })),
+                "problems": problems,
+            });
+            (block, ok)
+        }
+
+        /// The app's socket status for the health JSON, and whether it is healthy.
+        fn socket_health(&self, app: &str) -> (serde_json::Value, bool) {
+            let sockets = self.sockets.lock().unwrap_or_else(|e| e.into_inner());
+            let (state, error) = sockets.get(app).map_or(("unbound", None), BoundSocket::state);
+            let block = serde_json::json!({
+                "path": self.socket_path(app).display().to_string(),
+                "state": state,
+                "error": error,
+            });
+            (block, state == "ok")
+        }
+
+        fn socket_path(&self, app: &str) -> PathBuf {
+            self.dir.join(format!("{app}.sock"))
+        }
+
+        fn sockets(&self) -> Vec<PathBuf> {
+            let sockets = self.sockets.lock().unwrap_or_else(|e| e.into_inner());
+            sockets.iter().filter(|(_, s)| s.handle.is_some()).map(|(n, _)| self.socket_path(n)).collect()
+        }
+
+        async fn shutdown(&self) {
+            let sockets = std::mem::take(&mut *self.sockets.lock().unwrap_or_else(|e| e.into_inner()));
+            let admin = self.admin.as_ref().and_then(|a| a.lock().unwrap_or_else(|e| e.into_inner()).handle.take());
+            for handle in sockets.into_values().filter_map(|s| s.handle).chain(admin) {
+                handle.shutdown().await;
+            }
+        }
+    }
+
     // -- Server -----------------------------------------------------------------
 
+    /// Resolves once `DeployServer::shutdown` has set the stop flag.
+    async fn stopped(stop: &mut tokio::sync::watch::Receiver<bool>) {
+        let _ = stop.wait_for(|s| *s).await;
+    }
+
     pub struct DeployServer {
-        pub address: SocketAddr,
+        /// The TCP listener's address; `None` with `--unix-dir`, which opens
+        /// no TCP port.
+        pub address: Option<SocketAddr>,
         ctx: Arc<Ctx>,
         apps: Arc<Apps>,
-        stop: Arc<Notify>,
-        accept_task: JoinHandle<()>,
-        reload_task: Option<JoinHandle<()>>,
+        /// Set to `true` once; a level, so a task busy in a reload pass sees
+        /// it on its next `select!`.
+        stop: tokio::sync::watch::Sender<bool>,
+        accept_task: Option<JoinHandle<()>>,
+        unix: Option<Arc<UnixFront>>,
+        /// Hot reload (`--watch`) and `--unix-dir` socket repair.
+        maintenance_task: Option<JoinHandle<()>>,
+        /// `tailscaled` health polling.
+        monitor_task: Option<JoinHandle<()>>,
     }
 
     impl DeployServer {
         async fn start(opts: DeployOptions, factory: NvmeBackendFactory) -> Result<Self> {
-            ensure!(opts.workers > 0, "--workers must be positive");
-            ensure!(
-                !opts.packages.is_empty() || opts.apps_dir.is_some(),
-                "nothing to deploy: pass .offspkg files and/or --apps-dir"
-            );
-            if let Some(d) = &opts.default_app {
-                validate_app_name(d)?;
-            }
+            opts.validate()?;
             let state_dir = match &opts.state_dir {
                 Some(d) => d.clone(),
                 None => default_state_dir()?,
@@ -3414,52 +4006,91 @@ pub mod deploy {
                 })
                 .await??;
             }
-            let listener = TcpListener::bind(ctx.opts.listen)
-                .await
-                .with_context(|| format!("binding {}", ctx.opts.listen))?;
-            let address = listener.local_addr()?;
-            let stop = Arc::new(Notify::new());
+            let (stop, _) = tokio::sync::watch::channel(false);
 
-            let accept_task = {
-                let (ctx, apps, stop) = (ctx.clone(), apps.clone(), stop.clone());
-                tokio::spawn(async move {
-                    loop {
-                        tokio::select! {
-                            _ = stop.notified() => break,
-                            res = listener.accept() => {
-                                let Ok((stream, _)) = res else { continue };
-                                let _ = stream.set_nodelay(true);
-                                let (ctx, apps) = (ctx.clone(), apps.clone());
-                                tokio::spawn(async move {
-                                    let svc = service_fn(move |req| handle(ctx.clone(), apps.clone(), req));
-                                    let _ = hyper::server::conn::http1::Builder::new()
-                                        .keep_alive(true)
-                                        .serve_connection(TokioIo::new(stream), svc)
-                                        .await;
-                                });
-                            }
+            let (address, accept_task, unix) = match &ctx.opts.unix_dir {
+                Some(dir) => {
+                    let front = Arc::new(UnixFront::new(dir.clone(), &ctx.opts));
+                    front.reconcile(&ctx, &apps, true).await?;
+                    if let Some(admin) = &front.admin {
+                        let handle = front.bind_admin(&ctx, &apps)?;
+                        eprintln!("[deploy] admin: listening on {}", dir.join(ADMIN_SOCKET).display());
+                        admin.lock().unwrap_or_else(|e| e.into_inner()).handle = Some(handle);
+                    }
+                    let rules = ctx.opts.allow_logins.iter().chain(&ctx.opts.allow_tags);
+                    for (app, value) in rules {
+                        if let Some(app) = app
+                            && apps.get(app).is_none()
+                        {
+                            eprintln!("[deploy] warning: rule `{app}:{value}` names no deployed app (yet)");
                         }
                     }
-                })
+                    (None, None, Some(front))
+                }
+                None => {
+                    let listener = TcpListener::bind(ctx.opts.listen)
+                        .await
+                        .with_context(|| format!("binding {}", ctx.opts.listen))?;
+                    let address = listener.local_addr()?;
+                    let (ctx, apps, mut stop) = (ctx.clone(), apps.clone(), stop.subscribe());
+                    let accept_task = tokio::spawn(async move {
+                        loop {
+                            tokio::select! {
+                                _ = stopped(&mut stop) => break,
+                                res = listener.accept() => {
+                                    let Ok((stream, _)) = res else { continue };
+                                    let _ = stream.set_nodelay(true);
+                                    let (ctx, apps) = (ctx.clone(), apps.clone());
+                                    tokio::spawn(async move {
+                                        let svc = service_fn(move |req| handle(ctx.clone(), apps.clone(), req));
+                                        let _ = hyper::server::conn::http1::Builder::new()
+                                            .keep_alive(true)
+                                            .serve_connection(TokioIo::new(stream), svc)
+                                            .await;
+                                    });
+                                }
+                            }
+                        }
+                    });
+                    (Some(address), Some(accept_task), None)
+                }
             };
-            let reload_task = ctx.opts.watch.then(|| {
-                let (ctx, apps, stop) = (ctx.clone(), apps.clone(), stop.clone());
+            // Hot reload and socket repair share one task, so a socket is
+            // never reconciled and repaired at the same time.
+            let watch = ctx.opts.watch;
+            let maintenance_task = (watch || unix.is_some()).then(|| {
+                let (ctx, apps, unix, mut stop) = (ctx.clone(), apps.clone(), unix.clone(), stop.subscribe());
                 tokio::spawn(async move {
-                    let mut tick = tokio::time::interval(ctx.opts.reload_interval);
-                    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                    tick.tick().await;
+                    let mut reload = tokio::time::interval(ctx.opts.reload_interval);
+                    reload.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    reload.tick().await;
+                    let mut check = tokio::time::interval(ctx.opts.socket_check_interval);
+                    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    check.tick().await;
                     loop {
                         tokio::select! {
-                            _ = stop.notified() => break,
-                            _ = tick.tick() => {
+                            _ = stopped(&mut stop) => break,
+                            _ = reload.tick(), if watch => {
                                 let (c, a) = (ctx.clone(), apps.clone());
                                 let _ = tokio::task::spawn_blocking(move || sync_apps(&c, &a, false)).await;
+                                if let Some(front) = &unix {
+                                    let _ = front.reconcile(&ctx, &apps, false).await;
+                                }
+                            }
+                            _ = check.tick(), if unix.is_some() => {
+                                if let Some(front) = &unix {
+                                    front.heal(&ctx, &apps).await;
+                                }
                             }
                         }
                     }
                 })
             });
-            Ok(Self { address, ctx, apps, stop, accept_task, reload_task })
+            let monitor_task = unix
+                .as_ref()
+                .filter(|front| front.tailscale.is_some())
+                .map(|front| tokio::spawn(front.clone().monitor_tailscale(apps.clone(), stop.subscribe())));
+            Ok(Self { address, ctx, apps, stop, accept_task, unix, maintenance_task, monitor_task })
         }
 
         pub fn app_names(&self) -> Vec<String> {
@@ -3470,12 +4101,64 @@ pub mod deploy {
             &self.ctx.state_dir
         }
 
+        /// The `--unix-dir` sockets bound right now (sorted by app; empty for
+        /// the TCP listener).
+        pub fn unix_sockets(&self) -> Vec<PathBuf> {
+            self.unix.as_ref().map_or_else(Vec::new, |front| front.sockets())
+        }
+
+        /// The `--admin` control socket with `--unix-dir`.
+        pub fn admin_socket(&self) -> Option<PathBuf> {
+            let front = self.unix.as_ref()?;
+            front.admin.as_ref()?;
+            Some(front.dir.join(ADMIN_SOCKET))
+        }
+
+        /// `tailscale serve` commands and the policy fragment that publish
+        /// the current apps' sockets on `tailnet` (`None` without
+        /// `--unix-dir`). An app's grant sources are its `--allow-login` /
+        /// `--allow-tag` rules, or `autogroup:member` when it has none.
+        pub fn tailscale_service_config(&self, tailnet: &str, host_tag: &str) -> Result<Option<TailscaleServiceConfig>> {
+            let Some(front) = &self.unix else { return Ok(None) };
+            let opts = &self.ctx.opts;
+            let specs: Vec<TailscaleServiceSpec> = self
+                .app_names()
+                .into_iter()
+                .enumerate()
+                .map(|(i, app)| {
+                    let mut allowed_src = opts.logins_for(&app);
+                    allowed_src.extend(opts.tags_for(&app));
+                    if allowed_src.is_empty() {
+                        allowed_src.push("autogroup:member".to_owned());
+                    }
+                    let fallback_https_port = u16::try_from(8443 + i).context("too many apps for the serve fallback")?;
+                    Ok(TailscaleServiceSpec { app, https_port: 443, fallback_https_port, allowed_src })
+                })
+                .collect::<Result<_>>()?;
+            Ok(Some(crate::unikernel_tailscale::generate_tailscale_service_config(&front.dir, tailnet, host_tag, &specs)?))
+        }
+
+        /// Whether `app`'s VM has been started (`None`: no such app).
+        #[cfg(test)]
+        pub(crate) fn tenant_started(&self, app: &str) -> Option<bool> {
+            match self.apps.get(app)? {
+                Ok(t) => Some(t.running.lock().unwrap_or_else(|e| e.into_inner()).is_some()),
+                Err(()) => Some(false),
+            }
+        }
+
         /// Stop accepting, stop every tenant (flushing `/nvme` disks).
         pub async fn shutdown(self) -> Result<()> {
-            self.stop.notify_waiters();
-            let _ = self.accept_task.await;
-            if let Some(t) = self.reload_task {
+            self.stop.send_replace(true);
+            if let Some(t) = self.accept_task {
                 let _ = t.await;
+            }
+            // Before the sockets go, so no reload or repair pass re-binds them.
+            for t in [self.maintenance_task, self.monitor_task].into_iter().flatten() {
+                let _ = t.await;
+            }
+            if let Some(front) = &self.unix {
+                front.shutdown().await;
             }
             let apps = self.apps.clone();
             tokio::task::spawn_blocking(move || {
@@ -3500,8 +4183,20 @@ pub mod deploy {
 
     // -- CLI --------------------------------------------------------------------
 
-    pub(super) fn run_deploy_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
+    /// Parsed `vm deploy` arguments.
+    pub(super) struct DeployCli {
+        pub(super) opts: DeployOptions,
+        /// `--print-tailscale TAILNET`.
+        pub(super) print_tailscale: Option<String>,
+        /// `--host-tag tag:NAME` (default `tag:offscript-host`).
+        pub(super) host_tag: String,
+    }
+
+    pub(super) fn parse_deploy_args(mut args: impl Iterator<Item = String>) -> Result<DeployCli> {
         let mut opts = DeployOptions::default();
+        let mut listen_given = false;
+        let mut print_tailscale = None;
+        let mut host_tag = None;
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--apps-dir" => opts.apps_dir = Some(PathBuf::from(next_value(&mut args, &arg)?)),
@@ -3509,7 +4204,24 @@ pub mod deploy {
                 "--listen" => {
                     let v = next_value(&mut args, &arg)?;
                     opts.listen = v.parse().with_context(|| format!("--listen expects IP:PORT, got `{v}`"))?;
+                    listen_given = true;
                 }
+                "--unix-dir" => opts.unix_dir = Some(PathBuf::from(next_value(&mut args, &arg)?)),
+                "--tailscaled-socket" => opts.tailscaled_socket = Some(PathBuf::from(next_value(&mut args, &arg)?)),
+                "--allow-login" => opts.allow_logins.push(parse_login_rule(&next_value(&mut args, &arg)?)?),
+                "--allow-tag" => opts.allow_tags.push(parse_tag_rule(&next_value(&mut args, &arg)?)?),
+                "--trusted-peer-uid" => {
+                    let v = next_value(&mut args, &arg)?;
+                    opts.trusted_peer_uids
+                        .push(v.parse().with_context(|| format!("--trusted-peer-uid expects a numeric uid, got `{v}`"))?);
+                }
+                "--tailscale-check-ms" => {
+                    let v = next_value(&mut args, &arg)?;
+                    opts.tailscale_check_interval =
+                        Some(Duration::from_millis(v.parse().with_context(|| format!("--tailscale-check-ms expects a number, got `{v}`"))?));
+                }
+                "--print-tailscale" => print_tailscale = Some(next_value(&mut args, &arg)?),
+                "--host-tag" => host_tag = Some(next_value(&mut args, &arg)?),
                 "--workers" => opts.workers = next_value(&mut args, &arg)?.parse().context("--workers expects a number")?,
                 "--queue" => opts.queue_capacity = next_value(&mut args, &arg)?.parse().context("--queue expects a number")?,
                 "--default-app" => opts.default_app = Some(next_value(&mut args, &arg)?),
@@ -3534,6 +4246,22 @@ pub mod deploy {
                 other => bail!("unexpected argument to `vm deploy`: {other}"),
             }
         }
+        if opts.unix_dir.is_some() {
+            ensure!(!listen_given, "--listen and --unix-dir are exclusive: --unix-dir opens no TCP port");
+        } else {
+            ensure!(print_tailscale.is_none(), "--print-tailscale needs --unix-dir");
+        }
+        ensure!(host_tag.is_none() || print_tailscale.is_some(), "--host-tag only applies to --print-tailscale");
+        let host_tag = host_tag.unwrap_or_else(|| "tag:offscript-host".to_owned());
+        if print_tailscale.is_some() {
+            validate_tag(&host_tag).context("--host-tag")?;
+        }
+        opts.validate()?;
+        Ok(DeployCli { opts, print_tailscale, host_tag })
+    }
+
+    pub(super) fn run_deploy_cli(args: impl Iterator<Item = String>) -> Result<()> {
+        let DeployCli { opts, print_tailscale, host_tag } = parse_deploy_args(args)?;
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_stack_size(crate::GUEST_THREAD_STACK_BYTES)
@@ -3541,13 +4269,42 @@ pub mod deploy {
             .build()?
             .block_on(async move {
                 let server = DeployServerBuilder::new(opts).start().await?;
-                eprintln!(
-                    "Deploy listening on http://{} ({} app(s): {}; state {})",
-                    server.address,
-                    server.app_names().len(),
-                    server.app_names().join(", "),
-                    server.state_dir().display()
-                );
+                let names = server.app_names();
+                match server.address {
+                    Some(address) => eprintln!(
+                        "Deploy listening on http://{address} ({} app(s): {}; state {})",
+                        names.len(),
+                        names.join(", "),
+                        server.state_dir().display()
+                    ),
+                    None => eprintln!(
+                        "Deploy serving {} app(s) on Unix sockets in {}, no TCP port ({}; state {})",
+                        names.len(),
+                        server.ctx.opts.unix_dir.as_deref().unwrap_or(Path::new("")).display(),
+                        names.join(", "),
+                        server.state_dir().display()
+                    ),
+                }
+                if let Some(admin) = server.admin_socket() {
+                    eprintln!("Health: curl -fsS --unix-socket {} http://localhost{ADMIN_PATH}", admin.display());
+                }
+                if let Some(tailnet) = &print_tailscale
+                    && let Some(cfg) = server.tailscale_service_config(tailnet, &host_tag)?
+                {
+                    println!("# Tailscale Services, one name and certificate per app (run as root):");
+                    for cmd in &cfg.service_commands {
+                        println!("{cmd}");
+                    }
+                    println!("# Or, without Services, one HTTPS port per app on this node (run as root):");
+                    for cmd in &cfg.serve_fallback_commands {
+                        println!("{cmd}");
+                    }
+                    println!("# Policy-file fragment (merge into the tailnet policy):\n{}", cfg.policy_json);
+                    println!("# App URLs (with Services):");
+                    for host in &cfg.service_urls {
+                        println!("https://{host}");
+                    }
+                }
                 let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
                 tokio::select! {
                     r = tokio::signal::ctrl_c() => { r?; }
@@ -3714,7 +4471,7 @@ serve(async (req) => {
             };
             let server = DeployServerBuilder::new(opts).start().await.expect("starting deploy");
             assert_eq!(server.app_names(), ["notes"]);
-            let addr = server.address;
+            let addr = server.address.expect("TCP listener");
             let c = client(addr, &["notes"]);
             let base = format!("http://notes.localhost:{}", addr.port());
             let r = c
@@ -4063,7 +4820,7 @@ serve(async (req) => {
         let rt = runtime();
         rt.block_on(async {
             let server = DeployServerBuilder::new(deploy_opts(vec![pkg.clone()], &state)).start().await.unwrap();
-            let addr = server.address;
+            let addr = server.address.expect("TCP listener");
             let c = client(addr, &["vault"]);
             let base = format!("http://vault.localhost:{}", addr.port());
             assert_eq!(exercise_vault(&c, &base, None).await, None, "fresh disk has no data.bin");
@@ -4082,7 +4839,7 @@ serve(async (req) => {
         // Restart on the same state dir: `$init` re-runs on the used disk.
         rt.block_on(async {
             let server = DeployServerBuilder::new(deploy_opts(vec![pkg.clone()], &state)).start().await.unwrap();
-            let addr = server.address;
+            let addr = server.address.expect("TCP listener");
             let c = client(addr, &["vault"]);
             let base = format!("http://vault.localhost:{}", addr.port());
             assert_eq!(exercise_vault(&c, &base, None).await.as_deref(), Some(&payload[..]));
@@ -4189,8 +4946,8 @@ serve(async (req) => {
         let rt = runtime();
         rt.block_on(async {
             let server = start(buckets.clone()).start().await.unwrap();
-            let c = client(server.address, &["vault"]);
-            let base = format!("http://vault.localhost:{}", server.address.port());
+            let c = client(server.address.unwrap(), &["vault"]);
+            let base = format!("http://vault.localhost:{}", server.address.unwrap().port());
             let bucket = || buckets.lock().unwrap()["vault"].clone();
             assert_eq!(exercise_vault(&c, &base, Some(&payload)).await.as_deref(), Some(&payload[..]));
             let b = bucket();
@@ -4203,11 +4960,480 @@ serve(async (req) => {
             assert!(!state.join("vault/nvme.img").exists(), "the custom backend replaced the image file");
 
             let server = start(buckets.clone()).start().await.unwrap();
-            let c = client(server.address, &["vault"]);
-            let base = format!("http://vault.localhost:{}", server.address.port());
+            let c = client(server.address.unwrap(), &["vault"]);
+            let base = format!("http://vault.localhost:{}", server.address.unwrap().port());
             assert_eq!(exercise_vault(&c, &base, None).await.as_deref(), Some(&payload[..]));
             server.shutdown().await.unwrap();
         });
+    }
+
+    // -- `--unix-dir` ----------------------------------------------------------
+
+    const ECHO_JS: &str = r#"
+serve((req) => new Response(`__APP__ ${new URL(req.url).pathname} login=${req.headers.get("tailscale-user-login") ?? "-"}`));
+"#;
+
+    /// A JS app answering `<name> <path> login=<Tailscale-User-Login or ->`.
+    fn package_echo(dir: &Path, name: &str) -> PathBuf {
+        let src = dir.join(format!("{name}.js"));
+        fs::write(&src, ECHO_JS.replace("__APP__", name)).unwrap();
+        let out = dir.join(format!("{name}.offspkg"));
+        package(&PackageOptions {
+            input: src,
+            output: out.clone(),
+            name: Some(name.into()),
+            cache_dir: Some(test_cache_dir().to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap_or_else(|e| panic!("packaging {name}: {e:#}"));
+        out
+    }
+
+    /// Short and not yet created: `sun_path` holds 108 bytes.
+    fn unix_test_dir() -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = PathBuf::from(format!("/tmp/otd-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// One `GET` over a Unix socket with `Connection: close`; returns
+    /// (status, body).
+    async fn unix_get(sock: &Path, path: &str, headers: &[(&str, &str)]) -> (u16, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::UnixStream::connect(sock).await.unwrap();
+        let mut text = format!("GET {path} HTTP/1.1\r\nConnection: close\r\n");
+        if !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("host")) {
+            text.push_str("Host: localhost\r\n");
+        }
+        for (name, value) in headers {
+            text.push_str(&format!("{name}: {value}\r\n"));
+        }
+        text.push_str("\r\n");
+        stream.write_all(text.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        let response = String::from_utf8_lossy(&response).into_owned();
+        let status = response.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+        let (head, mut body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+        if !head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+            return (status, body.to_owned());
+        }
+        let mut out = String::new();
+        while let Some((size, rest)) = body.split_once("\r\n") {
+            let n = usize::from_str_radix(size.trim(), 16).unwrap();
+            if n == 0 {
+                break;
+            }
+            out.push_str(&rest[..n]);
+            body = &rest[n + 2..];
+        }
+        (status, out)
+    }
+
+    async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+        let t = std::time::Instant::now();
+        while !done() {
+            assert!(t.elapsed().as_secs() < 30, "timed out waiting for {what}");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    #[test]
+    fn deploy_unix_sockets_pin_apps_and_follow_hot_reload() {
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+        let dir = scratch("unix_front");
+        let alpha = package_echo(&dir, "alpha");
+        let beta = package_echo(&dir, "beta");
+        let apps_dir = dir.join("apps");
+        fs::create_dir_all(&apps_dir).unwrap();
+        fs::copy(&alpha, apps_dir.join("alpha.offspkg")).unwrap();
+        let sockets = unix_test_dir();
+        let (alpha_sock, beta_sock) = (sockets.join("alpha.sock"), sockets.join("beta.sock"));
+        let owner_only = |sock: &Path| {
+            let meta = fs::symlink_metadata(sock).unwrap();
+            meta.file_type().is_socket() && meta.permissions().mode() & 0o777 == 0o600
+        };
+        runtime().block_on(async {
+            let opts = DeployOptions {
+                apps_dir: Some(apps_dir.clone()),
+                unix_dir: Some(sockets.clone()),
+                watch: true,
+                reload_interval: std::time::Duration::from_millis(50),
+                ..deploy_opts(Vec::new(), &dir.join("state"))
+            };
+            let server = DeployServerBuilder::new(opts).start().await.expect("starting deploy");
+            assert_eq!(server.address, None, "no TCP listener with --unix-dir");
+            assert_eq!(server.unix_sockets(), [alpha_sock.clone()]);
+            assert!(owner_only(&alpha_sock));
+
+            assert_eq!(unix_get(&alpha_sock, "/hi", &[]).await, (200, "alpha /hi login=-".into()));
+            // The socket decides the app: routing headers and forged
+            // identity headers are ignored / stripped, and the admin path
+            // is an ordinary tenant path.
+            let spoof = [("X-Offscript-App", "beta"), ("Host", "beta.localhost"), ("Tailscale-User-Login", "mallory@example.com")];
+            assert_eq!(unix_get(&alpha_sock, "/x", &spoof).await, (200, "alpha /x login=-".into()));
+            assert_eq!(
+                unix_get(&alpha_sock, "/__offscript/health", &[]).await,
+                (200, "alpha /__offscript/health login=-".into())
+            );
+
+            // Hot add: a package dropped into --apps-dir gets its socket.
+            fs::copy(&beta, apps_dir.join("beta.offspkg")).unwrap();
+            wait_for("beta.sock", || server.unix_sockets().len() == 2).await;
+            assert_eq!(server.unix_sockets(), [alpha_sock.clone(), beta_sock.clone()]);
+            assert!(owner_only(&beta_sock));
+            assert_eq!(unix_get(&beta_sock, "/y", &[]).await, (200, "beta /y login=-".into()));
+            assert_eq!(unix_get(&alpha_sock, "/x", &spoof).await, (200, "alpha /x login=-".into()));
+            let to_alpha = [("X-Offscript-App", "alpha"), ("Host", "alpha.localhost")];
+            assert_eq!(unix_get(&beta_sock, "/z", &to_alpha).await, (200, "beta /z login=-".into()));
+
+            // Hot remove: the app's socket goes with it.
+            fs::remove_file(apps_dir.join("alpha.offspkg")).unwrap();
+            wait_for("alpha.sock removal", || server.unix_sockets().len() == 1 && !alpha_sock.exists()).await;
+            assert_eq!(server.unix_sockets(), [beta_sock.clone()]);
+            assert!(tokio::net::UnixStream::connect(&alpha_sock).await.is_err());
+            assert_eq!(unix_get(&beta_sock, "/still", &[]).await, (200, "beta /still login=-".into()));
+
+            server.shutdown().await.unwrap();
+            assert!(!beta_sock.exists(), "sockets are removed at shutdown");
+        });
+        let _ = fs::remove_dir_all(&sockets);
+    }
+
+    #[test]
+    fn deploy_unix_socket_acl_checks_tailnet_identity_before_starting_the_vm() {
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = scratch("unix_acl");
+        let vault = package_echo(&dir, "vault");
+        let open = package_echo(&dir, "open");
+        let sockets = unix_test_dir();
+        let ts_dir = unix_test_dir();
+        fs::DirBuilder::new().mode(0o700).create(&ts_dir).unwrap();
+        let ts_sock = ts_dir.join("ts.sock");
+        let (vault_sock, open_sock) = (sockets.join("vault.sock"), sockets.join("open.sock"));
+        let alice = [("X-Forwarded-For", "100.64.0.1"), ("Tailscale-User-Login", "mallory@example.com")];
+        let mallory = [("X-Forwarded-For", "100.64.0.2")];
+        let phone = [("X-Forwarded-For", "100.64.0.3")];
+        let unknown = [("X-Forwarded-For", "100.64.0.9")];
+        runtime().block_on(async {
+            let opts = DeployOptions {
+                unix_dir: Some(sockets.clone()),
+                // Explicit: every app needs a verified identity, `open` too.
+                tailscaled_socket: Some(ts_sock.clone()),
+                allow_logins: vec![(Some("vault".into()), "alice@example.com".into())],
+                allow_tags: vec![(Some("vault".into()), "tag:personal".into())],
+                ..deploy_opts(vec![vault, open], &dir.join("state"))
+            };
+            let server = DeployServerBuilder::new(opts).start().await.expect("starting deploy");
+            assert_eq!(server.unix_sockets(), [open_sock.clone(), vault_sock.clone()]);
+
+            // tailscaled is not running yet: fail closed.
+            assert_eq!(unix_get(&vault_sock, "/", &alice).await.0, 503);
+            assert_eq!(unix_get(&open_sock, "/", &mallory).await.0, 503);
+            // No caller address: nobody to identify.
+            assert_eq!(unix_get(&vault_sock, "/", &[]).await.0, 403);
+            assert_eq!(unix_get(&vault_sock, "/", &[("Tailscale-User-Login", "alice@example.com")]).await.0, 403);
+            assert_eq!(unix_get(&open_sock, "/", &[]).await.0, 403);
+            assert_eq!(server.tenant_started("vault"), Some(false));
+            assert_eq!(server.tenant_started("open"), Some(false));
+
+            let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let mock = crate::unikernel_tailscale::tests::mock_tailscaled(ts_sock.clone(), hits.clone()).await;
+            // Identified but not allowed on vault; unknown to tailscaled.
+            assert_eq!(unix_get(&vault_sock, "/", &mallory).await.0, 403);
+            assert_eq!(unix_get(&open_sock, "/", &unknown).await.0, 403);
+            assert_eq!(server.tenant_started("vault"), Some(false));
+            assert_eq!(server.tenant_started("open"), Some(false));
+            // Allowed: the forged login is replaced with the verified one.
+            assert_eq!(unix_get(&vault_sock, "/a", &alice).await, (200, "vault /a login=alice@example.com".into()));
+            assert_eq!(server.tenant_started("vault"), Some(true));
+            // A tagged device has a tag but no user login.
+            assert_eq!(unix_get(&vault_sock, "/p", &phone).await, (200, "vault /p login=-".into()));
+            // `open` has no rules: any verified tailnet caller.
+            assert_eq!(unix_get(&open_sock, "/m", &mallory).await, (200, "open /m login=mallory@example.com".into()));
+            assert!(hits.load(std::sync::atomic::Ordering::Relaxed) >= 4);
+
+            // Grant sources follow the rules; rule-less apps get autogroup:member.
+            let cfg = server.tailscale_service_config("example.ts.net", "tag:offscript-host").unwrap().unwrap();
+            let policy: serde_json::Value = serde_json::from_str(&cfg.policy_json).unwrap();
+            assert_eq!(policy["grants"][0]["src"], serde_json::json!(["autogroup:member"]));
+            assert_eq!(policy["grants"][0]["dst"], serde_json::json!(["svc:open"]));
+            assert_eq!(policy["grants"][1]["src"], serde_json::json!(["alice@example.com", "tag:personal"]));
+            assert_eq!(policy["grants"][1]["dst"], serde_json::json!(["svc:vault"]));
+            assert_eq!(cfg.serve_fallback_commands.len(), 2);
+            assert!(cfg.service_commands[1].ends_with(&format!("unix:{}", vault_sock.display())), "{:?}", cfg.service_commands);
+
+            server.shutdown().await.unwrap();
+            mock.abort();
+        });
+        let _ = fs::remove_dir_all(&sockets);
+        let _ = fs::remove_dir_all(&ts_dir);
+    }
+
+    /// A stand-in `tailscaled` LocalAPI: `status` reports `state.0` as the
+    /// backend state, `serve-config` returns `state.1`, and WhoIs knows
+    /// `100.64.0.1` (alice).
+    async fn mock_local_api(path: PathBuf, state: Arc<Mutex<(String, String)>>) -> tokio::task::JoinHandle<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let state = state.clone();
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match stream.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => request.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let request = String::from_utf8_lossy(&request).into_owned();
+                    let target = request.split(' ').nth(1).unwrap_or("").to_owned();
+                    let (backend, serve) = state.lock().unwrap().clone();
+                    let (status, body) = if target.starts_with("/localapi/v0/status") {
+                        ("200 OK", format!(r#"{{"Version":"1.104.5","BackendState":"{backend}"}}"#))
+                    } else if target == "/localapi/v0/serve-config" {
+                        ("200 OK", serve)
+                    } else if target == "/localapi/v0/whois?addr=100.64.0.1" {
+                        ("200 OK", r#"{"Node":{"Name":"alice-laptop.t.ts.net.","Tags":null},"UserProfile":{"LoginName":"alice@example.com","DisplayName":"Alice"}}"#.to_owned())
+                    } else {
+                        ("404 Not Found", "not found\n".to_owned())
+                    };
+                    let response = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                    let _ = stream.write_all(response.as_bytes()).await;
+                });
+            }
+        })
+    }
+
+    /// `GET /__offscript/health` on the admin socket: (status, JSON).
+    async fn health(admin: &Path) -> (u16, serde_json::Value) {
+        let (status, body) = unix_get(admin, "/__offscript/health", &[]).await;
+        (status, serde_json::from_str(&body).unwrap_or_else(|e| panic!("{e}: {body}")))
+    }
+
+    /// Polls the health report until `done` holds for it.
+    async fn wait_health(admin: &Path, what: &str, done: impl Fn(u16, &serde_json::Value) -> bool) -> serde_json::Value {
+        let t = std::time::Instant::now();
+        loop {
+            let (status, report) = health(admin).await;
+            if done(status, &report) {
+                return report;
+            }
+            assert!(t.elapsed().as_secs() < 30, "timed out waiting for {what}: {status} {report}");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    #[test]
+    fn deploy_unix_sockets_self_heal_and_report_health() {
+        use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+        let dir = scratch("unix_health");
+        let alpha = package_echo(&dir, "alpha");
+        let sockets = unix_test_dir();
+        let ts_dir = unix_test_dir();
+        fs::DirBuilder::new().mode(0o700).create(&ts_dir).unwrap();
+        let ts_sock = ts_dir.join("ts.sock");
+        let alpha_sock = sockets.join("alpha.sock");
+        let admin_sock = sockets.join("_admin.sock");
+        let alice = [("X-Forwarded-For", "100.64.0.1")];
+        let fast = std::time::Duration::from_millis(50);
+        runtime().block_on(async {
+            let opts = DeployOptions {
+                unix_dir: Some(sockets.clone()),
+                admin: true,
+                tailscaled_socket: Some(ts_sock.clone()),
+                socket_check_interval: fast,
+                tailscale_check_interval: Some(fast),
+                ..deploy_opts(vec![alpha], &dir.join("state"))
+            };
+            assert!(!opts.watch, "socket repair must not depend on --watch");
+            let server = DeployServerBuilder::new(opts).start().await.expect("starting deploy");
+            assert_eq!(server.admin_socket(), Some(admin_sock.clone()));
+            assert_eq!(server.unix_sockets(), [alpha_sock.clone()], "the admin socket is not an app socket");
+            let meta = fs::symlink_metadata(&admin_sock).unwrap();
+            assert!(meta.file_type().is_socket() && meta.permissions().mode() & 0o777 == 0o600);
+            assert_eq!(unix_get(&admin_sock, "/anything", &[]).await.0, 404);
+
+            // (c) tailscaled absent: degraded, and the WhoIs failure is recorded.
+            assert_eq!(unix_get(&alpha_sock, "/", &alice).await.0, 503);
+            let report =
+                wait_health(&admin_sock, "an unreachable tailscaled", |s, r| s == 503 && r["tailscale"]["checked_at"].is_u64()).await;
+            assert_eq!(report["ok"], false);
+            assert_eq!(report["apps"][0]["socket"]["state"], "ok", "{report}");
+            assert!(report["tailscale"]["error"].is_string(), "{report}");
+            assert!(report["tailscale"]["last_whois_error"]["error"].is_string(), "{report}");
+
+            // (c) up but not Running.
+            let state = Arc::new(Mutex::new(("Stopped".to_owned(), "{}".to_owned())));
+            let mock = mock_local_api(ts_sock.clone(), state.clone()).await;
+            let report =
+                wait_health(&admin_sock, "backend Stopped", |s, r| s == 503 && r["tailscale"]["backend_state"] == "Stopped").await;
+            assert_eq!(report["tailscale"]["published"]["alpha"], false, "{report}");
+
+            // (d) Running, but serve maps nothing to alpha.sock.
+            *state.lock().unwrap() = (
+                "Running".to_owned(),
+                r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"host.t.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3773"}}}}}"#.to_owned(),
+            );
+            let report = wait_health(&admin_sock, "Running without the mapping", |s, r| {
+                s == 503 && r["tailscale"]["backend_state"] == "Running"
+            })
+            .await;
+            assert_eq!(report["tailscale"]["published"]["alpha"], false, "{report}");
+            assert_eq!(report["tailscale"]["serve_config"], "ok");
+
+            // Healthy: Running, and a Service maps to alpha.sock.
+            state.lock().unwrap().1 = format!(
+                r#"{{"Services":{{"svc:alpha":{{"TCP":{{"443":{{"HTTPS":true}}}},"Web":{{"alpha.t.ts.net:443":{{"Handlers":{{"/":{{"Proxy":"unix:{}"}}}}}}}}}}}}}}"#,
+                alpha_sock.display()
+            );
+            let report = wait_health(&admin_sock, "healthy", |s, _| s == 200).await;
+            assert_eq!(report["ok"], true, "{report}");
+            assert_eq!(report["tailscale"]["published"]["alpha"], true, "{report}");
+            assert_eq!(report["tailscale"]["problems"], serde_json::json!([]));
+
+            // The health path on an app socket is the tenant's own path.
+            assert_eq!(
+                unix_get(&alpha_sock, "/__offscript/health", &alice).await,
+                (200, "alpha /__offscript/health login=alice@example.com".into())
+            );
+
+            // (a) The socket file is unlinked: rebound within a tick.
+            let before = fs::symlink_metadata(&alpha_sock).unwrap().ino();
+            fs::remove_file(&alpha_sock).unwrap();
+            wait_for("alpha.sock to be recreated", || {
+                fs::symlink_metadata(&alpha_sock).is_ok_and(|m| m.ino() != before)
+            })
+            .await;
+            assert_eq!(unix_get(&alpha_sock, "/back", &alice).await, (200, "alpha /back login=alice@example.com".into()));
+            wait_health(&admin_sock, "healthy after the rebind", |s, _| s == 200).await;
+
+            // (a) The path is taken over by another live socket: left alone,
+            // reported unhealthy.
+            let tmp = sockets.join("foreign.tmp");
+            let foreign = std::os::unix::net::UnixListener::bind(&tmp).unwrap();
+            fs::rename(&tmp, &alpha_sock).unwrap();
+            let foreign_ino = fs::symlink_metadata(&alpha_sock).unwrap().ino();
+            let report = wait_health(&admin_sock, "the foreign socket", |s, r| {
+                s == 503 && r["apps"][0]["socket"]["state"] == "unbound"
+            })
+            .await;
+            assert!(report["apps"][0]["socket"]["error"].as_str().unwrap().contains("live process"), "{report}");
+            assert_eq!(fs::symlink_metadata(&alpha_sock).unwrap().ino(), foreign_ino, "never taken over");
+            assert!(server.unix_sockets().is_empty());
+            drop(foreign);
+            fs::remove_file(&alpha_sock).unwrap();
+            wait_health(&admin_sock, "recovery after the foreign socket left", |s, _| s == 200).await;
+            assert_eq!(unix_get(&alpha_sock, "/again", &alice).await.0, 200);
+
+            // (a) The admin socket heals too.
+            fs::remove_file(&admin_sock).unwrap();
+            wait_for("_admin.sock to be recreated", || admin_sock.exists()).await;
+            assert_eq!(health(&admin_sock).await.0, 200);
+
+            server.shutdown().await.unwrap();
+            assert!(!alpha_sock.exists() && !admin_sock.exists());
+            mock.abort();
+        });
+        let _ = fs::remove_dir_all(&sockets);
+        let _ = fs::remove_dir_all(&ts_dir);
+    }
+
+    #[test]
+    fn deploy_cli_parses_access_rules_and_rejects_unenforceable_flags() {
+        let parse = |args: &[&str]| parse_deploy_args(args.iter().map(|s| s.to_string()));
+        let err = |args: &[&str]| match parse(args) {
+            Ok(_) => panic!("{args:?} was accepted"),
+            Err(e) => format!("{e:#}"),
+        };
+        let cli = parse(&[
+            "a.offspkg",
+            "--unix-dir",
+            "/run/offscript/apps",
+            "--allow-login",
+            "me@example.com",
+            "--allow-login",
+            "vault:me@example.com",
+            "--allow-tag",
+            "tag:personal",
+            "--allow-tag",
+            "vault:tag:personal",
+            "--trusted-peer-uid",
+            "0",
+            "--print-tailscale",
+            "example.ts.net",
+            "--host-tag",
+            "tag:srv",
+        ])
+        .unwrap();
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(
+            cli.opts.allow_logins,
+            [(None, "me@example.com".to_owned()), (some("vault"), "me@example.com".to_owned())]
+        );
+        assert_eq!(cli.opts.allow_tags, [(None, "tag:personal".to_owned()), (some("vault"), "tag:personal".to_owned())]);
+        assert_eq!(cli.opts.trusted_peer_uids, [0]);
+        assert_eq!((cli.print_tailscale.as_deref(), cli.host_tag.as_str()), (Some("example.ts.net"), "tag:srv"));
+        // Rules without --tailscaled-socket use tailscaled's default socket.
+        assert_eq!(
+            cli.opts.whois_socket(),
+            Some(PathBuf::from(crate::unikernel_tailscale::DEFAULT_TAILSCALED_SOCKET))
+        );
+        let plain = parse(&["a.offspkg", "--unix-dir", "/d"]).unwrap();
+        assert_eq!(plain.opts.whois_socket(), None);
+        assert_eq!(plain.host_tag, "tag:offscript-host");
+        let explicit = parse(&["a.offspkg", "--unix-dir", "/d", "--tailscaled-socket", "/ts.sock"]).unwrap();
+        assert_eq!(explicit.opts.whois_socket(), Some(PathBuf::from("/ts.sock")));
+
+        // Malformed rules are errors, not guesses.
+        for bad in ["vault:personal", "personal", "vault:tag:per:sonal", "vault::tag:x", "Vault:tag:x", "tag:", "tag:-x"] {
+            let e = err(&["a.offspkg", "--unix-dir", "/d", "--allow-tag", bad]);
+            assert!(e.contains("--allow-tag"), "{bad}: {e}");
+        }
+        for bad in ["tag:personal", "vault:", ":me@example.com", "vault:me@example.com:443", "vault:a:me@example.com", "me", "@example.com", "bad app:me@example.com"] {
+            let e = err(&["a.offspkg", "--unix-dir", "/d", "--allow-login", bad]);
+            assert!(e.contains("--allow-login"), "{bad}: {e}");
+        }
+
+        // Access rules are only enforced on the sockets.
+        for (flag, value) in [
+            ("--allow-login", "me@example.com"),
+            ("--allow-tag", "tag:personal"),
+            ("--tailscaled-socket", "/ts.sock"),
+            ("--trusted-peer-uid", "0"),
+        ] {
+            let e = err(&["a.offspkg", flag, value]);
+            assert!(e.contains(flag) && e.contains("--unix-dir"), "{e}");
+        }
+        assert!(err(&["a.offspkg", "--unix-dir", "/d", "--listen", "127.0.0.1:9"]).contains("--listen"));
+        // --admin moves to `<unix-dir>/_admin.sock`.
+        assert!(parse(&["a.offspkg", "--unix-dir", "/d", "--admin"]).unwrap().opts.admin);
+        assert!(err(&["a.offspkg", "--tailscale-check-ms", "1000"]).contains("--unix-dir"));
+        assert!(err(&["a.offspkg", "--unix-dir", "/d", "--tailscale-check-ms", "0"]).contains("positive"));
+        let checked = parse(&["a.offspkg", "--unix-dir", "/d", "--tailscale-check-ms", "5000"]).unwrap();
+        assert_eq!(checked.opts.tailscale_check_interval, Some(std::time::Duration::from_secs(5)));
+        assert!(err(&["a.offspkg", "--print-tailscale", "example.ts.net"]).contains("--unix-dir"));
+        assert!(err(&["a.offspkg", "--host-tag", "tag:x"]).contains("--print-tailscale"));
+        assert!(err(&["a.offspkg", "--unix-dir", "/d", "--print-tailscale", "t", "--host-tag", "srv"]).contains("--host-tag"));
+        assert!(err(&["a.offspkg", "--unix-dir", "/d", "--trusted-peer-uid", "root"]).contains("numeric uid"));
+
+        // The library API refuses the same combinations before touching KVM.
+        let e = runtime()
+            .block_on(
+                DeployServerBuilder::new(DeployOptions {
+                    packages: vec!["a.offspkg".into()],
+                    allow_logins: vec![(None, "me@example.com".into())],
+                    ..Default::default()
+                })
+                .start(),
+            )
+            .err()
+            .expect("rules without --unix-dir");
+        assert!(format!("{e:#}").contains("--allow-login"), "{e:#}");
     }
 
     #[test]
