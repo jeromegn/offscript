@@ -27,7 +27,9 @@ pub mod fetch;
 pub mod intl;
 pub mod math;
 mod math_tables;
+pub mod offscript_shims;
 pub mod tz;
+pub mod wasi;
 pub mod weak;
 
 use alloc::string::String;
@@ -81,6 +83,9 @@ pub struct UnikernelHostState {
     pub intl: intl::IntlStore,
     pub fetch: fetch::FetchState,
     pub dynamic: dynamic::DynamicGuestState,
+    pub wasi: wasi::WasiState,
+    pub node: offscript_shims::NodeHostState,
+    pub shared: offscript_shims::SharedMemState,
 }
 
 impl UnikernelHostState {
@@ -134,6 +139,9 @@ impl UnikernelHostState {
             intl,
             fetch: fetch::FetchState::default(),
             dynamic: dynamic::DynamicGuestState::default(),
+            wasi: wasi::WasiState::new(),
+            node: offscript_shims::NodeHostState::default(),
+            shared: offscript_shims::SharedMemState::new(),
         }
     }
 
@@ -145,7 +153,7 @@ impl UnikernelHostState {
     /// Lazily reseed RNG & refresh wall-clock anchor if the host bumped
     /// `ControlPage::resume_generation` across a snapshot restore or clone fork.
     #[inline(always)]
-    fn sync_resume_generation(&mut self) {
+    pub fn sync_resume_generation(&mut self) {
         let ctrl = SLOT2_GPA as *const ControlPage;
         let generation = unsafe { read_volatile(&raw const (*ctrl).resume_generation) };
         if generation != self.seen_resume_gen {
@@ -158,6 +166,7 @@ impl UnikernelHostState {
         let seed = unsafe { read_volatile(&raw const (*ctrl).rng_seed) };
         let wall = unsafe { read_volatile(&raw const (*ctrl).wall_clock_ns) };
         let khz = unsafe { read_volatile(&raw const (*ctrl).tsc_khz) };
+        let caps = unsafe { read_volatile(&raw const (*ctrl).host_cap_flags) };
         if seed != [0; 4] {
             let mix = generation.wrapping_mul(0x9e37_79b9_7f4a_7c15);
             for i in 0..4 {
@@ -174,6 +183,12 @@ impl UnikernelHostState {
         if khz != 0 {
             self.tsc_khz = khz.max(1_000_000);
         }
+        if caps != 0 {
+            self.host_cap_flags = caps;
+        }
+        self.wasi.invalidate_for_resume();
+        self.node.invalidate_for_resume();
+        self.shared.invalidate_for_resume();
         self.seen_resume_gen = generation;
     }
 
@@ -183,11 +198,16 @@ impl UnikernelHostState {
     }
 
     #[inline(always)]
-    pub fn now_ns(&mut self) -> i64 {
+    pub fn monotonic_ns(&mut self) -> u64 {
         self.sync_resume_generation();
         let delta_cycles = (self.callbacks.read_tsc)().saturating_sub(self.boot_tsc);
-        let elapsed_ns = (delta_cycles as u128 * 1_000_000u128) / (self.tsc_khz as u128);
-        self.wall_clock_ns.saturating_add(elapsed_ns as u64) as i64
+        ((delta_cycles as u128 * 1_000_000u128) / (self.tsc_khz as u128)) as u64
+    }
+
+    #[inline(always)]
+    pub fn now_ns(&mut self) -> i64 {
+        let elapsed_ns = self.monotonic_ns();
+        self.wall_clock_ns.saturating_add(elapsed_ns) as i64
     }
 
     #[inline(always)]
@@ -199,7 +219,7 @@ impl UnikernelHostState {
     }
 
     #[inline(always)]
-    pub fn next_random_f64(&mut self) -> f64 {
+    pub fn next_random_u64(&mut self) -> u64 {
         self.sync_resume_generation();
         let s = &mut self.rng;
         let result = (s[1].wrapping_mul(5)).rotate_left(7).wrapping_mul(9);
@@ -210,6 +230,22 @@ impl UnikernelHostState {
         s[0] ^= s[3];
         s[2] ^= t;
         s[3] = s[3].rotate_left(45);
+        result
+    }
+
+    pub fn fill_random_bytes(&mut self, out: &mut [u8]) {
+        let mut i = 0usize;
+        while i < out.len() {
+            let word = self.next_random_u64().to_le_bytes();
+            let take = (out.len() - i).min(8);
+            out[i..i + take].copy_from_slice(&word[..take]);
+            i += take;
+        }
+    }
+
+    #[inline(always)]
+    pub fn next_random_f64(&mut self) -> f64 {
+        let result = self.next_random_u64();
         ((result >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
     }
 
@@ -424,31 +460,7 @@ pub fn link_for_modules(
         modules
             .iter()
             .any(|m| m.imports().any(|imp| imp.module() == module && imp.name() == name))
-    })?;
-    // For shared `--link runtime` images that declare optional `offscript:node`
-    // imports, bind clean trap-on-call stubs so tenants that never invoke Node
-    // builtins instantiate without error.
-    let mut seen_stubs: Vec<(&str, &str)> = Vec::new();
-    for m in modules {
-        for imp in m.imports() {
-            let mod_name = imp.module();
-            if mod_name != "offscript:node" {
-                continue;
-            }
-            let name = imp.name();
-            if seen_stubs.contains(&(mod_name, name)) {
-                continue;
-            }
-            if let wasmtime::ExternType::Func(func_ty) = imp.ty() {
-                seen_stubs.push((mod_name, name));
-                let err_msg = alloc::format!(
-                    "optional host capability `{mod_name}::{name}` is not enabled in this unikernel"
-                );
-                linker.func_new(mod_name, name, func_ty, move |_, _, _| bail!("{err_msg}"))?;
-            }
-        }
-    }
-    Ok(())
+    })
 }
 
 fn link_matching(
@@ -456,51 +468,9 @@ fn link_matching(
     mut wanted: impl FnMut(&str, &str) -> bool,
 ) -> Result<()> {
     // -----------------------------------------------------------------------
-    // WASI minimal I/O & timers
+    // Full WASI Preview 1 & WASI 0.2 Core Shims + Capability VFS
     // -----------------------------------------------------------------------
-    if wanted("wasi_snapshot_preview1", "fd_write") {
-        linker.func_wrap(
-            "wasi_snapshot_preview1",
-            "fd_write",
-            |caller: Caller<'_, UnikernelHostState>,
-             fd: i32,
-             iovs: i32,
-             count: i32,
-             written: i32|
-             -> Result<i32> { write_iovs(caller, fd, iovs, count, written, true) },
-        )?;
-    }
-    if wanted("wasi_snapshot_preview1", "proc_exit") {
-        linker.func_wrap(
-            "wasi_snapshot_preview1",
-            "proc_exit",
-            |code: i32| -> Result<()> {
-                bail!("unexpected proc_exit({code}); the host calls the run export")
-            },
-        )?;
-    }
-    if wanted("wasi:io/poll@0.2.1", "poll") {
-        linker.func_wrap(
-            "wasi:io/poll@0.2.1",
-            "poll",
-            |_ptr: i32, len: i32, _out: i32| -> Result<()> {
-                ensure!(
-                    len == 0,
-                    "asynchronous polling unsupported in sync unikernel host"
-                );
-                Ok(())
-            },
-        )?;
-    }
-    if wanted("wasi:clocks/monotonic-clock@0.2.1", "subscribe-duration") {
-        linker.func_wrap(
-            "wasi:clocks/monotonic-clock@0.2.1",
-            "subscribe-duration",
-            |_duration: i64| -> Result<i32> {
-                bail!("timers unsupported in sync unikernel host")
-            },
-        )?;
-    }
+    wasi::link_wasi(linker, &mut wanted)?;
 
     // -----------------------------------------------------------------------
     // Lightweight console hooks (used by native WAT/Phase 1-2 tests)
@@ -764,45 +734,9 @@ fn link_matching(
         )?;
     }
 
-    // Source text & stack-trace hooks.
-    if wanted("offscript:js", "script_source") {
-        linker.func_wrap(
-            "offscript:js",
-            "script_source",
-            |mut caller: Caller<'_, UnikernelHostState>,
-             low: i32,
-             high: i32,
-             length: i32,
-             start: i32,
-             destination: i32,
-             count: i32|
-             -> Result<i32> {
-                dynamic::fetch_script_source(
-                    &mut caller,
-                    low,
-                    high,
-                    length,
-                    start,
-                    destination,
-                    count,
-                )
-            },
-        )?;
-    }
-    if wanted("offscript:js", "stack_capture") {
-        linker.func_wrap(
-            "offscript:js",
-            "stack_capture",
-            |_: i32, _: i32, _: i32, _: i32| -> i32 { -1 },
-        )?;
-    }
-    if wanted("offscript:js", "stack_format") {
-        linker.func_wrap(
-            "offscript:js",
-            "stack_format",
-            |_: i32, _: i32, _: i32| -> i32 { 0 },
-        )?;
-    }
+    // Source text, stack traces, Tier-0 profiling, and `--node-compat` shims.
+    offscript_shims::link_offscript_js_extras(linker, &mut wanted)?;
+    offscript_shims::link_node_compat(linker, &mut wanted)?;
 
     // -----------------------------------------------------------------------
     // `offscript:engines` lazy `.cwasm` loader (RegExp, Normalizer, Temporal, Intl)

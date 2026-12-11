@@ -10,6 +10,7 @@ pub mod dynamic_host;
 pub mod host_capabilities;
 pub mod pool;
 pub mod snapshot;
+pub mod wasi_host;
 
 use anyhow::{Context, Result, bail, ensure};
 use kvm_bindings::{
@@ -449,6 +450,7 @@ pub struct RunRequest<'a> {
     pub repeat_calls: u32,
     pub gc_heap_initial_bytes: u64,
     pub slot3_size_bytes: usize,
+    pub wasi: Option<&'a wasi_host::WasiConfig>,
 }
 
 impl<'a> Default for RunRequest<'a> {
@@ -460,6 +462,7 @@ impl<'a> Default for RunRequest<'a> {
             repeat_calls: 1,
             gc_heap_initial_bytes: 512 << 10,
             slot3_size_bytes: 16 << 20,
+            wasi: None,
         }
     }
 }
@@ -742,6 +745,9 @@ pub fn run_cwasm_once_with_dynamic(
         ctrl.export_name[..name_bytes.len()].copy_from_slice(name_bytes);
         ctrl.repeat_calls = req.repeat_calls;
         kernel.populate_slot0_control(ctrl);
+        if !req.wasi.is_some_and(wasi_host::WasiConfig::has_host_data) {
+            ctrl.host_cap_flags &= !HOST_CAP_WASI_FS;
+        }
     }
 
     // Register the 4 KVM memory slots (0..2 = KVM_MEM_READONLY; 3 = RW + dirty log).
@@ -787,6 +793,9 @@ pub fn run_cwasm_once_with_dynamic(
     let mut console = String::new();
     let mut host_caps = host_capabilities::HostCapabilityState::new();
     host_caps.set_dynamic_backend(dynamic_backend);
+    if let Some(cfg) = req.wasi {
+        host_caps.wasi.set_config(cfg.clone());
+    }
     let mut exits = 0u32;
     let t_run = Instant::now();
     loop {

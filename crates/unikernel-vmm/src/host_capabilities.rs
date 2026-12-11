@@ -1110,6 +1110,7 @@ pub struct HostCapabilityState {
     dynamic_backend: Option<Box<dyn crate::dynamic_host::DynamicCompilerBackend>>,
     pending_dynamic_transfer: Option<(u64, Vec<u8>)>,
     next_dynamic_transfer_id: u64,
+    pub wasi: crate::wasi_host::WasiHostState,
 }
 
 impl HostCapabilityState {
@@ -1155,6 +1156,7 @@ impl HostCapabilityState {
         }
         self.last_host_resp_len = 0;
         self.host_call_count = 0;
+        self.wasi.clear_state_only();
     }
 
     /// Zero any touched bytes in `SLOT2_HOST_RESP_GPA` and release per-tenant
@@ -1546,6 +1548,7 @@ impl HostCapabilityState {
                 }
             }
             0x0500..=0x05ff => self.dispatch_dynamic(req, req_bytes),
+            0x0600..=0x06ff => self.wasi.dispatch(req, req_bytes),
             _ => (HostCallResponse { status: -28, ..Default::default() }, Vec::new()),
         }
     }

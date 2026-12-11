@@ -91,13 +91,17 @@ pub const HOST_CAP_FETCH: u32 = 1 << 3;
 pub const HOST_CAP_INTL: u32 = 1 << 4;
 pub const HOST_CAP_TZ: u32 = 1 << 5;
 pub const HOST_CAP_DYNAMIC: u32 = 1 << 6;
+pub const HOST_CAP_WASI_FS: u32 = 1 << 7;
+pub const HOST_CAP_NODE: u32 = 1 << 8;
 pub const HOST_CAP_ALL: u32 = HOST_CAP_SYNC_CALL
     | HOST_CAP_CRYPTO
     | HOST_CAP_COMPRESSION
     | HOST_CAP_FETCH
     | HOST_CAP_INTL
     | HOST_CAP_TZ
-    | HOST_CAP_DYNAMIC;
+    | HOST_CAP_DYNAMIC
+    | HOST_CAP_WASI_FS
+    | HOST_CAP_NODE;
 
 pub const HOST_OP_INTL_DATA_LEN: u32 = 0x0100;
 pub const HOST_OP_INTL_LOCALE_OP: u32 = 0x0101;
@@ -129,6 +133,49 @@ pub const HOST_OP_DYNAMIC_RELEASE: u32 = 0x0502;
 /// Fetch UTF-16 script source slice for `Function.prototype.toString`.
 /// `arg0 = identity_hash`, `arg1 = identity_len | (start << 32)`, `arg2 = count`.
 pub const HOST_OP_DYNAMIC_SCRIPT_SOURCE: u32 = 0x0503;
+
+// Track E opcode range: `0x0600..=0x06ff` (WASI, capability VFS, script_source, `--node-compat`).
+pub const HOST_OP_WASI_GET_ARGS: u32 = 0x0600;
+pub const HOST_OP_WASI_GET_ENVIRON: u32 = 0x0601;
+pub const HOST_OP_WASI_STDIN_READ: u32 = 0x0602;
+pub const HOST_OP_WASI_GET_PREOPENS: u32 = 0x0603;
+
+pub const HOST_OP_WASI_OPEN: u32 = 0x0610;
+pub const HOST_OP_WASI_CLOSE: u32 = 0x0611;
+pub const HOST_OP_WASI_READ: u32 = 0x0612;
+pub const HOST_OP_WASI_PREAD: u32 = 0x0613;
+pub const HOST_OP_WASI_WRITE: u32 = 0x0614;
+pub const HOST_OP_WASI_PWRITE: u32 = 0x0615;
+pub const HOST_OP_WASI_SEEK: u32 = 0x0616;
+pub const HOST_OP_WASI_TELL: u32 = 0x0617;
+pub const HOST_OP_WASI_FD_FILESTAT_GET: u32 = 0x0618;
+pub const HOST_OP_WASI_FD_FILESTAT_SET_SIZE: u32 = 0x0619;
+pub const HOST_OP_WASI_FD_FILESTAT_SET_TIMES: u32 = 0x061a;
+pub const HOST_OP_WASI_PATH_FILESTAT_GET: u32 = 0x061b;
+pub const HOST_OP_WASI_PATH_FILESTAT_SET_TIMES: u32 = 0x061c;
+pub const HOST_OP_WASI_PATH_CREATE_DIR: u32 = 0x061d;
+pub const HOST_OP_WASI_PATH_REMOVE_DIR: u32 = 0x061e;
+pub const HOST_OP_WASI_PATH_UNLINK: u32 = 0x061f;
+pub const HOST_OP_WASI_PATH_RENAME: u32 = 0x0620;
+pub const HOST_OP_WASI_PATH_READLINK: u32 = 0x0621;
+pub const HOST_OP_WASI_PATH_SYMLINK: u32 = 0x0622;
+pub const HOST_OP_WASI_FD_READDIR: u32 = 0x0623;
+pub const HOST_OP_WASI_FD_SYNC: u32 = 0x0624;
+pub const HOST_OP_WASI_FD_ALLOCATE: u32 = 0x0625;
+pub const HOST_OP_WASI_FD_FDSTAT_SET_FLAGS: u32 = 0x0626;
+
+pub const HOST_OP_SCRIPT_SOURCE: u32 = 0x0630;
+
+pub const HOST_OP_NODE_GET_CWD: u32 = 0x0640;
+pub const HOST_OP_NODE_ZLIB_ONESHOT: u32 = 0x0641;
+pub const HOST_OP_NODE_ZLIB_CREATE: u32 = 0x0642;
+pub const HOST_OP_NODE_ZLIB_PUSH: u32 = 0x0643;
+pub const HOST_OP_NODE_ZLIB_CLOSE: u32 = 0x0644;
+
+pub const HOST_OP_NODE_CRYPTO_CALL: u32 = 0x0650;
+pub const HOST_OP_NODE_CRYPTO_DROP: u32 = 0x0651;
+
+pub const HOST_OP_NODE_FS_CALL: u32 = 0x0660;
 
 /// Magic for Slot 0 indexed IANA `TZif` pack (`"FSTZ"`, version 1).
 pub const TZ_PACK_MAGIC: [u8; 4] = *b"FSTZ";

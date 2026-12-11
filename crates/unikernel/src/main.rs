@@ -650,6 +650,7 @@ fn serve_request_loop(
         if (flags & FLAG_SHUTDOWN) != 0 {
             break;
         }
+        store.data_mut().sync_resume_generation();
 
         let t0 = rdtsc();
         output_page_mut().console_len = 0;
@@ -723,9 +724,10 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
         let mut linker = Linker::new(&engine);
         link_host(&mut linker, &[&rt_mod])?;
         let rt_inst = linker.instantiate(&mut store, &rt_mod)?;
-        // Install Web Crypto & Dynamic Compiler callbacks before `fs_runtime_start`
-        // so `crypto`, `eval`, `Function`, `import()`, and tier-up JIT are active in L0.
+        // Install Web Crypto, SharedArrayBuffer, & Dynamic Compiler callbacks before `fs_runtime_start`
+        // so `crypto`, `SharedArrayBuffer`, `eval`, `Function`, `import()`, and tier-up JIT are active in L0.
         offscript_unikernel_host::crypto_compression::enable_web_crypto(&mut store, &rt_inst)?;
+        offscript_unikernel_host::offscript_shims::enable_shared_memory(&mut store, &rt_inst)?;
         offscript_unikernel_host::dynamic::enable_dynamic(&mut store, &rt_inst)?;
         // Run `$install_globals` + runtime JS preludes + `$fs_register_js_intrinsics`
         // ONCE inside L0 so every tenant waking from L0 skips realm bootstrap completely!
@@ -748,6 +750,7 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
         if (wake_flags & FLAG_SHUTDOWN) != 0 {
             return Ok(());
         }
+        store.data_mut().sync_resume_generation();
         // Immediately latch execution target onto the Slot 3 guest stack on the very
         // first instructions after `HC_SNAPSHOT_L0_READY` so preemptive `L2` suspend
         // during `deserialize_raw` or `Instance::new` preserves `call_kind` & `export_name`!
@@ -810,6 +813,7 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
         let pair = if let Some(rt_mod) = &runtime_module {
             let rt_inst = linker.instantiate(&mut store, rt_mod)?;
             offscript_unikernel_host::crypto_compression::enable_web_crypto(&mut store, &rt_inst)?;
+            offscript_unikernel_host::offscript_shims::enable_shared_memory(&mut store, &rt_inst)?;
             offscript_unikernel_host::dynamic::enable_dynamic(&mut store, &rt_inst)?;
             let mut imports = Vec::new();
             for import in module.imports() {
@@ -823,6 +827,7 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
         } else {
             let inst = linker.instantiate(&mut store, &module)?;
             offscript_unikernel_host::crypto_compression::enable_web_crypto(&mut store, &inst)?;
+            offscript_unikernel_host::offscript_shims::enable_shared_memory(&mut store, &inst)?;
             offscript_unikernel_host::dynamic::enable_dynamic(&mut store, &inst)?;
             (None, inst)
         };
@@ -858,89 +863,110 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
     }
 
     let t3 = rdtsc();
-    match call_kind {
-        CALL_UNIT_TO_UNIT => {
-            let func = instance.get_typed_func::<(), ()>(&mut store, export_name)?;
-            for _ in 0..repeats {
-                func.call(&mut store, ())?;
-            }
-        }
-        CALL_UNIT_TO_F64 => {
-            let func = instance.get_typed_func::<(), f64>(&mut store, export_name)?;
-            let mut last = 0.0f64;
-            for _ in 0..repeats {
-                last = func.call(&mut store, ())?;
-            }
-            output_page_mut().result_bits = last.to_bits();
-        }
-        CALL_F64_PAIR_TO_F64 => {
-            let func = instance.get_typed_func::<(f64, f64), f64>(&mut store, export_name)?;
-            let a = latched_args_f64[0];
-            let b = latched_args_f64[1];
-            let mut last = 0.0f64;
-            for _ in 0..repeats {
-                last = func.call(&mut store, (a, b))?;
-            }
-            output_page_mut().result_bits = last.to_bits();
-        }
-        CALL_UNIT_TO_I32 => {
-            let func = instance.get_typed_func::<(), i32>(&mut store, export_name)?;
-            let mut last = 0i32;
-            for _ in 0..repeats {
-                last = func.call(&mut store, ())?;
-            }
-            output_page_mut().result_bits = last as i64 as u64;
-        }
-        CALL_OFFSCRIPT_RUN => {
-            let run = instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")?;
-            let code = run.call(&mut store, ())?;
-            ensure!(code == 0, "guest returned exit code {code}");
-            // Pump any pending outbound `fetch()` calls started during top-level execution.
-            offscript_unikernel_host::fetch::pump_pending_fetches(
-                &mut store,
-                rt_inst.as_ref().unwrap_or(&instance),
-            )?;
-            if let Some(setup) = instance.get_func(&mut store, "offscript.setup") {
-                let setup = setup.typed::<(), ()>(&store)?;
-                setup.call(&mut store, ())?;
-            }
-            let t_init_done = rdtsc();
-            output_page_mut().call_cycles = t_init_done.saturating_sub(t3);
-
-            // Multi-turn request serving loop (also acts as the Post-$init L1 checkpoint!).
-            if (read_ctrl(&raw const ctrl.flags) & FLAG_REQUEST_LOOP) != 0 {
-                return serve_request_loop(
-                    &mut store,
-                    ctrl,
-                    &instance,
-                    rt_inst.as_ref(),
-                    export_name,
-                );
-            }
-            if (read_ctrl(&raw const ctrl.flags) & FLAG_CHECKPOINT_L1) != 0 {
-                hypercall(HC_READY_FOR_REQUEST, 0);
-            }
-            if !export_name.is_empty() && export_name != "wasi:cli/run@0.2.1#run" {
-                let func = instance.get_typed_func::<f64, f64>(&mut store, export_name)?;
-                let mut last = 0.0f64;
-                let arg = read_ctrl(&raw const ctrl.args_f64[0]);
+    let call_res: Result<()> = (|| -> Result<()> {
+        match call_kind {
+            CALL_UNIT_TO_UNIT => {
+                let func = instance.get_typed_func::<(), ()>(&mut store, export_name)?;
                 for _ in 0..repeats {
-                    last = func.call(&mut store, arg)?;
+                    func.call(&mut store, ())?;
+                }
+            }
+            CALL_UNIT_TO_F64 => {
+                let func = instance.get_typed_func::<(), f64>(&mut store, export_name)?;
+                let mut last = 0.0f64;
+                for _ in 0..repeats {
+                    last = func.call(&mut store, ())?;
                 }
                 output_page_mut().result_bits = last.to_bits();
-            } else {
-                output_page_mut().result_bits = code as i64 as u64;
             }
+            CALL_F64_PAIR_TO_F64 => {
+                let func = instance.get_typed_func::<(f64, f64), f64>(&mut store, export_name)?;
+                let a = latched_args_f64[0];
+                let b = latched_args_f64[1];
+                let mut last = 0.0f64;
+                for _ in 0..repeats {
+                    last = func.call(&mut store, (a, b))?;
+                }
+                output_page_mut().result_bits = last.to_bits();
+            }
+            CALL_UNIT_TO_I32 => {
+                let func = instance.get_typed_func::<(), i32>(&mut store, export_name)?;
+                let mut last = 0i32;
+                for _ in 0..repeats {
+                    last = func.call(&mut store, ())?;
+                }
+                output_page_mut().result_bits = last as i64 as u64;
+            }
+            CALL_OFFSCRIPT_RUN => {
+                if let Some(run_fn) = instance.get_func(&mut store, "wasi:cli/run@0.2.1#run") {
+                    let run = run_fn.typed::<(), i32>(&store)?;
+                    let code = run.call(&mut store, ())?;
+                    ensure!(code == 0, "guest returned exit code {code}");
+                    // Pump any pending outbound `fetch()` calls started during top-level execution.
+                    offscript_unikernel_host::fetch::pump_pending_fetches(
+                        &mut store,
+                        rt_inst.as_ref().unwrap_or(&instance),
+                    )?;
+                    if let Some(setup) = instance.get_func(&mut store, "offscript.setup") {
+                        let setup = setup.typed::<(), ()>(&store)?;
+                        setup.call(&mut store, ())?;
+                    }
+                    let t_init_done = rdtsc();
+                    output_page_mut().call_cycles = t_init_done.saturating_sub(t3);
+
+                    // Multi-turn request serving loop (also acts as the Post-$init L1 checkpoint!).
+                    if (read_ctrl(&raw const ctrl.flags) & FLAG_REQUEST_LOOP) != 0 {
+                        return serve_request_loop(
+                            &mut store,
+                            ctrl,
+                            &instance,
+                            rt_inst.as_ref(),
+                            export_name,
+                        );
+                    }
+                    if (read_ctrl(&raw const ctrl.flags) & FLAG_CHECKPOINT_L1) != 0 {
+                        hypercall(HC_READY_FOR_REQUEST, 0);
+                    }
+                    if !export_name.is_empty() && export_name != "wasi:cli/run@0.2.1#run" {
+                        let func = instance.get_typed_func::<f64, f64>(&mut store, export_name)?;
+                        let mut last = 0.0f64;
+                        let arg = read_ctrl(&raw const ctrl.args_f64[0]);
+                        for _ in 0..repeats {
+                            last = func.call(&mut store, arg)?;
+                        }
+                        output_page_mut().result_bits = last.to_bits();
+                    } else {
+                        output_page_mut().result_bits = code as i64 as u64;
+                    }
+                } else if let Some(start_fn) = instance.get_func(&mut store, "_start") {
+                    let start = start_fn.typed::<(), ()>(&store)?;
+                    start.call(&mut store, ())?;
+                    output_page_mut().result_bits = 0;
+                } else if let Some(main_fn) = instance.get_func(&mut store, "main") {
+                    if let Ok(main_i32) = main_fn.typed::<(), i32>(&store) {
+                        let code = main_i32.call(&mut store, ())?;
+                        output_page_mut().result_bits = code as i64 as u64;
+                        ensure!(code == 0, "guest main returned exit code {code}");
+                    } else {
+                        let main_unit = main_fn.typed::<(), ()>(&store)?;
+                        main_unit.call(&mut store, ())?;
+                        output_page_mut().result_bits = 0;
+                    }
+                } else {
+                    bail!("guest module exports neither wasi:cli/run@0.2.1#run, _start, nor main");
+                }
+            }
+            other => bail!("unsupported call_kind {other}"),
         }
-        other => bail!("unsupported call_kind {other}"),
-    }
+        Ok(())
+    })();
     let t4 = rdtsc();
     output_page_mut().call_cycles = t4.saturating_sub(t3);
     // The host VMM unmaps Slot 3 immediately on `HC_DONE`; skipping Drop of
     // `Store`/`Engine` avoids CoW-dirtying hundreds of shared `L0` heap/GC
     // pages via `dlmalloc::free` and intrusive `free_frame` writes at exit.
     core::mem::forget((instance, rt_inst, store, engine));
-    Ok(())
+    call_res
 }
 
 unsafe extern "C" {
@@ -982,9 +1008,20 @@ extern "C" fn unikernel_entry() -> ! {
         Err(err) => {
             out.trap_count = idt::wasm_trap_count() as u32;
             out.demand_commits = vm_traps::demand_commit_count() as u32;
-            let _ = writeln!(ConsoleWriter, "guest error: {err:?}");
-            out.status = STATUS_ERR;
-            hypercall(HC_DONE, 1);
+            if let Some(exit) = err.downcast_ref::<offscript_unikernel_host::wasi::WasiProcExit>() {
+                out.result_bits = exit.0 as i64 as u64;
+                if exit.0 == 0 {
+                    out.status = STATUS_OK;
+                    hypercall(HC_DONE, 0);
+                } else {
+                    out.status = STATUS_ERR;
+                    hypercall(HC_DONE, exit.0 as u32);
+                }
+            } else {
+                let _ = writeln!(ConsoleWriter, "guest error: {err:?}");
+                out.status = STATUS_ERR;
+                hypercall(HC_DONE, 1);
+            }
         }
     }
 

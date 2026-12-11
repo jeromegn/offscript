@@ -975,6 +975,7 @@ pub struct WarmVm {
     /// Cumulative dirty-page bitmap across `serve_request` calls since the last
     /// `reset_to_template` (because `vm.get_dirty_log` clears KVM's kernel bitmap).
     pending_dirty_bitmap: Vec<u64>,
+    base_host_cap_flags: u32,
     host_caps: crate::host_capabilities::HostCapabilityState,
 }
 
@@ -1002,6 +1003,28 @@ impl WarmVm {
         backend: Option<Box<dyn crate::dynamic_host::DynamicCompilerBackend>>,
     ) {
         self.host_caps.set_dynamic_backend(backend);
+    }
+
+    /// Attach per-tenant WASI & `--node-compat` host configuration (args, env,
+    /// cwd, sandboxed `--dir` preopens, stdin, script sources).
+    pub fn set_wasi_config(&mut self, config: crate::wasi_host::WasiConfig) {
+        self.host_caps.wasi.set_config(config);
+        self.sync_control_wasi_cap();
+    }
+
+    #[inline]
+    fn sync_control_wasi_cap(&mut self) {
+        let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
+        ctrl.host_cap_flags = if self.host_caps.wasi.has_host_data() {
+            self.base_host_cap_flags
+        } else {
+            self.base_host_cap_flags & !HOST_CAP_WASI_FS
+        };
+    }
+
+    /// Number of currently open host VFS descriptors held by this VM.
+    pub fn wasi_open_fd_count(&self) -> usize {
+        self.host_caps.wasi.open_fd_count()
     }
     /// Build a **Layer 0 (`L0`)** generic ES2025+ base snapshot from `kernel`
     /// (`Slot 0 = unikernel + runtime.cwasm [+ lazy engines]`, NO tenant Slot 1).
@@ -1061,6 +1084,7 @@ impl WarmVm {
             ];
             ctrl.flags = FLAG_CHECKPOINT_L0;
             kernel.populate_slot0_control(ctrl);
+            ctrl.host_cap_flags &= !HOST_CAP_WASI_FS;
         }
 
         unsafe {
@@ -1270,6 +1294,7 @@ impl WarmVm {
             ctrl.rng_seed = rng_seed;
             ctrl.resume_generation = resume_generation;
             kernel.populate_slot0_control(ctrl);
+            ctrl.host_cap_flags &= !HOST_CAP_WASI_FS;
         }
 
         let vcpu = top_vcpu.restore_into_with_cpuid(&vm, cpuid)?;
@@ -1338,6 +1363,7 @@ impl WarmVm {
             dirty_log_dirty: false,
             diverged_from_l0_bitmap,
             pending_dirty_bitmap: vec![0u64; bitmap_words],
+            base_host_cap_flags: kernel.host_cap_flags,
             host_caps: crate::host_capabilities::HostCapabilityState::new(),
         })
     }
@@ -1358,6 +1384,10 @@ impl WarmVm {
     }
 
     fn apply_request_to_control(&mut self, req: &RunRequest<'_>, extra_flags: u32) -> Result<()> {
+        if let Some(cfg) = req.wasi {
+            self.host_caps.wasi.set_config(cfg.clone());
+        }
+        self.sync_control_wasi_cap();
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
         ctrl.gc_heap_initial_bytes = req.gc_heap_initial_bytes;
         ctrl.args_f64 = req.args_f64;
@@ -1753,6 +1783,7 @@ impl WarmVm {
         }
         template.top_vcpu.apply_to_existing(&self.vcpu)?;
         self.host_caps.reset(self.slot2.as_mut_slice());
+        self.sync_control_wasi_cap();
         self.resume_generation = self.resume_generation.wrapping_add(1);
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
         ctrl.resume_generation = self.resume_generation;
@@ -2026,6 +2057,7 @@ impl WarmVm {
         template.top_vcpu.apply_to_existing(&self.vcpu)?;
         self.zero_stale_ingress();
         self.host_caps.reset(self.slot2.as_mut_slice());
+        self.sync_control_wasi_cap();
 
         self.resume_generation = self.resume_generation.wrapping_add(1);
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
@@ -2148,6 +2180,7 @@ impl WarmVm {
         l1_layer.vcpu.apply_to_existing(&self.vcpu)?;
         self.zero_stale_ingress();
         self.host_caps.reset(self.slot2.as_mut_slice());
+        self.sync_control_wasi_cap();
 
         self.resume_generation = self.resume_generation.wrapping_add(1);
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };

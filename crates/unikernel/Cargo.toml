@@ -28,6 +28,8 @@ debug = 0
 [profile.test262]
 inherits = "dev"
 opt-level = 2
+lto = "thin"
+codegen-units = 1
 
 [profile.release]
 panic = "abort"
