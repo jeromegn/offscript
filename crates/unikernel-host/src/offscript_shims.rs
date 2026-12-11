@@ -361,11 +361,13 @@ pub(crate) fn read_guest_bytes(
     Ok(slice.to_vec())
 }
 
-fn ensure_bytes_pre(
+/// Take the cached byte-array allocator (`ArrayRefPre` is not `Clone`),
+/// building it on first use; the caller puts it back after allocating.
+fn take_bytes_pre(
     caller: &mut Caller<'_, UnikernelHostState>,
     hint_storage: Option<Rooted<AnyRef>>,
 ) -> Result<ArrayRefPre> {
-    if let Some(pre) = caller.data().node.bytes_pre.clone() {
+    if let Some(pre) = caller.data_mut().node.bytes_pre.take() {
         return Ok(pre);
     }
     let ty = if let Some(s) = hint_storage
@@ -391,9 +393,7 @@ fn ensure_bytes_pre(
             FieldType::new(Mutability::Var, StorageType::I8),
         )
     };
-    let pre = ArrayRefPre::new(&mut *caller, ty);
-    caller.data_mut().node.bytes_pre = Some(pre.clone());
-    Ok(pre)
+    Ok(ArrayRefPre::new(&mut *caller, ty))
 }
 
 pub(crate) fn alloc_guest_bytes(
@@ -401,7 +401,7 @@ pub(crate) fn alloc_guest_bytes(
     data: &[u8],
     hint: Option<Rooted<AnyRef>>,
 ) -> Result<Option<Rooted<AnyRef>>> {
-    let pre = ensure_bytes_pre(caller, hint)?;
+    let pre = take_bytes_pre(caller, hint)?;
     let arr = ArrayRef::new_from_i8_slice(&mut *caller, &pre, data);
     caller.data_mut().node.bytes_pre = Some(pre);
     Ok(Some(arr?.to_anyref()))
