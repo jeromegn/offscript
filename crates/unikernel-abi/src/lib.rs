@@ -296,8 +296,28 @@ pub const FLAG_NO_INLINING: u32 = 1 << 7;
 /// (`configure_gc_heap`: grow to 3x the live set, at 40%), for A/B
 /// measurements. Latched when the `Store` is created (cold boot or `L0`).
 pub const FLAG_STOCK_GC_POLICY: u32 = 1 << 8;
+/// Bare-metal execution mode (UEFI / PVH / Multiboot2 / standalone QEMU):
+/// routes console output to `16550` UART `COM1` (`0x3F8`), self-calibrates
+/// `tsc_khz` (CPUID/PIT), wall clock (CMOS RTC), and `rng_seed` (`RDRAND`) when
+/// zero in [`ControlPage`], and halts/powers off cleanly without `unikernel-vmm`
+/// `0x01xx` PIO hypercalls.
+pub const FLAG_BARE_METAL: u32 = 1 << 9;
+/// Probe PCIe class `01:08:02` (NVMe) in Ring 0 and expose `/dev/nvme0n1` raw
+/// block access plus `/nvme` persistent FAT32 filesystem directly to WASI and
+/// `node:fs` with 0 host calls.
+pub const FLAG_RING0_NVME: u32 = 1 << 10;
+/// Probe PCIe `virtio-net` in Ring 0 and run `#![no_std]` `smoltcp` + `rustls`
+/// for outbound `fetch()` (HTTP/HTTPS + DNS) and inbound `serve()` HTTP/1.1.
+pub const FLAG_RING0_NET: u32 = 1 << 11;
 /// Upper bound accepted by the guest for [`ControlPage::spsc_spin_us`].
 pub const SPSC_MAX_SPIN_US: u32 = 10_000;
+
+/// Magic for packed bare-metal boot payload (`"OFFSBM01"`), carrying Slot 0
+/// shared blobs (`runtime.cwasm`, engines, `intl`/`tz` data, optional
+/// `compiler.cwasm`) and the tenant Slot 1 `unit.cwasm` as a single initrd or
+/// UEFI ESP file.
+pub const BARE_METAL_PACK_MAGIC: [u8; 8] = *b"OFFSBM01";
+pub const BARE_METAL_PACK_VERSION: u32 = 1;
 
 // ---------------------------------------------------------------------------
 // Entry Call Kinds
@@ -379,7 +399,24 @@ pub struct ControlPage {
     /// tag bits + ICU4X fallback chains for the `FSI1` blob's locales).
     pub intl_canonical_gpa: u64,
     pub intl_canonical_len: u64,
-    pub _reserved: [u8; 4096 - 376],
+    /// Optional shared read-only `compiler.cwasm` (`wasm32-wasip1` self-hosted
+    /// Offscript + Cranelift compiler) in Slot 0 for 0-host-call `eval`,
+    /// `new Function`, dynamic `import()`, and Tier-0 -> Cranelift tier-up.
+    pub compiler_cwasm_gpa: u64,
+    pub compiler_cwasm_len: u64,
+    /// Optional Ring-0 `smoltcp` IPv4 configuration (big-endian / network byte
+    /// order `u32`, e.g. `0x0a00_020f` = `10.0.2.15`; `0` = auto/DHCP).
+    pub net_ipv4_be: u32,
+    pub net_gateway_ipv4_be: u32,
+    pub net_dns_ipv4_be: u32,
+    pub net_prefix_len: u8,
+    /// `1` = run DHCPv4 client when `net_ipv4_be == 0`.
+    pub net_use_dhcp: u8,
+    /// Inbound TCP port for `FLAG_REQUEST_LOOP` + `FLAG_RING0_NET` HTTP server (default `8080` when `0`).
+    pub net_listen_port: u16,
+    /// Optional explicit physical BAR0 GPA override for Ring-0 NVMe (`0` = PCI scan).
+    pub nvme_bar0_gpa: u64,
+    pub _reserved: [u8; 4096 - 416],
 }
 
 const _: () = assert!(core::mem::size_of::<ControlPage>() == 4096);

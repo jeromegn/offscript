@@ -34,6 +34,8 @@ use offscript_unikernel_abi::{HUGE_PAGE_SIZE, PAGE_SIZE, PML4_GPA};
 
 const PTE_P: u64 = 1 << 0;
 const PTE_RW: u64 = 1 << 1;
+const PTE_PWT: u64 = 1 << 3;
+const PTE_PCD: u64 = 1 << 4;
 const PTE_NX: u64 = 1 << 63;
 const ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
 /// 2 MiB leaf (`PDE.PS`).
@@ -808,7 +810,10 @@ pub unsafe extern "C" fn wasmtime_mmap_new_at(addr: *mut u8, size: usize, prot_f
     let Some(end) = start.checked_add(len) else {
         return -1;
     };
-    if start < LAZY_VMA_MIN || end > VIRT_ARENA_BASE {
+    if start < LAZY_VMA_MIN
+        || end > VIRT_ARENA_BASE
+        || (start < MMIO_WINDOW_END && end > MMIO_WINDOW_BASE)
+    {
         return -1;
     }
     let table = unsafe { &mut *FIXED_RESERVATIONS.0.get() };
@@ -840,6 +845,119 @@ fn release_fixed_reservations(start: u64, end: u64) {
         if entry.0 < entry.1 && start <= entry.0 && entry.1 <= end {
             *entry = (0, 0);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ring-0 Uncacheable PCIe MMIO Mapper (`PDPT0[3]`) & DMA `virt_to_phys`
+// ---------------------------------------------------------------------------
+
+/// Dedicated 1 GiB virtual window (`3..4 GiB`, `PDPT0[3]`) for Uncacheable
+/// (`PTE_PCD | PTE_PWT | PTE_NX`) PCIe BAR MMIO mappings (NVMe BAR0, virtio-net).
+pub const MMIO_WINDOW_BASE: u64 = 0x0000_0000_c000_0000;
+pub const MMIO_WINDOW_END: u64 = 0x0000_0001_0000_0000;
+
+static MMIO_NEXT: AtomicU64 = AtomicU64::new(MMIO_WINDOW_BASE);
+
+/// Map physical MMIO range `[phys_addr, phys_addr + size)` into the Ring-0
+/// page tables with hardware Uncacheable (`PTE_PCD | PTE_PWT | PTE_RW | PTE_NX`)
+/// 4 KiB PTEs so PCIe BAR doorbell and register reads/writes bypass CPU caches.
+pub fn map_mmio_uc(phys_addr: u64, size: usize) -> Option<*mut u8> {
+    if size == 0 {
+        return None;
+    }
+    let page_off = phys_addr & (PAGE_SIZE - 1);
+    let phys_base = phys_addr & !(PAGE_SIZE - 1);
+    let total = ((page_off + size as u64) + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+    // Pad each BAR mapping by one unmapped 4 KiB guard page.
+    let span = total.checked_add(PAGE_SIZE)?;
+    let vbase = MMIO_NEXT.fetch_add(span, Ordering::Relaxed);
+    if vbase.checked_add(span)? > MMIO_WINDOW_END {
+        return None;
+    }
+    let flags = PTE_P | PTE_RW | PTE_PWT | PTE_PCD | PTE_NX;
+    let mut off = 0u64;
+    while off < total {
+        let vaddr = vbase + off;
+        let paddr = phys_base + off;
+        let pml4_idx = ((vaddr >> 39) & 0x1ff) as usize;
+        let pdpt_idx = ((vaddr >> 30) & 0x1ff) as usize;
+        let pd_idx = ((vaddr >> 21) & 0x1ff) as usize;
+        let pt_idx = ((vaddr >> 12) & 0x1ff) as usize;
+        unsafe {
+            let pdpt = ensure_next_table(PML4_GPA, pml4_idx)?;
+            let pd = ensure_next_table(pdpt, pdpt_idx)?;
+            let pt = ensure_next_table(pd, pd_idx)?;
+            let pte_ptr = (pt as *mut u64).add(pt_idx);
+            core::ptr::write_volatile(pte_ptr, (paddr & ADDR_MASK) | flags);
+            asm!("invlpg [{}]", in(reg) vaddr, options(nostack, preserves_flags));
+        }
+        off += PAGE_SIZE;
+    }
+    Some((vbase + page_off) as *mut u8)
+}
+
+/// Translate a present canonical virtual address `vaddr` to its physical
+/// GPA/HPA by walking `CR3` (`PML4_GPA`), handling 1 GiB PDPTEs, 2 MiB `PTE_PS`
+/// PDEs (Slot 3 identity map, 2 MiB Wasm linear memory / GC heap leaves), and
+/// 4 KiB PTEs.
+pub fn virt_to_phys(vaddr: u64) -> Option<u64> {
+    if vaddr >= 0x0000_8000_0000_0000 {
+        return None;
+    }
+    unsafe {
+        let pml4_idx = ((vaddr >> 39) & 0x1ff) as usize;
+        let pml4e = core::ptr::read_volatile((PML4_GPA as *const u64).add(pml4_idx));
+        if (pml4e & PTE_P) == 0 {
+            return None;
+        }
+        let pdpt = pml4e & ADDR_MASK;
+        let pdpt_idx = ((vaddr >> 30) & 0x1ff) as usize;
+        let pdpte = core::ptr::read_volatile((pdpt as *const u64).add(pdpt_idx));
+        if (pdpte & PTE_P) == 0 {
+            return None;
+        }
+        if (pdpte & PTE_PS) != 0 {
+            return Some((pdpte & 0x000f_ffff_c000_0000) | (vaddr & 0x3fff_ffff));
+        }
+        let pd = pdpte & ADDR_MASK;
+        let pd_idx = ((vaddr >> 21) & 0x1ff) as usize;
+        let pde = core::ptr::read_volatile((pd as *const u64).add(pd_idx));
+        if (pde & PTE_P) == 0 {
+            return None;
+        }
+        if (pde & PTE_PS) != 0 {
+            return Some((pde & HUGE_ADDR_MASK) | (vaddr & (HUGE_PAGE_SIZE - 1)));
+        }
+        let pt = pde & ADDR_MASK;
+        let pt_idx = ((vaddr >> 12) & 0x1ff) as usize;
+        let pte = core::ptr::read_volatile((pt as *const u64).add(pt_idx));
+        if (pte & PTE_P) == 0 {
+            return None;
+        }
+        Some((pte & ADDR_MASK) | (vaddr & (PAGE_SIZE - 1)))
+    }
+}
+
+/// Resolve `vaddr` for hardware DMA (`for_device_write = true` when a DMA
+/// engine like NVMe/virtio will write into guest RAM), demand-committing a
+/// lazy VMA page first if it has not been touched by the CPU yet.
+pub fn ensure_dma_phys(vaddr: u64, for_device_write: bool) -> Option<u64> {
+    if let Some(pa) = virt_to_phys(vaddr) {
+        if !for_device_write {
+            return Some(pa);
+        }
+        // Verify writable if inside the lazy VMA region; Slot 3 identity map is always RW.
+        if vaddr < LAZY_VMA_MIN || vma_lookup_span(vaddr).is_some_and(|v| (v.prot & WASMTIME_PROT_WRITE) != 0) {
+            return Some(pa);
+        }
+        return None;
+    }
+    let err = if for_device_write { PF_ERR_WRITE } else { 0 };
+    if try_demand_commit(vaddr, err) {
+        virt_to_phys(vaddr)
+    } else {
+        None
     }
 }
 
