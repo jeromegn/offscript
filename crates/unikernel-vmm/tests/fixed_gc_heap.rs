@@ -10,15 +10,22 @@
 //!    ES2025 JS object-graph GC stress produce identical, verified results in
 //!    both layouts (A/B on the same ELF via `FLAG_LEGACY_GC_LAYOUT`), with
 //!    per-layout `call_cycles` medians for the benchmark in the doc.
+//! 3. 2 MiB stage-1 pages for the lazily committed Wasm heap
+//!    (`docs/unikernel-stage1-hugepages.md`): the guest lazy-memory self-test
+//!    (`CALL_VM_SELFTEST`: PDE splits, unmap, remap, frame recycling), a
+//!    stage-1 x stage-2 page-size ablation of the JS GC stress against host
+//!    userspace, and the unchanged small-VM footprint.
 
 use kvm_ioctls::Kvm;
 use object::read::elf::ElfFile64;
 use object::{Endianness, Object, ObjectSection, ObjectSymbol};
 use offscript_unikernel_abi::{
-    CALL_OFFSCRIPT_RUN, CALL_UNIT_TO_I32, FLAG_LEGACY_GC_LAYOUT, STATUS_OK,
+    CALL_OFFSCRIPT_RUN, CALL_UNIT_TO_I32, CALL_VM_SELFTEST, FLAG_DISABLE_STAGE1_2M,
+    FLAG_LEGACY_GC_LAYOUT, STATUS_OK,
 };
 use offscript_unikernel_vmm::{
-    RunReport, RunRequest, UnikernelImage, precompile_for_unikernel_with_gc_layout, run_cwasm_once,
+    HugepageMode, RunReport, RunRequest, Slot3Backing, UnikernelImage,
+    precompile_for_unikernel_with_gc_layout, run_cwasm_once, run_cwasm_once_with_slot3_backing,
 };
 use std::path::{Path, PathBuf};
 
@@ -577,4 +584,218 @@ fn host_fixed_gc_heap_store_runs_rejects_overlap_and_remaps_after_drop() {
         run(&mut third).expect("fixed heap after drop"),
         CARD_STRESS_SUM
     );
+}
+
+// ---------------------------------------------------------------------------
+// Stage-1 2 MiB guest PDEs x stage-2 host THP (`docs/unikernel-stage1-hugepages.md`)
+// ---------------------------------------------------------------------------
+
+/// The guest's lazy-memory self-test (`CALL_VM_SELFTEST`): 2 MiB stage-1
+/// commits, PDE splits on partial `mprotect` / `mmap_remap`, in-place
+/// whole-window `mprotect`, 2 MiB frame recycling on `munmap`, page-table
+/// reclaim, and a recreated mapping reusing the zeroed recycled frame. Runs
+/// with 2 MiB promotion on (default) and off (`FLAG_DISABLE_STAGE1_2M`), on
+/// both host Slot 3 backings.
+#[test]
+fn kvm_stage1_2m_lazy_memory_selftest_split_unmap_remap_recycle() {
+    let kvm = Kvm::new().expect("opening /dev/kvm");
+    let kernel = load_kernel();
+    for (backing, backing_name) in [
+        (HugepageMode::SharedSlot0Only.oneshot_slot3_backing(), "4k+log"),
+        (Slot3Backing::PRIVATE_2M_LAZY, "2m-lazy"),
+    ] {
+        for disable in [false, true] {
+            let req = RunRequest {
+                call_kind: CALL_VM_SELFTEST,
+                slot3_size_bytes: 32 << 20,
+                extra_flags: if disable { FLAG_DISABLE_STAGE1_2M } else { 0 },
+                ..Default::default()
+            };
+            let report = run_cwasm_once_with_slot3_backing(&kvm, &kernel, &[0u8; 64], &req, backing)
+                .expect("running self-test microVM");
+            eprintln!(
+                "vm self-test (stage-1 2M={}, stage-2 {backing_name}): {}",
+                !disable,
+                report.console.trim()
+            );
+            assert_eq!(report.status, STATUS_OK, "{}", report.console);
+            assert_eq!(report.result_i32(), 0, "{}", report.console);
+            assert!(report.console.contains("vm self-test ok"), "{}", report.console);
+            assert_eq!(report.exits, 1);
+        }
+    }
+}
+
+/// One arm of the stage-1 x stage-2 ablation.
+struct PagingArm {
+    name: &'static str,
+    stage1_2m: bool,
+    backing: Slot3Backing,
+}
+
+#[derive(Default)]
+struct ArmSamples {
+    elapsed_us: Vec<u64>,
+    setup_us: Vec<u64>,
+    kvm_run_us: Vec<u64>,
+    call_cycles: Vec<u64>,
+    demand_commits: Vec<u64>,
+    pages_4k: Vec<u64>,
+    pages_2m: Vec<u64>,
+    dirty_kib: Vec<u64>,
+    hwm_kib: Vec<u64>,
+}
+
+/// `JS_GRAPH_STRESS` under every combination of guest stage-1 page size
+/// (`FLAG_DISABLE_STAGE1_2M`) and host Slot 3 backing (4 KiB + dirty log, the
+/// one-shot default, vs private 2 MiB THP without dirty log, lazy and
+/// prefaulted), plus host userspace `offscript run`. Arms rotate each round.
+#[test]
+fn kvm_stage1_x_stage2_hugepage_ablation_js_graph_stress() {
+    let kvm = Kvm::new().expect("opening /dev/kvm");
+    let kernel = load_kernel();
+    let wasm = compile_js("graph_paging", JS_GRAPH_STRESS);
+    let req = RunRequest {
+        export_name: "wasi:cli/run@0.2.1#run",
+        call_kind: CALL_OFFSCRIPT_RUN,
+        gc_heap_initial_bytes: 2 << 20,
+        slot3_size_bytes: 64 << 20,
+        collect_stage2_stats: true,
+        ..Default::default()
+    };
+    let cwasm = precompile_for_unikernel_with_gc_layout(&wasm, req.gc_heap_initial_bytes, true)
+        .expect("precompiling JS graph stress");
+    let log_4k = HugepageMode::SharedSlot0Only.oneshot_slot3_backing();
+    let arms = [
+        PagingArm { name: "S1 4K x S2 4K+log", stage1_2m: false, backing: log_4k },
+        PagingArm { name: "S1 2M x S2 4K+log", stage1_2m: true, backing: log_4k },
+        PagingArm { name: "S1 4K x S2 2M lazy", stage1_2m: false, backing: Slot3Backing::PRIVATE_2M_LAZY },
+        PagingArm { name: "S1 2M x S2 2M lazy", stage1_2m: true, backing: Slot3Backing::PRIVATE_2M_LAZY },
+        PagingArm { name: "S1 2M x S2 2M prefault", stage1_2m: true, backing: Slot3Backing::PRIVATE_2M },
+    ];
+    let rounds: usize = std::env::var("OFFSCRIPT_PAGING_ROUNDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
+    let mut samples: Vec<ArmSamples> = arms.iter().map(|_| ArmSamples::default()).collect();
+    for round in 0..rounds {
+        for k in 0..arms.len() {
+            let i = (k + round) % arms.len();
+            let arm = &arms[i];
+            let req = RunRequest {
+                extra_flags: if arm.stage1_2m { 0 } else { FLAG_DISABLE_STAGE1_2M },
+                ..req
+            };
+            let r = run_cwasm_once_with_slot3_backing(&kvm, &kernel, &cwasm, &req, arm.backing)
+                .expect("running microVM");
+            assert_eq!(r.status, STATUS_OK, "{}: {}", arm.name, r.console);
+            assert_eq!(r.result_i32(), 0, "{}: {}", arm.name, r.console);
+            assert_eq!(r.exits, 1, "{}: GC must stay in Ring 0", arm.name);
+            let (line, us) = js_report_line(&r.console);
+            assert_eq!(line, JS_GRAPH_EXPECTED, "{}", arm.name);
+            let st2 = r.stage2_pages.expect("KVM stats fd pages_{4k,2m}");
+            let s = &mut samples[i];
+            s.elapsed_us.push(us.expect("elapsed_ms"));
+            s.setup_us.push(r.vm_setup_micros);
+            s.kvm_run_us.push(r.kvm_run_micros);
+            s.call_cycles.push(r.call_cycles);
+            s.demand_commits.push(u64::from(r.demand_commits));
+            s.pages_4k.push(st2.pages_4k);
+            s.pages_2m.push(st2.pages_2m);
+            s.dirty_kib.push(r.dirty_slot3_pages as u64 * 4);
+            s.hwm_kib.push(r.guest_heap_hwm_bytes >> 10);
+        }
+    }
+
+    let src = temp_path("graph_paging_host.js");
+    std::fs::write(&src, JS_GRAPH_STRESS).unwrap();
+    let mut host_us = Vec::new();
+    for _ in 0..rounds {
+        let out = std::process::Command::new(offscript_cli())
+            .arg("run")
+            .arg(&src)
+            .output()
+            .expect("offscript run");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let (line, us) = js_report_line(&stdout);
+        assert_eq!(line, JS_GRAPH_EXPECTED, "host userspace output parity");
+        host_us.extend(us);
+    }
+    let _ = std::fs::remove_file(Path::new(&src));
+
+    eprintln!(
+        "JS_GRAPH_STRESS stage-1 x stage-2 ablation ({rounds} rounds, medians):\n\
+         {:<24} {:>10} {:>9} {:>10} {:>13} {:>7} {:>8} {:>8} {:>9} {:>8}",
+        "arm", "script us", "setup us", "kvm_run us", "call_cycles", "#PFs", "S2 4K", "S2 2M", "dirty KiB", "hwm KiB"
+    );
+    let med = |v: &Vec<u64>| median(v.clone());
+    for (arm, s) in arms.iter().zip(&samples) {
+        eprintln!(
+            "{:<24} {:>10} {:>9} {:>10} {:>13} {:>7} {:>8} {:>8} {:>9} {:>8}",
+            arm.name,
+            med(&s.elapsed_us),
+            med(&s.setup_us),
+            med(&s.kvm_run_us),
+            med(&s.call_cycles),
+            med(&s.demand_commits),
+            med(&s.pages_4k),
+            med(&s.pages_2m),
+            med(&s.dirty_kib),
+            med(&s.hwm_kib),
+        );
+    }
+    eprintln!("{:<24} {:>10}", "host `offscript run`", median(host_us));
+
+    // Promotion collapses the GC heap's 4 KiB faults into a few 2 MiB ones,
+    // whatever the host backing.
+    for (four_k, two_m) in [(0, 1), (2, 3)] {
+        let (pf_4k, pf_2m) = (med(&samples[four_k].demand_commits), med(&samples[two_m].demand_commits));
+        assert!(
+            pf_2m * 10 < pf_4k,
+            "{} #PFs={pf_2m} vs {} #PFs={pf_4k}",
+            arms[two_m].name,
+            arms[four_k].name
+        );
+    }
+    // Dirty logging keeps every Slot 3 stage-2 leaf at 4 KiB.
+    assert_eq!(med(&samples[1].pages_2m), med(&samples[0].pages_2m));
+}
+
+/// The small-VM case (`examples/loop.ts`, 512 KiB GC heap, 4 MiB Slot 3):
+/// no VMA covers a whole 2 MiB window, so stage-1 promotion must leave the
+/// fault count, the dirty footprint and the Slot 3 high-watermark unchanged.
+#[test]
+fn kvm_stage1_2m_small_vm_footprint_unchanged() {
+    let kvm = Kvm::new().expect("opening /dev/kvm");
+    let kernel = load_kernel();
+    let source = std::fs::read_to_string(workspace_root().join("examples/loop.ts")).unwrap();
+    let wasm = compile_source("loop_paging", "ts", &source);
+    let req = RunRequest {
+        export_name: "wasi:cli/run@0.2.1#run",
+        call_kind: CALL_OFFSCRIPT_RUN,
+        gc_heap_initial_bytes: 512 << 10,
+        slot3_size_bytes: 4 << 20,
+        ..Default::default()
+    };
+    let cwasm = precompile_for_unikernel_with_gc_layout(&wasm, req.gc_heap_initial_bytes, true)
+        .unwrap();
+    let mut rows = Vec::new();
+    for disable in [true, false] {
+        let req = RunRequest {
+            extra_flags: if disable { FLAG_DISABLE_STAGE1_2M } else { 0 },
+            ..req
+        };
+        let r = run_cwasm_once(&kvm, &kernel, &cwasm, &req).expect("running loop.ts");
+        assert_eq!(r.console, "loop: 100\n");
+        eprintln!(
+            "Native TS loop.ts stage-1 2M={}: dirty Slot 3={} KiB, #PFs={}, hwm={} KiB",
+            !disable,
+            r.dirty_slot3_pages * 4,
+            r.demand_commits,
+            r.guest_heap_hwm_bytes >> 10
+        );
+        rows.push((r.dirty_slot3_pages, r.demand_commits, r.guest_heap_hwm_bytes));
+    }
+    assert_eq!(rows[0], rows[1], "stage-1 2M changed the small-VM footprint");
 }

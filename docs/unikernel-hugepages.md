@@ -1,8 +1,10 @@
 # Unikernel host 2 MiB hugepages (THP × stage-2 NPT/EPT)
 
-The Ring-0 guest already maps Slot 0 and Slot 3 with 2 MiB stage-1 PDEs. On a TLB
-miss, the second (stage-2) walk ends in a 2 MiB leaf only if KVM's TDP MMU finds all
-of the following:
+The Ring-0 guest maps Slot 0 and Slot 3 with 2 MiB stage-1 PDEs, and since
+`docs/unikernel-stage1-hugepages.md` it also demand-commits the Wasm GC heap and
+linear memories with 2 MiB stage-1 PDEs wherever a VMA covers a whole 2 MiB
+window. On a TLB miss, the second (stage-2) walk ends in a 2 MiB leaf only if
+KVM's TDP MMU finds all of the following:
 
 1. the host virtual range is PMD-mapped (anonymous THP, shmem THP, or huge zero page);
 2. `userspace_addr ≡ guest_phys_addr (mod 2 MiB)`; every slot GPA is 2 MiB-aligned,
@@ -20,7 +22,7 @@ the kernel's own `pages_4k` / `pages_2m` / `pages_1g` stage-2 counters.
 | mode | Slot 0 (shared, read-only) | Slot 3 (per VM) | Slot 3 dirty log | per-VM cost |
 |---|---|---|---|---|
 | `SharedSlot0Only` (default) | 2 MiB THP, `MADV_COLLAPSE`d once per image | 4 KiB CoW `memfd` `MAP_PRIVATE` | on | 0 B |
-| `FullCompute2M` (opt-in) | 2 MiB THP | private, prefaulted 2 MiB THP | off | whole Slot 3 private |
+| `FullCompute2M` (opt-in; `offscript vm run` one-shot default without `--vm-stats`) | 2 MiB THP | private 2 MiB THP: prefaulted for warm VMs, faulted lazily for one-shot VMs (`Slot3Backing::PRIVATE_2M_LAZY`) | off | warm: whole Slot 3 private; one-shot: touched 2 MiB regions |
 | `Disabled` (A/B only) | 4 KiB (`MADV_NOHUGEPAGE`) | 4 KiB | on | 0 B |
 
 The multi-tenant default deliberately leaves Slot 3 alone. The CoW mapping is one

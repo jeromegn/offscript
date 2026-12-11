@@ -181,10 +181,12 @@ loads, so the measurable gains come from the card mark: one load and one
 The same JS script reports `elapsed_ms` of about 264 ms in the guest (2 MiB
 initial GC heap) and about 147 ms under `offscript run` on the host. With a
 64 MiB initial guest GC heap, the guest takes 245 ms, so heap sizing explains
-only ~7% of the gap. One unverified hypothesis: the guest demand-commits its
-GC heap with 4 KiB stage-1 pages under nested paging, while the host process
-gets THP. A profile of guest TLB misses, or a 2 MiB stage-1 mapping for the GC
-heap's committed prefix, would test it.
+only ~7% of the gap. The hypothesis that 4 KiB stage-1 pages under nested
+paging explain the rest was tested in `docs/unikernel-stage1-hugepages.md`: 2 MiB
+stage-1 x 2 MiB stage-2 pages cut the 4,166 demand faults to 78 but the time
+by only 4.5% (261 -> 249 ms). A one-off experiment that compiled the guest
+`.cwasm` with `compiler_inlining(Inlining::Yes)`, as the host `runtime_config`
+does, cut it by 14% (261 -> 224 ms).
 
 ## Validation
 

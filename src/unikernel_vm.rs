@@ -18,7 +18,7 @@ use offscript_unikernel_vmm::snapshot::{
     MaterializedSnapshot, SnapshotLayer, WarmVm, sha256_bytes,
 };
 use offscript_unikernel_vmm::wasi_host::{WasiConfig, parse_embedded_script_sources};
-use offscript_unikernel_vmm::{RunRequest, UnikernelImage, run_cwasm_once};
+use offscript_unikernel_vmm::{HugepageMode, RunRequest, UnikernelImage, run_cwasm_once};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{ExportDefaultDeclarationKind, Expression, Statement};
 use oxc_parser::Parser;
@@ -1695,6 +1695,15 @@ pub fn create_snapshot(opts: &SnapshotOptions) -> Result<SnapshotReport> {
 // ---------------------------------------------------------------------------
 
 pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
+    // One-shot microVMs get a private Slot 3 with lazily faulted 2 MiB THPs and
+    // no dirty log (2 MiB stage-1 x 2 MiB stage-2 on the GC heap, ~4% faster
+    // on GC-heavy JS, docs/unikernel-stage1-hugepages.md). `--vm-stats` keeps
+    // 4 KiB + dirty logging so it can report the dirty Slot 3 footprint.
+    let oneshot_hugepages = if opts.vm_stats {
+        HugepageMode::default()
+    } else {
+        HugepageMode::FullCompute2M
+    };
     let prewarm_opts = PrewarmOptions {
         cache_dir: opts.cache_dir.clone(),
         unikernel_elf: opts.unikernel_elf.clone(),
@@ -1826,6 +1835,7 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
                 gc_heap_initial_bytes: DEFAULT_GC_HEAP_BYTES,
                 slot3_size_bytes: DEFAULT_SLOT3_SIZE,
                 wasi: wasi_cfg.as_ref(),
+                hugepage_mode: oneshot_hugepages,
                 ..Default::default()
             };
             let report = run_cwasm_once(&kvm, &kernel, &bytes, &req)
@@ -1963,6 +1973,7 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
             gc_heap_initial_bytes: gc_heap,
             slot3_size_bytes: slot3_size,
             wasi: wasi_cfg.as_ref(),
+            hugepage_mode: oneshot_hugepages,
             ..Default::default()
         };
         let report = run_cwasm_once(&kvm, &kernel, &cwasm, &req)
@@ -2031,6 +2042,7 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
             gc_heap_initial_bytes: NATIVE_GC_HEAP_BYTES,
             slot3_size_bytes: NATIVE_SLOT3_SIZE,
             wasi: wasi_cfg.as_ref(),
+            hugepage_mode: oneshot_hugepages,
             ..Default::default()
         };
         let report = run_cwasm_once(&kvm, &kernel, &cwasm, &req)
@@ -2091,6 +2103,7 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
             gc_heap_initial_bytes: DEFAULT_GC_HEAP_BYTES,
             slot3_size_bytes: DEFAULT_SLOT3_SIZE,
             wasi: wasi_cfg.as_ref(),
+            hugepage_mode: oneshot_hugepages,
             ..Default::default()
         };
         let report = run_cwasm_once(&kvm, &kernel, &cwasm, &req)

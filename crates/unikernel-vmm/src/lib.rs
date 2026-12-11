@@ -528,8 +528,8 @@ pub struct RunRequest<'a> {
     pub wasi: Option<&'a wasi_host::WasiConfig>,
     /// Host page size of the one-shot VM's private Slot 3 (Slot 0 follows
     /// `UnikernelImage::slot0_hugepage_mode`). `FullCompute2M` backs Slot 3
-    /// with prefaulted 2 MiB THPs and registers it without dirty logging, so
-    /// `RunReport::dirty_slot3_pages` is 0 in that mode.
+    /// with lazily faulted 2 MiB THPs and registers it without dirty logging,
+    /// so `RunReport::dirty_slot3_pages` is 0 in that mode.
     pub hugepage_mode: HugepageMode,
     /// Read KVM `pages_{4k,2m,1g}` stage-2 counters before teardown into
     /// `RunReport::stage2_pages` (5 extra syscalls; off by default).

@@ -279,6 +279,13 @@ pub const FLAG_SPSC_RING: u32 = 1 << 4;
 /// A/B measurements against the default fixed layout. The `.cwasm` must be
 /// precompiled to match (`precompile_for_unikernel_with_gc_layout(.., false)`).
 pub const FLAG_LEGACY_GC_LAYOUT: u32 = 1 << 5;
+/// Demand-commit the lazy Wasm arena with 4 KiB stage-1 PTEs only, never
+/// promoting a fault to a 2 MiB `PTE_PS` PDE (A/B measurements on the same
+/// ELF). By default the guest maps a 2 MiB-aligned window of a writable,
+/// non-executable VMA at or above `0x0100_0000_0000` (GC heap, linear
+/// memories) with one 2 MiB stage-1 PDE when the VMA covers the whole window.
+/// Latched at boot and again when an `L0` snapshot wakes.
+pub const FLAG_DISABLE_STAGE1_2M: u32 = 1 << 6;
 /// Upper bound accepted by the guest for [`ControlPage::spsc_spin_us`].
 pub const SPSC_MAX_SPIN_US: u32 = 10_000;
 
@@ -297,6 +304,12 @@ pub const CALL_UNIT_TO_I32: u32 = 3;
 /// Call Offscript's `"wasi:cli/run@0.2.1#run"` (`() -> i32`) export (plus optional
 /// `"offscript.setup"` / named follow-up export).
 pub const CALL_OFFSCRIPT_RUN: u32 = 4;
+/// Skip Wasm entirely and run the guest's lazy-memory self-test through the
+/// `wasmtime_mmap_*` / `wasmtime_mprotect` C ABI: 2 MiB stage-1 commits, PDE
+/// splits on partial `mprotect` / `mmap_remap`, 2 MiB frame recycling, and
+/// page-table reclaim. [`OutputPage::result_bits`] is 0 on success, otherwise
+/// the failing step number (details on the console).
+pub const CALL_VM_SELFTEST: u32 = 5;
 
 pub const STATUS_RUNNING: u32 = 0;
 pub const STATUS_OK: u32 = 1;

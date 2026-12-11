@@ -156,9 +156,111 @@ fn init_heap(start_gpa: u64, end_gpa: u64) {
     HEAP_LIMIT.store(end_gpa & !(PAGE_SIZE - 1), Ordering::Release);
 }
 
+/// Untouched, host-zeroed Slot 3 spans skipped below a 2 MiB boundary by
+/// [`alloc_huge_frame_zeroed`]. Small allocations take from them before
+/// bumping `HEAP_NEXT`, so aligning 2 MiB frames wastes no Slot 3 and never
+/// writes to (dirties) the skipped pages. 64 B in `.bss`, no heap allocation.
+const MAX_GAP_SPANS: usize = 4;
+
+struct GapSpans(UnsafeCell<[(u64, u64); MAX_GAP_SPANS]>);
+unsafe impl Sync for GapSpans {}
+
+static GAP_SPANS: GapSpans = GapSpans(UnsafeCell::new([(0, 0); MAX_GAP_SPANS]));
+/// Try-lock only: a contended (re-entrant) caller skips the gap pool instead
+/// of spinning, so an allocation from an exception handler cannot deadlock.
+static GAP_LOCK: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+fn with_gap_spans<R>(f: impl FnOnce(&mut [(u64, u64); MAX_GAP_SPANS]) -> R) -> Option<R> {
+    if GAP_LOCK
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        return None;
+    }
+    let res = f(unsafe { &mut *GAP_SPANS.0.get() });
+    GAP_LOCK.store(false, Ordering::Release);
+    Some(res)
+}
+
+/// Best-fit `bytes` from the gap pool (lowest address of the smallest span).
+fn take_gap(bytes: u64) -> Option<u64> {
+    with_gap_spans(|spans| {
+        let mut best: Option<usize> = None;
+        for (i, &(s, e)) in spans.iter().enumerate() {
+            if e - s >= bytes && best.is_none_or(|b| e - s < spans[b].1 - spans[b].0) {
+                best = Some(i);
+            }
+        }
+        let i = best?;
+        let addr = spans[i].0;
+        spans[i].0 += bytes;
+        if spans[i].0 == spans[i].1 {
+            spans[i] = (0, 0);
+        }
+        Some(addr)
+    })
+    .flatten()
+}
+
+/// Record `[start, end)` in the gap pool, evicting the smallest span when full.
+fn stash_gap(start: u64, end: u64) {
+    if start >= end {
+        return;
+    }
+    let _ = with_gap_spans(|spans| {
+        let mut smallest = 0usize;
+        for i in 0..MAX_GAP_SPANS {
+            if spans[i].0 >= spans[i].1 {
+                spans[i] = (start, end);
+                return;
+            }
+            if spans[i].1 - spans[i].0 < spans[smallest].1 - spans[smallest].0 {
+                smallest = i;
+            }
+        }
+        if end - start > spans[smallest].1 - spans[smallest].0 {
+            spans[smallest] = (start, end);
+        }
+    });
+}
+
+/// Free Slot 3 that must remain after a 2 MiB frame is carved, so promoting a
+/// fault to a hugepage never starves `dlmalloc` / page tables on small VMs.
+const HUGE_FRAME_HEADROOM: u64 = HUGE_PAGE_SIZE;
+
+/// Carve one 2 MiB-aligned, host-zeroed Slot 3 frame for a stage-1 `PTE_PS`
+/// mapping. `SLOT3_GPA` and the host's 2 MiB-aligned Slot 3 mappings make the
+/// frame 2 MiB-aligned in host virtual memory as well. The skipped pages below
+/// the boundary go to the gap pool. `None` when fewer than
+/// [`HUGE_FRAME_HEADROOM`] bytes would remain.
+pub(crate) fn alloc_huge_frame_zeroed() -> Option<u64> {
+    let limit = HEAP_LIMIT.load(Ordering::Acquire);
+    let base = HEAP_BASE.load(Ordering::Acquire);
+    let mut cur = HEAP_NEXT.load(Ordering::Relaxed);
+    loop {
+        let aligned = cur.checked_add(HUGE_PAGE_SIZE - 1)? & !(HUGE_PAGE_SIZE - 1);
+        let next = aligned.checked_add(HUGE_PAGE_SIZE)?;
+        if next.checked_add(HUGE_FRAME_HEADROOM)? > limit {
+            return None;
+        }
+        match HEAP_NEXT.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Relaxed) {
+            Ok(_) => {
+                output_page_mut().heap_hwm_bytes = next - base;
+                stash_gap(cur, aligned);
+                return Some(aligned);
+            }
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
 /// Carve `size` bytes (rounded up to 4 KiB) from pre-mapped, host-zeroed Slot 3 RAM.
 pub(crate) fn alloc_pages_zeroed(size: usize) -> Option<*mut u8> {
     let bytes = (size.max(PAGE_SIZE as usize) as u64 + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+    if let Some(addr) = take_gap(bytes) {
+        return Some(addr as *mut u8);
+    }
     let limit = HEAP_LIMIT.load(Ordering::Acquire);
     let base = HEAP_BASE.load(Ordering::Acquire);
     let mut cur = HEAP_NEXT.load(Ordering::Relaxed);
@@ -825,6 +927,7 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
         if (wake_flags & FLAG_SHUTDOWN) != 0 {
             return Ok(());
         }
+        vm_traps::set_stage1_2m_enabled((wake_flags & FLAG_DISABLE_STAGE1_2M) == 0);
         store.data_mut().sync_resume_generation();
         // Immediately latch execution target onto the Slot 3 guest stack on the very
         // first instructions after `HC_SNAPSHOT_L0_READY` so preemptive `L2` suspend
@@ -1072,6 +1175,18 @@ extern "C" fn unikernel_entry() -> ! {
     let heap_start = ctrl.heap_start_gpa.max(bss_end);
     let slot3_end = ctrl.slot3_gpa + ctrl.slot3_len;
     init_heap(heap_start, slot3_end);
+    vm_traps::set_stage1_2m_enabled((ctrl.flags & FLAG_DISABLE_STAGE1_2M) == 0);
+
+    if ctrl.call_kind == CALL_VM_SELFTEST {
+        let step = vm_traps::self_test();
+        out.result_bits = u64::from(step);
+        out.demand_commits = vm_traps::demand_commit_count() as u32;
+        out.status = if step == 0 { STATUS_OK } else { STATUS_ERR };
+        hypercall(HC_DONE, step);
+        loop {
+            unsafe { asm!("hlt", options(nomem, nostack)) };
+        }
+    }
 
     match run_guest(ctrl) {
         Ok(()) => {

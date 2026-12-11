@@ -1,8 +1,11 @@
 //! Host 2 MiB hugepage (THP) policy for guest memory slots, plus ground-truth
 //! inspection of what the kernel actually did.
 //!
-//! The guest already maps Slot 0 (`0x0020_0000`) and Slot 3 above its first
-//! 2 MiB with 2 MiB stage-1 PDEs. Whether a TLB miss also ends in a single
+//! The guest maps Slot 0 (`0x0020_0000`) and its Slot 3 identity map above the
+//! first 2 MiB with 2 MiB stage-1 PDEs, and demand-commits the Wasm GC heap and
+//! linear memories (`>= 0x0100_0000_0000`) with 2 MiB stage-1 PDEs backed by
+//! 2 MiB-aligned Slot 3 frames wherever a VMA covers a whole 2 MiB window
+//! (`docs/unikernel-stage1-hugepages.md`). Whether a TLB miss also ends in a single
 //! 2 MiB **stage-2** (NPT/EPT) entry is decided on the host by KVM's TDP MMU
 //! (`kvm_mmu_hugepage_adjust` / `host_pfn_mapping_level`). It installs a 2 MiB
 //! leaf only when all of the following hold:
@@ -25,7 +28,8 @@
 //! - [`HugepageMode::FullCompute2M`]: additionally backs Slot 3 with private
 //!   2 MiB THPs and registers it without dirty logging, so a dedicated
 //!   single-tenant VM gets 2 MiB stage-1 x 2 MiB stage-2 on code and heap.
-//!   Costs the whole Slot 3 in private RSS.
+//!   Warm VMs prefault (and pay) the whole Slot 3 in private RSS; one-shot
+//!   VMs fault THPs only for the 2 MiB regions they touch.
 //! - [`HugepageMode::Disabled`]: forces 4 KiB host pages everywhere, for A/B
 //!   measurements.
 //!
@@ -113,10 +117,16 @@ impl HugepageMode {
     }
 
     /// Slot 3 backing of a one-shot `run_cwasm_once` VM (always private).
+    ///
+    /// `FullCompute2M` one-shot VMs fault their THPs lazily
+    /// ([`Slot3Backing::PRIVATE_2M_LAZY`]): prefaulting a 64 MiB Slot 3 cost
+    /// 50-63 ms of setup for a < 1 ms faster run of an 18 MiB GC workload
+    /// (`docs/unikernel-stage1-hugepages.md`). Warm VMs reuse Slot 3 and keep
+    /// the prefault.
     #[inline]
     pub fn oneshot_slot3_backing(self) -> Slot3Backing {
         match self {
-            HugepageMode::FullCompute2M => Slot3Backing::PRIVATE_2M,
+            HugepageMode::FullCompute2M => Slot3Backing::PRIVATE_2M_LAZY,
             other => Slot3Backing {
                 private: true,
                 policy: other.private_slot3_policy(),
@@ -208,6 +218,16 @@ impl Slot3Backing {
         policy: HugepagePolicy::Huge2M,
         dirty_log: false,
         prefault: true,
+    };
+    /// [`Self::PRIVATE_2M`] without the prefault: the host allocates (and
+    /// zeroes) a 2 MiB THP only when the guest first touches that 2 MiB of
+    /// Slot 3, instead of populating the whole slot before boot. Pairs with
+    /// the guest's 2 MiB-aligned stage-1 frames for one-shot compute VMs.
+    pub const PRIVATE_2M_LAZY: Slot3Backing = Slot3Backing {
+        private: true,
+        policy: HugepagePolicy::Huge2M,
+        dirty_log: false,
+        prefault: false,
     };
     /// Ablation: private prefaulted 4 KiB pages without dirty logging.
     pub const PRIVATE_4K_NO_LOG: Slot3Backing = Slot3Backing {
