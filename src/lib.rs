@@ -169,6 +169,8 @@ pub mod standalone;
 pub mod unikernel_dynamic;
 #[cfg(all(feature = "unikernel-vm", target_os = "linux", target_arch = "x86_64"))]
 pub mod unikernel_vm;
+#[cfg(all(feature = "unikernel-vm", feature = "http", target_os = "linux", target_arch = "x86_64"))]
+pub mod unikernel_tailscale;
 #[cfg(test)]
 mod wasm_cast_checks;
 mod wasm_names;
