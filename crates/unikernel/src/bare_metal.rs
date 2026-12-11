@@ -1613,3 +1613,10 @@ extern "C" fn efi_stage2(image: EfiHandle, st: *mut EfiSystemTable, base: u64) -
         asm!("jmp _bm_efi_handoff", in("rdi") handoff, options(noreturn));
     }
 }
+
+/// Sleep until `target_tsc` on bare metal / Ring 0 (`PAUSE` / `HLT` hook).
+pub fn sleep_until_tsc(target_tsc: u64) {
+    while crate::rdtsc() < target_tsc {
+        core::hint::spin_loop();
+    }
+}

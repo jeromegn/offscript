@@ -321,7 +321,7 @@ const CRC_TABLE: [u32; 256] = {
 // Guest GC / Linear Byte Array Helpers
 // ---------------------------------------------------------------------------
 
-fn read_guest_bytes(
+pub(crate) fn read_guest_bytes(
     caller: &mut Caller<'_, UnikernelHostState>,
     storage: Option<Rooted<AnyRef>>,
     offset: i32,
@@ -365,7 +365,7 @@ fn ensure_bytes_pre(
     caller: &mut Caller<'_, UnikernelHostState>,
     hint_storage: Option<Rooted<AnyRef>>,
 ) -> Result<ArrayRefPre> {
-    if let Some(pre) = caller.data_mut().node.bytes_pre.take() {
+    if let Some(pre) = caller.data().node.bytes_pre.clone() {
         return Ok(pre);
     }
     let ty = if let Some(s) = hint_storage
@@ -391,10 +391,12 @@ fn ensure_bytes_pre(
             FieldType::new(Mutability::Var, StorageType::I8),
         )
     };
-    Ok(ArrayRefPre::new(&mut *caller, ty))
+    let pre = ArrayRefPre::new(&mut *caller, ty);
+    caller.data_mut().node.bytes_pre = Some(pre.clone());
+    Ok(pre)
 }
 
-fn alloc_guest_bytes(
+pub(crate) fn alloc_guest_bytes(
     caller: &mut Caller<'_, UnikernelHostState>,
     data: &[u8],
     hint: Option<Rooted<AnyRef>>,
@@ -503,9 +505,27 @@ impl SharedMemState {
         }
     }
 
-    pub fn invalidate_for_resume(&mut self) {
+    pub fn adjust_for_resume(&mut self, elapsed_wall_ns: u64) {
         self.clock_origin_tsc = None;
-        self.pending.clear();
+        for pw in &mut self.pending {
+            if let Some(d) = &mut pw.deadline_ns {
+                *d = d.saturating_sub(elapsed_wall_ns);
+            }
+        }
+    }
+
+    pub fn has_pending_waiters(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    pub fn has_ready_waiter(&self, now_monotonic_ns: u64) -> bool {
+        self.pending
+            .iter()
+            .any(|p| p.notified || p.deadline_ns.is_some_and(|d| d <= now_monotonic_ns))
+    }
+
+    pub fn next_deadline_ns(&self) -> Option<u64> {
+        self.pending.iter().filter_map(|p| p.deadline_ns).min()
     }
 
     fn alloc_block(&mut self, byte_len: u32, max: Option<u32>) -> Option<SabHandle> {
@@ -806,7 +826,7 @@ pub fn enable_shared_memory(
                         None
                     };
                     let pending = &mut caller.data_mut().shared.pending;
-                    if pending.len() < 256 {
+                    if pending.len() < 4096 {
                         pending.push(PendingWait {
                             id,
                             address: addr,
@@ -829,7 +849,7 @@ pub fn enable_shared_memory(
                     let now = caller.data_mut().monotonic_ns();
                     let delta = (c.clamp(0.0, 1e12) * 1_000_000.0) as u64;
                     let pending = &mut caller.data_mut().shared.pending;
-                    if pending.len() < 256 {
+                    if pending.len() < 4096 {
                         pending.push(PendingWait {
                             id,
                             address: u32::MAX,
@@ -1514,36 +1534,7 @@ pub fn link_node_compat(
     }
 
     // --- `node:net` / `node:tls` / `node:fs` ---
-    if wanted(N, "tcp_start") {
-        linker.func_wrap(
-            N,
-            "tcp_start",
-            |mut caller: Caller<'_, UnikernelHostState>,
-             _meta: Option<Rooted<AnyRef>>,
-             _off: i32,
-             _len: i32,
-             _cb: Option<Rooted<AnyRef>>|
-             -> f64 {
-                caller
-                    .data_mut()
-                    .node
-                    .set_last_error(String::from("ECONNREFUSED\nconnect ECONNREFUSED"));
-                0.0
-            },
-        )?;
-    }
-    if wanted(N, "tcp_ctl") {
-        linker.func_wrap(
-            N,
-            "tcp_ctl",
-            |_op: i32,
-             _id: f64,
-             _data: Option<Rooted<AnyRef>>,
-             _off: i32,
-             _len: i32|
-             -> i32 { 0 },
-        )?;
-    }
+    crate::net_sockets::link_node_tcp(linker, wanted)?;
 
     if wanted(N, "fs_call") {
         linker.func_wrap(

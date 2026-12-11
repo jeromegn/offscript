@@ -77,6 +77,10 @@ pub const HC_HTTP_RESPONSE: u16 = 0x0105;
 /// Synchronous host capability RPC (`eax` = Slot 3 GPA of [`HostCallRequest`];
 /// host writes [`HostCallResponse`] + payload to [`SLOT2_HOST_RESP_GPA`]).
 pub const HC_HOST_CALL: u16 = 0x0106;
+/// Streaming HTTP response chunk (`eax` = Slot 3 GPA of [`HttpStreamChunkDesc`]);
+/// delivers status/headers and/or `ReadableStream` body chunks before the final
+/// turn-completing [`HC_HTTP_RESPONSE`].
+pub const HC_HTTP_STREAM_CHUNK: u16 = 0x0107;
 /// Unrecoverable guest panic or trap (`eax` = message length in `OutputPage::console`).
 pub const HC_PANIC: u16 = 0x01ff;
 
@@ -93,6 +97,7 @@ pub const HOST_CAP_TZ: u32 = 1 << 5;
 pub const HOST_CAP_DYNAMIC: u32 = 1 << 6;
 pub const HOST_CAP_WASI_FS: u32 = 1 << 7;
 pub const HOST_CAP_NODE: u32 = 1 << 8;
+pub const HOST_CAP_TIMERS: u32 = 1 << 9;
 pub const HOST_CAP_ALL: u32 = HOST_CAP_SYNC_CALL
     | HOST_CAP_CRYPTO
     | HOST_CAP_COMPRESSION
@@ -101,7 +106,8 @@ pub const HOST_CAP_ALL: u32 = HOST_CAP_SYNC_CALL
     | HOST_CAP_TZ
     | HOST_CAP_DYNAMIC
     | HOST_CAP_WASI_FS
-    | HOST_CAP_NODE;
+    | HOST_CAP_NODE
+    | HOST_CAP_TIMERS;
 
 pub const HOST_OP_INTL_DATA_LEN: u32 = 0x0100;
 pub const HOST_OP_INTL_LOCALE_OP: u32 = 0x0101;
@@ -186,6 +192,33 @@ pub const ASYNC_FETCH_REQ_MAGIC: u32 = 0x4654_4348;
 /// Magic for [`AsyncFetchRespHeader`] in Slot 2 (`"FRSP"`).
 pub const ASYNC_FETCH_RESP_MAGIC: u32 = 0x4652_5350;
 
+/// Magic for batched [`AsyncBatchYieldDesc`] in Slot 3 (`"AYLD"`), carrying
+/// `0..=N` concurrent outbound `fetch()` requests plus an optional monotonic
+/// timer wakeup deadline (`sleep_ns`) in a single [`HC_YIELD_ASYNC`] exit.
+pub const ASYNC_BATCH_REQ_MAGIC: u32 = 0x4159_4c44;
+/// Magic for batched [`AsyncBatchRespHeader`] in Slot 2 (`"ARSP"`).
+pub const ASYNC_BATCH_RESP_MAGIC: u32 = 0x4152_5350;
+
+/// Magic for [`HttpStreamChunkDesc`] in Slot 3 (`"HSTM"`).
+pub const HTTP_STREAM_MAGIC: u32 = 0x4853_544d;
+/// [`HttpStreamChunkDesc::flags`] bit: `status` and `headers_gpa..+headers_len` are valid.
+pub const HTTP_STREAM_FLAG_HEAD: u32 = 1 << 0;
+/// [`HttpStreamChunkDesc::flags`] bit: `body_gpa..+body_len` carries a body chunk.
+pub const HTTP_STREAM_FLAG_BODY: u32 = 1 << 1;
+/// [`HttpStreamChunkDesc::flags`] bit: end-of-stream (`ReadableStream` closed).
+pub const HTTP_STREAM_FLAG_EOF: u32 = 1 << 2;
+/// [`HttpStreamChunkDesc::flags`] bit: stream aborted after headers were committed.
+pub const HTTP_STREAM_FLAG_ERROR: u32 = 1 << 3;
+
+/// Binary HTTP request ingress prefix byte at [`SLOT2_INGRESS_GPA`]:
+/// `b'B'` + `u32 head_len_le` + `METHOD\tURL\nname\tvalue\n...` (`head_len` bytes)
+/// + raw binary body bytes (`ingress_len - 5 - head_len`).
+pub const HTTP_INGRESS_PREFIX_BINARY: u8 = b'B';
+/// Binary HTTP response egress prefix byte:
+/// `b'B'` + `u32 head_len_le` + `STATUS\nname\tvalue\n...` (`head_len` bytes)
+/// + raw binary body bytes.
+pub const HTTP_EGRESS_PREFIX_BINARY: u8 = b'B';
+
 /// Guest-allocated request descriptor in Slot 3 passed via `eax` to [`HC_HOST_CALL`].
 #[repr(C)]
 #[derive(Copy, Clone, Default)]
@@ -250,6 +283,63 @@ pub struct AsyncFetchRespHeader {
 }
 
 const _: () = assert!(core::mem::size_of::<AsyncFetchRespHeader>() == 32);
+
+/// Guest-allocated descriptor in Slot 3 passed via `eax` to [`HC_YIELD_ASYNC`]
+/// when yielding for `0..=N` concurrent outbound `fetch()` requests and/or a
+/// pending guest timer (`sleep_ns > 0`).
+///
+/// `fetches_gpa` points to an array of `fetch_count` [`AsyncFetchYieldDesc`]
+/// entries in Slot 3 (`0` when `fetch_count == 0`).
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct AsyncBatchYieldDesc {
+    pub magic: u32,
+    pub flags: u32,
+    pub fetch_count: u32,
+    pub _pad: u32,
+    /// Maximum host sleep duration in nanoseconds until the earliest guest
+    /// timer fires (`0` = no timer pending; `u64::MAX` = wait indefinitely for fetches).
+    pub sleep_ns: u64,
+    pub fetches_gpa: u64,
+}
+
+const _: () = assert!(core::mem::size_of::<AsyncBatchYieldDesc>() == 32);
+
+/// Host-populated batch response header written to [`SLOT2_HOST_RESP_GPA`]
+/// before resuming a guest suspended with [`AsyncBatchYieldDesc`].
+///
+/// Immediately followed by `resp_count` back-to-back `[AsyncFetchRespHeader +
+/// head_meta_bytes + body_bytes]` records (each 8-byte aligned or unpadded
+/// packed sequentially). `elapsed_ns` reports how long the host waited so the
+/// guest can advance/verify monotonic timer progress across `L2` hibernation.
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct AsyncBatchRespHeader {
+    pub magic: u32,
+    pub resp_count: u32,
+    pub flags: u32,
+    pub _pad: u32,
+    pub elapsed_ns: u64,
+}
+
+const _: () = assert!(core::mem::size_of::<AsyncBatchRespHeader>() == 24);
+
+/// Guest-allocated descriptor in Slot 3 passed via `eax` to [`HC_HTTP_STREAM_CHUNK`]
+/// for zero-copy streaming HTTP response headers and `ReadableStream` body chunks.
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct HttpStreamChunkDesc {
+    pub magic: u32,
+    pub flags: u32,
+    pub status: u32,
+    pub headers_len: u32,
+    pub headers_gpa: u64,
+    pub body_gpa: u64,
+    pub body_len: u32,
+    pub _pad: u32,
+}
+
+const _: () = assert!(core::mem::size_of::<HttpStreamChunkDesc>() == 40);
 
 // ---------------------------------------------------------------------------
 // ControlPage Flags
@@ -416,7 +506,9 @@ pub struct ControlPage {
     pub net_listen_port: u16,
     /// Optional explicit physical BAR0 GPA override for Ring-0 NVMe (`0` = PCI scan).
     pub nvme_bar0_gpa: u64,
-    pub _reserved: [u8; 4096 - 416],
+    /// Optional explicit physical MMIO BAR GPA override for modern `virtio-net 1.0` (`0` = PCI scan).
+    pub virtio_net_mmio_gpa: u64,
+    pub _reserved: [u8; 4096 - 424],
 }
 
 const _: () = assert!(core::mem::size_of::<ControlPage>() == 4096);

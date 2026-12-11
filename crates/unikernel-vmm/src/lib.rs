@@ -11,6 +11,8 @@ pub mod bare_image;
 pub mod dynamic_host;
 pub mod host_capabilities;
 pub mod hugepages;
+pub mod net_backend;
+pub mod node_l0;
 pub mod nvme_backend;
 pub mod nvme_emu;
 pub mod nvme_overlay;
