@@ -1,10 +1,16 @@
 //! `#![no_std]` zero-copy Slot 0 `FSI1` ICU4X Intl payload reader and
 //! `offscript:intl` host bridge.
 //!
-//! Serves exact `(marker, id)` payloads and `BestAvailableLocale` directly from
-//! the shared read-only Slot 0 `FSI1` blob (`0` dirty bytes per VM, `0` VMEXITs
-//! on exact hits), and delegates ICU4X locale fallback chains and canonicalizer /
-//! expander services to synchronous `HC_HOST_CALL` (`HOST_OP_INTL_*`).
+//! Serves `(marker, id)` payloads and `BestAvailableLocale` directly from the
+//! shared read-only Slot 0 `FSI1` blob (`0` dirty bytes per VM, `0` VMEXITs).
+//! With the Slot 0 `FSIC` locale index (precomputed by the VMM from the same
+//! blob), misses on the exact key follow the ICU4X fallback chain of the
+//! available locale, unit marker groups are searched together, and canonical
+//! available tags canonicalize to themselves — exactly as the host's
+//! `offscript_intl_host::{serve, canonicalize}` do — so ordinary `Intl`
+//! constructors take 0 VMEXITs. Tags outside the index and the remaining locale
+//! services (maximize/minimize, collations, ...) use synchronous `HC_HOST_CALL`
+//! (`HOST_OP_INTL_*`).
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -32,9 +38,92 @@ struct Fsi1Tables {
 
 #[derive(Copy, Clone)]
 struct Marker {
+    priority: u32,
     first: usize,
     count: usize,
 }
+
+/// Slot 0 `FSIC` locale index (`offscript_intl_host::pack_slot0_locale_index`).
+#[derive(Copy, Clone)]
+struct LocaleIndex {
+    blob: &'static [u8],
+    flags: u32,
+    canonical: usize,
+    chains: usize,
+    group_count: usize,
+    groups: usize,
+}
+
+impl LocaleIndex {
+    fn parse(blob: &'static [u8], available_count: usize) -> Option<Self> {
+        let word = |at: usize| Fsi1Tables::u32_at_raw(blob, at).map(|v| v as usize);
+        if blob.get(..4)? != b"FSIC" || word(4)? != 1 || word(8)? != available_count {
+            return None;
+        }
+        let index = Self {
+            blob,
+            flags: word(12)? as u32,
+            canonical: word(16)?,
+            chains: word(20)?,
+            group_count: word(24)?,
+            groups: word(28)?,
+        };
+        let ends = [
+            index.canonical.checked_add(available_count.div_ceil(8))?,
+            index.chains.checked_add(available_count.checked_mul(24)?)?,
+            index
+                .groups
+                .checked_add(index.group_count.checked_mul(12)?)?,
+        ];
+        ends.iter().all(|&end| end <= blob.len()).then_some(index)
+    }
+
+    #[inline]
+    fn word(&self, at: usize) -> u32 {
+        u32::from_le_bytes(self.blob[at..at + 4].try_into().unwrap())
+    }
+
+    fn is_canonical(&self, available: usize) -> bool {
+        self.blob[self.canonical + available / 8] & (1 << (available % 8)) != 0
+    }
+
+    /// `NUL`-separated fallback chain of an available tag (`priority`: the
+    /// `FSI1` marker's, `1` = script, `2` = region, else language).
+    fn chain(&self, available: usize, priority: u32) -> Option<&'static [u8]> {
+        let slot = available * 3
+            + if matches!(priority, 1 | 2) {
+                priority as usize
+            } else {
+                0
+            };
+        let at = self.chains + slot * 8;
+        let (off, len) = (self.word(at) as usize, self.word(at + 4));
+        if len == u32::MAX {
+            return None;
+        }
+        self.blob.get(off..off + len as usize)
+    }
+
+    /// The unit marker group containing `hash`, in the host's search order.
+    fn group(&self, hash: u32) -> Option<[u32; 3]> {
+        (0..self.group_count).find_map(|g| {
+            let at = self.groups + g * 12;
+            let group = [self.word(at), self.word(at + 4), self.word(at + 8)];
+            group.contains(&hash).then_some(group)
+        })
+    }
+}
+
+/// Outcome of resolving a payload against Slot 0 alone.
+enum Resolved {
+    Entry(usize),
+    Code(i32),
+    /// Outside the precomputed index: ask the host.
+    Host,
+}
+
+/// Longest fallback key (`locale` + `\x1E` + attributes) built on the stack.
+const MAX_KEY: usize = 128;
 
 #[derive(Copy, Clone)]
 struct Slot0Payload {
@@ -92,6 +181,7 @@ impl Fsi1Tables {
             let found = self.u32_at(at);
             if found == hash {
                 return Some(Marker {
+                    priority: self.u32_at(at + 4),
                     first: self.u32_at(at + 8) as usize,
                     count: self.u32_at(at + 12) as usize,
                 });
@@ -208,6 +298,7 @@ impl StagedPayload {
 
 pub struct IntlStore {
     tables: Option<Fsi1Tables>,
+    index: Option<LocaleIndex>,
     host_cap_flags: u32,
     host_call: HostCallFn,
     staged_bytes: Option<StagedPayload>,
@@ -220,6 +311,8 @@ impl IntlStore {
     pub fn new(
         intl_data_gpa: u64,
         intl_data_len: u64,
+        intl_index_gpa: u64,
+        intl_index_len: u64,
         host_cap_flags: u32,
         host_call: HostCallFn,
     ) -> Self {
@@ -231,8 +324,21 @@ impl IntlStore {
         } else {
             None
         };
+        let index = match tables {
+            Some(t) if intl_index_gpa != 0 && intl_index_len >= 32 => {
+                let slice = unsafe {
+                    core::slice::from_raw_parts(
+                        intl_index_gpa as *const u8,
+                        intl_index_len as usize,
+                    )
+                };
+                LocaleIndex::parse(slice, t.available_count)
+            }
+            _ => None,
+        };
         Self {
             tables,
+            index,
             host_cap_flags,
             host_call,
             staged_bytes: None,
@@ -247,8 +353,21 @@ impl IntlStore {
         self.staged_bytes = None;
         self.staged_checksum = None;
 
-        // Fast path: zero-VMEXIT exact match in Slot 0 `FSI1` blob!
-        if let Some(tables) = self.tables {
+        // Full resolution against Slot 0 `FSI1` + `FSIC` (0 VMEXITs).
+        if let (Some(tables), Some(index)) = (self.tables, self.index) {
+            match resolve(&tables, &index, marker, id, prefix) {
+                Resolved::Entry(entry) => {
+                    let p = tables.payload(entry);
+                    self.staged_bytes = Some(StagedPayload::Slot0(p.bytes));
+                    self.staged_checksum = p.checksum;
+                    self.slot0_hits = self.slot0_hits.wrapping_add(1);
+                    return p.bytes.len() as i32;
+                }
+                Resolved::Code(code) => return code,
+                Resolved::Host => {}
+            }
+        } else if let Some(tables) = self.tables {
+            // Without the index: zero-VMEXIT exact match in the `FSI1` blob.
             if let Some(m) = tables.marker(marker) {
                 let (locale, attrs) = id.split_once('\x1e').unwrap_or((id, ""));
                 let requested = if attrs.is_empty() { locale } else { id };
@@ -339,8 +458,18 @@ impl IntlStore {
 
     /// `offscript:intl::locale_op(op, input)`
     pub fn locale_op(&mut self, op: i32, input: &str, zones: &ZoneStore) -> Option<String> {
-        // Fast paths (0 VMEXITs!) using Slot 0 `FSI1` and `FSTZ1`:
+        // Fast paths (0 VMEXITs!) using Slot 0 `FSI1`, `FSIC` and `FSTZ1`:
         match op {
+            0 => {
+                // `canonicalize`: build-validated canonical tags are identities.
+                if let (Some(tables), Some(index)) = (self.tables, self.index) {
+                    if let Some(i) = tables.available_index(input) {
+                        if index.is_canonical(i) {
+                            return Some(String::from(input));
+                        }
+                    }
+                }
+            }
             1 => return Some(String::from("en-US")),
             2 => {
                 if let Some(tables) = self.tables {
@@ -359,6 +488,11 @@ impl IntlStore {
                             return Some(off.to_string());
                         }
                     }
+                }
+            }
+            11 => {
+                if let Some(index) = self.index {
+                    return Some((index.flags & 1 != 0).to_string());
                 }
             }
             _ => {}
@@ -381,4 +515,55 @@ impl IntlStore {
         }
         core::str::from_utf8(payload).ok().map(String::from)
     }
+}
+
+/// `offscript_intl_host::serve`'s lookup over Slot 0: the exact key, then the
+/// locale's ICU4X fallback chain (each with the request's attributes),
+/// searching every marker of a unit group at each step.
+fn resolve(
+    tables: &Fsi1Tables,
+    index: &LocaleIndex,
+    hash: u32,
+    id: &str,
+    prefix: bool,
+) -> Resolved {
+    let Some(requested_marker) = tables.marker(hash) else {
+        return Resolved::Code(UNKNOWN_MARKER);
+    };
+    let group = index.group(hash);
+    let find_here = |wanted: &[u8]| match group {
+        Some(hashes) => hashes
+            .iter()
+            .filter_map(|&h| tables.marker(h))
+            .find_map(|m| tables.find(&m, wanted, prefix)),
+        None => tables.find(&requested_marker, wanted, prefix),
+    };
+    let (locale, attributes) = id.split_once('\x1e').unwrap_or((id, ""));
+    let requested = if attributes.is_empty() { locale } else { id };
+    if let Some(entry) = find_here(requested.as_bytes()) {
+        return Resolved::Entry(entry);
+    }
+    let Some(chain) = tables
+        .available_index(locale)
+        .and_then(|i| index.chain(i, requested_marker.priority))
+    else {
+        return Resolved::Host;
+    };
+    let mut key = [0u8; MAX_KEY];
+    for candidate in chain.split(|&b| b == 0) {
+        let mut len = candidate.len();
+        if len > MAX_KEY || (!attributes.is_empty() && len + 1 + attributes.len() > MAX_KEY) {
+            return Resolved::Host;
+        }
+        key[..len].copy_from_slice(candidate);
+        if !attributes.is_empty() {
+            key[len] = 0x1e;
+            key[len + 1..len + 1 + attributes.len()].copy_from_slice(attributes.as_bytes());
+            len += 1 + attributes.len();
+        }
+        if let Some(entry) = find_here(&key[..len]) {
+            return Resolved::Entry(entry);
+        }
+    }
+    Resolved::Code(NOT_FOUND)
 }

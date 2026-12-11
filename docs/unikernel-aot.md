@@ -477,6 +477,20 @@ offscript vm serve server.uksnap --listen 127.0.0.1:8080 --workers 4 --stateless
 ```
 
 - **Supported HTTP entrypoints:** Standard `serve(req => new Response(...))`, WinterCG / Workers `export default { fetch(req) }` (including `.ts --mode js`), and ultra-low-latency raw `__es.module_host` handlers.
-- **Measured `offscript vm serve` HTTP/1.1 loopback performance (4 pinned KVM workers):**
-  - Raw `__es.module_host` over `hyper`: **`34,380–60,229 req/s`**, **`avg_kvm_run = 40.1–45.3 µs`**, strictly **`1.00 VMEXIT/request`**.
-  - Full Web Fetch `serve(req => Response.json(...))` from `.uksnap` with `--stateless-reset`: **`24.0 ms` cold server startup**, **`8,893 req/s`**, `avg_kvm_run = 294.9 µs`, `avg_reset = 19.6 µs`, strictly **`1.00 VMEXIT/request`**.
+
+---
+
+## 11. Dynamic `eval`/Tier-Up JIT, Full WASI/`--node-compat` & First-Principles Optimizations
+
+Unified on `unikernel/wasmtime-aot` with Ring-0 `offscript-unikernel` RX `PT_LOAD` at **`1.88 MiB` (`1,973,495 B < 2.00 MiB`, 0 relocations)**:
+
+1. **Dynamic Code Compilation & Tier-0 → Native Cranelift JIT (`crates/unikernel-host/src/dynamic.rs`, `src/unikernel_dynamic.rs`):**
+   - `new Function` (sync/async/generator), indirect + lexical-closure direct `eval()`, multi-file `.mjs` + `await import()` + JSON import attributes, `--lazy`, and `--tiered` (`tier_threshold = 2` hot loop promotes Tier-0 bytecode to `W^X` `RX` Cranelift `.cwasm` in `PML4[1..256]` mid-execution in **`3 VMEXIT`s total** across 10,000 calls).
+2. **Full WASI Preview 1/0.2, Sandboxed VFS, `--node-compat` & Direct `.wasm` (`crates/unikernel-host/src/{wasi,offscript_shims}.rs`, `crates/unikernel-vmm/src/wasi_host.rs`):**
+   - Zero-`VMEXIT` `clock_time_get`/`random_get`/`/tmp` tmpfs + clean `proc_exit(code)`, confined `--dir` host preopens (`O_NOFOLLOW` + `ENOTCAPABLE` escape rejection), `offscript:node` (`Buffer`, `process`, 0-`VMEXIT` `hrtime`, `node:fs`, `node:crypto`, `node:zlib`), single-vCPU `SharedArrayBuffer` + `Atomics` (`0 VMEXIT`s), and direct `offscript vm run <app.wasm|app.cwasm>`.
+3. **Opt #1 — Lazy Zero-Copy HTTP Bridge + Adaptive `0-VMEXIT` Shared-Memory SPSC Ring (`docs/unikernel-http-bridge.md`):**
+   - Cuts in-VM `serve(req => Response.json(...))` latency **`81 µs → 8 µs`** (`--stateless-reset`: **`695 µs → 92 µs`**) and raw handler **`37 µs → 2 µs`**; achieves **`115,898–133,180 req/s` (`Response.json`)** and **`93,106–155,489 req/s` (raw)** over real loopback HTTP/1.1 (`hyper`, 2 workers) at **`0.0000 VMEXIT`s/request during bursts**.
+4. **Opt #2 — Ring-0 Silicon Crypto (`AES-NI`/`PCLMULQDQ`/`SHA-NI`/`RDRAND`), Ring-0 Deflate/Gzip & `0-VMEXIT` Slot 0 `Intl` (`crates/unikernel-crypto`, `docs/unikernel-ring0-crypto-intl.md`):**
+   - Eliminates `15,830 → 0` `host_calls` on Web Crypto + Gzip (`randomUUID` `5.35 µs → 0.50 µs`, `64 KiB` CSPRNG `4.2 GiB/s`, `SHA-256` 64 B `7.8 µs → 1.5 µs`, `AES-GCM` 1 KiB `13.0 µs → 3.4 µs`) and drops `Intl` multi-formatter `host_calls` from `37 → 0` (excluding rare unbundled time zones).
+5. **Opt #5 — Host 2 MiB Hugepages (`Slot 0` THP × Stage-2 NPT) & 4-Way TLB Ablation (`crates/unikernel-vmm/src/hugepages.rs`, `docs/unikernel-hugepages.md`):**
+   - Backs `100%` (`24,576 / 24,576 KiB`) of shared `Slot 0` with 2 MiB `AnonHugePages` (`1.09×–1.23×` `KVM_RUN` speedup at `0 B` per-VM cost, preserving 4 KiB CoW granularity on multi-tenant pools), and up to **`1.63×–1.74×` faster `KVM_RUN`** in `FullCompute2M` mode.

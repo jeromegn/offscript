@@ -188,6 +188,9 @@ pub struct UnikernelImage {
     pub intl_cwasm: Option<(u64, u64)>,
     /// Optional shared read-only `FSI1` ICU4X Intl payload blob in Slot 0.
     pub intl_data: Option<(u64, u64)>,
+    /// `FSIC` locale index derived from `intl_data` (canonical tags + ICU4X
+    /// fallback chains), letting the guest resolve `Intl` data with 0 VMEXITs.
+    pub intl_canonical: Option<(u64, u64)>,
     /// Optional shared read-only `FSTZ1` indexed IANA TZif pack in Slot 0.
     pub tz_data: Option<(u64, u64)>,
     /// Bitmask of host-enabled capabilities (`HOST_CAP_*`).
@@ -243,7 +246,8 @@ impl UnikernelImage {
 
     /// Load the unikernel ELF and pack shared read-only `runtime.cwasm`, all 4
     /// lazy engine `.cwasm`s (`[regex, normalizer, temporal, intl]`), `FSI1`
-    /// Intl payload data, and `FSTZ1` IANA TZif zone data into Slot 0.
+    /// Intl payload data (plus its derived `FSIC` locale index), and `FSTZ1`
+    /// IANA TZif zone data into Slot 0.
     pub fn load_elf_with_capabilities(
         elf_bytes: &[u8],
         runtime_cwasm_bytes: Option<&[u8]>,
@@ -312,6 +316,8 @@ impl UnikernelImage {
         ];
         let intl_data_loc = place(intl_data_bytes);
         let tz_data_loc = place(tz_data_bytes);
+        let intl_index = intl_data_bytes.and_then(offscript_intl_host::pack_slot0_locale_index);
+        let intl_index_loc = place(intl_index.as_deref());
 
         let slot0_len = ((cursor + HUGE_PAGE_SIZE - 1) & !(HUGE_PAGE_SIZE - 1))
             .max(HUGE_PAGE_SIZE) as usize;
@@ -370,6 +376,12 @@ impl UnikernelImage {
         } else {
             None
         };
+        let intl_canonical = if let (Some((off, gpa, len)), Some(bytes)) = (intl_index_loc, &intl_index) {
+            slot0.as_mut_slice()[off..off + bytes.len()].copy_from_slice(bytes);
+            Some((gpa, len))
+        } else {
+            None
+        };
 
         finish_slot0(&slot0, slot0_mode);
         let slot0_sha256 = snapshot::sha256_bytes(slot0.as_slice());
@@ -383,6 +395,7 @@ impl UnikernelImage {
             engine_cwasm,
             intl_cwasm,
             intl_data,
+            intl_canonical,
             tz_data,
             host_cap_flags,
             slot0_hugepage_mode: slot0_mode,
@@ -432,6 +445,10 @@ impl UnikernelImage {
         if let Some((gpa, len)) = self.tz_data {
             ctrl.tz_data_gpa = gpa;
             ctrl.tz_data_len = len;
+        }
+        if let Some((gpa, len)) = self.intl_canonical {
+            ctrl.intl_canonical_gpa = gpa;
+            ctrl.intl_canonical_len = len;
         }
         ctrl.host_cap_flags = self.host_cap_flags;
     }

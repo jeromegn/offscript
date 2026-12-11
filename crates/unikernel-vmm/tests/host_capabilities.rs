@@ -473,6 +473,14 @@ console.log("rare=" + rare);
     assert!(rep_intl.console.contains("usd=$1,234,567.89"));
     assert!(rep_intl.console.contains("dtf=7/4/2026, 2:30"));
     assert!(rep_intl.console.contains("rare=2026-07-05T02:00:00+14:00[Pacific/Kiritimati]"));
+    // Slot 0 `FSIC` resolves every locale fallback chain and canonicalization
+    // in Ring 0; only the deliberately unbundled zone reaches host `jiff`
+    // (1 `HOST_OP_TZ_GET` + 4 `HOST_OP_TZ_OFFSET`).
+    assert!(
+        vm_intl.host_call_count() <= 5,
+        "Intl must not use HC_HOST_CALL (got {} calls)",
+        vm_intl.host_call_count()
+    );
 }
 
 #[test]
@@ -605,6 +613,419 @@ fn kvm_web_crypto_and_web_compression_full_roundtrip() {
     assert_eq!(rep.status, STATUS_OK, "console: {}", rep.console);
     assert_eq!(rep.console, expected);
     assert!(rep.console.contains("compression: gzip:true:true deflate:true:true deflate-raw:true:true brotli:true:true"));
+}
+
+/// Ring-0 Web Crypto + `deflate`/`gzip` parity workload: every primitive,
+/// mode, key, IV/tag size and padding/tamper/corruption edge case.
+const RING0_CRYPTO_GZIP_JS: &str = r##"(async () => {
+    const enc = new TextEncoder();
+    const hex = (b) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, "0")).join("");
+    const short = async (b) => hex(await crypto.subtle.digest("SHA-256", b)).slice(0, 16);
+    const out = [];
+    const perf = [];
+    const big = new Uint8Array(1 << 20);
+    for (let i = 0; i < big.length; i++) big[i] = (Math.imul(i, 2654435761) >>> 24) ^ ((i >> 9) & 0x3f);
+    const bytes = (n, seed) => {
+        const a = new Uint8Array(n);
+        for (let i = 0; i < n; i++) a[i] = (Math.imul(i + seed, 0x9e3779b1) >>> 23) & 0xff;
+        return a;
+    };
+    const hashes = ["SHA-1", "SHA-256", "SHA-384", "SHA-512"];
+    const time = async (name, mib, f) => {
+        const t0 = performance.now();
+        await f();
+        const ms = Math.max(performance.now() - t0, 0.001);
+        perf.push("perf:" + name + ":" + (mib / (ms / 1000)).toFixed(1) + " MiB/s (" + ms.toFixed(2) + " ms)");
+    };
+
+    // 1. Random (RDRAND) + randomUUID
+    const r1 = crypto.getRandomValues(new Uint8Array(65536));
+    const r2 = crypto.getRandomValues(new Uint8Array(65536));
+    let diff = 0;
+    for (let i = 0; i < r1.length; i++) diff += r1[i] !== r2[i];
+    const uuid = crypto.randomUUID();
+    out.push("random:" + (diff > 60000) + ":" + /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(uuid));
+
+    // 2. Digests across block/padding boundaries
+    const sizes = [0, 1, 55, 56, 63, 64, 111, 112, 127, 128, 1000, 65537];
+    for (const h of hashes) {
+        const parts = [];
+        for (const n of sizes) parts.push(hex(await crypto.subtle.digest(h, big.subarray(0, n))).slice(0, 12));
+        out.push(h + ":" + parts.join(","));
+    }
+
+    // 3. HMAC (short and longer-than-block keys)
+    for (const h of hashes) {
+        for (const klen of [20, 200]) {
+            const key = await crypto.subtle.importKey("raw", bytes(klen, klen), { name: "HMAC", hash: h }, false, ["sign", "verify"]);
+            const msg = big.subarray(0, 1000);
+            const sig = await crypto.subtle.sign("HMAC", key, msg);
+            const ok = await crypto.subtle.verify("HMAC", key, sig, msg);
+            const bad = await crypto.subtle.verify("HMAC", key, sig, big.subarray(1, 1001));
+            const shortSig = await crypto.subtle.verify("HMAC", key, sig.slice(0, 8), msg);
+            out.push("hmac-" + h + "-" + klen + ":" + hex(sig).slice(0, 16) + ":" + ok + bad + shortSig);
+        }
+    }
+
+    // 4. AES-GCM: key sizes, IV sizes, tag sizes, AAD, tamper
+    for (const kbits of [128, 192, 256]) {
+        const key = await crypto.subtle.importKey("raw", bytes(kbits / 8, kbits), "AES-GCM", false, ["encrypt", "decrypt"]);
+        for (const [ivlen, tag] of [[12, 128], [16, 96], [8, 32], [1, 128], [32, 64]]) {
+            const iv = bytes(ivlen, ivlen + kbits);
+            const parts = [];
+            for (const n of [0, 15, 16, 1000]) {
+                const alg = { name: "AES-GCM", iv, additionalData: bytes(n % 37, 7), tagLength: tag };
+                const ct = await crypto.subtle.encrypt(alg, key, big.subarray(0, n));
+                const pt = new Uint8Array(await crypto.subtle.decrypt(alg, key, ct));
+                let same = pt.length === n;
+                for (let i = 0; same && i < n; i++) same = pt[i] === big[i];
+                const tampered = new Uint8Array(ct);
+                tampered[0] ^= 1;
+                let rejected = false;
+                try { await crypto.subtle.decrypt(alg, key, tampered); } catch (e) { rejected = e.name; }
+                parts.push((await short(ct)).slice(0, 8) + "/" + ct.byteLength + "/" + same + "/" + rejected);
+            }
+            out.push("gcm-" + kbits + "-" + ivlen + "-" + tag + ":" + parts.join(","));
+        }
+    }
+
+    // 5. AES-CBC (PKCS#7) + bad padding
+    for (const kbits of [128, 192, 256]) {
+        const key = await crypto.subtle.importKey("raw", bytes(kbits / 8, 3 * kbits), "AES-CBC", false, ["encrypt", "decrypt"]);
+        const iv = bytes(16, 99);
+        const parts = [];
+        for (const n of [0, 15, 16, 33, 1000]) {
+            const ct = await crypto.subtle.encrypt({ name: "AES-CBC", iv }, key, big.subarray(0, n));
+            const pt = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-CBC", iv }, key, ct));
+            parts.push((await short(ct)).slice(0, 8) + "/" + ct.byteLength + "/" + (pt.length === n && pt.every((b, i) => b === big[i])));
+        }
+        let padErr = false;
+        try { await crypto.subtle.decrypt({ name: "AES-CBC", iv }, key, bytes(32, 5)); } catch (e) { padErr = e.name; }
+        out.push("cbc-" + kbits + ":" + parts.join(",") + ":" + padErr);
+    }
+
+    // 6. AES-CTR incl. low-bit counter wrap
+    for (const kbits of [128, 256]) {
+        const key = await crypto.subtle.importKey("raw", bytes(kbits / 8, 5 * kbits), "AES-CTR", false, ["encrypt", "decrypt"]);
+        const parts = [];
+        for (const length of [8, 64, 128]) {
+            const counter = bytes(16, length);
+            counter[15] = 0xfe;
+            const ct = await crypto.subtle.encrypt({ name: "AES-CTR", counter, length }, key, big.subarray(0, 100));
+            const pt = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-CTR", counter, length }, key, ct));
+            parts.push((await short(ct)).slice(0, 8) + "/" + pt.every((b, i) => b === big[i]));
+        }
+        out.push("ctr-" + kbits + ":" + parts.join(","));
+    }
+
+    // 7. AES-KW wrap / unwrap
+    for (const kbits of [128, 192, 256]) {
+        const kek = await crypto.subtle.importKey("raw", bytes(kbits / 8, 7 * kbits), "AES-KW", false, ["wrapKey", "unwrapKey"]);
+        const inner = await crypto.subtle.importKey("raw", bytes(32, 11), "AES-GCM", true, ["encrypt"]);
+        const wrapped = await crypto.subtle.wrapKey("raw", inner, kek, "AES-KW");
+        const back = await crypto.subtle.unwrapKey("raw", wrapped, kek, "AES-KW", "AES-GCM", true, ["encrypt"]);
+        out.push("kw-" + kbits + ":" + hex(wrapped).slice(0, 16) + ":" + (hex(await crypto.subtle.exportKey("raw", back)) === hex(bytes(32, 11))));
+    }
+
+    // 8. HKDF + PBKDF2
+    for (const h of hashes) {
+        const ikm = await crypto.subtle.importKey("raw", bytes(22, 1), "HKDF", false, ["deriveBits"]);
+        const a = await crypto.subtle.deriveBits({ name: "HKDF", hash: h, salt: bytes(13, 2), info: bytes(10, 3) }, ikm, 512);
+        const b = await crypto.subtle.deriveBits({ name: "HKDF", hash: h, salt: new Uint8Array(0), info: new Uint8Array(0) }, ikm, 256);
+        const pw = await crypto.subtle.importKey("raw", enc.encode("password"), "PBKDF2", false, ["deriveBits"]);
+        const c = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: h, salt: enc.encode("salt"), iterations: 1000 }, pw, 520);
+        out.push("kdf-" + h + ":" + hex(a).slice(0, 16) + ":" + hex(b).slice(0, 16) + ":" + hex(c).slice(0, 16) + "/" + c.byteLength);
+    }
+
+    // 9. generateKey (RDRAND) roundtrip
+    const gk = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
+    const gct = await crypto.subtle.encrypt({ name: "AES-GCM", iv: bytes(12, 1) }, gk, enc.encode("ring0"));
+    out.push("genkey:" + new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes(12, 1) }, gk, gct)) + ":" + (await crypto.subtle.exportKey("raw", gk)).byteLength);
+
+    // 10. Compression: gzip / deflate / deflate-raw, chunked 1 MiB + corrupt input
+    async function pump(stream, chunks) {
+        const w = stream.writable.getWriter();
+        const r = stream.readable.getReader();
+        const done = (async () => { for (const c of chunks) await w.write(c); await w.close(); })().catch(() => {});
+        const parts = [];
+        let total = 0;
+        while (true) {
+            const { value, done: end } = await r.read();
+            if (end) break;
+            parts.push(value);
+            total += value.byteLength;
+        }
+        await done;
+        const joined = new Uint8Array(total);
+        let off = 0;
+        for (const p of parts) { joined.set(p, off); off += p.byteLength; }
+        return joined;
+    }
+    const text = enc.encode("Offscript Ring-0 deflate parity! ".repeat(3000));
+    for (const format of ["gzip", "deflate", "deflate-raw"]) {
+        const parts = [];
+        // 256 KiB of mixed data keeps the runtime's chunk arrays within a 24 MiB Slot 3.
+        for (const input of [big.subarray(0, 1 << 18), text, new Uint8Array(0)]) {
+            const chunks = [input.subarray(0, 1000), input.subarray(1000, 300000), input.subarray(300000)];
+            const packed = await pump(new CompressionStream(format), chunks);
+            const halves = [packed.subarray(0, packed.length >> 1), packed.subarray(packed.length >> 1)];
+            const unpacked = await pump(new DecompressionStream(format), halves);
+            parts.push((await short(packed)).slice(0, 8) + "/" + packed.length + "/" + (await short(unpacked) === await short(input)));
+        }
+        let corrupt = false;
+        try { await pump(new DecompressionStream(format), [new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])]); } catch (e) { corrupt = e.name; }
+        let truncated = false;
+        const whole = await pump(new CompressionStream(format), [text]);
+        try { await pump(new DecompressionStream(format), [whole.subarray(0, whole.length - 3)]); } catch (e) { truncated = e.name; }
+        out.push(format + ":" + parts.join(",") + ":" + corrupt + ":" + truncated);
+    }
+
+    // Keep the console under one 4 KiB flush: long lines are compared by digest.
+    const lines = [];
+    for (const line of out) {
+        const at = line.indexOf(":");
+        lines.push(line.length <= 48 ? line : line.slice(0, at) + ":#" + (await short(enc.encode(line))).slice(0, 12));
+    }
+    console.log(lines.join("\n"));
+})().catch((e) => console.log("FAILED: " + e));
+"##;
+
+/// Ring-0 Web Crypto + `gzip` throughput (`perf:` lines are excluded from parity).
+const RING0_CRYPTO_GZIP_PERF_JS: &str = r##"(async () => {
+    const enc = new TextEncoder();
+    const hex = (b) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, "0")).join("");
+    const short = async (b) => hex(await crypto.subtle.digest("SHA-256", b)).slice(0, 16);
+    const out = [];
+    const perf = [];
+    const big = new Uint8Array(1 << 20);
+    for (let i = 0; i < big.length; i++) big[i] = (Math.imul(i, 2654435761) >>> 24) ^ ((i >> 9) & 0x3f);
+    const bytes = (n, seed) => {
+        const a = new Uint8Array(n);
+        for (let i = 0; i < n; i++) a[i] = (Math.imul(i + seed, 0x9e3779b1) >>> 23) & 0xff;
+        return a;
+    };
+    const hashes = ["SHA-1", "SHA-256", "SHA-384", "SHA-512"];
+    const time = async (name, mib, f) => {
+        const t0 = performance.now();
+        await f();
+        const ms = Math.max(performance.now() - t0, 0.001);
+        perf.push("perf:" + name + ":" + (mib / (ms / 1000)).toFixed(1) + " MiB/s (" + ms.toFixed(2) + " ms)");
+    };
+
+    async function pump(stream, chunks) {
+        const w = stream.writable.getWriter();
+        const r = stream.readable.getReader();
+        const done = (async () => { for (const c of chunks) await w.write(c); await w.close(); })().catch(() => {});
+        const parts = [];
+        let total = 0;
+        while (true) {
+            const { value, done: end } = await r.read();
+            if (end) break;
+            parts.push(value);
+            total += value.byteLength;
+        }
+        await done;
+        const joined = new Uint8Array(total);
+        let off = 0;
+        for (const p of parts) { joined.set(p, off); off += p.byteLength; }
+        return joined;
+    }
+    // Each case processes 1 MiB in 256 KiB operations (bounded garbage in 24 MiB Slot 3).
+    const blk = big.subarray(0, 1 << 18);
+    const reps = 4;
+    for (const h of hashes) {
+        await time(h.toLowerCase() + "-digest", 1, async () => { for (let i = 0; i < reps; i++) await crypto.subtle.digest(h, blk); });
+    }
+    const hk = await crypto.subtle.importKey("raw", bytes(32, 1), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    let mac;
+    await time("hmac-sha256", 1, async () => { for (let i = 0; i < reps; i++) mac = await crypto.subtle.sign("HMAC", hk, blk); });
+    const gkey = await crypto.subtle.importKey("raw", bytes(32, 2), "AES-GCM", false, ["encrypt", "decrypt"]);
+    let gcmCt;
+    await time("aes256-gcm-encrypt", 1, async () => { for (let i = 0; i < reps; i++) gcmCt = await crypto.subtle.encrypt({ name: "AES-GCM", iv: bytes(12, i) }, gkey, blk); });
+    await time("aes256-gcm-decrypt", 1, async () => { for (let i = 0; i < reps; i++) await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes(12, reps - 1) }, gkey, gcmCt); });
+    const ckey = await crypto.subtle.importKey("raw", bytes(16, 3), "AES-CTR", false, ["encrypt"]);
+    let ctrCt;
+    await time("aes128-ctr", 1, async () => { for (let i = 0; i < reps; i++) ctrCt = await crypto.subtle.encrypt({ name: "AES-CTR", counter: bytes(16, i), length: 64 }, ckey, blk); });
+    const bkey = await crypto.subtle.importKey("raw", bytes(16, 4), "AES-CBC", false, ["encrypt", "decrypt"]);
+    let cbcCt;
+    await time("aes128-cbc-encrypt", 1, async () => { for (let i = 0; i < reps; i++) cbcCt = await crypto.subtle.encrypt({ name: "AES-CBC", iv: bytes(16, i) }, bkey, blk); });
+    await time("aes128-cbc-decrypt", 1, async () => { for (let i = 0; i < reps; i++) await crypto.subtle.decrypt({ name: "AES-CBC", iv: bytes(16, reps - 1) }, bkey, cbcCt); });
+    const pk = await crypto.subtle.importKey("raw", enc.encode("pw"), "PBKDF2", false, ["deriveBits"]);
+    let dk;
+    const t0 = performance.now();
+    dk = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: enc.encode("s"), iterations: 100000 }, pk, 256);
+    perf.push("perf:pbkdf2-sha256-100k-iterations:" + (performance.now() - t0).toFixed(2) + " ms");
+    let gz;
+    await time("gzip-compress", 1, async () => { for (let i = 0; i < reps; i++) gz = await pump(new CompressionStream("gzip"), [blk]); });
+    let gunz;
+    await time("gzip-decompress", 1, async () => { for (let i = 0; i < reps; i++) gunz = await pump(new DecompressionStream("gzip"), [gz]); });
+    const rand = new Uint8Array(65536);
+    await time("getRandomValues", 4, async () => { for (let i = 0; i < 64; i++) crypto.getRandomValues(rand); });
+    // Small operations: per-call latency, where a VMEXIT round trip dominates.
+    const ops = async (name, n, f) => {
+        const t0 = performance.now();
+        for (let i = 0; i < n; i++) await f(i);
+        perf.push("perf:" + name + ":" + ((performance.now() - t0) * 1000 / n).toFixed(2) + " us/op");
+    };
+    const small = bytes(64, 5);
+    const kb = bytes(1024, 6);
+    await ops("sha-256-digest-64B", 2000, () => crypto.subtle.digest("SHA-256", small));
+    await ops("sha-512-digest-512KiB", 4, () => crypto.subtle.digest("SHA-512", big.subarray(0, 1 << 19)));
+    await ops("sha-256-digest-512KiB", 4, () => crypto.subtle.digest("SHA-256", big.subarray(0, 1 << 19)));
+    await ops("hmac-sha256-sign-64B", 2000, () => crypto.subtle.sign("HMAC", hk, small));
+    await ops("aes256-gcm-encrypt-1KiB", 1000, (i) => crypto.subtle.encrypt({ name: "AES-GCM", iv: small.subarray(0, 12) }, gkey, kb));
+    const r16 = new Uint8Array(16);
+    await ops("getRandomValues-16B", 5000, () => crypto.getRandomValues(r16));
+    await ops("randomUUID", 5000, () => crypto.randomUUID());
+    await ops("gzip-1KiB-stream", 200, () => pump(new CompressionStream("gzip"), [kb]));
+    console.log("results:" + hex(mac).slice(0, 12) + ":" + (await short(gcmCt)).slice(0, 12) + ":" + (await short(ctrCt)).slice(0, 12) + ":" + (await short(cbcCt)).slice(0, 12) + ":" + hex(dk).slice(0, 12) + ":" + gz.length + ":" + (await short(gunz) === await short(blk)));
+    console.log(perf.join("\n"));
+})().catch((e) => console.log("FAILED: " + e));
+"##;
+
+fn split_perf(console: &str) -> (String, Vec<&str>) {
+    let mut parity = String::new();
+    let mut perf = Vec::new();
+    for line in console.lines() {
+        if line.starts_with("perf:") {
+            perf.push(line);
+        } else {
+            parity.push_str(line);
+            parity.push('\n');
+        }
+    }
+    (parity, perf)
+}
+
+#[test]
+fn kvm_ring0_web_crypto_and_gzip_zero_vmexit_parity_and_throughput() {
+    let kvm = Kvm::new().expect("opening /dev/kvm");
+    let fix = full_fixture();
+
+    // Part A: throughput in a fresh VM, side by side with the reference CLI.
+    let expected_perf = run_with_host_offscript_cli("ring0_crypto_gzip_perf", RING0_CRYPTO_GZIP_PERF_JS);
+    let unit_perf = compile_split_unit(fix, "ring0_crypto_gzip_perf", RING0_CRYPTO_GZIP_PERF_JS);
+    let mut vm_perf = WarmVm::restore_from_layers(
+        &kvm,
+        &fix.kernel,
+        &fix.l0_template,
+        &[],
+        Some(&unit_perf),
+        [0xd9d, 0xeae, 0xfbf, 0x1d1],
+        23,
+    )
+    .unwrap();
+    let rep_perf = vm_perf.run_to_completion(&default_js_req()).unwrap();
+    let (guest_parity, guest_perf) = split_perf(&rep_perf.console);
+    let (host_parity, host_perf) = split_perf(&expected_perf);
+    eprintln!(
+        "Ring-0 Web Crypto + gzip throughput: kvm_run={} us, dirty={} KiB, exits={}, host_calls={}",
+        rep_perf.kvm_run_micros,
+        rep_perf.dirty_slot3_pages * 4,
+        rep_perf.exits,
+        vm_perf.host_call_count(),
+    );
+    for (guest, host) in guest_perf.iter().zip(host_perf.iter()) {
+        eprintln!("  guest {guest:<58} | host CLI {host}");
+    }
+    assert_eq!(rep_perf.status, STATUS_OK, "console: {}", rep_perf.console);
+    assert_eq!(guest_parity, host_parity);
+    assert!(guest_parity.ends_with(":true\n"), "{guest_parity}");
+    assert_eq!(vm_perf.host_call_count(), 0);
+    assert_eq!(rep_perf.exits, 1);
+
+    // Part B: full parity, everything in Ring 0 — 0 host calls, 1 exit (HC_DONE).
+    let expected = run_with_host_offscript_cli("ring0_crypto_gzip", RING0_CRYPTO_GZIP_JS);
+    let unit = compile_split_unit(fix, "ring0_crypto_gzip", RING0_CRYPTO_GZIP_JS);
+    let mut vm = WarmVm::restore_from_layers(
+        &kvm,
+        &fix.kernel,
+        &fix.l0_template,
+        &[],
+        Some(&unit),
+        [0x515, 0x626, 0x737, 0x848],
+        21,
+    )
+    .unwrap();
+    let rep = vm.run_to_completion(&default_js_req()).unwrap();
+    eprintln!(
+        "Ring-0 Web Crypto + gzip/deflate parity: kvm_run={} us, dirty={} KiB, exits={}, host_calls={}",
+        rep.kvm_run_micros,
+        rep.dirty_slot3_pages * 4,
+        rep.exits,
+        vm.host_call_count(),
+    );
+    assert_eq!(rep.status, STATUS_OK, "console: {}", rep.console);
+    assert_eq!(rep.console, expected, "Ring-0 crypto/compression diverged from the reference CLI");
+    assert!(rep.console.contains("random:true:true"));
+    assert!(rep.console.contains("genkey:ring0:32"));
+    assert_eq!(vm.host_call_count(), 0, "Ring-0 Web Crypto + deflate/gzip must take 0 host calls");
+    assert_eq!(rep.exits, 1, "Ring-0 Web Crypto + deflate/gzip must take 0 VMEXITs before HC_DONE");
+
+    // Part C: more concurrent streams than the Ring-0 codec budget — the
+    // overflow streams step through the host over HC_HOST_CALL with
+    // byte-identical output.
+    let overflow_js = r#"
+(async () => {
+    const enc = new TextEncoder();
+    const hex = (b) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, "0")).join("");
+    async function pump(stream, chunks) {
+        const w = stream.writable.getWriter();
+        const r = stream.readable.getReader();
+        const done = (async () => { for (const c of chunks) await w.write(c); await w.close(); })();
+        const parts = [];
+        let total = 0;
+        while (true) {
+            const { value, done: end } = await r.read();
+            if (end) break;
+            parts.push(value);
+            total += value.byteLength;
+        }
+        await done;
+        const joined = new Uint8Array(total);
+        let off = 0;
+        for (const p of parts) { joined.set(p, off); off += p.byteLength; }
+        return joined;
+    }
+    const inputs = [];
+    for (let i = 0; i < 7; i++) inputs.push(enc.encode(("stream " + i + " payload; ").repeat(2000 + i * 300)));
+    const packed = await Promise.all(inputs.map((input, i) =>
+        pump(new CompressionStream(i % 2 ? "deflate" : "gzip"), [input.subarray(0, 5000), input.subarray(5000)])));
+    const unpacked = await Promise.all(packed.map((p, i) => pump(new DecompressionStream(i % 2 ? "deflate" : "gzip"), [p])));
+    const lines = [];
+    for (let i = 0; i < 7; i++) {
+        const digest = hex(await crypto.subtle.digest("SHA-256", packed[i])).slice(0, 16);
+        lines.push(i + ":" + packed[i].length + ":" + digest + ":" + (hex(unpacked[i]) === hex(inputs[i])));
+    }
+    console.log(lines.join("\n"));
+})();
+"#;
+    let expected_overflow = run_with_host_offscript_cli("ring0_codec_overflow", overflow_js);
+    let unit_overflow = compile_split_unit(fix, "ring0_codec_overflow", overflow_js);
+    let mut vm_overflow = WarmVm::restore_from_layers(
+        &kvm,
+        &fix.kernel,
+        &fix.l0_template,
+        &[],
+        Some(&unit_overflow),
+        [0x959, 0xa6a, 0xb7b, 0xc8c],
+        22,
+    )
+    .unwrap();
+    let rep_overflow = vm_overflow.run_to_completion(&default_js_req()).unwrap();
+    eprintln!(
+        "Ring-0 codec budget overflow (7 concurrent streams): kvm_run={} us, exits={}, host_calls={}",
+        rep_overflow.kvm_run_micros,
+        rep_overflow.exits,
+        vm_overflow.host_call_count(),
+    );
+    assert_eq!(rep_overflow.status, STATUS_OK, "console: {}", rep_overflow.console);
+    assert_eq!(rep_overflow.console, expected_overflow);
+    assert!(!rep_overflow.console.contains("false"));
+    assert!(
+        vm_overflow.host_call_count() > 0,
+        "streams past the Ring-0 codec budget must fall back to the host"
+    );
 }
 
 #[test]

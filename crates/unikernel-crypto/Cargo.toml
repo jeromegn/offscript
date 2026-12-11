@@ -1,0 +1,19 @@
+[package]
+name = "offscript-unikernel-crypto"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "#![no_std] Ring-0 hardware crypto (RDRAND, SHA-NI, AES-NI, PCLMULQDQ) and deflate/gzip codecs for Offscript unikernels"
+
+[dependencies]
+# Same streaming deflate/inflate core as the host's `flate2` `rust_backend`.
+miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
+
+# Differential tests against the RustCrypto crates the reference CLI uses
+# (`crates/crypto-host`). Not part of the guest build.
+[dev-dependencies]
+sha1 = { version = "0.10", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+hmac = { version = "0.12", default-features = false }
+hkdf = { version = "0.12", default-features = false }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }

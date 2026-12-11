@@ -24,6 +24,7 @@ extern crate alloc;
 pub mod crypto_compression;
 pub mod dynamic;
 pub mod fetch;
+pub use offscript_unikernel_crypto::{deflate, hw_crypto};
 pub mod intl;
 pub mod math;
 mod math_tables;
@@ -86,6 +87,8 @@ pub struct UnikernelHostState {
     pub wasi: wasi::WasiState,
     pub node: offscript_shims::NodeHostState,
     pub shared: offscript_shims::SharedMemState,
+    /// Ring-0 `CompressionStream` codec budget + output scratch.
+    pub compression: crypto_compression::CompressionState,
 }
 
 impl UnikernelHostState {
@@ -108,7 +111,16 @@ impl UnikernelHostState {
         let host_call = callbacks.host_call;
 
         let zones = tz::ZoneStore::new(tz_data_gpa, tz_data_len, host_cap_flags, host_call);
-        let intl = intl::IntlStore::new(intl_data_gpa, intl_data_len, host_cap_flags, host_call);
+        let intl_index_gpa = unsafe { read_volatile(&raw const ctrl.intl_canonical_gpa) };
+        let intl_index_len = unsafe { read_volatile(&raw const ctrl.intl_canonical_len) };
+        let intl = intl::IntlStore::new(
+            intl_data_gpa,
+            intl_data_len,
+            intl_index_gpa,
+            intl_index_len,
+            host_cap_flags,
+            host_call,
+        );
 
         let mut engine_images = [PrecompiledEngineImage::default(); 4];
         for i in 0..3 {
@@ -142,6 +154,7 @@ impl UnikernelHostState {
             wasi: wasi::WasiState::new(),
             node: offscript_shims::NodeHostState::default(),
             shared: offscript_shims::SharedMemState::new(),
+            compression: crypto_compression::CompressionState::default(),
         }
     }
 
@@ -189,6 +202,8 @@ impl UnikernelHostState {
         self.wasi.invalidate_for_resume();
         self.node.invalidate_for_resume();
         self.shared.invalidate_for_resume();
+        // The restored guest may run on a CPU with different crypto extensions.
+        hw_crypto::invalidate_features();
         self.seen_resume_gen = generation;
     }
 
@@ -619,10 +634,14 @@ fn link_matching(
         )?;
     }
 
+    // One `fn(f64) -> f64` pointer type: Wasmtime's `IntoFunc` trampoline is
+    // instantiated once for all unary `Math.*` imports instead of once per
+    // closure type (keeps the Ring-0 ELF inside its single 2 MiB hugepage).
     macro_rules! link_unary_math {
         ($name:literal, $func:path) => {
             if wanted("offscript:js", $name) {
-                linker.func_wrap("offscript:js", $name, |v: f64| -> f64 { $func(v) })?;
+                let f: fn(f64) -> f64 = $func;
+                linker.func_wrap("offscript:js", $name, f)?;
             }
         };
     }
