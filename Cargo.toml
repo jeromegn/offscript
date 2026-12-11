@@ -114,7 +114,7 @@ probe-native-allocator = []
 # Apply the startup-only glibc preparation profile in the embedding probe.
 probe-glibc-allocator = []
 jemalloc = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-sys"]
-http = ["wasmtime/call-hook", "dep:wasmtime-environ", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:tokio", "dep:reqwest"]
+http = ["wasmtime/call-hook", "dep:wasmtime-environ", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:tokio", "dep:reqwest", "offscript-unikernel-vmm?/async-storage"]
 http-memory-diagnostics = ["http"]
 test262-cache = ["wasmtime/incremental-cache"]
 # Builds src/bin/qjs-wasm-host.rs, which hosts QuickJS-NG compiled to Wasm for

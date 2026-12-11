@@ -203,11 +203,7 @@ pub trait NvmeBlockBackend: Send + 'static {
 /// Object-safe internal wrapper around [`NvmeBlockBackend`] writing tokens into
 /// [`SnapshotTokenBuf`] with zero heap allocation for `<= 64`-byte tokens.
 pub(crate) trait ErasedNvmeBackend: Send {
-    fn size(&self) -> u64;
-    fn read_only(&self) -> bool;
-    fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<()>;
     fn poll_read_at(&self, off: u64, buf: &mut [u8]) -> StoragePoll<ReadCompletion>;
-    fn commit_batch(&mut self, runs: &[(u64, &[u8])]) -> std::io::Result<()>;
     fn poll_commit_batch(&mut self, runs: &[(u64, &[u8])]) -> StoragePoll<()>;
     fn durable_token_buf(&self) -> SnapshotTokenBuf;
     fn rewind_to_token(&mut self, token: &[u8]) -> std::io::Result<()>;
@@ -215,28 +211,8 @@ pub(crate) trait ErasedNvmeBackend: Send {
 
 impl<B: NvmeBlockBackend> ErasedNvmeBackend for B {
     #[inline]
-    fn size(&self) -> u64 {
-        NvmeBlockBackend::size(self)
-    }
-
-    #[inline]
-    fn read_only(&self) -> bool {
-        NvmeBlockBackend::read_only(self)
-    }
-
-    #[inline]
-    fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
-        NvmeBlockBackend::read_at(self, off, buf)
-    }
-
-    #[inline]
     fn poll_read_at(&self, off: u64, buf: &mut [u8]) -> StoragePoll<ReadCompletion> {
         NvmeBlockBackend::poll_read_at(self, off, buf)
-    }
-
-    #[inline]
-    fn commit_batch(&mut self, runs: &[(u64, &[u8])]) -> std::io::Result<()> {
-        NvmeBlockBackend::commit_batch(self, runs)
     }
 
     #[inline]
