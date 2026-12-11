@@ -508,6 +508,32 @@ pub struct NvmeEmuStats {
     pub bytes_read: u64,
     pub bytes_written: u64,
     pub errors: u64,
+    /// I/O SQ tail doorbells (each one MMIO exit; a pipelined guest rings
+    /// one for up to 32 commands).
+    pub io_sq_doorbells: u64,
+    /// Async cold reads that carried more than one SQE ([`PendingNvmeIo`]
+    /// with commands folded in behind the first miss), those extra
+    /// commands, and the largest batch.
+    pub read_batches: u64,
+    pub batched_read_cmds: u64,
+    pub max_read_batch: u32,
+}
+
+/// Commands folded into one async cold read (the guest driver's `QD`).
+pub const MAX_READ_BATCH: usize = 32;
+
+/// One Read SQE retired by a batched [`PendingNvmeIo`]: its pending segments
+/// are the next `pending` entries of the combined segment list.
+#[derive(Clone, Copy)]
+struct BatchedRead {
+    qid: usize,
+    cqid: usize,
+    sq_head: u16,
+    cid: u32,
+    bytes: u64,
+    pending: usize,
+    /// Status decided at submission (`SC_SUCCESS` unless validation failed).
+    status: u16,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -550,6 +576,11 @@ pub struct NvmeEmulator {
     dma_dirty: Vec<u64>,
     dma_dirty_any: bool,
     pending_io: Option<PendingNvmeIo>,
+    /// Commands retired by the in-flight batched cold read (empty unless
+    /// more than one SQE was folded into it; capacity ≤ `MAX_READ_BATCH`).
+    read_batch: Vec<BatchedRead>,
+    /// Read SQEs one cold read may carry (`1` = one command per pending I/O).
+    max_read_batch: usize,
     stats: NvmeEmuStats,
 }
 
@@ -583,6 +614,8 @@ impl NvmeEmulator {
             dma_dirty: Vec::new(),
             dma_dirty_any: false,
             pending_io: None,
+            read_batch: Vec::new(),
+            max_read_batch: 1,
             stats: NvmeEmuStats::default(),
         }
     }
@@ -597,6 +630,28 @@ impl NvmeEmulator {
 
     pub fn into_disk(self) -> NvmeDisk {
         self.disk
+    }
+
+    /// Let one async cold read carry up to `n` Read SQEs (clamped to
+    /// `1..=`[`MAX_READ_BATCH`]). When a Read misses, the Reads queued behind
+    /// it on the same SQ are polled too and every miss rides in the same
+    /// [`PendingNvmeIo`], so its awaiter (`async_storage::drive_pending_io`,
+    /// [`block_on_pending_io`]) fetches them concurrently: one backend round
+    /// trip for a whole `QD = 32` batch. CQEs are posted in submission order
+    /// once all of them land. The default `1` keeps one command per pending
+    /// I/O (later misses chain as separate yields).
+    pub fn set_max_read_batch(&mut self, n: usize) {
+        self.max_read_batch = n.clamp(1, MAX_READ_BATCH);
+    }
+
+    pub fn max_read_batch(&self) -> usize {
+        self.max_read_batch
+    }
+
+    /// Builder form of [`Self::set_max_read_batch`].
+    pub fn with_max_read_batch(mut self, n: usize) -> Self {
+        self.set_max_read_batch(n);
+        self
     }
 
     pub fn stats(&self) -> NvmeEmuStats {
@@ -618,7 +673,7 @@ impl NvmeEmulator {
     /// `Flush`. Commands complete synchronously on the doorbell exit, so this
     /// only fails if the guest left SQ entries behind a full CQ.
     pub fn quiesce_check(&self) -> Result<()> {
-        if self.pending_io.is_some() {
+        if self.pending_io.is_some() || !self.read_batch.is_empty() {
             bail!("NVMe controller has an async storage operation in flight");
         }
         for (qid, sq) in self.sqs.iter().enumerate() {
@@ -659,6 +714,8 @@ impl NvmeEmulator {
     }
 
     fn apply_controller_state(&mut self, st: &NvmeControllerState) {
+        // Queue state is replaced: commands of an abandoned batch are gone.
+        self.read_batch.clear();
         self.lba_shift = st.lba_shift;
         self.serial = st.serial;
         self.cf8 = st.cf8;
@@ -934,6 +991,7 @@ impl NvmeEmulator {
                 }
                 self.stats.doorbells += 1;
                 if idx % 2 == 0 {
+                    self.stats.io_sq_doorbells += u64::from(qid != 0);
                     if let Some(sq) = self.sqs[qid].as_mut() {
                         if v < sq.size {
                             sq.tail = v;
@@ -976,6 +1034,7 @@ impl NvmeEmulator {
         } else if v & 1 == 0 && was {
             self.sqs = [None; MAX_QUEUES];
             self.cqs = [None; MAX_QUEUES];
+            self.read_batch.clear();
             self.csts = 0;
         }
         if (v >> 14) & 3 != 0 {
@@ -1001,14 +1060,10 @@ impl NvmeEmulator {
             if (cq.tail + 1) % cq.size == cq.head {
                 return; // CQ full: resume on the CQ head doorbell.
             }
-            let Some(sqe) = ram.slice(sq.base + u64::from(sq.head) * 64, 64) else {
+            let Some(cmd) = fetch_sqe(&sq, ram) else {
                 self.csts |= 1 << 1;
                 return;
             };
-            let mut cmd = [0u32; 16];
-            for (i, w) in cmd.iter_mut().enumerate() {
-                *w = u32::from_le_bytes(sqe[i * 4..i * 4 + 4].try_into().unwrap());
-            }
             let head = (sq.head + 1) % sq.size;
             if let Some(s) = self.sqs[qid].as_mut() {
                 s.head = head;
@@ -1046,28 +1101,18 @@ impl NvmeEmulator {
         ram: &GuestRam,
     ) {
         let status = match completion {
+            PendingNvmeCompletion::Read { segments, .. } if !self.read_batch.is_empty() => {
+                self.complete_read_batch(segments, ram);
+                self.process_sq(meta.qid, ram);
+                return;
+            }
             PendingNvmeCompletion::Read {
                 total_bytes,
                 segments,
             } => {
                 let mut ok = true;
                 for (gpa, len, res) in segments {
-                    match res {
-                        Ok(ReadCompletion::FilledInPlace) => {
-                            self.mark_dirty(gpa, len);
-                        }
-                        Ok(ReadCompletion::Bytes(bytes)) => {
-                            if bytes.len() == len
-                                && let Some(dst) = ram.slice(gpa, len)
-                            {
-                                dst.copy_from_slice(&bytes);
-                                self.mark_dirty(gpa, len);
-                            } else {
-                                ok = false;
-                            }
-                        }
-                        Err(_) => ok = false,
-                    }
+                    ok &= self.retire_read_segment(gpa, len, res, ram);
                 }
                 if ok {
                     self.stats.reads += 1;
@@ -1109,6 +1154,178 @@ impl NvmeEmulator {
             ram,
         );
         self.process_sq(meta.qid, ram);
+    }
+
+    /// Land one completed cold segment in guest RAM (DMA-dirty tracked).
+    fn retire_read_segment(
+        &mut self,
+        gpa: u64,
+        len: usize,
+        res: std::io::Result<ReadCompletion>,
+        ram: &GuestRam,
+    ) -> bool {
+        match res {
+            Ok(ReadCompletion::FilledInPlace) => {
+                self.mark_dirty(gpa, len);
+                true
+            }
+            Ok(ReadCompletion::Bytes(bytes)) => match ram.slice(gpa, len) {
+                Some(dst) if bytes.len() == len => {
+                    dst.copy_from_slice(&bytes);
+                    self.mark_dirty(gpa, len);
+                    true
+                }
+                _ => false,
+            },
+            Err(_) => false,
+        }
+    }
+
+    /// Retire every SQE of a batched cold read, posting CQEs in submission
+    /// order (each command owns the next `pending` combined segments).
+    fn complete_read_batch(&mut self, segments: Vec<(u64, usize, std::io::Result<ReadCompletion>)>, ram: &GuestRam) {
+        let mut batch = std::mem::take(&mut self.read_batch);
+        let mut segs = segments.into_iter();
+        for b in &batch {
+            let mut ok = b.status == SC_SUCCESS;
+            for _ in 0..b.pending {
+                ok &= match segs.next() {
+                    Some((gpa, len, res)) => self.retire_read_segment(gpa, len, res, ram),
+                    None => false,
+                };
+            }
+            let status = if b.status != SC_SUCCESS {
+                b.status
+            } else if ok {
+                self.stats.reads += 1;
+                self.stats.bytes_read += b.bytes;
+                SC_SUCCESS
+            } else {
+                SC_INTERNAL_ERROR
+            };
+            if status != SC_SUCCESS {
+                self.stats.errors += 1;
+            }
+            self.post_cqe(b.cqid, b.qid as u16, b.sq_head, b.cid, status, 0, ram);
+        }
+        // Keep the (≤ MAX_READ_BATCH) allocation for the next batch.
+        batch.clear();
+        self.read_batch = batch;
+    }
+
+    /// Validate a Read SQE and poll its PRP segments: hits land in guest RAM
+    /// now, misses append `(gpa, len, future)` to `pending`. On error the
+    /// command's own futures are dropped again. Returns the transfer size.
+    fn poll_read_cmd(
+        &mut self,
+        cmd: &[u32; 16],
+        ram: &GuestRam,
+        pending: &mut Vec<(u64, usize, BoxStorageFuture<ReadCompletion>)>,
+    ) -> Result<u64, u16> {
+        if cmd[1] != 1 {
+            return Err(SC_INVALID_NAMESPACE);
+        }
+        let slba = u64::from(cmd[10]) | (u64::from(cmd[11]) << 32);
+        let nlb = u64::from(cmd[12] & 0xffff) + 1;
+        let blocks = self.disk.size >> self.lba_shift;
+        if slba.checked_add(nlb).is_none_or(|end| end > blocks) {
+            return Err(SC_LBA_OUT_OF_RANGE);
+        }
+        let bytes = nlb << self.lba_shift;
+        if bytes > MAX_TRANSFER {
+            return Err(SC_INVALID_FIELD);
+        }
+        let mut segs = Vec::with_capacity(4);
+        prp_segments(cmd, bytes, ram, &mut segs)?;
+        let mark = pending.len();
+        let mut pos = slba << self.lba_shift;
+        for (gpa, len) in segs {
+            let buf = ram.slice(gpa, len).expect("validated PRP");
+            // Ok(true) = landed in guest RAM now.
+            let res = match self.disk.poll_read_at(pos, buf) {
+                StoragePoll::Ready(Ok(ReadCompletion::FilledInPlace)) => Ok(true),
+                StoragePoll::Ready(Ok(ReadCompletion::Bytes(b))) if b.len() == len => {
+                    buf.copy_from_slice(&b);
+                    Ok(true)
+                }
+                StoragePoll::Ready(_) => Err(SC_INTERNAL_ERROR),
+                StoragePoll::Pending(fut) => {
+                    pending.push((gpa, len, fut));
+                    Ok(false)
+                }
+            };
+            match res {
+                Ok(true) => self.mark_dirty(gpa, len),
+                Ok(false) => {}
+                Err(sc) => {
+                    pending.truncate(mark);
+                    return Err(sc);
+                }
+            }
+            pos += len as u64;
+        }
+        Ok(bytes)
+    }
+
+    /// After a Read SQE of `qid` missed, fold the Read SQEs queued behind it
+    /// (same doorbell) into the same pending I/O so every cold segment is
+    /// fetched concurrently: `N` scattered misses cost one backend round trip
+    /// instead of `N`. Stops at the first non-Read command, at
+    /// [`MAX_READ_BATCH`], or when the CQ could not take every completion.
+    /// `first` is the missed command; returns true when anything was folded.
+    fn fold_queued_reads(
+        &mut self,
+        qid: usize,
+        first: BatchedRead,
+        ram: &GuestRam,
+        pending: &mut Vec<(u64, usize, BoxStorageFuture<ReadCompletion>)>,
+    ) -> bool {
+        let cqid = first.cqid;
+        let Some(cq) = self.cqs[cqid] else { return false };
+        // CQ slots free after the first command's completion.
+        let free = ((cq.head + cq.size - cq.tail - 1) % cq.size).saturating_sub(1) as usize;
+        let limit = self.max_read_batch.saturating_sub(1).min(free);
+        let mut folded = 0usize;
+        while folded < limit {
+            let Some(sq) = self.sqs[qid] else { break };
+            if sq.head == sq.tail {
+                break;
+            }
+            let Some(cmd) = fetch_sqe(&sq, ram) else { break };
+            if cmd[0] as u8 != 0x02 {
+                break;
+            }
+            let head = (sq.head + 1) % sq.size;
+            if let Some(s) = self.sqs[qid].as_mut() {
+                s.head = head;
+            }
+            self.stats.io_commands += 1;
+            if folded == 0 {
+                self.read_batch.clear();
+                self.read_batch.push(first);
+            }
+            let before = pending.len();
+            let (status, bytes) = match self.poll_read_cmd(&cmd, ram, pending) {
+                Ok(bytes) => (SC_SUCCESS, bytes),
+                Err(sc) => (sc, 0),
+            };
+            self.read_batch.push(BatchedRead {
+                qid,
+                cqid,
+                sq_head: head as u16,
+                cid: cmd[0] >> 16,
+                bytes,
+                pending: pending.len() - before,
+                status,
+            });
+            folded += 1;
+        }
+        if folded > 0 {
+            self.stats.read_batches += 1;
+            self.stats.batched_read_cmds += folded as u64;
+            self.stats.max_read_batch = self.stats.max_read_batch.max(folded as u32 + 1);
+        }
+        folded > 0
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1295,6 +1512,31 @@ impl NvmeEmulator {
         if opc == 0x09 {
             return Some(SC_SUCCESS); // Dataset Management (deallocate hint)
         }
+        if opc == 0x02 {
+            let mut pending_segments = Vec::new();
+            let bytes = match self.poll_read_cmd(cmd, ram, &mut pending_segments) {
+                Ok(bytes) => bytes,
+                Err(sc) => return Some(sc),
+            };
+            if pending_segments.is_empty() {
+                self.stats.reads += 1;
+                self.stats.bytes_read += bytes;
+                return Some(SC_SUCCESS);
+            }
+            let first = BatchedRead { qid, cqid, sq_head, cid, bytes, pending: pending_segments.len(), status: SC_SUCCESS };
+            self.fold_queued_reads(qid, first, ram, &mut pending_segments);
+            self.pending_io = Some(PendingNvmeIo {
+                qid,
+                cqid,
+                sq_head,
+                cid,
+                kind: PendingNvmeKind::Read {
+                    total_bytes: bytes,
+                    pending_segments,
+                },
+            });
+            return None;
+        }
         let slba = u64::from(cmd[10]) | (u64::from(cmd[11]) << 32);
         let nlb = u64::from(cmd[12] & 0xffff) + 1;
         let blocks = self.disk.size >> self.lba_shift;
@@ -1322,45 +1564,8 @@ impl NvmeEmulator {
             return Some(sc);
         }
         let mut pos = off;
-        if opc == 0x02 {
-            let mut pending_segments = Vec::new();
-            for (gpa, len) in segs {
-                let buf = ram.slice(gpa, len).expect("validated PRP");
-                match self.disk.poll_read_at(pos, buf) {
-                    StoragePoll::Ready(Ok(ReadCompletion::FilledInPlace)) => {
-                        self.mark_dirty(gpa, len);
-                    }
-                    StoragePoll::Ready(Ok(ReadCompletion::Bytes(b))) => {
-                        if b.len() != len {
-                            return Some(SC_INTERNAL_ERROR);
-                        }
-                        buf.copy_from_slice(&b);
-                        self.mark_dirty(gpa, len);
-                    }
-                    StoragePoll::Ready(Err(_)) => return Some(SC_INTERNAL_ERROR),
-                    StoragePoll::Pending(fut) => {
-                        pending_segments.push((gpa, len, fut));
-                    }
-                }
-                pos += len as u64;
-            }
-            if !pending_segments.is_empty() {
-                self.pending_io = Some(PendingNvmeIo {
-                    qid,
-                    cqid,
-                    sq_head,
-                    cid,
-                    kind: PendingNvmeKind::Read {
-                        total_bytes: bytes,
-                        pending_segments,
-                    },
-                });
-                return None;
-            }
-            self.stats.reads += 1;
-            self.stats.bytes_read += bytes;
-            Some(SC_SUCCESS)
-        } else {
+        // Write (0x01): reads returned above.
+        {
             let mut spill_fut: Option<BoxStorageFuture<()>> = None;
             let mut post_spill_tail: Vec<u8> = Vec::new();
             let mut post_spill_off: u64 = 0;
@@ -1501,7 +1706,8 @@ pub fn service_exit_async(
 }
 
 /// Route one PCI/MMIO `VcpuExit` to the attached emulator synchronously
-/// (blocking on any [`StoragePoll::Pending`] futures inline).
+/// (blocking on any [`StoragePoll::Pending`] futures inline; the segments of
+/// one pending I/O, possibly spanning a whole batch of SQEs, run concurrently).
 pub fn service_exit(
     mut nvme: Option<&mut NvmeEmulator>,
     exit: kvm_ioctls::VcpuExit<'_>,
@@ -1509,12 +1715,58 @@ pub fn service_exit(
 ) -> Result<()> {
     let mut pending = service_exit_async(nvme.as_deref_mut(), exit, ram)?;
     while let Some(p) = pending {
-        let (meta, comp) = p.block_on();
+        let (meta, comp) = block_on_pending_io(p);
         let n = nvme.as_deref_mut().expect("NVMe attached");
         n.complete_pending_io(meta, comp, ram);
         pending = n.take_pending_io();
     }
     Ok(())
+}
+
+/// [`PendingNvmeIo::block_on`] polling every read segment concurrently on
+/// the calling thread: the cold reads of a batch cost one backend round trip.
+pub fn block_on_pending_io(io: PendingNvmeIo) -> (PendingNvmeIoMeta, PendingNvmeCompletion) {
+    use std::task::Poll;
+    let PendingNvmeIo { qid, cqid, sq_head, cid, kind } = io;
+    let meta = PendingNvmeIoMeta { qid, cqid, sq_head, cid };
+    let completion = match kind {
+        PendingNvmeKind::Read { total_bytes, pending_segments } if pending_segments.len() > 1 => {
+            let segments = block_on_future(Box::pin(async move {
+                let mut slots: Vec<_> = pending_segments.into_iter().map(|(g, l, f)| (g, l, Some(f), None)).collect();
+                let mut waiting = slots.len();
+                std::future::poll_fn(|cx| {
+                    for (_, _, fut, out) in slots.iter_mut() {
+                        if let Some(f) = fut
+                            && let Poll::Ready(r) = f.as_mut().poll(cx)
+                        {
+                            *out = Some(r);
+                            *fut = None;
+                            waiting -= 1;
+                        }
+                    }
+                    if waiting == 0 { Poll::Ready(()) } else { Poll::Pending }
+                })
+                .await;
+                slots
+                    .into_iter()
+                    .map(|(g, l, _, out)| (g, l, out.unwrap_or_else(|| Err(std::io::Error::other("unpolled")))))
+                    .collect::<Vec<_>>()
+            }));
+            PendingNvmeCompletion::Read { total_bytes, segments }
+        }
+        kind => return PendingNvmeIo { qid, cqid, sq_head, cid, kind }.block_on(),
+    };
+    (meta, completion)
+}
+
+/// The 64-byte submission entry at `sq.head`.
+fn fetch_sqe(sq: &Sq, ram: &GuestRam) -> Option<[u32; 16]> {
+    let sqe = ram.slice(sq.base + u64::from(sq.head) * 64, 64)?;
+    let mut cmd = [0u32; 16];
+    for (w, b) in cmd.iter_mut().zip(sqe.chunks_exact(4)) {
+        *w = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    }
+    Some(cmd)
 }
 
 #[cfg(test)]
@@ -2020,5 +2272,172 @@ mod tests {
         assert_eq!((s2.unflushed_bytes(), store.lock().unwrap().commits.len()), (0, 1));
         assert_eq!(s2.durable_token(), &1u64.to_le_bytes());
         assert_eq!(e.disk().overlay_stats().snapshot_commits, 1);
+    }
+
+    // ------------------------------------------------------------------
+    // QD = 32: cold reads queued behind one doorbell share one round trip.
+
+    /// Every read misses and resolves after `delay` on a timer thread.
+    struct SlowBackend {
+        data: Arc<Vec<u8>>,
+        delay: std::time::Duration,
+        /// LBA (4 KiB) that fails, if any.
+        fail_block: Option<u64>,
+    }
+
+    struct Timer {
+        delay: std::time::Duration,
+        fired: Arc<std::sync::atomic::AtomicBool>,
+        started: bool,
+    }
+
+    impl std::future::Future for Timer {
+        type Output = ();
+        fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+            if self.fired.load(std::sync::atomic::Ordering::Acquire) {
+                return std::task::Poll::Ready(());
+            }
+            if !self.started {
+                self.started = true;
+                let (fired, waker, delay) = (self.fired.clone(), cx.waker().clone(), self.delay);
+                std::thread::spawn(move || {
+                    std::thread::sleep(delay);
+                    fired.store(true, std::sync::atomic::Ordering::Release);
+                    waker.wake();
+                });
+            }
+            std::task::Poll::Pending
+        }
+    }
+
+    impl NvmeBlockBackend for SlowBackend {
+        type SnapshotToken = [u8; 8];
+        fn size(&self) -> u64 {
+            self.data.len() as u64
+        }
+        fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            buf.copy_from_slice(&self.data[off as usize..off as usize + buf.len()]);
+            Ok(())
+        }
+        fn poll_read_at(&self, off: u64, buf: &mut [u8]) -> StoragePoll<ReadCompletion> {
+            let (data, len, delay) = (self.data.clone(), buf.len(), self.delay);
+            let fail = self.fail_block == Some(off / 4096);
+            StoragePoll::Pending(Box::pin(async move {
+                Timer { delay, fired: Default::default(), started: false }.await;
+                if fail {
+                    return Err(std::io::Error::other("cold fetch failed"));
+                }
+                Ok(ReadCompletion::Bytes(data[off as usize..off as usize + len].to_vec()))
+            }))
+        }
+        fn commit_batch(&mut self, _runs: &[(u64, &[u8])]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn durable_token(&self) -> [u8; 8] {
+            [0; 8]
+        }
+        fn rewind_to_token(&mut self, _token: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// 4 KiB LBAs, 64-entry I/O queue pair.
+    fn qd32_controller(fail_block: Option<u64>, batch: usize) -> (NvmeEmulator, Ram, Arc<Vec<u8>>) {
+        let data: Arc<Vec<u8>> = Arc::new((0..(4u32 << 20)).map(|i| (i.wrapping_mul(2654435761) >> 11) as u8).collect());
+        let backend = SlowBackend { data: data.clone(), delay: std::time::Duration::from_millis(25), fail_block };
+        let mut e = NvmeEmulator::with_lba_size(NvmeDisk::from_backend(backend).unwrap(), 4096).with_max_read_batch(batch);
+        let mut ram = Ram::new();
+        w32(&mut e, &mut ram, 0x24, (3 << 16) | 3);
+        w32(&mut e, &mut ram, 0x28, ASQ as u32);
+        w32(&mut e, &mut ram, 0x30, ACQ as u32);
+        w32(&mut e, &mut ram, 0x14, (4 << 20) | (6 << 16) | 1);
+        assert_eq!(submit(&mut e, &mut ram, 0, 0, cmd(0x05, 0, 0, IOCQ, 0, (63 << 16) | 1, 1, 0)), 0);
+        assert_eq!(submit(&mut e, &mut ram, 0, 1, cmd(0x01, 1, 0, IOSQ, 0, (63 << 16) | 1, (1 << 16) | 1, 0)), 0);
+        (e, ram, data)
+    }
+
+    fn io_cqe(ram: &mut Ram, slot: u32) -> (u32, u16, bool) {
+        let c = &ram.at(IOCQ + u64::from(slot) * 16)[..16];
+        let dw3 = u32::from_le_bytes(c[12..16].try_into().unwrap());
+        (dw3 & 0xffff, (dw3 >> 17) as u16, (dw3 >> 16) & 1 == 1)
+    }
+
+    #[test]
+    fn qd32_cold_reads_behind_one_doorbell_complete_in_one_round_trip() {
+        let (mut e, mut ram, data) = qd32_controller(None, MAX_READ_BATCH);
+        let blocks: Vec<u64> = (0..32u64).map(|i| (i * 97 + 3) % 1024).collect();
+        for (i, b) in blocks.iter().enumerate() {
+            let c = cmd(0x02, 100 + i as u32, 1, DATA + i as u64 * 0x1000, 0, *b as u32, 0, 0);
+            let bytes: Vec<u8> = c.iter().flat_map(|w| w.to_le_bytes()).collect();
+            ram.at(IOSQ + i as u64 * 64)[..64].copy_from_slice(&bytes);
+        }
+        w32(&mut e, &mut ram, 0x1008, 32);
+        assert_eq!(e.stats().io_sq_doorbells, 1);
+        let io = e.take_pending_io().expect("cold reads yield");
+        match &io.kind {
+            PendingNvmeKind::Read { pending_segments, .. } => assert_eq!(pending_segments.len(), 32),
+            PendingNvmeKind::Commit { .. } => panic!("expected a read"),
+        }
+        assert_eq!(io.cid, 100);
+        assert!(e.quiesce_check().is_err(), "batch in flight");
+        assert_eq!(io_cqe(&mut ram, 0).2, false, "no CQE before the data arrives");
+        let t = std::time::Instant::now();
+        let (meta, completion) = block_on_pending_io(io);
+        let rtt = t.elapsed();
+        let view = ram.view();
+        e.complete_pending_io(meta, completion, &view);
+        assert!(rtt < std::time::Duration::from_millis(70), "32 cold reads took {rtt:?} (serial = 800 ms)");
+        for (i, b) in blocks.iter().enumerate() {
+            assert_eq!(io_cqe(&mut ram, i as u32), (100 + i as u32, 0, true), "CQE {i} in submission order");
+            let off = (*b as usize) << 12;
+            assert_eq!(&ram.at(DATA + i as u64 * 0x1000)[..4096], &data[off..off + 4096], "block {b}");
+        }
+        let s = e.stats();
+        assert_eq!((s.reads, s.read_batches, s.batched_read_cmds, s.max_read_batch, s.errors), (32, 1, 31, 32, 0));
+        assert!(e.take_pending_io().is_none());
+        e.quiesce_check().unwrap();
+        // DMA-dirty tracking covers every page the batch landed in.
+        let mut bitmap = vec![0u64; (4 << 20) / 4096 / 64];
+        e.take_dma_dirty_into(&mut bitmap);
+        for i in 0..32u64 {
+            let page = ((DATA - SLOT3_GPA) >> 12) + i;
+            assert_ne!(bitmap[(page / 64) as usize] & (1 << (page % 64)), 0, "data page {i} DMA-dirty");
+        }
+    }
+
+    #[test]
+    fn qd32_batch_stops_at_writes_and_reports_per_command_errors() {
+        let (mut e, mut ram, data) = qd32_controller(Some(7), MAX_READ_BATCH);
+        // read(5), read(7: fails), read(LBA out of range), write, read(9)
+        let cmds = [
+            cmd(0x02, 1, 1, DATA, 0, 5, 0, 0),
+            cmd(0x02, 2, 1, DATA + 0x1000, 0, 7, 0, 0),
+            cmd(0x02, 3, 1, DATA + 0x2000, 0, 5000, 0, 0),
+            cmd(0x01, 4, 1, DATA + 0x8000, 0, 20, 0, 0),
+            cmd(0x02, 5, 1, DATA + 0x3000, 0, 9, 0, 0),
+        ];
+        for (i, c) in cmds.iter().enumerate() {
+            let bytes: Vec<u8> = c.iter().flat_map(|w| w.to_le_bytes()).collect();
+            ram.at(IOSQ + i as u64 * 64)[..64].copy_from_slice(&bytes);
+        }
+        w32(&mut e, &mut ram, 0x1008, 5);
+        let io = e.take_pending_io().expect("first batch");
+        let view = ram.view();
+        let (meta, completion) = block_on_pending_io(io);
+        e.complete_pending_io(meta, completion, &view);
+        assert_eq!(io_cqe(&mut ram, 0), (1, 0, true));
+        assert_eq!(io_cqe(&mut ram, 1), (2, SC_INTERNAL_ERROR, true));
+        assert_eq!(io_cqe(&mut ram, 2), (3, SC_LBA_OUT_OF_RANGE, true));
+        // The write ran synchronously, then read(9) missed: its own pending I/O.
+        assert_eq!(io_cqe(&mut ram, 3), (4, 0, true));
+        let io = e.take_pending_io().expect("read behind the write");
+        assert_eq!(io.cid, 5);
+        let (meta, completion) = block_on_pending_io(io);
+        e.complete_pending_io(meta, completion, &view);
+        assert_eq!(io_cqe(&mut ram, 4), (5, 0, true));
+        assert_eq!(&ram.at(DATA)[..4096], &data[5 << 12..6 << 12]);
+        assert_eq!(&ram.at(DATA + 0x3000)[..4096], &data[9 << 12..10 << 12]);
+        assert_eq!(e.stats().errors, 2);
+        e.quiesce_check().unwrap();
     }
 }
