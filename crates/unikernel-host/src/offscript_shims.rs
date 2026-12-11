@@ -361,29 +361,39 @@ pub(crate) fn read_guest_bytes(
     Ok(slice.to_vec())
 }
 
-fn ensure_bytes_pre(
+/// The concrete array type of parameter `index` of runtime export `name`.
+fn export_param_array_type(caller: &mut Caller<'_, UnikernelHostState>, name: &str, index: usize) -> Option<ArrayType> {
+    caller
+        .get_export(name)
+        .and_then(Extern::into_func)
+        .and_then(|f| f.ty(&*caller).param(index)?.as_ref()?.heap_type().as_concrete_array().cloned())
+}
+
+/// Take the cached byte-array allocator (`ArrayRefPre` is not `Clone`),
+/// building it on first use; the caller puts it back after allocating.
+///
+/// Results must be the runtime's `ArrayBufferBytes`: `fs_node_wrap_host_result`
+/// wraps only that type as a `Uint8Array`. It is distinct from the
+/// structurally equal `StringBytes` (`[mut i8]`) in the runtime's recursion
+/// group, so the type comes from a signature that names it: the binds' arrays
+/// (`bind_fn` in `link_node_compat` overrides the cache), then
+/// `offscript.node.tcp_deliver`.
+/// A hint (a request's own storage) can be `StringBytes` when the JS side
+/// passed a string, so it is a fallback only.
+fn take_bytes_pre(
     caller: &mut Caller<'_, UnikernelHostState>,
     hint_storage: Option<Rooted<AnyRef>>,
 ) -> Result<ArrayRefPre> {
     if let Some(pre) = caller.data_mut().node.bytes_pre.take() {
         return Ok(pre);
     }
-    let ty = if let Some(s) = hint_storage
+    let ty = if let Some(ty) = export_param_array_type(caller, "offscript.node.tcp_deliver", 2) {
+        ty
+    } else if let Some(s) = hint_storage
         && let Some(arr) = s.as_array(&*caller)?
     {
         arr.ty(&*caller)?
-    } else if let Some(ty) = caller
-        .get_export("func/fs_string_from_ascii_bytes")
-        .and_then(Extern::into_func)
-        .and_then(|f| {
-            f.ty(&*caller)
-                .param(0)?
-                .as_ref()?
-                .heap_type()
-                .as_concrete_array()
-                .cloned()
-        })
-    {
+    } else if let Some(ty) = export_param_array_type(caller, "func/fs_string_from_ascii_bytes", 0) {
         ty
     } else {
         ArrayType::new(
@@ -399,7 +409,7 @@ pub(crate) fn alloc_guest_bytes(
     data: &[u8],
     hint: Option<Rooted<AnyRef>>,
 ) -> Result<Option<Rooted<AnyRef>>> {
-    let pre = ensure_bytes_pre(caller, hint)?;
+    let pre = take_bytes_pre(caller, hint)?;
     let arr = ArrayRef::new_from_i8_slice(&mut *caller, &pre, data);
     caller.data_mut().node.bytes_pre = Some(pre);
     Ok(Some(arr?.to_anyref()))
@@ -1244,12 +1254,11 @@ pub fn link_node_compat(
     }
 
     // --- `node:zlib` ---
+    // The runtime binds with its empty `ArrayBufferBytes`: authoritative for
+    // host results, so it replaces whatever an earlier call cached.
     let bind_fn = |mut caller: Caller<'_, UnikernelHostState>,
                    bytes: Option<Rooted<AnyRef>>|
      -> Result<()> {
-        if caller.data().node.bytes_pre.is_some() {
-            return Ok(());
-        }
         if let Some(arr) = bytes.and_then(|b| b.as_array(&caller).ok().flatten()) {
             let ty = arr.ty(&caller)?;
             let pre = ArrayRefPre::new(&mut caller, ty);
@@ -1556,7 +1565,12 @@ pub fn link_node_compat(
                 }
                 let meta_bytes =
                     read_guest_bytes(&mut caller, meta, meta_off, meta_len, MAX_META_BYTES)?;
-                let data_bytes =
+                if op == FS_OP_FD_READ
+                    && let Some(res) = nvme_read_into(&mut caller, &meta_bytes, data, data_off, data_len)?
+                {
+                    return Ok(res);
+                }
+                let mut data_bytes =
                     read_guest_bytes(&mut caller, data, data_off, data_len, MAX_IO_BYTES)?;
                 let hint = data.or(meta);
 
@@ -1564,7 +1578,7 @@ pub fn link_node_compat(
                 WasiState::ensure_preopens(caller.data_mut());
                 let use_guest_tmpfs = !caller.data().wasi.host_mounts_tmp();
 
-                if let Some(res) = try_node_fs_nvme(&mut caller, op, &meta_bytes, &data_bytes, hint)? {
+                if let Some(res) = try_node_fs_nvme(&mut caller, op, &meta_bytes, &mut data_bytes, hint)? {
                     return Ok(res);
                 }
                 if use_guest_tmpfs {
@@ -1654,13 +1668,58 @@ fn parse_nvme_fd_meta(meta: &[u8]) -> Option<[i64; 3]> {
     Some(out)
 }
 
+/// `readSync` fast path: `FS_OP_FD_READ` with a non-null `data` view over a
+/// large (linear-memory, `LinearBytes`) buffer fills that view in place and
+/// answers the byte count instead of a fresh byte array. Returning bytes
+/// makes JS copy a GC array into linear memory, which Wasm can only do one
+/// byte at a time (`fs_storage_copy_bytes`: 4 MiB in ~33 ms); this is one
+/// host `memcpy`. `Ok(None)`: no target, or a GC-array target (JS copies
+/// those with `array.copy`), so the call answers bytes as before.
+fn nvme_read_into(
+    caller: &mut Caller<'_, UnikernelHostState>,
+    meta: &[u8],
+    data: Option<Rooted<AnyRef>>,
+    data_off: i32,
+    data_len: i32,
+) -> Result<Option<Option<Rooted<AnyRef>>>> {
+    let Some(storage) = data else { return Ok(None) };
+    if storage.as_array(&*caller)?.is_some() {
+        return Ok(None);
+    }
+    let Ok(record) = storage.unwrap_struct(&*caller) else { return Ok(None) };
+    ensure!(data_off >= 0 && data_len >= 0, "node I/O negative range");
+    let address = record.field(&mut *caller, 0)?.unwrap_i32() as u32 as usize;
+    let total = record.field(&mut *caller, 1)?.unwrap_i32() as u32 as usize;
+    let Some([fd, pos, want]) = parse_nvme_fd_meta(meta) else {
+        return node_nvme_result(caller, Err(crate::wasi::EINVAL));
+    };
+    let want = (want.max(0) as usize).min(data_len as usize).min(MAX_IO_BYTES);
+    let start = data_off as usize;
+    ensure!(start.checked_add(want).is_some_and(|end| end <= total), "node I/O linear range");
+    let bytes = match crate::wasi::nvme_node_pread(caller.data_mut(), fd as i32, pos.max(0) as u64, want) {
+        Ok(bytes) => bytes,
+        Err(e) => return node_nvme_result(caller, Err(e)),
+    };
+    let memory = caller
+        .get_export("memory")
+        .and_then(Extern::into_memory)
+        .ok_or_else(|| format_err!("missing runtime memory"))?;
+    let at = address + start;
+    memory
+        .data_mut(&mut *caller)
+        .get_mut(at..at + bytes.len())
+        .ok_or_else(|| format_err!("node I/O linear bounds"))?
+        .copy_from_slice(&bytes);
+    node_nvme_result(caller, Ok(bytes.len() as i32))
+}
+
 /// 0-`VMEXIT` `node:fs` against the Ring-0 NVMe namespace (`/nvme` FAT32
 /// volume, `/dev/nvme0n1`). `Ok(None)` = not an NVMe path (or no device).
 fn try_node_fs_nvme(
     caller: &mut Caller<'_, UnikernelHostState>,
     op: i32,
     meta: &[u8],
-    data: &[u8],
+    data: &mut [u8],
     hint: Option<Rooted<AnyRef>>,
 ) -> Result<Option<Option<Rooted<AnyRef>>>> {
     use crate::wasi::{NvmeMutation, NvmePath, nvme_classify};
@@ -1679,9 +1738,9 @@ fn try_node_fs_nvme(
                 }
             }
             FS_OP_FD_WRITE => {
-                let mut buf = Vec::from(data);
+                // The request bytes are this call's own copy: DMA straight from them.
                 let pos = (a >= 0).then_some(a as u64);
-                let r = crate::wasi::nvme_node_pwrite(state, fd, pos, &mut buf).map(|n| n as i32);
+                let r = crate::wasi::nvme_node_pwrite(state, fd, pos, data).map(|n| n as i32);
                 node_nvme_result(caller, r)
             }
             _ => {

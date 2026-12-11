@@ -47,6 +47,22 @@ pub trait BlockDevice {
     fn write_blocks(&mut self, lba: u64, data: &[u8]) -> Result<(), IoError>;
     /// Commit volatile caches to stable media.
     fn flush(&mut self) -> Result<(), IoError>;
+    /// Read several whole-block extents `(lba, buf)`. Devices with a command
+    /// queue submit them together (NVMe: up to 32 commands per doorbell);
+    /// the default reads them one by one.
+    fn read_scatter(&mut self, reqs: &mut [(u64, &mut [u8])]) -> Result<(), IoError> {
+        for (lba, buf) in reqs.iter_mut() {
+            self.read_blocks(*lba, buf)?;
+        }
+        Ok(())
+    }
+    /// Write several whole-block extents `(lba, data)`; see [`Self::read_scatter`].
+    fn write_scatter(&mut self, reqs: &[(u64, &[u8])]) -> Result<(), IoError> {
+        for (lba, data) in reqs {
+            self.write_blocks(*lba, data)?;
+        }
+        Ok(())
+    }
 }
 
 /// Read `buf.len()` bytes at byte offset `off` (any alignment); aligned whole
