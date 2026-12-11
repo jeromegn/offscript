@@ -123,6 +123,8 @@ struct Fixture {
     compiler: UnikernelImage,
     compiler_l0: MaterializedSnapshot,
     compiler_wasm: Vec<u8>,
+    compiler_cwasm: Vec<u8>,
+    runtime_cwasm: Vec<u8>,
     runtime_seed: Vec<u8>,
     runtime_manifest_len: usize,
     runtime_wasm_len: usize,
@@ -223,6 +225,8 @@ fn fixture() -> &'static Fixture {
             compiler,
             compiler_l0,
             compiler_wasm,
+            compiler_cwasm,
+            runtime_cwasm,
             runtime_manifest_len: manifest.len(),
             runtime_wasm_len: runtime_wasm.len(),
             runtime_seed,
@@ -281,9 +285,7 @@ fn kvm_zero_host_call_eval_and_function_constructors() {
     let js = r#"
 const add = new Function("a", "b", "return a + b;");
 const r1 = add(19, 23);
-// Source text needs `offscript:js script_source` to reach the compiler
-// without HOST_CAP_SYNC_CALL (docs/unikernel-self-hosted-compiler.md).
-const srcOk = add.toString();
+const srcOk = add.toString().includes("return a + b;");
 
 const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
 const asyncAdd = new AsyncFunction("x", "y", "return await Promise.resolve(x * y);");
@@ -333,7 +335,7 @@ asyncAdd(6, 7).then(r2 => {
     assert_eq!(report.status, STATUS_OK, "guest failed: {}", report.console);
     assert_eq!(
         report.console,
-        "func: 42 src: function anonymous() { [native code] } async: 42 gen: 1,4,9,16 ind: 123 dir: 42 sum: 2450 \
+        "func: 42 src: true async: 42 gen: 1,4,9,16 ind: 123 dir: 42 sum: 2450 \
          syn: SyntaxError SyntaxError\n"
     );
     assert_eq!(host_calls, 0, "the host compiled nothing");
@@ -636,4 +638,237 @@ fn host_wasmtime_runs_seeded_compiler_wasm() {
         );
         assert!(resp[0] == 5 || resp[0] == 4, "expected a unit: {resp:?}");
     }
+}
+
+/// Grand Unified Bare-Metal Microservice Test (`BM-1 + BM-2 + BM-3 + BM-4`
+/// under standalone `qemu-system-x86_64` with **zero `unikernel-vmm` process**):
+/// - **BM-1**: PVH `-kernel` bare-metal boot, 16550 UART `COM1`, CMOS RTC, TSC
+///   calibration, and `RDSEED`/`RDRAND`;
+/// - **BM-2**: Ring-0 PCIe NVMe 1.4 driver against QEMU `-device nvme` mounting
+///   a FAT32 `/nvme` volume pre-populated with ES modules & JSON;
+/// - **BM-3**: Ring-0 PCI `virtio-net` + `#![no_std]` `smoltcp` TCP/IP HTTP/1.1
+///   keep-alive server (`FLAG_RING0_NET | FLAG_REQUEST_LOOP`) serving live TCP
+///   traffic forwarded into the guest NIC;
+/// - **BM-4**: Ring-0 self-hosted Slot 0 `compiler.cwasm` compiling `eval`,
+///   `new Function`, `Function.prototype.toString()`, dynamic ES module
+///   `await import("/nvme/plugin.mjs")` (with transitive relative
+///   `import "./helper.mjs"` + `import.meta.url`), and JSON module
+///   `await import("/nvme/config.jsn", { with: { type: "json" } })` on-the-fly
+///   inside Ring 0 while answering live HTTP requests!
+#[test]
+fn qemu_bare_metal_full_stack_nvme_smoltcp_and_dynamic_import_without_vmm() {
+    use offscript_unikernel_abi::{FLAG_REQUEST_LOOP, FLAG_RING0_NET, FLAG_RING0_NVME};
+    use offscript_unikernel_vmm::bare_image::{BareMetalPack, build_fat32_volume};
+    use offscript_unikernel_vmm::dynamic_host::pack_compiler_with_seed;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    let qemu_bin = std::env::var_os("PATH").unwrap_or_default();
+    let Some(qemu) = std::env::split_paths(&qemu_bin)
+        .chain([PathBuf::from("/run/current-system/sw/bin")])
+        .map(|d| d.join("qemu-system-x86_64"))
+        .find(|p| p.is_file())
+    else {
+        eprintln!("qemu-system-x86_64 not installed; skipping bare-metal full-stack test");
+        return;
+    };
+
+    let f = fixture();
+    let root = repo_root();
+    let elf_path = root.join("target/x86_64-unknown-none/test262/offscript-unikernel");
+
+    // Pick a free loopback TCP port for QEMU user-net `hostfwd` -> guest `:8080`.
+    let port = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+
+    // 1. Build a FAT32 NVMe disk image containing ES modules + JSON config.
+    let dir = f.cache_dir.join("bm_full_stack");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let nvme_img = dir.join("nvme.img");
+    let plugin_mjs = br#"import { scale } from "./helper.mjs";
+export const metaUrl = import.meta.url;
+export function compute(n) {
+    return scale(n) + 7;
+}
+"#;
+    let helper_mjs = br#"export function scale(x) { return x * 10; }
+"#;
+    let config_json = br#"{"service":"offscript-bare-metal","factor":4}"#;
+    let mut fat_vol = build_fat32_volume(
+        &[
+            ("PLUGIN.MJS", plugin_mjs),
+            ("HELPER.MJS", helper_mjs),
+            ("CONFIG.JSN", config_json),
+        ],
+        "OFFSNVME",
+    )
+    .expect("building FAT32 NVMe volume");
+    if fat_vol.len() < (16 << 20) {
+        fat_vol.resize(16 << 20, 0);
+    }
+    std::fs::write(&nvme_img, &fat_vol).unwrap();
+
+    // 2. Compile a split `--link runtime` bare-metal HTTP microservice (`serve(...)`).
+    let vm_src = std::fs::read_to_string(root.join("src/unikernel_vm.rs")).unwrap();
+    let grab = |name: &str| {
+        let start = vm_src.find(&format!("const {name}: &str = r#\"")).unwrap();
+        let rest = &vm_src[start..];
+        let open = rest.find("r#\"").unwrap() + 3;
+        let close = rest[open..].find("\"#;").unwrap();
+        rest[open..open + close].to_owned()
+    };
+    let handler_js = r#"
+__es.module_set_referrer("/nvme/__entry__.mjs");
+let turn = 0;
+serve(async (req) => {
+    turn += 1;
+    const u = new URL(req.url);
+    const seed = Number(u.searchParams.get("seed") || "0");
+    const plugin = await import("/nvme/plugin.mjs");
+    const pluginAgain = await import("/nvme/plugin.mjs");
+    const cfg = (await import("/nvme/config.jsn", { with: { type: "json" } })).default;
+    const dynFn = new Function("x", "return x + 1000;");
+    const evalBonus = (0, eval)("21 * 2");
+    const out = plugin.compute(seed * cfg.factor);
+    return Response.json({
+        turn,
+        method: req.method,
+        path: u.pathname,
+        service: cfg.service,
+        sameModule: plugin === pluginAgain,
+        metaUrl: plugin.metaUrl,
+        out,
+        dyn: dynFn(out),
+        srcOk: dynFn.toString().includes("x + 1000"),
+        evalBonus,
+        yearOk: Date.now() >= 1735689600000,
+        uuidLen: crypto.randomUUID().length
+    });
+});
+"#;
+    let wrapped_js = format!(
+        "{}\n{}\n{}",
+        grab("VM_HTTP_PRELUDE"),
+        handler_js,
+        grab("VM_HTTP_EPILOGUE").replacen("__OFFSCRIPT_VM_LAZY_REQUEST__", "false", 1)
+    );
+    let unit_cwasm = compile_script(f, "bm_unified_server", &wrapped_js);
+    let compiler_blob = pack_compiler_with_seed(&f.compiler_cwasm, &f.runtime_seed);
+    let mut pack_builder = BareMetalPack::new(unit_cwasm.as_slice())
+        .with_runtime_cwasm(f.runtime_cwasm.as_slice())
+        .with_compiler_cwasm(compiler_blob)
+        .with_gc_heap_initial_bytes(GC_HEAP_BYTES)
+        .with_flags(FLAG_RING0_NVME | FLAG_RING0_NET | FLAG_REQUEST_LOOP);
+    pack_builder.control_mut().net_listen_port = 8080;
+    let pack = pack_builder.to_bytes().expect("building unified OFFSBM01 pack");
+    let pack_path = dir.join("unified.bm");
+    std::fs::write(&pack_path, &pack).unwrap();
+
+    // 3. Boot standalone QEMU with NVMe + virtio-net and ZERO unikernel-vmm!
+    let t0 = Instant::now();
+    let mut child = std::process::Command::new(&qemu)
+        .args([
+            "-machine",
+            "q35",
+            "-m",
+            "2048M",
+            "-accel",
+            "kvm",
+            "-cpu",
+            "host",
+            "-nodefaults",
+            "-no-reboot",
+            "-display",
+            "none",
+            "-serial",
+            "stdio",
+            "-drive",
+            &format!("file={},if=none,id=nv0,format=raw", nvme_img.display()),
+            "-device",
+            "nvme,drive=nv0,serial=OFFSBMFULL",
+            "-netdev",
+            &format!("user,id=n0,hostfwd=tcp:127.0.0.1:{port}-:8080"),
+            "-device",
+            "virtio-net-pci-transitional,netdev=n0",
+            "-kernel",
+            elf_path.to_str().unwrap(),
+            "-initrd",
+            pack_path.to_str().unwrap(),
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawning qemu-system-x86_64");
+
+    // 4. Send two real HTTP/1.1 requests over TCP into the bare-metal unikernel!
+    let mut send_http_get = |path_and_query: &str| -> Result<String, String> {
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while Instant::now() < deadline {
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(format!("QEMU exited prematurely with {status}"));
+            }
+            let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) else {
+                std::thread::sleep(Duration::from_millis(25));
+                continue;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+            let req = format!(
+                "GET {path_and_query} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            );
+            if stream.write_all(req.as_bytes()).is_err() {
+                std::thread::sleep(Duration::from_millis(25));
+                continue;
+            }
+            let mut resp = Vec::new();
+            let _ = stream.read_to_end(&mut resp);
+            if !resp.is_empty() {
+                return Ok(String::from_utf8_lossy(&resp).into_owned());
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        Err(String::from("timed out waiting for bare-metal HTTP response"))
+    };
+
+    let r1 = send_http_get("/compute?seed=3");
+    let t_first = t0.elapsed();
+    let t2_start = Instant::now();
+    let r2 = r1.as_ref().ok().map(|_| send_http_get("/compute?seed=5"));
+    let t_second = t2_start.elapsed();
+
+    let _ = child.kill();
+    let output = child.wait_with_output().expect("reaping QEMU");
+    let serial = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    let resp1 = r1.unwrap_or_else(|e| panic!("{e}\nserial:\n{serial}\nstderr:\n{stderr}"));
+    let resp2 = r2
+        .unwrap()
+        .unwrap_or_else(|e| panic!("{e}\nserial:\n{serial}\nstderr:\n{stderr}"));
+
+    eprintln!(
+        "[bm-unified] pack={} MiB req1(cold boot + NVMe + compiler.cwasm)={:.1} ms, req2(warm)={:.2} ms\nresp1: {}\nresp2: {}",
+        pack.len() >> 20,
+        t_first.as_secs_f64() * 1e3,
+        t_second.as_secs_f64() * 1e3,
+        resp1.lines().last().unwrap_or(""),
+        resp2.lines().last().unwrap_or("")
+    );
+
+    assert!(resp1.starts_with("HTTP/1.1 200"), "unexpected HTTP status:\n{resp1}");
+    let body1 = resp1.split("\r\n\r\n").nth(1).unwrap_or("").trim();
+    assert_eq!(
+        body1,
+        r#"{"turn":1,"method":"GET","path":"/compute","service":"offscript-bare-metal","sameModule":true,"metaUrl":"file:///nvme/plugin.mjs","out":127,"dyn":1127,"srcOk":true,"evalBonus":42,"yearOk":true,"uuidLen":36}"#
+    );
+    assert!(resp2.starts_with("HTTP/1.1 200"), "unexpected HTTP status 2:\n{resp2}");
+    let body2 = resp2.split("\r\n\r\n").nth(1).unwrap_or("").trim();
+    assert_eq!(
+        body2,
+        r#"{"turn":2,"method":"GET","path":"/compute","service":"offscript-bare-metal","sameModule":true,"metaUrl":"file:///nvme/plugin.mjs","out":207,"dyn":1207,"srcOk":true,"evalBonus":42,"yearOk":true,"uuidLen":36}"#
+    );
 }

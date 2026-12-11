@@ -53,9 +53,31 @@ const SC_INVALID_QID: u16 = SCT_CMD_SPECIFIC | 0x01;
 const SC_INVALID_QSIZE: u16 = SCT_CMD_SPECIFIC | 0x02;
 const SC_READ_ONLY: u16 = SCT_CMD_SPECIFIC | 0x82;
 
+/// Pluggable host block-storage backend for [`NvmeDisk::from_backend`].
+///
+/// `buf` in [`NvmeBlockBackend::read_at`] and [`NvmeBlockBackend::write_at`]
+/// points directly into the guest's `Slot 3` `PRP` physical pages in host
+/// virtual memory, enabling zero-copy transfers between a custom block/database
+/// storage engine and guest Wasm linear memory.
+pub trait NvmeBlockBackend: Send {
+    /// Total namespace capacity in bytes (must be `>= 1 MiB`; rounded down to 512 B LBAs).
+    fn size(&self) -> u64;
+    /// Whether writes and `Flush` should be rejected with `SC_READ_ONLY`.
+    fn read_only(&self) -> bool {
+        false
+    }
+    /// Read `buf.len()` bytes starting at byte offset `off` directly into guest PRP memory.
+    fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<()>;
+    /// Write `buf.len()` bytes starting at byte offset `off` directly from guest PRP memory.
+    fn write_at(&mut self, off: u64, buf: &[u8]) -> std::io::Result<()>;
+    /// Commit prior writes (`NVMe Flush` opcode `0x00` / guest `fsync`).
+    fn flush(&self) -> std::io::Result<()>;
+}
+
 enum DiskBacking {
     File(File),
     Memory(Vec<u8>),
+    Custom(Box<dyn NvmeBlockBackend>),
 }
 
 /// Backing store of the emulated namespace.
@@ -124,6 +146,21 @@ impl NvmeDisk {
         Self { backing: DiskBacking::Memory(vec![0; size as usize]), size, read_only: false }
     }
 
+    /// Custom pluggable block/database storage backend ([`NvmeBlockBackend`]).
+    pub fn from_backend(backend: impl NvmeBlockBackend + 'static) -> Result<Self> {
+        let raw_len = backend.size();
+        let size = raw_len & !511;
+        if size < 1 << 20 {
+            bail!("NVMe custom backend too small ({raw_len} B, need >= 1 MiB)");
+        }
+        let read_only = backend.read_only();
+        Ok(Self {
+            backing: DiskBacking::Custom(Box::new(backend)),
+            size,
+            read_only,
+        })
+    }
+
     pub fn size(&self) -> u64 {
         self.size
     }
@@ -132,11 +169,11 @@ impl NvmeDisk {
         self.read_only
     }
 
-    /// In-memory backing contents (`None` for file backings).
+    /// In-memory backing contents (`None` for file or custom backings).
     pub fn memory_bytes(&self) -> Option<&[u8]> {
         match &self.backing {
             DiskBacking::Memory(m) => Some(m),
-            DiskBacking::File(_) => None,
+            DiskBacking::File(_) | DiskBacking::Custom(_) => None,
         }
     }
 
@@ -147,6 +184,7 @@ impl NvmeDisk {
                 buf.copy_from_slice(&m[off as usize..off as usize + buf.len()]);
                 Ok(())
             }
+            DiskBacking::Custom(b) => b.read_at(off, buf),
         }
     }
 
@@ -157,6 +195,7 @@ impl NvmeDisk {
                 m[off as usize..off as usize + buf.len()].copy_from_slice(buf);
                 Ok(())
             }
+            DiskBacking::Custom(b) => b.write_at(off, buf),
         }
     }
 
@@ -171,11 +210,12 @@ impl NvmeDisk {
         Ok(())
     }
 
-    /// `fdatasync` (file backings).
+    /// `fdatasync` (file backings) or [`NvmeBlockBackend::flush`] (custom backings).
     pub fn flush(&self) -> std::io::Result<()> {
         match &self.backing {
             DiskBacking::File(f) => f.sync_data(),
             DiskBacking::Memory(_) => Ok(()),
+            DiskBacking::Custom(b) => b.flush(),
         }
     }
 }

@@ -189,6 +189,8 @@ pub struct DynamicGuestState {
     compiler: Option<Box<SelfHostedCompiler>>,
     /// The WASI state of a self-hosted compiler's own store.
     compiler_wasi: Option<Box<WasiState>>,
+    /// Ring-0 `/nvme` and `/tmp` ES modules already loaded into `(module_realm, key)`.
+    loaded_ring0_modules: BTreeMap<(i32, String), ()>,
 }
 
 impl Default for DynamicGuestState {
@@ -212,6 +214,7 @@ impl Default for DynamicGuestState {
             frame_type: None,
             compiler: None,
             compiler_wasi: None,
+            loaded_ring0_modules: BTreeMap::new(),
         }
     }
 }
@@ -589,6 +592,7 @@ fn append_names_sync(
             st.synced_resume_gen = resume_gen;
             st.synced_name_count = 0;
             st.synced_last_offset = 0;
+            st.loaded_ring0_modules.clear();
         }
         (st.synced_name_count, st.synced_last_offset)
     };
@@ -859,15 +863,7 @@ impl SelfHostedCompiler {
         let engine = caller.engine().clone();
         let module = unsafe { Module::deserialize_raw(&engine, NonNull::from(guest_slice(gpa, len)))? };
         let ctrl = unsafe { &*(SLOT2_GPA as *const ControlPage) };
-        let cb = &caller.data().callbacks;
-        let callbacks = crate::PlatformCallbacks {
-            write_console: cb.write_console,
-            read_tsc: cb.read_tsc,
-            yield_async: cb.yield_async,
-            host_call: cb.host_call,
-            alloc_code_buf: cb.alloc_code_buf,
-            free_code_buf: cb.free_code_buf,
-        };
+        let callbacks = caller.data().callbacks;
         let mut state = UnikernelHostState::from_control(ctrl, callbacks);
         state.host_cap_flags = 0;
         let mut store = Store::new(&engine, state);
@@ -930,14 +926,47 @@ impl SelfHostedCompiler {
         });
 
         // The host's own build of the runtime the guest runs, so the compiler
-        // never rebuilds it (`compiler_seed_runtime`).
-        let seed_gpa = (gpa + len + 0xfff) & !0xfff;
-        let seed_header = unsafe { guest_slice(seed_gpa, 16) };
-        if seed_header[..8] == RUNTIME_SEED_MAGIC {
-            let manifest_len = read_u32_le(seed_header, 8)? as u64;
-            let wasm_len = read_u32_le(seed_header, 12)? as u64;
-            let manifest = compiler.copy_in(unsafe { guest_slice(seed_gpa + 16, manifest_len) })?;
-            let wasm = compiler.copy_in(unsafe { guest_slice(seed_gpa + 16 + manifest_len, wasm_len) })?;
+        // never rebuilds it (`compiler_seed_runtime`). Supports both:
+        // 1. Bare-metal `pack_compiler_with_seed` trailing `[seed][len: u64][RUNTIME_SEED_MAGIC]`
+        //    inside `compiler_cwasm_gpa..compiler_cwasm_gpa+len`, and
+        // 2. VMM `with_self_hosted_compiler` page-aligned seed at `(gpa + len + 0xfff) & !0xfff`.
+        let compiler_blob = unsafe { guest_slice(gpa, len) };
+        let inline_seed = if compiler_blob.len() >= 32
+            && compiler_blob[compiler_blob.len() - 8..] == RUNTIME_SEED_MAGIC
+        {
+            let tail = &compiler_blob[compiler_blob.len() - 16..compiler_blob.len() - 8];
+            let seed_len = u64::from_le_bytes(tail.try_into().unwrap()) as usize;
+            let body = &compiler_blob[..compiler_blob.len() - 16];
+            body.len()
+                .checked_sub(seed_len)
+                .map(|at| &body[at..])
+                .filter(|s| s.len() >= 16 && s[..8] == RUNTIME_SEED_MAGIC)
+        } else {
+            None
+        };
+        let seed_slice: Option<&[u8]> = if let Some(s) = inline_seed {
+            Some(s)
+        } else {
+            let seed_gpa = (gpa + len + 0xfff) & !0xfff;
+            let seed_header = unsafe { guest_slice(seed_gpa, 16) };
+            if seed_header[..8] == RUNTIME_SEED_MAGIC {
+                let mlen = read_u32_le(seed_header, 8)? as u64;
+                let wlen = read_u32_le(seed_header, 12)? as u64;
+                Some(unsafe { guest_slice(seed_gpa, 16 + mlen + wlen) })
+            } else {
+                None
+            }
+        };
+        if let Some(seed_bytes) = seed_slice {
+            let manifest_len = read_u32_le(seed_bytes, 8)? as usize;
+            let wasm_len = read_u32_le(seed_bytes, 12)? as usize;
+            ensure!(
+                16 + manifest_len + wasm_len <= seed_bytes.len(),
+                "truncated runtime seed"
+            );
+            let manifest = compiler.copy_in(&seed_bytes[16..16 + manifest_len])?;
+            let wasm =
+                compiler.copy_in(&seed_bytes[16 + manifest_len..16 + manifest_len + wasm_len])?;
             let seed = instance
                 .get_typed_func::<(u32, u32, u32, u32), i32>(&mut compiler.store, "compiler_seed_runtime")?;
             let rc = seed.call(&mut compiler.store, (manifest, manifest_len as u32, wasm, wasm_len as u32))?;
@@ -1837,11 +1866,37 @@ fn handle_dynamic_callback(
     // Reclaim unreferenced dynamic instances & code buffers when pending weight exceeds budget.
     release_units(caller, rt)?;
 
+    let mut kind_and_flags = kind_and_flags;
     let module_realm = if is_module_kind {
         global_i32(caller, rt, "global/fs_realm_tag")?
     } else {
         0
     };
+    let (mut param_bytes, mut body_bytes) = (param_bytes, body_bytes);
+    let mut pending_ring0_module_key: Option<String> = None;
+    if self_hosted_compiler_present() && !is_intl_part && raw_kind == 7 {
+        match try_resolve_ring0_module_load(
+            caller,
+            rt,
+            flags,
+            module_realm,
+            &param_bytes,
+            &body_bytes,
+        )? {
+            Ring0ModuleLoad::Immediate(func) => return Ok(func),
+            Ring0ModuleLoad::RewriteToModule {
+                key,
+                key_utf16,
+                source_utf16,
+            } => {
+                kind_and_flags = 6; // DynamicKind::Module
+                param_bytes = key_utf16;
+                body_bytes = source_utf16;
+                pending_ring0_module_key = Some(key);
+            }
+            Ring0ModuleLoad::Delegate => {}
+        }
+    }
     let table_length = rt
         .get_table(&mut *caller, "table/fs_js_code_table")
         .map_or(0, |t| t.size(&*caller));
@@ -1906,7 +1961,7 @@ fn handle_dynamic_callback(
                 return Ok(handle_literal_action(caller, rt, &mut cur)?);
             }
             ACTION_COMPILED_UNIT => {
-                return finish_compiled_unit(
+                let func = finish_compiled_unit(
                     caller,
                     rt,
                     memory,
@@ -1916,7 +1971,15 @@ fn handle_dynamic_callback(
                     synced_count,
                     synced_last,
                     &mut cur,
-                );
+                )?;
+                if let Some(mkey) = pending_ring0_module_key {
+                    caller
+                        .data_mut()
+                        .dynamic
+                        .loaded_ring0_modules
+                        .insert((module_realm, mkey), ());
+                }
+                return Ok(func);
             }
             other => return Err(format_err!("unexpected dynamic action {other}").into()),
         }
@@ -2264,6 +2327,239 @@ fn finish_compiled_unit(
 // ---------------------------------------------------------------------------
 // `offscript:js::script_source` over `HC_HOST_CALL` (for `Function.prototype.toString`)
 // ---------------------------------------------------------------------------
+
+enum Ring0ModuleLoad {
+    Immediate(Func),
+    RewriteToModule {
+        key: String,
+        key_utf16: Vec<u8>,
+        source_utf16: Vec<u8>,
+    },
+    Delegate,
+}
+
+fn decode_utf16le_str(bytes: &[u8]) -> Option<String> {
+    if bytes.len() % 2 != 0 {
+        return None;
+    }
+    let iter = bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]));
+    char::decode_utf16(iter).collect::<core::result::Result<String, _>>().ok()
+}
+
+fn encode_utf16le_str(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len() * 2);
+    for u in s.encode_utf16() {
+        out.extend_from_slice(&u.to_le_bytes());
+    }
+    out
+}
+
+fn normalize_ring0_module_path(referrer: &str, specifier: &str) -> Option<String> {
+    let spec = specifier.strip_prefix("file://").unwrap_or(specifier);
+    let raw = if spec.starts_with('/') {
+        String::from(spec)
+    } else if spec.starts_with("./") || spec.starts_with("../") {
+        let ref_clean = referrer.strip_prefix("file://").unwrap_or(referrer);
+        let base_dir = if let Some((dir, _)) = ref_clean.rsplit_once('/') {
+            if dir.is_empty() { "/" } else { dir }
+        } else {
+            "/nvme"
+        };
+        alloc::format!("{base_dir}/{spec}")
+    } else {
+        return None;
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in raw.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    let mut norm = String::from("/");
+    for (i, seg) in parts.iter().enumerate() {
+        if i > 0 {
+            norm.push('/');
+        }
+        norm.push_str(seg);
+    }
+    if norm.starts_with("/nvme/") || norm.starts_with("/tmp/") {
+        Some(norm)
+    } else {
+        None
+    }
+}
+
+fn make_ring0_literal_func(
+    caller: &mut Caller<'_, UnikernelHostState>,
+    rt: Instance,
+    utf16_bytes: &[u8],
+    module_failed: bool,
+) -> Result<Func> {
+    let s = make_host_string(caller, rt, utf16_bytes)?;
+    if module_failed {
+        let tag = AnyRef::from_i31(&mut *caller, I31::wrapping_u32(0));
+        rt.get_global(&mut *caller, "global/fs_dynamic_flags")
+            .ok_or_else(|| format_err!("missing global/fs_dynamic_flags"))?
+            .set(&mut *caller, Val::AnyRef(Some(tag)))?;
+    }
+    rt.get_global(&mut *caller, "global/fs_dynamic_value")
+        .ok_or_else(|| format_err!("missing global/fs_dynamic_value"))?
+        .set(&mut *caller, s)?;
+    rt.get_func(&mut *caller, "func/fs_dynamic_literal")
+        .ok_or_else(|| format_err!("missing func/fs_dynamic_literal"))
+}
+
+fn quote_js_string_literal(s: &str) -> String {
+    use core::fmt::Write as _;
+    let mut out = String::with_capacity(s.len() + 16);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn read_ring0_fs_file(state: &mut UnikernelHostState, norm_path: &str) -> core::result::Result<Vec<u8>, &'static str> {
+    const MAX_MOD_BYTES: usize = 8 << 20;
+    if let Some(sub) = norm_path.strip_prefix("/tmp/") {
+        return match state.wasi.tmpfs.get(sub) {
+            Some(crate::wasi::TmpNode {
+                kind: crate::wasi::TmpKind::File(bytes),
+                ..
+            }) => Ok(bytes.clone()),
+            Some(_) => Err("EISDIR"),
+            None => Err("ENOENT"),
+        };
+    }
+    if let Some(sub) = norm_path.strip_prefix("/nvme/") {
+        if crate::wasi::nvme_system(state).is_none() {
+            return Err("ENOENT");
+        }
+        return crate::wasi::nvme_node_read_file(
+            state,
+            &crate::wasi::NvmePath::Volume(sub),
+            MAX_MOD_BYTES,
+        )
+        .map_err(|_| "ENOENT");
+    }
+    Err("ENOENT")
+}
+
+fn try_resolve_ring0_module_load(
+    caller: &mut Caller<'_, UnikernelHostState>,
+    rt: Instance,
+    flags: i32,
+    module_realm: i32,
+    param_bytes: &[u8],
+    body_bytes: &[u8],
+) -> Result<Ring0ModuleLoad> {
+    let Some(referrer) = decode_utf16le_str(param_bytes) else {
+        return Ok(Ring0ModuleLoad::Delegate);
+    };
+    if flags == 8 {
+        let base_key = referrer
+            .strip_prefix("json:")
+            .or_else(|| referrer.strip_prefix("text:"))
+            .unwrap_or(&referrer);
+        if base_key.starts_with("/nvme/") || base_key.starts_with("/tmp/") {
+            let url = alloc::format!("file://{base_key}");
+            let u16s = encode_utf16le_str(&url);
+            return Ok(Ring0ModuleLoad::Immediate(make_ring0_literal_func(
+                caller, rt, &u16s, false,
+            )?));
+        }
+        return Ok(Ring0ModuleLoad::Delegate);
+    }
+    let Some(specifier) = decode_utf16le_str(body_bytes) else {
+        return Ok(Ring0ModuleLoad::Delegate);
+    };
+    let Some(path) = normalize_ring0_module_path(&referrer, &specifier) else {
+        return Ok(Ring0ModuleLoad::Delegate);
+    };
+    let mod_kind = flags & 15;
+    let key = match mod_kind {
+        1 => alloc::format!("json:{path}"),
+        2 => alloc::format!("text:{path}"),
+        _ => path.clone(),
+    };
+    let _ = append_names_sync_check_gen(caller);
+    if caller
+        .data()
+        .dynamic
+        .loaded_ring0_modules
+        .contains_key(&(module_realm, key.clone()))
+    {
+        let u16s = encode_utf16le_str(&key);
+        return Ok(Ring0ModuleLoad::Immediate(make_ring0_literal_func(
+            caller, rt, &u16s, false,
+        )?));
+    }
+    let raw_bytes = match read_ring0_fs_file(caller.data_mut(), &path) {
+        Ok(b) => b,
+        Err(code) => {
+            let msg = alloc::format!("Cannot load module {specifier}: {code}");
+            let u16s = encode_utf16le_str(&msg);
+            return Ok(Ring0ModuleLoad::Immediate(make_ring0_literal_func(
+                caller, rt, &u16s, true,
+            )?));
+        }
+    };
+    let Ok(text) = core::str::from_utf8(&raw_bytes) else {
+        let msg = alloc::format!("Cannot load module {specifier}: invalid UTF-8");
+        let u16s = encode_utf16le_str(&msg);
+        return Ok(Ring0ModuleLoad::Immediate(make_ring0_literal_func(
+            caller, rt, &u16s, true,
+        )?));
+    };
+    let source = match mod_kind {
+        1 => alloc::format!(
+            "export default __es.module_parse({});",
+            quote_js_string_literal(text)
+        ),
+        2 => alloc::format!("export default {};", quote_js_string_literal(text)),
+        _ => String::from(text),
+    };
+    let key_utf16 = encode_utf16le_str(&key);
+    let source_utf16 = encode_utf16le_str(&source);
+    Ok(Ring0ModuleLoad::RewriteToModule {
+        key,
+        key_utf16,
+        source_utf16,
+    })
+}
+
+fn append_names_sync_check_gen(caller: &mut Caller<'_, UnikernelHostState>) {
+    let resume_gen = unsafe {
+        let ctrl = SLOT2_GPA as *const ControlPage;
+        read_volatile(&raw const (*ctrl).resume_generation)
+    };
+    let st = &mut caller.data_mut().dynamic;
+    if st.synced_resume_gen != resume_gen {
+        st.synced_resume_gen = resume_gen;
+        st.synced_name_count = 0;
+        st.synced_last_offset = 0;
+        st.loaded_ring0_modules.clear();
+    }
+}
 
 pub(crate) fn fetch_script_source(
     caller: &mut Caller<'_, UnikernelHostState>,

@@ -177,6 +177,20 @@ pub fn append_lazy_descriptors(unit_cwasm: &[u8], descriptors: &[u8]) -> Vec<u8>
     out
 }
 
+/// Pack `compiler.cwasm` together with [`pack_runtime_seed`] into a single
+/// Slot 0 blob for bare-metal [`crate::bare_image::BareMetalPack::with_compiler_cwasm`]:
+/// `[compiler.cwasm][runtime_seed][seed_len: u64][RUNTIME_SEED_MAGIC]`.
+/// Wasmtime's `Module::deserialize_raw` reads the `.cwasm` ELF by its headers
+/// and ignores the trailing seed bytes.
+pub fn pack_compiler_with_seed(compiler_cwasm: &[u8], runtime_seed: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(compiler_cwasm.len() + runtime_seed.len() + 16);
+    out.extend_from_slice(compiler_cwasm);
+    out.extend_from_slice(runtime_seed);
+    out.extend_from_slice(&(runtime_seed.len() as u64).to_le_bytes());
+    out.extend_from_slice(&RUNTIME_SEED_MAGIC);
+    out
+}
+
 impl UnikernelImage {
     /// Append `compiler.cwasm` (and the optional [`pack_runtime_seed`]) to
     /// Slot 0, 2 MiB-aligned after its current contents, and record its
@@ -219,6 +233,7 @@ impl UnikernelImage {
         finish_slot0(&slot0, self.slot0_hugepage_mode);
         self.slot0_sha256 = snapshot::sha256_bytes(slot0.as_slice());
         self.slot0 = slot0;
+        self.compiler_cwasm = Some((gpa, compiler_cwasm.len() as u64));
         Ok(self)
     }
 }

@@ -442,7 +442,7 @@ pub fn link_fetch(
              paged: i32|
              -> Result<f64> {
                 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-                if (c.data().host_cap_flags & HOST_CAP_FETCH) == 0 {
+                if (c.data().host_cap_flags & HOST_CAP_FETCH) == 0 && ring0_fetch().is_none() {
                     return Ok(0.0);
                 }
                 let packed = meta

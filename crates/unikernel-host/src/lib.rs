@@ -55,6 +55,7 @@ pub struct PrecompiledEngineImage {
 }
 
 /// Callback interface from the `#![no_std]` host bridge into the unikernel platform.
+#[derive(Copy, Clone)]
 pub struct PlatformCallbacks {
     pub write_console: fn(&[u8]),
     pub read_tsc: fn() -> u64,

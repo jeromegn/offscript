@@ -973,7 +973,15 @@ pub fn link_offscript_js_extras(
              count: i32|
              -> Result<i32> {
                 if (caller.data().host_cap_flags & HOST_CAP_SYNC_CALL) == 0 {
-                    return Ok(-1);
+                    return crate::dynamic::fetch_script_source(
+                        &mut caller,
+                        low,
+                        high,
+                        length,
+                        start,
+                        destination,
+                        count,
+                    );
                 }
                 let (Ok(start_u), Ok(count_u), Ok(dest_u)) = (
                     u32::try_from(start),

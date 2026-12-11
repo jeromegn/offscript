@@ -60,10 +60,10 @@ unicode-id-start = { git = "https://github.com/jeromegn/unicode-id-start.git", r
 wast = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
 wasm-encoder = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
 wasmparser = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
-wasmtime = { path = "/data/src/github.com/jeromegn/wasmtime-wasm32-host/crates/wasmtime" }
-wasmtime-internal-cranelift = { path = "/data/src/github.com/jeromegn/wasmtime-wasm32-host/crates/cranelift" }
-cranelift-frontend = { path = "/data/src/github.com/jeromegn/wasmtime-wasm32-host/cranelift/frontend" }
-cranelift-codegen = { path = "/data/src/github.com/jeromegn/wasmtime-wasm32-host/cranelift/codegen" }
-wasmtime-environ = { path = "/data/src/github.com/jeromegn/wasmtime-wasm32-host/crates/environ" }
+wasmtime = { path = "/data/src/github.com/jeromegn/wasmtime/crates/wasmtime" }
+wasmtime-internal-cranelift = { path = "/data/src/github.com/jeromegn/wasmtime/crates/cranelift" }
+cranelift-frontend = { path = "/data/src/github.com/jeromegn/wasmtime/cranelift/frontend" }
+cranelift-codegen = { path = "/data/src/github.com/jeromegn/wasmtime/cranelift/codegen" }
+wasmtime-environ = { path = "/data/src/github.com/jeromegn/wasmtime/crates/environ" }
 # No WASI C toolchain: the compiler never needs zstd (stubs/zstd).
 zstd = { path = "stubs/zstd" }

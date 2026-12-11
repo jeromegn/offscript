@@ -196,6 +196,8 @@ pub struct UnikernelImage {
     pub intl_canonical: Option<(u64, u64)>,
     /// Optional shared read-only `FSTZ1` indexed IANA TZif pack in Slot 0.
     pub tz_data: Option<(u64, u64)>,
+    /// Optional shared read-only `compiler.cwasm` (`wasm32-wasip1` self-hosted compiler) in Slot 0.
+    pub compiler_cwasm: Option<(u64, u64)>,
     /// Bitmask of host-enabled capabilities (`HOST_CAP_*`).
     pub host_cap_flags: u32,
     /// Host page size backing `slot0` (2 MiB THP unless [`HugepageMode::Disabled`]).
@@ -400,6 +402,7 @@ impl UnikernelImage {
             intl_data,
             intl_canonical,
             tz_data,
+            compiler_cwasm: None,
             host_cap_flags,
             slot0_hugepage_mode: slot0_mode,
         })
@@ -452,6 +455,10 @@ impl UnikernelImage {
         if let Some((gpa, len)) = self.intl_canonical {
             ctrl.intl_canonical_gpa = gpa;
             ctrl.intl_canonical_len = len;
+        }
+        if let Some((gpa, len)) = self.compiler_cwasm {
+            ctrl.compiler_cwasm_gpa = gpa;
+            ctrl.compiler_cwasm_len = len;
         }
         ctrl.host_cap_flags = self.host_cap_flags;
     }
