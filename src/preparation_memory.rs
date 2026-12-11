@@ -113,6 +113,7 @@ struct Registered {
 }
 
 static REGISTRY: OnceLock<Registry> = OnceLock::new();
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 static REAPER: Once = Once::new();
 thread_local! {
     static LOCAL: RefCell<Option<Arc<Mutex<Scratch>>>> = const { RefCell::new(None) };
@@ -125,6 +126,9 @@ fn local() -> Arc<Mutex<Scratch>> {
                 let state = Arc::new(Mutex::new(Scratch::default()));
                 let registry = REGISTRY.get_or_init(Registry::default);
                 registry.states.lock().unwrap().scratch.push(Arc::downgrade(&state));
+                // `wasm32` (the self-hosted unikernel compiler) has no threads:
+                // its pools stay bounded by their own limits.
+                #[cfg(not(target_arch = "wasm32"))]
                 REAPER.call_once(|| {
                     std::thread::Builder::new()
                         .name("offscript-preparation-idle".into())
@@ -150,6 +154,7 @@ pub(crate) fn attach_buffers(pool: &Arc<Mutex<offscript_preparation_buffer::Pool
     );
     offscript_preparation_buffer::attach(pool);
 }
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn reap() {
     let registry = REGISTRY.get().unwrap();
     let mut states = registry.states.lock().unwrap();

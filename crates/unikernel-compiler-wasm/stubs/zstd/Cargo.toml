@@ -1,0 +1,12 @@
+# API-compatible stand-in for `zstd` 0.13 on `wasm32-wasip1`, where the C
+# library cannot be built without a WASI C toolchain. The self-hosted
+# compiler never compresses or decompresses: every entry point reports
+# `Unsupported`.
+[package]
+name = "zstd"
+version = "0.13.3"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"

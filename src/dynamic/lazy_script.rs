@@ -92,7 +92,10 @@ impl MappedNames {
             range.start = range.start.min(start); range.end = range.end.max(end);
             old = old.checked_add(bytes.len())?;
         }
+        #[cfg(unix)]
         let page = rustix::param::page_size();
+        #[cfg(not(unix))]
+        let page = 65536;
         let span = range.end.next_multiple_of(page) - range.start / page * page;
         // Bound the retained VMA and its index relative to the old owned cost.
         if span.checked_add(names.len().checked_mul(12)?)? > old

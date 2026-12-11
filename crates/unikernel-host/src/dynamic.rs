@@ -2,11 +2,14 @@
 //! Native Cranelift tier-up bridge over synchronous `HC_HOST_CALL` (`0x0500..=0x05ff`).
 //!
 //! All parsing (`oxc`), JS->Wasm lowering (`tarnik_ast`), and Cranelift `.cwasm`
-//! compilation happen on the host. The guest stays tiny (`< 2.0 MiB` RX `PT_LOAD`)
+//! compilation happen on the host, or, when the VMM packed the self-hosted
+//! Slot 0 `compiler.cwasm`, inside the guest with no host involvement
+//! (docs/unikernel-self-hosted-compiler.md). The guest stays tiny (`< 2.0 MiB` RX `PT_LOAD`)
 //! while linking units into the live `Store`, mapping dynamic `.cwasm` buffers
 //! into `PML4[1..256]` with hardware `W^X` (`RW -> RX -> RO+NX`), and reclaiming
 //! unreferenced dynamic instances & physical 4 KiB frames via `release_instances`.
 
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec;
@@ -21,7 +24,8 @@ use offscript_unikernel_abi::{
 };
 use wasmtime::{
     AnyRef, ArrayRef, ArrayRefPre, Caller, Extern, Func, Global, HeapType, I31, Instance, Memory,
-    Module, Result, StorageType, Store, StructType, Table, Val, ValType, bail, ensure, format_err,
+    Module, Result, StorageType, Store, StructType, Table, TypedFunc, Val, ValType, bail, ensure,
+    format_err,
 };
 
 use crate::UnikernelHostState;
@@ -181,6 +185,10 @@ pub struct DynamicGuestState {
     release_kept: usize,
     census_types: Option<Option<(StructType, StructType)>>,
     frame_type: Option<Option<StructType>>,
+    /// The self-hosted Slot 0 compiler, instantiated on first use.
+    compiler: Option<Box<SelfHostedCompiler>>,
+    /// The WASI state of a self-hosted compiler's own store.
+    compiler_wasi: Option<Box<WasiState>>,
 }
 
 impl Default for DynamicGuestState {
@@ -202,6 +210,8 @@ impl Default for DynamicGuestState {
             release_kept: 0,
             census_types: None,
             frame_type: None,
+            compiler: None,
+            compiler_wasi: None,
         }
     }
 }
@@ -214,7 +224,7 @@ impl Default for DynamicGuestState {
 /// is enabled. Safe to call inside `L0` before `fs_runtime_start` so every
 /// `L0`-restored tenant VM already has dynamic compilation active at 0 setup cost.
 pub fn enable_dynamic(store: &mut Store<UnikernelHostState>, runtime: &Instance) -> Result<()> {
-    if (store.data().host_cap_flags & HOST_CAP_DYNAMIC) == 0 {
+    if !dynamic_enabled(store.data()) {
         return Ok(());
     }
     let Some(global) = runtime.get_global(&mut *store, "global/fs_dynamic_compiler") else {
@@ -631,13 +641,19 @@ fn append_names_sync(
 // ---------------------------------------------------------------------------
 
 fn host_dynamic_rpc(
-    caller: &Caller<'_, UnikernelHostState>,
+    caller: &mut Caller<'_, UnikernelHostState>,
     sub_kind: u32,
     arg0: u64,
     arg1: u64,
     arg2: u64,
     req_buf: &[u8],
 ) -> Result<Vec<u8>> {
+    if self_hosted_compiler_present() {
+        let (status, response) =
+            self_hosted_call(caller, HOST_OP_DYNAMIC_COMPILE, sub_kind, [arg0, arg1, arg2], req_buf)?;
+        ensure!(status >= 0, "self-hosted dynamic compiler failed with status {status}");
+        return Ok(response);
+    }
     let host_call = caller.data().callbacks.host_call;
     let req = HostCallRequest {
         op: HOST_OP_DYNAMIC_COMPILE,
@@ -691,7 +707,14 @@ fn host_dynamic_rpc(
     Ok(out)
 }
 
-fn notify_host_retire_namespace(caller: &Caller<'_, UnikernelHostState>, base: u32) {
+fn notify_host_retire_namespace(caller: &mut Caller<'_, UnikernelHostState>, base: u32) {
+    if self_hosted_compiler_present() {
+        // Only an instantiated compiler holds namespaces to retire.
+        if caller.data().dynamic.compiler.is_some() {
+            let _ = self_hosted_call(caller, HOST_OP_DYNAMIC_RELEASE, 0, [1, u64::from(base), 0], &[]);
+        }
+        return;
+    }
     let host_call = caller.data().callbacks.host_call;
     let req = HostCallRequest {
         op: HOST_OP_DYNAMIC_RELEASE,
@@ -704,6 +727,438 @@ fn notify_host_retire_namespace(caller: &Caller<'_, UnikernelHostState>, base: u
         _pad: 0,
     };
     let _ = (host_call)(&req);
+}
+
+// ---------------------------------------------------------------------------
+// Self-Hosted Slot 0 `compiler.cwasm` (0 `HC_HOST_CALL`s, 0 `VMEXIT`s)
+// ---------------------------------------------------------------------------
+
+/// Where the VMM packed the self-hosted compiler when it does not populate
+/// `ControlPage::compiler_cwasm_{gpa,len}`: it finds this `.rodata` record in
+/// Slot 0 by its magic and patches it (`offscript_unikernel_vmm::dynamic_host`).
+/// Slot 0 is read-only to the guest, so reading it dirties no page.
+#[repr(C, align(64))]
+pub struct SelfHostedCompilerRecord {
+    pub magic: [u8; 16],
+    pub compiler_gpa: u64,
+    pub compiler_len: u64,
+    pub reserved: [u64; 4],
+}
+
+/// `offscript_unikernel_vmm::dynamic_host::COMPILER_RECORD_MAGIC`.
+pub const COMPILER_RECORD_MAGIC: [u8; 16] = *b"FSBM4\x00COMPILER\x01\x00";
+
+#[used]
+#[unsafe(no_mangle)]
+pub static OFFSCRIPT_SELF_HOSTED_COMPILER: SelfHostedCompilerRecord = SelfHostedCompilerRecord {
+    magic: COMPILER_RECORD_MAGIC,
+    compiler_gpa: 0,
+    compiler_len: 0,
+    reserved: [0; 4],
+};
+
+/// Magic of the runtime seed the VMM packs on the next page after
+/// `compiler.cwasm`: `magic, manifest_len: u32, wasm_len: u32`, the host's
+/// stored script runtime manifest, then its Wasm.
+const RUNTIME_SEED_MAGIC: [u8; 8] = *b"FSRSEED1";
+/// Magic of the lazy-descriptor trailer the VMM appends to a Slot 1 unit:
+/// `descriptors, descriptors_len: u64, magic`.
+const LAZY_TRAILER_MAGIC: [u8; 8] = *b"FSLAZYD1";
+
+/// `compiler_init` `guest_flags` (crates/unikernel-compiler-wasm).
+const COMPILER_LEGACY_GC_LAYOUT: u32 = 1 << 0;
+const COMPILER_NO_INLINING: u32 = 1 << 1;
+
+const WASI_ESUCCESS: i32 = 0;
+const WASI_EBADF: i32 = 8;
+const WASI_ENOSYS: i32 = 52;
+/// The last bytes the compiler wrote to stderr, for error reports.
+const STDERR_TAIL: usize = 2048;
+
+#[inline]
+fn ctrl_u64(field: *const u64) -> u64 {
+    unsafe { read_volatile(field) }
+}
+
+/// The Slot 0 `compiler.cwasm` (`gpa`, `len`), if the VMM packed one.
+fn compiler_slot0() -> Option<(u64, u64)> {
+    let ctrl = SLOT2_GPA as *const ControlPage;
+    let (gpa, len) = unsafe {
+        (
+            ctrl_u64(&raw const (*ctrl).compiler_cwasm_gpa),
+            ctrl_u64(&raw const (*ctrl).compiler_cwasm_len),
+        )
+    };
+    if gpa != 0 && len != 0 {
+        return Some((gpa, len));
+    }
+    let record = &raw const OFFSCRIPT_SELF_HOSTED_COMPILER;
+    let (gpa, len) = unsafe {
+        (
+            ctrl_u64(&raw const (*record).compiler_gpa),
+            ctrl_u64(&raw const (*record).compiler_len),
+        )
+    };
+    (gpa != 0 && len != 0).then_some((gpa, len))
+}
+
+/// Dynamic compilation is served inside the guest (no host involvement).
+pub fn self_hosted_compiler_present() -> bool {
+    compiler_slot0().is_some()
+}
+
+#[inline]
+fn dynamic_enabled(state: &UnikernelHostState) -> bool {
+    (state.host_cap_flags & HOST_CAP_DYNAMIC) != 0 || self_hosted_compiler_present()
+}
+
+/// A guest-physical read-only slice (Slot 0 / Slot 1 are identity-mapped).
+unsafe fn guest_slice<'a>(gpa: u64, len: u64) -> &'a [u8] {
+    unsafe { core::slice::from_raw_parts(gpa as *const u8, len as usize) }
+}
+
+/// The instantiated compiler: its own `Store` (so no `Caller` borrow of the
+/// tenant's store is held while it runs, and Wasm stack limits start afresh)
+/// sharing the tenant's `Engine`. It has no GC types, so it never claims the
+/// fixed GC heap. Lives in Slot 3 with the tenant: snapshots and
+/// `reset_to_template` restore it in lockstep with the guest's own state.
+pub(crate) struct SelfHostedCompiler {
+    store: Store<UnikernelHostState>,
+    memory: Memory,
+    alloc: TypedFunc<u32, u32>,
+    free: TypedFunc<(u32, u32), ()>,
+    compile: TypedFunc<(u32, u32), u64>,
+    status: TypedFunc<(), i32>,
+    request: (u32, u32),
+    stats: SelfHostedStats,
+}
+
+/// Counters of the self-hosted compiler, for telemetry and tests.
+#[derive(Copy, Clone, Default, Debug)]
+pub struct SelfHostedStats {
+    pub instantiate_cycles: u64,
+    pub compile_calls: u64,
+    pub compile_cycles: u64,
+    pub last_compile_cycles: u64,
+    pub memory_bytes: u64,
+}
+
+struct WasiState {
+    tsc_khz: u64,
+    wall_clock_ns: u64,
+    boot_tsc: u64,
+    rng: u64,
+    stderr: Vec<u8>,
+}
+
+impl SelfHostedCompiler {
+    fn instantiate(caller: &mut Caller<'_, UnikernelHostState>) -> Result<Box<Self>> {
+        let (gpa, len) = compiler_slot0().ok_or_else(|| format_err!("no self-hosted compiler"))?;
+        let read_tsc = caller.data().callbacks.read_tsc;
+        let start = read_tsc();
+        let engine = caller.engine().clone();
+        let module = unsafe { Module::deserialize_raw(&engine, NonNull::from(guest_slice(gpa, len)))? };
+        let ctrl = unsafe { &*(SLOT2_GPA as *const ControlPage) };
+        let cb = &caller.data().callbacks;
+        let callbacks = crate::PlatformCallbacks {
+            write_console: cb.write_console,
+            read_tsc: cb.read_tsc,
+            yield_async: cb.yield_async,
+            host_call: cb.host_call,
+            alloc_code_buf: cb.alloc_code_buf,
+            free_code_buf: cb.free_code_buf,
+        };
+        let mut state = UnikernelHostState::from_control(ctrl, callbacks);
+        state.host_cap_flags = 0;
+        let mut store = Store::new(&engine, state);
+        let wasi = WasiState {
+            tsc_khz: ctrl_u64(&raw const ctrl.tsc_khz).max(1),
+            wall_clock_ns: ctrl_u64(&raw const ctrl.wall_clock_ns),
+            boot_tsc: start,
+            rng: start | 1,
+            stderr: Vec::new(),
+        };
+        store.data_mut().dynamic.compiler_wasi = Some(Box::new(wasi));
+        let mut imports = Vec::new();
+        for import in module.imports() {
+            let wasmtime::ExternType::Func(ty) = import.ty() else {
+                bail!("compiler.cwasm import {}::{} is not a function", import.module(), import.name());
+            };
+            ensure!(
+                import.module() == "wasi_snapshot_preview1",
+                "compiler.cwasm imports {}::{}",
+                import.module(),
+                import.name()
+            );
+            let call = WasiCall::from_name(import.name());
+            let func = Func::new(&mut store, ty, move |mut caller, params, results| {
+                let errno = wasi_call(&mut caller, call, params)?;
+                if let Some(result) = results.first_mut() {
+                    *result = Val::I32(errno);
+                }
+                Ok(())
+            });
+            imports.push(Extern::Func(func));
+        }
+        let instance = Instance::new(&mut store, &module, &imports)?;
+        let memory = instance
+            .get_memory(&mut store, "memory")
+            .ok_or_else(|| format_err!("compiler.cwasm exports no memory"))?;
+        let init = instance.get_typed_func::<(u64, u32, u32), i32>(&mut store, "compiler_init")?;
+        let flags = unsafe { read_volatile(&raw const ctrl.flags) };
+        let mut guest_flags = 0;
+        if flags & offscript_unikernel_abi::FLAG_LEGACY_GC_LAYOUT != 0 {
+            guest_flags |= COMPILER_LEGACY_GC_LAYOUT;
+        }
+        if flags & offscript_unikernel_abi::FLAG_NO_INLINING != 0 {
+            guest_flags |= COMPILER_NO_INLINING;
+        }
+        let gc_bytes = match ctrl_u64(&raw const ctrl.gc_heap_initial_bytes) {
+            0 => 512 << 10,
+            bytes => bytes,
+        };
+        ensure!(init.call(&mut store, (gc_bytes, guest_flags, 0))? == 0, "compiler_init failed");
+        let mut compiler = Box::new(Self {
+            alloc: instance.get_typed_func(&mut store, "compiler_alloc")?,
+            free: instance.get_typed_func(&mut store, "compiler_free")?,
+            compile: instance.get_typed_func(&mut store, "compiler_compile")?,
+            status: instance.get_typed_func(&mut store, "compiler_status")?,
+            store,
+            memory,
+            request: (0, 0),
+            stats: SelfHostedStats::default(),
+        });
+
+        // The host's own build of the runtime the guest runs, so the compiler
+        // never rebuilds it (`compiler_seed_runtime`).
+        let seed_gpa = (gpa + len + 0xfff) & !0xfff;
+        let seed_header = unsafe { guest_slice(seed_gpa, 16) };
+        if seed_header[..8] == RUNTIME_SEED_MAGIC {
+            let manifest_len = read_u32_le(seed_header, 8)? as u64;
+            let wasm_len = read_u32_le(seed_header, 12)? as u64;
+            let manifest = compiler.copy_in(unsafe { guest_slice(seed_gpa + 16, manifest_len) })?;
+            let wasm = compiler.copy_in(unsafe { guest_slice(seed_gpa + 16 + manifest_len, wasm_len) })?;
+            let seed = instance
+                .get_typed_func::<(u32, u32, u32, u32), i32>(&mut compiler.store, "compiler_seed_runtime")?;
+            let rc = seed.call(&mut compiler.store, (manifest, manifest_len as u32, wasm, wasm_len as u32))?;
+            ensure!(rc == 0, "compiler_seed_runtime failed: {}", compiler.stderr_tail());
+        }
+
+        // The tenant's lazy program descriptors, appended to its Slot 1 unit.
+        if let Some(descriptors) = slot1_lazy_descriptors() {
+            let ptr = compiler.copy_in(descriptors)?;
+            let set = instance
+                .get_typed_func::<(u32, u32), i32>(&mut compiler.store, "compiler_set_lazy_descriptors")?;
+            let rc = set.call(&mut compiler.store, (ptr, descriptors.len() as u32))?;
+            compiler.free.call(&mut compiler.store, (ptr, descriptors.len() as u32))?;
+            ensure!(rc == 0, "compiler_set_lazy_descriptors failed: {}", compiler.stderr_tail());
+        }
+        compiler.stats.instantiate_cycles = read_tsc().wrapping_sub(start);
+        compiler.stats.memory_bytes = compiler.memory.data_size(&compiler.store) as u64;
+        Ok(compiler)
+    }
+
+    /// Copy `bytes` into a fresh `compiler_alloc` buffer.
+    fn copy_in(&mut self, bytes: &[u8]) -> Result<u32> {
+        let ptr = self.alloc.call(&mut self.store, bytes.len() as u32)?;
+        ensure!(ptr != 0 || bytes.is_empty(), "compiler_alloc({}) failed", bytes.len());
+        self.memory.write(&mut self.store, ptr as usize, bytes)?;
+        Ok(ptr)
+    }
+
+    fn stderr_tail(&self) -> String {
+        self.store
+            .data()
+            .dynamic
+            .compiler_wasi
+            .as_ref()
+            .map(|wasi| String::from_utf8_lossy(&wasi.stderr).into_owned())
+            .unwrap_or_default()
+    }
+
+    /// One `HOST_OP_DYNAMIC_*` request, served by `compiler_compile`.
+    fn call(&mut self, op: u32, flags: u32, args: [u64; 3], payload: &[u8]) -> Result<(i32, Vec<u8>)> {
+        let len = 32 + payload.len();
+        if (self.request.1 as usize) < len {
+            if self.request.0 != 0 {
+                self.free.call(&mut self.store, self.request)?;
+            }
+            let capacity = len.next_power_of_two().max(4096) as u32;
+            let ptr = self.alloc.call(&mut self.store, capacity)?;
+            ensure!(ptr != 0, "compiler_alloc({capacity}) failed");
+            self.request = (ptr, capacity);
+        }
+        let at = self.request.0 as usize;
+        {
+            let data = self.memory.data_mut(&mut self.store);
+            let header = &mut data[at..at + 32];
+            header[0..4].copy_from_slice(&op.to_le_bytes());
+            header[4..8].copy_from_slice(&flags.to_le_bytes());
+            header[8..16].copy_from_slice(&args[0].to_le_bytes());
+            header[16..24].copy_from_slice(&args[1].to_le_bytes());
+            header[24..32].copy_from_slice(&args[2].to_le_bytes());
+            data[at + 32..at + len].copy_from_slice(payload);
+        }
+        let start = (self.store.data().callbacks.read_tsc)();
+        let located = match self.compile.call(&mut self.store, (self.request.0, len as u32)) {
+            Ok(located) => located,
+            Err(error) => bail!("compiler.cwasm trapped: {error:?}\n{}", self.stderr_tail()),
+        };
+        let cycles = (self.store.data().callbacks.read_tsc)().wrapping_sub(start);
+        self.stats.compile_calls += 1;
+        self.stats.compile_cycles += cycles;
+        self.stats.last_compile_cycles = cycles;
+        let status = self.status.call(&mut self.store, ())?;
+        let (ptr, resp_len) = ((located & 0xffff_ffff) as usize, (located >> 32) as usize);
+        let response = self
+            .memory
+            .data(&self.store)
+            .get(ptr..ptr + resp_len)
+            .ok_or_else(|| format_err!("compiler.cwasm response out of bounds"))?
+            .to_vec();
+        self.stats.memory_bytes = self.memory.data_size(&self.store) as u64;
+        Ok((status, response))
+    }
+}
+
+/// The lazy descriptors appended to the tenant's Slot 1 unit, if any.
+fn slot1_lazy_descriptors() -> Option<&'static [u8]> {
+    let ctrl = SLOT2_GPA as *const ControlPage;
+    let (gpa, len) = unsafe {
+        (ctrl_u64(&raw const (*ctrl).cwasm_gpa), ctrl_u64(&raw const (*ctrl).cwasm_len))
+    };
+    if gpa == 0 || len < 16 {
+        return None;
+    }
+    let image = unsafe { guest_slice(gpa, len) };
+    let (rest, trailer) = image.split_at(image.len() - 16);
+    if trailer[8..] != LAZY_TRAILER_MAGIC {
+        return None;
+    }
+    let size = u64::from_le_bytes(trailer[..8].try_into().ok()?) as usize;
+    rest.get(rest.len().checked_sub(size)?..)
+}
+
+/// Run `op` on the self-hosted compiler, instantiating it on first use.
+fn self_hosted_call(
+    caller: &mut Caller<'_, UnikernelHostState>,
+    op: u32,
+    flags: u32,
+    args: [u64; 3],
+    payload: &[u8],
+) -> Result<(i32, Vec<u8>)> {
+    if caller.data().dynamic.compiler.is_none() {
+        let compiler = SelfHostedCompiler::instantiate(caller)?;
+        caller.data_mut().dynamic.compiler = Some(compiler);
+    }
+    let compiler = caller.data_mut().dynamic.compiler.as_mut().unwrap();
+    compiler.call(op, flags, args, payload)
+}
+
+/// Counters of the instantiated self-hosted compiler (`None` until first use).
+pub fn self_hosted_stats(state: &UnikernelHostState) -> Option<SelfHostedStats> {
+    state.dynamic.compiler.as_ref().map(|compiler| compiler.stats)
+}
+
+#[derive(Copy, Clone)]
+enum WasiCall {
+    FdWrite,
+    RandomGet,
+    ClockTimeGet,
+    EnvironSizesGet,
+    Success,
+    ProcExit,
+    BadFd,
+    NoSys,
+}
+
+impl WasiCall {
+    fn from_name(name: &str) -> Self {
+        match name {
+            "fd_write" => Self::FdWrite,
+            "random_get" => Self::RandomGet,
+            "clock_time_get" => Self::ClockTimeGet,
+            "environ_sizes_get" | "args_sizes_get" => Self::EnvironSizesGet,
+            "environ_get" | "args_get" | "sched_yield" => Self::Success,
+            "proc_exit" => Self::ProcExit,
+            name if name.starts_with("fd_") || name.starts_with("path_") => Self::BadFd,
+            _ => Self::NoSys,
+        }
+    }
+}
+
+fn wasi_call(caller: &mut Caller<'_, UnikernelHostState>, call: WasiCall, params: &[Val]) -> Result<i32> {
+    let arg = |i: usize| params.get(i).and_then(Val::i32).unwrap_or(0) as u32 as usize;
+    match call {
+        WasiCall::Success => Ok(WASI_ESUCCESS),
+        WasiCall::BadFd => Ok(WASI_EBADF),
+        WasiCall::NoSys => Ok(WASI_ENOSYS),
+        WasiCall::ProcExit => bail!("compiler.cwasm exited ({})", arg(0) as i32),
+        WasiCall::EnvironSizesGet => {
+            let memory = caller_memory(caller)?;
+            memory.write(&mut *caller, arg(0), &0u32.to_le_bytes())?;
+            memory.write(&mut *caller, arg(1), &0u32.to_le_bytes())?;
+            Ok(WASI_ESUCCESS)
+        }
+        WasiCall::ClockTimeGet => {
+            let now = (caller.data().callbacks.read_tsc)();
+            let wasi = caller.data().dynamic.compiler_wasi.as_ref().ok_or_else(|| format_err!("no WASI state"))?;
+            let elapsed = now.wrapping_sub(wasi.boot_tsc) as u128 * 1_000_000 / wasi.tsc_khz as u128;
+            // Realtime clock (0) is wall time; the others count from boot.
+            let ns = if arg(0) == 0 { wasi.wall_clock_ns.wrapping_add(elapsed as u64) } else { elapsed as u64 + 1 };
+            let memory = caller_memory(caller)?;
+            memory.write(&mut *caller, arg(2), &ns.to_le_bytes())?;
+            Ok(WASI_ESUCCESS)
+        }
+        WasiCall::RandomGet => {
+            let memory = caller_memory(caller)?;
+            let (at, len) = (arg(0), arg(1));
+            let (data, state) = memory.data_and_store_mut(&mut *caller);
+            let wasi = state.dynamic.compiler_wasi.as_mut().ok_or_else(|| format_err!("no WASI state"))?;
+            let out = data.get_mut(at..at + len).ok_or_else(|| format_err!("random_get out of bounds"))?;
+            for chunk in out.chunks_mut(8) {
+                // xorshift64*: hashing seeds only, never cryptography.
+                wasi.rng ^= wasi.rng << 13;
+                wasi.rng ^= wasi.rng >> 7;
+                wasi.rng ^= wasi.rng << 17;
+                let word = wasi.rng.wrapping_mul(0x2545_f491_4f6c_dd1d).to_le_bytes();
+                chunk.copy_from_slice(&word[..chunk.len()]);
+            }
+            Ok(WASI_ESUCCESS)
+        }
+        WasiCall::FdWrite => {
+            let memory = caller_memory(caller)?;
+            let (fd, iovs, count, written) = (arg(0), arg(1), arg(2), arg(3));
+            let (data, state) = memory.data_and_store_mut(&mut *caller);
+            let mut total = 0u32;
+            for i in 0..count {
+                let ptr = read_u32_le(data, iovs + i * 8)? as usize;
+                let len = read_u32_le(data, iovs + i * 8 + 4)? as usize;
+                let bytes = data.get(ptr..ptr + len).ok_or_else(|| format_err!("fd_write out of bounds"))?;
+                if (fd == 1 || fd == 2)
+                    && let Some(wasi) = state.dynamic.compiler_wasi.as_mut()
+                {
+                    wasi.stderr.extend_from_slice(bytes);
+                    if wasi.stderr.len() > STDERR_TAIL {
+                        let drop = wasi.stderr.len() - STDERR_TAIL;
+                        wasi.stderr.drain(..drop);
+                    }
+                }
+                total += len as u32;
+            }
+            data.get_mut(written..written + 4)
+                .ok_or_else(|| format_err!("fd_write out of bounds"))?
+                .copy_from_slice(&total.to_le_bytes());
+            Ok(WASI_ESUCCESS)
+        }
+    }
+}
+
+fn caller_memory(caller: &mut Caller<'_, UnikernelHostState>) -> Result<Memory> {
+    caller
+        .get_export("memory")
+        .and_then(Extern::into_memory)
+        .ok_or_else(|| format_err!("compiler.cwasm exports no memory"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1819,7 +2274,7 @@ pub(crate) fn fetch_script_source(
     destination: i32,
     count: i32,
 ) -> Result<i32> {
-    if (caller.data().host_cap_flags & HOST_CAP_DYNAMIC) == 0 {
+    if !dynamic_enabled(caller.data()) {
         return Ok(-1);
     }
     if length < 0 || start < 0 || count < 0 || destination < 0 {
@@ -1850,6 +2305,19 @@ pub(crate) fn fetch_script_source(
         req_len: 0,
         _pad: 0,
     };
+    if self_hosted_compiler_present() {
+        // Sources of dynamic code live in the compiler that compiled it.
+        if caller.data().dynamic.compiler.is_none() {
+            return Ok(-1);
+        }
+        let (status, payload) =
+            self_hosted_call(caller, req.op, req.flags, [req.arg0, req.arg1, req.arg2], &[])?;
+        if status < 0 || payload.len() != byte_len {
+            return Ok(-1);
+        }
+        mem.data_mut(&mut *caller)[dst..dst + byte_len].copy_from_slice(&payload);
+        return Ok(count);
+    }
     let host_call = caller.data().callbacks.host_call;
     let (resp, payload) = (host_call)(&req);
     if resp.status < 0 || payload.len() != byte_len {
