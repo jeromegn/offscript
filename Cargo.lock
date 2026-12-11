@@ -2170,6 +2170,7 @@ dependencies = [
  "offscript-intl-host",
  "offscript-preparation-buffer",
  "offscript-unikernel-abi",
+ "offscript-unikernel-nvme",
  "offscript-unikernel-vmm",
  "offscript-wasm-ir",
  "offscript-wasm-runtime",
@@ -2304,6 +2305,10 @@ dependencies = [
 
 [[package]]
 name = "offscript-unikernel-abi"
+version = "0.1.0"
+
+[[package]]
+name = "offscript-unikernel-nvme"
 version = "0.1.0"
 
 [[package]]
