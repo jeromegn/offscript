@@ -1092,8 +1092,10 @@ pub struct WarmVm {
     /// Bitset of Slot 3 4 KiB page indices currently differing from `L0` due to
     /// the active tenant's `L1` layer (enables zero-`mmap` cross-tenant delta hot-swap).
     diverged_from_l0_bitmap: Vec<u64>,
-    /// Cumulative dirty-page bitmap across `serve_request` calls since the last
-    /// `reset_to_template` (because `vm.get_dirty_log` clears KVM's kernel bitmap).
+    /// Slot 3 pages dirtied since the last reset whose bits were already
+    /// fetched (and so cleared) from KVM's bitmap. `serve_request` does not
+    /// fetch; pages from those turns stay in KVM's bitmap (`dirty_log_dirty`)
+    /// until `drain_dirty_log_into_pending` / `drain_dirty_slot3_pages`.
     pending_dirty_bitmap: Vec<u64>,
     base_host_cap_flags: u32,
     host_caps: crate::host_capabilities::HostCapabilityState,
@@ -1574,6 +1576,12 @@ impl WarmVm {
         self.slot3_len
     }
 
+    /// Host view of this VM's Slot 3 (tests compare it with a template).
+    #[cfg(test)]
+    pub(crate) fn slot3_bytes(&self) -> &[u8] {
+        self.slot3.as_slice()
+    }
+
     #[inline]
     pub fn resume_generation(&self) -> u64 {
         self.resume_generation
@@ -1659,8 +1667,12 @@ impl WarmVm {
                 0
             };
         self.apply_request_to_control(req, flags)?;
-        // Clear dirty log right before guest execution so L1 contains ONLY writes since L0.
-        let _ = self.vm.get_dirty_log(3, self.slot3_len);
+        // Clear dirty log right before guest execution so L1 contains ONLY writes
+        // since L0; earlier (deferred) writes go to `pending_dirty_bitmap`.
+        if self.slot3_dirty_log {
+            self.fetch_dirty_log_into_pending()?;
+        }
+        self.dirty_log_dirty = true;
 
         let mut console = String::new();
         loop {
@@ -1704,6 +1716,7 @@ impl WarmVm {
     pub fn resume_to_completion(&mut self) -> Result<RunReport> {
         let mut console = String::new();
         let mut exits = 0u32;
+        self.dirty_log_dirty = true;
         let t_run = Instant::now();
         loop {
             exits += 1;
@@ -1754,20 +1767,7 @@ impl WarmVm {
         if tail_len > 0 {
             console.push_str(&String::from_utf8_lossy(&out.console[..tail_len]));
         }
-        let dirty_bitmap = if self.slot3_dirty_log {
-            self.vm
-                .get_dirty_log(3, self.slot3_len)
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let mut dirty_slot3_pages = 0usize;
-        for (i, &w) in dirty_bitmap.iter().enumerate() {
-            dirty_slot3_pages += w.count_ones() as usize;
-            if let Some(acc) = self.pending_dirty_bitmap.get_mut(i) {
-                *acc |= w;
-            }
-        }
+        let dirty_slot3_pages = self.drain_dirty_slot3_pages().unwrap_or(0);
 
         Ok(RunReport {
             status: out.status,
@@ -1802,7 +1802,12 @@ impl WarmVm {
         if let Some(r) = req {
             self.apply_request_to_control(r, 0)?;
         }
-        let _ = self.vm.get_dirty_log(3, self.slot3_len);
+        // Clear the dirty log so an `L2` layer holds only this run's writes;
+        // earlier (deferred) writes go to `pending_dirty_bitmap`.
+        if self.slot3_dirty_log {
+            self.fetch_dirty_log_into_pending()?;
+        }
+        self.dirty_log_dirty = true;
 
         let (_guard, handle) = PreemptGuard::arm(&mut self.vcpu)?;
         on_armed(handle);
@@ -1878,14 +1883,7 @@ impl WarmVm {
                     if tail_len > 0 {
                         console.push_str(&String::from_utf8_lossy(&out.console[..tail_len]));
                     }
-                    let dirty_bitmap = self
-                        .vm
-                        .get_dirty_log(3, self.slot3_len)
-                        .unwrap_or_default();
-                    let dirty_slot3_pages: usize = dirty_bitmap
-                        .iter()
-                        .map(|w| w.count_ones() as usize)
-                        .sum();
+                    let dirty_slot3_pages = self.drain_dirty_slot3_pages().unwrap_or(0);
                     return Ok(SuspendOutcome::Completed(RunReport {
                         status: out.status,
                         result_bits: out.result_bits,
@@ -1966,28 +1964,55 @@ impl WarmVm {
         }
         let kvm_run_micros = t0.elapsed().as_micros() as u64;
         let out = unsafe { &*(self.slot3.as_ptr() as *const OutputPage) };
-        let mut dirty_slot3_pages = 0usize;
-        if self.slot3_dirty_log {
-            let dirty_bitmap = self
-                .vm
-                .get_dirty_log(3, self.slot3_len)
-                .unwrap_or_default();
-            self.dirty_log_dirty = false;
-            for (i, &w) in dirty_bitmap.iter().enumerate() {
-                dirty_slot3_pages += w.count_ones() as usize;
-                if let Some(acc) = self.pending_dirty_bitmap.get_mut(i) {
-                    *acc |= w;
-                }
-            }
-        }
-
+        // The Slot 3 dirty log is NOT fetched here: KVM's bitmap keeps
+        // accumulating across turns until `reset_to_template` / `hot_swap_*` /
+        // `drain_dirty_slot3_pages` reads it. Fetching it per turn costs one
+        // `KVM_GET_DIRTY_LOG` and re-write-protects every dirtied page, so the
+        // next turn takes a stage-2 write fault on each of them again.
         Ok(RequestReport {
             response,
             kvm_run_micros,
             call_cycles: out.call_cycles,
-            dirty_slot3_pages,
+            dirty_slot3_pages: 0,
             exits,
         })
+    }
+
+    /// [`Self::serve_request`] plus a dirty-log drain, so `dirty_slot3_pages`
+    /// reports the Slot 3 pages dirtied since the previous drain (this turn,
+    /// plus any earlier `serve_request` turns that were not measured). Costs
+    /// one `KVM_GET_DIRTY_LOG` and re-write-protects the reported pages.
+    pub fn serve_request_measuring_dirty(&mut self, ingress: &[u8]) -> Result<RequestReport> {
+        let mut rep = self.serve_request(ingress)?;
+        rep.dirty_slot3_pages = self.drain_dirty_slot3_pages()?;
+        Ok(rep)
+    }
+
+    /// Fetch-and-clear KVM's Slot 3 dirty log into `pending_dirty_bitmap`
+    /// (consumed by the next reset / hot-swap) and return the number of pages
+    /// dirtied since the previous fetch. Returns `0` without an ioctl when
+    /// nothing ran since then or Slot 3 has no dirty logging (`FullCompute2M`).
+    pub fn drain_dirty_slot3_pages(&mut self) -> Result<usize> {
+        if !self.slot3_dirty_log || !self.dirty_log_dirty {
+            return Ok(0);
+        }
+        let dirty_bitmap = self.fetch_dirty_log_into_pending()?;
+        Ok(dirty_bitmap.iter().map(|w| w.count_ones() as usize).sum())
+    }
+
+    /// `KVM_GET_DIRTY_LOG` on Slot 3 (which clears KVM's bitmap), OR-ed into
+    /// `pending_dirty_bitmap`. Every Slot 3 dirty-log fetch goes through here
+    /// so no dirtied page is lost before the next reset.
+    fn fetch_dirty_log_into_pending(&mut self) -> Result<Vec<u64>> {
+        let dirty_bitmap = self
+            .vm
+            .get_dirty_log(3, self.slot3_len)
+            .context("KVM_GET_DIRTY_LOG on Slot 3")?;
+        self.dirty_log_dirty = false;
+        for (acc, &w) in self.pending_dirty_bitmap.iter_mut().zip(&dirty_bitmap) {
+            *acc |= w;
+        }
+        Ok(dirty_bitmap)
     }
 
     /// Stateless fast delta reset: restore ONLY the 4 KiB pages dirtied during
@@ -2136,16 +2161,7 @@ impl WarmVm {
             return Ok(());
         }
         if self.dirty_log_dirty {
-            let dirty_bitmap = self
-                .vm
-                .get_dirty_log(3, self.slot3_len)
-                .context("get_dirty_log")?;
-            self.dirty_log_dirty = false;
-            for (i, &w) in dirty_bitmap.iter().enumerate() {
-                if let Some(acc) = self.pending_dirty_bitmap.get_mut(i) {
-                    *acc |= w;
-                }
-            }
+            self.fetch_dirty_log_into_pending()?;
         }
         Ok(())
     }
@@ -2502,10 +2518,11 @@ impl WarmVm {
         );
         let slot0 = unsafe { std::slice::from_raw_parts(self.slot0_ptr, self.slot0_len) };
         let vcpu_snap = VcpuSnapshot::capture_with_slot0(&self.vcpu, Some(slot0), advance_pio_out)?;
+        // Fetching clears KVM's bitmap; also record the pages as pending so a
+        // later reset / hot-swap of this VM still restores them.
         let dirty_bitmap = self
-            .vm
-            .get_dirty_log(3, self.slot3_len)
-            .context("get_dirty_log for delta snapshot")?;
+            .fetch_dirty_log_into_pending()
+            .context("dirty log for delta snapshot")?;
         let raw_s3 = self.slot3.as_slice();
         let mut pages = Vec::new();
         for (word_idx, &word) in dirty_bitmap.iter().enumerate() {

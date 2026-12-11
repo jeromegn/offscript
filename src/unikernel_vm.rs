@@ -1738,7 +1738,8 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
                 bundle.meta.request_loop,
                 "--request requires a .uksnap captured with a request handler"
             );
-            let rep = vm.serve_request(payload.as_bytes())?;
+            // One-shot: drain the dirty log so `--vm-stats` reports `dirty_kib`.
+            let rep = vm.serve_request_measuring_dirty(payload.as_bytes())?;
             let _ = vm.shutdown();
             return Ok(VmRunResult {
                 stdout: rep.response,
@@ -4272,20 +4273,33 @@ serve((req) => {
             let (unit, tmpl, l1_pages, _) = request_loop_template(cache, name, js, http);
             let ingress = ingress.as_bytes();
 
-            // Classic: 1 KVM_RUN + get_dirty_log per request.
+            // Classic: 1 KVM_RUN per request; the dirty log is fetched only
+            // at the next reset (`dirty` = union over all 300 turns).
             let mut vm = fresh_request_vm(&unit, &tmpl);
-            let first = vm.serve_request(ingress).unwrap();
+            let first = vm.serve_request_measuring_dirty(ingress).unwrap();
             let (first_us, first_dirty) = (first.kvm_run_micros, first.dirty_slot3_pages);
             let expected = first.response.clone();
             let mut lats = Vec::new();
-            let (mut exits, mut dirty) = (0u64, 0usize);
+            let mut exits = 0u64;
             for _ in 0..300 {
                 let rep = vm.serve_request(ingress).unwrap();
+                assert_eq!(rep.dirty_slot3_pages, 0);
                 lats.push(rep.kvm_run_micros);
                 exits += u64::from(rep.exits);
-                dirty = rep.dirty_slot3_pages;
             }
             lats.sort_unstable();
+            let dirty = vm.drain_dirty_slot3_pages().unwrap();
+
+            // A/B: the previous classic protocol, which fetched the dirty log
+            // (re-write-protecting Slot 3) after every request.
+            let mut elats = Vec::new();
+            let mut edirty = 0usize;
+            for _ in 0..300 {
+                let rep = vm.serve_request_measuring_dirty(ingress).unwrap();
+                elats.push(rep.kvm_run_micros);
+                edirty = rep.dirty_slot3_pages;
+            }
+            elats.sort_unstable();
 
             // Stateless: delta reset to L1 + 1 request.
             let mut slats = Vec::new();
@@ -4295,7 +4309,9 @@ serve((req) => {
                 let t = Instant::now();
                 vm.reset_to_template(&tmpl, fresh_rng_seed()).unwrap();
                 resets.push(t.elapsed().as_micros() as u64);
-                let rep = vm.serve_request(ingress).unwrap();
+                // The reset fetches the dirty log anyway; draining here
+                // instead costs nothing extra and reports the page count.
+                let rep = vm.serve_request_measuring_dirty(ingress).unwrap();
                 slats.push(rep.kvm_run_micros);
                 sdirty = rep.dirty_slot3_pages;
                 if !http || name.starts_with("serve-json") {
@@ -4332,10 +4348,11 @@ serve((req) => {
             }
             let ring_ratio = stats.exits as f64 / stats.requests as f64;
             eprintln!(
-                "BENCH {name:>28}: L1={l1_pages} pg | 1st req={first_us} us ({first_dirty} pg) | classic p50={} p90={} us exits/req={:.2} dirty={dirty} pg | \
-                 stateless p50={} us (+reset p50={} us) dirty={sdirty} pg | \
+                "BENCH {name:>28}: L1={l1_pages} pg | 1st req={first_us} us ({first_dirty} pg) | classic p50={} p90={} us exits/req={:.2} dirty(300 turns)={dirty} pg | \
+                 classic+per-turn dirty log p50={} p90={} us dirty={edirty} pg | stateless p50={} us (+reset p50={} us) dirty={sdirty} pg | \
                  SPSC p50={} p99={} us {:.0} req/s exits={} parks={} exits/req={:.4} | resp={:?}",
                 pct(&lats, 50), pct(&lats, 90), exits as f64 / 300.0,
+                pct(&elats, 50), pct(&elats, 90),
                 pct(&slats, 50), pct(&resets, 50),
                 pct(&rlats, 50), pct(&rlats, 99), n as f64 / wall.as_secs_f64(),
                 stats.exits, stats.parks, ring_ratio,

@@ -2805,7 +2805,9 @@ __es.module_host = (op, req) => {
 
         let mut cow_vm = restore(HugepageMode::SharedSlot0Only, 1);
         let mut cow_peer = restore(HugepageMode::SharedSlot0Only, 2);
-        let rep = cow_vm.serve_request(b"hugepage-2048").expect("CoW VM request");
+        let rep = cow_vm
+            .serve_request_measuring_dirty(b"hugepage-2048")
+            .expect("CoW VM request");
         assert_eq!(rep.response, expect(1));
         assert_eq!(rep.exits, 1);
         assert_eq!(cow_peer.serve_request(b"hugepage-2048").unwrap().response, expect(1));
@@ -2831,12 +2833,58 @@ __es.module_host = (op, req) => {
             cow.anonymous_kib,
             rep.dirty_slot3_pages
         );
+
+        // Deferred dirty log: stateful `serve_request` turns skip
+        // `KVM_GET_DIRTY_LOG` (report 0 pages, no re-write-protect faults on
+        // already-dirtied pages); KVM's bitmap accumulates until the reset.
+        let turn1_us = rep.kvm_run_micros;
+        let turn1_dirty = rep.dirty_slot3_pages;
+        assert!(turn1_dirty > 0);
+        let mut later_us = Vec::new();
+        for turn in 2..=12u32 {
+            let r = cow_vm.serve_request(b"hugepage-2048").expect("stateful turn");
+            assert_eq!(r.response, expect(turn));
+            assert_eq!(r.exits, 1);
+            assert_eq!(r.dirty_slot3_pages, 0, "serve_request defers the dirty-log fetch");
+            later_us.push(r.kvm_run_micros);
+        }
+        later_us.sort_unstable();
+        let later_p50 = later_us[later_us.len() / 2];
+        let reset_pages = cow_vm
+            .reset_to_template(&tenant.l1_template, [4, 3, 2, 1])
+            .expect("reset after deferred turns");
+        eprintln!(
+            "Deferred dirty log: turn 1 = {turn1_us} us ({turn1_dirty} pages, measured), turns 2..=12 p50 = {later_p50} us (0 fetches), reset restored {reset_pages} pages"
+        );
+        assert!(
+            later_p50 < turn1_us,
+            "turns 2+ ({later_p50} us) must be faster than turn 1 ({turn1_us} us)"
+        );
+        assert!(reset_pages >= turn1_dirty, "{reset_pages} < {turn1_dirty}");
+        let clean = tenant.l1_template.clean_slice();
+        let live = cow_vm.slot3_bytes();
+        assert_eq!(live.len(), clean.len());
+        let stale = (0..live.len() / PAGE_SIZE as usize)
+            .filter(|&p| {
+                let r = p * PAGE_SIZE as usize..(p + 1) * PAGE_SIZE as usize;
+                live[r.clone()] != clean[r]
+            })
+            .count();
+        assert_eq!(stale, 0, "reset must restore every page dirtied by deferred turns");
+        let r = cow_vm
+            .serve_request_measuring_dirty(b"hugepage-2048")
+            .expect("post-reset request");
+        assert_eq!(r.response, expect(1), "reset must roll back all 12 turns of state");
+        assert!(r.dirty_slot3_pages > 0);
+        assert_eq!(cow_vm.drain_dirty_slot3_pages().unwrap(), 0, "nothing ran since the drain");
         drop(cow_peer);
 
         // --- 4. FullCompute2M WarmVm: private THP Slot 3, reset, demotion -----------
         let mut full_vm = restore(HugepageMode::FullCompute2M, 3);
         assert_eq!(full_vm.hugepage_mode(), HugepageMode::FullCompute2M);
-        let rep = full_vm.serve_request(b"hugepage-2048").expect("FullCompute2M request");
+        let rep = full_vm
+            .serve_request_measuring_dirty(b"hugepage-2048")
+            .expect("FullCompute2M request");
         assert_eq!(rep.response, expect(1));
         assert_eq!(rep.dirty_slot3_pages, 0, "no dirty log in FullCompute2M");
         assert_eq!(full_vm.serve_request(b"hugepage-2048").unwrap().response, expect(2));
@@ -2866,7 +2914,9 @@ __es.module_host = (op, req) => {
         let demoted = full_vm.slot3_smaps().unwrap().expect("demoted Slot 3 VMA");
         assert_eq!(demoted.anon_huge_pages_kib, 0);
         assert_eq!(demoted.anonymous_kib, 0, "reclaim must drop all private pages");
-        let rep = full_vm.serve_request(b"hugepage-2048").expect("demoted VM request");
+        let rep = full_vm
+            .serve_request_measuring_dirty(b"hugepage-2048")
+            .expect("demoted VM request");
         assert_eq!(rep.response, expect(1));
         assert!(rep.dirty_slot3_pages > 0, "dirty logging must be back on");
         let demoted = full_vm.slot3_smaps().unwrap().expect("demoted Slot 3 VMA");

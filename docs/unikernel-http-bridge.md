@@ -191,6 +191,63 @@ exits/request is 0.0089–0.0099 in SPSC mode. With sparse traffic (4 workers,
 8 sequential clients, round-robin), 89–264 of 408 requests found their worker
 already parked: the ring degrades to the classic 1 exit/request, never more.
 
+### Deferred Slot 3 dirty log (classic `serve_request`)
+
+`WarmVm::serve_request` no longer calls `KVM_GET_DIRTY_LOG` after each turn.
+That fetch cleared KVM's bitmap and write-protected every page the turn had
+dirtied, so the next turn took a stage-2 write fault on each of them again
+(28–41 pages/turn here). KVM's bitmap now accumulates across stateful turns and
+is read once by `reset_to_template`, `reset_and_reclaim_idle`, or
+`hot_swap_*`. `RequestReport::dirty_slot3_pages` is `0` on `serve_request`.
+Callers that need the count use `serve_request_measuring_dirty`, or call
+`drain_dirty_slot3_pages` after a run of turns. The one-shot
+`offscript vm run --request ... --vm-stats` path uses
+`serve_request_measuring_dirty`. Every Slot 3 fetch (including
+`run_to_l1_checkpoint`/`run_until_suspend_or_done` pre-clears and
+`capture_delta_layer`) ORs into `pending_dirty_bitmap`, so no dirtied page is
+lost before the next reset. Before this change, a VM that kept serving after an
+`L2` capture missed those pages on its next reset.
+
+`KVM_RUN` µs, 300 back-to-back classic turns on one VM. "Before" values come from
+the previous tree, built and run interleaved with "after" under the same host load
+(3 runs each). "Per-turn fetch" is the previous protocol run in the same process
+as "after" (`serve_request_measuring_dirty`), 3 runs:
+
+| App | Before p50 | Per-turn fetch p50 | **After p50** |
+| --- | --- | --- | --- |
+| raw `module_host` map lookup | 38–43 | 40–54 | **9–11** |
+| `serve(req => Response.json({m: req.method}))` | 60–68 | 62–64 | **20–22** |
+| same, legacy JSON ingress | 73–83 | 78–103 | **30–39** |
+| `serve(req => Response.json({path: new URL(req.url).pathname}))` | 64–72 | 67–70 | **25–26** |
+| `serve(async req => new Response(..., {headers}))` | 66–76 | 69–72 | **26–31** |
+
+Loopback HTTP classic mode (`vm_serve_spsc_ring_burst_http_benchmark`,
+2 workers, 8 × 250 requests), before → after over 3 runs each:
+
+| App | req/s | e2e p50 µs | VM service µs |
+| --- | --- | --- | --- |
+| `Response.json` | 18,098–24,601 → **53,524–55,403** | 272–417 → **137–148** | 71.9–98.1 → **31.7–33.4** |
+| raw `module_host` | 31,051–40,444 → **83,724–119,173** | 177–243 → **64–74** | 41.5–52.4 → **11.4–11.5** |
+
+`density_bench 1000 10 4` (1,000 live VMs, 10 worker processes, 4 tenants; run
+through `agent-cargo.sh`, so `test262` profile, not `--release`). Warm turns 2–4
+`KVM_RUN` p50: 63 / 67 / 67 → **26 / 19 µs**. Warm throughput: 115,296 /
+104,771 / 104,384 → **344,669 / 436,745 req/s**. Turn-1 latency (CoW faults),
+post-request PSS (218 MiB), reclaim, and hot-swap times did not change beyond
+run-to-run noise.
+
+The work per turn in `--stateless-reset` mode does not change: the one fetch per
+turn moves from `serve_request` into `reset_to_template`. The reported reset time
+therefore rises by about 9 µs (12 → 21 µs for `Response.json`), and that time was
+previously unreported. Stateless req/s was 11,095–15,396 before and
+11,462–13,179 after, which overlaps within run-to-run noise.
+
+`kvm_stage2_hugepages_slot0_and_cow_pss_invariant` (`crates/unikernel-vmm`)
+checks the multi-turn case. After one measured turn, it runs 11 stateful
+`serve_request` turns that report 0 pages, then `reset_to_template`. The reset
+restored 318 pages, Slot 3 then matched the template byte for byte, and the next
+turn saw clean state. Turn 1 took 876–976 µs and turns 2–12 took 23–26 µs (p50).
+
 ### Guest ELF
 
 `target/x86_64-unknown-none/test262/offscript-unikernel` RX `PT_LOAD`
@@ -206,14 +263,12 @@ keep the per-unit path).
 
 ## 7. Remaining costs and recommendations
 
-- **Classic-path floor.** The raw app costs 37 µs/request in the classic
-  protocol but 2 µs over the ring. Most of that gap is not the VMEXIT itself;
-  `serve_request` calls `KVM_GET_DIRTY_LOG` after every request, which
-  re-write-protects Slot 3, so each request takes ~28 write-protection faults
-  on the pages it dirties. Stateful classic serving could skip the per-request
-  dirty-log fetch (KVM's bitmap accumulates until `reset_to_template` reads
-  it), at the cost of the per-request `dirty_slot3_pages` report. This is
-  inferred from the dirty-page counts, not profiled separately.
+- **Classic-path floor.** With the deferred dirty log (§6), the raw app
+  costs 9–11 µs/request in the classic protocol (down from 37–43 µs) versus
+  2–3 µs over the ring. The rest of that gap is the `KVM_RUN` round trip
+  itself. `--stateless-reset` still pays one `KVM_GET_DIRTY_LOG` and the
+  write-protection faults on each turn, because the reset needs the dirtied
+  page set.
 - **Producer polling.** The producer waits for `resp_seq` by spinning
   (4,096 `pause`s), then yielding (2,048×), then sleeping 50 µs. Handlers
   slower than ~2 ms see up to 50 µs of added latency, and the producer core
