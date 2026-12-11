@@ -8,11 +8,41 @@
 
 use crate::units::{CompiledLazyUnit, DynamicError, DynamicKind, DynamicRequest, Variant};
 use anyhow::{Context, Result, bail, ensure};
+#[cfg(not(target_arch = "wasm32"))]
 use offscript_unikernel_abi::{
     HOST_OP_DYNAMIC_COMPILE, HOST_OP_DYNAMIC_RELEASE, HOST_OP_DYNAMIC_SCRIPT_SOURCE,
     HostCallRequest, HostCallResponse,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use offscript_unikernel_vmm::dynamic_host::DynamicCompilerBackend;
+#[cfg(target_arch = "wasm32")]
+pub use wire::{HostCallRequest, HostCallResponse};
+#[cfg(target_arch = "wasm32")]
+use wire::{HOST_OP_DYNAMIC_COMPILE, HOST_OP_DYNAMIC_RELEASE, HOST_OP_DYNAMIC_SCRIPT_SOURCE};
+
+/// The `offscript-unikernel-abi` request subset the self-hosted `wasm32`
+/// compiler (crates/unikernel-compiler-wasm) receives from the Ring-0 guest
+/// in place of an `HC_HOST_CALL`; the ABI crate itself is a KVM-host dependency.
+#[cfg(target_arch = "wasm32")]
+mod wire {
+    pub const HOST_OP_DYNAMIC_COMPILE: u32 = 0x0500;
+    pub const HOST_OP_DYNAMIC_RELEASE: u32 = 0x0502;
+    pub const HOST_OP_DYNAMIC_SCRIPT_SOURCE: u32 = 0x0503;
+
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct HostCallRequest {
+        pub op: u32,
+        pub flags: u32,
+        pub arg0: u64,
+        pub arg1: u64,
+        pub arg2: u64,
+    }
+
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct HostCallResponse {
+        pub status: i32,
+    }
+}
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -46,22 +76,37 @@ const UNIT_FLAG_RELEASABLE: u32 = 1 << 2;
 const UNIT_FLAG_CACHEABLE: u32 = 1 << 3;
 
 const MAX_CWASM_CACHE_ENTRIES: usize = 256;
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_CWASM_CACHE_BYTES: usize = 16 << 20;
+/// Inside the guest the cache is Slot 3 memory; its own `SourceKey` cache
+/// already links repeated sources without compiling.
+#[cfg(target_arch = "wasm32")]
+const MAX_CWASM_CACHE_BYTES: usize = 2 << 20;
+
+/// Precompile profiles are the guest's initial GC heap size in bytes, plus
+/// these A/B flags of its `Engine` (`FLAG_LEGACY_GC_LAYOUT`, `FLAG_NO_INLINING`).
+pub const PROFILE_LEGACY_GC_LAYOUT: u64 = 1 << 63;
+pub const PROFILE_NO_INLINING: u64 = 1 << 62;
+const PROFILE_FLAGS: u64 = PROFILE_LEGACY_GC_LAYOUT | PROFILE_NO_INLINING;
 
 // ---------------------------------------------------------------------------
 // Cached `x86_64-unknown-none` Precompiler Engine & Bounded `.cwasm` Cache
 // ---------------------------------------------------------------------------
 
-fn unikernel_precompile_engine(gc_heap_initial_bytes: u64) -> Result<wasmtime::Engine> {
+fn unikernel_precompile_engine(profile: u64) -> Result<wasmtime::Engine> {
     static ENGINES: OnceLock<Mutex<HashMap<u64, wasmtime::Engine>>> = OnceLock::new();
     let map = ENGINES.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(engine) = map.lock().unwrap_or_else(|e| e.into_inner()).get(&gc_heap_initial_bytes) {
+    if let Some(engine) = map.lock().unwrap_or_else(|e| e.into_inner()).get(&profile) {
         return Ok(engine.clone());
     }
+    let gc_heap_initial_bytes = profile & !PROFILE_FLAGS;
     let mut config = wasmtime::Config::new();
     config
         .target("x86_64-unknown-none")
         .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    // The self-hosted compiler has one thread; the output does not depend on it.
+    #[cfg(target_arch = "wasm32")]
+    config.parallel_compilation(false);
     config
         .wasm_threads(false)
         .wasm_gc(true)
@@ -74,8 +119,12 @@ fn unikernel_precompile_engine(gc_heap_initial_bytes: u64) -> Result<wasmtime::E
         .gc_heap_guard_size(2 << 30)
         .gc_heap_reservation_for_growth(2 << 20)
         // Must match the guest `Engine` (`Tunables` are checked on load).
-        .unikernel_fixed_gc_heap(true)
-        .compiler_inlining(wasmtime::Inlining::Yes)
+        .unikernel_fixed_gc_heap(profile & PROFILE_LEGACY_GC_LAYOUT == 0)
+        .compiler_inlining(if profile & PROFILE_NO_INLINING == 0 {
+            wasmtime::Inlining::Yes
+        } else {
+            wasmtime::Inlining::No
+        })
         .memory_init_cow(false)
         .memory_reservation(4 << 30)
         .memory_guard_size(2 << 30)
@@ -106,7 +155,7 @@ fn unikernel_precompile_engine(gc_heap_initial_bytes: u64) -> Result<wasmtime::E
     let engine = wasmtime::Engine::new(&config).map_err(|e| anyhow::anyhow!("{e:#}"))?;
     let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
     if guard.len() < 8 {
-        guard.insert(gc_heap_initial_bytes, engine.clone());
+        guard.insert(profile, engine.clone());
     }
     Ok(engine)
 }
@@ -144,6 +193,34 @@ impl BoundedCwasmCache {
 fn shared_cwasm_cache() -> &'static Mutex<BoundedCwasmCache> {
     static CACHE: OnceLock<Mutex<BoundedCwasmCache>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(BoundedCwasmCache::default()))
+}
+
+/// Link units against the KVM host's build of the default script runtime (its
+/// stored `.manifest` and `.wasm`): the runtime the guest runs, which the
+/// self-hosted compiler then never rebuilds itself.
+#[cfg(target_arch = "wasm32")]
+pub fn seed_script_runtime(manifest: &[u8], wasm: Vec<u8>) -> Result<()> {
+    crate::units::seed_runtime(Variant::Script, crate::JavascriptOptions::default(), manifest, wasm)
+}
+
+/// The lazy descriptors of a program compiled with `compile_program_lazy`, for
+/// [`OffscriptDynamicBackend::set_main_lazy_descriptors`]: its scripts'
+/// identities and text (`count: u32`, then `hash: u64, units: u32, len: u32,
+/// utf8` each), which a compiler that did not compile the program lacks,
+/// followed by `lazy::encode`.
+pub fn encode_lazy_descriptors(program: &crate::lazy::Program) -> Vec<u8> {
+    let descriptors = crate::lazy::encode(program);
+    let text: usize = program.scripts.iter().map(|s| 16 + s.text.len()).sum();
+    let mut out = Vec::with_capacity(4 + text + descriptors.len());
+    out.extend_from_slice(&(program.scripts.len() as u32).to_le_bytes());
+    for script in &program.scripts {
+        out.extend_from_slice(&script.identity.0.to_le_bytes());
+        out.extend_from_slice(&script.identity.1.to_le_bytes());
+        out.extend_from_slice(&(script.text.len() as u32).to_le_bytes());
+        out.extend_from_slice(script.text.as_bytes());
+    }
+    out.extend_from_slice(&descriptors);
+    out
 }
 
 pub(crate) fn precompile_dynamic_cwasm(
@@ -316,6 +393,42 @@ impl OffscriptDynamicBackend {
 
     pub fn telemetry(&self) -> &Arc<DynamicTelemetry> {
         &self.telemetry
+    }
+
+    /// Match a guest `Engine` booted with `FLAG_LEGACY_GC_LAYOUT` /
+    /// `FLAG_NO_INLINING` (A/B runs): its `Tunables` reject other `.cwasm`s.
+    pub fn set_guest_codegen(&mut self, legacy_gc_layout: bool, no_inlining: bool) {
+        self.gc_heap_initial_bytes &= !PROFILE_FLAGS;
+        if legacy_gc_layout {
+            self.gc_heap_initial_bytes |= PROFILE_LEGACY_GC_LAYOUT;
+        }
+        if no_inlining {
+            self.gc_heap_initial_bytes |= PROFILE_NO_INLINING;
+        }
+    }
+
+    /// Adopt the main program's lazy descriptors ([`encode_lazy_descriptors`]),
+    /// for a compiler that did not compile the program itself (the guest's
+    /// self-hosted `compiler.cwasm`).
+    pub fn set_main_lazy_descriptors(&mut self, descriptors: &[u8]) -> Result<()> {
+        fn split(bytes: &[u8], n: usize) -> Result<(&[u8], &[u8])> {
+            bytes.split_at_checked(n).context("truncated lazy descriptors")
+        }
+        let (count, mut rest) = split(descriptors, 4)?;
+        for _ in 0..u32::from_le_bytes(count.try_into()?) {
+            let (header, after) = split(rest, 16)?;
+            let hash = u64::from_le_bytes(header[..8].try_into()?);
+            let units = u32::from_le_bytes(header[8..12].try_into()?);
+            let len = u32::from_le_bytes(header[12..].try_into()?) as usize;
+            let (text, after) = split(after, len)?;
+            crate::script_sources::register_identified((hash, units), std::str::from_utf8(text)?);
+            rest = after;
+        }
+        let program = crate::lazy::decode(rest).context("invalid lazy descriptors")?;
+        let program = crate::lazy::register(program);
+        self.lazy_next = self.lazy_next.max(program.functions() as u32);
+        self.main_lazy_program = Some(program);
+        Ok(())
     }
 
     fn next_lazy_base(&self) -> u32 {
@@ -911,8 +1024,25 @@ impl OffscriptDynamicBackend {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl DynamicCompilerBackend for OffscriptDynamicBackend {
     fn handle_dynamic_call(
+        &mut self,
+        req: &HostCallRequest,
+        req_bytes: &[u8],
+    ) -> (HostCallResponse, Vec<u8>) {
+        self.handle_call(req, req_bytes)
+    }
+
+    fn reset_vm_state(&mut self) {
+        self.reset_state();
+    }
+}
+
+impl OffscriptDynamicBackend {
+    /// Serve one `HOST_OP_DYNAMIC_*` request: over `HC_HOST_CALL` on the KVM
+    /// host, or inside the guest through the self-hosted `compiler.cwasm`.
+    pub fn handle_call(
         &mut self,
         req: &HostCallRequest,
         req_bytes: &[u8],
@@ -968,7 +1098,8 @@ impl DynamicCompilerBackend for OffscriptDynamicBackend {
         }
     }
 
-    fn reset_vm_state(&mut self) {
+    /// Scrub all per-VM state (`DynamicCompilerBackend::reset_vm_state`).
+    pub fn reset_state(&mut self) {
         self.names_id = BACKEND_STORE_SEQ.fetch_add(1, Ordering::Relaxed);
         self.names_generation = 0;
         self.names = Arc::new(Vec::new());
@@ -1261,7 +1392,7 @@ fn try_eval_literal(source: &str, direct: bool, strict: bool) -> Option<Vec<u8>>
 // Comprehensive KVM Ring-0 Integration Tests (Track D Verification)
 // ---------------------------------------------------------------------------
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use crate::unikernel_vm::{

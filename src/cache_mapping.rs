@@ -7,6 +7,15 @@ pub(crate) enum CacheView {
     Mapped(GuardedMapping),
 }
 impl CacheView {
+    #[cfg(not(unix))]
+    pub(crate) fn read(mut file: &File, offset: u64, len: usize) -> Result<Self> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut bytes = vec![0; len];
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(&mut bytes).context("cache record truncated")?;
+        Ok(Self::Owned(bytes))
+    }
+    #[cfg(unix)]
     pub(crate) fn read(file: &File, offset: u64, len: usize) -> Result<Self> {
         let mut bytes = Vec::with_capacity(len);
         while bytes.len() < len {
@@ -95,6 +104,11 @@ pub(crate) struct GuardedMapping {
 unsafe impl Send for GuardedMapping {}
 unsafe impl Sync for GuardedMapping {}
 impl GuardedMapping {
+    #[cfg(not(unix))]
+    pub(crate) fn map(_: &File, _: u64, _: usize) -> Result<Self> {
+        anyhow::bail!("cache byte mappings need Unix")
+    }
+    #[cfg(unix)]
     pub(crate) fn map(file: &File, offset: u64, len: usize) -> Result<Self> {
         let end = offset
             .checked_add(len as u64)
@@ -149,6 +163,7 @@ impl Drop for GuardedMapping {
     fn drop(&mut self) {
         // The registry must never name an unmapped/reused address range.
         drop(self.guard.take());
+        #[cfg(unix)]
         let _ = unsafe { rustix::mm::munmap(self.ptr, self.len) };
     }
 }

@@ -1,0 +1,69 @@
+# Self-hosted Offscript + Cranelift compiler for Ring-0 unikernels
+# (docs/unikernel-self-hosted-compiler.md). Built for `wasm32-wasip1`, then
+# precompiled once on the host into the shared read-only Slot 0
+# `compiler.cwasm`; the guest instantiates it on the first dynamic compile.
+# Its own workspace and lock file keep the root `Cargo.lock` untouched.
+[workspace]
+
+[package]
+name = "offscript-unikernel-compiler-wasm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+# The host runtime's installer features: they are part of its identity
+# (`units::option_bits`), so the seeded runtime only matches with them.
+offscript = { path = "../..", default-features = false, features = ["web-crypto", "web-compression"] }
+anyhow = "1"
+wasmtime = { version = "=50.0.0", default-features = false, features = ["std", "cranelift", "all-arch", "gc", "gc-copying", "custom-virtual-memory"] }
+
+[features]
+# Compatibility no-op so scripts/agent-cargo.sh (--features test262-cache) works.
+test262-cache = []
+
+[profile.dev]
+debug = 0
+panic = "abort"
+
+[profile.test262]
+inherits = "dev"
+opt-level = 2
+
+[profile.test262.package."*"]
+opt-level = 2
+
+[profile.test262.package."offscript-wasm-runtime"]
+opt-level = 0
+
+[profile.release]
+panic = "abort"
+lto = "thin"
+
+[patch.crates-io]
+oxc_allocator = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
+oxc_ast = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
+oxc_ast_macros = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
+oxc_ast_visit = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
+oxc_parser = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
+oxc_semantic = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
+oxc_diagnostics = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
+oxc_estree = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
+oxc_span = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
+oxc_str = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
+oxc_syntax = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
+unicode-id-start = { git = "https://github.com/jeromegn/unicode-id-start.git", rev = "105fd0c8d0c9bade32475a16a1a3eda2c259fd52" }
+wast = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
+wasm-encoder = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
+wasmparser = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
+wasmtime = { path = "/data/src/github.com/jeromegn/wasmtime-wasm32-host/crates/wasmtime" }
+wasmtime-internal-cranelift = { path = "/data/src/github.com/jeromegn/wasmtime-wasm32-host/crates/cranelift" }
+cranelift-frontend = { path = "/data/src/github.com/jeromegn/wasmtime-wasm32-host/cranelift/frontend" }
+cranelift-codegen = { path = "/data/src/github.com/jeromegn/wasmtime-wasm32-host/cranelift/codegen" }
+wasmtime-environ = { path = "/data/src/github.com/jeromegn/wasmtime-wasm32-host/crates/environ" }
+# No WASI C toolchain: the compiler never needs zstd (stubs/zstd).
+zstd = { path = "stubs/zstd" }

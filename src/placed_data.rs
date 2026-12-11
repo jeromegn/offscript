@@ -58,6 +58,7 @@ pub enum Placement {
 ///
 /// `file` must not be modified in place while the store lives (cache entries
 /// are replaced by rename; truncation is survived, see `intact`).
+#[cfg(unix)]
 pub unsafe fn place(
     mut store: impl wasmtime::AsContextMut, memory: wasmtime::Memory, destination: usize,
     file: &std::fs::File, file_offset: u64, len: usize,
@@ -98,6 +99,25 @@ pub unsafe fn place(
     Ok(placement)
 }
 
+/// Off Unix (the `wasm32` self-hosted compiler) data is always read.
+///
+/// # Safety
+///
+/// As for the Unix `place`.
+#[cfg(not(unix))]
+pub unsafe fn place(
+    mut store: impl wasmtime::AsContextMut, memory: wasmtime::Memory, destination: usize,
+    file: &std::fs::File, file_offset: u64, len: usize,
+) -> Result<Placement> {
+    use std::io::{Read, Seek, SeekFrom};
+    let end = destination.checked_add(len).context("placed data overflows memory")?;
+    anyhow::ensure!(end <= memory.data_size(&store), "placed data outside linear memory");
+    let mut file = file;
+    file.seek(SeekFrom::Start(file_offset))?;
+    file.read_exact(&mut memory.data_mut(&mut store)[destination..end]).context("reading placed data")?;
+    Ok(Placement::Read { reason: "no file mappings" })
+}
+
 /// Fails when a page of data `place` mapped into `memory` lost its file
 /// page (the cache file was truncated) and reads as zeros. Call it after
 /// validating the placed bytes, before the guest runs, and after the script
@@ -116,6 +136,7 @@ pub fn runtime_intact(mut store: impl wasmtime::AsContextMut, runtime: &wasmtime
     }
 }
 
+#[cfg(unix)]
 fn read_exact_at(file: &std::fs::File, mut buffer: &mut [u8], mut offset: u64) -> Result<()> {
     while !buffer.is_empty() {
         match rustix::io::pread(file, &mut *buffer, offset) {

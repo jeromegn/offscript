@@ -771,7 +771,10 @@ fn copy_units(script: &Script, start: usize, out: &mut [u8]) -> bool {
 
 /// Read `count` UTF-16 code units (little-endian bytes) from the registered script
 /// identified by `identity` starting at `start`, returning `None` if unavailable.
-#[cfg(all(feature = "unikernel-vm", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(feature = "unikernel-vm", target_os = "linux", target_arch = "x86_64"),
+    target_arch = "wasm32"
+))]
 pub(crate) fn read_units_for_host(identity: (u64, u32), start: usize, count: usize) -> Option<Vec<u8>> {
     let script = lookup(identity)?;
     let byte_len = count.checked_mul(2)?;

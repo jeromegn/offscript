@@ -536,7 +536,8 @@ fn fingerprint(module: &WatModule) -> String {
     for (offset, bytes) in &module.data {
         let mut segment = Fnv(BASIS);
         segment.bytes(&hash.to_le_bytes());
-        segment.bytes(&offset.to_le_bytes());
+        // As u64, so wasm32 (the self-hosted compiler) agrees with 64-bit hosts.
+        segment.bytes(&(*offset as u64).to_le_bytes());
         segment.bytes(bytes);
         hash = segment.0;
     }
@@ -5858,20 +5859,27 @@ use crate::runtime_cache::FileStore;
 
 /// Off Unix there is no runtime cache.
 #[cfg(not(unix))]
-struct FileStore;
+pub(crate) struct FileStore;
 #[cfg(not(unix))]
 impl FileStore {
-    fn open() -> Option<Self> {
+    pub(crate) fn open() -> Option<Self> {
         None
     }
-    fn read(&self, _: &str, _: u64) -> Option<Vec<u8>> {
+    pub(crate) fn read(&self, _: &str, _: u64) -> Option<Vec<u8>> {
         None
     }
-    fn open_file(&self, _: &str, _: u64) -> Option<(std::fs::File, u64)> {
+    pub(crate) fn open_file(&self, _: &str, _: u64) -> Option<(std::fs::File, u64)> {
         None
     }
-    fn write(&self, _: &str, _: &[u8]) -> Result<()> {
+    pub(crate) fn write(&self, _: &str, _: &[u8]) -> Result<()> {
         Ok(())
+    }
+    pub(crate) fn write_with(&self, _: &str, _: impl FnOnce(&mut std::fs::File) -> Result<()>) -> Result<()> {
+        Ok(())
+    }
+    pub(crate) fn remove(&self, _: &str) {}
+    pub(crate) fn bytes(&self, _: &str, _: u64) -> Option<crate::runtime_cache::StoredBytes> {
+        None
     }
     fn retire(&self, _: &str, _: &str) {}
 }
@@ -6635,6 +6643,8 @@ pub fn compile_page(scripts: &[&str], options: crate::JavascriptOptions) -> Resu
 }
 
 fn load(variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool) -> Option<(Runtime, RuntimeImage)> {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(runtime) = load_seeded(variant, options, keep_wasm) { return Some(runtime); }
     #[cfg(unix)]
     if let Some(files) = crate::precompiled::files() {
         if let Some(runtime) = load_from(files, &distribution_stem(variant, options), variant, options, keep_wasm) { return Some(runtime); }
@@ -6644,6 +6654,47 @@ fn load(variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool) ->
     let store = FileStore::open()?;
     let name = stored_name(variant, options)?;
     load_from(&store, &name, variant, options, keep_wasm)
+}
+
+/// The runtime that the self-hosted unikernel compiler (`wasm32`) links
+/// units against: the KVM host's build of it, the one the guest runs, rather
+/// than one rebuilt inside the guest (its manifest, as stored, and Wasm).
+#[cfg(target_arch = "wasm32")]
+static SEEDED_RUNTIME: std::sync::Mutex<Option<(Variant, u64, Manifest, Vec<u8>)>> = std::sync::Mutex::new(None);
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn seed_runtime(variant: Variant, options: crate::JavascriptOptions, manifest: &[u8], wasm: Vec<u8>) -> Result<()> {
+    let mut manifest: Manifest = postcard::from_bytes(manifest).context("runtime manifest")?;
+    ensure!(manifest.version == VERSION, "runtime manifest version {} is not {VERSION}", manifest.version);
+    // foldhash output differs between the 64-bit host that stored this pair
+    // and wasm32, so `wasm_check` cannot be compared here; the host's Slot 0
+    // digest covers the seed. Re-key it for this target's later reads.
+    manifest.wasm_check = wasm_check(&wasm);
+    *SEEDED_RUNTIME.lock().unwrap_or_else(|error| error.into_inner()) = Some((variant, option_bits(options), manifest, wasm));
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load_seeded(variant: Variant, options: crate::JavascriptOptions, keep: bool) -> Option<(Runtime, RuntimeImage)> {
+    let mut seeded = SEEDED_RUNTIME.lock().unwrap_or_else(|error| error.into_inner());
+    if !seeded.as_ref().is_some_and(|(v, bits, _, _)| *v == variant && *bits == option_bits(options)) {
+        return None;
+    }
+    let (_, _, manifest, wasm) = seeded.take()?;
+    let image = RuntimeImage::Owned(wasm);
+    let wasm = image.read(keep, manifest.wasm_check).ok()?;
+    let fingerprint = manifest.fingerprint.clone();
+    Some((Runtime {
+        variant,
+        options,
+        wasm,
+        manifest: std::sync::Arc::new(manifest),
+        baseline_globals: Default::default(),
+        baseline: Default::default(), release_after_native_view: Default::default(),
+        shared_baseline: Default::default(),
+        fingerprint,
+        lookups: Default::default(),
+    }, image))
 }
 
 fn load_from(store: &FileStore, name: &str, variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool) -> Option<(Runtime, RuntimeImage)> {
@@ -7238,6 +7289,16 @@ pub(crate) fn on_module_compiler_thread<R: Send>(work: impl FnOnce() -> Result<R
     compiler_dispatch(&IDLE, 1, work)
 }
 
+/// `wasm32` (the self-hosted unikernel compiler) has one thread: compile on it.
+#[cfg(target_arch = "wasm32")]
+fn compiler_dispatch<R: Send>(
+    _pool: &CompilerPool, _idle_limit: usize, work: impl FnOnce() -> Result<R> + Send,
+) -> Result<R> {
+    crate::target::enter_compiler_thread();
+    work()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn compiler_dispatch<R: Send>(
     pool: &CompilerPool, idle_limit: usize, work: impl FnOnce() -> Result<R> + Send,
 ) -> Result<R> {
@@ -7286,6 +7347,7 @@ const IDLE_COMPILER_THREADS: usize = 2;
 type CompilerPool = std::sync::Mutex<Vec<std::sync::mpsc::Sender<CompilerJob>>>;
 static IDLE_COMPILERS: CompilerPool = std::sync::Mutex::new(Vec::new());
 
+#[cfg(not(target_arch = "wasm32"))]
 fn compiler_thread() -> Result<std::sync::mpsc::Sender<CompilerJob>> {
     let (jobs, receiver) = std::sync::mpsc::channel::<CompilerJob>();
     std::thread::Builder::new()
