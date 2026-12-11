@@ -8,11 +8,15 @@
 
 pub mod dynamic_host;
 pub mod host_capabilities;
+pub mod hugepages;
 pub mod pool;
 pub mod snapshot;
 pub mod wasi_host;
 
 use anyhow::{Context, Result, bail, ensure};
+pub use hugepages::{
+    HostHugepageCaps, HugepageMode, HugepagePolicy, Slot3Backing, Stage2PageStats, VmaSmaps,
+};
 use kvm_bindings::{
     KVM_MAX_CPUID_ENTRIES, KVM_MEM_LOG_DIRTY_PAGES, KVM_MEM_READONLY, MsrList, Msrs,
     kvm_msr_entry, kvm_regs, kvm_userspace_memory_region, kvm_xcrs,
@@ -62,14 +66,31 @@ unsafe impl Send for HostMapping {}
 unsafe impl Sync for HostMapping {}
 
 impl HostMapping {
+    /// `advise_hugepage == true` maps a 2 MiB-aligned `MADV_HUGEPAGE` range
+    /// ([`HugepagePolicy::Huge2M`]); `false` is a single plain `mmap`.
     pub fn anonymous(len: usize, advise_hugepage: bool) -> Result<Self> {
+        Self::anonymous_with_policy(
+            len,
+            if advise_hugepage {
+                HugepagePolicy::Huge2M
+            } else {
+                HugepagePolicy::Default
+            },
+        )
+    }
+
+    /// Anonymous private mapping backed according to `policy` (see
+    /// [`HugepagePolicy`]). Ranges shorter than 2 MiB never get THP.
+    pub fn anonymous_with_policy(len: usize, policy: HugepagePolicy) -> Result<Self> {
         ensure!(len > 0 && len.is_multiple_of(PAGE_SIZE as usize), "unaligned mapping size {len}");
-        if !advise_hugepage || len < HUGE_PAGE_SIZE as usize {
+        let prot = libc::PROT_READ | libc::PROT_WRITE;
+        let small = len < HUGE_PAGE_SIZE as usize;
+        if !policy.wants_2m_alignment() || small {
             let raw = unsafe {
                 libc::mmap(
                     ptr::null_mut(),
                     len,
-                    libc::PROT_READ | libc::PROT_WRITE,
+                    prot,
                     libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
                     -1,
                     0,
@@ -78,50 +99,30 @@ impl HostMapping {
             if raw == libc::MAP_FAILED {
                 bail!("mmap({len}) failed: {}", std::io::Error::last_os_error());
             }
-            return Ok(Self {
-                ptr: raw.cast(),
-                len,
-            });
+            let ptr: *mut u8 = raw.cast();
+            if !small
+                && matches!(policy, HugepagePolicy::Small4K | HugepagePolicy::Force4K)
+                && HostHugepageCaps::get().thp_enabled == hugepages::ThpEnabled::Always
+            {
+                let _ = hugepages::madvise_nohugepage(ptr, len);
+            }
+            return Ok(Self { ptr, len });
         }
-        // Over-allocate by 2 MiB when hugepage alignment is requested so the
-        // returned base pointer is 2 MiB-aligned in host virtual memory too
-        // (required for Linux THP / KVM 2 MiB NPT hugepage promotion!).
-        let align = HUGE_PAGE_SIZE as usize;
-        let reserve = len + align;
-        let raw = unsafe {
-            libc::mmap(
-                ptr::null_mut(),
-                reserve,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-                -1,
-                0,
-            )
+        // 2 MiB-aligned host virtual base: required for THP and for KVM to
+        // install 2 MiB stage-2 entries (`userspace_addr` ≡ `guest_phys_addr` mod 2 MiB).
+        let ptr = hugepages::mmap_2m_aligned(len, prot, libc::MAP_PRIVATE, -1, 0)
+            .map_err(|e| anyhow::anyhow!("2 MiB-aligned mmap({len}) failed: {e}"))?;
+        // Best effort: kernels without THP reject these with EINVAL.
+        let _ = match policy {
+            HugepagePolicy::Huge2M => hugepages::madvise_hugepage(ptr, len),
+            _ => hugepages::madvise_nohugepage(ptr, len),
         };
-        if raw == libc::MAP_FAILED {
-            bail!("mmap({reserve}) failed: {}", std::io::Error::last_os_error());
-        }
-        let raw_addr = raw as usize;
-        let aligned_addr = (raw_addr + align - 1) & !(align - 1);
-        let prefix = aligned_addr - raw_addr;
-        if prefix > 0 {
-            unsafe {
-                libc::munmap(raw, prefix);
-            }
-        }
-        let suffix = reserve - prefix - len;
-        if suffix > 0 {
-            unsafe {
-                libc::munmap((aligned_addr + len) as *mut libc::c_void, suffix);
-            }
-        }
-        let ptr = aligned_addr as *mut u8;
-        if advise_hugepage && len >= HUGE_PAGE_SIZE as usize {
-            unsafe {
-                libc::madvise(ptr.cast(), len, libc::MADV_HUGEPAGE);
-            }
-        }
         Ok(Self { ptr, len })
+    }
+
+    /// `/proc/self/smaps` record of the VMA backing this mapping.
+    pub fn smaps(&self) -> std::io::Result<Option<VmaSmaps>> {
+        hugepages::inspect_vma_smaps(self.ptr)
     }
 
     pub fn clone_cow_from(src: &[u8]) -> Result<Self> {
@@ -191,6 +192,25 @@ pub struct UnikernelImage {
     pub tz_data: Option<(u64, u64)>,
     /// Bitmask of host-enabled capabilities (`HOST_CAP_*`).
     pub host_cap_flags: u32,
+    /// Host page size backing `slot0` (2 MiB THP unless [`HugepageMode::Disabled`]).
+    pub slot0_hugepage_mode: HugepageMode,
+}
+
+/// Allocate the shared Slot 0 host mapping for `mode`.
+fn alloc_slot0(len: usize, mode: HugepageMode) -> Result<HostMapping> {
+    HostMapping::anonymous_with_policy(len, mode.slot0_policy())
+}
+
+/// After Slot 0 is populated: synchronously collapse any 2 MiB region whose
+/// fault-time THP allocation fell back to 4 KiB pages (fragmented hosts),
+/// retrying each failed region a few times. Runs once per image (not per VM);
+/// already-huge regions return immediately.
+fn finish_slot0(slot0: &HostMapping, mode: HugepageMode) {
+    if mode.slot0_policy() == HugepagePolicy::Huge2M
+        && HostHugepageCaps::get().anon_thp_on_madvise()
+    {
+        hugepages::collapse_2m_regions(slot0.as_mut_ptr(), slot0.len(), 4);
+    }
 }
 
 impl UnikernelImage {
@@ -299,7 +319,8 @@ impl UnikernelImage {
             (slot0_len as u64) <= SLOT0_MAX_LEN,
             "Slot 0 image ({slot0_len} B) exceeds SLOT0_MAX_LEN"
         );
-        let mut slot0 = HostMapping::anonymous(slot0_len, true)?;
+        let slot0_mode = HugepageMode::default();
+        let mut slot0 = alloc_slot0(slot0_len, slot0_mode)?;
         let rw_filesz_span = (rw_filesz_end - KERNEL_RW_GPA) as usize;
         let rw_span = ((rw_end - KERNEL_RW_GPA + PAGE_SIZE - 1) & !(PAGE_SIZE - 1)) as usize;
         let mut rw_init = vec![0u8; rw_filesz_span];
@@ -350,6 +371,7 @@ impl UnikernelImage {
             None
         };
 
+        finish_slot0(&slot0, slot0_mode);
         let slot0_sha256 = snapshot::sha256_bytes(slot0.as_slice());
         Ok(Self {
             entry_rip,
@@ -363,7 +385,31 @@ impl UnikernelImage {
             intl_data,
             tz_data,
             host_cap_flags,
+            slot0_hugepage_mode: slot0_mode,
         })
+    }
+
+    /// Re-back Slot 0 with the host page size of `mode` (one 24 MiB copy;
+    /// contents and `slot0_sha256` are unchanged, so existing snapshots stay
+    /// valid). Used for A/B runs; `SharedSlot0Only` and `FullCompute2M` share
+    /// the same 2 MiB Slot 0 backing.
+    pub fn with_slot0_hugepage_mode(mut self, mode: HugepageMode) -> Result<Self> {
+        if mode.slot0_policy() == self.slot0_hugepage_mode.slot0_policy() {
+            self.slot0_hugepage_mode = mode;
+            return Ok(self);
+        }
+        let mut fresh = alloc_slot0(self.slot0.len(), mode)?;
+        fresh.as_mut_slice().copy_from_slice(self.slot0.as_slice());
+        finish_slot0(&fresh, mode);
+        self.slot0 = fresh;
+        self.slot0_hugepage_mode = mode;
+        Ok(self)
+    }
+
+    /// `/proc/self/smaps` record of the shared Slot 0 VMA (`AnonHugePages`
+    /// shows how much of it is backed by 2 MiB THPs).
+    pub fn slot0_smaps(&self) -> std::io::Result<Option<VmaSmaps>> {
+        self.slot0.smaps()
     }
 
     pub(crate) fn populate_slot0_control(&self, ctrl: &mut ControlPage) {
@@ -451,6 +497,14 @@ pub struct RunRequest<'a> {
     pub gc_heap_initial_bytes: u64,
     pub slot3_size_bytes: usize,
     pub wasi: Option<&'a wasi_host::WasiConfig>,
+    /// Host page size of the one-shot VM's private Slot 3 (Slot 0 follows
+    /// `UnikernelImage::slot0_hugepage_mode`). `FullCompute2M` backs Slot 3
+    /// with prefaulted 2 MiB THPs and registers it without dirty logging, so
+    /// `RunReport::dirty_slot3_pages` is 0 in that mode.
+    pub hugepage_mode: HugepageMode,
+    /// Read KVM `pages_{4k,2m,1g}` stage-2 counters before teardown into
+    /// `RunReport::stage2_pages` (5 extra syscalls; off by default).
+    pub collect_stage2_stats: bool,
 }
 
 impl<'a> Default for RunRequest<'a> {
@@ -463,6 +517,8 @@ impl<'a> Default for RunRequest<'a> {
             gc_heap_initial_bytes: 512 << 10,
             slot3_size_bytes: 16 << 20,
             wasi: None,
+            hugepage_mode: HugepageMode::default(),
+            collect_stage2_stats: false,
         }
     }
 }
@@ -482,6 +538,8 @@ pub struct RunReport {
     pub trap_count: u32,
     pub demand_commits: u32,
     pub exits: u32,
+    /// Installed stage-2 leaves at exit (only with `RunRequest::collect_stage2_stats`).
+    pub stage2_pages: Option<Stage2PageStats>,
 }
 
 impl RunReport {
@@ -672,6 +730,33 @@ pub fn run_cwasm_once_with_dynamic(
     req: &RunRequest<'_>,
     dynamic_backend: Option<Box<dyn dynamic_host::DynamicCompilerBackend>>,
 ) -> Result<RunReport> {
+    let slot3_cfg = req.hugepage_mode.oneshot_slot3_backing();
+    run_cwasm_once_inner(kvm, kernel, cwasm_bytes, req, dynamic_backend, slot3_cfg)
+}
+
+/// [`run_cwasm_once`] with an explicit Slot 3 [`Slot3Backing`] instead of the
+/// one derived from `req.hugepage_mode` (ablation benchmarks). One-shot Slot 3
+/// is always a private anonymous mapping, so `slot3_cfg.private` is ignored.
+pub fn run_cwasm_once_with_slot3_backing(
+    kvm: &Kvm,
+    kernel: &UnikernelImage,
+    cwasm_bytes: &[u8],
+    req: &RunRequest<'_>,
+    slot3_cfg: Slot3Backing,
+) -> Result<RunReport> {
+    run_cwasm_once_inner(kvm, kernel, cwasm_bytes, req, None, slot3_cfg)
+}
+
+/// One-shot boot with an explicit Slot 3 backing (`slot3_cfg.private` is
+/// implied: one-shot Slot 3 is always a private anonymous mapping).
+pub(crate) fn run_cwasm_once_inner(
+    kvm: &Kvm,
+    kernel: &UnikernelImage,
+    cwasm_bytes: &[u8],
+    req: &RunRequest<'_>,
+    dynamic_backend: Option<Box<dyn dynamic_host::DynamicCompilerBackend>>,
+    slot3_cfg: Slot3Backing,
+) -> Result<RunReport> {
     let t_setup = Instant::now();
     let vm = kvm.create_vm().context("kvm.create_vm")?;
 
@@ -698,7 +783,10 @@ pub fn run_cwasm_once_with_dynamic(
         .slot3_size_bytes
         .max(4 << 20)
         .next_multiple_of(HUGE_PAGE_SIZE as usize);
-    let mut slot3 = HostMapping::anonymous(slot3_len, true)?;
+    let mut slot3 = HostMapping::anonymous_with_policy(slot3_len, slot3_cfg.policy)?;
+    if slot3_cfg.prefault {
+        let _ = hugepages::madvise_populate_write(slot3.as_mut_ptr(), slot3_len);
+    }
 
     // Copy unikernel `.data` template into `0x4020_0000` and build boot tables.
     if !kernel.rw_init.is_empty() {
@@ -781,7 +869,7 @@ pub fn run_cwasm_once_with_dynamic(
 
         vm.set_user_memory_region(kvm_userspace_memory_region {
             slot: 3,
-            flags: KVM_MEM_LOG_DIRTY_PAGES,
+            flags: if slot3_cfg.dirty_log { KVM_MEM_LOG_DIRTY_PAGES } else { 0 },
             guest_phys_addr: SLOT3_GPA,
             memory_size: slot3.len() as u64,
             userspace_addr: slot3.as_mut_ptr() as u64,
@@ -844,13 +932,21 @@ pub fn run_cwasm_once_with_dynamic(
         console.push_str(&String::from_utf8_lossy(&out.console[..tail_len]));
     }
 
-    let dirty_bitmap = vm
-        .get_dirty_log(3, slot3.len())
-        .unwrap_or_default();
-    let dirty_slot3_pages: usize = dirty_bitmap
-        .iter()
-        .map(|word| word.count_ones() as usize)
-        .sum();
+    let dirty_slot3_pages: usize = if slot3_cfg.dirty_log {
+        vm.get_dirty_log(3, slot3.len())
+            .unwrap_or_default()
+            .iter()
+            .map(|word| word.count_ones() as usize)
+            .sum()
+    } else {
+        0
+    };
+    let stage2_pages = if req.collect_stage2_stats {
+        use std::os::fd::AsRawFd;
+        hugepages::read_kvm_stage2_page_stats(vm.as_raw_fd()).ok()
+    } else {
+        None
+    };
 
     Ok(RunReport {
         status: out.status,
@@ -866,6 +962,7 @@ pub fn run_cwasm_once_with_dynamic(
         trap_count: out.trap_count,
         demand_commits: out.demand_commits,
         exits,
+        stage2_pages,
     })
 }
 
@@ -2518,5 +2615,249 @@ __es.module_host = (op, req) => {
             swap_p50 < 50,
             "expected cross-tenant hot-swap p50 < 50 us, got {swap_p50} us"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Host 2 MiB hugepages: Slot 0 THP, stage-2 2 MiB leaves, CoW invariants
+    // -----------------------------------------------------------------------
+
+    fn stage2_probe_wat_cwasm() -> Vec<u8> {
+        let wat = br#"
+            (module
+                (import "console" "print_f64" (func $print_f64 (param f64)))
+                (memory (export "memory") 1)
+                (func (export "compute") (param $a f64) (param $b f64) (result f64)
+                    (local $ans f64)
+                    (local.set $ans
+                        (f64.add
+                            (f64.mul (f64.ceil (local.get $a)) (f64.floor (local.get $b)))
+                            (f64.sqrt (f64.const 144.0))))
+                    (call $print_f64 (local.get $ans))
+                    (local.get $ans)
+                )
+            )
+        "#;
+        precompile_for_unikernel(wat, 512 << 10).expect("precompiling stage-2 probe WAT")
+    }
+
+    #[test]
+    fn kvm_stage2_hugepages_slot0_and_cow_pss_invariant() {
+        let caps = HostHugepageCaps::get();
+        eprintln!("Host hugepage capabilities: {}", caps.summary());
+        let thp = caps.anon_thp_on_madvise();
+        let exec_huge = caps.kvm_exec_hugepages_allowed();
+        let kvm = Kvm::new().expect("opening /dev/kvm");
+        let fix = shared_l0_fixture();
+        let huge = HUGE_PAGE_SIZE as usize;
+
+        // --- 1. Shared Slot 0 is 2 MiB-aligned and backed by THPs ----------------
+        let slot0_kib = (fix.kernel.slot0.len() / 1024) as u64;
+        assert_eq!(fix.kernel.slot0.as_ptr() as usize % huge, 0, "Slot 0 must be 2 MiB-aligned");
+        assert_eq!(fix.kernel.slot0_hugepage_mode, HugepageMode::SharedSlot0Only);
+        let s0 = fix.kernel.slot0_smaps().unwrap().expect("Slot 0 VMA in smaps");
+        eprintln!(
+            "Slot 0 ({slot0_kib} KiB): VMA {:#x}..{:#x} Size={} KiB Rss={} KiB AnonHugePages={} KiB THPeligible={:?} VmFlags=[{}]",
+            s0.start, s0.end, s0.size_kib, s0.rss_kib, s0.anon_huge_pages_kib, s0.thp_eligible, s0.vm_flags
+        );
+        assert!(s0.has_vm_flag("hg"), "Slot 0 must carry MADV_HUGEPAGE: {s0:?}");
+        if thp {
+            assert!(s0.anon_huge_pages_kib > 0, "Slot 0 has no THP backing: {s0:?}");
+        }
+
+        let elf_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/x86_64-unknown-none/test262/offscript-unikernel");
+        let elf = std::fs::read(&elf_path).expect("reading unikernel ELF");
+        let k2m = UnikernelImage::load_elf(&elf).unwrap();
+        let k4k = UnikernelImage::load_elf(&elf)
+            .unwrap()
+            .with_slot0_hugepage_mode(HugepageMode::Disabled)
+            .unwrap();
+        assert_eq!(k4k.slot0_sha256, k2m.slot0_sha256);
+        let s0_4k = k4k.slot0_smaps().unwrap().expect("4 KiB Slot 0 VMA");
+        assert_eq!(s0_4k.anon_huge_pages_kib, 0, "Disabled Slot 0 must stay 4 KiB: {s0_4k:?}");
+        assert!(s0_4k.has_vm_flag("nh"));
+
+        // --- 2. KVM stage-2 leaf sizes (KVM_GET_STATS_FD pages_4k / pages_2m) -------
+        let cwasm = stage2_probe_wat_cwasm();
+        let run = |kernel: &UnikernelImage, mode: HugepageMode, cfg: Option<Slot3Backing>| {
+            let req = RunRequest {
+                export_name: "compute",
+                call_kind: CALL_F64_PAIR_TO_F64,
+                args_f64: [3.2, 7.9, 0.0, 0.0],
+                slot3_size_bytes: 16 << 20,
+                hugepage_mode: mode,
+                collect_stage2_stats: true,
+                ..Default::default()
+            };
+            let rep = match cfg {
+                Some(c) => run_cwasm_once_inner(&kvm, kernel, &cwasm, &req, None, c),
+                None => run_cwasm_once(&kvm, kernel, &cwasm, &req),
+            }
+            .expect("stage-2 probe run");
+            assert_eq!(rep.status, STATUS_OK, "console: {}", rep.console);
+            assert_eq!(rep.result_f64(), 40.0);
+            (rep.stage2_pages.expect("KVM stats fd pages_{4k,2m}"), rep.dirty_slot3_pages)
+        };
+        let (st_off, _) = run(&k4k, HugepageMode::Disabled, None);
+        let (st_s0, dirty_s0) = run(&k2m, HugepageMode::SharedSlot0Only, None);
+        let (st_full, dirty_full) = run(&k2m, HugepageMode::FullCompute2M, None);
+        // Ablation: same 2 MiB THP Slot 3, but with dirty logging left on.
+        let (st_full_dirtylog, _) = run(
+            &k2m,
+            HugepageMode::SharedSlot0Only,
+            Some(Slot3Backing {
+                dirty_log: true,
+                ..Slot3Backing::PRIVATE_2M
+            }),
+        );
+        eprintln!(
+            "Stage-2 leaves after one boot+call (4k / 2m):\n  Disabled              : {} / {}\n  SharedSlot0Only       : {} / {} (dirty={} pages)\n  FullCompute2M         : {} / {} (dirty log off: {} pages)\n  THP Slot 3 + dirty log: {} / {}",
+            st_off.pages_4k, st_off.pages_2m,
+            st_s0.pages_4k, st_s0.pages_2m, dirty_s0,
+            st_full.pages_4k, st_full.pages_2m, dirty_full,
+            st_full_dirtylog.pages_4k, st_full_dirtylog.pages_2m,
+        );
+        assert_eq!(dirty_full, 0, "FullCompute2M registers Slot 3 without dirty logging");
+        assert!(dirty_s0 > 0);
+        if caps.thp_enabled == hugepages::ThpEnabled::Madvise {
+            assert_eq!(st_off.pages_2m, 0, "Disabled must not install 2 MiB stage-2 leaves");
+        }
+        if thp && exec_huge {
+            assert!(st_s0.pages_2m >= 1, "Slot 0 code must be mapped by 2 MiB stage-2 leaves");
+            assert!(st_s0.pages_4k < st_off.pages_4k, "2 MiB Slot 0 must replace 4 KiB leaves");
+            assert!(
+                st_full.pages_2m > st_s0.pages_2m,
+                "FullCompute2M must add 2 MiB Slot 3 leaves ({st_full:?} vs {st_s0:?})"
+            );
+            assert_eq!(
+                st_full_dirtylog.pages_2m, st_s0.pages_2m,
+                "KVM_MEM_LOG_DIRTY_PAGES forces 4 KiB stage-2 leaves on Slot 3"
+            );
+        }
+
+        // --- 3. Multi-tenant CoW Slot 3 keeps 4 KiB granularity ------------------
+        // Request-loop tenant (L0 -> L1), like the density benchmark's tenants.
+        let unit = compile_split_unit(
+            fix,
+            "hp_cow_unit",
+            r#"
+const weights = new Map([["a", 3], ["b", 7]]);
+const warm = /(\w+)-(\d+)/.exec("warm-1");
+let hits = 0;
+__es.module_host = (op, req) => {
+    hits += 1;
+    const m = /(\w+)-(\d+)/.exec(req);
+    const arr = [];
+    for (let i = 0; i < 200; i++) arr.push({ i, sq: i * i });
+    return "hp:" + m[1] + ":" + Number(m[2]) * weights.get("b") + ":" + arr[199].sq + ":" + hits + warm[1].length;
+};
+"#,
+        );
+        let expect = |hits: u32| format!("hp:hugepage:14336:39601:{hits}4");
+        let req = RunRequest {
+            export_name: "wasi:cli/run@0.2.1#run",
+            call_kind: CALL_OFFSCRIPT_RUN,
+            gc_heap_initial_bytes: 2 << 20,
+            slot3_size_bytes: 16 << 20,
+            ..Default::default()
+        };
+        let mut builder = snapshot::WarmVm::restore_from_layers(
+            &kvm, &fix.kernel, &fix.l0_template, &[], Some(&unit), [5, 6, 7, 8], 1,
+        )
+        .expect("booting hugepage tenant L1 builder");
+        let (l1_layer, _) = builder
+            .run_to_l1_checkpoint(&req, fix.l0_sha256, true)
+            .expect("capturing hugepage tenant L1");
+        drop(builder);
+        let tenant = pool::TenantApp::from_cwasm_and_l1("hp", &unit, &fix.l0_layer, l1_layer)
+            .expect("building hugepage TenantApp");
+        let cpuid = kvm.get_supported_cpuid(KVM_MAX_CPUID_ENTRIES).unwrap();
+        let restore = |mode: HugepageMode, seed: u64| {
+            snapshot::WarmVm::restore_pooled_with_hugepages(
+                &kvm,
+                &cpuid,
+                &fix.kernel,
+                &tenant.l1_template,
+                &[],
+                Some(tenant.slot1_target()),
+                [seed, 2, 3, 4],
+                seed,
+                mode,
+            )
+            .expect("restoring hugepage test VM")
+        };
+
+        // Two CoW VMs serve the same request, so template pages they both read
+        // count as shared and Private_Dirty is what each VM really owns.
+        let mut cow_vm = restore(HugepageMode::SharedSlot0Only, 1);
+        let mut cow_peer = restore(HugepageMode::SharedSlot0Only, 2);
+        let rep = cow_vm.serve_request(b"hugepage-2048").expect("CoW VM request");
+        assert_eq!(rep.response, expect(1));
+        assert_eq!(rep.exits, 1);
+        assert_eq!(cow_peer.serve_request(b"hugepage-2048").unwrap().response, expect(1));
+        let cow = cow_vm.slot3_smaps().unwrap().expect("CoW Slot 3 VMA");
+        let cow_st2 = cow_vm.stage2_page_stats().unwrap();
+        eprintln!(
+            "CoW Slot 3 after 1 JS request: Rss={} KiB Pss={} KiB Private_Dirty={} KiB Anonymous(CoW)={} KiB AnonHugePages={} KiB ShmemPmdMapped={} KiB, KVM dirty={} pages ({} KiB), stage-2 4k/2m={}/{}",
+            cow.rss_kib, cow.pss_kib, cow.private_dirty_kib, cow.anonymous_kib,
+            cow.anon_huge_pages_kib, cow.shmem_pmd_mapped_kib, rep.dirty_slot3_pages,
+            rep.dirty_slot3_pages * 4, cow_st2.pages_4k, cow_st2.pages_2m,
+        );
+        assert_eq!(cow.size_kib, (cow_vm.slot3_len() / 1024) as u64, "Slot 3 VMA must be exact");
+        assert_eq!(cow.anon_huge_pages_kib, 0, "CoW Slot 3 must never hold private THPs");
+        assert!(
+            cow.private_dirty_kib < 1200 && cow.anonymous_kib < 1200,
+            "CoW Slot 3 owns {} KiB private / {} KiB CoW (> 1200 KiB means 2 MiB CoW copies)",
+            cow.private_dirty_kib,
+            cow.anonymous_kib
+        );
+        assert!(
+            cow.anonymous_kib <= (rep.dirty_slot3_pages as u64) * 4 + 16,
+            "CoW pages must track 4 KiB guest writes ({} KiB CoW vs {} dirty pages)",
+            cow.anonymous_kib,
+            rep.dirty_slot3_pages
+        );
+        drop(cow_peer);
+
+        // --- 4. FullCompute2M WarmVm: private THP Slot 3, reset, demotion -----------
+        let mut full_vm = restore(HugepageMode::FullCompute2M, 3);
+        assert_eq!(full_vm.hugepage_mode(), HugepageMode::FullCompute2M);
+        let rep = full_vm.serve_request(b"hugepage-2048").expect("FullCompute2M request");
+        assert_eq!(rep.response, expect(1));
+        assert_eq!(rep.dirty_slot3_pages, 0, "no dirty log in FullCompute2M");
+        assert_eq!(full_vm.serve_request(b"hugepage-2048").unwrap().response, expect(2));
+        let full = full_vm.slot3_smaps().unwrap().expect("THP Slot 3 VMA");
+        let full_st2 = full_vm.stage2_page_stats().unwrap();
+        eprintln!(
+            "FullCompute2M Slot 3: VMA {} KiB Rss={} KiB AnonHugePages={} KiB Private_Dirty={} KiB, stage-2 4k/2m={}/{} (CoW VM: {}/{})",
+            full.size_kib, full.rss_kib, full.anon_huge_pages_kib, full.private_dirty_kib,
+            full_st2.pages_4k, full_st2.pages_2m, cow_st2.pages_4k, cow_st2.pages_2m,
+        );
+        assert!(full.has_vm_flag("hg"));
+        if thp {
+            assert!(full.anon_huge_pages_kib > 0, "FullCompute2M Slot 3 has no THP: {full:?}");
+            assert!(full_st2.pages_2m > cow_st2.pages_2m, "{full_st2:?} vs {cow_st2:?}");
+        }
+
+        // No dirty log: reset copies the whole slot; the tenant restarts at hits=1.
+        let reset_pages = full_vm
+            .reset_to_template(&tenant.l1_template, [9, 9, 9, 9])
+            .expect("FullCompute2M reset_to_template");
+        assert_eq!(reset_pages, full_vm.slot3_len() / PAGE_SIZE as usize);
+        assert_eq!(full_vm.serve_request(b"hugepage-2048").unwrap().response, expect(1));
+
+        // Idle reclaim demotes to a dirty-logged 4 KiB CoW Slot 3.
+        full_vm
+            .reset_and_reclaim_idle(&tenant.l1_template, [7, 7, 7, 7])
+            .expect("FullCompute2M reclaim");
+        assert_eq!(full_vm.hugepage_mode(), HugepageMode::SharedSlot0Only);
+        let demoted = full_vm.slot3_smaps().unwrap().expect("demoted Slot 3 VMA");
+        assert_eq!(demoted.anon_huge_pages_kib, 0);
+        assert_eq!(demoted.anonymous_kib, 0, "reclaim must drop all private pages");
+        let rep = full_vm.serve_request(b"hugepage-2048").expect("demoted VM request");
+        assert_eq!(rep.response, expect(1));
+        assert!(rep.dirty_slot3_pages > 0, "dirty logging must be back on");
+        let demoted = full_vm.slot3_smaps().unwrap().expect("demoted Slot 3 VMA");
+        assert!(demoted.anonymous_kib < 1200, "{demoted:?}");
     }
 }

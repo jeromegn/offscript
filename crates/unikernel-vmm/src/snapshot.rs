@@ -15,6 +15,9 @@
 //!   `VCPU_EVENTS`, virtual TSC) + sparse Slot 3 dirty pages at `HC_YIELD_ASYNC`
 //!   or mid-execution via `kvm_run.immediate_exit = 1` + `SIGUSR1`.
 
+use crate::hugepages::{
+    self, HugepageMode, HugepagePolicy, Slot3Backing, Stage2PageStats, VmaSmaps,
+};
 use crate::{
     HostMapping, RunReport, RunRequest, UnikernelImage, configure_vcpu_long_mode,
     populate_boot_tables,
@@ -28,7 +31,7 @@ use kvm_bindings::{
 use kvm_ioctls::{Kvm, VcpuExit, VcpuFd, VmFd};
 use offscript_unikernel_abi::*;
 use sha2::{Digest, Sha256};
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::ptr;
 use std::sync::{Arc, Once};
 use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU64, Ordering};
@@ -504,6 +507,9 @@ pub struct MaterializedSnapshot {
     pub delta_page_bitmap: Vec<u64>,
     pub top_vcpu: VcpuSnapshot,
     pub base_page_count: usize,
+    /// Bitset of Slot 3 4 KiB pages written into the `memfd` by any layer
+    /// (everything else reads as zero). Lets `FullCompute2M` copy only data.
+    populated_page_bitmap: Vec<u64>,
 }
 
 unsafe impl Send for MaterializedSnapshot {}
@@ -575,6 +581,16 @@ impl MaterializedSnapshot {
             unsafe { libc::close(fd) };
             return Err(e);
         }
+        let mut populated_page_bitmap = vec![0u64; bitmap_words];
+        let mut mark_populated = |layer: &SnapshotLayer| {
+            for &(page_idx, _) in &layer.pages {
+                let idx = page_idx as usize;
+                if let Some(w) = populated_page_bitmap.get_mut(idx / 64) {
+                    *w |= 1u64 << (idx % 64);
+                }
+            }
+        };
+        mark_populated(base);
         let mut top_vcpu = base.vcpu.clone();
         let mut slot1_sha256 = base.slot1_sha256;
         for delta in deltas {
@@ -582,6 +598,7 @@ impl MaterializedSnapshot {
                 unsafe { libc::close(fd) };
                 return Err(e);
             }
+            mark_populated(delta);
             for &(page_idx, _) in &delta.pages {
                 let idx = page_idx as usize;
                 if let Some(w) = delta_page_bitmap.get_mut(idx / 64) {
@@ -621,10 +638,21 @@ impl MaterializedSnapshot {
             delta_page_bitmap,
             top_vcpu,
             base_page_count: base.pages.len(),
+            populated_page_bitmap,
         })
     }
 
     /// Map a private Copy-on-Write Slot 3 slice backed by this template `memfd` (~2–3 µs).
+    ///
+    /// Deliberately one `mmap` with no 2 MiB alignment and no `madvise`:
+    /// - KVM registers Slot 3 with `KVM_MEM_LOG_DIRTY_PAGES`, which forces
+    ///   4 KiB stage-2 leaves for the whole slot, so alignment cannot produce
+    ///   2 MiB NPT entries here;
+    /// - CoW faults in a file-backed `MAP_PRIVATE` VMA always allocate 4 KiB
+    ///   anonymous pages (anonymous THP needs an anonymous VMA, and a write to
+    ///   a PMD-mapped shmem THP splits the PMD first), so a 4 KiB guest write
+    ///   never becomes a 2 MiB private copy and `MADV_NOHUGEPAGE` would only
+    ///   add a syscall per spawn.
     pub fn map_cow_slot3(&self) -> Result<HostMapping> {
         let raw = unsafe {
             libc::mmap(
@@ -646,11 +674,88 @@ impl MaterializedSnapshot {
         Ok(unsafe { HostMapping::from_raw_parts(raw.cast(), self.slot3_len) })
     }
 
-    /// Map `MAP_PRIVATE` CoW over `self` and scatter sparse delta layers on top,
-    /// preserving physical CoW sharing of all untouched `L0` pages across apps.
-    pub fn map_cow_with_deltas(&self, extra_deltas: &[&SnapshotLayer]) -> Result<HostMapping> {
-        let mut mapping = self.map_cow_slot3()?;
+    /// Map a private Slot 3 copy of this template on 2 MiB-aligned,
+    /// prefaulted, `MADV_HUGEPAGE` anonymous memory ([`HugepageMode::FullCompute2M`]).
+    ///
+    /// Costs the whole `slot3_len` in private RSS and roughly one `slot3_len`
+    /// zero-fill per spawn, in exchange for 2 MiB stage-2 mappings on the heap
+    /// (when the slot is registered without dirty logging).
+    pub fn map_private_huge_slot3(&self) -> Result<HostMapping> {
+        self.map_private_slot3(HugepagePolicy::Huge2M, true)
+    }
+
+    /// Map a private anonymous Slot 3 copy of this template with `policy`,
+    /// optionally prefaulted with one `MADV_POPULATE_WRITE`.
+    ///
+    /// Copies only the populated template pages (`populated_page_bitmap`); the
+    /// rest is the anonymous zero fill.
+    pub fn map_private_slot3(&self, policy: HugepagePolicy, prefault: bool) -> Result<HostMapping> {
+        let mut mapping = HostMapping::anonymous_with_policy(self.slot3_len, policy)?;
+        if prefault {
+            // One syscall faults every 2 MiB region (as a THP for `Huge2M`,
+            // with direct compaction under `defrag=madvise`) before the copy.
+            let _ = hugepages::madvise_populate_write(mapping.as_mut_ptr(), self.slot3_len);
+        }
+        let clean = self.clean_slice();
         let dst = mapping.as_mut_slice();
+        let page = PAGE_SIZE as usize;
+        let total_pages = self.slot3_len / page;
+        let is_set = |idx: usize| (self.populated_page_bitmap[idx / 64] >> (idx % 64)) & 1 != 0;
+        let mut idx = 0usize;
+        while idx < total_pages {
+            if idx.is_multiple_of(64) && self.populated_page_bitmap[idx / 64] == 0 {
+                idx += 64;
+                continue;
+            }
+            if !is_set(idx) {
+                idx += 1;
+                continue;
+            }
+            let run_start = idx;
+            while idx < total_pages && is_set(idx) {
+                idx += 1;
+            }
+            let (lo, hi) = (run_start * page, idx * page);
+            dst[lo..hi].copy_from_slice(&clean[lo..hi]);
+        }
+        // Recover any region whose THP allocation fell back to 4 KiB pages.
+        if policy == HugepagePolicy::Huge2M
+            && hugepages::HostHugepageCaps::get().anon_thp_on_madvise()
+        {
+            hugepages::collapse_2m_regions(mapping.as_mut_ptr(), self.slot3_len, 2);
+        }
+        Ok(mapping)
+    }
+
+    /// Slot 3 host mapping for `mode`, with `extra_deltas` scattered on top.
+    pub fn map_slot3_for_mode(
+        &self,
+        mode: HugepageMode,
+        extra_deltas: &[&SnapshotLayer],
+    ) -> Result<HostMapping> {
+        self.map_slot3_with_backing(mode.warm_slot3_backing(), extra_deltas)
+    }
+
+    /// Slot 3 host mapping for an explicit [`Slot3Backing`] (the caller applies
+    /// `dirty_log` when registering the memslot).
+    pub fn map_slot3_with_backing(
+        &self,
+        backing: Slot3Backing,
+        extra_deltas: &[&SnapshotLayer],
+    ) -> Result<HostMapping> {
+        if !backing.private {
+            return if extra_deltas.is_empty() {
+                self.map_cow_slot3()
+            } else {
+                self.map_cow_with_deltas(extra_deltas)
+            };
+        }
+        let mut mapping = self.map_private_slot3(backing.policy, backing.prefault)?;
+        self.scatter_deltas(mapping.as_mut_slice(), extra_deltas)?;
+        Ok(mapping)
+    }
+
+    fn scatter_deltas(&self, dst: &mut [u8], extra_deltas: &[&SnapshotLayer]) -> Result<()> {
         for delta in extra_deltas {
             ensure!(
                 delta.slot0_sha256 == self.slot0_sha256,
@@ -665,6 +770,14 @@ impl MaterializedSnapshot {
                 dst[off..off + PAGE_SIZE as usize].copy_from_slice(data);
             }
         }
+        Ok(())
+    }
+
+    /// Map `MAP_PRIVATE` CoW over `self` and scatter sparse delta layers on top,
+    /// preserving physical CoW sharing of all untouched `L0` pages across apps.
+    pub fn map_cow_with_deltas(&self, extra_deltas: &[&SnapshotLayer]) -> Result<HostMapping> {
+        let mut mapping = self.map_cow_slot3()?;
+        self.scatter_deltas(mapping.as_mut_slice(), extra_deltas)?;
         Ok(mapping)
     }
 
@@ -682,34 +795,38 @@ impl MaterializedSnapshot {
             "remap_cow_fixed slot3_len mismatch ({target_len} vs {})",
             self.slot3_len
         );
-        let raw = unsafe {
-            libc::mmap(
-                target_ptr.cast(),
-                self.slot3_len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_FIXED,
-                self.memfd,
-                0,
-            )
-        };
-        if raw == libc::MAP_FAILED {
-            bail!(
-                "mmap(MAP_PRIVATE | MAP_FIXED, memfd, {}) failed: {}",
-                self.slot3_len,
-                std::io::Error::last_os_error()
-            );
-        }
-        ensure!(
-            raw == target_ptr.cast(),
-            "MAP_FIXED returned unexpected address"
-        );
-        Ok(())
+        remap_memfd_cow_fixed(self.memfd, target_ptr, target_len)
     }
 
     #[inline]
     pub fn clean_slice(&self) -> &[u8] {
         unsafe { std::slice::from_raw_parts(self.clean_view, self.slot3_len) }
     }
+}
+
+/// `mmap(MAP_PRIVATE | MAP_FIXED)` `memfd` over `target_ptr..+len` in place.
+fn remap_memfd_cow_fixed(memfd: RawFd, target_ptr: *mut u8, len: usize) -> Result<()> {
+    let raw = unsafe {
+        libc::mmap(
+            target_ptr.cast(),
+            len,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_FIXED,
+            memfd,
+            0,
+        )
+    };
+    if raw == libc::MAP_FAILED {
+        bail!(
+            "mmap(MAP_PRIVATE | MAP_FIXED, memfd, {len}) failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    ensure!(
+        raw == target_ptr.cast(),
+        "MAP_FIXED returned unexpected address"
+    );
+    Ok(())
 }
 
 impl Drop for MaterializedSnapshot {
@@ -977,6 +1094,14 @@ pub struct WarmVm {
     pending_dirty_bitmap: Vec<u64>,
     base_host_cap_flags: u32,
     host_caps: crate::host_capabilities::HostCapabilityState,
+    /// Slot 3 backing: `SharedSlot0Only`/`Disabled` = 4 KiB CoW `memfd` with
+    /// dirty logging; `FullCompute2M` = private 2 MiB THP without dirty logging.
+    hugepage_mode: HugepageMode,
+    /// Slot 3 memslot has `KVM_MEM_LOG_DIRTY_PAGES`. When false, every reset
+    /// conservatively treats all Slot 3 pages as dirty.
+    slot3_dirty_log: bool,
+    /// Slot 3 is a private anonymous copy (not a CoW `memfd` mapping).
+    slot3_private: bool,
 }
 
 unsafe impl Send for WarmVm {}
@@ -1230,6 +1355,73 @@ impl WarmVm {
         rng_seed: [u64; 4],
         resume_generation: u64,
     ) -> Result<Self> {
+        Self::restore_pooled_with_hugepages(
+            kvm,
+            cpuid,
+            kernel,
+            base_template,
+            extra_deltas,
+            slot1,
+            rng_seed,
+            resume_generation,
+            HugepageMode::SharedSlot0Only,
+        )
+    }
+
+    /// [`Self::restore_pooled`] with an explicit Slot 3 [`HugepageMode`].
+    ///
+    /// `FullCompute2M` gives the VM a private, prefaulted 2 MiB THP Slot 3
+    /// registered without dirty logging (2 MiB stage-1 x 2 MiB stage-2 on the
+    /// heap). Requests and resets work as usual; resets copy the whole slot
+    /// from the template because no dirty log exists, and delta snapshots
+    /// (`L1`/`L2`) are refused. `reclaim_idle_cow` / `reset_and_reclaim_idle`
+    /// demote the VM back to a 4 KiB CoW Slot 3 with dirty logging.
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore_pooled_with_hugepages(
+        kvm: &Kvm,
+        cpuid: &kvm_bindings::CpuId,
+        kernel: &UnikernelImage,
+        base_template: &MaterializedSnapshot,
+        extra_deltas: &[&SnapshotLayer],
+        slot1: Option<Slot1Target<'_>>,
+        rng_seed: [u64; 4],
+        resume_generation: u64,
+        hugepage_mode: HugepageMode,
+    ) -> Result<Self> {
+        Self::restore_pooled_with_slot3_backing(
+            kvm,
+            cpuid,
+            kernel,
+            base_template,
+            extra_deltas,
+            slot1,
+            rng_seed,
+            resume_generation,
+            hugepage_mode.warm_slot3_backing(),
+        )
+    }
+
+    /// [`Self::restore_pooled`] with an explicit Slot 3 [`Slot3Backing`], for
+    /// ablations that separate host page size from copy-on-write and dirty-log
+    /// fault costs (e.g. [`Slot3Backing::PRIVATE_4K_NO_LOG`]). Any private
+    /// backing behaves like `FullCompute2M` for resets, reclaim, and snapshots.
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore_pooled_with_slot3_backing(
+        kvm: &Kvm,
+        cpuid: &kvm_bindings::CpuId,
+        kernel: &UnikernelImage,
+        base_template: &MaterializedSnapshot,
+        extra_deltas: &[&SnapshotLayer],
+        slot1: Option<Slot1Target<'_>>,
+        rng_seed: [u64; 4],
+        resume_generation: u64,
+        slot3_backing: Slot3Backing,
+    ) -> Result<Self> {
+        let hugepage_mode = match (slot3_backing.private, slot3_backing.policy, kernel.slot0_hugepage_mode) {
+            (true, HugepagePolicy::Huge2M, _) => HugepageMode::FullCompute2M,
+            (_, _, HugepageMode::Disabled) => HugepageMode::Disabled,
+            _ => HugepageMode::SharedSlot0Only,
+        };
         let slot0_sha256 = kernel.slot0_sha256;
         ensure!(
             slot0_sha256 == base_template.slot0_sha256,
@@ -1268,11 +1460,9 @@ impl WarmVm {
 
         let vm = kvm.create_vm().context("create_vm for restore")?;
         let slot2 = HostMapping::anonymous(HUGE_PAGE_SIZE as usize, false)?;
-        let slot3 = if extra_deltas.is_empty() {
-            base_template.map_cow_slot3()?
-        } else {
-            base_template.map_cow_with_deltas(extra_deltas)?
-        };
+        let slot3 = base_template.map_slot3_with_backing(slot3_backing, extra_deltas)?;
+        let slot3_dirty_log = slot3_backing.dirty_log;
+        let slot3_private = slot3_backing.private;
 
         // Populate Slot 2 ControlPage with fresh entropy, resume_generation, and Slot 0/1 info.
         let wall_ns = now_wall_ns();
@@ -1325,7 +1515,7 @@ impl WarmVm {
             })?;
             vm.set_user_memory_region(kvm_userspace_memory_region {
                 slot: 3,
-                flags: KVM_MEM_LOG_DIRTY_PAGES,
+                flags: if slot3_dirty_log { KVM_MEM_LOG_DIRTY_PAGES } else { 0 },
                 guest_phys_addr: SLOT3_GPA,
                 memory_size: slot3.len() as u64,
                 userspace_addr: slot3.as_mut_ptr() as u64,
@@ -1365,6 +1555,9 @@ impl WarmVm {
             pending_dirty_bitmap: vec![0u64; bitmap_words],
             base_host_cap_flags: kernel.host_cap_flags,
             host_caps: crate::host_capabilities::HostCapabilityState::new(),
+            hugepage_mode,
+            slot3_dirty_log,
+            slot3_private,
         })
     }
 
@@ -1381,6 +1574,50 @@ impl WarmVm {
     #[inline]
     pub fn resume_generation(&self) -> u64 {
         self.resume_generation
+    }
+
+    /// Current Slot 3 backing mode (`FullCompute2M` VMs report
+    /// `SharedSlot0Only` after being demoted by an idle reclaim).
+    #[inline]
+    pub fn hugepage_mode(&self) -> HugepageMode {
+        self.hugepage_mode
+    }
+
+    /// `/proc/self/smaps` record of this VM's Slot 3 host VMA.
+    pub fn slot3_smaps(&self) -> std::io::Result<Option<VmaSmaps>> {
+        self.slot3.smaps()
+    }
+
+    /// Installed stage-2 leaves of this VM by size (KVM binary stats).
+    pub fn stage2_page_stats(&self) -> std::io::Result<Stage2PageStats> {
+        hugepages::read_kvm_stage2_page_stats(self.vm.as_raw_fd())
+    }
+
+    /// Bring Slot 3 back to a 4 KiB CoW `memfd` mapping with dirty logging
+    /// after a `MAP_FIXED` remap (no-op for VMs that never left that state).
+    fn after_slot3_cow_remap(&mut self) -> Result<()> {
+        if !self.slot3_dirty_log {
+            unsafe {
+                self.vm
+                    .set_user_memory_region(kvm_userspace_memory_region {
+                        slot: 3,
+                        flags: KVM_MEM_LOG_DIRTY_PAGES,
+                        guest_phys_addr: SLOT3_GPA,
+                        memory_size: self.slot3_len as u64,
+                        userspace_addr: self.slot3.as_mut_ptr() as u64,
+                    })
+                    .context("enabling Slot 3 dirty logging after CoW remap")?;
+            }
+            self.slot3_dirty_log = true;
+            self.dirty_log_dirty = false;
+            self.pending_dirty_bitmap.fill(0);
+        }
+        self.slot3_private = false;
+        self.hugepage_mode = match self.hugepage_mode {
+            HugepageMode::FullCompute2M => HugepageMode::SharedSlot0Only,
+            other => other,
+        };
+        Ok(())
     }
 
     fn apply_request_to_control(&mut self, req: &RunRequest<'_>, extra_flags: u32) -> Result<()> {
@@ -1514,10 +1751,13 @@ impl WarmVm {
         if tail_len > 0 {
             console.push_str(&String::from_utf8_lossy(&out.console[..tail_len]));
         }
-        let dirty_bitmap = self
-            .vm
-            .get_dirty_log(3, self.slot3_len)
-            .unwrap_or_default();
+        let dirty_bitmap = if self.slot3_dirty_log {
+            self.vm
+                .get_dirty_log(3, self.slot3_len)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let mut dirty_slot3_pages = 0usize;
         for (i, &w) in dirty_bitmap.iter().enumerate() {
             dirty_slot3_pages += w.count_ones() as usize;
@@ -1540,6 +1780,7 @@ impl WarmVm {
             trap_count: out.trap_count,
             demand_commits: out.demand_commits,
             exits,
+            stage2_pages: None,
         })
     }
 
@@ -1656,6 +1897,7 @@ impl WarmVm {
                         trap_count: out.trap_count,
                         demand_commits: out.demand_commits,
                         exits,
+                        stage2_pages: None,
                     }));
                 }
                 Ok(other) => bail!("unexpected VcpuExit in run_until_suspend_or_done: {other:?}"),
@@ -1721,16 +1963,18 @@ impl WarmVm {
         }
         let kvm_run_micros = t0.elapsed().as_micros() as u64;
         let out = unsafe { &*(self.slot3.as_ptr() as *const OutputPage) };
-        let dirty_bitmap = self
-            .vm
-            .get_dirty_log(3, self.slot3_len)
-            .unwrap_or_default();
-        self.dirty_log_dirty = false;
         let mut dirty_slot3_pages = 0usize;
-        for (i, &w) in dirty_bitmap.iter().enumerate() {
-            dirty_slot3_pages += w.count_ones() as usize;
-            if let Some(acc) = self.pending_dirty_bitmap.get_mut(i) {
-                *acc |= w;
+        if self.slot3_dirty_log {
+            let dirty_bitmap = self
+                .vm
+                .get_dirty_log(3, self.slot3_len)
+                .unwrap_or_default();
+            self.dirty_log_dirty = false;
+            for (i, &w) in dirty_bitmap.iter().enumerate() {
+                dirty_slot3_pages += w.count_ones() as usize;
+                if let Some(acc) = self.pending_dirty_bitmap.get_mut(i) {
+                    *acc |= w;
+                }
             }
         }
 
@@ -1751,18 +1995,7 @@ impl WarmVm {
         template: &MaterializedSnapshot,
         new_rng_seed: [u64; 4],
     ) -> Result<usize> {
-        if self.dirty_log_dirty {
-            let dirty_bitmap = self
-                .vm
-                .get_dirty_log(3, self.slot3_len)
-                .context("get_dirty_log for reset")?;
-            self.dirty_log_dirty = false;
-            for (i, &w) in dirty_bitmap.iter().enumerate() {
-                if let Some(acc) = self.pending_dirty_bitmap.get_mut(i) {
-                    *acc |= w;
-                }
-            }
-        }
+        self.drain_dirty_log_into_pending()?;
         let clean = template.clean_slice();
         let dst = self.slot3.as_mut_slice();
         let mut reset_pages = 0usize;
@@ -1794,7 +2027,14 @@ impl WarmVm {
 
     /// Reclaim private CoW pages on an idle VM via `madvise(MADV_DONTNEED)`,
     /// reverting them back to the shared `memfd` backing (0 private RSS).
+    ///
+    /// A `FullCompute2M` VM (private THP Slot 3) is instead remapped onto its
+    /// template `memfd` and switched back to dirty-logged 4 KiB CoW.
     pub fn reclaim_idle_cow(&mut self) -> Result<()> {
+        if self.slot3_private {
+            remap_memfd_cow_fixed(self.slot3_memfd, self.slot3.as_mut_ptr(), self.slot3_len)?;
+            return self.after_slot3_cow_remap();
+        }
         let ret = unsafe {
             libc::madvise(
                 self.slot3.as_mut_ptr().cast(),
@@ -1831,6 +2071,7 @@ impl WarmVm {
             template.remap_cow_fixed(self.slot3.as_mut_ptr(), self.slot3_len)?;
             self.slot3_memfd = template.memfd();
             self.base_l0_hash = template.base_l0_hash;
+            self.after_slot3_cow_remap()?;
         }
         self.diverged_from_l0_bitmap
             .copy_from_slice(&template.delta_page_bitmap);
@@ -1879,6 +2120,16 @@ impl WarmVm {
     }
 
     fn drain_dirty_log_into_pending(&mut self) -> Result<()> {
+        if !self.slot3_dirty_log {
+            // No dirty log (`FullCompute2M`): every page may differ from the template.
+            let pages = self.slot3_len / PAGE_SIZE as usize;
+            for (i, w) in self.pending_dirty_bitmap.iter_mut().enumerate() {
+                let remaining = pages.saturating_sub(i * 64);
+                *w = if remaining >= 64 { !0 } else { (1u64 << remaining) - 1 };
+            }
+            self.dirty_log_dirty = false;
+            return Ok(());
+        }
         if self.dirty_log_dirty {
             let dirty_bitmap = self
                 .vm
@@ -2045,6 +2296,7 @@ impl WarmVm {
             template.remap_cow_fixed(self.slot3.as_mut_ptr(), self.slot3_len)?;
             self.slot3_memfd = template.memfd();
             self.base_l0_hash = template.base_l0_hash;
+            self.after_slot3_cow_remap()?;
             self.diverged_from_l0_bitmap
                 .copy_from_slice(&template.delta_page_bitmap);
             self.pending_dirty_bitmap.fill(0);
@@ -2160,6 +2412,7 @@ impl WarmVm {
             l0_template.remap_cow_fixed(self.slot3.as_mut_ptr(), self.slot3_len)?;
             self.slot3_memfd = l0_template.memfd();
             self.base_l0_hash = l0_template.base_l0_hash;
+            self.after_slot3_cow_remap()?;
             self.diverged_from_l0_bitmap.fill(0);
             let dst = self.slot3.as_mut_slice();
             for &(page_idx, ref data) in &l1_layer.pages {
@@ -2210,6 +2463,10 @@ impl WarmVm {
         parent_sha256: [u8; 32],
         advance_pio_out: bool,
     ) -> Result<SnapshotLayer> {
+        ensure!(
+            self.slot3_dirty_log,
+            "delta snapshots need Slot 3 dirty logging; restore with HugepageMode::SharedSlot0Only (FullCompute2M VMs have none)"
+        );
         let slot0 = unsafe { std::slice::from_raw_parts(self.slot0_ptr, self.slot0_len) };
         let vcpu_snap = VcpuSnapshot::capture_with_slot0(&self.vcpu, Some(slot0), advance_pio_out)?;
         let dirty_bitmap = self
