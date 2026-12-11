@@ -286,6 +286,16 @@ pub const FLAG_LEGACY_GC_LAYOUT: u32 = 1 << 5;
 /// memories) with one 2 MiB stage-1 PDE when the VMA covers the whole window.
 /// Latched at boot and again when an `L0` snapshot wakes.
 pub const FLAG_DISABLE_STAGE1_2M: u32 = 1 << 6;
+/// Boot the guest `Engine` with `Inlining::No` instead of the default
+/// `Inlining::Yes` (A/B measurements on the same ELF). The `.cwasm` must be
+/// precompiled to match (`precompile_for_unikernel_ab(.., inlining: false)`):
+/// Wasmtime refuses a module whose inlining tunable differs from the engine's.
+pub const FLAG_NO_INLINING: u32 = 1 << 7;
+/// Leave the guest `Store` at Wasmtime's stock GC heap sizing (double on
+/// growth, grow once the live set fills 50%) instead of Offscript's policy
+/// (`configure_gc_heap`: grow to 3x the live set, at 40%), for A/B
+/// measurements. Latched when the `Store` is created (cold boot or `L0`).
+pub const FLAG_STOCK_GC_POLICY: u32 = 1 << 8;
 /// Upper bound accepted by the guest for [`ControlPage::spsc_spin_us`].
 pub const SPSC_MAX_SPIN_US: u32 = 10_000;
 

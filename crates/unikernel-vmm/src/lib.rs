@@ -28,7 +28,7 @@ use object::Endianness;
 use offscript_unikernel_abi::*;
 use std::ptr;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use wasmtime::{Collector, Config, Engine};
+use wasmtime::{Collector, Config, Engine, Inlining};
 
 const PTE_P: u64 = 1 << 0;
 const PTE_RW: u64 = 1 << 1;
@@ -467,6 +467,20 @@ pub fn precompile_for_unikernel_with_gc_layout(
     gc_heap_initial_bytes: u64,
     fixed_gc_heap: bool,
 ) -> Result<Vec<u8>> {
+    precompile_for_unikernel_ab(wasm_or_wat, gc_heap_initial_bytes, fixed_gc_heap, true)
+}
+
+/// [`precompile_for_unikernel_with_gc_layout`] with explicit inlining:
+/// `inlining == false` matches a guest booted with [`FLAG_NO_INLINING`] (A/B
+/// only). The default, `Inlining::Yes` as in the host `runtime_config`, lets
+/// Cranelift inline small helpers within a module
+/// (docs/unikernel-js-throughput-parity.md).
+pub fn precompile_for_unikernel_ab(
+    wasm_or_wat: &[u8],
+    gc_heap_initial_bytes: u64,
+    fixed_gc_heap: bool,
+    inlining: bool,
+) -> Result<Vec<u8>> {
     let mut config = Config::new();
     config
         .target("x86_64-unknown-none")
@@ -483,6 +497,7 @@ pub fn precompile_for_unikernel_with_gc_layout(
         .gc_heap_reservation_for_growth(2 << 20)
         // Must match the guest `Engine` (`Tunables` are checked on load).
         .unikernel_fixed_gc_heap(fixed_gc_heap)
+        .compiler_inlining(if inlining { Inlining::Yes } else { Inlining::No })
         .memory_init_cow(false)
         .memory_reservation(4 << 30)
         .memory_guard_size(2 << 30)

@@ -1306,6 +1306,31 @@ impl WarmVm {
         rng_seed: [u64; 4],
         resume_generation: u64,
     ) -> Result<Self> {
+        Self::restore_from_layers_with_hugepages(
+            kvm,
+            kernel,
+            base_template,
+            extra_deltas,
+            cwasm_bytes,
+            rng_seed,
+            resume_generation,
+            HugepageMode::SharedSlot0Only,
+        )
+    }
+
+    /// [`Self::restore_from_layers`] with an explicit Slot 3 [`HugepageMode`]
+    /// (see [`Self::restore_pooled_with_hugepages`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore_from_layers_with_hugepages(
+        kvm: &Kvm,
+        kernel: &UnikernelImage,
+        base_template: &MaterializedSnapshot,
+        extra_deltas: &[&SnapshotLayer],
+        cwasm_bytes: Option<&[u8]>,
+        rng_seed: [u64; 4],
+        resume_generation: u64,
+        hugepage_mode: HugepageMode,
+    ) -> Result<Self> {
         let cpuid = kvm
             .get_supported_cpuid(KVM_MAX_CPUID_ENTRIES)
             .context("get_supported_cpuid")?;
@@ -1334,7 +1359,7 @@ impl WarmVm {
         } else {
             None
         };
-        Self::restore_pooled(
+        Self::restore_pooled_with_hugepages(
             kvm,
             &cpuid,
             kernel,
@@ -1343,6 +1368,7 @@ impl WarmVm {
             slot1,
             rng_seed,
             resume_generation,
+            hugepage_mode,
         )
     }
 

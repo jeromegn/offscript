@@ -186,7 +186,8 @@ paging explain the rest was tested in `docs/unikernel-stage1-hugepages.md`: 2 Mi
 stage-1 x 2 MiB stage-2 pages cut the 4,166 demand faults to 78 but the time
 by only 4.5% (261 -> 249 ms). A one-off experiment that compiled the guest
 `.cwasm` with `compiler_inlining(Inlining::Yes)`, as the host `runtime_config`
-does, cut it by 14% (261 -> 224 ms).
+does, cut it by 14% (261 -> 224 ms). `docs/unikernel-js-throughput-parity.md`
+now applies it by default and accounts for the rest of the gap.
 
 ## Validation
 

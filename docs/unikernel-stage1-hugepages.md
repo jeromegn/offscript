@@ -130,9 +130,10 @@ round. Each figure is the median over 9 rounds, from two invocations of
   which the host `runtime_config` uses and the unikernel precompile does not.
   The guest `Engine` must match. It measured 223.6 ms (4K + dirty log) and
   214.0–215.8 ms (2M lazy), 3 rounds each. That is −14%, the largest lead
-  found for the remaining gap. The change was not kept: it alters guest code
-  size and compile time, so it needs its own perf-gate run. The host's 8 MiB
-  initial GC heap (the guest uses 2 MiB) is the next candidate.
+  found for the remaining gap. `Inlining::Yes` and the host's GC heap policy
+  are now the guest default; `docs/unikernel-js-throughput-parity.md` has the
+  full ablation, including the initial heap, and traces the rest of the gap to
+  the Op Cache, which guest-mode code never hits on this host.
 
 ### Memory
 

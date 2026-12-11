@@ -15,16 +15,22 @@
 //!    (`CALL_VM_SELFTEST`: PDE splits, unmap, remap, frame recycling), a
 //!    stage-1 x stage-2 page-size ablation of the JS GC stress against host
 //!    userspace, and the unchanged small-VM footprint.
+//! 4. Guest/host JS throughput parity (`docs/unikernel-js-throughput-parity.md`):
+//!    an ablation of the guest configuration levers (Offscript's GC heap
+//!    policy via `FLAG_STOCK_GC_POLICY`, `Inlining::Yes` via
+//!    `FLAG_NO_INLINING`, the initial GC heap, whole module vs `L0` + split
+//!    `--link runtime` unit) against host `offscript run`.
 
 use kvm_ioctls::Kvm;
 use object::read::elf::ElfFile64;
 use object::{Endianness, Object, ObjectSection, ObjectSymbol};
 use offscript_unikernel_abi::{
     CALL_OFFSCRIPT_RUN, CALL_UNIT_TO_I32, CALL_VM_SELFTEST, FLAG_DISABLE_STAGE1_2M,
-    FLAG_LEGACY_GC_LAYOUT, STATUS_OK,
+    FLAG_LEGACY_GC_LAYOUT, FLAG_NO_INLINING, FLAG_STOCK_GC_POLICY, STATUS_OK,
 };
+use offscript_unikernel_vmm::snapshot::{MaterializedSnapshot, WarmVm};
 use offscript_unikernel_vmm::{
-    HugepageMode, RunReport, RunRequest, Slot3Backing, UnikernelImage,
+    HugepageMode, RunReport, RunRequest, Slot3Backing, UnikernelImage, precompile_for_unikernel_ab,
     precompile_for_unikernel_with_gc_layout, run_cwasm_once, run_cwasm_once_with_slot3_backing,
 };
 use std::path::{Path, PathBuf};
@@ -263,8 +269,14 @@ struct CodegenStats {
     card_marks: usize,
 }
 
-fn codegen_stats(name: &str, wasm: &[u8], gc_heap_bytes: u64, fixed: bool) -> CodegenStats {
-    let cwasm = precompile_for_unikernel_with_gc_layout(wasm, gc_heap_bytes, fixed)
+fn codegen_stats(
+    name: &str,
+    wasm: &[u8],
+    gc_heap_bytes: u64,
+    fixed: bool,
+    inlining: bool,
+) -> CodegenStats {
+    let cwasm = precompile_for_unikernel_ab(wasm, gc_heap_bytes, fixed, inlining)
         .expect("precompiling for the unikernel");
     // `OFFSCRIPT_FIXED_GC_DUMP=DIR`: keep both `.cwasm`s for `objdump -d`.
     if let Some(dir) = std::env::var_os("OFFSCRIPT_FIXED_GC_DUMP") {
@@ -316,8 +328,8 @@ fn assert_code_size_within(fixed: &CodegenStats, legacy: &CodegenStats, percent:
 #[test]
 fn fixed_gc_heap_codegen_bakes_constant_base_and_zero_bias_card_marks() {
     let wat = CARD_STRESS_WAT.as_bytes();
-    let fixed = codegen_stats("card_stress", wat, 2 << 20, true);
-    let legacy = codegen_stats("card_stress", wat, 2 << 20, false);
+    let fixed = codegen_stats("card_stress", wat, 2 << 20, true, true);
+    let legacy = codegen_stats("card_stress", wat, 2 << 20, false, true);
     report_codegen("Wasm GC card stress", &fixed, &legacy);
     assert!(
         fixed.base_immediates > 0,
@@ -330,14 +342,25 @@ fn fixed_gc_heap_codegen_bakes_constant_base_and_zero_bias_card_marks() {
     assert_code_size_within(&fixed, &legacy, 8);
 
     let wasm = compile_js("codegen", JS_GRAPH_STRESS);
-    let fixed = codegen_stats("js_graph", &wasm, 2 << 20, true);
-    let legacy = codegen_stats("js_graph", &wasm, 2 << 20, false);
-    report_codegen("ES2025 JS whole-module app", &fixed, &legacy);
-    assert!(fixed.base_immediates > 0);
-    assert_eq!(legacy.base_immediates, 0);
-    assert!(fixed.card_marks > 0);
-    assert_eq!(legacy.card_marks, 0);
-    assert_code_size_within(&fixed, &legacy, 1);
+    // Without inlining, the fixed layout is about size-neutral (+0.14%).
+    // With `Inlining::Yes` (the default), every inlined copy of a runtime
+    // helper materializes the base with its own 10-byte `movabs` where the
+    // legacy layout loads it from `vmctx`: +2.2% on this app
+    // (docs/unikernel-js-throughput-parity.md).
+    for (inlining, percent) in [(false, 1), (true, 3)] {
+        let fixed = codegen_stats("js_graph", &wasm, 2 << 20, true, inlining);
+        let legacy = codegen_stats("js_graph", &wasm, 2 << 20, false, inlining);
+        report_codegen(
+            &format!("ES2025 JS whole-module app (inlining={inlining})"),
+            &fixed,
+            &legacy,
+        );
+        assert!(fixed.base_immediates > 0);
+        assert_eq!(legacy.base_immediates, 0);
+        assert!(fixed.card_marks > 0);
+        assert_eq!(legacy.card_marks, 0);
+        assert_code_size_within(&fixed, &legacy, percent);
+    }
 }
 
 fn run_layout(
@@ -747,12 +770,16 @@ fn kvm_stage1_x_stage2_hugepage_ablation_js_graph_stress() {
     }
     eprintln!("{:<24} {:>10}", "host `offscript run`", median(host_us));
 
-    // Promotion collapses the GC heap's 4 KiB faults into a few 2 MiB ones,
-    // whatever the host backing.
+    // Promotion turns the GC heap's 4 KiB faults into 2 MiB ones, whatever
+    // the host backing. Under Wasmtime's stock policy (heap doubling from
+    // 2 MiB: 4,166 -> 78 faults) every heap size is a 2 MiB multiple; under
+    // Offscript's policy (grow to 3x the live set) each growth leaves its
+    // last, partially covered window at 4 KiB: 3,509 -> 1,976
+    // (docs/unikernel-js-throughput-parity.md).
     for (four_k, two_m) in [(0, 1), (2, 3)] {
         let (pf_4k, pf_2m) = (med(&samples[four_k].demand_commits), med(&samples[two_m].demand_commits));
         assert!(
-            pf_2m * 10 < pf_4k,
+            pf_2m * 3 < pf_4k * 2,
             "{} #PFs={pf_2m} vs {} #PFs={pf_4k}",
             arms[two_m].name,
             arms[four_k].name
@@ -798,4 +825,288 @@ fn kvm_stage1_2m_small_vm_footprint_unchanged() {
         rows.push((r.dirty_slot3_pages, r.demand_commits, r.guest_heap_hwm_bytes));
     }
     assert_eq!(rows[0], rows[1], "stage-1 2M changed the small-VM footprint");
+}
+
+/// An `L0` snapshot of the shared `--link runtime` runtime, as
+/// `offscript vm prewarm` builds it, for one initial GC heap size.
+struct L0Fixture {
+    kernel: UnikernelImage,
+    template: MaterializedSnapshot,
+    l0_zstd_bytes: usize,
+    runtime_cwasm_bytes: usize,
+}
+
+/// The cached `runtime-*-script-*.wasm` and `JS_GRAPH_STRESS` as a split
+/// `--link runtime` unit (what `offscript run` executes on the host).
+fn compile_runtime_and_split_unit() -> (Vec<u8>, Vec<u8>) {
+    let cache = temp_path("xdg_cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let src = cache.join("graph_split.js");
+    let out = cache.join("graph_split.wasm");
+    std::fs::write(&src, JS_GRAPH_STRESS).unwrap();
+    let output = std::process::Command::new(offscript_cli())
+        .env("XDG_CACHE_HOME", &cache)
+        .args(["compile", "--link", "runtime"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .expect("offscript compile --link runtime");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let unit = std::fs::read(&out).unwrap();
+    let runtime = std::fs::read_dir(cache.join("offscript/runtimes"))
+        .expect("cached runtimes")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            name.starts_with("runtime-")
+                && name.contains("-script-")
+                && name.ends_with(".wasm")
+                && !name.ends_with("-tier0-entry.wasm")
+        })
+        .map(|p| std::fs::read(p).unwrap())
+        .expect("cached runtime-*-script-*.wasm");
+    let _ = std::fs::remove_dir_all(&cache);
+    (runtime, unit)
+}
+
+fn l0_fixture(kvm: &Kvm, runtime_wasm: &[u8], gc_heap: u64, slot3: usize) -> L0Fixture {
+    let elf = std::fs::read(
+        workspace_root().join("target/x86_64-unknown-none/test262/offscript-unikernel"),
+    )
+    .expect("unikernel ELF");
+    let regex = std::fs::read(workspace_root().join("src/regex_engine.wasm")).unwrap();
+    let runtime_cwasm = precompile_for_unikernel_ab(runtime_wasm, gc_heap, true, true).unwrap();
+    let regex_cwasm = precompile_for_unikernel_ab(&regex, gc_heap, true, true).unwrap();
+    let kernel = UnikernelImage::load_elf_with_slot0_blobs(
+        &elf,
+        Some(&runtime_cwasm),
+        [Some(&regex_cwasm), None, None],
+    )
+    .unwrap();
+    let layer = WarmVm::capture_l0_base(kvm, &kernel, slot3, gc_heap).expect("capturing L0");
+    let zstd = layer.to_bytes(true).unwrap();
+    let template = MaterializedSnapshot::from_layers(&layer, &[]).unwrap();
+    L0Fixture {
+        kernel,
+        template,
+        l0_zstd_bytes: zstd.len(),
+        runtime_cwasm_bytes: runtime_cwasm.len(),
+    }
+}
+
+/// How one ablation arm runs `JS_GRAPH_STRESS`.
+enum ParityRun {
+    /// Whole-program `offscript compile` module, one-shot microVM on a
+    /// private lazily faulted 2 MiB Slot 3 (`offscript vm run x.wasm`).
+    OneShot { cwasm: usize, gc_heap: u64, flags: u32 },
+    /// Split `--link runtime` unit on an `L0` restore (`offscript vm run x.js`).
+    L0 { l0: usize, unit: usize, gc_heap: u64, mode: HugepageMode },
+    /// Host userspace `offscript run --gc-heap-mib N`.
+    Host { gc_heap_mib: u64 },
+}
+
+/// `JS_GRAPH_STRESS`: the guest/host gap one configuration lever at a time
+/// (docs/unikernel-js-throughput-parity.md). Each arm adds one lever to the
+/// previous: Offscript's GC heap policy, `Inlining::Yes`, the 16 MiB initial
+/// GC heap of `offscript run`, then the split `--link runtime` unit on an
+/// `L0` restore. Arms rotate every round; `OFFSCRIPT_PARITY_ROUNDS` (default
+/// 5) sets the rounds.
+#[test]
+fn kvm_js_throughput_parity_ablation() {
+    let kvm = Kvm::new().expect("opening /dev/kvm");
+    let kernel = load_kernel();
+    let whole = compile_js("graph_parity", JS_GRAPH_STRESS);
+    let (runtime_wasm, unit_wasm) = compile_runtime_and_split_unit();
+    const MIB2: u64 = 2 << 20;
+    const MIB16: u64 = 16 << 20;
+    let slot3 = 64 << 20;
+
+    let t = std::time::Instant::now();
+    let whole_no_inline = precompile_for_unikernel_ab(&whole, MIB2, true, false).unwrap();
+    let whole_no_inline_ms = t.elapsed().as_millis();
+    let t = std::time::Instant::now();
+    let whole_inline = precompile_for_unikernel_ab(&whole, MIB2, true, true).unwrap();
+    let whole_inline_ms = t.elapsed().as_millis();
+    let whole_inline_16 = precompile_for_unikernel_ab(&whole, MIB16, true, true).unwrap();
+    let cwasms = [whole_no_inline, whole_inline, whole_inline_16];
+    // `OFFSCRIPT_FIXED_GC_DUMP=DIR`: keep the 16 MiB whole-module `.cwasm` to
+    // symbolize guest `perf kvm --guest` samples (Slot 1 = `SLOT1_GPA` + offset).
+    if let Some(dir) = std::env::var_os("OFFSCRIPT_FIXED_GC_DUMP") {
+        std::fs::write(Path::new(&dir).join("graph-parity-16m.cwasm"), &cwasms[2]).unwrap();
+    }
+    let units = [
+        precompile_for_unikernel_ab(&unit_wasm, MIB2, true, true).unwrap(),
+        precompile_for_unikernel_ab(&unit_wasm, MIB16, true, true).unwrap(),
+    ];
+    let t = std::time::Instant::now();
+    let runtime_no_inline = precompile_for_unikernel_ab(&runtime_wasm, MIB2, true, false).unwrap();
+    let runtime_no_inline_ms = t.elapsed().as_millis();
+    let t = std::time::Instant::now();
+    let runtime_inline = precompile_for_unikernel_ab(&runtime_wasm, MIB2, true, true).unwrap();
+    let runtime_inline_ms = t.elapsed().as_millis();
+    eprintln!(
+        "precompile (x86_64-unknown-none): whole graph.wasm {} B -> .cwasm Inlining::No {} B \
+         ({whole_no_inline_ms} ms) / Yes {} B ({whole_inline_ms} ms); runtime.wasm {} B -> \
+         .cwasm No {} B ({runtime_no_inline_ms} ms) / Yes {} B ({runtime_inline_ms} ms); split \
+         unit {} B -> .cwasm {} B",
+        whole.len(),
+        cwasms[0].len(),
+        cwasms[1].len(),
+        runtime_wasm.len(),
+        runtime_no_inline.len(),
+        runtime_inline.len(),
+        unit_wasm.len(),
+        units[0].len(),
+    );
+    drop((runtime_no_inline, runtime_inline));
+    let arms: [(&str, ParityRun); 13] = [
+        ("0 baseline (2M, no inl, stock GC)", ParityRun::OneShot {
+            cwasm: 0, gc_heap: MIB2, flags: FLAG_NO_INLINING | FLAG_STOCK_GC_POLICY }),
+        ("1 + GC policy 33%/40%", ParityRun::OneShot {
+            cwasm: 0, gc_heap: MIB2, flags: FLAG_NO_INLINING }),
+        ("1' + inlining only", ParityRun::OneShot {
+            cwasm: 1, gc_heap: MIB2, flags: FLAG_STOCK_GC_POLICY }),
+        ("2 + Inlining::Yes", ParityRun::OneShot { cwasm: 1, gc_heap: MIB2, flags: 0 }),
+        ("3 + 16 MiB initial heap", ParityRun::OneShot { cwasm: 2, gc_heap: MIB16, flags: 0 }),
+        ("3' 16 MiB, inlining, stock GC", ParityRun::OneShot {
+            cwasm: 2, gc_heap: MIB16, flags: FLAG_STOCK_GC_POLICY }),
+        ("4 L0+unit 16M CoW", ParityRun::L0 {
+            l0: 1, unit: 1, gc_heap: MIB16, mode: HugepageMode::SharedSlot0Only }),
+        ("4 L0+unit 16M Full2M", ParityRun::L0 {
+            l0: 1, unit: 1, gc_heap: MIB16, mode: HugepageMode::FullCompute2M }),
+        ("4 L0+unit 2M CoW", ParityRun::L0 {
+            l0: 0, unit: 0, gc_heap: MIB2, mode: HugepageMode::SharedSlot0Only }),
+        ("4 L0+unit 2M Full2M", ParityRun::L0 {
+            l0: 0, unit: 0, gc_heap: MIB2, mode: HugepageMode::FullCompute2M }),
+        ("host run --gc-heap-mib 16", ParityRun::Host { gc_heap_mib: 16 }),
+        ("host run --gc-heap-mib 2", ParityRun::Host { gc_heap_mib: 2 }),
+        ("host run (default)", ParityRun::Host { gc_heap_mib: 0 }),
+    ];
+    // `OFFSCRIPT_PARITY_ARMS=3,5`: only these arms (e.g. under `perf stat`,
+    // or arms 0-1 on an ELF that predates `FLAG_NO_INLINING`).
+    let selected: Option<Vec<usize>> = std::env::var("OFFSCRIPT_PARITY_ARMS")
+        .ok()
+        .map(|v| v.split(',').filter_map(|i| i.trim().parse().ok()).collect());
+    let wants_l0 = arms.iter().enumerate().any(|(i, (_, arm))| {
+        matches!(arm, ParityRun::L0 { .. }) && selected.as_ref().is_none_or(|s| s.contains(&i))
+    });
+    let l0s: Vec<L0Fixture> = if wants_l0 {
+        vec![
+            l0_fixture(&kvm, &runtime_wasm, MIB2, slot3),
+            l0_fixture(&kvm, &runtime_wasm, MIB16, slot3),
+        ]
+    } else {
+        Vec::new()
+    };
+    for (l0, heap) in l0s.iter().zip(["2 MiB", "16 MiB"]) {
+        eprintln!(
+            "L0 ({heap} initial GC heap): es2025-base.snap {} B zstd, runtime.cwasm {} B",
+            l0.l0_zstd_bytes, l0.runtime_cwasm_bytes
+        );
+    }
+
+    let host_src = temp_path("graph_parity_host.js");
+    std::fs::write(&host_src, JS_GRAPH_STRESS).unwrap();
+    let rounds: usize = std::env::var("OFFSCRIPT_PARITY_ROUNDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
+    let req = RunRequest {
+        export_name: "wasi:cli/run@0.2.1#run",
+        call_kind: CALL_OFFSCRIPT_RUN,
+        slot3_size_bytes: slot3,
+        ..Default::default()
+    };
+    // [script us, kvm_run us, Slot 3 frame high-water KiB, dirty Slot 3 KiB]
+    let mut samples: Vec<[Vec<u64>; 4]> = arms.iter().map(|_| Default::default()).collect();
+    for round in 0..rounds {
+        for k in 0..arms.len() {
+            let i = (k + round) % arms.len();
+            if selected.as_ref().is_some_and(|s| !s.contains(&i)) {
+                continue;
+            }
+            let (name, arm) = &arms[i];
+            let (console, kvm_run_us, hwm_kib, dirty_kib) = match *arm {
+                ParityRun::OneShot { cwasm, gc_heap, flags } => {
+                    let req = RunRequest { gc_heap_initial_bytes: gc_heap, extra_flags: flags, ..req };
+                    let r = run_cwasm_once_with_slot3_backing(
+                        &kvm,
+                        &kernel,
+                        &cwasms[cwasm],
+                        &req,
+                        Slot3Backing::PRIVATE_2M_LAZY,
+                    )
+                    .expect("running microVM");
+                    assert_eq!(r.status, STATUS_OK, "{name}: {}", r.console);
+                    assert_eq!(r.exits, 1, "{name}: GC must stay in Ring 0");
+                    (r.console, r.kvm_run_micros, r.guest_heap_hwm_bytes >> 10, 0)
+                }
+                ParityRun::L0 { l0, unit, gc_heap, mode } => {
+                    let fx = &l0s[l0];
+                    let mut vm = WarmVm::restore_from_layers_with_hugepages(
+                        &kvm,
+                        &fx.kernel,
+                        &fx.template,
+                        &[],
+                        Some(&units[unit]),
+                        [round as u64 + 1, 2, 3, 4],
+                        1,
+                        mode,
+                    )
+                    .expect("restoring L0");
+                    let req = RunRequest { gc_heap_initial_bytes: gc_heap, ..req };
+                    let r = vm.run_to_completion(&req).expect("running split unit on L0");
+                    assert_eq!(r.status, STATUS_OK, "{name}: {}", r.console);
+                    assert_eq!(r.exits, 1, "{name}: GC must stay in Ring 0");
+                    let dirty = r.dirty_slot3_pages as u64 * 4;
+                    (r.console, r.kvm_run_micros, r.guest_heap_hwm_bytes >> 10, dirty)
+                }
+                ParityRun::Host { gc_heap_mib } => {
+                    let mut cmd = std::process::Command::new(offscript_cli());
+                    cmd.arg("run").arg(&host_src);
+                    if gc_heap_mib != 0 {
+                        cmd.arg("--gc-heap-mib").arg(gc_heap_mib.to_string());
+                    }
+                    let out = cmd.output().expect("offscript run");
+                    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+                    (String::from_utf8_lossy(&out.stdout).into_owned(), 0, 0, 0)
+                }
+            };
+            let (line, us) = js_report_line(&console);
+            assert_eq!(line, JS_GRAPH_EXPECTED, "{name}");
+            let s = &mut samples[i];
+            s[0].push(us.expect("elapsed_ms"));
+            s[1].push(kvm_run_us);
+            s[2].push(hwm_kib);
+            s[3].push(dirty_kib);
+        }
+    }
+    let _ = std::fs::remove_file(&host_src);
+
+    let host16 = arms
+        .iter()
+        .zip(&samples)
+        .find(|((_, arm), s)| matches!(arm, ParityRun::Host { gc_heap_mib: 16 }) && !s[0].is_empty())
+        .map_or(f64::NAN, |(_, s)| median(s[0].clone()) as f64);
+    eprintln!(
+        "JS_GRAPH_STRESS throughput parity ablation ({rounds} rounds, medians; min-max script us):\n\
+         {:<36} {:>10} {:>17} {:>11} {:>9} {:>9} {:>8}",
+        "arm", "script us", "range", "kvm_run us", "hwm KiB", "dirty KiB", "vs host16"
+    );
+    for ((name, _), s) in arms.iter().zip(&samples) {
+        if s[0].is_empty() {
+            continue;
+        }
+        let script = median(s[0].clone());
+        eprintln!(
+            "{name:<36} {script:>10} {:>8}-{:<8} {:>11} {:>9} {:>9} {:>+7.1}%",
+            s[0].iter().min().unwrap(),
+            s[0].iter().max().unwrap(),
+            median(s[1].clone()),
+            median(s[2].clone()),
+            median(s[3].clone()),
+            (script as f64 - host16) * 100.0 / host16,
+        );
+    }
 }

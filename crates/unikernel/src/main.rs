@@ -22,8 +22,8 @@ use offscript_unikernel_host::{
     JsRequestBridge, PlatformCallbacks, UnikernelHostState,
 };
 use wasmtime::{
-    Caller, Collector, Config, CustomCodeMemory, Engine, Instance, Linker, Module, Result, Store,
-    bail, ensure, format_err,
+    Caller, Collector, Config, CustomCodeMemory, Engine, Inlining, Instance, Linker, Module,
+    Result, Store, bail, ensure, format_err,
 };
 
 // ---------------------------------------------------------------------------
@@ -524,6 +524,16 @@ fn build_engine(ctrl: &ControlPage) -> Result<Engine> {
         .collector(Collector::Generational)
         .gc_heap_initial_size(initial_gc)
         .offscript_host_entries_for_exports_only(true)
+        // As the host `runtime_config`: Cranelift inlines the runtime's small
+        // property, shape and box helpers into their callers. Only a tunable
+        // here (the guest has no compiler), but every `.cwasm` must match.
+        .compiler_inlining(
+            if (read_ctrl(&raw const ctrl.flags) & FLAG_NO_INLINING) != 0 {
+                Inlining::No
+            } else {
+                Inlining::Yes
+            },
+        )
         .with_custom_code_memory(Some(Arc::new(Ring0CodeMemory)));
 
     if cfg!(feature = "vm-traps") {
@@ -581,6 +591,18 @@ fn build_engine(ctrl: &ControlPage) -> Result<Engine> {
     }
 
     Engine::new(&config)
+}
+
+/// The host's GC heap policy (`offscript::configure_gc_heap`, docs/gc-heap.md):
+/// grow the heap to three times the last live set (33%) rather than doubling,
+/// and grow rather than collect once the live set fills 40% of it (Wasmtime's
+/// default is 50%). Only `Store` state: an `L0` snapshot carries it to every
+/// restored VM, and an idle heap commits nothing more.
+fn configure_gc_heap<T>(store: &mut Store<T>) -> Result<()> {
+    const GROWTH_TARGET_PERCENT: u8 = 33;
+    const TARGET_UTILIZATION_PERCENT: u8 = 40;
+    store.set_gc_heap_growth_target(Some(GROWTH_TARGET_PERCENT))?;
+    store.set_gc_heap_target_utilization(TARGET_UTILIZATION_PERCENT)
 }
 
 fn link_host(linker: &mut Linker<UnikernelHostState>, modules: &[&Module]) -> Result<()> {
@@ -877,6 +899,9 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
         },
     );
     let mut store = Store::new(&engine, host_state);
+    if (initial_flags & FLAG_STOCK_GC_POLICY) == 0 {
+        configure_gc_heap(&mut store)?;
+    }
 
     let mut latched_name_buf = [0u8; 64];
     let mut latched_call_kind = read_ctrl(&raw const ctrl.call_kind);
