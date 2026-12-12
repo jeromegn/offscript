@@ -356,6 +356,9 @@ pub const VOLUME_HELP: &str = "\
   offscript vm volume move <app> --local-wal --state-dir FROM --to-state-dir TO [--name NAME]
                       Drains only this app on the source. Both local WAL deploys can
                       stay up. Keep the source objects accessible for cold reads.
+  offscript vm volume gateway --local-wal --state-dir DIR --socket PATH
+  offscript vm volume move <app> --local-wal --state-dir FROM --to-peer BUCKET_ID [--name NAME]
+                      Uses a private forwarded gateway socket. See docs/unikernel-wal-peers.md.
   offscript vm volume list [<app>] [--state-dir DIR] [--json]
   offscript vm volume destroy <app> [--name NAME] --yes [--state-dir DIR]
                       App volumes (default name `data`), attached at /nvme by `vm deploy` when a
@@ -367,9 +370,9 @@ fn human_mb(bytes: u64) -> String {
     format!("{:.1} MiB", bytes as f64 / (1u64 << 20) as f64)
 }
 
-/// `offscript vm volume <create|move|list|destroy> ...`.
+/// `offscript vm volume <create|move|gateway|list|destroy> ...`.
 pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
-    let sub = args.next().context("usage: offscript vm volume <create|move|list|destroy> ...")?;
+    let sub = args.next().context("usage: offscript vm volume <create|move|gateway|list|destroy> ...")?;
     let mut positional = Vec::new();
     let mut size_mb = None;
     let mut name = crate::unikernel_package::DEFAULT_VOLUME_NAME.to_owned();
@@ -379,6 +382,10 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     let mut local_wal = false;
     #[cfg(feature = "unikernel-local-wal")]
     let mut destination = None;
+    #[cfg(feature = "unikernel-local-wal")]
+    let mut peer = None;
+    #[cfg(feature = "unikernel-local-wal")]
+    let mut socket = None;
     let mut yes = false;
     while let Some(arg) = args.next() {
         let mut value = |flag: &str| args.next().with_context(|| format!("{flag} requires a value"));
@@ -389,8 +396,26 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
             }
             #[cfg(feature = "unikernel-local-wal")]
             "--local-wal" => {
-                ensure!(matches!(sub.as_str(), "create" | "move"), "--local-wal requires create or move");
+                ensure!(
+                    matches!(sub.as_str(), "create" | "move" | "gateway"),
+                    "--local-wal requires create, move or gateway"
+                );
                 local_wal = true;
+            }
+            #[cfg(feature = "unikernel-local-wal")]
+            "--to-peer" => {
+                ensure!(sub == "move", "--to-peer requires move");
+                let id = value(&arg)?;
+                ensure!(
+                    id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()),
+                    "expected a 32-digit hex bucket ID"
+                );
+                peer = Some(u128::from_str_radix(&id, 16)?);
+            }
+            #[cfg(feature = "unikernel-local-wal")]
+            "--socket" => {
+                ensure!(sub == "gateway", "--socket requires gateway");
+                socket = Some(PathBuf::from(value(&arg)?));
             }
             #[cfg(feature = "unikernel-local-wal")]
             "--to-state-dir" => {
@@ -406,11 +431,28 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         }
     }
     #[cfg(feature = "unikernel-local-wal")]
+    if sub == "gateway" {
+        ensure!(local_wal && positional.is_empty() && !json && !yes && size_mb.is_none(),
+            "usage: vm volume gateway --local-wal --state-dir DIR --socket PATH");
+        let state = state_dir.context("gateway requires --state-dir")?;
+        let socket = socket.context("gateway requires --socket")?;
+        return crate::unikernel_local_wal::run_gateway(&state, &socket);
+    }
+    #[cfg(feature = "unikernel-local-wal")]
     if sub == "move" {
         ensure!(local_wal && positional.len() == 1 && !json && !yes && size_mb.is_none(),
-            "usage: vm volume move <app> --local-wal --state-dir FROM --to-state-dir TO [--name NAME]");
+            "usage: vm volume move <app> --local-wal --state-dir FROM (--to-state-dir TO | --to-peer ID) [--name NAME]");
         let src = state_dir.context("move requires --state-dir")?;
-        let dst = destination.context("move requires --to-state-dir")?;
+        if let Some(to) = peer {
+            ensure!(destination.is_none(), "choose one of --to-peer or --to-state-dir");
+            crate::unikernel_local_wal::move_to_peer(&src, to, &positional[0], &name)?;
+            println!(
+                "moved {}/{name} to {to:032x}. Keep origin gateways accessible for cold reads.",
+                positional[0]
+            );
+            return Ok(());
+        }
+        let dst = destination.context("move requires --to-state-dir or --to-peer")?;
         let app = &positional[0];
         crate::unikernel_local_wal::move_volume(&src, &dst, app, &name)?;
         println!("moved {app}/{name} to {}. Keep {} accessible for remote reads.", dst.display(), src.display());

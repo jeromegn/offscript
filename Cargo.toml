@@ -89,6 +89,7 @@ tikv-jemalloc-sys = { version = "0.7", optional = true }
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 futures-core = { version = "0.3", optional = true }
+futures-util = { version = "0.3", default-features = false, optional = true }
 async-trait = { version = "0.1", optional = true }
 bincode = { version = "1.3", optional = true }
 crc-fast = { version = "1.9", optional = true }
@@ -109,7 +110,7 @@ wasmtime-environ = "=50.0.0"
 wasmprinter = "=0.261.0"
 
 [features]
-unikernel-local-wal = ["unikernel-vm", "http", "dep:greff-wal", "bytes/serde",
+unikernel-local-wal = ["unikernel-vm", "http", "dep:greff-wal", "bytes/serde", "tokio/fs", "dep:futures-util",
     "dep:async-trait", "dep:futures-core", "dep:bincode", "dep:crc-fast", "dep:memmap2", "dep:rustc-hash", "dep:tracing"]
 # Public JSPI uses privately compiled guest continuations on first use.
 wasm-owned-continuations = ["wasmtime/stack-switching"]

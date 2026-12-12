@@ -54,23 +54,33 @@ enum Message {
     Error(String),
     // Appended so older relays reject the whole message before fencing.
     ExportPages(Plan, Delta),
+    Identify,
+    Bucket(u128),
+    Import {
+        app: String,
+        name: String,
+    },
 }
 
 async fn send(io: &mut UnixStream, message: &Message) -> Result<()> {
     let bytes = bincode::options()
         .with_limit(FRAME as u64)
         .serialize(message)?;
+    send_bytes(io, &bytes).await
+}
+
+async fn send_bytes(io: &mut UnixStream, bytes: &[u8]) -> Result<()> {
     timeout(IDLE, async {
         io.write_u32(bytes.len() as u32).await?;
-        io.write_all(&bytes).await
+        io.write_all(bytes).await
     })
     .await
     .context("move send timeout")??;
     Ok(())
 }
 
-async fn receive(io: &mut UnixStream) -> Result<Message> {
-    let bytes = timeout(IDLE, async {
+async fn receive_bytes(io: &mut UnixStream) -> Result<Vec<u8>> {
+    timeout(IDLE, async {
         let len = io.read_u32().await? as usize;
         ensure!(len <= FRAME, "move message too large");
         let mut bytes = vec![0; len];
@@ -78,7 +88,11 @@ async fn receive(io: &mut UnixStream) -> Result<Message> {
         Ok::<_, anyhow::Error>(bytes)
     })
     .await
-    .context("move receive timeout")??;
+    .context("move receive timeout")?
+}
+
+async fn receive(io: &mut UnixStream) -> Result<Message> {
+    let bytes = receive_bytes(io).await?;
     let msg = bincode::options()
         .with_limit(FRAME as u64)
         .deserialize(&bytes)?;
@@ -94,8 +108,11 @@ fn validate(app: &str, name: &str) -> Result<()> {
 }
 
 async fn serve(cell: &Cell, io: &mut UnixStream, tenants: Option<&MoveTenants>) -> Result<()> {
-    let Message::Start { source, app, name } = receive(io).await? else {
-        anyhow::bail!("expected move request");
+    let (source, app, name, remote) = match receive(io).await? {
+        Message::Start { source, app, name } => (source, app, name, false),
+        Message::Import { app, name } => (false, app, name, true),
+        Message::Identify => return send(io, &Message::Bucket(identity(cell).await?)).await,
+        _ => anyhow::bail!("expected move request"),
     };
     validate(&app, &name)?;
     let key = Key::new(&app, &name);
@@ -109,7 +126,7 @@ async fn serve(cell: &Cell, io: &mut UnixStream, tenants: Option<&MoveTenants>) 
         )
         .await
     } else {
-        serve_destination(cell, io, lease).await
+        serve_destination(cell, io, lease, remote).await
     }
 }
 
@@ -161,12 +178,21 @@ async fn serve_source(
     send(io, &Message::Fenced(ticket)).await
 }
 
-async fn serve_destination(cell: &Cell, io: &mut UnixStream, lease: Lease) -> Result<()> {
+async fn serve_destination(
+    cell: &Cell,
+    io: &mut UnixStream,
+    lease: Lease,
+    remote: bool,
+) -> Result<()> {
     let key = lease.key;
     let Message::From(source) = receive(io).await? else {
         anyhow::bail!("expected source");
     };
-    let (destination, target) = admit(cell, key, source).await?;
+    let (mut destination, target) = admit(cell, key, source).await?;
+    if remote {
+        // A peer never gets a local path or asks its source to inspect one.
+        destination.root.clear();
+    }
     if destination.done {
         drop(lease);
         return send(io, &Message::To(destination)).await;
@@ -178,7 +204,7 @@ async fn serve_destination(cell: &Cell, io: &mut UnixStream, lease: Lease) -> Re
         Message::ExportPages(plan, delta) => (plan, Some(delta)),
         _ => anyhow::bail!("expected export"),
     };
-    let ticket = prepare(cell, key, target, source, plan, delta).await?;
+    let ticket = prepare(cell, key, target, source, plan, delta, remote).await?;
     send(io, &Message::Prepared(ticket)).await?;
     ensure!(
         matches!(receive(io).await?, Message::Fenced(t) if t == ticket),
@@ -313,9 +339,20 @@ pub(super) enum Stop {
     Fenced,
 }
 
-async fn relay(a: &mut UnixStream, b: &mut UnixStream, _pause: Stop) -> Result<()> {
+async fn relay(
+    a: &mut UnixStream,
+    b: &mut UnixStream,
+    _pause: Stop,
+    expected: Option<u128>,
+) -> Result<()> {
     send(b, &receive(a).await?).await?;
     let dest = receive(b).await?;
+    if let Some(id) = expected {
+        ensure!(
+            matches!(&dest, Message::To(d) if d.to == id && d.root.as_os_str().is_empty()),
+            "wrong destination bucket"
+        );
+    }
     let done = matches!(dest, Message::To(Destination { done: true, .. }));
     send(a, &dest).await?;
     if done {
@@ -325,7 +362,8 @@ async fn relay(a: &mut UnixStream, b: &mut UnixStream, _pause: Stop) -> Result<(
         );
         return Ok(());
     }
-    send(b, &receive(a).await?).await?;
+    // Only the destination interprets the potentially large export.
+    send_bytes(b, &receive_bytes(a).await?).await?;
     let prepared = receive(b).await?;
     #[cfg(test)]
     if _pause == Stop::Prepared {
@@ -357,7 +395,91 @@ async fn coordinate(a: &mut UnixStream, b: &mut UnixStream, app: &str, name: &st
         )
         .await?;
     }
-    relay(a, b, Stop::Never).await
+    relay(a, b, Stop::Never, None).await
+}
+
+pub(in crate::unikernel_local_wal) async fn store_id(state: &Path) -> Result<u128> {
+    let mut p = Peer::open(state, true).await?;
+    let result = async {
+        send(&mut p.stream, &Message::Identify).await?;
+        let Message::Bucket(id) = receive(&mut p.stream).await? else {
+            anyhow::bail!("expected bucket ID");
+        };
+        Ok(id)
+    }
+    .await;
+    p.close().await?;
+    result
+}
+
+// Only destination sessions are forwarded. An idle cell uses the same
+// locked writer as a local move. Finish closing it even after disconnect.
+pub(in crate::unikernel_local_wal) async fn forward(
+    state: &Path,
+    mut io: UnixStream,
+) -> Result<()> {
+    let start = receive(&mut io).await?;
+    ensure!(
+        matches!(start, Message::Import { .. }),
+        "expected remote import"
+    );
+    let mut p = Peer::open(state, false).await?;
+    let result = async {
+        send(&mut p.stream, &start).await?;
+        send(&mut p.stream, &receive(&mut io).await?).await?;
+        let to = receive(&mut p.stream).await?;
+        if matches!(to, Message::To(Destination { done: true, .. })) {
+            return Ok(to);
+        }
+        send(&mut io, &to).await?;
+        send_bytes(&mut p.stream, &receive_bytes(&mut io).await?).await?;
+        send(&mut io, &receive(&mut p.stream).await?).await?;
+        send(&mut p.stream, &receive(&mut io).await?).await?;
+        receive(&mut p.stream).await
+    }
+    .await;
+    // Wait for any temporary writer (including its final flush and
+    // exclusive lock release) before reporting success to the caller.
+    let closed = p.close().await;
+    match result.and_then(|msg| closed.map(|()| msg)) {
+        Ok(msg) => send(&mut io, &msg).await,
+        Err(e) => send(&mut io, &Message::Error(format!("{e:#}"))).await,
+    }
+}
+
+pub(crate) fn move_to_peer(state: &Path, to: u128, app: &str, name: &str) -> Result<()> {
+    validate(app, name)?;
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let mut dest = gateway::destination(state, to).await?;
+            let mut src = Peer::open(state, false).await?;
+            let result = async {
+                send(
+                    &mut src.stream,
+                    &Message::Start {
+                        source: true,
+                        app: app.into(),
+                        name: name.into(),
+                    },
+                )
+                .await?;
+                send(
+                    &mut dest,
+                    &Message::Import {
+                        app: app.into(),
+                        name: name.into(),
+                    },
+                )
+                .await?;
+                relay(&mut src.stream, &mut dest, Stop::Never, Some(to)).await
+            }
+            .await;
+            drop(dest);
+            result.and(src.close().await)
+        })
 }
 
 pub(crate) fn move_volume(source: &Path, destination: &Path, app: &str, name: &str) -> Result<()> {
@@ -394,11 +516,11 @@ pub(super) async fn transfer(a: &Cell, b: &Cell, key: Key, stop: Stop) -> Result
             }
         },
         async move {
-            if let Err(e) = serve_destination(b, &mut right, dst).await {
+            if let Err(e) = serve_destination(b, &mut right, dst, false).await {
                 let _ = send(&mut right, &Message::Error(format!("{e:#}"))).await;
             }
         },
-        async move { relay(&mut x, &mut y, stop).await }
+        async move { relay(&mut x, &mut y, stop, None).await }
     );
     result
 }

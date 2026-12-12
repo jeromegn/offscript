@@ -36,7 +36,8 @@ provisioning, list, destroy, resizing or rewind to older durable tokens.
 The existing file commands use a separate namespace.
 
 To move one volume while other tenants keep running, see
-[per-volume handoff and SST replicas](unikernel-local-wal-move.md).
+[per-volume handoff and SST replicas](unikernel-local-wal-move.md) or
+[private gateways for separate hosts](unikernel-wal-peers.md).
 The destination can continue to depend on the source object directory.
 
 The durable state lives in `.local-wal/peer` and `.local-wal/objects`.

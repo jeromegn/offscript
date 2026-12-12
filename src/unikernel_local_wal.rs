@@ -34,14 +34,17 @@ use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 
 #[cfg(test)]
 mod fork_probe;
+mod gateway;
 mod migration;
 mod mmap_block_cache;
 mod replica;
+mod replica_window;
 use greff_wal::slatedb::db_cache::{
     SplitCache,
     foyer::{FoyerCache, FoyerCacheOptions},
 };
-pub(crate) use migration::{Unavailable, move_volume};
+pub(crate) use gateway::run as run_gateway;
+pub(crate) use migration::{Unavailable, move_volume, move_to_peer};
 use mmap_block_cache::MmapBlockCache;
 
 use crate::unikernel_package::deploy::{NvmeDiskRequest, ProvidedDisk};

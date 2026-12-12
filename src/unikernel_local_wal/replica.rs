@@ -24,6 +24,8 @@ const WINDOW: Duration = Duration::from_secs(300);
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Grant {
     pub name: String,
+    // An empty path means resolve by physical origin over the private
+    // gateway. The slot and manifest contain no sender-local path.
     pub source: PathBuf,
     pub size: u64,
 }
@@ -32,6 +34,8 @@ pub(super) struct Grant {
 pub(super) struct Region {
     pub root: PathBuf,
     streams: Arc<Semaphore>,
+    reads: Arc<Semaphore>,
+    windows: replica_window::Windows,
     placements: Mutex<HashMap<PathBuf, Weak<Placement>>>,
     #[cfg(test)]
     pub requests: AtomicU64,
@@ -48,6 +52,8 @@ impl Region {
         Self {
             root,
             streams: Arc::new(Semaphore::new(STREAMS as usize)),
+            reads: Arc::new(Semaphore::new(16)),
+            windows: Default::default(),
             placements: Mutex::default(),
             #[cfg(test)]
             requests: AtomicU64::default(),
@@ -126,10 +132,15 @@ impl Heat {
 }
 
 #[derive(Debug)]
+enum Source {
+    File(PathBuf, ObjectPath),
+    Peer(gateway::Object),
+}
+
+#[derive(Debug)]
 struct FileRoute {
     size: u64,
-    source: ObjectPath,
-    source_file: PathBuf,
+    source: Source,
     local: PathBuf,
     local_object: ObjectPath,
     placement: Arc<Placement>,
@@ -158,7 +169,7 @@ impl Drop for Placement {
     }
 }
 
-fn digest(mut file: File, out: &mut impl Write) -> io::Result<[u8; 32]> {
+fn digest(mut file: impl Read, out: &mut impl Write) -> io::Result<[u8; 32]> {
     let mut buf = vec![0u8; 256 << 10];
     let mut hash = Sha256::new();
     loop {
@@ -199,7 +210,10 @@ fn make_copy(route: &FileRoute) -> io::Result<bool> {
     let partial = route.local.with_extension("partial");
     fs::create_dir_all(&partial)?;
     let mut out = File::create(partial.join("data"))?;
-    let hash = digest(File::open(&route.source_file)?, &mut out)?;
+    let hash = match &route.source {
+        Source::File(path, _) => digest(File::open(path)?, &mut out)?,
+        Source::Peer(object) => digest(object.reader()?.take(route.size), &mut out)?,
+    };
     out.sync_all()?;
     let mut receipt = File::create(partial.join("sha256"))?;
     receipt.write_all(&hash)?;
@@ -266,6 +280,75 @@ pub(super) struct ImportStore {
 }
 
 impl ImportStore {
+    async fn fetch(
+        &self,
+        file: &gateway::Object,
+        path: &ObjectPath,
+        options: os::GetOptions,
+    ) -> os::Result<os::GetResult> {
+        use tokio::{io::AsyncReadExt, time::timeout};
+        let meta = os::ObjectMeta {
+            location: path.clone(),
+            size: file.size,
+            last_modified: std::time::UNIX_EPOCH.into(),
+            e_tag: None,
+            version: None,
+        };
+        options.check_preconditions(&meta)?;
+        let range = match options.range {
+            Some(r) => r
+                .as_range(file.size)
+                .map_err(|e| failure(io::Error::other(e)))?,
+            None => 0..file.size,
+        };
+        let remaining = if options.head {
+            0
+        } else {
+            range.end - range.start
+        };
+        // Hold the cell-wide permit through the last byte, including
+        // cancellation. Allocate at most one chunk per stream poll.
+        let permit = self.region.reads.clone().acquire_owned().await.unwrap();
+        let chunks: BoxStream<'static, os::Result<Bytes>> =
+            if (1..=replica_window::SMALL).contains(&remaining) {
+                let block = self
+                    .region
+                    .windows
+                    .read(&self.region.root, file, range.start, remaining as usize)
+                    .await
+                    .map_err(failure)?;
+                Box::pin(futures_util::stream::once(async move { Ok(block) }))
+            } else {
+                let io = file
+                    .open(range.start, range.start + remaining)
+                    .await
+                    .map_err(failure)?;
+                let chunks = futures_util::stream::try_unfold(
+                    (io, remaining, permit),
+                    |(mut io, left, permit)| async move {
+                        if left == 0 {
+                            return Ok(None);
+                        }
+                        let n = left.min(256 << 10) as usize;
+                        let mut data = vec![0; n];
+                        timeout(Duration::from_secs(10), io.read_exact(&mut data))
+                            .await
+                            .map_err(|e| failure(e.into()))?
+                            .map_err(failure)?;
+                        Ok(Some((Bytes::from(data), (io, left - n as u64, permit))))
+                    },
+                );
+                Box::pin(chunks)
+            };
+        Ok(os::GetResult {
+            payload: os::GetResultPayload::Stream(chunks),
+            meta,
+            range,
+            attributes: Default::default(),
+            extensions: Default::default(),
+        })
+    }
+
     pub async fn open(
         region: Arc<Region>,
         origin: u128,
@@ -279,17 +362,28 @@ impl ImportStore {
         for grant in grants {
             let name = &grant.name;
             ensure!(
-                name.len() == 30
-                    && name.ends_with(".sst")
-                    && name.as_bytes()[..26].iter().all(u8::is_ascii_alphanumeric)
-                    && grant.size > 0,
+                gateway::valid_name(name) && grant.size > 0,
                 "invalid SST grant"
             );
             let local = region.replica(origin, name);
             let route = Arc::new(FileRoute {
                 size: grant.size,
-                source: ObjectPath::from_absolute_path(&grant.source)?,
-                source_file: grant.source.clone(),
+                source: if grant.source.as_os_str().is_empty() {
+                    Source::Peer(gateway::Object {
+                        socket: gateway::socket(
+                            region.root.parent().unwrap().parent().unwrap(),
+                            origin,
+                        ),
+                        id: origin,
+                        name: name.clone(),
+                        size: grant.size,
+                    })
+                } else {
+                    Source::File(
+                        grant.source.clone(),
+                        ObjectPath::from_absolute_path(&grant.source)?,
+                    )
+                },
                 local_object: ObjectPath::from_absolute_path(local.join("data"))?,
                 placement: region.placement(&local),
                 local,
@@ -339,12 +433,11 @@ impl ObjectStore for ImportStore {
             .await
             .map_err(failure)?
             .load(Ordering::Acquire);
-        let remote = !ready && !file.source_file.starts_with(&self.region.root);
-        let location = if ready {
-            &file.local_object
-        } else {
-            &file.source
-        };
+        let remote = !ready
+            && match &file.source {
+                Source::File(path, _) => !path.starts_with(&self.region.root),
+                Source::Peer(_) => true,
+            };
         let count = remote && !options.head && options.range.is_some();
         #[cfg(test)]
         if remote {
@@ -353,7 +446,14 @@ impl ObjectStore for ImportStore {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
             }
         }
-        let mut result = self.fs.get_opts(location, options).await?;
+        let mut result = if ready {
+            self.fs.get_opts(&file.local_object, options).await?
+        } else {
+            match &file.source {
+                Source::File(_, location) => self.fs.get_opts(location, options).await?,
+                Source::Peer(object) => self.fetch(object, path, options).await?,
+            }
+        };
         result.meta.location = path.clone();
         if result.meta.size != file.size {
             return Err(failure(io::Error::other("SST length changed")));

@@ -5,9 +5,10 @@ mod control;
 use super::replica::{Grant, ImportStore};
 use super::*;
 use crate::unikernel_package::deploy::MoveTenants;
-pub(crate) use control::move_volume;
 #[cfg(test)]
 use control::transfer;
+pub(super) use control::{forward, store_id};
+pub(crate) use control::{move_to_peer, move_volume};
 use greff_wal::slatedb::{
     CloneSourceSpec, DbReader, DbReaderMode, VersionedManifest,
     admin::AdminBuilder,
@@ -699,42 +700,58 @@ async fn plan(
         // are no intervening writes (including with an older reader).
         token: if delta.is_some() { base_token } else { token },
     };
-    let region = a.region.clone();
-    let destination = replica::Region::new(destination.root);
-    // Flatten origins. Never route reads through another VM or its database.
-    older = tokio::task::spawn_blocking(move || -> Result<_> {
-        for view in &mut older {
-            for grant in &mut view.grants {
-                // On the way home prefer an existing owner-local hold. A hot
-                // replica at the intermediate stop need not become a dependency.
-                let home = destination.root.join("held").join(&grant.name);
-                if view.origin == to && home.try_exists()? {
-                    grant.source = home;
-                } else if replica::verified(
-                    &destination.replica(view.origin, &grant.name),
-                    grant.size,
-                )? {
-                    continue;
-                } else {
-                    let local = region.replica(view.origin, &grant.name);
-                    if replica::verified(&local, grant.size)? {
-                        grant.source = local.join("data");
+    let remote = destination.root.as_os_str().is_empty();
+    if !remote {
+        let region = a.region.clone();
+        let destination = replica::Region::new(destination.root);
+        // Flatten origins. Never route reads through another VM or its database.
+        older = tokio::task::spawn_blocking(move || -> Result<_> {
+            for view in &mut older {
+                for grant in &mut view.grants {
+                    ensure!(
+                        !grant.source.as_os_str().is_empty(),
+                        "use --to-peer for volumes with remote holds"
+                    );
+                    // On the way home prefer an existing owner-local hold. A hot
+                    // replica at the intermediate stop need not become a dependency.
+                    let home = destination.root.join("held").join(&grant.name);
+                    if view.origin == to && home.try_exists()? {
+                        grant.source = home;
+                    } else if replica::verified(
+                        &destination.replica(view.origin, &grant.name),
+                        grant.size,
+                    )? {
+                        continue;
+                    } else {
+                        let local = region.replica(view.origin, &grant.name);
+                        if replica::verified(&local, grant.size)? {
+                            grant.source = local.join("data");
+                        }
                     }
+                    let held = File::open(&grant.source)
+                        .context("missing inherited source file")?
+                        .metadata()?;
+                    ensure!(
+                        held.is_file() && held.len() == grant.size,
+                        "invalid inherited file"
+                    );
                 }
-                let held = File::open(&grant.source)
-                    .context("missing inherited source file")?
-                    .metadata()?;
-                ensure!(
-                    held.is_file() && held.len() == grant.size,
-                    "invalid inherited file"
-                );
             }
-        }
-        Ok(older)
-    })
-    .await??;
+            Ok(older)
+        })
+        .await??;
+    }
     if let Some(view) = first {
         older.insert(0, view);
+    }
+    if remote {
+        for view in &mut older {
+            for grant in &mut view.grants {
+                // Re-resolve at the destination by physical owner. Never
+                // inherit paths, tunnel addresses or intermediate hops.
+                grant.source = PathBuf::new();
+            }
+        }
     }
     ensure!(older.len() <= RUNS, "import run limit reached");
     let encoded = bincode::serialize(&older)?;
@@ -751,6 +768,59 @@ async fn plan(
     ))
 }
 
+// Check each origin once in parallel, before preparing or fencing.
+// Resolve home files and verified replicas locally, including a return
+// when the old owner has gone offline.
+async fn receive_grants(cell: &Cell, to: u128, encoded: Vec<u8>) -> Result<Vec<u8>> {
+    use std::collections::HashMap;
+    let region = cell.region.clone();
+    let (encoded, checks) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let mut views: Vec<View> = bincode::deserialize(&encoded)?;
+        ensure!(views.len() <= RUNS, "too many imported runs");
+        let mut checks = HashMap::<u128, Vec<(String, u64)>>::new();
+        let mut home = false;
+        for view in &mut views {
+            for g in &mut view.grants {
+                ensure!(
+                    g.source.as_os_str().is_empty() && gateway::valid_name(&g.name) && g.size > 0,
+                    "invalid remote hold"
+                );
+                if view.origin == to {
+                    let path = region.root.join("held").join(&g.name);
+                    let meta = path.symlink_metadata()?;
+                    ensure!(meta.is_file() && meta.len() == g.size, "missing home SST");
+                    g.source = path;
+                    home = true;
+                } else if !replica::verified(&region.replica(view.origin, &g.name), g.size)? {
+                    checks
+                        .entry(view.origin)
+                        .or_default()
+                        .push((g.name.clone(), g.size));
+                }
+            }
+        }
+        let encoded = if home {
+            bincode::serialize(&views)?
+        } else {
+            encoded
+        };
+        ensure!(
+            encoded.len() <= MAX_DESCRIPTOR,
+            "import descriptor too large"
+        );
+        Ok((encoded, checks))
+    })
+    .await??;
+    let state = cell.region.root.parent().unwrap().parent().unwrap();
+    futures_util::future::try_join_all(
+        checks
+            .into_iter()
+            .map(|(id, files)| gateway::check(state, id, files)),
+    )
+    .await?;
+    Ok(encoded)
+}
+
 async fn prepare(
     b: &Cell,
     logical: Key,
@@ -758,6 +828,7 @@ async fn prepare(
     source: Source,
     plan: Plan,
     delta: Option<Delta>,
+    remote: bool,
 ) -> Result<Ticket> {
     let ticket = plan.ticket;
     ensure!(
@@ -780,6 +851,11 @@ async fn prepare(
         source.fenced.is_none() && encoded.len() <= MAX_DESCRIPTOR,
         "invalid move plan"
     );
+    let encoded = if remote {
+        receive_grants(b, ticket.to, encoded).await?
+    } else {
+        encoded
+    };
     let slot = Key(ticket.slot);
     ensure!(b.db.get(slot.at(META)).await?.is_none(), "slot collision");
     let mut batch = WriteBatch::new();

@@ -12,6 +12,10 @@ policy. Physical SSTs can contain data from several tenants. The adapter
 limits the volume's reads to its projected key range, but a replica contains
 the whole file. Do not give tenants filesystem access to these directories.
 
+When the hosts have separate filesystems, use the [private gateway
+variant](unikernel-wal-peers.md). It also supports a local link with
+simulated network latency.
+
 ## Try it
 
 Build the [local WAL backend](unikernel-local-wal.md). Either or both
