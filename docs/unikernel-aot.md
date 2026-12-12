@@ -141,7 +141,7 @@ Instead of simulating 16-bit real mode or 32-bit PVH bootloaders:
   2. Capture vCPU state (`KVM_GET_REGS`, `SREGS`, `XSAVE`, `MSRS` — ~8 KiB) +
      compact dirty Slot 3 frames into an immutable template `memfd`/file.
   3. Every new instance or horizontal scale-out clone maps Slot 3 `MAP_PRIVATE`
-     (Copy-on-Write) over that template, writes a fresh 256-bit `RDRAND`/OS-RNG
+     (Copy-on-Write) over that template, writes a fresh 256-bit OS-RNG (`getrandom`)
      seed + request payload into Slot 2, loads vCPU state, and enters `KVM_RUN`
      **directly inside `fetch(req)` in ~50–150 µs**.
   4. Stateless/ephemeral mode can reset a dirty VM back to its clean template by
@@ -183,8 +183,9 @@ Instead of simulating 16-bit real mode or 32-bit PVH bootloaders:
   - **Clock (`Date.now()`, `performance.now()`):** Map Slot 2 Page 0 into a tiny
     read-only Wasm memory (or Cranelift intrinsic) reading `RDTSC` scaled by the
     host's `pvclock` multiplier/offset — **0 `VMEXIT`s and 0 Wasm→host calls**.
-  - **PRNG (`Math.random()`):** Step an in-guest `xoshiro256**` seeded from Slot
-    2's per-clone 256-bit seed (refreshed automatically on snapshot resume) —
+  - **PRNG (`Math.random()`):** Step an in-guest `xoshiro256**` seeded from the
+    guest CSPRNG, itself reseeded from Slot 2's per-clone 256-bit seed on
+    every snapshot resume ([unikernel-guest-csprng.md](unikernel-guest-csprng.md)) —
     **0 `VMEXIT`s and 0 Wasm→host calls**.
   - **Preemption / Timeouts:** A host timer writes an epoch bump (or sets
     `kvm_run.immediate_exit = 1` + signal kick as hard backstop) so runaway
@@ -347,7 +348,7 @@ flowchart LR
   snapshot restore or fork, the host writes fresh `rng_seed` + `wall_clock_ns`
   and bumps `resume_generation` in Slot 2; `UnikernelHostState::next_random_f64`
   and `now_ms`/`now_ns` lazily detect the generation change via 1 volatile read
-  and mix fresh entropy into `xoshiro256**`.
+  and reseed the guest CSPRNG (and `Math.random`'s `xoshiro256**` from it).
 - **1-`VMEXIT` Multi-Turn Request Loop (`FLAG_REQUEST_LOOP`):** After `L1`
   checkpoint (`HC_READY_FOR_REQUEST`), each request reads zero-copy ingress
   bytes from `SLOT2_INGRESS_GPA`, invokes `offscript.http.dispatch` or

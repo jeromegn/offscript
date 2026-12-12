@@ -5,7 +5,7 @@
 //!   AES-GCM suites run AES-NI + `PCLMULQDQ` GHASH ([`hw::aes_gcm`]).
 //! - Hash / HMAC / HKDF / TLS 1.2 PRF: SHA-NI SHA-256 and AVX2/BMI2 SHA-384
 //!   ([`hw::Hasher`], [`hw::Hmac`]).
-//! - `SecureRandom`: `RDRAND` (AES-CTR expanded for large requests).
+//! - `SecureRandom`: the guest CSPRNG (`offscript_unikernel_crypto::csprng`).
 //! - Key exchange: `X25519` (preferred; [`crate::x25519`], pure 51-bit-limb
 //!   integer arithmetic since the soft-float guest cannot use SIMD backends)
 //!   and `secp256r1` (`p256`).
@@ -24,6 +24,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
 
+use offscript_unikernel_crypto::csprng;
 use offscript_unikernel_crypto::hw_crypto as hw;
 use rustls::crypto::cipher::{
     AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, KeyBlockShape, MessageDecrypter,
@@ -70,17 +71,16 @@ pub fn provider() -> CryptoProvider {
         ],
         kx_groups: alloc::vec![&X25519 as &dyn SupportedKxGroup, &SECP256R1],
         signature_verification_algorithms: SUPPORTED_SIG_ALGS,
-        secure_random: &HwRandom,
+        secure_random: &GuestRandom,
         key_provider: &NoKeys,
     }
 }
 
-/// `true` when the CPU exposes the AES-NI/PCLMULQDQ and `RDRAND` kernels the
-/// provider depends on (always true on the Haswell/Zen+ hosts the guest
-/// requires; checked so a missing feature fails the handshake cleanly).
+/// `true` when the CPU exposes the AES-NI/PCLMULQDQ kernels the provider
+/// depends on (always true on the Haswell/Zen+ hosts the guest requires;
+/// checked so a missing feature fails the handshake cleanly).
 pub fn hardware_supported() -> bool {
-    let f = hw::features();
-    f & hw::F_AES != 0 && f & hw::F_RDRAND != 0
+    hw::features() & hw::F_AES != 0
 }
 
 // ---------------------------------------------------------------------------
@@ -570,21 +570,13 @@ fn grow_zeroed(payload: &mut PrefixedPayload, len: usize) {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug)]
-struct HwRandom;
+struct GuestRandom;
 
-impl SecureRandom for HwRandom {
+impl SecureRandom for GuestRandom {
     fn fill(&self, buf: &mut [u8]) -> Result<(), GetRandomFailed> {
-        if hw::random_fill(buf) {
-            Ok(())
-        } else {
-            Err(GetRandomFailed)
-        }
+        csprng::fill(buf);
+        Ok(())
     }
-}
-
-/// Fill `buf` from the hardware DRBG (`RDRAND`).
-pub fn fill_random(buf: &mut [u8]) -> bool {
-    hw::random_fill(buf)
 }
 
 /// The client never loads private keys (no client certificates).
@@ -625,9 +617,7 @@ impl Drop for X25519Exchange {
 impl SupportedKxGroup for X25519Group {
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
         let mut secret = [0u8; 32];
-        if !hw::random_fill(&mut secret) {
-            return Err(Error::FailedToGetRandomBytes);
-        }
+        csprng::fill(&mut secret);
         crate::x25519::clamp(&mut secret);
         let public = crate::x25519::public_key(&secret);
         Ok(Box::new(X25519Exchange { secret, public }))
@@ -827,9 +817,7 @@ impl SupportedKxGroup for Secp256r1 {
         // Rejection-sample a scalar in [1, n).
         for _ in 0..8 {
             let mut bytes = [0u8; 32];
-            if !hw::random_fill(&mut bytes) {
-                return Err(Error::FailedToGetRandomBytes);
-            }
+            csprng::fill(&mut bytes);
             let candidate = p256::SecretKey::from_slice(&bytes);
             hw::zeroize(&mut bytes);
             if let Ok(sk) = candidate {

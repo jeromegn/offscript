@@ -3,7 +3,8 @@
 //! Links Offscript's full Ring-0 host capabilities without `std`:
 //! - `wasi_snapshot_preview1` (`fd_write`, `proc_exit`)
 //! - `wasi:io/poll@0.2.1` (`poll`) and `wasi:clocks/monotonic-clock@0.2.1` (`subscribe-duration`)
-//! - `offscript:js` (zero-`VMEXIT` `RDTSC` clock, `xoshiro256**` PRNG, bit-exact musl 1.2.3
+//! - `offscript:js` (zero-`VMEXIT` `RDTSC` clock, `xoshiro256**` `Math.random` seeded from
+//!   the guest CSPRNG ([`csprng`]), bit-exact musl 1.2.3
 //!   `Math.*`, Slot 0 IANA `TZif` local-time queries, `script_source`, `stack_capture`/`stack_format`)
 //! - `offscript:weak` (`ref`, `sentinel`, `publish` via `wasmtime::offscript`, `pop_slot`,
 //!   `pop_cell`, `collect`)
@@ -26,7 +27,7 @@ pub mod dynamic;
 pub mod fetch;
 pub mod http_bridge;
 pub use http_bridge::JsRequestBridge;
-pub use offscript_unikernel_crypto::{deflate, hw_crypto};
+pub use offscript_unikernel_crypto::{csprng, deflate, hw_crypto};
 pub use offscript_unikernel_nvme as nvme;
 pub mod intl;
 pub mod math;
@@ -80,7 +81,15 @@ pub struct UnikernelHostState {
     boot_tsc: u64,
     tsc_khz: u64,
     wall_clock_ns: u64,
-    rng: [u64; 4],
+    /// `Math.random` only: `xoshiro256**`, seeded from [`csprng`] at boot and
+    /// whenever the host changes `resume_generation` or `rng_seed`, sharing no
+    /// state with it.
+    math_rng: [u64; 4],
+    /// The `ControlPage::rng_seed` `math_rng` was last seeded under.
+    math_seen_seed: [u64; 4],
+    /// `resume_generation` changed: reseed `math_rng` at its next use (not
+    /// eagerly, so the guest CSPRNG's stream depends only on what draws it).
+    math_reseed_pending: bool,
     seen_resume_gen: u64,
     pub host_cap_flags: u32,
     crypto_store_token: u64,
@@ -107,15 +116,7 @@ pub struct UnikernelHostState {
 
 impl UnikernelHostState {
     pub fn from_control(ctrl: &ControlPage, callbacks: PlatformCallbacks) -> Self {
-        let mut rng = unsafe { read_volatile(&raw const ctrl.rng_seed) };
-        if rng == [0; 4] {
-            rng = [
-                0x9e37_79b9_7f4a_7c15,
-                0xd1b5_4a32_d192_ed03,
-                0x94d0_49bb_1331_11eb,
-                0xbf58_476d_1ce4_e5b9,
-            ];
-        }
+        let math_rng = math_random_seed();
         let boot_tsc = (callbacks.read_tsc)();
         let host_cap_flags = unsafe { read_volatile(&raw const ctrl.host_cap_flags) };
         let intl_data_gpa = unsafe { read_volatile(&raw const ctrl.intl_data_gpa) };
@@ -152,10 +153,12 @@ impl UnikernelHostState {
             boot_tsc,
             tsc_khz: unsafe { read_volatile(&raw const ctrl.tsc_khz) }.max(1_000_000),
             wall_clock_ns: unsafe { read_volatile(&raw const ctrl.wall_clock_ns) },
-            rng,
+            math_rng,
+            math_seen_seed: unsafe { read_volatile(&raw const ctrl.rng_seed) },
+            math_reseed_pending: false,
             seen_resume_gen: unsafe { read_volatile(&raw const ctrl.resume_generation) },
             host_cap_flags,
-            crypto_store_token: (rng[0] ^ boot_tsc) | 1,
+            crypto_store_token: csprng::next_u64() | 1,
             callbacks,
             weak: Arc::new(WeakDeaths::default()),
             weak_limit: DEFAULT_WEAK_LIMIT,
@@ -202,19 +205,12 @@ impl UnikernelHostState {
 
     #[cold]
     fn refresh_from_control(&mut self, ctrl: *const ControlPage, generation: u64) {
-        let seed = unsafe { read_volatile(&raw const (*ctrl).rng_seed) };
         let wall = unsafe { read_volatile(&raw const (*ctrl).wall_clock_ns) };
         let khz = unsafe { read_volatile(&raw const (*ctrl).tsc_khz) };
         let caps = unsafe { read_volatile(&raw const (*ctrl).host_cap_flags) };
-        if seed != [0; 4] {
-            let mix = generation.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            for i in 0..4 {
-                self.rng[i] = seed[i] ^ self.rng[i].rotate_left((i as u32) * 13 + 7) ^ mix;
-            }
-            if self.rng == [0; 4] {
-                self.rng = seed;
-            }
-        }
+        // `csprng` reseeds itself from `ControlPage::rng_seed` on this same
+        // generation change; `Math.random` restarts from its output.
+        self.math_reseed_pending = true;
         let elapsed_wall_ns = if wall != 0 {
             let prev = self.wall_clock_ns;
             self.wall_clock_ns = wall;
@@ -262,10 +258,26 @@ impl UnikernelHostState {
         (self.now_ns() / 1_000_000) as f64
     }
 
+    /// Restart `Math.random` from [`csprng`] under the host's current seed.
+    #[cold]
+    fn reseed_math_random(&mut self, seed: [u64; 4]) {
+        self.math_seen_seed = seed;
+        self.math_reseed_pending = false;
+        self.math_rng = math_random_seed();
+    }
+
+    /// One `Math.random` step (`xoshiro256**`; never for anything security-relevant).
     #[inline(always)]
-    pub fn next_random_u64(&mut self) -> u64 {
+    fn math_random_u64(&mut self) -> u64 {
         self.sync_resume_generation();
-        let s = &mut self.rng;
+        // A restore can keep its generation (a hibernated `L2` resuming on
+        // its own queues) and still bring a new seed.
+        let ctrl = SLOT2_GPA as *const ControlPage;
+        let seed = unsafe { read_volatile(&raw const (*ctrl).rng_seed) };
+        if self.math_reseed_pending || csprng::seed_differs(&seed, &self.math_seen_seed) {
+            self.reseed_math_random(seed);
+        }
+        let s = &mut self.math_rng;
         let result = (s[1].wrapping_mul(5)).rotate_left(7).wrapping_mul(9);
         let t = s[1] << 17;
         s[2] ^= s[0];
@@ -277,19 +289,9 @@ impl UnikernelHostState {
         result
     }
 
-    pub fn fill_random_bytes(&mut self, out: &mut [u8]) {
-        let mut i = 0usize;
-        while i < out.len() {
-            let word = self.next_random_u64().to_le_bytes();
-            let take = (out.len() - i).min(8);
-            out[i..i + take].copy_from_slice(&word[..take]);
-            i += take;
-        }
-    }
-
     #[inline(always)]
     pub fn next_random_f64(&mut self) -> f64 {
-        let result = self.next_random_u64();
+        let result = self.math_random_u64();
         ((result >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
     }
 
@@ -302,6 +304,20 @@ impl UnikernelHostState {
     pub fn weak(&self) -> &Arc<WeakDeaths> {
         &self.weak
     }
+}
+
+/// 256 bits from [`csprng`] for `Math.random`'s `xoshiro256**` (never all zero).
+fn math_random_seed() -> [u64; 4] {
+    let mut bytes = [0u8; 32];
+    csprng::fill(&mut bytes);
+    let mut s = [0u64; 4];
+    for (w, b) in s.iter_mut().zip(bytes.chunks_exact(8)) {
+        *w = u64::from_le_bytes(b.try_into().unwrap());
+    }
+    if s == [0; 4] {
+        s[0] = 1;
+    }
+    s
 }
 
 struct CallbackWriter(fn(&[u8]));

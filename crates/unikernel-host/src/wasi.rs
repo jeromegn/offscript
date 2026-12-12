@@ -2,7 +2,7 @@
 //! for Ring-0 Wasmtime AoT unikernels.
 //!
 //! - **Zero-`VMEXIT` fast paths:** `clock_res_get`, `clock_time_get` (RDTSC),
-//!   `random_get` (`xoshiro256**`), `sched_yield`, `args_*`/`environ_*` (cached
+//!   `random_get` (the guest CSPRNG, [`csprng`]), `sched_yield`, `args_*`/`environ_*` (cached
 //!   per `resume_generation`), stdio (`0`/`1`/`2`), and bounded in-guest `/tmp`
 //!   tmpfs (`MAX_TMPFS_BYTES = 4 MiB`, `MAX_OPEN_FDS = 128`).
 //! - **Sandboxed host `--dir` preopens:** Forwarded over `HC_HOST_CALL`
@@ -20,7 +20,7 @@ use offscript_unikernel_abi::*;
 use offscript_unikernel_nvme::{Fat32, FsError, NvmeSystem, Opened, Ring0Controller};
 use wasmtime::{Caller, Extern, Linker, Memory, Result};
 
-use crate::UnikernelHostState;
+use crate::{UnikernelHostState, csprng};
 
 // WASI Preview 1 errno values.
 pub const ESUCCESS: i32 = 0;
@@ -1909,7 +1909,7 @@ pub fn link_wasi(
         )?;
     }
 
-    // --- Random (0 VMEXITs! xoshiro256** seeded per clone/fork) ---
+    // --- Random (0 VMEXITs: the guest CSPRNG, reseeded per restore / reset) ---
     if wanted(W, "random_get") {
         wrap_2_res_i32(linker, W, "random_get", |mut caller, buf_ptr, buf_len| {
             let Some(mem) = get_memory(&mut caller) else {
@@ -1924,12 +1924,10 @@ pub fn link_wasi(
             let Some(end) = start.checked_add(len) else {
                 return Ok(EFAULT);
             };
-            if end > mem.data_size(&caller) {
+            let Some(dst) = mem.data_mut(&mut caller).get_mut(start..end) else {
                 return Ok(EFAULT);
-            }
-            let mut tmp = vec![0u8; len];
-            caller.data_mut().fill_random_bytes(&mut tmp);
-            let _ = mem.write(&mut caller, start, &tmp);
+            };
+            csprng::fill(dst);
             Ok(ESUCCESS)
         })?;
     }
@@ -3581,8 +3579,8 @@ pub fn link_wasi(
         )?;
     }
     if wanted("wasi:random/random@0.2.1", "get-random-u64") {
-        wrap_0_i64(linker, "wasi:random/random@0.2.1", "get-random-u64", |mut c| {
-            c.data_mut().next_random_u64() as i64
+        wrap_0_i64(linker, "wasi:random/random@0.2.1", "get-random-u64", |_caller| {
+            csprng::next_u64() as i64
         })?;
     }
     if wanted("wasi:random/random@0.2.1", "get-random-bytes") {
@@ -3593,7 +3591,7 @@ pub fn link_wasi(
                 if let Some(mem) = get_memory(&mut caller) {
                     let n = (len.max(0) as usize).min(65536);
                     let mut buf = vec![0u8; n];
-                    caller.data_mut().fill_random_bytes(&mut buf);
+                    csprng::fill(&mut buf);
                     let _ = write_slice(&mut caller, mem, out_ptr, &buf);
                 }
                 Ok(())

@@ -10,11 +10,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use offscript_unikernel_host::csprng;
 use offscript_unikernel_host::fetch::{OutboundFetch, Ring0FetchResponse};
 use offscript_unikernel_host::net_sockets::{self, Ring0SocketOps, SocketError};
 use offscript_unikernel_net::http_client::DEFAULT_TIMEOUT_US;
 use offscript_unikernel_net::{
-    FetchTimings, NetConfig, Platform, Request, Ring0Net, SocketEvent, tls_provider,
+    FetchTimings, NetConfig, Platform, Request, Ring0Net, SocketEvent,
 };
 
 struct NetCell(UnsafeCell<Option<Box<Ring0Net>>>);
@@ -28,6 +29,8 @@ static BOOT_TSC: AtomicU64 = AtomicU64::new(0);
 static BOOT_WALL_NS: AtomicU64 = AtomicU64::new(0);
 /// `ControlPage::resume_generation` the connections belong to.
 static NET_GENERATION: AtomicU64 = AtomicU64::new(0);
+/// `ControlPage::rng_seed` the stack's TCP / DNS randomness was drawn under.
+static NET_SEED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// Maximum device idle per serve-loop iteration (bounded so
 /// `FLAG_SHUTDOWN` is observed promptly).
@@ -76,8 +79,6 @@ fn init(ctrl: &ControlPage) -> Option<Box<Ring0Net>> {
         read_ctrl(&raw const ctrl.net_use_dhcp),
         read_ctrl(&raw const ctrl.net_listen_port),
     );
-    let mut seed = rdtsc().to_le_bytes();
-    let _ = tls_provider::fill_random(&mut seed);
     let platform = Platform {
         virt_to_phys: dma_phys,
         clock_us,
@@ -86,7 +87,7 @@ fn init(ctrl: &ControlPage) -> Option<Box<Ring0Net>> {
         mmio_override: read_ctrl(&raw const ctrl.virtio_net_mmio_gpa),
     };
     // SAFETY: Ring 0; the VMM / QEMU emulates PCI configuration mechanism #1.
-    unsafe { Ring0Net::probe(8, cfg, platform, u64::from_le_bytes(seed)) }.map(Box::new)
+    unsafe { Ring0Net::probe(8, cfg, platform, csprng::next_u64()) }.map(Box::new)
 }
 
 /// Run `f` on the (lazily initialized) stack; `None` if there is no
@@ -98,6 +99,13 @@ fn with_net<R>(f: impl FnOnce(&mut Ring0Net) -> R) -> Option<R> {
     // SAFETY: `BUSY` grants exclusive access to `NET`.
     let slot = unsafe { &mut *NET.0.get() };
     let generation = read_ctrl(&raw const control_page().resume_generation);
+    let seed = read_ctrl(&raw const control_page().rng_seed);
+    let seed_changed = NET_SEED.iter().zip(seed).any(|(s, w)| s.load(Ordering::Relaxed) != w);
+    if seed_changed {
+        for (s, w) in NET_SEED.iter().zip(seed) {
+            s.store(w, Ordering::Relaxed);
+        }
+    }
     if slot.is_none() && !INIT_FAILED.load(Ordering::Relaxed) {
         *slot = init(control_page());
         INIT_FAILED.store(slot.is_none(), Ordering::Relaxed);
@@ -105,10 +113,18 @@ fn with_net<R>(f: impl FnOnce(&mut Ring0Net) -> R) -> Option<R> {
     } else if NET_GENERATION.load(Ordering::Relaxed) != generation {
         // Restored from a snapshot: every peer (and the switch state
         // behind it) belongs to the VM that took it; resumption tickets
-        // must not be shared between the VMs restored from one snapshot.
+        // must not be shared between the VMs restored from one snapshot,
+        // and neither may TCP sequence numbers, DNS ids or source ports.
         NET_GENERATION.store(generation, Ordering::Relaxed);
         if let Some(net) = slot.as_deref_mut() {
             net.reset_connections();
+            net.reseed(csprng::next_u64());
+        }
+    } else if seed_changed {
+        // A restore that kept its generation (connections stay) but brought
+        // a new seed: diverge from the other VMs restored from that snapshot.
+        if let Some(net) = slot.as_deref_mut() {
+            net.reseed(csprng::next_u64());
         }
     }
     let r = slot.as_deref_mut().map(f);

@@ -23,7 +23,6 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::{ExportDefaultDeclarationKind, Expression, Statement};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
-use rand::Rng as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -671,13 +670,10 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     s
 }
 
+/// 256 bits straight from the operating system's generator for a restore or
+/// reset (see [`offscript_unikernel_vmm::fresh_rng_seed`]).
 pub(crate) fn fresh_rng_seed() -> [u64; 4] {
-    let mut rng = rand::thread_rng();
-    let mut seed: [u64; 4] = rng.r#gen();
-    if seed == [0; 4] {
-        seed[0] = 0x243f_6a88_85a3_08d3;
-    }
-    seed
+    offscript_unikernel_vmm::fresh_rng_seed()
 }
 
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -4715,6 +4711,106 @@ serve((req) => {
         assert!(lazy[10].contains("\"n\":111"), "{}", lazy[10]);
         assert!(lazy[11].contains("\"url\":\"http://localhost/info\""), "{}", lazy[11]);
         assert_eq!(lazy[12], "201\ncontent-type\ttext/plain;charset=UTF-8\nx-a\t1, 2\n\nPOST:legacy:a/b:true");
+    }
+
+    /// The body of a request-loop response (`STATUS\nheaders\n\nbody`).
+    fn response_body(response: &str) -> &str {
+        response.split_once("\n\n").map_or(response, |(_, body)| body)
+    }
+
+    /// `Math.random`, Web `crypto.getRandomValues` and `crypto.randomUUID`
+    /// never repeat across `reset_to_template` or across VMs restored from
+    /// one `L1`, although `$init` drew from each API before the snapshot.
+    /// Shells are restored at the template's own generation, which used to
+    /// skip the guest's reseed (`NodeL0::spawn_shell`); one seed always gives
+    /// the same values (a single seeding point).
+    #[test]
+    fn vm_random_values_differ_across_resets_and_restores() {
+        let cache = shared_test_cache();
+        let src = r#"
+const bytes = () => Array.from(crypto.getRandomValues(new Uint8Array(16))).join(".");
+const early = [Math.random(), crypto.randomUUID(), bytes()].join(" ");
+serve(() => new Response([early, Math.random(), crypto.randomUUID(), bytes()].join("\n")));
+"#;
+        let (unit, tmpl, _, kind) = request_loop_template(cache, "random_values", src, true);
+        assert_eq!(kind, HandlerKind::Http);
+        let get: &[u8] = b"LGET\thttp://127.0.0.1:8080/\n\n";
+        let kvm = Kvm::new().unwrap();
+        let shell = |seed| {
+            WarmVm::restore_from_layers(&kvm, &shared_l0().kernel, &tmpl, &[], Some(&unit), seed, 1).unwrap()
+        };
+        let draw = |vm: &mut WarmVm| -> Vec<String> {
+            let response = vm.serve_request(get).unwrap().response;
+            assert!(response.starts_with("200\n"), "{response}");
+            response_body(&response).lines().map(str::to_owned).collect()
+        };
+
+        let mut a = shell(fresh_rng_seed());
+        let a1 = draw(&mut a);
+        a.reset_to_template(&tmpl, fresh_rng_seed()).unwrap();
+        let a2 = draw(&mut a);
+        a.reset_to_template(&tmpl, fresh_rng_seed()).unwrap();
+        let a3 = draw(&mut a);
+        let mut b = shell(fresh_rng_seed());
+        let b1 = draw(&mut b);
+        eprintln!("random values: a1={a1:?} a2={a2:?} b1={b1:?}");
+        let turns = [&a1, &a2, &a3, &b1];
+        for t in turns {
+            assert_eq!(t.len(), 4, "{t:?}");
+            // `$init`'s values are part of the snapshot, the same everywhere.
+            assert_eq!(t[0], a1[0]);
+            assert!(!t[1..].contains(&t[0]));
+        }
+        for (api, i) in [("Math.random", 1), ("crypto.randomUUID", 2), ("crypto.getRandomValues", 3)] {
+            let mut seen: Vec<&str> = turns.iter().map(|t| t[i].as_str()).collect();
+            seen.sort_unstable();
+            seen.dedup();
+            assert_eq!(seen.len(), turns.len(), "{api} repeated across resets / restores: {turns:?}");
+        }
+
+        // Two shells given the same seed draw the same values.
+        let seed = fresh_rng_seed();
+        let (mut c, mut d) = (shell(seed), shell(seed));
+        let (c1, d1) = (draw(&mut c), draw(&mut d));
+        assert_eq!(c1, d1);
+        assert_ne!(c1[1..], a1[1..]);
+        for mut vm in [a, b, c, d] {
+            vm.shutdown().unwrap();
+        }
+    }
+
+    /// Per-call cost of the random APIs inside the guest, in ns
+    /// (`cargo test ... -- --ignored --nocapture random_api_per_call`).
+    #[test]
+    #[ignore]
+    fn vm_random_api_per_call_cost_benchmark() {
+        let cache = shared_test_cache();
+        let src = r#"
+const now = () => Date.now();
+const per = (n, f) => { const s = now(); f(n); return ((now() - s) * 1e6 / n).toFixed(1); };
+serve(() => {
+  let sink = 0;
+  const small = new Uint8Array(16), big = new Uint8Array(65536);
+  const out = {
+    math: per(4000000, (n) => { for (let i = 0; i < n; i++) sink += Math.random(); }),
+    uuid: per(400000, (n) => { for (let i = 0; i < n; i++) sink += crypto.randomUUID().length; }),
+    grv16: per(400000, (n) => { for (let i = 0; i < n; i++) sink += crypto.getRandomValues(small)[0]; }),
+    grv64k: per(2000, (n) => { for (let i = 0; i < n; i++) sink += crypto.getRandomValues(big)[0]; }),
+  };
+  out.sink = sink > 0;
+  return new Response(JSON.stringify(out));
+});
+"#;
+        let (unit, tmpl, _, _) = request_loop_template(cache, "random_bench", src, true);
+        let kvm = Kvm::new().unwrap();
+        let mut vm =
+            WarmVm::restore_from_layers(&kvm, &shared_l0().kernel, &tmpl, &[], Some(&unit), fresh_rng_seed(), 1).unwrap();
+        for round in 0..5 {
+            let response = vm.serve_request(b"LGET\thttp://127.0.0.1:8080/\n\n").unwrap().response;
+            eprintln!("random API ns/call round {round}: {}", response_body(&response));
+            vm.reset_to_template(&tmpl, fresh_rng_seed()).unwrap();
+        }
+        vm.shutdown().unwrap();
     }
 
     /// WarmVm-level A/B of one request turn: classic 1-`VMEXIT` `serve_request`,

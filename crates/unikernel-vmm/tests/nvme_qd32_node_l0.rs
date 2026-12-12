@@ -31,7 +31,7 @@ use offscript_unikernel_vmm::nvme_backend::{NvmeBlockBackend, ReadCompletion, St
 use offscript_unikernel_vmm::nvme_emu::{NvmeDisk, NvmeEmuStats, NvmeEmulator};
 use offscript_unikernel_vmm::pool::SharedKvmContext;
 use offscript_unikernel_vmm::snapshot::{MaterializedSlot1, MaterializedSnapshot, Slot1Target, WarmVm};
-use offscript_unikernel_vmm::{RunRequest, UnikernelImage, precompile_for_unikernel, run_cwasm_once};
+use offscript_unikernel_vmm::{RunRequest, UnikernelImage, fresh_rng_seed, precompile_for_unikernel, run_cwasm_once};
 use sha2::Digest;
 use std::path::PathBuf;
 use std::process::Command;
@@ -728,6 +728,122 @@ fn node_l0_tenants(spec_a: TenantSpec, spec_b: TenantSpec) {
     }
     assert_eq!(view.blob(PackBlob::UnitCwasm).unwrap(), &unit_a[..]);
     eprintln!("bare-metal pack: {} KiB", pack.len() >> 10);
+}
+
+// ---------------------------------------------------------------------------
+// Test 1b: random values on node-compat shells (`node:crypto`, Web Crypto,
+// `Math.random`) never repeat across shells and resets
+
+// `$init` draws from every API before the `L1` snapshot. Request "bench"
+// times the `node:crypto` calls instead (ns per call).
+const RANDOM_TENANT: &str = r#"import crypto from "node:crypto";
+
+const draw = () => [
+  crypto.randomUUID(),
+  String(crypto.randomInt(0, 2 ** 47)),
+  crypto.randomBytes(16).toString("hex"),
+  String(Math.random()),
+  globalThis.crypto.randomUUID(),
+  Array.from(globalThis.crypto.getRandomValues(new Uint8Array(8))).join("."),
+];
+const early = draw().join(" ");
+
+function per(n, f) {
+  const t = Date.now();
+  f(n);
+  return ((Date.now() - t) * 1e6 / n).toFixed(0);
+}
+
+function bench() {
+  let sink = 0;
+  const uuid = per(200000, (n) => { for (let i = 0; i < n; i++) sink += crypto.randomUUID().length; });
+  const int = per(200000, (n) => { for (let i = 0; i < n; i++) sink += crypto.randomInt(1000); });
+  const bytes = per(200000, (n) => { for (let i = 0; i < n; i++) sink += crypto.randomBytes(16)[0]; });
+  const wuuid = per(200000, (n) => { for (let i = 0; i < n; i++) sink += globalThis.crypto.randomUUID().length; });
+  const g = new Uint8Array(16);
+  const wgrv = per(200000, (n) => { for (let i = 0; i < n; i++) sink += globalThis.crypto.getRandomValues(g)[0]; });
+  return `randomUUID ${uuid} randomInt ${int} randomBytes(16) ${bytes} web randomUUID ${wuuid} web getRandomValues(16) ${wgrv} ${sink > 0}`;
+}
+
+function handle(raw) {
+  return raw === "bench" ? bench() : [early, ...draw()].join("\n");
+}
+
+const next = __es.module_host;
+__es.module_host = (op, raw) => (op === 100 ? handle(String(raw)) : next(op, raw));
+console.log("random tenant ready");
+"#;
+
+#[test]
+fn kvm_node_l0_random_values_never_repeat_across_shells_and_resets() {
+    let kvm = Kvm::new().unwrap();
+    let assets = node_assets();
+    let l0 = NodeL0Template::capture(&kvm, &kernel_elf(), &assets.l0(&assets.runtime_wasm)).expect("node L0");
+    let dir = helper().dir.join("tenant_random");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("r.js"), RANDOM_TENANT).unwrap();
+    let out = dir.join("unit.wasm");
+    let _ = std::fs::remove_file(&out);
+    let backend = ProcessDynamicBackend::spawn({
+        let mut c = Command::new(&helper().bin);
+        c.env("OFFSCRIPT_CACHE_DIR", helper().dir.join("cache"));
+        c.arg("serve-linked").arg(dir.join("r.js")).arg(&out);
+        c
+    })
+    .unwrap();
+    let t = Instant::now();
+    while !out.exists() {
+        assert!(t.elapsed() < Duration::from_secs(600), "compiling the random tenant");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let unit = std::fs::read(&out).unwrap();
+    let setup = TenantSetup { backend: Some(Box::new(backend)), request_loop: true, ..Default::default() };
+    let tenant = l0.capture_tenant(&kvm, "random", &unit, setup).unwrap_or_else(|e| panic!("random tenant L1: {e:#}"));
+    eprintln!("random tenant L1: $init console {:?}", tenant.init_console);
+
+    let ctx = SharedKvmContext::new().unwrap();
+    let draw = |vm: &mut WarmVm| -> Vec<String> {
+        let response = vm.serve_request(b"1").unwrap().response;
+        let values: Vec<String> = response.lines().map(str::to_owned).collect();
+        assert_eq!(values.len(), 7, "{response}");
+        values
+    };
+    let mut a = l0.spawn_shell(&ctx, &tenant, fresh_rng_seed()).unwrap();
+    let a1 = draw(&mut a);
+    NodeL0Template::reset(&mut a, &tenant, fresh_rng_seed()).unwrap();
+    let a2 = draw(&mut a);
+    NodeL0Template::reset(&mut a, &tenant, fresh_rng_seed()).unwrap();
+    let a3 = draw(&mut a);
+    let mut b = l0.spawn_shell(&ctx, &tenant, fresh_rng_seed()).unwrap();
+    let b1 = draw(&mut b);
+    eprintln!("node random values: a1={a1:?}\n a2={a2:?}\n b1={b1:?}");
+    let turns = [&a1, &a2, &a3, &b1];
+    for t in turns {
+        // `$init`'s draws are part of the snapshot, the same everywhere.
+        assert_eq!(t[0], a1[0]);
+    }
+    let apis = ["node randomUUID", "node randomInt", "node randomBytes", "Math.random", "Web randomUUID", "Web getRandomValues"];
+    for (i, api) in apis.iter().enumerate() {
+        let mut seen: Vec<&str> = turns.iter().map(|t| t[i + 1].as_str()).collect();
+        assert!(!seen.iter().any(|v| a1[0].split(' ').any(|e| e == *v)), "{api} repeated an $init value");
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), turns.len(), "{api} repeated across shells / resets: {turns:?}");
+    }
+
+    // One seed, one result: shells given the same seed draw the same values.
+    let seed = fresh_rng_seed();
+    let (mut c, mut d) = (l0.spawn_shell(&ctx, &tenant, seed).unwrap(), l0.spawn_shell(&ctx, &tenant, seed).unwrap());
+    let c1 = draw(&mut c);
+    assert_eq!(draw(&mut d), c1);
+    assert_ne!(c1[1..], a1[1..]);
+
+    for round in 0..3 {
+        NodeL0Template::reset(&mut a, &tenant, fresh_rng_seed()).unwrap();
+        let rep = a.serve_request(b"bench").unwrap();
+        eprintln!("node:crypto ns/call round {round}: {} (host calls {})", rep.response, a.host_call_count());
+    }
+    assert_eq!(a.host_call_count(), 0, "node:crypto random draws must not leave the VM");
 }
 
 // ---------------------------------------------------------------------------

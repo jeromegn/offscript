@@ -464,6 +464,9 @@ pub struct ControlPage {
     pub gc_heap_initial_bytes: u64,
     pub tsc_khz: u64,
     pub wall_clock_ns: u64,
+    /// 256 bits from the host OS generator, rewritten on every boot,
+    /// restore and reset: the guest CSPRNG's only seed (all zero = none;
+    /// the guest then seeds from `RDRAND`).
     pub rng_seed: [u64; 4],
     pub args_f64: [f64; 4],
     pub call_kind: u32,

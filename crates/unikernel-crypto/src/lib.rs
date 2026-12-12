@@ -1,5 +1,5 @@
 //! `#![no_std]` Ring-0 kernels for the Offscript unikernel host bridge
-//! (`crates/unikernel-host`): hardware Web Crypto primitives
+//! (`crates/unikernel-host`): the guest CSPRNG ([`csprng`]), hardware Web Crypto primitives
 //! ([`hw_crypto`]) and `deflate`/`gzip` stream codecs ([`deflate`]).
 //!
 //! Kept apart from the bridge so the kernels build at full optimization while
@@ -10,6 +10,7 @@
 
 extern crate alloc;
 
+pub mod csprng;
 pub mod deflate;
 pub mod hw_crypto;
 

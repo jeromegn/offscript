@@ -209,6 +209,31 @@ pub struct UnikernelImage {
     pub slot0_hugepage_mode: HugepageMode,
 }
 
+/// A fresh `ControlPage::rng_seed`: 256 bits from the operating system's
+/// generator (`getrandom`). The guest CSPRNG (`offscript_unikernel_crypto::
+/// csprng`) reseeds from it whenever it (or `resume_generation`) changes,
+/// so every boot, restore and reset must write a new one. Never all zero
+/// (zero means "no host seed" to the guest). Panics if the OS generator
+/// fails: a VM must not start on a predictable seed.
+pub fn fresh_rng_seed() -> [u64; 4] {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("the operating system's random generator failed");
+    let mut seed = [0u64; 4];
+    for (w, b) in seed.iter_mut().zip(bytes.chunks_exact(8)) {
+        *w = u64::from_le_bytes(b.try_into().unwrap());
+    }
+    if seed == [0; 4] {
+        seed[0] = 1;
+    }
+    seed
+}
+
+/// `seed`, or [`fresh_rng_seed`] when it is all zero ("no host seed", which
+/// would leave the guest to seed from `RDRAND` alone).
+pub(crate) fn seed_or_fresh(seed: [u64; 4]) -> [u64; 4] {
+    if seed == [0; 4] { fresh_rng_seed() } else { seed }
+}
+
 /// Allocate the shared Slot 0 host mapping for `mode`.
 fn alloc_slot0(len: usize, mode: HugepageMode) -> Result<HostMapping> {
     HostMapping::anonymous_with_policy(len, mode.slot0_policy())
@@ -901,12 +926,7 @@ pub(crate) fn run_cwasm_once_inner(
         ctrl.gc_heap_initial_bytes = req.gc_heap_initial_bytes;
         ctrl.tsc_khz = tsc_khz;
         ctrl.wall_clock_ns = wall_ns;
-        ctrl.rng_seed = [
-            0x243f_6a88_85a3_08d3 ^ wall_ns,
-            0x1319_8a2e_0370_7344,
-            0xa409_3822_299f_31d0,
-            0x082e_fa98_ec4e_6c89,
-        ];
+        ctrl.rng_seed = fresh_rng_seed();
         ctrl.args_f64 = req.args_f64;
         ctrl.call_kind = req.call_kind;
         let name_bytes = req.export_name.as_bytes();

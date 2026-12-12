@@ -245,6 +245,24 @@ impl<D: NetDevice> NetStack<D> {
         stack
     }
 
+    /// Replace smoltcp's generator (TCP initial sequence numbers, DNS query
+    /// ids) and the ephemeral-port start, as after a snapshot restore: every
+    /// VM restored from one snapshot would otherwise continue the same
+    /// sequence. smoltcp keeps its generator inside the [`Interface`], so this
+    /// rebuilds it and re-applies the address and default route; sockets
+    /// (and a DHCP lease) are untouched, neighbors are learned again.
+    pub fn reseed(&mut self, seed: u64) {
+        let mut cfg = Config::new(HardwareAddress::Ethernet(EthernetAddress(self.mac)));
+        cfg.random_seed = seed;
+        let now = Instant::from_micros((self.clock_us)() as i64);
+        self.iface = Interface::new(cfg, &mut self.device, now);
+        self.next_port = 49152 + (seed % 8192) as u16;
+        self.arp_primed.clear();
+        if let Some(cidr) = self.address {
+            self.set_address(cidr, self.gateway);
+        }
+    }
+
     fn set_address(&mut self, cidr: Ipv4Cidr, gateway: Option<Ipv4Address>) {
         self.iface.update_ip_addrs(|addrs| {
             addrs.clear();

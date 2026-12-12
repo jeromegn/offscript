@@ -24,11 +24,10 @@ snapshot may be restored on a different host.
 
 ### Crypto (all in Ring 0, host fallback only when `CPUID` lacks the instruction)
 
-- **`getRandomValues` / `randomUUID` / `generateKey`**: `RDRAND`, retried 10×.
-  An all-ones value is rejected; that is the AMD post-resume erratum signature.
-  - Requests of 512 bytes or more use AES-256-CTR (`AES-NI`), keyed by 48 fresh
-    `RDRAND` bytes per call. Nothing is retained between calls, and the seed and
-    key schedule are zeroized.
+- **`getRandomValues` / `randomUUID` / `generateKey`**: the guest CSPRNG
+  (ChaCha20 fast key erasure, seeded only from `ControlPage::rng_seed`; see
+  [unikernel-guest-csprng.md](unikernel-guest-csprng.md)). `RDRAND` seeds it
+  only when the host gave no seed (bare metal).
 - **Digests**:
   - SHA-1 and SHA-256 use `SHA-NI`. These are ports of Linux `sha1_ni_asm.S`
     and `sha256_ni_asm.S`.

@@ -8,6 +8,9 @@ description = "#![no_std] Ring-0 hardware crypto (RDRAND, SHA-NI, AES-NI, PCLMUL
 [dependencies]
 # Same streaming deflate/inflate core as the host's `flate2` `rust_backend`.
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
+# The ChaCha20 block function behind the guest CSPRNG (`csprng`); already in
+# the guest's dependency tree through `rsa` -> `num-bigint-dig` -> `rand`.
+rand_chacha = { version = "=0.3.1", default-features = false }
 
 # Differential tests against the RustCrypto crates the reference CLI uses
 # (`crates/crypto-host`). Not part of the guest build.
