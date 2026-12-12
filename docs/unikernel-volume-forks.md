@@ -1,12 +1,16 @@
 # Writable volume forks for moving a VM
 
-For a move between shared cells, seal the volume's current key prefix,
-give the destination a new writable layer in its own cell, then copy
-the remaining pages in the background. This keeps a sleeping VM's
-allocated pages live as ordinary keys. Both cells keep compacting and
-collecting old files. This is a design and a [pair of storage
-experiments](../src/unikernel_local_wal/fork_probe.rs). Deploy still has
-one writer per volume and no migration protocol.
+Use a [native prefix checkpoint](unikernel-prefix-checkpoints.md) for
+a saved VM. The SlateDB prototype now shows that a writable clone can
+share existing files while GC removes obsolete files belonging entirely
+to another volume. A live shared destination still needs an attach
+operation and a writer fence.
+
+The [two earlier experiments](../src/unikernel_local_wal/fork_probe.rs)
+below use Offscript's pinned dependency. They show why restricting the
+child's view alone is insufficient and what the copy-based alternative
+costs. Keep the ownership and failure tests from this design. Requiring
+a complete copy after every fork makes repeated moves expensive.
 
 ## Which data would an old snapshot keep alive?
 
@@ -33,9 +37,8 @@ A nonempty interval can block prefix truncation even for unrelated writes.
 
 A true range checkpoint would need to restrict both reads and the
 source objects protected by GC. An SST or blob pack spanning two tenants
-still has to survive as one object. That option warrants a SlateDB
-change only if retaining sealed keys or copying them becomes a measured
-problem.
+still has to survive as one object. The [layout experiment](unikernel-prefix-checkpoints.md)
+measures this effect.
 
 ## What to borrow from Greff
 
@@ -53,7 +56,7 @@ problem.
   For moving a whole cell, transferring its writer role and following
   its WAL can avoid per-volume forks altogether.
 
-## Proposed handoff between two running hosts
+## Earlier handoff design with background copying
 
 1. **Prepare the destination.** Reserve a fresh physical layer ID in the
    destination cell and a migration attempt ID. Share a follower of the
@@ -112,7 +115,7 @@ for independent object publication and verify the seal from there, or
 complete the copy. Local disk paths on the old server alone cannot
 satisfy this.
 
-## Durable VM snapshot IDs
+## Snapshot IDs in the earlier design
 
 Store a stable, opaque ID in the NVMe token. Resolve it through a durable
 catalog to a volume ID, an immutable layer and its version, including
@@ -138,7 +141,7 @@ compaction rewrites them. Track live bytes, pending copy bytes and the
 oldest dependency per source. Expiry of a migration worker's lease must
 never destroy the only copy of a block.
 
-## Reproduction and limits
+## Reproduction and limits of the earlier experiments
 
 Run the ignored storage experiments from the Offscript worktree. They
 create only disposable state under the temporary directory. No KVM,
