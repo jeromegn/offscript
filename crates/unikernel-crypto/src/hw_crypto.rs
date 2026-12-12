@@ -1,5 +1,5 @@
-//! Ring-0 hardware silicon Web Crypto primitives (`RDRAND`, `SHA-NI`,
-//! `AES-NI`, `PCLMULQDQ`) for the `#![no_std]` unikernel host bridge.
+//! Ring-0 hardware silicon Web Crypto primitives (`SHA-NI`, `AES-NI`,
+//! `PCLMULQDQ`, and the `RDRAND` that seeds `csprng`) for the `#![no_std]` unikernel host bridge.
 //!
 //! `x86_64-unknown-none` is a soft-float target: LLVM cannot lower the
 //! `core::arch` SSE intrinsics there (`__m128i` values are illegal types), so
@@ -146,7 +146,7 @@ fn xor_into(out: &mut [u8], a: &[u8], b: &[u8]) {
 }
 
 // ---------------------------------------------------------------------------
-// RDRAND hardware CSPRNG
+// RDRAND (seeding only: see `csprng`)
 // ---------------------------------------------------------------------------
 
 #[inline]
@@ -173,7 +173,8 @@ fn rdrand64() -> Option<u64> {
 }
 
 /// Fill `buf` from `RDRAND`; `false` if unsupported or the DRNG failed.
-pub fn rdrand_fill(buf: &mut [u8]) -> bool {
+/// Only [`crate::csprng`] seeding reads it (when the host supplied no seed).
+pub(crate) fn rdrand_fill(buf: &mut [u8]) -> bool {
     if features() & F_RDRAND == 0 {
         return false;
     }
@@ -186,41 +187,6 @@ pub fn rdrand_fill(buf: &mut [u8]) -> bool {
     if !rest.is_empty() {
         let Some(v) = rdrand64() else { return false };
         rest.copy_from_slice(&v.to_le_bytes()[..rest.len()]);
-    }
-    true
-}
-
-/// `crypto.getRandomValues` fill. Bulk requests (>= 512 bytes) with AES-NI
-/// expand a fresh 256-bit key and 128-bit counter drawn from `RDRAND` for this
-/// call only into an AES-256-CTR keystream (CTR_DRBG-style, no state retained
-/// between calls); shorter requests read `RDRAND` directly. `false` if
-/// `RDRAND` is unavailable or failed (the caller falls back to the host).
-pub fn random_fill(buf: &mut [u8]) -> bool {
-    if buf.len() < 512 || features() & F_AES == 0 {
-        return rdrand_fill(buf);
-    }
-    let mut seed = [0u8; 48];
-    if !rdrand_fill(&mut seed) {
-        return false;
-    }
-    let Some(aes) = Aes::new(&seed[..32]) else {
-        zeroize(&mut seed);
-        return false;
-    };
-    let mut counter = u128::from_le_bytes(seed[32..].try_into().unwrap());
-    zeroize(&mut seed);
-    let whole = buf.len() / 16 * 16;
-    for block in buf[..whole].chunks_exact_mut(16) {
-        block.copy_from_slice(&counter.to_le_bytes());
-        counter = counter.wrapping_add(1);
-    }
-    aes.blocks(&mut buf[..whole]);
-    let rest = buf.len() - whole;
-    if rest > 0 {
-        let mut last = counter.to_le_bytes();
-        aes.blocks(&mut last);
-        buf[whole..].copy_from_slice(&last[..rest]);
-        zeroize(&mut last);
     }
     true
 }

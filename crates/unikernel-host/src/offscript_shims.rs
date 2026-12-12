@@ -28,7 +28,7 @@ use wasmtime::{
 
 use crate::UnikernelHostState;
 use crate::tz::HostCallFn;
-use crate::{deflate, hw_crypto};
+use crate::{csprng, deflate, hw_crypto};
 use crate::wasi::{TmpKind, WasiState};
 
 const MAX_TEXT_BYTES: usize = 16 << 20;
@@ -304,7 +304,40 @@ const NODE_HASH_UPDATE: i32 = 2;
 const NODE_HASH_DIGEST: i32 = 3;
 const NODE_HASH_COPY: i32 = 4;
 const NODE_HASH_ONESHOT: i32 = 5;
+const NODE_RANDOM_BYTES: i32 = 9;
 const NODE_CRYPTO_RELEASE: i32 = 31;
+/// `randomBytes` limit per call (the same as the VMM's handler, `wasi_host.rs`).
+const NODE_RANDOM_MAX_BYTES: usize = 512 << 10;
+
+/// `node:crypto` `randomBytes` (op 9; also the source of `randomUUID` and
+/// `randomInt`) from the guest CSPRNG: 0 VMEXITs, and the bytes never come
+/// from outside the VM. `meta` is the decimal size.
+fn node_random_in_guest(
+    caller: &mut Caller<'_, UnikernelHostState>,
+    meta: Option<Rooted<AnyRef>>,
+    meta_off: i32,
+    meta_len: i32,
+) -> Result<Option<Rooted<AnyRef>>> {
+    let text = read_guest_bytes(caller, meta, meta_off, meta_len, 20)?;
+    let Some(size) = core::str::from_utf8(&text).ok().and_then(|s| s.parse::<usize>().ok()) else {
+        return node_fail_code_msg(caller, "ERR_INVALID_ARG_VALUE", "Invalid randomBytes size");
+    };
+    if size > NODE_RANDOM_MAX_BYTES {
+        return node_fail_code_msg(caller, "ERR_OUT_OF_RANGE", "randomBytes size out of range");
+    }
+    let mut small = [0u8; 64];
+    let mut large = Vec::new();
+    let bytes = if size <= small.len() {
+        &mut small[..size]
+    } else {
+        large.resize(size, 0);
+        &mut large[..]
+    };
+    csprng::fill(bytes);
+    let r = alloc_guest_bytes(caller, bytes, meta);
+    hw_crypto::zeroize(bytes);
+    r
+}
 
 /// The `hw_crypto` hash id of a `node:crypto` digest name, spelled as the
 /// host's `HashAlg::from_name` accepts it. Other digests (SHA-224, ...) stay
@@ -1632,6 +1665,9 @@ pub fn link_node_compat(
                         "ERR_CRYPTO_UNAVAILABLE",
                         "node:crypto disabled",
                     );
+                }
+                if op == NODE_RANDOM_BYTES {
+                    return node_random_in_guest(&mut caller, meta, meta_off, meta_len);
                 }
                 if let Some(result) = node_hash_in_guest(
                     &mut caller, op, handle, meta, meta_off, meta_len, a, a_off, a_len,

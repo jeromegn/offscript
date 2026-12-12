@@ -21,7 +21,7 @@ use crate::hugepages::{
 };
 use crate::{
     HostMapping, RunReport, RunRequest, UnikernelImage, configure_vcpu_long_mode,
-    populate_boot_tables,
+    fresh_rng_seed, populate_boot_tables, seed_or_fresh,
 };
 use anyhow::{Context, Result, bail, ensure};
 use kvm_bindings::{
@@ -1531,12 +1531,7 @@ impl WarmVm {
             ctrl.gc_heap_initial_bytes = gc_heap_initial_bytes;
             ctrl.tsc_khz = tsc_khz;
             ctrl.wall_clock_ns = wall_ns;
-            ctrl.rng_seed = [
-                0x243f_6a88_85a3_08d3 ^ wall_ns,
-                0x1319_8a2e_0370_7344,
-                0xa409_3822_299f_31d0,
-                0x082e_fa98_ec4e_6c89,
-            ];
+            ctrl.rng_seed = fresh_rng_seed();
             ctrl.flags = FLAG_CHECKPOINT_L0;
             kernel.populate_slot0_control(ctrl);
             ctrl.host_cap_flags &= !HOST_CAP_WASI_FS;
@@ -1773,6 +1768,11 @@ impl WarmVm {
         resume_generation: u64,
         slot3_backing: Slot3Backing,
     ) -> Result<Self> {
+        // The guest reseeds whenever `rng_seed` differs from the one its
+        // snapshot recorded, even at the snapshot's own generation (a shell
+        // spawned from a template, a hibernated `L2` resuming): never restore
+        // without one.
+        let rng_seed = seed_or_fresh(rng_seed);
         let hugepage_mode = match (slot3_backing.private, slot3_backing.policy, kernel.slot0_hugepage_mode) {
             (true, HugepagePolicy::Huge2M, _) => HugepageMode::FullCompute2M,
             (_, _, HugepageMode::Disabled) => HugepageMode::Disabled,
@@ -2595,7 +2595,7 @@ impl WarmVm {
         self.resume_generation = self.resume_generation.wrapping_add(1);
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
         ctrl.resume_generation = self.resume_generation;
-        ctrl.rng_seed = new_rng_seed;
+        ctrl.rng_seed = seed_or_fresh(new_rng_seed);
         ctrl.wall_clock_ns = now_wall_ns();
         Ok(reset_pages)
     }
@@ -2670,7 +2670,7 @@ impl WarmVm {
         self.resume_generation = self.resume_generation.wrapping_add(1);
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
         ctrl.resume_generation = self.resume_generation;
-        ctrl.rng_seed = new_rng_seed;
+        ctrl.rng_seed = seed_or_fresh(new_rng_seed);
         ctrl.wall_clock_ns = now_wall_ns();
         self.pending_dirty_bitmap.fill(0);
         if self.dirty_log_dirty {
@@ -2915,7 +2915,7 @@ impl WarmVm {
         ctrl.cwasm_len = slot1.cwasm_len() as u64;
         ctrl.ingress_len = 0;
         ctrl.resume_generation = self.resume_generation;
-        ctrl.rng_seed = new_rng_seed;
+        ctrl.rng_seed = seed_or_fresh(new_rng_seed);
         ctrl.wall_clock_ns = now_wall_ns();
         ctrl.flags = FLAG_REQUEST_LOOP;
         Ok(false)
@@ -3039,7 +3039,7 @@ impl WarmVm {
         ctrl.cwasm_len = slot1.cwasm_len() as u64;
         ctrl.ingress_len = 0;
         ctrl.resume_generation = self.resume_generation;
-        ctrl.rng_seed = new_rng_seed;
+        ctrl.rng_seed = seed_or_fresh(new_rng_seed);
         ctrl.wall_clock_ns = now_wall_ns();
         ctrl.flags = FLAG_REQUEST_LOOP;
         Ok(l1_layer.pages.len())

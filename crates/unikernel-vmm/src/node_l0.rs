@@ -197,7 +197,9 @@ impl NodeL0Template {
     pub fn capture_tenant(&self, kvm: &Kvm, name: &str, unit: &[u8], setup: TenantSetup) -> Result<NodeTenant> {
         let t = Instant::now();
         let unit_cwasm = guest_cwasm(unit, self.gc_heap_bytes)?.into_owned();
-        let mut vm = self.boot(kvm, &unit_cwasm, [0x6e6f_6465, 0x4c31, name.len() as u64, 1])?;
+        // `$init` may draw random values that every instance of this `L1`
+        // then shares; they must not be predictable.
+        let mut vm = self.boot(kvm, &unit_cwasm, crate::fresh_rng_seed())?;
         if let Some(backend) = setup.backend {
             vm.set_dynamic_backend(Some(backend));
         }
@@ -224,6 +226,9 @@ impl NodeL0Template {
 
     /// A pooled shell mapping the shared `L0` `memfd` with `tenant`'s `L1`
     /// scattered on top (cross-tenant [`Self::hot_swap`] stays zero-`mmap`).
+    /// The shell keeps the template's `resume_generation` (its drivers stay
+    /// bound); the guest reseeds because `rng_seed` differs from the one the
+    /// `L1` recorded: give every shell its own ([`crate::fresh_rng_seed`]).
     pub fn spawn_shell(&self, ctx: &SharedKvmContext, tenant: &NodeTenant, rng_seed: [u64; 4]) -> Result<WarmVm> {
         WarmVm::restore_pooled(
             ctx.kvm(),

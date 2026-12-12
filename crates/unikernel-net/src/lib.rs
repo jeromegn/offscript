@@ -3,7 +3,7 @@
 //! - [`virtio_net`]: poll-mode PCI `virtio-net` driver (legacy I/O BAR).
 //! - [`stack`]: `smoltcp` IPv4 interface, DHCPv4, DNS, pooled TCP sockets.
 //! - [`tls_provider`]: `rustls` `CryptoProvider` on the Ring-0 AES-NI /
-//!   SHA-NI / RDRAND kernels plus `p256`/`p384`/`rsa`.
+//!   SHA-NI kernels, the guest CSPRNG plus `p256`/`p384`/`rsa`.
 //! - [`http_client`]: `fetch()` over HTTP/1.1 and HTTPS (TLS 1.3/1.2).
 //! - [`http_server`]: inbound HTTP/1.1 keep-alive server for `serve()`.
 #![cfg_attr(not(test), no_std)]

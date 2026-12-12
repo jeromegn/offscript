@@ -829,3 +829,210 @@ fn kvm_cross_tenant_vfs_isolation_across_reset_and_hotswap() {
     let _ = fs::remove_dir_all(&dir_a);
     let _ = fs::remove_dir_all(&dir_b);
 }
+
+// ---------------------------------------------------------------------------
+// `random_get`: the guest CSPRNG across boots, restores and resets
+// ---------------------------------------------------------------------------
+
+/// An `L0` runtime whose start draws from the guest generator before the
+/// snapshot is taken, re-exporting what the random tenants import.
+const RANDOM_L0_RUNTIME_WAT: &str = r#"
+(module
+  (import "wasi_snapshot_preview1" "random_get" (func $random_get (param i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "clock_time_get" (func $clock_time_get (param i32 i64 i32) (result i32)))
+  (memory (export "memory") 2)
+  (func (export "func/fs_runtime_start") (drop (call $random_get (i32.const 0) (i32.const 64))))
+  (export "random_get" (func $random_get))
+  (export "fd_write" (func $fd_write))
+  (export "clock_time_get" (func $clock_time_get))
+)
+"#;
+
+/// Tenant prologue and helpers: `$hex` (bytes to lowercase hex), `$print`
+/// (stdout) and `$now` (monotonic ns). [`standalone`] turns a tenant into a
+/// module that imports WASI directly.
+const RANDOM_TENANT_HEAD: &str = r#"
+(module
+  (import "rt" "memory" (memory 2))
+  (export "memory" (memory 0))
+  (import "rt" "random_get" (func $random_get (param i32 i32) (result i32)))
+  (import "rt" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+  (import "rt" "clock_time_get" (func $clock_time_get (param i32 i64 i32) (result i32)))
+  (data (i32.const 4096) "0123456789abcdef")
+  (func $now (result i64)
+    (drop (call $clock_time_get (i32.const 1) (i64.const 1) (i32.const 4352)))
+    (i64.load (i32.const 4352)))
+  (func $hex (param $src i32) (param $n i32) (param $dst i32)
+    (local $i i32) (local $b i32) (local $at i32)
+    (block $done (loop $next
+      (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+      (local.set $b (i32.load8_u (i32.add (local.get $src) (local.get $i))))
+      (local.set $at (i32.add (local.get $dst) (i32.shl (local.get $i) (i32.const 1))))
+      (i32.store8 (local.get $at) (i32.load8_u (i32.add (i32.const 4096) (i32.shr_u (local.get $b) (i32.const 4)))))
+      (i32.store8 (i32.add (local.get $at) (i32.const 1)) (i32.load8_u (i32.add (i32.const 4096) (i32.and (local.get $b) (i32.const 15)))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $next))))
+  (func $print (param $ptr i32) (param $len i32)
+    (i32.store (i32.const 4400) (local.get $ptr))
+    (i32.store (i32.const 4404) (local.get $len))
+    (drop (call $fd_write (i32.const 1) (i32.const 4400) (i32.const 1) (i32.const 4408))))
+"#;
+
+/// Prints 32 bytes of `random_get` as hex.
+fn random_tenant_wat() -> String {
+    [RANDOM_TENANT_HEAD, r#"
+  (func (export "_start")
+    (if (call $random_get (i32.const 1024) (i32.const 32)) (then unreachable))
+    (call $hex (i32.const 1024) (i32.const 32) (i32.const 2048))
+    (call $print (i32.const 2048) (i32.const 64)))
+)
+"#]
+    .concat()
+}
+
+/// `random_get` sizes and call counts for [`random_bench_tenant_wat`].
+const RANDOM_BENCH: [(u32, u32); 6] =
+    [(16, 400_000), (32, 400_000), (64, 400_000), (256, 100_000), (4096, 10_000), (65536, 1_000)];
+
+/// Times each [`RANDOM_BENCH`] row and prints the nanosecond totals (u64 LE, hex).
+fn random_bench_tenant_wat() -> String {
+    let rows: String = RANDOM_BENCH
+        .iter()
+        .enumerate()
+        .map(|(i, (size, n))| format!("    (call $run (i32.const {size}) (i32.const {n}) (i32.const {i}))\n"))
+        .collect();
+    [RANDOM_TENANT_HEAD, r#"
+  (func $run (param $size i32) (param $iters i32) (param $slot i32)
+    (local $i i32) (local $t0 i64)
+    (local.set $t0 (call $now))
+    (block $done (loop $next
+      (br_if $done (i32.ge_u (local.get $i) (local.get $iters)))
+      (drop (call $random_get (i32.const 65536) (local.get $size)))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $next)))
+    (i64.store (i32.add (i32.const 8192) (i32.shl (local.get $slot) (i32.const 3)))
+      (i64.sub (call $now) (local.get $t0))))
+  (func (export "_start")
+"#, &rows, r#"    (call $hex (i32.const 8192) (i32.const 48) (i32.const 9000))
+    (call $print (i32.const 9000) (i32.const 96)))
+)
+"#]
+    .concat()
+}
+
+/// A tenant that imports WASI directly and owns its memory.
+fn standalone(tenant_wat: &str) -> String {
+    tenant_wat
+        .replace("(import \"rt\" \"memory\" (memory 2))\n  (export \"memory\" (memory 0))\n", "")
+        .replace("(import \"rt\" ", "(import \"wasi_snapshot_preview1\" ")
+        .replace("  (data (i32.const 4096)", "  (memory (export \"memory\") 2)\n  (data (i32.const 4096)")
+}
+
+fn random_run_request() -> RunRequest<'static> {
+    RunRequest {
+        export_name: "_start",
+        call_kind: CALL_UNIT_TO_UNIT,
+        gc_heap_initial_bytes: 256 << 10,
+        slot3_size_bytes: 4 << 20,
+        wasi: None,
+        ..Default::default()
+    }
+}
+
+/// `random_get` never repeats across two boots, a reset, or two shells
+/// restored from one `L0` whose runtime already drew from the generator,
+/// even at the generation that `L0` booted with (0), which used to skip the
+/// guest's reseed. The control-page seed is the only input: shells (or a
+/// reset) given the same seed draw the same bytes.
+#[test]
+fn kvm_wasi_random_get_never_repeats_across_boots_restores_and_resets() {
+    let kvm = Kvm::new().expect("open /dev/kvm");
+    let elf_bytes = fs::read(locate_unikernel_elf()).expect("read unikernel ELF");
+    let req = random_run_request();
+    let hex = |status: u32, console: &str| -> String {
+        assert_eq!(status, STATUS_OK, "console={console:?}");
+        assert_eq!(console.len(), 64, "console={console:?}");
+        console.to_owned()
+    };
+
+    let kernel = UnikernelImage::load_elf(&elf_bytes).expect("load unikernel ELF");
+    let cwasm = precompile_for_unikernel(standalone(&random_tenant_wat()).as_bytes(), 256 << 10).unwrap();
+    let boots: Vec<String> = (0..2)
+        .map(|_| {
+            let r = run_cwasm_once(&kvm, &kernel, &cwasm, &req).expect("boot the random module");
+            hex(r.status, &r.console)
+        })
+        .collect();
+
+    let rt_cwasm = precompile_for_unikernel(RANDOM_L0_RUNTIME_WAT.as_bytes(), 256 << 10).unwrap();
+    let kernel = UnikernelImage::load_elf_with_capabilities(
+        &elf_bytes,
+        Some(&rt_cwasm),
+        [None, None, None, None],
+        None,
+        None,
+        HOST_CAP_ALL,
+    )
+    .expect("load ELF + random L0 runtime");
+    let l0_layer = WarmVm::capture_l0_base(&kvm, &kernel, 4 << 20, 256 << 10).expect("capture L0");
+    let l0_template = MaterializedSnapshot::from_layers(&l0_layer, &[]).unwrap();
+    let tenant = precompile_for_unikernel(random_tenant_wat().as_bytes(), 256 << 10).unwrap();
+    let slot1 = MaterializedSlot1::from_bytes(&tenant).unwrap();
+    let cpuid = kvm.get_supported_cpuid(kvm_bindings::KVM_MAX_CPUID_ENTRIES).unwrap();
+    let shell = |seed: [u64; 4]| {
+        let target = Some(Slot1Target::HotSwapWindow(&slot1));
+        WarmVm::restore_pooled(&kvm, &cpuid, &kernel, &l0_template, &[], target, seed, 0).expect("restore shell")
+    };
+    let run = |vm: &mut WarmVm| {
+        let r = vm.run_to_completion(&req).expect("run the random tenant");
+        hex(r.status, &r.console)
+    };
+    let seed = |k: u64| [k, k ^ 0x5555_aaaa, k.rotate_left(17), !k];
+
+    let mut a = shell(seed(1));
+    let a1 = run(&mut a);
+    a.reset_to_template(&l0_template, seed(2)).unwrap();
+    let a2 = run(&mut a);
+    let mut b = shell(seed(3));
+    let b1 = run(&mut b);
+    eprintln!("random_get: boots={boots:?} a1={a1} a2={a2} b1={b1}");
+    let mut all = vec![&boots[0], &boots[1], &a1, &a2, &b1];
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), 5, "random_get repeated: boots={boots:?} a1={a1} a2={a2} b1={b1}");
+
+    let (mut c, mut d) = (shell(seed(4)), shell(seed(4)));
+    let c1 = run(&mut c);
+    assert_eq!(run(&mut d), c1, "the same seed must give the same bytes");
+    a.reset_to_template(&l0_template, seed(4)).unwrap();
+    assert_eq!(run(&mut a), c1, "a reset with that seed continues the same way");
+    a.reset_to_template(&l0_template, seed(5)).unwrap();
+    assert_ne!(run(&mut a), c1);
+}
+
+/// `random_get` throughput inside the guest
+/// (`cargo test ... -- --ignored --nocapture random_get_throughput`).
+#[test]
+#[ignore]
+fn kvm_wasi_random_get_throughput_benchmark() {
+    let kvm = Kvm::new().expect("open /dev/kvm");
+    let kernel = load_kernel();
+    let cwasm = precompile_for_unikernel(standalone(&random_bench_tenant_wat()).as_bytes(), 256 << 10).unwrap();
+    for round in 0..3 {
+        let r = run_cwasm_once(&kvm, &kernel, &cwasm, &random_run_request()).expect("run the benchmark");
+        assert_eq!(r.status, STATUS_OK, "console={:?}", r.console);
+        let line: Vec<String> = RANDOM_BENCH
+            .iter()
+            .enumerate()
+            .map(|(i, (size, n))| {
+                let hex = &r.console[i * 16..i * 16 + 16];
+                let bytes: Vec<u8> = (0..8).map(|j| u8::from_str_radix(&hex[j * 2..j * 2 + 2], 16).unwrap()).collect();
+                let ns = u64::from_le_bytes(bytes.try_into().unwrap()) as f64;
+                let per_call = ns / f64::from(*n);
+                format!("{size} B: {per_call:.0} ns/call {:.0} MB/s", f64::from(*size) * f64::from(*n) / ns * 1e3)
+            })
+            .collect();
+        eprintln!("random_get round {round}: {}", line.join(", "));
+    }
+}

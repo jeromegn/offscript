@@ -1461,6 +1461,16 @@ extern "C" fn unikernel_entry() -> ! {
         }
     }
 
+    // The guest CSPRNG's one seed source: `rng_seed`, re-read whenever it
+    // or `resume_generation` changes (restore, reset, clone).
+    // SAFETY: the `ControlPage` is mapped for the life of the guest.
+    unsafe {
+        offscript_unikernel_host::csprng::install_seed_source(
+            &raw const ctrl.resume_generation,
+            &raw const ctrl.rng_seed,
+        );
+    }
+
     let bss_end = (&raw const __unikernel_bss_end) as u64;
     let heap_start = ctrl.heap_start_gpa.max(bss_end);
     let slot3_end = ctrl.slot3_gpa + ctrl.slot3_len;

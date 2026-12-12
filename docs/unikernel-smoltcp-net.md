@@ -55,7 +55,7 @@ and `fetch()` keeps the `HC_YIELD_ASYNC` path.
   - **Key exchange**: `secp256r1` (`p256`).
   - **Signature verification**: ECDSA P-256/P-384 and RSA PKCS#1 / PSS
     (2048–8192-bit) through `rsa`.
-  - **Randomness**: RDRAND.
+  - **Randomness**: the guest CSPRNG ([unikernel-guest-csprng.md](unikernel-guest-csprng.md)).
   - X25519 is not offered: curve25519-dalek picks a SIMD backend on x86_64
     that the soft-float kernel target cannot build.
   - Roots are `webpki-roots` plus any VMM-provisioned anchors.
@@ -88,7 +88,9 @@ and `fetch()` keeps the `HC_YIELD_ASYNC` path.
 - The first use under `FLAG_RING0_NET` probes PCI buses 0–7, brings up the
   NIC and builds the stack.
   - It reads the trust anchors the VMM provisions (below), seeds smoltcp
-    from RDRAND, and derives the clock from `rdtsc` / `ControlPage::tsc_khz`.
+    from the guest CSPRNG (and reseeds it, with fresh ISNs, DNS ids and
+    source ports, whenever `resume_generation` or `rng_seed` changes), and
+    derives the clock from `rdtsc` / `ControlPage::tsc_khz`.
   - Certificate time is `wall_clock_ns` plus the elapsed TSC.
   - The state is one `Box` behind a `.bss` pointer. A `BUSY` flag rejects
     re-entrant use.

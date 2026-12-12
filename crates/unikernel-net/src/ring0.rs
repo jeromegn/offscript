@@ -135,6 +135,17 @@ impl Ring0Net {
         }
     }
 
+    /// New TCP / DNS randomness ([`NetStack::reseed`]) after a snapshot
+    /// restore, and no TLS resumption tickets shared with the other VMs
+    /// restored from it.
+    #[inline(never)]
+    pub fn reseed(&mut self, seed: u64) {
+        self.stack.reseed(seed);
+        if let Some(tls) = self.tls.as_ref() {
+            tls.sessions().clear();
+        }
+    }
+
     /// `node:net.connect` / `tls.connect`: start a connection (`sni` =
     /// TLS from the start). Events follow from [`poll_sockets`](Self::poll_sockets).
     #[inline(never)]

@@ -107,26 +107,6 @@ fn hmac_hkdf_pbkdf2_match_rustcrypto() {
     assert_eq!(dk[..4], [0x4b, 0x00, 0x79, 0x01]);
 }
 
-#[test]
-fn random_fill_covers_bulk_and_tail() {
-    for &n in &[1usize, 16, 511, 512, 513, 4099, 65536] {
-        let mut a = std::vec![0u8; n];
-        let mut b = std::vec![0u8; n];
-        if !hw_crypto::random_fill(&mut a) {
-            return; // no RDRAND on this host
-        }
-        assert!(hw_crypto::random_fill(&mut b));
-        if n >= 16 {
-            assert_ne!(a, b);
-            // Every 16-byte block of a bulk fill is distinct (fresh key + counter).
-            let mut blocks: Vec<&[u8]> = a.chunks(16).collect();
-            blocks.sort();
-            blocks.dedup();
-            assert_eq!(blocks.len(), n.div_ceil(16));
-        }
-    }
-}
-
 /// Native throughput of the kernels (`cargo test --release -- --ignored --nocapture`).
 #[test]
 #[ignore]
@@ -164,9 +144,9 @@ fn bench_kernels() {
     let mut buf = std::vec![0u8; 65536];
     let t = Instant::now();
     for _ in 0..256 {
-        hw_crypto::random_fill(&mut buf);
+        crate::csprng::fill(&mut buf);
     }
-    std::println!("random_fill 64 KiB: {:.0} MiB/s", 16.0 / t.elapsed().as_secs_f64());
+    std::println!("csprng::fill 64 KiB (host SIMD build, not the guest): {:.0} MiB/s", 16.0 / t.elapsed().as_secs_f64());
 }
 
 /// Digest through each SHA-384/512 compression path with the same padding as

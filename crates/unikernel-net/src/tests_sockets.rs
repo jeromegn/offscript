@@ -433,6 +433,16 @@ fn keep_alive_reuses_connections_and_retries_closed_idle_ones() {
     pool.clear(&mut a);
     assert!(pool.is_empty());
     assert!(srv.borrow().accepted >= 7);
+
+    // A snapshot restore reseeds the stack (new smoltcp interface and
+    // ephemeral-port start): the address, route and neighbors come back and
+    // a fresh connection goes out.
+    let accepted = srv.borrow().accepted;
+    a.reseed(0x1234_5678_9abc_def0);
+    let (body, _) = get(&mut a, &tls, &mut pool, "GET", "http://10.0.2.2/after-reseed", &[]).unwrap();
+    assert!(body.ends_with("req=1 path=/after-reseed"), "{body}");
+    assert_eq!(srv.borrow().accepted, accepted + 1);
+    pool.clear(&mut a);
 }
 
 #[test]

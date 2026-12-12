@@ -2,12 +2,13 @@
 //! (`offscript:compression`) guest bridges.
 //!
 //! - **Web Crypto:** Symmetric `CryptoKey` material lives inside guest-side
-//!   `ExternRef`s in Slot 3. `getRandomValues`/`randomUUID`/`generateKey` use
-//!   `RDRAND`; digest, HMAC, HKDF and PBKDF2 run in Ring 0 (`SHA-NI` SHA-256);
-//!   AES-GCM/CBC/CTR/KW use `AES-NI` + `PCLMULQDQ` ([`crate::hw_crypto`]), so
-//!   Web Crypto takes 0 VMEXITs. Only when `CPUID` lacks `RDRAND` or `AES-NI`
-//!   do those operations fall back to the stateless `HC_HOST_CALL` RPCs, so
-//!   keys still survive `L2` snapshot hibernation either way.
+//!   `ExternRef`s in Slot 3. `getRandomValues`/`randomUUID`/`generateKey` draw
+//!   from the guest CSPRNG ([`crate::csprng`]); digest, HMAC, HKDF and PBKDF2
+//!   run in Ring 0 (`SHA-NI` SHA-256); AES-GCM/CBC/CTR/KW use `AES-NI` +
+//!   `PCLMULQDQ` ([`crate::hw_crypto`]), so Web Crypto takes 0 VMEXITs. Only
+//!   when `CPUID` lacks `AES-NI` do ciphers fall back to the stateless
+//!   `HC_HOST_CALL` RPC, so keys still survive `L2` snapshot hibernation
+//!   either way.
 //! - **Web Compression:** `deflate`, `deflate-raw` and `gzip` streams run in
 //!   Ring 0 ([`crate::deflate`], at most [`deflate::MAX_GUEST_CODECS`] live
 //!   per store); `brotli` and streams past the cap step chunks (`<= 64 KiB`)
@@ -20,14 +21,14 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use offscript_unikernel_abi::{
     HOST_CAP_COMPRESSION, HOST_CAP_CRYPTO, HOST_OP_COMPRESS_CREATE, HOST_OP_COMPRESS_DROP,
-    HOST_OP_COMPRESS_STEP, HOST_OP_CRYPTO_CIPHER, HOST_OP_CRYPTO_RANDOM, HostCallRequest,
+    HOST_OP_COMPRESS_STEP, HOST_OP_CRYPTO_CIPHER, HostCallRequest,
 };
 use wasmtime::{
     AnyRef, ArrayRef, ArrayRefPre, Caller, Extern, ExternRef, I31, Instance, Linker, Memory,
     Result, Rooted, Store, Val,
 };
 
-use crate::UnikernelHostState;
+use crate::{UnikernelHostState, csprng};
 use crate::deflate::{self, GuestCodec};
 use crate::hw_crypto::{self, F_AES};
 use crate::tz::HostCallFn;
@@ -172,21 +173,8 @@ fn crypto_callback(
             if len == 0 {
                 return Ok(None);
             }
-            // Ring-0 `RDRAND` (bulk: RDRAND-keyed AES-CTR), 0 VMEXITs; host CSPRNG
-            // only if unsupported/failed.
-            if hw_crypto::random_fill(&mut memory.data_mut(&mut caller)[r.clone()]) {
-                return Ok(None);
-            }
-            let req = HostCallRequest {
-                op: HOST_OP_CRYPTO_RANDOM,
-                arg0: len as u64,
-                ..Default::default()
-            };
-            let (resp, payload) = (host_call)(&req);
-            if resp.status < 0 || payload.len() != len {
-                return Err(if resp.status < 0 { -resp.status } else { 3 });
-            }
-            memory.data_mut(&mut caller)[r].copy_from_slice(payload);
+            // The guest CSPRNG, straight into linear memory: 0 VMEXITs.
+            csprng::fill(&mut memory.data_mut(&mut caller)[r]);
             return Ok(None);
         }
 
@@ -244,23 +232,9 @@ fn crypto_callback(
                     return Err(30);
                 }
                 key_bytes.copy_from_slice(&data[input_range]);
-            } else if byte_len > 0 && !hw_crypto::rdrand_fill(&mut key_bytes) {
-                // `RDRAND` unavailable: generate via the host OS CSPRNG.
-                let mut filled = 0usize;
-                while filled < byte_len {
-                    let take = (byte_len - filled).min(65536);
-                    let req = HostCallRequest {
-                        op: HOST_OP_CRYPTO_RANDOM,
-                        arg0: take as u64,
-                        ..Default::default()
-                    };
-                    let (resp, payload) = (host_call)(&req);
-                    if resp.status < 0 || payload.len() != take {
-                        return Err(3);
-                    }
-                    key_bytes[filled..filled + take].copy_from_slice(payload);
-                    filled += take;
-                }
+            } else {
+                // Generated key material never leaves the VM.
+                csprng::fill(&mut key_bytes);
             }
             if (b & 7) != 0 {
                 let last = key_bytes.last_mut().ok_or(3)?;

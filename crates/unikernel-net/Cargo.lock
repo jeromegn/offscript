@@ -497,6 +497,7 @@ name = "offscript-unikernel-crypto"
 version = "0.1.0"
 dependencies = [
  "miniz_oxide",
+ "rand_chacha",
 ]
 
 [[package]]
