@@ -157,8 +157,8 @@ impl Default for NvmeOverlayConfig {
 /// The VMM's sector-masked 4 KiB unflushed write overlay absorbs and coalesces
 /// sub-flush guest write churn in RAM, calling [`Self::commit_batch`] (or
 /// [`Self::poll_commit_batch`]) with sorted, non-overlapping `(offset, bytes)`
-/// runs on `NVMe Flush` or when [`NvmeOverlayConfig::max_unflushed_bytes`] is
-/// reached.
+/// runs on `NVMe Flush`, at [`NvmeOverlayConfig::max_unflushed_bytes`],
+/// or on the optional background writeback deadline.
 pub trait NvmeBlockBackend: Send + 'static {
     /// Zero-heap-allocation checkpoint token (e.g. `[u8; 8]` for a `u64` LSN).
     type SnapshotToken: AsRef<[u8]>;
@@ -183,7 +183,7 @@ pub trait NvmeBlockBackend: Send + 'static {
     }
 
     /// Atomic durable commit of sorted, non-overlapping `(byte_offset, data)`
-    /// runs triggered on `NVMe Flush` or VMM overlay spill.
+    /// runs triggered on `NVMe Flush`, VMM overlay spill or timed writeback.
     fn commit_batch(&mut self, runs: &[(u64, &[u8])]) -> std::io::Result<()>;
 
     /// Non-blocking batch commit: defaults to [`Self::commit_batch`]. Override

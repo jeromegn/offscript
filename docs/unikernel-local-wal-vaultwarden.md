@@ -3,7 +3,9 @@
 On 12 December 2026 the same synced local Greff peer had much lower tail
 latency on the home drive than on the build drive. The change to reuse
 the existing WAL tail mainly improved restart time for Vaultwarden.
-The app's SQLite sync policy determines whether Greff gets a write at all.
+These runs predate [timed volume writeback](unikernel-local-wal-writeback.md).
+In this baseline the app's SQLite sync policy determines whether Greff
+gets a write at all.
 
 ## A process kill can lose a successful save
 

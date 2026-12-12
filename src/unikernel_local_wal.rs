@@ -44,6 +44,8 @@ use crate::unikernel_package::deploy::{NvmeDiskRequest, ProvidedDisk};
 const PREFIX: &str = "volumes-v1";
 const BLOCK: usize = 4096;
 const META: u64 = u64::MAX;
+// Time to start a best-effort commit. Explicit NVMe flushes bypass the timer.
+const WRITEBACK_DELAY: Duration = Duration::from_millis(10);
 
 pub(crate) struct Store {
     cell: Arc<Cell>,
@@ -231,7 +233,11 @@ impl Store {
         move |req| {
             let disk = cell.runtime.block_on(cell.attach(req.app, req.volume))?;
             Ok(ProvidedDisk {
-                disk: NvmeDisk::from_backend(disk)?,
+                disk: NvmeDisk::from_backend_with_writeback(
+                    disk,
+                    cell.runtime.clone(),
+                    WRITEBACK_DELAY,
+                )?,
             })
         }
     }

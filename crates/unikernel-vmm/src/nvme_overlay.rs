@@ -44,6 +44,9 @@ const SECTOR: u64 = OVERLAY_SECTOR_SIZE as u64;
 /// guest data; the rest of `data` is never read.
 struct OverlayPage {
     sector_mask: u8,
+    // Sectors touched again while a background commit owns the old bytes.
+    #[cfg(feature = "async-storage")]
+    redirtied: u8,
     data: Box<[u8; OVERLAY_PAGE_SIZE]>,
 }
 
@@ -53,6 +56,8 @@ impl OverlayPage {
         let data: Box<[u8]> = vec![0u8; OVERLAY_PAGE_SIZE].into_boxed_slice();
         Self {
             sector_mask: 0,
+            #[cfg(feature = "async-storage")]
+            redirtied: 0,
             data: data.try_into().expect("4 KiB page"),
         }
     }
@@ -87,6 +92,8 @@ pub struct NvmeOverlayStats {
     pub snapshot_commits: u64,
     /// Single writes larger than `max_unflushed_bytes`, committed directly.
     pub write_through_commits: u64,
+    /// Commits triggered by the maximum age of unflushed data.
+    pub background_commits: u64,
     /// Bytes and runs handed to the backend by all commits above.
     pub committed_bytes: u64,
     pub committed_runs: u64,
@@ -102,6 +109,8 @@ pub(crate) enum CommitReason {
     Spill,
     Snapshot,
     WriteThrough,
+    #[cfg(feature = "async-storage")]
+    Background,
 }
 
 /// How much of a byte range the overlay holds.
@@ -120,6 +129,8 @@ pub enum OverlayCoverage {
 pub struct NvmeWriteOverlay {
     pages: BTreeMap<u64, OverlayPage>,
     dirty_sectors: usize,
+    #[cfg(feature = "async-storage")]
+    writing_back: bool,
     stats: NvmeOverlayStats,
     // The read path takes `&self` (`NvmeDisk::poll_read_at`).
     read_full_hits: Cell<u64>,
@@ -168,6 +179,34 @@ impl NvmeWriteOverlay {
     pub fn clear(&mut self) {
         self.pages.clear();
         self.dirty_sectors = 0;
+    }
+
+    #[cfg(feature = "async-storage")]
+    pub(crate) fn begin_writeback(&mut self) {
+        debug_assert!(!self.writing_back);
+        self.writing_back = true;
+    }
+
+    /// The pending commit already owns its bytes. Keep the full live view
+    /// until it lands, then retire just the sectors it still covers.
+    #[cfg(feature = "async-storage")]
+    pub(crate) fn finish_writeback(&mut self, ok: bool, more_writes: bool) {
+        self.writing_back = false;
+        if !more_writes {
+            if ok {
+                self.clear();
+            }
+            return;
+        }
+        self.dirty_sectors = 0;
+        self.pages.retain(|_, page| {
+            if ok {
+                page.sector_mask = page.redirtied;
+            }
+            page.redirtied = 0;
+            self.dirty_sectors += page.sector_mask.count_ones() as usize;
+            page.sector_mask != 0
+        });
     }
 
     /// Whether staging `len` bytes at `off` keeps [`Self::resident_bytes`]
@@ -219,6 +258,10 @@ impl NvmeWriteOverlay {
             self.dirty_sectors += (mask & !page.sector_mask).count_ones() as usize;
             self.stats.rewritten_sectors += u64::from((mask & page.sector_mask).count_ones());
             page.sector_mask |= mask;
+            #[cfg(feature = "async-storage")]
+            if self.writing_back {
+                page.redirtied |= mask;
+            }
             pos += n as u64;
             remaining -= n;
         }
@@ -425,6 +468,8 @@ impl NvmeWriteOverlay {
             CommitReason::Spill => self.stats.spill_commits += 1,
             CommitReason::Snapshot => self.stats.snapshot_commits += 1,
             CommitReason::WriteThrough => self.stats.write_through_commits += 1,
+            #[cfg(feature = "async-storage")]
+            CommitReason::Background => self.stats.background_commits += 1,
         }
         self.stats.committed_runs += runs as u64;
         self.stats.committed_bytes += bytes as u64;

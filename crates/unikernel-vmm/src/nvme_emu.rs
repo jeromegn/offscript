@@ -64,14 +64,90 @@ pub use crate::nvme_overlay::{
 use crate::nvme_backend::ErasedNvmeBackend;
 use crate::nvme_overlay::{CommitReason, NVME_MAX_QUEUES as MAX_QUEUES, NvmeWriteOverlay};
 
+#[cfg(feature = "async-storage")]
+#[path = "nvme_writeback.rs"]
+mod writeback;
+
 enum DiskBacking {
     File(File),
     Memory(Vec<u8>),
-    Custom {
-        backend: Box<dyn ErasedNvmeBackend>,
-        overlay: NvmeWriteOverlay,
-        config: NvmeOverlayConfig,
-    },
+    Custom { storage: Storage, config: NvmeOverlayConfig },
+}
+
+struct Buffer {
+    backend: Box<dyn ErasedNvmeBackend>,
+    overlay: NvmeWriteOverlay,
+}
+
+impl Buffer {
+    fn start_commit(&mut self, reason: CommitReason) -> StoragePoll<()> {
+        let (poll, runs) = self.overlay.with_commit_runs(|runs| {
+            (self.backend.poll_commit_batch(runs), runs.len())
+        });
+        self.overlay.note_commit(reason, runs, self.overlay.dirty_bytes());
+        poll
+    }
+
+    fn restore(&mut self, token: Option<&[u8]>, snap: &NvmeOverlaySnapshot) -> std::io::Result<()> {
+        // Rewind first: if the backend refuses, unflushed writes survive.
+        if let Some(token) = token && self.backend.durable_token_buf().as_slice() != token {
+            self.backend.rewind_to_token(token)?;
+        }
+        self.overlay.load_snapshot(snap);
+        Ok(())
+    }
+}
+
+enum Storage {
+    Inline(Buffer),
+    #[cfg(feature = "async-storage")]
+    Timed(std::sync::Arc<writeback::Writeback>),
+}
+
+impl Storage {
+    fn read<R>(&self, f: impl FnOnce(&Buffer) -> R) -> R {
+        match self {
+            Self::Inline(b) => f(b),
+            #[cfg(feature = "async-storage")]
+            Self::Timed(disk) => disk.read(f),
+        }
+    }
+
+    fn stage(
+        &mut self,
+        f: impl FnOnce(&mut Buffer) -> std::io::Result<Option<StagePoll>>,
+    ) -> std::io::Result<Option<StagePoll>> {
+        match self {
+            Self::Inline(b) => f(b),
+            #[cfg(feature = "async-storage")]
+            Self::Timed(disk) => disk.stage(f),
+        }
+    }
+
+    fn poll_commit(&mut self, reason: CommitReason) -> StoragePoll<()> {
+        match self {
+            Self::Inline(b) => {
+                if b.overlay.is_empty() {
+                    return StoragePoll::Ready(Ok(()));
+                }
+                let poll = b.start_commit(reason);
+                if let StoragePoll::Ready(Ok(())) = poll {
+                    b.overlay.clear();
+                }
+                poll
+            }
+            #[cfg(feature = "async-storage")]
+            Self::Timed(disk) => disk.poll_commit(reason),
+        }
+    }
+
+    fn restore(&mut self, token: Option<&[u8]>, snap: &NvmeOverlaySnapshot) -> std::io::Result<()> {
+        match self {
+            Self::Inline(b) => b.restore(token, snap),
+            #[cfg(feature = "async-storage")]
+            Self::Timed(disk) => disk.restore(token, snap),
+        }
+    }
 }
 
 /// Outcome of staging one write segment into a [`NvmeDisk`].
@@ -170,13 +246,37 @@ impl NvmeDisk {
         let read_only = backend.read_only();
         Ok(Self {
             backing: DiskBacking::Custom {
-                backend: Box::new(backend),
-                overlay: NvmeWriteOverlay::new(),
+                storage: Storage::Inline(Buffer {
+                    backend: Box::new(backend),
+                    overlay: NvmeWriteOverlay::new(),
+                }),
                 config,
             },
             size,
             read_only,
         })
+    }
+
+    /// Opt in to age-based writeback on a shared Tokio runtime. Requires
+    /// nonblocking backend polls. Snapshots drain the overlay before capture
+    /// so the durable token cannot move underneath a saved inline tail.
+    #[cfg(feature = "async-storage")]
+    pub fn from_backend_with_writeback(
+        backend: impl NvmeBlockBackend,
+        runtime: tokio::runtime::Handle,
+        delay: std::time::Duration,
+    ) -> Result<Self> {
+        ensure!(!delay.is_zero(), "writeback delay must be positive");
+        let mut disk = Self::from_backend(backend)?;
+        let DiskBacking::Custom { storage: Storage::Inline(b), mut config } = disk.backing else {
+            unreachable!()
+        };
+        config.max_snapshot_overlay_bytes = 0;
+        disk.backing = DiskBacking::Custom {
+            storage: Storage::Timed(writeback::Writeback::new(b, runtime, delay)),
+            config,
+        };
+        Ok(disk)
     }
 
     pub fn size(&self) -> u64 {
@@ -198,7 +298,7 @@ impl NvmeDisk {
     /// Current durable checkpoint token of a custom backend (`empty` for file/memory).
     pub fn durable_token(&self) -> SnapshotTokenBuf {
         match &self.backing {
-            DiskBacking::Custom { backend, .. } => backend.durable_token_buf(),
+            DiskBacking::Custom { storage, .. } => storage.read(|b| b.backend.durable_token_buf()),
             DiskBacking::File(_) | DiskBacking::Memory(_) => SnapshotTokenBuf::empty(),
         }
     }
@@ -218,16 +318,21 @@ impl NvmeDisk {
     }
 
     /// Change the overlay thresholds of a custom backend (applies from the next write).
+    /// Timed disks always drain at snapshot capture.
     pub fn set_overlay_config(&mut self, new: NvmeOverlayConfig) {
-        if let DiskBacking::Custom { config, .. } = &mut self.backing {
+        if let DiskBacking::Custom { config, storage: _storage } = &mut self.backing {
             *config = new;
+            #[cfg(feature = "async-storage")]
+            if matches!(_storage, Storage::Timed(_)) {
+                config.max_snapshot_overlay_bytes = 0;
+            }
         }
     }
 
     /// Unique unflushed dirty sector bytes held in the VMM overlay.
     pub fn unflushed_bytes(&self) -> usize {
         match &self.backing {
-            DiskBacking::Custom { overlay, .. } => overlay.dirty_bytes(),
+            DiskBacking::Custom { storage, .. } => storage.read(|b| b.overlay.dirty_bytes()),
             DiskBacking::File(_) | DiskBacking::Memory(_) => 0,
         }
     }
@@ -235,7 +340,7 @@ impl NvmeDisk {
     /// Host memory held by overlay pages (`4 KiB` per dirty frame).
     pub fn overlay_resident_bytes(&self) -> usize {
         match &self.backing {
-            DiskBacking::Custom { overlay, .. } => overlay.resident_bytes(),
+            DiskBacking::Custom { storage, .. } => storage.read(|b| b.overlay.resident_bytes()),
             DiskBacking::File(_) | DiskBacking::Memory(_) => 0,
         }
     }
@@ -243,7 +348,7 @@ impl NvmeDisk {
     /// Overlay counters (all zero for file / memory backings).
     pub fn overlay_stats(&self) -> NvmeOverlayStats {
         match &self.backing {
-            DiskBacking::Custom { overlay, .. } => overlay.stats(),
+            DiskBacking::Custom { storage, .. } => storage.read(|b| b.overlay.stats()),
             DiskBacking::File(_) | DiskBacking::Memory(_) => NvmeOverlayStats::default(),
         }
     }
@@ -257,8 +362,8 @@ impl NvmeDisk {
                 buf.copy_from_slice(&m[off as usize..off as usize + buf.len()]);
                 StoragePoll::Ready(Ok(ReadCompletion::FilledInPlace))
             }
-            DiskBacking::Custom { backend, overlay, .. } => {
-                overlay.poll_read_through(backend.as_ref(), off, buf)
+            DiskBacking::Custom { storage, .. } => {
+                storage.read(|b| b.overlay.poll_read_through(b.backend.as_ref(), off, buf))
             }
         }
     }
@@ -294,34 +399,30 @@ impl NvmeDisk {
                 m[off as usize..off as usize + buf.len()].copy_from_slice(buf);
                 Ok(StagePoll::Done)
             }
-            DiskBacking::Custom { backend, overlay, config } => {
+            DiskBacking::Custom { storage, config } => {
                 let cap = config.max_unflushed_bytes;
-                if overlay.fits_after_stage(off, buf.len(), cap) {
-                    overlay.stage(off, buf)?;
-                    return Ok(StagePoll::Done);
-                }
-                if !overlay.is_empty() {
-                    let (poll, runs) =
-                        overlay.with_commit_runs(|runs| (backend.poll_commit_batch(runs), runs.len()));
-                    let bytes = overlay.dirty_bytes();
-                    overlay.note_commit(CommitReason::Spill, runs, bytes);
-                    match poll {
-                        StoragePoll::Ready(r) => {
-                            r?;
-                            overlay.clear();
-                        }
-                        // Cleared by `finish_commit` once the commit lands.
-                        StoragePoll::Pending(fut) => return Ok(StagePoll::SpillPending(fut)),
+                let stage = |b: &mut Buffer| {
+                    if b.overlay.fits_after_stage(off, buf.len(), cap) {
+                        return b.overlay.stage(off, buf).map(|()| Some(StagePoll::Done));
                     }
+                    if !b.overlay.is_empty() {
+                        return Ok(None);
+                    }
+                    b.overlay.note_commit(CommitReason::WriteThrough, 1, buf.len());
+                    match b.backend.poll_commit_batch(&[(off, buf)]) {
+                        StoragePoll::Ready(r) => r.map(|()| Some(StagePoll::Done)),
+                        StoragePoll::Pending(fut) => Ok(Some(StagePoll::WriteThroughPending(fut))),
+                    }
+                };
+                if let Some(outcome) = storage.stage(stage)? {
+                    return Ok(outcome);
                 }
-                if overlay.fits_after_stage(off, buf.len(), cap) {
-                    overlay.stage(off, buf)?;
-                    return Ok(StagePoll::Done);
-                }
-                overlay.note_commit(CommitReason::WriteThrough, 1, buf.len());
-                match backend.poll_commit_batch(&[(off, buf)]) {
-                    StoragePoll::Ready(r) => r.map(|()| StagePoll::Done),
-                    StoragePoll::Pending(fut) => Ok(StagePoll::WriteThroughPending(fut)),
+                match storage.poll_commit(CommitReason::Spill) {
+                    StoragePoll::Ready(r) => {
+                        r?;
+                        Ok(storage.stage(stage)?.expect("empty overlay after spill"))
+                    }
+                    StoragePoll::Pending(fut) => Ok(StagePoll::SpillPending(fut)),
                 }
             }
         }
@@ -329,12 +430,13 @@ impl NvmeDisk {
 
     /// Retire an asynchronous commit issued by [`Self::stage_write`] or a
     /// flush: on success the overlay content it covered is durable and
-    /// dropped; on failure it stays staged for the next flush.
+    /// dropped; on failure it stays staged for the next flush. Timed storage
+    /// retires its own sectors under the commit lock.
     fn finish_commit(&mut self, ok: bool) {
-        if let DiskBacking::Custom { overlay, .. } = &mut self.backing
+        if let DiskBacking::Custom { storage: Storage::Inline(b), .. } = &mut self.backing
             && ok
         {
-            overlay.clear();
+            b.overlay.clear();
         }
     }
 
@@ -369,19 +471,7 @@ impl NvmeDisk {
         match &mut self.backing {
             DiskBacking::File(f) => StoragePoll::Ready(f.sync_data()),
             DiskBacking::Memory(_) => StoragePoll::Ready(Ok(())),
-            DiskBacking::Custom { backend, overlay, .. } => {
-                if overlay.is_empty() {
-                    return StoragePoll::Ready(Ok(()));
-                }
-                let (poll, runs) =
-                    overlay.with_commit_runs(|runs| (backend.poll_commit_batch(runs), runs.len()));
-                let bytes = overlay.dirty_bytes();
-                overlay.note_commit(reason, runs, bytes);
-                if let StoragePoll::Ready(Ok(())) = poll {
-                    overlay.clear();
-                }
-                poll
-            }
+            DiskBacking::Custom { storage, .. } => storage.poll_commit(reason),
         }
     }
 
@@ -434,21 +524,20 @@ impl NvmeDisk {
                 return Ok((SnapshotTokenBuf::empty(), NvmeOverlaySnapshot::default()));
             }
         };
-        if self.unflushed_bytes() > threshold {
+        if threshold == 0 || self.unflushed_bytes() > threshold {
             self.commit_overlay_blocking(CommitReason::Snapshot)?;
         }
-        let DiskBacking::Custom { backend, overlay, .. } = &self.backing else {
+        let DiskBacking::Custom { storage, .. } = &self.backing else {
             unreachable!("checked above")
         };
-        Ok((backend.durable_token_buf(), overlay.snapshot()))
+        Ok(storage.read(|b| (b.backend.durable_token_buf(), b.overlay.snapshot())))
     }
 
     /// Stage a snapshot's unflushed sectors: into the overlay of a custom
     /// backend, or written in place for file / memory backings.
     fn load_overlay(&mut self, snap: &NvmeOverlaySnapshot) -> std::io::Result<()> {
-        if let DiskBacking::Custom { overlay, .. } = &mut self.backing {
-            overlay.load_snapshot(snap);
-            return Ok(());
+        if let DiskBacking::Custom { storage, .. } = &mut self.backing {
+            return storage.restore(None, snap);
         }
         snap.for_each_run(|off, bytes| self.write_at(off, bytes))
     }
@@ -456,18 +545,13 @@ impl NvmeDisk {
     /// Discard unflushed writes, rewind the backend to `token` (skipped when
     /// it is already there) and re-stage `overlay_snap`.
     fn rewind(&mut self, token: &[u8], overlay_snap: &NvmeOverlaySnapshot) -> std::io::Result<()> {
-        let DiskBacking::Custom { backend, overlay, .. } = &mut self.backing else {
+        let DiskBacking::Custom { storage, .. } = &mut self.backing else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
                 "NVMe file/memory backings cannot rewind to a snapshot token",
             ));
         };
-        // Rewind first: if the backend refuses, unflushed writes survive.
-        if backend.durable_token_buf().as_slice() != token {
-            backend.rewind_to_token(token)?;
-        }
-        overlay.load_snapshot(overlay_snap);
-        Ok(())
+        storage.restore(Some(token), overlay_snap)
     }
 }
 
@@ -1617,13 +1701,13 @@ impl NvmeEmulator {
             // non-contiguous pages, but overlay masks cover whole sectors.
             let mut gathered = None;
             if segs.len() > 1 && segs[0].1 % crate::nvme_overlay::OVERLAY_SECTOR_SIZE != 0
-                && let DiskBacking::Custom { overlay, config, .. } = &mut self.disk.backing
+                && let DiskBacking::Custom { storage, config } = &mut self.disk.backing
             {
-                if overlay.fits_after_stage(off, bytes as usize, config.max_unflushed_bytes) {
+                if storage.read(|b| b.overlay.fits_after_stage(off, bytes as usize, config.max_unflushed_bytes)) {
                     // Copy directly into overlay pages, even across PRP boundaries.
                     let mut parts = segs.into_iter();
                     let mut src: &[u8] = &[];
-                    let result = overlay.stage_from(off, bytes as usize, |mut dst| {
+                    let result = storage.stage(|b| b.overlay.stage_from(off, bytes as usize, |mut dst| {
                         while !dst.is_empty() {
                             if src.is_empty() {
                                 let (gpa, len) = parts.next().expect("validated PRP length");
@@ -1634,7 +1718,7 @@ impl NvmeEmulator {
                             dst = &mut dst[n..];
                             src = &src[n..];
                         }
-                    });
+                    }).map(|()| Some(StagePoll::Done)));
                     if result.is_err() {
                         return Some(SC_INTERNAL_ERROR);
                     }
@@ -2012,6 +2096,8 @@ mod tests {
     #[derive(Default)]
     struct Store {
         fail_commit: bool,
+        #[cfg(feature = "async-storage")]
+        gate: Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
         versions: HashMap<u64, Arc<Vec<u8>>>,
         next_lsn: u64,
         commits: Vec<Vec<(u64, usize)>>,
@@ -2089,6 +2175,14 @@ mod tests {
             }
             // The LSN is assigned now; the future only models the latency.
             let r = NvmeBlockBackend::commit_batch(self, runs);
+            #[cfg(feature = "async-storage")]
+            if let Some((start, wait)) = self.store.lock().unwrap().gate.take() {
+                return StoragePoll::Pending(Box::pin(async move {
+                    start.send(()).unwrap();
+                    wait.await.unwrap();
+                    r
+                }));
+            }
             StoragePoll::Pending(Box::pin(async move { r }))
         }
         fn durable_token(&self) -> [u8; 8] {
@@ -2177,6 +2271,166 @@ mod tests {
     fn custom_emu(config: NvmeOverlayConfig, async_io: bool) -> (NvmeEmulator, Arc<Mutex<Store>>) {
         let (backend, store) = TestBackend::new(DISK, async_io);
         (NvmeEmulator::new(NvmeDisk::from_backend_with_config(backend, config).unwrap()), store)
+    }
+
+    #[cfg(feature = "async-storage")]
+    mod timed {
+        use super::*;
+        use std::time::Duration;
+        use tokio::{runtime::Handle, sync::oneshot, time::timeout};
+
+        fn disk(ms: u64) -> (NvmeDisk, Arc<Mutex<Store>>) {
+            let (backend, store) = TestBackend::new(DISK, true);
+            let disk = NvmeDisk::from_backend_with_writeback(
+                backend, Handle::current(), Duration::from_millis(ms),
+            ).unwrap();
+            (disk, store)
+        }
+
+        fn pause(store: &Mutex<Store>) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+            let (start, started) = oneshot::channel();
+            let (resume, wait) = oneshot::channel();
+            store.lock().unwrap().gate = Some((start, wait));
+            (started, resume)
+        }
+
+        #[tokio::test]
+        async fn idle_split_write_reaches_backend_and_no_empty_flush_follows() {
+            let (disk, store) = disk(2);
+            let mut e = NvmeEmulator::new(disk);
+            let mut ram = Ram::new();
+            let mut q = bring_up(&mut e, &mut ram);
+            let first = DATA + 4096 - 12;
+            let second = DATA + 8192;
+            ram.at(first)[..12].fill(1);
+            ram.at(second)[..500].fill(2);
+            assert_eq!(q.submit(&mut e, &mut ram, 1, cmd(0x01, 0, 1, first, second, 7, 0, 0)), SC_SUCCESS);
+            timeout(Duration::from_secs(3), async {
+                while e.disk().unflushed_bytes() != 0 {
+                    tokio::task::yield_now().await;
+                }
+            }).await.unwrap();
+            assert_eq!(e.disk().overlay_stats().background_commits, 1);
+            assert!(matches!(e.disk_mut().poll_flush(), StoragePoll::Ready(Ok(()))));
+            let st = store.lock().unwrap();
+            assert_eq!(st.commits, [vec![(7 * 512, 512)]]);
+            assert_eq!(&st.versions[&1][3584..3596], &[1; 12]);
+            assert_eq!(&st.versions[&1][3596..4096], &[2; 500]);
+        }
+
+        #[tokio::test]
+        async fn continuous_overwrites_do_not_postpone_first_deadline() {
+            let (mut d, store) = disk(20);
+            let (started, resume) = pause(&store);
+            d.write_at(0, &[1; 512]).unwrap();
+            timeout(Duration::from_secs(3), async {
+                tokio::select! {
+                    event = started => event.unwrap(),
+                    () = async {
+                        loop {
+                            d.write_at(0, &[2; 512]).unwrap();
+                            tokio::time::sleep(Duration::from_millis(1)).await;
+                        }
+                    } => unreachable!(),
+                }
+            }).await.unwrap();
+            resume.send(()).unwrap();
+            d.begin_final_flush().await.1.unwrap();
+            assert_eq!(store.lock().unwrap().commits[0], vec![(0, 512)]);
+        }
+
+        #[tokio::test]
+        async fn flush_joins_pending_writeback_and_covers_newer_sectors() {
+            let (mut d, store) = disk(2);
+            let (started, resume) = pause(&store);
+            d.write_at(0, &[1; 8192]).unwrap();
+            d.write_at(0, &[2; 512]).unwrap();
+            timeout(Duration::from_secs(3), started).await.unwrap().unwrap();
+            // Overwrite one in-flight sector, add another in a new page.
+            d.write_at(512, &[3; 512]).unwrap();
+            d.write_at(8192, &[4; 512]).unwrap();
+            let mut view = [0; 1536];
+            d.read_at(0, &mut view).unwrap();
+            assert_eq!(&view[..512], &[2; 512]);
+            assert_eq!(&view[512..1024], &[3; 512]);
+            assert_eq!(&view[1024..], &[1; 512]);
+            let StoragePoll::Pending(mut barrier) = d.poll_flush() else { panic!() };
+            assert!(timeout(Duration::from_millis(10), &mut barrier).await.is_err());
+            resume.send(()).unwrap();
+            timeout(Duration::from_secs(3), barrier).await.unwrap().unwrap();
+            assert_eq!(d.unflushed_bytes(), 0);
+            let st = store.lock().unwrap();
+            assert_eq!(st.commits, [vec![(0, 8192)], vec![(512, 512), (8192, 512)]]);
+            assert_eq!(&st.versions[&2][..1536], &view);
+            assert_eq!(&st.versions[&2][8192..8704], &[4; 512]);
+        }
+
+        #[tokio::test]
+        async fn failed_writeback_reports_error_and_retains_old_and_new_writes() {
+            let (mut d, store) = disk(2);
+            let (started, resume) = pause(&store);
+            store.lock().unwrap().fail_commit = true;
+            d.write_at(0, &[1; 4096]).unwrap();
+            timeout(Duration::from_secs(3), started).await.unwrap().unwrap();
+            d.write_at(0, &[2; 512]).unwrap();
+            d.write_at(4096, &[3; 512]).unwrap();
+            store.lock().unwrap().fail_commit = false;
+            resume.send(()).unwrap();
+            let (disk, result) = d.begin_final_flush().await;
+            assert!(result.unwrap_err().to_string().contains("quorum unavailable"));
+            assert_eq!(disk.unflushed_bytes(), 4608);
+            let (disk, result) = disk.begin_final_flush().await;
+            result.unwrap();
+            assert_eq!(disk.unflushed_bytes(), 0);
+            let st = store.lock().unwrap();
+            assert_eq!(st.commits, [vec![(0, 4608)]]);
+            assert_eq!(&st.versions[&1][..512], &[2; 512]);
+            assert_eq!(&st.versions[&1][512..4096], &[1; 3584]);
+            assert_eq!(&st.versions[&1][4096..4608], &[3; 512]);
+        }
+
+        #[tokio::test]
+        async fn retry_on_idle_volume_preserves_first_error_until_flush() {
+            let (mut d, store) = disk(2);
+            let (started, resume) = pause(&store);
+            store.lock().unwrap().fail_commit = true;
+            d.write_at(0, &[5; 512]).unwrap();
+            timeout(Duration::from_secs(3), started).await.unwrap().unwrap();
+            store.lock().unwrap().fail_commit = false;
+            resume.send(()).unwrap();
+            timeout(Duration::from_secs(4), async {
+                while d.unflushed_bytes() != 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }).await.unwrap();
+            assert_eq!(d.overlay_stats().background_commits, 2);
+            assert!(d.flush().unwrap_err().to_string().contains("quorum unavailable"));
+            d.flush().unwrap();
+            assert_eq!(store.lock().unwrap().commits, [vec![(0, 512)]]);
+        }
+
+        #[tokio::test]
+        async fn explicit_barriers_bypass_timer_and_snapshots_drain() {
+            let (mut d, store) = disk(60_000);
+            d.set_overlay_config(NvmeOverlayConfig { max_unflushed_bytes: 4096, ..Default::default() });
+            d.write_at(0, &[7; 4096]).unwrap();
+            d.write_at(4096, &[8; 512]).unwrap();
+            assert_eq!(d.overlay_stats().spill_commits, 1);
+            let (token, tail) = d.capture_state().unwrap();
+            assert_eq!(tail.dirty_bytes(), 0);
+            assert_eq!(d.overlay_stats().snapshot_commits, 1);
+            d.write_at(0, &[0; 512]).unwrap();
+            d.rewind(token.as_slice(), &tail).unwrap();
+            assert_eq!(d.unflushed_bytes(), 0);
+            d.write_at(0, &[9; 8192]).unwrap();
+            assert_eq!(d.overlay_stats().write_through_commits, 1);
+            d.write_at(0, &[8; 512]).unwrap();
+            let (disk, result) = d.begin_final_flush().await;
+            result.unwrap();
+            assert_eq!(disk.overlay_stats().background_commits, 0);
+            assert_eq!(disk.overlay_stats().flush_commits, 1);
+            assert_eq!(store.lock().unwrap().commits.len(), 4);
+        }
     }
 
     #[test]

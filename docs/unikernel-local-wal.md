@@ -22,10 +22,10 @@ state=$(mktemp -d)
 ```
 
 This Vaultwarden example explicitly requests a flush per SQLite commit.
-With the port's default `NORMAL`, [a process kill lost acknowledged
-ciphers](unikernel-local-wal-vaultwarden.md) that were still in the
-per-volume overlay. The guest must request a flush for the durability
-guarantee below.
+With the port's default `NORMAL`, a save can be acknowledged before the
+guest asks for durability. [Background writeback](unikernel-local-wal-writeback.md)
+reduces the number of saves exposed to a crash. Only a successful flush
+gives the guest the durability guarantee below.
 
 Create each volume explicitly before deploying. Use the same state directory
 and flag on each command. Creation needs exclusive access to the store, so
@@ -47,9 +47,10 @@ includes Greff's iroh dependency but uses `LocalTransport`.
 | Guest operation | Host work | What survives a crash |
 | --- | --- | --- |
 | Read | Check dirty sectors, SlateDB memtables, cached SST blocks and local SST files. Missing blocks return zeros. | Reads include writes still in the overlay. |
-| Write | Stage updated 512-byte sectors in a bounded 4 MiB overlay per attached disk. | Best effort until a flush. Spills commit earlier. |
+| Write | Stage 512-byte sectors in a 4 MiB overlay per attached disk. Start a 10 ms timer on the first dirty write. | Best effort. Capacity spills and the timer can commit early. |
+| Timer expires | Commit dirty sectors through the same synced WAL path. New writes stay in the overlay for the next batch. | No guarantee at the 10 ms mark. Queueing and sync take additional time. |
 | NVMe Flush with dirty data | Commit sorted runs plus a new volume token in one SlateDB batch. Wait for WAL flush and that batch's durability handle. | One peer has synced the batch on its disk. No remote replica. |
-| Empty flush | No new batch. | Previously acknowledged flushes retain their guarantee. |
+| Empty flush | No new batch. Report any outstanding background failure. | Previously acknowledged flushes retain their guarantee. |
 | Background publication | Freeze a shared memtable, write L0 SSTs and advance the manifest in the object store. | Reopening can recover covered sequences from the SSTs. |
 | Orderly stop | Drain volumes, propagate flush failures, close the database with a final memtable flush. | Shutdown errors reach the CLI. |
 
