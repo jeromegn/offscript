@@ -2,14 +2,15 @@
 //! `offscript vm package | inspect | deploy` (`docs/unikernel-packaging.md`).
 //!
 //! - [`package`] turns a JS/TS app, a `--link runtime` Offscript unit, or a
-//!   native WASI `.wasm` server into one `OFFSPKG1` file: manifest, the AoT
-//!   `unit.cwasm`, the `L1` checkpoint taken after `$init` (with the `/nvme`
-//!   controller state when a volume is attached) and the `/nvme` image the
-//!   checkpoint was taken against.
+//!   native WASI `.wasm` server into one stateless `OFFSPKG1` file: manifest,
+//!   the AoT `unit.cwasm`, read-only static files, and (for apps without a
+//!   volume) the `L1` checkpoint taken after `$init`. A package never carries
+//!   disk contents; it can only declare that the app needs a volume.
 //! - [`inspect_package`] verifies every SHA-256 digest and summarizes it.
 //! - [`deploy::DeployServerBuilder`] (`--features http`) serves many packages
 //!   behind one HTTP/1.1 listener, routing by `X-Offscript-App`, `Host`
-//!   subdomain or a default app, with per-tenant persistent NVMe disks.
+//!   subdomain or a default app, and attaches each app's volume
+//!   ([`crate::unikernel_volume`]) when its package requires one.
 //!
 //! The container is indexed: a fixed header and section directory (`kind`,
 //! `offset`, `len`, `sha256`) followed by the sections and a whole-file
@@ -25,7 +26,6 @@ use anyhow::{Context, Result, bail, ensure};
 use kvm_ioctls::Kvm;
 use offscript_unikernel_abi::{CALL_OFFSCRIPT_RUN, HOST_CAP_ALL};
 use offscript_unikernel_vmm::net_backend::EgressPolicy;
-use offscript_unikernel_vmm::nvme_backend::NvmeBlockBackend;
 use offscript_unikernel_vmm::nvme_emu::{NvmeDisk, NvmeEmulator};
 use offscript_unikernel_vmm::snapshot::{
     MaterializedSnapshot, SnapshotKind, SnapshotLayer, WarmVm, sha256_bytes,
@@ -49,8 +49,10 @@ use std::time::Instant;
 // ---------------------------------------------------------------------------
 
 const PACKAGE_MAGIC: [u8; 8] = *b"OFFSPKG1";
-/// Container (and manifest) format version.
-pub const PACKAGE_FORMAT_VERSION: u32 = 1;
+/// Container (and manifest) format version. Version 1 could carry an `/nvme`
+/// disk image; version 2 packages are stateless and only declare a volume
+/// requirement (see [`VolumeRequirement`]).
+pub const PACKAGE_FORMAT_VERSION: u32 = 2;
 /// `magic` + `version: u32` + `section_count: u32`.
 const HEADER_LEN: u64 = 16;
 /// `kind: u32` + `flags: u32` + `offset: u64` + `stored_len: u64` +
@@ -62,10 +64,8 @@ const MAX_SECTIONS: u32 = 16;
 /// The section is zstd-compressed by the container (`raw_len` = decoded size).
 const SECTION_FLAG_ZSTD: u32 = 1;
 const ZSTD_LEVEL: i32 = 3;
-/// Bounded host I/O chunk for hashing, seeding and image compression.
+/// Bounded host I/O chunk for hashing and extraction.
 const IO_CHUNK: usize = 1 << 20;
-/// Package-time `/nvme` volumes use the controller's default 512 B LBAs.
-const NVME_BLOCK: usize = 512;
 /// Default Slot 3 (guest RAM) cap for standalone Wasm packages.
 const DEFAULT_STANDALONE_SLOT3_MB: u64 = 256;
 /// `init_console` kept in the manifest (the rest is dropped).
@@ -80,7 +80,7 @@ pub enum SectionKind {
     Manifest = 1,
     UnitCwasm = 2,
     L1Snapshot = 3,
-    NvmeSeed = 4,
+    // 4 was `nvme-seed.fat.zst` (format 1); packages no longer carry disks.
     /// Slot 0 WASI pass-through runtime of a standalone Wasm package.
     RuntimeCwasm = 5,
     /// Read-only static directories (`--static-dir`), an `OFFSTAT1` archive.
@@ -93,7 +93,6 @@ impl SectionKind {
             Self::Manifest => "manifest.json",
             Self::UnitCwasm => "unit.cwasm",
             Self::L1Snapshot => "l1.snap",
-            Self::NvmeSeed => "nvme-seed.fat.zst",
             Self::RuntimeCwasm => "runtime.cwasm",
             Self::StaticFiles => "static-files",
         }
@@ -104,7 +103,7 @@ impl SectionKind {
             1 => Self::Manifest,
             2 => Self::UnitCwasm,
             3 => Self::L1Snapshot,
-            4 => Self::NvmeSeed,
+            4 => bail!("section kind 4 (nvme-seed) is a format-1 disk image; packages no longer carry disks"),
             5 => Self::RuntimeCwasm,
             6 => Self::StaticFiles,
             other => bail!("unknown .offspkg section kind {other}"),
@@ -228,7 +227,14 @@ impl PackageFile {
         file.read_exact_at(&mut head, 0)?;
         ensure!(head[..8] == PACKAGE_MAGIC, "{} is not an .offspkg (bad magic)", path.display());
         let version = u32::from_le_bytes(head[8..12].try_into().unwrap());
-        ensure!(version == PACKAGE_FORMAT_VERSION, "unsupported .offspkg version {version}");
+        ensure!(
+            version != 1,
+            "{} is a format-1 .offspkg, which could carry an /nvme disk image. Packages are now stateless: \
+             rebuild it with `offscript vm package` (declare storage with `--volume /nvme[:MIN_MB]`) and create \
+             the app's volume with `offscript vm volume create`",
+            path.display()
+        );
+        ensure!(version == PACKAGE_FORMAT_VERSION, "unsupported .offspkg version {version} (this build reads {PACKAGE_FORMAT_VERSION})");
         let count = u32::from_le_bytes(head[12..16].try_into().unwrap());
         ensure!(count <= MAX_SECTIONS, ".offspkg declares {count} sections (max {MAX_SECTIONS})");
         let dir_end = HEADER_LEN + ENTRY_LEN * u64::from(count);
@@ -349,6 +355,11 @@ impl PackageFile {
             "unsupported manifest format_version {}",
             manifest.format_version
         );
+        validate_volume_requirements(&manifest.volumes)?;
+        ensure!(
+            manifest.volumes.is_empty() || manifest.l1.is_none(),
+            "package declares a volume but carries a post-$init snapshot"
+        );
         // The manifest's own digest list must describe the directory exactly.
         for e in self.entries.iter().filter(|e| e.kind != SectionKind::Manifest) {
             let info = manifest
@@ -433,16 +444,41 @@ pub struct SectionInfo {
     pub sha256: String,
 }
 
+/// A volume the app needs at run time (`--volume /nvme[:MIN_MB]`). The
+/// package carries only this requirement, never disk contents: the app's
+/// volume is created with `offscript vm volume create` and attached by the
+/// runtime at start. A list so named volumes and other mount points can be
+/// added later; today at most one entry, mounted at `/nvme`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NvmeSeedInfo {
-    /// `seed-dir` (host files formatted into FAT32, no `L1`) or `post-init`
-    /// (the volume exactly as `$init` left it when `l1.snap` was captured).
-    pub origin: String,
-    /// Uncompressed image bytes (= namespace size).
-    pub image_bytes: u64,
-    pub seed_files: u64,
-    pub seed_dirs: u64,
-    pub seed_file_bytes: u64,
+pub struct VolumeRequirement {
+    /// Volume name within the app (`data` unless named).
+    pub name: String,
+    /// Guest mount point (always `/nvme` today).
+    pub mount: String,
+    /// Smallest volume the app accepts (`0`: any size).
+    pub min_size_bytes: u64,
+}
+
+/// The only guest mount point a volume can have today.
+pub const VOLUME_MOUNT: &str = "/nvme";
+/// Name of a volume declared without one.
+pub const DEFAULT_VOLUME_NAME: &str = "data";
+
+/// Checks a manifest's volume list against what this runtime can attach.
+pub fn validate_volume_requirements(volumes: &[VolumeRequirement]) -> Result<()> {
+    ensure!(volumes.len() <= 1, "a package can declare at most one volume (got {})", volumes.len());
+    for v in volumes {
+        crate::unikernel_volume::validate_volume_name(&v.name)?;
+        ensure!(v.mount == VOLUME_MOUNT, "volume `{}` mounts at {}; only {VOLUME_MOUNT} is supported", v.name, v.mount);
+        ensure!(
+            v.min_size_bytes <= crate::unikernel_volume::MAX_VOLUME_MB << 20,
+            "volume `{}` requires {} MiB (max {})",
+            v.name,
+            v.min_size_bytes >> 20,
+            crate::unikernel_volume::MAX_VOLUME_MB
+        );
+    }
+    Ok(())
 }
 
 /// One `--static-dir HOST::GUEST` directory in the `static-files` section.
@@ -459,8 +495,6 @@ pub struct L1Info {
     pub pages: u64,
     /// `true`: one layer holding `L0 + L1` (standalone Wasm; no shared `L0`).
     pub self_contained: bool,
-    /// Whether the checkpoint carries NVMe controller state.
-    pub nvme_attached: bool,
     pub init_console: String,
 }
 
@@ -497,16 +531,11 @@ pub struct PackageManifest {
     pub env: BTreeMap<String, String>,
     pub egress_allow: Vec<String>,
     pub egress_deny_all: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nvme_size_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nvme_seed: Option<NvmeSeedInfo>,
-    /// `$init` wrote to `/nvme` at package time, so its result is treated as
-    /// per-deployment state (keys, databases): the package carries the
-    /// volume as it was *before* `$init` and no `L1`, and each deployment
-    /// runs `$init` on its own disk at first start.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub per_deployment_init: bool,
+    /// Volumes the app needs attached at run time (at most one, `/nvme`).
+    /// A package that declares one has no `l1.snap`: `$init` runs at every
+    /// start against the attached volume.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<VolumeRequirement>,
     /// Read-only directories mounted into the guest (`--static-dir`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub static_dirs: Vec<StaticDirInfo>,
@@ -649,8 +678,8 @@ pub struct PackageOptions {
     /// Entry export for native / standalone Wasm.
     pub export: Option<String>,
     pub env: Vec<(String, String)>,
-    pub nvme_size_mb: Option<u64>,
-    pub nvme_seed_dir: Option<PathBuf>,
+    /// Volumes the app needs at run time (`--volume`; at most one, `/nvme`).
+    pub volumes: Vec<VolumeRequirement>,
     pub allow_egress: Vec<String>,
     pub deny_egress: bool,
     pub gc_heap_mb: Option<u64>,
@@ -659,9 +688,6 @@ pub struct PackageOptions {
     pub no_l1: bool,
     /// `(host dir, guest path)`: packaged read-only directories.
     pub static_dirs: Vec<(PathBuf, String)>,
-    /// Ship the post-`$init` `/nvme` volume and `L1` even when `$init`
-    /// wrote to `/nvme` (every deployment then shares what `$init` made).
-    pub keep_init_state: bool,
     pub cache_dir: Option<PathBuf>,
     pub unikernel_elf: Option<PathBuf>,
 }
@@ -675,7 +701,6 @@ pub struct PackageReport {
     pub compile_ms: f64,
     pub precompile_ms: f64,
     pub init_ms: f64,
-    pub seed_ms: f64,
     /// Archiving `--static-dir` directories.
     pub static_ms: f64,
     pub total_ms: f64,
@@ -761,16 +786,7 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
         }
         None => None,
     };
-    if opts.nvme_seed_dir.is_some() {
-        ensure!(opts.nvme_size_mb.is_some(), "--nvme-seed-dir requires --nvme-size-mb");
-    }
-    let nvme_size = match opts.nvme_size_mb {
-        Some(mb) => {
-            ensure!((4..=1 << 20).contains(&mb), "--nvme-size-mb must be between 4 and 1048576");
-            Some(mb << 20)
-        }
-        None => None,
-    };
+    validate_volume_requirements(&opts.volumes)?;
 
     let source_bytes = fs::read(&opts.input).with_context(|| format!("reading {}", opts.input.display()))?;
     let source_sha256 = hex_encode(&sha256_bytes(&source_bytes));
@@ -853,9 +869,7 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
         env,
         egress_allow: opts.allow_egress.clone(),
         egress_deny_all: opts.deny_egress,
-        nvme_size_bytes: nvme_size,
-        nvme_seed: None,
-        per_deployment_init: false,
+        volumes: opts.volumes.clone(),
         static_dirs: Vec::new(),
         healthcheck_path: healthcheck,
         l1: None,
@@ -863,29 +877,6 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
         built_at_unix: now_unix(),
         offscript_version: env!("CARGO_PKG_VERSION").to_owned(),
     };
-
-    // Package-time `/nvme` volume: a sparse temp file, FAT32-formatted and
-    // filled from `--nvme-seed-dir` (or left blank for the guest to format).
-    let scratch = ScratchDir::new()?;
-    let t_seed = Instant::now();
-    let mut seed_stats = SeedDirStats::default();
-    let disk_path = scratch.path.join("nvme.img");
-    if let Some(size) = nvme_size {
-        let file = File::options().read(true).write(true).create(true).truncate(true).open(&disk_path)?;
-        file.set_len(size)?;
-        if let Some(dir) = &opts.nvme_seed_dir {
-            seed_stats = format_seed_volume(&file, size, dir, &manifest.name)?;
-        }
-    }
-    // The volume before `$init`, shipped instead of the post-`$init` one when
-    // `$init` writes per-deployment state (blank without a seed directory).
-    let pre_init_seed = match (nvme_size, &opts.nvme_seed_dir) {
-        (Some(size), Some(_)) if !opts.keep_init_state && !opts.no_l1 => {
-            compress_disk_image(&File::open(&disk_path)?, size)?
-        }
-        _ => None,
-    };
-    let mut seed_ms = ms(t_seed);
 
     // Read-only static directories: archived into the package, and mounted
     // straight from the host directories for the package-time boot.
@@ -901,10 +892,12 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
         manifest.static_dirs = infos.clone();
     }
 
-    // Boot once: `$init` up to `HC_READY_FOR_REQUEST`, capture `L1`. The
-    // `/nvme` image is read while the VM is parked at the checkpoint, so the
-    // seed and the `L1` (guest FAT caches, controller state) agree; the
-    // optional healthcheck turn runs afterwards on the same VM.
+    // Boot once: `$init` up to `HC_READY_FOR_REQUEST`, capture `L1`, then
+    // run the optional healthcheck turn on the same VM. A package that
+    // declares a volume is never booted here: its `$init` belongs with the
+    // app's volume, so it runs at every start on the deploy host and the
+    // package carries no post-`$init` snapshot.
+    let boot = !opts.no_l1 && manifest.volumes.is_empty();
     let kvm = Kvm::new().context("opening /dev/kvm")?;
     let t_init = Instant::now();
     let mut l1_bytes: Option<Vec<u8>> = None;
@@ -915,7 +908,6 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
     let mut keep_base: Option<StandaloneBase> = None;
     let request_loop = built.handler.serves_http();
     let wasi = wasi_config_for(&manifest, &built.script_sources, &[], &static_mounts);
-    let open_disk = || nvme_size.map(|_| NvmeDisk::open_file(&disk_path, None)).transpose();
     match built.kind {
         PackageKind::L0Script | PackageKind::L0Node => {
             let node = built.kind == PackageKind::L0Node;
@@ -924,7 +916,7 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
             manifest.elf_sha256 = cache.manifest.elf_sha256.clone();
             manifest.slot0_sha256 = cache.manifest.slot0_sha256.clone();
             manifest.l0_sha256 = Some(cache.manifest.l0_sha256.clone());
-            if !opts.no_l1 {
+            if boot {
                 let spec = BootSpec {
                     kernel: &cache.kernel,
                     l0: &cache.l0_template,
@@ -933,7 +925,7 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
                     manifest: &manifest,
                     wasi: wasi.as_ref(),
                 };
-                let (vm, layer, console) = spec.cold_boot(&kvm, open_disk()?, request_loop)?;
+                let (vm, layer, console) = spec.cold_boot(&kvm, None, request_loop)?;
                 manifest.l1 = Some(l1_info(&layer, false, &console));
                 l1_bytes = Some(layer.to_bytes(true)?);
                 healthcheck_vm = Some(vm);
@@ -950,7 +942,7 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
             let rt = built.runtime_cwasm.as_deref().expect("standalone unit has a runtime");
             let base = StandaloneBase::capture(&kvm, &elf, rt, slot3_bytes, gc_heap_bytes)?;
             manifest.slot0_sha256 = hex_encode(&base.kernel.slot0_sha256);
-            if !opts.no_l1 {
+            if boot {
                 let spec = BootSpec {
                     kernel: &base.kernel,
                     l0: &base.l0,
@@ -959,7 +951,7 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
                     manifest: &manifest,
                     wasi: wasi.as_ref(),
                 };
-                let (vm, layer, console) = spec.cold_boot(&kvm, open_disk()?, request_loop)?;
+                let (vm, layer, console) = spec.cold_boot(&kvm, None, request_loop)?;
                 // One self-contained layer: deploy hosts need no shared `L0`.
                 let merged = merge_layers(&base.l0_layer, &layer);
                 drop(layer);
@@ -971,36 +963,6 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
         }
     }
     let init_ms = ms(t_init);
-
-    // Whatever `$init` writes to `/nvme` (signing keys, a database, a volume
-    // format) belongs to one deployment: shipping it, or an `L1` that has
-    // read it, would hand every deployment of this package the same state.
-    // Ship the volume as it was before `$init` and no `L1` instead; each
-    // deployment then runs `$init` on its own disk at first start.
-    let init_wrote_nvme =
-        healthcheck_vm.as_ref().and_then(WarmVm::nvme).is_some_and(|n| n.stats().writes > 0);
-    if init_wrote_nvme && !opts.keep_init_state {
-        manifest.per_deployment_init = true;
-        manifest.l1 = None;
-        l1_bytes = None;
-    }
-
-    let t_compress = Instant::now();
-    let seed_section = match nvme_size {
-        _ if manifest.per_deployment_init => pre_init_seed,
-        Some(size) => compress_disk_image(&File::open(&disk_path)?, size)?,
-        None => None,
-    };
-    seed_ms += ms(t_compress);
-    if seed_section.is_some() {
-        manifest.nvme_seed = Some(NvmeSeedInfo {
-            origin: if l1_bytes.is_some() { "post-init" } else { "seed-dir" }.to_owned(),
-            image_bytes: nvme_size.unwrap_or(0),
-            seed_files: seed_stats.files,
-            seed_dirs: seed_stats.dirs,
-            seed_file_bytes: seed_stats.bytes,
-        });
-    }
 
     let healthcheck_status = match healthcheck_vm.as_mut() {
         Some(vm) => package_healthcheck(vm, &manifest),
@@ -1020,9 +982,6 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
         // Already an `OFFSSNP1` zstd layer: stored as is.
         sections.push(OutSection::raw(SectionKind::L1Snapshot, l1));
     }
-    if let Some((stored, raw_len)) = seed_section {
-        sections.push(OutSection { kind: SectionKind::NvmeSeed, flags: SECTION_FLAG_ZSTD, raw_len, stored });
-    }
     if let Some((section, _)) = static_section {
         sections.push(section);
     }
@@ -1039,7 +998,6 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
         compile_ms: built.compile_ms,
         precompile_ms: built.precompile_ms,
         init_ms,
-        seed_ms,
         static_ms,
         total_ms: ms(t_total),
         healthcheck_status,
@@ -1058,7 +1016,6 @@ fn l1_info(layer: &SnapshotLayer, self_contained: bool, console: &str) -> L1Info
     L1Info {
         pages: layer.pages.len() as u64,
         self_contained,
-        nvme_attached: layer.nvme_snapshot().is_some(),
         init_console,
     }
 }
@@ -1721,8 +1678,7 @@ fn write_static_head(w: &mut impl Write, tag: u8, dir: usize, path: &str) -> Res
 
 /// Archive `dirs` into a `static-files` section, streaming every file through
 /// the encoder (only the compressed output is held). Regular files and
-/// directories only, in sorted order; symlinks and special files are skipped,
-/// as for `--nvme-seed-dir`.
+/// directories only, in sorted order; symlinks and special files are skipped.
 fn build_static_section(dirs: &[(PathBuf, String)]) -> Result<Option<(OutSection, Vec<StaticDirInfo>)>> {
     if dirs.is_empty() {
         return Ok(None);
@@ -1859,228 +1815,6 @@ fn extract_static_section(file: &File, entry: &SectionEntry, dirs: usize, dest: 
 }
 
 // ---------------------------------------------------------------------------
-// `/nvme` seed images
-// ---------------------------------------------------------------------------
-
-struct ScratchDir {
-    path: PathBuf,
-}
-
-impl ScratchDir {
-    fn new() -> Result<Self> {
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("offscript-pkg-{}-{seq}", std::process::id()));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path)?;
-        Ok(Self { path })
-    }
-}
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-/// [`offscript_unikernel_nvme::BlockDevice`] over a host file (512 B blocks).
-pub struct FileBlockDevice<'a> {
-    file: &'a File,
-    blocks: u64,
-}
-
-impl<'a> FileBlockDevice<'a> {
-    pub fn new(file: &'a File, bytes: u64) -> Self {
-        Self { file, blocks: bytes / NVME_BLOCK as u64 }
-    }
-}
-
-impl offscript_unikernel_nvme::BlockDevice for FileBlockDevice<'_> {
-    fn block_size(&self) -> usize {
-        NVME_BLOCK
-    }
-
-    fn num_blocks(&self) -> u64 {
-        self.blocks
-    }
-
-    fn read_blocks(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), offscript_unikernel_nvme::IoError> {
-        self.file
-            .read_exact_at(buf, lba * NVME_BLOCK as u64)
-            .map_err(|_| offscript_unikernel_nvme::IoError::Device)
-    }
-
-    fn write_blocks(&mut self, lba: u64, data: &[u8]) -> Result<(), offscript_unikernel_nvme::IoError> {
-        self.file
-            .write_all_at(data, lba * NVME_BLOCK as u64)
-            .map_err(|_| offscript_unikernel_nvme::IoError::Device)
-    }
-
-    fn flush(&mut self) -> Result<(), offscript_unikernel_nvme::IoError> {
-        Ok(())
-    }
-}
-
-#[derive(Debug, Default, Clone, Copy)]
-struct SeedDirStats {
-    files: u64,
-    dirs: u64,
-    bytes: u64,
-}
-
-/// FAT32 volume bytes the guest uses on a `capacity`-byte namespace (the
-/// rest is the raw `/dev/nvme0n1` tail), as its auto-format does.
-fn guest_volume_bytes(capacity: u64) -> u64 {
-    (capacity - offscript_unikernel_nvme::raw_tail_bytes(capacity)) & !((1 << 20) - 1)
-}
-
-fn fs_err(e: offscript_unikernel_nvme::FsError, what: &str) -> anyhow::Error {
-    anyhow::anyhow!("FAT32 {what}: {e:?}")
-}
-
-/// Format `file` like the guest would and copy `dir` into the volume root.
-fn format_seed_volume(file: &File, capacity: u64, dir: &Path, name: &str) -> Result<SeedDirStats> {
-    use offscript_unikernel_nvme::{Fat32, OpenFlags, Opened, fat32};
-    ensure!(dir.is_dir(), "--nvme-seed-dir {} is not a directory", dir.display());
-    let serial = u32::from_le_bytes(sha256_bytes(name.as_bytes())[..4].try_into().unwrap());
-    let now_ns = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos() as u64);
-    let mut dev = FileBlockDevice::new(file, capacity);
-    fat32::format(&mut dev, 0, guest_volume_bytes(capacity), serial).map_err(|e| fs_err(e, "format"))?;
-    let mut fs = Fat32::mount(dev, 0).map_err(|(_, e)| fs_err(e, "mount"))?;
-    let mut stats = SeedDirStats::default();
-    let mut buf = vec![0u8; IO_CHUNK];
-    let mut stack = vec![(dir.to_path_buf(), String::new())];
-    while let Some((host, guest)) = stack.pop() {
-        let mut entries: Vec<_> = fs::read_dir(&host)?.collect::<std::io::Result<_>>()?;
-        entries.sort_by_key(|e| e.file_name());
-        for e in entries {
-            let file_name = e.file_name();
-            let file_name = file_name.to_str().with_context(|| format!("non-UTF-8 name in {}", host.display()))?;
-            let guest_path = if guest.is_empty() { file_name.to_owned() } else { format!("{guest}/{file_name}") };
-            let ty = e.file_type()?;
-            if ty.is_dir() {
-                fs.mkdir_all(&guest_path, now_ns).map_err(|err| fs_err(err, &format!("mkdir {guest_path}")))?;
-                stats.dirs += 1;
-                stack.push((e.path(), guest_path));
-            } else if ty.is_file() {
-                let flags = OpenFlags { write: true, create: true, truncate: true, ..Default::default() };
-                let Opened::File(h) = fs.open(&guest_path, flags, now_ns).map_err(|err| fs_err(err, &format!("create {guest_path}")))?
-                else {
-                    bail!("{guest_path} opened as a directory");
-                };
-                let mut src = File::open(e.path())?;
-                let mut pos = 0u64;
-                loop {
-                    let n = src.read(&mut buf)?;
-                    if n == 0 {
-                        break;
-                    }
-                    fs.write_at(h, Some(pos), &buf[..n], now_ns)
-                        .map_err(|err| fs_err(err, &format!("write {guest_path}")))?;
-                    pos += n as u64;
-                }
-                fs.close(h).map_err(|err| fs_err(err, "close"))?;
-                stats.files += 1;
-                stats.bytes += pos;
-            }
-            // Symlinks and special files are skipped: the volume holds data only.
-        }
-    }
-    let (_, res) = fs.unmount();
-    res.map_err(|e| fs_err(e, "sync"))?;
-    Ok(stats)
-}
-
-/// zstd-compress a disk image in bounded chunks. `None` for an all-zero
-/// image (deploy creates it sparse).
-fn compress_disk_image(file: &File, size: u64) -> Result<Option<(Vec<u8>, u64)>> {
-    let mut enc = zstd::stream::Encoder::new(Vec::new(), ZSTD_LEVEL)?;
-    let mut buf = vec![0u8; IO_CHUNK];
-    let mut off = 0u64;
-    let mut nonzero = false;
-    while off < size {
-        let n = (size - off).min(IO_CHUNK as u64) as usize;
-        file.read_exact_at(&mut buf[..n], off)?;
-        nonzero |= buf[..n].iter().any(|&b| b != 0);
-        enc.write_all(&buf[..n])?;
-        off += n as u64;
-    }
-    let out = enc.finish()?;
-    Ok(nonzero.then_some((out, size)))
-}
-
-/// A verified `nvme-seed` section: the volume a fresh tenant disk starts from.
-#[derive(Clone)]
-pub struct SeedImage {
-    compressed: Arc<Vec<u8>>,
-    raw_len: u64,
-}
-
-impl SeedImage {
-    pub fn raw_len(&self) -> u64 {
-        self.raw_len
-    }
-
-    pub fn compressed_len(&self) -> usize {
-        self.compressed.len()
-    }
-
-    /// Stream the image as `(offset, bytes)` runs of non-zero 4 KiB blocks,
-    /// coalesced up to 1 MiB (zero blocks stay holes).
-    pub fn for_each_nonzero_run(&self, mut f: impl FnMut(u64, &[u8]) -> std::io::Result<()>) -> Result<u64> {
-        const BLOCK: usize = 4096;
-        let mut dec = zstd::stream::Decoder::new(self.compressed.as_slice())?;
-        let mut buf = vec![0u8; IO_CHUNK];
-        let mut off = 0u64;
-        let mut written = 0u64;
-        loop {
-            // Fill the chunk completely (the decoder may return short reads).
-            let mut n = 0;
-            while n < buf.len() {
-                let r = dec.read(&mut buf[n..])?;
-                if r == 0 {
-                    break;
-                }
-                n += r;
-            }
-            if n == 0 {
-                break;
-            }
-            let mut i = 0;
-            while i < n {
-                let end = (i + BLOCK).min(n);
-                if buf[i..end].iter().all(|&b| b == 0) {
-                    i = end;
-                    continue;
-                }
-                let start = i;
-                while i < n && !buf[i..(i + BLOCK).min(n)].iter().all(|&b| b == 0) {
-                    i = (i + BLOCK).min(n);
-                }
-                f(off + start as u64, &buf[start..i])?;
-                written += (i - start) as u64;
-            }
-            off += n as u64;
-        }
-        ensure!(off == self.raw_len, "nvme-seed decoded to {off} bytes, expected {}", self.raw_len);
-        Ok(written)
-    }
-
-    /// Write the image into a fresh [`NvmeBlockBackend`] with one
-    /// `commit_batch` per run.
-    pub fn commit_into<B: NvmeBlockBackend>(&self, backend: &mut B) -> Result<u64> {
-        self.for_each_nonzero_run(|off, bytes| backend.commit_batch(&[(off, bytes)]))
-    }
-
-    /// Write the image into a (sparse) file.
-    pub fn write_to_file(&self, file: &File) -> Result<u64> {
-        file.set_len(self.raw_len)?;
-        self.for_each_nonzero_run(|off, bytes| file.write_all_at(bytes, off))
-    }
-}
-
-// ---------------------------------------------------------------------------
 // `offscript vm inspect`
 // ---------------------------------------------------------------------------
 
@@ -2180,14 +1914,13 @@ impl InspectReport {
             Some(l1) => {
                 let _ = writeln!(
                     s,
-                    "  L1           {} pages{}{}",
+                    "  L1           {} pages{}",
                     l1.pages,
                     if l1.self_contained { ", self-contained (L0 + L1)" } else { ", delta over shared L0" },
-                    if l1.nvme_attached { ", NVMe controller state" } else { "" }
                 );
             }
-            None if m.per_deployment_init => {
-                let _ = writeln!(s, "  L1           none: $init writes per-deployment /nvme state; each deployment runs it at first start");
+            None if !m.volumes.is_empty() => {
+                let _ = writeln!(s, "  L1           none: $init runs at every start with the app's volume attached");
             }
             None => {
                 let _ = writeln!(s, "  L1           none (deploy runs $init on first boot)");
@@ -2203,24 +1936,17 @@ impl InspectReport {
                 human_bytes(d.file_bytes)
             );
         }
-        match (m.nvme_size_bytes, &m.nvme_seed) {
-            (Some(size), Some(seed)) => {
-                let _ = writeln!(
-                    s,
-                    "  nvme         {} MiB, seed {} ({} files, {} dirs, {})",
-                    size >> 20,
-                    seed.origin,
-                    seed.seed_files,
-                    seed.seed_dirs,
-                    human_bytes(seed.seed_file_bytes)
-                );
-            }
-            (Some(size), None) => {
-                let _ = writeln!(s, "  nvme         {} MiB, blank (formatted by the guest on first use)", size >> 20);
-            }
-            _ => {
-                let _ = writeln!(s, "  nvme         none");
-            }
+        if m.volumes.is_empty() {
+            let _ = writeln!(s, "  volume       none (stateless)");
+        }
+        for v in &m.volumes {
+            let _ = writeln!(
+                s,
+                "  volume       `{}` at {} required{} (not in the package: attached per app at run time)",
+                v.name,
+                v.mount,
+                if v.min_size_bytes > 0 { format!(", at least {} MiB", v.min_size_bytes >> 20) } else { String::new() }
+            );
         }
         let egress = if m.egress_deny_all {
             "deny all".to_owned()
@@ -2250,11 +1976,13 @@ Packaging & self-hosted deployment (docs/unikernel-packaging.md):
   offscript vm package <app.js|app.mjs|app.ts|app.wasm|app.wat|unit.cwasm> -o <app.offspkg>
                        [--name NAME] [--version SEMVER] [--mode js|native] [--node-compat]
                        [--host-fetch|--no-host-fetch] [--export NAME] [--env KEY=VAL]...
-                       [--nvme-size-mb MB] [--nvme-seed-dir DIR] [--keep-init-state]
-                       [--static-dir HOST_DIR::GUEST_PATH]...
+                       [--volume /nvme[:MIN_MB]] [--static-dir HOST_DIR::GUEST_PATH]...
                        [--allow-egress HOST:PORT|IP|CIDR|NAME]... [--deny-egress]
                        [--gc-heap-mb MB] [--memory-mb MB] [--healthcheck PATH] [--no-l1]
                        [--cache-dir DIR] [--unikernel-elf PATH]
+    --volume /nvme[:MIN_MB]  the app needs its volume attached at /nvme (at least MIN_MB).
+                    The package carries no disk: create the volume per app with
+                    `vm volume create`; `$init` then runs at every start (no packaged snapshot).
   offscript vm inspect <app.offspkg> [--json] [--cache-dir DIR]
   offscript vm deploy [app.offspkg ...] [--apps-dir DIR] [--state-dir DIR]
                       [--listen IP:PORT] [--workers N] [--default-app NAME]
@@ -2278,6 +2006,11 @@ Packaging & self-hosted deployment (docs/unikernel-packaging.md):
     --print-tailscale TAILNET  print the serve commands and a policy fragment for the apps.
 ";
 
+/// `--help` text: packaging plus `vm volume`.
+fn print_help() {
+    print!("{PACKAGE_HELP}{}", crate::unikernel_volume::VOLUME_HELP);
+}
+
 fn next_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String> {
     args.next().with_context(|| format!("{flag} requires a value"))
 }
@@ -2290,15 +2023,31 @@ fn parse_mb(v: &str, flag: &str) -> Result<u64> {
 pub fn run_cli(subcmd: &str, args: impl Iterator<Item = String>) -> Result<()> {
     let args: Vec<String> = args.collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        print!("{PACKAGE_HELP}");
+        print_help();
         return Ok(());
     }
     match subcmd {
         "package" => run_package_cli(args.into_iter()),
         "inspect" => run_inspect_cli(args.into_iter()),
         "deploy" => run_deploy_cli(args.into_iter()),
+        "volume" => crate::unikernel_volume::run_cli(args.into_iter()),
         other => bail!("unknown packaging command `{other}`"),
     }
+}
+
+/// `--volume [NAME=]MOUNT[:MIN_MB]` (`/nvme`, `/nvme:512`, `db=/nvme:512`).
+fn parse_volume_spec(spec: &str) -> Result<VolumeRequirement> {
+    let (name, rest) = match spec.split_once('=') {
+        Some((n, r)) => (n.to_owned(), r),
+        None => (DEFAULT_VOLUME_NAME.to_owned(), spec),
+    };
+    let (mount, min_mb) = match rest.split_once(':') {
+        Some((m, mb)) => (m, parse_mb(mb, "--volume")?),
+        None => (rest, 0),
+    };
+    let v = VolumeRequirement { name, mount: mount.to_owned(), min_size_bytes: min_mb << 20 };
+    validate_volume_requirements(std::slice::from_ref(&v)).with_context(|| format!("--volume {spec}"))?;
+    Ok(v)
 }
 
 /// Env names that usually hold credentials (`ADMIN_TOKEN`, `DB_PASSWORD`, …).
@@ -2334,8 +2083,11 @@ fn run_package_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
                     opts.env.push(kv);
                 }
             }
-            "--nvme-size-mb" => opts.nvme_size_mb = Some(parse_mb(&next_value(&mut args, &arg)?, &arg)?),
-            "--nvme-seed-dir" => opts.nvme_seed_dir = Some(PathBuf::from(next_value(&mut args, &arg)?)),
+            "--volume" => opts.volumes.push(parse_volume_spec(&next_value(&mut args, &arg)?)?),
+            "--nvme-size-mb" | "--nvme-seed-dir" | "--keep-init-state" => bail!(
+                "{arg} was removed: packages no longer carry disks. Declare storage with \
+                 `--volume /nvme[:MIN_MB]` and create it per app with `offscript vm volume create`"
+            ),
             "--allow-egress" => opts.allow_egress.push(next_value(&mut args, &arg)?),
             "--deny-egress" => opts.deny_egress = true,
             "--gc-heap-mb" => opts.gc_heap_mb = Some(parse_mb(&next_value(&mut args, &arg)?, &arg)?),
@@ -2343,7 +2095,6 @@ fn run_package_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
             "--healthcheck" => opts.healthcheck = Some(next_value(&mut args, &arg)?),
             "--no-l1" => opts.no_l1 = true,
             "--static-dir" => opts.static_dirs.push(parse_static_dir_spec(&next_value(&mut args, &arg)?)?),
-            "--keep-init-state" => opts.keep_init_state = true,
             "--cache-dir" => opts.cache_dir = Some(PathBuf::from(next_value(&mut args, &arg)?)),
             "--unikernel-elf" => opts.unikernel_elf = Some(PathBuf::from(next_value(&mut args, &arg)?)),
             "--json" => json = true,
@@ -2379,10 +2130,15 @@ fn run_package_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         eprintln!("  {:<18} {:>10} ({} raw, {})", s.name, human_bytes(s.stored_bytes), human_bytes(s.raw_bytes), s.compression);
     }
     if let Some(l1) = &m.l1 {
-        eprintln!("  L1: {} pages{}", l1.pages, if l1.nvme_attached { " + NVMe controller state" } else { "" });
+        eprintln!("  L1: {} pages", l1.pages);
     }
-    if m.per_deployment_init {
-        eprintln!("  $init wrote to /nvme: shipped the pre-$init volume and no L1; each deployment runs $init at first start");
+    for v in &m.volumes {
+        eprintln!(
+            "  volume `{}` at {} required{}: no L1; $init runs at every start with the app's volume attached",
+            v.name,
+            v.mount,
+            if v.min_size_bytes > 0 { format!(" (at least {} MiB)", v.min_size_bytes >> 20) } else { String::new() }
+        );
     }
     for d in &m.static_dirs {
         eprintln!("  static {}: {} files, {} dirs, {}", d.guest_path, d.files, d.dirs, human_bytes(d.file_bytes));
@@ -2391,8 +2147,13 @@ fn run_package_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         eprintln!("  healthcheck {}: {status}", m.healthcheck_path.as_deref().unwrap_or("/"));
     }
     eprintln!(
-        "  compile {:.1} ms, precompile {:.1} ms, $init + L1 {:.1} ms, nvme seed {:.1} ms, static {:.1} ms, total {:.1} ms",
-        rep.compile_ms, rep.precompile_ms, rep.init_ms, rep.seed_ms, rep.static_ms, rep.total_ms
+        "  compile {:.1} ms, precompile {:.1} ms, {} {:.1} ms, static {:.1} ms, total {:.1} ms",
+        rep.compile_ms,
+        rep.precompile_ms,
+        if m.l1.is_some() { "$init + L1" } else { "L0 base (no boot)" },
+        rep.init_ms,
+        rep.static_ms,
+        rep.total_ms
     );
     Ok(())
 }
@@ -2442,9 +2203,6 @@ pub(crate) struct LoadedPackage {
     /// `l1.snap` as stored (zstd `OFFSSNP1`, ~4x smaller than decoded);
     /// decoded only while a tenant starts.
     pub(crate) l1_snap: Option<Vec<u8>>,
-    /// Whether `l1.snap` carries NVMe controller state.
-    pub(crate) l1_nvme: bool,
-    pub(crate) seed: Option<SeedImage>,
     pub(crate) script_sources: std::collections::HashMap<(u64, u32), String>,
     /// The verified package file and its `static-files` entry. The section
     /// is streamed from this descriptor (the same inode that was verified)
@@ -2467,23 +2225,14 @@ impl LoadedPackage {
             manifest.kind.as_str()
         );
         let l1_snap = pkg.read_section(SectionKind::L1Snapshot)?;
-        // Validate once; the decoded pages are dropped again.
-        let l1_nvme = match &l1_snap {
-            Some(bytes) => SnapshotLayer::from_bytes(bytes).context("decoding l1.snap")?.nvme_snapshot().is_some(),
-            None => false,
-        };
-        let seed = match pkg.read_stored(SectionKind::NvmeSeed)? {
-            Some(stored) => {
-                let e = pkg.entry(SectionKind::NvmeSeed).expect("entry");
-                ensure!(e.compressed(), "nvme-seed must be zstd-compressed");
-                ensure!(
-                    Some(e.raw_len) == manifest.nvme_size_bytes,
-                    "nvme-seed size does not match nvme_size_bytes"
-                );
-                Some(SeedImage { compressed: Arc::new(stored), raw_len: e.raw_len })
-            }
-            None => None,
-        };
+        // Validate once; the decoded pages are dropped again. A packaged
+        // snapshot is disk-free: it never holds NVMe controller state, and a
+        // package that needs a volume has none at all.
+        if let Some(bytes) = &l1_snap {
+            ensure!(manifest.volumes.is_empty(), "package declares a volume but carries l1.snap");
+            let layer = SnapshotLayer::from_bytes(bytes).context("decoding l1.snap")?;
+            ensure!(layer.nvme_snapshot().is_none(), "l1.snap carries NVMe controller state");
+        }
         let static_files = pkg.entry(SectionKind::StaticFiles).cloned();
         ensure!(
             static_files.is_some() == !manifest.static_dirs.is_empty() && manifest.static_dirs.len() <= MAX_STATIC_DIRS,
@@ -2503,8 +2252,6 @@ impl LoadedPackage {
             unit_cwasm: Arc::new(unit),
             runtime_cwasm,
             l1_snap,
-            l1_nvme,
-            seed,
             script_sources: std::collections::HashMap::new(),
         })
     }
@@ -2559,8 +2306,6 @@ pub mod deploy {
     const DEFAULT_RELOAD_MS: u64 = 1000;
     const APP_HEADER: &str = "x-offscript-app";
     const ADMIN_PATH: &str = "/__offscript/health";
-    const STATE_FILE: &str = "state.json";
-    const DISK_FILE: &str = "nvme.img";
 
     // -- Options & builder -------------------------------------------------
 
@@ -2570,11 +2315,12 @@ pub mod deploy {
         pub packages: Vec<PathBuf>,
         /// Directory of `.offspkg` files (watched for hot reload).
         pub apps_dir: Option<PathBuf>,
-        /// Per-tenant persistent state (`<state>/<app>/nvme.img`).
+        /// Per-app state: volumes (`<state>/<app>/volumes/`, see
+        /// [`crate::unikernel_volume`]) and extracted static files.
         pub state_dir: Option<PathBuf>,
         pub listen: SocketAddr,
-        /// Max warm VMs per stateless (no `/nvme`) tenant; `/nvme` tenants
-        /// always run one VM (exclusive disk).
+        /// Max warm VMs per stateless tenant; tenants with a volume
+        /// always run one VM (exclusive attach).
         pub workers: usize,
         pub default_app: Option<String>,
         /// `--env [APP:]KEY=VAL` overrides (`None` app = every app).
@@ -2776,63 +2522,84 @@ pub mod deploy {
         Ok((app.map(str::to_owned), tag.to_owned()))
     }
 
-    /// What a tenant's `/nvme` disk factory is asked for.
+    /// What a volume backend factory is asked for: the app volume its
+    /// package requires, to be attached at `mount`.
     pub struct NvmeDiskRequest<'a> {
         pub app: &'a str,
-        /// Namespace size the package declares.
-        pub size_bytes: u64,
-        /// `<state-dir>/<app>` (exists).
-        pub tenant_dir: &'a Path,
-        /// The packaged volume a fresh disk must start from (`None` = blank;
-        /// the guest formats it on first use).
-        pub seed: Option<&'a SeedImage>,
+        /// Volume name within the app (`data` unless the package names it).
+        pub volume: &'a str,
+        /// Guest mount point (`/nvme`).
+        pub mount: &'a str,
+        /// The package's minimum size (`0`: any); deploy checks the returned
+        /// disk against it.
+        pub min_size_bytes: u64,
+        /// The deploy state directory (the file backend's volumes live here).
+        pub state_dir: &'a Path,
     }
 
-    impl NvmeDiskRequest<'_> {
-        /// Write the seed (if any) into a freshly created backend.
-        pub fn seed_into<B: NvmeBlockBackend>(&self, backend: &mut B) -> Result<u64> {
-            match self.seed {
-                Some(seed) => seed.commit_into(backend),
-                None => Ok(0),
-            }
-        }
-    }
-
-    /// A tenant disk plus whether it was just initialized from the seed
-    /// (then the packaged `L1`, which saw exactly that volume, can be used).
+    /// An app's volume, opened. Its contents belong to the app, not to any
+    /// package version; a backend that starts blank is formatted by the
+    /// guest on first use.
     pub struct ProvidedDisk {
         pub disk: NvmeDisk,
-        pub freshly_seeded: bool,
     }
 
     pub type NvmeBackendFactory =
         Arc<dyn Fn(&NvmeDiskRequest<'_>) -> Result<ProvidedDisk> + Send + Sync>;
 
-    /// The default factory: a sparse image file at `<tenant_dir>/nvme.img`,
-    /// created from the seed on first deploy and reused afterwards.
+    /// The actionable error for a volume that does not exist (volumes are
+    /// never created implicitly: a mistyped app name must not get an empty one).
+    fn missing_volume(req: &NvmeDiskRequest<'_>) -> anyhow::Error {
+        let size = if req.min_size_bytes > 0 {
+            (req.min_size_bytes >> 20).max(crate::unikernel_volume::MIN_VOLUME_MB).to_string()
+        } else {
+            "MB".to_owned()
+        };
+        let name = if req.volume == DEFAULT_VOLUME_NAME { String::new() } else { format!(" --name {}", req.volume) };
+        anyhow::anyhow!(
+            "app `{}` has no volume `{}` (its package requires one at {}{}); create it with \
+             `offscript vm volume create {} --size-mb {size}{name} --state-dir {}`",
+            req.app,
+            req.volume,
+            req.mount,
+            if req.min_size_bytes > 0 { format!(", at least {} MiB", req.min_size_bytes >> 20) } else { String::new() },
+            req.app,
+            req.state_dir.display()
+        )
+    }
+
+    fn too_small(req: &NvmeDiskRequest<'_>, size: u64) -> anyhow::Error {
+        anyhow::anyhow!(
+            "volume `{}` of app `{}` is {} MiB but its package requires at least {} MiB at {}; \
+             volumes cannot be resized yet: destroy and re-create it larger (this deletes its data)",
+            req.volume,
+            req.app,
+            size >> 20,
+            req.min_size_bytes >> 20,
+            req.mount
+        )
+    }
+
+    /// The default backend: the volume image `offscript vm volume create`
+    /// made under `<state>/<app>/volumes/<name>/`. Never creates one.
     pub fn file_disk_factory(req: &NvmeDiskRequest<'_>) -> Result<ProvidedDisk> {
-        let path = req.tenant_dir.join(DISK_FILE);
-        if let Ok(meta) = fs::metadata(&path) {
-            ensure!(
-                meta.len() >= req.size_bytes,
-                "{}: existing disk is {} bytes but `{}` declares {} (shrinking a volume is not supported)",
-                path.display(),
-                meta.len(),
-                req.app,
-                req.size_bytes
-            );
-            return Ok(ProvidedDisk { disk: NvmeDisk::open_file(&path, None)?, freshly_seeded: false });
+        let vol = crate::unikernel_volume::open(req.state_dir, req.app, req.volume)?.ok_or_else(|| missing_volume(req))?;
+        Ok(ProvidedDisk { disk: NvmeDisk::open_file(vol.image_path(), None)? })
+    }
+
+    /// Open `app`'s volume `v` through `factory` (default: the file backend).
+    /// The caller holds the volume's attach lock.
+    fn open_volume(factory: Option<&NvmeBackendFactory>, state_dir: &Path, app: &str, v: &VolumeRequirement) -> Result<NvmeDisk> {
+        let req = NvmeDiskRequest { app, volume: &v.name, mount: &v.mount, min_size_bytes: v.min_size_bytes, state_dir };
+        let provided = match factory {
+            Some(f) => f(&req),
+            None => file_disk_factory(&req),
         }
-        let tmp = req.tenant_dir.join(format!(".{DISK_FILE}.tmp"));
-        let file = File::options().read(true).write(true).create(true).truncate(true).open(&tmp)?;
-        file.set_len(req.size_bytes)?;
-        if let Some(seed) = req.seed {
-            seed.write_to_file(&file)?;
+        .with_context(|| format!("attaching volume `{}` of app `{app}` at {}", v.name, v.mount))?;
+        if provided.disk.size() < v.min_size_bytes {
+            return Err(too_small(&req, provided.disk.size()));
         }
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&tmp, &path)?;
-        Ok(ProvidedDisk { disk: NvmeDisk::open_file(&path, None)?, freshly_seeded: true })
+        Ok(provided.disk)
     }
 
     pub struct DeployServerBuilder {
@@ -2845,8 +2612,12 @@ pub mod deploy {
             Self { opts, factory: None }
         }
 
-        /// Back every `/nvme` tenant with a custom [`NvmeBlockBackend`]
-        /// (object store, LSM, replicated log, …) instead of a local image.
+        /// Back app volumes with a custom
+        /// [`offscript_unikernel_vmm::nvme_backend::NvmeBlockBackend`] (object
+        /// store, LSM, replicated log, …) instead of the local volume images,
+        /// keyed by [`NvmeDiskRequest::app`] and [`NvmeDiskRequest::volume`].
+        /// Deploy still takes the host-local exclusive attach lock; a backend
+        /// shared between hosts needs its own lease.
         pub fn with_nvme_backend_factory(
             mut self,
             factory: impl Fn(&NvmeDiskRequest<'_>) -> Result<ProvidedDisk> + Send + Sync + 'static,
@@ -2856,25 +2627,26 @@ pub mod deploy {
         }
 
         pub async fn start(self) -> Result<DeployServer> {
-            DeployServer::start(self.opts, self.factory.unwrap_or_else(|| Arc::new(file_disk_factory))).await
+            DeployServer::start(self.opts, self.factory).await
         }
     }
 
-    /// `$XDG_STATE_HOME/offscript/deploy` or `~/.local/state/offscript/deploy`.
-    pub fn default_state_dir() -> Result<PathBuf> {
-        if let Some(dir) = std::env::var_os("XDG_STATE_HOME").filter(|d| !d.is_empty()) {
-            return Ok(PathBuf::from(dir).join("offscript/deploy"));
-        }
-        let home = std::env::var_os("HOME").context("HOME is not set; pass --state-dir")?;
-        Ok(PathBuf::from(home).join(".local/state/offscript/deploy"))
-    }
+    pub use crate::unikernel_volume::default_state_dir;
 
     // -- Shared server context --------------------------------------------
 
     struct Ctx {
         opts: DeployOptions,
-        factory: NvmeBackendFactory,
+        /// Custom volume backend (`None`: the local volume images).
+        factory: Option<NvmeBackendFactory>,
         state_dir: PathBuf,
+        /// Exclusive attach locks of the app volumes this process serves,
+        /// taken when a package that requires the volume is loaded and held
+        /// until the app is removed or the server stops.
+        volume_locks: Mutex<HashMap<(String, String), crate::unikernel_volume::VolumeLock>>,
+        /// Set by `shutdown`: kept-alive connections may still deliver
+        /// requests, but no tenant (or volume) is started again.
+        closed: std::sync::atomic::AtomicBool,
         kvm: Arc<Kvm>,
         handle: tokio::runtime::Handle,
         /// Shared `L0`s, materialized once: `[script, node-compat]`.
@@ -2909,6 +2681,43 @@ pub mod deploy {
             *guard = Some(elf.clone());
             Ok(elf)
         }
+
+        /// Check that `app`'s required volumes can be attached here, before
+        /// its package replaces a running version: take each volume's
+        /// exclusive lock (kept), and with the file backend check that the
+        /// volume exists and is large enough. Custom backends are checked
+        /// when the tenant starts.
+        fn preflight_volumes(&self, app: &str, volumes: &[VolumeRequirement]) -> Result<()> {
+            for v in volumes {
+                let req = self.volume_request(app, v);
+                if self.factory.is_none() {
+                    let vol = crate::unikernel_volume::open(&self.state_dir, app, &v.name)?
+                        .ok_or_else(|| missing_volume(&req))?;
+                    if vol.meta.size_bytes < v.min_size_bytes {
+                        return Err(too_small(&req, vol.meta.size_bytes));
+                    }
+                }
+                let mut locks = self.volume_locks.lock().unwrap_or_else(|e| e.into_inner());
+                let key = (app.to_owned(), v.name.clone());
+                if !locks.contains_key(&key) {
+                    locks.insert(key, crate::unikernel_volume::VolumeLock::acquire(&self.state_dir, app, &v.name)?);
+                }
+            }
+            Ok(())
+        }
+
+        /// Release `app`'s volume locks except `keep` (after its old version stopped).
+        fn release_volumes(&self, app: &str, keep: &[VolumeRequirement]) {
+            self.volume_locks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|(a, v), _| a != app || keep.iter().any(|k| &k.name == v));
+        }
+
+        fn volume_request<'a>(&'a self, app: &'a str, v: &'a VolumeRequirement) -> NvmeDiskRequest<'a> {
+            NvmeDiskRequest { app, volume: &v.name, mount: &v.mount, min_size_bytes: v.min_size_bytes, state_dir: &self.state_dir }
+        }
+
 
         fn env_for(&self, app: &str) -> Vec<(String, String)> {
             self.opts
@@ -3056,21 +2865,6 @@ pub mod deploy {
         reply: oneshot::Sender<std::result::Result<ReplyBody, String>>,
     }
 
-    #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-    struct TenantStateFile {
-        package_sha256: String,
-        /// The disk holds exactly what the packaged `L1` saw (no writes since).
-        pristine: bool,
-    }
-
-    fn read_state(dir: &Path) -> Option<TenantStateFile> {
-        serde_json::from_slice(&fs::read(dir.join(STATE_FILE)).ok()?).ok()
-    }
-
-    fn write_state(dir: &Path, state: &TenantStateFile) -> Result<()> {
-        crate::unikernel_vm::write_atomic(&dir.join(STATE_FILE), &serde_json::to_vec_pretty(state)?)
-    }
-
     /// Everything a tenant's workers boot from, built on its first request.
     struct TenantRuntime {
         kernel: Arc<UnikernelImage>,
@@ -3078,20 +2872,16 @@ pub mod deploy {
         manifest: PackageManifest,
         wasi: Option<WasiConfig>,
         cold: TenantRuntimeCold,
-        /// `[L0 + L1]` restore template (stateless tenants; `/nvme` tenants on
-        /// a pristine disk). `None`: `/nvme` tenant that must re-run `$init`.
+        /// `[L0 + L1]` restore template of a stateless tenant. `None`: the
+        /// app has a volume, and every boot runs `$init` with it attached.
         template: Option<Arc<MaterializedSnapshot>>,
         /// Whether the template is the packaged `L1` (vs. captured here).
         packaged_l1: bool,
         fetcher: EgressFetcher,
-        /// The tenant's disk while no VM holds it.
+        /// The app's volume while no VM holds it.
         disk: Mutex<Option<NvmeDisk>>,
-        /// Reopen the backend when a crashed VM could not hand its disk back.
+        /// Reopen the volume when a crashed VM could not hand it back.
         reopen: Option<Box<dyn Fn() -> Result<NvmeDisk> + Send + Sync>>,
-        tenant_dir: PathBuf,
-        package_sha256: String,
-        /// The disk still holds exactly what the packaged `L1` saw.
-        disk_pristine: std::sync::atomic::AtomicBool,
     }
 
     struct Running {
@@ -3112,8 +2902,9 @@ pub mod deploy {
     }
 
     impl Tenant {
+        /// The app's package requires a volume (one VM, `$init` at every start).
         fn uses_nvme(&self) -> bool {
-            self.pkg.manifest.nvme_size_bytes.is_some()
+            !self.pkg.manifest.volumes.is_empty()
         }
 
         /// Start the tenant's VMs (idempotent); returns its request queue.
@@ -3126,6 +2917,7 @@ pub mod deploy {
             if let Some(tx) = self.queue() {
                 return Ok(tx);
             }
+            ensure!(!ctx.closed.load(Ordering::Acquire), "the server is shutting down");
             let t = Instant::now();
             let runtime = Arc::new(self.prepare(ctx)?);
             let workers = if self.uses_nvme() { 1 } else { ctx.opts.workers.max(1) };
@@ -3157,7 +2949,7 @@ pub mod deploy {
                 match (&runtime.template, runtime.packaged_l1) {
                     (Some(_), true) => "packaged L1",
                     (Some(_), false) => "L1 captured on this host",
-                    (None, _) => "$init on persistent /nvme",
+                    (None, _) => "$init with the app volume attached",
                 },
                 ms(t)
             );
@@ -3176,20 +2968,15 @@ pub mod deploy {
             let wasi = wasi_config_for(m, &self.pkg.script_sources, &env, &static_dirs);
             let kvm = &ctx.kvm;
 
-            // `/nvme`: open (or create from the seed) the persistent disk.
-            let package_sha256 = hex_encode(&self.pkg.package_sha256);
-            let mut disk = None;
-            let mut disk_pristine = false;
-            if let Some(size) = m.nvme_size_bytes {
-                fs::create_dir_all(&tenant_dir)?;
-                let provided = open_tenant_disk(ctx, &self.name, size, &tenant_dir, self.pkg.seed.as_ref())?;
-                let state = read_state(&tenant_dir);
-                disk_pristine = provided.freshly_seeded
-                    || state.is_some_and(|s| s.pristine && s.package_sha256 == package_sha256);
-                // From here on the disk may diverge from the packaged volume.
-                write_state(&tenant_dir, &TenantStateFile { package_sha256: package_sha256.clone(), pristine: false })?;
-                disk = Some(provided.disk);
-            }
+            // The app's volume: re-checked here (it is normally locked since load).
+            let volume = m.volumes.first();
+            let disk = match volume {
+                Some(v) => {
+                    ctx.preflight_volumes(&self.name, &m.volumes)?;
+                    Some(open_volume(ctx.factory.as_ref(), &ctx.state_dir, &self.name, v)?)
+                }
+                None => None,
+            };
 
             // Kernel, and whether the packaged `L1` restores on it.
             let (kernel, shared, l1_compatible) = if m.kind.l0_linked() {
@@ -3208,10 +2995,8 @@ pub mod deploy {
                 l0_parent: shared.as_ref().map_or([0; 32], |c| c.l0_sha256),
             };
 
-            let use_l1 = self.pkg.l1_snap.is_some()
-                && l1_compatible
-                && env.is_empty()
-                && (disk.is_none() || (disk_pristine && self.pkg.l1_nvme));
+            // Volume packages carry no `L1` (checked at load).
+            let use_l1 = self.pkg.l1_snap.is_some() && l1_compatible && env.is_empty();
             let l1 = match self.pkg.l1_snap.as_deref().filter(|_| use_l1) {
                 Some(bytes) => Some(SnapshotLayer::from_bytes(bytes).context("decoding l1.snap")?),
                 None => None,
@@ -3228,16 +3013,13 @@ pub mod deploy {
                 fetcher: EgressFetcher::new(ctx.handle.clone(), m)?,
                 disk: Mutex::new(disk),
                 reopen: None,
-                tenant_dir: tenant_dir.clone(),
-                package_sha256,
-                disk_pristine: std::sync::atomic::AtomicBool::new(disk_pristine && l1.is_some()),
             };
             rt.template = match (l1, &shared) {
                 (Some(l1), Some(c)) => Some(Arc::new(MaterializedSnapshot::from_layers(&c.l0_layer, &[l1])?)),
                 // Standalone `l1.snap` is self-contained (`L0 + L1`).
                 (Some(l1), None) => Some(Arc::new(MaterializedSnapshot::from_layers(l1, &[])?)),
                 // Stateless tenant without a usable `L1`: capture one here.
-                (None, _) if m.nvme_size_bytes.is_none() => {
+                (None, _) if volume.is_none() => {
                     let captured;
                     let (l0_layer, l0) = match &shared {
                         Some(c) => (&c.l0_layer, c.l0_template.clone()),
@@ -3255,17 +3037,13 @@ pub mod deploy {
                         MaterializedSnapshot::from_layers(&merge_layers(l0_layer, &layer), &[])?
                     }))
                 }
-                // `/nvme` tenant on a used disk: every boot re-runs `$init`.
+                // The app's volume is state the snapshot must not capture:
+                // every boot runs `$init` with it attached.
                 (None, _) => None,
             };
-            if m.nvme_size_bytes.is_some() {
-                let (factory, app, size, seed) = (ctx.factory.clone(), self.name.clone(), m.nvme_size_bytes.unwrap(), self.pkg.seed.clone());
-                let state_dir = ctx.state_dir.clone();
-                rt.reopen = Some(Box::new(move || {
-                    let dir = state_dir.join(&app);
-                    let req = NvmeDiskRequest { app: &app, size_bytes: size, tenant_dir: &dir, seed: seed.as_ref() };
-                    Ok(factory(&req)?.disk)
-                }));
+            if let Some(v) = volume {
+                let (factory, state_dir, app, v) = (ctx.factory.clone(), ctx.state_dir.clone(), self.name.clone(), v.clone());
+                rt.reopen = Some(Box::new(move || open_volume(factory.as_ref(), &state_dir, &app, &v)));
             }
             Ok(rt)
         }
@@ -3279,14 +3057,9 @@ pub mod deploy {
             for t in r.threads {
                 let _ = t.join();
             }
-            let rt = r.runtime;
-            if self.uses_nvme() {
-                let pristine = rt.disk_pristine.load(Ordering::Acquire);
-                let _ = write_state(
-                    &rt.tenant_dir,
-                    &TenantStateFile { package_sha256: rt.package_sha256.clone(), pristine },
-                );
-            }
+            // The workers flushed and released the volume; dropping the
+            // runtime closes it.
+            drop(r.runtime);
         }
     }
 
@@ -3332,26 +3105,9 @@ pub mod deploy {
         Ok(m.static_dirs.iter().enumerate().map(|(i, d)| (d.guest_path.clone(), root.join(format!("d{i}")))).collect())
     }
 
-    fn open_tenant_disk(
-        ctx: &Ctx,
-        app: &str,
-        size: u64,
-        tenant_dir: &Path,
-        seed: Option<&SeedImage>,
-    ) -> Result<ProvidedDisk> {
-        let req = NvmeDiskRequest { app, size_bytes: size, tenant_dir, seed };
-        let provided = (ctx.factory)(&req).with_context(|| format!("opening /nvme for `{app}`"))?;
-        ensure!(
-            provided.disk.size() >= size,
-            "`{app}`: the /nvme backend is {} bytes, the package declares {size}",
-            provided.disk.size()
-        );
-        Ok(provided)
-    }
-
     // -- Workers --------------------------------------------------------------
 
-    /// The `L0` cold boots (`$init` on a used `/nvme`) start from.
+    /// The `L0` cold boots (`$init` with a volume attached) start from.
     struct TenantRuntimeCold {
         /// Shared `L0` template, or the standalone one once captured.
         l0: Mutex<Option<Arc<MaterializedSnapshot>>>,
@@ -3391,58 +3147,33 @@ pub mod deploy {
         }
 
         /// A VM parked at `HC_READY_FOR_REQUEST`: restored from the `L1`
-        /// template, or (`/nvme` on a used disk) `L0` + `$init` on the disk.
+        /// template, or (apps with a volume) `L0` + `$init` with it attached.
         fn boot(&self, kvm: &Kvm, generation: u64) -> Result<WarmVm> {
-            let nvme = self.manifest.nvme_size_bytes.is_some();
-            let disk = if nvme {
+            if let Some(t) = &self.template {
+                let mut vm = WarmVm::restore_from_layers(kvm, &self.kernel, t, &[], Some(&self.unit), fresh_rng_seed(), generation)?;
+                self.configure(&mut vm);
+                return Ok(vm);
+            }
+            let disk = if self.manifest.volumes.is_empty() {
+                None
+            } else {
                 let taken = self.disk.lock().unwrap_or_else(|e| e.into_inner()).take();
                 match (taken, &self.reopen) {
                     (Some(d), _) => Some(d),
                     (None, Some(reopen)) => Some(reopen()?),
-                    (None, None) => bail!("internal: /nvme disk unavailable"),
+                    (None, None) => bail!("internal: volume unavailable"),
                 }
-            } else {
-                None
             };
-            let template = self.template.as_ref().filter(|_| !nvme || self.disk_pristine.load(Ordering::Acquire));
-            match (template, disk) {
-                (Some(t), None) => {
-                    let mut vm = WarmVm::restore_from_layers(kvm, &self.kernel, t, &[], Some(&self.unit), fresh_rng_seed(), generation)?;
-                    self.configure(&mut vm);
-                    Ok(vm)
-                }
-                (Some(t), Some(disk)) => {
-                    let mut vm = WarmVm::restore_from_layers_with_nvme(
-                        kvm,
-                        &self.kernel,
-                        t,
-                        &[],
-                        Some(&self.unit),
-                        fresh_rng_seed(),
-                        generation,
-                        disk,
-                    )?;
-                    // Persistent volumes never rewind with RAM.
-                    vm.set_nvme_template(None);
-                    self.configure(&mut vm);
-                    Ok(vm)
-                }
-                (None, disk) => {
-                    let l0 = self.cold_l0(kvm)?;
-                    let (vm, _, console) = self.boot_spec(&l0).cold_boot(kvm, disk, true)?;
-                    print_guest_lines(&self.manifest.name, console.as_bytes());
-                    Ok(vm)
-                }
-            }
+            let l0 = self.cold_l0(kvm)?;
+            let (vm, _, console) = self.boot_spec(&l0).cold_boot(kvm, disk, true)?;
+            print_guest_lines(&self.manifest.name, console.as_bytes());
+            Ok(vm)
         }
 
         /// Flush the VM's disk and take it back so a new VM can attach it.
         fn reclaim_disk(&self, vm: &mut WarmVm) {
             if let Some(n) = vm.nvme_mut() {
                 let _ = n.disk_mut().flush();
-                if n.stats().writes > 0 {
-                    self.disk_pristine.store(false, Ordering::Release);
-                }
             }
             match vm.detach_nvme() {
                 Ok(Some(emu)) => *self.disk.lock().unwrap_or_else(|e| e.into_inner()) = Some(emu.into_disk()),
@@ -3470,16 +3201,13 @@ pub mod deploy {
                 return;
             }
         };
-        let nvme = rt.manifest.nvme_size_bytes.is_some();
+        let nvme = !rt.manifest.volumes.is_empty();
         loop {
             let job = match rx.lock().unwrap_or_else(|e| e.into_inner()).recv() {
                 Ok(job) => job,
                 Err(_) => break,
             };
             let failed = run_turn(&mut vm, &job.ingress, job.reply, &rt.fetcher).is_err();
-            if nvme && rt.disk_pristine.load(Ordering::Relaxed) && vm.nvme().is_some_and(|n| n.stats().writes > 0) {
-                rt.disk_pristine.store(false, Ordering::Release);
-            }
             if !failed {
                 continue;
             }
@@ -3490,7 +3218,6 @@ pub mod deploy {
                 let _ = vm.shutdown();
                 drop(vm);
                 generation += 1;
-                rt.disk_pristine.store(false, Ordering::Release);
                 vm = match rt.boot(kvm, generation) {
                     Ok(vm) => vm,
                     Err(e) => {
@@ -3720,6 +3447,7 @@ pub mod deploy {
                     t.stop();
                     eprintln!("[deploy] {name} removed ({})", path.display());
                 }
+                ctx.release_volumes(&name, &[]);
             }
         }
         for path in files {
@@ -3728,7 +3456,14 @@ pub mod deploy {
                 continue;
             }
             let previous = known.get(&path).and_then(|(_, n)| n.clone());
-            match load_tenant(&path) {
+            // The app's volumes must be attachable before a new version
+            // replaces a running one (the old version keeps serving if not).
+            let loaded = load_tenant(&path).and_then(|t| {
+                ctx.preflight_volumes(&t.name, &t.pkg.manifest.volumes)
+                    .with_context(|| path.display().to_string())?;
+                Ok(t)
+            });
+            match loaded {
                 Ok(tenant) => {
                     let name = tenant.name.clone();
                     let owner = known.iter().find(|(p, (_, n))| **p != path && n.as_deref() == Some(&name)).map(|(p, _)| p.clone());
@@ -3757,6 +3492,10 @@ pub mod deploy {
                         old.stop();
                         eprintln!("[deploy] reloading {name} from {}", path.display());
                     }
+                    if let Some(prev) = previous.as_ref().filter(|p| **p != name) {
+                        ctx.release_volumes(prev, &[]);
+                    }
+                    ctx.release_volumes(&name, &tenant.pkg.manifest.volumes);
                     eprintln!(
                         "[deploy] {name} {} ({}, {:?}) from {}",
                         tenant.pkg.manifest.version,
@@ -3992,7 +3731,7 @@ pub mod deploy {
                 "requests": t.requests.load(Ordering::Relaxed),
                 "errors": t.errors.load(Ordering::Relaxed),
                 "healthcheck": probe_status,
-                "nvme_bytes": m.nvme_size_bytes,
+                "volumes": m.volumes,
                 "socket": socket,
             }));
         }
@@ -4407,7 +4146,7 @@ pub mod deploy {
     }
 
     impl DeployServer {
-        async fn start(opts: DeployOptions, factory: NvmeBackendFactory) -> Result<Self> {
+        async fn start(opts: DeployOptions, factory: Option<NvmeBackendFactory>) -> Result<Self> {
             opts.validate()?;
             let state_dir = match &opts.state_dir {
                 Some(d) => d.clone(),
@@ -4420,6 +4159,8 @@ pub mod deploy {
             let ctx = Arc::new(Ctx {
                 factory,
                 state_dir,
+                volume_locks: Mutex::new(HashMap::new()),
+                closed: std::sync::atomic::AtomicBool::new(false),
                 kvm: Arc::new(Kvm::new().context("opening /dev/kvm")?),
                 handle: tokio::runtime::Handle::current(),
                 l0: Mutex::new([None, None]),
@@ -4584,7 +4325,7 @@ pub mod deploy {
             }
         }
 
-        /// Stop accepting, stop every tenant (flushing `/nvme` disks).
+        /// Stop accepting, stop every tenant (flushing their volumes), and release the volume locks.
         pub async fn shutdown(self) -> Result<()> {
             self.stop.send_replace(true);
             if let Some(t) = self.accept_task {
@@ -4597,7 +4338,8 @@ pub mod deploy {
             if let Some(front) = &self.unix {
                 front.shutdown().await;
             }
-            let apps = self.apps.clone();
+            self.ctx.closed.store(true, Ordering::Release);
+            let (apps, ctx) = (self.apps.clone(), self.ctx.clone());
             tokio::task::spawn_blocking(move || {
                 let tenants: Vec<Arc<Tenant>> = apps
                     .by_name
@@ -4612,6 +4354,8 @@ pub mod deploy {
                 for t in tenants {
                     t.stop();
                 }
+                // Volumes are free for another process once the VMs stopped.
+                ctx.volume_locks.lock().unwrap_or_else(|e| e.into_inner()).clear();
             })
             .await?;
             Ok(())
@@ -4747,7 +4491,7 @@ pub mod deploy {
                     r = tokio::signal::ctrl_c() => { r?; }
                     _ = term.recv() => {}
                 }
-                eprintln!("Stopping (flushing /nvme disks)…");
+                eprintln!("Stopping (flushing volumes)…");
                 server.shutdown().await
             })
     }
@@ -5162,11 +4906,9 @@ serve(async (req) => {
 
     const VAULT_CONFIG: &str = r#"{"domain":"https://vault.localhost","signups_allowed":false}"#;
 
+    /// The vault app declares an 8 MiB `/nvme` volume: the package carries
+    /// no disk and no post-`$init` snapshot, and is not booted at package time.
     fn package_vault(dir: &Path) -> PathBuf {
-        let seed = dir.join("seed");
-        fs::create_dir_all(seed.join("icons/cache")).unwrap();
-        fs::write(seed.join("config.json"), VAULT_CONFIG).unwrap();
-        fs::write(seed.join("icons/cache/README.txt"), "icon cache\n").unwrap();
         let src = dir.join("vault.wat");
         fs::write(&src, VAULT_WAT).unwrap();
         let out = dir.join("vault.offspkg");
@@ -5175,8 +4917,7 @@ serve(async (req) => {
             output: out.clone(),
             name: Some("vault".into()),
             version: Some("1.32.0".into()),
-            nvme_size_mb: Some(16),
-            nvme_seed_dir: Some(seed),
+            volumes: vec![parse_volume_spec("/nvme:8").unwrap()],
             memory_mb: Some(64),
             healthcheck: Some("/config".into()),
             allow_egress: vec!["10.0.0.5:5432".into(), "*.example.com".into()],
@@ -5188,22 +4929,42 @@ serve(async (req) => {
         assert_eq!(m.handler, AppHandler::WasmHttpDispatch);
         assert_eq!(m.init_shim.as_deref(), Some("_initialize"));
         assert_eq!(m.slot3_bytes, 64 << 20);
-        assert_eq!(m.nvme_size_bytes, Some(16 << 20));
-        let seed = m.nvme_seed.as_ref().expect("nvme seed");
-        assert_eq!((seed.origin.as_str(), seed.seed_files, seed.seed_dirs), ("post-init", 2, 2));
-        assert!(m.l1.as_ref().is_some_and(|l| l.self_contained && l.nvme_attached));
-        assert_eq!(rep.healthcheck_status, Some(200));
+        assert_eq!(
+            m.volumes,
+            vec![VolumeRequirement { name: "data".into(), mount: "/nvme".into(), min_size_bytes: 8 << 20 }]
+        );
+        assert!(m.l1.is_none(), "a volume app gets no packaged snapshot");
+        assert_eq!(rep.healthcheck_status, None, "a volume app is not booted at package time");
+        let names: Vec<&str> = m.sections.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["unit.cwasm", "runtime.cwasm"], "code only: no disk, no snapshot");
         eprintln!(
-            "vault.offspkg: {} B; sections {:?}; $init+L1 {:.1} ms, seed {:.1} ms, total {:.1} ms",
+            "vault.offspkg: {} B; sections {:?}; total {:.1} ms",
             rep.package_bytes,
             m.sections.iter().map(|s| (s.name.as_str(), s.stored_bytes, s.raw_bytes)).collect::<Vec<_>>(),
-            rep.init_ms,
-            rep.seed_ms,
             rep.total_ms
         );
-        let ins = inspect_package(&out, None).unwrap();
-        assert!(ins.render().contains("nvme         16 MiB, seed post-init (2 files"), "{}", ins.render());
+        let ins = inspect_package(&out, None).unwrap().render();
+        assert!(ins.contains("volume       `data` at /nvme required, at least 8 MiB"), "{ins}");
+        assert!(ins.contains("L1           none: $init runs at every start"), "{ins}");
         out
+    }
+
+    fn volume_img(state: &Path, app: &str) -> PathBuf {
+        crate::unikernel_volume::volume_dir(state, app, "data").join(crate::unikernel_volume::IMAGE_FILE)
+    }
+
+    /// Write `/<name>` into a FAT32 image the host owns (stopped volume).
+    fn write_fat_file(img: &Path, name: &str, bytes: &[u8]) {
+        use offscript_unikernel_nvme::{Fat32, OpenFlags, Opened};
+        let file = File::options().read(true).write(true).open(img).unwrap();
+        let len = file.metadata().unwrap().len();
+        let mut fs = Fat32::mount(crate::unikernel_volume::FileBlockDevice::new(&file, len), 0).map_err(|(_, e)| e).unwrap();
+        let flags = OpenFlags { write: true, create: true, truncate: true, ..Default::default() };
+        let Ok(Opened::File(h)) = fs.open(name, flags, 0) else { panic!("create {name}") };
+        fs.write_at(h, Some(0), bytes, 0).unwrap();
+        fs.close(h).unwrap();
+        let (_, res) = fs.unmount();
+        res.unwrap();
     }
 
     /// Read `/data.bin` from a FAT32 image the host owns.
@@ -5211,7 +4972,7 @@ serve(async (req) => {
         use offscript_unikernel_nvme::{Fat32, OpenFlags, Opened};
         let file = File::options().read(true).write(true).open(img).unwrap();
         let len = file.metadata().unwrap().len();
-        let mut fs = Fat32::mount(FileBlockDevice::new(&file, len), 0).ok()?;
+        let mut fs = Fat32::mount(crate::unikernel_volume::FileBlockDevice::new(&file, len), 0).ok()?;
         let Ok(Opened::File(h)) = fs.open(name, OpenFlags { read: true, ..Default::default() }, 0) else {
             return None;
         };
@@ -5221,13 +4982,16 @@ serve(async (req) => {
         Some(out)
     }
 
-    async fn exercise_vault(c: &reqwest::Client, base: &str, payload: Option<&[u8]>) -> Option<Vec<u8>> {
+    /// `GET /config`: what `_initialize` read from `/nvme/config.json`.
+    async fn vault_config(c: &reqwest::Client, base: &str) -> Vec<u8> {
         let r = c.get(format!("{base}/config")).send().await.unwrap();
         assert_eq!(r.status(), 200);
         assert_eq!(r.headers()["content-type"], "application/json");
         assert_eq!(r.headers()["x-app"], "vault");
-        let cfg: serde_json::Value = serde_json::from_slice(&r.bytes().await.unwrap()).unwrap();
-        assert_eq!(cfg["signups_allowed"], false);
+        r.bytes().await.unwrap().to_vec()
+    }
+
+    async fn exercise_vault(c: &reqwest::Client, base: &str, payload: Option<&[u8]>) -> Option<Vec<u8>> {
         let bin = c.get(format!("{base}/binary")).send().await.unwrap();
         assert_eq!(bin.headers()["content-type"], "application/octet-stream");
         assert_eq!(bin.bytes().await.unwrap().to_vec(), (0..=255u8).collect::<Vec<_>>());
@@ -5248,43 +5012,73 @@ serve(async (req) => {
         (0..3000u32).map(|i| (i * 7 + i / 13) as u8).collect()
     }
 
+    /// The app volume lifecycle end to end: a missing volume and a too-small
+    /// one fail clearly (and nothing is created implicitly), the volume is
+    /// attached exclusively, data persists across restarts, and `$init`
+    /// runs at every start against the attached volume.
     #[test]
-    fn deploy_vault_wasm_with_seeded_nvme_persists_across_restarts() {
+    fn deploy_vault_wasm_on_an_app_volume_persists_across_restarts() {
+        use crate::unikernel_volume as vol;
         let dir = scratch("vault");
         let pkg = package_vault(&dir);
         let state = dir.join("state");
         let payload = vault_payload();
         let rt = runtime();
+        let start = || rt.block_on(DeployServerBuilder::new(deploy_opts(vec![pkg.clone()], &state)).start());
+
+        let err = format!("{:#}", start().err().expect("deploy without a volume must fail"));
+        assert!(err.contains("app `vault` has no volume `data`"), "{err}");
+        assert!(err.contains("offscript vm volume create vault --size-mb 8 --state-dir"), "{err}");
+        assert!(vol::list(&state, None).unwrap().is_empty(), "deploy never creates a volume");
+        assert!(!vol::volume_dir(&state, "vault", "data").exists());
+
+        vol::create(&state, "vault", "data", 4).unwrap();
+        let err = format!("{:#}", start().err().expect("a too-small volume must fail"));
+        assert!(err.contains("is 4 MiB but its package requires at least 8 MiB"), "{err}");
+        vol::destroy(&state, "vault", "data").unwrap();
+        let v = vol::create(&state, "vault", "data", 16).unwrap();
+        assert_eq!(v.meta.size_bytes, 16 << 20);
+        let img = volume_img(&state, "vault");
+
         rt.block_on(async {
             let server = DeployServerBuilder::new(deploy_opts(vec![pkg.clone()], &state)).start().await.unwrap();
             let addr = server.address.expect("TCP listener");
             let c = client(addr, &["vault"]);
             let base = format!("http://vault.localhost:{}", addr.port());
-            assert_eq!(exercise_vault(&c, &base, None).await, None, "fresh disk has no data.bin");
+            assert_eq!(vault_config(&c, &base).await, b"", "a new volume holds no config.json");
+            assert_eq!(exercise_vault(&c, &base, None).await, None, "a new volume has no data.bin");
             assert_eq!(exercise_vault(&c, &base, Some(&payload)).await.as_deref(), Some(&payload[..]));
+
+            // Exclusive attach: a second deploy on this state dir, and
+            // `volume destroy`, both fail while the volume is attached.
+            let err = DeployServerBuilder::new(deploy_opts(vec![pkg.clone()], &state)).start().await.err().unwrap();
+            let err = format!("{err:#}");
+            assert!(err.contains("volume `data` of app `vault` is attached by another process"), "{err}");
+            let err = format!("{:#}", vol::destroy(&state, "vault", "data").unwrap_err());
+            assert!(err.contains("attached by another process"), "{err}");
             server.shutdown().await.unwrap();
         });
 
-        // The tenant disk is a plain FAT32 image holding the write.
-        let img = state.join("vault/nvme.img");
+        // The volume is a plain FAT32 image holding the write. Add a config
+        // file while it is detached: the next start's `$init` must see it.
         assert_eq!(fs::metadata(&img).unwrap().len(), 16 << 20);
         assert_eq!(read_fat_file(&img, "data.bin").as_deref(), Some(&payload[..]));
-        assert_eq!(read_fat_file(&img, "config.json").as_deref(), Some(VAULT_CONFIG.as_bytes()));
-        let st: serde_json::Value = serde_json::from_slice(&fs::read(state.join("vault/state.json")).unwrap()).unwrap();
-        assert_eq!(st["pristine"], false);
+        write_fat_file(&img, "config.json", VAULT_CONFIG.as_bytes());
 
-        // Restart on the same state dir: `$init` re-runs on the used disk.
         rt.block_on(async {
             let server = DeployServerBuilder::new(deploy_opts(vec![pkg.clone()], &state)).start().await.unwrap();
             let addr = server.address.expect("TCP listener");
             let c = client(addr, &["vault"]);
             let base = format!("http://vault.localhost:{}", addr.port());
+            assert_eq!(vault_config(&c, &base).await, VAULT_CONFIG.as_bytes(), "$init ran on the attached volume");
             assert_eq!(exercise_vault(&c, &base, None).await.as_deref(), Some(&payload[..]));
             let second: Vec<u8> = payload.iter().rev().copied().collect();
             assert_eq!(exercise_vault(&c, &base, Some(&second)).await.as_deref(), Some(&second[..]));
             server.shutdown().await.unwrap();
         });
         assert_eq!(read_fat_file(&img, "data.bin").map(|d| d.len()), Some(payload.len()));
+        vol::destroy(&state, "vault", "data").unwrap();
+        assert!(vol::list(&state, None).unwrap().is_empty());
     }
 
     /// The vault app plus what a real WASI server (Vaultwarden) does at
@@ -5390,9 +5184,6 @@ serve(async (req) => {
     }
 
     fn package_keyed(dir: &Path, version: &str, static_text: &str) -> (PathBuf, PackageReport) {
-        let seed = dir.join("seed");
-        fs::create_dir_all(&seed).unwrap();
-        fs::write(seed.join("config.json"), VAULT_CONFIG).unwrap();
         let stat = dir.join(format!("static-{version}"));
         fs::create_dir_all(stat.join("sub")).unwrap();
         fs::write(stat.join("index.txt"), static_text).unwrap();
@@ -5405,8 +5196,7 @@ serve(async (req) => {
             output: out.clone(),
             name: Some("keyed".into()),
             version: Some(version.into()),
-            nvme_size_mb: Some(16),
-            nvme_seed_dir: Some(seed),
+            volumes: vec![parse_volume_spec("/nvme").unwrap()],
             memory_mb: Some(64),
             healthcheck: Some("/static".into()),
             static_dirs: vec![(stat, "/stat".into())],
@@ -5416,29 +5206,27 @@ serve(async (req) => {
         (out, rep)
     }
 
-    /// Package-time `$init` output on `/nvme` is per-deployment state: the
-    /// package carries the pre-`$init` volume and no `L1`, so two
-    /// deployments generate different keys. Also: `argv[0]` for standalone
-    /// WASI, read-only `--static-dir` mounts (extracted per version, old ones
-    /// removed on upgrade), and guest stdout during a turn kept out of the reply.
+    /// Secrets `$init` writes to `/nvme` live on the app's volume, never in
+    /// the package: two apps (state dirs) deployed from one package get
+    /// different keys by construction, and an upgrade over the same volume
+    /// keeps its key. Also: `argv[0]` for standalone WASI, read-only
+    /// `--static-dir` mounts (extracted per version, old ones removed on
+    /// upgrade), and guest stdout during a turn kept out of the reply.
     #[test]
-    fn per_deployment_init_static_dirs_and_argv0() {
+    fn volume_secrets_static_dirs_and_argv0() {
         let dir = scratch("keyed");
         let (pkg, rep) = package_keyed(&dir, "1.0.0", "static v1\n");
         let m = &rep.manifest;
-        assert_eq!(rep.healthcheck_status, Some(200));
-        assert!(m.per_deployment_init, "$init wrote key.bin");
+        assert_eq!(rep.healthcheck_status, None);
+        assert_eq!(m.volumes.len(), 1);
+        assert_eq!(m.volumes[0].min_size_bytes, 0);
         assert!(m.l1.is_none() && m.section(SectionKind::L1Snapshot).is_none());
-        assert_eq!(m.nvme_seed.as_ref().map(|s| s.origin.as_str()), Some("seed-dir"));
         assert_eq!(
             m.static_dirs,
             vec![StaticDirInfo { guest_path: "/stat".into(), files: 2, dirs: 1, file_bytes: 10 + 3000 }]
         );
-        // The shipped volume is the seed directory only: no key.
-        let img = dir.join("seed.img");
-        fs::write(&img, PackageFile::open(&pkg).unwrap().read_section(SectionKind::NvmeSeed).unwrap().unwrap()).unwrap();
-        assert_eq!(read_fat_file(&img, "config.json").as_deref(), Some(VAULT_CONFIG.as_bytes()));
-        assert_eq!(read_fat_file(&img, "key.bin"), None);
+        let names: Vec<&str> = m.sections.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["unit.cwasm", "runtime.cwasm", "static-files"]);
         assert!(inspect_package(&pkg, None).unwrap().render().contains("static       /stat (read-only): 2 files"));
 
         let rt = runtime();
@@ -5464,10 +5252,15 @@ serve(async (req) => {
             })
         };
         let (state_a, state_b) = (dir.join("state-a"), dir.join("state-b"));
+        for state in [&state_a, &state_b] {
+            crate::unikernel_volume::create(state, "keyed", "data", 16).unwrap();
+            assert_eq!(read_fat_file(&volume_img(state, "keyed"), "key.bin"), None, "a new volume holds no key");
+        }
         let (key_a, text) = serve(&pkg, &state_a);
         assert_eq!(text, b"static v1\n");
         let (key_b, _) = serve(&pkg, &state_b);
-        assert_ne!(key_a, key_b, "two deployments of one package must not share $init secrets");
+        assert_ne!(key_a, key_b, "two apps deployed from one package must not share $init secrets");
+        assert_eq!(read_fat_file(&volume_img(&state_a, "keyed"), "key.bin"), Some(key_a.clone()));
         let a_bin = |state: &Path| {
             fs::read_dir(state.join("keyed"))
                 .unwrap()
@@ -5484,6 +5277,37 @@ serve(async (req) => {
         let (key_a2, text) = serve(&pkg2, &state_a);
         assert_eq!((key_a2, text.as_slice()), (key_a, &b"static v2\n"[..]));
         assert_eq!(a_bin(&state_a), vec![3000]);
+    }
+
+    /// Packages are stateless: format-1 files (which could carry a disk),
+    /// the old disk flags, and more than one volume are rejected clearly.
+    #[test]
+    fn format_1_packages_disk_flags_and_volume_specs() {
+        let dir = scratch("format1");
+        let old = dir.join("old.offspkg");
+        let mut bytes = PACKAGE_MAGIC.to_vec();
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&[0; TRAILER_LEN as usize]);
+        fs::write(&old, bytes).unwrap();
+        let err = format!("{:#}", PackageFile::open(&old).err().unwrap());
+        assert!(err.contains("format-1 .offspkg") && err.contains("offscript vm volume create"), "{err}");
+        assert!(SectionKind::from_u32(4).is_err());
+
+        for flag in ["--nvme-size-mb", "--nvme-seed-dir", "--keep-init-state"] {
+            let args = ["app.wasm", "-o", "x.offspkg", flag, "16"].map(String::from);
+            let err = format!("{:#}", run_package_cli(args.into_iter()).unwrap_err());
+            assert!(err.contains("packages no longer carry disks") && err.contains("--volume"), "{err}");
+        }
+
+        let v = parse_volume_spec("/nvme:512").unwrap();
+        assert_eq!((v.name.as_str(), v.mount.as_str(), v.min_size_bytes), ("data", "/nvme", 512 << 20));
+        assert_eq!(parse_volume_spec("db=/nvme").unwrap().name, "db");
+        for bad in ["/data", "/nvme:x", "Bad=/nvme", "/nvme:2000000"] {
+            assert!(parse_volume_spec(bad).is_err(), "{bad}");
+        }
+        let two = vec![parse_volume_spec("/nvme").unwrap(), parse_volume_spec("b=/nvme").unwrap()];
+        assert!(validate_volume_requirements(&two).is_err());
     }
 
     #[test]
@@ -5521,7 +5345,7 @@ serve(async (req) => {
         size: u64,
     }
 
-    impl NvmeBlockBackend for ObjectBlockStore {
+    impl offscript_unikernel_vmm::nvme_backend::NvmeBlockBackend for ObjectBlockStore {
         type SnapshotToken = [u8; 8];
 
         fn size(&self) -> u64 {
@@ -5586,14 +5410,11 @@ serve(async (req) => {
         let payload = vault_payload();
         let start = |buckets: Arc<Mutex<HashMap<String, Arc<Bucket>>>>| {
             DeployServerBuilder::new(deploy_opts(vec![pkg.clone()], &state)).with_nvme_backend_factory(move |req| {
-                let mut map = buckets.lock().unwrap();
-                let fresh = !map.contains_key(req.app);
-                let bucket = map.entry(req.app.to_owned()).or_default().clone();
-                let mut store = ObjectBlockStore { bucket, size: req.size_bytes };
-                if fresh {
-                    req.seed_into(&mut store)?;
-                }
-                Ok(ProvidedDisk { disk: NvmeDisk::from_backend(store)?, freshly_seeded: fresh })
+                assert_eq!((req.volume, req.mount, req.min_size_bytes), ("data", "/nvme", 8 << 20));
+                // Keyed by app and volume; a new bucket starts blank and the
+                // guest formats it on first use.
+                let bucket = buckets.lock().unwrap().entry(format!("{}/{}", req.app, req.volume)).or_default().clone();
+                Ok(ProvidedDisk { disk: NvmeDisk::from_backend(ObjectBlockStore { bucket, size: 16 << 20 })? })
             })
         };
         let rt = runtime();
@@ -5601,16 +5422,16 @@ serve(async (req) => {
             let server = start(buckets.clone()).start().await.unwrap();
             let c = client(server.address.unwrap(), &["vault"]);
             let base = format!("http://vault.localhost:{}", server.address.unwrap().port());
-            let bucket = || buckets.lock().unwrap()["vault"].clone();
+            let bucket = || buckets.lock().unwrap()["vault/data"].clone();
             assert_eq!(exercise_vault(&c, &base, Some(&payload)).await.as_deref(), Some(&payload[..]));
             let b = bucket();
             let (reads, commits) = (b.reads.load(Ordering::Relaxed), b.commits.load(Ordering::Relaxed));
             eprintln!("object store after first deploy: {} blocks, {reads} reads, {commits} commits", b.blocks.lock().unwrap().len());
             assert!(reads > 0, "the guest read /nvme through the backend");
-            // Seed (one commit per run) + the `fd_sync` of POST /data.
+            // The guest's format + the `fd_sync` of POST /data.
             assert!(commits > 1);
             server.shutdown().await.unwrap();
-            assert!(!state.join("vault/nvme.img").exists(), "the custom backend replaced the image file");
+            assert!(!crate::unikernel_volume::volume_dir(&state, "vault", "data").exists(), "no local volume image");
 
             let server = start(buckets.clone()).start().await.unwrap();
             let c = client(server.address.unwrap(), &["vault"]);

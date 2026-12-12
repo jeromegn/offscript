@@ -1,18 +1,42 @@
 # Unikernel packaging and self-hosted deployment
 
-`offscript vm package | inspect | deploy` (Linux x86_64, `--features unikernel-vm`;
-`deploy` also needs `--features http`). Source: `src/unikernel_package.rs`.
+`offscript vm package | inspect | deploy | volume` (Linux x86_64,
+`--features unikernel-vm`; `deploy` also needs `--features http`). Sources:
+`src/unikernel_package.rs`, `src/unikernel_volume.rs`.
+
+## Model: app, package, volume, instance
+
+- **App.** The deployment identity: a name (a DNS label) that routes requests
+  and owns volumes and deploy-time config (`--env APP:KEY=VAL`). An app
+  outlives its package versions.
+- **Package** (`.offspkg`). A stateless release: code, read-only static files
+  (`--static-dir`), env defaults, and at most a volume *requirement*
+  (`--volume /nvme[:MIN_MB]`). A package never contains disk bytes, a
+  formatted image or `$init` state from a volume. Data can only be baked into
+  a package by compiling it into the app, and that is not encouraged.
+- **Volume.** Storage owned by an app, created explicitly with
+  `offscript vm volume create`, formatted on the host, and attached by the
+  runtime's NVMe layer when an instance starts. It is independent of package
+  versions: upgrades run against the same volume.
+- **Instance.** A running unikernel for an app, with the app's volume
+  attached when its package requires one.
 
 ```sh
-# Build an immutable package: compile, boot once, run $init, capture L1 (+ /nvme).
+# A stateless package: compile, boot once, run $init, capture the L1 snapshot.
 offscript vm package app.js -o notes.offspkg
-offscript vm package vault.wasm -o vault.offspkg --name vault --version 1.32.0 \
-    --nvme-size-mb 16 --nvme-seed-dir ./seed --memory-mb 64 --healthcheck /alive \
-    --allow-egress 10.0.0.5:5432 --allow-egress '*.example.com' \
-    --static-dir ./web::/web [--keep-init-state]
 
-# Verify every SHA-256 and summarize (sizes, L0 compatibility, limits, /nvme, egress).
+# A package that needs storage declares it; it is not booted at package time.
+offscript vm package vault.wasm -o vault.offspkg --name vault --version 1.32.0 \
+    --volume /nvme:64 --memory-mb 64 --healthcheck /alive \
+    --allow-egress 10.0.0.5:5432 --allow-egress '*.example.com' \
+    --static-dir ./web::/web
+
+# Verify every SHA-256 and summarize (sizes, L0 compatibility, limits, volume, egress).
 offscript vm inspect vault.offspkg [--json]
+
+# Create the app's volume (never implicit), then deploy.
+offscript vm volume create vault --size-mb 1024 --state-dir /var/lib/offscript
+offscript vm volume list --state-dir /var/lib/offscript
 
 # Serve many packages behind one listener; packages dropped into --apps-dir hot-reload.
 offscript vm deploy --apps-dir ./apps --state-dir /var/lib/offscript \
@@ -79,8 +103,14 @@ machinery:
   never held in memory.
 - Reads are host calls of up to 512 KiB each. Vaultwarden's 15 MB web-vault
   bundle is served in about 59 ms wall time.
-- Static files belong in the package, not on `/nvme`: the seed is applied only
-  to a fresh disk, so `/nvme` contents would never be upgraded.
+- Static files belong in the package, not on a volume: they are versioned with
+  the code, while a volume's contents belong to the app and survive upgrades.
+
+**Volume requirement.** `--volume [NAME=]/nvme[:MIN_MB]` declares that the app
+needs its volume attached at `/nvme`, at least `MIN_MB` large. `NAME` defaults
+to `data`. The manifest holds a list (`volumes`) so named volumes and other
+mount points can be added later; today a package can declare at most one, and
+only at `/nvme`. The package stores only this requirement.
 
 Defaults:
 - `--name`: the input stem, normalized to a DNS label. Names route requests and
@@ -93,8 +123,9 @@ Defaults:
   error, because the L0 snapshot fixes them.
 - `--host-fetch`: on, unless `--deny-egress` is set.
 
-**Boot and capture.** Unless `--no-l1` is given, `package` boots the app once:
-1. Restore the L0 and attach `/nvme` if configured.
+**Boot and capture.** Unless `--no-l1` is given or the package declares a
+volume, `package` boots the app once:
+1. Restore the L0.
 2. Run `$init` until `HC_READY_FOR_REQUEST`, then capture the L1 delta.
    - L0-linked kinds store only the delta over the shared L0.
    - Standalone packages store one self-contained `L0 + L1` layer, so deploy
@@ -102,37 +133,16 @@ Defaults:
 3. If `--healthcheck PATH` is set, serve `GET PATH` on the same VM afterwards.
    A VM error or a status of 500 or above fails the build.
 
-**`/nvme` seeding.**
-1. `--nvme-size-mb` creates a sparse image.
-2. `--nvme-seed-dir` formats it on the host with the guest's own FAT32 code
-   (`offscript-unikernel-nvme`), with the same volume geometry the guest's
-   auto-format uses. The directory is then copied in, recursively and in sorted
-   order (long names, subdirectories; symlinks and special files are skipped).
-3. The section stored in the package is the image **as `$init` left it**,
-   read while the VM is parked at the checkpoint (`origin: post-init`). The
-   guest's FAT caches and the NVMe controller state in `l1.snap` therefore
-   match it exactly.
-4. An all-zero image is not stored; the guest formats a blank disk on first use.
+**The snapshot rule.** A package that declares a volume gets **no**
+post-`$init` snapshot, and it is not booted at package time. Its `$init`
+belongs with the app's volume (Vaultwarden generates its RSA signing key and
+runs its migrations there), so `deploy` runs `$init` at every start with the
+volume attached. The healthcheck path is still recorded for `deploy`'s probes.
+A stateless package keeps the packaged snapshot and its fast start.
 
-**Per-deployment `$init`.** Rule 3 applies only when `$init` makes no NVMe
-writes. A write means `$init` produced instance state: signing keys, an
-initialized database, or the volume format itself. If that state were shipped
-in the seed, or in an `L1` that has read it, every deployment of the package
-would share it. Vaultwarden's RSA token-signing key is an example.
-
-So when `$init` writes to `/nvme`, `package` sets `per_deployment_init` and
-stores the volume as it was **before** `$init` (`origin: seed-dir`, or no seed
-section for a blank disk), with no `l1.snap`. Each deployment then runs
-`$init` on its own disk at first start. The package-time boot still validates
-`$init` and runs the healthcheck.
-
-`--keep-init-state` opts back into shipping the post-`$init` volume and `L1`.
-Use it only for an app whose `$init` writes nothing secret.
-
-The detection covers `/nvme` only. An `L1` of an app without `/nvme` still
-carries whatever `$init` computed in RAM, including any user-space PRNG
-state, and every worker restored from it shares that state. Generate secrets
-per request, or with `random_get` after `$init`.
+An `L1` still carries whatever `$init` computed in RAM, including any
+user-space PRNG state, and every worker restored from it shares that state.
+Generate secrets per request, with `random_get` after `$init`, or on a volume.
 
 Package-time `--env` values are stored in the manifest, and in the `L1` when
 there is one. `package` warns about names that look like credentials
@@ -140,7 +150,7 @@ there is one. `package` warns about names that look like credentials
 `vm deploy --env APP:KEY=VAL`. Deploy-time env overrides already disable the
 packaged `L1`.
 
-## Package format (`OFFSPKG1`, version 1)
+## Package format (`OFFSPKG1`, version 2)
 
 ```
 header   magic "OFFSPKG1" | version u32 | section_count u32            (16 B)
@@ -155,7 +165,7 @@ trailer  sha256(everything before the trailer) [32]
 | 1 | `manifest.json` | raw JSON |
 | 2 | `unit.cwasm` | zstd (container) |
 | 3 | `l1.snap` | raw: already a zstd `OFFSSNP1` snapshot layer |
-| 4 | `nvme-seed.fat.zst` | zstd, streamed in 1 MiB chunks |
+| 4 | retired (format 1 `nvme-seed`); rejected | — |
 | 5 | `runtime.cwasm` | zstd (standalone pass-through runtime) |
 | 6 | `static-files` | zstd `OFFSTAT1` archive (`--static-dir`) |
 
@@ -165,11 +175,11 @@ The manifest records:
 - runtime: `runtime_id`, and `elf_sha256` / `slot0_sha256` / `l0_sha256` the
   checkpoint was taken on
 - limits: `gc_heap_bytes`, `slot3_bytes`, `host_cap_flags`
-- config: `env`, `egress_allow`, `egress_deny_all`, `host_fetch`,
-  `nvme_size_bytes`, seed statistics, `per_deployment_init`, `static_dirs`
-  (guest path, file/dir counts, bytes), `healthcheck_path`
-- L1: page count, whether it is self-contained, whether it carries NVMe state,
-  and the first 4 KiB of `$init` console output
+- config: `env`, `egress_allow`, `egress_deny_all`, `host_fetch`, `volumes`
+  (name, mount, `min_size_bytes`), `static_dirs` (guest path, file/dir counts,
+  bytes), `healthcheck_path`
+- L1: page count, whether it is self-contained, and the first 4 KiB of
+  `$init` console output
 - every other section's name, sizes, compression and SHA-256
 - `built_at_unix` and `offscript_version`
 
@@ -177,6 +187,11 @@ The manifest records:
 - Header and directory: magic and version; at most 16 sections; contiguous
   in-bounds sections with no gaps, overlaps or unindexed bytes; unique kinds;
   a manifest is required.
+- Version 1 files are rejected with a message to rebuild them: they could
+  carry an `/nvme` disk image. There is no compatibility path.
+- The manifest declares at most one volume, at `/nvme`. A package that
+  declares one must have no `l1.snap`, and a packaged `l1.snap` must not hold
+  NVMe controller state.
 - `inspect` and `deploy` stream the whole file once (1 MiB buffer) against the
   trailer.
 - Each section is checked against its directory digest when it is read.
@@ -220,20 +235,22 @@ compatibility with the local cache:
   Stateless tenants run up to `--workers` warm VMs, which reset to the `L1`
   template after a failed turn. A guest `fetch()` is served in place during
   the turn.
-- **Templates.** The packaged `L1` restores directly when:
+- **Templates.** A stateless package's `L1` restores directly when:
   - the package's `slot0_sha256` and `l0_sha256` match this host, and
-  - there are no `--env` overrides (env is baked in at `$init`), and
-  - for `/nvme` apps, the disk is pristine.
+  - there are no `--env` overrides (env is baked in at `$init`).
 
-  Otherwise a stateless tenant captures an `L1` locally once, and a `/nvme`
-  tenant re-runs `$init` on its disk every time it boots.
+  Otherwise a stateless tenant captures an `L1` locally once. A tenant with a
+  volume restores the L0, attaches its volume and runs `$init` every time it
+  boots.
 - **Memory.** Each tenant VM's guest RAM is capped by the package's Slot 3 size
-  and its GC heap by `gc_heap_bytes`. There is one VM for a `/nvme` tenant and
-  at most `--workers` for others.
+  and its GC heap by `gc_heap_bytes`. There is one VM for a tenant with a
+  volume and at most `--workers` for others.
 - **Hot reload.** The apps directory and the explicit files are polled every
   `--reload-ms` (default 1 s) by length and mtime.
-  - A new or changed package is fully verified *before* the old tenant stops.
-    During the swap the app answers 503, and the new version starts lazily.
+  - A new or changed package is fully verified, and its volume checked (it
+    exists, is large enough, and can be locked), *before* the old tenant
+    stops. During the swap the app answers 503, and the new version starts
+    lazily on the same volume.
   - A file that fails verification is logged and ignored until it changes;
     the previous version keeps serving.
   - A removed file stops its tenant.
@@ -339,45 +356,75 @@ It returns 200 when everything is healthy and 503 when anything is degraded.
 An app's grant sources are its `--allow-login`/`--allow-tag` rules, or
 `autogroup:member` when it has none.
 
-### Persistent `/nvme` per tenant
+### App volumes
 
-The default backend is `<state-dir>/<app>/nvme.img`:
+`offscript vm volume` manages them; `vm deploy` only attaches them.
+
+```sh
+offscript vm volume create <app> --size-mb MB [--name NAME] [--state-dir DIR] [--json]
+offscript vm volume list [<app>] [--state-dir DIR] [--json]
+offscript vm volume destroy <app> [--name NAME] --yes [--state-dir DIR]
+```
+
 - `--state-dir` defaults to `$XDG_STATE_HOME/offscript/deploy` or
-  `~/.local/state/offscript/deploy`.
-- On first deploy the image is created sparse from the seed. Only non-zero
-  4 KiB blocks are written: about 5 blocks for the 16 MiB vault test volume.
-- It is reused across restarts and package versions. Shrinking is refused.
-- It is an ordinary FAT32 image that the host can mount or inspect.
+  `~/.local/state/offscript/deploy`, the same as `vm deploy`.
+- Layout of the file backend:
 
-**The pristine rule.** The guest probes NVMe and caches FAT metadata during
-`$init`. Restoring the packaged `L1` over a disk that has changed since then
-would leave the guest with stale caches. So `<app>/state.json` records
-`{package_sha256, pristine}`:
-- `pristine` is set to `false` before the tenant serves.
-- It is set back to `true` at clean shutdown only when the disk was pristine
-  at boot and saw no NVMe writes.
-- Only a freshly seeded or pristine disk uses the packaged `L1`. Every other
-  boot restores the L0, attaches the disk and runs `$init`; for the WAT test
-  app that is about 35 ms.
+  ```
+  <state>/<app>/volumes/<name>/volume.json   name, size_bytes, format, created_at_unix
+  <state>/<app>/volumes/<name>/volume.img    sparse NVMe namespace, FAT32
+  <state>/<app>/volumes/<name>.lock          exclusive attach lock (flock)
+  ```
 
-**Single writer.** A `/nvme` tenant runs exactly one VM and never rewinds RAM
-over its disk. After a failed turn it flushes the disk, drops the VM and boots
-a fresh one through `$init`; if the crashed VM cannot hand back a quiesced
-controller, the backend is reopened. Disks are flushed at shutdown and
-whenever a tenant is stopped or reloaded.
+- `create` builds the volume in a dot-directory, formats the image with the
+  guest's own FAT32 code (`offscript-unikernel-nvme`, the geometry the guest's
+  auto-format uses), and renames it into place. It refuses an existing volume.
+  Sizes are 4 MiB to 1 TiB; a 1 GiB volume takes about 25 ms and 1.9 MiB of
+  host disk.
+- `destroy` deletes the data, needs `--yes`, and fails while a deploy has the
+  volume attached.
+- Volumes cannot be resized yet. To grow one, destroy it and create it again,
+  which deletes its data.
+
+**Attach.** When a package requires a volume, `deploy` checks it before the
+app's package is accepted (at startup, or on hot reload before the old version
+stops):
+- **Missing volume:** an error naming the exact `vm volume create` command.
+  Deploy never creates a volume, so a mistyped app name cannot silently get
+  an empty one.
+- **Too small** (below `--volume`'s minimum): an error with both sizes.
+- **Attached elsewhere:** see below.
+
+At startup these errors stop `vm deploy`; on hot reload they are logged and the
+previous version keeps serving.
+
+**Exclusive attach.** Each volume has a host-local lock file. `deploy` takes
+`flock(LOCK_EX | LOCK_NB)` on it when it accepts the app and holds it until
+the app is removed or the server stops. A second `vm deploy` on the same state
+directory, or `vm volume destroy`, fails with the holder's pid. The kernel
+releases the lock when the process exits, `kill -9` included, so there are no
+stale locks. A volume backend shared between hosts needs its own lease on top
+of this lock.
+
+**Single writer.** A tenant with a volume runs exactly one VM and never
+rewinds RAM over its volume. After a failed turn it flushes the volume, drops
+the VM and boots a fresh one through `$init`. If the crashed VM cannot hand
+back a quiesced controller, the backend is reopened. Volumes are flushed at
+shutdown and whenever a tenant is stopped or reloaded.
 
 **Custom backends.** `DeployServerBuilder::with_nvme_backend_factory` replaces
-the image file with any `NvmeBlockBackend`: object store, LSM, replicated log,
-and so on.
+the volume images with any `NvmeBlockBackend`: object store, LSM, replicated
+log, and so on. The factory is asked for an app's volume by app and volume
+name, and gets the mount and minimum size. A new backend can start blank,
+because the guest formats an empty disk on first use. Deploy checks the
+returned size against the minimum and still takes the local attach lock.
 
 ```rust
 DeployServerBuilder::new(opts)
     .with_nvme_backend_factory(|req: &NvmeDiskRequest<'_>| {
-        let (mut store, fresh) = MyObjectStore::open(req.app, req.size_bytes)?;
-        if fresh {
-            req.seed_into(&mut store)?; // one commit_batch per non-zero run
-        }
-        Ok(ProvidedDisk { disk: NvmeDisk::from_backend(store)?, freshly_seeded: fresh })
+        // req.app, req.volume ("data"), req.mount ("/nvme"), req.min_size_bytes
+        let store = MyObjectStore::open(req.app, req.volume)?;
+        Ok(ProvidedDisk { disk: NvmeDisk::from_backend(store)? })
     })
     .start()
     .await?;
@@ -419,7 +466,7 @@ tests with no other load.
 | App | Package size | Timings | Sections |
 |---|---|---|---|
 | ES2025 notes JS (`serve()`, Map/Set, `toSorted`/`toReversed`) | 438,574 B | compile 31–41 ms, precompile 51 ms, `$init` + L1 34–36 ms, total 148–158 ms | not broken down |
-| Vault WAT (standalone, 16 MiB `/nvme`, 2 seed files) | 26,255 B | `$init` + L1 + merge 38–66 ms, seed format + compress 8 ms, total 75–96 ms | see below |
+| Vault WAT (standalone, `--volume /nvme:8`, not booted) | 9,981 B | total 42–135 ms (precompile + standalone L0 base) | see below |
 
 Vault sections, stored / raw:
 
@@ -427,8 +474,9 @@ Vault sections, stored / raw:
 |---|---|---|
 | `unit.cwasm` | 6,377 B | 18,376 B |
 | `runtime.cwasm` | 2,006 B | 10,864 B |
-| `l1.snap` (self-contained) | 14,642 B | — |
-| `nvme-seed` | 907 B | 16 MiB |
+
+Before packages became stateless, the same app was 26,255 B: a 14,642 B
+self-contained `l1.snap` and a 907 B compressed 16 MiB seed image.
 
 **Tenant start** (first request):
 
@@ -436,18 +484,23 @@ Vault sections, stored / raw:
 |---|---|
 | Packaged L1, stateless JS | 33 ms |
 | Packaged L1, JS after hot reload (L0 already materialized) | 5 ms |
-| Packaged L1, vault | 9–27 ms |
-| Cold `$init` on a used `/nvme` disk, vault | 33–37 ms |
+| L0 capture + `$init` with the volume attached, vault (every start) | 34–122 ms |
 
-**Custom object-store backend** (vault test), after seeding and one
-`POST /data`: 5 objects, 6 backend reads, 5 commits.
+The vault test used to start from its packaged L1 in 9–27 ms on a pristine
+disk, and in 33–37 ms through `$init` on a used one. Every start of an app
+with a volume now takes the second path, plus a per-tenant capture of the
+standalone L0.
+
+**Custom object-store backend** (vault test), from a blank bucket, after the
+guest's format and one `POST /data`: 65 objects, 7 backend reads, 2 commits.
 
 **CLI end to end** (`target/test262/offscript`, `--features unikernel-vm,http`):
 
 - `vm package hello.js` (`export default { fetch }`): 419.7 KiB (`unit.cwasm`
   115 KiB zstd, `l1.snap` 303 KiB with 463 pages), 160 ms total, plus a
   one-time 1.0 s `L0` prewarm on an empty cache.
-- `vm package vault.wat --nvme-size-mb 16 --nvme-seed-dir`: 25.5 KiB, 84 ms.
+- `vm package vault.wat` (then with a seed directory, before packages became
+  stateless): 25.5 KiB, 84 ms.
 - 2000 sequential keep-alive `curl` requests on one connection:
 
   | Server | Time for 2000 requests | Per request |
@@ -463,6 +516,10 @@ Vault sections, stored / raw:
   logged and ignored.
 - After SIGTERM and a restart, the 5,000-byte `/nvme/data.bin` was served back
   byte-identical (cold `$init` start: 32.6 ms).
+- Stateless packages are unchanged by the volume model: the notes app starts
+  from its packaged L1 in 5.7–7.4 ms in the unit test (6.0–6.4 ms at the
+  commit before the change, same host, 2026-12-11) and in 6.1 ms through
+  `vm deploy`.
 
 **`--unix-dir` vs TCP** (measured 2026-12-11). The setup:
 - the `target/test262/offscript` CLI with `--features unikernel-vm,http`;
@@ -493,7 +550,7 @@ own proxy hop, which needs a live tailnet to measure.
 
 - **Memory held per tenant:**
   - while loaded: the **decoded** `unit.cwasm` (`LoadedPackage::load` uses
-    `read_section`), the stored `l1.snap` and the compressed seed. For
+    `read_section`) and the stored `l1.snap`. For
     Vaultwarden that is 54 MiB of unit code (17.6 MiB zstd), resident twice
     once the tenant runs: the host copy plus the guest's Slot 1 copy.
     Keeping it compressed would save about 37 MiB per tenant, at about 0.1 s

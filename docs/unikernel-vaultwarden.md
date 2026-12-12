@@ -1,9 +1,12 @@
 # Self-hosting Vaultwarden on the Offscript unikernel (`.offspkg`)
 
 Vaultwarden, compiled to a single `wasm32-wasip1` module, runs as an
-`offscript vm deploy` tenant. SQLite lives on the tenant's persistent `/nvme`
-disk, and the web vault ships inside the package as a read-only static
-directory.
+`offscript vm deploy` tenant. The package is stateless: code, the web vault as
+a read-only static directory, and a declaration that the app needs a volume
+at `/nvme`. SQLite, the RSA signing key and attachments live on the app's
+volume, which is created once per app and attached at every start. See the
+app / package / volume / instance model in
+[unikernel-packaging.md](unikernel-packaging.md#model-app-package-volume-instance).
 
 **Status.** Measured on this host. A package built from the real
 `vaultwarden.wasm` with the commands below passes the port's end-to-end check
@@ -12,10 +15,11 @@ directory.
   round trip, `/api/sync`, refresh token and the admin panel;
 - the web vault at `/`.
 
-It also works with the official `bw` CLI 2026.10.1: login, sync, list,
-attachment download and folder create. Data survives a graceful restart,
-`kill -9`, and upgrades to a new package version, both by hot reload and by
-restart, with migrations running on the existing disk.
+Data survives a graceful restart, `kill -9`, and upgrades to a new package
+version, both by hot reload and by restart, with migrations running on the
+existing volume. The official `bw` CLI 2026.10.1 (login, sync, list,
+attachment download, folder create) was verified before packages became
+stateless; the request path it exercises did not change, and it was not rerun.
 
 The port itself is described in `UNIKERNEL_WASM.md` on the Vaultwarden branch
 `unikernel/wasm`. The package format and `deploy` are described in
@@ -45,13 +49,16 @@ curl -LO https://github.com/dani-garcia/bw_web_builds/releases/download/v2026.7.
 echo '002e972bf0d0487ec0324b06d916de33e29de4c29bffd92ee3b843084c300570  bw_web_v2026.7.0.tar.gz' | sha256sum -c
 tar xzf bw_web_v2026.7.0.tar.gz          # -> web-vault/ (279 files, 142 MiB)
 
-# 4. Package.
+# 4. Package (stateless; not booted, because it declares a volume).
 $OFFSCRIPT vm package target/wasm32-wasip1/release/vaultwarden.wasm -o vaultwarden.offspkg \
-    --version 2026.6.0 --nvme-size-mb 1024 --memory-mb 512 \
+    --version 2026.6.0 --volume /nvme:64 --memory-mb 512 \
     --static-dir web-vault::/web-vault --env WEB_VAULT_FOLDER=/web-vault \
     --healthcheck /alive
 
-# 5. Deploy (one listener, persistent state).
+# 5. Create the app's volume, once. Deploy never creates it.
+$OFFSCRIPT vm volume create vaultwarden --size-mb 1024 --state-dir /var/lib/offscript
+
+# 6. Deploy (one listener; the volume is attached at /nvme).
 $OFFSCRIPT vm deploy vaultwarden.offspkg --state-dir /var/lib/offscript \
     --listen 127.0.0.1:8080 \
     --env 'vaultwarden:ADMIN_TOKEN=$argon2id$v=19$m=65540,t=3,p=4$...' \
@@ -59,8 +66,19 @@ $OFFSCRIPT vm deploy vaultwarden.offspkg --state-dir /var/lib/offscript \
 ```
 
 `--apps-dir DIR` instead of an explicit file enables hot reload: an upgraded
-package dropped into the directory replaces the running version. See
-[Upgrades](#upgrades-and-persistence).
+package dropped into the directory replaces the running version on the same
+volume. See [Upgrades](#upgrades-and-persistence).
+
+Deploying before step 5 fails with the command to run:
+
+```
+error: vaultwarden.offspkg: app `vaultwarden` has no volume `data` (its package requires one
+at /nvme, at least 64 MiB); create it with `offscript vm volume create vaultwarden --size-mb 64
+--state-dir /var/lib/offscript`
+```
+
+A volume smaller than `--volume`'s minimum, or one already attached by
+another `vm deploy` (or being destroyed), is refused the same way.
 
 **TLS.** `deploy` serves plain HTTP. Bitwarden clients refuse non-HTTPS
 servers (the CLI fails with "Insecure URL not allowed"), so put a TLS reverse
@@ -79,9 +97,10 @@ above went through a local TLS proxy.
 | `VW_UNIKERNEL_DISPATCH_LOG=stdout` | either | Request-time logs on `deploy`'s stderr. `deploy` now splits them off the reply. |
 
 Data lives at `/nvme/data`: `db.sqlite3`, `rsa_key.pem`, attachments and
-sends. On the host it is `<state-dir>/vaultwarden/nvme.img`, an ordinary
-FAT32 image. Back it up with the deploy stopped, or copy `db.sqlite3` out with
-`mcopy -i nvme.img ::/data/db.sqlite3 .`.
+sends. On the host it is the app's volume,
+`<state-dir>/vaultwarden/volumes/data/volume.img`, an ordinary FAT32 image.
+Back it up with the deploy stopped, or copy `db.sqlite3` out with
+`mcopy -i volume.img ::/data/db.sqlite3 .`.
 
 ## What had to change
 
@@ -92,7 +111,7 @@ and `vm package` / `vm deploy`, and where each was fixed.
 |---|---|---|
 | **No `argv[0]`.** Standalone packages without `--env` got an empty argv. | `$init` panicked in `pico_args::Arguments::from_env` ("removal index (is 0) should be < len (is 0)"). | Standalone WASI packages always get `argv = [<app name>]`. |
 | **Web vault location.** The harness mounted a host directory (`--dir`). Packages had no equivalent. | `$init` exited with "Web vault is not found at '/nvme/web-vault/'". | `vm package --static-dir HOST::GUEST`: a `static-files` section, extracted per package version by `deploy` and mounted **read-only** (new `WasiConfig::read_only_preopens` in the VMM, `EROFS` on every mutating operation). |
-| **Instance secrets in the artifact** | See [Secrets](#secrets-in-the-package). | Per-deployment `$init`. |
+| **Instance secrets in the artifact** | See [Secrets](#secrets-and-state). | Stateless packages: no disk in the package; app volumes. |
 | **`$init` logs lost.** `deploy` discarded the boot console, and `run_to_l1_checkpoint` returns only flushed bytes. | Startup errors were invisible. | Cold boots print `[app] line` to stderr, including the unflushed tail recovered from the output page. |
 | **Request-time logs corrupt replies.** Guest stdout during a turn precedes the reply in the console buffer. | A flat reply with a log line in front was served as `200 text/plain` containing log and head. | `deploy` finds the reply head after the log lines, prints the lines, and serves the reply. |
 | Guest RAM | Default 256 MiB. | `--memory-mb 512`, as in the harness. Vaultwarden touched about 10 MiB of it in these runs. |
@@ -101,46 +120,34 @@ Nothing had to change in the port. Exports, the boot protocol (`wasi:cli/run`
 already present, so there is no init shim), the HttpPacket ABI and the
 `/nvme` layout matched as they were.
 
-## Secrets in the package
+## Secrets and state
 
-**Before** (measured): `vm package` booted Vaultwarden once and stored `/nvme`
-as `$init` left it, together with an L1 that had read it. The package
+**Originally** (measured): `vm package` booted Vaultwarden once and stored
+`/nvme` as `$init` left it, together with an L1 that had read it. The package
 therefore contained `/nvme/data/rsa_key.pem`, the RSA-2048 key that signs
-every login JWT, plus an initialized `db.sqlite3`. The L1 held the same key in
-guest RAM, along with any user-space PRNG state seeded at `$init`.
+every login JWT, plus an initialized `db.sqlite3`. Two deployments of one
+package had byte-identical keys, so anyone holding the package, or another
+deployment of it, could mint valid access tokens for every deployment.
 
-Two deployments of one package had byte-identical keys (same SHA-256). Anyone
-holding the package, or another deployment of it, could mint valid access
-tokens for every deployment.
+**Now** a package cannot carry a disk at all. `--volume /nvme:64` records only
+a requirement. The package is not booted at package time and has no
+`l1.snap`; `$init` runs at every start with the app's volume attached. On the
+first start it generates that app's RSA key and runs the migrations on the
+volume.
 
-**Now.** If `$init` writes to `/nvme`, `package` treats the result as
-per-deployment state:
-- the package stores the volume as it was before `$init` (for Vaultwarden, a
-  blank disk, so no seed section at all) and no `l1.snap`;
-- `manifest.per_deployment_init` is set, and `inspect` says so;
-- each deployment runs `$init` on its own disk at first start, which generates
-  its own RSA key and runs the migrations.
-
-Two deployments now have different keys (verified), and the package contains
-no key and no database. The rule is general: any app whose `$init` writes to
-`/nvme` gets it. `--keep-init-state` opts out, for apps whose `$init` writes
-nothing secret.
-
-**Cost.** The first start of a deployment takes 1.52–1.54 s:
-- 155–168 ms to extract the web vault;
-- about 1.2 s in the guest: RSA keygen plus migrations.
-
-Before, a fresh deployment started from the packaged L1 in 326 ms. Every
-later start was already a cold `$init` on the used disk (208–254 ms) and is
-unchanged. The package-time boot still runs, to validate `$init` and the
-healthcheck.
+Verified on the real package:
+- The 49.2 MiB file holds exactly four sections: manifest, `unit.cwasm`,
+  `runtime.cwasm` and `static-files`, with no unindexed bytes. Decompressed,
+  they contain no FAT32 boot sector and no PEM key. "SQLite format 3" and
+  "db.sqlite3" occur only as string constants in the code.
+- Two apps deployed from the same package (two state directories, two
+  volumes) have different `rsa_key.pem` files. Neither key's bytes occur in the
+  decompressed package.
 
 **`ADMIN_TOKEN` and other secrets** must be passed as `deploy --env`.
 Package-time `--env` values are stored in plain text in `manifest.json`.
 `package` now warns about names containing `TOKEN`, `SECRET`, `PASSWORD`,
-`PRIVATE`, `API_KEY` or `CREDENTIAL`. Any deploy-time env override also
-disables the packaged L1, so deploy-time secrets never meet a snapshot taken
-elsewhere.
+`PRIVATE`, `API_KEY` or `CREDENTIAL`.
 
 ## Upgrades and persistence
 
@@ -151,10 +158,12 @@ as `--version 2026.6.1`.
 
 | Scenario | Result |
 |---|---|
-| Graceful stop (SIGTERM) + `deploy` again | `verify` PASS. Start on the existing disk: 233 ms. |
-| `kill -9` + `deploy` again | `verify` PASS. Start: 242 ms. SQLite commits are `fsync` → NVMe Flush → `fdatasync`. |
-| Hot reload: v2 copied over the v1 file in `--apps-dir` (`--reload-ms 200`) | Served by v2 after the next poll. v2 start: 254 ms. `verify` PASS. Probe migration present, user and cipher kept. |
-| Restart into v2 (explicit file) | Before: last migration `20261007120000`, no probe table. After: `20261211120000`, probe table present, `verify` PASS. Start: 208 ms. |
+| Graceful stop (SIGTERM) + `deploy` again | `verify` PASS. Start on the existing volume: 218 ms. |
+| `kill -9` + `deploy` again | `verify` PASS. Start: 333 ms. The kernel released the attach lock with the process. SQLite commits are `fsync` → NVMe Flush → `fdatasync`. |
+| A second `vm deploy` on the same state dir while the first runs | Refused: "volume `data` of app `vaultwarden` is attached by another process (pid …)". `vm volume destroy` is refused the same way. The first keeps serving. |
+| Hot reload: v2 moved over the v1 file in `--apps-dir` (default 1 s poll) | Served by v2 1.44 s after the swap (poll, verification of the 49 MiB file, start). v2 start: 277 ms. `verify` PASS. Probe migration present, user and cipher kept. |
+| Restart into v2 (explicit file) | Before: last migration `20261007120000`, no probe table. After: `20261211120000`, probe table present, `verify` PASS. Start: 222 ms. |
+| `--unix-dir` (v2, same volume) | `curl --unix-socket …/vaultwarden.sock http://vaultwarden/alive`: 200. Start: 240 ms. |
 
 On upgrade, the static directory is re-extracted only if its contents
 changed (`static-<sha16>` is keyed by the section digest). The old version's
@@ -173,17 +182,20 @@ client-side time from `e2e.py bench` (Python, keep-alive, n = 300).
 | Item | Value |
 |---|---|
 | `vaultwarden.wasm` build | 119 s (fat LTO, incremental after one migration was added) |
-| `vm package` total | 3.36 s: precompile 1.53 s, `$init` + healthcheck boot 1.19 s, web-vault archive 0.34 s, rest is `unit.cwasm` zstd |
-| Package size | **49.2 MiB**. `unit.cwasm` 17.6 MiB (54.2 MiB raw), `static-files` 31.6 MiB (142.3 MiB raw: 279 files, 81 dirs), runtime 2.9 KiB, no seed, no L1 |
+| `vm package` total | 2.57 s wall: precompile 1.68 s, standalone L0 base 0.12 s, web-vault archive 0.37 s, rest is `unit.cwasm` zstd. No boot: 3.36 s when packaging still ran `$init` and the healthcheck. |
+| Package size | **49.2 MiB**. `unit.cwasm` 17.6 MiB (54.2 MiB raw), `static-files` 31.6 MiB (142.3 MiB raw: 279 files, 81 dirs), runtime 2.9 KiB. No disk, no L1. |
 | `zstd` level for `unit.cwasm` (measured offline) | 3 (used): 17.5 MiB, 0.43 s. 9: 15.4 MiB, 0.62 s. 19: 13.7 MiB, 12.4 s. |
 
 **Start** (first request includes the start)
 
-| Case | Time |
-|---|---|
-| Fresh state dir (extract web vault + first `$init`) | 1,522–1,537 ms |
-| Existing state dir (cold `$init` on the used disk) | 208–254 ms |
-| Before this change, fresh state from the packaged L1 (shared key) | 326 ms |
+| Case | Now (stateless package, app volume) | Before |
+|---|---|---|
+| New volume (extract web vault, first `$init`: RSA keygen + migrations) | 1,430–1,795 ms (3 runs) | 1,522–1,537 ms (per-deployment `$init`); 326 ms with the shared-key packaged L1 |
+| Existing volume (`$init` on it) | 218–240 ms; 277 ms after hot reload; 333 ms after `kill -9` | 208–254 ms |
+| `vm volume create --size-mb 1024` | 25 ms, 1.9 MiB allocated | — (the disk was created by deploy) |
+
+Every start of an app with a volume runs `$init`, as starts on a used disk
+already did, so start times are unchanged within noise.
 
 **Requests** (1 user, 1 cipher with 1 attachment, 1 folder)
 
@@ -205,7 +217,7 @@ client-side time from `e2e.py bench` (Python, keep-alive, n = 300).
 | Guest Slot 1 copy of the unit | about 60 MiB |
 | Guest Slot 3 (`memfd` template + Vaultwarden's dirtied pages) | about 10 MiB |
 | `offscript` binary text and data | about 18 MiB |
-| `nvme.img` after the E2E | 1 GiB apparent, **2.3–2.7 MiB allocated** (sparse) |
+| Volume image after the E2E | 1 GiB apparent, **2.6 MiB allocated** (sparse) |
 | Static files on disk | 142 MiB per state dir (one copy per package version, old ones removed) |
 
 **Comparison with VW-1's harness.** Per-request VM time and login cost are the
@@ -226,7 +238,7 @@ That breakdown is inferred from the harness's numbers, not profiled here.
 - **Not available in the wasm build:** outbound HTTP (icons, HIBP, push,
   SSO), email, WebAuthn and WebSocket notifications (see `UNIKERNEL_WASM.md`).
   Clients sync on login and on manual refresh.
-- **One VM per `/nvme` tenant.** Requests are serialized. A password login
+- **One VM per app with a volume.** Requests are serialized. A password login
   occupies the VM for about 0.47 s (server-side PBKDF2, 600,000 iterations).
 - **PostgreSQL** is out of scope: it needs guest TCP sockets.
 
@@ -248,7 +260,7 @@ Options, with their costs:
 - **Enlarge the window.** This breaks the ABI and forces recapturing every
   snapshot. It also adds a buffer-size handshake, because the guest copies
   without a bound. The module would keep a maximum-size buffer resident
-  forever, since a `/nvme` tenant never rewinds RAM. **Not recommended.**
+  forever, since a tenant with a volume never rewinds RAM. **Not recommended.**
 - **Body as per-request stdin.** **Recommended: smallest.**
   - The mechanism already exists: `HOST_OP_WASI_STDIN_READ` serves
     `WasiConfig.stdin`, and the guest's `fd_read(0)` pulls it in 512 KiB host
