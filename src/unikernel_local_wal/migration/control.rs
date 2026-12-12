@@ -15,7 +15,7 @@ use tokio::{
 };
 
 const SESSIONS: usize = 4;
-const FRAME: usize = MAX_DESCRIPTOR + 8192;
+const FRAME: usize = MAX_DESCRIPTOR + INLINE_PAGES * BLOCK + 8192;
 const IDLE: Duration = Duration::from_secs(60);
 
 // Kernel lifetime, independent of path spelling and Unix sun_path limits.
@@ -52,6 +52,8 @@ enum Message {
     Fenced(Ticket),
     Done,
     Error(String),
+    // Appended so older relays reject the whole message before fencing.
+    ExportPages(Plan, Delta),
 }
 
 async fn send(io: &mut UnixStream, message: &Message) -> Result<()> {
@@ -138,16 +140,23 @@ async fn serve_source(
             .context("drain source tenant")?;
     }
     lease.check_drained()?;
-    let plan = plan(cell, key, source, destination).await?;
+    let mut fence = WriteBatch::new();
+    let (plan, delta) = plan(cell, key, source, destination, &mut fence).await?;
     let ticket = plan.ticket;
-    send(io, &Message::Export(plan)).await?;
+    let message = match delta {
+        Some(delta) => Message::ExportPages(plan, delta),
+        None => Message::Export(plan),
+    };
+    send(io, &message).await?;
+    drop(message);
     ensure!(
         matches!(receive(io).await?, Message::Prepared(t) if t == ticket),
         "unexpected preparation"
     );
     // Reassert on recovery too. A previous failed WAL flush could have
     // left a visible but not yet durable fence in this writer's memtable.
-    set_route(cell, key, Route::Moved(ticket)).await?;
+    Route::Moved(ticket).write(&mut fence, key)?;
+    commit_control(cell, fence).await?;
     drop(lease);
     send(io, &Message::Fenced(ticket)).await
 }
@@ -164,10 +173,12 @@ async fn serve_destination(cell: &Cell, io: &mut UnixStream, lease: Lease) -> Re
     }
     lease.check_drained()?;
     send(io, &Message::To(destination)).await?;
-    let Message::Export(plan) = receive(io).await? else {
-        anyhow::bail!("expected export");
+    let (plan, delta) = match receive(io).await? {
+        Message::Export(plan) => (plan, None),
+        Message::ExportPages(plan, delta) => (plan, Some(delta)),
+        _ => anyhow::bail!("expected export"),
     };
-    let ticket = prepare(cell, key, target, source, plan).await?;
+    let ticket = prepare(cell, key, target, source, plan, delta).await?;
     send(io, &Message::Prepared(ticket)).await?;
     ensure!(
         matches!(receive(io).await?, Message::Fenced(t) if t == ticket),

@@ -11,8 +11,10 @@ use control::transfer;
 use greff_wal::slatedb::{
     CloneSourceSpec, DbReader, DbReaderMode, VersionedManifest,
     admin::AdminBuilder,
-    config::{CheckpointOptions, CheckpointScope, DbReaderOptions},
-    object_store::{ObjectStoreExt, memory::InMemory, path::Path as ObjectPath},
+    config::{CheckpointOptions, DbReaderOptions},
+    object_store::{
+        Error as StoreError, ObjectStoreExt, memory::InMemory, path::Path as ObjectPath,
+    },
     wal::{WalAdmin, WalError, WalFileRange, WalGc},
 };
 use serde::{Deserialize, Serialize};
@@ -24,6 +26,7 @@ const BUCKET: &[u8] = b"local-wal/bucket/v1";
 const MAGIC: &[u8] = b"OSMOVE01";
 // Admission limits keep repeated moves from creating unbounded read plans.
 const RUNS: usize = 16;
+const INLINE_PAGES: usize = 32;
 const MAX_DESCRIPTOR: usize = 4 << 20;
 
 #[derive(Debug)]
@@ -107,6 +110,8 @@ struct Ticket {
     from: u128,
     to: u128,
     slot: [u8; 32],
+    // The token covered by immutable views. The slot metadata holds
+    // the actual disk token, including any pages staged in its WAL.
     token: u64,
     size: u64,
 }
@@ -166,19 +171,19 @@ fn descriptor(slot: Key) -> [u8; 40] {
     slot.at(META - 1)
 }
 
-async fn views(cell: &Cell, slot: Key) -> Result<Vec<View>> {
+async fn views(cell: &Cell, slot: Key) -> Result<(Vec<View>, u64)> {
     let record = cell
         .db
-        .get(descriptor(slot))
+        .get_key_value(descriptor(slot))
         .await?
         .context("missing import descriptor")?;
     ensure!(
-        record.len() <= MAX_DESCRIPTOR,
+        record.value.len() <= MAX_DESCRIPTOR,
         "oversized import descriptor"
     );
-    let views: Vec<View> = bincode::deserialize(&record)?;
+    let views: Vec<View> = bincode::deserialize(&record.value)?;
     ensure!(views.len() <= RUNS, "too many imported runs");
-    Ok(views)
+    Ok((views, record.seq))
 }
 
 async fn mount(cell: &Cell, view: View) -> Result<Run> {
@@ -237,18 +242,17 @@ async fn open_ticket(cell: &Cell, ticket: Ticket) -> Result<(Key, Bytes, Box<[Ru
         "invalid imported volume token"
     );
     let mut imports = Vec::new();
-    for view in views(cell, slot).await? {
+    for view in views(cell, slot).await?.0 {
         imports.push(mount(cell, view).await?);
     }
     Ok((slot, meta, imports.into_boxed_slice()))
 }
 
 // This admin belongs solely to the in-memory, SST-only projection.
-// CheckpointScope::All waits for its L0 floor, but the cell manifest can
-// also name more recent WAL records. The volume gate excludes all writes
-// to this prefix after through_seq. Reject a cut that would need any WAL
-// through that sequence. Never copy a neighboring tenant's WAL or change
-// the live database's WAL reader / GC.
+// A published manifest can also name more recent WAL records.
+// The gate excludes writes to this prefix after through_seq. Reject
+// a cut that would need any WAL through that sequence. Never copy a
+// neighboring tenant's WAL or change the live database's WAL reader / GC.
 #[derive(Clone)]
 struct PublishedPrefix {
     manifest: u64,
@@ -401,25 +405,72 @@ async fn project(
     }))
 }
 
-async fn export(cell: &Cell, origin: u128, key: Key) -> Result<Option<View>> {
-    let through_seq = cell.db.last_committed_seq();
-    let pin = cell
+// A new slot starts empty or with the previous small delta. Its
+// descriptor is written exactly once at creation. When that sequence is
+// newer than L0, scan just this slot for the complete set of local pages.
+// The scan is over all committed tiers, even if L0 advances concurrently.
+// Never send a partial result. Explicit zero pages must mask older data.
+#[derive(Serialize, Deserialize)]
+struct Delta {
+    token: u64,
+    pages: Vec<(u64, Bytes)>,
+}
+
+async fn local_pages(cell: &Cell, key: Key) -> Result<Option<Vec<(u64, Bytes)>>> {
+    let mut rows = cell
         .db
-        .create_checkpoint(
-            CheckpointScope::All,
-            &CheckpointOptions {
-                lifetime: Some(Duration::from_secs(300)),
-                ..Default::default()
-            },
-        )
+        .scan(Bytes::copy_from_slice(&key.at(0))..Bytes::copy_from_slice(&descriptor(key)))
         .await?;
-    let result = project(cell, origin, key, pin.manifest_id, through_seq).await;
-    let admin = AdminBuilder::new(
-        PREFIX,
-        Arc::new(LocalFileSystem::new_with_prefix(&cell.region.root)?.with_fsync(true)),
-    )
-    .build();
-    admin.delete_checkpoint(pin.id).await?;
+    let mut pages = Vec::new();
+    while let Some(row) = rows.next().await? {
+        if pages.len() == INLINE_PAGES {
+            return Ok(None);
+        }
+        ensure!(
+            row.key.len() == 40 && row.value.len() == BLOCK,
+            "invalid local page"
+        );
+        let index = u64::from_be_bytes(row.key[32..].try_into()?);
+        pages.push((index, row.value));
+    }
+    Ok(Some(pages))
+}
+
+// Only called for slots with a known, complete and bounded set of pages.
+// Don't leave one copy per hop, or per retry of an interrupted preparation.
+fn retire(batch: &mut WriteBatch, slot: Key, pages: &[(u64, Bytes)]) {
+    for (index, _) in pages {
+        batch.delete(slot.at(*index));
+    }
+    batch.delete(descriptor(slot));
+    batch.delete(slot.at(META));
+}
+
+async fn export(
+    cell: &Cell,
+    origin: u128,
+    key: Key,
+    version: u64,
+    through_seq: u64,
+) -> Result<Option<View>> {
+    // Each numbered manifest is immutable. GC can race the read or a
+    // link, but cannot invalidate an acquired link. Retry once on a newer
+    // version if it wins. No authority changes hands until all links are
+    // durable and the destination has validated the projection.
+    let result = project(cell, origin, key, version, through_seq).await;
+    if let Err(e) = &result {
+        let missing = e
+            .downcast_ref::<io::Error>()
+            .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+            || matches!(
+                e.downcast_ref::<StoreError>(),
+                Some(StoreError::NotFound { .. })
+            );
+        let current = cell.db.current_manifest_id();
+        if missing && current > version {
+            return project(cell, origin, key, current, through_seq).await;
+        }
+    }
     result
 }
 
@@ -560,7 +611,13 @@ async fn admit(b: &Cell, logical: Key, source: Source) -> Result<(Destination, O
     ))
 }
 
-async fn plan(a: &Cell, logical: Key, source: Source, destination: Destination) -> Result<Plan> {
+async fn plan(
+    a: &Cell,
+    logical: Key,
+    source: Source,
+    destination: Destination,
+    fence: &mut WriteBatch,
+) -> Result<(Plan, Option<Delta>)> {
     let Source {
         from,
         lineage,
@@ -570,51 +627,77 @@ async fn plan(a: &Cell, logical: Key, source: Source, destination: Destination) 
     ensure!(from != to, "stores have the same identity");
     if let Some(ticket) = fenced {
         ensure!(ticket.to == to, "different destination owns this volume");
-        return Ok(Plan {
-            ticket,
-            descriptor: None,
-        });
+        return Ok((
+            Plan {
+                ticket,
+                descriptor: None,
+            },
+            None,
+        ));
     }
     // Read size and token only after the final guest flush and lease drain.
     let head =
-        a.db.get(logical.at(META))
+        a.db.get_key_value(logical.at(META))
             .await?
             .context("missing source volume")?;
-    let (key, mut older, meta, base_token) = if head.len() == 16 {
-        (logical, Vec::new(), head, 0)
+    let (key, mut older, meta, base_token, created) = if head.value.len() == 16 {
+        (logical, Vec::new(), head, 0, 0)
     } else {
-        let Route::Active(t) = Route::decode(&head)? else {
+        let Route::Active(t) = Route::decode(&head.value)? else {
             anyhow::bail!("inactive source")
         };
         let slot = Key(t.slot);
         let meta =
-            a.db.get(slot.at(META))
+            a.db.get_key_value(slot.at(META))
                 .await?
                 .context("missing source slot")?;
-        ensure!(decode_metadata(&meta)?.0 == t.size, "source size changed");
-        (slot, views(a, slot).await?, meta, t.token)
+        ensure!(
+            decode_metadata(&meta.value)?.0 == t.size,
+            "source size changed"
+        );
+        let (older, created) = views(a, slot).await?;
+        (slot, older, meta, t.token, created)
     };
-    let (size, token) = decode_metadata(&meta)?;
+    let (size, token) = decode_metadata(&meta.value)?;
+    ensure!(token >= base_token, "source token regressed");
+    // Disk::commit writes META in the same batch as its pages. The
+    // reservation excludes subsequent writes. Borrow the L0 watermark
+    // without cloning a manifest or holding a guard across any await.
+    let mut delta = None;
+    let mut first = None;
+    if token != base_token {
+        let published = a.db.subscribe().borrow().current_manifest.last_l0_seq();
+        if created > published
+            && let Some(pages) = local_pages(a, key).await?
+        {
+            ensure!(!pages.is_empty(), "missing changed volume pages");
+            // Only the durable fence commits these removals, after the
+            // entire delta is durable at the destination.
+            retire(fence, key, &pages);
+            delta = Some(Delta { token, pages });
+        } else {
+            if meta.seq > published {
+                a.db.flush_with_options(FlushOptions {
+                    flush_type: FlushType::MemTable,
+                })
+                .await?;
+            }
+            first = Some(
+                export(a, from, key, a.db.current_manifest_id(), meta.seq)
+                    .await?
+                    .context("missing changed volume pages")?,
+            );
+        }
+    }
     let ticket = Ticket {
         lineage,
         from,
         to,
         slot: rand::random(),
         size,
-        token,
-    };
-    // Only page commits advance the token. With no local delta we can
-    // reuse the old runs without publishing a metadata-only SST or
-    // accumulating empty levels on repeated moves.
-    ensure!(token >= base_token, "source token regressed");
-    let first = if token == base_token {
-        None
-    } else {
-        Some(
-            export(a, from, key)
-                .await?
-                .context("missing changed volume pages")?,
-        )
+        // Keep the delta visible to the next export, even when there
+        // are no intervening writes (including with an older reader).
+        token: if delta.is_some() { base_token } else { token },
     };
     let region = a.region.clone();
     let destination = replica::Region::new(destination.root);
@@ -659,10 +742,13 @@ async fn plan(a: &Cell, logical: Key, source: Source, destination: Destination) 
         encoded.len() <= MAX_DESCRIPTOR,
         "import descriptor too large"
     );
-    Ok(Plan {
-        ticket,
-        descriptor: Some(encoded),
-    })
+    Ok((
+        Plan {
+            ticket,
+            descriptor: Some(encoded),
+        },
+        delta,
+    ))
 }
 
 async fn prepare(
@@ -671,6 +757,7 @@ async fn prepare(
     target: Option<Route>,
     source: Source,
     plan: Plan,
+    delta: Option<Delta>,
 ) -> Result<Ticket> {
     let ticket = plan.ticket;
     ensure!(
@@ -681,7 +768,9 @@ async fn prepare(
     );
     let Some(encoded) = plan.descriptor else {
         ensure!(
-            source.fenced == Some(ticket) && target == Some(Route::Prepared(ticket)),
+            delta.is_none()
+                && source.fenced == Some(ticket)
+                && target == Some(Route::Prepared(ticket)),
             "destination attempt mismatch"
         );
         open_ticket(b, ticket).await?;
@@ -697,10 +786,31 @@ async fn prepare(
     if let Some(Route::Prepared(old)) = target {
         // A may have accepted more writes since an interrupted prepare.
         // Discard only the unreachable staging keys, never an active slot.
-        batch.delete(descriptor(Key(old.slot)));
-        batch.delete(Key(old.slot).at(META));
+        let pages = local_pages(b, Key(old.slot))
+            .await?
+            .context("invalid staged page count")?;
+        retire(&mut batch, Key(old.slot), &pages);
     }
-    batch.put(slot.at(META), metadata(ticket.size, ticket.token));
+    let mut token = ticket.token;
+    if let Some(delta) = delta {
+        ensure!(
+            delta.token > token && (1..=INLINE_PAGES).contains(&delta.pages.len()),
+            "invalid staged delta"
+        );
+        token = delta.token;
+        let mut previous = None;
+        for (index, page) in delta.pages {
+            ensure!(
+                index < ticket.size / BLOCK as u64
+                    && previous.is_none_or(|p| index > p)
+                    && page.len() == BLOCK,
+                "invalid staged page"
+            );
+            previous = Some(index);
+            batch.put_bytes(Bytes::copy_from_slice(&slot.at(index)), page);
+        }
+    }
+    batch.put(slot.at(META), metadata(ticket.size, token));
     batch.put(descriptor(slot), encoded);
     Route::Prepared(ticket).write(&mut batch, logical)?;
     commit_control(b, batch).await?;
@@ -715,6 +825,7 @@ use control::Stop;
 mod tests {
     use super::super::tests::Scratch;
     use super::*;
+    use greff_wal::slatedb::config::CheckpointScope;
 
     const NAME: &str = "data";
     const APP: &str = "moving";
@@ -772,6 +883,147 @@ mod tests {
         );
         admin.delete_checkpoint(cut.id).await?;
         src.close().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn published_volume_skips_neighbor_flush_and_survives_gc() -> Result<()> {
+        let (a, b) = (Scratch::new(), Scratch::new());
+        let src = Store::open(a.path(), true).await?;
+        let dst = Store::open(b.path(), true).await?;
+        seed(&src, 4).await?;
+        let key = Key::new(APP, NAME);
+        let through = src.cell.db.last_committed_seq();
+        src.cell
+            .db
+            .flush_with_options(FlushOptions {
+                flush_type: FlushType::MemTable,
+            })
+            .await?;
+        src.cell.create("neighbor", NAME, 8 << 20).await?;
+        let db = &src.cell.db;
+        let version = db.current_manifest_id();
+        assert!(db.manifest().last_l0_seq() < db.last_committed_seq());
+        // Simulate losing a stale manifest before we could read it.
+        // Version zero never exists. Only a newer version permits retry.
+        {
+            let _lease = src.cell.access.reserve(key)?;
+            assert!(project(&src.cell, 1, key, 0, through).await.is_err());
+            assert!(export(&src.cell, 1, key, 0, through).await?.is_some());
+        }
+        transfer(&src.cell, &dst.cell, key, Stop::Never).await?;
+        assert_eq!(db.current_manifest_id(), version);
+        assert!(db.manifest().last_l0_seq() < db.last_committed_seq());
+        src.close().await?;
+        // Lose the original directory entries before the first read.
+        let objects = a.path().join(".local-wal/objects");
+        fs::rename(
+            objects.join(PREFIX).join("compacted"),
+            objects.join("retired"),
+        )?;
+        let disk = dst.cell.attach(APP, NAME).await?;
+        assert_eq!(disk.page(2).await?.unwrap()[0], 3);
+        drop(disk);
+        dst.close().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn staged_page_limit_and_repeat_without_writes() -> Result<()> {
+        let (a, b) = (Scratch::new(), Scratch::new());
+        let src = Store::open(a.path(), true).await?;
+        let dst = Store::open(b.path(), true).await?;
+        let key = Key::new(APP, NAME);
+        seed(&src, INLINE_PAGES + 2).await?;
+        transfer(&src.cell, &dst.cell, key, Stop::Never).await?;
+        let disk = dst.cell.attach(APP, NAME).await?;
+        let old = disk.key;
+        let mut pages = vec![0; BLOCK * INLINE_PAGES];
+        pages[BLOCK..].fill(72);
+        disk.commit(disk.own(&[(0, &pages)])?).await?;
+        drop(disk);
+        let versions = (
+            src.cell.db.current_manifest_id(),
+            dst.cell.db.current_manifest_id(),
+        );
+        // At the cap, stage the entire slot, including an explicit zero mask.
+        transfer(&dst.cell, &src.cell, key, Stop::Never).await?;
+        assert!(dst.cell.db.get(old.at(0)).await?.is_none());
+        assert!(dst.cell.db.get(descriptor(old)).await?.is_none());
+        transfer(&src.cell, &dst.cell, key, Stop::Never).await?;
+        assert_eq!(
+            versions,
+            (
+                src.cell.db.current_manifest_id(),
+                dst.cell.db.current_manifest_id()
+            )
+        );
+        let disk = dst.cell.attach(APP, NAME).await?;
+        assert_eq!(disk.durable_token(), 2_u64.to_be_bytes());
+        assert_eq!(disk.imports.len(), 1);
+        let mut out = vec![1; pages.len()];
+        disk.read(0, &mut out).await?;
+        assert_eq!(out, pages);
+        // The 33rd distinct page forces the whole slot through projection.
+        disk.commit(disk.own(&[(pages.len() as u64, &[53; BLOCK])])?)
+            .await?;
+        drop(disk);
+        transfer(&dst.cell, &src.cell, key, Stop::Never).await?;
+        assert!(dst.cell.db.current_manifest_id() > versions.1);
+        let disk = src.cell.attach(APP, NAME).await?;
+        assert_eq!(disk.imports.len(), 2);
+        assert_eq!(disk.durable_token(), 3_u64.to_be_bytes());
+        disk.read(0, &mut out).await?;
+        assert_eq!(out, pages);
+        assert_eq!(disk.page(INLINE_PAGES as u64).await?.unwrap()[0], 53);
+        assert_eq!(
+            disk.page(INLINE_PAGES as u64 + 1).await?.unwrap()[0],
+            (INLINE_PAGES + 2) as u8
+        );
+        drop(disk);
+        src.close().await?;
+        dst.close().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn staged_pages_retry_after_source_writes() -> Result<()> {
+        let (a, b) = (Scratch::new(), Scratch::new());
+        let src = Store::open(a.path(), true).await?;
+        let dst = Store::open(b.path(), true).await?;
+        let key = Key::new(APP, NAME);
+        seed(&src, 3).await?;
+        transfer(&src.cell, &dst.cell, key, Stop::Never).await?;
+        let disk = dst.cell.attach(APP, NAME).await?;
+        disk.commit(disk.own(&[(0, &[33; BLOCK])])?).await?;
+        drop(disk);
+        assert!(
+            transfer(&dst.cell, &src.cell, key, Stop::Prepared)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("injected")
+        );
+        let Route::Prepared(t) = Route::decode(&src.cell.db.get(key.at(META)).await?.unwrap())?
+        else {
+            unreachable!()
+        };
+        let prior = Key(t.slot);
+        assert_eq!(src.cell.page(prior, 0).await?.unwrap()[0], 33);
+        assert!(src.cell.attach(APP, NAME).await.is_err());
+        let disk = dst.cell.attach(APP, NAME).await?;
+        assert_eq!(disk.page(0).await?.unwrap()[0], 33);
+        disk.commit(disk.own(&[(512, &[77; 512])])?).await?;
+        drop(disk);
+        transfer(&dst.cell, &src.cell, key, Stop::Never).await?;
+        assert!(src.cell.db.get(prior.at(0)).await?.is_none());
+        assert!(src.cell.db.get(prior.at(META)).await?.is_none());
+        let disk = src.cell.attach(APP, NAME).await?;
+        assert_eq!(disk.durable_token(), 3u64.to_be_bytes());
+        let page = disk.page(0).await?.unwrap();
+        assert_eq!(page[0], 33);
+        assert_eq!(page[512], 77);
+        assert_eq!(disk.page(2).await?.unwrap()[0], 3);
+        drop(disk);
+        src.close().await?;
+        dst.close().await
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1008,6 +1260,7 @@ mod tests {
     #[test]
     fn crash_between_fence_and_activation() -> Result<()> {
         const CHILD: &str = "OFFSCRIPT_MOVE_CRASH_FIXTURE";
+        const DELTA: &str = "OFFSCRIPT_MOVE_CRASH_WITH_DELTA";
         if let Some(root) = std::env::var_os(CHILD) {
             let path = Path::new(&root);
             tokio::runtime::Builder::new_multi_thread()
@@ -1015,9 +1268,15 @@ mod tests {
                 .enable_all()
                 .build()?
                 .block_on(async {
-                    let a = Store::open(&path.join("a"), false).await?;
+                    let a = Store::open(&path.join("a"), true).await?;
                     let b = Store::open(&path.join("b"), true).await?;
-                    let err = transfer(&a.cell, &b.cell, Key::new(APP, NAME), Stop::Fenced)
+                    let key = Key::new(APP, NAME);
+                    if std::env::var_os(DELTA).is_some() {
+                        transfer(&b.cell, &a.cell, key, Stop::Never).await?;
+                        let disk = a.cell.attach(APP, NAME).await?;
+                        disk.commit(disk.own(&[(0, &[81; BLOCK])])?).await?;
+                    }
+                    let err = transfer(&a.cell, &b.cell, key, Stop::Fenced)
                         .await
                         .unwrap_err();
                     assert!(
@@ -1029,41 +1288,53 @@ mod tests {
                     Ok::<_, anyhow::Error>(())
                 })?;
         }
-        let dir = Scratch::new();
-        let a = dir.path().join("a");
-        let b = dir.path().join("b");
-        fs::create_dir(&a)?;
-        fs::create_dir(&b)?;
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()?;
-        runtime.block_on(async {
-            let store = Store::open(&a, true).await?;
-            seed(&store, 32).await?;
-            store.close().await
-        })?;
-        let status = std::process::Command::new(std::env::current_exe()?)
-            .args([
-                "--exact",
-                "unikernel_local_wal::migration::tests::crash_between_fence_and_activation",
-                "--nocapture",
-            ])
-            .env(CHILD, dir.path())
-            .status()?;
-        assert_eq!(status.code(), Some(75));
-        move_volume(&a, &b, APP, NAME)?;
-        runtime.block_on(async {
-            let src = Store::open(&a, false).await?;
-            let dst = Store::open(&b, false).await?;
-            assert!(src.cell.attach(APP, NAME).await.is_err());
-            assert_eq!(
-                dst.cell.attach(APP, NAME).await?.page(18).await?.unwrap()[0],
-                19
-            );
-            src.close().await?;
-            dst.close().await
-        })
+        for delta in [false, true] {
+            let dir = Scratch::new();
+            let a = dir.path().join("a");
+            let b = dir.path().join("b");
+            fs::create_dir(&a)?;
+            fs::create_dir(&b)?;
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()?;
+            runtime.block_on(async {
+                let store = Store::open(if delta { &b } else { &a }, true).await?;
+                seed(&store, 32).await?;
+                store.close().await
+            })?;
+            let mut child = std::process::Command::new(std::env::current_exe()?);
+            if delta {
+                child.env(DELTA, "1");
+            }
+            let status = child
+                .args([
+                    "--exact",
+                    "unikernel_local_wal::migration::tests::crash_between_fence_and_activation",
+                    "--nocapture",
+                ])
+                .env(CHILD, dir.path())
+                .status()?;
+            assert_eq!(status.code(), Some(75));
+            move_volume(&a, &b, APP, NAME)?;
+            runtime.block_on(async {
+                let src = Store::open(&a, false).await?;
+                let dst = Store::open(&b, false).await?;
+                assert!(src.cell.attach(APP, NAME).await.is_err());
+                let disk = dst.cell.attach(APP, NAME).await?;
+                assert_eq!(disk.page(18).await?.unwrap()[0], 19);
+                assert_eq!(disk.page(0).await?.unwrap()[0], if delta { 81 } else { 1 });
+                assert_eq!(
+                    disk.durable_token(),
+                    (if delta { 2_u64 } else { 1 }).to_be_bytes()
+                );
+                assert_eq!(disk.imports.len(), 1);
+                drop(disk);
+                src.close().await?;
+                dst.close().await
+            })?;
+        }
+        Ok(())
     }
     // The 16 volumes start together. The live compactor can publish new
     // physical objects between moves. Each gets at most one replica across

@@ -65,7 +65,10 @@ safely until that deploy is upgraded.
 
 There is one listener per deploy, with up to four concurrent sessions. Each
 session holds a reservation for a single logical volume. Message size is
-bounded by 4 MiB plus 8 KiB and idle message I/O times out after 60 seconds.
+bounded by 4 MiB for the descriptor, 128 KiB of pages and 8 KiB of framing.
+Idle message I/O times out after 60 seconds. Run the same version of the
+command and both deploys. Older relays and destinations reject a message
+containing pages before the source can be fenced.
 A disconnect releases reservations after any current storage operation
 finishes. A drain or WAL commit runs to completion even if the CLI exits.
 Graceful shutdown waits for these operations before closing the database.
@@ -92,19 +95,33 @@ migration lock.
 
 ## What the prototype does
 
-* [Export and ownership](../src/unikernel_local_wal/migration.rs) use the
-  pinned SlateDB projection API. Publish outstanding source writes, briefly
-  checkpoint the store and project a copy of its manifest in memory. Keep
-  owner-local hard links under `.local-wal/objects/held` for the referenced
-  files. Drop the ordinary checkpoint after export. Its expiry is five
-  minutes if the coordinator exits. No hard link crosses stores.
-* Capture the committed sequence after draining. SlateDB waits for that
-  sequence to reach L0 when making the checkpoint. Its manifest can also
-  name later WAL records for neighbors. The scratch projection checks
-  the exact manifest identity and that its published sequence covers the
-  captured one. Only then can it give the immutable child an empty WAL
-  range. The reservation prevents any later writes to that volume. The
-  source writer keeps its ordinary WAL replay and garbage collection.
+* [Export and ownership](../src/unikernel_local_wal/migration.rs) use
+  the volume metadata written in the same batch as each page update.
+  After draining, its sequence identifies the last update that must be
+  covered. A newer write to another tenant cannot raise this requirement.
+* For the first export of data or a large change, use the latest immutable
+  manifest. Only request a shared memtable flush if the published sequence
+  is behind the volume. Project the prefix in memory. The scratch clone checks its
+  manifest identity and sequence before excluding later WAL records.
+  Only the scratch store creates checkpoints. The live store continues
+  its normal WAL replay and garbage collection.
+* Hard-link the required SSTs under the owner's `.local-wal/objects/held`
+  directory and sync it before sending the descriptor. Once linked, a file
+  survives deletion of its original name. If a manifest or file disappears
+  during acquisition, retry once if a newer version exists. Other failures
+  abort the export while the source still owns the volume.
+* A previously moved volume has a fresh local slot. If its creation record
+  is newer than the published sequence, scan just that slot for its complete
+  set of local pages. Stop on page 33 and fall back to projection. Up to 32
+  pages travel through the local CLI, including explicit zeros and any
+  earlier staged pages. The destination puts them in the same durable batch
+  as its preparation record. They add no extra view or WAL sync.
+* The ticket token covers the immutable views. The slot's own metadata
+  carries the current disk token, which can be higher. This difference
+  remains visible on another move with no intervening writes. The source
+  retires the small slot atomically with its fence, after preparation.
+  A replacement preparation deletes the interrupted attempt's staged pages
+  in the same batch. Neither changes the on-disk encoding.
 * The destination commits the slot, import descriptor and preparation
   record in a single WAL batch. It opens the projected manifests before
   fencing the source. Each ownership transition waits for local WAL
@@ -144,9 +161,10 @@ later replica corruption. It does not authenticate the original bytes.
 An onward move can reread existing replicas to verify them. A return to
 the original store prefers its held files.
 
-The experiment conservatively retains hard links, replicas and retired
-slots. Disk use can grow with moves and promotions. There is no automatic
-reclamation, compaction of imported views, bucket drain or cloud adapter.
+The experiment conservatively retains hard links, replicas and older
+slots exported by projection. Disk use can grow with moves and promotions.
+There is no automatic reclamation, compaction of imported views, bucket
+drain or cloud adapter.
 
 ## Running deploys on one host
 
@@ -171,6 +189,8 @@ published prefix alongside a neighbor whose data still needs WAL replay.
 The first sustained-write run exposed that last case. Its return move failed
 before fencing. After the fix, the same vault reopened at the source and
 moved successfully.
+
+### Original checkpoint path
 
 For the local comparison on 2026-12-12, two KVM deploys each ran Vaultwarden
 and an independent disk-backed Wasm tenant. Each neighbor looped on a 100-byte
@@ -264,3 +284,65 @@ including opening and closing both stores. Launch through the first
 successful `/alive` took a further 274–468 ms. These are offline moves.
 A live handoff needs independent ownership fencing and a separate pause
 measurement.
+
+### Direct projection and small changes
+
+A separate instrumented run on the original code attributed a median
+39 ms to creating the checkpoint (including publication), 17 ms to
+deleting it and 7 ms to retaining files. Removing the live checkpoint
+alone left a median of 117 ms in ten warm moves. Scanning a recently
+imported slot found eight pages in eight of ten moves and 20 in the
+others. The 32-page cap gives those cases some headroom while bounding
+the data sent through the coordinator. This is a prototype threshold.
+
+Repeat the same KVM workload on the home XFS volume, alternating five
+fresh runs per binary with no overlapping builds from this experiment.
+Both versions use the same WAL grouping and fsync settings. The baseline
+is `d562e9de2`. The host was shared. All 120 moves, including the initial
+ones, passed the former-owner check and the vault verification.
+
+| Measurement | Original median | New median | Original p95 | New p95 |
+|---|---:|---:|---:|---:|
+| First move after creating the first account, 5 runs | 168 ms | 148 ms | — | — |
+| Return after creating the second account, 5 runs | 146 ms | 125 ms | — | — |
+| Subsequent move command, 50 moves | 133 ms | 63 ms | 176 ms | 70 ms |
+| Next warm `/alive`, 50 requests | 86 ms | 83 ms | 210 ms | 133 ms |
+| Paired command plus warm `/alive` | 232 ms | 146 ms | 368 ms | 210 ms |
+
+The paired row sums those two samples for each move. It excludes the
+former-owner probe, ingress changes and client retries. A first request
+at a fresh destination also has to extract static files. It ranged from
+232–275 ms before and 234–465 ms after, only five samples per version.
+
+For neighbors during moves, p95 fell from 6.76 to 6.56 ms and p99 from
+9.08 to 7.15 ms (2,281 and 1,040 verified pairs). The shorter windows
+contain fewer pairs. Both neighbors made progress in every window.
+The longest move took 456 ms before and 292 ms after. In the latter,
+both stores slowed together, with individual pairs taking 155 and 169 ms.
+The new binary also saw a 141 ms pair during a control window.
+
+The optimized CLI grew by 4,000 bytes on disk. The extra data in an
+export is transient and can be present at both writers and the relay
+during serialization. Page values enter the destination batch as owned
+`Bytes`. There is no additional bookkeeping on regular guest disk writes.
+An already-completed retry took 29 ms in both versions. A local `perf`
+sample traced about 20 ms of CLI startup to `fastant` clock calibration
+via Foyer, before the source stops serving. A long-lived coordinator
+would avoid paying process startup on each move.
+
+A separate run kept one vault moving for 50 timed hops after the two
+initial moves. The command took 67 ms median, 80 ms p95 and 122 ms maximum.
+The two neighbors each completed at least nine verified pairs in every
+move window. Their pooled p99 was 6.63 ms during moves and 6.53 ms in
+control windows. This did not reproduce the simultaneous stall above.
+The cause remains unknown.
+
+The recovery test exits a child process after fencing and before
+activation, once for projected files and once for pages in the WAL.
+The parent reopens both stores, completes the move and checks the disk
+token and contents. The tests also cover replacing an interrupted stage
+after a partial overwrite, moving again with no new writes, exactly 32
+and 33 pages, an absent manifest and losing the original SST names.
+In a separate compatibility run, the older CLI rejected the new message
+and the source kept serving. Retrying with the new CLI succeeded. The
+older deploy then reopened the moved volume and verified both accounts.
