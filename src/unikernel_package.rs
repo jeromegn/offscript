@@ -3122,9 +3122,17 @@ pub mod deploy {
         /// Retire admission before draining. Keep a failed volume in the
         /// table, with its lock and overlay, until a later stop can flush it.
         async fn stop(&self, ctx: &Ctx) -> Result<()> {
+            self.drain(ctx, true).await
+        }
+
+        // A volume move holds the backend admission gate through the
+        // decision. Keep this package available for a retry or return trip.
+        async fn drain(&self, ctx: &Ctx, permanent: bool) -> Result<()> {
             let mut retired = self.retired.lock().await;
-            *retired = true;
-            self.starting.close();
+            if permanent {
+                *retired = true;
+                self.starting.close();
+            }
             let running = self.running.lock().unwrap_or_else(|e| e.into_inner()).take();
             let Some(mut r) = running else { return Ok(()) };
             r.tx.take();
@@ -3138,9 +3146,13 @@ pub mod deploy {
                 }
             }
             if let Err(e) = result {
+                *retired = true;
                 self.errors.fetch_add(1, Ordering::Relaxed);
                 *self.running.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
                 return Err(e.context(format!("stopping {}", self.name)));
+            }
+            if !permanent && !self.starting.is_closed() {
+                *retired = false;
             }
             Ok(())
         }
@@ -3615,6 +3627,32 @@ pub mod deploy {
         out
     }
 
+    #[cfg(feature = "unikernel-local-wal")]
+    #[derive(Clone)]
+    pub(crate) struct MoveTenants {
+        ctx: Arc<Ctx>,
+        apps: Arc<Apps>,
+    }
+
+    #[cfg(feature = "unikernel-local-wal")]
+    impl MoveTenants {
+        pub(crate) async fn drain(&self, app: &str, volume: &str) -> Result<()> {
+            // Do not hold a table or reload lock during guest I/O. The
+            // backend excludes new attaches, including racing replacements.
+            let tenant = match self.apps.get(app) {
+                None => return Ok(()),
+                Some(Err(())) => bail!("app is reloading, retry the move"),
+                Some(Ok(t)) => t,
+            };
+            let disks = &tenant.pkg.manifest.volumes;
+            if !disks.iter().any(|v| v.name == volume) {
+                return Ok(());
+            }
+            ensure!(disks.len() == 1, "cannot move part of a multi-volume app");
+            tenant.drain(&self.ctx, false).await
+        }
+    }
+
     async fn retire_slot(ctx: &Ctx, apps: &Apps, name: &str) -> Result<()> {
         let Some(Ok(tenant)) = apps.get(name) else { return Ok(()) };
         apps.by_name.write().unwrap_or_else(|e| e.into_inner()).insert(name.to_owned(), Slot::Reloading);
@@ -3867,6 +3905,10 @@ pub mod deploy {
                     }).await {
                         Ok(Ok(tx)) => tx,
                         Ok(Err(e)) => {
+                            #[cfg(feature = "unikernel-local-wal")]
+                            if let Some(reason) = e.downcast_ref::<crate::unikernel_local_wal::Unavailable>() {
+                                return plain_response(StatusCode::SERVICE_UNAVAILABLE, reason.to_string());
+                            }
                             tenant.errors.fetch_add(1, Ordering::Relaxed);
                             eprintln!("[deploy] {}: start failed: {e:#}", tenant.name);
                             return plain_response(StatusCode::BAD_GATEWAY, format!("app failed to start: {e:#}"));
@@ -4609,6 +4651,11 @@ pub mod deploy {
             Ok(Self { address, ctx, apps, stop, accept_task, unix, connections, reload_task })
         }
 
+        #[cfg(feature = "unikernel-local-wal")]
+        pub(super) fn move_tenants(&self) -> MoveTenants {
+            MoveTenants { ctx: self.ctx.clone(), apps: self.apps.clone() }
+        }
+
         pub fn app_names(&self) -> Vec<String> {
             self.apps.names()
         }
@@ -4854,7 +4901,11 @@ pub mod deploy {
                     Some(storage) => builder.with_nvme_backend_factory(storage.factory()),
                     None => builder,
                 };
-                let result = serve_cli(builder, print_tailscale, host_tag).await;
+                let result = serve_cli(
+                    builder, print_tailscale, host_tag,
+                    #[cfg(feature = "unikernel-local-wal")]
+                    store.as_ref(),
+                ).await;
                 #[cfg(feature = "unikernel-local-wal")]
                 if let Some(storage) = store {
                     if let Err(e) = storage.close().await {
@@ -4866,8 +4917,25 @@ pub mod deploy {
             })
     }
 
-    async fn serve_cli(builder: DeployServerBuilder, print_tailscale: Option<String>, host_tag: String) -> Result<()> {
+    async fn serve_cli(
+        builder: DeployServerBuilder,
+        print_tailscale: Option<String>,
+        host_tag: String,
+        #[cfg(feature = "unikernel-local-wal")] store: Option<&crate::unikernel_local_wal::Store>,
+    ) -> Result<()> {
         let server = builder.start().await?;
+        #[cfg(feature = "unikernel-local-wal")]
+        let moves = if let Some(storage) = store {
+            match storage.listen_for_moves(server.move_tenants()) {
+                Ok(service) => Some(service),
+                Err(e) => {
+                    server.shutdown().await?;
+                    return Err(e);
+                }
+            }
+        } else {
+            None
+        };
         let names = server.app_names();
         match server.address {
             Some(address) => eprintln!(
@@ -4910,6 +4978,15 @@ pub mod deploy {
             _ = term.recv() => {}
         }
         eprintln!("Stopping (flushing volumes)…");
+        #[cfg(feature = "unikernel-local-wal")]
+        if let Some(service) = moves {
+            // A move can be waiting for a streaming response. Start the
+            // connection grace period immediately, then wait for both
+            // drains before closing the cell. Tenant::drain serializes
+            // shutdown and handoff of the same worker.
+            let (closed, stopped) = tokio::join!(service.stop(), server.shutdown());
+            return stopped.and(closed);
+        }
         server.shutdown().await
     }
 }
@@ -5591,6 +5668,53 @@ serve(async (req) => {
     fn vault_payload() -> Vec<u8> {
         // Non-ASCII: crosses as `B` ingress.
         (0..3000u32).map(|i| (i * 7 + i / 13) as u8).collect()
+    }
+
+    #[cfg(feature = "unikernel-local-wal")]
+    #[test]
+    fn deploy_move_one_live_wal_volume_and_back() {
+        use crate::unikernel_local_wal::{Store, create_volume, move_volume};
+        let dir = scratch("move-live-wal");
+        let pkg = package_vault(&dir);
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        create_volume(&a, "vault", "data", 8).unwrap();
+        create_volume(&b, "neighbor", "data", 8).unwrap();
+        let rt = runtime();
+        let start = |path: &Path| {
+            let store = rt.block_on(Store::open(path, false)).unwrap();
+            let builder = DeployServerBuilder::new(deploy_opts(vec![pkg.clone()], path))
+                .with_nvme_backend_factory(store.factory());
+            let server = rt.block_on(builder.start()).unwrap();
+            let service = rt.block_on(async { store.listen_for_moves(server.move_tenants()).unwrap() });
+            let addr = server.address.unwrap();
+            let http = client(addr, &["vault"]);
+            let base = format!("http://vault.localhost:{}", addr.port());
+            (store, server, service, http, base)
+        };
+        let src = start(&a);
+        let dst = start(&b);
+        let bytes = vault_payload();
+        let get = |c: &reqwest::Client, url: &str| rt.block_on(async {
+            c.get(format!("{url}/data")).send().await.unwrap().status().as_u16()
+        });
+        assert_eq!(rt.block_on(exercise_vault(&src.3, &src.4, Some(&bytes))), Some(bytes.clone()));
+        move_volume(&a, &b, "vault", "data").unwrap();
+        assert_eq!(get(&src.3, &src.4), 503);
+        assert_eq!(rt.block_on(exercise_vault(&dst.3, &dst.4, None)), Some(bytes));
+        move_volume(&a, &b, "vault", "data").unwrap();
+        assert_eq!(dst.1.tenant_started("vault"), Some(true));
+        let changed = b"written at B";
+        assert_eq!(rt.block_on(exercise_vault(&dst.3, &dst.4, Some(changed))), Some(changed.to_vec()));
+        move_volume(&b, &a, "vault", "data").unwrap();
+        assert_eq!(get(&dst.3, &dst.4), 503);
+        assert_eq!(rt.block_on(exercise_vault(&src.3, &src.4, None)), Some(changed.to_vec()));
+        for (store, server, service, _, _) in [src, dst] {
+            rt.block_on(async {
+                tokio::try_join!(service.stop(), server.shutdown()).unwrap();
+                store.close().await.unwrap();
+            });
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The app volume lifecycle end to end: a missing volume and a too-small

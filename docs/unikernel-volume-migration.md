@@ -5,8 +5,9 @@ replication. Switch write ownership after the destination can recover
 without the original compute host. Cold files can stay in their original
 bucket indefinitely. A move schedules no full-volume copy.
 
-The [local experiment](unikernel-local-wal-move.md) implements an offline
-move and automatic SST promotion between two filesystem object stores.
+The [local experiment](unikernel-local-wal-move.md) implements per-volume
+handoff and automatic SST promotion between two filesystem object stores.
+Both deploys can stay running. Only the selected VM drains and restarts.
 The distributed control plane and cloud storage interfaces below are design
 work.
 

@@ -1,16 +1,23 @@
-//! Offline local-WAL handoff. Both cell directory locks cover the entire
-//! protocol. The source fence is the irreversible decision. A prepared
-//! target cannot serve until we observe that exact decision.
+//! Local-WAL handoff. Only the writer of each store can edit its routes.
+//! Hold the selected volume's gate through the decision. A durable source
+//! fence is irreversible and authorizes exactly one staged destination.
+mod control;
 use super::replica::{Grant, ImportStore};
 use super::*;
+use crate::unikernel_package::deploy::MoveTenants;
+pub(crate) use control::move_volume;
+#[cfg(test)]
+use control::transfer;
 use greff_wal::slatedb::{
-    CloneSourceSpec, DbReader, DbReaderMode,
+    CloneSourceSpec, DbReader, DbReaderMode, VersionedManifest,
     admin::AdminBuilder,
     config::{CheckpointOptions, CheckpointScope, DbReaderOptions},
     object_store::{ObjectStoreExt, memory::InMemory, path::Path as ObjectPath},
+    wal::{WalAdmin, WalError, WalFileRange, WalGc},
 };
 use serde::{Deserialize, Serialize};
 use std::ops::Bound::{Excluded, Included};
+use std::{collections::HashSet, path::PathBuf, sync::Mutex};
 
 const CUT: &str = "projection";
 const BUCKET: &[u8] = b"local-wal/bucket/v1";
@@ -18,6 +25,81 @@ const MAGIC: &[u8] = b"OSMOVE01";
 // Admission limits keep repeated moves from creating unbounded read plans.
 const RUNS: usize = 16;
 const MAX_DESCRIPTOR: usize = 4 << 20;
+
+#[derive(Debug)]
+pub(crate) struct Unavailable(&'static str);
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Unavailable {}
+
+// Short admission critical sections only. A cloned Disk and every pending
+// write own the same attachment. No lookup or lock on an I/O submission.
+#[derive(Default)]
+struct Holders {
+    mounted: HashSet<Key>,
+    moving: HashSet<Key>,
+}
+
+#[derive(Default)]
+pub(super) struct Access(Arc<Mutex<Holders>>);
+
+pub(super) struct Lease {
+    access: Arc<Mutex<Holders>>,
+    key: Key,
+    moving: bool,
+}
+
+impl Access {
+    pub(super) fn attach(&self, key: Key) -> Result<Lease> {
+        let mut holders = self.0.lock().unwrap();
+        if holders.moving.contains(&key) || !holders.mounted.insert(key) {
+            return Err(Unavailable("volume moving or still attached").into());
+        }
+        Ok(Lease {
+            access: self.0.clone(),
+            key,
+            moving: false,
+        })
+    }
+
+    fn reserve(&self, key: Key) -> Result<Lease> {
+        ensure!(
+            self.0.lock().unwrap().moving.insert(key),
+            "move already in progress"
+        );
+        Ok(Lease {
+            access: self.0.clone(),
+            key,
+            moving: true,
+        })
+    }
+}
+
+impl Lease {
+    fn check_drained(&self) -> Result<()> {
+        debug_assert!(self.moving);
+        ensure!(
+            !self.access.lock().unwrap().mounted.contains(&self.key),
+            "volume still attached or has pending I/O, retry the move"
+        );
+        Ok(())
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let mut holders = self.access.lock().unwrap();
+        if self.moving {
+            holders.moving.remove(&self.key);
+        } else {
+            holders.mounted.remove(&self.key);
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Ticket {
@@ -134,8 +216,10 @@ pub(super) async fn resolve(
     }
     let ticket = match Route::decode(&record)? {
         Route::Active(t) => t,
-        Route::Prepared(_) => anyhow::bail!("volume is prepared, retry the original move"),
-        Route::Moved(_) => anyhow::bail!("volume moved to another store"),
+        Route::Prepared(_) => {
+            return Err(Unavailable("volume is prepared, retry the original move").into());
+        }
+        Route::Moved(_) => return Err(Unavailable("volume moved to another store").into()),
     };
     open_ticket(cell, ticket).await
 }
@@ -159,11 +243,71 @@ async fn open_ticket(cell: &Cell, ticket: Ticket) -> Result<(Key, Bytes, Box<[Ru
     Ok((slot, meta, imports.into_boxed_slice()))
 }
 
+// This admin belongs solely to the in-memory, SST-only projection.
+// CheckpointScope::All waits for its L0 floor, but the cell manifest can
+// also name more recent WAL records. The volume gate excludes all writes
+// to this prefix after through_seq. Reject a cut that would need any WAL
+// through that sequence. Never copy a neighboring tenant's WAL or change
+// the live database's WAL reader / GC.
+#[derive(Clone)]
+struct PublishedPrefix {
+    manifest: u64,
+    through_seq: u64,
+}
+
+#[async_trait::async_trait]
+impl WalAdmin for PublishedPrefix {
+    fn garbage_collector(&self, _: &ObjectPath) -> Arc<dyn WalGc> {
+        Arc::new(self.clone())
+    }
+
+    async fn delete_wal(&self, _: &ObjectPath, _: bool) -> Result<Vec<String>, WalError> {
+        Err(WalError::Closed)
+    }
+
+    async fn is_empty(&self, path: &ObjectPath, _: u64, _: u64) -> Result<bool, WalError> {
+        // The scratch store has no WAL. clone_wal validates the manifest
+        // before SlateDB can publish its projected child.
+        Ok(path.as_ref() == PREFIX)
+    }
+
+    async fn clone_wal(
+        &self,
+        from: &ObjectPath,
+        manifest: VersionedManifest,
+        to: &ObjectPath,
+    ) -> Result<(u64, u64), WalError> {
+        if from.as_ref() != PREFIX
+            || to.as_ref() != CUT
+            || manifest.id() != self.manifest
+            || manifest.last_l0_seq() < self.through_seq
+        {
+            return Err(WalError::DataError(Arc::new(io::Error::other(
+                "volume projection does not cover the drained sequence",
+            ))));
+        }
+        Ok((0, 0))
+    }
+}
+
+#[async_trait::async_trait]
+impl WalGc for PublishedPrefix {
+    async fn collect(&self, _: Vec<WalFileRange>, _: Duration, _: bool) -> Result<(), WalError> {
+        Err(WalError::Closed)
+    }
+}
+
 // Project only data keys. The destination stores its own metadata and
 // never inherits another cell's routing records or writer authority.
 // Build the clone in RAM with a copy of the sealed manifest. Its ordinary
 // full-parent pin exists only in this scratch store.
-async fn project(cell: &Cell, origin: u128, key: Key, version: u64) -> Result<Option<View>> {
+async fn project(
+    cell: &Cell,
+    origin: u128,
+    key: Key,
+    version: u64,
+    through_seq: u64,
+) -> Result<Option<View>> {
     let local = LocalFileSystem::new_with_prefix(&cell.region.root)?;
     let path = manifest_key(PREFIX, version);
     let tmp = Arc::new(InMemory::new());
@@ -182,6 +326,10 @@ async fn project(cell: &Cell, origin: u128, key: Key, version: u64) -> Result<Op
         .create_clone_builder_from_source(
             CloneSourceSpec::with_checkpoint(PREFIX, source.id).with_projection_range(range),
         )
+        .with_wal_admin(Arc::new(PublishedPrefix {
+            manifest: source.manifest_id,
+            through_seq,
+        }))
         .build()
         .await?;
     let pin = child
@@ -254,11 +402,7 @@ async fn project(cell: &Cell, origin: u128, key: Key, version: u64) -> Result<Op
 }
 
 async fn export(cell: &Cell, origin: u128, key: Key) -> Result<Option<View>> {
-    cell.db
-        .flush_with_options(FlushOptions {
-            flush_type: FlushType::MemTable,
-        })
-        .await?;
+    let through_seq = cell.db.last_committed_seq();
     let pin = cell
         .db
         .create_checkpoint(
@@ -269,7 +413,7 @@ async fn export(cell: &Cell, origin: u128, key: Key) -> Result<Option<View>> {
             },
         )
         .await?;
-    let result = project(cell, origin, key, pin.manifest_id).await;
+    let result = project(cell, origin, key, pin.manifest_id, through_seq).await;
     let admin = AdminBuilder::new(
         PREFIX,
         Arc::new(LocalFileSystem::new_with_prefix(&cell.region.root)?.with_fsync(true)),
@@ -280,83 +424,177 @@ async fn export(cell: &Cell, origin: u128, key: Key) -> Result<Option<View>> {
 }
 
 async fn identity(cell: &Cell) -> Result<u128> {
+    Ok(*cell
+        .identity
+        .get_or_try_init(|| initialize_identity(cell))
+        .await?)
+}
+
+// Let a busy neighbor's next WAL barrier include our metadata. Asking
+// for one immediately can put an independent fsync ahead of that tenant.
+// Only a control operation may wait for grouping. A guest Flush never
+// waits on this timer. Always check this batch's own durable sequence.
+async fn commit_control(cell: &Cell, batch: WriteBatch) -> Result<()> {
+    if cell.access.0.lock().unwrap().mounted.is_empty() {
+        return cell.commit(batch).await;
+    }
+    let handle = cell.db.write(batch).await?;
+    let durable = handle.await_durable();
+    tokio::pin!(durable);
+    tokio::select! {
+        biased;
+        result = &mut durable => result?,
+        _ = tokio::time::sleep(Duration::from_millis(8)) => {
+            cell.db.flush().await?;
+            durable.await?;
+        }
+    }
+    Ok(())
+}
+
+async fn initialize_identity(cell: &Cell) -> Result<u128> {
     if let Some(id) = cell.db.get(BUCKET).await? {
         return Ok(u128::from_le_bytes(id.as_ref().try_into()?));
     }
     let id = rand::random::<u128>();
     let mut batch = WriteBatch::new();
     batch.put(BUCKET, id.to_le_bytes());
-    cell.commit(batch).await?;
+    commit_control(cell, batch).await?;
     Ok(id)
 }
 
 async fn set_route(cell: &Cell, key: Key, route: Route) -> Result<()> {
     let mut batch = WriteBatch::new();
     route.write(&mut batch, key)?;
-    cell.commit(batch).await
+    commit_control(cell, batch).await
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Stop {
-    Never,
-    #[cfg(test)]
-    Prepared,
-    #[cfg(test)]
-    Fenced,
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Source {
+    from: u128,
+    lineage: u128,
+    fenced: Option<Ticket>,
 }
 
-async fn transfer(a: &Cell, b: &Cell, logical: Key, _stop: Stop) -> Result<()> {
+#[derive(Serialize, Deserialize)]
+struct Destination {
+    to: u128,
+    root: PathBuf,
+    done: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Plan {
+    ticket: Ticket,
+    // None resumes an already durable preparation.
+    descriptor: Option<Vec<u8>>,
+}
+
+async fn inspect(a: &Cell, logical: Key) -> Result<Source> {
     let head =
         a.db.get(logical.at(META))
             .await?
             .context("missing source volume")?;
     let from = identity(a).await?;
+    let (lineage, fenced) = if head.len() == 16 {
+        (from, None)
+    } else {
+        match Route::decode(&head)? {
+            Route::Prepared(_) => anyhow::bail!("source has an unfinished incoming move"),
+            Route::Moved(t) => {
+                ensure!(t.from == from, "invalid source fence");
+                (t.lineage, Some(t))
+            }
+            Route::Active(t) => {
+                ensure!(t.to == from, "invalid source store identity");
+                (t.lineage, None)
+            }
+        }
+    };
+    Ok(Source {
+        from,
+        lineage,
+        fenced,
+    })
+}
+
+// Check collisions and completed retries before disturbing a serving VM.
+async fn admit(b: &Cell, logical: Key, source: Source) -> Result<(Destination, Option<Route>)> {
     let to = identity(b).await?;
-    ensure!(from != to, "stores have the same identity");
+    ensure!(source.from != to, "stores have the same identity");
     let target = match b.db.get(logical.at(META)).await? {
         Some(value) if value.len() == 16 => anyhow::bail!("destination volume already exists"),
         Some(value) => Some(Route::decode(&value)?),
         None => None,
     };
-    let (lineage, key, mut older, meta, base_token) = if head.len() == 16 {
-        (from, logical, Vec::new(), head, 0)
-    } else {
-        match Route::decode(&head)? {
-            Route::Moved(t) => {
-                ensure!(
-                    t.from == from && t.to == to,
-                    "different destination owns this volume"
-                );
-                if target == Some(Route::Active(t)) {
-                    return Ok(());
-                }
-                ensure!(
-                    target == Some(Route::Prepared(t)),
-                    "destination attempt mismatch"
-                );
-                open_ticket(b, t).await?;
-                return set_route(b, logical, Route::Active(t)).await;
-            }
-            Route::Prepared(_) => anyhow::bail!("source has an unfinished incoming move"),
-            Route::Active(t) => {
-                ensure!(t.to == from, "invalid source store identity");
-                let slot = Key(t.slot);
-                let meta =
-                    a.db.get(slot.at(META))
-                        .await?
-                        .context("missing source slot")?;
-                ensure!(decode_metadata(&meta)?.0 == t.size, "source size changed");
-                (t.lineage, slot, views(a, slot).await?, meta, t.token)
-            }
+    let done = if let Some(t) = source.fenced {
+        ensure!(t.to == to, "different destination owns this volume");
+        ensure!(
+            target == Some(Route::Active(t)) || target == Some(Route::Prepared(t)),
+            "destination attempt mismatch"
+        );
+        let done = target == Some(Route::Active(t));
+        if done {
+            // Resolve an earlier activation whose flush returned an error
+            // after the route became visible in the local memtable.
+            b.db.flush().await?;
         }
+        done
+    } else {
+        match target {
+            None => {}
+            Some(Route::Moved(t)) if t.lineage == source.lineage => {}
+            Some(Route::Prepared(t))
+                if t.lineage == source.lineage && t.from == source.from && t.to == to => {}
+            _ => anyhow::bail!("destination volume already exists or has another pending move"),
+        }
+        false
+    };
+    Ok((
+        Destination {
+            to,
+            root: b.region.root.clone(),
+            done,
+        },
+        target,
+    ))
+}
+
+async fn plan(a: &Cell, logical: Key, source: Source, destination: Destination) -> Result<Plan> {
+    let Source {
+        from,
+        lineage,
+        fenced,
+    } = source;
+    let to = destination.to;
+    ensure!(from != to, "stores have the same identity");
+    if let Some(ticket) = fenced {
+        ensure!(ticket.to == to, "different destination owns this volume");
+        return Ok(Plan {
+            ticket,
+            descriptor: None,
+        });
+    }
+    // Read size and token only after the final guest flush and lease drain.
+    let head =
+        a.db.get(logical.at(META))
+            .await?
+            .context("missing source volume")?;
+    let (key, mut older, meta, base_token) = if head.len() == 16 {
+        (logical, Vec::new(), head, 0)
+    } else {
+        let Route::Active(t) = Route::decode(&head)? else {
+            anyhow::bail!("inactive source")
+        };
+        let slot = Key(t.slot);
+        let meta =
+            a.db.get(slot.at(META))
+                .await?
+                .context("missing source slot")?;
+        ensure!(decode_metadata(&meta)?.0 == t.size, "source size changed");
+        (slot, views(a, slot).await?, meta, t.token)
     };
     let (size, token) = decode_metadata(&meta)?;
-    match target {
-        None => {}
-        Some(Route::Moved(t)) if t.lineage == lineage => {}
-        Some(Route::Prepared(t)) if t.lineage == lineage && t.from == from && t.to == to => {}
-        _ => anyhow::bail!("destination volume already exists or has another pending move"),
-    }
     let ticket = Ticket {
         lineage,
         from,
@@ -365,8 +603,6 @@ async fn transfer(a: &Cell, b: &Cell, logical: Key, _stop: Stop) -> Result<()> {
         size,
         token,
     };
-    let slot = Key(ticket.slot);
-    ensure!(b.db.get(slot.at(META)).await?.is_none(), "slot collision");
     // Only page commits advance the token. With no local delta we can
     // reuse the old runs without publishing a metadata-only SST or
     // accumulating empty levels on repeated moves.
@@ -381,7 +617,7 @@ async fn transfer(a: &Cell, b: &Cell, logical: Key, _stop: Stop) -> Result<()> {
         )
     };
     let region = a.region.clone();
-    let destination = b.region.clone();
+    let destination = replica::Region::new(destination.root);
     // Flatten origins. Never route reads through another VM or its database.
     older = tokio::task::spawn_blocking(move || -> Result<_> {
         for view in &mut older {
@@ -423,6 +659,40 @@ async fn transfer(a: &Cell, b: &Cell, logical: Key, _stop: Stop) -> Result<()> {
         encoded.len() <= MAX_DESCRIPTOR,
         "import descriptor too large"
     );
+    Ok(Plan {
+        ticket,
+        descriptor: Some(encoded),
+    })
+}
+
+async fn prepare(
+    b: &Cell,
+    logical: Key,
+    target: Option<Route>,
+    source: Source,
+    plan: Plan,
+) -> Result<Ticket> {
+    let ticket = plan.ticket;
+    ensure!(
+        ticket.from == source.from
+            && ticket.lineage == source.lineage
+            && ticket.to == identity(b).await?,
+        "wrong move ticket"
+    );
+    let Some(encoded) = plan.descriptor else {
+        ensure!(
+            source.fenced == Some(ticket) && target == Some(Route::Prepared(ticket)),
+            "destination attempt mismatch"
+        );
+        open_ticket(b, ticket).await?;
+        return Ok(ticket);
+    };
+    ensure!(
+        source.fenced.is_none() && encoded.len() <= MAX_DESCRIPTOR,
+        "invalid move plan"
+    );
+    let slot = Key(ticket.slot);
+    ensure!(b.db.get(slot.at(META)).await?.is_none(), "slot collision");
     let mut batch = WriteBatch::new();
     if let Some(Route::Prepared(old)) = target {
         // A may have accepted more writes since an interrupted prepare.
@@ -430,44 +700,16 @@ async fn transfer(a: &Cell, b: &Cell, logical: Key, _stop: Stop) -> Result<()> {
         batch.delete(descriptor(Key(old.slot)));
         batch.delete(Key(old.slot).at(META));
     }
-    batch.put(slot.at(META), meta);
+    batch.put(slot.at(META), metadata(ticket.size, ticket.token));
     batch.put(descriptor(slot), encoded);
     Route::Prepared(ticket).write(&mut batch, logical)?;
-    b.commit(batch).await?;
+    commit_control(b, batch).await?;
     open_ticket(b, ticket).await?;
-    #[cfg(test)]
-    if _stop == Stop::Prepared {
-        anyhow::bail!("injected stop after prepare");
-    }
-    set_route(a, logical, Route::Moved(ticket)).await?;
-    #[cfg(test)]
-    if _stop == Stop::Fenced {
-        anyhow::bail!("injected stop after fence");
-    }
-    set_route(b, logical, Route::Active(ticket)).await
+    Ok(ticket)
 }
 
-pub(crate) fn move_volume(source: &Path, destination: &Path, app: &str, name: &str) -> Result<()> {
-    crate::unikernel_package::validate_app_name(app)?;
-    crate::unikernel_volume::validate_volume_name(name)?;
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?
-        .block_on(async {
-            let src = Store::open(source, false).await?;
-            let result = async {
-                fs::create_dir_all(destination)?;
-                let dst = Store::open(destination, true).await?;
-                let result = transfer(&src.cell, &dst.cell, Key::new(app, name), Stop::Never).await;
-                let closed = dst.close().await;
-                result.and(closed)
-            }
-            .await;
-            let closed = src.close().await;
-            result.and(closed)
-        })
-}
+#[cfg(test)]
+use control::Stop;
 
 #[cfg(test)]
 mod tests {
@@ -485,6 +727,80 @@ mod tests {
         let d = store.cell.attach(APP, NAME).await?;
         d.commit(d.own(&[(0, &data)])?).await?;
         Ok(data)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn projection_excludes_later_wal_but_requires_drained_sequence() -> Result<()> {
+        let a = Scratch::new();
+        let src = Store::open(a.path(), true).await?;
+        let data = seed(&src, 4).await?;
+        let key = Key::new(APP, NAME);
+        let _gate = src.cell.access.reserve(key)?;
+        let through = src.cell.db.last_committed_seq();
+        src.cell
+            .db
+            .flush_with_options(FlushOptions {
+                flush_type: FlushType::MemTable,
+            })
+            .await?;
+        // One published volume, followed by a known WAL-only neighbor.
+        src.cell.create("neighbor", NAME, 8 << 20).await?;
+        let newer = src.cell.db.last_committed_seq();
+        let cut = src
+            .cell
+            .db
+            .create_checkpoint(CheckpointScope::Durable, &CheckpointOptions::default())
+            .await?;
+        let admin = AdminBuilder::new(
+            PREFIX,
+            Arc::new(LocalFileSystem::new_with_prefix(&src.cell.region.root)?),
+        )
+        .build();
+        let manifest = admin.read_manifest(Some(cut.manifest_id)).await?.unwrap();
+        assert!(manifest.last_l0_seq() >= through && manifest.last_l0_seq() < newer);
+        assert!(manifest.next_wal_sst_id() > manifest.replay_after_wal_id() + 1);
+        let view = project(&src.cell, 19, key, cut.manifest_id, through)
+            .await?
+            .unwrap();
+        let run = mount(&src.cell, view).await?;
+        assert_eq!(run.get(0).await?.unwrap().as_ref(), &data[..BLOCK]);
+        drop(run);
+        assert!(
+            project(&src.cell, 19, key, cut.manifest_id, newer)
+                .await
+                .is_err()
+        );
+        admin.delete_checkpoint(cut.id).await?;
+        src.close().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pending_write_owns_lease_until_completion() -> Result<()> {
+        let (a, b) = (Scratch::new(), Scratch::new());
+        let src = Store::open(a.path(), true).await?;
+        let dst = Store::open(b.path(), true).await?;
+        seed(&src, 4).await?;
+        let mut disk = src.cell.attach(APP, NAME).await?;
+        assert!(src.cell.attach(APP, NAME).await.is_err());
+        let StoragePoll::Pending(completion) = disk.poll_commit_batch(&[(0, &[66; BLOCK])]) else {
+            anyhow::bail!("expected pending commit");
+        };
+        drop(disk);
+        let key = Key::new(APP, NAME);
+        let err = transfer(&src.cell, &dst.cell, key, Stop::Never)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("still attached"), "{err:#}");
+        assert!(dst.cell.attach(APP, NAME).await.is_err());
+        completion.await?;
+        transfer(&src.cell, &dst.cell, key, Stop::Never).await?;
+        let disk = dst.cell.attach(APP, NAME).await?;
+        assert_eq!(disk.page(0).await?.unwrap()[0], 66);
+        assert_eq!(disk.durable_token(), 2_u64.to_be_bytes());
+        assert!(src.cell.attach(APP, NAME).await.is_err());
+        drop(disk);
+        src.close().await?;
+        dst.close().await
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

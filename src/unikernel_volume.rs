@@ -354,8 +354,8 @@ pub const VOLUME_HELP: &str = "\
   offscript vm volume create <app> --size-mb MB [--name NAME] [--state-dir DIR] [--json]
   offscript vm volume create <app> --local-wal --size-mb MB [--name NAME] [--state-dir DIR] (feature unikernel-local-wal)
   offscript vm volume move <app> --local-wal --state-dir FROM --to-state-dir TO [--name NAME]
-                      Experimental offline move. Stop both deploys and keep the source
-                      object directory accessible to the destination for cold reads.
+                      Drains only this app on the source. Both local WAL deploys can
+                      stay up. Keep the source objects accessible for cold reads.
   offscript vm volume list [<app>] [--state-dir DIR] [--json]
   offscript vm volume destroy <app> [--name NAME] --yes [--state-dir DIR]
                       App volumes (default name `data`), attached at /nvme by `vm deploy` when a

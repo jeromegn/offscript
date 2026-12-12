@@ -1,10 +1,11 @@
-# Moving a stopped local WAL volume
+# Moving one local WAL volume between running deploys
 
 The [two-store prototype](unikernel-volume-migration.md) moves one volume
 between two local state directories. It transfers write ownership and a
 description of the old data. Cold reads can still need the original SSTs.
 Keep **all previous object directories** mounted at their original absolute
-paths. The original deploy process can stay stopped.
+paths. The source deploy can continue serving other tenants or shut down
+after the move.
 
 Use disposable stores under a single administrative and data residency
 policy. Physical SSTs can contain data from several tenants. The adapter
@@ -13,10 +14,12 @@ the whole file. Do not give tenants filesystem access to these directories.
 
 ## Try it
 
-Build the [local WAL backend](unikernel-local-wal.md), stop both deploys
-gracefully and wait for the processes to exit. The CLI takes both exclusive
-store locks. Other tenants sharing the stores also need to stop. Supply
-the application and volume name used at creation.
+Build the [local WAL backend](unikernel-local-wal.md). Either or both
+directories can have a running `vm deploy --local-wal` using this version.
+Run the command as the same Linux user on the same host, in the same
+network and filesystem namespaces. For a quick restart, have the destination
+deploy load the package and its environment in advance. Do **not** create a
+second volume there. Use the application and volume name from the source.
 
 ```sh
 bin=target/test262/offscript
@@ -24,9 +27,15 @@ bin=target/test262/offscript
     --state-dir "$from" --to-state-dir "$to"
 ```
 
-Start the package with `vm deploy`, `--local-wal` and `--state-dir "$to"`.
-Keep its normal package and environment settings. Move transfers disk
-state only. It cannot move a running VM, its memory or a group of disks.
+After success, route traffic for this app to the destination. If needed,
+start `vm deploy` there with `--local-wal` and `--state-dir "$to"`. The first
+request starts a fresh VM with the moved disk. Requests to the old volume
+owner get HTTP 503. Keep the package loaded there if a return is likely.
+
+The command does not switch ingress, copy the package or transfer VM memory,
+connections or a group of disks. Allow downtime for this app. Drain time
+depends on outstanding work, including clients reading streaming responses.
+Other tenants keep their workers and disks.
 
 If the command stops or returns an uncertain result, **retry the same
 command with the same directories**. Do not recreate either store. The
@@ -43,6 +52,44 @@ The move refuses an unrelated existing volume. A return to a former owner
 allocates a fresh slot so obsolete pages cannot resurface. The old volume
 token continues across the move. Each new page batch advances it as usual.
 
+## Coordination
+
+Each running deploy retains its single writer and exclusive process lock.
+The CLI uses a [local control channel](../src/unikernel_local_wal/migration/control.rs)
+to talk to each writer. A Linux abstract Unix socket identifies the state
+directory by the device and inode of `.local-wal`. Both sides check the
+effective UID. All processes under that UID are trusted administrators.
+An idle store uses a temporary local writer and the same message protocol.
+An older deploy with no listener still holds its lock, so the command fails
+safely until that deploy is upgraded.
+
+There is one listener per deploy, with up to four concurrent sessions. Each
+session holds a reservation for a single logical volume. Message size is
+bounded by 4 MiB plus 8 KiB and idle message I/O times out after 60 seconds.
+A disconnect releases reservations after any current storage operation
+finishes. A drain or WAL commit runs to completion even if the CLI exits.
+Graceful shutdown waits for these operations before closing the database.
+
+* Reserve the volume in both stores. Check the target for a collision or
+  completed retry before stopping a worker. Concurrent moves of the same
+  volume fail and can be retried.
+* In the source deploy, serialize with that tenant's startup, stop queue
+  admission, finish queued work and flush the guest disk including timed
+  writeback. Preserve a failed overlay for a later retry. No app-table or
+  reload lock is held over this wait.
+* All clones and pending I/O share the original attachment lease. Even an
+  outstanding write future prevents export. The reservation also blocks
+  new attachments, including those from hot reload. Neither read nor
+  write submission looks up a lease in the registry.
+* Read the final token after draining. Stage the data references, fence
+  the source, then activate the destination. The CLI relays each writer's
+  acknowledgment with the exact ticket. The source remains fenced after
+  its reservation ends. A retry or return can use the same loaded package.
+
+A move can publish a shared memtable, so neighbors still compete for CPU,
+I/O and compaction capacity. Their requests do not wait for a store-wide
+migration lock.
+
 ## What the prototype does
 
 * [Export and ownership](../src/unikernel_local_wal/migration.rs) use the
@@ -51,11 +98,22 @@ token continues across the move. Each new page batch advances it as usual.
   owner-local hard links under `.local-wal/objects/held` for the referenced
   files. Drop the ordinary checkpoint after export. Its expiry is five
   minutes if the coordinator exits. No hard link crosses stores.
+* Capture the committed sequence after draining. SlateDB waits for that
+  sequence to reach L0 when making the checkpoint. Its manifest can also
+  name later WAL records for neighbors. The scratch projection checks
+  the exact manifest identity and that its published sequence covers the
+  captured one. Only then can it give the immutable child an empty WAL
+  range. The reservation prevents any later writes to that volume. The
+  source writer keeps its ordinary WAL replay and garbage collection.
 * The destination commits the slot, import descriptor and preparation
   record in a single WAL batch. It opens the projected manifests before
   fencing the source. Each ownership transition waits for local WAL
-  durability. This uses exclusive offline access in place of the proposed
-  distributed ownership service.
+  durability. If a disk is attached, migration metadata can share the
+  next WAL sync. After 8 ms without an acknowledgment it requests a flush
+  itself. This wait applies only to control records. A guest flush can
+  start immediately. The command always checks durability of its own batch.
+  Local reservations rely on exclusive cell writers. Cross-host ownership
+  remains a separate design problem.
 * Each read checks the destination first, then immutable checkpoint views
   from newest to oldest. These share the cell's mmap and metadata caches.
   Each view has a read handle with no polling worker. A subsequent move
@@ -90,7 +148,78 @@ The experiment conservatively retains hard links, replicas and retired
 slots. Disk use can grow with moves and promotions. There is no automatic
 reclamation, compaction of imported views, bucket drain or cloud adapter.
 
-## Local validation
+## Running deploys on one host
+
+The targeted suite for this change covers storage, deployment and KVM.
+The package tests require a matching guest kernel and access to KVM.
+
+```sh
+OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-cargo.sh test \
+  --features unikernel-local-wal --lib -- unikernel_local_wal:: \
+  deploy_move_one_live_wal_volume_and_back \
+  deploy_failed_flush_blocks_reload_and_fails_shutdown \
+  deploy_failed_init_keeps_dirty_disk_until_flush \
+  deploy_one_cpu_can_serve_another_tenant_during_quorum_wait \
+  deploy_shutdown_stops_accepting_and_finishes_in_flight_requests \
+  unix_dir_volume_app_start_failures_exclusive_attach_and_hot_reload \
+  --include-ignored --skip measure_ --nocapture --test-threads=1
+```
+
+The tests include holding an unfinished commit after dropping its disk,
+stalling one coordinator while moving another volume, and projecting a
+published prefix alongside a neighbor whose data still needs WAL replay.
+The first sustained-write run exposed that last case. Its return move failed
+before fencing. After the fix, the same vault reopened at the source and
+moved successfully.
+
+For the local comparison on 2026-12-12, two KVM deploys each ran Vaultwarden
+and an independent disk-backed Wasm tenant. Each neighbor looped on a 100-byte
+HTTP POST, `fd_sync`, then GET with a byte comparison. Each run started with
+a fresh 64 MiB vault. Create a user at A, move to B, retry, create a second
+user there and move back. Then time ten alternating moves. Verify both
+logins, decrypted ciphers and attachments after each move and check for
+HTTP 503 at the former owner. Insert a 200 ms control window before each
+outbound move and after each return, with both neighbors still writing.
+
+Use three runs with an immediate WAL flush for every control record, then
+five with grouping. The shared host had no concurrent Offscript builds from
+this experiment and no artificial network latency.
+For the neighbor columns, pool requests from both stores by the start of
+the POST through completion of the matching GET. Include a pair in the
+window in which it started. The CLI time includes drain, publication,
+transfer of the descriptor and the ownership decision. The subsequent
+request to boot the app is separate.
+
+| Configuration | Window | Write/read pairs | Median | p95 | p99 | Max |
+|---|---|---:|---:|---:|---:|---:|
+| Immediate | Control | 1,899 | 6.25 ms | 6.59 ms | 8.29 ms | 52.14 ms |
+| Immediate | 30 moves | 1,265 | 6.23 ms | 11.86 ms | 12.55 ms | 25.83 ms |
+| Grouped | Control | 3,228 | 6.21 ms | 6.49 ms | 6.66 ms | 10.40 ms |
+| Grouped | 50 moves | 2,280 | 6.16 ms | 7.32 ms | 13.66 ms | 28.54 ms |
+
+With grouping, both neighbors completed at least 20 verified write/read
+pairs during **each** move. The command took 134 ms median, 162 ms p95
+and 312 ms maximum. The next `/alive` took another 95 ms median with
+the package's static files already extracted. The first move into each
+new destination required 237–516 ms for that request.
+
+Grouping reduced the recurring p95 cost. The pooled p99 still shows a
+slow tail. In the 312 ms move both stores slowed down together, accounting
+for 33 of the 35 pairs that took at least 10 ms during the 50 moves.
+The last two runs repeated the comparison after this outlier. Neither
+exceeded 9.5 ms per pair during a move. The cause of the outlier is
+unresolved. These windows establish progress and do not bound latency.
+On an idle mounted neighbor that never flushes, the grouping timer can
+add about 8 ms per metadata batch to the move.
+
+A separate test delivered SIGTERM to the source during publication with
+another HTTP request left incomplete. The server enforced its 250 ms
+connection grace period, the command finished successfully and the vault
+verified at the destination. Moves between a live and a stopped store
+also passed in both directions. These checks cover same-host process
+lifecycle and WAL recovery. They do not simulate loss of the host.
+
+## Initial offline measurements
 
 These observations use local directories on the same machine. They measure
 the prototype, with no WAN or object-store service involved.
@@ -101,7 +230,7 @@ OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-cargo.sh test \
   --include-ignored --skip measure_ --nocapture --test-threads=1
 ```
 
-The 26 tests include an abrupt coordinator process exit after the source
+The initial 26 tests included an abrupt coordinator process exit after the source
 fence, a retry after interrupted preparation with an intervening write,
 return trips, missing and corrupt files, partial writes and a cold reopen
 after deleting both the disposable source and destination cache. The exit

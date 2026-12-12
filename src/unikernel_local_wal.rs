@@ -41,7 +41,7 @@ use greff_wal::slatedb::db_cache::{
     SplitCache,
     foyer::{FoyerCache, FoyerCacheOptions},
 };
-pub(crate) use migration::move_volume;
+pub(crate) use migration::{Unavailable, move_volume};
 use mmap_block_cache::MmapBlockCache;
 
 use crate::unikernel_package::deploy::{NvmeDiskRequest, ProvidedDisk};
@@ -67,6 +67,8 @@ struct Cell {
     db: Db,
     runtime: Handle,
     _exclusive: File,
+    access: migration::Access,
+    identity: tokio::sync::OnceCell<u128>,
     region: Arc<replica::Region>,
     cache: Arc<dyn greff_wal::slatedb::db_cache::DbCache>,
 }
@@ -204,6 +206,8 @@ impl Store {
             db,
             runtime: Handle::current(),
             _exclusive: lock,
+            access: Default::default(),
+            identity: Default::default(),
             region: Arc::new(replica::Region::new(dir.canonicalize()?)),
             cache,
         });
@@ -297,7 +301,9 @@ async fn publish_after_age(cell: Arc<Cell>, age: Duration, mut stop: oneshot::Re
 
 impl Cell {
     async fn create(&self, app: &str, name: &str, size: u64) -> Result<()> {
-        let key = Key::new(app, name).at(META);
+        let logical = Key::new(app, name);
+        let _lease = self.access.attach(logical)?;
+        let key = logical.at(META);
         ensure!(
             self.db.get(key).await?.is_none(),
             "local WAL volume {app}/{name} already exists"
@@ -318,6 +324,7 @@ impl Cell {
 
     async fn attach(self: &Arc<Self>, app: &str, name: &str) -> Result<Disk> {
         let key = Key::new(app, name);
+        let lease = self.access.attach(key)?;
         let meta = self.db.get(key.at(META)).await?.with_context(|| format!(
             "missing local WAL volume {app}/{name}, create with vm volume create {app} --local-wal --name {name} --size-mb MB"
         ))?;
@@ -325,6 +332,7 @@ impl Cell {
         let (size, token) = decode_metadata(&meta)?;
         Ok(Disk(Arc::new(Attachment {
             cell: self.clone(),
+            _lease: lease,
             imports,
             key,
             size,
@@ -372,7 +380,7 @@ impl Disk {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key([u8; 32]);
 
 impl Key {
@@ -427,6 +435,7 @@ impl std::ops::Deref for Disk {
 }
 
 struct Attachment {
+    _lease: migration::Lease,
     imports: Box<[migration::Run]>,
     cell: Arc<Cell>,
     key: Key,
