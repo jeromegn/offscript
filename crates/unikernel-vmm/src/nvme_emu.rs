@@ -35,6 +35,7 @@ pub const NVME_CLASS: u32 = 0x01_08_02;
 pub const NVME_MDTS: u8 = 9;
 const MAX_TRANSFER: u64 = (PAGE_SIZE) << NVME_MDTS;
 const MAX_QUEUE_ENTRIES: u32 = 1024;
+const FUA: u32 = 1 << 30; // Write / Write Zeroes, CDW12
 /// `ioctl(BLKGETSIZE64)` = `_IOR(0x12, 114, u64)`.
 const BLKGETSIZE64: libc::c_ulong = 0x8008_1272;
 
@@ -258,8 +259,9 @@ impl NvmeDisk {
     }
 
     /// Opt in to age-based writeback on a shared Tokio runtime. Requires
-    /// nonblocking backend polls. Snapshots drain the overlay before capture
-    /// so the durable token cannot move underneath a saved inline tail.
+    /// nonblocking backend polls. By default snapshots drain the overlay.
+    /// Backends that can reopen the captured token can opt into inline
+    /// snapshots via [`Self::set_overlay_config`].
     #[cfg(feature = "async-storage")]
     pub fn from_backend_with_writeback(
         backend: impl NvmeBlockBackend,
@@ -318,14 +320,11 @@ impl NvmeDisk {
     }
 
     /// Change the overlay thresholds of a custom backend (applies from the next write).
-    /// Timed disks always drain at snapshot capture.
+    /// A nonzero snapshot threshold requires a backend that can reopen the
+    /// captured token even after later commits on the original volume.
     pub fn set_overlay_config(&mut self, new: NvmeOverlayConfig) {
-        if let DiskBacking::Custom { config, storage: _storage } = &mut self.backing {
+        if let DiskBacking::Custom { config, .. } = &mut self.backing {
             *config = new;
-            #[cfg(feature = "async-storage")]
-            if matches!(_storage, Storage::Timed(_)) {
-                config.max_snapshot_overlay_bytes = 0;
-            }
         }
     }
 
@@ -518,19 +517,22 @@ impl NvmeDisk {
     /// (the snapshot then carries only the fresh token); smaller ones ride
     /// inline with `0` backend calls.
     fn capture_state(&mut self) -> std::io::Result<(SnapshotTokenBuf, NvmeOverlaySnapshot)> {
-        let threshold = match &self.backing {
-            DiskBacking::Custom { config, .. } => config.max_snapshot_overlay_bytes,
-            DiskBacking::File(_) | DiskBacking::Memory(_) => {
-                return Ok((SnapshotTokenBuf::empty(), NvmeOverlaySnapshot::default()));
-            }
+        let DiskBacking::Custom { storage, config } = &mut self.backing else {
+            return Ok((SnapshotTokenBuf::empty(), NvmeOverlaySnapshot::default()));
         };
-        if threshold == 0 || self.unflushed_bytes() > threshold {
-            self.commit_overlay_blocking(CommitReason::Snapshot)?;
+        let limit = config.max_snapshot_overlay_bytes;
+        let inline = match storage {
+            Storage::Inline(b) => (b.overlay.dirty_bytes() <= limit)
+                .then(|| (b.backend.durable_token_buf(), b.overlay.snapshot())),
+            #[cfg(feature = "async-storage")]
+            Storage::Timed(disk) => disk.try_snapshot(limit)?,
+        };
+        if let Some(pair) = inline {
+            return Ok(pair);
         }
-        let DiskBacking::Custom { storage, .. } = &self.backing else {
-            unreachable!("checked above")
-        };
-        Ok(storage.read(|b| (b.backend.durable_token_buf(), b.overlay.snapshot())))
+        // Includes a timer that was already committing at capture time.
+        self.commit_overlay_blocking(CommitReason::Snapshot)?;
+        Ok((self.durable_token(), NvmeOverlaySnapshot::default()))
     }
 
     /// Stage a snapshot's unflushed sectors: into the overlay of a custom
@@ -678,6 +680,9 @@ pub struct NvmeEmulator {
     dma_dirty: Vec<u64>,
     dma_dirty_any: bool,
     pending_io: Option<PendingNvmeIo>,
+    // A write may yield to spill the old overlay before staging its tail.
+    // Wait for a second durability barrier before completing an FUA write.
+    fua_after_spill: bool,
     /// Commands retired by the in-flight batched cold read (empty unless
     /// more than one SQE was folded into it; capacity ≤ `MAX_READ_BATCH`).
     read_batch: Vec<BatchedRead>,
@@ -716,6 +721,7 @@ impl NvmeEmulator {
             dma_dirty: Vec::new(),
             dma_dirty_any: false,
             pending_io: None,
+            fua_after_spill: false,
             read_batch: Vec::new(),
             max_read_batch: 1,
             stats: NvmeEmuStats::default(),
@@ -1198,10 +1204,16 @@ impl NvmeEmulator {
                 self.admin(&cmd, ram)
             } else {
                 self.stats.io_commands += 1;
-                match self.io_poll(qid, cqid, head as u16, cid, &cmd, ram) {
-                    Some(sc) => (sc, 0),
-                    None => return, // Yielded into `self.pending_io`!
+                let fua = matches!(cmd[0] as u8, 0x01 | 0x08) && cmd[12] & FUA != 0;
+                let Some(mut sc) = self.io_poll(qid, cqid, head as u16, cid, &cmd, ram) else {
+                    self.fua_after_spill = fua;
+                    return;
+                };
+                if fua && sc == SC_SUCCESS {
+                    let Some(result) = self.poll_barrier(qid, cqid, head as u16, cid) else { return };
+                    sc = result;
                 }
+                (sc, 0)
             };
             if status != SC_SUCCESS {
                 self.stats.errors += 1;
@@ -1256,14 +1268,14 @@ impl NvmeEmulator {
                     self.finish_shutdown(result);
                     return;
                 }
-                if result.is_err() {
+                let fua = core::mem::take(&mut self.fua_after_spill);
+                if result.is_err()
+                    || post_spill_write.is_some_and(|(off, data)| self.disk.write_at(off, &data).is_err())
+                {
                     SC_INTERNAL_ERROR
-                } else if let Some((off, data)) = post_spill_write {
-                    if self.disk.write_at(off, &data).is_ok() {
-                        SC_SUCCESS
-                    } else {
-                        SC_INTERNAL_ERROR
-                    }
+                } else if fua {
+                    let Some(sc) = self.poll_barrier(meta.qid, meta.cqid, meta.sq_head, meta.cid) else { return };
+                    sc
                 } else {
                     SC_SUCCESS
                 }
@@ -1600,6 +1612,22 @@ impl NvmeEmulator {
         SC_SUCCESS
     }
 
+    // A flush covers the namespace. FUA may persist additional dirty sectors
+    // along with the command's own data, but never acknowledges them early.
+    fn poll_barrier(&mut self, qid: usize, cqid: usize, sq_head: u16, cid: u32) -> Option<u16> {
+        match self.disk.poll_flush() {
+            StoragePoll::Ready(Ok(())) => Some(SC_SUCCESS),
+            StoragePoll::Ready(Err(_)) => Some(SC_INTERNAL_ERROR),
+            StoragePoll::Pending(future) => {
+                self.pending_io = Some(PendingNvmeIo {
+                    qid, cqid, sq_head, cid,
+                    kind: PendingNvmeKind::Commit { is_flush_cmd: true, future, post_spill_write: None },
+                });
+                None
+            }
+        }
+    }
+
     fn io_poll(
         &mut self,
         qid: usize,
@@ -1615,24 +1643,7 @@ impl NvmeEmulator {
         }
         if opc == 0x00 {
             self.stats.flushes += 1;
-            return match self.disk.poll_flush() {
-                StoragePoll::Ready(Ok(())) => Some(SC_SUCCESS),
-                StoragePoll::Ready(Err(_)) => Some(SC_INTERNAL_ERROR),
-                StoragePoll::Pending(future) => {
-                    self.pending_io = Some(PendingNvmeIo {
-                        qid,
-                        cqid,
-                        sq_head,
-                        cid,
-                        kind: PendingNvmeKind::Commit {
-                            is_flush_cmd: true,
-                            future,
-                            post_spill_write: None,
-                        },
-                    });
-                    None
-                }
-            };
+            return self.poll_barrier(qid, cqid, sq_head, cid);
         }
         if !matches!(opc, 0x01 | 0x02 | 0x08 | 0x09) {
             return Some(SC_INVALID_OPCODE);
@@ -2410,9 +2421,42 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn snapshot_of_versioned_timed_disk_keeps_dirty_tail_across_recovery() {
+            let (mut d, store) = disk(60_000);
+            d.set_overlay_config(NvmeOverlayConfig::default());
+            d.write_at(0, &[7; 512]).unwrap();
+            d.flush().unwrap();
+            d.write_at(512, &[9; 512]).unwrap();
+            let mut source = NvmeEmulator::new(d);
+            let snapshot = source.capture_snapshot().unwrap();
+            assert_eq!(snapshot.unflushed_bytes(), 512);
+            assert_eq!(store.lock().unwrap().commits.len(), 1);
+            let bytes = snapshot.to_bytes();
+            source.disk_mut().write_at(0, &[8; 1024]).unwrap();
+            source.disk_mut().flush().unwrap();
+            drop(source);
+            let snapshot = NvmeDeviceSnapshot::decode(&bytes).unwrap();
+            let backend = TestBackend::open(&store, snapshot.durable_token(), DISK);
+            let d = NvmeDisk::from_backend_with_writeback(
+                backend, Handle::current(), Duration::from_millis(5),
+            ).unwrap();
+            let clone = NvmeEmulator::restore_from_snapshot(d, &snapshot).unwrap();
+            let mut recovered = [0; 1024];
+            clone.disk().read_at(0, &mut recovered).unwrap();
+            assert_eq!(&recovered[..512], &[7; 512]);
+            assert_eq!(&recovered[512..], &[9; 512]);
+            timeout(Duration::from_secs(3), async {
+                while clone.disk().unflushed_bytes() != 0 {
+                    tokio::task::yield_now().await;
+                }
+            }).await.unwrap();
+            assert_eq!(&store.lock().unwrap().versions[&3][..1024], &recovered);
+        }
+
+        #[tokio::test]
         async fn explicit_barriers_bypass_timer_and_snapshots_drain() {
             let (mut d, store) = disk(60_000);
-            d.set_overlay_config(NvmeOverlayConfig { max_unflushed_bytes: 4096, ..Default::default() });
+            d.set_overlay_config(NvmeOverlayConfig { max_unflushed_bytes: 4096, max_snapshot_overlay_bytes: 0 });
             d.write_at(0, &[7; 4096]).unwrap();
             d.write_at(4096, &[8; 512]).unwrap();
             assert_eq!(d.overlay_stats().spill_commits, 1);
@@ -2431,6 +2475,35 @@ mod tests {
             assert_eq!(disk.overlay_stats().flush_commits, 1);
             assert_eq!(store.lock().unwrap().commits.len(), 4);
         }
+    }
+
+    #[test]
+    fn force_unit_access_waits_for_spill_and_final_commit() {
+        let config = NvmeOverlayConfig { max_unflushed_bytes: 4096, ..Default::default() };
+        let (mut e, store) = custom_emu(config, true);
+        let mut ram = Ram::new();
+        let mut q = bring_up(&mut e, &mut ram);
+        assert_eq!(q.write(&mut e, &mut ram, 0, &[1; 4096]), SC_SUCCESS);
+        assert!(store.lock().unwrap().commits.is_empty());
+        ram.at(DATA)[..512].fill(9);
+        let slot = q.ring(&mut e, &mut ram, 1, cmd(0x01, 1, 1, DATA, 0, 8, 0, FUA));
+        for _ in 0..2 {
+            let (meta, done) = e.take_pending_io().unwrap().block_on();
+            e.complete_pending_io(meta, done, &ram.view());
+        }
+        assert_eq!(q.reap(&mut e, &mut ram, 1, slot), SC_SUCCESS);
+        assert_eq!(e.disk().unflushed_bytes(), 0);
+        assert_eq!(store.lock().unwrap().commits, [vec![(0, 4096)], vec![(4096, 512)]]);
+
+        store.lock().unwrap().fail_commit = true;
+        let slot = q.ring(&mut e, &mut ram, 1, cmd(0x08, 2, 1, 0, 0, 8, 0, FUA));
+        let (meta, done) = e.take_pending_io().unwrap().block_on();
+        e.complete_pending_io(meta, done, &ram.view());
+        assert_eq!(q.reap(&mut e, &mut ram, 1, slot), SC_INTERNAL_ERROR);
+        assert_eq!(e.disk().unflushed_bytes(), 512);
+        store.lock().unwrap().fail_commit = false;
+        e.disk_mut().flush().unwrap();
+        assert_eq!(&store.lock().unwrap().versions[&3][4096..4608], &[0; 512]);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Optional age limit for writes staged in a custom NVMe disk. Only the
 //! overlay and the backend's synchronous poll methods need the data lock.
 //! A separate async lock orders commits without blocking reads or staging.
-use super::{Buffer, CommitReason, NvmeOverlaySnapshot, StagePoll, StoragePoll};
+use super::{Buffer, CommitReason, NvmeOverlaySnapshot, SnapshotTokenBuf, StagePoll, StoragePoll};
 use std::{
     io,
     sync::{Arc, Mutex},
@@ -147,6 +147,27 @@ impl Writeback {
             state.deadline = None;
         }
         result
+    }
+
+    /// Pair the token and dirty sectors under both locks. A pending commit
+    /// may advance the backend token during its await, so drain it instead.
+    pub(super) fn try_snapshot(
+        &self,
+        limit: usize,
+    ) -> io::Result<Option<(SnapshotTokenBuf, NvmeOverlaySnapshot)>> {
+        if limit == 0 {
+            return Ok(None);
+        }
+        let Ok(_order) = self.serial.try_lock() else {
+            return Ok(None);
+        };
+        let mut state = self.state.lock().unwrap();
+        if let Some(e) = state.failure.take() {
+            return Err(e);
+        }
+        let b = &state.buffer;
+        Ok((b.overlay.dirty_bytes() <= limit)
+            .then(|| (b.backend.durable_token_buf(), b.overlay.snapshot())))
     }
 
     pub(super) fn restore(

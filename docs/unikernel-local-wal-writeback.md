@@ -36,9 +36,30 @@ storage [runs on a separate schedule](unikernel-local-wal.md#when-the-wal-stops-
 * A failed background commit retains the dirty data, logs the error and
   schedules a retry after one second. The next barrier reports the first
   failure even if the retry succeeded. The caller can then retry the
-  barrier. Timed disks drain before snapshot capture. Rewind can return
-  `WouldBlock` during a commit. The local backend cannot rewind to an
-  earlier durable token.
+  barrier.
+
+## Snapshots and lost power
+
+The overlay belongs to the virtual disk in the VMM. It follows the VM
+through NVMe device snapshots. A backend that can reopen the saved
+durable token can set a nonzero `max_snapshot_overlay_bytes` on a timed
+disk. Small tails then ride in the snapshot, paired with the token under
+the same commit lock. Restoration re-arms writeback. A large tail or a
+commit in flight drains before capture. Rewind can return `WouldBlock`
+during a commit.
+
+The local WAL currently cannot reopen historical volume versions. It
+keeps the timed disk default of zero inline bytes, flushing the tail
+before capture and aborting capture on failure. Recovery still requires
+the matching backing volume. This does not provide arbitrary rollback.
+
+A normal stop (SIGTERM or Ctrl-C) drains the volume. SIGKILL of deploy
+removes the VMM and the volatile disk buffer without taking a snapshot.
+A guest fault with a surviving deploy process follows a different path.
+The controller advertises a volatile write cache. [NVMe Flush](https://nvmexpress.org/wp-content/uploads/NVM-Express-Base-Specification-Revision-2.1-2024.08.05-Ratified.pdf#page=485)
+covers earlier completed writes. [Force Unit Access](https://nvmexpress.org/wp-content/uploads/NVM-Express-NVM-Command-Set-Specification-Revision-1.2-2025.08.01-Ratified.pdf#page=61)
+on Write and Write Zeroes waits for a durability barrier before reporting
+success. That barrier may also persist neighboring dirty sectors.
 
 ## Direct WAL writes and transactions
 
