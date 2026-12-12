@@ -43,6 +43,8 @@ pub(crate) struct Store {
     publisher: JoinHandle<()>,
     #[cfg(test)]
     peer: std::sync::Weak<PeerStore>,
+    #[cfg(test)]
+    peer_config: CellConfig,
 }
 
 struct Cell {
@@ -151,6 +153,8 @@ impl Store {
             publisher,
             #[cfg(test)]
             peer: Arc::downgrade(&peer),
+            #[cfg(test)]
+            peer_config: wal.cell().clone(),
         })
     }
 
@@ -551,6 +555,71 @@ mod tests {
         .await
         .expect("waiting for L0 publication")
         .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cold_follower_reads_wal_before_object_publication() -> Result<()> {
+        use greff_wal::slatedb::{DbReader, DbReaderMode, config::DbReaderOptions};
+
+        let dir = Scratch::new();
+        let store = Store::open(&dir.0, true).await?;
+        let db = &store.cell.db;
+        store.cell.create("app", "data", 8 << 20).await?;
+        let disk = store.cell.attach("app", "data").await?;
+        let key = disk.key.at(0);
+        let write = async |value| disk.commit(disk.own(&[(0, &[value; BLOCK])])?).await;
+        write(1).await?;
+        db.flush_with_options(FlushOptions {
+            flush_type: FlushType::MemTable,
+        })
+        .await?;
+        let published = db.manifest().last_l0_seq();
+        write(2).await?;
+        let ack = db.last_committed_seq();
+        assert!(ack > published);
+
+        // Independent WAL client and object store handle. Only the backing
+        // files and peer are shared with the live writer, never its caches.
+        let objects: Arc<dyn ObjectStore> = Arc::new(LocalFileSystem::new_with_prefix(
+            dir.0.join(".local-wal/objects"),
+        )?);
+        let service = Arc::new(PeerService::with_io_workers(
+            store.peer.upgrade().unwrap(),
+            1,
+        ));
+        let wal = QuorumWal::with_transports(
+            store.peer_config.clone(),
+            vec![Arc::new(LocalTransport::new(service.clone()))],
+            QuorumWalOptions::default(),
+        )?
+        .with_database_store(objects.clone(), PREFIX);
+        let open = |skip_wal_replay| {
+            DbReader::builder(PREFIX, objects.clone())
+                .with_reader_mode(DbReaderMode::FollowLatest)
+                .with_db_cache_disabled()
+                .with_options(DbReaderOptions {
+                    skip_wal_replay,
+                    ..Default::default()
+                })
+                .with_wal_reader(Arc::new(wal.reader()))
+        };
+        let control = open(true).build().await?;
+        assert_eq!(control.get(key).await?.as_deref(), Some(&[1; BLOCK][..]));
+        assert_eq!(service.metrics().read_requests.load(Ordering::Relaxed), 0);
+        control.close().await?;
+
+        let follower = open(false).build().await?;
+        assert_eq!(follower.get(key).await?.as_deref(), Some(&[2; BLOCK][..]));
+        assert!(follower.last_committed_seq() >= ack);
+        assert!(service.metrics().read_requests.load(Ordering::Relaxed) > 0);
+        write(3).await?;
+        follower.refresh().await?;
+        assert_eq!(follower.get(key).await?.as_deref(), Some(&[3; BLOCK][..]));
+        assert!(follower.last_committed_seq() >= db.last_committed_seq());
+        assert_eq!(db.manifest().last_l0_seq(), published);
+        assert_eq!(service.metrics().fence_requests.load(Ordering::Relaxed), 0);
+        follower.close().await?;
+        store.close().await
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

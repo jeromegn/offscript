@@ -98,6 +98,27 @@ failover rules. The prototype leaves production policy unchanged. Guests
 still decide when to issue a flush. SQLite WAL with synchronous=NORMAL can
 acknowledge an application write before the guest asks for durability.
 
+## Reading before publication
+
+SlateDB recovers a writer through `WriterInit::fence_and_init`, which returns
+both a writer and a replay iterator. A read-only follower uses a separate
+`WalReader`. Pass `Arc::new(wal.reader())` to `DbReaderBuilder::with_wal_reader`
+for a Greff cell. With replay enabled, a follower of the latest state builds
+local memtables from the WAL after the manifest's replay position. Subsequent
+polls or an explicit `refresh()` pick up later writes.
+
+The cold follower regression opens independent clients with block caching
+disabled. An object-only reader sees the published block. The WAL reader
+sees its acknowledged replacement, then a third version after refresh.
+The test checks that the peer handled reads without fencing the live writer
+and that the published L0 sequence stayed unchanged.
+
+Replay operates on a whole cell. A follower can lag during a quorum outage,
+so a handoff must verify progress through the source's final acknowledged
+sequence and exclude concurrent writers. The local peer is only reachable
+in-process. Moving one live volume between independent databases requires
+additional coordination and access to its source data.
+
 ## Reproduce the timing and recovery checks
 
 ```sh
