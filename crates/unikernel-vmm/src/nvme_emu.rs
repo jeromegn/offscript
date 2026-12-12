@@ -1613,8 +1613,46 @@ impl NvmeEmulator {
             let mut spill_fut: Option<BoxStorageFuture<()>> = None;
             let mut post_spill_tail: Vec<u8> = Vec::new();
             let mut post_spill_off: u64 = 0;
-            for (gpa, len) in segs {
-                let buf = ram.slice(gpa, len).expect("validated PRP");
+            // PRP1 needs only dword alignment. A sector can straddle two
+            // non-contiguous pages, but overlay masks cover whole sectors.
+            let mut gathered = None;
+            if segs.len() > 1 && segs[0].1 % crate::nvme_overlay::OVERLAY_SECTOR_SIZE != 0
+                && let DiskBacking::Custom { overlay, config, .. } = &mut self.disk.backing
+            {
+                if overlay.fits_after_stage(off, bytes as usize, config.max_unflushed_bytes) {
+                    // Copy directly into overlay pages, even across PRP boundaries.
+                    let mut parts = segs.into_iter();
+                    let mut src: &[u8] = &[];
+                    let result = overlay.stage_from(off, bytes as usize, |mut dst| {
+                        while !dst.is_empty() {
+                            if src.is_empty() {
+                                let (gpa, len) = parts.next().expect("validated PRP length");
+                                src = ram.slice(gpa, len).expect("validated PRP");
+                            }
+                            let n = dst.len().min(src.len());
+                            dst[..n].copy_from_slice(&src[..n]);
+                            dst = &mut dst[n..];
+                            src = &src[n..];
+                        }
+                    });
+                    if result.is_err() {
+                        return Some(SC_INTERNAL_ERROR);
+                    }
+                    self.stats.writes += 1;
+                    self.stats.bytes_written += bytes;
+                    return Some(SC_SUCCESS);
+                }
+                // A spill or write-through needs one contiguous, sector-aligned
+                // command. The controller caps it at MAX_TRANSFER.
+                let mut buf = Vec::with_capacity(bytes as usize);
+                for (gpa, len) in segs.drain(..) {
+                    buf.extend_from_slice(ram.slice(gpa, len).expect("validated PRP"));
+                }
+                gathered = Some(buf);
+            }
+            let fragments = segs.into_iter().map(|(gpa, len)| &*ram.slice(gpa, len).expect("validated PRP"));
+            for buf in fragments.chain(gathered.as_deref()) {
+                let len = buf.len();
                 let defer = if spill_fut.is_some() {
                     true
                 } else {
@@ -2139,6 +2177,24 @@ mod tests {
     fn custom_emu(config: NvmeOverlayConfig, async_io: bool) -> (NvmeEmulator, Arc<Mutex<Store>>) {
         let (backend, store) = TestBackend::new(DISK, async_io);
         (NvmeEmulator::new(NvmeDisk::from_backend_with_config(backend, config).unwrap()), store)
+    }
+
+    #[test]
+    fn custom_backend_stages_split_sector_across_discontiguous_prps() {
+        let mut ram = Ram::new();
+        for cap in [0, 4096] {
+            let (mut e, _) = custom_emu(NvmeOverlayConfig { max_unflushed_bytes: cap, ..Default::default() }, false);
+            let mut q = bring_up(&mut e, &mut ram);
+            let first = DATA + 4096 - 12;
+            let second = DATA + 8192;
+            ram.at(first)[..12].fill(1);
+            ram.at(second)[..500].fill(2);
+            assert_eq!(q.submit(&mut e, &mut ram, 1, cmd(0x01, 0, 1, first, second, 7, 0, 0)), SC_SUCCESS);
+            assert_eq!(q.flush(&mut e, &mut ram), SC_SUCCESS);
+            let out = q.read(&mut e, &mut ram, 7, 512);
+            assert_eq!(&out[..12], &[1; 12]);
+            assert_eq!(&out[12..], &[2; 500]);
+        }
     }
 
     #[test]

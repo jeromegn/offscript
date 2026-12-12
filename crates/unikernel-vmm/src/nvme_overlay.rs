@@ -191,29 +191,39 @@ impl NvmeWriteOverlay {
     /// Stage a sector-aligned write: copy the bytes and set the mask bits.
     /// Never reads the backend.
     pub fn stage(&mut self, off: u64, data: &[u8]) -> std::io::Result<()> {
-        if off % SECTOR != 0 || data.len() % OVERLAY_SECTOR_SIZE != 0 {
+        let mut src = data;
+        self.stage_from(off, data.len(), |dst| {
+            dst.copy_from_slice(&src[..dst.len()]);
+            src = &src[dst.len()..];
+        })
+    }
+
+    /// The complete write must be sector aligned. Its source fragments
+    /// may split sectors. Fill each destination span in increasing order.
+    pub(crate) fn stage_from(&mut self, off: u64, len: usize, mut fill: impl FnMut(&mut [u8])) -> std::io::Result<()> {
+        if off % SECTOR != 0 || len % OVERLAY_SECTOR_SIZE != 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "NVMe overlay writes must be 512 B aligned",
             ));
         }
         let mut pos = off;
-        let mut src = data;
-        while !src.is_empty() {
+        let mut remaining = len;
+        while remaining != 0 {
             let page_idx = pos >> PAGE_SHIFT;
             let in_page = (pos & (OVERLAY_PAGE_SIZE as u64 - 1)) as usize;
-            let n = (OVERLAY_PAGE_SIZE - in_page).min(src.len());
+            let n = (OVERLAY_PAGE_SIZE - in_page).min(remaining);
             let mask = sector_bits(in_page >> SECTOR_SHIFT, n >> SECTOR_SHIFT);
             let page = self.pages.entry(page_idx).or_insert_with(OverlayPage::new);
-            page.data[in_page..in_page + n].copy_from_slice(&src[..n]);
+            fill(&mut page.data[in_page..in_page + n]);
             self.dirty_sectors += (mask & !page.sector_mask).count_ones() as usize;
             self.stats.rewritten_sectors += u64::from((mask & page.sector_mask).count_ones());
             page.sector_mask |= mask;
             pos += n as u64;
-            src = &src[n..];
+            remaining -= n;
         }
         self.stats.staged_writes += 1;
-        self.stats.staged_bytes += data.len() as u64;
+        self.stats.staged_bytes += len as u64;
         self.note_peaks();
         Ok(())
     }
