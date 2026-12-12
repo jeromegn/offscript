@@ -1952,6 +1952,7 @@ Packaging & self-hosted deployment (docs/unikernel-packaging.md):
                        [--tailscaled-socket PATH] [--trusted-peer-uid UID]... [--check-tailscale]
                        [--print-tailscale TAILNET [--host-tag tag:NAME]]] [--shutdown-grace-ms MS]
                       (requires --features unikernel-vm,http)
+    --local-wal     use one local Greff WAL and SlateDB per state dir (requires unikernel-local-wal).
     --unix-dir DIR  serve each app on DIR/<app>.sock (0600) instead of TCP, for one host
                     tailscaled (`tailscale serve --service=svc:<app> unix:DIR/<app>.sock`);
                     sockets are bound before the packages load (early requests wait) and
@@ -4701,6 +4702,8 @@ pub mod deploy {
 
     /// Parsed `vm deploy` arguments.
     pub(super) struct DeployCli {
+        #[cfg(feature = "unikernel-local-wal")]
+        pub(super) local_wal: bool,
         pub(super) opts: DeployOptions,
         /// `--print-tailscale TAILNET`.
         pub(super) print_tailscale: Option<String>,
@@ -4710,11 +4713,15 @@ pub mod deploy {
 
     pub(super) fn parse_deploy_args(mut args: impl Iterator<Item = String>) -> Result<DeployCli> {
         let mut opts = DeployOptions::default();
+        #[cfg(feature = "unikernel-local-wal")]
+        let mut local_wal = false;
         let mut listen_given = false;
         let mut print_tailscale = None;
         let mut host_tag = None;
         while let Some(arg) = args.next() {
             match arg.as_str() {
+                #[cfg(feature = "unikernel-local-wal")]
+                "--local-wal" => local_wal = true,
                 "--apps-dir" => opts.apps_dir = Some(PathBuf::from(next_value(&mut args, &arg)?)),
                 "--state-dir" => opts.state_dir = Some(PathBuf::from(next_value(&mut args, &arg)?)),
                 "--listen" => {
@@ -4775,62 +4782,98 @@ pub mod deploy {
             validate_tag(&host_tag).context("--host-tag")?;
         }
         opts.validate()?;
-        Ok(DeployCli { opts, print_tailscale, host_tag })
+        Ok(DeployCli {
+            #[cfg(feature = "unikernel-local-wal")]
+            local_wal,
+            opts, print_tailscale, host_tag,
+        })
     }
 
     pub(super) fn run_deploy_cli(args: impl Iterator<Item = String>) -> Result<()> {
-        let DeployCli { opts, print_tailscale, host_tag } = parse_deploy_args(args)?;
+        let DeployCli {
+            #[cfg(feature = "unikernel-local-wal")]
+            local_wal,
+            opts, print_tailscale, host_tag,
+        } = parse_deploy_args(args)?;
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_stack_size(crate::GUEST_THREAD_STACK_BYTES)
             .enable_all()
             .build()?
             .block_on(async move {
-                let server = DeployServerBuilder::new(opts).start().await?;
-                let names = server.app_names();
-                match server.address {
-                    Some(address) => eprintln!(
-                        "Deploy listening on http://{address} ({} app(s): {}; state {})",
-                        names.len(),
-                        names.join(", "),
-                        server.state_dir().display()
-                    ),
-                    None => eprintln!(
-                        "Deploy serving {} app(s) on Unix sockets in {}, no TCP port ({}; state {})",
-                        names.len(),
-                        server.ctx.opts.unix_dir.as_deref().unwrap_or(Path::new("")).display(),
-                        names.join(", "),
-                        server.state_dir().display()
-                    ),
-                }
-                if let Some(admin) = server.admin_socket() {
-                    eprintln!("Health: curl -fsS --unix-socket {} http://localhost{ADMIN_PATH}", admin.display());
-                }
-                if let Some(tailnet) = &print_tailscale
-                    && let Some(cfg) = server.tailscale_service_config(tailnet, &host_tag)?
-                {
-                    println!("# Tailscale Services, one name and certificate per app (run as root):");
-                    for cmd in &cfg.service_commands {
-                        println!("{cmd}");
-                    }
-                    println!("# Or, without Services, one HTTPS port per app on this node (run as root):");
-                    for cmd in &cfg.serve_fallback_commands {
-                        println!("{cmd}");
-                    }
-                    println!("# Policy-file fragment (merge into the tailnet policy):\n{}", cfg.policy_json);
-                    println!("# App URLs (with Services):");
-                    for host in &cfg.service_urls {
-                        println!("https://{host}");
+                #[cfg(feature = "unikernel-local-wal")]
+                let store = if local_wal {
+                    let state = match &opts.state_dir {
+                        Some(dir) => dir.clone(),
+                        None => crate::unikernel_volume::default_state_dir()?,
+                    };
+                    Some(crate::unikernel_local_wal::Store::open(&state, false).await?)
+                } else {
+                    None
+                };
+                let builder = DeployServerBuilder::new(opts);
+                #[cfg(feature = "unikernel-local-wal")]
+                let builder = match &store {
+                    Some(storage) => builder.with_nvme_backend_factory(storage.factory()),
+                    None => builder,
+                };
+                let result = serve_cli(builder, print_tailscale, host_tag).await;
+                #[cfg(feature = "unikernel-local-wal")]
+                if let Some(storage) = store {
+                    if let Err(e) = storage.close().await {
+                        if result.is_ok() { return Err(e); }
+                        eprintln!("also failed to close local WAL: {e:#}");
                     }
                 }
-                let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-                tokio::select! {
-                    r = tokio::signal::ctrl_c() => { r?; }
-                    _ = term.recv() => {}
-                }
-                eprintln!("Stopping (flushing volumes)…");
-                server.shutdown().await
+                result
             })
+    }
+
+    async fn serve_cli(builder: DeployServerBuilder, print_tailscale: Option<String>, host_tag: String) -> Result<()> {
+        let server = builder.start().await?;
+        let names = server.app_names();
+        match server.address {
+            Some(address) => eprintln!(
+                "Deploy listening on http://{address} ({} app(s): {}; state {})",
+                names.len(),
+                names.join(", "),
+                server.state_dir().display()
+            ),
+            None => eprintln!(
+                "Deploy serving {} app(s) on Unix sockets in {}, no TCP port ({}; state {})",
+                names.len(),
+                server.ctx.opts.unix_dir.as_deref().unwrap_or(Path::new("")).display(),
+                names.join(", "),
+                server.state_dir().display()
+            ),
+        }
+        if let Some(admin) = server.admin_socket() {
+            eprintln!("Health: curl -fsS --unix-socket {} http://localhost{ADMIN_PATH}", admin.display());
+        }
+        if let Some(tailnet) = &print_tailscale
+            && let Some(cfg) = server.tailscale_service_config(tailnet, &host_tag)?
+        {
+            println!("# Tailscale Services, one name and certificate per app (run as root):");
+            for cmd in &cfg.service_commands {
+                println!("{cmd}");
+            }
+            println!("# Or, without Services, one HTTPS port per app on this node (run as root):");
+            for cmd in &cfg.serve_fallback_commands {
+                println!("{cmd}");
+            }
+            println!("# Policy-file fragment (merge into the tailnet policy):\n{}", cfg.policy_json);
+            println!("# App URLs (with Services):");
+            for host in &cfg.service_urls {
+                println!("https://{host}");
+            }
+        }
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! {
+            r = tokio::signal::ctrl_c() => { r?; }
+            _ = term.recv() => {}
+        }
+        eprintln!("Stopping (flushing volumes)…");
+        server.shutdown().await
     }
 }
 

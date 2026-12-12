@@ -1,0 +1,724 @@
+//! Opt-in, single-host volume store. One cell, WAL peer and compactor per deploy.
+//! This is a different namespace from the file backend, with explicit creation.
+use std::{
+    fs::{self, File},
+    io,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use anyhow::{Context, Result, ensure};
+use bytes::Bytes;
+use greff_wal::{
+    CellConfig, CellId, LocalTransport, PeerService, PeerSlot, PeerStore, PeerStoreOptions,
+    QuorumWal, QuorumWalOptions,
+    slatedb::{
+        Db, GarbageCollectorBuilder, Settings, WriteBatch,
+        config::{
+            FlushOptions, FlushType, GarbageCollectorDirectoryOptions, GarbageCollectorOptions,
+        },
+        object_store::{ObjectStore, local::LocalFileSystem},
+    },
+};
+use offscript_unikernel_vmm::{
+    nvme_backend::{NvmeBlockBackend, ReadCompletion, StoragePoll},
+    nvme_emu::NvmeDisk,
+};
+use sha2::{Digest, Sha256};
+use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
+
+use crate::unikernel_package::deploy::{NvmeDiskRequest, ProvidedDisk};
+
+const PREFIX: &str = "volumes-v1";
+const BLOCK: usize = 4096;
+const META: u64 = u64::MAX;
+
+pub(crate) struct Store {
+    cell: Arc<Cell>,
+    stop: oneshot::Sender<()>,
+    publisher: JoinHandle<()>,
+    #[cfg(test)]
+    peer: std::sync::Weak<PeerStore>,
+}
+
+struct Cell {
+    db: Db,
+    runtime: Handle,
+    _exclusive: File,
+}
+
+impl Store {
+    pub(crate) async fn open(state: &Path, create: bool) -> Result<Self> {
+        Self::open_with(state, create, QuorumWalOptions::default().max_wal_age).await
+    }
+
+    async fn open_with(state: &Path, create: bool, age: Duration) -> Result<Self> {
+        let root = state.join(".local-wal");
+        if create {
+            fs::create_dir_all(&root)?;
+            File::open(state)?.sync_all()?;
+        }
+        let lock = File::open(&root).with_context(|| {
+            format!(
+                "open {} (use vm volume create --local-wal first)",
+                root.display()
+            )
+        })?;
+        lock.try_lock().context("exclusive local WAL cell lock")?;
+        let dir = root.join("objects");
+        let wal_dir = root.join("peer");
+        ensure!(
+            dir.exists() == wal_dir.exists(),
+            "local WAL cell is missing its objects or peer directory"
+        );
+        if !dir.exists() {
+            ensure!(create, "local WAL cell has not been initialized");
+            fs::create_dir(&dir)?;
+            fs::create_dir(&wal_dir)?;
+            lock.sync_all()?;
+        }
+        let objects: Arc<dyn ObjectStore> =
+            Arc::new(LocalFileSystem::new_with_prefix(&dir)?.with_fsync(true));
+        let peer = Arc::new(PeerStore::open_with_options(
+            wal_dir,
+            PeerStoreOptions::default().with_append_log(true),
+        )?);
+        // The endpoint is a stable label (the encoded Ed25519 base point).
+        // LocalTransport never binds a socket. PEER supplies the real disk identity.
+        let mut label = [0x66; 32];
+        label[0] = 0x58;
+        let config = CellConfig::new(
+            CellId::new(PREFIX)?,
+            vec![PeerSlot {
+                endpoint_id: (&label).try_into()?,
+                addrs: vec![],
+                expected_peer_id: peer.peer_id(),
+            }],
+        )?;
+        // Shared across all tenants. Keep a second worker for reads while
+        // the serialized writer waits on the device.
+        let transport =
+            LocalTransport::new(Arc::new(PeerService::with_io_workers(peer.clone(), 2)));
+        let wal = QuorumWal::with_transports(
+            config,
+            vec![Arc::new(transport)],
+            QuorumWalOptions {
+                flush_interval: None,
+                max_wal_age: age,
+                ..Default::default()
+            },
+        )?
+        .with_database_store(objects.clone(), PREFIX);
+        // Match Greff's WAL-only collector. Older checkpoint references
+        // still pin the prefix. Leave the SST/manifest collector alone.
+        let gc = GarbageCollectorBuilder::new(PREFIX, objects.clone())
+            .with_options(GarbageCollectorOptions {
+                wal_options: Some(GarbageCollectorDirectoryOptions {
+                    interval: Some(Duration::from_secs(60)),
+                    min_age: Duration::from_secs(60),
+                    dry_run: false,
+                }),
+                ..Default::default()
+            })
+            .with_wal_gc(Arc::new(wal.gc()));
+        let db = Db::builder(PREFIX, objects)
+            .with_settings(Settings {
+                flush_interval: None,
+                garbage_collector_options: None,
+                max_unflushed_bytes: 96 << 20,
+                ..Default::default()
+            })
+            // Local SSTs are already cached by the OS. Avoid a second heap cache.
+            .with_db_cache_disabled()
+            .with_gc_builder(gc)
+            .with_wal_writer(Box::new(wal.writer_init()))
+            .build()
+            .await?;
+        let cell = Arc::new(Cell {
+            db,
+            runtime: Handle::current(),
+            _exclusive: lock,
+        });
+        let (stop, rx) = oneshot::channel();
+        let publisher = tokio::spawn(publish_after_age(cell.clone(), age, rx));
+        Ok(Self {
+            cell,
+            stop,
+            publisher,
+            #[cfg(test)]
+            peer: Arc::downgrade(&peer),
+        })
+    }
+
+    pub(crate) async fn close(self) -> Result<()> {
+        let _ = self.stop.send(());
+        let joined = self.publisher.await;
+        // SlateDB's normal close also publishes any remaining memtable.
+        self.cell.db.close().await?;
+        joined?;
+        Ok(())
+    }
+
+    pub(crate) fn factory(
+        &self,
+    ) -> impl Fn(&NvmeDiskRequest<'_>) -> Result<ProvidedDisk> + Send + Sync + 'static {
+        let cell = self.cell.clone();
+        // Deploy holds the volume attach lock and calls the factory on a blocking worker.
+        move |req| {
+            let disk = cell.runtime.block_on(cell.attach(req.app, req.volume))?;
+            Ok(ProvidedDisk {
+                disk: NvmeDisk::from_backend(disk)?,
+            })
+        }
+    }
+}
+
+// The Greff age check runs during a *write*. Drive one timer for the shared
+// cell from its durability watermark, including WAL replay after a restart.
+// Later writes never move the deadline. No timers run here for a clean cell.
+async fn publish_after_age(cell: Arc<Cell>, age: Duration, mut stop: oneshot::Receiver<()>) {
+    let mut changes = cell.db.subscribe();
+    loop {
+        let pending = {
+            let status = changes.borrow_and_update();
+            if status.close_reason.is_some() {
+                return;
+            }
+            status.durable_seq > status.current_manifest.last_l0_seq()
+        };
+        if !pending {
+            tokio::select! {
+                _ = &mut stop => return,
+                event = changes.changed() => if event.is_err() { return; },
+            }
+            continue;
+        }
+        tokio::select! {
+            _ = &mut stop => return,
+            _ = tokio::time::sleep(age) => {}
+        }
+        let dirty = {
+            let status = changes.borrow();
+            status.durable_seq > status.current_manifest.last_l0_seq()
+        };
+        if dirty
+            && let Err(e) = cell
+                .db
+                .flush_with_options(FlushOptions {
+                    flush_type: FlushType::MemTable,
+                })
+                .await
+        {
+            eprintln!("local WAL publication failed (data still requires WAL recovery): {e}");
+        }
+    }
+}
+
+impl Cell {
+    async fn create(&self, app: &str, name: &str, size: u64) -> Result<()> {
+        let key = Key::new(app, name).at(META);
+        ensure!(
+            self.db.get(key).await?.is_none(),
+            "local WAL volume {app}/{name} already exists"
+        );
+        let mut batch = WriteBatch::new();
+        batch.put(key, metadata(size, 0));
+        self.commit(batch).await
+    }
+
+    async fn commit(&self, batch: WriteBatch) -> Result<()> {
+        let handle = self.db.write(batch).await?;
+        // request_flush groups concurrent callers. No coalescing sleep or
+        // quorum round trip per sector. Check this batch's own durable sequence.
+        self.db.flush().await?;
+        handle.await_durable().await?;
+        Ok(())
+    }
+
+    async fn attach(self: &Arc<Self>, app: &str, name: &str) -> Result<Disk> {
+        let key = Key::new(app, name);
+        let meta = self.db.get(key.at(META)).await?.with_context(|| format!(
+            "missing local WAL volume {app}/{name}, create with vm volume create {app} --local-wal --name {name} --size-mb MB"
+        ))?;
+        ensure!(meta.len() == 16, "invalid local WAL volume metadata");
+        let size = u64::from_be_bytes(meta[..8].try_into()?);
+        let token = u64::from_be_bytes(meta[8..].try_into()?);
+        use crate::unikernel_volume::{MAX_VOLUME_MB, MIN_VOLUME_MB};
+        ensure!(
+            (MIN_VOLUME_MB << 20..=MAX_VOLUME_MB << 20).contains(&size) && size % (1 << 20) == 0,
+            "invalid local WAL volume size"
+        );
+        Ok(Disk {
+            cell: self.clone(),
+            key,
+            size,
+            token: Arc::new(AtomicU64::new(token)),
+        })
+    }
+
+    async fn page(&self, key: Key, index: u64) -> Result<Option<Bytes>> {
+        let value = self.db.get(key.at(index)).await?;
+        ensure!(
+            value.as_ref().is_none_or(|b| b.len() == BLOCK),
+            "invalid local WAL block length"
+        );
+        Ok(value)
+    }
+
+    async fn read(&self, key: Key, mut off: u64, mut buf: &mut [u8]) -> Result<()> {
+        while !buf.is_empty() {
+            let start = off as usize % BLOCK;
+            let n = buf.len().min(BLOCK - start);
+            if let Some(page) = self.page(key, off / BLOCK as u64).await? {
+                buf[..n].copy_from_slice(&page[start..start + n]);
+            } else {
+                buf[..n].fill(0);
+            }
+            buf = &mut buf[n..];
+            off += n as u64;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Key([u8; 32]);
+
+impl Key {
+    fn new(app: &str, name: &str) -> Self {
+        Self(
+            Sha256::new()
+                .chain_update(app)
+                .chain_update([0])
+                .chain_update(name)
+                .finalize()
+                .into(),
+        )
+    }
+
+    fn at(self, index: u64) -> [u8; 40] {
+        let mut bytes = [0; 40];
+        bytes[..32].copy_from_slice(&self.0);
+        bytes[32..].copy_from_slice(&index.to_be_bytes());
+        bytes
+    }
+}
+
+fn metadata(size: u64, token: u64) -> [u8; 16] {
+    let mut bytes = [0; 16];
+    bytes[..8].copy_from_slice(&size.to_be_bytes());
+    bytes[8..].copy_from_slice(&token.to_be_bytes());
+    bytes
+}
+
+#[derive(Clone)]
+struct Disk {
+    cell: Arc<Cell>,
+    key: Key,
+    size: u64,
+    token: Arc<AtomicU64>,
+}
+
+impl Disk {
+    fn check(&self, off: u64, len: usize) -> io::Result<()> {
+        if off
+            .checked_add(len as u64)
+            .is_none_or(|end| end > self.size)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "local WAL access beyond volume",
+            ));
+        }
+        Ok(())
+    }
+
+    // Runs borrow the emulator overlay only until poll_commit_batch returns.
+    // Take ownership once and pass complete blocks on to SlateDB as Bytes.
+    fn own(&self, runs: &[(u64, &[u8])]) -> io::Result<Vec<(u64, Bytes)>> {
+        let mut owned = Vec::with_capacity(runs.len());
+        let mut end = 0;
+        for &(off, data) in runs {
+            self.check(off, data.len())?;
+            if off < end {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "unsorted or overlapping writes",
+                ));
+            }
+            end = off + data.len() as u64;
+            if !data.is_empty() {
+                owned.push((off, Bytes::copy_from_slice(data)));
+            }
+        }
+        Ok(owned)
+    }
+
+    async fn commit(&self, runs: Vec<(u64, Bytes)>) -> Result<()> {
+        if runs.is_empty() {
+            return Ok(());
+        }
+        let mut batch = WriteBatch::new();
+        let mut parts = runs.into_iter().peekable();
+        while let Some((first, bytes)) = parts.peek_mut() {
+            let index = *first / BLOCK as u64;
+            let base = index * BLOCK as u64;
+            let key = Bytes::copy_from_slice(&self.key.at(index));
+            if *first == base && bytes.len() >= BLOCK {
+                batch.put_bytes(key, bytes.split_to(BLOCK));
+                *first += BLOCK as u64;
+                if bytes.is_empty() {
+                    parts.next();
+                }
+                continue;
+            }
+            // A page can have several disjoint updated sectors. Fetch its
+            // previous contents once and apply every patch before inserting it.
+            let mut page = match self.cell.page(self.key, index).await? {
+                Some(value) => value.to_vec(),
+                None => vec![0; BLOCK],
+            };
+            while let Some((off, bytes)) = parts.peek_mut() {
+                if *off >= base + BLOCK as u64 {
+                    break;
+                }
+                let start = (*off - base) as usize;
+                let n = bytes.len().min(BLOCK - start);
+                page[start..start + n].copy_from_slice(&bytes.split_to(n));
+                *off += n as u64;
+                if bytes.is_empty() {
+                    parts.next();
+                }
+            }
+            batch.put_bytes(key, page.into());
+        }
+        // One VM owns the volume. The emulator serializes commits, including
+        // overlay spills. A failed flush leaves the overlay and token intact.
+        let next = self
+            .token
+            .load(Ordering::Acquire)
+            .checked_add(1)
+            .context("volume token exhausted")?;
+        batch.put(self.key.at(META), metadata(self.size, next));
+        self.cell.commit(batch).await?;
+        self.token.store(next, Ordering::Release);
+        Ok(())
+    }
+}
+
+impl NvmeBlockBackend for Disk {
+    type SnapshotToken = [u8; 8];
+    fn size(&self) -> u64 {
+        self.size
+    }
+
+    fn read_at(&self, off: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.check(off, buf.len())?;
+        self.cell
+            .runtime
+            .block_on(self.cell.read(self.key, off, buf))
+            .map_err(io::Error::other)
+    }
+
+    fn poll_read_at(&self, off: u64, buf: &mut [u8]) -> StoragePoll<ReadCompletion> {
+        let len = buf.len();
+        if let Err(e) = self.check(off, len) {
+            return StoragePoll::Ready(Err(e));
+        }
+        let cell = self.cell.clone();
+        let key = self.key;
+        let start = off as usize % BLOCK;
+        if len <= BLOCK - start {
+            // A memtable hit can fill guest memory without parking the VM,
+            // allocating a result buffer or scheduling another CPU slice.
+            let mut lookup = Box::pin(async move { cell.page(key, off / BLOCK as u64).await });
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            let copy = move |page: Option<Bytes>, out: &mut [u8]| match page {
+                Some(page) => out.copy_from_slice(&page[start..start + len]),
+                None => out.fill(0),
+            };
+            if let std::task::Poll::Ready(result) = lookup.as_mut().poll(&mut cx) {
+                return StoragePoll::Ready(
+                    result
+                        .map(|page| {
+                            copy(page, buf);
+                            ReadCompletion::FilledInPlace
+                        })
+                        .map_err(io::Error::other),
+                );
+            }
+            return StoragePoll::Pending(Box::pin(async move {
+                let page = lookup.await.map_err(io::Error::other)?;
+                let mut out = vec![0; len];
+                copy(page, &mut out);
+                Ok(ReadCompletion::Bytes(out))
+            }));
+        }
+        StoragePoll::Pending(Box::pin(async move {
+            let mut buf = vec![0; len];
+            cell.read(key, off, &mut buf)
+                .await
+                .map_err(io::Error::other)?;
+            Ok(ReadCompletion::Bytes(buf))
+        }))
+    }
+
+    fn commit_batch(&mut self, runs: &[(u64, &[u8])]) -> io::Result<()> {
+        self.cell
+            .runtime
+            .block_on(self.commit(self.own(runs)?))
+            .map_err(io::Error::other)
+    }
+
+    fn poll_commit_batch(&mut self, runs: &[(u64, &[u8])]) -> StoragePoll<()> {
+        let runs = match self.own(runs) {
+            Err(e) => return StoragePoll::Ready(Err(e)),
+            Ok(runs) => runs,
+        };
+        let disk = self.clone();
+        StoragePoll::Pending(Box::pin(async move {
+            disk.commit(runs).await.map_err(io::Error::other)
+        }))
+    }
+
+    fn durable_token(&self) -> [u8; 8] {
+        self.token.load(Ordering::Acquire).to_be_bytes()
+    }
+
+    fn rewind_to_token(&mut self, token: &[u8]) -> io::Result<()> {
+        if token != self.durable_token() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "local WAL cannot rewind durable writes",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn create_volume(state: &Path, app: &str, name: &str, mb: u64) -> Result<()> {
+    use crate::unikernel_volume::{MAX_VOLUME_MB, MIN_VOLUME_MB};
+    crate::unikernel_package::validate_app_name(app)?;
+    crate::unikernel_volume::validate_volume_name(name)?;
+    ensure!(
+        (MIN_VOLUME_MB..=MAX_VOLUME_MB).contains(&mb),
+        "--size-mb must be between {MIN_VOLUME_MB} and {MAX_VOLUME_MB}"
+    );
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let store = Store::open(state, true).await?;
+            let result = store.cell.create(app, name, mb << 20).await;
+            let closed = store.close().await;
+            result.and(closed)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use greff_wal::slatedb::config::CloseOptions;
+    use std::time::Instant;
+    use tokio::time::{sleep, timeout};
+
+    struct Scratch(std::path::PathBuf);
+    impl Scratch {
+        fn new() -> Self {
+            Self(std::env::temp_dir().join(format!(
+                "offscript-local-wal-{:016x}",
+                rand::random::<u64>()
+            )))
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    async fn published(db: &Db, seq: u64) {
+        let mut change = db.subscribe();
+        timeout(
+            Duration::from_secs(30),
+            change.wait_for(|status| status.current_manifest.last_l0_seq() >= seq),
+        )
+        .await
+        .expect("waiting for L0 publication")
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn isolated_volumes_survive_wal_only_reopen() -> Result<()> {
+        let dir = Scratch::new();
+        let store = Store::open(&dir.0, true).await?;
+        assert!(Store::open(&dir.0, false).await.is_err());
+        assert!(store.cell.attach("absent", "data").await.is_err());
+        for app in ["a", "b"] {
+            store.cell.create(app, "data", 8 << 20).await?;
+        }
+        assert!(store.cell.create("a", "data", 4 << 20).await.is_err());
+        let mut a = store.cell.attach("a", "data").await?;
+        let b = store.cell.attach("b", "data").await?;
+        assert!(a.own(&[(a.size - 1, &[0; 2])]).is_err());
+        assert!(a.own(&[(2, &[1; 4]), (3, &[2])]).is_err());
+        let full = vec![7; 4 << 20];
+        tokio::try_join!(
+            a.commit(a.own(&[(0, &full)])?),
+            b.commit(b.own(&[(0, &[8; 512])])?)
+        )?;
+        let token = a.durable_token();
+        let patches = [
+            (0, &[1; 512][..]),
+            (1024, &[2; 512][..]),
+            (3584, &[3; 5120][..]),
+        ];
+        match a.poll_commit_batch(&patches) {
+            StoragePoll::Pending(f) => f.await?,
+            StoragePoll::Ready(r) => r?,
+        }
+        assert!(a.rewind_to_token(&token).is_err());
+        let token = a.durable_token();
+        a.rewind_to_token(&token)?;
+        assert_eq!(u64::from_be_bytes(token), 2);
+        drop((a, b));
+        let seq = store.cell.db.last_committed_seq();
+        assert!(store.cell.db.manifest().last_l0_seq() < seq);
+        let _ = store.stop.send(());
+        store.publisher.await?;
+        store
+            .cell
+            .db
+            .close_with_options(CloseOptions::default().with_flush_type(None))
+            .await?;
+        drop(store.cell);
+
+        // No new writes. The watchdog must notice the replayed data too.
+        let next = Store::open_with(&dir.0, false, Duration::from_millis(200)).await?;
+        let a = next.cell.attach("a", "data").await?;
+        let b = next.cell.attach("b", "data").await?;
+        assert_eq!(a.durable_token(), token);
+        let mut out = vec![0; 3 * BLOCK];
+        next.cell.read(a.key, 0, &mut out).await?;
+        let mut expected = vec![7; out.len()];
+        for (off, data) in patches {
+            expected[off as usize..off as usize + data.len()].copy_from_slice(data);
+        }
+        assert_eq!(out, expected);
+        next.cell.read(b.key, 0, &mut out).await?;
+        assert_eq!(&out[..512], &[8; 512]);
+        assert!(out[512..].iter().all(|b| *b == 0));
+        published(&next.cell.db, seq).await;
+        next.close().await?;
+        let previous = b.durable_token();
+        assert!(b.commit(b.own(&[(0, &[1; BLOCK])])?).await.is_err());
+        assert_eq!(b.durable_token(), previous);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "wait up to two real WAL collector intervals"]
+    async fn measure_retention() -> Result<()> {
+        let dir = Scratch::new();
+        let store = Store::open(&dir.0, true).await?;
+        let start = Instant::now();
+        store.cell.create("first", "data", 8 << 20).await?;
+        store.cell.create("second", "data", 8 << 20).await?;
+        let db = &store.cell.db;
+        let id = CellId::new(PREFIX)?;
+        let ids = || -> Result<Vec<u64>> {
+            Ok(store
+                .peer
+                .upgrade()
+                .context("WAL peer dropped")?
+                .list(&id, 0, 64)?
+                .entries
+                .into_iter()
+                .map(|e| e.wal_id)
+                .collect())
+        };
+        let before = ids()?;
+        eprintln!("after ack: {before:?}");
+        published(db, db.last_committed_seq()).await;
+        let cut = db.manifest().replay_after_wal_id();
+        eprintln!(
+            "published after {:?}, replay_after={cut}, still present={:?}",
+            start.elapsed(),
+            ids()?
+        );
+        assert!(before.iter().any(|&i| i < cut));
+        timeout(Duration::from_secs(130), async {
+            loop {
+                let live = ids()?;
+                if live.iter().all(|&i| i >= cut) {
+                    eprintln!("GC observed at {:?}, remaining={live:?}", start.elapsed());
+                    assert!(live.contains(&cut));
+                    return Ok::<_, anyhow::Error>(());
+                }
+                sleep(Duration::from_millis(250)).await;
+            }
+        })
+        .await??;
+        store.close().await
+    }
+
+    async fn compare_idle(age: Duration, watchdog: bool) -> Result<()> {
+        let dir = Scratch::new();
+        let store = Store::open_with(&dir.0, true, age).await?;
+        if !watchdog {
+            let _ = store.stop.send(());
+            store.publisher.await?;
+        }
+        let db = &store.cell.db;
+        let start = Instant::now();
+        store.cell.create("probe", "data", 8 << 20).await?;
+        let ack = Instant::now();
+        let seq = db.last_committed_seq();
+        assert!(db.manifest().last_l0_seq() < seq);
+        eprintln!(
+            "watchdog={watchdog} ack={:?} seq={seq} L0={}",
+            ack - start,
+            db.manifest().last_l0_seq()
+        );
+        if !watchdog {
+            sleep(age + Duration::from_millis(500)).await;
+            assert!(db.manifest().last_l0_seq() < seq);
+            eprintln!(
+                "still WAL-only at {:?}, issuing another write",
+                ack.elapsed()
+            );
+            store.cell.create("trigger", "data", 8 << 20).await?;
+        }
+        published(db, seq).await;
+        eprintln!(
+            "watchdog={watchdog} ack to manifest={:?} L0={} replay_after={}",
+            ack.elapsed(),
+            db.manifest().last_l0_seq(),
+            db.manifest().replay_after_wal_id()
+        );
+        db.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn idle_age_requires_a_timer() -> Result<()> {
+        tokio::try_join!(
+            compare_idle(Duration::from_millis(200), false),
+            compare_idle(Duration::from_millis(200), true)
+        )?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "wall-clock probe with the real Greff age threshold"]
+    async fn measure_default_idle_age() -> Result<()> {
+        let age = QuorumWalOptions::default().max_wal_age;
+        tokio::try_join!(compare_idle(age, false), compare_idle(age, true))?;
+        Ok(())
+    }
+}

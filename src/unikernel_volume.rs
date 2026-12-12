@@ -352,6 +352,7 @@ pub fn format_fat32(file: &File, capacity: u64, serial: u32) -> Result<()> {
 
 pub const VOLUME_HELP: &str = "\
   offscript vm volume create <app> --size-mb MB [--name NAME] [--state-dir DIR] [--json]
+  offscript vm volume create <app> --local-wal --size-mb MB [--name NAME] [--state-dir DIR] (feature unikernel-local-wal)
   offscript vm volume list [<app>] [--state-dir DIR] [--json]
   offscript vm volume destroy <app> [--name NAME] --yes [--state-dir DIR]
                       App volumes (default name `data`), attached at /nvme by `vm deploy` when a
@@ -371,6 +372,8 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     let mut name = crate::unikernel_package::DEFAULT_VOLUME_NAME.to_owned();
     let mut state_dir = None;
     let mut json = false;
+    #[cfg(feature = "unikernel-local-wal")]
+    let mut local_wal = false;
     let mut yes = false;
     while let Some(arg) = args.next() {
         let mut value = |flag: &str| args.next().with_context(|| format!("{flag} requires a value"));
@@ -378,6 +381,11 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
             "--size-mb" => {
                 let v = value(&arg)?;
                 size_mb = Some(v.parse::<u64>().with_context(|| format!("--size-mb expects MiB, got `{v}`"))?);
+            }
+            #[cfg(feature = "unikernel-local-wal")]
+            "--local-wal" => {
+                ensure!(sub == "create", "--local-wal only supports volume creation");
+                local_wal = true;
             }
             "--name" => name = value(&arg)?,
             "--state-dir" => state_dir = Some(PathBuf::from(value(&arg)?)),
@@ -399,6 +407,13 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         "create" => {
             let app = one_app(&positional)?;
             let size_mb = size_mb.context("`vm volume create` requires --size-mb MB")?;
+            #[cfg(feature = "unikernel-local-wal")]
+            if local_wal {
+                ensure!(!json, "--local-wal has no JSON output yet");
+                crate::unikernel_local_wal::create_volume(&state_dir, &app, &name, size_mb)?;
+                println!("created local WAL volume {app}/{name} ({size_mb} MiB) in {}", state_dir.display());
+                return Ok(());
+            }
             let v = create(&state_dir, &app, &name, size_mb)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
