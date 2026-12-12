@@ -15,6 +15,7 @@
 //!   `VCPU_EVENTS`, virtual TSC) + sparse Slot 3 dirty pages at `HC_YIELD_ASYNC`
 //!   or mid-execution via `kvm_run.immediate_exit = 1` + `SIGUSR1`.
 
+use crate::nvme_backend::{PendingNvmeCompletion, PendingNvmeIo, PendingNvmeIoMeta};
 use crate::nvme_emu::{NvmeDeviceSnapshot, NvmeDisk, NvmeEmulator};
 use crate::hugepages::{
     self, HugepageMode, HugepagePolicy, Slot3Backing, Stage2PageStats, VmaSmaps,
@@ -1107,6 +1108,28 @@ pub struct StreamTurnReport {
     pub guest_heap_hwm_bytes: u64,
 }
 
+/// State carried across storage, network and response backpressure waits.
+/// Only resume on the VM that started the turn.
+#[derive(Default)]
+pub struct HttpTurn {
+    console: Vec<u8>,
+    report: StreamTurnReport,
+}
+
+pub enum HttpStep {
+    Storage(PendingNvmeIo),
+    Fetch(crate::host_capabilities::OutboundFetchRequest),
+    Backpressure,
+    Done,
+}
+
+impl HttpTurn {
+    /// Take ownership of a flat response once the turn is complete.
+    pub fn into_response(self) -> Option<Vec<u8>> {
+        (!self.report.streamed).then_some(self.console)
+    }
+}
+
 /// Folds [`HttpStreamEvent`]s into classic egress text (`serve_request`).
 #[derive(Default)]
 pub struct CollectedResponse {
@@ -2175,9 +2198,15 @@ impl WarmVm {
     /// tail stays in the `OutputPage` until the first request turn
     /// ([`Self::take_console_tail`] drains it).
     pub fn run_to_ready(&mut self, req: &RunRequest<'_>) -> Result<String> {
+        self.begin_ready(req)?;
+        self.run_until_ready("$init")
+    }
+
+    /// Start $init without capturing a template, including on a volume-backed L0.
+    pub fn begin_ready(&mut self, req: &RunRequest<'_>) -> Result<()> {
         self.apply_request_to_control(req, FLAG_REQUEST_LOOP)?;
         self.dirty_log_dirty = true;
-        self.run_until_ready("$init")
+        Ok(())
     }
 
     /// The console bytes the guest has buffered but not flushed yet.
@@ -2191,6 +2220,34 @@ impl WarmVm {
 
     fn run_until_ready(&mut self, what: &str) -> Result<String> {
         let mut console = String::new();
+        while let Some(io) = self.step_ready(&mut console, what)? {
+            self.finish_io_blocking(io)?;
+        }
+        Ok(console)
+    }
+
+    fn finish_io_blocking(&mut self, io: PendingNvmeIo) -> Result<()> {
+        let mut pending = Some(io);
+        while let Some(io) = pending {
+            pending = self.resume_storage(crate::nvme_emu::block_on_pending_io(io))?;
+        }
+        Ok(())
+    }
+
+    /// Complete a storage wait with the vCPU stopped. Drain chained SQEs
+    /// before re-entering the guest.
+    pub fn resume_storage(&mut self, (meta, completion): (PendingNvmeIoMeta, PendingNvmeCompletion))
+        -> Result<Option<PendingNvmeIo>>
+    {
+        let nvme = self.nvme.as_deref_mut().context("storage completion without NVMe")?;
+        // SAFETY: the VM is exclusively borrowed and its Slot 3 mapping is live.
+        let ram = unsafe { crate::nvme_emu::GuestRam::slot3(self.slot3.as_mut_ptr(), self.slot3.len()) };
+        nvme.complete_pending_io(meta, completion, &ram);
+        Ok(nvme.take_pending_io())
+    }
+
+    /// Run until the guest is ready (None) or needs storage.
+    pub fn step_ready(&mut self, console: &mut String, what: &str) -> Result<Option<PendingNvmeIo>> {
         loop {
             match self.vcpu.run().with_context(|| format!("vcpu.run() during {what}"))? {
                 VcpuExit::IoOut(HC_READY_FOR_REQUEST, _) => break,
@@ -2201,7 +2258,9 @@ impl WarmVm {
                     let ram = unsafe {
                         crate::nvme_emu::GuestRam::slot3(self.slot3.as_mut_ptr(), self.slot3.len())
                     };
-                    crate::nvme_emu::service_exit(self.nvme.as_deref_mut(), exit, &ram)?;
+                    if let Some(io) = crate::nvme_emu::service_exit_async(self.nvme.as_deref_mut(), exit, &ram)? {
+                        return Ok(Some(io));
+                    }
                 }
                 VcpuExit::IoOut(HC_HOST_CALL, data) => {
                     self.host_caps.handle_host_call(
@@ -2226,7 +2285,7 @@ impl WarmVm {
                 other => bail!("unexpected VcpuExit during {what}: {other:?}"),
             }
         }
-        Ok(console)
+        Ok(None)
     }
 
     /// Run an `L0`-restored VM directly to completion (`HC_DONE`) with zero per-app snapshot.
@@ -2482,6 +2541,12 @@ impl WarmVm {
         fetch: Option<&mut FetchHandlerFn<'_>>,
         on_event: &mut dyn FnMut(HttpStreamEvent<'_>),
     ) -> Result<StreamTurnReport> {
+        self.begin_http(ingress)?;
+        self.run_request_turn(fetch, on_event)
+    }
+
+    /// Post one request before calling step_http. Ingress is copied once.
+    pub fn begin_http(&mut self, ingress: &[u8]) -> Result<()> {
         ensure!(
             ingress.len() <= SLOT2_INGRESS_MAX_LEN as usize,
             "ingress payload ({} B) exceeds the Slot 2 ingress window ({} B)",
@@ -2499,7 +2564,8 @@ impl WarmVm {
             ctrl.request_id = self.request_seq;
             ctrl.flags = FLAG_REQUEST_LOOP | if self.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
         }
-        self.run_request_turn(fetch, on_event)
+        self.dirty_log_dirty = true;
+        Ok(())
     }
 
     /// Resume a request turn that the guest handed off from the SPSC ring
@@ -2523,10 +2589,43 @@ impl WarmVm {
         mut fetch: Option<&mut FetchHandlerFn<'_>>,
         on_event: &mut dyn FnMut(HttpStreamEvent<'_>),
     ) -> Result<StreamTurnReport> {
-        let mut console: Vec<u8> = Vec::new();
-        let mut report = StreamTurnReport::default();
-        self.dirty_log_dirty = true;
+        let mut turn = HttpTurn::default();
         let t0 = Instant::now();
+        loop {
+            match self.step_http(&mut turn, &mut |event| { on_event(event); true })? {
+                HttpStep::Storage(io) => self.finish_io_blocking(io)?,
+                HttpStep::Fetch(req) => {
+                    let id = req.fetch_id;
+                    let reply = fetch.as_deref_mut().and_then(|f| f(req));
+                    self.resume_http_fetch(id, reply.as_ref())?;
+                }
+                HttpStep::Backpressure => unreachable!(),
+                HttpStep::Done => break,
+            }
+        }
+        if !turn.report.streamed {
+            on_event(HttpStreamEvent::Buffered(&turn.console));
+        }
+        turn.report.kvm_run_micros = t0.elapsed().as_micros() as u64;
+        Ok(turn.report)
+    }
+
+    pub fn resume_http_fetch(&mut self, id: u64, reply: Option<&crate::host_capabilities::FetchResponseSpec>) -> Result<()> {
+        // Oversized for Slot 2: the guest sees a network error.
+        crate::host_capabilities::stage_async_fetch_response(self, id, reply)
+            .or_else(|_| crate::host_capabilities::stage_async_fetch_response(self, id, None))
+    }
+
+    /// Run a binary-safe turn until completion or a wait. An event callback
+    /// returning false pauses after the current descriptor (including EOF).
+    /// Flat bytes stay in the turn so the caller can take the Vec directly.
+    pub fn step_http(
+        &mut self,
+        turn: &mut HttpTurn,
+        on_event: &mut dyn FnMut(HttpStreamEvent<'_>) -> bool,
+    ) -> Result<HttpStep> {
+        let HttpTurn { console, report } = turn;
+        self.dirty_log_dirty = true;
         loop {
             report.exits += 1;
             match self.vcpu.run().context("vcpu.run() in serve_request")? {
@@ -2537,7 +2636,9 @@ impl WarmVm {
                     let ram = unsafe {
                         crate::nvme_emu::GuestRam::slot3(self.slot3.as_mut_ptr(), self.slot3.len())
                     };
-                    crate::nvme_emu::service_exit(self.nvme.as_deref_mut(), exit, &ram)?;
+                    if let Some(io) = crate::nvme_emu::service_exit_async(self.nvme.as_deref_mut(), exit, &ram)? {
+                        return Ok(HttpStep::Storage(io));
+                    }
                 }
                 VcpuExit::IoOut(HC_HTTP_RESPONSE, data) => {
                     let arg = decode_pio_arg(data);
@@ -2548,6 +2649,7 @@ impl WarmVm {
                     break;
                 }
                 VcpuExit::IoOut(HC_HTTP_STREAM_CHUNK, data) => {
+                    let mut ready = true;
                     let desc_gpa = decode_pio_arg(data);
                     report.stream_chunks += 1;
                     report.streamed = true;
@@ -2555,7 +2657,7 @@ impl WarmVm {
                     let desc = read_stream_desc(slot3, desc_gpa)?;
                     if desc.flags & HTTP_STREAM_FLAG_HEAD != 0 {
                         let headers = slot3_range(slot3, desc.headers_gpa, desc.headers_len)?;
-                        on_event(HttpStreamEvent::Head {
+                        ready &= on_event(HttpStreamEvent::Head {
                             status: u16::try_from(desc.status).unwrap_or(500),
                             headers,
                         });
@@ -2563,12 +2665,15 @@ impl WarmVm {
                     if desc.flags & HTTP_STREAM_FLAG_BODY != 0 && desc.body_len > 0 {
                         let body = slot3_range(slot3, desc.body_gpa, desc.body_len)?;
                         report.body_bytes += body.len() as u64;
-                        on_event(HttpStreamEvent::Body(body));
+                        ready &= on_event(HttpStreamEvent::Body(body));
                     }
                     if desc.flags & HTTP_STREAM_FLAG_ERROR != 0 {
-                        on_event(HttpStreamEvent::Error);
+                        ready &= on_event(HttpStreamEvent::Error);
                     } else if desc.flags & HTTP_STREAM_FLAG_EOF != 0 {
-                        on_event(HttpStreamEvent::Eof);
+                        ready &= on_event(HttpStreamEvent::Eof);
+                    }
+                    if !ready {
+                        return Ok(HttpStep::Backpressure);
                     }
                 }
                 VcpuExit::IoOut(HC_YIELD_ASYNC, data) => {
@@ -2577,14 +2682,7 @@ impl WarmVm {
                         crate::host_capabilities::extract_async_fetch_from_slot3(arg, self.slot3.as_slice())?
                     {
                         report.fetches += 1;
-                        let id = req.fetch_id;
-                        let reply = fetch.as_deref_mut().and_then(|f| f(req));
-                        if crate::host_capabilities::stage_async_fetch_response(self, id, reply.as_ref())
-                            .is_err()
-                        {
-                            // Oversized for Slot 2: the guest sees a network error.
-                            crate::host_capabilities::stage_async_fetch_response(self, id, None)?;
-                        }
+                        return Ok(HttpStep::Fetch(req));
                     }
                 }
                 VcpuExit::IoOut(HC_CONSOLE_FLUSH, data) => {
@@ -2607,13 +2705,12 @@ impl WarmVm {
                     console.extend_from_slice(&out.console[..n]);
                     bail!(
                         "guest crashed/exited during serve_request: {}",
-                        String::from_utf8_lossy(&console)
+                        String::from_utf8_lossy(console)
                     );
                 }
                 other => bail!("unexpected VcpuExit in serve_request: {other:?}"),
             }
         }
-        report.kvm_run_micros = t0.elapsed().as_micros() as u64;
         let out = unsafe { &*(self.slot3.as_ptr() as *const OutputPage) };
         report.call_cycles = out.call_cycles;
         report.guest_heap_hwm_bytes = out.heap_hwm_bytes;
@@ -2623,7 +2720,7 @@ impl WarmVm {
         // `KVM_GET_DIRTY_LOG` and re-write-protects every dirtied page, so the
         // next turn takes a stage-2 write fault on each of them again.
         if !report.streamed {
-            if let Some((status, headers, body)) = split_binary_egress(&console) {
+            if let Some((status, headers, body)) = split_binary_egress(console) {
                 on_event(HttpStreamEvent::Head { status, headers });
                 if !body.is_empty() {
                     report.body_bytes += body.len() as u64;
@@ -2631,11 +2728,9 @@ impl WarmVm {
                 }
                 on_event(HttpStreamEvent::Eof);
                 report.streamed = true;
-            } else {
-                on_event(HttpStreamEvent::Buffered(&console));
             }
         }
-        Ok(report)
+        Ok(HttpStep::Done)
     }
 
     /// [`Self::serve_request`] plus a dirty-log drain, so `dirty_slot3_pages`

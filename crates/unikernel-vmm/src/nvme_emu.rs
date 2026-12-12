@@ -405,6 +405,24 @@ impl NvmeDisk {
         self.commit_overlay_blocking(CommitReason::Flush)
     }
 
+    /// Start a final flush on a blocking worker (file sync may block). The
+    /// returned future owns the disk until a remote commit resolves. Return
+    /// the disk on failure too, with every uncommitted sector still staged.
+    pub fn begin_final_flush(mut self) -> impl std::future::Future<Output = (Self, std::io::Result<()>)> {
+        let poll = self.poll_flush();
+        async move {
+            let result = match poll {
+                StoragePoll::Ready(result) => result,
+                StoragePoll::Pending(future) => {
+                    let result = future.await;
+                    self.finish_commit(result.is_ok());
+                    result
+                }
+            };
+            (self, result)
+        }
+    }
+
     /// Durable token + unflushed overlay for a snapshot. A custom backend's
     /// overlay larger than `max_snapshot_overlay_bytes` is committed first
     /// (the snapshot then carries only the fresh token); smaller ones ride
@@ -1015,6 +1033,20 @@ impl NvmeEmulator {
         }
     }
 
+    // CC.SHN is a register write. Its completion updates CSTS, no CQE.
+    const SHUTDOWN_QID: usize = MAX_QUEUES;
+
+    fn finish_shutdown(&mut self, result: std::io::Result<()>) {
+        self.csts &= !(3 << 2);
+        match result {
+            Ok(()) => self.csts |= 2 << 2, // SHST complete
+            Err(_) => {
+                self.stats.errors += 1;
+                self.csts |= 1 << 1; // CFS, never report a successful shutdown
+            }
+        }
+    }
+
     fn write_cc(&mut self, v: u32) {
         let was = self.cc & 1 != 0;
         self.cc = v;
@@ -1038,8 +1070,16 @@ impl NvmeEmulator {
             self.csts = 0;
         }
         if (v >> 14) & 3 != 0 {
-            let _ = self.disk.flush();
-            self.csts = (self.csts & !(3 << 2)) | (2 << 2); // SHST = complete
+            match self.disk.poll_flush() {
+                StoragePoll::Ready(result) => self.finish_shutdown(result),
+                StoragePoll::Pending(future) => {
+                    self.csts = (self.csts & !(3 << 2)) | (1 << 2); // SHST in progress
+                    self.pending_io = Some(PendingNvmeIo {
+                        qid: Self::SHUTDOWN_QID, cqid: 0, sq_head: 0, cid: 0,
+                        kind: PendingNvmeKind::Commit { is_flush_cmd: true, future, post_spill_write: None },
+                    });
+                }
+            }
         }
     }
 
@@ -1128,6 +1168,10 @@ impl NvmeEmulator {
                 post_spill_write,
             } => {
                 self.disk.finish_commit(result.is_ok());
+                if meta.qid == Self::SHUTDOWN_QID {
+                    self.finish_shutdown(result);
+                    return;
+                }
                 if result.is_err() {
                     SC_INTERNAL_ERROR
                 } else if let Some((off, data)) = post_spill_write {
@@ -1929,6 +1973,7 @@ mod tests {
     /// copy (fine for 1 MiB test disks); handles share the version store.
     #[derive(Default)]
     struct Store {
+        fail_commit: bool,
         versions: HashMap<u64, Arc<Vec<u8>>>,
         next_lsn: u64,
         commits: Vec<Vec<(u64, usize)>>,
@@ -1993,6 +2038,9 @@ mod tests {
             StoragePoll::Pending(Box::pin(async move { Ok(ReadCompletion::Bytes(out)) }))
         }
         fn commit_batch(&mut self, runs: &[(u64, &[u8])]) -> std::io::Result<()> {
+            if self.store.lock().unwrap().fail_commit {
+                return Err(std::io::Error::other("quorum unavailable"));
+            }
             let owned: Vec<(u64, Vec<u8>)> = runs.iter().map(|(o, b)| (*o, b.to_vec())).collect();
             self.head = Self::apply(&self.store, self.head, &owned);
             Ok(())
@@ -2166,6 +2214,31 @@ mod tests {
         let mut back = vec![0u8; 24576];
         e.disk().read_at(200 * 512, &mut back).unwrap();
         assert_eq!(back, big);
+    }
+
+    #[test]
+    fn shutdown_never_reports_a_failed_flush_as_complete() {
+        for deferred in [false, true] {
+            for fail in [false, true] {
+                let mut ram = Ram::new();
+                let (mut e, store) = custom_emu(NvmeOverlayConfig::default(), deferred);
+                let mut q = bring_up(&mut e, &mut ram);
+                assert_eq!(q.write(&mut e, &mut ram, 0, &[7; 4096]), 0);
+                store.lock().unwrap().fail_commit = fail;
+                e.write_cc(e.cc | (1 << 14));
+                if deferred {
+                    assert_eq!((e.csts >> 2) & 3, 1);
+                    let (meta, done) = e.take_pending_io().unwrap().block_on();
+                    e.complete_pending_io(meta, done, &ram.view());
+                }
+                assert_eq!((e.csts >> 2) & 3, if fail { 0 } else { 2 });
+                assert_eq!(e.csts & 2 != 0, fail);
+                assert_eq!(e.disk().unflushed_bytes(), if fail { 4096 } else { 0 });
+                store.lock().unwrap().fail_commit = false;
+                e.disk_mut().flush().unwrap();
+                assert_eq!(store.lock().unwrap().commits.len(), 1);
+            }
+        }
     }
 
     #[test]

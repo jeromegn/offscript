@@ -1945,7 +1945,7 @@ Packaging & self-hosted deployment (docs/unikernel-packaging.md):
                     apps are never booted or snapshotted: every deploy start boots them fresh.
   offscript vm inspect <app.offspkg> [--json] [--cache-dir DIR]
   offscript vm deploy [app.offspkg ...] [--apps-dir DIR] [--state-dir DIR]
-                      [--listen IP:PORT] [--workers N] [--default-app NAME]
+                      [--listen IP:PORT] [--workers N] [--vcpu-threads N] [--default-app NAME]
                       [--env [APP:]KEY=VAL]... [--admin] [--no-watch] [--reload-ms MS]
                       [--queue N] [--cache-dir DIR] [--unikernel-elf PATH]
                       [--unix-dir DIR [--allow-login [APP:]USER@DOMAIN]... [--allow-tag [APP:]tag:NAME]...
@@ -2288,14 +2288,16 @@ pub mod deploy {
     use hyper_util::rt::TokioIo;
     use offscript_unikernel_abi::SLOT2_INGRESS_MAX_LEN;
     use offscript_unikernel_vmm::host_capabilities::{FetchResponseSpec, OutboundFetchRequest};
-    use offscript_unikernel_vmm::snapshot::HttpStreamEvent;
+    use offscript_unikernel_vmm::snapshot::{HttpStreamEvent, HttpStep, HttpTurn};
+    use offscript_unikernel_vmm::async_storage::drive_pending_io;
+    use offscript_unikernel_vmm::nvme_backend::{PendingNvmeIoMeta, PendingNvmeCompletion};
     use std::collections::HashMap;
     use std::convert::Infallible;
     use std::net::{IpAddr, SocketAddr};
-    use std::sync::{Mutex, RwLock, mpsc};
+    use std::sync::{Mutex, RwLock};
     use std::time::{Duration, SystemTime};
     use tokio::net::TcpListener;
-    use tokio::sync::oneshot;
+    use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, Semaphore};
     use tokio::task::JoinHandle;
 
     const DEFAULT_QUEUE: usize = 256;
@@ -2318,6 +2320,8 @@ pub mod deploy {
         /// Max warm VMs per stateless tenant; tenants with a volume
         /// always run one VM (exclusive attach).
         pub workers: usize,
+        /// Concurrent CPU segments across the whole deployment.
+        pub vcpu_threads: usize,
         pub default_app: Option<String>,
         /// `--env [APP:]KEY=VAL` overrides (`None` app = every app).
         pub env: Vec<(Option<String>, String, String)>,
@@ -2366,6 +2370,7 @@ pub mod deploy {
                 state_dir: None,
                 listen: ([127, 0, 0, 1], 8080).into(),
                 workers: 1,
+                vcpu_threads: std::thread::available_parallelism().map_or(1, usize::from),
                 default_app: None,
                 env: Vec::new(),
                 admin: false,
@@ -2390,6 +2395,8 @@ pub mod deploy {
         /// Rejects combinations that would be silently ignored, in
         /// particular access rules that only the Unix-socket front enforces.
         fn validate(&self) -> Result<()> {
+            ensure!((1..=Semaphore::MAX_PERMITS).contains(&self.vcpu_threads), "invalid --vcpu-threads");
+            ensure!(self.queue_capacity <= Semaphore::MAX_PERMITS, "queue capacity too large");
             ensure!(self.workers > 0, "--workers must be positive");
             ensure!(
                 !self.packages.is_empty() || self.apps_dir.is_some(),
@@ -2650,7 +2657,7 @@ pub mod deploy {
         /// requests, but no tenant (or volume) is started again.
         closed: std::sync::atomic::AtomicBool,
         kvm: Arc<Kvm>,
-        handle: tokio::runtime::Handle,
+        cpu: CpuPool,
         /// Shared `L0`s, materialized once: `[script, node-compat]`.
         l0: Mutex<[Option<Arc<LoadedL0Cache>>; 2]>,
         elf: Mutex<Option<Arc<Vec<u8>>>>,
@@ -2807,13 +2814,12 @@ pub mod deploy {
 
     /// Host side of a tenant's guest `fetch()`, filtered by its egress rules.
     struct EgressFetcher {
-        handle: tokio::runtime::Handle,
         client: Option<reqwest::Client>,
         rules: Arc<EgressRules>,
     }
 
     impl EgressFetcher {
-        fn new(handle: tokio::runtime::Handle, manifest: &PackageManifest) -> Result<Self> {
+        fn new(manifest: &PackageManifest) -> Result<Self> {
             let rules = Arc::new(EgressRules::parse(&manifest.egress_allow, manifest.egress_deny_all)?);
             let client = if manifest.host_fetch && !rules.deny_all {
                 let redirect_rules = rules.clone();
@@ -2835,10 +2841,10 @@ pub mod deploy {
             } else {
                 None
             };
-            Ok(Self { handle, client, rules })
+            Ok(Self { client, rules })
         }
 
-        fn fetch(&self, req: OutboundFetchRequest) -> Option<FetchResponseSpec> {
+        async fn fetch(&self, req: OutboundFetchRequest) -> Option<FetchResponseSpec> {
             let client = self.client.as_ref()?;
             let url = reqwest::Url::parse(&req.url).ok()?;
             if !url_allowed(&self.rules, &url) {
@@ -2853,36 +2859,34 @@ pub mod deploy {
                 builder = builder.body(body);
             }
             let requested = req.url;
-            self.handle.block_on(async move {
-                let resp = builder.send().await.ok()?;
-                if resp.content_length().is_some_and(|n| n > MAX_FETCH_RESPONSE_BYTES as u64) {
+            let resp = builder.send().await.ok()?;
+            if resp.content_length().is_some_and(|n| n > MAX_FETCH_RESPONSE_BYTES as u64) {
+                return None;
+            }
+            let status = resp.status();
+            let url = resp.url().to_string();
+            let headers = resp
+                .headers()
+                .iter()
+                .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
+                .collect();
+            // Bounded read: stop at the Slot 2 window instead of buffering
+            // an unbounded chunked body.
+            let mut resp = resp;
+            let mut body = Vec::new();
+            while let Some(chunk) = resp.chunk().await.ok()? {
+                if body.len() + chunk.len() > MAX_FETCH_RESPONSE_BYTES {
                     return None;
                 }
-                let status = resp.status();
-                let url = resp.url().to_string();
-                let headers = resp
-                    .headers()
-                    .iter()
-                    .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
-                    .collect();
-                // Bounded read: stop at the Slot 2 window instead of buffering
-                // an unbounded chunked body.
-                let mut resp = resp;
-                let mut body = Vec::new();
-                while let Some(chunk) = resp.chunk().await.ok()? {
-                    if body.len() + chunk.len() > MAX_FETCH_RESPONSE_BYTES {
-                        return None;
-                    }
-                    body.extend_from_slice(&chunk);
-                }
-                Some(FetchResponseSpec {
-                    status: status.as_u16(),
-                    status_text: status.canonical_reason().unwrap_or("").to_owned(),
-                    redirected: url != requested,
-                    url: Some(url),
-                    headers,
-                    body: Some(body),
-                })
+                body.extend_from_slice(&chunk);
+            }
+            Some(FetchResponseSpec {
+                status: status.as_u16(),
+                status_text: status.canonical_reason().unwrap_or("").to_owned(),
+                redirected: url != requested,
+                url: Some(url),
+                headers,
+                body: Some(body),
             })
         }
     }
@@ -2916,13 +2920,29 @@ pub mod deploy {
         fetcher: EgressFetcher,
         /// The app's volume while no VM holds it.
         disk: Mutex<Option<NvmeDisk>>,
-        /// Reopen the volume when a crashed VM could not hand it back.
-        reopen: Option<Box<dyn Fn() -> Result<NvmeDisk> + Send + Sync>>,
+        /// An unsuccessful recovery during init must also keep the disk.
+        recovery_pending: std::sync::atomic::AtomicBool,
+    }
+
+    // Tokio reuses blocking threads across all VMs. Acquire before spawning,
+    // and release in the closure even if its waiter is cancelled. A parked VM
+    // holds neither a thread nor a permit.
+    #[derive(Clone)]
+    struct CpuPool(Arc<Semaphore>);
+
+    impl CpuPool {
+        async fn run<T: Send + 'static>(&self, f: impl FnOnce() -> T + Send + 'static) -> Result<T> {
+            let permit = self.0.clone().acquire_owned().await?;
+            Ok(tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                f()
+            }).await?)
+        }
     }
 
     struct Running {
-        tx: mpsc::SyncSender<Job>,
-        threads: Vec<std::thread::JoinHandle<()>>,
+        tx: Option<mpsc::Sender<Job>>,
+        tasks: Vec<JoinHandle<Result<()>>>,
         runtime: Arc<TenantRuntime>,
     }
 
@@ -2931,8 +2951,11 @@ pub mod deploy {
         pkg: LoadedPackage,
         source: PathBuf,
         running: Mutex<Option<Running>>,
-        /// Serializes starts so `running` is only ever locked briefly.
-        start_lock: Mutex<()>,
+        /// Bound admission while a cold boot is waiting on storage.
+        starting: Arc<Semaphore>,
+        /// Serializes starts. Once retired a stale Arc held by a slow
+        /// request may never restart this version after volume handoff.
+        retired: AsyncMutex<bool>,
         requests: AtomicU64,
         errors: AtomicU64,
     }
@@ -2943,39 +2966,48 @@ pub mod deploy {
             !self.pkg.manifest.volumes.is_empty()
         }
 
-        /// Start the tenant's VMs (idempotent); returns its request queue.
-        fn queue(&self) -> Option<mpsc::SyncSender<Job>> {
-            self.running.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| r.tx.clone())
+        fn queue(&self) -> Option<mpsc::Sender<Job>> {
+            self.running.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.tx.clone()
         }
 
-        fn ensure_started(&self, ctx: &Ctx) -> Result<mpsc::SyncSender<Job>> {
-            let _start = self.start_lock.lock().unwrap_or_else(|e| e.into_inner());
+        async fn ensure_started(self: Arc<Self>, ctx: Arc<Ctx>) -> Result<mpsc::Sender<Job>> {
+            let mut retired = self.retired.lock().await;
+            ensure!(!*retired && !ctx.closed.load(Ordering::Acquire), "app is stopping");
             if let Some(tx) = self.queue() {
                 return Ok(tx);
             }
-            ensure!(!ctx.closed.load(Ordering::Acquire), "the server is shutting down");
             let t = Instant::now();
-            let runtime = Arc::new(self.prepare(ctx)?);
-            let workers = if self.uses_nvme() { 1 } else { ctx.opts.workers.max(1) };
-            let (tx, rx) = mpsc::sync_channel::<Job>(ctx.opts.queue_capacity.max(1));
-            let rx = Arc::new(Mutex::new(rx));
-            let mut threads = Vec::with_capacity(workers);
+            let (tenant, c) = (self.clone(), ctx.clone());
+            let runtime = Arc::new(ctx.cpu.run(move || tenant.prepare(&c)).await??);
+            let workers = if self.uses_nvme() { 1 } else { ctx.opts.workers };
+            let (tx, rx) = mpsc::channel(ctx.opts.queue_capacity.max(1));
+            let rx = Arc::new(AsyncMutex::new(rx));
+            let mut tasks = Vec::with_capacity(workers);
             let mut ready = Vec::with_capacity(workers);
             for i in 0..workers {
-                let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<()>>(1);
+                let (ready_tx, ready_rx) = oneshot::channel();
                 ready.push(ready_rx);
-                let runtime = runtime.clone();
-                let rx = rx.clone();
-                let kvm = ctx.kvm.clone();
-                threads.push(
-                    std::thread::Builder::new()
-                        .name(format!("app-{}-{i}", self.name))
-                        .spawn(move || worker_main(&kvm, &runtime, i, &rx, ready_tx))
-                        .context("spawning tenant worker")?,
-                );
+                let (c, rt, queue) = (ctx.clone(), runtime.clone(), rx.clone());
+                tasks.push(tokio::spawn(async move {
+                    let worker = worker_main(c, rt.clone(), i, queue, ready_tx);
+                    worker.await.inspect_err(|e| eprintln!("[deploy] {}: worker stopped: {e:#}", rt.manifest.name))
+                }));
             }
+            drop(rx);
             for r in ready {
-                r.recv().context("tenant worker exited before ready")??;
+                if let Err(e) = r.await.context("tenant task exited before ready").and_then(|r| r) {
+                    drop(tx);
+                    for task in tasks {
+                        let _ = task.await;
+                    }
+                    if runtime.recovery_pending.load(Ordering::Acquire) {
+                        *retired = true;
+                        self.starting.close();
+                        *self.running.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(Running { tx: None, tasks: Vec::new(), runtime });
+                    }
+                    return Err(e);
+                }
             }
             eprintln!(
                 "[deploy] {} {} started: {} VM(s), {}, {:.1} ms",
@@ -2991,7 +3023,7 @@ pub mod deploy {
                 },
                 ms(t)
             );
-            *self.running.lock().unwrap_or_else(|e| e.into_inner()) = Some(Running { tx: tx.clone(), threads, runtime });
+            *self.running.lock().unwrap_or_else(|e| e.into_inner()) = Some(Running { tx: Some(tx.clone()), tasks, runtime });
             Ok(tx)
         }
 
@@ -3046,9 +3078,9 @@ pub mod deploy {
                 cold,
                 template: None,
                 packaged_l1: l1.is_some(),
-                fetcher: EgressFetcher::new(ctx.handle.clone(), m)?,
+                fetcher: EgressFetcher::new(m)?,
                 disk: Mutex::new(disk),
-                reopen: None,
+                recovery_pending: std::sync::atomic::AtomicBool::new(false),
             };
             rt.template = match (l1, &shared) {
                 // Native Wasm: every VM boots fresh and runs `$init`.
@@ -3065,25 +3097,33 @@ pub mod deploy {
                 // every boot runs `$init` with it attached.
                 (None, Some(_)) => None,
             };
-            if let Some(v) = volume {
-                let (factory, state_dir, app, v) = (ctx.factory.clone(), ctx.state_dir.clone(), self.name.clone(), v.clone());
-                rt.reopen = Some(Box::new(move || open_volume(factory.as_ref(), &state_dir, &app, &v)));
-            }
             Ok(rt)
         }
 
-        /// Stop the VMs (blocking): drain the queue, flush and release the disk.
-        fn stop(&self) {
-            let _start = self.start_lock.lock().unwrap_or_else(|e| e.into_inner());
+        /// Retire admission before draining. Keep a failed volume in the
+        /// table, with its lock and overlay, until a later stop can flush it.
+        async fn stop(&self, ctx: &Ctx) -> Result<()> {
+            let mut retired = self.retired.lock().await;
+            *retired = true;
+            self.starting.close();
             let running = self.running.lock().unwrap_or_else(|e| e.into_inner()).take();
-            let Some(r) = running else { return };
-            drop(r.tx);
-            for t in r.threads {
-                let _ = t.join();
+            let Some(mut r) = running else { return Ok(()) };
+            r.tx.take();
+            let mut result = Ok(());
+            if r.tasks.is_empty() && self.uses_nvme() {
+                result = r.runtime.flush_disk(&ctx.cpu).await;
             }
-            // The workers flushed and released the volume; dropping the
-            // runtime closes it.
-            drop(r.runtime);
+            for task in r.tasks.drain(..) {
+                if let Err(e) = task.await.context("tenant task failed").and_then(|r| r) {
+                    result = Err(e);
+                }
+            }
+            if let Err(e) = result {
+                self.errors.fetch_add(1, Ordering::Relaxed);
+                *self.running.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+                return Err(e.context(format!("stopping {}", self.name)));
+            }
+            Ok(())
         }
     }
 
@@ -3168,152 +3208,246 @@ pub mod deploy {
             let disk = if self.manifest.volumes.is_empty() {
                 None
             } else {
-                let taken = self.disk.lock().unwrap_or_else(|e| e.into_inner()).take();
-                match (taken, &self.reopen) {
-                    (Some(d), _) => Some(d),
-                    (None, Some(reopen)) => Some(reopen()?),
-                    (None, None) => bail!("internal: volume unavailable"),
+                Some(self.disk.lock().unwrap_or_else(|e| e.into_inner()).take().context("missing app volume")?)
+            };
+            let mut vm = match &self.unit {
+                UnitCode::Slot1 { mapping, len } => {
+                    let slot1 = Slot1Target::Shared { mapping: mapping.clone(), cwasm_len: *len, sha256: [0; 32] };
+                    WarmVm::boot_fresh(kvm, &self.kernel, slot1, self.manifest.slot3_bytes as usize, fresh_rng_seed(), generation)
+                        .context("booting the app")?
+                }
+                UnitCode::Bytes(_) => {
+                    let l0 = self.cold.l0.as_ref().context("internal: script tenant without its L0")?;
+                    WarmVm::restore_from_layers(kvm, &self.kernel, l0, &[], Some(self.unit.bytes()), fresh_rng_seed(), generation)?
                 }
             };
-            let UnitCode::Slot1 { mapping, len } = &self.unit else {
-                let l0 = self.cold.l0.as_ref().context("internal: script tenant without its L0")?;
-                let (vm, _, console) = self.boot_spec(l0).cold_boot(kvm, disk, true)?;
-                print_guest_lines(&self.manifest.name, console.as_bytes());
-                return Ok(vm);
-            };
-            let slot1 = Slot1Target::Shared { mapping: mapping.clone(), cwasm_len: *len, sha256: [0; 32] };
-            let mut vm = WarmVm::boot_fresh(kvm, &self.kernel, slot1, self.manifest.slot3_bytes as usize, fresh_rng_seed(), generation)
-                .context("booting the app")?;
             self.configure(&mut vm);
             if let Some(disk) = disk {
                 vm.attach_nvme(NvmeEmulator::new(disk));
             }
-            let mut console = vm.run_to_ready(&init_request(&self.manifest)).context("running $init to HC_READY_FOR_REQUEST")?;
-            console.push_str(&vm.take_console_tail());
-            print_guest_lines(&self.manifest.name, console.as_bytes());
+            vm.begin_ready(&init_request(&self.manifest))?;
             Ok(vm)
         }
 
-        /// Flush the VM's disk and take it back so a new VM can attach it.
-        fn reclaim_disk(&self, vm: &mut WarmVm) {
-            if let Some(n) = vm.nvme_mut() {
-                let _ = n.disk_mut().flush();
+        async fn flush_disk(&self, cpu: &CpuPool) -> Result<()> {
+            let disk = self.disk.lock().unwrap_or_else(|e| e.into_inner()).take()
+                .context("volume unavailable for flush")?;
+            let (disk, result) = cpu.run(move || disk.begin_final_flush()).await?.await;
+            *self.disk.lock().unwrap_or_else(|e| e.into_inner()) = Some(disk);
+            self.recovery_pending.store(result.is_err(), Ordering::Release);
+            result.context("flushing app volume")
+        }
+
+        async fn retire_vm(&self, cpu: &CpuPool, mut vm: Box<WarmVm>, crashed: bool) -> Result<()> {
+            let volume = !self.manifest.volumes.is_empty();
+            self.recovery_pending.store(volume, Ordering::Release);
+            let disk = cpu.run(move || -> Result<_> {
+                let disk = if volume {
+                    Some(vm.detach_nvme()?.context("missing app volume")?.into_disk())
+                } else {
+                    None
+                };
+                // A crashed vCPU is not waiting for another request.
+                if !crashed {
+                    let _ = vm.shutdown();
+                }
+                Ok(disk)
+            }).await??;
+            if let Some(disk) = disk {
+                *self.disk.lock().unwrap_or_else(|e| e.into_inner()) = Some(disk);
+                self.flush_disk(cpu).await?;
             }
-            match vm.detach_nvme() {
-                Ok(Some(emu)) => *self.disk.lock().unwrap_or_else(|e| e.into_inner()) = Some(emu.into_disk()),
-                // Not quiesced (crashed mid-I/O): `boot` reopens the backend.
-                _ => {}
+            Ok(())
+        }
+    }
+
+    type StorageResult = (PendingNvmeIoMeta, PendingNvmeCompletion);
+
+    async fn boot_worker(ctx: &Ctx, rt: &Arc<TenantRuntime>, generation: u64) -> Result<Box<WarmVm>> {
+        let (kvm, runtime) = (ctx.kvm.clone(), rt.clone());
+        let (mut vm, mut console, mut step) = ctx.cpu.run(move || -> Result<_> {
+            let mut vm = Box::new(runtime.boot(&kvm, generation)?);
+            let mut console = String::new();
+            let step = if runtime.template.is_none() { vm.step_ready(&mut console, "$init") } else { Ok(None) };
+            Ok((vm, console, step))
+        }).await??;
+        loop {
+            match step {
+                Ok(Some(io)) => {
+                    let done = drive_pending_io(io).await;
+                    (vm, console, step) = ctx.cpu.run(move || {
+                        let next = match vm.resume_storage(done) {
+                            Ok(None) => vm.step_ready(&mut console, "$init"),
+                            other => other,
+                        };
+                        (vm, console, next)
+                    }).await?;
+                }
+                Ok(None) => {
+                    if rt.template.is_none() {
+                        console.push_str(&vm.take_console_tail());
+                        print_guest_lines(&rt.manifest.name, console.as_bytes());
+                    }
+                    return Ok(vm);
+                }
+                Err(error) => {
+                    rt.retire_vm(&ctx.cpu, vm, true).await
+                        .with_context(|| format!("volume recovery after failed init ({error:#})"))?;
+                    return Err(error);
+                }
             }
         }
     }
 
-    fn worker_main(
-        kvm: &Kvm,
-        rt: &TenantRuntime,
+    async fn worker_main(
+        ctx: Arc<Ctx>,
+        rt: Arc<TenantRuntime>,
         idx: usize,
-        rx: &Mutex<mpsc::Receiver<Job>>,
-        ready: mpsc::SyncSender<Result<()>>,
-    ) {
+        rx: Arc<AsyncMutex<mpsc::Receiver<Job>>>,
+        ready: oneshot::Sender<Result<()>>,
+    ) -> Result<()> {
         let mut generation = 10 + idx as u64;
-        let mut vm = match rt.boot(kvm, generation) {
-            Ok(vm) => {
-                let _ = ready.send(Ok(()));
-                vm
-            }
+        let mut vm = match boot_worker(&ctx, &rt, generation).await {
+            Ok(vm) => vm,
             Err(e) => {
                 let _ = ready.send(Err(e));
-                return;
+                return Ok(());
             }
         };
-        let nvme = !rt.manifest.volumes.is_empty();
+        let _ = ready.send(Ok(()));
         loop {
-            let job = match rx.lock().unwrap_or_else(|e| e.into_inner()).recv() {
-                Ok(job) => job,
-                Err(_) => break,
-            };
-            let failed = run_turn(&mut vm, &job.ingress, job.reply, &rt.fetcher).is_err();
-            if !failed {
-                continue;
-            }
-            if let Some(t) = &rt.template {
-                // A stateless script tenant rewinds to its clean `L1`.
-                let _ = vm.reset_to_template(t, fresh_rng_seed());
-            } else {
-                // Restart the app: a native app has no snapshot to rewind
-                // to, and RAM is never rewound over a persistent volume (the
-                // guest's FAT caches may disagree with the disk).
-                if nvme {
-                    rt.reclaim_disk(&mut vm);
+            // Release the receive lock before running: stateless replicas
+            // can serve in parallel, a volume has exactly one consumer.
+            let job = rx.lock().await.recv().await;
+            let Some(job) = job else { break };
+            let failed;
+            (vm, failed) = serve_job(&ctx.cpu, vm, job, &rt.fetcher).await?;
+            if failed {
+                if rt.template.is_some() {
+                    let runtime = rt.clone();
+                    vm = ctx.cpu.run(move || -> Result<_> {
+                        vm.reset_to_template(runtime.template.as_ref().unwrap(), fresh_rng_seed())?;
+                        Ok(vm)
+                    }).await??;
+                } else {
+                    // Never reopen or reboot over an uncommitted overlay.
+                    rt.retire_vm(&ctx.cpu, vm, true).await?;
+                    generation += 1;
+                    vm = boot_worker(&ctx, &rt, generation).await?;
                 }
-                let _ = vm.shutdown();
-                drop(vm);
-                generation += 1;
-                vm = match rt.boot(kvm, generation) {
-                    Ok(vm) => vm,
-                    Err(e) => {
-                        eprintln!("[deploy] {}: restart after failure failed: {e:#}", rt.manifest.name);
-                        return;
-                    }
-                };
             }
         }
-        if nvme {
-            rt.reclaim_disk(&mut vm);
-        }
-        let _ = vm.shutdown();
+        rt.retire_vm(&ctx.cpu, vm, false).await
     }
 
-    /// One request turn: flat replies when the turn ends, streamed replies
-    /// as soon as the guest commits the head (bounded channel back-pressure).
-    fn run_turn(
-        vm: &mut WarmVm,
-        ingress: &[u8],
-        reply: oneshot::Sender<std::result::Result<ReplyBody, String>>,
+    type Chunk = std::io::Result<Bytes>;
+
+    struct Output {
+        reply: Option<oneshot::Sender<std::result::Result<ReplyBody, String>>>,
+        body: Option<mpsc::Sender<Chunk>>,
+        // At most the current descriptor (one body and possibly an error).
+        // No allocation unless its bounded channel actually fills.
+        pending: Vec<(mpsc::Sender<Chunk>, Chunk)>,
+    }
+
+    impl Output {
+        fn send(&mut self, chunk: Chunk) {
+            if let Some(tx) = &self.body {
+                // A descriptor can carry both data and an error. Never
+                // let a concurrently freed channel slot reorder them.
+                if !self.pending.is_empty() {
+                    self.pending.push((tx.clone(), chunk));
+                    return;
+                }
+                match tx.try_send(chunk) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Closed(_)) => self.body = None,
+                    Err(mpsc::error::TrySendError::Full(chunk)) => self.pending.push((tx.clone(), chunk)),
+                }
+            }
+        }
+
+        fn event(&mut self, ev: HttpStreamEvent<'_>) -> bool {
+            match ev {
+                HttpStreamEvent::Buffered(_) => unreachable!("flat response stays in HttpTurn"),
+                HttpStreamEvent::Head { status, headers } => {
+                    if let Some(r) = self.reply.take() {
+                        let (tx, rx) = mpsc::channel(STREAM_CHANNEL_CHUNKS);
+                        if r.send(Ok(ReplyBody::Stream { status, headers: headers.to_vec(), rx })).is_ok() {
+                            self.body = Some(tx);
+                        }
+                    }
+                }
+                HttpStreamEvent::Body(b) if self.body.is_some() => self.send(Ok(Bytes::copy_from_slice(b))),
+                HttpStreamEvent::Body(_) => {}
+                HttpStreamEvent::Eof => self.body = None,
+                HttpStreamEvent::Error => {
+                    self.send(Err(std::io::Error::other("microVM response body failed")));
+                    self.body = None;
+                }
+            }
+            self.pending.is_empty()
+        }
+    }
+
+    enum Resume {
+        Ingress(Vec<u8>),
+        Storage(StorageResult),
+        Fetch(u64, Option<FetchResponseSpec>),
+        Stream,
+    }
+
+    fn step_job(vm: &mut WarmVm, turn: &mut HttpTurn, output: &mut Output, resume: Resume) -> Result<HttpStep> {
+        match resume {
+            Resume::Ingress(bytes) => vm.begin_http(&bytes)?,
+            Resume::Storage(done) => {
+                if let Some(io) = vm.resume_storage(done)? {
+                    return Ok(HttpStep::Storage(io));
+                }
+            }
+            Resume::Fetch(id, reply) => vm.resume_http_fetch(id, reply.as_ref())?,
+            Resume::Stream => {}
+        }
+        vm.step_http(turn, &mut |ev| output.event(ev))
+    }
+
+    async fn serve_job(
+        cpu: &CpuPool,
+        mut vm: Box<WarmVm>,
+        job: Job,
         fetcher: &EgressFetcher,
-    ) -> Result<()> {
-        let mut reply = Some(reply);
-        let mut body_tx: Option<tokio::sync::mpsc::Sender<std::io::Result<Bytes>>> = None;
-        let mut flat: Option<Vec<u8>> = None;
-        let mut on_event = |ev: HttpStreamEvent<'_>| match ev {
-            HttpStreamEvent::Buffered(b) => flat = Some(b.to_vec()),
-            HttpStreamEvent::Head { status, headers } => {
-                let (tx, rx) = tokio::sync::mpsc::channel(STREAM_CHANNEL_CHUNKS);
-                if let Some(r) = reply.take() {
-                    let _ = r.send(Ok(ReplyBody::Stream { status, headers: headers.to_vec(), rx }));
-                    body_tx = Some(tx);
+    ) -> Result<(Box<WarmVm>, bool)> {
+        let mut turn = HttpTurn::default();
+        let mut output = Output { reply: Some(job.reply), body: None, pending: Vec::new() };
+        let mut resume = Resume::Ingress(job.ingress);
+        loop {
+            let result;
+            (vm, turn, output, result) = cpu.run(move || {
+                let step = step_job(&mut vm, &mut turn, &mut output, resume);
+                // Deliver directly, without another scheduler hop or Vec copy.
+                if matches!(step, Ok(HttpStep::Done)) && let Some(r) = output.reply.take() {
+                    let bytes = std::mem::take(&mut turn).into_response().unwrap_or_default();
+                    let _ = r.send(Ok(ReplyBody::Flat(bytes)));
                 }
+                (vm, turn, output, step)
+            }).await?;
+            for (tx, chunk) in output.pending.drain(..) {
+                let _ = tx.send(chunk).await;
             }
-            HttpStreamEvent::Body(b) => {
-                if let Some(tx) = &body_tx
-                    && tx.blocking_send(Ok(Bytes::copy_from_slice(b))).is_err()
-                {
-                    body_tx = None;
+            resume = match result {
+                Ok(HttpStep::Storage(io)) => Resume::Storage(drive_pending_io(io).await),
+                Ok(HttpStep::Fetch(req)) => Resume::Fetch(req.fetch_id, fetcher.fetch(req).await),
+                Ok(HttpStep::Backpressure) => Resume::Stream,
+                Ok(HttpStep::Done) => return Ok((vm, false)),
+                Err(e) => {
+                    if let Some(r) = output.reply {
+                        let _ = r.send(Err(format!("{e:#}")));
+                    } else if let Some(tx) = output.body {
+                        let _ = tx.send(Err(std::io::Error::other(format!("microVM error: {e:#}")))).await;
+                    }
+                    return Ok((vm, true));
                 }
-            }
-            HttpStreamEvent::Eof => body_tx = None,
-            HttpStreamEvent::Error => {
-                if let Some(tx) = body_tx.take() {
-                    let _ = tx.blocking_send(Err(std::io::Error::other("microVM response body failed")));
-                }
-            }
-        };
-        let mut fetch = |req: OutboundFetchRequest| fetcher.fetch(req);
-        let res = vm.serve_request_streaming(ingress, Some(&mut fetch), &mut on_event);
-        match res {
-            Ok(_) => {
-                if let Some(r) = reply.take() {
-                    let _ = r.send(Ok(ReplyBody::Flat(flat.take().unwrap_or_default())));
-                }
-                Ok(())
-            }
-            Err(e) => {
-                if let Some(r) = reply.take() {
-                    let _ = r.send(Err(format!("{e:#}")));
-                } else if let Some(tx) = body_tx.take() {
-                    let _ = tx.blocking_send(Err(std::io::Error::other(format!("microVM error: {e:#}"))));
-                }
-                Err(e)
-            }
+            };
         }
     }
 
@@ -3419,7 +3553,7 @@ pub mod deploy {
         by_name: RwLock<BTreeMap<String, Slot>>,
         /// Last seen stamp of every package file (also failed ones, so a bad
         /// file is retried only after it changes).
-        files: Mutex<HashMap<PathBuf, (FileStamp, Option<String>)>>,
+        files: AsyncMutex<HashMap<PathBuf, (FileStamp, Option<String>)>>,
     }
 
     impl Apps {
@@ -3462,35 +3596,71 @@ pub mod deploy {
         out
     }
 
-    /// Load new or changed package files, stop removed ones (blocking).
-    fn sync_apps(ctx: &Ctx, apps: &Apps, initial: bool) -> Result<()> {
-        let files = package_files(ctx);
-        let mut known = apps.files.lock().unwrap_or_else(|e| e.into_inner());
-        // Removed files.
-        let gone: Vec<PathBuf> = known.keys().filter(|p| !files.contains(p)).cloned().collect();
-        for path in gone {
-            if let Some((_, Some(name))) = known.remove(&path) {
-                let slot = apps.by_name.write().unwrap_or_else(|e| e.into_inner()).remove(&name);
-                if let Some(Slot::Ready(t)) = slot {
-                    t.stop();
-                    eprintln!("[deploy] {name} removed ({})", path.display());
-                }
-                ctx.release_volumes(&name, &[]);
-            }
+    async fn retire_slot(ctx: &Ctx, apps: &Apps, name: &str) -> Result<()> {
+        let Some(Ok(tenant)) = apps.get(name) else { return Ok(()) };
+        apps.by_name.write().unwrap_or_else(|e| e.into_inner()).insert(name.to_owned(), Slot::Reloading);
+        let stopped = tenant.stop(ctx).await;
+        let mut table = apps.by_name.write().unwrap_or_else(|e| e.into_inner());
+        if let Err(error) = stopped {
+            // Do not publish a new package or release the attach lock. A
+            // later pass retries the flush because the stamp didn't advance.
+            table.insert(name.to_owned(), Slot::Ready(tenant));
+            return Err(error);
         }
-        for path in files {
-            let Some(st) = stamp(&path) else { continue };
+        Ok(())
+    }
+
+    async fn sync_apps(ctx: &Arc<Ctx>, apps: &Apps, initial: bool) -> Result<()> {
+        let mut known = apps.files.lock().await;
+        let c = ctx.clone();
+        let files = tokio::task::spawn_blocking(move || {
+            package_files(&c).into_iter().map(|path| {
+                let st = stamp(&path);
+                (path, st)
+            }).collect::<BTreeMap<_, _>>()
+        }).await?;
+        let gone: Vec<_> = known.keys().filter(|p| !files.contains_key(*p)).cloned().collect();
+        for path in gone {
+            if let Some((_, Some(name))) = known.get(&path) {
+                if let Err(e) = retire_slot(ctx, apps, name).await {
+                    eprintln!("[deploy] removal blocked: {e:#}");
+                    continue;
+                }
+                apps.by_name.write().unwrap_or_else(|e| e.into_inner()).remove(name);
+                ctx.release_volumes(name, &[]);
+                eprintln!("[deploy] {name} removed ({})", path.display());
+            }
+            known.remove(&path);
+        }
+        for (path, st) in files {
+            let Some(st) = st else { continue };
             if known.get(&path).is_some_and(|(s, _)| *s == st) {
                 continue;
             }
             let previous = known.get(&path).and_then(|(_, n)| n.clone());
+            // During a storage outage retry the old disk first. Avoid
+            // decoding a large replacement package on every watch tick.
+            if let Some(prev) = &previous
+                && let Some(Ok(t)) = apps.get(prev)
+                && t.starting.is_closed() && t.uses_nvme()
+            {
+                let runtime = t.running.lock().unwrap_or_else(|e| e.into_inner())
+                    .as_ref().map(|r| r.runtime.clone());
+                if let Some(rt) = runtime && let Err(e) = rt.flush_disk(&ctx.cpu).await {
+                    eprintln!("[deploy] {prev}: reload blocked: {e:#}");
+                    continue;
+                }
+            }
             // The app's volumes must be attachable before a new version
             // replaces a running one (the old version keeps serving if not).
-            let loaded = load_tenant(&path).and_then(|t| {
-                ctx.preflight_volumes(&t.name, &t.pkg.manifest.volumes)
+            let (c, file) = (ctx.clone(), path.clone());
+            let loaded = tokio::task::spawn_blocking(move || {
+                let path = file;
+                let t = load_tenant(&path, c.opts.queue_capacity)?;
+                c.preflight_volumes(&t.name, &t.pkg.manifest.volumes)
                     .with_context(|| path.display().to_string())?;
-                Ok(t)
-            });
+                Ok::<_, anyhow::Error>(t)
+            }).await?;
             match loaded {
                 Ok(tenant) => {
                     let name = tenant.name.clone();
@@ -3504,24 +3674,19 @@ pub mod deploy {
                         eprintln!("[deploy] {msg}");
                         continue;
                     }
-                    // Replace: requests see `503` while the old VMs drain.
-                    let old = {
-                        let mut g = apps.by_name.write().unwrap_or_else(|e| e.into_inner());
-                        if let Some(prev) = previous.as_ref().filter(|p| **p != name) {
-                            if let Some(Slot::Ready(t)) = g.remove(prev) {
-                                drop(g);
-                                t.stop();
-                                g = apps.by_name.write().unwrap_or_else(|e| e.into_inner());
+                    if let Some(prev) = &previous {
+                        if let Err(e) = retire_slot(ctx, apps, prev).await {
+                            eprintln!("[deploy] reload blocked: {e:#}");
+                            if prev != &name {
+                                ctx.release_volumes(&name, &[]);
                             }
+                            continue;
                         }
-                        g.insert(name.clone(), Slot::Reloading)
-                    };
-                    if let Some(Slot::Ready(old)) = old {
-                        old.stop();
+                        if prev != &name {
+                            apps.by_name.write().unwrap_or_else(|e| e.into_inner()).remove(prev);
+                            ctx.release_volumes(prev, &[]);
+                        }
                         eprintln!("[deploy] reloading {name} from {}", path.display());
-                    }
-                    if let Some(prev) = previous.as_ref().filter(|p| **p != name) {
-                        ctx.release_volumes(prev, &[]);
                     }
                     ctx.release_volumes(&name, &tenant.pkg.manifest.volumes);
                     eprintln!(
@@ -3547,7 +3712,7 @@ pub mod deploy {
         Ok(())
     }
 
-    fn load_tenant(path: &Path) -> Result<Tenant> {
+    fn load_tenant(path: &Path, queue_capacity: usize) -> Result<Tenant> {
         let pkg = LoadedPackage::load(path).with_context(|| format!("loading {}", path.display()))?;
         ensure!(
             pkg.manifest.handler.serves_http(),
@@ -3559,7 +3724,8 @@ pub mod deploy {
             pkg,
             source: path.to_path_buf(),
             running: Mutex::new(None),
-            start_lock: Mutex::new(()),
+            starting: Arc::new(Semaphore::new(queue_capacity.max(1))),
+            retired: AsyncMutex::new(false),
             requests: AtomicU64::new(0),
             errors: AtomicU64::new(0),
         })
@@ -3667,8 +3833,19 @@ pub mod deploy {
             match tenant.queue() {
                 Some(tx) => tx,
                 None => {
+                    let Ok(permit) = tenant.starting.clone().try_acquire_owned() else {
+                        if tenant.starting.is_closed() {
+                            return plain_response(StatusCode::SERVICE_UNAVAILABLE, "app stopped");
+                        }
+                        tenant.errors.fetch_add(1, Ordering::Relaxed);
+                        return plain_response(StatusCode::SERVICE_UNAVAILABLE, "app queue full");
+                    };
                     let (c, t) = (ctx.clone(), tenant.clone());
-                    match tokio::task::spawn_blocking(move || t.ensure_started(&c)).await {
+                    // Finish init even if this client goes away.
+                    match tokio::spawn(async move {
+                        let _permit = permit;
+                        t.ensure_started(c).await
+                    }).await {
                         Ok(Ok(tx)) => tx,
                         Ok(Err(e)) => {
                             tenant.errors.fetch_add(1, Ordering::Relaxed);
@@ -3683,14 +3860,15 @@ pub mod deploy {
         let (reply_tx, reply_rx) = oneshot::channel();
         match tx.try_send(Job { ingress, reply: reply_tx }) {
             Ok(()) => {}
-            Err(mpsc::TrySendError::Full(_)) => {
+            Err(mpsc::error::TrySendError::Full(_)) => {
                 tenant.errors.fetch_add(1, Ordering::Relaxed);
                 return plain_response(StatusCode::SERVICE_UNAVAILABLE, "app queue full");
             }
-            Err(mpsc::TrySendError::Disconnected(_)) => {
+            Err(mpsc::error::TrySendError::Closed(_)) => {
                 return plain_response(StatusCode::SERVICE_UNAVAILABLE, "app is restarting");
             }
         }
+        drop(tx);
         tenant.requests.fetch_add(1, Ordering::Relaxed);
         match reply_rx.await {
             Ok(Ok(ReplyBody::Flat(mut bytes))) => {
@@ -3768,14 +3946,18 @@ pub mod deploy {
                 };
                 probe_status = Some(dispatch(ctx, &t, ingress).await.status().as_u16());
             }
-            let started = t.running.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+            let state = match t.running.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                Some(r) if r.tx.as_ref().is_none_or(mpsc::Sender::is_closed) => "failed",
+                Some(_) => "running",
+                None => "idle",
+            };
             out.push(serde_json::json!({
                 "name": name,
                 "version": m.version,
                 "kind": m.kind.as_str(),
                 "package": t.source.display().to_string(),
                 "package_sha256": hex_encode(&t.pkg.package_sha256),
-                "state": if started { "running" } else { "idle" },
+                "state": state,
                 "requests": t.requests.load(Ordering::Relaxed),
                 "errors": t.errors.load(Ordering::Relaxed),
                 "healthcheck": probe_status,
@@ -3791,7 +3973,7 @@ pub mod deploy {
         let ok = ready
             && sockets_ok
             && tailscale_ok
-            && out.iter().all(|a| a["healthcheck"].as_u64().is_none_or(|s| s < 500));
+            && out.iter().all(|a| a["state"] != "failed" && a["healthcheck"].as_u64().is_none_or(|s| s < 500));
         let mut report = serde_json::json!({ "ok": ok, "apps": out });
         if front.is_some() {
             report["ready"] = ready.into();
@@ -4243,7 +4425,7 @@ pub mod deploy {
                 volume_locks: Mutex::new(HashMap::new()),
                 closed: std::sync::atomic::AtomicBool::new(false),
                 kvm: Arc::new(Kvm::new().context("opening /dev/kvm")?),
-                handle: tokio::runtime::Handle::current(),
+                cpu: CpuPool(Arc::new(Semaphore::new(opts.vcpu_threads))),
                 l0: Mutex::new([None, None]),
                 elf: Mutex::new(None),
                 opts,
@@ -4324,9 +4506,9 @@ pub mod deploy {
                 let _ = pause.await;
             }
             {
+                sync_apps(&ctx, &apps, true).await?;
                 let (c, a) = (ctx.clone(), apps.clone());
                 tokio::task::spawn_blocking(move || -> Result<()> {
-                    sync_apps(&c, &a, true)?;
                     // Materialize the shared `L0`s once, before the first request.
                     for name in a.names() {
                         if let Some(Ok(t)) = a.get(&name)
@@ -4394,8 +4576,9 @@ pub mod deploy {
                         tokio::select! {
                             _ = stopped(&mut stop) => break,
                             _ = tick.tick() => {
-                                let (c, a) = (ctx.clone(), apps.clone());
-                                let _ = tokio::task::spawn_blocking(move || sync_apps(&c, &a, false)).await;
+                                if let Err(e) = sync_apps(&ctx, &apps, false).await {
+                                    eprintln!("[deploy] reload failed: {e:#}");
+                                }
                                 if let Some(front) = &unix {
                                     let _ = front.reconcile(&ctx, &apps, false).await;
                                 }
@@ -4495,25 +4678,21 @@ pub mod deploy {
             if left > 0 {
                 eprintln!("[deploy] {left} connection(s) still busy after {grace:?}; closing them");
             }
-            let (apps, ctx) = (self.apps.clone(), self.ctx.clone());
-            tokio::task::spawn_blocking(move || {
-                let tenants: Vec<Arc<Tenant>> = apps
-                    .by_name
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .values()
-                    .filter_map(|s| match s {
-                        Slot::Ready(t) => Some(t.clone()),
-                        Slot::Reloading => None,
-                    })
-                    .collect();
-                for t in tenants {
-                    t.stop();
+            let tenants: Vec<_> = self.apps.by_name.read().unwrap_or_else(|e| e.into_inner())
+                .values().filter_map(|s| match s {
+                    Slot::Ready(t) => Some(t.clone()),
+                    Slot::Reloading => None,
+                }).collect();
+            let mut errors = Vec::new();
+            for tenant in tenants {
+                if let Err(e) = tenant.stop(&self.ctx).await {
+                    errors.push(format!("{e:#}"));
                 }
-                // Volumes are free for another process once the VMs stopped.
-                ctx.release_all_volumes();
-            })
-            .await?;
+            }
+            // Even if a flush failed, drain the other tenants before releasing
+            // locks. A consuming shutdown cannot retry: fail the CLI explicitly.
+            self.ctx.release_all_volumes();
+            ensure!(errors.is_empty(), "deployment shutdown failed: {}", errors.join(", "));
             Ok(())
         }
     }
@@ -4560,6 +4739,7 @@ pub mod deploy {
                 }
                 "--print-tailscale" => print_tailscale = Some(next_value(&mut args, &arg)?),
                 "--host-tag" => host_tag = Some(next_value(&mut args, &arg)?),
+                "--vcpu-threads" => opts.vcpu_threads = next_value(&mut args, &arg)?.parse().context("--vcpu-threads expects a number")?,
                 "--workers" => opts.workers = next_value(&mut args, &arg)?.parse().context("--workers expects a number")?,
                 "--queue" => opts.queue_capacity = next_value(&mut args, &arg)?.parse().context("--queue expects a number")?,
                 "--default-app" => opts.default_app = Some(next_value(&mut args, &arg)?),
@@ -5584,6 +5764,10 @@ serve(async (req) => {
         lsn: AtomicU64,
         reads: AtomicU64,
         commits: AtomicU64,
+        fail: std::sync::atomic::AtomicBool,
+        pause: std::sync::atomic::AtomicBool,
+        waiting: tokio::sync::Notify,
+        release: tokio::sync::Notify,
     }
 
     struct ObjectBlockStore {
@@ -5613,6 +5797,24 @@ serve(async (req) => {
                 pos += n;
             }
             Ok(())
+        }
+
+        fn poll_commit_batch(&mut self, runs: &[(u64, &[u8])]) -> offscript_unikernel_vmm::nvme_backend::StoragePoll<()> {
+            use offscript_unikernel_vmm::nvme_backend::StoragePoll;
+            if self.bucket.pause.swap(false, Ordering::AcqRel) {
+                let mut backend = Self { bucket: self.bucket.clone(), size: self.size };
+                let owned: Vec<_> = runs.iter().map(|&(off, data)| (off, data.to_vec())).collect();
+                return StoragePoll::Pending(Box::pin(async move {
+                    backend.bucket.waiting.notify_one();
+                    backend.bucket.release.notified().await;
+                    let runs: Vec<_> = owned.iter().map(|(off, data)| (*off, data.as_slice())).collect();
+                    backend.commit_batch(&runs)
+                }));
+            }
+            if self.bucket.fail.load(Ordering::Acquire) {
+                return StoragePoll::Pending(Box::pin(async { Err(std::io::Error::other("quorum unavailable")) }));
+            }
+            StoragePoll::Ready(self.commit_batch(runs))
         }
 
         fn commit_batch(&mut self, runs: &[(u64, &[u8])]) -> std::io::Result<()> {
@@ -5645,6 +5847,158 @@ serve(async (req) => {
                 Err(std::io::Error::other("ObjectBlockStore keeps no history"))
             }
         }
+    }
+
+    #[test]
+    fn deploy_one_cpu_can_serve_another_tenant_during_quorum_wait() {
+        let dir = scratch("shared_cpu");
+        let vault = package_vault(&dir);
+        let other = package_echo(&dir, "other");
+        let mut opts = deploy_opts(vec![vault, other], &dir.join("state"));
+        opts.vcpu_threads = 1;
+        opts.queue_capacity = 1;
+        let bucket = Arc::new(Bucket::default());
+        let store = bucket.clone();
+        runtime().block_on(async {
+            let server = DeployServerBuilder::new(opts).with_nvme_backend_factory(move |_| {
+                Ok(ProvidedDisk { disk: NvmeDisk::from_backend(ObjectBlockStore { bucket: store.clone(), size: 16 << 20 })? })
+            }).start().await.unwrap();
+            let addr = server.address.unwrap();
+            let c = client(addr, &["vault", "other"]);
+            let base = format!("http://vault.localhost:{}", addr.port());
+            let other_url = format!("http://other.localhost:{}/hello", addr.port());
+            let independent = || async {
+                tokio::time::timeout(std::time::Duration::from_secs(5), c.get(&other_url).send())
+                    .await.expect("blocked behind another tenant").unwrap().error_for_status().unwrap();
+            };
+            // First boot formats a blank volume. Both init and HTTP turns
+            // must park on a remote flush without retaining the only permit.
+            bucket.pause.store(true, Ordering::Release);
+            let init = tokio::spawn(c.get(format!("{base}/binary")).send());
+            tokio::time::timeout(std::time::Duration::from_secs(5), bucket.waiting.notified()).await.unwrap();
+            independent().await;
+            assert_eq!(c.get(format!("{base}/binary")).send().await.unwrap().status(), 503);
+            bucket.release.notify_one();
+            assert_eq!(init.await.unwrap().unwrap().status(), 200);
+            bucket.pause.store(true, Ordering::Release);
+            let payload = vault_payload();
+            let post = tokio::spawn(c.post(format!("{base}/data")).body(payload.clone()).send());
+            tokio::time::timeout(std::time::Duration::from_secs(5), bucket.waiting.notified()).await.unwrap();
+            let read = tokio::spawn(c.get(format!("{base}/data")).send());
+            independent().await;
+            assert!(!post.is_finished() && !read.is_finished(), "flush and subsequent read must stay ordered");
+            bucket.release.notify_one();
+            assert_eq!(post.await.unwrap().unwrap().status(), 201);
+            assert_eq!(&read.await.unwrap().unwrap().bytes().await.unwrap()[..], &payload);
+            server.shutdown().await.unwrap();
+        });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deploy_failed_init_keeps_dirty_disk_until_flush() {
+        let dir = scratch("failed_init");
+        let src = dir.join("trap.wat");
+        // The first path_open triggers formatting. A preopen lookup alone
+        // does not touch the disk. Trap after the failed formatting flush.
+        let trap = VAULT_WAT.replacen(
+            "(call $find_nvme)",
+            "(call $find_nvme) (drop (call $open (i32.const 64) (i32.const 11) (i32.const 0))) unreachable",
+            1,
+        );
+        fs::write(&src, trap).unwrap();
+        let pkg = dir.join("trap.offspkg");
+        package(&PackageOptions {
+            input: src,
+            output: pkg.clone(),
+            name: Some("trap".into()),
+            volumes: vec![parse_volume_spec("/nvme:8").unwrap()],
+            memory_mb: Some(64),
+            ..Default::default()
+        }).unwrap();
+        let mut opts = deploy_opts(vec![pkg], &dir.join("state"));
+        opts.admin = true;
+        let bucket = Arc::new(Bucket::default());
+        let store = bucket.clone();
+        bucket.fail.store(true, Ordering::Release);
+        runtime().block_on(async {
+            let server = DeployServerBuilder::new(opts).with_nvme_backend_factory(move |_| {
+                Ok(ProvidedDisk { disk: NvmeDisk::from_backend(ObjectBlockStore { bucket: store.clone(), size: 16 << 20 })? })
+            }).start().await.unwrap();
+            let addr = server.address.unwrap();
+            let c = client(addr, &["trap"]);
+            let base = format!("http://trap.localhost:{}", addr.port());
+            let first = c.get(&base).send().await.unwrap();
+            assert_eq!(first.status(), 502);
+            assert!(first.text().await.unwrap().contains("quorum unavailable"));
+            assert_eq!(c.get(&base).send().await.unwrap().status(), 503);
+            assert_eq!(c.get(format!("{base}/__offscript/health")).send().await.unwrap().status(), 503);
+            assert_eq!(bucket.commits.load(Ordering::Relaxed), 0);
+            bucket.fail.store(false, Ordering::Release);
+            server.shutdown().await.unwrap();
+            assert_eq!(bucket.commits.load(Ordering::Relaxed), 1);
+        });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deploy_failed_flush_blocks_reload_and_fails_shutdown() {
+        let dir = scratch("quorum");
+        let pkg = package_vault(&dir);
+        let state = dir.join("state");
+        let mut opts = deploy_opts(vec![pkg.clone()], &state);
+        opts.watch = true;
+        opts.admin = true;
+        opts.reload_interval = std::time::Duration::from_millis(50);
+        let bucket = Arc::new(Bucket::default());
+        let store = bucket.clone();
+        runtime().block_on(async {
+            let server = DeployServerBuilder::new(opts).with_nvme_backend_factory(move |_| {
+                Ok(ProvidedDisk { disk: NvmeDisk::from_backend(ObjectBlockStore { bucket: store.clone(), size: 16 << 20 })? })
+            }).start().await.unwrap();
+            let addr = server.address.unwrap();
+            let c = client(addr, &["vault"]);
+            let base = format!("http://vault.localhost:{}", addr.port());
+            let health = format!("{base}/__offscript/health");
+            assert!(exercise_vault(&c, &base, None).await.is_none());
+            let payload = vault_payload();
+            let post = || c.post(format!("{base}/data")).body(payload.clone()).send();
+            bucket.fail.store(true, Ordering::Release);
+            assert!(!post().await.unwrap().status().is_success(), "guest fsync must fail");
+            let v2 = package_vault_version(&dir.join("next"), "2.0.0");
+            fs::rename(v2, &pkg).unwrap();
+            let wait_for = |state: &'static str| {
+                let (c, health) = (c.clone(), health.clone());
+                async move {
+                    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                        loop {
+                            let res = c.get(&health).send().await.unwrap();
+                            let code = res.status().as_u16();
+                            let report: serde_json::Value = serde_json::from_slice(&res.bytes().await.unwrap()).unwrap();
+                            if report["apps"][0]["state"] == state {
+                                break (code, report["apps"][0].clone());
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                        }
+                    }).await.unwrap()
+                }
+            };
+            let (code, app) = wait_for("failed").await;
+            assert_eq!(code, 503);
+            assert_eq!(app["version"], "1.32.0");
+            assert_eq!(app["volumes"][0]["attached"], true);
+            assert_eq!(post().await.unwrap().status(), 503);
+            bucket.fail.store(false, Ordering::Release);
+            let (code, app) = wait_for("idle").await;
+            assert_eq!(code, 200);
+            assert_eq!(app["version"], "2.0.0");
+            assert_eq!(exercise_vault(&c, &base, None).await.unwrap(), payload, "retry kept the staged data");
+            bucket.fail.store(true, Ordering::Release);
+            assert!(!post().await.unwrap().status().is_success());
+            let error = server.shutdown().await.unwrap_err();
+            assert!(format!("{error:#}").contains("quorum unavailable"), "{error:#}");
+        });
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -6307,7 +6661,9 @@ serve((req) => new Response(`__APP__ ${new URL(req.url).pathname} login=${req.he
             cli.opts.whois_socket(),
             Some(PathBuf::from(crate::unikernel_tailscale::DEFAULT_TAILSCALED_SOCKET))
         );
-        let plain = parse(&["a.offspkg", "--unix-dir", "/d"]).unwrap();
+        assert!(err(&["a.offspkg", "--vcpu-threads", "0"]).contains("--vcpu-threads"));
+        let plain = parse(&["a.offspkg", "--unix-dir", "/d", "--vcpu-threads", "2"]).unwrap();
+        assert_eq!(plain.opts.vcpu_threads, 2);
         assert_eq!(plain.opts.whois_socket(), None);
         assert_eq!(plain.host_tag, "tag:offscript-host");
         let explicit = parse(&["a.offspkg", "--unix-dir", "/d", "--tailscaled-socket", "/ts.sock"]).unwrap();

@@ -42,7 +42,7 @@ offscript vm volume list --state-dir /var/lib/offscript
 
 # Serve many packages behind one listener; packages dropped into --apps-dir hot-reload.
 offscript vm deploy --apps-dir ./apps --state-dir /var/lib/offscript \
-    --listen 0.0.0.0:8080 [--workers 4] [--default-app notes] [--admin]
+    --listen 0.0.0.0:8080 [--workers 4] [--vcpu-threads 8] [--default-app notes] [--admin]
 curl -H 'Host: vault.localhost:8080' http://127.0.0.1:8080/config
 
 # Or: no TCP port, one Unix socket per app for a host tailscaled (see `--unix-dir`).
@@ -239,11 +239,15 @@ compatibility with the local cache:
   buffer. Deploy prints those lines the same way and serves only the reply
   that follows them. Without this, any log line would corrupt the response.
   Streamed (large) replies drop such output.
-- **Lazy, bounded workers.** A tenant's VMs start on its first request, behind
-  a per-tenant start lock, so a slow start never blocks a tokio worker. A
-  bounded queue (`--queue`, default 256) feeds them; a full queue returns 503.
-  Stateless tenants run up to `--workers` warm VMs. A guest `fetch()` is
-  served in place during the turn.
+- **Shared execution.** A tenant's VMs start on its first request. The
+  per-tenant queue and the requests waiting for startup are each bounded
+  by `--queue` (default 256). Excess requests get 503. A volume has one
+  VM. Stateless tenants can have up to `--workers` VMs. Across tenants,
+  `--vcpu-threads N` limits simultaneous blocking VM work, defaulting to
+  available CPU parallelism. Idle VMs, asynchronous storage waits, guest
+  `fetch()` waits and full response channels release the execution slot.
+  Synchronous file operations still occupy a slot. See
+  [shared execution and volume durability](unikernel-shared-deploy.md).
 - **Native Wasm starts.** Each VM boots fresh: a new KVM VM with private
   Slot 3 memory (4 KiB pages, no dirty log), the package's code in a
   read-only Slot 1 mapping decoded once per loaded version and shared by
@@ -328,6 +332,10 @@ threat model are in `docs/unikernel-tailscale-isolation.md`.
   4. the tenants stop: each VM first runs every turn already queued, then its
      volume is flushed;
   5. the volume locks are released.
+
+  A failed final flush makes shutdown return an error and the CLI exit
+  unsuccessfully. It still drains the other tenants. Only previously
+  confirmed flushes can be relied on after the process exits.
 
   A Vaultwarden `POST /api/folders` whose body was half sent at SIGTERM
   completed with 200, the process exited 2.1 s later, and the folder was on
@@ -465,11 +473,12 @@ releases the lock when the process exits, `kill -9` included, so there are no
 stale locks. A volume backend shared between hosts needs its own lease on top
 of this lock.
 
-**Single writer.** A tenant with a volume runs exactly one VM and never
-rewinds RAM over its volume. After a failed turn it flushes the volume, drops
-the VM and boots a fresh one through `$init`. If the crashed VM cannot hand
-back a quiesced controller, the backend is reopened. Volumes are flushed at
-shutdown and whenever a tenant is stopped or reloaded.
+**Single writer.** A tenant with a volume runs exactly one VM. After a
+failed turn it must recover the disk and flush the volume before starting a
+fresh VM through `$init`. A failure stops that tenant and makes its health
+check report `failed`. A failed flush during reload or removal preserves the
+attach lock, current version and dirty overlay. The watcher retries the
+flush before it can release the volume or publish a replacement.
 
 **Custom backends.** `DeployServerBuilder::with_nvme_backend_factory` replaces
 the volume images with any `NvmeBlockBackend`: object store, LSM, replicated
