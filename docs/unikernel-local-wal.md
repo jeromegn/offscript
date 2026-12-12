@@ -17,8 +17,15 @@ bin=target/test262/offscript
 state=$(mktemp -d)
 "$bin" vm volume create vaultwarden --local-wal --state-dir "$state" --size-mb 256
 "$bin" vm deploy vaultwarden.offspkg --state-dir "$state" --local-wal \
-    --listen 127.0.0.1:8080 --no-watch
+    --listen 127.0.0.1:8080 --no-watch \
+    --env 'vaultwarden:DATABASE_CONN_INIT=PRAGMA locking_mode = EXCLUSIVE; PRAGMA temp_store = MEMORY; PRAGMA synchronous = FULL;'
 ```
+
+This Vaultwarden example explicitly requests a flush per SQLite commit.
+With the port's default `NORMAL`, [a process kill lost acknowledged
+ciphers](unikernel-local-wal-vaultwarden.md) that were still in the
+per-volume overlay. The guest must request a flush for the durability
+guarantee below.
 
 Create each volume explicitly before deploying. Use the same state directory
 and flag on each command. Creation needs exclusive access to the store, so

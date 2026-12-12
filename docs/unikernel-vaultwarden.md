@@ -15,9 +15,11 @@ app / package / volume / instance model in
   round trip, `/api/sync`, refresh token and the admin panel;
 - the web vault at `/`.
 
-Data survives a graceful restart, `kill -9`, and upgrades to a new package
-version, both by hot reload and by restart, with migrations running on the
-existing volume. The official `bw` CLI 2026.10.1 (login, sync, list,
+The file-backed tests below recovered the test data after a graceful
+restart, a process kill and package upgrades. Durability depends on the
+backend and the SQLite sync policy. On the shared local WAL prototype,
+[the current port's default lost acknowledged writes after a process
+kill](unikernel-local-wal-vaultwarden.md). The official `bw` CLI 2026.10.1 (login, sync, list,
 attachment download, folder create) was verified before packages became
 stateless; the request path it exercises did not change, and it was not rerun.
 
@@ -96,11 +98,27 @@ above went through a local TLS proxy.
 | `LOG_FILE=/nvme/data/vaultwarden.log` | either | Logs written during requests go there. Boot logs always appear on `deploy`'s stderr as `[vaultwarden] ...`. |
 | `VW_UNIKERNEL_DISPATCH_LOG=stdout` | either | Request-time logs on `deploy`'s stderr. `deploy` now splits them off the reply. |
 
-Data lives at `/nvme/data`: `db.sqlite3`, `rsa_key.pem`, attachments and
-sends. On the host it is the app's volume,
-`<state-dir>/vaultwarden/volumes/data/volume.img`, an ordinary FAT32 image.
-Back it up with the deploy stopped, or copy `db.sqlite3` out with
-`mcopy -i volume.img ::/data/db.sqlite3 .`.
+### SQLite durability
+
+The port at `1619723` uses SQLite WAL and defaults to `synchronous=NORMAL`
+on the request connection. To make the vault request a durable flush at
+commit, include this argument on every deploy using that port, including
+after restart. Keep any other required initialization statements.
+
+```sh
+--env 'vaultwarden:DATABASE_CONN_INIT=PRAGMA locking_mode = EXCLUSIVE; PRAGMA temp_store = MEMORY; PRAGMA synchronous = FULL;'
+```
+
+The [shared local WAL](unikernel-local-wal.md) can hold unflushed sectors
+in deploy's memory. Killing the process discards them before Greff receives
+them. A durable Greff peer or a quorum cannot recover a write it never saw.
+
+Data lives under `/nvme/data` in the guest. Stop deploy cleanly before
+copying the volume for backup. With the file backend, copy the full FAT32
+image at `<state-dir>/vaultwarden/volumes/data/volume.img`. Copying
+`db.sqlite3` alone can omit committed rows in `db.sqlite3-wal`, the RSA
+key and attachments. With the shared local WAL backend, preserve the peer
+and object directories together as described in the storage guide.
 
 ## What had to change
 
@@ -159,7 +177,7 @@ as `--version 2026.6.1`.
 | Scenario | Result |
 |---|---|
 | Graceful stop (SIGTERM) + `deploy` again | `verify` PASS. Start on the existing volume: 218 ms. |
-| `kill -9` + `deploy` again | `verify` PASS. Start: 333 ms. The kernel released the attach lock with the process. SQLite commits are `fsync` → NVMe Flush → `fdatasync`. |
+| `kill -9` + `deploy` again | `verify` PASS. Start: 333 ms. The kernel released the attach lock with the process. In this file-backed test a guest `fsync` triggered NVMe Flush and host `fdatasync`. The current SQLite WAL default can commit without a flush. |
 | A second `vm deploy` on the same state dir while the first runs | Refused: "volume `data` of app `vaultwarden` is attached by another process (pid …)". `vm volume destroy` is refused the same way. The first keeps serving. |
 | Hot reload: v2 moved over the v1 file in `--apps-dir` (default 1 s poll) | Served by v2 1.44 s after the swap (poll, verification of the 49 MiB file, start). v2 start: 277 ms. `verify` PASS. Probe migration present, user and cipher kept. |
 | Restart into v2 (explicit file) | Before: last migration `20261007120000`, no probe table. After: `20261211120000`, probe table present, `verify` PASS. Start: 222 ms. |
