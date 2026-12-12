@@ -154,7 +154,10 @@ and that the published L0 sequence stayed unchanged.
 Opening a writer has an additional cost. Greff fences the previous writer,
 selects the recoverable tail, re-replicates those WAL records at the new
 epoch and seals the end. SlateDB then replays the rows into memtables.
-Even a single peer performs the durable re-appends. Skipping replay after
+The pinned revision performs the durable re-appends even on one peer.
+The [local Greff experiment](unikernel-local-wal-recovery.md) reuses
+validated records for a fixed single voter and prepares the next append
+log in the background. Skipping replay after
 a kill can hide acknowledged writes newer than the published manifest.
 A clean shutdown normally publishes outstanding writes first.
 
