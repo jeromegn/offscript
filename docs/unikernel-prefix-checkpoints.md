@@ -114,8 +114,8 @@ and dependency pin remain unchanged.
 ## What still separates this from migration
 
 The [cross-bucket migration design](unikernel-volume-migration.md)
-specifies the attachment, ownership switch and test for independence
-from the source region. These steps remain proposed.
+proposes fast attachment, a fenced ownership switch and demand-driven
+replication. Bucket draining is deferred.
 
 * The existing clone builder creates a new database path in the same
   object store. It proves independent writes and shared backing files.

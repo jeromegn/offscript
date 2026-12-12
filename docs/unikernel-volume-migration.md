@@ -1,9 +1,9 @@
 # Moving a volume between buckets and regions
 
-**Proposed design.** Move write ownership once. Keep immutable files where
-they are until the destination needs a local copy. The VM can leave the
-old host once the new owner can recover without that host. A separate
-check establishes when this volume can survive loss of the old bucket.
+**First release design.** Support fast moves with demand-driven
+replication. Switch write ownership after the destination can recover
+without the original compute host. Cold files can stay in their original
+bucket indefinitely. A move schedules no full-volume copy.
 
 Start with a bucket per region and one shared SlateDB database per storage
 cell. A host can run several cells. Use distinct prefixes for each cell
@@ -14,13 +14,11 @@ renaming a volume, rebuilding a database or starting a compactor per VM.
 |---|---|---|
 | Move within the same bucket | Published prefix, durable attachment, new owner | The shared bucket and its retention records |
 | Fast move across buckets | Same checks plus verified access to remote backing files | Cold reads, some partial writes and compaction can require the old bucket |
-| Independent move | Destination can recover the final version with all source access blocked | Destination storage, WAL and control plane |
 | Saved snapshot | Immutable view and durable references | Its own placement policy, independent of the live volume |
 
-Use **independent** for planned regional evacuation. Offer **fast** when
-remote reads and source-region outages are acceptable. Never silently
-downgrade an independent move. Neither policy is automatic disaster
-recovery from a source that disappeared before the final cut.
+Moving a VM does not evacuate its bucket. Loss of a source region can
+interrupt reads of files that still live there. Bucket draining is future
+work. The first release has no independent cutover mode.
 
 ## Concrete example
 
@@ -44,11 +42,10 @@ new database path. Production needs an import into a running shared cell.
 The names below describe proposed operations.
 
 ```text
-prepare_move(volume, expected_epoch, destination, policy) -> attempt
+prepare_move(volume, expected_epoch, destination) -> attempt
 export_prefix(attempt, fenced_token) -> immutable_export
 stage_import(attempt, immutable_export, fresh_slot) -> prepared_root
-prove_local(prepared_or_live_root) -> receipt
-commit_move(attempt, expected_epoch, prepared_root, optional_receipt) -> new_epoch
+commit_move(attempt, expected_epoch, prepared_root) -> new_epoch
 abort_move(attempt, expected_epoch) -> decision
 move_status(attempt) -> decision, active_root, dependencies, bytes, last_error
 ```
@@ -56,7 +53,7 @@ move_status(attempt) -> decision, active_root, dependencies, bytes, last_error
 | Record | Keys and ownership |
 |---|---|
 | Route | Stable volume ID, monotonic epoch, active cell and slot, pending attempt and decision. One linearizable authority serializes changes. |
-| Move | Unique attempt ID, source epoch, destination, policy, phase, final export digest and prepared root. Bind every retry to this tuple. |
+| Move | Unique attempt ID, source epoch, destination, phase, final export digest and prepared root. Bind every retry to this tuple. |
 | Slot | Fresh, never reused physical key prefix in one cell. The cell records size, volume token, epoch, attempt and gate state. |
 | Export | Immutable digest of volume ID, size, token, source sequence, format, clipped table views in read order, referenced packs and their identities. Include any VM device snapshot binding. |
 | Object | Immutable ID containing origin cell incarnation, kind and physical file ID. Bind it to encoded length, format and a strong content digest. |
@@ -154,10 +151,8 @@ a VM with multiple writable disks requires a single decision covering the
 whole group. Start with one disk and reject partial group moves.
 
 1. **Prepare.** Use compare-and-swap (CAS) to change `Active(A,e)` to
-   `Moving(A,e,m,B)`. A still serves. Reserve a new B slot for attempt m and check placement,
-   capacity and object access. For an independent move, pre-copy a
-   preliminary immutable view while A runs. Keep the preliminary hold
-   until replaced or abandoned.
+   `Moving(A,e,m,B)`. A still serves. Reserve a new B slot for attempt m
+   and check placement, capacity and object access.
 2. **Freeze and fence.** Pause the VM, stop submissions, drain commands
    and serialize with timed writeback. Drain the overlay through the WAL
    for the first implementation. Propagate any error. Persist a source
@@ -175,19 +170,16 @@ whole group. Start with one disk and reject partial group moves.
    through a cold reader. For a fast move check owner grants, immutable
    versions and access, including pack dependencies. Use the owner's durable
    inventory and probe each store through the actual read path. Avoid a
-   round trip per object. An unprobed read can still fail. For independence
-   reconcile the *final* dependency set with verified pre-copies. Copy any missing
-   files, including concurrent compaction outputs. Prove locality below.
+   round trip per object. An unprobed read can still fail. Start demand-driven
+   replication only after the VM resumes.
    If the remaining work exceeds the pause budget, abort before commitment.
 5. **Commit.** Register the prepared digest on the moving record by CAS.
    Freeze that prepared root until the decision. CAS the exact record
-   to `Active(B,e+1)` and retain m's decision. Require a matching
-   locality receipt for independent mode. This is the only ownership
+   to `Active(B,e+1)` and retain m's decision. This is the only ownership
    change. Only then arm B's gate and resume the VM. A remains fenced.
 6. **Retire.** Remove A's old live slot after the decision and reader
-   drain. Preserve the export holds. Remove the preliminary hold and
-   unused staging objects. Keep the decision recoverable across retries
-   and later moves.
+   drain. Preserve the export holds. Remove unused staging objects.
+   Keep the decision recoverable across retries and later moves.
 
 SlateDB fences writers at the cell level. Each volume also needs its own
 gate. The current [commit path](../src/unikernel_local_wal.rs) assumes
@@ -209,23 +201,37 @@ A stale abort can only clean up its own staging resources.
 | Before commitment, including a failed fence or copy | Request abort by CAS. If it wins, invalidate staged B and recover A under the new epoch. If it loses, follow the durable decision. |
 | Decision reply lost | Read the authoritative decision. While it is unknown, keep fenced writers stopped. An abort request can lose to commit. |
 | Commit durable, B has not started | Recover B's prepared slot and activate it at the recorded epoch. Returning to A requires a new move. |
-| Source bucket unavailable after fast cutover | Continue supported local operations. Fail unresolved reads and dependent writes. Preserve holds and retry localization. |
+| Source bucket unavailable after fast cutover | Continue supported local operations. Fail unresolved reads and dependent writes. Preserve holds and retry when the source recovers. |
 | Worker dies during transfer or cleanup | Reopen durable progress, revalidate identities and retry the same conditional operation. A worker lease can expire without releasing data. |
 
-## Proving independence and managing copies
+## Demand-driven replication
 
-For an export, form the set of distinct live physical objects, including
-all referenced blob packs. Deduplicate by immutable identity. Compute
-transfer work by subtracting verified, retained objects in the destination
-region. Sum the encoded sizes of the remainder. Add metadata, verification
-traffic, retries and wasted preliminary copies when accounting for egress.
+A first miss fetches the required ranges into the local NVMe cache.
+Repeated hits on the same block add no transfer pressure. Track distinct
+bytes fetched remotely per immutable file in a bounded, expiring table.
+Exclude migration probes, scans by maintenance jobs and compaction reads.
+Eviction of a counter only loses a hint.
+
+Consider promoting an SST to the regional bucket when reads spread across
+the file and the expected savings justify the remaining transfer. Tune
+that decision with measured request costs, egress and cache reuse. Reuse
+a verified regional replica first. A referenced blob pack has its own
+identity, access pattern and placement checks.
+
+Before copying, recheck that a live root still needs the file and the
+entire object may enter the region. Cancel obsolete jobs when compaction
+removes the last interested reference. The mmap block cache stores
+serialized cache entries. Only reuse cached bytes for replication if they preserve
+the exact encoded ranges and identity. Fetch any missing bytes and verify
+the complete object before switching reads.
 
 * **Copy.** Reserve one regional copy job per identity. Coalesce waiters
   across cells and moves. Stream into a new generation under `replicas/`
   with a bounded buffer. Persist resumable progress by object or part.
   Verify byte count and content digest against the export before publishing
   a receipt. Compute digests when creating new files. For legacy objects
-  missing a trusted digest, budget a validation pass or refuse the move.
+  missing a trusted digest, validate against the origin or skip promotion
+  and keep the source hold.
   A provider-specific object tag alone is insufficient.
 * **Protect.** A verified copy becomes selectable only after the destination
   has a durable hold. Check each claim against the current generation so
@@ -235,27 +241,19 @@ traffic, retries and wasted preliminary copies when accounting for egress.
   edit against the expected root. If compaction or another move won,
   recompute the remaining dependencies and reuse valid copies. Never
   replace newer page contents with old transferred data.
-* **Prove.** Produce a receipt bound to the volume, owner attempt, export
-  digest, installed root and placement generation. Require verified local
-  bytes for every reachable object, plus local manifests, routing metadata,
-  keys, formats, WAL recovery and any VM state needed for resume. Reopen
-  with fresh caches and a store that rejects every source operation,
-  including manifest reads and listings. Check volume token and sample
-  reads. The complete inventory and byte verification establish coverage.
-  Sampling alone cannot do so.
 * **Release.** Drain readers and compactions that still use the old
-  placement before releasing their holds. For fast moves this can happen
-  long after the VM resumes. A failed release is retryable. Independent
-  service must continue even if A is unreachable during cleanup.
-  Send release requests from a separate reconciliation queue. The
-  independent cell's read, write, restart and GC paths do no source I/O.
+  placement before releasing their holds. Send named releases from a
+  separate reconciliation queue. A failed release is retryable. Preserve
+  holds for other roots, including snapshots and clones.
 
-An independence receipt covers the named root. Keep subsequent writes
-and compaction outputs in the destination's durability domain. A new
-import, placement change or concurrent handoff needs its own validation.
-An evacuation of **the entire source bucket** must also account for
-other tenants, snapshots, clones, outstanding grants and unfinished
-attempts. An independent live volume alone cannot authorize bucket deletion.
+### Future bucket drain
+
+Keep the owning store and immutable object identity on every durable
+reference. A future drain must account for live volumes, idle snapshots,
+clones, packs, outstanding holds and unfinished transfers, including files
+that nobody reads. Cache contents and the absence of active VMs cannot
+establish that a bucket is safe to remove. Defer the drain workflow and
+its completion checks.
 
 ### Source retention and GC races
 
@@ -346,17 +344,17 @@ read may first need index and filter ranges across a long network path.
    interrupt a transfer, and run GC during import and release. Require
    at most one authorized writer, recovery of all acknowledged barriers
    within the WAL failure model, and eventual cleanup after recovery.
-4. **Prove regional independence.** Run the two policies with cold and
-   warm caches. Disable the source store, source WAL, and source services.
-   Fast mode must signal failures for unresolved blocks. Independent mode
-   must cold boot, read the full image including holes and metadata, write,
-   flush, restart, compact and collect with zero source calls. Separately
-   test a saved snapshot whose retention policy still requires A.
+4. **Test promotion.** A small read and repeated hits on one page
+   must not enqueue a full SST. Drive distributed reads across a file.
+   Check for one verified copy across concurrent tenants. Race promotion
+   against compaction. Restart with cold caches and block source access.
+   Promoted data must read locally. Unresolved remote data must fail
+   explicitly. Confirm an idle snapshot still protects its source files.
 5. **Measure cost.** Try 2, 40 and 100 ms simulated object-store round
    trips, then actual regional stores. Cover 1, 16 and 128 active volumes,
    repeated moves, skewed hot sets, idle snapshots and a write-heavy
    neighbor. Compare ordinary local service against moving one tenant.
-   Report pause time separately from pre-copy and catch-up, p50/p99 read,
+   Report pause time separately from background replication, p50/p99 read,
    partial write and flush latency, maximum write stall, object requests,
    cross-region bytes by cause, retained bytes by root, RSS, cache residency
    and threads. Account for duplicated transfer during compaction.
@@ -366,7 +364,8 @@ read may first need index and filter ranges across a long network path.
 Run `python3 scripts/check-volume-migration.py`. The
 [bounded model](../scripts/check-volume-migration.py) enumerates durable
 step orderings for one move, one potentially late write and one old
-reader. It checks both policies and includes deliberately unsafe variants.
+reader. Its fast path covers the proposed release. The independent
+path is a comparison case only. Both include deliberately unsafe variants.
 It treats a lost reply as recovery from the same durable state. Atomic
 control decisions, correct conditional updates and reliable storage are
 assumptions. It does not simulate real WAL recovery, simultaneous moves,
