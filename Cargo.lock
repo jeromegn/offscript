@@ -3781,6 +3781,7 @@ dependencies = [
  "crc-fast",
  "flate2",
  "foldhash 0.2.0",
+ "futures-core",
  "greff-wal",
  "hashbrown 0.17.1",
  "http-body-util",

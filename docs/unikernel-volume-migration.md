@@ -5,6 +5,11 @@ replication. Switch write ownership after the destination can recover
 without the original compute host. Cold files can stay in their original
 bucket indefinitely. A move schedules no full-volume copy.
 
+The [local experiment](unikernel-local-wal-move.md) implements an offline
+move and automatic SST promotion between two filesystem object stores.
+The distributed control plane and cloud storage interfaces below are design
+work.
+
 Start with a bucket per region and one shared SlateDB database per storage
 cell. A host can run several cells. Use distinct prefixes for each cell
 and one regional namespace for replicas. Placement can change without

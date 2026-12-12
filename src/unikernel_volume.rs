@@ -353,6 +353,9 @@ pub fn format_fat32(file: &File, capacity: u64, serial: u32) -> Result<()> {
 pub const VOLUME_HELP: &str = "\
   offscript vm volume create <app> --size-mb MB [--name NAME] [--state-dir DIR] [--json]
   offscript vm volume create <app> --local-wal --size-mb MB [--name NAME] [--state-dir DIR] (feature unikernel-local-wal)
+  offscript vm volume move <app> --local-wal --state-dir FROM --to-state-dir TO [--name NAME]
+                      Experimental offline move. Stop both deploys and keep the source
+                      object directory accessible to the destination for cold reads.
   offscript vm volume list [<app>] [--state-dir DIR] [--json]
   offscript vm volume destroy <app> [--name NAME] --yes [--state-dir DIR]
                       App volumes (default name `data`), attached at /nvme by `vm deploy` when a
@@ -364,9 +367,9 @@ fn human_mb(bytes: u64) -> String {
     format!("{:.1} MiB", bytes as f64 / (1u64 << 20) as f64)
 }
 
-/// `offscript vm volume <create|list|destroy> ...`.
+/// `offscript vm volume <create|move|list|destroy> ...`.
 pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
-    let sub = args.next().context("usage: offscript vm volume <create|list|destroy> ...")?;
+    let sub = args.next().context("usage: offscript vm volume <create|move|list|destroy> ...")?;
     let mut positional = Vec::new();
     let mut size_mb = None;
     let mut name = crate::unikernel_package::DEFAULT_VOLUME_NAME.to_owned();
@@ -374,6 +377,8 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     let mut json = false;
     #[cfg(feature = "unikernel-local-wal")]
     let mut local_wal = false;
+    #[cfg(feature = "unikernel-local-wal")]
+    let mut destination = None;
     let mut yes = false;
     while let Some(arg) = args.next() {
         let mut value = |flag: &str| args.next().with_context(|| format!("{flag} requires a value"));
@@ -384,8 +389,13 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
             }
             #[cfg(feature = "unikernel-local-wal")]
             "--local-wal" => {
-                ensure!(sub == "create", "--local-wal only supports volume creation");
+                ensure!(matches!(sub.as_str(), "create" | "move"), "--local-wal requires create or move");
                 local_wal = true;
+            }
+            #[cfg(feature = "unikernel-local-wal")]
+            "--to-state-dir" => {
+                ensure!(sub == "move", "--to-state-dir requires move");
+                destination = Some(PathBuf::from(value(&arg)?));
             }
             "--name" => name = value(&arg)?,
             "--state-dir" => state_dir = Some(PathBuf::from(value(&arg)?)),
@@ -394,6 +404,17 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
             s if s.starts_with('-') => bail!("unknown `vm volume {sub}` flag {s}"),
             _ => positional.push(arg),
         }
+    }
+    #[cfg(feature = "unikernel-local-wal")]
+    if sub == "move" {
+        ensure!(local_wal && positional.len() == 1 && !json && !yes && size_mb.is_none(),
+            "usage: vm volume move <app> --local-wal --state-dir FROM --to-state-dir TO [--name NAME]");
+        let src = state_dir.context("move requires --state-dir")?;
+        let dst = destination.context("move requires --to-state-dir")?;
+        let app = &positional[0];
+        crate::unikernel_local_wal::move_volume(&src, &dst, app, &name)?;
+        println!("moved {app}/{name} to {}. Keep {} accessible for remote reads.", dst.display(), src.display());
+        return Ok(());
     }
     let state_dir = match state_dir {
         Some(d) => d,

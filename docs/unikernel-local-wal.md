@@ -35,6 +35,10 @@ guest on first use. The prototype has no import from a file image, online
 provisioning, list, destroy, resizing or rewind to older durable tokens.
 The existing file commands use a separate namespace.
 
+To move one stopped volume between local stores, see
+[offline moves and SST replicas](unikernel-local-wal-move.md).
+The destination can continue to depend on the source object directory.
+
 The durable state lives in `.local-wal/peer` and `.local-wal/objects`.
 The latter uses the filesystem object-store adapter with file and directory
 sync enabled. Keep both together. They can share a failure domain. The

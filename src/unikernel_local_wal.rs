@@ -34,11 +34,14 @@ use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 
 #[cfg(test)]
 mod fork_probe;
+mod migration;
 mod mmap_block_cache;
+mod replica;
 use greff_wal::slatedb::db_cache::{
     SplitCache,
     foyer::{FoyerCache, FoyerCacheOptions},
 };
+pub(crate) use migration::move_volume;
 use mmap_block_cache::MmapBlockCache;
 
 use crate::unikernel_package::deploy::{NvmeDiskRequest, ProvidedDisk};
@@ -64,6 +67,8 @@ struct Cell {
     db: Db,
     runtime: Handle,
     _exclusive: File,
+    region: Arc<replica::Region>,
+    cache: Arc<dyn greff_wal::slatedb::db_cache::DbCache>,
 }
 
 // Follow Greff's embedded cell configuration. Notifications let the worker
@@ -187,9 +192,10 @@ impl Store {
                 },
             ))))
             .build();
+        let cache = Arc::new(cache);
         let db = Db::builder(PREFIX, objects)
             .with_settings(cell_settings())
-            .with_db_cache(Arc::new(cache), 1)
+            .with_db_cache(cache.clone(), 1)
             .with_gc_builder(gc)
             .with_wal_writer(Box::new(wal.writer_init()))
             .build()
@@ -198,6 +204,8 @@ impl Store {
             db,
             runtime: Handle::current(),
             _exclusive: lock,
+            region: Arc::new(replica::Region::new(dir.canonicalize()?)),
+            cache,
         });
         let (stop, rx) = oneshot::channel();
         let publisher = tokio::spawn(publish_after_age(cell.clone(), age, rx));
@@ -216,6 +224,7 @@ impl Store {
     pub(crate) async fn close(self) -> Result<()> {
         let _ = self.stop.send(());
         let joined = self.publisher.await;
+        self.cell.region.join().await;
         // SlateDB's normal close also publishes any remaining memtable.
         let db = self.cell.db.close().await;
         // with_db_cache borrows the cache. Only close it once the writer,
@@ -312,20 +321,15 @@ impl Cell {
         let meta = self.db.get(key.at(META)).await?.with_context(|| format!(
             "missing local WAL volume {app}/{name}, create with vm volume create {app} --local-wal --name {name} --size-mb MB"
         ))?;
-        ensure!(meta.len() == 16, "invalid local WAL volume metadata");
-        let size = u64::from_be_bytes(meta[..8].try_into()?);
-        let token = u64::from_be_bytes(meta[8..].try_into()?);
-        use crate::unikernel_volume::{MAX_VOLUME_MB, MIN_VOLUME_MB};
-        ensure!(
-            (MIN_VOLUME_MB << 20..=MAX_VOLUME_MB << 20).contains(&size) && size % (1 << 20) == 0,
-            "invalid local WAL volume size"
-        );
-        Ok(Disk {
+        let (key, meta, imports) = migration::resolve(self, key, meta).await?;
+        let (size, token) = decode_metadata(&meta)?;
+        Ok(Disk(Arc::new(Attachment {
             cell: self.clone(),
+            imports,
             key,
             size,
-            token: Arc::new(AtomicU64::new(token)),
-        })
+            token: AtomicU64::new(token),
+        })))
     }
 
     async fn page(&self, key: Key, index: u64) -> Result<Option<Bytes>> {
@@ -336,12 +340,27 @@ impl Cell {
         );
         Ok(value)
     }
+}
 
-    async fn read(&self, key: Key, mut off: u64, mut buf: &mut [u8]) -> Result<()> {
+impl Disk {
+    async fn page(&self, index: u64) -> Result<Option<Bytes>> {
+        let page = self.cell.page(self.key, index).await?;
+        if page.is_some() {
+            return Ok(page);
+        }
+        for run in &self.imports {
+            if let Some(page) = run.get(index).await? {
+                return Ok(Some(page));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn read(&self, mut off: u64, mut buf: &mut [u8]) -> Result<()> {
         while !buf.is_empty() {
             let start = off as usize % BLOCK;
             let n = buf.len().min(BLOCK - start);
-            if let Some(page) = self.page(key, off / BLOCK as u64).await? {
+            if let Some(page) = self.page(off / BLOCK as u64).await? {
                 buf[..n].copy_from_slice(&page[start..start + n]);
             } else {
                 buf[..n].fill(0);
@@ -376,6 +395,18 @@ impl Key {
     }
 }
 
+fn decode_metadata(meta: &[u8]) -> Result<(u64, u64)> {
+    ensure!(meta.len() == 16, "invalid local WAL volume metadata");
+    let size = u64::from_be_bytes(meta[..8].try_into()?);
+    let token = u64::from_be_bytes(meta[8..].try_into()?);
+    use crate::unikernel_volume::{MAX_VOLUME_MB, MIN_VOLUME_MB};
+    ensure!(
+        (MIN_VOLUME_MB << 20..=MAX_VOLUME_MB << 20).contains(&size) && size % (1 << 20) == 0,
+        "invalid local WAL volume size"
+    );
+    Ok((size, token))
+}
+
 fn metadata(size: u64, token: u64) -> [u8; 16] {
     let mut bytes = [0; 16];
     bytes[..8].copy_from_slice(&size.to_be_bytes());
@@ -383,12 +414,24 @@ fn metadata(size: u64, token: u64) -> [u8; 16] {
     bytes
 }
 
+// Pending I/O owns one reference. Keep the read plan and the token in
+// the same allocation so a submission never copies a key or clones readers.
 #[derive(Clone)]
-struct Disk {
+struct Disk(Arc<Attachment>);
+
+impl std::ops::Deref for Disk {
+    type Target = Attachment;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+struct Attachment {
+    imports: Box<[migration::Run]>,
     cell: Arc<Cell>,
     key: Key,
     size: u64,
-    token: Arc<AtomicU64>,
+    token: AtomicU64,
 }
 
 impl Disk {
@@ -446,7 +489,7 @@ impl Disk {
             }
             // A page can have several disjoint updated sectors. Fetch its
             // previous contents once and apply every patch before inserting it.
-            let mut page = match self.cell.page(self.key, index).await? {
+            let mut page = match self.page(index).await? {
                 Some(value) => value.to_vec(),
                 None => vec![0; BLOCK],
             };
@@ -488,7 +531,7 @@ impl NvmeBlockBackend for Disk {
         self.check(off, buf.len())?;
         self.cell
             .runtime
-            .block_on(self.cell.read(self.key, off, buf))
+            .block_on(self.read(off, buf))
             .map_err(io::Error::other)
     }
 
@@ -497,13 +540,12 @@ impl NvmeBlockBackend for Disk {
         if let Err(e) = self.check(off, len) {
             return StoragePoll::Ready(Err(e));
         }
-        let cell = self.cell.clone();
-        let key = self.key;
+        let disk = self.clone();
         let start = off as usize % BLOCK;
         if len <= BLOCK - start {
             // A memtable hit can fill guest memory without parking the VM,
             // allocating a result buffer or scheduling another CPU slice.
-            let mut lookup = Box::pin(async move { cell.page(key, off / BLOCK as u64).await });
+            let mut lookup = Box::pin(async move { disk.page(off / BLOCK as u64).await });
             let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
             let copy = move |page: Option<Bytes>, out: &mut [u8]| match page {
                 Some(page) => out.copy_from_slice(&page[start..start + len]),
@@ -528,9 +570,7 @@ impl NvmeBlockBackend for Disk {
         }
         StoragePoll::Pending(Box::pin(async move {
             let mut buf = vec![0; len];
-            cell.read(key, off, &mut buf)
-                .await
-                .map_err(io::Error::other)?;
+            disk.read(off, &mut buf).await.map_err(io::Error::other)?;
             Ok(ReadCompletion::Bytes(buf))
         }))
     }
@@ -707,15 +747,15 @@ mod tests {
         let disk = store.cell.attach("app", "data").await?;
         let before = store.blocks.disk_read_ios();
         let mut out = vec![0; data.len()];
-        store.cell.read(disk.key, 0, &mut out).await?;
+        disk.read(0, &mut out).await?;
         assert_eq!(out, data);
         assert!(store.blocks.disk_read_ios() > before);
         store.blocks.clear();
         out.fill(0);
-        store.cell.read(disk.key, 0, &mut out).await?;
+        disk.read(0, &mut out).await?;
         assert_eq!(out, data);
         disk.commit(disk.own(&[(0, &[99; BLOCK])])?).await?;
-        store.cell.read(disk.key, 0, &mut out).await?;
+        disk.read(0, &mut out).await?;
         assert_eq!(&out[..BLOCK], &[99; BLOCK]);
         assert_eq!(&out[BLOCK..], &data[BLOCK..]);
         drop(disk);
@@ -774,13 +814,13 @@ mod tests {
         let b = next.cell.attach("b", "data").await?;
         assert_eq!(a.durable_token(), token);
         let mut out = vec![0; 3 * BLOCK];
-        next.cell.read(a.key, 0, &mut out).await?;
+        a.read(0, &mut out).await?;
         let mut expected = vec![7; out.len()];
         for (off, data) in patches {
             expected[off as usize..off as usize + data.len()].copy_from_slice(data);
         }
         assert_eq!(out, expected);
-        next.cell.read(b.key, 0, &mut out).await?;
+        b.read(0, &mut out).await?;
         assert_eq!(&out[..512], &[8; 512]);
         assert!(out[512..].iter().all(|b| *b == 0));
         published(&next.cell.db, seq).await;
