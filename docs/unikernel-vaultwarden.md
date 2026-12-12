@@ -28,8 +28,9 @@ The port itself is described in `UNIKERNEL_WASM.md` on the Vaultwarden branch
 [unikernel-packaging.md](unikernel-packaging.md).
 
 The [RustCrypto password hashing update](unikernel-pbkdf2.md) brings
-the median password grant to 217 ms on this host. The older measurement
-tables below use the original port.
+the median password grant to 87 ms with SHA-NI and 221 ms with the
+virtual CPU’s SHA bit masked. The older measurement tables below use
+the original port.
 
 ## From a clean checkout to a running vault
 

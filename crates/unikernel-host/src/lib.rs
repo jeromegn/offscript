@@ -85,8 +85,8 @@ pub struct UnikernelHostState {
     /// whenever the host changes `resume_generation` or `rng_seed`, sharing no
     /// state with it.
     math_rng: [u64; 4],
-    /// The `ControlPage::rng_seed` `math_rng` was last seeded under.
-    math_seen_seed: [u64; 4],
+    /// Last seed observed by the math and password imports.
+    seen_rng_seed: [u64; 4],
     /// `resume_generation` changed: reseed `math_rng` at its next use (not
     /// eagerly, so the guest CSPRNG's stream depends only on what draws it).
     math_reseed_pending: bool,
@@ -154,7 +154,7 @@ impl UnikernelHostState {
             tsc_khz: unsafe { read_volatile(&raw const ctrl.tsc_khz) }.max(1_000_000),
             wall_clock_ns: unsafe { read_volatile(&raw const ctrl.wall_clock_ns) },
             math_rng,
-            math_seen_seed: unsafe { read_volatile(&raw const ctrl.rng_seed) },
+            seen_rng_seed: unsafe { read_volatile(&raw const ctrl.rng_seed) },
             math_reseed_pending: false,
             seen_resume_gen: unsafe { read_volatile(&raw const ctrl.resume_generation) },
             host_cap_flags,
@@ -258,10 +258,24 @@ impl UnikernelHostState {
         (self.now_ns() / 1_000_000) as f64
     }
 
+    /// A hibernated L2 can resume on its own queues with the same
+    /// generation but a new seed. Discard cached CPU capabilities before
+    /// choosing a digest. Avoid touching the seed on ordinary clock reads.
+    #[inline(always)]
+    fn sync_crypto_context(&mut self) {
+        self.sync_resume_generation();
+        let ctrl = SLOT2_GPA as *const ControlPage;
+        let seed = unsafe { read_volatile(&raw const (*ctrl).rng_seed) };
+        if csprng::seed_differs(&seed, &self.seen_rng_seed) {
+            self.seen_rng_seed = seed;
+            self.math_reseed_pending = true;
+            hw_crypto::invalidate_features();
+        }
+    }
+
     /// Restart `Math.random` from [`csprng`] under the host's current seed.
     #[cold]
-    fn reseed_math_random(&mut self, seed: [u64; 4]) {
-        self.math_seen_seed = seed;
+    fn reseed_math_random(&mut self) {
         self.math_reseed_pending = false;
         self.math_rng = math_random_seed();
     }
@@ -269,13 +283,9 @@ impl UnikernelHostState {
     /// One `Math.random` step (`xoshiro256**`; never for anything security-relevant).
     #[inline(always)]
     fn math_random_u64(&mut self) -> u64 {
-        self.sync_resume_generation();
-        // A restore can keep its generation (a hibernated `L2` resuming on
-        // its own queues) and still bring a new seed.
-        let ctrl = SLOT2_GPA as *const ControlPage;
-        let seed = unsafe { read_volatile(&raw const (*ctrl).rng_seed) };
-        if self.math_reseed_pending || csprng::seed_differs(&seed, &self.math_seen_seed) {
-            self.reseed_math_random(seed);
+        self.sync_crypto_context();
+        if self.math_reseed_pending {
+            self.reseed_math_random();
         }
         let s = &mut self.math_rng;
         let result = (s[1].wrapping_mul(5)).rotate_left(7).wrapping_mul(9);
@@ -546,6 +556,7 @@ fn link_matching(
                 let Some(mem) = caller.get_export("memory").and_then(Extern::into_memory) else {
                     return 2;
                 };
+                caller.data_mut().sync_crypto_context();
                 offscript_unikernel_crypto::password::pbkdf2_sha256(
                     mem.data_mut(&mut caller), mode, (password, password_len),
                     (salt, salt_len), rounds, key,

@@ -1,6 +1,7 @@
 //! One bounded PBKDF2-HMAC-SHA256 block for native wasm32 applications.
 
-use sha2::Sha256;
+mod sha256;
+
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
@@ -31,7 +32,7 @@ pub fn pbkdf2_sha256(
         return 2;
     };
     let mut derived = Zeroizing::new([0u8; 32]);
-    pbkdf2::pbkdf2_hmac::<Sha256>(password, salt, rounds, &mut *derived);
+    pbkdf2::pbkdf2_hmac::<sha256::Sha256>(password, salt, rounds, &mut *derived);
     if mode == 1 {
         return if bool::from(derived[..].ct_eq(expected)) {
             0

@@ -5367,11 +5367,23 @@ serve(async (req) => {
     (param i32 i32 i32 i32 i32 i32 i32) (result i32) i32.const -1)
   (data (i32.const 0) "passwordsalt")
   (data (i32.const 32) "\ae\4d\0c\95\af\6b\46\d3\2d\0a\df\f9\28\f0\6d\d0\2a\30\3f\8e\f3\c2\51\df\d6\e2\d8\5a\95\47\4c\43")
+  ;; Independent hashlib.pbkdf2_hmac vectors with zero-filled password and salt.
+  (data (i32.const 128) "\f7\ce\0b\65\3d\2d\72\a4\10\8c\f5\ab\e9\12\ff\dd\77\76\16\db\bb\27\a7\0e\82\04\f3\ae\2d\0f\6f\ad")
+  (data (i32.const 160) "\28\03\6d\e2\1a\4a\f3\f6\6b\f7\7d\db\b5\61\73\11\ce\8b\9d\f7\df\e1\75\27\28\25\bb\6d\9b\8b\0e\17")
+  (data (i32.const 192) "\f6\bc\55\b3\36\a4\01\a3\52\10\e4\f7\8e\9f\17\93\97\ef\f2\90\21\ca\46\72\ee\24\53\76\75\d4\24\a4")
+  (func $zeros (param $pw i32) (param $salt i32) (param $it i32) (param $key i32)
+    (if (call $pbkdf2 (i32.const 1) (i32.const 256) (local.get $pw)
+          (i32.const 256) (local.get $salt) (local.get $it) (local.get $key))
+        (then unreachable)))
   (func $check (param $op i32) (param $pw i32) (param $it i32) (param $key i32) (param $rc i32)
     (if (i32.ne (call $pbkdf2 (local.get $op) (local.get $pw) (i32.const 8)
                    (i32.const 8) (i32.const 4) (local.get $it) (local.get $key))
                 (local.get $rc)) (then unreachable)))
   (func (export "_initialize")
+    ;; Empty inputs, long HMAC key with two-block padding, maximum inputs.
+    i32.const 0 i32.const 0 i32.const 1 i32.const 128 call $zeros
+    i32.const 65 i32.const 52 i32.const 3 i32.const 160 call $zeros
+    i32.const 4096 i32.const 4096 i32.const 17 i32.const 192 call $zeros
     ;; Reject invalid requests without overwriting the known hash.
     i32.const 0 i32.const -1 i32.const 2 i32.const 32 i32.const 2 call $check
     i32.const 0 i32.const 0 i32.const 0 i32.const 32 i32.const 3 call $check
