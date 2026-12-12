@@ -532,6 +532,28 @@ fn link_matching(
     // -----------------------------------------------------------------------
     wasi::link_wasi(linker, &mut wanted)?;
 
+    // Native Wasm applications pass offsets in their own linear memory.
+    // The entire operation runs in the guest kernel.
+    const CRYPTO: &str = "offscript_crypto_v1";
+    const PBKDF2: &str = "ocv1_pbkdf2_sha256";
+    if wanted(CRYPTO, PBKDF2) {
+        linker.func_wrap(
+            CRYPTO,
+            PBKDF2,
+            |mut caller: Caller<'_, UnikernelHostState>,
+             mode: u32, password: u32, password_len: u32, salt: u32, salt_len: u32,
+             rounds: u32, key: u32| -> i32 {
+                let Some(mem) = caller.get_export("memory").and_then(Extern::into_memory) else {
+                    return 2;
+                };
+                offscript_unikernel_crypto::password::pbkdf2_sha256(
+                    mem.data_mut(&mut caller), mode, (password, password_len),
+                    (salt, salt_len), rounds, key,
+                )
+            },
+        )?;
+    }
+
     // -----------------------------------------------------------------------
     // Lightweight console hooks (used by native WAT/Phase 1-2 tests)
     // -----------------------------------------------------------------------

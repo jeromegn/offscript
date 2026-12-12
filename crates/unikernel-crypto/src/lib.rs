@@ -13,6 +13,8 @@ extern crate alloc;
 pub mod csprng;
 pub mod deflate;
 pub mod hw_crypto;
+#[cfg(feature = "password")]
+pub mod password;
 
 #[cfg(test)]
 mod tests;

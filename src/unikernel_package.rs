@@ -1072,8 +1072,12 @@ fn l0_variant_for(rt_id: &str, prefer_node: bool) -> Result<PackageKind> {
     }
 }
 
+#[path = "unikernel_package_pbkdf2.rs"]
+mod guest_pbkdf2;
+
 fn build_wasm_unit(opts: &PackageOptions, wasm: &[u8]) -> Result<BuiltUnit> {
-    let shape = WasmShape::parse(wasm)?;
+    use std::borrow::Cow;
+    let mut shape = WasmShape::parse(wasm)?;
     if let Some(rt_id) = shape.runtime_import.clone() {
         // A `--link runtime` Offscript unit: boots on the matching shared `L0`.
         let kind = l0_variant_for(&rt_id, opts.node_compat)?;
@@ -1105,16 +1109,17 @@ fn build_wasm_unit(opts: &PackageOptions, wasm: &[u8]) -> Result<BuiltUnit> {
         // continues into the request loop): synthesize it for reactors
         // (`_initialize`) and commands (`_start`).
         if shape.has_export(RUN_EXPORT) {
-            (wasm.to_vec(), AppHandler::WasmHttpDispatch, RUN_EXPORT.to_owned(), CALL_OFFSCRIPT_RUN, None)
+            (Cow::Borrowed(wasm), AppHandler::WasmHttpDispatch, RUN_EXPORT.to_owned(), CALL_OFFSCRIPT_RUN, None)
         } else {
             let init = ["_initialize", "_start"].into_iter().find(|n| shape.has_export(n));
             let rewritten = add_run_export(wasm, &shape, init)?;
-            (rewritten, AppHandler::WasmHttpDispatch, RUN_EXPORT.to_owned(), CALL_OFFSCRIPT_RUN, init.map(str::to_owned))
+            (Cow::Owned(rewritten), AppHandler::WasmHttpDispatch, RUN_EXPORT.to_owned(), CALL_OFFSCRIPT_RUN, init.map(str::to_owned))
         }
     } else {
         let info = inspect_wasm_module(wasm, opts.export.as_deref())?;
-        (wasm.to_vec(), AppHandler::Script, info.entry_export, info.call_kind, None)
+        (Cow::Borrowed(wasm), AppHandler::Script, info.entry_export, info.call_kind, None)
     };
+    let unit_wasm = guest_pbkdf2::link(unit_wasm, &mut shape)?;
     let rt_wasm = passthrough_runtime(&shape)?;
     let compile_ms = ms(t);
     let t = Instant::now();
@@ -1185,6 +1190,7 @@ struct WasmShape {
     /// Signatures of every function (imported first).
     func_sigs: Vec<Option<(usize, usize)>>,
     type_count: u32,
+    pbkdf2: Option<(u32, u32)>,
     http_dispatch: bool,
     /// `offscript-runtime:<id>` import: a `--link runtime` Offscript unit.
     runtime_import: Option<String>,
@@ -1262,6 +1268,17 @@ impl WasmShape {
                 _ => {}
             }
         }
+        let mut pbkdf2 = None;
+        if let Some((_, index)) = func_exports.iter().find(|(n, _)| n == guest_pbkdf2::MARKER) {
+            use wasmparser::ValType::I32;
+            let ty = *func_type_idx.get(*index as usize).context("invalid PBKDF2 export")?;
+            ensure!(
+                types.get(ty as usize).and_then(Option::as_ref)
+                    .is_some_and(|(p, r)| p == &[I32; 7] && r == &[I32]),
+                "PBKDF2 marker must have signature (i32 x 7) -> i32"
+            );
+            pbkdf2 = Some((*index, ty));
+        }
         let func_sigs = func_type_idx
             .iter()
             .map(|&t| types.get(t as usize).and_then(|s| s.as_ref()).map(|(p, r)| (p.len(), r.len())))
@@ -1275,6 +1292,7 @@ impl WasmShape {
             func_exports,
             func_sigs,
             type_count: types.len() as u32,
+            pbkdf2,
             http_dispatch,
             runtime_import,
             offscript_whole,
@@ -5336,6 +5354,69 @@ serve(async (req) => {
     (i32.const 0))
 )
 "#;
+
+    #[test]
+    fn pbkdf2_guest_marker_derives_and_verifies_inside_the_vm() {
+        // No existing imports. Linking must insert the import section and
+        // remap the app's functions, including the synthesized run shim.
+        // PBKDF2-HMAC-SHA256("password", "salt", 2), one block.
+        let app = COUNTER_WAT.replace(
+            r#"(func (export "_initialize")"#,
+            r#"
+  (func $pbkdf2 (export "offscript_crypto_v1.ocv1_pbkdf2_sha256")
+    (param i32 i32 i32 i32 i32 i32 i32) (result i32) i32.const -1)
+  (data (i32.const 0) "passwordsalt")
+  (data (i32.const 32) "\ae\4d\0c\95\af\6b\46\d3\2d\0a\df\f9\28\f0\6d\d0\2a\30\3f\8e\f3\c2\51\df\d6\e2\d8\5a\95\47\4c\43")
+  (func $check (param $op i32) (param $pw i32) (param $it i32) (param $key i32) (param $rc i32)
+    (if (i32.ne (call $pbkdf2 (local.get $op) (local.get $pw) (i32.const 8)
+                   (i32.const 8) (i32.const 4) (local.get $it) (local.get $key))
+                (local.get $rc)) (then unreachable)))
+  (func (export "_initialize")
+    ;; Reject invalid requests without overwriting the known hash.
+    i32.const 0 i32.const -1 i32.const 2 i32.const 32 i32.const 2 call $check
+    i32.const 0 i32.const 0 i32.const 0 i32.const 32 i32.const 3 call $check
+    i32.const 0 i32.const 0 i32.const 1000001 i32.const 32 i32.const 3 call $check
+    i32.const 0 i32.const 0 i32.const 2 i32.const 2097121 i32.const 2 call $check
+    i32.const 2 i32.const 0 i32.const 2 i32.const 32 i32.const 1 call $check
+    i32.const 1 i32.const 1 i32.const 2 i32.const 32 i32.const 9 call $check
+    i32.const 1 i32.const 0 i32.const 2 i32.const 32 i32.const 0 call $check
+    ;; Derive over the inputs, then compare the entire block.
+    i32.const 0 i32.const 0 i32.const 2 i32.const 0 i32.const 0 call $check
+    (if (i64.ne (i64.load (i32.const 0)) (i64.load (i32.const 32))) (then unreachable))
+    (if (i64.ne (i64.load (i32.const 8)) (i64.load (i32.const 40))) (then unreachable))
+    (if (i64.ne (i64.load (i32.const 16)) (i64.load (i32.const 48))) (then unreachable))
+    (if (i64.ne (i64.load (i32.const 24)) (i64.load (i32.const 56))) (then unreachable))
+"#,
+        );
+        let dir = scratch("pbkdf2");
+        let src = dir.join("hash.wat");
+        fs::write(&src, app).unwrap();
+        let pkg = dir.join("hash.offspkg");
+        package(&PackageOptions {
+            input: src,
+            output: pkg.clone(),
+            name: Some("hash".into()),
+            version: Some("1.0.0".into()),
+            memory_mb: Some(64),
+            ..Default::default()
+        }).unwrap();
+        runtime().block_on(async {
+            let server = DeployServerBuilder::new(deploy_opts(vec![pkg], &dir.join("state"))).start().await.unwrap();
+            let addr = server.address.unwrap();
+            let reply = client(addr, &["hash"]).get(format!("http://hash.localhost:{}/", addr.port()))
+                .send().await.unwrap();
+            assert_eq!(reply.text().await.unwrap(), "1/1");
+            server.shutdown().await.unwrap();
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pbkdf2_marker_rejects_the_wrong_signature() {
+        let bad = wat::parse_str(r#"(module
+            (func (export "offscript_crypto_v1.ocv1_pbkdf2_sha256") (param i64)))"#).unwrap();
+        assert!(WasmShape::parse(&bad).is_err());
+    }
 
     /// Native Wasm is never booted at package time and never snapshotted:
     /// the package is code only (even with a healthcheck), and each start

@@ -12,8 +12,17 @@ miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-
 # the guest's dependency tree through `rsa` -> `num-bigint-dig` -> `rand`.
 rand_chacha = { version = "=0.3.1", default-features = false }
 
-# Differential tests against the RustCrypto crates the reference CLI uses
-# (`crates/crypto-host`). Not part of the guest build.
+# The guest's optional linear-memory PBKDF2 entry point. No system or
+# assembly backend. The network-only build does not use this feature.
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"], optional = true }
+sha2 = { version = "0.10", default-features = false, optional = true }
+subtle = { version = "2.6", default-features = false, optional = true }
+zeroize = { version = "1", default-features = false, optional = true }
+
+[features]
+password = ["dep:pbkdf2", "dep:sha2", "dep:subtle", "dep:zeroize"]
+
+# Differential tests of the existing hardware kernels.
 [dev-dependencies]
 sha1 = { version = "0.10", default-features = false }
 sha2 = { version = "0.10", default-features = false }

@@ -27,6 +27,10 @@ The port itself is described in `UNIKERNEL_WASM.md` on the Vaultwarden branch
 `unikernel/wasm`. The package format and `deploy` are described in
 [unikernel-packaging.md](unikernel-packaging.md).
 
+The [RustCrypto password hashing update](unikernel-pbkdf2.md) brings
+the median password grant to 217 ms on this host. The older measurement
+tables below use the original port.
+
 ## From a clean checkout to a running vault
 
 Requirements:
@@ -263,7 +267,7 @@ faster than the harness figure.
   SSO), email, WebAuthn and WebSocket notifications (see `UNIKERNEL_WASM.md`).
   Clients sync on login and on manual refresh.
 - **One VM per app with a volume.** Requests are serialized. A password login
-  occupies the VM for about 0.47 s (server-side PBKDF2, 600,000 iterations).
+  occupies the VM for about 0.22 s with guest PBKDF2 at 600,000 iterations.
 - **PostgreSQL** is out of scope: it needs guest TCP sockets.
 
 ## Raising the upload cap
