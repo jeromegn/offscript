@@ -170,6 +170,138 @@ pub struct ListenerOptions {
     /// When set, connections whose `SO_PEERCRED` uid is not listed are closed
     /// before any byte is read. Use `[0]` for a root `tailscaled`.
     pub trusted_peer_uids: Option<Vec<u32>>,
+    /// How long a connection may wait for the next request head (default
+    /// [`DEFAULT_IDLE_TIMEOUT`]).
+    pub idle_timeout: Option<Duration>,
+    /// Tracks connections for [`ConnectionSet::drain`]; share one set across
+    /// listeners to drain them together.
+    pub connections: ConnectionSet,
+}
+
+/// How long a connection may sit between requests, and how long a request
+/// head may take to arrive. Both are hyper's `header_read_timeout`, which
+/// hyper 1.x re-arms whenever a keep-alive connection goes idle, so they
+/// cannot be set separately.
+///
+/// `tailscaled`'s serve proxy pools connections in a Go `http.Transport` with
+/// `IdleConnTimeout: 90s` (tailscale v1.104.5, `ipn/ipnlocal/serve.go`).
+/// 120 s outlasts that by 30 s, so `tailscaled` always closes an idle pooled
+/// connection first, and never sends a request into a connection we are
+/// closing. A peer that starts a request head and stalls is still cut off,
+/// after 120 s.
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The connections served by one or more listeners, for a graceful drain.
+/// Cost per connection: one counter update at open and close and one watch
+/// receiver; nothing per request.
+#[derive(Clone)]
+pub struct ConnectionSet(Arc<ConnectionsInner>);
+
+/// [`ConnectionsInner::stop`] phases.
+const SERVING: u8 = 0;
+const DRAINING: u8 = 1;
+const CLOSING: u8 = 2;
+
+struct ConnectionsInner {
+    stop: tokio::sync::watch::Sender<u8>,
+    active: std::sync::atomic::AtomicUsize,
+    closed: tokio::sync::Notify,
+}
+
+impl Default for ConnectionSet {
+    fn default() -> Self {
+        Self(Arc::new(ConnectionsInner {
+            stop: tokio::sync::watch::channel(SERVING).0,
+            active: std::sync::atomic::AtomicUsize::new(0),
+            closed: tokio::sync::Notify::new(),
+        }))
+    }
+}
+
+impl std::fmt::Debug for ConnectionSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionSet").field("active", &self.active()).finish()
+    }
+}
+
+impl ConnectionSet {
+    /// Open connections.
+    pub fn active(&self) -> usize {
+        self.0.active.load(Ordering::Acquire)
+    }
+
+    /// Asks every connection to finish the request it is serving and close;
+    /// idle ones close at once. Waits until none is left or `grace` has
+    /// passed; then closes the rest and returns how many that was. Stop
+    /// accepting first (`ServeHandle::shutdown`), or new connections join
+    /// the count.
+    pub async fn drain(&self, grace: Duration) -> usize {
+        self.0.stop.send_replace(DRAINING);
+        let deadline = tokio::time::Instant::now() + grace;
+        loop {
+            let closed = self.0.closed.notified();
+            tokio::pin!(closed);
+            closed.as_mut().enable();
+            let active = self.active();
+            if active == 0 {
+                return 0;
+            }
+            if tokio::time::timeout_at(deadline, closed).await.is_err() {
+                self.0.stop.send_replace(CLOSING);
+                return self.active();
+            }
+        }
+    }
+}
+
+async fn reached(stop: &mut tokio::sync::watch::Receiver<u8>, phase: u8) {
+    let _ = stop.wait_for(|p| *p >= phase).await;
+}
+
+struct ConnectionGuard(ConnectionSet);
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        if self.0.0.active.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.0.closed.notify_waiters();
+        }
+    }
+}
+
+/// Serves one HTTP/1.1 connection (with upgrades) as part of `connections`.
+/// With `idle_timeout`, the connection is closed after that long without a
+/// complete request head (see [`DEFAULT_IDLE_TIMEOUT`]). On
+/// [`ConnectionSet::drain`] the current request finishes and the connection
+/// closes; one still open when the grace runs out is dropped.
+pub async fn serve_connection<I, S, B>(io: I, service: S, idle_timeout: Option<Duration>, connections: ConnectionSet)
+where
+    I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
+    S: hyper::service::HttpService<Incoming, ResBody = B>,
+    S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    B: Body + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    connections.0.active.fetch_add(1, Ordering::AcqRel);
+    let mut stop = connections.0.stop.subscribe();
+    let _guard = ConnectionGuard(connections);
+    let mut builder = hyper::server::conn::http1::Builder::new();
+    builder.keep_alive(true);
+    if let Some(timeout) = idle_timeout {
+        builder.timer(TokioTimer::new()).header_read_timeout(timeout);
+    }
+    // `with_upgrades` lets handlers take over WebSocket / CONNECT upgrades.
+    let conn = builder.serve_connection(io, service).with_upgrades();
+    tokio::pin!(conn);
+    tokio::select! {
+        _ = conn.as_mut() => {}
+        _ = reached(&mut stop, DRAINING) => {
+            conn.as_mut().graceful_shutdown();
+            tokio::select! {
+                _ = conn.as_mut() => {}
+                _ = reached(&mut stop, CLOSING) => {}
+            }
+        }
+    }
 }
 
 /// The app a socket is bound to, with its admission policy.
@@ -232,6 +364,8 @@ struct BoundApp {
 pub struct IsolatedUnixListeners {
     apps: Vec<BoundApp>,
     trusted_peer_uids: Option<Arc<[u32]>>,
+    idle_timeout: Duration,
+    connections: ConnectionSet,
 }
 
 impl IsolatedUnixListeners {
@@ -282,7 +416,12 @@ impl IsolatedUnixListeners {
                 guard,
             });
         }
-        Ok(Self { apps: bound, trusted_peer_uids: options.trusted_peer_uids.map(Into::into) })
+        Ok(Self {
+            apps: bound,
+            trusted_peer_uids: options.trusted_peer_uids.map(Into::into),
+            idle_timeout: options.idle_timeout.unwrap_or(DEFAULT_IDLE_TIMEOUT),
+            connections: options.connections,
+        })
     }
 
     pub fn routes(&self) -> impl Iterator<Item = &Arc<AppRoute>> {
@@ -311,6 +450,8 @@ impl IsolatedUnixListeners {
                 app.route,
                 self.trusted_peer_uids.clone(),
                 handler.clone(),
+                self.idle_timeout,
+                self.connections.clone(),
             )));
         }
         Ok(ServeHandle { tasks, sockets })
@@ -329,6 +470,7 @@ pub fn serve_control_socket<H, F, B>(
     socket_dir: &Path,
     file_name: &str,
     mode: SocketMode,
+    connections: ConnectionSet,
     handler: H,
 ) -> io::Result<ServeHandle>
 where
@@ -355,17 +497,16 @@ where
                 continue;
             };
             let handler = handler.clone();
-            tokio::spawn(async move {
-                let service = hyper::service::service_fn(move |req| {
-                    let response = handler(req);
-                    async move { Ok::<_, Infallible>(response.await) }
-                });
-                let _ = hyper::server::conn::http1::Builder::new()
-                    .timer(TokioTimer::new())
-                    .header_read_timeout(Duration::from_secs(30))
-                    .serve_connection(TokioIo::new(stream), service)
-                    .await;
+            let service = hyper::service::service_fn(move |req| {
+                let response = handler(req);
+                async move { Ok::<_, Infallible>(response.await) }
             });
+            tokio::spawn(serve_connection(
+                TokioIo::new(stream),
+                service,
+                Some(Duration::from_secs(30)),
+                connections.clone(),
+            ));
         }
     });
     Ok(ServeHandle { tasks: vec![task], sockets: vec![socket] })
@@ -431,6 +572,15 @@ impl ServeHandle {
         Ok(())
     }
 
+    /// Test hook: ends the accept tasks (as a panic would) but keeps the
+    /// handle.
+    #[cfg(test)]
+    pub(crate) fn abort_accept_tasks(&self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+
     pub async fn shutdown(mut self) {
         for task in &self.tasks {
             task.abort();
@@ -455,6 +605,8 @@ async fn accept_loop<H, F, B>(
     route: Arc<AppRoute>,
     trusted_peer_uids: Option<Arc<[u32]>>,
     handler: Arc<H>,
+    idle_timeout: Duration,
+    connections: ConnectionSet,
 ) where
     H: Fn(AppRequestContext, Request<Incoming>) -> F + Send + Sync + 'static,
     F: Future<Output = Response<B>> + Send + 'static,
@@ -480,21 +632,12 @@ async fn accept_loop<H, F, B>(
         }
         let route = route.clone();
         let handler = handler.clone();
-        tokio::spawn(async move {
-            let service = hyper::service::service_fn(move |req| {
-                let route = route.clone();
-                let handler = handler.clone();
-                async move { Ok::<_, Infallible>(handle_request(route, &*handler, req).await) }
-            });
-            let _ = hyper::server::conn::http1::Builder::new()
-                .timer(TokioTimer::new())
-                .header_read_timeout(Duration::from_secs(30))
-                .keep_alive(true)
-                .serve_connection(TokioIo::new(stream), service)
-                // Lets handlers take over WebSocket / CONNECT upgrades.
-                .with_upgrades()
-                .await;
+        let service = hyper::service::service_fn(move |req| {
+            let route = route.clone();
+            let handler = handler.clone();
+            async move { Ok::<_, Infallible>(handle_request(route, &*handler, req).await) }
         });
+        tokio::spawn(serve_connection(TokioIo::new(stream), service, Some(idle_timeout), connections.clone()));
     }
 }
 
@@ -893,7 +1036,7 @@ pub struct TailscaledProbe {
 }
 
 /// The Unix sockets that `tailscale serve` (node or Services entries)
-/// proxies to, from `/localapi/v0/serve-config`.
+/// proxies to, from `/localapi/v0/serve-config`. `Known` paths are sorted.
 #[derive(Clone, Debug)]
 pub enum ServeTargets {
     Known(Vec<PathBuf>),
@@ -907,7 +1050,8 @@ impl ServeTargets {
     /// `None` when the config is unreadable.
     pub fn publishes(&self, socket: &Path) -> Option<bool> {
         match self {
-            ServeTargets::Known(paths) => Some(paths.iter().any(|p| p == socket)),
+            // Sorted by `probe_tailscaled`: O(log targets) per app.
+            ServeTargets::Known(paths) => Some(paths.binary_search_by(|p| p.as_path().cmp(socket)).is_ok()),
             ServeTargets::Unknown(_) => None,
         }
     }
@@ -939,6 +1083,8 @@ pub async fn probe_tailscaled(socket: &Path, timeout: Duration) -> io::Result<Ta
             serde_json::from_slice(&body).map_err(|e| bad_data(&format!("serve-config JSON: {e}")))?;
         let mut paths = Vec::new();
         collect_unix_proxies(&config, &mut paths);
+        paths.sort();
+        paths.dedup();
         ServeTargets::Known(paths)
     } else {
         let reason = String::from_utf8_lossy(&body);
@@ -1272,7 +1418,7 @@ pub(crate) mod tests {
         let listeners = IsolatedUnixListeners::bind(
             &dir,
             vec![vaultwarden, notes],
-            ListenerOptions { trusted_peer_uids: Some(vec![own_uid()]) },
+            ListenerOptions { trusted_peer_uids: Some(vec![own_uid()]), ..Default::default() },
         )
         .unwrap();
         let vw_sock = dir.join("vaultwarden.sock");
@@ -1364,19 +1510,62 @@ pub(crate) mod tests {
         fs::write(&sock, b"not a socket").unwrap();
         assert_eq!(handle.check(), Err(SocketFault::Replaced));
         fs::remove_file(&sock).unwrap();
-        let control = serve_control_socket(&dir, "_admin.sock", SocketMode::OwnerOnly, |_req: Request<Incoming>| {
+        let control = serve_control_socket(&dir, "_admin.sock", SocketMode::OwnerOnly, ConnectionSet::default(), |_req: Request<Incoming>| {
             std::future::ready(Response::new(Full::new(Bytes::from_static(b"ok"))))
         })
         .unwrap();
         assert_eq!(control.check(), Ok(()));
         assert_eq!(request(&dir.join("_admin.sock"), "x", &[]).await, (200, "ok".to_owned()));
-        assert!(serve_control_socket(&dir, "app.sock", SocketMode::OwnerOnly, |_req: Request<Incoming>| {
+        assert!(serve_control_socket(&dir, "app.sock", SocketMode::OwnerOnly, ConnectionSet::default(), |_req: Request<Incoming>| {
             std::future::ready(Response::new(Full::new(Bytes::new())))
         })
         .is_err());
         handle.shutdown().await;
         control.shutdown().await;
         assert!(!dir.join("_admin.sock").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The idle close must come after `tailscaled`'s pool gives up on a
+    /// connection (Go `IdleConnTimeout: 90s`), with margin.
+    const _: () = assert!(DEFAULT_IDLE_TIMEOUT.as_secs() >= 90 + 15);
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn idle_connections_close_after_the_idle_timeout_and_busy_ones_stay() {
+        let dir = test_dir();
+        let idle_timeout = Duration::from_millis(400);
+        let listeners = IsolatedUnixListeners::bind(
+            &dir,
+            vec![AppListenerConfig::new("app")],
+            ListenerOptions { idle_timeout: Some(idle_timeout), ..Default::default() },
+        )
+        .unwrap();
+        let handle = listeners.serve(echo_handler(Arc::new(AtomicUsize::new(0)))).unwrap();
+        let sock = dir.join("app.sock");
+        let get = b"GET / HTTP/1.1\r\nHost: app\r\n\r\n";
+        let mut buf = [0u8; 4096];
+        let start = Instant::now();
+        // Idle after one request.
+        let mut idle = UnixStream::connect(&sock).await.unwrap();
+        idle.write_all(get).await.unwrap();
+        assert!(idle.read(&mut buf).await.unwrap() > 0);
+        // Head started, never finished.
+        let mut stalled = UnixStream::connect(&sock).await.unwrap();
+        stalled.write_all(b"GET / HTTP/1.1\r\nHo").await.unwrap();
+        // Busy: a request every 150 ms, past several idle timeouts.
+        let mut busy = UnixStream::connect(&sock).await.unwrap();
+        for _ in 0..8 {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            busy.write_all(get).await.unwrap();
+            assert!(busy.read(&mut buf).await.unwrap() > 0, "busy connection kept");
+        }
+        assert!(start.elapsed() > idle_timeout * 2);
+        for (name, conn) in [("idle", &mut idle), ("stalled", &mut stalled)] {
+            let n = tokio::time::timeout(Duration::from_secs(2), conn.read(&mut buf)).await.unwrap().unwrap_or(0);
+            // The stalled peer may get a 408 before the close.
+            assert!(n == 0 || buf[..n].starts_with(b"HTTP/1.1 408"), "{name} connection closed");
+        }
+        handle.shutdown().await;
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1478,7 +1667,7 @@ pub(crate) mod tests {
         let listeners = IsolatedUnixListeners::bind(
             &dir,
             vec![vaultwarden, share],
-            ListenerOptions { trusted_peer_uids: Some(vec![own_uid()]) },
+            ListenerOptions { trusted_peer_uids: Some(vec![own_uid()]), ..Default::default() },
         )
         .unwrap();
         assert_eq!(fs::metadata(dir.join("share.sock")).unwrap().mode() & 0o777, 0o660);
@@ -1624,7 +1813,7 @@ pub(crate) mod tests {
         let listeners = IsolatedUnixListeners::bind(
             &dir,
             vec![AppListenerConfig::new("vaultwarden")],
-            ListenerOptions { trusted_peer_uids: Some(vec![untrusted]) },
+            ListenerOptions { trusted_peer_uids: Some(vec![untrusted]), ..Default::default() },
         )
         .unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
