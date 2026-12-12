@@ -362,7 +362,10 @@ serde_json, libc).
   validates app names (lowercase DNS labels, so names cannot traverse paths
   and they map 1:1 to `svc:<app>`), checks the directory, and binds with an
   atomic replace of stale sockets. `serve(handler)` runs HTTP/1.1 on every
-  socket (30 s header-read timeout) and returns a `ServeHandle`. Socket files
+  socket and returns a `ServeHandle`. A connection is closed after
+  `ListenerOptions::idle_timeout` (default 120 s, longer than `tailscaled`'s
+  90 s pool timeout) without a request head. `ConnectionSet::drain` finishes
+  in-flight requests on shutdown. Socket files
   are removed when the handle is shut down or dropped.
 * `handler(AppRequestContext { route, identity }, Request<Incoming>)`. `route`
   is the socket's `AppRoute`; `identity` is `Anonymous`, `ServeHeaders`, or
@@ -408,8 +411,9 @@ reload. The flags map onto this module as follows:
 
 Its health support, also usable on its own, consists of:
 - `ServeHandle::check`: one `lstat` per socket, which detects an unlinked or
-  replaced socket file or an ended accept task. `deploy` rebinds on a fault
-  but never takes over a path held by another live socket.
+  replaced socket file or an ended accept task. `deploy` runs it on each
+  health query (nothing runs in the background) and rebinds on a fault, but
+  never takes over a path held by another live socket.
 - `serve_control_socket` for the `_admin.sock` health endpoint.
 - `probe_tailscaled`: backend state, plus the `unix:` targets in
   `serve-config`.
@@ -469,5 +473,10 @@ the v1.104.5 source:
     that fail on a reused connection. A non-idempotent request (a `POST`) that
     races with the close can still fail with a 502. This is inferred from the
     source, not observed.
+  - Outside restarts, offscript never closes an idle connection first: its
+    idle timeout is 120 s, against the pool's 90 s. Measured locally, an idle
+    keep-alive connection is closed at 120.00 s; the ordering against the real
+    `tailscaled` pool has not been observed. On shutdown, idle connections
+    close at once and requests in flight are allowed to finish.
 - **`X-Forwarded-For`** is `Set` (replacing any client value) to the caller's
   address without a port, which is what WhoIs mode relies on.

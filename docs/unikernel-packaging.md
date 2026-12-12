@@ -204,13 +204,31 @@ threat model are in `docs/unikernel-tailscale-isolation.md`.
   `--apps-dir` gets its socket after the reload pass that loads it, and a
   removed package loses its socket. An app being replaced keeps its socket and
   answers 503 until the new version is up.
-- **Self-repair.** Every second, even with `--no-watch`, every socket is
-  checked: the path must still name the inode that was bound, and the accept
-  task must still run. A socket that was unlinked (tmp cleaner, recreated
-  `/run`, an operator's `rm`) or whose task ended is rebound. A path now held
-  by another live socket, or by a non-socket file, is left alone; the app is
-  reported unhealthy and the bind is retried every second. The check costs
-  one `lstat` per socket and allocates nothing when all is well.
+- **Bind first.** At startup the sockets are bound before any package is
+  loaded or any VM is materialized; only the package manifests are read to
+  learn the app names. A request that arrives while the apps load waits and
+  is answered once loading is done, instead of being refused. Process start
+  to sockets bound: 78–135 ms before, about 3 ms now (measurements below).
+- **Connections.** A keep-alive connection is closed after 120 s without a
+  request. `tailscaled`'s serve proxy keeps idle pooled connections for 90 s
+  (Go `http.Transport`, `IdleConnTimeout: 90s`), so it always closes first
+  and never sends a request into a connection we are closing. Hyper uses one
+  timer for "idle between requests" and "request head still arriving", so a
+  peer that stalls in the middle of a request head is also cut off after
+  120 s. The admin socket uses 30 s.
+- **Shutdown.** On SIGTERM or Ctrl-C, `deploy` removes the socket files
+  (no new connections), closes idle connections, and lets requests in
+  flight finish for up to `--shutdown-grace-ms` (default 10 s). Whatever is
+  still open then is closed, and the tenants are stopped (flushing `/nvme`).
+- **Repair on demand.** Nothing watches the sockets in the background. Each
+  health query (below) checks every socket: the path must still name the
+  inode that was bound, and the accept task must still run. A socket that was
+  unlinked (tmp cleaner, recreated `/run`, an operator's `rm`) or whose task
+  ended is rebound during that query. A path now held by another live socket,
+  or by a non-socket file, is never taken over: the app is reported
+  `unbound` with the reason, and the bind is retried on the next query.
+  Point a monitor or a systemd timer at the admin socket to get repair as
+  often as you check.
 
 **Access policy**, checked before a tenant's VM is started or woken:
 
@@ -234,7 +252,7 @@ threat model are in `docs/unikernel-tailscale-isolation.md`.
   that can connect. `--trusted-peer-uid 0` (repeatable) closes connections
   from any uid other than a root `tailscaled` before a byte is read.
 - **Rejected combinations.** The rule flags, `--tailscaled-socket`,
-  `--trusted-peer-uid` and `--tailscale-check-ms` are rejected without
+  `--trusted-peer-uid` and `--check-tailscale` are rejected without
   `--unix-dir`, because the TCP listener would silently ignore them.
   `--listen` together with `--unix-dir` is also rejected.
 
@@ -247,15 +265,20 @@ because app names contain no `_`. Use it as a systemd or monitor check:
 curl -fsS --unix-socket /run/offscript/apps/_admin.sock http://localhost/__offscript/health
 ```
 
-It returns 200 when everything is healthy and 503 when anything is degraded.
-- **Per app,** it adds `socket: {path, state, error}`. The state is one of
-  `ok`, `missing`, `replaced`, `inaccessible`, `accept-task-ended` or
-  `unbound`, checked when the report is built.
+It returns 200 when everything is healthy and 503 when anything is degraded,
+and runs its checks when queried; `?app=NAME` checks one app (404 for an
+unknown name).
+- **`ready`** is false while the apps are still loading at startup.
+- **Per app,** it adds `socket: {path, state, repaired, error}`. The state is
+  `ok` or `unbound`. `repaired` names the fault fixed by this query
+  (`socket file missing`, `accept task ended`, `earlier bind failed`, …).
+  Each repair is logged once.
 - **`tailscale` block.** When a `tailscaled` socket is in use (rules or
-  `--tailscaled-socket`), or with `--tailscale-check-ms MS`, one task polls
-  LocalAPI every 10 s (or every `MS`) with a 2 s timeout. It reads
+  `--tailscaled-socket`), or with `--check-tailscale`, the query reads
   `GET /localapi/v0/status?peers=false` and `GET /localapi/v0/serve-config`
-  and only reports; it never reconfigures Tailscale. The block contains:
+  (2 s timeout; the result is reused for 5 s so a tight monitor loop does not
+  load `tailscaled`). It only reads; it never reconfigures Tailscale. The
+  block contains:
   - `backend_state`;
   - `published.<app>`: whether some serve or Services handler proxies to
     `unix:DIR/<app>.sock`, or `null` when the config is unreadable;
@@ -264,10 +287,8 @@ It returns 200 when everything is healthy and 503 when anything is degraded.
 
   The block is unhealthy when `tailscaled` cannot be reached, the backend is
   not `Running`, an app is not published, or the serve config cannot be read
-  (unknown never counts as healthy).
-- **Logging.** Transitions are logged once each: a socket fault, a rebind,
-  each new bind error and the recovery, and every change in the `tailscale`
-  summary.
+  (unknown never counts as healthy). The admin socket cannot repair itself:
+  if it is gone, the failing health check is the signal.
 
 `--print-tailscale TAILNET` prints:
 - the `tailscale serve --service` commands;
@@ -424,10 +445,30 @@ These figures are lower than the 190 µs above because the host load
 differed; compare within this table only. They do not include `tailscaled`'s
 own proxy hop, which needs a live tailnet to measure.
 
-**Background costs of `--unix-dir`** (estimated from the code, not measured):
-- one `lstat` per socket per second;
-- with monitoring on, two LocalAPI requests every 10 s;
-- about one socket path, an `Option<String>` and a `ServeHandle` per app.
+**Lifecycle of `--unix-dir`** (measured 2026-12-11, `target/test262/offscript`,
+the notes app, `--no-watch`, cores 8–11; "before" is the build with the
+1 s socket check and 10 s `tailscaled` poll):
+
+| | Before | After |
+|---|---|---|
+| Process start to sockets bound (6 runs) | 78–135 ms | 3.0–3.5 ms |
+| Process start to first reply | 86–143 ms | 105–117 ms (the request waits for the load) |
+| Idle keep-alive connection closed after | 30.00 s | 120.00 s |
+| POST in flight at SIGTERM | broken pipe, no reply | `201 Created` |
+| Wakeups at rest, 30 s, 1 idle connection open | 31 voluntary context switches | 0 |
+| Restart (SIGTERM, exit, start): socket absent, connections refused | 64–122 ms (30–58 attempts at 2 ms) | 23–31 ms (10–14 attempts) |
+| Restart: last reply to first reply | 95–122 ms | 95–98 ms |
+
+A restart still leaves a short window without a socket: the old process
+removes its socket before it exits, and the new one binds about 4 ms after
+starting. `tailscaled` answers callers in that window with 502. Requests that
+connect after the bind wait for the apps to load instead of failing. Holding
+the socket across restarts would need systemd socket activation, which is
+not implemented.
+
+Per app at rest: the socket path, the bound inode, one accept task and the
+health bookkeeping. Each health query costs one `lstat` per socket, plus two
+LocalAPI requests at most every 5 s when `tailscaled` is checked.
 
 ## Remaining costs
 

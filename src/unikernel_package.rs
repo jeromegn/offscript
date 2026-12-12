@@ -1967,21 +1967,25 @@ Packaging & self-hosted deployment (docs/unikernel-packaging.md):
                       [--env [APP:]KEY=VAL]... [--admin] [--no-watch] [--reload-ms MS]
                       [--queue N] [--cache-dir DIR] [--unikernel-elf PATH]
                       [--unix-dir DIR [--allow-login [APP:]USER@DOMAIN]... [--allow-tag [APP:]tag:NAME]...
-                       [--tailscaled-socket PATH] [--trusted-peer-uid UID]... [--tailscale-check-ms MS]
-                       [--print-tailscale TAILNET [--host-tag tag:NAME]]]
+                       [--tailscaled-socket PATH] [--trusted-peer-uid UID]... [--check-tailscale]
+                       [--print-tailscale TAILNET [--host-tag tag:NAME]]] [--shutdown-grace-ms MS]
                       (requires --features unikernel-vm,http)
     --unix-dir DIR  serve each app on DIR/<app>.sock (0600) instead of TCP, for one host
                     tailscaled (`tailscale serve --service=svc:<app> unix:DIR/<app>.sock`);
-                    sockets follow hot reload and are re-created if unlinked. --admin then
-                    serves the health JSON on DIR/_admin.sock only (503 when degraded).
+                    sockets are bound before the packages load (early requests wait) and
+                    follow hot reload. --admin serves the health JSON on DIR/_admin.sock
+                    only; each query checks the sockets (re-creating a missing one) and
+                    tailscaled (503 when degraded; ?app=NAME for one app).
     --allow-login / --allow-tag  verify the caller with tailscaled WhoIs before the app's VM
                     starts (fail closed); without APP: the rule applies to every app.
     --tailscaled-socket PATH  LocalAPI socket (default /run/tailscale/tailscaled.sock);
                     given explicitly, every app requires a verified tailnet identity.
     --trusted-peer-uid UID  accept socket connections only from these uids (0: root tailscaled).
-    --tailscale-check-ms MS  poll tailscaled for the health report (default 10000 when a
-                    tailscaled socket is in use).
+    --check-tailscale  include tailscaled in the health report even without access rules
+                    (implied by --allow-* / --tailscaled-socket; the read is cached 5 s).
     --print-tailscale TAILNET  print the serve commands and a policy fragment for the apps.
+    --shutdown-grace-ms MS  on SIGTERM/Ctrl-C stop accepting, then let in-flight requests
+                    finish for up to MS (default 10000).
 ";
 
 fn next_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String> {
@@ -2273,15 +2277,16 @@ pub mod deploy {
         /// `--trusted-peer-uid UID`: when non-empty, socket connections from
         /// other uids are closed before a byte is read. Needs `unix_dir`.
         pub trusted_peer_uids: Vec<u32>,
-        /// How often `--unix-dir` sockets are checked and repaired (also with
-        /// `--no-watch`).
-        pub socket_check_interval: Duration,
-        /// `--tailscale-check-ms`: how often `tailscaled` is polled for the
-        /// health report. Polling runs when a `tailscaled` socket is in use
-        /// (default every 10 s) or when this is set (then through
-        /// `/run/tailscale/tailscaled.sock` unless `tailscaled_socket`).
-        /// Needs `unix_dir`.
-        pub tailscale_check_interval: Option<Duration>,
+        /// `--check-tailscale`: the health check also reads `tailscaled`
+        /// (backend state, whether each app is published) even when no app
+        /// needs an identity. It always does when a `tailscaled` socket is in
+        /// use. Needs `unix_dir`.
+        pub check_tailscale: bool,
+        /// How long the health check reuses a `tailscaled` read (default 5 s).
+        pub health_cache: Duration,
+        /// `--shutdown-grace-ms`: how long shutdown waits for in-flight
+        /// requests after it stops accepting (default 10 s).
+        pub shutdown_grace: Duration,
     }
 
     impl Default for DeployOptions {
@@ -2305,8 +2310,9 @@ pub mod deploy {
                 allow_logins: Vec::new(),
                 allow_tags: Vec::new(),
                 trusted_peer_uids: Vec::new(),
-                socket_check_interval: DEFAULT_SOCKET_CHECK,
-                tailscale_check_interval: None,
+                check_tailscale: false,
+                health_cache: DEFAULT_HEALTH_CACHE,
+                shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
             }
         }
     }
@@ -2329,14 +2335,13 @@ pub mod deploy {
                     (!self.allow_tags.is_empty(), "--allow-tag"),
                     (self.tailscaled_socket.is_some(), "--tailscaled-socket"),
                     (!self.trusted_peer_uids.is_empty(), "--trusted-peer-uid"),
-                    (self.tailscale_check_interval.is_some(), "--tailscale-check-ms"),
+                    (self.check_tailscale, "--check-tailscale"),
                 ];
                 if let Some((_, flag)) = unenforced.iter().find(|(set, _)| *set) {
                     bail!("{flag} is enforced only on --unix-dir sockets; the TCP listener would ignore it");
                 }
             }
-            ensure!(!self.socket_check_interval.is_zero(), "the socket check interval must be positive");
-            ensure!(self.tailscale_check_interval.is_none_or(|d| !d.is_zero()), "--tailscale-check-ms must be positive");
+
             for (app, login) in &self.allow_logins {
                 if let Some(app) = app {
                     validate_app_name(app).context("--allow-login APP")?;
@@ -2362,15 +2367,12 @@ pub mod deploy {
             rules_for(&self.allow_tags, app)
         }
 
-        /// The `tailscaled` socket polled for health, and how often.
-        fn tailscale_monitor(&self) -> Option<(PathBuf, Duration)> {
+        /// The `tailscaled` socket the health check reads, if any.
+        fn tailscale_socket(&self) -> Option<PathBuf> {
             self.unix_dir.as_ref()?;
-            let socket = match (self.whois_socket(), self.tailscale_check_interval) {
-                (Some(socket), _) => socket,
-                (None, Some(_)) => PathBuf::from(crate::unikernel_tailscale::DEFAULT_TAILSCALED_SOCKET),
-                (None, None) => return None,
-            };
-            Some((socket, self.tailscale_check_interval.unwrap_or(DEFAULT_TAILSCALE_CHECK)))
+            self.whois_socket().or_else(|| {
+                self.check_tailscale.then(|| PathBuf::from(crate::unikernel_tailscale::DEFAULT_TAILSCALED_SOCKET))
+            })
         }
 
         /// The LocalAPI socket WhoIs goes through, if any app may need it.
@@ -2507,11 +2509,13 @@ pub mod deploy {
     pub struct DeployServerBuilder {
         opts: DeployOptions,
         factory: Option<NvmeBackendFactory>,
+        /// Test hook: holds startup after the early socket bind.
+        startup_pause: Option<oneshot::Receiver<()>>,
     }
 
     impl DeployServerBuilder {
         pub fn new(opts: DeployOptions) -> Self {
-            Self { opts, factory: None }
+            Self { opts, factory: None, startup_pause: None }
         }
 
         /// Back every `/nvme` tenant with a custom [`NvmeBlockBackend`]
@@ -2524,8 +2528,15 @@ pub mod deploy {
             self
         }
 
+        #[cfg(test)]
+        pub(crate) fn with_startup_pause(mut self, pause: oneshot::Receiver<()>) -> Self {
+            self.startup_pause = Some(pause);
+            self
+        }
+
         pub async fn start(self) -> Result<DeployServer> {
-            DeployServer::start(self.opts, self.factory.unwrap_or_else(|| Arc::new(file_disk_factory))).await
+            let factory = self.factory.unwrap_or_else(|| Arc::new(file_disk_factory));
+            DeployServer::start(self.opts, factory, self.startup_pause).await
         }
     }
 
@@ -3432,7 +3443,7 @@ pub mod deploy {
         let (parts, mut incoming) = req.into_parts();
         let path_and_query = parts.uri.path_and_query().map_or("/", |pq| pq.as_str());
         if pinned_app.is_none() && ctx.opts.admin && parts.uri.path() == ADMIN_PATH {
-            return admin_response(&ctx, &apps, None, parts.uri.query().is_some_and(|q| q.contains("probe=1"))).await;
+            return admin_response(&ctx, &apps, None, parts.uri.query()).await;
         }
         let routed = match pinned_app {
             Some(app) => Some((std::borrow::Cow::Borrowed(app), apps.get(app))),
@@ -3518,19 +3529,39 @@ pub mod deploy {
         }
     }
 
-    /// `GET /__offscript/health`: `200` when every check passes, `503`
-    /// otherwise. With `--unix-dir` (`front`), each app also reports its
-    /// socket, and a `tailscale` block reports the last LocalAPI poll.
-    async fn admin_response(ctx: &Arc<Ctx>, apps: &Arc<Apps>, front: Option<&UnixFront>, probe: bool) -> Response<HttpBody> {
+    /// `GET /__offscript/health[?app=NAME][&probe=1]`: `200` when every check
+    /// passes, `503` otherwise. `app=` limits the report (and the checks) to
+    /// one app; `probe=1` also runs each manifest's healthcheck. With
+    /// `--unix-dir` (`front`), each checked app's socket is verified and
+    /// repaired now, and a `tailscale` block reports a cached `tailscaled`
+    /// read. Nothing runs between queries.
+    async fn admin_response(
+        ctx: &Arc<Ctx>,
+        apps: &Arc<Apps>,
+        front: Option<&Arc<UnixFront>>,
+        query: Option<&str>,
+    ) -> Response<HttpBody> {
+        let params = || query.unwrap_or("").split('&');
+        let probe = params().any(|p| p == "probe=1");
+        let only = params().find_map(|p| p.strip_prefix("app="));
         let mut out = Vec::new();
         let mut sockets_ok = true;
-        let names = apps.names();
+        let names = match only {
+            Some(app) if apps.get(app).is_none() => {
+                return plain_response(StatusCode::NOT_FOUND, format!("unknown app `{app}`"));
+            }
+            Some(app) => vec![app.to_owned()],
+            None => apps.names(),
+        };
         for name in &names {
-            let socket = front.map(|f| {
-                let (block, ok) = f.socket_health(name);
-                sockets_ok &= ok;
-                block
-            });
+            let socket = match front {
+                Some(f) => {
+                    let (block, ok) = f.check_socket(ctx, apps, name).await;
+                    sockets_ok &= ok;
+                    Some(block)
+                }
+                None => None,
+            };
             let Some(Ok(t)) = apps.get(name) else {
                 out.push(serde_json::json!({ "name": name, "state": "reloading", "socket": socket }));
                 continue;
@@ -3559,10 +3590,18 @@ pub mod deploy {
                 "socket": socket,
             }));
         }
-        let (tailscale, tailscale_ok) = front.map_or((serde_json::Value::Null, true), |f| f.tailscale_health(&names));
-        let ok = sockets_ok && tailscale_ok && out.iter().all(|a| a["healthcheck"].as_u64().is_none_or(|s| s < 500));
+        let (tailscale, tailscale_ok) = match front {
+            Some(f) => f.tailscale_health(&names).await,
+            None => (serde_json::Value::Null, true),
+        };
+        let ready = front.is_none_or(|f| f.ready.open.load(Ordering::Acquire));
+        let ok = ready
+            && sockets_ok
+            && tailscale_ok
+            && out.iter().all(|a| a["healthcheck"].as_u64().is_none_or(|s| s < 500));
         let mut report = serde_json::json!({ "ok": ok, "apps": out });
         if front.is_some() {
+            report["ready"] = ready.into();
             report["tailscale"] = tailscale;
         }
         let body = serde_json::to_vec_pretty(&report).unwrap_or_default();
@@ -3576,7 +3615,7 @@ pub mod deploy {
     // -- Per-app Unix sockets (`--unix-dir`) ------------------------------------
 
     use crate::unikernel_tailscale::{
-        AppListenerConfig, AppRequestContext, IdentitySource, IsolatedUnixListeners, ListenerOptions,
+        AppListenerConfig, AppRequestContext, ConnectionSet, IdentitySource, IsolatedUnixListeners, ListenerOptions,
         LocalApiWhoIsClient, ServeHandle, ServeTargets, SocketMode, TailscaleAclCheck, TailscaleAuthPolicy,
         TailscaleServiceConfig, TailscaleServiceSpec, TailscaledProbe,
     };
@@ -3584,8 +3623,8 @@ pub mod deploy {
     /// The `--admin` control socket in `--unix-dir`. App names never contain
     /// `_`, so it cannot collide with `<app>.sock`.
     const ADMIN_SOCKET: &str = "_admin.sock";
-    const DEFAULT_SOCKET_CHECK: Duration = Duration::from_secs(1);
-    const DEFAULT_TAILSCALE_CHECK: Duration = Duration::from_secs(10);
+    const DEFAULT_HEALTH_CACHE: Duration = Duration::from_secs(5);
+    const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
     const TAILSCALE_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
     /// A socket this process should be serving: bound (`handle`), or not,
@@ -3596,56 +3635,44 @@ pub mod deploy {
         error: Option<String>,
     }
 
-    impl BoundSocket {
-        /// `("ok", None)` or the fault, checked now (one `lstat`).
-        fn state(&self) -> (&'static str, Option<&str>) {
-            match &self.handle {
-                Some(h) => match h.check() {
-                    Ok(()) => ("ok", None),
-                    Err(crate::unikernel_tailscale::SocketFault::Missing) => ("missing", None),
-                    Err(crate::unikernel_tailscale::SocketFault::Replaced) => ("replaced", None),
-                    Err(crate::unikernel_tailscale::SocketFault::Inaccessible) => ("inaccessible", None),
-                    Err(crate::unikernel_tailscale::SocketFault::AcceptTaskEnded) => ("accept-task-ended", None),
-                },
-                None => ("unbound", self.error.as_deref()),
+    /// Opened once startup has loaded every package. Requests that reach an
+    /// app socket earlier wait here instead of being refused. After that it
+    /// costs one atomic load per request.
+    #[derive(Default)]
+    struct ReadyGate {
+        open: std::sync::atomic::AtomicBool,
+        opened: tokio::sync::Notify,
+    }
+
+    impl ReadyGate {
+        async fn wait(&self) {
+            loop {
+                let opened = self.opened.notified();
+                tokio::pin!(opened);
+                opened.as_mut().enable();
+                if self.open.load(Ordering::Acquire) {
+                    return;
+                }
+                opened.await;
             }
         }
 
-        fn healthy(&self) -> bool {
-            self.handle.as_ref().is_some_and(|h| h.check().is_ok())
+        fn open(&self) {
+            self.open.store(true, Ordering::Release);
+            self.opened.notify_waiters();
         }
     }
 
-    /// Last LocalAPI poll, and the logged summary for transition logging.
-    #[derive(Default)]
-    struct TailscaleState {
-        checked_at: Option<SystemTime>,
-        probe: Option<std::result::Result<TailscaledProbe, String>>,
-        logged: Option<String>,
-    }
-
-    struct TailscaleMonitor {
-        socket: PathBuf,
-        interval: Duration,
-        state: Mutex<TailscaleState>,
-    }
-
-    /// One `<dir>/<app>.sock` (mode `0600`) per deployed app, kept in step
-    /// with the app table, plus the optional `_admin.sock`.
+    /// One `<dir>/<app>.sock` (mode `0600`) per deployed app, plus the
+    /// optional `_admin.sock`.
     ///
-    /// - `reconcile` (start, and after every hot-reload pass) binds sockets
-    ///   for new apps and removes those of removed apps. An app in
-    ///   [`Slot::Reloading`] keeps its socket (its requests get the `503`).
-    /// - `heal` (every `socket_check_interval`, with or without `--watch`)
-    ///   rebinds a socket whose path was unlinked or replaced or whose accept
-    ///   task ended, and retries failed binds. A path now held by another
-    ///   live socket or a non-socket file is never taken over.
-    /// - the `tailscale` monitor polls LocalAPI; report only.
-    ///
-    /// Cost: one listening fd and one accept task per app. A reload pass with
-    /// no change compares the sorted keys under two locks, and a heal tick
-    /// with everything intact is one `lstat` per socket; neither allocates.
-    /// Nothing here runs per request.
+    /// There is no timer and no per-app background work. The socket set is
+    /// reconciled with the app table at startup and after hot-reload passes
+    /// that load or remove a package. Everything else happens when
+    /// `/__offscript/health` is queried: each checked socket must still be the
+    /// inode bound here with its accept task alive, otherwise it is rebound
+    /// (never taking over another process's live socket), and `tailscaled` is
+    /// read through a short cache.
     struct UnixFront {
         dir: PathBuf,
         /// Shared by every app that needs an identity (one WhoIs cache).
@@ -3654,30 +3681,65 @@ pub mod deploy {
         sockets: Mutex<BTreeMap<String, BoundSocket>>,
         /// `Some` with `--admin`.
         admin: Option<Mutex<BoundSocket>>,
-        tailscale: Option<TailscaleMonitor>,
+        /// Serializes reconcile and repair, so a socket is never bound twice.
+        repair: tokio::sync::Mutex<()>,
+        ready: Arc<ReadyGate>,
+        /// `tailscaled` socket read by the health check, if any.
+        tailscale: Option<PathBuf>,
+        /// The last `tailscaled` read and when it was made; the lock also
+        /// coalesces concurrent health queries into one read.
+        tailscale_cache: tokio::sync::Mutex<Option<(std::time::Instant, std::result::Result<TailscaledProbe, String>)>>,
+        cache_ttl: Duration,
     }
 
     impl UnixFront {
-        fn new(dir: PathBuf, opts: &DeployOptions) -> Self {
+        fn new(dir: PathBuf, opts: &DeployOptions, connections: ConnectionSet) -> Self {
             let trusted = &opts.trusted_peer_uids;
             Self {
                 dir,
                 whois: opts.whois_socket().map(|path| Arc::new(LocalApiWhoIsClient::new(path))),
-                options: ListenerOptions { trusted_peer_uids: (!trusted.is_empty()).then(|| trusted.clone()) },
+                options: ListenerOptions {
+                    trusted_peer_uids: (!trusted.is_empty()).then(|| trusted.clone()),
+                    idle_timeout: None,
+                    connections,
+                },
                 sockets: Mutex::new(BTreeMap::new()),
                 admin: opts.admin.then(|| Mutex::new(BoundSocket::default())),
-                tailscale: opts.tailscale_monitor().map(|(socket, interval)| TailscaleMonitor {
-                    socket,
-                    interval,
-                    state: Mutex::new(TailscaleState::default()),
-                }),
+                repair: tokio::sync::Mutex::new(()),
+                ready: Arc::default(),
+                tailscale: opts.tailscale_socket(),
+                tailscale_cache: tokio::sync::Mutex::new(None),
+                cache_ttl: opts.health_cache,
             }
         }
 
+        /// Bind-first: binds `names` (read from the package manifests) before
+        /// the packages are verified and loaded. Errors are fatal.
+        async fn bind_early(self: &Arc<Self>, ctx: &Arc<Ctx>, apps: &Arc<Apps>, names: Vec<String>) -> Result<()> {
+            let _serial = self.repair.lock().await;
+            for name in names {
+                if self.sockets.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&name) {
+                    continue;
+                }
+                let handle = self.bind(ctx, apps, &name)?;
+                eprintln!("[deploy] {name}: listening on {}", self.socket_path(&name).display());
+                let socket = BoundSocket { handle: Some(handle), error: None };
+                self.sockets.lock().unwrap_or_else(|e| e.into_inner()).insert(name, socket);
+            }
+            if let Some(admin) = &self.admin {
+                let handle = self.bind_admin(ctx, apps)?;
+                eprintln!("[deploy] admin: listening on {}", self.dir.join(ADMIN_SOCKET).display());
+                admin.lock().unwrap_or_else(|e| e.into_inner()).handle = Some(handle);
+            }
+            Ok(())
+        }
+
         /// Binds sockets for new apps and removes those of removed apps.
-        /// With `initial`, the first bind error is returned; later, failures
-        /// are logged once and retried by `heal`.
+        /// With `initial`, the first bind error is returned; later, it is
+        /// logged, reported by the health check, and retried when that check
+        /// runs.
         async fn reconcile(&self, ctx: &Arc<Ctx>, apps: &Arc<Apps>, initial: bool) -> Result<()> {
+            let _serial = self.repair.lock().await;
             let (add, remove) = {
                 let table = apps.by_name.read().unwrap_or_else(|e| e.into_inner());
                 let mut sockets = self.sockets.lock().unwrap_or_else(|e| e.into_inner());
@@ -3706,7 +3768,7 @@ pub mod deploy {
                     Err(e) if initial => return Err(e),
                     Err(e) => {
                         let msg = format!("{e:#}");
-                        eprintln!("[deploy] {name}: unhealthy, cannot bind its socket (retrying): {msg}");
+                        eprintln!("[deploy] {name}: cannot bind its socket: {msg}");
                         socket.error = Some(msg);
                     }
                 }
@@ -3715,71 +3777,75 @@ pub mod deploy {
             Ok(())
         }
 
-        /// Repairs what this process owns. Logs each fault once when found,
-        /// a failed rebind once per distinct error, and the recovery.
-        async fn heal(self: &Arc<Self>, ctx: &Arc<Ctx>, apps: &Arc<Apps>) {
-            let broken: Vec<String> = {
+        /// The health check for one app's socket: one `lstat` and a task
+        /// liveness check. A missing or replaced socket, a dead accept task,
+        /// or an earlier failed bind is (re)bound now. A path held by another
+        /// live socket or a non-socket file is left alone and reported.
+        async fn check_socket(&self, ctx: &Arc<Ctx>, apps: &Arc<Apps>, app: &str) -> (serde_json::Value, bool) {
+            let path = self.socket_path(app);
+            let fault = {
                 let sockets = self.sockets.lock().unwrap_or_else(|e| e.into_inner());
-                if sockets.values().all(BoundSocket::healthy) {
-                    Vec::new()
-                } else {
-                    sockets.iter().filter(|(_, s)| !s.healthy()).map(|(n, _)| n.clone()).collect()
+                match sockets.get(app) {
+                    None => Some(None),
+                    Some(s) => match &s.handle {
+                        Some(h) => h.check().err().map(Some),
+                        None => Some(None),
+                    },
                 }
             };
-            for name in broken {
-                let path = self.socket_path(&name);
+            let mut repaired = None;
+            let mut error = None;
+            if let Some(fault) = fault {
+                let _serial = self.repair.lock().await;
+                // Re-read under the lock: a concurrent check may have fixed it.
                 let old = {
                     let mut sockets = self.sockets.lock().unwrap_or_else(|e| e.into_inner());
-                    let Some(socket) = sockets.get_mut(&name) else { continue };
-                    if let Some(Err(fault)) = socket.handle.as_ref().map(ServeHandle::check) {
-                        eprintln!("[deploy] {name}: unhealthy, {fault} ({}); rebinding", path.display());
+                    match sockets.get_mut(app) {
+                        Some(s) if s.handle.as_ref().is_some_and(|h| h.check().is_ok()) => None,
+                        Some(s) => Some(s.handle.take()),
+                        None => None,
                     }
-                    socket.handle.take()
                 };
-                if let Some(handle) = old {
-                    handle.shutdown().await;
+                if let Some(old) = old {
+                    if let Some(old) = old {
+                        old.shutdown().await;
+                    }
+                    let result = self.bind(ctx, apps, app);
+                    let mut sockets = self.sockets.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(socket) = sockets.get_mut(app) {
+                        match result {
+                            Ok(handle) => {
+                                let why = fault.map_or_else(|| "earlier bind failed".to_owned(), |f| f.to_string());
+                                eprintln!("[deploy] {app}: {why}; rebound {}", path.display());
+                                socket.handle = Some(handle);
+                                socket.error = None;
+                                repaired = Some(why);
+                            }
+                            Err(e) => {
+                                let msg = format!("{e:#}");
+                                if socket.error.as_deref() != Some(&msg) {
+                                    eprintln!("[deploy] {app}: cannot rebind its socket: {msg}");
+                                }
+                                socket.error = Some(msg);
+                            }
+                        }
+                    }
                 }
-                let result = self.bind(ctx, apps, &name);
-                let mut sockets = self.sockets.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(socket) = sockets.get_mut(&name) else { continue };
-                Self::settle(&name, &path, socket, result);
-            }
-            if let Some(admin) = &self.admin {
-                let old = {
-                    let mut admin = admin.lock().unwrap_or_else(|e| e.into_inner());
-                    if admin.healthy() {
-                        return;
-                    }
-                    if let Some(Err(fault)) = admin.handle.as_ref().map(ServeHandle::check) {
-                        eprintln!("[deploy] admin: unhealthy, {fault}; rebinding");
-                    }
-                    admin.handle.take()
+                let sockets = self.sockets.lock().unwrap_or_else(|e| e.into_inner());
+                error = match sockets.get(app) {
+                    Some(s) if s.handle.is_some() => None,
+                    Some(s) => Some(s.error.clone().unwrap_or_else(|| "not bound".to_owned())),
+                    None => Some("not bound".to_owned()),
                 };
-                if let Some(handle) = old {
-                    handle.shutdown().await;
-                }
-                let result = self.bind_admin(ctx, apps);
-                let path = self.dir.join(ADMIN_SOCKET);
-                Self::settle("admin", &path, &mut admin.lock().unwrap_or_else(|e| e.into_inner()), result);
             }
-        }
-
-        /// Records a (re)bind result, logging transitions only.
-        fn settle(name: &str, path: &Path, socket: &mut BoundSocket, result: Result<ServeHandle>) {
-            match result {
-                Ok(handle) => {
-                    socket.error = None;
-                    socket.handle = Some(handle);
-                    eprintln!("[deploy] {name}: healthy, listening on {}", path.display());
-                }
-                Err(e) => {
-                    let msg = format!("{e:#}");
-                    if socket.error.as_deref() != Some(&msg) {
-                        eprintln!("[deploy] {name}: unhealthy, cannot bind {} (retrying): {msg}", path.display());
-                        socket.error = Some(msg);
-                    }
-                }
-            }
+            let ok = error.is_none();
+            let block = serde_json::json!({
+                "path": path.display().to_string(),
+                "state": if ok { "ok" } else { "unbound" },
+                "repaired": repaired,
+                "error": error,
+            });
+            (block, ok)
         }
 
         fn bind(&self, ctx: &Arc<Ctx>, apps: &Arc<Apps>, app: &str) -> Result<ServeHandle> {
@@ -3799,10 +3865,13 @@ pub mod deploy {
             };
             let listeners = IsolatedUnixListeners::bind(&self.dir, vec![config], self.options.clone())
                 .with_context(|| format!("binding {}", self.socket_path(app).display()))?;
-            let (ctx, apps) = (ctx.clone(), apps.clone());
+            let (ctx, apps, ready) = (ctx.clone(), apps.clone(), self.ready.clone());
             let handle = listeners.serve(move |app: AppRequestContext, req| {
-                let (ctx, apps) = (ctx.clone(), apps.clone());
-                async move { handle_with_pinned_app(ctx, apps, Some(app.route.app()), req).await }
+                let (ctx, apps, ready) = (ctx.clone(), apps.clone(), ready.clone());
+                async move {
+                    ready.wait().await;
+                    handle_with_pinned_app(ctx, apps, Some(app.route.app()), req).await
+                }
             })?;
             Ok(handle)
         }
@@ -3815,14 +3884,14 @@ pub mod deploy {
                 &self.dir,
                 ADMIN_SOCKET,
                 SocketMode::OwnerOnly,
+                self.options.connections.clone(),
                 move |req: Request<Incoming>| {
                     let (ctx, apps, front) = (ctx.clone(), apps.clone(), front.upgrade());
                     async move {
                         if req.uri().path() != ADMIN_PATH {
                             return plain_response(StatusCode::NOT_FOUND, format!("only {ADMIN_PATH} is served here"));
                         }
-                        let probe = req.uri().query().is_some_and(|q| q.contains("probe=1"));
-                        admin_response(&ctx, &apps, front.as_deref(), probe).await
+                        admin_response(&ctx, &apps, front.as_ref(), req.uri().query()).await
                     }
                 },
             )
@@ -3830,79 +3899,57 @@ pub mod deploy {
             Ok(handle)
         }
 
-        /// Polls `tailscaled` until `stop`; logs healthy/degraded transitions.
-        async fn monitor_tailscale(self: Arc<Self>, apps: Arc<Apps>, mut stop: tokio::sync::watch::Receiver<bool>) {
-            let Some(monitor) = &self.tailscale else { return };
-            let mut tick = tokio::time::interval(monitor.interval);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tokio::select! {
-                    _ = stopped(&mut stop) => break,
-                    _ = tick.tick() => {}
-                }
-                let probe = crate::unikernel_tailscale::probe_tailscaled(&monitor.socket, TAILSCALE_PROBE_TIMEOUT)
+        /// The last `tailscaled` read, refreshed when older than `cache_ttl`.
+        async fn tailscale_probe(&self) -> Option<(SystemTime, std::result::Result<TailscaledProbe, String>)> {
+            let socket = self.tailscale.as_ref()?;
+            let mut cache = self.tailscale_cache.lock().await;
+            let fresh = cache.as_ref().is_some_and(|(at, _)| at.elapsed() < self.cache_ttl);
+            if !fresh {
+                let probe = crate::unikernel_tailscale::probe_tailscaled(socket, TAILSCALE_PROBE_TIMEOUT)
                     .await
                     .map_err(|e| e.to_string());
-                let mut state = monitor.state.lock().unwrap_or_else(|e| e.into_inner());
-                state.checked_at = Some(SystemTime::now());
-                state.probe = Some(probe);
-                let problems = self.tailscale_problems(&state, &apps.names());
-                let summary = if problems.is_empty() { String::from("healthy") } else { problems.join("; ") };
-                if state.logged.as_deref() != Some(&summary) {
-                    let prefix = if problems.is_empty() { "" } else { "degraded: " };
-                    eprintln!("[deploy] tailscale ({}): {prefix}{summary}", monitor.socket.display());
-                    state.logged = Some(summary);
-                }
+                *cache = Some((std::time::Instant::now(), probe));
             }
+            let (at, probe) = cache.as_ref()?;
+            Some((SystemTime::now() - at.elapsed(), probe.clone()))
         }
 
-        /// Everything wrong with the last poll (empty: healthy).
-        fn tailscale_problems(&self, state: &TailscaleState, apps: &[String]) -> Vec<String> {
-            match &state.probe {
-                None => vec!["not checked yet".to_owned()],
-                Some(Err(e)) => vec![format!("tailscaled unreachable: {e}")],
-                Some(Ok(probe)) => {
-                    let mut problems = Vec::new();
-                    if probe.backend_state != "Running" {
-                        problems.push(format!("backend state {}", probe.backend_state));
-                    }
-                    match &probe.serve {
-                        ServeTargets::Unknown(why) => problems.push(format!("publication unknown: {why}")),
-                        ServeTargets::Known(_) => {
-                            for app in apps {
-                                if probe.serve.publishes(&self.socket_path(app)) == Some(false) {
-                                    problems.push(format!("{app} is not published by tailscale serve"));
-                                }
-                            }
-                        }
-                    }
-                    problems
-                }
-            }
-        }
-
-        /// The `tailscale` block of the health JSON, and whether it is healthy.
-        fn tailscale_health(&self, apps: &[String]) -> (serde_json::Value, bool) {
-            let Some(monitor) = &self.tailscale else { return (serde_json::Value::Null, true) };
+        /// The `tailscale` block of the health JSON for `apps`, and whether it
+        /// is healthy: `tailscaled` reachable, backend `Running`, the serve
+        /// config readable, and every app's socket the target of a handler.
+        /// In-process lookups only, after the one cached read.
+        async fn tailscale_health(&self, apps: &[String]) -> (serde_json::Value, bool) {
+            let Some(socket) = &self.tailscale else { return (serde_json::Value::Null, true) };
+            let Some((checked_at, probe)) = self.tailscale_probe().await else { return (serde_json::Value::Null, true) };
             let unix_secs = |t: SystemTime| t.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let state = monitor.state.lock().unwrap_or_else(|e| e.into_inner());
-            let problems = self.tailscale_problems(&state, apps);
-            let probe = state.probe.as_ref().and_then(|p| p.as_ref().ok());
-            let published: serde_json::Map<String, serde_json::Value> = apps
-                .iter()
-                .map(|app| {
-                    let p = probe.and_then(|p| p.serve.publishes(&self.socket_path(app)));
-                    (app.clone(), p.map_or(serde_json::Value::Null, serde_json::Value::Bool))
-                })
-                .collect();
-            let last_whois_error = self.whois.as_ref().and_then(|w| w.last_error());
+            let mut problems = Vec::new();
+            let mut published = serde_json::Map::new();
+            match &probe {
+                Err(e) => problems.push(format!("tailscaled unreachable: {e}")),
+                Ok(p) => {
+                    if p.backend_state != "Running" {
+                        problems.push(format!("backend state {}", p.backend_state));
+                    }
+                    if let ServeTargets::Unknown(why) = &p.serve {
+                        problems.push(format!("publication unknown: {why}"));
+                    }
+                    for app in apps {
+                        let is = p.serve.publishes(&self.socket_path(app));
+                        if is == Some(false) {
+                            problems.push(format!("{app} is not published by tailscale serve"));
+                        }
+                        published.insert(app.clone(), is.map_or(serde_json::Value::Null, serde_json::Value::Bool));
+                    }
+                }
+            }
             let ok = problems.is_empty();
+            let probe = probe.as_ref().ok();
+            let last_whois_error = self.whois.as_ref().and_then(|w| w.last_error());
             let block = serde_json::json!({
                 "ok": ok,
-                "socket": monitor.socket.display().to_string(),
-                "checked_at": state.checked_at.map(unix_secs),
+                "socket": socket.display().to_string(),
+                "checked_at": unix_secs(checked_at),
                 "backend_state": probe.map(|p| p.backend_state.clone()),
-                "error": state.probe.as_ref().and_then(|p| p.as_ref().err()),
                 "serve_config": match probe.map(|p| &p.serve) {
                     Some(ServeTargets::Known(_)) => serde_json::json!("ok"),
                     Some(ServeTargets::Unknown(why)) => serde_json::json!(format!("unknown: {why}")),
@@ -3915,18 +3962,6 @@ pub mod deploy {
             (block, ok)
         }
 
-        /// The app's socket status for the health JSON, and whether it is healthy.
-        fn socket_health(&self, app: &str) -> (serde_json::Value, bool) {
-            let sockets = self.sockets.lock().unwrap_or_else(|e| e.into_inner());
-            let (state, error) = sockets.get(app).map_or(("unbound", None), BoundSocket::state);
-            let block = serde_json::json!({
-                "path": self.socket_path(app).display().to_string(),
-                "state": state,
-                "error": error,
-            });
-            (block, state == "ok")
-        }
-
         fn socket_path(&self, app: &str) -> PathBuf {
             self.dir.join(format!("{app}.sock"))
         }
@@ -3936,13 +3971,30 @@ pub mod deploy {
             sockets.iter().filter(|(_, s)| s.handle.is_some()).map(|(n, _)| self.socket_path(n)).collect()
         }
 
-        async fn shutdown(&self) {
+        /// Stops accepting on every socket and removes the socket files.
+        /// Accepted connections keep running until drained.
+        async fn stop_accepting(&self) {
             let sockets = std::mem::take(&mut *self.sockets.lock().unwrap_or_else(|e| e.into_inner()));
             let admin = self.admin.as_ref().and_then(|a| a.lock().unwrap_or_else(|e| e.into_inner()).handle.take());
             for handle in sockets.into_values().filter_map(|s| s.handle).chain(admin) {
                 handle.shutdown().await;
             }
         }
+    }
+
+    /// App names from the manifests of `files`, without verifying or loading
+    /// the packages (header, directory and manifest section only). Unreadable
+    /// files are skipped; the full load that follows reports them.
+    fn quick_app_names(files: &[PathBuf]) -> Vec<String> {
+        let mut names: Vec<String> = files
+            .iter()
+            .filter_map(|path| PackageFile::open(path).and_then(|p| p.manifest()).ok())
+            .filter(|m| m.handler.serves_http() && validate_app_name(&m.name).is_ok())
+            .map(|m| m.name)
+            .collect();
+        names.sort();
+        names.dedup();
+        names
     }
 
     // -- Server -----------------------------------------------------------------
@@ -3963,14 +4015,18 @@ pub mod deploy {
         stop: tokio::sync::watch::Sender<bool>,
         accept_task: Option<JoinHandle<()>>,
         unix: Option<Arc<UnixFront>>,
-        /// Hot reload (`--watch`) and `--unix-dir` socket repair.
-        maintenance_task: Option<JoinHandle<()>>,
-        /// `tailscaled` health polling.
-        monitor_task: Option<JoinHandle<()>>,
+        /// Every served connection (TCP, app sockets, admin), for the drain.
+        connections: ConnectionSet,
+        /// Hot reload (`--watch`).
+        reload_task: Option<JoinHandle<()>>,
     }
 
     impl DeployServer {
-        async fn start(opts: DeployOptions, factory: NvmeBackendFactory) -> Result<Self> {
+        async fn start(
+            opts: DeployOptions,
+            factory: NvmeBackendFactory,
+            startup_pause: Option<oneshot::Receiver<()>>,
+        ) -> Result<Self> {
             opts.validate()?;
             let state_dir = match &opts.state_dir {
                 Some(d) => d.clone(),
@@ -3990,6 +4046,22 @@ pub mod deploy {
                 opts,
             });
             let apps = Arc::new(Apps::default());
+            let connections = ConnectionSet::default();
+            // Bind first: the app sockets exist from here on, and requests wait
+            // at the ready gate while the packages load.
+            let unix = match &ctx.opts.unix_dir {
+                Some(dir) => {
+                    let front = Arc::new(UnixFront::new(dir.clone(), &ctx.opts, connections.clone()));
+                    let c = ctx.clone();
+                    let names = tokio::task::spawn_blocking(move || quick_app_names(&package_files(&c))).await?;
+                    front.bind_early(&ctx, &apps, names).await?;
+                    Some(front)
+                }
+                None => None,
+            };
+            if let Some(pause) = startup_pause {
+                let _ = pause.await;
+            }
             {
                 let (c, a) = (ctx.clone(), apps.clone());
                 tokio::task::spawn_blocking(move || -> Result<()> {
@@ -4008,15 +4080,10 @@ pub mod deploy {
             }
             let (stop, _) = tokio::sync::watch::channel(false);
 
-            let (address, accept_task, unix) = match &ctx.opts.unix_dir {
-                Some(dir) => {
-                    let front = Arc::new(UnixFront::new(dir.clone(), &ctx.opts));
+            let (address, accept_task) = match &unix {
+                Some(front) => {
                     front.reconcile(&ctx, &apps, true).await?;
-                    if let Some(admin) = &front.admin {
-                        let handle = front.bind_admin(&ctx, &apps)?;
-                        eprintln!("[deploy] admin: listening on {}", dir.join(ADMIN_SOCKET).display());
-                        admin.lock().unwrap_or_else(|e| e.into_inner()).handle = Some(handle);
-                    }
+                    front.ready.open();
                     let rules = ctx.opts.allow_logins.iter().chain(&ctx.opts.allow_tags);
                     for (app, value) in rules {
                         if let Some(app) = app
@@ -4025,14 +4092,15 @@ pub mod deploy {
                             eprintln!("[deploy] warning: rule `{app}:{value}` names no deployed app (yet)");
                         }
                     }
-                    (None, None, Some(front))
+                    (None, None)
                 }
                 None => {
                     let listener = TcpListener::bind(ctx.opts.listen)
                         .await
                         .with_context(|| format!("binding {}", ctx.opts.listen))?;
                     let address = listener.local_addr()?;
-                    let (ctx, apps, mut stop) = (ctx.clone(), apps.clone(), stop.subscribe());
+                    let (ctx, apps, connections, mut stop) =
+                        (ctx.clone(), apps.clone(), connections.clone(), stop.subscribe());
                     let accept_task = tokio::spawn(async move {
                         loop {
                             tokio::select! {
@@ -4041,56 +4109,41 @@ pub mod deploy {
                                     let Ok((stream, _)) = res else { continue };
                                     let _ = stream.set_nodelay(true);
                                     let (ctx, apps) = (ctx.clone(), apps.clone());
-                                    tokio::spawn(async move {
-                                        let svc = service_fn(move |req| handle(ctx.clone(), apps.clone(), req));
-                                        let _ = hyper::server::conn::http1::Builder::new()
-                                            .keep_alive(true)
-                                            .serve_connection(TokioIo::new(stream), svc)
-                                            .await;
-                                    });
+                                    let svc = service_fn(move |req| handle(ctx.clone(), apps.clone(), req));
+                                    tokio::spawn(crate::unikernel_tailscale::serve_connection(
+                                        TokioIo::new(stream),
+                                        svc,
+                                        None,
+                                        connections.clone(),
+                                    ));
                                 }
                             }
                         }
                     });
-                    (Some(address), Some(accept_task), None)
+                    (Some(address), Some(accept_task))
                 }
             };
-            // Hot reload and socket repair share one task, so a socket is
-            // never reconciled and repaired at the same time.
-            let watch = ctx.opts.watch;
-            let maintenance_task = (watch || unix.is_some()).then(|| {
+            let reload_task = ctx.opts.watch.then(|| {
                 let (ctx, apps, unix, mut stop) = (ctx.clone(), apps.clone(), unix.clone(), stop.subscribe());
                 tokio::spawn(async move {
-                    let mut reload = tokio::time::interval(ctx.opts.reload_interval);
-                    reload.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                    reload.tick().await;
-                    let mut check = tokio::time::interval(ctx.opts.socket_check_interval);
-                    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                    check.tick().await;
+                    let mut tick = tokio::time::interval(ctx.opts.reload_interval);
+                    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    tick.tick().await;
                     loop {
                         tokio::select! {
                             _ = stopped(&mut stop) => break,
-                            _ = reload.tick(), if watch => {
+                            _ = tick.tick() => {
                                 let (c, a) = (ctx.clone(), apps.clone());
                                 let _ = tokio::task::spawn_blocking(move || sync_apps(&c, &a, false)).await;
                                 if let Some(front) = &unix {
                                     let _ = front.reconcile(&ctx, &apps, false).await;
                                 }
                             }
-                            _ = check.tick(), if unix.is_some() => {
-                                if let Some(front) = &unix {
-                                    front.heal(&ctx, &apps).await;
-                                }
-                            }
                         }
                     }
                 })
             });
-            let monitor_task = unix
-                .as_ref()
-                .filter(|front| front.tailscale.is_some())
-                .map(|front| tokio::spawn(front.clone().monitor_tailscale(apps.clone(), stop.subscribe())));
-            Ok(Self { address, ctx, apps, stop, accept_task, unix, maintenance_task, monitor_task })
+            Ok(Self { address, ctx, apps, stop, accept_task, unix, connections, reload_task })
         }
 
         pub fn app_names(&self) -> Vec<String> {
@@ -4138,6 +4191,14 @@ pub mod deploy {
             Ok(Some(crate::unikernel_tailscale::generate_tailscale_service_config(&front.dir, tailnet, host_tag, &specs)?))
         }
 
+        /// Test hook: ends `app`'s accept task without telling the front.
+        #[cfg(test)]
+        pub(crate) fn kill_accept_task(&self, app: &str) {
+            let front = self.unix.as_ref().expect("--unix-dir");
+            let sockets = front.sockets.lock().unwrap();
+            sockets[app].handle.as_ref().expect("bound").abort_accept_tasks();
+        }
+
         /// Whether `app`'s VM has been started (`None`: no such app).
         #[cfg(test)]
         pub(crate) fn tenant_started(&self, app: &str) -> Option<bool> {
@@ -4147,18 +4208,26 @@ pub mod deploy {
             }
         }
 
-        /// Stop accepting, stop every tenant (flushing `/nvme` disks).
+        /// Stop accepting (removing the socket files), let in-flight requests
+        /// finish for up to `shutdown_grace`, then stop every tenant (flushing
+        /// `/nvme` disks).
         pub async fn shutdown(self) -> Result<()> {
             self.stop.send_replace(true);
             if let Some(t) = self.accept_task {
                 let _ = t.await;
             }
-            // Before the sockets go, so no reload or repair pass re-binds them.
-            for t in [self.maintenance_task, self.monitor_task].into_iter().flatten() {
+            // Before the sockets go, so no reload pass re-binds them.
+            if let Some(t) = self.reload_task {
                 let _ = t.await;
             }
             if let Some(front) = &self.unix {
-                front.shutdown().await;
+                front.stop_accepting().await;
+            }
+            // In-flight requests finish while the tenants still run.
+            let grace = self.ctx.opts.shutdown_grace;
+            let left = self.connections.drain(grace).await;
+            if left > 0 {
+                eprintln!("[deploy] {left} connection(s) still busy after {grace:?}; closing them");
             }
             let apps = self.apps.clone();
             tokio::task::spawn_blocking(move || {
@@ -4215,10 +4284,11 @@ pub mod deploy {
                     opts.trusted_peer_uids
                         .push(v.parse().with_context(|| format!("--trusted-peer-uid expects a numeric uid, got `{v}`"))?);
                 }
-                "--tailscale-check-ms" => {
+                "--check-tailscale" => opts.check_tailscale = true,
+                "--shutdown-grace-ms" => {
                     let v = next_value(&mut args, &arg)?;
-                    opts.tailscale_check_interval =
-                        Some(Duration::from_millis(v.parse().with_context(|| format!("--tailscale-check-ms expects a number, got `{v}`"))?));
+                    opts.shutdown_grace =
+                        Duration::from_millis(v.parse().with_context(|| format!("--shutdown-grace-ms expects a number, got `{v}`"))?);
                 }
                 "--print-tailscale" => print_tailscale = Some(next_value(&mut args, &arg)?),
                 "--host-tag" => host_tag = Some(next_value(&mut args, &arg)?),
@@ -5215,24 +5285,12 @@ serve((req) => new Response(`__APP__ ${new URL(req.url).pathname} login=${req.he
         (status, serde_json::from_str(&body).unwrap_or_else(|e| panic!("{e}: {body}")))
     }
 
-    /// Polls the health report until `done` holds for it.
-    async fn wait_health(admin: &Path, what: &str, done: impl Fn(u16, &serde_json::Value) -> bool) -> serde_json::Value {
-        let t = std::time::Instant::now();
-        loop {
-            let (status, report) = health(admin).await;
-            if done(status, &report) {
-                return report;
-            }
-            assert!(t.elapsed().as_secs() < 30, "timed out waiting for {what}: {status} {report}");
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    }
-
     #[test]
-    fn deploy_unix_sockets_self_heal_and_report_health() {
+    fn deploy_unix_health_checks_and_repairs_sockets_on_demand() {
         use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
         let dir = scratch("unix_health");
         let alpha = package_echo(&dir, "alpha");
+        let beta = package_echo(&dir, "beta");
         let sockets = unix_test_dir();
         let ts_dir = unix_test_dir();
         fs::DirBuilder::new().mode(0o700).create(&ts_dir).unwrap();
@@ -5240,61 +5298,54 @@ serve((req) => new Response(`__APP__ ${new URL(req.url).pathname} login=${req.he
         let alpha_sock = sockets.join("alpha.sock");
         let admin_sock = sockets.join("_admin.sock");
         let alice = [("X-Forwarded-For", "100.64.0.1")];
-        let fast = std::time::Duration::from_millis(50);
         runtime().block_on(async {
             let opts = DeployOptions {
                 unix_dir: Some(sockets.clone()),
                 admin: true,
                 tailscaled_socket: Some(ts_sock.clone()),
-                socket_check_interval: fast,
-                tailscale_check_interval: Some(fast),
-                ..deploy_opts(vec![alpha], &dir.join("state"))
+                health_cache: std::time::Duration::ZERO,
+                ..deploy_opts(vec![alpha, beta], &dir.join("state"))
             };
-            assert!(!opts.watch, "socket repair must not depend on --watch");
             let server = DeployServerBuilder::new(opts).start().await.expect("starting deploy");
             assert_eq!(server.admin_socket(), Some(admin_sock.clone()));
-            assert_eq!(server.unix_sockets(), [alpha_sock.clone()], "the admin socket is not an app socket");
+            assert_eq!(server.unix_sockets().len(), 2, "the admin socket is not an app socket");
             let meta = fs::symlink_metadata(&admin_sock).unwrap();
             assert!(meta.file_type().is_socket() && meta.permissions().mode() & 0o777 == 0o600);
             assert_eq!(unix_get(&admin_sock, "/anything", &[]).await.0, 404);
 
-            // (c) tailscaled absent: degraded, and the WhoIs failure is recorded.
+            // tailscaled absent: degraded; the failed WhoIs is recorded.
             assert_eq!(unix_get(&alpha_sock, "/", &alice).await.0, 503);
-            let report =
-                wait_health(&admin_sock, "an unreachable tailscaled", |s, r| s == 503 && r["tailscale"]["checked_at"].is_u64()).await;
-            assert_eq!(report["ok"], false);
-            assert_eq!(report["apps"][0]["socket"]["state"], "ok", "{report}");
-            assert!(report["tailscale"]["error"].is_string(), "{report}");
+            let (status, report) = health(&admin_sock).await;
+            assert_eq!(status, 503, "{report}");
+            assert_eq!((report["ready"].clone(), report["apps"][0]["socket"]["state"].clone()), (true.into(), "ok".into()));
+            assert!(report["tailscale"]["problems"][0].as_str().unwrap().contains("unreachable"), "{report}");
             assert!(report["tailscale"]["last_whois_error"]["error"].is_string(), "{report}");
 
-            // (c) up but not Running.
+            // Up but not Running; Running without the mapping; healthy.
             let state = Arc::new(Mutex::new(("Stopped".to_owned(), "{}".to_owned())));
             let mock = mock_local_api(ts_sock.clone(), state.clone()).await;
-            let report =
-                wait_health(&admin_sock, "backend Stopped", |s, r| s == 503 && r["tailscale"]["backend_state"] == "Stopped").await;
+            let (status, report) = health(&admin_sock).await;
+            assert_eq!((status, report["tailscale"]["backend_state"].clone()), (503, "Stopped".into()), "{report}");
+            state.lock().unwrap().0 = "Running".to_owned();
+            let (status, report) = health(&admin_sock).await;
+            assert_eq!(status, 503, "{report}");
             assert_eq!(report["tailscale"]["published"]["alpha"], false, "{report}");
+            let handler = |app: &str| {
+                format!(r#""{app}.t.ts.net:443":{{"Handlers":{{"/":{{"Proxy":"unix:{}"}}}}}}"#, sockets.join(format!("{app}.sock")).display())
+            };
+            state.lock().unwrap().1 = format!(r#"{{"Web":{{{},{}}}}}"#, handler("alpha"), handler("beta"));
+            let (status, report) = health(&admin_sock).await;
+            assert_eq!(status, 200, "{report}");
+            assert_eq!(report["tailscale"]["published"], serde_json::json!({ "alpha": true, "beta": true }));
 
-            // (d) Running, but serve maps nothing to alpha.sock.
-            *state.lock().unwrap() = (
-                "Running".to_owned(),
-                r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"host.t.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3773"}}}}}"#.to_owned(),
-            );
-            let report = wait_health(&admin_sock, "Running without the mapping", |s, r| {
-                s == 503 && r["tailscale"]["backend_state"] == "Running"
-            })
-            .await;
-            assert_eq!(report["tailscale"]["published"]["alpha"], false, "{report}");
-            assert_eq!(report["tailscale"]["serve_config"], "ok");
-
-            // Healthy: Running, and a Service maps to alpha.sock.
-            state.lock().unwrap().1 = format!(
-                r#"{{"Services":{{"svc:alpha":{{"TCP":{{"443":{{"HTTPS":true}}}},"Web":{{"alpha.t.ts.net:443":{{"Handlers":{{"/":{{"Proxy":"unix:{}"}}}}}}}}}}}}}}"#,
-                alpha_sock.display()
-            );
-            let report = wait_health(&admin_sock, "healthy", |s, _| s == 200).await;
-            assert_eq!(report["ok"], true, "{report}");
-            assert_eq!(report["tailscale"]["published"]["alpha"], true, "{report}");
-            assert_eq!(report["tailscale"]["problems"], serde_json::json!([]));
+            // One app only; unknown apps are 404.
+            let (status, body) = unix_get(&admin_sock, "/__offscript/health?app=beta", &[]).await;
+            let report: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(status, 200, "{report}");
+            assert_eq!(report["apps"].as_array().unwrap().len(), 1);
+            assert_eq!(report["apps"][0]["name"], "beta");
+            assert_eq!(report["tailscale"]["published"], serde_json::json!({ "beta": true }));
+            assert_eq!(unix_get(&admin_sock, "/__offscript/health?app=nope", &[]).await.0, 404);
 
             // The health path on an app socket is the tenant's own path.
             assert_eq!(
@@ -5302,38 +5353,46 @@ serve((req) => new Response(`__APP__ ${new URL(req.url).pathname} login=${req.he
                 (200, "alpha /__offscript/health login=alice@example.com".into())
             );
 
-            // (a) The socket file is unlinked: rebound within a tick.
+            // An unlinked socket stays unlinked until a check runs: nothing
+            // watches in the background. The check rebinds it.
             let before = fs::symlink_metadata(&alpha_sock).unwrap().ino();
             fs::remove_file(&alpha_sock).unwrap();
-            wait_for("alpha.sock to be recreated", || {
-                fs::symlink_metadata(&alpha_sock).is_ok_and(|m| m.ino() != before)
-            })
-            .await;
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert!(!alpha_sock.exists(), "no background repair");
+            let (status, report) = health(&admin_sock).await;
+            assert_eq!(status, 200, "{report}");
+            assert_eq!(report["apps"][0]["socket"]["repaired"], "socket file missing", "{report}");
+            assert_ne!(fs::symlink_metadata(&alpha_sock).unwrap().ino(), before);
             assert_eq!(unix_get(&alpha_sock, "/back", &alice).await, (200, "alpha /back login=alice@example.com".into()));
-            wait_health(&admin_sock, "healthy after the rebind", |s, _| s == 200).await;
+            let (_, report) = health(&admin_sock).await;
+            assert_eq!(report["apps"][0]["socket"]["repaired"], serde_json::Value::Null, "repaired once");
 
-            // (a) The path is taken over by another live socket: left alone,
-            // reported unhealthy.
+            // A dead accept task is rebound by the check.
+            server.kill_accept_task("alpha");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let (status, report) = health(&admin_sock).await;
+            assert_eq!(status, 200, "{report}");
+            assert!(report["apps"][0]["socket"]["repaired"].is_string(), "{report}");
+            assert_eq!(unix_get(&alpha_sock, "/alive", &alice).await.0, 200);
+
+            // Another process's live socket renamed over ours: reported, never
+            // taken over; once it is gone, the next check rebinds.
             let tmp = sockets.join("foreign.tmp");
             let foreign = std::os::unix::net::UnixListener::bind(&tmp).unwrap();
             fs::rename(&tmp, &alpha_sock).unwrap();
             let foreign_ino = fs::symlink_metadata(&alpha_sock).unwrap().ino();
-            let report = wait_health(&admin_sock, "the foreign socket", |s, r| {
-                s == 503 && r["apps"][0]["socket"]["state"] == "unbound"
-            })
-            .await;
+            let (status, report) = health(&admin_sock).await;
+            assert_eq!(status, 503, "{report}");
+            assert_eq!(report["apps"][0]["socket"]["state"], "unbound", "{report}");
             assert!(report["apps"][0]["socket"]["error"].as_str().unwrap().contains("live process"), "{report}");
             assert_eq!(fs::symlink_metadata(&alpha_sock).unwrap().ino(), foreign_ino, "never taken over");
-            assert!(server.unix_sockets().is_empty());
+            assert_eq!(server.unix_sockets(), [sockets.join("beta.sock")]);
             drop(foreign);
             fs::remove_file(&alpha_sock).unwrap();
-            wait_health(&admin_sock, "recovery after the foreign socket left", |s, _| s == 200).await;
+            let (status, report) = health(&admin_sock).await;
+            assert_eq!(status, 200, "{report}");
+            assert_eq!(report["apps"][0]["socket"]["repaired"], "earlier bind failed", "{report}");
             assert_eq!(unix_get(&alpha_sock, "/again", &alice).await.0, 200);
-
-            // (a) The admin socket heals too.
-            fs::remove_file(&admin_sock).unwrap();
-            wait_for("_admin.sock to be recreated", || admin_sock.exists()).await;
-            assert_eq!(health(&admin_sock).await.0, 200);
 
             server.shutdown().await.unwrap();
             assert!(!alpha_sock.exists() && !admin_sock.exists());
@@ -5341,6 +5400,90 @@ serve((req) => new Response(`__APP__ ${new URL(req.url).pathname} login=${req.he
         });
         let _ = fs::remove_dir_all(&sockets);
         let _ = fs::remove_dir_all(&ts_dir);
+    }
+
+    #[test]
+    fn deploy_unix_binds_sockets_before_loading_and_holds_early_requests() {
+        let dir = scratch("unix_bind_first");
+        let alpha = package_echo(&dir, "alpha");
+        let sockets = unix_test_dir();
+        let (alpha_sock, admin_sock) = (sockets.join("alpha.sock"), sockets.join("_admin.sock"));
+        runtime().block_on(async {
+            let opts = DeployOptions {
+                unix_dir: Some(sockets.clone()),
+                admin: true,
+                ..deploy_opts(vec![alpha], &dir.join("state"))
+            };
+            let (release, pause) = tokio::sync::oneshot::channel();
+            let starting = tokio::spawn(DeployServerBuilder::new(opts).with_startup_pause(pause).start());
+            wait_for("alpha.sock before the packages load", || alpha_sock.exists()).await;
+            // Bound but not loaded: the request waits instead of failing.
+            let sock = alpha_sock.clone();
+            let early = tokio::spawn(async move { unix_get(&sock, "/early", &[]).await });
+            let (status, report) = health(&admin_sock).await;
+            assert_eq!((status, report["ready"].clone()), (503, false.into()), "{report}");
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert!(!early.is_finished(), "held at the ready gate");
+            release.send(()).unwrap();
+            let server = starting.await.unwrap().expect("starting deploy");
+            assert_eq!(early.await.unwrap(), (200, "alpha /early login=-".into()));
+            assert_eq!(health(&admin_sock).await.0, 200);
+            server.shutdown().await.unwrap();
+        });
+        let _ = fs::remove_dir_all(&sockets);
+    }
+
+    #[test]
+    fn deploy_shutdown_stops_accepting_and_finishes_in_flight_requests() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = scratch("unix_drain");
+        let alpha = package_echo(&dir, "alpha");
+        let sockets = unix_test_dir();
+        let alpha_sock = sockets.join("alpha.sock");
+        runtime().block_on(async {
+            let opts = DeployOptions {
+                unix_dir: Some(sockets.clone()),
+                shutdown_grace: std::time::Duration::from_millis(1500),
+                ..deploy_opts(vec![alpha], &dir.join("state"))
+            };
+            let server = DeployServerBuilder::new(opts).start().await.expect("starting deploy");
+            assert_eq!(unix_get(&alpha_sock, "/warm", &[]).await.0, 200);
+            // In flight: head and half the body sent.
+            let body = br#"{"title":"in flight"}"#;
+            let mut busy = tokio::net::UnixStream::connect(&alpha_sock).await.unwrap();
+            let head = format!("POST /notes HTTP/1.1\r\nHost: alpha\r\nContent-Length: {}\r\n\r\n", body.len());
+            busy.write_all(head.as_bytes()).await.unwrap();
+            busy.write_all(&body[..5]).await.unwrap();
+            // Idle keep-alive: closed at once by the drain.
+            let mut idle = tokio::net::UnixStream::connect(&alpha_sock).await.unwrap();
+            idle.write_all(b"GET /idle HTTP/1.1\r\nHost: alpha\r\n\r\n").await.unwrap();
+            let mut buf = [0u8; 4096];
+            assert!(idle.read(&mut buf).await.unwrap() > 0);
+            // A stalled request (head never finished) is cut at the grace.
+            let mut stalled = tokio::net::UnixStream::connect(&alpha_sock).await.unwrap();
+            stalled.write_all(b"GET /stall HTTP/1.1\r\nHost: al").await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+            let t = std::time::Instant::now();
+            let stopping = tokio::spawn(server.shutdown());
+            wait_for("the socket file to go", || !alpha_sock.exists()).await;
+            assert!(tokio::net::UnixStream::connect(&alpha_sock).await.is_err(), "no new connections");
+            let mut rest = Vec::new();
+            assert_eq!(idle.read_to_end(&mut rest).await.unwrap(), 0, "idle connection closed by the drain");
+            busy.write_all(&body[5..]).await.unwrap();
+            let mut reply = Vec::new();
+            busy.read_to_end(&mut reply).await.unwrap();
+            let reply = String::from_utf8_lossy(&reply);
+            assert!(reply.starts_with("HTTP/1.1 200"), "in-flight request finished: {reply}");
+            assert!(reply.ends_with("alpha /notes login=-"), "{reply}");
+            stopping.await.unwrap().unwrap();
+            let took = t.elapsed();
+            assert!(took >= std::time::Duration::from_millis(1400), "waited for the stalled request: {took:?}");
+            assert!(took < std::time::Duration::from_secs(5), "bounded by the grace: {took:?}");
+            let closed = tokio::time::timeout(std::time::Duration::from_secs(2), stalled.read(&mut buf)).await;
+            assert_eq!(closed.expect("closed when the grace ran out").unwrap_or(0), 0);
+        });
+        let _ = fs::remove_dir_all(&sockets);
     }
 
     #[test]
@@ -5412,10 +5555,10 @@ serve((req) => new Response(`__APP__ ${new URL(req.url).pathname} login=${req.he
         assert!(err(&["a.offspkg", "--unix-dir", "/d", "--listen", "127.0.0.1:9"]).contains("--listen"));
         // --admin moves to `<unix-dir>/_admin.sock`.
         assert!(parse(&["a.offspkg", "--unix-dir", "/d", "--admin"]).unwrap().opts.admin);
-        assert!(err(&["a.offspkg", "--tailscale-check-ms", "1000"]).contains("--unix-dir"));
-        assert!(err(&["a.offspkg", "--unix-dir", "/d", "--tailscale-check-ms", "0"]).contains("positive"));
-        let checked = parse(&["a.offspkg", "--unix-dir", "/d", "--tailscale-check-ms", "5000"]).unwrap();
-        assert_eq!(checked.opts.tailscale_check_interval, Some(std::time::Duration::from_secs(5)));
+        assert!(err(&["a.offspkg", "--check-tailscale"]).contains("--unix-dir"));
+        let checked = parse(&["a.offspkg", "--unix-dir", "/d", "--check-tailscale", "--shutdown-grace-ms", "2500"]).unwrap();
+        assert!(checked.opts.check_tailscale);
+        assert_eq!(checked.opts.shutdown_grace, std::time::Duration::from_millis(2500));
         assert!(err(&["a.offspkg", "--print-tailscale", "example.ts.net"]).contains("--unix-dir"));
         assert!(err(&["a.offspkg", "--host-tag", "tag:x"]).contains("--print-tailscale"));
         assert!(err(&["a.offspkg", "--unix-dir", "/d", "--print-tailscale", "t", "--host-tag", "srv"]).contains("--host-tag"));
