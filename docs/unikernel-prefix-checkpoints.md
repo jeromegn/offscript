@@ -113,6 +113,10 @@ and dependency pin remain unchanged.
 
 ## What still separates this from migration
 
+The [cross-bucket migration design](unikernel-volume-migration.md)
+specifies the attachment, ownership switch and test for independence
+from the source region. These steps remain proposed.
+
 * The existing clone builder creates a new database path in the same
   object store. It proves independent writes and shared backing files.
   The next primitive is attachment of a disjoint range to a running
