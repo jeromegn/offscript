@@ -3133,6 +3133,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "memmap2"
+version = "0.9.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "memoffset"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3764,9 +3773,12 @@ name = "offscript"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
+ "bincode",
  "brotli",
  "bytes",
  "compact_str",
+ "crc-fast",
  "flate2",
  "foldhash 0.2.0",
  "greff-wal",
@@ -3780,6 +3792,7 @@ dependencies = [
  "libm",
  "libsqlite3-sys",
  "log",
+ "memmap2",
  "num-bigint 0.4.8",
  "offscript-crypto-host",
  "offscript-interner",
@@ -3802,6 +3815,7 @@ dependencies = [
  "rand 0.8.8",
  "rayon",
  "reqwest",
+ "rustc-hash",
  "rustix",
  "serde",
  "serde_json",
@@ -3809,6 +3823,7 @@ dependencies = [
  "tikv-jemalloc-sys",
  "tikv-jemallocator",
  "tokio",
+ "tracing",
  "tsrs_ast",
  "tsrs_checker",
  "tsrs_compiler",

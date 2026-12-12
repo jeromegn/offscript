@@ -19,7 +19,8 @@ use greff_wal::{
     slatedb::{
         Db, GarbageCollectorBuilder, Settings, WriteBatch,
         config::{
-            FlushOptions, FlushType, GarbageCollectorDirectoryOptions, GarbageCollectorOptions,
+            CompactorOptions, FlushOptions, FlushType, GarbageCollectorDirectoryOptions,
+            GarbageCollectorOptions,
         },
         object_store::{ObjectStore, local::LocalFileSystem},
     },
@@ -31,6 +32,13 @@ use offscript_unikernel_vmm::{
 use sha2::{Digest, Sha256};
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 
+mod mmap_block_cache;
+use greff_wal::slatedb::db_cache::{
+    SplitCache,
+    foyer::{FoyerCache, FoyerCacheOptions},
+};
+use mmap_block_cache::MmapBlockCache;
+
 use crate::unikernel_package::deploy::{NvmeDiskRequest, ProvidedDisk};
 
 const PREFIX: &str = "volumes-v1";
@@ -41,6 +49,7 @@ pub(crate) struct Store {
     cell: Arc<Cell>,
     stop: oneshot::Sender<()>,
     publisher: JoinHandle<()>,
+    blocks: Arc<MmapBlockCache>,
     #[cfg(test)]
     peer: std::sync::Weak<PeerStore>,
     #[cfg(test)]
@@ -51,6 +60,35 @@ struct Cell {
     db: Db,
     runtime: Handle,
     _exclusive: File,
+}
+
+// Follow Greff's embedded cell configuration. Notifications let the worker
+// start when L0 changes, even with a long external manifest poll interval.
+// Keep a separate, hard bound on the RAM waiting for L0 publication.
+fn cell_settings() -> Settings {
+    let mut compactor = CompactorOptions {
+        quiet_embedded: true,
+        poll_interval: Duration::from_secs(1),
+        max_concurrent_compactions: 2,
+        ..Default::default()
+    };
+    if let Some(worker) = &mut compactor.worker {
+        worker.compactions_poll_interval = compactor.poll_interval;
+        worker.max_concurrent_compactions = compactor.max_concurrent_compactions;
+        worker.max_subcompactions = 2;
+        worker.max_sst_size = 32 << 20;
+        worker.min_spliced_sst_size = 8 << 20;
+    }
+    Settings {
+        flush_interval: None,
+        garbage_collector_options: None,
+        max_unflushed_bytes: 96 << 20,
+        l0_max_ssts: 20,
+        l0_max_ssts_per_key: 20,
+        l0_flush_parallelism: 2,
+        compactor_options: Some(compactor),
+        ..Default::default()
+    }
 }
 
 impl Store {
@@ -127,15 +165,27 @@ impl Store {
                 ..Default::default()
             })
             .with_wal_gc(Arc::new(wal.gc()));
-        let db = Db::builder(PREFIX, objects)
-            .with_settings(Settings {
-                flush_interval: None,
-                garbage_collector_options: None,
-                max_unflushed_bytes: 96 << 20,
-                ..Default::default()
+        // One cache namespace for this cell. SST ids and immutable block
+        // offsets identify entries across clean opens and crash recovery.
+        let cache_dir = root.join("block-cache");
+        let blocks = Arc::new(
+            tokio::task::spawn_blocking(move || {
+                MmapBlockCache::open(cache_dir, 32 << 20, true, true)
             })
-            // Local SSTs are already cached by the OS. Avoid a second heap cache.
-            .with_db_cache_disabled()
+            .await??,
+        );
+        let cache = SplitCache::new()
+            .with_block_cache(Some(blocks.clone()))
+            .with_meta_cache(Some(Arc::new(FoyerCache::new_with_opts(
+                FoyerCacheOptions {
+                    max_capacity: 4 << 20,
+                    shards: 4,
+                },
+            ))))
+            .build();
+        let db = Db::builder(PREFIX, objects)
+            .with_settings(cell_settings())
+            .with_db_cache(Arc::new(cache), 1)
             .with_gc_builder(gc)
             .with_wal_writer(Box::new(wal.writer_init()))
             .build()
@@ -151,6 +201,7 @@ impl Store {
             cell,
             stop,
             publisher,
+            blocks,
             #[cfg(test)]
             peer: Arc::downgrade(&peer),
             #[cfg(test)]
@@ -162,7 +213,12 @@ impl Store {
         let _ = self.stop.send(());
         let joined = self.publisher.await;
         // SlateDB's normal close also publishes any remaining memtable.
-        self.cell.db.close().await?;
+        let db = self.cell.db.close().await;
+        // with_db_cache borrows the cache. Only close it once the writer,
+        // background jobs and compactor have finished using the mappings.
+        let cache = self.blocks.close_async().await;
+        db?;
+        cache.context("close local WAL block cache")?;
         joined?;
         Ok(())
     }
@@ -531,13 +587,18 @@ mod tests {
     use std::time::Instant;
     use tokio::time::{sleep, timeout};
 
-    struct Scratch(std::path::PathBuf);
+    pub(super) struct Scratch(std::path::PathBuf);
     impl Scratch {
-        fn new() -> Self {
-            Self(std::env::temp_dir().join(format!(
+        pub(super) fn path(&self) -> &Path {
+            &self.0
+        }
+        pub(super) fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
                 "offscript-local-wal-{:016x}",
                 rand::random::<u64>()
-            )))
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
         }
     }
     impl Drop for Scratch {
@@ -623,6 +684,37 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn published_blocks_survive_cache_reopen_and_eviction() -> Result<()> {
+        let dir = Scratch::new();
+        let store = Store::open(&dir.0, true).await?;
+        store.cell.create("app", "data", 8 << 20).await?;
+        let disk = store.cell.attach("app", "data").await?;
+        let data = vec![37; BLOCK * 4];
+        disk.commit(disk.own(&[(0, &data)])?).await?;
+        drop(disk);
+        store.close().await?;
+
+        let store = Store::open(&dir.0, false).await?;
+        assert!(store.blocks.recovered_from_index_snapshot());
+        let disk = store.cell.attach("app", "data").await?;
+        let before = store.blocks.disk_read_ios();
+        let mut out = vec![0; data.len()];
+        store.cell.read(disk.key, 0, &mut out).await?;
+        assert_eq!(out, data);
+        assert!(store.blocks.disk_read_ios() > before);
+        store.blocks.clear();
+        out.fill(0);
+        store.cell.read(disk.key, 0, &mut out).await?;
+        assert_eq!(out, data);
+        disk.commit(disk.own(&[(0, &[99; BLOCK])])?).await?;
+        store.cell.read(disk.key, 0, &mut out).await?;
+        assert_eq!(&out[..BLOCK], &[99; BLOCK]);
+        assert_eq!(&out[BLOCK..], &data[BLOCK..]);
+        drop(disk);
+        store.close().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn isolated_volumes_survive_wal_only_reopen() -> Result<()> {
         let dir = Scratch::new();
         let store = Store::open(&dir.0, true).await?;
@@ -665,7 +757,8 @@ mod tests {
             .db
             .close_with_options(CloseOptions::default().with_flush_type(None))
             .await?;
-        drop(store.cell);
+        // Simulate a dead process, including releasing its unflushed cache.
+        drop((store.cell, store.blocks));
 
         // No new writes. The watchdog must notice the replayed data too.
         let next = Store::open_with(&dir.0, false, Duration::from_millis(200)).await?;

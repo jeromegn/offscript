@@ -4700,6 +4700,11 @@ pub mod deploy {
 
     // -- CLI --------------------------------------------------------------------
 
+    #[cfg(feature = "unikernel-local-wal")]
+    const LOCAL_BLOCKING_THREADS: usize = 16;
+    #[cfg(feature = "unikernel-local-wal")]
+    const LOCAL_IO_HEADROOM: usize = 4;
+
     /// Parsed `vm deploy` arguments.
     pub(super) struct DeployCli {
         #[cfg(feature = "unikernel-local-wal")]
@@ -4715,6 +4720,7 @@ pub mod deploy {
         let mut opts = DeployOptions::default();
         #[cfg(feature = "unikernel-local-wal")]
         let mut local_wal = false;
+        let mut vcpu_threads = None;
         let mut listen_given = false;
         let mut print_tailscale = None;
         let mut host_tag = None;
@@ -4746,7 +4752,7 @@ pub mod deploy {
                 }
                 "--print-tailscale" => print_tailscale = Some(next_value(&mut args, &arg)?),
                 "--host-tag" => host_tag = Some(next_value(&mut args, &arg)?),
-                "--vcpu-threads" => opts.vcpu_threads = next_value(&mut args, &arg)?.parse().context("--vcpu-threads expects a number")?,
+                "--vcpu-threads" => vcpu_threads = Some(next_value(&mut args, &arg)?.parse().context("--vcpu-threads expects a number")?),
                 "--workers" => opts.workers = next_value(&mut args, &arg)?.parse().context("--workers expects a number")?,
                 "--queue" => opts.queue_capacity = next_value(&mut args, &arg)?.parse().context("--queue expects a number")?,
                 "--default-app" => opts.default_app = Some(next_value(&mut args, &arg)?),
@@ -4781,6 +4787,13 @@ pub mod deploy {
         if print_tailscale.is_some() {
             validate_tag(&host_tag).context("--host-tag")?;
         }
+        #[cfg(feature = "unikernel-local-wal")]
+        if local_wal {
+            opts.vcpu_threads = opts.vcpu_threads.min(LOCAL_BLOCKING_THREADS - LOCAL_IO_HEADROOM);
+        }
+        if let Some(n) = vcpu_threads {
+            opts.vcpu_threads = n;
+        }
         opts.validate()?;
         Ok(DeployCli {
             #[cfg(feature = "unikernel-local-wal")]
@@ -4795,8 +4808,14 @@ pub mod deploy {
             local_wal,
             opts, print_tailscale, host_tag,
         } = parse_deploy_args(args)?;
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+        let mut runtime = tokio::runtime::Builder::new_multi_thread();
+        #[cfg(feature = "unikernel-local-wal")]
+        if local_wal {
+            // VM preparation may wait for disk I/O that uses the same pool.
+            // Leave capacity for I/O and the serialized package loader.
+            runtime.max_blocking_threads(LOCAL_BLOCKING_THREADS.max(opts.vcpu_threads + LOCAL_IO_HEADROOM));
+        }
+        runtime.worker_threads(2)
             .thread_stack_size(crate::GUEST_THREAD_STACK_BYTES)
             .enable_all()
             .build()?
@@ -6707,6 +6726,13 @@ serve((req) => new Response(`__APP__ ${new URL(req.url).pathname} login=${req.he
         assert!(err(&["a.offspkg", "--vcpu-threads", "0"]).contains("--vcpu-threads"));
         let plain = parse(&["a.offspkg", "--unix-dir", "/d", "--vcpu-threads", "2"]).unwrap();
         assert_eq!(plain.opts.vcpu_threads, 2);
+        #[cfg(feature = "unikernel-local-wal")]
+        {
+            let local = parse(&["a.offspkg", "--local-wal"]).unwrap();
+            assert!((1..=12).contains(&local.opts.vcpu_threads));
+            let explicit = parse(&["a.offspkg", "--vcpu-threads", "20", "--local-wal"]).unwrap();
+            assert_eq!(explicit.opts.vcpu_threads, 20);
+        }
         assert_eq!(plain.opts.whois_socket(), None);
         assert_eq!(plain.host_tag, "tag:offscript-host");
         let explicit = parse(&["a.offspkg", "--unix-dir", "/d", "--tailscaled-socket", "/ts.sock"]).unwrap();

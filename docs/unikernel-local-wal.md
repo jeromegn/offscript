@@ -28,7 +28,7 @@ guest on first use. The prototype has no import from a file image, online
 provisioning, list, destroy, resizing or rewind to older durable tokens.
 The existing file commands use a separate namespace.
 
-The state directory contains `.local-wal/peer` and `.local-wal/objects`.
+The durable state lives in `.local-wal/peer` and `.local-wal/objects`.
 The latter uses the filesystem object-store adapter with file and directory
 sync enabled. Keep both together. They can share a failure domain. The
 database checks its peer configuration on open and a directory lock excludes
@@ -39,7 +39,7 @@ includes Greff's iroh dependency but uses `LocalTransport`.
 
 | Guest operation | Host work | What survives a crash |
 | --- | --- | --- |
-| Read | Check dirty sectors, then SlateDB memtables and local SST files. Missing blocks return zeros. | Reads include writes still in the overlay. |
+| Read | Check dirty sectors, SlateDB memtables, cached SST blocks and local SST files. Missing blocks return zeros. | Reads include writes still in the overlay. |
 | Write | Stage updated 512-byte sectors in a bounded 4 MiB overlay per attached disk. | Best effort until a flush. Spills commit earlier. |
 | NVMe Flush with dirty data | Commit sorted runs plus a new volume token in one SlateDB batch. Wait for WAL flush and that batch's durability handle. | One peer has synced the batch on its disk. No remote replica. |
 | Empty flush | No new batch. | Previously acknowledged flushes retain their guarantee. |
@@ -60,9 +60,47 @@ plus data sync fallback. Large records can take the separate segment path.
 The store sets SlateDB's unflushed data backpressure threshold to 96 MiB.
 This is not a process memory limit. Account separately for per-VM overlays,
 in-flight run copies, the WAL queue and replay cache, compaction, runtime
-threads and OS file cache. The local object store uses the OS page cache with
-SlateDB's own heap cache disabled. Greff's mmap DbCache and the remote range
-cache are future work.
+threads and OS file cache.
+
+## Shared cache, compactor and worker limits
+
+Each cell has one [Greff mmap block cache](../src/unikernel_local_wal/mmap_block_cache.rs)
+under `.local-wal/block-cache`. This directory is disposable while the
+cell is stopped. Keep it private alongside the other volume files. It can
+contain plaintext from old SSTs. The mapped segments have a 32 MiB file
+budget. Linux can reclaim resident file pages. The in-memory key index,
+4 MiB Foyer metadata cache, transient decoded blocks, file descriptors and
+mapping overhead are additional costs. There is no remote range cache.
+
+The implementation adapts [Greff's cache at the pinned revision](https://github.com/jeromegn/blobtree/blob/15d48b8004e7b30accbb481a74e093c6b8cd132a/crates/greff-core/src/mmap_block_cache.rs)
+without linking greff-core or Blobtree. Opening, filling and closing files
+use the shared blocking pool. Fills acquire a single permit before entering
+that pool. Linux `mincore` checks page residency before a lookup. Cold or
+oversized records go to a blocking worker. A hot record is verified and
+decoded inline. A page can still be reclaimed between the check and access.
+The cache validates keys and CRCs. On a miss, SlateDB reads its SST.
+An orderly close writes a single-use index. After a kill the next open
+can reconstruct the index from the segments.
+
+SlateDB uses its size-tiered scheduler with Greff's `quiet_embedded`
+mode. In-process manifest updates drive background compaction. Both the
+coordinator and the worker are configured with a one-second poll interval.
+The fork handles idle external checks separately. Each cell allows two
+compactions, two subcompactions per job, 32 MiB output SSTs and two
+concurrent L0 flushes. The total and per-key limits are both 20 L0 files.
+If compaction cannot keep up, L0 can still fill, stop publication, and
+eventually throttle writes at the 96 MiB unflushed threshold.
+
+The local-WAL deploy CLI uses two async Tokio workers and defaults to at
+most 16 blocking workers. They are shared across vCPUs, filesystem work,
+the cache and package loading. The default vCPU permit count is capped at
+12 so VM preparation can wait on I/O using that same pool. An explicit
+`--vcpu-threads N` overrides this and raises the blocking limit to
+`max(16, N + 4)`. The two Greff peer workers and KVM's per-VM kernel
+tasks are separate. An embedder supplies its own runtime.
+
+See [the follow-up load tests](unikernel-local-wal-followup.md) for
+measurements with 128 active volumes.
 
 ## When the WAL stops being the only copy
 
@@ -113,6 +151,13 @@ sees its acknowledged replacement, then a third version after refresh.
 The test checks that the peer handled reads without fencing the live writer
 and that the published L0 sequence stayed unchanged.
 
+Opening a writer has an additional cost. Greff fences the previous writer,
+selects the recoverable tail, re-replicates those WAL records at the new
+epoch and seals the end. SlateDB then replays the rows into memtables.
+Even a single peer performs the durable re-appends. Skipping replay after
+a kill can hide acknowledged writes newer than the published manifest.
+A clean shutdown normally publishes outstanding writes first.
+
 Replay operates on a whole cell. A follower can lag during a quorum outage,
 so a handoff must verify progress through the source's final acknowledged
 sequence and exclude concurrent writers. The local peer is only reachable
@@ -134,7 +179,7 @@ in the manifest and the peer's list of live records. A process kill tests
 WAL replay while the host OS is still running. It cannot simulate power
 loss, a failed device, multi-host failover or cloud object-store latency.
 
-## Local observations on 2026-12-12
+## Initial measurements before the embedded compactor and mmap cache
 
 With the real 20-second setting, the first WAL acknowledgement in the probes
 took 3.6–7.3 ms. The stock writer was still WAL-only at 20.50 seconds idle.
