@@ -22,10 +22,12 @@
   attached when its package requires one.
 
 ```sh
-# A stateless package: compile, boot once, run $init, capture the L1 snapshot.
+# A stateless script package: compile, boot once on the shared preloaded
+# runtime, run $init, capture the L1 snapshot.
 offscript vm package app.js -o notes.offspkg
 
-# A package that needs storage declares it; it is not booted at package time.
+# A native Wasm package is compiled code, a manifest and static files: it is
+# never booted at package time. One that needs storage declares it.
 offscript vm package vault.wasm -o vault.offspkg --name vault --version 1.32.0 \
     --volume /nvme:64 --memory-mb 64 --healthcheck /alive \
     --allow-egress 10.0.0.5:5432 --allow-egress '*.example.com' \
@@ -123,22 +125,29 @@ Defaults:
   error, because the L0 snapshot fixes them.
 - `--host-fetch`: on, unless `--deny-egress` is set.
 
-**Boot and capture.** Unless `--no-l1` is given or the package declares a
-volume, `package` boots the app once:
-1. Restore the L0.
-2. Run `$init` until `HC_READY_FOR_REQUEST`, then capture the L1 delta.
-   - L0-linked kinds store only the delta over the shared L0.
-   - Standalone packages store one self-contained `L0 + L1` layer, so deploy
-     hosts need no shared runtime cache for them.
+**Native Wasm is never booted or snapshotted.** Packaging a `standalone-wasm`
+app compiles its code and its Slot 0 pass-through runtime, archives its static
+directories and writes the manifest; it does not open `/dev/kvm`. Every
+deploy start boots the app fresh (kernel entry, `$init`, request loop) with
+no base snapshot, template capture or restore. Snapshots of a native app
+belong to explicit operations (suspend, resume, move), not to starting it.
+The healthcheck path is recorded for `deploy`'s probes.
+
+**Boot and capture (script kinds).** The snapshot path is for JavaScript and
+TypeScript units, whose shared preloaded runtime (`L0`) is worth restoring.
+Unless `--no-l1` is given or the package declares a volume, `package` boots a
+script app once:
+1. Restore the shared L0.
+2. Run `$init` until `HC_READY_FOR_REQUEST`, then capture the L1 delta over
+   the shared L0.
 3. If `--healthcheck PATH` is set, serve `GET PATH` on the same VM afterwards.
    A VM error or a status of 500 or above fails the build.
 
 **The snapshot rule.** A package that declares a volume gets **no**
 post-`$init` snapshot, and it is not booted at package time. Its `$init`
-belongs with the app's volume (Vaultwarden generates its RSA signing key and
-runs its migrations there), so `deploy` runs `$init` at every start with the
-volume attached. The healthcheck path is still recorded for `deploy`'s probes.
-A stateless package keeps the packaged snapshot and its fast start.
+belongs with the app's volume, so `deploy` runs `$init` at every start with
+the volume attached. A stateless script package keeps the packaged snapshot
+and its fast start.
 
 An `L1` still carries whatever `$init` computed in RAM, including any
 user-space PRNG state, and every worker restored from it shares that state.
@@ -173,7 +182,7 @@ The manifest records:
 - identity: name, version, kind, handler, source file name and SHA-256
 - entry: entry export, call kind, `init_shim`
 - runtime: `runtime_id`, and `elf_sha256` / `slot0_sha256` / `l0_sha256` the
-  checkpoint was taken on
+  checkpoint was taken on (native Wasm: only `elf_sha256`, as provenance)
 - limits: `gc_heap_bytes`, `slot3_bytes`, `host_cap_flags`
 - config: `env`, `egress_allow`, `egress_deny_all`, `host_fetch`, `volumes`
   (name, mount, `min_size_bytes`), `static_dirs` (guest path, file/dir counts,
@@ -191,7 +200,8 @@ The manifest records:
   carry an `/nvme` disk image. There is no compatibility path.
 - The manifest declares at most one volume, at `/nvme`. A package that
   declares one must have no `l1.snap`, and a packaged `l1.snap` must not hold
-  NVMe controller state.
+  NVMe controller state. `deploy` ignores the `l1.snap` of a native Wasm
+  package built before native apps stopped carrying one.
 - `inspect` and `deploy` stream the whole file once (1 MiB buffer) against the
   trailer.
 - Each section is checked against its directory digest when it is read.
@@ -232,14 +242,22 @@ compatibility with the local cache:
 - **Lazy, bounded workers.** A tenant's VMs start on its first request, behind
   a per-tenant start lock, so a slow start never blocks a tokio worker. A
   bounded queue (`--queue`, default 256) feeds them; a full queue returns 503.
-  Stateless tenants run up to `--workers` warm VMs, which reset to the `L1`
-  template after a failed turn. A guest `fetch()` is served in place during
-  the turn.
-- **Templates.** A stateless package's `L1` restores directly when:
+  Stateless tenants run up to `--workers` warm VMs. A guest `fetch()` is
+  served in place during the turn.
+- **Native Wasm starts.** Each VM boots fresh: a new KVM VM with private
+  Slot 3 memory (4 KiB pages, no dirty log), the package's code in a
+  read-only Slot 1 mapping decoded once per loaded version and shared by
+  every VM of it, the volume (if any) attached, then `$init` up to
+  `HC_READY_FOR_REQUEST`. A VM's memory lives on across requests. A failed
+  turn shuts the VM down and boots a new one (re-running `$init`); with
+  `--workers N` each worker runs its own `$init`.
+- **Script templates.** A stateless script package's `L1` restores directly
+  when:
   - the package's `slot0_sha256` and `l0_sha256` match this host, and
   - there are no `--env` overrides (env is baked in at `$init`).
 
-  Otherwise a stateless tenant captures an `L1` locally once. A tenant with a
+  Otherwise a stateless script tenant captures an `L1` locally once. Its
+  workers reset to that template after a failed turn. A script tenant with a
   volume restores the L0, attaches its volume and runs `$init` every time it
   boots.
 - **Memory.** Each tenant VM's guest RAM is capped by the package's Slot 3 size
@@ -507,7 +525,7 @@ tests with no other load.
 | App | Package size | Timings | Sections |
 |---|---|---|---|
 | ES2025 notes JS (`serve()`, Map/Set, `toSorted`/`toReversed`) | 438,574 B | compile 31–41 ms, precompile 51 ms, `$init` + L1 34–36 ms, total 148–158 ms | not broken down |
-| Vault WAT (standalone, `--volume /nvme:8`, not booted) | 9,981 B | total 42–135 ms (precompile + standalone L0 base) | see below |
+| Vault WAT (standalone, `--volume /nvme:8`, not booted) | 9,981 B | total 42–135 ms (precompile; measured before the standalone L0 base was dropped) | see below |
 
 Vault sections, stored / raw:
 
@@ -525,12 +543,13 @@ self-contained `l1.snap` and a 907 B compressed 16 MiB seed image.
 |---|---|
 | Packaged L1, stateless JS | 33 ms |
 | Packaged L1, JS after hot reload (L0 already materialized) | 5 ms |
-| L0 capture + `$init` with the volume attached, vault (every start) | 34–122 ms |
+| Fresh boot + `$init` with the volume attached, vault (every start) | 5.4–6.9 ms |
+| Fresh boot + `$init`, stateless native counter WAT | 6.5–7.3 ms |
 
-The vault test used to start from its packaged L1 in 9–27 ms on a pristine
-disk, and in 33–37 ms through `$init` on a used one. Every start of an app
-with a volume now takes the second path, plus a per-tenant capture of the
-standalone L0.
+The vault start took 34–122 ms while native apps still captured a
+standalone L0 per tenant and restored from it; booting the kernel directly
+removed that. Before packages became stateless it started from its packaged
+L1 in 9–27 ms on a pristine disk.
 
 **Custom object-store backend** (vault test), from a blank bucket, after the
 guest's format and one `POST /data`: 65 objects, 7 backend reads, 2 commits.
@@ -610,17 +629,19 @@ LocalAPI requests at most every 5 s when `tailscaled` is checked.
 ## Remaining costs
 
 - **Memory held per tenant:**
-  - while loaded: the **decoded** `unit.cwasm` (`LoadedPackage::load` uses
-    `read_section`) and the stored `l1.snap`. For
-    Vaultwarden that is 54 MiB of unit code (17.6 MiB zstd), resident twice
-    once the tenant runs: the host copy plus the guest's Slot 1 copy.
-    Keeping it compressed would save about 37 MiB per tenant, at about 0.1 s
-    of zstd decoding per cold boot. Not changed here;
-  - once started: the materialized `[L0 + L1]` memfd template.
+  - while loaded: the **decoded** `unit.cwasm`. A native Wasm package's code
+    is decoded once into the read-only Slot 1 mapping that all of its VMs
+    share (for Vaultwarden, 54 MiB of code from 17.6 MiB zstd, resident
+    once); a script package's bytes are copied into each restored VM's
+    Slot 1. Keeping native code compressed until the first start would save
+    the 54 MiB for apps that never start, at about 0.07 s of zstd decoding
+    per start. Not changed here; plus a script package's stored `l1.snap`;
+  - once a script tenant starts: the materialized `[L0 + L1]` memfd template.
+    Native tenants hold no template: only each VM's own memory.
 
   L1 pages are decoded only while a tenant starts. Idle tenants are never
-  stopped, so a host with many rarely used apps keeps every started template
-  resident.
+  stopped, so a host with many rarely used apps keeps every started VM and
+  template resident.
 - **Standalone tenants are not deduplicated.** Each one builds its own Slot 0
   image (kernel ELF plus pass-through runtime) even when two packages share a
   runtime, so the kernel image is resident once per tenant.

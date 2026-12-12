@@ -130,10 +130,10 @@ package had byte-identical keys, so anyone holding the package, or another
 deployment of it, could mint valid access tokens for every deployment.
 
 **Now** a package cannot carry a disk at all. `--volume /nvme:64` records only
-a requirement. The package is not booted at package time and has no
-`l1.snap`; `$init` runs at every start with the app's volume attached. On the
-first start it generates that app's RSA key and runs the migrations on the
-volume.
+a requirement. A native Wasm package is never booted at package time and
+has no `l1.snap`. Every start boots the VM fresh (no base snapshot, no
+restore) and runs `$init` with the app's volume attached. On the first start
+it generates that app's RSA key and runs the migrations on the volume.
 
 Verified on the real package:
 - The 49.2 MiB file holds exactly four sections: manifest, `unit.cwasm`,
@@ -182,20 +182,28 @@ client-side time from `e2e.py bench` (Python, keep-alive, n = 300).
 | Item | Value |
 |---|---|
 | `vaultwarden.wasm` build | 119 s (fat LTO, incremental after one migration was added) |
-| `vm package` total | 2.57 s wall: precompile 1.68 s, standalone L0 base 0.12 s, web-vault archive 0.37 s, rest is `unit.cwasm` zstd. No boot: 3.36 s when packaging still ran `$init` and the healthcheck. |
+| `vm package` total | 2.57 s wall: precompile 1.68 s, standalone L0 base 0.12 s, web-vault archive 0.37 s, rest is `unit.cwasm` zstd. No boot: 3.36 s when packaging still ran `$init` and the healthcheck. The standalone L0 base is gone too (2.4 ms in its place, reading the kernel ELF for `elf_sha256`). |
 | Package size | **49.2 MiB**. `unit.cwasm` 17.6 MiB (54.2 MiB raw), `static-files` 31.6 MiB (142.3 MiB raw: 279 files, 81 dirs), runtime 2.9 KiB. No disk, no L1. |
 | `zstd` level for `unit.cwasm` (measured offline) | 3 (used): 17.5 MiB, 0.43 s. 9: 15.4 MiB, 0.62 s. 19: 13.7 MiB, 12.4 s. |
 
 **Start** (first request includes the start)
 
-| Case | Now (stateless package, app volume) | Before |
-|---|---|---|
-| New volume (extract web vault, first `$init`: RSA keygen + migrations) | 1,430–1,795 ms (3 runs) | 1,522–1,537 ms (per-deployment `$init`); 326 ms with the shared-key packaged L1 |
-| Existing volume (`$init` on it) | 218–240 ms; 277 ms after hot reload; 333 ms after `kill -9` | 208–254 ms |
-| `vm volume create --size-mb 1024` | 25 ms, 1.9 MiB allocated | — (the disk was created by deploy) |
+Five runs per case, deploy pinned to cores 12–13 with a host load average of
+5–7 (other agents were building). The time is from the first request to its
+`/alive` reply, which includes the start; the process also spends about
+90 ms loading the package before it listens.
 
-Every start of an app with a volume runs `$init`, as starts on a used disk
-already did, so start times are unchanged within noise.
+| Case | Fresh boot (now) | Per-start L0 capture + restore (before) |
+|---|---|---|
+| New volume (extract web vault, first `$init`: RSA keygen + migrations) | 1,408–2,073 ms | 1,676–3,189 ms |
+| Existing volume (`$init` on it) | 71.7–72.2 ms | 233–275 ms |
+| After `kill -9` | 71.6–76.0 ms | 212–541 ms |
+| Hot reload to a new version: load, then first request | 122–178 ms, then 70.5–71.4 ms | 133–169 ms, then 245–291 ms |
+| `vm volume create --size-mb 1024` | 25 ms, 1.9 MiB allocated | — |
+
+With a new volume the start is dominated by Vaultwarden's own first-run work:
+the RSA-2048 key generation and 58 migrations, each about 1 s and both
+highly variable.
 
 **Requests** (1 user, 1 cipher with 1 attachment, 1 folder)
 
@@ -212,10 +220,9 @@ already did, so start times are unchanged within noise.
 
 | Item | Value |
 |---|---|
-| RSS | 150–175 MiB (Pss_Anon 134 MiB) |
-| Decoded `unit.cwasm` in `LoadedPackage` | about 55 MiB |
-| Guest Slot 1 copy of the unit | about 60 MiB |
-| Guest Slot 3 (`memfd` template + Vaultwarden's dirtied pages) | about 10 MiB |
+| RSS | 150–175 MiB (Pss_Anon 134 MiB). After a start and two requests on an existing volume: 94 MiB now, 173 MiB with the per-start L0 (same steps) |
+| Decoded `unit.cwasm` | about 55 MiB, once: the read-only Slot 1 mapping the VM uses (formerly a host copy plus a Slot 1 copy) |
+| Guest Slot 3 (Vaultwarden's touched pages; formerly a `memfd` template plus them) | about 10 MiB |
 | `offscript` binary text and data | about 18 MiB |
 | Volume image after the E2E | 1 GiB apparent, **2.6 MiB allocated** (sparse) |
 | Static files on disk | 142 MiB per state dir (one copy per package version, old ones removed) |
@@ -224,11 +231,10 @@ already did, so start times are unchanged within noise.
 same within noise. `/api/sync` is about 0.8 ms slower, and this vault has one
 more folder (created by `bw`); the cost was not investigated further.
 
-Start on existing data looks about 100 ms slower than the harness's "boot →
-L1 117–125 ms". The two numbers measure different things. The harness figure
-excludes its 84–95 ms L0 capture and image setup. `deploy`'s figure includes
-building the Slot 0 image, capturing the standalone L0, and the cold `$init`.
-That breakdown is inferred from the harness's numbers, not profiled here.
+Start on existing data used to look about 100 ms slower than the harness's
+"boot → L1 117–125 ms", because `deploy` also captured a standalone L0 and
+restored from it on every start. It now boots the kernel directly and is
+faster than the harness figure.
 
 ## Limits
 

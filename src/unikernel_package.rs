@@ -27,9 +27,9 @@ use kvm_ioctls::Kvm;
 use offscript_unikernel_abi::{CALL_OFFSCRIPT_RUN, HOST_CAP_ALL};
 use offscript_unikernel_vmm::net_backend::EgressPolicy;
 use offscript_unikernel_vmm::nvme_emu::{NvmeDisk, NvmeEmulator};
-use offscript_unikernel_vmm::snapshot::{
-    MaterializedSnapshot, SnapshotKind, SnapshotLayer, WarmVm, sha256_bytes,
-};
+#[cfg(feature = "http")]
+use offscript_unikernel_vmm::snapshot::Slot1Target;
+use offscript_unikernel_vmm::snapshot::{MaterializedSnapshot, SnapshotLayer, WarmVm, sha256_bytes};
 use offscript_unikernel_vmm::wasi_host::{WasiConfig, parse_embedded_script_sources};
 use offscript_unikernel_vmm::{RunRequest, UnikernelImage};
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,7 @@ use std::io::{Read, Write};
 use std::net::Ipv4Addr;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "http")]
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -344,6 +345,21 @@ impl PackageFile {
             .with_context(|| format!("decompressing {}", kind.name()))?;
         ensure!(raw.len() as u64 == e.raw_len, "{}: decoded length mismatch", kind.name());
         Ok(Some(raw))
+    }
+
+    /// Decode the section straight into `out` (exactly its raw length):
+    /// no intermediate buffer for large sections such as `unit.cwasm`.
+    pub fn read_section_into(&self, kind: SectionKind, out: &mut [u8]) -> Result<()> {
+        let stored = self.read_stored(kind)?.with_context(|| format!("package has no {}", kind.name()))?;
+        let e = self.entry(kind).expect("entry exists");
+        ensure!(out.len() as u64 == e.raw_len, "{}: buffer length mismatch", kind.name());
+        if !e.compressed() {
+            out.copy_from_slice(&stored);
+            return Ok(());
+        }
+        let n = zstd::bulk::decompress_to_buffer(&stored, out).with_context(|| format!("decompressing {}", kind.name()))?;
+        ensure!(n as u64 == e.raw_len, "{}: decoded length mismatch", kind.name());
+        Ok(())
     }
 
     pub fn manifest(&self) -> Result<PackageManifest> {
@@ -879,7 +895,7 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
     };
 
     // Read-only static directories: archived into the package, and mounted
-    // straight from the host directories for the package-time boot.
+    // straight from the host directories for a script package's boot.
     let t_static = Instant::now();
     let static_section = build_static_section(&opts.static_dirs)?;
     let static_ms = ms(t_static);
@@ -892,20 +908,20 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
         manifest.static_dirs = infos.clone();
     }
 
-    // Boot once: `$init` up to `HC_READY_FOR_REQUEST`, capture `L1`, then
-    // run the optional healthcheck turn on the same VM. A package that
-    // declares a volume is never booted here: its `$init` belongs with the
-    // app's volume, so it runs at every start on the deploy host and the
-    // package carries no post-`$init` snapshot.
-    let boot = !opts.no_l1 && manifest.volumes.is_empty();
-    let kvm = Kvm::new().context("opening /dev/kvm")?;
+    // Script packages boot once: `$init` up to `HC_READY_FOR_REQUEST` on the
+    // shared preloaded runtime, capture `L1`, then run the optional
+    // healthcheck turn on the same VM. A package that declares a volume is
+    // never booted here: its `$init` belongs with the app's volume. A native
+    // Wasm package is never booted here either: it is compiled code, a
+    // manifest and static files, and every deploy start boots it fresh.
+    let boot = !opts.no_l1 && manifest.volumes.is_empty() && built.kind.l0_linked();
+    let kvm = if boot { Some(Kvm::new().context("opening /dev/kvm")?) } else { None };
     let t_init = Instant::now();
     let mut l1_bytes: Option<Vec<u8>> = None;
     let mut healthcheck_vm: Option<WarmVm> = None;
     // The VM's memory slots point into the kernel image and `L0` template:
     // they must outlive it.
     let mut keep_cache: Option<LoadedL0Cache> = None;
-    let mut keep_base: Option<StandaloneBase> = None;
     let request_loop = built.handler.serves_http();
     let wasi = wasi_config_for(&manifest, &built.script_sources, &[], &static_mounts);
     match built.kind {
@@ -925,7 +941,8 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
                     manifest: &manifest,
                     wasi: wasi.as_ref(),
                 };
-                let (vm, layer, console) = spec.cold_boot(&kvm, None, request_loop)?;
+                let kvm = kvm.as_ref().expect("opened for the package-time boot");
+                let (vm, layer, console) = spec.cold_boot(kvm, None, request_loop)?;
                 manifest.l1 = Some(l1_info(&layer, false, &console));
                 l1_bytes = Some(layer.to_bytes(true)?);
                 healthcheck_vm = Some(vm);
@@ -937,29 +954,9 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
                 opts.unikernel_elf.as_deref(),
                 resolve_cache_dir(opts.cache_dir.as_deref()).ok().as_deref(),
             )?;
+            // Provenance only: nothing restores against this kernel build.
             let elf = fs::read(&elf_path).with_context(|| format!("reading {}", elf_path.display()))?;
             manifest.elf_sha256 = hex_encode(&sha256_bytes(&elf));
-            let rt = built.runtime_cwasm.as_deref().expect("standalone unit has a runtime");
-            let base = StandaloneBase::capture(&kvm, &elf, rt, slot3_bytes, gc_heap_bytes)?;
-            manifest.slot0_sha256 = hex_encode(&base.kernel.slot0_sha256);
-            if boot {
-                let spec = BootSpec {
-                    kernel: &base.kernel,
-                    l0: &base.l0,
-                    l0_parent: [0; 32],
-                    unit_cwasm: &built.unit_cwasm,
-                    manifest: &manifest,
-                    wasi: wasi.as_ref(),
-                };
-                let (vm, layer, console) = spec.cold_boot(&kvm, None, request_loop)?;
-                // One self-contained layer: deploy hosts need no shared `L0`.
-                let merged = merge_layers(&base.l0_layer, &layer);
-                drop(layer);
-                manifest.l1 = Some(l1_info(&merged, true, &console));
-                l1_bytes = Some(merged.to_bytes(true)?);
-                healthcheck_vm = Some(vm);
-            }
-            keep_base = Some(base);
         }
     }
     let init_ms = ms(t_init);
@@ -971,7 +968,7 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
     if let Some(mut vm) = healthcheck_vm {
         let _ = vm.shutdown();
     }
-    drop((keep_cache, keep_base));
+    drop(keep_cache);
     let healthcheck_status = healthcheck_status?;
 
     let mut sections = vec![OutSection::zstd(SectionKind::UnitCwasm, &built.unit_cwasm)?];
@@ -1440,55 +1437,22 @@ fn passthrough_runtime(shape: &WasmShape) -> Result<Vec<u8>> {
     Ok(module.finish())
 }
 
-/// Merge `top` over `base` into one self-contained base layer.
-fn merge_layers(base: &SnapshotLayer, top: &SnapshotLayer) -> SnapshotLayer {
-    let words = (base.slot3_len as usize / 4096).div_ceil(64);
-    let mut in_top = vec![0u64; words];
-    for &(idx, _) in &top.pages {
-        if let Some(w) = in_top.get_mut(idx as usize / 64) {
-            *w |= 1 << (idx % 64);
-        }
-    }
-    let mut pages = Vec::with_capacity(base.pages.len() + top.pages.len());
-    pages.extend(
-        base.pages
-            .iter()
-            .filter(|(idx, _)| in_top.get(*idx as usize / 64).is_none_or(|w| w & (1 << (idx % 64)) == 0))
-            .cloned(),
-    );
-    pages.extend(top.pages.iter().cloned());
-    pages.sort_unstable_by_key(|&(idx, _)| idx);
-    SnapshotLayer {
-        kind: SnapshotKind::L0Base,
-        slot3_len: base.slot3_len,
-        slot0_sha256: base.slot0_sha256,
-        slot1_sha256: top.slot1_sha256,
-        parent_sha256: [0; 32],
-        vcpu: top.vcpu.clone(),
-        pages,
-    }
+/// The Slot 0 image of a native Wasm package: the Ring-0 kernel ELF plus
+/// the package's WASI pass-through runtime.
+#[cfg(feature = "http")]
+fn standalone_kernel(elf: &[u8], runtime_cwasm: &[u8]) -> Result<UnikernelImage> {
+    UnikernelImage::load_elf_with_capabilities(elf, Some(runtime_cwasm), [None; 4], None, None, HOST_CAP_ALL)
+        .context("packing Slot 0 (kernel + WASI pass-through runtime)")
 }
 
-/// The Slot 0 image + `L0` of a standalone package (Ring-0 kernel ELF plus
-/// its pass-through runtime).
-pub(crate) struct StandaloneBase {
-    pub(crate) kernel: Arc<UnikernelImage>,
-    pub(crate) l0_layer: SnapshotLayer,
-    pub(crate) l0: Arc<MaterializedSnapshot>,
-}
-
-impl StandaloneBase {
-    fn kernel(elf: &[u8], runtime_cwasm: &[u8]) -> Result<UnikernelImage> {
-        UnikernelImage::load_elf_with_capabilities(elf, Some(runtime_cwasm), [None; 4], None, None, HOST_CAP_ALL)
-            .context("packing Slot 0 (kernel + WASI pass-through runtime)")
-    }
-
-    fn capture(kvm: &Kvm, elf: &[u8], runtime_cwasm: &[u8], slot3: u64, gc_heap: u64) -> Result<Self> {
-        let kernel = Self::kernel(elf, runtime_cwasm)?;
-        let l0_layer = WarmVm::capture_l0_base(kvm, &kernel, slot3 as usize, gc_heap)
-            .context("capturing the standalone L0")?;
-        let l0 = MaterializedSnapshot::from_layers(&l0_layer, &[])?;
-        Ok(Self { kernel: Arc::new(kernel), l0_layer, l0: Arc::new(l0) })
+/// The `$init` turn of a package: run its entry export up to `HC_READY_FOR_REQUEST`.
+fn init_request(manifest: &PackageManifest) -> RunRequest<'_> {
+    RunRequest {
+        export_name: &manifest.entry_export,
+        call_kind: manifest.call_kind,
+        gc_heap_initial_bytes: manifest.gc_heap_bytes,
+        slot3_size_bytes: manifest.slot3_bytes as usize,
+        ..Default::default()
     }
 }
 
@@ -1511,13 +1475,7 @@ impl BootSpec<'_> {
         if let Some(disk) = disk {
             vm.attach_nvme(NvmeEmulator::new(disk));
         }
-        let req = RunRequest {
-            export_name: &self.manifest.entry_export,
-            call_kind: self.manifest.call_kind,
-            gc_heap_initial_bytes: self.manifest.gc_heap_bytes,
-            slot3_size_bytes: self.manifest.slot3_bytes as usize,
-            ..Default::default()
-        };
+        let req = init_request(self.manifest);
         let (layer, mut console) = vm
             .run_to_l1_checkpoint(&req, self.l0_parent, request_loop)
             .context("running $init to HC_READY_FOR_REQUEST")?;
@@ -1983,6 +1941,8 @@ Packaging & self-hosted deployment (docs/unikernel-packaging.md):
     --volume /nvme[:MIN_MB]  the app needs its volume attached at /nvme (at least MIN_MB).
                     The package carries no disk: create the volume per app with
                     `vm volume create`; `$init` then runs at every start (no packaged snapshot).
+    --no-l1         script apps: do not boot at package time (no packaged L1). Native .wasm/.wat
+                    apps are never booted or snapshotted: every deploy start boots them fresh.
   offscript vm inspect <app.offspkg> [--json] [--cache-dir DIR]
   offscript vm deploy [app.offspkg ...] [--apps-dir DIR] [--state-dir DIR]
                       [--listen IP:PORT] [--workers N] [--default-app NAME]
@@ -2138,7 +2098,7 @@ fn run_package_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     }
     for v in &m.volumes {
         eprintln!(
-            "  volume `{}` at {} required{}: no L1; $init runs at every start with the app's volume attached",
+            "  volume `{}` at {} required{}: attached at every start, before $init runs",
             v.name,
             v.mount,
             if v.min_size_bytes > 0 { format!(" (at least {} MiB)", v.min_size_bytes >> 20) } else { String::new() }
@@ -2154,7 +2114,7 @@ fn run_package_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         "  compile {:.1} ms, precompile {:.1} ms, {} {:.1} ms, static {:.1} ms, total {:.1} ms",
         rep.compile_ms,
         rep.precompile_ms,
-        if m.l1.is_some() { "$init + L1" } else { "L0 base (no boot)" },
+        if m.l1.is_some() { "$init + L1" } else { "no boot" },
         rep.init_ms,
         rep.static_ms,
         rep.total_ms
@@ -2202,10 +2162,14 @@ pub use deploy::{DeployOptions, DeployServer, DeployServerBuilder, NvmeDiskReque
 pub(crate) struct LoadedPackage {
     pub(crate) manifest: PackageManifest,
     pub(crate) package_sha256: [u8; 32],
-    pub(crate) unit_cwasm: Arc<Vec<u8>>,
+    /// The unit's code: script units as bytes (copied into each VM's Slot 1
+    /// by the snapshot restore), native Wasm decoded once into the
+    /// read-only Slot 1 mapping every VM of this version shares.
+    pub(crate) unit: UnitCode,
     pub(crate) runtime_cwasm: Option<Vec<u8>>,
-    /// `l1.snap` as stored (zstd `OFFSSNP1`, ~4x smaller than decoded);
-    /// decoded only while a tenant starts.
+    /// A script package's `l1.snap` as stored (zstd `OFFSSNP1`, ~4x smaller
+    /// than decoded); decoded only while a tenant starts. Native Wasm
+    /// packages carry none (an older package's section is ignored).
     pub(crate) l1_snap: Option<Vec<u8>>,
     pub(crate) script_sources: std::collections::HashMap<(u64, u32), String>,
     /// The verified package file and its `static-files` entry. The section
@@ -2215,20 +2179,48 @@ pub(crate) struct LoadedPackage {
 }
 
 #[cfg(feature = "http")]
+/// A loaded package's `unit.cwasm`.
+#[derive(Clone)]
+pub(crate) enum UnitCode {
+    Bytes(Arc<Vec<u8>>),
+    Slot1 { mapping: Arc<offscript_unikernel_vmm::HostMapping>, len: usize },
+}
+
+#[cfg(feature = "http")]
+impl UnitCode {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Bytes(b) => b,
+            Self::Slot1 { mapping, len } => &mapping.as_slice()[..*len],
+        }
+    }
+}
+
+#[cfg(feature = "http")]
 impl LoadedPackage {
     pub(crate) fn load(path: &Path) -> Result<Self> {
         let pkg = PackageFile::open(path)?;
         let package_sha256 = pkg.verify_package_digest()?;
         let manifest = pkg.manifest()?;
         validate_app_name(&manifest.name)?;
-        let unit = pkg.read_section(SectionKind::UnitCwasm)?.context("package has no unit.cwasm")?;
+        let native = manifest.kind == PackageKind::StandaloneWasm;
+        let unit = if native {
+            let e = pkg.entry(SectionKind::UnitCwasm).context("package has no unit.cwasm")?;
+            let len = usize::try_from(e.raw_len)?;
+            let mut m = WarmVm::slot1_mapping(len)?;
+            pkg.read_section_into(SectionKind::UnitCwasm, &mut m.as_mut_slice()[..len])?;
+            UnitCode::Slot1 { mapping: Arc::new(m), len }
+        } else {
+            UnitCode::Bytes(Arc::new(pkg.read_section(SectionKind::UnitCwasm)?.context("package has no unit.cwasm")?))
+        };
         let runtime_cwasm = pkg.read_section(SectionKind::RuntimeCwasm)?;
         ensure!(
-            runtime_cwasm.is_some() == (manifest.kind == PackageKind::StandaloneWasm),
+            runtime_cwasm.is_some() == native,
             "runtime.cwasm section does not match package kind {}",
             manifest.kind.as_str()
         );
-        let l1_snap = pkg.read_section(SectionKind::L1Snapshot)?;
+        // Native Wasm never restores a snapshot.
+        let l1_snap = if native { None } else { pkg.read_section(SectionKind::L1Snapshot)? };
         // Validate once; the decoded pages are dropped again. A packaged
         // snapshot is disk-free: it never holds NVMe controller state, and a
         // package that needs a volume has none at all.
@@ -2253,7 +2245,7 @@ impl LoadedPackage {
             static_files,
             manifest,
             package_sha256,
-            unit_cwasm: Arc::new(unit),
+            unit,
             runtime_cwasm,
             l1_snap,
             script_sources: std::collections::HashMap::new(),
@@ -2911,12 +2903,13 @@ pub mod deploy {
     /// Everything a tenant's workers boot from, built on its first request.
     struct TenantRuntime {
         kernel: Arc<UnikernelImage>,
-        unit: Arc<Vec<u8>>,
+        unit: UnitCode,
         manifest: PackageManifest,
         wasi: Option<WasiConfig>,
         cold: TenantRuntimeCold,
-        /// `[L0 + L1]` restore template of a stateless tenant. `None`: the
-        /// app has a volume, and every boot runs `$init` with it attached.
+        /// `[L0 + L1]` restore template of a stateless script tenant.
+        /// `None`: a native Wasm app (booted fresh, no snapshot) or a script
+        /// app with a volume (every boot runs `$init` with it attached).
         template: Option<Arc<MaterializedSnapshot>>,
         /// Whether the template is the packaged `L1` (vs. captured here).
         packaged_l1: bool,
@@ -2989,10 +2982,12 @@ pub mod deploy {
                 self.name,
                 self.pkg.manifest.version,
                 workers,
-                match (&runtime.template, runtime.packaged_l1) {
-                    (Some(_), true) => "packaged L1",
-                    (Some(_), false) => "L1 captured on this host",
-                    (None, _) => "$init with the app volume attached",
+                match (&runtime.template, runtime.packaged_l1, &runtime.unit, self.uses_nvme()) {
+                    (Some(_), true, ..) => "packaged L1",
+                    (Some(_), false, ..) => "L1 captured on this host",
+                    (None, _, UnitCode::Slot1 { .. }, false) => "booted fresh",
+                    (None, _, UnitCode::Slot1 { .. }, true) => "booted fresh with the app volume attached",
+                    (None, _, UnitCode::Bytes(_), _) => "$init with the app volume attached",
                 },
                 ms(t)
             );
@@ -3029,12 +3024,10 @@ pub mod deploy {
                 (c.kernel.clone(), Some(c), ok)
             } else {
                 let rt = self.pkg.runtime_cwasm.as_deref().context("missing runtime.cwasm")?;
-                let k = StandaloneBase::kernel(&ctx.elf()?, rt)?;
-                let ok = hex_encode(&k.slot0_sha256) == m.slot0_sha256;
-                (Arc::new(k), None, ok)
+                (Arc::new(standalone_kernel(&ctx.elf()?, rt)?), None, false)
             };
             let cold = TenantRuntimeCold {
-                l0: Mutex::new(shared.as_ref().map(|c| c.l0_template.clone())),
+                l0: shared.as_ref().map(|c| c.l0_template.clone()),
                 l0_parent: shared.as_ref().map_or([0; 32], |c| c.l0_sha256),
             };
 
@@ -3047,7 +3040,7 @@ pub mod deploy {
             let l1 = l1.as_ref();
             let mut rt = TenantRuntime {
                 kernel,
-                unit: self.pkg.unit_cwasm.clone(),
+                unit: self.pkg.unit.clone(),
                 manifest: m.clone(),
                 wasi,
                 cold,
@@ -3058,31 +3051,19 @@ pub mod deploy {
                 reopen: None,
             };
             rt.template = match (l1, &shared) {
+                // Native Wasm: every VM boots fresh and runs `$init`.
+                (_, None) => None,
                 (Some(l1), Some(c)) => Some(Arc::new(MaterializedSnapshot::from_layers(&c.l0_layer, &[l1])?)),
-                // Standalone `l1.snap` is self-contained (`L0 + L1`).
-                (Some(l1), None) => Some(Arc::new(MaterializedSnapshot::from_layers(l1, &[])?)),
-                // Stateless tenant without a usable `L1`: capture one here.
-                (None, _) if volume.is_none() => {
-                    let captured;
-                    let (l0_layer, l0) = match &shared {
-                        Some(c) => (&c.l0_layer, c.l0_template.clone()),
-                        None => {
-                            captured = rt.capture_standalone_l0(kvm)?;
-                            (&captured.0, captured.1.clone())
-                        }
-                    };
-                    let spec = rt.boot_spec(&l0);
-                    let (mut vm, layer, _) = spec.cold_boot(kvm, None, true)?;
+                // Stateless script tenant without a usable `L1`: capture one
+                // on the shared preloaded runtime.
+                (None, Some(c)) if volume.is_none() => {
+                    let (mut vm, layer, _) = rt.boot_spec(&c.l0_template).cold_boot(kvm, None, true)?;
                     let _ = vm.shutdown();
-                    Some(Arc::new(if shared.is_some() {
-                        MaterializedSnapshot::from_layers(l0_layer, &[&layer])?
-                    } else {
-                        MaterializedSnapshot::from_layers(&merge_layers(l0_layer, &layer), &[])?
-                    }))
+                    Some(Arc::new(MaterializedSnapshot::from_layers(&c.l0_layer, &[&layer])?))
                 }
                 // The app's volume is state the snapshot must not capture:
                 // every boot runs `$init` with it attached.
-                (None, _) => None,
+                (None, Some(_)) => None,
             };
             if let Some(v) = volume {
                 let (factory, state_dir, app, v) = (ctx.factory.clone(), ctx.state_dir.clone(), self.name.clone(), v.clone());
@@ -3150,10 +3131,10 @@ pub mod deploy {
 
     // -- Workers --------------------------------------------------------------
 
-    /// The `L0` cold boots (`$init` with a volume attached) start from.
+    /// The shared `L0` a script app's cold boots (`$init` with a volume
+    /// attached) start from; `None` for native Wasm.
     struct TenantRuntimeCold {
-        /// Shared `L0` template, or the standalone one once captured.
-        l0: Mutex<Option<Arc<MaterializedSnapshot>>>,
+        l0: Option<Arc<MaterializedSnapshot>>,
         l0_parent: [u8; 32],
     }
 
@@ -3167,33 +3148,20 @@ pub mod deploy {
                 kernel: &self.kernel,
                 l0,
                 l0_parent: self.cold.l0_parent,
-                unit_cwasm: &self.unit,
+                unit_cwasm: self.unit.bytes(),
                 manifest: &self.manifest,
                 wasi: self.wasi.as_ref(),
             }
         }
 
-        /// Capture (and remember) a standalone app's `L0`: `(layer, template)`.
-        fn capture_standalone_l0(&self, kvm: &Kvm) -> Result<(SnapshotLayer, Arc<MaterializedSnapshot>)> {
-            let layer = WarmVm::capture_l0_base(kvm, &self.kernel, self.manifest.slot3_bytes as usize, self.manifest.gc_heap_bytes)
-                .context("capturing the standalone L0")?;
-            let l0 = Arc::new(MaterializedSnapshot::from_layers(&layer, &[])?);
-            *self.cold.l0.lock().unwrap_or_else(|e| e.into_inner()) = Some(l0.clone());
-            Ok((layer, l0))
-        }
-
-        fn cold_l0(&self, kvm: &Kvm) -> Result<Arc<MaterializedSnapshot>> {
-            if let Some(l0) = &*self.cold.l0.lock().unwrap_or_else(|e| e.into_inner()) {
-                return Ok(l0.clone());
-            }
-            Ok(self.capture_standalone_l0(kvm)?.1)
-        }
-
-        /// A VM parked at `HC_READY_FOR_REQUEST`: restored from the `L1`
-        /// template, or (apps with a volume) `L0` + `$init` with it attached.
+        /// A VM parked at `HC_READY_FOR_REQUEST`: a native Wasm app booted
+        /// fresh through `$init`; a script app restored from its `L1`
+        /// template, or (with a volume) `L0` + `$init`. A volume is attached
+        /// before `$init` runs.
         fn boot(&self, kvm: &Kvm, generation: u64) -> Result<WarmVm> {
             if let Some(t) = &self.template {
-                let mut vm = WarmVm::restore_from_layers(kvm, &self.kernel, t, &[], Some(&self.unit), fresh_rng_seed(), generation)?;
+                let mut vm =
+                    WarmVm::restore_from_layers(kvm, &self.kernel, t, &[], Some(self.unit.bytes()), fresh_rng_seed(), generation)?;
                 self.configure(&mut vm);
                 return Ok(vm);
             }
@@ -3207,8 +3175,21 @@ pub mod deploy {
                     (None, None) => bail!("internal: volume unavailable"),
                 }
             };
-            let l0 = self.cold_l0(kvm)?;
-            let (vm, _, console) = self.boot_spec(&l0).cold_boot(kvm, disk, true)?;
+            let UnitCode::Slot1 { mapping, len } = &self.unit else {
+                let l0 = self.cold.l0.as_ref().context("internal: script tenant without its L0")?;
+                let (vm, _, console) = self.boot_spec(l0).cold_boot(kvm, disk, true)?;
+                print_guest_lines(&self.manifest.name, console.as_bytes());
+                return Ok(vm);
+            };
+            let slot1 = Slot1Target::Shared { mapping: mapping.clone(), cwasm_len: *len, sha256: [0; 32] };
+            let mut vm = WarmVm::boot_fresh(kvm, &self.kernel, slot1, self.manifest.slot3_bytes as usize, fresh_rng_seed(), generation)
+                .context("booting the app")?;
+            self.configure(&mut vm);
+            if let Some(disk) = disk {
+                vm.attach_nvme(NvmeEmulator::new(disk));
+            }
+            let mut console = vm.run_to_ready(&init_request(&self.manifest)).context("running $init to HC_READY_FOR_REQUEST")?;
+            console.push_str(&vm.take_console_tail());
             print_guest_lines(&self.manifest.name, console.as_bytes());
             Ok(vm)
         }
@@ -3254,10 +3235,16 @@ pub mod deploy {
             if !failed {
                 continue;
             }
-            if nvme {
-                // The guest's FAT caches may disagree with the disk: never
-                // rewind RAM over a persistent volume; re-run `$init` on it.
-                rt.reclaim_disk(&mut vm);
+            if let Some(t) = &rt.template {
+                // A stateless script tenant rewinds to its clean `L1`.
+                let _ = vm.reset_to_template(t, fresh_rng_seed());
+            } else {
+                // Restart the app: a native app has no snapshot to rewind
+                // to, and RAM is never rewound over a persistent volume (the
+                // guest's FAT caches may disagree with the disk).
+                if nvme {
+                    rt.reclaim_disk(&mut vm);
+                }
                 let _ = vm.shutdown();
                 drop(vm);
                 generation += 1;
@@ -3268,8 +3255,6 @@ pub mod deploy {
                         return;
                     }
                 };
-            } else if let Some(t) = &rt.template {
-                let _ = vm.reset_to_template(t, fresh_rng_seed());
             }
         }
         if nvme {
@@ -5077,6 +5062,90 @@ serve(async (req) => {
 "#;
 
     const VAULT_CONFIG: &str = r#"{"domain":"https://vault.localhost","signups_allowed":false}"#;
+
+    /// A stateless native app (no volume): replies `INITS/HITS`, the number
+    /// of `$init` runs and requests this VM has seen; a `~` anywhere in the
+    /// request traps.
+    const COUNTER_WAT: &str = r#"
+(module
+  (memory (export "memory") 32)
+  (global (export "fs_http_in") i32 (i32.const 65536))
+  (global (export "fs_http_out") i32 (i32.const 1179648))
+  (global $out_len (export "fs_http_out_len") (mut i32) (i32.const 0))
+  (global $inits (mut i32) (i32.const 0))
+  (global $hits (mut i32) (i32.const 0))
+  (data (i32.const 96) "200\ncontent-type\ttext/plain\n\n")
+  (func (export "_initialize")
+    (global.set $inits (i32.add (global.get $inits) (i32.const 1))))
+  (func (export "offscript.http.dispatch") (param $len i32) (result i32)
+    (local $p i32)
+    (local.set $p (i32.const 65536))
+    (block $done (loop $l
+      (br_if $done (i32.ge_u (local.get $p) (i32.add (i32.const 65536) (local.get $len))))
+      (if (i32.eq (i32.load8_u (local.get $p)) (i32.const 126)) (then unreachable))
+      (local.set $p (i32.add (local.get $p) (i32.const 1)))
+      (br $l)))
+    (global.set $hits (i32.add (global.get $hits) (i32.const 1)))
+    (memory.copy (i32.const 1179648) (i32.const 96) (i32.const 29))
+    (i32.store8 (i32.const 1179677) (i32.add (i32.const 48) (global.get $inits)))
+    (i32.store8 (i32.const 1179678) (i32.const 47))
+    (i32.store8 (i32.const 1179679) (i32.add (i32.const 48) (global.get $hits)))
+    (global.set $out_len (i32.const 32))
+    (i32.const 0))
+)
+"#;
+
+    /// Native Wasm is never booted at package time and never snapshotted:
+    /// the package is code only (even with a healthcheck), and each start
+    /// boots the app fresh and runs `$init` once. Its memory lives on across
+    /// requests; a trap restarts it from scratch.
+    #[test]
+    fn native_wasm_packages_hold_code_only_and_boot_fresh() {
+        let dir = scratch("counter");
+        let src = dir.join("counter.wat");
+        fs::write(&src, COUNTER_WAT).unwrap();
+        let pkg = dir.join("counter.offspkg");
+        let rep = package(&PackageOptions {
+            input: src,
+            output: pkg.clone(),
+            name: Some("counter".into()),
+            version: Some("1.0.0".into()),
+            memory_mb: Some(64),
+            healthcheck: Some("/".into()),
+            ..Default::default()
+        })
+        .expect("packaging counter.wat");
+        let m = &rep.manifest;
+        assert_eq!(m.kind, PackageKind::StandaloneWasm);
+        assert!(m.l1.is_none(), "native Wasm carries no snapshot");
+        assert_eq!(rep.healthcheck_status, None, "native Wasm is not booted at package time");
+        let names: Vec<&str> = m.sections.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["unit.cwasm", "runtime.cwasm"]);
+        assert!(m.slot0_sha256.is_empty(), "nothing restores against a kernel build");
+
+        let state = dir.join("state");
+        let rt = runtime();
+        rt.block_on(async {
+            let server = DeployServerBuilder::new(deploy_opts(vec![pkg.clone()], &state)).start().await.unwrap();
+            let addr = server.address.expect("TCP listener");
+            let c = client(addr, &["counter"]);
+            let base = format!("http://counter.localhost:{}", addr.port());
+            let get = |path: &'static str| {
+                let (c, base) = (c.clone(), base.clone());
+                async move {
+                    let r = c.get(format!("{base}{path}")).send().await.unwrap();
+                    (r.status().as_u16(), r.text().await.unwrap())
+                }
+            };
+            assert_eq!(get("/").await, (200, "1/1".to_owned()), "$init ran once, at start");
+            assert_eq!(get("/").await, (200, "1/2".to_owned()), "no reset between requests");
+            let (status, _) = get("/~").await;
+            assert!(status >= 500, "a trapping request fails ({status})");
+            assert_eq!(get("/").await, (200, "1/1".to_owned()), "a trap restarts the app from scratch");
+            server.shutdown().await.unwrap();
+        });
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     /// The vault app declares an 8 MiB `/nvme` volume: the package carries
     /// no disk and no post-`$init` snapshot, and is not booted at package time.

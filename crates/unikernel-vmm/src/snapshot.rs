@@ -1919,6 +1919,137 @@ impl WarmVm {
         })
     }
 
+    /// An empty, writable Slot 1 mapping sized for a `cwasm_len`-byte
+    /// `unit.cwasm` (rounded like every restore path rounds it). Fill it,
+    /// then share it read-only through [`Slot1Target::Shared`].
+    pub fn slot1_mapping(cwasm_len: usize) -> Result<HostMapping> {
+        let align = if cwasm_len > (PT_SLOT1_COUNT as usize) * (HUGE_PAGE_SIZE as usize) {
+            HUGE_PAGE_SIZE as usize
+        } else {
+            PAGE_SIZE as usize
+        };
+        let len = cwasm_len.max(PAGE_SIZE as usize).next_multiple_of(align);
+        ensure!((len as u64) <= SLOT1_MAX_LEN, "Slot 1 .cwasm ({len} B) exceeds 256 MiB");
+        HostMapping::anonymous(len, false)
+    }
+
+    /// Boot a fresh microVM from `kernel` + `cwasm` with no snapshot: the
+    /// guest starts at the kernel entry point and, once
+    /// [`Self::run_to_ready`] has run the app's `$init`, serves requests like
+    /// a restored VM. Slot 3 is private anonymous memory (4 KiB, no dirty
+    /// log), so the VM has no template to rewind to: [`Self::reset_to_template`]
+    /// needs an explicit one, and delta snapshots are refused. Attach WASI,
+    /// NVMe and dynamic backends before running it.
+    ///
+    /// `slot1` is shared read-only (one copy of a package's code serves every
+    /// VM booted from it); its `sha256` may be zero, as nothing restores
+    /// against it.
+    pub fn boot_fresh(
+        kvm: &Kvm,
+        kernel: &UnikernelImage,
+        slot1: Slot1Target<'_>,
+        slot3_size_bytes: usize,
+        rng_seed: [u64; 4],
+        resume_generation: u64,
+    ) -> Result<Self> {
+        let (slot1, cwasm_len, slot1_sha256) = match slot1 {
+            Slot1Target::Shared { mapping, cwasm_len, sha256 } => (mapping, cwasm_len, sha256),
+            Slot1Target::HotSwapWindow(_) => bail!("boot_fresh takes a shared Slot 1 mapping"),
+        };
+        ensure!(cwasm_len > 0 && cwasm_len <= slot1.len(), "Slot 1 holds no unit.cwasm");
+        ensure!((slot1.len() as u64) <= SLOT1_MAX_LEN, "Slot 1 .cwasm exceeds 256 MiB");
+        let vm = kvm.create_vm().context("create_vm for a fresh boot")?;
+        let slot2 = HostMapping::anonymous(HUGE_PAGE_SIZE as usize, false)?;
+        let slot3_len = slot3_size_bytes.max(4 << 20).next_multiple_of(HUGE_PAGE_SIZE as usize);
+        let mut slot3 = HostMapping::anonymous_with_policy(slot3_len, HugepagePolicy::Small4K)?;
+        if !kernel.rw_init.is_empty() {
+            let off = (KERNEL_RW_GPA - SLOT3_GPA) as usize;
+            slot3.as_mut_slice()[off..off + kernel.rw_init.len()].copy_from_slice(&kernel.rw_init);
+        }
+        populate_boot_tables(slot3.as_mut_slice(), kernel.slot0.len(), slot1.len(), slot2.len(), slot3_len);
+
+        let vcpu = configure_vcpu_long_mode(kvm, &vm, kernel.entry_rip)?;
+        let tsc_khz = u64::from(vcpu.get_tsc_khz().unwrap_or(4_500_000));
+        {
+            let ctrl = unsafe { &mut *(slot2.as_mut_ptr() as *mut ControlPage) };
+            ctrl.magic = CONTROL_MAGIC;
+            ctrl.cwasm_gpa = SLOT1_GPA;
+            ctrl.cwasm_len = cwasm_len as u64;
+            if kernel.runtime_cwasm.is_some() {
+                ctrl.call_kind = CALL_OFFSCRIPT_RUN;
+            }
+            ctrl.slot3_gpa = SLOT3_GPA;
+            ctrl.slot3_len = slot3_len as u64;
+            ctrl.heap_start_gpa = kernel.rw_end_gpa;
+            ctrl.tsc_khz = tsc_khz;
+            ctrl.wall_clock_ns = now_wall_ns();
+            ctrl.rng_seed = rng_seed;
+            ctrl.resume_generation = resume_generation;
+            kernel.populate_slot0_control(ctrl);
+            ctrl.host_cap_flags &= !HOST_CAP_WASI_FS;
+        }
+        unsafe {
+            vm.set_user_memory_region(kvm_userspace_memory_region {
+                slot: 0,
+                flags: KVM_MEM_READONLY,
+                guest_phys_addr: SLOT0_GPA,
+                memory_size: kernel.slot0.len() as u64,
+                userspace_addr: kernel.slot0.as_ptr() as u64,
+            })?;
+            vm.set_user_memory_region(kvm_userspace_memory_region {
+                slot: 1,
+                flags: KVM_MEM_READONLY,
+                guest_phys_addr: SLOT1_GPA,
+                memory_size: slot1.len() as u64,
+                userspace_addr: slot1.as_ptr() as u64,
+            })?;
+            vm.set_user_memory_region(kvm_userspace_memory_region {
+                slot: 2,
+                flags: KVM_MEM_READONLY,
+                guest_phys_addr: SLOT2_GPA,
+                memory_size: slot2.len() as u64,
+                userspace_addr: slot2.as_ptr() as u64,
+            })?;
+            vm.set_user_memory_region(kvm_userspace_memory_region {
+                slot: 3,
+                flags: 0,
+                guest_phys_addr: SLOT3_GPA,
+                memory_size: slot3.len() as u64,
+                userspace_addr: slot3.as_mut_ptr() as u64,
+            })?;
+        }
+        let bitmap_words = (slot3_len / PAGE_SIZE as usize).div_ceil(64);
+        Ok(Self {
+            vm,
+            vcpu,
+            slot1: Some(Slot1Backing::Shared(slot1)),
+            slot1_written_len: cwasm_len,
+            slot1_dirty_from_memfd: false,
+            slot2,
+            last_ingress_len: 0,
+            slot3,
+            slot3_memfd: -1,
+            slot0_ptr: kernel.slot0.as_ptr(),
+            slot0_len: kernel.slot0.len(),
+            slot0_sha256: kernel.slot0_sha256,
+            slot1_sha256,
+            base_l0_hash: [0u8; 32],
+            slot3_len,
+            resume_generation,
+            request_seq: 0,
+            dirty_log_dirty: false,
+            diverged_from_l0_bitmap: vec![0u64; bitmap_words],
+            pending_dirty_bitmap: vec![0u64; bitmap_words],
+            base_host_cap_flags: kernel.host_cap_flags,
+            host_caps: crate::host_capabilities::HostCapabilityState::new(),
+            hugepage_mode: HugepageMode::SharedSlot0Only,
+            slot3_dirty_log: false,
+            slot3_private: true,
+            nvme: None,
+            nvme_template: None,
+        })
+    }
+
     #[inline]
     pub fn slot1_sha256(&self) -> [u8; 32] {
         self.slot1_sha256
@@ -2026,10 +2157,42 @@ impl WarmVm {
             self.fetch_dirty_log_into_pending()?;
         }
         self.dirty_log_dirty = true;
+        let console = self.run_until_ready("L1 capture")?;
 
+        let layer = self.capture_delta_layer(SnapshotKind::L1AppDelta, parent_sha256, true)?;
+        // Stateless turns served from this checkpoint roll the disk back with RAM.
+        if let (Some(snap), Some(n)) = (&layer.vcpu.nvme, self.nvme.as_deref())
+            && n.disk().supports_rewind()
+        {
+            self.nvme_template = Some(snap.clone());
+        }
+        Ok((layer, console))
+    }
+
+    /// Run a [`Self::boot_fresh`] VM through the app's `$init` up to
+    /// `HC_READY_FOR_REQUEST` (no snapshot is taken) and leave it parked in
+    /// the request loop. Returns the flushed console output; the unflushed
+    /// tail stays in the `OutputPage` until the first request turn
+    /// ([`Self::take_console_tail`] drains it).
+    pub fn run_to_ready(&mut self, req: &RunRequest<'_>) -> Result<String> {
+        self.apply_request_to_control(req, FLAG_REQUEST_LOOP)?;
+        self.dirty_log_dirty = true;
+        self.run_until_ready("$init")
+    }
+
+    /// The console bytes the guest has buffered but not flushed yet.
+    pub fn take_console_tail(&mut self) -> String {
+        let out = unsafe { &mut *(self.slot3.as_mut_ptr() as *mut OutputPage) };
+        let n = (out.console_len as usize).min(CONSOLE_BUF_CAP);
+        let tail = String::from_utf8_lossy(&out.console[..n]).into_owned();
+        out.console_len = 0;
+        tail
+    }
+
+    fn run_until_ready(&mut self, what: &str) -> Result<String> {
         let mut console = String::new();
         loop {
-            match self.vcpu.run().context("vcpu.run() during L1 capture")? {
+            match self.vcpu.run().with_context(|| format!("vcpu.run() during {what}"))? {
                 VcpuExit::IoOut(HC_READY_FOR_REQUEST, _) => break,
                 exit @ (VcpuExit::IoIn(..)
                 | VcpuExit::IoOut(0xcf8..=0xcff, _)
@@ -2058,20 +2221,12 @@ impl WarmVm {
                     let out = unsafe { &*(self.slot3.as_ptr() as *const OutputPage) };
                     let n = (out.console_len as usize).min(CONSOLE_BUF_CAP);
                     console.push_str(&String::from_utf8_lossy(&out.console[..n]));
-                    bail!("guest exited before HC_READY_FOR_REQUEST (L1): {console}");
+                    bail!("guest exited before HC_READY_FOR_REQUEST ({what}): {console}");
                 }
-                other => bail!("unexpected VcpuExit during L1 capture: {other:?}"),
+                other => bail!("unexpected VcpuExit during {what}: {other:?}"),
             }
         }
-
-        let layer = self.capture_delta_layer(SnapshotKind::L1AppDelta, parent_sha256, true)?;
-        // Stateless turns served from this checkpoint roll the disk back with RAM.
-        if let (Some(snap), Some(n)) = (&layer.vcpu.nvme, self.nvme.as_deref())
-            && n.disk().supports_rewind()
-        {
-            self.nvme_template = Some(snap.clone());
-        }
-        Ok((layer, console))
+        Ok(console)
     }
 
     /// Run an `L0`-restored VM directly to completion (`HC_DONE`) with zero per-app snapshot.
