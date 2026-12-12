@@ -32,6 +32,8 @@ use offscript_unikernel_vmm::{
 use sha2::{Digest, Sha256};
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 
+#[cfg(test)]
+mod fork_probe;
 mod mmap_block_cache;
 use greff_wal::slatedb::db_cache::{
     SplitCache,

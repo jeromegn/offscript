@@ -127,8 +127,10 @@ triggers still apply. The task sleeps when clean and reports publication
 errors. The interval is a scheduling target. Object-store latency, retries,
 backpressure and restarts can extend the time to publication.
 
-Only then can GC reclaim older WAL IDs. The prototype follows the Greff
-WAL-only collector's 60-second interval and 60-second minimum age.
+Only then can GC reclaim older WAL IDs. The prototype uses Greff's
+60-second interval and minimum age for WAL collection. It leaves SlateDB's
+other collectors at their defaults. The [volume fork experiments](unikernel-volume-forks.md)
+cover how checkpoints affect retention for other tenants.
 [SlateDB's current manifest](https://github.com/greffcloud/slatedb/blob/384b4f593e14342cb914e05b848911bc7d17d088/slatedb/src/garbage_collector/wal_gc.rs)
 pins the ID at its replay boundary and everything newer. Checkpoints may pin
 earlier ranges. The last ID can therefore stay indefinitely on an idle
