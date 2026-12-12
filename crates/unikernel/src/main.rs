@@ -954,6 +954,7 @@ fn serve_request_loop(
     let mut spin_budget = 0u64;
 
     // Initial Post-$init L1 checkpoint: host captures L1 snapshot here before request #1.
+    offscript_unikernel_host::wasi::nvme_writeback(store.data_mut());
     output_page_mut().trap_count = idt::wasm_trap_count() as u32;
     output_page_mut().demand_commits = vm_traps::demand_commit_count() as u32;
     hypercall(HC_READY_FOR_REQUEST, 0);
@@ -997,6 +998,8 @@ fn serve_request_loop(
             resp_buf.clear();
             resp_buf.shrink_to(1024);
         }
+        // The turn's file writes reach the disk before the host sees its end.
+        offscript_unikernel_host::wasi::nvme_writeback(store.data_mut());
         let t1 = rdtsc();
         let out = output_page_mut();
         out.call_cycles = t1.saturating_sub(t0);
@@ -1390,6 +1393,7 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
                         );
                     }
                     if (read_ctrl(&raw const ctrl.flags) & FLAG_CHECKPOINT_L1) != 0 {
+                        offscript_unikernel_host::wasi::nvme_writeback(store.data_mut());
                         hypercall(HC_READY_FOR_REQUEST, 0);
                     }
                     if !export_name.is_empty() && export_name != "wasi:cli/run@0.2.1#run" {
@@ -1425,6 +1429,8 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
         }
         Ok(())
     })();
+    // Exit (`HC_DONE`, also after `proc_exit` or a trap) ends the run.
+    offscript_unikernel_host::wasi::nvme_writeback(store.data_mut());
     let t4 = rdtsc();
     output_page_mut().call_cycles = t4.saturating_sub(t3);
     // The host VMM unmaps Slot 3 immediately on `HC_DONE`; skipping Drop of

@@ -13,6 +13,9 @@
 //!    the controller; clone writes stay isolated.
 //! 4. `reset_to_template` rolls guest RAM and disk back to an `L1` taken
 //!    after `/nvme` setup; a fresh VM restored from the portable `L1` agrees.
+//! 5. Writes to a file that stays open, without `fsync`, reach the disk by
+//!    the `HC_READY_FOR_REQUEST` checkpoint, the end of a request turn and
+//!    guest exit (the FS cache writes back there, not after every write).
 
 use kvm_ioctls::Kvm;
 use offscript_unikernel_abi::*;
@@ -578,7 +581,11 @@ fn kvm_write_churn_coalesces_in_overlay_until_fsync() {
         s.bytes_written >> 10, s.writes, runs.len(), flushed, st.rewritten_sectors, st.read_full_hits,
         st.read_partial, st.read_passthrough, st.peak_dirty_bytes >> 10
     );
-    assert!(st.rewritten_sectors >= 37 + 39 * 8 + 36 * 8, "hot blocks rewrote in place: {st:?}");
+    // Raw sectors and blocks rewrite in place in the overlay. The file's
+    // blocks straddle 4 KiB (512 B clusters after the root directory's), so
+    // they go through the guest's FS cache, which absorbs their churn until
+    // the fsync instead of writing them back after every write.
+    assert!(st.rewritten_sectors >= 37 + 39 * 8, "hot blocks rewrote in place: {st:?}");
     // The 4 raw re-reads must be overlay hits; file re-reads may instead be
     // served by the guest's own block cache without reaching the device.
     assert!(st.read_full_hits >= 4, "verify reads served by the overlay: {st:?}");
@@ -1103,4 +1110,102 @@ fn overlay_host_cost_report() {
     assert_eq!(backend.committed, 4 << 20);
     assert_eq!(ov.dirty_bytes(), 4 << 20);
     assert_eq!(ov.stats().rewritten_sectors, 100_000);
+}
+
+// ---------------------------------------------------------------------------
+// 5. Unsynced writes to an open file reach the disk at turn boundaries
+
+/// `$init` and each turn write to `late.txt`, kept open, never `fsync`ed.
+const LATE_WRITER_WAT: &str = r#"
+  (data (i32.const 1024) "late.txt")
+  (data (i32.const 1040) "turn-ok\n")
+  (global (export "fs_http_in") i32 (i32.const 32768))
+  (global (export "fs_http_out") i32 (i32.const 0))
+  (global (export "fs_http_out_len") i32 (i32.const 0))
+  (global $fd (mut i32) (i32.const -1))
+  (global $end (mut i32) (i32.const 5000))
+
+  (func $init
+    (global.set $fd (call $open (call $find_preopen (i32.const 5) (i32.const 110)) (i32.const 1024) (i32.const 8) (i32.const 9) (i32.const 60)))
+    (call $fill (i32.const 65536) (i32.const 16384) (i32.const 3))
+    (call $pwrite (global.get $fd) (i64.const 0) (i32.const 65536) (i32.const 5000) (i32.const 61)))
+  (start $init)
+
+  ;; Each turn appends 1000 B of the same pattern in ten unaligned writes.
+  (func (export "offscript.http.dispatch") (param $len i32) (result i32)
+    (local $i i32)
+    (loop $w
+      (call $pwrite (global.get $fd) (i64.extend_i32_u (global.get $end)) (i32.add (i32.const 65536) (global.get $end)) (i32.const 100) (i32.const 62))
+      (global.set $end (i32.add (global.get $end) (i32.const 100)))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $w (i32.lt_u (local.get $i) (i32.const 10))))
+    (call $out (i32.const 1040) (i32.const 8))
+    (i32.const 0))
+"#;
+
+/// One-shot: appends 500 B to `late.txt` and returns without closing it.
+const LATE_EXIT_WAT: &str = r#"
+  (data (i32.const 1024) "late.txt")
+  (func (export "_start")
+    (local $fd i32)
+    (local.set $fd (call $open (call $find_preopen (i32.const 5) (i32.const 110)) (i32.const 1024) (i32.const 8) (i32.const 0) (i32.const 70)))
+    (call $fill (i32.const 65536) (i32.const 16384) (i32.const 3))
+    (call $pwrite (local.get $fd) (i64.const 6000) (i32.const 71536) (i32.const 500) (i32.const 71)))
+"#;
+
+/// Prints `late.txt`'s size class after checking every byte.
+const LATE_READER_WAT: &str = r#"
+  (data (i32.const 1024) "late.txt")
+  (data (i32.const 1040) "l1\n")
+  (data (i32.const 1044) "turn\n")
+  (data (i32.const 1052) "exit\n")
+  (func (export "_start")
+    (local $fd i32) (local $size i32)
+    (local.set $fd (call $open (call $find_preopen (i32.const 5) (i32.const 110)) (i32.const 1024) (i32.const 8) (i32.const 0) (i32.const 80)))
+    (call $check (call $fd_filestat_get (local.get $fd) (i32.const 256)) (i32.const 81))
+    (local.set $size (i32.wrap_i64 (i64.load (i32.const 288))))
+    (call $expect (local.get $fd) (i64.const 0) (local.get $size) (i32.const 3) (i32.const 82))
+    (if (i32.eq (local.get $size) (i32.const 5000)) (then (call $out (i32.const 1040) (i32.const 3)) (return)))
+    (if (i32.eq (local.get $size) (i32.const 6000)) (then (call $out (i32.const 1044) (i32.const 5)) (return)))
+    (if (i32.eq (local.get $size) (i32.const 6500)) (then (call $out (i32.const 1052) (i32.const 5)) (return)))
+    (call $proc_exit (i32.const 83)))
+"#;
+
+#[test]
+fn kvm_unsynced_open_file_writes_reach_disk_at_checkpoint_turn_end_and_exit() {
+    let fix = fixture();
+    let dir = std::env::temp_dir().join(format!("offscript_nvme_late_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let img = dir.join("late.img");
+    // What another VM (or the host after a process kill) sees on the file.
+    let read_back = || {
+        let mut reader = boot(fix, &unit(LATE_READER_WAT), NvmeDisk::open_file(&img, None).unwrap());
+        let rep = reader.run_to_completion(&run_req()).expect("running reader");
+        assert_eq!(rep.status, STATUS_OK, "reader exit code {} console {:?}", rep.result_i32(), rep.console);
+        rep.console
+    };
+
+    let mut vm = boot(fix, &unit(LATE_WRITER_WAT), NvmeDisk::open_file(&img, Some(DISK_SIZE)).unwrap());
+    let s0 = vm.nvme().unwrap().stats();
+    let (_l1, console) = vm.run_to_l1_checkpoint(&run_req(), fix.l0_sha256, true).expect("L1 after $init");
+    assert!(console.is_empty(), "{console:?}");
+    let s1 = vm.nvme().unwrap().stats();
+    assert_eq!(read_back(), "l1\n", "$init's writes are on disk at HC_READY_FOR_REQUEST");
+    assert_eq!(vm.serve_request(b"t").unwrap().response, "turn-ok\n");
+    let s2 = vm.nvme().unwrap().stats();
+    assert_eq!(read_back(), "turn\n", "the turn's writes are on disk when it ends");
+    assert_eq!(s2.flushes, s1.flushes, "no NVMe Flush without fsync");
+    // Ten appends: each dirty block (data, entry, FAT copies, FSInfo) is
+    // written once at the turn's end, not once per write.
+    assert!(s2.writes - s1.writes <= 6, "turn issued {} NVMe writes", s2.writes - s1.writes);
+    eprintln!("late writer: $init {} NVMe writes / {} flushes, turn {} writes", s1.writes - s0.writes, s1.flushes - s0.flushes, s2.writes - s1.writes);
+    drop(vm);
+
+    let mut once = boot(fix, &unit(LATE_EXIT_WAT), NvmeDisk::open_file(&img, None).unwrap());
+    let rep = once.run_to_completion(&run_req()).expect("running one-shot writer");
+    assert_eq!(rep.status, STATUS_OK, "exit code {} console {:?}", rep.result_i32(), rep.console);
+    drop(once);
+    assert_eq!(read_back(), "exit\n", "a one-shot's writes are on disk at exit");
+    let _ = std::fs::remove_dir_all(&dir);
 }

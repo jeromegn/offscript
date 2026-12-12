@@ -266,6 +266,8 @@ pub fn serve(
                 b"500\ncontent-type\ttext/plain;charset=UTF-8\n\nInternal Server Error",
             );
         }
+        // The request's file writes reach the disk before its response leaves.
+        offscript_unikernel_host::wasi::nvme_writeback(store.data_mut());
         with_net(|net| net.respond(tok, &egress));
         // Bound retained scratch capacity after a spike payload.
         for buf in [&mut ingress, &mut egress] {

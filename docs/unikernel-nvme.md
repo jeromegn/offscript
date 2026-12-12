@@ -12,7 +12,7 @@ a raw block device, or memory. On bare metal it is the real device.
 |---|---|---|
 | PCI scan, BAR0 decode/assign | `crates/unikernel-nvme/src/pci.rs` | Type-1 config ports `0xCF8/0xCFC`, class `01:08:02`; enables Memory Space + Bus Master + INTx Disable |
 | NVMe driver | `crates/unikernel-nvme/src/nvme.rs` | `#![no_std]`, poll mode, admin queue + 1 I/O queue pair, phase-tag polling, PRP1/PRP2/PRP lists, 16 KiB bounce buffer |
-| Block cache + FAT32 (VFAT/LFN) | `cache.rs`, `fat32.rs` | 16 x 4 KiB cache, op-boundary write-back, auto-formatter, MBR or superfloppy |
+| Block cache + FAT32 (VFAT/LFN) | `cache.rs`, `fat32.rs` | 16 x 4 KiB write-back cache (file writes stay cached until a boundary), auto-formatter, MBR or superfloppy |
 | Ring-0 glue | `crates/unikernel-host/src/wasi.rs` | WASI `path_open`/`fd_*`/`path_*` on `/nvme` and `/dev/nvme0n1` |
 | `node:fs` glue | `crates/unikernel-host/src/offscript_shims.rs`, `src/node_compat/mod_fs.js` | Path ops 1–9 plus native fd ops 10–14 (`open`/`read`/`write`/`sync`/`close`) |
 | VMM emulator | `crates/unikernel-vmm/src/nvme_emu.rs` | PCI `00:04.0` `1b36:0010`, BAR0 `0xFE00_0000` (16 KiB), Identify, queue create/delete, Read/Write/Flush/Write Zeroes/DSM |
@@ -36,10 +36,32 @@ before the guest polls.
   `capacity / 16`, clamped to 1 MiB–1 GiB and 1 MiB aligned. Existing volumes,
   MBR-partitioned or superfloppy (`mkfs.fat`, QEMU images), are mounted as is.
   Writes to `/dev/nvme0n1` invalidate any cached FS blocks they overlap.
-- **Durability.** Dirty FS metadata and data are written back at every
-  operation boundary, so the namespace is consistent after each call.
-  `fsync`/`fd_sync`/`fsyncSync` also issue an NVMe `Flush`. With a file
-  backing, the emulator turns that into `fdatasync`.
+- **Durability.** `fd_sync`, `fd_datasync` and `fsyncSync` (on any `/nvme`
+  or `/dev/nvme0n1` descriptor, directories included) write back every dirty
+  cache block and FSInfo, then issue an NVMe `Flush`. With a file backing,
+  the emulator turns that into `fdatasync`. When the call returns, all data
+  and metadata written before it are on the device.
+- **Write-back.** File writes (`fd_write`, `fd_pwrite`, `node:fs` `writeSync`)
+  leave what they dirty in the cache: the directory entry's size and mtime,
+  FAT and FSInfo updates for new clusters, and partial 4 KiB data blocks.
+  Aligned 4 KiB data goes to the device directly. An entry whose bytes do not
+  change is not dirtied (same size, mtime in the same 2 s FAT tick). Dirty
+  blocks are written back, without a `Flush`, at these boundaries:
+  - path operations (`path_open`, mkdir, rmdir, unlink, rename, `rm -r`),
+    `fd_close`, truncate (`fd_filestat_set_size`, `fd_allocate`) and
+    `writeFileSync`, as before;
+  - the `HC_READY_FOR_REQUEST` checkpoint, the end of every request turn
+    (before the response is published, also on the Ring-0 TCP server), and
+    guest exit (`HC_DONE`, `proc_exit`, traps), through
+    `wasi::nvme_writeback`. The host may snapshot, reset, detach or stop the
+    VM only at these points (`vm deploy` detaches the volume after the last
+    turn), so an acknowledged response's writes are in the backing file even
+    if the VMM is killed afterwards.
+
+  Between boundaries, dirty data is bounded by the cache: at most 16 dirty
+  4 KiB blocks (64 KiB) plus the FSInfo counters. A miss on a full cache
+  writes back the least recently used block. `L2` suspends need no write-back:
+  RAM and the controller are captured together.
 - **Exits.** The completion-queue head doorbell is deferred until half the
   queue has been consumed; the admin queue still rings on every command. Only
   one command is in flight, so the queue can't overflow. This cut exits per
@@ -121,6 +143,33 @@ The same driver drove QEMU's NVMe model (`qemu-system-x86_64 -qtest`):
 "QEMU NVMe Ctrl", VS 1.4, 512 B LBAs, MDTS 512 KiB, volatile write cache
 present. It ran 87 commands with 984 KiB bounced and 4 flushes. It mounted a
 `mkfs.fat` image, and `fsck.fat` accepted the driver's writes.
+
+### Deferred metadata write-back (Vaultwarden)
+
+Before, every WASI write ended with a write-back, so FAT's per-write entry
+update (size, mtime) rewrote the directory block after each data write. The
+real Vaultwarden `.offspkg` (`vw-2026.6.0`, SQLite rollback journal,
+`synchronous=FULL`) on a 1 GiB file-backed volume (512 B LBAs, 4 KiB
+clusters), counted with temporary NVMe tracing:
+
+| Workload | | Writes | Distinct LBAs | Same-LBA rewrites in a flush interval | Flushes / host `fdatasync` |
+|---|---|---|---|---|---|
+| Fresh-volume start (migrations) | before | 3102 | 84 | 2008 | 239 / 240 |
+| | after | 895 | 84 | 11 | 239 / 240 |
+| `POST /api/ciphers` (one cipher) | before | 84 | 7 | 47 | 15 / 15 |
+| | after | 22 | 6 | 0 | 15 / 15 |
+
+The directory block went from 1301 writes to 33 during the migrations, and
+each FAT block from 81 to 29. The remaining rewrites happen at path-operation
+boundaries during first-start setup. Wall time is dominated by the
+`fdatasync`s, whose count is unchanged. The migration interval in
+Vaultwarden's log went from 935 to 906 ms (median of 8 alternating runs, XFS
+backing), or from 48 to 31 ms on tmpfs. A cipher create on tmpfs went from
+2.73 to 2.21 ms (p50, median of 6 runs), and on XFS from 49.5 to 47.6 ms,
+of which about 45 ms is the 15 `fdatasync`s. A 20-cycle `kill -9` loop with continuous
+writes lost no acknowledged write. `PRAGMA integrity_check`, `fsck.vfat -n`
+and the E2E `verify` passed, both on the killed image and on the image with
+every write since the last flush undone (simulated power loss).
 
 ## Verification
 

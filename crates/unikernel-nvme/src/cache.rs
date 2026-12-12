@@ -1,6 +1,12 @@
 //! Bounded write-back block cache (16 x 4 KiB) over a [`BlockDevice`], keyed by
 //! 4 KiB-aligned device byte offset. FAT32 metadata and partial file blocks go
 //! through it; aligned file data bypasses it (after invalidating overlaps).
+//!
+//! Dirty data is bounded by the cache itself: at most [`CACHE_SLOTS`] dirty
+//! blocks (64 KiB). A miss on a full cache writes back the least recently used
+//! block first, so a block that is written repeatedly between
+//! [`BlockCache::flush`] calls reaches the device once per flush (or eviction),
+//! not once per write.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -162,6 +168,11 @@ impl BlockCache {
 
     pub fn is_dirty(&self) -> bool {
         self.slots.iter().any(|s| s.dirty)
+    }
+
+    /// Dirty blocks held (never more than [`CACHE_SLOTS`]).
+    pub fn dirty_blocks(&self) -> usize {
+        self.slots.iter().filter(|s| s.dirty).count()
     }
 
     /// Write back and drop cached blocks overlapping `[off, off+len)` so a

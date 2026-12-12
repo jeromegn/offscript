@@ -724,6 +724,13 @@ impl<D: BlockDevice> Fat32<D> {
     }
 
     /// Write back dirty cache blocks + FSInfo (no device flush).
+    ///
+    /// File writes ([`Self::write_at`]) leave the blocks they dirty (the
+    /// directory entry's size and mtime, FAT chains, FSInfo, partial data
+    /// blocks) in the cache; callers write back at their boundaries, and
+    /// [`Self::sync`] does so before the device flush. Between boundaries at
+    /// most [`crate::cache::CACHE_SLOTS`] blocks are dirty: eviction writes
+    /// the least recently used one back.
     pub fn writeback(&mut self) -> FsResult<()> {
         if self.fsinfo_dirty {
             if let Some(off) = self.fsinfo_off {
@@ -743,6 +750,16 @@ impl<D: BlockDevice> Fat32<D> {
         self.writeback()?;
         self.dev.flush()?;
         Ok(())
+    }
+
+    /// Anything [`Self::writeback`] would write.
+    pub fn is_dirty(&self) -> bool {
+        self.fsinfo_dirty || self.cache.is_dirty()
+    }
+
+    /// Dirty cache blocks (at most [`crate::cache::CACHE_SLOTS`]).
+    pub fn dirty_blocks(&self) -> usize {
+        self.cache.dirty_blocks()
     }
 
     /// Drop cached blocks overlapping a raw device range written behind our back.
@@ -1158,11 +1175,16 @@ impl<D: BlockDevice> Fat32<D> {
         Ok(())
     }
 
+    /// Rewrite an entry in place. An unchanged entry (same size, and an
+    /// mtime in the same 2 s FAT tick) leaves its block clean.
     fn update_entry(&mut self, loc: Loc, f: impl FnOnce(&mut [u8; 32])) -> FsResult<()> {
         let off = self.dirent_off(loc.dir, loc.index, false)?.ok_or(FsError::Io)?;
-        let mut raw = self.read_dirent(off)?;
+        let old = self.read_dirent(off)?;
+        let mut raw = old;
         f(&mut raw);
-        self.cache.write(&mut self.dev, off, &raw)?;
+        if raw != old {
+            self.cache.write(&mut self.dev, off, &raw)?;
+        }
         Ok(())
     }
 
@@ -2213,5 +2235,235 @@ mod scatter_tests {
         let mut back = vec![0u8; pc.len()];
         fs.read_at(a, 0, &mut back).unwrap();
         assert_eq!(back, pc);
+    }
+}
+
+#[cfg(test)]
+mod writeback_tests {
+    use super::*;
+    use crate::cache::CACHE_SLOTS;
+    use crate::{IoError, MemDisk};
+    use std::collections::BTreeMap;
+    use std::vec::Vec;
+
+    const NOW: u64 = 1_765_400_000 * 1_000_000_000;
+    /// Large enough for 4 KiB clusters (the deploy's 1 GiB volumes use them too).
+    const VOLUME: usize = 288 << 20;
+
+    /// A volatile write cache: every write since the last `flush` can be
+    /// lost ([`Self::power_loss`]); counts writes per 4 KiB block per
+    /// flush interval.
+    struct Volatile {
+        disk: MemDisk,
+        undo: Vec<(u64, Vec<u8>)>,
+        interval: BTreeMap<u64, u32>,
+        rewrites: u32,
+        writes: u32,
+        flushes: u32,
+    }
+
+    impl Volatile {
+        fn power_loss(mut self) -> MemDisk {
+            while let Some((lba, old)) = self.undo.pop() {
+                self.disk.write_blocks(lba, &old).unwrap();
+            }
+            self.disk
+        }
+    }
+
+    impl BlockDevice for Volatile {
+        fn block_size(&self) -> usize {
+            self.disk.block_size()
+        }
+        fn num_blocks(&self) -> u64 {
+            self.disk.num_blocks()
+        }
+        fn read_blocks(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), IoError> {
+            self.disk.read_blocks(lba, buf)
+        }
+        fn write_blocks(&mut self, lba: u64, data: &[u8]) -> Result<(), IoError> {
+            let mut old = vec![0u8; data.len()];
+            self.disk.read_blocks(lba, &mut old)?;
+            self.undo.push((lba, old));
+            let bs = self.disk.block_size() as u64;
+            for b in 0..(data.len() as u64).div_ceil(4096) {
+                let n = self.interval.entry((lba * bs) / 4096 + b).or_default();
+                *n += 1;
+                if *n > 1 {
+                    self.rewrites += 1;
+                }
+            }
+            self.writes += 1;
+            self.disk.write_blocks(lba, data)
+        }
+        fn flush(&mut self) -> Result<(), IoError> {
+            self.undo.clear();
+            self.interval.clear();
+            self.flushes += 1;
+            self.disk.flush()
+        }
+    }
+
+    fn fresh() -> Fat32<Volatile> {
+        let mut d = MemDisk::new(VOLUME, 512);
+        format(&mut d, 0, VOLUME as u64, 9).unwrap();
+        let dev = Volatile { disk: d, undo: Vec::new(), interval: BTreeMap::new(), rewrites: 0, writes: 0, flushes: 0 };
+        let fs = Fat32::mount(dev, 0).map_err(|(_, e)| e).unwrap();
+        assert_eq!(fs.cluster_bytes(), 4096);
+        fs
+    }
+
+    fn open(fs: &mut Fat32<impl BlockDevice>, path: &str) -> u32 {
+        let rw = OpenFlags { read: true, write: true, create: true, ..Default::default() };
+        let Opened::File(h) = fs.open(path, rw, NOW).unwrap() else { panic!("{path} is a dir") };
+        h
+    }
+
+    fn contents(fs: &mut Fat32<impl BlockDevice>, path: &str) -> Vec<u8> {
+        let Opened::File(h) = fs.open(path, OpenFlags { read: true, ..Default::default() }, NOW).unwrap() else {
+            panic!()
+        };
+        let mut out = vec![0u8; fs.handle_size(h).unwrap() as usize];
+        fs.read_at(h, 0, &mut out).unwrap();
+        fs.close(h).unwrap();
+        out
+    }
+
+    fn record(i: usize) -> Vec<u8> {
+        (0..4104).map(|j| ((i * 31 + j * 7) % 251) as u8).collect()
+    }
+
+    /// A rollback-journal-like burst: unaligned 4104 B records plus aligned
+    /// page writes, growing the file. File writes leave the entry, FAT and
+    /// FSInfo in the cache, so nothing is written twice before the flush,
+    /// and a power loss before `sync` loses the burst but never what an
+    /// earlier `sync` covered.
+    #[test]
+    fn file_writes_defer_metadata_to_sync_without_same_block_rewrites() {
+        let mut fs = fresh();
+        let j = open(&mut fs, "db-journal");
+        let page = vec![0x5au8; 4096];
+        fs.write_at(j, Some(0), &page, NOW).unwrap();
+        fs.sync().unwrap();
+        let synced = contents(&mut fs, "db-journal");
+
+        let (w0, f0) = (fs.device().writes, fs.device().flushes);
+        let mut want = synced.clone();
+        let mut pos = 512u64;
+        for i in 0..12 {
+            let r = record(i);
+            fs.write_at(j, Some(pos), &r, NOW + i as u64).unwrap();
+            want.resize(want.len().max(pos as usize + r.len()), 0);
+            want[pos as usize..pos as usize + r.len()].copy_from_slice(&r);
+            pos += r.len() as u64;
+        }
+        let aligned = pos.next_multiple_of(4096);
+        fs.write_at(j, Some(aligned), &page, NOW).unwrap();
+        want.resize(aligned as usize, 0);
+        want.extend_from_slice(&page);
+        // Only the aligned page went straight to the device so far, plus the
+        // partial blocks that finished (each once).
+        assert!(fs.is_dirty());
+        assert!(fs.dirty_blocks() <= CACHE_SLOTS);
+        assert_eq!(fs.device().flushes, f0);
+        assert_eq!(fs.device().rewrites, 0, "same-block rewrites before the flush");
+        let before_sync = fs.device().writes - w0;
+        assert!(before_sync <= 13, "{before_sync} device writes for 13 file writes");
+
+        fs.sync().unwrap();
+        assert!(!fs.is_dirty());
+        assert_eq!(fs.device().rewrites, 0, "same-block rewrites in the flush interval");
+        assert_eq!(fs.device().flushes, f0 + 1);
+        // 51 KiB of journal + entry + FAT1 + FAT2 + FSInfo, each written once.
+        let total = fs.device().writes - w0;
+        assert!(total <= 18, "{total} device writes");
+
+        // A burst after the sync is lost on power loss; the synced state is intact.
+        fs.write_at(j, None, &record(99), NOW).unwrap();
+        let Fat32 { dev, .. } = fs;
+        let mut fs = Fat32::mount(dev.power_loss(), 0).map_err(|(_, e)| e).unwrap();
+        assert_eq!(contents(&mut fs, "db-journal"), want);
+    }
+
+    /// An in-place overwrite that keeps the size within the same 2 s FAT
+    /// mtime tick dirties no metadata at all.
+    #[test]
+    fn in_place_overwrite_leaves_metadata_clean() {
+        let mut fs = fresh();
+        let h = open(&mut fs, "db");
+        fs.write_at(h, Some(0), &vec![1u8; 4 * 4096], NOW).unwrap();
+        fs.sync().unwrap();
+        let w0 = fs.device().writes;
+        fs.write_at(h, Some(4096), &vec![2u8; 4096], NOW + 1_000_000).unwrap();
+        assert!(!fs.is_dirty(), "unchanged entry must stay clean");
+        assert_eq!(fs.device().writes, w0 + 1, "one direct data write");
+        fs.sync().unwrap();
+        assert_eq!(fs.device().writes, w0 + 1, "sync writes no metadata");
+        // A later tick does update the entry (once, at the sync).
+        fs.write_at(h, Some(0), &vec![3u8; 4096], NOW + 5_000_000_000).unwrap();
+        assert!(fs.is_dirty());
+        fs.sync().unwrap();
+        assert_eq!(fs.device().writes, w0 + 3);
+    }
+
+    /// Scattered partial-block writes never hold more than `CACHE_SLOTS`
+    /// dirty blocks: eviction writes back the oldest, each block once.
+    #[test]
+    fn dirty_blocks_are_bounded_by_the_cache() {
+        let mut fs = fresh();
+        let h = open(&mut fs, "big");
+        fs.set_len(h, 200 * 4096, NOW).unwrap();
+        fs.sync().unwrap();
+        let w0 = fs.device().writes;
+        for i in 0..200u64 {
+            fs.write_at(h, Some(i * 4096 + 100), &[i as u8; 10], NOW).unwrap();
+            assert!(fs.dirty_blocks() <= CACHE_SLOTS, "{} dirty blocks", fs.dirty_blocks());
+        }
+        let written = fs.device().writes - w0;
+        assert!(written >= 200 - CACHE_SLOTS as u32, "only {written} evictions");
+        fs.sync().unwrap();
+        assert_eq!(fs.device().rewrites, 0);
+        assert!(fs.device().writes - w0 <= 201, "each block written once (+ entry)");
+        let (dev, r) = fs.unmount();
+        r.unwrap();
+        let mut fs = Fat32::mount(dev.power_loss(), 0).map_err(|(_, e)| e).unwrap();
+        let back = contents(&mut fs, "big");
+        for i in 0..200usize {
+            assert_eq!(&back[i * 4096 + 100..i * 4096 + 110], &[i as u8; 10]);
+        }
+    }
+
+    /// The WASI layer writes back after close, rename, truncate and
+    /// directory operations: unsynced file writes before them reach the
+    /// device with them (a process kill keeps them), and the namespace
+    /// results are unchanged.
+    #[test]
+    fn close_rename_truncate_write_back_with_earlier_file_writes() {
+        let mut fs = fresh();
+        let a = open(&mut fs, "a.txt");
+        fs.write_at(a, None, b"alpha", NOW).unwrap();
+        fs.close(a).unwrap();
+        let b = open(&mut fs, "b.txt");
+        fs.write_at(b, None, &vec![7u8; 9000], NOW).unwrap();
+        fs.rename("b.txt", "c.txt", NOW).unwrap();
+        let d = open(&mut fs, "d.bin");
+        fs.write_at(d, None, &vec![9u8; 3 * 4096], NOW).unwrap();
+        fs.set_len(d, 5000, NOW).unwrap();
+        fs.mkdir("sub", NOW).unwrap();
+        let free = fs.free_clusters();
+        assert!(fs.is_dirty());
+        fs.writeback().unwrap();
+        assert!(!fs.is_dirty());
+        assert_eq!(fs.device().flushes, 0, "write-back alone issues no flush");
+
+        // What the host sees after a process kill: every written block.
+        let Fat32 { dev, .. } = fs;
+        let mut fs = Fat32::mount(dev.disk, 0).map_err(|(_, e)| e).unwrap();
+        assert_eq!(contents(&mut fs, "a.txt"), b"alpha");
+        assert_eq!(contents(&mut fs, "c.txt"), vec![7u8; 9000]);
+        assert_eq!(fs.stat("b.txt"), Err(FsError::NotFound));
+        assert_eq!(contents(&mut fs, "d.bin"), vec![9u8; 5000]);
+        assert!(fs.stat("sub").unwrap().is_dir);
+        assert_eq!(fs.free_clusters(), free);
     }
 }

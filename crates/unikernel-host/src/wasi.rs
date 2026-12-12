@@ -934,7 +934,9 @@ fn nvme_io_errno(e: offscript_unikernel_nvme::IoError) -> i32 {
 
 /// Transfer between an NVMe file and Wasm memory `(ptr, len)` segments,
 /// DMAing straight into/out of linear memory where blocks align. Returns
-/// `(bytes, end_offset)`. Writes end with a metadata write-back.
+/// `(bytes, end_offset)`. The metadata a write dirties (entry size and mtime,
+/// FAT, FSInfo) and its partial blocks stay in the FS cache until the next
+/// `fsync`, path operation, close, or [`nvme_writeback`] boundary.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn nvme_transfer(
     state: &mut UnikernelHostState,
@@ -985,9 +987,6 @@ pub(crate) fn nvme_transfer(
             Err(_) if total > 0 => break,
             Err(e) => return Err(nvme_errno(e)),
         }
-    }
-    if write {
-        fs.writeback().map_err(nvme_errno)?;
     }
     Ok((total, pos))
 }
@@ -1337,6 +1336,19 @@ fn nvme_sync(state: &mut UnikernelHostState) -> i32 {
             Err(e) => nvme_io_errno(e),
         },
         None => EIO,
+    }
+}
+
+/// Write back the `/nvme` volume's dirty cache blocks (no device flush) at a
+/// point where the host may stop, snapshot, reset or detach the VM: the end
+/// of a request turn, the `HC_READY_FOR_REQUEST` checkpoint, guest exit.
+/// File writes leave their metadata dirty in the cache, so this keeps the
+/// disk current at those points, as writing back after every write did.
+/// Free when the volume is unused or clean; a failure leaves the blocks
+/// dirty for the next `fsync` to report.
+pub fn nvme_writeback(state: &mut UnikernelHostState) {
+    if let Some(sys) = state.wasi.nvme.sys.as_deref_mut() {
+        let _ = sys.writeback();
     }
 }
 
