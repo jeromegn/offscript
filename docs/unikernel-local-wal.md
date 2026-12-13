@@ -141,8 +141,47 @@ coordinator and the worker are configured with a one-second poll interval.
 The fork handles idle external checks separately. Each cell allows two
 compactions, two subcompactions per job, 32 MiB output SSTs and two
 concurrent L0 flushes. The total and per-key limits are both 20 L0 files.
-If compaction cannot keep up, L0 can still fill, stop publication, and
-eventually throttle writes at the 96 MiB unflushed threshold.
+When L0 grows to 12 files, a notification wakes the embedded scheduler.
+A busy worker checks again when it finishes. The remaining eight slots
+give uploads room while compaction runs. At 20 files, publication can
+still stall. Other tenants can keep committing while memory or local
+spill space is available and the WAL remains healthy.
+
+### Local spill under pressure
+
+The local WAL backend enables SlateDB spill. All writers using the same
+directory share its limits. Use the same settings across processes.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `OFFSCRIPT_SPILL_DIR` | `spill` under the unikernel cache | Private local NVMe directory with file locks and preallocation |
+| `OFFSCRIPT_SPILL_MAX_BYTES` | 4294967296 (4 GiB) | Combined encoded data budget. Zero disables spill. |
+| `OFFSCRIPT_SPILL_MIN_FREE_BYTES` | 1073741824 (1 GiB) | Free space to leave on the device |
+
+The cache uses `OFFSCRIPT_CACHE_DIR`, then `XDG_CACHE_HOME`, then
+`$HOME/.cache`. With no cache path or explicit directory, spill stays off.
+The budget is a ceiling. No scratch files are necessary at open. A
+nonzero budget must cover at least the 64 MiB L0 target. Allow extra
+room for encoding, filesystem metadata, the WAL and other disk users.
+Keep the directory intact until all its writers stop.
+
+At 70% of the 96 MiB memory budget, SlateDB gives uploads a short grace
+period. At 90% it skips the long part of that wait. Persistent pressure
+moves the oldest WAL-durable frozen tables to anonymous local SSTs until
+the estimate drops below 50%. The active table stays in RAM. A read-only
+mapping serves reads. Open scans may retain the previous representation.
+There is one spill task per active database under pressure. It uses the
+shared blocking pool for local I/O.
+
+The normal uploader drains those SSTs when slots and object storage
+become available. A spill does not advance the WAL replay point, require
+a local fsync, or complete a remote checkpoint. If the local disk, 256
+file slots or byte budget runs out, writers can still stall at the memory
+limit. Recovery needs the WAL and the remote database. It can discard
+every scratch file. A WAL outage can still block a guest flush. Graceful
+close still waits for remote publication.
+
+See [the measurements and test conditions](unikernel-pressure-spill.md).
 
 The local-WAL deploy CLI uses two async Tokio workers and defaults to at
 most 16 blocking workers. They are shared across vCPUs, filesystem work,

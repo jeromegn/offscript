@@ -17,7 +17,7 @@ use greff_wal::{
     CellConfig, CellId, LocalTransport, PeerService, PeerSlot, PeerStore, PeerStoreOptions,
     QuorumWal, QuorumWalOptions,
     slatedb::{
-        Db, GarbageCollectorBuilder, Settings, TenantId, WriteBatch,
+        Db, GarbageCollectorBuilder, Settings, SpillOptions, TenantId, WriteBatch,
         config::{
             CompactorOptions, FlushOptions, FlushType, GarbageCollectorDirectoryOptions,
             GarbageCollectorOptions,
@@ -98,6 +98,7 @@ fn cell_settings() -> Settings {
         flush_interval: None,
         garbage_collector_options: None,
         max_unflushed_bytes: 96 << 20,
+        l0_compaction_trigger: Some(12),
         l0_max_ssts: 20,
         l0_max_ssts_per_key: 20,
         l0_flush_parallelism: 2,
@@ -106,12 +107,52 @@ fn cell_settings() -> Settings {
     }
 }
 
+// All cells using this directory share capacity, including cells in other processes.
+// Opening a cell creates no spill files. SlateDB only allocates them under pressure.
+fn spill_options() -> Result<Option<SpillOptions>> {
+    fn bytes(name: &str, default: u64) -> Result<u64> {
+        match std::env::var(name) {
+            Ok(raw) => raw
+                .parse()
+                .with_context(|| format!("{name} must be a byte count")),
+            Err(std::env::VarError::NotPresent) => Ok(default),
+            Err(e) => Err(e).context(name.to_owned()),
+        }
+    }
+    let max = bytes("OFFSCRIPT_SPILL_MAX_BYTES", 4 << 30)?;
+    if max == 0 {
+        return Ok(None);
+    }
+    let dir = match std::env::var_os("OFFSCRIPT_SPILL_DIR") {
+        Some(dir) => dir.into(),
+        None => match crate::unikernel_vm::resolve_cache_dir(None) {
+            Ok(dir) => dir.join("spill"),
+            Err(_) => return Ok(None),
+        },
+    };
+    let mut options = SpillOptions::new(dir, max);
+    options.min_free_disk_bytes = bytes("OFFSCRIPT_SPILL_MIN_FREE_BYTES", 1 << 30)?;
+    Ok(Some(options))
+}
+
 impl Store {
     pub(crate) async fn open(state: &Path, create: bool) -> Result<Self> {
         Self::open_with(state, create, QuorumWalOptions::default().max_wal_age).await
     }
 
     async fn open_with(state: &Path, create: bool, age: Duration) -> Result<Self> {
+        let mut settings = cell_settings();
+        settings.spill = spill_options()?;
+        Self::open_configured(state, create, age, settings).await
+    }
+
+    async fn open_configured(
+        state: &Path,
+        create: bool,
+        age: Duration,
+        settings: Settings,
+    ) -> Result<Self> {
+        settings.validate()?;
         let root = state.join(".local-wal");
         if create {
             fs::create_dir_all(&root)?;
@@ -200,7 +241,7 @@ impl Store {
             .build();
         let cache = Arc::new(cache);
         let db = Db::builder(PREFIX, objects)
-            .with_settings(cell_settings())
+            .with_settings(settings)
             .with_db_cache(cache.clone(), 1)
             .with_gc_builder(gc)
             .with_wal_writer(Box::new(wal.writer_init()))
@@ -823,6 +864,74 @@ mod tests {
         assert_eq!(&out[BLOCK..], &data[BLOCK..]);
         drop(disk);
         store.close().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn spill_survives_loss_of_scratch_on_local_peer() -> Result<()> {
+        let dir = Scratch::new();
+        let scratch = dir.path().join("scratch");
+        let mut settings = cell_settings();
+        settings.compactor_options = None;
+        settings.l0_compaction_trigger = None;
+        settings.l0_max_ssts = 1;
+        settings.l0_max_ssts_per_key = 1;
+        settings.l0_sst_size_bytes = 64 << 10;
+        settings.max_unflushed_bytes = 192 << 10;
+        settings.spill = Some(SpillOptions::new(&scratch, 4 << 20));
+        let store =
+            Store::open_configured(dir.path(), true, Duration::from_secs(600), settings).await?;
+        for app in ["a", "b"] {
+            store.cell.create(app, "data", 8 << 20).await?;
+        }
+        let a = store.cell.attach("a", "data").await?;
+        let b = store.cell.attach("b", "data").await?;
+        // Publish only the creation records. A WAL acknowledgement can precede
+        // manifest publication, so wait for the single L0 slot to fill first.
+        timeout(
+            Duration::from_secs(15),
+            store.cell.db.flush_with_options(FlushOptions {
+                flush_type: FlushType::MemTable,
+            }),
+        )
+        .await??;
+        assert_eq!(store.cell.db.manifest().l0().len(), 1);
+        let frontier = store.cell.db.manifest().last_l0_seq();
+        let data = vec![42; 64 << 10];
+        timeout(Duration::from_secs(15), async {
+            for i in 0..8 {
+                a.commit(a.own(&[(i * 65536, &data)])?).await?;
+            }
+            b.commit(b.own(&[(0, &[71; BLOCK])])?).await?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        assert!(store.cell.db.spill_stats().unwrap().pending > 0);
+        assert_eq!(store.cell.db.manifest().last_l0_seq(), frontier);
+        assert_eq!(store.cell.db.manifest().l0().len(), 1);
+        let mut buf = vec![0; data.len()];
+        a.read(65536, &mut buf).await?;
+        assert_eq!(buf, data);
+        drop((a, b));
+        let _ = store.stop.send(());
+        store.publisher.await?;
+        store
+            .cell
+            .db
+            .close_for_handoff(Some(FlushType::Wal))
+            .await?;
+        drop((store.cell, store.blocks));
+        fs::remove_dir_all(scratch)?;
+        let next = Store::open(dir.path(), false).await?;
+        let a = next.cell.attach("a", "data").await?;
+        let b = next.cell.attach("b", "data").await?;
+        for i in 0..8 {
+            a.read(i * 65536, &mut buf).await?;
+            assert_eq!(buf, data);
+        }
+        b.read(0, &mut buf[..BLOCK]).await?;
+        assert_eq!(&buf[..BLOCK], &[71; BLOCK]);
+        drop((a, b));
+        next.close().await
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
