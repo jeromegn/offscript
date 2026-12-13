@@ -6,10 +6,12 @@ checkpoint ID. A saved VM can keep the ID without keeping a reader, a VM,
 or a compactor running. Moving the VM should require no background copy
 of all the pages.
 
-This is a local SlateDB prototype in commit `678a61d4` on
-`offscript/prefix-checkpoints`,
-based on Offscript's pinned revision `384b4f59`. Deploy still uses that
-original revision. The older [fork experiments](unikernel-volume-forks.md)
+Offscript now pins the SlateDB fork with prefix checkpoints and tenant
+scopes. The [live move path](unikernel-local-wal-move.md) uses
+`tenant.published_view` for page ranges and retains the files itself.
+A saved VM needs a durable checkpoint. The snapshot API below describes
+the storage primitive. Deploy has no VM rewind command for this backend.
+The older [fork experiments](unikernel-volume-forks.md)
 explain why projecting only the child can retain an entire source cell.
 
 ## Snapshot and restore
@@ -108,10 +110,10 @@ selected tests, including the cache and local WAL tests. All passed.
 The clone changed from two source files retained to one. In the Greff
 case an update started in the WAL, and a fresh reader with only object
 storage access saw the updated page and no neighbor key. Both GC probes
-shortened grace periods in disposable stores. The normal Offscript tests
-and dependency pin remain unchanged.
+shortened grace periods in disposable stores. The tenant integration
+subsequently updated the dependency pin.
 
-## What still separates this from migration
+## How this differs from a live move
 
 The [cross-bucket migration design](unikernel-volume-migration.md)
 proposes fast attachment, a fenced ownership switch and demand-driven

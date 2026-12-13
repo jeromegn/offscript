@@ -59,8 +59,10 @@ includes Greff's iroh dependency but uses `LocalTransport`.
 | Background publication | Freeze a shared memtable, write L0 SSTs and advance the manifest in the object store. | Reopening can recover covered sequences from the SSTs. |
 | Orderly stop | Drain volumes, propagate flush failures, close the database with a final memtable flush. | Shutdown errors reach the CLI. |
 
-Storage keys use SHA-256 of the app name, a zero separator and volume name,
-followed by a big-endian 4 KiB block index. The reserved maximum index
+Each volume uses a SlateDB tenant handle. The 32-byte ID remains the
+SHA-256 digest of the app name, a zero separator and the volume name.
+The relative key is the big-endian index of a 4 KiB block. Imported
+volumes use their existing slot IDs. The reserved maximum index
 contains size and the per-volume durable token. Both names are validated DNS
 labels. Concurrent attaches use deploy's existing per-volume lock. A full
 block skips the old value lookup. Disjoint partial updates read the old block
@@ -75,6 +77,44 @@ This is not a process memory limit. Account separately for per-VM overlays,
 in-flight run copies, the WAL queue and replay cache, compaction, runtime
 threads and OS file cache.
 
+## Tenant scopes and WAL traffic
+
+The tenant handle builds the same 40-byte physical key. Reads use an
+inline key. Batch writes own a key and take ownership of the page
+via `Bytes`. Scopes add no per-volume WAL, queue, worker or compactor. A dirty
+commit still sends changed 4 KiB pages and one durable token in one batch.
+A 512-byte write can therefore log a whole page. An empty flush still
+creates no record.
+
+Run the local probe with
+
+```sh
+OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-cargo.sh test --lib \
+  --features unikernel-local-wal -- measure_volume_commits --ignored --nocapture
+```
+
+The baseline was `be14a4fc6` with the same probe added. Ten pairs alternated
+which binary ran first on four pinned CPUs. Each case used 16 rounds on a
+local XFS volume under `/tmp`. Every writer waited for its own durable
+sequence. Setup and final shutdown are outside the sample. The columns
+show medians across runs. Bytes are the sum of Greff record lengths over
+the 16 rounds. For time, take the ninth-fastest round in each run
+and report the median of those ten times.
+
+| Writes per round | Records before / after | Payload bytes before / after | Round ms before / after |
+| --- | --- | --- | --- |
+| 1 × 512 B | 16 / 16 | 2,005 / 2,005 | 5.61 / 5.60 |
+| 1 × 4 KiB | 16 / 16 | 1,917 / 1,917 | 5.59 / 5.65 |
+| 1 × 64 KiB | 16 / 16 | 7,018 / 7,018 | 5.62 / 5.67 |
+| 8 × 4 KiB in parallel | 16 / 16 | 10,039 / 10,042 | 5.60 / 5.62 |
+
+Each round uses a different repeated byte. Compression makes these byte
+counts much lower than a workload with encrypted pages. A separate Linux
+system call trace showed one 4 KiB `pwrite64` per round to the
+`O_DIRECT | O_DSYNC` log in both builds. Those are file writes. The
+filesystem and device can perform additional I/O. Grouping depends on
+when writers arrive. The test uses a single local peer.
+
 ## Shared cache, compactor and worker limits
 
 Each cell has one [Greff mmap block cache](../src/unikernel_local_wal/mmap_block_cache.rs)
@@ -85,7 +125,7 @@ budget. Linux can reclaim resident file pages. The in-memory key index,
 4 MiB Foyer metadata cache, transient decoded blocks, file descriptors and
 mapping overhead are additional costs. There is no remote range cache.
 
-The implementation adapts [Greff's cache at the pinned revision](https://github.com/jeromegn/blobtree/blob/15d48b8004e7b30accbb481a74e093c6b8cd132a/crates/greff-core/src/mmap_block_cache.rs)
+The implementation adapts [Greff's original cache implementation](https://github.com/jeromegn/blobtree/blob/15d48b8004e7b30accbb481a74e093c6b8cd132a/crates/greff-core/src/mmap_block_cache.rs)
 without linking greff-core or Blobtree. Opening, filling and closing files
 use the shared blocking pool. Fills acquire a single permit before entering
 that pool. Linux `mincore` checks page residency before a lookup. Cold or
@@ -117,7 +157,7 @@ measurements with 128 active volumes.
 
 ## When the WAL stops being the only copy
 
-At the pinned revisions, [Greff's writer](https://github.com/jeromegn/blobtree/blob/15d48b8004e7b30accbb481a74e093c6b8cd132a/crates/greff-wal/src/writer.rs)
+With the local WAL settings, [Greff's writer](https://github.com/jeromegn/blobtree/blob/15d48b8004e7b30accbb481a74e093c6b8cd132a/crates/greff-wal/src/writer.rs)
 checks 32 MiB of uncovered durable WAL or 20 seconds since the oldest such
 record. [SlateDB's batch writer](https://github.com/greffcloud/slatedb/blob/384b4f593e14342cb914e05b848911bc7d17d088/slatedb/src/batch_write.rs)
 asks for that check when applying a write. A quiet database can sit past the

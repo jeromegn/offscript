@@ -10,16 +10,9 @@ use control::transfer;
 pub(super) use control::{forward, store_id};
 pub(crate) use control::{move_to_peer, move_volume};
 use greff_wal::slatedb::{
-    CloneSourceSpec, DbReader, DbReaderMode, VersionedManifest,
-    admin::AdminBuilder,
-    config::{CheckpointOptions, DbReaderOptions},
-    object_store::{
-        Error as StoreError, ObjectStoreExt, memory::InMemory, path::Path as ObjectPath,
-    },
-    wal::{WalAdmin, WalError, WalFileRange, WalGc},
+    DbReader, DbReaderMode, config::DbReaderOptions, object_store::path::Path as ObjectPath,
 };
 use serde::{Deserialize, Serialize};
-use std::ops::Bound::{Excluded, Included};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -27,6 +20,8 @@ use std::{
 };
 
 const CUT: &str = "projection";
+const DESCRIPTOR: [u8; 8] = (META - 1).to_be_bytes();
+const PAGES: std::ops::Range<[u8; 8]> = 0u64.to_be_bytes()..DESCRIPTOR;
 const BUCKET: &[u8] = b"local-wal/bucket/v1";
 const MAGIC: &[u8] = b"OSMOVE01";
 // Admission limits keep repeated moves from creating unbounded read plans.
@@ -176,7 +171,7 @@ impl Route {
     fn write(self, batch: &mut WriteBatch, logical: Key) -> Result<()> {
         let mut value = MAGIC.to_vec();
         bincode::serialize_into(&mut value, &self)?;
-        batch.put(logical.at(META), value);
+        batch.tenant(logical.0).put(&HEADER, value.into())?;
         Ok(())
     }
 }
@@ -198,7 +193,11 @@ pub(super) struct Run {
 
 impl Run {
     pub async fn get(&self, index: u64) -> Result<Option<Bytes>> {
-        let page = self.reader.get(self.prefix.at(index)).await?;
+        let page = self
+            .reader
+            .tenant(self.prefix.0)
+            .get(index.to_be_bytes())
+            .await?;
         ensure!(
             page.as_ref().is_none_or(|b| b.len() == BLOCK),
             "invalid imported page"
@@ -211,14 +210,11 @@ fn manifest_key(root: &str, version: u64) -> ObjectPath {
     format!("{root}/manifest/{version:020}.manifest").into()
 }
 
-fn descriptor(slot: Key) -> [u8; 40] {
-    slot.at(META - 1)
-}
-
 async fn views(cell: &Cell, slot: Key) -> Result<(Vec<View>, u64)> {
     let record = cell
         .db
-        .get_key_value(descriptor(slot))
+        .tenant(slot.0)
+        .get_key_value(DESCRIPTOR)
         .await?
         .context("missing import descriptor")?;
     ensure!(
@@ -278,7 +274,8 @@ async fn open_ticket(cell: &Cell, ticket: Ticket) -> Result<(Key, Bytes, Box<[Ru
     let slot = Key(ticket.slot);
     let meta = cell
         .db
-        .get(slot.at(META))
+        .tenant(slot.0)
+        .get(HEADER)
         .await?
         .context("missing imported volume")?;
     let (size, token) = decode_metadata(&meta)?;
@@ -291,59 +288,6 @@ async fn open_ticket(cell: &Cell, ticket: Ticket) -> Result<(Key, Bytes, Box<[Ru
         imports.push(mount(cell, view, false).await?);
     }
     Ok((slot, meta, imports.into_boxed_slice()))
-}
-
-// This admin belongs solely to the in-memory, SST-only projection.
-// A published manifest can also name more recent WAL records.
-// The gate excludes writes to this prefix after through_seq. Reject
-// a cut that would need any WAL through that sequence. Never copy a
-// neighboring tenant's WAL or change the live database's WAL reader / GC.
-#[derive(Clone)]
-struct PublishedPrefix {
-    manifest: u64,
-    through_seq: u64,
-}
-
-#[async_trait::async_trait]
-impl WalAdmin for PublishedPrefix {
-    fn garbage_collector(&self, _: &ObjectPath) -> Arc<dyn WalGc> {
-        Arc::new(self.clone())
-    }
-
-    async fn delete_wal(&self, _: &ObjectPath, _: bool) -> Result<Vec<String>, WalError> {
-        Err(WalError::Closed)
-    }
-
-    async fn is_empty(&self, path: &ObjectPath, _: u64, _: u64) -> Result<bool, WalError> {
-        // The scratch store has no WAL. clone_wal validates the manifest
-        // before SlateDB can publish its projected child.
-        Ok(path.as_ref() == PREFIX)
-    }
-
-    async fn clone_wal(
-        &self,
-        from: &ObjectPath,
-        manifest: VersionedManifest,
-        to: &ObjectPath,
-    ) -> Result<(u64, u64), WalError> {
-        if from.as_ref() != PREFIX
-            || to.as_ref() != CUT
-            || manifest.id() != self.manifest
-            || manifest.last_l0_seq() < self.through_seq
-        {
-            return Err(WalError::DataError(Arc::new(io::Error::other(
-                "volume projection does not cover the drained sequence",
-            ))));
-        }
-        Ok((0, 0))
-    }
-}
-
-#[async_trait::async_trait]
-impl WalGc for PublishedPrefix {
-    async fn collect(&self, _: Vec<WalFileRange>, _: Duration, _: bool) -> Result<(), WalError> {
-        Err(WalError::Closed)
-    }
 }
 
 // Only track links first created by an in-flight offer. Multiple volumes
@@ -383,49 +327,46 @@ impl OfferHolds {
 
 // Project only data keys. The destination stores its own metadata and
 // never inherits another cell's routing records or writer authority.
-// Build the clone in RAM with a copy of the sealed manifest. Its ordinary
-// full-parent pin exists only in this scratch store.
-async fn project(
+// The gate or the post-drain sequence check protects this cut from writes.
+async fn export(
     cell: &Cell,
     origin: u128,
     key: Key,
-    version: u64,
     through_seq: u64,
     offer: Option<u128>,
 ) -> Result<Option<View>> {
-    let local = LocalFileSystem::new_with_prefix(&cell.region.root)?;
-    let path = manifest_key(PREFIX, version);
-    let tmp = Arc::new(InMemory::new());
-    tmp.put(&path, local.get(&path).await?.bytes().await?.into())
-        .await?;
-    let parent = AdminBuilder::new(PREFIX, tmp.clone()).build();
-    let source = parent
-        .create_detached_checkpoint(&CheckpointOptions::default())
-        .await?;
-    let child = AdminBuilder::new(CUT, tmp.clone()).build();
-    let range = (
-        Included(Bytes::copy_from_slice(&key.at(0))),
-        Excluded(Bytes::copy_from_slice(&descriptor(key))),
-    );
-    child
-        .create_clone_builder_from_source(
-            CloneSourceSpec::with_checkpoint(PREFIX, source.id).with_projection_range(range),
+    let volume = cell.db.tenant(key.0);
+    let view = volume.published_view(PAGES, through_seq)?;
+    let version = view.manifest().id();
+    let result = hold_view(cell, origin, key, view, offer).await;
+    // GC can win between selecting the manifest and acquiring the hard links.
+    // Retry once on a newer published version. A missing file is never a hole.
+    if let Err(e) = &result
+        && e.downcast_ref::<io::Error>()
+            .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+        && cell.db.current_manifest_id() > version
+    {
+        return hold_view(
+            cell,
+            origin,
+            key,
+            volume.published_view(PAGES, through_seq)?,
+            offer,
         )
-        .with_wal_admin(Arc::new(PublishedPrefix {
-            manifest: source.manifest_id,
-            through_seq,
-        }))
-        .build()
-        .await?;
-    let pin = child
-        .create_detached_checkpoint(&CheckpointOptions::default())
-        .await?;
-    let projected = child
-        .read_manifest(Some(pin.manifest_id))
-        .await?
-        .context("missing projected manifest")?;
+        .await;
+    }
+    result
+}
+
+async fn hold_view(
+    cell: &Cell,
+    origin: u128,
+    key: Key,
+    view: greff_wal::slatedb::tenant::PublishedView,
+    offer: Option<u128>,
+) -> Result<Option<View>> {
     let mut names = Vec::new();
-    for table in projected.all_sst_views() {
+    for table in view.manifest().all_sst_views() {
         ensure!(
             table.sst.info.blob_pack_ids.is_empty(),
             "blob packs cannot cross local stores yet"
@@ -437,11 +378,9 @@ async fn project(
     }
     names.sort_unstable();
     names.dedup();
-    let manifest = tmp
-        .get(&manifest_key(CUT, pin.manifest_id))
-        .await?
-        .bytes()
-        .await?;
+    let pin = view.checkpoint().clone();
+    let manifest = view.encode();
+    drop(view);
     let region = cell.region.clone();
     // Owner-local links survive normal SlateDB GC. No link crosses stores.
     // One record per owner/file also lets two exported prefixes share a file.
@@ -496,7 +435,7 @@ async fn project(
         origin,
         prefix: key.0,
         manifest_id: pin.manifest_id,
-        manifest: manifest.to_vec(),
+        manifest: manifest.into(),
         checkpoint: pin.id.to_string(),
         grants,
     }))
@@ -514,20 +453,17 @@ struct Delta {
 }
 
 async fn local_pages(cell: &Cell, key: Key) -> Result<Option<Vec<(u64, Bytes)>>> {
-    let mut rows = cell
-        .db
-        .scan(Bytes::copy_from_slice(&key.at(0))..Bytes::copy_from_slice(&descriptor(key)))
-        .await?;
+    let mut rows = cell.db.tenant(key.0).scan(PAGES).await?;
     let mut pages = Vec::new();
     while let Some(row) = rows.next().await? {
         if pages.len() == INLINE_PAGES {
             return Ok(None);
         }
         ensure!(
-            row.key.len() == 40 && row.value.len() == BLOCK,
+            row.key.len() == 8 && row.value.len() == BLOCK,
             "invalid local page"
         );
-        let index = u64::from_be_bytes(row.key[32..].try_into()?);
+        let index = u64::from_be_bytes(row.key.as_ref().try_into()?);
         pages.push((index, row.value));
     }
     Ok(Some(pages))
@@ -535,41 +471,14 @@ async fn local_pages(cell: &Cell, key: Key) -> Result<Option<Vec<(u64, Bytes)>>>
 
 // Only called for slots with a known, complete and bounded set of pages.
 // Don't leave one copy per hop, or per retry of an interrupted preparation.
-fn retire(batch: &mut WriteBatch, slot: Key, pages: &[(u64, Bytes)]) {
+fn retire(batch: &mut WriteBatch, slot: Key, pages: &[(u64, Bytes)]) -> Result<()> {
+    let mut volume = batch.tenant(slot.0);
     for (index, _) in pages {
-        batch.delete(slot.at(*index));
+        volume.delete(&index.to_be_bytes())?;
     }
-    batch.delete(descriptor(slot));
-    batch.delete(slot.at(META));
-}
-
-async fn export(
-    cell: &Cell,
-    origin: u128,
-    key: Key,
-    version: u64,
-    through_seq: u64,
-    offer: Option<u128>,
-) -> Result<Option<View>> {
-    // Each numbered manifest is immutable. GC can race the read or a
-    // link, but cannot invalidate an acquired link. Retry once on a newer
-    // version if it wins. No authority changes hands until all links are
-    // durable and the destination has validated the projection.
-    let result = project(cell, origin, key, version, through_seq, offer).await;
-    if let Err(e) = &result {
-        let missing = e
-            .downcast_ref::<io::Error>()
-            .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
-            || matches!(
-                e.downcast_ref::<StoreError>(),
-                Some(StoreError::NotFound { .. })
-            );
-        let current = cell.db.current_manifest_id();
-        if missing && current > version {
-            return project(cell, origin, key, current, through_seq, offer).await;
-        }
-    }
-    result
+    volume.delete(&DESCRIPTOR)?;
+    volume.delete(&HEADER)?;
+    Ok(())
 }
 
 async fn identity(cell: &Cell) -> Result<u128> {
@@ -641,7 +550,8 @@ struct Plan {
 
 async fn inspect(a: &Cell, logical: Key) -> Result<Source> {
     let head =
-        a.db.get(logical.at(META))
+        a.db.tenant(logical.0)
+            .get(HEADER)
             .await?
             .context("missing source volume")?;
     let from = identity(a).await?;
@@ -671,7 +581,7 @@ async fn inspect(a: &Cell, logical: Key) -> Result<Source> {
 async fn admit(b: &Cell, logical: Key, source: Source) -> Result<(Destination, Option<Route>)> {
     let to = identity(b).await?;
     ensure!(source.from != to, "stores have the same identity");
-    let target = match b.db.get(logical.at(META)).await? {
+    let target = match b.db.tenant(logical.0).get(HEADER).await? {
         Some(value) if value.len() == 16 => anyhow::bail!("destination volume already exists"),
         Some(value) => Some(Route::decode(&value)?),
         None => None,
@@ -726,7 +636,8 @@ impl Export {
         };
         Ok(cell
             .db
-            .get_key_value(key.at(META))
+            .tenant(key.0)
+            .get_key_value(HEADER)
             .await?
             .is_some_and(|row| row.seq == seq))
     }
@@ -761,7 +672,8 @@ async fn plan(
     }
     // An early export is provisional until unchanged() after drain.
     let head =
-        a.db.get_key_value(logical.at(META))
+        a.db.tenant(logical.0)
+            .get_key_value(HEADER)
             .await?
             .context("missing source volume")?;
     let (key, mut older, meta, base_token, created) = if head.value.len() == 16 {
@@ -772,7 +684,8 @@ async fn plan(
         };
         let slot = Key(t.slot);
         let meta =
-            a.db.get_key_value(slot.at(META))
+            a.db.tenant(slot.0)
+                .get_key_value(HEADER)
                 .await?
                 .context("missing source slot")?;
         ensure!(
@@ -785,8 +698,8 @@ async fn plan(
     let (size, token) = decode_metadata(&meta.value)?;
     ensure!(token >= base_token, "source token regressed");
     // Disk::commit writes META in the same batch as its pages.
-    // Borrow the L0 watermark
-    // without cloning a manifest or holding a guard across any await.
+    // Borrow the L0 watermark without cloning a manifest or holding a
+    // guard across any await.
     let mut delta = None;
     let mut first = None;
     if token != base_token {
@@ -797,7 +710,7 @@ async fn plan(
             ensure!(!pages.is_empty(), "missing changed volume pages");
             // Only the durable fence commits these removals, after the
             // entire delta is durable at the destination.
-            retire(&mut fence, key, &pages);
+            retire(&mut fence, key, &pages)?;
             delta = Some(Delta { token, pages });
         } else {
             if meta.seq > published {
@@ -811,7 +724,6 @@ async fn plan(
                     a,
                     from,
                     key,
-                    a.db.current_manifest_id(),
                     meta.seq,
                     trial.map(|t| *t.0.get_or_insert_with(rand::random)),
                 )
@@ -1026,7 +938,10 @@ async fn prepare(
         encoded
     };
     let slot = Key(ticket.slot);
-    ensure!(b.db.get(slot.at(META)).await?.is_none(), "slot collision");
+    ensure!(
+        b.db.tenant(slot.0).get(HEADER).await?.is_none(),
+        "slot collision"
+    );
     let mut batch = WriteBatch::new();
     if let Some(Route::Prepared(old)) = target {
         // A may have accepted more writes since an interrupted prepare.
@@ -1034,8 +949,9 @@ async fn prepare(
         let pages = local_pages(b, Key(old.slot))
             .await?
             .context("invalid staged page count")?;
-        retire(&mut batch, Key(old.slot), &pages);
+        retire(&mut batch, Key(old.slot), &pages)?;
     }
+    let mut volume = batch.tenant(slot.0);
     let mut token = ticket.token;
     if let Some(delta) = delta {
         ensure!(
@@ -1052,11 +968,14 @@ async fn prepare(
                 "invalid staged page"
             );
             previous = Some(index);
-            batch.put_bytes(Bytes::copy_from_slice(&slot.at(index)), page);
+            volume.put(&index.to_be_bytes(), page)?;
         }
     }
-    batch.put(slot.at(META), metadata(ticket.size, token));
-    batch.put(descriptor(slot), encoded);
+    volume.put(
+        &HEADER,
+        Bytes::copy_from_slice(&metadata(ticket.size, token)),
+    )?;
+    volume.put(&DESCRIPTOR, encoded.into())?;
     Route::Prepared(ticket).write(&mut batch, logical)?;
     commit_control(b, batch).await?;
     open_ticket(b, ticket).await?;
@@ -1070,7 +989,10 @@ use control::Stop;
 mod tests {
     use super::super::tests::Scratch;
     use super::*;
-    use greff_wal::slatedb::config::CheckpointScope;
+    use greff_wal::slatedb::{
+        admin::AdminBuilder,
+        config::{CheckpointOptions, CheckpointScope},
+    };
 
     const NAME: &str = "data";
     const APP: &str = "moving";
@@ -1101,9 +1023,7 @@ mod tests {
             })
             .await?;
         let seq = cell.db.last_committed_seq();
-        let version = cell.db.current_manifest_id();
-        let project_one =
-            |app: &str, id| project(cell, 1, Key::new(app, NAME), version, seq, Some(id));
+        let project_one = |app: &str, id| export(cell, 1, Key::new(app, NAME), seq, Some(id));
         let (first, second) = tokio::try_join!(project_one(APP, 1), project_one("second", 2))?;
         let path = first.unwrap().grants.remove(0).source;
         assert_eq!(path, second.unwrap().grants[0].source);
@@ -1152,17 +1072,11 @@ mod tests {
         let manifest = admin.read_manifest(Some(cut.manifest_id)).await?.unwrap();
         assert!(manifest.last_l0_seq() >= through && manifest.last_l0_seq() < newer);
         assert!(manifest.next_wal_sst_id() > manifest.replay_after_wal_id() + 1);
-        let view = project(&src.cell, 19, key, cut.manifest_id, through, None)
-            .await?
-            .unwrap();
+        let view = export(&src.cell, 19, key, through, None).await?.unwrap();
         let run = mount(&src.cell, view, false).await?;
         assert_eq!(run.get(0).await?.unwrap().as_ref(), &data[..BLOCK]);
         drop(run);
-        assert!(
-            project(&src.cell, 19, key, cut.manifest_id, newer, None)
-                .await
-                .is_err()
-        );
+        assert!(export(&src.cell, 19, key, newer, None).await.is_err());
         admin.delete_checkpoint(cut.id).await?;
         src.close().await
     }
@@ -1185,12 +1099,19 @@ mod tests {
         let db = &src.cell.db;
         let version = db.current_manifest_id();
         assert!(db.manifest().last_l0_seq() < db.last_committed_seq());
-        // Simulate losing a stale manifest before we could read it.
-        // Version zero never exists. Only a newer version permits retry.
+        // The export reads in-memory state. It must not depend on a second manifest GET.
         {
             let _lease = src.cell.access.reserve(key)?;
-            assert!(project(&src.cell, 1, key, 0, through, None).await.is_err());
-            assert!(export(&src.cell, 1, key, 0, through, None).await?.is_some());
+            let path = src
+                .cell
+                .region
+                .root
+                .join(manifest_key(PREFIX, version).as_ref());
+            let saved = path.with_extension("held");
+            fs::rename(&path, &saved)?;
+            let view = export(&src.cell, 1, key, through, None).await;
+            fs::rename(saved, path)?;
+            assert!(view?.is_some());
         }
         transfer(&src.cell, &dst.cell, key, Stop::Never).await?;
         assert_eq!(db.current_manifest_id(), version);
@@ -1229,7 +1150,7 @@ mod tests {
         // At the cap, stage the entire slot, including an explicit zero mask.
         transfer(&dst.cell, &src.cell, key, Stop::Never).await?;
         assert!(dst.cell.db.get(old.at(0)).await?.is_none());
-        assert!(dst.cell.db.get(descriptor(old)).await?.is_none());
+        assert!(dst.cell.db.get(old.at(META - 1)).await?.is_none());
         transfer(&src.cell, &dst.cell, key, Stop::Never).await?;
         assert_eq!(
             versions,
@@ -1585,7 +1506,11 @@ mod tests {
                 seed(&store, 32).await?;
                 store.close().await
             })?;
-            let mut child = std::process::Command::new(std::env::current_exe()?);
+            // Optionally recover a handoff written by an older test binary.
+            let writer = std::env::var_os("OFFSCRIPT_MOVE_FIXTURE_BIN")
+                .map(PathBuf::from)
+                .unwrap_or(std::env::current_exe()?);
+            let mut child = std::process::Command::new(writer);
             if delta {
                 child.env(DELTA, "1");
             }

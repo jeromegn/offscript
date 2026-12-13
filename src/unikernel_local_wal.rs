@@ -17,7 +17,7 @@ use greff_wal::{
     CellConfig, CellId, LocalTransport, PeerService, PeerSlot, PeerStore, PeerStoreOptions,
     QuorumWal, QuorumWalOptions,
     slatedb::{
-        Db, GarbageCollectorBuilder, Settings, WriteBatch,
+        Db, GarbageCollectorBuilder, Settings, TenantId, WriteBatch,
         config::{
             CompactorOptions, FlushOptions, FlushType, GarbageCollectorDirectoryOptions,
             GarbageCollectorOptions,
@@ -39,12 +39,12 @@ mod migration;
 mod mmap_block_cache;
 mod replica;
 mod replica_window;
+pub(crate) use gateway::run as run_gateway;
 use greff_wal::slatedb::db_cache::{
     SplitCache,
     foyer::{FoyerCache, FoyerCacheOptions},
 };
-pub(crate) use gateway::run as run_gateway;
-pub(crate) use migration::{Unavailable, move_volume, move_to_peer};
+pub(crate) use migration::{Unavailable, move_to_peer, move_volume};
 use mmap_block_cache::MmapBlockCache;
 
 use crate::unikernel_package::deploy::{NvmeDiskRequest, ProvidedDisk};
@@ -52,6 +52,7 @@ use crate::unikernel_package::deploy::{NvmeDiskRequest, ProvidedDisk};
 const PREFIX: &str = "volumes-v1";
 const BLOCK: usize = 4096;
 const META: u64 = u64::MAX;
+const HEADER: [u8; 8] = META.to_be_bytes();
 // Time to start a best-effort commit. Explicit NVMe flushes bypass the timer.
 const WRITEBACK_DELAY: Duration = Duration::from_millis(10);
 
@@ -306,13 +307,14 @@ impl Cell {
     async fn create(&self, app: &str, name: &str, size: u64) -> Result<()> {
         let logical = Key::new(app, name);
         let _lease = self.access.attach(logical)?;
-        let key = logical.at(META);
         ensure!(
-            self.db.get(key).await?.is_none(),
+            self.db.tenant(logical.0).get(HEADER).await?.is_none(),
             "local WAL volume {app}/{name} already exists"
         );
         let mut batch = WriteBatch::new();
-        batch.put(key, metadata(size, 0));
+        batch
+            .tenant(logical.0)
+            .put(&HEADER, Bytes::copy_from_slice(&metadata(size, 0)))?;
         self.commit(batch).await
     }
 
@@ -328,7 +330,7 @@ impl Cell {
     async fn attach(self: &Arc<Self>, app: &str, name: &str) -> Result<Disk> {
         let key = Key::new(app, name);
         let lease = self.access.attach(key)?;
-        let meta = self.db.get(key.at(META)).await?.with_context(|| format!(
+        let meta = self.db.tenant(key.0).get(HEADER).await?.with_context(|| format!(
             "missing local WAL volume {app}/{name}, create with vm volume create {app} --local-wal --name {name} --size-mb MB"
         ))?;
         let (key, meta, imports) = migration::resolve(self, key, meta).await?;
@@ -344,7 +346,7 @@ impl Cell {
     }
 
     async fn page(&self, key: Key, index: u64) -> Result<Option<Bytes>> {
-        let value = self.db.get(key.at(index)).await?;
+        let value = self.db.tenant(key.0).get(index.to_be_bytes()).await?;
         ensure!(
             value.as_ref().is_none_or(|b| b.len() == BLOCK),
             "invalid local WAL block length"
@@ -385,7 +387,7 @@ impl Disk {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Key([u8; 32]);
+struct Key(TenantId);
 
 impl Key {
     fn new(app: &str, name: &str) -> Self {
@@ -399,6 +401,8 @@ impl Key {
         )
     }
 
+    // Keep the original physical encoding as an independent test oracle.
+    #[cfg(test)]
     fn at(self, index: u64) -> [u8; 40] {
         let mut bytes = [0; 40];
         bytes[..32].copy_from_slice(&self.0);
@@ -487,13 +491,14 @@ impl Disk {
             return Ok(());
         }
         let mut batch = WriteBatch::new();
+        let mut volume = batch.tenant(self.key.0);
         let mut parts = runs.into_iter().peekable();
         while let Some((first, bytes)) = parts.peek_mut() {
             let index = *first / BLOCK as u64;
             let base = index * BLOCK as u64;
-            let key = Bytes::copy_from_slice(&self.key.at(index));
+            let key = index.to_be_bytes();
             if *first == base && bytes.len() >= BLOCK {
-                batch.put_bytes(key, bytes.split_to(BLOCK));
+                volume.put(&key, bytes.split_to(BLOCK))?;
                 *first += BLOCK as u64;
                 if bytes.is_empty() {
                     parts.next();
@@ -518,7 +523,7 @@ impl Disk {
                     parts.next();
                 }
             }
-            batch.put_bytes(key, page.into());
+            volume.put(&key, page.into())?;
         }
         // One VM owns the volume. The emulator serializes commits, including
         // overlay spills. A failed flush leaves the overlay and token intact.
@@ -527,7 +532,7 @@ impl Disk {
             .load(Ordering::Acquire)
             .checked_add(1)
             .context("volume token exhausted")?;
-        batch.put(self.key.at(META), metadata(self.size, next));
+        volume.put(&HEADER, Bytes::copy_from_slice(&metadata(self.size, next)))?;
         self.cell.commit(batch).await?;
         self.token.store(next, Ordering::Release);
         Ok(())
@@ -677,6 +682,51 @@ mod tests {
         .await
         .expect("waiting for L0 publication")
         .unwrap();
+    }
+
+    // Measure the peer's payload after durable commits. Exclude creation and final publication.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "measures synced local WAL traffic"]
+    async fn measure_volume_commits() -> Result<()> {
+        let dir = Scratch::new();
+        let store = Store::open(dir.path(), true).await?;
+        let peer = store.peer.upgrade().context("peer dropped")?;
+        let id = CellId::new(PREFIX)?;
+        let mut disks = Vec::new();
+        for i in 0..8 {
+            let name = format!("volume-{i}");
+            store.cell.create(&name, "data", 8 << 20).await?;
+            disks.push(store.cell.attach(&name, "data").await?);
+        }
+        for (writers, size) in [(1, 512), (1, BLOCK), (1, 16 * BLOCK), (8, BLOCK)] {
+            let last = peer.list(&id, 0, 512)?.entries.last().unwrap().wal_id;
+            let mut times = Vec::new();
+            for round in 0..16 {
+                let bytes = Bytes::from(vec![round; size]);
+                let start = Instant::now();
+                futures_util::future::try_join_all(
+                    disks[..writers]
+                        .iter()
+                        .map(|disk| disk.commit(vec![(0, bytes.clone())])),
+                )
+                .await?;
+                times.push(start.elapsed().as_micros());
+            }
+            times.sort_unstable();
+            let entries = peer.list(&id, last, 512)?.entries;
+            let payload: u64 = entries.iter().map(|e| e.len).sum();
+            for disk in &disks[..writers] {
+                assert_eq!(disk.page(0).await?.unwrap()[0], 15);
+            }
+            eprintln!(
+                "wal-sample {writers} {size} {} {payload} {} {}",
+                entries.len(),
+                times[8],
+                times[15]
+            );
+        }
+        drop((peer, disks));
+        store.close().await
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

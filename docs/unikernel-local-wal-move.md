@@ -107,14 +107,17 @@ migration lock.
   covered. A newer write to another tenant cannot raise this requirement.
 * For the first export of data or a large change, use the latest immutable
   manifest. Only request a shared memtable flush if the published sequence
-  is behind the volume. Project the prefix in memory. The scratch clone checks its
-  manifest identity and sequence before excluding later WAL records.
-  Only the scratch store creates checkpoints. The live store continues
-  its normal WAL replay and garbage collection.
+  is behind the volume. SlateDB's `tenant.published_view` reads the
+  current in-memory manifest and checks that the tables cover the volume's
+  last commit. The range ends before the import descriptor and route.
+  A reader gets one embedded checkpoint and the original SST paths.
+  There is no temporary database, source checkpoint or WAL replay in
+  this export. The source and destination still commit ownership changes
+  through their own WALs.
 * Hard-link the required SSTs under the owner's `.local-wal/objects/held`
   directory and sync it before sending the descriptor. Once linked, a file
-  survives deletion of its original name. If a manifest or file disappears
-  during acquisition, retry once if a newer version exists. Other failures
+  survives deletion of its original name. If a file disappears
+  during acquisition, retry once if a newer manifest exists. Other failures
   abort the export while the source still owns the volume.
 * A previously moved volume has a fresh local slot. If its creation record
   is newer than the published sequence, scan just that slot for its complete
@@ -352,3 +355,30 @@ and 33 pages, an absent manifest and losing the original SST names.
 In a separate compatibility run, the older CLI rejected the new message
 and the source kept serving. Retrying with the new CLI succeeded. The
 older deploy then reopened the moved volume and verified both accounts.
+
+## Tenant scope integration checks
+
+In eight alternating pairs on four pinned CPUs, the test
+`sixteen_volumes_share_physical_copies` measured the following medians.
+The baseline used `be14a4fc6`. Both builds used local synced WALs.
+The handoff timer includes attachment. The memory figure covers the
+whole test process, including the later concurrent reads.
+
+| Metric | Baseline | Tenant scopes |
+| --- | ---: | ---: |
+| 16 handoffs | 638 ms | 635 ms |
+| Neighboring commit during reads | 5.76 ms | 5.82 ms |
+| Peak resident memory | 45.3 MiB | 45.5 MiB |
+
+The ranges overlap. An earlier run showed a 13 MiB increase in RSS.
+Linux `smaps` attributed the difference to executable mappings.
+The table uses fresh copies of both binaries read sequentially before
+the runs. Sampled anonymous memory was about 13 MiB in both builds.
+
+To test recovery across versions, set `OFFSCRIPT_MOVE_FIXTURE_BIN` to a
+second Offscript library test binary and run
+`crash_between_fence_and_activation`. The child exits after the source
+fence. The parent must complete the move and verify the data, token
+and exclusive attachment. Both directions passed against the baseline,
+including the case with staged pages. Testing an older parent required
+adding the child binary selector to that test.
