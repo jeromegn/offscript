@@ -115,6 +115,8 @@ the median compacted-directory count grew from 92 to 116 files and the
 byte count rose from 4.93 to 5.37 MB. This inventory includes obsolete
 objects. GC was off and the test sampled before closing or waiting for
 all compaction to finish. It cannot predict steady-state storage cost.
+The [follow-up measurements](unikernel-compaction-cost.md) count upload
+bytes through the last eligible compaction and isolate memory pressure.
 
 To isolate spill from scheduling, we also ran 25 pairs per mode with the
 same new binary, the same six-file trigger and 5 ms polling. Toggling only
