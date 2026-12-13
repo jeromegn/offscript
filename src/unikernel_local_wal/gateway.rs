@@ -394,6 +394,7 @@ mod tests {
                 }],
                 "test/manifest".into(),
                 Bytes::new(),
+                false,
             )
             .await
         };

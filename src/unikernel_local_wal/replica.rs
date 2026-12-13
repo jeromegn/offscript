@@ -35,6 +35,8 @@ pub(super) struct Region {
     pub root: PathBuf,
     streams: Arc<Semaphore>,
     reads: Arc<Semaphore>,
+    pub(super) prefetch: Semaphore,
+    pub(super) offers: Mutex<HashMap<String, Vec<u128>>>,
     windows: replica_window::Windows,
     placements: Mutex<HashMap<PathBuf, Weak<Placement>>>,
     #[cfg(test)]
@@ -53,6 +55,8 @@ impl Region {
             root,
             streams: Arc::new(Semaphore::new(STREAMS as usize)),
             reads: Arc::new(Semaphore::new(16)),
+            prefetch: Semaphore::new(1),
+            offers: Mutex::default(),
             windows: Default::default(),
             placements: Mutex::default(),
             #[cfg(test)]
@@ -273,6 +277,7 @@ impl FileRoute {
 
 #[derive(Debug)]
 pub(super) struct ImportStore {
+    speculative: bool,
     metadata: InMemory,
     files: HashMap<ObjectPath, Arc<FileRoute>>,
     fs: LocalFileSystem,
@@ -306,9 +311,25 @@ impl ImportStore {
         } else {
             range.end - range.start
         };
+        if self.speculative && remaining > 128 << 10 {
+            return Err(failure(io::Error::other("large speculative read")));
+        }
         // Hold the cell-wide permit through the last byte, including
         // cancellation. Allocate at most one chunk per stream poll.
-        let permit = self.region.reads.clone().acquire_owned().await.unwrap();
+        let permit = if self.speculative {
+            // Never queue speculative I/O behind demand. One speculative
+            // reader per cell, so the remaining permits favor other tenants.
+            if self.region.reads.available_permits() <= 6 {
+                return Err(failure(io::Error::other("busy destination")));
+            }
+            self.region
+                .reads
+                .clone()
+                .try_acquire_owned()
+                .map_err(|e| failure(io::Error::other(e)))?
+        } else {
+            self.region.reads.clone().acquire_owned().await.unwrap()
+        };
         let chunks: BoxStream<'static, os::Result<Bytes>> =
             if (1..=replica_window::SMALL).contains(&remaining) {
                 let block = self
@@ -355,6 +376,7 @@ impl ImportStore {
         grants: &[Grant],
         manifest_key: ObjectPath,
         manifest: Bytes,
+        speculative: bool,
     ) -> Result<Arc<Self>> {
         let metadata = InMemory::new();
         metadata.put(&manifest_key, manifest.into()).await?;
@@ -397,6 +419,7 @@ impl ImportStore {
         Ok(Arc::new(Self {
             metadata,
             files,
+            speculative,
             fs: LocalFileSystem::new(),
             region,
         }))
@@ -438,7 +461,7 @@ impl ObjectStore for ImportStore {
                 Source::File(path, _) => !path.starts_with(&self.region.root),
                 Source::Peer(_) => true,
             };
-        let count = remote && !options.head && options.range.is_some();
+        let count = !self.speculative && remote && !options.head && options.range.is_some();
         #[cfg(test)]
         if remote {
             let delay = self.region.delay.load(Ordering::Relaxed);
@@ -551,6 +574,7 @@ mod tests {
                 }],
                 "test/manifest".into(),
                 Bytes::new(),
+                false,
             )
             .await
         };

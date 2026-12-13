@@ -335,7 +335,7 @@ impl Cell {
         let (size, token) = decode_metadata(&meta)?;
         Ok(Disk(Arc::new(Attachment {
             cell: self.clone(),
-            _lease: lease,
+            lease,
             imports,
             key,
             size,
@@ -355,6 +355,7 @@ impl Cell {
 
 impl Disk {
     async fn page(&self, index: u64) -> Result<Option<Bytes>> {
+        self.lease.observe(index);
         let page = self.cell.page(self.key, index).await?;
         if page.is_some() {
             return Ok(page);
@@ -438,7 +439,7 @@ impl std::ops::Deref for Disk {
 }
 
 struct Attachment {
-    _lease: migration::Lease,
+    lease: migration::Lease,
     imports: Box<[migration::Run]>,
     cell: Arc<Cell>,
     key: Key,

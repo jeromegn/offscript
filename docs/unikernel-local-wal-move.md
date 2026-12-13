@@ -85,13 +85,15 @@ Graceful shutdown waits for these operations before closing the database.
   writeback. Preserve a failed overlay for a later retry. No app-table or
   reload lock is held over this wait.
 * All clones and pending I/O share the original attachment lease. Even an
-  outstanding write future prevents export. The reservation also blocks
-  new attachments, including those from hot reload. Neither read nor
-  write submission looks up a lease in the registry.
-* Read the final token after draining. Stage the data references, fence
-  the source, then activate the destination. The CLI relays each writer's
-  acknowledgment with the exact ticket. The source remains fenced after
-  its reservation ends. A retry or return can use the same loaded package.
+  outstanding write future prevents final export. The reservation also
+  blocks new attachments, including those from hot reload. Neither read
+  nor write submission looks up a lease in the registry.
+* After draining, read the final metadata or verify that the provisional
+  [peer offer](unikernel-wal-peers.md#what-crosses-the-link) still has the
+  final sequence. Stage the data references, fence the source, then
+  activate the destination. The CLI relays each writer’s acknowledgment
+  with the exact ticket. The source remains fenced after its reservation
+  ends. A retry or return can use the same loaded package.
 
 A move can publish a shared memtable, so neighbors still compete for CPU,
 I/O and compaction capacity. Their requests do not wait for a store-wide

@@ -20,7 +20,11 @@ use greff_wal::slatedb::{
 };
 use serde::{Deserialize, Serialize};
 use std::ops::Bound::{Excluded, Included};
-use std::{collections::HashSet, path::PathBuf, sync::Mutex};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::{Mutex, atomic::AtomicU32},
+};
 
 const CUT: &str = "projection";
 const BUCKET: &[u8] = b"local-wal/bucket/v1";
@@ -44,7 +48,7 @@ impl std::error::Error for Unavailable {}
 // write own the same attachment. No lookup or lock on an I/O submission.
 #[derive(Default)]
 struct Holders {
-    mounted: HashSet<Key>,
+    mounted: HashMap<Key, Arc<Reads>>,
     moving: HashSet<Key>,
 }
 
@@ -54,19 +58,33 @@ pub(super) struct Access(Arc<Mutex<Holders>>);
 pub(super) struct Lease {
     access: Arc<Mutex<Holders>>,
     key: Key,
-    moving: bool,
+    reads: Option<Arc<Reads>>,
+}
+
+// Keep a few opening reads (filesystem metadata) and a sample from
+// distinct recently used ranges (database pages). A lost or stale
+// sample costs at most a cache miss. No lock or allocation per page.
+const OPENING: usize = 8;
+const RANGES: usize = 8;
+type Hints = [u32; OPENING + RANGES];
+#[derive(Default)]
+struct Reads {
+    count: AtomicU32,
+    pages: [AtomicU32; OPENING + RANGES],
 }
 
 impl Access {
     pub(super) fn attach(&self, key: Key) -> Result<Lease> {
         let mut holders = self.0.lock().unwrap();
-        if holders.moving.contains(&key) || !holders.mounted.insert(key) {
+        if holders.moving.contains(&key) || holders.mounted.contains_key(&key) {
             return Err(Unavailable("volume moving or still attached").into());
         }
+        let reads = Arc::new(Reads::default());
+        holders.mounted.insert(key, reads.clone());
         Ok(Lease {
             access: self.0.clone(),
             key,
-            moving: false,
+            reads: Some(reads),
         })
     }
 
@@ -78,16 +96,41 @@ impl Access {
         Ok(Lease {
             access: self.0.clone(),
             key,
-            moving: true,
+            reads: None,
         })
     }
 }
 
 impl Lease {
+    pub(super) fn observe(&self, index: u64) {
+        let Some(reads) = &self.reads else { return };
+        // Maximum volume is 1 TiB. Zero denotes an unused slot.
+        let page = index as u32 + 1;
+        if reads.count.load(Ordering::Relaxed) < OPENING as u32 {
+            let n = reads.count.fetch_add(1, Ordering::Relaxed) as usize;
+            if n < OPENING {
+                reads.pages[n].store(page, Ordering::Relaxed);
+            }
+        }
+        let bucket = index as usize / 32 % RANGES;
+        reads.pages[OPENING + bucket].store(page, Ordering::Relaxed);
+    }
+
+    fn hints(&self) -> Hints {
+        self.access
+            .lock()
+            .unwrap()
+            .mounted
+            .get(&self.key)
+            .map_or([0; OPENING + RANGES], |r| {
+                std::array::from_fn(|i| r.pages[i].load(Ordering::Relaxed))
+            })
+    }
+
     fn check_drained(&self) -> Result<()> {
-        debug_assert!(self.moving);
+        debug_assert!(self.reads.is_none());
         ensure!(
-            !self.access.lock().unwrap().mounted.contains(&self.key),
+            !self.access.lock().unwrap().mounted.contains_key(&self.key),
             "volume still attached or has pending I/O, retry the move"
         );
         Ok(())
@@ -97,7 +140,7 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         let mut holders = self.access.lock().unwrap();
-        if self.moving {
+        if self.reads.is_none() {
             holders.moving.remove(&self.key);
         } else {
             holders.mounted.remove(&self.key);
@@ -187,13 +230,14 @@ async fn views(cell: &Cell, slot: Key) -> Result<(Vec<View>, u64)> {
     Ok((views, record.seq))
 }
 
-async fn mount(cell: &Cell, view: View) -> Result<Run> {
+async fn mount(cell: &Cell, view: View, speculative: bool) -> Result<Run> {
     let store = ImportStore::open(
         cell.region.clone(),
         view.origin,
         &view.grants,
         manifest_key(CUT, view.manifest_id),
         view.manifest.into(),
+        speculative,
     )
     .await?;
     let namespace = (view.origin as u64).max(2);
@@ -244,7 +288,7 @@ async fn open_ticket(cell: &Cell, ticket: Ticket) -> Result<(Key, Bytes, Box<[Ru
     );
     let mut imports = Vec::new();
     for view in views(cell, slot).await?.0 {
-        imports.push(mount(cell, view).await?);
+        imports.push(mount(cell, view, false).await?);
     }
     Ok((slot, meta, imports.into_boxed_slice()))
 }
@@ -302,6 +346,41 @@ impl WalGc for PublishedPrefix {
     }
 }
 
+// Only track links first created by an in-flight offer. Multiple volumes
+// can reference one table. Once any export adopts the link it is permanent.
+// A process crash conservatively keeps the link, as for a normal export.
+#[derive(Default)]
+struct OfferHolds(Option<u128>);
+
+impl OfferHolds {
+    async fn finish(&mut self, cell: &Cell, keep: bool) -> Result<()> {
+        let Some(id) = self.0.take() else {
+            return Ok(());
+        };
+        let region = cell.region.clone();
+        tokio::task::spawn_blocking(move || {
+            region.offers.lock().unwrap().retain(|name, ids| {
+                if !ids.contains(&id) {
+                    return true;
+                }
+                if keep {
+                    return false;
+                }
+                ids.retain(|other| *other != id);
+                if !ids.is_empty() {
+                    return true;
+                }
+                if let Err(e) = fs::remove_file(region.root.join("held").join(name)) {
+                    tracing::warn!("could not release unused SST {name}: {e}");
+                }
+                false
+            });
+        })
+        .await?;
+        Ok(())
+    }
+}
+
 // Project only data keys. The destination stores its own metadata and
 // never inherits another cell's routing records or writer authority.
 // Build the clone in RAM with a copy of the sealed manifest. Its ordinary
@@ -312,6 +391,7 @@ async fn project(
     key: Key,
     version: u64,
     through_seq: u64,
+    offer: Option<u128>,
 ) -> Result<Option<View>> {
     let local = LocalFileSystem::new_with_prefix(&cell.region.root)?;
     let path = manifest_key(PREFIX, version);
@@ -362,19 +442,27 @@ async fn project(
         .await?
         .bytes()
         .await?;
-    let root = cell.region.root.clone();
+    let region = cell.region.clone();
     // Owner-local links survive normal SlateDB GC. No link crosses stores.
     // One record per owner/file also lets two exported prefixes share a file.
     let grants = tokio::task::spawn_blocking(move || -> Result<Vec<Grant>> {
+        let root = &region.root;
         let dir = root.join("held");
         fs::create_dir_all(&dir)?;
-        File::open(&root)?.sync_all()?;
+        File::open(root)?.sync_all()?;
         let mut grants = Vec::with_capacity(names.len());
         for name in names {
             let original = root.join(PREFIX).join("compacted").join(&name);
             let source = dir.join(&name);
+            // Serialize publication with tentative unlink on the blocking
+            // pool. No guest I/O, link sync or network wait takes this lock.
+            let mut pending = region.offers.lock().unwrap();
             match fs::hard_link(&original, &source) {
-                Ok(()) => {}
+                Ok(()) => {
+                    if let Some(id) = offer {
+                        pending.insert(name.clone(), vec![id]);
+                    }
+                }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                     use std::os::unix::fs::MetadataExt;
                     let expected = fs::metadata(&original)?;
@@ -383,9 +471,17 @@ async fn project(
                         (expected.dev(), expected.ino()) == (held.dev(), held.ino()),
                         "immutable table identity conflict"
                     );
+                    if let Some(id) = offer {
+                        if let Some(ids) = pending.get_mut(&name) {
+                            ids.push(id);
+                        }
+                    } else {
+                        pending.remove(&name);
+                    }
                 }
                 Err(e) => return Err(e.into()),
             }
+            drop(pending);
             grants.push(Grant {
                 size: fs::metadata(&source)?.len(),
                 source,
@@ -453,12 +549,13 @@ async fn export(
     key: Key,
     version: u64,
     through_seq: u64,
+    offer: Option<u128>,
 ) -> Result<Option<View>> {
     // Each numbered manifest is immutable. GC can race the read or a
     // link, but cannot invalidate an acquired link. Retry once on a newer
     // version if it wins. No authority changes hands until all links are
     // durable and the destination has validated the projection.
-    let result = project(cell, origin, key, version, through_seq).await;
+    let result = project(cell, origin, key, version, through_seq, offer).await;
     if let Err(e) = &result {
         let missing = e
             .downcast_ref::<io::Error>()
@@ -469,7 +566,7 @@ async fn export(
             );
         let current = cell.db.current_manifest_id();
         if missing && current > version {
-            return project(cell, origin, key, current, through_seq).await;
+            return project(cell, origin, key, current, through_seq, offer).await;
         }
     }
     result
@@ -612,13 +709,37 @@ async fn admit(b: &Cell, logical: Key, source: Source) -> Result<(Destination, O
     ))
 }
 
+struct Export {
+    plan: Plan,
+    delta: Option<Delta>,
+    fence: WriteBatch,
+    version: Option<(Key, u64)>,
+}
+
+impl Export {
+    // A reservation pins the route, but the current worker can still
+    // commit. Compare the physical META sequence after the final flush.
+    // A retry of a failed WAL flush can reuse a guest token.
+    async fn unchanged(&self, cell: &Cell) -> Result<bool> {
+        let Some((key, seq)) = self.version else {
+            return Ok(false);
+        };
+        Ok(cell
+            .db
+            .get_key_value(key.at(META))
+            .await?
+            .is_some_and(|row| row.seq == seq))
+    }
+}
+
 async fn plan(
     a: &Cell,
     logical: Key,
     source: Source,
     destination: Destination,
-    fence: &mut WriteBatch,
-) -> Result<(Plan, Option<Delta>)> {
+    trial: Option<&mut OfferHolds>,
+) -> Result<Export> {
+    let mut fence = WriteBatch::new();
     let Source {
         from,
         lineage,
@@ -628,15 +749,17 @@ async fn plan(
     ensure!(from != to, "stores have the same identity");
     if let Some(ticket) = fenced {
         ensure!(ticket.to == to, "different destination owns this volume");
-        return Ok((
-            Plan {
+        return Ok(Export {
+            plan: Plan {
                 ticket,
                 descriptor: None,
             },
-            None,
-        ));
+            delta: None,
+            fence,
+            version: None,
+        });
     }
-    // Read size and token only after the final guest flush and lease drain.
+    // An early export is provisional until unchanged() after drain.
     let head =
         a.db.get_key_value(logical.at(META))
             .await?
@@ -661,8 +784,8 @@ async fn plan(
     };
     let (size, token) = decode_metadata(&meta.value)?;
     ensure!(token >= base_token, "source token regressed");
-    // Disk::commit writes META in the same batch as its pages. The
-    // reservation excludes subsequent writes. Borrow the L0 watermark
+    // Disk::commit writes META in the same batch as its pages.
+    // Borrow the L0 watermark
     // without cloning a manifest or holding a guard across any await.
     let mut delta = None;
     let mut first = None;
@@ -674,7 +797,7 @@ async fn plan(
             ensure!(!pages.is_empty(), "missing changed volume pages");
             // Only the durable fence commits these removals, after the
             // entire delta is durable at the destination.
-            retire(fence, key, &pages);
+            retire(&mut fence, key, &pages);
             delta = Some(Delta { token, pages });
         } else {
             if meta.seq > published {
@@ -684,9 +807,16 @@ async fn plan(
                 .await?;
             }
             first = Some(
-                export(a, from, key, a.db.current_manifest_id(), meta.seq)
-                    .await?
-                    .context("missing changed volume pages")?,
+                export(
+                    a,
+                    from,
+                    key,
+                    a.db.current_manifest_id(),
+                    meta.seq,
+                    trial.map(|t| *t.0.get_or_insert_with(rand::random)),
+                )
+                .await?
+                .context("missing changed volume pages")?,
             );
         }
     }
@@ -759,20 +889,27 @@ async fn plan(
         encoded.len() <= MAX_DESCRIPTOR,
         "import descriptor too large"
     );
-    Ok((
-        Plan {
+    Ok(Export {
+        plan: Plan {
             ticket,
             descriptor: Some(encoded),
         },
         delta,
-    ))
+        fence,
+        version: Some((key, meta.seq)),
+    })
 }
 
 // Check each origin once in parallel, before preparing or fencing.
 // Resolve home files and verified replicas locally, including a return
 // when the old owner has gone offline.
-async fn receive_grants(cell: &Cell, to: u128, encoded: Vec<u8>) -> Result<Vec<u8>> {
-    use std::collections::HashMap;
+async fn receive_grants(
+    cell: &Cell,
+    to: u128,
+    encoded: Vec<u8>,
+    warm: Option<oneshot::Sender<View>>,
+) -> Result<Vec<u8>> {
+    ensure!(encoded.len() <= MAX_DESCRIPTOR, "oversized offer");
     let region = cell.region.clone();
     let (encoded, checks) = tokio::task::spawn_blocking(move || -> Result<_> {
         let mut views: Vec<View> = bincode::deserialize(&encoded)?;
@@ -808,6 +945,17 @@ async fn receive_grants(cell: &Cell, to: u128, encoded: Vec<u8>) -> Result<Vec<u
             encoded.len() <= MAX_DESCRIPTOR,
             "import descriptor too large"
         );
+        // Speculate on one remote SST only, never on a local replica
+        // or a chain of imports. Consume the already decoded manifest.
+        if let Some(tx) = warm
+            && let Some(view) = views.into_iter().next()
+            && view.grants.len() == 1
+            && checks
+                .get(&view.origin)
+                .is_some_and(|files| files.iter().any(|(name, _)| *name == view.grants[0].name))
+        {
+            let _ = tx.send(view);
+        }
         Ok((encoded, checks))
     })
     .await??;
@@ -819,6 +967,27 @@ async fn receive_grants(cell: &Cell, to: u128, encoded: Vec<u8>) -> Result<Vec<u
     )
     .await?;
     Ok(encoded)
+}
+
+async fn prefetch(cell: &Cell, view: View, hints: Hints) {
+    use futures_util::StreamExt;
+    let Ok(_permit) = cell.region.prefetch.try_acquire() else {
+        return;
+    };
+    let Ok(run) = mount(cell, view, true).await else {
+        return;
+    };
+    let mut reads = futures_util::stream::FuturesUnordered::new();
+    for (i, &page) in hints.iter().enumerate() {
+        if page != 0 && !hints[..i].contains(&page) {
+            // Bound the number of distinct point lookups per handoff.
+            if reads.len() == 10 {
+                break;
+            }
+            reads.push(run.get(u64::from(page - 1)));
+        }
+    }
+    while reads.next().await.is_some() {}
 }
 
 async fn prepare(
@@ -852,7 +1021,7 @@ async fn prepare(
         "invalid move plan"
     );
     let encoded = if remote {
-        receive_grants(b, ticket.to, encoded).await?
+        receive_grants(b, ticket.to, encoded, None).await?
     } else {
         encoded
     };
@@ -916,6 +1085,43 @@ mod tests {
         Ok(data)
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn rejected_offer_releases_only_unshared_holds() -> Result<()> {
+        let a = Scratch::new();
+        let store = Store::open(a.path(), true).await?;
+        seed(&store, 4).await?;
+        let cell = &store.cell;
+        cell.create("second", NAME, 8 << 20).await?;
+        let d = cell.attach("second", NAME).await?;
+        d.commit(d.own(&[(0, &[3; BLOCK])])?).await?;
+        drop(d);
+        cell.db
+            .flush_with_options(FlushOptions {
+                flush_type: FlushType::MemTable,
+            })
+            .await?;
+        let seq = cell.db.last_committed_seq();
+        let version = cell.db.current_manifest_id();
+        let project_one =
+            |app: &str, id| project(cell, 1, Key::new(app, NAME), version, seq, Some(id));
+        let (first, second) = tokio::try_join!(project_one(APP, 1), project_one("second", 2))?;
+        let path = first.unwrap().grants.remove(0).source;
+        assert_eq!(path, second.unwrap().grants[0].source);
+        OfferHolds(Some(1)).finish(cell, false).await?;
+        assert!(path.is_file());
+        OfferHolds(Some(2)).finish(cell, false).await?;
+        assert!(!path.try_exists()?);
+        tokio::try_join!(project_one(APP, 3), project_one("second", 4))?;
+        OfferHolds(Some(4)).finish(cell, true).await?;
+        OfferHolds(Some(3)).finish(cell, false).await?;
+        assert!(path.is_file());
+        project_one(APP, 5).await?;
+        OfferHolds(Some(5)).finish(cell, false).await?;
+        assert!(path.is_file());
+        assert!(cell.region.offers.lock().unwrap().is_empty());
+        store.close().await
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn projection_excludes_later_wal_but_requires_drained_sequence() -> Result<()> {
         let a = Scratch::new();
@@ -946,14 +1152,14 @@ mod tests {
         let manifest = admin.read_manifest(Some(cut.manifest_id)).await?.unwrap();
         assert!(manifest.last_l0_seq() >= through && manifest.last_l0_seq() < newer);
         assert!(manifest.next_wal_sst_id() > manifest.replay_after_wal_id() + 1);
-        let view = project(&src.cell, 19, key, cut.manifest_id, through)
+        let view = project(&src.cell, 19, key, cut.manifest_id, through, None)
             .await?
             .unwrap();
-        let run = mount(&src.cell, view).await?;
+        let run = mount(&src.cell, view, false).await?;
         assert_eq!(run.get(0).await?.unwrap().as_ref(), &data[..BLOCK]);
         drop(run);
         assert!(
-            project(&src.cell, 19, key, cut.manifest_id, newer)
+            project(&src.cell, 19, key, cut.manifest_id, newer, None)
                 .await
                 .is_err()
         );
@@ -983,8 +1189,8 @@ mod tests {
         // Version zero never exists. Only a newer version permits retry.
         {
             let _lease = src.cell.access.reserve(key)?;
-            assert!(project(&src.cell, 1, key, 0, through).await.is_err());
-            assert!(export(&src.cell, 1, key, 0, through).await?.is_some());
+            assert!(project(&src.cell, 1, key, 0, through, None).await.is_err());
+            assert!(export(&src.cell, 1, key, 0, through, None).await?.is_some());
         }
         transfer(&src.cell, &dst.cell, key, Stop::Never).await?;
         assert_eq!(db.current_manifest_id(), version);

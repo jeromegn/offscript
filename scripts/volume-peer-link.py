@@ -55,8 +55,8 @@ async def link(args, client, reply):
             else:
                 print("check", size, status[0], flush=True)
         elif op == 3:
-            # Import and From are pipelined. To, Export, Prepared, Fenced
-            # and Done then alternate direction. Delay each flight once.
+            # Import and Offer (or From) share one flight. To, Confirm
+            # (or Export), Prepared, Fenced and Done then alternate.
             start = await frame(client)
             to_peer = True
             while True:

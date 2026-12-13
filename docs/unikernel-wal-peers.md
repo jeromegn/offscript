@@ -74,20 +74,35 @@ packet loss, tunnel setup, encryption and cloud object-store overhead.
 
 ## What crosses the link
 
-* The coordinator runs at the source. The destination identifies its
-  bucket and reserves the logical volume. The source checks that ID
-  before stopping the app. Both deploys retain their exclusive locks.
-* A sends the clipped manifests, original bucket IDs, immutable SST
-  names and lengths, and optionally up to 32 pages of recent changes.
-  Paths and intermediate routing addresses stay local. The destination
-  resolves home files and verified local replicas first. For other
-  files it checks all required names and sizes in a single request per
-  origin, with the origins checked in parallel.
+* The coordinator runs at A. While the source worker can still serve,
+  A reserves the volume and offers the clipped manifests, bucket IDs,
+  immutable SST names and lengths, and a small sample of page numbers.
+  The offer contains no paths, routing addresses or mutable pages.
+  B reserves the volume, checks for conflicts and replies with its
+  bucket ID. A verifies that ID before stopping the worker.
+* During that reply and the source drain, B resolves home files and
+  verified replicas. It checks all remaining names and sizes in one
+  request per origin, with the origins checked in parallel. Missing
+  files still prevent preparation. A successful read cannot substitute
+  for the check.
+* Once the worker has drained and all outstanding writes have finished,
+  A checks the SlateDB sequence of the physical volume's metadata.
+  Every commit writes that record in the same batch as its changed
+  pages. This also covers a retry that reused a guest token. When the
+  sequence changed, A discards the provisional batch and rebuilds the
+  export. If the immutable descriptor still matches byte for byte, A
+  confirms it with the final ticket and up to 32 current pages.
+  Otherwise B receives and validates a complete replacement.
 * The [ownership protocol](unikernel-local-wal-move.md#coordination)
-  still has three durable decisions. B prepares, A fences itself, B
-  activates. The command costs three link round trips plus a round trip
-  if B must check remote holds. The initial exchange precedes worker
-  drain. Each guest flush still waits for its own local WAL.
+  retains all three durable decisions. B prepares, A fences itself,
+  B activates. With comparable link latencies, an unchanged descriptor
+  costs three link round trips including admission. A slower origin
+  check can extend the wait. A changed descriptor may need another
+  round trip. Each guest flush still waits for its own local WAL.
+* A tracks newly linked SSTs while an offer is outstanding. A rejected
+  or superseded offer releases those links unless another export still
+  needs them. An accepted offer keeps the links before the fence
+  attempt. A crash can leave conservative holds on disk.
 * When C takes a volume from B, C must reach A directly for any missing
   files that originated there. B can then go away if it never became an
   origin. An unreachable origin prevents preparation. A later outage
@@ -99,6 +114,22 @@ packet loss, tunnel setup, encryption and cloud object-store overhead.
   checks the bucket ID, filename, expected length and range bounds.
 
 ### Cold reads and memory
+
+The source keeps eight opening page numbers and eight recent samples
+indexed by 128 KiB logical range, modulo eight. The sample uses 68 bytes
+of atomic fields per live attachment plus shared allocation and table
+overhead. After the opening reads, each page lookup adds a relaxed
+counter load and a relaxed slot store. Sampling adds no per-read allocation,
+lock, disk access or network message. Detach drops the samples.
+
+B can try up to ten distinct point lookups in the newest view when it
+contains a single remote SST. It uses the same SlateDB block cache and
+range windows as ordinary reads. One move at a time can prefetch per
+cell. Speculation skips large reads over 128 KiB and yields to demand
+when six or fewer of the 16 remote read permits remain. Speculative
+reads do not count toward full-file promotion. Completion of the move
+cancels remaining speculative work. A miss or error leaves the ordinary
+read path intact. These hints never satisfy the ownership checks.
 
 The SlateDB mmap cache still serves block hits. On a remote miss of at
 most 8 KiB, fetch a 128 KiB aligned window with an 8 KiB overlap for
@@ -112,8 +143,8 @@ volume's filesystem. File creation, writes and positional reads run on
 the blocking pool. A short result owns just its requested bytes. Where
 `O_TMPFILE` or cache writes fail, the same bounded entries use memory.
 The 16 entries retain up to 2.125 MiB per cell, plus in-flight reads,
-buffers and entries still in use after eviction. Nothing is allocated
-per provisioned volume. Window contents are disposable on restart.
+buffers and entries still in use after eviction. Window storage is shared
+across all volumes. Window contents are disposable on restart.
 The existing promotion policy still counts distinct requested ranges.
 A completed replica is length- and checksum-verified, synced and renamed
 before local use. There is no automatic drain of origin buckets.
@@ -138,7 +169,82 @@ the original gateways, held files and bucket identities available.
 This experiment does not implement a production ownership service or
 a replicated object store.
 
-## Measurements on 2026-12-12
+## Overlapping checks and startup reads
+
+I repeated the Vaultwarden workload below with the executable from
+`13c65ab64` and the new one. Two KVM deploys, two private gateway
+processes and the latency proxies ran on the same shared Linux host.
+The first two passes ran in ascending and descending RTT order. A third
+pass alternated the binaries at each RTT. No build from this experiment
+ran during the timed moves.
+
+Each cell shows the old and new medians in milliseconds. Each version
+had three fresh starts and 18 warm moves per RTT. The total for each
+sample pairs the command and its immediate destination `/alive`, then
+takes the median across those pairs. The command includes time when
+the source can serve. Cold `/alive` includes static asset extraction.
+These are elapsed timings for the two operations. Routing delay,
+actual outage duration and real WAN throughput remain unmeasured.
+
+| RTT | First command | Cold /alive | First total | Warm command | Warm total |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 162.5 → 148.1 | 327.0 → 236.7 | 483.4 → 383.9 | 63.5 → 64.6 | 154.1 → 159.8 |
+| 10 | 186.2 → 172.4 | 321.7 → 242.3 | 504.8 → 463.8 | 104.5 → 98.1 | 200.1 → 182.7 |
+| 40 | 314.8 → 272.8 | 561.5 → 341.2 | 876.3 → 614.0 | 225.5 → 191.1 | 312.1 → 281.8 |
+| 80 | 473.3 → 396.4 | 968.0 → 243.9 | 1442.5 → 635.6 | 384.6 → 310.4 | 473.9 → 412.1 |
+
+At 80 ms RTT the source and destination saved about one round trip on
+the warm command. The bigger cold gain came from moving reads out of
+the serial boot path. The three cold totals ranged from 627 to 779 ms,
+down from 1,379 to 1,454 ms. A startup miss can still cost a round trip.
+The smaller samples and differences in local extraction time make
+comparisons across RTTs noisy.
+
+Through the first cold request the median gateway traffic increased
+from eight GETs and about 1.03 MB to nine GETs and 1.17 MB. That is one
+extra 136 KiB window. Eight of twelve new runs needed no additional
+GET after the move returned. One needed two. These counts exclude the
+control messages. The optimized WAL executable grew by 220,176 bytes
+(about 215 KiB) over the prior 148,497,672-byte executable.
+
+All 96 moves per version checked for HTTP 503 at the former owner and
+verified login, decrypted ciphers and attachments at the destination.
+During the new warm moves, p99 for the neighboring tenants' durable
+write and verified read was 7.39, 7.20, 6.82 and 6.73 ms in increasing
+RTT order. The corresponding no-move controls were 7.41, 7.43, 6.75
+and 7.32 ms. Each neighbor finished at least nine pairs per window.
+The worst individual pair still took 68 ms. This workload gives no
+guarantee about tail latency.
+
+In a separate run at 40 ms RTT the proxy held B's admission response.
+A created a second account and attachment, then decrypted them before
+the response was released. B checked one file in the offer and two in
+the replacement. Both accounts verified on B and again on return to A.
+All three disconnect cases above also passed at 10 ms, including retry
+and verification with the source deploy stopped and its gateway up.
+
+### Zero-delay follow-up
+
+The zero-delay warm total was slightly slower in the three-pass table.
+With two additional runs per version the warm medians were 157.6 and
+153.8 ms, but the first B-to-A return after creating the second account
+took 221.7 and 273.2 ms. To check for CPU contention, three separate
+runs per version restricted A and B to disjoint physical cores (CPUs
+4–7 and 8–11 respectively), with four warm moves per run.
+
+| Median command plus request, ms | Previous | Overlapped |
+|---|---:|---:|
+| First move | 401.0 | 392.6 |
+| First return | 221.7 | 217.5 |
+| Warm move | 144.3 | 145.2 |
+
+The return slowdown did not reproduce under these conditions. One
+new warm move took 501 ms plus 86 ms for the request. Both independent
+neighbors also recorded 381–390 ms write and read pairs during that
+move. The cause is unresolved. These data show no reliable advantage
+at zero added delay.
+
+## Earlier measurements on 2026-12-12, before overlapping checks
 
 Two KVM deploys, two independent local WAL stores and two gateway
 processes ran on one shared Linux host with XFS on NVMe. Both
@@ -211,6 +317,11 @@ OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-cargo.sh test \
     unikernel_volume:: deploy_move_one_live_wal_volume_and_back \
     --include-ignored --skip measure_ --nocapture --test-threads=1
 ```
+
+The peer tests also commit pages between offer and confirmation, force
+a new SST to fail its required reverse check, and race two offers for
+one physical table. They check that rejection releases unused links
+and preserves any link the other volume adopted.
 
 Tests cover a missing reverse route, a wrong bucket, an onward move
 after which the intermediate store disappears, recovery of later page

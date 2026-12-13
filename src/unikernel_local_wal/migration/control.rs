@@ -60,6 +60,15 @@ enum Message {
         app: String,
         name: String,
     },
+    StartPeer {
+        app: String,
+        name: String,
+        to: u128,
+    },
+    // Only an immutable read plan. No staging or authority until the
+    // drained source confirms it or supplies a complete replacement.
+    Offer(Source, Vec<u8>, Hints),
+    Confirm(Ticket, Option<Delta>),
 }
 
 async fn send(io: &mut UnixStream, message: &Message) -> Result<()> {
@@ -108,9 +117,10 @@ fn validate(app: &str, name: &str) -> Result<()> {
 }
 
 async fn serve(cell: &Cell, io: &mut UnixStream, tenants: Option<&MoveTenants>) -> Result<()> {
-    let (source, app, name, remote) = match receive(io).await? {
-        Message::Start { source, app, name } => (source, app, name, false),
-        Message::Import { app, name } => (false, app, name, true),
+    let (source, app, name, remote, peer) = match receive(io).await? {
+        Message::Start { source, app, name } => (source, app, name, false, None),
+        Message::StartPeer { app, name, to } => (true, app, name, false, Some(to)),
+        Message::Import { app, name } => (false, app, name, true, None),
         Message::Identify => return send(io, &Message::Bucket(identity(cell).await?)).await,
         _ => anyhow::bail!("expected move request"),
     };
@@ -123,6 +133,7 @@ async fn serve(cell: &Cell, io: &mut UnixStream, tenants: Option<&MoveTenants>) 
             io,
             lease,
             tenants.map(|t| (t, app.as_str(), name.as_str())),
+            peer,
         )
         .await
     } else {
@@ -135,20 +146,74 @@ async fn serve_source(
     io: &mut UnixStream,
     lease: Lease,
     tenant: Option<(&MoveTenants, &str, &str)>,
+    peer: Option<u128>,
 ) -> Result<()> {
+    let mut trial = OfferHolds::default();
+    let result = exchange(cell, io, &lease, tenant, peer, &mut trial).await;
+    // Adopt the links only after Prepared, before the irreversible fence.
+    // A rejected, disconnected or superseded offer can release them.
+    trial.finish(cell, result.is_ok()).await?;
+    let Some((ticket, mut fence)) = result? else {
+        drop(lease);
+        return send(io, &Message::Done).await;
+    };
+    // Reassert on recovery too. A previous failed WAL flush could have
+    // left a visible but not yet durable fence in this writer's memtable.
+    Route::Moved(ticket).write(&mut fence, lease.key)?;
+    commit_control(cell, fence).await?;
+    drop(lease);
+    send(io, &Message::Fenced(ticket)).await
+}
+
+async fn exchange(
+    cell: &Cell,
+    io: &mut UnixStream,
+    lease: &Lease,
+    tenant: Option<(&MoveTenants, &str, &str)>,
+    peer: Option<u128>,
+    trial: &mut OfferHolds,
+) -> Result<Option<(Ticket, WriteBatch)>> {
     let key = lease.key;
     let source = inspect(cell, key).await?;
-    send(io, &Message::From(source)).await?;
+    let offered = if let Some(to) = peer
+        && source.fenced.is_none()
+    {
+        let dest = Destination {
+            to,
+            root: PathBuf::new(),
+            done: false,
+        };
+        let mut draft = plan(cell, key, source, dest, Some(trial)).await?;
+        let descriptor = draft
+            .plan
+            .descriptor
+            .take()
+            .context("missing peer export")?;
+        let offer = Message::Offer(source, descriptor, lease.hints());
+        send(io, &offer).await?;
+        let Message::Offer(_, descriptor, _) = offer else {
+            unreachable!()
+        };
+        Some((draft, descriptor))
+    } else {
+        send(io, &Message::From(source)).await?;
+        None
+    };
     let Message::To(destination) = receive(io).await? else {
         anyhow::bail!("expected destination");
     };
+    if let Some(to) = peer {
+        ensure!(
+            destination.to == to && destination.root.as_os_str().is_empty(),
+            "wrong destination bucket"
+        );
+    }
     if destination.done {
         ensure!(
             source.fenced.is_some_and(|t| t.to == destination.to),
             "unexpected completion"
         );
-        drop(lease);
-        return send(io, &Message::Done).await;
+        return Ok(None);
     }
     if let Some((tenants, app, name)) = tenant {
         tenants
@@ -157,12 +222,27 @@ async fn serve_source(
             .context("drain source tenant")?;
     }
     lease.check_drained()?;
-    let mut fence = WriteBatch::new();
-    let (plan, delta) = plan(cell, key, source, destination, &mut fence).await?;
+    let (export, confirm) = match offered {
+        Some((draft, _)) if draft.unchanged(cell).await? => (draft, true),
+        Some((draft, descriptor)) => {
+            // Discard the old retirement batch too. The last guest flush
+            // can change both the inline delta and the immutable files.
+            drop(draft);
+            trial.finish(cell, false).await?;
+            let current = plan(cell, key, source, destination, Some(trial)).await?;
+            let same = current.plan.descriptor.as_ref() == Some(&descriptor);
+            (current, same)
+        }
+        None => (plan(cell, key, source, destination, None).await?, false),
+    };
+    let Export {
+        plan, delta, fence, ..
+    } = export;
     let ticket = plan.ticket;
-    let message = match delta {
-        Some(delta) => Message::ExportPages(plan, delta),
-        None => Message::Export(plan),
+    let message = match (confirm, delta) {
+        (true, delta) => Message::Confirm(ticket, delta),
+        (false, Some(delta)) => Message::ExportPages(plan, delta),
+        (false, None) => Message::Export(plan),
     };
     send(io, &message).await?;
     drop(message);
@@ -170,12 +250,7 @@ async fn serve_source(
         matches!(receive(io).await?, Message::Prepared(t) if t == ticket),
         "unexpected preparation"
     );
-    // Reassert on recovery too. A previous failed WAL flush could have
-    // left a visible but not yet durable fence in this writer's memtable.
-    Route::Moved(ticket).write(&mut fence, key)?;
-    commit_control(cell, fence).await?;
-    drop(lease);
-    send(io, &Message::Fenced(ticket)).await
+    Ok(Some((ticket, fence)))
 }
 
 async fn serve_destination(
@@ -185,8 +260,12 @@ async fn serve_destination(
     remote: bool,
 ) -> Result<()> {
     let key = lease.key;
-    let Message::From(source) = receive(io).await? else {
-        anyhow::bail!("expected source");
+    let (source, offer) = match receive(io).await? {
+        Message::From(s) => (s, None),
+        Message::Offer(s, encoded, hints) if remote && s.fenced.is_none() => {
+            (s, Some((encoded, hints)))
+        }
+        _ => anyhow::bail!("expected source"),
     };
     let (mut destination, target) = admit(cell, key, source).await?;
     if remote {
@@ -198,21 +277,76 @@ async fn serve_destination(
         return send(io, &Message::To(destination)).await;
     }
     lease.check_drained()?;
+    let to = destination.to;
     send(io, &Message::To(destination)).await?;
-    let (plan, delta) = match receive(io).await? {
-        Message::Export(plan) => (plan, None),
-        Message::ExportPages(plan, delta) => (plan, Some(delta)),
-        _ => anyhow::bail!("expected export"),
+    let (warm, hints) = if let Some((_, hints)) = &offer
+        && hints.iter().any(|&p| p != 0)
+    {
+        let (tx, rx) = oneshot::channel();
+        (Some(tx), Some((rx, *hints)))
+    } else {
+        (None, None)
     };
-    let ticket = prepare(cell, key, target, source, plan, delta, remote).await?;
-    send(io, &Message::Prepared(ticket)).await?;
-    ensure!(
-        matches!(receive(io).await?, Message::Fenced(t) if t == ticket),
-        "unexpected source fence"
-    );
-    set_route(cell, key, Route::Active(ticket)).await?;
-    drop(lease);
-    send(io, &Message::Done).await
+    let finish = async move {
+        // Receive the final decision while the reverse hold checks run.
+        // A replacement export always goes through full validation.
+        let (reply, checked) = if let Some((encoded, _)) = offer {
+            let frame = receive(io);
+            let validation = receive_grants(cell, to, encoded, warm);
+            tokio::pin!(frame, validation);
+            // Keep a partial frame alive if validation wins the race.
+            // A changed export or disconnect cancels obsolete checks.
+            tokio::select! {
+                reply = &mut frame => {
+                    let reply = reply?;
+                    let checked = match reply {
+                        Message::Confirm(..) => Some(validation.await),
+                        _ => None,
+                    };
+                    (reply, checked)
+                }
+                checked = &mut validation => (frame.await?, Some(checked)),
+            }
+        } else {
+            (receive(io).await?, None)
+        };
+        let (plan, delta, check) = match reply {
+            Message::Confirm(ticket, delta) => (
+                Plan {
+                    ticket,
+                    descriptor: Some(checked.context("no offer to confirm")??),
+                },
+                delta,
+                false,
+            ),
+            Message::Export(plan) => (plan, None, remote),
+            Message::ExportPages(plan, delta) => (plan, Some(delta), remote),
+            _ => anyhow::bail!("expected export"),
+        };
+        let ticket = prepare(cell, key, target, source, plan, delta, check).await?;
+        send(io, &Message::Prepared(ticket)).await?;
+        ensure!(
+            matches!(receive(io).await?, Message::Fenced(t) if t == ticket),
+            "unexpected source fence"
+        );
+        set_route(cell, key, Route::Active(ticket)).await?;
+        drop(lease);
+        send(io, &Message::Done).await
+    };
+    let Some((rx, pages)) = hints else {
+        return finish.await;
+    };
+    // No detached work, and no extra wait for a speculative read.
+    tokio::pin!(finish);
+    tokio::select! {
+        biased;
+        result = &mut finish => result,
+        _ = async {
+            if let Ok(view) = rx.await {
+                prefetch(cell, view, pages).await;
+            }
+        } => finish.await
+    }
 }
 
 // A disconnect only releases admission. Neither participant invents a
@@ -345,7 +479,7 @@ async fn relay(
     _pause: Stop,
     expected: Option<u128>,
 ) -> Result<()> {
-    send(b, &receive(a).await?).await?;
+    send_bytes(b, &receive_bytes(a).await?).await?;
     let dest = receive(b).await?;
     if let Some(id) = expected {
         ensure!(
@@ -426,7 +560,7 @@ pub(in crate::unikernel_local_wal) async fn forward(
     let mut p = Peer::open(state, false).await?;
     let result = async {
         send(&mut p.stream, &start).await?;
-        send(&mut p.stream, &receive(&mut io).await?).await?;
+        send_bytes(&mut p.stream, &receive_bytes(&mut io).await?).await?;
         let to = receive(&mut p.stream).await?;
         if matches!(to, Message::To(Destination { done: true, .. })) {
             return Ok(to);
@@ -459,8 +593,8 @@ pub(crate) fn move_to_peer(state: &Path, to: u128, app: &str, name: &str) -> Res
             let result = async {
                 send(
                     &mut src.stream,
-                    &Message::Start {
-                        source: true,
+                    &Message::StartPeer {
+                        to,
                         app: app.into(),
                         name: name.into(),
                     },
@@ -511,7 +645,7 @@ pub(super) async fn transfer(a: &Cell, b: &Cell, key: Key, stop: Stop) -> Result
     let dst = b.access.reserve(key)?;
     let (_, _, result) = tokio::join!(
         async move {
-            if let Err(e) = serve_source(a, &mut left, src, None).await {
+            if let Err(e) = serve_source(a, &mut left, src, None, None).await {
                 let _ = send(&mut left, &Message::Error(format!("{e:#}"))).await;
             }
         },
@@ -529,6 +663,120 @@ pub(super) async fn transfer(a: &Cell, b: &Cell, key: Key, stop: Stop) -> Result
 mod tests {
     use super::super::super::tests::Scratch;
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn new_sst_after_offer_must_pass_reverse_check() -> Result<()> {
+        let (a, b) = (Scratch::new(), Scratch::new());
+        let src = Store::open(a.path(), true).await?;
+        let dst = Store::open(b.path(), true).await?;
+        let key = Key::new("moving", "data");
+        src.cell.create("moving", "data", 8 << 20).await?;
+        let disk = src.cell.attach("moving", "data").await?;
+        let to = identity(&dst.cell).await?;
+        let (mut x, mut left) = UnixStream::pair()?;
+        let (mut y, mut right) = UnixStream::pair()?;
+        let dst_lease = dst.cell.access.reserve(key)?;
+        let (sent, received, relayed) = tokio::join!(
+            serve_source(
+                &src.cell,
+                &mut left,
+                src.cell.access.reserve(key)?,
+                None,
+                Some(to)
+            ),
+            async {
+                let result = serve_destination(&dst.cell, &mut right, dst_lease, true).await;
+                drop(right);
+                result
+            },
+            async move {
+                let offer = receive(&mut x).await?;
+                assert!(matches!(&offer, Message::Offer(_, _, _)));
+                send(&mut y, &offer).await?;
+                let dest = receive(&mut y).await?;
+                // Original offer has no holds. The final export needs a
+                // reverse gateway which deliberately does not exist.
+                disk.commit(disk.own(&[(0, &[99; BLOCK])])?).await?;
+                drop(disk);
+                send(&mut x, &dest).await?;
+                let replacement = receive(&mut x).await?;
+                assert!(matches!(replacement, Message::Export(_)));
+                send(&mut y, &replacement).await?;
+                assert!(receive(&mut y).await.is_err());
+                Ok::<_, anyhow::Error>(())
+            }
+        );
+        relayed?;
+        assert!(sent.is_err() && received.is_err());
+        assert!(dst.cell.db.get(key.at(META)).await?.is_none());
+        assert!(src.cell.region.offers.lock().unwrap().is_empty());
+        assert_eq!(src.cell.region.root.join("held").read_dir()?.count(), 0);
+        let disk = src.cell.attach("moving", "data").await?;
+        assert_eq!(disk.page(0).await?.unwrap()[0], 99);
+        drop(disk);
+        src.close().await?;
+        dst.close().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn late_commit_replaces_offered_delta_before_fencing() -> Result<()> {
+        let (a, b) = (Scratch::new(), Scratch::new());
+        let src = Store::open(a.path(), true).await?;
+        let dst = Store::open(b.path(), true).await?;
+        let key = Key::new("moving", "data");
+        // An imported empty base makes the return trip an inline export.
+        dst.cell.create("moving", "data", 8 << 20).await?;
+        transfer(&dst.cell, &src.cell, key, Stop::Never).await?;
+        let disk = src.cell.attach("moving", "data").await?;
+        disk.commit(disk.own(&[(0, &[33; BLOCK])])?).await?;
+        assert_eq!(disk.page(0).await?.unwrap()[0], 33);
+        let slot = disk.key;
+        let to = identity(&dst.cell).await?;
+        let (mut x, mut left) = UnixStream::pair()?;
+        let (mut y, mut right) = UnixStream::pair()?;
+        let old = dst.cell.db.get(key.at(META)).await?;
+        tokio::try_join!(
+            serve_source(
+                &src.cell,
+                &mut left,
+                src.cell.access.reserve(key)?,
+                None,
+                Some(to)
+            ),
+            serve_destination(&dst.cell, &mut right, dst.cell.access.reserve(key)?, true),
+            async {
+                let offer = receive(&mut x).await?;
+                assert!(matches!(&offer, Message::Offer(_,_,pages) if pages[0]==1));
+                send(&mut y, &offer).await?;
+                let dest = receive(&mut y).await?;
+                assert_eq!(dst.cell.db.get(key.at(META)).await?, old);
+                disk.commit(disk.own(&[(0, &[77; BLOCK * 2])])?).await?;
+                drop(disk);
+                send(&mut x, &dest).await?;
+                let final_plan = receive(&mut x).await?;
+                assert!(
+                    matches!(&final_plan, Message::Confirm(_,Some(delta)) if delta.token==2 && delta.pages.len()==2)
+                );
+                send(&mut y, &final_plan).await?;
+                let prepared = receive(&mut y).await?;
+                assert_eq!(src.cell.page(slot, 1).await?.unwrap()[0], 77);
+                send(&mut x, &prepared).await?;
+                send(&mut y, &receive(&mut x).await?).await?;
+                assert!(matches!(receive(&mut y).await?, Message::Done));
+                Ok(())
+            }
+        )?;
+        assert!(src.cell.page(slot, 1).await?.is_none());
+        assert!(src.cell.attach("moving", "data").await.is_err());
+        let disk = dst.cell.attach("moving", "data").await?;
+        assert_eq!(disk.durable_token(), 2u64.to_be_bytes());
+        for i in 0..2 {
+            assert_eq!(disk.page(i).await?.unwrap()[0], 77);
+        }
+        drop(disk);
+        src.close().await?;
+        dst.close().await
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
     async fn stalled_session_only_blocks_its_volume() -> Result<()> {
