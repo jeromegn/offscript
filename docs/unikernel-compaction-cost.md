@@ -170,3 +170,145 @@ pairs exceeded 10 ms. These short runs cannot rule out a tail regression.
 GNU `size` reported 46,412 additional text bytes for the SlateDB benchmark
 and 124,256 for the Offscript test executable. These are optimized test
 builds. We did not measure the release CLI.
+
+## Adaptive freezing
+
+SlateDB `5e5fdf51` lets a writer reserve space for incoming writes while
+frozen tables upload. Greff `2f75ccd75` pins that version. Only the
+Offscript local WAL cell opts in. The [policy](unikernel-local-wal.md#leave-memory-for-writes-during-uploads)
+uses 24 and 64 MiB targets within the same 96 MiB admission threshold.
+It adds one optional byte counter per database under the existing lock.
+It adds no per-key work, timers, queues, copies of user data or threads.
+The uploader must still keep a readable copy until publication or spill.
+
+### Sustained writes
+
+We alternated five pairs per pattern on CPUs 9–12. Each process wrote
+128 MiB to warm up, then another 640 MiB in 64 KiB batches. The host
+was busy. Its one-minute load average went from 22 to 20 on 32 logical
+CPUs. The baseline uses `b17723b9`, fixed 64 MiB tables and a minimum
+of four compaction inputs. The new cell uses adaptive freezing and a
+minimum of six. Both use the same eight-input maximum, trigger of 12,
+20-file cap, two uploaders, four Tokio workers and 4 GiB spill quota.
+
+The table gives medians across runs. Max is the slowest batch per run.
+The write loop excludes the final drain. SST bytes include compaction
+through the drain and exclude the WAL. Each run checked the final ordered
+scan and wrote 10,240 WAL objects totaling 677,724,160 bytes.
+
+| Pattern | Writer waits | Loop ms | p50 µs | p99 µs | Max ms | SST bytes per byte |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cycle over 64 MiB | 9 → 0 | 1971 → 1186 | 95 → 97 | 428 → 740 | 133.5 → 7.2 | 1.348 → 1.451 |
+| Append | 9 → 0 | 2006 → 1233 | 96 → 94 | 537 → 925 | 127.3 → 5.8 | 2.281 → 1.950 |
+| Hot 4 MiB | 0 → 0 | 1059 → 1062 | 91 → 93 | 226 → 234 | 3.1 → 4.3 | 0.084 → 0.084 |
+| 7/8 to one tenant | 0 → 0 | 1011 → 1094 | 83 → 97 | 241 → 252 | 5.7 → 5.7 | 0.296 → 0.296 |
+
+None of the 20 new runs hit memory backpressure, the L0 cap or spill.
+The worst single write across them took 9.4 ms. More of the compaction
+work overlapped writes. On cycle, the median count of batches over 1 ms
+went from 38 to 68. On append it went from 55 to 91. A lower worst
+pause came with more smaller delays.
+
+| Pattern | CPU ms | Peak RSS MiB | Initial SST uploads | Manifest uploads | Live SST MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cycle | 5079 → 5565 | 2857 → 2832 | 11 → 28 | 17 → 34 | 198 → 331 |
+| Append | 6664 → 6697 | 3476 → 3286 | 11 → 28 | 17 → 33 | 794 → 794 |
+| Hot | 1889 → 1901 | 970 → 984 | 11 → 11 | 16 → 16 | 8 → 8 |
+| Skew | 2283 → 2283 | 1211 → 1216 | 11 → 11 | 16 → 16 | 100 → 100 |
+
+CPU and RSS include warmup, drain, verification and the in-memory store.
+The store keeps obsolete objects. Initial upload counts include multipart
+uploads as one object each. The reader can still have more work after the
+drain. Cycle ended with five sorted runs instead of three. Append ended
+with four L0 files and four runs instead of zero and three. We did not
+measure read latency. The run boundaries affect both live and uploaded bytes.
+
+### Why these settings
+
+A fixed 24 MiB target also removed the waits in a three-run sweep. It
+increased the hot overwrite ratio from 0.084 to 0.220. Keeping the larger
+target when uploads catch up avoided that cost in the sustained hot test.
+
+We also tested the adaptive policy with 256 MiB warmup and 1,280 MiB of
+writes. This pilot used the same decision logic before moving the opt-in
+from settings to the builder. Each row gives medians of three runs.
+Compilation overlapped the last part of this sweep.
+
+| Workload | Minimum inputs | SST bytes per byte | p99 µs | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| Cycle, fixed | 4 | 1.244 | 203 | 121.9 |
+| Cycle, adaptive | 4 | 1.555 | 761 | 7.0 |
+| Cycle, adaptive | 6 | 1.503 | 760 | 4.7 |
+| Append, fixed | 4 | 3.317 | 192 | 131.2 |
+| Append, adaptive | 4 | 3.287 | 1072 | 6.5 |
+| Append, adaptive | 6 | 2.974 | 896 | 7.2 |
+
+One adaptive append run with six inputs hit memory backpressure once.
+The slowest batch in that run took 4.6 ms. With 12 maximum inputs,
+one shorter append pilot hit the L0 limit three times. We kept eight.
+
+### When waits remain
+
+* **Change in load.** After 128 MiB of hot overwrites the target was
+  already 64 MiB. Switching to cycle or append for 640 MiB triggered
+  one or two writer waits in each of six adaptive runs. The median
+  worst batch took 110 ms for cycle and 114 ms for append. With fixed
+  tables each run had nine waits. Feedback arrives only when an upload
+  finishes, so it cannot prevent the first long pause.
+* **Slow object storage.** With a 900 ms delay, 94 one-MiB batches from
+  tenant A and a healthy WAL, we measured a single page commit by tenant B.
+  For distinct pages the median wait over five pairs fell from 281.5 to
+  51.6 ms. The spill file fell from 65.1 to 24.8 MiB. For repeated pages
+  both reused a 1.03 MiB upload and median waits were 67 and 62 µs.
+  The test verified the latest data for both tenants and drained spill.
+  It disables compaction and uses a 256 MiB scratch quota.
+* **Sustained overload.** The WAL, memory, spill and L0 limits still
+  apply to the shared database. A long outage can exhaust space.
+
+### Reproduce
+
+See `docs/compaction-pressure.md` in the SlateDB checkout at `5e5fdf51`. With
+the optimized examples on the path and a fresh private scratch directory,
+run one process at a time. Use `ADAPTIVE=false MIN_IN=4` for the control.
+
+```sh
+export SPILL_DIR="$(mktemp -d)" L0_MIB=64 BUFFER_MIB=96 OUTPUT_KIB=32768
+export WARM_MIB=128 WRITE_MIB=640 ADAPTIVE=true MIN_IN=6
+for pattern in cycle append hot skew; do
+    taskset -c 9-12 compaction_pressure "$pattern"
+done
+WARM_MODE=hot taskset -c 9-12 compaction_pressure append
+PUBLICATION_SPILL_DIR="$SPILL_DIR" DISTINCT_PAGES=1 taskset -c 9-12 spill_pressure 900
+```
+
+### Synced WAL and verification
+
+The [local commit probe](unikernel-local-wal.md#tenant-scopes-and-wal-traffic)
+ran 30 alternating pairs against Offscript `30c86c5b5`. Each sample
+covers 16 rounds, waiting for all writers. The table reports median
+payload, median ninth-fastest round, median slowest round and the
+worst single round. Times use milliseconds. These small runs check
+ordinary commit overhead. They do not fill a table.
+
+| Writers | Bytes each | WAL bytes | Median | Run max | Worst |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 512 | 2005 → 2005 | 5.841 → 5.876 | 6.4365 → 6.6385 | 10.323 → 9.193 |
+| 1 | 4096 | 1917 → 1917 | 5.816 → 5.825 | 7.031 → 6.196 | 14.822 → 15.512 |
+| 1 | 65536 | 7018 → 7018 | 5.86 → 5.8915 | 6.5225 → 7.589 | 18.327 → 11.97 |
+| 8 | 4096 | 10045 → 10045 | 5.8895 → 5.8815 | 8.1225 → 6.4525 | 12.413 → 12.614 |
+
+The largest median shift was 0.6%. Single-writer samples all wrote 16
+records. With eight writers, five baseline samples and six new samples
+used more than 16 records. Totals were 485 and 488 for the same 480
+rounds. The host load average ranged from 20 to 25. Scheduling affects
+grouping. The short runs do not establish a change in tail latency.
+
+GNU `size` reported 160 more text bytes for the optimized SlateDB example
+and 16,140 fewer for the Offscript test binary. Both include test or
+benchmark code. We did not measure the release executable.
+
+The selected suites passed 1,483 SlateDB, 13 Greff and 37 Offscript tests.
+An existing compactor drain race test timed out once with adaptive freezing
+off. Both cases passed alone and the full selection passed twice on rerun.
+Offscript's four extra retention, idle publication, clone and migration
+probes passed. These tests use local storage or in-memory stores.

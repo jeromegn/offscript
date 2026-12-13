@@ -147,6 +147,32 @@ give uploads room while compaction runs. At 20 files, publication can
 still stall. Other tenants can keep committing while memory or local
 spill space is available and the WAL remains healthy.
 
+### Leave memory for writes during uploads
+
+Offscript enables SlateDB's adaptive freeze option on each local WAL cell.
+All volumes share one decision. The 96 MiB admission threshold and the
+64 MiB maximum freeze target stay in place. The targets use size estimates.
+A batch can cross a target before the writer checks it.
+
+* Start at 24 MiB. This leaves room for two uploads, another frozen table
+  and new writes. Each upload must finish before its table can leave the
+  shared read view, unless local spill replaces it first.
+* When SlateDB publishes an upload batch to the read view, it checks the
+  bytes in the current table and the remaining queue. A nonempty queue or
+  at least 24 MiB resets the target to 24 MiB. An empty queue with less
+  than 12 MiB counts as quiet. The middle range leaves the decision alone.
+  Two quiet observations restore the 64 MiB target.
+* While three or more tables await publication, use the 64 MiB target
+  to avoid fragmenting an extended spill backlog. Admission can still
+  block. Explicit flushes, the WAL age limit and recovery keep their
+  existing rules. Reopening starts with a fresh decision.
+
+The size-tiered scheduler now asks for six to eight sources per merge.
+This limits extra uploads from small tables. Reads may check more files
+and compaction can overlap more writes. See the
+[pressure measurements](unikernel-compaction-cost.md#adaptive-freezing)
+for the measured trade-offs and the pause after a change in load.
+
 ### Local spill under pressure
 
 The local WAL backend enables SlateDB spill. All writers using the same

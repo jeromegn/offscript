@@ -87,6 +87,11 @@ fn cell_settings() -> Settings {
         max_concurrent_compactions: 2,
         ..Default::default()
     };
+    // Early freezes can produce more L0 files. Merge at least six sources
+    // to reduce repeat uploads. Keep the eight-source maximum.
+    compactor
+        .scheduler_options
+        .insert("min_compaction_sources".into(), "6".into());
     if let Some(worker) = &mut compactor.worker {
         worker.compactions_poll_interval = compactor.poll_interval;
         worker.max_concurrent_compactions = compactor.max_concurrent_compactions;
@@ -242,6 +247,7 @@ impl Store {
         let cache = Arc::new(cache);
         let db = Db::builder(PREFIX, objects)
             .with_settings(settings)
+            .with_adaptive_memtable_freeze(true)
             .with_db_cache(cache.clone(), 1)
             .with_gc_builder(gc)
             .with_wal_writer(Box::new(wal.writer_init()))

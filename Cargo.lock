@@ -1816,7 +1816,7 @@ dependencies = [
 [[package]]
 name = "greff-wal"
 version = "0.1.0"
-source = "git+https://github.com/jeromegn/blobtree.git?rev=2ffdd61b9b0250114c414a980d03453f59a5c0a8#2ffdd61b9b0250114c414a980d03453f59a5c0a8"
+source = "git+https://github.com/jeromegn/blobtree.git?rev=2f75ccd75a5945dbd6d44764c2c956efc6bc9cd2#2f75ccd75a5945dbd6d44764c2c956efc6bc9cd2"
 dependencies = [
  "async-trait",
  "blake3",
@@ -5534,7 +5534,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 [[package]]
 name = "slatedb"
 version = "0.18.1"
-source = "git+https://github.com/greffcloud/slatedb?rev=b17723b90ae2bb0f7986b502ed5bc3eac25a9d18#b17723b90ae2bb0f7986b502ed5bc3eac25a9d18"
+source = "git+https://github.com/greffcloud/slatedb?rev=5e5fdf51867ebcbb3b0a0a9b199a13a2e1150eac#5e5fdf51867ebcbb3b0a0a9b199a13a2e1150eac"
 dependencies = [
  "async-channel",
  "async-trait",
@@ -5583,7 +5583,7 @@ dependencies = [
 [[package]]
 name = "slatedb-common"
 version = "0.18.1"
-source = "git+https://github.com/greffcloud/slatedb?rev=b17723b90ae2bb0f7986b502ed5bc3eac25a9d18#b17723b90ae2bb0f7986b502ed5bc3eac25a9d18"
+source = "git+https://github.com/greffcloud/slatedb?rev=5e5fdf51867ebcbb3b0a0a9b199a13a2e1150eac#5e5fdf51867ebcbb3b0a0a9b199a13a2e1150eac"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5602,7 +5602,7 @@ dependencies = [
 [[package]]
 name = "slatedb-mirror"
 version = "0.18.1"
-source = "git+https://github.com/greffcloud/slatedb?rev=b17723b90ae2bb0f7986b502ed5bc3eac25a9d18#b17723b90ae2bb0f7986b502ed5bc3eac25a9d18"
+source = "git+https://github.com/greffcloud/slatedb?rev=5e5fdf51867ebcbb3b0a0a9b199a13a2e1150eac#5e5fdf51867ebcbb3b0a0a9b199a13a2e1150eac"
 dependencies = [
  "async-trait",
  "backon",
@@ -5625,7 +5625,7 @@ dependencies = [
 [[package]]
 name = "slatedb-txn-obj"
 version = "0.18.1"
-source = "git+https://github.com/greffcloud/slatedb?rev=b17723b90ae2bb0f7986b502ed5bc3eac25a9d18#b17723b90ae2bb0f7986b502ed5bc3eac25a9d18"
+source = "git+https://github.com/greffcloud/slatedb?rev=5e5fdf51867ebcbb3b0a0a9b199a13a2e1150eac#5e5fdf51867ebcbb3b0a0a9b199a13a2e1150eac"
 dependencies = [
  "async-trait",
  "bytes",
