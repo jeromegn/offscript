@@ -241,8 +241,10 @@ runs per version restricted A and B to disjoint physical cores (CPUs
 The return slowdown did not reproduce under these conditions. One
 new warm move took 501 ms plus 86 ms for the request. Both independent
 neighbors also recorded 381–390 ms write and read pairs during that
-move. The cause is unresolved. These data show no reliable advantage
-at zero added delay.
+move. A [follow-up trace](unikernel-wal-writeback.md) reproduced the
+shared-disk stall and isolated delayed writeback of extracted assets.
+The original run had client timings only. These data show no reliable
+advantage at zero added delay.
 
 ## Earlier measurements on 2026-12-12, before overlapping checks
 
