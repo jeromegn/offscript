@@ -99,3 +99,74 @@ The workload saturates a single writer against in-memory WAL and object
 stores. The WAL has no network or fsync delay. The test bypasses the VM,
 Greff quorum and volume write buffer. It measures SlateDB pressure and
 upload costs. It cannot predict application latency or host RAM per tenant.
+
+## Avoiding redundant spill
+
+SlateDB `b17723b9` watches the upload of the oldest eligible table. New
+progress can extend the initial wait by up to 200 ms. A blocked single PUT
+can lend its complete SST to the spill worker. This avoids a second encode.
+The worker still needs a separate encode for a stalled multipart upload,
+a queued table, a sharded table or a table with blob packs. See the
+[storage settings](unikernel-local-wal.md#local-spill-under-pressure).
+
+We repeated the normal 64 MiB configuration above with spill enabled,
+alternating five pairs per workload against `e293dd65`. The hot set cycles
+through 4 MiB. The host load average fell from about 13 to 8. These are
+medians. CPU counts the full process, including warmup, drain and the final
+data check. Elapsed time covers the measured write loop only.
+
+| Workload | Attempts | Local MiB | CPU ms | Elapsed ms | p99 µs | Max ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hot | 0 → 0 | 0 → 0 | 1288 → 1291 | 716 → 717 | 130 → 120 | 3.7 → 2.7 |
+| Cycle | 10 → 0 | 420 → 0 | 4461 → 3653 | 1495 → 1499 | 160 → 179 | 111.1 → 112.4 |
+| Append | 10 → 0 | 414 → 0 | 5957 → 4988 | 1496 → 1429 | 237 → 185 | 108.1 → 105.1 |
+
+Local MiB here uses Linux `write_bytes`. Linux also reported 418 and
+412 MiB canceled before the change for cycle and append respectively.
+All 15 new runs recorded zero spill attempts and zero local writeback
+bytes. This measures work avoided in the host kernel. Physical SSD
+traffic remains unknown.
+
+Median SST ratios stayed at 0.084, 1.244 and 2.281. Every run produced
+10,240 WAL records totaling 677,724,160 bytes. Cycle and append still
+hit the memory limit nine times each. We kept all memory limits, the L0
+target and the compaction settings. Peak RSS medians in MiB were 958 → 960,
+2829 → 2782 and 3491 → 3530. The in-process store dominates this metric.
+
+### Delayed storage and recovery
+
+With the [900 ms delayed store](unikernel-pressure-spill.md#delayed-remote-writes),
+the new build reused the single PUT in all five repeated-page runs. With
+distinct pages it spilled the full 33 MiB table in all five multipart runs.
+Median waits for the second tenant were 65 µs and 58.7 ms respectively.
+The timing depends on when the second tenant arrives relative to the spill.
+An earlier series during compilation gave 75 µs and 66.7 ms.
+
+The selected suites passed 1,403 SlateDB, 13 Greff and 37 regular Offscript
+storage tests. The opt-in retention, idle publication, clone and cross-cell
+migration probes passed too. Tests cover a blocked single PUT, a stalled
+multipart completion, retries, bounded waiting, loss of scratch files,
+snapshots, quota exhaustion and recovery from the WAL.
+
+### Synced local WAL
+
+We ran Offscript's `measure_volume_commits` against one local peer, with
+30 alternating pairs and 16 rounds per workload. Every sample generated
+16 WAL records. The eight-writer case waits for all eight volume commits.
+The two middle timing columns show medians across runs. Worst includes
+every round. All times use milliseconds.
+
+| Writers | Bytes each | WAL bytes | Median | Run max | Worst |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 512 | 2005 → 2005 | 5.665 → 5.6885 | 5.774 → 5.794 | 7.395 → 12.918 |
+| 1 | 4096 | 1917 → 1917 | 5.6705 → 5.6815 | 5.792 → 5.800 | 6.685 → 13.297 |
+| 1 | 65536 | 7018 → 7018 | 5.676 → 5.6765 | 5.7965 → 5.8515 | 7.301 → 13.099 |
+| 8 | 4096 | 10040 → 10038 | 5.704 → 5.6905 | 5.8605 → 5.783 | 9.605 → 8.597 |
+
+The largest median shift was 0.42%. All three new single-writer maxima
+came from the same run in the first ten pairs. No round in the 20 extra
+pairs exceeded 10 ms. These short runs cannot rule out a tail regression.
+
+GNU `size` reported 46,412 additional text bytes for the SlateDB benchmark
+and 124,256 for the Offscript test executable. These are optimized test
+builds. We did not measure the release CLI.

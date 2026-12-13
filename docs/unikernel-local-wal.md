@@ -165,13 +165,23 @@ nonzero budget must cover at least the 64 MiB L0 target. Allow extra
 room for encoding, filesystem metadata, the WAL and other disk users.
 Keep the directory intact until all its writers stop.
 
-At 70% of the 96 MiB memory budget, SlateDB gives uploads a short grace
-period. At 90% it skips the long part of that wait. Persistent pressure
-moves the oldest WAL-durable frozen tables to anonymous local SSTs until
-the estimate drops below 50%. The active table stays in RAM. A read-only
-mapping serves reads. Open scans may retain the previous representation.
-There is one spill task per active database under pressure. It uses the
-shared blocking pool for local I/O.
+At 70% of the 96 MiB memory budget, SlateDB normally waits 20 ms. At
+90% it skips that delay. It then samples the oldest WAL-durable frozen
+table over 15 ms. If the uploader encodes more of that table, it gets
+another 50 ms, up to four times. A retry must pass its previous high
+water mark to earn more time. A successful publication ends the wait.
+Writers can still hit the memory limit while this happens.
+
+If pressure persists, one task per database moves frozen tables to
+anonymous local SSTs until the estimate drops below 50%. It uses the
+shared blocking pool. A pending single PUT can supply the complete SST
+without a second encode. Multipart uploads release earlier blocks, so
+a stalled multipart upload can still require a second encode. The active
+table stays in RAM. A read-only mapping serves reads. Open scans may
+retain the previous representation.
+
+See the [spill measurements](unikernel-compaction-cost.md#avoiding-redundant-spill)
+for the costs of the extra wait and the effect on local writes.
 
 The normal uploader drains those SSTs when slots and object storage
 become available. A spill does not advance the WAL replay point, require
