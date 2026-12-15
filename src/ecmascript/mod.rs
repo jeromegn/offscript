@@ -418,6 +418,7 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         ("node_zlib_push", vec![T::Anyref, T::I32, T::Anyref], "local.get $a0 local.get $a1 local.get $a2 call $fs_node_zlib_push"),
         ("node_zlib_close", vec![T::Anyref], "local.get $a0 call $fs_node_zlib_close"),
         ("node_zlib_crc32", vec![T::I32, T::Anyref], "local.get $a0 local.get $a1 call $fs_node_zlib_crc32"),
+        ("node_crypto_uuid", vec![], "call $fs_web_crypto_random_uuid"),
         ("node_crypto_bind", vec![T::Anyref], "local.get $a0 call $fs_node_crypto_bind"),
         ("node_crypto_call",
             vec![T::I32, T::Anyref, T::Anyref, T::Anyref, T::Anyref],
@@ -774,6 +775,7 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
     ) {
         if name.starts_with("compression") && m.get_function("fs_web_compression_op").is_none() { continue; }
         if name.starts_with("node_") && m.get_function("fs_node_text").is_none() { continue; }
+        if name == "node_crypto_uuid" && m.get_function("fs_web_crypto_random_uuid").is_none() { continue; }
         if name.starts_with("node_crypto_key_") && m.get_function("fs_web_crypto_algorithm_op").is_none() { continue; }
         if name.starts_with("crypto_") && m.get_function("fs_web_crypto_algorithm_register").is_none() { continue; }
         if name == "wasm_register" && m.get_function("fs_web_asm_register").is_none() { continue; }

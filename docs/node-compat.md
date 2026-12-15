@@ -23,6 +23,10 @@ realms. Builds on [Web Platform APIs](web-platform.md); see
   via `fs_tick_poll`; `AsyncLocalStorage` binds to `fs_job_owner_{get,set}`;
   `util/types` checks internal brands via `fs_node_type_of`;
   `Error.captureStackTrace` supports `Error.prepareStackTrace`.
+  When Web Crypto is included, `node:crypto`'s `randomUUID()` shares its
+  internal UUID formatter and draws fresh bytes on every call. Replacing
+  `globalThis.crypto.randomUUID` has no effect on the Node method. Builds
+  without Web Crypto retain the JS formatter and optional entropy cache.
 - **Dual specifier routing:** all 46 built-ins resolve under `node:<name>` and
   bare `<name>` before `Host::load_module`.
 

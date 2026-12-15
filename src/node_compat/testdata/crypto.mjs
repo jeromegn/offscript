@@ -34,7 +34,19 @@ const rb = crypto.randomBytes(16); p('randomBytes', Buffer.isBuffer(rb), rb.leng
 const rbcb = await new Promise((r, j) => crypto.randomBytes(8, (e, b) => e ? j(e) : r(b))); p('randomBytes cb', rbcb.length);
 const fill = Buffer.alloc(32); p('randomFillSync', crypto.randomFillSync(fill) === fill, crypto.randomFillSync(new Uint32Array(4), 1, 2).length);
 const filled = await new Promise((r) => crypto.randomFill(new Uint8Array(10), (e, b) => r(b))); p('randomFill', filled.length);
-const uuid = crypto.randomUUID(); p('uuid', /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(uuid));
+const v4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const uuid = crypto.randomUUID();
+p('uuid', v4.test(uuid));
+const web = crypto.webcrypto;
+Object.defineProperty(web, 'randomUUID', {configurable: true, value() { throw Error('replaced'); }});
+try {
+  const fresh = crypto.randomUUID({disableEntropyCache: true});
+  const normal = ns.randomUUID({disableEntropyCache: false});
+  p('uuid options', v4.test(fresh), v4.test(normal), new Set([uuid, fresh, normal]).size);
+  p('uuid errors', err(() => crypto.randomUUID({disableEntropyCache: 1})));
+} finally {
+  delete web.randomUUID;
+}
 let ri = true; for (let i = 0; i < 200; i++) { const v = crypto.randomInt(3, 7); ri &&= Number.isInteger(v) && v >= 3 && v < 7; } p('randomInt', ri, crypto.randomInt(1) === 0);
 const ricb = await new Promise((r) => crypto.randomInt(10, (e, n) => r(n))); p('randomInt cb', ricb >= 0 && ricb < 10);
 p('randomInt errors', err(() => crypto.randomInt(5, 5)), err(() => crypto.randomInt(1.5)));

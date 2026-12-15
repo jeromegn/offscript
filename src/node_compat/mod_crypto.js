@@ -58,6 +58,7 @@ const kHostMaxOutput = 64 * 1024 * 1024;
 
 const hostCall = typeof __es.node_crypto_call === 'function' ? __es.node_crypto_call : null;
 const hostLastError = typeof __es.node_last_error === 'function' ? __es.node_last_error : () => null;
+const nativeUUID = typeof __es.node_crypto_uuid === 'function' ? __es.node_crypto_uuid : null;
 const hostKeyRaw = typeof __es.node_crypto_key_raw === 'function' ? __es.node_crypto_key_raw : null;
 const hostKeyDer = typeof __es.node_crypto_key_der === 'function' ? __es.node_crypto_key_der : null;
 
@@ -627,7 +628,7 @@ function randomBuffer(size) {
   return fillRandom(Buffer.allocUnsafe(size));
 }
 
-// Entropy shared by randomUUID and randomInt; each byte is used once.
+// Entropy for randomInt and the UUID fallback when Web Crypto is omitted.
 const kPoolSize = 2048;
 let pool = null;
 let poolOffset = kPoolSize;
@@ -742,11 +743,14 @@ function randomUUID(options) {
   let disableEntropyCache = false;
   if (options !== undefined) {
     validateObject(options, 'options');
-    if (options.disableEntropyCache !== undefined) {
-      validateBoolean(options.disableEntropyCache, 'options.disableEntropyCache');
-      disableEntropyCache = options.disableEntropyCache;
+    const disabled = options.disableEntropyCache;
+    if (disabled !== undefined) {
+      validateBoolean(disabled, 'options.disableEntropyCache');
+      disableEntropyCache = disabled;
     }
   }
+  // The Web Crypto primitive draws fresh bytes on every call.
+  if (nativeUUID !== null) return nativeUUID();
   if (disableEntropyCache) return formatUUID(call(OP_RANDOM_BYTES, null, utf8('16'), null, null), 0);
   const at = takePool(16);
   return formatUUID(pool, at);

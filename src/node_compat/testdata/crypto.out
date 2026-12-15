@@ -31,6 +31,8 @@
 "randomFillSync" true 4
 "randomFill" 10
 "uuid" true
+"uuid options" true true 3
+"uuid errors" ["TypeError","ERR_INVALID_ARG_TYPE",true]
 "randomInt" true true
 "randomInt cb" true
 "randomInt errors" ["RangeError","ERR_OUT_OF_RANGE",true] ["TypeError","ERR_INVALID_ARG_TYPE",true]

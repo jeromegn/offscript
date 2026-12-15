@@ -57446,6 +57446,11 @@ pub fn generate_module() -> WatModule {
                 if count>0 { fs_web_crypto_random(fs_view_storage(view,fs_arraybuffer_record(view.buffer)),view.byte_offset,count); }
                 return value;
             }
+            return fs_web_crypto_random_uuid();
+        }
+        // Shared by the branded Web Crypto method and node:crypto. Node
+        // must not call a user replacement of globalThis.crypto.randomUUID.
+        fn fs_web_crypto_random_uuid() -> anyref {
             fs_web_crypto_random(LinearBytes {address:free_memory_offset+128,length:16,sentinel:null},0,16);
             let out: StringBytes=[0;36]; let at: i32=0; let i: i32=0;
             while i<16 {
