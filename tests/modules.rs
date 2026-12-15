@@ -1122,3 +1122,152 @@ console.log(before + " | " + replaced + " | " + step(1));
     // QuickJS's output for the emitted JavaScript.
     assert_eq!(output, "5,10,15;2,4,6 | 1.5,3,4.5;1,2,3 | 0.5,1,1.5;0.5,1,1.5\n");
 }
+
+/// A project with packages in `node_modules`: a scoped ESM package with
+/// conditional and pattern `"exports"`, a package found through `"module"`
+/// and `"main"`, and a CommonJS package that requires a relative file, a
+/// JSON file and another package.
+fn packages(p: &Project) {
+    p.write(
+        "node_modules/@acme/esm/package.json",
+        r#"{"name":"@acme/esm","type":"module","exports":{".":{"types":"./index.d.ts","require":"./index.cjs","import":"./index.js"},"./tools/*":{"import":"./tools/*.js"},"./private/*":null}}"#,
+    );
+    p.write("node_modules/@acme/esm/index.js", "import { shout } from '@acme/esm/tools/text'; export const greet = (n) => shout('hello ' + n); export default 'esm-default';");
+    p.write("node_modules/@acme/esm/index.cjs", "throw new Error('the require condition must not be chosen');");
+    p.write("node_modules/@acme/esm/tools/text.js", "export function shout(s) { return s.toUpperCase(); }");
+    p.write("node_modules/@acme/esm/private/secret.js", "export default 1;");
+    p.write("node_modules/fields/package.json", r#"{"main":"./main.js","module":"./module.mjs"}"#);
+    p.write("node_modules/fields/module.mjs", "export const which = 'module field';");
+    p.write("node_modules/fields/main.js", "exports.which = 'main field';");
+    p.write("node_modules/cjs/package.json", r#"{"name":"cjs","main":"lib"}"#);
+    p.write(
+        "node_modules/cjs/lib/index.js",
+        "'use strict';\nconst helper = require('./helper');\nconst data = require('../data.json');\nconst dep = require('dep');\nlet optional; try { optional = require('not-installed'); } catch (e) { optional = e.code; }\nexports.add = (a, b) => helper.twice(a) + b;\nexports.version = data.version;\nexports.dep = dep;\nexports.optional = optional;\nexports.self = this === module.exports && typeof __filename === 'string' && __dirname.endsWith('lib');\n",
+    );
+    p.write("node_modules/cjs/lib/helper.js", "module.exports = { twice(n) { return n * 2; } };");
+    p.write("node_modules/cjs/data.json", r#"{"version":"1.2.3"}"#);
+    p.write("node_modules/dep/index.js", "module.exports = function dep() { return 'dep'; };");
+}
+
+#[test]
+fn checked_typescript_imports_esm_and_commonjs_packages_from_node_modules() {
+    let p = Project::new(&[
+        ("util.ts", "export function label(s: string): string { return '[' + s + ']'; }"),
+        (
+            "main.ts",
+            "import { greet } from '@acme/esm';\n\
+             import esmDefault from '@acme/esm';\n\
+             import { shout } from '@acme/esm/tools/text';\n\
+             import { which } from 'fields';\n\
+             import cjs, { add, version } from 'cjs';\n\
+             import { label } from './util';\n\
+             const sum: number = add(2, 3);\n\
+             console.log(label(greet('ts')), esmDefault, shout('x'));\n\
+             console.log(which, sum, version, cjs.dep(), cjs.optional, cjs.self, cjs.add === add);\n",
+        ),
+    ]);
+    packages(&p);
+    let (graph, sources) = p.native("main.ts").unwrap().unwrap();
+    assert!(sources.iter().any(|s| s.ends_with("node_modules/cjs/lib/helper.js")), "{sources:?}");
+    let artifact = offscript::module_bundle::compile_graph(graph, Default::default()).unwrap();
+    assert_eq!(
+        offscript::execute_javascript(&artifact.wasm).unwrap(),
+        "[HELLO TS] esm-default X\nmodule field 7 1.2.3 dep MODULE_NOT_FOUND true true\n"
+    );
+    // Types are still checked where they are known; package imports are `any`.
+    p.write("main.ts", "import { add } from 'cjs';\nconst n: number = 'wrong';\nconsole.log(add, n);\n");
+    assert!(p.native("main.ts").is_err());
+    // Unexported subpaths, missing packages, and the CommonJS bundle (HTTP)
+    // reject package imports.
+    for source in [
+        "import secret from '@acme/esm/private/secret'; console.log(secret);",
+        "import missing from 'not-installed'; console.log(missing);",
+    ] {
+        p.write("main.ts", source);
+        let error = format!("{:#}", p.native("main.ts").err().unwrap());
+        assert!(error.contains("not defined by \"exports\"") || error.contains("cannot find package"), "{error}");
+    }
+    p.write("main.ts", "import { add } from 'cjs'; console.log(add(1, 1));");
+    assert!(p.bundle("main.ts").is_err());
+}
+
+#[test]
+fn javascript_module_graphs_resolve_packages_and_extensionless_files() {
+    let p = Project::new(&[
+        ("lib/index.js", "export const fromIndex = 'index';"),
+        ("tools.js", "export const tool = 'tool';"),
+        ("legacy.cjs", "module.exports = { legacy: require('./lib/data.json').n + 1 };"),
+        ("lib/data.json", r#"{"n": 41}"#),
+        (
+            "main.mjs",
+            "import { fromIndex } from './lib';\n\
+             import { tool } from './tools';\n\
+             import legacy from './legacy.cjs';\n\
+             import { greet } from '@acme/esm';\n\
+             import { add, version } from 'cjs';\n\
+             console.log(fromIndex, tool, legacy.legacy, greet('js'), add(1, 1), version);\n",
+        ),
+    ]);
+    packages(&p);
+    let expected = "index tool 42 HELLO JS 3 1.2.3\n";
+    // Bundled whole, as `compile` does.
+    let artifact = offscript::module_bundle::compile(&p.0.join("main.mjs"), Default::default()).unwrap();
+    assert_eq!(offscript::execute_javascript(&artifact.wasm).unwrap(), expected);
+    // Loaded at run time by the CLI host, as `run` does.
+    let entry = offscript::units::compile_module_entry_with_options(&p.0.join("main.mjs"), Default::default()).unwrap();
+    let options = offscript::RunOptions { stream_output: false, ..Default::default() };
+    assert_eq!(offscript::run_program(&entry.wasm, options).unwrap(), expected);
+}
+
+/// `run --node-compat` has the host's real filesystem: node:fs and
+/// node:fs/promises round-trip files, and CommonJS packages require
+/// built-ins.
+#[test]
+fn node_compat_runs_have_real_filesystem_access() {
+    let p = Project::new(&[]);
+    p.write("node_modules/reader/index.js", "const fs = require('fs'); const path = require('node:path');\nmodule.exports = (dir) => fs.readFileSync(path.join(dir, 'out.txt'), 'utf8');\n");
+    let dir = serde_json_string(&p.0.to_string_lossy());
+    p.write(
+        "main.mjs",
+        &format!(
+            "import fs from 'node:fs';\n\
+             import fsp from 'node:fs/promises';\n\
+             import read from 'reader';\n\
+             const dir = {dir};\n\
+             fs.writeFileSync(dir + '/out.txt', 'hello');\n\
+             fs.appendFileSync(dir + '/out.txt', ' world');\n\
+             fs.mkdirSync(dir + '/sub/deep', {{ recursive: true }});\n\
+             await fsp.writeFile(dir + '/sub/deep/p.txt', 'promised');\n\
+             const listed = fs.readdirSync(dir + '/sub').join();\n\
+             const promised = await fsp.readFile(dir + '/sub/deep/p.txt', 'utf8');\n\
+             const size = fs.statSync(dir + '/out.txt').size;\n\
+             let missing; try {{ fs.readFileSync(dir + '/missing'); }} catch (e) {{ missing = e.code; }}\n\
+             fs.renameSync(dir + '/sub/deep/p.txt', dir + '/moved.txt');\n\
+             fs.rmSync(dir + '/sub', {{ recursive: true }});\n\
+             console.log(fs.readFileSync(dir + '/out.txt', 'utf8'), read(dir), listed, promised, size, missing, fs.existsSync(dir + '/sub'), fs.readFileSync(dir + '/moved.txt', 'utf8'));\n"
+        ),
+    );
+    let options = offscript::JavascriptOptions { node_compat: true, ..Default::default() };
+    let entry = offscript::units::compile_module_entry_with_options(&p.0.join("main.mjs"), options).unwrap();
+    let run = offscript::RunOptions { stream_output: false, ..Default::default() };
+    assert_eq!(
+        offscript::run_program(&entry.wasm, run).unwrap(),
+        "hello world hello world deep promised 11 ENOENT false promised\n"
+    );
+    assert_eq!(fs::read_to_string(p.0.join("out.txt")).unwrap(), "hello world");
+}
+
+fn serde_json_string(text: &str) -> String {
+    let mut out = String::from("'");
+    for c in text.chars() {
+        match c {
+            '\'' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}

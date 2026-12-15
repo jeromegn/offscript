@@ -33,6 +33,14 @@ pub(crate) struct Host {
     pub node_cwd: Option<String>,
     /// `process.argv` for the opt-in Node.js layer; `None` keeps `['node']`.
     pub node_argv: Option<Vec<String>>,
+    /// The CLI's real OS access for the opt-in Node.js layer: `node:fs` on
+    /// the host filesystem, `node:dns` through the system resolver and (with
+    /// the `http` feature) outbound `fetch()`. Off for every other host use,
+    /// which keeps `embedding::Host`'s deny-by-default answers.
+    pub cli_io: bool,
+    /// Outbound fetches of a `cli_io` run, created by its first fetch.
+    #[cfg(feature = "http")]
+    pub http: Option<std::sync::Arc<crate::embedding::HttpFetch>>,
     #[cfg(test)]
     pub fetch_probe: Option<crate::host_fetch::Probe>,
     #[cfg(test)]
@@ -73,14 +81,24 @@ impl crate::embedding::Host for Host {
             _ => false,
         }
     }
-    #[cfg(test)]
     fn start_fetch(&mut self, realm:u64, id:crate::embedding::FetchId, request:crate::embedding::FetchRequest)->bool {
-        let Some(probe)=&mut self.fetch_probe else{return false};
-        probe.starts.push((realm,id,request));true
+        #[cfg(test)]
+        if let Some(probe)=&mut self.fetch_probe { probe.starts.push((realm,id,request)); return true; }
+        #[cfg(feature = "http")]
+        if self.cli_io {
+            return self.http.get_or_insert_with(Default::default).start(realm, id, request);
+        }
+        let _ = (realm, id, request);
+        false
     }
-    #[cfg(test)]
     fn fetch_event(&mut self, realm:u64, id:crate::embedding::FetchId, event:crate::embedding::FetchEvent) {
-        if let Some(probe)=&mut self.fetch_probe {probe.events.push((realm,id,event))}
+        #[cfg(test)]
+        if let Some(probe)=&mut self.fetch_probe { probe.events.push((realm,id,event)); return; }
+        #[cfg(feature = "http")]
+        if let Some(http) = &self.http && !matches!(event, crate::embedding::FetchEvent::Pull(_)) {
+            http.cancel(id);
+        }
+        let _ = (realm, id, event);
     }
     #[cfg(test)]
     fn stream_fetch_upload(&self,_:u64,request:&crate::embedding::FetchRequest)->bool {
@@ -104,8 +122,11 @@ impl crate::embedding::Host for Host {
         probe.base_calls.set(probe.base_calls.get()+1);
         probe.bases.get(&realm).cloned()
     }
-    #[cfg(test)]
-    fn fetch_upload_limit(&self,_:u64)->usize {self.fetch_probe.as_ref().map_or(0,|p|p.limit)}
+    fn fetch_upload_limit(&self,_:u64)->usize {
+        #[cfg(test)]
+        if let Some(probe) = &self.fetch_probe { return probe.limit; }
+        if self.cli_io { crate::embedding::os::DEFAULT_MAX_IO_BYTES } else { 0 }
+    }
     #[cfg(test)]
     fn fetch_snapshot_limit(&self,_:u64)->Option<usize> { self.fetch_probe.as_ref()?.snapshot_limit }
     #[cfg(test)]
@@ -116,6 +137,39 @@ impl crate::embedding::Host for Host {
     }
     #[cfg(test)]
     fn allow_local_fetch(&self,realm:u64,_:&str)->bool {self.fetch_probe.as_ref().is_none_or(|p|p.deny_local!=Some(realm))}
+    fn dns_lookup(&mut self, _: crate::embedding::RealmId, hostname: &str, family: u8) -> Result<Vec<crate::embedding::DnsRecord>, (String, String)> {
+        if !self.cli_io {
+            return Err(("ENOTFOUND".into(), format!("getaddrinfo ENOTFOUND {hostname}")));
+        }
+        crate::embedding::StdDns::lookup(hostname, family)
+    }
+    fn fs_read_file(&mut self, _: crate::embedding::RealmId, path: &str) -> Result<Vec<u8>, crate::embedding::FsError> {
+        self.os_fs(path)?.read_file(path)
+    }
+    fn fs_write_file(&mut self, _: crate::embedding::RealmId, path: &str, data: &[u8], append: bool) -> Result<(), crate::embedding::FsError> {
+        self.os_fs(path)?.write_file(path, data, append)
+    }
+    fn fs_mkdir(&mut self, _: crate::embedding::RealmId, path: &str, recursive: bool) -> Result<(), crate::embedding::FsError> {
+        self.os_fs(path)?.mkdir(path, recursive)
+    }
+    fn fs_readdir(&mut self, _: crate::embedding::RealmId, path: &str) -> Result<Vec<crate::embedding::FsDirEntry>, crate::embedding::FsError> {
+        self.os_fs(path)?.readdir(path)
+    }
+    fn fs_stat(&mut self, _: crate::embedding::RealmId, path: &str, follow: bool) -> Result<crate::embedding::FsMetadata, crate::embedding::FsError> {
+        self.os_fs(path)?.stat(path, follow)
+    }
+    fn fs_unlink(&mut self, _: crate::embedding::RealmId, path: &str) -> Result<(), crate::embedding::FsError> {
+        self.os_fs(path)?.unlink(path)
+    }
+    fn fs_rm(&mut self, _: crate::embedding::RealmId, path: &str, recursive: bool, force: bool) -> Result<(), crate::embedding::FsError> {
+        self.os_fs(path)?.rm(path, recursive, force)
+    }
+    fn fs_rename(&mut self, _: crate::embedding::RealmId, from: &str, to: &str) -> Result<(), crate::embedding::FsError> {
+        self.os_fs(from)?.rename(from, to)
+    }
+    fn fs_realpath(&mut self, _: crate::embedding::RealmId, path: &str) -> Result<String, crate::embedding::FsError> {
+        self.os_fs(path)?.realpath(path)
+    }
     // The CLI's answer is its switch, OFFSCRIPT_MODULE_CACHE.
     fn module_cache(&self) -> bool { self.module_cache.unwrap_or_else(crate::units::module_cache::enabled) }
     fn module_policy(&self, _: crate::embedding::RealmId, _: &str, _: &str) -> crate::embedding::ModulePolicy {
@@ -151,7 +205,8 @@ impl crate::embedding::Host for Host {
         self.compilation_policy.as_ref().is_none_or(|policy| policy(realm, None))
     }
     /// Files: a relative or absolute path, or a `file:` URL, resolved
-    /// against the referrer's directory; no bare specifiers. JSON and text
+    /// against the referrer's directory, then as Node.js resolves (extensions,
+    /// directories, `#imports`, packages in `node_modules`). JSON and text
     /// modules are keyed apart from a JavaScript module at the same path.
     /// `import.meta.url` stays the prelude's `file:` URL of the key.
     fn load_module(&mut self, realm: crate::embedding::RealmId, referrer: &str, specifier: &str, kind: crate::embedding::ModuleKind) -> crate::embedding::ModuleAnswer {
@@ -191,10 +246,43 @@ impl crate::embedding::Host for Host {
             _ => {}
         }
         match std::fs::read_to_string(&path) {
+            // A CommonJS file (`.cjs`, or a package's `.js` without ES
+            // module syntax) runs through its ES module wrapper.
+            Ok(source) if kind == ModuleKind::JavaScript
+                && crate::modules::node_cjs::is_commonjs(&crate::modules::node_resolve::Resolver::new(), std::path::Path::new(&path), &source) =>
+            {
+                let builtins = self.cli_io || self.node_env.is_some();
+                match crate::modules::node_cjs::wrap(&source, std::path::Path::new(&path), &crate::modules::node_resolve::Resolver::new(), builtins) {
+                    Ok(source) => ModuleAnswer::Ready { key, url: String::new(), source },
+                    Err(error) => ModuleAnswer::Failed(format!("Cannot load module {specifier}: {error:#}")),
+                }
+            }
             Ok(source) => ModuleAnswer::Ready { key, url: String::new(), source },
             Err(error) => ModuleAnswer::Failed(format!("Cannot load module {specifier}: {error}")),
         }
     }
+}
+
+impl Host {
+    /// The host filesystem for a `cli_io` run; `EACCES` otherwise.
+    fn os_fs(&self, path: &str) -> Result<crate::embedding::StdFs, crate::embedding::FsError> {
+        if self.cli_io { Ok(crate::embedding::StdFs::unrestricted()) } else { Err(crate::embedding::FsError::eacces(path)) }
+    }
+}
+
+/// Deliver a `cli_io` run's outbound fetches as they complete, each followed
+/// by the guest's microtask checkpoint, until none is in flight.
+#[cfg(feature = "http")]
+fn drive_host_fetches(store: &mut Store<Host>, runtime: &Instance) -> Result<()> {
+    while let Some(http) = store.data().http.clone() {
+        if http.wait_and_drain(&mut *store, None).map_err(|e| wasmtime::format_err!("{e:#}"))? == 0 {
+            break;
+        }
+        if let Some(drain) = runtime.get_func(&mut *store, "func/fs_promise_drain") {
+            drain.call(&mut *store, &[], &mut [])?;
+        }
+    }
+    Ok(())
 }
 
 fn bounded_file_read(path: impl AsRef<std::path::Path>, limit: u64) -> std::io::Result<Vec<u8>> {
@@ -890,6 +978,7 @@ fn run_module_preloaded(
                     node_env: node_env.clone(),
                     node_cwd: node_cwd.clone(),
                     node_argv: node_argv.clone(),
+                    cli_io: node,
                     ..Host::default()
                 },
             );
@@ -975,8 +1064,13 @@ fn run_module_preloaded(
                         .call(&mut store, Some(entry))?;
                     instance.get_typed_func::<(), i32>(&mut store, crate::units::PAGE_FINISH)?.call(&mut store, ())
                 } else {
-                    instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
-                        .context("expected an Offscript core Wasm artifact")?.call(&mut store, ())
+                    let code = instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
+                        .context("expected an Offscript core Wasm artifact")?.call(&mut store, ())?;
+                    #[cfg(feature = "http")]
+                    if store.data().http.is_some() {
+                        drive_host_fetches(&mut store, &runtime)?;
+                    }
+                    Ok(code)
                 }
             })().with_context(|| {
                 format!(

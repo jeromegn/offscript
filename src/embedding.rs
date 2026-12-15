@@ -1009,6 +1009,12 @@ pub use retaining_paths::{named_retaining_paths, RetainingPathLabels};
 mod host_entry;
 pub use host_entry::{ListenerList, PageEntry};
 
+/// Opt-in OS building blocks for the deny-by-default `Host` hooks.
+pub mod os;
+pub use os::{StdDns, StdEnv, StdFs};
+#[cfg(feature = "http")]
+pub use os::{HttpFetch, IpFilter};
+
 #[cfg(test)]
 #[path="../tests/support/standalone_host.rs"]
 mod standalone_host;

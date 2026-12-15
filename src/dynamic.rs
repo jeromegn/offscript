@@ -5395,12 +5395,12 @@ pub(crate) fn resolve_module(referrer: &str, specifier: &str) -> Option<String> 
         let path = std::fs::canonicalize(path).ok()?;
         return path.is_file().then(|| path.to_string_lossy().into_owned());
     }
-    if !(specifier.starts_with("./") || specifier.starts_with("../") || specifier.starts_with('/')) {
-        return None;
-    }
-    let base = std::path::Path::new(referrer).parent()?;
-    let path = std::fs::canonicalize(base.join(specifier)).ok()?;
-    path.is_file().then(|| path.to_string_lossy().into_owned())
+    // An exact file first; then extensions, directories, `#imports` and
+    // packages in `node_modules`, as Node.js resolves (src/node_resolve.rs).
+    let referrer = std::path::Path::new(referrer);
+    referrer.parent()?;
+    let path = crate::modules::node_resolve::resolve_import(referrer, specifier)?;
+    Some(path.to_string_lossy().into_owned())
 }
 
 /// A `file:` URL's path with its percent escapes decoded.

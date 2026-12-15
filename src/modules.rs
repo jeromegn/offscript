@@ -12,6 +12,19 @@ use tsrs_core::{
     CompilerOptions, ModuleDetectionKind, ModuleKind, P, ScriptKind, ScriptTarget, Tristate,
 };
 
+/// Node.js-style resolution (`node_modules`, `package.json` exports and
+/// imports, extension probing), shared with the module bundler and loader.
+#[path = "node_resolve.rs"]
+pub(crate) mod node_resolve;
+/// CommonJS files wrapped as ES modules.
+#[path = "node_cjs.rs"]
+pub(crate) mod node_cjs;
+
+/// The specifier a checked module's package import is rewritten to: an
+/// untyped (`any`) ambient module, replaced by the package's key when the
+/// graph is linked.
+const EXTERNAL_PREFIX: &str = "offscript-external:";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Language {
     TypeScript,
@@ -102,6 +115,7 @@ fn build_native(
     let mut javascript = vec![None; graph.files.len()];
     let mut edges = vec![vec![]; graph.files.len()];
     let mut builtin_edges: Vec<Vec<(String, String)>> = vec![vec![]; graph.files.len()];
+    let mut external_edges: Vec<Vec<(String, usize)>> = vec![vec![]; graph.files.len()];
     for (id, file) in graph.files.iter().enumerate() {
         let Some(emitted) = outputs.remove(&file.virtual_path) else {
             continue;
@@ -137,6 +151,10 @@ fn build_native(
                 && let Some((canonical, _)) = crate::node_compat::resolve_builtin(&specifier)
             {
                 builtin_edges[id].push((specifier, canonical.to_owned()));
+            } else if let Some(index) = specifier.strip_prefix(EXTERNAL_PREFIX).and_then(|i| i.parse::<usize>().ok())
+                && index < graph.externals.len()
+            {
+                external_edges[id].push((specifier, index));
             } else {
                 bail!("emitter introduced an unknown dependency");
             }
@@ -172,9 +190,20 @@ fn build_native(
         for (specifier, canonical) in &builtin_edges[id] {
             table.insert((key(id), specifier.clone()), canonical.clone());
         }
+        for (specifier, index) in &external_edges[id] {
+            table.insert((key(id), specifier.clone()), crate::module_bundle::relative(&base, &graph.externals[*index]));
+        }
         modules.push((key(id), javascript));
     }
-    let sources = graph.files.iter().map(|f| f.path.clone()).collect();
+    // The packages' own graphs, unchecked, after the checked modules.
+    let mut sources: Vec<PathBuf> = graph.files.iter().map(|f| f.path.clone()).collect();
+    if !graph.externals.is_empty() {
+        let (external_modules, external_table, external_paths) =
+            crate::module_bundle::external_modules(&base, &graph.externals, node_compat)?;
+        modules.extend(external_modules);
+        table.extend(external_table);
+        sources.extend(external_paths);
+    }
     let base = format!("{}/", base.display());
     Ok(Some((crate::module_bundle::Graph { modules, edges: table, base: Some(base) }, sources)))
 }
@@ -197,6 +226,11 @@ struct Graph {
     /// When `true`, Node.js built-ins (`node:*` and bare names) are accepted
     /// and type-checked against `NODE_COMPAT_DTS`.
     node_compat: bool,
+    /// Package files (`node_modules`) the native graph imports. They are not
+    /// checked: each import is typed `any`, and the files join the runtime
+    /// graph unchanged (CommonJS ones wrapped).
+    externals: Vec<PathBuf>,
+    resolver: node_resolve::Resolver,
 }
 
 fn parse(path: &str, source: &str, language: Language) -> Result<P<SourceFile>> {
@@ -492,7 +526,39 @@ impl Graph {
             {
                 continue;
             }
-            let target = resolve(&path, specifier.text())?;
+            let text = specifier.text();
+            let mut target = None;
+            if self.native && !(text.starts_with("./") || text.starts_with("../") || text.starts_with('/')) {
+                // A package (`pkg`, `@scope/pkg/sub`) or subpath import (`#x`).
+                let found = self
+                    .resolver
+                    .resolve(&path, text, node_resolve::Mode::Import)
+                    .map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?
+                    .with_context(|| format!("{}: cannot find package {text:?}", path.display()))?;
+                let local = text.starts_with('#')
+                    && !node_resolve::in_node_modules(&found)
+                    && found.extension().is_some_and(|e| e == "ts" || e == "js");
+                if !local {
+                    let index = match self.externals.iter().position(|p| *p == found) {
+                        Some(index) => index,
+                        None => {
+                            self.externals.push(found);
+                            self.externals.len() - 1
+                        }
+                    };
+                    replacements.push((
+                        tsrs_scanner::skip_trivia(&source, specifier.pos().expect_source("parsed specifier")) as usize,
+                        specifier.end().expect_source("parsed specifier") as usize,
+                        serde_json::to_string(&format!("{EXTERNAL_PREFIX}{index}"))?,
+                    ));
+                    continue;
+                }
+                target = Some(found);
+            }
+            let target = match target {
+                Some(target) => target,
+                None => resolve(&path, text)?,
+            };
             let language = if target.extension().is_some_and(|e| e == "ts") {
                 Language::TypeScript
             } else {
@@ -618,6 +684,10 @@ fn checked_emit(
     } else {
         include_str!("script.d.ts").into()
     };
+    let mut host_types = host_types;
+    for index in 0..graph.externals.len() {
+        host_types.push_str(&format!("declare module \"{EXTERNAL_PREFIX}{index}\";\n"));
+    }
     let node_dts = node_compat.then_some(("/offscript/node_compat.d.ts", crate::node_compat::NODE_COMPAT_DTS));
     let fs = tsrs_vfs::vfstest::from_map(
         graph

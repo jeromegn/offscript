@@ -112,17 +112,20 @@ impl<'a> Visit<'a> for Await {
     }
 }
 
-/// Resolve `specifier` from the module at `referrer` (an absolute path).
-fn resolve(referrer: &Path, specifier: &str) -> Option<PathBuf> {
-    if !(specifier.starts_with("./") || specifier.starts_with("../") || specifier.starts_with('/')) {
-        return None;
-    }
-    let path = std::fs::canonicalize(referrer.parent()?.join(specifier)).ok()?;
-    path.is_file().then_some(path)
+use crate::modules::{node_cjs, node_resolve};
+
+/// Resolve `specifier` from the module at `referrer` (an absolute path):
+/// an exact file first, then Node.js resolution (src/node_resolve.rs).
+/// `Err` when a package refuses the request.
+fn resolve(resolver: &node_resolve::Resolver, referrer: &Path, specifier: &str) -> Result<Option<PathBuf>> {
+    resolver
+        .resolve(referrer, specifier, node_resolve::Mode::Import)
+        .map_err(|error| anyhow::anyhow!("{}: {error}", referrer.display()))
 }
 
-/// The module sources a JSON or text import becomes, as in the host loader.
-fn synthesized(kind: u8, text: String, path: &Path) -> Result<String> {
+/// The module sources a JSON or text import becomes, as in the host loader;
+/// a CommonJS file (src/node_cjs.rs) becomes its ES module wrapper.
+fn synthesized(kind: u8, text: String, path: &Path, resolver: &node_resolve::Resolver, node: bool) -> Result<String> {
     Ok(match kind {
         1 => {
             serde_json::from_str::<serde_json::Value>(&text)
@@ -130,8 +133,99 @@ fn synthesized(kind: u8, text: String, path: &Path) -> Result<String> {
             format!("export default __es.module_parse({});", serde_json::Value::String(text))
         }
         2 => format!("export default {};", serde_json::Value::String(text)),
+        _ if node_cjs::is_commonjs(resolver, path, &text) => node_cjs::wrap(&text, path, resolver, node)?,
         _ => text,
     })
+}
+
+/// The static and literal dynamic requests of `source`, parsed only.
+fn requests(source: &str, name: &str) -> Result<Vec<Request>> {
+    let arena = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::mjs())
+        .with_options(oxc_parser::ParseOptions { skip_trivia: true, ..Default::default() })
+        .parse();
+    if let Some(error) = parsed.diagnostics.first() {
+        bail!("{name}: {}", crate::early_errors::diagnostic(source, error));
+    }
+    let mut requests = Vec::new();
+    for statement in &parsed.program.body {
+        let (source, clause) = match statement {
+            Statement::ImportDeclaration(d) => (&d.source, d.with_clause.as_deref()),
+            Statement::ExportFromDeclaration(d) => (&d.source, d.with_clause.as_deref()),
+            Statement::ExportAllDeclaration(d) => (&d.source, d.with_clause.as_deref()),
+            _ => continue,
+        };
+        let kind = crate::oxc_module::attributes(clause);
+        requests.push(Request { specifier: specifier(source), kind: if kind > 2 { 0 } else { kind }, static_import: true });
+    }
+    let mut imports = Imports { requests, discover_requests: true, async_iteration: false, unsupported_phase: false };
+    imports.visit_program(&parsed.program);
+    Ok(imports.requests)
+}
+
+/// The modules package imports of a checked graph reach (`entries`, files
+/// found in `node_modules`): (key, source) entry-first in discovery order,
+/// their edges (referrer key, specifier) to key, and their paths. Keys are
+/// relative to `base`. Node.js built-ins map to their `node:` keys, which
+/// `Graph::prepare` embeds.
+pub(crate) fn external_modules(
+    base: &Path,
+    entries: &[PathBuf],
+    node: bool,
+) -> Result<(Vec<(String, String)>, BTreeMap<(String, String), String>, Vec<PathBuf>)> {
+    let resolver = node_resolve::Resolver::new();
+    let mut modules = Vec::new();
+    let mut table = BTreeMap::new();
+    let mut paths = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut queue: VecDeque<PathBuf> = entries.iter().cloned().collect();
+    for entry in entries {
+        seen.insert(entry.clone());
+    }
+    while let Some(path) = queue.pop_front() {
+        ensure!(
+            !path.extension().is_some_and(|e| e == "ts" || e == "mts" || e == "cts" || e == "tsx"),
+            "{}: TypeScript sources in packages are not supported; import the package's JavaScript",
+            path.display()
+        );
+        let key = relative(base, &path);
+        let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        let source = if path.extension().is_some_and(|e| e == "json") {
+            serde_json::from_str::<serde::de::IgnoredAny>(&text)
+                .with_context(|| format!("{}: not JSON", path.display()))?;
+            format!("export default JSON.parse({});", serde_json::Value::String(text))
+        } else {
+            synthesized(0, text, &path, &resolver, node)?
+        };
+        let name = path.display().to_string();
+        for Request { specifier, kind, static_import } in requests(&source, &name)? {
+            if kind != 0 {
+                ensure!(!static_import, "{name}: import attributes in packages are not supported ({specifier:?})");
+                continue;
+            }
+            let builtin = node.then(|| crate::node_compat::resolve_builtin(&specifier)).flatten();
+            let target_key = match builtin {
+                Some((canonical, _)) => canonical.to_owned(),
+                None => match resolve(&resolver, &path, &specifier) {
+                    Ok(Some(target)) => {
+                        let target_key = relative(base, &target);
+                        if seen.insert(target.clone()) {
+                            queue.push_back(target);
+                        }
+                        target_key
+                    }
+                    Err(error) if static_import => return Err(error),
+                    _ if static_import => bail!("{name}: cannot resolve {specifier:?}"),
+                    _ => continue,
+                },
+            };
+            table.insert((key.clone(), specifier), target_key);
+        }
+        modules.push((key, source));
+        paths.push(path);
+    }
+    ensure!(modules.len() <= u16::MAX as usize, "too many modules");
+    Ok((modules, table, paths))
 }
 
 /// What the graph needs from the runtime.
@@ -233,12 +327,13 @@ fn graph(entry: &Path, units: bool, policy:crate::WebLinking, node: bool) -> Res
     let mut queue = VecDeque::from([(Pending::File(entry.clone()), 0u8)]);
     let entry_key = relative(&base, &entry);
     seen.insert(entry_key.clone());
+    let resolver = node_resolve::Resolver::new();
     while let Some((pending, kind)) = queue.pop_front() {
         let (key, source, name, path) = match pending {
             Pending::File(path) => {
                 let key = typed_key(&relative(&base, &path), kind);
                 let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-                let source = synthesized(kind, text, &path)?;
+                let source = synthesized(kind, text, &path, &resolver, node)?;
                 (key, source, path.display().to_string(), Some(path))
             }
             Pending::Builtin(key, source) => (key.to_owned(), source.to_owned(), key.to_owned(), None),
@@ -246,20 +341,27 @@ fn graph(entry: &Path, units: bool, policy:crate::WebLinking, node: bool) -> Res
         let requests = analyze(&source, &name, units, true, &mut needs)?;
         if kind == 0 {
             for Request { specifier, kind: request_kind, static_import } in requests {
-                let builtin = || (node && request_kind == 0).then(|| crate::node_compat::resolve_builtin(&specifier)).flatten();
-                let (target_key, target) = match path.as_deref().and_then(|path| resolve(path, &specifier)) {
-                    Some(target) => (typed_key(&relative(&base, &target), request_kind), Pending::File(target)),
-                    None => match builtin() {
-                        Some((key, source)) => (key.to_owned(), Pending::Builtin(key, source)),
-                        None => {
-                            // A static import must resolve; a literal import() that
-                            // does not is left to reject at run time.
-                            if static_import {
-                                bail!("{name}: cannot resolve {specifier:?}");
-                            }
-                            continue;
-                        }
+                // Built-ins win over packages of the same name, as in Node.js.
+                let builtin = (node && request_kind == 0).then(|| crate::node_compat::resolve_builtin(&specifier)).flatten();
+                let file = match (builtin, path.as_deref()) {
+                    (None, Some(path)) => match resolve(&resolver, path, &specifier) {
+                        Ok(file) => file,
+                        Err(error) if static_import => return Err(error),
+                        Err(_) => None,
                     },
+                    _ => None,
+                };
+                let (target_key, target) = match (builtin, file) {
+                    (Some((key, source)), _) => (key.to_owned(), Pending::Builtin(key, source)),
+                    (None, Some(target)) => (typed_key(&relative(&base, &target), request_kind), Pending::File(target)),
+                    (None, None) => {
+                        // A static import must resolve; a literal import() that
+                        // does not is left to reject at run time.
+                        if static_import {
+                            bail!("{name}: cannot resolve {specifier:?}");
+                        }
+                        continue;
+                    }
                 };
                 table.insert(format!("{key}\0{specifier}\0{request_kind}"), target_key.clone());
                 if seen.insert(target_key) {
