@@ -10,7 +10,7 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         match arg.as_str() {
             "--out" => out = Some(PathBuf::from(args.next().context("--out DIR")?)),
             "--config" => {
-                let raw = args.next().context("--config default|cli|bowser")?;
+                let raw = args.next().context("--config default|cli|browser")?;
                 profile = raw.parse()?;
             }
             "--target" => {
@@ -29,14 +29,14 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 );
             }
             "--host-fetch" => host_fetch = true,
-            "--node-compat" => node_compat = true,
+            "--node" | "--node-compat" => node_compat = true,
             _ => bail!("unknown precompile argument {arg}"),
         }
     }
     let out = out.context("precompile requires --out DIR")?;
     ensure!(
         runtime_specs.is_empty() || (!host_fetch && !node_compat),
-        "pass +host_fetch/+node_compat inside --runtime specs instead of mixing --runtime with --host-fetch/--node-compat"
+        "pass +host_fetch/+node_compat inside --runtime specs instead of mixing --runtime with --host-fetch/--node"
     );
     let targets = if !runtime_specs.is_empty() {
         offscript::parse_runtime_targets(&runtime_specs.join(","))?
@@ -59,7 +59,7 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let profile_label = match profile {
         offscript::Profile::Default => "default",
         offscript::Profile::Cli => "CLI",
-        offscript::Profile::Browser => "Bowser",
+        offscript::Profile::Browser => "browser",
     };
     let runtime_labels: Vec<String> = targets.iter().map(|t| t.describe()).collect();
     println!(

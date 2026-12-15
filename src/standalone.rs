@@ -272,12 +272,20 @@ pub fn precompile(wasm: &[u8], runtime: Runtime, target: &StandaloneTarget) -> R
 /// The executable a standalone program for `target` is appended to, with any
 /// earlier bundle (and Mach-O signature) still attached: `runner` when given,
 /// this executable for its own triple, else a release build of this version
-/// from `$OFFSCRIPT_RUNNER_DIR`, the cache, or GitHub.
+/// from `$OFFSCRIPT_RUNNER_DIR`, the cache, or GitHub. A download needs the
+/// user's approval: see [`runner_bytes_with_approval`].
 pub fn runner_bytes(target: &StandaloneTarget, runner: Option<&Path>) -> Result<Vec<u8>> {
+    runner_bytes_with_approval(target, runner, false)
+}
+
+/// [`runner_bytes`], where `approve_download` (`compile --yes`) allows a
+/// download from GitHub without asking. Otherwise an interactive terminal is
+/// asked first, and a non-interactive caller gets an error naming the URL.
+pub fn runner_bytes_with_approval(target: &StandaloneTarget, runner: Option<&Path>, approve_download: bool) -> Result<Vec<u8>> {
     let path = match runner {
         Some(path) => path.to_path_buf(),
         None if target.is_host() => std::env::current_exe().context("locating this executable")?,
-        None => cross_runner(target.triple())?,
+        None => cross_runner(target.triple(), approve_download)?,
     };
     std::fs::read(&path).with_context(|| format!("reading runner {}", path.display()))
 }
@@ -292,7 +300,7 @@ fn cache_root() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache/offscript"))
 }
 
-fn cross_runner(triple: &str) -> Result<PathBuf> {
+fn cross_runner(triple: &str, approve_download: bool) -> Result<PathBuf> {
     let version = env!("CARGO_PKG_VERSION");
     if let Some(directory) = std::env::var_os("OFFSCRIPT_RUNNER_DIR").filter(|d| !d.is_empty()) {
         let path = PathBuf::from(directory).join(format!("offscript-{triple}"));
@@ -312,15 +320,49 @@ fn cross_runner(triple: &str) -> Result<PathBuf> {
         bail!("no runner for {triple} (OFFSCRIPT_OFFLINE=1); {help}");
     }
     let directory = cached.with_context(|| format!("no runner for {triple} and no cache directory; {help}"))?;
+    if !approve_download {
+        use std::io::IsTerminal;
+        let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+        confirm_download(triple, interactive, &mut std::io::stdin().lock(), &mut std::io::stderr())?;
+    }
     download_runner(triple, &directory).with_context(|| format!("no runner for {triple}; {help}"))
+}
+
+/// The release archive of this version's runner for `triple`.
+fn runner_url(triple: &str) -> (String, String) {
+    let version = env!("CARGO_PKG_VERSION");
+    let name = format!("offscript-v{version}-{triple}");
+    let url = format!("https://github.com/jeromegn/offscript/releases/download/v{version}/{name}.tar.gz");
+    (name, url)
+}
+
+/// Ask before downloading the runner for `triple`: an error when `interactive`
+/// is false (no terminal to ask on), or unless the answer read from `input`
+/// is y or yes.
+fn confirm_download(triple: &str, interactive: bool, input: &mut impl std::io::BufRead, prompt: &mut impl Write) -> Result<()> {
+    let version = env!("CARGO_PKG_VERSION");
+    let (_, url) = runner_url(triple);
+    ensure!(
+        interactive,
+        "no cached runner for {triple} in non-interactive mode; pass --runner /path/to/offscript-{triple}, \
+         set $OFFSCRIPT_RUNNER_DIR, or pass --yes to download {url}"
+    );
+    write!(prompt, "Download Offscript v{version} runner for {triple} from GitHub Releases ({url})? [y/N] ")?;
+    prompt.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer).context("reading the answer")?;
+    let answer = answer.trim().to_ascii_lowercase();
+    ensure!(
+        answer == "y" || answer == "yes",
+        "download cancelled; pass --runner /path/to/offscript-{triple} or set $OFFSCRIPT_RUNNER_DIR"
+    );
+    Ok(())
 }
 
 /// Fetch this version's release archive for `triple`, check it against its
 /// published SHA-256, and keep its executable in `directory`.
 fn download_runner(triple: &str, directory: &Path) -> Result<PathBuf> {
-    let version = env!("CARGO_PKG_VERSION");
-    let name = format!("offscript-v{version}-{triple}");
-    let url = format!("https://github.com/jeromegn/offscript/releases/download/v{version}/{name}.tar.gz");
+    let (name, url) = runner_url(triple);
     std::fs::create_dir_all(directory)?;
     let scratch = directory.join(format!(".download-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
@@ -1135,6 +1177,26 @@ mod macho {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runner_download_asks_first_and_refuses_without_a_terminal() {
+        let triple = "aarch64-unknown-linux-gnu";
+        let (_, url) = runner_url(triple);
+        let mut prompt = Vec::new();
+        let error = confirm_download(triple, false, &mut &b"y\n"[..], &mut prompt).unwrap_err().to_string();
+        assert!(error.contains("non-interactive") && error.contains("--yes") && error.contains(&url), "{error}");
+        assert!(prompt.is_empty(), "nothing is asked without a terminal");
+        for answer in ["y\n", "YES\n", " yes \r\n"] {
+            let mut prompt = Vec::new();
+            confirm_download(triple, true, &mut answer.as_bytes(), &mut prompt).unwrap();
+            let prompt = String::from_utf8(prompt).unwrap();
+            assert!(prompt.contains(&url) && prompt.ends_with("[y/N] "), "{prompt}");
+        }
+        for answer in ["\n", "n\n", "no\n", "", "yep\n"] {
+            let error = confirm_download(triple, true, &mut answer.as_bytes(), &mut Vec::new()).unwrap_err().to_string();
+            assert!(error.contains("download cancelled"), "{error}");
+        }
+    }
 
     struct Scratch(PathBuf);
     impl Scratch {

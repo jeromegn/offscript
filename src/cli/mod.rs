@@ -9,126 +9,67 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const HELP: &str = "Offscript — TypeScript / JavaScript on Wasmtime
+const HELP: &str = "Offscript — TypeScript and JavaScript, compiled ahead of time to Wasm
 
 Usage:
-  offscript run INPUT [--mode native|js] [--gc-heap-mib N] [--fuel N] [--microtask-budget N] [--max-call-depth N]
-                    [--link whole|runtime] [--module]
-                    [--regexp-engine auto|always|never] [--normalizer auto|always|never]
-                    [--no-type-hints] [--node-compat] [-- ARGS...]
-  offscript run SCRIPT.js [SCRIPT.js | --inline SCRIPT.js] ... [--gc-heap-mib N] [--fuel N]
-  offscript run SCRIPT.js --lazy
-  offscript compile INPUT [-o OUTPUT.wasm] [--mode native|js] [--runtime script|http] [--link whole|runtime]
-                      [--regexp-engine auto|always|never] [--normalizer auto|always|never] [--web-linking names|conservative|all] [--embed-source]
-                      [--no-type-hints] [--node-compat]
-  offscript compile --standalone INPUT [-o EXECUTABLE] [--target TARGET] [--runner PATH] [compile options]
-  offscript serve INPUT [--mode js] [--listen IP:PORT] [--workers N]
-  offscript repl [--lang js|ts] [--mode js] [--gc-heap-mib N]
-  offscript precompile --out DIR [--config default|cli|bowser] [--target baseline|x86-64-v2|x86-64-v3|native]
-                       [--runtime SPEC[,SPEC...] | --host-fetch --node-compat]
-  offscript compare [input.ts] [output-directory] [--bench ...]
+  offscript run INPUT [options] [-- ARGS...]
+  offscript compile INPUT [-o EXECUTABLE] [--target TARGET] [--runner PATH] [-y] [options]
+  offscript compile --wasm INPUT [-o OUTPUT.wasm] [options]
+  offscript serve INPUT [--listen IP:PORT] [--workers N] [options]
+  offscript repl [--lang js|ts]
 
-INPUT is a .ts, .js, .mjs or .wasm file. Use --lang ts|js for other source extensions.
-TypeScript defaults to the strict native subset. --mode js checks with TypeScript 7
-and emits JavaScript for the generic Wasm backend; it never falls back silently.
-JavaScript uses the generic backend. JavaScript and --mode js TypeScript scripts
-can import local .ts/.js files by relative path, running on native ES module
-records: cycles, namespace imports and re-exports, top-level await, import()
-and import.meta work. HTTP programs bundle static, acyclic named imports only.
-Native mode remains single-file.
-Compile emits portable Wasm without executing the program. --link runtime instead
-emits a small module linked against this executable's separately compiled runtime
-(JavaScript or native TypeScript scripts); run links it, but other Offscript builds cannot.
-Run accepts source directly or a previously compiled Offscript core Wasm file.
-Arguments after INPUT -- reach a --node-compat program as process.argv
-([offscript, INPUT, ARGS...]).
-Compile --standalone writes one executable (default: INPUT's name without its
-extension, in the current directory) that runs the program with no other files:
-this executable with the program's native code and Wasm appended. Its arguments
-become process.argv; an HTTP program (--runtime http) takes serve's server
-options. --target selects the machine: baseline (default: x86-64-v2 or base
-AArch64), x86-64-v2, x86-64-v3 or native for this one, or x86_64-unknown-linux-gnu
-(linux-x64), aarch64-unknown-linux-gnu (linux-arm64) or aarch64-apple-darwin
-(macos-arm64). Another target needs that target's offscript executable of this
-version: --runner PATH, $OFFSCRIPT_RUNNER_DIR/offscript-TRIPLE, or the cache,
-which is filled from the GitHub release unless OFFSCRIPT_OFFLINE=1. On macOS the
-executable is signed ad hoc; one built elsewhere for macOS needs
-codesign --force --sign - there. A machine the native code does not fit
-compiles the Wasm instead.
-Run links JavaScript-mode programs (.js, .mjs, .ts --mode js) against this
-executable's cached runtime by default; --link whole compiles them as one module
-(native TypeScript, HTTP and --regexp-engine/--normalizer programs run whole).
+Commands:
+  run       Compile and run a program. INPUT is a .ts, .mts, .js or .mjs file,
+            or a module written by compile --wasm.
+  compile   Write a self-contained native executable for INPUT (default: INPUT's
+            name without its extension). It needs no other files; its arguments
+            become process.argv, and an HTTP program takes serve's options.
+            With --wasm, write an Offscript Wasm GC module for run and serve
+            (default: INPUT with a .wasm extension), as -o NAME.wasm also does.
+  serve     Run an HTTP program (requires a build with --features http).
+  repl      Read, evaluate and print JavaScript, or checked TypeScript with --lang ts.
+
+Options:
+  --mode js|native        TypeScript is checked with TypeScript 7 (js, the default).
+                          native selects the experimental native TypeScript subset
+                          for run and compile; it never falls back silently.
+  --lang ts|js            The source language when the extension does not say.
+  --node                  Node.js compatibility (run and compile, experimental):
+                          Buffer, process, setImmediate, global and node: modules.
+  --module                Treat a JavaScript input as an ES module (.mjs always is).
+  --runtime script|http   compile an HTTP program for serve (default: script).
+  --no-type-hints         Do not use TypeScript types to guide code generation.
+  --embed-source          Keep the program's text for Function.prototype.toString.
+  --gc-heap-mib N         Initial GC heap (run: 16, repl: 4, serve: 2); it can grow.
+  --fuel N                Stop run after N units of work.
+  --microtask-budget N    Throw once one microtask checkpoint has run N jobs.
+  --max-call-depth N      Calls nested deeper throw a RangeError (default 1000; 0: none).
+  --link whole|runtime    run: link against this executable's cached runtime
+                          (runtime, the default) or compile one module (whole).
+                          compile --wasm --link runtime writes a module only this
+                          offscript build can run.
+
+Standalone executables:
+  --target TARGET         baseline (default), x86-64-v2, x86-64-v3, native,
+                          linux-x64, linux-arm64 or macos-arm64 (or a target triple).
+  --runner PATH           The offscript executable of this version for TARGET.
+  -y, --yes               Download a missing runner from GitHub Releases without asking.
+  Another machine needs that target's runner: --runner PATH,
+  $OFFSCRIPT_RUNNER_DIR/offscript-TRIPLE, or the cache, filled from GitHub
+  Releases after confirmation (never when OFFSCRIPT_OFFLINE=1). An executable
+  built elsewhere for macOS needs codesign --force --sign - there.
+
+Serve:
+  --listen IP:PORT        Default 127.0.0.1:8000.
+  --workers N             Worker threads (default 1).
+  --timeout-ms N          Per-request time limit (default 30000).
+  --max-requests N        Requests in flight (default 256).
+  --gc-target-percent N   Override automatic heap growth.
+  --gc-idle-ms N          Reclaim unused GC pages after idle (default 1000; 0: never).
+
+Programs can import local .ts and .js files by relative path as ES modules.
 The runtime cache is $OFFSCRIPT_CACHE_DIR, $XDG_CACHE_HOME/offscript or
-~/.cache/offscript; an unusable cache only costs time. Run also keeps each
-.js script's unit and native code there by its text, and each .wasm program's
-native code, so an unchanged program is not compiled again.
-Run with several .js scripts runs them as one page, in order: each declares its
-functions and vars when it runs, an uncaught exception is reported and the next
-script still runs, and microtasks run after each script. Each external script
-is its own cached unit, linked (largest first) before any script runs, so a
-page reuses the units of scripts it shares with pages seen before; --inline
-scripts are compiled when their turn comes, not cached.
-A .mjs input, or any JavaScript input with --module, is an ES module loaded
-without the TypeScript front end: run loads its graph (relative paths and file:
-URLs, JSON modules) from the file system as linked units; compile bundles it.
-In --mode js, TypeScript types also guide code generation as run-time-checked
-hints; --no-type-hints compiles the emitted JavaScript without them.
-A script's microtasks run in one checkpoint after its last statement, so run
-sets no limit on them by default; --microtask-budget N throws once one
-checkpoint has run N jobs (library and test harness default: 100000).
-Calls that nest deeper than the call depth (default 1000; --max-call-depth N, 0
-for none) throw a RangeError the program can catch, instead of exhausting
-the guest's stack.
---regexp-engine auto (the default) links the RegExp engine unless the program
-provably cannot create or run a regular expression; never omits it, and
-creating a RegExp then throws an error (JavaScript-mode scripts only).
---node-compat (run and compile, JavaScript; experimental) adds the opt-in Node.js
-layer: Buffer, process, setImmediate, global and node: built-in modules
-(node:buffer, node:events, node:path, ...). Run gives it the process's
-environment and working directory; a compiled unit runs with its runtime.
---web-linking names (compile, whole JavaScript; default) selects named web globals.
-conservative preserves capability analysis; all carries every enabled web group.
---normalizer works the same for the Unicode normalizer behind
-String.prototype.normalize and localeCompare.
---tiered (run, JavaScript; experimental) interprets supported functions and
-compiles them when hot. ES modules keep their top levels native. OFFSCRIPT_TIER_THRESHOLD=0,inf,2 selects
-eager, interpreter-only, or a low threshold.
-
-Eval and Function constructor code starts in tier 0 by default, promoting hot
-functions in the background. Ordinary scripts stay eager. --no-eval-tier0 (run)
-or OFFSCRIPT_EVAL_TIER0=0 selects eager native dynamic code. --eval-tier0
-overrides that opt-out. OFFSCRIPT_EVAL_TIER_THRESHOLD
-sets its promotion threshold without selecting tiering for ordinary scripts.
-
---lazy (run and compile --link runtime, one .js script; experimental) compiles the
-script's top level and the functions that may run at load, and every other
-function on its first call, in batches compiled while the program runs.
-Running a module graph also supports --lazy.
-OFFSCRIPT_TIERED_MODULES=0 selects eager modules for both run flags.
-Top-level units can be cached; batches compile per store.
-Compiled modules hold only the position of each function in its script: the host
-supplies the text for Function.prototype.toString, and run does when it compiles
-the source itself. --embed-source adds the scripts' text to the Wasm file as a
-custom section, for a later run (or another host) that has no other copy.
-
-HTTP: serve and --runtime http require a build with --features http.
-TypeScript HTTP applications require --mode js. Default listen: 127.0.0.1:8000.
-Serve also accepts --timeout-ms N, --max-requests N and --gc-heap-mib N.
-Use --gc-target-percent N to override automatic heap growth (50% below 8 MiB
-per worker, 65% above), and --gc-idle-ms N
-(default 1000, 0 disables) to reclaim unused GC pages after idle on Linux.
-Linux builds use jemalloc with one background purging thread per process
-(OFFSCRIPT_ALLOCATOR_BACKGROUND_THREAD=0 turns it off). Build with --no-default-features to use the system allocator. In Linux/glibc system builds,
---native-heap-idle-ms N opts into trimming after idle and GC (default 0, disabled).
-Use compile --runtime http followed by serve to separate source compilation.
-Use --memory-details to enable GET /__offscript/diagnostics/memory and
-POST /__offscript/diagnostics/trim?level=light|full (opt-in
-addresses, capacities and GC counters; does not collect garbage).
-
-REPL: persistent synchronous JavaScript by default; checked TypeScript is available
-with repl --lang ts --mode js. Enter .help for commands. No native-subset REPL yet.
-Initial GC heap defaults to 16 MiB for run, 4 MiB for repl, 2 MiB for serve; it can grow.
-The old positional comparison invocation remains supported.
+~/.cache/offscript; an unchanged program is not compiled again.
 ";
 
 #[derive(Clone, Copy, PartialEq)]
@@ -178,12 +119,19 @@ struct Options {
     embed_source: bool,
     /// Use TypeScript types as guarded hints in --mode js (on by default).
     type_hints: bool,
-    /// `compile --standalone`: write an executable (src/standalone.rs).
+    /// `compile` writes an executable (src/standalone.rs) unless `--wasm`
+    /// is given or `-o` names a `.wasm` file.
     standalone: bool,
-    /// `compile --standalone --target`.
+    /// `compile --standalone`, accepted for compatibility (the default).
+    standalone_explicit: bool,
+    /// `compile --wasm`: write an Offscript Wasm module.
+    emit_wasm: bool,
+    /// `compile --target`.
     target: Option<String>,
-    /// `compile --standalone --runner`.
+    /// `compile --runner`.
     runner: Option<PathBuf>,
+    /// `compile -y`/`--yes`: download a cross-target runner without asking.
+    approve_download: bool,
     /// `run INPUT -- ARGS...`: the program's `process.argv` after INPUT.
     script_args: Vec<String>,
     /// Compile functions that need not run at load on their first call
@@ -230,8 +178,11 @@ impl Options {
             embed_source: false,
             type_hints: true,
             standalone: false,
+            standalone_explicit: false,
+            emit_wasm: false,
             target: None,
             runner: None,
+            approve_download: false,
             script_args: Vec::new(),
             lazy: false,
             tiered: false,
@@ -318,10 +269,13 @@ impl Options {
                     result.web_linking=Some(value()?.parse().context("--web-linking must be names, conservative or all")?);
                 }
                 "--embed-source" if command == "compile" => result.embed_source = true,
-                "--standalone" if command == "compile" => result.standalone = true,
+                "--standalone" if command == "compile" => result.standalone_explicit = true,
+                "--wasm" if command == "compile" => result.emit_wasm = true,
                 "--target" if command == "compile" => result.target = Some(value()?),
                 "--runner" if command == "compile" => result.runner = Some(value()?.into()),
-                "--node-compat" if command == "compile" || command == "run" => result.node_compat = true,
+                "-y" | "--yes" if command == "compile" => result.approve_download = true,
+                // --node-compat is the earlier spelling.
+                "--node" | "--node-compat" if command == "compile" || command == "run" => result.node_compat = true,
                 "--no-type-hints" if command == "compile" || command == "run" => {
                     result.type_hints = false
                 }
@@ -419,12 +373,22 @@ impl Options {
                     && !result.node_compat,
             "several inputs are a page: classic .js scripts linked against the runtime"
         );
-        ensure!(!(result.node_compat && result.lazy), "--node-compat does not support --lazy or --tiered yet");
-        ensure!(result.standalone || (result.target.is_none() && result.runner.is_none()),
-            "--target and --runner apply to compile --standalone");
+        ensure!(!(result.node_compat && result.lazy), "--node does not support --lazy or --tiered yet");
+        if command == "compile" {
+            ensure!(!(result.standalone_explicit && result.emit_wasm), "cannot combine --standalone and --wasm");
+            // `-o NAME.wasm` asks for Wasm as --wasm does.
+            let wasm_output = result.output.as_ref().and_then(|p| p.extension()).is_some_and(|e| e == "wasm");
+            if !result.standalone_explicit && wasm_output {
+                result.emit_wasm = true;
+            }
+            result.standalone = !result.emit_wasm;
+        }
+        ensure!(result.standalone || (result.target.is_none() && result.runner.is_none() && !result.approve_download),
+            "--target, --runner and --yes apply to standalone executables, not Wasm output");
         if result.standalone {
-            ensure!(!result.link_runtime, "--standalone compiles a self-contained whole program; omit --link runtime");
-            ensure!(!result.lazy, "--standalone does not support --lazy");
+            ensure!(!result.link_runtime, "--link runtime requires --wasm; standalone executables link whole programs");
+            ensure!(result.web_linking.is_none(), "--web-linking requires --wasm");
+            ensure!(!result.lazy, "--lazy requires --wasm --link runtime");
         }
         if result.lazy {
             ensure!(result.page.is_empty() && !result.is_wasm() && (!result.is_module() || command == "run")
@@ -432,7 +396,7 @@ impl Options {
                 && result.mode.is_none_or(|mode| mode == Mode::Js),
                 "--lazy requires one JavaScript source file");
             ensure!(result.link_runtime || command == "run" && !result.link_explicit,
-                "--lazy requires linking against the runtime; use compile --link runtime");
+                "--lazy requires linking against the runtime; use compile --wasm --link runtime");
             ensure!(result.regexp_engine.is_none() && result.normalizer.is_none(),
                 "--lazy currently uses the default regexp engine and normalizer configuration");
         }
@@ -499,26 +463,24 @@ impl Options {
             .and_then(|p| p.extension())
             .and_then(|s| s.to_str())
         {
-            Some("ts") => Ok(Language::Ts),
-            Some("js" | "mjs") => Ok(Language::Js),
+            Some("ts" | "mts" | "cts") => Ok(Language::Ts),
+            Some("js" | "mjs" | "cjs") => Ok(Language::Js),
             _ => bail!("cannot infer source language; use --lang ts or --lang js"),
         }
     }
     fn compile(&self, output: Option<&Path>) -> Result<offscript::Artifact> {
         let path = self.input.as_ref().context("missing input")?;
         let language = self.language()?;
-        let mode = self.mode.unwrap_or(if language == Language::Ts {
-            Mode::Native
-        } else {
-            Mode::Js
-        });
+        // TypeScript is checked with TypeScript 7 unless --mode native
+        // selects the experimental native subset.
+        let mode = self.mode.unwrap_or(Mode::Js);
         ensure!(
             language == Language::Ts || mode == Mode::Js,
             "native mode requires TypeScript input"
         );
         ensure!(
             self.runtime != Runtime::Http || mode == Mode::Js,
-            "HTTP TypeScript requires --mode js; the native subset does not yet support the HTTP API"
+            "--mode native does not support the HTTP API; omit --mode to check TypeScript with TypeScript 7"
         );
         ensure!(
             !self.link_runtime || self.runtime == Runtime::Script,
@@ -532,11 +494,11 @@ impl Options {
         ensure!(self.web_linking.is_none() || (mode==Mode::Js && self.runtime==Runtime::Script && !self.link_runtime),
             "--web-linking applies to whole-program JavaScript compilation");
         ensure!(!self.node_compat || (mode == Mode::Js && self.runtime == Runtime::Script),
-            "--node-compat applies to JavaScript-mode script programs");
+            "--node applies to JavaScript-mode script programs");
         // run links JavaScript-mode scripts and modules against the cached
         // runtime unless --link says otherwise (or a whole-module option is
-        // given). Native runs use their source-cache path below; portable
-        // native compile still links whole unless explicitly requested.
+        // given). Native runs use their source-cache path below;
+        // compile --wasm links whole unless --link runtime is given.
         let link = self.link_runtime
             || (self.run
                 && !self.link_explicit
@@ -544,9 +506,10 @@ impl Options {
                 && self.runtime == Runtime::Script
                 && self.regexp_engine.is_none()
                 && self.normalizer.is_none());
-        if self.is_module() {
+        // HTTP programs, modules included, go through the HTTP bundler below.
+        if self.is_module() && self.runtime == Runtime::Script {
             ensure!(
-                language == Language::Js && mode == Mode::Js && self.runtime == Runtime::Script,
+                language == Language::Js && mode == Mode::Js,
                 "modules are JavaScript scripts for the script runtime"
             );
             // run links units that load the graph from the file system;
@@ -571,7 +534,7 @@ impl Options {
             let source =
                 fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
             return if link { offscript::compile_native_linked(&source) } else { offscript::compile_native(&source) }
-                .context("native TypeScript compilation (use --mode js explicitly for the broader checked mode)");
+                .context("native TypeScript compilation (omit --mode native to check full TypeScript with TypeScript 7)");
         }
         let language_of_bundle = if language == Language::Ts {
             offscript::modules::Language::TypeScript
@@ -800,10 +763,7 @@ pub fn run() -> Result<()> {
             // a lone script path is almost always a missing `run`.
             let rest: Vec<String> = args.collect();
             if rest.is_empty() {
-                bail!(
-                    "unknown command {command}; did you mean 'offscript run {command}'? \
-                     (or 'offscript compare {command} <output-dir>')"
-                );
+                bail!("unknown command {command}; did you mean 'offscript run {command}'?");
             }
             return comparison::run(std::iter::once(command).chain(rest));
         }
@@ -884,7 +844,7 @@ pub fn run() -> Result<()> {
             // continue through compile's existing option validation below.
             if !options.is_wasm() && !options.is_module()
                 && options.language()? == Language::Ts
-                && options.mode.is_none_or(|mode| mode == Mode::Native)
+                && options.mode == Some(Mode::Native)
                 && options.runtime == Runtime::Script
                 && options.regexp_engine.is_none() && options.normalizer.is_none()
                 && !options.node_compat
@@ -895,7 +855,7 @@ pub fn run() -> Result<()> {
                     offscript::run_native_program(&source, options.link_runtime, run_options())
                 } else {
                     offscript::run_native_program_auto(&source, run_options())
-                }.context("native TypeScript compilation/execution (use --mode js explicitly for the broader checked mode)")?;
+                }.context("native TypeScript compilation/execution (omit --mode native to check full TypeScript with TypeScript 7)")?;
                 return Ok(());
             }
             if options.lazy && options.is_module() {
@@ -985,7 +945,7 @@ pub fn run() -> Result<()> {
     }
 }
 
-/// `compile --standalone`: precompile the program for the target and append
+/// `compile` (without --wasm): precompile the program for the target and append
 /// it to that target's runner.
 fn standalone(options: &Options, input: &Path, output: &Path, wasm: &[u8]) -> Result<()> {
     use offscript::standalone::{self, Runtime as Bundled, StandaloneTarget};
@@ -997,7 +957,7 @@ fn standalone(options: &Options, input: &Path, output: &Path, wasm: &[u8]) -> Re
     // Wasmtime validates the module as it compiles it.
     let cwasm = offscript::timings::time("precompile", || standalone::precompile(wasm, runtime, &target))
         .context("compiling native code")?;
-    let runner = standalone::runner_bytes(&target, options.runner.as_deref())?;
+    let runner = standalone::runner_bytes_with_approval(&target, options.runner.as_deref(), options.approve_download)?;
     let program_name = input.file_name().map_or_else(|| input.to_string_lossy(), |name| name.to_string_lossy());
     let written = offscript::timings::time("write executable", || {
         standalone::write_executable(output, runner, &standalone::Program {

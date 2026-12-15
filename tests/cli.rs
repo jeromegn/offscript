@@ -79,7 +79,7 @@ fn native_source_cache_replays_invalidates_and_keeps_modes_separate() {
     assert!(!runtimes.is_empty());
     fs::write(dir.0.join("app.ts"), "function f(x: number): number { return x + 1; } console.log(f(4));").unwrap();
     for warm in [false, true] {
-        let output = run(&["run", "app.ts"]);
+        let output = run(&["run", "app.ts", "--mode", "native"]);
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         assert_eq!(success(output), "5\n");
         assert_eq!(stderr.contains("native TypeScript: mapped from the cache"), warm, "{stderr}");
@@ -90,18 +90,20 @@ fn native_source_cache_replays_invalidates_and_keeps_modes_separate() {
     let entry = fs::read_dir(cache.join("runtimes")).unwrap().flatten()
         .find(|entry| entry.file_name().to_string_lossy().starts_with("unit-native-ts-")).unwrap();
     fs::write(entry.path(), b"invalid artifact").unwrap();
-    assert_eq!(success(run(&["run", "app.ts"])), "5\n");
+    assert_eq!(success(run(&["run", "app.ts", "--mode", "native"])), "5\n");
     fs::write(dir.0.join("app.ts"), "console.log(9);").unwrap();
-    assert_eq!(success(run(&["run", "app.ts", "--link", "whole"])), "9\n");
-    assert_eq!(success(run(&["run", "app.ts", "--link", "runtime"])), "9\n");
-    success(run(&["compile", "app.ts", "--link", "runtime", "-o", "app.wasm"]));
+    assert_eq!(success(run(&["run", "app.ts", "--mode", "native", "--link", "whole"])), "9\n");
+    assert_eq!(success(run(&["run", "app.ts", "--mode", "native", "--link", "runtime"])), "9\n");
+    success(run(&["compile", "app.ts", "--mode", "native", "--link", "runtime", "-o", "app.wasm"]));
     assert_eq!(success(run(&["run", "app.wasm"])), "9\n");
-    assert!(!run(&["run", "app.ts", "--fuel", "1"]).status.success());
-    assert_eq!(success(run(&["run", "app.ts"])), "9\n");
-    // Checked JS can accept this program; its cache must not bypass native rejection.
+    assert!(!run(&["run", "app.ts", "--mode", "native", "--fuel", "1"]).status.success());
+    assert_eq!(success(run(&["run", "app.ts", "--mode", "native"])), "9\n");
+    // Checked JS (the default) can accept this program; its cache must not
+    // bypass native rejection.
     fs::write(dir.0.join("app.ts"), "const x: any = 3; console.log(x);").unwrap();
     assert_eq!(success(run(&["run", "app.ts", "--mode", "js"])), "3\n");
-    let rejected = run(&["run", "app.ts"]);
+    assert_eq!(success(run(&["run", "app.ts"])), "3\n");
+    let rejected = run(&["run", "app.ts", "--mode", "native"]);
     assert!(!rejected.status.success());
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("native TypeScript"));
     // Unavailable storage costs reuse only, and does not change execution.
@@ -110,7 +112,7 @@ fn native_source_cache_replays_invalidates_and_keeps_modes_separate() {
     fs::write(dir.0.join("app.ts"), "console.log(11);").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_offscript"))
         .current_dir(&dir.0).env("OFFSCRIPT_CACHE_DIR", blocked)
-        .args(["run", "app.ts"]).output().unwrap();
+        .args(["run", "app.ts", "--mode", "native"]).output().unwrap();
     assert_eq!(success(output), "11\n");
 }
 
@@ -127,7 +129,7 @@ fn native_automatic_linking_uses_only_ready_runtimes() {
             .current_dir(&dir.0).env("OFFSCRIPT_CACHE_DIR", &cache)
             .env("OFFSCRIPT_PRECOMPILED_DIR", dir.0.join("absent-distribution"))
             .env("OFFSCRIPT_TIMINGS", "1")
-            .env("OFFSCRIPT_LOAD_CPU", "1").args(args).output().unwrap();
+            .env("OFFSCRIPT_LOAD_CPU", "1").args(args).args(["--mode", "native"]).output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         assert_eq!(success(output), "5\n");
         stderr
@@ -192,9 +194,9 @@ fn source_compiled_wasm_and_type_modes() {
         "function add(x:number):number{return x+1;} console.log(add(41));",
     )
     .unwrap();
-    assert_eq!(success(dir.call(&["run", "app.ts"])), "42\n");
+    assert_eq!(success(dir.call(&["run", "app.ts", "--mode", "native"])), "42\n");
     assert_eq!(
-        success(dir.call(&["compile", "app.ts", "-o", "out.wasm"])),
+        success(dir.call(&["compile", "app.ts", "--mode", "native", "-o", "out.wasm"])),
         ""
     );
     assert_eq!(success(dir.call(&["run", "out.wasm"])), "42\n");
@@ -207,11 +209,13 @@ fn source_compiled_wasm_and_type_modes() {
         "const m = new Map<string,number>(); m.set('answer',42); console.log(m.get('answer'));",
     )
     .unwrap();
-    assert!(!dir.call(&["run", "dynamic.ts"]).status.success());
+    assert!(!dir.call(&["run", "dynamic.ts", "--mode", "native"]).status.success());
     assert_eq!(
         success(dir.call(&["run", "dynamic.ts", "--mode", "js"])),
         "42\n"
     );
+    // TypeScript is checked with TypeScript 7 by default.
+    assert_eq!(success(dir.call(&["run", "dynamic.ts"])), "42\n");
     fs::write(
         dir.0.join("bad.ts"),
         "const n:number='wrong'; console.log(n);",
@@ -241,7 +245,7 @@ fn compile_does_not_execute_and_runtime_failure_preserves_output() {
         "console.log('before'); throw new Error('intentional');",
     )
     .unwrap();
-    assert_eq!(success(dir.call(&["compile", "throw.js"])), "");
+    assert_eq!(success(dir.call(&["compile", "--wasm", "throw.js"])), "");
     let output = dir.call(&["run", "throw.wasm"]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).starts_with("before\n"));
@@ -258,7 +262,7 @@ fn compile_does_not_execute_and_runtime_failure_preserves_output() {
 #[test]
 fn checked_typescript_repl_retains_state_and_recovers_after_a_type_error() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_offscript"))
-        .args(["repl", "--lang", "ts", "--mode", "js"])
+        .args(["repl", "--lang", "ts"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -324,18 +328,25 @@ fn serve_checked_typescript_and_precompiled_http_wasm() {
     ] {
         fs::write(dir.0.join(path), source).unwrap();
     }
-    assert!(!dir.call(&["serve", "http.ts"]).status.success()); // No silent native fallback.
+    // No silent fallback from the native subset.
+    assert!(!dir.call(&["serve", "http.ts", "--mode", "native"]).status.success());
     assert_eq!(
-        success(dir.call(&["compile", "http.ts", "--mode", "js", "--runtime", "http"])),
+        success(dir.call(&["compile", "--wasm", "http.ts", "--runtime", "http"])),
         ""
     );
     assert!(!dir.call(&["run", "http.wasm"]).status.success());
-    // A standalone executable takes serve's options.
-    success(dir.call(&["compile", "--standalone", "http.ts", "--mode", "js", "--runtime", "http", "-o", "http-app"]));
+    // A standalone executable (the default) takes serve's options.
+    success(dir.call(&["compile", "http.ts", "--runtime", "http", "-o", "http-app"]));
+    // An ES module program, with no --mode or --module.
+    fs::write(dir.0.join("greeting.js"), "export function greeting(path) { return { hello: 'world', path }; }\n").unwrap();
+    fs::write(dir.0.join("http.mjs"), "import { greeting } from './greeting.js';\n\
+        serve(async (request) => Response.json(greeting(new URL(request.url).pathname)));\n").unwrap();
     assert!(success(Command::new(dir.0.join("http-app")).arg("--help").output().unwrap()).contains("--listen"));
     let offscript = PathBuf::from(env!("CARGO_BIN_EXE_offscript"));
     for (program, args) in [
+        (&offscript, vec!["serve", "http.ts"]),
         (&offscript, vec!["serve", "http.ts", "--mode", "js"]),
+        (&offscript, vec!["serve", "http.mjs"]),
         (&offscript, vec!["serve", "http.wasm"]),
         (&dir.0.join("http-app"), vec![]),
     ] {
@@ -411,9 +422,10 @@ fn modules_compile_to_self_contained_wasm_and_cannot_overwrite_dependencies() {
     .unwrap();
     let dependency = "export const answer:number=42;";
     fs::write(dir.0.join("answer.ts"), dependency).unwrap();
-    let rejected = dir.call(&["run", "main.ts"]);
+    assert_eq!(success(dir.call(&["run", "main.ts"])), "42\n");
+    let rejected = dir.call(&["run", "main.ts", "--mode", "native"]);
     assert!(!rejected.status.success());
-    assert!(String::from_utf8_lossy(&rejected.stderr).contains("--mode js"));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("omit --mode native"));
     assert!(
         !dir.call(&["compile", "main.ts", "--mode", "js", "-o", "answer.ts"])
             .status
@@ -424,7 +436,7 @@ fn modules_compile_to_self_contained_wasm_and_cannot_overwrite_dependencies() {
         dependency
     );
     assert_eq!(
-        success(dir.call(&["compile", "main.ts", "--mode", "js"])),
+        success(dir.call(&["compile", "main.ts", "--wasm"])),
         ""
     );
     fs::remove_file(dir.0.join("main.ts")).unwrap();
@@ -1590,7 +1602,7 @@ fn intl_compiles_one_initial_batch_and_links_later_operations() {
 #[path="support/custom_target_corpus.rs"]
 mod custom_target_corpus;
 
-/// `compile --standalone` executables and the file they run from.
+/// `compile` executables (the default output) and the file they run from.
 struct Standalone<'a> {
     dir: &'a Directory,
     cache: PathBuf,
@@ -1601,7 +1613,6 @@ impl Standalone<'_> {
             .current_dir(&self.dir.0)
             .env("OFFSCRIPT_CACHE_DIR", &self.cache)
             .arg("compile")
-            .arg("--standalone")
             .args(args)
             .output()
             .unwrap()
@@ -1717,9 +1728,9 @@ fn compile_standalone_modules_typescript_node_compat_and_sources() {
     assert_eq!(success(tool.run("modules", &[], &[])), "hello modules\n");
     // Native and checked TypeScript.
     fs::write(dir.0.join("add.ts"), "function add(a: number, b: number): number { return a + b; }\nconsole.log(add(40, 2));\n").unwrap();
-    success(tool.compile(&["add.ts"]));
+    success(tool.compile(&["add.ts", "--mode", "native"]));
     assert_eq!(success(tool.run("add", &[], &[])), "42\n");
-    success(tool.compile(&["add.ts", "--mode", "js", "-o", "add-js"]));
+    success(tool.compile(&["add.ts", "-o", "add-js"]));
     assert_eq!(success(tool.run("add-js", &[], &[])), "42\n");
     // A Node.js-compatible CLI reads its arguments and environment.
     fs::write(
@@ -1728,7 +1739,7 @@ fn compile_standalone_modules_typescript_node_compat_and_sources() {
          process.env.STANDALONE_GREETING);\n",
     )
     .unwrap();
-    success(tool.compile(&["cli.js", "--node-compat"]));
+    success(tool.compile(&["cli.js", "--node"]));
     let output = tool.run("cli", &["one", "--two", "three four"], &[("STANDALONE_GREETING", "hi".as_ref())]);
     assert_eq!(success(output), "[\"one\",\"--two\",\"three four\"] cli.js true hi\n");
     let output = tool.run("cli", &["fallback"], &[("STANDALONE_GREETING", "wasm".as_ref()), ("OFFSCRIPT_STANDALONE_FORCE_WASM", "1".as_ref())]);
@@ -1738,7 +1749,7 @@ fn compile_standalone_modules_typescript_node_compat_and_sources() {
         .current_dir(&dir.0)
         .env("OFFSCRIPT_CACHE_DIR", &tool.cache)
         .env("STANDALONE_GREETING", "run")
-        .args(["run", "cli.js", "--node-compat", "--", "a", "--mode", "b"])
+        .args(["run", "cli.js", "--node", "--", "a", "--mode", "b"])
         .output()
         .unwrap();
     let expected = format!("[\"a\",\"--mode\",\"b\"] {} true run\n", dir.0.join("cli.js").display());
@@ -1765,13 +1776,17 @@ fn compile_standalone_options_targets_and_errors() {
     let tool = Standalone { dir: &dir, cache: dir.0.join("cache") };
     fs::write(dir.0.join("app.js"), "console.log('app');\n").unwrap();
     for (args, message) in [
-        (&["app.js", "--link", "runtime"][..], "omit --link runtime"),
-        (&["app.js", "--lazy"], "--standalone does not support --lazy"),
+        (&["app.js", "--link", "runtime"][..], "--link runtime requires --wasm"),
+        (&["app.js", "--lazy"], "--lazy requires --wasm"),
+        (&["app.js", "--web-linking", "all"], "--web-linking requires --wasm"),
         (&["app.js", "--target", "riscv64"], "unknown --target riscv64"),
+        (&["app.js", "--standalone", "--wasm"], "cannot combine --standalone and --wasm"),
+        (&["app.js", "--wasm", "--target", "native"], "not Wasm output"),
+        (&["app.js", "--wasm", "--runner", "elsewhere"], "not Wasm output"),
+        (&["app.js", "--yes", "-o", "app.wasm"], "not Wasm output"),
     ] {
         assert!(failure(tool.compile(args)).contains(message), "{args:?}");
     }
-    assert!(failure(dir.call(&["compile", "app.js", "--target", "native"])).contains("apply to compile --standalone"));
     // The default output never replaces its input.
     fs::write(dir.0.join("script"), "console.log('x');\n").unwrap();
     assert!(failure(tool.compile(&["script", "--lang", "js"])).contains("must not overwrite the source"));
@@ -1863,4 +1878,103 @@ fn macho_runner() -> Vec<u8> {
     bytes.extend_from_slice(&commands);
     bytes.resize(0x4200, 0);
     bytes
+}
+
+#[test]
+fn help_lists_only_user_commands_and_flags() {
+    let dir = Directory::new();
+    let help = success(dir.call(&["--help"]));
+    for shown in ["offscript run", "offscript compile", "--wasm", "offscript serve", "offscript repl", "--node", "--yes"] {
+        assert!(help.contains(shown), "{shown} missing:\n{help}");
+    }
+    for hidden in [
+        "bowser", "Bowser", "precompile", "compare", "test262", "--node-compat", "portable", "--inline", "--lazy",
+        "--tiered", "--eval-tier0", "--regexp-engine", "--normalizer", "--web-linking", "--native-heap-idle-ms",
+        "--memory-details",
+    ] {
+        assert!(!help.contains(hidden), "{hidden} shown:\n{help}");
+    }
+    assert_eq!(success(dir.call(&["compile", "--help"])), help);
+    let output = dir.call(&["app.ts"]);
+    let stderr = failure(output);
+    assert!(stderr.contains("did you mean 'offscript run app.ts'?") && !stderr.contains("compare"), "{stderr}");
+}
+
+#[test]
+fn typescript_defaults_to_checked_mode_for_ts_and_mts() {
+    let dir = Directory::new();
+    // Outside the native subset: any, interfaces, generics and Map.
+    let program = "interface Box<T> { value: T }\nconst box: Box<any> = { value: 40 };\n\
+                   const map = new Map<string, number>([['two', 2]]);\nconsole.log(box.value + map.get('two')!);\n";
+    for name in ["app.ts", "app.mts", "app.cts"] {
+        fs::write(dir.0.join(name), program).unwrap();
+        assert_eq!(success(dir.call(&["run", name])), "42\n", "{name}");
+        assert!(!dir.call(&["run", name, "--mode", "native"]).status.success(), "{name}");
+    }
+    // Type errors are still reported.
+    fs::write(dir.0.join("bad.mts"), "const n: number = 'no';\nconsole.log(n);\n").unwrap();
+    assert!(failure(dir.call(&["run", "bad.mts"])).contains("not assignable"));
+    // compile checks it the same way, into an executable by default.
+    success(dir.call(&["compile", "app.mts", "-o", "app"]));
+    assert_eq!(success(Command::new(dir.0.join("app")).output().unwrap()), "42\n");
+}
+
+#[test]
+fn compile_defaults_to_an_executable_and_writes_wasm_on_request() {
+    let dir = Directory::new();
+    let cache = dir.0.join("cache");
+    let compile = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_offscript"))
+            .current_dir(&dir.0)
+            .env("OFFSCRIPT_CACHE_DIR", &cache)
+            .arg("compile")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    fs::write(dir.0.join("hello.js"), "console.log('hello', 1 + 1);\n").unwrap();
+    let stderr = success_stderr(compile(&["hello.js"]));
+    assert!(stderr.starts_with("Wrote hello ("), "{stderr}");
+    assert!(!dir.0.join("hello.wasm").exists());
+    let executable = Command::new(dir.0.join("hello")).env("OFFSCRIPT_CACHE_DIR", &cache).output().unwrap();
+    assert_eq!(success(executable), "hello 2\n");
+    // --standalone is accepted and is the default.
+    success(compile(&["--standalone", "hello.js", "-o", "explicit"]));
+    assert_eq!(standalone_parts(&fs::read(dir.0.join("explicit")).unwrap()).0["program_name"], "hello.js");
+    // --wasm, or an -o path ending in .wasm, writes an Offscript Wasm module.
+    assert_eq!(success_stderr(compile(&["--wasm", "hello.js"])), format!("Wrote hello.wasm ({} bytes)\n", fs::metadata(dir.0.join("hello.wasm")).unwrap().len()));
+    assert_eq!(&fs::read(dir.0.join("hello.wasm")).unwrap()[..4], b"\0asm");
+    success(compile(&["hello.js", "-o", "named.wasm"]));
+    assert_eq!(&fs::read(dir.0.join("named.wasm")).unwrap()[..4], b"\0asm");
+    success(compile(&["hello.js", "--link", "runtime", "-o", "linked.wasm"]));
+    for wasm in ["hello.wasm", "named.wasm", "linked.wasm"] {
+        assert_eq!(success(dir.call(&["run", wasm])), "hello 2\n", "{wasm}");
+    }
+    // --standalone keeps an executable even when -o ends in .wasm.
+    success(compile(&["--standalone", "hello.js", "-o", "exe.wasm"]));
+    assert_ne!(&fs::read(dir.0.join("exe.wasm")).unwrap()[..4], b"\0asm");
+}
+
+#[test]
+fn cross_target_runner_is_not_downloaded_without_a_terminal_or_yes() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("app.js"), "console.log('app');\n").unwrap();
+    let target = if cfg!(all(target_os = "linux", target_arch = "aarch64")) { "linux-x64" } else { "linux-arm64" };
+    let triple = if target == "linux-x64" { "x86_64-unknown-linux-gnu" } else { "aarch64-unknown-linux-gnu" };
+    // PATH has no curl, so a download attempt could not succeed either.
+    let output = Command::new(env!("CARGO_BIN_EXE_offscript"))
+        .current_dir(&dir.0)
+        .env("OFFSCRIPT_CACHE_DIR", dir.0.join("cache"))
+        .env("PATH", dir.0.join("no-tools"))
+        .env_remove("OFFSCRIPT_RUNNER_DIR")
+        .env_remove("OFFSCRIPT_OFFLINE")
+        .stdin(Stdio::null())
+        .args(["compile", "app.js", "--target", target, "-o", "app-cross"])
+        .output()
+        .unwrap();
+    let stderr = failure(output);
+    assert!(stderr.contains(&format!("no cached runner for {triple} in non-interactive mode")), "{stderr}");
+    assert!(stderr.contains("--yes") && stderr.contains("https://github.com/"), "{stderr}");
+    assert!(!stderr.contains("Downloading"), "{stderr}");
+    assert!(!dir.0.join("app-cross").exists());
 }

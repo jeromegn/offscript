@@ -23,11 +23,7 @@ pub(super) fn run(options: Options) -> Result<()> {
     let language = options.language.unwrap_or(Language::Js);
     ensure!(
         options.mode != Some(Mode::Native),
-        "the REPL currently uses the generic backend; native TypeScript supports run/compile only"
-    );
-    ensure!(
-        language != Language::Ts || options.mode == Some(Mode::Js),
-        "TypeScript REPL requires --mode js explicitly; native mode is available for files with run/compile"
+        "the REPL checks TypeScript with TypeScript 7; --mode native supports run and compile only"
     );
     let terminal = std::io::stdin().is_terminal();
     let mut repl = Repl::new(Some(options.heap))?;
