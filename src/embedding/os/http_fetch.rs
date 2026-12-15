@@ -4,7 +4,8 @@
 //! leaves one buffered completion on this executor's queue; the host delivers
 //! completions between guest turns with [`HttpFetch::drain_into`] or
 //! [`HttpFetch::wait_and_drain`], then runs the guest's microtask checkpoint
-//! (`func/fs_promise_drain`), as for any host-delivered fetch.
+//! (`offscript.promise_drain` / `func/fs_promise_drain`), as for any
+//! host-delivered fetch.
 use crate::embedding::{FetchHead, FetchId, FetchKind, FetchReply, FetchRequest, Host, RealmId};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};

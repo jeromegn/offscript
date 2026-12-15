@@ -444,7 +444,11 @@ impl Options {
 
     /// Default options with this command's opt-in layers.
     fn js_options(&self) -> offscript::JavascriptOptions {
-        offscript::JavascriptOptions { node_compat: self.node_compat, ..Default::default() }
+        offscript::JavascriptOptions {
+            node_compat: self.node_compat,
+            host_fetch: self.node_compat && cfg!(feature = "http"),
+            ..Default::default()
+        }
     }
 
     fn is_wasm(&self) -> bool {

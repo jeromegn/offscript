@@ -1978,3 +1978,99 @@ fn cross_target_runner_is_not_downloaded_without_a_terminal_or_yes() {
     assert!(!stderr.contains("Downloading"), "{stderr}");
     assert!(!dir.0.join("app-cross").exists());
 }
+
+#[test]
+fn mts_module_graph_and_node_modules_work_across_run_and_compile() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("dep.mts"), "export const base: number = 40;\n").unwrap();
+    fs::write(dir.0.join("remapped.mts"), "export const extra: number = 2;\n").unwrap();
+    let pkg_dir = dir.0.join("node_modules/tiny-fmt");
+    fs::create_dir_all(&pkg_dir).unwrap();
+    fs::write(
+        pkg_dir.join("package.json"),
+        r#"{"name":"tiny-fmt","type":"module","exports":{"./tag":"./tag.mjs"}}"#,
+    )
+    .unwrap();
+    fs::write(pkg_dir.join("tag.mjs"), "export function tag(v) { return `ans=${v}`; }\n").unwrap();
+    fs::write(
+        dir.0.join("main.mts"),
+        "import { base } from './dep.mts';\n\
+         import { extra } from './remapped.mjs';\n\
+         import { tag } from 'tiny-fmt/tag';\n\
+         console.log(tag(base + extra));\n",
+    )
+    .unwrap();
+    assert_eq!(success(dir.call(&["run", "main.mts"])), "ans=42\n");
+    success(dir.call(&["compile", "main.mts", "-o", "mts-app"]));
+    assert_eq!(success(Command::new(dir.0.join("mts-app")).output().unwrap()), "ans=42\n");
+}
+
+#[cfg(feature = "http")]
+#[test]
+fn cli_node_flag_enables_real_fs_and_outbound_fetch() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            let body = b"pong-from-host";
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).unwrap();
+            stream.write_all(body).unwrap();
+            stream.flush().unwrap();
+        }
+    });
+
+    let dir = Directory::new();
+    let cache = dir.0.join("cache");
+    fs::write(
+        dir.0.join("client.ts"),
+        format!(
+            "import {{ writeFileSync, readFileSync }} from 'node:fs';\n\
+             async function main(): Promise<void> {{\n\
+               const res = await fetch('http://{addr}/ping');\n\
+               const text = await res.text();\n\
+               writeFileSync('out.txt', text + '!');\n\
+               console.log(res.status, readFileSync('out.txt', 'utf8'));\n\
+             }}\n\
+             main().catch((err: unknown) => {{ console.error('FETCH_ERR:', err); process.exitCode = 1; }});\n"
+        ),
+    )
+    .unwrap();
+
+    let run_out = Command::new(env!("CARGO_BIN_EXE_offscript"))
+        .current_dir(&dir.0)
+        .env("OFFSCRIPT_CACHE_DIR", &cache)
+        .args(["run", "--node", "client.ts"])
+        .output()
+        .unwrap();
+    assert_eq!(success(run_out), "200 pong-from-host!\n");
+
+    let compile_out = Command::new(env!("CARGO_BIN_EXE_offscript"))
+        .current_dir(&dir.0)
+        .env("OFFSCRIPT_CACHE_DIR", &cache)
+        .args(["compile", "--node", "client.ts", "-o", "client-bin"])
+        .output()
+        .unwrap();
+    assert!(compile_out.status.success(), "{}", String::from_utf8_lossy(&compile_out.stderr));
+    let bin_out = Command::new(dir.0.join("client-bin"))
+        .current_dir(&dir.0)
+        .env("OFFSCRIPT_CACHE_DIR", &cache)
+        .output()
+        .unwrap();
+    assert_eq!(success(bin_out), "200 pong-from-host!\n");
+    server.join().unwrap();
+}

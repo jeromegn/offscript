@@ -24,7 +24,7 @@ does.
 | stdout / stderr | `write_stdio` → `false` | streamed to terminal |
 | `node:fs` | `EACCES` | **real host filesystem** with `--node` (`StdFs`), with the user's permissions |
 | `node:dns` | `ENOTFOUND` | **system resolver** with `--node` (`StdDns`) |
-| `fetch`, `node:http` client | rejected | **unfiltered outbound HTTP(S)** (`HttpFetch`) |
+| `fetch`, `node:http` client | rejected | **unfiltered outbound HTTP(S)** with `--node` and `serve` (`HttpFetch`) |
 | `node:net`, `node:tls`, `child_process` | denied | denied (`child_process` always throws `EACCES`) |
 | Microtask budget | 100,000 | **unlimited** unless `--microtask-budget N` |
 | Disk cache | on | on (`~/.cache/offscript`) |
@@ -67,7 +67,7 @@ The implementations the CLI uses are public in `offscript::embedding`. A library
 |---|---|---|---|
 | `StdFs` | `fs_*` | the host filesystem with the process's permissions | `StdFs::rooted(jail_dir)` confines paths to one directory; wrap to make it read-only or filter paths |
 | `StdDns` | `dns_lookup` | the system resolver | wrap to allow-list names; still re-check resolved IPs at connect time |
-| `HttpFetch` | `start_fetch` | unfiltered outbound HTTP(S) | wrap `start_fetch` to filter schemes, hosts and resolved IPs (§5) |
+| `HttpFetch` | `start_fetch` | unfiltered outbound HTTP(S) | `HttpFetch::with_ip_filter(...)` (filters literal IPs, DNS results and redirects), or wrap `start_fetch` to filter schemes/hosts (§5) |
 | `StdEnv` | `env_vars`, `cwd`, `argv` | the process's environment, working directory and arguments | wrap to pass an allow-list of keys |
 
 Granting one never grants another: a host that uses `StdFs::rooted` alone still denies DNS, network, and environment access.

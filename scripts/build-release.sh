@@ -17,9 +17,7 @@
 #                                 aarch64), x86-64-v2, x86-64-v3, or native
 #                                 (this machine only; default: baseline).
 #   OFFSCRIPT_PRECOMPILE_RUNTIMES Comma-separated runtime targets to embed
-#                                 (default: script,script+node_compat, i.e. the
-#                                 standard runtime and the Node compatibility
-#                                 runtime; e.g. host_fetch,host_fetch+node_compat).
+#                                 (default: script,script+host_fetch+node_compat).
 #   OFFSCRIPT_ELF_RELR=0          Linux x86_64 only: do not pack relative
 #                                 relocations (DT_RELR). Required for binaries
 #                                 that must load on glibc older than 2.36.
@@ -56,7 +54,7 @@ chmod 0755 "$bootstrap"
 export OFFSCRIPT_PRECOMPILE_BIN="$bootstrap"
 export OFFSCRIPT_PRECOMPILE_CONFIGS="${OFFSCRIPT_PRECOMPILE_CONFIGS:-cli}"
 export OFFSCRIPT_PRECOMPILE_TARGET="${OFFSCRIPT_PRECOMPILE_TARGET:-baseline}"
-export OFFSCRIPT_PRECOMPILE_RUNTIMES="${OFFSCRIPT_PRECOMPILE_RUNTIMES:-script,script+node_compat}"
+export OFFSCRIPT_PRECOMPILE_RUNTIMES="${OFFSCRIPT_PRECOMPILE_RUNTIMES:-script,script+host_fetch+node_compat}"
 
 echo "==> Stage 2: embedded CLI (configs: $OFFSCRIPT_PRECOMPILE_CONFIGS, runtimes: $OFFSCRIPT_PRECOMPILE_RUNTIMES, target: $OFFSCRIPT_PRECOMPILE_TARGET)" >&2
 "${cargo[@]}" build --locked --release --features "$features,embed-precompiled-runtimes" --bin offscript

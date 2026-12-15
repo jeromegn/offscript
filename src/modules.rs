@@ -501,7 +501,10 @@ impl Graph {
         .with_context(|| format!("module {}", path.display()))?;
         let id = self.files.len();
         self.identities.insert(path.clone(), id);
-        let suffix = if path.to_string_lossy().ends_with(".d.ts") {
+        let suffix = if path.to_string_lossy().ends_with(".d.ts")
+            || path.to_string_lossy().ends_with(".d.mts")
+            || path.to_string_lossy().ends_with(".d.cts")
+        {
             "d.ts"
         } else if language == Language::TypeScript {
             "ts"
@@ -537,7 +540,9 @@ impl Graph {
                     .with_context(|| format!("{}: cannot find package {text:?}", path.display()))?;
                 let local = text.starts_with('#')
                     && !node_resolve::in_node_modules(&found)
-                    && found.extension().is_some_and(|e| e == "ts" || e == "js");
+                    && found.extension().is_some_and(|e| {
+                        matches!(e.to_str(), Some("ts" | "mts" | "cts" | "js" | "mjs" | "cjs"))
+                    });
                 if !local {
                     let index = match self.externals.iter().position(|p| *p == found) {
                         Some(index) => index,
@@ -559,7 +564,9 @@ impl Graph {
                 Some(target) => target,
                 None => resolve(&path, text)?,
             };
-            let language = if target.extension().is_some_and(|e| e == "ts") {
+            let language = if target.extension().is_some_and(|e| {
+                matches!(e.to_str(), Some("ts" | "mts" | "cts"))
+            }) {
                 Language::TypeScript
             } else {
                 Language::JavaScript
@@ -603,17 +610,23 @@ fn resolve(importer: &Path, specifier: &str) -> Result<PathBuf> {
         "unsupported module specifier {specifier:?}"
     );
     let path = importer.parent().unwrap().join(specifier);
-    if path.extension().is_some() {
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         ensure!(
-            path.extension().is_some_and(|e| e == "ts" || e == "js"),
+            matches!(ext, "ts" | "mts" | "cts" | "js" | "mjs" | "cjs"),
             "unsupported module extension: {specifier}"
         );
         if path.is_file() {
             return Ok(path);
         }
-        // TS projects often spell imports with the emitted .js extension.
-        if path.extension().is_some_and(|e| e == "js") && path.with_extension("ts").is_file() {
-            return Ok(path.with_extension("ts"));
+        // TS projects often spell imports with the emitted JS extension.
+        let mapped = match ext {
+            "js" => Some("ts"),
+            "mjs" => Some("mts"),
+            "cjs" => Some("cts"),
+            _ => None,
+        };
+        if let Some(ts_ext) = mapped && path.with_extension(ts_ext).is_file() {
+            return Ok(path.with_extension(ts_ext));
         }
         bail!(
             "{}: module {specifier:?} does not exist",
@@ -622,9 +635,13 @@ fn resolve(importer: &Path, specifier: &str) -> Result<PathBuf> {
     }
     let candidates = [
         path.with_extension("ts"),
+        path.with_extension("mts"),
         path.with_extension("js"),
+        path.with_extension("mjs"),
         path.join("index.ts"),
+        path.join("index.mts"),
         path.join("index.js"),
+        path.join("index.mjs"),
     ];
     let matches: Vec<_> = candidates.into_iter().filter(|p| p.is_file()).collect();
     ensure!(

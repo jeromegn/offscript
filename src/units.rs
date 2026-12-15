@@ -7185,9 +7185,14 @@ pub fn script_runtime_module_with_options(
     engine: &wasmtime::Engine, id: &str,
 ) -> Result<(wasmtime::Module, crate::JavascriptOptions)> {
     let default = crate::JavascriptOptions::default();
-    let mut candidates = Vec::with_capacity(2);
+    let mut candidates = Vec::with_capacity(4);
     candidates.extend(built_runtime_options(Variant::Script, id));
-    for options in [default, crate::JavascriptOptions { node_compat: true, ..default }] {
+    for options in [
+        default,
+        crate::JavascriptOptions { node_compat: true, host_fetch: cfg!(feature = "http"), ..default },
+        crate::JavascriptOptions { node_compat: true, ..default },
+        crate::JavascriptOptions { host_fetch: true, ..default },
+    ] {
         if !candidates.iter().any(|known| option_bits(*known) == option_bits(options)) {
             candidates.push(options);
         }

@@ -411,4 +411,5 @@ pub(crate) fn configure(m: &mut WatModule, browser: bool) {
         local.get $bytes call $create_arguments_3 ref.null any call $call_function drop"#,
     );
     m.add_export("offscript.fetch.deliver", "func", "$fs_web_fetch_deliver");
+    m.add_export("offscript.promise_drain", "func", "$fs_promise_drain");
 }

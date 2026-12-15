@@ -278,7 +278,10 @@ fn drive_host_fetches(store: &mut Store<Host>, runtime: &Instance) -> Result<()>
         if http.wait_and_drain(&mut *store, None).map_err(|e| wasmtime::format_err!("{e:#}"))? == 0 {
             break;
         }
-        if let Some(drain) = runtime.get_func(&mut *store, "func/fs_promise_drain") {
+        if let Some(drain) = runtime
+            .get_cached_func(&mut *store, export_key!("offscript.promise_drain"))
+            .or_else(|| runtime.get_cached_func(&mut *store, export_key!("func/fs_promise_drain")))
+        {
             drain.call(&mut *store, &[], &mut [])?;
         }
     }
@@ -1062,7 +1065,12 @@ fn run_module_preloaded(
                     if page + 1 == pages { script = None; }
                     instance.get_typed_func::<Option<wasmtime::Func>, i32>(&mut store, crate::units::PAGE_LINKED)?
                         .call(&mut store, Some(entry))?;
-                    instance.get_typed_func::<(), i32>(&mut store, crate::units::PAGE_FINISH)?.call(&mut store, ())
+                    let code = instance.get_typed_func::<(), i32>(&mut store, crate::units::PAGE_FINISH)?.call(&mut store, ())?;
+                    #[cfg(feature = "http")]
+                    if store.data().http.is_some() {
+                        drive_host_fetches(&mut store, &runtime)?;
+                    }
+                    Ok(code)
                 } else {
                     let code = instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
                         .context("expected an Offscript core Wasm artifact")?.call(&mut store, ())?;
