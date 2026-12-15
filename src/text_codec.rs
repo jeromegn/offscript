@@ -156,6 +156,12 @@ const BRIDGE_KERNELS: [(&str, &str, &str); 6] = [
     ("fs_codec_ascii_memory", "", ""),
 ];
 
+/// Packed byte transfers are also used by ordinary ArrayBuffers. Keep their
+/// portable bodies even in programs that omit the public text codecs.
+pub(crate) fn buffer_transfer(name: &str) -> bool {
+    matches!(name, "fs_codec_copy_from_memory" | "fs_codec_copy_to_memory" | "fs_codec_copy_mixed_bytes")
+}
+
 /// Whether a function is one of the bridge's kernels, which `configure` keeps
 /// for a module that already has the bridge.
 fn bridge_kernel(name: &str) -> bool {
@@ -221,11 +227,7 @@ pub(crate) fn configure(module: &mut WatModule, enabled: bool, crypto: bool) -> 
         module.retain_functions(|f| {
             !f.name.starts_with("fs_codec_")
                 || bridge && bridge_kernel(&f.name)
-                || crypto
-                    && matches!(
-                        f.name.as_str(),
-                        "fs_codec_copy_from_memory" | "fs_codec_copy_to_memory"
-                    )
+                || buffer_transfer(&f.name)
         });
         module
             .globals
@@ -315,13 +317,12 @@ pub(crate) fn configure(module: &mut WatModule, enabled: bool, crypto: bool) -> 
         module.retain_functions(|f| {
             !f.name.starts_with("fs_codec_")
                 || bridge && bridge_kernel(&f.name)
+                || buffer_transfer(&f.name)
                 || matches!(
                     f.name.as_str(),
                     "fs_codec_error"
                         | "fs_codec_text"
                         | "fs_codec_text_length"
-                        | "fs_codec_copy_from_memory"
-                        | "fs_codec_copy_to_memory"
                         | "fs_codec_ascii_gc"
                         | "fs_codec_write_bytes"
                         | "fs_codec_write_units"

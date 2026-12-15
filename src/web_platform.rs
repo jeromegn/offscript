@@ -480,7 +480,7 @@ fn native_mask(mut mask: Mask) -> Mask {
 // temporary mask even on an unwind; shared-runtime generation never sets it.
 thread_local! {static NATIVE_MASK:std::cell::Cell<Mask>=const {std::cell::Cell::new(ALL)};}
 fn keep_native_body(name: &str) -> bool {
-    if !name.starts_with("fs_") {
+    if !name.starts_with("fs_") || crate::text_codec::buffer_transfer(name) {
         return true;
     }
     NATIVE_MASK.with(|mask| {

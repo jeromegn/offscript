@@ -14056,6 +14056,20 @@ pub fn generate_module() -> WatModule {
             let bytes: ArrayBufferBytes = [0; length];
             return bytes;
         }
+        // These representations cannot alias. Both callers checked the byte
+        // ranges. Reuse the codec's packed i8 transfers so Cranelift can
+        // lower the entire span, preserving the raw bits at every width.
+        fn fs_codec_copy_mixed_bytes(target: anyref, target_offset: i32, source: anyref, source_offset: i32, count: i32) -> i32 {
+            if ref_test!(target, LinearBytes) && ref_test!(source, ArrayBufferBytes) {
+                fs_codec_copy_to_memory(source as StringBytes, source_offset, (target as LinearBytes).address + target_offset, count);
+                return 1;
+            }
+            if ref_test!(target, ArrayBufferBytes) && ref_test!(source, LinearBytes) {
+                fs_codec_copy_from_memory(target as StringBytes, target_offset, (source as LinearBytes).address + source_offset, count);
+                return 1;
+            }
+            return 0;
+        }
         // Copy `count` bytes between any two storages, as memmove when they
         // are the same.
         fn fs_storage_copy_bytes(target: anyref, target_offset: i32, source: anyref, source_offset: i32, count: i32) {
@@ -14071,6 +14085,7 @@ pub fn generate_module() -> WatModule {
             if ref_test!(target, ExternalBytes) || ref_test!(source, ExternalBytes) {
                 if fs_external_copy(target, target_offset, source, source_offset, count) != 0 { return; }
             }
+            if fs_codec_copy_mixed_bytes(target, target_offset, source, source_offset, count) != 0 { return; }
             // Different storages: no overlap.
             let i: i32 = 0;
             while i < count {
@@ -14258,6 +14273,7 @@ pub fn generate_module() -> WatModule {
             if ref_test!(target, ExternalBytes) || ref_test!(source, ExternalBytes) {
                 if fs_external_copy(target, target_offset, source, source_offset, byte_count) != 0 { return; }
             }
+            if fs_codec_copy_mixed_bytes(target, target_offset, source, source_offset, byte_count) != 0 { return; }
             // Different storage kinds are different arrays: no overlap.
             let i: i32 = 0;
             while i < byte_count {
@@ -56601,11 +56617,6 @@ pub fn generate_module() -> WatModule {
                 catch(JSException,error: anyref) { fs_iterator_close(iterator,1); throw!(JSException,error); }
             } return out;
         }
-        fn fs_web_blob_copy(target: anyref, to: i32, source: anyref, from: i32, count: i32) {
-            if ref_test!(target,ArrayBufferBytes)&&ref_test!(source,LinearBytes) { fs_codec_copy_from_memory(target as StringBytes,to,(source as LinearBytes).address+from,count); return; }
-            if ref_test!(target,LinearBytes)&&ref_test!(source,ArrayBufferBytes) { fs_codec_copy_to_memory(source as StringBytes,from,(target as LinearBytes).address+to,count); return; }
-            fs_storage_copy_bytes(target,to,source,from,count);
-        }
         fn fs_web_blob_snapshot(value: anyref) -> AnyrefArray {
             return fs_web_blob_snapshot_limit(value,2147483647);
         }
@@ -56624,7 +56635,7 @@ pub fn generate_module() -> WatModule {
             } else { let record: ArrayBufferRecord=data as ArrayBufferRecord; if record.detached!=0 { return fs_web_blob_encode(create_empty_string(),0); } size=fs_buffer_byte_length(record); }
             if size>limit { fs_web_blob_fail(); }
             let record: ArrayBufferRecord=fs_arraybuffer_record(buffer); let storage: anyref=record.storage;
-            if snapshot { storage=fs_fixed_bytes(size); fs_web_blob_copy(storage,0,record.storage,offset,size); offset=0; }
+            if snapshot { storage=fs_fixed_bytes(size); fs_storage_copy_bytes(storage,0,record.storage,offset,size); offset=0; }
             let start: i31ref=offset as i31ref; let length: i31ref=size as i31ref; let part: AnyrefArray=[storage,start,length]; return part;
         }
         fn fs_web_blob_encode(raw_s: anyref, native: i32) -> AnyrefArray { let s: String=raw_s as String;
@@ -56682,7 +56693,7 @@ pub fn generate_module() -> WatModule {
             let list: Array=r[0] as Array; let i: i32=0; let at: f64=0.0; let written: i32=0;
             while i<list.length&&written<length { let part: AnyrefArray=get_array_element(list,i) as AnyrefArray; let count: i32=((part[2] as i31ref) as i32)&2147483647; let next: f64=at+(count as f64);
                 if next>start { let skip: f64=start-at; if skip<0.0 { skip=0.0; } let n: i32=count-(skip as i32); if n>length-written { n=length-written; }
-                    fs_web_blob_copy(storage,written,part[0],(((part[1] as i31ref) as i32)&2147483647)+(skip as i32),n); written+=n;
+                    fs_storage_copy_bytes(storage,written,part[0],(((part[1] as i31ref) as i32)&2147483647)+(skip as i32),n); written+=n;
                 } at=next; i+=1;
             } return result;
         }
@@ -56714,7 +56725,7 @@ pub fn generate_module() -> WatModule {
                 let storage: anyref=fs_arraybuffer_record(buffer).storage;
                 let list: Array=r[0] as Array; let index: i32=((entries[2] as i31ref) as i32)&2147483647; let skip: i32=((entries[3] as i31ref) as i32)&2147483647; let written: i32=0;
                 while written<length { let part: AnyrefArray=get_array_element(list,index) as AnyrefArray; let count: i32=((part[2] as i31ref) as i32)&2147483647; let n: i32=count-skip; if n>length-written { n=length-written; }
-                    fs_web_blob_copy(storage,output_offset+written,part[0],(((part[1] as i31ref) as i32)&2147483647)+skip,n); written+=n; skip+=n; if skip==count { index+=1; skip=0; }
+                    fs_storage_copy_bytes(storage,output_offset+written,part[0],(((part[1] as i31ref) as i32)&2147483647)+skip,n); written+=n; skip+=n; if skip==count { index+=1; skip=0; }
                 } entries[2]=index as i31ref; entries[3]=skip as i31ref; at+=length as f64; position[0]=at;
                 if is_null_or_undefined(request) { let bytes: Object=fs_uint8array_wrap(buffer as Object,0,length,0,global_uint8array_prototype); fs_web_blob_stream_call(controller,2,create_arguments_1(bytes)); }
                 else { fs_web_blob_stream_call(request,4,create_arguments_1(new_number(length as f64))); }
@@ -57062,7 +57073,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(filename,null) { entry=fs_web_form_decode(storage,data_start,count); }
                 else { let file_storage: anyref=storage; let file_start: i32=data_start;
                     // Small file views must not pin a huge multipart body.
-                    if count==0||(length>1048576&&count<length/4) { file_storage=fs_fixed_bytes(count); fs_web_blob_copy(file_storage,0,storage,data_start,count); file_start=0; }
+                    if count==0||(length>1048576&&count<length/4) { file_storage=fs_fixed_bytes(count); fs_storage_copy_bytes(file_storage,0,storage,data_start,count); file_start=0; }
                     let offset: i31ref=file_start as i31ref; let extent: i31ref=count as i31ref; let part: AnyrefArray=[file_storage,offset,extent]; let parts: Array=create_array(0); parts.own_prototype=fs_web_evt_null(); if count>0 { fs_create_array_data_property(parts,0,part); }
                     let file_type: String=fs_web_form_string(24); if !ref_test!(part_type,null) { file_type=fs_web_blob_type(part_type); }
                     entry=(fs_web_blob_make(parts,new_number(count as f64),file_type,filename,new_number(fs_web_blob_now()),null) as Object);
@@ -59128,7 +59139,7 @@ pub fn generate_module() -> WatModule {
                 while i<input_length { let c: i32=fs_storage_byte(storage,i); if c==37&&i+2<input_length { let a: i32=fs_web_url_hex(fs_storage_byte(storage,i+1)); let b: i32=fs_web_url_hex(fs_storage_byte(storage,i+2)); if a>=0&&b>=0 { c=a*16+b; i+=2; } }
                     if out!=i { fs_storage_store(storage,out,1,c as i64); } out+=1; i+=1;
                 } length=out;
-                if input_length>1048576&&length<input_length/4 { let exact_storage: anyref=fs_fixed_bytes(length); fs_web_blob_copy(exact_storage,0,storage,0,length); storage=exact_storage; }
+                if input_length>1048576&&length<input_length/4 { let exact_storage: anyref=fs_fixed_bytes(length); fs_storage_copy_bytes(exact_storage,0,storage,0,length); storage=exact_storage; }
             }
             let list: Array=create_array(0); list.own_prototype=fs_web_evt_null(); if length>0 { let zero: i31ref=0 as i31ref; let extent: i31ref=length as i31ref; let part: AnyrefArray=[storage,zero,extent]; fs_create_array_data_property(list,0,part); }
             let blob: anyref=fs_web_blob_make(list,new_number(length as f64),fs_web_blob_type(mime),null,null,null); let result: Array=create_array(2); fs_create_array_data_property(result,0,blob); fs_create_array_data_property(result,1,mime); return result;

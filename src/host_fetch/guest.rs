@@ -276,7 +276,7 @@ pub(crate) fn configure(m: &mut WatModule, browser: bool) {
           local.get $n local.get $at i32.sub local.get $take i32.lt_u if local.get $n local.get $at i32.sub local.set $take end
           local.get $page local.get $used local.get $view struct.get $Uint8ArrayRecord $buffer
           call $fs_arraybuffer_record struct.get $ArrayBufferRecord $storage
-          local.get $view struct.get $Uint8ArrayRecord $byte_offset local.get $at i32.add local.get $take call $fs_web_blob_copy
+          local.get $view struct.get $Uint8ArrayRecord $byte_offset local.get $at i32.add local.get $take call $fs_storage_copy_bytes
           local.get $at local.get $take i32.add local.set $at
           local.get $total local.get $take i32.add local.set $total
           local.get $used local.get $take i32.add local.tee $used local.get $page array.len i32.eq if i32.const 0 local.set $used end
