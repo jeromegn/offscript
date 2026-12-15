@@ -171,7 +171,7 @@ fn code_reference_holders(module: &WatModule) -> Vec<tarnik_ast::Name> {
     holders
 }
 
-/// Lower a whole module. For a script unit (docs/runtime-split.md),
+/// Lower a whole module. For a script unit,
 /// `runtime` lists the runtime table's entries, which keep their indices, and
 /// the table's current length: the unit's own functions follow, in a table
 /// the unit appends.

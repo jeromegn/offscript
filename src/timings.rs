@@ -213,7 +213,7 @@ pub fn gc_report<T>(store: &wasmtime::Store<T>) {
 }
 
 /// Report how many run-time names the program registered, their text in
-/// UTF-16 units (docs/object-model.md, "Run-time names") and the runtime's
+/// UTF-16 units and the runtime's
 /// linear memory size, and how many shapes and shape key words it made,
 /// when the runtime has them.
 pub fn runtime_names_report<T>(store: &mut wasmtime::Store<T>, runtime: &wasmtime::Instance) {

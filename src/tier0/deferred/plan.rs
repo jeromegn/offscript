@@ -34,7 +34,7 @@ pub(crate) struct CreationPlan {
 /// simple parameters. Body-level `let`/`const` and function declarations
 /// are bindings of the body's own Scope. Children are then created with
 /// `environments` empty, and so a promoted child can read its captures from
-/// the plan's Scope layout (docs/tier0-capture-slots.md). A preparsed body
+/// the plan's Scope layout. A preparsed body
 /// (`preparsed`) is a synthetic fragment: the preparser keeps each lexical
 /// region holding a child as a block and drops its declarations, so any
 /// block there counts as an environment.

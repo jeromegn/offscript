@@ -1,4 +1,4 @@
-//! SharedArrayBuffer data in a shared linear memory (docs/atomics.md).
+//! SharedArrayBuffer data in a shared linear memory.
 //!
 //! Wasm GC objects cannot cross threads and a Wasmtime `Store` is
 //! single-threaded, so a SharedArrayBuffer's data block lives in a shared
@@ -30,7 +30,7 @@ const FIRST_BLOCK: u32 = 64;
 const ALIGN: u64 = 16;
 
 /// Exported globals through which the runtime reaches the host and the
-/// accessor module (docs/atomics.md). The host sets the first two after
+/// accessor module. The host sets the first two after
 /// instantiation; the last two when it attaches the accessor module.
 pub(crate) const ALLOC_EXPORT: &str = "offscript.shared.alloc";
 pub(crate) const HOST_EXPORT: &str = "offscript.shared.host";
@@ -1110,7 +1110,7 @@ pub(crate) fn enable<T: Host>(store: &mut Store<T>, instance: &Instance) -> Resu
 /// index (property names, results and error texts). They are added when the
 /// module is finished, after every prelude and program string: placing them
 /// in the `wasm!` data would move the offsets of all later names, which the
-/// lookup caches hash (docs/atomics.md, "Data layout").
+/// lookup caches hash.
 const TEXTS: &[&str] = &[
     "SharedArrayBuffer requires new",
     "Invalid maximum byte length",

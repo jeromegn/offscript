@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark scoreboard: Offscript against QuickJS-NG (built like Bowser's) and V8.
+"""Benchmark scoreboard: Offscript against QuickJS-NG (Wasm-configured reference build) and V8.
 
 For every workload under bench/workloads/ it measures, per engine:
 
@@ -50,6 +50,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# Shared bench inputs, probes and tools; override with $OFFSCRIPT_AGENT_ROOT.
+AGENT_ROOT = Path(os.environ.get('OFFSCRIPT_AGENT_ROOT') or '/data/ferro-agents')
 BENCH = ROOT / 'bench'
 WORK = Path(os.environ.get('BENCH_WORK') or ROOT / 'target/bench')
 TOOLS = ROOT / 'target/tools'
@@ -631,7 +633,7 @@ class Qjs(Engine):
 
 
 class QjsWasm(Engine):
-    """QuickJS-NG compiled to Wasm (bench/qjs-wasm/build.sh) in Wasmtime, as Bowser runs it."""
+    """QuickJS-NG compiled to Wasm (bench/qjs-wasm/build.sh) in Wasmtime, as a Wasm-sandboxed embedder runs it."""
     name = 'qjs-wasm'
     label = 'QuickJS-NG (Wasm)'
 
@@ -1590,9 +1592,9 @@ def cmd_compile_phases(args):
                  'EH conversion', 'WAT to Wasm', 'peak MiB'], rows))
 
 
-PAGE_DIR = Path(os.environ.get('BENCH_PAGE_DIR') or '/data/ferro-agents/bench/youtube')
+PAGE_DIR = Path(os.environ.get('BENCH_PAGE_DIR') or AGENT_ROOT / 'bench/youtube')
 # The YouTube watch page as a browser would run it: inline scripts are compiled at their turn, external
-# ones are cached units. `shim` is the inert DOM shim (docs/lazy-compilation.md).
+# ones are cached units. `shim` is the inert DOM shim.
 PAGE_ORDER = [('dom-shim.js', False), ('inline0.js', True), ('inline1.js', True), ('inline2.js', True),
               ('base.js', False), ('network.js', False), ('scheduler.js', False), ('spf.js', False),
               ('intersection-observer.min.js', False)]

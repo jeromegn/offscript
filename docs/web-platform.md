@@ -1,20 +1,21 @@
 # Web Platform APIs
 
-JavaScript-mode programs (`.js`, `.mjs`, `.ts --mode js`) get built-in Web
-Platform globals implemented inside the Wasm GC runtime with pure-Rust host
+JavaScript and TypeScript programs (`.js`, `.mjs`, `.ts`, `.mts`) get built-in
+Web Platform globals implemented inside the Wasm GC runtime with pure-Rust host
 services (compression, cryptography, ICU4X, Wasm compilation) and no runtime JS
-polyfills. Native TypeScript mode ([`native-typescript.md`](native-typescript.md))
-does not use these APIs. See also [`node-compat.md`](node-compat.md),
-[`benchmarks.md`](benchmarks.md), and [`security.md`](security.md).
+polyfills. The experimental native TypeScript subset (`--mode native`,
+[`native-typescript.md`](native-typescript.md)) does not use these APIs. See also
+[`node-compat.md`](node-compat.md), [`benchmarks.md`](benchmarks.md), and [`security.md`](security.md).
 
 ## Web linking
 
 Web API groups install as lazy native accessors (zero startup cost when
-unused). For whole-program compiles (`offscript compile`), `--web-linking`
-strips unreachable groups: `names` (default — keep groups named by identifier,
+unused). For whole-program compiles (`offscript compile`), the
+`--web-linking` option strips unreachable groups: `names` (default — keep groups named by identifier,
 property, or constant string), `conservative` (global-capability proof), or
 `all` (every group enabled in `JavascriptOptions`). Runtime-linked builds
-(`offscript run`, `compile --link runtime`) share one cached runtime per build.
+(`offscript run`, `compile --wasm --link runtime`) share one cached runtime per
+build.
 
 `offscript::units::Variant` sets default group visibility:
 
@@ -34,7 +35,7 @@ Disabling a public group preserves internal algorithms needed by other groups.
 
 | Group | APIs & behavior | `JavascriptOptions` field | Feature / notes |
 | --- | --- | --- | --- |
-| Fetch | `fetch`, `Request`, `Response`, `Headers` (full body mixin, streaming `body`); `data:`/`blob:` handled locally | `web_fetch: Option<bool>`, `web_headers: Option<bool>`, `web_fetch_browser_rules: bool`, `host_fetch: bool` | Server guards by default; `host_fetch` routes to `Host::start_fetch` (64 KiB chunks). `offscript serve` provides outbound HTTP; `offscript run` denies network by default. |
+| Fetch | `fetch`, `Request`, `Response`, `Headers` (full body mixin, streaming `body`); `data:`/`blob:` handled locally | `web_fetch: Option<bool>`, `web_headers: Option<bool>`, `web_fetch_browser_rules: bool`, `host_fetch: bool` | Server guards by default; `host_fetch` routes to `Host::start_fetch` (64 KiB chunks). The CLI (`offscript run`, `serve`, and `offscript compile` executables) provides outbound HTTP through `offscript::embedding::HttpFetch`; library hosts deny it unless they grant it. |
 | Files & forms | `Blob`, `File` (`stream`, `slice`, `text`, `arrayBuffer`), `URL.createObjectURL`/`revokeObjectURL`, `FormData` (multipart + URL-encoded) | `web_blob: Option<bool>`, `web_form_data: Option<bool>` | Immutable native part lists |
 | Streams & compression | `ReadableStream` (default/BYOB, async iter, `from`, `tee`, `pipeTo`/`pipeThrough`), `WritableStream`, `TransformStream`, `*QueuingStrategy`, `TextEncoderStream`/`TextDecoderStream`, `CompressionStream`/`DecompressionStream` (`gzip`, `deflate`, `deflate-raw`, `brotli`) | `web_streams: bool`, `web_compression: Option<bool>` | Pure Rust (`web-compression`, default on) |
 | Web Crypto | `crypto` (`getRandomValues`, `randomUUID`), `crypto.subtle`, `CryptoKey`: SHA-1/256/384/512, HMAC, AES-CBC/CTR/GCM (1–32 B IV)/KW, HKDF, PBKDF2, ECDSA/ECDH (P-256/384/521), Ed25519, X25519, RSA-OAEP/PKCS1-v1_5/PSS (1024–8192 b), import/export/wrap/unwrap/generate/derive | `web_crypto: bool` | Pure Rust (`web-crypto`, default on, `crates/crypto-host`) |
@@ -48,8 +49,11 @@ Also: `JavascriptOptions::web_linking: WebLinking` (`Names` | `Conservative` | `
 
 ## Embedder hooks
 
-Custom Wasmtime hosts implement `offscript::embedding::Host` and call
-`offscript::embedding::link`. All hooks below are defaulted:
+Custom hosts implement `offscript::embedding::Host` and call
+`offscript::embedding::link`, using the extended Wasmtime that Offscript
+re-exports as `offscript::wasmtime`. All hooks below are defaulted, and network
+access is denied until granted: implement `start_fetch` yourself, or delegate to
+or wrap the CLI's `offscript::embedding::HttpFetch`.
 
 | `Host` hook | Default | Purpose |
 | --- | --- | --- |
@@ -76,7 +80,7 @@ struct Server { state: State, outbound: Vec<(FetchId, FetchRequest)> }
 impl Host for Server {
     fn offscript(&self) -> &State { &self.state }
     fn offscript_mut(&mut self) -> &mut State { &mut self.state }
-    fn runtime_charge(&mut self, _bytes: usize) -> wasmtime::Result<()> { Ok(()) }
+    fn runtime_charge(&mut self, _bytes: usize) -> offscript::wasmtime::Result<()> { Ok(()) }
     fn allow_web_assembly(&self, _realm: RealmId) -> bool { false }
     fn start_fetch(&mut self, _r: RealmId, id: FetchId, req: FetchRequest) -> bool {
         self.outbound.push((id, req));
@@ -114,4 +118,4 @@ Intentional sandbox boundaries (see [`security.md`](security.md)):
 - **No script OS threads:** no Workers, `BroadcastChannel`, or stream transfer; `MessageChannel` is same-realm.
 - **Callable-only timers:** `setTimeout("code")` throws `TypeError`.
 - **Clock-only `performance`:** no marks/measures in the Web API (`node:perf_hooks` adds them).
-- **Host-owned network & legacy codecs:** no sockets unless granted; non-UTF-8/16LE decoders need `JAWSM.textDecoderFallback`.
+- **Host-owned network & legacy codecs:** library hosts get no network unless they grant it; non-UTF-8/16LE decoders need `JAWSM.textDecoderFallback`.

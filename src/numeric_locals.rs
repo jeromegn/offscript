@@ -3812,7 +3812,7 @@ fn forward(body: &mut InstructionsList, entry: &crate::type_hints::Separate, typ
 }
 
 /// A typed call: `fs_call_scalar`'s operands, each argument as a tagged
-/// pair (docs/typescript-hints.md); `mask` marks the slots known to hold
+/// pair; `mask` marks the slots known to hold
 /// tagged Numbers. Returns the result as a value, or with `tagged` as the
 /// tagged pair.
 pub(crate) fn typed_call_name(tagged: bool, mask: u8) -> String {

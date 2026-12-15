@@ -1,4 +1,4 @@
-//! Experimental same-store WebAssembly JS interface. See docs/web-assembly.md.
+//! Experimental same-store WebAssembly JS interface.
 use crate::embedding::Host;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};

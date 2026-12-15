@@ -48,7 +48,7 @@ fn common_maps_are_48_bytes_and_cold_state_stays_lazy() {
 
 /// Deletion, descriptor reads, wide layouts and a program with thousands of
 /// shapes leave objects compact: an Object (its own property map, 48 bytes)
-/// and a values array (docs/object-layout.md), not a dictionary of Property
+/// and a values array, not a dictionary of Property
 /// records.
 #[test]
 fn compact_forms_survive_deletion_reflection_and_many_shapes() {
@@ -513,7 +513,7 @@ fn compact_layouts_share_keys_keep_values_private_and_bound_retention() {
     );
 }
 
-/// Bytes of ordinary objects (docs/object-model.md). Run with
+/// Bytes of ordinary objects. Run with
 /// `scripts/agent-cargo.sh test --lib -- object_layout_report --ignored --nocapture`.
 #[cfg(test)]
 mod object_layout {

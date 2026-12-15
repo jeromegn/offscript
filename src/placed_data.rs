@@ -4,7 +4,7 @@
 //! With the switch on, the whole pages of the range are mapped from the file
 //! copy-on-write (`wasmtime::Memory::offscript_map_file_private`). The
 //! pages come from the page cache, and a page is copied only when the guest
-//! writes it. On the warm page (docs/startup-faults.md) linking writes none of
+//! writes it. On the warm page linking writes none of
 //! the 1,141 pages and the guest writes 23.5% of them. The last partial page
 //! is read in. Everything else (switch off, a platform or memory that cannot
 //! map, an unaligned destination or file offset, small data) reads the bytes

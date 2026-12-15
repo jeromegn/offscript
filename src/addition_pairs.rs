@@ -15,7 +15,7 @@ pub(crate) enum Repr {
     Boxed,
     Number,
     Sum,
-    /// A typed call's `(number, value)` result (docs/typescript-hints.md):
+    /// A typed call's `(number, value)` result:
     /// a Number when `value` is the tag object, otherwise `value` itself,
     /// which may be any JS value, including `undefined`.
     Tagged,

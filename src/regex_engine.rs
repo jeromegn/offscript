@@ -10,22 +10,19 @@
 //! and data to the module, gives the engine the placeholder memory, and
 //! replaces each stub body with a direct call. Existing sections are copied
 //! byte for byte; only the engine's code is re-encoded with shifted indices.
-//! See docs/regexp-engine.md.
 //!
 //! `normalizer.wasm` (crates/normalizer, scripts/build-normalizer.sh) is
 //! linked the same way under the `fs-norm:` prefix, independently: a runtime
 //! that declares neither placeholder gets neither engine, so a program that
-//! cannot reach `normalize` or `localeCompare` carries no Unicode tables
-//! (docs/string-normalize.md).
+//! cannot reach `normalize` or `localeCompare` carries no Unicode tables.
 //!
 //! `temporal.wasm` (crates/temporal, scripts/build-temporal.sh) is linked
-//! under `fs-temporal:` into programs that can reach Temporal
-//! (docs/temporal.md). Its imports are the host's time zone data and clock:
+//! under `fs-temporal:` into programs that can reach Temporal. Its imports are the host's time zone data and clock:
 //! each resolves to the runtime's own import of the same module and name, so
 //! the linked module imports nothing new.
 //!
 //! `intl.wasm` (crates/intl, scripts/build-intl.sh) is linked under
-//! `fs-intl:` into programs that can reach Intl (docs/intl.md). Its imports,
+//! `fs-intl:` into programs that can reach Intl. Its imports,
 //! the host's locale data and services, resolve the same way.
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::HashMap;
@@ -134,7 +131,7 @@ impl Spec {
 }
 
 /// The engines a runtime can declare, in link order. An engine's index here
-/// is its number in `offscript:engines` `load` (docs/lazy-engines.md).
+/// is its number in `offscript:engines` `load`.
 pub(crate) static ENGINES: [&Spec; 4] = [&REGEX, &NORMALIZER, &TEMPORAL, &INTL];
 
 /// Whether an export of a generated runtime is an engine's placeholder

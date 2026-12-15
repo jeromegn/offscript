@@ -1,7 +1,7 @@
 # Offscript benchmark suite
 
-`scripts/bench.py` measures Offscript against QuickJS-NG built like Bowser's
-page engine, V8 without its JIT (Node.js `--jitless`) and Hermes with
+`scripts/bench.py` measures Offscript against QuickJS-NG (Wasm-configured
+reference build), V8 without its JIT (Node.js `--jitless`) and Hermes with
 ahead-of-time bytecode on the workloads under `bench/workloads/`, and writes a
 JSON scoreboard. `bench/RESULTS.md` holds the latest results and the ranked list
 of where Offscript loses; `bench/results/baseline.json` is the scoreboard at
@@ -26,7 +26,7 @@ checkout.
 ```sh
 cargo build --release --bin offscript   # target/release/offscript; jemalloc's build needs `make` on PATH
 # or a release build of another commit, in its own worktree and CARGO_TARGET_DIR, and pass --offscript
-scripts/bench.py tools                    # QuickJS-NG (Bowser flavour), Node.js, Hermes, Deno: pinned, SHA-256 checked
+scripts/bench.py tools                    # QuickJS-NG (Wasm-configured reference build), Node.js, Hermes, Deno: pinned, SHA-256 checked
 scripts/bench.py fetch                    # third-party sources, verified by SHA-256
 scripts/bench.py run --jobs 2 --output /tmp/new.json            # Offscript + the baseline's reference engines
 scripts/bench.py report /tmp/new.json                           # markdown tables
@@ -51,7 +51,7 @@ Wasm hash, so the cold run is only cold in an empty cache). The compile columns
 then give `compile --lazy --link runtime` (the top-level unit only), the cold
 Wasmtime compile of that unit, and `first_use`: the first run of the full script,
 with the batches compiled (instructions, cycles, wall, CPU, peak RSS). Pages and
-modules stay eager (docs/lazy-compilation.md), so `page --lazy` runs the page's
+modules stay eager, so `page --lazy` runs the page's
 scripts as one script (the `page-youtube-*` workloads), eager against `run --lazy`,
 from an empty cache (a first visit) and then cached. The cycle and wall differences
 of two scoreboards recorded at different times are dominated by the host's load
@@ -72,8 +72,8 @@ once with its cache entry removed (`unit-*-n<SHA-256 of the Wasm>-*.cwasm`), and
 `cold` repeats that three times. Do not set `OFFSCRIPT_TIMINGS` for runs whose
 peak RSS matters: it resets the kernel's peak counter at every phase.
 
-Developer-only engines: `qjs-wasm` (QuickJS compiled to Wasm, run in Wasmtime like
-Bowser does) needs `bench/qjs-wasm/build.sh` and
+Developer-only engines: `qjs-wasm` (QuickJS compiled to Wasm, run in Wasmtime as
+a Wasm-sandboxed embedder would) needs `bench/qjs-wasm/build.sh` and
 `cargo build --release --features bench-tools --bin qjs-wasm-host`; `v8` is Deno
 with the JIT. Both are dropped from the current comparison.
 
@@ -125,13 +125,15 @@ percent.
   `offscript-t262` is the same with `target/test262/offscript` (the profile the
   merge gate and the agents build; Wasmtime and the host at opt-level 2, no
   LTO), kept as a secondary column.
-* **`qjs`: QuickJS-NG**, `scripts/build-quickjs-ng.sh --bowser`: Bowser's
-  patched `quickjs.c` with its `-DEMSCRIPTEN=1`, frame cap and musl libm, but a
-  *native* x86-64 build (`cc -O2`), run as `qjs -C script.js`. Bowser itself
-  runs QuickJS compiled to Wasm inside Wasmtime with fuel metering, which is
-  slower than native, so native numbers understate what Bowser pays.
-* **`qjs-wasm`: QuickJS-NG as Bowser runs it**: the same sources compiled to
-  `wasm32-unknown-unknown` by `bench/qjs-wasm/build.sh` (Bowser's flags, shim and
+* **`qjs`: QuickJS-NG (Wasm-configured reference build)**,
+  built by `scripts/bench.py tools` (`scripts/build-quickjs-ng.sh`): a patched `quickjs.c` configured as for a Wasm
+  embedding (`-DEMSCRIPTEN=1`, frame cap and musl libm), but a *native* x86-64
+  build (`cc -O2`), run as `qjs -C script.js`. QuickJS compiled to Wasm and run
+  inside Wasmtime with fuel metering is slower than native, so native numbers
+  understate what a Wasm-sandboxed QuickJS pays. The script documents where it
+  reads the patched sources.
+* **`qjs-wasm`: QuickJS-NG compiled to Wasm**: the same sources compiled to
+  `wasm32-unknown-unknown` by `bench/qjs-wasm/build.sh` (the same flags, shim and
   wasi-libc, a minimal embedding in `bench/qjs-wasm/runtime.c`), hosted by
   `src/bin/qjs-wasm-host.rs` (built only with `--features bench-tools`, so no other
   target depends on it) on Offscript's own Wasmtime configuration with
@@ -160,7 +162,7 @@ cached in `target/bench/cache`, unpacked into `target/tools`):
 | Node.js (V8 jitless) | v26.13.0 | https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-x64.tar.xz | `d28a96af6c38596f6d9d97c0ee531c13d238d757742387d1928de822d959e997` (nodejs.org SHASUMS256.txt) |
 | Hermes (`hermes`, `hermesc`) | v0.13.0 | https://github.com/facebook/hermes/releases/download/v0.13.0/hermes-cli-linux.tar.gz | `aead6eb0b8f563bb022354352eae32dad96c933330b6c1941b6db17674ca68ae` |
 | Deno (V8 JIT, reference) | v2.9.8 | https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip | `e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609` (the release's .sha256sum) |
-| QuickJS-NG | 0.16.2 (Bowser's patched copy) | built from crates.io `rquickjs-sys` 0.14.0 (`scripts/quickjs-ng-source.sh`) and Bowser's `vendor/page-quickjs` by `scripts/build-quickjs-ng.sh --bowser` | n/a (source build) |
+| QuickJS-NG | 0.16.2 (Wasm-configured reference build, patched) | built from crates.io `rquickjs-sys` 0.14.0 (`scripts/quickjs-ng-source.sh`) and a patched `vendor/page-quickjs` copy by `scripts/build-quickjs-ng.sh` | n/a (source build) |
 
 ## Workload format
 
@@ -243,10 +245,9 @@ scripts/bench.py try <id> --iterations 2     # all engines, digests compared
   for cycles, measure the engines being compared in the same window (`run --engines offscript,qjs,... --references none`
   on a few workloads, or `lazy-pair` for eager against lazy).
 * **Native vs Wasm QuickJS.** `qjs` is a native build and the fast reference;
-  `qjs-wasm` is the same engine compiled like Bowser's page engine, which is what
-  Bowser pays today (about 1.3x the instructions of native). It runs without fuel
-  metering; Bowser meters its page engine, which costs QuickJS more than the
-  numbers here show.
+  `qjs-wasm` is the same engine compiled to Wasm, which is what a Wasm-sandboxed
+  QuickJS pays (about 1.3x the instructions of native). It runs without fuel
+  metering; a host that meters it with fuel pays more than the numbers here show.
 * **Compile and the cached start-up.** `offscript run unit.wasm` compiles the
   unit with Wasmtime on every run (no native-code cache for units in the CLI),
   so "cached start" adds the runtime load and instantiation to the `run` phase
@@ -273,9 +274,9 @@ run `scripts/bench.py run <id> --output ...` to see it on every engine.
 URLs, versions, licenses and SHA-256 hashes of everything fetched (or read
 from outside the repository) are in `bench/sources.md`, generated from the
 workload manifests by `scripts/bench.py sources`. Nothing third-party is
-committed. The YouTube scripts are read from `/data/ferro-agents/bench/youtube`
-(override with `BENCH_EXTERNAL_PAGE_YOUTUBE_ALL` / `..._BASE`); they are Google's
-and are not redistributed.
+committed. The YouTube page scripts are Google's and are not redistributed: point
+`BENCH_EXTERNAL_PAGE_YOUTUBE_ALL` / `..._BASE` (or `BENCH_PAGE_DIR`) at a local
+copy; otherwise they are read from the workload manifest's `external_dir`.
 
 ## Web Platform benchmarks (`bench/web/`)
 

@@ -1,5 +1,5 @@
 //! Compiled global reads and writes share the global object's own data
-//! property record per name in a unit. See docs/global-bindings.md.
+//! property record per name in a unit.
 //!
 //! The pass runs after other consumers of `i32.const name; call $fs_global_get`
 //! (including direct calls). A reader checks the active realm's epoch and

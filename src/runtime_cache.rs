@@ -1,4 +1,4 @@
-//! Private storage for separately compiled runtimes (docs/runtime-split.md):
+//! Private storage for separately compiled runtimes:
 //! their Wasm, manifest and Wasmtime-compiled native code. Every failure is a
 //! miss; writes are atomic; the number of stored files is bounded, and
 //! storing a build's entry retires those of older builds of the same
@@ -17,7 +17,7 @@ use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, open, openat};
 /// artifacts without self-eviction.
 const STORED_FILES: usize = 128;
 const STORED_PREFIX: &str = "runtime-";
-/// Compiled program units and native code (docs/lazy-compilation.md): at most
+/// Compiled program units and native code: at most
 /// this many bytes remain after a write, least recently used removed first.
 pub(crate) const UNIT_BYTES: u64 = 512 << 20;
 const UNIT_PREFIX: &str = "unit-";

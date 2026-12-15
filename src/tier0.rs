@@ -357,7 +357,7 @@ pub(crate) struct Body {
     regexps: Vec<RegExpSite>,
     templates: Vec<TemplateSite>,
     /// Calls and constructions: their pc (offset in the record) and the byte
-    /// offset of the call in the function's text (docs/error-stack.md).
+    /// offset of the call in the function's text.
     call_sites: Vec<(u32, u32)>,
     /// Original script byte anchor of the call-site offsets (class or function).
     call_anchor: Option<u32>,
@@ -396,7 +396,7 @@ pub(crate) struct Body {
     /// Cached sites of names the body does not declare: (opcode offset,
     /// name index, Scopes the body adds above its closure's at the site,
     /// write). First-call placement makes them static from the function's
-    /// free-name table (docs/variable-slots.md).
+    /// free-name table.
     pub(crate) capture_sites: Vec<(u32, u32, u16, bool)>,
 }
 
@@ -626,7 +626,7 @@ struct Emitter<'a, 's> {
     /// Where the function's text starts (its source descriptor's start), in
     /// bytes: call sites are offsets from it.
     site_anchor: Option<u32>,
-    /// Variable sites may cache where their binding is (docs/variable-slots.md):
+    /// Variable sites may cache where their binding is:
     /// no direct eval or `with` here or in any enclosing function, not eval code.
     cached: bool,
     /// Own bindings may be read and written at static slots: cached, and

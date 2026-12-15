@@ -1,5 +1,5 @@
-//! Remove work every function carried whether or not it needed it
-//! (docs/large-scripts.md), after every pass that reads it.
+//! Remove work every function carried whether or not it needed it, after
+//! every pass that reads it.
 //!
 //! - The prologue computes `new.target` from the call metadata into
 //!   `$new_target`. When nothing reads that local, the computation is dead,
@@ -24,11 +24,10 @@
 //!   own non-null type (`ref.cast (ref $T)` of a `(ref null $T)`), which
 //!   Wasmtime compiles as a full type check; `ref.as_non_null` is the null
 //!   test it needs (one byte instead of three or four). A cast to a type the
-//!   operand already has is dropped (docs/cast-elision.md).
+//!   operand already has is dropped.
 //! - A comparison's result is an i31 boolean that a branch converts back
 //!   with `cast_ref_to_i32_bool`, a call; for a comparison the conversion
-//!   is `i31.get_u`, and for an i32 boolean boxed by `ref.i31` nothing
-//!   (docs/builtin-calls.md).
+//!   is `i31.get_u`, and for an i32 boolean boxed by `ref.i31` nothing.
 use anyhow::{Result, ensure};
 use tarnik_ast::{InstructionsList, Nullable, WasmType, WatFunction, WatInstruction as W, WatModule};
 

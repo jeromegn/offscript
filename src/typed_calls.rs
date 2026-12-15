@@ -1,4 +1,4 @@
-//! Typed calls (docs/typescript-hints.md).
+//! Typed calls.
 //!
 //! `numeric_locals` rewrites a strict hinted caller's `fs_call_scalar` sites
 //! whose callee name belongs to a function with a typed entry: each argument

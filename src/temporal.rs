@@ -1,4 +1,4 @@
-//! Temporal (docs/temporal.md): the runtime half.
+//! Temporal: the runtime half.
 //!
 //! A program that can reach `Temporal` (src/feature_use.rs) gets three
 //! pieces that no other program carries, so other programs compile to the
@@ -581,7 +581,7 @@ struct Zone {
 pub(crate) struct Zones {
     zones: Vec<Zone>,
     ids: std::collections::HashMap<String, i32>,
-    /// Date's local time zone (docs/date-local-time.md): the system zone,
+    /// Date's local time zone: the system zone,
     /// read on first use and kept for the store's life, or the zone a
     /// test selected (`local_zone_select`).
     local: Option<jiff::tz::TimeZone>,

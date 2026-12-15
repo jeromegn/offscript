@@ -1,10 +1,26 @@
-# Node.js Compatibility Layer (`--node-compat`)
+# Node.js Compatibility (`--node`)
 
-Opt-in, capability-sandboxed Node.js layer for `Variant::Script` and
-whole-program JS/TS builds, running unmodified npm packages inside Wasmtime
-realms. Builds on [Web Platform APIs](web-platform.md); see
-[`security.md`](security.md) for the sandbox model and
-[`benchmarks.md`](benchmarks.md) for measurements.
+Opt-in Node.js layer for JavaScript and TypeScript programs, running unmodified
+npm packages compiled to Wasm GC on Offscript's extended Wasmtime. Builds on
+[Web Platform APIs](web-platform.md); see [`security.md`](security.md) for the
+trust model and [`benchmarks.md`](benchmarks.md) for measurements.
+`--node-compat` is accepted as an alias of `--node`.
+
+**CLI vs library.** The two hosts differ on purpose:
+
+| | CLI (`offscript run --node`, `offscript compile --node` executables) | Rust library (`offscript::embedding::Host`) |
+| --- | --- | --- |
+| `node_modules/` packages | Resolved natively in Rust (`package.json` `exports`/`imports`/`main`, ESM and static CJS) | `Host::load_module` (denied by default) |
+| `node:fs` | Real host filesystem (`StdFs`) | `EACCES` until the embedder grants it |
+| `node:dns` | Real resolver (`StdDns`) | `ENOTFOUND` until granted |
+| `fetch` / `node:http` client | Real outbound HTTP (`HttpFetch`) | Rejected until granted |
+| `process.env` / `cwd()` / `argv` | The process's own (`StdEnv`) | `[]` / `"/"` / `["node"]` |
+
+The CLI trusts the program the way `node` does: there are no Deno-style
+`--allow-*` flags to pass. Run untrusted code only through the library, where
+every hook is deny-by-default and an embedder can opt into, wrap, or replace the
+CLI's own implementations (`offscript::embedding::{StdFs, StdDns, HttpFetch,
+StdEnv}`, e.g. `StdFs::rooted(jail_dir)`).
 
 ## Design
 
@@ -12,13 +28,15 @@ realms. Builds on [Web Platform APIs](web-platform.md); see
   `units::option_bits` bit 50). When off, all `fs_node_*` natives, globals, and
   `offscript:node` imports are stripped (`+51 B` / `+0.005%` minimal Wasm,
   `0.0%` Zoo instruction delta).
-- **Deny-by-default `embedding::Host`:** all hooks are defaulted and refuse
-  unless granted (empty env, `"/"` cwd, `ECONNREFUSED` TCP, `ENOTSUP` STARTTLS,
-  `ENOTFOUND` DNS, `EACCES` FS).
-- **Pure-Rust host services & diskless SQLite:** `node:crypto` uses pinned
+- **Deny-by-default `embedding::Host`:** in the library, all hooks are
+  defaulted and refuse unless granted (empty env, `"/"` cwd, `ECONNREFUSED`
+  TCP, `ENOTSUP` STARTTLS, `ENOTFOUND` DNS, `EACCES` FS). The CLI grants real
+  I/O through the same hooks.
+- **Pure-Rust host services & sandboxed SQLite:** `node:crypto` uses pinned
   RustCrypto crates (zero `ring`); `node:zlib` uses `flate2`/`brotli`/`zstd`;
-  `node:sqlite` (bundled SQLite 3.54, default `node-sqlite` feature) uses an
-  in-process custom VFS that never touches host OS disks.
+  `node:sqlite` (bundled SQLite 3.54, default `node-sqlite` feature) runs over an
+  in-process custom VFS whose file databases go through the host's `fs_*`
+  hooks, never through SQLite's own OS layer.
 - **Native engine integration:** `process.nextTick` drains ahead of microtasks
   via `fs_tick_poll`; `AsyncLocalStorage` binds to `fs_job_owner_{get,set}`;
   `util/types` checks internal brands via `fs_node_type_of`;
@@ -33,20 +51,20 @@ realms. Builds on [Web Platform APIs](web-platform.md); see
 ## Enable & quickstart
 
 ```sh
-offscript run --node-compat cli.mjs -- Ada                     # CLI grants host env/cwd; args after -- -> process.argv
-offscript run --mode js --node-compat app.ts                   # TS7 checked against NODE_COMPAT_DTS
-offscript compile --standalone --node-compat cli.mjs -o ./cli  # single binary; ./cli Ada
-offscript compile --link runtime --node-compat app.mjs -o app.wasm
+offscript run --node cli.mjs -- Ada         # args after -- -> process.argv
+offscript run --node app.ts                 # TypeScript 7, checked against NODE_COMPAT_DTS
+offscript compile --node cli.ts -o ./cli    # single native executable; ./cli Ada
+offscript compile --wasm --node app.mjs -o app.wasm   # Offscript Wasm GC module for offscript run
 ```
 
 In Rust, set `JavascriptOptions { node_compat: true, ..Default::default() }`.
 Complete `.d.ts` declarations for all globals and 46 modules (including
 `Server#handleFetch`) are exported as `offscript::NODE_COMPAT_DTS`,
 `offscript::node_compat_dts()`, and `offscript::target::NODE_COMPAT_DECLARATIONS`
-(auto-loaded by `--mode js --node-compat`).
+(loaded automatically for TypeScript programs run with `--node`).
 
 ```js
-// cli.mjs — virtual fs, crypto, and socketless http.Server#handleFetch
+// cli.mjs — fs, crypto, and socketless http.Server#handleFetch
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import http from "node:http";
@@ -64,6 +82,20 @@ const server = http.createServer((req, res) => {
 const res = await server.handleFetch(new Request("http://local/status"));
 console.log(res.status, await res.text());
 ```
+
+## Packages and `node_modules`
+
+On the CLI, bare specifiers resolve against `node_modules/` directories the way
+Node.js does, in pure Rust: `package.json` `exports` (with conditions) and
+`imports` maps, `main`, and `.json` files. Packages can be ES
+modules or CommonJS whose `require` calls are static; both load into one
+module graph that is compiled ahead of time. `node:*` and bare built-in names
+(`fs`, `path`, ...) resolve to the 46 built-ins below before `node_modules` is
+searched. `offscript compile --node` bundles the resolved graph into the
+executable, so it needs no `node_modules` at run time.
+
+A library host resolves modules itself through `Host::load_module`, which
+refuses every specifier by default.
 
 ## Supported surface
 
@@ -83,17 +115,17 @@ console.log(res.status, await res.text());
 | `node:constants` | `constants` | POSIX/OS/FS/crypto constants (`ENOENT`, `SIGTERM`, `O_RDONLY`, `RSA_PKCS1_OAEP_PADDING`, ...) |
 | `node:crypto` | `crypto` | Pure-Rust hashes/HMAC (`md5`, `sha1`, `sha2/3`, `blake2`, `shake`), ciphers (`aes-*-cbc/ctr/ecb/gcm/wrap`, `chacha20*`), KDFs (`pbkdf2`, `scrypt`, `hkdf`, RFC 9106 `argon2*`), `random*`, `timingSafeEqual`, `KeyObject`, `generateKeyPair*`, `sign`/`verify`, RSA encrypt/decrypt, `diffieHellman`/`ECDH`, `webcrypto` |
 | `node:diagnostics_channel` | `diagnostics_channel` | `channel`, `subscribe`, `unsubscribe`, `hasSubscribers`, `tracingChannel`, `TracingChannel` |
-| `node:dns` | `dns` | `lookup` (literal IP fast-path + `Host::dns_lookup`), `lookupService`, `resolve*`, `Resolver` |
+| `node:dns` | `dns` | `lookup` (literal IP fast-path + `Host::dns_lookup`; the system resolver on the CLI), `lookupService`, `resolve*`, `Resolver` |
 | `node:dns/promises` | `dns/promises` | Promise-based `lookup`, `resolve*`, `Resolver` |
 | `node:events` | `events` | `EventEmitter`, `once`, `on`, `getEventListeners`, `setMaxListeners`, `addAbortListener`, `EventEmitterAsyncResource` |
-| `node:fs` | `fs` | Virtual FS over `Host::fs_*`: sync/callback file & dir ops, virtual fd table (`open`/`read`/`write`/`readv`/`writev`/`fstat`/`ftruncate`/`fsync`), `Dir`/`opendir`, `openAsBlob`, `ReadStream`/`WriteStream`, `Stats`, `Dirent`, `constants`, `promises` |
-| `node:fs/promises` | `fs/promises` | Promise-based virtual FS + `open()` returning `FileHandle` (`[Symbol.asyncDispose]`) |
+| `node:fs` | `fs` | FS over `Host::fs_*` (real files on the CLI): sync/callback file & dir ops, virtual fd table (`open`/`read`/`write`/`readv`/`writev`/`fstat`/`ftruncate`/`fsync`), `Dir`/`opendir`, `openAsBlob`, `ReadStream`/`WriteStream`, `Stats`, `Dirent`, `constants`, `promises` |
+| `node:fs/promises` | `fs/promises` | Promise-based FS + `open()` returning `FileHandle` (`[Symbol.asyncDispose]`) |
 | `node:http` | `http` | Client (`request`/`get`/`Agent`) over `fetch()`, `Server`/`ServerResponse` with `Server#handleFetch(Request)`, ES5-callable `IncomingMessage`/`OutgoingMessage`/`ServerResponse`, `WebSocket`, `METHODS`, `STATUS_CODES` |
 | `node:http2` | `http2` | `constants`, settings helpers, `createServer`/`createSecureServer`, `Http2ServerRequest`/`Response`, `connect` (`ERR_HTTP2_UNSUPPORTED_PROTOCOL`) |
 | `node:https` | `https` | HTTPS defaults (port 443), `Agent`, `request`, `get`, `createServer` |
-| `node:module` | `module` | `builtinModules`, `isBuiltin`, sync `createRequire()` (46 built-ins + virtual `.json`, bounded cache), `Module`, `SourceMap`, `register`/`registerHooks` |
-| `node:net` | `net` | Virtual TCP `Socket` (`Duplex`) over `Host::start_tcp_connect`/`tcp_*`, `connect`/`createConnection`, `isIP*`, `BlockList`, `SocketAddress`, `Server` |
-| `node:os` | `os` | Sandboxed POSIX metadata (`EOL`, `devNull`, `platform`, `arch`, `endianness`, `hostname`, `homedir`, `tmpdir`, `cpus`, `availableParallelism`, `constants`) |
+| `node:module` | `module` | `builtinModules`, `isBuiltin`, sync `createRequire()` (46 built-ins + `.json` through the host FS, bounded cache), `Module`, `SourceMap`, `register`/`registerHooks` |
+| `node:net` | `net` | TCP `Socket` (`Duplex`) over `Host::start_tcp_connect`/`tcp_*`, `connect`/`createConnection`, `isIP*`, `BlockList`, `SocketAddress`, `Server` |
+| `node:os` | `os` | POSIX metadata (`EOL`, `devNull`, `platform`, `arch`, `endianness`, `hostname`, `homedir`, `tmpdir`, `cpus`, `availableParallelism`, `constants`) |
 | `node:path` | `path` | POSIX default + `.posix`/`.win32` (`join`, `resolve`, `relative`, `normalize`, `parse`, `format`, `dirname`, `basename`, `extname`, `isAbsolute`, `matchesGlob`) |
 | `node:path/posix` | `path/posix` | POSIX path operations |
 | `node:path/win32` | `path/win32` | Win32 path operations (drive letters, UNC, backslashes) |
@@ -112,34 +144,47 @@ console.log(res.status, await res.text());
 | `node:timers` | `timers` | `setTimeout`/`setInterval`/`setImmediate` + `clear*` with `ref`/`unref`/`refresh`/`hasRef` |
 | `node:timers/promises` | `timers/promises` | `setTimeout`, `setImmediate`, `setInterval` (async iter), `scheduler.{wait,yield}` + `AbortSignal` |
 | `node:tls` | `tls` | `TLSSocket`, `connect` (direct TLS + in-place STARTTLS upgrade, e.g. PostgreSQL `SSLRequest`), `convertALPNProtocols`, `getCACertificates` |
-| `node:tty` | `tty` | `isatty` (`false` in sandbox), `ReadStream`, `WriteStream` |
+| `node:tty` | `tty` | `isatty` (`false`), `ReadStream`, `WriteStream` |
 | `node:url` | `url` | `URL`, `URLPattern`, `URLSearchParams`, `parse`/`format`/`resolve`, `fileURLToPath*`, `pathToFileURL`, `urlToHttpOptions`, `domainToASCII`/`Unicode` |
 | `node:util` | `util` | `format*`, `inspect`, `promisify`/`callbackify`, `inherits`, `deprecate`, `debuglog`, `isDeepStrictEqual`, `parseArgs`, `parseEnv`, `MIMEType`, `styleText`, `getCallSites`, `aborted`, `types` |
 | `node:util/types` | `util/types` | Engine-backed brand checks (`isPromise`, `isDate`, `isRegExp`, `isMap`, `isSet`, `isProxy`, `isTypedArray`, `isArrayBuffer`, `isAsyncFunction`, `isNativeError`, ...) |
 | `node:v8` | `v8` | `startupSnapshot`, `getHeap*Statistics`, `cachedDataVersionTag`, `Serializer`/`Deserializer`, `serialize`/`deserialize` |
-| `node:wasi` | `wasi` | Sandboxed WASI Preview 1 (46 syscalls) over Offscript `WebAssembly`, virtual `node:fs` jailed to `preopens` (`ENOTCAPABLE` on traversal), `node:crypto`, `process` |
+| `node:wasi` | `wasi` | WASI Preview 1 (46 syscalls) for guest modules over Offscript `WebAssembly`, `node:fs` jailed to `preopens` (`ENOTCAPABLE` on traversal), `node:crypto`, `process` |
 | `node:worker_threads` | `worker_threads` | Main-thread metadata (`isMainThread: true`), `MessageChannel`/`MessagePort`/`BroadcastChannel`, `get/setEnvironmentData`; `Worker` throws `ERR_NOT_IMPLEMENTED` |
 | `node:zlib` | `zlib` | `gzip`/`gunzip`/`deflate*`/`inflate*`/`unzip`/`brotli*`/`zstd*` (sync, callback, `Transform` streams, ES5 subclassing), `crc32`, `constants` |
 
 ## Embedding host integration
 
 All hooks live on `offscript::embedding::Host` (with supporting types in
-`offscript::embedding::*`) and are deny-by-default:
+`offscript::embedding::*`) and are deny-by-default. To grant real I/O without
+writing it yourself, delegate a hook to (or wrap) the implementation the CLI
+uses:
+
+| Built-in | Grants | Typical use |
+| --- | --- | --- |
+| `StdFs` / `StdFs::rooted(jail_dir)` | `fs_*` hooks over the host filesystem, optionally confined to one directory | Tools, build steps, a per-tenant data directory |
+| `StdDns` | `dns_lookup` through the system resolver | Database and API clients |
+| `HttpFetch` | `start_fetch` over a real HTTP(S) client | Outbound `fetch` / `node:http` client |
+| `StdEnv` | `env_vars`, `cwd`, `argv` from the process | CLI-like programs |
+
+Wrap them to filter (paths, hosts, resolved IPs, environment keys) before
+delegating; [`security.md`](security.md) lists what each one exposes. The
+hooks themselves:
 
 - **Env / CWD / Argv / Stdio:** `env_vars(&self) -> Vec<(String, String)>`,
   `cwd(&self) -> Option<String>`, `argv(&self) -> Vec<String>`,
   `write_stdio(&mut self, realm, fd, bytes) -> bool` (`false` falls back to
-  console). `offscript run` grants host env/cwd.
-- **Virtual TCP & TLS (`node:net`/`node:tls`):** `start_tcp_connect(realm, id: TcpId, TcpConnectRequest) -> bool`,
+  console). The CLI grants the process's env, cwd and argv.
+- **TCP & TLS (`node:net`/`node:tls`):** `start_tcp_connect(realm, id: TcpId, TcpConnectRequest) -> bool`,
   `start_tcp_upgrade_tls(realm, id, server_name) -> bool`,
   `tcp_write(realm, id, bytes) -> bool`, `tcp_end(realm, id)`,
   `tcp_destroy(realm, id)`. Deliver events between turns (then drain
   `func/fs_promise_drain`) via `deliver_tcp_connected`,
   `deliver_tcp_tls_upgraded`, `deliver_tcp_data`, `deliver_tcp_eof`,
   `deliver_tcp_error`, and `retire_tcp_sockets`.
-- **Virtual DNS (`node:dns`):** `dns_lookup(realm, hostname, family) -> Result<Vec<DnsRecord>, (String, String)>`
+- **DNS (`node:dns`):** `dns_lookup(realm, hostname, family) -> Result<Vec<DnsRecord>, (String, String)>`
   (literal IPs resolve in guest JS without calling the host).
-- **Virtual FS (`node:fs`):** paths arrive canonicalized (absolute POSIX, no NUL
+- **FS (`node:fs`):** paths arrive canonicalized (absolute POSIX, no NUL
   or `..`). Hooks: `fs_read_file`, `fs_write_file`, `fs_mkdir`, `fs_readdir`,
   `fs_stat`, `fs_unlink`, `fs_rm`, `fs_rename`, `fs_realpath` (using `FsError`,
   `FsMetadata`, `FsDirEntry`).
@@ -157,7 +202,7 @@ struct App { state: State, files: HashMap<String, Vec<u8>> }
 impl Host for App {
     fn offscript(&self) -> &State { &self.state }
     fn offscript_mut(&mut self) -> &mut State { &mut self.state }
-    fn runtime_charge(&mut self, _bytes: usize) -> wasmtime::Result<()> { Ok(()) }
+    fn runtime_charge(&mut self, _bytes: usize) -> offscript::wasmtime::Result<()> { Ok(()) }
     fn env_vars(&self) -> Vec<(String, String)> { vec![("NODE_ENV".into(), "production".into())] }
     fn cwd(&self) -> Option<String> { Some("/app".into()) }
     fn fs_read_file(&mut self, _r: RealmId, path: &str) -> Result<Vec<u8>, FsError> {
@@ -192,7 +237,7 @@ impl Host for App {
 - **Default-path gate (`node_compat: false`, `scripts/perf-gate.py` 54/54 ok):**
   `+51 B` (`+0.005%`) minimal Wasm, `0.0%` Zoo instruction delta, `-0.6%`
   compile peak RSS.
-- **Soak & throughput (`--node-compat`, [`benchmarks.md`](benchmarks.md)):** on
+- **Soak & throughput (`--node`, [`benchmarks.md`](benchmarks.md)):** on
   identical `node:*` code vs. Node.js 26, middleware + `AsyncLocalStorage` +
   HMAC + gzip hits **7.1k vs. 5.8k req/s** (**7.4 vs. 15.1 ms** p99, **78 vs.
   151 MiB** RSS). The 5,000-request concurrency soak (AES-256-GCM, HMAC,

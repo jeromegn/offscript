@@ -1,5 +1,5 @@
 //! Map and Set keys: SameValueZero hashing and lookup, which the runtime's
-//! Map and Set tables call (vendor/jawsm/src/wasm.rs, docs/collections.md),
+//! Map and Set tables call (vendor/jawsm/src/wasm.rs),
 //! and the hidden backing of WeakRef and FinalizationRegistry.
 use anyhow::{Context, Result};
 use jawsm::WasmTranslator;
@@ -553,7 +553,7 @@ fn install_weak_ref(m: &mut WatModule, setup: &mut WatFunction) {
     setup.add_instruction(W::call("$fs_weak_ref_install"));
 }
 
-/// Live-heap measurements for docs/weak-references.md. Run with
+/// Live-heap measurements for weak references. Run with
 /// `scripts/agent-cargo.sh test --lib weak_layout_report -- --ignored --nocapture`.
 #[cfg(test)]
 mod weak_layout_report {
@@ -838,8 +838,8 @@ mod weak_entry_collection {
     }
 }
 
-/// Map and Set storage, measured on the live heap after a full collection
-/// (docs/collections.md). Run the report with
+/// Map and Set storage, measured on the live heap after a full collection.
+/// Run the report with
 /// `scripts/agent-cargo.sh test --lib collection_layout -- --ignored --nocapture`.
 #[cfg(test)]
 mod collection_layout {

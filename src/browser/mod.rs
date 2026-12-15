@@ -1,6 +1,6 @@
 //! Browser embedding: page scripts (`page`, `trusted_types`) and the
 //! linear-memory host boundary they share with standalone targets
-//! (`target::Translation::install_host_boundary`, docs/custom-targets.md).
+//! (`target::Translation::install_host_boundary`).
 use anyhow::Result;
 use jawsm::WasmTranslator;
 use tarnik_ast::{Global, WasmType as T, WatInstruction as W};

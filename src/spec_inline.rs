@@ -1,4 +1,4 @@
-//! Guarded small-leaf inlining at direct call sites (docs/speculative-leaf-inlining.md).
+//! Guarded small-leaf inlining at direct call sites.
 //!
 //! When a direct call site targets a small, same-module, plain leaf scalar body
 //! (`call_protocol::PLAIN | call_protocol::LEAF`), inline its fast path under

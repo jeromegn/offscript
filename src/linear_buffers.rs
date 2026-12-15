@@ -1,5 +1,5 @@
 //! Raw memory operations for large ArrayBuffers held in the runtime's linear
-//! memory (`LinearBytes`, docs/memory.md): they replace the stubs that
+//! memory (`LinearBytes`): they replace the stubs that
 //! `vendor/jawsm/src/wasm.rs` declares, since the `wasm!` language has no
 //! 64-bit, bulk or `memory.grow` memory operations. All act on memory 0, the
 //! runtime's `memory`.

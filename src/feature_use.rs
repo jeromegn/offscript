@@ -1,17 +1,15 @@
 //! Whether a program can create or run a regular expression, or call
 //! `String.prototype.normalize` or `localeCompare`.
 //!
-//! The embedded regex engine (docs/regexp-engine.md) and the Unicode
-//! normalizer (docs/string-normalize.md) are large, so programs that provably
-//! cannot reach one are compiled without it. The two analyses differ only in
+//! The embedded regex engine and the Unicode normalizer are large, so
+//! programs that provably cannot reach one are compiled without it. The two analyses differ only in
 //! the entry points they look for ([`Feature`]): every path to a built-in
 //! that the program does not name goes through the same reflection, computed
 //! keys and dynamic code. This is a sound,
 //! deliberately conservative syntactic analysis of the program's own scripts
 //! (the user's source and, for Test262, the harness), run once over the AST.
 //! The runtime preludes are trusted: they never name an engine's entry
-//! points (checked by a test below), and the gadgets they could otherwise
-//! provide are listed in docs/regexp-elision.md, which explains every rule.
+//! points (checked by a test below).
 //!
 //! A RegExp exists only through a literal, the `RegExp` constructor, or
 //! `String.prototype.match`, `matchAll` and `search`; every other path into
@@ -50,17 +48,16 @@ pub(crate) enum Feature {
     RegExp,
     /// The Unicode normalizer: `normalize`, `localeCompare`, and URL's IDNA
     /// processing call it. A program that names `localeCompare` also gets Intl,
-    /// whose collator replaces the runtime's version (docs/intl.md), but a
+    /// whose collator replaces the runtime's version, but a
     /// computed key can still reach that version where Intl is not linked.
     Normalizer,
     /// Temporal: the global `Temporal` and `Date.prototype.toTemporalInstant`.
     /// Unlike the engines above, its values live on the global object (and
     /// `Date.prototype`) only, under names no other built-in has, so a
     /// computed key or key-reading reflection reaches it only with a key the
-    /// program assembled at run time; those are not triggers for it
-    /// (docs/temporal.md, "Linking only where reachable").
+    /// program assembled at run time; those are not triggers for it.
     Temporal,
-    /// Intl (docs/intl.md): the global `Intl` and the locale-sensitive
+    /// Intl: the global `Intl` and the locale-sensitive
     /// methods it replaces. Like Temporal's, its analysis does not treat
     /// computed keys or key-reading reflection as triggers: without Intl
     /// those methods keep their locale-independent versions, so a program
@@ -662,7 +659,7 @@ mod tests {
 
     /// Intl's entry points are triggers, and so are the shared ones that
     /// enumerate names or run unknown code; computed keys and key-reading
-    /// reflection are not (docs/intl.md).
+    /// reflection are not.
     #[test]
     fn intl_entry_points_are_triggers() {
         for (source, reason) in [
@@ -739,7 +736,7 @@ mod tests {
 
     /// Temporal's entry points are its global and Date.prototype's method;
     /// enumerating reflection and dynamic code reach it, computed keys and
-    /// key-reading reflection do not (docs/temporal.md).
+    /// key-reading reflection do not.
     #[test]
     fn temporal_entry_points_are_triggers() {
         temporal_included("Temporal.Now.instant();", Reason::Name("Temporal"));

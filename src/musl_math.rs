@@ -1,6 +1,6 @@
 //! Math functions with the results of musl libc's libm.
 //!
-//! Bowser runs QuickJS-NG on wasi-libc, whose libm is musl 1.2.3 (wasi-libc
+//! QuickJS-NG built for Wasm runs on wasi-libc, whose libm is musl 1.2.3 (wasi-libc
 //! commit b9ef79d7; see NOTICE). Offscript must return the same
 //! bits on every platform, so these functions port that musl code operation for
 //! operation, using the wasi-libc variant of each file: round-to-nearest only

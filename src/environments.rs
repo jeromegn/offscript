@@ -1,5 +1,4 @@
-//! Static environments of functions with lexical, catch and block scopes
-//! (docs/bindings-lexical.md).
+//! Static environments of functions with lexical, catch and block scopes.
 //!
 //! The translator keeps every binding in a runtime `Scope` and names it by
 //! its key. A function whose body creates environments of its own (blocks

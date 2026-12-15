@@ -61,7 +61,7 @@ impl CacheIndex {
     }
 }
 
-/// When an open batch is dispatched (docs/tier-up-batching.md). Requests that
+/// When an open batch is dispatched. Requests that
 /// become hot close together share one module, so the fixed per-module costs
 /// (about 4.5 ms of frontend, 2 KB of helper Wasm and 0.4 ms of linking) are
 /// paid once. A batch is dispatched once enough hot-entry crossings have

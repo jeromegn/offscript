@@ -1,5 +1,4 @@
-//! A separately compiled runtime and script units linked against it; see
-//! docs/runtime-split.md. A unit is an optimization of whole-module
+//! A separately compiled runtime and script units linked against it. A unit is an optimization of whole-module
 //! compilation: any unexpected case is an error, and callers then compile the
 //! program as one module.
 use anyhow::{Context, Result, bail, ensure};
@@ -982,7 +981,7 @@ impl Runtime {
 
     /// A page unit: `scripts` in document order, each with its own top-level
     /// function and entry (`PAGE_SCRIPT`), so a host runs them one at a time
-    /// and can run inline scripts between them (docs/lazy-compilation.md).
+    /// and can run inline scripts between them.
     pub fn compile_page_lazy(&self, scripts: &[&str], lazy: &crate::lazy::LazyOptions) -> Result<crate::Artifact> {
         let mut sources = scripts.to_vec();
         sources.push("__fsDrain();");
@@ -3156,7 +3155,7 @@ const GLOBAL_IMPORT_BUCKET: usize = 32;
 /// offsets: without padding, a new version of a script that imports one
 /// more or one fewer runtime function moves every table, global and tag
 /// access in the unit, and no function's native code can be reused from
-/// the previous version (docs/compile-reuse.md). The duplicates come after
+/// the previous version. The duplicates come after
 /// the imports they repeat, so no import's index changes. Small units keep
 /// exactly their imports.
 fn pad_imports(imports: &mut String) {
@@ -3742,7 +3741,7 @@ fn may_suspend(text: &str) -> bool {
 }
 
 /// Source compiled while a program runs: CreateDynamicFunction's kinds and
-/// PerformEval (docs/runtime-split.md).
+/// PerformEval.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DynamicKind {
     Function,
@@ -3752,7 +3751,7 @@ pub enum DynamicKind {
     Eval,
     /// `eval(...)` resolving to %eval%, in its caller's environment.
     DirectEval,
-    /// A module's source; `parameters` is its host key (docs/modules.md).
+    /// A module's source; `parameters` is its host key.
     Module,
     /// A module named by `body`, imported by the module keyed `parameters`:
     /// the host resolves and reads it, then compiles it as `Module`.
@@ -3763,7 +3762,7 @@ pub enum DynamicKind {
     Script,
     /// A function with these parameters and body whose scope is a chain of
     /// host-supplied object environments in front of the global
-    /// environment, as an inline event handler's (docs/with-statement.md).
+    /// environment, as an inline event handler's.
     /// The caller context (`fs_scoped_function`) holds the chain.
     ScopedFunction,
 }
@@ -6233,7 +6232,7 @@ fn compile_engine_part<'a>(
 /// The compiled module for an artifact (a program unit or a whole module):
 /// its native code is mapped from the private cache when this build stored
 /// it for the same Wasm and engine configuration, and otherwise compiled and
-/// stored (docs/lazy-compilation.md).
+/// stored.
 pub fn cached_module(engine: &wasmtime::Engine, wasm: &[u8]) -> Result<wasmtime::Module> {
     cached_module_for(engine, wasm, None)
 }
@@ -7134,7 +7133,7 @@ fn cached_lazy_module_for_with_tier(
 }
 
 /// A program unit that loads, links and evaluates the module at `path` and
-/// its imports from the file system (docs/modules.md). Parse errors of the
+/// its imports from the file system. Parse errors of the
 /// entry are reported here, with the file's name.
 pub fn compile_module_entry(path: &std::path::Path) -> Result<crate::Artifact> {
     compile_module_entry_with_options(path, crate::JavascriptOptions::default())
@@ -8476,7 +8475,7 @@ var src = "var out = [];\nfunction add(label, value) { out.push(label + \"=\" + 
         }
     }
 
-    /// Run-time names (docs/object-model.md): keys that look like numbers
+    /// Run-time names: keys that look like numbers
     /// keep array-index order; a parse's key cache meets a key registered
     /// since; keys past the budget (16,384 names) and longer than 64 units
     /// stay map-local beside registered ones without duplicate keys; and
@@ -8784,8 +8783,7 @@ print(eval("var local = read(10); local * 2"));"#;
     /// free its compiler trees as it goes (`RELEASE_INSTRUCTIONS`). Its
     /// property reads use lookup helpers whose raw text has blocks with
     /// parameters, which need function types the interface must declare.
-    /// TypeScript's compiler failed to compile as a unit this way
-    /// (docs/unit-streaming-block-types.md).
+    /// TypeScript's compiler failed to compile as a unit this way.
     #[test]
     fn large_units_stream_multi_value_block_types() {
         let reads = (0..48).map(|index| format!("o.x{}", index % 8)).collect::<Vec<_>>().join(" + ");
@@ -9180,7 +9178,7 @@ print(eval("var local = read(10); local * 2"));"#;
     /// Direct eval inside `with` resolves through the caller's object
     /// environments, including var initializers and functions it creates;
     /// eval code may contain `with` itself; an `eval` property that is not
-    /// %eval% is called with the object as this (docs/with-statement.md).
+    /// %eval% is called with the object as this.
     #[test]
     fn eval_and_with_resolve_through_object_environments() {
         for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
@@ -9214,7 +9212,7 @@ print(eval("var local = read(10); local * 2"));"#;
 
     /// A host compiles an inline event handler: a function body whose scope
     /// is the element, its form and the document as object environments in
-    /// front of the global environment (docs/with-statement.md).
+    /// front of the global environment.
     #[test]
     fn host_supplied_object_environments() {
         for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {

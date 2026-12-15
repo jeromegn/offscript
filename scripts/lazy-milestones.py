@@ -26,10 +26,12 @@ MARK = 'MILESTONE '
 STAGES = ['first_js', 'library_ready', 'first_result', 'program_done']
 NATIVE = re.compile(r'^offscript-lazy: batch (\d+) .*native cache (hit|miss).*compiler attempts (\d+)', re.M)
 REQUEST = re.compile(r'^offscript-lazy-state: store (\d+) program (\S+) batch (\d+) data (\d+) table (\d+) native (\S+)', re.M)
-DEFAULT_INPUTS = Path('/data/ferro-agents/lazy-native-cache-20261031/harness/input-manifest.json')
-DEFAULT_RSSWRAP = Path('/data/ferro-agents/lazy-native-cache-20261031/harness/helpers/rsswrap')
 RSSWRAP_SHA = '7e7a24d33f4ad4a8da80243331bfe84b4451422344b600d7bbc57998b974d1b1'
 ROOT = Path(__file__).resolve().parent.parent
+# Shared bench inputs, probes and tools; override with $OFFSCRIPT_AGENT_ROOT.
+AGENT_ROOT = Path(os.environ.get('OFFSCRIPT_AGENT_ROOT') or '/data/ferro-agents')
+DEFAULT_INPUTS = AGENT_ROOT / 'lazy-native-cache-20261031/harness/input-manifest.json'
+DEFAULT_RSSWRAP = AGENT_ROOT / 'lazy-native-cache-20261031/harness/helpers/rsswrap'
 
 
 def sha(path):
@@ -555,7 +557,7 @@ def engines(path):
         if e['kind']=='offscript' and (e['build'].get('profile')!='release' or proof.get('profile')!='release'):
             raise RuntimeError('normal comparison requires an attested release Offscript executable')
         if e['kind']=='quickjs-ng' and (e.get('version')!='0.16.2' or not e.get('standard_unpatched')):
-            raise RuntimeError('require pinned standard QuickJS-ng0.16.2, not Bowser')
+            raise RuntimeError('require pinned standard QuickJS-ng 0.16.2, not a patched build')
         if e['kind']=='quickjs-classic':
             if (e.get('version')!='0.16.2' or e.get('source_commit')!='be7aaa16bbe96f785db3d92980817d71594343e0' or
                 not e.get('standard_unpatched') or e.get('mode') not in {'source','bytecode'} or
@@ -808,7 +810,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__);sub=p.add_subparsers(dest='action',required=True)
     f=sub.add_parser('freeze');f.add_argument('--inputs',type=Path,default=DEFAULT_INPUTS);f.add_argument('--output',type=Path,required=True)
     f.add_argument('--host-normalization',action='store_true')
-    f.add_argument('--fixture-shim',type=Path,default=Path('/data/ferro-agents/bench/youtube/dom-shim.js'))
+    f.add_argument('--fixture-shim',type=Path,default=AGENT_ROOT / 'bench/youtube/dom-shim.js')
     s=sub.add_parser('summarize');s.add_argument('--results',type=Path,required=True);s.add_argument('--output',type=Path)
     for name in ['run','probe','verify']:
         a=sub.add_parser(name);a.add_argument('--engines',type=Path,required=True);a.add_argument('--output',type=Path,required=True)

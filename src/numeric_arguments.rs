@@ -1,4 +1,4 @@
-//! Number arguments at guarded direct calls (docs/typed-arrays.md).
+//! Number arguments at guarded direct calls.
 //!
 //! A scalar body whose prologue tests parameters for Number boxes and then
 //! runs a typed copy of the rest of the body (a typed inline entry,

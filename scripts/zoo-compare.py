@@ -29,6 +29,8 @@ import time
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
+# Shared bench inputs, probes and tools; override with $OFFSCRIPT_AGENT_ROOT.
+AGENT_ROOT = Path(os.environ.get('OFFSCRIPT_AGENT_ROOT') or '/data/ferro-agents')
 CACHE = ROOT / "target/bench/zoo"
 # Reuse the existing vendored benchmark pin and checksum implementation.
 _spec = importlib.util.spec_from_file_location("zoo_generalization", ROOT / "scripts/bench-zoo-generalization.py")
@@ -323,7 +325,7 @@ def cache_inventory(cache):
 def measurement_locks(cache, cpu, custom=None):
     if custom:
         return [Path(custom)]
-    shared = Path("/data/ferro-agents")
+    shared = AGENT_ROOT
     if shared.is_dir():
         # Both paths have been used by measurement lanes; lock both so an older
         # recipe cannot measure simultaneously on this CPU.

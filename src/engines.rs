@@ -1,4 +1,4 @@
-//! Engines loaded on first use (docs/lazy-engines.md).
+//! Engines loaded on first use.
 //!
 //! A runtime built for units does not link its engines (`regex_engine`).
 //! [`defer`] turns each engine stub into an indirect call through one table

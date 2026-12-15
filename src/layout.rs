@@ -1,6 +1,5 @@
 //! Numbering a unit like an earlier version of the same script, so that the
-//! native code of functions that did not change can be reused
-//! (docs/compile-reuse.md).
+//! native code of functions that did not change can be reused.
 //!
 //! A unit's code embeds numbers that depend on the whole unit: the code-table
 //! index of each closure it creates, the address of each property site, the

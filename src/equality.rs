@@ -1,4 +1,4 @@
-//! `===` and `!==` (docs/builtin-calls.md).
+//! `===` and `!==`.
 //!
 //! The portable runtime's `strict_equal` tested the operands' types pairwise
 //! in a fixed order (Numbers, Objects, strings, null, Symbols, BigInts,

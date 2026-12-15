@@ -1,4 +1,4 @@
-//! Variable sites of module units (docs/module-execution.md).
+//! Variable sites of module units.
 //!
 //! A module's top level is a generator whose environment the runtime linker
 //! and namespace objects read by name (`fs_module_environment`), so the

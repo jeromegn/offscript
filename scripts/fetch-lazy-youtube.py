@@ -9,9 +9,12 @@ import argparse
 import hashlib
 from html.parser import HTMLParser
 import json
+import os
 from pathlib import Path
 import urllib.parse
 import urllib.request
+# Shared bench inputs, probes and tools; override with $OFFSCRIPT_AGENT_ROOT.
+AGENT_ROOT = Path(os.environ.get('OFFSCRIPT_AGENT_ROOT') or '/data/ferro-agents')
 
 LATE = 'https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.ZzR_EvnPqzg.es5.O/am=AAAAAAQAAAIAKQE/d=1/exm=base/ed=1/br=1/rs=AGKMywGBD8wTeJdOJcVlvLT5-jipnfewKA/m=late,app'
 PLAYER = 'https://www.youtube.com/s/player/4a1e575f/player_ias.vflset/en_US/base.js'
@@ -53,9 +56,9 @@ def main():
         out = root/name; out.mkdir(exist_ok=True)
         html = fetch(url); (out/'page.html').write_text(html)
         scripts = Scripts(); scripts.feed(html)
-        # This repository's corpus path is host-specific; accept the known
-        # shared fixture only when present, else require a shim beside output.
-        shim = Path('/data/ferro-agents/bench/youtube/dom-shim.js')
+        # The corpus path is host-specific; accept the shared fixture under
+        # $OFFSCRIPT_AGENT_ROOT only when present, else require a shim beside output.
+        shim = AGENT_ROOT / 'bench/youtube/dom-shim.js'
         if not shim.is_file(): shim = root/'dom-shim.js'
         paths = [str(shim.resolve())]
         records = []

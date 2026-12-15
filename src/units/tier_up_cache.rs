@@ -1,4 +1,4 @@
-//! Tier-up batches across runs (docs/tier-up-batching.md, part 3): a batch's
+//! Tier-up batches across runs: a batch's
 //! native code and relocatable link record, stored after its first compile
 //! and replayed when one of its functions becomes hot again.
 //!

@@ -1,4 +1,4 @@
-//! The vendored Wasmtime's GC fast paths (docs/gc-fast-paths.md): fresh
+//! The vendored Wasmtime's GC fast paths: fresh
 //! arrays initialized without checks, dynamic array sizes checked only on the
 //! allocation's slow path, and the generational collector's card marks left
 //! out for stores of non-heap values and for stores into objects allocated

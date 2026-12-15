@@ -18,6 +18,8 @@ import subprocess
 import time
 
 ROOT = Path(__file__).resolve().parent.parent
+# Shared bench inputs, probes and tools; override with $OFFSCRIPT_AGENT_ROOT.
+AGENT_ROOT = Path(os.environ.get('OFFSCRIPT_AGENT_ROOT') or '/data/ferro-agents')
 WORK = ROOT / 'target/runtime-loop-work'
 PERIOD = 997  # requested sampling frequency; each sample carries its actual period
 RUNTIME_TARGET = 'native'
@@ -136,8 +138,8 @@ def inputs(args):
             raise RuntimeError(error)
         result['plb-' + name] = path
     page = directory / 'page.js'
-    parts = [Path('/data/ferro-agents/bench/youtube/dom-shim.js'),
-             Path('/data/ferro-agents/bench/youtube/base.js'),
+    parts = [AGENT_ROOT / 'bench/youtube/dom-shim.js',
+             AGENT_ROOT / 'bench/youtube/base.js',
              ROOT / 'bench/workloads/page-youtube-base/bench.js']
     page.write_text('\n'.join(p.read_text() for p in parts) + '\nprint(__bench.check());\n')
     result['page'] = page
@@ -492,12 +494,12 @@ def main():
     p.add_argument('--skip-build', action='store_true')
     p.add_argument('--release', action='store_true')
     p.add_argument('--cli', type=Path)
-    p.add_argument('--baseline', type=Path, default=Path('/data/ferro-agents/probes/ferroscript-main'))
+    p.add_argument('--baseline', type=Path, default=AGENT_ROOT / 'probes/ferroscript-main')
     p.add_argument('--label', default=time.strftime('%Y%m%d-%H%M%S'))
     p.add_argument('--previous', type=Path,
                    help='explicit results.json to compare, instead of the last completed loop')
-    p.add_argument('--zoo', type=Path, default=Path('/data/ferro-agents/agents/zoo-compare/target/zoo-compare/first/scripts'))
-    p.add_argument('--plb', type=Path, default=Path('/data/ferro-agents/agents/plb/target/plb'))
+    p.add_argument('--zoo', type=Path, default=AGENT_ROOT / 'agents/zoo-compare/target/zoo-compare/first/scripts')
+    p.add_argument('--plb', type=Path, default=AGENT_ROOT / 'agents/plb/target/plb')
     p.add_argument('--cpus', default=','.join(map(str, range(20, 30))))
     p.add_argument('--filter')
     p.add_argument('--bench', help='also include named bench/workloads with their fixed iteration counts')

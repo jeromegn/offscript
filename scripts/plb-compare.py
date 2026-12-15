@@ -27,6 +27,8 @@ import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
+# Shared bench inputs, probes and tools; override with $OFFSCRIPT_AGENT_ROOT.
+AGENT_ROOT = Path(os.environ.get('OFFSCRIPT_AGENT_ROOT') or '/data/ferro-agents')
 PIN = 'ad18b203dd1769724f4eea94fc3ac1e99f6593e0'
 PLB_SHA = 'd1e43632a15930585c4fa63eb79ca3d907bc88a813bb9b0f88d8665f332a3cb4'
 REPO_URL = 'https://github.com/hanabi1224/Programming-Language-Benchmarks'
@@ -312,7 +314,7 @@ def prepare(cache, problem, filename, arg, directory, annotate=False, native=Fal
 
 
 def newest_probe():
-    probes = [p for p in Path('/data/ferro-agents/probes').glob('offscript-main-*')
+    probes = [p for p in (AGENT_ROOT / 'probes').glob('offscript-main-*')
               if p.is_file() and os.access(p, os.X_OK)]
     if not probes:
         raise ValueError('No offscript-main-* probe; pass --offscript explicitly')
@@ -454,8 +456,8 @@ def run(args):
         return measurement, digest
     with ExitStack() as stack:
         # Take both documented aliases, in a stable order, to cooperate with all lanes.
-        locks = args.lock_file or [Path(f'/data/ferro-agents/.measure-cpu-{args.cpu}.lock'),
-                                   Path(f'/data/ferro-agents/tools/.measure-cpu-{args.cpu}.lock')]
+        locks = args.lock_file or [AGENT_ROOT / f'.measure-cpu-{args.cpu}.lock',
+                                   AGENT_ROOT / f'tools/.measure-cpu-{args.cpu}.lock']
         for path in sorted(set(p.resolve() for p in locks)):
             path.parent.mkdir(parents=True, exist_ok=True)
             stream = stack.enter_context(path.open('a'))
@@ -681,7 +683,7 @@ def main():
     p.add_argument('--lock-file', type=Path, action='append', help='Override host locks on another machine (repeatable)')
     p.add_argument('--repetitions', type=int, choices=[3,4,5], default=5)
     p.add_argument('--timeout', type=float, default=300)
-    p.add_argument('--spawnrss', type=Path, default=Path('/data/ferro-agents/tools/spawnrss'))
+    p.add_argument('--spawnrss', type=Path, default=AGENT_ROOT / 'tools/spawnrss')
     p.add_argument('--output', type=Path, default=ROOT / 'target/plb/binarytrees.json')
     p = sub.add_parser('report', help='Print local metrics, ratios, site estimates and calibration errors')
     p.add_argument('results', type=Path)

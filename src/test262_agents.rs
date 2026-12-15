@@ -1,4 +1,4 @@
-//! Test262's `$262.agent` (docs/atomics.md, INTERPRETING.md): every agent is
+//! Test262's `$262.agent` (INTERPRETING.md): every agent is
 //! a thread with its own store, the Test262 runtime and a unit compiled from
 //! the agent prelude plus its source. Agents share only the cluster's
 //! shared memory and this module's mailboxes and report queue.
@@ -339,7 +339,7 @@ pub(crate) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
 }
 
 /// After a case: end its agents. Blocked ones wake and stop; one stuck in a
-/// loop cannot be interrupted (docs/atomics.md) and is left to the process.
+/// loop cannot be interrupted and is left to the process.
 pub(crate) fn finish(store: &mut wasmtime::Store<Host>) {
     let Some(role) = store.data_mut().agent.take() else { return };
     role.hub.close();

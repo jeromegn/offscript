@@ -267,7 +267,7 @@ pub(crate) fn start_scripts_with_hints(
 /// `async_iteration` is set: the separately compiled runtime carries it for
 /// every unit, whether or not its own preludes use async iteration.
 /// `temporal` and `intl` decide whether the program gets Temporal
-/// (docs/temporal.md) and Intl (docs/intl.md) instead of the analysis of its
+/// and Intl instead of the analysis of its
 /// scripts: the runtime always does, and a module bundle decides from its
 /// modules.
 #[allow(clippy::too_many_arguments)]
@@ -636,8 +636,7 @@ pub(crate) fn finish_with_module(
     finish_with_partition(translator, options, Partition::Whole, finish)
 }
 
-/// A whole program, or a runtime that script units link against
-/// (docs/runtime-split.md).
+/// A whole program, or a runtime that script units link against.
 pub(crate) enum Partition<'a> {
     Whole,
     Runtime(&'a mut RuntimeState),

@@ -4,7 +4,8 @@
 //! JavaScript. This module collects the checker's facts about each function
 //! and attaches them to the matching functions of the parsed JavaScript, so
 //! passes such as `numeric_locals` can speculate on them behind run-time
-//! guards. A hint never needs to be right: see docs/typescript-hints.md.
+//! guards. A hint never needs to be right: a wrong one only costs a guard
+//! failure and the generic path.
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
@@ -331,7 +332,7 @@ pub(crate) struct Separate {
 /// to the hinted functions that are small enough to profit).
 const MAX_COPIED_INSTRUCTIONS: usize = 4096;
 
-/// Argument slots of the typed-call ABI (docs/typescript-hints.md): as many
+/// Argument slots of the typed-call ABI: as many
 /// as the scalar argument ABI passes in Wasm parameters.
 pub(crate) const TYPED_SLOTS: usize = 4;
 pub(crate) const TYPED_FUNCTION: &str = "$fs_typed_function";

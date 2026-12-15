@@ -1,5 +1,5 @@
 //! Move runs of a large function's statement blocks into functions of their
-//! own (docs/large-scripts.md).
+//! own.
 //!
 //! The translator keeps each top-level statement of a very large body in a
 //! block labelled `jawsm::SPLIT_BLOCK_LABEL`. After every other pass, this
@@ -773,7 +773,7 @@ mod tests {
 
     /// Both cases through the compiler: large blocks nested in a large
     /// function body, one with an early return, one whose inner regions
-    /// write a variable the function returns (docs/large-scripts.md).
+    /// write a variable the function returns.
     #[test]
     fn nested_large_regions_return_and_write_through_outlined_chunks() {
         use crate::units::{Variant, testing};

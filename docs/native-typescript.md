@@ -1,25 +1,26 @@
 # Native TypeScript Subset (Experimental)
 
 > **Status: Experimental.** Accepts a small, single-file numeric and record
-> subset of TypeScript and rejects unsupported constructs at compile time. For
-> general TypeScript applications, use `offscript run --mode js app.ts`.
+> subset of TypeScript and rejects unsupported constructs at compile time.
+> `.ts` and `.mts` files compile as full TypeScript 7 by default
+> (`offscript run app.ts`); this subset is opt-in with `--mode native`.
 
-Offscript's **native mode** (default for `.ts`) compiles this strict, statically
-proven TypeScript subset directly to unboxed WebAssembly GC. See also
-[`web-platform.md`](web-platform.md) (JS-mode Web APIs) and
-[`benchmarks.md`](benchmarks.md).
+Offscript's **native mode** (`offscript run --mode native kernel.ts`) compiles
+a strict, statically proven TypeScript subset directly to unboxed WebAssembly
+GC. See also [`web-platform.md`](web-platform.md) (Web APIs of the default
+mode) and [`benchmarks.md`](benchmarks.md).
 
-## Native mode vs. `--mode js`
+## Native mode vs. default TypeScript
 
-| | Native mode (default for `.ts`) | Checked JS mode (`--mode js`) |
+| | Native mode (`--mode native`, opt-in) | Default TypeScript (`--mode js`) |
 | --- | --- | --- |
-| Command | `offscript run app.ts` (`--mode native`) | `offscript run --mode js app.ts` |
-| Scope | Strict statically proven subset; single file; `console.log` | Full TypeScript via TS7 (`tsrs`); ES modules, `async`, `serve`, Web APIs, `--node-compat` |
+| Command | `offscript run --mode native kernel.ts` | `offscript run app.ts` |
+| Scope | Strict statically proven subset; single file; `console.log` | Full TypeScript via TS7 (`tsrs`); ES modules, `async`, `serve`, Web APIs, `--node`, `node_modules` |
 | Representation | Unboxed `f64`, immutable GC `struct`s, fixed GC `array`s, scalar-replaced locals | Generic ES2025+ Wasm GC values; types become guarded hints (`--no-type-hints` disables) |
 | Unsupported code | Hard compile error (never silently falls back) | — |
 
 Use native mode for numeric kernels, simulations, and allocation-free hot loops;
-use `--mode js` for applications. `any`, type assertions, and dynamic constructs
+use the default mode for applications. `any`, type assertions, and dynamic constructs
 are rejected rather than treated as escape hatches.
 
 ## Lowering pipeline
@@ -66,7 +67,7 @@ replacement) → `src/lower.rs` & `src/native_runtime.rs` (Wasm GC).
 
 ## Supported vs. rejected
 
-| Supported | Rejected (use `--mode js`) |
+| Supported | Rejected (use the default mode) |
 | --- | --- |
 | Top-level `const`/`let`, constant numeric globals | Imports, multiple files |
 | Typed function declarations, direct calls, recursion | `any`, `unknown`, type assertions, `eval`/`Function` |
@@ -78,44 +79,24 @@ replacement) → `src/lower.rs` & `src/native_runtime.rs` (Wasm GC).
 | `new Float64Array(CONST)` with statically bounded indexing | Other typed arrays and built-ins beyond `Math.sqrt` |
 | Classes (typed fields, full constructor, methods), `console.log(x)` (1 arg) | Multi-arg `console.log`, Web/Node APIs |
 
-## Inspecting compiler passes (`offscript compare`)
+## Inspecting compiler passes (internal)
 
-`offscript compare` is an internal compiler-pass inspector — it compiles a
-single `.ts` file through four lowering stages inside Offscript itself:
+Compiler developers can compare the native lowering stages with the internal
+`offscript compare FILE.ts OUT_DIR [--bench FUNCTION N]` command. It compiles
+one file four ways — the TypeScript 7 output through the generic JavaScript
+backend (`baseline`), a legacy `f64` + generic-object pass (`hybrid`),
+allocating native structs and arrays (`typed`), and scalar-replaced locals
+(`scalar`) — checks that all four print the same output, and writes the IR,
+plans and `.wat` of each stage. It is a development aid, not part of the
+supported CLI surface.
 
-1. `baseline` — TS7-emitted JavaScript compiled through the generic JS backend.
-2. `hybrid` — legacy `f64` + generic-object lowering pass.
-3. `typed` — allocating native Wasm GC structs and fixed arrays.
-4. `scalar` — native lowering with scalar-replaced locals.
-
-It runs the resulting modules to verify every stage prints identical output,
-and writes the intermediate `.ir.txt` and `.wat` files so you can inspect what
-native lowering and scalar replacement eliminated:
-
-```sh
-offscript compare examples/loop.ts target/inspect
-offscript compare examples/loop.ts target/inspect --bench workload 10000
-```
-
-Outputs include `baseline.js`, `program.ir.txt`, `record-plan.txt`,
-`scalar.ir.txt`, `scalar-plan.txt`, `{baseline,hybrid,typed,scalar}.{wat,wasm}`,
-`*-function-N.wat`, `hybrid-unavailable.txt` (if applicable), and
-`benchmark.txt`. Passing `--bench FUNCTION N` times an exported
-`(number) => number` entrypoint across the internal stages and reports
-compile/instantiate time, median runtime (`--warmup`, `--samples`, `--batch`),
-fuel, and executed GC/number-box allocations.
-
-Internal stage breakdown (`examples/loop.ts`, 2026-10-23, `--bench workload 10000`):
+Stage breakdown for `examples/loop.ts` (2026-10-23, `--bench workload 10000`):
 
 | Stage | Median | Fuel | Number boxes | GC allocations |
 | --- | ---: | ---: | ---: | ---: |
 | Generic JS backend (`baseline`) | 47.265 ms | 45,709,813 | 200,006 | 1,470,046 |
 | Native records (`typed`) | 3.371 ms | 360,011 | 0 | 10,000 |
 | Scalar replaced (`scalar`) | 0.024 ms | 340,011 | **0** | **0** |
-
-As an optional convenience for local inspection, `--bench FUNCTION N` can also
-invoke a locally installed `qjs` or `deno` binary when `--quickjs` or `--deno`
-is passed.
 
 ## Rust embedding API
 
@@ -138,6 +119,6 @@ let snapshots = capture_state(&sim.scalar, &[0, 1, 2], 8)?;
 | --- | --- |
 | `compile_native(src)` / `compile_native_linked(src)` | Self-contained or runtime-linked scalar-replaced `Artifact { wasm, wat, .. }` |
 | `run_native_program(src, linked, opts)` / `run_native_program_auto(src, opts)` | Compile (or reuse cache) and run; returns stdout |
-| `compile(src)` / `compile_for_benchmark(src, fn_name)` | All variants (`Comparison`) + IR and plans, matching `offscript compare` |
+| `compile(src)` / `compile_for_benchmark(src, fn_name)` | All variants (`Comparison`) + IR and plans (as the internal `offscript compare` prints) |
 | `benchmark(&artifact, BenchmarkOptions)` | Runs the `--bench` protocol |
 | `compile_stateful(src, StatefulEntrypoints)` / `capture_state(&artifact, frames, values)` | Closed native simulation (`NativeProgram` with `typed` & `scalar` artifacts) |

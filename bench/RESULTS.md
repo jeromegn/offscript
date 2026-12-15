@@ -2,8 +2,8 @@
 
 Offscript (release build of `test262/trunk` 868ae6ff plus the profile-classifier fix of `scripts/bench.py`; the harness
 additions of this commit (`--lazy`, `lazy-pair`, `page --lazy`, `page --families`, `effects --metric`) came after the eager run,
-whose defaults they leave unchanged) against the three engines the scoreboard compares with: QuickJS-NG built like Bowser's page engine
-(native), V8 jitless (Node.js v26.13.0 `--jitless`) and Hermes v0.13.0 with ahead-of-time bytecode. It was measured twice,
+whose defaults they leave unchanged) against the three engines the scoreboard compares with: QuickJS-NG (Wasm-configured reference build,
+native), V8 jitless (Node.js v26.13.0 `--jitless`) and Hermes v0.13.0 with ahead-of-time bytecode. It was measured twice,
 with the default eager compilation (`bench/results/trunk-868ae6ff.json`) and with lazy compilation (`run --lazy`,
 `bench/results/trunk-868ae6ff-lazy.json`). The scoreboard is compared with the baseline (`bench/results/baseline.json`,
 3662c9d, written up in `bench/results/RESULTS-3662c9d.md`) and with the previous rerun (`bench/results/trunk-93595ce1.json`,
@@ -285,7 +285,7 @@ against QuickJS-NG 3.4, Hermes 4.3 and V8 jitless 41.6 MiB, so the small workloa
 `tooling-acorn` 215, `octane-typescript` 203, `app-json` 140 MiB (28 and 162). The cold run (the first, which compiles the unit with
 Wasmtime) peaks at a geometric mean of 65 MiB (62 MiB at 93595ce1).
 
-## The YouTube watch page as Bowser would run it, cached
+## The YouTube watch page as a browser would run it, cached
 
 `bench.py page` (`bench/results/page-868ae6ff.json`): the external scripts are cached units mapped from the CLI's cache, the three
 inline scripts compile at their turn. One core, five warm runs after one that fills the cache:

@@ -1,5 +1,5 @@
 //! Load-phase timings and resident memory, printed to stderr when
-//! `OFFSCRIPT_LOAD_TIMINGS` is set (docs/lazy-compilation.md): each mark
+//! `OFFSCRIPT_LOAD_TIMINGS` is set: each mark
 //! reports the time since the previous one and the process's resident memory
 //! split into anonymous and file-backed pages (mapped native code is
 //! file-backed, shared and reclaimable), plus the peak. `OFFSCRIPT_LOAD_CPU`

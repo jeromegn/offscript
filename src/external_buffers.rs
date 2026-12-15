@@ -1,5 +1,5 @@
-//! ArrayBuffers over memory that another module owns (`ExternalBytes`,
-//! docs/typedarray-storage.md), such as a `WebAssembly.Memory` that a browser
+//! ArrayBuffers over memory that another module owns (`ExternalBytes`),
+//! such as a `WebAssembly.Memory` that a browser
 //! host instantiated in the same store as the runtime.
 //!
 //! The runtime cannot address another instance's memory, and a host call per

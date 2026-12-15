@@ -1,4 +1,4 @@
-//! A measurement aid for the binding passes (docs/bindings-lexical.md).
+//! A measurement aid for the binding passes.
 //!
 //! `OFFSCRIPT_BINDING_REPORT=1` prints to stderr, after the binding
 //! passes, the name-keyed binding operations left in translated code: by

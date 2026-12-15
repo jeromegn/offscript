@@ -4,29 +4,36 @@ Offscript's isolation model, host surface, DoS limits, and lockdown recipe for u
 
 ## 1. Threat model
 
-- **Wasm sandbox:** Guest code compiles to validated Wasm run by Wasmtime 50 (pinned fork) via Cranelift—no C++ JS JIT. Guest objects live in the type-checked Wasm GC heap (`struct`, `array`, `i31ref`), bytes in bounds-checked linear memories, with no raw host pointers.
+- **Wasm sandbox:** Guest code compiles to validated Wasm GC run via Cranelift by Offscript's extended Wasmtime 50 ([`jeromegn/wasmtime`](https://github.com/jeromegn/wasmtime), pinned by revision; it adds ephemerons, `WeakRef` support and checked GC-to-linear-memory bulk copies to upstream's copying GC)—no C++ JS JIT. Guest objects live in the type-checked Wasm GC heap (`struct`, `array`, `i31ref`), bytes in bounds-checked linear memories, with no raw host pointers.
 - **No runtime compiler required:** `eval`, `new Function`, `import()`, and `WebAssembly.compile` are gated by host hooks (§2). The HTTP serving engine sets `Config::enable_compiler(false)` and maps only precompiled code (`src/http/prepared.rs`).
-- **No ambient authority in the library:** `src/embedding.rs` exposes no files, networking, shell, or credentials by default.
+- **No ambient authority in the library:** `offscript::embedding` exposes no files, networking, shell, or credentials by default. The CLI is the opposite: it trusts the program like `node` does (see below).
 - **Host responsibilities:** OS/container defense in depth (seccomp, namespaces, cgroups, non-root); SSRF/egress filtering on **resolved IPs at connect time** in `start_fetch`/`start_tcp_connect`/`dns_lookup` (hostname checks fail against DNS rebinding); CPU/memory quotas (§3: epochs/fuel, `runtime_charge`, `ResourceLimiter`, `GcHeapPolicy`); and side-channel isolation (≥1 `Store`/tenant, separate process per trust domain for Spectre-class isolation; enable `SharedArrayBuffer` via `embedding::enable_shared_memory` only if needed—it provides a high-resolution timer).
 
 ### Library host vs CLI host
 
-| Capability | `embedding::Host` default (library) | `offscript run` (CLI host, `src/host.rs`) |
+The CLI runs programs with the user's authority, like `node`, with no
+Deno-style `--allow-*` flags. The library grants nothing until the embedder
+does.
+
+| Capability | `embedding::Host` default (library) | CLI (`offscript run`, `offscript compile` executables) |
 |---|---|---|
-| Module loading | none (`load_module` → `Failed`) | **reads any user-readable file** (relative/absolute/`file:` URL), incl. `with { type: "text" }` / `"json"` |
-| `process.env` | `[]` | **entire process environment** with `--node-compat` |
-| `process.cwd()` | `None` → `"/"` | real working directory with `--node-compat` |
+| Module loading | none (`load_module` → `Failed`) | **reads any user-readable file** (relative/absolute/`file:` URL, `node_modules/` packages resolved in Rust), incl. `with { type: "text" }` / `"json"` |
+| `process.env` | `[]` | **entire process environment** with `--node` (`StdEnv`) |
+| `process.cwd()` | `None` → `"/"` | real working directory with `--node` |
 | `process.argv` | `Host::argv` → `[]` (guest sees `["node"]`) | CLI arguments |
 | stdout / stderr | `write_stdio` → `false` | streamed to terminal |
-| `node:fs`, `net`, `tls`, `dns`, `child_process` | denied | **still denied** (`fs_*`/TCP/DNS unimplemented; `child_process` always throws `EACCES`) |
+| `node:fs` | `EACCES` | **real host filesystem** with `--node` (`StdFs`), with the user's permissions |
+| `node:dns` | `ENOTFOUND` | **system resolver** with `--node` (`StdDns`) |
+| `fetch`, `node:http` client | rejected | **unfiltered outbound HTTP(S)** (`HttpFetch`) |
+| `node:net`, `node:tls`, `child_process` | denied | denied (`child_process` always throws `EACCES`) |
 | Microtask budget | 100,000 | **unlimited** unless `--microtask-budget N` |
 | Disk cache | on | on (`~/.cache/offscript`) |
 
-> **CLI warnings:** `offscript run --node-compat` is **not** env- or file-isolated (reads all env vars and any readable file via text/JSON imports)—use the CLI host only for trusted code. `offscript serve` (`src/http/server.rs`) allows **unfiltered outbound HTTP(S)** via `reqwest` (no proxy, manual redirects, no IP filtering), so guests can reach loopback, RFC 1918, and `169.254.169.254`—put it behind an egress firewall.
+> **CLI warnings:** `offscript run --node` and `offscript compile --node` executables are **not** isolated from the user's files, environment, or network: they can read and write any file the user can, read every environment variable, and make outbound requests (no proxy, manual redirects, no IP filtering, so loopback, RFC 1918, and `169.254.169.254` are reachable). `offscript serve` (`src/http/server.rs`) likewise allows unfiltered outbound HTTP(S). Use the CLI only for code you trust as much as a `node` script; run untrusted code through the library host (§5), and put `serve` behind an egress firewall.
 
 ## 2. Host surface (`offscript::embedding::Host`)
 
-Required methods: `offscript()`, `offscript_mut()`, `runtime_charge(&mut self, bytes: usize) -> wasmtime::Result<()>`. Override `compile_native` to isolate codegen in a killable, resource-bounded process.
+Required methods: `offscript()`, `offscript_mut()`, `runtime_charge(&mut self, bytes: usize) -> wasmtime::Result<()>`. Override `compile_native` to isolate codegen in a killable, resource-bounded process. Offscript re-exports its extended Wasmtime as `offscript::wasmtime`; embedders add only `offscript = { git = "https://github.com/jeromegn/offscript" }` (no `[patch.crates-io]` block) and use that re-export.
 
 ### ⚠ Allow-by-default hooks (review for untrusted code)
 
@@ -52,6 +59,19 @@ Required methods: `offscript()`, `offscript_mut()`, `runtime_charge(&mut self, b
 
 FS paths are normalized before reaching the host (`normalize_virtual_path`: absolute POSIX, no NUL, ≤ 4096 bytes, `.`/`..` resolved lexically, clamped at `/`). Symlink handling is the host's job—never follow links out of your jail.
 
+### Opting into the CLI's real I/O
+
+The implementations the CLI uses are public in `offscript::embedding`. A library host can delegate a hook to one, or wrap it to filter first; each grants exactly what the CLI grants for that hook:
+
+| Built-in | Hooks | Exposes | Narrowing |
+|---|---|---|---|
+| `StdFs` | `fs_*` | the host filesystem with the process's permissions | `StdFs::rooted(jail_dir)` confines paths to one directory; wrap to make it read-only or filter paths |
+| `StdDns` | `dns_lookup` | the system resolver | wrap to allow-list names; still re-check resolved IPs at connect time |
+| `HttpFetch` | `start_fetch` | unfiltered outbound HTTP(S) | wrap `start_fetch` to filter schemes, hosts and resolved IPs (§5) |
+| `StdEnv` | `env_vars`, `cwd`, `argv` | the process's environment, working directory and arguments | wrap to pass an allow-list of keys |
+
+Granting one never grants another: a host that uses `StdFs::rooted` alone still denies DNS, network, and environment access.
+
 ### Compile-time surface reduction
 
 | Knob | Default | Effect |
@@ -62,7 +82,7 @@ FS paths are normalized before reaching the host (`normalize_virtual_path`: abso
 | `web_crypto`, `web_url`, `web_streams`, `text_codecs`, … | `true` | set `false` |
 | `web_linking` (whole-program only) | `WebLinking::Names` | links only globals referenced by the program |
 | `regexp_engine`, `normalizer` | `EngineLinking::Auto` | `Never` omits the engine |
-| Cargo features | `jemalloc web-crypto web-compression node-sqlite wasm-owned-continuations` | build with `--no-default-features` and add back only what you need (`http` is opt-in) |
+| Cargo features | `http jemalloc web-crypto web-compression node-sqlite wasm-owned-continuations` | build with `--no-default-features` and add back only what you need |
 
 ## 3. CPU, stack, async, and memory controls
 
@@ -96,7 +116,7 @@ FS paths are normalized before reaching the host (`normalize_virtual_path`: abso
 
 ## 4. Precompiled native code (`.cwasm`) and `FileStore` trust checks
 
-`Module::deserialize*` is `unsafe` (crafted bytes = arbitrary native code). Offscript never deserializes `.cwasm` from user input (`offscript run foo.wasm` validates + compiles via Cranelift); it loads native code only from stores passing these checks (`src/runtime_cache.rs`, `src/precompiled.rs`):
+`Module::deserialize*` is `unsafe` (crafted bytes = arbitrary native code). Offscript never deserializes `.cwasm` from user input (`offscript run foo.wasm` validates + compiles the Offscript Wasm GC module via Cranelift); it loads native code only from stores passing these checks (`src/runtime_cache.rs`, `src/precompiled.rs`):
 
 | Check | Private cache (`<cache>/runtimes`) | Distribution (`$OFFSCRIPT_PRECOMPILED_DIR` or `<exe dir>/offscript-runtimes`) |
 |---|---|---|
@@ -115,7 +135,7 @@ Failed checks become cache misses (with a one-line `ignoring unsafe precompiled 
 ```rust
 use offscript::embedding::{self, FetchId, FetchRequest, RealmId};
 use std::net::IpAddr;
-use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
+use offscript::wasmtime::{self, Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 
 struct Tenant {
     state: embedding::State, limits: StoreLimits, charged: usize, budget: usize,
@@ -179,10 +199,10 @@ fn engine() -> wasmtime::Result<Engine> {
 
 ## Production checklist
 
-1. Isolate tenants in separate `Store`s (separate processes per trust domain); never run untrusted code on the CLI host.
+1. Isolate tenants in separate `Store`s (separate processes per trust domain); never run untrusted code on the CLI host, which has the user's file, environment, and network access.
 2. Disable allow-by-default hooks (`allow_dynamic`, `allow_web_assembly`, `dynamic_disk_cache`, `module_cache`, `share_tier_up_history`, or set `OFFSCRIPT_MODULE_CACHE=0`) unless required.
 3. Enable epoch interruption with a watchdog thread and per-turn deadlines (fuel only for deterministic metering), and enforce per-turn host-work + wall-clock budgets in `runtime_charge`.
 4. Cap memory via `Store::limiter` and `GcHeapPolicy::max_capacity_bytes`; call `trim_memory(Light)` between turns.
 5. Keep call depth ≤ 1000, microtask budget set (library default 100,000), and run guests on `GUEST_THREAD_STACK_BYTES` threads.
-6. Validate resolved IPs at connect time in `start_fetch`/`start_tcp_connect`/`dns_lookup`; set `fetch_upload_limit` and `fetch_snapshot_limit`; firewall `serve` egress.
+6. Validate resolved IPs at connect time in `start_fetch`/`start_tcp_connect`/`dns_lookup` (wrap `HttpFetch`/`StdDns` rather than granting them bare); confine `StdFs` with `StdFs::rooted`; set `fetch_upload_limit` and `fetch_snapshot_limit`; firewall `serve` egress.
 7. Compile out unused surface (`node_compat: false`, `JavascriptOptions` web groups, Cargo features), keep `--memory-details` off on public listeners, keep cache/precompiled dirs private (`0700`, owner-only) with atomic `.cwasm` renames, and run non-root inside a container/seccomp sandbox.

@@ -117,7 +117,7 @@ struct Registry {
 const NAME_CAPACITY: usize = 4096;
 
 /// Name a script for stack traces: its path or URL, shown before the line
-/// and column of its frames (docs/error-stack.md). Scripts without a name
+/// and column of its frames. Scripts without a name
 /// show `<anonymous>`. At most a few thousand names are kept.
 pub fn set_name(identity: (u64, u32), name: &str) {
     let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
@@ -213,7 +213,7 @@ fn registered_lines(identity: (u64, u32), script: &Arc<Script>) -> &[u32] {
 
 /// The 1-based line and column (UTF-16 units) of the place `delta` bytes
 /// after the start of a function whose text starts at UTF-16 offset `start`
-/// of a registered script: a call site (docs/error-stack.md).
+/// of a registered script: a call site.
 pub(crate) fn position_after(identity: (u64, u32), start: u32, delta: u32) -> Option<(u32, u32)> {
     let script = lookup(identity)?;
     let text: &str = &script.text;

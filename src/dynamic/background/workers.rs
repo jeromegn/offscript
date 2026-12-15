@@ -291,8 +291,8 @@ fn dispatch_to<T: crate::embedding::Host>(
 /// cache (the worker stores a batch before reporting it), then discard the
 /// results without installing them or starting more. A compile that starts
 /// late in a short run otherwise never finishes before the process exits,
-/// is never stored, and starts again, and is lost again, in every run
-/// (docs/tier-up-batching.md). Returns how many finished.
+/// is never stored, and starts again, and is lost again, in every run.
+/// Returns how many finished.
 ///
 /// A discarded batch leaves the queue, so it releases its program and its
 /// share of the batch limit; its functions stay at their polling threshold and

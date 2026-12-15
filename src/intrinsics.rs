@@ -1,5 +1,4 @@
-//! Call-site intrinsics for the hottest built-ins (docs/builtin-calls.md,
-//! "Call-site intrinsics").
+//! Call-site intrinsics for the hottest built-ins.
 //!
 //! JAWSM lowers `receiver.NAME(a0, ...)` to `fs_intrinsic_NAME_N(callee,
 //! receiver, a0, ...)` for the methods in `jawsm::intrinsics::INTRINSICS`,

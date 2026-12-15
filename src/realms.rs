@@ -1,4 +1,4 @@
-//! Realms in one runtime instance (docs/realms.md).
+//! Realms in one runtime instance.
 //!
 //! The running realm's state lives in the runtime's Wasm globals, which the
 //! runtime reads directly; a `$Realm` record keeps a copy of every per-realm
@@ -116,7 +116,7 @@ const AGENT_GLOBALS: &[&str] = &[
 /// globals (cleared before the second realm exists; later writes are disabled),
 /// immutable regexp records and other per-site caches that
 /// script lowering adds (a unit's view of the runtime lacks the preludes'),
-/// JSON's transient parse/stringify state and name caches (docs/json.md),
+/// JSON's transient parse/stringify state and name caches,
 /// and the program's global records (src/global_records.rs), which a realm
 /// switch invalidates by changing the read epoch.
 const AGENT_PREFIXES: &[&str] =
@@ -2770,7 +2770,7 @@ mod tests {
         }
     }
 
-    /// The linear-memory bridge encoders (bulk ASCII runs, docs/strings.md)
+    /// The linear-memory bridge encoders (bulk ASCII runs)
     /// against TextEncoder, at the slot limits, for every string storage
     /// kind; and the decoder's ASCII path against the original text.
     #[test]

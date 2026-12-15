@@ -1,4 +1,4 @@
-//! The host half of `Error.prototype.stack` (docs/error-stack.md).
+//! The host half of `Error.prototype.stack`.
 //!
 //! A program that creates an error asks the host for its stack through the
 //! `offscript:js` import `stack_capture`: the host walks the Wasm stack with

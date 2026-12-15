@@ -4,7 +4,7 @@
 //! indexed closure cells, including functions that need an arguments object.
 //! Functions with lexical, catch, block, loop, class or parameter scopes keep
 //! their environments: `environments.rs` follows them and resolves each
-//! binding to a Wasm local or a fixed slot (docs/bindings-lexical.md). A third
+//! binding to a Wasm local or a fixed slot. A third
 //! path, for functions whose environments it cannot follow, promotes uncaptured
 //! function bindings and caches the remaining unshadowed mutable cells.
 //! Legacy suspension, direct eval, `with` and unfamiliar scope operations keep

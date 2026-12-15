@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Compare layout-record reuse on the release pairs in docs/compile-reuse.md.
+"""Compare layout-record reuse on pairs of release builds.
 
 Uses already built release CLIs; never builds, fetches or runs JavaScript.
 All generated units, layout records, logs and JSON stay in --out. A fresh
-in-memory Wasmtime cache is used per pair with Bowser's quick-tier settings.
+in-memory Wasmtime cache is used per pair with the browser profile's quick-tier
+settings.
 """
 import argparse
 import json
@@ -11,6 +12,8 @@ import os
 from pathlib import Path
 import subprocess
 import time
+# Shared bench inputs, probes and tools; override with $OFFSCRIPT_AGENT_ROOT.
+AGENT_ROOT = Path(os.environ.get('OFFSCRIPT_AGENT_ROOT') or '/data/ferro-agents')
 
 
 def main():
@@ -19,7 +22,7 @@ def main():
     parser.add_argument('--candidate', type=Path, required=True)
     parser.add_argument('--probe', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
-    parser.add_argument('--bench', type=Path, default=Path('/data/ferro-agents/bench'))
+    parser.add_argument('--bench', type=Path, default=AGENT_ROOT / 'bench')
     parser.add_argument('--cpus', default='16,17')
     parser.add_argument('--kinds', default='base,candidate', help='base,candidate or either alone; preserves the other kind in an existing output directory')
     args = parser.parse_args()

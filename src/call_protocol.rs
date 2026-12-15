@@ -1,4 +1,4 @@
-//! Calls without the execution-context protocol (docs/call-protocol.md).
+//! Calls without the execution-context protocol.
 //!
 //! `fs_call_explicit` saves four globals (the current function, its
 //! [[HomeObject]], the current generator function and the strictness), sets
@@ -72,7 +72,7 @@ pub(crate) fn leaf_budget_cache_tag() -> &'static str {
 const STRICTNESS: &str = "$global_strict_mode";
 
 const RECEIVER: &str = "$fs_sloppy_receiver_ref";
-/// The call budget (docs/stack-overflow.md), and the local that holds a
+/// The call budget, and the local that holds a
 /// frame's level: what the budget is while the frame runs, between calls.
 const BUDGET: &str = "$fs_call_budget";
 // Landing pads read this bookkeeping slot after local compaction.
@@ -499,7 +499,7 @@ fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<Name, usize>
 /// that observes the protocol: JS functions' signatures and code tables, and
 /// dynamically compiled units. The RegExp, normalizer and Temporal engines,
 /// the shared-memory host, an external buffer's accessors (their signatures,
-/// called through `$fs_external_table`; docs/typedarray-storage.md), the
+/// called through `$fs_external_table`), the
 /// dynamic compiler and the frontends' cold helpers run no JS code. No table
 /// is exempt by name: a call through one observes unless its signature is.
 fn enters_code(name: &str) -> bool {
@@ -943,7 +943,7 @@ fn patch_saved(graph: &Graph, marks: &BTreeMap<i32, i32>, builtins: &BTreeMap<i3
 /// The marked functions a call through a name may reach directly: name id
 /// (the data offset of its UTF-16 text) -> code index and scalar body. A JS
 /// function `$f-N` is named `f`; only names with one such function count.
-/// A strict function's self tail calls (docs/test262-strict-self-tail-calls.md)
+/// A strict function's self tail calls
 /// go to its own entry when the callee is the running closure, which
 /// `fs_is_current_function` reads from the protocol's `current_function`.
 /// Reading it makes the function a protocol observer, so its closures were
@@ -3277,7 +3277,7 @@ fn direct_target(name: &str, agnostic: bool, method: bool) -> tarnik_ast::WatFun
     target
 }
 
-/// Give every landing pad its frame's call level back (docs/call-protocol.md):
+/// Give every landing pad its frame's call level back:
 /// marked calls do not restore the budget when an exception leaves them, so
 /// each function with a try region saves the budget at entry (a counted body
 /// already holds it) and every handler writes it back before anything else.

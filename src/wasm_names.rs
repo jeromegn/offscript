@@ -249,7 +249,7 @@ fn vlq(out: &mut String, value: i64) {
     }
 }
 
-/// Locate source-defined functions for stack traces (docs/error-stack.md):
+/// Locate source-defined functions for stack traces:
 /// each function whose Wasm name is a key of `sites` (or a derived name of
 /// one) gets `@<script>.<start>` appended in the name section, `<script>`
 /// indexing the scripts the module name lists

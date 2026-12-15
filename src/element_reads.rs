@@ -1,4 +1,4 @@
-//! Element reads whose value feeds arithmetic (docs/typedarray-storage.md).
+//! Element reads whose value feeds arithmetic.
 //!
 //! The numeric-locals pass replaces such a read's call with a split producer
 //! returning the `Repr::Element` pair of src/addition_pairs.rs: `(number,

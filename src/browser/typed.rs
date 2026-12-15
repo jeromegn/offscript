@@ -1,4 +1,4 @@
-//! Private imports for a Browser runtime. See docs/typed-bindings.md.
+//! Private imports for a Browser runtime.
 mod scalar;
 mod text;
 use super::data;

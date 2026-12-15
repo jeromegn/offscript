@@ -1,4 +1,4 @@
-//! Loop-invariant Number operands (docs/loop-invariant-numbers.md).
+//! Loop-invariant Number operands.
 //!
 //! `numeric_locals` keeps `i` of `for (let i = 0; i < n; i++)` in an f64
 //! local, but `n` (a parameter, or a local that also takes other values)
@@ -55,7 +55,7 @@ pub(crate) struct Stats {
 
 /// More sites than this in one function are left alone: each adds a second
 /// arm of about ten Cranelift values to a body Wasmtime inlines helpers into
-/// only while it stays under its size budget (docs/loop-first-inlining.md).
+/// only while it stays under its size budget.
 const MAX_SITES: usize = 24;
 
 /// The test before a loop, in a unit: the unit's own function, which

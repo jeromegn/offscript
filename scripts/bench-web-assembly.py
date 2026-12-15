@@ -15,6 +15,8 @@ import shutil
 import statistics
 import subprocess
 import time
+# Shared bench inputs, probes and tools; override with $OFFSCRIPT_AGENT_ROOT.
+AGENT_ROOT = Path(os.environ.get('OFFSCRIPT_AGENT_ROOT') or '/data/ferro-agents')
 
 NODE = '/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node'
 
@@ -66,7 +68,7 @@ def main():
     p.add_argument('--candidate', default='target/test262/offscript')
     p.add_argument('--baseline', default='target/web-assembly-study/baseline-92860212')
     p.add_argument('--node', default=NODE)
-    p.add_argument('--page', default='/data/ferro-agents/shared-bench/page.js')
+    p.add_argument('--page', default=str(AGENT_ROOT / 'shared-bench/page.js'))
     p.add_argument('--out', default='target/web-assembly-study/bench')
     p.add_argument('--phase', choices=['all','presence','calls','compile','code','compute'], default='all')
     p.add_argument('--execution',choices=['native','tiered'],default='native')

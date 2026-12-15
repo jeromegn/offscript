@@ -1,13 +1,13 @@
 //! Runs a script on QuickJS-NG compiled to Wasm (bench/qjs-wasm) inside Wasmtime,
-//! the way Bowser runs page scripts, for scripts/bench.py.
+//! the way a Wasm-sandboxed embedder runs page scripts, for scripts/bench.py.
 //!
 //!     qjs-wasm-host quickjs.wasm script.js
 //!
 //! The engine is Offscript's `runtime_config()` (the one `offscript run`
 //! uses), so both sides share Wasmtime's code generation settings; set
-//! `QJS_WASM_FUEL=1` to add fuel metering as Bowser does. The module's native
-//! code is cached beside it (`quickjs.wasm.cwasm`), standing in for Bowser's
-//! native module cache, so a run pays for deserialization, not compilation.
+//! `QJS_WASM_FUEL=1` to add fuel metering. The module's native code is cached
+//! beside it (`quickjs.wasm.cwasm`), standing in for an embedder's native
+//! module cache, so a run pays for deserialization, not compilation.
 //! `OFFSCRIPT_TIMINGS=1` prints phases in the format of the Offscript CLI.
 use anyhow::{Context, Result};
 use std::io::Write;

@@ -2750,7 +2750,7 @@ fn specialize(cursor: &mut InstructionsCursor<'_>, constants: &HashMap<String, i
     }
 }
 
-/// Where a linked script unit's names live; see docs/runtime-split.md.
+/// Where a linked script unit's names live.
 pub(crate) const UNIT_NAMES: [&str; 4] = [
     "$fs_unit_names",
     "$fs_unit_data_start",

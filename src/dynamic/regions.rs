@@ -49,8 +49,7 @@
 //! region that is not adjacent to another (coalescing merges neighbours); the
 //! memory they describe is memory the arena already has. Regions that register
 //! new canonical names, units with native roots, units that may suspend, the
-//! expression cache and run-time names stay permanent, as before (see
-//! docs/eval-direct-path.md, "Retention").
+//! expression cache and run-time names stay permanent, as before.
 
 use std::collections::HashMap;
 

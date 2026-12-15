@@ -1,4 +1,4 @@
-//! Lazy compilation (docs/lazy-compilation.md, "Lazy compilation"): a
+//! Lazy compilation: a
 //! program unit compiles its scripts' top level and the functions that may
 //! run at load, and each other function's body on its first call, in
 //! batches compiled as dynamic units against the running store.

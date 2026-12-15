@@ -1,4 +1,4 @@
-//! Intl (docs/intl.md): the runtime half and the host imports.
+//! Intl: the runtime half and the host imports.
 //!
 //! A program that can reach Intl (src/feature_use.rs) gets three pieces
 //! that no other program carries, so other programs compile to the same

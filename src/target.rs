@@ -1,8 +1,7 @@
-//! Custom compilation targets, built outside Offscript (docs/custom-targets.md).
+//! Custom compilation targets, built outside Offscript.
 //!
 //! A target turns a program into a standalone Wasm module with imports and
-//! exports of its own, as Bowser's app target (the `bowser-app-target` crate
-//! in Bowser) does. It drives the compiler's stages through this module only:
+//! exports of its own, as a custom embedding target does. It drives the compiler's stages through this module only:
 //!
 //! 1. [`on_compiler_thread`] runs the work on a thread with the compiler's
 //!    stack and TypeScript arena, and hands it a [`Compiler`];
@@ -25,7 +24,7 @@
 //! Target code names runtime functions and types in WAT (`$ToString`,
 //! `$JSArgs`, ...). Those, the [`wat`] syntax tree and the [`typescript`]
 //! checker types are the compiler's own and change with it: a target is built
-//! against one Offscript revision, as Bowser's lock file pins one.
+//! against one Offscript revision, pinned in the target's lock file.
 use std::marker::PhantomData;
 
 use anyhow::{Result, ensure};
@@ -164,8 +163,8 @@ pub struct TypeScript<'c> {
 
 impl TypeScript<'_> {
     /// The checker's facts about each function, which the translation uses as
-    /// guarded hints for the emitted JavaScript ([`Scripts::hints`],
-    /// docs/typescript-hints.md). Hints never change what a program does.
+    /// guarded hints for the emitted JavaScript ([`Scripts::hints`]). Hints
+    /// never change what a program does.
     pub fn type_hints(&self) -> TypeHints {
         self.with_checker(|file, checker| crate::type_hints::collect(file, checker))
     }
@@ -286,8 +285,7 @@ impl Translation {
     }
 
     /// Replace the `offscript:js` `script_source` import, the host's
-    /// process-wide source registry (docs/function-tostring.md), with a lookup
-    /// in the module's own data: `Function.prototype.toString` shows the text
+    /// process-wide source registry, with a lookup in the module's own data: `Function.prototype.toString` shows the text
     /// of functions from `sources` and native code for any other. For
     /// artifacts that run where the registry is not, or must not see other
     /// programs' text. Only scripts whose text the translation kept are

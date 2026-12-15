@@ -1669,7 +1669,7 @@ pub(crate) fn contains_self_return_call(body: &[W], function_name: &str) -> bool
     })
 }
 
-/// For a script unit (docs/runtime-split.md), `base` is the runtime tables'
+/// For a script unit, `base` is the runtime tables'
 /// length: the unit's entries follow the runtime's, whose fallback, signature
 /// and dispatchers it imports.
 pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option<&std::collections::BTreeSet<String>>) -> Result<Stats> {

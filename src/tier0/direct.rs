@@ -1049,7 +1049,7 @@ pub(crate) fn emit(
 /// Code with a direct eval or `with` (a dynamic scope anywhere) also keeps
 /// the unit path: tier-0 global-name placement assumes no environment can
 /// gain a binding between a site and the global scope. (The same holds for
-/// classic scripts prepared here; see docs/eval-direct-path.md.)
+/// classic scripts prepared here.)
 ///
 /// Direct eval code goes to its caller's environments: only code that
 /// declares nothing there and reads nothing from them qualifies.
@@ -1976,7 +1976,7 @@ fn is_declaration(catalog: &PlacementCatalog, declarations: &HashSet<u32>, id: u
 }
 
 /// Where a promoted body finds a capture in the Scope storage its
-/// interpreted ancestors created (docs/tier0-capture-slots.md).
+/// interpreted ancestors created.
 ///
 /// A closure whose body is a function's own promoted native code was created
 /// by an interpreted creation in its parent's bytecode: a native parent

@@ -1,4 +1,4 @@
-//! Module units across runs (docs/tiered-modules-sizing.md, stage 0): a
+//! Module units across runs: a
 //! module compiled as a position-independent unit, keyed by its source text
 //! and the compiler configuration, not by its URL, host key or place in a
 //! graph. The unit does not embed its key: the runtime gives a record its key
