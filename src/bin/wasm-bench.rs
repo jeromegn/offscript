@@ -52,7 +52,7 @@ fn run() -> Result<()> {
     println!(
         "{}",
         serde_json::to_string_pretty(&json!({
-            "engine":"Wasmtime 47.0.0", "mode":"cranelift-speed",
+            "engine":"Wasmtime 50.0.0", "mode":"cranelift-speed",
             "warmup_runs":options.warmup_runs, "calls_per_sample":options.calls_per_sample,
             "compile_ms":result.compile_time.as_secs_f64()*1000.0,
             "startup_ms":result.startup_time.as_secs_f64()*1000.0,

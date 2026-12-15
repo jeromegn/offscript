@@ -65,12 +65,16 @@ jobs:
           grep -qx 'hello from js 3' "$smoke/js.out"
           grep -qx '42' "$smoke/ts.out"
           # A standalone executable runs with no offscript and no sources
-          # (on macOS, signed ad hoc by compile).
+          # (on macOS, signed ad hoc by compile). `--standalone` is kept
+          # explicit so the smoke test passes whether or not it is the default.
           (cd "$smoke" && "$bin" compile --standalone hello.js -o "$smoke/hello-app")
+          (cd "$smoke" && "$bin" compile --standalone hello.ts -o "$smoke/hello-ts-app")
           mkdir "$smoke/elsewhere"
-          mv "$smoke/hello-app" "$smoke/elsewhere/hello-app"
+          mv "$smoke/hello-app" "$smoke/hello-ts-app" "$smoke/elsewhere/"
           (cd "$smoke/elsewhere" && ./hello-app) | tee "$smoke/app.out"
+          (cd "$smoke/elsewhere" && ./hello-ts-app) | tee "$smoke/ts-app.out"
           grep -qx 'hello from js 3' "$smoke/app.out"
+          grep -qx '42' "$smoke/ts-app.out"
       - name: Package
         id: package
         shell: bash

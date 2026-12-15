@@ -79,10 +79,11 @@ pub fn cli_runtime_config() -> Config {
     config
 }
 
-/// The Bowser probe's engine configuration. Production embedders should pass
+/// The browser-embedding engine configuration (epoch interruption, quick
+/// tier, small initial heap). Production embedders should pass
 /// their own exact Config to `configure_precompile_target` and their Engine to
 /// `precompile_runtimes`.
-pub fn bowser_runtime_config() -> Config {
+pub fn browser_runtime_config() -> Config {
     let mut config = crate::runtime_config();
     config
         .consume_fuel(false)
@@ -106,7 +107,7 @@ pub enum Profile {
     Default,
     /// Matches ordinary CLI runs (16 MiB initial guest heap, fuel disabled).
     Cli,
-    /// Matches Bowser's engine configuration.
+    /// Matches `browser_runtime_config()` (browser embedding).
     Browser,
 }
 
@@ -118,7 +119,7 @@ impl std::str::FromStr for Profile {
             "default" => Ok(Self::Default),
             "cli" => Ok(Self::Cli),
             "bowser" | "browser" => Ok(Self::Browser),
-            other => anyhow::bail!("unknown precompile config '{other}' (expected default|cli|bowser)"),
+            other => anyhow::bail!("unknown precompile config '{other}' (expected default|cli|browser)"),
         }
     }
 }
@@ -127,7 +128,7 @@ pub fn engine_profile(profile: Profile) -> Config {
     match profile {
         Profile::Default => crate::runtime_config(),
         Profile::Cli => cli_runtime_config(),
-        Profile::Browser => bowser_runtime_config(),
+        Profile::Browser => browser_runtime_config(),
     }
 }
 

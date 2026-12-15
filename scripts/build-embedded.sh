@@ -11,5 +11,5 @@ fi
 scripts/agent-cargo.sh build --bin offscript "${features[@]}"
 cp target/test262/offscript target/embedded-bootstrap/offscript
 export OFFSCRIPT_PRECOMPILE_BIN="$PWD/target/embedded-bootstrap/offscript"
-export OFFSCRIPT_PRECOMPILE_CONFIGS="${OFFSCRIPT_PRECOMPILE_CONFIGS:-cli,bowser}"
+export OFFSCRIPT_PRECOMPILE_CONFIGS="${OFFSCRIPT_PRECOMPILE_CONFIGS:-cli,browser}"
 scripts/agent-cargo.sh build --bin offscript "${features[@]}" --features embed-precompiled-runtimes

@@ -33,8 +33,12 @@ fn source_identity() -> String {
             let path = entry.path();
             if matches!(
                 entry.file_name().to_str(),
-                Some(".git" | "target" | "node_modules")
+                Some(".git" | "target" | "node_modules" | "__pycache__" | ".DS_Store")
             ) {
+                continue;
+            }
+            // Untracked Python bytecode must not change the runtime build ID.
+            if entry.file_name().to_str().is_some_and(|name| name.ends_with(".pyc")) {
                 continue;
             }
             if entry.file_type().unwrap().is_dir() {
@@ -189,7 +193,7 @@ fn embed_runtimes(identity: &str) {
     std::fs::create_dir_all(&output).unwrap();
     let cache = output.join("producer-cache");
     let configs_raw =
-        env::var("OFFSCRIPT_PRECOMPILE_CONFIGS").unwrap_or_else(|_| "cli,bowser".into());
+        env::var("OFFSCRIPT_PRECOMPILE_CONFIGS").unwrap_or_else(|_| "cli,browser".into());
     let configs: Vec<&str> = configs_raw
         .split(',')
         .map(str::trim)
@@ -207,8 +211,8 @@ fn embed_runtimes(identity: &str) {
     };
     for config in configs {
         assert!(
-            matches!(config, "default" | "cli" | "bowser"),
-            "unknown embedded config: {config} (expected default, cli, or bowser)"
+            matches!(config, "default" | "cli" | "browser" | "bowser"),
+            "unknown embedded config: {config} (expected default, cli, or browser)"
         );
         let mut cmd = std::process::Command::new(&producer);
         cmd.args(["precompile", "--out"])

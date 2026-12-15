@@ -4611,8 +4611,7 @@ dependencies = [
 [[package]]
 name = "wat"
 version = "1.262.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e228027f2b07bbaf946980ebbe2437fca73be6f54c40c2a8d4f42f277075f8d1"
+source = "git+https://github.com/jeromegn/wasm-tools.git?rev=24a6d9632a474d60d5d8298a7255f86713ed1758#24a6d9632a474d60d5d8298a7255f86713ed1758"
 dependencies = [
  "wast 262.0.0",
 ]

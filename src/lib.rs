@@ -11,6 +11,11 @@ compile_error!(
      Windows support is coming soon."
 );
 
+/// The exact (forked) Wasmtime this crate builds against. Embedders configure
+/// engines, stores and linkers through this re-export so their types always
+/// match Offscript's.
+pub use wasmtime;
+
 macro_rules! export_key {
     ($name:expr) => {
         const { wasmtime::ExportKey::new($name) }
@@ -25,6 +30,7 @@ mod arrays;
 mod backend;
 mod oxc_native;
 mod oxc_module;
+#[doc(hidden)]
 pub mod browser;
 mod benchmark;
 mod binding_report;
@@ -45,6 +51,7 @@ mod collections;
 mod equality;
 #[cfg(test)]
 mod compact_properties;
+#[doc(hidden)]
 pub mod conformance;
 mod constant_numbers;
 mod constant_strings;
@@ -77,6 +84,7 @@ pub mod cli_process_exit;
 /// tier-up compiles already running, so they are stored for the next run
 /// (docs/tier-up-batching.md). Embedders call
 /// `embedding::settle_tier_up_compiles` when it suits them instead.
+#[doc(hidden)]
 pub fn set_tier_settle_default(ms: u64) { host::set_tier_settle_default(ms) }
 mod intl;
 mod intl_partition;
@@ -88,13 +96,18 @@ mod javascript;
 mod global_records;
 mod late_cleanup;
 mod class_self;
+#[doc(hidden)]
 pub mod lazy;
+#[doc(hidden)]
 pub mod placed_data;
+#[doc(hidden)]
 pub mod tier0;
+#[doc(hidden)]
 pub mod layout;
 mod lexical_locals;
 mod external_buffers;
 mod linear_buffers;
+#[doc(hidden)]
 pub mod load_timings;
 mod lookups;
 mod module_sites;
@@ -103,6 +116,7 @@ mod native_runtime;
 pub mod modules;
 mod musl_math;
 mod musl_math_tables;
+#[doc(hidden)]
 pub mod native_allocator;
 mod native_ops;
 mod numeric_helpers;
@@ -121,18 +135,22 @@ mod quickjs;
 mod realms;
 mod engines;
 mod regex_engine;
+#[doc(hidden)]
 pub mod repl;
 mod scalar;
+#[doc(hidden)]
 pub mod script_sources;
 mod stack_traces;
 mod scope_storage;
 mod shapes;
 mod shared_memory;
 mod test262_agents;
+#[doc(hidden)]
 pub mod timings;
 mod stateful;
 mod string_lengths;
 mod syntax_support;
+#[doc(hidden)]
 pub mod target;
 mod temporal;
 mod type_hints;
@@ -142,18 +160,27 @@ mod test262_cache;
 #[cfg(unix)]
 mod runtime_cache;
 mod cache_mapping;
+#[doc(hidden)]
 pub mod units;
+#[doc(hidden)]
 pub mod precompiled;
 pub use precompiled::{precompile_runtimes, configure_precompile_target, set_precompiled_runtime_dir,
-    bowser_runtime_config, engine_profile, parse_runtime_targets, Profile, PrecompileTarget, RuntimeTarget};
+    browser_runtime_config, engine_profile, parse_runtime_targets, Profile, PrecompileTarget, RuntimeTarget};
+#[doc(hidden)]
+pub use precompiled::browser_runtime_config as bowser_runtime_config;
+#[doc(hidden)]
 pub mod runtime;
+#[doc(hidden)]
 pub mod standalone;
 #[cfg(test)]
 mod wasm_cast_checks;
 mod wasm_names;
 
+#[doc(hidden)]
 pub use benchmark::profile_workload;
+#[doc(hidden)]
 pub use benchmark::{Benchmark, BenchmarkOptions, WorkMetrics, benchmark};
+#[doc(hidden)]
 pub use deno::{DenoBenchmark, benchmark_deno};
 pub use host::{
     Execution, GC_HEAP_GROWTH_TARGET_PERCENT, GUEST_THREAD_STACK_BYTES, GcHeapPolicy, MARK_COMPACT_TARGET_UTILIZATION_PERCENT,
@@ -164,7 +191,9 @@ pub use host::{
     guest_thread_builder, run_module_graph, run_cached_program, run_native_program, run_native_program_auto, run_lazy_program, run_lazy_program_with_reclaimer, run_lazy_program_with_reclaimers, run_lazy_program_owned_with_reclaimers, run_page, run_precompiled_module, run_program, run_program_for,
     set_max_call_depth, set_microtask_budget, PageScript, runtime_config, with_guest_stack,
 };
+#[doc(hidden)]
 pub use quickjs::{QuickJsBenchmark, benchmark_quickjs};
+#[doc(hidden)]
 pub use stateful::{StateSnapshot, capture_state};
 pub use type_hints::TypeHints;
 pub use parallel::{set_compiler_threads, compiler_threads};
@@ -499,6 +528,7 @@ pub fn compile_javascript_with_hints(
     })
 }
 
+#[doc(hidden)]
 pub struct Comparison {
     pub javascript: String,
     pub typed: Artifact,
@@ -518,6 +548,7 @@ pub struct Comparison {
     pub hybrid_functions: Vec<(String, String)>,
 }
 
+#[doc(hidden)]
 /// Closed native state: the host may reset, step, or inspect it, but cannot
 /// inject a foreign record/buffer that would violate the compiler's proofs.
 #[derive(Clone, Copy)]
@@ -527,6 +558,7 @@ pub struct StatefulEntrypoints<'a> {
     pub inspect: &'a str,
 }
 
+#[doc(hidden)]
 pub struct NativeProgram {
     pub javascript: String,
     pub typed: Artifact,
@@ -537,6 +569,7 @@ pub struct NativeProgram {
     pub scalar_plan: String,
 }
 
+#[doc(hidden)]
 /// Compile a native stateful program without requiring JAWSM's JS translator
 /// to support its source. JAWSM's shared runtime is still included.
 pub fn compile_stateful(source: &str, entries: StatefulEntrypoints<'_>) -> Result<NativeProgram> {
@@ -685,12 +718,14 @@ pub fn typescript_version() -> &'static str {
     tsrs_core::version()
 }
 
+#[doc(hidden)]
 /// Compare scalar replacement, allocating native records, and original JAWSM.
 /// Includes the frozen hybrid compiler when it supports the source.
 pub fn compile(source: &str) -> Result<Comparison> {
     compile_options(source, None)
 }
 
+#[doc(hidden)]
 /// Also export a selected one-argument numeric function through a common f64 ABI.
 pub fn compile_for_benchmark(source: &str, function: &str) -> Result<Comparison> {
     compile_options(source, Some(function))

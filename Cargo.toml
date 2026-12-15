@@ -5,7 +5,8 @@ edition = "2024"
 default-run = "offscript"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
-description = "TypeScript and JavaScript compiler and runtime targeting WebAssembly GC on Wasmtime"
+description = "TypeScript and JavaScript AOT compiler and runtime on WebAssembly GC"
+autobins = false
 
 [dependencies]
 offscript-crypto-host = { path = "crates/crypto-host", optional = true }
@@ -15,7 +16,7 @@ offscript-preparation-buffer = { path = "crates/preparation-buffer" }
 anyhow = "1"
 # Intl: payloads and locale services for the engine.
 offscript-intl-host = { path = "crates/intl-host" }
-# Math results match musl libm (QuickJS on wasi-libc in Bowser) on every platform.
+# Math results match musl libm (as QuickJS on wasi-libc computes them) on every platform.
 # This crate supplies sin, cos, tan, asin, acos, atan, atan2, log10, expm1, log1p,
 # tanh and atanh; src/musl_math.rs ports the rest from musl 1.2.3. See NOTICE.
 # Exact pin: these results must not change between builds.
@@ -29,15 +30,16 @@ compact_str = "0.10"
 sha2 = "0.10"
 num-bigint = "0.4.8"
 rand = "0.8.5"
-# Oxc owns all JavaScript syntax, scope analysis and lowering.
-oxc_allocator = "=0.157.0"
-oxc_diagnostics = "=0.157.0"
-oxc_ast = "=0.157.0"
-oxc_ast_visit = "=0.157.0"
-oxc_semantic = "=0.157.0"
-oxc_syntax = "=0.157.0"
-oxc_parser = "=0.157.0"
-oxc_span = "=0.157.0"
+# Oxc owns all JavaScript syntax, scope analysis and lowering. Patched fork
+# pinned by revision; the fork's history records its changes.
+oxc_allocator = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
+oxc_diagnostics = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
+oxc_ast = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
+oxc_ast_visit = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
+oxc_semantic = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
+oxc_syntax = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
+oxc_parser = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
+oxc_span = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
 offscript_interner = { package = "offscript-interner", path = "crates/interner" }
 # First-party Wasm runtime and IR (crates/wasm-runtime, crates/wasm-ir),
 # under their historical crate names so `jawsm::` and `tarnik_ast::` paths
@@ -52,16 +54,17 @@ tsrs_parser = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34
 tsrs_scanner = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
 tsrs_tsoptions = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
 tsrs_vfs = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
-wasmtime = { version = "=50.0.0", default-features = false, features = ["std", "runtime", "cranelift", "all-arch", "gc", "gc-copying", "wat", "threads", "parallel-compilation"] }
-wasmtime-environ = { version = "=50.0.0", optional = true }
+# Patched Wasmtime 50 fork pinned by revision (re-exported as `offscript::wasmtime`).
+wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "e9253ca69afe21f10babec0852ff0c62c99ea0b6", default-features = false, features = ["std", "runtime", "cranelift", "all-arch", "gc", "gc-copying", "wat", "threads", "parallel-compilation"] }
+wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "e9253ca69afe21f10babec0852ff0c62c99ea0b6", optional = true }
 rayon = "1.12"
-wat = "1.244"
+wat = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
 # Wasm emitted from syntax trees rather than text (src/encode.rs); the
 # version `wat` uses.
-wast = { version = "262", default-features = false, features = ["wasm-module"] }
+wast = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758", default-features = false, features = ["wasm-module"] }
 # Link the embedded regular expression engine (src/regex_engine.rs).
-wasm-encoder = { version = "0.262", default-features = false, features = ["std", "wasmparser"] }
-wasmparser = { version = "0.262", default-features = false, features = ["std", "simd"] }
+wasm-encoder = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758", default-features = false, features = ["std", "wasmparser"] }
+wasmparser = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758", default-features = false, features = ["std", "simd"] }
 # Reuse Wasmtime's validator and exact feature flags for author modules.
 wasmparser-runtime = { package = "wasmparser", version = "=0.261.0", default-features = false, features = ["std", "simd", "validate", "features"] }
 # The host's named time zones for Temporal (src/temporal.rs): TZif files of
@@ -90,7 +93,7 @@ tikv-jemalloc-sys = { version = "0.7", optional = true }
 # examples/native_probe.rs reads Wasmtime's per-function compile log.
 [dev-dependencies]
 log = "0.4"
-wasmtime-environ = "=50.0.0"
+wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "e9253ca69afe21f10babec0852ff0c62c99ea0b6" }
 wasmprinter = "=0.261.0"
 
 [features]
@@ -98,7 +101,7 @@ wasmprinter = "=0.261.0"
 wasm-owned-continuations = ["wasmtime/stack-switching"]
 # Diagnostic pass clocks and timing-token allocations; disabled in production.
 compiler-timing = ["wasmtime/cranelift-timing"]
-default = ["jemalloc", "web-crypto", "web-compression", "node-sqlite", "wasm-owned-continuations"]
+default = ["jemalloc", "http", "web-crypto", "web-compression", "node-sqlite", "wasm-owned-continuations"]
 # Diagnostic allocator for tier0_prepare; keep performance probes uninstrumented.
 # Two-stage single-file packaging; build.rs invokes OFFSCRIPT_PRECOMPILE_BIN.
 # (`dep:zstd` activates the optional build dependency; the library always has zstd.)
@@ -113,7 +116,8 @@ http = ["wasmtime/call-hook", "dep:wasmtime-environ", "dep:hyper", "dep:hyper-ut
 http-memory-diagnostics = ["http"]
 test262-cache = ["wasmtime/incremental-cache"]
 # Builds src/bin/qjs-wasm-host.rs, which hosts QuickJS-NG compiled to Wasm for
-# the benchmark scoreboard (bench/README.md); no other target needs it.
+# the benchmark scoreboard (bench/README.md), and the legacy probe binaries
+# (js, navier, profile, wasm-bench) used by scripts/bench-*.py.
 bench-tools = []
 # Carry every locale's Intl data instead of the default set (docs/intl.md).
 intl-all-locales = ["offscript-intl-host/all-locales"]
@@ -127,10 +131,14 @@ node-sqlite = ["dep:libsqlite3-sys"]
 
 [build-dependencies]
 anyhow = "1"
-wasm-encoder = { version = "0.262", default-features = false, features = ["std", "wasmparser"] }
-wasmparser = { version = "0.262", default-features = false, features = ["std", "simd"] }
+wasm-encoder = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758", default-features = false, features = ["std", "wasmparser"] }
+wasmparser = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758", default-features = false, features = ["std", "simd"] }
 zstd = { version = "0.13.3", optional = true, default-features = false }
 sha2 = "0.10"
+
+[[bin]]
+name = "offscript"
+path = "src/main.rs"
 
 [[bin]]
 name = "offscript-http"
@@ -147,38 +155,42 @@ name = "qjs-wasm-host"
 path = "src/bin/qjs-wasm-host.rs"
 required-features = ["bench-tools"]
 
+# Legacy probes; built only with `--features bench-tools`.
+[[bin]]
+name = "js"
+path = "src/bin/js.rs"
+required-features = ["bench-tools"]
+
+[[bin]]
+name = "navier"
+path = "src/bin/navier.rs"
+required-features = ["bench-tools"]
+
+[[bin]]
+name = "profile"
+path = "src/bin/profile.rs"
+required-features = ["bench-tools"]
+
+[[bin]]
+name = "wasm-bench"
+path = "src/bin/wasm-bench.rs"
+required-features = ["bench-tools"]
+
 # JavaScript regression scripts in tests/js; see tests/js_regressions.rs.
 [[test]]
 name = "js_regressions"
 harness = false
 
 [patch.crates-io]
-# Patched forks pinned by revision; each fork's history records its changes.
-oxc_allocator = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
-oxc_ast = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
-oxc_ast_macros = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
-oxc_ast_visit = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
-oxc_parser = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
-oxc_semantic = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
-# Unmodified siblings the forked crates reach through workspace paths; patch
-# them too so each resolves to one copy instead of a crates.io duplicate.
-oxc_diagnostics = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
-oxc_estree = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
-oxc_span = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
-oxc_str = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
-oxc_syntax = { git = "https://github.com/jeromegn/oxc.git", rev = "fcc9bdf5adab95a204c86064797b2d94d9984240" }
+# Optional: Unicode 17 ID_Start/ID_Continue tables for local Test262 runs. Oxc
+# reaches this crate transitively; downstream git consumers compile cleanly
+# without the patch (Cargo ignores it outside this workspace).
 unicode-id-start = { git = "https://github.com/jeromegn/unicode-id-start.git", rev = "105fd0c8d0c9bade32475a16a1a3eda2c259fd52" }
-wast = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
-wasm-encoder = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
-wasmparser = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
-wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "e9253ca69afe21f10babec0852ff0c62c99ea0b6" }
-wasmtime-internal-cranelift = { git = "https://github.com/jeromegn/wasmtime.git", rev = "e9253ca69afe21f10babec0852ff0c62c99ea0b6" }
-# Faster hashing in the GC safepoint spiller.
-cranelift-frontend = { git = "https://github.com/jeromegn/wasmtime.git", rev = "e9253ca69afe21f10babec0852ff0c62c99ea0b6" }
-# Store stack arguments as wide as they are reloaded (store-to-load forwarding).
-cranelift-codegen = { git = "https://github.com/jeromegn/wasmtime.git", rev = "e9253ca69afe21f10babec0852ff0c62c99ea0b6" }
-# The copying collector's object layout (docs/gc-heap.md, "Object layout").
-wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "e9253ca69afe21f10babec0852ff0c62c99ea0b6" }
+# Wasmtime's `wat` feature reaches crates.io `wat`; route it to the same
+# wasm-tools fork as the direct dependencies so one copy of the text parser
+# (and its wast/wasm-encoder/wasmparser) builds here. Downstream git consumers
+# compile without it and get the crates.io parser for Wasmtime's text input.
+wat = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
 
 [profile.dev]
 debug = 0
