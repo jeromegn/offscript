@@ -192,6 +192,12 @@ unicode-id-start = { git = "https://github.com/jeromegn/unicode-id-start.git", r
 # compile without it and get the crates.io parser for Wasmtime's text input.
 wat = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
 
+# Round-3 lane 4 (docs/wasmtime-inlining-epochs.md): build against the local
+# Wasmtime 50 fork worktree. The coordinator replaces this with a pinned rev.
+[patch."https://github.com/jeromegn/wasmtime.git"]
+wasmtime = { path = "/data/wasmtime-offscript-ssr/crates/wasmtime" }
+wasmtime-environ = { path = "/data/wasmtime-offscript-ssr/crates/environ" }
+
 [profile.dev]
 debug = 0
 
