@@ -2651,6 +2651,138 @@ fn install_compact_runtime_paths(module: &mut WatModule) -> Result<()> {
         stub.replace(f);
     }
 
+    install_miss_paths(module)
+}
+
+/// Keep `name`'s original body as `{name}_general` and give `name` the
+/// guarded fast path `body`, whose fallback tail-calls the original with the
+/// same arguments. Idempotent: whole modules install the site paths twice.
+fn guard_runtime_path(module: &mut WatModule, name: &str, params: &[&str], locals: &[(&str, WasmType)], body: &str) -> Result<()> {
+    let general = format!("{name}_general");
+    if module.get_function(&general).is_some() {
+        return Ok(());
+    }
+    let Some(original) = module.get_function(name).cloned() else { return Ok(()) };
+    ensure!(original.params.len() == params.len(), "{name} signature changed");
+    let mut function = tarnik_ast::WatFunction::new(name);
+    for (param, (_, ty)) in params.iter().zip(&original.params) {
+        function.add_param(*param, ty);
+    }
+    for result in &original.results {
+        function.add_result(result.clone());
+    }
+    for (local, ty) in locals {
+        function.add_local_exact(*local, ty.clone());
+    }
+    let arguments: String = params.iter().map(|param| format!("local.get {param} ")).collect();
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "{body}\n{arguments}return_call ${general}"
+    ))));
+    let mut renamed = original;
+    renamed.name = general.into();
+    module.add_function(renamed);
+    module.get_function_mut(name).context("guarded runtime path")?.replace(function);
+    Ok(())
+}
+
+/// Negative and slot-object fast paths in front of the general named-read
+/// misses. Each proves its result from the live receiver and prototype
+/// maps (no cached absence), so no invalidation is needed.
+fn install_miss_paths(module: &mut WatModule) -> Result<()> {
+    use tarnik_ast::Nullable;
+    let reference = |name: &str| WasmType::Ref(name.into(), Nullable::False);
+    let nullable = |name: &str| WasmType::Ref(name.into(), Nullable::True);
+    // `re.test(s)`: a RegExp keeps its own `lastIndex` in an entries map, so
+    // every method read missed through the dictionary, own-entry and
+    // inherited-record helpers. The map's key filter proves the receiver
+    // lacks the name; the direct prototype's own data property at the cell's
+    // holder hint (validated by key and flags) is then the [[Get]] result.
+    guard_runtime_path(module, "fs_read_named_property_miss", &["$target", "$name", "$site"], &[
+        ("$object", reference("$Object")), ("$holder", reference("$Object")),
+        ("$shape", reference("$PropertyShape")), ("$hint", WasmType::I32), ("$property", nullable("$Property")),
+    ], "(block $general
+        local.get $name i32.const 0 i32.le_s br_if $general
+        global.get $fs_lookup_cache_enabled i32.eqz br_if $general
+        (block $object_case (result (ref $Object))
+          local.get $target br_on_cast $object_case anyref (ref $Object) drop br $general)
+        local.tee $object struct.get $PropertyMap $shape ref.is_null i32.eqz br_if $general
+        local.get $object struct.get $Object $value ref.test (ref $RegExpRecord) i32.eqz br_if $general
+        local.get $object local.get $name call $fs_dictionary_index i32.const 0 i32.ge_s br_if $general
+        (block $holder_case (result (ref $Object))
+          local.get $object struct.get $Object $own_prototype br_on_cast $holder_case anyref (ref $Object) drop br $general)
+        local.tee $holder struct.get $Object $value ref.is_null i32.eqz br_if $general
+        local.get $site i32.load offset=4 local.tee $hint
+        local.get $holder struct.get $PropertyMap $size i32.ge_u br_if $general
+        (block $dictionary
+          local.get $holder struct.get $PropertyMap $shape br_on_null $dictionary local.tee $shape
+          struct.get $PropertyShape $keys local.get $hint array.get $I32Array local.get $name i32.ne br_if $general
+          local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $general
+          local.get $holder struct.get $PropertyMap $values local.get $hint array.get $PropertyValuesArray return)
+        local.get $holder struct.get $PropertyMap $entries local.get $hint
+        array.get $PropertyEntriesArray br_on_null $general local.tee $property
+        struct.get $Property $key local.get $name i32.ne br_if $general
+        local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $general
+        local.get $property struct.get $Property $value return)")?;
+    let name_offset = |name: &str| module.data_offset_of(&name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>())
+        .and_then(|offset| i32::try_from(offset).ok());
+    let lazy: Option<Vec<i32>> = ["name", "length", "prototype", "caller", "arguments"].iter().map(|name| name_offset(name)).collect();
+    let (Some(lazy), Some(length)) = (lazy, name_offset("length")) else { return Ok(()) };
+    // `Component.contextType`, `fn.defaultProps`: a name that a function,
+    // Function.prototype and Object.prototype all lack. A cell marked -8
+    // (the holder lacked it once) otherwise takes the complete walk on every
+    // read. Own absence is proven as fs_read_function_at proves it, the
+    // holder's by its complete map lookup and the rest by fs_chain_lacks.
+    let lazy_names: String = lazy.iter().map(|offset| format!("local.get $name i32.const {offset} i32.eq br_if $general ")).collect();
+    // A complete lookup: a dictionary's key filter can collide. Leaves 1
+    // when `owner`'s properties are not a map, else proves absence or exits.
+    let map_lacks = |owner: &str| format!(
+        "(block $lacks_done (result i32)
+          (block $map_case (result (ref $PropertyMap))
+            local.get {owner} struct.get $Function $properties br_on_cast $map_case anyref (ref $PropertyMap)
+            drop i32.const 1 br $lacks_done)
+          local.set $map
+          local.get {owner} struct.get $Function $builtin i32.const 96 i32.and i32.const 64 i32.eq br_if $general
+          local.get $map struct.get $PropertyMap $shape ref.is_null
+          (if (result i32)
+            (then local.get $map local.get $name call $fs_dictionary_index)
+            (else local.get $map local.get $name call $fs_compact_slot))
+          i32.const 0 i32.ge_s br_if $general
+          i32.const 0)");
+    guard_runtime_path(module, "fs_read_function_at", &["$callee", "$name", "$site"], &[
+        ("$map", reference("$PropertyMap")), ("$holder", reference("$Function")),
+    ], &format!("(block $general
+        local.get $site i32.eqz br_if $general
+        local.get $site i32.load offset=8 i32.const -8 i32.ne br_if $general
+        local.get $name i32.const 0 i32.le_s br_if $general
+        local.get $callee struct.get $Function $home_object ref.test (ref $ProxyRecord) br_if $general
+        {own}
+        (if (then {lazy_names}))
+        (block $holder_case (result (ref $Function))
+          local.get $callee struct.get $Function $own_prototype br_on_cast $holder_case anyref (ref $Function) drop br $general)
+        local.tee $holder struct.get $Function $home_object ref.test (ref $ProxyRecord) br_if $general
+        {held}
+        br_if $general
+        local.get $holder struct.get $Function $own_prototype local.get $name call $fs_chain_lacks i32.eqz br_if $general
+        ref.null any return)",
+        own = map_lacks("$callee"),
+        held = map_lacks("$holder"),
+    ))?;
+    // `value.peek` on an Array (preact-render-to-string's signal test): a
+    // name that is neither `length` nor an index, on an Array without own
+    // named properties, is the [[Get]] of its prototype chain. A cell
+    // marked -1 (no holder) otherwise takes the complete walk every time.
+    guard_runtime_path(module, "fs_read_primitive_holder_at", &["$target", "$name", "$site"], &[
+        ("$array", reference("$Array")),
+    ], &format!("(block $general
+        local.get $site i32.load offset=8 i32.const -1 i32.ne br_if $general
+        local.get $name i32.const 0 i32.le_s br_if $general
+        local.get $name i32.const {length} i32.eq br_if $general
+        local.get $name i32.load16_u i32.const 48 i32.sub i32.const 10 i32.lt_u br_if $general
+        (block $array_case (result (ref $Array))
+          local.get $target br_on_cast $array_case anyref (ref $Array) drop br $general)
+        local.tee $array struct.get $Array $properties ref.is_null i32.eqz br_if $general
+        local.get $array struct.get $Array $own_prototype local.get $name call $fs_chain_lacks i32.eqz br_if $general
+        ref.null any return)"))?;
     Ok(())
 }
 

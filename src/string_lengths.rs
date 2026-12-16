@@ -101,7 +101,15 @@ fn enumerated_access(module: &mut WatModule, store: bool) {
          "local.get $value return_call $set_property_or_array_value")
     } else {
         ("", "array.get $PropertyValuesArray return",
-         "local.get $object local.get $shape local.get $name return_call $fs_read_enumerated_other",
+         // The key's hint names another layout's slot (a shared name
+         // enumerated from objects of different shapes): this shape's own
+         // data slot before the general walk.
+         "local.get $object local.get $name call $fs_compact_slot local.tee $slot i32.const 0 i32.ge_s
+          if
+            local.get $shape struct.get $PropertyShape $attributes ref.is_null
+            if local.get $object struct.get $Object $values local.get $slot array.get $PropertyValuesArray return end
+          end
+          local.get $object local.get $shape local.get $name return_call $fs_read_enumerated_other",
          "return_call $get_property_or_array_value")
     };
     function.body.borrow_mut().clear();

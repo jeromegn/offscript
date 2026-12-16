@@ -4546,7 +4546,7 @@ impl WasmTranslator {
     /// object is unreachable until the literal completes, so making it last
     /// is not observable.
     fn oxc_shaped_literal(&mut self, o: &ObjectExpression<'_>, value_code: &mut impl FnMut(&mut Self, usize, &ObjectProperty<'_>, Option<crate::oxc_classes::InferredKey>) -> (InstructionsList, bool)) -> Option<InstructionsList> {
-        if o.properties.is_empty() || o.properties.len() > 6 {
+        if o.properties.is_empty() || o.properties.len() > WIDE_LITERAL_KEYS {
             return None;
         }
         let mut keys = Vec::with_capacity(o.properties.len());
@@ -4640,6 +4640,13 @@ impl WasmTranslator {
         }
         code.push(W::ArrayNewFixed("$PropertyValuesArray".into(), capacity as u16));
         let slot = (hash ^ (hash >> 8) ^ (hash >> 16)) & 255;
+        if keys.len() > 6 {
+            code.extend(self.oxc_wide_literal(&keys, slot));
+            for value in &values {
+                code.extend([W::ref_null_any(), W::local_set(value)]);
+            }
+            return Some(code);
+        }
         code.push(W::i32_const((keys.len() as u32 | (slot << 3)) as i32));
         for slot in 0..6 {
             code.push(match keys.get(slot) {
@@ -4653,6 +4660,81 @@ impl WasmTranslator {
         }
         Some(code)
     }
+    /// A shaped literal of more than six keys. `fs_new_literal` passes and
+    /// verifies at most six, so this site checks the runtime's literal shape
+    /// cache itself (`fs_literal_shapes`, slot from the key hash): a cached
+    /// shape of exactly these keys, in order, with default attributes. Shapes
+    /// are immutable and agent-wide; the prototype is the current realm's
+    /// `%Object.prototype%` (`fs_object_with_literal_values`). On a miss the
+    /// properties are defined one by one, as for any other literal, and the
+    /// resulting shape is recorded when the table exists (a census empties
+    /// it) and the object kept the compact form. Expects the values array on
+    /// the stack; leaves the object.
+    fn oxc_wide_literal(&mut self, keys: &[i32], slot: u32) -> InstructionsList {
+        let n = self.field_runs;
+        self.field_runs += 1;
+        let (hit, miss) = (format!("$fs_wide_literal_{n}"), format!("$fs_wide_literal_miss_{n}"));
+        let (values, object, shape, table, names) = ("$literal_site_values", "$literal_site_object",
+            "$literal_site_shape", "$literal_site_table", "$literal_site_keys");
+        let function = self.current_function();
+        function.add_local_exact(values, WasmType::ref_null("$PropertyValuesArray"));
+        function.add_local_exact(object, WasmType::ref_null("$Object"));
+        function.add_local_exact(shape, WasmType::ref_null("$PropertyShape"));
+        function.add_local_exact(table, WasmType::ref_null("$PropertyShapes"));
+        function.add_local_exact(names, WasmType::ref_null("$I32Array"));
+        let count = keys.len() as i32;
+        let shape_count = || [W::local_get(shape), W::struct_get("$PropertyShape", "$count"),
+            W::i32_const(127), W::I32And, W::i32_const(count), W::I32Eq];
+        let shape_plain = || [W::local_get(shape), W::struct_get("$PropertyShape", "$attributes"),
+            W::ref_test(WasmType::r#ref("$I32Array")), W::i32_eqz()];
+        let mut lookup = vec![
+            W::global_get("$fs_literal_shapes"), W::local_tee(table), W::ArrayLen, W::i32_eqz(), W::br_if(&miss),
+            W::local_get(table), W::i32_const(slot as i32), W::array_get("$PropertyShapes"), W::local_tee(shape),
+            W::ref_test(WasmType::r#ref("$PropertyShape")), W::i32_eqz(), W::br_if(&miss),
+        ];
+        lookup.extend(shape_count());
+        lookup.extend([W::i32_eqz(), W::br_if(&miss)]);
+        lookup.extend(shape_plain());
+        lookup.extend([W::i32_eqz(), W::br_if(&miss),
+            W::local_get(shape), W::struct_get("$PropertyShape", "$keys"), W::local_set(names)]);
+        for (index, key) in keys.iter().enumerate() {
+            lookup.extend([W::local_get(names), W::i32_const(index as i32), W::array_get("$I32Array"),
+                self.module.data_address(*key), W::I32Xor]);
+            if index > 0 { lookup.push(W::I32Or); }
+        }
+        lookup.extend([W::br_if(&miss),
+            W::local_get(values), W::ref_cast(WasmType::r#ref("$PropertyValuesArray")), W::local_get(shape), W::ref_cast(WasmType::r#ref("$PropertyShape")), W::i32_const(count),
+            W::call("$fs_object_with_literal_values"), W::local_set(object), W::br(&hit)]);
+        let mut code = vec![W::block(&miss, Signature::default(), lookup)];
+        code.extend([W::i32_const(count), W::call("$create_object_literal"), W::local_set(object)]);
+        for (index, key) in keys.iter().enumerate() {
+            code.extend([
+                W::local_get(object), W::ref_cast(WasmType::r#ref("$Object")),
+                self.module.data_address(*key),
+                W::local_get(values), W::ref_cast(WasmType::r#ref("$PropertyValuesArray")), W::i32_const(index as i32),
+                W::array_get("$PropertyValuesArray"),
+                W::call("$fs_define_literal_named"),
+            ]);
+        }
+        let mut record = Vec::from(shape_count());
+        record.extend(shape_plain());
+        // The table is made on first use, as `fs_new_literal_slow` makes it.
+        record.extend([W::I32And, W::r#if(vec![
+            W::global_get("$fs_literal_shapes"), W::local_tee(table), W::ArrayLen, W::i32_eqz(),
+            W::r#if(vec![W::RefNull(WasmType::ref_null("$PropertyShape")), W::i32_const(256), W::ArrayNew("$PropertyShapes".into()),
+                W::local_tee(table), W::ref_cast(WasmType::r#ref("$PropertyShapes")), W::global_set("$fs_literal_shapes")], None),
+            W::local_get(table), W::ref_cast(WasmType::r#ref("$PropertyShapes")), W::i32_const(slot as i32), W::local_get(shape),
+            W::array_set("$PropertyShapes")], None)]);
+        code.extend([
+            W::local_get(object), W::call("$fs_ctor_shape"), W::local_tee(shape),
+            W::ref_test(WasmType::r#ref("$PropertyShape")), W::r#if(record, None),
+        ]);
+        let mut code = vec![W::local_set(values), W::block(&hit, Signature::default(), code)];
+        code.extend([W::local_get(object), W::ref_null(WasmType::ref_null("$Object")), W::local_set(object),
+            W::ref_null(WasmType::ref_null("$PropertyValuesArray")), W::local_set(values)]);
+        code
+    }
+
     fn oxc_equal_literal(&mut self, code: &mut InstructionsList, text: &StringLiteral<'_>) {
         let units = text.value.encode_utf16().collect::<Vec<_>>();
         let (offset, length) = if units.is_empty() { (-1, 0) } else { self.insert_data(&units) };
@@ -6140,6 +6222,9 @@ fn regexp(literal: &RegExpLiteral<'_>) -> RegExp {
         flags: flags.encode_utf16().collect(),
     }
 }
+/// The most keys a shaped object literal takes (`oxc_shaped_literal`).
+const WIDE_LITERAL_KEYS: usize = 32;
+
 impl WasmTranslator {
     pub(crate) fn emit_regexp_literal(&mut self, literal: &RegExp) -> InstructionsList {
         use tarnik_ast::Global;

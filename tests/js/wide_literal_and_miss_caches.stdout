@@ -1,0 +1,41 @@
+type,props,key,ref,__k,__,__b,__e,__d,__c,constructor,__v,__i,__u 0 0 true undefined
+type,props,key,ref,__k,__,__b,__e,__d,__c,constructor,__v,__i,__u 1 1 true undefined
+type,props,key,ref,__k,__,__b,__e,__d,__c,constructor,__v,__i,__u 2 2 true undefined
+{"type":1,"ref":null,"__k":null,"__":null,"__b":0,"__e":null,"__c":null,"__v":1,"__i":-1,"__u":0,"extra":1} {"type":9,"__k":null,"__":null,"__b":0,"__e":null,"__c":null,"__v":1,"__i":-1,"__u":0} true
+null a,b,c,d,e,f,g 0
+null a,b,c,d,e,f,g 1
+{"a":0,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7}
+{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7}
+0 {"value":1,"writable":true,"enumerable":true,"configurable":true}
+1 {"value":1,"writable":true,"enumerable":true,"configurable":true}
+true 1
+true 2
+false 0
+true 1
+patched
+true
+own
+getter getter
+undefined
+undefined
+undefined
+fp
+undefined
+op
+undefined
+own
+inherited undefined
+undefined proxy
+undefined undefined
+undefined undefined
+undefined undefined
+ap
+undefined
+op
+own undefined 1 5
+{"children":1,"x":2}
+{"children":3}
+{"children":6,"x":4}
+{"children":"d"}
+{"children":"getter","x":1}
+true false true
