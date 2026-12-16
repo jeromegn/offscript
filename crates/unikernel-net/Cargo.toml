@@ -1,0 +1,55 @@
+[workspace]
+
+[package]
+name = "offscript-unikernel-net"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "#![no_std] Ring-0 virtio-net + smoltcp TCP/IP/DNS/DHCPv4 + rustls TLS 1.3 HTTP/1.1 client & server for Offscript unikernels"
+
+[dependencies]
+# AES-NI/PCLMULQDQ AES-GCM, SHA-NI SHA-256, AVX2 SHA-384, RDRAND (the same
+# kernels Web Crypto uses in Ring 0).
+offscript-unikernel-crypto = { path = "../unikernel-crypto" }
+smoltcp = { version = "0.13.1", default-features = false, features = [
+    "alloc",
+    "medium-ethernet",
+    "proto-ipv4",
+    "proto-dhcpv4",
+    "proto-dns",
+    "socket-tcp",
+    "socket-udp",
+    "socket-dns",
+    "socket-dhcpv4",
+] }
+# `default-features = false` drops `std` (and aws-lc-rs); TLS 1.3 is always
+# built, `tls12` adds the ECDHE AES-GCM TLS 1.2 suites. `no_std` only offers
+# `UnbufferedClientConnection`, which `http_client::TlsStream` drives.
+rustls = { version = "0.23.46", default-features = false, features = ["tls12"] }
+webpki-roots = { version = "1.0.11", default-features = false }
+# Key exchange (secp256r1) and certificate / handshake signature verification.
+p256 = { version = "0.13.2", default-features = false, features = ["ecdh", "ecdsa", "alloc"] }
+p384 = { version = "0.13.1", default-features = false, features = ["ecdsa", "alloc"] }
+ecdsa = { version = "0.16.9", default-features = false, features = ["der", "verifying"] }
+rsa = { version = "0.9.10", default-features = false, features = ["u64_digit"] }
+sha2 = { version = "0.10.9", default-features = false, features = ["oid"] }
+
+[dev-dependencies]
+# Reference peer for the provider interop tests (host only).
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem"] }
+
+[features]
+default = []
+# Compatibility no-op so scripts/agent-cargo.sh (--features test262-cache) works directly.
+test262-cache = []
+
+[profile.dev]
+debug = 0
+
+[profile.test262]
+inherits = "dev"
+opt-level = 2
+
+[profile.release]
+opt-level = 3

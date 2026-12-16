@@ -1,0 +1,59 @@
+# Self-hosted Offscript + Cranelift compiler for Ring-0 unikernels
+# (docs/unikernel-self-hosted-compiler.md). Built for `wasm32-wasip1`, then
+# precompiled once on the host into the shared read-only Slot 0
+# `compiler.cwasm`; the guest instantiates it on the first dynamic compile.
+# Its own workspace and lock file keep the root `Cargo.lock` untouched.
+[workspace]
+
+[package]
+name = "offscript-unikernel-compiler-wasm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+# The host runtime's installer features: they are part of its identity
+# (`units::option_bits`), so the seeded runtime only matches with them.
+offscript = { path = "../..", default-features = false, features = ["web-crypto", "web-compression"] }
+anyhow = "1"
+wasmtime = { version = "=50.0.0", default-features = false, features = ["std", "cranelift", "all-arch", "gc", "gc-copying", "custom-virtual-memory"] }
+
+[features]
+# Compatibility no-op so scripts/agent-cargo.sh (--features test262-cache) works.
+test262-cache = []
+
+[profile.dev]
+debug = 0
+panic = "abort"
+
+[profile.test262]
+inherits = "dev"
+opt-level = 2
+
+[profile.test262.package."*"]
+opt-level = 2
+
+[profile.test262.package."offscript-wasm-runtime"]
+opt-level = 0
+
+[profile.release]
+panic = "abort"
+lto = "thin"
+
+# Mirrors the root manifest's patches (see the comments there): one copy of
+# each fork, and the unified unikernel Wasmtime 50 tree.
+[patch.crates-io]
+unicode-id-start = { git = "https://github.com/jeromegn/unicode-id-start.git", rev = "105fd0c8d0c9bade32475a16a1a3eda2c259fd52" }
+wat = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
+wasmtime = { path = "/data/wasmtime-unikernel-ring/crates/wasmtime" }
+wasmtime-environ = { path = "/data/wasmtime-unikernel-ring/crates/environ" }
+# No WASI C toolchain: the compiler never needs zstd (stubs/zstd).
+zstd = { path = "stubs/zstd" }
+
+[patch."https://github.com/jeromegn/wasmtime.git"]
+wasmtime = { path = "/data/wasmtime-unikernel-ring/crates/wasmtime" }
+wasmtime-environ = { path = "/data/wasmtime-unikernel-ring/crates/environ" }

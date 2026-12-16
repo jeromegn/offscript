@@ -5,7 +5,9 @@
 //!
 //! Supported hosts: Linux (x86_64, aarch64) and macOS (aarch64).
 
-#[cfg(not(unix))]
+// `wasm32` builds only the compiler, for the self-hosted unikernel compiler
+// (crates/unikernel-compiler-wasm).
+#[cfg(not(any(unix, target_arch = "wasm32")))]
 compile_error!(
     "Offscript currently supports Linux (x86_64, aarch64) and macOS (aarch64). \
      Windows support is coming soon."
@@ -159,6 +161,18 @@ mod typed_calls;
 mod test262_cache;
 #[cfg(unix)]
 mod runtime_cache;
+/// Off Unix there is no runtime cache (`units::FileStore` is its stand-in).
+#[cfg(not(unix))]
+mod runtime_cache {
+    pub(crate) use crate::units::FileStore;
+    pub(crate) const UNIT_BYTES: u64 = 512 << 20;
+    pub(crate) enum StoredBytes {}
+    impl StoredBytes {
+        pub(crate) fn map(&self) -> Option<Box<[u8]>> {
+            match *self {}
+        }
+    }
+}
 mod cache_mapping;
 #[doc(hidden)]
 pub mod units;
@@ -172,6 +186,21 @@ pub use precompiled::browser_runtime_config as bowser_runtime_config;
 pub mod runtime;
 #[doc(hidden)]
 pub mod standalone;
+#[cfg(any(
+    all(feature = "unikernel-vm", target_os = "linux", target_arch = "x86_64"),
+    target_arch = "wasm32"
+))]
+pub mod unikernel_dynamic;
+#[cfg(all(feature = "unikernel-vm", target_os = "linux", target_arch = "x86_64"))]
+pub mod unikernel_package;
+#[cfg(all(feature = "unikernel-local-wal", target_os = "linux", target_arch = "x86_64"))]
+mod unikernel_local_wal;
+#[cfg(all(feature = "unikernel-vm", target_os = "linux", target_arch = "x86_64"))]
+pub mod unikernel_vm;
+#[cfg(all(feature = "unikernel-vm", target_os = "linux", target_arch = "x86_64"))]
+pub mod unikernel_volume;
+#[cfg(all(feature = "unikernel-vm", feature = "http", target_os = "linux", target_arch = "x86_64"))]
+pub mod unikernel_tailscale;
 #[cfg(test)]
 mod wasm_cast_checks;
 mod wasm_names;

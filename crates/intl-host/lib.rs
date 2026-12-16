@@ -25,6 +25,13 @@ use std::sync::OnceLock;
 static BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/intl-data.bin"));
 static CANONICAL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/intl-canonical.bin"));
 
+/// Return the raw immutable `FSI1` ICU4X payload blob (`intl-data.bin`) for
+/// zero-copy read-only sharing (e.g. microVM Slot 0 mappings).
+#[inline]
+pub fn raw_data_blob() -> &'static [u8] {
+    BLOB
+}
+
 include!(concat!(env!("OUT_DIR"), "/intl-unit-markers.rs"));
 
 fn u32_at(at: usize) -> u32 {
@@ -792,4 +799,136 @@ mod tests {
 /// Whether this host carries complex-script word dictionaries.
 pub fn segmenter_dictionaries() -> bool {
     cfg!(feature = "segmenter-dictionaries")
+}
+
+// ==== Slot 0 locale index for Ring-0 guests ====
+
+/// Magic of [`pack_slot0_locale_index`]'s output (`"FSIC"`, version 1).
+pub const SLOT0_LOCALE_INDEX_MAGIC: [u8; 4] = *b"FSIC";
+
+/// Precompute, for an `FSI1` payload blob, the locale services a Ring-0
+/// guest otherwise asks the host for on every Intl constructor:
+///
+/// - one bit per available tag that is already canonical, so
+///   `CanonicalizeUnicodeLocaleId` of those tags needs no host round trip
+///   (the same identity bits as `intl-canonical.bin`, recomputed for `blob`);
+/// - the ICU4X [`LocaleFallbacker`] chain of every available tag under each
+///   fallback priority (language, script, region), so payload lookups that
+///   miss the exact key resolve exactly as [`serve`] does;
+/// - the unit marker groups [`serve`] searches together.
+///
+/// Layout (little-endian `u32`s): `"FSIC"`, version, available count, flags
+/// (bit 0: [`segmenter_dictionaries`]), canonical bitset offset, chain table
+/// offset (`available * 3` × `(offset, len)` of a `NUL`-separated chain in
+/// the string pool, `len == u32::MAX` when the tag has no chain), group count,
+/// group table offset (`count * 3` marker hashes), then the string pool.
+/// Returns `None` for a blob that is not a well-formed `FSI1` export.
+pub fn pack_slot0_locale_index(blob: &[u8]) -> Option<Vec<u8>> {
+    let word = |at: usize| -> Option<usize> {
+        Some(u32::from_le_bytes(blob.get(at..at + 4)?.try_into().ok()?) as usize)
+    };
+    if blob.get(..4)? != b"FSI1" {
+        return None;
+    }
+    let marker_count = word(4)?;
+    let entries = 8 + marker_count * 16 + 4;
+    let payloads = entries + word(entries - 4)? * 12 + 4;
+    let checksums = payloads + word(payloads - 4)? * 8 + 4;
+    let available = checksums + word(checksums - 4)? * 12 + 4;
+    let available_count = word(available - 4)?;
+    let mut tags = Vec::with_capacity(available_count);
+    for i in 0..available_count {
+        let (offset, len) = (word(available + i * 8)?, word(available + i * 8 + 4)?);
+        tags.push(std::str::from_utf8(blob.get(offset..offset + len)?).ok()?);
+    }
+
+    let mut groups: Vec<[u32; 3]> = Vec::new();
+    for i in 0..marker_count {
+        if let Some(group) = unit_marker_group(word(8 + i * 16)? as u32) {
+            if !groups.contains(&group) {
+                groups.push(group);
+            }
+        }
+    }
+
+    let mut canonical = vec![0u8; available_count.div_ceil(8)];
+    let mut pool: Vec<u8> = Vec::new();
+    let mut pooled: std::collections::HashMap<Vec<u8>, (u32, u32)> = Default::default();
+    let mut chains = Vec::with_capacity(available_count * 3);
+    let fallbacker = LocaleFallbacker::new();
+    for (index, tag) in tags.iter().enumerate() {
+        if let Ok(mut locale) = Locale::try_from_str(tag) {
+            canonicalizer().canonicalize(&mut locale);
+            if locale.to_string() == *tag {
+                canonical[index / 8] |= 1 << (index % 8);
+            }
+        }
+        for priority in [
+            LocaleFallbackPriority::Language,
+            LocaleFallbackPriority::Script,
+            LocaleFallbackPriority::Region,
+        ] {
+            let Ok(locale) = tag.parse::<DataLocale>() else {
+                chains.push((0, u32::MAX));
+                continue;
+            };
+            let mut config = LocaleFallbackConfig::default();
+            config.priority = priority;
+            let mut chain = fallbacker.for_config(config).fallback_for(locale);
+            let mut text = Vec::new();
+            loop {
+                if !text.is_empty() {
+                    text.push(0);
+                }
+                text.extend_from_slice(chain.get().to_string().as_bytes());
+                if chain.get().is_unknown() {
+                    break;
+                }
+                chain.step();
+            }
+            let at = *pooled.entry(text).or_insert_with_key(|text| {
+                let at = (pool.len() as u32, text.len() as u32);
+                pool.extend_from_slice(text);
+                at
+            });
+            chains.push(at);
+        }
+    }
+
+    const HEADER: usize = 32;
+    let canonical_off = HEADER;
+    let chains_off = (canonical_off + canonical.len()).next_multiple_of(4);
+    let groups_off = chains_off + chains.len() * 8;
+    let pool_off = groups_off + groups.len() * 12;
+    let mut out = Vec::with_capacity(pool_off + pool.len());
+    out.extend_from_slice(&SLOT0_LOCALE_INDEX_MAGIC);
+    for value in [
+        1,
+        available_count as u32,
+        u32::from(segmenter_dictionaries()),
+        canonical_off as u32,
+        chains_off as u32,
+        groups.len() as u32,
+        groups_off as u32,
+    ] {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out.extend_from_slice(&canonical);
+    out.resize(chains_off, 0);
+    for (offset, len) in chains {
+        let offset = if len == u32::MAX {
+            0
+        } else {
+            offset + pool_off as u32
+        };
+        out.extend_from_slice(&offset.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+    }
+    for group in &groups {
+        for hash in group {
+            out.extend_from_slice(&hash.to_le_bytes());
+        }
+    }
+    out.extend_from_slice(&pool);
+    Some(out)
 }

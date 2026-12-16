@@ -16,6 +16,7 @@ Usage:
   offscript compile INPUT [-o EXECUTABLE] [--target TARGET] [--runner PATH] [-y] [options]
   offscript compile --wasm INPUT [-o OUTPUT.wasm] [options]
   offscript serve INPUT [--listen IP:PORT] [--workers N] [options]
+  offscript vm <prewarm|snapshot|run|serve|package|deploy|volume> [options...]
   offscript repl [--lang js|ts]
 
 Commands:
@@ -27,7 +28,9 @@ Commands:
             With --wasm, write an Offscript Wasm GC module for run and serve
             (default: INPUT with a .wasm extension), as -o NAME.wasm also does.
   serve     Run an HTTP program (requires a build with --features http).
-  repl      Read, evaluate and print JavaScript, or checked TypeScript with --lang ts.
+  vm        Run, snapshot, package and serve programs in Ring-0 KVM microVMs
+            (requires a Linux x86_64 build with --features unikernel-vm).
+  repl     Read, evaluate and print JavaScript, or checked TypeScript with --lang ts.
 
 Options:
   --mode js|native        TypeScript is checked with TypeScript 7 (js, the default).
@@ -701,6 +704,10 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
     if command == "precompile" { return precompile::run(args); }
+    if command == "vm" {
+        offscript::set_wat_text(false);
+        return vm_run(args);
+    }
     if command == "compare" {
         return comparison::run(args);
     }
@@ -1012,6 +1019,32 @@ fn standalone(options: &Options, input: &Path, output: &Path, wasm: &[u8]) -> Re
         eprintln!("note: sign it on macOS before running it: codesign --force --sign - {}", output.display());
     }
     Ok(())
+}
+
+#[cfg(not(all(feature = "unikernel-vm", target_os = "linux", target_arch = "x86_64")))]
+fn vm_run(_: impl Iterator<Item = String>) -> Result<()> {
+    bail!(
+        "offscript vm requires building offscript with --features unikernel-vm \
+         (and --features unikernel-vm,http for `vm serve`) on Linux x86_64"
+    )
+}
+
+#[cfg(all(feature = "unikernel-vm", target_os = "linux", target_arch = "x86_64"))]
+fn vm_run(args: impl Iterator<Item = String>) -> Result<()> {
+    let mut args = args.peekable();
+    match args.peek().map(String::as_str) {
+        Some(sub @ ("package" | "inspect" | "deploy" | "volume")) => {
+            let sub = sub.to_owned();
+            args.next();
+            offscript::unikernel_package::run_cli(&sub, args)
+        }
+        None | Some("--help" | "-h" | "help") => {
+            offscript::unikernel_vm::run_cli(args)?;
+            print!("\n{}{}", offscript::unikernel_package::PACKAGE_HELP, offscript::unikernel_volume::VOLUME_HELP);
+            Ok(())
+        }
+        Some(_) => offscript::unikernel_vm::run_cli(args),
+    }
 }
 
 #[cfg(not(feature = "http"))]

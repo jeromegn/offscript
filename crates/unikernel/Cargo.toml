@@ -1,0 +1,203 @@
+[workspace]
+
+[package]
+name = "offscript-unikernel"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Ring-0 #![no_std] Wasmtime AoT unikernel for Offscript KVM microVMs"
+
+[dependencies]
+offscript-unikernel-abi = { path = "../unikernel-abi" }
+offscript-unikernel-host = { path = "../unikernel-host" }
+wasmtime = { path = "/data/wasmtime-unikernel-ring/crates/wasmtime", default-features = false, features = ["runtime", "gc", "gc-copying", "custom-virtual-memory"] }
+dlmalloc = "0.2.14"
+raw-cpuid = "11.6.0"
+# Track BM-3: Ring-0 virtio-net + smoltcp + rustls stack (`FLAG_RING0_NET`).
+offscript-unikernel-net = { path = "../unikernel-net" }
+
+[features]
+default = ["vm-traps"]
+# Compatibility no-op so scripts/agent-cargo.sh (--features test262-cache) works directly.
+test262-cache = []
+# Phase 2 hardware Ring-0 IDT trap hooks (`#PF` / `#DE` / `#UD`).
+vm-traps = ["wasmtime/custom-native-signals"]
+
+[profile.dev]
+panic = "abort"
+debug = 0
+
+[profile.test262]
+inherits = "dev"
+opt-level = 2
+lto = "thin"
+codegen-units = 1
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+# The host bridge is mostly Wasmtime `func_wrap` glue; size-optimizing it keeps
+# the RX `PT_LOAD` inside one 2 MiB hugepage. Its hot kernels live in other
+# crates: `offscript-unikernel-crypto` + `miniz_oxide` (built at opt-level 3
+# below), `wasmtime` and `libm`.
+[profile.test262.package.offscript-unikernel-host]
+opt-level = "s"
+
+[profile.release.package.offscript-unikernel-host]
+opt-level = "s"
+
+# Ring-0 NVMe driver + FAT32 (`FLAG_RING0_NVME`): I/O-bound, keep it small.
+# No overflow checks / debug assertions: their panic `Location`s land in
+# `.data`, and every read `.data` page counts as KVM-dirty in non-NVMe VMs.
+[profile.test262.package.offscript-unikernel-nvme]
+opt-level = "s"
+overflow-checks = false
+debug-assertions = false
+
+[profile.release.package.offscript-unikernel-nvme]
+opt-level = "s"
+
+[profile.test262.package.offscript-unikernel-crypto]
+opt-level = 3
+
+[profile.test262.package.miniz_oxide]
+opt-level = 3
+
+# Track BM-3 (`FLAG_RING0_NET`): the network stack and its dependency-only
+# crates. Size-optimize the control-path code (handshakes, HTTP/1.1 framing,
+# TCP state machines; bulk crypto lives in `offscript-unikernel-crypto`),
+# keep ECDSA/ECDH/RSA arithmetic at opt-level 2, and build all of them
+# without the `dev`-inherited overflow checks / debug assertions (as in
+# release): each check is code plus a panic `Location` in `.data`, which
+# KVM counts as dirty Slot 3 when it shares a page with hot runtime data.
+
+[profile.test262.package.offscript-unikernel-net]
+opt-level = "s"
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.smoltcp]
+opt-level = "s"
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.rustls]
+opt-level = "s"
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.rustls-webpki]
+opt-level = "s"
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.rustls-pki-types]
+opt-level = "s"
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.heapless]
+opt-level = "s"
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.managed]
+opt-level = "s"
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.untrusted]
+opt-level = "s"
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.der]
+opt-level = "s"
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.spki]
+opt-level = "s"
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.sec1]
+opt-level = "s"
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.pkcs1]
+opt-level = "s"
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.pkcs8]
+opt-level = "s"
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.p256]
+opt-level = 2
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.p384]
+opt-level = 2
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.rsa]
+opt-level = 2
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.num-bigint-dig]
+opt-level = 2
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.ecdsa]
+opt-level = 2
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.elliptic-curve]
+opt-level = 2
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.primeorder]
+opt-level = 2
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.crypto-bigint]
+opt-level = 2
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.rfc6979]
+opt-level = 2
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.sha2]
+opt-level = 2
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.hmac]
+opt-level = 2
+overflow-checks = false
+debug-assertions = false
+
+[profile.test262.package.hkdf]
+opt-level = 2
+overflow-checks = false
+debug-assertions = false
+
+[profile.release.package.offscript-unikernel-net]
+opt-level = "s"

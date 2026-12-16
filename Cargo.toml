@@ -90,6 +90,22 @@ rustix = { version = "1", features = ["fs", "mm", "param", "process", "time"] }
 tikv-jemallocator = { version = "0.7", features = ["background_threads"], optional = true }
 tikv-jemalloc-sys = { version = "0.7", optional = true }
 
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+futures-core = { version = "0.3", optional = true }
+futures-util = { version = "0.3", default-features = false, optional = true }
+async-trait = { version = "0.1", optional = true }
+bincode = { version = "1.3", optional = true }
+crc-fast = { version = "1.9", optional = true }
+memmap2 = { version = "0.9.11", optional = true }
+rustc-hash = { version = "2.1", optional = true }
+tracing = { version = "0.1", optional = true }
+greff-wal = { git = "https://github.com/jeromegn/blobtree.git", rev = "2f75ccd75a5945dbd6d44764c2c956efc6bc9cd2", optional = true }
+offscript-unikernel-vmm = { path = "crates/unikernel-vmm", optional = true }
+offscript-unikernel-abi = { path = "crates/unikernel-abi", optional = true }
+# `offscript vm package`: host-side FAT32 `/nvme` seed images (the guest driver's own code).
+offscript-unikernel-nvme = { path = "crates/unikernel-nvme", optional = true }
+kvm-ioctls = { version = "0.19", optional = true }
+
 # examples/native_probe.rs reads Wasmtime's per-function compile log.
 [dev-dependencies]
 log = "0.4"
@@ -97,6 +113,8 @@ wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "9d
 wasmprinter = "=0.261.0"
 
 [features]
+unikernel-local-wal = ["unikernel-vm", "http", "dep:greff-wal", "bytes/serde", "tokio/fs", "dep:futures-util",
+    "dep:async-trait", "dep:futures-core", "dep:bincode", "dep:crc-fast", "dep:memmap2", "dep:rustc-hash", "dep:tracing"]
 # Public JSPI uses privately compiled guest continuations on first use.
 wasm-owned-continuations = ["wasmtime/stack-switching"]
 # Diagnostic pass clocks and timing-token allocations; disabled in production.
@@ -112,7 +130,7 @@ probe-native-allocator = []
 # Apply the startup-only glibc preparation profile in the embedding probe.
 probe-glibc-allocator = []
 jemalloc = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-sys"]
-http = ["wasmtime/call-hook", "dep:wasmtime-environ", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:tokio", "dep:reqwest"]
+http = ["wasmtime/call-hook", "dep:wasmtime-environ", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:tokio", "dep:reqwest", "offscript-unikernel-vmm?/async-storage"]
 http-memory-diagnostics = ["http"]
 test262-cache = ["wasmtime/incremental-cache"]
 # Builds src/bin/qjs-wasm-host.rs, which hosts QuickJS-NG compiled to Wasm for
@@ -128,6 +146,8 @@ web-crypto = ["dep:offscript-crypto-host"]
 web-compression = ["dep:flate2", "dep:brotli"]
 # Sandboxed SQLite (`node:sqlite`) backed by Offscript's virtual VFS (never touches OS disk).
 node-sqlite = ["dep:libsqlite3-sys"]
+# Bare-metal Ring-0 Wasmtime AoT KVM microVM runner (`offscript vm ...`, Linux x86_64).
+unikernel-vm = ["dep:offscript-unikernel-vmm", "dep:offscript-unikernel-abi", "dep:offscript-unikernel-nvme", "dep:kvm-ioctls"]
 
 [build-dependencies]
 anyhow = "1"
@@ -191,6 +211,18 @@ unicode-id-start = { git = "https://github.com/jeromegn/unicode-id-start.git", r
 # (and its wast/wasm-encoder/wasmparser) builds here. Downstream git consumers
 # compile without it and get the crates.io parser for Wasmtime's text input.
 wat = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
+
+# Unikernel branches: host and guest build one Wasmtime 50 tree (the pinned
+# fork revision plus the `unikernel/no-std` commits: no_std runtime, fixed GC
+# heap and zero-bias card table), so `.cwasm` the host compiles loads in the
+# Ring-0 guest. Route the pinned git dependencies here and the crates.io
+# `=50.0.0` requirement of crates/unikernel-vmm to the same checkout.
+wasmtime = { path = "/data/wasmtime-unikernel-ring/crates/wasmtime" }
+wasmtime-environ = { path = "/data/wasmtime-unikernel-ring/crates/environ" }
+
+[patch."https://github.com/jeromegn/wasmtime.git"]
+wasmtime = { path = "/data/wasmtime-unikernel-ring/crates/wasmtime" }
+wasmtime-environ = { path = "/data/wasmtime-unikernel-ring/crates/environ" }
 
 [profile.dev]
 debug = 0

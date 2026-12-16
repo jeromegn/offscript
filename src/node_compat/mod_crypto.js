@@ -628,19 +628,22 @@ function randomBuffer(size) {
   return fillRandom(Buffer.allocUnsafe(size));
 }
 
-// Entropy for randomInt and the UUID fallback when Web Crypto is omitted.
-const kPoolSize = 2048;
-let pool = null;
-let poolOffset = kPoolSize;
+// randomUUID and randomInt draw fresh bytes on every call. Node keeps an
+// entropy pool for them, but bytes buffered on the JS heap would survive a VM
+// snapshot: every request after a reset, and every VM restored from the same
+// snapshot, would hand out the same next values. Instead randomUUID is Web
+// Crypto's, and randomInt refills a small scratch array in place through Web
+// Crypto (in the unikernel, its in-VM CSPRNG, which discards its own buffered
+// output whenever a snapshot is restored); the scratch only ever holds bytes
+// already handed out.
+const kMeta16 = utf8('16');
+const kMeta6 = utf8('6');
+const kScratch6 = new Uint8Array(6);
 
-function takePool(count) {
-  if (pool === null || poolOffset + count > kPoolSize) {
-    pool = call(OP_RANDOM_BYTES, null, utf8(String(kPoolSize)), null, null);
-    poolOffset = 0;
-  }
-  const at = poolOffset;
-  poolOffset += count;
-  return at;
+function freshBytes(scratch, meta) {
+  const web = webcrypto;
+  if (web !== undefined && web !== null) return web.getRandomValues(scratch);
+  return call(OP_RANDOM_BYTES, null, meta, null, null);
 }
 
 function randomBytes(size, callback) {
@@ -740,20 +743,19 @@ function formatUUID(b, o) {
 }
 
 function randomUUID(options) {
-  let disableEntropyCache = false;
   if (options !== undefined) {
     validateObject(options, 'options');
-    const disabled = options.disableEntropyCache;
-    if (disabled !== undefined) {
-      validateBoolean(disabled, 'options.disableEntropyCache');
-      disableEntropyCache = disabled;
+    // Never cached here (see above): the option is only validated.
+    if (options.disableEntropyCache !== undefined) {
+      validateBoolean(options.disableEntropyCache, 'options.disableEntropyCache');
     }
   }
   // The Web Crypto primitive draws fresh bytes on every call.
   if (nativeUUID !== null) return nativeUUID();
-  if (disableEntropyCache) return formatUUID(call(OP_RANDOM_BYTES, null, utf8('16'), null, null), 0);
-  const at = takePool(16);
-  return formatUUID(pool, at);
+  const web = webcrypto;
+  // The same RFC 9562 version 4 string, formatted natively.
+  if (web !== undefined && web !== null) return web.randomUUID();
+  return formatUUID(call(OP_RANDOM_BYTES, null, kMeta16, null, null), 0);
 }
 
 // 2^48 - 1: randomInt draws 48-bit values.
@@ -781,10 +783,9 @@ function randomInt(min, max, callback) {
   const randLimit = RAND_MAX - (RAND_MAX % range);
   let n;
   for (;;) {
-    const o = takePool(6);
-    const b = pool;
-    const x = (b[o] * 0x10000 + b[o + 1] * 0x100 + b[o + 2]) * 0x1000000 +
-      (b[o + 3] * 0x10000 + b[o + 4] * 0x100 + b[o + 5]);
+    const b = freshBytes(kScratch6, kMeta6);
+    const x = (b[0] * 0x10000 + b[1] * 0x100 + b[2]) * 0x1000000 +
+      (b[3] * 0x10000 + b[4] * 0x100 + b[5]);
     if (x < randLimit) {
       n = (x % range) + min;
       break;
@@ -2065,7 +2066,7 @@ function getCipherInfo(nameOrNid, options) {
 }
 
 function randomUUIDv7() {
-  const b = call(OP_RANDOM_BYTES, null, utf8('16'), null, null);
+  const b = call(OP_RANDOM_BYTES, null, kMeta16, null, null);
   const ts = Date.now();
   const hi = Math.floor(ts / 0x10000);
   const lo = ts % 0x10000;
