@@ -446,6 +446,19 @@ Results on 2026-12-16:
   and `U_CET` paths are therefore untested in QEMU; `shstk` runs on bare
   metal.
 
+On bare metal (2026-12-16, the host described under Benchmarks),
+`ring_stress_test` passes all 20 tests with 0 failed checks:
+
+- **`shstk`:** 40,000 excursions with the VMM's shadow stack on (real
+  `user_shstk`). The tenant is unaffected, and SSP and `SH_STK_EN` are
+  restored.
+- **`paging`:** 32 × 2 MiB leaves.
+- **`timer`:** 1.3 M host IRQs replayed into 64 tenant threads on 32 CPUs.
+- **Leak counters:** `pinned_pages`, `table_pages` and `vms` read 0
+  afterwards.
+
+`CR3_NOFLUSH` is still untested, since the host has no PCID.
+
 ### VMM on the module (QEMU)
 
 `unikernel-vmm` test binaries run with `OFFSCRIPT_UNIKERNEL_BACKEND=ring`
@@ -518,57 +531,92 @@ On `ring-emu`, with the same ELF and tests as KVM:
 
 ## Benchmarks
 
+All numbers in this section are from bare metal on 2026-12-16:
+
+- **Host:** AMD Ryzen 9 7950X (Zen 4), microcode 0xa60120a, Linux 7.3.8,
+  THP `madvise`, `perf_event_paranoid=1`.
+- **Binaries:** built from `350b35465`.
+- **Module:** `offscript_ring.ko` loaded with `devmode=0666`.
+- **Mitigations:** the host kernel enables SRSO (Safe RET), TSA (`VERW`)
+  and vmscape (IBPB before exit to userspace). The module applies the same
+  ones on every excursion (see Excursion).
+
+`pinned_pages`, `table_pages` and `vms` read 0 after every run below.
+`crates/unikernel-ring-kmod/scripts/bare-metal-bench.sh` runs all of it
+(the module stress suite, `ring_vs_kvm_bench`, `ring_bench`,
+`http_binary_streaming`, the `examples/http/ssr.js` comparison and
+`density_bench` at 100 and 300 VMs) once the module is loaded, then prints
+the module counters to check before `rmmod`.
+
+### Op cache and round trips
+
 `ring_vs_kvm_bench` takes
 `[--only native|ring|kvm] [--pmu] [--mix default|ilp] [--kvm-cpl3]`. It runs
-one generated op-cache workload natively, as a ring tenant, and as a KVM guest
-(identity-mapped long mode, CPL0 by default). The workload is a chain of 32
-functions, about 2,000 instructions and about 9–10 KiB. All three modes must
-compute the same result. Run one mode at a time under
-`perf stat -e cycles,instructions,de_src_op_disp.op_cache,de_src_op_disp.loop_buffer,de_src_op_disp.decoder`.
-Alternatively, `--pmu` reads raw `0xaa` umasks 1, 2 and 4 in-process.
+one generated op-cache workload in three modes:
 
-Ryzen 9 7950X, microcode 0xa60120a, 1M iterations:
+- natively;
+- as a ring tenant;
+- as a KVM guest (identity-mapped long mode, CPL0 by default).
 
-| Configuration | IPC | Op cache | ns/iteration |
-| --- | ---: | ---: | ---: |
-| `ilp`, native (host) | 5.4 | 92% | 77 |
-| `ilp`, KVM guest (host, `--kvm-cpl3`) | 3.2 | 0.0% | 119–131 |
-| `ilp`, native inside the QEMU/KVM test VM | 5.41 | 92% | 71.6 |
-| `ilp`, ring tenant inside the QEMU/KVM test VM | 5.46 | 92% | 71.0 |
-| `default`, native (host) | 3.4 | 92% | — |
-| `default`, KVM guest (host) | 3.4 | 0% | — |
+The workload is a chain of 32 functions, about 2,000 instructions and about
+9–10 KiB. All three modes must compute the same result.
 
-The `default` mix is dependency-bound, so KVM's lost op cache doesn't show in
-its timing. Round trips, in ns:
+`--pmu` reads `cycles`, `instructions` and the raw `de_src_op_disp` umasks
+(`0x1aa` decoder, `0x2aa` op cache, `0x4aa` loop buffer) in-process. The KVM
+counters are opened with `exclude_host` (the SVM Guest-Only bit), so they
+count the guest alone, not KVM_RUN's entry, exit and host interrupts. With
+`perf_event_paranoid >= 2` only user mode can be counted; `--kvm-cpl3` then
+runs the KVM guest at CPL3. The other way to count is
+`perf stat -e cycles,instructions,de_src_op_disp.op_cache,de_src_op_disp.loop_buffer,de_src_op_disp.decoder`
+on one mode at a time.
 
-| Path | Where | ns |
-| --- | --- | ---: |
-| Ring SYSCALL hypercall to userspace | QEMU test VM | 1,540 |
-| Ring OUT (#GP) hypercall to userspace | QEMU test VM | 1,670 |
-| Ring in-kernel syscall | QEMU test VM | 900 |
-| KVM `KVM_EXIT_IO` | host | 3,300–3,900 |
-| KVM in-kernel CPUID exit | host | 670–750 |
-| `getppid` | host | 240–270 |
+`taskset -c 8`, 200,000 iterations, 3 runs per mix:
 
-Open question: the bench's KVM guest gets no op-cache ops, yet the QEMU test
-VM's own guest-mode code gets 92%. So the loss is not inherent to guest mode.
-The following made no difference:
+| Mix | Mode | IPC | Op cache | ns/iteration |
+| --- | --- | ---: | ---: | ---: |
+| `ilp` | native | 5.45 | 92.3–92.4% | 72.2–73.2 |
+| `ilp` | ring tenant (CPL3) | 5.41–5.44 | 92.3% | 72.4–73.7 |
+| `ilp` | KVM guest (CPL0) | 3.20 | 0.0% | 122.9–123.1 |
+| `default` | native | 3.41–3.42 | 92.7% | 111.6–111.9 |
+| `default` | ring tenant (CPL3) | 3.40–3.41 | 92.7% | 111.4–113.1 |
+| `default` | KVM guest (CPL0) | 2.86–3.39 | 0.0% | 113.1–133.5 |
+
+The KVM guest gets no op-cache ops at all: 0 out of 4.2 × 10⁸ on every run.
+`perf stat -e instructions:G,r1aa:G,r2aa:G,instructions:H,r1aa:H,r2aa:H`
+over a whole `--only kvm` run agrees: 0 `r2aa:G`, while host mode on the
+same thread delivers 1.9 × 10⁸ op-cache ops. The ring tenant keeps the op
+cache and matches native in every column. The `default` mix is
+dependency-bound, so there KVM loses 1–20% instead of 70%.
+
+Round trips (6 runs), in ns:
+
+| Path | ns |
+| --- | ---: |
+| Ring SYSCALL hypercall to the VMM and back | 2,031–2,049 |
+| Ring OUT (#GP) hypercall to the VMM and back | 2,199–2,214 |
+| Ring in-kernel syscall (`SET_FAULT_HANDLER`) | 875–882 |
+| KVM `KVM_EXIT_IO` | 3,625–3,653 |
+| KVM in-kernel CPUID exit | 681–683 |
+| `getppid` | 234–235 |
+
+The QEMU test VM measured 1,540 ns for the ring's VMM round trip and 900 ns
+for its in-kernel round trip. The in-kernel path costs the same on bare
+metal. The paths that return to the VMM cost about 500 ns more, which fits
+the IBPB that vmscape adds before each exit to userspace. This host enables
+it; the QEMU guest's setting was not checked.
+
+The real unikernel on KVM gets no op cache either (next section), so the
+ring's op-cache advantage is real on this host. Still open: the QEMU test
+VM's own guest-mode code got 92% from its virtual PMU. These made no
+difference to the bench's KVM guest:
 
 - CR4 PGE/OSXSAVE/SMEP/SMAP/FSGSBASE/PKE;
 - EFER NXE/AutoIBRS;
 - THP backing;
 - an in-kernel irqchip (AVIC).
 
-The bench keeps `KVM_CR4_OR`, `KVM_EFER_OR` and `KVM_IRQCHIP` knobs for this
-investigation. Measure the real unikernel KVM backend's
-`de_src_op_disp.op_cache` before crediting the ring with an op-cache win.
-
-Bare-metal reruns on 2026-12-16 (`taskset -c 8`, 3 runs each,
-`perf_event_paranoid=2`, so the KVM guest runs at CPL3 with `--kvm-cpl3`)
-match: `ilp` native IPC 5.47, op cache 92.4%, 72–78 ns/iteration; KVM guest
-IPC 3.20, op cache 0.0% (373–484 op-cache ops out of 4.2 × 10⁸),
-123–130 ns/iteration. `getppid` 232–252 ns, `KVM_EXIT_IO` 3,630–3,919 ns,
-CPUID exit 680–736 ns.
+The bench keeps its `KVM_CR4_OR`, `KVM_EFER_OR` and `KVM_IRQCHIP` knobs for
+this investigation.
 
 ### Unikernel workloads
 
@@ -582,97 +630,252 @@ each measured region:
 - `warm`: a request-loop VM (L0 + L1, `module_host` map lookup) serving
   stateful turns, then `reset_to_template` + one turn.
 
-With `perf_event_paranoid >= 2` the counters are user-mode only. They then
-cover a ring tenant (CPL3) but not the CPL0 KVM guest, so the real
-unikernel's KVM op-cache share still needs a privileged run.
+By default the counters cover the whole measured region (user + kernel +
+guest), which includes the VMM. `--kvm-pmu guest` opens the KVM column's
+counters with `exclude_host` instead, so they count the guest alone.
 
-`crates/unikernel-ring-kmod/scripts/http-backend-bench.sh` serves one app with
-host userspace `offscript serve`, `offscript vm serve` on KVM and
-`offscript vm serve` on the ring, and drives it with `http-bench`
-(3 runs, 5 s, 8 clients per worker, server on CPUs 8–15). The default app is
-`examples/http/ssr.js`: a dependency-free SSR page in the shape of a
-Hono + Preact app (router, `h()` vnodes, `renderToString` with escaping),
-whose `/ssr?category=compute` page renders 20 rows and hashes each item.
-`vm serve` gets a freshly prewarmed `--cache-dir`: a `~/.cache` engine built by
-an older tree fails at the first lazy engine call (the RegExp engine refuses a
-module compiled without intra-module inlining).
+The table combines three sources:
 
-`crates/unikernel-ring-kmod/scripts/bare-metal-bench.sh` runs all of it
-(module stress suite, `ring_vs_kvm_bench`, `ring_bench`,
-`http_binary_streaming` timings, the HTTP comparison and `density_bench` at
-100 and 300 VMs) once the module is loaded with `devmode=0666`, and prints
-the module counters to check before `rmmod`.
+- `ring_bench --rounds 5` on CPU 8, run twice (once with
+  `--kvm-pmu guest`). Each round has 10,000 warm turns and 1,000 resets per
+  backend.
+- Two extra `--only warm` passes for the reset rows.
+- Host userspace: `offscript run` of the same script compiled with
+  `compile --wasm`, under `perf stat` (whole process, 6 runs).
 
-Results on 2026-12-16. The ring column is the real module inside the QEMU
-test VM: its tenant runs at CPL3 in a KVM guest with nested paging, so
-compute is close to bare metal while faults, IRQs and module entry pay for
-the extra layer. Bare-metal ring numbers are still to be taken (loading the
-module needs root).
-
-| Workload | Host userspace | KVM (bare metal) | Ring (QEMU test VM) |
+| Workload | Host userspace | KVM | Ring |
 | --- | ---: | ---: | ---: |
-| JS GC stress, in-script time | 140 ms | 252 ms | 165 ms |
-| JS GC stress, wall per one-shot VM | — | 272–278 ms | 174 ms |
-| JS GC stress, guest call cycles | — | 1,134 M | 749 M |
-| JS GC stress, IPC / op cache | 5.01 / 98.4% | not countable unprivileged | 4.63 / 95.9% |
-| Wasm GC card stress, wall per one-shot VM | — | 24–26 ms | 5.7 ms |
-| Wasm GC card stress, guest call cycles | — | 30.5 M | 22.7 M |
-| Wasm GC card stress, IPC / op cache | — | not countable unprivileged | 3.71 / 95.9% |
-| warm turn, p50 / p99 | — | 9 / 15 µs | 3 / 6 µs |
-| `reset_to_template` + turn, p50 / p99 | — | 71 / 81 µs | 215 / 242 µs |
+| JS GC stress, in-script time | 141–142 ms | 252 ms | 169 ms |
+| JS GC stress, wall per one-shot VM | — | 274 ms | 177 ms |
+| JS GC stress, guest call cycles | — | 1,138–1,140 M | 765–767 M |
+| JS GC stress, IPC / op cache, measured region | 4.75 / 98.0% (whole process) | 3.13 / 0.8% | 4.67–4.68 / 95.9–96.0% |
+| JS GC stress, IPC / op cache, KVM guest alone | — | 3.31 / 0.0% | — |
+| Wasm GC card stress, wall per one-shot VM | — | 18–21 ms | 5.4 ms |
+| Wasm GC card stress, guest call cycles | — | 31.0–31.1 M | 22.8 M |
+| Wasm GC card stress, IPC / op cache, measured region | — | 2.62 / 5.3% | 3.78 / 95.8% |
+| Wasm GC card stress, IPC / op cache, KVM guest alone | — | 3.31 / 0.0% | — |
+| warm turn, p50 / p99 | — | 9 / 15–16 µs | 8 / 12–13 µs |
+| warm turns, op cache (region; KVM guest alone) | — | 5.7%; 0.0% | 35.2–35.5% |
+| `reset_to_template` + turn, p50 / p99, ring VMs only in the process | — | — | 231–258 / 268–289 µs |
+| `reset_to_template` + turn, p50 / p99, alternating with KVM VMs | — | 71 / 80–83 µs | 287–411 / 321–443 µs |
 
-`ring_bench --rounds 5` (10,000 warm turns, 1,000 resets per backend); host
-userspace is `offscript run` of the same script under `perf stat`. On KVM,
-14–17 ms of each one-shot wall time falls outside `vm_setup_micros` and
-`kvm_run_micros` (VM creation and teardown); on the ring it is 0.3–1.8 ms.
-The ring's reset is slower because each request after a reset re-faults
-every page it touches through the module (see Cost).
+- **One-shot overhead:** on KVM, 10–15 ms of each one-shot wall time falls
+  outside `vm_setup_micros` and `kvm_run_micros` (VM creation and teardown).
+  On the ring it is 0.2–2.1 ms.
+- **Instruction counts:** the guest executes 4.20–4.25 G instructions for the
+  script, against 3.56 G for the whole host-userspace process.
+- **Reset spread:**
+  - With only ring VMs in the process, ring resets measure 231–258 µs p50.
+  - With KVM VMs alternating in the same process (`ring_bench`'s default),
+    they measure 409–411 µs, and one earlier pass gave 287 µs.
+  - KVM measures 71 µs either way.
+  - The prebuilt `ring_bench` and the one rebuilt with `--kvm-pmu` give
+    the same numbers, so the spread is not a build difference. Its cause is
+    not established.
+- **Why ring resets are slower:** each request after a reset re-faults every
+  page it touches through the module (see Cost).
 
-`http_binary_streaming` (`WarmVm`, best of the test's iterations):
+`http_binary_streaming` (`WarmVm`, best of the test's iterations, CPUs 8–9;
+4/4 pass on each backend):
 
-| Turn | KVM (bare metal) | Ring (QEMU test VM) |
+| Turn | KVM | Ring |
 | --- | ---: | ---: |
-| binary echo 16 B | 53 µs | 18 µs |
-| binary echo 4 KiB | 55 µs | 21 µs |
-| binary echo 128 KiB | 149 µs (839 MiB/s) | 79 µs (1,582 MiB/s) |
-| binary echo 1000 KiB | 454 µs (2,151 MiB/s) | 322 µs (3,033 MiB/s) |
-| classic `Response.json` | 22 µs | 7 µs |
-| SPSC `Response.json` burst p50 / p99 | 7.0 / 14.0 µs | 4.9 / 16.0 µs |
-| async turn with 2 outbound fetches | 303 µs | 514 µs |
+| binary echo 16 B | 53 µs | 44 µs |
+| binary echo 4 KiB | 55 µs | 48 µs |
+| binary echo 128 KiB | 150 µs (833 MiB/s) | 112 µs (1,116 MiB/s) |
+| binary echo 1000 KiB | 452 µs (2,161 MiB/s) | 386 µs (2,530 MiB/s) |
+| classic `Response.json` | 21 µs | 19 µs |
+| SPSC `Response.json` burst p50 / p99 | 7.1 / 13.3 µs | 4.9 / 10.6 µs |
+| async turn with 2 outbound fetches | 303 µs | 378 µs |
 
-HTTP end to end, `examples/http/ssr.js` `/ssr?category=compute`, medians of
-3 runs, 8 keep-alive clients per worker. On bare metal the server runs on
-CPUs 8–15 and `http-bench` on 24–27; in the QEMU test VM (8 vCPUs) both
-share the VM's CPUs, unpinned.
+In the QEMU test VM the ring measured less on the same turns (16 B echo
+18 µs, `Response.json` 7 µs). The cause of the difference is not
+established.
 
-| Server | Where | 1 worker: req/s, p50 / p99 | 4 workers: req/s, p50 / p99 | RSS, 4 workers |
+### HTTP end to end
+
+`crates/unikernel-ring-kmod/scripts/http-backend-bench.sh` serves one app
+three ways, driven by `http-bench` (3 runs, 5 s, 8 clients per worker):
+
+- host userspace `offscript serve`;
+- `offscript vm serve` on KVM;
+- `offscript vm serve` on the ring.
+
+By default the server runs on CPUs 12–15 and `http-bench` on CPUs 6–11, the
+other CCD, on cores the server's threads don't share as SMT siblings. The
+default app is `examples/http/ssr.js`: a dependency-free SSR page in the
+shape of a Hono + Preact app (router, `h()` vnodes, `renderToString` with
+escaping). Its `/ssr?category=compute` page renders 20 rows and hashes each
+item. `vm serve` gets a freshly prewarmed `--cache-dir`: a `~/.cache` engine
+built by an older tree fails at the first lazy engine call (the RegExp
+engine refuses a module compiled without intra-module inlining).
+
+`examples/http/ssr.js` `/ssr?category=compute`, medians of 3 runs (RSS after
+the run; `offscript serve` holds the compiler):
+
+| Server | 1 worker: req/s, p50 / p99 | 4 workers: req/s, p50 / p99 | RSS, 4 workers |
+| --- | ---: | ---: | ---: |
+| `offscript serve` | 4,558, 1.91 / 2.20 ms | 17,569, 2.00 / 2.30 ms | 90.6 MiB |
+| `offscript vm serve`, KVM | 2,925, 2.69 / 3.11 ms | 6,416, 4.39 / 13.55 ms | 117.4 MiB |
+| `offscript vm serve`, ring | 4,210, 1.87 / 2.17 ms | 8,556, 3.35 / 9.83 ms | 116.0 MiB |
+
+Against host userspace, the ring serves 92% of the requests with 1 worker
+and 49% with 4; KVM serves 64% and 37%. The 4-worker loss comes from
+`vm serve` itself (see the next section).
+
+### Real application: Hono + Zod + Preact
+
+The app is the `docs/benchmarks.md` storefront:
+
+- Hono 4.13.24, Zod 3.25.76, Preact 10.29.8 and preact-render-to-string
+  6.8.3, unmodified, from `node_modules/`;
+- a logging middleware, `GET /fixed`, the 12-card
+  `GET /ssr?category=compute`, and `POST /json`, which validates a 1 KB body
+  with Zod `.parse()`.
+
+`vm serve` compiles its input as one classic script, not an ES module graph.
+So `app.mjs` is bundled with esbuild 0.27.2
+(`--bundle --format=iife --platform=neutral --main-fields=module,main --conditions=import`)
+into a 220 KB script. The script ends with
+`serve(function(req) { return globalThis.__honoApp.fetch(req); })`. The same
+script runs in all three modes:
+
+- **Host userspace:** `offscript compile --runtime http` (a standalone
+  executable that does not hold the compiler).
+- **`vm serve` on KVM and on the ring:** a `.uksnap` from
+  `offscript vm snapshot --http`.
+
+A fourth row runs the unbundled `app.mjs` through `compile --runtime http`,
+as `docs/benchmarks.md` does. All four return byte-identical bodies and the
+same `content-type` and `x-app` headers:
+
+- SSR: 3,489 B (the `docs/benchmarks.md` copy of the app measured 3,487 B;
+  its exact source is not on this host);
+- JSON: 88 B;
+- `/fixed`: 13 B.
+
+Method, following `scripts/bench-http-node-compare.py`, for each server
+start:
+
+1. Start a fresh server for each mode, worker count, route and repetition.
+   Modes are interleaved, in an order rotated per repetition.
+2. Send one correctness request.
+3. Read the idle RSS: VmRSS summed over the process tree.
+4. Warm up for 2 s at 32 connections.
+5. Run the timed window for 5 s.
+6. Read the peak RSS: VmHWM summed over the process tree.
+
+Two layouts:
+
+- **1 worker:** the server on CPU 12, one `http-bench` on CPUs 6–7, 32
+  connections.
+- **4 workers:** the server on CPUs 12–15, three `http-bench` processes on
+  CPUs 6–7, 8–9 and 10–11, 128 connections.
+
+Values are medians of 3. Within each configuration, req/s varied by at most
+2.0% (1.2% outside the unbundled host rows).
+
+1 worker:
+
+| Route | Server | req/s | p50 / p99 (ms) | Idle → peak RSS (MiB) |
 | --- | --- | ---: | ---: | ---: |
-| `offscript serve` | bare metal | 4,578, 1.90 / 2.18 ms | 17,677, 1.97 / 2.44 ms | 101 MiB |
-| `offscript vm serve`, KVM | bare metal | 2,857, 2.80 / 3.24 ms | 10,295, 2.01 / 10.59 ms | 123 MiB |
-| `offscript serve` | QEMU test VM | 4,532, 1.71 / 2.01 ms | 17,135, 1.78 / 3.03 ms | 103 MiB |
-| `offscript vm serve`, ring | QEMU test VM | 4,715, 1.64 / 2.15 ms | 17,150, 1.39 / 6.12 ms | 122 MiB |
+| `GET /ssr` | host, unbundled `app.mjs` | 5,325 | 6.34 / 8.24 | 42.6 → 43.4 |
+| | host, bundle | 5,426 | 6.33 / 8.11 | 41.3 → 42.0 |
+| | `vm serve`, ring | 3,294 (61%) | 9.73 / 12.24 | 106.4 → 106.8 |
+| | `vm serve`, KVM | 2,566 (47%) | 12.35 / 14.77 | 105.3 → 105.9 |
+| `POST /json` | host, unbundled `app.mjs` | 33,729 | 0.78 / 1.68 | 43.4 → 44.0 |
+| | host, bundle | 34,042 | 0.78 / 1.61 | 40.9 → 41.5 |
+| | `vm serve`, ring | 7,823 (23%) | 4.09 / 7.12 | 106.0 → 106.6 |
+| | `vm serve`, KVM | 7,287 (21%) | 4.38 / 7.27 | 105.1 → 106.0 |
+| `GET /fixed` | host, unbundled `app.mjs` | 57,182 | 0.49 / 0.92 | 42.6 → 43.2 |
+| | host, bundle | 56,603 | 0.50 / 0.85 | 40.9 → 41.7 |
+| | `vm serve`, ring | 10,280 (18%) | 3.21 / 5.44 | 105.7 → 106.1 |
+| | `vm serve`, KVM | 9,656 (17%) | 3.44 / 5.91 | 104.8 → 105.5 |
 
-Against host userspace on the same machine, KVM serves 62% (1 worker) and
-58% (4 workers) of the requests; the ring serves 104% and 100%.
+4 workers:
 
-`density_bench 100 4 4` (100 live VMs, 4 forked workers, 4 turns each):
+| Route | Server | req/s | p50 / p99 (ms) | Idle → peak RSS (MiB) |
+| --- | --- | ---: | ---: | ---: |
+| `GET /ssr` | host, unbundled `app.mjs` | 20,974 | 5.39 / 11.19 | 51.3 → 56.6 |
+| | host, bundle | 21,277 | 5.33 / 10.95 | 48.5 → 54.2 |
+| | `vm serve`, ring | 8,686 (41%) | 11.93 / 45.33 | 114.6 → 131.8 |
+| | `vm serve`, KVM | 6,618 (31%) | 17.15 / 59.39 | 116.5 → 134.8 |
+| `POST /json` | host, unbundled `app.mjs` | 137,391 | 0.82 / 1.76 | 51.4 → 55.9 |
+| | host, bundle | 139,143 | 0.82 / 1.61 | 48.5 → 53.7 |
+| | `vm serve`, ring | 31,056 (22%) | 3.72 / 12.76 | 110.3 → 127.4 |
+| | `vm serve`, KVM | 24,060 (17%) | 4.41 / 18.56 | 112.2 → 129.7 |
+| `GET /fixed` | host, unbundled `app.mjs` | 240,720 | 0.52 / 1.01 | 50.6 → 55.3 |
+| | host, bundle | 241,450 | 0.49 / 0.88 | 48.4 → 53.3 |
+| | `vm serve`, ring | 49,873 (21%) | 2.19 / 8.21 | 109.0 → 126.2 |
+| | `vm serve`, KVM | 41,514 (17%) | 2.71 / 9.81 | 112.1 → 130.1 |
 
-| Per VM | KVM (bare metal) | Ring (QEMU test VM) |
-| --- | ---: | ---: |
-| idle: PSS / private dirty | 14.8 / 12.5 KiB | 38.3–38.9 / 21.9–22.1 KiB |
-| after requests: PSS / private dirty | 248 / 192 KiB | 403–408 / 295–297 KiB |
-| after reclaim: PSS / private dirty | 29.8 / 12.7 KiB | 128 / 22–24 KiB |
-| warm turns, req/s | 285,171 | 255,537–415,512 |
-| zero-mmap hot-swap, swap / swap + request p50 | 23 / 81 µs | 34–35 / 248–251 µs |
-| layered hot-swap, swap / swap + request p50 | 23 / 82 µs | 389–432 / 528–577 µs |
+Percentages are relative to the host bundle. The unbundled host row
+reproduces `docs/benchmarks.md` (20,937 / 137,655 / 240,155 req/s at
+4 workers). The ring beats KVM on every route: by 6–28% at 1 worker and by
+20–31% at 4. Both VM modes stay well behind host userspace. Idle, the
+`vm serve` processes take 105–106 MiB with 1 worker and 109–117 MiB with 4,
+against 41–51 MiB for host userspace. Under load at 4 workers they grow by
+17–18 MiB.
 
-`density_bench` reports deltas of the worker processes. On the ring they
-also include the Slot 0 shmem pages each worker faults in lazily (a shared
-mapping's page tables are not copied by `fork()`), which is most of the RSS
-difference; private dirty is the per-VM comparison. The remaining ring
-excess is Slot 3: every page a request touches becomes a private copy (see
-Memory). At 300 VMs and 8 workers KVM keeps 12.5 KiB idle and 215 KiB PSS
-after requests per VM, with 498,615 warm req/s.
+A second pass (1 repetition) sampled each server thread's CPU time over the
+5 s window. It also tried two variants: polling off (`--spsc-spin-us 0`) on
+the same CPUs, and twice the cores.
+
+| Configuration | SSR ring | SSR KVM | JSON ring | JSON KVM | Host userspace SSR / JSON |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 worker, CPU 12 (one CPU: `vm serve` turns the SPSC ring off) | 3,286 | 2,568 | 7,839 | 7,267 | 5,438 / 34,063 |
+| 1 worker, CPUs 12–13 (SPSC ring on) | 4,306 | 3,123 | 17,479 | 15,446 | 5,447 / 34,148 |
+| 4 workers, CPUs 12–15 | 8,699 | 6,636 | 30,946 | 24,297 | 21,310 / 138,851 |
+| 4 workers, CPUs 12–15, `--spsc-spin-us 0` | 13,970 | 10,744 | 38,146 | 35,036 | — |
+| 4 workers, CPUs 8–15 | 15,544 | 11,382 | 52,053 | 45,635 | 21,284 / 139,163 |
+
+- **Spinning producers on the workers' cores.** `vm serve` pins one vCPU
+  thread per worker. With the SPSC ring on, each worker also gets a
+  `vm-spsc-producer` thread that spin-polls for up to 100 µs on the
+  *other* allowed CPUs. With 4 workers on 4 CPUs, those CPUs are the other
+  workers' vCPU cores. In the SSR window the producers used 7.1 (ring) and
+  7.4 (KVM) of the 20 CPU-seconds, and each vCPU thread got 2.9. Turning
+  the polling off gives the ring +61% on SSR and +23% on JSON, and KVM +62%
+  and +44%.
+- **Recommendation:** `vm serve` should not spin producers on cores where
+  other workers' vCPUs are pinned.
+- **Per-request cost.** SSR with 1 worker on CPUs 12–13 costs 231 µs of
+  vCPU-thread time per request on the ring and 320 µs on KVM. Host
+  userspace spends 179 µs for the whole request. The guest's share follows
+  the op-cache result above.
+- **Fixed per-request overhead.** For the cheap routes `vm serve` adds about
+  25 µs of vCPU-thread time per request (`/json`: 51 µs against 26 µs), plus
+  the front end's tokio threads.
+
+### Density
+
+`density_bench VMs workers turns` reports deltas of the forked worker
+processes, per VM:
+
+| Per VM | KVM, 100 VMs / 4 workers | Ring, 100 / 4 | KVM, 300 / 8 | Ring, 300 / 8 |
+| --- | ---: | ---: | ---: | ---: |
+| idle: PSS / private dirty | 12.9 / 13.1 KiB | 36.9 / 21.1 KiB | 12.6 / 12.5 KiB | 23.5 / 17.8 KiB |
+| after requests: PSS / private dirty | 246.0 / 192.3 KiB | 401.6 / 294.1 KiB | 215.0 / 191.6 KiB | 330.3 / 290.9 KiB |
+| after reclaim: PSS / private dirty | 28.6 / 13.3 KiB | 126.4 / 21.3 KiB | 23.3 / 12.7 KiB | 56.6 / 17.9 KiB |
+| all turns, including turn-1 CoW faults | 28,794 req/s | 55,022 req/s | 52,977 req/s | 99,627 req/s |
+| warm turns | 264,550 req/s | 344,828 req/s | 492,611 req/s | 616,016 req/s |
+| warm `KVM_RUN` p50 / p99 | 11 / 28 µs | 8 / 17 µs | 11 / 26 µs | 8 / 21 µs |
+| zero-mmap hot-swap: swap / swap + request p50 | 23 / 81 µs | 43 / 241 µs | 23 / 81 µs | 43 / 234 µs |
+| layered hot-swap: swap / swap + request p50 | 23 / 82 µs | 342 / 472 µs | 23 / 81 µs | 347 / 477 µs |
+
+Every run ends with all tenants serving clean turn-1 requests after
+reclaim.
+
+- **Throughput:** the ring serves the first turns, which take the CoW
+  faults, 1.9× as fast as KVM, and warm turns 1.25–1.3× as fast.
+- **Memory:** the ring keeps more memory per VM.
+  - Its PSS also includes the Slot 0 shmem pages that each worker faults in
+    lazily: `fork()` does not copy a shared mapping's page tables.
+  - Private dirty is therefore the per-VM comparison.
+  - The remaining ring excess is Slot 3, where every page a request touches
+    becomes a private copy (see Memory).
+- **Hot-swaps:** they cost the ring 3× (zero-mmap) to 6× (layered) as much
+  as KVM, because they remap Slot 1 and Slot 3 and then refault.
 
 Shared Slot 0 on the ring, A/B in the QEMU test VM (`density_bench 100 4 4`,
 one run each, system-wide `AnonPages + Shmem` from setup to the end of the
@@ -704,13 +907,13 @@ drift is a few MiB, so treat this as an estimate.
   - The rest is a branch per leaf flush.
 - **Ring vs KVM:**
   - Resets re-fault the pages a request touches, instead of copying only
-    the dirty pages back: `reset_to_template` + turn took 215 µs p50 in
-    the QEMU test VM against 71 µs on bare-metal KVM.
+    the dirty pages back: `reset_to_template` + turn takes 231–411 µs p50
+    on the ring against 71 µs on KVM (bare metal).
   - Every Slot 3 page a VM touches is pinned writable and so becomes a
-    private copy, even when only read: 295 KiB private dirty per VM after
-    requests in `density_bench`, against 192 KiB on KVM.
-  - Hot-swaps remap Slot 1 and Slot 3 and then refault (248 µs swap +
-    request p50 in QEMU, 81 µs on KVM).
+    private copy, even when only read: 291–294 KiB private dirty per VM
+    after requests in `density_bench`, against 192 KiB on KVM.
+  - Hot-swaps remap Slot 1 and Slot 3 and then refault (234–241 µs swap +
+    request p50, 81 µs on KVM).
   - Delta capture reads `/proc/self/pagemap` (8 B per Slot 3 page).
   - A module-side dirty log (shadow D bits) would restore the KVM reset
     path. It is the obvious ABI follow-up.

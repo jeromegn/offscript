@@ -19,10 +19,13 @@
  * Run one mode at a time under perf to compare front-end sources, e.g.
  *   perf stat -e cycles,instructions,de_src_op_disp.op_cache,\
  *     de_src_op_disp.loop_buffer,de_src_op_disp.decoder ring_vs_kvm_bench --only ring
- * or pass --pmu for in-process counters (AMD Zen raw encodings). With
- * perf_event_paranoid >= 2 the in-process counters are user-mode only, which
- * excludes a CPL0 KVM guest; --kvm-cpl3 runs the KVM guest at CPL3 (IOPL 3
- * for its OUT exits) so its guest-mode front end can be counted unprivileged.
+ * or pass --pmu for in-process counters (AMD Zen raw encodings). The KVM
+ * counters exclude host mode (exclude_host, the SVM Guest-Only bit), so they
+ * count the guest alone, not KVM_RUN's entry, exit and host interrupt work.
+ * With perf_event_paranoid >= 2 the in-process counters are user-mode only,
+ * which excludes a CPL0 KVM guest; --kvm-cpl3 runs the KVM guest at CPL3
+ * (IOPL 3 for its OUT exits) so its guest-mode front end can be counted
+ * unprivileged.
  *
  * Experiment knobs for the KVM guest (environment): KVM_CR4_OR and
  * KVM_EFER_OR OR extra bits into the guest's CR4/EFER, KVM_IRQCHIP=1 creates
@@ -266,14 +269,15 @@ static const struct {
 	{ "de_src_op_disp.loop_buffer", PERF_TYPE_RAW, 0x4aa },
 };
 
-static void pmu_open(struct pmu *m)
+static void pmu_open(struct pmu *m, bool guest_only)
 {
 	m->n = 0;
 	if (!use_pmu)
 		return;
 	for (int i = 0; i < 5; i++) {
 		struct perf_event_attr a = { .size = sizeof(a), .type = pmu_events[i].type,
-					     .config = pmu_events[i].config, .disabled = 1 };
+					     .config = pmu_events[i].config, .disabled = 1,
+					     .exclude_host = guest_only };
 
 		m->fd[i] = syscall(SYS_perf_event_open, &a, 0, -1, -1, 0);
 		if (m->fd[i] < 0 && errno == EACCES) {
@@ -372,7 +376,7 @@ static void bench_native(void)
 	mprotect(code, 64 * 1024, PROT_READ | PROT_EXEC);
 	fn = (uint64_t (*)(void *, uint64_t))(void *)code;
 	wl_init_data(data);
-	pmu_open(&m);
+	pmu_open(&m, false);
 	pmu_start(&m);
 	t0 = now_ns();
 	r = fn(data, op_iters);
@@ -467,7 +471,7 @@ static void bench_ring(void)
 	run->regs.r15 = CODE_GPA + WL_OFF;
 	run->regs.rdi = WL_DATA;
 	run->regs.rsi = op_iters;
-	pmu_open(&m);
+	pmu_open(&m, false);
 	pmu_start(&m);
 	t0 = now_ns();
 	for (;;) {
@@ -670,12 +674,12 @@ static void bench_kvm(void)
 	regs.rdi = WL_DATA;
 	regs.rsi = op_iters;
 	kvm_entry(&k, k_bench, &regs);
-	pmu_open(&m);
+	pmu_open(&m, true);
 	pmu_start(&m);
 	t0 = now_ns();
 	bad += !kvm_run_io(&k, 0x30);
 	t1 = now_ns();
-	pmu_stop(&m, "kvm");
+	pmu_stop(&m, "kvm(G)");
 	pmu_close(&m);
 	ioctl(k.vcpu, KVM_GET_REGS, &regs);
 	r = regs.rbx;

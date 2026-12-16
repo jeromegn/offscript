@@ -16,10 +16,14 @@
 //! tenant but not a CPL0 KVM guest, so the KVM column then shows only the
 //! VMM's own user time. Run with `kernel.perf_event_paranoid=1` (or lower)
 //! for a guest-inclusive KVM column; the mode is printed with the results.
+//! `--kvm-pmu guest` opens the KVM column's counters with `exclude_host` (the
+//! SVM Guest-Only bit), so they count the guest alone and leave out the VMM,
+//! KVM's exits and host interrupts; the ring column is unchanged.
 //!
 //! ```bash
 //! ./scripts/agent-cargo.sh build --manifest-path crates/unikernel-vmm/Cargo.toml --bin ring_bench
 //! taskset -c 8 target/test262/ring_bench [--rounds N] [--only js,card,warm] [--backends kvm,ring]
+//!     [--kvm-pmu all|guest]
 //! ```
 //! Needs `target/test262/offscript` (`agent-cargo.sh build --bin offscript`)
 //! and the guest ELF (`cd crates/unikernel && ../../scripts/agent-cargo.sh
@@ -150,6 +154,7 @@ const PERF_TYPE_RAW: u32 = 4;
 const FLAG_DISABLED: u64 = 1 << 0;
 const FLAG_EXCLUDE_KERNEL: u64 = 1 << 5;
 const FLAG_EXCLUDE_HV: u64 = 1 << 6;
+const FLAG_EXCLUDE_HOST: u64 = 1 << 19;
 const READ_TOTAL_TIME_ENABLED: u64 = 1;
 const READ_TOTAL_TIME_RUNNING: u64 = 2;
 const IOC_ENABLE: libc::c_ulong = 0x2400;
@@ -167,6 +172,7 @@ const EVENTS: [(&str, u32, u64); 5] = [
 struct Pmu {
     fds: Vec<Option<libc::c_int>>,
     user_only: bool,
+    guest_only: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -188,7 +194,8 @@ impl Counts {
 }
 
 impl Pmu {
-    fn open() -> Pmu {
+    /// `guest_only` counts only while the thread runs a KVM guest.
+    fn open(guest_only: bool) -> Pmu {
         let mut user_only = false;
         let mut fds = Vec::new();
         for &(name, type_, config) in &EVENTS {
@@ -197,7 +204,10 @@ impl Pmu {
                 size: std::mem::size_of::<PerfEventAttr>() as u32,
                 config,
                 read_format: READ_TOTAL_TIME_ENABLED | READ_TOTAL_TIME_RUNNING,
-                flags: FLAG_DISABLED | FLAG_EXCLUDE_HV | if user_only { FLAG_EXCLUDE_KERNEL } else { 0 },
+                flags: FLAG_DISABLED
+                    | FLAG_EXCLUDE_HV
+                    | if user_only { FLAG_EXCLUDE_KERNEL } else { 0 }
+                    | if guest_only { FLAG_EXCLUDE_HOST } else { 0 },
                 ..Default::default()
             };
             let open = |attr: &PerfEventAttr| unsafe {
@@ -214,14 +224,15 @@ impl Pmu {
             }
             fds.push((fd >= 0).then_some(fd));
         }
-        Pmu { fds, user_only }
+        Pmu { fds, user_only, guest_only }
     }
 
     fn mode(&self) -> &'static str {
-        if self.user_only {
-            "user mode only (perf_event_paranoid >= 2: CPL0 KVM guest not counted)"
-        } else {
-            "user + kernel + guest"
+        match (self.user_only, self.guest_only) {
+            (true, false) => "user mode only (perf_event_paranoid >= 2: CPL0 KVM guest not counted)",
+            (true, true) => "guest user mode only (perf_event_paranoid >= 2: CPL0 KVM guest not counted)",
+            (false, false) => "user + kernel + guest",
+            (false, true) => "guest only (exclude_host)",
         }
     }
 
@@ -386,6 +397,7 @@ fn main() -> Result<()> {
     let mut only = vec!["js".to_owned(), "card".to_owned(), "warm".to_owned()];
     let mut backends = vec![UnikernelBackend::Kvm, UnikernelBackend::Ring];
     let mut warm_turns = 2000usize;
+    let mut kvm_guest_pmu = false;
     let mut i = 0;
     while i < args.len() {
         let val = args.get(i + 1).cloned().unwrap_or_default();
@@ -393,6 +405,13 @@ fn main() -> Result<()> {
             "--rounds" => rounds = val.parse()?,
             "--only" => only = val.split(',').map(str::to_owned).collect(),
             "--warm-turns" => warm_turns = val.parse()?,
+            "--kvm-pmu" => {
+                kvm_guest_pmu = match val.as_str() {
+                    "guest" => true,
+                    "all" => false,
+                    other => bail!("--kvm-pmu takes all or guest, not {other}"),
+                }
+            }
             "--backends" => {
                 backends = val
                     .split(',')
@@ -406,7 +425,7 @@ fn main() -> Result<()> {
             }
             other => bail!(
                 "unknown argument {other}; usage: ring_bench [--rounds N] [--only js,card,warm] \
-                 [--backends kvm,ring] [--warm-turns N]"
+                 [--backends kvm,ring] [--warm-turns N] [--kvm-pmu all|guest]"
             ),
         }
         i += 2;
@@ -428,8 +447,20 @@ fn main() -> Result<()> {
     }
     let _cleanup = Cleanup(cache.clone());
 
-    let pmu = Pmu::open();
-    println!("ring_bench: rounds={rounds} backends={backends:?} pmu: {}", pmu.mode());
+    let pmu = Pmu::open(false);
+    let kvm_pmu = kvm_guest_pmu.then(|| Pmu::open(true));
+    let pmu_for = |b: UnikernelBackend| match &kvm_pmu {
+        Some(guest) if b == UnikernelBackend::Kvm => guest,
+        _ => &pmu,
+    };
+    match &kvm_pmu {
+        Some(guest) => println!(
+            "ring_bench: rounds={rounds} backends={backends:?} pmu: {}; kvm: {}",
+            pmu.mode(),
+            guest.mode()
+        ),
+        None => println!("ring_bench: rounds={rounds} backends={backends:?} pmu: {}", pmu.mode()),
+    }
     let want = |w: &str| only.iter().any(|o| o == w);
 
     // The ring backend puts Slot 0 in a shared memfd, so each backend gets its
@@ -476,6 +507,7 @@ fn main() -> Result<()> {
                     let (report, wall, counts) = ring_backend::with_backend(b, || -> Result<_> {
                         let kvm = ring_backend::open_kvm()?;
                         let t = Instant::now();
+                        let pmu = pmu_for(b);
                         pmu.start();
                         let r = run_cwasm_once(&kvm, &kernels[bi], cwasm, req);
                         let counts = pmu.stop();
@@ -558,6 +590,7 @@ fn main() -> Result<()> {
                 let bi = (k + round) % backends.len();
                 let b = backends[bi];
                 let w = &warm[bi];
+                let pmu = pmu_for(b);
                 ring_backend::with_backend(b, || -> Result<()> {
                     let kvm = ring_backend::open_kvm()?;
                     let mut vm =

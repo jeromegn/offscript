@@ -12,7 +12,9 @@
 # Steps (STEPS selects a subset, default all):
 #   stress   ring_stress_test (module stress suite)
 #   micro    ring_vs_kvm_bench --pmu, --mix ilp and default, 3 runs each
-#   vmm      ring_bench: JS GC stress, Wasm GC card stress, warm request loop
+#   vmm      ring_bench: JS GC stress, Wasm GC card stress, warm request loop;
+#            with perf_event_paranoid <= 1 a second pass counts the KVM guest
+#            alone (--kvm-pmu guest)
 #   http     http_binary_streaming test timings (WarmVm), KVM and ring
 #   e2e      http-backend-bench.sh: host userspace vs vm serve KVM vs ring
 #   density  density_bench 100 and 300 VMs, KVM and ring
@@ -70,6 +72,12 @@ if want vmm; then
 	taskset -c "$CPU" "$root/target/test262/ring_bench" --rounds 5 >"$OUT/ring_bench.log" 2>&1
 	echo "exit $?" >>"$OUT/ring_bench.log"
 	grep -E "^ring_bench|^(js_graph|card|warm|reset)|exit" "$OUT/ring_bench.log" | tee -a "$OUT/summary.txt"
+	if [ "$(cat /proc/sys/kernel/perf_event_paranoid)" -le 1 ]; then
+		taskset -c "$CPU" "$root/target/test262/ring_bench" --rounds 5 --kvm-pmu guest \
+			>"$OUT/ring_bench-guest.log" 2>&1
+		echo "exit $?" >>"$OUT/ring_bench-guest.log"
+		grep -E "^ring_bench|^(js_graph|card|warm|reset)|exit" "$OUT/ring_bench-guest.log" | tee -a "$OUT/summary.txt"
+	fi
 fi
 
 if want http; then

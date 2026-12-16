@@ -13,8 +13,9 @@
 #   SECONDS_RUN  load duration per run (default 5)
 #   CONCURRENCY  clients per worker (default 8)
 #   RUNS         repetitions per configuration (default 3)
-#   SERVER_CPUS  taskset list for the server (default 8-15)
-#   CLIENT_CPUS  taskset list for http-bench (default 24-27)
+#   SERVER_CPUS  taskset list for the server (default 12-15)
+#   CLIENT_CPUS  taskset list for http-bench (default 6-11: the other CCD, and
+#                not SMT siblings of the server's cores)
 #   VM_CACHE_DIR `vm serve --cache-dir`, prewarmed first (default
 #                target/ring-bench-cache: a stale ~/.cache engine built by an
 #                older tree fails at the first lazy engine call)
@@ -34,8 +35,8 @@ modes=${MODES:-host kvm ring}
 secs=${SECONDS_RUN:-5}
 conc=${CONCURRENCY:-8}
 runs=${RUNS:-3}
-server_cpus=${SERVER_CPUS:-8-15}
-client_cpus=${CLIENT_CPUS:-24-27}
+server_cpus=${SERVER_CPUS:-12-15}
+client_cpus=${CLIENT_CPUS:-6-11}
 cli=$root/target/test262/offscript
 bench=$root/target/test262/http-bench
 port=$((18000 + RANDOM % 2000))
