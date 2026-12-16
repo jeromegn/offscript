@@ -745,7 +745,7 @@ static int ring_enter_once(struct ring_vm *vm, struct offscript_ring_run *run,
 	unsigned long vec;
 	unsigned int cpu;
 	u32 host_pkru = 0;
-	u64 ucet;
+	u64 ucet = 0;
 
 	local_irq_disable();
 	cpu = smp_processor_id();
@@ -770,7 +770,11 @@ static int ring_enter_once(struct ring_vm *vm, struct offscript_ring_run *run,
 		if (host_pkru != vm->pkru)
 			wrpkru(vm->pkru);
 	}
-	/* Shadow stacks of whatever user task last ran here must not apply. */
+	/*
+	 * The VMM thread's user shadow stack must not apply to the tenant.
+	 * PL3_SSP needs no save: with U_CET.SH_STK_EN clear, CPL3 cannot
+	 * change SSP and no CPL3->0 transition stores it into PL3_SSP.
+	 */
 	if (ring_ushstk) {
 		rdmsrq(MSR_IA32_U_CET, ucet);
 		if (ucet)
@@ -783,6 +787,12 @@ static int ring_enter_once(struct ring_vm *vm, struct offscript_ring_run *run,
 
 	vec = ring_enter(ctx);
 
+	/*
+	 * Put the VMM's U_CET back now rather than leaving it to the
+	 * TIF_NEED_FPU_LOAD XRSTORS on the way to userspace.
+	 */
+	if (ucet)
+		wrmsrq(MSR_IA32_U_CET, ucet);
 	ring_xsave(vm->xsave);
 	if (ring_sysenter)
 		wrmsrq(MSR_IA32_SYSENTER_CS, ctx->host_sysenter_cs);

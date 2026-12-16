@@ -14,7 +14,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <net/if.h>
+#include <sys/ioctl.h>
 #include <sys/klog.h>
+#include <sys/socket.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
@@ -108,6 +111,23 @@ static int run_prog(const char *line)
 	return WEXITSTATUS(status) ? -1 : 0;
 }
 
+/* Bring up the loopback interface: VMM tests run TCP servers on 127.0.0.1. */
+static void loopback_up(void)
+{
+	struct ifreq ifr = { 0 };
+	int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+
+	if (s < 0)
+		return;
+	snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "lo");
+	if (ioctl(s, SIOCGIFFLAGS, &ifr) == 0) {
+		ifr.ifr_flags |= IFF_UP | IFF_RUNNING;
+		if (ioctl(s, SIOCSIFFLAGS, &ifr))
+			printf("QEMU_INIT: lo up: %s\n", strerror(errno));
+	}
+	close(s);
+}
+
 static long param(const char *name)
 {
 	char path[256], *v;
@@ -139,6 +159,7 @@ int main(void)
 	mount("tmpfs", "/tmp", "tmpfs", 0, NULL);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	printf("QEMU_INIT: start, kernel %s", read_file("/proc/version"));
+	loopback_up();
 
 	/* Kernel log offset before the module loads: only scan after it. */
 	size = klogctl(10, NULL, 0);

@@ -127,7 +127,8 @@ static inline long sysfs_param(const char *name)
 extern const uint8_t tenant_blob_start[], tenant_blob_end[];
 extern const uint8_t t_regs[], t_rtt[], t_krtt[], t_outrtt[], t_touch[], t_read[],
 	t_write[], t_exec[], t_remap[], t_fault_main[], t_handler[], t_trap_landing[],
-	t_spin[], t_guard[], t_bench[], k_bench[], k_cpuid[], t_readloop[], t_touchloop[];
+	t_spin[], t_guard[], t_bench[], k_bench[], k_cpuid[], t_readloop[], t_touchloop[],
+	t_callret[];
 
 #define TENANT_RIP(sym) (CODE_GPA + (uint64_t)((sym) - tenant_blob_start))
 
@@ -248,6 +249,23 @@ __asm__(
 	"	movl $10, %edi\n"
 	"	syscall\n"
 	"	ud2\n"
+
+	/*
+	 * Returns that no shadow stack would accept: a ret without a call, then
+	 * a call whose return address is popped. #CP (vector 21) if the VMM
+	 * thread's U_CET.SH_STK_EN reached CPL3; hypercall 11 otherwise.
+	 */
+	".globl t_callret\n"
+	"t_callret:\n"
+	"	leaq 1f(%rip), %rax\n"
+	"	pushq %rax\n"
+	"	ret\n"
+	"1:	call 2f\n"
+	"2:	popq %rax\n"
+	"	xorl %eax, %eax\n"
+	"	movl $11, %edi\n"
+	"	syscall\n"
+	"	jmp t_callret\n"
 
 	/* Sum the qwords at every stride of [rdi, rdi+rsi) into rbx (read only). */
 	".globl t_readloop\n"

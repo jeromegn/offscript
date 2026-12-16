@@ -40,7 +40,8 @@ cp "$OUT/qemu_init" "$stage/init"
 # same absolute paths, so RUNPATH entries resolve inside the VM.
 copy_runtime() {
 	local bin=$1 interp lib
-	interp=$(readelf -l "$bin" 2>/dev/null | sed -n 's/.*interpreter: \(.*\)\]/\1/p')
+	# Not every staged file is an ELF (sources, .wasm): readelf fails on those.
+	interp=$( (readelf -l "$bin" 2>/dev/null || true) | sed -n 's/.*interpreter: \(.*\)\]/\1/p')
 	[ -n "$interp" ] || return 0
 	for lib in "$interp" $("$interp" --list "$bin" | sed -n 's/.*=> \(\/[^ ]*\) .*/\1/p'); do
 		[ -e "$stage$lib" ] && continue

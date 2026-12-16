@@ -14,6 +14,9 @@ export PATH := $(MAKE_BIN):$(PATH)
 HERE := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 OUT ?= $(HERE)/build
 CC_USER ?= gcc
+# Kbuild links the module with `ld -r`. On NixOS `ld` can resolve to a linker
+# that rejects relocatable output (wild), so name binutils' ld.bfd.
+KMOD_LD ?= ld.bfd
 USER_CFLAGS ?= -O2 -g -Wall -Wextra -Wno-unused-parameter -std=gnu11 -pthread -I$(HERE)/include
 
 .PHONY: all module tests clean
@@ -24,7 +27,7 @@ module:
 	@mkdir -p $(OUT)/kmod
 	@cp -u $(HERE)/src/Kbuild $(HERE)/src/*.c $(HERE)/src/*.S $(HERE)/src/*.h $(OUT)/kmod/
 	@cp -u $(HERE)/include/offscript_ring.h $(OUT)/kmod/
-	$(MAKE) -C $(KDIR) M=$(OUT)/kmod modules
+	$(MAKE) -C $(KDIR) M=$(OUT)/kmod LD=$(KMOD_LD) modules
 	@cp $(OUT)/kmod/offscript_ring.ko $(OUT)/offscript_ring.ko
 
 tests: $(OUT)/ring_stress_test $(OUT)/ring_vs_kvm_bench $(OUT)/qemu_init

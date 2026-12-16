@@ -4,8 +4,8 @@
  *
  *   ring_stress_test [test...]      (default: all)
  *
- * Tests: api regs regs_copy rtt paging wx inval modeb faults timer perf
- *        churn errors leaks
+ * Tests: api regs regs_copy rtt paging wx inval modeb faults spin1 timer perf
+ *        cow alias unmap kill churn errors shstk leaks
  * Exit status is the number of failed checks (0 = pass).
  */
 #include "ring_test_util.h"
@@ -1301,6 +1301,94 @@ static void test_errors(void)
 	vm_close(&vm);
 }
 
+/*
+ * User shadow stacks (CET). A VMM thread with SH_STK_EN set must not pass it
+ * to the tenant (the tenant's unbalanced call/ret would #CP), and must get
+ * it back with SSP unchanged after every excursion. Skipped where the CPU or
+ * kernel has no user shadow stack (QEMU's -cpu host has none).
+ */
+#define ARCH_SHSTK_ENABLE 0x5001
+#define ARCH_SHSTK_STATUS 0x5005
+#define ARCH_SHSTK_SHSTK  (1ULL << 0)
+
+static inline __attribute__((always_inline)) long raw_arch_prctl(long op, long arg)
+{
+	long ret;
+
+	asm volatile("syscall" : "=a" (ret) : "0" ((long)SYS_arch_prctl), "D" (op), "S" (arg)
+		     : "rcx", "r11", "memory");
+	return ret;
+}
+
+static inline __attribute__((always_inline)) uint64_t read_ssp(void)
+{
+	uint64_t ssp = 0;
+
+	asm volatile("rdsspq %0" : "+r" (ssp));	/* a NOP while SH_STK_EN is clear */
+	return ssp;
+}
+
+/* Runs with the shadow stack enabled; every frame it returns to was pushed after that. */
+static __attribute__((noinline)) int shstk_child(void)
+{
+	uint64_t features = 0, ssp0, ssp;
+	struct vm vm;
+	int bad = 0;
+
+	if (raw_arch_prctl(ARCH_SHSTK_STATUS, (long)&features) || !(features & ARCH_SHSTK_SHSTK))
+		return 2;
+	ssp0 = read_ssp();
+	if (!ssp0)
+		return 3;
+	for (int mode = 0; mode < 2 && !bad; mode++) {
+		vm_open(&vm, mode, OFFSCRIPT_RING_MEM_EXECUTABLE);
+		vm_entry(&vm, t_callret);
+		for (int i = 0; i < 20000 && !bad; i++) {
+			if (!run_expect_hc(&vm, 11))
+				bad = 4;
+			else if ((ssp = read_ssp()) != ssp0) {
+				printf("    SSP %#llx after run %d, was %#llx\n", (unsigned long long)ssp, i,
+				       (unsigned long long)ssp0);
+				bad = 5;
+			}
+		}
+		vm_close(&vm);
+	}
+	features = 0;
+	if (!bad && (raw_arch_prctl(ARCH_SHSTK_STATUS, (long)&features) || !(features & ARCH_SHSTK_SHSTK)))
+		bad = 6;
+	return bad;
+}
+
+static void test_shstk(void)
+{
+	int status;
+	pid_t pid;
+
+	fflush(stdout);
+	pid = fork();
+	if (pid == 0) {
+		long r = raw_arch_prctl(ARCH_SHSTK_ENABLE, ARCH_SHSTK_SHSTK);
+
+		/* Never return from here: this frame predates the shadow stack. */
+		if (r)
+			_exit(77);
+		_exit(shstk_child());
+	}
+	CHECK(pid > 0, "fork");
+	if (waitpid(pid, &status, 0) != pid) {
+		CHECK(0, "waitpid");
+		return;
+	}
+	if (WIFEXITED(status) && WEXITSTATUS(status) == 77) {
+		printf("    skipped: no user shadow stack here\n");
+		return;
+	}
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0, "shadow-stack child status %#x", status);
+	if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+		printf("    40000 excursions with the VMM shadow stack on: tenant unaffected, SSP and SH_STK_EN restored\n");
+}
+
 static void test_leaks(void)
 {
 	CHECK(sysfs_param("pinned_pages") == 0, "pinned %ld", sysfs_param("pinned_pages"));
@@ -1330,6 +1418,7 @@ static const struct {
 	{ "kill", test_kill },
 	{ "churn", test_churn },
 	{ "errors", test_errors },
+	{ "shstk", test_shstk },
 	{ "leaks", test_leaks },
 };
 
