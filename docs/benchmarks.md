@@ -1,15 +1,16 @@
 # Benchmarks
 
-Same-window, identical-input comparisons of Offscript against Node.js 26, QuickJS, Hermes, and Node.js `--jitless`. Complete numbers sit under each chart; see [`bench/README.md`](../bench/README.md) and [`bench/RESULTS.md`](../bench/RESULTS.md) for the 49-workload scoreboard, and [`web-platform.md`](web-platform.md), [`node-compat.md`](node-compat.md), and [`security.md`](security.md) for runtime details.
+Same-window, identical-input comparisons of Offscript against Node.js 26 (V8 JIT and `--jitless`), Deno 2.9, Bun 1.3, QuickJS, and Hermes. Complete numbers sit under each section; see [`bench/README.md`](../bench/README.md) and [`bench/RESULTS.md`](../bench/RESULTS.md) for the 49-workload scoreboard, and [`http-runtime.md`](http-runtime.md), [`web-platform.md`](web-platform.md), [`node-compat.md`](node-compat.md), and [`security.md`](security.md) for runtime details.
 
 ## Headlines
 
 | | Offscript | Compared with |
 | --- | --- | --- |
-| HTTP server RSS, 1 worker idle → peak | **35 → 39 MiB** | Node.js 26: 78 → 102 MiB |
-| HTTP server RSS, 4 workers idle → peak | **41 → 50 MiB** | Node.js 26 `node:cluster`: 320 → 415 MiB |
-| HTTP req/s, 1 core, `GET /fixed` / `POST /json` | 70k / 37k | Node.js 26: **124k / 88k** |
-| `--node` middleware + ALS + HMAC + gzip | **7.1k req/s, p99 7.4 ms, 78 MiB** | Node.js 26 (same code): 5.8k req/s, p99 15.1 ms, 151 MiB |
+| Multi-tenant density (100 live webhook sandboxes, 1 process) | **201.5 MiB** (`+1.65 MiB/tenant`) | Bun 1.3: 385 MiB (`+3.33`), Deno 2.9: 781 MiB (`+7.44`), Node 26: 857 MiB (`+8.08`) |
+| Multi-tenant density (100 live Hono + Zod + Preact apps, 1 process) | **314.4 MiB** (`+2.76 MiB/tenant`) | Bun 1.3: 698 MiB (`+6.32`), Deno 2.9: 1,231 MiB (`+11.91`), Node 26: 1,675 MiB (`+16.18`) |
+| Bare HTTP/1.1, 4 workers (`GET /fixed` / 1 KB `POST /json`) | **356k / 218k req/s, 43.5 MiB** (`0.91 ms` JSON p99) | Deno 430k / 215k (352 MiB), Bun 420k / 339k (91 MiB), Node `cluster` 407k / 299k (410 MiB) |
+| Hono 4.13 + Zod 3.25 `POST /json`, 4 workers (`c=128`) | **137.7k req/s, p99 1.76 ms, 54.1 MiB** | Node 26: 89.5k (p99 4.65 ms, 578 MiB), Bun 200.7k (443 MiB), Deno 236.4k (394 MiB) |
+| Hono 4.13 + Preact 10 `GET /ssr` (`3.5 KB` HTML, 4 workers) | **20.9k req/s, 54.7 MiB** (`3.8k req/s` / 10 MiB) | Deno **99.4k** (357 MiB), Node 69.2k (603 MiB), Bun 66.1k (430 MiB) |
 | Zoo/Octane geomean (13 benchmarks), × QuickJS | **2.07×** | Node `--jitless` 1.73×, Hermes 1.20×, Node (V8 JIT) 23.8× |
 | 16 workloads with a QuickJS baseline, speedup over QuickJS (geomean) | **2.77×** | Hermes 1.16× (14 supported), Node `--jitless` 2.31×, Node (V8 JIT) 8.54× |
 
@@ -25,7 +26,43 @@ Same-window, identical-input comparisons of Offscript against Node.js 26, QuickJ
 
 **Method:** identical input bytes per engine (SHA-256 verified Octane/Zoo prelude, `scripts/bench.py assemble`, shared HTTP JS) with verified outputs; interleaved repetitions, medians of 3 (Zoo, HTTP), 5 (workloads), or 20 (start-up); peak RSS from `wait4` (`bench/rsswrap.c`) or summed `VmHWM`.
 
-## 1. HTTP server & `--node` vs Node.js
+## 1. HTTP server & real web applications
+
+**4-way TCP HTTP/1.1 & Hono + Zod + Preact (`be70598dd`, 4 workers on CPUs 12–15, 3 `http-bench` clients on CPUs 6–11, `c=128`, medians of 3 interleaved runs):**
+
+### Bare HTTP/1.1 (`GET /fixed` & 1 KB `POST /json`)
+
+| Route | Runtime | req/s | p99 (ms) | Idle → Peak RSS (MiB) |
+| --- | --- | ---: | ---: | ---: |
+| `GET /fixed` | Deno 2.9.8 (`--parallel`) | **429,876** | **0.66** | 64.0 → 73.5 |
+| | Bun 1.3.13 (`reusePort`) | 419,928 | 0.83 | 66.8 → 78.9 |
+| | Node.js 26.13 (`node:cluster`) | 407,400 | 0.69 | 315.5 → 402.1 |
+| | **Offscript** (`compile --runtime http --workers 4`) | 355,556 | 0.69 | **36.5 → 42.7** |
+| `POST /json` (1 KB) | Bun 1.3.13 (`reusePort`) | **339,199** | 3.02 | 68.9 → 91.4 |
+| | Node.js 26.13 (`node:cluster`) | 298,881 | 1.13 | 318.0 → 410.3 |
+| | **Offscript** (`compile --runtime http --workers 4`) | 217,631 | **0.91** | **37.3 → 43.5** |
+| | Deno 2.9.8 (`--parallel`) | 215,359 | 2.21 | 87.2 → 351.5 |
+
+### Real Application: Unbundled Hono 4.13 + Zod 3.25 + Preact 10 (`node_modules/`)
+
+All 4 runtimes execute the same unbundled ES module (`app.mjs`) against unmodified `hono`, `zod`, `preact`, and `preact-render-to-string` from `node_modules/` and are verified to return byte-identical `88 B` JSON and `3,487 B` SSR HTML:
+
+| Route | Runtime | req/s | p50 / p99 / max (ms) | Idle → Peak RSS (MiB) |
+| --- | --- | ---: | ---: | ---: |
+| Hono `GET /fixed` *(router + middleware)* | Deno 2.9.8 | **405,495** | **0.30 / 0.95 / 8.9** | 91.6 → 210.5 |
+| | Bun 1.3.13 | 301,038 | 0.32 / 3.19 / 26.8 | 99.6 → 428.7 |
+| | **Offscript** | 240,155 | 0.49 / 0.98 / 13.1 | **49.0 → 53.7** |
+| | Node.js 26.13 | 190,252 | 0.62 / 1.43 / 54.8 | 360.5 → 558.9 |
+| Hono + Zod `POST /json` *(1 KB `.parse()`)* | Deno 2.9.8 | **236,428** | 0.49 / 2.29 / 19.1 | 98.1 → 394.2 |
+| | Bun 1.3.13 | 200,733 | **0.48** / 4.63 / 22.3 | 104.2 → 442.8 |
+| | **Offscript** | 137,655 | 0.83 / **1.76** / **10.5** | **49.6 → 54.1** |
+| | Node.js 26.13 | 89,545 | 1.27 / 4.65 / 86.2 | 360.1 → 578.4 |
+| Hono + Preact `GET /ssr` *(`3.5 KB` HTML, 12 cards)* | Deno 2.9.8 | **99,422** | **1.25 / 4.72 / 9.6** | 112.8 → 356.7 |
+| | Node.js 26.13 | 69,169 | 1.65 / 5.57 / 78.0 | 363.2 → 603.2 |
+| | Bun 1.3.13 | 66,096 | 1.63 / 9.67 / 27.3 | 139.3 → 429.7 |
+| | **Offscript** | 20,937 | 5.40 / 11.04 / 23.4 | **49.2 → 54.7** |
+
+<details><summary>Earlier baseline: 1-worker & 4-worker HTTP (`9f129696c`) and `--node` `Server#handleFetch` vs Node.js 26</summary>
 
 ![HTTP throughput, latency and memory of Offscript vs Node.js 26](charts/http-vs-node.svg)
 
@@ -69,6 +106,8 @@ Same-window, identical-input comparisons of Offscript against Node.js 26, QuickJ
 | | Node 26, loopback TCP | 1,704 | 2.93 s | 21.3 / 66.0 / 124 | 207 (+65.0 vs 500) |
 
 Offscript's JSON API peak (144 vs 78 MiB on middleware) points to unprofiled GC-heap headroom under short-lived `Request`/`Response` churn.
+
+</details>
 
 ## 2. JavaScript Zoo / Octane
 
@@ -209,6 +248,30 @@ GC heap capacity is touched on demand: `run` 16 MiB (0.5 MiB empty), `repl` 4 Mi
 AOT compilation is Offscript's main cost: first runs add ~0.3–7 s and up to ~1 GiB (30–120× `hermesc` here; 11× on the release-LTO scoreboard). The cache pays this once per program/build, and `offscript compile` moves it to build time.
 
 </details>
+
+### Multi-tenant sandbox density (`N = 1 → 100` live isolated tenants in 1 host process)
+
+Total process `VmRSS` (`RssAnon` in parentheses at `N = 100`, medians of 3 runs) holding `N` initialized, warm, memory-isolated tenants simultaneously inside a single OS process. Offscript instantiates `N` independent `wasmtime::Store`s sharing one `Engine` and precompiled runtime `.cwasm`; Node.js 26 uses `node:worker_threads` (1 V8 `Isolate` per tenant); Deno 2.9 uses Web `Worker`s (1 V8 `Isolate` per tenant); Bun 1.3 uses Web `Worker`s (1 `JSC::VM` per tenant).
+
+- **Webhook & rule-engine sandbox** (64-rule `Map`, 3 `RegExp`s, 25 JSON invocations/tenant; linked Offscript unit: `27.6 KiB` `.wasm`, `112.0 KiB` `.cwasm`):
+
+| Runtime (Isolation unit) | `N = 1` | `N = 10` | `N = 25` | `N = 50` | `N = 100` (`VmRSS` / `RssAnon`) | Marginal RAM / tenant (`1→100`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Offscript** (`wasmtime::Store`, 16 MiB cap) | **38.6 MiB** | **50.4 MiB** | **75.2 MiB** | **117.2 MiB** | **201.5 MiB** (`139.8 MiB`) | **`+1.65 MiB`** (`+1.35 MiB` anon) |
+| **Offscript** (`wasmtime::Store`, 2 MiB server cap) | **34.3 MiB** | **52.1 MiB** | **81.4 MiB** | **130.0 MiB** | **226.8 MiB** (`165.9 MiB`) | **`+1.94 MiB`** (`+1.62 MiB` anon) |
+| Bun 1.3.13 (`JSC::VM` Worker) | 56.0 MiB | 86.1 MiB | 137.2 MiB | 216.0 MiB | 385.2 MiB (`350.2 MiB`) | `+3.33 MiB` (`2.0×` Offscript) |
+| Deno 2.9.8 (`V8 Isolate` Worker) | 44.1 MiB | 110.8 MiB | 222.1 MiB | 407.8 MiB | 780.5 MiB (`575.5 MiB`) | `+7.44 MiB` (`4.5×` Offscript) |
+| Node.js 26.13 (`V8 Isolate` `worker_threads`) | 57.7 MiB | 131.6 MiB | 255.1 MiB | 456.5 MiB | 857.4 MiB (`623.6 MiB`) | `+8.08 MiB` (`4.9×` Offscript) |
+
+- **Full Hono 4.13 + Zod 3.25 + Preact 10 SSR app** (`210 KB` bundle, 10 async SSR + JSON requests/tenant; linked Offscript unit: `800 KiB` `.wasm`, `1.8 MiB` faulted `.cwasm`):
+
+| Runtime (Isolation unit) | `N = 1` | `N = 10` | `N = 25` | `N = 50` | `N = 100` (`VmRSS` / `RssAnon`) | Marginal RAM / tenant (`1→100`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Offscript** (`wasmtime::Store`, 2 MiB server cap) | **41.4 MiB** | **66.5 MiB** | **107.9 MiB** | **176.8 MiB** | **314.4 MiB** (`248.9 MiB`) | **`+2.76 MiB`** (`+2.43 MiB` anon) |
+| **Offscript** (`wasmtime::Store`, 16 MiB cap) | 46.3 MiB | 73.4 MiB | 126.3 MiB | 214.7 MiB | 390.8 MiB (`326.5 MiB`) | `+3.48 MiB` (`+3.21 MiB` anon) |
+| Bun 1.3.13 (`JSC::VM` Worker) | 72.2 MiB | 131.3 MiB | 237.1 MiB | 392.7 MiB | 698.1 MiB (`661.8 MiB`) | `+6.32 MiB` (`2.3×` Offscript) |
+| Deno 2.9.8 (`V8 Isolate` Worker) | 51.0 MiB | 158.3 MiB | 337.2 MiB | 634.6 MiB | 1,230.5 MiB (`1,010.0 MiB`) | `+11.91 MiB` (`4.3×` Offscript) |
+| Node.js 26.13 (`V8 Isolate` `worker_threads`) | 73.2 MiB | 228.5 MiB | 498.0 MiB | 893.3 MiB | 1,674.9 MiB (`1,430.4 MiB`) | `+16.18 MiB` (`5.9×` Offscript) |
 
 ## Reproducing
 

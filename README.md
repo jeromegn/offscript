@@ -2,10 +2,7 @@
 
 **Offscript compiles ES2025+ JavaScript and TypeScript 7
 ([`tsrs`](https://github.com/oxc-project/tsrs)) ahead of time to WebAssembly
-GC and runs it with Cranelift on Offscript's extended
-[Wasmtime](https://wasmtime.dev/) 50 runtime
-([`jeromegn/wasmtime`](https://github.com/jeromegn/wasmtime)) — no V8,
-Node.js, or C++ JavaScript JIT at compile time or run time.**
+GC and native executables — no V8, Node.js, or C++ JavaScript JIT required.**
 
 Built with [Oxc](https://oxc.rs/), Offscript compiles scripts, ES module graphs
 and `node_modules` packages to Wasm GC, with a Tier-0 interpreter and background
@@ -26,28 +23,23 @@ modules), HTTP serving (`offscript serve`), and single-file native executables
 
 ```text
 .js / .mjs ──► Oxc ───────────────┐
-                                  ├──► Offscript Wasm GC module ──► Cranelift ──► native code
-.ts / .mts ──► TypeScript 7 check ┘        (+ shared runtime)       (Offscript's Wasmtime 50)
+                                  ├──► Wasm GC module ──► Cranelift AOT ──► native code
+.ts / .mts ──► TypeScript 7 check ┘   (+ shared runtime)
 ```
 
 Offscript lowers JavaScript values to Wasm GC `struct`s, `array`s and `i31ref`s
 and links each program against a precompiled runtime written in the same
-representation. Wasmtime's Cranelift backend turns the result into native code,
-which is cached (`~/.cache/offscript`) or embedded in a standalone executable.
+representation. Cranelift compiles the result ahead of time to native code,
+which is cached (`~/.cache/offscript`) or bundled into a standalone executable.
 
-**Why a Wasmtime fork.** The W3C Wasm GC proposal has no weak references and no
-ephemeron tables, so a standard Wasm GC engine cannot implement `WeakRef`,
-`WeakMap`, `WeakSet`, or `FinalizationRegistry` with JavaScript semantics.
-Offscript's runtime therefore extends Wasmtime 50's copying collector with
-ephemerons and `WeakRef` support, plus checked bulk transfers between GC arrays
-and linear memory (and other GC and Cranelift changes). That is what lets it
-reach 99.89% of Test262 without an embedded JavaScript engine.
-
-The consequence: the `.wasm` modules Offscript produces are **Offscript Wasm GC
-modules**. They import Offscript's runtime and rely on the extended Wasmtime;
-they are not portable WASI modules and do not run under stock `wasmtime run` or
-in browsers. Ship programs as native executables (`offscript compile`) or run
-them with `offscript run`.
+**Note on Wasm runtimes:** Offscript emits standard W3C Wasm GC bytecode with
+small host imports (`offscript:*`) for weak references and optional host I/O.
+In browsers and Node.js (V8), a JS host shim backs `WeakRef` / `WeakMap` /
+`FinalizationRegistry` natively, so compiled `.wasm` modules run on V8's Wasm
+engine. For standalone native execution without V8, stock upstream `wasmtime`
+does not yet expose ephemerons or `WeakRef` on Wasm GC references, so Offscript
+ships against its own [Wasmtime fork](https://github.com/jeromegn/wasmtime) (compiled
+`.wasm` outputs will not run directly under stock `wasmtime run`).
 
 ## Documentation
 
@@ -55,7 +47,8 @@ them with `offscript run`.
 | --- | --- |
 | [`docs/web-platform.md`](docs/web-platform.md) | Web Platform APIs, `Intl`/`Temporal`/`WebAssembly`, WPT coverage, embedder hooks |
 | [`docs/node-compat.md`](docs/node-compat.md) | Node.js layer (`--node`), 46 built-ins, `node_modules` resolution, CLI and `Host` I/O, verified npm packages |
-| [`docs/benchmarks.md`](docs/benchmarks.md) | HTTP, JavaScript Zoo, Node.js (JIT and `--jitless`), QuickJS, and Hermes benchmarks |
+| [`docs/http-runtime.md`](docs/http-runtime.md) | Per-worker HTTP runtime, direct framing, and guest Web fast paths |
+| [`docs/benchmarks.md`](docs/benchmarks.md) | HTTP, multi-tenant density, JavaScript Zoo, Node.js, Deno, Bun, QuickJS, and Hermes benchmarks |
 | [`docs/security.md`](docs/security.md) | CLI vs library trust model, capability lockdown, DoS/resource controls, cache/artifact trust boundaries |
 | [`docs/native-typescript.md`](docs/native-typescript.md) | Experimental native TypeScript subset (`--mode native`), Wasm GC lowering, scalar replacement |
 
@@ -144,8 +137,9 @@ To get the raw module instead of an executable, pass `--wasm`:
 offscript compile --wasm app.ts -o app.wasm && offscript run app.wasm
 ```
 
-The result is an Offscript Wasm GC module for `offscript run` and the Rust
-embedding API, not a stock-Wasmtime or WASI module ([why](#how-it-works)).
+The result is a Wasm GC module for `offscript run`, the Rust embedding API, or
+a browser/V8 host shim (not a WASI or stock-`wasmtime run` binary; see
+[How it works](#how-it-works)).
 
 ### Serve HTTP
 
@@ -162,8 +156,10 @@ export default {
 offscript serve hello.ts --listen 127.0.0.1:8000 --workers 4
 ```
 
-`serve` accepts `.js`, `.mjs`, `.ts`, and `.mts` (or a module compiled with
-`compile --wasm --runtime http`). Service Worker
+`serve` (and `compile --runtime http`) accepts `.js`, `.mjs`, `.ts`, and `.mts`
+(or a module compiled with `compile --wasm --runtime http`) and resolves npm
+packages such as `hono` and `zod` directly from `node_modules/` with no
+external bundler. Service Worker
 `addEventListener("fetch", event => event.respondWith(...))` and legacy
 `serve(handler)` are also supported. Other flags: `--timeout-ms`,
 `--max-requests`, `--gc-heap-mib` (default 2 MiB per worker),
@@ -287,26 +283,40 @@ checkpoints).
 
 ### Benchmarks
 
-Same-window full-engine comparisons on identical inputs against QuickJS
-(`2026-06-04`), Hermes (`v0.13.0`), Node.js 26 `--jitless`, and Node.js 26 (V8
-JIT); methods and full tables are in [`docs/benchmarks.md`](docs/benchmarks.md).
+Same-window full-engine comparisons on identical inputs against Node.js 26 (V8
+JIT and `--jitless`), Deno 2.9, Bun 1.3, QuickJS (`2026-06-04`), and Hermes
+(`v0.13.0`); methods and full tables are in [`docs/benchmarks.md`](docs/benchmarks.md).
 
+- **Multi-tenant sandbox density (100 live, warm, isolated tenants in 1 host process):**
+  Sharing one `Engine` and precompiled runtime `.cwasm` across 100 `wasmtime::Store`s
+  adds **`+1.65 MiB / tenant`** (**`201.5 MiB`** total RSS) on webhook/rule
+  sandboxes vs. Bun JSC Workers **`385.2 MiB`** (`+3.33 MiB/tenant`), Deno V8
+  Workers **`780.5 MiB`** (`+7.44`), and Node `worker_threads` **`857.4 MiB`**
+  (`+8.08`); and **`+2.76 MiB / tenant`** (**`314.4 MiB`** total) on full
+  Hono 4.13 + Zod 3.25 + Preact 10 apps vs. Bun **`698.1 MiB`** (`+6.32`), Deno
+  **`1,230.5 MiB`** (`+11.91`), and Node **`1,674.9 MiB`** (`+16.18`) —
+  **2.0–5.9× denser** per tenant with Wasm memory caps and CPU fuel budgets.
+- **HTTP server & real applications (4 workers, `c=128`, real TCP):**
+  - *Bare HTTP/1.1:* **`356k req/s`** (`0.69 ms` p99, **`42.7 MiB`** peak RSS)
+    on `GET /fixed` and **`218k req/s`** (**`0.91 ms` p99 — lowest of all 4**,
+    **`43.5 MiB`** peak RSS) on 1 KB `POST /json`, edging past Deno (`215k`,
+    `2.21 ms` p99, `351.5 MiB`) in **1/8th** the memory and **9.4×** less memory
+    than Node `cluster` (`299k`, `410.3 MiB`; Bun `339k`, `91.4 MiB`).
+  - *Unbundled Hono 4.13 + Zod 3.25 + Preact 10:* **`240.2k req/s`** on Hono
+    `GET /fixed` (**+26%** ahead of Node.js 26 `190.3k`, **`53.7 MiB`** peak RSS)
+    and **`137.7k req/s`** on Zod-validated `POST /json` (**+54%** ahead of
+    Node.js 26 `89.5k`, with the lowest p99 at **`1.76 ms`** vs. `2.29–4.65 ms`,
+    behind Deno `236.4k` and Bun `200.7k`) at **`54.1 MiB`** peak RSS vs.
+    **`394–578 MiB`** (**7.3–10.7× less RAM**). On 12-card Preact
+    `renderToString` SSR (`3.5 KB` HTML), Offscript serves **`20.9k req/s`** at
+    **`54.7 MiB`** peak RSS vs. **`357–603 MiB`** (`66.1k–99.4k req/s` on JIT
+    engines — highest throughput per MiB of RAM across all 4 runtimes).
 - **JavaScript Zoo / Octane (13 benchmarks, geomean):** **2.07×** QuickJS,
   **1.73×** Hermes, and **1.20×** Node `--jitless` (`0.087×` full V8 JIT).
 - **App & tooling JS (17 workloads, geomean time/iter):** `0.36×` QuickJS
   (2.8× faster), `0.49×` Hermes, and `0.86×` Node `--jitless` at **0.83×** Node's
   peak RSS (`3.02×` slower than V8 JIT overall; ahead of V8 JIT on `app-json`
   and `tooling-marked`).
-- **HTTP server & `--node` vs. Node.js 26:** Real TCP HTTP/1.1 (`GET
-  /fixed`, `c=128`): **35 → 38 MiB** RSS (`70k req/s`, p50 `1.74 ms`, p99
-  `2.82 ms`, max **`25.7 ms`**) on 1 worker vs. Node `78 → 94 MiB` (`124k req/s`,
-  `0.99 / 1.60 / 32.5 ms`), and **41 → 49 MiB** (`186k req/s`) on 4 workers vs.
-  Node `cluster` `320 → 400 MiB` (`284k req/s`, **~8× less RAM**). On identical
-  `node:*` code, `--node` leads Node 26 on middleware + `AsyncLocalStorage` +
-  HMAC + gzip (**`7.1k` vs. `5.8k req/s`**, p99 **`7.4` vs. `15.1 ms`**, **`78`
-  vs. `151 MiB`**) and grows only **`+6.3 MiB`** (`93 → 99 MiB`, p99 `35.1 ms`)
-  from 500 to 5,000 soak requests vs. Node **`+52.6 MiB`** (`118 → 171 MiB`,
-  p99 `45.2 ms`).
 - **Startup & executables:** `offscript compile` executables start in
   **7.5 ms** at **24.7 MiB** peak RSS when cached (**26 ms / 25.4 MiB**
   cacheless `memfd`), vs. 19–22 ms / 42–45 MiB for Node.js and 2.2 ms / 3.1 MiB
