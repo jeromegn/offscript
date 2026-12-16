@@ -1598,8 +1598,7 @@ impl WarmVm {
             "L0 capture requires Slot 0 runtime.cwasm"
         );
         let vm = GuestVm::create(kvm, "L0 capture")?;
-        let slot2_len = HUGE_PAGE_SIZE as usize;
-        let mut slot2 = HostMapping::anonymous(slot2_len, false)?;
+        let mut slot2 = vm.slot2_mapping()?;
         let slot3_len = slot3_size_bytes
             .max(4 << 20)
             .next_multiple_of(HUGE_PAGE_SIZE as usize);
@@ -1924,7 +1923,7 @@ impl WarmVm {
             );
         }
 
-        let slot2 = HostMapping::anonymous(HUGE_PAGE_SIZE as usize, false)?;
+        let slot2 = vm.slot2_mapping()?;
         let slot3 = base_template.map_slot3_with_backing(slot3_backing, extra_deltas)?;
         let slot3_dirty_log = slot3_backing.dirty_log;
         let slot3_private = slot3_backing.private;
@@ -2071,7 +2070,7 @@ impl WarmVm {
         ensure!(cwasm_len > 0 && cwasm_len <= slot1.len(), "Slot 1 holds no unit.cwasm");
         ensure!((slot1.len() as u64) <= SLOT1_MAX_LEN, "Slot 1 .cwasm exceeds 256 MiB");
         let vm = GuestVm::create(kvm, "a fresh boot")?;
-        let slot2 = HostMapping::anonymous(HUGE_PAGE_SIZE as usize, false)?;
+        let slot2 = vm.slot2_mapping()?;
         let slot3_len = slot3_size_bytes.max(4 << 20).next_multiple_of(HUGE_PAGE_SIZE as usize);
         let mut slot3 = HostMapping::anonymous_with_policy(slot3_len, HugepagePolicy::Small4K)?;
         if !kernel.rw_init.is_empty() {
@@ -3057,15 +3056,8 @@ impl WarmVm {
             .copy_from_slice(&template.delta_page_bitmap);
         // Also discard any touched Slot 2 ingress pages beyond page 0 (`ControlPage`).
         if self.slot2.len() > PAGE_SIZE as usize {
-            unsafe {
-                libc::madvise(
-                    self.slot2.as_mut_ptr().add(PAGE_SIZE as usize).cast(),
-                    self.slot2.len() - PAGE_SIZE as usize,
-                    libc::MADV_DONTNEED,
-                );
-            }
+            self.vm.discard_slot2(&mut self.slot2, PAGE_SIZE as usize)?;
             self.last_ingress_len = 0;
-            self.vm.backing_changed()?;
         }
         let slot0 = self.slot0();
         template.top_vcpu.apply_to_guest(&mut self.vcpu, slot0)?;
@@ -3273,7 +3265,9 @@ impl WarmVm {
             );
 
         self.swap_slot1(slot1, can_zero_mmap)?;
-        if can_zero_mmap {
+        // The ring has no dirty log: an in-place restore would copy (and make
+        // private) every Slot 3 page, so it always remaps.
+        if can_zero_mmap && !self.vm.is_ring() {
             self.drain_dirty_log_into_pending()?;
             let clean = template.clean_slice();
             let dst = self.slot3.as_mut_slice();
@@ -3369,7 +3363,8 @@ impl WarmVm {
             self.swap_slot1(slot1, can_zero_mmap)?;
         }
 
-        if can_zero_mmap {
+        // As in `hot_swap_fixed`: the ring always remaps Slot 3.
+        if can_zero_mmap && !self.vm.is_ring() {
             self.drain_dirty_log_into_pending()?;
             for (d, p) in self
                 .diverged_from_l0_bitmap

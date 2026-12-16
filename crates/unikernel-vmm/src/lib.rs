@@ -130,6 +130,29 @@ impl HostMapping {
         Ok(Self { ptr, len })
     }
 
+    /// Shared anonymous (shmem) mapping. A page the guest reads before the
+    /// host writes it is a real shmem page rather than the zero page, so a
+    /// device that pins guest pages (the CPL3 ring module) keeps seeing the
+    /// host's later writes. Pages are freed with `MADV_REMOVE`, not
+    /// `MADV_DONTNEED`.
+    pub fn shared_anonymous(len: usize) -> Result<Self> {
+        ensure!(len > 0 && len.is_multiple_of(PAGE_SIZE as usize), "unaligned mapping size {len}");
+        let raw = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if raw == libc::MAP_FAILED {
+            bail!("shared mmap({len}) failed: {}", std::io::Error::last_os_error());
+        }
+        Ok(Self { ptr: raw.cast(), len })
+    }
+
     /// `/proc/self/smaps` record of the VMA backing this mapping.
     pub fn smaps(&self) -> std::io::Result<Option<VmaSmaps>> {
         hugepages::inspect_vma_smaps(self.ptr)
@@ -910,8 +933,7 @@ pub(crate) fn run_cwasm_once_inner(
     slot1.as_mut_slice()[..cwasm_bytes.len()].copy_from_slice(cwasm_bytes);
 
     // Slot 2: 2 MiB-backed so the guest's 2 MiB RO PDE stays strictly inside the KVM slot.
-    let slot2_len = HUGE_PAGE_SIZE as usize;
-    let mut slot2 = HostMapping::anonymous(slot2_len, false)?;
+    let mut slot2 = vm.slot2_mapping()?;
 
     let slot3_len = req
         .slot3_size_bytes

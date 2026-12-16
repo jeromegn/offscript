@@ -38,7 +38,7 @@
 //!   SysV ABI leaves no XMM state live).
 
 use crate::snapshot::VcpuSnapshot;
-use crate::{Stage2PageStats, UnikernelImage};
+use crate::{HostMapping, Stage2PageStats, UnikernelImage};
 use anyhow::{Context, Result, bail, ensure};
 use kvm_bindings::{
     KVM_MEM_READONLY, kvm_regs, kvm_segment, kvm_sregs, kvm_userspace_memory_region,
@@ -205,7 +205,10 @@ impl OffscriptRingDevice {
     pub fn open() -> Result<Self> {
         // SAFETY: plain `open(2)` of a NUL-terminated path.
         let fd = unsafe {
-            libc::open(c"/dev/offscript-ring".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC)
+            libc::open(
+                c"/dev/offscript-ring".as_ptr(),
+                libc::O_RDWR | libc::O_CLOEXEC,
+            )
         };
         if fd < 0 {
             return Err(io::Error::last_os_error()).context("opening /dev/offscript-ring");
@@ -213,9 +216,7 @@ impl OffscriptRingDevice {
         // SAFETY: `fd` is fresh and owned from here on.
         let fd = unsafe { OwnedFd::from_raw_fd(fd) };
         // SAFETY: `_IO` ioctl without an argument.
-        let version = unsafe {
-            libc::ioctl(fd.as_raw_fd(), OFFSCRIPT_RING_GET_API_VERSION as _)
-        };
+        let version = unsafe { libc::ioctl(fd.as_raw_fd(), OFFSCRIPT_RING_GET_API_VERSION as _) };
         ensure!(
             version == OFFSCRIPT_RING_ABI_VERSION as i32,
             "/dev/offscript-ring speaks ABI {version}, this build needs {OFFSCRIPT_RING_ABI_VERSION}"
@@ -260,15 +261,27 @@ impl Drop for OffscriptRingDevice {
 
 impl RingDevice for OffscriptRingDevice {
     fn set_mem_slot(&self, slot: &RingMemSlot) -> Result<()> {
-        self.ioctl(OFFSCRIPT_RING_SET_MEM_SLOT, slot, "OFFSCRIPT_RING_SET_MEM_SLOT")
+        self.ioctl(
+            OFFSCRIPT_RING_SET_MEM_SLOT,
+            slot,
+            "OFFSCRIPT_RING_SET_MEM_SLOT",
+        )
     }
 
     fn set_guest_pml4(&self, gpa: u64) -> Result<()> {
-        self.ioctl(OFFSCRIPT_RING_SET_GUEST_PML4, &gpa, "OFFSCRIPT_RING_SET_GUEST_PML4")
+        self.ioctl(
+            OFFSCRIPT_RING_SET_GUEST_PML4,
+            &gpa,
+            "OFFSCRIPT_RING_SET_GUEST_PML4",
+        )
     }
 
     fn inval_range(&self, range: &RingInvalRange) -> Result<()> {
-        self.ioctl(OFFSCRIPT_RING_INVAL_RANGE, range, "OFFSCRIPT_RING_INVAL_RANGE")
+        self.ioctl(
+            OFFSCRIPT_RING_INVAL_RANGE,
+            range,
+            "OFFSCRIPT_RING_INVAL_RANGE",
+        )
     }
 
     fn run(&self, run: NonNull<RingRun>) -> io::Result<()> {
@@ -281,7 +294,11 @@ impl RingDevice for OffscriptRingDevice {
                 libc::ioctl(self.fd.as_raw_fd(), OFFSCRIPT_RING_RUN as _, run.as_ptr())
             }
         };
-        if ret < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+        if ret < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
     }
 
     fn run_page(&self) -> Option<NonNull<RingRun>> {
@@ -340,7 +357,10 @@ pub struct RingFault {
 /// One `OFFSCRIPT_RING_RUN` result.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum RingExit {
-    Hypercall { port: u16, arg: u32 },
+    Hypercall {
+        port: u16,
+        arg: u32,
+    },
     Hlt,
     /// Signal or `immediate_exit`: run again to continue.
     Intr,
@@ -375,7 +395,13 @@ impl RingVcpu {
         };
         // SAFETY: `run` is valid for writes (see above).
         unsafe { run.as_ptr().write(RingRun::default()) };
-        Self { dev, run, _owned: owned, arg_bytes: [0; 4], last_fault: None }
+        Self {
+            dev,
+            run,
+            _owned: owned,
+            arg_bytes: [0; 4],
+            last_fault: None,
+        }
     }
 
     #[inline]
@@ -540,8 +566,18 @@ pub(crate) fn ring_regs_from_kvm(r: &kvm_regs, fs_base: u64, gs_base: u64) -> Ri
 /// ([`crate::configure_vcpu_long_mode`]), for vCPU state captured on the ring.
 pub(crate) fn synthesized_sregs(fs_base: u64, gs_base: u64) -> kvm_sregs {
     let mut s = kvm_sregs {
-        tr: kvm_segment { limit: 0xffff, type_: 0xb, present: 1, ..Default::default() },
-        ldt: kvm_segment { limit: 0xffff, type_: 0x2, present: 1, ..Default::default() },
+        tr: kvm_segment {
+            limit: 0xffff,
+            type_: 0xb,
+            present: 1,
+            ..Default::default()
+        },
+        ldt: kvm_segment {
+            limit: 0xffff,
+            type_: 0x2,
+            present: 1,
+            ..Default::default()
+        },
         apic_base: 0xfee0_0900,
         ..Default::default()
     };
@@ -597,10 +633,12 @@ impl GuestVm {
     pub(crate) fn create(kvm: &Kvm, what: &str) -> Result<Self> {
         match selected_backend()? {
             UnikernelBackend::Kvm => Ok(Self::Kvm(
-                kvm.create_vm().with_context(|| format!("create_vm for {what}"))?,
+                kvm.create_vm()
+                    .with_context(|| format!("create_vm for {what}"))?,
             )),
             backend => Ok(Self::Ring(
-                open_device(backend, kvm).with_context(|| format!("{} context for {what}", backend.name()))?,
+                open_device(backend, kvm)
+                    .with_context(|| format!("{} context for {what}", backend.name()))?,
             )),
         }
     }
@@ -662,6 +700,48 @@ impl GuestVm {
         }
     }
 
+    /// The 2 MiB Slot 2 (`ControlPage` + ingress/response windows) mapping.
+    /// The host rewrites Slot 2 between runs. KVM follows the host page tables,
+    /// but the ring module pins the page a guest read faults in: with a private
+    /// mapping a never-written page is the shared zero page, and the host's
+    /// next write CoWs it away from the pinned copy. A shared mapping keeps one
+    /// page per offset, so host writes stay visible without an `INVAL`.
+    pub(crate) fn slot2_mapping(&self) -> Result<HostMapping> {
+        let len = crate::HUGE_PAGE_SIZE as usize;
+        match self {
+            Self::Kvm(_) => HostMapping::anonymous(len, false),
+            Self::Ring(_) => HostMapping::shared_anonymous(len),
+        }
+    }
+
+    /// Free `[off, len)` of the Slot 2 mapping from [`Self::slot2_mapping`]
+    /// (later reads see zeros) and drop the ring's pins of the old pages.
+    pub(crate) fn discard_slot2(&self, slot2: &mut HostMapping, off: usize) -> Result<()> {
+        if off >= slot2.len() {
+            return Ok(());
+        }
+        let advice = if self.is_ring() {
+            libc::MADV_REMOVE
+        } else {
+            libc::MADV_DONTNEED
+        };
+        // SAFETY: `[off, len)` lies inside the live mapping.
+        let rc = unsafe {
+            libc::madvise(
+                slot2.as_mut_ptr().add(off).cast(),
+                slot2.len() - off,
+                advice,
+            )
+        };
+        if rc != 0 {
+            bail!(
+                "madvise(Slot 2 discard) failed: {}",
+                io::Error::last_os_error()
+            );
+        }
+        self.backing_changed()
+    }
+
     pub(crate) fn stage2_page_stats(&self) -> io::Result<Stage2PageStats> {
         match self {
             Self::Kvm(vm) => crate::hugepages::read_kvm_stage2_page_stats(vm.as_raw_fd()),
@@ -707,7 +787,11 @@ impl GuestVcpu {
     /// Fresh boot at the kernel entry point.
     pub(crate) fn boot(vm: &GuestVm, kvm: &Kvm, kernel: &UnikernelImage) -> Result<Self> {
         match vm {
-            GuestVm::Kvm(vm) => Ok(Self::Kvm(crate::configure_vcpu_long_mode(kvm, vm, kernel.entry_rip)?)),
+            GuestVm::Kvm(vm) => Ok(Self::Kvm(crate::configure_vcpu_long_mode(
+                kvm,
+                vm,
+                kernel.entry_rip,
+            )?)),
             GuestVm::Ring(dev) => {
                 ring_capable(kernel)?;
                 let mut vcpu = RingVcpu::new(Arc::clone(dev));
@@ -808,8 +892,14 @@ mod tests {
         let ro_x = OFFSCRIPT_RING_MEM_READONLY | OFFSCRIPT_RING_MEM_EXECUTABLE;
         assert_eq!(ring_mem_slot(&region(0, KVM_MEM_READONLY)).flags, ro_x);
         assert_eq!(ring_mem_slot(&region(1, KVM_MEM_READONLY)).flags, ro_x);
-        assert_eq!(ring_mem_slot(&region(2, KVM_MEM_READONLY)).flags, OFFSCRIPT_RING_MEM_READONLY);
-        assert_eq!(ring_mem_slot(&region(3, 0)).flags, OFFSCRIPT_RING_MEM_EXECUTABLE);
+        assert_eq!(
+            ring_mem_slot(&region(2, KVM_MEM_READONLY)).flags,
+            OFFSCRIPT_RING_MEM_READONLY
+        );
+        assert_eq!(
+            ring_mem_slot(&region(3, 0)).flags,
+            OFFSCRIPT_RING_MEM_EXECUTABLE
+        );
     }
 
     #[test]
@@ -827,9 +917,26 @@ mod tests {
     #[test]
     fn regs_round_trip_between_ring_and_kvm() {
         let ring = RingRegs {
-            rax: 1, rbx: 2, rcx: 3, rdx: 4, rsi: 5, rdi: 6, rsp: 7, rbp: 8,
-            r8: 9, r9: 10, r10: 11, r11: 12, r12: 13, r13: 14, r14: 15, r15: 16,
-            rip: 17, rflags: 0x202, fs_base: 19, gs_base: 20,
+            rax: 1,
+            rbx: 2,
+            rcx: 3,
+            rdx: 4,
+            rsi: 5,
+            rdi: 6,
+            rsp: 7,
+            rbp: 8,
+            r8: 9,
+            r9: 10,
+            r10: 11,
+            r11: 12,
+            r12: 13,
+            r13: 14,
+            r14: 15,
+            r15: 16,
+            rip: 17,
+            rflags: 0x202,
+            fs_base: 19,
+            gs_base: 20,
         };
         let kvm = kvm_regs_from_ring(&ring);
         assert_eq!(ring_regs_from_kvm(&kvm, 19, 20), ring);
@@ -839,12 +946,24 @@ mod tests {
     fn dirty_log_of_a_ring_vm_reports_every_page() {
         struct Nop;
         impl RingDevice for Nop {
-            fn set_mem_slot(&self, _: &RingMemSlot) -> Result<()> { Ok(()) }
-            fn set_guest_pml4(&self, _: u64) -> Result<()> { Ok(()) }
-            fn inval_range(&self, _: &RingInvalRange) -> Result<()> { Ok(()) }
-            fn run(&self, _: NonNull<RingRun>) -> io::Result<()> { Ok(()) }
-            fn run_page(&self) -> Option<NonNull<RingRun>> { None }
-            fn tsc_khz(&self) -> u64 { 1 }
+            fn set_mem_slot(&self, _: &RingMemSlot) -> Result<()> {
+                Ok(())
+            }
+            fn set_guest_pml4(&self, _: u64) -> Result<()> {
+                Ok(())
+            }
+            fn inval_range(&self, _: &RingInvalRange) -> Result<()> {
+                Ok(())
+            }
+            fn run(&self, _: NonNull<RingRun>) -> io::Result<()> {
+                Ok(())
+            }
+            fn run_page(&self) -> Option<NonNull<RingRun>> {
+                None
+            }
+            fn tsc_khz(&self) -> u64 {
+                1
+            }
         }
         let vm = GuestVm::Ring(Arc::new(Nop));
         let log = vm.get_dirty_log(3, 70 * 4096).unwrap();

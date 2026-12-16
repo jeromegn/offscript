@@ -93,7 +93,9 @@ pub struct RingEmulator {
 
 impl RingEmulator {
     pub fn new(kvm: &Kvm) -> Result<Self> {
-        Ok(Self { emu: Mutex::new(Emu::new(kvm)?) })
+        Ok(Self {
+            emu: Mutex::new(Emu::new(kvm)?),
+        })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Emu> {
@@ -266,7 +268,10 @@ impl Emu {
             );
             emu_region.set(OFF_IDT, (2 * v + 1) as usize, handler >> 32);
         }
-        emu_region.write_bytes(OFF_CODE + CODE_SYSCALL, &[0xe6, PORT_SYSCALL as u8, 0x0f, 0x0b]);
+        emu_region.write_bytes(
+            OFF_CODE + CODE_SYSCALL,
+            &[0xe6, PORT_SYSCALL as u8, 0x0f, 0x0b],
+        );
         emu_region.write_bytes(OFF_CODE + CODE_RESUME, &RESUME_STUB);
 
         // SAFETY: `region` lives in `Emu` for as long as the VM.
@@ -323,7 +328,11 @@ impl Emu {
         xcrs.xcrs[0].value = 0x7;
         let _ = vcpu.set_xcrs(&xcrs);
 
-        let msr = |index, data| kvm_msr_entry { index, data, ..Default::default() };
+        let msr = |index, data| kvm_msr_entry {
+            index,
+            data,
+            ..Default::default()
+        };
         let msrs = Msrs::from_entries(&[
             msr(MSR_STAR, u64::from(SEL_KCODE) << 32),
             msr(MSR_LSTAR, EMU_VA + OFF_CODE + CODE_SYSCALL),
@@ -355,13 +364,21 @@ impl Emu {
     }
 
     fn set_mem_slot(&mut self, slot: &RingMemSlot) -> Result<()> {
-        ensure!(slot.slot < OFFSCRIPT_RING_MAX_SLOTS, "ring-emu: slot {} out of range", slot.slot);
+        ensure!(
+            slot.slot < OFFSCRIPT_RING_MAX_SLOTS,
+            "ring-emu: slot {} out of range",
+            slot.slot
+        );
         // SAFETY: forwarded `set_user_memory_region` contract.
         unsafe {
             self._vm
                 .set_user_memory_region(kvm_userspace_memory_region {
                     slot: slot.slot,
-                    flags: if slot.flags & OFFSCRIPT_RING_MEM_READONLY != 0 { KVM_MEM_READONLY } else { 0 },
+                    flags: if slot.flags & OFFSCRIPT_RING_MEM_READONLY != 0 {
+                        KVM_MEM_READONLY
+                    } else {
+                        0
+                    },
                     guest_phys_addr: slot.guest_phys_addr,
                     memory_size: slot.memory_size,
                     userspace_addr: slot.userspace_addr,
@@ -416,7 +433,12 @@ impl Emu {
             nx |= e & NX != 0;
             if shift == 12 || (shift != 39 && e & PS != 0) {
                 let size = 1u64 << shift;
-                return Some(Leaf { base: e & ADDR_MASK & !(size - 1), size, rw, nx });
+                return Some(Leaf {
+                    base: e & ADDR_MASK & !(size - 1),
+                    size,
+                    rw,
+                    nx,
+                });
             }
             table = e & ADDR_MASK;
         }
@@ -434,7 +456,13 @@ impl Emu {
         self.gpa_ptr(gpa, len)
     }
 
-    fn copy_guest(&self, gva: u64, len: usize, write: bool, mut f: impl FnMut(*mut u8, usize, usize)) -> Option<()> {
+    fn copy_guest(
+        &self,
+        gva: u64,
+        len: usize,
+        write: bool,
+        mut f: impl FnMut(*mut u8, usize, usize),
+    ) -> Option<()> {
         let mut done = 0usize;
         while done < len {
             let va = gva.checked_add(done as u64)?;
@@ -487,7 +515,8 @@ impl Emu {
             return Some((e & ADDR_MASK) - EMU_GPA);
         }
         let child = self.alloc_table()?;
-        self.region().set(table, idx, (EMU_GPA + child) | P | RW | US);
+        self.region()
+            .set(table, idx, (EMU_GPA + child) | P | RW | US);
         Some(child)
     }
 
@@ -556,7 +585,9 @@ impl Emu {
 
     /// Drop the mirrored leaves over `[start, start + pages * 4 KiB)`.
     fn drop_range(&mut self, start: u64, pages: u64) {
-        let end = start.saturating_add(pages.saturating_mul(PAGE_SIZE)).min(USER_TOP);
+        let end = start
+            .saturating_add(pages.saturating_mul(PAGE_SIZE))
+            .min(USER_TOP);
         let mut va = start & !(PAGE_SIZE - 1);
         let next = |va: u64, size: u64| (va & !(size - 1)).checked_add(size);
         let r = self.region();
@@ -613,7 +644,11 @@ impl Emu {
         r.set(frame, 0, user.rax);
         r.set(frame, 1, user.rip);
         r.set(frame, 2, u64::from(SEL_UCODE));
-        r.set(frame, 3, (user.rflags & RING_RFLAGS_GUEST_MASK) | RING_RFLAGS_FIXED);
+        r.set(
+            frame,
+            3,
+            (user.rflags & RING_RFLAGS_GUEST_MASK) | RING_RFLAGS_FIXED,
+        );
         r.set(frame, 4, user.rsp);
         r.set(frame, 5, u64::from(SEL_UDATA));
         let regs = kvm_regs {
@@ -691,7 +726,10 @@ impl Emu {
                     let regs = self.vcpu.get_regs().map_err(kvm_err)?;
                     let sregs = self.vcpu.get_sregs().map_err(kvm_err)?;
                     if sregs.cs.selector & 3 == 3 {
-                        return self.exit_intr(run, ring_regs_from_kvm(&regs, sregs.fs.base, sregs.gs.base));
+                        return self.exit_intr(
+                            run,
+                            ring_regs_from_kvm(&regs, sregs.fs.base, sregs.gs.base),
+                        );
                     }
                     let resume_rip = EMU_VA + OFF_CODE + CODE_RESUME;
                     if (resume_rip..resume_rip + RESUME_STUB.len() as u64).contains(&regs.rip) {
@@ -700,7 +738,9 @@ impl Emu {
                     // Inside an exception/syscall stub: let it reach its `out`.
                 }
                 KvmStop::Port(port) => {
-                    return Err(io::Error::other(format!("ring-emu: unexpected port {port:#x}")));
+                    return Err(io::Error::other(format!(
+                        "ring-emu: unexpected port {port:#x}"
+                    )));
                 }
                 KvmStop::Other(what) => {
                     let regs = self.vcpu.get_regs().ok();
@@ -750,7 +790,14 @@ impl Emu {
                     )
                 };
                 if self.read_guest(regs.rdi, buf).is_none() {
-                    return self.exit_fault(run, user, OFFSCRIPT_RING_EXIT_FAULT, 14, PF_USER, regs.rdi);
+                    return self.exit_fault(
+                        run,
+                        user,
+                        OFFSCRIPT_RING_EXIT_FAULT,
+                        14,
+                        PF_USER,
+                        regs.rdi,
+                    );
                 }
                 if regs.rsi != 0 {
                     self.drop_range(regs.rsi & !(PAGE_SIZE - 1), 1);
@@ -788,8 +835,12 @@ impl Emu {
                 let cr2 = sregs.cr2;
                 match self.try_fill(cr2, error_code, run) {
                     Fill::Filled => Ok(Some(user)),
-                    Fill::NotPresent => self.vector(run, user, 14, (error_code & !PF_PRESENT) | PF_USER, cr2),
-                    Fill::Violation => self.vector(run, user, 14, error_code | PF_PRESENT | PF_USER, cr2),
+                    Fill::NotPresent => {
+                        self.vector(run, user, 14, (error_code & !PF_PRESENT) | PF_USER, cr2)
+                    }
+                    Fill::Violation => {
+                        self.vector(run, user, 14, error_code | PF_PRESENT | PF_USER, cr2)
+                    }
                 }
             }
             13 => {
@@ -827,16 +878,44 @@ impl Emu {
         cr2: u64,
     ) -> io::Result<Option<RingRegs>> {
         if !matches!(vector, 0 | 6 | 14) {
-            return self.exit_fault(run, user, OFFSCRIPT_RING_EXIT_EXCEPTION, vector, error_code, cr2);
+            return self.exit_fault(
+                run,
+                user,
+                OFFSCRIPT_RING_EXIT_EXCEPTION,
+                vector,
+                error_code,
+                cr2,
+            );
         }
         let handler = run.cpl3_fault_handler_rip;
         if handler == 0 || self.in_handler {
-            return self.exit_fault(run, user, OFFSCRIPT_RING_EXIT_FAULT, vector, error_code, cr2);
+            return self.exit_fault(
+                run,
+                user,
+                OFFSCRIPT_RING_EXIT_FAULT,
+                vector,
+                error_code,
+                cr2,
+            );
         }
-        let frame_addr = (user.rsp.wrapping_sub(128) & !15).wrapping_sub(size_of::<RingFaultFrame>() as u64);
-        let frame = RingFaultFrame { vector, error_code, cr2, reserved: 0, regs: user };
+        let frame_addr =
+            (user.rsp.wrapping_sub(128) & !15).wrapping_sub(size_of::<RingFaultFrame>() as u64);
+        let frame = RingFaultFrame {
+            vector,
+            error_code,
+            cr2,
+            reserved: 0,
+            regs: user,
+        };
         if self.write_guest(frame_addr, bytes_of(&frame)).is_none() {
-            return self.exit_fault(run, user, OFFSCRIPT_RING_EXIT_FAULT, vector, error_code, cr2);
+            return self.exit_fault(
+                run,
+                user,
+                OFFSCRIPT_RING_EXIT_FAULT,
+                vector,
+                error_code,
+                cr2,
+            );
         }
         self.in_handler = true;
         run.cpl3_faults_vectored += 1;
@@ -871,7 +950,11 @@ fn kvm_err(e: kvm_ioctls::Error) -> io::Error {
 }
 
 fn ensure_io(cond: bool, msg: impl FnOnce() -> String) -> io::Result<()> {
-    if cond { Ok(()) } else { Err(io::Error::other(msg())) }
+    if cond {
+        Ok(())
+    } else {
+        Err(io::Error::other(msg()))
+    }
 }
 
 /// The emulator region viewed as `u64` table entries.
@@ -916,7 +999,10 @@ mod tests {
     fn load_built_unikernel() -> Option<UnikernelImage> {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         for profile in ["test262", "release"] {
-            let elf = root.join("target/x86_64-unknown-none").join(profile).join("offscript-unikernel");
+            let elf = root
+                .join("target/x86_64-unknown-none")
+                .join(profile)
+                .join("offscript-unikernel");
             if let Ok(bytes) = std::fs::read(&elf) {
                 return Some(UnikernelImage::load_elf(&bytes).expect("loading unikernel ELF"));
             }
@@ -925,7 +1011,10 @@ mod tests {
     }
 
     fn on_both<T>(f: impl Fn() -> T) -> [T; 2] {
-        [with_backend(UnikernelBackend::Kvm, &f), with_backend(UnikernelBackend::RingEmu, &f)]
+        [
+            with_backend(UnikernelBackend::Kvm, &f),
+            with_backend(UnikernelBackend::RingEmu, &f),
+        ]
     }
 
     #[test]
@@ -934,7 +1023,10 @@ mod tests {
             eprintln!("skipping: needs /dev/kvm and the built unikernel ELF");
             return;
         };
-        assert_ne!(kernel.ring_fault_entry, 0, "ELF lacks offscript_ring_fault_entry");
+        assert_ne!(
+            kernel.ring_fault_entry, 0,
+            "ELF lacks offscript_ring_fault_entry"
+        );
         let wat = br#"
             (module
                 (import "console" "print_f64" (func $print_f64 (param f64)))
@@ -954,7 +1046,9 @@ mod tests {
             args_f64: [3.2, 7.9, 0.0, 0.0],
             ..Default::default()
         };
-        for (backend, report) in ["kvm", "ring-emu"].iter().zip(on_both(|| run_cwasm_once(&kvm, &kernel, &cwasm, &req).unwrap())) {
+        for (backend, report) in ["kvm", "ring-emu"].iter().zip(on_both(|| {
+            run_cwasm_once(&kvm, &kernel, &cwasm, &req).unwrap()
+        })) {
             assert_eq!(report.status, STATUS_OK, "{backend}: {}", report.console);
             assert_eq!(report.result_f64(), 40.0, "{backend}");
             assert_eq!(report.console.trim(), "40", "{backend}");
@@ -972,14 +1066,27 @@ mod tests {
             let req = RunRequest {
                 call_kind: CALL_VM_SELFTEST,
                 slot3_size_bytes: 32 << 20,
-                extra_flags: if disable_2m { FLAG_DISABLE_STAGE1_2M } else { 0 },
+                extra_flags: if disable_2m {
+                    FLAG_DISABLE_STAGE1_2M
+                } else {
+                    0
+                },
                 ..Default::default()
             };
-            let [kvm_report, ring_report] = on_both(|| run_cwasm_once(&kvm, &kernel, &[0u8; 64], &req).unwrap());
-            eprintln!("ring-emu self-test (2M={}): {}", !disable_2m, ring_report.console.trim());
+            let [kvm_report, ring_report] =
+                on_both(|| run_cwasm_once(&kvm, &kernel, &[0u8; 64], &req).unwrap());
+            eprintln!(
+                "ring-emu self-test (2M={}): {}",
+                !disable_2m,
+                ring_report.console.trim()
+            );
             assert_eq!(ring_report.status, STATUS_OK, "{}", ring_report.console);
             assert_eq!(ring_report.result_i32(), 0, "{}", ring_report.console);
-            assert!(ring_report.console.contains("vm self-test ok"), "{}", ring_report.console);
+            assert!(
+                ring_report.console.contains("vm self-test ok"),
+                "{}",
+                ring_report.console
+            );
             assert_eq!(ring_report.demand_commits, kvm_report.demand_commits);
         }
     }
@@ -1009,10 +1116,19 @@ mod tests {
                 call_kind: CALL_F64_PAIR_TO_F64,
                 ..Default::default()
             };
-            let [kvm_report, ring_report] = on_both(|| run_cwasm_once(&kvm, &kernel, &cwasm, &req).unwrap());
-            eprintln!("trap `{body}`: kvm={:?} ring-emu={:?}", kvm_report.console.trim(), ring_report.console.trim());
+            let [kvm_report, ring_report] =
+                on_both(|| run_cwasm_once(&kvm, &kernel, &cwasm, &req).unwrap());
+            eprintln!(
+                "trap `{body}`: kvm={:?} ring-emu={:?}",
+                kvm_report.console.trim(),
+                ring_report.console.trim()
+            );
             assert_ne!(kvm_report.status, STATUS_OK);
-            assert_eq!(ring_report.status, kvm_report.status, "{}", ring_report.console);
+            assert_eq!(
+                ring_report.status, kvm_report.status,
+                "{}",
+                ring_report.console
+            );
             assert_eq!(ring_report.console, kvm_report.console);
             assert_eq!(ring_report.trap_count, kvm_report.trap_count);
         }

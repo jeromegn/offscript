@@ -32,7 +32,8 @@ impl SharedKvmContext {
 
     pub fn from_kvm(kvm: Arc<Kvm>) -> Result<Self> {
         let cpuid = Arc::new(
-            crate::ring_backend::supported_cpuid(&kvm).context("caching KVM_GET_SUPPORTED_CPUID")?,
+            crate::ring_backend::supported_cpuid(&kvm)
+                .context("caching KVM_GET_SUPPORTED_CPUID")?,
         );
         Ok(Self { kvm, cpuid })
     }
