@@ -221,9 +221,15 @@ fn body_insn_count(list: &[W]) -> usize {
 }
 
 /// Elide eager unmapped `$fs_arguments_object` materialization when the
-/// localized `arguments` variable is only read via `.length` or indexed
-/// element lookups. Out-of-bounds / non-integer reads lazily materialize the
-/// exact `ArgumentsObject` (preserving `Object.prototype` getters and `callee`).
+/// localized `arguments` variable is read via `.length` or indexed element
+/// lookups. Out-of-bounds / non-integer reads lazily materialize the exact
+/// `ArgumentsObject` (preserving `Object.prototype` getters and `callee`), and
+/// so does any other use reached only conditionally (`arguments.length > 3 &&
+/// slice.call(arguments, 2)`): that use first creates the object from the
+/// unchanged argument vector, and every later use shares it. Creating an
+/// unmapped object has no observable effect, so only its identity matters,
+/// and the single local keeps that. Once the object exists, `.length` and
+/// element reads go to it (the callee may have changed it).
 fn elide_arguments_object(
     module: &mut WatModule,
     entries: &[tarnik_ast::Name],
@@ -374,6 +380,12 @@ fn elide_arguments_object(
     struct Scan {
         sets: usize,
         tees: usize,
+        /// Other uses, which materialize the object; and whether one runs
+        /// unconditionally (outside every `if` arm), where eliding gains
+        /// nothing.
+        escapes: usize,
+        top_escape: bool,
+        conditional: usize,
         has_length: bool,
         has_numeric: bool,
         has_key: bool,
@@ -482,8 +494,9 @@ fn elide_arguments_object(
                         scan_list(&list[i + 1..end - 1], args_local, param, length_offsets, scan);
                         i = end;
                     } else {
-                        scan.valid = false;
-                        return;
+                        scan.escapes += 1;
+                        scan.top_escape |= scan.conditional == 0;
+                        i += 1;
                     }
                 }
                 W::Block { instructions, .. } | W::Loop { instructions, .. } => {
@@ -491,10 +504,12 @@ fn elide_arguments_object(
                     i += 1;
                 }
                 W::If { then, r#else } => {
+                    scan.conditional += 1;
                     scan_list(&then.borrow(), args_local, param, length_offsets, scan);
                     if let Some(arm) = r#else {
                         scan_list(&arm.borrow(), args_local, param, length_offsets, scan);
                     }
+                    scan.conditional -= 1;
                     i += 1;
                 }
                 W::Try { try_block, catches, catch_all } => {
@@ -809,7 +824,12 @@ fn elide_arguments_object(
                         list.splice(i..end, repl);
                         i += added;
                     } else {
-                        unreachable!("elide_arguments_object proof changed");
+                        // Any other use: the object, created on first use.
+                        let mut repl = materialize_args(args_local, param, u_flag);
+                        repl.push(W::local_get(args_local));
+                        let added = repl.len();
+                        list.splice(i..i + 1, repl);
+                        i += added;
                     }
                 }
                 _ => i += 1,
@@ -868,6 +888,9 @@ fn elide_arguments_object(
         let mut scan = Scan {
             sets: 0,
             tees: 0,
+            escapes: 0,
+            top_escape: false,
+            conditional: 0,
             has_length: false,
             has_numeric: false,
             has_key: false,
@@ -879,11 +902,14 @@ fn elide_arguments_object(
         if !scan.valid
             || scan.sets != 1
             || scan.tees != 0
+            || scan.top_escape
             || !(scan.has_length || scan.has_numeric || scan.has_key)
         {
             continue;
         }
-        let has_index_reads = scan.has_numeric || scan.has_key;
+        // With conditional escapes, `.length` reads must also check whether
+        // the object exists (the guarded form of the index reads).
+        let has_index_reads = scan.has_numeric || scan.has_key || scan.escapes > 0;
         let func = module.get_function_mut(entry).unwrap();
         if scan.has_numeric {
             func.add_local_exact(IDX_F64, T::F64);
@@ -1154,7 +1180,7 @@ fn specialize_variadic_js(
             continue;
         }
         let body_ref = original.body.borrow();
-        if contains_self_return_call(&body_ref, name) || body_insn_count(&body_ref) > 600 {
+        if body_insn_count(&body_ref) > 600 {
             continue;
         }
         let mut scalar = original.clone();
@@ -1165,6 +1191,15 @@ fn specialize_variadic_js(
             || usage.zero_alloc == 0
         {
             continue;
+        }
+        // The vector body stays this function's entry for wider calls, so a
+        // self tail call (oxc's strict self-tail guard, as in `return x(a,
+        // b, c, d, e)` when `x` is this closure) may stay a `return_call`
+        // of it, with the vector it builds. Those with at most four plain
+        // operands become scalar self calls; the rewrite stops at the first
+        // other one, leaving it and later ones vector calls.
+        if contains_self_return_call(&body, name) {
+            scalar_self_calls(&mut body, name, Some(&format!("${scalar_name}")));
         }
         scalar.name = scalar_name.clone().into();
         change_params(&mut scalar);
@@ -1853,6 +1888,9 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
             && actual_used == *used, "scalar argument proof changed");
         Ok(())
     }) { result?; }
+    if base.is_none() {
+        is_array_entry(module);
+    }
     if base.is_some() {
         module.function_tables.insert(
             TABLE.into(),
@@ -2034,6 +2072,48 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
     crate::wide_calls::lower(module, base, program)?;
     specialize_variadic_js(module, base, program, &mut stats);
     Ok(stats)
+}
+
+/// `Array.isArray` called through a plain reference (`const isArray =
+/// Array.isArray; isArray(x)`, which the `receiver.isArray(x)` intrinsic does
+/// not see) answers an Array, or a value that is neither an Object nor a
+/// Function, at the top of its scalar body. An Object whose value slot is a
+/// Proxy, the intrinsic Array.prototype, a Function (which may be a Proxy)
+/// and a construction (`meta` set) take the body as before. The early
+/// returns are plain `return`s, so the call budget (call_protocol::count)
+/// gives its level back on them too.
+fn is_array_entry(module: &mut WatModule) {
+    let Some(function) = module.get_function_mut("fs_scalar_body_Array_isArray") else {
+        return;
+    };
+    if !function.params.iter().any(|(name, _)| name.as_deref() == Some("$meta"))
+        || function.locals.contains_key(tarnik_ast::NameText::new("$fs_is_array_value"))
+    {
+        return;
+    }
+    function.add_local_exact("$fs_is_array_value", T::Anyref);
+    let answer = |value: i32| vec![W::i32_const(value), W::RefI31, W::Return];
+    function.prepend_instructions(vec![
+        W::Identifier(crate::allocator::flat_body(&format!(
+            "local.get {} local.tee $fs_is_array_value ref.test (ref $Array) local.get $meta ref.is_null i32.and",
+            arg(0)
+        ))),
+        W::r#if(answer(1), None),
+        W::Identifier(crate::allocator::flat_body(
+            "local.get $meta ref.is_null
+             local.get $fs_is_array_value ref.test (ref $Object)
+             if (result i32)
+               local.get $fs_is_array_value ref.cast (ref $Object) struct.get $Object $value
+               ref.test (ref $ProxyRecord) i32.eqz
+               local.get $fs_is_array_value ref.cast (ref $Object) global.get $global_array_prototype
+               ref.eq i32.eqz i32.and
+             else
+               local.get $fs_is_array_value ref.test (ref $Function) i32.eqz
+             end
+             i32.and",
+        )),
+        W::r#if(answer(0), None),
+    ]);
 }
 
 /// Vector calls are still used by runtime re-entry and wide call paths.

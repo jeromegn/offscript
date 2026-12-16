@@ -2,6 +2,7 @@
 pub(crate) mod async_lower;
 mod json_strings;
 mod raw;
+mod regexp;
 mod strings;
 pub(crate) use raw::raw;
 
@@ -60,6 +61,7 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         )));
     }
     strings::install(m);
+    regexp::install(m);
     json_strings::install(m);
     async_lower::install(m, http);
     let mut setup = WatFunction::new("fs_es_install");
