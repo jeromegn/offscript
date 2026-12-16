@@ -93,7 +93,7 @@ fn shape(function: &WatFunction) -> Option<(usize, u8)> {
     let W::CallIndirect { table, .. } = body.last()? else { return None; };
     let width = match table.as_str() {
         "$fs_scalar_code_table" => 4,
-        "$fs_wide_code_table" => 6,
+        "$fs_wide_code_table" => crate::wide_calls::WIDTH,
         _ => return None,
     };
     let params: [&str; 4] = [

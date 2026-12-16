@@ -83,13 +83,25 @@ const RECEIVER_TYPE: &str = "$fs_sloppy_receiver_type";
 
 /// Dispatchers whose indirect calls reach only marked callees (others go
 /// through `fs_call_explicit`, which sets the globals).
-const DISPATCHERS: [&str; 5] = [
+const DISPATCHERS: [&str; 6] = [
     "call_function",
     "fs_call_scalar",
     "fs_call_wide",
+    "fs_call_wide8",
     "fs_call_scalar_this",
     "fs_call_scalar_flip",
 ];
+
+/// Runtime helpers that perform `Set(O, P, V, true)`: the specification
+/// throws on a failed write whatever the running code's strictness. Their
+/// generic fallback (`set_property_value`, for a target without the own data
+/// cell) decides by the strictness global instead, which is the caller's for
+/// an `AGNOSTIC` built-in and sloppy under `fs_call_scalar_flip`. Taking the
+/// caller's keeps a sloppy caller's result and gives a strict caller the
+/// specified TypeError, so it does not make their callers context-sensitive:
+/// every RegExp method (`lastIndex`) would otherwise switch the strictness,
+/// inside a try region, on every call from strict code.
+const THROWING_SETS: [&str; 1] = ["fs_regexp_set_last_index_cell"];
 
 #[derive(Debug, Default)]
 pub(crate) struct Stats {
@@ -244,6 +256,9 @@ impl Graph {
         let mut observer = vec![false; functions.len()];
         let mut strictness = vec![false; functions.len()];
         let mut strictness_callers = vec![Vec::new(); functions.len()];
+        // Context also follows `THROWING_SETS`' edges: they can still
+        // dispatch a JS setter.
+        let mut context_callers = vec![Vec::new(); functions.len()];
         let mut callers = vec![Vec::new(); functions.len()];
         let mut direct = vec![false; functions.len()];
         for (caller, own) in facts.iter().enumerate() {
@@ -261,9 +276,13 @@ impl Graph {
         for (i, function) in functions.iter().enumerate() {
             let own = &facts[i];
             if !own.sets_strictness && !DISPATCHERS.contains(&function.name.as_str()) {
-                strictness[i] = own.reads_strictness;
+                let throwing = THROWING_SETS.contains(&function.name.as_str());
+                strictness[i] = own.reads_strictness && !throwing;
                 for &callee in &own.callees {
-                    strictness_callers[callee].push(i);
+                    if !throwing {
+                        strictness_callers[callee].push(i);
+                    }
+                    context_callers[callee].push(i);
                 }
             }
         }
@@ -287,7 +306,7 @@ impl Graph {
         }
         pending.extend((0..functions.len()).filter(|&i| context[i]));
         while let Some(i) = pending.pop() {
-            for &caller in &strictness_callers[i] {
+            for &caller in &context_callers[i] {
                 if !context[caller] {
                     context[caller] = true;
                     pending.push(caller);
@@ -448,7 +467,7 @@ fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<Name, usize>
             W::GlobalGet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.observes = true,
             W::GlobalSet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.sets = true,
             W::Call(name) | W::ReturnCall(name) => {
-                facts.scalar_calls |= matches!(w, W::Call(_)) && (name == "$fs_call_scalar" || name == crate::numeric_returns::CALL || collection_intrinsic(name).is_some());
+                facts.scalar_calls |= matches!(w, W::Call(_)) && (name == "$fs_call_scalar" || name == crate::wide_calls::FRONTEND || name == crate::numeric_returns::CALL || collection_intrinsic(name).is_some());
                 if matches!(w, W::ReturnCall(_)) || is_js_call(name) {
                     facts.has_call = true;
                 }
@@ -1063,6 +1082,27 @@ fn direct_targets(
     base: usize,
     marks: &BTreeMap<i32, i32>,
 ) -> HashMap<i32, (i32, String)> {
+    name_targets(module, entries, base, marks, false)
+}
+
+/// `direct_targets` for eight-slot bodies (`wide_calls`), which only
+/// `$fs_call_wide8` sites call directly (`wide_direct_call`).
+fn wide_direct_targets(
+    module: &WatModule,
+    entries: &[tarnik_ast::Name],
+    base: usize,
+    marks: &BTreeMap<i32, i32>,
+) -> HashMap<i32, (i32, String)> {
+    name_targets(module, entries, base, marks, true)
+}
+
+fn name_targets(
+    module: &WatModule,
+    entries: &[tarnik_ast::Name],
+    base: usize,
+    marks: &BTreeMap<i32, i32>,
+    wide: bool,
+) -> HashMap<i32, (i32, String)> {
     // A failed WatModule lookup scans every function to accommodate legacy
     // in-place renames. This pass has just captured the actual names; do not
     // pay that fallback once for every non-scalar table entry.
@@ -1077,7 +1117,7 @@ fn direct_targets(
         let body = format!("fs_scalar_body_{bare}");
         let Some((name, number)) = bare.rsplit_once('-') else { continue };
         if number.parse::<u32>().is_err() || !defined.contains(body.as_str())
-            || module.get_function(&body).is_none_or(|f| f.params.len() > 8) {
+            || module.get_function(&body).is_none_or(|f| if wide { f.params.len() != WIDE_PARAMS } else { f.params.len() > 8 }) {
             continue;
         }
         by_name.entry(name.to_owned()).or_default().push((code, body));
@@ -1122,6 +1162,52 @@ fn direct_targets(
         }
     }
     targets
+}
+
+/// An eight-slot body's parameters: scope, receiver, slots, count, metadata.
+const WIDE_PARAMS: usize = 4 + crate::wide_calls::WIDTH;
+
+/// A `$fs_call_wide8` site (callee, receiver, eight slots, count, metadata)
+/// whose callee local holds a name bound to one marked eight-slot body calls
+/// that body directly when the callee is that function (`fs_direct_target`),
+/// and keeps the site otherwise. The guard reads the binding's current
+/// value, so a reassigned binding takes the generic call; the body counts its
+/// own frame, as through the frontend. `None` leaves the site unchanged.
+fn wide_direct_call(
+    arguments: &[&[W]],
+    instruction: &W,
+    callees: &HashMap<String, CalleeHint>,
+    wide_targets: &HashMap<i32, (i32, String)>,
+    marks: &BTreeMap<i32, i32>,
+    relocatable: bool,
+) -> Option<(Vec<W>, Option<(&'static str, bool, bool)>)> {
+    let [func, this, rest @ ..] = arguments else { return None };
+    let [W::LocalGet(local)] = func else { return None };
+    if *this != [W::ref_null_any()] || rest.len() != WIDE_PARAMS - 2 || !rest.iter().all(|a| duplicable(a)) {
+        return None;
+    }
+    let id = match callees.get(local.as_str()) {
+        Some(CalleeHint::Named(id, false)) => *id,
+        Some(_) => return None,
+        None => binding_name(local)?,
+    };
+    let (code, scalar) = wide_targets.get(&id)?;
+    let agnostic = marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);
+    let (guard, local_guard) = if agnostic {
+        ("$fs_local_direct_agnostic_target", Some(("$fs_local_direct_agnostic_target", true, false)))
+    } else {
+        ("$fs_direct_target", None)
+    };
+    let expected = if relocatable { W::global_get(format!("$fs_unit_code_{code}")) } else { W::i32_const(*code) };
+    let mut generic: Vec<W> = arguments.iter().flat_map(|operand| operand.iter().cloned()).collect();
+    generic.extend([instruction.clone(), W::local_set(DIRECT_RESULT)]);
+    let mut direct = vec![W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$scope")];
+    direct.extend(arguments[1..].iter().flat_map(|operand| operand.iter().cloned()));
+    direct.extend([W::call(format!("${scalar}")), W::local_set(DIRECT_RESULT)]);
+    let mut code_list = func.to_vec();
+    code_list.extend([expected, W::call(guard), W::local_tee(DIRECT_CALLEE),
+        W::ref_test(tarnik_ast::WasmType::NullRef), W::r#if(generic, Some(direct)), W::local_get(DIRECT_RESULT)]);
+    Some((code_list, local_guard))
 }
 
 /// Function names with exactly two distinct marked scalar bodies, for 2-target
@@ -1615,6 +1701,7 @@ fn direct_calls(
         return;
     }
     let mut targets = direct_targets(module, entries, base, marks);
+    let wide_targets = wide_direct_targets(module, entries, base, marks);
     let poly_targets = poly_direct_targets(module, entries, base, marks);
     let new_bindings: BTreeSet<_> = inferred.keys().filter(|key| !targets.contains_key(key)).copied().collect();
     for (key, target) in inferred { targets.entry(key).or_insert(target); }
@@ -1665,7 +1752,7 @@ fn direct_calls(
             module.get_function(&body).filter(|f| f.params.len() <= 8).map(|_| (code, body))
         })
         .collect();
-    if targets.is_empty() && methods.is_empty() && poly_targets.is_empty() && poly_methods.is_empty() && code_targets.is_empty() && feedback.is_none() && !native_wasm && !census {
+    if targets.is_empty() && wide_targets.is_empty() && methods.is_empty() && poly_targets.is_empty() && poly_methods.is_empty() && code_targets.is_empty() && feedback.is_none() && !native_wasm && !census {
         return;
     }
     let numeric: BTreeSet<String> = if module.get_function(crate::numeric_returns::CALL).is_some() {
@@ -1844,6 +1931,7 @@ fn direct_calls(
                         }
                         Some(CalleeHint::Named(id, method))
                             if targets.contains_key(&id)
+                                || (!method && wide_targets.contains_key(&id))
                                 || poly_targets.contains_key(&id)
                                 || (method && (methods.contains_key(&id) || poly_methods.contains_key(&id))) =>
                         {
@@ -1856,6 +1944,21 @@ fn direct_calls(
                             callees.remove(local.as_str());
                         }
                     }
+                }
+                W::Call(call) if call == crate::wide_calls::FRONTEND && !wide_targets.is_empty() => {
+                    let count = tarnik_ast::cursor::stack_effect(rewriter.module(), &instruction).0;
+                    let Some(original) = operand_slices(rewriter.module(), rewriter.output(), count) else {
+                        return Some(instruction);
+                    };
+                    let Some((code_list, guard)) = wide_direct_call(&original, &instruction, callees, &wide_targets, marks, relocatable) else {
+                        return Some(instruction);
+                    };
+                    if let Some(guard) = guard { local_guards.insert(guard); }
+                    let operands = original.iter().map(|operand| operand.len()).sum();
+                    caller_insns += crate::global_records::instruction_count(&code_list).saturating_sub(operands + 1);
+                    rewriter.replace_tail(operands, code_list);
+                    sites += 1;
+                    return None;
                 }
                 W::Call(call) if call == "$fs_call_scalar" || call == crate::numeric_returns::CALL || collection_intrinsic(call).is_some() => {
                     if census { stats.call_candidates += 1; }
@@ -3622,6 +3725,30 @@ mod tests {
         for body in ["unseen", "raw_unseen", "unseen_caller"] {
             assert!(graph.reads_strictness(body), "imported {body}");
         }
+    }
+
+    #[test]
+    fn throwing_set_helpers_do_not_make_callers_strictness_readers() {
+        let mut module = WatModule::new();
+        for (name, body) in [
+            ("set_property_value", vec![W::global_get(STRICTNESS), W::Drop]),
+            ("fs_regexp_set_last_index_cell", vec![W::call("$set_property_value")]),
+            ("regexp_test", vec![W::call("$fs_regexp_set_last_index_cell")]),
+            ("reflect_set", vec![W::call("$set_property_value")]),
+        ] {
+            let mut function = tarnik_ast::WatFunction::new(name);
+            function.set_body(body);
+            module.add_function(function);
+        }
+        let graph = Graph::new(&module, &BTreeSet::new(), None, false);
+        assert!(!graph.reads_strictness("regexp_test"));
+        assert!(!graph.reads_strictness("fs_regexp_set_last_index_cell"));
+        assert!(graph.reads_strictness("reflect_set"));
+        // Its callee still reaches the strictness (a setter), so source
+        // callers keep their context.
+        let (_, context) = runtime_effects(&module);
+        assert!(context.contains("$regexp_test"));
+        assert!(context.contains("~$regexp_test"));
     }
 
     #[test]

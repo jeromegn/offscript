@@ -1623,26 +1623,31 @@ fn change_params(function: &mut WatFunction) {
 /// `ref.null any` for the rest, `i32.const n`, the meta). Whether every self
 /// tail call in `list` has that form (and was rewritten).
 fn scalar_self_calls(list: &mut Vec<W>, function_name: &str, scalar: Option<&str>) -> bool {
+    self_calls(list, function_name, scalar, WIDTH)
+}
+
+/// `scalar_self_calls` for a body of `width` slots (`wide_calls`).
+pub(crate) fn self_calls(list: &mut Vec<W>, function_name: &str, scalar: Option<&str>, width: usize) -> bool {
     let mut ok = true;
     let mut i = 0;
     while i < list.len() {
         let mut nested = true;
         match &list[i] {
             W::Block { instructions, .. } | W::Loop { instructions, .. } => {
-                nested = scalar_self_calls(&mut instructions.borrow_mut(), function_name, scalar);
+                nested = self_calls(&mut instructions.borrow_mut(), function_name, scalar, width);
             }
             W::If { then, r#else } => {
-                nested = scalar_self_calls(&mut then.borrow_mut(), function_name, scalar)
-                    && r#else.as_ref().is_none_or(|arm| scalar_self_calls(&mut arm.borrow_mut(), function_name, scalar));
+                nested = self_calls(&mut then.borrow_mut(), function_name, scalar, width)
+                    && r#else.as_ref().is_none_or(|arm| self_calls(&mut arm.borrow_mut(), function_name, scalar, width));
             }
             W::Try { try_block, catches, catch_all } => {
-                nested = scalar_self_calls(&mut try_block.borrow_mut(), function_name, scalar)
-                    && catches.iter().all(|(_, arm)| scalar_self_calls(&mut arm.borrow_mut(), function_name, scalar))
-                    && catch_all.as_ref().is_none_or(|arm| scalar_self_calls(&mut arm.borrow_mut(), function_name, scalar));
+                nested = self_calls(&mut try_block.borrow_mut(), function_name, scalar, width)
+                    && catches.iter().all(|(_, arm)| self_calls(&mut arm.borrow_mut(), function_name, scalar, width))
+                    && catch_all.as_ref().is_none_or(|arm| self_calls(&mut arm.borrow_mut(), function_name, scalar, width));
             }
             W::ReturnCall(target) if target == function_name => {
                 let count = match (i.checked_sub(2).map(|at| &list[at]), list.get(i - 1)) {
-                    (Some(W::ArrayNewFixed(ty, n)), Some(W::RefNull(_))) if ty == "$JSArgs" && usize::from(*n) <= WIDTH => usize::from(*n),
+                    (Some(W::ArrayNewFixed(ty, n)), Some(W::RefNull(_))) if ty == "$JSArgs" && usize::from(*n) <= width => usize::from(*n),
                     _ => return false,
                 };
                 // The operands, the receiver and the scope: one push each.
@@ -1656,7 +1661,7 @@ fn scalar_self_calls(list: &mut Vec<W>, function_name: &str, scalar: Option<&str
                 }
                 if let Some(scalar) = scalar {
                     let mut call: Vec<W> = list[first..i - 2].to_vec();
-                    call.extend((count..WIDTH).map(|_| W::ref_null_any()));
+                    call.extend((count..width).map(|_| W::ref_null_any()));
                     call.extend([W::i32_const(count as i32), W::ref_null_any(), W::ReturnCall(scalar.into())]);
                     let added = call.len();
                     list.splice(first..=i, call);

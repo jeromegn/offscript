@@ -1,14 +1,27 @@
-//! Five/six arguments without changing the hot four-slot call ABI.
+//! Five to eight arguments without changing the hot four-slot call ABI.
 //!
-//! Scalar-eligible functions share one runtime adapter and their sole body. Functions reading arguments 4/5 get a six-slot body and an adapter
-//! for smaller calls. Escaping/observable argument vectors keep the fallback.
+//! Scalar-eligible functions share one runtime adapter and their sole body.
+//! Functions reading arguments 4..7 get an eight-slot body and an adapter for
+//! smaller calls. Escaping/observable argument vectors keep the fallback.
+//!
+//! The frontend emits 5/6-argument calls as six-slot `$fs_call_wide` calls
+//! and 7/8-argument calls as `array.new_fixed $JSArgs n` + `$call_function`.
+//! Passes before `lower` slice those sites by `$fs_call_wide`'s six-slot
+//! signature, so it keeps that signature; `lower` moves both forms to the
+//! eight-slot frontend `$fs_call_wide8` (`widen_sites`), and no call of up to
+//! eight plain arguments allocates its argument vector
+//! (docs/wide-eight-slot-calls.md).
 use anyhow::{Result, ensure};
 use std::collections::BTreeSet;
 use tarnik_ast::{
     Global, Signature, StaticFunctionTable, WasmType as T, WatFunction, WatInstruction as W,
     WatModule,
 };
-const WIDTH: usize = 6;
+pub(crate) const WIDTH: usize = 8;
+/// The slots the frontend passes to `$fs_call_wide` before `widen_sites`.
+const EMITTED: usize = 6;
+/// The eight-slot call frontend that `widen_sites` targets.
+pub(crate) const FRONTEND: &str = "$fs_call_wide8";
 const COUNT: &str = "$fs_scalar_count";
 const TABLE: &str = "$fs_wide_code_table";
 const SIG: &str = "$fs_wide_signature";
@@ -20,7 +33,10 @@ fn arg(i: usize) -> String {
     format!("$fs_scalar_arg{i}")
 }
 fn slots(f: &mut WatFunction) {
-    for i in 0..WIDTH {
+    slots_of(f, WIDTH);
+}
+fn slots_of(f: &mut WatFunction, width: usize) {
+    for i in 0..width {
         f.add_param(arg(i), &T::Anyref);
     }
     f.add_param(COUNT, &T::I32);
@@ -41,27 +57,10 @@ fn table_function(name: &str) -> WatFunction {
     f
 }
 
-// A wider signature can increase spill traffic throughout a long-running
-// loop, while removing its one entry buffer saves very little. Keep that ABI
-// until loop liveness can establish that the extra slots die before the loop.
-fn keep_argument_abi(body: &[W], name: &str) -> bool {
-    body.iter().any(|instruction| match instruction {
-        W::Loop { .. } => true,
-        W::ReturnCall(target) => target == name,
-        W::Block { instructions, .. } => keep_argument_abi(&instructions.borrow(), name),
-        W::If { then, r#else } => {
-            keep_argument_abi(&then.borrow(), name)
-                || r#else.as_ref().is_some_and(|body| keep_argument_abi(&body.borrow(), name))
-        }
-        W::Try { try_block, catches, catch_all } => {
-            keep_argument_abi(&try_block.borrow(), name)
-                || catches.iter().any(|(_, body)| keep_argument_abi(&body.borrow(), name))
-                || catch_all.as_ref().is_some_and(|body| keep_argument_abi(&body.borrow(), name))
-        }
-        _ => false,
-    })
-}
 fn buffer(f: &mut WatFunction) -> Vec<W> {
+    buffer_of(f, WIDTH)
+}
+fn buffer_of(f: &mut WatFunction, width: usize) -> Vec<W> {
     f.add_local_exact("$buffer", T::ref_null("$JSArgs"));
     let mut body = vec![
         W::ref_null_any(),
@@ -69,7 +68,7 @@ fn buffer(f: &mut WatFunction) -> Vec<W> {
         W::ArrayNew("$JSArgs".into()),
         W::local_set("$buffer"),
     ];
-    for i in 0..WIDTH {
+    for i in 0..width {
         body.extend([
             W::local_get(COUNT),
             W::i32_const(i as i32),
@@ -88,13 +87,15 @@ fn buffer(f: &mut WatFunction) -> Vec<W> {
     body
 }
 
+/// The frontend's six-slot entry. `lower` makes it forward to the eight-slot
+/// frontend for any site it did not rewrite.
 pub(crate) fn install_stub(module: &mut WatModule) {
     let mut f = WatFunction::new("fs_call_wide");
     f.add_param("$func", &T::Anyref);
     f.add_param("$this", &T::Anyref);
-    slots(&mut f);
+    slots_of(&mut f, EMITTED);
     f.add_result(T::Anyref);
-    let mut body = buffer(&mut f);
+    let mut body = buffer_of(&mut f, EMITTED);
     body.extend([
         W::local_get("$func"),
         W::local_get("$this"),
@@ -107,11 +108,76 @@ pub(crate) fn install_stub(module: &mut WatModule) {
     module.add_function(f);
 }
 
+/// Rewrite the frontend's wide call sites in `list` to the eight-slot
+/// frontend: a six-slot `$fs_call_wide` site (`..a5, i32.const n, meta,
+/// call`) gets two `ref.null any` slots before its count, and a 7/8-argument
+/// generic call (`..a{n-1}, array.new_fixed $JSArgs n, meta, call
+/// $call_function`) passes its operands in the slots instead of a vector.
+/// Both keep every operand in place and in order, so no operand is
+/// evaluated differently. Returns the number of sites changed.
+fn widen_sites(list: &mut Vec<W>) -> usize {
+    let mut changed = 0;
+    let mut at = 0;
+    while at < list.len() {
+        match &list[at] {
+            W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                changed += widen_sites(&mut instructions.borrow_mut());
+            }
+            W::If { then, r#else } => {
+                changed += widen_sites(&mut then.borrow_mut());
+                if let Some(body) = r#else {
+                    changed += widen_sites(&mut body.borrow_mut());
+                }
+            }
+            W::Try { try_block, catches, catch_all } => {
+                changed += widen_sites(&mut try_block.borrow_mut());
+                for (_, body) in catches {
+                    changed += widen_sites(&mut body.borrow_mut());
+                }
+                if let Some(body) = catch_all {
+                    changed += widen_sites(&mut body.borrow_mut());
+                }
+            }
+            W::Call(name) if at >= 2 && matches!(list[at - 1], W::RefNull(_) | W::LocalGet(_)) => {
+                if name == "$fs_call_wide" {
+                    if let W::I32Const(count) = list[at - 2]
+                        && (0..=EMITTED as i32).contains(&count)
+                    {
+                        list.splice(at - 2..at - 2, (EMITTED..WIDTH).map(|_| W::ref_null_any()));
+                        at += WIDTH - EMITTED;
+                        list[at] = W::call(FRONTEND);
+                        changed += 1;
+                    }
+                } else if name == "$call_function"
+                    && let W::ArrayNewFixed(ty, count) = &list[at - 2]
+                    && ty == "$JSArgs"
+                    && (EMITTED + 1..=WIDTH).contains(&usize::from(*count))
+                {
+                    let count = usize::from(*count);
+                    let mut slots: Vec<W> = (count..WIDTH).map(|_| W::ref_null_any()).collect();
+                    slots.push(W::i32_const(count as i32));
+                    let added = slots.len() - 1;
+                    list.splice(at - 2..at - 1, slots);
+                    at += added;
+                    list[at] = W::call(FRONTEND);
+                    changed += 1;
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    changed
+}
+
 pub(crate) fn lower(
     module: &mut WatModule,
     base: Option<usize>,
     program: Option<&BTreeSet<String>>,
 ) -> Result<()> {
+    for function in module.functions() {
+        widen_sites(&mut function.body.borrow_mut());
+    }
     let entries = module.function_tables[tarnik_ast::NameText::new("$fs_js_code_table")]
         .functions
         .clone();
@@ -152,9 +218,14 @@ pub(crate) fn lower(
             continue;
         }
         let original = module.get_function(name).unwrap();
-        // Self tail calls must retain the JSFunc ABI: a scalar adapter in
-        // their cycle adds a frame on every iteration.
-        if keep_argument_abi(&original.body.borrow(), name) {
+        // A self tail call must not pass through an adapter, which would add
+        // a frame on every iteration: the wide body calls itself instead
+        // (`call_arguments::self_calls`), or the function keeps its JSFunc
+        // ABI. Loops need neither: the slots are ordinary parameters.
+        let self_tail = crate::call_arguments::contains_self_return_call(&original.body.borrow(), name);
+        if self_tail
+            && !crate::call_arguments::self_calls(&mut original.body.borrow().clone(), name, None, WIDTH)
+        {
             table.push(FALLBACK.into());
             continue;
         }
@@ -174,6 +245,12 @@ pub(crate) fn lower(
         wide.name = wide_name.clone().into();
         wide.params.truncate(2);
         slots(&mut wide);
+        if self_tail {
+            let mut body = wide.body.borrow().iter().map(W::deep_clone).collect::<Vec<_>>();
+            let rewritten = crate::call_arguments::self_calls(&mut body, name, Some(&format!("${wide_name}")), WIDTH);
+            ensure!(rewritten, "wide self-call proof changed");
+            wide.set_body(body);
+        }
         let original = module.get_function_mut(name).unwrap();
         let mut body = vec![
             W::local_get(original.params[0].0.as_ref().unwrap()),
@@ -214,7 +291,7 @@ pub(crate) fn lower(
             "wide argument proof changed"
         );
         table.push(format!("${wide_name}").into());
-        // <=4 actual arguments: supply undefined for the two missing slots.
+        // <=4 actual arguments: supply undefined for the missing slots.
         let mut small = WatFunction::new(adapter_name);
         small.add_param("$scope", &T::r#ref("$Scope"));
         small.add_param("$this", &T::Anyref);
@@ -226,9 +303,8 @@ pub(crate) fn lower(
         small.add_result(T::Anyref);
         let mut body = vec![W::local_get("$scope"), W::local_get("$this")];
         body.extend((0..4).map(|i| W::local_get(arg(i))));
+        body.extend((4..WIDTH).map(|_| W::ref_null_any()));
         body.extend([
-            W::ref_null_any(),
-            W::ref_null_any(),
             W::local_get(COUNT),
             W::local_get("$meta"),
             code,
@@ -286,8 +362,11 @@ pub(crate) fn lower(
         ]);
         narrow.set_body(body);
         module.add_function(narrow);
-        let mut cold = module.get_function("fs_call_wide").unwrap().clone();
-        cold.name = COLD.trim_start_matches('$').into();
+        let mut cold = WatFunction::new(COLD.trim_start_matches('$'));
+        cold.add_param("$func", &T::Anyref);
+        cold.add_param("$this", &T::Anyref);
+        slots(&mut cold);
+        cold.add_result(T::Anyref);
         // The frontend has already normalized the receiver (including arrows).
         let mut body = buffer(&mut cold);
         body.extend([
@@ -320,10 +399,20 @@ pub(crate) fn lower(
             },
         );
         module.add_function(cold);
-        module
-            .get_function_mut("fs_call_wide")
-            .unwrap()
-            .replace(frontend());
+        module.add_function(frontend());
+        // Sites `widen_sites` did not see (none are expected) still call
+        // the eight-slot frontend.
+        let mut forward = WatFunction::new("fs_call_wide");
+        forward.add_param("$func", &T::Anyref);
+        forward.add_param("$this", &T::Anyref);
+        slots_of(&mut forward, EMITTED);
+        forward.add_result(T::Anyref);
+        let mut body = vec![W::local_get("$func"), W::local_get("$this")];
+        body.extend((0..EMITTED).map(|i| W::local_get(arg(i))));
+        body.extend((EMITTED..WIDTH).map(|_| W::ref_null_any()));
+        body.extend([W::local_get(COUNT), W::local_get("$meta"), W::ReturnCall(FRONTEND.into())]);
+        forward.set_body(body);
+        module.get_function_mut("fs_call_wide").unwrap().replace(forward);
         module.add_function(invoke());
     }
     module.function_tables.insert(
@@ -338,7 +427,7 @@ pub(crate) fn lower(
 }
 
 fn frontend() -> WatFunction {
-    let mut f = WatFunction::new("fs_call_wide");
+    let mut f = WatFunction::new(FRONTEND.trim_start_matches('$'));
     f.add_param("$func", &T::Anyref);
     f.add_param("$this", &T::Anyref);
     slots(&mut f);
@@ -379,7 +468,19 @@ fn frontend() -> WatFunction {
 fn invoke() -> WatFunction {
     let mut f = table_function("fs_wide_invoke");
     f.add_local_exact("$level", T::I32);
-    let mut body = vec![W::call("$fs_call_enter"), W::local_set("$level")];
+    // `f.call(receiver, ...)` with more than four arguments for `f` exceeds
+    // `fs_call_scalar_this`'s slots: the vector body takes those.
+    let mut slow = vec![W::local_get("$scope"), W::local_get("$this")];
+    slow.extend((0..WIDTH).map(|i| W::local_get(arg(i))));
+    slow.extend([W::local_get(COUNT), W::local_get("$meta"), W::ReturnCall(FALLBACK.into())]);
+    let mut body = vec![
+        W::local_get(COUNT),
+        W::i32_const(6),
+        W::I32GtU,
+        W::r#if(slow, None),
+        W::call("$fs_call_enter"),
+        W::local_set("$level"),
+    ];
     body.extend([
         W::local_get(arg(0)),
         W::ref_test(T::r#ref("$Function")),
@@ -411,4 +512,40 @@ fn invoke() -> WatFunction {
     ]);
     f.set_body(body);
     f
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn operands(n: usize) -> Vec<W> {
+        let mut list = vec![W::local_get("$callee"), W::ref_null_any()];
+        list.extend((0..n).map(|i| W::local_get(format!("$a{i}"))));
+        list
+    }
+
+    #[test]
+    fn widen_sites_pads_six_slot_calls_and_replaces_vectors() {
+        // A six-slot site with five arguments.
+        let mut six = operands(5);
+        six.extend([W::ref_null_any(), W::i32_const(5), W::local_get("$meta"), W::call("$fs_call_wide")]);
+        // A 7-argument call through the vector, nested in a block.
+        let mut seven = operands(7);
+        seven.extend([W::ArrayNewFixed("$JSArgs".into(), 7), W::ref_null_any(), W::call("$call_function")]);
+        // Nine arguments and four-argument vectors keep their call.
+        let mut nine = operands(9);
+        nine.extend([W::ArrayNewFixed("$JSArgs".into(), 9), W::ref_null_any(), W::call("$call_function")]);
+        let mut list = six.clone();
+        list.push(W::block("$b", Signature::default(), seven.clone()));
+        list.extend(nine.clone());
+        assert_eq!(widen_sites(&mut list), 2);
+        let mut expected = operands(5);
+        expected.extend([W::ref_null_any(), W::ref_null_any(), W::ref_null_any(), W::i32_const(5), W::local_get("$meta"), W::call(FRONTEND)]);
+        assert_eq!(list[..expected.len()], expected[..]);
+        let W::Block { instructions, .. } = &list[expected.len()] else { panic!("block") };
+        let mut wide = operands(7);
+        wide.extend([W::ref_null_any(), W::i32_const(7), W::ref_null_any(), W::call(FRONTEND)]);
+        assert_eq!(*instructions.borrow(), wide);
+        assert_eq!(list[expected.len() + 1..], nine[..]);
+    }
 }
