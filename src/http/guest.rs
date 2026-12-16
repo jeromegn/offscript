@@ -4,24 +4,26 @@ use tarnik_ast::{Global, WasmType as T, WatFunction, WatInstruction as W};
 
 pub const FRAME_CAPACITY: usize = 2 * 1024 * 1024;
 
+/// The runtime scripts every HTTP program starts with, in order; module
+/// graphs (src/module_bundle.rs) add theirs after these.
+pub(crate) const PRELUDES: [&str; 8] = [
+    include_str!("../javascript.js"),
+    crate::ecmascript::SOURCE,
+    include_str!("guest.js"),
+    include_str!("web.js"),
+    include_str!("../iterables.js"),
+    include_str!("../collections.js"),
+    include_str!("url.js"),
+    include_str!("timers.js"),
+];
+
 pub fn compile(source: &str) -> Result<crate::Artifact> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("http-compiler".into())
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, || {
-                let sources = [
-                    include_str!("../javascript.js"),
-                    crate::ecmascript::SOURCE,
-                    include_str!("guest.js"),
-                    include_str!("web.js"),
-                    include_str!("../iterables.js"),
-                    include_str!("../collections.js"),
-                    include_str!("url.js"),
-                    include_str!("timers.js"),
-                    source,
-                    "__fsDrain();",
-                ];
+                let sources: Vec<&str> = PRELUDES.iter().copied().chain([source, "__fsDrain();"]).collect();
                 let mut translator = crate::backend::start_scripts(&sources, true, true, false)?;
                 // Check for-await-of first: any script using async iteration also
                 // lowers the runtime's async_generators.js, which itself contains
@@ -41,7 +43,7 @@ pub fn compile(source: &str) -> Result<crate::Artifact> {
     })
 }
 pub(super) use crate::ecmascript::raw;
-fn install(translator: &mut WasmTranslator) -> Result<()> {
+pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
     let m = &mut translator.module;
     m.add_type(
         "$fs_http_bytes",

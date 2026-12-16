@@ -94,6 +94,16 @@ module graph that is compiled ahead of time. `node:*` and bare built-in names
 searched. `offscript compile --node` bundles the resolved graph into the
 executable, so it needs no `node_modules` at run time.
 
+HTTP programs (`offscript serve`, `offscript compile --runtime http`) resolve
+packages the same way, without the Node.js built-ins: an ES module entry
+(`.ts`, `.mts`, `.cts`, `.js`, `.mjs` or `--module`) can import npm packages
+such as `hono` or `zod` straight from `node_modules/` with no bundler. When
+the entry neither calls `serve()` nor adds a `fetch` listener, its default
+export serves requests if it has a `fetch` method (`export default app`,
+`export default { fetch(request) { ... } }`). HTTP modules cannot yet use
+top-level await, `for await` or async generators; local TypeScript is checked
+against the HTTP declarations, and imported packages are typed `any`.
+
 A library host resolves modules itself through `Host::load_module`, which
 refuses every specifier by default.
 

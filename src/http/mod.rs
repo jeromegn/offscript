@@ -3,7 +3,7 @@ mod allocation_profile;
 mod bulk;
 mod byte_storage;
 mod codecs;
-mod guest;
+pub(crate) mod guest;
 #[cfg(feature = "http-memory-diagnostics")]
 pub mod memory_diagnostics;
 mod packet;

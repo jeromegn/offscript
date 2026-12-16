@@ -633,11 +633,14 @@ fn typescript_graphs_run_cycles_top_level_await_and_import_on_module_records() {
     assert_eq!(success(offscript(&["run", "main.ts", "--mode", "js", "--link", "whole"])), expected);
     success(offscript(&["compile", "main.ts", "--mode", "js", "-o", "main.wasm"]));
     assert_eq!(success(offscript(&["run", "main.wasm"])), expected);
-    // HTTP programs keep the CommonJS bundle, which rejects these forms.
+    // HTTP module graphs run on the module records too, but HTTP dispatch
+    // has no async iteration driver: top-level await is refused by name.
     #[cfg(feature = "http")]
     {
         let output = offscript(&["compile", "main.ts", "--mode", "js", "--runtime", "http", "-o", "server.wasm"]);
         assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("main.ts: HTTP modules do not yet support top-level await"), "{stderr}");
     }
 }
 
@@ -2073,4 +2076,176 @@ fn cli_node_flag_enables_real_fs_and_outbound_fetch() {
         .unwrap();
     assert_eq!(success(bin_out), "200 pong-from-host!\n");
     server.join().unwrap();
+}
+
+/// Starts `program args` as an HTTP server on a free port and returns each
+/// GET path's response (status line and body), then stops it.
+#[cfg(feature = "http")]
+fn http_responses(dir: &std::path::Path, program: &std::path::Path, args: &[&str], requests: &[(&str, &str, &str)]) -> Vec<String> {
+    use std::io::{BufRead, BufReader, Read};
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut server = Server(
+        Command::new(program)
+            .current_dir(dir)
+            .args(args)
+            .args(["--listen", "127.0.0.1:0", "--workers", "1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut errors = String::new();
+    let mut address = None;
+    for line in BufReader::new(server.0.stderr.take().unwrap()).lines() {
+        let line = line.unwrap();
+        if let Some(rest) = line.strip_prefix("Listening on http://") {
+            address = rest.split_whitespace().next().map(str::to_owned);
+            break;
+        }
+        errors.push_str(&line);
+    }
+    let address = address.unwrap_or_else(|| panic!("{program:?} {args:?} did not start: {errors}"));
+    requests
+        .iter()
+        .map(|(method, path, body)| {
+            let mut socket = std::net::TcpStream::connect(&address).unwrap();
+            socket.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+            write!(
+                socket,
+                "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            let mut response = String::new();
+            socket.read_to_string(&mut response).unwrap();
+            let status = response.lines().next().unwrap_or_default().to_owned();
+            let body = response.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+            format!("{status} {body}")
+        })
+        .collect()
+}
+
+#[cfg(feature = "http")]
+#[test]
+fn http_module_graphs_import_node_modules_packages() {
+    let dir = Directory::new();
+    // An ES module package: conditional exports, a star re-export and
+    // RegExp routing, as routers such as Hono's do.
+    let router = dir.0.join("node_modules/tiny-router");
+    fs::create_dir_all(router.join("dist")).unwrap();
+    fs::write(
+        router.join("package.json"),
+        r#"{"name":"tiny-router","type":"module","exports":{".":{"import":"./dist/index.js","default":"./dist/index.js"}}}"#,
+    )
+    .unwrap();
+    fs::write(router.join("dist/index.js"), "export * from './router.js';\n").unwrap();
+    fs::write(
+        router.join("dist/router.js"),
+        r#"export class Router {
+  #routes = [];
+  get(pattern, handler) {
+    this.#routes.push([new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler]);
+    return this;
+  }
+  fetch(request) {
+    const path = new URL(request.url).pathname;
+    for (const [pattern, handler] of this.#routes) {
+      const match = pattern.exec(path);
+      if (match) return handler(request, { ...match.groups });
+    }
+    return new Response('not found', { status: 404 });
+  }
+}
+"#,
+    )
+    .unwrap();
+    // A CommonJS package (module.exports and a relative require).
+    let greet = dir.0.join("node_modules/cjs-greet");
+    fs::create_dir_all(&greet).unwrap();
+    fs::write(greet.join("package.json"), r#"{"name":"cjs-greet","main":"index.js"}"#).unwrap();
+    fs::write(
+        greet.join("index.js"),
+        "const prefix = require('./prefix.js');\nmodule.exports = { greet(name) { return prefix + name; } };\n",
+    )
+    .unwrap();
+    fs::write(greet.join("prefix.js"), "module.exports = 'hello, ';\n").unwrap();
+    // A checked TypeScript entry whose default export is the app object.
+    fs::write(
+        dir.0.join("app.ts"),
+        "import { Router } from 'tiny-router';\n\
+         import greeter from 'cjs-greet';\n\
+         const app = new Router()\n\
+           .get('/hello/:name', (_request: Request, params: Record<string, string>) => new Response(greeter.greet(params['name'] ?? '?')))\n\
+           .get('/meta', () => Response.json({ module: import.meta.url.endsWith('/app.ts') }));\n\
+         export default app;\n",
+    )
+    .unwrap();
+    // A function with a fetch method, and an object literal whose fetch
+    // reads `this`.
+    fs::write(
+        dir.0.join("function.ts"),
+        "import greeter from 'cjs-greet';\n\
+         function app(): string { return 'called'; }\n\
+         app.fetch = (request: Request) => new Response(greeter.greet(new URL(request.url).pathname));\n\
+         export default app;\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("object.mjs"),
+        "import { Router } from 'tiny-router';\n\
+         import greeter from 'cjs-greet';\n\
+         const router = new Router().get('/x/:id', (_, params) => new Response(greeter.greet(params.id)));\n\
+         export default { prefix: 'object ', fetch(request) { return router.fetch(request).text().then(text => new Response(this.prefix + text)); } };\n",
+    )
+    .unwrap();
+    // Classic scripts keep serve().
+    fs::write(dir.0.join("classic.ts"), "serve((request: Request) => new Response('classic ' + new URL(request.url).pathname));\n").unwrap();
+    fs::write(dir.0.join("classic.js"), "serve((request) => new Response('classic ' + new URL(request.url).pathname));\n").unwrap();
+    // HTTP dispatch cannot suspend module evaluation.
+    fs::write(dir.0.join("await.mjs"), "import 'cjs-greet';\nawait 0;\nexport default { fetch() { return new Response(''); } };\n").unwrap();
+
+    success(dir.call(&["compile", "--runtime", "http", "--wasm", "app.ts", "-o", "app.wasm"]));
+    let offscript = PathBuf::from(env!("CARGO_BIN_EXE_offscript"));
+    let app = [("GET", "/hello/world", ""), ("GET", "/meta", ""), ("GET", "/missing", "")];
+    let expected = ["HTTP/1.1 200 OK hello, world", "HTTP/1.1 200 OK {\"module\":true}", "HTTP/1.1 404 Not Found not found"];
+    for args in [&["serve", "app.ts"][..], &["serve", "app.wasm"]] {
+        assert_eq!(http_responses(&dir.0, &offscript, args, &app), expected, "{args:?}");
+    }
+    assert_eq!(
+        http_responses(&dir.0, &offscript, &["serve", "function.ts"], &[("GET", "/fn", "")]),
+        ["HTTP/1.1 200 OK hello, /fn"]
+    );
+    assert_eq!(
+        http_responses(&dir.0, &offscript, &["serve", "object.mjs"], &[("GET", "/x/7", "")]),
+        ["HTTP/1.1 200 OK object hello, 7"]
+    );
+    for script in ["classic.ts", "classic.js"] {
+        assert_eq!(
+            http_responses(&dir.0, &offscript, &["serve", script], &[("GET", "/c", "")]),
+            ["HTTP/1.1 200 OK classic /c"]
+        );
+    }
+    // A standalone executable embeds the packages.
+    success(dir.call(&["compile", "--runtime", "http", "object.mjs", "-o", "object-app"]));
+    fs::rename(dir.0.join("node_modules"), dir.0.join("moved")).unwrap();
+    assert_eq!(
+        http_responses(&dir.0, &dir.0.join("object-app"), &[], &[("GET", "/x/8", "")]),
+        ["HTTP/1.1 200 OK object hello, 8"]
+    );
+    fs::rename(dir.0.join("moved"), dir.0.join("node_modules")).unwrap();
+    // compile never writes over a package file, for either entry kind.
+    for entry in ["app.ts", "object.mjs"] {
+        let output = dir.call(&["compile", "--runtime", "http", "--wasm", entry, "-o", "node_modules/cjs-greet/prefix.js"]);
+        assert!(String::from_utf8_lossy(&output.stderr).contains("output must not overwrite a module source file"), "{entry}");
+    }
+    assert_eq!(fs::read_to_string(greet.join("prefix.js")).unwrap(), "module.exports = 'hello, ';\n");
+    let output = dir.call(&["compile", "--runtime", "http", "--wasm", "await.mjs", "-o", "await.wasm"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success() && stderr.contains("HTTP modules do not yet support top-level await"), "{stderr}");
 }

@@ -510,7 +510,22 @@ impl Options {
                 && self.runtime == Runtime::Script
                 && self.regexp_engine.is_none()
                 && self.normalizer.is_none());
-        // HTTP programs, modules included, go through the HTTP bundler below.
+        // An HTTP module graph (packages included) compiles whole with the
+        // HTTP runtime.
+        if self.is_module() && self.runtime == Runtime::Http {
+            ensure!(
+                language == Language::Js && mode == Mode::Js,
+                "modules are JavaScript scripts for the HTTP runtime"
+            );
+            #[cfg(feature = "http")]
+            {
+                let (artifact, sources) = offscript::module_bundle::compile_http(path)?;
+                ensure_not_source(output, &sources)?;
+                return Ok(artifact);
+            }
+            #[cfg(not(feature = "http"))]
+            bail!("HTTP requires building offscript with --features http");
+        }
         if self.is_module() && self.runtime == Runtime::Script {
             ensure!(
                 language == Language::Js && mode == Mode::Js,
@@ -552,14 +567,7 @@ impl Options {
                 offscript::modules::bundle_native_with_options(path, language_of_bundle, self.node_compat)?
             {
                 ensure!(!self.lazy, "--lazy does not support module graphs");
-                if let Some(output) = output.filter(|p| p.exists()) {
-                    let output = fs::canonicalize(output)?;
-                    ensure!(
-                        !sources.contains(&output),
-                        "output must not overwrite a module source file: {}",
-                        output.display()
-                    );
-                }
+                ensure_not_source(output, &sources)?;
                 if link {
                     return offscript::module_bundle::compile_graph_linked_with_options(graph, self.js_options());
                 }
@@ -574,6 +582,17 @@ impl Options {
                 );
             }
         }
+        // A checked HTTP module graph: ES modules on the module records,
+        // which also take node_modules packages. A classic script (no
+        // import or export) keeps the script path below.
+        #[cfg(feature = "http")]
+        if self.runtime == Runtime::Http
+            && let Some((graph, sources)) =
+                offscript::modules::bundle_native_http(path, language_of_bundle)?
+        {
+            ensure_not_source(output, &sources)?;
+            return offscript::module_bundle::compile_graph_http(graph);
+        }
         let bundle = offscript::timings::time("read and bundle", || {
             offscript::modules::bundle_file_with_options(
                 path,
@@ -586,14 +605,7 @@ impl Options {
                 self.node_compat,
             )
         })?;
-        if let Some(output) = output.filter(|p| p.exists()) {
-            let output = fs::canonicalize(output)?;
-            ensure!(
-                !bundle.sources.contains(&output),
-                "output must not overwrite a module source file: {}",
-                output.display()
-            );
-        }
+        ensure_not_source(output, &bundle.sources)?;
         let javascript = bundle.javascript;
         let hints = if self.type_hints {
             bundle.hints
@@ -951,6 +963,19 @@ pub fn run() -> Result<()> {
 
 /// `compile` (without --wasm): precompile the program for the target and append
 /// it to that target's runner.
+/// `compile` must not write over one of the program's own source files.
+fn ensure_not_source(output: Option<&Path>, sources: &[PathBuf]) -> Result<()> {
+    if let Some(output) = output.filter(|p| p.exists()) {
+        let output = fs::canonicalize(output)?;
+        ensure!(
+            !sources.contains(&output),
+            "output must not overwrite a module source file: {}",
+            output.display()
+        );
+    }
+    Ok(())
+}
+
 fn standalone(options: &Options, input: &Path, output: &Path, wasm: &[u8]) -> Result<()> {
     use offscript::standalone::{self, Runtime as Bundled, StandaloneTarget};
     let target = StandaloneTarget::parse(options.target.as_deref().unwrap_or("baseline"))?;

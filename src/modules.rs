@@ -68,7 +68,7 @@ pub fn bundle_file_with_options(
 /// (docs/modules.md): TypeScript 7 checks it exactly as `bundle_file` does
 /// and emits each file as an ES module; `None` for a single script, which
 /// keeps the script path. Every front-end restriction of `bundle_file`
-/// still applies. The script runtime only.
+/// still applies. The script runtime; `bundle_native_http` is the HTTP one.
 pub fn bundle_native(path: &Path, language: Language) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
     bundle_native_with_options(path, language, false)
 }
@@ -78,6 +78,26 @@ pub fn bundle_native_with_options(
     language: Language,
     node_compat: bool,
 ) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
+    bundle_native_in(path, language, false, node_compat)
+}
+
+/// `bundle_native` for the HTTP runtime: local modules are checked against
+/// its host types (src/http/host.d.ts), and `node_modules` packages join the
+/// graph as they do for scripts. Compile the graph with
+/// `module_bundle::compile_graph_http`.
+pub fn bundle_native_http(
+    path: &Path,
+    language: Language,
+) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
+    bundle_native_in(path, language, true, false)
+}
+
+fn bundle_native_in(
+    path: &Path,
+    language: Language,
+    http: bool,
+    node_compat: bool,
+) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("offscript-modules".into())
@@ -85,7 +105,7 @@ pub fn bundle_native_with_options(
             .spawn_scoped(scope, || {
                 let region = tsrs_core::arena::Region::new(1 << 20);
                 let _region = region.enter();
-                build_native(path, language, node_compat)
+                build_native(path, language, http, node_compat)
             })?
             .join()
             .unwrap_or_else(|p| std::panic::resume_unwind(p))
@@ -95,6 +115,7 @@ pub fn bundle_native_with_options(
 fn build_native(
     path: &Path,
     language: Language,
+    http: bool,
     node_compat: bool,
 ) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
     let path = path
@@ -108,7 +129,7 @@ fn build_native(
     if !tsrs_ast::is_external_module(ast) {
         return Ok(None);
     }
-    let (graph, mut outputs, _) = checked_emit(&path, language, false, node_compat, ModuleKind::ES_NEXT)?;
+    let (graph, mut outputs, _) = checked_emit(&path, language, http, node_compat, ModuleKind::ES_NEXT)?;
     // Runtime edges are the emitted import and export-from declarations
     // and string-literal import() calls: the emitter drops type-only
     // imports, as it drops their requires.
@@ -677,7 +698,14 @@ fn checked_emit(
         ..Default::default()
     };
     graph.load(path, language)?;
-    let host_types = if http {
+    let host_types = if http && graph.native {
+        // The module records give import.meta a file: URL.
+        format!(
+            "{}\n{}\ninterface ImportMeta {{ url: string }}\n",
+            include_str!("script.d.ts"),
+            include_str!("http/host.d.ts")
+        )
+    } else if http {
         format!(
             "{}\n{}",
             include_str!("script.d.ts"),

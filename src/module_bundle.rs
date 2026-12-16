@@ -80,8 +80,12 @@ fn literal_type(options: &Expression<'_>) -> u8 {
     }
 }
 
-struct Imports { requests: Vec<Request>, discover_requests: bool, async_iteration: bool, unsupported_phase: bool }
+struct Imports { requests: Vec<Request>, discover_requests: bool, async_iteration: bool, async_generator: bool, unsupported_phase: bool }
 impl<'a> Visit<'a> for Imports {
+    fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+        self.async_generator |= function.r#async && function.generator;
+        walk::walk_function(self, function, flags);
+    }
     fn visit_import_expression(&mut self, call: &ImportExpression<'a>) {
         self.unsupported_phase |= call.phase.is_some();
         if let Expression::StringLiteral(source) = &call.source && self.discover_requests {
@@ -158,7 +162,7 @@ fn requests(source: &str, name: &str) -> Result<Vec<Request>> {
         let kind = crate::oxc_module::attributes(clause);
         requests.push(Request { specifier: specifier(source), kind: if kind > 2 { 0 } else { kind }, static_import: true });
     }
-    let mut imports = Imports { requests, discover_requests: true, async_iteration: false, unsupported_phase: false };
+    let mut imports = Imports { requests, discover_requests: true, async_iteration: false, async_generator: false, unsupported_phase: false };
     imports.visit_program(&parsed.program);
     Ok(imports.requests)
 }
@@ -233,6 +237,10 @@ pub(crate) fn external_modules(
 struct Needs {
     /// Top-level await or async iteration: the async generator driver.
     asynchronous: bool,
+    /// The first module with top-level await, for-await-of or an async
+    /// generator, and which: the HTTP runtime has no async iteration.
+    #[cfg_attr(not(feature = "http"), allow(dead_code))]
+    async_iteration_in: Option<(String, &'static str)>,
     meta: bool,
     import: bool,
     namespace: bool,
@@ -285,12 +293,24 @@ fn analyze(source: &str, name: &str, units: bool, discover_requests: bool, needs
             }
         }
     }
-    let mut imports = Imports { requests, discover_requests, async_iteration: false, unsupported_phase: false };
+    let mut imports = Imports { requests, discover_requests, async_iteration: false, async_generator: false, unsupported_phase: false };
     imports.visit_program(&parsed.program);
     ensure!(!imports.unsupported_phase, "{name}: unsupported import phase");
     let mut asynchronous = Await(false);
     asynchronous.visit_program(&parsed.program);
     needs.asynchronous |= asynchronous.0 || imports.async_iteration;
+    if needs.async_iteration_in.is_none() {
+        let form = if asynchronous.0 {
+            Some("top-level await")
+        } else if imports.async_iteration {
+            Some("for-await-of")
+        } else if imports.async_generator {
+            Some("async generators")
+        } else {
+            None
+        };
+        needs.async_iteration_in = form.map(|form| (name.to_owned(), form));
+    }
     needs.meta |= !parsed.module_record.import_metas.is_empty();
     let import = !parsed.module_record.dynamic_imports.is_empty();
     needs.import |= import;
@@ -317,10 +337,12 @@ enum Pending {
     Builtin(&'static str, &'static str),
 }
 
-fn graph(entry: &Path, units: bool, policy:crate::WebLinking, node: bool) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs)> {
+/// Also returns the path of each file module, for the CLI's output check.
+fn graph(entry: &Path, units: bool, policy:crate::WebLinking, node: bool) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs, Vec<PathBuf>)> {
     let entry = std::fs::canonicalize(entry).with_context(|| format!("reading {}", entry.display()))?;
     let base = entry.parent().context("entry directory")?.to_path_buf();
     let mut modules = Vec::new();
+    let mut paths = Vec::new();
     let mut table = BTreeMap::new();
     let mut seen = std::collections::HashSet::new();
     let mut needs = Needs{policy,..Default::default()};
@@ -370,9 +392,10 @@ fn graph(entry: &Path, units: bool, policy:crate::WebLinking, node: bool) -> Res
             }
         }
         modules.push(Module { key, source });
+        paths.extend(path);
     }
     ensure!(modules.len() <= u16::MAX as usize, "too many modules");
-    Ok((modules, table, needs))
+    Ok((modules, table, needs, paths))
 }
 
 /// The loader of a bundle: the table first, then lexical resolution of
@@ -429,7 +452,7 @@ pub fn compile_linked(entry: &Path) -> Result<crate::Artifact> {
 /// `node:` built-ins (and their bare names) are embedded in the bundle.
 pub fn compile_linked_with_options(entry: &Path, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
     let node = crate::node_compat::enabled(options, Some(crate::units::Variant::Script));
-    let (modules, table, _) = graph(entry, true, crate::WebLinking::Names, node)?;
+    let (modules, table, _, _) = graph(entry, true, crate::WebLinking::Names, node)?;
     let base = std::fs::canonicalize(entry)?
         .parent()
         .map(|dir| format!("{}/", dir.display()))
@@ -484,13 +507,86 @@ __es.module_set_file_urls({base});
 
 /// Compile the module graph at `entry` into one whole module.
 pub fn compile(entry: &Path, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
-    let (modules, table, needs) = graph(entry, false, options.web_linking, crate::node_compat::enabled(options, None))?;
+    let (modules, table, needs, _) = graph(entry, false, options.web_linking, crate::node_compat::enabled(options, None))?;
     // import.meta.url: the compile-time location of each module.
     let base = std::fs::canonicalize(entry)?
         .parent()
         .map(|dir| format!("{}/", dir.display()))
         .unwrap_or_default();
-    compile_whole(modules, table, needs, &base, options)
+    compile_whole(modules, table, needs, &base, options, false)
+}
+
+/// Compile the JavaScript module graph at `entry` (packages included) into
+/// one whole HTTP program; also returns the canonical paths of its files.
+#[cfg(feature = "http")]
+pub fn compile_http(entry: &Path) -> Result<(crate::Artifact, Vec<PathBuf>)> {
+    let (modules, table, needs, paths) = graph(entry, false, crate::WebLinking::Names, false)?;
+    let base = std::fs::canonicalize(entry)?
+        .parent()
+        .map(|dir| format!("{}/", dir.display()))
+        .unwrap_or_default();
+    Ok((compile_whole_http(modules, table, needs, &base)?, paths))
+}
+
+/// Compile an in-memory module graph (`modules::bundle_native_http`) into
+/// one whole HTTP program.
+#[cfg(feature = "http")]
+pub fn compile_graph_http(graph: Graph) -> Result<crate::Artifact> {
+    let (modules, table, needs, base) = graph.prepare(false, crate::WebLinking::Names, false)?;
+    compile_whole_http(modules, table, needs, &base)
+}
+
+/// The key of the module an HTTP program's entry runs under when the entry
+/// has a default export; it cannot be a file's key, which is a path.
+const HTTP_ENTRY: &str = "offscript:http-entry";
+
+/// The standard WinterCG/Workers entry, `export default { fetch(request) }`
+/// (or an app object such as Hono's), as the CommonJS bundle wires it: an
+/// explicit serve() or fetch listener during initialization wins, and a
+/// method call keeps `this` bound to the exported object.
+#[cfg(feature = "http")]
+const HTTP_DEFAULT: &str = "\n\
+    if (!__fsReady() && __fsDefault !== null && (typeof __fsDefault === 'object' || typeof __fsDefault === 'function') && typeof __fsDefault.fetch === 'function') {\n\
+    serve(function (request) { return __fsDefault.fetch(request); });\n\
+    }\n";
+
+/// Whether the module `source` has a default export.
+#[cfg(feature = "http")]
+fn exports_default(source: &str) -> bool {
+    let arena = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::mjs()).parse();
+    let record = &parsed.module_record;
+    let default = |name: &oxc_syntax::module_record::ExportExportName<'_>| match name {
+        oxc_syntax::module_record::ExportExportName::Default(_) => true,
+        oxc_syntax::module_record::ExportExportName::Name(name) => name.name.as_str() == "default",
+        _ => false,
+    };
+    record.local_export_entries.iter().any(|e| default(&e.export_name))
+        || record.indirect_export_entries.iter().any(|e| default(&e.export_name))
+}
+
+#[cfg(feature = "http")]
+fn compile_whole_http(
+    mut modules: Vec<Module>,
+    mut table: BTreeMap<String, String>,
+    needs: Needs,
+    base: &str,
+) -> Result<crate::Artifact> {
+    // HTTP dispatch has no async iteration driver (src/http/guest.rs).
+    if let Some((name, form)) = &needs.async_iteration_in {
+        match *form {
+            "top-level await" => bail!("{name}: HTTP modules do not yet support top-level await; await inside the request handler or an async function"),
+            "for-await-of" => bail!("{name}: HTTP for-await-of is not yet supported; use a body reader with await reader.read()"),
+            _ => bail!("{name}: HTTP async generators are not yet supported"),
+        }
+    }
+    if exports_default(&modules[0].source) {
+        let entry = modules[0].key.clone();
+        let source = format!("import __fsDefault from {};{HTTP_DEFAULT}", serde_json::to_string(&entry)?);
+        table.insert(format!("{HTTP_ENTRY}\0{entry}\00"), entry);
+        modules.insert(0, Module { key: HTTP_ENTRY.to_owned(), source });
+    }
+    compile_whole(modules, table, needs, base, crate::JavascriptOptions::default(), true)
 }
 
 /// A module graph already in memory (the TypeScript emitter's), entry
@@ -561,7 +657,7 @@ impl Graph {
 pub fn compile_graph(graph: Graph, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
     let node = crate::node_compat::enabled(options, None);
     let (modules, table, needs, base) = graph.prepare(false, options.web_linking, node)?;
-    compile_whole(modules, table, needs, &base, options)
+    compile_whole(modules, table, needs, &base, options, false)
 }
 
 /// Compile an in-memory module graph into a linked program unit.
@@ -582,8 +678,10 @@ fn compile_whole(
     needs: Needs,
     base: &str,
     options: crate::JavascriptOptions,
+    http: bool,
 ) -> Result<crate::Artifact> {
-    let asynchronous = needs.asynchronous;
+    // An HTTP program has already refused async iteration.
+    let asynchronous = needs.asynchronous && !http;
     // Imported bindings can move global aliases/callables between lexical
     // scopes; retain all rows until that cross-module flow is proven.
     let node_builtins = options.node_compat && modules.iter().any(|m| m.key.starts_with("node:"));
@@ -591,7 +689,8 @@ fn compile_whole(
     if node_builtins {
         roots |= crate::web_platform::bit(crate::web_platform::Group::NodeCompat);
     }
-    let (selected_web, web_mask) = crate::web_platform::select(options, roots);
+    // The HTTP runtime carries its own web platform (src/http/web.js).
+    let (selected_web, web_mask) = if http { (options, 0) } else { crate::web_platform::select(options, roots) };
     let sections: Vec<&str> = [
         ("meta", needs.meta),
         ("namespace", needs.namespace || node_builtins),
@@ -609,16 +708,21 @@ fn compile_whole(
             .name("offscript-bundle".into())
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, || {
-                let mut sources = vec![
-                    include_str!("javascript.js"),
-                    crate::ecmascript::SOURCE,
-                    include_str!("iterables.js"),
-                    include_str!("collections.js"),
-                    prelude.as_str(),
-                    loader.as_str(),
-                ];
-                let extra: Vec<_> = crate::web_platform::preludes(selected_web, web_mask).collect();
-                for source in extra.into_iter().rev() { sources.insert(4, source); }
+                let mut sources = if http {
+                    http_preludes()
+                } else {
+                    vec![
+                        include_str!("javascript.js"),
+                        crate::ecmascript::SOURCE,
+                        include_str!("iterables.js"),
+                        include_str!("collections.js"),
+                    ]
+                };
+                sources.extend([prelude.as_str(), loader.as_str()]);
+                if !http {
+                    let extra: Vec<_> = crate::web_platform::preludes(selected_web, web_mask).collect();
+                    for source in extra.into_iter().rev() { sources.insert(4, source); }
+                }
                 // One empty placeholder script per module: the hook lowers
                 // the module there, in the program's order.
                 let first = sources.len() + 1; // index 0 is the backend's prelude
@@ -629,7 +733,8 @@ fn compile_whole(
                     &sources,
                     options.optimize_forwarding && options.optimize_bindings,
                     options.optimize_call_arguments && options.optimize_function_tables,
-                    true,
+                    // HTTP timers are the guest's (src/http/timers.js).
+                    !http,
                     asynchronous,
                     Some(needs.temporal),
                     Some(needs.intl),
@@ -645,12 +750,16 @@ fn compile_whole(
                         if failure.is_some() {
                             return;
                         }
+                        let wrapper = http && module.key == HTTP_ENTRY;
+                        if wrapper {
+                            translator.source_table.hide_script(jawsm::script_identity(&module.source));
+                        }
                         let result = crate::oxc_module::translate(translator, &module.source, &module.key)
                             .map_err(|error| anyhow::anyhow!("{}: {error}", module.key));
                         // A bundle's keys are relative to its entry's
                         // directory: name its frames by the module's path
                         // there, as import.meta.url does.
-                        if result.is_ok() && !base.is_empty() {
+                        if result.is_ok() && !base.is_empty() && !wrapper {
                             crate::script_sources::set_name(jawsm::script_identity(&module.source), &format!("{base}{}", module.key));
                         }
                         if let Err(error) = result {
@@ -664,21 +773,50 @@ fn compile_whole(
                 if asynchronous {
                     translator.has_async_iteration = true;
                 }
+                if http {
+                    // As src/http/guest.rs: the async generator driver's own
+                    // async generator follows async iteration.
+                    ensure!(!translator.has_async_iteration, "HTTP for-await-of is not yet supported; use a body reader with await reader.read()");
+                    ensure!(translator.async_generator_functions.is_empty(), "HTTP async generators are not yet supported");
+                }
                 // The analysis of the program's scripts saw only the bundle's
                 // own support code; the modules decide.
                 translator.may_use_regexp = needs.regexp;
-                translator.web_features = web_mask;
-                translator.may_use_normalizer = needs.normalizer || web_mask & (crate::web_platform::bit(crate::web_platform::Group::Url) | crate::web_platform::bit(crate::web_platform::Group::Pattern)) != 0;
-                crate::web_platform::prune_kernels(&mut translator.module,web_mask);
                 translator.may_use_intl = needs.intl;
+                if http {
+                    translator.may_use_normalizer = needs.normalizer;
+                } else {
+                    translator.web_features = web_mask;
+                    translator.may_use_normalizer = needs.normalizer || web_mask & (crate::web_platform::bit(crate::web_platform::Group::Url) | crate::web_platform::bit(crate::web_platform::Group::Pattern)) != 0;
+                    crate::web_platform::prune_kernels(&mut translator.module,web_mask);
+                }
                 crate::javascript::install(&mut translator)?;
-                crate::ecmascript::install(&mut translator, false)?;
+                crate::ecmascript::install(&mut translator, http)?;
+                install_http_guest(&mut translator, http)?;
                 crate::dynamic::install_module_runtime(&mut translator.module)?;
                 crate::backend::finish_javascript(translator, options)
             })?
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
+}
+
+#[cfg(feature = "http")]
+fn http_preludes() -> Vec<&'static str> {
+    crate::http::guest::PRELUDES.to_vec()
+}
+#[cfg(not(feature = "http"))]
+fn http_preludes() -> Vec<&'static str> {
+    unreachable!("HTTP programs need the http feature")
+}
+#[cfg(feature = "http")]
+fn install_http_guest(translator: &mut jawsm::WasmTranslator, http: bool) -> Result<()> {
+    if http { crate::http::guest::install(translator)?; }
+    Ok(())
+}
+#[cfg(not(feature = "http"))]
+fn install_http_guest(_: &mut jawsm::WasmTranslator, _: bool) -> Result<()> {
+    Ok(())
 }
 
 #[cfg(test)]
