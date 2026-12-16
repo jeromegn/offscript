@@ -130,7 +130,23 @@ pub(crate) struct ModuleFacts {
     /// Top-level bindings that only top-level code writes and no other
     /// binding of the module names (`Stability::Settled`).
     pub settled: Vec<String>,
+    /// Top-level bindings initialized to a static built-in method and never
+    /// written again (`var T = Array.isArray`): the binding and the
+    /// built-in's `Global.name` (`BUILTIN_ALIASES`). Only a hint: call sites
+    /// still check that the callee is the built-in.
+    pub aliases: Vec<(String, &'static str)>,
+    /// Top-level bindings only top-level code writes, though other
+    /// bindings of the module may share their names: hints for calls
+    /// through those names (`module_bundle::ModuleCalls::stable`).
+    pub top_settled: Vec<String>,
 }
+
+/// Static built-in methods whose aliases' calls take their call-site
+/// intrinsic (`call_protocol`, src/intrinsics.rs).
+pub(crate) const BUILTIN_ALIASES: [&str; 12] = [
+    "Array.isArray", "String.fromCharCode", "Math.floor", "Math.ceil", "Math.trunc", "Math.abs",
+    "Math.sqrt", "Math.imul", "Math.min", "Math.max", "Object.create", "Object.defineProperty",
+];
 
 /// The references inside a function, class or static block of a module,
 /// which may run after the module's evaluation; the others run as part of
@@ -274,8 +290,43 @@ fn module_facts(
             }
         }
         facts.settled.sort();
+        facts.aliases = builtin_aliases(program, scoping);
+        facts.top_settled = top.iter().filter(|&(_, &symbol)| classify(symbol) != Stability::Mutable).map(|(&name, _)| name.to_owned()).collect();
+        facts.top_settled.sort();
     }
     facts
+}
+
+/// `ModuleFacts::aliases`: top-level `var`/`let`/`const` declarators
+/// `NAME = Global.method` of an unresolved global, whose binding has no
+/// other declaration and no write.
+fn builtin_aliases(program: &Program<'_>, scoping: &oxc_semantic::Scoping) -> Vec<(String, &'static str)> {
+    let mut aliases = Vec::new();
+    let declarations = program.body.iter().filter_map(|statement| match statement {
+        Statement::VariableDeclaration(declaration) => Some(&**declaration),
+        Statement::ExportDeclaration(export) => match &export.declaration {
+            Declaration::VariableDeclaration(declaration) => Some(&**declaration),
+            _ => None,
+        },
+        _ => None,
+    });
+    for declarator in declarations.flat_map(|declaration| &declaration.declarations) {
+        let (BindingPattern::BindingIdentifier(binding), Some(Expression::StaticMemberExpression(member))) = (&declarator.id, &declarator.init) else { continue };
+        let Expression::Identifier(object) = &member.object else { continue };
+        if object.reference_id.get().is_none_or(|id| scoping.get_reference(id).symbol_id().is_some()) {
+            continue;
+        }
+        let Some(&builtin) = BUILTIN_ALIASES.iter().find(|alias| {
+            alias.split_once('.').is_some_and(|(global, method)| global == object.name.as_str() && method == member.property.name.as_str())
+        }) else { continue };
+        let Some(symbol) = binding.symbol_id.get() else { continue };
+        let written = scoping.get_resolved_reference_ids(symbol).iter().any(|&id| scoping.get_reference(id).is_write());
+        if written || !scoping.symbol_redeclarations(symbol).is_empty() {
+            continue;
+        }
+        aliases.push((binding.name.as_str().to_owned(), builtin));
+    }
+    aliases
 }
 
 #[derive(Debug)]

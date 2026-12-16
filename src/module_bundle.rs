@@ -813,10 +813,12 @@ fn compile_whole(
                 crate::ecmascript::install(&mut translator, http)?;
                 install_http_guest(&mut translator, http)?;
                 crate::dynamic::install_module_runtime(&mut translator.module)?;
-                let placements = placements(&modules, &table, lowered, drain.is_some());
+                let (placements, calls) = placements(&modules, &table, lowered, drain.is_some());
                 PLACEMENTS.with(|pending| *pending.borrow_mut() = Some(placements));
+                CALLS.with(|pending| *pending.borrow_mut() = Some(calls));
                 let artifact = crate::backend::finish_javascript(translator, options);
                 PLACEMENTS.with(|pending| pending.borrow_mut().take());
+                CALLS.with(|pending| pending.borrow_mut().take());
                 artifact
             })?
             .join()
@@ -835,6 +837,10 @@ struct Lowered {
     imports: Vec<i32>,
     /// The keys of `facts.settled`.
     settled: Vec<i32>,
+    /// The keys of `facts.aliases`' bindings, with their built-ins.
+    aliases: Vec<(i32, &'static str)>,
+    /// The keys of `facts.top_settled`.
+    top_settled: Vec<i32>,
 }
 
 impl Lowered {
@@ -845,12 +851,16 @@ impl Lowered {
         };
         let imports = facts.imports.iter().map(|import| key(&import.local)).collect();
         let settled = facts.settled.iter().map(|name| key(name)).collect();
+        let aliases = facts.aliases.iter().map(|(name, builtin)| (key(name), *builtin)).collect();
+        let top_settled = facts.top_settled.iter().map(|name| key(name)).collect();
         Self {
             functions: translator.translated_functions[before..].to_vec(),
             constants: std::mem::take(&mut translator.module_constants),
             facts,
             imports,
             settled,
+            aliases,
+            top_settled,
         }
     }
 }
@@ -871,6 +881,34 @@ std::thread_local! {
     /// The placements of the whole program `compile_whole` is finishing on
     /// this thread, for `place_sites`.
     static PLACEMENTS: std::cell::RefCell<Option<Vec<Placement>>> = const { std::cell::RefCell::new(None) };
+    /// Its modules' call resolution, for `call_protocol` (`take_calls`).
+    static CALLS: std::cell::RefCell<Option<ModuleCalls>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Which module of a whole program owns each function, and what each
+/// module's names resolve to, so that direct calls resolve a callee's name
+/// in its caller's module instead of across the program
+/// (docs/whole-program-call-inlining.md). Every use is a hint: a direct
+/// call still checks that the callee is the expected function.
+#[derive(Default)]
+pub(crate) struct ModuleCalls {
+    /// A function's name (as in the code table, without `$`) -> its module.
+    pub owners: std::collections::HashMap<String, u32>,
+    /// Per module: the key of an import binding -> the module defining the
+    /// binding it reads and that binding's name there. Other bindings of
+    /// the module may share the import's name.
+    pub imports: Vec<Vec<(i32, u32, String)>>,
+    /// Per module: the keys of top-level bindings that only top-level code
+    /// writes, whose names other bindings of the module may share.
+    pub stable: Vec<std::collections::BTreeSet<i32>>,
+    /// Per module: built-in method aliases (`oxc_module::ModuleFacts::aliases`).
+    pub aliases: Vec<Vec<(i32, &'static str)>>,
+}
+
+/// The whole program `compile_whole` is finishing on this thread: its
+/// modules' call resolution, once.
+pub(crate) fn take_calls() -> Option<ModuleCalls> {
+    CALLS.with(|pending| pending.borrow_mut().take())
 }
 
 /// At the point a unit places its module's variable sites (after the
@@ -949,7 +987,7 @@ enum Resolution {
 /// module is in the entry's static graph, as must be the module of a
 /// `settled` binding; none unless the graph `settles` (has no top-level
 /// await).
-fn placements(modules: &[Module], table: &BTreeMap<String, String>, lowered: Vec<Lowered>, settles: bool) -> Vec<Placement> {
+fn placements(modules: &[Module], table: &BTreeMap<String, String>, lowered: Vec<Lowered>, settles: bool) -> (Vec<Placement>, ModuleCalls) {
     use crate::oxc_module::{Export, Stability};
     let index: std::collections::HashMap<&str, usize> = modules.iter().enumerate().map(|(i, m)| (m.key.as_str(), i)).collect();
     // The module a request names, as the loader resolves it from its table.
@@ -1028,32 +1066,53 @@ fn placements(modules: &[Module], table: &BTreeMap<String, String>, lowered: Vec
     }
     let mut memo = std::collections::HashMap::new();
     let mut cached = Vec::with_capacity(lowered.len());
+    let mut calls = ModuleCalls::default();
     for (module, own) in lowered.iter().enumerate() {
         let (mut constants, mut settled) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+        let mut imports = Vec::new();
         for (import, &key) in own.facts.imports.iter().zip(&own.imports) {
-            let (true, Some(exporter)) = (import.unique, target(module, import.request)) else { continue };
+            let Some(exporter) = target(module, import.request) else { continue };
             // A namespace import binding holds its module's one namespace
             // object once linked.
             let Some(name) = &import.name else {
-                constants.insert(key);
+                if import.unique { constants.insert(key); }
                 continue;
             };
-            match resolve(exporter, name, &lowered, &target, &mut Vec::new(), &mut memo) {
+            let resolution = resolve(exporter, name, &lowered, &target, &mut Vec::new(), &mut memo);
+            // A call hint needs no unique name: its site checks its callee.
+            if let Resolution::Found(defining, local, _) = &resolution
+                && local != "*namespace*"
+                && let Ok(defining) = u32::try_from(*defining)
+            {
+                imports.push((key, defining, local.clone()));
+            }
+            if !import.unique {
+                continue;
+            }
+            match resolution {
                 Resolution::Found(_, _, Stability::Constant) => { constants.insert(key); }
                 Resolution::Found(defining, _, Stability::Settled) if evaluated[defining] => { settled.insert(key); }
                 _ => {}
             }
         }
+        let index = u32::try_from(module).unwrap_or(u32::MAX);
+        calls.owners.extend(own.functions.iter().map(|name| (name.trim_start_matches('$').to_owned(), index)));
+        calls.imports.push(imports);
+        calls.aliases.push(own.aliases.clone());
+        let mut stable = own.constants.clone();
+        stable.extend(own.top_settled.iter().copied());
+        calls.stable.push(stable);
         cached.push((constants, settled));
     }
-    lowered.into_iter().zip(cached).zip(evaluated).map(|((own, (import_constants, import_settled)), evaluated)| Placement {
+    let placements = lowered.into_iter().zip(cached).zip(evaluated).map(|((own, (import_constants, import_settled)), evaluated)| Placement {
         functions: own.functions,
         constants: own.constants,
         imports: own.imports.into_iter().collect(),
         settled: if evaluated { own.settled.into_iter().collect() } else { Default::default() },
         import_constants,
         import_settled,
-    }).collect()
+    }).collect();
+    (placements, calls)
 }
 
 #[cfg(feature = "http")]
@@ -1141,6 +1200,39 @@ mod tests {
             let artifact = super::compile(&root.join(graph), Default::default()).unwrap();
             assert_eq!(crate::run_program(&artifact.wasm, options()).unwrap(), expected, "{graph}");
         }
+    }
+
+    /// tests/js/whole-program-calls: calls resolve names in their caller's
+    /// module (one-letter names that every module defines, imports under
+    /// other names, an anonymous function assigned at top level) and
+    /// aliases of `Array.isArray` take its intrinsic, while parameters that
+    /// shadow those names, a written alias, Proxies and a revoked Proxy
+    /// keep their semantics (docs/whole-program-call-inlining.md).
+    #[test]
+    fn whole_programs_resolve_calls_in_each_module() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/js/whole-program-calls");
+        let artifact = super::compile(&root.join("main.js"), Default::default()).unwrap();
+        let options = crate::RunOptions { initial_heap_bytes: None, fuel: None, stream_output: false, ..Default::default() };
+        assert_eq!(crate::run_program(&artifact.wasm, options).unwrap(), include_str!("../tests/js/whole-program-calls/main.stdout"));
+        let wat = wasmprinter::print_bytes(&artifact.wasm).unwrap();
+        let body = |prefix: &str| -> Vec<&str> {
+            wat.match_indices(&format!("(func ${prefix}")).map(|(start, _)| {
+                let end = wat[start + 1..].find("\n  (func ").map_or(wat.len(), |end| start + 1 + end);
+                &wat[start..end]
+            }).collect()
+        };
+        // b.js's `x` and `arrays` call `T(...)`, T = Array.isArray.
+        assert!(body("fs_scalar_body_x-").iter().any(|f| f.contains("call $fs_intrinsic_isArray_1")), "alias call in x");
+        assert!(body("fs_scalar_body_arrays-").iter().all(|f| f.contains("call $fs_intrinsic_isArray_1")), "alias call in arrays");
+        // The written alias `S` keeps the generic call.
+        assert!(body("fs_scalar_body_replaced-").iter().all(|f| !f.contains("fs_intrinsic_isArray")), "written alias");
+        // b.js's `x` calls its own `k` and `m` and a.js's `x` (as `n`), though
+        // a.js defines a `k`, `m` and `x` too: each by its module's function.
+        let own = body("fs_scalar_body_x-").into_iter().find(|f| f.contains("call $fs_intrinsic_isArray_1")).unwrap();
+        let direct = |name: &str| own.contains(&format!("call $fs_scalar_body_{name}"));
+        let ks = ["k-1", "k-2"].into_iter().filter(|k| direct(k)).count();
+        let ms = ["m-1", "m-2"].into_iter().filter(|m| direct(m)).count();
+        assert_eq!((ks, ms), (1, 1), "b.js's x calls one k and one m directly");
     }
 
     /// Both bundle forms of a graph with non-ASCII paths, specifiers and

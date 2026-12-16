@@ -41,7 +41,8 @@
 //!    marker so `Error.stack` retains the caller's line:column under `--link whole`).
 //!    Caller size stays strictly below `MAX_CALLER_INSNS = 450` (including the
 //!    fallback call) so callers retain headroom under Wasmtime's 2,000-value
-//!    helper-inlining sum threshold.
+//!    helper-inlining sum threshold. A caller already far past it
+//!    (`large_caller`) takes only tiny leaves, with bounded total growth.
 use std::collections::{BTreeSet, HashMap};
 use tarnik_ast::{Name, Nullable, Signature, WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
@@ -56,6 +57,29 @@ pub(crate) const MAX_CALLEE_INSNS: usize = 96;
 pub(crate) const MAX_CALLER_INSNS: usize = 450;
 /// Accounting allowance for the cold direct fallback call emitted after `$fs_inl_bail`.
 pub(crate) const FALLBACK_INSNS: usize = 12;
+/// A caller this large is already far past Wasmtime's inlining sum threshold,
+/// so growing it cannot cost it a runtime helper's inlining: it may still
+/// take tiny leaves (`TINY_CALLEE_INSNS`, such as a predicate
+/// `null != x && x.k === void 0`), up to `LARGE_CALLER_GROWTH` instructions
+/// in all, while it stays below `LARGE_CALLER_MAX_INSNS`.
+pub(crate) const LARGE_CALLER_MIN_INSNS: usize = 1200;
+pub(crate) const LARGE_CALLER_MAX_INSNS: usize = 8000;
+pub(crate) const LARGE_CALLER_GROWTH: usize = 320;
+pub(crate) const TINY_CALLEE_INSNS: usize = 48;
+
+/// Whether a caller of `caller_insns` may take tiny leaves (call sites
+/// outside loops included).
+pub(crate) fn large_caller(caller_insns: usize) -> bool {
+    (LARGE_CALLER_MIN_INSNS..LARGE_CALLER_MAX_INSNS).contains(&caller_insns)
+}
+
+/// Whether a caller now of `caller_insns`, `grown` of them already added by
+/// inlining, admits a callee of `callee_insns` (before or after lowering).
+fn admits(caller_insns: usize, grown: usize, callee_insns: usize, tiny_limit: usize) -> bool {
+    caller_insns + callee_insns + FALLBACK_INSNS <= MAX_CALLER_INSNS
+        || (large_caller(caller_insns) && callee_insns <= tiny_limit
+            && grown + callee_insns + FALLBACK_INSNS <= LARGE_CALLER_GROWTH)
+}
 
 pub(crate) const BAIL_LABEL: &str = "$fs_inl_bail";
 pub(crate) const DONE_LABEL: &str = "$fs_target_checked";
@@ -808,6 +832,30 @@ impl<'a> Lowerer<'a> {
                 }
                 return Some(());
             }
+            // Pure, non-throwing predicates of one value: no user code, no
+            // allocation (`x == null`, `typeof x === "object"`, ...).
+            "$fs_loose_nullish" | "$fs_local_loose_nullish" | "$fs_typeof_is_function" | "$fs_local_typeof_is_function"
+            | "$fs_typeof_is_object" | "$fs_local_typeof_is_object" | "$fs_typeof_is_undefined"
+            | "$fs_local_typeof_is_undefined" | "$is_string" | "$fs_local_is_string" => {
+                let v = stack.pop()?;
+                let mut code = self.to_any(v)?;
+                code.push(W::call(name));
+                stack.push(SVal::Bool(code));
+                return Some(());
+            }
+            // The same with a constant kind (`typeof x === "string"`,
+            // `x === true`).
+            "$fs_is_immediate" | "$fs_local_is_immediate" | "$fs_typeof_is" | "$fs_local_typeof_is" => {
+                let kind = match stack.pop()? {
+                    SVal::SiteOp(op @ W::I32Const(_)) => op,
+                    _ => return None,
+                };
+                let v = stack.pop()?;
+                let mut code = self.to_any(v)?;
+                code.extend([kind, W::call(name)]);
+                stack.push(SVal::Bool(code));
+                return Some(());
+            }
             "$loose_equal" | "$loose_not_equal" => {
                 let b = stack.pop()?;
                 let a = stack.pop()?;
@@ -1478,9 +1526,10 @@ pub(crate) fn try_inline(
     arguments: &[&[W]],
     split: bool,
     caller_insns: usize,
+    grown: usize,
     site_id: usize,
 ) -> Option<Inlined> {
-    if !enabled() || caller_insns >= MAX_CALLER_INSNS {
+    if !enabled() || (caller_insns >= MAX_CALLER_INSNS && !large_caller(caller_insns)) {
         return None;
     }
     if callee.params.len() != 8 || callee.results != [T::Anyref] || arguments.len() != 8 {
@@ -1548,7 +1597,7 @@ pub(crate) fn try_inline(
 
     let rest = &body[start..];
     let callee_insns = crate::global_records::instruction_count(rest);
-    if callee_insns == 0 || callee_insns > MAX_CALLEE_INSNS || caller_insns + callee_insns > MAX_CALLER_INSNS {
+    if callee_insns == 0 || callee_insns > MAX_CALLEE_INSNS || !admits(caller_insns, grown, callee_insns, TINY_CALLEE_INSNS) {
         return None;
     }
     let mut writes = HashMap::new();
@@ -1604,7 +1653,7 @@ pub(crate) fn try_inline(
     out.extend(lowered);
     // Each cast fragment encodes a block, cast branch, drop and bail.
     let added_insns = crate::global_records::instruction_count(&out) + 3 * lowerer.dense_reads;
-    if added_insns > MAX_CALLEE_INSNS + 24 || caller_insns + added_insns + FALLBACK_INSNS > MAX_CALLER_INSNS {
+    if added_insns > MAX_CALLEE_INSNS + 24 || !admits(caller_insns, grown, added_insns, TINY_CALLEE_INSNS + 24) {
         return None;
     }
     Some(Inlined {

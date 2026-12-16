@@ -128,6 +128,9 @@ pub(crate) struct Stats {
     inlined: usize,
     feedback_inlined: usize,
     pub script_code_bytes: usize,
+    /// Calls through a module's alias of a static built-in that take the
+    /// built-in's call-site intrinsic.
+    pub aliases: usize,
 }
 
 impl Stats {
@@ -707,6 +710,25 @@ pub(crate) fn mark(
     mark_with_feedback(module, base, imported, strictness_imports, unit_helpers, program, None, None, native_wasm, false)
 }
 
+/// `mark` for a whole program of ES modules (`module_bundle::compile_whole`),
+/// whose call sites resolve a callee's name in their own module first
+/// (`module_bundle::ModuleCalls`, docs/whole-program-call-inlining.md).
+pub(crate) fn mark_modules(
+    module: &mut WatModule,
+    program: &BTreeSet<String>,
+    native_wasm: bool,
+    calls: &crate::module_bundle::ModuleCalls,
+) -> Result<Stats> {
+    let stats = mark_inner(module, None, &Default::default(), None, false, Some(program), None, None, native_wasm, false, Some(calls))?;
+    if std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
+        eprintln!("offscript-module-calls: {}", serde_json::json!({
+            "modules": calls.imports.len(), "plain": stats.plain, "leaf_inlined": stats.inlined,
+            "direct": stats.direct, "aliases": stats.aliases,
+        }));
+    }
+    Ok(stats)
+}
+
 pub(crate) fn mark_with_feedback(
     module: &mut WatModule,
     base: Option<usize>,
@@ -718,6 +740,23 @@ pub(crate) fn mark_with_feedback(
     constructors: Option<&BTreeSet<String>>,
     native_wasm: bool,
     whole_script: bool,
+) -> Result<Stats> {
+    mark_inner(module, base, imported, strictness_imports, unit_helpers, program, feedback, constructors, native_wasm, whole_script, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mark_inner(
+    module: &mut WatModule,
+    base: Option<usize>,
+    imported: &BTreeSet<String>,
+    strictness_imports: Option<&BTreeSet<Box<str>>>,
+    unit_helpers: bool,
+    program: Option<&BTreeSet<String>>,
+    feedback: Option<&crate::call_feedback::Bodies>,
+    constructors: Option<&BTreeSet<String>>,
+    native_wasm: bool,
+    whole_script: bool,
+    calls: Option<&crate::module_bundle::ModuleCalls>,
 ) -> Result<Stats> {
     // Read by the direct calls below only; nothing needs them afterwards.
     let slot_names = std::mem::take(&mut module.slot_names);
@@ -896,7 +935,7 @@ pub(crate) fn mark_with_feedback(
             .unwrap()
             .add_local_exact(LEVEL, tarnik_ast::WasmType::I32);
     }
-    let inferred = inferred_binding_targets(module, &graph, &entries, base, &marks);
+    let (inferred, module_inferred) = inferred_binding_targets(module, &graph, &entries, base, &marks, calls);
     let methods = direct_method_targets(module, &graph, &entries, base, &marks);
     let poly_methods = poly_method_targets(module, &graph, &entries, base, &marks);
     let arrows = arrow_codes(&graph);
@@ -934,7 +973,7 @@ pub(crate) fn mark_with_feedback(
             stats.receivers += 1;
         }
     }
-    crate::timings::time("call protocol: direct calls", || direct_calls(module, &entries, base, &marks, &leaf_codes, unit_helpers, program, &graph.scalar_functions, &slot_names, methods, poly_methods, inferred, &arrows, &sites, feedback, native_wasm, whole_script, &graph, &mut stats));
+    crate::timings::time("call protocol: direct calls", || direct_calls(module, &entries, base, &marks, &leaf_codes, unit_helpers, program, &graph.scalar_functions, &slot_names, methods, poly_methods, inferred, &module_inferred, &arrows, &sites, feedback, native_wasm, whole_script, &graph, calls, &mut stats));
     Ok(stats)
 }
 
@@ -1164,6 +1203,81 @@ fn name_targets(
     targets
 }
 
+/// `name_targets` per module of a whole program (`ModuleCalls`): in each
+/// module, the key of a name -> the one marked body of that name the module
+/// defines, or, for an import binding, the one the module defining its
+/// binding does. Minified packages reuse one-letter names in every module,
+/// so the program-wide table, which keeps only names with one function in
+/// the whole program, misses most of their calls. `extra` adds each
+/// module's own bindings to anonymous functions (`inferred_binding_targets`)
+/// before imports resolve. A hint as any other: a site still checks that
+/// its callee is the expected function.
+fn module_targets(
+    module: &WatModule,
+    entries: &[tarnik_ast::Name],
+    base: usize,
+    marks: &BTreeMap<i32, i32>,
+    wide: bool,
+    calls: &crate::module_bundle::ModuleCalls,
+    extra: &[HashMap<i32, (i32, String)>],
+) -> Vec<HashMap<i32, (i32, String)>> {
+    let modules = calls.imports.len();
+    let defined: std::collections::HashSet<_> = module.all_functions().into_iter().map(|f| f.name.as_str()).collect();
+    let mut by_name: HashMap<(u32, &str), Vec<(i32, String)>> = HashMap::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let Ok(code) = i32::try_from(index + base) else { continue };
+        if !marks.contains_key(&code) {
+            continue;
+        }
+        let bare = entry.trim_start_matches('$');
+        let Some(&owner) = calls.owners.get(bare) else { continue };
+        let Some((name, number)) = bare.rsplit_once('-') else { continue };
+        let body = format!("fs_scalar_body_{bare}");
+        if number.parse::<u32>().is_err() || !defined.contains(body.as_str())
+            || module.get_function(&body).is_none_or(|f| if wide { f.params.len() != WIDE_PARAMS } else { f.params.len() > 8 }) {
+            continue;
+        }
+        by_name.entry((owner, name)).or_default().push((code, body));
+    }
+    // The keys (data offsets) of the names this needs, by their UTF-16
+    // bytes, from one walk of the data, as `name_targets`.
+    let utf16 = |name: &str| -> Vec<u8> { name.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let mut keys: HashMap<Vec<u8>, i32> = by_name.keys().map(|(_, name)| (utf16(name), -1))
+        .chain(calls.imports.iter().flatten().map(|(_, _, name)| (utf16(name), -1)))
+        .collect();
+    let longest = keys.keys().map(Vec::len).max().unwrap_or(0);
+    for (offset, bytes) in &module.data {
+        if bytes.len() > longest || !module.is_name(*offset) {
+            continue;
+        }
+        if let Some(key) = keys.get_mut(bytes.as_slice()) && let Ok(offset) = i32::try_from(*offset) {
+            *key = offset;
+        }
+    }
+    let key = |name: &str| keys.get(&utf16(name)).copied().filter(|key| *key >= 0);
+    let mut own: Vec<HashMap<i32, (i32, String)>> = vec![HashMap::new(); modules];
+    for ((owner, name), targets) in by_name {
+        if let ([target], Some(key), Some(own)) = (targets.as_slice(), key(name), own.get_mut(owner as usize)) {
+            own.insert(key, target.clone());
+        }
+    }
+    for (own, extra) in own.iter_mut().zip(extra) {
+        for (key, target) in extra {
+            own.entry(*key).or_insert_with(|| target.clone());
+        }
+    }
+    let imported: Vec<Vec<(i32, (i32, String))>> = calls.imports.iter().map(|imports| {
+        imports.iter().filter_map(|(local, defining, name)| {
+            let target = own.get(*defining as usize)?.get(&key(name)?)?;
+            Some((*local, target.clone()))
+        }).collect()
+    }).collect();
+    for (own, imported) in own.iter_mut().zip(imported) {
+        own.extend(imported);
+    }
+    own
+}
+
 /// An eight-slot body's parameters: scope, receiver, slots, count, metadata.
 const WIDE_PARAMS: usize = 4 + crate::wide_calls::WIDTH;
 
@@ -1178,6 +1292,7 @@ fn wide_direct_call(
     instruction: &W,
     callees: &HashMap<String, CalleeHint>,
     wide_targets: &HashMap<i32, (i32, String)>,
+    module_wide: Option<&HashMap<i32, (i32, String)>>,
     marks: &BTreeMap<i32, i32>,
     relocatable: bool,
 ) -> Option<(Vec<W>, Option<(&'static str, bool, bool)>)> {
@@ -1191,7 +1306,7 @@ fn wide_direct_call(
         Some(_) => return None,
         None => binding_name(local)?,
     };
-    let (code, scalar) = wide_targets.get(&id)?;
+    let (code, scalar) = module_wide.and_then(|targets| targets.get(&id)).or_else(|| wide_targets.get(&id))?;
     let agnostic = marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);
     let (guard, local_guard) = if agnostic {
         ("$fs_local_direct_agnostic_target", Some(("$fs_local_direct_agnostic_target", true, false)))
@@ -1274,8 +1389,14 @@ fn poly_direct_targets(
 /// Function, which the ordinary call frontend supplies.
 fn inferred_binding_targets(
     module: &WatModule, graph: &Graph, entries: &[Name], base: usize, marks: &BTreeMap<i32, i32>,
-) -> HashMap<i32, (i32, String)> {
+    calls: Option<&crate::module_bundle::ModuleCalls>,
+) -> (HashMap<i32, (i32, String)>, Vec<HashMap<i32, (i32, String)>>) {
     let mut candidates = HashMap::<i32, Option<i32>>::new();
+    // In a whole program of modules, by the module defining the closure:
+    // its own `const`s, and the bindings only its top-level code writes
+    // (`ModuleCalls::stable`), declared or assigned (`var f = function () {}`,
+    // `f = function () {}`).
+    let mut per_module = HashMap::<(usize, i32), Option<i32>>::new();
     for site in graph.facts.iter().flat_map(|facts| &facts.sites) {
         let Some(index) = (site.code as usize).checked_sub(base) else { continue };
         if !marks.contains_key(&site.code) || !entries.get(index).is_some_and(|e| e.trim_start_matches('$').starts_with("function-")) { continue; }
@@ -1285,31 +1406,61 @@ fn inferred_binding_targets(
             [W::Call(with), rest @ ..] if with == "$fs_function_with_strict" => rest,
             _ => continue,
         };
-        let key = match list.get(..site.at) {
-            Some([.., W::LocalGet(_), key, W::LocalGet(_)]) => key.i32_identity(),
-            _ => None,
-        };
-        let Some(key) = key else { continue };
-        // NamedEvaluation for a const initializer, possibly after installing
+        // NamedEvaluation for an initializer, possibly after installing
         // an arrow's lexical receiver. The binding operand above is the one
         // consumed by this declaration. Ignore subsequent expressions.
         let named = rest.iter().take(12).position(|op| matches!(op, W::Call(name) if name == "$fs_set_function_name"));
         let Some(at) = named else { continue };
         let declaration = &rest[at+1..];
-        let is_const = matches!(declaration, [W::I32Const(1), W::Call(declare), ..] if declare == "$declare_variable")
-            || matches!(declaration, [W::I32Const(1), W::GlobalGet(_), W::Call(declare), ..] if declare == "$fs_declare_binding");
-        if !is_const { continue; }
-        candidates.entry(key).and_modify(|old| {
+        let declared = match list.get(..site.at) {
+            Some([.., W::LocalGet(_), key, W::LocalGet(_)]) => key.i32_identity().and_then(|key| {
+                let flag = match declaration {
+                    [W::I32Const(flag), W::Call(declare), ..] if declare == "$declare_variable" => *flag,
+                    [W::I32Const(flag), W::GlobalGet(_), W::Call(declare), ..] if declare == "$fs_declare_binding" => *flag,
+                    _ => return None,
+                };
+                Some((key, flag == 1))
+            }),
+            _ => None,
+        };
+        if let Some((key, true)) = declared {
+            candidates.entry(key).and_modify(|old| {
+                if *old != Some(site.code) { *old = None; }
+            }).or_insert(Some(site.code));
+        }
+        let Some(calls) = calls else { continue };
+        // `reference = resolve(key); value = closure; put(reference, key, value)`.
+        let assigned = || match (list.get(..site.at)?, declaration) {
+            ([.., key, W::Call(resolve), W::LocalSet(reference), W::LocalGet(_)],
+             [W::LocalSet(value), W::LocalGet(reference2), key2, W::LocalGet(value2), W::Call(put), ..])
+                if resolve == "$fs_resolve_binding" && put == "$fs_put_binding_reference"
+                    && reference == reference2 && value == value2 && key.i32_identity() == key2.i32_identity() => key.i32_identity(),
+            _ => None,
+        };
+        let Some(key) = declared.map(|(key, _)| key).or_else(assigned) else { continue };
+        // The module whose code creates a closure is the one defining it.
+        let Some(own) = entries.get(index).and_then(|entry| calls.owners.get(entry.trim_start_matches('$'))).map(|&own| own as usize) else { continue };
+        if !calls.stable.get(own).is_some_and(|stable| stable.contains(&key)) && declared != Some((key, true)) {
+            continue;
+        }
+        per_module.entry((own, key)).and_modify(|old| {
             if *old != Some(site.code) { *old = None; }
         }).or_insert(Some(site.code));
     }
-    candidates.into_iter().filter_map(|(key, code)| {
-        let code = code?;
+    let target = |code: i32| -> Option<(i32, String)> {
         let entry = entries.get((code as usize).checked_sub(base)?)?;
         let body = format!("fs_scalar_body_{}", entry.trim_start_matches('$'));
         if graph.own(&body)?.reads_receiver || module.get_function_exact(&body)?.params.len() > 8 { return None; }
-        Some((key, (code, body)))
-    }).collect()
+        Some((code, body))
+    };
+    let global = candidates.into_iter().filter_map(|(key, code)| Some((key, target(code?)?))).collect();
+    let mut modules = vec![HashMap::new(); calls.map_or(0, |calls| calls.imports.len())];
+    for ((own, key), code) in per_module {
+        if let (Some(target), Some(targets)) = (code.and_then(target), modules.get_mut(own)) {
+            targets.insert(key, target);
+        }
+    }
+    (global, modules)
 }
 
 /// The functions this module creates as arrows: `bind_this` (or the derived
@@ -1681,12 +1832,14 @@ fn direct_calls(
     mut methods: HashMap<i32, (i32, String)>,
     poly_methods: HashMap<i32, [(i32, String); 2]>,
     inferred: HashMap<i32, (i32, String)>,
+    module_inferred: &[HashMap<i32, (i32, String)>],
     arrows: &BTreeSet<i32>,
     strictness_sites: &BTreeMap<i32, BTreeSet<i32>>,
     feedback: Option<&crate::call_feedback::Bodies>,
     native_wasm: bool,
     whole_script: bool,
     graph: &Graph,
+    calls: Option<&crate::module_bundle::ModuleCalls>,
     stats: &mut Stats,
 ) {
     use crate::call_feedback::script;
@@ -1705,6 +1858,23 @@ fn direct_calls(
     let poly_targets = poly_direct_targets(module, entries, base, marks);
     let new_bindings: BTreeSet<_> = inferred.keys().filter(|key| !targets.contains_key(key)).copied().collect();
     for (key, target) in inferred { targets.entry(key).or_insert(target); }
+    // A whole program of modules resolves names in each caller's module
+    // first (`module_targets`), and calls built-ins through their aliases'
+    // intrinsics (`ModuleCalls::aliases`).
+    let (module_direct, module_wide, module_aliases) = match calls {
+        Some(calls) => (
+            module_targets(module, entries, base, marks, false, calls, module_inferred),
+            module_targets(module, entries, base, marks, true, calls, &[]),
+            calls.aliases.iter().map(|aliases| aliases.iter().copied().collect::<HashMap<i32, &'static str>>()).collect(),
+        ),
+        None => (Vec::new(), Vec::new(), Vec::new()),
+    };
+    let caller_module = |name: &str| -> Option<usize> {
+        let calls = calls?;
+        let bare = name.trim_start_matches('$');
+        let bare = bare.strip_prefix("fs_scalar_body_").unwrap_or(bare);
+        calls.owners.get(bare).map(|&module| module as usize)
+    };
     // A literal can publish an existing named function as a differently
     // named method. Conflicting initializers have no useful static target.
     let mut aliases = HashMap::<i32, Option<i32>>::new();
@@ -1752,11 +1922,13 @@ fn direct_calls(
             module.get_function(&body).filter(|f| f.params.len() <= 8).map(|_| (code, body))
         })
         .collect();
-    if targets.is_empty() && wide_targets.is_empty() && methods.is_empty() && poly_targets.is_empty() && poly_methods.is_empty() && code_targets.is_empty() && feedback.is_none() && !native_wasm && !census {
+    let module_direct_empty = module_direct.iter().chain(&module_wide).all(HashMap::is_empty) && module_aliases.iter().all(HashMap::is_empty);
+    if targets.is_empty() && module_direct_empty && wide_targets.is_empty() && methods.is_empty() && poly_targets.is_empty() && poly_methods.is_empty() && code_targets.is_empty() && feedback.is_none() && !native_wasm && !census {
         return;
     }
     let numeric: BTreeSet<String> = if module.get_function(crate::numeric_returns::CALL).is_some() {
         targets.values().chain(methods.values()).chain(poly_targets.values().flatten()).chain(poly_methods.values().flatten()).chain(feedback_targets.values())
+            .chain(module_direct.iter().flat_map(HashMap::values))
             .filter(|(code, _)| *code >= 0)
             .map(|(_, scalar)| scalar.as_str())
             .chain(code_targets.values().map(String::as_str))
@@ -1772,6 +1944,7 @@ fn direct_calls(
     // unboxed (`numeric_arguments`); the entries sites call.
     let number_slots: HashMap<String, u8> = targets
         .values().chain(methods.values()).chain(poly_targets.values().flatten()).chain(poly_methods.values().flatten()).chain(feedback_targets.values())
+        .chain(module_direct.iter().flat_map(HashMap::values))
         .filter(|(code, _)| *code >= 0)
         .map(|(_, scalar)| scalar.as_str())
         .chain(code_targets.values().map(String::as_str))
@@ -1843,6 +2016,7 @@ fn direct_calls(
     for name in names {
         let body = module.get_function(&name).unwrap().body.clone();
         let mut caller_insns = crate::global_records::instruction_count(&body.borrow());
+        let caller_start = caller_insns;
         let mut inlined_locals = crate::spec_inline::ScratchLocals::default();
         let mut inlined_sites = 0usize;
         let mut script_guards = 0;
@@ -1864,6 +2038,11 @@ fn direct_calls(
         let mut poly_sites = 0usize;
         let mut construct_state = false;
         let relocatable=module.unit_table_base.is_some();
+        let own_module = caller_module(&name);
+        let own_direct = own_module.and_then(|module| module_direct.get(module)).filter(|targets| !targets.is_empty());
+        let own_wide = own_module.and_then(|module| module_wide.get(module)).filter(|targets| !targets.is_empty());
+        let own_aliases = own_module.and_then(|module| module_aliases.get(module)).filter(|aliases| !aliases.is_empty());
+        let target_of = |id: &i32| own_direct.and_then(|targets| targets.get(id)).or_else(|| targets.get(id));
         let resolve_mono_hint = |hint: &CalleeHint| -> Option<((i32, String), bool)> {
             match hint {
                 CalleeHint::Direct(target) => Some((target.clone(), false)),
@@ -1871,7 +2050,7 @@ fn direct_calls(
                     if *method && let Some(target) = methods.get(id) {
                         return Some((target.clone(), true));
                     }
-                    targets.get(id).map(|t| (t.clone(), *method))
+                    target_of(id).map(|t| (t.clone(), *method))
                 }
                 CalleeHint::Pair(..) => None,
             }
@@ -1907,7 +2086,8 @@ fn direct_calls(
                             id.i32_identity().map(|id| CalleeHint::Named(id, true))
                         }
                         // A module's cached variable read (src/module_sites.rs).
-                        [.., id, _, W::Call(read)] if read == "$fs_local_module_read_at" || read.starts_with(crate::module_sites::CONSTANT_PREFIX) => {
+                        [.., id, _, W::Call(read)] if read == "$fs_local_module_read_at" || read == "$fs_module_read_at"
+                            || read.starts_with(crate::module_sites::CONSTANT_PREFIX) => {
                             id.i32_identity().map(|id| CalleeHint::Named(id, false))
                         }
                         [.., W::Call(read)] if read.starts_with("$fs_global_read_") => {
@@ -1930,8 +2110,9 @@ fn direct_calls(
                             callees.insert(local.to_string(), direct);
                         }
                         Some(CalleeHint::Named(id, method))
-                            if targets.contains_key(&id)
-                                || (!method && wide_targets.contains_key(&id))
+                            if target_of(&id).is_some()
+                                || (!method && (wide_targets.contains_key(&id) || own_wide.is_some_and(|wide| wide.contains_key(&id))
+                                    || own_aliases.is_some_and(|aliases| aliases.contains_key(&id))))
                                 || poly_targets.contains_key(&id)
                                 || (method && (methods.contains_key(&id) || poly_methods.contains_key(&id))) =>
                         {
@@ -1945,12 +2126,12 @@ fn direct_calls(
                         }
                     }
                 }
-                W::Call(call) if call == crate::wide_calls::FRONTEND && !wide_targets.is_empty() => {
+                W::Call(call) if call == crate::wide_calls::FRONTEND && (!wide_targets.is_empty() || own_wide.is_some()) => {
                     let count = tarnik_ast::cursor::stack_effect(rewriter.module(), &instruction).0;
                     let Some(original) = operand_slices(rewriter.module(), rewriter.output(), count) else {
                         return Some(instruction);
                     };
-                    let Some((code_list, guard)) = wide_direct_call(&original, &instruction, callees, &wide_targets, marks, relocatable) else {
+                    let Some((code_list, guard)) = wide_direct_call(&original, &instruction, callees, &wide_targets, own_wide, marks, relocatable) else {
                         return Some(instruction);
                     };
                     if let Some(guard) = guard { local_guards.insert(guard); }
@@ -1990,11 +2171,37 @@ fn direct_calls(
                     let observed = observed_target.and_then(|target| feedback_targets.get(&target.body))
                         .filter(|(code, _)| *code < 0 || marks.contains_key(code) || construct && crate::call_feedback::constructs());
                     if observed.is_some() || feedback_pair.is_some() { observed_sites += 1; }
-                    if observed.is_none() && feedback_pair.is_none() && callees.is_empty() && targets.is_empty() && poly_targets.is_empty() && !observed_target.is_some_and(|t|t.body.starts_with("fs_wasm_source_")) && !native_wasm { return Some(instruction); }
+                    if observed.is_none() && feedback_pair.is_none() && callees.is_empty() && targets.is_empty() && own_direct.is_none() && poly_targets.is_empty() && !observed_target.is_some_and(|t|t.body.starts_with("fs_wasm_source_")) && !native_wasm { return Some(instruction); }
                     let count = tarnik_ast::cursor::stack_effect(rewriter.module(), &instruction).0;
                     let Some(original) = operand_slices(rewriter.module(), rewriter.output(), count) else {
                         return Some(instruction);
                     };
+                    // A call through a module's alias of a static built-in
+                    // (`var T = Array.isArray; T(x)`) takes the built-in's
+                    // call-site intrinsic, as `Array.isArray(x)` does: its
+                    // helper runs the built-in's common case when the callee
+                    // is the built-in, and makes exactly this site's call
+                    // (`fs_call_scalar`) otherwise.
+                    if call == "$fs_call_scalar" && observed.is_none()
+                        && let Some(aliases) = own_aliases
+                        && let [func @ [W::LocalGet(local)], this, a0, a1, a2, a3, [count], meta] = original.as_slice()
+                        && let Some(CalleeHint::Named(id, false)) = callees.get(local.as_str())
+                        && let Some(builtin) = aliases.get(id)
+                        && let Some(argc) = count.i32_identity().and_then(|argc| usize::try_from(argc).ok())
+                        && *meta == [W::ref_null_any()]
+                        && let Some(intrinsic) = jawsm::intrinsics::INTRINSICS.iter().find(|intrinsic| intrinsic.arity == argc
+                            && builtin.rsplit_once('.').is_some_and(|(_, method)| method == intrinsic.method))
+                        && [a0, a1, a2, a3][argc.min(4)..].iter().all(|slot| **slot == [W::ref_null_any()])
+                        && rewriter.module().get_function(intrinsic.helper.trim_start_matches('$')).is_some()
+                    {
+                        let mut code_list: Vec<W> = [func, this].into_iter().chain([a0, a1, a2, a3].into_iter().take(argc))
+                            .flat_map(|operand| operand.iter().cloned()).collect();
+                        code_list.push(W::call(intrinsic.helper));
+                        let operands = original.iter().map(|operand| operand.len()).sum();
+                        rewriter.replace_tail(operands, code_list);
+                        stats.aliases += 1;
+                        return None;
+                    }
                     // A Map or Set intrinsic's site (callee, receiver and
                     // its arguments) whose callee is the program's function
                     // calls it directly, as the scalar call the site would
@@ -2034,7 +2241,7 @@ fn direct_calls(
                             orig_func_local.and_then(|local| {
                                 let hint = callees.get(local).cloned().or_else(|| {
                                     binding_name(local)
-                                        .filter(|id| targets.contains_key(id))
+                                        .filter(|id| target_of(id).is_some())
                                         .map(|id| CalleeHint::Named(id, false))
                                 });
                                 match hint? {
@@ -2043,7 +2250,8 @@ fn direct_calls(
                                     }
                                     CalleeHint::Named(id, method) => {
                                         if !method && *this != [W::ref_null_any()] { return None; }
-                                        let binding = || (in_loop || !new_bindings.contains(&id)).then(|| targets.get(&id)).flatten();
+                                        let binding = || own_direct.and_then(|targets| targets.get(&id))
+                                            .or_else(|| (in_loop || !new_bindings.contains(&id)).then(|| targets.get(&id)).flatten());
                                         if method && (in_loop || !new_methods.contains(&id))
                                             && let Some(target) = methods.get(&id) {
                                             return Some((target.clone(), true, new_methods.contains(&id)));
@@ -2085,7 +2293,7 @@ fn direct_calls(
                     let inlined_in_place = |(code, scalar): &(i32, String)| *code >= 0 && leaf_codes.contains(code)
                         && scalar != name.as_str()
                         && rewriter.module().get_function(scalar).and_then(|callee| crate::spec_inline::try_inline(
-                            rewriter.module(), callee, &arguments, split, caller_insns, inlined_sites)).is_some();
+                            rewriter.module(), callee, &arguments, split, caller_insns, caller_insns.saturating_sub(caller_start), inlined_sites)).is_some();
                     if eligible && poly_sites < POLY_SITES_PER_FUNCTION && collection_intrinsic(call).is_none()
                         && let Some(pair) = &feedback_pair
                         && (!in_loop || split || pair.iter().all(|(target, _)| inlined_in_place(target)))
@@ -2117,7 +2325,7 @@ fn direct_calls(
                                 numeric: &numeric, number_slots: &number_slots, split_result,
                             };
                             let mut state = PolyState {
-                                caller_insns: &mut caller_insns, inlined_sites: &mut inlined_sites,
+                                caller_insns: &mut caller_insns, inlined_sites: &mut inlined_sites, caller_start,
                                 inlined_locals: &mut inlined_locals, spec_inlined_total: &mut spec_inlined_total,
                                 plain_split: &mut plain_split, number_entries: &mut number_entries,
                                 numeric_used: &mut numeric_used, used_external: &mut used_external,
@@ -2181,10 +2389,10 @@ fn direct_calls(
                         // need the lexical-this check.
                         let is_leaf = *code >= 0 && leaf_codes.contains(code);
                         let spec_inlined = (is_leaf && !protocol && !construct && scalar != name.as_str()
-                            && (in_loop || caller_insns <= 160))
+                            && (in_loop || caller_insns <= 160 || crate::spec_inline::large_caller(caller_insns)))
                             .then(|| {
                                 let callee_fn = rewriter.module().get_function(scalar)?;
-                                crate::spec_inline::try_inline(rewriter.module(), callee_fn, &arguments, split, caller_insns, inlined_sites)
+                                crate::spec_inline::try_inline(rewriter.module(), callee_fn, &arguments, split, caller_insns, caller_insns.saturating_sub(caller_start), inlined_sites)
                             })
                             .flatten();
                         if let Some(inlined) = spec_inlined {
@@ -2253,7 +2461,10 @@ fn direct_calls(
                             (false, true) => "$fs_local_method_target",
                             (true, true) => "$fs_local_method_agnostic_target",
                         }};
-                        let inline = base != 0 && in_loop && !use_feedback && !protocol;
+                        // A unit's, or in a module graph's loops (whose callers
+                        // are often past Wasmtime's inlining threshold, so the
+                        // out-of-line guard would stay a call).
+                        let inline = (base != 0 || calls.is_some()) && in_loop && !use_feedback && !protocol;
                         if !inline && (agnostic || receiver_guard) {
                             local_guards.insert((guard, agnostic, receiver_guard));
                         }
@@ -2450,7 +2661,7 @@ fn direct_calls(
                                 number_slots: &number_slots, split_result,
                             };
                             let mut state = PolyState {
-                                caller_insns: &mut caller_insns, inlined_sites: &mut inlined_sites,
+                                caller_insns: &mut caller_insns, inlined_sites: &mut inlined_sites, caller_start,
                                 inlined_locals: &mut inlined_locals, spec_inlined_total: &mut spec_inlined_total,
                                 plain_split: &mut plain_split, number_entries: &mut number_entries,
                                 numeric_used: &mut numeric_used, used_external: &mut used_external,
@@ -3221,6 +3432,7 @@ struct PolySite<'a> {
 struct PolyState<'a> {
     caller_insns: &'a mut usize,
     inlined_sites: &'a mut usize,
+    caller_start: usize,
     inlined_locals: &'a mut crate::spec_inline::ScratchLocals,
     spec_inlined_total: &'a mut usize,
     plain_split: &'a mut bool,
@@ -3264,7 +3476,7 @@ fn poly_arm(site: &PolySite, state: &mut PolyState, (code, scalar): &(i32, Strin
     let spec_inlined = (site.inline && is_leaf && scalar != site.caller)
         .then(|| {
             let callee_fn = site.module.get_function(scalar)?;
-            crate::spec_inline::try_inline(site.module, callee_fn, arguments, split, *state.caller_insns, *state.inlined_sites)
+            crate::spec_inline::try_inline(site.module, callee_fn, arguments, split, *state.caller_insns, state.caller_insns.saturating_sub(state.caller_start), *state.inlined_sites)
         })
         .flatten();
     if let Some(inlined) = spec_inlined {

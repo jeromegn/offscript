@@ -945,8 +945,21 @@ fn finish_partition(
                 .unwrap_or_default()
                 .into_iter()
                 .collect();
-            time("call protocol", || {
-                crate::call_protocol::mark(&mut module, None, &Default::default(), None, false, Some(&program), translator.web_features != u64::MAX && translator.web_features & crate::web_platform::bit(crate::web_platform::Group::Wasm)!=0)
+            let native_wasm = translator.web_features != u64::MAX && translator.web_features & crate::web_platform::bit(crate::web_platform::Group::Wasm)!=0;
+            // A module graph's call sites resolve names in their own module
+            // (docs/whole-program-call-inlining.md); a typed entry is its
+            // function's module's.
+            let calls = matches!(partition, Partition::Whole).then(crate::module_bundle::take_calls).flatten().map(|mut calls| {
+                for (function, entry, _) in typed_entries.iter().flatten() {
+                    if let Some(&owner) = calls.owners.get(function.trim_start_matches('$')) {
+                        calls.owners.insert(entry.trim_start_matches('$').to_owned(), owner);
+                    }
+                }
+                calls
+            });
+            time("call protocol", || match &calls {
+                Some(calls) => crate::call_protocol::mark_modules(&mut module, &program, native_wasm, calls),
+                None => crate::call_protocol::mark(&mut module, None, &Default::default(), None, false, Some(&program), native_wasm),
             })
         })
         .transpose()?;
