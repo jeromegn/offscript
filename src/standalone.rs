@@ -893,11 +893,17 @@ impl Bundle {
         };
         self.load_sections()?;
         crate::intl_use_system_locale();
-        let module = match self.native_module(&crate::http::prepared::engine_for_precompiled(Some(HTTP_INITIAL_HEAP))?) {
+        // The native code was compiled for the default initial GC heap, which
+        // Wasmtime checks when loading it; another size compiles the Wasm.
+        let native = match options.gc_heap_bytes {
+            HTTP_INITIAL_HEAP => self.native_module(&crate::http::prepared::engine_for_precompiled(Some(HTTP_INITIAL_HEAP))?),
+            _ => None,
+        };
+        let module = match native {
             Some(module) => module,
             None => {
                 let wasm = self.decode(Part::Wasm)?;
-                let engine = crate::http::prepared::engine_with_gc_heap(Some(HTTP_INITIAL_HEAP))?;
+                let engine = crate::http::prepared::engine_with_gc_heap(Some(options.gc_heap_bytes))?;
                 Module::new(&engine, &wasm).map_err(|e| anyhow::anyhow!("{e:#}"))?
             }
         };
@@ -946,9 +952,12 @@ fn http_help(program: &str) -> String {
         "{program} (an Offscript HTTP application)
 
 Usage: [--listen IP:PORT] [--workers N] [--timeout-ms N] [--max-requests N]
-       [--gc-target-percent N] [--gc-idle-ms N] [--native-heap-idle-ms N] [--memory-details]
+       [--gc-heap-mib N] [--gc-target-percent N] [--gc-idle-ms N]
+       [--native-heap-idle-ms N] [--memory-details]
 
 Default listen: 127.0.0.1:8000. See offscript --help (serve) for the options.
+--gc-heap-mib (default 2) other than 2 compiles the program at startup instead
+of loading its native code.
 "
     )
 }
@@ -959,6 +968,7 @@ struct HttpOptions {
     workers: usize,
     timeout_ms: u64,
     max_requests: usize,
+    gc_heap_bytes: u64,
     gc_target_percent: Option<u8>,
     gc_idle_ms: u64,
     native_heap_idle_ms: u64,
@@ -974,6 +984,7 @@ impl HttpOptions {
             workers: 1,
             timeout_ms: 30_000,
             max_requests: 256,
+            gc_heap_bytes: HTTP_INITIAL_HEAP,
             gc_target_percent: None,
             gc_idle_ms: 1000,
             native_heap_idle_ms: 0,
@@ -996,6 +1007,13 @@ impl HttpOptions {
                 "--max-requests" => {
                     options.max_requests = value()?.parse()?;
                     ensure!(options.max_requests > 0, "--max-requests must be positive");
+                }
+                "--gc-heap-mib" => {
+                    options.gc_heap_bytes = value()?
+                        .parse::<u64>()?
+                        .checked_mul(1024 * 1024)
+                        .context("heap size overflow")?;
+                    ensure!(options.gc_heap_bytes > 0, "--gc-heap-mib must be positive");
                 }
                 "--gc-target-percent" => {
                     let percent = value()?.parse()?;
@@ -1459,5 +1477,15 @@ mod tests {
         let cwasm = precompile(&wasm, Runtime::Script, &StandaloneTarget::Host(crate::PrecompileTarget::Native)).unwrap();
         let http = Engine::new(&runtime_config(Runtime::Http)).unwrap();
         assert!(unsafe { Module::deserialize(&http, &cwasm) }.is_err());
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn http_options_take_an_initial_gc_heap() {
+        let parse = |args: &[&str]| HttpOptions::parse(args.iter().map(|a| a.to_string()));
+        assert_eq!(parse(&[]).unwrap().unwrap().gc_heap_bytes, HTTP_INITIAL_HEAP);
+        assert_eq!(parse(&["--gc-heap-mib", "8"]).unwrap().unwrap().gc_heap_bytes, 8 << 20);
+        assert!(parse(&["--gc-heap-mib", "0"]).is_err());
+        assert!(parse(&["--gc-heap-mib"]).is_err());
     }
 }

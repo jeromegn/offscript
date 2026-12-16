@@ -528,6 +528,73 @@ async fn utf8_decoding_matches_replacement_semantics_for_arbitrary_bytes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn utf8_encoding_matches_utf16_semantics_for_flat_and_rope_strings() {
+    // Each request builds its string afresh, so ropes reach the encoder
+    // unflattened; `/units` reports the same string's UTF-16 code units.
+    let source = r#"
+      function cases() {
+        var rep = function (s, n) { var out = ''; for (var i = 0; i < n; i++) out = out + s; return out; };
+        var long = rep('abcdefgh', 12), mid = rep('été ', 20);
+        var leftDeep = '<p>' + rep('x', 70);
+        for (var i = 0; i < 1500; i++) leftDeep = leftDeep + 'a·';
+        var asciiDeep = rep('y', 70) + 'z';
+        for (var j = 0; j < 1500; j++) asciiDeep = asciiDeep + 'ab';
+        var latin = '';
+        for (var c = 0; c < 256; c++) latin += String.fromCharCode(c);
+        var wide = '';
+        for (var w = 0; w < 0x900; w += 7) wide += String.fromCharCode(w);
+        var tree = '';
+        for (var k = 0; k < 12; k++) {
+          var li = '<li class="card">' + ('<h3>Plan ' + k + '</h3>' + long) + '<p>iad · ' + k + '</p>' + '</li>';
+          tree += li;
+        }
+        return [
+          '', 'Hello, world!', 'café · naïve', '€ and 😀 ·',
+          '\ud800x\udc00\ud83d', '􏿿\udc00\ud800',
+          long + long + long, 'x' + long + 'y',
+          rep('a', 40) + '·' + long, mid + long + mid,
+          long + '·' + rep('b', 70) + '€',
+          (rep('a', 70) + '\ud83d') + ('\ude00' + rep('b', 70)),
+          (rep('a', 70) + '\ud83d') + ('x' + rep('b', 70)),
+          rep('a', 70) + ('\ude00' + rep('b', 70)),
+          leftDeep, asciiDeep, latin, latin.slice(100, 220), (long + latin).slice(60, 200),
+          wide, wide + latin + long, '<!doctype html>' + '<ul>' + tree + '</ul>',
+          rep('ÿ\u0080', 50) + rep('\u007f', 30),
+        ];
+      }
+      serve(function (request) {
+        var parts = request.url.split('/'), index = +parts[parts.length - 1];
+        var kind = parts[parts.length - 2], all = cases();
+        if (kind === 'count') return new Response('' + all.length);
+        var text = all[index];
+        if (kind === 'enc') return new Response(text);
+        var units = [];
+        for (var i = 0; i < text.length; i++) units.push(text.charCodeAt(i));
+        return new Response(JSON.stringify(units));
+      });
+    "#;
+    let server = http::start(config(source)).await.unwrap();
+    let client = reqwest::Client::new();
+    let base = format!("http://{}", server.address);
+    let get = |path: String| {
+        let client = client.clone();
+        async move { client.get(path).send().await.unwrap().bytes().await.unwrap() }
+    };
+    let count: usize = std::str::from_utf8(&get(format!("{base}/count/0")).await)
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(count, 23);
+    for index in 0..count {
+        let encoded = get(format!("{base}/enc/{index}")).await;
+        let units: Vec<u16> = serde_json::from_slice(&get(format!("{base}/units/{index}")).await).unwrap();
+        let expected = String::from_utf16_lossy(&units);
+        assert_eq!(encoded.as_ref(), expected.as_bytes(), "case {index}");
+    }
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guest_generated_stream_obeys_pulls_and_exposes_body_consumption() {
     let server = http::start(config(
         r#"
