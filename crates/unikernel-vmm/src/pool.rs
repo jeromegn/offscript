@@ -8,7 +8,7 @@ use crate::snapshot::{
 };
 use crate::{HostMapping, UnikernelImage};
 use anyhow::{Context, Result, ensure};
-use kvm_bindings::{CpuId, KVM_MAX_CPUID_ENTRIES};
+use kvm_bindings::CpuId;
 use kvm_ioctls::Kvm;
 use offscript_unikernel_abi::{HUGE_PAGE_SIZE, PAGE_SIZE, PT_SLOT1_COUNT, SLOT1_MAX_LEN};
 use std::sync::Arc;
@@ -26,14 +26,13 @@ pub struct SharedKvmContext {
 
 impl SharedKvmContext {
     pub fn new() -> Result<Self> {
-        let kvm = Arc::new(Kvm::new().context("opening /dev/kvm")?);
+        let kvm = Arc::new(crate::ring_backend::open_kvm()?);
         Self::from_kvm(kvm)
     }
 
     pub fn from_kvm(kvm: Arc<Kvm>) -> Result<Self> {
         let cpuid = Arc::new(
-            kvm.get_supported_cpuid(KVM_MAX_CPUID_ENTRIES)
-                .context("caching KVM_GET_SUPPORTED_CPUID")?,
+            crate::ring_backend::supported_cpuid(&kvm).context("caching KVM_GET_SUPPORTED_CPUID")?,
         );
         Ok(Self { kvm, cpuid })
     }

@@ -20,9 +20,13 @@ use crate::nvme_emu::{NvmeDeviceSnapshot, NvmeDisk, NvmeEmulator};
 use crate::hugepages::{
     self, HugepageMode, HugepagePolicy, Slot3Backing, Stage2PageStats, VmaSmaps,
 };
+use crate::ring_backend::{
+    GuestVcpu, GuestVm, at_hypercall_boundary, kvm_regs_from_ring, ring_regs_from_kvm,
+    synthesized_sregs,
+};
 use crate::{
-    HostMapping, RunReport, RunRequest, UnikernelImage, configure_vcpu_long_mode,
-    fresh_rng_seed, populate_boot_tables, seed_or_fresh,
+    HostMapping, RunReport, RunRequest, UnikernelImage, fresh_rng_seed, populate_boot_tables,
+    seed_or_fresh,
 };
 use anyhow::{Context, Result, bail, ensure};
 use kvm_bindings::{
@@ -33,7 +37,7 @@ use kvm_bindings::{
 use kvm_ioctls::{Kvm, VcpuExit, VcpuFd, VmFd};
 use offscript_unikernel_abi::*;
 use sha2::{Digest, Sha256};
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::RawFd;
 use std::ptr;
 use std::sync::{Arc, Once};
 use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU64, Ordering};
@@ -168,6 +172,83 @@ impl VcpuSnapshot {
 
     pub fn capture(vcpu: &VcpuFd) -> Result<Self> {
         Self::capture_with_slot0(vcpu, None, false)
+    }
+
+    /// [`Self::capture_with_slot0`] on either backend. A ring vCPU stops
+    /// after its hypercall `syscall` (no port I/O left to complete); the
+    /// module owns its FPU state and segment setup, so the capture records
+    /// the Ring 0 boot segments and the reset FPU state, which is exact at a
+    /// hypercall boundary (SysV leaves no XMM register live across a call)
+    /// and is all a ring capture may be taken at.
+    pub(crate) fn capture_guest(
+        vcpu: &GuestVcpu,
+        slot0: Option<&[u8]>,
+        advance_pio_out: bool,
+    ) -> Result<Self> {
+        match vcpu {
+            GuestVcpu::Kvm(v) => Self::capture_with_slot0(v, slot0, advance_pio_out),
+            GuestVcpu::Ring(r) => {
+                let regs = r.state().regs;
+                if let Some(s0) = slot0 {
+                    ensure!(
+                        at_hypercall_boundary(s0, regs.rip),
+                        "a ring vCPU can only be captured at a hypercall (rip={:#x})",
+                        regs.rip
+                    );
+                }
+                Ok(Self::from_ring(&regs, r.device().tsc_khz()))
+            }
+        }
+    }
+
+    fn from_ring(regs: &RingRegs, tsc_khz: u64) -> Self {
+        // FXSAVE legacy area: FCW = 0x37f, MXCSR = 0x1f80; XSTATE_BV = 0
+        // (every component in its init state).
+        let mut xsave_region = [0u32; 1024];
+        xsave_region[0] = 0x037f;
+        xsave_region[6] = 0x1f80;
+        let mut xcrs = kvm_xcrs::default();
+        xcrs.nr_xcrs = 1;
+        xcrs.xcrs[0].value = 0x7;
+        // SAFETY: `rdtsc` is unprivileged; a KVM restore continues the TSC.
+        let tsc = unsafe { core::arch::x86_64::_rdtsc() };
+        Self {
+            regs: kvm_regs_from_ring(regs),
+            sregs: synthesized_sregs(regs.fs_base, regs.gs_base),
+            xsave_region,
+            xcrs,
+            mp_state: kvm_mp_state::default(),
+            vcpu_events: kvm_vcpu_events::default(),
+            msrs: vec![
+                (MSR_IA32_TSC, tsc),
+                (MSR_FS_BASE, regs.fs_base),
+                (MSR_GS_BASE, regs.gs_base),
+                (MSR_KERNEL_GS_BASE, 0),
+            ],
+            tsc_khz: u32::try_from(tsc_khz).unwrap_or(u32::MAX),
+            nvme: None,
+        }
+    }
+
+    /// Load this state into `vcpu` ([`Self::apply_to_existing`] on KVM). The
+    /// ring takes the GPRs, RIP, RFLAGS and FS/GS bases, and refuses a state
+    /// that is not at a hypercall boundary (its live FPU/SSE registers
+    /// cannot be restored through the module).
+    pub(crate) fn apply_to_guest(&self, vcpu: &mut GuestVcpu, slot0: &[u8]) -> Result<()> {
+        match vcpu {
+            GuestVcpu::Kvm(v) => self.apply_to_existing(v),
+            GuestVcpu::Ring(r) => {
+                ensure!(
+                    at_hypercall_boundary(slot0, self.regs.rip),
+                    "snapshot rip {:#x} is not at a hypercall: the ring backend cannot \
+                     restore its live FPU/SSE state",
+                    self.regs.rip
+                );
+                r.state_mut().regs =
+                    ring_regs_from_kvm(&self.regs, self.sregs.fs.base, self.sregs.gs.base);
+                Ok(())
+            }
+        }
     }
 
     pub fn restore_into(&self, kvm: &Kvm, vm: &VmFd) -> Result<VcpuFd> {
@@ -998,11 +1079,10 @@ struct PreemptGuard {
 }
 
 impl PreemptGuard {
-    fn arm(vcpu: &mut VcpuFd) -> Result<(Self, PreemptHandle)> {
+    fn arm(imm_ptr: *mut u8) -> Result<(Self, PreemptHandle)> {
         ensure_sigusr1_handler();
         let tid = unsafe { libc::pthread_self() };
         let tid_u64 = tid as u64;
-        let imm_ptr = &raw mut vcpu.get_kvm_run().immediate_exit;
         let state = Arc::new(AtomicU8::new(PREEMPT_ARMED));
         for (i, slot) in PREEMPT_SLOTS.iter().enumerate() {
             if slot
@@ -1277,8 +1357,8 @@ impl Slot1Backing {
 
 /// Live or idle KVM microVM instance (consumes **0 OS threads** while idle).
 pub struct WarmVm {
-    vm: VmFd,
-    vcpu: VcpuFd,
+    vm: GuestVm,
+    vcpu: GuestVcpu,
     slot1: Option<Slot1Backing>,
     slot1_written_len: usize,
     slot1_dirty_from_memfd: bool,
@@ -1462,6 +1542,7 @@ impl WarmVm {
     /// non-blocking async schedulers (`crate::async_storage`).
     pub(crate) fn step_parts_mut(&mut self) -> WarmVmStepParts<'_> {
         WarmVmStepParts {
+            control_flags: self.vm.control_flags(),
             vcpu: &mut self.vcpu,
             slot2: &mut self.slot2,
             slot3: &mut self.slot3,
@@ -1516,7 +1597,7 @@ impl WarmVm {
             kernel.runtime_cwasm.is_some(),
             "L0 capture requires Slot 0 runtime.cwasm"
         );
-        let vm = kvm.create_vm().context("create_vm for L0")?;
+        let vm = GuestVm::create(kvm, "L0 capture")?;
         let slot2_len = HUGE_PAGE_SIZE as usize;
         let mut slot2 = HostMapping::anonymous(slot2_len, false)?;
         let slot3_len = slot3_size_bytes
@@ -1540,8 +1621,8 @@ impl WarmVm {
             slot3_len,
         );
 
-        let mut vcpu = configure_vcpu_long_mode(kvm, &vm, kernel.entry_rip)?;
-        let tsc_khz = u64::from(vcpu.get_tsc_khz().unwrap_or(4_500_000));
+        let mut vcpu = GuestVcpu::boot(&vm, kvm, kernel)?;
+        let tsc_khz = vcpu.tsc_khz();
         let wall_ns = now_wall_ns();
         {
             let ctrl = unsafe { &mut *(slot2.as_mut_ptr() as *mut ControlPage) };
@@ -1555,7 +1636,7 @@ impl WarmVm {
             ctrl.tsc_khz = tsc_khz;
             ctrl.wall_clock_ns = wall_ns;
             ctrl.rng_seed = fresh_rng_seed();
-            ctrl.flags = FLAG_CHECKPOINT_L0;
+            ctrl.flags = FLAG_CHECKPOINT_L0 | vm.control_flags();
             kernel.populate_slot0_control(ctrl);
             ctrl.host_cap_flags &= !HOST_CAP_WASI_FS;
         }
@@ -1609,7 +1690,7 @@ impl WarmVm {
             }
         }
 
-        let vcpu_snap = VcpuSnapshot::capture_with_slot0(&vcpu, Some(kernel.slot0.as_slice()), true)?;
+        let vcpu_snap = VcpuSnapshot::capture_guest(&vcpu, Some(kernel.slot0.as_slice()), true)?;
         let slot0_sha256 = kernel.slot0_sha256;
 
         // For L0, capture EVERY non-zero 4 KiB page of Slot 3 (includes both
@@ -1674,9 +1755,7 @@ impl WarmVm {
         resume_generation: u64,
         hugepage_mode: HugepageMode,
     ) -> Result<Self> {
-        let cpuid = kvm
-            .get_supported_cpuid(KVM_MAX_CPUID_ENTRIES)
-            .context("get_supported_cpuid")?;
+        let cpuid = crate::ring_backend::supported_cpuid(kvm)?;
         let slot1 = if let Some(bytes) = cwasm_bytes.filter(|b| !b.is_empty()) {
             let slot1_len = bytes
                 .len()
@@ -1796,6 +1875,14 @@ impl WarmVm {
         // spawned from a template, a hibernated `L2` resuming): never restore
         // without one.
         let rng_seed = seed_or_fresh(rng_seed);
+        let vm = GuestVm::create(kvm, "restore")?;
+        // The ring has no dirty log: keep Slot 3 a CoW `memfd` mapping so a
+        // reset is one `MADV_DONTNEED` + `OFFSCRIPT_RING_INVAL_RANGE`.
+        let slot3_backing = if vm.is_ring() {
+            Slot3Backing { dirty_log: false, ..Slot3Backing::COW_4K }
+        } else {
+            slot3_backing
+        };
         let hugepage_mode = match (slot3_backing.private, slot3_backing.policy, kernel.slot0_hugepage_mode) {
             (true, HugepagePolicy::Huge2M, _) => HugepageMode::FullCompute2M,
             (_, _, HugepageMode::Disabled) => HugepageMode::Disabled,
@@ -1837,7 +1924,6 @@ impl WarmVm {
             );
         }
 
-        let vm = kvm.create_vm().context("create_vm for restore")?;
         let slot2 = HostMapping::anonymous(HUGE_PAGE_SIZE as usize, false)?;
         let slot3 = base_template.map_slot3_with_backing(slot3_backing, extra_deltas)?;
         let slot3_dirty_log = slot3_backing.dirty_log;
@@ -1858,7 +1944,10 @@ impl WarmVm {
             ctrl.slot3_gpa = SLOT3_GPA;
             ctrl.slot3_len = base_template.slot3_len as u64;
             ctrl.heap_start_gpa = kernel.rw_end_gpa;
-            ctrl.tsc_khz = u64::from(top_vcpu.tsc_khz.max(1_000_000));
+            ctrl.tsc_khz = vm
+                .ring_tsc_khz()
+                .unwrap_or_else(|| u64::from(top_vcpu.tsc_khz.max(1_000_000)));
+            ctrl.flags |= vm.control_flags();
             ctrl.wall_clock_ns = wall_ns;
             ctrl.rng_seed = rng_seed;
             ctrl.resume_generation = resume_generation;
@@ -1866,7 +1955,7 @@ impl WarmVm {
             ctrl.host_cap_flags &= !HOST_CAP_WASI_FS;
         }
 
-        let vcpu = top_vcpu.restore_into_with_cpuid(&vm, cpuid)?;
+        let vcpu = GuestVcpu::restore(&vm, top_vcpu, cpuid, kernel)?;
 
         unsafe {
             vm.set_user_memory_region(kvm_userspace_memory_region {
@@ -1981,7 +2070,7 @@ impl WarmVm {
         };
         ensure!(cwasm_len > 0 && cwasm_len <= slot1.len(), "Slot 1 holds no unit.cwasm");
         ensure!((slot1.len() as u64) <= SLOT1_MAX_LEN, "Slot 1 .cwasm exceeds 256 MiB");
-        let vm = kvm.create_vm().context("create_vm for a fresh boot")?;
+        let vm = GuestVm::create(kvm, "a fresh boot")?;
         let slot2 = HostMapping::anonymous(HUGE_PAGE_SIZE as usize, false)?;
         let slot3_len = slot3_size_bytes.max(4 << 20).next_multiple_of(HUGE_PAGE_SIZE as usize);
         let mut slot3 = HostMapping::anonymous_with_policy(slot3_len, HugepagePolicy::Small4K)?;
@@ -1991,8 +2080,8 @@ impl WarmVm {
         }
         populate_boot_tables(slot3.as_mut_slice(), kernel.slot0.len(), slot1.len(), slot2.len(), slot3_len);
 
-        let vcpu = configure_vcpu_long_mode(kvm, &vm, kernel.entry_rip)?;
-        let tsc_khz = u64::from(vcpu.get_tsc_khz().unwrap_or(4_500_000));
+        let vcpu = GuestVcpu::boot(&vm, kvm, kernel)?;
+        let tsc_khz = vcpu.tsc_khz();
         {
             let ctrl = unsafe { &mut *(slot2.as_mut_ptr() as *mut ControlPage) };
             ctrl.magic = CONTROL_MAGIC;
@@ -2008,6 +2097,7 @@ impl WarmVm {
             ctrl.wall_clock_ns = now_wall_ns();
             ctrl.rng_seed = rng_seed;
             ctrl.resume_generation = resume_generation;
+            ctrl.flags |= vm.control_flags();
             kernel.populate_slot0_control(ctrl);
             ctrl.host_cap_flags &= !HOST_CAP_WASI_FS;
         }
@@ -2108,13 +2198,15 @@ impl WarmVm {
 
     /// Installed stage-2 leaves of this VM by size (KVM binary stats).
     pub fn stage2_page_stats(&self) -> std::io::Result<Stage2PageStats> {
-        hugepages::read_kvm_stage2_page_stats(self.vm.as_raw_fd())
+        self.vm.stage2_page_stats()
     }
 
     /// Bring Slot 3 back to a 4 KiB CoW `memfd` mapping with dirty logging
     /// after a `MAP_FIXED` remap (no-op for VMs that never left that state).
     fn after_slot3_cow_remap(&mut self) -> Result<()> {
-        if !self.slot3_dirty_log {
+        // The ring has no dirty log to enable; it drops its stale mappings.
+        self.vm.backing_changed()?;
+        if !self.slot3_dirty_log && !self.vm.is_ring() {
             unsafe {
                 self.vm
                     .set_user_memory_region(kvm_userspace_memory_region {
@@ -2155,7 +2247,9 @@ impl WarmVm {
         ctrl.export_name_len = name_bytes.len() as u32;
         ctrl.export_name[..name_bytes.len()].copy_from_slice(name_bytes);
         ctrl.repeat_calls = req.repeat_calls;
-        ctrl.flags = extra_flags | if self.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
+        ctrl.flags = extra_flags
+            | self.vm.control_flags()
+            | if self.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
         Ok(())
     }
 
@@ -2400,7 +2494,7 @@ impl WarmVm {
         }
         self.dirty_log_dirty = true;
 
-        let (_guard, handle) = PreemptGuard::arm(&mut self.vcpu)?;
+        let (_guard, handle) = PreemptGuard::arm(self.vcpu.immediate_exit_ptr())?;
         on_armed(handle);
 
         let mut console = String::new();
@@ -2562,7 +2656,9 @@ impl WarmVm {
             let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
             ctrl.ingress_len = ingress.len() as u32;
             ctrl.request_id = self.request_seq;
-            ctrl.flags = FLAG_REQUEST_LOOP | if self.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
+            ctrl.flags = FLAG_REQUEST_LOOP
+                | self.vm.control_flags()
+                | if self.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
         }
         self.dirty_log_dirty = true;
         Ok(())
@@ -2579,7 +2675,9 @@ impl WarmVm {
     ) -> Result<StreamTurnReport> {
         {
             let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
-            ctrl.flags = FLAG_REQUEST_LOOP | if self.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
+            ctrl.flags = FLAG_REQUEST_LOOP
+                | self.vm.control_flags()
+                | if self.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
         }
         self.run_request_turn(fetch, on_event)
     }
@@ -2819,6 +2917,9 @@ impl WarmVm {
         template: &MaterializedSnapshot,
         new_rng_seed: [u64; 4],
     ) -> Result<usize> {
+        if self.vm.is_ring() {
+            return self.reset_ring_slot3_and_vcpu(template, new_rng_seed);
+        }
         self.drain_dirty_log_into_pending()?;
         let clean = template.clean_slice();
         let dst = self.slot3.as_mut_slice();
@@ -2838,7 +2939,8 @@ impl WarmVm {
                 w &= w - 1;
             }
         }
-        template.top_vcpu.apply_to_existing(&self.vcpu)?;
+        let slot0 = self.slot0();
+        template.top_vcpu.apply_to_guest(&mut self.vcpu, slot0)?;
         self.host_caps.reset(self.slot2.as_mut_slice());
         self.sync_control_wasi_cap();
         self.reset_spsc_ring();
@@ -2848,6 +2950,56 @@ impl WarmVm {
         ctrl.rng_seed = seed_or_fresh(new_rng_seed);
         ctrl.wall_clock_ns = now_wall_ns();
         Ok(reset_pages)
+    }
+
+    /// [`Self::reset_slot3_and_vcpu`] on the ring, which has no dirty log:
+    /// discard every private Slot 3 page (`MADV_DONTNEED` back to the
+    /// template `memfd`, or a `MAP_FIXED` remap onto it), then drop the
+    /// module's stale mappings with `OFFSCRIPT_RING_INVAL_RANGE` so the next
+    /// run re-faults from the template. Returns 0 (no page count without a
+    /// dirty log).
+    fn reset_ring_slot3_and_vcpu(
+        &mut self,
+        template: &MaterializedSnapshot,
+        new_rng_seed: [u64; 4],
+    ) -> Result<usize> {
+        ensure!(
+            template.slot3_len == self.slot3_len,
+            "reset template Slot 3 is {} bytes, the VM's is {}",
+            template.slot3_len,
+            self.slot3_len
+        );
+        if !self.slot3_private && self.slot3_memfd == template.memfd() {
+            self.reclaim_idle_cow()?;
+        } else {
+            template.remap_cow_fixed(self.slot3.as_mut_ptr(), self.slot3_len)?;
+            self.slot3_memfd = template.memfd();
+            self.base_l0_hash = template.base_l0_hash;
+            self.diverged_from_l0_bitmap
+                .copy_from_slice(&template.delta_page_bitmap);
+            self.after_slot3_cow_remap()?;
+        }
+        self.pending_dirty_bitmap.fill(0);
+        self.dirty_log_dirty = false;
+        let slot0 = self.slot0();
+        template.top_vcpu.apply_to_guest(&mut self.vcpu, slot0)?;
+        self.host_caps.reset(self.slot2.as_mut_slice());
+        self.sync_control_wasi_cap();
+        self.reset_spsc_ring();
+        self.resume_generation = self.resume_generation.wrapping_add(1);
+        let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
+        ctrl.resume_generation = self.resume_generation;
+        ctrl.rng_seed = seed_or_fresh(new_rng_seed);
+        ctrl.wall_clock_ns = now_wall_ns();
+        Ok(0)
+    }
+
+    /// Slot 0 bytes (shared kernel image; outlives the VM).
+    #[inline]
+    fn slot0(&self) -> &'static [u8] {
+        // SAFETY: Slot 0 is the `UnikernelImage`'s shared mapping, which the
+        // owner keeps alive for every VM restored from it.
+        unsafe { std::slice::from_raw_parts(self.slot0_ptr, self.slot0_len) }
     }
 
     /// Reclaim private CoW pages on an idle VM via `madvise(MADV_DONTNEED)`,
@@ -2873,7 +3025,7 @@ impl WarmVm {
                 std::io::Error::last_os_error()
             );
         }
-        Ok(())
+        self.vm.backing_changed()
     }
 
     /// Reclaim ALL private CoW Slot 3 pages (plus Slot 2 ingress pages beyond
@@ -2913,8 +3065,10 @@ impl WarmVm {
                 );
             }
             self.last_ingress_len = 0;
+            self.vm.backing_changed()?;
         }
-        template.top_vcpu.apply_to_existing(&self.vcpu)?;
+        let slot0 = self.slot0();
+        template.top_vcpu.apply_to_guest(&mut self.vcpu, slot0)?;
         self.host_caps.clear_state_only();
         self.reset_spsc_ring();
         self.resume_generation = self.resume_generation.wrapping_add(1);
@@ -2944,6 +3098,7 @@ impl WarmVm {
             self.slot1_written_len = mat.cwasm_len;
             self.slot1_dirty_from_memfd = false;
             self.slot1_sha256 = mat.sha256;
+            self.vm.backing_changed()?;
         }
         Ok(())
     }
@@ -3154,7 +3309,9 @@ impl WarmVm {
             }
         }
 
-        template.top_vcpu.apply_to_existing(&self.vcpu)?;
+        let slot0 = self.slot0();
+
+        template.top_vcpu.apply_to_guest(&mut self.vcpu, slot0)?;
         self.reset_spsc_ring();
         self.host_caps.reset(self.slot2.as_mut_slice());
         self.sync_control_wasi_cap();
@@ -3167,7 +3324,8 @@ impl WarmVm {
         ctrl.resume_generation = self.resume_generation;
         ctrl.rng_seed = seed_or_fresh(new_rng_seed);
         ctrl.wall_clock_ns = now_wall_ns();
-        ctrl.flags = FLAG_REQUEST_LOOP;
+        ctrl.flags = FLAG_REQUEST_LOOP | self.vm.control_flags();
+        self.vm.backing_changed()?;
         Ok(false)
     }
 
@@ -3278,7 +3436,9 @@ impl WarmVm {
             }
         }
 
-        l1_layer.vcpu.apply_to_existing(&self.vcpu)?;
+        let slot0 = self.slot0();
+
+        l1_layer.vcpu.apply_to_guest(&mut self.vcpu, slot0)?;
         self.reset_spsc_ring();
         self.host_caps.reset(self.slot2.as_mut_slice());
         self.sync_control_wasi_cap();
@@ -3291,14 +3451,15 @@ impl WarmVm {
         ctrl.resume_generation = self.resume_generation;
         ctrl.rng_seed = seed_or_fresh(new_rng_seed);
         ctrl.wall_clock_ns = now_wall_ns();
-        ctrl.flags = FLAG_REQUEST_LOOP;
+        ctrl.flags = FLAG_REQUEST_LOOP | self.vm.control_flags();
+        self.vm.backing_changed()?;
         Ok(l1_layer.pages.len())
     }
 
     /// Cleanly shut down a waiting `FLAG_REQUEST_LOOP` VM (`HC_DONE`).
     pub fn shutdown(&mut self) -> Result<()> {
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
-        ctrl.flags = FLAG_REQUEST_LOOP | FLAG_SHUTDOWN;
+        ctrl.flags = FLAG_REQUEST_LOOP | FLAG_SHUTDOWN | self.vm.control_flags();
         match self.vcpu.run().context("vcpu.run() on shutdown")? {
             VcpuExit::IoOut(HC_DONE, _) | VcpuExit::Hlt => Ok(()),
             other => bail!("unexpected exit on shutdown: {other:?}"),
@@ -3311,9 +3472,14 @@ impl WarmVm {
         parent_sha256: [u8; 32],
         advance_pio_out: bool,
     ) -> Result<SnapshotLayer> {
+        // The ring has no dirty log; its Slot 3 stays a CoW `memfd` mapping
+        // whose written pages are exactly its private (anonymous) pages.
+        let ring_cow = self.vm.is_ring() && !self.slot3_private;
         ensure!(
-            self.slot3_dirty_log,
-            "delta snapshots need Slot 3 dirty logging; restore with HugepageMode::SharedSlot0Only (FullCompute2M VMs have none)"
+            self.slot3_dirty_log || ring_cow,
+            "delta snapshots need Slot 3 dirty logging (or, on the CPL3 ring backend, a CoW \
+             Slot 3); restore with HugepageMode::SharedSlot0Only (FullCompute2M and fresh-boot \
+             VMs have neither)"
         );
         // NVMe first: it may commit an overlay above `max_snapshot_overlay_bytes`.
         let nvme = match self.nvme.as_deref_mut() {
@@ -3321,13 +3487,17 @@ impl WarmVm {
             None => None,
         };
         let slot0 = unsafe { std::slice::from_raw_parts(self.slot0_ptr, self.slot0_len) };
-        let mut vcpu_snap = VcpuSnapshot::capture_with_slot0(&self.vcpu, Some(slot0), advance_pio_out)?;
+        let mut vcpu_snap = VcpuSnapshot::capture_guest(&self.vcpu, Some(slot0), advance_pio_out)?;
         vcpu_snap.nvme = nvme;
         // Fetching clears KVM's bitmap; also record the pages as pending so a
         // later reset / hot-swap of this VM still restores them.
-        let dirty_bitmap = self
-            .fetch_dirty_log_into_pending()
-            .context("dirty log for delta snapshot")?;
+        let dirty_bitmap = if ring_cow {
+            hugepages::private_cow_page_bitmap(self.slot3.as_ptr(), self.slot3_len)
+                .context("/proc/self/pagemap for a ring delta snapshot")?
+        } else {
+            self.fetch_dirty_log_into_pending()
+                .context("dirty log for delta snapshot")?
+        };
         let raw_s3 = self.slot3.as_slice();
         let mut pages = Vec::new();
         for (word_idx, &word) in dirty_bitmap.iter().enumerate() {
@@ -3409,7 +3579,9 @@ fn read_u64(cur: &mut &[u8]) -> Result<u64> {
 
 /// Disjoint mutable view of [`WarmVm`] execution fields for `crate::async_storage`.
 pub(crate) struct WarmVmStepParts<'a> {
-    pub vcpu: &'a mut VcpuFd,
+    pub vcpu: &'a mut GuestVcpu,
+    /// `FLAG_CPL3_RING` on the ring backend (OR-ed into every flags write).
+    pub control_flags: u32,
     pub slot2: &'a mut HostMapping,
     pub slot3: &'a mut HostMapping,
     pub last_ingress_len: &'a mut usize,

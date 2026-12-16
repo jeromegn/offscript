@@ -189,7 +189,7 @@ pub fn begin_request(vm: &mut WarmVm, ingress: &[u8]) -> Result<VmTurn> {
     let ctrl = unsafe { &mut *(p.slot2.as_mut_ptr() as *mut ControlPage) };
     ctrl.ingress_len = ingress.len() as u32;
     ctrl.request_id = *p.request_seq;
-    ctrl.flags = FLAG_REQUEST_LOOP | if p.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
+    ctrl.flags = FLAG_REQUEST_LOOP | p.control_flags | if p.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
     *p.dirty_log_dirty = true;
     Ok(VmTurn::new(TurnKind::Request))
 }
@@ -211,7 +211,7 @@ pub fn begin_run(vm: &mut WarmVm, req: &RunRequest<'_>) -> Result<VmTurn> {
     ctrl.export_name_len = name.len() as u32;
     ctrl.export_name[..name.len()].copy_from_slice(name);
     ctrl.repeat_calls = req.repeat_calls;
-    ctrl.flags = if p.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
+    ctrl.flags = p.control_flags | if p.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
     *p.dirty_log_dirty = true;
     Ok(VmTurn::new(TurnKind::Run))
 }

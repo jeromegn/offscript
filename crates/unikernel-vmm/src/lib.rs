@@ -17,6 +17,8 @@ pub mod nvme_backend;
 pub mod nvme_emu;
 pub mod nvme_overlay;
 pub mod pool;
+pub mod ring_backend;
+pub mod ring_emu;
 pub mod snapshot;
 pub mod virtio_net_emu;
 pub mod wasi_host;
@@ -207,6 +209,11 @@ pub struct UnikernelImage {
     pub host_cap_flags: u32,
     /// Host page size backing `slot0` (2 MiB THP unless [`HugepageMode::Disabled`]).
     pub slot0_hugepage_mode: HugepageMode,
+    /// Address of the guest's CPL3 fault entry (`offscript_ring_fault_entry`),
+    /// pre-registered with the ring backend so a snapshot taken on KVM can
+    /// fault on the ring before the guest re-registers it; 0 if the ELF
+    /// predates the ring backend (which then refuses it).
+    pub ring_fault_entry: u64,
 }
 
 /// A fresh `ControlPage::rng_seed`: 256 bits from the operating system's
@@ -295,6 +302,12 @@ impl UnikernelImage {
             .context("parsing offscript-unikernel ELF64")?;
         let endian = elf.endian();
         let entry_rip = elf.elf_header().e_entry(endian);
+        let ring_fault_entry = {
+            use object::{Object as _, ObjectSymbol as _};
+            elf.symbols()
+                .find(|s| s.name() == Ok("offscript_ring_fault_entry"))
+                .map_or(0, |s| s.address())
+        };
 
         let mut slot0_end = SLOT0_GPA;
         let mut rw_filesz_end = KERNEL_RW_GPA;
@@ -435,6 +448,7 @@ impl UnikernelImage {
             compiler_cwasm: None,
             host_cap_flags,
             slot0_hugepage_mode: slot0_mode,
+            ring_fault_entry,
         })
     }
 
@@ -726,14 +740,9 @@ pub(crate) fn populate_boot_tables(
     write_u64(slot3, GDT_GPA, 2, 0x00cf_9300_0000_ffff);
 }
 
-pub(crate) fn configure_vcpu_long_mode(kvm: &Kvm, vm: &VmFd, entry_rip: u64) -> Result<VcpuFd> {
-    let vcpu = vm.create_vcpu(0).context("create_vcpu(0)")?;
-    let cpuid = kvm
-        .get_supported_cpuid(KVM_MAX_CPUID_ENTRIES)
-        .context("get_supported_cpuid")?;
-    vcpu.set_cpuid2(&cpuid).context("set_cpuid2")?;
-
-    let mut sregs = vcpu.get_sregs().context("get_sregs")?;
+/// Ring 0 64-bit boot `sregs`: paging at `PML4_GPA`, the flat GDT at
+/// `GDT_GPA`, and `GS.base = TLS_GPA`.
+pub(crate) fn apply_long_mode_sregs(sregs: &mut kvm_bindings::kvm_sregs) {
     sregs.cr3 = PML4_GPA;
     sregs.cr4 =
         CR4_PAE | CR4_PGE | CR4_OSFXSR | CR4_OSXMMEXCPT | CR4_FSGSBASE | CR4_OSXSAVE;
@@ -773,7 +782,17 @@ pub(crate) fn configure_vcpu_long_mode(kvm: &Kvm, vm: &VmFd, entry_rip: u64) -> 
     let mut gs_seg = data_seg;
     gs_seg.base = TLS_GPA;
     sregs.gs = gs_seg;
+}
 
+pub(crate) fn configure_vcpu_long_mode(kvm: &Kvm, vm: &VmFd, entry_rip: u64) -> Result<VcpuFd> {
+    let vcpu = vm.create_vcpu(0).context("create_vcpu(0)")?;
+    let cpuid = kvm
+        .get_supported_cpuid(KVM_MAX_CPUID_ENTRIES)
+        .context("get_supported_cpuid")?;
+    vcpu.set_cpuid2(&cpuid).context("set_cpuid2")?;
+
+    let mut sregs = vcpu.get_sregs().context("get_sregs")?;
+    apply_long_mode_sregs(&mut sregs);
     vcpu.set_sregs(&sregs).context("set_sregs")?;
 
     // Enable x87 + SSE + AVX in XCR0 so AVX/AVX2/FMA instructions in `.cwasm` execute natively.
@@ -865,7 +884,15 @@ pub(crate) fn run_cwasm_once_inner(
     slot3_cfg: Slot3Backing,
 ) -> Result<RunReport> {
     let t_setup = Instant::now();
-    let vm = kvm.create_vm().context("kvm.create_vm")?;
+    let vm = ring_backend::GuestVm::create(kvm, "a one-shot run")?;
+    ensure!(
+        !vm.is_ring() || (req.virtio_net.is_none() && req.nvme.is_none()),
+        "virtio-net and NVMe use port I/O, which the CPL3 ring backend does not emulate \
+         (set {}=kvm)",
+        ring_backend::BACKEND_ENV
+    );
+    // The ring has no dirty log.
+    let slot3_dirty_log = slot3_cfg.dirty_log && !vm.is_ring();
 
     let slot1_len = cwasm_bytes
         .len()
@@ -908,10 +935,10 @@ pub(crate) fn run_cwasm_once_inner(
         slot3_len,
     );
 
-    let mut vcpu = configure_vcpu_long_mode(kvm, &vm, kernel.entry_rip)?;
+    let mut vcpu = ring_backend::GuestVcpu::boot(&vm, kvm, kernel)?;
 
     // Populate Guest-RO ControlPage in Slot 2 Page 0.
-    let tsc_khz = u64::from(vcpu.get_tsc_khz().unwrap_or(4_500_000));
+    let tsc_khz = vcpu.tsc_khz();
     let wall_ns = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos() as u64);
@@ -934,7 +961,9 @@ pub(crate) fn run_cwasm_once_inner(
         ctrl.export_name_len = name_bytes.len() as u32;
         ctrl.export_name[..name_bytes.len()].copy_from_slice(name_bytes);
         ctrl.repeat_calls = req.repeat_calls;
-        ctrl.flags |= req.extra_flags | if req.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
+        ctrl.flags |= req.extra_flags
+            | vm.control_flags()
+            | if req.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
         kernel.populate_slot0_control(ctrl);
         if !req.wasi.is_some_and(wasi_host::WasiConfig::has_host_data) {
             ctrl.host_cap_flags &= !HOST_CAP_WASI_FS;
@@ -972,7 +1001,7 @@ pub(crate) fn run_cwasm_once_inner(
 
         vm.set_user_memory_region(kvm_userspace_memory_region {
             slot: 3,
-            flags: if slot3_cfg.dirty_log { KVM_MEM_LOG_DIRTY_PAGES } else { 0 },
+            flags: if slot3_dirty_log { KVM_MEM_LOG_DIRTY_PAGES } else { 0 },
             guest_phys_addr: SLOT3_GPA,
             memory_size: slot3.len() as u64,
             userspace_addr: slot3.as_mut_ptr() as u64,
@@ -1109,7 +1138,7 @@ pub(crate) fn run_cwasm_once_inner(
         console.push_str(&String::from_utf8_lossy(&out.console[..tail_len]));
     }
 
-    let dirty_slot3_pages: usize = if slot3_cfg.dirty_log {
+    let dirty_slot3_pages: usize = if slot3_dirty_log {
         vm.get_dirty_log(3, slot3.len())
             .unwrap_or_default()
             .iter()
@@ -1119,8 +1148,7 @@ pub(crate) fn run_cwasm_once_inner(
         0
     };
     let stage2_pages = if req.collect_stage2_stats {
-        use std::os::fd::AsRawFd;
-        hugepages::read_kvm_stage2_page_stats(vm.as_raw_fd()).ok()
+        vm.stage2_page_stats().ok()
     } else {
         None
     };

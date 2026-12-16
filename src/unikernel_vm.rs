@@ -6,6 +6,7 @@
 //! snapshots, 1 `VMEXIT`/request serving, and ~11 µs stateless delta reset).
 
 use anyhow::{Context, Result, bail, ensure};
+#[cfg(test)]
 use kvm_ioctls::Kvm;
 use offscript_unikernel_abi::{
     CALL_F64_PAIR_TO_F64, CALL_OFFSCRIPT_RUN, CALL_UNIT_TO_F64, CALL_UNIT_TO_I32,
@@ -998,7 +999,7 @@ pub fn prewarm_variant(
     .context("packing Slot 0 unikernel + runtime.cwasm + lazy engines + FSI1/FSTZ1")?;
     let slot0_sha = hex_encode(&kernel.slot0_sha256);
 
-    let kvm = Kvm::new().context("opening /dev/kvm for L0 snapshot capture")?;
+    let kvm = offscript_unikernel_vmm::ring_backend::open_kvm().context("opening /dev/kvm for L0 snapshot capture")?;
     let l0_layer = WarmVm::capture_l0_base(
         &kvm,
         &kernel,
@@ -1764,7 +1765,7 @@ pub fn create_snapshot(opts: &SnapshotOptions) -> Result<SnapshotReport> {
         compile_unit_to_cwasm(&prepared.js_source, &prepared.hints)?;
 
     let t_ckpt = Instant::now();
-    let kvm = Kvm::new().context("opening /dev/kvm for L1 snapshot capture")?;
+    let kvm = offscript_unikernel_vmm::ring_backend::open_kvm().context("opening /dev/kvm for L1 snapshot capture")?;
     let mut vm = WarmVm::restore_from_layers(
         &kvm,
         &cache.kernel,
@@ -1864,7 +1865,7 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
             &cache.manifest.slot0_sha256[..16],
         );
 
-        let kvm = Kvm::new().context("opening /dev/kvm")?;
+        let kvm = offscript_unikernel_vmm::ring_backend::open_kvm().context("opening /dev/kvm")?;
         let t_setup = Instant::now();
         let mut vm = WarmVm::restore_from_layers(
             &kvm,
@@ -1953,7 +1954,7 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
     if is_wasm_path(&opts.input) || is_cwasm_path(&opts.input) {
         let bytes = fs::read(&opts.input)
             .with_context(|| format!("reading {}", opts.input.display()))?;
-        let kvm = Kvm::new().context("opening /dev/kvm")?;
+        let kvm = offscript_unikernel_vmm::ring_backend::open_kvm().context("opening /dev/kvm")?;
 
         if is_cwasm_path(&opts.input) {
             let cache_dir = resolve_cache_dir(opts.cache_dir.as_deref()).ok();
@@ -2189,7 +2190,7 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
         let elf_bytes = fs::read(&elf_path)
             .with_context(|| format!("reading unikernel ELF {}", elf_path.display()))?;
         let kernel = UnikernelImage::load_elf(&elf_bytes)?;
-        let kvm = Kvm::new().context("opening /dev/kvm")?;
+        let kvm = offscript_unikernel_vmm::ring_backend::open_kvm().context("opening /dev/kvm")?;
 
         let wasi_cfg = build_wasi_config(
             opts,
@@ -2251,7 +2252,7 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
         let cwasm = precompile_for_unikernel(&compiled.wasm, DEFAULT_GC_HEAP_BYTES)
             .context("precompiling ES module graph .cwasm for unikernel")?;
         let kernel = load_engines_only_kernel(&prewarm_opts)?;
-        let kvm = Kvm::new().context("opening /dev/kvm")?;
+        let kvm = offscript_unikernel_vmm::ring_backend::open_kvm().context("opening /dev/kvm")?;
         let wasi_cfg = build_wasi_config(
             opts,
             node_compat.then_some(opts.input.as_path()),
@@ -2363,7 +2364,7 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
         )
     };
 
-    let kvm = Kvm::new().context("opening /dev/kvm")?;
+    let kvm = offscript_unikernel_vmm::ring_backend::open_kvm().context("opening /dev/kvm")?;
     let t_setup = Instant::now();
     let mut vm = WarmVm::restore_from_layers(
         &kvm,
@@ -3272,7 +3273,7 @@ pub mod serve {
                     let (unit_cwasm, _, _) =
                         compile_unit_to_cwasm(&prepared.js_source, &prepared.hints)?;
 
-                    let kvm = Kvm::new().context("opening /dev/kvm for L1 server template")?;
+                    let kvm = offscript_unikernel_vmm::ring_backend::open_kvm().context("opening /dev/kvm for L1 server template")?;
                     let mut builder = WarmVm::restore_from_layers(
                         &kvm,
                         &cache.kernel,
@@ -3318,7 +3319,7 @@ pub mod serve {
             let fetch_handle = tokio::runtime::Handle::current();
             let fetch_client = reqwest::Client::new();
             // Spawn `workers` core-pinned OS threads, each owning a warm CoW KVM microVM.
-            let kvm = Arc::new(Kvm::new().context("opening /dev/kvm for VM worker pool")?);
+            let kvm = Arc::new(offscript_unikernel_vmm::ring_backend::open_kvm().context("opening /dev/kvm for VM worker pool")?);
             let cpus = allowed_cpus();
             // The ring needs a core for the producer besides the pinned vCPU.
             let spsc_spin_us = if stateless_reset || cpus.len() < 2 { 0 } else { opts.spsc_spin_us };

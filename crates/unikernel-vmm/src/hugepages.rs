@@ -847,3 +847,36 @@ VmFlags: rd wr mr mw me
         }
     }
 }
+
+/// Bitmap of the 4 KiB pages of `[ptr, ptr + len)` that hold a private
+/// anonymous copy, i.e. that were written since the range was mapped
+/// `MAP_PRIVATE` over a file/`memfd` (or since its last `MADV_DONTNEED`):
+/// `/proc/self/pagemap` entries that are present without the file/shared
+/// bit (61), or swapped out. The ring backend's substitute for a dirty log.
+pub fn private_cow_page_bitmap(ptr: *const u8, len: usize) -> io::Result<Vec<u64>> {
+    use std::os::unix::fs::FileExt;
+    const PRESENT: u64 = 1 << 63;
+    const SWAPPED: u64 = 1 << 62;
+    const FILE_OR_SHARED: u64 = 1 << 61;
+    let page = 4096usize;
+    let pages = len / page;
+    let mut bitmap = vec![0u64; pages.div_ceil(64)];
+    let pagemap = std::fs::File::open("/proc/self/pagemap")?;
+    let first = (ptr as usize / page) as u64;
+    let mut buf = vec![0u8; 512 * 8];
+    let mut idx = 0usize;
+    while idx < pages {
+        let n = (pages - idx).min(512);
+        pagemap.read_exact_at(&mut buf[..n * 8], (first + idx as u64) * 8)?;
+        for (i, raw) in buf[..n * 8].chunks_exact(8).enumerate() {
+            let e = u64::from_le_bytes(raw.try_into().unwrap());
+            if (e & PRESENT != 0 && e & FILE_OR_SHARED == 0) || e & SWAPPED != 0 {
+                let p = idx + i;
+                bitmap[p / 64] |= 1u64 << (p % 64);
+            }
+        }
+        idx += n;
+    }
+    Ok(bitmap)
+}
+

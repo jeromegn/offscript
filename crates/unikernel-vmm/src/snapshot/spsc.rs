@@ -300,7 +300,7 @@ impl WarmVm {
             .max(link.max_ingress.load(Ordering::Relaxed));
         {
             let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
-            ctrl.flags = FLAG_REQUEST_LOOP;
+            ctrl.flags = FLAG_REQUEST_LOOP | self.vm.control_flags();
             ctrl.spsc_spin_us = 0;
         }
         let stats = SpscStats {

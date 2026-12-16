@@ -915,7 +915,7 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
     // Wasm package is never booted here either: it is compiled code, a
     // manifest and static files, and every deploy start boots it fresh.
     let boot = !opts.no_l1 && manifest.volumes.is_empty() && built.kind.l0_linked();
-    let kvm = if boot { Some(Kvm::new().context("opening /dev/kvm")?) } else { None };
+    let kvm = if boot { Some(offscript_unikernel_vmm::ring_backend::open_kvm().context("opening /dev/kvm")?) } else { None };
     let t_init = Instant::now();
     let mut l1_bytes: Option<Vec<u8>> = None;
     let mut healthcheck_vm: Option<WarmVm> = None;
@@ -4485,7 +4485,7 @@ pub mod deploy {
                 state_dir,
                 volume_locks: Mutex::new(HashMap::new()),
                 closed: std::sync::atomic::AtomicBool::new(false),
-                kvm: Arc::new(Kvm::new().context("opening /dev/kvm")?),
+                kvm: Arc::new(offscript_unikernel_vmm::ring_backend::open_kvm().context("opening /dev/kvm")?),
                 cpu: CpuPool(Arc::new(Semaphore::new(opts.vcpu_threads))),
                 l0: Mutex::new([None, None]),
                 elf: Mutex::new(None),
