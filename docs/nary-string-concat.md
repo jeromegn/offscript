@@ -135,3 +135,45 @@ linked units.
 `strict_equal` keeps its small-integer test first. With immediate small
 integers, the engine compiles that test to a tag check. Moving the reference
 comparison ahead of it would add work to integer comparisons.
+
+## Measurements (2026-12-16)
+
+All counts are `perf stat -e instructions:u`.
+
+**HTTP benchmark.** One worker pinned to CPU 8, client on CPUs 24 and 25, using
+the Hono + Zod + Preact application. The SSR output (3,489 bytes) is
+byte-identical before and after.
+
+| Route | Before | After |
+| --- | --- | --- |
+| `/ssr?category=compute` | 3.707M per request | 3.440M (−7.2%) |
+| `/json` | 348.7K | 348.9K (unchanged) |
+| `/fixed` | 163.2K | 163.1K (unchanged) |
+
+**Preact attribute-loop micro-benchmark.** 14,845 → 11,912 instructions per
+iteration.
+
+### Zoo splay and heap sizing
+
+The Zoo splay result depends on heap sizing. Its payload line is
+`'String for key ' + tag + ' in leaf node'`, and the change makes it allocate
+one string instead of two. The table shows splay's instructions for 60 runs
+minus setup, with the GC heap set by `--gc-heap-mib`. The gate subtracts a
+setup-only run from the 60-run total; the table shows that value.
+
+| `--gc-heap-mib` | Before | After |
+| --- | --- | --- |
+| 2 (default) | 1708M | 1617M |
+| 4 | 1656M | 504M |
+| 8 (perf gate) | 541M | 1728M |
+| 32 | 541M | 504M |
+
+- **The change itself.** Once collections stop dominating, the work drops by
+  about 7% (541M to 504M).
+- **Heap growth.** With less garbage, the heap fills at later points in the
+  program. The growth collections therefore land on larger live sets.
+  - At 8 and 16 MiB this costs more full-collection marking and sliding.
+  - The setup-only run gets cheaper (2496M to 1752M), but the full run gets
+    more expensive.
+  - Peak RSS is lower (222 MB to 201 MB), and the gate's wall-clock score
+    improved.
