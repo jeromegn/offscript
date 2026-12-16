@@ -199,6 +199,8 @@ fn truthiness(module: &mut WatModule) {
              i31.get_u i32.const -3 i32.and i32.const 0 i32.ne return
          end drop
          local.get $arg ref.test (ref $Object) if i32.const 1 return end
+         local.get $arg ref.test (ref $Array) if i32.const 1 return end
+         local.get $arg ref.test (ref $Function) if i32.const 1 return end
          block $not_number (result anyref)
              local.get $arg br_on_cast_fail $not_number anyref (ref $Number)
              struct.get $Number $value f64.abs f64.const 0 f64.gt return
@@ -331,6 +333,8 @@ pub(crate) fn install_linked(module: &mut WatModule) {
          local.get $arg call $fs_is_small_integer
          if local.get $arg call $fs_small_integer_value i32.const 0 i32.ne return end
          local.get $arg ref.test (ref $Object) if i32.const 1 return end
+         local.get $arg ref.test (ref $Array) if i32.const 1 return end
+         local.get $arg ref.test (ref $Function) if i32.const 1 return end
          block $not_number (result anyref)
              local.get $arg br_on_cast_fail $not_number anyref (ref $Number)
              struct.get $Number $value f64.abs f64.const 0 f64.gt return
@@ -499,6 +503,48 @@ pub(crate) fn unit_predicate(name: &str) -> Option<WatFunction> {
              local.get $value ref.test (ref $Object) if local.get $kind i32.const 1 i32.eq return end
              local.get $value ref.is_null if local.get $kind i32.eqz return end
              local.get $value local.get $kind return_call $fs_typeof_is"),
+        "fs_typeof_is_function" => (unary, T::I32, &[],
+            "block $other (result anyref)
+               local.get $value br_on_cast_fail $other anyref (ref $Function)
+               struct.get $Function $builtin i32.const 536870912 i32.and i32.eqz if i32.const 1 return end
+               local.get $value return_call $fs_typeof_is_function
+             end drop i32.const 0"),
+        "fs_typeof_is_object" => (unary, T::I32, &[],
+            "local.get $value ref.test (ref $Object) if i32.const 1 return end
+             local.get $value ref.is_null if i32.const 0 return end
+             local.get $value ref.test (ref $Array) if i32.const 1 return end
+             local.get $value return_call $fs_typeof_is_object"),
+        "fs_typeof_is_undefined" => (unary, T::I32, &[],
+            "local.get $value ref.is_null if i32.const 1 return end
+             local.get $value ref.test (ref $Object) if i32.const 0 return end
+             local.get $value return_call $fs_typeof_is_undefined"),
+        "is_boolean" => (unary, T::I32, &[],
+            "block $other (result anyref)
+               local.get $value br_on_cast_fail $other anyref (ref i31)
+               i31.get_u i32.const 2 i32.lt_u return
+             end drop i32.const 0"),
+        "fs_loose_equal_literal" => {
+            // Strings compare units with the unit's own fs_equal_literal (a
+            // structured call, so localize renames it); other primitives are
+            // never equal; objects take the runtime's general comparison.
+            let mut f = WatFunction::new(name);
+            f.add_param("$value", &T::Anyref);
+            f.add_param("$offset", &T::I32);
+            f.add_param("$length", &T::I32);
+            f.add_result(T::I32);
+            let get = || W::local_get("$value");
+            let test = |ty: &str| W::ref_test(T::r#ref(ty));
+            f.add_instructions(vec![
+                get(), test("$String"), get(), test("$StaticString"), W::I32Or,
+                W::r#if(vec![get(), W::local_get("$offset"), W::local_get("$length"),
+                    W::call("$fs_equal_literal"), W::Return], None),
+                get(), W::ref_test(T::NullRef), get(), test("i31"), W::I32Or, get(), test("$Number"), W::I32Or,
+                W::r#if(vec![W::i32_const(0), W::Return], None),
+                get(), W::local_get("$offset"), W::local_get("$length"),
+                W::ReturnCall("$fs_loose_equal_literal".into()),
+            ]);
+            return Some(f);
+        }
         "is_string" => (unary, T::I32, &[],
             "local.get $value ref.test (ref $String) if i32.const 1 return end
              local.get $value ref.test (ref $StaticString)"),

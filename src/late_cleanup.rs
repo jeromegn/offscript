@@ -320,6 +320,9 @@ pub(crate) fn comparison(name: &str) -> Option<Option<&'static str>> {
     Some(match base {
         "strict_equal" | "loose_equal" | "less_than" | "less_than_or_equal" | "greater_than"
         | "greater_than_or_equal" => None,
+        // `"key" in object` (oxc's literal-key form and its site variant)
+        // returns new_boolean's i31 0 or 1.
+        "fs_query_in" | "fs_query_in_at" => None,
         // Not inverted helpers: their generated bodies compare directly.
         "strict_not_equal" if !name.starts_with("$fs_unboxed_") => Some(if local.is_some() {
             "$fs_local_strict_equal"
@@ -342,7 +345,9 @@ fn boolean_i32(w: &W) -> bool {
         W::Call(name) => matches!(name.as_str().trim_start_matches('$').strip_prefix("fs_local_")
             .unwrap_or_else(|| name.trim_start_matches('$')),
             "fs_typeof_is" | "fs_equal_literal" | "fs_is_immediate" | "fs_loose_nullish"
-            | "is_string" | "cast_ref_to_i32_bool")
+            | "is_string" | "cast_ref_to_i32_bool" | "is_boolean" | "fs_typeof_named_function"
+            | "fs_typeof_named_function_at" | "fs_typeof_is_function" | "fs_typeof_is_object"
+            | "fs_typeof_is_undefined" | "fs_loose_equal_literal")
             || crate::numeric_locals::is_value_truthy(name),
         _ => false,
     }

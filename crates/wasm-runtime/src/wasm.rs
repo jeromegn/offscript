@@ -32440,9 +32440,19 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_string_concat(left: anyref, right: anyref) -> String {
+            // An empty suffix (`text + ""` through a variable) returns the
+            // left operand before any owner or append work.
+            let right_string: i32 = ref_test!(right, String);
+            let right_length: i32 = 0;
+            if right_string { right_length = (right as String).length; }
+            else { right_length = (right as StaticString).length; }
+            let left_string: i32 = ref_test!(left, String);
+            if right_length == 0 {
+                if left_string { return left as String; }
+                return convert_static_string_to_string(left as StaticString);
+            }
             // `s += piece`: an owner of spare one-byte capacity appending in place.
             let left_length: i32 = 0;
-            let left_string: i32 = ref_test!(left, String);
             if left_string {
                 let text: String = left as String;
                 if text.info < 0 {
@@ -32451,14 +32461,6 @@ pub fn generate_module() -> WatModule {
                 }
                 left_length = text.length;
             } else { left_length = (left as StaticString).length; }
-            let right_string: i32 = ref_test!(right, String);
-            let right_length: i32 = 0;
-            if right_string { right_length = (right as String).length; }
-            else { right_length = (right as StaticString).length; }
-            if right_length == 0 {
-                if left_string { return left as String; }
-                return convert_static_string_to_string(left as StaticString);
-            }
             if left_length == 0 {
                 if right_string { return right as String; }
                 return convert_static_string_to_string(right as StaticString);
@@ -32641,6 +32643,140 @@ pub fn generate_module() -> WatModule {
             // Bound the chains that repeated prepending builds.
             if depth > 1024 { fs_string_flatten(result); }
             return result;
+        }
+
+        // An operand of `+` once a string operand makes the sum a string:
+        // ToPrimitive (default hint), then ToString. Strings pass unchanged.
+        fn fs_concat_operand(value: anyref) -> anyref {
+            if ref_test!(value, String) || ref_test!(value, StaticString) { return value; }
+            return fs_add_empty_string(value);
+        }
+
+        // `a + b` where the compiler knows the sum is a string (one operand
+        // is a string literal, template or typeof, or was converted already):
+        // each operand converts in order, then one concatenation without
+        // `add`'s numeric dispatch.
+        fn fs_string_concat2(a: anyref, b: anyref) -> String {
+            if !ref_test!(a, String) && !ref_test!(a, StaticString) { a = fs_add_empty_string(a); }
+            if !ref_test!(b, String) && !ref_test!(b, StaticString) { b = fs_add_empty_string(b); }
+            return fs_string_concat(a, b);
+        }
+
+        // A run of `+` (src/oxc.rs string chains) from its first string
+        // operand on: `a + b + c + d + e`, every part converted in order as
+        // `+` would (the compiler converts parts itself where a later part
+        // could observe the order), then one result instead of one string per
+        // `+`. `count` (3 to 5) says which parts are present: an absent d or
+        // e is padding, never converted (null is also `undefined`). A
+        // one-byte owner `a` with the spare room takes the rest in place, as
+        // fs_string_concat does; a long result that is not an append keeps
+        // fs_string_concat's ropes.
+        fn fs_string_concat_parts(a: anyref, b: anyref, c: anyref, d: anyref, e: anyref, count: i32) -> String {
+            // Conversions in order; lengths without calls per part.
+            let la: i32 = 0;
+            if ref_test!(a, String) { la = (a as String).length; }
+            else {
+                if !ref_test!(a, StaticString) { a = fs_add_empty_string(a); }
+                la = fs_regex_string_length(a);
+            }
+            let lb: i32 = 0;
+            if ref_test!(b, String) { lb = (b as String).length; }
+            else {
+                if !ref_test!(b, StaticString) { b = fs_add_empty_string(b); }
+                lb = fs_regex_string_length(b);
+            }
+            let lc: i32 = 0;
+            if ref_test!(c, String) { lc = (c as String).length; }
+            else {
+                if !ref_test!(c, StaticString) { c = fs_add_empty_string(c); }
+                lc = fs_regex_string_length(c);
+            }
+            let ld: i32 = 0;
+            let le: i32 = 0;
+            let last: i32 = lc;
+            if count >= 4 {
+                d = fs_concat_operand(d);
+                ld = fs_regex_string_length(d);
+                last = ld;
+            }
+            if count == 5 {
+                e = fs_concat_operand(e);
+                le = fs_regex_string_length(e);
+                last = le;
+            }
+            // Each length is nonnegative, so an overflowing sum is negative.
+            let rest: i32 = lb + lc;
+            if rest < 0 { fs_generated_string_limit(); }
+            rest += ld;
+            if rest < 0 { fs_generated_string_limit(); }
+            rest += le;
+            if rest < 0 { fs_generated_string_limit(); }
+            let total: i32 = la + rest;
+            if total < 0 { fs_generated_string_limit(); }
+            if rest == 0 {
+                if ref_test!(a, String) { return a as String; }
+                return convert_static_string_to_string(a as StaticString);
+            }
+            let kind: i32 = 0;
+            if lb != 0 { kind = fs_text_kind(b); }
+            if lc != 0 { kind = fs_max_kind(kind, c); }
+            if ld != 0 { kind = fs_max_kind(kind, d); }
+            if le != 0 { kind = fs_max_kind(kind, e); }
+            let flat: i32 = 1;
+            if ref_test!(a, String) {
+                let text: String = a as String;
+                let data: anyref = text.data;
+                if text.info < 0 {
+                    // The owner of its array's spare capacity: append in
+                    // place and pass ownership on. `text` keeps its units.
+                    let wide: i32 = ref_test!(data, StringChars);
+                    if (wide || kind < 2) && total <= fs_units_capacity(data) {
+                        if lb != 0 { fs_string_write(data, la, b, 0, lb); }
+                        if lc != 0 { fs_string_write(data, la + lb, c, 0, lc); }
+                        if ld != 0 { fs_string_write(data, la + lb + lc, d, 0, ld); }
+                        if le != 0 { fs_string_write(data, total - le, e, 0, le); }
+                        let info: i32 = text.info & FS_STRING_ASCII;
+                        text.info = info;
+                        if kind != 0 { info = 0; }
+                        return String { data: data, info: info | FS_STRING_OWNER, length: total };
+                    }
+                }
+                flat = !ref_test!(data, StringRope);
+            }
+            if la != 0 { kind = fs_max_kind(kind, a); }
+            let capacity: i32 = total;
+            let info: i32 = 0;
+            if total < 64 {
+                // As fs_string_concat: a short last part (a closing quote or
+                // bracket) suggests more appends follow, so expose the
+                // allocation's alignment padding to an owner.
+                if last <= 4 {
+                    info = FS_STRING_OWNER;
+                    if kind == 2 { capacity = (total + 3) & -4; } else { capacity = (total + 7) & -8; }
+                }
+            } else if flat && rest <= la {
+                // Appending to a long text: room to grow, as fs_string_concat.
+                let spare: i32 = total >> 1;
+                if total >= 65536 { spare = total >> 2; }
+                capacity = total + spare + 16;
+                if capacity < total { capacity = total; }
+                info = FS_STRING_OWNER;
+            } else {
+                // A long prepend or join: one `+` at a time keeps the ropes
+                // (and their depth bound) of fs_string_concat.
+                let joined: String = fs_string_concat(fs_string_concat(a, b), c);
+                if ld != 0 { joined = fs_string_concat(joined, d); }
+                if le != 0 { joined = fs_string_concat(joined, e); }
+                return joined;
+            }
+            if kind == 0 { info = info | FS_STRING_ASCII; }
+            let output: anyref = fs_string_alloc(capacity, kind == 2);
+            if la != 0 { fs_string_write(output, 0, a, 0, la); }
+            if lb != 0 { fs_string_write(output, la, b, 0, lb); }
+            if lc != 0 { fs_string_write(output, la + lb, c, 0, lc); }
+            if ld != 0 { fs_string_write(output, la + lb + lc, d, 0, ld); }
+            if le != 0 { fs_string_write(output, total - le, e, 0, le); }
+            return String { data: output, info: info, length: total };
         }
 
         // `count` UTF-16 units of a literal at `offset` in linear memory,
@@ -46871,6 +47007,37 @@ pub fn generate_module() -> WatModule {
             if kind == 2 { return is_boolean(arg); }
             if kind == 0 && ref_test!(arg, Function) { return !fs_ordinary_callable(arg as Function); }
             return fs_typeof_kind(arg) == kind;
+        }
+
+        // `typeof x === "function"`, "object" and "undefined" with the kind
+        // fixed at the call: the common kind first, then fs_typeof_is.
+        fn fs_typeof_is_function(arg: anyref) -> i32 {
+            if ref_test!(arg, Function) { return fs_ordinary_callable(arg as Function); }
+            return 0;
+        }
+
+        fn fs_typeof_is_object(arg: anyref) -> i32 {
+            if ref_test!(arg, Object) || ref_test!(arg, Array) { return 1; }
+            if ref_test!(arg, null) { return 0; }
+            return fs_typeof_is(arg, 1);
+        }
+
+        fn fs_typeof_is_undefined(arg: anyref) -> i32 {
+            if ref_test!(arg, null) { return 1; }
+            if ref_test!(arg, Object) || ref_test!(arg, Array) { return 0; }
+            return fs_typeof_is(arg, 0);
+        }
+
+        // `x == "text"` for a literal whose ToNumber is NaN (src/oxc.rs
+        // loose_text_operands): a string compares its units; undefined,
+        // null, Booleans, Numbers, Symbols and BigInts never equal it (each
+        // compares numerically, or not at all). Objects and other heap values
+        // take the general comparison, which may call their ToPrimitive.
+        fn fs_loose_equal_literal(value: anyref, offset: i32, length: i32) -> i32 {
+            if ref_test!(value, String) || ref_test!(value, StaticString) { return fs_equal_literal(value, offset, length); }
+            if ref_test!(value, null) || ref_test!(value, i31ref) || ref_test!(value, Number) { return 0; }
+            if ref_test!(value, Symbol) || ref_test!(value, BigInt) { return 0; }
+            return loose_equal(value, new_static_string(offset, length)) as i32;
         }
 
         fn IsStringPrefix(prefix: String, str: String) -> i32 {

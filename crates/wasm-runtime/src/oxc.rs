@@ -4754,6 +4754,97 @@ impl WasmTranslator {
             W::call("$new_static_string"),
         ]
     }
+    /// A left-associative run of `+` from its first string operand on, as
+    /// one call of $fs_string_concat2 or $fs_string_concat_parts (three to
+    /// five parts) per group of parts, instead of one `add` and one
+    /// intermediate string per `+`. Operands before that
+    /// first string are summed as usual (`1 + 2 + "px"` is "3px"). Each part
+    /// converts as `+` would (ToPrimitive, then ToString): the helper
+    /// converts its arguments in order, and a part converts itself first
+    /// when a later part of its call could observe the order. Adjacent
+    /// literals join at compile time. Suspending functions keep `add`,
+    /// whose operands are saved across a suspension.
+    fn oxc_string_chain(&mut self, e: &BinaryExpression<'_>) -> Option<InstructionsList> {
+        enum Part<'x, 'y> { Text(Vec<u16>), Value(&'x Expression<'y>, bool) }
+        if e.operator != B::Addition || self.oxc_suspends() { return None; }
+        let mut rights = Vec::new();
+        let mut node = e;
+        let first_left = loop {
+            rights.push(&node.right);
+            match node.left.get_inner_expression() {
+                Expression::BinaryExpression(inner) if inner.operator == B::Addition => node = inner,
+                _ => break &node.left,
+            }
+        };
+        rights.reverse();
+        // operand(k): op0 is the innermost left operand.
+        let count = rights.len() + 1;
+        let operand = |k: usize| if k == 0 { first_left } else { rights[k - 1] };
+        let anchor = (0..count).find(|&k| string_valued(operand(k)))?;
+        let mut parts: Vec<Part> = Vec::new();
+        if anchor > 0 {
+            // The sum before the anchor converts after the anchor's
+            // evaluation, so the anchor itself must be unobservable.
+            pure_text(operand(anchor))?;
+            // e.left sums operands 0 .. count - 1; each left step drops one.
+            let mut prefix: &Expression<'_> = &e.left;
+            for _ in anchor..count - 1 {
+                let Expression::BinaryExpression(inner) = prefix.get_inner_expression() else { unreachable!() };
+                prefix = &inner.left;
+            }
+            parts.push(Part::Value(prefix, false));
+        }
+        for k in anchor..count {
+            let item = operand(k);
+            match (pure_text(item), parts.last_mut()) {
+                (Some(units), _) if units.is_empty() => {}
+                (Some(units), Some(Part::Text(previous))) => previous.extend(units),
+                (Some(units), _) => parts.push(Part::Text(units)),
+                (None, _) => parts.push(Part::Value(item, string_valued(item))),
+            }
+        }
+        if parts.is_empty() { return Some(self.oxc_units(std::iter::empty())); }
+        if let [single] = parts.as_slice() {
+            return Some(match single {
+                Part::Text(units) => self.oxc_units(units.iter().copied()),
+                Part::Value(item, string) => {
+                    let mut code = self.oxc_expression(item);
+                    if !string { code.push(W::call("$fs_add_empty_string")); }
+                    code
+                }
+            });
+        }
+        let mut code = Vec::new();
+        let mut start = 0;
+        while start < parts.len() {
+            // The first call takes up to five parts, each later one the
+            // running result and up to four more.
+            let width = if start == 0 { 5 } else { 4 };
+            let end = (start + width).min(parts.len());
+            let last_value = (start..end).rev().find(|&at| matches!(parts[at], Part::Value(..)));
+            for at in start..end {
+                match &parts[at] {
+                    Part::Text(units) => code.extend(self.oxc_units(units.iter().copied())),
+                    Part::Value(item, string) => {
+                        code.extend(self.oxc_expression(item));
+                        if !string && last_value.is_some_and(|last| last > at) {
+                            code.push(W::call("$fs_add_empty_string"));
+                        }
+                    }
+                }
+            }
+            let arity = end - start + usize::from(start > 0);
+            if arity == 2 {
+                code.push(W::call("$fs_string_concat2"));
+            } else {
+                // Absent parts are padding; the count says which are present.
+                code.extend((arity..5).map(|_| W::ref_null_any()));
+                code.extend([W::i32_const(arity as i32), W::call("$fs_string_concat_parts")]);
+            }
+            start = end;
+        }
+        Some(code)
+    }
     fn oxc_template(&mut self, t: &TemplateLiteral<'_>) -> InstructionsList {
         if t.expressions.len() == 1 && t.quasis.iter().all(|q| q.value.cooked.is_some_and(|s| s.is_empty())) {
             let mut code = self.oxc_expression(&t.expressions[0]);
@@ -5906,8 +5997,12 @@ impl WasmTranslator {
                             _ => self.oxc_expression(argument),
                         };
                         match kind {
+                            0 => code.push(W::call("$fs_typeof_is_undefined")),
+                            1 => code.push(W::call("$fs_typeof_is_object")),
+                            2 => code.push(W::call("$is_boolean")),
                             4 => code.push(W::call("$is_string")),
                             3 => code.push(W::ref_test(WasmType::r#ref("$Number"))),
+                            5 => code.push(W::call("$fs_typeof_is_function")),
                             6 => code.push(W::ref_test(WasmType::r#ref("$Symbol"))),
                             7 => code.push(W::ref_test(WasmType::r#ref("$BigInt"))),
                             _ => code.extend([W::i32_const(kind), W::call("$fs_typeof_is")]),
@@ -5922,6 +6017,18 @@ impl WasmTranslator {
                     self.oxc_equal_literal(&mut code, text);
                     if e.operator == B::StrictInequality { code.push(W::I32Eqz); }
                     code.push(W::ref_i31());
+                    return code;
+                }
+                if let Some((operand, text)) = loose_text_operands(e) {
+                    let mut code = self.oxc_expression(operand);
+                    let units = text.value.encode_utf16().collect::<Vec<_>>();
+                    let (offset, length) = self.insert_data(&units);
+                    code.extend([self.module.data_address(offset), W::i32_const(length), W::call("$fs_loose_equal_literal")]);
+                    if e.operator == B::Inequality { code.push(W::I32Eqz); }
+                    code.push(W::ref_i31());
+                    return code;
+                }
+                if let Some(code) = self.oxc_string_chain(e) {
                     return code;
                 }
                 let lhs = self.oxc_expression(&e.left);
@@ -5982,6 +6089,21 @@ impl WasmTranslator {
                     if let Expression::NumericLiteral(number) = e.argument.get_inner_expression() {
                         return vec![W::f64_const(-number.value), W::call("$new_number")];
                     }
+                }
+                // Minified constants: `!0`, `!1` and `void 0` are immediates,
+                // so comparisons with them take immediate_comparison.
+                match (e.operator, e.argument.get_inner_expression()) {
+                    (U::LogicalNot, Expression::NumericLiteral(number)) => {
+                        let falsy = number.value == 0.0 || number.value.is_nan();
+                        return vec![W::i32_const(i32::from(falsy)), W::ref_i31()];
+                    }
+                    (U::LogicalNot, Expression::BooleanLiteral(value)) => {
+                        return vec![W::i32_const(i32::from(!value.value)), W::ref_i31()];
+                    }
+                    (U::Void, Expression::NumericLiteral(_) | Expression::StringLiteral(_) | Expression::BooleanLiteral(_)) => {
+                        return vec![W::ref_null_any()];
+                    }
+                    _ => {}
                 }
                 let mut c = match (e.operator, e.argument.get_inner_expression()) {
                     (U::Typeof, Expression::Identifier(id)) => {
@@ -6138,7 +6260,10 @@ impl WasmTranslator {
                         W::local_set(previous),
                     ]);
                 }
-                if let Some(op) = assignment(e.operator) {
+                if e.operator == A::Addition && string_valued(&e.right) {
+                    // `s += "text"`: a string sum without add's dispatch.
+                    c.push(W::call("$fs_string_concat2"));
+                } else if let Some(op) = assignment(e.operator) {
                     c.push(W::call(op));
                 }
                 c.push(W::local_set(&value));
@@ -6333,6 +6458,48 @@ pub fn strict_text_operands<'a, 'b>(expr: &'b BinaryExpression<'a>) -> Option<(&
     match (expr.left.get_inner_expression(), expr.right.get_inner_expression()) {
         (_, Expression::StringLiteral(text)) => Some((&expr.left, text)),
         (Expression::StringLiteral(text), _) => Some((&expr.right, text)),
+        _ => None,
+    }
+}
+
+/// `==` or `!=` with a string literal whose ToNumber is NaN: no Number,
+/// Boolean, BigInt, Symbol, null or undefined equals it, so only strings
+/// (by their units) and objects (by ToPrimitive) need comparing. Literals
+/// that are empty, padded with whitespace, or contain a digit or "Infinity"
+/// could convert to a number and keep the general comparison.
+pub fn loose_text_operands<'a, 'b>(expr: &'b BinaryExpression<'a>) -> Option<(&'b Expression<'a>, &'b StringLiteral<'a>)> {
+    if !matches!(expr.operator, B::Equality | B::Inequality) { return None; }
+    let (operand, text) = match (expr.left.get_inner_expression(), expr.right.get_inner_expression()) {
+        (_, Expression::StringLiteral(text)) => (&expr.left, text),
+        (Expression::StringLiteral(text), _) => (&expr.right, text),
+        _ => return None,
+    };
+    let value = text.value.as_str()?;
+    let space = |c: char| c.is_whitespace() || c == '\u{FEFF}';
+    let nan = !value.is_empty()
+        && !value.starts_with(space)
+        && !value.ends_with(space)
+        && !value.bytes().any(|b| b.is_ascii_digit())
+        && value.trim_start_matches(['+', '-']) != "Infinity";
+    nan.then_some((operand, text))
+}
+
+/// Whether `+` with this operand always yields a string: a literal, a
+/// template, `typeof`, or a sum with such an operand.
+pub fn string_valued(expr: &Expression<'_>) -> bool {
+    match expr.get_inner_expression() {
+        Expression::StringLiteral(_) | Expression::TemplateLiteral(_) => true,
+        Expression::UnaryExpression(unary) => unary.operator == U::Typeof,
+        Expression::BinaryExpression(sum) => sum.operator == B::Addition && (string_valued(&sum.left) || string_valued(&sum.right)),
+        _ => false,
+    }
+}
+
+/// The UTF-16 units of an operand whose evaluation cannot be observed.
+fn pure_text(expr: &Expression<'_>) -> Option<Vec<u16>> {
+    match expr.get_inner_expression() {
+        Expression::StringLiteral(text) => Some(text.value.encode_utf16().collect()),
+        Expression::TemplateLiteral(t) if t.expressions.is_empty() => Some(t.quasis[0].value.cooked?.encode_utf16().collect()),
         _ => None,
     }
 }

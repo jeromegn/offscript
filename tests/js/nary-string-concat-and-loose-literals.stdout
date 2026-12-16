@@ -1,0 +1,52 @@
+prefix sum: 3px
+prefix vars: 3px
+string first: a12
+middle: 1-23
+literals: abc
+empty literals: 12
+template anchor: 3x
+dynamic template: 12z
+nested right: a1b2
+typeof anchor: number12
+valueOf: 1
+valueOf chain: <1>1
+template uses toString: x
+hint: [hint:default]
+order result: a|bc|def|g
+order: eval a,conv a,eval b,conv b,eval c,conv c,eval d,conv d,eval e,conv e,eval f,conv f,eval g,conv g
+prefix order result: pq|r
+prefix order: eval p,eval q,conv p,conv q,eval r,conv r
+empty anchor order: eval s,conv s,eval t,conv t st
+symbol: true
+symbol order: eval before,conv before
+throw order: RangeError 0
+latin: aébéc
+wide: a中béc中
+loop length: 1990
+loop tail: 98>4;<299>5;
+owner first: ab1xy
+owner second: ab1z1w
+owner base: ab1
+prepend: 10890 <1999<19 >>>>
+compound: xy1string
+compound number: 5 string
+many parts: a1b2c1d2e1f2g1h
+empty variable: value|value|0
+== key: false false false false false false false true false false false false true true true false
+!= key: true true true true true true true false true true true true false false false true
+== NaN: false false false false false false false false false false false false false false false false true
+numeric kept: true true true true true true true true true
+for-in: 12
+kinds: obj obj fn str other other
+typeof object: false true false false false true true false false false
+typeof undefined: true false false false false false false false false false
+typeof boolean: true true false true true true true true true true
+typeof function: false false false false false false false true false false
+typeof branches: 10903
+constants: true false true true true true true true
+immediate compare: true false false
+in: true false false
+in branch: yes
+truthiness: 11100110
+not: false false false true true false false true
+undefined parts: aundefined|undefineda|a1 undefined|aundefinedbundefinednull|undefined-null-undefined-null-undefined|xundefinedundefinedundefinedundefinedundefinedundefinedundefinedundefinedundefined
