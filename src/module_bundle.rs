@@ -727,8 +727,17 @@ fn compile_whole(
                 // the module there, in the program's order.
                 let first = sources.len() + 1; // index 0 is the backend's prelude
                 sources.extend(modules.iter().map(|_| ""));
-                sources.extend([link.as_str(), "__es.module_evaluate_entry();", "__fsDrain();", "__es.module_check();"]);
+                sources.extend([link.as_str(), "__es.module_evaluate_entry();"]);
+                // A graph without top-level await has evaluated or failed
+                // here: whether it evaluated, for `evaluated` before the
+                // jobs drain.
+                let drain = (!needs.asynchronous).then(|| {
+                    sources.push(SETTLED);
+                    sources.len() + 1
+                });
+                sources.extend(["__fsDrain();", "__es.module_check();"]);
                 let mut failure = None;
+                let mut lowered: Vec<Lowered> = Vec::with_capacity(modules.len());
                 let mut translator = crate::backend::start_scripts_with_driver(
                     &sources,
                     options.optimize_forwarding && options.optimize_bindings,
@@ -739,6 +748,9 @@ fn compile_whole(
                     Some(needs.temporal),
                     Some(needs.intl),
                     |translator, index| {
+                        if Some(index) == drain {
+                            evaluated(translator);
+                        }
                         // The bundle's support code (the loader and its
                         // prelude) is not the program's: its frames stay out
                         // of stack traces, as the runtime's do.
@@ -754,8 +766,15 @@ fn compile_whole(
                         if wrapper {
                             translator.source_table.hide_script(jawsm::script_identity(&module.source));
                         }
-                        let result = crate::oxc_module::translate(translator, &module.source, &module.key)
+                        // Each module's private bindings and constants are its
+                        // own, though their keys (names) repeat across modules.
+                        translator.module_vars.clear();
+                        translator.module_constants.clear();
+                        let before = translator.translated_functions.len();
+                        let result = crate::oxc_module::translate(translator, &module.source, &module.key, lowered.len())
+                            .map(|facts| lowered.push(Lowered::new(translator, before, facts)))
                             .map_err(|error| anyhow::anyhow!("{}: {error}", module.key));
+                        translator.module_vars.clear();
                         // A bundle's keys are relative to its entry's
                         // directory: name its frames by the module's path
                         // there, as import.meta.url does.
@@ -794,11 +813,247 @@ fn compile_whole(
                 crate::ecmascript::install(&mut translator, http)?;
                 install_http_guest(&mut translator, http)?;
                 crate::dynamic::install_module_runtime(&mut translator.module)?;
-                crate::backend::finish_javascript(translator, options)
+                let placements = placements(&modules, &table, lowered, drain.is_some());
+                PLACEMENTS.with(|pending| *pending.borrow_mut() = Some(placements));
+                let artifact = crate::backend::finish_javascript(translator, options);
+                PLACEMENTS.with(|pending| pending.borrow_mut().take());
+                artifact
             })?
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
+}
+
+/// A module of a whole program as lowered (`compile_whole`): its functions,
+/// its never-written top-level bindings' keys
+/// (`WasmTranslator::module_constants`), its facts and their names' keys.
+struct Lowered {
+    functions: Vec<String>,
+    constants: std::collections::BTreeSet<i32>,
+    facts: crate::oxc_module::ModuleFacts,
+    /// The keys of its imports' local names, as `facts.imports`.
+    imports: Vec<i32>,
+    /// The keys of `facts.settled`.
+    settled: Vec<i32>,
+}
+
+impl Lowered {
+    fn new(translator: &mut jawsm::WasmTranslator, before: usize, facts: crate::oxc_module::ModuleFacts) -> Self {
+        let mut key = |name: &str| {
+            let symbol = translator.interner.get_or_intern(name);
+            translator.add_identifier_symbol(symbol)
+        };
+        let imports = facts.imports.iter().map(|import| key(&import.local)).collect();
+        let settled = facts.settled.iter().map(|name| key(name)).collect();
+        Self {
+            functions: translator.translated_functions[before..].to_vec(),
+            constants: std::mem::take(&mut translator.module_constants),
+            facts,
+            imports,
+            settled,
+        }
+    }
+}
+
+/// What `place_sites` gives module `index`'s variable sites
+/// (`module_sites::Sites`, `namespace` `index`).
+#[derive(Default)]
+struct Placement {
+    functions: Vec<String>,
+    constants: std::collections::BTreeSet<i32>,
+    imports: std::collections::BTreeSet<i32>,
+    settled: std::collections::BTreeSet<i32>,
+    import_constants: std::collections::BTreeSet<i32>,
+    import_settled: std::collections::BTreeSet<i32>,
+}
+
+std::thread_local! {
+    /// The placements of the whole program `compile_whole` is finishing on
+    /// this thread, for `place_sites`.
+    static PLACEMENTS: std::cell::RefCell<Option<Vec<Placement>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// At the point a unit places its module's variable sites (after the
+/// binding and numeric passes, before the call lowering moves bodies):
+/// the cells of each module of the whole program `compile_whole` is
+/// finishing on this thread, after the data so far. `typed` names the
+/// typed entries of functions (`numeric_locals::optimize`), which take
+/// their function's module's.
+pub(crate) fn place_sites(module: &mut tarnik_ast::WatModule, typed: &[(String, String, u8)]) -> Result<()> {
+    let Some(placements) = PLACEMENTS.with(|pending| pending.borrow_mut().take()) else { return Ok(()) };
+    let start = module.data_offset.checked_add(3).context("module variable site alignment overflow")? & !3;
+    let mut next = start;
+    for (index, placement) in placements.iter().enumerate() {
+        let mut functions = placement.functions.clone();
+        if !typed.is_empty() {
+            let own: std::collections::HashSet<&str> = placement.functions.iter().map(String::as_str).collect();
+            functions.extend(typed.iter()
+                .filter(|(function, _, _)| own.contains(function.trim_start_matches('$')))
+                .map(|(_, entry, _)| entry.trim_start_matches('$').to_owned()));
+        }
+        next = crate::module_sites::place_names(module, &functions, next, &crate::module_sites::Sites {
+            namespace: Some(index),
+            constants: Some(&placement.constants),
+            imports: Some(&placement.imports),
+            settled: Some(&placement.settled),
+            import_constants: Some(&placement.import_constants),
+            import_settled: Some(&placement.import_settled),
+        }, false)?;
+    }
+    module.data_offset = next;
+    Ok(())
+}
+
+/// After the entry's evaluation of a graph without top-level await: whether
+/// it fulfilled (`__es.module_check`, src/modules.js, throws when it was
+/// rejected, as it does again once the jobs ran). A global lexical binding,
+/// which the global object does not show.
+const SETTLED: &str = "let __fsGraphEvaluated = true; try { __es.module_check(); } catch (e) { __fsGraphEvaluated = false; }";
+
+/// Before the program drains its jobs: `SETTLED`'s answer, into
+/// `module_sites::EVALUATED`. Every module of the entry's static graph has
+/// then run its top level to completion; a failed evaluation leaves it
+/// clear.
+fn evaluated(translator: &mut jawsm::WasmTranslator) {
+    use tarnik_ast::WatInstruction as W;
+    let symbol = translator.interner.get_or_intern("__fsGraphEvaluated");
+    let key = translator.add_identifier_symbol(symbol);
+    let name = translator.module.data_address(key);
+    if let Some(init) = translator.function_stack.last_mut() {
+        init.add_instructions(vec![
+            name, W::call("$fs_global_get"), W::call("$cast_ref_to_i32_bool"),
+            W::global_set(crate::module_sites::EVALUATED),
+        ]);
+    }
+    translator.module.globals.insert(crate::module_sites::EVALUATED.into(), tarnik_ast::Global {
+        name: crate::module_sites::EVALUATED.into(), ty: tarnik_ast::WasmType::I32, mutable: true, init: vec![W::i32_const(0)],
+    });
+}
+
+/// Where an export of a module resolves (`placements`): a binding, or the
+/// namespace (`*namespace*`) of a module.
+#[derive(Clone, PartialEq, Eq)]
+enum Resolution {
+    NotFound,
+    /// Ambiguous, circular, or through a request the table does not
+    /// answer.
+    Unknown,
+    /// Module, binding, stability.
+    Found(usize, String, crate::oxc_module::Stability),
+}
+
+/// Each module's sites from the closed graph: which import bindings read a
+/// binding that never changes once initialized, or one that only its
+/// module's top-level code writes (`Stability::Settled`), whose value
+/// stays once the entry's evaluation fulfilled (`evaluated`) if the
+/// module is in the entry's static graph, as must be the module of a
+/// `settled` binding; none unless the graph `settles` (has no top-level
+/// await).
+fn placements(modules: &[Module], table: &BTreeMap<String, String>, lowered: Vec<Lowered>, settles: bool) -> Vec<Placement> {
+    use crate::oxc_module::{Export, Stability};
+    let index: std::collections::HashMap<&str, usize> = modules.iter().enumerate().map(|(i, m)| (m.key.as_str(), i)).collect();
+    // The module a request names, as the loader resolves it from its table.
+    let target = |module: usize, request: usize| -> Option<usize> {
+        let (specifier, kind) = lowered.get(module)?.facts.requests.get(request)?;
+        if *kind > 2 {
+            return None;
+        }
+        match table.get(&format!("{}\0{specifier}\0{kind}", modules[module].key)) {
+            Some(key) => index.get(key.as_str()).copied(),
+            None if *kind == 0 => index.get(specifier.as_str()).copied(),
+            None => None,
+        }
+    };
+    // The entry's static graph: what its evaluation evaluates.
+    let mut evaluated = vec![false; lowered.len()];
+    let mut queue = VecDeque::new();
+    if settles && !lowered.is_empty() {
+        evaluated[0] = true;
+        queue.push_back(0);
+    }
+    while let Some(module) = queue.pop_front() {
+        for request in 0..lowered[module].facts.requests.len() {
+            if let Some(next) = target(module, request).filter(|&next| !evaluated[next]) {
+                evaluated[next] = true;
+                queue.push_back(next);
+            }
+        }
+    }
+    fn resolve(module: usize, name: &str, lowered: &[Lowered], target: &dyn Fn(usize, usize) -> Option<usize>,
+        visiting: &mut Vec<(usize, String)>, memo: &mut std::collections::HashMap<(usize, String), Resolution>) -> Resolution {
+        if let Some(known) = memo.get(&(module, name.to_owned())) {
+            return known.clone();
+        }
+        if visiting.iter().any(|(m, n)| *m == module && n == name) {
+            return Resolution::Unknown;
+        }
+        visiting.push((module, name.to_owned()));
+        let facts = &lowered[module].facts;
+        let resolution = if let Some((_, export)) = facts.exports.iter().find(|(export, _)| export == name) {
+            match export {
+                Export::Local(local, stability) => Resolution::Found(module, local.clone(), *stability),
+                Export::Indirect { request, name: Some(imported) } => match target(module, *request) {
+                    Some(next) => resolve(next, imported, lowered, target, visiting, memo),
+                    None => Resolution::Unknown,
+                },
+                // `export * as name`: the module's one namespace object.
+                Export::Indirect { request, name: None } => match target(module, *request) {
+                    Some(next) => Resolution::Found(next, "*namespace*".to_owned(), Stability::Constant),
+                    None => Resolution::Unknown,
+                },
+            }
+        } else if name == "default" {
+            Resolution::NotFound
+        } else {
+            let mut found = Resolution::NotFound;
+            for &request in &facts.stars {
+                let Some(next) = target(module, request) else { found = Resolution::Unknown; break };
+                match resolve(next, name, lowered, target, visiting, memo) {
+                    Resolution::NotFound => {}
+                    Resolution::Unknown => { found = Resolution::Unknown; break }
+                    resolution @ Resolution::Found(..) => {
+                        if matches!(&found, Resolution::Found(..)) && found != resolution {
+                            found = Resolution::Unknown;
+                            break;
+                        }
+                        found = resolution;
+                    }
+                }
+            }
+            found
+        };
+        visiting.pop();
+        memo.insert((module, name.to_owned()), resolution.clone());
+        resolution
+    }
+    let mut memo = std::collections::HashMap::new();
+    let mut cached = Vec::with_capacity(lowered.len());
+    for (module, own) in lowered.iter().enumerate() {
+        let (mut constants, mut settled) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+        for (import, &key) in own.facts.imports.iter().zip(&own.imports) {
+            let (true, Some(exporter)) = (import.unique, target(module, import.request)) else { continue };
+            // A namespace import binding holds its module's one namespace
+            // object once linked.
+            let Some(name) = &import.name else {
+                constants.insert(key);
+                continue;
+            };
+            match resolve(exporter, name, &lowered, &target, &mut Vec::new(), &mut memo) {
+                Resolution::Found(_, _, Stability::Constant) => { constants.insert(key); }
+                Resolution::Found(defining, _, Stability::Settled) if evaluated[defining] => { settled.insert(key); }
+                _ => {}
+            }
+        }
+        cached.push((constants, settled));
+    }
+    lowered.into_iter().zip(cached).zip(evaluated).map(|((own, (import_constants, import_settled)), evaluated)| Placement {
+        functions: own.functions,
+        constants: own.constants,
+        imports: own.imports.into_iter().collect(),
+        settled: if evaluated { own.settled.into_iter().collect() } else { Default::default() },
+        import_constants,
+        import_settled,
+    }).collect()
 }
 
 #[cfg(feature = "http")]
@@ -867,6 +1122,25 @@ mod tests {
         let artifact = compile_graph(graph, Default::default()).unwrap();
         let output = crate::run_program(&artifact.wasm, crate::RunOptions { stream_output: false, ..Default::default() }).unwrap();
         assert_eq!(output, include_str!("../tests/js/oxc-module-graph-features.stdout"));
+    }
+
+    /// Graphs as one whole program: each module's variable sites in its own
+    /// globals (two modules' private `n`s), cached reads of bindings that
+    /// never change or that only top-level code writes, read again while
+    /// their module or a cycle through it evaluates, re-exports through
+    /// `export *`, a parameter that shadows an import, and the
+    /// tests/js/w5-module-sites-graph whose output Node 24 printed.
+    #[test]
+    fn whole_programs_place_each_modules_variable_sites() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/js");
+        let options = || crate::RunOptions { initial_heap_bytes: None, fuel: None, stream_output: false, ..Default::default() };
+        for (graph, expected) in [
+            ("whole-module-sites/main.js", include_str!("../tests/js/whole-module-sites/main.stdout")),
+            ("w5-module-sites-graph/main.js", include_str!("../tests/js/w5-module-sites-graph/main.stdout")),
+        ] {
+            let artifact = super::compile(&root.join(graph), Default::default()).unwrap();
+            assert_eq!(crate::run_program(&artifact.wasm, options()).unwrap(), expected, "{graph}");
+        }
     }
 
     /// Both bundle forms of a graph with non-ASCII paths, specifiers and

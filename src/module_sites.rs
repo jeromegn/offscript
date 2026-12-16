@@ -88,6 +88,9 @@ fn local_entries(module: &mut WatModule, used: [bool; 4]) {
              {miss}"))));
         function
     };
+    // A whole program places each module's sites in turn: the entries are
+    // shared.
+    let used = [0, 1, 2, 3].map(|i| used[i] && module.get_function(&[LOCAL_READ, LOCAL_PUT, LOCAL_RESOLVE, LOCAL_REFERENCE_GET][i][1..]).is_none());
     if used[0] {
         module.add_function(entry(&LOCAL_READ[1..], &[("$scope", T::r#ref("$Scope")), ("$name", T::I32), ("$cell", T::I32)], Some(T::Anyref), &[],
             "",
@@ -132,10 +135,14 @@ pub(crate) const VAR_PREFIX: &str = "$fs_module_var_";
 /// A successful read fills the disposable copy and sets its `i32` validity
 /// flag so `undefined` (`ref.null any`) hits too. The frontend mirrors
 /// successful writes and invalidates on init.
-pub(crate) fn private_var(translator: &mut jawsm::WasmTranslator, name: &str) {
+///
+/// `namespace` tells apart the modules a whole program lowers into one
+/// translator (`module_bundle::compile_whole`), whose keys (names) repeat:
+/// each module's globals are its own. A unit holds one module (`None`).
+pub(crate) fn private_var(translator: &mut jawsm::WasmTranslator, name: &str, namespace: Option<usize>) {
     let symbol = translator.interner.get_or_intern(name);
     let key = translator.add_identifier_symbol(symbol);
-    let global = format!("{VAR_PREFIX}{key}");
+    let global = format!("{VAR_PREFIX}{}{key}", prefix(namespace));
     let hit = format!("{global}_hit");
     let helper = format!("{global}_read");
     translator.module.globals.insert(global.as_str().into(), tarnik_ast::Global {
@@ -159,25 +166,49 @@ pub(crate) fn private_var(translator: &mut jawsm::WasmTranslator, name: &str) {
     translator.module_vars.insert(key, (helper, global));
 }
 
-/// The read entry of the constant binding `key`: its value, once a read
-/// returned one (`undefined`, a null, is read again).
-fn constant_entry(module: &mut WatModule, key: i32) {
-    let global = format!("{CONSTANT_PREFIX}{key}_value");
+/// A whole program's module `index` names its globals and entries apart
+/// (`private_var`); a unit's keep the plain names.
+fn prefix(namespace: Option<usize>) -> String {
+    namespace.map_or_else(String::new, |index| format!("m{index}_"))
+}
+
+/// Set once the entry module of a whole program evaluated (fulfilled):
+/// every module of its static graph then ran its top level to completion,
+/// and a binding that only top-level code writes (`Sites::settled`) keeps
+/// its value from then on.
+pub(crate) const EVALUATED: &str = "$fs_module_graph_evaluated";
+
+/// The read entry of the binding `key` whose value is kept once a read
+/// (`reader`) returns one (`undefined`, a null, is read again): at once
+/// for a binding that never changes once initialized, once the graph
+/// evaluated (`EVALUATED`) for one that only top-level code writes.
+fn constant_entry(module: &mut WatModule, key: i32, namespace: Option<usize>, reader: &str, settled: bool) -> String {
+    let name = format!("{CONSTANT_PREFIX}{}{key}", prefix(namespace));
+    if module.get_function(&name[1..]).is_some() {
+        return name;
+    }
+    let global = format!("{name}_value");
     module.globals.insert(global.as_str().into(), tarnik_ast::Global {
         name: global.as_str().into(), ty: T::Anyref, mutable: true, init: vec![W::ref_null_any()],
     });
-    let mut function = WatFunction::new(&format!("{CONSTANT_PREFIX}{key}")[1..]);
+    let mut function = WatFunction::new(&name[1..]);
     function.add_param("$scope", &T::r#ref("$Scope"));
     function.add_param("$name", &T::I32);
     function.add_param("$cell", &T::I32);
     function.add_result(T::Anyref);
     function.add_local_exact("$value", T::Anyref);
+    let keep = if settled {
+        format!("local.set $value global.get {EVALUATED} if local.get $value global.set {global} end")
+    } else {
+        format!("local.tee $value global.set {global}")
+    };
     function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "global.get {global} local.tee $value ref.is_null i32.eqz
          if local.get $value return end
-         local.get $scope local.get $name local.get $cell call {LOCAL_READ} local.tee $value global.set {global}
+         local.get $scope local.get $name local.get $cell call {reader} {keep}
          local.get $value"))));
     module.add_function(function);
+    name
 }
 const LOCAL_PUT: &str = "$fs_local_module_reference_put_at";
 const LOCAL_RESOLVE: &str = "$fs_local_module_resolve_at";
@@ -201,6 +232,26 @@ fn cached(name: &str, compound: bool) -> Option<&'static str> {
     })
 }
 
+/// The top-level names of one module whose reads its sites treat apart,
+/// by key.
+#[derive(Default)]
+pub(crate) struct Sites<'a> {
+    /// The module's globals and entries (`prefix`).
+    pub namespace: Option<usize>,
+    /// Bindings whose value never changes once initialized
+    /// (`WasmTranslator::module_constants`).
+    pub constants: Option<&'a std::collections::BTreeSet<i32>>,
+    /// Import bindings: their reads follow the import (`fs_module_read_at`).
+    pub imports: Option<&'a std::collections::BTreeSet<i32>>,
+    /// Bindings that only top-level code writes, of a module that the
+    /// graph's evaluation runs (`EVALUATED`).
+    pub settled: Option<&'a std::collections::BTreeSet<i32>>,
+    /// Import bindings of a binding that never changes once initialized.
+    pub import_constants: Option<&'a std::collections::BTreeSet<i32>>,
+    /// Import bindings of a `settled` binding of another module.
+    pub import_settled: Option<&'a std::collections::BTreeSet<i32>>,
+}
+
 /// Give the name-keyed variable operations of `functions` their cells,
 /// from `start` (4-aligned) on. Reads of `constants` (keys of bindings
 /// whose value never changes once initialized, `WasmTranslator::
@@ -214,6 +265,12 @@ fn cached(name: &str, compound: bool) -> Option<&'static str> {
 /// end of the cells.
 pub(crate) fn place(module: &mut WatModule, functions: &[String], start: usize,
     constants: &std::collections::BTreeSet<i32>, imports: &std::collections::BTreeSet<i32>, compound: bool) -> Result<usize> {
+    place_names(module, functions, start, &Sites { constants: Some(constants), imports: Some(imports), ..Default::default() }, compound)
+}
+
+/// `place` for the names of `sites`. A whole program places each of its
+/// modules in turn, each with its own `namespace`.
+pub(crate) fn place_names(module: &mut WatModule, functions: &[String], start: usize, sites: &Sites<'_>, compound: bool) -> Result<usize> {
     ensure!(start % 4 == 0, "module variable sites must be aligned");
     if module.get_function("fs_module_read_at").is_none() {
         return Ok(start);
@@ -221,19 +278,25 @@ pub(crate) fn place(module: &mut WatModule, functions: &[String], start: usize,
     let relocatable = module.unit_data_base.is_some();
     let mut next = start;
     let mut used = [false; 4];
-    let mut read = std::collections::BTreeSet::new();
+    let mut read = std::collections::BTreeMap::new();
     let mut cursor = module.cursor();
     for name in functions {
         if cursor.set_current_function(name).is_err() {
             continue;
         }
-        rewrite(&mut cursor, &mut next, relocatable, &mut used, (constants, imports), &mut read, compound)?;
+        rewrite(&mut cursor, &mut next, relocatable, &mut used, sites, &mut read, compound)?;
     }
     drop(cursor);
-    used[0] |= !read.is_empty();
+    used[0] |= read.values().any(|&kind| kind == Kept::Local || kind == Kept::Settled);
     local_entries(module, used);
-    for key in read {
-        constant_entry(module, key);
+    for (key, kind) in read {
+        let (reader, settled) = match kind {
+            Kept::Local => (LOCAL_READ, false),
+            Kept::Settled => (LOCAL_READ, true),
+            Kept::Import => ("$fs_module_read_at", false),
+            Kept::ImportSettled => ("$fs_module_read_at", true),
+        };
+        constant_entry(module, key, sites.namespace, reader, settled);
     }
     if relocatable {
         for address in (start..next).step_by(CELL_BYTES) {
@@ -244,10 +307,23 @@ pub(crate) fn place(module: &mut WatModule, functions: &[String], start: usize,
     Ok(next)
 }
 
-type Names<'a> = (&'a std::collections::BTreeSet<i32>, &'a std::collections::BTreeSet<i32>);
+/// How a read keeps the value of its binding (`constant_entry`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kept { Local, Settled, Import, ImportSettled }
+
+impl Sites<'_> {
+    fn kept(&self, key: i32) -> Option<Kept> {
+        let has = |set: Option<&std::collections::BTreeSet<i32>>| set.is_some_and(|set| set.contains(&key));
+        if has(self.constants) { Some(Kept::Local) }
+        else if has(self.settled) { Some(Kept::Settled) }
+        else if has(self.import_constants) { Some(Kept::Import) }
+        else if has(self.import_settled) { Some(Kept::ImportSettled) }
+        else { None }
+    }
+}
 
 fn rewrite(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable: bool, used: &mut [bool; 4],
-    (constants, imports): Names<'_>, read: &mut std::collections::BTreeSet<i32>, compound: bool) -> Result<()> {
+    sites: &Sites<'_>, read: &mut std::collections::BTreeMap<i32, Kept>, compound: bool) -> Result<()> {
     while let Some((target, block)) = cursor.next_with(|instruction| {
         let target = match instruction { W::Call(name) => cached(name, compound), _ => None };
         (target, instruction.is_block_type())
@@ -257,10 +333,10 @@ fn rewrite(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable: b
             if target == LOCAL_READ {
                 let position = cursor.current_position();
                 let key = cursor.current_instructions_list().borrow().get(position.wrapping_sub(1)).and_then(W::i32_identity);
-                if let Some(key) = key.filter(|key| constants.contains(key)) {
-                    read.insert(key);
-                    target = format!("{CONSTANT_PREFIX}{key}");
-                } else if key.is_some_and(|key| imports.contains(&key)) {
+                if let Some((key, kind)) = key.and_then(|key| Some((key, sites.kept(key)?))) {
+                    read.insert(key, kind);
+                    target = format!("{CONSTANT_PREFIX}{}{key}", prefix(sites.namespace));
+                } else if key.is_some_and(|key| sites.imports.is_some_and(|imports| imports.contains(&key))) {
                     target = "$fs_module_read_at".to_owned();
                 }
             }
@@ -275,7 +351,7 @@ fn rewrite(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable: b
         if block {
             let mut arms = cursor.enter_block().unwrap();
             while arms.next(cursor) {
-                rewrite(cursor, next, relocatable, used, (constants, imports), read, compound)?;
+                rewrite(cursor, next, relocatable, used, sites, read, compound)?;
             }
             cursor.exit_block();
         }

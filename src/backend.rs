@@ -850,6 +850,8 @@ fn finish_partition(
             functions.extend(typed.map(|(_, entry, _)| entry.trim_start_matches('$').to_owned()));
             crate::lookups::read_sites(&mut module, &functions)?;
         }
+        // A whole module graph's variable sites (module_bundle::compile_whole).
+        crate::module_bundle::place_sites(&mut module, typed_entries.as_deref().unwrap_or_default())?;
     }
     let small_indices = options
         .optimize_lookups

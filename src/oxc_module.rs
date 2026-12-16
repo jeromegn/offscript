@@ -63,15 +63,219 @@ impl<'a> Visit<'a> for Await {
 
 /// Validate and lower a module before mutating the translator. The syntax arena
 /// and catalog remain compile-local; there is no secondary frontend.
+///
+/// A whole program lowers each module of its graph into one translator:
+/// module `index` keeps its private bindings' globals apart from the
+/// others' (`module_sites::private_var`). Returns what the program's
+/// placement of the module's variable sites needs (`ModuleFacts`).
 pub(crate) fn translate(
     translator: &mut jawsm::WasmTranslator,
     source: &str,
     key: &str,
-) -> Result<()> {
-    with_module(source, key, None, |emit, _| {
+    index: usize,
+) -> Result<ModuleFacts> {
+    let (_, facts) = with_module_in(source, key, None, Some(index), |emit, _| {
         emit(translator, None)?;
         Ok(())
-    })
+    })?;
+    Ok(facts.unwrap_or_default())
+}
+
+/// How long a top-level binding of a module keeps its value.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Stability {
+    /// Never changes once initialized: no write, not a `var`.
+    Constant,
+    /// Only the module's top-level code writes it, so it keeps its value
+    /// once the module's evaluation finished.
+    Settled,
+    Mutable,
+}
+
+/// An export of a module, as `ModuleFacts::exports` lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Export {
+    /// A binding of the module: its name and how long it keeps its value.
+    Local(String, Stability),
+    /// The export `name` (`None`: the namespace) of the module requested
+    /// by `ModuleFacts::requests[request]`.
+    Indirect { request: usize, name: Option<String> },
+}
+
+/// An import binding of a module.
+#[derive(Clone, Debug)]
+pub(crate) struct Import {
+    pub local: String,
+    /// Into `ModuleFacts::requests`.
+    pub request: usize,
+    /// The imported name; `None` for the namespace.
+    pub name: Option<String>,
+    /// No other binding of the module has its name, so that every read of
+    /// the name reads the import.
+    pub unique: bool,
+}
+
+/// A module's static links and the stability of its top-level bindings,
+/// from its syntax (`translate`). A module with a direct eval has none
+/// stable.
+#[derive(Default, Debug)]
+pub(crate) struct ModuleFacts {
+    /// Its static requests: (specifier, type: 0 JavaScript, 1 JSON, 2 text,
+    /// other attributes above).
+    pub requests: Vec<(String, u8)>,
+    pub exports: Vec<(String, Export)>,
+    /// `export *` requests.
+    pub stars: Vec<usize>,
+    pub imports: Vec<Import>,
+    /// Top-level bindings that only top-level code writes and no other
+    /// binding of the module names (`Stability::Settled`).
+    pub settled: Vec<String>,
+}
+
+/// The references inside a function, class or static block of a module,
+/// which may run after the module's evaluation; the others run as part of
+/// its top-level code.
+#[derive(Default)]
+struct Nested {
+    depth: u32,
+    references: std::collections::HashSet<oxc_syntax::reference::ReferenceId>,
+}
+
+impl<'a> Visit<'a> for Nested {
+    fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+        self.depth += 1;
+        walk::walk_function(self, function, flags);
+        self.depth -= 1;
+    }
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.depth += 1;
+        walk::walk_arrow_function_expression(self, arrow);
+        self.depth -= 1;
+    }
+    fn visit_class(&mut self, class: &Class<'a>) {
+        self.depth += 1;
+        walk::walk_class(self, class);
+        self.depth -= 1;
+    }
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        if self.depth > 0 {
+            self.references.extend(identifier.reference_id.get());
+        }
+    }
+}
+
+fn module_facts(
+    program: &Program<'_>,
+    record: &oxc_syntax::module_record::ModuleRecord<'_>,
+    semantic: &oxc_semantic::Semantic<'_>,
+    catalog: &crate::function_catalog::FunctionCatalog,
+    requests: &[(&str, u8)],
+    request_by_statement: &std::collections::HashMap<u32, usize>,
+) -> ModuleFacts {
+    let scoping = semantic.scoping();
+    let eval = catalog.functions.iter().any(|function| function.direct_eval);
+    let root = scoping.root_scope_id();
+    let mut top = std::collections::HashMap::new();
+    let mut counts = std::collections::HashMap::<&str, usize>::new();
+    for symbol in scoping.symbol_ids() {
+        let name = scoping.symbol_name(symbol);
+        *counts.entry(name).or_default() += 1;
+        if scoping.symbol_scope_id(symbol) == root {
+            top.insert(name, symbol);
+        }
+    }
+    let names = name_counts(catalog);
+    let mut nested = Nested::default();
+    if !eval {
+        nested.visit_program(program);
+    }
+    let classify = |symbol: oxc_syntax::symbol::SymbolId| -> Stability {
+        let flags = scoping.symbol_flags(symbol);
+        if eval || flags.is_import() {
+            return Stability::Mutable;
+        }
+        let mut writes = scoping.get_resolved_reference_ids(symbol).iter()
+            .filter(|&&id| scoping.get_reference(id).is_write()).peekable();
+        if writes.peek().is_none() && !flags.is_function_scoped_declaration() && scoping.symbol_redeclarations(symbol).is_empty() {
+            Stability::Constant
+        } else if writes.all(|id| !nested.references.contains(id)) {
+            Stability::Settled
+        } else {
+            Stability::Mutable
+        }
+    };
+    let mut facts = ModuleFacts {
+        requests: requests.iter().map(|&(name, kind)| (name.to_owned(), kind)).collect(),
+        ..Default::default()
+    };
+    let source_phase = |start: u32| requests[request_by_statement[&start]].1 & 16 != 0;
+    let imported: std::collections::HashMap<&str, &ImportEntry<'_>> = record.import_entries.iter()
+        .filter(|entry| !source_phase(entry.statement_span.start))
+        .map(|entry| (entry.local_name.name.as_str(), entry)).collect();
+    let import_name = |entry: &ImportEntry<'_>| match &entry.import_name {
+        ImportImportName::NamespaceObject => None,
+        ImportImportName::Default(_) => Some("default".to_owned()),
+        ImportImportName::Name(name) => Some(name.name.as_str().to_owned()),
+    };
+    for entry in record.import_entries.iter().filter(|entry| !source_phase(entry.statement_span.start)) {
+        let local = entry.local_name.name.as_str();
+        facts.imports.push(Import {
+            local: local.to_owned(),
+            request: request_by_statement[&entry.statement_span.start],
+            name: import_name(entry),
+            unique: !eval && counts.get(local).copied().unwrap_or(0) == 1,
+        });
+    }
+    for entry in &record.local_export_entries {
+        let export = match &entry.export_name {
+            ExportExportName::Default(_) => "default",
+            ExportExportName::Name(name) => name.name.as_str(),
+            _ => continue,
+        };
+        // As the module record the wrapper registers (`with_module`).
+        let fact = match &entry.local_name {
+            ExportLocalName::Name(name) => {
+                let name = name.name.as_str();
+                match imported.get(name) {
+                    Some(import) if !entry.export_name.is_default() => Export::Indirect {
+                        request: request_by_statement[&import.statement_span.start],
+                        name: import_name(import),
+                    },
+                    _ => Export::Local(name.to_owned(), top.get(name).map_or(Stability::Mutable, |&symbol| classify(symbol))),
+                }
+            }
+            // The wrapper's `default` binding: a hoisted function, a class
+            // or a `const`, initialized once and never written.
+            _ => Export::Local("default".to_owned(), if eval { Stability::Mutable } else { Stability::Constant }),
+        };
+        facts.exports.push((export.to_owned(), fact));
+    }
+    for entry in &record.indirect_export_entries {
+        if source_phase(entry.statement_span.start) {
+            continue;
+        }
+        let export = match &entry.export_name {
+            ExportExportName::Name(name) => name.name.as_str(),
+            ExportExportName::Default(_) => "default",
+            _ => continue,
+        };
+        let name = match &entry.import_name {
+            ExportImportName::Name(name) => Some(name.name.as_str().to_owned()),
+            _ => None,
+        };
+        facts.exports.push((export.to_owned(), Export::Indirect { request: request_by_statement[&entry.statement_span.start], name }));
+    }
+    facts.stars = record.star_export_entries.iter().map(|entry| request_by_statement[&entry.statement_span.start]).collect();
+    if !eval {
+        for (&name, &symbol) in &top {
+            let binding = &catalog.bindings[symbol.index()];
+            if binding.scope == 0 && names.get(&binding.name) == Some(&1) && classify(symbol) == Stability::Settled {
+                facts.settled.push(name.to_owned());
+            }
+        }
+        facts.settled.sort();
+    }
+    facts
 }
 
 #[derive(Debug)]
@@ -252,6 +456,18 @@ pub(crate) fn with_module<T>(
     lazy: Option<&crate::lazy::LazyOptions>,
     emit: impl FnOnce(&mut Lower<'_>, Option<crate::layout::SourceFingerprints>) -> Result<T>,
 ) -> Result<T> {
+    with_module_in(source, key, lazy, None, emit).map(|(result, _)| result)
+}
+
+/// `with_module` for module `namespace` of a whole program, with its
+/// `ModuleFacts`.
+fn with_module_in<T>(
+    source: &str,
+    key: &str,
+    lazy: Option<&crate::lazy::LazyOptions>,
+    namespace: Option<usize>,
+    emit: impl FnOnce(&mut Lower<'_>, Option<crate::layout::SourceFingerprints>) -> Result<T>,
+) -> Result<(T, Option<ModuleFacts>)> {
     let arena = oxc_allocator::Allocator::default();
     let context = crate::early_errors::Context::default();
     let mut parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::mjs())
@@ -317,7 +533,6 @@ pub(crate) fn with_module<T>(
     if let Some(bodies) = &mut tier0_bodies {
         bodies.retain(|body| !eager.get(body.function as usize).copied().unwrap_or(false));
     }
-    drop(checked);
     let meta = !parsed.module_record.import_metas.is_empty();
     let import = !parsed.module_record.dynamic_imports.is_empty();
     let mut tla = Await(false);
@@ -359,6 +574,8 @@ pub(crate) fn with_module<T>(
         requests.len() <= u16::MAX as usize,
         "too many module requests"
     );
+    let facts = namespace.map(|_| module_facts(&parsed.program, &parsed.module_record, &checked.semantic, &catalog, &requests, &request_by_statement));
+    drop(checked);
     let mut statements = oxc_allocator::Vec::new_in(&builder);
     if meta {
         statements.push(binding(&builder, "*import.meta*", None));
@@ -601,7 +818,7 @@ pub(crate) fn with_module<T>(
             .chain(["default", "*import.meta*", "*referrer*"])
             .collect();
         for &name in &private {
-            crate::module_sites::private_var(translator, catalog.name(name));
+            crate::module_sites::private_var(translator, catalog.name(name), namespace);
         }
         if sources.is_empty() {
             translator.translate_oxc_module(&function, metadata, &info, Some(non_global));
@@ -625,7 +842,7 @@ pub(crate) fn with_module<T>(
         }
         Ok(())
     };
-    emit(&mut native, fingerprints)
+    Ok((emit(&mut native, fingerprints)?, facts))
 }
 
 #[cfg(test)]

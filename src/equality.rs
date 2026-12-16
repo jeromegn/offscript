@@ -173,7 +173,114 @@ pub(crate) fn install(module: &mut WatModule) {
         "local.get $arg1 local.get $arg2 call $strict_equal i31.get_u i32.eqz ref.i31",
     )));
     replace(module, not_equal);
+    truthiness(module);
+    if let Some(loose) = module.get_function_mut("loose_equal") {
+        loose.prepend_instructions(vec![W::Identifier(crate::allocator::flat_body(LOOSE_COMMON))]);
+    }
 }
+
+/// Truthiness for branches and `!`. The portable body tests immediates,
+/// Numbers, both string forms and BigInts before it reaches an Object, the
+/// commonest operand of `if (object)` and `!object`; `logical_not` boxed a
+/// Boolean (`ToBoolean`) and tested it again. The same results, Objects
+/// right after the immediates. A Function, an HTMLDDA one included, is
+/// truthy here as in the portable body: hosts that make one falsy prepend
+/// their test to `cast_ref_to_i32_bool` (conformance::instrument), which
+/// `logical_not` calls.
+fn truthiness(module: &mut WatModule) {
+    if module.get_function("cast_ref_to_i32_bool").is_none() {
+        return;
+    }
+    let arg = &[("$arg", T::Anyref)];
+    crate::ecmascript::raw(module, "cast_ref_to_i32_bool", arg, Some(T::I32), &[],
+        "local.get $arg ref.is_null if i32.const 0 return end
+         block $heap (result anyref)
+             local.get $arg br_on_cast_fail $heap anyref (ref i31)
+             i31.get_u i32.const -3 i32.and i32.const 0 i32.ne return
+         end drop
+         local.get $arg ref.test (ref $Object) if i32.const 1 return end
+         block $not_number (result anyref)
+             local.get $arg br_on_cast_fail $not_number anyref (ref $Number)
+             struct.get $Number $value f64.abs f64.const 0 f64.gt return
+         end drop
+         block $not_text (result anyref)
+             local.get $arg br_on_cast_fail $not_text anyref (ref $String)
+             struct.get $String $length i32.const 0 i32.ne return
+         end drop
+         block $not_literal (result anyref)
+             local.get $arg br_on_cast_fail $not_literal anyref (ref $StaticString)
+             struct.get $StaticString $length i32.const 0 i32.ne return
+         end drop
+         block $other (result anyref)
+             local.get $arg br_on_cast_fail $other anyref (ref $BigInt)
+             struct.get $BigInt $digits array.len i32.const 0 i32.ne return
+         end drop i32.const 1");
+    crate::ecmascript::raw(module, "logical_not", arg, Some(T::I31Ref), &[],
+        "local.get $arg call $cast_ref_to_i32_bool i32.eqz ref.i31");
+}
+
+/// The common `==` operands, ahead of the portable body (whose small
+/// integer test calls two functions per operand before anything else):
+/// `undefined` or `null` against anything but a Function (an HTMLDDA
+/// object, whose host hooks run at the entry, before this, and in the
+/// portable body), the same non-Number reference, two Numbers, two
+/// ordinary Objects and two strings. Everything else continues to the
+/// portable body.
+const LOOSE_COMMON: &str = "block $general
+     local.get $arg1 ref.is_null
+     if
+       local.get $arg2 ref.is_null if i32.const 1 ref.i31 return end
+       local.get $arg2 ref.test (ref i31)
+       if local.get $arg2 ref.cast (ref i31) i31.get_u i32.const 2 i32.eq ref.i31 return end
+       local.get $arg2 ref.test (ref $Function) br_if $general
+       i32.const 0 ref.i31 return
+     end
+     local.get $arg2 ref.is_null
+     if
+       local.get $arg1 ref.test (ref i31)
+       if local.get $arg1 ref.cast (ref i31) i31.get_u i32.const 2 i32.eq ref.i31 return end
+       local.get $arg1 ref.test (ref $Function) br_if $general
+       i32.const 0 ref.i31 return
+     end
+     local.get $arg1 ref.test (ref i31)
+     if
+       local.get $arg1 ref.cast (ref i31) i31.get_u i32.const 2 i32.eq
+       if
+         local.get $arg2 ref.test (ref i31)
+         if local.get $arg2 ref.cast (ref i31) i31.get_u i32.const 2 i32.eq ref.i31 return end
+         local.get $arg2 ref.test (ref $Function) br_if $general
+         i32.const 0 ref.i31 return
+       end
+     end
+     local.get $arg2 ref.test (ref i31)
+     if
+       local.get $arg2 ref.cast (ref i31) i31.get_u i32.const 2 i32.eq
+       if
+         local.get $arg1 ref.test (ref $Function) br_if $general
+         i32.const 0 ref.i31 return
+       end
+     end
+     block $distinct (result anyref)
+       local.get $arg1 br_on_cast_fail $distinct anyref (ref null eq)
+       local.get $arg2 br_on_cast_fail $distinct anyref (ref null eq)
+       ref.eq
+       if local.get $arg1 ref.test (ref $Number) i32.eqz if i32.const 1 ref.i31 return end end
+       ref.null any
+     end drop
+     local.get $arg1 ref.test (ref $Number)
+     if
+       local.get $arg2 ref.test (ref $Number) i32.eqz br_if $general
+       local.get $arg1 ref.cast (ref $Number) struct.get $Number $value
+       local.get $arg2 ref.cast (ref $Number) struct.get $Number $value f64.eq ref.i31 return
+     end
+     local.get $arg1 ref.test (ref $Object)
+     if local.get $arg2 ref.test (ref $Object) if i32.const 0 ref.i31 return end br $general end
+     local.get $arg1 ref.test (ref $String) local.get $arg1 ref.test (ref $StaticString) i32.or
+     if
+       local.get $arg2 ref.test (ref $String) local.get $arg2 ref.test (ref $StaticString) i32.or
+       if local.get $arg1 local.get $arg2 return_call $strict_equal end
+     end
+   end";
 
 /// The unit and interpreter have already settled nonnumeric identity and
 /// distinct ordinary Objects. A second general classification on a string

@@ -1,0 +1,7 @@
+read 0,b,undefined,k,fn,42,undefined,3,3,42,leaf,42,42 98000
+after 1,b,x,k,fn,42,undefined,3,3,42,leaf,42,42 180000
+phases one,two three
+cycle a0,a1 ReferenceError a2 c a2
+private 3 101 A B ka kb
+shadow param/fn
+write TypeError 42
