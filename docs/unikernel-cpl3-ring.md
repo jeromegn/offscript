@@ -204,7 +204,8 @@ Read-only translations are pinned without `FOLL_WRITE`. Linux unshares
 MAP_PRIVATE pages (memfd page cache, the zero page) even for R/O long-term
 pins (`FAULT_FLAG_UNSHARE`, the CVE-2022-2590 fix), so those stay coherent
 too, at the price of one private copy per VM. MAP_SHARED page cache stays
-shared between VMs. Only *remapping* slot memory needs `INVAL_RANGE`; that
+shared between VMs, which is why the VMM maps Slot 0 and the Slot 1
+hot-swap window shared on the ring (see Host). Only *remapping* slot memory needs `INVAL_RANGE`; that
 includes `munmap`, `MAP_FIXED`, `MADV_DONTNEED` and `MADV_REMOVE`.
 
 Until then, the tenant keeps the old pinned page: stale, but never freed.
@@ -223,7 +224,10 @@ every table below the PML4. The `cow` and `unmap` tests pin these rules down.
   refcounts.
 
 Cost note: the tenant's pinned pages are unevictable, and a pinned page is not
-shared with its MAP_PRIVATE source. KVM gets coherence *and* sharing from MMU
+shared with its MAP_PRIVATE source. Slot 3 is MAP_PRIVATE by design (CoW
+from the snapshot template) and its translations are writable, so every
+Slot 3 page a VM touches, even only by reading, becomes a private copy for
+that VM. On KVM, pages that are only read stay shared with the template. KVM gets coherence *and* sharing from MMU
 notifiers without pins. The next step for memory is
 `mmu_interval_notifier`-based invalidation, which would drop the pins. That
 needs an IPI kick of the running CPU, since the tenant TLB is flushed on every
@@ -280,6 +284,16 @@ On the ring:
 
 - **Memory slots:**
   - Slots 0 and 1 are `READONLY | EXECUTABLE`.
+  - Slot 0 lives in a `MAP_SHARED` memfd (`offscript-slot0`, collapsed to
+    2 MiB shmem pages) instead of private anonymous memory. A private page
+    stops being exclusive after `fork()`, and a read-only long-term pin then
+    unshares it, so every forked worker (`density_bench`, `VmShellPool`
+    processes) would get its own copy of each Slot 0 page its tenants read.
+    The shared mapping is pinned in place by every process and every VM.
+  - The Slot 1 hot-swap window (`MaterializedSlot1`) is mapped `MAP_SHARED`
+    and read-only for the same reason: a `MAP_PRIVATE` window gave every VM a
+    copy of each `.cwasm` page it executed. A ring hot-swap always remaps the
+    window; the in-place `memcpy` path is KVM-only.
   - Slot 2 is `READONLY`, and on the ring its host mapping is shared (see
     below).
   - Slot 3 is `EXECUTABLE`, because JIT code lives there behind the guest's
@@ -417,6 +431,7 @@ Options:
 | `kill` | SIGKILL with 6 running tenants unpins everything |
 | `churn` | Many VMs opened and closed |
 | `errors` | ABI validation, `-EPERM` after fork |
+| `shstk` | A VMM with a user shadow stack enabled (`ARCH_SHSTK_ENABLE`) runs a `call`/`ret`/`push;ret` tenant 20,000 times per run mode; SSP and `SH_STK_EN` are unchanged afterwards. Skips without `user_shstk` |
 | `leaks` | Counters back to zero |
 
 Results on 2026-12-16:
@@ -426,8 +441,48 @@ Results on 2026-12-16:
 - Each run passes every check, with clean unloads, leak counters at zero, and
   no warnings in the kernel log.
 - Neither this host nor TCG exposes PCID, and the QEMU guest has no
-  `user_shstk`. The PCID (`CR3_NOFLUSH`) and `U_CET` paths are therefore
-  untested in QEMU.
+  `user_shstk` (QEMU 10.2.4 has no CPUID flag for it, so
+  `OFFSCRIPT_RING_CPU=host,+shstk` cannot add it). The PCID (`CR3_NOFLUSH`)
+  and `U_CET` paths are therefore untested in QEMU; `shstk` runs on bare
+  metal.
+
+### VMM on the module (QEMU)
+
+`unikernel-vmm` test binaries run with `OFFSCRIPT_UNIKERNEL_BACKEND=ring`
+against the real module inside the same harness (`-m 12G -smp 8`; `EXTRA_FILES`
+stages the test binary, the guest ELF, `target/test262/offscript`,
+`examples/loop.ts`, `src/regex_engine.wasm` and `src/unikernel_vm.rs`). The
+VM's init brings up `lo` for the loopback fetch tests. The QEMU guest has no
+`/dev/kvm`, so the tests open KVM through `ring_backend::open_kvm()` and
+`ring_backend::supported_cpuid()`. `http_binary_streaming` takes a prebuilt
+split-unit compiler from `OFFSCRIPT_DW2_COMPILER`, since the VM has no `rustc`.
+
+Results on 2026-12-16, each with leak counters at zero after unload and no
+warnings in the kernel log:
+
+| Binary | Result |
+| --- | --- |
+| `--lib`, `tests::kvm_` | 14/14 |
+| `http_binary_streaming` | 4/4 |
+| `wasi_and_apps` | 4/4 (1 ignored) |
+| `fixed_gc_heap` | 9/9 |
+| `density_bench 100 4 4` | all phases, every tenant response checked |
+| `ring_bench --backends ring` | JS GC stress, Wasm GC card stress, warm loop |
+
+Three tests assert KVM-only mechanics and take a ring branch:
+
+- `kvm_stage2_hugepages_slot0_and_cow_pss_invariant` checks that Slot 0 is
+  backed by 2 MiB shmem pages (`ShmemPmdMapped`), then stops: the ring has
+  no stage-2 tables to inspect.
+- `kvm_l1_layered_custom_app_delta_snapshot_and_multiturn_request_loop` allows 450 µs instead of 150 µs for the first request
+  after a reset, because the ring re-faults every page the request touches
+  (201 µs measured in QEMU).
+- `kvm_l2_cooperative_and_preemptive_mid_loop_suspend_resume_and_fork_entropy`
+  is skipped: it issues raw KVM
+  ioctls.
+
+`fixed_gc_heap`'s stage-1 × stage-2 ablation runs only the default stage-2
+arm on the ring and skips its dirty-log assertion.
 
 ### VMM on `ring-emu`
 
@@ -508,6 +563,124 @@ The bench keeps `KVM_CR4_OR`, `KVM_EFER_OR` and `KVM_IRQCHIP` knobs for this
 investigation. Measure the real unikernel KVM backend's
 `de_src_op_disp.op_cache` before crediting the ring with an op-cache win.
 
+Bare-metal reruns on 2026-12-16 (`taskset -c 8`, 3 runs each,
+`perf_event_paranoid=2`, so the KVM guest runs at CPL3 with `--kvm-cpl3`)
+match: `ilp` native IPC 5.47, op cache 92.4%, 72–78 ns/iteration; KVM guest
+IPC 3.20, op cache 0.0% (373–484 op-cache ops out of 4.2 × 10⁸),
+123–130 ns/iteration. `getppid` 232–252 ns, `KVM_EXIT_IO` 3,630–3,919 ns,
+CPUID exit 680–736 ns.
+
+### Unikernel workloads
+
+`crates/unikernel-vmm/src/bin/ring_bench.rs` runs the same images on both
+backends, alternating them each round, and reads the perf counters around
+each measured region:
+
+- `js`: the ES2025 object-graph GC stress from `tests/fixed_gc_heap.rs`, one
+  `run_cwasm_once` with 64 MiB Slot 3;
+- `card`: the Wasm GC card-marking stress from the same file;
+- `warm`: a request-loop VM (L0 + L1, `module_host` map lookup) serving
+  stateful turns, then `reset_to_template` + one turn.
+
+With `perf_event_paranoid >= 2` the counters are user-mode only. They then
+cover a ring tenant (CPL3) but not the CPL0 KVM guest, so the real
+unikernel's KVM op-cache share still needs a privileged run.
+
+`crates/unikernel-ring-kmod/scripts/http-backend-bench.sh` serves one app with
+host userspace `offscript serve`, `offscript vm serve` on KVM and
+`offscript vm serve` on the ring, and drives it with `http-bench`
+(3 runs, 5 s, 8 clients per worker, server on CPUs 8–15). The default app is
+`examples/http/ssr.js`: a dependency-free SSR page in the shape of a
+Hono + Preact app (router, `h()` vnodes, `renderToString` with escaping),
+whose `/ssr?category=compute` page renders 20 rows and hashes each item.
+`vm serve` gets a freshly prewarmed `--cache-dir`: a `~/.cache` engine built by
+an older tree fails at the first lazy engine call (the RegExp engine refuses a
+module compiled without intra-module inlining).
+
+`crates/unikernel-ring-kmod/scripts/bare-metal-bench.sh` runs all of it
+(module stress suite, `ring_vs_kvm_bench`, `ring_bench`,
+`http_binary_streaming` timings, the HTTP comparison and `density_bench` at
+100 and 300 VMs) once the module is loaded with `devmode=0666`, and prints
+the module counters to check before `rmmod`.
+
+Results on 2026-12-16. The ring column is the real module inside the QEMU
+test VM: its tenant runs at CPL3 in a KVM guest with nested paging, so
+compute is close to bare metal while faults, IRQs and module entry pay for
+the extra layer. Bare-metal ring numbers are still to be taken (loading the
+module needs root).
+
+| Workload | Host userspace | KVM (bare metal) | Ring (QEMU test VM) |
+| --- | ---: | ---: | ---: |
+| JS GC stress, in-script time | 140 ms | 252 ms | 165 ms |
+| JS GC stress, wall per one-shot VM | — | 272–278 ms | 174 ms |
+| JS GC stress, guest call cycles | — | 1,134 M | 749 M |
+| JS GC stress, IPC / op cache | 5.01 / 98.4% | not countable unprivileged | 4.63 / 95.9% |
+| Wasm GC card stress, wall per one-shot VM | — | 24–26 ms | 5.7 ms |
+| Wasm GC card stress, guest call cycles | — | 30.5 M | 22.7 M |
+| Wasm GC card stress, IPC / op cache | — | not countable unprivileged | 3.71 / 95.9% |
+| warm turn, p50 / p99 | — | 9 / 15 µs | 3 / 6 µs |
+| `reset_to_template` + turn, p50 / p99 | — | 71 / 81 µs | 215 / 242 µs |
+
+`ring_bench --rounds 5` (10,000 warm turns, 1,000 resets per backend); host
+userspace is `offscript run` of the same script under `perf stat`. On KVM,
+14–17 ms of each one-shot wall time falls outside `vm_setup_micros` and
+`kvm_run_micros` (VM creation and teardown); on the ring it is 0.3–1.8 ms.
+The ring's reset is slower because each request after a reset re-faults
+every page it touches through the module (see Cost).
+
+`http_binary_streaming` (`WarmVm`, best of the test's iterations):
+
+| Turn | KVM (bare metal) | Ring (QEMU test VM) |
+| --- | ---: | ---: |
+| binary echo 16 B | 53 µs | 18 µs |
+| binary echo 4 KiB | 55 µs | 21 µs |
+| binary echo 128 KiB | 149 µs (839 MiB/s) | 79 µs (1,582 MiB/s) |
+| binary echo 1000 KiB | 454 µs (2,151 MiB/s) | 322 µs (3,033 MiB/s) |
+| classic `Response.json` | 22 µs | 7 µs |
+| SPSC `Response.json` burst p50 / p99 | 7.0 / 14.0 µs | 4.9 / 16.0 µs |
+| async turn with 2 outbound fetches | 303 µs | 514 µs |
+
+HTTP end to end, `examples/http/ssr.js` `/ssr?category=compute`, medians of
+3 runs, 8 keep-alive clients per worker. On bare metal the server runs on
+CPUs 8–15 and `http-bench` on 24–27; in the QEMU test VM (8 vCPUs) both
+share the VM's CPUs, unpinned.
+
+| Server | Where | 1 worker: req/s, p50 / p99 | 4 workers: req/s, p50 / p99 | RSS, 4 workers |
+| --- | --- | ---: | ---: | ---: |
+| `offscript serve` | bare metal | 4,578, 1.90 / 2.18 ms | 17,677, 1.97 / 2.44 ms | 101 MiB |
+| `offscript vm serve`, KVM | bare metal | 2,857, 2.80 / 3.24 ms | 10,295, 2.01 / 10.59 ms | 123 MiB |
+| `offscript serve` | QEMU test VM | 4,532, 1.71 / 2.01 ms | 17,135, 1.78 / 3.03 ms | 103 MiB |
+| `offscript vm serve`, ring | QEMU test VM | 4,715, 1.64 / 2.15 ms | 17,150, 1.39 / 6.12 ms | 122 MiB |
+
+Against host userspace on the same machine, KVM serves 62% (1 worker) and
+58% (4 workers) of the requests; the ring serves 104% and 100%.
+
+`density_bench 100 4 4` (100 live VMs, 4 forked workers, 4 turns each):
+
+| Per VM | KVM (bare metal) | Ring (QEMU test VM) |
+| --- | ---: | ---: |
+| idle: PSS / private dirty | 14.8 / 12.5 KiB | 38.3–38.9 / 21.9–22.1 KiB |
+| after requests: PSS / private dirty | 248 / 192 KiB | 403–408 / 295–297 KiB |
+| after reclaim: PSS / private dirty | 29.8 / 12.7 KiB | 128 / 22–24 KiB |
+| warm turns, req/s | 285,171 | 255,537–415,512 |
+| zero-mmap hot-swap, swap / swap + request p50 | 23 / 81 µs | 34–35 / 248–251 µs |
+| layered hot-swap, swap / swap + request p50 | 23 / 82 µs | 389–432 / 528–577 µs |
+
+`density_bench` reports deltas of the worker processes. On the ring they
+also include the Slot 0 shmem pages each worker faults in lazily (a shared
+mapping's page tables are not copied by `fork()`), which is most of the RSS
+difference; private dirty is the per-VM comparison. The remaining ring
+excess is Slot 3: every page a request touches becomes a private copy (see
+Memory). At 300 VMs and 8 workers KVM keeps 12.5 KiB idle and 215 KiB PSS
+after requests per VM, with 498,615 warm req/s.
+
+Shared Slot 0 on the ring, A/B in the QEMU test VM (`density_bench 100 4 4`,
+one run each, system-wide `AnonPages + Shmem` from setup to the end of the
+request phase): a private Slot 0 grew by 12.5 MiB, the `MAP_SHARED` memfd by
+3.6 MiB. The 8.9 MiB difference is the read-only pins unsharing the Slot 0
+pages the tenants read, in each forked worker. The kernel's per-CPU counter
+drift is a few MiB, so treat this as an estimate.
+
 ## Cost
 
 - **Guest size:**
@@ -531,7 +704,13 @@ investigation. Measure the real unikernel KVM backend's
   - The rest is a branch per leaf flush.
 - **Ring vs KVM:**
   - Resets re-fault the pages a request touches, instead of copying only
-    the dirty pages back.
+    the dirty pages back: `reset_to_template` + turn took 215 µs p50 in
+    the QEMU test VM against 71 µs on bare-metal KVM.
+  - Every Slot 3 page a VM touches is pinned writable and so becomes a
+    private copy, even when only read: 295 KiB private dirty per VM after
+    requests in `density_bench`, against 192 KiB on KVM.
+  - Hot-swaps remap Slot 1 and Slot 3 and then refault (248 µs swap +
+    request p50 in QEMU, 81 µs on KVM).
   - Delta capture reads `/proc/self/pagemap` (8 B per Slot 3 page).
   - A module-side dirty log (shadow D bits) would restore the KVM reset
     path. It is the obvious ABI follow-up.
