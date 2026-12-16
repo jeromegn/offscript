@@ -582,6 +582,90 @@ async fn response_framing_and_byte_string_headers_are_owned_by_transport() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn in_place_responses_keep_request_body_header_and_microtask_semantics() {
+    let server = http::start(config(r#"
+      serve(function (request) {
+        var path = request.url.slice(request.url.indexOf('/', 8));
+        if (path === '/late') {
+          // Jobs the handler queued run before a synchronous Response is sent.
+          var late = new Response('late');
+          Promise.resolve().then(function () { late.headers.set('x-late', '1'); });
+          return late;
+        }
+        if (path === '/headers') {
+          var h = request.headers, same = h === request.headers;
+          var replaced = new Request('http://x/', { headers: [['X-A', ' 1 ']] });
+          var signal = request.signal;
+          request.headers = replaced.headers;
+          return Response.json([same, h.get('x-name'), request.headers.get('x-a'),
+            signal.aborted, signal === request.signal, replaced.signal.aborted]);
+        }
+        if (path === '/text') {
+          return request.text().then(function (text) {
+            return request.text().then(null, function (e) {
+              return new Response(text + ':' + e.name + ':' + request.bodyUsed + ':' + request.body.locked);
+            });
+          });
+        }
+        if (path === '/json') return request.json().then(function (v) { return Response.json([v, request.bodyUsed]); });
+        if (path === '/copy') {
+          var b = new ByteBuffer(3); b.set(0, 65); b.set(1, 66); b.set(2, 67);
+          var r = new Response(b);
+          return r.bytes().then(function (x) {
+            var distinct = x !== b; x.set(0, 90);
+            return new Response(distinct + ':' + b.get(0) + ':' + x.byteLength + ':' + r.bodyUsed);
+          });
+        }
+        if (path === '/pairs') {
+          var pairs = new Headers([['a', '1'], ['b', '2'], ['a', '3'], ['c', '4']]);
+          pairs.set('a', '5'); pairs.delete('c'); pairs.delete('missing'); pairs.append('b', '6');
+          var empty = new Response('x', { headers: { 'Content-Type': 'text/x' } });
+          return Response.json([pairs._pairs, pairs.get('b'), empty.headers._pairs, new Response('y').headers._pairs]);
+        }
+        return new Response('?', { status: 404 });
+      });
+    "#))
+    .await
+    .unwrap();
+    let client = reqwest::Client::new();
+    let base = format!("http://{}", server.address);
+    let late = client.get(format!("{base}/late")).send().await.unwrap();
+    assert_eq!(late.headers()["x-late"], "1");
+    assert_eq!(late.text().await.unwrap(), "late");
+    let get = |path: &str| client.get(format!("{base}{path}")).header("x-name", "  reader ");
+    assert_eq!(
+        get("/headers").send().await.unwrap().text().await.unwrap(),
+        r#"[true,"reader","1",false,true,false]"#
+    );
+    let post = |path: &str, body: &'static str| client.post(format!("{base}{path}")).body(body);
+    assert_eq!(
+        post("/text", "héllo").send().await.unwrap().text().await.unwrap(),
+        "héllo:TypeError:true:true"
+    );
+    assert_eq!(
+        post("/json", r#"{"a":[1,"é"]}"#).send().await.unwrap().text().await.unwrap(),
+        r#"[{"a":[1,"é"]},true]"#
+    );
+    let invalid = post("/json", "{bad").send().await.unwrap();
+    assert_eq!(invalid.status(), 500);
+    assert_eq!(
+        get("/copy").send().await.unwrap().text().await.unwrap(),
+        "true:65:3:true"
+    );
+    assert_eq!(
+        get("/pairs").send().await.unwrap().text().await.unwrap(),
+        r#"[[["b","2"],["a","5"],["b","6"]],"2, 6",[["content-type","text/x"]],[["content-type","text/plain;charset=UTF-8"]]]"#
+    );
+    let metrics = server.metrics();
+    assert_eq!(metrics["requests"], 7);
+    assert_eq!(metrics["completed"], 7);
+    assert_eq!(metrics["errors"], 1);
+    assert_eq!(metrics["active_requests"], 0);
+    assert_eq!(metrics["pending_responses"], 0);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn repeated_immediate_fetch_failures_release_all_io_resources() {
     let server=http::start(config(r#"
       serve(function () {
