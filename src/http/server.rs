@@ -1,6 +1,13 @@
+//! Each worker thread owns one guest and a single-threaded Tokio runtime that
+//! serves the HTTP/1 connections assigned to it. A request whose body is
+//! already complete is dispatched in place; when the guest answers it with one
+//! complete response, that response goes straight back to the connection with
+//! no cross-thread hop or shared table. Everything else (streaming bodies,
+//! timers, fetches, later responses) registers in the worker's tables and
+//! continues through the command/event state machine on the same thread.
 use super::{
-    protocol::{CHUNK_SIZE, Packet},
-    session::{Session, SessionMetrics},
+    protocol::{CHUNK_SIZE, Packet, RequestHead, latin1_text, transport_header},
+    session::{CompleteResponse, Dispatched, Session, SessionMetrics},
 };
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
@@ -13,13 +20,15 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use std::{
+    cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap, HashSet},
     convert::Infallible,
     net::SocketAddr,
     pin::Pin,
+    rc::Rc,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     task::{Context as TaskContext, Poll},
     time::{Duration, Instant},
@@ -87,6 +96,8 @@ impl Default for ServerConfig {
         }
     }
 }
+/// One worker's counters. Only that worker's thread writes the transport
+/// counters; the guest's cumulative metrics are published by plain stores.
 #[derive(Default)]
 struct Counters {
     requests: AtomicU64,
@@ -95,62 +106,47 @@ struct Counters {
     commands: AtomicU64,
     fetches: AtomicU64,
     body_pulls: AtomicU64,
-    dispatches: AtomicU64,
-    guest_ns: AtomicU64,
-    host_calls: AtomicU64,
-    application_host_calls: AtomicU64,
-    host_copies: AtomicU64,
-    guest_copies: AtomicU64,
-    gc_allocations: AtomicU64,
-    number_allocations: AtomicU64,
-    native_idle_trims: AtomicU64,
-    native_idle_trim_released: AtomicU64,
-    native_idle_trim_ns: AtomicU64,
-    native_idle_trim_max_ns: AtomicU64,
-    bulk_input_packets: AtomicU64,
-    bulk_output_bodies: AtomicU64,
-    bulk_copy_bytes: AtomicU64,
+    // SessionMetrics since startup, in `session_values` order.
+    session: [AtomicU64; 11],
 }
-impl Counters {
-    fn snapshot(&self) -> Value {
-        json!({"requests":self.requests.load(Ordering::Relaxed),"completed":self.completed.load(Ordering::Relaxed),"errors":self.errors.load(Ordering::Relaxed),"commands":self.commands.load(Ordering::Relaxed),"fetches":self.fetches.load(Ordering::Relaxed),"body_pulls":self.body_pulls.load(Ordering::Relaxed),"dispatches":self.dispatches.load(Ordering::Relaxed),"guest_nanoseconds":self.guest_ns.load(Ordering::Relaxed),"host_calls":self.host_calls.load(Ordering::Relaxed),"application_host_calls":self.application_host_calls.load(Ordering::Relaxed),"boundary_bytes":self.host_copies.load(Ordering::Relaxed),"guest_copy_bytes":self.guest_copies.load(Ordering::Relaxed),"gc_allocations":self.gc_allocations.load(Ordering::Relaxed),"number_allocations":self.number_allocations.load(Ordering::Relaxed),"bulk_input_packets":self.bulk_input_packets.load(Ordering::Relaxed),"bulk_output_bodies":self.bulk_output_bodies.load(Ordering::Relaxed),"bulk_copy_bytes":self.bulk_copy_bytes.load(Ordering::Relaxed)})
-    }
-    fn add(&self, a: &SessionMetrics, b: &SessionMetrics) {
-        for (counter, value) in [
-            (&self.dispatches, b.dispatches - a.dispatches),
-            (&self.guest_ns, b.guest_nanoseconds - a.guest_nanoseconds),
-            (&self.host_calls, b.host_calls - a.host_calls),
-            (
-                &self.application_host_calls,
-                b.application_host_calls - a.application_host_calls,
-            ),
-            (&self.host_copies, b.boundary_bytes - a.boundary_bytes),
-            (&self.guest_copies, b.guest_copy_bytes - a.guest_copy_bytes),
-            (&self.gc_allocations, b.gc_allocations - a.gc_allocations),
-            (
-                &self.bulk_input_packets,
-                b.bulk_input_packets - a.bulk_input_packets,
-            ),
-            (
-                &self.bulk_output_bodies,
-                b.bulk_output_bodies - a.bulk_output_bodies,
-            ),
-            (&self.bulk_copy_bytes, b.bulk_copy_bytes - a.bulk_copy_bytes),
-            (
-                &self.number_allocations,
-                b.number_allocations - a.number_allocations,
-            ),
-        ] {
-            counter.fetch_add(value, Ordering::Relaxed);
-        }
-    }
+fn session_values(m: &SessionMetrics) -> [u64; 11] {
+    [
+        m.dispatches,
+        m.guest_nanoseconds,
+        m.host_calls,
+        m.application_host_calls,
+        m.boundary_bytes,
+        m.guest_copy_bytes,
+        m.gc_allocations,
+        m.number_allocations,
+        m.bulk_input_packets,
+        m.bulk_output_bodies,
+        m.bulk_copy_bytes,
+    ]
 }
+const SESSION_NAMES: [&str; 11] = [
+    "dispatches",
+    "guest_nanoseconds",
+    "host_calls",
+    "application_host_calls",
+    "boundary_bytes",
+    "guest_copy_bytes",
+    "gc_allocations",
+    "number_allocations",
+    "bulk_input_packets",
+    "bulk_output_bodies",
+    "bulk_copy_bytes",
+];
 enum WorkerMessage {
     Event(Packet),
+    Connection(std::net::TcpStream),
     IdleMaintenance(Option<(Duration, oneshot::Sender<bool>)>),
     CollectMemory(oneshot::Sender<Result<Value>>),
-    TrimMemory(crate::embedding::TrimLevel, oneshot::Sender<Result<crate::embedding::TrimReport>>,
-        Arc<tokio::sync::OwnedSemaphorePermit>),
+    TrimMemory(
+        crate::embedding::TrimLevel,
+        oneshot::Sender<Result<crate::embedding::TrimReport>>,
+        Arc<tokio::sync::OwnedSemaphorePermit>,
+    ),
     MemoryDetails(
         oneshot::Sender<Result<Value>>,
         Arc<tokio::sync::OwnedSemaphorePermit>,
@@ -201,10 +197,60 @@ impl TimerQueue {
         self.deadlines.insert(key, (id, owner));
     }
 }
+/// Requests, streams and fetches that outlive one dispatch, keyed by the
+/// worker-local request or fetch id. Only the owning worker's thread changes
+/// them; other threads read them for metrics and maintenance.
+#[derive(Default)]
+struct Tables {
+    active: HashSet<u32>,
+    pending: HashMap<u32, ResponseSender>,
+    responses: HashMap<u32, mpsc::Sender<std::result::Result<Bytes, String>>>,
+    inputs: HashMap<u32, mpsc::Sender<bool>>,
+    owners: HashMap<u32, u32>,
+    aborts: HashMap<u32, tokio::task::AbortHandle>,
+}
+impl Tables {
+    fn is_empty(&self) -> bool {
+        self.active.is_empty()
+            && self.pending.is_empty()
+            && self.responses.is_empty()
+            && self.inputs.is_empty()
+            && self.owners.is_empty()
+            && self.aborts.is_empty()
+    }
+    /// Close a guest input stream (request body or fetch response) and its
+    /// I/O task. Returns the task to abort once the lock is released.
+    fn cancel_input(&mut self, id: u32) -> Option<tokio::task::AbortHandle> {
+        self.inputs.remove(&id);
+        if id & 1 == 1 {
+            self.responses.remove(&id);
+        }
+        self.owners.remove(&id);
+        self.aborts.remove(&id)
+    }
+}
+/// Per-worker state, padded so workers never share a cache line.
+#[repr(align(128))]
+struct Shard {
+    sender: mpsc::UnboundedSender<WorkerMessage>,
+    tables: Mutex<Tables>,
+    // `tables.active.len()`, stored under the lock by the owning thread (the
+    // only writer), so that thread can read it without the lock.
+    active: AtomicUsize,
+    stats: Counters,
+    memory: WorkerMemory,
+    timers: Mutex<TimerQueue>,
+    timer_wake: Notify,
+    // Built on first fetch, so each worker's pooled upstream connections live
+    // on (and are driven by) that worker's own runtime.
+    client: OnceLock<std::result::Result<reqwest::Client, String>>,
+}
 async fn run_timers(hub: Arc<Hub>, worker: usize) {
+    let shard = &hub.shards[worker];
     loop {
-        let notified = hub.timer_wake[worker].notified();
-        let deadline = hub.timers[worker]
+        let notified = shard.timer_wake.notified();
+        let deadline = shard
+            .timers
             .lock()
             .unwrap()
             .deadlines
@@ -216,7 +262,7 @@ async fn run_timers(hub: Arc<Hub>, worker: usize) {
                 _ = tokio::time::sleep_until(deadline) => {}
             }
             let due = {
-                let mut timers = hub.timers[worker].lock().unwrap();
+                let mut timers = shard.timers.lock().unwrap();
                 let now = tokio::time::Instant::now();
                 let mut due = Vec::new();
                 while timers
@@ -262,10 +308,11 @@ async fn run_native_heap_maintenance(hub: Arc<Hub>, delay: Duration) {
         }
         // At most one barrier outstanding per worker. Await all replies, even
         // when one says busy; there is no timeout/retry queue that can accumulate.
-        let mut replies = Vec::with_capacity(hub.workers.len());
-        for worker in &hub.workers {
+        let mut replies = Vec::with_capacity(hub.shards.len());
+        for shard in &hub.shards {
             let (send, receive) = oneshot::channel();
-            if worker
+            if shard
+                .sender
                 .send(WorkerMessage::IdleMaintenance(Some((delay, send))))
                 .is_err()
             {
@@ -297,22 +344,14 @@ async fn run_native_heap_maintenance(hub: Arc<Hub>, delay: Duration) {
                 let start = Instant::now();
                 let released = crate::native_allocator::purge_unused_memory().purge_result;
                 let ns = start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                trim_hub.native_idle_trim_ns.fetch_add(ns, Ordering::Relaxed);
                 trim_hub
-                    .stats
-                    .native_idle_trim_ns
-                    .fetch_add(ns, Ordering::Relaxed);
-                trim_hub
-                    .stats
                     .native_idle_trim_max_ns
                     .fetch_max(ns, Ordering::Relaxed);
                 trim_hub
-                    .stats
                     .native_idle_trim_released
                     .fetch_add(u64::from(released), Ordering::Relaxed);
-                trim_hub
-                    .stats
-                    .native_idle_trims
-                    .fetch_add(1, Ordering::Relaxed);
+                trim_hub.native_idle_trims.fetch_add(1, Ordering::Relaxed);
             }
             true
         })
@@ -322,88 +361,128 @@ async fn run_native_heap_maintenance(hub: Arc<Hub>, delay: Duration) {
 }
 
 struct Hub {
-    workers: Vec<mpsc::UnboundedSender<WorkerMessage>>,
-    worker_memory: Vec<WorkerMemory>,
-    pending: Mutex<HashMap<Key, ResponseSender>>,
-    active: Mutex<HashSet<Key>>,
-    responses: Mutex<HashMap<Key, mpsc::Sender<std::result::Result<Bytes, String>>>>,
-    inputs: Mutex<HashMap<Key, mpsc::Sender<bool>>>,
-    owners: Mutex<HashMap<Key, Key>>,
-    aborts: Mutex<HashMap<Key, tokio::task::AbortHandle>>,
-    timers: Vec<Mutex<TimerQueue>>,
-    timer_wake: Vec<Notify>,
+    shards: Vec<Shard>,
     timers_started: AtomicU64,
     timers_fired: AtomicU64,
-    stats: Counters,
-    client: reqwest::Client,
+    native_idle_trims: AtomicU64,
+    native_idle_trim_released: AtomicU64,
+    native_idle_trim_ns: AtomicU64,
+    native_idle_trim_max_ns: AtomicU64,
     timeout: Duration,
-    next: AtomicU32,
-    worker: AtomicUsize,
-    slots: Arc<Semaphore>,
+    // Admission: requests in flight, bounded by max_requests. Nothing waits
+    // for admission, so a counter replaces a semaphore and its waiter lock.
+    in_flight: AtomicUsize,
     max_requests: usize,
     metrics: bool,
     diagnostic_permits: Option<u32>,
     memory_details: Option<Arc<Semaphore>>,
     stopping: AtomicBool,
 }
+/// All admission permits at once, for the idle-only diagnostic GC.
+struct AdmissionGuard<'a>(&'a Hub, usize);
+impl Drop for AdmissionGuard<'_> {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(self.1, Ordering::Release);
+    }
+}
 impl Hub {
+    fn try_admit(&self, permits: usize) -> bool {
+        let mut current = self.in_flight.load(Ordering::Relaxed);
+        loop {
+            if current + permits > self.max_requests {
+                return false;
+            }
+            match self.in_flight.compare_exchange_weak(
+                current,
+                current + permits,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return true,
+                Err(observed) => current = observed,
+            }
+        }
+    }
+    fn tables(&self, worker: usize) -> std::sync::MutexGuard<'_, Tables> {
+        self.shards[worker].tables.lock().unwrap()
+    }
+    fn stats(&self, worker: usize) -> &Counters {
+        &self.shards[worker].stats
+    }
     fn activity(&self) -> (u64, u64) {
-        (
-            self.stats.requests.load(Ordering::Relaxed),
-            self.stats.dispatches.load(Ordering::Relaxed),
-        )
+        self.shards.iter().fold((0, 0), |(requests, dispatches), shard| {
+            (
+                requests + shard.stats.requests.load(Ordering::Relaxed),
+                dispatches + shard.stats.session[0].load(Ordering::Relaxed),
+            )
+        })
+    }
+    fn no_active_requests(&self) -> bool {
+        self.shards
+            .iter()
+            .all(|shard| shard.tables.lock().unwrap().active.is_empty())
     }
     // Maintenance only: no extra clocks, allocation or atomics on request paths.
     fn native_heap_idle(&self) -> bool {
         !self.stopping.load(Ordering::Relaxed)
-            && self.slots.available_permits() == self.max_requests
-            && self.active.lock().unwrap().is_empty()
-            && self.pending.lock().unwrap().is_empty()
-            && self.responses.lock().unwrap().is_empty()
-            && self.inputs.lock().unwrap().is_empty()
-            && self.owners.lock().unwrap().is_empty()
-            && self.aborts.lock().unwrap().is_empty()
-            && self.timers.iter().all(|t| t.lock().unwrap().ids.is_empty())
+            && self.in_flight.load(Ordering::Acquire) == 0
+            && self.shards.iter().all(|shard| {
+                shard.tables.lock().unwrap().is_empty()
+                    && shard.timers.lock().unwrap().ids.is_empty()
+            })
+    }
+    fn sum_tables(&self, f: impl Fn(&Tables) -> usize) -> usize {
+        self.shards
+            .iter()
+            .map(|shard| f(&shard.tables.lock().unwrap()))
+            .sum()
     }
     fn snapshot(&self) -> Value {
-        let mut result = self.stats.snapshot();
-        result["native_idle_trims"] = json!(self.stats.native_idle_trims.load(Ordering::Relaxed));
+        let sum = |f: &dyn Fn(&Counters) -> &AtomicU64| -> u64 {
+            self.shards
+                .iter()
+                .map(|shard| f(&shard.stats).load(Ordering::Relaxed))
+                .sum()
+        };
+        let mut result = json!({
+            "requests": sum(&|c| &c.requests),
+            "completed": sum(&|c| &c.completed),
+            "errors": sum(&|c| &c.errors),
+            "commands": sum(&|c| &c.commands),
+            "fetches": sum(&|c| &c.fetches),
+            "body_pulls": sum(&|c| &c.body_pulls),
+        });
+        for (index, name) in SESSION_NAMES.iter().enumerate() {
+            result[*name] = json!(sum(&|c| &c.session[index]));
+        }
+        result["native_idle_trims"] = json!(self.native_idle_trims.load(Ordering::Relaxed));
         // Number of calls that released pages, not a byte count.
         result["native_idle_trim_released"] =
-            json!(self.stats.native_idle_trim_released.load(Ordering::Relaxed));
+            json!(self.native_idle_trim_released.load(Ordering::Relaxed));
         result["native_idle_trim_nanoseconds"] =
-            json!(self.stats.native_idle_trim_ns.load(Ordering::Relaxed));
+            json!(self.native_idle_trim_ns.load(Ordering::Relaxed));
         result["native_idle_trim_max_nanoseconds"] =
-            json!(self.stats.native_idle_trim_max_ns.load(Ordering::Relaxed));
+            json!(self.native_idle_trim_max_ns.load(Ordering::Relaxed));
         let memory: Vec<_> = self
-            .worker_memory
+            .shards
             .iter()
-            .map(|m| {
+            .map(|shard| {
                 (
-                    m.gc_heap.load(Ordering::Relaxed),
-                    m.linear.load(Ordering::Relaxed),
+                    shard.memory.gc_heap.load(Ordering::Relaxed),
+                    shard.memory.linear.load(Ordering::Relaxed),
                 )
             })
             .collect();
+        let memory_sum = |f: &dyn Fn(&WorkerMemory) -> &AtomicU64| -> u64 {
+            self.shards
+                .iter()
+                .map(|shard| f(&shard.memory).load(Ordering::Relaxed))
+                .sum()
+        };
         result["gc_heap_capacity_bytes"] = json!(memory.iter().map(|m| m.0).sum::<u64>());
-        result["idle_gc_reclaims"] = json!(
-            self.worker_memory
-                .iter()
-                .map(|m| m.idle_reclaims.load(Ordering::Relaxed))
-                .sum::<u64>()
-        );
-        result["idle_gc_discard_bytes"] = json!(
-            self.worker_memory
-                .iter()
-                .map(|m| m.idle_discard_bytes.load(Ordering::Relaxed))
-                .sum::<u64>()
-        );
-        result["idle_gc_nanoseconds"] = json!(
-            self.worker_memory
-                .iter()
-                .map(|m| m.idle_gc_ns.load(Ordering::Relaxed))
-                .sum::<u64>()
-        );
+        result["idle_gc_reclaims"] = json!(memory_sum(&|m| &m.idle_reclaims));
+        result["idle_gc_discard_bytes"] = json!(memory_sum(&|m| &m.idle_discard_bytes));
+        result["idle_gc_nanoseconds"] = json!(memory_sum(&|m| &m.idle_gc_ns));
         result["linear_memory_bytes"] = json!(memory.iter().map(|m| m.1).sum::<u64>());
         result["worker_memory"] = json!(
             memory
@@ -411,41 +490,49 @@ impl Hub {
                 .map(|m| { json!({"gc_heap_capacity_bytes":m.0, "linear_memory_bytes":m.1}) })
                 .collect::<Vec<_>>()
         );
-        result["active_inputs"] = json!(self.inputs.lock().unwrap().len());
-        result["active_requests"] = json!(self.active.lock().unwrap().len());
-        result["active_fetches"] = json!(self.owners.lock().unwrap().len());
-        result["active_io_tasks"] = json!(self.aborts.lock().unwrap().len());
+        result["active_inputs"] = json!(self.sum_tables(|t| t.inputs.len()));
+        result["active_requests"] = json!(self.sum_tables(|t| t.active.len()));
+        result["active_fetches"] = json!(self.sum_tables(|t| t.owners.len()));
+        result["active_io_tasks"] = json!(self.sum_tables(|t| t.aborts.len()));
         result["active_timers"] = json!(
-            self.timers
+            self.shards
                 .iter()
-                .map(|timers| timers.lock().unwrap().ids.len())
+                .map(|shard| shard.timers.lock().unwrap().ids.len())
                 .sum::<usize>()
         );
         result["timers_started"] = json!(self.timers_started.load(Ordering::Relaxed));
         result["timers_fired"] = json!(self.timers_fired.load(Ordering::Relaxed));
-        result["pending_responses"] = json!(self.pending.lock().unwrap().len());
-        result["streaming_responses"] = json!(self.responses.lock().unwrap().len());
+        result["pending_responses"] = json!(self.sum_tables(|t| t.pending.len()));
+        result["streaming_responses"] = json!(self.sum_tables(|t| t.responses.len()));
         #[cfg(feature = "http-memory-diagnostics")]
         if self.diagnostic_permits.is_some() || self.memory_details.is_some() {
             result["rust_allocator"] = super::memory_diagnostics::snapshot();
         }
         result
     }
-    async fn trim_memory(&self, level: crate::embedding::TrimLevel,
-        permit: Arc<tokio::sync::OwnedSemaphorePermit>) -> Result<Value> {
-        let mut replies = Vec::with_capacity(self.workers.len());
-        for worker in &self.workers {
+    async fn trim_memory(
+        &self,
+        level: crate::embedding::TrimLevel,
+        permit: Arc<tokio::sync::OwnedSemaphorePermit>,
+    ) -> Result<Value> {
+        let mut replies = Vec::with_capacity(self.shards.len());
+        for shard in &self.shards {
             let (send, receive) = oneshot::channel();
-            worker.send(WorkerMessage::TrimMemory(level, send, permit.clone()))
+            shard
+                .sender
+                .send(WorkerMessage::TrimMemory(level, send, permit.clone()))
                 .map_err(|_| anyhow::anyhow!("trim worker stopped"))?;
             replies.push(receive);
         }
         let mut workers = Vec::with_capacity(replies.len());
-        for reply in replies { workers.push(reply.await??); }
+        for reply in replies {
+            workers.push(reply.await??);
+        }
         let allocator = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             crate::native_allocator::purge_unused_memory()
-        }).await?;
+        })
+        .await?;
         Ok(json!({"workers":workers, "allocator":allocator}))
     }
 
@@ -453,10 +540,11 @@ impl Hub {
         &self,
         read_only: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
     ) -> Result<Value> {
-        let mut replies = Vec::with_capacity(self.workers.len());
-        for worker in &self.workers {
+        let mut replies = Vec::with_capacity(self.shards.len());
+        for shard in &self.shards {
             let (send, receive) = oneshot::channel();
-            worker
+            shard
+                .sender
                 .send(match &read_only {
                     Some(permit) => WorkerMessage::MemoryDetails(send, permit.clone()),
                     None => WorkerMessage::CollectMemory(send),
@@ -475,8 +563,12 @@ impl Hub {
         let mut tables = serde_json::Map::new();
         macro_rules! table {
             ($name:ident) => {{
-                let table = self.$name.lock().unwrap();
-                tables.insert(stringify!($name).into(), json!({"length":table.len(),"capacity":table.capacity()}));
+                let length = self.sum_tables(|t| t.$name.len());
+                let capacity = self.sum_tables(|t| t.$name.capacity());
+                tables.insert(
+                    stringify!($name).into(),
+                    json!({"length":length,"capacity":capacity}),
+                );
             }};
         }
         table!(active);
@@ -492,7 +584,9 @@ impl Hub {
         )
     }
     fn event(&self, key: Key, packet: Packet) {
-        let _ = self.workers[key.0].send(WorkerMessage::Event(packet));
+        let _ = self.shards[key.0]
+            .sender
+            .send(WorkerMessage::Event(packet));
     }
     fn error(&self, key: Key, message: String) {
         self.event(
@@ -501,46 +595,49 @@ impl Hub {
         );
     }
     fn cancel_input(&self, key: Key) {
-        self.inputs.lock().unwrap().remove(&key);
-        if key.1 & 1 == 1 {
-            self.responses.lock().unwrap().remove(&key);
-        }
-        if let Some(task) = self.aborts.lock().unwrap().remove(&key) {
+        let task = self.tables(key.0).cancel_input(key.1);
+        if let Some(task) = task {
             task.abort();
         }
-        self.owners.lock().unwrap().remove(&key);
     }
     fn cancel_request(&self, key: Key) {
-        self.active.lock().unwrap().remove(&key);
-        let guest_live = self.inputs.lock().unwrap().contains_key(&key)
-            || self.responses.lock().unwrap().contains_key(&key)
-            || self
+        let (worker, id) = key;
+        let mut tasks = Vec::new();
+        let guest_live = {
+            let mut tables = self.tables(worker);
+            if tables.active.remove(&id) {
+                self.shards[worker]
+                    .active
+                    .store(tables.active.len(), Ordering::Relaxed);
+            }
+            let children: Vec<u32> = tables
                 .owners
-                .lock()
-                .unwrap()
-                .values()
-                .any(|owner| *owner == key)
-            || self.pending.lock().unwrap().contains_key(&key);
-        self.pending.lock().unwrap().remove(&key);
-        self.responses.lock().unwrap().remove(&key);
-        self.cancel_input(key);
-        let children: Vec<_> = self
-            .owners
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|(k, v)| (*v == key).then_some(*k))
-            .collect();
-        for child in children {
-            self.cancel_input(child);
+                .iter()
+                .filter_map(|(child, owner)| (*owner == id).then_some(*child))
+                .collect();
+            let guest_live = tables.inputs.contains_key(&id)
+                || tables.responses.contains_key(&id)
+                || !children.is_empty()
+                || tables.pending.contains_key(&id);
+            tables.pending.remove(&id);
+            tables.responses.remove(&id);
+            tasks.extend(tables.cancel_input(id));
+            for child in children {
+                tasks.extend(tables.cancel_input(child));
+            }
+            guest_live
+        };
+        for task in tasks {
+            task.abort();
         }
         if guest_live {
-            self.event(key, Packet::new(7, key.1, 0, json!({}), vec![]));
+            self.event(key, Packet::new(7, id, 0, json!({}), vec![]));
         }
     }
     fn commands(self: &Arc<Self>, worker: usize, packets: Vec<Packet>) {
+        let stats = self.stats(worker);
         for packet in packets {
-            self.stats.commands.fetch_add(1, Ordering::Relaxed);
+            stats.commands.fetch_add(1, Ordering::Relaxed);
             let key = (worker, packet.id);
             match packet.kind {
                 1 => {
@@ -556,38 +653,41 @@ impl Hub {
                         continue;
                     }
                     let complete = packet.meta["complete"].as_bool().unwrap_or(false);
-                    if let Some(tx) = self.pending.lock().unwrap().remove(&key) {
+                    let pending = self.tables(worker).pending.remove(&packet.id);
+                    if let Some(tx) = pending {
                         let _ =
                             tx.send((packet.aux as u16, headers, complete.then_some(packet.body)));
                     }
                 }
                 2 => {
-                    self.stats.fetches.fetch_add(1, Ordering::Relaxed);
-                    let owner = (worker, packet.aux);
-                    let owned = self
-                        .owners
-                        .lock()
-                        .unwrap()
-                        .values()
-                        .filter(|k| **k == owner)
-                        .count();
+                    stats.fetches.fetch_add(1, Ordering::Relaxed);
+                    let owner = packet.aux;
+                    let owned = {
+                        let mut tables = self.tables(worker);
+                        let owned = tables.owners.values().filter(|k| **k == owner).count();
+                        if owned < 64 {
+                            tables.owners.insert(packet.id, owner);
+                        }
+                        owned
+                    };
                     if owned >= 64 {
                         self.error(key, "Concurrent fetch limit".into());
                         continue;
                     }
-                    self.owners.lock().unwrap().insert(key, owner);
                     let hub = self.clone();
                     let (start, started) = oneshot::channel();
                     let task = tokio::spawn(async move {
                         let _ = started.await;
                         hub.fetch(key, packet).await;
                     });
-                    self.aborts.lock().unwrap().insert(key, task.abort_handle());
+                    self.tables(worker)
+                        .aborts
+                        .insert(key.1, task.abort_handle());
                     let _ = start.send(());
                 }
                 3 => {
-                    self.stats.body_pulls.fetch_add(1, Ordering::Relaxed);
-                    let tx = self.inputs.lock().unwrap().get(&key).cloned();
+                    stats.body_pulls.fetch_add(1, Ordering::Relaxed);
+                    let tx = self.tables(worker).inputs.get(&packet.id).cloned();
                     if let Some(tx) = tx {
                         if tx.try_send(true).is_err() {
                             self.error(key, "Concurrent body pull".into());
@@ -602,7 +702,7 @@ impl Hub {
                         .as_str()
                         .unwrap_or("Guest failure")
                         .to_owned();
-                    if self.owners.lock().unwrap().contains_key(&key) {
+                    if self.tables(worker).owners.contains_key(&packet.id) {
                         self.error(key, message);
                         self.cancel_input(key);
                     } else {
@@ -610,7 +710,7 @@ impl Hub {
                     }
                 }
                 7 => {
-                    let tx = self.responses.lock().unwrap().get(&key).cloned();
+                    let tx = self.tables(worker).responses.get(&packet.id).cloned();
                     if let Some(tx) = tx
                         && tx.try_send(Ok(packet.body)).is_err()
                     {
@@ -618,11 +718,12 @@ impl Hub {
                     }
                 }
                 8 => {
-                    self.responses.lock().unwrap().remove(&key);
+                    self.tables(worker).responses.remove(&packet.id);
                 }
                 9 => {
+                    let shard = &self.shards[worker];
                     let delay = packet.meta["delay"].as_u64();
-                    let count = self.timers[worker].lock().unwrap().ids.len();
+                    let count = shard.timers.lock().unwrap().ids.len();
                     if key.1 == 0
                         || count >= 4096
                         || delay.is_none_or(|n| n > 9_007_199_254_740_991)
@@ -639,36 +740,59 @@ impl Hub {
                         self.fail_response((worker, packet.aux), "Timer deadline overflow".into());
                         continue;
                     };
-                    let mut timers = self.timers[worker].lock().unwrap();
+                    let mut timers = shard.timers.lock().unwrap();
                     if self.stopping.load(Ordering::Relaxed) {
                         continue;
                     }
                     timers.insert(deadline, key.1, packet.aux);
                     drop(timers);
                     self.timers_started.fetch_add(1, Ordering::Relaxed);
-                    self.timer_wake[worker].notify_one();
+                    shard.timer_wake.notify_one();
                 }
                 10 => {
-                    self.timers[worker].lock().unwrap().remove(key.1);
-                    self.timer_wake[worker].notify_one();
+                    let shard = &self.shards[worker];
+                    shard.timers.lock().unwrap().remove(key.1);
+                    shard.timer_wake.notify_one();
                 }
                 _ => self.fail_response(key, format!("Unknown guest command {}", packet.kind)),
             }
         }
     }
     fn fail_response(&self, key: Key, message: String) {
-        self.stats.errors.fetch_add(1, Ordering::Relaxed);
-        if let Some(tx) = self.pending.lock().unwrap().remove(&key) {
+        self.stats(key.0).errors.fetch_add(1, Ordering::Relaxed);
+        let (pending, response) = {
+            let mut tables = self.tables(key.0);
+            (tables.pending.remove(&key.1), tables.responses.remove(&key.1))
+        };
+        if let Some(tx) = pending {
             let _ = tx.send((
                 500,
                 vec![("content-type".into(), "text/plain".into())],
                 Some(Bytes::copy_from_slice(message.as_bytes())),
             ));
         }
-        if let Some(tx) = self.responses.lock().unwrap().remove(&key) {
+        if let Some(tx) = response {
             let _ = tx.try_send(Err(message));
         }
         self.cancel_input(key);
+    }
+    fn client(&self, worker: usize) -> Result<reqwest::Client> {
+        let timeout = self.timeout;
+        self.shards[worker]
+            .client
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    // Hyper's default HTTP/1 read-buffer limit (~400 KiB) already
+                    // exceeds the 64 KiB guest metadata budget for response heads.
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .connect_timeout(timeout.min(Duration::from_secs(5)))
+                    .timeout(timeout)
+                    .build()
+                    .map_err(|e| e.to_string())
+            })
+            .clone()
+            .map_err(|e| anyhow::anyhow!(e))
     }
     async fn fetch(self: Arc<Self>, key: Key, packet: Packet) {
         let result: Result<reqwest::Response> = async {
@@ -681,7 +805,7 @@ impl Hub {
                 reqwest::Body::from(packet.body)
             } else {
                 let (tx, rx) = mpsc::channel(1);
-                self.responses.lock().unwrap().insert(key, tx);
+                self.tables(key.0).responses.insert(key.1, tx);
                 let body = HostBody {
                     full: None,
                     receiver: Some(rx),
@@ -690,11 +814,10 @@ impl Hub {
                     pulling: false,
                     done: false,
                     outbound_upload: true,
-                    _permit: None,
                 };
                 reqwest::Body::wrap_stream(http_body_util::BodyDataStream::new(body))
             };
-            let mut request = self.client.request(method, url).body(upload);
+            let mut request = self.client(key.0)?.request(method, url).body(upload);
             for (name, value) in headers(&packet.meta)? {
                 if transport_header(&name) {
                     continue;
@@ -713,18 +836,10 @@ impl Hub {
                 let hs: Vec<_> = response
                     .headers()
                     .iter()
-                    .map(|(k, v)| {
-                        (
-                            k.as_str().to_owned(),
-                            v.as_bytes()
-                                .iter()
-                                .map(|b| char::from(*b))
-                                .collect::<String>(),
-                        )
-                    })
+                    .map(|(k, v)| (k.as_str().to_owned(), latin1_text(v.as_bytes())))
                     .collect();
                 let (tx, mut pulls) = mpsc::channel(1);
-                self.inputs.lock().unwrap().insert(key, tx);
+                self.tables(key.0).inputs.insert(key.1, tx);
                 self.event(
                     key,
                     Packet::new(
@@ -764,13 +879,14 @@ impl Hub {
                 }
             }
         }
-        self.inputs.lock().unwrap().remove(&key);
-        self.owners.lock().unwrap().remove(&key);
-        self.aborts.lock().unwrap().remove(&key);
+        let mut tables = self.tables(key.0);
+        tables.inputs.remove(&key.1);
+        tables.owners.remove(&key.1);
+        tables.aborts.remove(&key.1);
     }
     fn incoming(self: &Arc<Self>, key: Key, mut body: Incoming) {
         let (tx, mut pulls) = mpsc::channel(1);
-        self.inputs.lock().unwrap().insert(key, tx);
+        self.tables(key.0).inputs.insert(key.1, tx);
         let hub = self.clone();
         let task = tokio::spawn(async move {
             let mut pending = Bytes::new();
@@ -804,25 +920,14 @@ impl Hub {
                 };
                 hub.event(key, Packet::from_bytes(3, key.1, 0, json!({}), chunk));
             }
-            hub.inputs.lock().unwrap().remove(&key);
-            hub.aborts.lock().unwrap().remove(&key);
+            let mut tables = hub.tables(key.0);
+            tables.inputs.remove(&key.1);
+            tables.aborts.remove(&key.1);
         });
-        self.aborts.lock().unwrap().insert(key, task.abort_handle());
+        self.tables(key.0)
+            .aborts
+            .insert(key.1, task.abort_handle());
     }
-}
-// The transport owns message framing and connection lifetime. Forwarded
-// responses must not reuse an upstream connection's hop-by-hop framing.
-fn transport_header(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "connection"
-            | "keep-alive"
-            | "transfer-encoding"
-            | "content-length"
-            | "te"
-            | "trailer"
-            | "upgrade"
-    )
 }
 fn header_value(value: &str) -> Result<hyper::header::HeaderValue> {
     let bytes = value
@@ -845,6 +950,35 @@ fn headers(meta: &Value) -> Result<Vec<(String, String)>> {
     }
     Ok(result)
 }
+/// The lone complete response packet an engine without direct response
+/// decoding produced for request `id`, validated as `commands` would.
+fn complete_packet(packets: Vec<Packet>, id: u32) -> Dispatched {
+    if let [packet] = &packets[..]
+        && packet.kind == 1
+        && packet.id == id
+        && (200..=599).contains(&packet.aux)
+        && packet.meta["complete"].as_bool() == Some(true)
+        && let Ok(list) = headers(&packet.meta)
+    {
+        let mut headers = hyper::HeaderMap::with_capacity(list.len());
+        for (name, value) in list {
+            if transport_header(&name) {
+                continue;
+            }
+            headers.append(
+                hyper::header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                header_value(&value).unwrap(),
+            );
+        }
+        let packet = packets.into_iter().next().unwrap();
+        return Dispatched::Complete(CompleteResponse {
+            status: packet.aux as u16,
+            headers,
+            body: packet.body,
+        });
+    }
+    Dispatched::Commands(packets)
+}
 struct HostBody {
     full: Option<Bytes>,
     receiver: Option<mpsc::Receiver<std::result::Result<Bytes, String>>>,
@@ -853,19 +987,17 @@ struct HostBody {
     pulling: bool,
     done: bool,
     outbound_upload: bool,
-    _permit: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 impl HostBody {
-    fn plain(bytes: Vec<u8>) -> Self {
+    fn full(bytes: Bytes) -> Self {
         Self {
-            full: Some(Bytes::from(bytes)),
+            full: Some(bytes),
             receiver: None,
             hub: None,
             key: (0, 0),
             pulling: false,
             done: false,
             outbound_upload: false,
-            _permit: None,
         }
     }
 }
@@ -926,66 +1058,343 @@ impl Drop for HostBody {
     fn drop(&mut self) {
         if let Some(hub) = &self.hub {
             if self.outbound_upload {
-                hub.responses.lock().unwrap().remove(&self.key);
+                hub.tables(self.key.0).responses.remove(&self.key.1);
                 if !self.done {
                     hub.event(self.key, Packet::new(7, self.key.1, 0, json!({}), vec![]));
                 }
             } else {
                 if self.done {
-                    hub.stats.completed.fetch_add(1, Ordering::Relaxed);
+                    hub.stats(self.key.0)
+                        .completed
+                        .fetch_add(1, Ordering::Relaxed);
                 }
                 hub.cancel_request(self.key);
             }
         }
     }
 }
-struct PendingGuard {
-    hub: Arc<Hub>,
-    key: Key,
-    armed: bool,
-}
-impl Drop for PendingGuard {
+/// One admitted request, released when its response body is dropped.
+struct Permit(Rc<Local>);
+impl Drop for Permit {
     fn drop(&mut self) {
-        if self.armed {
-            self.hub.cancel_request(self.key);
+        self.0.hub.in_flight.fetch_sub(1, Ordering::Release);
+    }
+}
+/// A response on a worker's connection. Admitted responses hold their permit;
+/// `counted` marks a response finished in place, which only counts completion
+/// (a tracked HostBody also cancels the guest's request state).
+struct ResponseBody {
+    inner: HostBody,
+    permit: Option<Permit>,
+    counted: bool,
+}
+impl ResponseBody {
+    fn plain(bytes: Vec<u8>) -> Self {
+        Self {
+            inner: HostBody::full(Bytes::from(bytes)),
+            permit: None,
+            counted: false,
         }
     }
 }
+impl Drop for ResponseBody {
+    fn drop(&mut self) {
+        if self.counted
+            && self.inner.done
+            && let Some(permit) = &self.permit
+        {
+            permit
+                .0
+                .shard()
+                .stats
+                .completed
+                .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+impl Body for ResponseBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<Option<std::result::Result<Frame<Bytes>, Self::Error>>> {
+        Pin::new(&mut self.inner).poll_frame(cx)
+    }
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.inner.size_hint()
+    }
+}
+type ResponseReceiver = oneshot::Receiver<(u16, Vec<(String, String)>, Option<Bytes>)>;
+/// A request registered in its worker's tables, waiting for commands to
+/// deliver its response. Dropping it unanswered (a disconnect or timeout)
+/// cancels the request and tells the guest.
+struct PendingRequest {
+    local: Rc<Local>,
+    key: Key,
+    rx: Option<ResponseReceiver>,
+    armed: bool,
+}
+impl Local {
+    fn register(self: &Rc<Self>, id: u32) -> PendingRequest {
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut tables = self.hub.tables(self.index);
+            tables.active.insert(id);
+            self.shard().active.store(tables.active.len(), Ordering::Relaxed);
+            tables.pending.insert(id, tx);
+        }
+        PendingRequest {
+            local: self.clone(),
+            key: (self.index, id),
+            rx: Some(rx),
+            armed: true,
+        }
+    }
+}
+impl Drop for PendingRequest {
+    fn drop(&mut self) {
+        if self.armed {
+            self.local.hub.cancel_request(self.key);
+        }
+    }
+}
+/// A request with a complete body, queued for its worker's guest.
+struct Job {
+    id: u32,
+    parts: hyper::http::request::Parts,
+    body: Bytes,
+    reply: oneshot::Sender<Outcome>,
+}
+enum Outcome {
+    Complete(CompleteResponse),
+    Pending(PendingRequest),
+    Failed(String),
+}
+/// A worker thread's guest and the state its connections share. Lives on
+/// that thread only; dispatch borrows the guest for one synchronous call.
+struct Local {
+    index: usize,
+    hub: Arc<Hub>,
+    guest: RefCell<Worker>,
+    next: Cell<u32>,
+    last_event: Cell<Instant>,
+    idle_reclaimed: Cell<bool>,
+    // Startup dispatch is excluded from serving counters.
+    baseline: [u64; 11],
+    trace_gc: bool,
+    // Requests ready for the guest. Connections queue them and one local task
+    // dispatches every queued request back to back, keeping the guest's code
+    // and data hot instead of interleaving it with parsing and socket calls.
+    jobs: RefCell<Vec<Job>>,
+    jobs_ready: Notify,
+}
+impl Local {
+    fn shard(&self) -> &Shard {
+        &self.hub.shards[self.index]
+    }
+    fn publish(&self, guest: &Worker) {
+        let shard = self.shard();
+        shard.memory.update(guest);
+        let values = session_values(guest.metrics());
+        for ((counter, value), base) in shard.stats.session.iter().zip(values).zip(self.baseline) {
+            counter.store(value.saturating_sub(base), Ordering::Relaxed);
+        }
+    }
+    fn trace(&self, guest: &mut Worker) {
+        if self.trace_gc
+            && let Worker::Wasm(session) = guest
+        {
+            let requests = self.hub.sum_tables(|t| t.active.len());
+            let fetches = self.hub.sum_tables(|t| t.owners.len());
+            session.trace_gc_context(requests, fetches);
+        }
+    }
+    /// An id no live request or stream of this worker uses. Incoming requests
+    /// use even ids; guest fetches use odd ones.
+    fn reserve(&self) -> u32 {
+        if self.shard().active.load(Ordering::Relaxed) == 0 {
+            let id = self.next.get();
+            self.next.set(id.wrapping_add(2));
+            if id != 0 {
+                return id;
+            }
+        }
+        let tables = self.hub.tables(self.index);
+        loop {
+            let id = self.next.get();
+            self.next.set(id.wrapping_add(2));
+            if id != 0 && !tables.active.contains(&id) {
+                return id;
+            }
+        }
+    }
+    fn dispatch_request(
+        &self,
+        id: u32,
+        head: &RequestHead,
+        body: &Bytes,
+        complete: bool,
+    ) -> Result<Dispatched> {
+        let mut guest = self.guest.borrow_mut();
+        self.idle_reclaimed.set(false);
+        self.trace(&mut guest);
+        let result = match &mut *guest {
+            Worker::Wasm(session) => session
+                .dispatch_request(id, head, body, complete, complete)
+                .map(|output| match output {
+                    Dispatched::Commands(packets) if complete => complete_packet(packets, id),
+                    output => output,
+                }),
+            Worker::Native(native) => native
+                .dispatch(&head.packet(id, complete, body.clone()))
+                .map(|packets| {
+                    if complete {
+                        complete_packet(packets, id)
+                    } else {
+                        Dispatched::Commands(packets)
+                    }
+                }),
+        };
+        self.publish(&guest);
+        drop(guest);
+        self.last_event.set(Instant::now());
+        result
+    }
+    fn event(&self, packet: Packet) {
+        let result = {
+            let mut guest = self.guest.borrow_mut();
+            self.idle_reclaimed.set(false);
+            self.trace(&mut guest);
+            let result = guest.dispatch(&packet);
+            self.publish(&guest);
+            result
+        };
+        match result {
+            Ok(commands) => self.hub.commands(self.index, commands),
+            Err(error) => {
+                let key = (self.index, packet.id);
+                let owner = if packet.kind == 8 {
+                    (self.index, packet.aux)
+                } else {
+                    let owner = self.hub.tables(self.index).owners.get(&packet.id).copied();
+                    owner.map_or(key, |owner| (self.index, owner))
+                };
+                self.failed(owner, packet.kind, error);
+            }
+        }
+        self.last_event.set(Instant::now());
+    }
+    fn failed(&self, owner: Key, kind: u32, error: anyhow::Error) {
+        self.hub.fail_response(owner, format!("{error:#}"));
+        self.hub.cancel_request(owner);
+        // Traps bypass the guest's JS error handler. Clear its
+        // request state even if the host has already sent a 500.
+        if kind != 7 {
+            self.hub
+                .event(owner, Packet::new(7, owner.1, 0, json!({}), vec![]));
+        }
+    }
+    fn idle_maintenance(
+        &self,
+        reply: Option<(Duration, oneshot::Sender<bool>)>,
+        gc_idle_after: Option<Duration>,
+    ) {
+        let shard = self.shard();
+        if reply.is_none() {
+            shard.memory.idle_check_pending.store(false, Ordering::Relaxed);
+        }
+        let mut guest = self.guest.borrow_mut();
+        if !self.idle_reclaimed.get()
+            && gc_idle_after.is_some_and(|delay| self.last_event.get().elapsed() >= delay)
+            && self.hub.no_active_requests()
+            && let Worker::Wasm(session) = &mut *guest
+        {
+            match session.reclaim_idle_memory() {
+                Ok(()) => self.idle_reclaimed.set(true),
+                Err(error) => eprintln!("idle GC: {error:#}"),
+            }
+            shard.memory.update(&guest);
+        }
+        if let Some((delay, reply)) = reply {
+            // This FIFO acknowledgement also ensures each worker's
+            // GC has finished before the process-wide trim.
+            let gc_ready = !matches!(*guest, Worker::Wasm(_))
+                || gc_idle_after.is_none()
+                || self.idle_reclaimed.get();
+            let _ = reply.send(gc_ready && self.last_event.get().elapsed() >= delay);
+        }
+    }
+}
+fn reply(status: u16, body: Vec<u8>) -> Response<ResponseBody> {
+    Response::builder()
+        .status(status)
+        .header("content-type", "application/json")
+        .body(ResponseBody::plain(body))
+        .unwrap()
+}
+fn text_reply(status: u16, body: &'static [u8]) -> Response<ResponseBody> {
+    Response::builder()
+        .status(status)
+        .body(ResponseBody::plain(body.to_vec()))
+        .unwrap()
+}
+fn complete_reply(response: CompleteResponse, permit: Permit) -> Response<ResponseBody> {
+    let mut result = Response::new(ResponseBody {
+        inner: HostBody::full(response.body),
+        permit: Some(permit),
+        counted: true,
+    });
+    *result.status_mut() =
+        hyper::StatusCode::from_u16(response.status).expect("validated response status");
+    *result.headers_mut() = response.headers;
+    result
+}
 async fn handle(
     request: Request<Incoming>,
-    hub: Arc<Hub>,
-) -> std::result::Result<Response<HostBody>, Infallible> {
+    local: Rc<Local>,
+) -> std::result::Result<Response<ResponseBody>, Infallible> {
+    let hub = &*local.hub;
     if let Some(slots) = &hub.memory_details
-        && request.uri().path() == "/__offscript/diagnostics/trim" {
-        let reply = |status, body: Vec<u8>| Response::builder().status(status)
-            .header("content-type", "application/json").body(HostBody::plain(body)).unwrap();
+        && request.uri().path() == "/__offscript/diagnostics/trim"
+    {
         if request.method() != hyper::Method::POST {
             return Ok(reply(405, br#"{"error":"POST required"}"#.to_vec()));
         }
         let level = match request.uri().query().unwrap_or("level=light") {
             "level=light" => crate::embedding::TrimLevel::Light,
             "level=full" => crate::embedding::TrimLevel::Full,
-            _ => return Ok(reply(400, br#"{"error":"level must be light or full"}"#.to_vec())),
+            _ => {
+                return Ok(reply(
+                    400,
+                    br#"{"error":"level must be light or full"}"#.to_vec(),
+                ));
+            }
         };
         let Ok(permit) = slots.clone().try_acquire_owned() else {
-            return Ok(reply(429, br#"{"error":"Memory maintenance already pending"}"#.to_vec()));
+            return Ok(reply(
+                429,
+                br#"{"error":"Memory maintenance already pending"}"#.to_vec(),
+            ));
         };
-        return Ok(match tokio::time::timeout(hub.timeout, hub.trim_memory(level, Arc::new(permit))).await {
-            Ok(Ok(report)) => reply(200, serde_json::to_vec(&report).unwrap()),
-            Ok(Err(error)) => reply(500, serde_json::to_vec(&json!({"error":format!("{error:#}")})).unwrap()),
-            Err(_) => reply(504, br#"{"error":"Memory trim timeout"}"#.to_vec()),
-        });
+        return Ok(
+            match tokio::time::timeout(hub.timeout, hub.trim_memory(level, Arc::new(permit))).await
+            {
+                Ok(Ok(report)) => reply(200, serde_json::to_vec(&report).unwrap()),
+                Ok(Err(error)) => reply(
+                    500,
+                    serde_json::to_vec(&json!({"error":format!("{error:#}")})).unwrap(),
+                ),
+                Err(_) => reply(504, br#"{"error":"Memory trim timeout"}"#.to_vec()),
+            },
+        );
     }
     if let Some(slots) = &hub.memory_details
         && request.uri().path() == "/__offscript/diagnostics/memory"
     {
-        let reply = |status, body: Vec<u8>| {
-            Response::builder()
-                .status(status)
-                .header("content-type", "application/json")
-                .body(HostBody::plain(body))
-                .unwrap()
-        };
         if request.method() != hyper::Method::GET {
             return Ok(reply(405, br#"{"error":"GET required"}"#.to_vec()));
         }
@@ -1012,25 +1421,21 @@ async fn handle(
     if let Some(permits) = hub.diagnostic_permits
         && request.uri().path() == "/__offscript/diagnostics/gc"
     {
-        let reply = |status, body: Vec<u8>| {
-            Response::builder()
-                .status(status)
-                .header("content-type", "application/json")
-                .body(HostBody::plain(body))
-                .unwrap()
-        };
         if request.method() != hyper::Method::POST {
             return Ok(reply(405, br#"{"error":"POST required"}"#.to_vec()));
         }
         // Hold all request permits through both workers' FIFO barriers and GC.
         // New application traffic receives Busy while this explicit diagnostic
         // is active. Existing traffic must have drained before admission.
-        let Ok(_guard) = hub.slots.clone().try_acquire_many_owned(permits) else {
+        // `permits` is the whole admission limit: only nothing in flight admits it.
+        let permits = permits as usize;
+        if !hub.try_admit(permits) {
             return Ok(reply(
                 409,
                 br#"{"error":"Drain requests before diagnostic GC"}"#.to_vec(),
             ));
-        };
+        }
+        let _guard = AdmissionGuard(hub, permits);
         let metrics = hub.snapshot();
         if [
             "active_requests",
@@ -1061,81 +1466,122 @@ async fn handle(
         );
     }
     if hub.metrics && request.uri().path() == "/__offscript/metrics" {
-        return Ok(Response::new(HostBody::plain(
+        return Ok(Response::new(ResponseBody::plain(
             serde_json::to_vec(&hub.snapshot()).unwrap(),
         )));
     }
-    let permit = match hub.slots.clone().try_acquire_owned() {
-        Ok(p) => p,
-        Err(_) => {
-            return Ok(Response::builder()
-                .status(503)
-                .body(HostBody::plain(b"Busy".to_vec()))
-                .unwrap());
-        }
-    };
-    let worker = hub.worker.fetch_add(1, Ordering::Relaxed) % hub.workers.len();
-    // Incoming requests use even IDs; guest fetches use odd IDs. Reserve through
-    // body completion so wrapping the counter cannot alias a slow live stream.
-    let key = loop {
-        let id = hub.next.fetch_add(2, Ordering::Relaxed);
-        if id != 0 && hub.active.lock().unwrap().insert((worker, id)) {
-            break (worker, id);
-        }
-    };
-    let id = key.1;
-    let mut guard = PendingGuard {
-        hub: hub.clone(),
-        key,
-        armed: true,
-    };
-    hub.stats.requests.fetch_add(1, Ordering::Relaxed);
+    if hub.stopping.load(Ordering::Relaxed) || !hub.try_admit(1) {
+        return Ok(text_reply(503, b"Busy"));
+    }
+    let permit = Permit(local.clone());
+    let id = local.reserve();
+    let key = (local.index, id);
+    local.shard().stats.requests.fetch_add(1, Ordering::Relaxed);
     let (parts, body) = request.into_parts();
-    let hs: Vec<_> = parts
-        .headers
-        .iter()
-        .map(|(k, v)| {
-            (
-                k.as_str().to_owned(),
-                v.as_bytes()
-                    .iter()
-                    .map(|b| char::from(*b))
-                    .collect::<String>(),
-            )
-        })
-        .collect();
-    let host = parts
-        .headers
-        .get("host")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("localhost");
-    let meta = json!({"method":parts.method.as_str(),"url":format!("http://{host}{}",parts.uri),"headers":hs});
-    let (tx, rx) = oneshot::channel();
-    hub.pending.lock().unwrap().insert(key, tx);
     let known = body.size_hint().exact();
-    let (initial, complete) = if known.is_some_and(|n| n <= CHUNK_SIZE as u64) {
-        match tokio::time::timeout(hub.timeout, body.collect()).await {
-            Ok(Ok(bytes)) => (bytes.to_bytes(), true),
-            _ => {
-                return Ok(Response::builder()
-                    .status(400)
-                    .body(HostBody::plain(b"Body read failed".to_vec()))
-                    .unwrap());
+    if known.is_some_and(|n| n <= CHUNK_SIZE as u64) {
+        let body = if known == Some(0) {
+            Bytes::new()
+        } else {
+            match tokio::time::timeout(hub.timeout, body.collect()).await {
+                Ok(Ok(bytes)) => bytes.to_bytes(),
+                _ => return Ok(text_reply(400, b"Body read failed")),
             }
-        }
+        };
+        let (reply, outcome) = oneshot::channel();
+        local.jobs.borrow_mut().push(Job {
+            id,
+            parts,
+            body,
+            reply,
+        });
+        local.jobs_ready.notify_one();
+        Ok(match outcome.await {
+            Ok(Outcome::Complete(response)) => complete_reply(response, permit),
+            Ok(Outcome::Pending(pending)) => wait(pending, permit).await,
+            Ok(Outcome::Failed(message)) => {
+                let mut headers = hyper::HeaderMap::new();
+                headers.insert(
+                    hyper::header::CONTENT_TYPE,
+                    hyper::header::HeaderValue::from_static("text/plain"),
+                );
+                complete_reply(
+                    CompleteResponse {
+                        status: 500,
+                        headers,
+                        body: Bytes::from(message),
+                    },
+                    permit,
+                )
+            }
+            // The worker is stopping.
+            Err(_) => text_reply(503, b"Busy"),
+        })
     } else {
-        hub.incoming(key, body);
-        (Bytes::new(), false)
-    };
-    hub.event(
-        key,
-        Packet::from_bytes(1, id, u32::from(complete), meta, initial),
-    );
+        let head = RequestHead {
+            method: parts.method.as_str(),
+            uri: &parts.uri,
+            headers: &parts.headers,
+        };
+        let pending = local.register(id);
+        local.hub.incoming(key, body);
+        match local.dispatch_request(id, &head, &Bytes::new(), false) {
+            Ok(Dispatched::Commands(commands)) => local.hub.commands(local.index, commands),
+            Ok(Dispatched::Complete(_)) => unreachable!("streaming requests decode commands"),
+            Err(error) => local.failed(key, 1, error),
+        }
+        Ok(wait(pending, permit).await)
+    }
+}
+/// Dispatch every queued complete request, then hand each its outcome.
+async fn run_jobs(local: Rc<Local>) {
+    let mut batch = Vec::new();
+    loop {
+        local.jobs_ready.notified().await;
+        std::mem::swap(&mut batch, &mut *local.jobs.borrow_mut());
+        for job in batch.drain(..) {
+            local.run_job(job);
+        }
+    }
+}
+impl Local {
+    fn run_job(self: &Rc<Self>, job: Job) {
+        let head = RequestHead {
+            method: job.parts.method.as_str(),
+            uri: &job.parts.uri,
+            headers: &job.parts.headers,
+        };
+        let key = (self.index, job.id);
+        let outcome = match self.dispatch_request(job.id, &head, &job.body, true) {
+            Ok(Dispatched::Complete(response)) => Outcome::Complete(response),
+            Ok(Dispatched::Commands(commands)) => {
+                let pending = self.register(job.id);
+                self.hub.commands(self.index, commands);
+                Outcome::Pending(pending)
+            }
+            Err(error) => {
+                // The guest never registered this request (its commands were
+                // lost with the trap): answer directly, then let it clear state.
+                self.shard().stats.errors.fetch_add(1, Ordering::Relaxed);
+                self.hub
+                    .event(key, Packet::new(7, job.id, 0, json!({}), vec![]));
+                Outcome::Failed(format!("{error:#}"))
+            }
+        };
+        // A disconnected request's outcome drops here; a pending one cancels.
+        let _ = job.reply.send(outcome);
+    }
+}
+/// The general path: a response that commands deliver later, possibly streamed.
+async fn wait(mut pending: PendingRequest, permit: Permit) -> Response<ResponseBody> {
+    let hub = &pending.local.hub;
+    let key = pending.key;
+    let rx = pending.rx.take().unwrap();
     match tokio::time::timeout(hub.timeout, rx).await {
         Ok(Ok((status, headers, full))) => {
             let receiver = if full.is_none() {
                 let (tx, rx) = mpsc::channel(1);
-                hub.responses.lock().unwrap().insert(key, tx);
+                hub.tables(key.0).responses.insert(key.1, tx);
                 Some(rx)
             } else {
                 None
@@ -1150,30 +1596,94 @@ async fn handle(
                     header_value(&value).expect("validated response header"),
                 );
             }
-            let body = HostBody {
-                full,
-                receiver,
-                hub: Some(hub.clone()),
-                key,
-                pulling: false,
-                done: false,
-                outbound_upload: false,
-                _permit: Some(permit),
+            let body = ResponseBody {
+                inner: HostBody {
+                    full,
+                    receiver,
+                    hub: Some(hub.clone()),
+                    key,
+                    pulling: false,
+                    done: false,
+                    outbound_upload: false,
+                },
+                permit: Some(permit),
+                counted: false,
             };
-            guard.armed = false;
-            Ok(response.body(body).unwrap_or_else(|_| {
+            pending.armed = false;
+            response.body(body).unwrap_or_else(|_| {
                 Response::builder()
                     .status(500)
-                    .body(HostBody::plain(b"Invalid response".to_vec()))
+                    .body(ResponseBody::plain(b"Invalid response".to_vec()))
                     .unwrap()
-            }))
+            })
         }
         _ => {
-            hub.stats.errors.fetch_add(1, Ordering::Relaxed);
-            Ok(Response::builder()
-                .status(504)
-                .body(HostBody::plain(b"Handler timeout".to_vec()))
-                .unwrap())
+            hub.stats(key.0).errors.fetch_add(1, Ordering::Relaxed);
+            text_reply(504, b"Handler timeout")
+        }
+    }
+}
+/// A worker thread's event loop: guest events, accepted connections and
+/// maintenance arrive in one FIFO queue; connections run as local tasks.
+async fn run_worker(
+    local: Rc<Local>,
+    mut receiver: mpsc::UnboundedReceiver<WorkerMessage>,
+    gc_idle_after: Option<Duration>,
+) {
+    tokio::task::spawn_local(run_jobs(local.clone()));
+    while let Some(message) = receiver.recv().await {
+        if local.hub.stopping.load(Ordering::Relaxed) {
+            break;
+        }
+        match message {
+            WorkerMessage::Stop => break,
+            WorkerMessage::Connection(stream) => {
+                let local = local.clone();
+                tokio::task::spawn_local(async move {
+                    let Ok(stream) = tokio::net::TcpStream::from_std(stream) else {
+                        return;
+                    };
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(
+                            TokioIo::new(super::read_window::ReadWindow(stream)),
+                            service_fn(move |request| handle(request, local.clone())),
+                        )
+                        .await;
+                });
+            }
+            WorkerMessage::Event(packet) => local.event(packet),
+            WorkerMessage::IdleMaintenance(reply) => local.idle_maintenance(reply, gc_idle_after),
+            WorkerMessage::TrimMemory(level, reply, _permit) => {
+                if !reply.is_closed() {
+                    let mut guest = local.guest.borrow_mut();
+                    let result = match &mut *guest {
+                        Worker::Wasm(session) => session.trim_memory(level),
+                        _ => Err(anyhow::anyhow!("memory trim requires the Wasm engine")),
+                    };
+                    local.shard().memory.update(&guest);
+                    let _ = reply.send(result);
+                }
+            }
+            WorkerMessage::CollectMemory(reply) => {
+                let mut guest = local.guest.borrow_mut();
+                let result = match &mut *guest {
+                    Worker::Wasm(session) => session.collect_memory(),
+                    _ => Err(anyhow::anyhow!("diagnostic GC requires a guest engine")),
+                };
+                local.shard().memory.update(&guest);
+                let _ = reply.send(result);
+            }
+            WorkerMessage::MemoryDetails(reply, _permit) => {
+                if !reply.is_closed() {
+                    let result = match &*local.guest.borrow() {
+                        Worker::Wasm(session) => Ok(session.memory_details()),
+                        _ => Err(anyhow::anyhow!("memory details require a guest engine")),
+                    };
+                    let _ = reply.send(result);
+                }
+                // Sampling is not application activity: leave the
+                // idle clock and reclamation state untouched.
+            }
         }
     }
 }
@@ -1193,12 +1703,27 @@ pub struct Server {
 impl Server {
     fn stop_workers(&self) {
         self.hub.stopping.store(true, Ordering::Relaxed);
-        for worker in &self.hub.workers {
-            let _ = worker.send(WorkerMessage::Stop);
+        for shard in &self.hub.shards {
+            let _ = shard.sender.send(WorkerMessage::Stop);
         }
         if let Some((engine, ticks)) = &self.interrupt {
             for _ in 0..=*ticks {
                 engine.increment_epoch();
+            }
+        }
+    }
+    fn abort_io(&self) {
+        for shard in &self.hub.shards {
+            let tasks: Vec<_> = shard
+                .tables
+                .lock()
+                .unwrap()
+                .aborts
+                .drain()
+                .map(|(_, task)| task)
+                .collect();
+            for task in tasks {
+                task.abort();
             }
         }
     }
@@ -1212,23 +1737,13 @@ impl Server {
         if let Some(task) = self.task.take() {
             let _ = task.await;
         }
-        let tasks: Vec<_> = self
-            .hub
-            .aborts
-            .lock()
-            .unwrap()
-            .drain()
-            .map(|(_, v)| v)
-            .collect();
-        for task in tasks {
-            task.abort();
-        }
+        self.abort_io();
         self.stop_workers();
         for task in self.timer_tasks.drain(..) {
             task.abort();
         }
-        for timers in &self.hub.timers {
-            *timers.lock().unwrap() = TimerQueue::default();
+        for shard in &self.hub.shards {
+            *shard.timers.lock().unwrap() = TimerQueue::default();
         }
         for thread in self.threads.drain(..) {
             thread
@@ -1253,24 +1768,15 @@ impl Drop for Server {
         if let Some(ticker) = self.ticker.take() {
             ticker.abort();
         }
-        for task in self
-            .hub
-            .aborts
-            .lock()
-            .unwrap()
-            .drain()
-            .map(|(_, task)| task)
-        {
-            task.abort();
-        }
+        self.abort_io();
         for task in self.timer_tasks.drain(..) {
             task.abort();
         }
-        for timers in &self.hub.timers {
-            *timers.lock().unwrap() = TimerQueue::default();
+        for shard in &self.hub.shards {
+            *shard.timers.lock().unwrap() = TimerQueue::default();
         }
-        for worker in &self.hub.workers {
-            let _ = worker.send(WorkerMessage::Stop);
+        for shard in &self.hub.shards {
+            let _ = shard.sender.send(WorkerMessage::Stop);
         }
     }
 }
@@ -1358,6 +1864,7 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
             (config.timeout.as_millis() / 10).max(1) as u64,
         )
     });
+    // Runs on the caller's runtime, never on a worker thread a guest can occupy.
     let ticker = module.as_ref().map(|module| {
         let engine = module.engine().clone();
         tokio::spawn(async move {
@@ -1370,69 +1877,73 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
     });
     let compile_milliseconds = start.elapsed().as_secs_f64() * 1000.0;
     let start = Instant::now();
-    let mut workers = Vec::new();
+    let mut shards = Vec::new();
     let mut receivers = Vec::new();
     for _ in 0..config.workers {
         let (tx, rx) = mpsc::unbounded_channel();
-        workers.push(tx);
+        shards.push(Shard {
+            sender: tx,
+            tables: Mutex::default(),
+            active: AtomicUsize::new(0),
+            stats: Counters::default(),
+            memory: WorkerMemory::default(),
+            timers: Mutex::default(),
+            timer_wake: Notify::new(),
+            client: OnceLock::new(),
+        });
         receivers.push(rx);
     }
     let hub = Arc::new(Hub {
-        worker_memory: (0..config.workers)
-            .map(|_| WorkerMemory::default())
-            .collect(),
-        workers,
-        pending: Mutex::new(HashMap::new()),
-        active: Mutex::new(HashSet::new()),
-        responses: Mutex::new(HashMap::new()),
-        inputs: Mutex::new(HashMap::new()),
-        owners: Mutex::new(HashMap::new()),
-        aborts: Mutex::new(HashMap::new()),
-        timers: (0..config.workers)
-            .map(|_| Mutex::new(TimerQueue::default()))
-            .collect(),
-        timer_wake: (0..config.workers).map(|_| Notify::new()).collect(),
+        shards,
         timers_started: AtomicU64::new(0),
         timers_fired: AtomicU64::new(0),
-        stats: Counters::default(),
-        client: reqwest::Client::builder()
-            // Hyper's default HTTP/1 read-buffer limit (~400 KiB) already
-            // exceeds the 64 KiB guest metadata budget for response heads.
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(config.timeout.min(Duration::from_secs(5)))
-            .timeout(config.timeout)
-            .build()?,
+        native_idle_trims: AtomicU64::new(0),
+        native_idle_trim_released: AtomicU64::new(0),
+        native_idle_trim_ns: AtomicU64::new(0),
+        native_idle_trim_max_ns: AtomicU64::new(0),
         timeout: config.timeout,
-        next: AtomicU32::new(2),
-        worker: AtomicUsize::new(0),
-        slots: Arc::new(Semaphore::new(config.max_requests)),
+        in_flight: AtomicUsize::new(0),
         max_requests: config.max_requests,
         metrics: config.metrics_endpoint,
         diagnostic_permits,
         memory_details: config.memory_details.then(|| Arc::new(Semaphore::new(1))),
         stopping: AtomicBool::new(false),
     });
+    // Wasmtime's call hook runs on every guest entry, exit and host call;
+    // only reports read the count it maintains.
+    let count_host_calls = config.metrics_endpoint
+        || config.memory_diagnostics
+        || config.memory_details
+        || config.count_allocations;
     let mut threads = Vec::new();
-    for (index, mut receiver) in receivers.into_iter().enumerate() {
-        let hub = hub.clone();
+    for (index, receiver) in receivers.into_iter().enumerate() {
+        let thread_hub = hub.clone();
         let module = module.clone();
         let kind = config.engine;
         let timeout = config.timeout;
         let gc_target_percent = config.gc_target_percent;
         let gc_idle_after = config.gc_idle_after;
-        let handle = tokio::runtime::Handle::current();
         let (ready_tx, ready_rx) = oneshot::channel();
-        let startup_workers = hub.workers.clone();
         // The guest runs on this thread: it needs the stack Wasmtime's limit
         // assumes, not Rust's 2 MiB default (docs/stack-overflow.md).
         let thread = crate::host::guest_thread_builder()
             .name(format!("offscript-http-{index}"))
             .spawn(move || {
-                let _runtime = handle.enter();
+                let hub = thread_hub;
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        let _ = ready_tx.send(Err(error.into()));
+                        return;
+                    }
+                };
+                let entered = runtime.enter();
                 let trace_gc = std::env::var_os("OFFSCRIPT_HTTP_GC_TRACE").is_some();
-                let guest = Worker::new(kind, module.as_ref(), timeout);
-                let mut guest = match guest {
+                let guest = Worker::new(kind, module.as_ref(), timeout, count_host_calls);
+                let guest = match guest {
                     Ok(mut g) => {
                         if hub.memory_details.is_some()
                             && let Worker::Wasm(session) = &mut g
@@ -1456,8 +1967,7 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
                                 }
                             }
                         }
-                        hub.worker_memory[index].update(&g);
-                        let _ = ready_tx.send(Ok(()));
+                        hub.shards[index].memory.update(&g);
                         g
                     }
                     Err(e) => {
@@ -1465,108 +1975,27 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
                         return;
                     }
                 };
-                let mut last_event = Instant::now();
-                let mut idle_reclaimed = false;
-                while let Some(message) = receiver.blocking_recv() {
-                    if hub.stopping.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    match message {
-                        WorkerMessage::Stop => break,
-                        WorkerMessage::IdleMaintenance(reply) => {
-                            if reply.is_none() {
-                                hub.worker_memory[index]
-                                    .idle_check_pending
-                                    .store(false, Ordering::Relaxed);
-                            }
-                            if !idle_reclaimed
-                                && gc_idle_after.is_some_and(|delay| last_event.elapsed() >= delay)
-                                && hub.active.lock().unwrap().is_empty()
-                                && let Worker::Wasm(session) = &mut guest
-                            {
-                                match session.reclaim_idle_memory() {
-                                    Ok(()) => idle_reclaimed = true,
-                                    Err(error) => eprintln!("idle GC: {error:#}"),
-                                }
-                                hub.worker_memory[index].update(&guest);
-                            }
-                            if let Some((delay, reply)) = reply {
-                                // This FIFO acknowledgement also ensures each worker's
-                                // GC has finished before the process-wide trim.
-                                let gc_ready = !matches!(guest, Worker::Wasm(_))
-                                    || gc_idle_after.is_none()
-                                    || idle_reclaimed;
-                                let _ = reply.send(gc_ready && last_event.elapsed() >= delay);
-                            }
-                        }
-                        WorkerMessage::TrimMemory(level, reply, _permit) => {
-                            if !reply.is_closed() {
-                                let result = match &mut guest {
-                                    Worker::Wasm(session) => session.trim_memory(level),
-                                    _ => Err(anyhow::anyhow!("memory trim requires the Wasm engine")),
-                                };
-                                hub.worker_memory[index].update(&guest);
-                                let _ = reply.send(result);
-                            }
-                        }
-                        WorkerMessage::CollectMemory(reply) => {
-                            let result = match &mut guest {
-                                Worker::Wasm(session) => session.collect_memory(),
-                                _ => Err(anyhow::anyhow!("diagnostic GC requires a guest engine")),
-                            };
-                            hub.worker_memory[index].update(&guest);
-                            let _ = reply.send(result);
-                        }
-                        WorkerMessage::MemoryDetails(reply, _permit) => {
-                            if !reply.is_closed() {
-                                let result = match &guest {
-                                    Worker::Wasm(session) => Ok(session.memory_details()),
-                                    _ => Err(anyhow::anyhow!(
-                                        "memory details require a guest engine"
-                                    )),
-                                };
-                                let _ = reply.send(result);
-                            }
-                            // Sampling is not application activity: leave the
-                            // idle clock and reclamation state untouched.
-                        }
-                        WorkerMessage::Event(packet) => {
-                            idle_reclaimed = false;
-                            if trace_gc && let Worker::Wasm(session) = &mut guest {
-                                let requests = hub.active.lock().unwrap().len();
-                                let fetches = hub.owners.lock().unwrap().len();
-                                session.trace_gc_context(requests, fetches);
-                            }
-                            let before = guest.metrics();
-                            let result = guest.dispatch(&packet);
-                            hub.worker_memory[index].update(&guest);
-                            let after = guest.metrics();
-                            hub.stats.add(&before, &after);
-                            match result {
-                                Ok(commands) => hub.commands(index, commands),
-                                Err(error) => {
-                                    let key = (index, packet.id);
-                                    let owner = if packet.kind == 8 {
-                                        (index, packet.aux)
-                                    } else {
-                                        hub.owners.lock().unwrap().get(&key).copied().unwrap_or(key)
-                                    };
-                                    hub.fail_response(owner, format!("{error:#}"));
-                                    hub.cancel_request(owner);
-                                    // Traps bypass the guest's JS error handler. Clear its
-                                    // request state even if the host has already sent a 500.
-                                    if packet.kind != 7 {
-                                        hub.event(
-                                            owner,
-                                            Packet::new(7, owner.1, 0, json!({}), vec![]),
-                                        );
-                                    }
-                                }
-                            }
-                            last_event = Instant::now();
-                        }
-                    }
-                }
+                let local = Rc::new(Local {
+                    index,
+                    baseline: session_values(guest.metrics()),
+                    hub,
+                    guest: RefCell::new(guest),
+                    next: Cell::new(2),
+                    last_event: Cell::new(Instant::now()),
+                    idle_reclaimed: Cell::new(false),
+                    trace_gc,
+                    jobs: RefCell::new(Vec::new()),
+                    jobs_ready: Notify::new(),
+                });
+                let _ = ready_tx.send(Ok(()));
+                drop(entered);
+                let tasks = tokio::task::LocalSet::new();
+                tasks.block_on(&runtime, run_worker(local, receiver, gc_idle_after));
+                // Connections and their responses release their guest state
+                // while the runtime still exists.
+                let entered = runtime.enter();
+                drop(tasks);
+                drop(entered);
             })?;
         threads.push(thread);
         if let Err(error) = ready_rx
@@ -1574,8 +2003,8 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
             .context("HTTP worker startup")
             .and_then(|r| r)
         {
-            for worker in &startup_workers {
-                let _ = worker.send(WorkerMessage::Stop);
+            for shard in &hub.shards {
+                let _ = shard.sender.send(WorkerMessage::Stop);
             }
             for thread in threads {
                 let _ = thread.join();
@@ -1602,14 +2031,15 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
                 if idle_hub.stopping.load(Ordering::Relaxed) {
                     break;
                 }
-                for (index, worker) in idle_hub.workers.iter().enumerate() {
+                for shard in &idle_hub.shards {
                     // At most one queued check per worker, even if guest code
                     // is busy for much longer than the maintenance interval.
-                    if !idle_hub.worker_memory[index]
+                    if !shard
+                        .memory
                         .idle_check_pending
                         .swap(true, Ordering::Relaxed)
                     {
-                        let _ = worker.send(WorkerMessage::IdleMaintenance(None));
+                        let _ = shard.sender.send(WorkerMessage::IdleMaintenance(None));
                     }
                 }
             }
@@ -1623,20 +2053,23 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
     }
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
     let task_hub = hub.clone();
+    // Connections are assigned round-robin and stay on their worker, whose
+    // thread parses, dispatches and writes every request they carry.
     let task = tokio::spawn(async move {
-        let mut connections = tokio::task::JoinSet::new();
+        let mut next = 0usize;
         loop {
             tokio::select! {
-                _=&mut shutdown_rx=>break,
-                accepted=listener.accept()=>{
-                    let Ok((stream,_))=accepted else {break;};let _=stream.set_nodelay(true);let hub=task_hub.clone();
-                    connections.spawn(async move {let _=hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(super::read_window::ReadWindow(stream)),service_fn(move |request|handle(request,hub.clone()))).await;});
+                _ = &mut shutdown_rx => break,
+                accepted = listener.accept() => {
+                    let Ok((stream, _)) = accepted else { break; };
+                    let _ = stream.set_nodelay(true);
+                    let Ok(stream) = stream.into_std() else { continue; };
+                    let shard = &task_hub.shards[next % task_hub.shards.len()];
+                    next = next.wrapping_add(1);
+                    let _ = shard.sender.send(WorkerMessage::Connection(stream));
                 }
-                _=connections.join_next(),if !connections.is_empty()=>{}
             }
         }
-        connections.abort_all();
-        while connections.join_next().await.is_some() {}
     });
     Ok(Server {
         address,
@@ -1666,11 +2099,14 @@ impl Worker {
         kind: EngineKind,
         module: Option<&wasmtime::Module>,
         timeout: Duration,
+        count_host_calls: bool,
     ) -> Result<Self> {
         match kind {
-            EngineKind::Wasm => Ok(Self::Wasm(Box::new(Session::with_timeout(
+            EngineKind::Wasm => Ok(Self::Wasm(Box::new(Session::with_options(
                 module.unwrap(),
                 timeout,
+                true,
+                count_host_calls,
             )?))),
             EngineKind::Native => Ok(Self::Native(super::reference::Native::default())),
         }
@@ -1681,10 +2117,10 @@ impl Worker {
             Self::Native(s) => s.dispatch(p),
         }
     }
-    fn metrics(&self) -> SessionMetrics {
+    fn metrics(&self) -> &SessionMetrics {
         match self {
-            Self::Wasm(s) => s.metrics.clone(),
-            Self::Native(s) => s.metrics.clone(),
+            Self::Wasm(s) => &s.metrics,
+            Self::Native(s) => &s.metrics,
         }
     }
 }

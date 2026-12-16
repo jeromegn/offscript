@@ -1,7 +1,8 @@
 use super::{
     guest,
-    protocol::{BULK_THRESHOLD, Packet},
+    protocol::{self, BULK_THRESHOLD, Packet, RequestHead},
 };
+use bytes::Bytes;
 use anyhow::{Context, Result, ensure};
 use std::{
     sync::{
@@ -56,6 +57,8 @@ pub struct Session {
     input_packet: Vec<u8>,
     output_packet: Vec<u8>,
     bulk: Option<BulkTransfer>,
+    // The last dispatch left no guest bulk output roots to release.
+    bulk_clear: bool,
     pub metrics: SessionMetrics,
     pub(crate) idle_reclaims: u64,
     pub(crate) idle_discard_bytes: u64,
@@ -166,12 +169,15 @@ impl Session {
         Self::with_timeout(module, std::time::Duration::from_secs(30))
     }
     pub(crate) fn with_timeout(module: &Module, timeout: std::time::Duration) -> Result<Self> {
-        Self::with_copy_mode(module, timeout, true)
+        Self::with_options(module, timeout, true, true)
     }
-    fn with_copy_mode(
+    /// `count_host_calls` installs Wasmtime's call hook, which runs on every
+    /// guest entry, exit and host call; only the metrics report its count.
+    pub(crate) fn with_options(
         module: &Module,
         timeout: std::time::Duration,
         bulk_enabled: bool,
+        count_host_calls: bool,
     ) -> Result<Self> {
         let epoch_ticks = (timeout.as_millis() / 10).max(1) as u64;
         let (mut store, instance) =
@@ -297,13 +303,15 @@ impl Session {
                 serde_json::to_string(&allocation_type_names)?
             );
         }
-        let hook_calls = calls.clone();
-        store.call_hook(move |_, event| {
-            if matches!(event, wasmtime::CallHook::CallingHost) {
-                hook_calls.fetch_add(1, Ordering::Relaxed);
-            }
-            Ok(())
-        });
+        if count_host_calls {
+            let hook_calls = calls.clone();
+            store.call_hook(move |_, event| {
+                if matches!(event, wasmtime::CallHook::CallingHost) {
+                    hook_calls.fetch_add(1, Ordering::Relaxed);
+                }
+                Ok(())
+            });
+        }
         Ok(Self {
             instance,
             store,
@@ -324,6 +332,7 @@ impl Session {
             input_packet: Vec::new(),
             output_packet: Vec::new(),
             bulk,
+            bulk_clear: false,
             metrics: SessionMetrics::default(),
             idle_reclaims: 0,
             idle_discard_bytes: 0,
@@ -346,11 +355,47 @@ impl Session {
             self.input_packet = packet.encode()?;
             false
         };
-        let result = self.dispatch_encoded(if separate_body { &packet.body } else { &[] });
+        let result = self
+            .dispatch_encoded(if separate_body { &packet.body } else { &[] }, None)
+            .map(|output| match output {
+                Dispatched::Commands(packets) => packets,
+                Dispatched::Complete(_) => unreachable!("no fast response requested"),
+            });
+        self.finish(result)
+    }
+    /// Dispatch an incoming request framed straight from the transport's
+    /// head. With `fast`, a lone complete response is decoded directly into
+    /// transport headers instead of command packets.
+    pub(crate) fn dispatch_request(
+        &mut self,
+        id: u32,
+        head: &RequestHead,
+        body: &Bytes,
+        complete: bool,
+        fast: bool,
+    ) -> Result<Dispatched> {
+        if !self.compact_packets {
+            let packets = self.dispatch(&head.packet(id, complete, body.clone()))?;
+            return Ok(Dispatched::Commands(packets));
+        }
+        head.encode_compact_header_into(&mut self.input_packet, id, complete, body.len())?;
+        let separate_body =
+            self.bulk.is_some() && self.input_packet.len() + body.len() >= BULK_THRESHOLD;
+        if !separate_body {
+            self.input_packet.extend_from_slice(body);
+        }
+        let result =
+            self.dispatch_encoded(if separate_body { body } else { &[] }, fast.then_some(id));
+        self.finish(result)
+    }
+    fn finish<T>(&mut self, result: Result<T>) -> Result<T> {
         // Both guest and temporary host roots must end at this boundary, even
         // after a trap or malformed output. Keeping them in Store's default
-        // root scope would retain every request's buffers indefinitely.
-        if let Some(bulk) = &self.bulk {
+        // root scope would retain every request's buffers indefinitely. The
+        // guest sets both globals only when it emits a bulk body.
+        if let Some(bulk) = &self.bulk
+            && !(result.is_ok() && self.bulk_clear)
+        {
             bulk.head
                 .set(&mut self.store, Val::AnyRef(None))
                 .map_err(|e| anyhow::anyhow!("{e:#}"))?;
@@ -358,6 +403,7 @@ impl Session {
                 .set(&mut self.store, Val::I32(0))
                 .map_err(|e| anyhow::anyhow!("{e:#}"))?;
         }
+        self.bulk_clear = false;
         flush_logs(&mut self.store);
         self.metrics.application_host_calls = self.store.data().import_calls;
         self.metrics.host_calls = self.calls.load(Ordering::Relaxed);
@@ -374,7 +420,7 @@ impl Session {
         }
         result
     }
-    fn dispatch_encoded(&mut self, body: &[u8]) -> Result<Vec<Packet>> {
+    fn dispatch_encoded(&mut self, body: &[u8], fast: Option<u32>) -> Result<Dispatched> {
         let bytes = &self.input_packet;
         let input_length = bytes.len() + body.len();
         let mut scope = RootScope::new(&mut self.store);
@@ -419,7 +465,45 @@ impl Session {
             0
         };
         ensure!(count <= 1024, "HTTP command count limit");
+        self.bulk_clear = count == 0;
         let mut copied = 0usize;
+        if let Some(id) = fast
+            && count <= 1
+            && let Some(head) = protocol::complete_response(
+                &self.memory.data(&scope)[self.output..self.output + size],
+                id,
+                count == 1,
+            )
+        {
+            let body = match head.body {
+                protocol::ResponseBody::Inline(at, length) => Some(Bytes::copy_from_slice(
+                    &self.memory.data(&scope)[self.output + at..self.output + at + length],
+                )),
+                protocol::ResponseBody::Bulk(length) => {
+                    let bodies = Self::bulk_bodies(self.bulk.as_ref().unwrap(), &mut scope, 1)?;
+                    let (array, range) = &bodies[0];
+                    if (range.end - range.start) as usize == length {
+                        let body = array
+                            .to_i8_vec_range(&mut scope, range.clone())
+                            .map_err(|e| anyhow::anyhow!("bulk HTTP output: {e:#}"))?;
+                        copied = length;
+                        self.metrics.bulk_output_bodies += 1;
+                        self.metrics.bulk_copy_bytes += length as u64;
+                        Some(Bytes::from(body))
+                    } else {
+                        None
+                    }
+                }
+            };
+            if let Some(body) = body {
+                self.metrics.boundary_bytes += (input_length + size - count * 4 + copied) as u64;
+                return Ok(Dispatched::Complete(CompleteResponse {
+                    status: head.status,
+                    headers: head.headers,
+                    body,
+                }));
+            }
+        }
         let packets = if count == 0 {
             Packet::decode_all(&self.memory.data(&scope)[self.output..self.output + size])?
         } else {
@@ -428,58 +512,7 @@ impl Session {
             self.output_packet.clear();
             self.output_packet
                 .extend_from_slice(&self.memory.data(&scope)[self.output..self.output + size]);
-            let bulk = self.bulk.as_ref().unwrap();
-            let mut head = bulk
-                .head
-                .get(&mut scope)
-                .anyref()
-                .context("bulk HTTP root type")?
-                .copied();
-            let mut bodies = Vec::with_capacity(count);
-            while let Some(root) = head {
-                ensure!(bodies.len() < count, "Invalid bulk HTTP body list");
-                let node = root
-                    .as_struct(&scope)
-                    .map_err(|e| anyhow::anyhow!("{e:#}"))?
-                    .context("bulk HTTP body node")?;
-                let value = node
-                    .field(&mut scope, 0)
-                    .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-                let array = value
-                    .anyref()
-                    .flatten()
-                    .context("bulk HTTP body reference")?
-                    .as_array(&scope)
-                    .map_err(|e| anyhow::anyhow!("{e:#}"))?
-                    .context("bulk HTTP body array")?;
-                let range = if bulk.version == 1 {
-                    0..array.len(&scope).map_err(|e| anyhow::anyhow!("{e:#}"))?
-                } else {
-                    let offset = node
-                        .field(&mut scope, 2)
-                        .map_err(|e| anyhow::anyhow!("{e:#}"))?
-                        .i32()
-                        .context("bulk HTTP offset type")? as u32;
-                    let length = node
-                        .field(&mut scope, 3)
-                        .map_err(|e| anyhow::anyhow!("{e:#}"))?
-                        .i32()
-                        .context("bulk HTTP length type")? as u32;
-                    offset
-                        ..offset
-                            .checked_add(length)
-                            .context("bulk HTTP range overflow")?
-                };
-                bodies.push((array, range));
-                head = node
-                    .field(&mut scope, 1)
-                    .map_err(|e| anyhow::anyhow!("{e:#}"))?
-                    .anyref()
-                    .context("bulk HTTP next type")?
-                    .copied();
-            }
-            ensure!(bodies.len() == count, "Missing bulk HTTP bodies");
-            bodies.reverse();
+            let bodies = Self::bulk_bodies(self.bulk.as_ref().unwrap(), &mut scope, count)?;
             let mut used = 0usize;
             let packets = Packet::decode_with_bulk(&self.output_packet, |slot, length| {
                 ensure!(
@@ -504,8 +537,77 @@ impl Session {
             packets
         };
         self.metrics.boundary_bytes += (input_length + size - count * 4 + copied) as u64;
-        Ok(packets)
+        Ok(Dispatched::Commands(packets))
     }
+    /// The guest's bulk output bodies, in emission order.
+    fn bulk_bodies(
+        bulk: &BulkTransfer,
+        mut scope: &mut RootScope<&mut Store<crate::host::Host>>,
+        count: usize,
+    ) -> Result<Vec<(Rooted<ArrayRef>, std::ops::Range<u32>)>> {
+        let mut head = bulk
+            .head
+            .get(&mut scope)
+            .anyref()
+            .context("bulk HTTP root type")?
+            .copied();
+        let mut bodies = Vec::with_capacity(count);
+        while let Some(root) = head {
+            ensure!(bodies.len() < count, "Invalid bulk HTTP body list");
+            let node = root
+                .as_struct(&scope)
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                .context("bulk HTTP body node")?;
+            let value = node
+                .field(&mut scope, 0)
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            let array = value
+                .anyref()
+                .flatten()
+                .context("bulk HTTP body reference")?
+                .as_array(&scope)
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                .context("bulk HTTP body array")?;
+            let range = if bulk.version == 1 {
+                0..array.len(&scope).map_err(|e| anyhow::anyhow!("{e:#}"))?
+            } else {
+                let offset = node
+                    .field(&mut scope, 2)
+                    .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                    .i32()
+                    .context("bulk HTTP offset type")? as u32;
+                let length = node
+                    .field(&mut scope, 3)
+                    .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                    .i32()
+                    .context("bulk HTTP length type")? as u32;
+                offset
+                    ..offset
+                        .checked_add(length)
+                        .context("bulk HTTP range overflow")?
+            };
+            bodies.push((array, range));
+            head = node
+                .field(&mut scope, 1)
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                .anyref()
+                .context("bulk HTTP next type")?
+                .copied();
+        }
+        ensure!(bodies.len() == count, "Missing bulk HTTP bodies");
+        bodies.reverse();
+        Ok(bodies)
+    }
+}
+
+pub(crate) struct CompleteResponse {
+    pub status: u16,
+    pub headers: hyper::HeaderMap,
+    pub body: Bytes,
+}
+pub(crate) enum Dispatched {
+    Complete(CompleteResponse),
+    Commands(Vec<Packet>),
 }
 
 fn flush_logs(store: &mut Store<crate::host::Host>) {
@@ -569,7 +671,7 @@ mod tests {
         .module;
         for bulk in [false, true] {
             let mut session =
-                Session::with_copy_mode(&module, Duration::from_secs(30), bulk).unwrap();
+                Session::with_options(&module, Duration::from_secs(30), bulk, true).unwrap();
             let initial = session.collect_memory().unwrap()["live_after_gc_bytes"]
                 .as_u64()
                 .unwrap();
@@ -716,7 +818,7 @@ mod tests {
             wat::parse_str(wat).unwrap(),
         )
         .unwrap();
-        let mut session = Session::with_copy_mode(&module, Duration::from_secs(30), true).unwrap();
+        let mut session = Session::with_options(&module, Duration::from_secs(30), true, true).unwrap();
         assert_eq!(session.bulk.as_ref().unwrap().version, 1);
         let input = vec![173; 8193];
         let replies = session.dispatch(&packet(1, input.clone())).unwrap();
@@ -732,7 +834,7 @@ mod tests {
         let mut totals = Vec::new();
         for bulk in [false, true] {
             let mut session =
-                Session::with_copy_mode(&module, Duration::from_secs(30), bulk).unwrap();
+                Session::with_options(&module, Duration::from_secs(30), bulk, true).unwrap();
             let input = packet(1, vec![35; 8192]);
             session.dispatch(&input).unwrap();
             let before = session.metrics.gc_allocations;
