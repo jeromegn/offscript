@@ -75,6 +75,9 @@ pub const INTRINSICS: &[Intrinsic] = &[
     intrinsic!("add", 1, ["$Set_add", "$WeakSet_add"], unboxed: false, split: false),
     intrinsic!("delete", 1, ["$Map_delete", "$Set_delete", "$WeakMap_delete", "$WeakSet_delete"], unboxed: false, split: false),
     intrinsic!("isArray", 1, ["$Array_isArray"], unboxed: false, split: false),
+    // A RegExp whose pattern is one character class, with a String subject
+    // (src/ecmascript/regexp.rs, fs_regexp_test_fast).
+    intrinsic!("test", 1, ["$RegExp_test"], unboxed: false, split: false),
     intrinsic!("fromCharCode", 1, ["$String_fromCharCode"], unboxed: true, split: false),
     intrinsic!("push", 1, ["$Array_push"], unboxed: false, split: false),
     intrinsic!("pop", 0, ["$Array_pop"], unboxed: false, split: false),

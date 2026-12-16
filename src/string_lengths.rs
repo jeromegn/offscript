@@ -84,6 +84,7 @@ fn enumerated_access(module: &mut WatModule, store: bool) {
         for (name, ty) in [
             ("$child", T::r#ref("$PropertyShape")), ("$values", T::r#ref("$PropertyValuesArray")),
             ("$size", T::I32), ("$identity", T::I32),
+            ("$hints", T::r#ref("$PropertyShapes")), ("$mask", T::I32), ("$probes", T::I32),
         ] { function.add_local_exact(name, ty); }
         enumerated_add_body()
     } else {
@@ -152,9 +153,15 @@ fn enumerated_add_body() -> String {
           local.get $object struct.get $Object $identity local.tee $identity i32.const 0 i32.lt_s br_if $miss
           local.get $object struct.get $Object $size local.tee $size
           local.get $shape struct.get $PropertyShape $count i32.const 127 i32.and i32.ne br_if $miss
-          local.get $shape struct.get $PropertyShape $transition br_on_null $miss local.tee $child
-          struct.get $PropertyShape $key local.get $name i32.ne br_if $miss
-          local.get $child struct.get $PropertyShape $count i32.const 7 i32.shr_u i32.const 7 i32.ne br_if $miss
+          block $found (result (ref $PropertyShape))
+            block $probe
+              local.get $shape struct.get $PropertyShape $transition br_on_null $probe local.tee $child
+              struct.get $PropertyShape $key local.get $name i32.ne br_if $probe
+              local.get $child br $found
+            end
+            {shared}
+          end
+          local.tee $child struct.get $PropertyShape $count i32.const 7 i32.shr_u i32.const 7 i32.ne br_if $miss
           {proof}
           local.get $name i32.load16_u i32.const 48 i32.sub i32.const 10 i32.lt_u br_if $miss
           local.get $object struct.get $Object $values local.tee $values array.len local.get $size i32.le_u
@@ -167,8 +174,36 @@ fn enumerated_add_body() -> String {
           local.get $object local.get $size i32.const 1 i32.add struct.set $Object $size
           local.get $identity i32.const 1073741824 i32.and if call $fs_watch_bump end
           return
-        end", proof = TERMINAL_PROOF)
+        end", proof = TERMINAL_PROOF, shared = SHARED_CHILD)
 }
+
+// Another child of `$shape` by `$name` with data attributes: the shared
+// transition table fs_property_transition_flags fills (keyed by parent id,
+// key and flags), probed as it probes, at most four slots. A for-in copy
+// into `{}` adds a different first key per source layout, so the empty
+// shape's one recent transition alternates while the table holds them all.
+// The table only holds registered shapes; a miss leaves the runtime path,
+// which creates the child.
+const SHARED_CHILD: &str = "global.get $fs_property_shape_hints local.tee $hints array.len local.tee $i i32.eqz br_if $miss
+            local.get $name local.get $name i32.const 10 i32.shr_s i32.xor
+            local.get $shape struct.get $PropertyShape $id i32.const 131 i32.mul i32.xor
+            local.get $i i32.const 1 i32.sub local.tee $mask i32.and local.set $i
+            i32.const 4 local.set $probes
+            loop $next
+              local.get $hints local.get $i array.get $PropertyShapes br_on_null $miss local.tee $child
+              struct.get $PropertyShape $key local.get $name i32.eq
+              if
+                local.get $child struct.get $PropertyShape $parent local.get $shape ref.eq
+                local.get $child struct.get $PropertyShape $count i32.const 7 i32.shr_u i32.const 7 i32.eq i32.and
+                if
+                  local.get $shape local.get $child struct.set $PropertyShape $transition
+                  local.get $child br $found
+                end
+              end
+              local.get $i i32.const 1 i32.add local.get $mask i32.and local.set $i
+              local.get $probes i32.const 1 i32.sub local.tee $probes br_if $next
+            end
+            br $miss";
 
 const TERMINAL_PROOF: &str = "block $allowed
             block $plain (result (ref $Object))

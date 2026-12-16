@@ -1,0 +1,5 @@
+class tests 9792
+subclass exec aq
+{"className":"a"};{"category":"compute","items":3};{"className":"b","data-sku":"SKU-1"};{"item":1};{"className":"c"};{"0":"zero","1":"one","className":"d"};{};
+className,children,__=199;category,items,children,__=199;className,data-sku,children,__=199;item,children,__=199;className,children,__=199;0,1,className,children,__=199;children,__=199;
+ok

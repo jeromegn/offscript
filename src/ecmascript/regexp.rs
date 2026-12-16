@@ -8,10 +8,13 @@
 //! `\d`/`\w` only. This module puts two more shapes in that slot, in arrays
 //! longer than the four words, which the scan hands to `fs_regexp_fast_scan`:
 //!
-//! - Five words: a single class with `\s` or `\0` (`/[\s\n\\/='"\0<>]/`), its
-//!   ASCII set and, in word 4, whether non-ASCII white space matches (`\s`).
+//! - Five words: a single class with `\s` or `\0` (`/[\s\n\\/='"\0<>]/`), or
+//!   any negated one (`/[^"&<]/`, `/[^\s]/`), its ASCII set and, in word 4,
+//!   how a unit of 0x80 and above matches: bit 0, it matches when it is white
+//!   space (`\s`); bit 1, the class is negated, which inverts that answer.
 //!   A first-match scan answers exactly; the replace scan (which wants match
-//!   offsets) is left to the engine.
+//!   offsets) is left to the engine. A positive class of literals, ranges,
+//!   `\d` and `\w` only keeps the runtime's four words.
 //! - Six or more words: a filter for patterns whose every top-level arm is
 //!   `^` followed by an ASCII character, class or `(?:...)`/`(...)` group of
 //!   such arms (`/^(xlink|xmlns|xml)([A-Z])/`, `/^(?:accessK|auto[A-Z]|...)/`),
@@ -22,8 +25,12 @@
 //!   count is set from the pattern, as the engine would describe it, since the
 //!   replace path reads it before compiling.
 //!
-//! The `i` and `v` flags are left to the runtime's classifier. A filter is
-//! sound for any subject: it only rejects subjects that no arm can match.
+//! With `i` (and not `u`, whose case folding maps U+017F and U+212A to ASCII
+//! letters) a class's set holds both cases of each ASCII letter before any
+//! negation: without `u`, Canonicalize never maps a unit of 0x80 or above to
+//! ASCII, nor ASCII to one. Anchored filters leave `i` to the engine, and
+//! `v` is left to the runtime's classifier. A filter is sound for any
+//! subject: it only rejects subjects that no arm can match.
 use super::raw;
 use tarnik_ast::{WasmType as T, WatInstruction as W, WatModule};
 
@@ -449,7 +456,8 @@ pub(crate) fn install(module: &mut WatModule) {
         ],
         &format!(
             "local.get $record struct.get $RegExpRecord $bits local.tee $bits
-             i32.const 68 i32.and if ref.null any return end
+             i32.const 64 i32.and if ref.null any return end
+             local.get $bits i32.const 36 i32.and i32.const 36 i32.eq if ref.null any return end
              local.get $record struct.get $RegExpRecord $source local.tee $src
              call $fs_regex_string_length local.tee $len
              i32.const 2 i32.lt_s if ref.null any return end
@@ -458,21 +466,34 @@ pub(crate) fn install(module: &mut WatModule) {
              local.set $out
              local.get $src i32.const 0 {CODE} local.tee $c
              i32.const 91 i32.eq if
-               local.get $src i32.const 0 local.get $len local.get $out ref.as_non_null i32.const 0 call $fs_rx_class
+               local.get $src i32.const 1 {CODE} i32.const 94 i32.eq local.set $k
+               local.get $src local.get $k local.get $len local.get $out ref.as_non_null i32.const 0 call $fs_rx_class
                local.get $len i32.ne if ref.null any return end
                local.get $out i32.const 0 array.get $I64Array local.set $lo
                local.get $out i32.const 1 array.get $I64Array local.set $hi
-               local.get $out i32.const 2 array.get $I64Array i64.eqz if
+               local.get $bits i32.const 4 i32.and if
+                 local.get $hi
+                 local.get $hi i64.const 0x7FFFFFE i64.and i64.const 32 i64.shl i64.or
+                 local.get $hi i64.const 0x7FFFFFE00000000 i64.and i64.const 32 i64.shr_u i64.or
+                 local.set $hi
+               end
+               local.get $out i32.const 2 array.get $I64Array i32.wrap_i64 local.set $g
+               local.get $k if
+                 local.get $lo i64.const -1 i64.xor local.set $lo
+                 local.get $hi i64.const -1 i64.xor local.set $hi
+                 local.get $g i32.const 2 i32.or local.set $g
+               end
+               local.get $g i32.eqz if
                  local.get $lo i32.wrap_i64 local.get $lo i64.const 32 i64.shr_u i32.wrap_i64
                  local.get $hi i32.wrap_i64 local.get $hi i64.const 32 i64.shr_u i32.wrap_i64
                  array.new_fixed $I32Array 4 return
                end
                local.get $lo i32.wrap_i64 local.get $lo i64.const 32 i64.shr_u i32.wrap_i64
                local.get $hi i32.wrap_i64 local.get $hi i64.const 32 i64.shr_u i32.wrap_i64
-               i32.const 1 array.new_fixed $I32Array 5 return
+               local.get $g array.new_fixed $I32Array 5 return
              end
              local.get $c i32.const 94 i32.ne if ref.null any return end
-             local.get $bits i32.const 8 i32.and if ref.null any return end
+             local.get $bits i32.const 12 i32.and if ref.null any return end
              local.get $src i32.const 0 local.get $len i32.const 1 local.get $out ref.as_non_null call $fs_rx_alt
              local.get $len i32.ne if ref.null any return end
              local.get $src local.get $len call $fs_rx_groups local.tee $g
@@ -527,7 +548,8 @@ pub(crate) fn install(module: &mut WatModule) {
            local.get $c i32.const 64 i32.lt_u if (result i64) local.get $lo else local.get $hi end
            local.get $c i64.extend_i32_u i64.shr_u i64.const 1 i64.and i64.eqz i32.eqz if i32.const 1 return end
          else
-           local.get $ws if local.get $c call $fs_regexp_space_unit if i32.const 1 return end end
+           local.get $ws i32.const 1 i32.and if (result i32) local.get $c call $fs_regexp_space_unit else i32.const 0 end
+           local.get $ws i32.const 1 i32.shr_u i32.xor if i32.const 1 return end
          end";
     let bit = "local.get $c i32.const 64 i32.lt_u if (result i64) local.get $lo else local.get $hi end
          local.get $c i64.extend_i32_u i64.shr_u i64.const 1 i64.and i64.eqz";

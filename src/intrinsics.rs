@@ -121,6 +121,9 @@ struct Emit {
     flat_wide: bool,
     /// The code indices of the intrinsic's built-ins, in its order.
     codes: Vec<usize>,
+    /// The key `lastIndex`, when the module has RegExp's fast scan
+    /// (`regexp_test`).
+    last_index: Option<usize>,
 }
 
 impl Emit {
@@ -497,6 +500,24 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
                 other = emit.other_result()
             ),
         },
+        // RegExp.prototype.test of a single-class pattern on a String
+        // (fs_regexp_test_fast, which declines with -1 when the built-in
+        // could observe anything or the pattern needs the engine).
+        ("test", 1) => Body {
+            locals: vec![
+                ("$found", T::I32),
+                ("$object", T::r#ref("$Object")),
+                ("$record", T::r#ref("$RegExpRecord")),
+                ("$words", T::r#ref("$I32Array")),
+                ("$property", T::r#ref("$Property")),
+            ],
+            text: format!(
+                "{} local.tee $found i32.const 0 i32.lt_s br_if $fs_slow
+                 local.get $found ref.i31 {}",
+                regexp_test(emit.last_index?),
+                emit.other_result()
+            ),
+        },
         ("push", 1) => Body {
             locals: vec![("$i0", T::I32)],
             text: format!(
@@ -616,6 +637,62 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
     };
     body.locals.extend(numbers);
     Some(body)
+}
+
+/// The key `lastIndex` when the module has what `regexp_test` calls: the
+/// runtime's classified-set scan (src/ecmascript/regexp.rs) and the pinned
+/// %RegExp.prototype% cells.
+fn regexp_test_key(module: &WatModule) -> Option<usize> {
+    if module.get_function("fs_regex_ascii_scan").is_none()
+        || module.get_function("fs_regexp_pinned_cell_intact").is_none()
+        || !module.globals.contains_key("$fs_regexp_prototype")
+    {
+        return None;
+    }
+    let key: Vec<u8> = "lastIndex".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    module.data_offset_of(&key)
+}
+
+/// RegExp.prototype.test(S) for `$this` and `$a0`, as RegExp_test's own fast
+/// path answers it: 1 or 0 on the stack, or -1 when the engine must run, or
+/// a branch to `$fs_slow` when the built-in could observe anything. That
+/// needs a String subject (ToString runs no code); a RegExp neither global
+/// nor sticky whose record holds a classified set (`names`); one own
+/// property, lastIndex, holding a Number (RegExpBuiltinExec's ToLength of it
+/// always runs, but then runs no code, and its result is unused); and the
+/// intrinsic %RegExp.prototype% as prototype, with its original exec (so
+/// RegExpExec calls the built-in exec).
+fn regexp_test(last_index: usize) -> String {
+    format!(
+        "(block $fs_receiver (result (ref $Object))
+           local.get $this br_on_cast $fs_receiver anyref (ref $Object) drop br $fs_slow)
+         local.set $object
+         (block $fs_regexp (result (ref $RegExpRecord))
+           local.get $object struct.get $Object $value
+           br_on_cast $fs_regexp anyref (ref $RegExpRecord) drop br $fs_slow)
+         local.tee $record struct.get $RegExpRecord $bits i32.const 130 i32.and br_if $fs_slow
+         (block $fs_class (result (ref $I32Array))
+           local.get $record struct.get $RegExpRecord $names
+           br_on_cast $fs_class anyref (ref $I32Array) drop br $fs_slow)
+         local.set $words
+         local.get $a0 ref.test (ref $String)
+         local.get $a0 ref.test (ref $StaticString) i32.or i32.eqz br_if $fs_slow
+         local.get $object struct.get $Object $size i32.const 1 i32.ne br_if $fs_slow
+         local.get $object struct.get $Object $shape ref.is_null i32.eqz br_if $fs_slow
+         local.get $object struct.get $Object $entries i32.const 0 array.get $PropertyEntriesArray
+         br_on_null $fs_slow local.tee $property
+         struct.get $Property $key i32.const {last_index} i32.ne br_if $fs_slow
+         local.get $property struct.get $Property $value ref.test (ref $Number) i32.eqz br_if $fs_slow
+         (block $fs_prototype (result (ref $Object))
+           local.get $object struct.get $Object $own_prototype
+           br_on_cast $fs_prototype anyref (ref $Object) drop br $fs_slow)
+         (block $fs_intrinsic (result (ref $Object))
+           global.get $fs_regexp_prototype
+           br_on_cast $fs_intrinsic anyref (ref $Object) drop br $fs_slow)
+         ref.eq i32.eqz br_if $fs_slow
+         i32.const 0 call $fs_regexp_pinned_cell_intact i32.eqz br_if $fs_slow
+         local.get $a0 local.get $words i32.const 1 call $fs_regex_ascii_scan"
+    )
 }
 
 /// Resolve the actual callee once. Methods with the same name share one
@@ -1091,6 +1168,7 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
         "struct.new $Number"
     };
     let small_numbers = module.globals.contains_key("$fs_small_numbers");
+    let last_index = regexp_test_key(module);
     for (intrinsic, name, variant) in variants() {
         let codes: Option<Vec<usize>> = intrinsic
             .builtins
@@ -1098,7 +1176,7 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
             .map(|builtin| entries.iter().position(|entry| entry == builtin))
             .collect();
         let Some(codes) = codes else { continue };
-        let emit = Emit { variant, box_number, small_numbers, flat_wide: false, codes: codes.clone() };
+        let emit = Emit { variant, box_number, small_numbers, flat_wide: false, codes: codes.clone(), last_index };
         let Some(body) = fast(intrinsic, &emit) else { continue };
         let Some(stub) = module.get_function(name.trim_start_matches('$')) else { continue };
         ensure!(stub.params.len() == intrinsic.arity + 2, "intrinsic signature changed");
@@ -1223,7 +1301,7 @@ pub(crate) fn localize_strings(module: &mut WatModule, entries: &crate::function
     for (intrinsic, name, variant) in variants().filter(|(_, name, _)| used.contains(*name)) {
         let codes: Option<Vec<usize>> = intrinsic.builtins.iter().map(|name| entries.get(name).map(|n| n as usize)).collect();
         let codes = codes.expect("string intrinsic code entry");
-        let emit = Emit { variant, box_number: "struct.new $Number", small_numbers: false, flat_wide: true, codes: codes.clone() };
+        let emit = Emit { variant, box_number: "struct.new $Number", small_numbers: false, flat_wide: true, codes: codes.clone(), last_index: None };
         let body = fast(intrinsic, &emit).expect("string intrinsic body");
         let mut f = signature(&format!("$fs_native_{}", name.trim_start_matches('$')), variant);
         f.add_local_exact("$function", T::r#ref("$Function"));
