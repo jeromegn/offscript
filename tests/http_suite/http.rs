@@ -66,8 +66,8 @@ fn guest_runtime_value_semantics() {
     let artifact = http::compile_http(
         r#"
       console.log(JSON.stringify([['content-type', 'text/plain']]));
-      console.log(JSON.stringify(new Headers([['x-hello', 'world']])._pairs));
-      console.log(JSON.stringify(new Response('saved').headers._pairs));
+      console.log(JSON.stringify(new Headers([['x-hello', 'world']])._list));
+      console.log(JSON.stringify(new Response('saved').headers._list));
       console.log(__fsHeaderName('content-type'));
       console.log(__fsHeaderValue('text/plain'));
     "#,
@@ -76,7 +76,7 @@ fn guest_runtime_value_semantics() {
     let output = offscript::execute_javascript(&artifact.wasm).unwrap();
     assert_eq!(
         output,
-        "[[\"content-type\",\"text/plain\"]]\n[[\"x-hello\",\"world\"]]\n[[\"content-type\",\"text/plain;charset=UTF-8\"]]\ncontent-type\ntext/plain\n"
+        "[[\"content-type\",\"text/plain\"]]\n[\"x-hello\",\"world\"]\n[\"content-type\",\"text/plain;charset=UTF-8\"]\ncontent-type\ntext/plain\n"
     );
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -649,6 +649,46 @@ async fn response_framing_and_byte_string_headers_are_owned_by_transport() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn header_text_and_body_sizes_cross_every_transport_path() {
+    // Header text is written from literals, flat byte strings (including
+    // views at an offset) and ropes, ASCII or not; bodies straddle the bulk
+    // threshold and the eight-byte copy steps.
+    let server = http::start(config(r#"
+      var flat = 'xyzzy-flat-value-0123'.slice(2, 19), latin = 'xcafé'.slice(1);
+      serve(function (request) {
+        var path = request.url.slice(request.url.indexOf('/', 8)), n = +path.slice(1);
+        var body = '';
+        for (var i = 0; i < n; i++) body += String.fromCharCode(97 + i % 26);
+        var headers = new Headers({ 'X-Lit': 'plain-ascii-value-123', 'x-lit1': 'café', 'x-short': 'a', 'x-empty': '' });
+        headers.set('x-flat', flat); headers.set('x-latin', latin);
+        headers.append('x-rope', 'rope-' + path + '-' + n);
+        return new Response(n === 9 ? 'é☃x' : body, { headers: headers });
+      });
+    "#)).await.unwrap();
+    let client = reqwest::Client::new();
+    for n in [0usize, 1, 7, 8, 9, 1023, 1024, 1025, 5000] {
+        let response = client.get(format!("http://{}/{n}", server.address)).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        let h = response.headers();
+        assert_eq!(h["x-lit"], "plain-ascii-value-123");
+        assert_eq!(h["x-lit1"].as_bytes(), b"caf\xe9");
+        assert_eq!(h["x-short"], "a");
+        assert_eq!(h["x-empty"], "");
+        assert_eq!(h["x-flat"], "zzy-flat-value-01");
+        assert_eq!(h["x-latin"].as_bytes(), b"caf\xe9");
+        assert_eq!(h["x-rope"], format!("rope-/{n}-{n}"));
+        let body = response.bytes().await.unwrap();
+        if n == 9 {
+            assert_eq!(&body[..], "\u{e9}\u{2603}x".as_bytes());
+        } else {
+            let expected: Vec<u8> = (0..n).map(|i| b'a' + (i % 26) as u8).collect();
+            assert_eq!(&body[..], &expected[..], "body of {n} bytes");
+        }
+    }
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn in_place_responses_keep_request_body_header_and_microtask_semantics() {
     let server = http::start(config(r#"
       serve(function (request) {
@@ -687,7 +727,7 @@ async fn in_place_responses_keep_request_body_header_and_microtask_semantics() {
           var pairs = new Headers([['a', '1'], ['b', '2'], ['a', '3'], ['c', '4']]);
           pairs.set('a', '5'); pairs.delete('c'); pairs.delete('missing'); pairs.append('b', '6');
           var empty = new Response('x', { headers: { 'Content-Type': 'text/x' } });
-          return Response.json([pairs._pairs, pairs.get('b'), empty.headers._pairs, new Response('y').headers._pairs]);
+          return Response.json([pairs._list, pairs.get('b'), empty.headers._list, new Response('y').headers._list]);
         }
         return new Response('?', { status: 404 });
       });
@@ -721,7 +761,7 @@ async fn in_place_responses_keep_request_body_header_and_microtask_semantics() {
     );
     assert_eq!(
         get("/pairs").send().await.unwrap().text().await.unwrap(),
-        r#"[[["b","2"],["a","5"],["b","6"]],"2, 6",[["content-type","text/x"]],[["content-type","text/plain;charset=UTF-8"]]]"#
+        r#"[["b","2","a","5","b","6"],"2, 6",["content-type","text/x"],["content-type","text/plain;charset=UTF-8"]]"#
     );
     let metrics = server.metrics();
     assert_eq!(metrics["requests"], 7);

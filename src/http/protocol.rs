@@ -7,7 +7,11 @@ pub const MAX_METADATA: usize = 64 * 1024;
 pub const CHUNK_SIZE: usize = 64 * 1024;
 const COMPACT: u32 = 1 << 31;
 pub(crate) const BULK_BODY: u32 = 1 << 30;
-pub(crate) const BULK_THRESHOLD: usize = 4096;
+/// Bodies from this size cross as GC arrays instead of through linear
+/// memory. A guest copy costs about 11 instructions a byte (one `array.get_u`
+/// each) and the bulk handoff about 8k per body plus a host memcpy, so the
+/// two break even near 800 bytes.
+pub(crate) const BULK_THRESHOLD: usize = 1024;
 
 #[derive(Debug, Clone)]
 pub struct Packet {

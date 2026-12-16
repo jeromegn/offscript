@@ -98,23 +98,24 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
             vec![T::Anyref],
             "local.get $a0 call $fs_http_bytes_read call $fs_packet_metadata",
         ),
+        // A packet in at most four arguments, so that calls take the scalar
+        // ABI: `code` is the kind plus (complete + 1) << 8, and `extra` the
+        // headers (kinds 1 and 2), error (6) or delay (9). A body and a
+        // request's URL and method are staged just before, by the calls below.
         (
-            "emit_compact",
-            vec![
-                T::I32,
-                T::I32,
-                T::I32,
-                T::Anyref,
-                T::Anyref,
-                T::Anyref,
-                T::I32,
-                T::Anyref,
-                T::Anyref,
-                T::Anyref,
-                T::I32,
-                T::I32,
-            ],
-            "local.get $n0 local.get $n1 local.get $n2 local.get $a3 local.get $a4 local.get $a5 local.get $n6 local.get $a7 local.get $a8 local.get $a9 local.get $n10 local.get $n11 call $fs_packet_emit ref.null any",
+            "emit_packet",
+            vec![T::I32, T::I32, T::I32, T::Anyref],
+            "local.get $n0 local.get $n1 local.get $n2 local.get $a3 call $fs_packet_emit_staged ref.null any",
+        ),
+        (
+            "emit_body",
+            vec![T::Anyref, T::I32, T::I32],
+            "local.get $a0 global.set $fs_packet_body local.get $n1 global.set $fs_packet_bo local.get $n2 global.set $fs_packet_bl ref.null any",
+        ),
+        (
+            "emit_request",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 global.set $fs_packet_url local.get $a1 global.set $fs_packet_method ref.null any",
         ),
         ("usv", vec![T::Anyref], "local.get $a0 call $fs_http_usv"),
         (
@@ -350,27 +351,8 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
       local.get $bytes local.get $at i32.const 3 i32.add array.get_u $fs_http_bytes i32.const 24 i32.shl i32.or
     "#,
     );
-    raw(
-        m,
-        "fs_http_copy_out",
-        &[
-            ("$bytes", T::r#ref("$fs_http_bytes")),
-            ("$offset", T::I32),
-            ("$length", T::I32),
-            ("$dest", T::I32),
-        ],
-        None,
-        &[("$i", T::I32)],
-        r#"
-      block $done loop $copy
-        local.get $i local.get $length i32.ge_u br_if $done
-        local.get $dest local.get $i i32.add
-        local.get $bytes local.get $offset local.get $i i32.add array.get_u $fs_http_bytes i32.store8
-        local.get $i i32.const 1 i32.add local.set $i br $copy
-      end end
-      global.get $fs_http_guest_copies local.get $length i64.extend_i32_u i64.add global.set $fs_http_guest_copies
-    "#,
-    );
+    install_copy_out(m, "fs_http_copy_out", "$fs_http_bytes");
+    install_copy_out(m, "fs_http_copy_out_text", "$StringBytes");
     raw(
         m,
         "fs_http_emit",
@@ -445,13 +427,26 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
         "fs_http_dispatch",
         &[("$length", T::I32)],
         Some(T::I32),
-        &[("$bytes", T::r#ref("$fs_http_bytes")), ("$i", T::I32)],
+        &[("$bytes", T::r#ref("$fs_http_bytes")), ("$i", T::I32), ("$word", T::I64)],
         &format!(
             r#"
       local.get $length i32.const {cap} i32.gt_u if unreachable end
       local.get $length
       array.new_default $fs_http_bytes
       local.set $bytes
+      block $wide loop $words
+        local.get $i i32.const 8 i32.add local.get $length i32.gt_u br_if $wide
+        global.get $fs_http_in local.get $i i32.add i64.load local.set $word
+        local.get $bytes local.get $i local.get $word i32.wrap_i64 array.set $fs_http_bytes
+        local.get $bytes local.get $i i32.const 1 i32.add local.get $word i64.const 8 i64.shr_u i32.wrap_i64 array.set $fs_http_bytes
+        local.get $bytes local.get $i i32.const 2 i32.add local.get $word i64.const 16 i64.shr_u i32.wrap_i64 array.set $fs_http_bytes
+        local.get $bytes local.get $i i32.const 3 i32.add local.get $word i64.const 24 i64.shr_u i32.wrap_i64 array.set $fs_http_bytes
+        local.get $bytes local.get $i i32.const 4 i32.add local.get $word i64.const 32 i64.shr_u i32.wrap_i64 array.set $fs_http_bytes
+        local.get $bytes local.get $i i32.const 5 i32.add local.get $word i64.const 40 i64.shr_u i32.wrap_i64 array.set $fs_http_bytes
+        local.get $bytes local.get $i i32.const 6 i32.add local.get $word i64.const 48 i64.shr_u i32.wrap_i64 array.set $fs_http_bytes
+        local.get $bytes local.get $i i32.const 7 i32.add local.get $word i64.const 56 i64.shr_u i32.wrap_i64 array.set $fs_http_bytes
+        local.get $i i32.const 8 i32.add local.set $i br $words
+      end end
       block $done loop $copy
         local.get $i local.get $length i32.ge_u br_if $done
         local.get $bytes local.get $i global.get $fs_http_in local.get $i i32.add i32.load8_u array.set $fs_http_bytes
@@ -465,4 +460,49 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
     );
     m.add_export("offscript.http.dispatch", "func", "$fs_http_dispatch");
     Ok(())
+}
+
+/// Copy `length` bytes of a GC byte array of type `ty` from `offset` to
+/// linear memory at `dest`. Wasm has no bulk GC-array-to-memory copy, so read
+/// eight bytes per step and store them as one word; a byte loop finishes.
+fn install_copy_out(m: &mut tarnik_ast::WatModule, name: &str, ty: &str) {
+    let mut gather = String::new();
+    for k in 0..8 {
+        gather.push_str(&format!(
+            "local.get $bytes local.get $at{plus} array.get_u {ty} i64.extend_i32_u{shift}\n",
+            plus = if k == 0 { String::new() } else { format!(" i32.const {k} i32.add") },
+            shift = if k == 0 { String::new() } else { format!(" i64.const {} i64.shl i64.or", k * 8) },
+        ));
+    }
+    raw(
+        m,
+        name,
+        &[
+            ("$bytes", T::r#ref(ty)),
+            ("$offset", T::I32),
+            ("$length", T::I32),
+            ("$dest", T::I32),
+        ],
+        None,
+        &[("$i", T::I32), ("$at", T::I32)],
+        &format!(
+            r#"
+      block $wide loop $words
+        local.get $i i32.const 8 i32.add local.get $length i32.gt_u br_if $wide
+        local.get $offset local.get $i i32.add local.set $at
+        local.get $dest local.get $i i32.add
+        {gather}
+        i64.store
+        local.get $i i32.const 8 i32.add local.set $i br $words
+      end end
+      block $done loop $copy
+        local.get $i local.get $length i32.ge_u br_if $done
+        local.get $dest local.get $i i32.add
+        local.get $bytes local.get $offset local.get $i i32.add array.get_u {ty} i32.store8
+        local.get $i i32.const 1 i32.add local.set $i br $copy
+      end end
+      global.get $fs_http_guest_copies local.get $length i64.extend_i32_u i64.add global.set $fs_http_guest_copies
+    "#
+        ),
+    );
 }

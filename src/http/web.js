@@ -40,30 +40,37 @@ if (__native.header_value) {
     return result;
   };
 }
+// _list holds normalized names and values alternately ([name0, value0,
+// name1, ...]): one array per Headers instead of one more per pair, and the
+// layout the transport reads and writes directly.
 function Headers(init) {
-  this._pairs = [];
-  if (init instanceof Headers) init = init._pairs;
+  // Another Headers' entries are already normalized; copy them as they are.
+  if (init instanceof Headers) { this._list = init._list.slice(); return; }
+  this._list = [];
   if (Array.isArray(init)) for (var i = 0; i < init.length; i++) { if (init[i].length !== 2) throw new TypeError('Header pair'); this.append(init[i][0], init[i][1]); }
   else if (init !== undefined && init !== null) { var keys = Object.keys(init); for (var j = 0; j < keys.length; j++) this.append(keys[j], init[keys[j]]); }
 }
 // Transport metadata is freshly owned, never shared with another Headers.
 // It still goes through normalization (including trimming), without repeating
-// public constructor coercion and allocating a second set of pair arrays.
-function __fsIncomingHeaders(pairs) {
+// public constructor coercion or copying the list.
+function __fsIncomingHeaders(list) {
   var headers = Object.create(Headers.prototype);
-  for (var i = 0; i < pairs.length; i++) {
-    pairs[i][0] = __fsHeaderName(pairs[i][0]); pairs[i][1] = __fsHeaderValue(pairs[i][1]);
+  for (var i = 0; i < list.length; i += 2) {
+    list[i] = __fsHeaderName(list[i]); list[i + 1] = __fsHeaderValue(list[i + 1]);
   }
-  headers._pairs = pairs; return headers;
+  headers._list = list; return headers;
 }
-Headers.prototype.append = function (name, value) { this._pairs.push([__fsHeaderName(name), __fsHeaderValue(value)]); };
-Headers.prototype.get = function (name) { name = __fsHeaderName(name); var value = null; for (var i = 0; i < this._pairs.length; i++) if (this._pairs[i][0] === name) value = value === null ? this._pairs[i][1] : value + ', ' + this._pairs[i][1]; return value; };
+function __fsHeadersAdd(list, name, value) { list.push(name); list.push(value); }
+// The combined value of a normalized name, or null.
+function __fsHeadersFind(list, name) { var value = null; for (var i = 0; i < list.length; i += 2) if (list[i] === name) value = value === null ? list[i + 1] : value + ', ' + list[i + 1]; return value; }
+Headers.prototype.append = function (name, value) { __fsHeadersAdd(this._list, __fsHeaderName(name), __fsHeaderValue(value)); };
+Headers.prototype.get = function (name) { return __fsHeadersFind(this._list, __fsHeaderName(name)); };
 Headers.prototype.has = function (name) { return this.get(name) !== null; };
-// Pair lists are never shared between Headers objects, so removal compacts in place.
-function __fsRemovePairs(pairs, name) { var n = 0; for (var i = 0; i < pairs.length; i++) { var pair = pairs[i]; if (pair[0] !== name) { if (n !== i) pairs[n] = pair; n++; } } if (n !== pairs.length) pairs.length = n; }
-Headers.prototype.delete = function (name) { __fsRemovePairs(this._pairs, __fsHeaderName(name)); };
-Headers.prototype.set = function (name, value) { name = __fsHeaderName(name); value = __fsHeaderValue(value); __fsRemovePairs(this._pairs, name); this._pairs.push([name, value]); };
-Headers.prototype.forEach = function (fn) { var seen = {}; for (var i = 0; i < this._pairs.length; i++) { var key = this._pairs[i][0]; if (!seen['$' + key]) { seen['$' + key] = true; fn(this.get(key), key, this); } } };
+// Lists are never shared between Headers objects, so removal compacts in place.
+function __fsRemovePairs(list, name) { var n = 0; for (var i = 0; i < list.length; i += 2) { if (list[i] !== name) { if (n !== i) { list[n] = list[i]; list[n + 1] = list[i + 1]; } n += 2; } } if (n !== list.length) list.length = n; }
+Headers.prototype.delete = function (name) { __fsRemovePairs(this._list, __fsHeaderName(name)); };
+Headers.prototype.set = function (name, value) { name = __fsHeaderName(name); value = __fsHeaderValue(value); __fsRemovePairs(this._list, name); __fsHeadersAdd(this._list, name, value); };
+Headers.prototype.forEach = function (fn) { var seen = {}; for (var i = 0; i < this._list.length; i += 2) { var key = this._list[i]; if (!seen['$' + key]) { seen['$' + key] = true; fn(this.get(key), key, this); } } };
 function AbortSignal() { this._aborted = false; this._reason = undefined; this._listeners = []; this._algorithms = []; this.onabort = null; }
 Object.defineProperty(AbortSignal.prototype, 'aborted', { get: function () { return this._aborted; } });
 Object.defineProperty(AbortSignal.prototype, 'reason', { get: function () { return this._reason; } });
@@ -247,9 +254,9 @@ function Response(body, init) {
   if ((this.status === 204 || this.status === 205 || this.status === 304) && body !== undefined && body !== null) throw new TypeError('Status forbids a response body');
   this.headers = new Headers(init.headers); this.body = __fsMakeBody(body); this.ok = this.status >= 200 && this.status < 300;
   if (typeof body === 'string') {
-    // An empty list cannot hold the name, so append the known-valid pair directly.
-    if (this.headers._pairs.length === 0) this.headers._pairs.push(['content-type', 'text/plain;charset=UTF-8']);
-    else if (!this.headers.has('content-type')) this.headers.set('content-type', 'text/plain;charset=UTF-8');
+    // The name and value are known to be normalized: look up and append directly.
+    var list = this.headers._list;
+    if (list.length === 0 || __fsHeadersFind(list, 'content-type') === null) __fsHeadersAdd(list, 'content-type', 'text/plain;charset=UTF-8');
   }
 }
 Object.defineProperty(Request.prototype, 'bodyUsed', { get: function () { return this.body._disturbed; } });
@@ -301,17 +308,30 @@ function __fsBufferedChunk(body) {
   return chunks.length === 0 ? null : chunks.length === 1 ? chunks[0] : ByteBuffer.concat(chunks);
 }
 var __fsEmptyPacketMetadata;
+// Packets go out in calls of at most four arguments (see emit_packet), which
+// need no argument vector; a body is staged by a call just before.
+var __fsEmitPacket = __native.emit_packet, __fsEmitBody = __native.emit_body;
+// A response's head (kind 1), without a metadata object.
+function __fsEmitResponse(id, status, list, complete, body) {
+  if (__fsEmitPacket) {
+    if (body) __fsEmitBody(body._data, body._offset, body.byteLength);
+    __fsEmitPacket(complete ? 513 : 257, id, status, list);
+  } else __fsEmit(1, id, status, { headers: list, complete: complete }, body);
+}
+// The transport's JSON metadata keeps headers as [name, value] pairs.
+function __fsHeaderPairs(list) { var pairs = []; for (var i = 0; i < list.length; i += 2) pairs.push([list[i], list[i + 1]]); return pairs; }
 function __fsEmit(kind, id, aux, meta, body) {
-  if (__native.emit_compact) {
-    var url, method, headers, complete = -1, error, delay;
-    if (kind === 1 || kind === 2) { headers = meta.headers; complete = meta.complete ? 1 : 0; }
-    if (kind === 2) { url = meta.url; method = meta.method; }
-    if (kind === 6) error = meta.error;
-    if (kind === 9) delay = meta.delay;
-    __native.emit_compact(kind, id, aux, url, method, headers, complete, error, delay,
-      body ? body._data : undefined, body ? body._offset : 0, body ? body.byteLength : 0);
+  if (__fsEmitPacket) {
+    var extra = null, code = kind;
+    if (kind === 1 || kind === 2) { extra = meta.headers; code = kind + (meta.complete ? 512 : 256); }
+    if (kind === 2) __native.emit_request(meta.url, meta.method);
+    if (kind === 6) extra = meta.error;
+    if (kind === 9) extra = meta.delay;
+    if (body) __fsEmitBody(body._data, body._offset, body.byteLength);
+    __fsEmitPacket(code, id, aux, extra);
     return;
   }
+  if (meta && (kind === 1 || kind === 2)) meta.headers = __fsHeaderPairs(meta.headers);
   if (!meta && !__fsEmptyPacketMetadata) __fsEmptyPacketMetadata = __fsEncoder.encode('{}');
   var metadata = meta ? __fsEncoder.encode(JSON.stringify(meta)) : __fsEmptyPacketMetadata;
   __native.emit(kind, id, aux, metadata._data, metadata._offset, metadata.byteLength,
@@ -342,7 +362,7 @@ function fetch(url, init) {
     var complete = input._done && size <= 65536, bytes = null;
     if (complete) { bytes = __fsBufferedChunk(input); input._queue = []; }
     else { var reader = input.getReader(); reader._owner = owner; __fsResponses[id] = reader; }
-    __fsEmit(2, id, owner, { url: request.url, method: request.method, headers: request.headers._pairs, complete: complete }, bytes);
+    __fsEmit(2, id, owner, { url: request.url, method: request.method, headers: request.headers._list, complete: complete }, bytes);
   });
 }
 function __fsSendResponse(id, response) {
@@ -350,8 +370,8 @@ function __fsSendResponse(id, response) {
   if (response.bodyUsed || response.body.locked) throw new TypeError('Response body consumed');
   var body = response.body; if (body._errored) throw body._error;
   var size = 0; for (var i = 0; i < body._queue.length; i++) size += body._queue[i].byteLength;
-  if (body._done && size <= 65536) { var bytes = __fsBufferedChunk(body); body._disturbed = true; body._queue = []; delete __fsRequests[id]; __fsEmit(1, id, response.status, { headers: response.headers._pairs, complete: true }, bytes); }
-  else { var reader = body.getReader(); reader._owner = id; __fsResponses[id] = reader; __fsEmit(1, id, response.status, { headers: response.headers._pairs, complete: false }, null); }
+  if (body._done && size <= 65536) { var bytes = __fsBufferedChunk(body); body._disturbed = true; body._queue = []; delete __fsRequests[id]; __fsEmitResponse(id, response.status, response.headers._list, true, bytes); }
+  else { var reader = body.getReader(); reader._owner = id; __fsResponses[id] = reader; __fsEmitResponse(id, response.status, response.headers._list, false, null); }
 }
 function __fsFail(id, error) {
   delete __fsRequests[id];
@@ -366,7 +386,7 @@ function __fsEvent(data) {
   var ml = __native.u32(data, 12), bl = __native.u32(data, 16);
   var meta;
   if (__native.packet_meta && wireKind > 2147483647) meta = __native.packet_meta(data);
-  else { var json = JSON.parse(__fsDecoder.decode(__fsView(data, 20, ml))); meta = [json.url,json.method,json.headers,json.complete,json.error,json.delay]; }
+  else { var json = JSON.parse(__fsDecoder.decode(__fsView(data, 20, ml))); var flat = json.headers; if (Array.isArray(flat)) { flat = []; for (var h = 0; h < json.headers.length; h++) __fsHeadersAdd(flat, json.headers[h][0], json.headers[h][1]); } meta = [json.url,json.method,flat,json.complete,json.error,json.delay]; }
   var bytes = bl ? __fsView(data, 20 + ml, bl) : null;
   if (kind === 9) { __fsStartTimers(); }
   else if (kind === 8) { __fsFireTimer(id); }
