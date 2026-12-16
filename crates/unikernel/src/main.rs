@@ -64,11 +64,7 @@ pub(crate) fn hypercall(opcode: u16, arg: u32) {
     // snapshot resumes correctly on whichever backend restores it.
     let flags = unsafe { ptr::read_volatile(&raw const control_page().flags) };
     if (flags & (FLAG_CPL3_RING | FLAG_BARE_METAL)) != 0 {
-        if (flags & FLAG_CPL3_RING) != 0 {
-            return ring::hypercall(opcode, arg);
-        }
-        // `FLAG_BARE_METAL`: no VMM; console/done/panic go to COM1 + shutdown.
-        return bare_metal::hypercall(opcode, arg);
+        return hypercall_without_kvm(flags, opcode, arg);
     }
     unsafe {
         asm!(
@@ -77,6 +73,20 @@ pub(crate) fn hypercall(opcode: u16, arg: u32) {
             in("eax") arg,
             options(nostack, preserves_flags),
         );
+    }
+}
+
+/// The hypercall when no KVM VMM is attached: a `syscall` into the CPL3 ring
+/// module, or (`FLAG_BARE_METAL`) COM1 + shutdown. Out of line so every
+/// inlined [`hypercall`] keeps the old size: one flags test and a call.
+#[cold]
+#[inline(never)]
+#[unsafe(link_section = ".ring_text")]
+fn hypercall_without_kvm(flags: u32, opcode: u16, arg: u32) {
+    if (flags & FLAG_CPL3_RING) != 0 {
+        ring::hypercall(opcode, arg);
+    } else {
+        bare_metal::hypercall(opcode, arg);
     }
 }
 

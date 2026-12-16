@@ -22,6 +22,9 @@ SECTIONS
         *(.text.boot .text.boot.*)
         KEEP(*(.text.bm_efi_main))
         *(.text .text.*)
+        /* Cold CPL3 ring-backend entry points (`src/ring.rs`) last, so they
+           do not shift the hot kernel/Wasmtime text before them. */
+        *(.ring_text .ring_text.*)
     } :ro
 
     .rodata ALIGN(4096) : {

@@ -38,7 +38,8 @@ use offscript_unikernel_abi::{
 #[inline(always)]
 pub(crate) fn active() -> bool {
     // SAFETY: the `ControlPage` (Slot 2) is mapped for the life of the guest.
-    let flags = unsafe { ptr::read_volatile(&raw const (*(SLOT2_GPA as *const ControlPage)).flags) };
+    let flags =
+        unsafe { ptr::read_volatile(&raw const (*(SLOT2_GPA as *const ControlPage)).flags) };
     (flags & FLAG_CPL3_RING) != 0
 }
 
@@ -86,12 +87,19 @@ pub(crate) fn invlpg(start: u64, pages: u64) {
 #[inline]
 pub(crate) fn flush_one(vaddr: u64, leaf_bytes: u64) {
     if active() {
-        let start = vaddr & !(leaf_bytes - 1);
-        invlpg(start, leaf_bytes / PAGE_SIZE);
+        flush_one_ring(vaddr, leaf_bytes);
     } else {
         // SAFETY: `invlpg` has no memory effects visible to Rust.
         unsafe { asm!("invlpg [{}]", in(reg) vaddr, options(nostack, preserves_flags)) };
     }
+}
+
+#[cold]
+#[inline(never)]
+#[unsafe(link_section = ".ring_text")]
+fn flush_one_ring(vaddr: u64, leaf_bytes: u64) {
+    let start = vaddr & !(leaf_bytes - 1);
+    invlpg(start, leaf_bytes / PAGE_SIZE);
 }
 
 /// Coalesces leaf flushes of one page-table update. In Ring 0 every leaf is
@@ -112,7 +120,11 @@ impl TlbBatch {
 
     #[inline]
     pub(crate) fn new() -> Self {
-        Self { ring: active(), lo: 0, hi: 0 }
+        Self {
+            ring: active(),
+            lo: 0,
+            hi: 0,
+        }
     }
 
     /// A leaf of `leaf_bytes` (4 KiB or 2 MiB) mapping `vaddr` changed.
@@ -123,6 +135,13 @@ impl TlbBatch {
             unsafe { asm!("invlpg [{}]", in(reg) vaddr, options(nostack, preserves_flags)) };
             return;
         }
+        self.leaf_ring(vaddr, leaf_bytes);
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[unsafe(link_section = ".ring_text")]
+    fn leaf_ring(&mut self, vaddr: u64, leaf_bytes: u64) {
         let start = vaddr & !(leaf_bytes - 1);
         let end = start + leaf_bytes;
         if self.hi == self.lo {
@@ -144,10 +163,17 @@ impl TlbBatch {
     #[inline]
     pub(crate) fn flush(&mut self) {
         if self.hi > self.lo {
-            invlpg(self.lo, (self.hi - self.lo) / PAGE_SIZE);
-            self.lo = 0;
-            self.hi = 0;
+            self.flush_ring();
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[unsafe(link_section = ".ring_text")]
+    fn flush_ring(&mut self) {
+        invlpg(self.lo, (self.hi - self.lo) / PAGE_SIZE);
+        self.lo = 0;
+        self.hi = 0;
     }
 }
 
@@ -168,7 +194,7 @@ impl Drop for TlbBatch {
 static RAN_ON_RING: AtomicBool = AtomicBool::new(false);
 
 global_asm!(
-    ".section .text.ring,\"ax\",@progbits",
+    ".section .ring_text,\"ax\",@progbits",
     // Entered at CPL3 by the module with RDI = &RingFaultFrame (below the
     // interrupted RSP and its red zone). Every interrupted GPR, RSP, RIP and
     // RFLAGS is in the frame and comes back through FAULT_RETURN, so this
@@ -248,6 +274,8 @@ unsafe extern "C" {
 }
 
 /// Register [`offscript_ring_fault_entry`] with the module (boot and wake).
+#[inline(never)]
+#[unsafe(link_section = ".ring_text")]
 pub(crate) fn install_fault_handler() {
     // SAFETY: as in `hypercall`.
     unsafe {
@@ -269,6 +297,7 @@ pub(crate) fn install_fault_handler() {
 /// snapshot: register the fault entry with a fresh ring context, or reload
 /// the GDT/TSS/IDT on KVM when the snapshot was taken on the ring (which
 /// never loaded them). A KVM-to-KVM wake restores them with the vCPU state.
+#[unsafe(link_section = ".ring_text")]
 pub(crate) fn rearm_after_wake() {
     if active() {
         install_fault_handler();
@@ -279,6 +308,7 @@ pub(crate) fn rearm_after_wake() {
 
 /// Handle one vectored fault; returns the address whose leaf the module
 /// should install before resuming (0: none).
+#[unsafe(link_section = ".ring_text")]
 extern "C" fn ring_handle_fault(frame: &mut RingFaultFrame) -> u64 {
     match frame.vector {
         14 => {
@@ -294,6 +324,7 @@ extern "C" fn ring_handle_fault(frame: &mut RingFaultFrame) -> u64 {
 
 /// Resume in [`offscript_ring_trap_trampoline`] with
 /// `ring_trap(rip, rbp, has_addr, cr2, vector, error_code)`.
+#[unsafe(link_section = ".ring_text")]
 fn redirect_to_trap(frame: &mut RingFaultFrame, has_addr: bool) {
     let frame_addr = frame as *mut RingFaultFrame as u64;
     let regs = &mut frame.regs;
@@ -310,12 +341,25 @@ fn redirect_to_trap(frame: &mut RingFaultFrame, has_addr: bool) {
     regs.rip = offscript_ring_trap_trampoline as *const () as u64;
 }
 
-extern "C" fn ring_trap(rip: u64, rbp: u64, has_addr: u64, cr2: u64, vector: u64, error_code: u64) -> ! {
+#[unsafe(link_section = ".ring_text")]
+extern "C" fn ring_trap(
+    rip: u64,
+    rbp: u64,
+    has_addr: u64,
+    cr2: u64,
+    vector: u64,
+    error_code: u64,
+) -> ! {
     let wasm = matches!(vector, 0 | 6 | 14);
     if wasm {
         crate::idt::count_wasm_trap();
         // Never returns when `rip` is a Wasm trap site.
-        crate::vm_traps::dispatch_wasm_trap(rip as usize, rbp as usize, has_addr != 0, cr2 as usize);
+        crate::vm_traps::dispatch_wasm_trap(
+            rip as usize,
+            rbp as usize,
+            has_addr != 0,
+            cr2 as usize,
+        );
     }
     let _ = writeln!(
         crate::ConsoleWriter,

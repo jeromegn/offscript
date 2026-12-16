@@ -49,13 +49,16 @@ const fn ioc(dir: u32, nr: u32, size: usize) -> u32 {
 /// `_IO(0xAF, 0x00)`: returns [`OFFSCRIPT_RING_ABI_VERSION`].
 pub const OFFSCRIPT_RING_GET_API_VERSION: u32 = ioc(IOC_NONE, 0x00, 0);
 /// `_IOW(0xAF, 0x01, struct offscript_ring_mem_slot)`.
-pub const OFFSCRIPT_RING_SET_MEM_SLOT: u32 = ioc(IOC_WRITE, 0x01, core::mem::size_of::<RingMemSlot>());
+pub const OFFSCRIPT_RING_SET_MEM_SLOT: u32 =
+    ioc(IOC_WRITE, 0x01, core::mem::size_of::<RingMemSlot>());
 /// `_IOW(0xAF, 0x02, uint64_t)`: the guest `PML4_GPA` the module mirrors.
 pub const OFFSCRIPT_RING_SET_GUEST_PML4: u32 = ioc(IOC_WRITE, 0x02, core::mem::size_of::<u64>());
 /// `_IOW(0xAF, 0x03, struct offscript_ring_inval_range)`.
-pub const OFFSCRIPT_RING_INVAL_RANGE: u32 = ioc(IOC_WRITE, 0x03, core::mem::size_of::<RingInvalRange>());
+pub const OFFSCRIPT_RING_INVAL_RANGE: u32 =
+    ioc(IOC_WRITE, 0x03, core::mem::size_of::<RingInvalRange>());
 /// `_IOWR(0xAF, 0x04, struct offscript_ring_run)`.
-pub const OFFSCRIPT_RING_RUN: u32 = ioc(IOC_READ | IOC_WRITE, 0x04, core::mem::size_of::<RingRun>());
+pub const OFFSCRIPT_RING_RUN: u32 =
+    ioc(IOC_READ | IOC_WRITE, 0x04, core::mem::size_of::<RingRun>());
 /// `_IO(0xAF, 0x05)`: run on the `mmap`ed [`RingRun`] page (offset 0, 4096
 /// bytes, `MAP_SHARED`) with no user copies; the argument is ignored.
 pub const OFFSCRIPT_RING_RUN_MMAP: u32 = ioc(IOC_NONE, 0x05, 0);
