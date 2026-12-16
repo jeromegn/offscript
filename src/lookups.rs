@@ -2078,7 +2078,13 @@ local.get $site i32.load offset=8 local.set $record_word
 (block $miss
   (block $negative
     (block $inherited
-      local.get $record_word local.get $shape_word i32.eq br_if $inherited
+      ;; A chain the cell recorded as lacking the name for this very
+      ;; shape (mode 512 + levels): the holder probes below cannot hit.
+      local.get $record_word local.get $shape_word i32.eq
+      if
+        local.get $site i32.load offset=20 i32.const 512 i32.ge_s br_if $negative
+        br $inherited
+      end
       {compact_hint}
       local.get $site i32.load offset=24 i32.const 0 local.get $shape_word i32.sub i32.eq
       if
@@ -2692,22 +2698,51 @@ fn install_miss_paths(module: &mut WatModule) -> Result<()> {
     use tarnik_ast::Nullable;
     let reference = |name: &str| WasmType::Ref(name.into(), Nullable::False);
     let nullable = |name: &str| WasmType::Ref(name.into(), Nullable::True);
+    let name_offset = |name: &str| module.data_offset_of(&name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>())
+        .and_then(|offset| i32::try_from(offset).ok());
+    let lazy: Option<Vec<i32>> = ["name", "length", "prototype", "caller", "arguments"].iter().map(|name| name_offset(name)).collect();
+    let length = name_offset("length");
+    // `value.peek` on an Array (preact-render-to-string's signal test, at a
+    // site that also sees plain objects): a name that is neither `length`
+    // nor an index, on an Array without own named properties, whose chain
+    // provably lacks it (fs_chain_lacks: a watched, epoch-checked proof) is
+    // undefined. The cell is neither read nor written, so a site shared with
+    // other receiver kinds does not refill fs_read_primitive_holder_fill on
+    // each alternation. A cell marked -2 holds the Array holder record.
+    let array_lacks = length.map_or(String::new(), |length| format!(
+        "(block $not_array
+          (block $array_case (result (ref $Array))
+            local.get $target br_on_cast $array_case anyref (ref $Array) drop br $not_array)
+          local.tee $array struct.get $Array $properties ref.is_null i32.eqz br_if $general
+          local.get $name i32.const {length} i32.eq br_if $general
+          local.get $site i32.load offset=8 i32.const -2 i32.eq br_if $general
+          local.get $name i32.load16_u i32.const 48 i32.sub i32.const 10 i32.lt_u br_if $general
+          local.get $array struct.get $Array $own_prototype local.get $name call $fs_chain_lacks i32.eqz br_if $general
+          ref.null any return)"));
     // `re.test(s)`: a RegExp keeps its own `lastIndex` in an entries map, so
     // every method read missed through the dictionary, own-entry and
     // inherited-record helpers. The map's key filter proves the receiver
     // lacks the name; the direct prototype's own data property at the cell's
     // holder hint (validated by key and flags) is then the [[Get]] result.
+    // A clear bit of a nonnegative (untagged) filter is the same proof that
+    // fs_dictionary_index makes first, without its two calls.
+    let dictionary_lacks = |map: &str, found: &str| format!(
+        "(block $own_absent
+          local.get {map} struct.get $PropertyMap $key_filter local.tee $hint i32.const 0 i32.ge_s
+          if local.get $hint local.get $name call $fs_map_key_bit i32.and i32.eqz br_if $own_absent end
+          local.get {map} local.get $name call $fs_dictionary_index i32.const 0 i32.ge_s br_if {found})");
     guard_runtime_path(module, "fs_read_named_property_miss", &["$target", "$name", "$site"], &[
-        ("$object", reference("$Object")), ("$holder", reference("$Object")),
+        ("$object", reference("$Object")), ("$holder", reference("$Object")), ("$array", reference("$Array")),
         ("$shape", reference("$PropertyShape")), ("$hint", WasmType::I32), ("$property", nullable("$Property")),
-    ], "(block $general
+    ], &format!("(block $general
         local.get $name i32.const 0 i32.le_s br_if $general
         global.get $fs_lookup_cache_enabled i32.eqz br_if $general
+        {array_lacks}
         (block $object_case (result (ref $Object))
           local.get $target br_on_cast $object_case anyref (ref $Object) drop br $general)
         local.tee $object struct.get $PropertyMap $shape ref.is_null i32.eqz br_if $general
         local.get $object struct.get $Object $value ref.test (ref $RegExpRecord) i32.eqz br_if $general
-        local.get $object local.get $name call $fs_dictionary_index i32.const 0 i32.ge_s br_if $general
+        {own_absent}
         (block $holder_case (result (ref $Object))
           local.get $object struct.get $Object $own_prototype br_on_cast $holder_case anyref (ref $Object) drop br $general)
         local.tee $holder struct.get $Object $value ref.is_null i32.eqz br_if $general
@@ -2722,19 +2757,18 @@ fn install_miss_paths(module: &mut WatModule) -> Result<()> {
         array.get $PropertyEntriesArray br_on_null $general local.tee $property
         struct.get $Property $key local.get $name i32.ne br_if $general
         local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $general
-        local.get $property struct.get $Property $value return)")?;
-    let name_offset = |name: &str| module.data_offset_of(&name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>())
-        .and_then(|offset| i32::try_from(offset).ok());
-    let lazy: Option<Vec<i32>> = ["name", "length", "prototype", "caller", "arguments"].iter().map(|name| name_offset(name)).collect();
-    let (Some(lazy), Some(length)) = (lazy, name_offset("length")) else { return Ok(()) };
+        local.get $property struct.get $Property $value return)",
+        own_absent = dictionary_lacks("$object", "$general")))?;
+    let (Some(lazy), Some(length)) = (lazy, length) else { return Ok(()) };
     // `Component.contextType`, `fn.defaultProps`: a name that a function,
     // Function.prototype and Object.prototype all lack. A cell marked -8
     // (the holder lacked it once) otherwise takes the complete walk on every
     // read. Own absence is proven as fs_read_function_at proves it, the
     // holder's by its complete map lookup and the rest by fs_chain_lacks.
     let lazy_names: String = lazy.iter().map(|offset| format!("local.get $name i32.const {offset} i32.eq br_if $general ")).collect();
-    // A complete lookup: a dictionary's key filter can collide. Leaves 1
+    // A complete lookup: a set filter bit can be a collision. Leaves 1
     // when `owner`'s properties are not a map, else proves absence or exits.
+    let key_bit_name = method_sites::inline_key_bit("$name");
     let map_lacks = |owner: &str| format!(
         "(block $lacks_done (result i32)
           (block $map_case (result (ref $PropertyMap))
@@ -2742,28 +2776,63 @@ fn install_miss_paths(module: &mut WatModule) -> Result<()> {
             drop i32.const 1 br $lacks_done)
           local.set $map
           local.get {owner} struct.get $Function $builtin i32.const 96 i32.and i32.const 64 i32.eq br_if $general
-          local.get $map struct.get $PropertyMap $shape ref.is_null
-          (if (result i32)
-            (then local.get $map local.get $name call $fs_dictionary_index)
-            (else local.get $map local.get $name call $fs_compact_slot))
-          i32.const 0 i32.ge_s br_if $general
-          i32.const 0)");
+          (block $map_absent
+            (block $compact (result (ref $PropertyShape))
+              local.get $map struct.get $PropertyMap $shape br_on_non_null $compact
+              {dictionary}
+              br $map_absent)
+            struct.get $PropertyShape $filter {key_bit_name} i64.and i64.eqz br_if $map_absent
+            local.get $map local.get $name call $fs_compact_slot i32.const 0 i32.ge_s br_if $general)
+          i32.const 0)",
+        dictionary = dictionary_lacks("$map", "$general"));
+    // `f.call(...)`, `f.apply(...)`: a cell marked -7 (fs_read_map_fill_at)
+    // records the hint of Function.prototype's own data property. With no
+    // other realm (fs_read_function_at's use_hint), a function whose own
+    // properties lack the name reads the holder's live entry at the hint,
+    // validated by key and flags as fs_read_map_hint_at does.
+    let held_hint = format!(
+        "global.get $fs_realm_count br_if $general
+         {own}
+         (if (then {lazy_names}))
+         (block $hint_holder (result (ref $Function))
+           local.get $callee struct.get $Function $own_prototype br_on_cast $hint_holder anyref (ref $Function) drop br $general)
+         local.tee $holder struct.get $Function $home_object ref.test (ref $ProxyRecord) br_if $general
+         (block $hint_map (result (ref $PropertyMap))
+           local.get $holder struct.get $Function $properties br_on_cast $hint_map anyref (ref $PropertyMap) drop br $general)
+         local.tee $map struct.get $PropertyMap $size
+         local.get $site i32.load offset=4 local.tee $hint i32.le_u br_if $general
+         (block $hint_dictionary
+           local.get $map struct.get $PropertyMap $shape br_on_null $hint_dictionary local.tee $shape
+           struct.get $PropertyShape $keys local.get $hint array.get $I32Array local.get $name i32.ne br_if $general
+           local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $general
+           local.get $map struct.get $PropertyMap $values local.get $hint array.get $PropertyValuesArray return)
+         local.get $map struct.get $PropertyMap $entries local.get $hint
+         array.get $PropertyEntriesArray br_on_null $general local.tee $property
+         struct.get $Property $key local.get $name i32.ne br_if $general
+         local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $general
+         local.get $property struct.get $Property $value return",
+        own = map_lacks("$callee"));
     guard_runtime_path(module, "fs_read_function_at", &["$callee", "$name", "$site"], &[
-        ("$map", reference("$PropertyMap")), ("$holder", reference("$Function")),
+        ("$map", reference("$PropertyMap")), ("$holder", reference("$Function")), ("$hint", WasmType::I32),
+        ("$shape", reference("$PropertyShape")), ("$property", nullable("$Property")),
     ], &format!("(block $general
         local.get $site i32.eqz br_if $general
-        local.get $site i32.load offset=8 i32.const -8 i32.ne br_if $general
         local.get $name i32.const 0 i32.le_s br_if $general
         local.get $callee struct.get $Function $home_object ref.test (ref $ProxyRecord) br_if $general
-        {own}
-        (if (then {lazy_names}))
-        (block $holder_case (result (ref $Function))
-          local.get $callee struct.get $Function $own_prototype br_on_cast $holder_case anyref (ref $Function) drop br $general)
-        local.tee $holder struct.get $Function $home_object ref.test (ref $ProxyRecord) br_if $general
-        {held}
-        br_if $general
-        local.get $holder struct.get $Function $own_prototype local.get $name call $fs_chain_lacks i32.eqz br_if $general
-        ref.null any return)",
+        local.get $site i32.load offset=8 local.tee $hint i32.const -8 i32.eq
+        if
+          {own}
+          (if (then {lazy_names}))
+          (block $holder_case (result (ref $Function))
+            local.get $callee struct.get $Function $own_prototype br_on_cast $holder_case anyref (ref $Function) drop br $general)
+          local.tee $holder struct.get $Function $home_object ref.test (ref $ProxyRecord) br_if $general
+          {held}
+          br_if $general
+          local.get $holder struct.get $Function $own_prototype local.get $name call $fs_chain_lacks i32.eqz br_if $general
+          ref.null any return
+        end
+        local.get $hint i32.const -7 i32.ne br_if $general
+        {held_hint})",
         own = map_lacks("$callee"),
         held = map_lacks("$holder"),
     ))?;

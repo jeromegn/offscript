@@ -1,0 +1,23 @@
+a0,b1,c2,d3,a4,b5,c6,d7 a60,b61,c62,d63
+inherited
+changed
+getter c2
+undefined 40
+,,own,
+object-proto,object-proto,own,object-proto
+,,own,
+undefined,function,undefined,undefined
+function,function,function,undefined
+undefined,function,undefined,undefined number
+regexp test 32
+function,string,function,function
+patched,shadow true
+missing statics 40
+[null,null] [null,null] [{"size":2},null] [null,"ctx"]
+string,string,object,string
+from-object-proto,from-object-proto,from-object-proto,ctx
+custom-proto undefined
+call 40 3
+function,string,function,function
+patched-call,own-call,getter-call,true
+walk 67
