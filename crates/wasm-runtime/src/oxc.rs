@@ -1127,6 +1127,8 @@ impl WasmTranslator {
     }
 
     fn oxc_body_checked(&mut self, f: &Function<'_, '_>, env: Environment<'_>, class_body: Option<ClassBody<'_, '_>>) -> String {
+        // Script and class-field code reads names of other environments.
+        let _strings = StringBindingsFrame::enter((env.preparation.is_none() && class_body.is_none()).then_some(f));
         let anchor = self.oxc_pending_anchor.take();
         let outer_anchor = std::mem::replace(&mut self.oxc_frame_anchor, anchor);
         let name = self.oxc_body_anchored(f, env, class_body);
@@ -4661,73 +4663,49 @@ impl WasmTranslator {
         Some(code)
     }
     /// A shaped literal of more than six keys. `fs_new_literal` passes and
-    /// verifies at most six, so this site checks the runtime's literal shape
-    /// cache itself (`fs_literal_shapes`, slot from the key hash): a cached
-    /// shape of exactly these keys, in order, with default attributes. Shapes
-    /// are immutable and agent-wide; the prototype is the current realm's
-    /// `%Object.prototype%` (`fs_object_with_literal_values`). On a miss the
-    /// properties are defined one by one, as for any other literal, and the
-    /// resulting shape is recorded when the table exists (a census empties
-    /// it) and the object kept the compact form. Expects the values array on
-    /// the stack; leaves the object.
-    fn oxc_wide_literal(&mut self, keys: &[i32], slot: u32) -> InstructionsList {
+    /// verifies at most six, so each such site caches its own shape in a
+    /// mutable global (`$fs_new_site_*`, so REPL cells, units and cache resets
+    /// treat it as a site cache). Only this site writes it, with the shape
+    /// of an object it made from exactly these keys, in order, with default
+    /// attributes (`fs_wide_literal_shape`). A hit therefore needs no key
+    /// comparison: one null test, then `fs_object_with_literal_values`.
+    /// Shapes are immutable and agent-wide, their ids are never recycled
+    /// (a census keeps a retained shape valid, as field-run caches do), and
+    /// the prototype is the current realm's `%Object.prototype%`. The miss
+    /// is one call (`fs_new_wide_literal`) with the keys as an array, so the
+    /// site's code stays small; it defines the properties as any literal
+    /// does. Expects the values array on the stack; leaves the object.
+    fn oxc_wide_literal(&mut self, keys: &[i32], _slot: u32) -> InstructionsList {
+        use tarnik_ast::Global;
         let n = self.field_runs;
         self.field_runs += 1;
         let (hit, miss) = (format!("$fs_wide_literal_{n}"), format!("$fs_wide_literal_miss_{n}"));
-        let (values, object, shape, table, names) = ("$literal_site_values", "$literal_site_object",
-            "$literal_site_shape", "$literal_site_table", "$literal_site_keys");
+        // Numbered as new-expression sites are: a unit continues the
+        // runtime's count, so its site globals never share a name.
+        let site = format!("$fs_new_site_{}_{}", self.tagged_template_namespace, self.new_sites);
+        self.new_sites += 1;
+        self.module.globals.insert(site.clone().into(), Global {
+            name: site.clone().into(), ty: WasmType::ref_null("$PropertyShape"),
+            init: vec![W::RefNull(WasmType::ref_null("$PropertyShape"))], mutable: true,
+        });
+        let (values, object) = ("$literal_site_values", "$literal_site_object");
         let function = self.current_function();
         function.add_local_exact(values, WasmType::ref_null("$PropertyValuesArray"));
         function.add_local_exact(object, WasmType::ref_null("$Object"));
-        function.add_local_exact(shape, WasmType::ref_null("$PropertyShape"));
-        function.add_local_exact(table, WasmType::ref_null("$PropertyShapes"));
-        function.add_local_exact(names, WasmType::ref_null("$I32Array"));
         let count = keys.len() as i32;
-        let shape_count = || [W::local_get(shape), W::struct_get("$PropertyShape", "$count"),
-            W::i32_const(127), W::I32And, W::i32_const(count), W::I32Eq];
-        let shape_plain = || [W::local_get(shape), W::struct_get("$PropertyShape", "$attributes"),
-            W::ref_test(WasmType::r#ref("$I32Array")), W::i32_eqz()];
-        let mut lookup = vec![
-            W::global_get("$fs_literal_shapes"), W::local_tee(table), W::ArrayLen, W::i32_eqz(), W::br_if(&miss),
-            W::local_get(table), W::i32_const(slot as i32), W::array_get("$PropertyShapes"), W::local_tee(shape),
-            W::ref_test(WasmType::r#ref("$PropertyShape")), W::i32_eqz(), W::br_if(&miss),
+        let lookup = vec![
+            W::global_get(&site), W::ref_test(WasmType::r#ref("$PropertyShape")), W::i32_eqz(), W::br_if(&miss),
+            W::local_get(values), W::ref_cast(WasmType::r#ref("$PropertyValuesArray")),
+            W::global_get(&site), W::ref_cast(WasmType::r#ref("$PropertyShape")), W::i32_const(count),
+            W::call("$fs_object_with_literal_values"), W::local_set(object), W::br(&hit),
         ];
-        lookup.extend(shape_count());
-        lookup.extend([W::i32_eqz(), W::br_if(&miss)]);
-        lookup.extend(shape_plain());
-        lookup.extend([W::i32_eqz(), W::br_if(&miss),
-            W::local_get(shape), W::struct_get("$PropertyShape", "$keys"), W::local_set(names)]);
-        for (index, key) in keys.iter().enumerate() {
-            lookup.extend([W::local_get(names), W::i32_const(index as i32), W::array_get("$I32Array"),
-                self.module.data_address(*key), W::I32Xor]);
-            if index > 0 { lookup.push(W::I32Or); }
-        }
-        lookup.extend([W::br_if(&miss),
-            W::local_get(values), W::ref_cast(WasmType::r#ref("$PropertyValuesArray")), W::local_get(shape), W::ref_cast(WasmType::r#ref("$PropertyShape")), W::i32_const(count),
-            W::call("$fs_object_with_literal_values"), W::local_set(object), W::br(&hit)]);
-        let mut code = vec![W::block(&miss, Signature::default(), lookup)];
-        code.extend([W::i32_const(count), W::call("$create_object_literal"), W::local_set(object)]);
-        for (index, key) in keys.iter().enumerate() {
-            code.extend([
-                W::local_get(object), W::ref_cast(WasmType::r#ref("$Object")),
-                self.module.data_address(*key),
-                W::local_get(values), W::ref_cast(WasmType::r#ref("$PropertyValuesArray")), W::i32_const(index as i32),
-                W::array_get("$PropertyValuesArray"),
-                W::call("$fs_define_literal_named"),
-            ]);
-        }
-        let mut record = Vec::from(shape_count());
-        record.extend(shape_plain());
-        // The table is made on first use, as `fs_new_literal_slow` makes it.
-        record.extend([W::I32And, W::r#if(vec![
-            W::global_get("$fs_literal_shapes"), W::local_tee(table), W::ArrayLen, W::i32_eqz(),
-            W::r#if(vec![W::RefNull(WasmType::ref_null("$PropertyShape")), W::i32_const(256), W::ArrayNew("$PropertyShapes".into()),
-                W::local_tee(table), W::ref_cast(WasmType::r#ref("$PropertyShapes")), W::global_set("$fs_literal_shapes")], None),
-            W::local_get(table), W::ref_cast(WasmType::r#ref("$PropertyShapes")), W::i32_const(slot as i32), W::local_get(shape),
-            W::array_set("$PropertyShapes")], None)]);
+        let mut code = vec![W::block(&miss, Signature::default(), lookup),
+            W::local_get(values), W::ref_cast(WasmType::r#ref("$PropertyValuesArray"))];
+        code.extend(keys.iter().map(|key| self.module.data_address(*key)));
         code.extend([
-            W::local_get(object), W::call("$fs_ctor_shape"), W::local_tee(shape),
-            W::ref_test(WasmType::r#ref("$PropertyShape")), W::r#if(record, None),
+            W::ArrayNewFixed("$I32Array".into(), keys.len() as u16),
+            W::call("$fs_new_wide_literal"), W::local_tee(object),
+            W::ref_cast(WasmType::r#ref("$Object")), W::i32_const(count), W::call("$fs_wide_literal_shape"), W::global_set(&site),
         ]);
         let mut code = vec![W::local_set(values), W::block(&hit, Signature::default(), code)];
         code.extend([W::local_get(object), W::ref_null(WasmType::ref_null("$Object")), W::local_set(object),
@@ -6260,7 +6238,9 @@ impl WasmTranslator {
                         W::local_set(previous),
                     ]);
                 }
-                if e.operator == A::Addition && string_valued(&e.right) {
+                let string_target = matches!(&e.left, AssignmentTarget::AssignmentTargetIdentifier(id)
+                    if string_binding(id.name.as_str()));
+                if e.operator == A::Addition && (string_target || string_valued(&e.right)) {
                     // `s += "text"`: a string sum without add's dispatch.
                     c.push(W::call("$fs_string_concat2"));
                 } else if let Some(op) = assignment(e.operator) {
@@ -6487,11 +6467,236 @@ pub fn loose_text_operands<'a, 'b>(expr: &'b BinaryExpression<'a>) -> Option<(&'
 /// Whether `+` with this operand always yields a string: a literal, a
 /// template, `typeof`, or a sum with such an operand.
 pub fn string_valued(expr: &Expression<'_>) -> bool {
+    string_valued_with(expr, &string_binding)
+}
+
+fn string_valued_with(expr: &Expression<'_>, string: &dyn Fn(&str) -> bool) -> bool {
     match expr.get_inner_expression() {
         Expression::StringLiteral(_) | Expression::TemplateLiteral(_) => true,
         Expression::UnaryExpression(unary) => unary.operator == U::Typeof,
-        Expression::BinaryExpression(sum) => sum.operator == B::Addition && (string_valued(&sum.left) || string_valued(&sum.right)),
+        Expression::BinaryExpression(sum) => sum.operator == B::Addition
+            && (string_valued_with(&sum.left, string) || string_valued_with(&sum.right, string)),
+        Expression::ConditionalExpression(c) => string_valued_with(&c.consequent, string) && string_valued_with(&c.alternate, string),
+        Expression::LogicalExpression(l) => string_valued_with(&l.left, string) && string_valued_with(&l.right, string),
+        Expression::SequenceExpression(sequence) => sequence.expressions.last().is_some_and(|last| string_valued_with(last, string)),
+        Expression::AssignmentExpression(a) => a.operator == A::Assign && string_valued_with(&a.right, string),
+        Expression::Identifier(id) => string(id.name.as_str()),
         _ => false,
+    }
+}
+
+/// A function being lowered and, once a query needed it, its proven string
+/// bindings (`string_bindings`). The proof walks the whole body, nested
+/// functions included, so it is computed only when lowering first asks about
+/// a name: most functions never do.
+struct StringBindings {
+    // Erased borrows of the function being lowered: `StringBindingsFrame`
+    // pops this entry before `oxc_body_checked` returns, while they are live.
+    params: *const FormalParameters<'static>,
+    body: Option<*const FunctionBody<'static>>,
+    set: Option<std::collections::HashSet<String>>,
+}
+
+std::thread_local! {
+    /// The functions being lowered, innermost last; `None` for one whose
+    /// names may belong to other environments. A nested function reads its
+    /// outer functions' sets: their proofs already account for every
+    /// reference inside it.
+    static STRING_BINDINGS: std::cell::RefCell<Vec<Option<StringBindings>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Whether `name` is a proven string binding of a function being lowered.
+fn string_binding(name: &str) -> bool {
+    STRING_BINDINGS.with(|frames| frames.borrow_mut().iter_mut().rev().flatten().any(|frame| {
+        frame.set.get_or_insert_with(|| {
+            // SAFETY: the frame is still on the stack, so `oxc_body_checked`
+            // still borrows the function these pointers came from.
+            let (params, body) = unsafe { (&*frame.params, frame.body.map(|body| &*body)) };
+            string_bindings(params, body)
+        }).contains(name)
+    }))
+}
+
+/// Pops the function's frame of `STRING_BINDINGS` on every exit.
+struct StringBindingsFrame;
+impl StringBindingsFrame {
+    fn enter(f: Option<&Function<'_, '_>>) -> Self {
+        let frame = f.map(|f| StringBindings {
+            params: std::ptr::from_ref(f.params).cast(),
+            body: f.body.map(|body| std::ptr::from_ref(body).cast()),
+            set: None,
+        });
+        STRING_BINDINGS.with(|frames| frames.borrow_mut().push(frame));
+        StringBindingsFrame
+    }
+}
+impl Drop for StringBindingsFrame {
+    fn drop(&mut self) { STRING_BINDINGS.with(|frames| { frames.borrow_mut().pop(); }); }
+}
+
+/// The names of a function's own bindings that hold a string whenever any
+/// code reads them, so `+` with them can take the string concatenation
+/// helpers. A name qualifies when, in the function and everything nested in
+/// it (names are compared as text, so any second declaration disqualifies):
+/// - it has exactly one declaration, a `var`/`let`/`const` declarator of a
+///   plain identifier with an initializer, which is a statement of a
+///   statement list (or the `var` of a `for` statement's init);
+/// - every reference to it lies after that declarator and inside that list
+///   (or `for` statement), and none is in a function declaration (which is
+///   hoisted and so callable earlier): the declarator has run first, so no
+///   read sees the `undefined` of a hoisted `var` (a `let` or `const` read
+///   earlier throws instead, as before);
+/// - its initializer and every write are string-valued (with the other
+///   qualifying names, a greatest fixed point), the writes being `name =
+///   string` or `name += anything` (a string plus anything is a string);
+///   every other write (update, destructuring, `for-in`) disqualifies it;
+/// - nothing in the function uses direct `eval` or `with`.
+///
+/// Bodies over 8 KiB of source prove nothing (see `MAX_PROOF_BYTES`).
+fn string_bindings<'a>(params: &FormalParameters<'a>, body: Option<&FunctionBody<'a>>) -> std::collections::HashSet<String> {
+    use oxc_ast_visit::{Visit, walk};
+    use std::collections::{HashMap, HashSet};
+    /// `string_valued_with` of an expression, as a formula over names.
+    /// Names borrow the source text, so the walk allocates no strings.
+    enum Form<'a> { Yes, No, Name(&'a str), Any(Box<Form<'a>>, Box<Form<'a>>), All(Box<Form<'a>>, Box<Form<'a>>) }
+    impl<'a> Form<'a> {
+        fn of(expr: &Expression<'a>) -> Form<'a> {
+            let pair = |a: &Expression<'a>, b: &Expression<'a>| (Box::new(Form::of(a)), Box::new(Form::of(b)));
+            match expr.get_inner_expression() {
+                Expression::StringLiteral(_) | Expression::TemplateLiteral(_) => Form::Yes,
+                Expression::UnaryExpression(unary) if unary.operator == U::Typeof => Form::Yes,
+                Expression::BinaryExpression(sum) if sum.operator == B::Addition => { let (a, b) = pair(&sum.left, &sum.right); Form::Any(a, b) }
+                Expression::ConditionalExpression(c) => { let (a, b) = pair(&c.consequent, &c.alternate); Form::All(a, b) }
+                Expression::LogicalExpression(l) => { let (a, b) = pair(&l.left, &l.right); Form::All(a, b) }
+                Expression::SequenceExpression(sequence) => sequence.expressions.last().map_or(Form::No, Form::of),
+                Expression::AssignmentExpression(a) if a.operator == A::Assign => Form::of(&a.right),
+                Expression::Identifier(id) => Form::Name(id.name.as_str()),
+                _ => Form::No,
+            }
+        }
+        fn holds(&self, names: &HashSet<&'a str>) -> bool {
+            match self {
+                Form::Yes => true,
+                Form::No => false,
+                Form::Name(name) => names.contains(name),
+                Form::Any(a, b) => a.holds(names) || b.holds(names),
+                Form::All(a, b) => a.holds(names) && b.holds(names),
+            }
+        }
+    }
+    struct Declaration<'a> { end: u32, region: Option<u32>, init: Option<Form<'a>> }
+    #[derive(Default)]
+    struct Facts<'a> {
+        regions: HashMap<u32, u32>,
+        declarations: HashMap<&'a str, Vec<Declaration<'a>>>,
+        // The forms of `name = value`; `name += value` is always a string.
+        writes: HashMap<&'a str, Vec<Form<'a>>>,
+        reads: HashMap<&'a str, Vec<(u32, bool)>>,
+        excluded: HashSet<&'a str>,
+        target: bool,
+        hoisted: u32,
+        dynamic: bool,
+    }
+    impl<'a> Facts<'a> {
+        fn region(&mut self, declaration: &VariableDeclaration<'a>, end: u32) {
+            for declarator in &declaration.declarations { self.regions.insert(declarator.span.start, end); }
+        }
+        fn read(&mut self, id: &IdentifierReference<'a>) {
+            if id.name == "eval" { self.dynamic = true; }
+            if self.target { self.excluded.insert(id.name.as_str()); return; }
+            self.reads.entry(id.name.as_str()).or_default().push((id.span.start, self.hoisted > 0));
+        }
+    }
+    impl<'a> Visit<'a> for Facts<'a> {
+        fn visit_statements(&mut self, statements: &oxc_allocator::Vec<'a, Statement<'a>>) {
+            if let Some(last) = statements.last() {
+                let end = last.span().end;
+                for statement in statements.iter() {
+                    if let Statement::VariableDeclaration(declaration) = statement { self.region(declaration, end); }
+                }
+            }
+            walk::walk_statements(self, statements);
+        }
+        fn visit_for_statement(&mut self, it: &ForStatement<'a>) {
+            if let Some(ForStatementInit::VariableDeclaration(declaration)) = &it.init {
+                if declaration.kind == VariableDeclarationKind::Var { self.region(declaration, it.span.end); }
+            }
+            walk::walk_for_statement(self, it);
+        }
+        fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+            if let BindingPattern::BindingIdentifier(id) = &it.id {
+                let region = self.regions.get(&it.span.start).copied();
+                self.declarations.entry(id.name.as_str()).or_default()
+                    .push(Declaration { end: it.span.end, region, init: it.init.as_ref().map(Form::of) });
+                if let Some(init) = &it.init { self.visit_expression(init); }
+            } else {
+                walk::walk_variable_declarator(self, it);
+            }
+        }
+        fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
+            self.excluded.insert(it.name.as_str());
+        }
+        fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+            self.read(it);
+        }
+        fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
+            if let AssignmentTarget::AssignmentTargetIdentifier(id) = &it.left {
+                match it.operator {
+                    A::Assign => self.writes.entry(id.name.as_str()).or_default().push(Form::of(&it.right)),
+                    // A read of the string, then a string.
+                    A::Addition => self.read(id),
+                    _ => { self.excluded.insert(id.name.as_str()); }
+                }
+                self.visit_expression(&it.right);
+            } else {
+                walk::walk_assignment_expression(self, it);
+            }
+        }
+        fn visit_assignment_target(&mut self, it: &AssignmentTarget<'a>) {
+            let outer = std::mem::replace(&mut self.target, true);
+            walk::walk_assignment_target(self, it);
+            self.target = outer;
+        }
+        fn visit_update_expression(&mut self, it: &UpdateExpression<'a>) {
+            let outer = std::mem::replace(&mut self.target, true);
+            walk::walk_update_expression(self, it);
+            self.target = outer;
+        }
+        fn visit_function(&mut self, it: &oxc_ast::ast::Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+            let declaration = it.is_declaration();
+            self.hoisted += u32::from(declaration);
+            walk::walk_function(self, it, flags);
+            self.hoisted -= u32::from(declaration);
+        }
+        fn visit_with_statement(&mut self, it: &WithStatement<'a>) {
+            self.dynamic = true;
+            walk::walk_with_statement(self, it);
+        }
+    }
+    let Some(body) = body else { return HashSet::new() };
+    // The proof walks everything nested in the body, and every enclosing
+    // function proves its own names over the same code, so large bodies
+    // (module and bundle wrappers) would dominate its cost. Skipping them
+    // only forgoes the fast path for their own names.
+    const MAX_PROOF_BYTES: u32 = 8 * 1024;
+    if body.span.end - body.span.start > MAX_PROOF_BYTES { return HashSet::new(); }
+    let mut facts = Facts::default();
+    facts.visit_formal_parameters(params);
+    facts.visit_function_body(body);
+    if facts.dynamic { return HashSet::new(); }
+    let mut names: HashSet<&'a str> = facts.declarations.iter().filter_map(|(&name, declarations)| {
+        let [Declaration { end, region: Some(region), init: Some(_) }] = declarations.as_slice() else { return None };
+        if facts.excluded.contains(name) { return None; }
+        let after = facts.reads.get(name).is_none_or(|reads| reads.iter().all(|&(at, hoisted)| !hoisted && at >= *end && at <= *region));
+        after.then_some(name)
+    }).collect();
+    loop {
+        let failed: Vec<&'a str> = names.iter().copied().filter(|name| {
+            !facts.declarations[name][0].init.as_ref().unwrap().holds(&names)
+                || facts.writes.get(name).is_some_and(|writes| writes.iter().any(|form| !form.holds(&names)))
+        }).collect();
+        if failed.is_empty() { return names.into_iter().map(str::to_owned).collect(); }
+        for name in failed { names.remove(&name); }
     }
 }
 

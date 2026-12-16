@@ -1,0 +1,10 @@
+p,<p>,"p",ép,😀p,true,true,true,string,1,0,60,233,2,11,2,<|,true,1,<x,ab,a+b 1,<1>,"1",é1,😀1,true,true,true,string,1,0,60,233,2,11,2,<|,true,1,<x,ab,a+b null,<null>,"null",énull,😀null,true,true,true,string,1,0,60,233,2,11,2,<|,true,1,<x,ab,a+b
+<ababab < 1 true
+{"type":"div","props":{"i":0},"key":"k0","__k":null,"__":null,"__b":0,"__e":null,"__c":null,"__v":1,"__i":-1,"__u":0,"extra":1} {"props":{"i":1},"key":"k1","__k":null,"__":null,"__b":0,"__e":null,"__c":null,"__v":2,"__i":-1,"__u":0} {"u":4,"t":1,"s":2,"r":3,"q":4,"p":5,"o":6}
+type,props,key,ref,__k,__,__b,__e,__c,constructor,__v,__i,__u true 4 false 4
+7 8 7
+<div class>5</div> <!>5</> <i class>4</i> <b class>1,2</b> <s class>null</s>
+12312 12 4undefined12
+NaN 4 [ NaN, 'a1' ] 2 2 2 NaN 3
+NaN 6 t1 5 71 a1 ReferenceError
+y11,y1,q1 n22,n2,q2

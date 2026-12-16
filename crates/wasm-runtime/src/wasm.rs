@@ -33891,6 +33891,41 @@ pub fn generate_module() -> WatModule {
             return object;
         }
 
+        // The miss of a wide literal site (oxc_wide_literal): the object of
+        // `keys` (relocated names, in order, distinct) and `values`, as
+        // fs_new_literal_slow makes one of at most six.
+        fn fs_new_wide_literal(values: PropertyValuesArray, keys: I32Array) -> Object {
+            let count: i32 = len!(keys);
+            let i: i32 = 0;
+            if fs_compact_properties_enabled {
+                let next: Nullable<PropertyShape> = fs_empty_property_shape;
+                while i < count {
+                    next = fs_property_transition(next as PropertyShape, keys[i]);
+                    if ref_test!(next, null) { break; }
+                    i += 1;
+                }
+                if i == count { return fs_object_with_literal_values(values, next as PropertyShape, count); }
+                i = 0;
+            }
+            let object: Object = create_object_literal(count);
+            while i < count {
+                fs_define_literal_named(object, keys[i], values[i]);
+                i += 1;
+            }
+            return object;
+        }
+
+        // The shape a wide literal site may cache for `object`, which it
+        // made from `count` keys: its own shape when that has exactly those
+        // keys with default attributes, else null.
+        fn fs_wide_literal_shape(object: Object, count: i32) -> Nullable<PropertyShape> {
+            let current: Nullable<PropertyShape> = fs_ctor_shape(object);
+            if ref_test!(current, null) { return null; }
+            let shape: PropertyShape = current as PropertyShape;
+            if (shape.count & 127) != count || !ref_test!(shape.attributes, null) { return null; }
+            return shape;
+        }
+
         fn create_object_literal(capacity: i32) -> Object {
             let shape: Nullable<PropertyShape> = null;
             let values: PropertyValuesArray = fs_empty_property_values;

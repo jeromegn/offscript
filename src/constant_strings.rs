@@ -3,64 +3,205 @@
 //! spare capacity or ropes, so internal flattening/append mutation cannot change
 //! them. StaticString fields point into the ordinary immutable constant data.
 use anyhow::{Result, ensure};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use tarnik_ast::{
-    Global, InstructionsListWrapped, WasmType as T, WatInstruction as W, WatModule,
+    Global, InstructionsListWrapped, WasmType as T, WatFunction, WatInstruction as W, WatModule,
     rewrite::{nested_lists, rewrite_list},
 };
+/// Pooled literals. Each pooled value is an immutable global, and the
+/// collector traces every reference global at each collection: a larger
+/// pool costs more than its rarely used literals save
+/// (docs/flat-constant-strings.md).
 const MAX_CONSTANTS: usize = 512;
 /// The ASCII flag of a flat String's `info` (vendor/jawsm/src/wasm.rs).
 const STRING_ASCII: i32 = 1 << 29;
-/// Count or pool `i32.const offset; i32.const length; call $new_static_string`
+
+/// A literal's pooled globals: a flat primitive (the empty or a character
+/// `$String`) where its value can be a `$String`, and a `$StaticString`.
+struct Pooled {
+    flat: Option<String>,
+    fixed: String,
+}
+
+/// Count `i32.const offset; i32.const length; call $new_static_string`
 /// sites in `list` and the lists nested in it.
-fn visit(
-    module: &WatModule,
-    list: &InstructionsListWrapped,
-    counts: &mut BTreeMap<(i32, i32), usize>,
-    pool: Option<&BTreeMap<(i32, i32), String>>,
-) {
-    let site = |instruction: &W| matches!(instruction, W::Call(name) if name == "$new_static_string");
-    // Counting, or a list without sites, reads the list as it is.
-    if pool.is_none() || !list.borrow().iter().any(site) {
-        let nested: Vec<_> = {
-            let list = list.borrow();
-            if pool.is_none() {
-                for at in 2..list.len() {
-                    if let (Some(a), W::I32Const(b), true) = (list[at - 2].i32_identity(), &list[at - 1], site(&list[at])) {
-                        *counts.entry((a, *b)).or_default() += 1;
-                    }
-                }
-            }
-            list.iter().flat_map(nested_lists).collect()
-        };
-        for nested in &nested {
-            visit(module, nested, &mut *counts, pool);
+fn count(list: &InstructionsListWrapped, counts: &mut BTreeMap<(i32, i32), usize>) {
+    let list = list.borrow();
+    for at in 2..list.len() {
+        if let (Some(a), W::I32Const(b), W::Call(name)) = (list[at - 2].i32_identity(), &list[at - 1], &list[at]) {
+            if name == "$new_static_string" { *counts.entry((a, *b)).or_default() += 1; }
         }
+    }
+    for nested in list.iter().flat_map(nested_lists) { count(&nested, counts); }
+}
+
+/// Whether a `$String` can stand for the `$StaticString` a site leaves on
+/// the stack, judged from the instructions after it in the same list
+/// (`rest`): the value reaches a parameter, local or result of type
+/// `anyref` or `(ref null? $String)`, or is dropped or converted
+/// (`Some(true)`: the conversion that follows directly is dropped). Only
+/// plain pushes and calls are followed; anything else keeps the static.
+fn flat_use(module: &WatModule, function: &WatFunction, rest: &[W]) -> Option<bool> {
+    let accepts = |ty: &T| matches!(ty, T::Anyref) || matches!(ty, T::Ref(name, _) if name == "$String");
+    let local = |name: &str| function.locals.get(tarnik_ast::NameText::new(name))
+        .or_else(|| function.params.iter().find(|(param, _)| param.as_ref().is_some_and(|param| param == name)).map(|(_, ty)| ty));
+    let mut depth = 0usize;
+    for instruction in rest {
+        match instruction {
+            W::Call(name) if depth == 0 && name == "$convert_static_string_to_string" => return Some(true),
+            W::Call(name) | W::ReturnCall(name) => {
+                let callee = module.get_function(name.strip_prefix('$').unwrap_or(name))?;
+                let count = callee.params.len();
+                if count > depth { return accepts(&callee.params[count - 1 - depth].1).then_some(false); }
+                depth = depth - count + callee.results.len();
+            }
+            W::LocalGet(_) | W::GlobalGet(_) | W::I32Const(_) | W::I64Const(_) | W::F64Const(_) | W::RefNull(_) => depth += 1,
+            W::LocalSet(name) | W::LocalTee(name) if depth == 0 => {
+                if !accepts(local(name)?) { return None; }
+                if matches!(instruction, W::LocalSet(_)) { return Some(false); }
+            }
+            W::LocalSet(_) => depth -= 1,
+            W::LocalTee(_) => {}
+            W::Drop if depth == 0 => return Some(false),
+            W::Drop => depth -= 1,
+            W::Return if depth == 0 => return function.results.first().filter(|ty| accepts(ty)).map(|_| false),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Replace the pooled sites of `list` (in `function`) by their globals.
+/// `fixed` collects the literals whose static form a site needs.
+fn apply(module: &WatModule, function: &WatFunction, list: &InstructionsListWrapped,
+    pool: &BTreeMap<(i32, i32), Pooled>, fixed: &mut BTreeSet<(i32, i32)>) {
+    let site = |instruction: &W| matches!(instruction, W::Call(name) if name == "$new_static_string");
+    if !list.borrow().iter().any(site) {
+        let nested: Vec<_> = list.borrow().iter().flat_map(nested_lists).collect();
+        for nested in &nested { apply(module, function, nested, pool, fixed); }
         return;
     }
-    rewrite_list(module, list, &mut |rewriter, instruction| {
-        if matches!(&instruction, W::Call(name) if name == "$new_static_string") {
-            let pair = match rewriter.output() {
-                [.., a, W::I32Const(b)] => a.i32_identity().map(|a|(a,*b)),
+    let mut input = std::mem::take(&mut *list.borrow_mut());
+    let mut output = Vec::with_capacity(input.len());
+    let mut at = 0;
+    while at < input.len() {
+        // Only the instructions after `at` are read again (`flat_use`).
+        let instruction = std::mem::replace(&mut input[at], W::Nop);
+        at += 1;
+        if site(&instruction) {
+            let pair = match output.as_slice() {
+                [.., a, W::I32Const(b)] => a.i32_identity().map(|a| (a, *b)),
                 _ => None,
             };
-            if let Some(pair) = pair {
-                if let Some(pool) = pool {
-                    if let Some(name) = pool.get(&pair) {
-                        rewriter.replace_tail(2, [W::global_get(name)]);
-                        return None;
-                    }
+            if let Some((pair, pooled)) = pair.and_then(|pair| pool.get(&pair).map(|pooled| (pair, pooled))) {
+                let flat = pooled.flat.as_ref().and_then(|name| flat_use(module, function, &input[at..]).map(|convert| (name, convert)));
+                output.truncate(output.len() - 2);
+                if let Some((name, convert)) = flat {
+                    output.push(W::global_get(name));
+                    at += usize::from(convert);
                 } else {
-                    *counts.entry(pair).or_default() += 1;
+                    fixed.insert(pair);
+                    output.push(W::global_get(&pooled.fixed));
                 }
+                continue;
             }
         }
-        for nested in nested_lists(&instruction) {
-            visit(module, &nested, &mut *counts, pool);
-        }
-        Some(instruction)
-    });
+        for nested in nested_lists(&instruction) { apply(module, function, &nested, pool, fixed); }
+        output.push(instruction);
+    }
+    *list.borrow_mut() = output;
 }
+
+/// The UTF-16 units of the literal at `offset`, when this module holds them.
+fn literal_units(segments: &[(usize, &[u8])], offset: i32, length: i32) -> Option<Vec<u16>> {
+    if offset < 0 || length <= 0 { return None; }
+    let (offset, bytes) = (offset as usize, length as usize * 2);
+    let at = segments.partition_point(|(start, _)| *start <= offset).checked_sub(1)?;
+    let (start, data) = segments[at];
+    let data = data.get(offset - start..offset - start + bytes)?;
+    Some(data.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect())
+}
+
+/// Replace the `new_static_string` sites of the `MAX_CONSTANTS` literals
+/// with the most sites, and of empty and ASCII character literals, by
+/// immutable globals. Where a site's value may be
+/// any string primitive (`flat_use`), the empty string and an ASCII
+/// character are flat primitives (the character pool's), which
+/// concatenation copies without scanning linear memory; elsewhere, and in
+/// separately compiled units (whose tier-0 recipes read pooled values as
+/// `$StaticString`s) or relocatable code, a literal is a `$StaticString`.
+fn pool_literals(module: &mut WatModule) -> Result<()> {
+    let keys = module.function_keys();
+    let mut counts = BTreeMap::new();
+    for key in &keys {
+        count(&module.get_function_by_key_unchecked(*key).body, &mut counts);
+    }
+    let mut selected: Vec<_> = counts.iter().map(|(pair, count)| (*pair, *count)).collect();
+    selected.sort_by_key(|(pair, count)| (std::cmp::Reverse(*count), *pair));
+    let flat_pooling = module.unit_data_base.is_none() && !module.is_frozen("convert_static_string_to_string");
+    let units: Vec<_> = {
+        let mut segments: Vec<(usize, &[u8])> = module.all_data().map(|(offset, data)| (*offset, data.as_slice())).collect();
+        if let Some((base, data)) = module.packed_data() { segments.push((base, data)); }
+        segments.sort_by_key(|(offset, _)| *offset);
+        selected.iter().map(|((offset, length), _)| (flat_pooling && *length == 1).then(|| literal_units(&segments, *offset, *length)).flatten()).collect()
+    };
+    let mut pool = BTreeMap::new();
+    let mut globals = Vec::new();
+    let mut slots = 0;
+    for (((offset, length), _), units) in selected.into_iter().zip(units) {
+        // Pooled names share the `$fs_constant_string_` prefix: a runtime
+        // does not export them, and call inlining reads them as constants.
+        let flat = match (length, units.as_deref()) {
+            (0, _) if flat_pooling => {
+                let name = "$fs_constant_string_empty".to_owned();
+                globals.push(Global {
+                    name: name.clone(), ty: T::r#ref("$String"), mutable: false,
+                    init: vec![W::ArrayNewFixed("$StringBytes".into(), 0), W::I32Const(STRING_ASCII), W::I32Const(0), W::StructNew("$String".into())],
+                });
+                Some(name)
+            }
+            (1, Some(&[unit])) if unit < 128 => {
+                // A view of the character pool's backing, as fs_char_string
+                // returns; no array of its own.
+                let code = i32::from(unit);
+                let name = format!("$fs_constant_string_ascii_{code}");
+                globals.push(Global {
+                    name: name.clone(), ty: T::r#ref("$String"), mutable: false,
+                    init: vec![W::global_get("$fs_ascii_backing"), W::I32Const(STRING_ASCII | code), W::I32Const(1), W::StructNew("$String".into())],
+                });
+                Some(name)
+            }
+            // The empty and character primitives (at most 129) take no
+            // slot; their static forms are made only where a site needs one.
+            _ if slots == MAX_CONSTANTS => continue,
+            _ => { slots += 1; None }
+        };
+        // Named by value: a separately compiled unit shares equal pools.
+        pool.insert((offset, length), Pooled { flat, fixed: format!("$fs_constant_string_{offset}_{length}") });
+    }
+    // Only the static forms some site needs are made.
+    let mut fixed = BTreeSet::new();
+    for key in keys {
+        let function = module.get_function_by_key_unchecked(key);
+        apply(module, function, &function.body, &pool, &mut fixed);
+    }
+    for (offset, length) in fixed {
+        let name = format!("$fs_constant_string_{offset}_{length}");
+        let address = module.data_address(offset);
+        globals.push(Global {
+            name, ty: T::r#ref("$StaticString"), mutable: false,
+            init: vec![address, W::I32Const(length), W::StructNew("$StaticString".into())],
+        });
+    }
+    for global in globals {
+        // Literals at different offsets can share a character primitive.
+        if global.ty == T::r#ref("$String") && module.globals.contains_key(&global.name) { continue; }
+        ensure!(!module.globals.contains_key(&global.name), "duplicate string pool");
+        module.globals.insert(global.name.clone(), global);
+    }
+    Ok(())
+}
+
 pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     ensure!(
         matches!(module.get_type_by_name("$StaticString"),Some(T::Struct(fields)) if fields.len()==2 && fields.iter().all(|f|f.ty==T::I32&&!f.mutable)),
@@ -80,39 +221,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             ],
         "static string constructor changed"
     );
-    let keys = module.function_keys();
-    let mut counts = BTreeMap::new();
-    for key in &keys {
-        let body = module.get_function_by_key_unchecked(*key).body.clone();
-        visit(module, &body, &mut counts, None);
-    }
-    let mut selected: Vec<_> = counts.iter().map(|(pair, count)| (*pair, *count)).collect();
-    selected.sort_by_key(|(pair, count)| (std::cmp::Reverse(*count), *pair));
-    let mut pool = BTreeMap::new();
-    for ((offset, length), _) in selected.into_iter().take(MAX_CONSTANTS) {
-        // Named by value: a separately compiled unit shares equal pools.
-        let name = format!("$fs_constant_string_{offset}_{length}");
-        ensure!(!module.globals.contains_key(&name), "duplicate string pool");
-        let address=module.data_address(offset);
-        module.globals.insert(
-            name.clone(),
-            Global {
-                name: name.clone(),
-                ty: T::r#ref("$StaticString"),
-                mutable: false,
-                init: vec![
-                    address,
-                    W::I32Const(length),
-                    W::StructNew("$StaticString".into()),
-                ],
-            },
-        );
-        pool.insert((offset, length), name);
-    }
-    for key in keys {
-        let body = module.get_function_by_key_unchecked(key).body.clone();
-        visit(module, &body, &mut counts, Some(&pool));
-    }
+    pool_literals(module)?;
     memory_kind(module);
     // Character primitives are views into one dedicated, bounded backing.
     // Its units are initialized once and never written again; no view owns
