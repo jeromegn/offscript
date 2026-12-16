@@ -1033,6 +1033,9 @@ fn finish_partition(
                 .retain(|(name, _, _)| !name.starts_with(spec.function_prefix));
         }
     }
+    if matches!(partition, Partition::Whole) && text_hook.is_none() {
+        time("prune unreachable functions", || crate::native_runtime::prune(&mut module))?;
+    }
     if let Partition::Runtime(state) = &mut partition {
         // Units link against this runtime; its engines load on first use.
         crate::engines::defer(&mut module)?;
