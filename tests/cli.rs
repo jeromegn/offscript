@@ -2182,6 +2182,7 @@ fn http_module_graphs_import_node_modules_packages() {
          import greeter from 'cjs-greet';\n\
          const app = new Router()\n\
            .get('/hello/:name', (_request: Request, params: Record<string, string>) => new Response(greeter.greet(params['name'] ?? '?')))\n\
+           .get('/health', (req) => Response.json({ ok: req.method === 'GET' }))\n\
            .get('/meta', () => Response.json({ module: import.meta.url.endsWith('/app.ts') }));\n\
          export default app;\n",
     )
@@ -2212,8 +2213,8 @@ fn http_module_graphs_import_node_modules_packages() {
 
     success(dir.call(&["compile", "--runtime", "http", "--wasm", "app.ts", "-o", "app.wasm"]));
     let offscript = PathBuf::from(env!("CARGO_BIN_EXE_offscript"));
-    let app = [("GET", "/hello/world", ""), ("GET", "/meta", ""), ("GET", "/missing", "")];
-    let expected = ["HTTP/1.1 200 OK hello, world", "HTTP/1.1 200 OK {\"module\":true}", "HTTP/1.1 404 Not Found not found"];
+    let app = [("GET", "/hello/world", ""), ("GET", "/health", ""), ("GET", "/meta", ""), ("GET", "/missing", "")];
+    let expected = ["HTTP/1.1 200 OK hello, world", "HTTP/1.1 200 OK {\"ok\":true}", "HTTP/1.1 200 OK {\"module\":true}", "HTTP/1.1 404 Not Found not found"];
     for args in [&["serve", "app.ts"][..], &["serve", "app.wasm"]] {
         assert_eq!(http_responses(&dir.0, &offscript, args, &app), expected, "{args:?}");
     }

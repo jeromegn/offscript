@@ -756,6 +756,12 @@ fn checked_emit(
     );
     let mut options = CompilerOptions::default();
     options.strict = Tristate::True;
+    if !graph.externals.is_empty() {
+        // Package imports are declared as untyped (`any`) ambient modules, so
+        // callbacks passed to package APIs (such as `app.get("/", (c) => ...)`)
+        // receive no contextual parameter types.
+        options.no_implicit_any = Tristate::False;
+    }
     options.no_unchecked_indexed_access = Tristate::True;
     options.exact_optional_property_types = Tristate::True;
     options.no_emit_on_error = Tristate::True;
