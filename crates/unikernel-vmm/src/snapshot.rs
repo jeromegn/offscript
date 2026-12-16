@@ -569,45 +569,55 @@ impl MaterializedSlot1 {
         })
     }
 
-    pub fn map_ro(&self) -> Result<HostMapping> {
-        let raw = unsafe {
-            libc::mmap(
-                ptr::null_mut(),
-                self.window_len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE,
-                self.memfd,
-                0,
-            )
-        };
+    /// Host protection and flags of a Slot 1 window mapping.
+    ///
+    /// KVM: `MAP_PRIVATE` and writable, so an in-place delta hot-swap can
+    /// overwrite the `unit.cwasm` bytes. The ring (`shared == true`):
+    /// `MAP_SHARED` and read-only. The ring module long-term pins the pages
+    /// the guest reads, and Linux copies a page-cache page of a private
+    /// mapping for every such pin, i.e. once per VM. A shared mapping pins
+    /// the one page-cache copy that every VM of the tenant maps. The host
+    /// never writes it: ring hot-swaps remap instead.
+    fn window_prot_flags(shared: bool) -> (libc::c_int, libc::c_int) {
+        if shared {
+            (libc::PROT_READ, libc::MAP_SHARED)
+        } else {
+            (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE)
+        }
+    }
+
+    pub fn map_ro(&self, shared: bool) -> Result<HostMapping> {
+        let (prot, flags) = Self::window_prot_flags(shared);
+        let raw = unsafe { libc::mmap(ptr::null_mut(), self.window_len, prot, flags, self.memfd, 0) };
         if raw == libc::MAP_FAILED {
             bail!(
-                "mmap(PROT_READ|PROT_WRITE, MAP_PRIVATE, slot1 memfd) failed: {}",
+                "mmap(slot1 memfd, shared={shared}) failed: {}",
                 std::io::Error::last_os_error()
             );
         }
         Ok(unsafe { HostMapping::from_raw_parts(raw.cast(), self.window_len) })
     }
 
-    pub fn remap_ro_fixed(&self, target_ptr: *mut u8, target_len: usize) -> Result<()> {
+    pub fn remap_ro_fixed(&self, target_ptr: *mut u8, target_len: usize, shared: bool) -> Result<()> {
         ensure!(
             target_len == self.window_len,
             "remap_ro_fixed window mismatch ({target_len} vs {})",
             self.window_len
         );
+        let (prot, flags) = Self::window_prot_flags(shared);
         let raw = unsafe {
             libc::mmap(
                 target_ptr.cast(),
                 self.window_len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_FIXED,
+                prot,
+                flags | libc::MAP_FIXED,
                 self.memfd,
                 0,
             )
         };
         if raw == libc::MAP_FAILED {
             bail!(
-                "mmap(PROT_READ|PROT_WRITE, MAP_PRIVATE | MAP_FIXED, slot1 memfd) failed: {}",
+                "mmap(MAP_FIXED, slot1 memfd, shared={shared}) failed: {}",
                 std::io::Error::last_os_error()
             );
         }
@@ -1900,7 +1910,7 @@ impl WarmVm {
 
         let (slot1_backing, slot1_cwasm_len, slot1_sha256) = match slot1 {
             Some(Slot1Target::HotSwapWindow(m)) => {
-                (Some(Slot1Backing::HotSwapWindow(m.map_ro()?)), m.cwasm_len, m.sha256)
+                (Some(Slot1Backing::HotSwapWindow(m.map_ro(vm.is_ring())?)), m.cwasm_len, m.sha256)
             }
             Some(Slot1Target::Shared {
                 mapping,
@@ -3086,7 +3096,7 @@ impl WarmVm {
         if let (Some(Slot1Backing::HotSwapWindow(map)), Slot1Target::HotSwapWindow(mat)) =
             (self.slot1.as_mut(), slot1)
         {
-            mat.remap_ro_fixed(map.as_mut_ptr(), map.len())?;
+            mat.remap_ro_fixed(map.as_mut_ptr(), map.len(), self.vm.is_ring())?;
             self.slot1_written_len = mat.cwasm_len;
             self.slot1_dirty_from_memfd = false;
             self.slot1_sha256 = mat.sha256;
@@ -3155,11 +3165,15 @@ impl WarmVm {
     ///   and zeros any tail up to `old_len` (**0 syscalls, 0 `mmap_lock`, 0 NPT flush**,
     ///   while KVM still enforces `KVM_MEM_READONLY` on the guest!).
     /// - Fallback path: `MAP_FIXED` onto `mat.memfd()` or `KVM_SET_USER_MEMORY_REGION`.
+    ///
+    /// On the ring the window is a read-only shared mapping, so it always
+    /// remaps; the caller's `backing_changed` drops the old pins.
     fn swap_slot1(&mut self, target: &Slot1Target<'_>, prefer_inplace_memcpy: bool) -> Result<()> {
+        let ring = self.vm.is_ring();
         if let (Some(Slot1Backing::HotSwapWindow(map)), Slot1Target::HotSwapWindow(mat)) =
             (self.slot1.as_mut(), target)
         {
-            if prefer_inplace_memcpy {
+            if prefer_inplace_memcpy && !ring {
                 let dst = map.as_mut_slice();
                 let new_len = mat.cwasm_bytes.len();
                 dst[..new_len].copy_from_slice(&mat.cwasm_bytes);
@@ -3171,7 +3185,7 @@ impl WarmVm {
                 self.slot1_sha256 = mat.sha256;
                 return Ok(());
             }
-            mat.remap_ro_fixed(map.as_mut_ptr(), map.len())?;
+            mat.remap_ro_fixed(map.as_mut_ptr(), map.len(), ring)?;
             self.slot1_written_len = mat.cwasm_len;
             self.slot1_dirty_from_memfd = false;
             self.slot1_sha256 = mat.sha256;
@@ -3194,7 +3208,7 @@ impl WarmVm {
         }
         let (new_backing, new_len, new_sha) = match target {
             Slot1Target::HotSwapWindow(mat) => (
-                Slot1Backing::HotSwapWindow(mat.map_ro()?),
+                Slot1Backing::HotSwapWindow(mat.map_ro(ring)?),
                 mat.cwasm_len,
                 mat.sha256,
             ),

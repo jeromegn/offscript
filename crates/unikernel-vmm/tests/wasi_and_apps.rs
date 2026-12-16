@@ -8,7 +8,7 @@
 //!    and `WarmVm::hot_swap_fixed` (0 leaked host FDs, 0 leaked `/tmp` files,
 //!    0 leaked `argv`/`env`).
 
-use kvm_ioctls::Kvm;
+use offscript_unikernel_vmm::ring_backend;
 use offscript_unikernel_abi::{CALL_UNIT_TO_UNIT, HOST_CAP_ALL, STATUS_ERR, STATUS_OK};
 use offscript_unikernel_vmm::snapshot::{
     MaterializedSlot1, MaterializedSnapshot, Slot1Target, WarmVm,
@@ -576,7 +576,7 @@ const WASI_TENANT_B_WAT: &str = r#"
 
 #[test]
 fn kvm_standalone_wasip1_zero_vmexit_tmpfs_clock_and_random() {
-    let kvm = Kvm::new().expect("open /dev/kvm");
+    let kvm = ring_backend::open_kvm().expect("open /dev/kvm");
     let kernel = load_kernel();
     let cwasm = precompile_for_unikernel(WASI_ZERO_VMEXIT_TMPFS_WAT.as_bytes(), 256 << 10)
         .expect("precompile WASI tmpfs WAT");
@@ -608,7 +608,7 @@ fn kvm_standalone_wasip1_zero_vmexit_tmpfs_clock_and_random() {
 
 #[test]
 fn kvm_standalone_wasip1_args_env_host_dir_escape_rejection_and_proc_exit() {
-    let kvm = Kvm::new().expect("open /dev/kvm");
+    let kvm = ring_backend::open_kvm().expect("open /dev/kvm");
     let kernel = load_kernel();
 
     let parent = unique_temp_dir("host_dir");
@@ -682,7 +682,7 @@ fn kvm_standalone_wasip1_args_env_host_dir_escape_rejection_and_proc_exit() {
 
 #[test]
 fn kvm_cross_tenant_vfs_isolation_across_reset_and_hotswap() {
-    let kvm = Kvm::new().expect("open /dev/kvm");
+    let kvm = ring_backend::open_kvm().expect("open /dev/kvm");
     let elf_bytes = fs::read(locate_unikernel_elf()).expect("read unikernel ELF");
     let rt_cwasm = precompile_for_unikernel(WASI_L0_RUNTIME_WAT.as_bytes(), 256 << 10)
         .expect("precompile WASI L0 runtime");
@@ -711,9 +711,7 @@ fn kvm_cross_tenant_vfs_isolation_across_reset_and_hotswap() {
     let slot1_a = MaterializedSlot1::from_bytes(&cwasm_a).unwrap();
     let slot1_b = MaterializedSlot1::from_bytes(&cwasm_b).unwrap();
 
-    let cpuid = kvm
-        .get_supported_cpuid(kvm_bindings::KVM_MAX_CPUID_ENTRIES)
-        .expect("get_supported_cpuid");
+    let cpuid = ring_backend::supported_cpuid(&kvm).expect("get_supported_cpuid");
     let mut vm = WarmVm::restore_pooled(
         &kvm,
         &cpuid,
@@ -947,7 +945,7 @@ fn random_run_request() -> RunRequest<'static> {
 /// reset) given the same seed draw the same bytes.
 #[test]
 fn kvm_wasi_random_get_never_repeats_across_boots_restores_and_resets() {
-    let kvm = Kvm::new().expect("open /dev/kvm");
+    let kvm = ring_backend::open_kvm().expect("open /dev/kvm");
     let elf_bytes = fs::read(locate_unikernel_elf()).expect("read unikernel ELF");
     let req = random_run_request();
     let hex = |status: u32, console: &str| -> String {
@@ -979,7 +977,7 @@ fn kvm_wasi_random_get_never_repeats_across_boots_restores_and_resets() {
     let l0_template = MaterializedSnapshot::from_layers(&l0_layer, &[]).unwrap();
     let tenant = precompile_for_unikernel(random_tenant_wat().as_bytes(), 256 << 10).unwrap();
     let slot1 = MaterializedSlot1::from_bytes(&tenant).unwrap();
-    let cpuid = kvm.get_supported_cpuid(kvm_bindings::KVM_MAX_CPUID_ENTRIES).unwrap();
+    let cpuid = ring_backend::supported_cpuid(&kvm).unwrap();
     let shell = |seed: [u64; 4]| {
         let target = Some(Slot1Target::HotSwapWindow(&slot1));
         WarmVm::restore_pooled(&kvm, &cpuid, &kernel, &l0_template, &[], target, seed, 0).expect("restore shell")
@@ -1016,7 +1014,7 @@ fn kvm_wasi_random_get_never_repeats_across_boots_restores_and_resets() {
 #[test]
 #[ignore]
 fn kvm_wasi_random_get_throughput_benchmark() {
-    let kvm = Kvm::new().expect("open /dev/kvm");
+    let kvm = ring_backend::open_kvm().expect("open /dev/kvm");
     let kernel = load_kernel();
     let cwasm = precompile_for_unikernel(standalone(&random_bench_tenant_wat()).as_bytes(), 256 << 10).unwrap();
     for round in 0..3 {

@@ -22,6 +22,7 @@
 //!    `--link runtime` unit) against host `offscript run`.
 
 use kvm_ioctls::Kvm;
+use offscript_unikernel_vmm::ring_backend;
 use object::read::elf::ElfFile64;
 use object::{Endianness, Object, ObjectSection, ObjectSymbol};
 use offscript_unikernel_abi::{
@@ -451,7 +452,7 @@ fn report_ab(what: &str, [fixed, legacy]: [LayoutMedians; 2]) {
 
 #[test]
 fn kvm_fixed_gc_heap_wasm_gc_card_stress_parity_and_ab_cycles() {
-    let kvm = Kvm::new().expect("opening /dev/kvm");
+    let kvm = ring_backend::open_kvm().expect("opening /dev/kvm");
     let kernel = load_kernel();
     let req = RunRequest {
         export_name: "card_stress",
@@ -490,7 +491,7 @@ fn js_report_line(console: &str) -> (&str, Option<u64>) {
 
 #[test]
 fn kvm_fixed_gc_heap_js_object_graph_gc_stress_parity_and_ab() {
-    let kvm = Kvm::new().expect("opening /dev/kvm");
+    let kvm = ring_backend::open_kvm().expect("opening /dev/kvm");
     let kernel = load_kernel();
     let wasm = compile_js("graph", JS_GRAPH_STRESS);
     let req = RunRequest {
@@ -550,7 +551,7 @@ fn kvm_fixed_gc_heap_js_object_graph_gc_stress_parity_and_ab() {
 /// (`examples/loop.ts`): what the fixed layout costs in page-table frames.
 #[test]
 fn kvm_fixed_gc_heap_native_typescript_footprint_ab() {
-    let kvm = Kvm::new().expect("opening /dev/kvm");
+    let kvm = ring_backend::open_kvm().expect("opening /dev/kvm");
     let kernel = load_kernel();
     let source = std::fs::read_to_string(workspace_root().join("examples/loop.ts")).unwrap();
     let wasm = compile_source("loop", "ts", &source);
@@ -621,7 +622,7 @@ fn host_fixed_gc_heap_store_runs_rejects_overlap_and_remaps_after_drop() {
 /// both host Slot 3 backings.
 #[test]
 fn kvm_stage1_2m_lazy_memory_selftest_split_unmap_remap_recycle() {
-    let kvm = Kvm::new().expect("opening /dev/kvm");
+    let kvm = ring_backend::open_kvm().expect("opening /dev/kvm");
     let kernel = load_kernel();
     for (backing, backing_name) in [
         (HugepageMode::SharedSlot0Only.oneshot_slot3_backing(), "4k+log"),
@@ -675,7 +676,10 @@ struct ArmSamples {
 /// prefaulted), plus host userspace `offscript run`. Arms rotate each round.
 #[test]
 fn kvm_stage1_x_stage2_hugepage_ablation_js_graph_stress() {
-    let kvm = Kvm::new().expect("opening /dev/kvm");
+    let kvm = ring_backend::open_kvm().expect("opening /dev/kvm");
+    // The CPL3 ring has no stage 2: its rows report 0 S2 leaves, and the
+    // dirty-log stage-2 assertion below is KVM-only.
+    let ring = ring_backend::selected_backend().expect("backend").is_ring();
     let kernel = load_kernel();
     let wasm = compile_js("graph_paging", JS_GRAPH_STRESS);
     let req = RunRequest {
@@ -716,7 +720,11 @@ fn kvm_stage1_x_stage2_hugepage_ablation_js_graph_stress() {
             assert_eq!(r.exits, 1, "{}: GC must stay in Ring 0", arm.name);
             let (line, us) = js_report_line(&r.console);
             assert_eq!(line, JS_GRAPH_EXPECTED, "{}", arm.name);
-            let st2 = r.stage2_pages.expect("KVM stats fd pages_{4k,2m}");
+            let st2 = if ring {
+                Default::default()
+            } else {
+                r.stage2_pages.expect("KVM stats fd pages_{4k,2m}")
+            };
             let s = &mut samples[i];
             s.elapsed_us.push(us.expect("elapsed_ms"));
             s.setup_us.push(r.vm_setup_micros);
@@ -786,7 +794,9 @@ fn kvm_stage1_x_stage2_hugepage_ablation_js_graph_stress() {
         );
     }
     // Dirty logging keeps every Slot 3 stage-2 leaf at 4 KiB.
-    assert_eq!(med(&samples[1].pages_2m), med(&samples[0].pages_2m));
+    if !ring {
+        assert_eq!(med(&samples[1].pages_2m), med(&samples[0].pages_2m));
+    }
 }
 
 /// The small-VM case (`examples/loop.ts`, 512 KiB GC heap, 4 MiB Slot 3):
@@ -794,7 +804,7 @@ fn kvm_stage1_x_stage2_hugepage_ablation_js_graph_stress() {
 /// fault count, the dirty footprint and the Slot 3 high-watermark unchanged.
 #[test]
 fn kvm_stage1_2m_small_vm_footprint_unchanged() {
-    let kvm = Kvm::new().expect("opening /dev/kvm");
+    let kvm = ring_backend::open_kvm().expect("opening /dev/kvm");
     let kernel = load_kernel();
     let source = std::fs::read_to_string(workspace_root().join("examples/loop.ts")).unwrap();
     let wasm = compile_source("loop_paging", "ts", &source);
@@ -914,7 +924,7 @@ enum ParityRun {
 /// 5) sets the rounds.
 #[test]
 fn kvm_js_throughput_parity_ablation() {
-    let kvm = Kvm::new().expect("opening /dev/kvm");
+    let kvm = ring_backend::open_kvm().expect("opening /dev/kvm");
     let kernel = load_kernel();
     let whole = compile_js("graph_parity", JS_GRAPH_STRESS);
     let (runtime_wasm, unit_wasm) = compile_runtime_and_split_unit();

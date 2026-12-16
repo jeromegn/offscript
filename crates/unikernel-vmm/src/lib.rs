@@ -36,6 +36,8 @@ use object::elf::{PF_W, PT_LOAD};
 use object::read::elf::{ElfFile64, FileHeader as _, ProgramHeader as _};
 use object::Endianness;
 use offscript_unikernel_abi::*;
+use ring_backend::UnikernelBackend;
+use std::os::fd::{AsRawFd as _, FromRawFd as _, RawFd};
 use std::ptr;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use wasmtime::{Collector, Config, Engine, Inlining};
@@ -153,6 +155,44 @@ impl HostMapping {
         Ok(Self { ptr: raw.cast(), len })
     }
 
+    /// A fresh `memfd` of `len` bytes mapped `MAP_SHARED` read-write
+    /// (2 MiB-aligned and `MADV_HUGEPAGE` under [`HugepagePolicy::Huge2M`]).
+    /// The mapping keeps the file alive; the descriptor is closed. Unlike a
+    /// private mapping, its pages stay one page-cache copy across `fork()`
+    /// and under read-only long-term pins (see [`alloc_slot0`]).
+    pub fn shared_memfd(len: usize, policy: HugepagePolicy, name: &std::ffi::CStr) -> Result<Self> {
+        ensure!(len > 0 && len.is_multiple_of(PAGE_SIZE as usize), "unaligned mapping size {len}");
+        let fd = unsafe { libc::syscall(libc::SYS_memfd_create, name.as_ptr(), libc::MFD_CLOEXEC) };
+        if fd < 0 {
+            bail!("memfd_create({name:?}) failed: {}", std::io::Error::last_os_error());
+        }
+        // SAFETY: `fd` is a fresh descriptor owned here.
+        let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as RawFd) };
+        if unsafe { libc::ftruncate(fd.as_raw_fd(), len as libc::off_t) } != 0 {
+            bail!("ftruncate({name:?}, {len}) failed: {}", std::io::Error::last_os_error());
+        }
+        let prot = libc::PROT_READ | libc::PROT_WRITE;
+        let huge = policy.wants_2m_alignment() && len >= HUGE_PAGE_SIZE as usize;
+        let ptr = if huge {
+            hugepages::mmap_2m_aligned(len, prot, libc::MAP_SHARED, fd.as_raw_fd(), 0)
+                .map_err(|e| anyhow::anyhow!("2 MiB-aligned shared mmap({name:?}, {len}) failed: {e}"))?
+        } else {
+            let raw = unsafe {
+                libc::mmap(ptr::null_mut(), len, prot, libc::MAP_SHARED, fd.as_raw_fd(), 0)
+            };
+            if raw == libc::MAP_FAILED {
+                bail!("shared mmap({name:?}, {len}) failed: {}", std::io::Error::last_os_error());
+            }
+            raw.cast()
+        };
+        if huge && matches!(policy, HugepagePolicy::Huge2M) {
+            // Best effort: honoured where shmem THP is `advise` or wider;
+            // `finish_slot0` collapses explicitly otherwise.
+            let _ = hugepages::madvise_hugepage(ptr, len);
+        }
+        Ok(Self { ptr, len })
+    }
+
     /// `/proc/self/smaps` record of the VMA backing this mapping.
     pub fn smaps(&self) -> std::io::Result<Option<VmaSmaps>> {
         hugepages::inspect_vma_smaps(self.ptr)
@@ -264,18 +304,37 @@ pub(crate) fn seed_or_fresh(seed: [u64; 4]) -> [u64; 4] {
     if seed == [0; 4] { fresh_rng_seed() } else { seed }
 }
 
+/// Slot 0 is a `MAP_SHARED` `memfd` when new microVMs run on the
+/// `/dev/offscript-ring` module.
+///
+/// The module long-term pins (`FOLL_LONGTERM`) every page the guest touches,
+/// and Linux unshares, that is copies, a page of a private mapping even for
+/// a read-only long-term pin unless it is exclusively owned anonymous
+/// memory. Private Slot 0 pages stop being exclusive after `fork()` (the
+/// `density_bench` workers fork after loading the image), so each process
+/// would end up with its own copy of every Slot 0 page its tenants read. A
+/// shared mapping is not a CoW mapping: every process and every VM pins the
+/// same page-cache pages. KVM needs no pins and keeps the private mapping.
+fn slot0_shared_memfd() -> bool {
+    matches!(ring_backend::selected_backend(), Ok(UnikernelBackend::Ring))
+}
+
 /// Allocate the shared Slot 0 host mapping for `mode`.
 fn alloc_slot0(len: usize, mode: HugepageMode) -> Result<HostMapping> {
+    if slot0_shared_memfd() {
+        return HostMapping::shared_memfd(len, mode.slot0_policy(), c"offscript-slot0");
+    }
     HostMapping::anonymous_with_policy(len, mode.slot0_policy())
 }
 
 /// After Slot 0 is populated: synchronously collapse any 2 MiB region whose
 /// fault-time THP allocation fell back to 4 KiB pages (fragmented hosts),
 /// retrying each failed region a few times. Runs once per image (not per VM);
-/// already-huge regions return immediately.
+/// already-huge regions return immediately. A shared `memfd` Slot 0 is
+/// collapsed whatever `shmem_enabled` says (`MADV_COLLAPSE` ignores it).
 fn finish_slot0(slot0: &HostMapping, mode: HugepageMode) {
     if mode.slot0_policy() == HugepagePolicy::Huge2M
-        && HostHugepageCaps::get().anon_thp_on_madvise()
+        && (HostHugepageCaps::get().anon_thp_on_madvise() || slot0_shared_memfd())
     {
         hugepages::collapse_2m_regions(slot0.as_mut_ptr(), slot0.len(), 4);
     }
@@ -1213,7 +1272,7 @@ mod tests {
 
     #[test]
     fn kvm_boots_64bit_and_executes_aot_simd_float_math_and_host_hooks() {
-        let kvm = Kvm::new().expect("opening /dev/kvm");
+        let kvm = crate::ring_backend::open_kvm().expect("opening /dev/kvm");
         let kernel = load_built_unikernel();
 
         let wat = br#"
@@ -1262,7 +1321,7 @@ mod tests {
 
     #[test]
     fn kvm_executes_wasm_gc_structs_arrays_and_generational_collection() {
-        let kvm = Kvm::new().expect("opening /dev/kvm");
+        let kvm = crate::ring_backend::open_kvm().expect("opening /dev/kvm");
         let kernel = load_built_unikernel();
 
         // Allocates 25,000 GC structs + boxed f64 arrays inside a 512 KiB initial
@@ -1325,7 +1384,7 @@ mod tests {
 
     #[test]
     fn kvm_shared_slot0_multi_tenant_burst_latency_and_footprint() {
-        let kvm = Kvm::new().expect("opening /dev/kvm");
+        let kvm = crate::ring_backend::open_kvm().expect("opening /dev/kvm");
         let kernel = load_built_unikernel();
 
         // Native-TypeScript-shaped Wasm GC closure (`call_ref` + captured struct env).
@@ -1407,7 +1466,7 @@ mod tests {
 
     #[test]
     fn kvm_ring0_idt_traps_recover_oob_div0_unreachable_and_stack_overflow_with_zero_vmexits() {
-        let kvm = Kvm::new().expect("opening /dev/kvm");
+        let kvm = crate::ring_backend::open_kvm().expect("opening /dev/kvm");
         let kernel = load_built_unikernel();
 
         let wat = br#"
@@ -1537,7 +1596,7 @@ mod tests {
 
     #[test]
     fn kvm_executes_real_offscript_native_typescript() {
-        let kvm = Kvm::new().expect("opening /dev/kvm");
+        let kvm = crate::ring_backend::open_kvm().expect("opening /dev/kvm");
         let kernel = load_built_unikernel();
 
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -1580,7 +1639,7 @@ mod tests {
 
     #[test]
     fn kvm_executes_real_offscript_es2025_javascript_promises_weakref_math_and_regexp() {
-        let kvm = Kvm::new().expect("opening /dev/kvm");
+        let kvm = crate::ring_backend::open_kvm().expect("opening /dev/kvm");
         let kernel = load_built_unikernel();
 
         let js_source = r#"
@@ -1663,7 +1722,7 @@ Promise.resolve(acc.total).then(v => {
 
     #[test]
     fn kvm_executes_split_link_runtime_with_shared_slot0_runtime_and_lazy_regex_engine() {
-        let kvm = Kvm::new().expect("opening /dev/kvm");
+        let kvm = crate::ring_backend::open_kvm().expect("opening /dev/kvm");
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let root = manifest.parent().unwrap().parent().unwrap();
         let cli = root.join("target/test262/offscript");
@@ -1808,7 +1867,7 @@ Promise.resolve(acc.total).then(v => {
     fn shared_l0_fixture() -> &'static SharedL0Fixture {
         static FIXTURE: std::sync::OnceLock<SharedL0Fixture> = std::sync::OnceLock::new();
         FIXTURE.get_or_init(|| {
-            let kvm = Kvm::new().expect("opening /dev/kvm");
+            let kvm = crate::ring_backend::open_kvm().expect("opening /dev/kvm");
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let root = manifest.parent().unwrap().parent().unwrap();
             let cli = root.join("target/test262/offscript");
@@ -1933,7 +1992,7 @@ Promise.resolve(acc.total).then(v => {
 
     #[test]
     fn kvm_l0_generic_es2025_base_snapshot_boots_two_distinct_tenant_apps() {
-        let kvm = Kvm::new().expect("opening /dev/kvm");
+        let kvm = crate::ring_backend::open_kvm().expect("opening /dev/kvm");
         let fix = shared_l0_fixture();
 
         let unit_app1 = compile_split_unit(
@@ -2039,7 +2098,7 @@ Promise.resolve(c.inc(32)).then(v => console.log("app2:", v, wr.deref().tag, Dat
 
     #[test]
     fn kvm_l1_layered_custom_app_delta_snapshot_and_multiturn_request_loop() {
-        let kvm = Kvm::new().expect("opening /dev/kvm");
+        let kvm = crate::ring_backend::open_kvm().expect("opening /dev/kvm");
         let fix = shared_l0_fixture();
 
         // Heavy custom app: builds a 500-entry Map table during $init (captured ONCE in L1!),
@@ -2169,15 +2228,24 @@ __es.module_host = (op, req) => {
             p50_req,
         );
 
+        // A ring reset drops every Slot 3 page (no dirty log), so the next
+        // request re-faults (pins and copies) each page it touches: the reset
+        // cost moves into the request. Hold the ring to a looser bar.
+        let bar = if crate::ring_backend::selected_backend().unwrap().is_ring() { 450 } else { 150 };
         assert!(
-            p50_req < 150,
-            "expected L1 post-reset request p50 < 150 us, got {p50_req} us"
+            p50_req < bar,
+            "expected L1 post-reset request p50 < {bar} us, got {p50_req} us"
         );
     }
 
     #[test]
     fn kvm_l2_cooperative_and_preemptive_mid_loop_suspend_resume_and_fork_entropy() {
-        let kvm = Kvm::new().expect("opening /dev/kvm");
+        // Raw KVM VmFds and a mid-execution (preemptive) L2, which the ring refuses.
+        if crate::ring_backend::selected_backend().unwrap().is_ring() {
+            eprintln!("skipped on the ring backend (raw KVM VmFd, preemptive L2)");
+            return;
+        }
+        let kvm = crate::ring_backend::open_kvm().expect("opening /dev/kvm");
         let fix = shared_l0_fixture();
 
         // --- Part A: Cooperative L2 suspend at HC_YIELD_ASYNC (Wasm GC + linear mem) ---
@@ -2493,7 +2561,7 @@ console.log("preempt-done:" + acc + ":" + obj.step + ":" + r1 + ":" + r2);
 
     #[test]
     fn kvm_high_density_cow_worker_pool_benchmark() {
-        let kvm = std::sync::Arc::new(Kvm::new().expect("opening /dev/kvm"));
+        let kvm = std::sync::Arc::new(crate::ring_backend::open_kvm().expect("opening /dev/kvm"));
         let fix = shared_l0_fixture();
 
         let unit_app = compile_split_unit(
@@ -2873,7 +2941,7 @@ __es.module_host = (op, req) => {
         eprintln!("Host hugepage capabilities: {}", caps.summary());
         let thp = caps.anon_thp_on_madvise();
         let exec_huge = caps.kvm_exec_hugepages_allowed();
-        let kvm = Kvm::new().expect("opening /dev/kvm");
+        let kvm = crate::ring_backend::open_kvm().expect("opening /dev/kvm");
         let fix = shared_l0_fixture();
         let huge = HUGE_PAGE_SIZE as usize;
 
@@ -2887,6 +2955,13 @@ __es.module_host = (op, req) => {
             s0.start, s0.end, s0.size_kib, s0.rss_kib, s0.anon_huge_pages_kib, s0.thp_eligible, s0.vm_flags
         );
         assert!(s0.has_vm_flag("hg"), "Slot 0 must carry MADV_HUGEPAGE: {s0:?}");
+        // On the ring Slot 0 is a shared memfd: its THPs are shmem ones.
+        let ring = crate::ring_backend::selected_backend().unwrap().is_ring();
+        if ring {
+            assert!(s0.shmem_pmd_mapped_kib > 0, "shared Slot 0 has no THP backing: {s0:?}");
+            eprintln!("ring backend: no stage 2 to inspect, skipping the KVM stage-2 checks");
+            return;
+        }
         if thp {
             assert!(s0.anon_huge_pages_kib > 0, "Slot 0 has no THP backing: {s0:?}");
         }
@@ -2997,7 +3072,7 @@ __es.module_host = (op, req) => {
         drop(builder);
         let tenant = pool::TenantApp::from_cwasm_and_l1("hp", &unit, &fix.l0_layer, l1_layer)
             .expect("building hugepage TenantApp");
-        let cpuid = kvm.get_supported_cpuid(KVM_MAX_CPUID_ENTRIES).unwrap();
+        let cpuid = crate::ring_backend::supported_cpuid(&kvm).unwrap();
         let restore = |mode: HugepageMode, seed: u64| {
             snapshot::WarmVm::restore_pooled_with_hugepages(
                 &kvm,

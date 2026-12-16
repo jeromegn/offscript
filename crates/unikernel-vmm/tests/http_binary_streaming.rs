@@ -16,7 +16,7 @@
 //! `tests/host_capabilities.rs`). Needs `/dev/kvm`, the guest ELF and a built
 //! `offscript` rlib (`agent-cargo.sh build --bin offscript`).
 
-use kvm_ioctls::Kvm;
+use offscript_unikernel_vmm::ring_backend;
 use offscript_unikernel_abi::*;
 use offscript_unikernel_vmm::host_capabilities::{FetchResponseSpec, OutboundFetchRequest};
 use offscript_unikernel_vmm::snapshot::spsc::SpscConfig;
@@ -61,7 +61,12 @@ fn http_bridge_source() -> (String, String) {
 
 /// Build a helper linked against the built `liboffscript.rlib` that compiles a
 /// split unit with `JavascriptOptions { host_fetch: true }`.
+/// `OFFSCRIPT_DW2_COMPILER` names a prebuilt helper instead, for hosts without
+/// `rustc` (the `offscript_ring` QEMU harness).
 fn build_compiler(root: &PathBuf, cache_dir: &PathBuf) -> PathBuf {
+    if let Some(prebuilt) = std::env::var_os("OFFSCRIPT_DW2_COMPILER") {
+        return PathBuf::from(prebuilt);
+    }
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("target"));
@@ -145,7 +150,7 @@ fn compile_wasm(fix_dir: &PathBuf, compiler: &PathBuf, name: &str, js: &str) -> 
 fn fixture() -> &'static Fixture {
     static FIXTURE: OnceLock<Fixture> = OnceLock::new();
     FIXTURE.get_or_init(|| {
-        let kvm = Kvm::new().expect("opening /dev/kvm");
+        let kvm = ring_backend::open_kvm().expect("opening /dev/kvm");
         let root = repo_root();
         let elf = std::fs::read(root.join("target/x86_64-unknown-none/test262/offscript-unikernel"))
             .expect("reading built offscript-unikernel ELF");
@@ -216,7 +221,7 @@ fn http_vm(name: &str, handler_js: &str) -> WarmVm {
     );
     let wasm = compile_wasm(&fix.cache_dir, &fix.compiler, name, &js);
     let unit = precompile_for_unikernel(&wasm, GC_HEAP_BYTES).unwrap();
-    let kvm = Kvm::new().unwrap();
+    let kvm = ring_backend::open_kvm().unwrap();
     let mut vm = WarmVm::restore_from_layers(&kvm, &fix.kernel, &fix.l0_template, &[], Some(&unit), [7, 8, 9, 10], 1)
         .expect("restoring handler VM from L0");
     let (_l1, console) = vm
