@@ -6,6 +6,7 @@ extern crate alloc;
 mod bare_metal;
 mod idt;
 mod mem;
+mod ring;
 mod ring0_net;
 mod vm_traps;
 
@@ -55,9 +56,17 @@ global_asm!(
 /// Synchronous `OUT dx, eax` hypercall. Deliberately omits `nomem` so LLVM
 /// treats every host exit as a compiler memory barrier over Slot 2 (`ControlPage`
 /// + `SLOT2_INGRESS_GPA`), which the host VMM may update before resuming the vCPU.
+/// At CPL3 under `/dev/offscript-ring` (`FLAG_CPL3_RING`, where `out` is
+/// privileged) the same exit is a ring `syscall`.
 #[inline(always)]
 pub(crate) fn hypercall(opcode: u16, arg: u32) {
-    if bare_metal::active() {
+    // One `ControlPage::flags` load selects the backend on every call, so a
+    // snapshot resumes correctly on whichever backend restores it.
+    let flags = unsafe { ptr::read_volatile(&raw const control_page().flags) };
+    if (flags & (FLAG_CPL3_RING | FLAG_BARE_METAL)) != 0 {
+        if (flags & FLAG_CPL3_RING) != 0 {
+            return ring::hypercall(opcode, arg);
+        }
         // `FLAG_BARE_METAL`: no VMM; console/done/panic go to COM1 + shutdown.
         return bare_metal::hypercall(opcode, arg);
     }
@@ -388,7 +397,7 @@ const ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
 
 /// Ensure `PD0[pd_idx]` points to a 4 KiB page table, splitting a 2 MiB hugepage
 /// on demand if Slot 1 `.cwasm` extends past the 16 MiB pre-allocated PT pool.
-unsafe fn ensure_slot1_pt(pd_idx: usize) -> Result<*mut u64> {
+unsafe fn ensure_slot1_pt(pd_idx: usize, tlb: &mut ring::TlbBatch) -> Result<*mut u64> {
     let pde_ptr = unsafe { (PD0_GPA as *mut u64).add(pd_idx) };
     let pde = unsafe { core::ptr::read_volatile(pde_ptr) };
     if (pde & PTE_P) == 0 {
@@ -409,9 +418,10 @@ unsafe fn ensure_slot1_pt(pd_idx: usize) -> Result<*mut u64> {
     }
     unsafe {
         core::ptr::write_volatile(pde_ptr, pt_gpa | PTE_P);
-        // Flush stale 2 MiB TLB entry before mutating 4 KiB PTEs.
-        asm!("invlpg [{}]", in(reg) base_2m, options(nostack, preserves_flags));
     }
+    // Flush the stale 2 MiB TLB entry before mutating 4 KiB PTEs (on the ring
+    // module: re-sync the whole window when the batch drops).
+    tlb.leaf(base_2m, HUGE_PAGE_SIZE);
     Ok(pt)
 }
 
@@ -449,12 +459,15 @@ pub(crate) fn set_slot1_executable(ptr: *const u8, len: usize, executable: bool)
     if start < SLOT1_GPA || end > slot1_end || (start & (PAGE_SIZE - 1)) != 0 {
         bail!("code range {start:#x}..{end:#x} outside Slot 0/1 window");
     }
+    // In Ring 0 each PTE is flushed with `invlpg` as it changes; on the ring
+    // module the range is re-synced with one syscall after the loop.
+    let mut tlb = ring::TlbBatch::new();
     let mut addr = start;
     while addr < end {
         let pd_idx = (addr >> 21) as usize;
         let pt_idx = ((addr >> 12) & 0x1ff) as usize;
         unsafe {
-            let pt = ensure_slot1_pt(pd_idx)?;
+            let pt = ensure_slot1_pt(pd_idx, &mut tlb)?;
             let pte = pt.add(pt_idx);
             let cur = core::ptr::read_volatile(pte);
             let updated = if executable {
@@ -463,8 +476,8 @@ pub(crate) fn set_slot1_executable(ptr: *const u8, len: usize, executable: bool)
                 (cur | PTE_P | PTE_NX) & !PTE_RW
             };
             core::ptr::write_volatile(pte, updated);
-            asm!("invlpg [{}]", in(reg) addr, options(nostack, preserves_flags));
         }
+        tlb.leaf(addr, PAGE_SIZE);
         addr += PAGE_SIZE;
     }
     Ok(())
@@ -1211,6 +1224,9 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
         // and future tenant VMs wake up right after this `out dx, eax` with their
         // `unit.cwasm` mapped into Slot 1 and fresh ControlPage fields in Slot 2.
         hypercall(HC_SNAPSHOT_L0_READY, 0);
+        // The waking backend may differ from the one that took the snapshot
+        // (KVM <-> `/dev/offscript-ring`): fault delivery first.
+        ring::rearm_after_wake();
 
         let wake_flags = read_ctrl(&raw const ctrl.flags);
         if (wake_flags & FLAG_SHUTDOWN) != 0 {

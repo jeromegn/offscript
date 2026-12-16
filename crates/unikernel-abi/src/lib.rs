@@ -1,5 +1,8 @@
 #![no_std]
 
+pub mod ring;
+pub use ring::*;
+
 /// Magic value stored in [`ControlPage::magic`] (`"OFFSUNI1"`).
 pub const CONTROL_MAGIC: u64 = 0x4f46_4653_554e_4931;
 
@@ -413,6 +416,12 @@ pub const FLAG_RING0_NVME: u32 = 1 << 10;
 /// Probe PCIe `virtio-net` in Ring 0 and run `#![no_std]` `smoltcp` + `rustls`
 /// for outbound `fetch()` (HTTP/HTTPS + DNS) and inbound `serve()` HTTP/1.1.
 pub const FLAG_RING0_NET: u32 = 1 << 11;
+/// The guest runs at CPL3 under `/dev/offscript-ring` (`offscript_ring.ko`)
+/// instead of Ring 0 in a KVM guest: hypercalls, `invlpg` and fault delivery
+/// go through the ring `syscall`s (see [`ring`]). The host sets it on every
+/// boot and restore on that backend and clears it on KVM, so one `L0`
+/// snapshot wakes on either backend; the guest re-reads it on wake.
+pub const FLAG_CPL3_RING: u32 = 1 << 12;
 /// Upper bound accepted by the guest for [`ControlPage::spsc_spin_us`].
 pub const SPSC_MAX_SPIN_US: u32 = 10_000;
 

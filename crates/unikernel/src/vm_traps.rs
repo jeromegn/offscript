@@ -26,10 +26,10 @@
 //! to Wasmtime's [`TRAP_HANDLER`] via [`dispatch_wasm_trap`].
 
 use alloc::vec::Vec;
-use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use crate::ring::TlbBatch;
 use offscript_unikernel_abi::{HUGE_PAGE_SIZE, PAGE_SIZE, PML4_GPA};
 
 const PTE_P: u64 = 1 << 0;
@@ -449,13 +449,6 @@ fn prot_to_pte_flags(prot_flags: u32) -> u64 {
     flags
 }
 
-#[inline(always)]
-unsafe fn invlpg(vaddr: u64) {
-    unsafe {
-        asm!("invlpg [{}]", in(reg) vaddr, options(nostack, preserves_flags));
-    }
-}
-
 #[inline]
 unsafe fn ensure_next_table(parent_gpa: u64, idx: usize) -> Option<u64> {
     let entry_ptr = (parent_gpa as *mut u64).wrapping_add(idx);
@@ -508,7 +501,14 @@ fn huge_window_eligible(cr2: u64, vma: &Vma) -> bool {
 /// Replace the 2 MiB leaf `pde` at `pde_ptr` (mapping `window`) by the 4 KiB
 /// page table at `pt_gpa`, which maps the same frames with the same flags,
 /// except entry `hole` (if any), which is left non-present.
-unsafe fn split_huge_pde(pde_ptr: *mut u64, pde: u64, window: u64, pt_gpa: u64, hole: Option<usize>) {
+unsafe fn split_huge_pde(
+    pde_ptr: *mut u64,
+    pde: u64,
+    window: u64,
+    pt_gpa: u64,
+    hole: Option<usize>,
+    tlb: &mut TlbBatch,
+) {
     let base = pde & HUGE_ADDR_MASK;
     let flags = pde & LEAF_FLAGS;
     let pt = pt_gpa as *mut u64;
@@ -522,9 +522,9 @@ unsafe fn split_huge_pde(pde_ptr: *mut u64, pde: u64, window: u64, pt_gpa: u64, 
     }
     unsafe {
         core::ptr::write_volatile(pde_ptr, pt_gpa | PTE_P | PTE_RW);
-        // Drops the 2 MiB TLB entry and every paging-structure cache entry.
-        invlpg(window);
     }
+    // Drops the 2 MiB TLB entry and every paging-structure cache entry.
+    tlb.leaf(window, HUGE_PAGE_SIZE);
 }
 
 /// Demand-commit the page at `cr2` from `#PF` if it falls in an accessible lazy
@@ -580,7 +580,7 @@ pub fn try_demand_commit(cr2: u64, error_code: u64) -> bool {
             }
         } else if (pde & PTE_PS) != 0 {
             core::ptr::write_volatile(pde_ptr, (pde & HUGE_ADDR_MASK) | flags | PTE_PS);
-            invlpg(vaddr);
+            crate::ring::flush_one(vaddr, HUGE_PAGE_SIZE);
             return true;
         }
         let Some(pt) = ensure_next_table(pd, pd_idx) else {
@@ -596,7 +596,7 @@ pub fn try_demand_commit(cr2: u64, error_code: u64) -> bool {
             DEMAND_COMMITS.fetch_add(1, Ordering::Relaxed);
         } else {
             core::ptr::write_volatile(pte_ptr, (cur & ADDR_MASK) | flags);
-            invlpg(vaddr);
+            crate::ring::flush_one(vaddr, PAGE_SIZE);
         }
     }
     true
@@ -610,6 +610,7 @@ pub fn try_demand_commit(cr2: u64, error_code: u64) -> bool {
 fn update_present_ptes(vaddr_start: u64, len: u64, prot_flags: u32) -> Result<(), ()> {
     let end = vaddr_start.saturating_add(len);
     let flags = prot_to_pte_flags(prot_flags);
+    let mut tlb = TlbBatch::new();
     let mut vaddr = vaddr_start & !(PAGE_SIZE - 1);
     while vaddr < end {
         let pd = match lookup_pd(vaddr) {
@@ -633,14 +634,14 @@ fn update_present_ptes(vaddr_start: u64, len: u64, prot_flags: u32) -> Result<()
                 if !same {
                     unsafe {
                         core::ptr::write_volatile(pde_ptr, (pde & HUGE_ADDR_MASK) | flags | PTE_PS);
-                        invlpg(window);
                     }
+                    tlb.leaf(window, HUGE_PAGE_SIZE);
                 }
                 vaddr = window + HUGE_PAGE_SIZE;
                 continue;
             }
             let pt_gpa = alloc_frame_zeroed().ok_or(())?;
-            unsafe { split_huge_pde(pde_ptr, pde, window, pt_gpa, None) };
+            unsafe { split_huge_pde(pde_ptr, pde, window, pt_gpa, None, &mut tlb) };
             // Re-read the PDE: now a 4 KiB page table.
             continue;
         }
@@ -651,7 +652,7 @@ fn update_present_ptes(vaddr_start: u64, len: u64, prot_flags: u32) -> Result<()
             let cur = core::ptr::read_volatile(pte_ptr);
             if (cur & PTE_P) != 0 {
                 core::ptr::write_volatile(pte_ptr, (cur & ADDR_MASK) | flags);
-                invlpg(vaddr);
+                tlb.leaf(vaddr, PAGE_SIZE);
             }
         }
         vaddr += PAGE_SIZE;
@@ -672,6 +673,9 @@ fn unmap_range(vaddr_start: u64, len: u64) {
     }
     // Never touch the boot identity map below the lazy zone.
     let mut vaddr = vaddr_start.max(LAZY_VMA_MIN) & !(PAGE_SIZE - 1);
+    // Frames are recycled before the batch syncs the ring module's tables;
+    // nothing reaches them through the unmapped addresses in between.
+    let mut tlb = TlbBatch::new();
     while vaddr < end {
         let pd = match lookup_pd(vaddr) {
             Ok(pd) => pd,
@@ -693,14 +697,14 @@ fn unmap_range(vaddr_start: u64, len: u64) {
             if covers {
                 unsafe {
                     core::ptr::write_volatile(pde_ptr, 0);
-                    invlpg(window);
+                    tlb.leaf(window, HUGE_PAGE_SIZE);
                     stack_push(&FREE_2M_HEAD, pde & HUGE_ADDR_MASK);
                 }
                 vaddr = window + HUGE_PAGE_SIZE;
                 continue;
             }
             let pt_gpa = (pde & HUGE_ADDR_MASK) + (pt_idx as u64) * PAGE_SIZE;
-            unsafe { split_huge_pde(pde_ptr, pde, window, pt_gpa, Some(pt_idx)) };
+            unsafe { split_huge_pde(pde_ptr, pde, window, pt_gpa, Some(pt_idx), &mut tlb) };
             vaddr += PAGE_SIZE;
             continue;
         }
@@ -712,12 +716,12 @@ fn unmap_range(vaddr_start: u64, len: u64) {
                     let cur = core::ptr::read_volatile(pte_ptr);
                     if (cur & PTE_P) != 0 {
                         core::ptr::write_volatile(pte_ptr, 0);
-                        invlpg(window + i * PAGE_SIZE);
+                        tlb.leaf(window + i * PAGE_SIZE, PAGE_SIZE);
                         free_frame(cur & ADDR_MASK);
                     }
                 }
                 core::ptr::write_volatile(pde_ptr, 0);
-                invlpg(window);
+                tlb.leaf(window, HUGE_PAGE_SIZE);
                 free_frame(pt);
             }
             vaddr = window + HUGE_PAGE_SIZE;
@@ -728,7 +732,7 @@ fn unmap_range(vaddr_start: u64, len: u64) {
             let cur = core::ptr::read_volatile(pte_ptr);
             if (cur & PTE_P) != 0 {
                 core::ptr::write_volatile(pte_ptr, 0);
-                invlpg(vaddr);
+                tlb.leaf(vaddr, PAGE_SIZE);
                 free_frame(cur & ADDR_MASK);
             }
         }
@@ -890,7 +894,7 @@ pub fn map_mmio_uc(phys_addr: u64, size: usize) -> Option<*mut u8> {
             let pt = ensure_next_table(pd, pd_idx)?;
             let pte_ptr = (pt as *mut u64).add(pt_idx);
             core::ptr::write_volatile(pte_ptr, (paddr & ADDR_MASK) | flags);
-            asm!("invlpg [{}]", in(reg) vaddr, options(nostack, preserves_flags));
+            crate::ring::flush_one(vaddr, PAGE_SIZE);
         }
         off += PAGE_SIZE;
     }

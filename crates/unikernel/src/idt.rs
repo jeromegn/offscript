@@ -12,6 +12,9 @@
 //!   `wasmtime_trap_handler_t` on the current stack (so any nested `#PF` can
 //!   still switch cleanly to `IST1`) with 0 `VMEXIT`s.
 //! - `#DF` (vector 8) runs on `IST2` (4 KiB) as a structured panic safety net.
+//!
+//! Under `/dev/offscript-ring` (`FLAG_CPL3_RING`) none of this is loaded: the
+//! module vectors the same faults to `crate::ring`'s CPL3 entry.
 
 use core::arch::{asm, global_asm};
 use core::fmt::Write as _;
@@ -40,6 +43,12 @@ static WASM_TRAP_COUNT: AtomicU64 = AtomicU64::new(0);
 #[inline]
 pub fn wasm_trap_count() -> u64 {
     WASM_TRAP_COUNT.load(Ordering::Relaxed)
+}
+
+/// Count a hardware trap forwarded to Wasmtime from the CPL3 ring fault path.
+#[inline]
+pub(crate) fn count_wasm_trap() {
+    WASM_TRAP_COUNT.fetch_add(1, Ordering::Relaxed);
 }
 
 #[repr(C, packed)]
@@ -277,8 +286,21 @@ unsafe extern "C" {
     static UNIKERNEL_ISR_STUBS: [u64; IDT_ENTRIES];
 }
 
-/// Install the 64-bit TSS (with `IST1`/`IST2`) and 32-entry Ring-0 IDT.
+/// Install the 64-bit TSS (with `IST1`/`IST2`) and 32-entry Ring-0 IDT, or,
+/// at CPL3 under `/dev/offscript-ring` (`FLAG_CPL3_RING`), where `lgdt`,
+/// `ltr` and `lidt` are privileged and the module delivers faults itself,
+/// register the CPL3 fault entry instead (`crate::ring`).
 pub fn init() {
+    if crate::ring::active() {
+        crate::ring::install_fault_handler();
+    } else {
+        init_ring0();
+    }
+}
+
+/// The Ring-0 half of [`init`] (also used when an `L0` snapshot taken on the
+/// ring module wakes on KVM).
+pub(crate) fn init_ring0() {
     unsafe {
         let gdt = GDT_GPA as *mut u64;
         // Preserve existing entries [0..3], append 16-byte 64-bit TSS descriptor at 0x18.
