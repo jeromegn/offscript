@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0
+# offscript_ring.ko = offscript_ring.c (via ring_main.c, since a composite
+# module may not share its name with one of its objects) + trampoline.S.
+obj-m := offscript_ring.o
+offscript_ring-y := ring_main.o trampoline.o
+# The trampoline switches CR3/GDT/IDT/stacks and returns through IRETQ; it is
+# not objtool-describable. It uses RET/CALL_NOSPEC/CALL_UNTRAIN_RET directly.
+OBJECT_FILES_NON_STANDARD_trampoline.o := y
