@@ -1,0 +1,5342 @@
+//! Automatic Live Host-Side Tier-2 Specialization on Real Traffic.
+//!
+//! Starts execution immediately in compiled Tier-1 native Wasm (zero Tier-0
+//! interpreter cold penalty). Hot scalar function bodies cross a lightweight,
+//! zero-allocation linear-memory heat counter threshold during live traffic and
+//! enqueue their candidate descriptor into a bounded linear-memory ring.
+//!
+//! At an empty-stack turn boundary, the runtime harvests the candidate's live
+//! 32-byte property IC cells (`src/lookups.rs`) and 8-byte dynamic call-IC cells
+//! from linear memory, compiles a Store-locked specialized Tier-2 `.wasm`/`.cwasm`
+//! on a background host worker thread (zero guest compiler RSS, zero request-turn
+//! stall, bounded `.cwasm` LRU cache shared across workers), and atomically swaps
+//! the candidate's `$fs_scalar_code_table` slot.
+//!
+//! Every specialized site retains an exact inline guard (`br_on_cast` + compact
+//! `shape_id`, `$fs_watch_epoch`, prototype identity, or `$Function` code index)
+//! falling back to the original Tier-1 runtime helper on any shape transition,
+//! property deletion, accessor redefinition, or prototype mutation.
+
+use anyhow::{Context, Result, bail, ensure};
+use sha2::{Digest, Sha256};
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use tarnik_ast::owned::CompactInstructions;
+use tarnik_ast::{
+    Global, Name, NameText, Nullable, Signature, WasmType as T, WatFunction, WatInstruction as W,
+    WatModule,
+};
+
+/// Prefix of exports added to owner modules so Tier-2 instances link cleanly.
+pub const EXPORT_PREFIX: &str = "offscript.tier2.";
+pub const CTRL_EXPORT: &str = "offscript.tier2.ctrl";
+pub const UID_EXPORT: &str = "offscript.tier2.uid";
+pub const HOOK_EXPORT: &str = "offscript.tier2.hook";
+pub const ENTRY_EXPORT: &str = "offscript.tier2.entry";
+pub const OWNER_IMPORT_MODULE: &str = "offscript-tier2-owner";
+
+/// Default per-function call count before Tier-2 feedback harvest.
+pub const DEFAULT_HEAT_THRESHOLD: u32 = 64;
+/// Maximum Tier-2 candidates instrumented per unit/module.
+pub const MAX_TIER2_CANDIDATES: usize = 64;
+/// Ring capacity in entries (matches `MAX_TIER2_CANDIDATES` so it cannot overflow).
+pub const RING_CAP: u32 = 64;
+pub const RING_MASK: u32 = RING_CAP - 1;
+/// Ring header bytes: `[ring_write: u32, ring_read: u32, in_flight: u32, cand_count: u32]`.
+pub const CTRL_HEADER_BYTES: u32 = 16;
+/// Bytes per ring entry: `[cand_idx: u32, prop_base: u32, prop_len_and_call_len: u32, call_base: u32]`.
+pub const RING_ENTRY_BYTES: u32 = 16;
+pub const CTRL_CANDS_OFFSET: u32 = CTRL_HEADER_BYTES + RING_CAP * RING_ENTRY_BYTES;
+/// Maximum Tier-2 specializations per function across `$fs_watch_epoch` drift.
+pub const MAX_TIER2_VERSIONS_PER_FUNC: u8 = 2;
+
+/// Explicit process-wide template registry bounds (`AGENTS.md`).
+pub const MAX_TIER2_REGISTERED_UNITS: usize = 256;
+pub const MAX_TIER2_REGISTRY_BYTES: usize = 32 << 20;
+
+/// Explicit host Tier-2 `.cwasm` / `.wasm` cache & background queue bounds (`AGENTS.md`).
+pub const MAX_TIER2_CWASM_ENTRIES: usize = 256;
+pub const MAX_TIER2_CWASM_BYTES: usize = 16 << 20;
+pub const MAX_IN_FLIGHT_TIER2_JOBS: usize = 64;
+
+/// Narrow compact shape word upper bound (`shape.id + 1 in 1..=61439`).
+const NARROW_SHAPE_WORD_MAX: i32 = 61_439;
+const CALL_PROPS_MASK: i32 = !(255 ^ crate::call_protocol::PLAIN);
+const CALL_FLIP_BITS: i32 = 1 | crate::call_protocol::AGNOSTIC;
+
+const SIDECAR_MAGIC: &[u8; 8] = b"FST2TPL1";
+
+thread_local! {
+    static COMPILE_SCOPE_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+static LAST_WHOLE_UID: AtomicU64 = AtomicU64::new(0);
+
+pub fn take_last_whole_unit_uid() -> Option<u64> {
+    match LAST_WHOLE_UID.swap(0, Ordering::AcqRel) {
+        0 => None,
+        uid => Some(uid),
+    }
+}
+
+/// RAII guard enabling Tier-1 heat/call-IC instrumentation for server & VM compiles
+/// while keeping one-shot CLI `offscript compile`/`run` and Test262 byte-identical.
+pub struct CompileScope {
+    _priv: (),
+}
+
+impl CompileScope {
+    pub fn enter() -> Self {
+        COMPILE_SCOPE_DEPTH.with(|d| d.set(d.get().saturating_add(1)));
+        Self { _priv: () }
+    }
+}
+
+impl Drop for CompileScope {
+    fn drop(&mut self) {
+        COMPILE_SCOPE_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
+/// Whether live Tier-2 instrumentation is active for the current compile.
+pub fn enabled() -> bool {
+    match env_override() {
+        Some(v) => v,
+        None => COMPILE_SCOPE_DEPTH.with(|d| d.get() > 0),
+    }
+}
+
+/// Whether live Tier-2 instrumentation will be active inside a server `CompileScope`.
+pub fn server_enabled() -> bool {
+    env_override().unwrap_or(true)
+}
+
+fn env_override() -> Option<bool> {
+    static OVERRIDE: OnceLock<Option<bool>> = OnceLock::new();
+    *OVERRIDE.get_or_init(|| {
+        let raw = std::env::var("OFFSCRIPT_LIVE_TIER2").ok()?;
+        match raw.trim() {
+            "0" | "false" | "off" | "no" => Some(false),
+            "1" | "true" | "on" | "yes" => Some(true),
+            _ => None,
+        }
+    })
+}
+
+pub fn heat_threshold() -> u32 {
+    static THRESHOLD: OnceLock<u32> = OnceLock::new();
+    *THRESHOLD.get_or_init(|| {
+        std::env::var("OFFSCRIPT_TIER2_THRESHOLD")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            .filter(|&v| v >= 1)
+            .unwrap_or(DEFAULT_HEAT_THRESHOLD)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Telemetry
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Default)]
+pub struct Tier2Telemetry {
+    pub instrumented_units: AtomicU64,
+    pub instrumented_candidates: AtomicU64,
+    pub feedback_submissions: AtomicU64,
+    pub cache_hits: AtomicU64,
+    pub background_compiles: AtomicU64,
+    pub specialized_installs: AtomicU64,
+    pub specialized_prop_sites: AtomicU64,
+    pub hoisted_receiver_reads: AtomicU64,
+    pub folded_negative_reads: AtomicU64,
+    pub specialized_call_sites: AtomicU64,
+}
+
+pub fn global_telemetry() -> &'static Tier2Telemetry {
+    static TEL: Tier2Telemetry = Tier2Telemetry {
+        instrumented_units: AtomicU64::new(0),
+        instrumented_candidates: AtomicU64::new(0),
+        feedback_submissions: AtomicU64::new(0),
+        cache_hits: AtomicU64::new(0),
+        background_compiles: AtomicU64::new(0),
+        specialized_installs: AtomicU64::new(0),
+        specialized_prop_sites: AtomicU64::new(0),
+        hoisted_receiver_reads: AtomicU64::new(0),
+        folded_negative_reads: AtomicU64::new(0),
+        specialized_call_sites: AtomicU64::new(0),
+    };
+    &TEL
+}
+
+// ---------------------------------------------------------------------------
+// Portable Candidate & Unit Templates (`Send + Sync`, Bounded Registry)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PropSiteKind {
+    ReadNamed,
+    ReadMethod,
+    ReadSplit,
+    StoreNamed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallSiteMeta {
+    pub cell_addr: u32,
+    pub arity: u8,
+}
+
+#[derive(Clone, Debug)]
+pub struct SmallCalleeTemplate {
+    pub code_idx: i32,
+    pub name: String,
+    pub params: Vec<(Option<Name>, T)>,
+    pub results: Vec<T>,
+    pub locals: Vec<(Name, T)>,
+    pub body: CompactInstructions,
+}
+
+#[derive(Clone, Debug)]
+pub struct Tier2CandidateTemplate {
+    pub cand_idx: u32,
+    pub code_idx: u32,
+    pub func_name: String,
+    pub params: Vec<(Option<Name>, T)>,
+    pub results: Vec<T>,
+    pub locals: Vec<(Name, T)>,
+    pub body: CompactInstructions,
+    pub prop_base: u32,
+    pub prop_bytes: u16,
+    pub prop_sites: Vec<(u32, PropSiteKind)>,
+    pub call_base: u32,
+    pub call_bytes: u16,
+    pub call_sites: Vec<CallSiteMeta>,
+    pub frame_site: Option<(String, ((u64, u32), u32))>,
+}
+
+#[derive(Clone, Debug)]
+pub enum OwnerLinkKind {
+    /// Split/dynamic unit linked against `(rt_inst, owner_inst)`.
+    SplitUnit {
+        runtime_namespace: String,
+        runtime_functions: BTreeMap<String, String>,
+        runtime_globals: BTreeMap<String, String>,
+        runtime_tables: BTreeMap<String, (usize, String)>,
+        runtime_tags: BTreeMap<String, String>,
+        non_collecting: BTreeSet<String>,
+    },
+    /// Standalone whole-program module linked against `owner_inst` alone.
+    WholeModule {
+        tables: BTreeMap<String, (usize, String)>,
+        tags: BTreeMap<String, String>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct Tier2UnitTemplates {
+    pub unit_uid: u64,
+    pub ctrl_addr: u32,
+    pub link: OwnerLinkKind,
+    /// Full canonical type groups (`(defined_names, wat_text)`) in module order.
+    pub types: Vec<(Vec<String>, String)>,
+    /// Functions exported from the owner module as `"offscript.tier2.f.<bare>"` -> import WAT `(func $name ...)`.
+    pub owner_functions: BTreeMap<String, String>,
+    /// Globals exported from the owner module as `"offscript.tier2.g.<bare>"` -> import type WAT.
+    pub owner_globals: BTreeMap<String, String>,
+    /// Small `PLAIN` scalar bodies in the same module eligible for direct cloning/inlining.
+    pub small_callees: BTreeMap<i32, SmallCalleeTemplate>,
+    /// Other Tier-2 candidates in the same module (`$fs_scalar_body_*` -> `code_idx`), rewritten to
+    /// indirect `$fs_scalar_code_table` calls (except self-recursion inside Tier-2).
+    pub sibling_candidates: BTreeMap<String, i32>,
+    pub candidates: Vec<Tier2CandidateTemplate>,
+    pub estimated_bytes: usize,
+}
+
+impl Tier2UnitTemplates {
+    pub fn candidate(&self, cand_idx: u32) -> Option<&Tier2CandidateTemplate> {
+        self.candidates.get(cand_idx as usize)
+    }
+}
+
+#[derive(Default)]
+struct BoundedTemplateRegistry {
+    map: HashMap<u64, Arc<Tier2UnitTemplates>>,
+    order: VecDeque<u64>,
+    bytes: usize,
+}
+
+impl BoundedTemplateRegistry {
+    fn insert(&mut self, tpl: Arc<Tier2UnitTemplates>) {
+        let uid = tpl.unit_uid;
+        if let Some(prev) = self.map.remove(&uid) {
+            self.bytes = self.bytes.saturating_sub(prev.estimated_bytes);
+            self.order.retain(|&k| k != uid);
+        }
+        if tpl.estimated_bytes > MAX_TIER2_REGISTRY_BYTES / 2 {
+            return;
+        }
+        while (self.map.len() >= MAX_TIER2_REGISTERED_UNITS
+            || self.bytes.saturating_add(tpl.estimated_bytes) > MAX_TIER2_REGISTRY_BYTES)
+            && let Some(old_uid) = self.order.pop_front()
+        {
+            if let Some(old) = self.map.remove(&old_uid) {
+                self.bytes = self.bytes.saturating_sub(old.estimated_bytes);
+            }
+        }
+        self.bytes += tpl.estimated_bytes;
+        self.map.insert(uid, tpl);
+        self.order.push_back(uid);
+    }
+
+    fn get(&self, uid: u64) -> Option<Arc<Tier2UnitTemplates>> {
+        self.map.get(&uid).cloned()
+    }
+}
+
+fn template_registry() -> &'static Mutex<BoundedTemplateRegistry> {
+    static REG: OnceLock<Mutex<BoundedTemplateRegistry>> = OnceLock::new();
+    REG.get_or_init(|| Mutex::new(BoundedTemplateRegistry::default()))
+}
+
+pub fn lookup_unit_templates(unit_uid: u64) -> Option<Arc<Tier2UnitTemplates>> {
+    template_registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(unit_uid)
+}
+
+pub fn register_unit_templates(tpl: Arc<Tier2UnitTemplates>) {
+    template_registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(tpl);
+}
+
+#[cfg(test)]
+pub fn registry_stats() -> (usize, usize) {
+    let g = template_registry().lock().unwrap_or_else(|e| e.into_inner());
+    (g.map.len(), g.bytes)
+}
+
+// ---------------------------------------------------------------------------
+// Live Feedback Summary & Digest
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SiteFeedback {
+    /// Narrow compact own data slot: primary `(shape_word, slot)` + up to 2 PIC secondaries.
+    OwnData {
+        primary: (i32, i32),
+        secondaries: Vec<(i32, i32)>,
+    },
+    /// Watched prototype-chain negative absence (`undefined` -> `ref.null any`).
+    NegativeAbsence {
+        recv_shape_word: i32,
+        watch_epoch: i32,
+        first_proto_id: i32,
+    },
+    /// Watched prototype-chain data property (`1` or `2` links up).
+    InheritedData {
+        recv_shape_word: i32,
+        anchor_id: i32,
+        watch_epoch: i32,
+        second_link: bool,
+        holder_slot: i32,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallFeedbackEntry {
+    pub ordinal: u16,
+    pub primary_code: i32,
+    pub secondary_code: Option<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tier2Feedback {
+    pub watch_epoch: i32,
+    pub prop_sites: BTreeMap<u32, SiteFeedback>,
+    pub call_sites: Vec<CallFeedbackEntry>,
+    pub depends_on_watch_epoch: bool,
+}
+
+impl Tier2Feedback {
+    pub fn is_empty(&self) -> bool {
+        self.prop_sites.is_empty() && self.call_sites.is_empty()
+    }
+
+    pub fn digest(&self) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(b"offscript-live-tier2-feedback-v1\0");
+        for (&site_addr, fb) in &self.prop_sites {
+            h.update(site_addr.to_le_bytes());
+            match fb {
+                SiteFeedback::OwnData {
+                    primary,
+                    secondaries,
+                } => {
+                    h.update([1u8, secondaries.len() as u8]);
+                    h.update(primary.0.to_le_bytes());
+                    h.update(primary.1.to_le_bytes());
+                    for &(sw, sl) in secondaries {
+                        h.update(sw.to_le_bytes());
+                        h.update(sl.to_le_bytes());
+                    }
+                }
+                SiteFeedback::NegativeAbsence {
+                    recv_shape_word,
+                    watch_epoch,
+                    first_proto_id,
+                } => {
+                    h.update([2u8]);
+                    h.update(recv_shape_word.to_le_bytes());
+                    h.update(watch_epoch.to_le_bytes());
+                    h.update(first_proto_id.to_le_bytes());
+                }
+                SiteFeedback::InheritedData {
+                    recv_shape_word,
+                    anchor_id,
+                    watch_epoch,
+                    second_link,
+                    holder_slot,
+                } => {
+                    h.update([3u8, u8::from(*second_link)]);
+                    h.update(recv_shape_word.to_le_bytes());
+                    h.update(anchor_id.to_le_bytes());
+                    h.update(watch_epoch.to_le_bytes());
+                    h.update(holder_slot.to_le_bytes());
+                }
+            }
+        }
+        h.update([0xff]);
+        for c in &self.call_sites {
+            h.update(c.ordinal.to_le_bytes());
+            h.update(c.primary_code.to_le_bytes());
+            h.update(c.secondary_code.unwrap_or(-1).to_le_bytes());
+        }
+        h.finalize().into()
+    }
+}
+
+#[inline]
+fn read_i32_le(bytes: &[u8], off: usize) -> Option<i32> {
+    let s = bytes.get(off..off + 4)?;
+    Some(i32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+/// Harvest structured `Tier2Feedback` for `cand` from its raw linear-memory
+/// property-site window (`prop_window` starting at `cand.prop_base`) and
+/// dynamic call-IC window (`call_window` starting at `cand.call_base`).
+pub fn harvest_candidate_feedback(
+    cand: &Tier2CandidateTemplate,
+    watch_epoch: i32,
+    prop_window: &[u8],
+    call_window: &[u8],
+) -> Tier2Feedback {
+    let mut prop_sites = BTreeMap::new();
+    let mut depends_on_watch_epoch = false;
+
+    for &(site_addr, kind) in &cand.prop_sites {
+        let Some(rel) = site_addr.checked_sub(cand.prop_base).map(|v| v as usize) else {
+            continue;
+        };
+        let Some(cell) = prop_window.get(rel..rel + 32) else {
+            continue;
+        };
+        let w4 = read_i32_le(cell, 4).unwrap_or(0);
+        let w8 = read_i32_le(cell, 8).unwrap_or(0);
+        let w12 = read_i32_le(cell, 12).unwrap_or(0);
+        let w16 = read_i32_le(cell, 16).unwrap_or(0);
+        let w20 = read_i32_le(cell, 20).unwrap_or(0);
+        let w24 = read_i32_le(cell, 24).unwrap_or(0);
+        let w28 = read_i32_le(cell, 28).unwrap_or(0);
+
+        if (1..=NARROW_SHAPE_WORD_MAX).contains(&w24) && (0..64).contains(&w28) {
+            // Narrow compact own data slot.
+            let mut secondaries = Vec::new();
+            if kind != PropSiteKind::StoreNamed && w8 == -16 {
+                for raw in [w4, w12, w16] {
+                    if raw > 0 {
+                        let sec_shape = ((raw as u32) >> 6) as i32;
+                        let sec_slot = raw & 63;
+                        if (1..=NARROW_SHAPE_WORD_MAX).contains(&sec_shape)
+                            && sec_shape != w24
+                            && !secondaries.iter().any(|&(s, _)| s == sec_shape)
+                            && secondaries.len() < 2
+                        {
+                            secondaries.push((sec_shape, sec_slot));
+                        }
+                    }
+                }
+            }
+            prop_sites.insert(
+                site_addr,
+                SiteFeedback::OwnData {
+                    primary: (w24, w28),
+                    secondaries,
+                },
+            );
+            continue;
+        }
+
+        if matches!(kind, PropSiteKind::ReadNamed | PropSiteKind::ReadSplit)
+            && w24 == 0
+            && (1..=NARROW_SHAPE_WORD_MAX).contains(&w8)
+            && (512..1024).contains(&w20)
+            && w16 > 0
+            && w16 == watch_epoch
+            && w12 > 0
+        {
+            depends_on_watch_epoch = true;
+            prop_sites.insert(
+                site_addr,
+                SiteFeedback::NegativeAbsence {
+                    recv_shape_word: w8,
+                    watch_epoch: w16,
+                    first_proto_id: w12,
+                },
+            );
+            continue;
+        }
+
+        if matches!(kind, PropSiteKind::ReadNamed | PropSiteKind::ReadMethod) && w24 >= 65_536 {
+            let recv_shape = w24 & 0xffff;
+            let anchor_id = (w24 >> 16) & 0xffff;
+            let cell_epoch = ((w28 as u32) >> 7) as i32;
+            let second_link = (w28 & 64) != 0;
+            let holder_slot = w28 & 63;
+            if (1..=NARROW_SHAPE_WORD_MAX).contains(&recv_shape)
+                && (1..32_768).contains(&anchor_id)
+                && cell_epoch > 0
+                && cell_epoch == watch_epoch
+                && (0..64).contains(&holder_slot)
+            {
+                depends_on_watch_epoch = true;
+                prop_sites.insert(
+                    site_addr,
+                    SiteFeedback::InheritedData {
+                        recv_shape_word: recv_shape,
+                        anchor_id,
+                        watch_epoch: cell_epoch,
+                        second_link,
+                        holder_slot,
+                    },
+                );
+            }
+        }
+    }
+
+    let mut call_sites = Vec::new();
+    for (ord, meta) in cand.call_sites.iter().enumerate() {
+        let Some(rel) = meta.cell_addr.checked_sub(cand.call_base).map(|v| v as usize) else {
+            continue;
+        };
+        let Some(cell) = call_window.get(rel..rel + 8) else {
+            continue;
+        };
+        let c0 = read_i32_le(cell, 0).unwrap_or(0);
+        let c1 = read_i32_le(cell, 4).unwrap_or(0);
+        if c0 > 0 {
+            let primary_code = c0 - 1;
+            let secondary_code = (c1 > 0 && c1 != c0).then_some(c1 - 1);
+            call_sites.push(CallFeedbackEntry {
+                ordinal: ord as u16,
+                primary_code,
+                secondary_code,
+            });
+        }
+    }
+
+    Tier2Feedback {
+        watch_epoch,
+        prop_sites,
+        call_sites,
+        depends_on_watch_epoch,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tier-1 Instrumentation (`instrument_split_unit` & `instrument_whole_module`)
+// ---------------------------------------------------------------------------
+
+struct ScannedCandidate {
+    code_idx: u32,
+    func_name: String,
+    insn_count: usize,
+    prop_sites: Vec<(u32, PropSiteKind)>,
+    prop_base: u32,
+    prop_bytes: u16,
+    call_count: usize,
+}
+
+fn classify_prop_callee(callee: &str) -> Option<PropSiteKind> {
+    match callee {
+        "$fs_read_named_property_at" | "$fs_unit_read_at" => Some(PropSiteKind::ReadNamed),
+        "$fs_read_method_at" | "$fs_unit_method_at" => Some(PropSiteKind::ReadMethod),
+        "$fs_property_split_at" | "$fs_unit_split_at" => Some(PropSiteKind::ReadSplit),
+        "$set_property_value_at" | "$fs_unit_store_at" => Some(PropSiteKind::StoreNamed),
+        _ => None,
+    }
+}
+
+fn classify_dynamic_call_arity(callee: &str) -> Option<u8> {
+    match callee {
+        "$fs_call_scalar0" | "$fs_unit_callback0" => Some(0),
+        "$fs_call_scalar1" | "$fs_unit_callback1" => Some(1),
+        "$fs_call_scalar2" | "$fs_unit_callback2" => Some(2),
+        "$fs_call_scalar3" | "$fs_unit_callback3" => Some(3),
+        _ => None,
+    }
+}
+
+fn scan_body_sites(
+    list: &[W],
+    prop_sites: &mut Vec<(u32, PropSiteKind)>,
+    call_count: &mut usize,
+    has_unsupported_raw: &mut bool,
+) {
+    for (idx, insn) in list.iter().enumerate() {
+        match insn {
+            W::Block {
+                label,
+                instructions,
+                ..
+            } => {
+                if label.as_str() == "$fs_split_done" || label.as_str() == "$fs_store_done" {
+                    continue;
+                }
+                scan_body_sites(
+                    &instructions.borrow(),
+                    prop_sites,
+                    call_count,
+                    has_unsupported_raw,
+                );
+            }
+            W::Loop { instructions, .. } => {
+                scan_body_sites(
+                    &instructions.borrow(),
+                    prop_sites,
+                    call_count,
+                    has_unsupported_raw,
+                );
+            }
+            W::If { then, r#else } => {
+                scan_body_sites(&then.borrow(), prop_sites, call_count, has_unsupported_raw);
+                if let Some(arm) = r#else {
+                    scan_body_sites(&arm.borrow(), prop_sites, call_count, has_unsupported_raw);
+                }
+            }
+            W::Try {
+                try_block,
+                catches,
+                catch_all,
+            } => {
+                scan_body_sites(
+                    &try_block.borrow(),
+                    prop_sites,
+                    call_count,
+                    has_unsupported_raw,
+                );
+                for (_, arm) in catches {
+                    scan_body_sites(&arm.borrow(), prop_sites, call_count, has_unsupported_raw);
+                }
+                if let Some(arm) = catch_all {
+                    scan_body_sites(&arm.borrow(), prop_sites, call_count, has_unsupported_raw);
+                }
+            }
+            W::Call(callee) => {
+                if let Some(kind) = classify_prop_callee(callee) {
+                    let valid_args = match kind {
+                        PropSiteKind::StoreNamed => {
+                            idx >= 1
+                                && matches!(list.get(idx - 1), Some(W::I32Const(s)) if *s > 0)
+                        }
+                        _ => {
+                            idx >= 2
+                                && matches!(list.get(idx - 1), Some(W::I32Const(s)) if *s > 0)
+                                && matches!(list.get(idx - 2), Some(W::I32Const(_)))
+                        }
+                    };
+                    if valid_args && let Some(W::I32Const(site)) = list.get(idx - 1) {
+                        prop_sites.push((*site as u32, kind));
+                    }
+                } else if classify_dynamic_call_arity(callee).is_some() && *call_count < 64 {
+                    *call_count += 1;
+                }
+            }
+            W::LocalGetSlot(_) | W::LocalSetSlot(_) | W::LocalTeeSlot(_) => {
+                *has_unsupported_raw = true;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn rewrite_tier1_dynamic_calls(
+    list: &mut Vec<W>,
+    next_cell_addr: &mut u32,
+    recorded: &mut Vec<CallSiteMeta>,
+    used_arities: &mut [bool; 4],
+) {
+    let mut out = Vec::with_capacity(list.len() + 8);
+    for insn in std::mem::take(list) {
+        match insn {
+            W::Block {
+                label,
+                signature,
+                instructions,
+            } => {
+                if label.as_str() != "$fs_split_done" && label.as_str() != "$fs_store_done" {
+                    rewrite_tier1_dynamic_calls(
+                        &mut instructions.borrow_mut(),
+                        next_cell_addr,
+                        recorded,
+                        used_arities,
+                    );
+                }
+                out.push(W::Block {
+                    label,
+                    signature,
+                    instructions,
+                });
+            }
+            W::Loop {
+                label,
+                instructions,
+            } => {
+                rewrite_tier1_dynamic_calls(
+                    &mut instructions.borrow_mut(),
+                    next_cell_addr,
+                    recorded,
+                    used_arities,
+                );
+                out.push(W::Loop {
+                    label,
+                    instructions,
+                });
+            }
+            W::If { then, r#else } => {
+                rewrite_tier1_dynamic_calls(
+                    &mut then.borrow_mut(),
+                    next_cell_addr,
+                    recorded,
+                    used_arities,
+                );
+                if let Some(ref arm) = r#else {
+                    rewrite_tier1_dynamic_calls(
+                        &mut arm.borrow_mut(),
+                        next_cell_addr,
+                        recorded,
+                        used_arities,
+                    );
+                }
+                out.push(W::If { then, r#else });
+            }
+            W::Try {
+                try_block,
+                catches,
+                catch_all,
+            } => {
+                rewrite_tier1_dynamic_calls(
+                    &mut try_block.borrow_mut(),
+                    next_cell_addr,
+                    recorded,
+                    used_arities,
+                );
+                for (_, arm) in &catches {
+                    rewrite_tier1_dynamic_calls(
+                        &mut arm.borrow_mut(),
+                        next_cell_addr,
+                        recorded,
+                        used_arities,
+                    );
+                }
+                if let Some(ref arm) = catch_all {
+                    rewrite_tier1_dynamic_calls(
+                        &mut arm.borrow_mut(),
+                        next_cell_addr,
+                        recorded,
+                        used_arities,
+                    );
+                }
+                out.push(W::Try {
+                    try_block,
+                    catches,
+                    catch_all,
+                });
+            }
+            W::Call(ref callee)
+                if recorded.len() < 64 && classify_dynamic_call_arity(callee).is_some() =>
+            {
+                let arity = classify_dynamic_call_arity(callee).unwrap();
+                let addr = *next_cell_addr;
+                *next_cell_addr += 8;
+                recorded.push(CallSiteMeta {
+                    cell_addr: addr,
+                    arity,
+                });
+                used_arities[arity as usize] = true;
+                out.push(W::I32Const(addr as i32));
+                out.push(W::call(format!("$fs_t1_call_scalar{arity}")));
+            }
+            other => out.push(other),
+        }
+    }
+    *list = out;
+}
+
+fn rewrite_direct_calls_to_candidates(
+    list: &mut Vec<W>,
+    targets: &BTreeMap<String, i32>,
+    keep_self_direct: Option<&str>,
+) {
+    let mut i = 0;
+    while i < list.len() {
+        match &list[i] {
+            W::Call(callee) => {
+                let name = callee.as_str();
+                if keep_self_direct != Some(name)
+                    && let Some(&code_idx) = targets.get(name)
+                {
+                    list.splice(
+                        i..=i,
+                        [
+                            W::I32Const(code_idx),
+                            W::CallIndirect {
+                                table: "$fs_scalar_code_table".into(),
+                                signature: "$fs_scalar_signature".into(),
+                            },
+                        ],
+                    );
+                    i += 2;
+                    continue;
+                }
+            }
+            W::ReturnCall(callee) => {
+                let name = callee.as_str();
+                if keep_self_direct != Some(name)
+                    && let Some(&code_idx) = targets.get(name)
+                {
+                    let raw = format!(
+                        "i32.const {code_idx} return_call_indirect $fs_scalar_code_table (type $fs_scalar_signature)"
+                    );
+                    list[i] = W::Identifier(raw.into());
+                    i += 1;
+                    continue;
+                }
+            }
+            _ => {
+                crate::late_cleanup::for_each_list(&list[i], |nested| {
+                    rewrite_direct_calls_to_candidates(nested, targets, keep_self_direct);
+                });
+            }
+        }
+        i += 1;
+    }
+}
+
+fn install_tier1_helpers(
+    module: &mut WatModule,
+    ctrl_addr: u32,
+    threshold: u32,
+    used_arities: [bool; 4],
+) {
+    // 1. `$fs_tier2_bump($cand: i32, $pbase: i32, $plens: i32, $cbase: i32)`
+    let cand_base = ctrl_addr + CTRL_CANDS_OFFSET;
+    let ring_base = ctrl_addr + CTRL_HEADER_BYTES;
+    crate::ecmascript::raw(
+        module,
+        "fs_tier2_bump",
+        &[
+            ("$cand", T::I32),
+            ("$pbase", T::I32),
+            ("$plens", T::I32),
+            ("$cbase", T::I32),
+        ],
+        None,
+        &[
+            ("$addr", T::I32),
+            ("$next", T::I32),
+            ("$w", T::I32),
+            ("$slot", T::I32),
+        ],
+        &format!(
+            "i32.const {cand_base} local.get $cand i32.const 3 i32.shl i32.add local.tee $addr
+             local.get $addr i32.load i32.const 1 i32.add local.tee $next i32.store
+             local.get $next i32.const {threshold} i32.ge_u
+             if
+               local.get $addr i32.load offset=4 i32.eqz
+               if
+                 i32.const {ctrl_addr} i32.load local.tee $w
+                 i32.const {ctrl_addr} i32.load offset=4 i32.sub
+                 i32.const {RING_CAP} i32.lt_u
+                 if
+                   local.get $addr i32.const 1 i32.store offset=4
+                   i32.const {ring_base}
+                   local.get $w i32.const {RING_MASK} i32.and i32.const 4 i32.shl i32.add
+                   local.tee $slot
+                   local.get $cand i32.store
+                   local.get $slot local.get $pbase i32.store offset=4
+                   local.get $slot local.get $plens i32.store offset=8
+                   local.get $slot local.get $cbase i32.store offset=12
+                   i32.const {ctrl_addr} local.get $w i32.const 1 i32.add i32.store
+                 end
+               end
+             end"
+        ),
+    );
+
+    // 2. `$fs_t1_call_scalar{0..3}` recording `[c0, c1]` linear-memory call-IC cells
+    // while performing inline same-realm `PLAIN` scalar table dispatch.
+    let arg_names = ["$a0", "$a1", "$a2", "$a3"];
+    for (arity, used) in used_arities.into_iter().enumerate() {
+        if !used {
+            continue;
+        }
+        let mut params = vec![("$func", T::Anyref), ("$this", T::Anyref)];
+        params.extend(arg_names[..arity].iter().map(|&n| (n, T::Anyref)));
+        params.push(("$cell", T::I32));
+        let actuals: String = arg_names[..arity]
+            .iter()
+            .map(|n| format!("local.get {n} "))
+            .collect();
+        let padding = "ref.null any ".repeat(4 - arity);
+        let plain = crate::call_protocol::PLAIN;
+        crate::ecmascript::raw(
+            module,
+            &format!("fs_t1_call_scalar{arity}"),
+            &params,
+            Some(T::Anyref),
+            &[
+                ("$f", T::r#ref("$Function")),
+                ("$code", T::I32),
+                ("$flags", T::I32),
+                ("$tag", T::I32),
+                ("$w0", T::I32),
+                ("$w1", T::I32),
+            ],
+            &format!(
+                "block $miss
+                   (block $typed (result (ref $Function))
+                     local.get $func br_on_cast $typed anyref (ref $Function) drop br $miss)
+                   local.tee $f struct.get $Function $strict global.get $fs_realm_tag i32.xor
+                   local.tee $flags i32.const {CALL_PROPS_MASK} i32.and i32.const {plain} i32.ne br_if $miss
+                   local.get $flags global.get $global_strict_mode i32.xor
+                   i32.const {CALL_FLIP_BITS} i32.and i32.const 1 i32.eq br_if $miss
+                   local.get $f struct.get $Function $func local.tee $code
+                   i32.const 1 i32.add local.set $tag
+                   local.get $cell i32.load local.tee $w0
+                   local.get $tag i32.ne
+                   if
+                     local.get $w0 i32.eqz
+                     if
+                       local.get $cell local.get $tag i32.store
+                     else
+                       local.get $w0 i32.const 0 i32.gt_s
+                       if
+                         local.get $cell i32.load offset=4 local.tee $w1
+                         local.get $tag i32.ne
+                         if
+                           local.get $w1 i32.eqz
+                           if
+                             local.get $cell local.get $tag i32.store offset=4
+                           else
+                             local.get $cell i32.const -1 i32.store
+                           end
+                         end
+                       end
+                     end
+                   end
+                   local.get $f struct.get $Function $scope
+                   local.get $this ref.is_null local.get $f struct.get $Function $builtin i32.const 0 i32.lt_s i32.or
+                   if (result anyref) local.get $f struct.get $Function $this else local.get $this end
+                   {actuals}{padding}i32.const {arity} ref.null any
+                   local.get $code global.set $fs_scalar_code
+                   local.get $code return_call_indirect $fs_scalar_code_table (type $fs_scalar_signature)
+                 end
+                 local.get $cell i32.const -1 i32.store
+                 local.get $func local.get $this {actuals}return_call $fs_call_scalar{arity}"
+            ),
+        );
+    }
+}
+
+fn select_candidates(
+    module: &WatModule,
+    table_base: usize,
+    allowed_base_names: Option<&BTreeSet<String>>,
+) -> Vec<ScannedCandidate> {
+    if module.unit_data_base.is_some() || module.unit_table_base.is_some() {
+        return Vec::new();
+    }
+    let Some(scalar_table) = module
+        .function_tables
+        .get(NameText::new("$fs_scalar_code_table"))
+    else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for (rel_idx, entry_name) in scalar_table.functions.iter().enumerate() {
+        let bare = entry_name.trim_start_matches('$');
+        if bare.is_empty() || bare == "fs_scalar_fallback" || !bare.starts_with("fs_scalar_body_")
+        {
+            continue;
+        }
+        if module.is_frozen(bare) {
+            continue;
+        }
+        if let Some(allowed) = allowed_base_names {
+            let origin = bare.strip_prefix("fs_scalar_body_").unwrap_or(bare);
+            if !allowed.contains(origin) && !allowed.contains(&format!("${origin}")) {
+                continue;
+            }
+        }
+        let Some(func) = module.get_function_exact(bare) else {
+            continue;
+        };
+        if func.params.len() != 8 || func.results.len() != 1 {
+            continue;
+        }
+        let body = func.body.borrow();
+        let insn_count = tarnik_ast::instruction_count(&body);
+        if !(16..=20_000).contains(&insn_count) {
+            continue;
+        }
+        let mut prop_sites = Vec::new();
+        let mut call_count = 0usize;
+        let mut unsupported = false;
+        scan_body_sites(&body, &mut prop_sites, &mut call_count, &mut unsupported);
+        if unsupported || prop_sites.len() + call_count < 2 {
+            continue;
+        }
+        prop_sites.sort_unstable_by_key(|&(addr, _)| addr);
+        prop_sites.dedup_by_key(|(addr, _)| *addr);
+        let (prop_base, prop_bytes) = if let (Some(&(first, _)), Some(&(last, _))) =
+            (prop_sites.first(), prop_sites.last())
+        {
+            let span = last.saturating_sub(first).saturating_add(32);
+            if span > 32_768 {
+                continue;
+            }
+            (first, span as u16)
+        } else {
+            (0, 0)
+        };
+        let Ok(code_idx) = u32::try_from(table_base + rel_idx) else {
+            continue;
+        };
+        found.push(ScannedCandidate {
+            code_idx,
+            func_name: bare.to_owned(),
+            insn_count,
+            prop_sites,
+            prop_base,
+            prop_bytes,
+            call_count,
+        });
+    }
+    if found.len() > MAX_TIER2_CANDIDATES {
+        found.sort_by_key(|c| std::cmp::Reverse(c.prop_sites.len() * 2 + c.call_count * 3));
+        found.truncate(MAX_TIER2_CANDIDATES);
+        found.sort_by_key(|c| c.code_idx);
+    }
+    found
+}
+
+fn collect_small_callees(
+    module: &WatModule,
+    table_base: usize,
+    candidate_codes: &HashSet<u32>,
+    is_plain_candidate: impl Fn(&WatFunction) -> bool,
+) -> BTreeMap<i32, SmallCalleeTemplate> {
+    let mut map = BTreeMap::new();
+    let Some(scalar_table) = module
+        .function_tables
+        .get(NameText::new("$fs_scalar_code_table"))
+    else {
+        return map;
+    };
+    for (rel_idx, entry_name) in scalar_table.functions.iter().enumerate() {
+        let Ok(code_u32) = u32::try_from(table_base + rel_idx) else {
+            continue;
+        };
+        if candidate_codes.contains(&code_u32) {
+            continue;
+        }
+        let bare = entry_name.trim_start_matches('$');
+        if bare.is_empty()
+            || bare == "fs_scalar_fallback"
+            || !bare.starts_with("fs_scalar_body_")
+            || module.is_frozen(bare)
+        {
+            continue;
+        }
+        let Some(func) = module.get_function_exact(bare) else {
+            continue;
+        };
+        if func.params.len() != 8 || func.results.len() != 1 || !is_plain_candidate(func) {
+            continue;
+        }
+        let insns = tarnik_ast::instruction_count(&func.body.borrow());
+        if !(1..=60).contains(&insns) {
+            continue;
+        }
+        let cloned_list = tarnik_ast::deep_clone_instructions(&func.body.borrow());
+        map.insert(
+            code_u32 as i32,
+            SmallCalleeTemplate {
+                code_idx: code_u32 as i32,
+                name: bare.to_owned(),
+                params: func.params.clone(),
+                results: func.results.clone(),
+                locals: func.locals.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                body: CompactInstructions::from_list(cloned_list),
+            },
+        );
+        if map.len() >= 64 {
+            break;
+        }
+    }
+    map
+}
+
+fn is_self_contained_helper(bare: &str) -> bool {
+    matches!(
+        bare,
+        "fs_local_call_enter"
+            | "fs_local_call_leave"
+            | "fs_unit_read_at"
+            | "fs_unit_method_at"
+            | "fs_unit_split_at"
+            | "fs_unit_store_at"
+            | "fs_unit_store_other_shape"
+            | "fs_unit_length_read_at"
+            | "fs_unit_length_split_at"
+            | "fs_unit_callback0"
+            | "fs_unit_callback1"
+            | "fs_unit_callback2"
+            | "fs_unit_callback3"
+    )
+}
+
+fn compute_unit_uid(
+    is_whole: bool,
+    scope_tag: &str,
+    table_base: usize,
+    ctrl_addr: u32,
+    cands: &[ScannedCandidate],
+) -> u64 {
+    let mut h = Sha256::new();
+    h.update(b"offscript-tier2-unit-uid-v1\0");
+    h.update([u8::from(is_whole)]);
+    h.update(scope_tag.as_bytes());
+    h.update((table_base as u64).to_le_bytes());
+    h.update(ctrl_addr.to_le_bytes());
+    for c in cands {
+        h.update(c.code_idx.to_le_bytes());
+        h.update((c.func_name.len() as u32).to_le_bytes());
+        h.update(c.func_name.as_bytes());
+        h.update((c.insn_count as u32).to_le_bytes());
+        h.update(c.prop_base.to_le_bytes());
+        h.update(c.prop_bytes.to_le_bytes());
+        h.update((c.call_count as u32).to_le_bytes());
+    }
+    let digest = h.finalize();
+    let raw = u64::from_le_bytes(digest[..8].try_into().unwrap());
+    if raw == 0 { 1 } else { raw }
+}
+
+/// Instrument a split/dynamic unit (`src/units.rs`: `finish_unit` and `compile_dynamic_unit`).
+/// Returns the updated `sites_end` linear-memory offset past the zero-initialized Tier-2 block.
+pub(crate) fn instrument_split_unit(
+    module: &mut WatModule,
+    manifest: &crate::units::Manifest,
+    baseline_globals: &HashSet<String>,
+    table_base: usize,
+    sites_end: usize,
+    frame_sites: &HashMap<&str, ((u64, u32), u32)>,
+) -> Result<usize> {
+    if !enabled() {
+        return Ok(sites_end);
+    }
+    let scanned = select_candidates(module, table_base, None);
+    if scanned.is_empty() {
+        return Ok(sites_end);
+    }
+
+    let ctrl_addr_usize = (sites_end.checked_add(7).context("tier2 align overflow")?) & !7;
+    let ctrl_addr = u32::try_from(ctrl_addr_usize).context("tier2 ctrl_addr overflow")?;
+    let total_calls: usize = scanned.iter().map(|c| c.call_count).sum();
+    let block_bytes = (CTRL_CANDS_OFFSET as usize)
+        + scanned.len() * 8
+        + total_calls * 8;
+    let new_sites_end = ctrl_addr_usize
+        .checked_add(block_bytes)
+        .context("tier2 sites_end overflow")?;
+    let _ = i32::try_from(new_sites_end).context("tier2 linear memory > 2 GiB")?;
+
+    let unit_uid = compute_unit_uid(false, &manifest.id, table_base, ctrl_addr, &scanned);
+    let candidate_codes: HashSet<u32> = scanned.iter().map(|c| c.code_idx).collect();
+    let sibling_candidates: BTreeMap<String, i32> = scanned
+        .iter()
+        .map(|c| (format!("${}", c.func_name), c.code_idx as i32))
+        .collect();
+
+    let small_callees = collect_small_callees(module, table_base, &candidate_codes, |_| true);
+
+    // Snapshot candidate templates BEFORE Tier-1 injects heat prologues or call wrappers,
+    // and collect all referenced identifiers so unit-private items get `"offscript.tier2.*"` exports.
+    let mut all_named = crate::units::FunctionNames::default();
+    let mut all_func_refs = crate::units::FunctionNames::default();
+    for small in small_callees.values() {
+        let mut tmp_fn = WatFunction::new(small.name.clone());
+        tmp_fn.params = small.params.clone();
+        tmp_fn.results = small.results.clone();
+        for (ln, lty) in &small.locals {
+            tmp_fn.add_local_exact(ln.clone(), lty.clone());
+        }
+        tmp_fn.set_body(small.body.clone().into_list());
+        crate::units::function_names(&tmp_fn, &mut all_named);
+        crate::units::function_references(&tmp_fn.body.borrow(), &mut all_func_refs);
+    }
+
+    let mut next_call_addr = ctrl_addr + CTRL_CANDS_OFFSET + (scanned.len() as u32) * 8;
+    let mut used_arities = [false; 4];
+    let mut templates = Vec::with_capacity(scanned.len());
+    let threshold = heat_threshold();
+
+    for (cand_ordinal, sc) in scanned.iter().enumerate() {
+        let cand_idx = cand_ordinal as u32;
+        let (params, results, locals, snapshot_body) = {
+            let func = module
+                .get_function_exact(&sc.func_name)
+                .context("tier2 candidate disappeared")?;
+            crate::units::function_names(func, &mut all_named);
+            crate::units::function_references(&func.body.borrow(), &mut all_func_refs);
+            let cloned_body = tarnik_ast::deep_clone_instructions(&func.body.borrow());
+            (
+                func.params.clone(),
+                func.results.clone(),
+                func.locals
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<Vec<_>>(),
+                CompactInstructions::from_list(cloned_body),
+            )
+        };
+
+        // Instrument the Tier-1 body in place: dynamic call-IC cells + 7-op heat check prologue.
+        let call_base = next_call_addr;
+        let mut call_sites = Vec::with_capacity(sc.call_count);
+        {
+            let func = module.get_function_mut(&sc.func_name).unwrap();
+            {
+                let mut body = func.body.borrow_mut();
+                rewrite_tier1_dynamic_calls(
+                    &mut body,
+                    &mut next_call_addr,
+                    &mut call_sites,
+                    &mut used_arities,
+                );
+            }
+            let call_bytes = u16::try_from((next_call_addr - call_base) as usize)
+                .expect("call_bytes <= 512");
+            let packed_lens = i32::from(sc.prop_bytes) | (i32::from(call_bytes) << 16);
+            let heat_addr = (ctrl_addr + CTRL_CANDS_OFFSET + cand_idx * 8) as i32;
+            func.prepend_instructions(vec![
+                W::I32Const(heat_addr),
+                W::I32Load(None),
+                W::I32Const(threshold as i32),
+                W::I32LtU,
+                W::r#if(
+                    vec![
+                        W::I32Const(cand_idx as i32),
+                        W::I32Const(sc.prop_base as i32),
+                        W::I32Const(packed_lens),
+                        W::I32Const(call_base as i32),
+                        W::call("$fs_tier2_bump"),
+                    ],
+                    None,
+                ),
+            ]);
+
+            let frame_site = crate::wasm_names::derived_base(&sc.func_name)
+                .and_then(|base| frame_sites.get_key_value(base))
+                .map(|(&k, &v)| (k.to_owned(), v));
+
+            templates.push(Tier2CandidateTemplate {
+                cand_idx,
+                code_idx: sc.code_idx,
+                func_name: sc.func_name.clone(),
+                params,
+                results,
+                locals,
+                body: snapshot_body,
+                prop_base: sc.prop_base,
+                prop_bytes: sc.prop_bytes,
+                prop_sites: sc.prop_sites.clone(),
+                call_base,
+                call_bytes,
+                call_sites,
+                frame_site,
+            });
+        }
+    }
+
+    // Rewrite intra-unit direct calls to Tier-2 candidates (including Tier-1 self-recursion!)
+    // to go through `$fs_scalar_code_table`, so table swaps take effect immediately for all callers.
+    for func in module.functions_mut() {
+        rewrite_direct_calls_to_candidates(&mut func.body.borrow_mut(), &sibling_candidates, None);
+    }
+
+    install_tier1_helpers(module, ctrl_addr, threshold, used_arities);
+
+    // Export control block globals (`offscript.tier2.ctrl`, `offscript.tier2.uid`).
+    module.globals.insert(
+        "$fs_tier2_ctrl".into(),
+        Global {
+            name: "$fs_tier2_ctrl".into(),
+            ty: T::I32,
+            init: vec![W::I32Const(ctrl_addr as i32)],
+            mutable: false,
+        },
+    );
+    module.globals.insert(
+        "$fs_tier2_uid".into(),
+        Global {
+            name: "$fs_tier2_uid".into(),
+            ty: T::I64,
+            init: vec![W::I64Const(unit_uid as i64)],
+            mutable: false,
+        },
+    );
+    module.add_export(CTRL_EXPORT, "global", "$fs_tier2_ctrl");
+    module.add_export(UID_EXPORT, "global", "$fs_tier2_uid");
+
+    // Collect runtime vs unit-owned imports needed by Tier-2 compilations of this unit.
+    let mut runtime_functions = BTreeMap::new();
+    let mut runtime_globals = BTreeMap::new();
+    let mut owner_functions = BTreeMap::new();
+    let mut owner_globals = BTreeMap::new();
+
+    // Always include Tier-2 specialization fallback helpers & globals from runtime.
+    for helper in [
+        "$fs_read_named_property_at",
+        "$fs_read_method_at",
+        "$fs_property_split_at",
+        "$set_property_value_at",
+        "$fs_length_read_at",
+        "$fs_length_split_at",
+        "$fs_call_scalar0",
+        "$fs_call_scalar1",
+        "$fs_call_scalar2",
+        "$fs_call_scalar3",
+    ] {
+        all_func_refs.insert(helper.to_owned());
+        all_named.insert(helper.to_owned());
+    }
+    for gname in [
+        "$fs_watch_epoch",
+        "$fs_realm_tag",
+        "$global_strict_mode",
+        "$fs_scalar_code",
+        "$fs_call_budget",
+        "$fs_call_depth_exceeded_ref",
+    ] {
+        all_named.insert(gname.to_owned());
+    }
+
+    for fname in &all_func_refs {
+        let bare = fname.trim_start_matches('$');
+        if is_self_contained_helper(bare) || sibling_candidates.contains_key(fname.as_str()) {
+            continue;
+        }
+        if let Some(ent) = manifest.functions.get(fname) {
+            runtime_functions.insert(fname.clone(), ent.import.to_owned());
+        } else if let Some(imp) = module
+            .get_function_exact(bare)
+            .filter(|_| !module.is_frozen(bare))
+            .map(crate::units::function_import)
+        {
+            let export_name = format!("{EXPORT_PREFIX}f.{bare}");
+            module.add_export(export_name, "func", fname.clone());
+            owner_functions.insert(fname.clone(), imp);
+        }
+    }
+
+    for gname in &all_named {
+        if let Some(ent) = manifest.globals.get(gname) {
+            runtime_globals.insert(gname.clone(), ent.import.to_owned());
+        } else if !baseline_globals.contains(gname.as_str())
+            && let Some(gty) = module
+                .globals
+                .get(gname.as_str())
+                .map(crate::units::global_type)
+        {
+            let bare = gname.trim_start_matches('$');
+            let export_name = format!("{EXPORT_PREFIX}g.{bare}");
+            module.add_export(export_name, "global", gname.clone());
+            owner_globals.insert(gname.clone(), format!("(global {gname} {gty})"));
+        }
+    }
+
+    let mut types = manifest.types.clone();
+    let rt_type_names: HashSet<&str> = manifest
+        .types
+        .iter()
+        .flat_map(|(ns, _)| ns.iter().map(String::as_str))
+        .collect();
+    for def in &module.types {
+        let ns = crate::units::type_names(def);
+        if !ns.iter().any(|n| rt_type_names.contains(n.as_str())) {
+            types.push((ns, crate::units::type_text(def)));
+        }
+    }
+
+    let runtime_tables: BTreeMap<String, (usize, String)> = manifest
+        .tables
+        .iter()
+        .map(|(n, t)| (n.clone(), (t.functions.len(), t.signature.clone())))
+        .collect();
+
+    let est_bytes = estimate_templates_bytes(&types, &templates, &small_callees);
+    let unit_tpl = Arc::new(Tier2UnitTemplates {
+        unit_uid,
+        ctrl_addr,
+        link: OwnerLinkKind::SplitUnit {
+            runtime_namespace: manifest.namespace(),
+            runtime_functions,
+            runtime_globals,
+            runtime_tables,
+            runtime_tags: manifest.tags.clone(),
+            non_collecting: manifest.non_collecting.clone(),
+        },
+        types,
+        owner_functions,
+        owner_globals,
+        small_callees,
+        sibling_candidates,
+        candidates: templates,
+        estimated_bytes: est_bytes,
+    });
+
+    global_telemetry()
+        .instrumented_units
+        .fetch_add(1, Ordering::Relaxed);
+    global_telemetry()
+        .instrumented_candidates
+        .fetch_add(unit_tpl.candidates.len() as u64, Ordering::Relaxed);
+    register_unit_templates(unit_tpl);
+
+    Ok(new_sites_end)
+}
+
+/// Instrument a whole-program module (`src/backend.rs`: `Partition::Whole`).
+/// Advances `module.data_offset` past the zero-initialized Tier-2 control block
+/// and returns the registered `unit_uid` if any candidates were instrumented.
+pub(crate) fn instrument_whole_module(
+    module: &mut WatModule,
+    translator: &jawsm::WasmTranslator,
+) -> Result<Option<u64>> {
+    let is_http_module = module
+        .exports
+        .iter()
+        .any(|(n, _, _)| n == "offscript.http.dispatch");
+    if !(enabled() || (is_http_module && server_enabled())) {
+        return Ok(None);
+    }
+    let program_set: BTreeSet<String> = translator
+        .program_functions
+        .map(|start| translator.translated_functions[start..].iter().cloned().collect())
+        .unwrap_or_default();
+    if program_set.is_empty() {
+        return Ok(None);
+    }
+
+    let scanned = select_candidates(module, 0, Some(&program_set));
+    if scanned.is_empty() {
+        return Ok(None);
+    }
+
+    let ctrl_addr_usize = (module
+        .data_offset
+        .checked_add(7)
+        .context("tier2 whole align overflow")?)
+        & !7;
+    let ctrl_addr = u32::try_from(ctrl_addr_usize).context("tier2 whole ctrl_addr overflow")?;
+    let total_calls: usize = scanned.iter().map(|c| c.call_count).sum();
+    let block_bytes = (CTRL_CANDS_OFFSET as usize) + scanned.len() * 8 + total_calls * 8;
+    module.data_offset = ctrl_addr_usize
+        .checked_add(block_bytes)
+        .context("tier2 whole data_offset overflow")?;
+    crate::lookups::reserve_scratch(module)?;
+
+    let scope_tag: String = module
+        .exports
+        .iter()
+        .map(|(n, _, _)| n.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    let unit_uid = compute_unit_uid(true, &scope_tag, 0, ctrl_addr, &scanned);
+
+    let candidate_codes: HashSet<u32> = scanned.iter().map(|c| c.code_idx).collect();
+    let sibling_candidates: BTreeMap<String, i32> = scanned
+        .iter()
+        .map(|c| (format!("${}", c.func_name), c.code_idx as i32))
+        .collect();
+    let small_callees = collect_small_callees(module, 0, &candidate_codes, |f| {
+        let origin = f.name.strip_prefix("fs_scalar_body_").unwrap_or(&f.name);
+        program_set.contains(origin)
+    });
+
+    let frame_sites = translator.source_table.frame_sites();
+    let mut all_named = crate::units::FunctionNames::default();
+    let mut all_func_refs = crate::units::FunctionNames::default();
+
+    for small in small_callees.values() {
+        let mut tmp_fn = WatFunction::new(small.name.clone());
+        tmp_fn.params = small.params.clone();
+        tmp_fn.results = small.results.clone();
+        for (ln, lty) in &small.locals {
+            tmp_fn.add_local_exact(ln.clone(), lty.clone());
+        }
+        tmp_fn.set_body(small.body.clone().into_list());
+        crate::units::function_names(&tmp_fn, &mut all_named);
+        crate::units::function_references(&tmp_fn.body.borrow(), &mut all_func_refs);
+    }
+
+    let mut next_call_addr = ctrl_addr + CTRL_CANDS_OFFSET + (scanned.len() as u32) * 8;
+    let mut used_arities = [false; 4];
+    let mut templates = Vec::with_capacity(scanned.len());
+    let threshold = heat_threshold();
+
+    for (cand_ordinal, sc) in scanned.iter().enumerate() {
+        let cand_idx = cand_ordinal as u32;
+        let (params, results, locals, snapshot_body) = {
+            let func = module
+                .get_function_exact(&sc.func_name)
+                .context("tier2 whole candidate disappeared")?;
+            crate::units::function_names(func, &mut all_named);
+            crate::units::function_references(&func.body.borrow(), &mut all_func_refs);
+            let cloned_body = tarnik_ast::deep_clone_instructions(&func.body.borrow());
+            (
+                func.params.clone(),
+                func.results.clone(),
+                func.locals
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<Vec<_>>(),
+                CompactInstructions::from_list(cloned_body),
+            )
+        };
+
+        let call_base = next_call_addr;
+        let mut call_sites = Vec::with_capacity(sc.call_count);
+        {
+            let func = module.get_function_mut(&sc.func_name).unwrap();
+            {
+                let mut body = func.body.borrow_mut();
+                rewrite_tier1_dynamic_calls(
+                    &mut body,
+                    &mut next_call_addr,
+                    &mut call_sites,
+                    &mut used_arities,
+                );
+            }
+            let call_bytes = u16::try_from((next_call_addr - call_base) as usize)
+                .expect("call_bytes <= 512");
+            let packed_lens = i32::from(sc.prop_bytes) | (i32::from(call_bytes) << 16);
+            let heat_addr = (ctrl_addr + CTRL_CANDS_OFFSET + cand_idx * 8) as i32;
+            func.prepend_instructions(vec![
+                W::I32Const(heat_addr),
+                W::I32Load(None),
+                W::I32Const(threshold as i32),
+                W::I32LtU,
+                W::r#if(
+                    vec![
+                        W::I32Const(cand_idx as i32),
+                        W::I32Const(sc.prop_base as i32),
+                        W::I32Const(packed_lens),
+                        W::I32Const(call_base as i32),
+                        W::call("$fs_tier2_bump"),
+                    ],
+                    None,
+                ),
+            ]);
+
+            let frame_site = crate::wasm_names::derived_base(&sc.func_name)
+                .and_then(|base| frame_sites.get_key_value(base))
+                .map(|(&k, &v)| (k.to_owned(), v));
+
+            templates.push(Tier2CandidateTemplate {
+                cand_idx,
+                code_idx: sc.code_idx,
+                func_name: sc.func_name.clone(),
+                params,
+                results,
+                locals,
+                body: snapshot_body,
+                prop_base: sc.prop_base,
+                prop_bytes: sc.prop_bytes,
+                prop_sites: sc.prop_sites.clone(),
+                call_base,
+                call_bytes,
+                call_sites,
+                frame_site,
+            });
+        }
+    }
+
+    for func in module.all_functions_mut() {
+        rewrite_direct_calls_to_candidates(&mut func.body.borrow_mut(), &sibling_candidates, None);
+    }
+
+    install_tier1_helpers(module, ctrl_addr, threshold, used_arities);
+
+    module.globals.insert(
+        "$fs_tier2_ctrl".into(),
+        Global {
+            name: "$fs_tier2_ctrl".into(),
+            ty: T::I32,
+            init: vec![W::I32Const(ctrl_addr as i32)],
+            mutable: false,
+        },
+    );
+    module.globals.insert(
+        "$fs_tier2_uid".into(),
+        Global {
+            name: "$fs_tier2_uid".into(),
+            ty: T::I64,
+            init: vec![W::I64Const(unit_uid as i64)],
+            mutable: false,
+        },
+    );
+    module.add_export(CTRL_EXPORT, "global", "$fs_tier2_ctrl");
+    module.add_export(UID_EXPORT, "global", "$fs_tier2_uid");
+
+    // If this whole module is a userspace HTTP server (`offscript.http.dispatch`),
+    // attach a 1-load turn-end poll hook so `Store<Host>` upgrades functions at
+    // empty-stack turn boundaries with zero edits to `src/http/*`.
+    install_whole_http_turn_hook(module, ctrl_addr);
+
+    for helper in [
+        "$fs_read_named_property_at",
+        "$fs_read_method_at",
+        "$fs_property_split_at",
+        "$set_property_value_at",
+        "$fs_length_read_at",
+        "$fs_length_split_at",
+        "$fs_call_scalar0",
+        "$fs_call_scalar1",
+        "$fs_call_scalar2",
+        "$fs_call_scalar3",
+    ] {
+        all_func_refs.insert(helper.to_owned());
+        all_named.insert(helper.to_owned());
+    }
+    for gname in [
+        "$fs_watch_epoch",
+        "$fs_realm_tag",
+        "$global_strict_mode",
+        "$fs_scalar_code",
+        "$fs_call_budget",
+        "$fs_call_depth_exceeded_ref",
+    ] {
+        all_named.insert(gname.to_owned());
+    }
+
+    let mut owner_functions = BTreeMap::new();
+    let mut owner_globals = BTreeMap::new();
+    let existing_exports: HashSet<String> =
+        module.exports.iter().map(|(n, _, _)| n.clone()).collect();
+
+    for fname in &all_func_refs {
+        let bare = fname.trim_start_matches('$');
+        if is_self_contained_helper(bare) || sibling_candidates.contains_key(fname.as_str()) {
+            continue;
+        }
+        if let Some(imp) = module.get_function(bare).map(crate::units::function_import) {
+            let export_name = format!("{EXPORT_PREFIX}f.{bare}");
+            if !existing_exports.contains(&export_name) {
+                module.add_export(export_name, "func", fname.clone());
+            }
+            owner_functions.insert(fname.clone(), imp);
+        } else {
+            let mut found_imp = None;
+            for (_, _, ty) in &module.imports {
+                if let T::Func {
+                    name: Some(imp_name),
+                    signature,
+                } = ty
+                    && imp_name.as_str() == fname.as_str()
+                {
+                    let mut imp = format!("(func {imp_name}");
+                    for (_, pty) in &signature.params {
+                        let _ = write!(imp, " (param {pty})");
+                    }
+                    if let Some(rty) = &signature.result {
+                        let _ = write!(imp, " (result {rty})");
+                    }
+                    imp.push(')');
+                    found_imp = Some(imp);
+                    break;
+                }
+            }
+            if let Some(imp) = found_imp {
+                let export_name = format!("{EXPORT_PREFIX}f.{bare}");
+                if !existing_exports.contains(&export_name) {
+                    module.add_export(export_name, "func", fname.clone());
+                }
+                owner_functions.insert(fname.clone(), imp);
+            }
+        }
+    }
+
+    for gname in &all_named {
+        if let Some(g) = module.globals.get(gname.as_str()).cloned() {
+            let bare = gname.trim_start_matches('$');
+            let export_name = format!("{EXPORT_PREFIX}g.{bare}");
+            if !existing_exports.contains(&export_name) {
+                module.add_export(export_name, "global", gname.clone());
+            }
+            owner_globals.insert(
+                gname.clone(),
+                format!("(global {gname} {})", crate::units::global_type(&g)),
+            );
+        }
+    }
+    // Also export `"global/fs_watch_epoch"` if present so the Ring-0 guest can read it uniformly.
+    if module.globals.contains_key("$fs_watch_epoch")
+        && !existing_exports.contains("global/fs_watch_epoch")
+    {
+        module.add_export("global/fs_watch_epoch", "global", "$fs_watch_epoch");
+    }
+
+    let mut tables = BTreeMap::new();
+    let mut pending_exports: Vec<(String, &'static str, String)> = Vec::new();
+    for (tname, tbl) in &module.function_tables {
+        let export_name = format!("table/{}", tname.trim_start_matches('$'));
+        if !existing_exports.contains(&export_name) {
+            pending_exports.push((export_name, "table", tname.to_string()));
+        }
+        tables.insert(
+            tname.to_string(),
+            (tbl.functions.len(), tbl.signature.to_string()),
+        );
+    }
+
+    let mut tags = BTreeMap::new();
+    for (tag_name, tag_ty) in &module.tags {
+        let export_name = format!("tag/{}", tag_name.trim_start_matches('$'));
+        if !existing_exports.contains(&export_name) {
+            pending_exports.push((export_name, "tag", tag_name.to_string()));
+        }
+        tags.insert(tag_name.to_string(), tag_ty.to_string());
+    }
+    for (exp, kind, target) in pending_exports {
+        module.add_export(exp, kind, target);
+    }
+
+    if !existing_exports.contains("memory") {
+        module.add_export("memory", "memory", "$memory");
+    }
+
+    let types: Vec<(Vec<String>, String)> = module
+        .types
+        .iter()
+        .map(|def| (crate::units::type_names(def), crate::units::type_text(def)))
+        .collect();
+
+    let est_bytes = estimate_templates_bytes(&types, &templates, &small_callees);
+    let unit_tpl = Arc::new(Tier2UnitTemplates {
+        unit_uid,
+        ctrl_addr,
+        link: OwnerLinkKind::WholeModule { tables, tags },
+        types,
+        owner_functions,
+        owner_globals,
+        small_callees,
+        sibling_candidates,
+        candidates: templates,
+        estimated_bytes: est_bytes,
+    });
+
+    global_telemetry()
+        .instrumented_units
+        .fetch_add(1, Ordering::Relaxed);
+    global_telemetry()
+        .instrumented_candidates
+        .fetch_add(unit_tpl.candidates.len() as u64, Ordering::Relaxed);
+    register_unit_templates(unit_tpl);
+    LAST_WHOLE_UID.store(unit_uid, Ordering::Release);
+
+    Ok(Some(unit_uid))
+}
+
+fn install_whole_http_turn_hook(module: &mut WatModule, ctrl_addr: u32) {
+    let targets: Vec<String> = module
+        .exports
+        .iter()
+        .filter(|(exp, kind, _)| {
+            kind == "func"
+                && matches!(
+                    exp.as_str(),
+                    "offscript.http.dispatch" | "offscript.http.dispatch_ref"
+                )
+        })
+        .map(|(_, _, target)| target.trim_start_matches('$').to_owned())
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+
+    module.add_type(
+        "$fs_tier2_hook_ty",
+        T::Func {
+            name: None,
+            signature: Box::new(Signature {
+                params: Vec::new(),
+                result: None,
+            }),
+        },
+    );
+    let hook_ref_ty = T::Ref("$fs_tier2_hook_ty".into(), Nullable::True);
+    module.globals.insert(
+        "$fs_tier2_hook".into(),
+        Global {
+            name: "$fs_tier2_hook".into(),
+            ty: hook_ref_ty.clone(),
+            init: vec![W::ref_null(hook_ref_ty)],
+            mutable: true,
+        },
+    );
+    module.add_export(HOOK_EXPORT, "global", "$fs_tier2_hook");
+
+    crate::ecmascript::raw(
+        module,
+        "fs_tier2_turn_check",
+        &[],
+        None,
+        &[],
+        &format!(
+            "i32.const {ctrl_addr} i32.load
+             i32.const {ctrl_addr} i32.load offset=4 i32.ne
+             i32.const {ctrl_addr} i32.load offset=8 i32.or
+             if
+               global.get $fs_tier2_hook ref.is_null i32.eqz
+               if
+                 global.get $fs_tier2_hook ref.as_non_null call_ref $fs_tier2_hook_ty
+               end
+             end"
+        ),
+    );
+
+    for tname in targets {
+        if let Some(f) = module.get_function_mut(&tname) {
+            f.add_local_exact("$fs_t2_dispatch_ret", T::I32);
+            let mut body = std::mem::take(&mut *f.body.borrow_mut());
+            body = inject_before_i32_returns(body);
+            body.extend([
+                W::local_set("$fs_t2_dispatch_ret"),
+                W::call("$fs_tier2_turn_check"),
+                W::local_get("$fs_t2_dispatch_ret"),
+            ]);
+            f.set_body(body);
+        }
+    }
+}
+
+fn inject_before_i32_returns(list: Vec<W>) -> Vec<W> {
+    let mut out = Vec::with_capacity(list.len() + 4);
+    for mut insn in list {
+        match &mut insn {
+            W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                let inner = std::mem::take(&mut *instructions.borrow_mut());
+                *instructions.borrow_mut() = inject_before_i32_returns(inner);
+            }
+            W::If { then, r#else } => {
+                let t = std::mem::take(&mut *then.borrow_mut());
+                *then.borrow_mut() = inject_before_i32_returns(t);
+                if let Some(e) = r#else {
+                    let eb = std::mem::take(&mut *e.borrow_mut());
+                    *e.borrow_mut() = inject_before_i32_returns(eb);
+                }
+            }
+            W::Try {
+                try_block,
+                catches,
+                catch_all,
+            } => {
+                let tb = std::mem::take(&mut *try_block.borrow_mut());
+                *try_block.borrow_mut() = inject_before_i32_returns(tb);
+                for (_, arm) in catches {
+                    let ab = std::mem::take(&mut *arm.borrow_mut());
+                    *arm.borrow_mut() = inject_before_i32_returns(ab);
+                }
+                if let Some(ca) = catch_all {
+                    let cab = std::mem::take(&mut *ca.borrow_mut());
+                    *ca.borrow_mut() = inject_before_i32_returns(cab);
+                }
+            }
+            W::Return => {
+                out.extend([
+                    W::local_set("$fs_t2_dispatch_ret"),
+                    W::call("$fs_tier2_turn_check"),
+                    W::local_get("$fs_t2_dispatch_ret"),
+                ]);
+            }
+            _ => {}
+        }
+        out.push(insn);
+    }
+    out
+}
+
+fn estimate_templates_bytes(
+    types: &[(Vec<String>, String)],
+    cands: &[Tier2CandidateTemplate],
+    small: &BTreeMap<i32, SmallCalleeTemplate>,
+) -> usize {
+    let ty_bytes: usize = types.iter().map(|(_, t)| t.len() + 48).sum();
+    let cand_bytes: usize = cands
+        .iter()
+        .map(|c| 512 + c.body.symbol_count() * 48 + c.prop_sites.len() * 16)
+        .sum();
+    let small_bytes: usize = small
+        .values()
+        .map(|s| 256 + s.body.symbol_count() * 48)
+        .sum();
+    ty_bytes + cand_bytes + small_bytes + 1024
+}
+
+// ---------------------------------------------------------------------------
+// Tier-2 Store-Locked Wasm Codegen (`specialize_candidate`)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default)]
+struct CachedSlot {
+    local: Option<Name>,
+    shape_word: i32,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ReceiverCacheState {
+    slots: [CachedSlot; 2],
+    next_evict: usize,
+}
+
+impl ReceiverCacheState {
+    fn find(&self, local: &Name, shape_word: i32) -> Option<usize> {
+        self.slots
+            .iter()
+            .position(|s| s.local.as_ref() == Some(local) && s.shape_word == shape_word)
+    }
+
+    fn has_any(&self) -> bool {
+        self.slots.iter().any(|s| s.local.is_some())
+    }
+
+    fn invalidate_local(&mut self, local: &Name, out: &mut Vec<W>) {
+        for (idx, slot) in self.slots.iter_mut().enumerate() {
+            if slot.local.as_ref() == Some(local) {
+                out.push(W::ref_null(T::ref_null("$PropertyValuesArray")));
+                out.push(W::local_set(vals_local(idx)));
+                slot.local = None;
+                slot.shape_word = 0;
+            }
+        }
+    }
+
+    fn flush_all(&mut self, out: &mut Vec<W>) {
+        for (idx, slot) in self.slots.iter_mut().enumerate() {
+            if slot.local.is_some() {
+                out.push(W::ref_null(T::ref_null("$PropertyValuesArray")));
+                out.push(W::local_set(vals_local(idx)));
+                slot.local = None;
+                slot.shape_word = 0;
+            }
+        }
+    }
+
+    fn alloc_slot(&mut self, local: Name, shape_word: i32, out: &mut Vec<W>) -> usize {
+        for (idx, slot) in self.slots.iter_mut().enumerate() {
+            if slot.local.as_ref() == Some(&local) {
+                slot.shape_word = shape_word;
+                return idx;
+            }
+        }
+        for (idx, slot) in self.slots.iter_mut().enumerate() {
+            if slot.local.is_none() {
+                slot.local = Some(local);
+                slot.shape_word = shape_word;
+                return idx;
+            }
+        }
+        let idx = self.next_evict & 1;
+        self.next_evict = (idx + 1) & 1;
+        out.push(W::ref_null(T::ref_null("$PropertyValuesArray")));
+        out.push(W::local_set(vals_local(idx)));
+        self.slots[idx] = CachedSlot {
+            local: Some(local),
+            shape_word,
+        };
+        idx
+    }
+}
+
+fn vals_local(slot: usize) -> &'static str {
+    if slot == 0 {
+        "$fs_t2_vals0"
+    } else {
+        "$fs_t2_vals1"
+    }
+}
+
+fn list_has_effect_or_call(list: &[W]) -> bool {
+    list.iter().any(insn_has_effect_or_call)
+}
+
+fn insn_has_effect_or_call(insn: &W) -> bool {
+    match insn {
+        W::Call(c) => !matches!(c.as_str(), "$fs_box_number" | "$new_number"),
+        W::CallRef(_)
+        | W::CallIndirect { .. }
+        | W::ReturnCall(_)
+        | W::Loop { .. }
+        | W::Try { .. }
+        | W::Throw(_)
+        | W::ArraySet(_)
+        | W::StructSet(_, _) => true,
+        W::Identifier(raw) => {
+            raw.contains("call")
+                || raw.contains("array.set")
+                || raw.contains("struct.set")
+                || raw.contains("throw")
+        }
+        W::Block { instructions, .. } => list_has_effect_or_call(&instructions.borrow()),
+        W::If { then, r#else } => {
+            list_has_effect_or_call(&then.borrow())
+                || r#else
+                    .as_ref()
+                    .is_some_and(|arm| list_has_effect_or_call(&arm.borrow()))
+        }
+        _ => false,
+    }
+}
+
+fn list_ends_with_terminator(list: &[W]) -> bool {
+    matches!(
+        list.last(),
+        Some(W::Return | W::ReturnCall(_) | W::Br(_) | W::Throw(_))
+    )
+}
+
+/// Count how many specialized monomorphic sites on each local receiver appear in `list`
+/// (within the same basic-block level) so we only cache `$PropertyValuesArray` into
+/// `$fs_t2_vals0..1` for locals that are actually read multiple times!
+fn count_repeated_local_receivers(
+    list: &[W],
+    prop_feedback: &BTreeMap<u32, SiteFeedback>,
+    counts: &mut HashMap<Name, usize>,
+) {
+    for (idx, insn) in list.iter().enumerate() {
+        match insn {
+            W::Call(callee) => {
+                if let Some(kind) = classify_prop_callee(callee)
+                    && kind != PropSiteKind::StoreNamed
+                    && idx >= 3
+                    && let (Some(W::LocalGet(recv)), Some(W::I32Const(_)), Some(W::I32Const(site))) =
+                        (list.get(idx - 3), list.get(idx - 2), list.get(idx - 1))
+                    && let Some(SiteFeedback::OwnData { secondaries, .. }) =
+                        prop_feedback.get(&(*site as u32))
+                    && secondaries.is_empty()
+                {
+                    *counts.entry(recv.clone()).or_insert(0) += 1;
+                }
+            }
+            W::Block {
+                label,
+                instructions,
+                ..
+            } => {
+                if label.as_str() != "$fs_split_done" && label.as_str() != "$fs_store_done" {
+                    count_repeated_local_receivers(&instructions.borrow(), prop_feedback, counts);
+                }
+            }
+            W::Loop { instructions, .. } => {
+                count_repeated_local_receivers(&instructions.borrow(), prop_feedback, counts);
+            }
+            W::If { then, r#else } => {
+                count_repeated_local_receivers(&then.borrow(), prop_feedback, counts);
+                if let Some(arm) = r#else {
+                    count_repeated_local_receivers(&arm.borrow(), prop_feedback, counts);
+                }
+            }
+            W::Try {
+                try_block,
+                catches,
+                catch_all,
+            } => {
+                count_repeated_local_receivers(&try_block.borrow(), prop_feedback, counts);
+                for (_, arm) in catches {
+                    count_repeated_local_receivers(&arm.borrow(), prop_feedback, counts);
+                }
+                if let Some(arm) = catch_all {
+                    count_repeated_local_receivers(&arm.borrow(), prop_feedback, counts);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+struct Specializer<'a> {
+    unit: &'a Tier2UnitTemplates,
+    feedback: &'a Tier2Feedback,
+    call_feedback_map: HashMap<usize, &'a CallFeedbackEntry>,
+    hot_receivers: HashSet<Name>,
+    site_label_seq: u32,
+    call_ordinal: usize,
+    needs_t2_target: bool,
+    needs_t2_obj: bool,
+    needs_t2_holder: bool,
+    needs_t2_shape: bool,
+    needs_t2_val: bool,
+    needs_t2_res_f: bool,
+    needs_t2_vals: [bool; 2],
+    needs_local_budget: bool,
+    needs_local_length_read: bool,
+    needs_local_length_split: bool,
+    specialized_call_helpers: Vec<(String, u8, CallFeedbackEntry)>,
+    cloned_callees: BTreeSet<i32>,
+    stat_prop_sites: u64,
+    stat_hoisted_reads: u64,
+    stat_negative_reads: u64,
+    stat_call_sites: u64,
+}
+
+impl<'a> Specializer<'a> {
+    fn next_id(&mut self) -> u32 {
+        let id = self.site_label_seq;
+        self.site_label_seq += 1;
+        id
+    }
+
+    fn rewrite_unit_helper_call(&mut self, callee: &mut Name) {
+        match callee.as_str() {
+            "$fs_unit_read_at" => *callee = "$fs_read_named_property_at".into(),
+            "$fs_unit_method_at" => *callee = "$fs_read_method_at".into(),
+            "$fs_unit_split_at" => *callee = "$fs_property_split_at".into(),
+            "$fs_unit_store_at" => *callee = "$set_property_value_at".into(),
+            "$fs_unit_callback0" => *callee = "$fs_call_scalar0".into(),
+            "$fs_unit_callback1" => *callee = "$fs_call_scalar1".into(),
+            "$fs_unit_callback2" => *callee = "$fs_call_scalar2".into(),
+            "$fs_unit_callback3" => *callee = "$fs_call_scalar3".into(),
+            "$fs_local_call_enter" | "$fs_local_call_leave" => {
+                self.needs_local_budget = true;
+            }
+            "$fs_unit_length_read_at" => {
+                self.needs_local_length_read = true;
+            }
+            "$fs_unit_length_split_at" => {
+                self.needs_local_length_split = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn rewrite_list(&mut self, list: &mut Vec<W>, cache: &mut ReceiverCacheState) {
+        let src = std::mem::take(list);
+        let mut out: Vec<W> = Vec::with_capacity(src.len() + 16);
+        let mut i = 0usize;
+
+        while i < src.len() {
+            // Check 4-instruction local-receiver property read:
+            // `[LocalGet(recv), I32Const(name), I32Const(site), Call(read_fn)]`
+            if i + 3 < src.len()
+                && let W::LocalGet(ref recv_local) = src[i]
+                && let W::I32Const(name_off) = src[i + 1]
+                && let W::I32Const(site_i32) = src[i + 2]
+                && let W::Call(ref callee) = src[i + 3]
+                && let Some(kind) = classify_prop_callee(callee)
+                && kind != PropSiteKind::StoreNamed
+                && site_i32 > 0
+                && let Some(fb) = self.feedback.prop_sites.get(&(site_i32 as u32))
+            {
+                let emitted = self.emit_read_site(
+                    Some(recv_local.clone()),
+                    name_off,
+                    site_i32,
+                    kind,
+                    fb,
+                    cache,
+                    &mut out,
+                );
+                out.extend(emitted);
+                i += 4;
+                continue;
+            }
+
+            // Check 3-instruction stack-receiver property read:
+            // `[I32Const(name), I32Const(site), Call(read_fn)]`
+            if i + 2 < src.len()
+                && let W::I32Const(name_off) = src[i]
+                && let W::I32Const(site_i32) = src[i + 1]
+                && let W::Call(ref callee) = src[i + 2]
+                && let Some(kind) = classify_prop_callee(callee)
+                && kind != PropSiteKind::StoreNamed
+                && site_i32 > 0
+                && let Some(fb) = self.feedback.prop_sites.get(&(site_i32 as u32))
+            {
+                let emitted =
+                    self.emit_read_site(None, name_off, site_i32, kind, fb, cache, &mut out);
+                out.extend(emitted);
+                i += 3;
+                continue;
+            }
+
+            // Check 2-instruction property store tail:
+            // `[..., I32Const(site), Call("$set_property_value_at" | "$fs_unit_store_at")]`
+            if i + 1 < src.len()
+                && let W::I32Const(site_i32) = src[i]
+                && let W::Call(ref callee) = src[i + 1]
+                && classify_prop_callee(callee) == Some(PropSiteKind::StoreNamed)
+                && site_i32 > 0
+                && let Some(SiteFeedback::OwnData { primary, .. }) =
+                    self.feedback.prop_sites.get(&(site_i32 as u32))
+            {
+                // A property store could alias a cached receiver; flush cached `$t2_vals` first.
+                cache.flush_all(&mut out);
+                out.push(self.emit_store_site(site_i32, *primary));
+                i += 2;
+                continue;
+            }
+
+            let insn = src[i].clone();
+            i += 1;
+
+            match insn {
+                W::LocalSet(ref l) | W::LocalTee(ref l) => {
+                    cache.invalidate_local(l, &mut out);
+                    out.push(insn);
+                }
+                W::Block {
+                    label,
+                    signature,
+                    instructions,
+                } => {
+                    if label.as_str() == "$fs_split_done" || label.as_str() == "$fs_store_done" {
+                        // Still normalize any unit-local fallback calls inside already-inlined blocks.
+                        self.normalize_helpers_only(&mut instructions.borrow_mut());
+                        out.push(W::Block {
+                            label,
+                            signature,
+                            instructions,
+                        });
+                        continue;
+                    }
+                    let has_effect = list_has_effect_or_call(&instructions.borrow());
+                    self.rewrite_list(&mut instructions.borrow_mut(), cache);
+                    if has_effect && cache.has_any() {
+                        let mut body = instructions.borrow_mut();
+                        if !list_ends_with_terminator(&body) {
+                            cache.flush_all(&mut body);
+                        } else {
+                            *cache = ReceiverCacheState::default();
+                        }
+                    }
+                    out.push(W::Block {
+                        label,
+                        signature,
+                        instructions,
+                    });
+                }
+                W::Loop {
+                    label,
+                    instructions,
+                } => {
+                    // Loop back-edges can mutate receivers in the body; flush before loop header.
+                    cache.flush_all(&mut out);
+                    let mut inner_cache = ReceiverCacheState::default();
+                    self.rewrite_list(&mut instructions.borrow_mut(), &mut inner_cache);
+                    if inner_cache.has_any() {
+                        let mut body = instructions.borrow_mut();
+                        if !list_ends_with_terminator(&body) {
+                            inner_cache.flush_all(&mut body);
+                        }
+                    }
+                    out.push(W::Loop {
+                        label,
+                        instructions,
+                    });
+                }
+                W::If { then, r#else } => {
+                    let has_effect = list_has_effect_or_call(&then.borrow())
+                        || r#else
+                            .as_ref()
+                            .is_some_and(|arm| list_has_effect_or_call(&arm.borrow()));
+                    if !has_effect {
+                        // Neither arm has calls/mutations: incoming cache stays valid,
+                        // and new cache entries created inside only one arm are flushed inside that arm.
+                        let mut then_cache = cache.clone();
+                        self.rewrite_list(&mut then.borrow_mut(), &mut then_cache);
+                        if then_cache.slots[0].local != cache.slots[0].local
+                            || then_cache.slots[1].local != cache.slots[1].local
+                        {
+                            let mut tb = then.borrow_mut();
+                            if !list_ends_with_terminator(&tb) {
+                                for s in 0..2 {
+                                    if then_cache.slots[s].local != cache.slots[s].local {
+                                        tb.push(W::ref_null(T::ref_null("$PropertyValuesArray")));
+                                        tb.push(W::local_set(vals_local(s)));
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(ref arm) = r#else {
+                            let mut else_cache = cache.clone();
+                            self.rewrite_list(&mut arm.borrow_mut(), &mut else_cache);
+                            if else_cache.slots[0].local != cache.slots[0].local
+                                || else_cache.slots[1].local != cache.slots[1].local
+                            {
+                                let mut eb = arm.borrow_mut();
+                                if !list_ends_with_terminator(&eb) {
+                                    for s in 0..2 {
+                                        if else_cache.slots[s].local != cache.slots[s].local {
+                                            eb.push(W::ref_null(T::ref_null(
+                                                "$PropertyValuesArray",
+                                            )));
+                                            eb.push(W::local_set(vals_local(s)));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // Propagate incoming decoded receivers into the call-free prefix of BOTH arms,
+                        // and ensure `$fs_t2_vals0..1` are `null` at the merge point!
+                        let mut then_cache = cache.clone();
+                        self.rewrite_list(&mut then.borrow_mut(), &mut then_cache);
+                        {
+                            let mut tb = then.borrow_mut();
+                            if !list_ends_with_terminator(&tb) {
+                                then_cache.flush_all(&mut tb);
+                            }
+                        }
+                        if let Some(ref arm) = r#else {
+                            let mut else_cache = cache.clone();
+                            self.rewrite_list(&mut arm.borrow_mut(), &mut else_cache);
+                            let mut eb = arm.borrow_mut();
+                            if !list_ends_with_terminator(&eb) {
+                                else_cache.flush_all(&mut eb);
+                            }
+                        } else if cache.has_any() {
+                            // Empty `else` with `then` flushing cache: add explicit `else` flushing cache
+                            // so `$fs_t2_vals0..1` are strictly `null` on both paths after `end`!
+                            let mut flush_else = Vec::with_capacity(4);
+                            let mut tmp_cache = cache.clone();
+                            tmp_cache.flush_all(&mut flush_else);
+                            *cache = ReceiverCacheState::default();
+                            out.push(W::If {
+                                then,
+                                r#else: Some(std::rc::Rc::new(std::cell::RefCell::new(flush_else))),
+                            });
+                            continue;
+                        }
+                        *cache = ReceiverCacheState::default();
+                    }
+                    out.push(W::If { then, r#else });
+                }
+                W::Try {
+                    try_block,
+                    catches,
+                    catch_all,
+                } => {
+                    cache.flush_all(&mut out);
+                    let mut try_cache = ReceiverCacheState::default();
+                    self.rewrite_list(&mut try_block.borrow_mut(), &mut try_cache);
+                    {
+                        let mut tb = try_block.borrow_mut();
+                        if !list_ends_with_terminator(&tb) {
+                            try_cache.flush_all(&mut tb);
+                        }
+                    }
+                    for (_, arm) in &catches {
+                        let mut arm_cache = ReceiverCacheState::default();
+                        self.rewrite_list(&mut arm.borrow_mut(), &mut arm_cache);
+                        let mut ab = arm.borrow_mut();
+                        if !list_ends_with_terminator(&ab) {
+                            arm_cache.flush_all(&mut ab);
+                        }
+                    }
+                    if let Some(ref ca) = catch_all {
+                        let mut ca_cache = ReceiverCacheState::default();
+                        self.rewrite_list(&mut ca.borrow_mut(), &mut ca_cache);
+                        let mut cab = ca.borrow_mut();
+                        if !list_ends_with_terminator(&cab) {
+                            ca_cache.flush_all(&mut cab);
+                        }
+                    }
+                    out.push(W::Try {
+                        try_block,
+                        catches,
+                        catch_all,
+                    });
+                }
+                W::Call(mut callee) => {
+                    if let Some(arity) = classify_dynamic_call_arity(&callee) {
+                        let ord = self.call_ordinal;
+                        self.call_ordinal += 1;
+                        cache.flush_all(&mut out);
+                        if ord < 64
+                            && let Some(&fb_entry) = self.call_feedback_map.get(&ord)
+                        {
+                            let helper_name = format!("fs_t2_call_site_{ord}");
+                            self.specialized_call_helpers.push((
+                                helper_name.clone(),
+                                arity,
+                                fb_entry.clone(),
+                            ));
+                            self.stat_call_sites += 1;
+                            out.push(W::call(format!("${helper_name}")));
+                            continue;
+                        }
+                    }
+                    if !matches!(callee.as_str(), "$fs_box_number" | "$new_number") {
+                        cache.flush_all(&mut out);
+                    }
+                    self.rewrite_unit_helper_call(&mut callee);
+                    out.push(W::Call(callee));
+                }
+                W::ReturnCall(mut callee) => {
+                    cache.flush_all(&mut out);
+                    self.rewrite_unit_helper_call(&mut callee);
+                    out.push(W::ReturnCall(callee));
+                }
+                W::CallRef(_) | W::CallIndirect { .. } => {
+                    cache.flush_all(&mut out);
+                    out.push(insn);
+                }
+                W::ArraySet(_) | W::StructSet(_, _) => {
+                    cache.flush_all(&mut out);
+                    out.push(insn);
+                }
+                W::Identifier(ref raw)
+                    if raw.contains("call")
+                        || raw.contains("array.set")
+                        || raw.contains("struct.set") =>
+                {
+                    cache.flush_all(&mut out);
+                    out.push(insn);
+                }
+                other => out.push(other),
+            }
+        }
+        *list = out;
+    }
+
+    fn normalize_helpers_only(&mut self, list: &mut Vec<W>) {
+        for insn in list.iter_mut() {
+            match insn {
+                W::Call(callee) | W::ReturnCall(callee) => self.rewrite_unit_helper_call(callee),
+                _ => crate::late_cleanup::for_each_list(insn, |nested| {
+                    self.normalize_helpers_only(nested);
+                }),
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_read_site(
+        &mut self,
+        recv_local: Option<Name>,
+        name_off: i32,
+        site_addr: i32,
+        kind: PropSiteKind,
+        fb: &SiteFeedback,
+        cache: &mut ReceiverCacheState,
+        pre_out: &mut Vec<W>,
+    ) -> Vec<W> {
+        let id = self.next_id();
+        self.stat_prop_sites += 1;
+
+        let fallback_fn = match kind {
+            PropSiteKind::ReadNamed => "$fs_read_named_property_at",
+            PropSiteKind::ReadMethod => "$fs_read_method_at",
+            PropSiteKind::ReadSplit => "$fs_property_split_at",
+            PropSiteKind::StoreNamed => unreachable!(),
+        };
+
+        // Split numeric read (`(f64, anyref)` result):
+        if kind == PropSiteKind::ReadSplit {
+            return self.emit_split_read_site(recv_local, name_off, site_addr, id, fb, cache, pre_out);
+        }
+
+        // Fast Path A: Dominating receiver local already decoded in `$fs_t2_vals0..1`!
+        if let Some(ref rlocal) = recv_local
+            && let SiteFeedback::OwnData {
+                primary: (shape_word, slot),
+                secondaries,
+            } = fb
+            && secondaries.is_empty()
+            && let Some(cslot) = cache.find(rlocal, *shape_word)
+        {
+            self.stat_hoisted_reads += 1;
+            let vlocal = vals_local(cslot);
+            let raw = format!(
+                "(block $t2_done_{id} (result anyref)
+                   (block $t2_miss_{id}
+                     local.get {vlocal} br_on_null $t2_miss_{id}
+                     i32.const {slot} array.get $PropertyValuesArray
+                     br $t2_done_{id})
+                   local.get {rlocal} i32.const {name_off} i32.const {site_addr}
+                   call {fallback_fn})"
+            );
+            return vec![W::Identifier(crate::allocator::flat_body(&raw))];
+        }
+
+        self.needs_t2_obj = true;
+        let mut out = Vec::with_capacity(2);
+        let recv_expr = match &recv_local {
+            Some(r) => format!("local.get {r}"),
+            None => {
+                self.needs_t2_target = true;
+                out.push(W::local_set("$fs_t2_target"));
+                String::from("local.get $fs_t2_target")
+            }
+        };
+        let clear_target = if recv_local.is_none() {
+            "ref.null any local.set $fs_t2_target "
+        } else {
+            ""
+        };
+
+        let raw = match fb {
+            SiteFeedback::OwnData {
+                primary: (p_shape, p_slot),
+                secondaries,
+            } => {
+                // Should we cache `$values` for subsequent reads on `recv_local`?
+                let cache_slot = if secondaries.is_empty()
+                    && let Some(ref rlocal) = recv_local
+                    && self.hot_receivers.contains(rlocal)
+                {
+                    let s = cache.alloc_slot(rlocal.clone(), *p_shape, pre_out);
+                    self.needs_t2_vals[s] = true;
+                    Some(s)
+                } else {
+                    None
+                };
+
+                if secondaries.is_empty() {
+                    let tee_vals = match cache_slot {
+                        Some(s) => format!("local.tee {}", vals_local(s)),
+                        None => String::new(),
+                    };
+                    let null_vals_on_miss = match cache_slot {
+                        Some(s) => format!(
+                            "ref.null $PropertyValuesArray local.set {} ",
+                            vals_local(s)
+                        ),
+                        None => String::new(),
+                    };
+                    format!(
+                        "(block $t2_done_{id} (result anyref)
+                           (block $t2_miss_{id}
+                             (block $t2_o_{id} (result (ref $Object))
+                               {recv_expr} br_on_cast $t2_o_{id} anyref (ref $Object)
+                               drop br $t2_miss_{id})
+                             local.tee $fs_t2_obj
+                             struct.get $Object $value ref.is_null i32.eqz br_if $t2_miss_{id}
+                             local.get $fs_t2_obj struct.get $PropertyMap $shape br_on_null $t2_miss_{id}
+                             struct.get $PropertyShape $id i32.const 1 i32.add
+                             i32.const {p_shape} i32.ne br_if $t2_miss_{id}
+                             local.get $fs_t2_obj struct.get $PropertyMap $values {tee_vals}
+                             i32.const {p_slot} array.get $PropertyValuesArray
+                             ref.null $Object local.set $fs_t2_obj
+                             {clear_target}br $t2_done_{id})
+                           ref.null $Object local.set $fs_t2_obj
+                           {null_vals_on_miss}{recv_expr}
+                           {clear_target}i32.const {name_off} i32.const {site_addr}
+                           call {fallback_fn})"
+                    )
+                } else {
+                    self.needs_t2_shape = true;
+                    let mut sec_checks = String::new();
+                    for &(s_shape, s_slot) in secondaries {
+                        let _ = write!(
+                            sec_checks,
+                            "local.get $fs_t2_shape i32.const {s_shape} i32.eq
+                             if
+                               local.get $fs_t2_obj ref.as_non_null struct.get $PropertyMap $values
+                               i32.const {s_slot} array.get $PropertyValuesArray
+                               ref.null $Object local.set $fs_t2_obj
+                               {clear_target}br $t2_done_{id}
+                             end "
+                        );
+                    }
+                    format!(
+                        "(block $t2_done_{id} (result anyref)
+                           (block $t2_miss_{id}
+                             (block $t2_o_{id} (result (ref $Object))
+                               {recv_expr} br_on_cast $t2_o_{id} anyref (ref $Object)
+                               drop br $t2_miss_{id})
+                             local.tee $fs_t2_obj
+                             struct.get $Object $value ref.is_null i32.eqz br_if $t2_miss_{id}
+                             local.get $fs_t2_obj struct.get $PropertyMap $shape br_on_null $t2_miss_{id}
+                             struct.get $PropertyShape $id i32.const 1 i32.add local.tee $fs_t2_shape
+                             i32.const {p_shape} i32.eq
+                             if
+                               local.get $fs_t2_obj ref.as_non_null struct.get $PropertyMap $values
+                               i32.const {p_slot} array.get $PropertyValuesArray
+                               ref.null $Object local.set $fs_t2_obj
+                               {clear_target}br $t2_done_{id}
+                             end
+                             {sec_checks})
+                           ref.null $Object local.set $fs_t2_obj
+                           {recv_expr}
+                           {clear_target}i32.const {name_off} i32.const {site_addr}
+                           call {fallback_fn})"
+                    )
+                }
+            }
+            SiteFeedback::NegativeAbsence {
+                recv_shape_word,
+                watch_epoch,
+                first_proto_id,
+            } => {
+                self.stat_negative_reads += 1;
+                let watched_proto = first_proto_id | 0x4000_0000;
+                // If `$rlocal` was already proven to have `shape_word == recv_shape_word` in `cache`,
+                // skip re-checking `$Object`, `$value == null`, and `$shape.id`!
+                let shape_already_proven = recv_local
+                    .as_ref()
+                    .and_then(|rl| cache.find(rl, *recv_shape_word))
+                    .map(vals_local);
+                if let Some(vlocal) = shape_already_proven {
+                    self.stat_hoisted_reads += 1;
+                    format!(
+                        "(block $t2_done_{id} (result anyref)
+                           (block $t2_miss_{id}
+                             local.get {vlocal} ref.is_null br_if $t2_miss_{id}
+                             global.get $fs_watch_epoch i32.const {watch_epoch} i32.ne br_if $t2_miss_{id}
+                             (block $t2_p_{id} (result (ref $Object))
+                               {recv_expr} ref.cast (ref $Object) struct.get $Object $own_prototype
+                               br_on_cast $t2_p_{id} anyref (ref $Object)
+                               drop br $t2_miss_{id})
+                             struct.get $PropertyMap $identity i32.const 2147483647 i32.and
+                             i32.const {watched_proto} i32.ne br_if $t2_miss_{id}
+                             ref.null any br $t2_done_{id})
+                           {recv_expr} i32.const {name_off} i32.const {site_addr}
+                           call {fallback_fn})"
+                    )
+                } else {
+                    format!(
+                        "(block $t2_done_{id} (result anyref)
+                           (block $t2_miss_{id}
+                             global.get $fs_watch_epoch i32.const {watch_epoch} i32.ne br_if $t2_miss_{id}
+                             (block $t2_o_{id} (result (ref $Object))
+                               {recv_expr} br_on_cast $t2_o_{id} anyref (ref $Object)
+                               drop br $t2_miss_{id})
+                             local.tee $fs_t2_obj
+                             struct.get $Object $value ref.is_null i32.eqz br_if $t2_miss_{id}
+                             local.get $fs_t2_obj struct.get $PropertyMap $shape br_on_null $t2_miss_{id}
+                             struct.get $PropertyShape $id i32.const 1 i32.add
+                             i32.const {recv_shape_word} i32.ne br_if $t2_miss_{id}
+                             (block $t2_p_{id} (result (ref $Object))
+                               local.get $fs_t2_obj struct.get $Object $own_prototype
+                               br_on_cast $t2_p_{id} anyref (ref $Object)
+                               drop br $t2_miss_{id})
+                             struct.get $PropertyMap $identity i32.const 2147483647 i32.and
+                             i32.const {watched_proto} i32.ne br_if $t2_miss_{id}
+                             ref.null $Object local.set $fs_t2_obj
+                             {clear_target}ref.null any br $t2_done_{id})
+                           ref.null $Object local.set $fs_t2_obj
+                           {recv_expr}
+                           {clear_target}i32.const {name_off} i32.const {site_addr}
+                           call {fallback_fn})"
+                    )
+                }
+            }
+            SiteFeedback::InheritedData {
+                recv_shape_word,
+                anchor_id,
+                watch_epoch,
+                second_link,
+                holder_slot,
+            } => {
+                self.needs_t2_holder = true;
+                let hop2 = if *second_link {
+                    format!(
+                        "(block $t2_h2_{id} (result (ref $Object))
+                           local.get $fs_t2_holder ref.as_non_null struct.get $Object $own_prototype
+                           br_on_cast $t2_h2_{id} anyref (ref $Object)
+                           drop br $t2_miss_{id})
+                         local.set $fs_t2_holder"
+                    )
+                } else {
+                    String::new()
+                };
+                format!(
+                    "(block $t2_done_{id} (result anyref)
+                       (block $t2_miss_{id}
+                         global.get $fs_watch_epoch i32.const {watch_epoch} i32.ne br_if $t2_miss_{id}
+                         (block $t2_o_{id} (result (ref $Object))
+                           {recv_expr} br_on_cast $t2_o_{id} anyref (ref $Object)
+                           drop br $t2_miss_{id})
+                         local.tee $fs_t2_obj
+                         struct.get $Object $value ref.is_null i32.eqz br_if $t2_miss_{id}
+                         local.get $fs_t2_obj struct.get $PropertyMap $shape br_on_null $t2_miss_{id}
+                         struct.get $PropertyShape $id i32.const 1 i32.add
+                         i32.const {recv_shape_word} i32.ne br_if $t2_miss_{id}
+                         (block $t2_h1_{id} (result (ref $Object))
+                           local.get $fs_t2_obj struct.get $Object $own_prototype
+                           br_on_cast $t2_h1_{id} anyref (ref $Object)
+                           drop br $t2_miss_{id})
+                         local.tee $fs_t2_holder
+                         struct.get $PropertyMap $identity i32.const 536870911 i32.and
+                         i32.const {anchor_id} i32.ne br_if $t2_miss_{id}
+                         {hop2}
+                         local.get $fs_t2_holder ref.as_non_null struct.get $PropertyMap $values
+                         i32.const {holder_slot} array.get $PropertyValuesArray
+                         ref.null $Object local.set $fs_t2_obj
+                         ref.null $Object local.set $fs_t2_holder
+                         {clear_target}br $t2_done_{id})
+                       ref.null $Object local.set $fs_t2_obj
+                       ref.null $Object local.set $fs_t2_holder
+                       {recv_expr}
+                       {clear_target}i32.const {name_off} i32.const {site_addr}
+                       call {fallback_fn})"
+                )
+            }
+        };
+
+        out.push(W::Identifier(crate::allocator::flat_body(&raw)));
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_split_read_site(
+        &mut self,
+        recv_local: Option<Name>,
+        name_off: i32,
+        site_addr: i32,
+        id: u32,
+        fb: &SiteFeedback,
+        cache: &mut ReceiverCacheState,
+        pre_out: &mut Vec<W>,
+    ) -> Vec<W> {
+        self.needs_t2_res_f = true;
+        self.needs_t2_val = true;
+
+        // Fast Path A: Dominating receiver local already decoded in `$fs_t2_vals0..1`!
+        if let Some(ref rlocal) = recv_local
+            && let SiteFeedback::OwnData {
+                primary: (shape_word, slot),
+                secondaries,
+            } = fb
+            && secondaries.is_empty()
+            && let Some(cslot) = cache.find(rlocal, *shape_word)
+        {
+            self.stat_hoisted_reads += 1;
+            let vlocal = vals_local(cslot);
+            let raw = format!(
+                "(block $t2_sdone_{id} (result anyref)
+                   (block $t2_smiss_{id}
+                     local.get {vlocal} br_on_null $t2_smiss_{id}
+                     i32.const {slot} array.get $PropertyValuesArray local.set $fs_t2_val
+                     (block $t2_snum_{id} (result (ref $Number))
+                       local.get $fs_t2_val br_on_cast $t2_snum_{id} anyref (ref $Number)
+                       drop br $t2_smiss_{id})
+                     struct.get $Number $value local.set $fs_t2_res_f
+                     ref.null any br $t2_sdone_{id})
+                   local.get {rlocal} i32.const {name_off} i32.const {site_addr}
+                   call $fs_property_split_at
+                   local.set $fs_t2_val local.set $fs_t2_res_f
+                   local.get $fs_t2_val)
+                 local.set $fs_t2_val
+                 local.get $fs_t2_res_f local.get $fs_t2_val
+                 ref.null any local.set $fs_t2_val"
+            );
+            return vec![W::Identifier(crate::allocator::flat_body(&raw))];
+        }
+
+        self.needs_t2_obj = true;
+        let mut out = Vec::with_capacity(2);
+        let recv_expr = match &recv_local {
+            Some(r) => format!("local.get {r}"),
+            None => {
+                self.needs_t2_target = true;
+                out.push(W::local_set("$fs_t2_target"));
+                String::from("local.get $fs_t2_target")
+            }
+        };
+        let clear_target = if recv_local.is_none() {
+            "ref.null any local.set $fs_t2_target "
+        } else {
+            ""
+        };
+
+        let raw = match fb {
+            SiteFeedback::OwnData {
+                primary: (p_shape, p_slot),
+                secondaries,
+            } => {
+                let cache_slot = if secondaries.is_empty()
+                    && let Some(ref rlocal) = recv_local
+                    && self.hot_receivers.contains(rlocal)
+                {
+                    let s = cache.alloc_slot(rlocal.clone(), *p_shape, pre_out);
+                    self.needs_t2_vals[s] = true;
+                    Some(s)
+                } else {
+                    None
+                };
+                let tee_vals = match cache_slot {
+                    Some(s) => format!("local.tee {}", vals_local(s)),
+                    None => String::new(),
+                };
+                let null_vals_on_miss = match cache_slot {
+                    Some(s) => format!(
+                        "ref.null $PropertyValuesArray local.set {} ",
+                        vals_local(s)
+                    ),
+                    None => String::new(),
+                };
+                let mut sec_checks = String::new();
+                if !secondaries.is_empty() {
+                    self.needs_t2_shape = true;
+                    for &(s_shape, s_slot) in secondaries {
+                        let _ = write!(
+                            sec_checks,
+                            "local.get $fs_t2_shape i32.const {s_shape} i32.eq
+                             if
+                               local.get $fs_t2_obj ref.as_non_null struct.get $PropertyMap $values
+                               i32.const {s_slot} array.get $PropertyValuesArray local.set $fs_t2_val
+                               (block $t2_sn2_{id}_{s_shape} (result (ref $Number))
+                                 local.get $fs_t2_val br_on_cast $t2_sn2_{id}_{s_shape} anyref (ref $Number)
+                                 drop br $t2_smiss_{id})
+                               struct.get $Number $value local.set $fs_t2_res_f
+                               ref.null $Object local.set $fs_t2_obj
+                               {clear_target}ref.null any br $t2_sdone_{id}
+                             end "
+                        );
+                    }
+                }
+                let shape_bind = if secondaries.is_empty() {
+                    format!("i32.const {p_shape} i32.ne br_if $t2_smiss_{id}")
+                } else {
+                    format!("local.tee $fs_t2_shape i32.const {p_shape} i32.eq if")
+                };
+                let primary_load = format!(
+                    "local.get $fs_t2_obj ref.as_non_null struct.get $PropertyMap $values {tee_vals}
+                     i32.const {p_slot} array.get $PropertyValuesArray local.set $fs_t2_val
+                     (block $t2_snum_{id} (result (ref $Number))
+                       local.get $fs_t2_val br_on_cast $t2_snum_{id} anyref (ref $Number)
+                       drop br $t2_smiss_{id})
+                     struct.get $Number $value local.set $fs_t2_res_f
+                     ref.null $Object local.set $fs_t2_obj
+                     {clear_target}ref.null any br $t2_sdone_{id}"
+                );
+                let tail = if secondaries.is_empty() {
+                    primary_load
+                } else {
+                    format!("{primary_load} end {sec_checks}")
+                };
+                format!(
+                    "(block $t2_sdone_{id} (result anyref)
+                       (block $t2_smiss_{id}
+                         (block $t2_o_{id} (result (ref $Object))
+                           {recv_expr} br_on_cast $t2_o_{id} anyref (ref $Object)
+                           drop br $t2_smiss_{id})
+                         local.tee $fs_t2_obj
+                         struct.get $Object $value ref.is_null i32.eqz br_if $t2_smiss_{id}
+                         local.get $fs_t2_obj struct.get $PropertyMap $shape br_on_null $t2_smiss_{id}
+                         struct.get $PropertyShape $id i32.const 1 i32.add
+                         {shape_bind}
+                         {tail})
+                       ref.null $Object local.set $fs_t2_obj
+                       {null_vals_on_miss}{recv_expr}
+                       {clear_target}i32.const {name_off} i32.const {site_addr}
+                       call $fs_property_split_at
+                       local.set $fs_t2_val local.set $fs_t2_res_f
+                       local.get $fs_t2_val)
+                     local.set $fs_t2_val
+                     local.get $fs_t2_res_f local.get $fs_t2_val
+                     ref.null any local.set $fs_t2_val"
+                )
+            }
+            SiteFeedback::NegativeAbsence {
+                recv_shape_word,
+                watch_epoch,
+                first_proto_id,
+            } => {
+                self.stat_negative_reads += 1;
+                let watched_proto = first_proto_id | 0x4000_0000;
+                format!(
+                    "(block $t2_sdone_{id} (result anyref)
+                       (block $t2_smiss_{id}
+                         global.get $fs_watch_epoch i32.const {watch_epoch} i32.ne br_if $t2_smiss_{id}
+                         (block $t2_o_{id} (result (ref $Object))
+                           {recv_expr} br_on_cast $t2_o_{id} anyref (ref $Object)
+                           drop br $t2_smiss_{id})
+                         local.tee $fs_t2_obj
+                         struct.get $Object $value ref.is_null i32.eqz br_if $t2_smiss_{id}
+                         local.get $fs_t2_obj struct.get $PropertyMap $shape br_on_null $t2_smiss_{id}
+                         struct.get $PropertyShape $id i32.const 1 i32.add
+                         i32.const {recv_shape_word} i32.ne br_if $t2_smiss_{id}
+                         (block $t2_p_{id} (result (ref $Object))
+                           local.get $fs_t2_obj struct.get $Object $own_prototype
+                           br_on_cast $t2_p_{id} anyref (ref $Object)
+                           drop br $t2_smiss_{id})
+                         struct.get $PropertyMap $identity i32.const 2147483647 i32.and
+                         i32.const {watched_proto} i32.ne br_if $t2_smiss_{id}
+                         f64.const 0 local.set $fs_t2_res_f
+                         ref.null $Object local.set $fs_t2_obj
+                         {clear_target}i32.const 7300731 ref.i31 br $t2_sdone_{id})
+                       ref.null $Object local.set $fs_t2_obj
+                       {recv_expr}
+                       {clear_target}i32.const {name_off} i32.const {site_addr}
+                       call $fs_property_split_at
+                       local.set $fs_t2_val local.set $fs_t2_res_f
+                       local.get $fs_t2_val)
+                     local.set $fs_t2_val
+                     local.get $fs_t2_res_f local.get $fs_t2_val
+                     ref.null any local.set $fs_t2_val"
+                )
+            }
+            SiteFeedback::InheritedData { .. } => unreachable!(),
+        };
+
+        out.push(W::Identifier(crate::allocator::flat_body(&raw)));
+        out
+    }
+
+    fn emit_store_site(&mut self, site_addr: i32, (shape_word, slot): (i32, i32)) -> W {
+        let id = self.next_id();
+        self.needs_t2_target = true;
+        self.needs_t2_val = true;
+        self.needs_t2_obj = true;
+        self.needs_t2_shape = true;
+        let raw = format!(
+            "local.set $fs_t2_val
+             local.set $fs_t2_shape
+             local.set $fs_t2_target
+             (block $t2_w_done_{id}
+               (block $t2_w_miss_{id}
+                 (block $t2_w_o_{id} (result (ref $Object))
+                   local.get $fs_t2_target br_on_cast $t2_w_o_{id} anyref (ref $Object)
+                   drop br $t2_w_miss_{id})
+                 local.tee $fs_t2_obj
+                 struct.get $Object $value ref.is_null i32.eqz br_if $t2_w_miss_{id}
+                 local.get $fs_t2_obj struct.get $PropertyMap $shape br_on_null $t2_w_miss_{id}
+                 struct.get $PropertyShape $id i32.const 1 i32.add
+                 i32.const {shape_word} i32.ne br_if $t2_w_miss_{id}
+                 local.get $fs_t2_obj struct.get $PropertyMap $values
+                 i32.const {slot} local.get $fs_t2_val array.set $PropertyValuesArray
+                 ref.null $Object local.set $fs_t2_obj
+                 ref.null any local.set $fs_t2_target
+                 ref.null any local.set $fs_t2_val
+                 br $t2_w_done_{id})
+               ref.null $Object local.set $fs_t2_obj
+               local.get $fs_t2_target local.get $fs_t2_shape local.get $fs_t2_val
+               ref.null any local.set $fs_t2_target
+               ref.null any local.set $fs_t2_val
+               i32.const {site_addr} call $set_property_value_at)"
+        );
+        W::Identifier(crate::allocator::flat_body(&raw))
+    }
+
+    fn build_call_site_helper(
+        &mut self,
+        helper_name: &str,
+        arity: u8,
+        entry: &CallFeedbackEntry,
+    ) -> WatFunction {
+        let arg_names = ["$a0", "$a1", "$a2", "$a3"];
+        let mut f = WatFunction::new(helper_name);
+        f.add_param("$func", &T::Anyref);
+        f.add_param("$this", &T::Anyref);
+        for &a in &arg_names[..arity as usize] {
+            f.add_param(a, &T::Anyref);
+        }
+        f.add_result(T::Anyref);
+        f.add_local_exact("$fn_ref", T::r#ref("$Function"));
+        f.add_local_exact("$code", T::I32);
+        f.add_local_exact("$flags", T::I32);
+
+        let actuals: String = arg_names[..arity as usize]
+            .iter()
+            .map(|n| format!("local.get {n} "))
+            .collect();
+        let padding = "ref.null any ".repeat(4 - arity as usize);
+        let plain = crate::call_protocol::PLAIN;
+
+        let dispatch_for = |code: i32, cloned_callees: &mut BTreeSet<i32>| -> String {
+            if self.unit.small_callees.contains_key(&code) {
+                cloned_callees.insert(code);
+                format!(
+                    "local.get $fn_ref struct.get $Function $scope
+                     local.get $this ref.is_null local.get $fn_ref struct.get $Function $builtin i32.const 0 i32.lt_s i32.or
+                     if (result anyref) local.get $fn_ref struct.get $Function $this else local.get $this end
+                     {actuals}{padding}i32.const {arity} ref.null any
+                     return_call $fs_t2_cloned_callee_{code}"
+                )
+            } else {
+                format!(
+                    "local.get $fn_ref struct.get $Function $scope
+                     local.get $this ref.is_null local.get $fn_ref struct.get $Function $builtin i32.const 0 i32.lt_s i32.or
+                     if (result anyref) local.get $fn_ref struct.get $Function $this else local.get $this end
+                     {actuals}{padding}i32.const {arity} ref.null any
+                     i32.const {code} global.set $fs_scalar_code
+                     i32.const {code} return_call_indirect $fs_scalar_code_table (type $fs_scalar_signature)"
+                )
+            }
+        };
+
+        let c0 = entry.primary_code;
+        let arm0 = dispatch_for(c0, &mut self.cloned_callees);
+        let arm1 = match entry.secondary_code {
+            Some(c1) => {
+                let d1 = dispatch_for(c1, &mut self.cloned_callees);
+                format!("local.get $code i32.const {c1} i32.eq if {d1} end")
+            }
+            None => String::new(),
+        };
+
+        let body = format!(
+            "block $miss
+               (block $typed (result (ref $Function))
+                 local.get $func br_on_cast $typed anyref (ref $Function) drop br $miss)
+               local.tee $fn_ref struct.get $Function $strict global.get $fs_realm_tag i32.xor
+               local.tee $flags i32.const {CALL_PROPS_MASK} i32.and i32.const {plain} i32.ne br_if $miss
+               local.get $flags global.get $global_strict_mode i32.xor
+               i32.const {CALL_FLIP_BITS} i32.and i32.const 1 i32.eq br_if $miss
+               local.get $fn_ref struct.get $Function $func local.tee $code
+               i32.const {c0} i32.eq
+               if
+                 {arm0}
+               end
+               {arm1}
+             end
+             local.get $func local.get $this {actuals}return_call $fs_call_scalar{arity}"
+        );
+        f.add_instruction(W::Identifier(crate::allocator::flat_body(&body)));
+        f
+    }
+}
+
+fn build_local_budget_functions() -> [WatFunction; 2] {
+    let mut enter = WatFunction::new("fs_local_call_enter");
+    enter.add_result(T::I32);
+    enter.add_local_exact("$level", T::I32);
+    enter.add_instruction(W::Identifier(crate::allocator::flat_body(
+        "global.get $fs_call_budget local.tee $level i32.const 0 i32.le_s
+         if
+           global.get $fs_call_depth_exceeded_ref call_ref $fs_call_depth_type drop unreachable
+         end
+         local.get $level i32.const 1 i32.sub local.tee $level global.set $fs_call_budget
+         local.get $level",
+    )));
+
+    let mut leave = WatFunction::new("fs_local_call_leave");
+    leave.add_param("$level", &T::I32);
+    leave.add_instruction(W::Identifier(crate::allocator::flat_body(
+        "local.get $level i32.const 1 i32.add global.set $fs_call_budget",
+    )));
+    [enter, leave]
+}
+
+fn build_local_length_function(name: &str, fallback: &str, split: bool) -> WatFunction {
+    let mut f = WatFunction::new(name);
+    f.add_param("$target", &T::Anyref);
+    f.add_param("$name", &T::I32);
+    f.add_param("$site", &T::I32);
+    let finish = if split {
+        f.results = vec![T::F64, T::Anyref];
+        "ref.null any return"
+    } else {
+        f.add_result(T::Anyref);
+        "struct.new $Number return"
+    };
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "(block $not_array
+           (block $arr (result (ref $Array))
+             local.get $target br_on_cast $arr anyref (ref $Array) drop br $not_array)
+           struct.get $Array $length f64.convert_i32_s {finish})
+         (block $not_str
+           (block $s (result (ref $String))
+             local.get $target br_on_cast $s anyref (ref $String) drop br $not_str)
+           struct.get $String $length f64.convert_i32_s {finish})
+         (block $not_static
+           (block $ss (result (ref $StaticString))
+             local.get $target br_on_cast $ss anyref (ref $StaticString) drop br $not_static)
+           struct.get $StaticString $length f64.convert_i32_s {finish})"
+    ))));
+    f.add_instructions(vec![
+        W::local_get("$target"),
+        W::local_get("$name"),
+        W::local_get("$site"),
+        W::return_call(fallback),
+    ]);
+    f
+}
+
+fn used_type_groups(types: &[(Vec<String>, String)], named: &mut BTreeSet<String>) -> Vec<bool> {
+    let mut used = vec![false; types.len()];
+    loop {
+        let mut added = false;
+        for (idx, (names, text)) in types.iter().enumerate() {
+            if !used[idx] && names.iter().any(|n| named.contains(n)) {
+                used[idx] = true;
+                added = true;
+                crate::units::identifiers(text, named);
+            }
+        }
+        if !added {
+            return used;
+        }
+    }
+}
+
+/// Compile a specialized standalone Tier-2 `.wasm` module for `(unit, cand, feedback)`.
+pub fn specialize_candidate_wasm(
+    unit: &Tier2UnitTemplates,
+    cand: &Tier2CandidateTemplate,
+    feedback: &Tier2Feedback,
+) -> Result<Vec<u8>> {
+    let mut body = cand.body.clone().into_list();
+
+    // Rewrite calls to OTHER Tier-2 candidates in the same unit to go through
+    // `$fs_scalar_code_table`, while keeping self-recursive calls DIRECT (`W::Call`)!
+    let self_fn_dollar = format!("${}", cand.func_name);
+    rewrite_direct_calls_to_candidates(
+        &mut body,
+        &unit.sibling_candidates,
+        Some(self_fn_dollar.as_str()),
+    );
+
+    let mut recv_counts = HashMap::new();
+    count_repeated_local_receivers(&body, &feedback.prop_sites, &mut recv_counts);
+    let hot_receivers: HashSet<Name> = recv_counts
+        .into_iter()
+        .filter_map(|(k, c)| (c >= 2).then_some(k))
+        .collect();
+
+    let call_feedback_map: HashMap<usize, &CallFeedbackEntry> = feedback
+        .call_sites
+        .iter()
+        .map(|e| (e.ordinal as usize, e))
+        .collect();
+
+    let mut spec = Specializer {
+        unit,
+        feedback,
+        call_feedback_map,
+        hot_receivers,
+        site_label_seq: 0,
+        call_ordinal: 0,
+        needs_t2_target: false,
+        needs_t2_obj: false,
+        needs_t2_holder: false,
+        needs_t2_shape: false,
+        needs_t2_val: false,
+        needs_t2_res_f: false,
+        needs_t2_vals: [false, false],
+        needs_local_budget: false,
+        needs_local_length_read: false,
+        needs_local_length_split: false,
+        specialized_call_helpers: Vec::new(),
+        cloned_callees: BTreeSet::new(),
+        stat_prop_sites: 0,
+        stat_hoisted_reads: 0,
+        stat_negative_reads: 0,
+        stat_call_sites: 0,
+    };
+
+    let mut root_cache = ReceiverCacheState::default();
+    spec.rewrite_list(&mut body, &mut root_cache);
+    if root_cache.has_any() && !list_ends_with_terminator(&body) {
+        root_cache.flush_all(&mut body);
+    }
+
+    let mut main_fn = WatFunction::new(cand.func_name.clone());
+    main_fn.params = cand.params.clone();
+    main_fn.results = cand.results.clone();
+    for (ln, lty) in &cand.locals {
+        main_fn.add_local_exact(ln.clone(), lty.clone());
+    }
+    if spec.needs_t2_target {
+        main_fn.add_local_exact("$fs_t2_target", T::Anyref);
+    }
+    if spec.needs_t2_obj {
+        main_fn.add_local_exact("$fs_t2_obj", T::ref_null("$Object"));
+    }
+    if spec.needs_t2_holder {
+        main_fn.add_local_exact("$fs_t2_holder", T::ref_null("$Object"));
+    }
+    if spec.needs_t2_shape {
+        main_fn.add_local_exact("$fs_t2_shape", T::I32);
+    }
+    if spec.needs_t2_val {
+        main_fn.add_local_exact("$fs_t2_val", T::Anyref);
+    }
+    if spec.needs_t2_res_f {
+        main_fn.add_local_exact("$fs_t2_res_f", T::F64);
+    }
+    for s in 0..2 {
+        if spec.needs_t2_vals[s] {
+            main_fn.add_local_exact(vals_local(s), T::ref_null("$PropertyValuesArray"));
+        }
+    }
+    main_fn.set_body(body);
+
+    let mut defined_fns: Vec<WatFunction> = vec![main_fn];
+    let call_helpers = std::mem::take(&mut spec.specialized_call_helpers);
+    for (hname, arity, fb_entry) in &call_helpers {
+        let hfn = spec.build_call_site_helper(hname, *arity, fb_entry);
+        defined_fns.push(hfn);
+    }
+
+    let mut emitted_clones: BTreeSet<i32> = BTreeSet::new();
+    while let Some(&code) = spec
+        .cloned_callees
+        .iter()
+        .find(|c| !emitted_clones.contains(c))
+    {
+        emitted_clones.insert(code);
+        if let Some(tpl) = unit.small_callees.get(&code) {
+            let mut cbody = tpl.body.clone().into_list();
+            rewrite_direct_calls_to_candidates(&mut cbody, &unit.sibling_candidates, None);
+            spec.normalize_helpers_only(&mut cbody);
+            let mut cf = WatFunction::new(format!("fs_t2_cloned_callee_{code}"));
+            cf.params = tpl.params.clone();
+            cf.results = tpl.results.clone();
+            for (ln, lty) in &tpl.locals {
+                cf.add_local_exact(ln.clone(), lty.clone());
+            }
+            cf.set_body(cbody);
+            defined_fns.push(cf);
+        }
+    }
+
+    if spec.needs_local_budget {
+        defined_fns.extend(build_local_budget_functions());
+    }
+    if spec.needs_local_length_read {
+        defined_fns.push(build_local_length_function(
+            "fs_unit_length_read_at",
+            "$fs_length_read_at",
+            false,
+        ));
+    }
+    if spec.needs_local_length_split {
+        defined_fns.push(build_local_length_function(
+            "fs_unit_length_split_at",
+            "$fs_length_split_at",
+            true,
+        ));
+    }
+
+    let defined_set: HashSet<String> = defined_fns
+        .iter()
+        .map(|f| format!("${}", f.name))
+        .collect();
+    let mut named_set = crate::units::FunctionNames::default();
+    let mut func_uses = crate::units::FunctionNames::default();
+    for f in &defined_fns {
+        crate::units::function_names(f, &mut named_set);
+        crate::units::function_references(&f.body.borrow(), &mut func_uses);
+    }
+
+    let mut sorted_names: Vec<String> = named_set.iter().cloned().collect();
+    sorted_names.sort();
+
+    let mut imports = String::new();
+    let mut non_collecting_indices: Vec<u32> = Vec::new();
+    let mut imported_func_idx = 0u32;
+
+    match &unit.link {
+        OwnerLinkKind::SplitUnit {
+            runtime_namespace,
+            runtime_functions,
+            runtime_globals,
+            runtime_tables,
+            runtime_tags,
+            non_collecting,
+        } => {
+            let _ = writeln!(
+                imports,
+                "(import \"{runtime_namespace}\" \"memory\" (memory $memory 1))"
+            );
+            for name in &sorted_names {
+                if !defined_set.contains(name) && func_uses.contains(name) {
+                    if let Some(imp_decl) = runtime_functions.get(name) {
+                        let _ = writeln!(
+                            imports,
+                            "(import \"{runtime_namespace}\" \"func/{}\" {imp_decl})",
+                            &name[1..]
+                        );
+                        if non_collecting.contains(name) {
+                            non_collecting_indices.push(imported_func_idx);
+                        }
+                        imported_func_idx += 1;
+                    } else if let Some(imp_decl) = unit.owner_functions.get(name) {
+                        let _ = writeln!(
+                            imports,
+                            "(import \"{OWNER_IMPORT_MODULE}\" \"{EXPORT_PREFIX}f.{}\" {imp_decl})",
+                            &name[1..]
+                        );
+                        imported_func_idx += 1;
+                    }
+                }
+                if let Some(imp_decl) = runtime_globals.get(name) {
+                    let _ = writeln!(
+                        imports,
+                        "(import \"{runtime_namespace}\" \"global/{}\" {imp_decl})",
+                        &name[1..]
+                    );
+                } else if let Some(imp_decl) = unit.owner_globals.get(name) {
+                    let _ = writeln!(
+                        imports,
+                        "(import \"{OWNER_IMPORT_MODULE}\" \"{EXPORT_PREFIX}g.{}\" {imp_decl})",
+                        &name[1..]
+                    );
+                }
+                if let Some((len, sig)) = runtime_tables.get(name) {
+                    let _ = writeln!(
+                        imports,
+                        "(import \"{runtime_namespace}\" \"table/{}\" (table {name} {len} (ref null {sig})))",
+                        &name[1..]
+                    );
+                }
+                if let Some(tag_ty) = runtime_tags.get(name) {
+                    let _ = writeln!(
+                        imports,
+                        "(import \"{runtime_namespace}\" \"tag/{}\" (tag {name} (type {tag_ty})))",
+                        &name[1..]
+                    );
+                }
+            }
+        }
+        OwnerLinkKind::WholeModule { tables, tags } => {
+            let _ = writeln!(
+                imports,
+                "(import \"{OWNER_IMPORT_MODULE}\" \"memory\" (memory $memory 1))"
+            );
+            for name in &sorted_names {
+                if !defined_set.contains(name)
+                    && func_uses.contains(name)
+                    && let Some(imp_decl) = unit.owner_functions.get(name)
+                {
+                    let _ = writeln!(
+                        imports,
+                        "(import \"{OWNER_IMPORT_MODULE}\" \"{EXPORT_PREFIX}f.{}\" {imp_decl})",
+                        &name[1..]
+                    );
+                }
+                if let Some(imp_decl) = unit.owner_globals.get(name) {
+                    let _ = writeln!(
+                        imports,
+                        "(import \"{OWNER_IMPORT_MODULE}\" \"{EXPORT_PREFIX}g.{}\" {imp_decl})",
+                        &name[1..]
+                    );
+                }
+                if let Some((len, sig)) = tables.get(name) {
+                    let _ = writeln!(
+                        imports,
+                        "(import \"{OWNER_IMPORT_MODULE}\" \"table/{}\" (table {name} {len} (ref null {sig})))",
+                        &name[1..]
+                    );
+                }
+                if let Some(tag_ty) = tags.get(name) {
+                    let _ = writeln!(
+                        imports,
+                        "(import \"{OWNER_IMPORT_MODULE}\" \"tag/{}\" (tag {name} (type {tag_ty})))",
+                        &name[1..]
+                    );
+                }
+            }
+        }
+    }
+
+    let mut type_roots: BTreeSet<String> = named_set.into_iter().collect();
+    crate::units::identifiers(&imports, &mut type_roots);
+    let used_types = used_type_groups(&unit.types, &mut type_roots);
+
+    let mut declarations = String::from("(module\n");
+    declarations.push_str(&imports);
+    for (idx, (_, text)) in unit.types.iter().enumerate() {
+        if used_types[idx] {
+            declarations.push_str(text);
+        }
+    }
+    let _ = writeln!(
+        declarations,
+        "(export \"{ENTRY_EXPORT}\" (func ${}))",
+        cand.func_name
+    );
+    declarations.push_str(")\n");
+
+    let fn_refs: Vec<&WatFunction> = defined_fns.iter().collect();
+    let mut wasm = match crate::encode::encode(&declarations, &fn_refs, &[], false) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            let mut full_wat = declarations[..declarations.rfind(')').unwrap()].to_owned();
+            for f in &defined_fns {
+                full_wat.push_str(&f.to_string());
+            }
+            full_wat.push_str(")\n");
+            let modernized = crate::exceptions::modernize(&full_wat)?;
+            wat::parse_str(&modernized)?
+        }
+    };
+
+    wasm = crate::wasm_names::prune(wasm)?;
+    if let Some((ref base_name, site)) = cand.frame_site {
+        let mut map = HashMap::with_capacity(1);
+        map.insert(base_name.as_str(), site);
+        wasm = crate::wasm_names::locate_frames(wasm, &map)?;
+    } else {
+        // Still strip any call-site markers even if no source frame site was recorded.
+        wasm = crate::wasm_names::locate_frames(wasm, &HashMap::new())?;
+    }
+
+    if !non_collecting_indices.is_empty() {
+        use wasm_encoder::Encode as _;
+        let mut req_bytes = Vec::with_capacity(non_collecting_indices.len() * 4);
+        for idx in non_collecting_indices {
+            req_bytes.extend_from_slice(&idx.to_le_bytes());
+        }
+        wasm.push(0);
+        wasm_encoder::CustomSection {
+            name: "offscript.non-collecting-imports.v1".into(),
+            data: req_bytes.into(),
+        }
+        .encode(&mut wasm);
+    }
+
+    global_telemetry()
+        .specialized_prop_sites
+        .fetch_add(spec.stat_prop_sites, Ordering::Relaxed);
+    global_telemetry()
+        .hoisted_receiver_reads
+        .fetch_add(spec.stat_hoisted_reads, Ordering::Relaxed);
+    global_telemetry()
+        .folded_negative_reads
+        .fetch_add(spec.stat_negative_reads, Ordering::Relaxed);
+    global_telemetry()
+        .specialized_call_sites
+        .fetch_add(spec.stat_call_sites, Ordering::Relaxed);
+
+    Ok(wasm)
+}
+
+// ---------------------------------------------------------------------------
+// Bounded Tier-2 Artifact Cache & Asynchronous Background Compiler Pool
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Tier2CacheKey {
+    pub profile: u64,
+    pub unit_uid: u64,
+    pub cand_idx: u32,
+    pub feedback_digest: [u8; 32],
+}
+
+#[derive(Clone, Debug)]
+pub struct CompiledTier2Artifact {
+    pub code_idx: u32,
+    pub watch_epoch: i32,
+    pub depends_on_watch_epoch: bool,
+    pub bytes: Arc<[u8]>,
+}
+
+#[derive(Default)]
+struct BoundedArtifactCache {
+    map: HashMap<Tier2CacheKey, CompiledTier2Artifact>,
+    order: VecDeque<Tier2CacheKey>,
+    bytes: usize,
+}
+
+impl BoundedArtifactCache {
+    fn get(&self, key: &Tier2CacheKey) -> Option<CompiledTier2Artifact> {
+        self.map.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: Tier2CacheKey, val: CompiledTier2Artifact) {
+        if self.map.contains_key(&key) || val.bytes.len() > MAX_TIER2_CWASM_BYTES / 2 {
+            return;
+        }
+        while (self.map.len() >= MAX_TIER2_CWASM_ENTRIES
+            || self.bytes.saturating_add(val.bytes.len()) > MAX_TIER2_CWASM_BYTES)
+            && let Some(old_k) = self.order.pop_front()
+        {
+            if let Some(old_v) = self.map.remove(&old_k) {
+                self.bytes = self.bytes.saturating_sub(old_v.bytes.len());
+            }
+        }
+        self.bytes += val.bytes.len();
+        self.map.insert(key, val);
+        self.order.push_back(key);
+    }
+}
+
+fn artifact_cache() -> &'static Mutex<BoundedArtifactCache> {
+    static CACHE: OnceLock<Mutex<BoundedArtifactCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BoundedArtifactCache::default()))
+}
+
+#[cfg(test)]
+pub fn artifact_cache_stats() -> (usize, usize) {
+    let g = artifact_cache().lock().unwrap_or_else(|e| e.into_inner());
+    (g.map.len(), g.bytes)
+}
+
+pub type PrecompileFn = Arc<dyn Fn(&[u8]) -> Result<Arc<[u8]>> + Send + Sync>;
+
+struct BgJob {
+    key: Tier2CacheKey,
+    unit: Arc<Tier2UnitTemplates>,
+    cand_idx: u32,
+    feedback: Tier2Feedback,
+    precompile: PrecompileFn,
+}
+
+struct BgPoolState {
+    in_flight: HashSet<Tier2CacheKey>,
+    failed: HashSet<Tier2CacheKey>,
+}
+
+struct Tier2BgPool {
+    state: Mutex<BgPoolState>,
+    #[cfg(not(target_arch = "wasm32"))]
+    tx: std::sync::mpsc::SyncSender<BgJob>,
+}
+
+fn bg_pool() -> &'static Arc<Tier2BgPool> {
+    static POOL: OnceLock<Arc<Tier2BgPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<BgJob>(MAX_IN_FLIGHT_TIER2_JOBS);
+            let rx = Arc::new(Mutex::new(rx));
+            let pool = Arc::new(Tier2BgPool {
+                state: Mutex::new(BgPoolState {
+                    in_flight: HashSet::new(),
+                    failed: HashSet::new(),
+                }),
+                tx,
+            });
+            // Spawn 2 bounded background compiler threads (Cranelift + Wasm lowering).
+            for worker_id in 0..2 {
+                let rx_clone = rx.clone();
+                let pool_clone = pool.clone();
+                let _ = std::thread::Builder::new()
+                    .name(format!("offscript-tier2-bg-{worker_id}"))
+                    .stack_size(8 * 1024 * 1024)
+                    .spawn(move || {
+                        loop {
+                            let job = {
+                                let guard = rx_clone.lock().unwrap_or_else(|e| e.into_inner());
+                                match guard.recv() {
+                                    Ok(j) => j,
+                                    Err(_) => break,
+                                }
+                            };
+                            run_bg_job(&pool_clone, job);
+                        }
+                    });
+            }
+            pool
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Arc::new(Tier2BgPool {
+                state: Mutex::new(BgPoolState {
+                    in_flight: HashSet::new(),
+                    failed: HashSet::new(),
+                }),
+            })
+        }
+    })
+}
+
+fn run_bg_job(pool: &Tier2BgPool, job: BgJob) {
+    let res = (|| -> Result<CompiledTier2Artifact> {
+        let cand = job
+            .unit
+            .candidate(job.cand_idx)
+            .context("missing tier2 candidate")?;
+        let wasm = specialize_candidate_wasm(&job.unit, cand, &job.feedback)?;
+        let compiled = (job.precompile)(&wasm)?;
+        Ok(CompiledTier2Artifact {
+            code_idx: cand.code_idx,
+            watch_epoch: job.feedback.watch_epoch,
+            depends_on_watch_epoch: job.feedback.depends_on_watch_epoch,
+            bytes: compiled,
+        })
+    })();
+
+    match res {
+        Ok(art) => {
+            global_telemetry()
+                .background_compiles
+                .fetch_add(1, Ordering::Relaxed);
+            artifact_cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(job.key, art);
+            let mut st = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.in_flight.remove(&job.key);
+        }
+        Err(_e) => {
+            let mut st = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.in_flight.remove(&job.key);
+            if st.failed.len() >= 256 {
+                st.failed.clear();
+            }
+            st.failed.insert(job.key);
+        }
+    }
+}
+
+pub enum SubmitOutcome {
+    /// Already compiled in cache! Zero wait needed.
+    Ready(CompiledTier2Artifact),
+    /// Enqueued on background worker thread; poll on future turn boundaries.
+    Pending(Tier2CacheKey),
+    /// Nothing useful observed in IC cells (cold/megamorphic) or queue full.
+    Skipped,
+}
+
+/// Submit a harvested Tier-2 specialization request.
+/// Never blocks on Cranelift compilation (returns `Ready` on cache hit or `Pending` in `< 2 µs`).
+pub fn submit_tier2_job(
+    profile: u64,
+    unit_uid: u64,
+    cand_idx: u32,
+    watch_epoch: i32,
+    prop_window: &[u8],
+    call_window: &[u8],
+    precompile: PrecompileFn,
+) -> SubmitOutcome {
+    global_telemetry()
+        .feedback_submissions
+        .fetch_add(1, Ordering::Relaxed);
+    let Some(unit) = lookup_unit_templates(unit_uid) else {
+        return SubmitOutcome::Skipped;
+    };
+    let Some(cand) = unit.candidate(cand_idx) else {
+        return SubmitOutcome::Skipped;
+    };
+    let feedback = harvest_candidate_feedback(cand, watch_epoch, prop_window, call_window);
+    if feedback.is_empty() {
+        return SubmitOutcome::Skipped;
+    }
+
+    let key = Tier2CacheKey {
+        profile,
+        unit_uid,
+        cand_idx,
+        feedback_digest: feedback.digest(),
+    };
+    if let Some(hit) = artifact_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+    {
+        global_telemetry()
+            .cache_hits
+            .fetch_add(1, Ordering::Relaxed);
+        return SubmitOutcome::Ready(hit);
+    }
+
+    let pool = bg_pool();
+    {
+        let mut st = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.failed.contains(&key) {
+            return SubmitOutcome::Skipped;
+        }
+        if st.in_flight.contains(&key) {
+            return SubmitOutcome::Pending(key);
+        }
+        if st.in_flight.len() >= MAX_IN_FLIGHT_TIER2_JOBS {
+            return SubmitOutcome::Skipped;
+        }
+        st.in_flight.insert(key);
+    }
+
+    let job = BgJob {
+        key,
+        unit,
+        cand_idx,
+        feedback,
+        precompile,
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        match pool.tx.try_send(job) {
+            Ok(()) => SubmitOutcome::Pending(key),
+            Err(_) => {
+                pool.state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .in_flight
+                    .remove(&key);
+                SubmitOutcome::Skipped
+            }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        run_bg_job(pool, job);
+        match artifact_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+        {
+            Some(art) => SubmitOutcome::Ready(art),
+            None => SubmitOutcome::Skipped,
+        }
+    }
+}
+
+pub enum PollOutcome {
+    Ready(CompiledTier2Artifact),
+    Pending,
+    Failed,
+}
+
+pub fn poll_tier2_job(key: &Tier2CacheKey) -> PollOutcome {
+    if let Some(hit) = artifact_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(key)
+    {
+        return PollOutcome::Ready(hit);
+    }
+    let st = bg_pool().state.lock().unwrap_or_else(|e| e.into_inner());
+    if st.in_flight.contains(key) {
+        PollOutcome::Pending
+    } else {
+        PollOutcome::Failed
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Host Userspace (`Store<Host>` / `offscript serve`) Live Tier-2 Harness
+// ---------------------------------------------------------------------------
+
+#[cfg(not(target_arch = "wasm32"))]
+struct HostInstalledCand {
+    versions: u8,
+    tier1_func: Option<wasmtime::Func>,
+    watch_epoch: i32,
+    depends_on_watch_epoch: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct HostTier2State {
+    unit_uid: u64,
+    ctrl_addr: u32,
+    profile: u64,
+    memory: wasmtime::Memory,
+    watch_epoch_global: Option<wasmtime::Global>,
+    scalar_table: wasmtime::Table,
+    epoch_deps: u32,
+    in_flight: Vec<(u32, Tier2CacheKey)>,
+    installed: HashMap<u32, HostInstalledCand>,
+    kept_instances: Vec<wasmtime::Instance>,
+}
+
+/// Attach automatic turn-boundary Tier-2 specialization to a userspace whole-program
+/// `Instance` (`offscript serve` / `host::initialize_with_deadline`) when it exports
+/// `offscript.tier2.ctrl`, `offscript.tier2.uid`, and `offscript.tier2.hook`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn enable_host_whole(
+    store: &mut wasmtime::Store<crate::host::Host>,
+    instance: wasmtime::Instance,
+) -> wasmtime::Result<()> {
+    let Some(ctrl_g) = instance.get_global(&mut *store, CTRL_EXPORT) else {
+        return Ok(());
+    };
+    let Some(uid_g) = instance.get_global(&mut *store, UID_EXPORT) else {
+        return Ok(());
+    };
+    let Some(hook_g) = instance.get_global(&mut *store, HOOK_EXPORT) else {
+        return Ok(());
+    };
+    let Some(memory) = instance.get_memory(&mut *store, "memory") else {
+        return Ok(());
+    };
+    let Some(scalar_table) = instance.get_table(&mut *store, "table/fs_scalar_code_table") else {
+        return Ok(());
+    };
+    let watch_epoch_global = instance.get_global(&mut *store, "global/fs_watch_epoch");
+    let Some(ctrl_addr) = ctrl_g.get(&mut *store).i32().map(|v| v as u32) else {
+        return Ok(());
+    };
+    let Some(unit_uid) = uid_g.get(&mut *store).i64().map(|v| v as u64) else {
+        return Ok(());
+    };
+    if lookup_unit_templates(unit_uid).is_none() {
+        return Ok(());
+    }
+
+    let engine = store.engine().clone();
+    let profile = {
+        let mut h = Sha256::new();
+        h.update(b"host-engine-tier2\0");
+        h.update(crate::units::engine_hash(&engine).to_le_bytes());
+        let d = h.finalize();
+        u64::from_le_bytes(d[..8].try_into().unwrap()) | (1u64 << 60)
+    };
+    let state = Arc::new(Mutex::new(HostTier2State {
+        unit_uid,
+        ctrl_addr,
+        profile,
+        memory,
+        watch_epoch_global,
+        scalar_table,
+        epoch_deps: 0,
+        in_flight: Vec::new(),
+        installed: HashMap::new(),
+        kept_instances: Vec::new(),
+    }));
+
+    let hook_fn = wasmtime::Func::wrap(
+        &mut *store,
+        move |mut caller: wasmtime::Caller<'_, crate::host::Host>| -> wasmtime::Result<()> {
+            poll_host_whole_turn(&mut caller, instance, &state)
+        },
+    );
+    hook_g.set(&mut *store, wasmtime::Val::FuncRef(Some(hook_fn)))?;
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn poll_host_whole_turn(
+    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    owner_inst: wasmtime::Instance,
+    state_mutex: &Arc<Mutex<HostTier2State>>,
+) -> wasmtime::Result<()> {
+    let mut to_install: Vec<(u32, CompiledTier2Artifact)> = Vec::new();
+    let scalar_table;
+    let engine = caller.engine().clone();
+
+    {
+        let mut st = state_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        let ctrl = st.ctrl_addr as usize;
+        let memory = st.memory;
+        let epoch_global = st.watch_epoch_global;
+        scalar_table = st.scalar_table;
+
+        // Fast steady-state return: 0 epoch deps, 0 in-flight jobs, empty ring (`< 10 ns`).
+        let (ring_w_init, ring_r_init) = {
+            let data = memory.data(&*caller);
+            (
+                read_i32_le(data, ctrl).unwrap_or(0) as u32,
+                read_i32_le(data, ctrl + 4).unwrap_or(0) as u32,
+            )
+        };
+        if st.epoch_deps == 0 && st.in_flight.is_empty() && ring_w_init == ring_r_init {
+            return Ok(());
+        }
+
+        let watch_epoch = epoch_global
+            .and_then(|g| g.get(&mut *caller).i32())
+            .unwrap_or(0);
+
+        // 0. Check if `$fs_watch_epoch` drifted on any epoch-dependent installed candidate.
+        if st.epoch_deps > 0 {
+            let mut reset_cands = Vec::new();
+            for (&cand_idx, inst) in &st.installed {
+                if inst.depends_on_watch_epoch
+                    && inst.watch_epoch != watch_epoch
+                    && inst.versions < MAX_TIER2_VERSIONS_PER_FUNC
+                {
+                    reset_cands.push((cand_idx, inst.tier1_func));
+                }
+            }
+            if !reset_cands.is_empty()
+                && let Some(tpl) = lookup_unit_templates(st.unit_uid)
+            {
+                for (cand_idx, tier1_fn) in reset_cands {
+                    if let (Some(cand), Some(f)) = (tpl.candidate(cand_idx), tier1_fn) {
+                        let _ = scalar_table.set(
+                            &mut *caller,
+                            u64::from(cand.code_idx),
+                            wasmtime::Ref::Func(Some(f)),
+                        );
+                    }
+                    let c_off = ctrl + (CTRL_CANDS_OFFSET as usize) + (cand_idx as usize) * 8;
+                    if let Some(slice) = memory.data_mut(&mut *caller).get_mut(c_off..c_off + 8) {
+                        slice.fill(0);
+                    }
+                    if let Some(entry) = st.installed.get_mut(&cand_idx) {
+                        entry.depends_on_watch_epoch = false;
+                        st.epoch_deps = st.epoch_deps.saturating_sub(1);
+                    }
+                }
+            }
+        }
+
+        // 1. Poll in-flight background jobs.
+        let mut remaining = Vec::new();
+        for (cand_idx, key) in st.in_flight.drain(..) {
+            match poll_tier2_job(&key) {
+                PollOutcome::Ready(art) => to_install.push((cand_idx, art)),
+                PollOutcome::Pending => remaining.push((cand_idx, key)),
+                PollOutcome::Failed => {}
+            }
+        }
+        st.in_flight = remaining;
+
+        // 2. Drain any newly hot candidates from the linear-memory ring.
+        let (ring_w, mut ring_r) = {
+            let data = memory.data(&*caller);
+            let w = read_i32_le(data, ctrl).unwrap_or(0) as u32;
+            let r = read_i32_le(data, ctrl + 4).unwrap_or(0) as u32;
+            (w, r)
+        };
+        while ring_r != ring_w {
+            let slot_off =
+                ctrl + (CTRL_HEADER_BYTES as usize) + ((ring_r & RING_MASK) as usize) * 16;
+            let entry = {
+                let data = memory.data(&*caller);
+                (
+                    read_i32_le(data, slot_off).unwrap_or(-1),
+                    read_i32_le(data, slot_off + 4).unwrap_or(0) as u32,
+                    read_i32_le(data, slot_off + 8).unwrap_or(0) as u32,
+                    read_i32_le(data, slot_off + 12).unwrap_or(0) as u32,
+                )
+            };
+            ring_r = ring_r.wrapping_add(1);
+            let cand_i32 = entry.0;
+            if cand_i32 < 0 {
+                continue;
+            }
+            let cand_idx = cand_i32 as u32;
+            let cur_versions = st.installed.get(&cand_idx).map_or(0, |c| c.versions);
+            if cur_versions >= MAX_TIER2_VERSIONS_PER_FUNC {
+                continue;
+            }
+            let prop_base = entry.1 as usize;
+            let prop_len = (entry.2 & 0xffff) as usize;
+            let call_len = (entry.2 >> 16) as usize;
+            let call_base = entry.3 as usize;
+
+            let (prop_win, call_win) = {
+                let data = memory.data(&*caller);
+                let pw = data
+                    .get(prop_base..prop_base.saturating_add(prop_len))
+                    .unwrap_or(&[])
+                    .to_vec();
+                let cw = data
+                    .get(call_base..call_base.saturating_add(call_len))
+                    .unwrap_or(&[])
+                    .to_vec();
+                (pw, cw)
+            };
+            let eng = engine.clone();
+            let precompile: PrecompileFn = Arc::new(move |wasm_bytes: &[u8]| {
+                let cwasm = eng
+                    .precompile_module(wasm_bytes)
+                    .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+                Ok(cwasm.into())
+            });
+            match submit_tier2_job(
+                st.profile,
+                st.unit_uid,
+                cand_idx,
+                watch_epoch,
+                &prop_win,
+                &call_win,
+                precompile,
+            ) {
+                SubmitOutcome::Ready(art) => to_install.push((cand_idx, art)),
+                SubmitOutcome::Pending(key) => st.in_flight.push((cand_idx, key)),
+                SubmitOutcome::Skipped => {}
+            }
+        }
+
+        // Update `ring_read` and `in_flight_flag` in linear memory.
+        let in_flight_flag = u32::from(!st.in_flight.is_empty());
+        if let Some(hdr) = memory.data_mut(&mut *caller).get_mut(ctrl..ctrl + 12) {
+            hdr[4..8].copy_from_slice(&ring_r.to_le_bytes());
+            hdr[8..12].copy_from_slice(&in_flight_flag.to_le_bytes());
+        }
+    }
+
+    // 3. Link and swap `$fs_scalar_code_table` slots for ready artifacts.
+    if !to_install.is_empty() {
+        for (cand_idx, art) in to_install {
+            let Ok(module) = (unsafe { wasmtime::Module::deserialize(&engine, &art.bytes) }) else {
+                continue;
+            };
+            let mut imports = Vec::with_capacity(module.imports().len());
+            let mut ok = true;
+            for imp in module.imports() {
+                if let Some(ext) = owner_inst.get_export(&mut *caller, imp.name()) {
+                    imports.push(ext);
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
+                continue;
+            }
+            let Ok(t2_inst) = wasmtime::Instance::new(&mut *caller, &module, &imports) else {
+                continue;
+            };
+            let Some(entry_fn) = t2_inst.get_func(&mut *caller, ENTRY_EXPORT) else {
+                continue;
+            };
+            let prev_fn = match scalar_table.get(&mut *caller, u64::from(art.code_idx)) {
+                Some(wasmtime::Ref::Func(f)) => f,
+                _ => None,
+            };
+            if scalar_table
+                .set(
+                    &mut *caller,
+                    u64::from(art.code_idx),
+                    wasmtime::Ref::Func(Some(entry_fn)),
+                )
+                .is_ok()
+            {
+                global_telemetry()
+                    .specialized_installs
+                    .fetch_add(1, Ordering::Relaxed);
+                let mut st = state_mutex.lock().unwrap_or_else(|e| e.into_inner());
+                if st.kept_instances.len() < MAX_TIER2_CANDIDATES * 2 {
+                    st.kept_instances.push(t2_inst);
+                }
+                let prev_dep = st
+                    .installed
+                    .get(&cand_idx)
+                    .is_some_and(|s| s.depends_on_watch_epoch);
+                let slot = st.installed.entry(cand_idx).or_insert(HostInstalledCand {
+                    versions: 0,
+                    tier1_func: prev_fn,
+                    watch_epoch: art.watch_epoch,
+                    depends_on_watch_epoch: false,
+                });
+                slot.versions = slot.versions.saturating_add(1);
+                slot.watch_epoch = art.watch_epoch;
+                slot.depends_on_watch_epoch = art.depends_on_watch_epoch;
+                if !prev_dep && art.depends_on_watch_epoch {
+                    st.epoch_deps = st.epoch_deps.saturating_add(1);
+                } else if prev_dep && !art.depends_on_watch_epoch {
+                    st.epoch_deps = st.epoch_deps.saturating_sub(1);
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Binary Sidecar Codec (`whole-<tag>.tier2`) for Cross-Process `--whole-program` Cache
+// ---------------------------------------------------------------------------
+
+pub fn save_templates_sidecar(unit_uid: u64) -> Result<Option<Vec<u8>>> {
+    let Some(tpl) = lookup_unit_templates(unit_uid) else {
+        return Ok(None);
+    };
+    let mut out = Vec::with_capacity(tpl.estimated_bytes / 2);
+    out.extend_from_slice(SIDECAR_MAGIC);
+    codec::write_u64(&mut out, tpl.unit_uid);
+    codec::write_u32(&mut out, tpl.ctrl_addr);
+    match &tpl.link {
+        OwnerLinkKind::WholeModule { tables, tags } => {
+            out.push(1);
+            codec::write_u32(&mut out, tables.len() as u32);
+            for (k, (len, sig)) in tables {
+                codec::write_str(&mut out, k);
+                codec::write_u32(&mut out, *len as u32);
+                codec::write_str(&mut out, sig);
+            }
+            codec::write_u32(&mut out, tags.len() as u32);
+            for (k, v) in tags {
+                codec::write_str(&mut out, k);
+                codec::write_str(&mut out, v);
+            }
+        }
+        OwnerLinkKind::SplitUnit { .. } => bail!("sidecar only used for WholeModule"),
+    }
+    codec::write_u32(&mut out, tpl.types.len() as u32);
+    for (ns, txt) in &tpl.types {
+        codec::write_u32(&mut out, ns.len() as u32);
+        for n in ns {
+            codec::write_str(&mut out, n);
+        }
+        codec::write_str(&mut out, txt);
+    }
+    codec::write_str_map(&mut out, &tpl.owner_functions);
+    codec::write_str_map(&mut out, &tpl.owner_globals);
+    codec::write_u32(&mut out, tpl.sibling_candidates.len() as u32);
+    for (k, &v) in &tpl.sibling_candidates {
+        codec::write_str(&mut out, k);
+        codec::write_i32(&mut out, v);
+    }
+    codec::write_u32(&mut out, tpl.small_callees.len() as u32);
+    for (&code, sc) in &tpl.small_callees {
+        codec::write_i32(&mut out, code);
+        codec::write_str(&mut out, &sc.name);
+        codec::write_params(&mut out, &sc.params);
+        codec::write_types(&mut out, &sc.results);
+        codec::write_locals(&mut out, &sc.locals);
+        let insns = sc.body.clone().into_list();
+        codec::write_insns(&mut out, &insns);
+    }
+    codec::write_u32(&mut out, tpl.candidates.len() as u32);
+    for c in &tpl.candidates {
+        codec::write_u32(&mut out, c.cand_idx);
+        codec::write_u32(&mut out, c.code_idx);
+        codec::write_str(&mut out, &c.func_name);
+        codec::write_params(&mut out, &c.params);
+        codec::write_types(&mut out, &c.results);
+        codec::write_locals(&mut out, &c.locals);
+        let insns = c.body.clone().into_list();
+        codec::write_insns(&mut out, &insns);
+        codec::write_u32(&mut out, c.prop_base);
+        codec::write_u16(&mut out, c.prop_bytes);
+        codec::write_u32(&mut out, c.prop_sites.len() as u32);
+        for &(addr, kind) in &c.prop_sites {
+            codec::write_u32(&mut out, addr);
+            out.push(match kind {
+                PropSiteKind::ReadNamed => 0,
+                PropSiteKind::ReadMethod => 1,
+                PropSiteKind::ReadSplit => 2,
+                PropSiteKind::StoreNamed => 3,
+            });
+        }
+        codec::write_u32(&mut out, c.call_base);
+        codec::write_u16(&mut out, c.call_bytes);
+        codec::write_u32(&mut out, c.call_sites.len() as u32);
+        for cs in &c.call_sites {
+            codec::write_u32(&mut out, cs.cell_addr);
+            out.push(cs.arity);
+        }
+        match &c.frame_site {
+            Some((base, ((h, l), pos))) => {
+                out.push(1);
+                codec::write_str(&mut out, base);
+                codec::write_u64(&mut out, *h);
+                codec::write_u32(&mut out, *l);
+                codec::write_u32(&mut out, *pos);
+            }
+            None => out.push(0),
+        }
+    }
+    Ok(Some(out))
+}
+
+pub fn load_templates_sidecar(bytes: &[u8]) -> Result<u64> {
+    let mut cur = codec::Dec(bytes);
+    let magic = cur.bytes(8)?;
+    ensure!(magic == SIDECAR_MAGIC, "tier2 sidecar magic mismatch");
+    let unit_uid = cur.u64()?;
+    if lookup_unit_templates(unit_uid).is_some() {
+        return Ok(unit_uid);
+    }
+    let ctrl_addr = cur.u32()?;
+    let link_tag = cur.u8()?;
+    ensure!(link_tag == 1, "unsupported tier2 sidecar link_tag");
+    let tbl_count = cur.u32()? as usize;
+    let mut tables = BTreeMap::new();
+    for _ in 0..tbl_count {
+        let k = cur.str()?;
+        let len = cur.u32()? as usize;
+        let sig = cur.str()?;
+        tables.insert(k, (len, sig));
+    }
+    let tag_count = cur.u32()? as usize;
+    let mut tags = BTreeMap::new();
+    for _ in 0..tag_count {
+        tags.insert(cur.str()?, cur.str()?);
+    }
+    let ty_count = cur.u32()? as usize;
+    let mut types = Vec::with_capacity(ty_count);
+    for _ in 0..ty_count {
+        let nlen = cur.u32()? as usize;
+        let mut ns = Vec::with_capacity(nlen);
+        for _ in 0..nlen {
+            ns.push(cur.str()?);
+        }
+        let txt = cur.str()?;
+        types.push((ns, txt));
+    }
+    let owner_functions = cur.str_map()?;
+    let owner_globals = cur.str_map()?;
+    let sib_count = cur.u32()? as usize;
+    let mut sibling_candidates = BTreeMap::new();
+    for _ in 0..sib_count {
+        sibling_candidates.insert(cur.str()?, cur.i32()?);
+    }
+    let sc_count = cur.u32()? as usize;
+    let mut small_callees = BTreeMap::new();
+    for _ in 0..sc_count {
+        let code = cur.i32()?;
+        let name = cur.str()?;
+        let params = cur.params()?;
+        let results = cur.types()?;
+        let locals = cur.locals()?;
+        let body = CompactInstructions::from_list(cur.insns()?);
+        small_callees.insert(
+            code,
+            SmallCalleeTemplate {
+                code_idx: code,
+                name,
+                params,
+                results,
+                locals,
+                body,
+            },
+        );
+    }
+    let c_count = cur.u32()? as usize;
+    let mut candidates = Vec::with_capacity(c_count);
+    for _ in 0..c_count {
+        let cand_idx = cur.u32()?;
+        let code_idx = cur.u32()?;
+        let func_name = cur.str()?;
+        let params = cur.params()?;
+        let results = cur.types()?;
+        let locals = cur.locals()?;
+        let body = CompactInstructions::from_list(cur.insns()?);
+        let prop_base = cur.u32()?;
+        let prop_bytes = cur.u16()?;
+        let ps_len = cur.u32()? as usize;
+        let mut prop_sites = Vec::with_capacity(ps_len);
+        for _ in 0..ps_len {
+            let addr = cur.u32()?;
+            let kind = match cur.u8()? {
+                0 => PropSiteKind::ReadNamed,
+                1 => PropSiteKind::ReadMethod,
+                2 => PropSiteKind::ReadSplit,
+                _ => PropSiteKind::StoreNamed,
+            };
+            prop_sites.push((addr, kind));
+        }
+        let call_base = cur.u32()?;
+        let call_bytes = cur.u16()?;
+        let cs_len = cur.u32()? as usize;
+        let mut call_sites = Vec::with_capacity(cs_len);
+        for _ in 0..cs_len {
+            call_sites.push(CallSiteMeta {
+                cell_addr: cur.u32()?,
+                arity: cur.u8()?,
+            });
+        }
+        let frame_site = if cur.u8()? != 0 {
+            Some((cur.str()?, ((cur.u64()?, cur.u32()?), cur.u32()?)))
+        } else {
+            None
+        };
+        candidates.push(Tier2CandidateTemplate {
+            cand_idx,
+            code_idx,
+            func_name,
+            params,
+            results,
+            locals,
+            body,
+            prop_base,
+            prop_bytes,
+            prop_sites,
+            call_base,
+            call_bytes,
+            call_sites,
+            frame_site,
+        });
+    }
+    let estimated_bytes = estimate_templates_bytes(&types, &candidates, &small_callees);
+    register_unit_templates(Arc::new(Tier2UnitTemplates {
+        unit_uid,
+        ctrl_addr,
+        link: OwnerLinkKind::WholeModule { tables, tags },
+        types,
+        owner_functions,
+        owner_globals,
+        small_callees,
+        sibling_candidates,
+        candidates,
+        estimated_bytes,
+    }));
+    Ok(unit_uid)
+}
+
+mod codec {
+    use anyhow::{Result, bail, ensure};
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::rc::Rc;
+    use tarnik_ast::{Name, Nullable, Signature, StructField, WasmType as T, WatInstruction as W};
+
+    pub fn write_u16(out: &mut Vec<u8>, v: u16) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn write_u32(out: &mut Vec<u8>, v: u32) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn write_i32(out: &mut Vec<u8>, v: i32) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn write_u64(out: &mut Vec<u8>, v: u64) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn write_str(out: &mut Vec<u8>, s: &str) {
+        write_u32(out, s.len() as u32);
+        out.extend_from_slice(s.as_bytes());
+    }
+    pub fn write_opt_name(out: &mut Vec<u8>, n: &Option<Name>) {
+        match n {
+            Some(s) => {
+                out.push(1);
+                write_str(out, s.as_str());
+            }
+            None => out.push(0),
+        }
+    }
+    pub fn write_str_map(out: &mut Vec<u8>, m: &BTreeMap<String, String>) {
+        write_u32(out, m.len() as u32);
+        for (k, v) in m {
+            write_str(out, k);
+            write_str(out, v);
+        }
+    }
+    pub fn write_sig(out: &mut Vec<u8>, sig: &Signature) {
+        write_params(out, &sig.params);
+        match &sig.result {
+            Some(t) => {
+                out.push(1);
+                write_type(out, t);
+            }
+            None => out.push(0),
+        }
+    }
+    pub fn write_type(out: &mut Vec<u8>, ty: &T) {
+        match ty {
+            T::I32 => out.push(0),
+            T::I64 => out.push(1),
+            T::F32 => out.push(2),
+            T::F64 => out.push(3),
+            T::I8 => out.push(4),
+            T::I16 => out.push(5),
+            T::I31Ref => out.push(6),
+            T::Anyref => out.push(7),
+            T::NullRef => out.push(8),
+            T::Ref(n, nul) => {
+                out.push(9);
+                write_str(out, n.as_str());
+                out.push(u8::from(*nul == Nullable::True));
+            }
+            T::Array { mutable, ty } => {
+                out.push(10);
+                out.push(u8::from(*mutable));
+                write_type(out, ty);
+            }
+            T::Struct(fields) => {
+                out.push(11);
+                write_u32(out, fields.len() as u32);
+                for f in fields {
+                    write_opt_name(out, &f.name);
+                    write_type(out, &f.ty);
+                    out.push(u8::from(f.mutable));
+                }
+            }
+            T::Func { name, signature } => {
+                out.push(12);
+                write_opt_name(out, name);
+                write_sig(out, signature);
+            }
+            T::Tag { name, signature } => {
+                out.push(13);
+                write_str(out, name.as_str());
+                write_sig(out, signature);
+            }
+            T::Results(list) => {
+                out.push(14);
+                write_u32(out, list.len() as u32);
+                for item in list.iter() {
+                    write_type(out, item);
+                }
+            }
+        }
+    }
+    pub fn write_params(out: &mut Vec<u8>, p: &[(Option<Name>, T)]) {
+        write_u32(out, p.len() as u32);
+        for (n, t) in p {
+            write_opt_name(out, n);
+            write_type(out, t);
+        }
+    }
+    pub fn write_types(out: &mut Vec<u8>, t: &[T]) {
+        write_u32(out, t.len() as u32);
+        for item in t {
+            write_type(out, item);
+        }
+    }
+    pub fn write_locals(out: &mut Vec<u8>, l: &[(Name, T)]) {
+        write_u32(out, l.len() as u32);
+        for (n, t) in l {
+            write_str(out, n.as_str());
+            write_type(out, t);
+        }
+    }
+    pub fn write_insns(out: &mut Vec<u8>, list: &[W]) {
+        write_u32(out, list.len() as u32);
+        for w in list {
+            write_insn(out, w);
+        }
+    }
+    fn write_insn(out: &mut Vec<u8>, w: &W) {
+        macro_rules! simple {
+            ($tag:expr) => {
+                out.push($tag)
+            };
+        }
+        macro_rules! named {
+            ($tag:expr, $n:expr) => {{
+                out.push($tag);
+                write_str(out, $n.as_str());
+            }};
+        }
+        macro_rules! mem {
+            ($tag:expr, $m:expr) => {{
+                out.push($tag);
+                write_opt_name(out, $m);
+            }};
+        }
+        match w {
+            W::Nop => simple!(0),
+            W::Local { name, ty } => {
+                out.push(1);
+                write_str(out, name.as_str());
+                write_type(out, ty);
+            }
+            W::GlobalGet(n) => named!(2, n),
+            W::GlobalSet(n) => named!(3, n),
+            W::LocalGet(n) => named!(4, n),
+            W::LocalSet(n) => named!(5, n),
+            W::LocalGetSlot(s) => {
+                out.push(6);
+                write_u32(out, *s);
+            }
+            W::LocalSetSlot(s) => {
+                out.push(7);
+                write_u32(out, *s);
+            }
+            W::LocalTeeSlot(s) => {
+                out.push(8);
+                write_u32(out, *s);
+            }
+            W::Call(n) => named!(9, n),
+            W::CallRef(n) => named!(10, n),
+            W::CallIndirect { table, signature } => {
+                out.push(11);
+                write_str(out, table.as_str());
+                write_str(out, signature.as_str());
+            }
+            W::I32Const(v) => {
+                out.push(12);
+                write_i32(out, *v);
+            }
+            W::I64Const(v) => {
+                out.push(13);
+                write_u64(out, *v as u64);
+            }
+            W::F32Const(v) => {
+                out.push(14);
+                write_u32(out, v.to_bits());
+            }
+            W::F64Const(v) => {
+                out.push(15);
+                write_u64(out, v.to_bits());
+            }
+            W::F64Inf => simple!(16),
+            W::F64NegInf => simple!(17),
+            W::F64Nan => simple!(18),
+            W::F32Floor => simple!(19),
+            W::F64Floor => simple!(20),
+            W::F32Trunc => simple!(21),
+            W::F64Trunc => simple!(22),
+            W::F32Neg => simple!(23),
+            W::F64Neg => simple!(24),
+            W::I32Eqz => simple!(25),
+            W::I64Eqz => simple!(26),
+            W::F32Eqz => simple!(27),
+            W::F64Eqz => simple!(28),
+            W::I32Eq => simple!(29),
+            W::I64Eq => simple!(30),
+            W::F32Eq => simple!(31),
+            W::F64Eq => simple!(32),
+            W::I32Ne => simple!(33),
+            W::I64Ne => simple!(34),
+            W::F32Ne => simple!(35),
+            W::F64Ne => simple!(36),
+            W::I32Add => simple!(37),
+            W::I64Add => simple!(38),
+            W::F32Add => simple!(39),
+            W::F64Add => simple!(40),
+            W::I32Sub => simple!(41),
+            W::I64Sub => simple!(42),
+            W::F32Sub => simple!(43),
+            W::F64Sub => simple!(44),
+            W::I32Mul => simple!(45),
+            W::I64Mul => simple!(46),
+            W::F32Mul => simple!(47),
+            W::F64Mul => simple!(48),
+            W::I32DivS => simple!(49),
+            W::I64DivS => simple!(50),
+            W::I32DivU => simple!(51),
+            W::I64DivU => simple!(52),
+            W::F32Div => simple!(53),
+            W::F64Div => simple!(54),
+            W::I32RemS => simple!(55),
+            W::I64RemS => simple!(56),
+            W::I32RemU => simple!(57),
+            W::I64RemU => simple!(58),
+            W::I32And => simple!(59),
+            W::I64And => simple!(60),
+            W::I32Or => simple!(61),
+            W::I64Or => simple!(62),
+            W::I32Xor => simple!(63),
+            W::I64Xor => simple!(64),
+            W::I32LtS => simple!(65),
+            W::I64LtS => simple!(66),
+            W::I32LtU => simple!(67),
+            W::I64LtU => simple!(68),
+            W::F32Lt => simple!(69),
+            W::F64Lt => simple!(70),
+            W::I32LeS => simple!(71),
+            W::I64LeS => simple!(72),
+            W::I32LeU => simple!(73),
+            W::I64LeU => simple!(74),
+            W::F32Le => simple!(75),
+            W::F64Le => simple!(76),
+            W::I32GeS => simple!(77),
+            W::I64GeS => simple!(78),
+            W::I32GeU => simple!(79),
+            W::I64GeU => simple!(80),
+            W::F32Ge => simple!(81),
+            W::F64Ge => simple!(82),
+            W::I32GtS => simple!(83),
+            W::I64GtS => simple!(84),
+            W::I32GtU => simple!(85),
+            W::I64GtU => simple!(86),
+            W::F32Gt => simple!(87),
+            W::F64Gt => simple!(88),
+            W::I32Shl => simple!(89),
+            W::I64Shl => simple!(90),
+            W::I32ShrS => simple!(91),
+            W::I64ShrS => simple!(92),
+            W::I32ShrU => simple!(93),
+            W::I64ShrU => simple!(94),
+            W::I64ExtendI32S => simple!(95),
+            W::I32WrapI64 => simple!(96),
+            W::F64PromoteF32 => simple!(97),
+            W::F32DemoteF64 => simple!(98),
+            W::F32ConvertI32S => simple!(99),
+            W::F32ConvertI32U => simple!(100),
+            W::F32ConvertI64S => simple!(101),
+            W::F32ConvertI64U => simple!(102),
+            W::F64ConvertI32S => simple!(103),
+            W::F64ConvertI32U => simple!(104),
+            W::F64ConvertI64S => simple!(105),
+            W::F64ConvertI64U => simple!(106),
+            W::I32TruncF32S => simple!(107),
+            W::I32TruncF32U => simple!(108),
+            W::I32TruncF64S => simple!(109),
+            W::I32TruncF64U => simple!(110),
+            W::I64TruncF32S => simple!(111),
+            W::I64TruncF32U => simple!(112),
+            W::I64TruncF64S => simple!(113),
+            W::I64TruncF64U => simple!(114),
+            W::I32ReinterpretF32 => simple!(115),
+            W::F32ReinterpretI32 => simple!(116),
+            W::I64ReinterpretF64 => simple!(117),
+            W::F64ReinterpretI64 => simple!(118),
+            W::I31GetS => simple!(119),
+            W::I31GetU => simple!(120),
+            W::I32Store(m) => mem!(121, m),
+            W::I64Store(m) => mem!(122, m),
+            W::F32Store(m) => mem!(123, m),
+            W::F64Store(m) => mem!(124, m),
+            W::I32Store8(m) => mem!(125, m),
+            W::I32Store16(m) => mem!(126, m),
+            W::I64Store8(m) => mem!(127, m),
+            W::I64Store16(m) => mem!(128, m),
+            W::I64Store32(m) => mem!(129, m),
+            W::I32Load(m) => mem!(130, m),
+            W::I64Load(m) => mem!(131, m),
+            W::F32Load(m) => mem!(132, m),
+            W::F64Load(m) => mem!(133, m),
+            W::I32Load8S(m) => mem!(134, m),
+            W::I32Load8U(m) => mem!(135, m),
+            W::I32Load16S(m) => mem!(136, m),
+            W::I32Load16U(m) => mem!(137, m),
+            W::I64Load8S(m) => mem!(138, m),
+            W::I64Load8U(m) => mem!(139, m),
+            W::I64Load16S(m) => mem!(140, m),
+            W::I64Load16U(m) => mem!(141, m),
+            W::I64Load32S(m) => mem!(142, m),
+            W::I64Load32U(m) => mem!(143, m),
+            W::StructNew(n) => named!(144, n),
+            W::StructGet(a, b) => {
+                out.push(145);
+                write_str(out, a.as_str());
+                write_str(out, b.as_str());
+            }
+            W::StructSet(a, b) => {
+                out.push(146);
+                write_str(out, a.as_str());
+                write_str(out, b.as_str());
+            }
+            W::ArrayNew(n) => named!(147, n),
+            W::ArrayNewFixed(n, k) => {
+                out.push(148);
+                write_str(out, n.as_str());
+                write_u16(out, *k);
+            }
+            W::ArrayLen => simple!(149),
+            W::ArrayGet(n) => named!(150, n),
+            W::ArrayGetU(n) => named!(151, n),
+            W::ArraySet(n) => named!(152, n),
+            W::ArrayCopy(a, b) => {
+                out.push(153);
+                write_str(out, a.as_str());
+                write_str(out, b.as_str());
+            }
+            W::ArrayFill(n) => named!(154, n),
+            W::RefNull(t) => {
+                out.push(155);
+                write_type(out, t);
+            }
+            W::RefCast(t) => {
+                out.push(156);
+                write_type(out, t);
+            }
+            W::RefTest(t) => {
+                out.push(157);
+                write_type(out, t);
+            }
+            W::RefAsNonNull => simple!(158),
+            W::Ref(n) => named!(159, n),
+            W::RefFunc(n) => named!(160, n),
+            W::Type(n) => named!(161, n),
+            W::Return => simple!(162),
+            W::ReturnCall(n) => named!(163, n),
+            W::Block {
+                label,
+                signature,
+                instructions,
+            } => {
+                out.push(164);
+                write_str(out, label.as_str());
+                write_sig(out, signature);
+                write_insns(out, &instructions.borrow());
+            }
+            W::Loop {
+                label,
+                instructions,
+            } => {
+                out.push(165);
+                write_str(out, label.as_str());
+                write_insns(out, &instructions.borrow());
+            }
+            W::If { then, r#else } => {
+                out.push(166);
+                write_insns(out, &then.borrow());
+                match r#else {
+                    Some(arm) => {
+                        out.push(1);
+                        write_insns(out, &arm.borrow());
+                    }
+                    None => out.push(0),
+                }
+            }
+            W::BrIf(n) => named!(167, n),
+            W::Br(n) => named!(168, n),
+            W::Empty => simple!(169),
+            W::Log => simple!(170),
+            W::Identifier(s) => {
+                out.push(171);
+                write_str(out, s);
+            }
+            W::Drop => simple!(172),
+            W::LocalTee(n) => named!(173, n),
+            W::RefI31 => simple!(174),
+            W::Throw(n) => named!(175, n),
+            W::Try {
+                try_block,
+                catches,
+                catch_all,
+            } => {
+                out.push(176);
+                write_insns(out, &try_block.borrow());
+                write_u32(out, catches.len() as u32);
+                for (tag, arm) in catches {
+                    write_str(out, tag.as_str());
+                    write_insns(out, &arm.borrow());
+                }
+                match catch_all {
+                    Some(ca) => {
+                        out.push(1);
+                        write_insns(out, &ca.borrow());
+                    }
+                    None => out.push(0),
+                }
+            }
+            W::RefEq => simple!(177),
+        }
+    }
+
+    pub struct Dec<'a>(pub &'a [u8]);
+    impl<'a> Dec<'a> {
+        pub fn bytes(&mut self, n: usize) -> Result<&'a [u8]> {
+            ensure!(self.0.len() >= n, "truncated tier2 sidecar");
+            let (h, t) = self.0.split_at(n);
+            self.0 = t;
+            Ok(h)
+        }
+        pub fn u8(&mut self) -> Result<u8> {
+            Ok(self.bytes(1)?[0])
+        }
+        pub fn u16(&mut self) -> Result<u16> {
+            let b = self.bytes(2)?;
+            Ok(u16::from_le_bytes([b[0], b[1]]))
+        }
+        pub fn u32(&mut self) -> Result<u32> {
+            let b = self.bytes(4)?;
+            Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        }
+        pub fn i32(&mut self) -> Result<i32> {
+            Ok(self.u32()? as i32)
+        }
+        pub fn u64(&mut self) -> Result<u64> {
+            let b = self.bytes(8)?;
+            Ok(u64::from_le_bytes(b.try_into().unwrap()))
+        }
+        pub fn str(&mut self) -> Result<String> {
+            let len = self.u32()? as usize;
+            let b = self.bytes(len)?;
+            Ok(std::str::from_utf8(b)?.to_owned())
+        }
+        pub fn name(&mut self) -> Result<Name> {
+            Ok(Name::from(self.str()?))
+        }
+        pub fn opt_name(&mut self) -> Result<Option<Name>> {
+            Ok(if self.u8()? != 0 {
+                Some(self.name()?)
+            } else {
+                None
+            })
+        }
+        pub fn str_map(&mut self) -> Result<BTreeMap<String, String>> {
+            let n = self.u32()? as usize;
+            let mut m = BTreeMap::new();
+            for _ in 0..n {
+                m.insert(self.str()?, self.str()?);
+            }
+            Ok(m)
+        }
+        pub fn sig(&mut self) -> Result<Signature> {
+            let params = self.params()?;
+            let result = if self.u8()? != 0 {
+                Some(self.ty()?)
+            } else {
+                None
+            };
+            Ok(Signature { params, result })
+        }
+        pub fn ty(&mut self) -> Result<T> {
+            Ok(match self.u8()? {
+                0 => T::I32,
+                1 => T::I64,
+                2 => T::F32,
+                3 => T::F64,
+                4 => T::I8,
+                5 => T::I16,
+                6 => T::I31Ref,
+                7 => T::Anyref,
+                8 => T::NullRef,
+                9 => {
+                    let n = self.name()?;
+                    let nul = if self.u8()? != 0 {
+                        Nullable::True
+                    } else {
+                        Nullable::False
+                    };
+                    T::Ref(n, nul)
+                }
+                10 => {
+                    let mutable = self.u8()? != 0;
+                    T::Array {
+                        mutable,
+                        ty: Box::new(self.ty()?),
+                    }
+                }
+                11 => {
+                    let k = self.u32()? as usize;
+                    let mut fields = Vec::with_capacity(k);
+                    for _ in 0..k {
+                        fields.push(StructField {
+                            name: self.opt_name()?,
+                            ty: self.ty()?,
+                            mutable: self.u8()? != 0,
+                        });
+                    }
+                    T::Struct(fields)
+                }
+                12 => T::Func {
+                    name: self.opt_name()?,
+                    signature: Box::new(self.sig()?),
+                },
+                13 => T::Tag {
+                    name: self.name()?,
+                    signature: Box::new(self.sig()?),
+                },
+                14 => {
+                    let k = self.u32()? as usize;
+                    let mut list = Vec::with_capacity(k);
+                    for _ in 0..k {
+                        list.push(self.ty()?);
+                    }
+                    T::Results(list.into_boxed_slice())
+                }
+                other => bail!("unknown tier2 WasmType tag {other}"),
+            })
+        }
+        pub fn params(&mut self) -> Result<Vec<(Option<Name>, T)>> {
+            let k = self.u32()? as usize;
+            let mut v = Vec::with_capacity(k);
+            for _ in 0..k {
+                v.push((self.opt_name()?, self.ty()?));
+            }
+            Ok(v)
+        }
+        pub fn types(&mut self) -> Result<Vec<T>> {
+            let k = self.u32()? as usize;
+            let mut v = Vec::with_capacity(k);
+            for _ in 0..k {
+                v.push(self.ty()?);
+            }
+            Ok(v)
+        }
+        pub fn locals(&mut self) -> Result<Vec<(Name, T)>> {
+            let k = self.u32()? as usize;
+            let mut v = Vec::with_capacity(k);
+            for _ in 0..k {
+                v.push((self.name()?, self.ty()?));
+            }
+            Ok(v)
+        }
+        pub fn insns(&mut self) -> Result<Vec<W>> {
+            let k = self.u32()? as usize;
+            let mut v = Vec::with_capacity(k);
+            for _ in 0..k {
+                v.push(self.insn()?);
+            }
+            Ok(v)
+        }
+        fn insn(&mut self) -> Result<W> {
+            let wrap = |v: Vec<W>| Rc::new(RefCell::new(v));
+            Ok(match self.u8()? {
+                0 => W::Nop,
+                1 => W::Local {
+                    name: self.name()?,
+                    ty: Box::new(self.ty()?),
+                },
+                2 => W::GlobalGet(self.name()?),
+                3 => W::GlobalSet(self.name()?),
+                4 => W::LocalGet(self.name()?),
+                5 => W::LocalSet(self.name()?),
+                6 => W::LocalGetSlot(self.u32()?),
+                7 => W::LocalSetSlot(self.u32()?),
+                8 => W::LocalTeeSlot(self.u32()?),
+                9 => W::Call(self.name()?),
+                10 => W::CallRef(self.name()?),
+                11 => W::CallIndirect {
+                    table: self.name()?,
+                    signature: self.name()?,
+                },
+                12 => W::I32Const(self.i32()?),
+                13 => W::I64Const(self.u64()? as i64),
+                14 => W::F32Const(f32::from_bits(self.u32()?)),
+                15 => W::F64Const(f64::from_bits(self.u64()?)),
+                16 => W::F64Inf,
+                17 => W::F64NegInf,
+                18 => W::F64Nan,
+                19 => W::F32Floor,
+                20 => W::F64Floor,
+                21 => W::F32Trunc,
+                22 => W::F64Trunc,
+                23 => W::F32Neg,
+                24 => W::F64Neg,
+                25 => W::I32Eqz,
+                26 => W::I64Eqz,
+                27 => W::F32Eqz,
+                28 => W::F64Eqz,
+                29 => W::I32Eq,
+                30 => W::I64Eq,
+                31 => W::F32Eq,
+                32 => W::F64Eq,
+                33 => W::I32Ne,
+                34 => W::I64Ne,
+                35 => W::F32Ne,
+                36 => W::F64Ne,
+                37 => W::I32Add,
+                38 => W::I64Add,
+                39 => W::F32Add,
+                40 => W::F64Add,
+                41 => W::I32Sub,
+                42 => W::I64Sub,
+                43 => W::F32Sub,
+                44 => W::F64Sub,
+                45 => W::I32Mul,
+                46 => W::I64Mul,
+                47 => W::F32Mul,
+                48 => W::F64Mul,
+                49 => W::I32DivS,
+                50 => W::I64DivS,
+                51 => W::I32DivU,
+                52 => W::I64DivU,
+                53 => W::F32Div,
+                54 => W::F64Div,
+                55 => W::I32RemS,
+                56 => W::I64RemS,
+                57 => W::I32RemU,
+                58 => W::I64RemU,
+                59 => W::I32And,
+                60 => W::I64And,
+                61 => W::I32Or,
+                62 => W::I64Or,
+                63 => W::I32Xor,
+                64 => W::I64Xor,
+                65 => W::I32LtS,
+                66 => W::I64LtS,
+                67 => W::I32LtU,
+                68 => W::I64LtU,
+                69 => W::F32Lt,
+                70 => W::F64Lt,
+                71 => W::I32LeS,
+                72 => W::I64LeS,
+                73 => W::I32LeU,
+                74 => W::I64LeU,
+                75 => W::F32Le,
+                76 => W::F64Le,
+                77 => W::I32GeS,
+                78 => W::I64GeS,
+                79 => W::I32GeU,
+                80 => W::I64GeU,
+                81 => W::F32Ge,
+                82 => W::F64Ge,
+                83 => W::I32GtS,
+                84 => W::I64GtS,
+                85 => W::I32GtU,
+                86 => W::I64GtU,
+                87 => W::F32Gt,
+                88 => W::F64Gt,
+                89 => W::I32Shl,
+                90 => W::I64Shl,
+                91 => W::I32ShrS,
+                92 => W::I64ShrS,
+                93 => W::I32ShrU,
+                94 => W::I64ShrU,
+                95 => W::I64ExtendI32S,
+                96 => W::I32WrapI64,
+                97 => W::F64PromoteF32,
+                98 => W::F32DemoteF64,
+                99 => W::F32ConvertI32S,
+                100 => W::F32ConvertI32U,
+                101 => W::F32ConvertI64S,
+                102 => W::F32ConvertI64U,
+                103 => W::F64ConvertI32S,
+                104 => W::F64ConvertI32U,
+                105 => W::F64ConvertI64S,
+                106 => W::F64ConvertI64U,
+                107 => W::I32TruncF32S,
+                108 => W::I32TruncF32U,
+                109 => W::I32TruncF64S,
+                110 => W::I32TruncF64U,
+                111 => W::I64TruncF32S,
+                112 => W::I64TruncF32U,
+                113 => W::I64TruncF64S,
+                114 => W::I64TruncF64U,
+                115 => W::I32ReinterpretF32,
+                116 => W::F32ReinterpretI32,
+                117 => W::I64ReinterpretF64,
+                118 => W::F64ReinterpretI64,
+                119 => W::I31GetS,
+                120 => W::I31GetU,
+                121 => W::I32Store(self.opt_name()?),
+                122 => W::I64Store(self.opt_name()?),
+                123 => W::F32Store(self.opt_name()?),
+                124 => W::F64Store(self.opt_name()?),
+                125 => W::I32Store8(self.opt_name()?),
+                126 => W::I32Store16(self.opt_name()?),
+                127 => W::I64Store8(self.opt_name()?),
+                128 => W::I64Store16(self.opt_name()?),
+                129 => W::I64Store32(self.opt_name()?),
+                130 => W::I32Load(self.opt_name()?),
+                131 => W::I64Load(self.opt_name()?),
+                132 => W::F32Load(self.opt_name()?),
+                133 => W::F64Load(self.opt_name()?),
+                134 => W::I32Load8S(self.opt_name()?),
+                135 => W::I32Load8U(self.opt_name()?),
+                136 => W::I32Load16S(self.opt_name()?),
+                137 => W::I32Load16U(self.opt_name()?),
+                138 => W::I64Load8S(self.opt_name()?),
+                139 => W::I64Load8U(self.opt_name()?),
+                140 => W::I64Load16S(self.opt_name()?),
+                141 => W::I64Load16U(self.opt_name()?),
+                142 => W::I64Load32S(self.opt_name()?),
+                143 => W::I64Load32U(self.opt_name()?),
+                144 => W::StructNew(self.name()?),
+                145 => W::StructGet(self.name()?, self.name()?),
+                146 => W::StructSet(self.name()?, self.name()?),
+                147 => W::ArrayNew(self.name()?),
+                148 => W::ArrayNewFixed(self.name()?, self.u16()?),
+                149 => W::ArrayLen,
+                150 => W::ArrayGet(self.name()?),
+                151 => W::ArrayGetU(self.name()?),
+                152 => W::ArraySet(self.name()?),
+                153 => W::ArrayCopy(self.name()?, self.name()?),
+                154 => W::ArrayFill(self.name()?),
+                155 => W::RefNull(self.ty()?),
+                156 => W::RefCast(self.ty()?),
+                157 => W::RefTest(self.ty()?),
+                158 => W::RefAsNonNull,
+                159 => W::Ref(self.name()?),
+                160 => W::RefFunc(self.name()?),
+                161 => W::Type(self.name()?),
+                162 => W::Return,
+                163 => W::ReturnCall(self.name()?),
+                164 => W::Block {
+                    label: self.name()?,
+                    signature: Box::new(self.sig()?),
+                    instructions: wrap(self.insns()?),
+                },
+                165 => W::Loop {
+                    label: self.name()?,
+                    instructions: wrap(self.insns()?),
+                },
+                166 => {
+                    let then = wrap(self.insns()?);
+                    let r#else = if self.u8()? != 0 {
+                        Some(wrap(self.insns()?))
+                    } else {
+                        None
+                    };
+                    W::If { then, r#else }
+                }
+                167 => W::BrIf(self.name()?),
+                168 => W::Br(self.name()?),
+                169 => W::Empty,
+                170 => W::Log,
+                171 => W::Identifier(self.str()?),
+                172 => W::Drop,
+                173 => W::LocalTee(self.name()?),
+                174 => W::RefI31,
+                175 => W::Throw(self.name()?),
+                176 => {
+                    let try_block = wrap(self.insns()?);
+                    let c = self.u32()? as usize;
+                    let mut catches = Vec::with_capacity(c);
+                    for _ in 0..c {
+                        catches.push((self.name()?, wrap(self.insns()?)));
+                    }
+                    let catch_all = if self.u8()? != 0 {
+                        Some(wrap(self.insns()?))
+                    } else {
+                        None
+                    };
+                    W::Try {
+                        try_block,
+                        catches,
+                        catch_all,
+                    }
+                }
+                177 => W::RefEq,
+                other => bail!("unknown tier2 WatInstruction tag {other}"),
+            })
+        }
+    }
+}
+
+#[cfg(all(test, feature = "http"))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+
+    fn get_body(session: &mut crate::http::Session, id: u32, url: &str) -> String {
+        let pkt = crate::http::Packet::new(
+            1,
+            id,
+            0,
+            json!({"method": "GET", "url": url, "headers": []}),
+            Vec::new(),
+        );
+        let replies = session.dispatch(&pkt).expect("HTTP session dispatch");
+        let resp = replies
+            .iter()
+            .find(|p| !p.body.is_empty())
+            .or_else(|| replies.first())
+            .expect("HTTP reply packet");
+        String::from_utf8_lossy(&resp.body).into_owned()
+    }
+
+    #[test]
+    fn host_live_tier2_specializes_and_deopts_on_shape_delete_getter_and_prototype_epoch() {
+        let js = r#"
+function addPair(x, y) { return x + y; }
+function mulPair(x, y) { return x * y; }
+function subPair(x, y) { return x - y; }
+
+function mutatingPair(x, y, target) {
+    delete target.a;
+    target.extra = 999;
+    Object.defineProperty(target, "after", {
+        get: function () { return "mutated-getter"; },
+        configurable: true,
+    });
+    return x + y;
+}
+
+function renderNode(node, opts, fn) {
+    var t = node.a;
+    var p = node.b;
+    var c = node.c;
+    var absent = node.__c;
+    var nul = node.nul;
+    var hook = opts.hook;
+    var computed = fn(t, p, node);
+    var after = node.after;
+    if (hook !== undefined) {
+        computed = hook(computed, c);
+    }
+    return (
+        String(computed) + "|" +
+        String(c) + "|" +
+        (absent === undefined ? "undef" : "val:" + String(absent)) + "|" +
+        (nul === null ? "null" : "bad:" + String(nul)) + "|" +
+        String(after)
+    );
+}
+
+var baseOpts = { mode: 1 };
+
+serve(function (req) {
+    var u = new URL(req.url);
+    var mode = u.searchParams.get("mode") || "warm";
+    if (mode === "warm") {
+        var out = "";
+        for (var i = 0; i < 40; i++) {
+            out = renderNode(
+                { a: i, b: 10, c: "ok", nul: null, after: "orig" },
+                baseOpts,
+                i % 2 === 0 ? addPair : mulPair
+            );
+        }
+        return new Response(out);
+    }
+    if (mode === "reorder") {
+        return new Response(renderNode({ after: "reo", b: 7, a: 30, c: "flip", nul: null }, baseOpts, addPair));
+    }
+    if (mode === "delete") {
+        var d = { a: 50, b: 10, c: "del", nul: null, after: "post" };
+        delete d.a;
+        return new Response(renderNode(d, baseOpts, addPair));
+    }
+    if (mode === "getter") {
+        var hits = 0;
+        var g = { a: 1, b: 20, c: "get", nul: null, after: "gpost" };
+        Object.defineProperty(g, "a", {
+            get: function () { hits++; return 99; },
+            configurable: true,
+        });
+        return new Response(renderNode(g, baseOpts, addPair) + "|hits=" + hits);
+    }
+    if (mode === "mid_mutate") {
+        return new Response(renderNode({ a: 12, b: 30, c: "mid", nul: null, after: "orig" }, baseOpts, mutatingPair));
+    }
+    if (mode === "third_callee") {
+        return new Response(renderNode({ a: 25, b: 8, c: "sub", nul: null, after: "s" }, baseOpts, subPair));
+    }
+    if (mode === "type_error") {
+        try {
+            renderNode({ a: 1, b: 2, c: "bad", nul: null, after: "b" }, baseOpts, 12345);
+            return new Response("no-error");
+        } catch (e) {
+            return new Response("err:" + (e instanceof TypeError));
+        }
+    }
+    if (mode === "proto_epoch") {
+        Object.defineProperty(Object.prototype, "__c", {
+            get: function () { return "from-proto"; },
+            configurable: true,
+        });
+        var res1 = renderNode({ a: 4, b: 5, c: "watched", nul: null, after: "w" }, baseOpts, addPair);
+        delete Object.prototype.__c;
+        var res2 = renderNode({ a: 4, b: 5, c: "restored", nul: null, after: "r" }, baseOpts, addPair);
+        return new Response(res1 + "&&" + res2);
+    }
+    return new Response("unknown");
+});
+"#;
+
+        let installs_before = global_telemetry().specialized_installs.load(Ordering::Relaxed);
+        let prop_before = global_telemetry().specialized_prop_sites.load(Ordering::Relaxed);
+        let hoisted_before = global_telemetry().hoisted_receiver_reads.load(Ordering::Relaxed);
+        let neg_before = global_telemetry().folded_negative_reads.load(Ordering::Relaxed);
+        let calls_before = global_telemetry().specialized_call_sites.load(Ordering::Relaxed);
+
+        let prepared = crate::http::prepared::compile_application(js, true)
+            .expect("compile HTTP application with Tier-2 instrumentation");
+        let mut session = crate::http::Session::with_options(
+            &prepared.module,
+            Duration::from_secs(30),
+            false,
+            false,
+        )
+        .expect("start HTTP session");
+
+        // Turn 1 & Turn 2 (80 calls to `renderNode`, crossing DEFAULT_HEAT_THRESHOLD = 64).
+        assert_eq!(
+            get_body(&mut session, 1, "http://127.0.0.1/?mode=warm"),
+            "390|ok|undef|null|orig"
+        );
+        assert_eq!(
+            get_body(&mut session, 2, "http://127.0.0.1/?mode=warm"),
+            "390|ok|undef|null|orig"
+        );
+
+        // Wait for background compilation thread and run turn 3 to install Tier-2 into `$fs_scalar_code_table`.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut req_id = 3u32;
+        while global_telemetry().specialized_installs.load(Ordering::Relaxed) <= installs_before {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for background Tier-2 installation"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+            assert_eq!(
+                get_body(&mut session, req_id, "http://127.0.0.1/?mode=warm"),
+                "390|ok|undef|null|orig"
+            );
+            req_id += 1;
+        }
+
+        assert!(
+            global_telemetry().specialized_prop_sites.load(Ordering::Relaxed) >= prop_before + 4,
+            "expected specialized property read sites"
+        );
+        assert!(
+            global_telemetry().hoisted_receiver_reads.load(Ordering::Relaxed) >= hoisted_before + 2,
+            "expected dominating local-receiver $PropertyValuesArray hoisting"
+        );
+        assert!(
+            global_telemetry().folded_negative_reads.load(Ordering::Relaxed) > neg_before,
+            "expected watched negative-absence undefined fold"
+        );
+        assert!(
+            global_telemetry().specialized_call_sites.load(Ordering::Relaxed) > calls_before,
+            "expected bimorphic dynamic call-target specialization"
+        );
+
+        // Exercise adversarial deopt & fallback invariants on the LIVE Tier-2 code!
+        assert_eq!(
+            get_body(&mut session, req_id + 1, "http://127.0.0.1/?mode=reorder"),
+            "37|flip|undef|null|reo"
+        );
+        assert_eq!(
+            get_body(&mut session, req_id + 2, "http://127.0.0.1/?mode=delete"),
+            "NaN|del|undef|null|post"
+        );
+        assert_eq!(
+            get_body(&mut session, req_id + 3, "http://127.0.0.1/?mode=getter"),
+            "119|get|undef|null|gpost|hits=1"
+        );
+        assert_eq!(
+            get_body(&mut session, req_id + 4, "http://127.0.0.1/?mode=mid_mutate"),
+            "42|mid|undef|null|mutated-getter"
+        );
+        assert_eq!(
+            get_body(&mut session, req_id + 5, "http://127.0.0.1/?mode=third_callee"),
+            "17|sub|undef|null|s"
+        );
+        assert_eq!(
+            get_body(&mut session, req_id + 6, "http://127.0.0.1/?mode=type_error"),
+            "err:true"
+        );
+        assert_eq!(
+            get_body(&mut session, req_id + 7, "http://127.0.0.1/?mode=proto_epoch"),
+            "9|watched|val:from-proto|null|w&&9|restored|undef|null|r"
+        );
+    }
+
+    #[test]
+    fn tier2_sidecar_roundtrip_and_bounded_cache_eviction() {
+        let _scope = CompileScope::enter();
+        let js = r#"
+function helper(o, cb) {
+    return String(cb(o.x, o.y)) + ":" + String(o.z) + ":" + String(o.missing);
+}
+serve(function (req) {
+    return new Response(helper({ x: 1, y: 2, z: 3 }, function (a, b) { return a + b; }));
+});
+"#;
+        let _ = crate::http::compile_http(js).expect("compile http module");
+        let uid = take_last_whole_unit_uid().expect("expected registered whole-program unit_uid");
+        let bytes = save_templates_sidecar(uid)
+            .expect("save sidecar")
+            .expect("non-empty sidecar");
+        {
+            let mut reg = template_registry().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(old) = reg.map.remove(&uid) {
+                reg.bytes = reg.bytes.saturating_sub(old.estimated_bytes);
+            }
+            reg.order.retain(|&u| u != uid);
+        }
+        assert!(lookup_unit_templates(uid).is_none());
+        let loaded_uid = load_templates_sidecar(&bytes).expect("load sidecar");
+        assert_eq!(loaded_uid, uid);
+        let tpl = lookup_unit_templates(uid).expect("restored templates");
+        assert!(!tpl.candidates.is_empty());
+
+        // Verify explicit byte & entry bounds on BoundedArtifactCache (`AGENTS.md`).
+        let mut cache = BoundedArtifactCache::default();
+        let payload: Arc<[u8]> = vec![0xabu8; 128 * 1024].into(); // 128 KiB each
+        for i in 0..400u32 {
+            cache.insert(
+                Tier2CacheKey {
+                    profile: 1,
+                    unit_uid: 99,
+                    cand_idx: i,
+                    feedback_digest: [i as u8; 32],
+                },
+                CompiledTier2Artifact {
+                    code_idx: i,
+                    watch_epoch: 0,
+                    depends_on_watch_epoch: false,
+                    bytes: payload.clone(),
+                },
+            );
+            assert!(cache.map.len() <= MAX_TIER2_CWASM_ENTRIES);
+            assert!(cache.bytes <= MAX_TIER2_CWASM_BYTES);
+        }
+        // 16 MiB / 128 KiB = 128 entries max.
+        assert_eq!(cache.map.len(), 128);
+        assert!(cache.bytes <= MAX_TIER2_CWASM_BYTES);
+    }
+}

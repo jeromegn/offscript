@@ -1226,6 +1226,7 @@ fn serve_request_loop(
     let mut spin_budget = 0u64;
 
     // Initial Post-$init L1 checkpoint: host captures L1 snapshot here before request #1.
+    offscript_unikernel_host::dynamic::prepare_tier2_before_l1(store, instance, rt_inst);
     apply_gc_runtime_config(store, ctrl, true)?;
     offscript_unikernel_host::wasi::nvme_writeback(store.data_mut());
     output_page_mut().trap_count = idt::wasm_trap_count() as u32;
@@ -1333,6 +1334,7 @@ fn serve_request_loop(
         }
         // The turn's file writes reach the disk before the host sees its end.
         offscript_unikernel_host::wasi::nvme_writeback(store.data_mut());
+        offscript_unikernel_host::dynamic::poll_live_tier2(store, ctrl, instance, rt_inst);
         let t1 = rdtsc();
         let out = output_page_mut();
         out.call_cycles = t1.saturating_sub(t0);
@@ -1639,6 +1641,7 @@ fn run_guest(ctrl: &ControlPage) -> Result<()> {
         output_page_mut().instantiate_cycles = t2.saturating_sub(t1);
         pair
     };
+    offscript_unikernel_host::dynamic::register_tier2_unit(&mut store, instance);
 
     let flags = read_ctrl(&raw const ctrl.flags);
     let call_kind = latched_call_kind;

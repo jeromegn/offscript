@@ -799,6 +799,7 @@ fn compile_whole(
             .name("offscript-bundle".into())
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, || {
+                let _tier2 = (http || has_vm_bridge).then(crate::tier2::CompileScope::enter);
                 let mut sources = if http {
                     http_preludes()
                 } else {

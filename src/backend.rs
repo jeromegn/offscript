@@ -995,6 +995,9 @@ fn finish_partition(
         crate::tier0::tail_forward_property_calls(&mut module);
     }
     finish(&mut module)?;
+    if matches!(partition, Partition::Whole) && !compact_native && text_hook.is_none() {
+        let _ = crate::tier2::instrument_whole_module(&mut module, &translator)?;
+    }
     #[cfg(test)]
     if matches!(partition, Partition::Runtime(_)) && std::env::var_os("FS_ADMISSION_STUDY").is_some() {
         crate::dynamic::admission_probe::install(&mut module);

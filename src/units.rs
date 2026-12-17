@@ -369,18 +369,18 @@ fn unhex(text: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn type_text(definition: &TypeDefinition) -> String {
+pub(crate) fn type_text(definition: &TypeDefinition) -> String {
     definition.to_string()
 }
 
-fn type_names(definition: &TypeDefinition) -> Vec<String> {
+pub(crate) fn type_names(definition: &TypeDefinition) -> Vec<String> {
     match definition {
         TypeDefinition::Type(name, _) => vec![name.to_string()],
         TypeDefinition::Rec(types) => types.iter().map(|(name, _)| name.to_string()).collect(),
     }
 }
 
-fn function_import(function: &WatFunction) -> String {
+pub(crate) fn function_import(function: &WatFunction) -> String {
     let mut text = format!("(func ${}", function.name);
     for (_, ty) in &function.params {
         let _ = write!(text, " (param {ty})");
@@ -392,7 +392,7 @@ fn function_import(function: &WatFunction) -> String {
     text
 }
 
-fn global_type(global: &Global) -> String {
+pub(crate) fn global_type(global: &Global) -> String {
     if global.mutable {
         format!("(mut {})", global.ty)
     } else {
@@ -1918,7 +1918,7 @@ fn finish_unit(
     // The property sites' cells follow the data, outside the data segment:
     // the entry zeroes them, so they cost no bytes in the unit's Wasm.
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
-    let (sites_end, site_blocks) = if layout {
+    let (mut sites_end, site_blocks) = if layout {
         let (end, blocks) = crate::lookups::place_read_sites_placed(&mut module, &site_functions, data_end, crate::layout::site_block)?;
         crate::layout::record_sites(&blocks);
         (end, blocks)
@@ -1970,6 +1970,16 @@ fn finish_unit(
     crate::timings::time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
     crate::call_protocol::localize_budget(&mut module, counts);
     crate::call_adapters::run(&mut module, false, runtime_length);
+    if !layout && !minimal && tier0.is_none() && lazy_program.is_none() {
+        sites_end = crate::tier2::instrument_split_unit(
+            &mut module,
+            manifest,
+            baseline_globals,
+            runtime_length,
+            sites_end,
+            &frame_sites(&translator, std::iter::empty()),
+        )?;
+    }
     if crate::timings::enabled() {
         eprintln!("[timings] function splitting: {split:?}; late cleanup: {cleanup:?}");
     }
@@ -2852,7 +2862,7 @@ fn page_functions(module: &mut WatModule, entry: &WatFunction, scripts: usize) -
 }
 
 /// `$identifier` tokens, to find what a unit references.
-fn identifiers(text: &str, out: &mut BTreeSet<String>) {
+pub(crate) fn identifiers(text: &str, out: &mut BTreeSet<String>) {
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -2945,9 +2955,9 @@ struct UnitText<'m> {
 
 /// Every `$` name a function's text would contain: what `identifiers`
 /// would find in it, without printing it.
-type FunctionNames = HashSet<String, foldhash::fast::RandomState>;
+pub(crate) type FunctionNames = HashSet<String, foldhash::fast::RandomState>;
 
-fn function_names(function: &WatFunction, out: &mut FunctionNames) {
+pub(crate) fn function_names(function: &WatFunction, out: &mut FunctionNames) {
     fn add(name: &str, out: &mut FunctionNames) {
         if name.starts_with('$') && !out.contains(name) {
             out.insert(name.to_owned());
@@ -3104,7 +3114,7 @@ fn function_names(function: &WatFunction, out: &mut FunctionNames) {
 // as $callback-1 must not import an unrelated private prelude function with
 // the same spelling. Keep the full name census for types, but import only
 // actual calls, function references, table elements and function exports.
-fn function_references(list: &[W], out: &mut FunctionNames) {
+pub(crate) fn function_references(list: &[W], out: &mut FunctionNames) {
     for instruction in list {
         match instruction {
             W::Call(name) | W::ReturnCall(name) | W::RefFunc(name) => { out.insert(name.to_string()); }
@@ -3216,7 +3226,7 @@ fn print_unit<'m>(
     };
     let namespace = manifest.namespace();
     let native_extension=module.get_function("fs_web_asm_bits").is_some_and(|f| !f.body.borrow().is_empty());
-    let native_exports:Vec<_>=module.exports.iter().filter(|(name,_,_)| name.starts_with(crate::wasm_import_entries::PREFIX) || native_extension && (
+    let native_exports:Vec<_>=module.exports.iter().filter(|(name,_,_)| name.starts_with(crate::wasm_import_entries::PREFIX) || name.starts_with(crate::tier2::EXPORT_PREFIX) || native_extension && (
         name.starts_with("func/fs_web_asm_") || name.starts_with("global/fs_web_asm_") || name.starts_with("tag/fs_web_asm_") || name=="tag/JSException"
         || matches!(name.as_str(),"func/fs_external_buffer"|"func/fs_external_detach"|"table/fs_external_table"))).collect();
     let runtime_types: HashMap<&str, &str> = manifest
@@ -4808,6 +4818,22 @@ fn compile_dynamic_unit(
         time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
         crate::call_protocol::localize_budget(&mut module, counts);
         crate::call_adapters::run(&mut module, false, request.table_length);
+        if !layout
+            && !relocatable
+            && tier0.is_none()
+            && lazy_program.is_none()
+            && matches!(request.kind, DynamicKind::Module | DynamicKind::Script)
+        {
+            let cur_data_offset = module.data_offset;
+            module.data_offset = crate::tier2::instrument_split_unit(
+                &mut module,
+                manifest,
+                baseline_globals,
+                request.table_length,
+                cur_data_offset,
+                &frame_sites(&translator, std::iter::empty()),
+            )?;
+        }
     }
     let data_start = request.data_start as usize;
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
@@ -6832,7 +6858,7 @@ pub fn compile_script_with_hints(source: &str, options: crate::JavascriptOptions
     })
 }
 
-fn compile_script_in_runtime(runtime: &Runtime, source: &str, hints: &crate::TypeHints) -> Result<crate::Artifact> {
+pub(crate) fn compile_script_in_runtime(runtime: &Runtime, source: &str, hints: &crate::TypeHints) -> Result<crate::Artifact> {
     crate::timings::time("compile unit", || {
         if hints.is_empty() { return runtime.compile(&[source, "__fsDrain();"], |_, _| {}); }
         // Hints are compilation-local; eager lowering retains all guarded

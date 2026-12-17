@@ -105,6 +105,8 @@ pub mod placed_data;
 #[doc(hidden)]
 pub mod tier0;
 #[doc(hidden)]
+pub mod tier2;
+#[doc(hidden)]
 pub mod layout;
 mod lexical_locals;
 mod external_buffers;
@@ -572,6 +574,7 @@ pub(crate) fn compile_whole_vm_script(
             .name("offscript-vm-whole-script".into())
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, || {
+                let _tier2 = tier2::CompileScope::enter();
                 let sources = [
                     include_str!("javascript.js"),
                     ecmascript::SOURCE,
