@@ -830,6 +830,16 @@ pub(crate) fn populate_boot_tables(
         write_u64(slot3, PD0_GPA, pd_idx, gpa | PTE_P | PTE_PS | PTE_NX);
     }
 
+    // Slot 4 (0x3020_0000..0x3040_0000): Shared Guest RW + NX binary response egress slab.
+    // `PD0[385]` lives in the already-populated boot page table (0 extra PT pages,
+    // 0 extra host RSS/Private_Dirty when untouched).
+    write_u64(
+        slot3,
+        PD0_GPA,
+        (SLOT4_EGRESS_GPA >> 21) as usize,
+        SLOT4_EGRESS_GPA | PTE_P | PTE_RW | PTE_PS | PTE_NX,
+    );
+
     // Slot 3 first 2 MiB (`0x4000_0000..0x4020_0000`): 4 KiB PT so `STACK_GUARD_GPA`
     // (`0x4001_0000`) is unmapped hardware guard page.
     write_u64(slot3, PD1_GPA, 0, PT_SLOT3_LOW_GPA | PTE_P | PTE_RW | PTE_NX);

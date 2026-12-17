@@ -1590,6 +1590,8 @@ pub struct StreamTurnReport {
 pub struct HttpTurn {
     console: Vec<u8>,
     report: StreamTurnReport,
+    slot4_len: usize,
+    slot4_binary: bool,
 }
 
 pub enum HttpStep {
@@ -1600,9 +1602,37 @@ pub enum HttpStep {
 }
 
 impl HttpTurn {
-    /// Take ownership of a flat response once the turn is complete.
+    /// Take ownership of a flat console response once the turn is complete.
+    /// Returns `None` when the turn streamed or wrote its reply into Slot 4
+    /// (use [`Self::slot4_len`] / [`WarmVm::slot4_slice`] to read Slot 4 with
+    /// zero intermediate copies).
     pub fn into_response(self) -> Option<Vec<u8>> {
-        (!self.report.streamed).then_some(self.console)
+        (!self.report.streamed && self.slot4_len == 0).then_some(self.console)
+    }
+
+    /// Byte length of the response placed in Slot 4 (`0` if console/streamed).
+    #[inline]
+    pub fn slot4_len(&self) -> usize {
+        self.slot4_len
+    }
+
+    /// `true` when Slot 4 holds `FSB1` binary response frames (`HTTP_RESP_FLAG_BINARY_FRAME`).
+    #[inline]
+    pub fn slot4_binary(&self) -> bool {
+        self.slot4_binary
+    }
+
+    /// Borrow a completed flat response slice (from Slot 4 if present, else `console`)
+    /// without copying Slot 4 into a `Vec`.
+    #[inline]
+    pub fn response_slice<'a>(&'a self, vm: &'a WarmVm) -> Option<&'a [u8]> {
+        if self.report.streamed {
+            None
+        } else if self.slot4_len > 0 {
+            Some(vm.slot4_slice(self.slot4_len))
+        } else {
+            Some(&self.console)
+        }
     }
 }
 
@@ -1760,6 +1790,9 @@ pub struct WarmVm {
     slot1_dirty_from_memfd: bool,
     slot2: HostMapping,
     last_ingress_len: usize,
+    slot4: HostMapping,
+    last_slot4_len: usize,
+    slot4_touched: bool,
     slot3: HostMapping,
     slot3_memfd: RawFd,
     slot0_ptr: *const u8,
@@ -2585,6 +2618,7 @@ impl WarmVm {
         }
 
         let slot2 = vm.slot2_mapping()?;
+        let slot4 = vm.slot4_mapping()?;
         let slot3 = base_template.map_slot3_with_backing(slot3_backing, extra_deltas)?;
         let slot3_dirty_log = slot3_backing.dirty_log;
         let slot3_private = slot3_backing.private;
@@ -2648,6 +2682,13 @@ impl WarmVm {
                 memory_size: slot3.len() as u64,
                 userspace_addr: slot3.as_mut_ptr() as u64,
             })?;
+            vm.set_user_memory_region(kvm_userspace_memory_region {
+                slot: 4,
+                flags: 0,
+                guest_phys_addr: SLOT4_EGRESS_GPA,
+                memory_size: slot4.len() as u64,
+                userspace_addr: slot4.as_mut_ptr() as u64,
+            })?;
         }
 
         let bitmap_words = (base_template.slot3_len / PAGE_SIZE as usize).div_ceil(64);
@@ -2706,6 +2747,9 @@ impl WarmVm {
             slot1_dirty_from_memfd: false,
             slot2,
             last_ingress_len: 0,
+            slot4,
+            last_slot4_len: 0,
+            slot4_touched: false,
             slot3,
             slot3_memfd: base_template.memfd(),
             slot0_ptr: kernel.slot0.as_ptr(),
@@ -2779,6 +2823,7 @@ impl WarmVm {
         let vm = GuestVm::create(kvm, "a fresh boot")?;
         let is_ring = vm.is_ring();
         let slot2 = vm.slot2_mapping()?;
+        let slot4 = vm.slot4_mapping()?;
         let slot3_len = slot3_size_bytes.max(4 << 20).next_multiple_of(HUGE_PAGE_SIZE as usize);
         let mut slot3 = HostMapping::anonymous_with_policy(slot3_len, HugepagePolicy::Small4K)?;
         if !kernel.rw_init.is_empty() {
@@ -2837,6 +2882,13 @@ impl WarmVm {
                 memory_size: slot3.len() as u64,
                 userspace_addr: slot3.as_mut_ptr() as u64,
             })?;
+            vm.set_user_memory_region(kvm_userspace_memory_region {
+                slot: 4,
+                flags: 0,
+                guest_phys_addr: SLOT4_EGRESS_GPA,
+                memory_size: slot4.len() as u64,
+                userspace_addr: slot4.as_mut_ptr() as u64,
+            })?;
         }
         let bitmap_words = (slot3_len / PAGE_SIZE as usize).div_ceil(64);
         Ok(Self {
@@ -2847,6 +2899,9 @@ impl WarmVm {
             slot1_dirty_from_memfd: false,
             slot2,
             last_ingress_len: 0,
+            slot4,
+            last_slot4_len: 0,
+            slot4_touched: false,
             slot3,
             slot3_memfd: -1,
             slot0_ptr: kernel.slot0.as_ptr(),
@@ -3446,7 +3501,14 @@ impl WarmVm {
         self.run_request_turn(fetch, on_event)
     }
 
-    /// Post one request before calling step_http. Ingress is copied once.
+    /// Borrow the first `len` bytes of Slot 4's shared egress slab.
+    #[inline]
+    pub fn slot4_slice(&self, len: usize) -> &[u8] {
+        let n = len.min(self.slot4.len());
+        &self.slot4.as_slice()[..n]
+    }
+
+    /// Post one request before calling `step_http`. Ingress is copied once.
     pub fn begin_http(&mut self, ingress: &[u8]) -> Result<()> {
         ensure!(
             ingress.len() <= SLOT2_INGRESS_MAX_LEN as usize,
@@ -3464,11 +3526,48 @@ impl WarmVm {
             ctrl.ingress_len = ingress.len() as u32;
             ctrl.request_id = self.request_seq;
             ctrl.flags = FLAG_REQUEST_LOOP
+                | FLAG_SLOT4_EGRESS
                 | self.vm.control_flags()
                 | if self.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
         }
         self.dirty_log_dirty = true;
         Ok(())
+    }
+
+    /// Encode one request or batch directly into Slot 2's ingress window
+    /// (`0..SLOT2_INGRESS_MAX_LEN`) without an intermediate host `Vec` copy.
+    /// `encode` returns `Ok(len)` on success, or `Err(written_high_water)` if
+    /// the request would not fit (leaving the VM untouched while recording any
+    /// touched prefix for hygiene zeroing).
+    pub fn begin_http_write<F>(&mut self, encode: F) -> Result<bool>
+    where
+        F: FnOnce(&mut [u8]) -> std::result::Result<usize, usize>,
+    {
+        let off = PAGE_SIZE as usize;
+        let max = SLOT2_INGRESS_MAX_LEN as usize;
+        let s2 = self.slot2.as_mut_slice();
+        let len = match encode(&mut s2[off..off + max]) {
+            Ok(len) => len,
+            Err(written) => {
+                self.last_ingress_len = self.last_ingress_len.max(written.min(max));
+                return Ok(false);
+            }
+        };
+        ensure!(
+            len <= max,
+            "ingress payload ({len} B) exceeds the Slot 2 ingress window ({max} B)"
+        );
+        self.request_seq = self.request_seq.wrapping_add(1);
+        self.last_ingress_len = self.last_ingress_len.max(len);
+        let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
+        ctrl.ingress_len = len as u32;
+        ctrl.request_id = self.request_seq;
+        ctrl.flags = FLAG_REQUEST_LOOP
+            | FLAG_SLOT4_EGRESS
+            | self.vm.control_flags()
+            | if self.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
+        self.dirty_log_dirty = true;
+        Ok(true)
     }
 
     /// Resume a request turn that the guest handed off from the SPSC ring
@@ -3483,6 +3582,7 @@ impl WarmVm {
         {
             let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
             ctrl.flags = FLAG_REQUEST_LOOP
+                | FLAG_SLOT4_EGRESS
                 | self.vm.control_flags()
                 | if self.nvme.is_some() { FLAG_RING0_NVME } else { 0 };
         }
@@ -3509,7 +3609,12 @@ impl WarmVm {
             }
         }
         if !turn.report.streamed {
-            on_event(HttpStreamEvent::Buffered(&turn.console));
+            let slice = if turn.slot4_len > 0 {
+                self.slot4_slice(turn.slot4_len)
+            } else {
+                &turn.console
+            };
+            on_event(HttpStreamEvent::Buffered(slice));
         }
         turn.report.kvm_run_micros = t0.elapsed().as_micros() as u64;
         Ok(turn.report)
@@ -3529,7 +3634,12 @@ impl WarmVm {
         turn: &mut HttpTurn,
         on_event: &mut dyn FnMut(HttpStreamEvent<'_>) -> bool,
     ) -> Result<HttpStep> {
-        let HttpTurn { console, report } = turn;
+        let HttpTurn {
+            console,
+            report,
+            slot4_len,
+            slot4_binary,
+        } = turn;
         self.dirty_log_dirty = true;
         loop {
             report.exits += 1;
@@ -3548,8 +3658,18 @@ impl WarmVm {
                 VcpuExit::IoOut(HC_HTTP_RESPONSE, data) => {
                     let arg = decode_pio_arg(data);
                     let out = unsafe { &mut *(self.slot3.as_mut_ptr() as *mut OutputPage) };
-                    let n = (arg as usize).min(CONSOLE_BUF_CAP);
-                    console.extend_from_slice(&out.console[..n]);
+                    if (arg & HTTP_RESP_FLAG_SLOT4) != 0 {
+                        let n = ((arg & HTTP_RESP_LEN_MASK) as usize).min(self.slot4.len());
+                        *slot4_len = n;
+                        *slot4_binary = (arg & HTTP_RESP_FLAG_BINARY_FRAME) != 0;
+                        if n > 0 {
+                            self.last_slot4_len = self.last_slot4_len.max(n);
+                            self.slot4_touched = true;
+                        }
+                    } else {
+                        let n = ((arg & HTTP_RESP_LEN_MASK) as usize).min(CONSOLE_BUF_CAP);
+                        console.extend_from_slice(&out.console[..n]);
+                    }
                     out.console_len = 0;
                     self.finish_ring_turn();
                     break;
@@ -3627,8 +3747,13 @@ impl WarmVm {
         // `drain_dirty_slot3_pages` reads it. Fetching it per turn costs one
         // `KVM_GET_DIRTY_LOG` and re-write-protects every dirtied page, so the
         // next turn takes a stage-2 write fault on each of them again.
-        if !report.streamed {
-            if let Some((status, headers, body)) = split_binary_egress(console) {
+        if !report.streamed && !*slot4_binary {
+            let raw: &[u8] = if *slot4_len > 0 {
+                &self.slot4.as_slice()[..*slot4_len]
+            } else {
+                console.as_slice()
+            };
+            if let Some((status, headers, body)) = split_binary_egress(raw) {
                 on_event(HttpStreamEvent::Head { status, headers });
                 if !body.is_empty() {
                     report.body_bytes += body.len() as u64;
@@ -3636,6 +3761,7 @@ impl WarmVm {
                 }
                 on_event(HttpStreamEvent::Eof);
                 report.streamed = true;
+                *slot4_len = 0;
             }
         }
         Ok(HttpStep::Done)
@@ -4272,6 +4398,13 @@ impl WarmVm {
             self.vm.discard_slot2(&mut self.slot2, PAGE_SIZE as usize)?;
             self.last_ingress_len = 0;
         }
+        // Discard any touched Slot 4 shmem pages back to 0 KiB RSS (including
+        // turns that overflowed Slot 4 and fell back to streaming).
+        if self.slot4_touched || self.dirty_log_dirty {
+            self.vm.discard_slot4(&mut self.slot4)?;
+            self.last_slot4_len = 0;
+            self.slot4_touched = false;
+        }
         let slot0 = self.slot0();
         template.top_vcpu.apply_to_guest(&mut self.vcpu, slot0)?;
         self.host_caps.clear_state_only();
@@ -4339,19 +4472,28 @@ impl WarmVm {
         }
     }
 
+    fn zero_stale_slot4(&mut self) {
+        if self.last_slot4_len > 0 {
+            let len = self.last_slot4_len.min(self.slot4.len());
+            self.slot4.as_mut_slice()[..len].fill(0);
+            self.last_slot4_len = 0;
+        }
+    }
+
     /// Cross-tenant / cross-request hygiene for the `0-VMEXIT` SPSC ring: zero
-    /// stale Slot 2 ingress bytes, rewind the host->guest sequence
-    /// (`request_id`), disarm `FLAG_SPSC_RING`, and clear the guest->host
-    /// `OutputPage::spsc` mailbox, so the next request/tenant never observes
-    /// ring bytes or sequence state from the previous one. The mailbox is read
-    /// before writing so already-clean (idle-reclaimed) Slot 3 pages are not
-    /// CoW-dirtied.
+    /// stale Slot 2 ingress bytes, zero stale Slot 4 egress bytes, rewind the
+    /// host->guest sequence (`request_id`), disarm `FLAG_SPSC_RING`, and clear
+    /// the guest->host `OutputPage::spsc` mailbox, so the next request/tenant
+    /// never observes ring bytes or sequence state from the previous one. The
+    /// mailbox is read before writing so already-clean (idle-reclaimed) Slot 3
+    /// pages are not CoW-dirtied.
     fn reset_spsc_ring(&mut self) -> Result<()> {
         self.reset_spsc_ring_checking(None)
     }
 
     fn reset_spsc_ring_checking(&mut self, clean_slot3: Option<&[u8]>) -> Result<()> {
         self.zero_stale_ingress();
+        self.zero_stale_slot4();
         self.request_seq = 0;
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
         ctrl.request_id = 0;
@@ -4670,7 +4812,7 @@ impl WarmVm {
         ctrl.resume_generation = self.resume_generation;
         ctrl.rng_seed = seed_or_fresh(new_rng_seed);
         ctrl.wall_clock_ns = now_wall_ns();
-        ctrl.flags = FLAG_REQUEST_LOOP | self.vm.control_flags();
+        ctrl.flags = FLAG_REQUEST_LOOP | FLAG_SLOT4_EGRESS | self.vm.control_flags();
         self.finish_ring_in_place_inval(need_full_inval, has_newly_private, &pt_tracker, true)?;
         Ok(false)
     }
@@ -4929,7 +5071,7 @@ impl WarmVm {
         ctrl.resume_generation = self.resume_generation;
         ctrl.rng_seed = seed_or_fresh(new_rng_seed);
         ctrl.wall_clock_ns = now_wall_ns();
-        ctrl.flags = FLAG_REQUEST_LOOP | self.vm.control_flags();
+        ctrl.flags = FLAG_REQUEST_LOOP | FLAG_SLOT4_EGRESS | self.vm.control_flags();
         let allow_guest_slot1_invlpg = l1_layer.kind == SnapshotKind::L1AppDelta;
         self.finish_ring_in_place_inval(
             need_full_inval,

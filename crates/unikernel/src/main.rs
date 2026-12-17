@@ -535,23 +535,60 @@ impl CustomCodeMemory for Ring0CodeMemory {
 pub(crate) struct ConsoleWriter;
 
 impl ConsoleWriter {
-    fn push_bytes(bytes: &[u8]) {
+    fn push_bytes(mut bytes: &[u8]) {
         if bare_metal::active() {
             bare_metal::uart_write(bytes);
         }
         let out = output_page_mut();
         let mut cursor = out.console_len as usize;
-        for &b in bytes {
+        while !bytes.is_empty() {
             if cursor >= CONSOLE_BUF_CAP {
                 out.console_len = cursor as u32;
                 hypercall(HC_CONSOLE_FLUSH, cursor as u32);
                 cursor = 0;
             }
-            out.console[cursor] = b;
-            cursor += 1;
+            let take = (CONSOLE_BUF_CAP - cursor).min(bytes.len());
+            out.console[cursor..cursor + take].copy_from_slice(&bytes[..take]);
+            cursor += take;
+            bytes = &bytes[take..];
         }
         out.console_len = cursor as u32;
     }
+}
+
+#[inline(always)]
+fn slot4_enabled(ctrl: &ControlPage) -> bool {
+    (read_ctrl(&raw const ctrl.flags) & FLAG_SLOT4_EGRESS) != 0
+}
+
+#[inline]
+fn ensure_slot4_mapped() {
+    const PTE_P: u64 = 1 << 0;
+    const PTE_RW: u64 = 1 << 1;
+    const PTE_PS: u64 = 1 << 7;
+    const PTE_NX: u64 = 1 << 63;
+    let pd0 = PD0_GPA as *mut u64;
+    let idx = (SLOT4_EGRESS_GPA >> 21) as usize;
+    unsafe {
+        let pde_ptr = pd0.add(idx);
+        if (ptr::read_volatile(pde_ptr) & PTE_P) == 0 {
+            ptr::write_volatile(
+                pde_ptr,
+                SLOT4_EGRESS_GPA | PTE_P | PTE_RW | PTE_PS | PTE_NX,
+            );
+        }
+    }
+}
+
+#[inline]
+fn slot4_egress_mut(ctrl: &ControlPage) -> Option<&'static mut [u8]> {
+    if !slot4_enabled(ctrl) {
+        return None;
+    }
+    ensure_slot4_mapped();
+    Some(unsafe {
+        core::slice::from_raw_parts_mut(SLOT4_EGRESS_GPA as *mut u8, SLOT4_EGRESS_LEN as usize)
+    })
 }
 
 impl core::fmt::Write for ConsoleWriter {
@@ -728,6 +765,10 @@ fn read_ctrl_export_name<'a>(ctrl: &ControlPage, buf: &'a mut [u8; 64]) -> Resul
 enum RequestDispatcher {
     HttpPacket {
         dispatch: wasmtime::TypedFunc<i32, i32>,
+        dispatch_ref: Option<(
+            wasmtime::TypedFunc<Option<wasmtime::Rooted<wasmtime::AnyRef>>, i32>,
+            wasmtime::ArrayRefPre,
+        )>,
         mem: wasmtime::Memory,
         in_global: wasmtime::Global,
         out_global: wasmtime::Global,
@@ -736,6 +777,9 @@ enum RequestDispatcher {
     JsBridge(JsRequestBridge),
     F64Pair(wasmtime::TypedFunc<(f64, f64), f64>),
 }
+
+/// Frame capacity for `Variant::Http` modules (`src/http/guest.rs::FRAME_CAPACITY`).
+const HTTP_PACKET_FRAME_CAPACITY: usize = 2 * 1024 * 1024;
 
 impl RequestDispatcher {
     fn build(
@@ -751,8 +795,41 @@ impl RequestDispatcher {
             instance.get_global(&mut *store, "fs_http_out"),
             instance.get_global(&mut *store, "fs_http_out_len"),
         ) {
+            // Compiled `Variant::Http` modules start with mutable `fs_http_in = 0`,
+            // `fs_http_out = 0` and expect the host to grow linear memory by
+            // `2 * FRAME_CAPACITY` and initialize both globals (while hand-written
+            // WAT tests define immutable non-zero buffer offsets).
+            if in_g.get(&mut *store).i32() == Some(0)
+                && out_g.get(&mut *store).i32() == Some(0)
+                && matches!(in_g.ty(&*store).mutability(), wasmtime::Mutability::Var)
+                && matches!(out_g.ty(&*store).mutability(), wasmtime::Mutability::Var)
+            {
+                let input = mem.data_size(&*store);
+                let output = input + HTTP_PACKET_FRAME_CAPACITY;
+                mem.grow(&mut *store, (2 * HTTP_PACKET_FRAME_CAPACITY / 65536) as u64)?;
+                in_g.set(&mut *store, wasmtime::Val::I32(input as i32))?;
+                out_g.set(&mut *store, wasmtime::Val::I32(output as i32))?;
+            }
+            let dispatch_ref = instance
+                .get_func(&mut *store, "offscript.http.dispatch_ref")
+                .and_then(|f| {
+                    let arr_ty = f
+                        .ty(&*store)
+                        .param(0)?
+                        .as_ref()?
+                        .heap_type()
+                        .as_concrete_array()?
+                        .clone();
+                    if !arr_ty.element_type().is_i8() {
+                        return None;
+                    }
+                    let typed = f.typed(&*store).ok()?;
+                    let pre = wasmtime::ArrayRefPre::new(&mut *store, arr_ty);
+                    Some((typed, pre))
+                });
             return Ok(Self::HttpPacket {
                 dispatch: disp.typed(&*store)?,
+                dispatch_ref,
                 mem,
                 in_global: in_g,
                 out_global: out_g,
@@ -778,16 +855,23 @@ impl RequestDispatcher {
         match self {
             Self::HttpPacket {
                 dispatch,
+                dispatch_ref,
                 mem,
                 in_global,
                 out_global,
                 out_len_global,
             } => {
-                let in_off = in_global.get(&mut *store).i32().unwrap_or(0) as u32 as usize;
-                if !ingress.is_empty() {
-                    mem.write(&mut *store, in_off, ingress)?;
+                if let Some((disp_ref, pre)) = dispatch_ref {
+                    let mut scope = wasmtime::RootScope::new(&mut *store);
+                    let arr = wasmtime::ArrayRef::new_from_i8_slice(&mut scope, pre, ingress)?;
+                    let _rc = disp_ref.call(&mut scope, Some(arr.to_anyref()))?;
+                } else {
+                    let in_off = in_global.get(&mut *store).i32().unwrap_or(0) as u32 as usize;
+                    if !ingress.is_empty() {
+                        mem.write(&mut *store, in_off, ingress)?;
+                    }
+                    let _rc = dispatch.call(&mut *store, ingress.len() as i32)?;
                 }
-                let _rc = dispatch.call(&mut *store, ingress.len() as i32)?;
                 let out_off = out_global.get(&mut *store).i32().unwrap_or(0) as u32 as usize;
                 let out_len = out_len_global.get(&mut *store).i32().unwrap_or(0).max(0) as usize;
                 if out_len > 0 {
@@ -823,11 +907,25 @@ impl RequestDispatcher {
     }
 }
 
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum TurnEgress {
+    /// Bytes live in `resp_buf` (classic text egress).
+    ClassicText,
+    /// Bytes live in `resp_buf` (`B`-framed binary egress).
+    ClassicBinary,
+    /// Raw bytes already written straight into `Slot 4[0..len]`.
+    Slot4Raw(usize),
+    /// `FSB1` binary response frame(s) already written straight into `Slot 4[0..len]`.
+    Slot4Binary(usize),
+    /// Already streamed via `HC_HTTP_STREAM_CHUNK` or dropped on SPSC.
+    None,
+}
+
 impl RequestDispatcher {
-    /// [`Self::handle`] for the VMM request loop: byte bodies, large text and
-    /// `ReadableStream`s go out through `HC_HTTP_STREAM_CHUNK`, pending
-    /// handlers pump the async event loop. Returns how `resp_buf` must be
-    /// published (`None` = already streamed).
+    /// [`Self::handle`] for the VMM request loop: `\0FSQ` binary turns write
+    /// `FSB1` frames straight into Slot 4, `Variant::Http` copies large output
+    /// frames straight into Slot 4, byte/live streams go out through
+    /// `HC_HTTP_STREAM_CHUNK`, and pending handlers pump the async event loop.
     fn handle_streaming(
         &self,
         store: &mut Store<UnikernelHostState>,
@@ -835,24 +933,62 @@ impl RequestDispatcher {
         ingress: &[u8],
         resp_buf: &mut Vec<u8>,
         egress: &mut KernelEgress,
-    ) -> Result<Option<EgressKind>> {
-        let Self::JsBridge(bridge) = self else {
-            self.handle(store, ctrl, ingress, resp_buf)?;
-            return Ok(Some(EgressKind::Text));
-        };
+    ) -> Result<TurnEgress> {
         resp_buf.clear();
-        Ok(match bridge.dispatch_ingress(store, ingress, resp_buf, egress)? {
-            DispatchOutcome::Egress => Some(EgressKind::Text),
-            DispatchOutcome::BinaryEgress => Some(EgressKind::Binary),
-            DispatchOutcome::Streamed | DispatchOutcome::Dropped => None,
-        })
+        match self {
+            Self::JsBridge(bridge) => Ok(match bridge.dispatch_ingress(store, ingress, resp_buf, egress)? {
+                DispatchOutcome::Egress => TurnEgress::ClassicText,
+                DispatchOutcome::BinaryEgress => TurnEgress::ClassicBinary,
+                DispatchOutcome::Slot4Binary(len) => TurnEgress::Slot4Binary(len),
+                DispatchOutcome::Streamed | DispatchOutcome::Dropped => TurnEgress::None,
+            }),
+            Self::HttpPacket {
+                dispatch,
+                dispatch_ref,
+                mem,
+                in_global,
+                out_global,
+                out_len_global,
+            } => {
+                if let Some((disp_ref, pre)) = dispatch_ref {
+                    let mut scope = wasmtime::RootScope::new(&mut *store);
+                    let arr = wasmtime::ArrayRef::new_from_i8_slice(&mut scope, pre, ingress)?;
+                    let _rc = disp_ref.call(&mut scope, Some(arr.to_anyref()))?;
+                } else {
+                    let in_off = in_global.get(&mut *store).i32().unwrap_or(0) as u32 as usize;
+                    if !ingress.is_empty() {
+                        mem.write(&mut *store, in_off, ingress)?;
+                    }
+                    let _rc = dispatch.call(&mut *store, ingress.len() as i32)?;
+                }
+                let out_off = out_global.get(&mut *store).i32().unwrap_or(0) as u32 as usize;
+                let out_len = out_len_global.get(&mut *store).i32().unwrap_or(0).max(0) as usize;
+                if out_len == 0 {
+                    return Ok(TurnEgress::None);
+                }
+                let data = mem.data(&*store);
+                let end = out_off
+                    .checked_add(out_len)
+                    .ok_or_else(|| format_err!("fs_http_out overflow"))?;
+                let slice = data
+                    .get(out_off..end)
+                    .ok_or_else(|| format_err!("fs_http_out out of bounds"))?;
+                if out_len > CONSOLE_BUF_CAP
+                    && out_len <= SLOT4_EGRESS_LEN as usize
+                    && let Some(s4) = egress.slot4_egress_mut()
+                {
+                    s4[..out_len].copy_from_slice(slice);
+                    return Ok(TurnEgress::Slot4Raw(out_len));
+                }
+                resp_buf.extend_from_slice(slice);
+                Ok(TurnEgress::ClassicText)
+            }
+            Self::F64Pair(_) => {
+                self.handle(store, ctrl, ingress, resp_buf)?;
+                Ok(TurnEgress::ClassicText)
+            }
+        }
     }
-}
-
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum EgressKind {
-    Text,
-    Binary,
 }
 
 /// Request-loop egress: `HC_HTTP_STREAM_CHUNK` for byte bodies, and an SPSC
@@ -914,7 +1050,13 @@ impl HttpEgress for KernelEgress {
 
     fn inline_binary_limit(&self) -> usize {
         // The SPSC ring's host side reads the console as UTF-8 text.
-        if self.spsc() { 0 } else { CONSOLE_BUF_CAP }
+        if self.spsc() {
+            0
+        } else if slot4_enabled(control_page()) {
+            offscript_unikernel_host::http_bridge::HTTP_STREAM_STAGE_MAX
+        } else {
+            CONSOLE_BUF_CAP
+        }
     }
 
     fn utf8_bytes_as_text(&self) -> bool {
@@ -963,6 +1105,10 @@ impl HttpEgress for KernelEgress {
     fn chunk(&mut self, flags: u32, status: u32, headers: &[u8], body: &[u8]) -> Result<()> {
         stream_chunk_hypercall(flags, status, headers, body);
         Ok(())
+    }
+
+    fn slot4_egress_mut(&mut self) -> Option<&mut [u8]> {
+        slot4_egress_mut(control_page())
     }
 }
 
@@ -1116,21 +1262,52 @@ fn serve_request_loop(
             handed_off: false,
             dropped: false,
         };
-        let kind = dispatcher.handle_streaming(store, ctrl, ingress, &mut resp_buf, &mut egress)?;
+        let turn_egress = dispatcher.handle_streaming(store, ctrl, ingress, &mut resp_buf, &mut egress)?;
         offscript_unikernel_host::fetch::pump_pending_fetches(
             store,
             rt_inst.unwrap_or(instance),
         )?;
 
-        match kind {
-            _ if resp_buf.is_empty() => {}
-            Some(EgressKind::Binary) => ConsoleWriter::push_bytes(&resp_buf),
-            Some(EgressKind::Text) if resp_buf.len() <= CONSOLE_BUF_CAP || egress.spsc() => {
-                ConsoleWriter::push_bytes(&resp_buf)
+        let resp_word: u32 = match turn_egress {
+            TurnEgress::Slot4Binary(len) => {
+                HTTP_RESP_FLAG_SLOT4 | HTTP_RESP_FLAG_BINARY_FRAME | (len as u32)
             }
-            Some(EgressKind::Text) => egress.large_text(&resp_buf),
-            None => {}
-        }
+            TurnEgress::Slot4Raw(len) => HTTP_RESP_FLAG_SLOT4 | (len as u32),
+            TurnEgress::ClassicBinary => {
+                if resp_buf.len() <= CONSOLE_BUF_CAP {
+                    ConsoleWriter::push_bytes(&resp_buf);
+                    output_page_mut().console_len
+                } else if resp_buf.len() <= SLOT4_EGRESS_LEN as usize
+                    && let Some(s4) = slot4_egress_mut(ctrl)
+                {
+                    s4[..resp_buf.len()].copy_from_slice(&resp_buf);
+                    HTTP_RESP_FLAG_SLOT4 | (resp_buf.len() as u32)
+                } else {
+                    ConsoleWriter::push_bytes(&resp_buf);
+                    output_page_mut().console_len
+                }
+            }
+            TurnEgress::ClassicText => {
+                if resp_buf.is_empty() {
+                    output_page_mut().console_len
+                } else if resp_buf.len() <= CONSOLE_BUF_CAP {
+                    ConsoleWriter::push_bytes(&resp_buf);
+                    output_page_mut().console_len
+                } else if resp_buf.len() <= SLOT4_EGRESS_LEN as usize
+                    && let Some(s4) = slot4_egress_mut(ctrl)
+                {
+                    s4[..resp_buf.len()].copy_from_slice(&resp_buf);
+                    HTTP_RESP_FLAG_SLOT4 | (resp_buf.len() as u32)
+                } else if egress.spsc() {
+                    ConsoleWriter::push_bytes(&resp_buf);
+                    output_page_mut().console_len
+                } else {
+                    egress.large_text(&resp_buf);
+                    output_page_mut().console_len
+                }
+            }
+            TurnEgress::None => output_page_mut().console_len,
+        };
         // Bound retained scratch buffer capacity after any spike payload.
         if resp_buf.capacity() > 16 * 1024 {
             resp_buf.clear();
@@ -1163,13 +1340,13 @@ fn serve_request_loop(
         out.demand_commits = vm_traps::demand_commit_count() as u32;
         publish_gc_telemetry(store);
         // Publish the completed response into the SPSC mailbox (Release after bytes).
-        out.spsc.resp_len = out.console_len;
+        out.spsc.resp_len = resp_word;
         spsc_publish(seq);
         if (read_ctrl(&raw const ctrl.flags) & FLAG_SPSC_RING) != 0 {
-            spsc_wait_next(ctrl, seq, &mut spin_budget);
+            spsc_wait_next(ctrl, seq, &mut spin_budget, resp_word);
         } else {
             // Single VMEXIT delivers this response and blocks for the next request turn.
-            hypercall(HC_HTTP_RESPONSE, out.console_len);
+            hypercall(HC_HTTP_RESPONSE, resp_word);
         }
     }
     Ok(())
@@ -1205,7 +1382,7 @@ fn spsc_publish(seq: u32) {
 /// The window adapts between `max/4` and `max`: it doubles after a hit and
 /// halves after each park, bounding wasted spinning under sparse traffic.
 #[inline(never)]
-fn spsc_wait_next(ctrl: &ControlPage, done: u32, budget: &mut u64) {
+fn spsc_wait_next(ctrl: &ControlPage, done: u32, budget: &mut u64, resp_word: u32) {
     let khz = match read_ctrl(&raw const ctrl.tsc_khz) {
         0 => 2_000_000,
         k => k,
@@ -1231,7 +1408,7 @@ fn spsc_wait_next(ctrl: &ControlPage, done: u32, budget: &mut u64) {
             let out = output_page_mut();
             out.spsc.parks += 1;
             // Park: one VMEXIT; the host resumes us for a new request, shutdown, or detach.
-            hypercall(HC_HTTP_RESPONSE, out.console_len);
+            hypercall(HC_HTTP_RESPONSE, resp_word);
             if (read_ctrl(&raw const ctrl.flags) & (FLAG_SPSC_RING | FLAG_SHUTDOWN)) != FLAG_SPSC_RING
                 || spsc_request_seq(ctrl) != done
             {

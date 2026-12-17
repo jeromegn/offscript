@@ -34,6 +34,14 @@ pub const SLOT2_INGRESS_MAX_LEN: u64 = 0x10_0000 - PAGE_SIZE;
 pub const SLOT2_HOST_RESP_GPA: u64 = SLOT2_GPA + 0x10_0000;
 pub const SLOT2_HOST_RESP_LEN: u64 = 0x10_0000;
 
+/// Slot 4 (Guest RW / Host RW, NX, `MAP_SHARED | MAP_ANONYMOUS`):
+/// Shared response egress slab (`0x3020_0000 .. 0x3040_0000`, 2 MiB virtual
+/// window matching `PD0[385]` and `offscript_ring.ko`'s `SZ_2M` THP slot check).
+/// Demand-paged at 4 KiB so idle VMs that never touch Slot 4 pay 0 bytes of RSS
+/// or `Private_Dirty`.
+pub const SLOT4_EGRESS_GPA: u64 = 0x3020_0000;
+pub const SLOT4_EGRESS_LEN: u64 = HUGE_PAGE_SIZE;
+
 /// Slot 3 (Guest RW / NX): Output page, page tables, stack, `.data`/`.bss`, and heaps.
 pub const SLOT3_GPA: u64 = 0x4000_0000;
 pub const OUTPUT_PAGE_GPA: u64 = SLOT3_GPA;
@@ -236,6 +244,55 @@ pub const HTTP_INGRESS_PREFIX_BINARY: u8 = b'B';
 /// + raw binary body bytes.
 pub const HTTP_EGRESS_PREFIX_BINARY: u8 = b'B';
 
+/// [`HC_HTTP_RESPONSE`] `eax` / [`SpscMailbox::resp_len`] flag: response bytes
+/// live at [`SLOT4_EGRESS_GPA`] `0..len` instead of `OutputPage::console`.
+pub const HTTP_RESP_FLAG_SLOT4: u32 = 1 << 31;
+/// [`HC_HTTP_RESPONSE`] `eax` / [`SpscMailbox::resp_len`] flag (valid with
+/// [`HTTP_RESP_FLAG_SLOT4`]): payload in Slot 4 is framed as [`HTTP_EGRESS_BIN_MAGIC`]
+/// (`FSB1`) binary response records rather than classic text/`B` egress.
+pub const HTTP_RESP_FLAG_BINARY_FRAME: u32 = 1 << 30;
+/// Byte-length mask for [`HC_HTTP_RESPONSE`] `eax` and [`SpscMailbox::resp_len`].
+pub const HTTP_RESP_LEN_MASK: u32 = 0x3fff_ffff;
+
+/// Zero-rope binary HTTP request batch/single ingress magic at [`SLOT2_INGRESS_GPA`]:
+/// Header (8 bytes): `[magic: 4][count: u16 LE][flags: u16 LE]`.
+/// Followed by `count` records, each:
+/// `[req_flags: u8][method_code: u8][url_len: u16 LE][text_len: u32 LE][bin_body_len: u32 LE]`
+/// `[text_payload: text_len bytes][bin_body: bin_body_len bytes]`.
+pub const HTTP_INGRESS_BIN_MAGIC: [u8; 4] = *b"\0FSQ";
+/// [`HTTP_INGRESS_BIN_MAGIC`] record `req_flags` bit: host verified verbatim method & canonical URL.
+pub const HTTP_REQ_FLAG_LAZY: u8 = 1 << 0;
+/// [`HTTP_INGRESS_BIN_MAGIC`] record `req_flags` bit: request has a binary body (`bin_body` present).
+pub const HTTP_REQ_FLAG_BINARY_BODY: u8 = 1 << 1;
+/// [`HTTP_INGRESS_BIN_MAGIC`] record `req_flags` bit: `text_payload` contains headers after `URL\n`.
+pub const HTTP_REQ_FLAG_HAS_HEADERS: u8 = 1 << 2;
+/// [`HTTP_INGRESS_BIN_MAGIC`] record `req_flags` bit: `text_payload` contains a text body after `\n\n`.
+pub const HTTP_REQ_FLAG_HAS_TEXT_BODY: u8 = 1 << 3;
+/// [`HTTP_INGRESS_BIN_MAGIC`] record `req_flags` bit: host verified `text_payload` is pure ASCII.
+pub const HTTP_REQ_FLAG_TEXT_ASCII: u8 = 1 << 4;
+
+/// Standard HTTP method codes in [`HTTP_INGRESS_BIN_MAGIC`] records (`0` = custom method in `text_payload`).
+pub const HTTP_METHOD_CUSTOM: u8 = 0;
+pub const HTTP_METHOD_GET: u8 = 1;
+pub const HTTP_METHOD_POST: u8 = 2;
+pub const HTTP_METHOD_PUT: u8 = 3;
+pub const HTTP_METHOD_DELETE: u8 = 4;
+pub const HTTP_METHOD_HEAD: u8 = 5;
+pub const HTTP_METHOD_OPTIONS: u8 = 6;
+pub const HTTP_METHOD_PATCH: u8 = 7;
+
+/// Zero-rope binary HTTP response batch/single egress magic at [`SLOT4_EGRESS_GPA`]:
+/// Header (8 bytes): `[magic: 4][count: u16 LE][flags: u8][reserved: u8]`.
+/// Followed by `count` frames, each:
+/// `[status: u16 LE][header_count: u16 LE][body_byte_len: u32 LE]`
+/// `[header_count * (name_len: u16 LE, val_len: u16 LE, name_bytes, val_bytes)]`
+/// `[body_bytes: body_byte_len bytes]`.
+pub const HTTP_EGRESS_BIN_MAGIC: [u8; 4] = *b"FSB1";
+/// [`HTTP_EGRESS_BIN_MAGIC`] header `flags` bit: the next request in the batch
+/// (`index == count`) was left in flight (pending promise, byte body, or Slot 4
+/// overflow) and must be resumed via a follow-up `C` turn.
+pub const HTTP_EGRESS_FLAG_IN_FLIGHT: u8 = 1 << 0;
+
 /// Guest-allocated request descriptor in Slot 3 passed via `eax` to [`HC_HOST_CALL`].
 #[repr(C)]
 #[derive(Copy, Clone, Default)]
@@ -427,6 +484,10 @@ pub const FLAG_CPL3_RING: u32 = 1 << 12;
 /// `vmctx`), for A/B measurements against the default fixed layout
 /// (`0x0200_0000_0000`). The `.cwasm` must be precompiled to match.
 pub const FLAG_LEGACY_LINEAR_MEMORY: u32 = 1 << 13;
+/// Host has mapped [`SLOT4_EGRESS_GPA`] (`SLOT4_EGRESS_LEN` bytes, Guest RW + NX)
+/// and understands [`HTTP_RESP_FLAG_SLOT4`] / [`HTTP_RESP_FLAG_BINARY_FRAME`]
+/// in [`HC_HTTP_RESPONSE`] and [`SpscMailbox::resp_len`].
+pub const FLAG_SLOT4_EGRESS: u32 = 1 << 14;
 /// Upper bound accepted by the guest for [`ControlPage::spsc_spin_us`].
 pub const SPSC_MAX_SPIN_US: u32 = 10_000;
 
