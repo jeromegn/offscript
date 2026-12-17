@@ -646,7 +646,11 @@ impl Drop for MaterializedSlot1 {
 /// snapshot and mapped `MAP_PRIVATE` across thousands of tenant microVMs.
 pub struct MaterializedSnapshot {
     memfd: RawFd,
-    clean_view: *const u8,
+    /// `PROT_READ`, `MAP_SHARED` view of the template `memfd`, mapped once
+    /// per template: the host's copy source for resets, and on the ring the
+    /// template every VM restored from it attaches to Slot 3
+    /// (`OFFSCRIPT_RING_SET_SLOT_TEMPLATE`), which keeps it mapped.
+    clean_view: Arc<HostMapping>,
     pub slot3_len: usize,
     pub slot0_sha256: [u8; 32],
     pub slot1_sha256: [u8; 32],
@@ -778,10 +782,12 @@ impl MaterializedSnapshot {
             unsafe { libc::close(fd) };
             bail!("mmap(clean_view) failed: {err}");
         }
+        // SAFETY: a fresh `slot3_len`-byte mapping, unmapped by `HostMapping`.
+        let clean_view = Arc::new(unsafe { HostMapping::from_raw_parts(view.cast(), slot3_len) });
 
         Ok(Self {
             memfd: fd,
-            clean_view: view.cast(),
+            clean_view,
             slot3_len,
             slot0_sha256: base.slot0_sha256,
             slot1_sha256,
@@ -951,13 +957,32 @@ impl MaterializedSnapshot {
 
     #[inline]
     pub fn clean_slice(&self) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.clean_view, self.slot3_len) }
+        self.clean_view.as_slice()
+    }
+
+    /// The shared read-only view of this template ([`Self::clean_slice`]).
+    #[inline]
+    pub(crate) fn template_view(&self) -> &Arc<HostMapping> {
+        &self.clean_view
     }
 
     /// NVMe checkpoint of the top layer this template was materialized from.
     pub fn nvme_snapshot(&self) -> Option<&NvmeDeviceSnapshot> {
         self.top_vcpu.nvme_snapshot()
     }
+}
+
+/// `MADV_DONTNEED` all of `map` (a CoW `memfd` mapping reverts to the file).
+fn madvise_dontneed(map: &HostMapping) -> Result<()> {
+    // SAFETY: the whole live mapping.
+    let ret = unsafe { libc::madvise(map.as_mut_ptr().cast(), map.len(), libc::MADV_DONTNEED) };
+    if ret != 0 {
+        bail!(
+            "madvise(MADV_DONTNEED) failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    Ok(())
 }
 
 /// `mmap(MAP_PRIVATE | MAP_FIXED)` `memfd` over `target_ptr..+len` in place.
@@ -987,8 +1012,8 @@ fn remap_memfd_cow_fixed(memfd: RawFd, target_ptr: *mut u8, len: usize) -> Resul
 
 impl Drop for MaterializedSnapshot {
     fn drop(&mut self) {
+        // `clean_view` unmaps itself once no ring VM holds it.
         unsafe {
-            libc::munmap(self.clean_view as *mut libc::c_void, self.slot3_len);
             libc::close(self.memfd);
         }
     }
@@ -1409,6 +1434,32 @@ pub struct WarmVm {
     /// (registered by `run_to_l1_checkpoint`, `attach_restored_nvme` or
     /// `set_nvme_template`; cleared whenever the emulator is replaced).
     nvme_template: Option<Arc<NvmeDeviceSnapshot>>,
+    /// Slot 3 template attached to the ring module (after `vm` and `vcpu`, so
+    /// the module lets go of it before the view can be unmapped).
+    ring_template: RingTemplate,
+}
+
+/// Slot 3 template of a ring VM (`OFFSCRIPT_RING_SET_SLOT_TEMPLATE`).
+enum RingTemplate {
+    /// KVM, or a ring module without slot templates: resets drop the Slot 3
+    /// CoW pages (`MADV_DONTNEED` or a remap) and `INVAL_RANGE` everything.
+    Unavailable,
+    /// None attached: Slot 3 holds pages no template has (scattered delta
+    /// layers, a fresh boot). The next full reset onto a template attaches it.
+    Detached,
+    /// Attached: Slot 3 is this template plus the pages the module logged
+    /// as dirty, and a reset to the same template restores just those in
+    /// place (`OFFSCRIPT_RING_RESET_DIRTY`). The guest reads a page it has
+    /// not written from the template, so the host writes only pages the
+    /// guest wrote (the `OutputPage`) and detaches before writing others.
+    Armed(Arc<HostMapping>),
+}
+
+impl RingTemplate {
+    #[inline]
+    fn is(&self, template: &MaterializedSnapshot) -> bool {
+        matches!(self, Self::Armed(view) if Arc::ptr_eq(view, template.template_view()))
+    }
 }
 
 unsafe impl Send for WarmVm {}
@@ -1999,6 +2050,19 @@ impl WarmVm {
             })?;
         }
 
+        // On the ring, a Slot 3 holding exactly the template reads its clean
+        // pages from the template's shared view; scattered deltas are not
+        // in that view, so such a VM attaches it at its first full reset.
+        let ring_template = if !vm.is_ring() {
+            RingTemplate::Unavailable
+        } else if !extra_deltas.is_empty() || slot3_private {
+            RingTemplate::Detached
+        } else if vm.set_slot_template(3, Some(base_template.template_view()))? {
+            RingTemplate::Armed(Arc::clone(base_template.template_view()))
+        } else {
+            RingTemplate::Unavailable
+        };
+
         let bitmap_words = (base_template.slot3_len / PAGE_SIZE as usize).div_ceil(64);
         let mut diverged_from_l0_bitmap = base_template.delta_page_bitmap.clone();
         for delta in extra_deltas {
@@ -2037,6 +2101,7 @@ impl WarmVm {
             slot3_private,
             nvme: None,
             nvme_template: None,
+            ring_template,
         })
     }
 
@@ -2080,6 +2145,7 @@ impl WarmVm {
         ensure!(cwasm_len > 0 && cwasm_len <= slot1.len(), "Slot 1 holds no unit.cwasm");
         ensure!((slot1.len() as u64) <= SLOT1_MAX_LEN, "Slot 1 .cwasm exceeds 256 MiB");
         let vm = GuestVm::create(kvm, "a fresh boot")?;
+        let is_ring = vm.is_ring();
         let slot2 = vm.slot2_mapping()?;
         let slot3_len = slot3_size_bytes.max(4 << 20).next_multiple_of(HUGE_PAGE_SIZE as usize);
         let mut slot3 = HostMapping::anonymous_with_policy(slot3_len, HugepagePolicy::Small4K)?;
@@ -2169,6 +2235,11 @@ impl WarmVm {
             slot3_private: true,
             nvme: None,
             nvme_template: None,
+            ring_template: if is_ring {
+                RingTemplate::Detached
+            } else {
+                RingTemplate::Unavailable
+            },
         })
     }
 
@@ -2191,6 +2262,15 @@ impl WarmVm {
     #[inline]
     pub fn resume_generation(&self) -> u64 {
         self.resume_generation
+    }
+
+    /// `true` when the ring module holds this VM's Slot 3 template, so
+    /// [`Self::reset_to_template`] onto it restores only the dirty pages in
+    /// place (`OFFSCRIPT_RING_RESET_DIRTY`) and keeps every other page
+    /// mapped. Always `false` on KVM.
+    #[inline]
+    pub fn ring_template_dirty_reset(&self) -> bool {
+        matches!(self.ring_template, RingTemplate::Armed(_))
     }
 
     /// Current Slot 3 backing mode (`FullCompute2M` VMs report
@@ -2854,7 +2934,27 @@ impl WarmVm {
     /// (consumed by the next reset / hot-swap) and return the number of pages
     /// dirtied since the previous fetch. Returns `0` without an ioctl when
     /// nothing ran since then or Slot 3 has no dirty logging (`FullCompute2M`).
+    ///
+    /// On the ring the module's log is not cleared between drains, so a page
+    /// counts once per reset.
     pub fn drain_dirty_slot3_pages(&mut self) -> Result<usize> {
+        if matches!(self.ring_template, RingTemplate::Armed(_)) {
+            if !self.dirty_log_dirty {
+                return Ok(0);
+            }
+            self.dirty_log_dirty = false;
+            // The module's log only grows until the next reset and holds
+            // every pending page (no device DMA on the ring), so it is read
+            // over the pending bitmap in place.
+            let count = |b: &[u64]| b.iter().map(|w| w.count_ones() as usize).sum::<usize>();
+            let before = count(&self.pending_dirty_bitmap);
+            ensure!(
+                self.vm
+                    .ring_dirty_log_into(3, &mut self.pending_dirty_bitmap, false)?,
+                "the ring module has no Slot 3 dirty log"
+            );
+            return Ok(count(&self.pending_dirty_bitmap).saturating_sub(before));
+        }
         if !self.slot3_dirty_log || !self.dirty_log_dirty {
             return Ok(0);
         }
@@ -2961,12 +3061,13 @@ impl WarmVm {
         Ok(reset_pages)
     }
 
-    /// [`Self::reset_slot3_and_vcpu`] on the ring, which has no dirty log:
-    /// discard every private Slot 3 page (`MADV_DONTNEED` back to the
-    /// template `memfd`, or a `MAP_FIXED` remap onto it), then drop the
-    /// module's stale mappings with `OFFSCRIPT_RING_INVAL_RANGE` so the next
-    /// run re-faults from the template. Returns 0 (no page count without a
-    /// dirty log).
+    /// [`Self::reset_slot3_and_vcpu`] on the ring. With `template` attached
+    /// to the module ([`Self::ring_template_dirty_reset`]) one
+    /// `OFFSCRIPT_RING_RESET_DIRTY` copies the template back over the pages
+    /// the guest dirtied and write-protects them; every other page stays
+    /// mapped. Otherwise [`Self::ring_reload_slot3`] discards every private
+    /// page and the next run re-faults from the template. Returns the pages
+    /// restored (0 for a reload).
     fn reset_ring_slot3_and_vcpu(
         &mut self,
         template: &MaterializedSnapshot,
@@ -2978,16 +3079,15 @@ impl WarmVm {
             template.slot3_len,
             self.slot3_len
         );
-        if !self.slot3_private && self.slot3_memfd == template.memfd() {
-            self.reclaim_idle_cow()?;
+        let reset_pages = if self.ring_template.is(template)
+            && !self.slot3_private
+            && self.slot3_memfd == template.memfd()
+        {
+            self.vm.reset_dirty(3, 0)? as usize
         } else {
-            template.remap_cow_fixed(self.slot3.as_mut_ptr(), self.slot3_len)?;
-            self.slot3_memfd = template.memfd();
-            self.base_l0_hash = template.base_l0_hash;
-            self.diverged_from_l0_bitmap
-                .copy_from_slice(&template.delta_page_bitmap);
-            self.after_slot3_cow_remap()?;
-        }
+            self.ring_reload_slot3(template)?;
+            0
+        };
         self.pending_dirty_bitmap.fill(0);
         self.dirty_log_dirty = false;
         let slot0 = self.slot0();
@@ -3000,7 +3100,62 @@ impl WarmVm {
         ctrl.resume_generation = self.resume_generation;
         ctrl.rng_seed = seed_or_fresh(new_rng_seed);
         ctrl.wall_clock_ns = now_wall_ns();
-        Ok(0)
+        Ok(reset_pages)
+    }
+
+    /// Ring Slot 3 back to exactly `template`: unpin and forget the dirty
+    /// pages of an attached template (`OFFSCRIPT_RING_RESET_RECLAIM`),
+    /// discard the private pages (`MADV_DONTNEED`, or a `MAP_FIXED` remap
+    /// onto another template's `memfd`), attach `template` if the module
+    /// supports it, and drop every mapping (`INVAL_RANGE`).
+    fn ring_reload_slot3(&mut self, template: &MaterializedSnapshot) -> Result<()> {
+        ensure!(
+            template.slot3_len == self.slot3_len,
+            "reset template Slot 3 is {} bytes, the VM's is {}",
+            template.slot3_len,
+            self.slot3_len
+        );
+        let attached = self.ring_template.is(template);
+        if attached {
+            self.vm.reset_dirty(3, OFFSCRIPT_RING_RESET_RECLAIM)?;
+        }
+        let same_backing = !self.slot3_private && self.slot3_memfd == template.memfd();
+        if same_backing {
+            madvise_dontneed(&self.slot3)?;
+        } else {
+            template.remap_cow_fixed(self.slot3.as_mut_ptr(), self.slot3_len)?;
+            self.slot3_memfd = template.memfd();
+        }
+        self.base_l0_hash = template.base_l0_hash;
+        self.diverged_from_l0_bitmap
+            .copy_from_slice(&template.delta_page_bitmap);
+        if !attached && !matches!(self.ring_template, RingTemplate::Unavailable) {
+            if self
+                .vm
+                .set_slot_template(3, Some(template.template_view()))?
+            {
+                self.ring_template = RingTemplate::Armed(Arc::clone(template.template_view()));
+                // Forget pages logged before this template was attached.
+                self.vm.reset_dirty(3, OFFSCRIPT_RING_RESET_RECLAIM)?;
+            } else {
+                self.ring_template = RingTemplate::Unavailable;
+            }
+        }
+        if same_backing {
+            self.vm.backing_changed()
+        } else {
+            self.after_slot3_cow_remap()
+        }
+    }
+
+    /// Detach the ring Slot 3 template before the host writes Slot 3 pages
+    /// the template does not hold (the guest would not see them).
+    fn detach_ring_template(&mut self) -> Result<()> {
+        if matches!(self.ring_template, RingTemplate::Armed(_)) {
+            self.vm.set_slot_template(3, None)?;
+            self.ring_template = RingTemplate::Detached;
+        }
+        Ok(())
     }
 
     /// Slot 0 bytes (shared kernel image; outlives the VM).
@@ -3016,24 +3171,18 @@ impl WarmVm {
     ///
     /// A `FullCompute2M` VM (private THP Slot 3) is instead remapped onto its
     /// template `memfd` and switched back to dirty-logged 4 KiB CoW.
+    ///
+    /// A ring VM with its template attached first unpins its dirty pages
+    /// (`OFFSCRIPT_RING_RESET_RECLAIM`); the template stays attached.
     pub fn reclaim_idle_cow(&mut self) -> Result<()> {
         if self.slot3_private {
             remap_memfd_cow_fixed(self.slot3_memfd, self.slot3.as_mut_ptr(), self.slot3_len)?;
             return self.after_slot3_cow_remap();
         }
-        let ret = unsafe {
-            libc::madvise(
-                self.slot3.as_mut_ptr().cast(),
-                self.slot3_len,
-                libc::MADV_DONTNEED,
-            )
-        };
-        if ret != 0 {
-            bail!(
-                "madvise(MADV_DONTNEED) failed: {}",
-                std::io::Error::last_os_error()
-            );
+        if matches!(self.ring_template, RingTemplate::Armed(_)) {
+            self.vm.reset_dirty(3, OFFSCRIPT_RING_RESET_RECLAIM)?;
         }
+        madvise_dontneed(&self.slot3)?;
         self.vm.backing_changed()
     }
 
@@ -3054,7 +3203,9 @@ impl WarmVm {
         if let Some(snap) = self.nvme_template.clone() {
             self.rewind_nvme(&snap)?;
         }
-        if self.slot3_memfd == template.memfd() {
+        if self.vm.is_ring() {
+            self.ring_reload_slot3(template)?;
+        } else if self.slot3_memfd == template.memfd() {
             self.reclaim_idle_cow()?;
         } else {
             template.remap_cow_fixed(self.slot3.as_mut_ptr(), self.slot3_len)?;
@@ -3079,10 +3230,11 @@ impl WarmVm {
         ctrl.rng_seed = seed_or_fresh(new_rng_seed);
         ctrl.wall_clock_ns = now_wall_ns();
         self.pending_dirty_bitmap.fill(0);
-        if self.dirty_log_dirty {
+        // The ring's log was reset with Slot 3 (`OFFSCRIPT_RING_RESET_RECLAIM`).
+        if self.dirty_log_dirty && !self.vm.is_ring() {
             let _ = self.vm.get_dirty_log(3, self.slot3_len);
-            self.dirty_log_dirty = false;
         }
+        self.dirty_log_dirty = false;
         Ok(())
     }
 
@@ -3279,8 +3431,9 @@ impl WarmVm {
             );
 
         self.swap_slot1(slot1, can_zero_mmap)?;
-        // The ring has no dirty log: an in-place restore would copy (and make
-        // private) every Slot 3 page, so it always remaps.
+        // On the ring the guest reads clean pages from the attached template
+        // (or pinned copies), which host copies into Slot 3 would not reach:
+        // it always reloads Slot 3.
         if can_zero_mmap && !self.vm.is_ring() {
             self.drain_dirty_log_into_pending()?;
             let clean = template.clean_slice();
@@ -3303,6 +3456,11 @@ impl WarmVm {
                     w &= w - 1;
                 }
             }
+        } else if self.vm.is_ring() {
+            // Back to exactly the new template, attached to the module.
+            self.ring_reload_slot3(template)?;
+            self.pending_dirty_bitmap.fill(0);
+            self.dirty_log_dirty = false;
         } else {
             template.remap_cow_fixed(self.slot3.as_mut_ptr(), self.slot3_len)?;
             self.slot3_memfd = template.memfd();
@@ -3424,6 +3582,9 @@ impl WarmVm {
                 }
             }
         } else {
+            // The host scatters `l1_layer` into Slot 3 below, which no
+            // template view holds.
+            self.detach_ring_template()?;
             l0_template.remap_cow_fixed(self.slot3.as_mut_ptr(), self.slot3_len)?;
             self.slot3_memfd = l0_template.memfd();
             self.base_l0_hash = l0_template.base_l0_hash;
@@ -3439,10 +3600,10 @@ impl WarmVm {
                 }
             }
             self.pending_dirty_bitmap.fill(0);
-            if self.dirty_log_dirty {
+            if self.dirty_log_dirty && !self.vm.is_ring() {
                 let _ = self.vm.get_dirty_log(3, self.slot3_len);
-                self.dirty_log_dirty = false;
             }
+            self.dirty_log_dirty = false;
         }
 
         let slot0 = self.slot0();
@@ -3499,8 +3660,15 @@ impl WarmVm {
         let mut vcpu_snap = VcpuSnapshot::capture_guest(&self.vcpu, Some(slot0), advance_pio_out)?;
         vcpu_snap.nvme = nvme;
         // Fetching clears KVM's bitmap; also record the pages as pending so a
-        // later reset / hot-swap of this VM still restores them.
-        let dirty_bitmap = if ring_cow {
+        // later reset / hot-swap of this VM still restores them. The ring
+        // module's log (kept until the next reset) holds every page written
+        // since Slot 3 was last the template; without one, the private pages
+        // are the written ones.
+        let dirty_bitmap = if matches!(self.ring_template, RingTemplate::Armed(_)) {
+            self.vm
+                .ring_dirty_log(3, self.slot3_len, false)?
+                .context("the ring module has no Slot 3 dirty log")?
+        } else if ring_cow {
             hugepages::private_cow_page_bitmap(self.slot3.as_ptr(), self.slot3_len)
                 .context("/proc/self/pagemap for a ring delta snapshot")?
         } else {

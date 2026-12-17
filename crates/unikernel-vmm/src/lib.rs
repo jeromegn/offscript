@@ -2228,10 +2228,57 @@ __es.module_host = (op, req) => {
             p50_req,
         );
 
-        // A ring reset drops every Slot 3 page (no dirty log), so the next
-        // request re-faults (pins and copies) each page it touches: the reset
-        // cost moves into the request. Hold the ring to a looser bar.
-        let bar = if crate::ring_backend::selected_backend().unwrap().is_ring() { 450 } else { 150 };
+        // With the template attached to the ring module, a reset restores the
+        // dirty pages in place and keeps every other page mapped, as on KVM.
+        // Without it (a module that predates slot templates) a reset drops
+        // every Slot 3 page and the next request re-faults (pins and copies)
+        // each page it touches. `ring-emu` exits to the host on every fault.
+        let backend = crate::ring_backend::selected_backend().unwrap();
+        let template_reset = warm_vm.ring_template_dirty_reset();
+        eprintln!("  ring template dirty reset: {template_reset}");
+        if backend == UnikernelBackend::RingEmu {
+            assert!(template_reset, "ring-emu implements slot templates");
+        }
+        if template_reset {
+            assert!(
+                last_reset_pages > 0,
+                "a template reset restores the dirtied pages"
+            );
+        }
+        // A dirty log counts a request's pages once, and the next reset
+        // leaves the host's view of Slot 3 equal to the template.
+        if template_reset || backend == UnikernelBackend::Kvm {
+            let r = warm_vm
+                .serve_request_measuring_dirty(b"k25")
+                .expect("measured req");
+            assert_eq!(
+                r.response, "k25=>632#2",
+                "the second request since the last reset"
+            );
+            assert!(r.dirty_slot3_pages > 0, "the request wrote Slot 3");
+            assert_eq!(
+                warm_vm.drain_dirty_slot3_pages().unwrap(),
+                0,
+                "nothing ran since the drain"
+            );
+            let restored = warm_vm
+                .reset_to_template(&l1_template, [9, 8, 7, 6])
+                .expect("reset after a measured request");
+            assert!(
+                restored >= r.dirty_slot3_pages,
+                "{restored} < {}",
+                r.dirty_slot3_pages
+            );
+            assert!(
+                warm_vm.slot3_bytes() == l1_template.clean_slice(),
+                "the reset must restore every dirtied page"
+            );
+        }
+        let bar = match backend {
+            UnikernelBackend::Kvm => 150,
+            UnikernelBackend::Ring if template_reset => 150,
+            _ => 450,
+        };
         assert!(
             p50_req < bar,
             "expected L1 post-reset request p50 < {bar} us, got {p50_req} us"
@@ -2906,10 +2953,14 @@ __es.module_host = (op, req) => {
             amortized_us < 1000.0,
             "expected amortized parallel VM spawn < 1000 us/VM, got {amortized_us:.1} us/VM"
         );
-        assert!(
-            swap_p50 < 50,
-            "expected cross-tenant hot-swap p50 < 50 us, got {swap_p50} us"
-        );
+        // ring-emu exits to the host for every ioctl and fault: it checks
+        // behavior, not latency.
+        if crate::ring_backend::selected_backend().unwrap() != UnikernelBackend::RingEmu {
+            assert!(
+                swap_p50 < 50,
+                "expected cross-tenant hot-swap p50 < 50 us, got {swap_p50} us"
+            );
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -2955,10 +3006,21 @@ __es.module_host = (op, req) => {
             s0.start, s0.end, s0.size_kib, s0.rss_kib, s0.anon_huge_pages_kib, s0.thp_eligible, s0.vm_flags
         );
         assert!(s0.has_vm_flag("hg"), "Slot 0 must carry MADV_HUGEPAGE: {s0:?}");
-        // On the ring Slot 0 is a shared memfd: its THPs are shmem ones.
-        let ring = crate::ring_backend::selected_backend().unwrap().is_ring();
-        if ring {
-            assert!(s0.shmem_pmd_mapped_kib > 0, "shared Slot 0 has no THP backing: {s0:?}");
+        // On the ring module Slot 0 is a shared memfd: its THPs are shmem
+        // ones (`slot0_shared_memfd`; ring-emu keeps KVM's private mapping).
+        let backend = crate::ring_backend::selected_backend().unwrap();
+        if backend.is_ring() {
+            if backend == UnikernelBackend::Ring {
+                assert!(
+                    s0.shmem_pmd_mapped_kib > 0,
+                    "shared Slot 0 has no THP backing: {s0:?}"
+                );
+            } else if thp {
+                assert!(
+                    s0.anon_huge_pages_kib > 0,
+                    "Slot 0 has no THP backing: {s0:?}"
+                );
+            }
             eprintln!("ring backend: no stage 2 to inspect, skipping the KVM stage-2 checks");
             return;
         }

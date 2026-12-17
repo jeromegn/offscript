@@ -29,10 +29,17 @@
 //! one-shot and warm-VM loops are shared. Differences on the ring:
 //!
 //! - port I/O devices (virtio-net, NVMe) are refused;
-//! - there is no dirty log: [`GuestVm::get_dirty_log`] reports every page,
-//!   warm-VM resets drop the Slot 3 CoW pages (`MADV_DONTNEED` or a remap
-//!   onto the template) followed by `OFFSCRIPT_RING_INVAL_RANGE`, and delta
-//!   snapshots are refused;
+//! - Slot 3 of a warm VM restored from a [`crate::snapshot::MaterializedSnapshot`]
+//!   gets that template's shared read-only view attached
+//!   (`OFFSCRIPT_RING_SET_SLOT_TEMPLATE`): the module maps clean pages from
+//!   it, logs guest writes, and a reset restores only the dirty pages in
+//!   place (`OFFSCRIPT_RING_RESET_DIRTY`), keeping every other page mapped.
+//!   [`GuestVm::get_dirty_log`] reads the module's log
+//!   (`OFFSCRIPT_RING_GET_DIRTY_LOG`). A module without these ioctls
+//!   (`ENOTTY`) gets the fallback: every page reported dirty, resets drop
+//!   the Slot 3 CoW pages (`MADV_DONTNEED` or a remap onto the template)
+//!   followed by `OFFSCRIPT_RING_INVAL_RANGE`, and delta snapshots read the
+//!   private pages from `/proc/self/pagemap`;
 //! - the module owns the tenant FPU state and has no ioctl for it, so a
 //!   snapshot is only taken or restored at a hypercall boundary (where the
 //!   SysV ABI leaves no XMM state live).
@@ -188,6 +195,28 @@ pub trait RingDevice: Send + Sync {
             size: RING_INVAL_ALL,
         })
     }
+
+    /// `OFFSCRIPT_RING_SET_SLOT_TEMPLATE`. Devices without slot templates
+    /// fail every template / dirty-log call with `ENOTTY`.
+    fn set_slot_template(&self, _template: &RingSlotTemplate) -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(libc::ENOTTY))
+    }
+
+    /// `OFFSCRIPT_RING_RESET_DIRTY`; fills `reset.pages_reset`.
+    fn reset_dirty(&self, _reset: &mut RingResetDirty) -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(libc::ENOTTY))
+    }
+
+    /// `OFFSCRIPT_RING_GET_DIRTY_LOG` into `log.bitmap_userspace_addr`.
+    fn get_dirty_log(&self, _log: &RingDirtyLog) -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(libc::ENOTTY))
+    }
+}
+
+/// `true` for the errors of a module that predates slot templates (an
+/// unknown ioctl is `ENOTTY`; some builds answer `EINVAL`).
+pub(crate) fn template_ioctl_unsupported(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(libc::ENOTTY | libc::EINVAL))
 }
 
 /// `/dev/offscript-ring`.
@@ -241,10 +270,16 @@ impl OffscriptRingDevice {
     }
 
     fn ioctl<T>(&self, request: u32, arg: *const T, what: &str) -> Result<()> {
-        // SAFETY: `request` encodes `size_of::<T>()`; `arg` is valid for it.
+        self.ioctl_io(request, arg)
+            .with_context(|| format!("{what} ioctl"))
+    }
+
+    fn ioctl_io<T>(&self, request: u32, arg: *const T) -> io::Result<()> {
+        // SAFETY: `request` encodes `size_of::<T>()`; `arg` is valid for it
+        // (and for writes when the request is `_IOWR`).
         let ret = unsafe { libc::ioctl(self.fd.as_raw_fd(), request as _, arg) };
         if ret < 0 {
-            return Err(io::Error::last_os_error()).with_context(|| format!("{what} ioctl"));
+            return Err(io::Error::last_os_error());
         }
         Ok(())
     }
@@ -307,6 +342,18 @@ impl RingDevice for OffscriptRingDevice {
 
     fn tsc_khz(&self) -> u64 {
         host_tsc_khz()
+    }
+
+    fn set_slot_template(&self, template: &RingSlotTemplate) -> io::Result<()> {
+        self.ioctl_io(OFFSCRIPT_RING_SET_SLOT_TEMPLATE, template)
+    }
+
+    fn reset_dirty(&self, reset: &mut RingResetDirty) -> io::Result<()> {
+        self.ioctl_io(OFFSCRIPT_RING_RESET_DIRTY, reset)
+    }
+
+    fn get_dirty_log(&self, log: &RingDirtyLog) -> io::Result<()> {
+        self.ioctl_io(OFFSCRIPT_RING_GET_DIRTY_LOG, log)
     }
 }
 
@@ -672,21 +719,103 @@ impl GuestVm {
         }
     }
 
-    /// KVM's dirty bitmap of `slot`; the ring has none and reports every page.
+    /// Fetch and clear the dirty bitmap of `slot` (`KVM_GET_DIRTY_LOG`, or
+    /// `OFFSCRIPT_RING_GET_DIRTY_LOG` with `OFFSCRIPT_RING_DIRTY_CLEAR`). A
+    /// ring module without a dirty log reports every page.
     pub(crate) fn get_dirty_log(&self, slot: u32, memory_size: usize) -> Result<Vec<u64>> {
         match self {
             Self::Kvm(vm) => vm.get_dirty_log(slot, memory_size).map_err(Into::into),
-            Self::Ring(_) => {
-                let pages = memory_size / PAGE_SIZE as usize;
-                let mut bitmap = vec![!0u64; pages.div_ceil(64)];
-                if pages % 64 != 0
-                    && let Some(last) = bitmap.last_mut()
-                {
-                    *last = (1u64 << (pages % 64)) - 1;
-                }
-                Ok(bitmap)
-            }
+            Self::Ring(_) => Ok(self
+                .ring_dirty_log(slot, memory_size, true)?
+                .unwrap_or_else(|| all_pages_bitmap(memory_size))),
         }
+    }
+
+    /// The ring module's dirty bitmap of `slot` (`clear`: also clear and
+    /// write-protect the reported pages), or `None` when the device has no
+    /// dirty log (or this is KVM).
+    pub(crate) fn ring_dirty_log(
+        &self,
+        slot: u32,
+        memory_size: usize,
+        clear: bool,
+    ) -> Result<Option<Vec<u64>>> {
+        if !self.is_ring() {
+            return Ok(None);
+        }
+        let mut bitmap = vec![0u64; (memory_size / PAGE_SIZE as usize).div_ceil(64)];
+        Ok(self
+            .ring_dirty_log_into(slot, &mut bitmap, clear)?
+            .then_some(bitmap))
+    }
+
+    /// [`Self::ring_dirty_log`] into `bitmap` (one bit per page of the
+    /// slot), which is overwritten. `Ok(false)`: no dirty log.
+    pub(crate) fn ring_dirty_log_into(
+        &self,
+        slot: u32,
+        bitmap: &mut [u64],
+        clear: bool,
+    ) -> Result<bool> {
+        let Self::Ring(dev) = self else {
+            return Ok(false);
+        };
+        let log = RingDirtyLog {
+            slot,
+            flags: if clear { OFFSCRIPT_RING_DIRTY_CLEAR } else { 0 },
+            bitmap_userspace_addr: bitmap.as_mut_ptr() as u64,
+            bitmap_size: size_of_val(bitmap) as u64,
+        };
+        match dev.get_dirty_log(&log) {
+            Ok(()) => Ok(true),
+            Err(e) if template_ioctl_unsupported(&e) => Ok(false),
+            Err(e) => Err(e).context("OFFSCRIPT_RING_GET_DIRTY_LOG"),
+        }
+    }
+
+    /// Attach `template` (a read-only `MAP_SHARED` view of the slot's clean
+    /// contents) to ring `slot`, or detach it with `None`. `Ok(false)`: the
+    /// module has no slot templates (or this is KVM).
+    pub(crate) fn set_slot_template(
+        &self,
+        slot: u32,
+        template: Option<&HostMapping>,
+    ) -> Result<bool> {
+        let Self::Ring(dev) = self else {
+            return Ok(false);
+        };
+        let arg = RingSlotTemplate {
+            slot,
+            flags: if template.is_some() {
+                OFFSCRIPT_RING_TEMPLATE_ENABLE
+            } else {
+                0
+            },
+            template_userspace_addr: template.map_or(0, |t| t.as_ptr() as u64),
+            template_size: template.map_or(0, |t| t.len() as u64),
+        };
+        match dev.set_slot_template(&arg) {
+            Ok(()) => Ok(true),
+            Err(e) if template_ioctl_unsupported(&e) => Ok(false),
+            Err(e) => Err(e).context("OFFSCRIPT_RING_SET_SLOT_TEMPLATE"),
+        }
+    }
+
+    /// `OFFSCRIPT_RING_RESET_DIRTY` on a ring slot with a template: restore
+    /// its dirty pages in place (`flags = 0`) or unpin and forget them
+    /// ([`OFFSCRIPT_RING_RESET_RECLAIM`]). Returns the page count.
+    pub(crate) fn reset_dirty(&self, slot: u32, flags: u32) -> Result<u64> {
+        let Self::Ring(dev) = self else {
+            bail!("OFFSCRIPT_RING_RESET_DIRTY on a KVM VM");
+        };
+        let mut arg = RingResetDirty {
+            slot,
+            flags,
+            pages_reset: 0,
+        };
+        dev.reset_dirty(&mut arg)
+            .context("OFFSCRIPT_RING_RESET_DIRTY")?;
+        Ok(arg.pages_reset)
     }
 
     /// Drop the ring's mappings after the host replaced or discarded slot
@@ -766,6 +895,18 @@ impl GuestVm {
             Self::Ring(dev) => Some(dev.tsc_khz()),
         }
     }
+}
+
+/// Every page of a `memory_size`-byte slot, as a dirty bitmap.
+fn all_pages_bitmap(memory_size: usize) -> Vec<u64> {
+    let pages = memory_size / PAGE_SIZE as usize;
+    let mut bitmap = vec![!0u64; pages.div_ceil(64)];
+    if pages % 64 != 0
+        && let Some(last) = bitmap.last_mut()
+    {
+        *last = (1u64 << (pages % 64)) - 1;
+    }
+    bitmap
 }
 
 fn ring_capable(kernel: &UnikernelImage) -> Result<()> {
@@ -969,5 +1110,10 @@ mod tests {
         let log = vm.get_dirty_log(3, 70 * 4096).unwrap();
         assert_eq!(log, vec![!0u64, (1 << 6) - 1]);
         assert_eq!(vm.control_flags(), FLAG_CPL3_RING);
+        // A module without slot templates (`ENOTTY`) falls back cleanly.
+        assert!(vm.ring_dirty_log(3, 70 * 4096, false).unwrap().is_none());
+        let view = HostMapping::anonymous(4096, false).unwrap();
+        assert!(!vm.set_slot_template(3, Some(&view)).unwrap());
+        assert!(vm.reset_dirty(3, 0).is_err());
     }
 }

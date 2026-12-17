@@ -24,11 +24,14 @@
 //!
 //! Template slots and the dirty log ([`OFFSCRIPT_RING_SET_SLOT_TEMPLATE`],
 //! [`OFFSCRIPT_RING_RESET_DIRTY`], [`OFFSCRIPT_RING_GET_DIRTY_LOG`]) were added
-//! within ABI version 1; a module without them fails them with `ENOTTY`.
+//! within ABI version 1; a module without them fails them with `ENOTTY`, and
+//! callers fall back to `INVAL_RANGE` resets.
 //!
 //! - Every writable slot keeps a dirty bitmap, one bit per 4 KiB page (bit `p`
-//!   is bit `p % 8` of byte `p / 8`). Without a template a page is logged
-//!   when the tenant maps it writable (a superset of the pages it writes).
+//!   is bit `p % 8` of byte `p / 8`, which on x86-64 is also bit `p % 64` of
+//!   `u64` word `p / 64`, as KVM's dirty log). Without a template a page is
+//!   logged when the tenant maps it writable (a superset of the pages it
+//!   writes).
 //! - A template ([`RingSlotTemplate`]) is a `PROT_READ`, `MAP_SHARED` mapping
 //!   (the L1 snapshot memfd) attached to a writable, private slot
 //!   (`MAP_PRIVATE` of the template file, or `MAP_ANONYMOUS`). The tenant
