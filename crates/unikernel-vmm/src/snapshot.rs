@@ -2393,12 +2393,16 @@ impl WarmVm {
     }
 
     /// The console bytes the guest has buffered but not flushed yet.
-    pub fn take_console_tail(&mut self) -> String {
+    pub fn take_console_tail(&mut self) -> Result<String> {
         let out = unsafe { &mut *(self.slot3.as_mut_ptr() as *mut OutputPage) };
+        if out.console_len == 0 {
+            return Ok(String::new());
+        }
         let n = (out.console_len as usize).min(CONSOLE_BUF_CAP);
         let tail = String::from_utf8_lossy(&out.console[..n]).into_owned();
         out.console_len = 0;
-        tail
+        self.ring_host_wrote_slot3()?;
+        Ok(tail)
     }
 
     fn run_until_ready(&mut self, what: &str) -> Result<String> {
@@ -3052,7 +3056,7 @@ impl WarmVm {
         template.top_vcpu.apply_to_guest(&mut self.vcpu, slot0)?;
         self.host_caps.reset(self.slot2.as_mut_slice());
         self.sync_control_wasi_cap();
-        self.reset_spsc_ring();
+        self.reset_spsc_ring()?;
         self.resume_generation = self.resume_generation.wrapping_add(1);
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
         ctrl.resume_generation = self.resume_generation;
@@ -3094,7 +3098,7 @@ impl WarmVm {
         template.top_vcpu.apply_to_guest(&mut self.vcpu, slot0)?;
         self.host_caps.reset(self.slot2.as_mut_slice());
         self.sync_control_wasi_cap();
-        self.reset_spsc_ring();
+        self.reset_spsc_ring()?;
         self.resume_generation = self.resume_generation.wrapping_add(1);
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
         ctrl.resume_generation = self.resume_generation;
@@ -3223,7 +3227,7 @@ impl WarmVm {
         let slot0 = self.slot0();
         template.top_vcpu.apply_to_guest(&mut self.vcpu, slot0)?;
         self.host_caps.clear_state_only();
-        self.reset_spsc_ring();
+        self.reset_spsc_ring()?;
         self.resume_generation = self.resume_generation.wrapping_add(1);
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
         ctrl.resume_generation = self.resume_generation;
@@ -3290,7 +3294,7 @@ impl WarmVm {
     /// ring bytes or sequence state from the previous one. The mailbox is read
     /// before writing so already-clean (idle-reclaimed) Slot 3 pages are not
     /// CoW-dirtied.
-    fn reset_spsc_ring(&mut self) {
+    fn reset_spsc_ring(&mut self) -> Result<()> {
         self.zero_stale_ingress();
         self.request_seq = 0;
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
@@ -3308,7 +3312,25 @@ impl WarmVm {
             || current._pad != clean._pad;
         if dirty {
             unsafe { ptr::write_volatile(mailbox, clean) };
+            self.ring_host_wrote_slot3()?;
         }
+        Ok(())
+    }
+
+    /// The host wrote Slot 3 behind the guest. On the ring with a template
+    /// attached, a page the guest has not written since its template was
+    /// attached (or reclaimed) reads from the template's shared view, which
+    /// the host write does not reach: drop the module's cached pages
+    /// (`INVAL_RANGE`, keeping the dirty log) so the guest's next touch takes
+    /// the host's private page, logged dirty. Pages the guest wrote are shared
+    /// with the host and need nothing, but the host cannot tell them apart
+    /// cheaply; the callers write only when Slot 3 differs from what they
+    /// need, which after a template reset is rare.
+    fn ring_host_wrote_slot3(&self) -> Result<()> {
+        if matches!(self.ring_template, RingTemplate::Armed(_)) {
+            self.vm.backing_changed()?;
+        }
+        Ok(())
     }
 
     /// Replace Slot 1 for a cross-tenant hot-swap.
@@ -3478,7 +3500,7 @@ impl WarmVm {
         let slot0 = self.slot0();
 
         template.top_vcpu.apply_to_guest(&mut self.vcpu, slot0)?;
-        self.reset_spsc_ring();
+        self.reset_spsc_ring()?;
         self.host_caps.reset(self.slot2.as_mut_slice());
         self.sync_control_wasi_cap();
 
@@ -3609,7 +3631,7 @@ impl WarmVm {
         let slot0 = self.slot0();
 
         l1_layer.vcpu.apply_to_guest(&mut self.vcpu, slot0)?;
-        self.reset_spsc_ring();
+        self.reset_spsc_ring()?;
         self.host_caps.reset(self.slot2.as_mut_slice());
         self.sync_control_wasi_cap();
 

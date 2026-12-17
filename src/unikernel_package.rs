@@ -3316,7 +3316,7 @@ pub mod deploy {
                 }
                 Ok(None) => {
                     if rt.template.is_none() {
-                        console.push_str(&vm.take_console_tail());
+                        console.push_str(&vm.take_console_tail()?);
                         print_guest_lines(&rt.manifest.name, console.as_bytes());
                     }
                     return Ok(vm);
