@@ -132,8 +132,9 @@ Commands:
             .uksnap bundle inside a KVM microVM.
   serve     Run a multi-worker HTTP/1.1 server backed by core-pinned microVMs:
             each worker thread accepts on its own SO_REUSEPORT listener and runs
-            its VM inline (1 VMEXIT per request; --stateless-reset rewinds the VM
-            after every reply; requires --features unikernel-vm,http).
+            its VM in-thread (HTTP handlers: the requests ready at once share one
+            VM turn; --stateless-reset rewinds the VM after every reply and runs
+            one request per turn; requires --features unikernel-vm,http).
 ";
 
 /// JS HTTP bridge prelude injected before HTTP handler modules so `serve(...)`
@@ -167,6 +168,12 @@ function serve(handler) {
 ///   undeclared or non-UTF-8 content types, `ReadableStream`/SSE); `103`
 ///   then yields `Uint8Array` chunks, `\0P`, `\0E` (end) or `\0X` + error;
 ///   `104` abandons the in-flight response.
+/// - Batch turns (`docs/vm-serve-request-batching.md`): `M` + (7-digit
+///   length + `L`/`E` request)* runs the requests in order in one turn and
+///   returns `200\nx-offscript-batch\tN[+];LEN,..\n\n` + each settled egress
+///   followed by `\n` (`LEN` in UTF-16 units). The first request that does not
+///   settle in its turn ends the batch (`+`); a later `C` ingress resumes it
+///   with the same results as `100`, and the requests after it never start.
 ///
 /// Performance notes:
 /// - `VmRequest` (enabled by `__OFFSCRIPT_VM_LAZY_REQUEST__`, which the host
@@ -209,6 +216,9 @@ if (__offscript_vm_handler) (function() {
   const encoder = new TextEncoder();
   // In-flight state of the one request turn (module_host is not re-entrant).
   let ingressBody = null, turn = null, pendingText = null, stream = null;
+  // The reply (PENDING, or BYTES + head) of the request that ended a batch
+  // turn, returned again by the `C` ingress that resumes it.
+  let deferred = null;
 
   function describe(e) { return (e && e.stack) ? String(e.stack) : String(e); }
   // Whether a body declared as `ct` is UTF-8 text (sent as a string), as
@@ -242,7 +252,7 @@ if (__offscript_vm_handler) (function() {
     throw new TypeError("response body chunk is not a BufferSource or string");
   }
   function abandon() {
-    turn = null; pendingText = null;
+    turn = null; pendingText = null; deferred = null;
     const s = stream;
     stream = null;
     if (s !== null) { try { s.reader.cancel().then(noop, noop); } catch (e) {} }
@@ -469,6 +479,44 @@ if (__offscript_vm_handler) (function() {
     return serialize(res, false);
   }
 
+  // `M` ingress: every request in order within this one turn, each with
+  // the same result as its own `100` turn. Lengths are UTF-16 units (the
+  // ingress is ASCII); each egress is followed by a `\n` so a lone surrogate
+  // never pairs with the next reply's first unit.
+  function batch(raw) {
+    deferred = null;
+    const n = raw.length;
+    let pos = 1, done = 0, lens = "", out = "";
+    while (pos + 7 <= n) {
+      let len = 0;
+      for (let k = 0; k < 7; k++) len = len * 10 + raw.charCodeAt(pos + k) - 48;
+      pos += 7;
+      const one = raw.slice(pos, pos + len);
+      pos += len;
+      let r;
+      try {
+        r = handle(one);
+      } catch (e) {
+        abandon();
+        r = TEXT_500 + describe(e);
+      }
+      // Still in flight (PENDING, or a byte body): the host resumes it.
+      if (r.charCodeAt(0) === 0) { deferred = r; break; }
+      lens += done === 0 ? "" + r.length : "," + r.length;
+      out += r + "\n";
+      done++;
+    }
+    return "200\nx-offscript-batch\t" + done + (deferred === null ? ";" : "+;") + lens + "\n\n" + out;
+  }
+
+  // `C` ingress: the request a batch turn left in flight.
+  function resume() {
+    const d = deferred;
+    deferred = null;
+    if (d === null) return TEXT_500 + "no request in flight";
+    return d === PENDING ? poll() : d;
+  }
+
   // Op 101: one microtask checkpoint, then the pending response if settled.
   function poll() {
     drain();
@@ -523,7 +571,9 @@ if (__offscript_vm_handler) (function() {
     if (op === 102) { ingressBody = arg; return null; }
     if (op === 104) { abandon(); ingressBody = null; return null; }
     try {
-      return op === 101 ? poll() : handle(arg);
+      if (op === 101) return poll();
+      const c0 = arg.charCodeAt(0);
+      return c0 === 77 ? batch(arg) : c0 === 67 ? resume() : handle(arg);
     } catch (e) {
       abandon();
       return TEXT_500 + describe(e);
@@ -2621,12 +2671,13 @@ pub mod serve {
     use hyper::service::service_fn;
     use hyper::{Request, Response, StatusCode};
     use hyper_util::rt::TokioIo;
-    use std::cell::{OnceCell, RefCell};
+    use std::cell::{Cell, OnceCell, RefCell};
+    use std::collections::VecDeque;
     use std::convert::Infallible;
     use std::net::SocketAddr;
     use std::rc::Rc;
     use std::thread::JoinHandle as ThreadHandle;
-    use tokio::sync::{mpsc, oneshot, watch};
+    use tokio::sync::{Notify, mpsc, oneshot, watch};
 
     /// Cap HTTP request bodies at Slot 2's ingress window (`SLOT2_INGRESS_MAX_LEN`,
     /// 1 MiB - 4 KiB); the encoded request (head + body) is checked again below.
@@ -2639,6 +2690,17 @@ pub mod serve {
     /// Ingress scratch capacity a worker keeps between requests; a larger
     /// request body's buffer is released after its turn.
     const SCRATCH_RETAIN_BYTES: usize = 64 << 10;
+    /// Most requests one batch turn runs (`docs/vm-serve-request-batching.md`).
+    const BATCH_MAX_REQUESTS: usize = 32;
+    /// Largest `M` ingress: a batch stays within the retained scratch buffer
+    /// (well inside Slot 2's 1 MiB window); a request that would overflow it
+    /// waits for the next turn.
+    const BATCH_MAX_INGRESS: usize = SCRATCH_RETAIN_BYTES;
+    /// Turns a worker runs one request at a time after a batch turn waited on
+    /// an outbound `fetch()` (which holds up the replies it already settled).
+    const BATCH_FETCH_BACKOFF_TURNS: u32 = 256;
+    /// Header line of the epilogue's batch reply.
+    const BATCH_REPLY_HEADER: &[u8] = b"x-offscript-batch\t";
 
     pub(crate) type HttpBody = BoxBody<Bytes, std::io::Error>;
 
@@ -2704,6 +2766,11 @@ pub mod serve {
         pub total_reset_us: u64,
         pub total_exits: u64,
         pub resets: u64,
+        /// Turns that ran two or more queued requests (`M` ingress).
+        pub batches: u64,
+        /// Requests answered by those turns (including one each batch left
+        /// in flight and finished in a follow-up turn).
+        pub batched_requests: u64,
         pub workers: usize,
         pub stateless_reset: bool,
         /// Whether workers served over the `0-VMEXIT` SPSC ring (never: workers
@@ -2721,6 +2788,8 @@ pub mod serve {
         total_reset_us: AtomicU64,
         total_exits: AtomicU64,
         resets: AtomicU64,
+        batches: AtomicU64,
+        batched_requests: AtomicU64,
     }
 
     struct VmCounters(Box<[WorkerCounters]>);
@@ -2741,6 +2810,8 @@ pub mod serve {
                 total_reset_us: sum(|c| &c.total_reset_us),
                 total_exits: sum(|c| &c.total_exits),
                 resets: sum(|c| &c.resets),
+                batches: sum(|c| &c.batches),
+                batched_requests: sum(|c| &c.batched_requests),
                 workers,
                 stateless_reset,
                 spsc: false,
@@ -2911,6 +2982,31 @@ pub mod serve {
         scratch: RefCell<Vec<u8>>,
         /// Outbound `fetch()` client, created on first use on this thread.
         client: OnceCell<reqwest::Client>,
+        /// HTTP handlers on a stateful VM queue their requests for this
+        /// worker's [`batch_runner`], which runs every request that is ready
+        /// when the VM frees up in one turn. Other workers run each request
+        /// inline in its connection's future.
+        batching: bool,
+        queue: RefCell<VecDeque<Queued>>,
+        queued: Notify,
+        /// Whether the VM's HTTP epilogue runs batch turns (probed before the
+        /// first one: a `.uksnap` may predate them).
+        batch_support: Cell<Option<bool>>,
+        /// Turns left to run one request at a time.
+        batch_backoff: Cell<u32>,
+        /// The runner's last turn took two or more requests: it yields once
+        /// before the next, to gather the requests the I/O driver has ready.
+        batch_hot: Cell<bool>,
+        /// Open connections. With one, nothing can batch (an HTTP/1.1
+        /// connection has one request in flight), so requests skip the queue.
+        connections: Cell<u32>,
+    }
+
+    /// A request waiting for its worker's batch runner.
+    struct Queued {
+        parts: hyper::http::request::Parts,
+        body: Bytes,
+        reply: oneshot::Sender<Response<HttpBody>>,
     }
 
     /// Exclusive use of a worker's VM for one turn; released on drop.
@@ -2928,13 +3024,25 @@ pub mod serve {
         /// Run the VM until the turn completes or waits; `stats` counts the
         /// time spent in the guest and the exits that reach this loop.
         fn step(&self, turn: &mut HttpTurn, out: &mut Output, resume: Resume, stats: &mut TurnStats) -> Result<HttpStep> {
+            self.step_with(turn, &mut |ev| out.event(ev), resume, stats)
+        }
+
+        /// [`Self::step`] delivering stream events to `on_event` (`false`
+        /// pauses the turn after the current descriptor).
+        fn step_with(
+            &self,
+            turn: &mut HttpTurn,
+            on_event: &mut dyn FnMut(HttpStreamEvent<'_>) -> bool,
+            resume: Resume,
+            stats: &mut TurnStats,
+        ) -> Result<HttpStep> {
             let t0 = Instant::now();
             let mut vm = self.vm.borrow_mut();
             let step = match resume {
                 Resume::Begin | Resume::Stream => Ok(()),
                 Resume::Fetch(id, reply) => vm.resume_http_fetch(id, reply.as_ref()),
             }
-            .and_then(|()| vm.step_http(turn, &mut |ev| out.event(ev)));
+            .and_then(|()| vm.step_http(turn, on_event));
             stats.vm_us += t0.elapsed().as_micros() as u64;
             stats.exits += 1;
             step
@@ -2959,6 +3067,50 @@ pub mod serve {
                     bump(&c.total_reset_us, t_rst.elapsed().as_micros() as u64);
                     bump(&c.resets, 1);
                 }
+            }
+        }
+
+        /// Count a batch turn that answered `served` requests itself. A
+        /// failed one (`served == 0`) rewinds the VM to its template.
+        fn finish_batch(&self, stats: TurnStats, served: u64, in_flight: bool, failed: bool) {
+            let c = self.counters();
+            bump(&c.total_kvm_run_us, stats.vm_us);
+            bump(&c.total_exits, stats.exits);
+            if failed {
+                bump(&c.errors, 1);
+                let _ = self.vm.borrow_mut().reset_to_template(&self.template, fresh_rng_seed());
+                return;
+            }
+            bump(&c.requests, served);
+            bump(&c.batches, 1);
+            bump(&c.batched_requests, served + u64::from(in_flight));
+        }
+
+        /// Queued requests for the next turn, oldest first: one, or up to
+        /// [`BATCH_MAX_REQUESTS`] while batch turns are on. Requests whose
+        /// client went away are dropped.
+        fn take_queued(&self, out: &mut Vec<Queued>) {
+            let backoff = self.batch_backoff.get();
+            let max = if backoff > 0 || self.batch_support.get() == Some(false) {
+                self.batch_backoff.set(backoff.saturating_sub(1));
+                1
+            } else {
+                BATCH_MAX_REQUESTS
+            };
+            let mut queue = self.queue.borrow_mut();
+            while out.len() < max {
+                let Some(q) = queue.pop_front() else { break };
+                if !q.reply.is_closed() {
+                    out.push(q);
+                }
+            }
+        }
+
+        /// Put `rest` back at the head of the queue, in order.
+        fn requeue_front(&self, rest: impl DoubleEndedIterator<Item = Queued>) {
+            let mut queue = self.queue.borrow_mut();
+            for q in rest.rev() {
+                queue.push_front(q);
             }
         }
 
@@ -3026,7 +3178,7 @@ pub mod serve {
             match step {
                 Ok(HttpStep::Done) => {
                     let bytes = std::mem::take(&mut turn).into_response().unwrap_or_default();
-                    let response = decode_http_response(bytes, worker.handler_kind);
+                    let response = decode_http_response(Bytes::from(bytes), worker.handler_kind);
                     finish_turn(worker, stats, lease);
                     return response;
                 }
@@ -3260,7 +3412,7 @@ pub mod serve {
 
     /// Decode the guest's flat `STATUS\n` + `name\tvalue\n`* + `\n` + body
     /// reply. The body is a zero-copy slice of the turn's buffer.
-    fn decode_http_response(raw: Vec<u8>, handler_kind: HandlerKind) -> Response<HttpBody> {
+    fn decode_http_response(raw: Bytes, handler_kind: HandlerKind) -> Response<HttpBody> {
         if handler_kind == HandlerKind::Http
             && let Some(nl) = raw.iter().position(|&b| b == b'\n')
             && let Some(code) = std::str::from_utf8(&raw[..nl]).ok().and_then(|s| s.parse::<u16>().ok())
@@ -3286,7 +3438,7 @@ pub mod serve {
                     headers.append(name, val);
                 }
             }
-            let mut resp = Response::new(full_body(Bytes::from(raw).slice(pos..)));
+            let mut resp = Response::new(full_body(raw.slice(pos..)));
             *resp.status_mut() = status;
             *resp.headers_mut() = headers;
             return resp;
@@ -3369,28 +3521,50 @@ pub mod serve {
         req: Request<Incoming>,
     ) -> std::result::Result<Response<HttpBody>, Infallible> {
         let (parts, incoming) = req.into_parts();
+        // The body is read before taking the VM, so a slow upload never
+        // holds it up.
         let body = match read_body(incoming).await {
             Ok(body) => body,
             Err(resp) => return Ok(resp),
         };
-        let path_and_query = parts.uri.path_and_query().map_or("/", |pq| pq.as_str());
-
-        // The body is read before taking the VM, so a slow upload never
-        // holds it up.
+        // A lone connection has nothing to batch with: skip the queue.
+        if worker.batching && worker.connections.get() > 1 {
+            let (reply, rx) = oneshot::channel();
+            worker.queue.borrow_mut().push_back(Queued { parts, body, reply });
+            worker.queued.notify_one();
+            return Ok(rx.await.unwrap_or_else(|_| {
+                plain_response(StatusCode::SERVICE_UNAVAILABLE, "microVM worker stopped")
+            }));
+        }
         let lease = worker.lease().await;
+        Ok(serve_leased(&worker, lease, &parts, body).await)
+    }
+
+    /// `Host` of a request, for the ingress URL.
+    fn request_host(parts: &hyper::http::request::Parts) -> &str {
+        parts
+            .headers
+            .get(hyper::header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("127.0.0.1")
+    }
+
+    /// Run one request's own turn on the leased VM.
+    async fn serve_leased(
+        worker: &Rc<Worker>,
+        lease: VmLease,
+        parts: &hyper::http::request::Parts,
+        body: Bytes,
+    ) -> Response<HttpBody> {
+        let path_and_query = parts.uri.path_and_query().map_or("/", |pq| pq.as_str());
         let posted = match worker.handler_kind {
             HandlerKind::Http => {
-                let host = parts
-                    .headers
-                    .get(hyper::header::HOST)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("127.0.0.1");
                 let mut scratch = worker.scratch.borrow_mut();
                 scratch.clear();
                 encode_http_ingress_into(
                     &mut scratch,
                     parts.method.as_str(),
-                    host,
+                    request_host(parts),
                     path_and_query,
                     &parts.headers,
                     &body,
@@ -3412,17 +3586,331 @@ pub mod serve {
         };
         drop(body);
         match posted {
-            None => Ok(plain_response(
+            None => plain_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "encoded request exceeds microVM Slot 2 ingress capacity",
-            )),
+            ),
             Some(Err(e)) => {
                 // Count it and rewind the VM to its template.
                 worker.finish(TurnStats::default(), true);
                 drop(lease);
-                Ok(plain_response(StatusCode::INTERNAL_SERVER_ERROR, format!("microVM error: {e:#}")))
+                plain_response(StatusCode::INTERNAL_SERVER_ERROR, format!("microVM error: {e:#}"))
             }
-            Some(Ok(())) => Ok(run_turn(&worker, lease).await),
+            Some(Ok(())) => run_turn(worker, lease).await,
+        }
+    }
+
+    /// A batching worker's request loop (`docs/vm-serve-request-batching.md`).
+    /// Once the VM is free it runs what is queued: one request through its
+    /// own turn, two or more in one batch turn. After a turn that batched it
+    /// first yields once, so every connection of this thread with a request
+    /// ready (including ones the I/O driver finds in that zero-timeout poll)
+    /// queues it. Turns of one request each skip that extra scheduler pass;
+    /// a burst still batches, as the connections one I/O poll wakes all
+    /// queue before the runner runs.
+    async fn batch_runner(worker: Rc<Worker>) {
+        let mut batch: Vec<Queued> = Vec::with_capacity(BATCH_MAX_REQUESTS);
+        loop {
+            if worker.queue.borrow().is_empty() {
+                worker.queued.notified().await;
+                continue;
+            }
+            let lease = worker.lease().await;
+            if worker.batch_hot.get() {
+                tokio::task::yield_now().await;
+            }
+            worker.take_queued(&mut batch);
+            worker.batch_hot.set(batch.len() > 1);
+            match batch.len() {
+                0 => drop(lease),
+                1 => {
+                    let q = batch.pop().expect("one request");
+                    let response = serve_leased(&worker, lease, &q.parts, q.body).await;
+                    let _ = q.reply.send(response);
+                }
+                _ => run_batch(&worker, lease, &mut batch).await,
+            }
+            batch.clear();
+        }
+    }
+
+    /// Encode a prefix of `batch` as one `M` ingress in `scratch`: `M` +
+    /// (7-digit length + `L`/`E` request)*. Stops before a request with a
+    /// byte body (`B` framing) or one that would grow the ingress past
+    /// [`BATCH_MAX_INGRESS`]. Returns how many requests it holds.
+    fn encode_batch(scratch: &mut Vec<u8>, batch: &[Queued]) -> usize {
+        scratch.clear();
+        scratch.push(b'M');
+        for (i, q) in batch.iter().enumerate() {
+            let start = scratch.len();
+            scratch.extend_from_slice(b"0000000");
+            let path_and_query = q.parts.uri.path_and_query().map_or("/", |pq| pq.as_str());
+            encode_http_ingress_into(
+                scratch,
+                q.parts.method.as_str(),
+                request_host(&q.parts),
+                path_and_query,
+                &q.parts.headers,
+                &q.body,
+            );
+            if scratch[start + 7] == offscript_unikernel_abi::HTTP_INGRESS_PREFIX_BINARY
+                || scratch.len() > BATCH_MAX_INGRESS
+            {
+                scratch.truncate(start);
+                return i;
+            }
+            let mut len = scratch.len() - start - 7;
+            for digit in scratch[start..start + 7].iter_mut().rev() {
+                *digit = b'0' + (len % 10) as u8;
+                len /= 10;
+            }
+        }
+        batch.len()
+    }
+
+    /// The epilogue's batch reply: header line and the concatenated egress.
+    pub(super) struct BatchReply {
+        pub(super) header: Bytes,
+        pub(super) body: Bytes,
+    }
+
+    /// Collects a batch reply delivered as one stream chunk (the guest sends
+    /// text egress over `CONSOLE_BUF_CAP` that way).
+    #[derive(Default)]
+    struct BatchSink {
+        status: u16,
+        headers: Vec<u8>,
+        body: Vec<u8>,
+        eof: bool,
+        failed: bool,
+    }
+
+    impl BatchSink {
+        fn event(&mut self, ev: HttpStreamEvent<'_>) -> bool {
+            match ev {
+                HttpStreamEvent::Head { status, headers } => {
+                    self.status = status;
+                    self.headers.clear();
+                    self.headers.extend_from_slice(headers);
+                }
+                HttpStreamEvent::Body(b) => self.body.extend_from_slice(b),
+                HttpStreamEvent::Eof => self.eof = true,
+                HttpStreamEvent::Error => self.failed = true,
+                HttpStreamEvent::Buffered(_) => {}
+            }
+            true
+        }
+    }
+
+    /// Run the batch turn for the `M` ingress in the worker's scratch to
+    /// completion, serving `fetch()` waits. `fetched`: whether it waited on one.
+    async fn batch_turn(worker: &Rc<Worker>, stats: &mut TurnStats, fetched: &mut bool) -> Result<BatchReply> {
+        worker.vm.borrow_mut().begin_http(&worker.scratch.borrow())?;
+        let mut turn = HttpTurn::default();
+        let mut sink = BatchSink::default();
+        let mut resume = Resume::Begin;
+        loop {
+            match worker.step_with(&mut turn, &mut |ev| sink.event(ev), resume, stats)? {
+                HttpStep::Done => break,
+                HttpStep::Fetch(req) => {
+                    *fetched = true;
+                    let id = req.fetch_id;
+                    resume = Resume::Fetch(id, worker.fetch(req).await);
+                }
+                HttpStep::Backpressure => resume = Resume::Stream,
+                HttpStep::Storage(_) => bail!(NO_STORAGE),
+            }
+        }
+        match turn.into_response() {
+            // `200\n` + header line + `\n` + body, all in one console reply.
+            Some(flat) => {
+                let flat = Bytes::from(flat);
+                let header_at = flat.iter().position(|&b| b == b'\n').map_or(flat.len(), |nl| nl + 1);
+                ensure!(flat.starts_with(b"200\n"), "batch turn failed: {}", String::from_utf8_lossy(&flat));
+                let body_at = flat[header_at..]
+                    .windows(2)
+                    .position(|w| w == b"\n\n")
+                    .map(|p| header_at + p + 2)
+                    .context("batch reply has no header end")?;
+                Ok(BatchReply { header: flat.slice(header_at..body_at - 1), body: flat.slice(body_at..) })
+            }
+            None => {
+                ensure!(sink.status == 200 && sink.eof && !sink.failed, "batch reply stream failed");
+                Ok(BatchReply { header: Bytes::from(sink.headers), body: Bytes::from(sink.body) })
+            }
+        }
+    }
+
+    /// `x-offscript-batch\tN[+];LEN,..` -> (settled replies, one in flight, lengths).
+    pub(super) fn parse_batch_header(header: &[u8]) -> Option<(usize, bool, &[u8])> {
+        let line = header.strip_prefix(BATCH_REPLY_HEADER)?;
+        let line = line.strip_suffix(b"\n").unwrap_or(line);
+        let semi = line.iter().position(|&b| b == b';')?;
+        let (count, lens) = (&line[..semi], &line[semi + 1..]);
+        let (count, in_flight) = match count.strip_suffix(b"+") {
+            Some(c) => (c, true),
+            None => (count, false),
+        };
+        let done = std::str::from_utf8(count).ok()?.parse().ok()?;
+        Some((done, in_flight, lens))
+    }
+
+    /// Bytes of the UTF-8 text at the start of `bytes` that holds `units`
+    /// UTF-16 code units (the guest's `String.length`), or `None` when
+    /// `bytes` ends first. The guest writes 1-3 byte sequences for one unit
+    /// (a lone surrogate as U+FFFD) and 4-byte ones for a surrogate pair.
+    fn utf8_len_of_utf16_units(bytes: &[u8], units: usize) -> Option<usize> {
+        if let Some(head) = bytes.get(..units)
+            && head.is_ascii()
+        {
+            return Some(units);
+        }
+        let (mut i, mut u) = (0usize, 0usize);
+        while u < units {
+            let (width, n) = match *bytes.get(i)? {
+                0x00..=0x7f => (1, 1),
+                0xf0..=0xff => (4, 2),
+                0xe0..=0xef => (3, 1),
+                _ => (2, 1),
+            };
+            i += width;
+            u += n;
+        }
+        (u == units && i <= bytes.len()).then_some(i)
+    }
+
+    /// Split a batch reply into its settled responses, in request order.
+    pub(super) fn split_batch_reply(reply: &BatchReply, lens: &[u8], done: usize, out: &mut Vec<Bytes>) -> Option<()> {
+        let mut pos = 0usize;
+        for len in lens.split(|&b| b == b',').filter(|l| !l.is_empty()) {
+            let units: usize = std::str::from_utf8(len).ok()?.parse().ok()?;
+            let n = utf8_len_of_utf16_units(&reply.body[pos..], units)?;
+            out.push(reply.body.slice(pos..pos + n));
+            pos += n;
+            if reply.body.get(pos) != Some(&b'\n') {
+                return None;
+            }
+            pos += 1;
+        }
+        (out.len() == done).then_some(())
+    }
+
+    /// Run two or more queued requests in one turn. Replies that settle
+    /// within it go out together; the first request that does not (pending
+    /// promise, byte or streamed body) finishes in a follow-up turn exactly
+    /// as its own turn would, and the requests after it go back to the head
+    /// of the queue. A failed turn rewinds the VM and reruns every request
+    /// of the batch on its own.
+    async fn run_batch(worker: &Rc<Worker>, lease: VmLease, batch: &mut Vec<Queued>) {
+        let mut stats = TurnStats::default();
+        let mut fetched = false;
+        if worker.batch_support.get().is_none() {
+            // An empty batch runs no handler; an epilogue without batch
+            // turns fails its JSON framing first and answers 500.
+            worker.scratch.borrow_mut().clear();
+            worker.scratch.borrow_mut().push(b'M');
+            let supported = match batch_turn(worker, &mut stats, &mut fetched).await {
+                Ok(reply) => parse_batch_header(&reply.header).is_some_and(|(n, f, _)| n == 0 && !f),
+                Err(_) => {
+                    worker.finish_batch(stats, 0, false, true);
+                    false
+                }
+            };
+            worker.batch_support.set(Some(supported));
+            stats = TurnStats::default();
+            if !supported {
+                worker.requeue_front(batch.drain(1..));
+                let q = batch.pop().expect("one request");
+                let response = serve_leased(worker, lease, &q.parts, q.body).await;
+                let _ = q.reply.send(response);
+                return;
+            }
+        }
+
+        let encoded = {
+            let mut scratch = worker.scratch.borrow_mut();
+            let n = encode_batch(&mut scratch, batch);
+            if scratch.capacity() > SCRATCH_RETAIN_BYTES {
+                *scratch = Vec::new();
+            }
+            n
+        };
+        if encoded < 2 {
+            // The second request has a byte body or is too large to join:
+            // run the first alone and keep the order.
+            worker.requeue_front(batch.drain(1..));
+            let q = batch.pop().expect("one request");
+            let response = serve_leased(worker, lease, &q.parts, q.body).await;
+            let _ = q.reply.send(response);
+            return;
+        }
+        worker.requeue_front(batch.drain(encoded..));
+
+        let reply = batch_turn(worker, &mut stats, &mut fetched).await;
+        if fetched {
+            worker.batch_backoff.set(BATCH_FETCH_BACKOFF_TURNS);
+        }
+        let mut replies = Vec::with_capacity(batch.len());
+        let parsed = reply.ok().and_then(|reply| {
+            let (done, in_flight, lens) = parse_batch_header(&reply.header)?;
+            if done + usize::from(in_flight) > batch.len() {
+                return None;
+            }
+            split_batch_reply(&reply, lens, done, &mut replies)?;
+            Some((done, in_flight))
+        });
+        let Some((done, in_flight)) = parsed else {
+            // The VM failed mid-batch: rewind it and rerun each request on
+            // its own, so each gets the reply its own turn gives.
+            worker.finish_batch(stats, 0, false, true);
+            worker.batch_backoff.set(worker.batch_backoff.get().max(batch.len() as u32));
+            worker.requeue_front(batch.drain(..));
+            drop(lease);
+            return;
+        };
+        worker.finish_batch(stats, done as u64, in_flight, false);
+        let mut rest = batch.drain(..);
+        for raw in replies {
+            let q = rest.next().expect("a request per reply");
+            let _ = q.reply.send(decode_http_response(raw, worker.handler_kind));
+        }
+        let resumed = if in_flight { rest.next() } else { None };
+        worker.requeue_front(rest);
+        let Some(q) = resumed else {
+            drop(lease);
+            return;
+        };
+        // Let the settled replies go out before the turn that finishes the
+        // in-flight request (which may wait on timers in the guest).
+        tokio::task::yield_now().await;
+        let response = match worker.vm.borrow_mut().begin_http(b"C") {
+            Ok(()) => None,
+            Err(e) => Some(e),
+        };
+        let response = match response {
+            None => run_turn(worker, lease).await,
+            Some(e) => {
+                worker.finish(TurnStats::default(), true);
+                drop(lease);
+                plain_response(StatusCode::INTERNAL_SERVER_ERROR, format!("microVM error: {e:#}"))
+            }
+        };
+        let _ = q.reply.send(response);
+    }
+
+    /// Counts a connection in [`Worker::connections`] while it is open.
+    struct OpenConnection(Rc<Worker>);
+
+    impl OpenConnection {
+        fn new(worker: &Rc<Worker>) -> Self {
+            worker.connections.set(worker.connections.get() + 1);
+            Self(worker.clone())
+        }
+    }
+
+    impl Drop for OpenConnection {
+        fn drop(&mut self) {
+            self.0.connections.set(self.0.connections.get() - 1);
         }
     }
 
@@ -3445,7 +3933,9 @@ pub mod serve {
             };
             let _ = stream.set_nodelay(true);
             let w = worker.clone();
+            let open = OpenConnection::new(&worker);
             tokio::task::spawn_local(async move {
+                let _open = open;
                 let svc = service_fn(move |req| handle_http_request(w.clone(), req));
                 let _ = hyper::server::conn::http1::Builder::new()
                     .keep_alive(true)
@@ -3600,9 +4090,11 @@ pub mod serve {
     impl VmHttpServer {
         /// Start `opts.workers` pinned `vm-worker-N` threads. Each binds its
         /// own `SO_REUSEPORT` listener (the kernel spreads connections over
-        /// them), runs a current-thread runtime, and runs its warm microVM
-        /// inline in the request futures of its connections: no request
-        /// queue, channel or thread hop between a socket and its vCPU.
+        /// them), runs a current-thread runtime, and runs its warm microVM on
+        /// that thread: no thread hop between a socket and its vCPU. A
+        /// stateful HTTP worker runs the requests its connections have ready
+        /// together in one turn ([`batch_runner`]); other workers run each
+        /// one inline in its connection's future.
         pub async fn start(opts: &VmServeOptions) -> Result<Self> {
             ensure!(opts.workers > 0, "--workers must be positive");
             let t_start = Instant::now();
@@ -3695,8 +4187,18 @@ pub mod serve {
                             index,
                             scratch: RefCell::new(Vec::new()),
                             client: OnceCell::new(),
+                            batching: image.handler_kind == HandlerKind::Http && !stateless_reset,
+                            queue: RefCell::new(VecDeque::new()),
+                            queued: Notify::new(),
+                            batch_support: Cell::new(None),
+                            batch_backoff: Cell::new(0),
+                            batch_hot: Cell::new(false),
+                            connections: Cell::new(0),
                         });
                         let local = tokio::task::LocalSet::new();
+                        if worker.batching {
+                            local.spawn_local(batch_runner(worker.clone()));
+                        }
                         local.block_on(&rt, accept_loop(worker.clone(), listener, stop_rx));
                         {
                             // Connection tasks own sockets registered with `rt`.
@@ -3810,8 +4312,8 @@ pub mod serve {
                     0.0
                 };
                 eprintln!(
-                    "VM server stopped: requests={} errors={} avg_kvm_run={:.1} us exits={} resets={}",
-                    stats.requests, stats.errors, avg_us, stats.total_exits, stats.resets,
+                    "VM server stopped: requests={} errors={} avg_kvm_run={:.1} us exits={} resets={} batches={} batched_requests={}",
+                    stats.requests, stats.errors, avg_us, stats.total_exits, stats.resets, stats.batches, stats.batched_requests,
                 );
                 Ok(())
             })
@@ -3867,7 +4369,7 @@ pub mod serve {
             assert!(encode_http_ingress("GET", "H", "/", &headers, b"").starts_with(b"EGET\thttp://H/\n"));
 
             let resp = decode_http_response(
-                b"201\ncontent-type\ttext/plain\nx-a\tv\tw\n\nbody\n\nmore".to_vec(),
+                Bytes::from_static(b"201\ncontent-type\ttext/plain\nx-a\tv\tw\n\nbody\n\nmore"),
                 HandlerKind::Http,
             );
             assert_eq!(resp.status(), 201);
@@ -3876,10 +4378,65 @@ pub mod serve {
             let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
             let body = rt.block_on(resp.into_body().collect()).unwrap().to_bytes();
             assert_eq!(&body[..], b"body\n\nmore");
-            let empty = decode_http_response(b"204\nx-e\t1\n\n".to_vec(), HandlerKind::Http);
+            let empty = decode_http_response(Bytes::from_static(b"204\nx-e\t1\n\n"), HandlerKind::Http);
             assert_eq!((empty.status().as_u16(), empty.headers()["x-e"].to_str().unwrap()), (204, "1"));
-            let raw = decode_http_response(b"not-a-status\nx".to_vec(), HandlerKind::Http);
+            let raw = decode_http_response(Bytes::from_static(b"not-a-status\nx"), HandlerKind::Http);
             assert_eq!(raw.status(), 200);
+        }
+
+        fn queued(method: &str, uri: &str, body: &'static [u8]) -> Queued {
+            let req = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("host", "h:1")
+                .body(())
+                .unwrap();
+            let (parts, ()) = req.into_parts();
+            Queued { parts, body: Bytes::from_static(body), reply: oneshot::channel().0 }
+        }
+
+        #[test]
+        fn batch_framing_round_trip() {
+            // `M` + 7-digit length + `L`/`E` request each; a byte body ends the prefix.
+            let batch = [
+                queued("GET", "/a", b""),
+                queued("POST", "/b?x=1", b"hi"),
+                queued("POST", "/bin", b"\xff\x00"),
+                queued("GET", "/after", b""),
+            ];
+            let mut scratch = Vec::new();
+            assert_eq!(encode_batch(&mut scratch, &batch), 2);
+            let a = b"LGET\thttp://h:1/a\nhost\th:1\n\n";
+            let b = b"LPOST\thttp://h:1/b?x=1\nhost\th:1\n\nhi";
+            let mut want = b"M".to_vec();
+            want.extend_from_slice(format!("{:07}", a.len()).as_bytes());
+            want.extend_from_slice(a);
+            want.extend_from_slice(format!("{:07}", b.len()).as_bytes());
+            want.extend_from_slice(b);
+            assert_eq!(scratch, want);
+            assert_eq!(encode_batch(&mut scratch, &batch[2..]), 0);
+            assert_eq!(scratch, b"M");
+
+            // Reply lengths are UTF-16 units over UTF-8 bytes, each reply followed by `\n`.
+            let r1 = "200\n\nhé";
+            let r2 = "201\nx\ty\n\n😀!";
+            let body = format!("{r1}\n{r2}\n");
+            let lens = format!("{},{}", r1.encode_utf16().count(), r2.encode_utf16().count());
+            let header = format!("x-offscript-batch\t2+;{lens}\n");
+            let (done, in_flight, l) = parse_batch_header(header.as_bytes()).unwrap();
+            assert_eq!((done, in_flight), (2, true));
+            let reply = BatchReply { header: Bytes::from(header.clone()), body: Bytes::from(body) };
+            let mut out = Vec::new();
+            split_batch_reply(&reply, l, done, &mut out).unwrap();
+            assert_eq!(out, [Bytes::from(r1), Bytes::from(r2)]);
+            assert_eq!(parse_batch_header(b"x-offscript-batch\t0;"), Some((0, false, &b""[..])));
+            assert!(parse_batch_header(b"content-type\ttext/plain").is_none());
+            // A short body or a missing separator is malformed.
+            let mut out = Vec::new();
+            let cut = BatchReply { header: reply.header.clone(), body: reply.body.slice(..reply.body.len() - 2) };
+            assert!(split_batch_reply(&cut, l, done, &mut out).is_none());
+            assert_eq!(utf8_len_of_utf16_units("a😀é".as_bytes(), 4), Some(7));
+            assert_eq!(utf8_len_of_utf16_units(b"abc", 4), None);
         }
     }
 }
@@ -4885,6 +5442,223 @@ console.log(
         sorted[((sorted.len() - 1) * p) / 100]
     }
 
+    /// Frame `reqs` as one batch (`M`) ingress.
+    #[cfg(feature = "http")]
+    fn batch_ingress(reqs: &[&[u8]]) -> Vec<u8> {
+        let mut ing = b"M".to_vec();
+        for r in reqs {
+            ing.extend_from_slice(format!("{:07}", r.len()).as_bytes());
+            ing.extend_from_slice(r);
+        }
+        ing
+    }
+
+    /// Batch turns (`M` ingress) give every request the reply its own turn
+    /// gives, in order: settled replies come back together, and the request
+    /// that stops a batch (pending timer, byte stream) finishes in a `C` turn.
+    #[cfg(feature = "http")]
+    #[test]
+    fn vm_http_batch_turns_match_single_turns() {
+        let cache = shared_test_cache();
+        let app = r##"
+let n = 0;
+serve(async (req) => {
+  n++;
+  const u = new URL(req.url), p = u.pathname, i = u.searchParams.get("i");
+  if (p === "/timer") { await new Promise((r) => setTimeout(r, 5)); return Response.json({ timer: i, n }); }
+  if (p === "/stream") {
+    const enc = new TextEncoder();
+    let k = 0;
+    return new Response(new ReadableStream({
+      async pull(c) {
+        await new Promise((r) => setTimeout(r, 2));
+        if (++k > 3) c.close(); else c.enqueue(enc.encode("chunk" + k + "#" + i + ";"));
+      }
+    }), { headers: { "content-type": "application/octet-stream" } });
+  }
+  if (p === "/unicode") return new Response("h\u00e9llo \ud83d\ude00 " + i + " " + n);
+  if (p === "/lone") return new Response("x\ud83d");
+  if (p === "/big") return new Response("b".repeat(6000) + i);
+  if (p === "/throw") throw new Error("boom " + i);
+  if (p === "/empty") return new Response(null, { status: 204, headers: { "x-e": i } });
+  if (p === "/post") return new Response(req.method + ":" + (await req.text()) + ":" + n, { status: 201 });
+  return new Response("sync " + i + " " + n, { headers: { "x-n": String(n) } });
+});
+"##;
+        let (unit, tmpl, _, kind) = request_loop_template(cache, "batch_turns", app, true);
+        assert_eq!(kind, HandlerKind::Http);
+        let paths = [
+            "/sync", "/timer", "/sync", "/stream", "/unicode", "/lone", "/big", "/throw", "/empty", "/post",
+            "/timer", "/sync", "/stream",
+        ];
+        let reqs: Vec<Vec<u8>> = paths
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                if *p == "/post" {
+                    format!("LPOST\thttp://127.0.0.1:8080{p}?i={i}\ncontent-type\ttext/plain\n\nbody {i}").into_bytes()
+                } else {
+                    format!("LGET\thttp://127.0.0.1:8080{p}?i={i}\nhost\t127.0.0.1:8080\n\n").into_bytes()
+                }
+            })
+            .collect();
+        let reqs: Vec<&[u8]> = reqs.iter().map(|r| r.as_slice()).collect();
+
+        let mut single_vm = fresh_request_vm(&unit, &tmpl);
+        let single: Vec<String> = reqs.iter().map(|r| single_vm.serve_request(r).unwrap().response).collect();
+        single_vm.shutdown().unwrap();
+
+        let mut vm = fresh_request_vm(&unit, &tmpl);
+        assert_eq!(vm.serve_request(b"M").unwrap().response, "200\nx-offscript-batch\t0;\n\n");
+        assert!(vm.serve_request(b"C").unwrap().response.contains("no request in flight"));
+        let (mut batched, mut turns, mut resumed) = (Vec::new(), 0, 0);
+        let mut next = 0;
+        while next < reqs.len() {
+            let envelope = vm.serve_request(&batch_ingress(&reqs[next..])).unwrap().response;
+            turns += 1;
+            let (head, body) = envelope.split_once("\n\n").expect("batch reply head");
+            let header = head.strip_prefix("200\n").expect("batch reply status");
+            let (done, in_flight, lens) = serve::parse_batch_header(header.as_bytes()).expect("batch header");
+            let reply = serve::BatchReply {
+                header: bytes::Bytes::copy_from_slice(header.as_bytes()),
+                body: bytes::Bytes::copy_from_slice(body.as_bytes()),
+            };
+            let mut parts = Vec::new();
+            serve::split_batch_reply(&reply, lens, done, &mut parts).expect("batch reply body");
+            batched.extend(parts.iter().map(|b| String::from_utf8(b.to_vec()).unwrap()));
+            next += done;
+            if in_flight {
+                batched.push(vm.serve_request(b"C").unwrap().response);
+                resumed += 1;
+                next += 1;
+            }
+        }
+        vm.shutdown().unwrap();
+        eprintln!("{} requests: {turns} batch turns, {resumed} resumed in-flight requests", reqs.len());
+        // [0 | timer 1], [2 | stream 3], [4..=9 | timer 10], [11 | stream 12].
+        assert_eq!(resumed, 4, "both timers and both streams stop a batch");
+        assert_eq!(turns, 4);
+        assert_eq!(batched.len(), single.len());
+        for (i, (b, s)) in batched.iter().zip(&single).enumerate() {
+            assert_eq!(b, s, "request {i} ({}) differs between batch and single turns", paths[i]);
+        }
+        assert!(single[1].contains("\"timer\":\"1\""), "{}", single[1]);
+        assert!(single[3].ends_with("chunk1#3;chunk2#3;chunk3#3;"), "{}", single[3]);
+        assert!(single[4].ends_with("h\u{e9}llo \u{1f600} 4 5"), "{}", single[4]);
+        assert!(single[5].ends_with("x\u{fffd}"), "{}", single[5]);
+        assert!(single[7].starts_with("500\n"), "{}", single[7]);
+        assert!(single[9].ends_with("POST:body 9:10"), "{}", single[9]);
+    }
+
+    /// `vm serve` on a stateful HTTP worker: requests of concurrent
+    /// keep-alive connections that are ready together share VM turns
+    /// (`stats.batches`), with timer and stream handlers mixed in, and every
+    /// connection gets its own reply.
+    #[cfg(feature = "http")]
+    #[test]
+    fn vm_serve_batches_concurrent_keep_alive_requests() {
+        let cache = shared_test_cache();
+        let tmp = cache.dir.join("serve_batching");
+        fs::create_dir_all(&tmp).unwrap();
+        let app = tmp.join("batch_app.js");
+        fs::write(
+            &app,
+            r##"
+let hits = 0;
+serve(async (req) => {
+  hits++;
+  const u = new URL(req.url), p = u.pathname, i = u.searchParams.get("i");
+  if (p === "/block") { const end = Date.now() + 40; while (Date.now() < end) {} return new Response("blocked"); }
+  if (p === "/timer") { await new Promise((r) => setTimeout(r, 3)); return Response.json({ timer: i }); }
+  if (p === "/stream") {
+    const enc = new TextEncoder();
+    let k = 0;
+    return new Response(new ReadableStream({
+      async pull(c) {
+        await new Promise((r) => setTimeout(r, 1));
+        if (++k > 3) c.close(); else c.enqueue(enc.encode("s" + k + "#" + i + ";"));
+      }
+    }), { headers: { "content-type": "application/octet-stream" } });
+  }
+  return new Response("sync " + i + " \u00e9", { headers: { "x-i": i } });
+});
+"##,
+        )
+        .unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .thread_stack_size(crate::GUEST_THREAD_STACK_BYTES)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let srv = serve::VmHttpServer::start(&serve::VmServeOptions {
+                input: app.clone(),
+                listen: ([127, 0, 0, 1], 0).into(),
+                workers: 1,
+                cache_dir: Some(cache.dir.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            let base = format!("http://{}", srv.address);
+            // One keep-alive connection per client.
+            let clients: Vec<reqwest::Client> =
+                (0..12).map(|_| reqwest::Client::builder().pool_max_idle_per_host(1).build().unwrap()).collect();
+            let blocker = reqwest::Client::new();
+            for (k, c) in clients.iter().enumerate() {
+                let r = c.get(format!("{base}/sync?i={k}")).send().await.unwrap();
+                assert_eq!(r.text().await.unwrap(), format!("sync {k} \u{e9}"));
+            }
+            let before = srv.stats();
+            let rounds = 4;
+            for round in 0..rounds {
+                // Hold the VM so every client's next request is ready at once.
+                let (b, url) = (blocker.clone(), format!("{base}/block"));
+                let block = tokio::spawn(async move { b.get(url).send().await.unwrap().text().await.unwrap() });
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                let mut tasks = Vec::new();
+                for (k, c) in clients.iter().enumerate() {
+                    let path = match k % 6 {
+                        1 => "/timer",
+                        3 => "/stream",
+                        _ => "/sync",
+                    };
+                    let (c, url) = (c.clone(), format!("{base}{path}?i={k}"));
+                    tasks.push(tokio::spawn(async move {
+                        let r = c.get(url).send().await.unwrap();
+                        let status = r.status().as_u16();
+                        let x_i = r.headers().get("x-i").map(|v| v.to_str().unwrap().to_owned());
+                        (k, path, status, x_i, r.text().await.unwrap())
+                    }));
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+                for task in tasks {
+                    let (k, path, status, x_i, body) = task.await.unwrap();
+                    assert_eq!(status, 200, "round {round} {path} #{k}: {body}");
+                    match path {
+                        "/timer" => assert_eq!(body, format!("{{\"timer\":\"{k}\"}}")),
+                        "/stream" => assert_eq!(body, format!("s1#{k};s2#{k};s3#{k};")),
+                        _ => {
+                            assert_eq!(body, format!("sync {k} \u{e9}"), "round {round}");
+                            assert_eq!(x_i.as_deref(), Some(k.to_string().as_str()));
+                        }
+                    }
+                }
+                assert_eq!(block.await.unwrap(), "blocked");
+            }
+            let stats = srv.shutdown().await.unwrap();
+            eprintln!(
+                "vm serve batching: {} requests, {} batch turns answered {} requests, {} exits (from {} before the rounds)",
+                stats.requests, stats.batches, stats.batched_requests, stats.total_exits, before.total_exits,
+            );
+            assert_eq!(stats.errors, 0);
+            assert_eq!(stats.requests, 12 + rounds * 13);
+            assert!(stats.batches >= rounds, "{stats:?}");
+            assert!(stats.batched_requests >= 2 * stats.batches, "{stats:?}");
+        });
+    }
+
     #[test]
     fn vm_http_lazy_request_bridge_matches_eager_request_semantics() {
         let cache = shared_test_cache();
@@ -5494,7 +6268,12 @@ serve(async (req) => {
                     );
                     assert_eq!(stats.errors, 0);
                     assert_eq!(stats.requests, (clients * per_client + 16) as u64);
-                    assert_eq!(stats.total_exits, stats.requests, "{mode}");
+                    if stateless {
+                        assert_eq!(stats.total_exits, stats.requests, "{mode}");
+                    } else {
+                        // Batch turns answer several requests per exit.
+                        assert!(stats.total_exits <= stats.requests, "{mode}");
+                    }
                 }
             }
         });
