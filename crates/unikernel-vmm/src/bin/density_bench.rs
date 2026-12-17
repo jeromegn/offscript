@@ -18,7 +18,7 @@
 //! Set `OFFSCRIPT_DENSITY_SMAPS_VMA=1` to print per-VMA `/proc/<pid>/smaps` deltas per phase.
 
 use anyhow::{Context, Result, bail, ensure};
-use offscript_unikernel_abi::{CALL_OFFSCRIPT_RUN, PAGE_SIZE};
+use offscript_unikernel_abi::CALL_OFFSCRIPT_RUN;
 use offscript_unikernel_vmm::pool::{
     SharedKvmContext, SmapsRollup, TenantApp, VmShellPool, available_worker_cores,
     pin_current_thread_to_core, read_max_map_count, read_open_fd_count_for_pid, read_rlimit_nofile,
@@ -134,18 +134,6 @@ fn vma_smaps_enabled() -> bool {
     std::env::var("OFFSCRIPT_DENSITY_SMAPS_VMA")
         .map(|v| !v.is_empty() && v != "0")
         .unwrap_or(false)
-}
-
-fn prefault_clean_view_pages(tpl: &MaterializedSnapshot, pages: &[(u32, [u8; 4096])]) {
-    let slice = tpl.clean_slice();
-    let page = PAGE_SIZE as usize;
-    let mut acc = 0u8;
-    for &(page_idx, _) in pages {
-        if let Some(&b) = slice.get((page_idx as usize) * page) {
-            acc ^= std::hint::black_box(b);
-        }
-    }
-    std::hint::black_box(acc);
 }
 
 #[derive(Debug, Default, Clone)]
@@ -664,19 +652,6 @@ fn main() -> Result<()> {
         l0_decoded.pages.len(),
         l0_zstd.len() / 1024,
     );
-    // Prefault populated pages of each shared read-only `clean_view` in the
-    // parent before `fork()` (matching `Slot 0`, whose pages are already mapped
-    // in the parent). Without this, any worker that is the sole mapper of a
-    // tenant's `clean_view` (e.g. `num_workers == 1`, or a page faulted by
-    // only one worker) hits `mapcount == 1`, and Linux `/proc/<pid>/smaps`
-    // classifies dirty tmpfs/shmem pages at `mapcount == 1` as `Private_Dirty`
-    // even in a `PROT_READ | MAP_SHARED` VMA.
-    prefault_clean_view_pages(&l0_template, &l0_decoded.pages);
-    for app in &tenants {
-        prefault_clean_view_pages(&app.l1_template, &l0_decoded.pages);
-        prefault_clean_view_pages(&app.l1_template, &app.l1_layer.pages);
-    }
-
     // Flush stdout before fork() so buffered lines are never duplicated.
     let _ = std::io::stdout().flush();
 

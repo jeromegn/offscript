@@ -988,7 +988,13 @@ fn serve_request_loop(
             break;
         }
         let seq = spsc_request_seq(ctrl);
-        store.data_mut().sync_resume_generation();
+        if store.data_mut().sync_resume_generation() && ring::active() {
+            let pages = read_ctrl(&raw const ctrl.ring_inval_pages) as u64;
+            if pages != 0 {
+                let gva = read_ctrl(&raw const ctrl.ring_inval_gva);
+                ring::invlpg(gva, pages);
+            }
+        }
 
         let t0 = rdtsc();
         output_page_mut().console_len = 0;

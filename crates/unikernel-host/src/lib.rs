@@ -194,13 +194,16 @@ impl UnikernelHostState {
 
     /// Lazily reseed RNG & refresh wall-clock anchor if the host bumped
     /// `ControlPage::resume_generation` across a snapshot restore or clone fork.
+    /// Returns `true` when the generation changed.
     #[inline(always)]
-    pub fn sync_resume_generation(&mut self) {
+    pub fn sync_resume_generation(&mut self) -> bool {
         let ctrl = SLOT2_GPA as *const ControlPage;
         let generation = unsafe { read_volatile(&raw const (*ctrl).resume_generation) };
         if generation != self.seen_resume_gen {
             self.refresh_from_control(ctrl, generation);
+            return true;
         }
+        false
     }
 
     #[cold]

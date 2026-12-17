@@ -2098,6 +2098,150 @@ static void test_tptsurgical(void)
 }
 
 /*
+ * Mode B surgical INVAL_RANGE:
+ *  1. High Mode-B GVA range zaps only [start, end), keeping PML4[0] code,
+ *     data, non-template and template leaves warm (0 refaults).
+ *  2. Sub-range inside a template slot unmaps every alias of those pages via
+ *     rmap, adopts host-private writes on next touch, preserves the dirty log,
+ *     and keeps untouched PML4[0] leaves warm (0 refaults).
+ *  3. Host write to a clean template-slot guest PT page + sub-range INVAL_RANGE
+ *     drops only changed derived entries while keeping PML4[0] warm.
+ *  4. Any overlap with a non-template slot in Mode B falls back to a full clear
+ *     (pinned_pages == 0).
+ */
+static void test_tinvalmodeb(void)
+{
+	enum {
+		P_DIRTY = 10,
+		P_ALIAS = 101,
+		T_PT = 1400,
+	};
+	const uint64_t PML4_0_TMPL = BIG_GPA + 512 * 4096ULL;
+	const uint64_t PML4_0_ALIAS = BIG_GPA + P_ALIAS * 4096ULL;
+	const uint64_t PML4_0_DIRTY = BIG_GPA + P_DIRTY * 4096ULL;
+	const uint64_t PML4_0_SLOT3 = SMALL_GPA;
+	const uint64_t HIGH_TMPL_PT = 0x010000000000ULL;
+	const uint64_t HIGH_GVA_A = 0x010000200000ULL;
+	struct vm vm;
+	struct gpt g;
+	struct tslot ts;
+	uint8_t *bh, *sh;
+	uint64_t pf0, pte_high_a, bits[8], i;
+	int n;
+
+	modeb_setup(&vm, &g, &bh, &sh);
+	tslot_open(&ts, false);
+	*(uint64_t *)sh = 0x51515151ULL;
+	*(uint64_t *)(vm.data + 0x1000) = 0x20012001ULL;
+
+	/* Template page T_PT is a guest PT for HIGH_TMPL_PT (4 entries). */
+	memset(&ts.src[T_PT * 512], 0, 4096);
+	ts.src[T_PT * 512 + 0] = (BIG_GPA + 100 * 4096ULL) | G_P | G_RW | G_NX;
+	ts.src[T_PT * 512 + 1] = PML4_0_ALIAS | G_P | G_RW | G_NX;
+	ts.src[T_PT * 512 + 2] = (BIG_GPA + 102 * 4096ULL) | G_P | G_RW | G_NX;
+	ts.src[T_PT * 512 + 3] = (BIG_GPA + 104 * 4096ULL) | G_P | G_RW | G_NX;
+
+	CHECK(!ring_set_slot(vm.fd, 2, BIG_GPA, TS_SIZE, ts.mem, 0), "slot 2");
+	CHECK(!ring_set_template(vm.fd, 2, ts.tmpl, TS_TSIZE, OFFSCRIPT_RING_TEMPLATE_ENABLE), "template");
+
+	for (i = 0; i < 16; i++)
+		gpt_map(&g, PML4_0_TMPL + i * 4096, (PML4_0_TMPL + i * 4096) | G_P | G_RW | G_NX, 1);
+	gpt_map(&g, PML4_0_ALIAS, PML4_0_ALIAS | G_P | G_RW | G_NX, 1);
+	gpt_map(&g, PML4_0_DIRTY, PML4_0_DIRTY | G_P | G_RW | G_NX, 1);
+	gpt_map(&g, PML4_0_SLOT3, SMALL_GPA | G_P | G_RW | G_NX, 1);
+	gpt_map(&g, HIGH_TMPL_PT, (BIG_GPA + T_PT * 4096ULL) | G_P | G_RW, 2);
+	pte_high_a = gpt_map(&g, HIGH_GVA_A, (BIG_GPA + 110 * 4096ULL) | G_P | G_RW | G_NX, 1);
+
+	/* Warm PML4[0] + high Mode-B mappings, and dirty P_DIRTY so dirty log is non-empty. */
+	CHECK(tn_read(&vm, DATA_GPA + 0x1000) == 0x20012001ULL, "warm data");
+	CHECK(tn_read(&vm, PML4_0_SLOT3) == 0x51515151ULL, "warm slot 3");
+	CHECK(tn_sum(&vm, PML4_0_TMPL, 16 * 4096, 4096) == tpat_sum(512, 16), "warm tmpl");
+	CHECK(tn_read(&vm, PML4_0_ALIAS) == tpat(P_ALIAS), "warm identity alias");
+	CHECK(tn_read(&vm, HIGH_TMPL_PT + 1 * 4096) == tpat(P_ALIAS), "warm high alias");
+	CHECK(tn_read(&vm, HIGH_TMPL_PT + 2 * 4096) == tpat(102), "warm high pt[2]");
+	CHECK(tn_read(&vm, HIGH_TMPL_PT + 3 * 4096) == tpat(104), "warm high pt[3]");
+	CHECK(tn_read(&vm, HIGH_GVA_A) == tpat(110), "warm high gva A");
+	tn_write(&vm, PML4_0_DIRTY, 0x10101010ULL);
+	CHECK(tn_read(&vm, PML4_0_DIRTY) == 0x10101010ULL, "dirty page written");
+
+	/* Baseline warm read: zero faults. */
+	pf0 = vm.run->hw_pf_resolved;
+	CHECK(tn_read(&vm, DATA_GPA + 0x1000) == 0x20012001ULL, "base data");
+	CHECK(tn_read(&vm, PML4_0_SLOT3) == 0x51515151ULL, "base slot 3");
+	CHECK(tn_sum(&vm, PML4_0_TMPL, 16 * 4096, 4096) == tpat_sum(512, 16), "base tmpl");
+	CHECK(tn_read(&vm, PML4_0_ALIAS) == tpat(P_ALIAS), "base identity alias");
+	CHECK(tn_read(&vm, HIGH_TMPL_PT + 1 * 4096) == tpat(P_ALIAS), "base high alias");
+	CHECK(tn_read(&vm, HIGH_TMPL_PT + 3 * 4096) == tpat(104), "base high pt[3]");
+	CHECK(vm.run->hw_pf_resolved == pf0, "baseline warm reads faulted %llu",
+	      (unsigned long long)(vm.run->hw_pf_resolved - pf0));
+
+	/* 1. High Mode-B GVA INVAL_RANGE: zaps HIGH_GVA_A with 0 refaults on PML4[0]. */
+	*gpa_ptr(&vm, pte_high_a) = (BIG_GPA + 111 * 4096ULL) | G_P | G_RW | G_NX;
+	CHECK(!ring_inval(vm.fd, HIGH_GVA_A, 4096), "high GVA inval");
+	pf0 = vm.run->hw_pf_resolved;
+	CHECK(tn_read(&vm, DATA_GPA + 0x1000) == 0x20012001ULL, "post-high-inval data");
+	CHECK(tn_read(&vm, PML4_0_SLOT3) == 0x51515151ULL, "post-high-inval slot 3");
+	CHECK(tn_sum(&vm, PML4_0_TMPL, 16 * 4096, 4096) == tpat_sum(512, 16), "post-high-inval tmpl");
+	CHECK(tn_read(&vm, PML4_0_ALIAS) == tpat(P_ALIAS), "post-high-inval identity alias");
+	CHECK(tn_read(&vm, HIGH_TMPL_PT + 1 * 4096) == tpat(P_ALIAS), "post-high-inval high alias");
+	CHECK(tn_read(&vm, HIGH_TMPL_PT + 3 * 4096) == tpat(104), "post-high-inval pt[3]");
+	CHECK(vm.run->hw_pf_resolved == pf0, "high GVA inval refaulted PML4[0] %llu times",
+	      (unsigned long long)(vm.run->hw_pf_resolved - pf0));
+	pf0 = vm.run->hw_pf_resolved;
+	CHECK(tn_read(&vm, HIGH_GVA_A) == tpat(111), "high GVA sees updated guest PTE");
+	CHECK(vm.run->hw_pf_resolved - pf0 == 1, "high GVA refaulted %llu times (want 1)",
+	      (unsigned long long)(vm.run->hw_pf_resolved - pf0));
+
+	/* 2. Host write to clean template-slot page P_ALIAS + sub-range INVAL_RANGE. */
+	*(uint64_t *)(ts.mem + P_ALIAS * 4096ULL) = 0xdeadbeef101ULL;
+	CHECK(!ring_inval(vm.fd, PML4_0_ALIAS, 4096), "template sub-range inval");
+	n = dirty_bits(&vm, 2, TS_PAGES, 0, bits, 8);
+	CHECK(n == 1 && bits[0] == P_DIRTY, "dirty log preserved across sub-range inval: n=%d b0=%llu",
+	      n, n > 0 ? (unsigned long long)bits[0] : 0ULL);
+	pf0 = vm.run->hw_pf_resolved;
+	CHECK(tn_read(&vm, DATA_GPA + 0x1000) == 0x20012001ULL, "post-tmpl-inval data");
+	CHECK(tn_read(&vm, PML4_0_SLOT3) == 0x51515151ULL, "post-tmpl-inval slot 3");
+	CHECK(tn_sum(&vm, PML4_0_TMPL, 16 * 4096, 4096) == tpat_sum(512, 16), "post-tmpl-inval tmpl");
+	CHECK(tn_read(&vm, HIGH_TMPL_PT + 3 * 4096) == tpat(104), "post-tmpl-inval pt[3]");
+	CHECK(vm.run->hw_pf_resolved == pf0, "template sub-range inval refaulted PML4[0] %llu times",
+	      (unsigned long long)(vm.run->hw_pf_resolved - pf0));
+	/* Both identity and high aliases were unmapped via rmap and adopt the new host value. */
+	CHECK(tn_read(&vm, HIGH_TMPL_PT + 1 * 4096) == 0xdeadbeef101ULL, "high alias adopted host write");
+	CHECK(tn_read(&vm, PML4_0_ALIAS) == 0xdeadbeef101ULL, "identity alias adopted host write");
+	n = dirty_bits(&vm, 2, TS_PAGES, 0, bits, 8);
+	CHECK(n == 2 && bits[0] == P_DIRTY && bits[1] == P_ALIAS, "adopted page logged: n=%d", n);
+
+	/* 3. Host write to clean template-slot guest PT page T_PT + sub-range INVAL_RANGE. */
+	((uint64_t *)(ts.mem + T_PT * 4096ULL))[2] = (BIG_GPA + 103 * 4096ULL) | G_P | G_RW | G_NX;
+	CHECK(!ring_inval(vm.fd, BIG_GPA + T_PT * 4096ULL, 4096), "template PT sub-range inval");
+	pf0 = vm.run->hw_pf_resolved;
+	CHECK(tn_read(&vm, DATA_GPA + 0x1000) == 0x20012001ULL, "post-pt-inval data");
+	CHECK(tn_read(&vm, PML4_0_SLOT3) == 0x51515151ULL, "post-pt-inval slot 3");
+	CHECK(tn_sum(&vm, PML4_0_TMPL, 16 * 4096, 4096) == tpat_sum(512, 16), "post-pt-inval tmpl");
+	CHECK(tn_read(&vm, HIGH_TMPL_PT + 3 * 4096) == tpat(104), "post-pt-inval untouched pt[3]");
+	CHECK(vm.run->hw_pf_resolved == pf0, "template PT inval refaulted untouched pages %llu times",
+	      (unsigned long long)(vm.run->hw_pf_resolved - pf0));
+	CHECK(tn_read(&vm, HIGH_TMPL_PT + 2 * 4096) == tpat(103), "changed PT entry sees page 103");
+
+	/* 4. Overlap with a non-template slot in Mode B falls back to full clear. */
+	CHECK(sysfs_param("pinned_pages") > 0, "pins before non-tmpl inval: %ld",
+	      sysfs_param("pinned_pages"));
+	CHECK(!ring_inval(vm.fd, SMALL_GPA, 4096), "non-template slot inval in Mode B");
+	CHECK(sysfs_param("pinned_pages") == 0, "pinned after non-tmpl Mode-B inval: %ld",
+	      sysfs_param("pinned_pages"));
+	n = dirty_bits(&vm, 2, TS_PAGES, 0, bits, 8);
+	CHECK(n >= 2 && bits[0] == P_DIRTY && bits[1] == P_ALIAS, "dirty log kept after fallback: n=%d", n);
+	CHECK(tn_read(&vm, PML4_0_SLOT3) == 0x51515151ULL, "post-fallback slot 3 readable");
+	CHECK(tn_read(&vm, PML4_0_ALIAS) == 0xdeadbeef101ULL, "post-fallback alias readable");
+
+	vm_close(&vm);
+	tslot_close(&ts);
+	munmap(bh, 8ULL << 20);
+	munmap(sh, 1ULL << 20);
+	CHECK(sysfs_param("pinned_pages") == 0, "pins after close %ld", sysfs_param("pinned_pages"));
+}
+
+/*
  * A demand commit onto a template page that is already set up, at an
  * address with no shadow tables yet: FAULT_RETURN's install needs a table,
  * which the fast path cannot allocate (it sets @again and goes the slow way).
@@ -2576,6 +2720,7 @@ static const struct {
 	{ "tinval", test_tinval },
 	{ "talias", test_talias },
 	{ "tptsurgical", test_tptsurgical },
+	{ "tinvalmodeb", test_tinvalmodeb },
 	{ "tfaultret", test_tfaultret },
 	{ "tfpu", test_tfpu },
 	{ "terrors", test_terrors },

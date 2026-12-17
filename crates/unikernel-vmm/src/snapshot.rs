@@ -708,52 +708,76 @@ impl MaterializedSnapshot {
             bail!("ftruncate(memfd, {slot3_len}) failed: {err}");
         }
 
-        let write_layer = |layer: &SnapshotLayer| -> Result<()> {
-            ensure!(
-                layer.slot3_len as usize == slot3_len,
-                "layer slot3_len mismatch"
-            );
-            ensure!(
-                layer.slot0_sha256 == base.slot0_sha256,
-                "layer slot0_sha256 mismatch"
-            );
-            for (page_idx, data) in &layer.pages {
-                let off = (*page_idx as libc::off_t) * (PAGE_SIZE as libc::off_t);
-                let written = unsafe {
-                    libc::pwrite(fd, data.as_ptr().cast(), data.len(), off)
-                };
-                if written != data.len() as isize {
-                    bail!(
-                        "pwrite(memfd, off={off}) failed: {}",
-                        std::io::Error::last_os_error()
-                    );
-                }
-            }
-            Ok(())
+        // Map `clean_view` R/W `MAP_SHARED` up front, copy `base` and `deltas`
+        // directly into it (eliminating ~788 `pwrite` syscalls AND keeping
+        // populated pages mapped in the parent at `mapcount >= 1` so Linux
+        // `smaps` never misattributes shared read-only template pages as
+        // `Private_Dirty`), then lock it down to `PROT_READ`.
+        let view = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                slot3_len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd,
+                0,
+            )
         };
+        if view == libc::MAP_FAILED {
+            let err = std::io::Error::last_os_error();
+            unsafe { libc::close(fd) };
+            bail!("mmap(clean_view) failed: {err}");
+        }
+        // SAFETY: a fresh `slot3_len`-byte mapping, unmapped by `HostMapping`.
+        let mut clean_view_map = unsafe { HostMapping::from_raw_parts(view.cast(), slot3_len) };
 
-        if let Err(e) = write_layer(base) {
+        let mut populated_page_bitmap = vec![0u64; bitmap_words];
+        let copy_layer =
+            |dst: &mut [u8], populated: &mut [u64], layer: &SnapshotLayer| -> Result<()> {
+                ensure!(
+                    layer.slot3_len as usize == slot3_len,
+                    "layer slot3_len mismatch"
+                );
+                ensure!(
+                    layer.slot0_sha256 == base.slot0_sha256,
+                    "layer slot0_sha256 mismatch"
+                );
+                for &(page_idx, ref data) in &layer.pages {
+                    let idx = page_idx as usize;
+                    let off = idx
+                        .checked_mul(PAGE_SIZE as usize)
+                        .context("layer page offset overflow")?;
+                    let end = off
+                        .checked_add(data.len())
+                        .context("layer page end overflow")?;
+                    ensure!(
+                        end <= slot3_len,
+                        "layer page {page_idx} out of bounds for slot3_len {slot3_len}"
+                    );
+                    dst[off..end].copy_from_slice(data);
+                    if let Some(w) = populated.get_mut(idx / 64) {
+                        *w |= 1u64 << (idx % 64);
+                    }
+                }
+                Ok(())
+            };
+
+        if let Err(e) = copy_layer(clean_view_map.as_mut_slice(), &mut populated_page_bitmap, base)
+        {
+            drop(clean_view_map);
             unsafe { libc::close(fd) };
             return Err(e);
         }
-        let mut populated_page_bitmap = vec![0u64; bitmap_words];
-        let mut mark_populated = |layer: &SnapshotLayer| {
-            for &(page_idx, _) in &layer.pages {
-                let idx = page_idx as usize;
-                if let Some(w) = populated_page_bitmap.get_mut(idx / 64) {
-                    *w |= 1u64 << (idx % 64);
-                }
-            }
-        };
-        mark_populated(base);
         let mut top_vcpu = base.vcpu.clone();
         let mut slot1_sha256 = base.slot1_sha256;
         for delta in deltas {
-            if let Err(e) = write_layer(delta) {
+            if let Err(e) =
+                copy_layer(clean_view_map.as_mut_slice(), &mut populated_page_bitmap, delta)
+            {
+                drop(clean_view_map);
                 unsafe { libc::close(fd) };
                 return Err(e);
             }
-            mark_populated(delta);
             for &(page_idx, _) in &delta.pages {
                 let idx = page_idx as usize;
                 if let Some(w) = delta_page_bitmap.get_mut(idx / 64) {
@@ -766,24 +790,15 @@ impl MaterializedSnapshot {
             }
         }
 
-        // Read-only shared view used for zero-syscall hot delta resets (`memcpy`).
-        let view = unsafe {
-            libc::mmap(
-                ptr::null_mut(),
-                slot3_len,
-                libc::PROT_READ,
-                libc::MAP_SHARED,
-                fd,
-                0,
-            )
-        };
-        if view == libc::MAP_FAILED {
+        if unsafe { libc::mprotect(clean_view_map.as_mut_ptr().cast(), slot3_len, libc::PROT_READ) }
+            != 0
+        {
             let err = std::io::Error::last_os_error();
+            drop(clean_view_map);
             unsafe { libc::close(fd) };
-            bail!("mmap(clean_view) failed: {err}");
+            bail!("mprotect(clean_view, PROT_READ) failed: {err}");
         }
-        // SAFETY: a fresh `slot3_len`-byte mapping, unmapped by `HostMapping`.
-        let clean_view = Arc::new(unsafe { HostMapping::from_raw_parts(view.cast(), slot3_len) });
+        let clean_view = Arc::new(clean_view_map);
 
         Ok(Self {
             memfd: fd,
@@ -1008,6 +1023,334 @@ fn remap_memfd_cow_fixed(memfd: RawFd, target_ptr: *mut u8, len: usize) -> Resul
         "MAP_FIXED returned unexpected address"
     );
     Ok(())
+}
+
+/// Replace an existing `SLOT1_HOTSWAP_WINDOW` mapping in place with a writable
+/// `MAP_SHARED | MAP_ANONYMOUS` shmem mapping so subsequent ring hot-swaps can
+/// overwrite `unit.cwasm` via `memcpy` while the ring module's read-only
+/// `FOLL_LONGTERM` pins stay coherent with host writes (no `INVAL_RANGE`).
+fn remap_shared_anon_fixed(target_ptr: *mut u8, len: usize) -> Result<()> {
+    let raw = unsafe {
+        libc::mmap(
+            target_ptr.cast(),
+            len,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED | libc::MAP_ANONYMOUS | libc::MAP_FIXED,
+            -1,
+            0,
+        )
+    };
+    if raw == libc::MAP_FAILED {
+        bail!(
+            "mmap(MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, {len}) failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    ensure!(
+        raw == target_ptr.cast(),
+        "shared-anon MAP_FIXED returned unexpected address"
+    );
+    Ok(())
+}
+
+/// Upper bound of canonical user/tenant virtual addresses (`PML4[0..255]`).
+const RING_USER_TOP: u64 = 1u64 << 47;
+/// Lowest GVA of dynamic/lazy guest arenas (card table at `0x8000_0000`,
+/// GC heap at `0x0100_0000_0000`, linear memory arenas above it).
+const RING_LAZY_VMA_MIN: u64 = 0x8000_0000;
+
+/// One 4-level guest page-table page inside Slot 3 and the GVA window it maps.
+#[derive(Copy, Clone, Debug)]
+struct GuestPtPage {
+    page_idx: u32,
+    /// `4` = PML4, `3` = PDPT, `2` = PD, `1` = PT.
+    level: u8,
+    gva_base: u64,
+}
+
+/// Stack-allocated accumulator for changed guest page-table GVA ranges during
+/// an in-place ring swap or reset (zero heap allocations on the hot path).
+#[derive(Default)]
+struct PtInvalTracker {
+    changed: bool,
+    dir_changed: bool,
+    full: bool,
+    /// High-GVA ranges (`>= RING_LAZY_VMA_MIN`) invalidated via Mode-B
+    /// `OFFSCRIPT_RING_INVAL_RANGE`.
+    ranges: [(u64, u64); 8],
+    len: usize,
+    /// Contiguous Slot 1 range where `PTE_NX` narrowed (`0 -> 1`), flushed on
+    /// guest resume via `RING_SYSCALL_INVLPG` so non-template Slot 1 never
+    /// forces a Mode-B `INVAL_RANGE` fallback or `SET_GUEST_PML4`.
+    slot1_narrow_lo: u64,
+    slot1_narrow_hi: u64,
+}
+
+impl PtInvalTracker {
+    fn record_changed_page(
+        &mut self,
+        page_idx: usize,
+        old_page: &[u8],
+        new_page: &[u8],
+        pt_pages: &[GuestPtPage],
+    ) {
+        const PTE_P: u64 = 1 << 0;
+        const PTE_RW: u64 = 1 << 1;
+        const PTE_NX: u64 = 1 << 63;
+
+        let mut matched = false;
+        for pt in pt_pages {
+            if pt.page_idx != page_idx as u32 {
+                continue;
+            }
+            matched = true;
+            if pt.level > 1 {
+                self.dir_changed = true;
+            }
+            if self.full {
+                self.changed = true;
+                continue;
+            }
+            let is_slot1_pt = pt.level == 1
+                && pt.gva_base >= SLOT1_GPA
+                && pt.gva_base < SLOT1_GPA + SLOT1_MAX_LEN;
+            if is_slot1_pt {
+                let mut other_first = None;
+                let mut other_last = 0usize;
+                for (i, (a, b)) in old_page
+                    .chunks_exact(8)
+                    .zip(new_page.chunks_exact(8))
+                    .enumerate()
+                {
+                    if a == b {
+                        continue;
+                    }
+                    let old_e = u64::from_le_bytes(a.try_into().unwrap());
+                    let new_e = u64::from_le_bytes(b.try_into().unwrap());
+                    // Pure NX toggle on a present read-only Slot 1 page:
+                    //  - NX 1->0 (widening): `#PF(INSTR)` updates the shadow leaf lazily.
+                    //  - NX 0->1 (narrowing): zap via guest `RING_SYSCALL_INVLPG` on resume.
+                    if (old_e & PTE_P) != 0
+                        && (old_e & PTE_RW) == 0
+                        && (old_e ^ new_e) == PTE_NX
+                    {
+                        if (new_e & PTE_NX) != 0 {
+                            let lo = pt.gva_base + (i as u64) * PAGE_SIZE;
+                            let hi = lo + PAGE_SIZE;
+                            self.push_slot1_narrow(lo, hi);
+                        }
+                        continue;
+                    }
+                    if other_first.is_none() {
+                        other_first = Some(i);
+                    }
+                    other_last = i;
+                }
+                if let Some(f) = other_first {
+                    self.changed = true;
+                    let lo = pt.gva_base + (f as u64) * PAGE_SIZE;
+                    let hi = (pt.gva_base + (other_last as u64 + 1) * PAGE_SIZE).min(RING_USER_TOP);
+                    self.push_range(lo, hi);
+                }
+                continue;
+            }
+
+            self.changed = true;
+            let shift = 12 + 9 * (pt.level as u32 - 1);
+            let entry_span = 1u64 << shift;
+            let mut first = None;
+            let mut last = 0usize;
+            for (i, (a, b)) in old_page
+                .chunks_exact(8)
+                .zip(new_page.chunks_exact(8))
+                .enumerate()
+            {
+                if a != b {
+                    if first.is_none() {
+                        first = Some(i);
+                    }
+                    last = i;
+                }
+            }
+            if let Some(f) = first {
+                let lo = pt
+                    .gva_base
+                    .saturating_add((f as u64).saturating_mul(entry_span));
+                let hi = pt
+                    .gva_base
+                    .saturating_add((last as u64 + 1).saturating_mul(entry_span))
+                    .min(RING_USER_TOP);
+                self.push_range(lo, hi);
+            }
+        }
+        if !matched {
+            self.changed = true;
+            self.full = true;
+            self.dir_changed = true;
+        }
+    }
+
+    fn push_slot1_narrow(&mut self, lo: u64, hi: u64) {
+        self.changed = true;
+        if self.slot1_narrow_hi == 0 {
+            self.slot1_narrow_lo = lo;
+            self.slot1_narrow_hi = hi;
+        } else {
+            let new_lo = self.slot1_narrow_lo.min(lo);
+            let new_hi = self.slot1_narrow_hi.max(hi);
+            // Keep guest `RING_SYSCALL_INVLPG` within the 512-page fast path.
+            if new_hi - new_lo <= 512 * PAGE_SIZE {
+                self.slot1_narrow_lo = new_lo;
+                self.slot1_narrow_hi = new_hi;
+            } else {
+                self.push_range(new_lo, new_hi);
+            }
+        }
+    }
+
+    fn slot1_narrow_range(&self) -> Option<(u64, u32)> {
+        if self.slot1_narrow_hi > self.slot1_narrow_lo {
+            let pages = ((self.slot1_narrow_hi - self.slot1_narrow_lo) / PAGE_SIZE) as u32;
+            Some((self.slot1_narrow_lo, pages))
+        } else {
+            None
+        }
+    }
+
+    fn has_host_ranges(&self) -> bool {
+        self.full || self.len > 0
+    }
+
+    fn push_range(&mut self, lo: u64, hi: u64) {
+        if lo >= hi {
+            return;
+        }
+        if lo == 0 && hi >= RING_USER_TOP {
+            self.full = true;
+            return;
+        }
+        for i in 0..self.len {
+            let (a, b) = self.ranges[i];
+            if lo <= b && hi >= a {
+                self.ranges[i] = (a.min(lo), b.max(hi));
+                if self.ranges[i].0 == 0 && self.ranges[i].1 >= RING_USER_TOP {
+                    self.full = true;
+                }
+                return;
+            }
+        }
+        if self.len < self.ranges.len() {
+            self.ranges[self.len] = (lo, hi);
+            self.len += 1;
+        } else {
+            self.full = true;
+        }
+    }
+
+    /// True when every host-invalidated range lies above all registered guest
+    /// slots (`>= RING_LAZY_VMA_MIN`, i.e. card table, GC heap, Wasm linear
+    /// memory) so a surgical Mode-B `INVAL_RANGE` never overlaps a non-template
+    /// slot (which falls back to full clear) or Slot 3's identity map (which
+    /// would drop template `pstate`s).
+    fn host_surgical_safe(&self) -> bool {
+        if self.full {
+            return false;
+        }
+        self.ranges[..self.len]
+            .iter()
+            .all(|&(lo, _hi)| lo >= RING_LAZY_VMA_MIN)
+    }
+}
+
+/// Populate `bitmap` with every Slot 3 4 KiB page index reachable as a
+/// 4-level guest page-table page (`PML4`, `PDPT`, `PD`, `PT`) starting from
+/// `PML4_GPA` inside `slot3`, and record each table's `(page_idx, level,
+/// gva_base)` in `pt_pages` for surgical GVA range invalidation.
+fn collect_guest_pt_pages_into(
+    slot3: &[u8],
+    bitmap: &mut [u64],
+    pt_pages: &mut Vec<GuestPtPage>,
+) {
+    const PTE_P: u64 = 1 << 0;
+    const PTE_PS: u64 = 1 << 7;
+    const ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
+
+    bitmap.fill(0);
+    pt_pages.clear();
+    let slot3_len = slot3.len() as u64;
+    let page_index_of = |gpa: u64| -> Option<usize> {
+        let off = gpa.checked_sub(SLOT3_GPA)?;
+        if off + PAGE_SIZE <= slot3_len && off.is_multiple_of(PAGE_SIZE) {
+            Some((off / PAGE_SIZE) as usize)
+        } else {
+            None
+        }
+    };
+    let mark = |bitmap: &mut [u64], idx: usize| -> bool {
+        let w = &mut bitmap[idx / 64];
+        let mask = 1u64 << (idx % 64);
+        let already = (*w & mask) != 0;
+        *w |= mask;
+        !already
+    };
+
+    let Some(pml4_idx) = page_index_of(PML4_GPA) else {
+        return;
+    };
+    mark(bitmap, pml4_idx);
+    pt_pages.push(GuestPtPage {
+        page_idx: pml4_idx as u32,
+        level: 4,
+        gva_base: 0,
+    });
+
+    let mut stack = [(0usize, 0u8, 0u64); 64];
+    let mut sp = 0usize;
+    stack[sp] = (pml4_idx, 4, 0);
+    sp += 1;
+    let mut overflow = Vec::new();
+    while sp > 0 || !overflow.is_empty() {
+        let (table_idx, level, gva_base) = if sp > 0 {
+            sp -= 1;
+            stack[sp]
+        } else {
+            overflow.pop().unwrap()
+        };
+        let shift = 12 + 9 * (level as u32 - 1);
+        let max_entries = if level == 4 { 256 } else { 512 };
+        let base = table_idx * PAGE_SIZE as usize;
+        let table = &slot3[base..base + PAGE_SIZE as usize];
+        for (i, entry_bytes) in table.chunks_exact(8).take(max_entries).enumerate() {
+            let e = u64::from_le_bytes(entry_bytes.try_into().unwrap());
+            if (e & PTE_P) == 0 {
+                continue;
+            }
+            if level <= 3 && (e & PTE_PS) != 0 {
+                continue;
+            }
+            let Some(child_idx) = page_index_of(e & ADDR_MASK) else {
+                continue;
+            };
+            let child_gva = gva_base + ((i as u64) << shift);
+            let child_level = level - 1;
+            let fresh = mark(bitmap, child_idx);
+            if pt_pages.len() < 1024 {
+                pt_pages.push(GuestPtPage {
+                    page_idx: child_idx as u32,
+                    level: child_level,
+                    gva_base: child_gva,
+                });
+            }
+            if fresh && child_level > 1 {
+                if sp < stack.len() {
+                    stack[sp] = (child_idx, child_level, child_gva);
+                    sp += 1;
+                } else {
+                    overflow.push((child_idx, child_level, child_gva));
+                }
+            }
+        }
+    }
 }
 
 impl Drop for MaterializedSnapshot {
@@ -1437,6 +1780,29 @@ pub struct WarmVm {
     /// Slot 3 template attached to the ring module (after `vm` and `vcpu`, so
     /// the module lets go of it before the view can be unmapped).
     ring_template: RingTemplate,
+    /// On the ring with a Slot 3 template attached: lazily allocated bitset of
+    /// Slot 3 pages guaranteed to be private anonymous in the host mapping AND
+    /// never backed by a read-only template-only `pstate` in the module
+    /// (either already pinned as `ps->wpage` or absent from `t->pages` so
+    /// first touch adopts them). Host writes to pages in this set are visible
+    /// to the guest without `OFFSCRIPT_RING_INVAL_RANGE`.
+    ring_private_pages: Vec<u64>,
+    /// On the ring: lazily allocated bitset of Slot 3 pages currently used as
+    /// guest page-table pages (walked from `PML4_GPA`).
+    ring_guest_pt_bitmap: Vec<u64>,
+    /// Guest page-table descriptors (`page_idx`, `level`, `gva_base`) matching
+    /// `ring_guest_pt_bitmap` for surgical Mode-B GVA range invalidation.
+    ring_guest_pt_pages: Vec<GuestPtPage>,
+    /// Reusable scratch buffer for `OFFSCRIPT_RING_GET_DIRTY_LOG` (lazily
+    /// allocated so idle VMs that never hot-swap pay 0 bytes).
+    ring_dirty_scratch: Vec<u64>,
+    /// One-shot `(hw_pf_resolved, hw_pf_2m_installed)` snapshot saved before a
+    /// probe surgical Mode-B `INVAL_RANGE` to detect whether `/dev/offscript-ring`
+    /// keeps Slot 0's 2 MiB leaves warm across Mode-B range invalidations.
+    ring_surgical_probe: Option<(u64, u64)>,
+    /// True once Slot 0 has at least one 2 MiB leaf installed on this ring VM
+    /// and no full flush has dropped it since the last completed guest turn.
+    ring_slot0_warm: bool,
 }
 
 /// Slot 3 template of a ring VM (`OFFSCRIPT_RING_SET_SLOT_TEMPLATE`).
@@ -1444,21 +1810,50 @@ enum RingTemplate {
     /// KVM, or a ring module without slot templates: resets drop the Slot 3
     /// CoW pages (`MADV_DONTNEED` or a remap) and `INVAL_RANGE` everything.
     Unavailable,
-    /// None attached: Slot 3 holds pages no template has (scattered delta
-    /// layers, a fresh boot). The next full reset onto a template attaches it.
+    /// None attached: Slot 3 holds pages no template has (e.g. a fresh boot).
+    /// The next full reset onto a template attaches it.
     Detached,
-    /// Attached: Slot 3 is this template plus the pages the module logged
-    /// as dirty, and a reset to the same template restores just those in
-    /// place (`OFFSCRIPT_RING_RESET_DIRTY`). The guest reads a page it has
-    /// not written from the template, so the host writes only pages the
-    /// guest wrote (the `OutputPage`) and detaches before writing others.
+    /// Attached to `view`, and every Slot 3 page not logged dirty in the
+    /// module matches `view` (so `OFFSCRIPT_RING_RESET_DIRTY` restores Slot 3
+    /// to exact `view` in place). The guest reads a page it has not written
+    /// from the template, so the host writes only pages the guest wrote (the
+    /// `OutputPage`) and invalidates before writing others.
     Armed(Arc<HostMapping>),
+    /// Attached to an `L0`-sharing base template `view`, while Slot 3 also
+    /// holds host-written delta pages (tracked by `diverged_from_l0_bitmap`
+    /// and `ring_private_pages`). Untouched `L0` pages keep reading from
+    /// `view` (0 private RSS), and `OFFSCRIPT_RING_GET_DIRTY_LOG(DIRTY_CLEAR)`
+    /// tracks & write-protects dirty pages without zapping Slot 0 or clean
+    /// `L0` leaves; resets/swaps restore delta/dirty pages in place instead
+    /// of calling `OFFSCRIPT_RING_RESET_DIRTY`.
+    ArmedDelta(Arc<HostMapping>),
 }
 
 impl RingTemplate {
     #[inline]
     fn is(&self, template: &MaterializedSnapshot) -> bool {
         matches!(self, Self::Armed(view) if Arc::ptr_eq(view, template.template_view()))
+    }
+
+    #[inline]
+    fn has_kernel_template(&self) -> bool {
+        matches!(self, Self::Armed(_) | Self::ArmedDelta(_))
+    }
+
+    #[inline]
+    fn is_same_view(&self, template: &MaterializedSnapshot) -> bool {
+        matches!(
+            self,
+            Self::Armed(view) | Self::ArmedDelta(view)
+                if Arc::ptr_eq(view, template.template_view())
+        )
+    }
+
+    #[inline]
+    fn demote_to_delta(&mut self) {
+        if let Self::Armed(view) = self {
+            *self = Self::ArmedDelta(Arc::clone(view));
+        }
     }
 }
 
@@ -2050,19 +2445,6 @@ impl WarmVm {
             })?;
         }
 
-        // On the ring, a Slot 3 holding exactly the template reads its clean
-        // pages from the template's shared view; scattered deltas are not
-        // in that view, so such a VM attaches it at its first full reset.
-        let ring_template = if !vm.is_ring() {
-            RingTemplate::Unavailable
-        } else if !extra_deltas.is_empty() || slot3_private {
-            RingTemplate::Detached
-        } else if vm.set_slot_template(3, Some(base_template.template_view()))? {
-            RingTemplate::Armed(Arc::clone(base_template.template_view()))
-        } else {
-            RingTemplate::Unavailable
-        };
-
         let bitmap_words = (base_template.slot3_len / PAGE_SIZE as usize).div_ceil(64);
         let mut diverged_from_l0_bitmap = base_template.delta_page_bitmap.clone();
         for delta in extra_deltas {
@@ -2073,6 +2455,44 @@ impl WarmVm {
                 }
             }
         }
+
+        // On the ring, attach `base_template`'s shared read-only view whenever
+        // Slot 3 is a CoW mapping of it. For pure template restores (`Armed`),
+        // `OFFSCRIPT_RING_RESET_DIRTY` restores dirty pages in place. When
+        // `extra_deltas` were scattered on top (`ArmedDelta`), those pages are
+        // already private anonymous in the host mapping so the module adopts
+        // them on first touch (`ring_hva_private`), while untouched `L0` pages
+        // stay shared with the template and `GET_DIRTY_LOG(DIRTY_CLEAR)` tracks
+        // writes without zapping Slot 0 or clean `L0` leaves.
+        let (ring_template, ring_private_pages) = if !vm.is_ring() {
+            (RingTemplate::Unavailable, Vec::new())
+        } else if slot3_private {
+            (RingTemplate::Detached, Vec::new())
+        } else if vm.set_slot_template(3, Some(base_template.template_view()))? {
+            if extra_deltas.is_empty() {
+                (
+                    RingTemplate::Armed(Arc::clone(base_template.template_view())),
+                    Vec::new(),
+                )
+            } else {
+                let mut priv_bits = vec![0u64; bitmap_words];
+                for delta in extra_deltas {
+                    for &(page_idx, _) in &delta.pages {
+                        let idx = page_idx as usize;
+                        if let Some(w) = priv_bits.get_mut(idx / 64) {
+                            *w |= 1u64 << (idx % 64);
+                        }
+                    }
+                }
+                (
+                    RingTemplate::ArmedDelta(Arc::clone(base_template.template_view())),
+                    priv_bits,
+                )
+            }
+        } else {
+            (RingTemplate::Unavailable, Vec::new())
+        };
+
         Ok(Self {
             vm,
             vcpu,
@@ -2102,6 +2522,12 @@ impl WarmVm {
             nvme: None,
             nvme_template: None,
             ring_template,
+            ring_private_pages,
+            ring_guest_pt_bitmap: Vec::new(),
+            ring_guest_pt_pages: Vec::new(),
+            ring_dirty_scratch: Vec::new(),
+            ring_surgical_probe: None,
+            ring_slot0_warm: false,
         })
     }
 
@@ -2240,6 +2666,12 @@ impl WarmVm {
             } else {
                 RingTemplate::Unavailable
             },
+            ring_private_pages: Vec::new(),
+            ring_guest_pt_bitmap: Vec::new(),
+            ring_guest_pt_pages: Vec::new(),
+            ring_dirty_scratch: Vec::new(),
+            ring_surgical_probe: None,
+            ring_slot0_warm: false,
         })
     }
 
@@ -2273,6 +2705,40 @@ impl WarmVm {
         matches!(self.ring_template, RingTemplate::Armed(_))
     }
 
+    /// Cumulative `(hw_pf_resolved, hw_pf_2m_installed)` counters on a ring VM
+    /// (`None` on KVM).
+    #[inline]
+    pub fn ring_hw_pf_counts(&self) -> Option<(u64, u64)> {
+        self.vcpu.ring_hw_pf_counts()
+    }
+
+    /// Whether the underlying ring backend uses surgical Mode-B `INVAL_RANGE`.
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn ring_surgical_mode_b_inval(&self) -> Option<bool> {
+        self.vm.surgical_mode_b_inval()
+    }
+
+    /// Resolve any pending one-shot surgical Mode-B `INVAL_RANGE` probe after a
+    /// guest turn executes in Slot 0, and mark Slot 0 warm once 2 MiB leaves
+    /// are installed.
+    #[inline]
+    pub(crate) fn finish_ring_turn(&mut self) {
+        if let Some((_before_pf, before_2m)) = self.ring_surgical_probe.take()
+            && let Some((_after_pf, after_2m)) = self.vcpu.ring_hw_pf_counts()
+        {
+            self.vm.set_surgical_mode_b_inval(after_2m == before_2m);
+        }
+        if !self.ring_slot0_warm
+            && self
+                .vcpu
+                .ring_hw_pf_counts()
+                .is_some_and(|(_, m2)| m2 > 0)
+        {
+            self.ring_slot0_warm = true;
+        }
+    }
+
     /// Current Slot 3 backing mode (`FullCompute2M` VMs report
     /// `SharedSlot0Only` after being demoted by an idle reclaim).
     #[inline]
@@ -2294,6 +2760,8 @@ impl WarmVm {
     /// after a `MAP_FIXED` remap (no-op for VMs that never left that state).
     fn after_slot3_cow_remap(&mut self) -> Result<()> {
         // The ring has no dirty log to enable; it drops its stale mappings.
+        self.ring_surgical_probe = None;
+        self.ring_slot0_warm = false;
         self.vm.backing_changed()?;
         if !self.slot3_dirty_log && !self.vm.is_ring() {
             unsafe {
@@ -2401,7 +2869,7 @@ impl WarmVm {
         let n = (out.console_len as usize).min(CONSOLE_BUF_CAP);
         let tail = String::from_utf8_lossy(&out.console[..n]).into_owned();
         out.console_len = 0;
-        self.ring_host_wrote_slot3()?;
+        self.ring_host_wrote_slot3_page(0)?;
         Ok(tail)
     }
 
@@ -2437,7 +2905,10 @@ impl WarmVm {
     pub fn step_ready(&mut self, console: &mut String, what: &str) -> Result<Option<PendingNvmeIo>> {
         loop {
             match self.vcpu.run().with_context(|| format!("vcpu.run() during {what}"))? {
-                VcpuExit::IoOut(HC_READY_FOR_REQUEST, _) => break,
+                VcpuExit::IoOut(HC_READY_FOR_REQUEST, _) => {
+                    self.finish_ring_turn();
+                    break;
+                }
                 exit @ (VcpuExit::IoIn(..)
                 | VcpuExit::IoOut(0xcf8..=0xcff, _)
                 | VcpuExit::MmioRead(..)
@@ -2516,12 +2987,18 @@ impl WarmVm {
                                 self.slot3.as_slice(),
                             );
                         }
-                        HC_DONE | HC_PANIC => break,
+                        HC_DONE | HC_PANIC => {
+                            self.finish_ring_turn();
+                            break;
+                        }
                         HC_READY_FOR_REQUEST | HC_YIELD_ASYNC => {}
                         other => bail!("unexpected guest PIO port {other:#x} (arg={arg:#x})"),
                     }
                 }
-                Ok(VcpuExit::Hlt) => break,
+                Ok(VcpuExit::Hlt) => {
+                    self.finish_ring_turn();
+                    break;
+                }
                 Ok(VcpuExit::Intr) => {
                     self.vcpu.set_kvm_immediate_exit(0);
                     continue;
@@ -2606,6 +3083,7 @@ impl WarmVm {
                     crate::nvme_emu::service_exit(self.nvme.as_deref_mut(), exit, &ram)?;
                 }
                 Ok(VcpuExit::IoOut(HC_YIELD_ASYNC, _)) => {
+                    self.finish_ring_turn();
                     let layer = self.capture_delta_layer(
                         SnapshotKind::L2SuspendDelta,
                         parent_sha256,
@@ -2664,6 +3142,7 @@ impl WarmVm {
                     );
                 }
                 Ok(VcpuExit::IoOut(HC_DONE | HC_PANIC, _)) | Ok(VcpuExit::Hlt) => {
+                    self.finish_ring_turn();
                     let kvm_run_micros = t_run.elapsed().as_micros() as u64;
                     let out = unsafe { &*(self.slot3.as_ptr() as *const OutputPage) };
                     let tail_len = (out.console_len as usize).min(CONSOLE_BUF_CAP);
@@ -2837,6 +3316,7 @@ impl WarmVm {
                     let n = (arg as usize).min(CONSOLE_BUF_CAP);
                     console.extend_from_slice(&out.console[..n]);
                     out.console_len = 0;
+                    self.finish_ring_turn();
                     break;
                 }
                 VcpuExit::IoOut(HC_HTTP_STREAM_CHUNK, data) => {
@@ -2864,6 +3344,7 @@ impl WarmVm {
                         ready &= on_event(HttpStreamEvent::Eof);
                     }
                     if !ready {
+                        self.finish_ring_turn();
                         return Ok(HttpStep::Backpressure);
                     }
                 }
@@ -2873,6 +3354,7 @@ impl WarmVm {
                         crate::host_capabilities::extract_async_fetch_from_slot3(arg, self.slot3.as_slice())?
                     {
                         report.fetches += 1;
+                        self.finish_ring_turn();
                         return Ok(HttpStep::Fetch(req));
                     }
                 }
@@ -2942,21 +3424,49 @@ impl WarmVm {
     /// On the ring the module's log is not cleared between drains, so a page
     /// counts once per reset.
     pub fn drain_dirty_slot3_pages(&mut self) -> Result<usize> {
-        if matches!(self.ring_template, RingTemplate::Armed(_)) {
+        if self.ring_template.has_kernel_template() {
             if !self.dirty_log_dirty {
                 return Ok(0);
             }
             self.dirty_log_dirty = false;
-            // The module's log only grows until the next reset and holds
-            // every pending page (no device DMA on the ring), so it is read
-            // over the pending bitmap in place.
             let count = |b: &[u64]| b.iter().map(|w| w.count_ones() as usize).sum::<usize>();
             let before = count(&self.pending_dirty_bitmap);
-            ensure!(
-                self.vm
-                    .ring_dirty_log_into(3, &mut self.pending_dirty_bitmap, false)?,
-                "the ring module has no Slot 3 dirty log"
-            );
+            if matches!(self.ring_template, RingTemplate::Armed(_)) {
+                // On an exact template, the module's log only grows until the
+                // next reset (no device DMA on the ring), so it is read over
+                // the pending bitmap in place with zero allocations.
+                ensure!(
+                    self.vm
+                        .ring_dirty_log_into(3, &mut self.pending_dirty_bitmap, false)?,
+                    "the ring module has no Slot 3 dirty log"
+                );
+            } else {
+                let words = self.pending_dirty_bitmap.len();
+                if self.ring_dirty_scratch.len() != words {
+                    self.ring_dirty_scratch.resize(words, 0);
+                }
+                ensure!(
+                    self.vm
+                        .ring_dirty_log_into(3, &mut self.ring_dirty_scratch, false)?,
+                    "the ring module has no Slot 3 dirty log"
+                );
+                for (acc, &w) in self
+                    .pending_dirty_bitmap
+                    .iter_mut()
+                    .zip(&self.ring_dirty_scratch)
+                {
+                    *acc |= w;
+                }
+                if self.ring_private_pages.len() == words {
+                    for (priv_w, &w) in self
+                        .ring_private_pages
+                        .iter_mut()
+                        .zip(&self.ring_dirty_scratch)
+                    {
+                        *priv_w |= w;
+                    }
+                }
+            }
             return Ok(count(&self.pending_dirty_bitmap).saturating_sub(before));
         }
         if !self.slot3_dirty_log || !self.dirty_log_dirty {
@@ -3062,16 +3572,229 @@ impl WarmVm {
         ctrl.resume_generation = self.resume_generation;
         ctrl.rng_seed = seed_or_fresh(new_rng_seed);
         ctrl.wall_clock_ns = now_wall_ns();
+        ctrl.ring_inval_gva = 0;
+        ctrl.ring_inval_pages = 0;
         Ok(reset_pages)
+    }
+
+    /// Lazily initialize the ring in-place hot-swap tracking bitmaps so idle
+    /// VMs that never hot-swap pay zero extra memory.
+    fn ensure_ring_hotswap_bitmaps(&mut self) {
+        let words = self.pending_dirty_bitmap.len();
+        if self.ring_private_pages.len() != words {
+            self.ring_private_pages.resize(words, 0);
+        }
+        if self.ring_dirty_scratch.len() != words {
+            self.ring_dirty_scratch.resize(words, 0);
+        }
+        if self.ring_guest_pt_bitmap.len() != words {
+            self.ring_guest_pt_bitmap.resize(words, 0);
+            collect_guest_pt_pages_into(
+                self.slot3.as_slice(),
+                &mut self.ring_guest_pt_bitmap,
+                &mut self.ring_guest_pt_pages,
+            );
+        }
+    }
+
+    /// Issue contiguous `OFFSCRIPT_RING_INVAL_RANGE` calls covering every set
+    /// bit in `self.ring_dirty_scratch` (Slot 3 GPA runs).
+    fn ring_inval_slot3_bitmap(&self) -> Result<()> {
+        let total_pages = self.slot3_len / PAGE_SIZE as usize;
+        let mut run_start: Option<usize> = None;
+        for (word_idx, &word) in self.ring_dirty_scratch.iter().enumerate() {
+            let base = word_idx * 64;
+            if word == 0 {
+                if let Some(start) = run_start.take() {
+                    let end = base.min(total_pages);
+                    if end > start {
+                        self.vm.inval_gva_range(
+                            SLOT3_GPA + (start as u64) * PAGE_SIZE,
+                            ((end - start) as u64) * PAGE_SIZE,
+                        )?;
+                    }
+                }
+                continue;
+            }
+            if word == !0u64 {
+                if run_start.is_none() {
+                    run_start = Some(base);
+                }
+                continue;
+            }
+            for bit in 0..64 {
+                let page_idx = base + bit;
+                if page_idx >= total_pages {
+                    break;
+                }
+                if (word & (1u64 << bit)) != 0 {
+                    if run_start.is_none() {
+                        run_start = Some(page_idx);
+                    }
+                } else if let Some(start) = run_start.take() {
+                    self.vm.inval_gva_range(
+                        SLOT3_GPA + (start as u64) * PAGE_SIZE,
+                        ((page_idx - start) as u64) * PAGE_SIZE,
+                    )?;
+                }
+            }
+        }
+        if let Some(start) = run_start
+            && total_pages > start
+        {
+            self.vm.inval_gva_range(
+                SLOT3_GPA + (start as u64) * PAGE_SIZE,
+                ((total_pages - start) as u64) * PAGE_SIZE,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Apply the minimal ring invalidation required after an in-place reset or
+    /// cross-tenant swap:
+    /// - `need_full_inval` (e.g. Slot 1 VMA replaced): full `INVAL_RANGE(all)`.
+    /// - Otherwise, when Mode-B surgical `INVAL_RANGE` is supported (v3 `.ko`
+    ///   or `ring-emu`, or during the one-shot probe on `/dev/offscript-ring`):
+    ///   invalidate only contiguous `newly_private` Slot 3 GPA runs (recorded
+    ///   in `self.ring_dirty_scratch`) and/or `pt_tracker`'s changed high GVA
+    ///   ranges, keeping Slot 0's 2 MiB leaves and untouched Slot 3 pages warm.
+    /// - On v2 `/dev/offscript-ring` (`Some(false)`): use `backing_changed()`
+    ///   if any Slot 3 page became newly private, or `guest_pt_changed()`
+    ///   (`SET_GUEST_PML4`, which keeps `t->pages` pinned) if only guest PTs
+    ///   changed.
+    fn finish_ring_in_place_inval(
+        &mut self,
+        need_full_inval: bool,
+        has_newly_private: bool,
+        pt_tracker: &PtInvalTracker,
+        allow_guest_slot1_invlpg: bool,
+    ) -> Result<()> {
+        {
+            let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
+            ctrl.ring_inval_gva = 0;
+            ctrl.ring_inval_pages = 0;
+        }
+        if need_full_inval {
+            self.ring_surgical_probe = None;
+            self.ring_slot0_warm = false;
+            return self.vm.backing_changed();
+        }
+        let slot1_narrow = pt_tracker.slot1_narrow_range();
+        let guest_handles_slot1 = allow_guest_slot1_invlpg && slot1_narrow.is_some();
+        let need_host_pt =
+            pt_tracker.has_host_ranges() || (slot1_narrow.is_some() && !allow_guest_slot1_invlpg);
+
+        let write_guest_slot1_inval = |slot2: &mut HostMapping| {
+            if guest_handles_slot1
+                && let Some((gva, pages)) = slot1_narrow
+            {
+                let ctrl = unsafe { &mut *(slot2.as_mut_ptr() as *mut ControlPage) };
+                ctrl.ring_inval_gva = gva;
+                ctrl.ring_inval_pages = pages;
+            }
+        };
+
+        if !has_newly_private && !need_host_pt {
+            write_guest_slot1_inval(&mut self.slot2);
+            return Ok(());
+        }
+        let host_pt_surgical = !need_host_pt
+            || (pt_tracker.host_surgical_safe()
+                && !(slot1_narrow.is_some() && !allow_guest_slot1_invlpg));
+        match self.vm.surgical_mode_b_inval() {
+            Some(true) => {
+                if has_newly_private {
+                    self.ring_inval_slot3_bitmap()?;
+                }
+                if need_host_pt {
+                    if host_pt_surgical {
+                        for &(lo, hi) in &pt_tracker.ranges[..pt_tracker.len] {
+                            self.vm.inval_gva_range(lo, hi - lo)?;
+                        }
+                        write_guest_slot1_inval(&mut self.slot2);
+                    } else {
+                        self.ring_surgical_probe = None;
+                        self.ring_slot0_warm = false;
+                        self.vm.guest_pt_changed()?;
+                    }
+                } else {
+                    write_guest_slot1_inval(&mut self.slot2);
+                }
+                Ok(())
+            }
+            Some(false) => {
+                self.ring_surgical_probe = None;
+                self.ring_slot0_warm = false;
+                if has_newly_private {
+                    self.vm.backing_changed()
+                } else {
+                    self.vm.guest_pt_changed()
+                }
+            }
+            None => {
+                let counts = self.vcpu.ring_hw_pf_counts();
+                if host_pt_surgical && self.ring_slot0_warm && counts.is_some_and(|(_, m2)| m2 > 0)
+                {
+                    self.ring_surgical_probe = counts;
+                    if has_newly_private {
+                        self.ring_inval_slot3_bitmap()?;
+                    }
+                    if need_host_pt {
+                        for &(lo, hi) in &pt_tracker.ranges[..pt_tracker.len] {
+                            self.vm.inval_gva_range(lo, hi - lo)?;
+                        }
+                    }
+                    write_guest_slot1_inval(&mut self.slot2);
+                    Ok(())
+                } else {
+                    self.ring_surgical_probe = None;
+                    self.ring_slot0_warm = false;
+                    if has_newly_private {
+                        self.vm.backing_changed()
+                    } else {
+                        self.vm.guest_pt_changed()
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fetch and clear the ring module's Slot 3 dirty log (write-protecting
+    /// dirty leaves while keeping `Slot 0` and clean `L0` pages warm), OR-ing
+    /// reported pages into both `pending_dirty_bitmap` and `ring_private_pages`
+    /// (every logged dirty page is guaranteed to be pinned as `ps->wpage`).
+    fn ring_drain_dirty_clear_into_pending(&mut self) -> Result<()> {
+        self.ensure_ring_hotswap_bitmaps();
+        if self.dirty_log_dirty {
+            ensure!(
+                self.vm
+                    .ring_dirty_log_into(3, &mut self.ring_dirty_scratch, true)?,
+                "the ring module has no Slot 3 dirty log"
+            );
+            self.dirty_log_dirty = false;
+            for ((pending, priv_w), &w) in self
+                .pending_dirty_bitmap
+                .iter_mut()
+                .zip(self.ring_private_pages.iter_mut())
+                .zip(&self.ring_dirty_scratch)
+            {
+                *pending |= w;
+                *priv_w |= w;
+            }
+        }
+        Ok(())
     }
 
     /// [`Self::reset_slot3_and_vcpu`] on the ring. With `template` attached
     /// to the module ([`Self::ring_template_dirty_reset`]) one
     /// `OFFSCRIPT_RING_RESET_DIRTY` copies the template back over the pages
     /// the guest dirtied and write-protects them; every other page stays
-    /// mapped. Otherwise [`Self::ring_reload_slot3`] discards every private
-    /// page and the next run re-faults from the template. Returns the pages
-    /// restored (0 for a reload).
+    /// mapped. When the shell is in `ArmedDelta` mode on the same `L0` base
+    /// (e.g. after a zero-remap cross-tenant hot-swap), drains the dirty log
+    /// with `OFFSCRIPT_RING_DIRTY_CLEAR` and restores only the dirty/delta
+    /// pages in place. Otherwise [`Self::ring_reload_slot3`] discards every
+    /// private page and the next run re-faults from the template. Returns the
+    /// pages restored (0 for a reload).
     fn reset_ring_slot3_and_vcpu(
         &mut self,
         template: &MaterializedSnapshot,
@@ -3083,17 +3806,85 @@ impl WarmVm {
             template.slot3_len,
             self.slot3_len
         );
+        let mut has_newly_private = false;
+        let mut pt_tracker = PtInvalTracker::default();
         let reset_pages = if self.ring_template.is(template)
             && !self.slot3_private
             && self.slot3_memfd == template.memfd()
         {
+            self.pending_dirty_bitmap.fill(0);
+            self.dirty_log_dirty = false;
             self.vm.reset_dirty(3, 0)? as usize
+        } else if self.ring_template.has_kernel_template()
+            && !self.slot3_private
+            && self.base_l0_hash == template.base_l0_hash
+            && (template.slot1_sha256 == [0u8; 32] || template.slot1_sha256 == self.slot1_sha256)
+        {
+            self.ring_drain_dirty_clear_into_pending()?;
+            let clean = template.clean_slice();
+            let dst = self.slot3.as_mut_slice();
+            let mut count = 0usize;
+            for word_idx in 0..self.diverged_from_l0_bitmap.len() {
+                let prev = self.diverged_from_l0_bitmap[word_idx];
+                let dirty = self.pending_dirty_bitmap[word_idx];
+                let next = template.delta_page_bitmap[word_idx];
+                self.pending_dirty_bitmap[word_idx] = 0;
+                self.diverged_from_l0_bitmap[word_idx] = next;
+                let to_write = if prev == next {
+                    dirty
+                } else {
+                    prev | dirty | next
+                };
+                if to_write == 0 {
+                    continue;
+                }
+                let newly_private = to_write & !self.ring_private_pages[word_idx];
+                if newly_private != 0 {
+                    if !has_newly_private {
+                        self.ring_dirty_scratch.fill(0);
+                        has_newly_private = true;
+                    }
+                    self.ring_private_pages[word_idx] |= newly_private;
+                    self.ring_dirty_scratch[word_idx] |= newly_private;
+                }
+                let pt_mask = self.ring_guest_pt_bitmap[word_idx];
+                let mut w = to_write;
+                while w != 0 {
+                    let bit = w.trailing_zeros() as usize;
+                    let page_idx = word_idx * 64 + bit;
+                    let off = page_idx * PAGE_SIZE as usize;
+                    if off + PAGE_SIZE as usize <= self.slot3_len {
+                        let src_page = &clean[off..off + PAGE_SIZE as usize];
+                        let dst_page = &mut dst[off..off + PAGE_SIZE as usize];
+                        if (pt_mask & (1u64 << bit)) != 0 && dst_page != src_page {
+                            pt_tracker.record_changed_page(
+                                page_idx,
+                                dst_page,
+                                src_page,
+                                &self.ring_guest_pt_pages,
+                            );
+                        }
+                        dst_page.copy_from_slice(src_page);
+                        count += 1;
+                    }
+                    w &= w - 1;
+                }
+            }
+            if pt_tracker.dir_changed {
+                collect_guest_pt_pages_into(
+                    self.slot3.as_slice(),
+                    &mut self.ring_guest_pt_bitmap,
+                    &mut self.ring_guest_pt_pages,
+                );
+            }
+            self.ring_template.demote_to_delta();
+            count
         } else {
             self.ring_reload_slot3(template)?;
+            self.pending_dirty_bitmap.fill(0);
+            self.dirty_log_dirty = false;
             0
         };
-        self.pending_dirty_bitmap.fill(0);
-        self.dirty_log_dirty = false;
         let slot0 = self.slot0();
         template.top_vcpu.apply_to_guest(&mut self.vcpu, slot0)?;
         self.host_caps.reset(self.slot2.as_mut_slice());
@@ -3104,6 +3895,7 @@ impl WarmVm {
         ctrl.resume_generation = self.resume_generation;
         ctrl.rng_seed = seed_or_fresh(new_rng_seed);
         ctrl.wall_clock_ns = now_wall_ns();
+        self.finish_ring_in_place_inval(false, has_newly_private, &pt_tracker, false)?;
         Ok(reset_pages)
     }
 
@@ -3119,8 +3911,9 @@ impl WarmVm {
             template.slot3_len,
             self.slot3_len
         );
-        let attached = self.ring_template.is(template);
-        if attached {
+        let attached_any = self.ring_template.has_kernel_template();
+        let attached_same_view = self.ring_template.is_same_view(template);
+        if attached_any {
             self.vm.reset_dirty(3, OFFSCRIPT_RING_RESET_RECLAIM)?;
         }
         let same_backing = !self.slot3_private && self.slot3_memfd == template.memfd();
@@ -3133,7 +3926,10 @@ impl WarmVm {
         self.base_l0_hash = template.base_l0_hash;
         self.diverged_from_l0_bitmap
             .copy_from_slice(&template.delta_page_bitmap);
-        if !attached && !matches!(self.ring_template, RingTemplate::Unavailable) {
+        self.ring_private_pages.fill(0);
+        if attached_same_view {
+            self.ring_template = RingTemplate::Armed(Arc::clone(template.template_view()));
+        } else if !matches!(self.ring_template, RingTemplate::Unavailable) {
             if self
                 .vm
                 .set_slot_template(3, Some(template.template_view()))?
@@ -3145,6 +3941,17 @@ impl WarmVm {
                 self.ring_template = RingTemplate::Unavailable;
             }
         }
+        if !self.ring_guest_pt_bitmap.is_empty() {
+            // Read from `template.clean_slice()` (already mapped) rather than
+            // `self.slot3` right after `MADV_DONTNEED`, avoiding minor faults.
+            collect_guest_pt_pages_into(
+                template.clean_slice(),
+                &mut self.ring_guest_pt_bitmap,
+                &mut self.ring_guest_pt_pages,
+            );
+        }
+        self.ring_surgical_probe = None;
+        self.ring_slot0_warm = false;
         if same_backing {
             self.vm.backing_changed()
         } else {
@@ -3155,7 +3962,9 @@ impl WarmVm {
     /// Detach the ring Slot 3 template before the host writes Slot 3 pages
     /// the template does not hold (the guest would not see them).
     fn detach_ring_template(&mut self) -> Result<()> {
-        if matches!(self.ring_template, RingTemplate::Armed(_)) {
+        if self.ring_template.has_kernel_template() {
+            self.ring_surgical_probe = None;
+            self.ring_slot0_warm = false;
             self.vm.set_slot_template(3, None)?;
             self.ring_template = RingTemplate::Detached;
         }
@@ -3181,12 +3990,16 @@ impl WarmVm {
     pub fn reclaim_idle_cow(&mut self) -> Result<()> {
         if self.slot3_private {
             remap_memfd_cow_fixed(self.slot3_memfd, self.slot3.as_mut_ptr(), self.slot3_len)?;
+            self.ring_private_pages.fill(0);
             return self.after_slot3_cow_remap();
         }
-        if matches!(self.ring_template, RingTemplate::Armed(_)) {
+        if self.ring_template.has_kernel_template() {
             self.vm.reset_dirty(3, OFFSCRIPT_RING_RESET_RECLAIM)?;
         }
         madvise_dontneed(&self.slot3)?;
+        self.ring_private_pages.fill(0);
+        self.ring_surgical_probe = None;
+        self.ring_slot0_warm = false;
         self.vm.backing_changed()
     }
 
@@ -3227,12 +4040,14 @@ impl WarmVm {
         let slot0 = self.slot0();
         template.top_vcpu.apply_to_guest(&mut self.vcpu, slot0)?;
         self.host_caps.clear_state_only();
-        self.reset_spsc_ring()?;
+        self.reset_spsc_ring_checking(Some(template.clean_slice()))?;
         self.resume_generation = self.resume_generation.wrapping_add(1);
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
         ctrl.resume_generation = self.resume_generation;
         ctrl.rng_seed = seed_or_fresh(new_rng_seed);
         ctrl.wall_clock_ns = now_wall_ns();
+        ctrl.ring_inval_gva = 0;
+        ctrl.ring_inval_pages = 0;
         self.pending_dirty_bitmap.fill(0);
         // The ring's log was reset with Slot 3 (`OFFSCRIPT_RING_RESET_RECLAIM`).
         if self.dirty_log_dirty && !self.vm.is_ring() {
@@ -3256,6 +4071,8 @@ impl WarmVm {
             self.slot1_written_len = mat.cwasm_len;
             self.slot1_dirty_from_memfd = false;
             self.slot1_sha256 = mat.sha256;
+            self.ring_surgical_probe = None;
+            self.ring_slot0_warm = false;
             self.vm.backing_changed()?;
         }
         Ok(())
@@ -3295,6 +4112,10 @@ impl WarmVm {
     /// before writing so already-clean (idle-reclaimed) Slot 3 pages are not
     /// CoW-dirtied.
     fn reset_spsc_ring(&mut self) -> Result<()> {
+        self.reset_spsc_ring_checking(None)
+    }
+
+    fn reset_spsc_ring_checking(&mut self, clean_slot3: Option<&[u8]>) -> Result<()> {
         self.zero_stale_ingress();
         self.request_seq = 0;
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
@@ -3303,7 +4124,15 @@ impl WarmVm {
         ctrl.spsc_spin_us = 0;
         ctrl.flags &= !FLAG_SPSC_RING;
         let mailbox = unsafe { &raw mut (*(self.slot3.as_mut_ptr() as *mut OutputPage)).spsc };
-        let current = unsafe { ptr::read_volatile(mailbox) };
+        let current = match clean_slot3 {
+            Some(clean) => {
+                debug_assert!(clean.len() >= std::mem::size_of::<OutputPage>());
+                unsafe {
+                    ptr::read_volatile(&raw const (*(clean.as_ptr() as *const OutputPage)).spsc)
+                }
+            }
+            None => unsafe { ptr::read_volatile(mailbox) },
+        };
         let clean = SpscMailbox::default();
         let dirty = current.resp_seq != 0
             || current.resp_len != 0
@@ -3312,44 +4141,74 @@ impl WarmVm {
             || current._pad != clean._pad;
         if dirty {
             unsafe { ptr::write_volatile(mailbox, clean) };
-            self.ring_host_wrote_slot3()?;
+            self.ring_host_wrote_slot3_page(0)?;
         }
         Ok(())
     }
 
-    /// The host wrote Slot 3 behind the guest. On the ring with a template
-    /// attached, a page the guest has not written since its template was
-    /// attached (or reclaimed) reads from the template's shared view, which
-    /// the host write does not reach: drop the module's cached pages
-    /// (`INVAL_RANGE`, keeping the dirty log) so the guest's next touch takes
-    /// the host's private page, logged dirty. Pages the guest wrote are shared
-    /// with the host and need nothing, but the host cannot tell them apart
-    /// cheaply; the callers write only when Slot 3 differs from what they
-    /// need, which after a template reset is rare.
-    fn ring_host_wrote_slot3(&self) -> Result<()> {
-        if matches!(self.ring_template, RingTemplate::Armed(_)) {
-            self.vm.backing_changed()?;
+    /// The host wrote Slot 3 page `page_idx` behind the guest. On the ring
+    /// with a template attached, a page the guest has not written (and that is
+    /// not already in `ring_private_pages`) may still read from the template's
+    /// shared view: invalidate just that 4 KiB Slot 3 page on v3 `.ko` /
+    /// `ring-emu` (keeping Slot 0 and all other Slot 3 pages warm) or fall
+    /// back to `backing_changed()` on v2 `.ko` so the guest's next touch
+    /// adopts the host's private page. Pages already tracked in
+    /// `ring_private_pages` share `ps->wpage` with the host and need no
+    /// invalidation.
+    fn ring_host_wrote_slot3_page(&mut self, page_idx: usize) -> Result<()> {
+        if !self.ring_template.has_kernel_template() {
+            return Ok(());
         }
-        Ok(())
+        if let Some(w) = self.ring_private_pages.get_mut(page_idx / 64) {
+            let mask = 1u64 << (page_idx % 64);
+            if (*w & mask) != 0 {
+                return Ok(());
+            }
+            *w |= mask;
+        }
+        if self.vm.surgical_mode_b_inval() == Some(true) {
+            return self
+                .vm
+                .inval_gva_range(SLOT3_GPA + (page_idx as u64) * PAGE_SIZE, PAGE_SIZE);
+        }
+        self.ring_surgical_probe = None;
+        self.ring_slot0_warm = false;
+        self.vm.backing_changed()
     }
 
     /// Replace Slot 1 for a cross-tenant hot-swap.
     /// - Fast zero-`mmap` path (`prefer_inplace_memcpy == true` and both shell &
-    ///   target use `SLOT1_HOTSWAP_WINDOW`): copies `cwasm_bytes` (~32 KiB) in-place
-    ///   and zeros any tail up to `old_len` (**0 syscalls, 0 `mmap_lock`, 0 NPT flush**,
-    ///   while KVM still enforces `KVM_MEM_READONLY` on the guest!).
+    ///   target use `SLOT1_HOTSWAP_WINDOW`):
+    ///   - On KVM: copies `cwasm_bytes` (~32 KiB) in-place into the `MAP_PRIVATE`
+    ///     window and zeros any tail up to `old_len` (**0 syscalls, 0 `mmap_lock`,
+    ///     0 NPT flush**, while KVM enforces `KVM_MEM_READONLY` on the guest!).
+    ///   - On the ring: on the shell's first cross-tenant swap, transitions the
+    ///     window once to `MAP_SHARED | MAP_ANONYMOUS` (`PROT_READ | PROT_WRITE`)
+    ///     so subsequent swaps copy `cwasm_bytes` in-place while the module's
+    ///     read-only `FOLL_LONGTERM` pins stay coherent with host writes
+    ///     (**0 syscalls, 0 `mmap`, 0 `INVAL_RANGE`**).
     /// - Fallback path: `MAP_FIXED` onto `mat.memfd()` or `KVM_SET_USER_MEMORY_REGION`.
     ///
-    /// On the ring the window is a read-only shared mapping, so it always
-    /// remaps; the caller's `backing_changed` drops the old pins.
-    fn swap_slot1(&mut self, target: &Slot1Target<'_>, prefer_inplace_memcpy: bool) -> Result<()> {
+    /// Returns `Ok(true)` when Slot 1's backing VMA/pages changed (requiring
+    /// `INVAL_RANGE` on the ring), or `Ok(false)` when updated in place.
+    fn swap_slot1(&mut self, target: &Slot1Target<'_>, prefer_inplace_memcpy: bool) -> Result<bool> {
         let ring = self.vm.is_ring();
         if let (Some(Slot1Backing::HotSwapWindow(map)), Slot1Target::HotSwapWindow(mat)) =
             (self.slot1.as_mut(), target)
         {
-            if prefer_inplace_memcpy && !ring {
-                let dst = map.as_mut_slice();
+            if prefer_inplace_memcpy {
                 let new_len = mat.cwasm_bytes.len();
+                if ring && !self.slot1_dirty_from_memfd {
+                    // Transition once from read-only shared memfd (0 idle RSS)
+                    // to a writable `MAP_SHARED | MAP_ANONYMOUS` window.
+                    remap_shared_anon_fixed(map.as_mut_ptr(), map.len())?;
+                    map.as_mut_slice()[..new_len].copy_from_slice(&mat.cwasm_bytes);
+                    self.slot1_written_len = new_len;
+                    self.slot1_dirty_from_memfd = true;
+                    self.slot1_sha256 = mat.sha256;
+                    return Ok(true);
+                }
+                let dst = map.as_mut_slice();
                 dst[..new_len].copy_from_slice(&mat.cwasm_bytes);
                 if self.slot1_written_len > new_len {
                     dst[new_len..self.slot1_written_len].fill(0);
@@ -3357,13 +4216,13 @@ impl WarmVm {
                 self.slot1_written_len = new_len;
                 self.slot1_dirty_from_memfd = true;
                 self.slot1_sha256 = mat.sha256;
-                return Ok(());
+                return Ok(false);
             }
             mat.remap_ro_fixed(map.as_mut_ptr(), map.len(), ring)?;
             self.slot1_written_len = mat.cwasm_len;
             self.slot1_dirty_from_memfd = false;
             self.slot1_sha256 = mat.sha256;
-            return Ok(());
+            return Ok(true);
         }
 
         // General fallback (e.g. > 2 MiB Slot 1 image or shell initially had no Slot 1).
@@ -3411,7 +4270,7 @@ impl WarmVm {
         self.slot1_written_len = new_len;
         self.slot1_dirty_from_memfd = false;
         self.slot1_sha256 = new_sha;
-        Ok(())
+        Ok(true)
     }
 
     /// Sub-50 µs Tenant Hot-Swap on an existing live `VmFd`/`VcpuFd` shell:
@@ -3420,8 +4279,8 @@ impl WarmVm {
     ///   in-place delta swap! Overwrites Slot 1 `unit.cwasm` (~32 KiB) in-place,
     ///   copies ONLY the union of `(old L1 | old guest dirty | new L1)` 4 KiB pages
     ///   from `template.clean_slice()` (erasing 100% of Tenant A's pages back to `L0`
-    ///   or `L1_B` while keeping ALL ~530+ shared `L0` NPT entries + 14 MiB Slot 0
-    ///   NPT entries 100% HOT in hardware!), restores `template.top_vcpu`, zeros stale
+    ///   or `L1_B` while keeping ALL ~530+ shared `L0` NPT/shadow entries + Slot 0
+    ///   entries 100% HOT in hardware!), restores `template.top_vcpu`, zeros stale
     ///   Slot 2 ingress bytes, and bumps `resume_generation` + `rng_seed`.
     /// - **Different `L0` base fallback:** replaces Slot 1 & Slot 3 via `MAP_FIXED`.
     /// Returns `Ok(same_tenant)`.
@@ -3451,11 +4310,16 @@ impl WarmVm {
                 (&self.slot1, slot1),
                 (Some(Slot1Backing::HotSwapWindow(_)), Slot1Target::HotSwapWindow(_))
             );
+        let ring_in_place = can_zero_mmap
+            && self.vm.is_ring()
+            && !self.slot3_private
+            && self.ring_template.has_kernel_template();
 
-        self.swap_slot1(slot1, can_zero_mmap)?;
-        // On the ring the guest reads clean pages from the attached template
-        // (or pinned copies), which host copies into Slot 3 would not reach:
-        // it always reloads Slot 3.
+        let mut need_full_inval =
+            self.swap_slot1(slot1, can_zero_mmap && (!self.vm.is_ring() || ring_in_place))?;
+        let mut has_newly_private = false;
+        let mut pt_tracker = PtInvalTracker::default();
+
         if can_zero_mmap && !self.vm.is_ring() {
             self.drain_dirty_log_into_pending()?;
             let clean = template.clean_slice();
@@ -3478,11 +4342,67 @@ impl WarmVm {
                     w &= w - 1;
                 }
             }
+        } else if ring_in_place {
+            self.ring_drain_dirty_clear_into_pending()?;
+            let clean = template.clean_slice();
+            let dst = self.slot3.as_mut_slice();
+            for word_idx in 0..self.diverged_from_l0_bitmap.len() {
+                let prev = self.diverged_from_l0_bitmap[word_idx];
+                let dirty = self.pending_dirty_bitmap[word_idx];
+                let next = template.delta_page_bitmap[word_idx];
+                self.pending_dirty_bitmap[word_idx] = 0;
+                self.diverged_from_l0_bitmap[word_idx] = next;
+                let to_write = prev | dirty | next;
+                if to_write == 0 {
+                    continue;
+                }
+                let newly_private = to_write & !self.ring_private_pages[word_idx];
+                if newly_private != 0 {
+                    if !has_newly_private {
+                        self.ring_dirty_scratch.fill(0);
+                        has_newly_private = true;
+                    }
+                    self.ring_private_pages[word_idx] |= newly_private;
+                    self.ring_dirty_scratch[word_idx] |= newly_private;
+                }
+                let pt_mask = self.ring_guest_pt_bitmap[word_idx];
+                let mut w = to_write;
+                while w != 0 {
+                    let bit = w.trailing_zeros() as usize;
+                    let page_idx = word_idx * 64 + bit;
+                    let off = page_idx * PAGE_SIZE as usize;
+                    if off + PAGE_SIZE as usize <= self.slot3_len {
+                        let src_page = &clean[off..off + PAGE_SIZE as usize];
+                        let dst_page = &mut dst[off..off + PAGE_SIZE as usize];
+                        if (pt_mask & (1u64 << bit)) != 0 && dst_page != src_page {
+                            pt_tracker.record_changed_page(
+                                page_idx,
+                                dst_page,
+                                src_page,
+                                &self.ring_guest_pt_pages,
+                            );
+                        }
+                        dst_page.copy_from_slice(src_page);
+                    }
+                    w &= w - 1;
+                }
+            }
+            if pt_tracker.dir_changed {
+                collect_guest_pt_pages_into(
+                    self.slot3.as_slice(),
+                    &mut self.ring_guest_pt_bitmap,
+                    &mut self.ring_guest_pt_pages,
+                );
+            }
+            self.ring_template.demote_to_delta();
         } else if self.vm.is_ring() {
-            // Back to exactly the new template, attached to the module.
+            // Fallback (different L0 base or module without slot templates):
+            // reload Slot 3 onto the new template.
             self.ring_reload_slot3(template)?;
             self.pending_dirty_bitmap.fill(0);
             self.dirty_log_dirty = false;
+            // `ring_reload_slot3` already dropped every mapping.
+            need_full_inval = false;
         } else {
             template.remap_cow_fixed(self.slot3.as_mut_ptr(), self.slot3_len)?;
             self.slot3_memfd = template.memfd();
@@ -3513,7 +4433,7 @@ impl WarmVm {
         ctrl.rng_seed = seed_or_fresh(new_rng_seed);
         ctrl.wall_clock_ns = now_wall_ns();
         ctrl.flags = FLAG_REQUEST_LOOP | self.vm.control_flags();
-        self.vm.backing_changed()?;
+        self.finish_ring_in_place_inval(need_full_inval, has_newly_private, &pt_tracker, true)?;
         Ok(false)
     }
 
@@ -3552,12 +4472,19 @@ impl WarmVm {
                 (&self.slot1, slot1),
                 (Some(Slot1Backing::HotSwapWindow(_)), Slot1Target::HotSwapWindow(_))
             );
+        let ring_in_place = can_zero_mmap
+            && self.vm.is_ring()
+            && !self.slot3_private
+            && self.ring_template.has_kernel_template();
 
-        if self.slot1_sha256 != target_sha {
-            self.swap_slot1(slot1, can_zero_mmap)?;
-        }
+        let mut need_full_inval = if self.slot1_sha256 != target_sha {
+            self.swap_slot1(slot1, can_zero_mmap && (!self.vm.is_ring() || ring_in_place))?
+        } else {
+            false
+        };
+        let mut has_newly_private = false;
+        let mut pt_tracker = PtInvalTracker::default();
 
-        // As in `hot_swap_fixed`: the ring always remaps Slot 3.
         if can_zero_mmap && !self.vm.is_ring() {
             self.drain_dirty_log_into_pending()?;
             for (d, p) in self
@@ -3603,15 +4530,108 @@ impl WarmVm {
                     *w |= 1u64 << (idx % 64);
                 }
             }
+        } else if ring_in_place {
+            self.ring_drain_dirty_clear_into_pending()?;
+            for (d, p) in self
+                .diverged_from_l0_bitmap
+                .iter_mut()
+                .zip(self.pending_dirty_bitmap.iter_mut())
+            {
+                *d |= *p;
+                *p = 0;
+            }
+            let dst = self.slot3.as_mut_slice();
+            // 1. Copy target L1 pages and clear their bits so we don't double-copy them from L0.
+            for &(page_idx, ref data) in &l1_layer.pages {
+                let idx = page_idx as usize;
+                let off = idx * PAGE_SIZE as usize;
+                if off + PAGE_SIZE as usize <= self.slot3_len {
+                    let word_idx = idx / 64;
+                    let mask = 1u64 << (idx % 64);
+                    if (self.ring_private_pages[word_idx] & mask) == 0 {
+                        if !has_newly_private {
+                            self.ring_dirty_scratch.fill(0);
+                            has_newly_private = true;
+                        }
+                        self.ring_private_pages[word_idx] |= mask;
+                        self.ring_dirty_scratch[word_idx] |= mask;
+                    }
+                    let dst_page = &mut dst[off..off + PAGE_SIZE as usize];
+                    if (self.ring_guest_pt_bitmap[word_idx] & mask) != 0 && dst_page != data {
+                        pt_tracker.record_changed_page(
+                            idx,
+                            dst_page,
+                            data,
+                            &self.ring_guest_pt_pages,
+                        );
+                    }
+                    dst_page.copy_from_slice(data);
+                    if let Some(w) = self.diverged_from_l0_bitmap.get_mut(word_idx) {
+                        *w &= !mask;
+                    }
+                }
+            }
+            // 2. Restore any remaining old-tenant dirty/L1 pages back to clean L0.
+            let clean_l0 = l0_template.clean_slice();
+            for (word_idx, slot) in self.diverged_from_l0_bitmap.iter_mut().enumerate() {
+                let mut w = *slot;
+                *slot = 0;
+                if w == 0 {
+                    continue;
+                }
+                let newly_private = w & !self.ring_private_pages[word_idx];
+                if newly_private != 0 {
+                    if !has_newly_private {
+                        self.ring_dirty_scratch.fill(0);
+                        has_newly_private = true;
+                    }
+                    self.ring_private_pages[word_idx] |= newly_private;
+                    self.ring_dirty_scratch[word_idx] |= newly_private;
+                }
+                let pt_mask = self.ring_guest_pt_bitmap[word_idx];
+                while w != 0 {
+                    let bit = w.trailing_zeros() as usize;
+                    let page_idx = word_idx * 64 + bit;
+                    let off = page_idx * PAGE_SIZE as usize;
+                    if off + PAGE_SIZE as usize <= self.slot3_len {
+                        let src_page = &clean_l0[off..off + PAGE_SIZE as usize];
+                        let dst_page = &mut dst[off..off + PAGE_SIZE as usize];
+                        if (pt_mask & (1u64 << bit)) != 0 && dst_page != src_page {
+                            pt_tracker.record_changed_page(
+                                page_idx,
+                                dst_page,
+                                src_page,
+                                &self.ring_guest_pt_pages,
+                            );
+                        }
+                        dst_page.copy_from_slice(src_page);
+                    }
+                    w &= w - 1;
+                }
+            }
+            // 3. Record target L1 pages as the active diverged set.
+            for &(page_idx, _) in &l1_layer.pages {
+                let idx = page_idx as usize;
+                if let Some(w) = self.diverged_from_l0_bitmap.get_mut(idx / 64) {
+                    *w |= 1u64 << (idx % 64);
+                }
+            }
+            if pt_tracker.dir_changed {
+                collect_guest_pt_pages_into(
+                    self.slot3.as_slice(),
+                    &mut self.ring_guest_pt_bitmap,
+                    &mut self.ring_guest_pt_pages,
+                );
+            }
+            self.ring_template.demote_to_delta();
         } else {
-            // The host scatters `l1_layer` into Slot 3 below, which no
-            // template view holds.
             self.detach_ring_template()?;
             l0_template.remap_cow_fixed(self.slot3.as_mut_ptr(), self.slot3_len)?;
             self.slot3_memfd = l0_template.memfd();
             self.base_l0_hash = l0_template.base_l0_hash;
             self.after_slot3_cow_remap()?;
             self.diverged_from_l0_bitmap.fill(0);
+            self.ring_private_pages.fill(0);
             let dst = self.slot3.as_mut_slice();
             for &(page_idx, ref data) in &l1_layer.pages {
                 let idx = page_idx as usize;
@@ -3620,6 +4640,34 @@ impl WarmVm {
                 if let Some(w) = self.diverged_from_l0_bitmap.get_mut(idx / 64) {
                     *w |= 1u64 << (idx % 64);
                 }
+            }
+            // Re-arm `l0_template` on the ring so subsequent layered swaps stay
+            // zero-remap in `ArmedDelta` mode.
+            if self.vm.is_ring() && !matches!(self.ring_template, RingTemplate::Unavailable) {
+                if self
+                    .vm
+                    .set_slot_template(3, Some(l0_template.template_view()))?
+                {
+                    let words = self.pending_dirty_bitmap.len();
+                    self.ring_private_pages.resize(words, 0);
+                    self.ring_private_pages
+                        .copy_from_slice(&self.diverged_from_l0_bitmap);
+                    self.ring_template =
+                        RingTemplate::ArmedDelta(Arc::clone(l0_template.template_view()));
+                    if !self.ring_guest_pt_bitmap.is_empty() {
+                        collect_guest_pt_pages_into(
+                            self.slot3.as_slice(),
+                            &mut self.ring_guest_pt_bitmap,
+                            &mut self.ring_guest_pt_pages,
+                        );
+                    }
+                    need_full_inval = false;
+                } else {
+                    self.ring_template = RingTemplate::Unavailable;
+                    need_full_inval = true;
+                }
+            } else {
+                need_full_inval = self.vm.is_ring();
             }
             self.pending_dirty_bitmap.fill(0);
             if self.dirty_log_dirty && !self.vm.is_ring() {
@@ -3644,7 +4692,13 @@ impl WarmVm {
         ctrl.rng_seed = seed_or_fresh(new_rng_seed);
         ctrl.wall_clock_ns = now_wall_ns();
         ctrl.flags = FLAG_REQUEST_LOOP | self.vm.control_flags();
-        self.vm.backing_changed()?;
+        let allow_guest_slot1_invlpg = l1_layer.kind == SnapshotKind::L1AppDelta;
+        self.finish_ring_in_place_inval(
+            need_full_inval,
+            has_newly_private,
+            &pt_tracker,
+            allow_guest_slot1_invlpg,
+        )?;
         Ok(l1_layer.pages.len())
     }
 

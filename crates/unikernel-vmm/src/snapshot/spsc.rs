@@ -383,6 +383,7 @@ impl WarmVm {
                 link.exits.fetch_add(1, Ordering::Relaxed);
                 match exit {
                     Ok(VcpuExit::IoOut(HC_HTTP_RESPONSE, _)) => {
+                        self.finish_ring_turn();
                         link.parks.fetch_add(1, Ordering::Relaxed);
                         break;
                     }

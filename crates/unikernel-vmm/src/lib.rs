@@ -1603,7 +1603,7 @@ mod tests {
         let root = manifest.parent().unwrap().parent().unwrap();
         let ts_source = std::fs::read_to_string(root.join("examples/loop.ts"))
             .expect("reading examples/loop.ts");
-        let wasm = compile_with_offscript_cli("native_loop", "ts", &ts_source, &[]);
+        let wasm = compile_with_offscript_cli("native_loop", "ts", &ts_source, &["--mode", "native"]);
         let t_aot = Instant::now();
         let cwasm = precompile_for_unikernel(&wasm, 512 << 10).expect("precompiling native TS");
         let aot_ms = t_aot.elapsed().as_millis();
@@ -3408,6 +3408,170 @@ __es.module_host = (op, req) => { seen += 1; return "beta:" + req + ":" + seen; 
         vm.reset_and_reclaim_idle(&alpha.l1_template, [4, 4, 4, 4]).expect("reset_and_reclaim_idle");
         assert_clean(&vm, "reset_and_reclaim_idle");
         assert_eq!(vm.serve_request(b"zzz").unwrap().response, "alpha:3:1");
+        vm.shutdown().expect("clean shutdown");
+    }
+
+    #[test]
+    fn kvm_hot_swap_layered_on_l0_isolation_and_zero_slot0_refaults() {
+        let fix = shared_l0_fixture();
+        let ctx = pool::SharedKvmContext::new().expect("SharedKvmContext");
+        let unit_a = compile_split_unit(
+            fix,
+            "hotswap_a",
+            r#"
+let count = 0;
+const bag = [];
+__es.module_host = (op, req) => {
+    count += 1;
+    let sum = 0;
+    for (let i = 0; i < 64; i++) {
+        const arr = new Uint8Array(4096);
+        arr[0] = (count + i) & 0xff;
+        bag.push(arr);
+        sum += arr[0];
+    }
+    return "A:" + req + ":" + count + ":" + bag.length + ":" + sum;
+};
+"#,
+        );
+        let unit_b = compile_split_unit(
+            fix,
+            "hotswap_b",
+            r#"
+let seq = 10;
+const log = [];
+__es.module_host = (op, req) => {
+    seq += 2;
+    let acc = 0;
+    for (let i = 0; i < 48; i++) {
+        const s = "B-" + seq + "-" + i + "-" + "x".repeat(2048);
+        log.push(s);
+        acc += s.length;
+    }
+    return "B:" + req + ":" + seq + ":" + log.length + ":" + acc;
+};
+"#,
+        );
+        let unit_c = compile_split_unit(
+            fix,
+            "hotswap_c",
+            r#"
+let total = 100;
+const cache = new Map();
+__es.module_host = (op, req) => {
+    total += 3;
+    for (let i = 0; i < 64; i++) {
+        const v = new Int32Array(1024);
+        v[0] = total + i;
+        cache.set(req + ":" + total + ":" + i, v);
+    }
+    return "C:" + req + ":" + total + ":" + cache.size;
+};
+"#,
+        );
+
+        let req = RunRequest {
+            export_name: "wasi:cli/run@0.2.1#run",
+            call_kind: CALL_OFFSCRIPT_RUN,
+            gc_heap_initial_bytes: 2 << 20,
+            slot3_size_bytes: 16 << 20,
+            ..Default::default()
+        };
+        let build_tenant = |name: &str, unit: &[u8]| -> std::sync::Arc<pool::TenantApp> {
+            let mut b = snapshot::WarmVm::restore_from_layers(
+                ctx.kvm(),
+                &fix.kernel,
+                &fix.l0_template,
+                &[],
+                Some(unit),
+                [17, 18, 19, 20],
+                1,
+            )
+            .expect("booting tenant L1 builder");
+            let (l1, _) = b
+                .run_to_l1_checkpoint(&req, fix.l0_sha256, true)
+                .expect("capturing tenant L1");
+            drop(b);
+            std::sync::Arc::new(
+                pool::TenantApp::from_cwasm_and_l1(name, unit, &fix.l0_layer, l1)
+                    .expect("building TenantApp"),
+            )
+        };
+
+        let tenant_a = build_tenant("hotswap_a", &unit_a);
+        let tenant_b = build_tenant("hotswap_b", &unit_b);
+        let tenant_c = build_tenant("hotswap_c", &unit_c);
+
+        let expect_a = |turn: usize, payload: &str| {
+            let sum: usize = (0..64).map(|i| (turn + i) & 0xff).sum();
+            format!("A:{payload}:{turn}:{}:{sum}", turn * 64)
+        };
+        let expect_b = |turn: usize, payload: &str| {
+            let seq = 10 + 2 * turn;
+            let acc: usize = (0..48)
+                .map(|i| format!("B-{seq}-{i}-").len() + 2048)
+                .sum();
+            format!("B:{payload}:{seq}:{}:{acc}", turn * 48)
+        };
+        let expect_c = |turn: usize, payload: &str| {
+            let total = 100 + 3 * turn;
+            format!("C:{payload}:{total}:{}", turn * 64)
+        };
+
+        let (mut vms, _) =
+            pool::VmShellPool::spawn_parallel(&ctx, &fix.kernel, &[tenant_a.clone()], 1, 1)
+                .expect("spawning shell");
+        let mut vm = vms.pop().unwrap();
+
+        // Warm Tenant A with 2 state-mutating + GC-allocating turns.
+        assert_eq!(vm.serve_request(b"init1").unwrap().response, expect_a(1, "init1"));
+        assert_eq!(vm.serve_request(b"init2").unwrap().response, expect_a(2, "init2"));
+
+        // Cycle A -> B -> C -> A -> B -> C -> A -> B:
+        // first 3 swaps warm every tenant's L1 pages and resolve any one-shot probe;
+        // subsequent steady-state swaps verify zero state bleed AND zero Slot 0 2 MiB refaults.
+        let tenants = [&tenant_a, &tenant_b, &tenant_c];
+        let sequence = [1usize, 2, 0, 1, 2, 0, 1];
+        for (step, &tidx) in sequence.iter().enumerate() {
+            let before_counts = vm.ring_hw_pf_counts();
+            let stats = pool::VmShellPool::hot_swap_layered(
+                &mut vm,
+                &fix.l0_template,
+                tenants[tidx],
+                [0x100 + step as u64, 0x200, 0x300, 0x400],
+            )
+            .expect("hot_swap_layered_on_l0");
+            let payload1 = format!("s{step}t1");
+            let payload2 = format!("s{step}t2");
+            let r1 = vm.serve_request(payload1.as_bytes()).expect("turn 1 after swap");
+            let r2 = vm.serve_request(payload2.as_bytes()).expect("turn 2 after swap");
+            let (exp1, exp2) = match tidx {
+                0 => (expect_a(1, &payload1), expect_a(2, &payload2)),
+                1 => (expect_b(1, &payload1), expect_b(2, &payload2)),
+                _ => (expect_c(1, &payload1), expect_c(2, &payload2)),
+            };
+            assert_eq!(r1.response, exp1, "step {step} tenant {tidx} turn 1 isolation");
+            assert_eq!(r2.response, exp2, "step {step} tenant {tidx} turn 2 state");
+
+            if let (Some((pf0, m2_0)), Some((pf1, m2_1))) = (before_counts, vm.ring_hw_pf_counts()) {
+                let surgical = vm.ring_surgical_mode_b_inval();
+                let d_pf = pf1.saturating_sub(pf0);
+                let d_2m = m2_1.saturating_sub(m2_0);
+                eprintln!(
+                    "layered swap step={step} tenant={tidx} swap_us={} req1_us={} surgical={surgical:?} d_pf={d_pf} d_2m={d_2m}",
+                    stats.swap_micros, r1.kvm_run_micros
+                );
+                // After all 3 tenants have warmed the shell (step >= 3) and
+                // surgical Mode-B invalidation is active (ring-emu or v3 ring),
+                // Slot 0's 2 MiB leaves must NOT refault across swaps!
+                if step >= 3 && surgical == Some(true) {
+                    assert_eq!(
+                        d_2m, 0,
+                        "steady-state layered swap step {step} refaulted {d_2m} Slot 0 2 MiB leaves (d_pf={d_pf})"
+                    );
+                }
+            }
+        }
         vm.shutdown().expect("clean shutdown");
     }
 }

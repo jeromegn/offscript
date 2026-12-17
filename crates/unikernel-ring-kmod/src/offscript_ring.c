@@ -2239,12 +2239,92 @@ static long ring_get_dirty_log(struct ring_vm *vm, const struct offscript_ring_d
 }
 
 /*
- * The VMM replaced slot memory behind [start, end): besides the leaves, drop
- * the pages template slots cached there. Mode B has no reverse map from VAs
- * to slot pages, so it drops them all.
+ * Mode B, sub-range INVAL_RANGE on a template slot page @p that was walked as
+ * a guest page table: drop derived shadow leaves whose guest PTEs may differ
+ * once @ps is evicted. For a clean template page (no wpage), compare ps->tpage
+ * against the VMM's private page (if any) and zap only changed entry runs; for
+ * an already-private page (wpage may have been overwritten in place), zap its
+ * window (or set *@full_zap for PML4 / multi-site tables).
+ */
+static void ring_ps_inval_table(struct ring_vm *vm, struct ring_slot *s,
+				struct ring_pstate *ps, unsigned long p,
+				bool *full_zap)
+{
+	const u64 *old, *cur;
+	unsigned int shift, limit, idx;
+	u64 gva_base;
+	int run_start = -1;
+
+	if (!ps->pt_level || !vm->guest_pml4_gpa)
+		return;
+	if (ps->pt_multi || ps->pt_level > 4) {
+		*full_zap = true;
+		return;
+	}
+	shift = 12 + 9 * (ps->pt_level - 1);
+	gva_base = (u64)ps->pt_base_2m << 21;
+	limit = ps->pt_level == 4 ? 256 : 512;
+
+	if (ps->wpage) {
+		if (ps->pt_level == 4) {
+			*full_zap = true;
+			return;
+		}
+		if (gva_base < RING_USER_TOP)
+			ring_zap(vm, gva_base,
+				 min_t(u64, gva_base + ((u64)limit << shift), RING_USER_TOP));
+		return;
+	}
+	if (!ps->tpage) {
+		*full_zap = true;
+		return;
+	}
+	if (!ring_hva_private(s->uaddr + (p << PAGE_SHIFT)))
+		return;
+	if (copy_from_user(vm->pages,
+			   (const void __user *)(unsigned long)(s->uaddr + (p << PAGE_SHIFT)),
+			   PAGE_SIZE)) {
+		*full_zap = true;
+		return;
+	}
+	old = (const u64 *)page_address(ps->tpage);
+	cur = (const u64 *)vm->pages;
+	for (idx = 0; idx < limit; idx++) {
+		if (old[idx] != cur[idx]) {
+			if (run_start < 0)
+				run_start = idx;
+		} else if (run_start >= 0) {
+			u64 rs = gva_base + ((u64)run_start << shift);
+			u64 re = min_t(u64, gva_base + ((u64)idx << shift), RING_USER_TOP);
+
+			if (rs < RING_USER_TOP)
+				ring_zap(vm, rs, re);
+			run_start = -1;
+		}
+	}
+	if (run_start >= 0) {
+		u64 rs = gva_base + ((u64)run_start << shift);
+		u64 re = min_t(u64, gva_base + ((u64)limit << shift), RING_USER_TOP);
+
+		if (rs < RING_USER_TOP)
+			ring_zap(vm, rs, re);
+	}
+}
+
+/*
+ * Drop shadow leaves in [start, end) and any template-slot pstates cached in
+ * that GPA range. In mode B:
+ *  - full range [0, RING_USER_TOP) zaps everything and clears all templates;
+ *  - any overlap with a non-template used slot (no reverse map for potential
+ *    non-identity high-GVA aliases) falls back to a full clear;
+ *  - high mode-B GVAs overlap no slot GPAs and zap only [start, end), keeping
+ *    PML4[0] (Slot 0 2 MiB leaves, Slots 1..3) and template pstates warm;
+ *  - sub-ranges inside a template slot zap [start, end) and free only the
+ *    overlapping pstates (ring_ps_free unmaps every alias via ring_ps_leaves).
  */
 static void ring_inval(struct ring_vm *vm, u64 start, u64 end)
 {
+	bool full_zap = false;
 	unsigned int i;
 
 	if (start == 0 && end == RING_USER_TOP) {
@@ -2253,8 +2333,14 @@ static void ring_inval(struct ring_vm *vm, u64 start, u64 end)
 		return;
 	}
 	if (vm->guest_pml4_gpa) {
-		ring_inval(vm, 0, RING_USER_TOP);
-		return;
+		for (i = 0; i < OFFSCRIPT_RING_MAX_SLOTS; i++) {
+			struct ring_slot *s = &vm->slots[i];
+
+			if (s->used && !s->tmpl && end > s->gpa && start < s->gpa + s->size) {
+				ring_inval(vm, 0, RING_USER_TOP);
+				return;
+			}
+		}
 	}
 	ring_zap(vm, start, end);
 	for (i = 0; i < OFFSCRIPT_RING_MAX_SLOTS; i++) {
@@ -2266,9 +2352,14 @@ static void ring_inval(struct ring_vm *vm, u64 start, u64 end)
 			continue;
 		xa_for_each_range(&s->tmpl->pages, p, ps,
 				  (max(start, s->gpa) - s->gpa) >> PAGE_SHIFT,
-				  ((min(end, s->gpa + s->size) - s->gpa) >> PAGE_SHIFT) - 1)
+				  ((min(end, s->gpa + s->size) - s->gpa) >> PAGE_SHIFT) - 1) {
+			if (!full_zap && vm->guest_pml4_gpa && ps->pt_level)
+				ring_ps_inval_table(vm, s, ps, p, &full_zap);
 			ring_ps_free(vm, s->tmpl, p, ps, true);
+		}
 	}
+	if (full_zap)
+		ring_zap_all(vm);
 }
 
 static long ring_ioctl(struct file *file, unsigned int cmd, unsigned long arg)

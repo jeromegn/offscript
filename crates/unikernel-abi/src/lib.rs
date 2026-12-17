@@ -534,7 +534,14 @@ pub struct ControlPage {
     pub nvme_bar0_gpa: u64,
     /// Optional explicit physical MMIO BAR GPA override for modern `virtio-net 1.0` (`0` = PCI scan).
     pub virtio_net_mmio_gpa: u64,
-    pub _reserved: [u8; 4096 - 424],
+    /// On the CPL3 ring, optional `[ring_inval_gva, +ring_inval_pages * 4 KiB)`
+    /// Slot 1 permission-narrowing range to flush via `RING_SYSCALL_INVLPG` on
+    /// `resume_generation` change (keeps Slot 0 2 MiB leaves warm across
+    /// cross-tenant hot-swaps whose `.cwasm` `.text` page counts differ).
+    pub ring_inval_gva: u64,
+    pub ring_inval_pages: u32,
+    pub _ring_inval_pad: u32,
+    pub _reserved: [u8; 4096 - 440],
 }
 
 const _: () = assert!(core::mem::size_of::<ControlPage>() == 4096);

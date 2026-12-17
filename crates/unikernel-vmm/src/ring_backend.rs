@@ -56,6 +56,7 @@ use std::cell::Cell;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::ptr::{self, NonNull};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -211,7 +212,23 @@ pub trait RingDevice: Send + Sync {
     fn get_dirty_log(&self, _log: &RingDirtyLog) -> io::Result<()> {
         Err(io::Error::from_raw_os_error(libc::ENOTTY))
     }
+
+    /// Whether `OFFSCRIPT_RING_INVAL_RANGE` with a sub-range in Mode B zaps
+    /// only that GVA range without clearing Slot 0 or template `pstate`s:
+    /// `Some(true)` = surgical, `Some(false)` = upgrades to full clear (use
+    /// `SET_GUEST_PML4` instead to preserve `t->pages` pins), `None` = probe
+    /// once on first Mode-B PT change.
+    fn surgical_mode_b_inval(&self) -> Option<bool> {
+        Some(false)
+    }
+
+    /// Record the outcome of the one-shot Mode-B surgical `INVAL_RANGE` probe.
+    fn set_surgical_mode_b_inval(&self, _surgical: bool) {}
 }
+
+/// Process-wide probe cache for `/dev/offscript-ring` Mode-B surgical
+/// `INVAL_RANGE`: `0` = unknown, `1` = surgical, `2` = upgrades to full clear.
+static RING_KMOD_SURGICAL_INVAL: AtomicU8 = AtomicU8::new(0);
 
 /// `true` for the errors of a module that predates slot templates (an
 /// unknown ioctl is `ENOTTY`; some builds answer `EINVAL`).
@@ -354,6 +371,24 @@ impl RingDevice for OffscriptRingDevice {
 
     fn get_dirty_log(&self, log: &RingDirtyLog) -> io::Result<()> {
         self.ioctl_io(OFFSCRIPT_RING_GET_DIRTY_LOG, log)
+    }
+
+    fn surgical_mode_b_inval(&self) -> Option<bool> {
+        match RING_KMOD_SURGICAL_INVAL.load(Ordering::Relaxed) {
+            1 => Some(true),
+            2 => Some(false),
+            _ => None,
+        }
+    }
+
+    fn set_surgical_mode_b_inval(&self, surgical: bool) {
+        let val = if surgical { 1 } else { 2 };
+        let _ = RING_KMOD_SURGICAL_INVAL.compare_exchange(
+            0,
+            val,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
     }
 }
 
@@ -829,6 +864,46 @@ impl GuestVm {
         }
     }
 
+    /// Flush mirrored shadow page-table leaves after guest page tables in
+    /// Slot 3 changed, while keeping Slot 3's pinned template `pstate` cache
+    /// intact (`OFFSCRIPT_RING_SET_GUEST_PML4` zaps shadow leaves without
+    /// unpinning `t->pages`). KVM flushes its guest TLB via `set_sregs`.
+    #[inline]
+    pub(crate) fn guest_pt_changed(&self) -> Result<()> {
+        match self {
+            Self::Kvm(_) => Ok(()),
+            Self::Ring(dev) => dev.set_guest_pml4(PML4_GPA),
+        }
+    }
+
+    /// Surgically invalidate `[guest_virt_addr, guest_virt_addr + size)` via
+    /// `OFFSCRIPT_RING_INVAL_RANGE`.
+    #[inline]
+    pub(crate) fn inval_gva_range(&self, guest_virt_addr: u64, size: u64) -> Result<()> {
+        match self {
+            Self::Kvm(_) => Ok(()),
+            Self::Ring(dev) => dev.inval_range(&RingInvalRange {
+                guest_virt_addr,
+                size,
+            }),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn surgical_mode_b_inval(&self) -> Option<bool> {
+        match self {
+            Self::Kvm(_) => Some(false),
+            Self::Ring(dev) => dev.surgical_mode_b_inval(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_surgical_mode_b_inval(&self, surgical: bool) {
+        if let Self::Ring(dev) = self {
+            dev.set_surgical_mode_b_inval(surgical);
+        }
+    }
+
     /// The 2 MiB Slot 2 (`ControlPage` + ingress/response windows) mapping.
     /// The host rewrites Slot 2 between runs. KVM follows the host page tables,
     /// but the ring module pins the page a guest read faults in: with a private
@@ -967,6 +1042,19 @@ impl GuestVcpu {
         match self {
             Self::Kvm(v) => u64::from(v.get_tsc_khz().unwrap_or(4_500_000)),
             Self::Ring(r) => r.dev.tsc_khz(),
+        }
+    }
+
+    /// Cumulative `(hw_pf_resolved, hw_pf_2m_installed)` counters on a ring
+    /// vCPU (`None` on KVM).
+    #[inline]
+    pub(crate) fn ring_hw_pf_counts(&self) -> Option<(u64, u64)> {
+        match self {
+            Self::Kvm(_) => None,
+            Self::Ring(r) => {
+                let s = r.state();
+                Some((s.hw_pf_resolved, s.hw_pf_2m_installed))
+            }
         }
     }
 

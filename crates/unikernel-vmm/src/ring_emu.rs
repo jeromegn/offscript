@@ -132,7 +132,7 @@ impl RingDevice for RingEmulator {
     fn set_guest_pml4(&self, gpa: u64) -> Result<()> {
         let mut emu = self.lock();
         emu.guest_pml4 = gpa;
-        emu.inval_all();
+        emu.flush_all();
         Ok(())
     }
 
@@ -140,8 +140,18 @@ impl RingDevice for RingEmulator {
         let mut emu = self.lock();
         if range.size == RING_INVAL_ALL {
             emu.inval_all();
-        } else {
-            emu.drop_range(range.guest_virt_addr, range.size.div_ceil(PAGE_SIZE));
+        } else if range.size > 0 && range.guest_virt_addr < USER_TOP {
+            let start = range.guest_virt_addr & !(PAGE_SIZE - 1);
+            let end = if range.size > USER_TOP {
+                USER_TOP
+            } else {
+                range
+                    .guest_virt_addr
+                    .saturating_add(range.size)
+                    .next_multiple_of(PAGE_SIZE)
+                    .min(USER_TOP)
+            };
+            emu.inval_subrange(start, end);
         }
         Ok(())
     }
@@ -171,6 +181,10 @@ impl RingDevice for RingEmulator {
     fn tsc_khz(&self) -> u64 {
         self.lock().tsc_khz
     }
+
+    fn surgical_mode_b_inval(&self) -> Option<bool> {
+        Some(true)
+    }
 }
 
 #[derive(Copy, Clone)]
@@ -196,8 +210,13 @@ struct Track {
     dirty: Vec<u64>,
     /// With a template: pages whose contents live in the slot's own memory
     /// (the module's pinned writable pages); every other page reads from the
-    /// template. Always a superset of `dirty`.
+    /// template. Always a superset of `dirty` once touched.
     own: Vec<u64>,
+    /// With a template: pages that currently have a cached pstate (touched
+    /// since attach, `RESET_RECLAIM`, or `INVAL_RANGE`), mirroring
+    /// `offscript_ring.c`'s `t->pages` xarray. On first touch (`!seen`), a
+    /// host-private anonymous page is adopted into `own` and logged dirty.
+    seen: Vec<u64>,
     template: Option<Template>,
 }
 
@@ -283,6 +302,8 @@ struct Emu {
     loaded_fs: u64,
     loaded_gs: u64,
     tsc_khz: u64,
+    /// Open `/proc/self/pagemap` handle for `ring_hva_private` adoption checks.
+    pagemap: Option<std::fs::File>,
 }
 
 // SAFETY: raw slot pointers refer to host mappings the owner keeps alive
@@ -460,6 +481,7 @@ impl Emu {
             loaded_fs: 0,
             loaded_gs: 0,
             tsc_khz,
+            pagemap: std::fs::File::open("/proc/self/pagemap").ok(),
         })
     }
 
@@ -508,6 +530,7 @@ impl Emu {
         self.tracks[idx] = Track {
             dirty: vec![0; words],
             own: vec![0; words],
+            seen: vec![0; words],
             template: None,
         };
         self.slots[idx] = new;
@@ -521,6 +544,43 @@ impl Emu {
     fn detach_template(&mut self, idx: usize) {
         if self.tracks[idx].template.take().is_some() {
             self.tracks[idx].own.fill(0);
+            self.tracks[idx].seen.fill(0);
+        }
+    }
+
+    /// Mirror `offscript_ring.c:ring_hva_private`: is the host page at `hva`
+    /// already private anonymous memory (never faulting anything in)?
+    fn is_hva_private(&self, hva: usize) -> bool {
+        use std::os::unix::fs::FileExt;
+        const PRESENT: u64 = 1 << 63;
+        const SWAPPED: u64 = 1 << 62;
+        const FILE_OR_SHARED: u64 = 1 << 61;
+        let Some(ref file) = self.pagemap else {
+            return false;
+        };
+        let mut buf = [0u8; 8];
+        let off = ((hva as u64) >> 12) * 8;
+        if file.read_exact_at(&mut buf, off).is_err() {
+            return false;
+        }
+        let e = u64::from_le_bytes(buf);
+        (e & PRESENT != 0 && e & FILE_OR_SHARED == 0) || e & SWAPPED != 0
+    }
+
+    /// Mirror `offscript_ring.c:ring_ps_get(adopt=true)`: on first touch of a
+    /// template slot page after attach, `RESET_RECLAIM`, or `INVAL_RANGE`, a
+    /// slot page the VMM already holds as private anonymous memory is adopted
+    /// as the slot's own page and logged dirty.
+    fn ensure_template_pstate(&mut self, idx: usize, p: u64) {
+        let Some(slot) = self.slots[idx] else { return };
+        if self.tracks[idx].template.is_none() || bit(&self.tracks[idx].seen, p) {
+            return;
+        }
+        set_bit(&mut self.tracks[idx].seen, p);
+        let hva = slot.host as usize + (p * PAGE_SIZE) as usize;
+        if !bit(&self.tracks[idx].own, p) && self.is_hva_private(hva) {
+            set_bit(&mut self.tracks[idx].own, p);
+            set_bit(&mut self.tracks[idx].dirty, p);
         }
     }
 
@@ -596,8 +656,11 @@ impl Emu {
         if enable {
             let gpa = self.template_window(t.template_userspace_addr, t.template_size)?;
             let track = &mut self.tracks[idx];
-            // Pages written so far keep their contents; the rest are clean.
-            track.own.copy_from_slice(&track.dirty);
+            // Match `offscript_ring.c:ring_set_template`: fresh pstate cache and
+            // cleared dirty bitmap; host-private pages adopt lazily on touch.
+            track.dirty.fill(0);
+            track.own.fill(0);
+            track.seen.fill(0);
             track.template = Some(Template {
                 gpa,
                 size: t.template_size,
@@ -626,6 +689,7 @@ impl Emu {
                 if reclaim {
                     self.rmap_update(slot.gpa + off, |_| 0);
                     clear_bit(&mut self.tracks[idx].own, p);
+                    clear_bit(&mut self.tracks[idx].seen, p);
                 } else {
                     self.rmap_update(slot.gpa + off, |e| e & !RW);
                     // SAFETY: page `p` lies inside the slot, and inside the
@@ -645,6 +709,11 @@ impl Emu {
                 }
                 count += 1;
             }
+        }
+        if reclaim {
+            self.tracks[idx].own.fill(0);
+            self.tracks[idx].seen.fill(0);
+            self.flush_all();
         }
         r.pages_reset = count;
         Ok(())
@@ -691,6 +760,7 @@ impl Emu {
     /// page from the template and moves aliases off the template page.
     fn touch_for_write(&mut self, idx: usize, p: u64) {
         let Some(slot) = self.slots[idx] else { return };
+        self.ensure_template_pstate(idx, p);
         let track = &mut self.tracks[idx];
         if let Some(tpl) = track.template
             && !bit(&track.own, p)
@@ -756,9 +826,10 @@ impl Emu {
 
     /// The guest's view of `len` bytes at `gpa` (one page at most): the
     /// template while a template slot's page is clean, else slot memory.
-    fn gpa_view(&self, gpa: u64, len: u64) -> Option<*const u8> {
+    fn gpa_view(&mut self, gpa: u64, len: u64) -> Option<*const u8> {
         let s = self.slot_covering(gpa, len)?;
         let off = gpa - s.gpa;
+        self.ensure_template_pstate(s.idx, off / PAGE_SIZE);
         let track = &self.tracks[s.idx];
         if let Some(tpl) = track.template
             && off < tpl.size
@@ -771,14 +842,14 @@ impl Emu {
         Some(unsafe { s.host.add(off as usize) })
     }
 
-    fn read_gpa_u64(&self, gpa: u64) -> Option<u64> {
+    fn read_gpa_u64(&mut self, gpa: u64) -> Option<u64> {
         let p = self.gpa_view(gpa, 8)?;
         // SAFETY: 8 readable bytes (checked above).
         Some(unsafe { ptr::read_unaligned(p.cast::<u64>()) })
     }
 
     /// Walk the guest's own tables for `gva`.
-    fn walk_guest(&self, gva: u64) -> Option<Leaf> {
+    fn walk_guest(&mut self, gva: u64) -> Option<Leaf> {
         if gva >= USER_TOP {
             return None;
         }
@@ -806,7 +877,7 @@ impl Emu {
     }
 
     /// The slot and GPA behind `len <= 4 KiB - (gva % 4 KiB)` bytes at `gva`.
-    fn guest_gpa(&self, gva: u64, len: u64, write: bool) -> Option<(Slot, u64)> {
+    fn guest_gpa(&mut self, gva: u64, len: u64, write: bool) -> Option<(Slot, u64)> {
         let leaf = self.walk_guest(gva)?;
         let gpa = leaf.base + (gva & (leaf.size - 1));
         let slot = self.slot_covering(gpa, len)?;
@@ -834,7 +905,7 @@ impl Emu {
         })
     }
 
-    fn read_guest(&self, gva: u64, buf: &mut [u8]) -> Option<()> {
+    fn read_guest(&mut self, gva: u64, buf: &mut [u8]) -> Option<()> {
         for item in Self::chunks(gva, buf.len()) {
             let (va, off, n) = item?;
             let (_, gpa) = self.guest_gpa(va, n as u64, false)?;
@@ -958,6 +1029,7 @@ impl Emu {
                 (gpa, rw)
             }
             Some(tpl) => {
+                self.ensure_template_pstate(slot.idx, p);
                 let track = &self.tracks[slot.idx];
                 if bit(&track.own, p) {
                     (gpa, rw && bit(&track.dirty, p))
@@ -1058,15 +1130,56 @@ impl Emu {
     }
 
     /// `INVAL_RANGE(all)` / `SET_GUEST_PML4`: [`Self::flush_all`], and the
-    /// module unpins its writable copies, so clean pages of a template slot
-    /// read from the template again.
+    /// module drops its cached template pstates (`ring_tmpl_clear_all`),
+    /// keeping the dirty bitmap; host-private pages adopt lazily on next touch.
     fn inval_all(&mut self) {
         self.flush_all();
         for track in &mut self.tracks {
             if track.template.is_some() {
-                for (o, d) in track.own.iter_mut().zip(&track.dirty) {
-                    *o &= *d;
+                track.seen.fill(0);
+                track.own.fill(0);
+            }
+        }
+    }
+
+    /// Surgical `INVAL_RANGE` for aligned `[start, end)` (`0 <= start <= end <= USER_TOP`),
+    /// mirroring v3 `offscript_ring.c:ring_inval`.
+    fn inval_subrange(&mut self, start: u64, end: u64) {
+        if start >= end {
+            return;
+        }
+        if start == 0 && end == USER_TOP {
+            self.inval_all();
+            return;
+        }
+        if self.guest_pml4 != 0 {
+            for slot in self.slots.iter().flatten() {
+                if self.tracks[slot.idx].template.is_none()
+                    && end > slot.gpa
+                    && start < slot.gpa + slot.len
+                {
+                    self.inval_all();
+                    return;
                 }
+            }
+        }
+        self.drop_range(start, (end - start) / PAGE_SIZE);
+        for idx in 0..OFFSCRIPT_RING_MAX_SLOTS as usize {
+            let Some(slot) = self.slots[idx] else { continue };
+            let Some(tpl) = self.tracks[idx].template else { continue };
+            if end <= slot.gpa || start >= slot.gpa + slot.len {
+                continue;
+            }
+            let p_lo = (start.max(slot.gpa) - slot.gpa) / PAGE_SIZE;
+            let p_hi = (end.min(slot.gpa + slot.len) - slot.gpa) / PAGE_SIZE;
+            for p in p_lo..p_hi {
+                let off = p * PAGE_SIZE;
+                self.rmap_update(slot.gpa + off, |_| 0);
+                if off < tpl.size {
+                    self.rmap_update(tpl.gpa + off, |_| 0);
+                }
+                clear_bit(&mut self.tracks[idx].own, p);
+                clear_bit(&mut self.tracks[idx].seen, p);
             }
         }
     }
