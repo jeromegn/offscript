@@ -144,6 +144,33 @@ three `http-bench` processes on CPUs 6–7, 8–9, 10–11. No errors in any run
   83,559 requests): the queue hop costs 1–2%. At 1 client the inline path
   makes the two builds equal.
 
+## Ring and KVM
+
+The same build (`0d396368d`) was measured on both backends, against host
+userspace, in the bare-metal v2 rematch of
+[`docs/unikernel-cpl3-ring.md`](unikernel-cpl3-ring.md) (Real application:
+Hono + Zod + Preact; same layouts, 2 s warm-up with the timed clients).
+There both backends serve the same KVM-captured snapshots, bundle and
+unbundled `app.mjs`. With batch turns on, one VM exit carried 27–30
+requests under load (19 on SSR at 1 worker) on both backends, and the ring
+served 1.21–1.23× KVM on `/json` and `/fixed` and 1.37–1.40× on SSR:
+
+| Workers, route | Host userspace (bundle) | Ring | KVM |
+| --- | ---: | ---: | ---: |
+| 1, `GET /fixed` | 56,903 | 38,324 | 31,697 |
+| 1, `POST /json` | 33,810 | 23,316 | 19,135 |
+| 1, `GET /ssr` | 5,344 | 4,653 | 3,331 |
+| 4, `GET /fixed` | 239,683 | 158,132 | 129,291 |
+| 4, `POST /json` | 137,946 | 93,747 | 76,743 |
+| 4, `GET /ssr` | 21,211 | 18,538 | 13,212 |
+
+(req/s, medians of 3, from the bundle; the unbundled `app.mjs` is 1–6%
+lower.) The rematch's ring `app.mjs` rows are within 0.5–3.3% of the
+batch-turn column above, which was measured from a ring-captured `app.mjs`
+snapshot. `--stateless-reset`, which
+keeps one request per turn, is covered there too: on the ring it currently
+pays a full shadow-table refault per request.
+
 ## Remaining costs
 
 - **The queue hop.** With two or more connections open, every request goes
