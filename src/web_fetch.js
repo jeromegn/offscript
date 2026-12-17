@@ -13,6 +13,9 @@ const TypeErrorCtor=TypeError, RangeErrorCtor=RangeError;
 const tag=Symbol.toStringTag;
 function define(o,k,d){setPrototype(d,null);return defineIntrinsic(o,k,d)}
 let classes;
+// Set by the VM HTTP bridge (`vmEgress(_, 2)`): string bodies turned into
+// streams keep their text for `vmEgress`.
+let vmStash=false;
 function initialize(){
 if(classes!==undefined)return classes;
 const hostTransport=undefined;
@@ -43,7 +46,7 @@ function extract(v,uploadLimit){
  if(typeof v==='string')return body(v,undefined,'text/plain;charset=UTF-8');
  const blob=op(uploadLimit===undefined?7:93,v,uploadLimit);return body(blob,undefined,op(11,blob,undefined)||null);
 }
-function bodyStream(b){if(b===null)return null;if(b.stream===undefined){if(!b.used&&b.fetchCell!==undefined){const cell=b.fetchCell;b.stream=fetchStream(cell);b.source=undefined;cell.body=undefined;watchFetchStream(b.stream,cell);b.fetchCell=undefined;return b.stream}b.stream=op(12,op(7,b.used?'':b.source,undefined),undefined);b.source=undefined;if(b.used){const ss=streamState(b.stream);invokeStream(10,ss.c.object,undefined);invokeStream(0,b.stream,undefined);ss.disturbed=true}}return b.stream}
+function bodyStream(b){if(b===null)return null;if(b.stream===undefined){if(!b.used&&b.fetchCell!==undefined){const cell=b.fetchCell;b.stream=fetchStream(cell);b.source=undefined;cell.body=undefined;watchFetchStream(b.stream,cell);b.fetchCell=undefined;return b.stream}const text=b.source;b.stream=op(12,op(7,b.used?'':text,undefined),undefined);b.source=undefined;if(b.used){const ss=streamState(b.stream);invokeStream(10,ss.c.object,undefined);invokeStream(0,b.stream,undefined);ss.disturbed=true}else if(vmStash&&typeof text==='string')streamState(b.stream).vmText=text}return b.stream}
 function copyBody(b){if(b===null)return null;if(b.fetchCell!==undefined&&b.stream===undefined)bodyStream(b);if(unusable(b))op(47,'Body is disturbed or locked',undefined);if(b.stream===undefined){const clone=body(b.source,undefined,b.type);clone.length=b.length;clone.fetchCell=b.fetchCell;return clone;}const pair=op(41,b.stream,function(value){return op(42,value,undefined)});b.stream=pair[0];const clone=body(undefined,pair[1],b.type);clone.known=b.known;clone.length=b.length;clone.fetchCell=b.fetchCell;return clone}
 function mime(s){return op(2,s.headers,'content-type')}
 function convert(source,kind,s){
@@ -290,6 +293,25 @@ function fetch(input,init=undefined){
  return result;
 }
 
+// The VM HTTP bridge's egress (`serialize` in src/unikernel_vm.rs), not used
+// by scripts' own Fetch calls. Phase 0: [status, sorted header list] of a
+// Response, undefined for anything else. Phase 1: consume a body whose text is
+// already known (a buffered source, or an untouched stream made from a string)
+// as text() would and return that text; undefined when it must be read.
+// Phase 2 (once, at `$init`): start keeping string bodies' text on the streams
+// made from them, so other programs never retain it.
+function vmEgress(v,phase){
+ if(phase===2){vmStash=true;return undefined}
+ const s=probe(v);if(s===undefined||s.kind!==1)return undefined;
+ if(phase===0)return [s.status,op(4,s.headers,undefined)];
+ const b=s.body;if(b===null)return '';
+ if(b.fetchCell!==undefined)return undefined;
+ let text;
+ if(b.stream===undefined){if(b.used||b.source===undefined)return undefined;text=b.source;b.source=undefined;b.used=true}
+ else{const ss=streamState(b.stream);text=ss.vmText;if(text===undefined||ss.disturbed||ss.reader!==undefined||ss.status!=='readable')return undefined;ss.vmText=undefined;invokeStream(10,ss.c.object,undefined);invokeStream(0,b.stream,undefined);ss.disturbed=true}
+ return op(6,text,0);
+}
+define(__es,'vm_egress',{value:vmEgress,writable:true,configurable:true});
 op(73,abandonFetch,undefined);op(40,fetch,undefined);classes=[Request,Response,fetch,consume,bodyAccess];setPrototype(classes,null);return classes;
 }
 op=__es.fetch_register(initialize);
