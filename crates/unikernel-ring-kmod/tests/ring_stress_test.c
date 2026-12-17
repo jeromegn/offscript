@@ -5,8 +5,8 @@
  *   ring_stress_test [test...]      (default: all)
  *
  * Tests: api regs regs_copy rtt paging wx inval modeb faults spin1 timer perf
- *        cow alias tmpl tdirty treset treclaim tinval talias tfpu terrors
- *        unmap kill churn errors shstk leaks
+ *        cow alias tmpl tdirty treset treclaim tinval talias tptsurgical
+ *        tfaultret tfpu terrors unmap kill churn errors shstk leaks
  * Exit status is the number of failed checks (0 = pass).
  */
 #include "ring_test_util.h"
@@ -1823,6 +1823,281 @@ static void test_talias(void)
 }
 
 /*
+ * Mode B, RESET_DIRTY (flags 0): surgical per-entry guest page-table
+ * invalidation keeps unrelated shadow mappings warm (e.g. PML4[0] runtime and
+ * code stay mapped with zero refaults when PML4[2] demand-commits new pages or
+ * allocates a new guest PT page), while dropping only changed entries. Also
+ * exercises multi-site guest PT aliasing (full-zap fallback and recovery).
+ */
+static void test_tptsurgical(void)
+{
+	/* Template slot page indices used for guest page tables (zeroed before attach). */
+	enum {
+		T_PML4 = 1399,		/* Level 4 guest PML4 itself in the template slot */
+		T_PDPT2 = 1400,
+		T_PD2 = 1401,
+		T_PT20 = 1402,
+		T_PT_NEW = 1403,	/* inside TS_TPAGES, write-first (!ps->tpage) */
+		T_PDPT_M1 = 1404,
+		T_PD_M1 = 1405,
+		T_PDPT_M2 = 1406,
+		T_PD_M2 = 1407,
+		T_PT_MULTI = 1408,	/* linked into both PML4[3] and PML4[4] */
+		T_PD_L3 = 1409,		/* dynamic Level-3 (PDPT_2[1]) child PD */
+		T_PT_L3 = 1410,
+		T_PDPT_L4 = 1411,	/* dynamic Level-4 (PML4[5]) child PDPT */
+		T_PD_L4 = 1412,
+		T_PT_L4 = 1413,
+		T_PT_PAST = 1700,	/* past TS_TPAGES (all-zero template tail) */
+	};
+	const uint64_t PML4_0_TMPL = 0x40200000ULL;	/* 16 clean template pages in PML4[0] */
+	const uint64_t PML4_0_SLOT3 = 0x40300000ULL;	/* clean non-template Slot 3 page in PML4[0] */
+	const uint64_t PML4_2_CLEAN = 0x010000000000ULL;/* 4 clean pages in PT_2_0[0..3] */
+	const uint64_t PML4_2_RUN = 0x010000004000ULL;	/* 8 unmapped pages in PT_2_0[4..11] */
+	const uint64_t PML4_2_DYN = 0x010000400000ULL;	/* PD_2[2]: unmapped in L1 */
+	const uint64_t PML4_2_REUSE = 0x010000600000ULL;/* PD_2[3]: unmapped in L1 */
+	const uint64_t PML4_2_PAST = 0x010000800000ULL;	/* PD_2[4]: unmapped in L1 */
+	const uint64_t PML4_2_L3 = 0x010040000000ULL;	/* PDPT_2[1]: unmapped 1 GiB window */
+	const uint64_t PML4_3_BASE = 0x018000000000ULL;	/* multi-site site A */
+	const uint64_t PML4_4_BASE = 0x020000000000ULL;	/* multi-site site B */
+	const uint64_t PML4_5_L4 = 0x028000000000ULL;	/* PML4[5]: unmapped 512 GiB window */
+	const uint64_t TMPL_RW_BASE = 0x030000000000ULL;/* PML4[6]: tenant R/W alias to PT pages */
+	struct vm vm;
+	struct gpt g;
+	struct tslot ts;
+	uint8_t *bh, *sh;
+	uint64_t pf0, pages, i, pml4_gpa;
+	static const uint64_t pt_pages[] = {
+		T_PML4, T_PDPT2, T_PD2, T_PT20, T_PT_NEW,
+		T_PDPT_M1, T_PD_M1, T_PDPT_M2, T_PD_M2, T_PT_MULTI,
+		T_PD_L3, T_PT_L3, T_PDPT_L4, T_PD_L4, T_PT_L4,
+	};
+
+#define TMPL_GPA(pg) (BIG_GPA + (uint64_t)(pg) * 4096ULL)
+#define TMPL_RW(pg)  (TMPL_RW_BASE + (uint64_t)(pg) * 4096ULL)
+
+	modeb_setup(&vm, &g, &bh, &sh);
+	tslot_open(&ts, true);
+	*(uint64_t *)sh = 0x51515151ULL;
+	*(uint64_t *)(vm.data + 0x1000) = 0x20012001ULL;
+
+	for (i = 0; i < sizeof(pt_pages) / sizeof(pt_pages[0]); i++)
+		memset(&ts.src[pt_pages[i] * 512], 0, 4096);
+
+	/* PML4[0] clean mappings: 16 template pages + non-template Slot 3 + Slot 1 data. */
+	for (i = 0; i < 16; i++)
+		gpt_map(&g, PML4_0_TMPL + i * 4096, TMPL_GPA(512 + i) | G_P | G_RW | G_NX, 1);
+	gpt_map(&g, PML4_0_SLOT3, SMALL_GPA | G_P | G_RW | G_NX, 1);
+
+	/* PML4[6]: tenant-writable view of the template PT pages so CPL3 can mutate them. */
+	for (i = 0; i < sizeof(pt_pages) / sizeof(pt_pages[0]); i++)
+		gpt_map(&g, TMPL_RW(pt_pages[i]), TMPL_GPA(pt_pages[i]) | G_P | G_RW | G_NX, 1);
+	gpt_map(&g, TMPL_RW(T_PT_PAST), TMPL_GPA(T_PT_PAST) | G_P | G_RW | G_NX, 1);
+
+	/* Copy PML4 (with PML4[0] and PML4[6]) into template page T_PML4, then wire PML4[2..4]. */
+	memcpy(&ts.src[T_PML4 * 512], gpa_ptr(&vm, PT_BASE), 4096);
+	ts.src[T_PML4 * 512 + 2] = TMPL_GPA(T_PDPT2) | G_P | G_RW;
+	ts.src[T_PML4 * 512 + 3] = TMPL_GPA(T_PDPT_M1) | G_P | G_RW;
+	ts.src[T_PML4 * 512 + 4] = TMPL_GPA(T_PDPT_M2) | G_P | G_RW;
+
+	/* PML4[2] clean template hierarchy: PDPT_2 -> PD_2 -> PT_2_0[0..3]. */
+	ts.src[T_PDPT2 * 512 + 0] = TMPL_GPA(T_PD2) | G_P | G_RW;
+	ts.src[T_PD2 * 512 + 0] = TMPL_GPA(T_PT20) | G_P | G_RW;
+	for (i = 0; i < 4; i++)
+		ts.src[T_PT20 * 512 + i] = TMPL_GPA(100 + i) | G_P | G_RW | G_NX;
+
+	/* Multi-site hierarchy: PML4[3] and PML4[4] both point to T_PT_MULTI. */
+	ts.src[T_PDPT_M1 * 512 + 0] = TMPL_GPA(T_PD_M1) | G_P | G_RW;
+	ts.src[T_PD_M1 * 512 + 0] = TMPL_GPA(T_PT_MULTI) | G_P | G_RW;
+	ts.src[T_PDPT_M2 * 512 + 0] = TMPL_GPA(T_PD_M2) | G_P | G_RW;
+	ts.src[T_PD_M2 * 512 + 0] = TMPL_GPA(T_PT_MULTI) | G_P | G_RW;
+	ts.src[T_PT_MULTI * 512 + 0] = TMPL_GPA(200) | G_P | G_RW | G_NX;
+
+	CHECK(!ring_set_slot(vm.fd, 2, BIG_GPA, TS_SIZE, ts.mem, 0), "slot 2");
+	CHECK(!ring_set_template(vm.fd, 2, ts.tmpl, TS_TSIZE, OFFSCRIPT_RING_TEMPLATE_ENABLE), "template");
+	pml4_gpa = TMPL_GPA(T_PML4);
+	CHECK(!ioctl(vm.fd, OFFSCRIPT_RING_SET_GUEST_PML4, &pml4_gpa), "SET_GUEST_PML4 template");
+
+	/* Turn 1: populate PML4[0] and clean PML4[2] shadow PTEs. */
+	CHECK(tn_read(&vm, DATA_GPA + 0x1000) == 0x20012001ULL, "PML4[0] data read");
+	CHECK(tn_read(&vm, PML4_0_SLOT3) == 0x51515151ULL, "PML4[0] slot 3 read");
+	CHECK(tn_sum(&vm, PML4_0_TMPL, 16 * 4096, 4096) == tpat_sum(512, 16), "PML4[0] template sum");
+	CHECK(tn_sum(&vm, PML4_2_CLEAN, 4 * 4096, 4096) == tpat_sum(100, 4), "PML4[2] clean sum");
+
+	/* Baseline warm read: zero faults. */
+	pf0 = vm.run->hw_pf_resolved;
+	CHECK(tn_read(&vm, DATA_GPA + 0x1000) == 0x20012001ULL, "warm data read");
+	CHECK(tn_read(&vm, PML4_0_SLOT3) == 0x51515151ULL, "warm slot 3 read");
+	CHECK(tn_sum(&vm, PML4_0_TMPL, 16 * 4096, 4096) == tpat_sum(512, 16), "warm PML4[0] sum");
+	CHECK(tn_sum(&vm, PML4_2_CLEAN, 4 * 4096, 4096) == tpat_sum(100, 4), "warm PML4[2] sum");
+	CHECK(vm.run->hw_pf_resolved == pf0, "baseline warm reads faulted %llu times",
+	      (unsigned long long)(vm.run->hw_pf_resolved - pf0));
+
+	/*
+	 * Turn 1 mutations across all 4 PT levels:
+	 *  (a) Level 1: 8 contiguous new PTEs in existing PT_2_0[4..11] (coalesced run)
+	 *      + in-place remap of existing PT_2_0[1] (page 101 -> page 109);
+	 *  (b) Level 2: dynamically allocate T_PT_NEW (write-first, !ps->tpage) at PD_2[2];
+	 *  (c) Level 3: dynamically link T_PD_L3 -> T_PT_L3 at PDPT_2[1] (1 GiB window);
+	 *  (d) Level 4: dynamically link T_PDPT_L4 -> T_PD_L4 -> T_PT_L4 at PML4[5] (512 GiB).
+	 */
+	for (i = 0; i < 8; i++) {
+		tn_write(&vm, TMPL_RW(T_PT20) + (4 + i) * 8, TMPL_GPA(300 + i) | G_P | G_RW | G_NX);
+		tn_write(&vm, PML4_2_RUN + i * 4096, 0xaa00ULL + i);
+		CHECK(tn_read(&vm, PML4_2_RUN + i * 4096) == 0xaa00ULL + i, "run page %llu", (unsigned long long)i);
+	}
+	tn_write(&vm, TMPL_RW(T_PT20) + 1 * 8, TMPL_GPA(109) | G_P | G_RW | G_NX);
+	tn_invlpg(&vm, PML4_2_CLEAN + 4096, 1);
+	CHECK(tn_read(&vm, PML4_2_CLEAN + 4096) == tpat(109), "in-place remapped PTE");
+
+	tn_write(&vm, TMPL_RW(T_PT_NEW) + 0, TMPL_GPA(320) | G_P | G_RW | G_NX);
+	tn_write(&vm, TMPL_RW(T_PD2) + 2 * 8, TMPL_GPA(T_PT_NEW) | G_P | G_RW);
+	tn_write(&vm, PML4_2_DYN, 0xbeef4000ULL);
+	CHECK(tn_read(&vm, PML4_2_DYN) == 0xbeef4000ULL, "dynamic PML4[2] page written");
+
+	tn_write(&vm, TMPL_RW(T_PT_L3) + 0, TMPL_GPA(330) | G_P | G_RW | G_NX);
+	tn_write(&vm, TMPL_RW(T_PD_L3) + 0, TMPL_GPA(T_PT_L3) | G_P | G_RW);
+	tn_write(&vm, TMPL_RW(T_PDPT2) + 1 * 8, TMPL_GPA(T_PD_L3) | G_P | G_RW);
+	tn_write(&vm, PML4_2_L3, 0x13131313ULL);
+	CHECK(tn_read(&vm, PML4_2_L3) == 0x13131313ULL, "Level 3 dynamic mapping");
+
+	tn_write(&vm, TMPL_RW(T_PT_L4) + 0, TMPL_GPA(331) | G_P | G_RW | G_NX);
+	tn_write(&vm, TMPL_RW(T_PD_L4) + 0, TMPL_GPA(T_PT_L4) | G_P | G_RW);
+	tn_write(&vm, TMPL_RW(T_PDPT_L4) + 0, TMPL_GPA(T_PD_L4) | G_P | G_RW);
+	tn_write(&vm, TMPL_RW(T_PML4) + 5 * 8, TMPL_GPA(T_PDPT_L4) | G_P | G_RW);
+	tn_write(&vm, PML4_5_L4, 0x14141414ULL);
+	CHECK(tn_read(&vm, PML4_5_L4) == 0x14141414ULL, "Level 4 dynamic mapping");
+
+	/* Reset dirty (flags = 0): surgical invalidation must keep PML4[0] and untouched PML4[2] warm! */
+	CHECK(!ring_reset_dirty(vm.fd, 2, 0, &pages) && pages > 0, "surgical reset %llu",
+	      (unsigned long long)pages);
+
+	/* Turn 2: assert ZERO refaults on PML4[0] and unchanged PT_2_0[0,2,3]. */
+	pf0 = vm.run->hw_pf_resolved;
+	CHECK(tn_read(&vm, DATA_GPA + 0x1000) == 0x20012001ULL, "Turn 2 PML4[0] data");
+	CHECK(tn_read(&vm, PML4_0_SLOT3) == 0x51515151ULL, "Turn 2 PML4[0] slot 3");
+	CHECK(tn_sum(&vm, PML4_0_TMPL, 16 * 4096, 4096) == tpat_sum(512, 16), "Turn 2 PML4[0] template");
+	CHECK(tn_read(&vm, PML4_2_CLEAN + 0 * 4096) == tpat(100), "Turn 2 PT_2_0[0]");
+	CHECK(tn_read(&vm, PML4_2_CLEAN + 2 * 4096) == tpat(102), "Turn 2 PT_2_0[2]");
+	CHECK(tn_read(&vm, PML4_2_CLEAN + 3 * 4096) == tpat(103), "Turn 2 PT_2_0[3]");
+	CHECK(vm.run->hw_pf_resolved == pf0, "PML4[0] / clean PML4[2] refaulted %llu times after surgical reset",
+	      (unsigned long long)(vm.run->hw_pf_resolved - pf0));
+
+	/* Remapped PT_2_0[1] must refault once and see restored L1 page 101. */
+	pf0 = vm.run->hw_pf_resolved;
+	CHECK(tn_read(&vm, PML4_2_CLEAN + 4096) == tpat(101), "PT_2_0[1] restored to page 101");
+	CHECK(vm.run->hw_pf_resolved - pf0 == 1, "remapped PT_2_0[1] refaults once: %llu",
+	      (unsigned long long)(vm.run->hw_pf_resolved - pf0));
+
+	/* Verify dynamically mapped pages at L1/L2/L3/L4 were dropped and fault cleanly. */
+	vm_entry(&vm, t_read);
+	vm.run->regs.rdi = PML4_2_DYN;
+	CHECK(run_expect(&vm, OFFSCRIPT_RING_EXIT_FAULT) && vm.run->fault_addr == PML4_2_DYN,
+	      "0x0100_0040_0000 faults as unmapped after reset");
+	vm_entry(&vm, t_read);
+	vm.run->regs.rdi = PML4_2_RUN;
+	CHECK(run_expect(&vm, OFFSCRIPT_RING_EXIT_FAULT) && vm.run->fault_addr == PML4_2_RUN,
+	      "coalesced run start faults as unmapped");
+	vm_entry(&vm, t_read);
+	vm.run->regs.rdi = PML4_2_RUN + 7 * 4096;
+	CHECK(run_expect(&vm, OFFSCRIPT_RING_EXIT_FAULT) && vm.run->fault_addr == PML4_2_RUN + 7 * 4096,
+	      "coalesced run end faults as unmapped");
+	vm_entry(&vm, t_read);
+	vm.run->regs.rdi = PML4_2_L3;
+	CHECK(run_expect(&vm, OFFSCRIPT_RING_EXIT_FAULT) && vm.run->fault_addr == PML4_2_L3,
+	      "Level 3 window faults as unmapped");
+	vm_entry(&vm, t_read);
+	vm.run->regs.rdi = PML4_5_L4;
+	CHECK(run_expect(&vm, OFFSCRIPT_RING_EXIT_FAULT) && vm.run->fault_addr == PML4_5_L4,
+	      "Level 4 window faults as unmapped");
+	CHECK(tmem(&ts, 320, 0) == tpat(320) && tmem(&ts, 300, 0) == tpat(300),
+	      "backing template pages restored");
+
+	/*
+	 * Turn 2: reuse the SAME T_PT_NEW frame at a DIFFERENT 2 MiB window (PD_2[3])
+	 * AND allocate a PT page past TS_TPAGES (T_PT_PAST at PD_2[4]). Neither may
+	 * falsely trigger pt_multi or full zap.
+	 */
+	tn_write(&vm, TMPL_RW(T_PT_NEW) + 0, TMPL_GPA(321) | G_P | G_RW | G_NX);
+	tn_write(&vm, TMPL_RW(T_PD2) + 3 * 8, TMPL_GPA(T_PT_NEW) | G_P | G_RW);
+	tn_write(&vm, PML4_2_REUSE, 0xcafe6000ULL);
+	CHECK(tn_read(&vm, PML4_2_REUSE) == 0xcafe6000ULL, "reused PT frame written");
+
+	tn_write(&vm, TMPL_RW(T_PT_PAST) + 0, TMPL_GPA(322) | G_P | G_RW | G_NX);
+	tn_write(&vm, TMPL_RW(T_PD2) + 4 * 8, TMPL_GPA(T_PT_PAST) | G_P | G_RW);
+	tn_write(&vm, PML4_2_PAST, 0xd00d8000ULL);
+	CHECK(tn_read(&vm, PML4_2_PAST) == 0xd00d8000ULL, "past-template PT frame written");
+
+	CHECK(!ring_reset_dirty(vm.fd, 2, 0, &pages) && pages > 0, "reuse/past reset %llu",
+	      (unsigned long long)pages);
+	pf0 = vm.run->hw_pf_resolved;
+	CHECK(tn_read(&vm, DATA_GPA + 0x1000) == 0x20012001ULL, "Turn 3 PML4[0] data");
+	CHECK(tn_read(&vm, PML4_0_SLOT3) == 0x51515151ULL, "Turn 3 PML4[0] slot 3");
+	CHECK(tn_sum(&vm, PML4_0_TMPL, 16 * 4096, 4096) == tpat_sum(512, 16), "Turn 3 PML4[0] template");
+	CHECK(tn_sum(&vm, PML4_2_CLEAN, 4 * 4096, 4096) == tpat_sum(100, 4), "Turn 3 PML4[2] clean");
+	CHECK(vm.run->hw_pf_resolved == pf0, "frame reuse / past-template PT caused %llu refaults",
+	      (unsigned long long)(vm.run->hw_pf_resolved - pf0));
+
+	vm_entry(&vm, t_read);
+	vm.run->regs.rdi = PML4_2_REUSE;
+	CHECK(run_expect(&vm, OFFSCRIPT_RING_EXIT_FAULT) && vm.run->fault_addr == PML4_2_REUSE,
+	      "reused window faults as unmapped");
+	vm_entry(&vm, t_read);
+	vm.run->regs.rdi = PML4_2_PAST;
+	CHECK(run_expect(&vm, OFFSCRIPT_RING_EXIT_FAULT) && vm.run->fault_addr == PML4_2_PAST,
+	      "past-template window faults as unmapped");
+
+	/*
+	 * Multi-site fallback: T_PT_MULTI is linked into both PML4[3] and PML4[4].
+	 * Walking both sets pt_multi = 1; mutating T_PT_MULTI and resetting must
+	 * fall back to a full zap so BOTH virtual windows drop the added mapping.
+	 */
+	CHECK(tn_read(&vm, PML4_3_BASE) == tpat(200), "multi site A clean");
+	CHECK(tn_read(&vm, PML4_4_BASE) == tpat(200), "multi site B clean (sets pt_multi)");
+	tn_write(&vm, TMPL_RW(T_PT_MULTI) + 8, TMPL_GPA(201) | G_P | G_RW | G_NX);
+	tn_write(&vm, PML4_3_BASE + 4096, 0x33334444ULL);
+	CHECK(tn_read(&vm, PML4_4_BASE + 4096) == 0x33334444ULL, "multi site B sees site A write");
+
+	CHECK(!ring_reset_dirty(vm.fd, 2, 0, &pages) && pages >= 2, "multi reset %llu",
+	      (unsigned long long)pages);
+
+	/* Both sites' added mappings must fault cleanly as unmapped. */
+	vm_entry(&vm, t_read);
+	vm.run->regs.rdi = PML4_3_BASE + 4096;
+	CHECK(run_expect(&vm, OFFSCRIPT_RING_EXIT_FAULT) && vm.run->fault_addr == PML4_3_BASE + 4096,
+	      "multi site A +4096 dropped by full zap");
+	vm_entry(&vm, t_read);
+	vm.run->regs.rdi = PML4_4_BASE + 4096;
+	CHECK(run_expect(&vm, OFFSCRIPT_RING_EXIT_FAULT) && vm.run->fault_addr == PML4_4_BASE + 4096,
+	      "multi site B +4096 dropped by full zap");
+
+	/* Confirm full zap actually ran (PML4[0] refaults) and clean state survives. */
+	pf0 = vm.run->hw_pf_resolved;
+	CHECK(tn_sum(&vm, PML4_0_TMPL, 16 * 4096, 4096) == tpat_sum(512, 16), "PML4[0] repopulated after full zap");
+	CHECK(vm.run->hw_pf_resolved - pf0 >= 16, "full zap refaulted PML4[0] (%llu faults)",
+	      (unsigned long long)(vm.run->hw_pf_resolved - pf0));
+	CHECK(tn_read(&vm, PML4_3_BASE) == tpat(200), "multi site A clean after full zap");
+
+	/* Recovery: after full zap cleared pt_meta, single-site edit in PML4[2] is surgical again. */
+	CHECK(tn_sum(&vm, PML4_2_CLEAN, 4 * 4096, 4096) == tpat_sum(100, 4), "PML4[2] repopulated");
+	tn_write(&vm, TMPL_RW(T_PT20) + 4 * 8, TMPL_GPA(300) | G_P | G_RW | G_NX);
+	tn_write(&vm, PML4_2_RUN, 0x9999ULL);
+	CHECK(!ring_reset_dirty(vm.fd, 2, 0, &pages) && pages >= 2, "post-recovery surgical reset");
+	pf0 = vm.run->hw_pf_resolved;
+	CHECK(tn_sum(&vm, PML4_0_TMPL, 16 * 4096, 4096) == tpat_sum(512, 16), "PML4[0] warm after recovery");
+	CHECK(vm.run->hw_pf_resolved == pf0, "post-recovery refaults %llu",
+	      (unsigned long long)(vm.run->hw_pf_resolved - pf0));
+
+#undef TMPL_GPA
+#undef TMPL_RW
+	vm_close(&vm);
+	tslot_close(&ts);
+	munmap(bh, 8ULL << 20);
+	munmap(sh, 1ULL << 20);
+	CHECK(sysfs_param("pinned_pages") == 0, "pins after close %ld", sysfs_param("pinned_pages"));
+}
+
+/*
  * A demand commit onto a template page that is already set up, at an
  * address with no shadow tables yet: FAULT_RETURN's install needs a table,
  * which the fast path cannot allocate (it sets @again and goes the slow way).
@@ -2300,6 +2575,7 @@ static const struct {
 	{ "treclaim", test_treclaim },
 	{ "tinval", test_tinval },
 	{ "talias", test_talias },
+	{ "tptsurgical", test_tptsurgical },
 	{ "tfaultret", test_tfaultret },
 	{ "tfpu", test_tfpu },
 	{ "terrors", test_terrors },

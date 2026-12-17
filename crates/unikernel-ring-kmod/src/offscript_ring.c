@@ -132,6 +132,8 @@ void ring_dispatch_host_event(unsigned long handler, unsigned long rflags);
 #define RING_MAX_FOLIO_REFS	(INT_MAX / 2)
 /* Leaf of a template slot: its page is pinned by the page's pstate, not by the leaf. */
 #define RING_LEAF_TMPL		_PAGE_SOFTW1
+/* XArray mark for template pages walked as guest page tables in mode B. */
+#define RING_XA_MARK_PT		XA_MARK_0
 /* Tenant VAs remembered per template page; past that the oldest alias is unmapped. */
 #define RING_PS_GVAS		3
 /* Unpins the IRQs-off fast path may defer before it has to leave. */
@@ -241,7 +243,10 @@ struct ring_pstate {
 	struct page *tpage;		/* pinned template page (unpinned zero page past it), read-only */
 	struct page *wpage;		/* pinned private slot page */
 	u64 gva[RING_PS_GVAS];		/* tenant VAs | 1, oldest first; 0 = free */
-	bool table;			/* read as a guest page table (mode B) */
+	u8 pt_level;			/* guest PT level read in mode B: 0 = none, 1..4 = PT..PML4 */
+	u8 pt_multi;			/* 1 if read at more than one (pt_level, pt_base_2m) site */
+	u16 pt_pad;
+	u32 pt_base_2m;			/* guest PT virtual window base >> 21 (valid when pt_level != 0) */
 };
 
 struct ring_tmpl {
@@ -818,6 +823,35 @@ static void ring_tmpl_clear_all(struct ring_vm *vm)
 			ring_tmpl_clear(vm, vm->slots[i].tmpl, false);
 }
 
+static void ring_tmpl_clear_pt_meta(struct ring_tmpl *t)
+{
+	struct ring_pstate *ps;
+	unsigned long p;
+
+	xa_for_each_marked(&t->pages, p, ps, RING_XA_MARK_PT) {
+		ps->pt_level = 0;
+		ps->pt_multi = 0;
+		ps->pt_base_2m = 0;
+		xa_clear_mark(&t->pages, p, RING_XA_MARK_PT);
+	}
+}
+
+static void ring_tmpl_clear_pt_meta_all(struct ring_vm *vm)
+{
+	unsigned int i;
+
+	for (i = 0; i < OFFSCRIPT_RING_MAX_SLOTS; i++)
+		if (vm->slots[i].tmpl)
+			ring_tmpl_clear_pt_meta(vm->slots[i].tmpl);
+}
+
+/* Drop every tenant leaf and forget mode-B guest PT sites (none remain live). */
+static void ring_zap_all(struct ring_vm *vm)
+{
+	ring_zap(vm, 0, RING_USER_TOP);
+	ring_tmpl_clear_pt_meta_all(vm);
+}
+
 /* ------------------------------------------------------------------------ */
 /* Guest memory                                                              */
 
@@ -873,8 +907,28 @@ static int ring_gpa_copy(struct ring_vm *vm, struct ring_slot *s, u64 gpa, void 
 	return 0;
 }
 
+/* Record that template page @p was walked as a guest page table at (@level, @table_base). */
+static int ring_ps_mark_table(struct ring_vm *vm, struct ring_tmpl *t, unsigned long p,
+			      struct ring_pstate *ps, u8 level, u64 table_base)
+{
+	u32 base_2m = table_base >> 21;
+
+	if (likely(ps->pt_level == level && ps->pt_base_2m == base_2m))
+		return 0;
+	if (!ps->pt_level) {
+		if (vm->atomic)
+			return RING_SLEEP;
+		ps->pt_level = level;
+		ps->pt_base_2m = base_2m;
+		xa_set_mark(&t->pages, p, RING_XA_MARK_PT);
+	} else {
+		ps->pt_multi = 1;
+	}
+	return 0;
+}
+
 /* One guest page-table entry, for ring_walk(). */
-static int ring_read_gpa_u64(struct ring_vm *vm, u64 gpa, u64 *val)
+static int ring_read_gpa_u64(struct ring_vm *vm, u64 gpa, u8 level, u64 table_base, u64 *val)
 {
 	struct ring_slot *s;
 	u64 __user *p;
@@ -886,13 +940,16 @@ static int ring_read_gpa_u64(struct ring_vm *vm, u64 gpa, u64 *val)
 	if (!s)
 		return -EFAULT;
 	if (s->tmpl) {
+		unsigned long idx = (gpa - s->gpa) >> PAGE_SHIFT;
 		struct ring_pstate *ps;
 
 		r = 0;
-		ps = ring_tmpl_page(vm, s, (gpa - s->gpa) >> PAGE_SHIFT, false, &r);
+		ps = ring_tmpl_page(vm, s, idx, false, &r);
 		if (!ps)
 			return r;
-		ps->table = true;
+		r = ring_ps_mark_table(vm, s->tmpl, idx, ps, level, table_base);
+		if (r)
+			return r;
 		*val = *(u64 *)(page_address(ring_ps_page(ps)) + offset_in_page(gpa));
 		return 0;
 	}
@@ -939,7 +996,9 @@ static int ring_walk(struct ring_vm *vm, u64 gva, struct ring_xlate *x)
 	table = vm->guest_pml4_gpa & RING_ADDR_MASK;
 	for (level = 4; level >= 1; level--) {
 		unsigned int shift = 12 + 9 * (level - 1);
-		int r = ring_read_gpa_u64(vm, table + ((gva >> shift) & 511) * 8, &e);
+		u64 table_base = gva & ~((512ULL << shift) - 1);
+		int r = ring_read_gpa_u64(vm, table + ((gva >> shift) & 511) * 8,
+					  level, table_base, &e);
 
 		if (r)
 			return r == RING_SLEEP ? r : -EFAULT;
@@ -1065,7 +1124,7 @@ static int ring_install(struct ring_vm *vm, struct offscript_ring_run *run, u64 
 	if (vm->nr_pinned + 512 > vm->max_pinned || vm->nr_tables + 4 > vm->max_tables) {
 		if (vm->atomic)
 			return RING_SLEEP;
-		ring_zap(vm, 0, RING_USER_TOP);
+		ring_zap_all(vm);
 	}
 	if (s->tmpl)
 		return ring_install_tmpl(vm, gva, x, s, write);
@@ -1886,7 +1945,7 @@ static long ring_set_slot(struct ring_vm *vm, const struct offscript_ring_mem_sl
 		}
 	}
 	/* Any slot change drops every shadow leaf, and the slot's template: refaults rebuild them. */
-	ring_zap(vm, 0, RING_USER_TOP);
+	ring_zap_all(vm);
 	ring_tmpl_free(vm, ns, false);
 	kvfree(ns->dirty);
 	ns->dirty = dirty;
@@ -1940,7 +1999,7 @@ static long ring_set_template(struct ring_vm *vm, const struct offscript_ring_sl
 		xa_init(&t->pages);
 	}
 	/* The slot's leaves were installed under the old rules: rebuild them all. */
-	ring_zap(vm, 0, RING_USER_TOP);
+	ring_zap_all(vm);
 	ring_tmpl_free(vm, s, false);
 	s->tmpl = t;
 	if (t)
@@ -1950,16 +2009,15 @@ static long ring_set_template(struct ring_vm *vm, const struct offscript_ring_sl
 
 /*
  * Mode B: does dirty page @p, which the walker has read as a guest page
- * table, differ from what a reset brings back? Then shadow leaves built from
- * the entries the tenant wrote would outlive the reset: the caller drops
- * them all (template leaves own no pins, so refaulting them is cheap).
+ * table, differ from what a reset brings back? Used by RESET_RECLAIM, which
+ * drops every shadow leaf if any walked guest table page changed.
  */
 static bool ring_ps_table_changed(struct ring_vm *vm, struct ring_tmpl *t,
 				  struct ring_pstate *ps, unsigned long p)
 {
 	const void *cur;
 
-	if (!ps->table || !ps->wpage || !vm->guest_pml4_gpa)
+	if (!ps->pt_level || !ps->wpage || !vm->guest_pml4_gpa)
 		return false;
 	cur = page_address(ps->wpage);
 	if (p >= t->npages)
@@ -1967,6 +2025,108 @@ static bool ring_ps_table_changed(struct ring_vm *vm, struct ring_tmpl *t,
 	if (ps->tpage)
 		return memcmp(cur, page_address(ps->tpage), PAGE_SIZE) != 0;
 	return true;
+}
+
+/*
+ * Mode B, RESET_DIRTY (flags 0): dirty page @p was walked as a guest page
+ * table. Compare its current PTEs against the template page about to be
+ * restored and zap only the shadow ranges whose guest PTEs changed (coalescing
+ * adjacent changed indices). Sets *@full_zap if @p was walked at more than one
+ * (level, gva_base) site.
+ *
+ * When @p < t->npages and !ps->tpage, loads the template page once into
+ * vm->pages (4 KiB scratch, unused outside ring_install) and sets
+ * *@loaded_scratch so the caller restores ps->wpage with memcpy instead of a
+ * second copy_from_user.
+ */
+static int ring_ps_zap_table(struct ring_vm *vm, struct ring_tmpl *t,
+			     struct ring_pstate *ps, unsigned long p,
+			     bool *full_zap, bool *loaded_scratch)
+{
+	const u64 *cur, *old = NULL;
+	unsigned int shift, limit, idx;
+	bool old_has_present = false;
+	u64 gva_base;
+	int run_start = -1;
+
+	*loaded_scratch = false;
+	if (!ps->pt_level || !ps->wpage || !vm->guest_pml4_gpa)
+		return 0;
+	if (ps->pt_multi || ps->pt_level > 4) {
+		*full_zap = true;
+		return 0;
+	}
+	cur = (const u64 *)page_address(ps->wpage);
+	if (p < t->npages) {
+		if (ps->tpage) {
+			old = (const u64 *)page_address(ps->tpage);
+		} else {
+			if (copy_from_user(vm->pages,
+					   (const void __user *)(unsigned long)(t->uaddr + (p << PAGE_SHIFT)),
+					   PAGE_SIZE))
+				return -EFAULT;
+			old = (const u64 *)vm->pages;
+			*loaded_scratch = true;
+		}
+	}
+
+	shift = 12 + 9 * (ps->pt_level - 1);
+	gva_base = (u64)ps->pt_base_2m << 21;
+	limit = ps->pt_level == 4 ? 256 : 512;
+
+	if (!old) {
+		if (ps->pt_level == 4) {
+			*full_zap = true;
+			return 0;
+		}
+		if (gva_base < RING_USER_TOP)
+			ring_zap(vm, gva_base,
+				 min_t(u64, gva_base + ((u64)limit << shift), RING_USER_TOP));
+		ps->pt_level = 0;
+		ps->pt_multi = 0;
+		ps->pt_base_2m = 0;
+		xa_clear_mark(&t->pages, p, RING_XA_MARK_PT);
+		return 0;
+	}
+
+	for (idx = 0; idx < limit; idx++) {
+		u64 ov = old[idx];
+
+		if (ov & _PAGE_PRESENT)
+			old_has_present = true;
+		if (cur[idx] != ov) {
+			if (run_start < 0)
+				run_start = idx;
+		} else if (run_start >= 0) {
+			u64 start = gva_base + ((u64)run_start << shift);
+			u64 end = min_t(u64, gva_base + ((u64)idx << shift), RING_USER_TOP);
+
+			if (start < RING_USER_TOP)
+				ring_zap(vm, start, end);
+			run_start = -1;
+		}
+	}
+	if (run_start >= 0) {
+		u64 start = gva_base + ((u64)run_start << shift);
+		u64 end = min_t(u64, gva_base + ((u64)limit << shift), RING_USER_TOP);
+
+		if (start < RING_USER_TOP)
+			ring_zap(vm, start, end);
+	}
+	if (!old_has_present) {
+		if (ps->pt_level == 4) {
+			*full_zap = true;
+			return 0;
+		}
+		if (gva_base < RING_USER_TOP)
+			ring_zap(vm, gva_base,
+				 min_t(u64, gva_base + ((u64)limit << shift), RING_USER_TOP));
+		ps->pt_level = 0;
+		ps->pt_multi = 0;
+		ps->pt_base_2m = 0;
+		xa_clear_mark(&t->pages, p, RING_XA_MARK_PT);
+	}
+	return 0;
 }
 
 /*
@@ -1980,7 +2140,7 @@ static long ring_reset_dirty(struct ring_vm *vm, struct offscript_ring_reset_dir
 	unsigned long nr, p, count = 0;
 	struct ring_slot *s;
 	struct ring_tmpl *t;
-	bool zap = false;
+	bool full_zap = false;
 	long r = 0;
 
 	if (rd->slot >= OFFSCRIPT_RING_MAX_SLOTS || (rd->flags & ~OFFSCRIPT_RING_RESET_RECLAIM))
@@ -1998,7 +2158,7 @@ static long ring_reset_dirty(struct ring_vm *vm, struct offscript_ring_reset_dir
 			struct ring_pstate *ps = xa_load(&t->pages, p);
 
 			if (ps && ring_ps_table_changed(vm, t, ps, p)) {
-				ring_zap(vm, 0, RING_USER_TOP);
+				ring_zap_all(vm);
 				break;
 			}
 		}
@@ -2010,9 +2170,18 @@ static long ring_reset_dirty(struct ring_vm *vm, struct offscript_ring_reset_dir
 		struct ring_pstate *ps = xa_load(&t->pages, p);
 
 		if (ps && ps->wpage) {
-			zap = zap || ring_ps_table_changed(vm, t, ps, p);
+			bool loaded_scratch = false;
+
+			if (!full_zap && ps->pt_level && vm->guest_pml4_gpa) {
+				r = ring_ps_zap_table(vm, t, ps, p, &full_zap, &loaded_scratch);
+				if (r)
+					break;
+			}
 			ring_ps_leaves(vm, ps, RING_PS_WRPROTECT);
-			r = ring_ps_restore(t, ps, p);
+			if (loaded_scratch)
+				memcpy(page_address(ps->wpage), vm->pages, PAGE_SIZE);
+			else
+				r = ring_ps_restore(t, ps, p);
 		} else if (!ps && ring_hva_private(s->uaddr + (p << PAGE_SHIFT))) {
 			/* INVAL_RANGE dropped its pstate, not its private page: take it back, clean. */
 			int err = 0;
@@ -2028,8 +2197,8 @@ static long ring_reset_dirty(struct ring_vm *vm, struct offscript_ring_reset_dir
 		if (!(++count & 255))
 			cond_resched();
 	}
-	if (zap)
-		ring_zap(vm, 0, RING_USER_TOP);
+	if (full_zap)
+		ring_zap_all(vm);
 	rd->pages_reset = count;
 	return r;
 }
@@ -2061,7 +2230,7 @@ static long ring_get_dirty_log(struct ring_vm *vm, const struct offscript_ring_d
 		}
 	} else if (vm->guest_pml4_gpa) {
 		/* Without a template every writable leaf is logged: drop them to log again. */
-		ring_zap(vm, 0, RING_USER_TOP);
+		ring_zap_all(vm);
 	} else {
 		ring_zap(vm, s->gpa, s->gpa + s->size);
 	}
@@ -2131,7 +2300,7 @@ static long ring_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		r = -EINVAL;
 		if (gpa & ~RING_ADDR_MASK)
 			break;
-		ring_zap(vm, 0, RING_USER_TOP);
+		ring_zap_all(vm);
 		vm->guest_pml4_gpa = gpa;
 		r = 0;
 		break;
@@ -2268,6 +2437,7 @@ static int __init ring_init(void)
 	BUILD_BUG_ON(OFFSCRIPT_RING_RESET_DIRTY != 0xc010af07);
 	BUILD_BUG_ON(OFFSCRIPT_RING_GET_DIRTY_LOG != 0xc018af08);
 	BUILD_BUG_ON(sizeof(struct ring_pstate) != 48);	/* 85 per slab page */
+	BUILD_BUG_ON(512 * sizeof(struct page *) != PAGE_SIZE);
 	BUILD_BUG_ON(sizeof(struct ring_cpu_ctx) != RING_CTX_BYTES);
 	BUILD_BUG_ON(offsetof(struct ring_cpu_ctx, host_rsp) != CTX_HOST_RSP);
 	BUILD_BUG_ON(offsetof(struct ring_cpu_ctx, host_cr3) != CTX_HOST_CR3);

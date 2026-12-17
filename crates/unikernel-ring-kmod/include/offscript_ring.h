@@ -112,10 +112,12 @@ struct offscript_ring_run {
  * without faults. RESET_RECLAIM instead drops every cached page of the
  * slot (pins and mappings) and clears the log; the VMM then drops the
  * private pages (MADV_DONTNEED) so the slot reads as the template again.
- * In mode B a reset that changes a guest page-table page (one the tenant
- * wrote) also drops every shadow leaf, as INVAL_RANGE would. GET_DIRTY_LOG
- * copies the bitmap out; DIRTY_CLEAR also clears it and write-protects the
- * logged pages again.
+ * In mode B RESET_DIRTY (flags 0) compares each dirty guest page-table page
+ * against the template and drops only the shadow ranges whose guest PTEs
+ * changed (falling back to dropping every shadow leaf if a table page was
+ * walked at multiple virtual windows); RESET_RECLAIM drops every shadow leaf
+ * when any walked guest table page changed. GET_DIRTY_LOG copies the bitmap
+ * out; DIRTY_CLEAR also clears it and write-protects the logged pages again.
  *
  * A template slot shares no memory with another slot (EEXIST, both when
  * attaching and for a later SET_MEM_SLOT). SET_MEM_SLOT on the slot itself
