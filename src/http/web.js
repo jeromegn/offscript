@@ -48,6 +48,9 @@ function Headers(init) {
   if (init instanceof Headers) { this._list = init._list.slice(); return; }
   this._list = [];
   if (Array.isArray(init)) for (var i = 0; i < init.length; i++) { if (init[i].length !== 2) throw new TypeError('Header pair'); this.append(init[i][0], init[i][1]); }
+  else if (init !== undefined && init !== null && typeof Symbol === 'function' && typeof init[Symbol.iterator] === 'function') {
+    for (var pair of init) { if (!pair || pair.length !== 2) throw new TypeError('Header pair'); this.append(pair[0], pair[1]); }
+  }
   else if (init !== undefined && init !== null) { var keys = Object.keys(init); for (var j = 0; j < keys.length; j++) this.append(keys[j], init[keys[j]]); }
 }
 // Transport metadata is freshly owned, never shared with another Headers.
@@ -71,6 +74,23 @@ function __fsRemovePairs(list, name) { var n = 0; for (var i = 0; i < list.lengt
 Headers.prototype.delete = function (name) { __fsRemovePairs(this._list, __fsHeaderName(name)); };
 Headers.prototype.set = function (name, value) { name = __fsHeaderName(name); value = __fsHeaderValue(value); __fsRemovePairs(this._list, name); __fsHeadersAdd(this._list, name, value); };
 Headers.prototype.forEach = function (fn) { var seen = {}; for (var i = 0; i < this._list.length; i += 2) { var key = this._list[i]; if (!seen['$' + key]) { seen['$' + key] = true; fn(this.get(key), key, this); } } };
+Headers.prototype.getSetCookie = function () { var out = []; for (var i = 0; i < this._list.length; i += 2) if (this._list[i] === 'set-cookie') out.push(this._list[i + 1]); return out; };
+function __fsHeaderEntries(h) {
+  var names = [], seen = {}, list = h._list, i;
+  for (i = 0; i < list.length; i += 2) { var k = list[i]; if (k === 'set-cookie' || !seen['$' + k]) { seen['$' + k] = true; names.push(k); } }
+  names.sort();
+  var out = [], cookieAt = 0;
+  for (i = 0; i < names.length; i++) {
+    var name = names[i];
+    if (name === 'set-cookie') { while (cookieAt < list.length && list[cookieAt] !== 'set-cookie') cookieAt += 2; out.push([name, list[cookieAt + 1]]); cookieAt += 2; }
+    else out.push([name, h.get(name)]);
+  }
+  return out;
+}
+Headers.prototype.entries = function () { return __fsHeaderEntries(this)[Symbol.iterator](); };
+Headers.prototype.keys = function () { var e = __fsHeaderEntries(this), k = []; for (var i = 0; i < e.length; i++) k.push(e[i][0]); return k[Symbol.iterator](); };
+Headers.prototype.values = function () { var e = __fsHeaderEntries(this), v = []; for (var i = 0; i < e.length; i++) v.push(e[i][1]); return v[Symbol.iterator](); };
+if (typeof Symbol === 'function' && Symbol.iterator) Headers.prototype[Symbol.iterator] = Headers.prototype.entries;
 function AbortSignal() { this._aborted = false; this._reason = undefined; this._listeners = []; this._algorithms = []; this.onabort = null; }
 Object.defineProperty(AbortSignal.prototype, 'aborted', { get: function () { return this._aborted; } });
 Object.defineProperty(AbortSignal.prototype, 'reason', { get: function () { return this._reason; } });
@@ -223,7 +243,10 @@ function __fsIncomingResponse(status, headers, body) {
 function __fsMakeBody(value) {
   if (value instanceof __fsBody) return value;
   if (value === undefined || value === null) return new __fsBody(0, null, true);
-  if (!(value instanceof ByteBuffer)) value = __fsEncoder.encode('' + value);
+  if (!(value instanceof ByteBuffer)) {
+    var fromBuf = typeof __fsFromBufferSource === 'function' ? __fsFromBufferSource(value) : null;
+    value = fromBuf !== null ? fromBuf : __fsEncoder.encode('' + value);
+  }
   return new __fsBody(0, value, true);
 }
 // A finished buffered body resolves directly instead of through a reader.
@@ -233,18 +256,26 @@ function __fsBytes() {
   if (queue === undefined) return __fsConsume(this);
   return Promise.resolve(queue.length === 1 && this.body._owned ? queue[0] : ByteBuffer.concat(queue));
 }
+var __fsDefaultBytes = __fsBytes;
+function __fsArrayBuffer() {
+  var queue = this.bytes === __fsDefaultBytes ? __fsTakeBuffered(this) : undefined;
+  if (queue === undefined) return __fsConsume(this).then(function (b) { return __native.bytes_to_buffer(b._data, b._offset, b.byteLength); });
+  var b = queue.length === 1 ? queue[0] : ByteBuffer.concat(queue);
+  return Promise.resolve(__native.bytes_to_buffer(b._data, b._offset, b.byteLength));
+}
 function __fsBufferedText(queue) { return __fsDecoder.decode(queue.length === 1 ? queue[0] : ByteBuffer.concat(queue)); }
 function __fsText() {
-  var queue = this.bytes === __fsBytes ? __fsTakeBuffered(this) : undefined;
+  var queue = this.bytes === __fsDefaultBytes ? __fsTakeBuffered(this) : undefined;
   if (queue === undefined) return this.bytes().then(function (b) { return __fsDecoder.decode(b); });
   return Promise.resolve(__fsBufferedText(queue));
 }
 function __fsJson() {
-  var queue = this.text === __fsText && this.bytes === __fsBytes ? __fsTakeBuffered(this) : undefined;
+  var queue = this.text === __fsText && this.bytes === __fsDefaultBytes ? __fsTakeBuffered(this) : undefined;
   if (queue === undefined) return this.text().then(function (text) { return JSON.parse(text); });
   try { return Promise.resolve(JSON.parse(__fsBufferedText(queue))); } catch (e) { return Promise.reject(e); }
 }
 Request.prototype.bytes = __fsBytes;
+Request.prototype.arrayBuffer = __fsArrayBuffer;
 Request.prototype.text = __fsText;
 Request.prototype.json = __fsJson;
 var __fsNoInit = {};
@@ -262,8 +293,18 @@ function Response(body, init) {
 Object.defineProperty(Request.prototype, 'bodyUsed', { get: function () { return this.body._disturbed; } });
 Object.defineProperty(Response.prototype, 'bodyUsed', { get: function () { return this.body._disturbed; } });
 Response.prototype.bytes = Request.prototype.bytes;
+Response.prototype.arrayBuffer = __fsArrayBuffer;
 Response.prototype.text = Request.prototype.text;
 Response.prototype.json = Request.prototype.json;
+function __fsVmEnableUint8Bytes() {
+  function u8() {
+    var queue = this.arrayBuffer === __fsArrayBuffer ? __fsTakeBuffered(this) : undefined;
+    if (queue === undefined) return this.arrayBuffer().then(function (ab) { return new Uint8Array(ab); });
+    var b = queue.length === 1 ? queue[0] : ByteBuffer.concat(queue);
+    return Promise.resolve(new Uint8Array(__native.bytes_to_buffer(b._data, b._offset, b.byteLength)));
+  }
+  __fsDefaultBytes = Request.prototype.bytes = Response.prototype.bytes = u8;
+}
 Response.json = function (value, init) { var text = JSON.stringify(value); if (text === undefined) throw new TypeError('Value is not JSON serializable'); var r = new Response(text, init); if (!r.headers.has('content-type')) r.headers.set('content-type', 'application/json'); return r; };
 function serve(handler) { if (typeof handler !== 'function' || __fsHandler !== null) throw new TypeError('One handler required'); __fsHandler = handler; }
 function __fsReady() { return typeof __fsHandler === 'function'; }
@@ -390,6 +431,7 @@ function __fsEvent(data) {
   var bytes = bl ? __fsView(data, 20 + ml, bl) : null;
   if (kind === 9) { __fsStartTimers(); }
   else if (kind === 8) { __fsFireTimer(id); }
+  else if (kind === 10) { var t = __fsTimers[id]; if (t) { delete __fsTimers[id]; __fsTimerCount--; } }
   else if (kind === 1) {
     __fsOwner = id;
     var input = new __fsBody(id, bytes, !!aux); input._owned = true;

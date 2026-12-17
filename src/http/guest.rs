@@ -18,12 +18,62 @@ pub(crate) const PRELUDES: [&str; 8] = [
 ];
 
 pub fn compile(source: &str) -> Result<crate::Artifact> {
+    compile_inner(&[source])
+}
+
+/// WHATWG `Uint8Array` `bytes()` + Base64 `atob`/`btoa` prelude enabled for
+/// `offscript vm serve --whole-program` `Variant::Http` programs.
+pub(crate) const VM_VARIANT_HTTP_PRELUDE: &str = r#"
+__fsVmEnableUint8Bytes();
+(function () {
+  var B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  if (typeof globalThis.btoa !== 'function') {
+    globalThis.btoa = function (data) {
+      var s = '' + data, n = s.length, out = '', i = 0;
+      for (; i < n; i++) if (s.charCodeAt(i) > 255) throw new DOMException('Character out of Latin1 range', 'InvalidCharacterError');
+      for (i = 0; i < n; i += 3) {
+        var a = s.charCodeAt(i), b = i + 1 < n ? s.charCodeAt(i + 1) : 0, c = i + 2 < n ? s.charCodeAt(i + 2) : 0;
+        var v = (a << 16) | (b << 8) | c;
+        out += B64[(v >> 18) & 63] + B64[(v >> 12) & 63] + (i + 1 < n ? B64[(v >> 6) & 63] : '=') + (i + 2 < n ? B64[v & 63] : '=');
+      }
+      return out;
+    };
+  }
+  if (typeof globalThis.atob !== 'function') {
+    globalThis.atob = function (data) {
+      var s = ('' + data).replace(/[\t\n\f\r ]+/g, ''), n = s.length;
+      if (n % 4 === 0) { if (s.endsWith('==')) n -= 2; else if (s.endsWith('=')) n -= 1; s = s.slice(0, n); }
+      if (n % 4 === 1) throw new DOMException('Invalid base64 length', 'InvalidCharacterError');
+      var out = '', acc = 0, bits = 0;
+      for (var i = 0; i < n; i++) {
+        var d = B64.indexOf(s[i]);
+        if (d < 0) throw new DOMException('Invalid base64 character', 'InvalidCharacterError');
+        acc = (acc << 6) | d; bits += 6;
+        if (bits >= 8) { bits -= 8; out += String.fromCharCode((acc >> bits) & 255); }
+      }
+      return out;
+    };
+  }
+})();
+"#;
+
+#[cfg_attr(not(all(target_os = "linux", target_arch = "x86_64", feature = "unikernel-vm")), allow(dead_code))]
+pub(crate) fn compile_for_vm(source: &str) -> Result<crate::Artifact> {
+    compile_inner(&[VM_VARIANT_HTTP_PRELUDE, source])
+}
+
+fn compile_inner(user_sources: &[&str]) -> Result<crate::Artifact> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("http-compiler".into())
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, || {
-                let sources: Vec<&str> = PRELUDES.iter().copied().chain([source, "__fsDrain();"]).collect();
+                let sources: Vec<&str> = PRELUDES
+                    .iter()
+                    .copied()
+                    .chain(user_sources.iter().copied())
+                    .chain(["__fsDrain();"])
+                    .collect();
                 let mut translator = crate::backend::start_scripts(&sources, true, true, false)?;
                 // Check for-await-of first: any script using async iteration also
                 // lowers the runtime's async_generators.js, which itself contains
@@ -41,6 +91,221 @@ pub fn compile(source: &str) -> Result<crate::Artifact> {
             .join()
             .unwrap_or_else(|p| std::panic::resume_unwind(p))
     })
+}
+
+/// Conservative static AST + scope check verifying that `source` uses only
+/// capabilities supported natively by `Variant::Http` in `offscript vm serve --whole-program`.
+/// When `false`, `--whole-program` automatically falls back to `Variant::Script + VM_HTTP_EPILOGUE`
+/// (preserving outbound `fetch()`, live `ReadableStream` SSE, Web Crypto, Compression, etc.).
+#[cfg_attr(not(all(target_os = "linux", target_arch = "x86_64", feature = "unikernel-vm")), allow(dead_code))]
+pub(crate) fn variant_http_source_eligible(source: &str, check_web_globals: bool) -> bool {
+    use oxc_ast::ast::*;
+    use oxc_ast_visit::{Visit, walk};
+
+    const UNSUPPORTED_GLOBALS: &[&str] = &[
+        "fetch",
+        "ReadableStream",
+        "ReadableStreamDefaultReader",
+        "ReadableStreamBYOBReader",
+        "ReadableStreamDefaultController",
+        "ReadableByteStreamController",
+        "ReadableStreamBYOBRequest",
+        "WritableStream",
+        "WritableStreamDefaultWriter",
+        "WritableStreamDefaultController",
+        "TransformStream",
+        "TransformStreamDefaultController",
+        "TextEncoderStream",
+        "TextDecoderStream",
+        "ByteLengthQueuingStrategy",
+        "CountQueuingStrategy",
+        "CompressionStream",
+        "DecompressionStream",
+        "crypto",
+        "Crypto",
+        "CryptoKey",
+        "SubtleCrypto",
+        "Blob",
+        "FormData",
+        "WebAssembly",
+        "structuredClone",
+        "MessageChannel",
+        "MessagePort",
+        "MessageEvent",
+        "URLPattern",
+        "performance",
+        "Performance",
+        "navigator",
+        "setInterval",
+        "clearInterval",
+        "Event",
+        "EventTarget",
+        "CustomEvent",
+        "Buffer",
+        "process",
+        "setImmediate",
+        "clearImmediate",
+        "WebSocket",
+    ];
+
+    let arena = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::mjs()).parse();
+    if !parsed.diagnostics.is_empty() {
+        return false;
+    }
+    let semantic = oxc_semantic::SemanticBuilder::new().build(&parsed.program);
+    let scoping = semantic.semantic.scoping();
+    let unresolved = scoping.root_unresolved_references();
+    if unresolved.contains_key("eval") || unresolved.contains_key("Function") {
+        return false;
+    }
+    if check_web_globals
+        && UNSUPPORTED_GLOBALS
+            .iter()
+            .any(|name| unresolved.contains_key(*name))
+    {
+        return false;
+    }
+
+    struct Scan<'a> {
+        scoping: &'a oxc_semantic::Scoping,
+        check_web_globals: bool,
+        fn_depth: u32,
+        ok: bool,
+        defines_blob_method: bool,
+        defines_form_data_method: bool,
+        calls_blob_method: bool,
+        calls_form_data_method: bool,
+    }
+    impl<'a> Scan<'a> {
+        fn is_unbound_global(&self, expr: &Expression<'_>, names: &[&str]) -> bool {
+            let Expression::Identifier(id) = expr.without_parentheses() else {
+                return false;
+            };
+            names.contains(&id.name.as_str())
+                && self
+                    .scoping
+                    .get_reference(id.reference_id())
+                    .symbol_id()
+                    .is_none()
+        }
+    }
+    impl<'a, 'ast> Visit<'ast> for Scan<'a> {
+        fn visit_with_statement(&mut self, _: &WithStatement<'ast>) {
+            self.ok = false;
+        }
+        fn visit_for_of_statement(&mut self, stmt: &ForOfStatement<'ast>) {
+            if stmt.r#await {
+                self.ok = false;
+                return;
+            }
+            walk::walk_for_of_statement(self, stmt);
+        }
+        fn visit_function(&mut self, func: &Function<'ast>, flags: oxc_syntax::scope::ScopeFlags) {
+            if func.r#async && func.generator {
+                self.ok = false;
+                return;
+            }
+            self.fn_depth += 1;
+            walk::walk_function(self, func, flags);
+            self.fn_depth -= 1;
+        }
+        fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'ast>) {
+            self.fn_depth += 1;
+            walk::walk_arrow_function_expression(self, arrow);
+            self.fn_depth -= 1;
+        }
+        fn visit_await_expression(&mut self, expr: &AwaitExpression<'ast>) {
+            if self.fn_depth == 0 {
+                self.ok = false;
+                return;
+            }
+            walk::walk_await_expression(self, expr);
+        }
+        fn visit_import_expression(&mut self, expr: &ImportExpression<'ast>) {
+            if !matches!(expr.source.without_parentheses(), Expression::StringLiteral(_)) {
+                self.ok = false;
+                return;
+            }
+            walk::walk_import_expression(self, expr);
+        }
+        fn visit_method_definition(&mut self, def: &MethodDefinition<'ast>) {
+            if let PropertyKey::StaticIdentifier(id) = &def.key {
+                match id.name.as_str() {
+                    "blob" => self.defines_blob_method = true,
+                    "formData" => self.defines_form_data_method = true,
+                    _ => {}
+                }
+            }
+            walk::walk_method_definition(self, def);
+        }
+        fn visit_new_expression(&mut self, expr: &NewExpression<'ast>) {
+            if self.check_web_globals && self.is_unbound_global(&expr.callee, &["File"]) {
+                self.ok = false;
+                return;
+            }
+            walk::walk_new_expression(self, expr);
+        }
+        fn visit_static_member_expression(&mut self, expr: &StaticMemberExpression<'ast>) {
+            if self.check_web_globals
+                && self.is_unbound_global(&expr.object, &["globalThis", "self"])
+                && UNSUPPORTED_GLOBALS.contains(&expr.property.name.as_str())
+            {
+                self.ok = false;
+                return;
+            }
+            walk::walk_static_member_expression(self, expr);
+        }
+        fn visit_computed_member_expression(&mut self, expr: &ComputedMemberExpression<'ast>) {
+            if self.check_web_globals
+                && self.is_unbound_global(&expr.object, &["globalThis", "self"])
+            {
+                self.ok = false;
+                return;
+            }
+            walk::walk_computed_member_expression(self, expr);
+        }
+        fn visit_call_expression(&mut self, call: &CallExpression<'ast>) {
+            if self.check_web_globals
+                && let Expression::StaticMemberExpression(m) = call.callee.without_parentheses()
+            {
+                match m.property.name.as_str() {
+                    "clone" => {
+                        self.ok = false;
+                        return;
+                    }
+                    "blob" => self.calls_blob_method = true,
+                    "formData" => self.calls_form_data_method = true,
+                    _ => {}
+                }
+            }
+            walk::walk_call_expression(self, call);
+        }
+    }
+
+    let mut scan = Scan {
+        scoping,
+        check_web_globals,
+        fn_depth: 0,
+        ok: true,
+        defines_blob_method: false,
+        defines_form_data_method: false,
+        calls_blob_method: false,
+        calls_form_data_method: false,
+    };
+    scan.visit_program(&parsed.program);
+    if !scan.ok {
+        return false;
+    }
+    if check_web_globals {
+        if scan.calls_blob_method && !scan.defines_blob_method {
+            return false;
+        }
+        if scan.calls_form_data_method && !scan.defines_form_data_method {
+            return false;
+        }
+    }
+    true
 }
 pub(super) use crate::ecmascript::raw;
 pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
@@ -214,6 +479,16 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
             "local.get $a0 call $fs_http_bytes_wrap",
         ),
         (
+            "bytes_to_buffer",
+            vec![T::Anyref, T::I32, T::I32],
+            "local.get $a0 local.get $n1 local.get $n2 call $fs_http_bytes_to_buffer",
+        ),
+        (
+            "bytes_from_buffer",
+            vec![T::Anyref, T::I32, T::I32],
+            "local.get $a0 local.get $n1 local.get $n2 call $fs_http_bytes_from_buffer",
+        ),
+        (
             "utf8_encode",
             vec![T::Anyref],
             "local.get $a0\ncall $fs_http_utf8_encode\n",
@@ -353,6 +628,59 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
     );
     install_copy_out(m, "fs_http_copy_out", "$fs_http_bytes");
     install_copy_out(m, "fs_http_copy_out_text", "$StringBytes");
+    raw(
+        m,
+        "fs_http_bytes_to_buffer",
+        &[("$data", T::Anyref), ("$offset", T::I32), ("$length", T::I32)],
+        Some(T::Anyref),
+        &[
+            ("$bytes", T::r#ref("$fs_http_bytes")),
+            ("$buf", T::r#ref("$Object")),
+            ("$dst", T::r#ref("$ArrayBufferBytes")),
+        ],
+        r#"
+      local.get $data call $fs_http_bytes_read local.set $bytes
+      local.get $offset i32.const 0 i32.lt_s local.get $length i32.const 0 i32.lt_s i32.or if unreachable end
+      local.get $offset local.get $bytes array.len i32.gt_u if unreachable end
+      local.get $length local.get $bytes array.len local.get $offset i32.sub i32.gt_u if unreachable end
+      local.get $length call $fs_uint8array_new_buffer local.set $buf
+      local.get $length if
+          local.get $buf struct.get $Object $value ref.cast (ref $ArrayBufferRecord)
+          struct.get $ArrayBufferRecord $storage ref.cast (ref $ArrayBufferBytes) local.set $dst
+          local.get $dst i32.const 0 local.get $bytes local.get $offset local.get $length
+          array.copy $ArrayBufferBytes $fs_http_bytes
+      end
+      local.get $buf
+    "#,
+    );
+    raw(
+        m,
+        "fs_http_bytes_from_buffer",
+        &[("$buffer", T::Anyref), ("$offset", T::I32), ("$length", T::I32)],
+        Some(T::Anyref),
+        &[
+            ("$rec", T::r#ref("$ArrayBufferRecord")),
+            ("$blen", T::I32),
+            ("$src", T::r#ref("$ArrayBufferBytes")),
+            ("$out", T::r#ref("$fs_http_bytes")),
+        ],
+        r#"
+      local.get $buffer call $fs_arraybuffer_this local.tee $rec
+      struct.get $ArrayBufferRecord $detached if i32.const 1 f64.convert_i32_u call $new_number return end
+      local.get $rec call $fs_buffer_byte_length local.set $blen
+      local.get $offset i32.const 0 i32.lt_s local.get $length i32.const 0 i32.lt_s i32.or
+      local.get $offset local.get $blen i32.gt_u i32.or
+      local.get $length local.get $blen local.get $offset i32.sub i32.gt_u i32.or
+      if i32.const 2 f64.convert_i32_u call $new_number return end
+      local.get $length array.new_default $fs_http_bytes local.set $out
+      local.get $length if
+          local.get $rec call $fs_buffer_bytes local.set $src
+          local.get $out i32.const 0 local.get $src local.get $offset local.get $length
+          array.copy $fs_http_bytes $ArrayBufferBytes
+      end
+      local.get $out i32.const 0 struct.new $fs_http_byte_owner
+    "#,
+    );
     raw(
         m,
         "fs_http_emit",

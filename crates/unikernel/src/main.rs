@@ -23,7 +23,7 @@ use dlmalloc::Dlmalloc;
 use offscript_unikernel_abi::*;
 use offscript_unikernel_host::http_bridge::{DispatchOutcome, HttpEgress};
 use offscript_unikernel_host::{
-    JsRequestBridge, PlatformCallbacks, UnikernelHostState,
+    JsRequestBridge, PlatformCallbacks, UnikernelHostState, VariantHttpBridge,
 };
 use wasmtime::{
     Caller, Collector, Config, CustomCodeMemory, Engine, Inlining, Instance, Linker, Module,
@@ -763,23 +763,10 @@ fn read_ctrl_export_name<'a>(ctrl: &ControlPage, buf: &'a mut [u8; 64]) -> Resul
 }
 
 enum RequestDispatcher {
-    HttpPacket {
-        dispatch: wasmtime::TypedFunc<i32, i32>,
-        dispatch_ref: Option<(
-            wasmtime::TypedFunc<Option<wasmtime::Rooted<wasmtime::AnyRef>>, i32>,
-            wasmtime::ArrayRefPre,
-        )>,
-        mem: wasmtime::Memory,
-        in_global: wasmtime::Global,
-        out_global: wasmtime::Global,
-        out_len_global: wasmtime::Global,
-    },
+    HttpPacket(VariantHttpBridge),
     JsBridge(JsRequestBridge),
     F64Pair(wasmtime::TypedFunc<(f64, f64), f64>),
 }
-
-/// Frame capacity for `Variant::Http` modules (`src/http/guest.rs::FRAME_CAPACITY`).
-const HTTP_PACKET_FRAME_CAPACITY: usize = 2 * 1024 * 1024;
 
 impl RequestDispatcher {
     fn build(
@@ -788,53 +775,8 @@ impl RequestDispatcher {
         rt_inst: Option<&Instance>,
         export_name: &str,
     ) -> Result<Self> {
-        if let (Some(disp), Some(mem), Some(in_g), Some(out_g), Some(len_g)) = (
-            instance.get_func(&mut *store, "offscript.http.dispatch"),
-            instance.get_memory(&mut *store, "memory"),
-            instance.get_global(&mut *store, "fs_http_in"),
-            instance.get_global(&mut *store, "fs_http_out"),
-            instance.get_global(&mut *store, "fs_http_out_len"),
-        ) {
-            // Compiled `Variant::Http` modules start with mutable `fs_http_in = 0`,
-            // `fs_http_out = 0` and expect the host to grow linear memory by
-            // `2 * FRAME_CAPACITY` and initialize both globals (while hand-written
-            // WAT tests define immutable non-zero buffer offsets).
-            if in_g.get(&mut *store).i32() == Some(0)
-                && out_g.get(&mut *store).i32() == Some(0)
-                && matches!(in_g.ty(&*store).mutability(), wasmtime::Mutability::Var)
-                && matches!(out_g.ty(&*store).mutability(), wasmtime::Mutability::Var)
-            {
-                let input = mem.data_size(&*store);
-                let output = input + HTTP_PACKET_FRAME_CAPACITY;
-                mem.grow(&mut *store, (2 * HTTP_PACKET_FRAME_CAPACITY / 65536) as u64)?;
-                in_g.set(&mut *store, wasmtime::Val::I32(input as i32))?;
-                out_g.set(&mut *store, wasmtime::Val::I32(output as i32))?;
-            }
-            let dispatch_ref = instance
-                .get_func(&mut *store, "offscript.http.dispatch_ref")
-                .and_then(|f| {
-                    let arr_ty = f
-                        .ty(&*store)
-                        .param(0)?
-                        .as_ref()?
-                        .heap_type()
-                        .as_concrete_array()?
-                        .clone();
-                    if !arr_ty.element_type().is_i8() {
-                        return None;
-                    }
-                    let typed = f.typed(&*store).ok()?;
-                    let pre = wasmtime::ArrayRefPre::new(&mut *store, arr_ty);
-                    Some((typed, pre))
-                });
-            return Ok(Self::HttpPacket {
-                dispatch: disp.typed(&*store)?,
-                dispatch_ref,
-                mem,
-                in_global: in_g,
-                out_global: out_g,
-                out_len_global: len_g,
-            });
+        if let Some(bridge) = VariantHttpBridge::try_new(&mut *store, instance)? {
+            return Ok(Self::HttpPacket(bridge));
         }
         let bridge_target = rt_inst.unwrap_or(instance);
         if let Some(bridge) = JsRequestBridge::try_new(&mut *store, bridge_target)? {
@@ -853,39 +795,7 @@ impl RequestDispatcher {
     ) -> Result<()> {
         resp_buf.clear();
         match self {
-            Self::HttpPacket {
-                dispatch,
-                dispatch_ref,
-                mem,
-                in_global,
-                out_global,
-                out_len_global,
-            } => {
-                if let Some((disp_ref, pre)) = dispatch_ref {
-                    let mut scope = wasmtime::RootScope::new(&mut *store);
-                    let arr = wasmtime::ArrayRef::new_from_i8_slice(&mut scope, pre, ingress)?;
-                    let _rc = disp_ref.call(&mut scope, Some(arr.to_anyref()))?;
-                } else {
-                    let in_off = in_global.get(&mut *store).i32().unwrap_or(0) as u32 as usize;
-                    if !ingress.is_empty() {
-                        mem.write(&mut *store, in_off, ingress)?;
-                    }
-                    let _rc = dispatch.call(&mut *store, ingress.len() as i32)?;
-                }
-                let out_off = out_global.get(&mut *store).i32().unwrap_or(0) as u32 as usize;
-                let out_len = out_len_global.get(&mut *store).i32().unwrap_or(0).max(0) as usize;
-                if out_len > 0 {
-                    let data = mem.data(&*store);
-                    let end = out_off
-                        .checked_add(out_len)
-                        .ok_or_else(|| format_err!("fs_http_out overflow"))?;
-                    let slice = data
-                        .get(out_off..end)
-                        .ok_or_else(|| format_err!("fs_http_out out of bounds"))?;
-                    resp_buf.extend_from_slice(slice);
-                }
-                Ok(())
-            }
+            Self::HttpPacket(bridge) => bridge.dispatch_raw_buffered(store, ingress, resp_buf),
             Self::JsBridge(bridge) => {
                 // Buffered (`FLAG_RING0_NET`): classic egress, raw body bytes.
                 bridge.dispatch_ingress(
@@ -922,10 +832,10 @@ enum TurnEgress {
 }
 
 impl RequestDispatcher {
-    /// [`Self::handle`] for the VMM request loop: `\0FSQ` binary turns write
-    /// `FSB1` frames straight into Slot 4, `Variant::Http` copies large output
-    /// frames straight into Slot 4, byte/live streams go out through
-    /// `HC_HTTP_STREAM_CHUNK`, and pending handlers pump the async event loop.
+    /// [`Self::handle`] for the VMM request loop: `\0FSQ` and `FSQ2` binary
+    /// turns write `FSB1` frames straight into Slot 4, raw `Variant::Http`
+    /// frames copy large output straight into Slot 4, byte/live streams go out
+    /// through `HC_HTTP_STREAM_CHUNK`, and pending handlers pump the async event loop.
     fn handle_streaming(
         &self,
         store: &mut Store<UnikernelHostState>,
@@ -942,46 +852,18 @@ impl RequestDispatcher {
                 DispatchOutcome::Slot4Binary(len) => TurnEgress::Slot4Binary(len),
                 DispatchOutcome::Streamed | DispatchOutcome::Dropped => TurnEgress::None,
             }),
-            Self::HttpPacket {
-                dispatch,
-                dispatch_ref,
-                mem,
-                in_global,
-                out_global,
-                out_len_global,
-            } => {
-                if let Some((disp_ref, pre)) = dispatch_ref {
-                    let mut scope = wasmtime::RootScope::new(&mut *store);
-                    let arr = wasmtime::ArrayRef::new_from_i8_slice(&mut scope, pre, ingress)?;
-                    let _rc = disp_ref.call(&mut scope, Some(arr.to_anyref()))?;
-                } else {
-                    let in_off = in_global.get(&mut *store).i32().unwrap_or(0) as u32 as usize;
-                    if !ingress.is_empty() {
-                        mem.write(&mut *store, in_off, ingress)?;
-                    }
-                    let _rc = dispatch.call(&mut *store, ingress.len() as i32)?;
+            Self::HttpPacket(bridge) => {
+                let (outcome, raw_slot4_len) =
+                    bridge.dispatch_streaming(store, ingress, resp_buf, egress, CONSOLE_BUF_CAP)?;
+                if let Some(len) = raw_slot4_len {
+                    return Ok(TurnEgress::Slot4Raw(len));
                 }
-                let out_off = out_global.get(&mut *store).i32().unwrap_or(0) as u32 as usize;
-                let out_len = out_len_global.get(&mut *store).i32().unwrap_or(0).max(0) as usize;
-                if out_len == 0 {
-                    return Ok(TurnEgress::None);
-                }
-                let data = mem.data(&*store);
-                let end = out_off
-                    .checked_add(out_len)
-                    .ok_or_else(|| format_err!("fs_http_out overflow"))?;
-                let slice = data
-                    .get(out_off..end)
-                    .ok_or_else(|| format_err!("fs_http_out out of bounds"))?;
-                if out_len > CONSOLE_BUF_CAP
-                    && out_len <= SLOT4_EGRESS_LEN as usize
-                    && let Some(s4) = egress.slot4_egress_mut()
-                {
-                    s4[..out_len].copy_from_slice(slice);
-                    return Ok(TurnEgress::Slot4Raw(out_len));
-                }
-                resp_buf.extend_from_slice(slice);
-                Ok(TurnEgress::ClassicText)
+                Ok(match outcome {
+                    DispatchOutcome::Egress => TurnEgress::ClassicText,
+                    DispatchOutcome::BinaryEgress => TurnEgress::ClassicBinary,
+                    DispatchOutcome::Slot4Binary(len) => TurnEgress::Slot4Binary(len),
+                    DispatchOutcome::Streamed | DispatchOutcome::Dropped => TurnEgress::None,
+                })
             }
             Self::F64Pair(_) => {
                 self.handle(store, ctrl, ingress, resp_buf)?;

@@ -26,7 +26,7 @@ pub mod crypto_compression;
 pub mod dynamic;
 pub mod fetch;
 pub mod http_bridge;
-pub use http_bridge::JsRequestBridge;
+pub use http_bridge::{JsRequestBridge, VariantHttpBridge};
 pub use offscript_unikernel_crypto::{csprng, deflate, hw_crypto};
 pub use offscript_unikernel_nvme as nvme;
 pub mod intl;

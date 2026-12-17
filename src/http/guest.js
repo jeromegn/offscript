@@ -48,9 +48,25 @@ TextEncoder.prototype.encode = function (text) {
     else { b.set(n++, 240 | (c >> 18)); b.set(n++, 128 | ((c >> 12) & 63)); b.set(n++, 128 | ((c >> 6) & 63)); b.set(n++, 128 | (c & 63)); }
   } return b.slice(0, n);
 };
+function __fsFromBufferSource(value) {
+  if (!__native.bytes_from_buffer || value === null || typeof value !== 'object') return null;
+  var buf = null, off = 0, len = 0;
+  if (typeof ArrayBuffer === 'function') {
+    if (value instanceof ArrayBuffer) { buf = value; len = value.byteLength; }
+    else if (ArrayBuffer.isView(value) && value.buffer instanceof ArrayBuffer) {
+      buf = value.buffer; off = value.byteOffset; len = value.byteLength;
+    }
+  }
+  if (buf === null) return null;
+  var data = __native.bytes_from_buffer(buf, off, len);
+  if (data === 1) throw new TypeError('ArrayBuffer is detached');
+  if (data === 2) throw new RangeError('BufferSource out of range');
+  return __fsView(data, 0, len);
+}
 function TextDecoder() {}
 TextDecoder.prototype.decode = function (b) {
   if (b === undefined) return '';
+  if (!(b instanceof ByteBuffer)) { var v = __fsFromBufferSource(b); if (v !== null) b = v; }
   if (__native.utf8_decode) return __native.utf8_decode(b._data, b._offset, b.byteLength);
   var result = [], i = 0;
   if (b.byteLength >= 3 && b.get(0) === 239 && b.get(1) === 187 && b.get(2) === 191) i = 3;
