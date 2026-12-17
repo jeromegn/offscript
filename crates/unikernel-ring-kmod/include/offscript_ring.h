@@ -4,7 +4,9 @@
  *
  * The Rust mirror lives in crates/unikernel-abi/src/ring.rs and must stay
  * byte-identical: field order, types, sizes and ioctl numbers are frozen for
- * OFFSCRIPT_RING_ABI_VERSION 1.
+ * OFFSCRIPT_RING_ABI_VERSION 1. Ioctls 0x06..0x08 (templates and the dirty
+ * log) were added within version 1: a module without them fails them with
+ * ENOTTY, which is how a VMM detects them.
  */
 #ifndef OFFSCRIPT_RING_H
 #define OFFSCRIPT_RING_H
@@ -82,12 +84,76 @@ struct offscript_ring_run {
     __u64 host_irqs_handled;
 }; /* 240 bytes (the coordinator brief's "272" was an arithmetic slip; layout unchanged) */
 
+/*
+ * Template slots and the dirty log.
+ *
+ * Every writable slot keeps a dirty bitmap, one bit per 4 KiB page
+ * (bit p = byte p / 8, bit p % 8). Without a template a page is logged when
+ * the tenant maps it writable (its first read or write after a clear), a
+ * superset of the pages it writes.
+ *
+ * SET_SLOT_TEMPLATE attaches a read-only template (PROT_READ, MAP_SHARED,
+ * e.g. the L1 snapshot memfd) to a writable slot, which must be private
+ * memory (MAP_PRIVATE of the template file, or MAP_ANONYMOUS). The tenant
+ * then sees page p as:
+ *  - the slot's own page, if the VMM already holds it as private anonymous
+ *    memory when the tenant first touches p (after attach, RESET_RECLAIM or
+ *    INVAL_RANGE); the page is logged dirty;
+ *  - otherwise the template page (zeros past template_size), mapped
+ *    read-only and shared by every VM. The first write copies it into the
+ *    slot's page, which stays pinned, and logs p dirty. Only tenant writes
+ *    (and module writes such as exception frames) are logged, exactly.
+ * Host writes to a page the tenant has not written since the last reset
+ * need INVAL_RANGE, as before; host writes to a written page are coherent.
+ *
+ * RESET_DIRTY (flags 0) restores every dirty page in place from the
+ * template (zeros past it), write-protects it at every tenant VA and clears
+ * the log; the private pages stay pinned, so the next turn reads them
+ * without faults. RESET_RECLAIM instead drops every cached page of the
+ * slot (pins and mappings) and clears the log; the VMM then drops the
+ * private pages (MADV_DONTNEED) so the slot reads as the template again.
+ * In mode B a reset that changes a guest page-table page (one the tenant
+ * wrote) also drops every shadow leaf, as INVAL_RANGE would. GET_DIRTY_LOG
+ * copies the bitmap out; DIRTY_CLEAR also clears it and write-protects the
+ * logged pages again.
+ *
+ * A template slot shares no memory with another slot (EEXIST, both when
+ * attaching and for a later SET_MEM_SLOT). SET_MEM_SLOT on the slot itself
+ * detaches its template; INVAL_RANGE keeps the dirty bits.
+ */
+#define OFFSCRIPT_RING_TEMPLATE_ENABLE (1U << 0)
+#define OFFSCRIPT_RING_RESET_RECLAIM   (1U << 0)
+#define OFFSCRIPT_RING_DIRTY_CLEAR     (1U << 0)
+
+struct offscript_ring_slot_template {
+    __u32 slot;
+    __u32 flags;                   /* OFFSCRIPT_RING_TEMPLATE_ENABLE (0 = detach template) */
+    __u64 template_userspace_addr; /* PROT_READ, MAP_SHARED mapping of L0/L1 template memfd */
+    __u64 template_size;           /* byte size covered by template (multiple of 4096, <= slot.memory_size) */
+}; /* 24 bytes */
+
+struct offscript_ring_reset_dirty {
+    __u32 slot;
+    __u32 flags;                   /* 0 = fast in-place restore from template; OFFSCRIPT_RING_RESET_RECLAIM = unpin & drop dirty writable pages */
+    __u64 pages_reset;             /* out: count of dirty 4 KiB pages restored/reclaimed */
+}; /* 16 bytes */
+
+struct offscript_ring_dirty_log {
+    __u32 slot;
+    __u32 flags;                   /* 0 = read bitmap only; OFFSCRIPT_RING_DIRTY_CLEAR = read & write-protect/clear dirty bits */
+    __u64 bitmap_userspace_addr;   /* user buffer receiving 1 bit per 4 KiB page of slot */
+    __u64 bitmap_size;             /* byte length of user buffer (at least ceil(pages / 8)) */
+}; /* 24 bytes */
+
 #define OFFSCRIPT_RING_GET_API_VERSION _IO(OFFSCRIPT_RING_IOC_MAGIC, 0x00)
 #define OFFSCRIPT_RING_SET_MEM_SLOT    _IOW(OFFSCRIPT_RING_IOC_MAGIC, 0x01, struct offscript_ring_mem_slot)
 #define OFFSCRIPT_RING_SET_GUEST_PML4  _IOW(OFFSCRIPT_RING_IOC_MAGIC, 0x02, __u64)
 #define OFFSCRIPT_RING_INVAL_RANGE     _IOW(OFFSCRIPT_RING_IOC_MAGIC, 0x03, struct offscript_ring_inval_range)
 #define OFFSCRIPT_RING_RUN             _IOWR(OFFSCRIPT_RING_IOC_MAGIC, 0x04, struct offscript_ring_run)
 #define OFFSCRIPT_RING_RUN_MMAP        _IO(OFFSCRIPT_RING_IOC_MAGIC, 0x05)
+#define OFFSCRIPT_RING_SET_SLOT_TEMPLATE _IOW(OFFSCRIPT_RING_IOC_MAGIC,  0x06, struct offscript_ring_slot_template)  /* 0x4018AF06 */
+#define OFFSCRIPT_RING_RESET_DIRTY       _IOWR(OFFSCRIPT_RING_IOC_MAGIC, 0x07, struct offscript_ring_reset_dirty)    /* 0xC010AF07 */
+#define OFFSCRIPT_RING_GET_DIRTY_LOG     _IOWR(OFFSCRIPT_RING_IOC_MAGIC, 0x08, struct offscript_ring_dirty_log)      /* 0xC018AF08 */
 
 /*
  * Layout checks shared by C11 userspace and the kernel module (which also
@@ -127,6 +193,17 @@ OFFSCRIPT_RING_ASSERT_OFF(struct offscript_ring_run, hw_pf_resolved, 208);
 OFFSCRIPT_RING_ASSERT_OFF(struct offscript_ring_run, hw_pf_2m_installed, 216);
 OFFSCRIPT_RING_ASSERT_OFF(struct offscript_ring_run, cpl3_faults_vectored, 224);
 OFFSCRIPT_RING_ASSERT_OFF(struct offscript_ring_run, host_irqs_handled, 232);
+_Static_assert(sizeof(struct offscript_ring_slot_template) == 24, "slot_template size");
+_Static_assert(sizeof(struct offscript_ring_reset_dirty) == 16, "reset_dirty size");
+_Static_assert(sizeof(struct offscript_ring_dirty_log) == 24, "dirty_log size");
+OFFSCRIPT_RING_ASSERT_OFF(struct offscript_ring_slot_template, flags, 4);
+OFFSCRIPT_RING_ASSERT_OFF(struct offscript_ring_slot_template, template_userspace_addr, 8);
+OFFSCRIPT_RING_ASSERT_OFF(struct offscript_ring_slot_template, template_size, 16);
+OFFSCRIPT_RING_ASSERT_OFF(struct offscript_ring_reset_dirty, flags, 4);
+OFFSCRIPT_RING_ASSERT_OFF(struct offscript_ring_reset_dirty, pages_reset, 8);
+OFFSCRIPT_RING_ASSERT_OFF(struct offscript_ring_dirty_log, flags, 4);
+OFFSCRIPT_RING_ASSERT_OFF(struct offscript_ring_dirty_log, bitmap_userspace_addr, 8);
+OFFSCRIPT_RING_ASSERT_OFF(struct offscript_ring_dirty_log, bitmap_size, 16);
 #undef OFFSCRIPT_RING_ASSERT_OFF
 #endif
 

@@ -21,6 +21,34 @@
 //!   pages, protection faults), `#UD` and `#DE` to the CPL3 handler registered
 //!   with [`RING_SYSCALL_SET_FAULT_HANDLER`], which pushes a
 //!   [`RingFaultFrame`] and resumes with [`RING_SYSCALL_FAULT_RETURN`].
+//!
+//! Template slots and the dirty log ([`OFFSCRIPT_RING_SET_SLOT_TEMPLATE`],
+//! [`OFFSCRIPT_RING_RESET_DIRTY`], [`OFFSCRIPT_RING_GET_DIRTY_LOG`]) were added
+//! within ABI version 1; a module without them fails them with `ENOTTY`.
+//!
+//! - Every writable slot keeps a dirty bitmap, one bit per 4 KiB page (bit `p`
+//!   is bit `p % 8` of byte `p / 8`). Without a template a page is logged
+//!   when the tenant maps it writable (a superset of the pages it writes).
+//! - A template ([`RingSlotTemplate`]) is a `PROT_READ`, `MAP_SHARED` mapping
+//!   (the L1 snapshot memfd) attached to a writable, private slot
+//!   (`MAP_PRIVATE` of the template file, or `MAP_ANONYMOUS`). The tenant
+//!   sees page `p` as the slot's own page if the VMM already holds it as
+//!   private anonymous memory when the tenant first touches it (after
+//!   attach, [`OFFSCRIPT_RING_RESET_RECLAIM`] or `INVAL_RANGE`), logged
+//!   dirty; otherwise as the template page (zeros past `template_size`),
+//!   mapped read-only and shared by every VM, until its first write copies it
+//!   into the slot's page and logs it. Only tenant (and module) writes are
+//!   logged. Host writes to a page the tenant has not written since the last
+//!   reset still need `INVAL_RANGE`.
+//! - [`OFFSCRIPT_RING_RESET_DIRTY`] with flags 0 restores every dirty page in
+//!   place from the template and write-protects it; the private pages stay
+//!   pinned and mapped. [`OFFSCRIPT_RING_RESET_RECLAIM`] drops every cached
+//!   page of the slot instead; the VMM then `MADV_DONTNEED`s the slot so it
+//!   reads as the template again. In mode B a reset that changes a guest
+//!   page-table page the tenant wrote also drops every shadow leaf.
+//! - A template slot shares no memory with another slot (`EEXIST` on attach
+//!   and on a later overlapping `SET_MEM_SLOT`). `SET_MEM_SLOT` on the slot
+//!   itself detaches its template; `INVAL_RANGE` keeps the dirty bits.
 
 // ---------------------------------------------------------------------------
 // Version and ioctls
@@ -63,6 +91,19 @@ pub const OFFSCRIPT_RING_RUN: u32 =
 /// bytes, `MAP_SHARED`) with no user copies; the argument is ignored.
 pub const OFFSCRIPT_RING_RUN_MMAP: u32 = ioc(IOC_NONE, 0x05, 0);
 
+/// `_IOW(0xAF, 0x06, struct offscript_ring_slot_template)`: attach or detach
+/// a slot's template.
+pub const OFFSCRIPT_RING_SET_SLOT_TEMPLATE: u32 =
+    ioc(IOC_WRITE, 0x06, core::mem::size_of::<RingSlotTemplate>());
+/// `_IOWR(0xAF, 0x07, struct offscript_ring_reset_dirty)`: restore (or
+/// reclaim) a template slot's dirty pages.
+pub const OFFSCRIPT_RING_RESET_DIRTY: u32 =
+    ioc(IOC_READ | IOC_WRITE, 0x07, core::mem::size_of::<RingResetDirty>());
+/// `_IOWR(0xAF, 0x08, struct offscript_ring_dirty_log)`: copy out (and
+/// optionally clear) a writable slot's dirty bitmap.
+pub const OFFSCRIPT_RING_GET_DIRTY_LOG: u32 =
+    ioc(IOC_READ | IOC_WRITE, 0x08, core::mem::size_of::<RingDirtyLog>());
+
 /// Length of the `mmap`able run page.
 pub const OFFSCRIPT_RING_RUN_MMAP_LEN: usize = 4096;
 
@@ -72,6 +113,9 @@ const _: () = assert!(OFFSCRIPT_RING_SET_GUEST_PML4 == 0x4008_AF02);
 const _: () = assert!(OFFSCRIPT_RING_INVAL_RANGE == 0x4010_AF03);
 const _: () = assert!(OFFSCRIPT_RING_RUN == 0xC0F0_AF04);
 const _: () = assert!(OFFSCRIPT_RING_RUN_MMAP == 0x0000_AF05);
+const _: () = assert!(OFFSCRIPT_RING_SET_SLOT_TEMPLATE == 0x4018_AF06);
+const _: () = assert!(OFFSCRIPT_RING_RESET_DIRTY == 0xC010_AF07);
+const _: () = assert!(OFFSCRIPT_RING_GET_DIRTY_LOG == 0xC018_AF08);
 
 // ---------------------------------------------------------------------------
 // Memory slots and exits
@@ -135,6 +179,53 @@ pub struct RingInvalRange {
 /// [`RingInvalRange::size`]: drop every leaf tenant mapping (a whole Slot 3
 /// CoW reset re-faults lazily from the new backing).
 pub const RING_INVAL_ALL: u64 = !0;
+
+/// [`RingSlotTemplate::flags`]: attach the template (0 detaches it).
+pub const OFFSCRIPT_RING_TEMPLATE_ENABLE: u32 = 1 << 0;
+/// [`RingResetDirty::flags`]: unpin and drop the slot's cached pages instead
+/// of restoring them in place.
+pub const OFFSCRIPT_RING_RESET_RECLAIM: u32 = 1 << 0;
+/// [`RingDirtyLog::flags`]: clear the log (and write-protect the logged
+/// pages again) after copying it out.
+pub const OFFSCRIPT_RING_DIRTY_CLEAR: u32 = 1 << 0;
+
+/// `struct offscript_ring_slot_template`.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct RingSlotTemplate {
+    pub slot: u32,
+    /// [`OFFSCRIPT_RING_TEMPLATE_ENABLE`], or 0 to detach the template.
+    pub flags: u32,
+    /// `PROT_READ`, `MAP_SHARED` mapping of the L0/L1 template memfd.
+    pub template_userspace_addr: u64,
+    /// Bytes covered by the template: a multiple of 4096, at most the slot
+    /// size. The rest of the slot reads as zeros.
+    pub template_size: u64,
+}
+
+/// `struct offscript_ring_reset_dirty`.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct RingResetDirty {
+    pub slot: u32,
+    /// 0 (restore in place) or [`OFFSCRIPT_RING_RESET_RECLAIM`].
+    pub flags: u32,
+    /// Out: dirty 4 KiB pages restored or reclaimed.
+    pub pages_reset: u64,
+}
+
+/// `struct offscript_ring_dirty_log`.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct RingDirtyLog {
+    pub slot: u32,
+    /// 0 (read only) or [`OFFSCRIPT_RING_DIRTY_CLEAR`].
+    pub flags: u32,
+    /// Receives one bit per 4 KiB page of the slot.
+    pub bitmap_userspace_addr: u64,
+    /// Byte length of that buffer: at least `ceil(slot pages / 8)`.
+    pub bitmap_size: u64,
+}
 
 /// `struct offscript_ring_regs`.
 #[repr(C)]
@@ -259,6 +350,23 @@ const _: () = {
     assert!(offset_of!(RingRun, cpl3_faults_vectored) == 224);
     assert!(offset_of!(RingRun, host_irqs_handled) == 232);
     assert!(size_of::<RingRun>() <= OFFSCRIPT_RING_RUN_MMAP_LEN);
+
+    assert!(size_of::<RingSlotTemplate>() == 24);
+    assert!(offset_of!(RingSlotTemplate, slot) == 0);
+    assert!(offset_of!(RingSlotTemplate, flags) == 4);
+    assert!(offset_of!(RingSlotTemplate, template_userspace_addr) == 8);
+    assert!(offset_of!(RingSlotTemplate, template_size) == 16);
+
+    assert!(size_of::<RingResetDirty>() == 16);
+    assert!(offset_of!(RingResetDirty, slot) == 0);
+    assert!(offset_of!(RingResetDirty, flags) == 4);
+    assert!(offset_of!(RingResetDirty, pages_reset) == 8);
+
+    assert!(size_of::<RingDirtyLog>() == 24);
+    assert!(offset_of!(RingDirtyLog, slot) == 0);
+    assert!(offset_of!(RingDirtyLog, flags) == 4);
+    assert!(offset_of!(RingDirtyLog, bitmap_userspace_addr) == 8);
+    assert!(offset_of!(RingDirtyLog, bitmap_size) == 16);
 };
 
 /// Byte offset of [`RingFaultFrame::regs`] (`RingRegs` field `n` is at

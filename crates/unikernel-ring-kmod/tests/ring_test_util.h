@@ -103,6 +103,52 @@ static inline int ring_inval(int fd, uint64_t gva, uint64_t size)
 	return ioctl(fd, OFFSCRIPT_RING_INVAL_RANGE, &r);
 }
 
+static inline int ring_set_template(int fd, uint32_t slot, const void *tmpl, uint64_t size,
+				    uint32_t flags)
+{
+	struct offscript_ring_slot_template t = {
+		.slot = slot, .flags = flags, .template_userspace_addr = (uintptr_t)tmpl,
+		.template_size = size,
+	};
+
+	return ioctl(fd, OFFSCRIPT_RING_SET_SLOT_TEMPLATE, &t);
+}
+
+/* Returns the ioctl result; *pages (if non-NULL) receives pages_reset. */
+static inline int ring_reset_dirty(int fd, uint32_t slot, uint32_t flags, uint64_t *pages)
+{
+	struct offscript_ring_reset_dirty r = { .slot = slot, .flags = flags, .pages_reset = ~0ULL };
+	int ret = ioctl(fd, OFFSCRIPT_RING_RESET_DIRTY, &r);
+
+	if (pages)
+		*pages = r.pages_reset;
+	return ret;
+}
+
+static inline int ring_dirty_log(int fd, uint32_t slot, void *bitmap, uint64_t size, uint32_t flags)
+{
+	struct offscript_ring_dirty_log d = {
+		.slot = slot, .flags = flags, .bitmap_userspace_addr = (uintptr_t)bitmap,
+		.bitmap_size = size,
+	};
+
+	return ioctl(fd, OFFSCRIPT_RING_GET_DIRTY_LOG, &d);
+}
+
+static inline int sysfs_param_write(const char *name, const char *val)
+{
+	char path[256];
+	int fd, ok;
+
+	snprintf(path, sizeof(path), "/sys/module/offscript_ring/parameters/%s", name);
+	fd = open(path, O_WRONLY);
+	if (fd < 0)
+		return -1;
+	ok = write(fd, val, strlen(val)) == (ssize_t)strlen(val);
+	close(fd);
+	return ok ? 0 : -1;
+}
+
 static inline long sysfs_param(const char *name)
 {
 	char path[256], buf[64];
@@ -128,7 +174,7 @@ extern const uint8_t tenant_blob_start[], tenant_blob_end[];
 extern const uint8_t t_regs[], t_rtt[], t_krtt[], t_outrtt[], t_touch[], t_read[],
 	t_write[], t_exec[], t_remap[], t_fault_main[], t_handler[], t_trap_landing[],
 	t_spin[], t_guard[], t_bench[], k_bench[], k_cpuid[], t_readloop[], t_touchloop[],
-	t_callret[];
+	t_callret[], t_fpu[], t_invlpg[];
 
 #define TENANT_RIP(sym) (CODE_GPA + (uint64_t)((sym) - tenant_blob_start))
 
@@ -267,6 +313,59 @@ __asm__(
 	"	syscall\n"
 	"	jmp t_callret\n"
 
+	/*
+	 * Tenant FPU state across in-kernel exits: load YMM0-15 from rbx, then
+	 * r12 times an in-kernel syscall plus a store at r14 (advancing by r13),
+	 * then store YMM0-15 at rbx + 512 and exit with hypercall 16.
+	 */
+	".globl t_fpu\n"
+	"t_fpu:\n"
+	"	vmovdqu 0(%rbx), %ymm0\n"
+	"	vmovdqu 32(%rbx), %ymm1\n"
+	"	vmovdqu 64(%rbx), %ymm2\n"
+	"	vmovdqu 96(%rbx), %ymm3\n"
+	"	vmovdqu 128(%rbx), %ymm4\n"
+	"	vmovdqu 160(%rbx), %ymm5\n"
+	"	vmovdqu 192(%rbx), %ymm6\n"
+	"	vmovdqu 224(%rbx), %ymm7\n"
+	"	vmovdqu 256(%rbx), %ymm8\n"
+	"	vmovdqu 288(%rbx), %ymm9\n"
+	"	vmovdqu 320(%rbx), %ymm10\n"
+	"	vmovdqu 352(%rbx), %ymm11\n"
+	"	vmovdqu 384(%rbx), %ymm12\n"
+	"	vmovdqu 416(%rbx), %ymm13\n"
+	"	vmovdqu 448(%rbx), %ymm14\n"
+	"	vmovdqu 480(%rbx), %ymm15\n"
+	"	movq %r14, %r8\n"
+	"	movq %r12, %r9\n"
+	"1:	movl $2, %eax\n"
+	"	xorl %edi, %edi\n"
+	"	syscall\n"				/* SET_FAULT_HANDLER(0): stays in the kernel */
+	"	movq %r9, (%r8)\n"
+	"	addq %r13, %r8\n"
+	"	decq %r9\n"
+	"	jnz 1b\n"
+	"	vmovdqu %ymm0, 512(%rbx)\n"
+	"	vmovdqu %ymm1, 544(%rbx)\n"
+	"	vmovdqu %ymm2, 576(%rbx)\n"
+	"	vmovdqu %ymm3, 608(%rbx)\n"
+	"	vmovdqu %ymm4, 640(%rbx)\n"
+	"	vmovdqu %ymm5, 672(%rbx)\n"
+	"	vmovdqu %ymm6, 704(%rbx)\n"
+	"	vmovdqu %ymm7, 736(%rbx)\n"
+	"	vmovdqu %ymm8, 768(%rbx)\n"
+	"	vmovdqu %ymm9, 800(%rbx)\n"
+	"	vmovdqu %ymm10, 832(%rbx)\n"
+	"	vmovdqu %ymm11, 864(%rbx)\n"
+	"	vmovdqu %ymm12, 896(%rbx)\n"
+	"	vmovdqu %ymm13, 928(%rbx)\n"
+	"	vmovdqu %ymm14, 960(%rbx)\n"
+	"	vmovdqu %ymm15, 992(%rbx)\n"
+	"	xorl %eax, %eax\n"
+	"	movl $16, %edi\n"
+	"	syscall\n"
+	"	ud2\n"
+
 	/* Sum the qwords at every stride of [rdi, rdi+rsi) into rbx (read only). */
 	".globl t_readloop\n"
 	"t_readloop:\n"
@@ -300,6 +399,16 @@ __asm__(
 	"	movq (%rdi), %rbx\n"
 	"	xorl %eax, %eax\n"
 	"	movl $11, %edi\n"
+	"	syscall\n"
+	"	ud2\n"
+
+	/* INVLPG(rdi, rsi pages) from the tenant, then hypercall 17. */
+	".globl t_invlpg\n"
+	"t_invlpg:\n"
+	"	movl $1, %eax\n"
+	"	syscall\n"
+	"	xorl %eax, %eax\n"
+	"	movl $17, %edi\n"
 	"	syscall\n"
 	"	ud2\n"
 

@@ -5,7 +5,8 @@
  *   ring_stress_test [test...]      (default: all)
  *
  * Tests: api regs regs_copy rtt paging wx inval modeb faults spin1 timer perf
- *        cow alias unmap kill churn errors shstk leaks
+ *        cow alias tmpl tdirty treset treclaim tinval talias tfpu terrors
+ *        unmap kill churn errors shstk leaks
  * Exit status is the number of failed checks (0 = pass).
  */
 #include "ring_test_util.h"
@@ -236,26 +237,38 @@ static void test_rtt(void)
 	struct vm vm;
 	const int n = 100000;
 	uint64_t t0, t1;
+	long fast0, slow0;
 	int i, bad = 0;
 
 	vm_open(&vm, true, OFFSCRIPT_RING_MEM_EXECUTABLE);
 	vm_entry(&vm, t_rtt);
 	for (i = 0; i < 1000; i++)
 		bad += vm_run(&vm) != 0;
-	t0 = now_ns();
-	for (i = 0; i < n; i++)
-		bad += vm_run(&vm) != 0 || vm.run->exit_reason != OFFSCRIPT_RING_EXIT_HYPERCALL;
-	t1 = now_ns();
+	/* ibpb_on_exit=1 restores the vmscape IBPB on every return to the VMM (where enabled). */
+	for (int ibpb = 0; ibpb < 2; ibpb++) {
+		if (sysfs_param_write("ibpb_on_exit", ibpb ? "1" : "0"))
+			printf("    (could not set ibpb_on_exit)\n");
+		t0 = now_ns();
+		for (i = 0; i < n; i++)
+			bad += vm_run(&vm) != 0 || vm.run->exit_reason != OFFSCRIPT_RING_EXIT_HYPERCALL;
+		t1 = now_ns();
+		printf("    syscall hypercall -> VMM -> tenant, ibpb_on_exit=%d: %.0f ns/round trip\n", ibpb,
+		       (double)(t1 - t0) / n);
+	}
+	sysfs_param_write("ibpb_on_exit", "0");
 	CHECK(!bad, "%d bad round trips", bad);
-	printf("    syscall hypercall -> VMM -> tenant: %.0f ns/round trip\n", (double)(t1 - t0) / n);
 
 	vm_entry(&vm, t_krtt);
 	vm.run->regs.r12 = n;
 	vm.run->regs.r13 = 0;
+	fast0 = sysfs_param("exits_fast");
+	slow0 = sysfs_param("exits_slow");
 	t0 = now_ns();
 	CHECK(run_expect_hc(&vm, 0), "krtt");
 	t1 = now_ns();
-	printf("    in-kernel syscall (SET_FAULT_HANDLER) round trip: %.0f ns\n", (double)(t1 - t0) / n);
+	printf("    in-kernel syscall (SET_FAULT_HANDLER) round trip: %.0f ns (%ld fast-path exits, %ld slow)\n",
+	       (double)(t1 - t0) / n, sysfs_param("exits_fast") - fast0, sysfs_param("exits_slow") - slow0);
+	CHECK(sysfs_param("exits_fast") - fast0 >= n * 9L / 10, "in-kernel exits mostly on the fast path");
 
 	vm_entry(&vm, t_outrtt);
 	vm.run->regs.rdx = 0x10;
@@ -1120,6 +1133,774 @@ static void test_alias(void)
 	munmap(sh, 1ULL << 20);
 }
 
+/* ------------------------------------------------------------------------ */
+/* Template slots, the dirty log and in-place resets                         */
+
+#define TS_SIZE		(8ULL << 20)		/* template slot: 2048 pages */
+#define TS_TSIZE	(6ULL << 20)		/* template: pages 0..1535; zeros past it */
+#define TS_PAGES	(TS_SIZE >> 12)
+#define TS_TPAGES	(TS_TSIZE >> 12)
+
+struct tslot {
+	int mfd;
+	uint64_t *src;		/* the template file, writable view (setup and checks) */
+	uint8_t *tmpl;		/* PROT_READ, MAP_SHARED: what the module pins */
+	uint8_t *mem;		/* slot memory: MAP_PRIVATE of the file, or anonymous */
+};
+
+/* Template contents: first and last qword of every page; zeros past the template. */
+static uint64_t tpat(uint64_t p)
+{
+	return p < TS_TPAGES ? 0x70000000ULL + p : 0;
+}
+
+static uint64_t tpat_last(uint64_t p)
+{
+	return p < TS_TPAGES ? ~tpat(p) : 0;
+}
+
+static void tslot_open(struct tslot *ts, bool anon)
+{
+	memset(ts, 0, sizeof(*ts));
+	ts->mfd = memfd_create("ring-tmpl", MFD_CLOEXEC);
+	if (ts->mfd < 0 || ftruncate(ts->mfd, TS_SIZE))
+		die("template memfd");
+	ts->src = mmap(NULL, TS_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, ts->mfd, 0);
+	ts->tmpl = mmap(NULL, TS_TSIZE, PROT_READ, MAP_SHARED, ts->mfd, 0);
+	if (ts->src == MAP_FAILED || ts->tmpl == MAP_FAILED)
+		die("template maps");
+	for (uint64_t p = 0; p < TS_TPAGES; p++) {
+		ts->src[p * 512] = tpat(p);
+		ts->src[p * 512 + 511] = tpat_last(p);
+	}
+	ts->mem = anon ? alloc_guest_mem(TS_SIZE, false) :
+		  mmap(NULL, TS_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE, ts->mfd, 0);
+	if (ts->mem == MAP_FAILED)
+		die("slot map");
+}
+
+static void tslot_close(struct tslot *ts)
+{
+	munmap(ts->src, TS_SIZE);
+	munmap(ts->tmpl, TS_TSIZE);
+	munmap(ts->mem, TS_SIZE);
+	close(ts->mfd);
+}
+
+static uint64_t tmem(struct tslot *ts, uint64_t p, unsigned int q)
+{
+	return ((volatile uint64_t *)(ts->mem + p * 4096))[q];
+}
+
+/* Mode A VM, read-only code, template slot 2 at BIG_GPA; code and data pre-faulted. */
+static void tvm_open(struct vm *vm, struct tslot *ts, bool anon);
+
+static uint64_t tn_read(struct vm *vm, uint64_t gva)
+{
+	vm_entry(vm, t_read);
+	vm->run->regs.rdi = gva;
+	if (!run_expect_hc(vm, 11)) {
+		failures++;
+		return ~0ULL;
+	}
+	return vm->run->regs.rbx;
+}
+
+static void tn_write(struct vm *vm, uint64_t gva, uint64_t val)
+{
+	vm_entry(vm, t_write);
+	vm->run->regs.rdi = gva;
+	vm->run->regs.rsi = val;
+	if (!run_expect_hc(vm, 12))
+		failures++;
+}
+
+/* Sum of the qwords at every @stride of [gva, gva + size). */
+static uint64_t tn_sum(struct vm *vm, uint64_t gva, uint64_t size, uint64_t stride)
+{
+	vm_entry(vm, t_readloop);
+	vm->run->regs.rdi = gva;
+	vm->run->regs.rsi = size;
+	vm->run->regs.rdx = stride;
+	if (!run_expect_hc(vm, 15)) {
+		failures++;
+		return ~0ULL;
+	}
+	return vm->run->regs.rbx;
+}
+
+/* Write each page's address into its first qword (t_touch). */
+static void tn_touch(struct vm *vm, uint64_t gva, uint64_t size)
+{
+	vm_entry(vm, t_touch);
+	vm->run->regs.rdi = gva;
+	vm->run->regs.rsi = size;
+	vm->run->regs.rdx = 4096;
+	if (!run_expect_hc(vm, 10))
+		failures++;
+}
+
+static void tn_invlpg(struct vm *vm, uint64_t gva, uint64_t pages)
+{
+	vm_entry(vm, t_invlpg);
+	vm->run->regs.rdi = gva;
+	vm->run->regs.rsi = pages;
+	if (!run_expect_hc(vm, 17))
+		failures++;
+}
+
+static void tvm_open(struct vm *vm, struct tslot *ts, bool anon)
+{
+	tslot_open(ts, anon);
+	vm_open(vm, true, OFFSCRIPT_RING_MEM_EXECUTABLE | OFFSCRIPT_RING_MEM_READONLY);
+	if (ring_set_slot(vm->fd, 2, BIG_GPA, TS_SIZE, ts->mem, 0))
+		die("template slot");
+	if (ring_set_template(vm->fd, 2, ts->tmpl, TS_TSIZE, OFFSCRIPT_RING_TEMPLATE_ENABLE))
+		die("SET_SLOT_TEMPLATE");
+	/* Fault in the code pages and a data page, so later counts see template pages only. */
+	tn_write(vm, DATA_GPA, 0);
+	tn_read(vm, DATA_GPA);
+	tn_sum(vm, DATA_GPA, 4096, 4096);
+	tn_touch(vm, DATA_GPA, 4096);
+	tn_invlpg(vm, DATA_GPA + 0x1000, 1);
+}
+
+static uint8_t dlog[TS_PAGES / 8];
+
+/* The dirty log of @slot (@pages long): number of bits set, the first @max in @out. */
+static int dirty_bits(struct vm *vm, unsigned int slot, uint64_t pages, uint32_t flags,
+		      uint64_t *out, int max)
+{
+	int n = 0;
+
+	memset(dlog, 0xee, sizeof(dlog));
+	if (ring_dirty_log(vm->fd, slot, dlog, (pages + 7) / 8, flags)) {
+		printf("    GET_DIRTY_LOG(%u) failed: errno %d\n", slot, errno);
+		failures++;
+		return -1;
+	}
+	for (uint64_t p = 0; p < pages; p++) {
+		if (!(dlog[p / 8] & (1 << (p % 8))))
+			continue;
+		if (n < max)
+			out[n] = p;
+		n++;
+	}
+	return n;
+}
+
+/*
+ * Pages of [addr, addr + pages) this process holds as private anonymous
+ * memory: present, exclusively mapped (not the shared zero page), not file.
+ */
+static long count_private(const void *addr, uint64_t pages)
+{
+	int fd = open("/proc/self/pagemap", O_RDONLY);
+	long n = 0;
+
+	if (fd < 0)
+		return -1;
+	for (uint64_t i = 0; i < pages; i++) {
+		uint64_t e = 0;
+
+		if (pread(fd, &e, 8, ((uintptr_t)addr / 4096 + i) * 8) != 8)
+			break;
+		if ((e >> 63) & 1 && (e >> 56) & 1 && !((e >> 61) & 1))
+			n++;
+	}
+	close(fd);
+	return n;
+}
+
+/* "Anonymous:" of /proc/self/smaps_rollup, in KiB. */
+static long anon_kb(void)
+{
+	char line[256];
+	long kb = -1;
+	FILE *f = fopen("/proc/self/smaps_rollup", "r");
+
+	if (!f)
+		return -1;
+	while (fgets(line, sizeof(line), f))
+		if (sscanf(line, "Anonymous: %ld kB", &kb) == 1)
+			break;
+	fclose(f);
+	return kb;
+}
+
+static uint64_t tpat_sum(uint64_t first, uint64_t n)
+{
+	uint64_t sum = 0;
+
+	for (uint64_t p = first; p < first + n; p++)
+		sum += tpat(p);
+	return sum;
+}
+
+/*
+ * Reads share the template: no private memory, one pin per page, no dirty
+ * bits, no faults the second time; a second VM maps the same pages. A slot
+ * page the VMM made private before the first touch is adopted, and dirty.
+ */
+static void test_tmpl_variant(bool anon)
+{
+	struct vm vm, vm2;
+	struct tslot ts;
+	uint64_t pf0, bits[4], pages, last = 0;
+	uint8_t *mem2;
+	long pin0, pin1, kb0, kb1;
+	int n;
+
+	for (uint64_t p = 0; p + 1 < TS_PAGES; p++)
+		last += tpat_last(p);
+
+	printf("    slot memory: %s\n", anon ? "MAP_ANONYMOUS" : "MAP_PRIVATE of the template file");
+	tvm_open(&vm, &ts, anon);
+	pin0 = sysfs_param("pinned_pages");
+	kb0 = anon_kb();
+	pf0 = vm.run->hw_pf_resolved;
+	CHECK(tn_sum(&vm, BIG_GPA, TS_SIZE, 4096) == tpat_sum(0, TS_PAGES), "template read sum");
+	CHECK(vm.run->hw_pf_resolved - pf0 == TS_PAGES, "read faults %llu",
+	      (unsigned long long)(vm.run->hw_pf_resolved - pf0));
+	pin1 = sysfs_param("pinned_pages");
+	CHECK(pin1 - pin0 == (long)TS_TPAGES, "one pin per template page read (zero page past it): %ld",
+	      pin1 - pin0);
+	CHECK(count_private(ts.mem, TS_PAGES) == 0, "reads made %ld slot pages private",
+	      count_private(ts.mem, TS_PAGES));
+	CHECK(dirty_bits(&vm, 2, TS_PAGES, 0, bits, 4) == 0, "reads logged dirty");
+	pf0 = vm.run->hw_pf_resolved;
+	CHECK(tn_sum(&vm, BIG_GPA + 4088, TS_SIZE - 4096, 4096) == last, "last qwords");
+	CHECK(vm.run->hw_pf_resolved == pf0, "second read pass faulted %llu times",
+	      (unsigned long long)(vm.run->hw_pf_resolved - pf0));
+
+	/* A second VM over the same template: same view, still no private memory. */
+	vm_open(&vm2, true, OFFSCRIPT_RING_MEM_EXECUTABLE | OFFSCRIPT_RING_MEM_READONLY);
+	mem2 = alloc_guest_mem(TS_SIZE, false);
+	CHECK(!ring_set_slot(vm2.fd, 2, BIG_GPA, TS_SIZE, mem2, 0), "vm2 slot");
+	CHECK(!ring_set_template(vm2.fd, 2, ts.tmpl, TS_TSIZE, OFFSCRIPT_RING_TEMPLATE_ENABLE), "vm2 template");
+	CHECK(tn_sum(&vm2, BIG_GPA, TS_SIZE, 4096) == tpat_sum(0, TS_PAGES), "vm2 read sum");
+	kb1 = anon_kb();
+	CHECK(count_private(mem2, TS_PAGES) == 0, "vm2 private pages %ld", count_private(mem2, TS_PAGES));
+	printf("    2 VMs x %llu pages read: +%ld KiB anonymous memory, +%ld pins\n",
+	       (unsigned long long)TS_PAGES, kb1 - kb0, sysfs_param("pinned_pages") - pin0);
+	CHECK(kb1 - kb0 < 256, "anonymous memory grew %ld KiB", kb1 - kb0);
+	vm_close(&vm2);
+	munmap(mem2, TS_SIZE);
+
+	/* Re-attach: everything cached goes. Then a page the VMM made private first is adopted. */
+	CHECK(!ring_set_template(vm.fd, 2, ts.tmpl, TS_TSIZE, OFFSCRIPT_RING_TEMPLATE_ENABLE), "re-attach");
+	CHECK(sysfs_param("pinned_pages") == 0, "pins after re-attach %ld", sysfs_param("pinned_pages"));
+	*(volatile uint64_t *)(ts.mem + 3 * 4096 + 16) = 0xadad;
+	CHECK(tn_read(&vm, BIG_GPA + 3 * 4096 + 16) == 0xadad, "VMM-private page adopted");
+	CHECK(tn_read(&vm, BIG_GPA + 3 * 4096) == (anon ? 0 : tpat(3)), "rest of the adopted page");
+	CHECK(tn_read(&vm, BIG_GPA + 4 * 4096) == tpat(4), "neighbour reads the template");
+	CHECK(tn_read(&vm, BIG_GPA + 1800 * 4096) == 0, "past the template reads zero");
+	n = dirty_bits(&vm, 2, TS_PAGES, 0, bits, 4);
+	CHECK(n == 1 && bits[0] == 3, "adopted page logged: %d bits, first %llu", n, (unsigned long long)bits[0]);
+	CHECK(!ring_reset_dirty(vm.fd, 2, 0, &pages) && pages == 1, "reset adopted page: %llu",
+	      (unsigned long long)pages);
+	CHECK(tn_read(&vm, BIG_GPA + 3 * 4096 + 16) == 0, "adopted page reset");
+	CHECK(tn_read(&vm, BIG_GPA + 3 * 4096) == tpat(3), "adopted page reset to the template");
+	CHECK(tmem(&ts, 3, 0) == tpat(3) && tmem(&ts, 3, 2) == 0 && tmem(&ts, 3, 511) == tpat_last(3),
+	      "VMM view of the reset page");
+	vm_close(&vm);
+	tslot_close(&ts);
+	CHECK(sysfs_param("pinned_pages") == 0, "pins after close %ld", sysfs_param("pinned_pages"));
+}
+
+static void test_tmpl(void)
+{
+	test_tmpl_variant(true);
+	test_tmpl_variant(false);
+}
+
+/* Writes: copied on first write, logged exactly; DIRTY_CLEAR; module writes (fault frames). */
+static void test_tdirty_variant(bool anon)
+{
+	static const uint64_t wp[] = { 1, 5, 6, 200, 2047 };
+	const int nw = sizeof(wp) / sizeof(wp[0]);
+	struct vm vm;
+	struct tslot ts;
+	uint64_t pf0, bits[16];
+	int n, i;
+
+	tvm_open(&vm, &ts, anon);
+	pf0 = vm.run->hw_pf_resolved;
+	for (i = 0; i < nw; i++)
+		tn_write(&vm, BIG_GPA + wp[i] * 4096 + 8, 0xd0000000ULL + wp[i]);
+	CHECK(vm.run->hw_pf_resolved - pf0 == (uint64_t)nw, "write faults %llu",
+	      (unsigned long long)(vm.run->hw_pf_resolved - pf0));
+	n = dirty_bits(&vm, 2, TS_PAGES, 0, bits, 16);
+	CHECK(n == nw, "dirty bits %d", n);
+	for (i = 0; i < nw && i < n; i++)
+		CHECK(bits[i] == wp[i], "bit %d at %llu want %llu", i, (unsigned long long)bits[i],
+		      (unsigned long long)wp[i]);
+	CHECK(dlog[TS_PAGES / 8 - 1] == 0x80, "last byte %#x (bit p is bit p %% 8 of byte p / 8)",
+	      dlog[TS_PAGES / 8 - 1]);
+	for (i = 0; i < nw; i++) {
+		uint64_t p = wp[i];
+
+		CHECK(tmem(&ts, p, 0) == tpat(p) && tmem(&ts, p, 1) == 0xd0000000ULL + p &&
+		      tmem(&ts, p, 511) == tpat_last(p), "VMM view of written page %llu: %#llx %#llx %#llx",
+		      (unsigned long long)p, (unsigned long long)tmem(&ts, p, 0),
+		      (unsigned long long)tmem(&ts, p, 1), (unsigned long long)tmem(&ts, p, 511));
+		CHECK(ts.src[p * 512 + 1] == 0, "template written through page %llu", (unsigned long long)p);
+		CHECK(tn_read(&vm, BIG_GPA + p * 4096) == tpat(p), "tenant: copied page %llu",
+		      (unsigned long long)p);
+	}
+	CHECK(count_private(ts.mem, TS_PAGES) == nw, "private slot pages %ld",
+	      count_private(ts.mem, TS_PAGES));
+
+	pf0 = vm.run->hw_pf_resolved;
+	tn_write(&vm, BIG_GPA + 5 * 4096 + 8, 0x5005);
+	CHECK(vm.run->hw_pf_resolved == pf0, "second write to a logged page faulted");
+
+	/* Read, then write: the read-only template leaf turns into the private page. */
+	CHECK(tn_read(&vm, BIG_GPA + 300 * 4096) == tpat(300), "read before write");
+	pf0 = vm.run->hw_pf_resolved;
+	tn_write(&vm, BIG_GPA + 300 * 4096 + 8, 0x300300);
+	CHECK(vm.run->hw_pf_resolved - pf0 == 1, "read-then-write faults %llu",
+	      (unsigned long long)(vm.run->hw_pf_resolved - pf0));
+	CHECK(tn_read(&vm, BIG_GPA + 300 * 4096 + 8) == 0x300300, "read back");
+	CHECK(tn_read(&vm, BIG_GPA + 300 * 4096) == tpat(300), "rest of the page copied");
+
+	/* DIRTY_CLEAR: returns the log, clears it, write-protects the pages; contents stay. */
+	CHECK(dirty_bits(&vm, 2, TS_PAGES, OFFSCRIPT_RING_DIRTY_CLEAR, bits, 16) == nw + 1, "log before clear");
+	CHECK(dirty_bits(&vm, 2, TS_PAGES, 0, bits, 16) == 0, "log after clear");
+	pf0 = vm.run->hw_pf_resolved;
+	tn_write(&vm, BIG_GPA + 5 * 4096 + 8, 0x5555);
+	CHECK(vm.run->hw_pf_resolved - pf0 == 1, "write after clear faults once: %llu",
+	      (unsigned long long)(vm.run->hw_pf_resolved - pf0));
+	n = dirty_bits(&vm, 2, TS_PAGES, 0, bits, 16);
+	CHECK(n == 1 && bits[0] == 5, "relogged: %d bits", n);
+	CHECK(tn_read(&vm, BIG_GPA + 6 * 4096 + 8) == 0xd0000006ULL, "DIRTY_CLEAR keeps contents");
+
+	/* The module writes a fault frame onto a tenant stack in the template slot. */
+	vm_entry(&vm, t_read);
+	vm.run->cpl3_fault_handler_rip = TENANT_RIP(t_trap_landing);
+	vm.run->regs.rsp = BIG_GPA + 16 * 4096;
+	vm.run->regs.rdi = 0x50000000;		/* no slot */
+	if (run_expect_hc(&vm, 21)) {
+		uint64_t f = vm.run->regs.rsi;
+
+		CHECK(f >= BIG_GPA + 15 * 4096 && f < BIG_GPA + 16 * 4096, "frame at %#llx",
+		      (unsigned long long)f);
+		if (f >= BIG_GPA && f < BIG_GPA + 16 * 4096) {
+			CHECK(*(volatile uint64_t *)(ts.mem + (f - BIG_GPA)) == 14 &&
+			      *(volatile uint64_t *)(ts.mem + (f - BIG_GPA) + 16) == 0x50000000,
+			      "frame contents in slot memory");
+			n = dirty_bits(&vm, 2, TS_PAGES, 0, bits, 16);
+			CHECK(n == 2 && bits[0] == 5 && bits[1] == 15, "frame page logged: %d bits", n);
+		}
+	}
+	vm.run->cpl3_fault_handler_rip = 0;
+
+	/* Errors. */
+	CHECK(ring_dirty_log(vm.fd, 2, dlog, TS_PAGES / 8 - 1, 0) && errno == EINVAL, "short bitmap");
+	CHECK(ring_dirty_log(vm.fd, 0, dlog, sizeof(dlog), 0) && errno == EINVAL, "read-only slot");
+	CHECK(ring_dirty_log(vm.fd, 6, dlog, sizeof(dlog), 0) && errno == EINVAL, "unused slot");
+	CHECK(ring_dirty_log(vm.fd, 9, dlog, sizeof(dlog), 0) && errno == EINVAL, "slot index");
+	CHECK(ring_dirty_log(vm.fd, 2, dlog, sizeof(dlog), 2) && errno == EINVAL, "flags");
+	CHECK(ring_dirty_log(vm.fd, 2, (void *)8, sizeof(dlog), 0) && errno == EFAULT, "bad buffer");
+
+	/* A slot without a template logs the pages mapped writable: a superset. */
+	CHECK(dirty_bits(&vm, 1, DATA_SIZE >> 12, OFFSCRIPT_RING_DIRTY_CLEAR, bits, 16) >= 1, "data slot log");
+	CHECK(dirty_bits(&vm, 1, DATA_SIZE >> 12, 0, bits, 16) == 0, "data slot log cleared");
+	tn_write(&vm, DATA_GPA + 0x5000, 1);
+	n = dirty_bits(&vm, 1, DATA_SIZE >> 12, 0, bits, 16);
+	CHECK(n >= 1 && bits[0] == 5, "data slot write logged: %d bits, first %llu", n,
+	      (unsigned long long)bits[0]);
+	vm_close(&vm);
+	tslot_close(&ts);
+}
+
+static void test_tdirty(void)
+{
+	test_tdirty_variant(true);
+	test_tdirty_variant(false);
+}
+
+/*
+ * RESET_DIRTY: restored in place, pins kept, no read faults afterwards, one
+ * write-protect fault per page written again. Latencies against RECLAIM.
+ */
+static void test_treset(void)
+{
+	const uint64_t first = 100, n = 20, big = 1000;
+	const int iters = 2000;
+	struct vm vm;
+	struct tslot ts;
+	uint64_t pf0, pages, bits[4], t0, t_reset = 0, t_touch = 0, t_hc = 0;
+	long pin0;
+	int i, bad = 0;
+
+	tvm_open(&vm, &ts, true);
+	tn_touch(&vm, BIG_GPA + first * 4096, n * 4096);
+	pin0 = sysfs_param("pinned_pages");
+	CHECK(!ring_reset_dirty(vm.fd, 2, 0, &pages) && pages == n, "reset %llu pages", (unsigned long long)pages);
+	CHECK(sysfs_param("pinned_pages") == pin0, "private pages stay pinned: %ld -> %ld", pin0,
+	      sysfs_param("pinned_pages"));
+	CHECK(dirty_bits(&vm, 2, TS_PAGES, 0, bits, 4) == 0, "log cleared");
+	for (uint64_t p = first; p < first + n; p++)
+		CHECK(tmem(&ts, p, 0) == tpat(p) && tmem(&ts, p, 511) == tpat_last(p),
+		      "VMM view of reset page %llu: %#llx", (unsigned long long)p,
+		      (unsigned long long)tmem(&ts, p, 0));
+	pf0 = vm.run->hw_pf_resolved;
+	CHECK(tn_sum(&vm, BIG_GPA + first * 4096, n * 4096, 4096) == tpat_sum(first, n), "tenant reads template");
+	CHECK(vm.run->hw_pf_resolved == pf0, "reads after reset faulted %llu times",
+	      (unsigned long long)(vm.run->hw_pf_resolved - pf0));
+	pf0 = vm.run->hw_pf_resolved;
+	tn_touch(&vm, BIG_GPA + first * 4096, n * 4096);
+	CHECK(vm.run->hw_pf_resolved - pf0 == n, "write-protect faults %llu",
+	      (unsigned long long)(vm.run->hw_pf_resolved - pf0));
+	CHECK(!ring_reset_dirty(vm.fd, 2, 0, &pages) && pages == n, "second reset %llu", (unsigned long long)pages);
+
+	/* Steady state: a turn writes 20 pages, then the reset. */
+	vm_entry(&vm, t_rtt);
+	for (i = 0; i < 1000; i++)
+		vm_run(&vm);
+	t0 = now_ns();
+	for (i = 0; i < iters; i++)
+		vm_run(&vm);
+	t_hc = now_ns() - t0;
+	for (i = 0; i < iters; i++) {
+		t0 = now_ns();
+		tn_touch(&vm, BIG_GPA + first * 4096, n * 4096);
+		t_touch += now_ns() - t0;
+		t0 = now_ns();
+		bad += ring_reset_dirty(vm.fd, 2, 0, &pages) || pages != n;
+		t_reset += now_ns() - t0;
+	}
+	CHECK(!bad, "%d bad resets", bad);
+	printf("    RESET_DIRTY, %llu dirty pages: %.2f us (%.0f ns/page)\n", (unsigned long long)n,
+	       t_reset / 1e3 / iters, (double)t_reset / iters / n);
+	printf("    turn writing %llu reset pages: %.2f us, %.0f ns per write-protect fault over a %.0f ns round trip\n",
+	       (unsigned long long)n, t_touch / 1e3 / iters,
+	       ((double)t_touch / iters - (double)t_hc / iters) / n, (double)t_hc / iters);
+
+	/* Bigger resets. */
+	t_reset = 0;
+	for (i = 0; i < 50; i++) {
+		tn_touch(&vm, BIG_GPA, big * 4096);
+		t0 = now_ns();
+		bad += ring_reset_dirty(vm.fd, 2, 0, &pages) || pages != big;
+		t_reset += now_ns() - t0;
+	}
+	CHECK(!bad, "%d bad big resets", bad);
+	printf("    RESET_DIRTY, %llu dirty pages: %.1f us (%.0f ns/page)\n", (unsigned long long)big,
+	       t_reset / 1e3 / 50, (double)t_reset / 50 / big);
+
+	/* The same turn with RECLAIM + MADV_DONTNEED instead: every write copies again. */
+	t_reset = t_touch = 0;
+	for (i = 0; i < 500; i++) {
+		t0 = now_ns();
+		tn_touch(&vm, BIG_GPA + first * 4096, n * 4096);
+		t_touch += now_ns() - t0;
+		t0 = now_ns();
+		bad += ring_reset_dirty(vm.fd, 2, OFFSCRIPT_RING_RESET_RECLAIM, &pages) || pages != n;
+		bad += madvise(ts.mem + first * 4096, n * 4096, MADV_DONTNEED) != 0;
+		t_reset += now_ns() - t0;
+	}
+	CHECK(!bad, "%d bad reclaims", bad);
+	printf("    RECLAIM + MADV_DONTNEED instead: %.2f us reset, %.2f us turn (%.0f ns per first-write fault)\n",
+	       t_reset / 1e3 / 500, t_touch / 1e3 / 500,
+	       ((double)t_touch / 500 - (double)t_hc / iters) / n);
+
+	/* Past the template: reset to zeros. */
+	tn_write(&vm, BIG_GPA + 1800 * 4096, 0x77);
+	CHECK(tmem(&ts, 1800, 0) == 0x77, "VMM sees write past the template");
+	CHECK(!ring_reset_dirty(vm.fd, 2, 0, &pages) && pages == 1, "reset past template %llu",
+	      (unsigned long long)pages);
+	CHECK(tn_read(&vm, BIG_GPA + 1800 * 4096) == 0 && tmem(&ts, 1800, 0) == 0, "reset to zeros");
+	CHECK(!ring_reset_dirty(vm.fd, 2, 0, &pages) && pages == 0, "empty reset %llu", (unsigned long long)pages);
+
+	/* Errors. */
+	CHECK(ring_reset_dirty(vm.fd, 1, 0, NULL) && errno == EINVAL, "no template");
+	CHECK(ring_reset_dirty(vm.fd, 0, 0, NULL) && errno == EINVAL, "read-only slot");
+	CHECK(ring_reset_dirty(vm.fd, 6, 0, NULL) && errno == EINVAL, "unused slot");
+	CHECK(ring_reset_dirty(vm.fd, 8, 0, NULL) && errno == EINVAL, "slot index");
+	CHECK(ring_reset_dirty(vm.fd, 2, 2, NULL) && errno == EINVAL, "flags");
+	vm_close(&vm);
+	tslot_close(&ts);
+	CHECK(sysfs_param("pinned_pages") == 0, "pins after close %ld", sysfs_param("pinned_pages"));
+}
+
+/*
+ * RESET_RECLAIM drops every cached page and pin of the slot; after
+ * MADV_DONTNEED the slot is just attached again. Without MADV_DONTNEED the
+ * private pages are adopted again (the first-touch rule).
+ */
+static void test_treclaim_variant(bool anon)
+{
+	struct vm vm;
+	struct tslot ts;
+	uint64_t pages, bits[4];
+	long pin0, pin1;
+	int n;
+
+	tvm_open(&vm, &ts, anon);
+	pin0 = sysfs_param("pinned_pages");
+	tn_touch(&vm, BIG_GPA + 50 * 4096, 50 * 4096);
+	CHECK(tn_sum(&vm, BIG_GPA + 200 * 4096, 100 * 4096, 4096) == tpat_sum(200, 100), "reads");
+	pin1 = sysfs_param("pinned_pages");
+	CHECK(pin1 - pin0 == 150, "pins %ld", pin1 - pin0);
+	CHECK(!ring_reset_dirty(vm.fd, 2, OFFSCRIPT_RING_RESET_RECLAIM, &pages) && pages == 50,
+	      "reclaim %llu", (unsigned long long)pages);
+	CHECK(sysfs_param("pinned_pages") == pin0, "pins after reclaim %ld, before %ld",
+	      sysfs_param("pinned_pages"), pin0);
+	CHECK(dirty_bits(&vm, 2, TS_PAGES, 0, bits, 4) == 0, "log cleared");
+
+	/* Not yet dropped by the VMM: still private, so adopted as is, and dirty. */
+	CHECK(tn_read(&vm, BIG_GPA + 60 * 4096) == BIG_GPA + 60 * 4096, "kept private page adopted");
+	n = dirty_bits(&vm, 2, TS_PAGES, 0, bits, 4);
+	CHECK(n == 1 && bits[0] == 60, "adopted page logged: %d", n);
+	CHECK(!ring_reset_dirty(vm.fd, 2, OFFSCRIPT_RING_RESET_RECLAIM, &pages) && pages == 1, "reclaim again");
+
+	CHECK(!madvise(ts.mem, TS_SIZE, MADV_DONTNEED), "MADV_DONTNEED");
+	CHECK(count_private(ts.mem, TS_PAGES) == 0, "private pages after MADV_DONTNEED: %ld",
+	      count_private(ts.mem, TS_PAGES));
+	CHECK(tn_sum(&vm, BIG_GPA + 50 * 4096, 50 * 4096, 4096) == tpat_sum(50, 50), "template again");
+	CHECK(dirty_bits(&vm, 2, TS_PAGES, 0, bits, 4) == 0, "reads after reclaim not logged");
+	CHECK(count_private(ts.mem, TS_PAGES) == 0, "still no private pages");
+	CHECK(sysfs_param("pinned_pages") - pin0 == 50, "template pins only: %ld", sysfs_param("pinned_pages") - pin0);
+	vm_close(&vm);
+	tslot_close(&ts);
+	CHECK(sysfs_param("pinned_pages") == 0, "pins after close %ld", sysfs_param("pinned_pages"));
+}
+
+static void test_treclaim(void)
+{
+	test_treclaim_variant(true);
+	test_treclaim_variant(false);
+}
+
+/*
+ * INVAL_RANGE drops cached template pages but keeps the log; a reset then
+ * takes back the private pages; detaching and replacing the slot.
+ */
+static void test_tinval(void)
+{
+	struct vm vm;
+	struct tslot ts;
+	uint64_t pages, bits[4];
+	int n;
+
+	tvm_open(&vm, &ts, true);
+	tn_touch(&vm, BIG_GPA + 10 * 4096, 4 * 4096);
+	CHECK(tn_read(&vm, BIG_GPA + 20 * 4096) == tpat(20), "read");
+	CHECK(!ring_inval(vm.fd, BIG_GPA + 11 * 4096, 4096), "partial inval");
+	CHECK(dirty_bits(&vm, 2, TS_PAGES, 0, bits, 4) == 4, "log kept");
+	CHECK(tn_read(&vm, BIG_GPA + 11 * 4096) == BIG_GPA + 11 * 4096, "readopted after partial inval");
+	CHECK(!ring_inval(vm.fd, 0, ~0ULL), "inval all");
+	CHECK(sysfs_param("pinned_pages") == 0, "pins after inval all %ld", sysfs_param("pinned_pages"));
+	n = dirty_bits(&vm, 2, TS_PAGES, 0, bits, 4);
+	CHECK(n == 4 && bits[0] == 10 && bits[3] == 13, "log kept after inval all: %d", n);
+	CHECK(!ring_reset_dirty(vm.fd, 2, 0, &pages) && pages == 4, "reset without pstates %llu",
+	      (unsigned long long)pages);
+	CHECK(tmem(&ts, 12, 0) == tpat(12), "private page restored");
+	CHECK(tn_sum(&vm, BIG_GPA + 10 * 4096, 4 * 4096, 4096) == tpat_sum(10, 4), "tenant reads template");
+	CHECK(dirty_bits(&vm, 2, TS_PAGES, 0, bits, 4) == 0, "clean");
+
+	/* Detach: the slot is plain memory again (the VMM's pages as they are). */
+	tn_write(&vm, BIG_GPA + 30 * 4096, 0x3030);
+	CHECK(!ring_set_template(vm.fd, 2, NULL, 0, 0), "detach");
+	CHECK(tn_read(&vm, BIG_GPA + 30 * 4096) == 0x3030, "detached: private page");
+	CHECK(tn_read(&vm, BIG_GPA + 31 * 4096) == 0, "detached: anonymous zero");
+	CHECK(ring_reset_dirty(vm.fd, 2, 0, NULL) && errno == EINVAL, "reset after detach");
+	CHECK(!ring_set_template(vm.fd, 2, ts.tmpl, TS_TSIZE, OFFSCRIPT_RING_TEMPLATE_ENABLE), "attach again");
+	CHECK(tn_read(&vm, BIG_GPA + 32 * 4096) == tpat(32), "attached again");
+	/* The plain slot made page 31 private: the first-touch rule adopts it. */
+	CHECK(tn_read(&vm, BIG_GPA + 31 * 4096) == 0, "page made private while detached");
+	n = dirty_bits(&vm, 2, TS_PAGES, 0, bits, 4);
+	CHECK(n == 1 && bits[0] == 31, "adopted after re-attach: %d", n);
+	/* Replacing the slot detaches too. */
+	CHECK(!ring_set_slot(vm.fd, 2, BIG_GPA, TS_SIZE, ts.mem, 0), "replace slot");
+	CHECK(ring_reset_dirty(vm.fd, 2, 0, NULL) && errno == EINVAL, "reset after replace");
+	CHECK(tn_read(&vm, BIG_GPA + 33 * 4096) == 0, "replaced: anonymous zero");
+	vm_close(&vm);
+	tslot_close(&ts);
+	CHECK(sysfs_param("pinned_pages") == 0, "pins after close %ld", sysfs_param("pinned_pages"));
+}
+
+/*
+ * Mode B: one template page at two (and more) VAs, written through either;
+ * guest page tables inside the template slot, changed and reset.
+ */
+static void test_talias(void)
+{
+	const uint64_t A = 0x40500000ULL, B = 0x010000100000ULL, P = (A - BIG_GPA) >> 12;
+	const uint64_t T = 1400, R = 0x030000000000ULL, W = 0x030000200000ULL;
+	struct vm vm;
+	struct gpt g;
+	struct tslot ts;
+	uint8_t *bh, *sh;
+	uint64_t pf0, pages, bits[4], C[6];
+	int n, i;
+
+	modeb_setup(&vm, &g, &bh, &sh);
+	tslot_open(&ts, true);
+	/* Template page T is a guest page table: entry 0 -> template page 1300. */
+	ts.src[T * 512] = (BIG_GPA + 1300 * 4096) | G_P | G_RW | G_NX;
+	ts.src[T * 512 + 511] = 0;
+	CHECK(!ring_set_slot(vm.fd, 2, BIG_GPA, TS_SIZE, ts.mem, 0), "slot 2");
+	CHECK(!ring_set_template(vm.fd, 2, ts.tmpl, TS_TSIZE, OFFSCRIPT_RING_TEMPLATE_ENABLE), "template");
+	gpt_map(&g, A, A | G_P | G_RW | G_NX, 1);
+	gpt_map(&g, B, A | G_P | G_RW | G_NX, 1);
+	for (i = 0; i < 6; i++) {
+		C[i] = 0x020000000000ULL + i * 0x1000;
+		gpt_map(&g, C[i], A | G_P | G_RW | G_NX, 1);
+	}
+	gpt_map(&g, R, (BIG_GPA + T * 4096) | G_P | G_RW, 2);	/* PD entry -> table in the template */
+	gpt_map(&g, W, (BIG_GPA + T * 4096) | G_P | G_RW | G_NX, 1);
+
+	CHECK(tn_read(&vm, A) == tpat(P), "read A");
+	CHECK(tn_read(&vm, B) == tpat(P), "read B");
+	tn_write(&vm, B + 8, 0xb0b0);
+	CHECK(tn_read(&vm, A + 8) == 0xb0b0, "A sees the write through B");
+	CHECK(tn_read(&vm, A) == tpat(P), "A: rest of the page");
+	n = dirty_bits(&vm, 2, TS_PAGES, 0, bits, 4);
+	CHECK(n == 1 && bits[0] == P, "dirty: %d bits, first %llu", n, (unsigned long long)bits[0]);
+	CHECK(!ring_reset_dirty(vm.fd, 2, 0, &pages) && pages == 1, "reset %llu", (unsigned long long)pages);
+	pf0 = vm.run->hw_pf_resolved;
+	CHECK(tn_read(&vm, A + 8) == 0 && tn_read(&vm, B + 8) == 0, "both clean after reset");
+	CHECK(vm.run->hw_pf_resolved == pf0, "aliases stayed mapped: %llu faults",
+	      (unsigned long long)(vm.run->hw_pf_resolved - pf0));
+	pf0 = vm.run->hw_pf_resolved;
+	tn_write(&vm, B + 8, 0xc1c1);
+	CHECK(vm.run->hw_pf_resolved - pf0 == 1, "write-protect fault through B: %llu",
+	      (unsigned long long)(vm.run->hw_pf_resolved - pf0));
+	CHECK(tn_read(&vm, A + 8) == 0xc1c1, "A sees the second write");
+	n = dirty_bits(&vm, 2, TS_PAGES, 0, bits, 4);
+	CHECK(n == 1 && bits[0] == P, "relogged: %d", n);
+	CHECK(!ring_reset_dirty(vm.fd, 2, 0, &pages) && pages == 1, "second reset");
+	CHECK(tn_read(&vm, A + 8) == 0 && tn_read(&vm, B + 8) == 0, "both clean after second reset");
+	tn_write(&vm, A + 16, 0xa16);
+	CHECK(tn_read(&vm, B + 16) == 0xa16, "B sees the write through A");
+	CHECK(!ring_reset_dirty(vm.fd, 2, 0, &pages) && pages == 1, "third reset");
+	CHECK(tn_read(&vm, B + 16) == 0, "B clean");
+
+	/* More aliases than a page tracks: the oldest are dropped and refault. */
+	for (i = 0; i < 6; i++)
+		CHECK(tn_read(&vm, C[i]) == tpat(P), "alias %d", i);
+	tn_write(&vm, C[5] + 24, 0xc5c5);
+	for (i = 0; i < 6; i++)
+		CHECK(tn_read(&vm, C[i] + 24) == 0xc5c5, "alias %d sees the write", i);
+	CHECK(tn_read(&vm, A + 24) == 0xc5c5 && tn_read(&vm, B + 24) == 0xc5c5, "A and B see it");
+	CHECK(!ring_reset_dirty(vm.fd, 2, 0, &pages) && pages == 1, "alias reset");
+	for (i = 0; i < 6; i++)
+		CHECK(tn_read(&vm, C[i] + 24) == 0, "alias %d clean", i);
+	CHECK(tn_read(&vm, A + 24) == 0 && tn_read(&vm, B + 24) == 0, "A and B clean");
+
+	/* A guest page table in the template slot, rewritten by the tenant, then reset. */
+	CHECK(tn_read(&vm, R) == tpat(1300), "through the template table");
+	tn_write(&vm, W, (BIG_GPA + 1301 * 4096) | G_P | G_RW | G_NX);
+	tn_invlpg(&vm, R, 1);
+	CHECK(tn_read(&vm, R) == tpat(1301), "through the rewritten entry");
+	n = dirty_bits(&vm, 2, TS_PAGES, 0, bits, 4);
+	CHECK(n == 1 && bits[0] == T, "table page logged: %d", n);
+	CHECK(!ring_reset_dirty(vm.fd, 2, 0, &pages) && pages == 1, "table reset");
+	CHECK(tn_read(&vm, R) == tpat(1300), "reset table: old translation back");
+	CHECK(tn_read(&vm, A) == tpat(P), "A after the table reset");
+	/* A table write that changes nothing keeps the shadow leaves. */
+	tn_write(&vm, W + 8, 0);
+	CHECK(!ring_reset_dirty(vm.fd, 2, 0, &pages) && pages == 1, "unchanged table reset");
+	pf0 = vm.run->hw_pf_resolved;
+	CHECK(tn_read(&vm, R) == tpat(1300) && tn_read(&vm, A) == tpat(P), "reads");
+	CHECK(vm.run->hw_pf_resolved == pf0, "unchanged table kept leaves: %llu faults",
+	      (unsigned long long)(vm.run->hw_pf_resolved - pf0));
+	/* RECLAIM after a table change drops the derived leaves too. */
+	tn_write(&vm, W, (BIG_GPA + 1302 * 4096) | G_P | G_RW | G_NX);
+	tn_invlpg(&vm, R, 1);
+	CHECK(tn_read(&vm, R) == tpat(1302), "rewritten again");
+	CHECK(!ring_reset_dirty(vm.fd, 2, OFFSCRIPT_RING_RESET_RECLAIM, &pages) && pages == 1, "reclaim");
+	CHECK(!madvise(ts.mem, TS_SIZE, MADV_DONTNEED), "MADV_DONTNEED");
+	CHECK(tn_read(&vm, R) == tpat(1300), "reclaimed table: old translation back");
+	vm_close(&vm);
+	tslot_close(&ts);
+	munmap(bh, 8ULL << 20);
+	munmap(sh, 1ULL << 20);
+	CHECK(sysfs_param("pinned_pages") == 0, "pins after close %ld", sysfs_param("pinned_pages"));
+}
+
+/*
+ * Tenant YMM state survives in-kernel exits (syscalls and template write
+ * faults, which pin on the slow path the first time and only write-protect
+ * after a reset).
+ */
+static void test_tfpu(void)
+{
+	struct vm vm;
+	struct tslot ts;
+	uint8_t *ymm;
+	uint64_t pages;
+	long fast0, slow0;
+	int round, i;
+
+	tvm_open(&vm, &ts, true);
+	ymm = vm.data + 0x1000;
+	for (round = 0; round < 3; round++) {
+		for (i = 0; i < 512; i++)
+			ymm[i] = (uint8_t)(i * 13 + 7 + round);
+		memset(ymm + 512, 0, 512);
+		fast0 = sysfs_param("exits_fast");
+		slow0 = sysfs_param("exits_slow");
+		vm_entry(&vm, t_fpu);
+		vm.run->regs.rbx = DATA_GPA + 0x1000;
+		vm.run->regs.r12 = 64;
+		vm.run->regs.r13 = 4096;
+		vm.run->regs.r14 = BIG_GPA + 0x10;
+		if (run_expect_hc(&vm, 16))
+			CHECK(!memcmp(ymm, ymm + 512, 512), "round %d: tenant YMM0-15 changed across in-kernel exits",
+			      round);
+		printf("    round %d: in-kernel exits %ld fast, %ld slow\n", round,
+		       sysfs_param("exits_fast") - fast0, sysfs_param("exits_slow") - slow0);
+		CHECK(tmem(&ts, 63, 2) == 1 && tmem(&ts, 0, 2) == 64, "stores landed");
+		CHECK(!ring_reset_dirty(vm.fd, 2, 0, &pages) && pages == 64, "reset %llu", (unsigned long long)pages);
+	}
+	vm_close(&vm);
+	tslot_close(&ts);
+}
+
+/* Template attach errors. */
+static void test_terrors(void)
+{
+	struct vm vm;
+	struct tslot ts;
+	uint8_t *other;
+
+	tslot_open(&ts, true);
+	vm_open(&vm, true, OFFSCRIPT_RING_MEM_EXECUTABLE | OFFSCRIPT_RING_MEM_READONLY);
+	CHECK(!ring_set_slot(vm.fd, 2, BIG_GPA, TS_SIZE, ts.mem, 0), "slot");
+	CHECK(ring_set_template(vm.fd, 0, ts.tmpl, 4096, 1) && errno == EINVAL, "read-only slot");
+	CHECK(ring_set_template(vm.fd, 5, ts.tmpl, 4096, 1) && errno == EINVAL, "unused slot");
+	CHECK(ring_set_template(vm.fd, 8, ts.tmpl, 4096, 1) && errno == EINVAL, "slot index");
+	CHECK(ring_set_template(vm.fd, 2, ts.tmpl, 4096, 3) && errno == EINVAL, "flags");
+	CHECK(ring_set_template(vm.fd, 2, ts.tmpl + 8, 4096, 1) && errno == EINVAL, "unaligned address");
+	CHECK(ring_set_template(vm.fd, 2, ts.tmpl, 4095, 1) && errno == EINVAL, "unaligned size");
+	CHECK(ring_set_template(vm.fd, 2, ts.tmpl, TS_SIZE + 4096, 1) && errno == EINVAL, "larger than the slot");
+	CHECK(ring_set_template(vm.fd, 2, ts.mem + 4096, 4096, 1) && errno == EINVAL, "slot's own memory");
+	CHECK(ring_set_template(vm.fd, 2, (void *)0xffff800000000000ULL, 4096, 1) && errno == EFAULT,
+	      "kernel address");
+	/* A template slot shares memory with no other slot, either way round. */
+	CHECK(!ring_set_slot(vm.fd, 4, SMALL_GPA, 4096, ts.mem + 8192, 0), "aliasing slot");
+	CHECK(ring_set_template(vm.fd, 2, ts.tmpl, TS_TSIZE, 1) && errno == EEXIST, "shared slot memory");
+	CHECK(!ring_set_slot(vm.fd, 4, SMALL_GPA, 0, NULL, 0), "remove aliasing slot");
+	CHECK(!ring_set_template(vm.fd, 2, ts.tmpl, TS_TSIZE, 1), "attach");
+	CHECK(ring_set_slot(vm.fd, 4, SMALL_GPA, 4096, ts.mem + 8192, OFFSCRIPT_RING_MEM_READONLY) &&
+	      errno == EEXIST, "later aliasing slot");
+	other = alloc_guest_mem(1 << 20, false);
+	CHECK(!ring_set_slot(vm.fd, 4, SMALL_GPA, 1 << 20, other, 0), "unrelated slot");
+	CHECK(ring_reset_dirty(vm.fd, 4, 0, NULL) && errno == EINVAL, "reset without template");
+	/* A template may be empty (all zeros) or as large as the slot. */
+	CHECK(!ring_set_template(vm.fd, 4, NULL, 0, 1), "empty template");
+	CHECK(tn_read(&vm, SMALL_GPA + 4096) == 0, "empty template reads zero");
+	CHECK(!ring_set_template(vm.fd, 2, ts.tmpl, TS_TSIZE, 1), "re-attach");
+	vm_close(&vm);
+	munmap(other, 1 << 20);
+	tslot_close(&ts);
+	CHECK(sysfs_param("pinned_pages") == 0, "pins after close %ld", sysfs_param("pinned_pages"));
+}
+
 /* The VMM unmaps and replaces slot memory while the tenant hammers it. */
 struct unmap_ctx {
 	struct vm *vm;
@@ -1182,7 +1963,10 @@ static void test_unmap(void)
 	munmap(u.mem, sz);
 }
 
-/* SIGKILL a VMM with tenants running on several CPUs: teardown unpins all. */
+/*
+ * SIGKILL a VMM with tenants running on several CPUs: teardown unpins all.
+ * arg bit 0: THP slot memory, bit 1: mmap'd run page, bit 2: template slot.
+ */
 static void *kill_spinner(void *arg)
 {
 	struct vm vm;
@@ -1190,6 +1974,16 @@ static void *kill_spinner(void *arg)
 
 	vm_open(&vm, (uintptr_t)arg & 2, OFFSCRIPT_RING_MEM_EXECUTABLE);
 	ring_set_slot(vm.fd, 2, BIG_GPA, 4 << 20, mem, 0);
+	if ((uintptr_t)arg & 4) {
+		int mfd = memfd_create("ring-kill-tmpl", MFD_CLOEXEC);
+		void *t;
+
+		if (mfd < 0 || ftruncate(mfd, 2 << 20))
+			die("memfd");
+		t = mmap(NULL, 2 << 20, PROT_READ, MAP_SHARED, mfd, 0);
+		if (t == MAP_FAILED || ring_set_template(vm.fd, 2, t, 2 << 20, OFFSCRIPT_RING_TEMPLATE_ENABLE))
+			die("kill template");
+	}
 	vm_entry(&vm, t_touchloop);
 	vm.run->regs.rdi = BIG_GPA;
 	vm.run->regs.rsi = 4 << 20;
@@ -1208,13 +2002,13 @@ static void test_kill(void)
 		if (pid == 0) {
 			pthread_t t;
 
-			for (uintptr_t i = 0; i < 6; i++)
+			for (uintptr_t i = 0; i < 8; i++)
 				pthread_create(&t, NULL, kill_spinner, (void *)i);
 			for (;;)
 				pause();
 		}
 		usleep(50000 + round * 100000);
-		CHECK(sysfs_param("vms") == 6 || round == 0, "vms while running: %ld", sysfs_param("vms"));
+		CHECK(sysfs_param("vms") == 8 || round == 0, "vms while running: %ld", sysfs_param("vms"));
 		kill(pid, SIGKILL);
 		waitpid(pid, &status, 0);
 		CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL, "child status %#x", status);
@@ -1224,24 +2018,52 @@ static void test_kill(void)
 	}
 }
 
-/* Many VMs opened, faulted in, closed; and the fd used across fork. */
+/* Many VMs opened, faulted in, closed (half over one shared template). */
 static void test_churn(void)
 {
+	int mfd = memfd_create("ring-churn-tmpl", MFD_CLOEXEC);
+	uint8_t *tmpl;
+
+	if (mfd < 0 || ftruncate(mfd, 4ULL << 20))
+		die("memfd");
+	tmpl = mmap(NULL, 4ULL << 20, PROT_READ, MAP_SHARED, mfd, 0);
+	if (tmpl == MAP_FAILED)
+		die("template map");
 	for (int round = 0; round < 20; round++) {
 		struct vm vms[8];
 		uint8_t *mem[8];
 
 		for (int i = 0; i < 8; i++) {
+			uint64_t stride = 4096 * (1 + (round & 3)), pages = 0;
+
 			vm_open(&vms[i], i & 1, OFFSCRIPT_RING_MEM_EXECUTABLE);
 			mem[i] = alloc_guest_mem(4ULL << 20, i & 2);
 			ring_set_slot(vms[i].fd, 2, BIG_GPA, 4ULL << 20, mem[i], 0);
-			touch_and_check(&vms[i], mem[i], BIG_GPA, 4ULL << 20, 4096 * (1 + (round & 3)));
+			if (i & 4)
+				CHECK(!ring_set_template(vms[i].fd, 2, tmpl, 4ULL << 20,
+							 OFFSCRIPT_RING_TEMPLATE_ENABLE), "template");
+			touch_and_check(&vms[i], mem[i], BIG_GPA, 4ULL << 20, stride);
+			if (!(i & 4))
+				continue;
+			CHECK(!ring_reset_dirty(vms[i].fd, 2, 0, &pages) &&
+			      pages == ((4ULL << 20) + stride - 1) / stride, "reset %llu", (unsigned long long)pages);
+			vm_entry(&vms[i], t_readloop);
+			vms[i].run->regs.rdi = BIG_GPA;
+			vms[i].run->regs.rsi = 4ULL << 20;
+			vms[i].run->regs.rdx = stride;
+			if (run_expect_hc(&vms[i], 15))
+				CHECK(vms[i].run->regs.rbx == 0, "template after reset: %#llx",
+				      (unsigned long long)vms[i].run->regs.rbx);
+			/* Leave some dirty for close to unpin. */
+			touch_and_check(&vms[i], mem[i], BIG_GPA, 1ULL << 20, stride);
 		}
 		for (int i = 0; i < 8; i++) {
 			vm_close(&vms[i]);
 			munmap(mem[i], 4ULL << 20);
 		}
 	}
+	munmap(tmpl, 4ULL << 20);
+	close(mfd);
 	CHECK(sysfs_param("pinned_pages") == 0, "pinned %ld", sysfs_param("pinned_pages"));
 	CHECK(sysfs_param("table_pages") == 0, "tables %ld", sysfs_param("table_pages"));
 	CHECK(sysfs_param("vms") == 0, "vms %ld", sysfs_param("vms"));
@@ -1414,6 +2236,14 @@ static const struct {
 	{ "perf", test_perf },
 	{ "cow", test_cow },
 	{ "alias", test_alias },
+	{ "tmpl", test_tmpl },
+	{ "tdirty", test_tdirty },
+	{ "treset", test_treset },
+	{ "treclaim", test_treclaim },
+	{ "tinval", test_tinval },
+	{ "talias", test_talias },
+	{ "tfpu", test_tfpu },
+	{ "terrors", test_terrors },
 	{ "unmap", test_unmap },
 	{ "kill", test_kill },
 	{ "churn", test_churn },
