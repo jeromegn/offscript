@@ -425,6 +425,19 @@ pub const FLAG_CPL3_RING: u32 = 1 << 12;
 /// Upper bound accepted by the guest for [`ControlPage::spsc_spin_us`].
 pub const SPSC_MAX_SPIN_US: u32 = 10_000;
 
+/// [`ControlPage::gc_opt_flags`]: run a full compacting GC before the `L1`
+/// `HC_READY_FOR_REQUEST` checkpoint so `$init` garbage is reclaimed and every
+/// restored/reset VM starts with an empty nursery.
+pub const GC_OPT_COMPACT_BEFORE_L1: u32 = 1 << 0;
+/// [`ControlPage::gc_opt_flags`]: read-touch one byte per 2 MiB window of the
+/// GC heap (and per 4 KiB page of its card table) before `L1` capture so guest
+/// page tables are frozen in `L1` without dirtying the zero data pages.
+pub const GC_OPT_PRECOMMIT_L1_NURSERY: u32 = 1 << 1;
+/// [`ControlPage::gc_opt_flags`]: at the end of a request/batch turn (when the
+/// Wasm stack is empty), run a minor GC whenever nursery usage crosses half its
+/// capacity and old-space headroom allows, preventing mid-request promotion.
+pub const GC_OPT_TURN_BOUNDARY_MINOR: u32 = 1 << 2;
+
 /// Magic for packed bare-metal boot payload (`"OFFSBM01"`), carrying Slot 0
 /// shared blobs (`runtime.cwasm`, engines, `intl`/`tz` data, optional
 /// `compiler.cwasm`) and the tenant Slot 1 `unit.cwasm` as a single initrd or
@@ -541,7 +554,15 @@ pub struct ControlPage {
     pub ring_inval_gva: u64,
     pub ring_inval_pages: u32,
     pub _ring_inval_pad: u32,
-    pub _reserved: [u8; 4096 - 440],
+    /// Optional target GC heap capacity (bytes) to grow to before the `L1`
+    /// checkpoint (or on first resume of a smaller snapshot). `0` = default.
+    pub gc_heap_target_bytes: u64,
+    /// Optional generational nursery byte ceiling (`0` = Wasmtime default;
+    /// `u32::MAX` = full free span above old space for epoch-bump serving).
+    pub gc_nursery_bytes: u32,
+    /// Bitmask of `GC_OPT_*` tuning flags.
+    pub gc_opt_flags: u32,
+    pub _reserved: [u8; 4096 - 456],
 }
 
 const _: () = assert!(core::mem::size_of::<ControlPage>() == 4096);
@@ -565,7 +586,14 @@ pub struct SpscMailbox {
     pub spin_hits: u32,
     /// Spin windows that expired and parked with `HC_HTTP_RESPONSE`.
     pub parks: u32,
-    pub _pad: [u32; 12],
+    /// Zero-exit guest GC telemetry published after every turn.
+    pub gc_nursery_used: u32,
+    pub gc_nursery_capacity: u32,
+    pub gc_old_used: u32,
+    pub gc_capacity: u32,
+    pub gc_minor_collections: u32,
+    pub gc_full_collections: u32,
+    pub _pad: [u32; 6],
 }
 
 const _: () = assert!(core::mem::size_of::<SpscMailbox>() == 64);

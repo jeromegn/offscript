@@ -92,6 +92,24 @@ impl SnapshotKind {
     }
 }
 
+/// Zero-exit guest GC heap/nursery telemetry read from `OutputPage::spsc`.
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct GcTelemetry {
+    pub nursery_used: u32,
+    pub nursery_capacity: u32,
+    pub old_used: u32,
+    pub capacity: u32,
+    pub minor_collections: u32,
+    pub full_collections: u32,
+}
+
+impl GcTelemetry {
+    #[inline]
+    pub fn total_collections(self) -> u32 {
+        self.minor_collections.saturating_add(self.full_collections)
+    }
+}
+
 /// Lossless architectural x86-64 KVM vCPU snapshot.
 #[derive(Clone)]
 pub struct VcpuSnapshot {
@@ -2860,6 +2878,35 @@ impl WarmVm {
         Ok(())
     }
 
+    /// Configure guest GC heap target size, generational nursery override, and
+    /// `GC_OPT_*` flags in `ControlPage` (Slot 2). Persists across
+    /// `reset_to_template` calls on the same VM.
+    pub fn set_gc_runtime_config(
+        &mut self,
+        target_heap_bytes: u64,
+        nursery_bytes: u32,
+        opt_flags: u32,
+    ) {
+        let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
+        ctrl.gc_heap_target_bytes = target_heap_bytes;
+        ctrl.gc_nursery_bytes = nursery_bytes;
+        ctrl.gc_opt_flags = opt_flags;
+    }
+
+    /// Zero-exit guest GC telemetry published into `OutputPage` at the end of
+    /// the last turn (or `L1` checkpoint).
+    pub fn gc_telemetry(&self) -> GcTelemetry {
+        let spsc = unsafe { ptr::read_volatile(&raw const (*(self.slot3.as_ptr() as *const OutputPage)).spsc) };
+        GcTelemetry {
+            nursery_used: spsc.gc_nursery_used,
+            nursery_capacity: spsc.gc_nursery_capacity,
+            old_used: spsc.gc_old_used,
+            capacity: spsc.gc_capacity,
+            minor_collections: spsc.gc_minor_collections,
+            full_collections: spsc.gc_full_collections,
+        }
+    }
+
     /// The console bytes the guest has buffered but not flushed yet.
     pub fn take_console_tail(&mut self) -> Result<String> {
         let out = unsafe { &mut *(self.slot3.as_mut_ptr() as *mut OutputPage) };
@@ -4133,14 +4180,17 @@ impl WarmVm {
             }
             None => unsafe { ptr::read_volatile(mailbox) },
         };
-        let clean = SpscMailbox::default();
         let dirty = current.resp_seq != 0
             || current.resp_len != 0
             || current.spin_hits != 0
-            || current.parks != 0
-            || current._pad != clean._pad;
+            || current.parks != 0;
         if dirty {
-            unsafe { ptr::write_volatile(mailbox, clean) };
+            unsafe {
+                ptr::write_volatile(&raw mut (*mailbox).resp_seq, 0);
+                ptr::write_volatile(&raw mut (*mailbox).resp_len, 0);
+                ptr::write_volatile(&raw mut (*mailbox).spin_hits, 0);
+                ptr::write_volatile(&raw mut (*mailbox).parks, 0);
+            }
             self.ring_host_wrote_slot3_page(0)?;
         }
         Ok(())

@@ -961,6 +961,86 @@ fn stream_chunk_hypercall(flags: u32, status: u32, headers: &[u8], body: &[u8]) 
     core::hint::black_box(&desc);
 }
 
+#[inline]
+fn publish_gc_telemetry(store: &Store<UnikernelHostState>) {
+    let (nursery_used, nursery_cap, old_used, cap, minors, fulls) = store.gc_heap_quick_stats();
+    let spsc = &mut output_page_mut().spsc;
+    spsc.gc_nursery_used = nursery_used;
+    spsc.gc_nursery_capacity = nursery_cap;
+    spsc.gc_old_used = old_used;
+    spsc.gc_capacity = cap;
+    spsc.gc_minor_collections = minors.min(u32::MAX as u64) as u32;
+    spsc.gc_full_collections = fulls.min(u32::MAX as u64) as u32;
+}
+
+/// Pre-commit guest page tables for the GC heap (and fixed card table) with
+/// read-only touches so 2 MiB `PTE_PS` PDEs are frozen in `L1` without
+/// dirtying the zero backing pages.
+fn precommit_gc_heap_ptes(store: &Store<UnikernelHostState>, ctrl: &ControlPage) {
+    let base = store.gc_heap_base_address() as u64;
+    let cap = store.gc_heap_capacity() as u64;
+    if base == 0 || cap == 0 {
+        return;
+    }
+    let flags = read_ctrl(&raw const ctrl.flags);
+    let step = if (flags & FLAG_DISABLE_STAGE1_2M) == 0 {
+        HUGE_PAGE_SIZE
+    } else {
+        PAGE_SIZE
+    };
+    let mut off = 0u64;
+    while off < cap {
+        unsafe {
+            let _ = ptr::read_volatile((base + off) as *const u8);
+        }
+        off += step;
+    }
+    if (flags & FLAG_LEGACY_GC_LAYOUT) == 0 {
+        let card_base = base >> 9;
+        let card_bytes = ((cap >> 9) + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+        let mut c_off = 0u64;
+        while c_off < card_bytes {
+            unsafe {
+                let _ = ptr::read_volatile((card_base + c_off) as *const u8);
+            }
+            c_off += PAGE_SIZE;
+        }
+    }
+}
+
+/// Apply host-configured GC heap target, nursery override, and optional pre-L1
+/// compaction / page-table pre-commit.
+fn apply_gc_runtime_config(
+    store: &mut Store<UnikernelHostState>,
+    ctrl: &ControlPage,
+    at_l1_checkpoint: bool,
+) -> Result<()> {
+    let target = read_ctrl(&raw const ctrl.gc_heap_target_bytes);
+    let nursery = read_ctrl(&raw const ctrl.gc_nursery_bytes);
+    let gc_opts = read_ctrl(&raw const ctrl.gc_opt_flags);
+
+    if at_l1_checkpoint
+        && ((gc_opts & GC_OPT_COMPACT_BEFORE_L1) != 0 || target != 0 || nursery != 0)
+    {
+        store.gc(None)?;
+    }
+    if nursery != 0 {
+        store.set_gc_nursery_size(Some(nursery));
+    }
+    if target != 0 {
+        let max_safe = read_ctrl(&raw const ctrl.slot3_len).saturating_sub(16 << 20);
+        let effective_target = target.min(max_safe);
+        let cur = store.gc_heap_capacity() as u64;
+        if effective_target > cur {
+            let _ = store.gc_heap_grow(effective_target - cur);
+        }
+    }
+    if at_l1_checkpoint && (gc_opts & GC_OPT_PRECOMMIT_L1_NURSERY) != 0 {
+        precommit_gc_heap_ptes(store, ctrl);
+    }
+    Ok(())
+}
+
 fn serve_request_loop(
     store: &mut Store<UnikernelHostState>,
     ctrl: &ControlPage,
@@ -977,9 +1057,11 @@ fn serve_request_loop(
     let mut spin_budget = 0u64;
 
     // Initial Post-$init L1 checkpoint: host captures L1 snapshot here before request #1.
+    apply_gc_runtime_config(store, ctrl, true)?;
     offscript_unikernel_host::wasi::nvme_writeback(store.data_mut());
     output_page_mut().trap_count = idt::wasm_trap_count() as u32;
     output_page_mut().demand_commits = vm_traps::demand_commit_count() as u32;
+    publish_gc_telemetry(store);
     hypercall(HC_READY_FOR_REQUEST, 0);
 
     loop {
@@ -988,12 +1070,15 @@ fn serve_request_loop(
             break;
         }
         let seq = spsc_request_seq(ctrl);
-        if store.data_mut().sync_resume_generation() && ring::active() {
-            let pages = read_ctrl(&raw const ctrl.ring_inval_pages) as u64;
-            if pages != 0 {
-                let gva = read_ctrl(&raw const ctrl.ring_inval_gva);
-                ring::invlpg(gva, pages);
+        if store.data_mut().sync_resume_generation() {
+            if ring::active() {
+                let pages = read_ctrl(&raw const ctrl.ring_inval_pages) as u64;
+                if pages != 0 {
+                    let gva = read_ctrl(&raw const ctrl.ring_inval_gva);
+                    ring::invlpg(gva, pages);
+                }
             }
+            apply_gc_runtime_config(store, ctrl, false)?;
         }
 
         let t0 = rdtsc();
@@ -1027,6 +1112,24 @@ fn serve_request_loop(
             resp_buf.clear();
             resp_buf.shrink_to(1024);
         }
+        // Optional proactive turn-boundary minor GC when the Wasm stack is empty:
+        // reclaims per-request nursery garbage with ~0 promotion before the next
+        // batch turn can overflow mid-request, while keeping the working nursery
+        // bounded inside L3 alongside the shared runtime.
+        if (read_ctrl(&raw const ctrl.gc_opt_flags) & GC_OPT_TURN_BOUNDARY_MINOR) != 0 {
+            let (nursery_used, nursery_cap, old_used, cap, _, _) = store.gc_heap_quick_stats();
+            let old_headroom = cap.saturating_sub(nursery_cap).saturating_sub(old_used);
+            let max_used = if nursery_cap >= (7 << 20) {
+                nursery_cap
+                    .saturating_sub((4 << 20) + (512 << 10))
+                    .min(4 << 20)
+            } else {
+                nursery_cap / 3
+            };
+            if nursery_cap > 0 && nursery_used >= max_used && nursery_used <= old_headroom {
+                let _ = store.gc_minor();
+            }
+        }
         // The turn's file writes reach the disk before the host sees its end.
         offscript_unikernel_host::wasi::nvme_writeback(store.data_mut());
         let t1 = rdtsc();
@@ -1034,6 +1137,7 @@ fn serve_request_loop(
         out.call_cycles = t1.saturating_sub(t0);
         out.trap_count = idt::wasm_trap_count() as u32;
         out.demand_commits = vm_traps::demand_commit_count() as u32;
+        publish_gc_telemetry(store);
         // Publish the completed response into the SPSC mailbox (Release after bytes).
         out.spsc.resp_len = out.console_len;
         spsc_publish(seq);
