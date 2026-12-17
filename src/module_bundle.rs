@@ -533,6 +533,9 @@ pub(crate) fn export_vm_bridge_functions(module: &mut tarnik_ast::WatModule) {
         "fs_string_start",
         "fs_uint8array_new_buffer",
         "fs_promise_drain",
+        "convert_static_string_to_string",
+        "create_array",
+        "new_number",
     ] {
         let wasm_name = format!("${name}");
         let export_name = format!("func/{name}");

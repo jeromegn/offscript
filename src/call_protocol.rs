@@ -3675,6 +3675,9 @@ fn host_entry(name: &str) -> bool {
                 | "func/fs_string_flat"
                 | "func/fs_string_start"
                 | "func/fs_uint8array_new_buffer"
+                | "func/convert_static_string_to_string"
+                | "func/create_array"
+                | "func/new_number"
         ))
 }
 

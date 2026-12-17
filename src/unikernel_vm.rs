@@ -44,7 +44,9 @@ const NATIVE_GC_HEAP_BYTES: u64 = 512 << 10;
 // 5: 64 MiB lazy Slot 3 default + guest GC telemetry / epoch-reset fields +
 //    `unikernel_fixed_linear_memory` (primary linear memory 0 at
 //    `0x0200_0000_0000`; auxiliary engines compiled without it).
-const CACHE_FORMAT_VERSION: u32 = 5;
+// 6: unified Lane 1 + 2 + 3 (`FLAG_SLOT4_EGRESS = 1 << 14`, whole-program
+//    `BulkStrings` exports & pre-L1 GC config, epilogue async/VmRequest fast paths).
+const CACHE_FORMAT_VERSION: u32 = 6;
 const UKSNAP_MAGIC: [u8; 8] = *b"OFFSUKS1";
 const UKSNAP_VERSION: u32 = 1;
 
@@ -227,6 +229,7 @@ if (__offscript_vm_handler) (function() {
   const handler = __offscript_vm_handler;
   const lazyRequests = __OFFSCRIPT_VM_LAZY_REQUEST__;
   const RequestCtor = Request, ResponseCtor = Response, HeadersCtor = Headers;
+  const PromiseCtor = Promise, PromiseThen = Promise.prototype.then;
   const vmEgress = typeof __es.vm_egress === "function" ? __es.vm_egress : undefined;
   if (vmEgress !== undefined) vmEgress(undefined, 2);
   const promiseState = __es.promise_state, promiseResult = __es.promise_result;
@@ -326,15 +329,16 @@ if (__offscript_vm_handler) (function() {
 
   // Lazy `Request` view over one ingress string (`L` framing only).
   class VmRequest {
-    #raw; #method; #url; #hs; #headers; #real;
+    #raw; #method; #url; #hs; #headers; #real; #used;
     constructor(raw, method, url, hs) {
       this.#raw = raw; this.#method = method; this.#url = url; this.#hs = hs;
-      this.#headers = undefined; this.#real = undefined;
+      this.#headers = undefined; this.#real = undefined; this.#used = false;
     }
     #request() {
       let r = this.#real;
       if (r === undefined) {
         r = makeRequest(this.#url, this.#method, this.#raw, this.#hs, this.#headers);
+        if (this.#used) r.text().then(noop, noop);
         this.#real = r;
         if (this.#headers === undefined) this.#headers = r.headers;
         this.#raw = undefined;
@@ -353,7 +357,7 @@ if (__offscript_vm_handler) (function() {
       return h;
     }
     get body() { return this.#request().body; }
-    get bodyUsed() { return this.#request().bodyUsed; }
+    get bodyUsed() { return this.#real !== undefined ? this.#real.bodyUsed : this.#used; }
     get signal() { return this.#request().signal; }
     get destination() { return this.#request().destination; }
     get referrer() { return this.#request().referrer; }
@@ -367,8 +371,25 @@ if (__offscript_vm_handler) (function() {
     get duplex() { return this.#request().duplex; }
     get isReloadNavigation() { return this.#request().isReloadNavigation; }
     get isHistoryNavigation() { return this.#request().isHistoryNavigation; }
-    text() { return this.#request().text(); }
-    json() { return this.#request().json(); }
+    text() {
+      if (this.#real === undefined && !this.#used && this.#raw !== undefined) {
+        const raw = this.#raw, hs = this.#hs, he = headerEnd(raw, hs);
+        const hasBody = he + 1 < raw.length && this.#method !== "GET" && this.#method !== "HEAD";
+        if (hasBody) this.#used = true;
+        return PromiseCtor.resolve(hasBody ? raw.slice(he + 1) : "");
+      }
+      return this.#request().text();
+    }
+    json() {
+      if (this.#real === undefined && !this.#used && this.#raw !== undefined) {
+        const raw = this.#raw, hs = this.#hs, he = headerEnd(raw, hs);
+        const hasBody = he + 1 < raw.length && this.#method !== "GET" && this.#method !== "HEAD";
+        if (hasBody) this.#used = true;
+        const body = hasBody ? raw.slice(he + 1) : "";
+        try { return PromiseCtor.resolve(JSON.parse(body)); } catch (e) { return PromiseCtor.reject(e); }
+      }
+      return this.#request().json();
+    }
     arrayBuffer() { return this.#request().arrayBuffer(); }
     bytes() { return this.#request().bytes(); }
     blob() { return this.#request().blob(); }
@@ -484,9 +505,29 @@ if (__offscript_vm_handler) (function() {
     if (stream !== null) abandon();
     let res = handler(parseRequest(raw));
     if (res && typeof res.then === "function") {
-      if (promiseState(res) === 1) {
-        res = promiseResult(res);
-        drain();
+      if (res instanceof PromiseCtor && res.then === PromiseThen) {
+        let st = promiseState(res);
+        if (st === 1) {
+          res = promiseResult(res);
+          drain();
+        } else {
+          res.then(noop, noop);
+          drain();
+          st = promiseState(res);
+          if (st === 1) {
+            res = promiseResult(res);
+          } else if (st === 2) {
+            throw promiseResult(res);
+          } else {
+            const t = { val: undefined, err: undefined, settled: false, failed: false };
+            res.then(
+              function(v) { t.val = v; t.settled = true; },
+              function(e) { t.err = e; t.failed = true; t.settled = true; }
+            );
+            turn = t;
+            return PENDING;
+          }
+        }
       } else {
         const t = { val: undefined, err: undefined, settled: false, failed: false };
         res.then(
@@ -714,9 +755,29 @@ if (__offscript_vm_handler) (function() {
     if (stream !== null) abandon();
     let res = handler(parseFastRequest(op, raw));
     if (res && typeof res.then === "function") {
-      if (promiseState(res) === 1) {
-        res = promiseResult(res);
-        drain();
+      if (res instanceof PromiseCtor && res.then === PromiseThen) {
+        let st = promiseState(res);
+        if (st === 1) {
+          res = promiseResult(res);
+          drain();
+        } else {
+          res.then(noop, noop);
+          drain();
+          st = promiseState(res);
+          if (st === 1) {
+            res = promiseResult(res);
+          } else if (st === 2) {
+            throw promiseResult(res);
+          } else {
+            const t = { val: undefined, err: undefined, settled: false, failed: false };
+            res.then(
+              function(v) { t.val = v; t.settled = true; },
+              function(e) { t.err = e; t.failed = true; t.settled = true; }
+            );
+            turn = t;
+            return PENDING;
+          }
+        }
       } else {
         const t = { val: undefined, err: undefined, settled: false, failed: false };
         res.then(
@@ -847,9 +908,29 @@ if (__offscript_vm_handler) (function() {
     if (stream !== null) abandon();
     let res = handler(parseFastRequest(op, raw));
     if (res && typeof res.then === "function") {
-      if (promiseState(res) === 1) {
-        res = promiseResult(res);
-        drain();
+      if (res instanceof PromiseCtor && res.then === PromiseThen) {
+        let st = promiseState(res);
+        if (st === 1) {
+          res = promiseResult(res);
+          drain();
+        } else {
+          res.then(noop, noop);
+          drain();
+          st = promiseState(res);
+          if (st === 1) {
+            res = promiseResult(res);
+          } else if (st === 2) {
+            throw promiseResult(res);
+          } else {
+            const t = { val: undefined, err: undefined, settled: false, failed: false };
+            res.then(
+              function(v) { t.val = v; t.settled = true; },
+              function(e) { t.err = e; t.failed = true; t.settled = true; }
+            );
+            turn = t;
+            return PENDING;
+          }
+        }
       } else {
         const t = { val: undefined, err: undefined, settled: false, failed: false };
         res.then(
@@ -983,6 +1064,9 @@ if (__offscript_vm_handler) (function() {
     const lazy = new VmRequest(w, "GET", "http://localhost/", w.indexOf("\n") + 1);
     lazy.headers.get("x-warm");
     lazy.signal;
+    const wj = "LPOST\thttp://localhost/\n\n{\"w\":1}";
+    const lazyJ = new VmRequest(wj, "POST", "http://localhost/", wj.indexOf("\n") + 1);
+    lazyJ.json().then(noop, noop);
     serialize(ResponseCtor.json({ warm: true }, { headers: { "x-warm": "1" } }), true);
     serialize(new ResponseCtor("w", { status: 200, headers: { "x-warm": "1" } }), false);
     serializeFast(ResponseCtor.json({ warm: true }, { headers: { "x-warm": "1" } }), true);
@@ -4979,6 +5063,9 @@ pub mod serve {
         legacy_linear_memory: bool,
         handler_kind: HandlerKind,
         gc_heap_initial_bytes: u64,
+        gc_heap_target_bytes: u64,
+        gc_nursery_bytes: u32,
+        l1_gc_opt_flags: u32,
         source_hashes: Vec<(String, String)>,
     }
 
@@ -5035,6 +5122,7 @@ pub mod serve {
         mode_js: bool,
         legacy_linear_memory: bool,
         prewarm_opts: &PrewarmOptions,
+        gc_cfg: GcRuntimeConfig,
     ) -> Result<ServeImage> {
         ensure!(
             !is_uksnap_path(input),
@@ -5061,17 +5149,24 @@ pub mod serve {
         let slot0_sha = hex_encode(&kernel.slot0_sha256);
         let canonical_input = fs::canonicalize(input)
             .with_context(|| format!("canonicalizing {}", input.display()))?;
+        let l1_gc_opt_flags = gc_cfg.opt_flags
+            & (offscript_unikernel_abi::GC_OPT_COMPACT_BEFORE_L1
+                | offscript_unikernel_abi::GC_OPT_PRECOMMIT_L1_NURSERY);
 
         let mut key_hasher = Sha256::new();
-        key_hasher.update(b"offscript-vm-whole-v1\0");
+        key_hasher.update(b"offscript-vm-whole-v2\0");
         key_hasher.update(CACHE_FORMAT_VERSION.to_le_bytes());
         key_hasher.update(elf_sha.as_bytes());
         key_hasher.update([u8::from(mode_js), u8::from(legacy_linear_memory)]);
         key_hasher.update(canonical_input.to_string_lossy().as_bytes());
-        let cache_tag = &hex_encode(&key_hasher.finalize())[..16];
-        let cwasm_path = base_dir.join(format!("whole-{cache_tag}.cwasm"));
-        let l1_path = base_dir.join(format!("whole-{cache_tag}.l1.snap"));
-        let meta_path = base_dir.join(format!("whole-{cache_tag}.meta.json"));
+        let cwasm_tag = hex_encode(&key_hasher.clone().finalize())[..16].to_owned();
+        key_hasher.update(gc_cfg.target_heap_bytes.to_le_bytes());
+        key_hasher.update(gc_cfg.nursery_bytes.to_le_bytes());
+        key_hasher.update(l1_gc_opt_flags.to_le_bytes());
+        let l1_tag = hex_encode(&key_hasher.finalize())[..16].to_owned();
+        let cwasm_path = base_dir.join(format!("whole-{cwasm_tag}.cwasm"));
+        let l1_path = base_dir.join(format!("whole-{l1_tag}.l1.snap"));
+        let meta_path = base_dir.join(format!("whole-{l1_tag}.meta.json"));
 
         if let Ok(meta_bytes) = fs::read(&meta_path)
             && let Ok(meta) = serde_json::from_slice::<WholeProgramCacheMeta>(&meta_bytes)
@@ -5079,6 +5174,9 @@ pub mod serve {
             && meta.elf_sha256 == elf_sha
             && meta.slot0_sha256 == slot0_sha
             && meta.legacy_linear_memory == legacy_linear_memory
+            && meta.gc_heap_target_bytes == gc_cfg.target_heap_bytes
+            && meta.gc_nursery_bytes == gc_cfg.nursery_bytes
+            && meta.l1_gc_opt_flags == l1_gc_opt_flags
             && !meta.source_hashes.is_empty()
             && meta.source_hashes.iter().all(|(p, h)| {
                 fs::read(p)
@@ -5174,8 +5272,15 @@ pub mod serve {
         if legacy_linear_memory {
             req.extra_flags |= offscript_unikernel_abi::FLAG_LEGACY_LINEAR_MEMORY;
         }
-        let (l1_layer, _) = WarmVm::capture_l1_direct(&kvm, &kernel, slot1_target, &req, true)
-            .context("capturing direct whole-program L1 Post-$init checkpoint")?;
+        let (l1_layer, _) = WarmVm::capture_l1_direct(
+            &kvm,
+            &kernel,
+            slot1_target,
+            &req,
+            true,
+            Some((gc_cfg.target_heap_bytes, gc_cfg.nursery_bytes, gc_cfg.opt_flags)),
+        )
+        .context("capturing direct whole-program L1 Post-$init checkpoint")?;
 
         // Persist whole-program .cwasm + zstd L1 snapshot into cache_dir.
         fs::create_dir_all(&base_dir)
@@ -5199,6 +5304,9 @@ pub mod serve {
             legacy_linear_memory,
             handler_kind,
             gc_heap_initial_bytes,
+            gc_heap_target_bytes: gc_cfg.target_heap_bytes,
+            gc_nursery_bytes: gc_cfg.nursery_bytes,
+            l1_gc_opt_flags,
             source_hashes,
         };
         write_atomic(&cwasm_path, &whole_cwasm)?;
@@ -5241,6 +5349,7 @@ pub mod serve {
                 mode_js,
                 legacy_linear_memory,
                 prewarm_opts,
+                gc_cfg,
             );
         }
         if is_uksnap_path(input) {
@@ -8269,6 +8378,219 @@ serve((req) => Response.json({ ok: true, path: new URL(req.url).pathname }));
             let _ = leg.shutdown().await.unwrap();
 
             let _ = fs::remove_dir_all(&tmp);
+        });
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn vm_serve_lazy_vmrequest_json_text_and_async_fast_path() {
+        let cache = shared_test_cache();
+        let tmp = cache.dir.join("vmrequest_fastpath_tests");
+        fs::create_dir_all(&tmp).unwrap();
+
+        // Eligible for lazy `VmRequest` (no `Request`/`fetch`/`globalThis`/`.constructor` refs).
+        let app_js = tmp.join("lazy_app.js");
+        fs::write(
+            &app_js,
+            r#"
+serve((req) => {
+  const url = new URL(req.url);
+  if (url.pathname === "/json-ok") {
+    return (async () => {
+      const before = req.bodyUsed;
+      const data = await req.json();
+      const after = req.bodyUsed;
+      const hdr = req.headers.get("x-tag") || "";
+      let doubleErr = "";
+      try {
+        await req.json();
+      } catch (e) {
+        doubleErr = e && e.name ? e.name : String(e);
+      }
+      let cloneErr = "";
+      try {
+        req.clone();
+      } catch (e) {
+        cloneErr = e && e.name ? e.name : String(e);
+      }
+      return Response.json({ before, after, name: data.name, n: data.n, hdr, doubleErr, cloneErr });
+    })();
+  }
+  if (url.pathname === "/text-ok") {
+    return (async () => {
+      const before = req.bodyUsed;
+      const body = await req.text();
+      const after = req.bodyUsed;
+      let secondErr = "";
+      try {
+        await req.text();
+      } catch (e) {
+        secondErr = e && e.name ? e.name : String(e);
+      }
+      return Response.json({ before, after, body, secondErr });
+    })();
+  }
+  if (url.pathname === "/json-bad") {
+    return (async () => {
+      let err1 = "";
+      try {
+        await req.json();
+      } catch (e) {
+        err1 = e && e.name ? e.name : String(e);
+      }
+      const after = req.bodyUsed;
+      let err2 = "";
+      try {
+        await req.text();
+      } catch (e) {
+        err2 = e && e.name ? e.name : String(e);
+      }
+      return Response.json({ err1, after, err2 });
+    })();
+  }
+  if (url.pathname === "/get-empty") {
+    return (async () => {
+      const t1 = await req.text();
+      const used1 = req.bodyUsed;
+      const t2 = await req.text();
+      const used2 = req.bodyUsed;
+      return Response.json({ t1, used1, t2, used2 });
+    })();
+  }
+  if (url.pathname === "/async-reject") {
+    return (async () => {
+      await Promise.resolve();
+      throw new Error("boom-async");
+    })();
+  }
+  if (url.pathname === "/async-timer") {
+    return new Promise((resolve) => {
+      setTimeout(() => resolve(new Response("after-timer")), 5);
+    });
+  }
+  if (url.pathname === "/custom-thenable") {
+    return {
+      then(resolve) {
+        resolve(new Response("from-thenable"));
+      },
+    };
+  }
+  return new Response("ok");
+});
+"#,
+        )
+        .unwrap();
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_stack_size(crate::GUEST_THREAD_STACK_BYTES)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let srv = serve::VmHttpServer::start(&serve::VmServeOptions {
+                input: app_js,
+                listen: ([127, 0, 0, 1], 0).into(),
+                workers: 1,
+                cache_dir: Some(cache.dir.clone()),
+                queue_capacity: 64,
+                ..Default::default()
+            })
+            .await
+            .expect("starting lazy VmRequest test server");
+            let addr = srv.address;
+
+            // 1. Lazy VmRequest.json() + bodyUsed + headers after json() + double-read & clone rejection.
+            let r = client
+                .post(format!("http://{addr}/json-ok"))
+                .header("content-type", "application/json")
+                .header("x-tag", "fast-v4")
+                .body(r#"{"name":"offscript","n":42}"#)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 200);
+            let j: serde_json::Value = serde_json::from_str(&r.text().await.unwrap()).unwrap();
+            assert_eq!(j["before"], false);
+            assert_eq!(j["after"], true);
+            assert_eq!(j["name"], "offscript");
+            assert_eq!(j["n"], 42);
+            assert_eq!(j["hdr"], "fast-v4");
+            assert_eq!(j["doubleErr"], "TypeError");
+            assert_eq!(j["cloneErr"], "TypeError");
+
+            // 2. Lazy VmRequest.text() + bodyUsed + double-read rejection.
+            let r = client
+                .post(format!("http://{addr}/text-ok"))
+                .body("hello-lazy-text")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 200);
+            let j: serde_json::Value = serde_json::from_str(&r.text().await.unwrap()).unwrap();
+            assert_eq!(j["before"], false);
+            assert_eq!(j["after"], true);
+            assert_eq!(j["body"], "hello-lazy-text");
+            assert_eq!(j["secondErr"], "TypeError");
+
+            // 3. Invalid JSON rejects with SyntaxError, marks bodyUsed=true, and rejects second read with TypeError.
+            let r = client
+                .post(format!("http://{addr}/json-bad"))
+                .body("{not-valid-json")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 200);
+            let j: serde_json::Value = serde_json::from_str(&r.text().await.unwrap()).unwrap();
+            assert_eq!(j["err1"], "SyntaxError");
+            assert_eq!(j["after"], true);
+            assert_eq!(j["err2"], "TypeError");
+
+            // 4. GET request (null body): text() succeeds twice, bodyUsed stays false.
+            let r = client
+                .get(format!("http://{addr}/get-empty"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 200);
+            let j: serde_json::Value = serde_json::from_str(&r.text().await.unwrap()).unwrap();
+            assert_eq!(j["t1"], "");
+            assert_eq!(j["used1"], false);
+            assert_eq!(j["t2"], "");
+            assert_eq!(j["used2"], false);
+
+            // 5. Rejected native Promise in zero-closure async fast path -> 500 with message.
+            let r = client
+                .get(format!("http://{addr}/async-reject"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 500);
+            assert!(r.text().await.unwrap().contains("boom-async"));
+
+            // 6. Genuinely pending Promise (timer) falls back cleanly to tracker & resolves.
+            let r = client
+                .get(format!("http://{addr}/async-timer"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 200);
+            assert_eq!(r.text().await.unwrap(), "after-timer");
+
+            // 7. Custom user thenable bypasses Promise fast path and invokes custom `.then`.
+            let r = client
+                .get(format!("http://{addr}/custom-thenable"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 200);
+            assert_eq!(r.text().await.unwrap(), "from-thenable");
+
+            let stats = srv.shutdown().await.unwrap();
+            assert_eq!(stats.errors, 0);
+            assert_eq!(stats.requests, 7);
         });
     }
 }

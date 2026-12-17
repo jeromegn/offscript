@@ -1286,6 +1286,140 @@ the rest of the shadow tables pinned and warm:
 - Ring v3 now leads KVM on every stateless route and input (**1.12–1.18×
   KVM**) with **8–26 MiB lower peak RSS** than KVM across the board.
 
+#### Unified guest & ABI optimizations (surpassing host userspace)
+
+In v3 above, pure Wasm/JS execution on `/dev/offscript-ring` already matched
+host userspace (`14.49` vs `14.53 ms`), while `vm serve` trailed host
+`offscript compile --standalone --runtime http` (`84–88%` on `/ssr`, `64–68%`
+on `/json` and `/fixed`). Profiling `vm-worker-0` under 32-request
+`SO_REUSEPORT` micro-batching showed `< 0.5%` of worker CPU in host userspace
+(`Hyper` + `Tokio` + `unikernel_vm.rs`) and `> 95%` inside guest Wasm/JS and
+the guest↔slot HTTP bridge. Combining four orthogonal guest and ABI changes
+(`offscript_ring.ko` unchanged, zero reload needed) eliminates that gap on SSR
+and pushes `vm serve` **past** native Linux host userspace:
+
+1. **GC heap sizing, turn-boundary minor GC, old-space IC retention &
+   `--epoch-reset` (`ControlPage::{gc_heap_target_bytes, gc_nursery_bytes,
+   gc_opt_flags}`):**
+   - Wasmtime's `offscript_clear_cache_array` previously cleared all property
+     inline caches on every minor GC even though old-space targets
+     (`< young_start`) neither move nor die; retaining old-space ICs and
+     narrowing nursery card clearing to `[young_start, young_end)` keeps warm
+     property caches alive across every minor collection (also benefiting host
+     userspace, which is rebuilt from the same Wasmtime commit below).
+   - Stateful `vm serve` now defaults to a **24 MiB lazy GC heap** (inside a
+     64 MiB lazy Slot 3), pre-compacts `$init` garbage before `L1` capture
+     (`GC_OPT_COMPACT_BEFORE_L1`), and runs turn-boundary minor GCs when the
+     Wasm stack is empty and nursery usage exceeds 50%
+     (`GC_OPT_TURN_BOUNDARY_MINOR`), eliminating steady-state full
+     mark-compact GCs (`gc_fulls = 0` on `--whole-program`; 1 initial resize
+     collection per worker when growing a compact `.uksnap`).
+   - `--epoch-reset [auto|K]` disables tracing GC across bounded `K`-request
+     (or adaptive watermark) epochs, bump-allocating through the full free
+     span and snapping Slot 3 back to `L1` via surgical
+     `OFFSCRIPT_RING_RESET_DIRTY`.
+2. **Per-VM constant primary linear memory (`0x0200_0000_0000`) &
+   `--whole-program` (`docs/unikernel-fixed-linear-memory.md`):**
+   - Exploiting each VM's dedicated `CR3`, `Config::unikernel_fixed_linear_memory`
+     places primary 32-bit `memory 0` at constant `0x0200_0000_0000` + 4 GiB
+     guard (`movabs` constant base, zero `vmctx` loads; `-5.4%` faster than
+     host `offscript run` on `JS_GRAPH_STRESS`), while auxiliary lazy engines
+     and `compiler.cwasm` remain `vmctx`-addressed.
+   - `offscript vm serve --whole-program` compiles single-tenant apps (single
+     files or ES module graphs + `node_modules/`) and the Offscript runtime
+     into one whole-program `.cwasm` in Slot 1 (backed by 2 MiB THP and 2 MiB
+     `PTE_PS` RX PDEs for interior `.text` windows), enabling cross-boundary
+     Cranelift inlining, cutting `app.mjs` `L1` snapshots from `3,298` to
+     `1,113` pages (`-66%`), and dropping 4-worker warm startup to `71 ms`.
+3. **Lazy `Slot 4` shared binary egress slab & single-call `OP_FAST_BATCH`:**
+   - Maps `Slot 4` (`0x3020_0000`, 2 MiB `MAP_SHARED | MAP_ANONYMOUS`, Guest-RW
+     / Host-RW, 4 KiB demand-paged so idle VMs pay `0 KiB/VM` until emitting a
+     response) and dispatches `1..=32` requests in one `OP_FAST_BATCH` Wasm
+     call (`BulkStrings`), encoding UTF-8 response frames directly into Slot 4.
+     This removes JS string-rope batch concatenation and eliminates the
+     `3,840 B` `OutputPage::console` overflow (`HC_HTTP_STREAM_CHUNK` extra
+     exit) on `3.5 KB` `/ssr` batches (`0.033–0.035` fast exits/request).
+4. **Zero-closure async dispatch & lazy `VmRequest.text()`/`.json()` in
+   `VM_HTTP_EPILOGUE`:**
+   - Native `Promise` handlers (`res instanceof Promise && res.then ===
+     PromiseThen`) drain microtasks with pre-allocated `noop` (`0` closures,
+     `0` tracker objects) when settling synchronously within the turn, falling
+     back to `{ val, err, settled, failed }` only when still pending on an
+     outbound `fetch()` or timer.
+   - `VmRequest.prototype.text()` and `.json()` slice `#raw` directly without
+     materializing a full WHATWG `Request` / `Headers` / `ReadableStream` when
+     `#real` has not been requested, preserving `bodyUsed`, `clone()`, and
+     double-read `TypeError` rejection.
+
+Head-to-head bare-metal rematch on the same host and CPU layout (host
+standalone executables **also rebuilt against unified Wasmtime `348ab15e43`**
+so host userspace gets the minor-GC old-space IC retention improvement too;
+3 interleaved repetitions in rotated order per suite, 153 server starts, `0`
+errors, `pinned_pages=0, table_pages=0, vms=0` after completion):
+
+4 workers (`taskset -c 12-15`, 3 `http-bench` clients on CPUs `6–11`, 128
+connections, 2 s warmup + 5 s timed, medians of 3; spread `0.24–3.20%`):
+
+| Route | Input | Host standalone req/s | Ring v3 (prev) req/s | **Unified Ring split req/s** | **Unified Ring `--whole-program` req/s** | p50 / p99 (ms): host; split; whole | Idle → peak RSS (load PSS, MiB): host; split; whole | VM µs / req: v3 → split → whole |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `GET /ssr` | `app.mjs` | 20,711 | 17,871 (84%) | **20,643 (99.7%)** | **21,906 (105.8%)** | 5.46 / 11.21; 5.75 / 12.17; **5.55 / 11.41** | 50.5 → 55.5 (51.6); 121.2 → 244.3 (197.5); **109.2 → 155.7 (119.0)** | 213 → 183.5 → **171.4** |
+| | bundle | 20,703 | 18,673 (88%) | **21,195 (102.4%)** | **21,555 (104.1%)** | 5.41 / 11.20; 5.53 / 11.80; **5.66 / 11.48** | 48.1 → 54.2 (50.4); 106.5 → 229.2 (190.9); **107.0 → 151.0 (121.4)** | 204 → 179.2 → **174.0** |
+| `POST /json` | `app.mjs` | 135,671 | 87,916 (64%) | **96,063 (70.8%)** | **99,268 (73.2%)** | 0.84 / 1.90; 1.31 / 2.64; **1.25 / 2.54** | 50.7 → 55.4 (51.4); 121.0 → 243.3 (196.3); **109.1 → 135.7 (96.7)** | 36 → 33.0 → **31.2** |
+| | bundle | 137,220 | 92,924 (67%) | **98,771 (72.0%)** | **97,855 (71.3%)** | 0.83 / 1.73; 1.24 / 2.53; 1.25 / 2.61 | 46.8 → 53.5 (49.7); 106.8 → 228.2 (190.4); **106.4 → 133.0 (94.8)** | 34 → 31.5 → 31.7 |
+| `GET /fixed` | `app.mjs` | 236,414 | 152,725 (64%) | **161,776 (68.4%)** | **158,136 (66.9%)** | 0.54 / 1.05; 0.76 / 1.39; 0.79 / 1.46 | 50.6 → 55.4 (51.4); 120.8 → 242.4 (195.5); **109.0 → 134.1 (94.8)** | 18 → 16.3 → 16.9 |
+| | bundle | 235,888 | 156,270 (65%) | **161,434 (68.4%)** | **157,082 (66.6%)** | 0.51 / 0.99; 0.77 / 1.44; 0.79 / 1.42 | 46.6 → 53.4 (49.5); 106.2 → 227.5 (189.2); **106.1 → 131.5 (92.8)** | 17 → 16.4 → 16.9 |
+
+1 worker (`taskset -c 12`, 1 `http-bench` on CPUs `6–7`, medians of 3 at
+`c = 32` and unbatched single-request `c = 1`):
+
+| Layout | Route | Input | Host standalone | **Unified Ring split** | **Unified Ring `--whole-program`** |
+| --- | --- | --- | ---: | ---: | ---: |
+| `1W, c = 32` | `GET /ssr` | `app.mjs` | 5,260 req/s (`6.61 / 9.20 ms`) | **5,304 req/s (`100.8%`, `5.47 / 10.48 ms`)** | **5,654 req/s (`107.5%`, `5.18 / 9.89 ms`)** |
+| | | bundle | 5,316 req/s (`6.58 / 9.14 ms`) | **5,490 req/s (`103.3%`, `5.27 / 10.27 ms`)** | **5,606 req/s (`105.5%`, `5.20 / 10.05 ms`)** |
+| | `POST /json` | `app.mjs` | 32,697 req/s (`0.82 / 1.73 ms`) | **24,087 req/s (`73.7%`, `1.32 / 2.38 ms`)** | **24,975 req/s (`76.4%`, `1.27 / 2.29 ms`)** |
+| | | bundle | 33,869 req/s (`0.79 / 1.63 ms`) | **24,718 req/s (`73.0%`, `1.29 / 2.32 ms`)** | **24,669 req/s (`72.8%`, `1.29 / 2.33 ms`)** |
+| | `GET /fixed` | `app.mjs` | 56,534 req/s (`0.50 / 0.94 ms`) | **39,517 req/s (`69.9%`, `0.78 / 1.33 ms`)** | **38,814 req/s (`68.7%`, `0.79 / 1.36 ms`)** |
+| | | bundle | 56,299 req/s (`0.50 / 0.89 ms`) | **39,015 req/s (`69.3%`, `0.79 / 1.34 ms`)** | **38,449 req/s (`68.3%`, `0.80 / 1.36 ms`)** |
+| `1W, c = 1` (latency) | `GET /ssr` | `app.mjs` | 4,173 req/s (`217 / 682 µs` p50/p99) | **3,901 req/s (`252 / 294 µs`, `207.4 µs` VM)** | **4,068 req/s (`97.5%`, `242 / 289 µs`, `194.3 µs` VM)** |
+| | `POST /json` | `app.mjs` | 13,031 req/s (`73 / 110 µs` p50/p99) | **8,978 req/s (`108 / 140 µs`, `63.9 µs` VM)** | **9,249 req/s (`71.0%`, `105 / 134 µs`, `59.7 µs` VM)** |
+| | `GET /fixed` | `app.mjs` | 21,518 req/s (`44 / 72 µs` p50/p99) | **12,357 req/s (`78 / 106 µs`, `38.4 µs` VM)** | **12,611 req/s (`58.6%`, `77 / 102 µs`, `36.8 µs` VM)** |
+
+4-worker hardware-reset modes on unbundled `app.mjs` (medians of 3; spread
+`0.38–1.06%`, `gc_minors = 0, gc_fulls = 0` across every run):
+
+| Route | KVM `--stateless-reset` | Ring v3 (prev) `--stateless-reset` | **Unified Ring `--stateless-reset`** | **Unified Ring `--epoch-reset auto` (0 GCs)** |
+| --- | ---: | ---: | ---: | ---: |
+| `GET /ssr` | 3,036 req/s | 3,581 req/s | **5,688 req/s (`1.59×` v3, `1.87×` KVM, `635 µs` VM)** | **14,130 req/s (`3.95×` v3 stateless, `1.08×` stateful KVM, `255 µs` VM)** |
+| `POST /json` | 3,840 req/s | 4,414 req/s | **7,822 req/s (`1.77×` v3, `2.04×` KVM, `450 µs` VM)** | **68,287 req/s (`15.5×` v3 stateless, `46.2 µs` VM)** |
+| `GET /fixed` | 8,603 req/s | 9,982 req/s | **9,753 req/s (`1.13×` KVM, `358 µs` VM)** | **116,841 req/s (`11.7×` v3 stateless, `23.8 µs` VM)** |
+
+Key takeaways from the unified stack:
+
+- **Surpassing native Linux userspace on SSR:** on real Hono + Preact SSR,
+  `vm serve --whole-program` reaches **21,906 req/s (`+5.8%` over host
+  standalone)** on unbundled `app.mjs` and **21,555 req/s (`+4.1%`)** on the
+  bundle at 4 workers — and **5,654 req/s (`+7.5%`, `21.6%` lower p50)** at 1
+  worker (`1.68×` KVM). Even default shared-`L0` split mode reaches **102.4%**
+  of host on the bundle (**21,195 req/s**) and **99.7%** on `app.mjs`
+  (**20,643 req/s**), with `0.033–0.035` fast module exits per request. At
+  `c = 1`, `--whole-program` serves within `2.5%` of host (`4,068` vs `4,173
+  req/s`) with **2.36× tighter p99 latency** (`289` vs `682 µs`) thanks to
+  zero full GCs and empty-stack turn-boundary minor collections.
+- **Memory & density preserved:** `--whole-program` keeps `gc_fulls = 0` and
+  holds 4-worker load PSS to **92.8–121.4 MiB** (vs `189.2–197.5 MiB` when 4
+  workers each expand a compact `.uksnap` to 24 MiB in private Slot 3 CoW
+  pages). Because `Slot 4` is demand-paged and `.uksnap` snapshots stay compact
+  until warm serving requests heap growth, `density_bench 100 4 4` retains
+  **19.7 KiB/VM** idle `PrivDirty`, **143.8 KiB/VM** post-requests, **19.9
+  KiB/VM** post-reclaim (`14.5 µs/VM`), **13 / 54 µs** zero-mmap hot-swap p50,
+  and **763k req/s** warm turns.
+- **Zero-GC hardware epoch reset:** pre-compacting `L1` lifts strict
+  per-request `--stateless-reset` by **59–77%** on `/ssr` and `/json` (`0`
+  mid-request GCs), while `--epoch-reset auto` serves **14.1k `/ssr`**,
+  **68.3k `/json`**, and **116.8k `/fixed` req/s** with **zero tracing GCs**
+  and periodic hardware `RESET_DIRTY` state wipes (exceeding even stateful
+  KVM on `/ssr`).
+
 ### Density
 
 `density_bench VMs workers turns` reports deltas of the forked worker

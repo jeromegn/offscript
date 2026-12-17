@@ -2235,6 +2235,7 @@ impl WarmVm {
         slot1: Slot1Target<'_>,
         req: &RunRequest<'_>,
         enable_request_loop: bool,
+        gc_config: Option<(u64, u32, u32)>,
     ) -> Result<(SnapshotLayer, String)> {
         let (slot1_map, cwasm_len, slot1_sha256) = match slot1 {
             Slot1Target::Shared {
@@ -2257,6 +2258,7 @@ impl WarmVm {
 
         let vm = GuestVm::create(kvm, "whole-program L1 capture")?;
         let mut slot2 = vm.slot2_mapping()?;
+        let slot4 = vm.slot4_mapping()?;
         let slot3_len = req
             .slot3_size_bytes
             .max(4 << 20)
@@ -2295,10 +2297,16 @@ impl WarmVm {
             ctrl.slot3_len = slot3_len as u64;
             ctrl.heap_start_gpa = kernel.rw_end_gpa;
             ctrl.gc_heap_initial_bytes = req.gc_heap_initial_bytes;
+            if let Some((target_heap_bytes, nursery_bytes, opt_flags)) = gc_config {
+                ctrl.gc_heap_target_bytes = target_heap_bytes;
+                ctrl.gc_nursery_bytes = nursery_bytes;
+                ctrl.gc_opt_flags = opt_flags;
+            }
             ctrl.tsc_khz = tsc_khz;
             ctrl.wall_clock_ns = wall_ns;
             ctrl.rng_seed = fresh_rng_seed();
             ctrl.flags = FLAG_CHECKPOINT_L1
+                | FLAG_SLOT4_EGRESS
                 | if enable_request_loop {
                     FLAG_REQUEST_LOOP
                 } else {
@@ -2338,6 +2346,13 @@ impl WarmVm {
                 guest_phys_addr: SLOT3_GPA,
                 memory_size: slot3.len() as u64,
                 userspace_addr: slot3.as_mut_ptr() as u64,
+            })?;
+            vm.set_user_memory_region(kvm_userspace_memory_region {
+                slot: 4,
+                flags: 0,
+                guest_phys_addr: SLOT4_EGRESS_GPA,
+                memory_size: slot4.len() as u64,
+                userspace_addr: slot4.as_mut_ptr() as u64,
             })?;
         }
 
