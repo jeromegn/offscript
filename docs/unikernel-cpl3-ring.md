@@ -152,7 +152,22 @@ Exit happens through SYSCALL or any IDT vector taken from CPL3:
 4. Restore selectors, then the FS/GS bases, then `LSTAR`.
 5. `UNTRAIN_RET`, plus IBPB when `X86_FEATURE_ENTRY_IBPB`.
 
-After the excursion, `x86_ibpb_exit_to_user` is set (vmscape), as KVM does.
+With the `ibpb_on_exit` module parameter (default off: tenants run verified,
+AOT-compiled Wasm), `x86_ibpb_exit_to_user` is set after the excursion
+(vmscape), as KVM does.
+
+**Fast path.** `ring_run()` does steps 1 and 3 (and the matching `XSAVE` and
+`kernel_fpu_end()`) once per stretch of excursions, not once per excursion:
+exits it handles in the kernel run with IRQs off and the tenant FPU state
+still loaded (`exits_fast`). It closes the section for a host event, a
+pending signal or reschedule, `immediate_exit`, and any exit whose handling
+must sleep (`exits_slow`). Such a handler returns `RING_SLEEP`, or sets
+`vm->again`, before it changes the registers or the run page; `ring_run()`
+then closes the section, flushes the unpins it deferred, clears `again` and
+handles the same exit again from the start. A slow pass that still asks to
+sleep kills the VM behind `WARN_ON_ONCE`. Clearing `again` matters: left set,
+the slow pass of `FAULT_RETURN` (or `INVLPG`) returned early and the tenant
+resumed after its `syscall` (`ring_stress_test tfaultret`).
 
 **User shadow stacks.** On a CPU with `user_shstk` (this host's Zen 4 has
 it; QEMU's default `-cpu host` does not pass it through), the VMM thread may

@@ -1823,6 +1823,64 @@ static void test_talias(void)
 }
 
 /*
+ * A demand commit onto a template page that is already set up, at an
+ * address with no shadow tables yet: FAULT_RETURN's install needs a table,
+ * which the fast path cannot allocate (it sets @again and goes the slow way).
+ * The slow pass must start with @again clear, or it returns before restoring
+ * the frame and the tenant resumes after its FAULT_RETURN syscall.
+ */
+static void test_tfaultret(void)
+{
+	const uint64_t A = 0x40500000ULL, P = (A - BIG_GPA) >> 12;
+	const uint64_t D = 0x050000000000ULL;	/* a PML4 entry of its own */
+	struct vm vm;
+	struct gpt g;
+	struct tslot ts;
+	uint8_t *bh, *sh;
+	uint64_t *fix, *res, pte;
+
+	modeb_setup(&vm, &g, &bh, &sh);
+	tslot_open(&ts, false);
+	ts.src[P * 512 + 1] = 0xc0ffee;
+	CHECK(!ring_set_slot(vm.fd, 2, BIG_GPA, TS_SIZE, ts.mem, 0), "slot 2");
+	CHECK(!ring_set_template(vm.fd, 2, ts.tmpl, TS_TSIZE, OFFSCRIPT_RING_TEMPLATE_ENABLE), "template");
+	gpt_map(&g, A, A | G_P | G_RW | G_NX, 1);
+	pte = gpt_map(&g, D, 0, 1);
+	/* Pins template page P, so the commit below needs only a shadow table. */
+	CHECK(tn_read(&vm, A) == tpat(P), "read A");
+
+	fix = gpa_ptr(&vm, FIXTAB_GPA);
+	memset(fix, 0, 64);
+	fix[0] = D;
+	fix[1] = pte;
+	fix[2] = A | G_P | G_RW | G_NX;
+	fix[3] = TENANT_RIP(t_trap_landing);
+	res = gpa_ptr(&vm, DATA_GPA + 0x1000);
+	memset(res, 0, 256);
+	vm_entry(&vm, t_fault_main);
+	vm.run->regs.r15 = TENANT_RIP(t_handler);
+	vm.run->regs.r14 = D + 8;
+	vm.run->regs.r13 = DATA_GPA + 0x1000;
+	if (!run_expect_hc(&vm, 20)) {
+		failures++;	/* hypercall 21: resumed after FAULT_RETURN, into the trap path */
+	} else {
+		CHECK(res[12] == 0xc0ffee, "committed load through the template %#llx",
+		      (unsigned long long)res[12]);
+		CHECK(res[0] == 0x1111111111111111ULL && res[11] == 0xbbbbbbbbbbbbbbbbULL,
+		      "registers restored: rax %#llx r11 %#llx", (unsigned long long)res[0],
+		      (unsigned long long)res[11]);
+		CHECK(fix[4] == 1 && fix[5] == 1 && fix[6] == 1, "handler counts pf=%llu ud=%llu de=%llu",
+		      (unsigned long long)fix[4], (unsigned long long)fix[5], (unsigned long long)fix[6]);
+	}
+	CHECK(tn_read(&vm, D) == tpat(P), "D aliases A");
+	vm_close(&vm);
+	tslot_close(&ts);
+	munmap(bh, 8ULL << 20);
+	munmap(sh, 1ULL << 20);
+	CHECK(sysfs_param("pinned_pages") == 0, "pins after close %ld", sysfs_param("pinned_pages"));
+}
+
+/*
  * Tenant YMM state survives in-kernel exits (syscalls and template write
  * faults, which pin on the slow path the first time and only write-protect
  * after a reset).
@@ -2242,6 +2300,7 @@ static const struct {
 	{ "treclaim", test_treclaim },
 	{ "tinval", test_tinval },
 	{ "talias", test_talias },
+	{ "tfaultret", test_tfaultret },
 	{ "tfpu", test_tfpu },
 	{ "terrors", test_terrors },
 	{ "unmap", test_unmap },

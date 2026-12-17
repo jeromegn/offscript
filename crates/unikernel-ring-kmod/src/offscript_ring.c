@@ -1734,12 +1734,24 @@ static long ring_run(struct ring_vm *vm, struct offscript_ring_run *run)
 		vm->atomic = l.fpu;
 		vm->again = false;
 		r = ring_handle(vm, run, &regs, &handler, &ex);
+		/*
+		 * @again only means something on the fast path. Left set, the slow
+		 * pass below (or a later ring_zap() from an ioctl) would stop a zap
+		 * early and return RING_SLEEP: FAULT_RETURN and INVLPG would then
+		 * resume the tenant after its syscall without having done anything.
+		 */
 		vm->atomic = false;
+		vm->again = false;
 		if (r == RING_SLEEP) {
 			/* It needs to sleep: leave the fast path and handle the exit again. */
 			ring_fpu_leave(vm, &l);
 			ring_flush_defer(vm);
 			r = ring_handle(vm, run, &regs, &handler, &ex);
+			if (WARN_ON_ONCE(r == RING_SLEEP)) {
+				vm->dead = true;
+				ret = -EIO;
+				break;
+			}
 		}
 		if (l.fpu)
 			this_cpu_inc(ring_exits_fast);
