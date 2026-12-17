@@ -244,11 +244,44 @@ for direct before/after comparison on the same host and CPU layout.)*
 
 ---
 
-## 3. Verification Matrix
+## 3. Unified Bare-Metal Rematch (Option 1a Compiler AOT + Option 1b `Variant::Http` + Option 2 Live Tier-2)
+
+Combining **Option 1a** (`docs/js-literal-shapes-and-scalar-replacement.md`),
+**Option 1b** (Direct `Variant::Http` `FSQ2 → Slot 4 FSB1`), and **Option 2**
+(`docs/unikernel-live-tier2-specialization.md`, with `Tier2Feedback::is_profitable`
+gating cross-`vmctx` Tier-2 instances on Split `L0+L1` while keeping
+`--whole-program` unobstructed by default) yields our fastest bare-metal
+results across every mode and route (`3` interleaved repetitions, `2 s` warmup +
+`5 s` timed, `gc_fulls = 0` on every run):
+
+### 4-Worker & 1-Worker Head-to-Head (`Host standalone` vs Unified `Ring --whole-program`)
+
+| Layout | Route | Input | Host standalone (`p50 / p99 ms`, PSS) | **Unified Ring `--whole-program`** (`p50 / p99 ms`, PSS) | **vs Host** | **VM µs/req** (`exits/req`) |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| `4W, c = 128` | `GET /ssr` | `app.mjs` | `20,492 req/s` (`5.50 / 11.22`, `53.1 MiB`) | **`26,360 req/s`** (`4.69 / 9.48`, `111.8 MiB`) | **`+28.6%` (`1.29×`)** | **`142.0 µs`** (`0.033`) |
+| `4W, c = 128` | `GET /ssr` | `bundle` | `20,871 req/s` (`5.43 / 11.04`, `49.5 MiB`) | **`25,945 req/s`** (`4.79 / 9.55`, `115.8 MiB`) | **`+24.3%` (`1.24×`)** | **`144.3 µs`** (`0.034`) |
+| `4W, c = 128` | `POST /json` | `app.mjs` | `134,317 req/s` (`0.84 / 1.74`, `52.7 MiB`) | **`158,337 req/s`** (`0.69 / 1.64`, `93.8 MiB`) | **`+17.9%` (`1.18×`)** | **`16.5 µs`** (`0.037`) |
+| `4W, c = 128` | `POST /json` | `bundle` | `134,180 req/s` (`0.85 / 1.61`, `49.8 MiB`) | **`164,641 req/s`** (`0.75 / 1.54`, `91.2 MiB`) | **`+22.7%` (`1.23×`)** | **`15.6 µs`** (`0.036`) |
+| `4W, c = 128` | `GET /fixed` | `app.mjs` | `238,383 req/s` (`0.49 / 1.04`, `51.7 MiB`) | **`269,083 req/s`** (`0.47 / 0.82`, `91.9 MiB`) | **`+12.9%` (`1.13×`)** | **`6.9 µs`** (`0.036`) |
+| `4W, c = 128` | `GET /fixed` | `bundle` | `236,720 req/s` (`0.50 / 0.92`, `49.6 MiB`) | **`266,888 req/s`** (`0.46 / 0.81`, `90.5 MiB`) | **`+12.7%` (`1.13×`)** | **`7.0 µs`** (`0.035`) |
+| `1W, c = 32` | `GET /ssr` | `app.mjs` | `5,194 req/s` (`6.51 / 8.15`, `41.1 MiB`) | **`6,765 req/s`** (`5.22 / 7.15`, `81.1 MiB`) | **`+30.2%` (`1.30×`)** | **`137.2 µs`** (`0.050`) |
+| `1W, c = 32` | `POST /json` | `app.mjs` | `33,225 req/s` (`0.80 / 1.70`, `41.3 MiB`) | **`40,180 req/s`** (`0.82 / 1.38`, `73.9 MiB`) | **`+20.9%` (`1.21×`)** | **`15.0 µs`** (`0.033`) |
+| `1W, c = 32` | `GET /fixed` | `app.mjs` | `56,467 req/s` (`0.50 / 0.94`, `40.8 MiB`) | **`63,898 req/s`** (`0.49 / 0.75`, `73.6 MiB`) | **`+13.2%` (`1.13×`)** | **`6.5 µs`** (`0.033`) |
+| `1W, c = 1` | `GET /ssr` | `app.mjs` | `4,125 req/s` (`219 / 690 µs`, `40.5 MiB`) | **`4,985 req/s`** (`198 / 226 µs`, `73.9 MiB`) | **`+20.8%` (`3.05×` tighter p99)** | **`154.8 µs`** (`1.000`) |
+| `1W, c = 1` | `POST /json` | `app.mjs` | `13,311 req/s` (`73 / 103 µs`, `41.1 MiB`) | **`13,837 req/s`** (`71 / 89 µs`, `74.4 MiB`) | **`+3.9%`** | **`31.3 µs`** (`1.000`) |
+| `1W, c = 1` | `GET /fixed` | `app.mjs` | `21,908 req/s` (`44 / 72 µs`, `40.2 MiB`) | **`21,808 req/s`** (`45 / 58 µs`, `74.0 MiB`) | **`99.5%` (`-19%` p99)** | **`12.2 µs`** (`1.000`) |
+| `4W --epoch-reset auto` (`0` GCs) | `/ssr` · `/json` · `/fixed` | `app.mjs` | — | **`17,476` · `117,021` · `205,719 req/s`** | **`5.8×` · `30.5×` · `23.9×` KVM stateless** | **`202.2` · `23.4` · `10.6 µs`** |
+
+---
+
+## 4. Verification Matrix
 
 - `OFFSCRIPT_UNIKERNEL_BACKEND=ring scripts/agent-cargo.sh test --manifest-path crates/unikernel-vmm/Cargo.toml --lib`: **63 passed, 0 failed**
 - `OFFSCRIPT_UNIKERNEL_BACKEND=ring-emu scripts/agent-cargo.sh test --manifest-path crates/unikernel-vmm/Cargo.toml --lib`: **63 passed, 0 failed**
 - `OFFSCRIPT_UNIKERNEL_BACKEND=ring scripts/agent-cargo.sh test --manifest-path crates/unikernel-vmm/Cargo.toml --test http_binary_streaming`: **4 passed, 0 failed**
 - `OFFSCRIPT_UNIKERNEL_BACKEND=ring scripts/agent-cargo.sh test --lib --features unikernel-vm,http -- unikernel_vm::`: **21 passed, 0 failed** (including `vm_serve_whole_program_script_module_and_stateless_reset` and `vm_serve_whole_program_variant_http_matrix_and_fallbacks`)
+- `OFFSCRIPT_UNIKERNEL_BACKEND=ring scripts/agent-cargo.sh test --lib --features unikernel-vm,http -- tier2`: **3 passed, 0 failed**
+- `OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-cargo.sh test --test js_regressions -- scalar-object-literals live-tier2-deopt gc cache`: **all passed**
 - `scripts/agent-cargo.sh test --test http_suite`: **64 passed, 0 failed**
+- `OFFSCRIPT_UNIKERNEL_BACKEND=ring target/test262/density_bench 100 4 4`: **`18.4 µs/VM` restore, `21.4 KiB/VM` idle warm `PrivDirty` (`21.6 KiB/VM` post-reclaim), `781,250 req/s` (`p50 = 3 µs, p99 = 9 µs`), `13 µs` hot-swap p50**
 - `/sys/module/offscript_ring/parameters/{vms,pinned_pages,table_pages}`: **`0 / 0 / 0`**

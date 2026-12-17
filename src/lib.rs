@@ -106,6 +106,8 @@ pub mod placed_data;
 #[doc(hidden)]
 pub mod tier0;
 #[doc(hidden)]
+pub mod tier2;
+#[doc(hidden)]
 pub mod layout;
 mod lexical_locals;
 mod external_buffers;
@@ -568,11 +570,13 @@ pub(crate) fn compile_whole_vm_script(
     options: JavascriptOptions,
     hints: &TypeHints,
 ) -> Result<Artifact> {
+    let inherit_tier2 = tier2::in_compile_scope();
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("offscript-vm-whole-script".into())
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, || {
+                let _tier2 = inherit_tier2.then(tier2::CompileScope::enter);
                 let sources = [
                     include_str!("javascript.js"),
                     ecmascript::SOURCE,

@@ -924,11 +924,13 @@ fn compile_whole(
     let vm_prelude = vm_bridge.map(|(p, _)| p.to_owned());
     let vm_epilogue = vm_bridge.map(|(_, e)| e.to_owned());
     let has_vm_bridge = vm_bridge.is_some();
+    let inherit_tier2 = crate::tier2::in_compile_scope();
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("offscript-bundle".into())
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, || {
+                let _tier2 = inherit_tier2.then(crate::tier2::CompileScope::enter);
                 let mut sources = if http {
                     http_preludes()
                 } else {

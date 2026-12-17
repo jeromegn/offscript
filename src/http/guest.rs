@@ -63,11 +63,13 @@ pub(crate) fn compile_for_vm(source: &str) -> Result<crate::Artifact> {
 }
 
 fn compile_inner(user_sources: &[&str]) -> Result<crate::Artifact> {
+    let inherit_tier2 = crate::tier2::in_compile_scope();
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("http-compiler".into())
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, || {
+                let _tier2 = inherit_tier2.then(crate::tier2::CompileScope::enter);
                 let sources: Vec<&str> = PRELUDES
                     .iter()
                     .copied()

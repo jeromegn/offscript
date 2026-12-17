@@ -48,7 +48,7 @@ const NATIVE_GC_HEAP_BYTES: u64 = 512 << 10;
 //    `BulkStrings` exports & pre-L1 GC config, epilogue async/VmRequest fast paths).
 // 7: direct `Variant::Http` (`offscript.http.dispatch` + `FSQ2` -> Slot 4 `FSB1`)
 //    for `vm serve --whole-program`.
-const CACHE_FORMAT_VERSION: u32 = 7;
+const CACHE_FORMAT_VERSION: u32 = 8;
 const UKSNAP_MAGIC: [u8; 8] = *b"OFFSUKS1";
 const UKSNAP_VERSION: u32 = 1;
 
@@ -2423,14 +2423,23 @@ fn compile_unit_to_cwasm(prepared: &PreparedUnitSource) -> Result<(Vec<u8>, f64,
     crate::set_wat_text(false);
     let t_compile = Instant::now();
     let options = crate::JavascriptOptions::default();
+    let enable_tier2 = prepared.handler_kind != HandlerKind::Script;
     let artifact = match &prepared.module_scripts {
         Some(scripts) => {
             let scripts: Vec<&str> = scripts.iter().map(String::as_str).collect();
-            crate::units::compile_script_unit_with_options(&scripts, options)
-                .context("compiling --link runtime ES module entry unit")?
+            crate::units::on_compiler_thread(|| {
+                let _tier2 = enable_tier2.then(crate::tier2::CompileScope::enter);
+                crate::units::runtime_metadata(crate::units::Variant::Script, options)?
+                    .compile(&scripts, |_, _| {})
+            })
+            .context("compiling --link runtime ES module entry unit")?
         }
-        None => crate::units::compile_script_with_hints(&prepared.js_source, options, &prepared.hints)
-            .context("compiling --link runtime script unit")?,
+        None => crate::units::on_compiler_thread(|| {
+            let _tier2 = enable_tier2.then(crate::tier2::CompileScope::enter);
+            let rt = crate::units::runtime_metadata(crate::units::Variant::Script, options)?;
+            crate::units::compile_script_in_runtime(&rt, &prepared.js_source, &prepared.hints)
+        })
+        .context("compiling --link runtime script unit")?,
     };
     let compile_ms = t_compile.elapsed().as_secs_f64() * 1000.0;
 
@@ -4225,6 +4234,39 @@ pub mod serve {
         worker: Rc<Worker>,
         req: Request<Incoming>,
     ) -> std::result::Result<Response<HttpBody>, Infallible> {
+        if req.uri().path() == "/__offscript/metrics" {
+            let snap = worker.counters.snapshot(0, worker.stateless_reset);
+            let t2 = crate::tier2::global_telemetry();
+            let payload = serde_json::json!({
+                "requests": snap.requests,
+                "errors": snap.errors,
+                "total_kvm_run_us": snap.total_kvm_run_us,
+                "total_exits": snap.total_exits,
+                "resets": snap.resets,
+                "batches": snap.batches,
+                "batched_requests": snap.batched_requests,
+                "gc_minors": snap.gc_minors,
+                "gc_fulls": snap.gc_fulls,
+                "tier2": {
+                    "instrumented_units": t2.instrumented_units.load(std::sync::atomic::Ordering::Relaxed),
+                    "instrumented_candidates": t2.instrumented_candidates.load(std::sync::atomic::Ordering::Relaxed),
+                    "submissions": t2.feedback_submissions.load(std::sync::atomic::Ordering::Relaxed),
+                    "background_compiles": t2.background_compiles.load(std::sync::atomic::Ordering::Relaxed),
+                    "cache_hits": t2.cache_hits.load(std::sync::atomic::Ordering::Relaxed),
+                    "prop_sites": t2.specialized_prop_sites.load(std::sync::atomic::Ordering::Relaxed),
+                    "hoisted_reads": t2.hoisted_receiver_reads.load(std::sync::atomic::Ordering::Relaxed),
+                    "negative_folds": t2.folded_negative_reads.load(std::sync::atomic::Ordering::Relaxed),
+                    "call_sites": t2.specialized_call_sites.load(std::sync::atomic::Ordering::Relaxed),
+                }
+            });
+            let mut resp = Response::new(full_body(Bytes::from(payload.to_string())));
+            *resp.status_mut() = StatusCode::OK;
+            resp.headers_mut().insert(
+                hyper::header::CONTENT_TYPE,
+                hyper::header::HeaderValue::from_static("application/json"),
+            );
+            return Ok(resp);
+        }
         let (parts, incoming) = req.into_parts();
         // The body is read before taking the VM, so a slow upload never
         // holds it up.
@@ -5359,7 +5401,12 @@ pub mod serve {
         key_hasher.update(b"offscript-vm-whole-v2\0");
         key_hasher.update(CACHE_FORMAT_VERSION.to_le_bytes());
         key_hasher.update(elf_sha.as_bytes());
-        key_hasher.update([u8::from(mode_js), u8::from(legacy_linear_memory)]);
+        key_hasher.update([
+            u8::from(mode_js),
+            u8::from(legacy_linear_memory),
+            u8::from(crate::tier2::whole_program_enabled()),
+        ]);
+        key_hasher.update(crate::tier2::heat_threshold().to_le_bytes());
         key_hasher.update(canonical_input.to_string_lossy().as_bytes());
         let cwasm_tag = hex_encode(&key_hasher.clone().finalize())[..16].to_owned();
         key_hasher.update(gc_cfg.target_heap_bytes.to_le_bytes());
@@ -5367,6 +5414,7 @@ pub mod serve {
         key_hasher.update(l1_gc_opt_flags.to_le_bytes());
         let l1_tag = hex_encode(&key_hasher.finalize())[..16].to_owned();
         let cwasm_path = base_dir.join(format!("whole-{cwasm_tag}.cwasm"));
+        let tier2_path = base_dir.join(format!("whole-{cwasm_tag}.tier2"));
         let l1_path = base_dir.join(format!("whole-{l1_tag}.l1.snap"));
         let meta_path = base_dir.join(format!("whole-{l1_tag}.meta.json"));
 
@@ -5389,6 +5437,11 @@ pub mod serve {
             && hex_encode(&sha256_bytes(&whole_cwasm)) == meta.cwasm_sha256
             && let Ok(l1_layer) = SnapshotLayer::from_bytes(&l1_bytes)
         {
+            if crate::tier2::whole_program_enabled()
+                && let Ok(t2_bytes) = fs::read(&tier2_path)
+            {
+                let _ = crate::tier2::load_templates_sidecar(&t2_bytes);
+            }
             let (slot1, cwasm_sha256) = shared_slot1(&whole_cwasm)?;
             let cwasm_len = whole_cwasm.len();
             drop(whole_cwasm);
@@ -5570,6 +5623,11 @@ pub mod serve {
             source_hashes,
         };
         write_atomic(&cwasm_path, &whole_cwasm)?;
+        if let Some(uid) = crate::tier2::take_last_whole_unit_uid()
+            && let Ok(Some(sidecar)) = crate::tier2::save_templates_sidecar(uid)
+        {
+            let _ = write_atomic(&tier2_path, &sidecar);
+        }
         write_atomic(&l1_path, &l1_bytes_zstd)?;
         write_atomic(&meta_path, &serde_json::to_vec_pretty(&meta)?)?;
         drop(whole_cwasm);
@@ -5781,7 +5839,9 @@ pub mod serve {
                                 fresh_rng_seed(),
                                 index as u64 + 10,
                             )?;
-                            vm.set_dynamic_backend(Some(dynamic_backend(image.gc_heap_initial_bytes, base_dir)));
+                            let mut backend = dynamic_backend(image.gc_heap_initial_bytes, base_dir);
+                            backend.set_legacy_linear_memory(legacy_linear_memory);
+                            vm.set_dynamic_backend(Some(backend));
                             vm.set_gc_runtime_config(
                                 gc_cfg.target_heap_bytes,
                                 gc_cfg.nursery_bytes,

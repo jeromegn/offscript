@@ -56,6 +56,7 @@ pub fn compile_application_with_gc_heap(
     initial_bytes: Option<u64>,
 ) -> Result<CompiledApplication> {
     let start = Instant::now();
+    let _tier2 = crate::tier2::CompileScope::enter();
     let artifact = super::guest::compile(source)?;
     let wasm = if count_allocations {
         crate::regex_engine::link(wat::parse_str(super::allocation_profile::instrument(

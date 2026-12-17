@@ -23,9 +23,9 @@ use offscript_unikernel_abi::{
     SLOT2_HOST_RESP_LEN,
 };
 use wasmtime::{
-    AnyRef, ArrayRef, ArrayRefPre, Caller, Extern, Func, Global, HeapType, I31, Instance, Memory,
-    Module, Result, StorageType, Store, StructType, Table, TypedFunc, Val, ValType, bail, ensure,
-    format_err,
+    AnyRef, ArrayRef, ArrayRefPre, AsContextMut, Caller, Extern, Func, Global, HeapType, I31,
+    Instance, Memory, Module, Result, StorageType, Store, StructType, Table, TypedFunc, Val,
+    ValType, bail, ensure, format_err,
 };
 
 use crate::UnikernelHostState;
@@ -39,6 +39,8 @@ const LAZY_DEMAND: i32 = 2;
 const REQ_SUB_COMPILE_DYNAMIC: u32 = 0;
 const REQ_SUB_EMIT_TIER0: u32 = 1;
 const REQ_SUB_COMPILE_LAZY: u32 = 2;
+const REQ_SUB_SUBMIT_TIER2: u32 = 3;
+const REQ_SUB_POLL_TIER2: u32 = 4;
 
 const ACTION_ERROR: u8 = 0;
 const ACTION_RESYNC_NAMES: u8 = 1;
@@ -46,6 +48,24 @@ const ACTION_NEED_ARENA: u8 = 2;
 const ACTION_LITERAL: u8 = 3;
 const ACTION_EMIT_TIER0: u8 = 4;
 const ACTION_COMPILED_UNIT: u8 = 5;
+const ACTION_TIER2_SKIP: u8 = 6;
+const ACTION_TIER2_PENDING: u8 = 7;
+const ACTION_TIER2_READY: u8 = 8;
+const ACTION_TIER2_POLL_RESULT: u8 = 9;
+
+const TIER2_CTRL_EXPORT: &str = "offscript.tier2.ctrl";
+const TIER2_UID_EXPORT: &str = "offscript.tier2.uid";
+const TIER2_ENTRY_EXPORT: &str = "offscript.tier2.entry";
+const TIER2_OWNER_IMPORT_MODULE: &str = "offscript-tier2-owner";
+const TIER2_RING_CAP: u32 = 64;
+const TIER2_RING_MASK: u32 = TIER2_RING_CAP - 1;
+const TIER2_CTRL_HEADER_BYTES: u32 = 16;
+const TIER2_RING_ENTRY_BYTES: u32 = 16;
+const TIER2_CTRL_CANDS_OFFSET: u32 =
+    TIER2_CTRL_HEADER_BYTES + TIER2_RING_CAP * TIER2_RING_ENTRY_BYTES;
+const MAX_TIER2_VERSIONS_PER_FUNC: u8 = 2;
+const MAX_TIER2_REGISTERED_GUEST_UNITS: usize = 128;
+const MAX_TIER2_GUEST_CODE_BYTES: usize = 2 << 20;
 
 const LIT_NUMBER: u8 = 0;
 const LIT_BOOL: u8 = 1;
@@ -168,6 +188,22 @@ struct GuestReleasable {
     namespace: Option<(u32, u32)>,
 }
 
+struct GuestTier2Installed {
+    cand_idx: u32,
+    code_idx: u32,
+    versions: u8,
+    tier1_func: Option<Func>,
+    watch_epoch: i32,
+    depends_on_epoch: bool,
+}
+
+struct GuestTier2Unit {
+    unit_uid: u64,
+    ctrl_addr: u32,
+    instance: Instance,
+    installed: Vec<GuestTier2Installed>,
+}
+
 pub struct DynamicGuestState {
     runtime: Option<Instance>,
     realm_caches_ready: bool,
@@ -191,6 +227,20 @@ pub struct DynamicGuestState {
     compiler_wasi: Option<Box<WasiState>>,
     /// Ring-0 `/nvme` and `/tmp` ES modules already loaded into `(module_realm, key)`.
     loaded_ring0_modules: BTreeMap<(i32, String), ()>,
+    /// Retained units/modules instrumented with live Tier-2 feedback rings.
+    tier2_units: Vec<GuestTier2Unit>,
+    /// Cached linear memory & `$fs_watch_epoch` global handles (zero export lookups per turn).
+    tier2_memory: Option<Memory>,
+    tier2_watch_epoch: Option<Global>,
+    tier2_epoch_deps: u32,
+    /// Bounded `PML4[1..256]` `W^X` `RX` code buffers backing installed Tier-2 `.cwasm`s.
+    tier2_code_bufs: Vec<DynamicCodeBuffer>,
+    tier2_code_bytes: usize,
+    tier2_pending_jobs: u32,
+    tier2_last_poll_tsc: u64,
+    tier2_resume_gen: u64,
+    tier2_turns_since_reset: u32,
+    tier2_disabled: bool,
 }
 
 impl Default for DynamicGuestState {
@@ -215,6 +265,17 @@ impl Default for DynamicGuestState {
             compiler: None,
             compiler_wasi: None,
             loaded_ring0_modules: BTreeMap::new(),
+            tier2_units: Vec::new(),
+            tier2_memory: None,
+            tier2_watch_epoch: None,
+            tier2_epoch_deps: 0,
+            tier2_code_bufs: Vec::new(),
+            tier2_code_bytes: 0,
+            tier2_pending_jobs: 0,
+            tier2_last_poll_tsc: 0,
+            tier2_resume_gen: u64::MAX,
+            tier2_turns_since_reset: 0,
+            tier2_disabled: false,
         }
     }
 }
@@ -2323,9 +2384,555 @@ fn finish_compiled_unit(
         st.release_pending += weight;
     } else {
         st.retained_code_bufs.push(code_buf);
+        register_tier2_unit(&mut *caller, instance);
     }
 
     Ok(entry)
+}
+
+// ---------------------------------------------------------------------------
+// Automatic Live Host-Side Tier-2 Specialization (`REQ_SUB_{SUBMIT,POLL}_TIER2`)
+// ---------------------------------------------------------------------------
+
+/// Register an instantiated Slot 1 or dynamic ES module `Instance` for live
+/// turn-boundary Tier-2 specialization if it exports `offscript.tier2.ctrl`
+/// and `offscript.tier2.uid`.
+pub fn register_tier2_unit(
+    mut ctx: impl AsContextMut<Data = UnikernelHostState>,
+    instance: Instance,
+) {
+    {
+        let st = ctx.as_context().data();
+        if !dynamic_enabled(st)
+            || st.dynamic.tier2_units.len() >= MAX_TIER2_REGISTERED_GUEST_UNITS
+        {
+            return;
+        }
+    }
+    let Some(ctrl_g) = instance.get_global(&mut ctx, TIER2_CTRL_EXPORT) else {
+        return;
+    };
+    let Some(uid_g) = instance.get_global(&mut ctx, TIER2_UID_EXPORT) else {
+        return;
+    };
+    let Some(ctrl_addr) = ctrl_g.get(&mut ctx).i32().map(|v| v as u32) else {
+        return;
+    };
+    let Some(unit_uid) = uid_g.get(&mut ctx).i64().map(|v| v as u64) else {
+        return;
+    };
+    if ctrl_addr == 0 || unit_uid == 0 {
+        return;
+    }
+    let mut store_ctx = ctx.as_context_mut();
+    let dyn_st = &mut store_ctx.data_mut().dynamic;
+    if !dyn_st
+        .tier2_units
+        .iter()
+        .any(|u| u.unit_uid == unit_uid && u.ctrl_addr == ctrl_addr)
+    {
+        dyn_st.tier2_units.push(GuestTier2Unit {
+            unit_uid,
+            ctrl_addr,
+            instance,
+            installed: Vec::new(),
+        });
+    }
+}
+
+fn host_dynamic_rpc_store(
+    store: &Store<UnikernelHostState>,
+    sub_kind: u32,
+    arg0: u64,
+    arg1: u64,
+    arg2: u64,
+    req_buf: &[u8],
+) -> Option<Vec<u8>> {
+    let host_call = store.data().callbacks.host_call;
+    let req = HostCallRequest {
+        op: HOST_OP_DYNAMIC_COMPILE,
+        flags: sub_kind,
+        arg0,
+        arg1,
+        arg2,
+        req_gpa: if req_buf.is_empty() {
+            0
+        } else {
+            req_buf.as_ptr() as u64
+        },
+        req_len: req_buf.len() as u32,
+        _pad: 0,
+    };
+    let (resp, first_chunk) = (host_call)(&req);
+    if resp.status < 0 {
+        return None;
+    }
+    if resp.status == 0 {
+        return Some(first_chunk.to_vec());
+    }
+    let total_bytes = resp.out0 as usize;
+    let transfer_id = resp.out1;
+    let max_chunk = (SLOT2_HOST_RESP_LEN as usize)
+        .saturating_sub(core::mem::size_of::<offscript_unikernel_abi::HostCallResponse>());
+    let mut out = Vec::with_capacity(total_bytes);
+    out.extend_from_slice(first_chunk);
+    while out.len() < total_bytes {
+        let want = (total_bytes - out.len()).min(max_chunk);
+        let chunk_req = HostCallRequest {
+            op: HOST_OP_DYNAMIC_READ_CHUNK,
+            flags: 0,
+            arg0: transfer_id,
+            arg1: out.len() as u64,
+            arg2: want as u64,
+            req_gpa: 0,
+            req_len: 0,
+            _pad: 0,
+        };
+        let (cresp, chunk) = (host_call)(&chunk_req);
+        if cresp.status < 0 || chunk.is_empty() {
+            return None;
+        }
+        out.extend_from_slice(chunk);
+    }
+    Some(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_guest_tier2_cwasm(
+    store: &mut Store<UnikernelHostState>,
+    base_rt: Instance,
+    unit_uid: u64,
+    cand_idx: u32,
+    code_idx: u32,
+    watch_epoch: i32,
+    depends_on_epoch: bool,
+    cwasm: &[u8],
+) {
+    if cwasm.is_empty() {
+        return;
+    }
+    let (owner_inst, alloc_fn, free_fn) = {
+        let st = store.data();
+        if st.dynamic.tier2_code_bytes.saturating_add(cwasm.len()) > MAX_TIER2_GUEST_CODE_BYTES {
+            return;
+        }
+        let Some(unit) = st.dynamic.tier2_units.iter().find(|u| u.unit_uid == unit_uid) else {
+            return;
+        };
+        if unit
+            .installed
+            .iter()
+            .any(|inst| inst.cand_idx == cand_idx && inst.versions >= MAX_TIER2_VERSIONS_PER_FUNC)
+        {
+            return;
+        }
+        (
+            unit.instance,
+            st.callbacks.alloc_code_buf,
+            st.callbacks.free_code_buf,
+        )
+    };
+
+    let Ok(code_buf) = DynamicCodeBuffer::alloc_and_copy(alloc_fn, free_fn, cwasm) else {
+        return;
+    };
+    let engine = store.engine().clone();
+    let Ok(module) = (unsafe { Module::deserialize_raw(&engine, code_buf.as_non_null()) }) else {
+        return;
+    };
+
+    let mut externs = Vec::with_capacity(module.imports().len());
+    for import in module.imports() {
+        let ext = if import.module() == TIER2_OWNER_IMPORT_MODULE {
+            owner_inst.get_export(&mut *store, import.name())
+        } else {
+            base_rt
+                .get_export(&mut *store, import.name())
+                .or_else(|| owner_inst.get_export(&mut *store, import.name()))
+        };
+        let Some(ext) = ext else {
+            return;
+        };
+        externs.push(ext);
+    }
+    let Ok(t2_inst) = Instance::new(&mut *store, &module, &externs) else {
+        return;
+    };
+    drop(module);
+
+    let Some(entry_fn) = t2_inst.get_func(&mut *store, TIER2_ENTRY_EXPORT) else {
+        return;
+    };
+    let Some(scalar_table) = base_rt
+        .get_table(&mut *store, "table/fs_scalar_code_table")
+        .or_else(|| owner_inst.get_table(&mut *store, "table/fs_scalar_code_table"))
+    else {
+        return;
+    };
+    let prev_fn = match scalar_table.get(&mut *store, u64::from(code_idx)) {
+        Some(wasmtime::Ref::Func(f)) => f,
+        _ => None,
+    };
+    if scalar_table
+        .set(
+            &mut *store,
+            u64::from(code_idx),
+            wasmtime::Ref::Func(Some(entry_fn)),
+        )
+        .is_err()
+    {
+        return;
+    }
+
+    let dyn_st = &mut store.data_mut().dynamic;
+    dyn_st.tier2_code_bytes = dyn_st.tier2_code_bytes.saturating_add(cwasm.len());
+    dyn_st.tier2_code_bufs.push(code_buf);
+    if let Some(unit) = dyn_st
+        .tier2_units
+        .iter_mut()
+        .find(|u| u.unit_uid == unit_uid)
+    {
+        if let Some(existing) = unit.installed.iter_mut().find(|i| i.cand_idx == cand_idx) {
+            if existing.depends_on_epoch && !depends_on_epoch {
+                dyn_st.tier2_epoch_deps = dyn_st.tier2_epoch_deps.saturating_sub(1);
+            } else if !existing.depends_on_epoch && depends_on_epoch {
+                dyn_st.tier2_epoch_deps = dyn_st.tier2_epoch_deps.saturating_add(1);
+            }
+            existing.versions = existing.versions.saturating_add(1);
+            existing.watch_epoch = watch_epoch;
+            existing.depends_on_epoch = depends_on_epoch;
+        } else {
+            if depends_on_epoch {
+                dyn_st.tier2_epoch_deps = dyn_st.tier2_epoch_deps.saturating_add(1);
+            }
+            unit.installed.push(GuestTier2Installed {
+                cand_idx,
+                code_idx,
+                versions: 1,
+                tier1_func: prev_fn,
+                watch_epoch,
+                depends_on_epoch,
+            });
+        }
+    }
+}
+
+fn ensure_tier2_handles(
+    store: &mut Store<UnikernelHostState>,
+    main_inst: &Instance,
+    rt_inst: Option<&Instance>,
+) -> Option<(Memory, Option<Global>)> {
+    if let Some(mem) = store.data().dynamic.tier2_memory {
+        return Some((mem, store.data().dynamic.tier2_watch_epoch));
+    }
+    let base_rt = rt_inst.copied().unwrap_or(*main_inst);
+    let mem = base_rt
+        .get_memory(&mut *store, "memory")
+        .or_else(|| main_inst.get_memory(&mut *store, "memory"))?;
+    let epoch_g = base_rt
+        .get_global(&mut *store, "global/fs_watch_epoch")
+        .or_else(|| main_inst.get_global(&mut *store, "global/fs_watch_epoch"));
+    let dyn_st = &mut store.data_mut().dynamic;
+    dyn_st.tier2_memory = Some(mem);
+    dyn_st.tier2_watch_epoch = epoch_g;
+    Some((mem, epoch_g))
+}
+
+/// Pre-cache linear-memory and `$fs_watch_epoch` handles right before the `L1`
+/// snapshot is captured so restored server workers perform zero per-turn
+/// Wasmtime export hash-map lookups.
+pub fn prepare_tier2_before_l1(
+    store: &mut Store<UnikernelHostState>,
+    main_inst: &Instance,
+    rt_inst: Option<&Instance>,
+) {
+    if store.data().dynamic.tier2_units.is_empty() || !dynamic_enabled(store.data()) {
+        return;
+    }
+    let _ = ensure_tier2_handles(store, main_inst, rt_inst);
+}
+
+/// Empty-stack request-turn boundary hook for live Tier-2 feedback harvest,
+/// throttled background compile polling, and atomic `$fs_scalar_code_table` swap.
+///
+/// Costs `< 5 ns` (`0` VMEXITs, `0` export lookups, `0` allocations) in steady
+/// state when no new candidate crossed the heat threshold and no job is pending.
+pub fn poll_live_tier2(
+    store: &mut Store<UnikernelHostState>,
+    ctrl: &ControlPage,
+    main_inst: &Instance,
+    rt_inst: Option<&Instance>,
+) {
+    {
+        let st = store.data();
+        if st.dynamic.tier2_disabled
+            || st.dynamic.tier2_units.is_empty()
+            || !dynamic_enabled(st)
+            || self_hosted_compiler_present()
+        {
+            return;
+        }
+    }
+
+    let resume_gen = unsafe { read_volatile(&raw const ctrl.resume_generation) };
+    let (pending_jobs, epoch_deps) = {
+        let dyn_st = &mut store.data_mut().dynamic;
+        if dyn_st.tier2_resume_gen != resume_gen {
+            dyn_st.tier2_resume_gen = resume_gen;
+            dyn_st.tier2_turns_since_reset = 0;
+            dyn_st.tier2_pending_jobs = 0;
+            dyn_st.tier2_last_poll_tsc = 0;
+        }
+        dyn_st.tier2_turns_since_reset = dyn_st.tier2_turns_since_reset.saturating_add(1);
+        if dyn_st.tier2_turns_since_reset < 2 {
+            // Skip 1-turn stateless-reset invocations (`0` host calls, `0` extra CoW pages).
+            return;
+        }
+        (dyn_st.tier2_pending_jobs, dyn_st.tier2_epoch_deps)
+    };
+
+    let Some((memory, epoch_global)) = ensure_tier2_handles(store, main_inst, rt_inst) else {
+        return;
+    };
+    let base_rt = rt_inst.copied().unwrap_or(*main_inst);
+
+    // 1. Check `$fs_watch_epoch` drift ONLY when at least one installed candidate depends on it.
+    let mut cached_watch_epoch: Option<i32> = None;
+    if epoch_deps > 0 {
+        let watch_epoch = epoch_global
+            .and_then(|g| g.get(&mut *store).i32())
+            .unwrap_or(0);
+        cached_watch_epoch = Some(watch_epoch);
+        let mut reverts: Vec<(u32, Option<Func>, u32)> = Vec::new();
+        {
+            let dyn_st = &mut store.data_mut().dynamic;
+            for unit in &mut dyn_st.tier2_units {
+                for inst in &mut unit.installed {
+                    if inst.depends_on_epoch
+                        && inst.watch_epoch != watch_epoch
+                        && inst.versions < MAX_TIER2_VERSIONS_PER_FUNC
+                    {
+                        inst.depends_on_epoch = false;
+                        dyn_st.tier2_epoch_deps = dyn_st.tier2_epoch_deps.saturating_sub(1);
+                        let cand_slot =
+                            unit.ctrl_addr + TIER2_CTRL_CANDS_OFFSET + inst.cand_idx * 8;
+                        reverts.push((inst.code_idx, inst.tier1_func, cand_slot));
+                    }
+                }
+            }
+        }
+        if !reverts.is_empty() {
+            if let Some(scalar_table) = base_rt
+                .get_table(&mut *store, "table/fs_scalar_code_table")
+                .or_else(|| main_inst.get_table(&mut *store, "table/fs_scalar_code_table"))
+            {
+                for &(code_idx, prev_fn, _) in &reverts {
+                    let _ = scalar_table.set(
+                        &mut *store,
+                        u64::from(code_idx),
+                        wasmtime::Ref::Func(prev_fn),
+                    );
+                }
+            }
+            let data = memory.data_mut(&mut *store);
+            for &(_, _, cand_slot) in &reverts {
+                let at = cand_slot as usize;
+                if let Some(cell) = data.get_mut(at..at + 8) {
+                    cell.fill(0);
+                }
+            }
+        }
+    }
+
+    // 2. Poll any in-flight background compilation on the host (throttled to <= 1 poll / 0.5 ms).
+    if pending_jobs > 0 {
+        let tsc_khz = unsafe { read_volatile(&raw const ctrl.tsc_khz) }.max(1_000_000);
+        let now_tsc = (store.data().callbacks.read_tsc)();
+        let poll_interval = tsc_khz / 2;
+        if now_tsc.wrapping_sub(store.data().dynamic.tier2_last_poll_tsc) >= poll_interval {
+            store.data_mut().dynamic.tier2_last_poll_tsc = now_tsc;
+            let Some(resp) = host_dynamic_rpc_store(store, REQ_SUB_POLL_TIER2, 0, 0, 0, &[]) else {
+                store.data_mut().dynamic.tier2_disabled = true;
+                return;
+            };
+            let mut cur = Cursor(&resp);
+            if cur.read_u8().ok() == Some(ACTION_TIER2_POLL_RESULT) {
+                if let (Ok(still_pending), Ok(ready_count)) = (cur.read_u32(), cur.read_u32()) {
+                    store.data_mut().dynamic.tier2_pending_jobs = still_pending;
+                    for _ in 0..ready_count {
+                        let (
+                            Ok(unit_uid),
+                            Ok(cand_idx),
+                            Ok(code_idx),
+                            Ok(ep),
+                            Ok(dep),
+                            Ok(cw_len),
+                        ) = (
+                            cur.read_u64(),
+                            cur.read_u32(),
+                            cur.read_u32(),
+                            cur.read_i32(),
+                            cur.read_u8(),
+                            cur.read_u32(),
+                        )
+                        else {
+                            break;
+                        };
+                        let Ok(cwasm) = cur.read_bytes(cw_len as usize) else {
+                            break;
+                        };
+                        install_guest_tier2_cwasm(
+                            store,
+                            base_rt,
+                            unit_uid,
+                            cand_idx,
+                            code_idx,
+                            ep,
+                            dep != 0,
+                            cwasm,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Fast single-slice linear-memory ring check across registered units (`ring_write != ring_read`).
+    //    In steady state this loop does 2 u32 loads per unit and returns immediately with 0 allocations.
+    let any_ring_non_empty = {
+        let data = memory.data(&*store);
+        store.data().dynamic.tier2_units.iter().any(|u| {
+            let c = u.ctrl_addr as usize;
+            matches!(
+                (read_u32_le(data, c), read_u32_le(data, c + 4)),
+                (Ok(w), Ok(r)) if w != r
+            )
+        })
+    };
+    if !any_ring_non_empty {
+        return;
+    }
+
+    let watch_epoch = match cached_watch_epoch {
+        Some(ep) => ep,
+        None => epoch_global
+            .and_then(|g| g.get(&mut *store).i32())
+            .unwrap_or(0),
+    };
+    let now_tsc = (store.data().callbacks.read_tsc)();
+    let unit_count = store.data().dynamic.tier2_units.len();
+    for u_idx in 0..unit_count {
+        let (unit_uid, ctrl_addr) = {
+            let u = &store.data().dynamic.tier2_units[u_idx];
+            (u.unit_uid, u.ctrl_addr as usize)
+        };
+        let (ring_w, mut ring_r) = {
+            let data = memory.data(&*store);
+            let (Ok(w), Ok(r)) = (read_u32_le(data, ctrl_addr), read_u32_le(data, ctrl_addr + 4))
+            else {
+                continue;
+            };
+            (w, r)
+        };
+        if ring_w == ring_r {
+            continue;
+        }
+
+        // Drain bounded ring entries for this unit.
+        let mut drained: Vec<(u32, u32, u32, u32)> = Vec::new();
+        {
+            let data = memory.data(&*store);
+            let mut steps = 0u32;
+            while ring_r != ring_w && steps < TIER2_RING_CAP {
+                let slot = (ring_r & TIER2_RING_MASK) as usize;
+                let e_at =
+                    ctrl_addr + TIER2_CTRL_HEADER_BYTES as usize + slot * TIER2_RING_ENTRY_BYTES as usize;
+                if let (Ok(c_idx), Ok(p_base), Ok(lens), Ok(c_base)) = (
+                    read_u32_le(data, e_at),
+                    read_u32_le(data, e_at + 4),
+                    read_u32_le(data, e_at + 8),
+                    read_u32_le(data, e_at + 12),
+                ) {
+                    drained.push((c_idx, p_base, lens, c_base));
+                }
+                ring_r = ring_r.wrapping_add(1);
+                steps += 1;
+            }
+        }
+        if let Some(r_cell) = memory.data_mut(&mut *store).get_mut(ctrl_addr + 4..ctrl_addr + 8) {
+            r_cell.copy_from_slice(&ring_r.to_le_bytes());
+        }
+
+        for (cand_idx, prop_base, packed_lens, call_base) in drained {
+            let max_reached = store.data().dynamic.tier2_units[u_idx]
+                .installed
+                .iter()
+                .any(|i| i.cand_idx == cand_idx && i.versions >= MAX_TIER2_VERSIONS_PER_FUNC);
+            if max_reached {
+                continue;
+            }
+            let prop_len = (packed_lens & 0xffff) as usize;
+            let call_len = (packed_lens >> 16) as usize;
+            let mut req_buf = Vec::with_capacity(prop_len + call_len);
+            {
+                let data = memory.data(&*store);
+                let p_at = prop_base as usize;
+                let c_at = call_base as usize;
+                let (Some(pw), Some(cw)) = (
+                    data.get(p_at..p_at.saturating_add(prop_len)),
+                    data.get(c_at..c_at.saturating_add(call_len)),
+                ) else {
+                    continue;
+                };
+                req_buf.extend_from_slice(pw);
+                req_buf.extend_from_slice(cw);
+            }
+            let arg1 = u64::from(cand_idx) | ((watch_epoch as u32 as u64) << 32);
+            let arg2 = (prop_len as u64) | ((call_len as u64) << 32);
+            let Some(resp) = host_dynamic_rpc_store(
+                store,
+                REQ_SUB_SUBMIT_TIER2,
+                unit_uid,
+                arg1,
+                arg2,
+                &req_buf,
+            ) else {
+                store.data_mut().dynamic.tier2_disabled = true;
+                return;
+            };
+            let mut cur = Cursor(&resp);
+            match cur.read_u8().ok() {
+                Some(ACTION_TIER2_PENDING) => {
+                    let dyn_st = &mut store.data_mut().dynamic;
+                    dyn_st.tier2_pending_jobs = dyn_st.tier2_pending_jobs.saturating_add(1);
+                    if dyn_st.tier2_last_poll_tsc == 0 {
+                        dyn_st.tier2_last_poll_tsc = now_tsc;
+                    }
+                }
+                Some(ACTION_TIER2_READY) => {
+                    if let (Ok(code_idx), Ok(ep), Ok(dep), Ok(cw_len)) = (
+                        cur.read_u32(),
+                        cur.read_i32(),
+                        cur.read_u8(),
+                        cur.read_u32(),
+                    ) && let Ok(cwasm) = cur.read_bytes(cw_len as usize)
+                    {
+                        install_guest_tier2_cwasm(
+                            store,
+                            base_rt,
+                            unit_uid,
+                            cand_idx,
+                            code_idx,
+                            ep,
+                            dep != 0,
+                            cwasm,
+                        );
+                    }
+                }
+                Some(ACTION_TIER2_SKIP) | _ => {}
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

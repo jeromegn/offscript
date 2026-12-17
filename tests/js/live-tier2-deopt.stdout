@@ -1,0 +1,9 @@
+warm: 1190|ok|undef|null|orig
+reordered: 37|flip|undef|null|reo
+deleted: NaN|del|undef|null|post
+getter: 119|get|undef|null|gpost hits=1
+mid-call-shape-transition: 42|mid|undef|null|mutated-getter
+third-callee: 17|sub|undef|null|s
+non-callable-typeerror: true
+proto-getter: 9|watched|val:from-proto|null|w
+proto-deleted: 9|restored|undef|null|r

@@ -55,6 +55,8 @@ const UNSUPPORTED: u32 = 2;
 const REQ_SUB_COMPILE_DYNAMIC: u32 = 0;
 const REQ_SUB_EMIT_TIER0: u32 = 1;
 const REQ_SUB_COMPILE_LAZY: u32 = 2;
+const REQ_SUB_SUBMIT_TIER2: u32 = 3;
+const REQ_SUB_POLL_TIER2: u32 = 4;
 
 const ACTION_ERROR: u8 = 0;
 const ACTION_RESYNC_NAMES: u8 = 1;
@@ -62,6 +64,10 @@ const ACTION_NEED_ARENA: u8 = 2;
 const ACTION_LITERAL: u8 = 3;
 const ACTION_EMIT_TIER0: u8 = 4;
 const ACTION_COMPILED_UNIT: u8 = 5;
+const ACTION_TIER2_SKIP: u8 = 6;
+const ACTION_TIER2_PENDING: u8 = 7;
+const ACTION_TIER2_READY: u8 = 8;
+const ACTION_TIER2_POLL_RESULT: u8 = 9;
 
 const LIT_NUMBER: u8 = 0;
 const LIT_BOOL: u8 = 1;
@@ -337,6 +343,8 @@ pub struct DynamicTelemetry {
     pub cwasm_bytes_total: AtomicU64,
     pub syntax_errors: AtomicU64,
     pub namespace_retirements: AtomicU64,
+    pub tier2_compiles: AtomicU64,
+    pub tier2_cache_hits: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -381,6 +389,7 @@ pub struct OffscriptDynamicBackend {
     gc_heap_initial_bytes: u64,
     eval_tier0: bool,
     eval_tier_threshold: u32,
+    tier2_enabled: bool,
     main_lazy_program: Option<Arc<crate::lazy::Program>>,
     module_base_dir: Option<PathBuf>,
     telemetry: Arc<DynamicTelemetry>,
@@ -397,6 +406,7 @@ pub struct OffscriptDynamicBackend {
     lazy_scripts: Vec<HostLazyScript>,
     lazy_next: u32,
     emitted_tier0_ids: HashSet<u32>,
+    tier2_in_flight: Vec<(u64, u32, crate::tier2::Tier2CacheKey)>,
 }
 
 impl OffscriptDynamicBackend {
@@ -411,6 +421,7 @@ impl OffscriptDynamicBackend {
             gc_heap_initial_bytes: config.gc_heap_initial_bytes,
             eval_tier0: config.eval_tier0,
             eval_tier_threshold: config.eval_tier_threshold,
+            tier2_enabled: crate::tier2::server_enabled(),
             main_lazy_program: config.main_lazy_program,
             module_base_dir: config.module_base_dir,
             telemetry: config.telemetry,
@@ -424,11 +435,16 @@ impl OffscriptDynamicBackend {
             lazy_scripts: Vec::new(),
             lazy_next: initial_lazy_next,
             emitted_tier0_ids: HashSet::new(),
+            tier2_in_flight: Vec::new(),
         }
     }
 
     pub fn telemetry(&self) -> &Arc<DynamicTelemetry> {
         &self.telemetry
+    }
+
+    pub fn set_tier2_enabled(&mut self, enabled: bool) {
+        self.tier2_enabled = enabled;
     }
 
     /// Compile for a runtime built with `options` from here on (the
@@ -780,7 +796,12 @@ impl OffscriptDynamicBackend {
 
         let variant = self.variant;
         let options = self.options;
+        let tier2_enabled = self.tier2_enabled;
         let compiled_res = crate::units::on_compiler_thread(|| {
+            let _tier2 = (tier2_enabled
+                && threshold.is_none()
+                && matches!(kind, DynamicKind::Module | DynamicKind::Script))
+            .then(crate::tier2::CompileScope::enter);
             let rt = crate::units::runtime_metadata(variant, options)?;
             Ok(match threshold {
                 Some(t) => rt.compile_tiered_eval(&request, t),
@@ -1093,6 +1114,108 @@ impl OffscriptDynamicBackend {
             &cwasm,
         ))
     }
+
+    fn handle_submit_tier2(
+        &mut self,
+        req: &HostCallRequest,
+        req_bytes: &[u8],
+    ) -> Result<Vec<u8>> {
+        if !self.tier2_enabled {
+            return Ok(vec![ACTION_TIER2_SKIP]);
+        }
+        let unit_uid = req.arg0;
+        let cand_idx = (req.arg1 & 0xffff_ffff) as u32;
+        let watch_epoch = (req.arg1 >> 32) as u32 as i32;
+        let prop_len = (req.arg2 & 0xffff_ffff) as usize;
+        let call_len = (req.arg2 >> 32) as usize;
+        let Some(total) = prop_len.checked_add(call_len) else {
+            return Ok(vec![ACTION_TIER2_SKIP]);
+        };
+        if req_bytes.len() < total {
+            return Ok(vec![ACTION_TIER2_SKIP]);
+        }
+        let prop_win = &req_bytes[..prop_len];
+        let call_win = &req_bytes[prop_len..total];
+        let profile = self.gc_heap_initial_bytes;
+        let precompile: crate::tier2::PrecompileFn = Arc::new(move |wasm_bytes: &[u8]| {
+            let engine = unikernel_precompile_engine(profile)?;
+            let cwasm = engine
+                .precompile_module(wasm_bytes)
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            Ok(cwasm.into())
+        });
+        match crate::tier2::submit_tier2_job(
+            profile,
+            unit_uid,
+            cand_idx,
+            watch_epoch,
+            prop_win,
+            call_win,
+            precompile,
+        ) {
+            crate::tier2::SubmitOutcome::Ready(art) => {
+                self.telemetry
+                    .tier2_cache_hits
+                    .fetch_add(1, Ordering::Relaxed);
+                let mut out = Vec::with_capacity(14 + art.bytes.len());
+                out.push(ACTION_TIER2_READY);
+                out.extend_from_slice(&art.code_idx.to_le_bytes());
+                out.extend_from_slice(&art.watch_epoch.to_le_bytes());
+                out.push(u8::from(art.depends_on_watch_epoch));
+                out.extend_from_slice(&(art.bytes.len() as u32).to_le_bytes());
+                out.extend_from_slice(&art.bytes);
+                Ok(out)
+            }
+            crate::tier2::SubmitOutcome::Pending(key) => {
+                if self.tier2_in_flight.len() < crate::tier2::MAX_IN_FLIGHT_TIER2_JOBS
+                    && !self
+                        .tier2_in_flight
+                        .iter()
+                        .any(|&(u, c, _)| u == unit_uid && c == cand_idx)
+                {
+                    self.tier2_in_flight.push((unit_uid, cand_idx, key));
+                }
+                Ok(vec![ACTION_TIER2_PENDING])
+            }
+            crate::tier2::SubmitOutcome::Skipped => Ok(vec![ACTION_TIER2_SKIP]),
+        }
+    }
+
+    fn handle_poll_tier2(&mut self) -> Result<Vec<u8>> {
+        let mut ready = Vec::new();
+        let mut remaining = Vec::with_capacity(self.tier2_in_flight.len());
+        for (unit_uid, cand_idx, key) in self.tier2_in_flight.drain(..) {
+            match crate::tier2::poll_tier2_job(&key) {
+                crate::tier2::PollOutcome::Ready(art) => {
+                    self.telemetry
+                        .tier2_compiles
+                        .fetch_add(1, Ordering::Relaxed);
+                    ready.push((unit_uid, cand_idx, art));
+                }
+                crate::tier2::PollOutcome::Pending => {
+                    remaining.push((unit_uid, cand_idx, key));
+                }
+                crate::tier2::PollOutcome::Failed => {}
+            }
+        }
+        self.tier2_in_flight = remaining;
+        let still_pending = self.tier2_in_flight.len() as u32;
+        let ready_bytes: usize = ready.iter().map(|(_, _, a)| 25 + a.bytes.len()).sum();
+        let mut out = Vec::with_capacity(9 + ready_bytes);
+        out.push(ACTION_TIER2_POLL_RESULT);
+        out.extend_from_slice(&still_pending.to_le_bytes());
+        out.extend_from_slice(&(ready.len() as u32).to_le_bytes());
+        for (unit_uid, cand_idx, art) in ready {
+            out.extend_from_slice(&unit_uid.to_le_bytes());
+            out.extend_from_slice(&cand_idx.to_le_bytes());
+            out.extend_from_slice(&art.code_idx.to_le_bytes());
+            out.extend_from_slice(&art.watch_epoch.to_le_bytes());
+            out.push(u8::from(art.depends_on_watch_epoch));
+            out.extend_from_slice(&(art.bytes.len() as u32).to_le_bytes());
+            out.extend_from_slice(&art.bytes);
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1124,6 +1247,8 @@ impl OffscriptDynamicBackend {
                     REQ_SUB_COMPILE_DYNAMIC => self.handle_compile_dynamic(req, req_bytes),
                     REQ_SUB_EMIT_TIER0 => self.handle_emit_tier0(req, req_bytes),
                     REQ_SUB_COMPILE_LAZY => self.handle_compile_lazy(req, req_bytes),
+                    REQ_SUB_SUBMIT_TIER2 => self.handle_submit_tier2(req, req_bytes),
+                    REQ_SUB_POLL_TIER2 => self.handle_poll_tier2(),
                     _ => Ok(encode_error(UNSUPPORTED)),
                 };
                 match res {
@@ -1179,6 +1304,7 @@ impl OffscriptDynamicBackend {
         self.module_urls.clear();
         self.lazy_scripts.clear();
         self.emitted_tier0_ids.clear();
+        self.tier2_in_flight.clear();
         self.lazy_next = self
             .main_lazy_program
             .as_ref()
@@ -2103,5 +2229,336 @@ serve((req) => {
                 assert_eq!(stats.resets, 2);
             });
         }
+    }
+
+    #[test]
+    fn unikernel_live_tier2_background_compile_multi_worker_cache_deopt_isolation_and_10k_turns() {
+        let dir = test_cache_dir().join("live_tier2_unikernel_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        fs::write(
+            dir.join("render.mjs"),
+            r#"
+export function addPair(x, y) { return x + y; }
+export function mulPair(x, y) { return x * y; }
+export function subPair(x, y) { return x - y; }
+
+export function mutatingPair(x, y, target) {
+    delete target.a;
+    target.extra = 999;
+    Object.defineProperty(target, "after", {
+        get() { return "mutated-getter"; },
+        configurable: true,
+    });
+    return x + y;
+}
+
+export function renderVNode(vnode, opts, fn) {
+    const t = vnode.a;
+    const p = vnode.b;
+    const c = vnode.c;
+    const absent = vnode.__c;
+    const nul = vnode.nul;
+    const hook = opts.hook;
+    let computed = fn(t, p, vnode);
+    const after = vnode.after;
+    if (hook !== undefined) {
+        computed = hook(computed, c);
+    }
+    return `${computed}|${c}|${absent === undefined ? "undef" : "val:" + absent}|${nul === null ? "null" : "bad:" + nul}|${after}`;
+}
+"#,
+        )
+        .unwrap();
+
+        let app_mjs = dir.join("app.mjs");
+        fs::write(
+            &app_mjs,
+            r#"
+import { addPair, mulPair, subPair, mutatingPair, renderVNode } from "./render.mjs";
+
+const baseOpts = { mode: 1 };
+let tenantSecret = "clean";
+
+export default {
+    fetch(req) {
+        const u = new URL(req.url);
+        const mode = u.searchParams.get("mode") || "warm";
+        if (mode === "warm") {
+            let out = "";
+            for (let i = 0; i < 40; i++) {
+                out = renderVNode(
+                    { a: i, b: 10, c: "ok", nul: null, after: "orig" },
+                    baseOpts,
+                    i % 2 === 0 ? addPair : mulPair
+                );
+            }
+            return new Response(out);
+        }
+        if (mode === "single") {
+            return new Response(
+                renderVNode({ a: 21, b: 2, c: "fast", nul: null, after: "end" }, baseOpts, mulPair)
+            );
+        }
+        if (mode === "reorder") {
+            return new Response(
+                renderVNode({ after: "reo", b: 7, a: 30, c: "flip", nul: null }, baseOpts, addPair)
+            );
+        }
+        if (mode === "delete") {
+            const d = { a: 50, b: 10, c: "del", nul: null, after: "post" };
+            delete d.a;
+            return new Response(renderVNode(d, baseOpts, addPair));
+        }
+        if (mode === "getter") {
+            let hits = 0;
+            const g = { a: 1, b: 20, c: "get", nul: null, after: "gpost" };
+            Object.defineProperty(g, "a", {
+                get() { hits++; return 99; },
+                configurable: true,
+            });
+            return new Response(renderVNode(g, baseOpts, addPair) + "|hits=" + hits);
+        }
+        if (mode === "mid_mutate") {
+            return new Response(
+                renderVNode({ a: 12, b: 30, c: "mid", nul: null, after: "orig" }, baseOpts, mutatingPair)
+            );
+        }
+        if (mode === "third_callee") {
+            return new Response(
+                renderVNode({ a: 25, b: 8, c: "sub", nul: null, after: "s" }, baseOpts, subPair)
+            );
+        }
+        if (mode === "type_error") {
+            try {
+                renderVNode({ a: 1, b: 2, c: "bad", nul: null, after: "b" }, baseOpts, 12345);
+                return new Response("no-error");
+            } catch (e) {
+                return new Response("err:" + (e instanceof TypeError));
+            }
+        }
+        if (mode === "proto_set") {
+            tenantSecret = "TENANT_A_SECRET";
+            Object.defineProperty(Object.prototype, "__c", {
+                get() { return "from-proto"; },
+                configurable: true,
+            });
+            return new Response(
+                renderVNode({ a: 4, b: 5, c: "watched", nul: null, after: "w" }, baseOpts, addPair)
+            );
+        }
+        if (mode === "proto_check") {
+            return new Response(
+                tenantSecret + ":" +
+                renderVNode({ a: 4, b: 5, c: "check", nul: null, after: "k" }, baseOpts, addPair)
+            );
+        }
+        return new Response("unknown");
+    }
+};
+"#,
+        )
+        .unwrap();
+
+        let snap_path = dir.join("app.uksnap");
+        create_snapshot(&SnapshotOptions {
+            input: app_mjs,
+            output: snap_path.clone(),
+            mode_js: false,
+            force_http: true,
+            cache_dir: Some(test_cache_dir().clone()),
+            unikernel_elf: None,
+        })
+        .expect("capture L1 snapshot for ES module app");
+
+        let bundle = crate::unikernel_vm::UksnapBundle::read_from_file(&snap_path).unwrap();
+        let cache = load_or_prewarm(
+            &PrewarmOptions {
+                cache_dir: Some(test_cache_dir().clone()),
+                unikernel_elf: None,
+            },
+            None,
+        )
+        .unwrap();
+        let template =
+            MaterializedSnapshot::from_layers(&cache.l0_layer, &[&bundle.l1_layer]).unwrap();
+        let kvm = offscript_unikernel_vmm::ring_backend::open_kvm().unwrap();
+
+        // Worker 0: warms on real traffic, triggers non-blocking background Tier-2 compile,
+        // and installs `.cwasm` into `PML4[1..256]` `W^X` `RX`!
+        let mut vm0 = WarmVm::restore_from_layers(
+            &kvm,
+            &cache.kernel,
+            &template,
+            &[],
+            Some(&bundle.unit_cwasm),
+            [11, 22, 33, 44],
+            1,
+        )
+        .unwrap();
+        let tel0 = Arc::new(DynamicTelemetry::default());
+        vm0.set_dynamic_backend(Some(Box::new(OffscriptDynamicBackend::new(
+            DynamicBackendConfig {
+                options: crate::JavascriptOptions::default(),
+                gc_heap_initial_bytes: bundle.meta.gc_heap_initial_bytes,
+                eval_tier0: true,
+                eval_tier_threshold: 1000,
+                main_lazy_program: None,
+                module_base_dir: Some(dir.clone()),
+                telemetry: tel0.clone(),
+            },
+        ))));
+
+        let warm_req = b"{\"m\":\"GET\",\"u\":\"http://127.0.0.1/?mode=warm\",\"h\":[]}\n";
+        let r1 = vm0.serve_request(warm_req).expect("vm0 turn 1");
+        assert!(r1.response.ends_with("390|ok|undef|null|orig"), "r1={}", r1.response);
+        let r2 = vm0.serve_request(warm_req).expect("vm0 turn 2");
+        assert!(r2.response.ends_with("390|ok|undef|null|orig"), "r2={}", r2.response);
+
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while tel0.tier2_compiles.load(Ordering::Relaxed) == 0
+            && tel0.tier2_cache_hits.load(Ordering::Relaxed) == 0
+        {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for host background Tier-2 .cwasm compilation"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            let rn = vm0.serve_request(warm_req).expect("vm0 poll turn");
+            assert!(rn.response.ends_with("390|ok|undef|null|orig"));
+        }
+
+        // Worker 1: warms the same function with the same shapes -> MUST hit the host
+        // `BoundedArtifactCache` in 0 ms (`tier2_cache_hits >= 1`, `tier2_compiles == 0`)!
+        let mut vm1 = WarmVm::restore_from_layers(
+            &kvm,
+            &cache.kernel,
+            &template,
+            &[],
+            Some(&bundle.unit_cwasm),
+            [55, 66, 77, 88],
+            2,
+        )
+        .unwrap();
+        let tel1 = Arc::new(DynamicTelemetry::default());
+        vm1.set_dynamic_backend(Some(Box::new(OffscriptDynamicBackend::new(
+            DynamicBackendConfig {
+                options: crate::JavascriptOptions::default(),
+                gc_heap_initial_bytes: bundle.meta.gc_heap_initial_bytes,
+                eval_tier0: true,
+                eval_tier_threshold: 1000,
+                main_lazy_program: None,
+                module_base_dir: Some(dir.clone()),
+                telemetry: tel1.clone(),
+            },
+        ))));
+        let w1_r1 = vm1.serve_request(warm_req).expect("vm1 turn 1");
+        assert!(w1_r1.response.ends_with("390|ok|undef|null|orig"));
+        let w1_r2 = vm1.serve_request(warm_req).expect("vm1 turn 2");
+        assert!(w1_r2.response.ends_with("390|ok|undef|null|orig"));
+        assert!(
+            tel1.tier2_cache_hits.load(Ordering::Relaxed) >= 1,
+            "expected Worker 1 to hit cached Tier-2 .cwasm in 0 ms without recompiling"
+        );
+        assert_eq!(
+            tel1.tier2_compiles.load(Ordering::Relaxed),
+            0,
+            "Worker 1 must not recompile already-cached Tier-2 .cwasm"
+        );
+        let _ = vm1.shutdown();
+
+        // Adversarial deopts on Worker 0's live Ring-0 Tier-2 specialized code!
+        for (query, expected_suffix) in [
+            ("reorder", "37|flip|undef|null|reo"),
+            ("delete", "NaN|del|undef|null|post"),
+            ("getter", "119|get|undef|null|gpost|hits=1"),
+            ("mid_mutate", "42|mid|undef|null|mutated-getter"),
+            ("third_callee", "17|sub|undef|null|s"),
+            ("type_error", "err:true"),
+            ("proto_set", "9|watched|val:from-proto|null|w"),
+            ("proto_check", "TENANT_A_SECRET:9|check|val:from-proto|null|k"),
+        ] {
+            let req = format!("{{\"m\":\"GET\",\"u\":\"http://127.0.0.1/?mode={query}\",\"h\":[]}}\n");
+            let rep = vm0.serve_request(req.as_bytes()).expect(query);
+            assert!(
+                rep.response.ends_with(expected_suffix),
+                "mode={query}: expected suffix {expected_suffix:?}, got {:?}",
+                rep.response
+            );
+        }
+
+        // Cross-tenant / `reset_to_template` isolation check:
+        // Rewinding Worker 0 to `template` MUST erase `TENANT_A_SECRET`, erase
+        // `Object.prototype.__c`, scrub host `OffscriptDynamicBackend` state, and
+        // rewind guest Tier-2 dispatch tables cleanly!
+        vm0.reset_to_template(&template, [99, 88, 77, 66])
+            .expect("reset_to_template after Tier-2 + prototype mutation");
+        let clean_rep = vm0
+            .serve_request(b"{\"m\":\"GET\",\"u\":\"http://127.0.0.1/?mode=proto_check\",\"h\":[]}\n")
+            .expect("post-reset proto_check");
+        assert!(
+            clean_rep.response.ends_with("clean:9|check|undef|null|k"),
+            "cross-tenant leakage after reset_to_template: {:?}",
+            clean_rep.response
+        );
+
+        // Re-warm after reset (hits 0 ms host `.cwasm` cache on turn 2!) and run
+        // 10,000 turns verifying 0 unbounded guest memory growth!
+        let _ = vm0.serve_request(warm_req).unwrap();
+        let _ = vm0.serve_request(warm_req).unwrap();
+        let single_req = b"{\"m\":\"GET\",\"u\":\"http://127.0.0.1/?mode=single\",\"h\":[]}\n";
+        let mut hwm_at_1000 = 0u64;
+        let mut hwm_at_3000 = 0u64;
+        let mut hwm_at_5000 = 0u64;
+        let mut hwm_at_10000 = 0u64;
+        let mut compiles_at_3000 = 0u64;
+        for turn in 1..=10_000u32 {
+            if matches!(turn, 1 | 1_000 | 3_000 | 5_000 | 10_000) {
+                let mut collected = offscript_unikernel_vmm::snapshot::CollectedResponse::default();
+                let srep = vm0
+                    .serve_request_streaming(single_req, None, &mut |ev| collected.push(ev))
+                    .expect("10k turn streaming check");
+                let text = collected.into_string();
+                assert!(
+                    text.ends_with("42|fast|undef|null|end"),
+                    "turn {turn}: {:?}",
+                    text
+                );
+                match turn {
+                    1_000 => hwm_at_1000 = srep.guest_heap_hwm_bytes,
+                    3_000 => {
+                        hwm_at_3000 = srep.guest_heap_hwm_bytes;
+                        compiles_at_3000 = tel0.tier2_compiles.load(Ordering::Relaxed);
+                    }
+                    5_000 => hwm_at_5000 = srep.guest_heap_hwm_bytes,
+                    10_000 => hwm_at_10000 = srep.guest_heap_hwm_bytes,
+                    _ => {}
+                }
+            } else {
+                let _ = vm0.serve_request(single_req).expect("10k turn loop");
+            }
+        }
+        let compiles_at_10000 = tel0.tier2_compiles.load(Ordering::Relaxed);
+        eprintln!(
+            "[Ring-0 Live Tier-2 10k turns] hwm@1k={} KiB, hwm@3k={} KiB, hwm@5k={} KiB, hwm@10k={} KiB, compiles={}->{} cache_hits={}",
+            hwm_at_1000 / 1024,
+            hwm_at_3000 / 1024,
+            hwm_at_5000 / 1024,
+            hwm_at_10000 / 1024,
+            compiles_at_3000,
+            compiles_at_10000,
+            tel0.tier2_cache_hits.load(Ordering::Relaxed),
+        );
+        assert_eq!(
+            compiles_at_10000, compiles_at_3000,
+            "Tier-2 compilations must stabilize with 0 unbounded re-compiles"
+        );
+        assert_eq!(
+            hwm_at_10000, hwm_at_3000,
+            "expected 0 B guest physical-frame HWM growth once the 2 MiB GC heap is warm (3k={} B, 5k={} B, 10k={} B)",
+            hwm_at_3000, hwm_at_5000, hwm_at_10000
+        );
+        let _ = vm0.shutdown();
     }
 }
