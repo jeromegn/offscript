@@ -84,10 +84,13 @@ const MAX_CWASM_CACHE_BYTES: usize = 16 << 20;
 const MAX_CWASM_CACHE_BYTES: usize = 2 << 20;
 
 /// Precompile profiles are the guest's initial GC heap size in bytes, plus
-/// these A/B flags of its `Engine` (`FLAG_LEGACY_GC_LAYOUT`, `FLAG_NO_INLINING`).
+/// these A/B flags of its `Engine` (`FLAG_LEGACY_GC_LAYOUT`, `FLAG_NO_INLINING`,
+/// `FLAG_LEGACY_LINEAR_MEMORY`).
 pub const PROFILE_LEGACY_GC_LAYOUT: u64 = 1 << 63;
 pub const PROFILE_NO_INLINING: u64 = 1 << 62;
-const PROFILE_FLAGS: u64 = PROFILE_LEGACY_GC_LAYOUT | PROFILE_NO_INLINING;
+pub const PROFILE_LEGACY_LINEAR_MEMORY: u64 = 1 << 61;
+const PROFILE_FLAGS: u64 =
+    PROFILE_LEGACY_GC_LAYOUT | PROFILE_NO_INLINING | PROFILE_LEGACY_LINEAR_MEMORY;
 
 // ---------------------------------------------------------------------------
 // Cached `x86_64-unknown-none` Precompiler Engine & Bounded `.cwasm` Cache
@@ -120,6 +123,7 @@ fn unikernel_precompile_engine(profile: u64) -> Result<wasmtime::Engine> {
         .gc_heap_reservation_for_growth(2 << 20)
         // Must match the guest `Engine` (`Tunables` are checked on load).
         .unikernel_fixed_gc_heap(profile & PROFILE_LEGACY_GC_LAYOUT == 0)
+        .unikernel_fixed_linear_memory(profile & PROFILE_LEGACY_LINEAR_MEMORY == 0)
         .compiler_inlining(if profile & PROFILE_NO_INLINING == 0 {
             wasmtime::Inlining::Yes
         } else {
@@ -438,12 +442,20 @@ impl OffscriptDynamicBackend {
     /// Match a guest `Engine` booted with `FLAG_LEGACY_GC_LAYOUT` /
     /// `FLAG_NO_INLINING` (A/B runs): its `Tunables` reject other `.cwasm`s.
     pub fn set_guest_codegen(&mut self, legacy_gc_layout: bool, no_inlining: bool) {
-        self.gc_heap_initial_bytes &= !PROFILE_FLAGS;
+        self.gc_heap_initial_bytes &= !(PROFILE_LEGACY_GC_LAYOUT | PROFILE_NO_INLINING);
         if legacy_gc_layout {
             self.gc_heap_initial_bytes |= PROFILE_LEGACY_GC_LAYOUT;
         }
         if no_inlining {
             self.gc_heap_initial_bytes |= PROFILE_NO_INLINING;
+        }
+    }
+
+    /// Match a guest `Engine` booted with `FLAG_LEGACY_LINEAR_MEMORY` (A/B runs).
+    pub fn set_legacy_linear_memory(&mut self, legacy_linear_memory: bool) {
+        self.gc_heap_initial_bytes &= !PROFILE_LEGACY_LINEAR_MEMORY;
+        if legacy_linear_memory {
+            self.gc_heap_initial_bytes |= PROFILE_LEGACY_LINEAR_MEMORY;
         }
     }
 

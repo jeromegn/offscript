@@ -32,6 +32,8 @@ mod platform;
 pub const REQUEST_HEADER: usize = 32;
 
 /// `ControlPage::flags` bits the guest forwards to `compiler_init`
-/// (`offscript_unikernel_abi::{FLAG_LEGACY_GC_LAYOUT, FLAG_NO_INLINING}`).
+/// (`offscript_unikernel_abi::{FLAG_LEGACY_GC_LAYOUT, FLAG_NO_INLINING,
+/// FLAG_LEGACY_LINEAR_MEMORY}`).
 pub const GUEST_FLAG_LEGACY_GC_LAYOUT: u32 = 1 << 0;
 pub const GUEST_FLAG_NO_INLINING: u32 = 1 << 1;
+pub const GUEST_FLAG_LEGACY_LINEAR_MEMORY: u32 = 1 << 2;

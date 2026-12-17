@@ -219,7 +219,7 @@ fn node_fixture() -> &'static NodeFixture {
         let kernel = UnikernelImage::load_elf_with_capabilities(
             &kernel_elf(),
             None,
-            [Some(&precompile_for_unikernel(&regex, 2 << 20).unwrap()), None, None, None],
+            [Some(&offscript_unikernel_vmm::precompile_aux_for_unikernel(&regex, 2 << 20).unwrap()), None, None, None],
             None,
             None,
             0, // no host capabilities: sockets never leave Ring 0

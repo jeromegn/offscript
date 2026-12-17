@@ -262,11 +262,14 @@ fn main() -> Result<()> {
         })
         .context("finding runtime-v24-script-*.wasm")?;
     let pre = |p: PathBuf| -> Result<Vec<u8>> { precompile_for_unikernel(&std::fs::read(p)?, 2 << 20) };
+    let pre_aux = |p: PathBuf| -> Result<Vec<u8>> {
+        offscript_unikernel_vmm::precompile_aux_for_unikernel(&std::fs::read(p)?, 2 << 20)
+    };
     let runtime_cwasm = pre(runtime_wasm_path)?;
-    let regex_cwasm = pre(root.join("src/regex_engine.wasm"))?;
-    let norm_cwasm = pre(root.join("src/normalizer.wasm"))?;
-    let temporal_cwasm = pre(root.join("src/temporal.wasm"))?;
-    let intl_cwasm = pre(root.join("src/intl.wasm"))?;
+    let regex_cwasm = pre_aux(root.join("src/regex_engine.wasm"))?;
+    let norm_cwasm = pre_aux(root.join("src/normalizer.wasm"))?;
+    let temporal_cwasm = pre_aux(root.join("src/temporal.wasm"))?;
+    let intl_cwasm = pre_aux(root.join("src/intl.wasm"))?;
     let intl_data = load_default_intl_data_blob().context("FSI1 intl data")?;
     let tz_data = pack_default_tzif_blob().context("FSTZ1 tz data")?;
     let load = || {

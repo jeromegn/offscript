@@ -217,12 +217,12 @@ wat = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474
 # heap and zero-bias card table), so `.cwasm` the host compiles loads in the
 # Ring-0 guest. Route the pinned git dependencies here and the crates.io
 # `=50.0.0` requirement of crates/unikernel-vmm to the same checkout.
-wasmtime = { path = "/tmp/wasmtime-lane1-epoch/crates/wasmtime" }
-wasmtime-environ = { path = "/tmp/wasmtime-lane1-epoch/crates/environ" }
+wasmtime = { path = "/tmp/wasmtime-unified-v4/crates/wasmtime" }
+wasmtime-environ = { path = "/tmp/wasmtime-unified-v4/crates/environ" }
 
 [patch."https://github.com/jeromegn/wasmtime.git"]
-wasmtime = { path = "/tmp/wasmtime-lane1-epoch/crates/wasmtime" }
-wasmtime-environ = { path = "/tmp/wasmtime-lane1-epoch/crates/environ" }
+wasmtime = { path = "/tmp/wasmtime-unified-v4/crates/wasmtime" }
+wasmtime-environ = { path = "/tmp/wasmtime-unified-v4/crates/environ" }
 
 [profile.dev]
 debug = 0

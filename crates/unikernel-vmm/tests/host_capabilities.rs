@@ -167,10 +167,15 @@ fn full_fixture() -> &'static FullCapabilitiesFixture {
         let intl_wasm = std::fs::read(root.join("src/intl.wasm")).unwrap();
 
         let runtime_cwasm = precompile_for_unikernel(&runtime_wasm, 2 << 20).unwrap();
-        let regex_cwasm = precompile_for_unikernel(&regex_wasm, 2 << 20).unwrap();
-        let norm_cwasm = precompile_for_unikernel(&norm_wasm, 2 << 20).unwrap();
-        let temporal_cwasm = precompile_for_unikernel(&temporal_wasm, 2 << 20).unwrap();
-        let intl_cwasm = precompile_for_unikernel(&intl_wasm, 2 << 20).unwrap();
+        let regex_cwasm =
+            offscript_unikernel_vmm::precompile_aux_for_unikernel(&regex_wasm, 2 << 20).unwrap();
+        let norm_cwasm =
+            offscript_unikernel_vmm::precompile_aux_for_unikernel(&norm_wasm, 2 << 20).unwrap();
+        let temporal_cwasm =
+            offscript_unikernel_vmm::precompile_aux_for_unikernel(&temporal_wasm, 2 << 20)
+                .unwrap();
+        let intl_cwasm =
+            offscript_unikernel_vmm::precompile_aux_for_unikernel(&intl_wasm, 2 << 20).unwrap();
 
         let intl_data = load_default_intl_data_blob()
             .expect("locating built FSI1 intl-data.bin for Slot 0");

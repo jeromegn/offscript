@@ -3661,7 +3661,21 @@ fn host_entry(name: &str) -> bool {
     // and may return an unboxed number/reference pair. They are reached only
     // through the trusted author-Wasm adapter, never a host JS entry point.
     !(name.starts_with(crate::wasm_import_entries::PREFIX) || name.starts_with("fs-") || name.contains(':') && !name.starts_with("wasi:") && !name.starts_with("repl:")
-        || matches!(name, "cabi_realloc" | "canonical_abi_free" | "offscript.max_call_depth" | "offscript.microtask_budget" | "code_constructor"))
+        || matches!(
+            name,
+            "cabi_realloc"
+                | "canonical_abi_free"
+                | "offscript.max_call_depth"
+                | "offscript.microtask_budget"
+                | "code_constructor"
+                | "func/fs_string_from_units"
+                | "func/fs_regex_string_length"
+                | "func/fs_regex_string_code"
+                | "func/fs_string_from_ascii_bytes"
+                | "func/fs_string_flat"
+                | "func/fs_string_start"
+                | "func/fs_uint8array_new_buffer"
+        ))
 }
 
 fn has_try(list: &[W]) -> bool {

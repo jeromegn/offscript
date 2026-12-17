@@ -555,7 +555,7 @@ fn main() -> Result<()> {
             })
             .context("finding the cached script runtime")?;
         let runtime_cwasm = precompile_for_unikernel(&std::fs::read(runtime_wasm)?, 2 << 20)?;
-        let regex_cwasm = precompile_for_unikernel(&std::fs::read(root.join("src/regex_engine.wasm"))?, 2 << 20)?;
+        let regex_cwasm = offscript_unikernel_vmm::precompile_aux_for_unikernel(&std::fs::read(root.join("src/regex_engine.wasm"))?, 2 << 20)?;
         let init_req = RunRequest {
             export_name: "wasi:cli/run@0.2.1#run",
             call_kind: CALL_OFFSCRIPT_RUN,

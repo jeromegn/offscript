@@ -557,6 +557,49 @@ pub fn compile_javascript_with_hints(
     })
 }
 
+/// Compile a single-file JavaScript/HTTP handler script into one whole-program
+/// `.wasm` wired to `offscript-unikernel`'s `JsRequestBridge`
+/// (`__es.module_host`), keeping all internal app and runtime helpers eligible
+/// for whole-program Cranelift inlining.
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "unikernel-vm"))]
+pub(crate) fn compile_whole_vm_script(
+    source: &str,
+    options: JavascriptOptions,
+    hints: &TypeHints,
+) -> Result<Artifact> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("offscript-vm-whole-script".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                let sources = [
+                    include_str!("javascript.js"),
+                    ecmascript::SOURCE,
+                    include_str!("iterables.js"),
+                    include_str!("collections.js"),
+                    source,
+                    "__fsDrain();",
+                ];
+                let mut translator = backend::start_scripts_with_hints(
+                    &sources,
+                    options.optimize_forwarding && options.optimize_bindings,
+                    options.optimize_call_arguments && options.optimize_function_tables,
+                    true,
+                    4,
+                    hints,
+                    options,
+                )?;
+                javascript::install(&mut translator)?;
+                ecmascript::install(&mut translator, false)?;
+                embedding::install_module_host(&mut translator.module);
+                module_bundle::export_vm_bridge_functions(&mut translator.module);
+                backend::finish_javascript(translator, options)
+            })?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
 #[doc(hidden)]
 pub struct Comparison {
     pub javascript: String,

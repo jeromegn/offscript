@@ -475,6 +475,25 @@ pub(crate) fn set_slot1_executable(ptr: *const u8, len: usize, executable: bool)
     let mut addr = start;
     while addr < end {
         let pd_idx = (addr >> 21) as usize;
+        // Whole 2 MiB-aligned windows completely inside `.text` (large whole-program
+        // `.cwasm` images in Slot 1) use a 2 MiB `PTE_PS` RX leaf instead of 512 ×
+        // 4 KiB PTEs, matching Slot 0's iTLB reach while keeping W^X strictly intact.
+        if (addr & (HUGE_PAGE_SIZE - 1)) == 0 && end - addr >= HUGE_PAGE_SIZE {
+            let pde_ptr = unsafe { (PD0_GPA as *mut u64).add(pd_idx) };
+            let pde = unsafe { core::ptr::read_volatile(pde_ptr) };
+            ensure!((pde & PTE_P) != 0, "Slot 1 PDE[{pd_idx}] not present");
+            let updated = if executable {
+                addr | PTE_P | PTE_PS
+            } else {
+                addr | PTE_P | PTE_PS | PTE_NX
+            };
+            unsafe {
+                core::ptr::write_volatile(pde_ptr, updated);
+            }
+            tlb.leaf(addr, HUGE_PAGE_SIZE);
+            addr += HUGE_PAGE_SIZE;
+            continue;
+        }
         let pt_idx = ((addr >> 12) & 0x1ff) as usize;
         unsafe {
             let pt = ensure_slot1_pt(pd_idx, &mut tlb)?;
@@ -581,11 +600,15 @@ fn build_engine(ctrl: &ControlPage) -> Result<Engine> {
             .gc_heap_reservation(4 << 30)
             .gc_heap_guard_size(2 << 30)
             .gc_heap_reservation_for_growth(2 << 20)
-            // GC heap at 0x0100_0000_0000 + card table at 0x8000_0000
-            // (`vm_traps::wasmtime_mmap_new_at`): constant heap base and
-            // zero-bias card marks in compiled code.
+            // GC heap at 0x0100_0000_0000 + card table at 0x8000_0000, and
+            // primary linear memory 0 at 0x0200_0000_0000
+            // (`vm_traps::wasmtime_mmap_new_at`): constant bases and zero-bias
+            // card marks in compiled code.
             .unikernel_fixed_gc_heap(
                 (read_ctrl(&raw const ctrl.flags) & FLAG_LEGACY_GC_LAYOUT) == 0,
+            )
+            .unikernel_fixed_linear_memory(
+                (read_ctrl(&raw const ctrl.flags) & FLAG_LEGACY_LINEAR_MEMORY) == 0,
             )
             .signals_based_traps(true);
     } else {
@@ -1063,6 +1086,7 @@ fn serve_request_loop(
     output_page_mut().demand_commits = vm_traps::demand_commit_count() as u32;
     publish_gc_telemetry(store);
     hypercall(HC_READY_FOR_REQUEST, 0);
+    ring::rearm_after_wake();
 
     loop {
         let flags = read_ctrl(&raw const ctrl.flags);

@@ -64,11 +64,14 @@ const WASMTIME_PROT_MASK: u32 = WASMTIME_PROT_READ | WASMTIME_PROT_WRITE | WASMT
 /// handler must never touch. `[LAZY_VMA_MIN, VIRT_ARENA_BASE)` is the fixed zone
 /// for [`wasmtime_mmap_new_at`].
 pub(crate) const LAZY_VMA_MIN: u64 = 0x0000_0000_8000_0000;
-/// Base of the canonical lower-half bump reservation arena (`PML4[2..256]`,
-/// ~127 TiB): right above the fixed GC heap window
-/// `[0x0100_0000_0000, 0x0102_0000_0000)` (4 GiB heap + up to 4 GiB guard), in
-/// the same `PML4[2]` entry so both share one PDPT page-table frame.
-pub(crate) const VIRT_ARENA_BASE: u64 = 0x0000_0102_0000_0000;
+/// Base of the canonical lower-half bump reservation arena (`PML4[4..256]`,
+/// ~126 TiB): right above the fixed primary linear memory window
+/// `[0x0200_0000_0000, 0x0202_0000_0000)` (4 GiB memory + up to 4 GiB guard),
+/// so `[LAZY_VMA_MIN, VIRT_ARENA_BASE)` holds the card table (`0x8000_0000`),
+/// the fixed GC heap (`0x0100_0000_0000`), and the fixed primary linear memory
+/// (`0x0200_0000_0000`), while sharing `PML4[4]`'s PDPT frame with auxiliary
+/// allocations.
+pub(crate) const VIRT_ARENA_BASE: u64 = 0x0000_0202_0000_0000;
 pub(crate) const VIRT_ARENA_END: u64 = 0x0000_8000_0000_0000;
 /// 64 KiB alignment satisfies 4 KiB paging, Wasm pages, and Generational GC `CARD_SIZE`.
 const VIRT_ALIGN: u64 = 64 * 1024;
@@ -781,10 +784,10 @@ pub unsafe extern "C" fn wasmtime_mmap_new(
 // Fixed-Address Reservations (`Config::unikernel_fixed_gc_heap`)
 // ---------------------------------------------------------------------------
 
-/// The GC heap (pre-guard + 4 GiB + guard) and the card table: one `Store`
-/// per VM, so two live reservations, with room for a dropped-and-recreated
-/// pair while the old one is torn down.
-const MAX_FIXED_RESERVATIONS: usize = 4;
+/// The GC heap (pre-guard + 4 GiB + guard), card table, and primary linear
+/// memory 0 (`0x0200_0000_0000`): one `Store` per VM has up to three live
+/// reservations, with room for a dropped-and-recreated set during teardown.
+const MAX_FIXED_RESERVATIONS: usize = 8;
 
 struct FixedReservations {
     entries: [(u64, u64); MAX_FIXED_RESERVATIONS],

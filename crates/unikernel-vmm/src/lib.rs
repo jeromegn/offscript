@@ -591,9 +591,23 @@ impl UnikernelImage {
 }
 
 /// Precompile Wasm (or WAT) to `.cwasm` for `x86_64-unknown-none` with hardware
-/// `x86-64-v3` SIMD/FMA/AVX2 enabled and single-process Spectre `cmov`s disabled.
+/// `x86-64-v3` SIMD/FMA/AVX2 enabled, fixed GC heap (`0x0100_0000_0000`),
+/// fixed primary linear memory (`0x0200_0000_0000`), and single-process Spectre
+/// `cmov`s disabled.
 pub fn precompile_for_unikernel(wasm_or_wat: &[u8], gc_heap_initial_bytes: u64) -> Result<Vec<u8>> {
-    precompile_for_unikernel_with_gc_layout(wasm_or_wat, gc_heap_initial_bytes, true)
+    precompile_for_unikernel_full(wasm_or_wat, gc_heap_initial_bytes, true, true, true)
+}
+
+/// Precompile an auxiliary engine module (`regex_engine.wasm`,
+/// `normalizer.wasm`, `temporal.wasm`, `intl.wasm`, or `compiler.wasm`) for
+/// `x86_64-unknown-none`. Disables `unikernel_fixed_linear_memory` so the
+/// module loads its memory base from `vmctx` and coexists with the main
+/// runtime's primary linear memory at `0x0200_0000_0000`.
+pub fn precompile_aux_for_unikernel(
+    wasm_or_wat: &[u8],
+    gc_heap_initial_bytes: u64,
+) -> Result<Vec<u8>> {
+    precompile_for_unikernel_full(wasm_or_wat, gc_heap_initial_bytes, true, false, true)
 }
 
 /// [`precompile_for_unikernel`] with an explicit GC layout: `fixed_gc_heap ==
@@ -603,7 +617,7 @@ pub fn precompile_for_unikernel_with_gc_layout(
     gc_heap_initial_bytes: u64,
     fixed_gc_heap: bool,
 ) -> Result<Vec<u8>> {
-    precompile_for_unikernel_ab(wasm_or_wat, gc_heap_initial_bytes, fixed_gc_heap, true)
+    precompile_for_unikernel_full(wasm_or_wat, gc_heap_initial_bytes, fixed_gc_heap, true, true)
 }
 
 /// [`precompile_for_unikernel_with_gc_layout`] with explicit inlining:
@@ -615,6 +629,24 @@ pub fn precompile_for_unikernel_ab(
     wasm_or_wat: &[u8],
     gc_heap_initial_bytes: u64,
     fixed_gc_heap: bool,
+    inlining: bool,
+) -> Result<Vec<u8>> {
+    precompile_for_unikernel_full(
+        wasm_or_wat,
+        gc_heap_initial_bytes,
+        fixed_gc_heap,
+        true,
+        inlining,
+    )
+}
+
+/// Full-knob precompiler for A/B measurements across `fixed_gc_heap`,
+/// `fixed_linear_memory` (`FLAG_LEGACY_LINEAR_MEMORY`), and `inlining`.
+pub fn precompile_for_unikernel_full(
+    wasm_or_wat: &[u8],
+    gc_heap_initial_bytes: u64,
+    fixed_gc_heap: bool,
+    fixed_linear_memory: bool,
     inlining: bool,
 ) -> Result<Vec<u8>> {
     let mut config = Config::new();
@@ -633,6 +665,7 @@ pub fn precompile_for_unikernel_ab(
         .gc_heap_reservation_for_growth(2 << 20)
         // Must match the guest `Engine` (`Tunables` are checked on load).
         .unikernel_fixed_gc_heap(fixed_gc_heap)
+        .unikernel_fixed_linear_memory(fixed_linear_memory)
         .compiler_inlining(if inlining { Inlining::Yes } else { Inlining::No })
         .memory_init_cow(false)
         .memory_reservation(4 << 30)
@@ -976,10 +1009,11 @@ pub(crate) fn run_cwasm_once_inner(
     // The ring has no dirty log.
     let slot3_dirty_log = slot3_cfg.dirty_log && !vm.is_ring();
 
+    let slot1_huge = cwasm_bytes.len() >= HUGE_PAGE_SIZE as usize;
     let slot1_len = cwasm_bytes
         .len()
         .max(PAGE_SIZE as usize)
-        .next_multiple_of(if cwasm_bytes.len() > (PT_SLOT1_COUNT as usize) * (HUGE_PAGE_SIZE as usize) {
+        .next_multiple_of(if slot1_huge {
             HUGE_PAGE_SIZE as usize
         } else {
             PAGE_SIZE as usize
@@ -988,7 +1022,7 @@ pub(crate) fn run_cwasm_once_inner(
         (slot1_len as u64) <= SLOT1_MAX_LEN,
         ".cwasm ({slot1_len} B) exceeds 256 MiB Slot 1 window"
     );
-    let mut slot1 = HostMapping::anonymous(slot1_len, false)?;
+    let mut slot1 = HostMapping::anonymous(slot1_len, slot1_huge)?;
     slot1.as_mut_slice()[..cwasm_bytes.len()].copy_from_slice(cwasm_bytes);
 
     // Slot 2: 2 MiB-backed so the guest's 2 MiB RO PDE stays strictly inside the KVM slot.
@@ -1797,7 +1831,7 @@ Promise.resolve(acc.total).then(v => {
         let runtime_cwasm =
             precompile_for_unikernel(&runtime_wasm, 2 << 20).expect("precompiling shared runtime");
         let regex_cwasm =
-            precompile_for_unikernel(&regex_wasm, 2 << 20).expect("precompiling regex engine");
+            precompile_aux_for_unikernel(&regex_wasm, 2 << 20).expect("precompiling regex engine");
         let unit_a_cwasm =
             precompile_for_unikernel(&unit_a_wasm, 2 << 20).expect("precompiling tenant A unit");
         let unit_b_cwasm =
@@ -1918,7 +1952,7 @@ Promise.resolve(acc.total).then(v => {
 
             let runtime_cwasm = precompile_for_unikernel(&runtime_wasm, 2 << 20)
                 .expect("precompiling shared runtime");
-            let regex_cwasm = precompile_for_unikernel(&regex_wasm, 2 << 20)
+            let regex_cwasm = precompile_aux_for_unikernel(&regex_wasm, 2 << 20)
                 .expect("precompiling regex engine");
 
             let kernel = UnikernelImage::load_elf_with_slot0_blobs(

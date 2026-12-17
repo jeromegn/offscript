@@ -2192,6 +2192,193 @@ impl WarmVm {
         })
     }
 
+    /// Boot a self-contained whole-program `.cwasm` in Slot 1 (no `L0` runtime
+    /// in Slot 0) through `$init` up to `HC_READY_FOR_REQUEST` and capture a
+    /// standalone base `SnapshotLayer` (`L1`) that workers restore from with
+    /// [`Self::restore_pooled`].
+    pub fn capture_l1_direct(
+        kvm: &Kvm,
+        kernel: &UnikernelImage,
+        slot1: Slot1Target<'_>,
+        req: &RunRequest<'_>,
+        enable_request_loop: bool,
+    ) -> Result<(SnapshotLayer, String)> {
+        let (slot1_map, cwasm_len, slot1_sha256) = match slot1 {
+            Slot1Target::Shared {
+                mapping,
+                cwasm_len,
+                sha256,
+            } => (mapping, cwasm_len, sha256),
+            Slot1Target::HotSwapWindow(_) => {
+                bail!("capture_l1_direct takes a shared Slot 1 mapping")
+            }
+        };
+        ensure!(
+            cwasm_len > 0 && cwasm_len <= slot1_map.len(),
+            "Slot 1 holds no whole-program .cwasm"
+        );
+        ensure!(
+            (slot1_map.len() as u64) <= SLOT1_MAX_LEN,
+            "Slot 1 .cwasm exceeds 256 MiB"
+        );
+
+        let vm = GuestVm::create(kvm, "whole-program L1 capture")?;
+        let mut slot2 = vm.slot2_mapping()?;
+        let slot3_len = req
+            .slot3_size_bytes
+            .max(4 << 20)
+            .next_multiple_of(HUGE_PAGE_SIZE as usize);
+        let mut slot3 = HostMapping::anonymous(slot3_len, true)?;
+
+        if !kernel.rw_init.is_empty() {
+            let off = (KERNEL_RW_GPA - SLOT3_GPA) as usize;
+            slot3.as_mut_slice()[off..off + kernel.rw_init.len()]
+                .copy_from_slice(&kernel.rw_init);
+        }
+        populate_boot_tables(
+            slot3.as_mut_slice(),
+            kernel.slot0.len(),
+            slot1_map.len(),
+            slot2.len(),
+            slot3_len,
+        );
+
+        let mut vcpu = GuestVcpu::boot(&vm, kvm, kernel)?;
+        let tsc_khz = vcpu.tsc_khz();
+        let wall_ns = now_wall_ns();
+        {
+            let ctrl = unsafe { &mut *(slot2.as_mut_ptr() as *mut ControlPage) };
+            ctrl.magic = CONTROL_MAGIC;
+            ctrl.cwasm_gpa = SLOT1_GPA;
+            ctrl.cwasm_len = cwasm_len as u64;
+            ctrl.call_kind = req.call_kind;
+            let name_bytes = req.export_name.as_bytes();
+            let name_len = name_bytes.len().min(ctrl.export_name.len());
+            ctrl.export_name[..name_len].copy_from_slice(&name_bytes[..name_len]);
+            ctrl.export_name_len = name_len as u32;
+            ctrl.repeat_calls = req.repeat_calls.max(1);
+            ctrl.args_f64 = req.args_f64;
+            ctrl.slot3_gpa = SLOT3_GPA;
+            ctrl.slot3_len = slot3_len as u64;
+            ctrl.heap_start_gpa = kernel.rw_end_gpa;
+            ctrl.gc_heap_initial_bytes = req.gc_heap_initial_bytes;
+            ctrl.tsc_khz = tsc_khz;
+            ctrl.wall_clock_ns = wall_ns;
+            ctrl.rng_seed = fresh_rng_seed();
+            ctrl.flags = FLAG_CHECKPOINT_L1
+                | if enable_request_loop {
+                    FLAG_REQUEST_LOOP
+                } else {
+                    0
+                }
+                | req.extra_flags
+                | vm.control_flags();
+            kernel.populate_slot0_control(ctrl);
+            ctrl.host_cap_flags &= !HOST_CAP_WASI_FS;
+        }
+
+        unsafe {
+            vm.set_user_memory_region(kvm_userspace_memory_region {
+                slot: 0,
+                flags: KVM_MEM_READONLY,
+                guest_phys_addr: SLOT0_GPA,
+                memory_size: kernel.slot0.len() as u64,
+                userspace_addr: kernel.slot0.as_ptr() as u64,
+            })?;
+            vm.set_user_memory_region(kvm_userspace_memory_region {
+                slot: 1,
+                flags: KVM_MEM_READONLY,
+                guest_phys_addr: SLOT1_GPA,
+                memory_size: slot1_map.len() as u64,
+                userspace_addr: slot1_map.as_ptr() as u64,
+            })?;
+            vm.set_user_memory_region(kvm_userspace_memory_region {
+                slot: 2,
+                flags: KVM_MEM_READONLY,
+                guest_phys_addr: SLOT2_GPA,
+                memory_size: slot2.len() as u64,
+                userspace_addr: slot2.as_ptr() as u64,
+            })?;
+            vm.set_user_memory_region(kvm_userspace_memory_region {
+                slot: 3,
+                flags: 0,
+                guest_phys_addr: SLOT3_GPA,
+                memory_size: slot3.len() as u64,
+                userspace_addr: slot3.as_mut_ptr() as u64,
+            })?;
+        }
+
+        let mut host_caps = crate::host_capabilities::HostCapabilityState::new();
+        let mut console = String::new();
+        loop {
+            match vcpu
+                .run()
+                .context("vcpu.run() during whole-program L1 capture")?
+            {
+                VcpuExit::IoOut(HC_READY_FOR_REQUEST, _) => break,
+                VcpuExit::IoOut(HC_HOST_CALL, data) => {
+                    host_caps.handle_host_call(
+                        decode_pio_arg(data),
+                        slot2.as_mut_slice(),
+                        slot3.as_slice(),
+                    );
+                }
+                VcpuExit::IoOut(HC_CONSOLE_FLUSH, _) => {
+                    let out = unsafe { &mut *(slot3.as_mut_ptr() as *mut OutputPage) };
+                    let n = (out.console_len as usize).min(CONSOLE_BUF_CAP);
+                    if n > 0 {
+                        console.push_str(&String::from_utf8_lossy(&out.console[..n]));
+                        out.console_len = 0;
+                    }
+                }
+                VcpuExit::IoOut(HC_PANIC | HC_DONE, _) => {
+                    let out = unsafe { &*(slot3.as_ptr() as *const OutputPage) };
+                    let n = (out.console_len as usize).min(CONSOLE_BUF_CAP);
+                    console.push_str(&String::from_utf8_lossy(&out.console[..n]));
+                    bail!("guest exited before HC_READY_FOR_REQUEST: {console}");
+                }
+                other => bail!("unexpected VcpuExit during whole-program L1 capture: {other:?}"),
+            }
+        }
+        {
+            let out = unsafe { &mut *(slot3.as_mut_ptr() as *mut OutputPage) };
+            let n = (out.console_len as usize).min(CONSOLE_BUF_CAP);
+            if n > 0 {
+                console.push_str(&String::from_utf8_lossy(&out.console[..n]));
+                out.console_len = 0;
+            }
+        }
+
+        let vcpu_snap = VcpuSnapshot::capture_guest(&vcpu, Some(kernel.slot0.as_slice()), true)?;
+        let slot0_sha256 = kernel.slot0_sha256;
+
+        let raw_s3 = slot3.as_slice();
+        let num_pages = slot3_len / PAGE_SIZE as usize;
+        let mut pages = Vec::new();
+        for idx in 0..num_pages {
+            let off = idx * PAGE_SIZE as usize;
+            let page_slice = &raw_s3[off..off + PAGE_SIZE as usize];
+            if page_slice.iter().any(|&b| b != 0) {
+                let mut arr = [0u8; 4096];
+                arr.copy_from_slice(page_slice);
+                pages.push((idx as u32, arr));
+            }
+        }
+
+        Ok((
+            SnapshotLayer {
+                kind: SnapshotKind::L0Base,
+                slot3_len: slot3_len as u64,
+                slot0_sha256,
+                slot1_sha256,
+                parent_sha256: [0u8; 32],
+                vcpu: vcpu_snap,
+                pages,
+            },
+            console,
+        ))
+    }
+
     /// Instantiate a fresh KVM microVM from a materialized `memfd` CoW base
     /// (`L0` or `L0 + L1`) plus optional additional sparse delta layers (`[L1]`, `[L2]`).
     pub fn restore_from_layers(
@@ -2553,14 +2740,15 @@ impl WarmVm {
     /// `unit.cwasm` (rounded like every restore path rounds it). Fill it,
     /// then share it read-only through [`Slot1Target::Shared`].
     pub fn slot1_mapping(cwasm_len: usize) -> Result<HostMapping> {
-        let align = if cwasm_len > (PT_SLOT1_COUNT as usize) * (HUGE_PAGE_SIZE as usize) {
+        let huge = cwasm_len >= HUGE_PAGE_SIZE as usize;
+        let align = if huge {
             HUGE_PAGE_SIZE as usize
         } else {
             PAGE_SIZE as usize
         };
         let len = cwasm_len.max(PAGE_SIZE as usize).next_multiple_of(align);
         ensure!((len as u64) <= SLOT1_MAX_LEN, "Slot 1 .cwasm ({len} B) exceeds 256 MiB");
-        HostMapping::anonymous(len, false)
+        HostMapping::anonymous(len, huge)
     }
 
     /// Boot a fresh microVM from `kernel` + `cwasm` with no snapshot: the

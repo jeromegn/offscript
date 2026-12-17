@@ -772,6 +772,7 @@ const LAZY_TRAILER_MAGIC: [u8; 8] = *b"FSLAZYD1";
 /// `compiler_init` `guest_flags` (crates/unikernel-compiler-wasm).
 const COMPILER_LEGACY_GC_LAYOUT: u32 = 1 << 0;
 const COMPILER_NO_INLINING: u32 = 1 << 1;
+const COMPILER_LEGACY_LINEAR_MEMORY: u32 = 1 << 2;
 
 const WASI_ESUCCESS: i32 = 0;
 const WASI_EBADF: i32 = 8;
@@ -908,6 +909,9 @@ impl SelfHostedCompiler {
         }
         if flags & offscript_unikernel_abi::FLAG_NO_INLINING != 0 {
             guest_flags |= COMPILER_NO_INLINING;
+        }
+        if flags & offscript_unikernel_abi::FLAG_LEGACY_LINEAR_MEMORY != 0 {
+            guest_flags |= COMPILER_LEGACY_LINEAR_MEMORY;
         }
         let gc_bytes = match ctrl_u64(&raw const ctrl.gc_heap_initial_bytes) {
             0 => 512 << 10,
