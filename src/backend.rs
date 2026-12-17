@@ -981,6 +981,25 @@ fn finish_partition(
             crate::global_records::run(&mut module, Some(&program), &translator.global_lexical_names, &translator.global_const_names)
         })
     });
+    let scalar_stats = if matches!(partition, Partition::Whole) && options.optimize_properties {
+        let mut program: std::collections::BTreeSet<String> = translator
+            .program_functions
+            .map(|start| translator.translated_functions[start..].to_vec())
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        for (function, entry, _) in typed_entries.iter().flatten() {
+            if program.contains(function.trim_start_matches('$')) {
+                program.insert(entry.trim_start_matches('$').to_owned());
+            }
+        }
+        Some(time("js scalar replacement", || {
+            crate::js_scalar::run(&mut module, Some(&program))
+        }))
+    } else {
+        crate::js_scalar::strip_markers(&mut module);
+        None
+    };
     let split_stats = time("function splitting", || crate::function_splitting::split(&mut module))?;
     if let Partition::Runtime(_) = partition {
         // Units drop calls to the markers without seeing their bodies.
@@ -1082,6 +1101,16 @@ fn finish_partition(
         let mut header = Vec::new();
         if let Some(Some(stats)) = typed_call_stats {
             header.push(format!(";; JS typed calls: {stats:?}\n"));
+        }
+        if let Some(stats) = &scalar_stats {
+            if stats.direct_sites
+                + stats.producer_inlined_sites
+                + stats.consumer_inlined_sites
+                + stats.dropped_sites
+                != 0
+            {
+                header.push(format!(";; JS scalar replacement: {stats:?}\n"));
+            }
         }
         if split_stats.chunks + split_stats.kept_inline != 0 {
             header.push(format!(";; Function splitting: {split_stats:?}\n"));

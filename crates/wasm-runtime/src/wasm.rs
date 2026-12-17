@@ -33866,6 +33866,72 @@ pub fn generate_module() -> WatModule {
             };
         }
 
+        fn fs_object_with_site_shape(values: PropertyValuesArray, shape: PropertyShape, count: i32) -> Object {
+            if shape.id >= 0 {
+                return Object {
+                    key_filter: 0, entries: fs_empty_property_entries, size: count,
+                    interner: null, identity: 0, shape: shape, values: values,
+                    own_prototype: global_object_prototype, value: null,
+                };
+            }
+            return fs_new_dictionary_from_shape(values, shape, count);
+        }
+
+        fn fs_new_dictionary_from_shape(values: PropertyValuesArray, shape: PropertyShape, count: i32) -> Object {
+            let object: Object = create_object_literal(count);
+            let keys: I32Array = shape.keys;
+            let i: i32 = 0;
+            while i < count {
+                fs_define_literal_named(object, keys[i], values[i]);
+                i += 1;
+            }
+            return object;
+        }
+
+        fn fs_init_literal_site_slow(count: i32, k0: i32, k1: i32, k2: i32, k3: i32, k4: i32, k5: i32) -> PropertyShape {
+            if fs_compact_properties_enabled {
+                let next: Nullable<PropertyShape> = fs_property_transition(fs_empty_property_shape as PropertyShape, k0);
+                if count > 1 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k1); }
+                if count > 2 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k2); }
+                if count > 3 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k3); }
+                if count > 4 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k4); }
+                if count > 5 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k5); }
+                if !ref_test!(next, null) {
+                    return next as PropertyShape;
+                }
+            }
+            let keys: I32Array = [0; count];
+            keys[0] = k0;
+            if count > 1 { keys[1] = k1; }
+            if count > 2 { keys[2] = k2; }
+            if count > 3 { keys[3] = k3; }
+            if count > 4 { keys[4] = k4; }
+            if count > 5 { keys[5] = k5; }
+            return PropertyShape {
+                parent: null, key: k0, keys: keys, count: count, id: -1,
+                transition: null, attributes: null, filter: 0 as i64, index: null,
+            };
+        }
+
+        fn fs_init_literal_site_1(k0: i32) -> PropertyShape {
+            return fs_init_literal_site_slow(1, k0, 0, 0, 0, 0, 0);
+        }
+        fn fs_init_literal_site_2(k0: i32, k1: i32) -> PropertyShape {
+            return fs_init_literal_site_slow(2, k0, k1, 0, 0, 0, 0);
+        }
+        fn fs_init_literal_site_3(k0: i32, k1: i32, k2: i32) -> PropertyShape {
+            return fs_init_literal_site_slow(3, k0, k1, k2, 0, 0, 0);
+        }
+        fn fs_init_literal_site_4(k0: i32, k1: i32, k2: i32, k3: i32) -> PropertyShape {
+            return fs_init_literal_site_slow(4, k0, k1, k2, k3, 0, 0);
+        }
+        fn fs_init_literal_site_5(k0: i32, k1: i32, k2: i32, k3: i32, k4: i32) -> PropertyShape {
+            return fs_init_literal_site_slow(5, k0, k1, k2, k3, k4, 0);
+        }
+        fn fs_init_literal_site_6(k0: i32, k1: i32, k2: i32, k3: i32, k4: i32, k5: i32) -> PropertyShape {
+            return fs_init_literal_site_slow(6, k0, k1, k2, k3, k4, k5);
+        }
+
         fn fs_new_literal_slow(values: PropertyValuesArray, layout: i32, k0: i32, k1: i32, k2: i32, k3: i32, k4: i32, k5: i32) -> Object {
             let count: i32 = layout & 7;
             if fs_compact_properties_enabled {

@@ -381,6 +381,17 @@ impl Graph {
             && !facts.callees.iter().any(|c| js_entries.contains(c))
     }
 
+    /// Whether `body` is loop-free and `try`-free so `spec_inline` may attempt
+    /// guarded fast-path lowering (bailing out to the real scalar body on any
+    /// throwing or JS-dispatching path).
+    fn is_inlineable(&self, body: &str) -> bool {
+        let Some(&i) = self.index.get(tarnik_ast::NameText::new(&format!("${body}"))) else {
+            return false;
+        };
+        let facts = &self.facts[i];
+        !facts.has_loop && !facts.has_try
+    }
+
     /// Whether `body` contains any operation that may throw or re-enter JS,
     /// making its stack frame observable in `Error.stack`.
     fn can_throw(&self, body: &str) -> bool {
@@ -399,11 +410,53 @@ fn is_non_throwing_helper(name: &str) -> bool {
             "$new_number"
                 | "$fs_box_number"
                 | "$new_boolean"
+                | "$new_static_string"
                 | "$strict_equal"
                 | "$strict_not_equal"
+                | "$fs_local_strict_equal"
+                | "$fs_local_strict_not_equal"
+                | "$fs_equal_literal"
                 | "$logical_not"
+                | "$fs_local_logical_not"
                 | "$cast_ref_to_i32_bool"
+                | "$fs_local_cast_ref_to_i32_bool"
+                | "$ToBoolean"
                 | "$typeof"
+                | "$type_of"
+                | "$fs_typeof_is"
+                | "$fs_local_typeof_is"
+                | "$fs_typeof_is_function"
+                | "$fs_local_typeof_is_function"
+                | "$fs_typeof_is_object"
+                | "$fs_local_typeof_is_object"
+                | "$fs_typeof_is_undefined"
+                | "$fs_local_typeof_is_undefined"
+                | "$is_string"
+                | "$fs_local_is_string"
+                | "$is_boolean"
+                | "$is_null"
+                | "$is_null_or_undefined"
+                | "$fs_loose_nullish"
+                | "$fs_local_loose_nullish"
+                | "$fs_is_immediate"
+                | "$fs_local_is_immediate"
+                | "$fs_object_with_literal_values"
+                | "$fs_object_with_site_shape"
+                | "$fs_init_literal_site_1"
+                | "$fs_init_literal_site_2"
+                | "$fs_init_literal_site_3"
+                | "$fs_init_literal_site_4"
+                | "$fs_init_literal_site_5"
+                | "$fs_init_literal_site_6"
+                | "$fs_new_literal"
+                | "$fs_new_wide_literal"
+                | "$fs_wide_literal_shape"
+                | "$create_object"
+                | "$create_object_literal"
+                | "$fs_array_from_literal"
+                | "$create_array"
+                | "$fs_property_key_bit"
+                | "$fs_chain_lacks"
                 | "$fs_pair_local_box"
                 | "$fs_pair_box"
                 | "$fs_return_number"
@@ -885,9 +938,11 @@ fn mark_inner(
                 || extra_vec.is_some_and(|bare| graph.own(bare).is_none_or(|f| f.has_loop || f.has_call)));
         let is_leaf = graph.is_leaf(&body, &js_entries)
             && extra_vec.is_none_or(|bare| graph.is_leaf(bare, &js_entries));
+        let is_inlineable = graph.is_inlineable(&body)
+            && extra_vec.is_none_or(|bare| graph.is_inlineable(bare));
         let can_throw = graph.can_throw(&body)
             || extra_vec.is_some_and(|bare| graph.can_throw(bare));
-        if is_leaf {
+        if is_inlineable {
             leaf_codes.insert(*code);
         }
         let mut bits = if reads_strictness || amortize_context { PLAIN } else { PLAIN | AGNOSTIC };
@@ -1971,7 +2026,9 @@ fn direct_calls(
         .collect();
     // Allocate the unit budget to callers with recorded inner-loop sites
     // first, then to callers with more observations. Preserve the original
-    // order for ties and unprofiled functions.
+    // order for ties and unprofiled functions. Without whole-script feedback,
+    // visit loop/try-free inlineable bodies first (preserving deterministic
+    // relative order) so 1-level wrappers inline their leaves before callers.
     let mut script_positions = BTreeMap::new();
     if let Some(feedback) = feedback.filter(|_| whole_script) {
         for name in &names {
@@ -1988,6 +2045,12 @@ fn direct_calls(
             let sites = feedback.get(name.trim_start_matches("fs_scalar_body_")).map_or(0, BTreeMap::len);
             (std::cmp::Reverse(loops != 0), std::cmp::Reverse(sites))
         });
+    } else if !leaf_codes.is_empty() {
+        let inline_bodies: std::collections::HashSet<&str> = leaf_codes
+            .iter()
+            .filter_map(|code| code_targets.get(code).map(String::as_str))
+            .collect();
+        names.sort_by_key(|name| !inline_bodies.contains(name.as_str()));
     }
     let mut total = 0;
     let mut wasm_used = false;
@@ -2321,7 +2384,7 @@ fn direct_calls(
                             if split { generic.push(W::local_set(DIRECT_NUMBER)); }
                             let site = PolySite {
                                 module: rewriter.module(), arguments: &arguments, caller: name.as_str(), split,
-                                relocatable, inline: in_loop || caller_insns <= 160, marks, leaf_codes,
+                                relocatable, inline: in_loop || caller_insns <= crate::spec_inline::NON_LOOP_CALLER_INSNS, marks, leaf_codes,
                                 numeric: &numeric, number_slots: &number_slots, split_result,
                             };
                             let mut state = PolyState {
@@ -2389,13 +2452,14 @@ fn direct_calls(
                         // need the lexical-this check.
                         let is_leaf = *code >= 0 && leaf_codes.contains(code);
                         let spec_inlined = (is_leaf && !protocol && !construct && scalar != name.as_str()
-                            && (in_loop || caller_insns <= 160 || crate::spec_inline::large_caller(caller_insns)))
+                            && (in_loop || caller_insns <= crate::spec_inline::NON_LOOP_CALLER_INSNS || crate::spec_inline::large_caller(caller_insns)))
                             .then(|| {
                                 let callee_fn = rewriter.module().get_function(scalar)?;
                                 crate::spec_inline::try_inline(rewriter.module(), callee_fn, &arguments, split, caller_insns, caller_insns.saturating_sub(caller_start), inlined_sites)
                             })
                             .flatten();
                         if let Some(inlined) = spec_inlined {
+                            let check_budget = inlined.check_budget || marks.get(code).is_none_or(|bits| bits & LEAF == 0);
                             let mut generic: Vec<W> = original.iter().flat_map(|operand| operand.iter().cloned()).collect();
                             generic.extend([instruction.clone(), W::local_set(DIRECT_RESULT)]);
                             if split { generic.push(W::local_set(DIRECT_NUMBER)); }
@@ -2436,7 +2500,7 @@ fn direct_calls(
                             }
                             let expected = if relocatable { W::global_get(format!("$fs_unit_code_{code}")) } else { W::i32_const(*code) };
                             let mut code_list = Vec::new();
-                            code_list.push(inline_target(arguments[0], expected, agnostic, receiver_guard, inlined.check_budget, direct, generic));
+                            code_list.push(inline_target(arguments[0], expected, agnostic, receiver_guard, check_budget, direct, generic));
                             if split { code_list.push(W::local_get(DIRECT_NUMBER)); }
                             code_list.push(W::local_get(DIRECT_RESULT));
                             let operands = original.iter().map(|operand| operand.len()).sum();
@@ -2927,7 +2991,7 @@ fn collection_intrinsic(name: &str) -> Option<usize> {
     matches!(intrinsic.method, "get" | "set" | "has" | "add" | "delete").then_some(intrinsic.arity)
 }
 
-fn operand_slices<'a>(module: &WatModule, code: &'a [W], count: usize) -> Option<Vec<&'a [W]>> {
+pub(crate) fn operand_slices<'a>(module: &WatModule, code: &'a [W], count: usize) -> Option<Vec<&'a [W]>> {
     let mut slices = Vec::with_capacity(count);
     let mut end = code.len();
     let mut depth = 0isize;
@@ -3314,7 +3378,7 @@ fn returned_argument(function: &tarnik_ast::WatFunction) -> Option<usize> {
     (0..4).find(|i| function.params.get(i + 2).and_then(|(name, _)| name.as_ref()) == Some(result))
 }
 
-const INLINE_TARGET_MISS: &str = "$fs_other_target";
+pub(crate) const INLINE_TARGET_MISS: &str = "$fs_other_target";
 
 fn inline_target(operand: &[W], expected: W, agnostic: bool, receiver: bool, check_budget: bool, direct: Vec<W>, generic: Vec<W>) -> W {
     use tarnik_ast::{Signature, WasmType as T};
@@ -3480,6 +3544,7 @@ fn poly_arm(site: &PolySite, state: &mut PolyState, (code, scalar): &(i32, Strin
         })
         .flatten();
     if let Some(inlined) = spec_inlined {
+        let check_budget = inlined.check_budget || site.marks.get(code).is_none_or(|bits| bits & LEAF == 0);
         let mut fast = inlined.body;
         fast.push(W::br(crate::spec_inline::DONE_LABEL));
         let mut arm = vec![W::block(
@@ -3498,7 +3563,7 @@ fn poly_arm(site: &PolySite, state: &mut PolyState, (code, scalar): &(i32, Strin
         state.inlined_locals.merge(inlined.locals);
         *state.inlined_sites += 1;
         *state.spec_inlined_total += 1;
-        return (expected, agnostic, inlined.check_budget, arm);
+        return (expected, agnostic, check_budget, arm);
     }
     let boxed = |operand: &[W]| matches!(operand, [W::LocalGet(_), W::Call(name)] if name == "$fs_box_number");
     let numeric_return = split && site.numeric.contains(scalar);

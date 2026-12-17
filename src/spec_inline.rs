@@ -50,11 +50,13 @@ use crate::call_protocol::{DIRECT_CALLEE, DIRECT_NUMBER, DIRECT_RESULT};
 
 /// Maximum Wasm AST instructions in a callee scalar body (after prologue stripping)
 /// eligible for inlining.
-pub(crate) const MAX_CALLEE_INSNS: usize = 96;
+pub(crate) const MAX_CALLEE_INSNS: usize = 128;
+/// Maximum Wasm AST instructions in a caller for non-loop call sites.
+pub(crate) const NON_LOOP_CALLER_INSNS: usize = 360;
 /// Maximum Wasm AST instructions in a caller after inlining a leaf site.
 /// Kept well below `global_records::INLINE_CALLER_SIZE` (700) so callers retain
 /// headroom under Wasmtime's 2,000-value inlining sum threshold.
-pub(crate) const MAX_CALLER_INSNS: usize = 450;
+pub(crate) const MAX_CALLER_INSNS: usize = 560;
 /// Accounting allowance for the cold direct fallback call emitted after `$fs_inl_bail`.
 pub(crate) const FALLBACK_INSNS: usize = 12;
 /// A caller this large is already far past Wasmtime's inlining sum threshold,
@@ -63,7 +65,7 @@ pub(crate) const FALLBACK_INSNS: usize = 12;
 /// `null != x && x.k === void 0`), up to `LARGE_CALLER_GROWTH` instructions
 /// in all, while it stays below `LARGE_CALLER_MAX_INSNS`.
 pub(crate) const LARGE_CALLER_MIN_INSNS: usize = 1200;
-pub(crate) const LARGE_CALLER_MAX_INSNS: usize = 8000;
+pub(crate) const LARGE_CALLER_MAX_INSNS: usize = 16000;
 pub(crate) const LARGE_CALLER_GROWTH: usize = 320;
 pub(crate) const TINY_CALLEE_INSNS: usize = 48;
 
@@ -89,9 +91,12 @@ const INL_VAL: &str = "$fs_inl_val";
 const INL_OBJ: &str = "$fs_inl_obj";
 const INL_ARRAY: &str = "$fs_inl_array";
 const INL_SITE: &str = "$fs_inl_site";
-const INL_F: [&str; 4] = ["$fs_inl_f0", "$fs_inl_f1", "$fs_inl_f2", "$fs_inl_f3"];
-const INL_R: [&str; 6] = ["$fs_inl_r0", "$fs_inl_r1", "$fs_inl_r2", "$fs_inl_r3", "$fs_inl_r4", "$fs_inl_r5"];
-const INL_I: [&str; 4] = ["$fs_inl_i0", "$fs_inl_i1", "$fs_inl_i2", "$fs_inl_i3"];
+const INL_F: [&str; 6] = ["$fs_inl_f0", "$fs_inl_f1", "$fs_inl_f2", "$fs_inl_f3", "$fs_inl_f4", "$fs_inl_f5"];
+const INL_R: [&str; 12] = [
+    "$fs_inl_r0", "$fs_inl_r1", "$fs_inl_r2", "$fs_inl_r3", "$fs_inl_r4", "$fs_inl_r5",
+    "$fs_inl_r6", "$fs_inl_r7", "$fs_inl_r8", "$fs_inl_r9", "$fs_inl_r10", "$fs_inl_r11",
+];
+const INL_I: [&str; 6] = ["$fs_inl_i0", "$fs_inl_i1", "$fs_inl_i2", "$fs_inl_i3", "$fs_inl_i4", "$fs_inl_i5"];
 
 pub(crate) fn enabled() -> bool {
     std::env::var_os("OFFSCRIPT_SPEC_INLINE").as_deref() != Some(std::ffi::OsStr::new("0"))
@@ -303,8 +308,10 @@ fn is_new_target_prologue(code: &[W], meta_name: &str) -> Option<Name> {
     ok.then(|| target.clone())
 }
 
-/// Collect write counts for every local in `list` and reject forbidden
-/// control-flow or raw instructions up front.
+/// Collect write counts for every local in `list` and reject loops, `try`,
+/// non-void block signatures, or top-level side effects up front. Unsupported
+/// operations nested inside one arm of an `If` are still scanned for local
+/// writes so `Lowerer` can safely replace a cold/throwing arm with `br $fs_inl_bail`.
 fn scan_writes(
     list: &[W],
     depth: usize,
@@ -312,19 +319,22 @@ fn scan_writes(
 ) -> bool {
     for w in list {
         match w {
-            W::Loop { .. }
-            | W::Try { .. }
-            | W::ReturnCall(_)
+            W::Loop { .. } | W::Try { .. } => return false,
+            W::ReturnCall(_)
             | W::CallIndirect { .. }
             | W::CallRef(_)
             | W::Throw(_)
             | W::Identifier(_)
             | W::StructSet(_, _)
             | W::ArraySet(_)
-            | W::GlobalSet(_)
             | W::I32Store(_)
             | W::I64Store(_)
-            | W::F64Store(_) => return false,
+            | W::F64Store(_)
+                if depth == 0 =>
+            {
+                return false;
+            }
+            W::GlobalSet(name) if depth == 0 && !name.starts_with("$fs_new_site_") => return false,
             W::Br(label) | W::BrIf(label) if label.parse::<u32>().is_ok() => return false,
             W::LocalSet(name) | W::LocalTee(name) => {
                 let entry = writes.entry(name.clone()).or_insert((0, 0));
@@ -357,7 +367,19 @@ fn scan_writes(
     true
 }
 
+#[derive(Clone)]
+struct LowererSnapshot {
+    vars: HashMap<Name, Var>,
+    locals: ScratchLocals,
+    initialized: BTreeSet<Name>,
+    init_code_len: usize,
+    label_map: HashMap<Name, Name>,
+    dense_reads: usize,
+    nested_id: usize,
+}
+
 struct Lowerer<'a> {
+    module: &'a WatModule,
     box_number: &'static str,
     split: bool,
     site_id: usize,
@@ -367,11 +389,34 @@ struct Lowerer<'a> {
     locals: ScratchLocals,
     initialized: BTreeSet<Name>,
     init_code: Vec<W>,
-    active_labels: BTreeSet<Name>,
+    label_map: HashMap<Name, Name>,
     dense_reads: usize,
+    nested_id: usize,
 }
 
 impl<'a> Lowerer<'a> {
+    fn snapshot(&self) -> LowererSnapshot {
+        LowererSnapshot {
+            vars: self.vars.clone(),
+            locals: self.locals,
+            initialized: self.initialized.clone(),
+            init_code_len: self.init_code.len(),
+            label_map: self.label_map.clone(),
+            dense_reads: self.dense_reads,
+            nested_id: self.nested_id,
+        }
+    }
+
+    fn restore(&mut self, snap: LowererSnapshot) {
+        self.vars = snap.vars;
+        self.locals = snap.locals;
+        self.initialized = snap.initialized;
+        self.init_code.truncate(snap.init_code_len);
+        self.label_map = snap.label_map;
+        self.dense_reads = snap.dense_reads;
+        self.nested_id = snap.nested_id;
+    }
+
     fn alloc_f64(&mut self) -> Option<Name> {
         let idx = usize::from(self.locals.f_count);
         if idx >= INL_F.len() {
@@ -425,6 +470,26 @@ impl<'a> Lowerer<'a> {
                     self.init_code.extend([W::I32Const(0), W::local_set(&slot)]);
                 }
                 Var::LocalI32(slot)
+            }
+            T::Ref(ty_name, Nullable::True)
+                if matches!(
+                    ty_name.as_str(),
+                    "$Object"
+                        | "$Function"
+                        | "$PropertyValuesArray"
+                        | "$PropertyShape"
+                        | "$Array"
+                        | "$AnyrefArray"
+                        | "$Scope"
+                        | "$Cell"
+                        | "$EntriesArray"
+                ) =>
+            {
+                let slot = self.alloc_any()?;
+                if init_if_unread && self.initialized.insert(slot.clone()) {
+                    self.init_code.extend([W::ref_null_any(), W::local_set(&slot)]);
+                }
+                Var::LocalRef(slot, ty_name.clone())
             }
             _ => return None,
         };
@@ -551,7 +616,7 @@ impl<'a> Lowerer<'a> {
         Some(())
     }
 
-    fn emit_compact_property_read(&mut self, target: SVal, site: W) -> Option<Vec<W>> {
+    fn emit_compact_property_read(&mut self, target: SVal, key_op: W, site: W) -> Option<Vec<W>> {
         let target_ops = self.to_any(target)?;
         self.locals.val = true;
         self.locals.obj = true;
@@ -573,7 +638,11 @@ impl<'a> Lowerer<'a> {
             W::ref_test(T::r#ref("$PropertyShape")),
         ]);
         code.extend(bail_if_zero());
+        // Preserve `key_op` as a pure constant drop marker so post-inlining
+        // `js_scalar` can resolve the exact static property name `K`.
         code.extend([
+            key_op,
+            W::Drop,
             site,
             W::local_set(INL_SITE),
             W::local_get(INL_OBJ),
@@ -598,6 +667,140 @@ impl<'a> Lowerer<'a> {
             W::array_get("$PropertyValuesArray"),
         ]);
         Some(code)
+    }
+
+    /// Lower `call $get_property_value` (emitted by `oxc` for parameter/local
+    /// `ObjectPattern` destructuring such as `function f({ a, b })`) to a
+    /// guarded own-data-property compact slot read (`fs_compact_slot`), bailing
+    /// out on missing keys, prototype properties, accessors, or Proxies.
+    fn emit_direct_compact_slot_read(&mut self, target: SVal, key_op: W) -> Option<Vec<W>> {
+        let target_ops = self.to_any(target)?;
+        self.locals.val = true;
+        self.locals.obj = true;
+        self.locals.site = true;
+        let mut code = target_ops;
+        code.extend([W::local_tee(INL_VAL), W::ref_test(T::r#ref("$Object"))]);
+        code.extend(bail_if_zero());
+        code.extend([
+            W::local_get(INL_VAL),
+            W::ref_cast(T::r#ref("$Object")),
+            W::local_tee(INL_OBJ),
+            W::struct_get("$Object", "$value"),
+            W::ref_test(T::NullRef),
+        ]);
+        code.extend(bail_if_zero());
+        code.extend([
+            W::local_get(INL_OBJ),
+            W::struct_get("$PropertyMap", "$shape"),
+            W::ref_test(T::r#ref("$PropertyShape")),
+        ]);
+        code.extend(bail_if_zero());
+        code.extend([
+            W::local_get(INL_OBJ),
+            W::struct_get("$PropertyMap", "$shape"),
+            W::struct_get("$PropertyShape", "$attributes"),
+            W::ref_test(T::NullRef),
+        ]);
+        code.extend(bail_if_zero());
+        code.extend([
+            W::local_get(INL_OBJ),
+            W::RefAsNonNull,
+            key_op,
+            W::call("$fs_compact_slot"),
+            W::local_tee(INL_SITE),
+            W::I32Const(0),
+            W::I32LtS,
+        ]);
+        code.extend(bail_if_nonzero());
+        code.extend([
+            W::local_get(INL_OBJ),
+            W::struct_get("$PropertyMap", "$values"),
+            W::local_get(INL_SITE),
+            W::array_get("$PropertyValuesArray"),
+        ]);
+        Some(code)
+    }
+
+    /// Guard an operand for `$fs_string_concat*` so `ToPrimitive`/`ToString`
+    /// never throws (`Symbol`/`BigInt`/`RangeError`) or invokes user JS (`Object`).
+    fn to_safe_string_operand(&mut self, val: SVal) -> Option<Vec<W>> {
+        match val {
+            SVal::Num(mut ops) => {
+                ops.push(W::call(self.box_number));
+                return Some(ops);
+            }
+            SVal::Bool(mut ops) => {
+                ops.push(W::RefI31);
+                return Some(ops);
+            }
+            SVal::I31(ops) => return Some(ops),
+            _ => {}
+        }
+        let mut code = self.to_any(val)?;
+        if matches!(code.as_slice(), [W::GlobalGet(g)] if g.starts_with("$fs_constant_string_"))
+            || matches!(
+                code.as_slice(),
+                [.., W::I32Const(len), W::Call(c)]
+                    if c == "$new_static_string" && *len >= 0 && *len < (1 << 27)
+            )
+        {
+            return Some(code);
+        }
+        let slot = self.alloc_any()?;
+        code.extend([
+            W::local_tee(&slot),
+            W::ref_test(T::r#ref("$String")),
+            W::r#if(
+                vec![
+                    W::local_get(&slot),
+                    W::ref_cast(T::r#ref("$String")),
+                    W::struct_get("$String", "$length"),
+                    W::I32Const(1 << 27),
+                    W::I32GeS,
+                    W::br_if(BAIL_LABEL),
+                ],
+                Some(vec![
+                    W::local_get(&slot),
+                    W::ref_test(T::r#ref("$StaticString")),
+                    W::r#if(
+                        vec![
+                            W::local_get(&slot),
+                            W::ref_cast(T::r#ref("$StaticString")),
+                            W::struct_get("$StaticString", "$length"),
+                            W::I32Const(1 << 27),
+                            W::I32GeS,
+                            W::br_if(BAIL_LABEL),
+                        ],
+                        Some(vec![
+                            W::local_get(&slot),
+                            W::ref_test(T::r#ref("$Number")),
+                            W::local_get(&slot),
+                            W::ref_test(T::NullRef),
+                            W::I32Or,
+                            W::local_get(&slot),
+                            W::ref_test(T::r#ref("i31")),
+                            W::I32Or,
+                            W::I32Eqz,
+                            W::br_if(BAIL_LABEL),
+                        ]),
+                    ),
+                ]),
+            ),
+            W::local_get(&slot),
+        ]);
+        Some(code)
+    }
+
+    fn array_is_array_code(&self) -> Option<i32> {
+        if self.module.is_frozen("new_number") || self.module.unit_table_base.is_some() {
+            return None;
+        }
+        let table = self
+            .module
+            .function_tables
+            .get(tarnik_ast::NameText::new("$fs_js_code_table"))?;
+        let idx = table.functions.iter().position(|f| f == "$Array_isArray")?;
+        i32::try_from(idx).ok()
     }
 
     /// A fixed index of a dense array can produce a split Number directly.
@@ -834,12 +1037,265 @@ impl<'a> Lowerer<'a> {
             }
             // Pure, non-throwing predicates of one value: no user code, no
             // allocation (`x == null`, `typeof x === "object"`, ...).
-            "$fs_loose_nullish" | "$fs_local_loose_nullish" | "$fs_typeof_is_function" | "$fs_local_typeof_is_function"
-            | "$fs_typeof_is_object" | "$fs_local_typeof_is_object" | "$fs_typeof_is_undefined"
-            | "$fs_local_typeof_is_undefined" | "$is_string" | "$fs_local_is_string" => {
+            "$fs_loose_nullish"
+            | "$fs_local_loose_nullish"
+            | "$fs_typeof_is_function"
+            | "$fs_local_typeof_is_function"
+            | "$fs_typeof_is_object"
+            | "$fs_local_typeof_is_object"
+            | "$fs_typeof_is_undefined"
+            | "$fs_local_typeof_is_undefined"
+            | "$is_string"
+            | "$fs_local_is_string"
+            | "$is_null"
+            | "$is_null_or_undefined"
+            | "$is_boolean" => {
                 let v = stack.pop()?;
                 let mut code = self.to_any(v)?;
                 code.push(W::call(name));
+                stack.push(SVal::Bool(code));
+                return Some(());
+            }
+            "$ToBoolean" => {
+                let v = stack.pop()?;
+                let mut code = self.to_any(v)?;
+                code.push(W::call(name));
+                stack.push(SVal::I31(code));
+                return Some(());
+            }
+            "$typeof" | "$type_of" => {
+                let v = stack.pop()?;
+                let mut code = self.to_any(v)?;
+                code.push(W::call(name));
+                stack.push(SVal::Any(code));
+                return Some(());
+            }
+            "$new_static_string" => {
+                let len_op = match stack.pop()? {
+                    SVal::SiteOp(op @ W::I32Const(_)) => op,
+                    _ => return None,
+                };
+                let off_op = match stack.pop()? {
+                    SVal::SiteOp(op) => op,
+                    _ => return None,
+                };
+                stack.push(SVal::Any(vec![off_op, len_op, W::call("$new_static_string")]));
+                return Some(());
+            }
+            "$fs_equal_literal" => {
+                let len_op = match stack.pop()? {
+                    SVal::SiteOp(op @ W::I32Const(_)) => op,
+                    _ => return None,
+                };
+                let off_op = match stack.pop()? {
+                    SVal::SiteOp(op) => op,
+                    _ => return None,
+                };
+                let v = stack.pop()?;
+                let mut code = self.to_any(v)?;
+                code.extend([off_op, len_op, W::call("$fs_equal_literal")]);
+                stack.push(SVal::Bool(code));
+                return Some(());
+            }
+            "$fs_add_empty_string" | "$fs_concat_string" => {
+                let a = stack.pop()?;
+                let mut code = self.to_safe_string_operand(a)?;
+                code.push(W::call(name));
+                stack.push(SVal::Any(code));
+                return Some(());
+            }
+            "$fs_string_concat" | "$fs_string_concat2" | "$fs_concat_string_values" => {
+                let b = stack.pop()?;
+                let a = stack.pop()?;
+                let mut code = self.to_safe_string_operand(a)?;
+                code.extend(self.to_safe_string_operand(b)?);
+                code.push(W::call(name));
+                stack.push(SVal::Any(code));
+                return Some(());
+            }
+            "$fs_string_concat_parts" => {
+                let count = match stack.pop()? {
+                    SVal::SiteOp(W::I32Const(c)) if (2..=5).contains(&c) => c,
+                    _ => return None,
+                };
+                let mut parts = Vec::with_capacity(5);
+                for _ in 0..5 {
+                    parts.push(stack.pop()?);
+                }
+                parts.reverse();
+                let mut code = Vec::new();
+                for (idx, part) in parts.into_iter().enumerate() {
+                    if idx < count as usize {
+                        code.extend(self.to_safe_string_operand(part)?);
+                    } else {
+                        code.extend(self.to_any(part)?);
+                    }
+                }
+                code.extend([W::I32Const(count), W::call("$fs_string_concat_parts")]);
+                stack.push(SVal::Any(code));
+                return Some(());
+            }
+            "$create_object" => {
+                stack.push(SVal::Ref("$Object".into(), vec![W::call("$create_object")]));
+                return Some(());
+            }
+            "$create_object_literal" => {
+                let cap = stack.pop()?;
+                let mut code = self.to_i32(cap)?;
+                code.push(W::call("$create_object_literal"));
+                stack.push(SVal::Ref("$Object".into(), code));
+                return Some(());
+            }
+            "$create_array" => {
+                let len = stack.pop()?;
+                let mut code = self.to_i32(len)?;
+                code.push(W::call("$create_array"));
+                stack.push(SVal::Ref("$Array".into(), code));
+                return Some(());
+            }
+            "$fs_array_from_literal" => {
+                let len = stack.pop()?;
+                let len_ops = self.to_i32(len)?;
+                let SVal::Ref(have, mut ops) = stack.pop()? else {
+                    return None;
+                };
+                if have != "$AnyrefArray" {
+                    return None;
+                }
+                ops.extend(len_ops);
+                ops.push(W::call("$fs_array_from_literal"));
+                stack.push(SVal::Ref("$Array".into(), ops));
+                return Some(());
+            }
+            "$fs_object_with_site_shape" | "$fs_object_with_literal_values" => {
+                let count = stack.pop()?;
+                let count_ops = self.to_i32(count)?;
+                let SVal::Ref(shape_ty, shape_ops) = stack.pop()? else {
+                    return None;
+                };
+                let SVal::Ref(vals_ty, mut ops) = stack.pop()? else {
+                    return None;
+                };
+                if shape_ty != "$PropertyShape" || vals_ty != "$PropertyValuesArray" {
+                    return None;
+                }
+                ops.extend(shape_ops);
+                ops.extend(count_ops);
+                ops.push(W::call(name));
+                stack.push(SVal::Ref("$Object".into(), ops));
+                return Some(());
+            }
+            "$fs_new_literal" => {
+                let mut key_ops = Vec::with_capacity(6);
+                for _ in 0..6 {
+                    match stack.pop()? {
+                        SVal::SiteOp(op) => key_ops.push(op),
+                        _ => return None,
+                    }
+                }
+                key_ops.reverse();
+                let layout = match stack.pop()? {
+                    SVal::SiteOp(op @ W::I32Const(_)) => op,
+                    _ => return None,
+                };
+                let SVal::Ref(vals_ty, mut ops) = stack.pop()? else {
+                    return None;
+                };
+                if vals_ty != "$PropertyValuesArray" {
+                    return None;
+                }
+                ops.push(layout);
+                ops.extend(key_ops);
+                ops.push(W::call("$fs_new_literal"));
+                stack.push(SVal::Ref("$Object".into(), ops));
+                return Some(());
+            }
+            "$fs_new_wide_literal" => {
+                let SVal::Ref(keys_ty, keys_ops) = stack.pop()? else {
+                    return None;
+                };
+                let SVal::Ref(vals_ty, mut ops) = stack.pop()? else {
+                    return None;
+                };
+                if keys_ty != "$I32Array" || vals_ty != "$PropertyValuesArray" {
+                    return None;
+                }
+                ops.extend(keys_ops);
+                ops.push(W::call("$fs_new_wide_literal"));
+                stack.push(SVal::Ref("$Object".into(), ops));
+                return Some(());
+            }
+            "$fs_wide_literal_shape" => {
+                let count = stack.pop()?;
+                let count_ops = self.to_i32(count)?;
+                let SVal::Ref(obj_ty, mut ops) = stack.pop()? else {
+                    return None;
+                };
+                if obj_ty != "$Object" {
+                    return None;
+                }
+                ops.extend(count_ops);
+                ops.push(W::call("$fs_wide_literal_shape"));
+                stack.push(SVal::Ref("$PropertyShape".into(), ops));
+                return Some(());
+            }
+            "$fs_intrinsic_isArray_1" => {
+                let expected = self.array_is_array_code()?;
+                let arg0 = stack.pop()?;
+                let this = stack.pop()?;
+                let callee = stack.pop()?;
+                let callee_slot = self.alloc_any()?;
+                let val_slot = self.alloc_any()?;
+                let res_slot = self.alloc_i32()?;
+                let mut code = self.to_any(callee)?;
+                code.push(W::local_set(&callee_slot));
+                code.extend(self.to_any(this)?);
+                code.push(W::Drop);
+                code.extend(self.to_any(arg0)?);
+                code.push(W::local_set(&val_slot));
+                code.extend([
+                    W::local_get(&callee_slot),
+                    W::ref_test(T::r#ref("$Function")),
+                    W::I32Eqz,
+                    W::br_if(BAIL_LABEL),
+                    W::local_get(&callee_slot),
+                    W::ref_cast(T::r#ref("$Function")),
+                    W::struct_get("$Function", "$func"),
+                    W::I32Const(expected),
+                    W::I32Ne,
+                    W::br_if(BAIL_LABEL),
+                    W::local_get(&val_slot),
+                    W::ref_test(T::r#ref("$Array")),
+                    W::r#if(
+                        vec![W::I32Const(1), W::local_set(&res_slot)],
+                        Some(vec![
+                            W::local_get(&val_slot),
+                            W::ref_test(T::r#ref("$Object")),
+                            W::r#if(
+                                vec![
+                                    W::local_get(&val_slot),
+                                    W::ref_cast(T::r#ref("$Object")),
+                                    W::struct_get("$Object", "$value"),
+                                    W::ref_test(T::r#ref("$ProxyRecord")),
+                                    W::br_if(BAIL_LABEL),
+                                    W::local_get(&val_slot),
+                                    W::ref_cast(T::r#ref("$Object")),
+                                    W::global_get("$global_array_prototype"),
+                                    W::RefEq,
+                                    W::br_if(BAIL_LABEL),
+                                ],
+                                Some(vec![
+                                    W::local_get(&val_slot),
+                                    W::ref_test(T::r#ref("$Function")),
+                                    W::br_if(BAIL_LABEL),
+                                ]),
+                            ),
+                            W::I32Const(0),
+                            W::local_set(&res_slot),
+                        ]),
+                    ),
+                    W::local_get(&res_slot),
+                ]);
                 stack.push(SVal::Bool(code));
                 return Some(());
             }
@@ -872,17 +1328,27 @@ impl<'a> Lowerer<'a> {
                 stack.push(SVal::Num(code));
                 return Some(());
             }
+            "$get_property_value" => {
+                let key_op = match stack.pop()? {
+                    SVal::SiteOp(op) => op,
+                    _ => return None,
+                };
+                let target = stack.pop()?;
+                let code = self.emit_direct_compact_slot_read(target, key_op)?;
+                stack.push(SVal::Any(code));
+                return Some(());
+            }
             "$fs_read_named_property_at" | "$fs_unit_read_at" => {
                 let site = match stack.pop()? {
                     SVal::SiteOp(op) => op,
                     _ => return None,
                 };
-                match stack.pop()? {
-                    SVal::SiteOp(_) => {}
+                let key_op = match stack.pop()? {
+                    SVal::SiteOp(op) => op,
                     _ => return None,
-                }
+                };
                 let target = stack.pop()?;
-                let code = self.emit_compact_property_read(target, site)?;
+                let code = self.emit_compact_property_read(target, key_op, site)?;
                 stack.push(SVal::Any(code));
                 return Some(());
             }
@@ -891,12 +1357,12 @@ impl<'a> Lowerer<'a> {
                     SVal::SiteOp(op) => op,
                     _ => return None,
                 };
-                match stack.pop()? {
-                    SVal::SiteOp(_) => {}
+                let key_op = match stack.pop()? {
+                    SVal::SiteOp(op) => op,
                     _ => return None,
-                }
+                };
                 let target = stack.pop()?;
-                let any_code = self.emit_compact_property_read(target, site)?;
+                let any_code = self.emit_compact_property_read(target, key_op, site)?;
                 let num_code = self.to_num(SVal::Any(any_code))?;
                 stack.push(SVal::Num(num_code));
                 stack.push(SVal::PairNull);
@@ -986,8 +1452,174 @@ impl<'a> Lowerer<'a> {
         let mut i = 0;
         while i < list.len() {
             // Skip source site markers (`i32.const <marker>; drop`).
-            if matches!(list[i], W::I32Const(_)) && matches!(list.get(i + 1), Some(W::Drop)) {
+            if let W::I32Const(v) = list[i]
+                && (v & !0x00FF_FFFF) == jawsm::SITE_MARKER
+                && matches!(list.get(i + 1), Some(W::Drop))
+            {
                 i += 2;
+                continue;
+            }
+            // Per-site shaped object literal (`oxc_site_literal`), keeping the
+            // `$PropertyValuesArray` on `stack` across the lazy `$fs_new_site_*` init `If`.
+            if let Some([
+                W::GlobalGet(site0),
+                W::RefTest(T::NullRef),
+                W::If { then: site_init, r#else: None },
+                W::GlobalGet(site1),
+                W::RefCast(shape_ty),
+                W::I32Const(count),
+                W::Call(create_call),
+            ]) = list.get(i..i + 7)
+                && site0.starts_with("$fs_new_site_")
+                && site0 == site1
+                && *shape_ty == T::r#ref("$PropertyShape")
+                && (1..=6).contains(count)
+                && create_call == "$fs_object_with_site_shape"
+                && {
+                    let init_slice = site_init.borrow();
+                    let k = *count as usize;
+                    init_slice.len() == k + 2
+                        && init_slice[..k].iter().all(|w| w.data_identity().is_some())
+                        && matches!(
+                            &init_slice[k..],
+                            [W::Call(init_fn), W::GlobalSet(site2)]
+                                if *init_fn == format!("$fs_init_literal_site_{count}") && site2 == site0
+                        )
+                }
+            {
+                let SVal::Ref(vals_ty, mut ops) = stack.pop()? else {
+                    return None;
+                };
+                if vals_ty != "$PropertyValuesArray" {
+                    return None;
+                }
+                ops.extend_from_slice(&list[i..i + 7]);
+                stack.push(SVal::Ref("$Object".into(), ops));
+                i += 7;
+                continue;
+            }
+            // Re-inline an already lowered `emit_compact_property_read` (from a
+            // 1-level wrapper), preserving `key_op` and any operands on `stack`.
+            if let Some([
+                W::LocalTee(v0),
+                W::RefTest(_),
+                W::I32Eqz,
+                W::If { .. },
+                W::LocalGet(v1),
+                W::RefCast(_),
+                W::LocalTee(o0),
+                W::StructGet(_, _),
+                W::RefTest(_),
+                W::I32Eqz,
+                W::If { .. },
+                W::LocalGet(o1),
+                W::StructGet(_, _),
+                W::RefTest(_),
+                W::I32Eqz,
+                W::If { .. },
+                key_op,
+                W::Drop,
+                site_op,
+                W::LocalSet(s0),
+                ..,
+                W::ArrayGet(arr_ty),
+            ]) = list.get(i..i + 38)
+                && v0 == INL_VAL
+                && v1 == INL_VAL
+                && o0 == INL_OBJ
+                && o1 == INL_OBJ
+                && s0 == INL_SITE
+                && arr_ty == "$PropertyValuesArray"
+                && key_op.data_identity().is_some()
+                && site_op.data_identity().is_some()
+            {
+                let target = stack.pop()?;
+                let code = self.emit_compact_property_read(target, key_op.clone(), site_op.clone())?;
+                stack.push(SVal::Any(code));
+                i += 38;
+                continue;
+            }
+            // Re-inline an already lowered `emit_direct_compact_slot_read` (from a
+            // 1-level destructuring wrapper).
+            if let Some([
+                W::LocalTee(v0),
+                W::RefTest(_),
+                W::I32Eqz,
+                W::If { .. },
+                W::LocalGet(v1),
+                W::RefCast(_),
+                W::LocalTee(o0),
+                W::StructGet(_, _),
+                W::RefTest(_),
+                W::I32Eqz,
+                W::If { .. },
+                W::LocalGet(o1),
+                W::StructGet(_, _),
+                W::RefTest(_),
+                W::I32Eqz,
+                W::If { .. },
+                W::LocalGet(o2),
+                W::StructGet(_, _),
+                W::StructGet(_, attr_f),
+                W::RefTest(_),
+                W::I32Eqz,
+                W::If { .. },
+                W::LocalGet(o3),
+                W::RefAsNonNull,
+                key_op,
+                W::Call(slot_fn),
+                W::LocalTee(s0),
+                W::I32Const(0),
+                W::I32LtS,
+                W::If { .. },
+                W::LocalGet(o4),
+                W::StructGet(_, _),
+                W::LocalGet(s1),
+                W::ArrayGet(arr_ty),
+            ]) = list.get(i..i + 34)
+                && v0 == INL_VAL
+                && v1 == INL_VAL
+                && o0 == INL_OBJ
+                && o1 == INL_OBJ
+                && o2 == INL_OBJ
+                && o3 == INL_OBJ
+                && o4 == INL_OBJ
+                && attr_f == "$attributes"
+                && slot_fn == "$fs_compact_slot"
+                && s0 == INL_SITE
+                && s1 == INL_SITE
+                && arr_ty == "$PropertyValuesArray"
+                && key_op.data_identity().is_some()
+            {
+                let target = stack.pop()?;
+                let code = self.emit_direct_compact_slot_read(target, key_op.clone())?;
+                stack.push(SVal::Any(code));
+                i += 34;
+                continue;
+            }
+            // Re-inline an already lowered `to_num` unboxing guard (from a
+            // 1-level wrapper), preserving any operands on `stack`.
+            if let Some([
+                W::LocalTee(v0),
+                W::RefTest(num_ty0),
+                W::I32Eqz,
+                W::If { then: bail_then, r#else: None },
+                W::LocalGet(v1),
+                W::RefCast(num_ty1),
+                W::StructGet(s_ty, s_field),
+            ]) = list.get(i..i + 7)
+                && v0 == INL_VAL
+                && v1 == INL_VAL
+                && *num_ty0 == T::r#ref("$Number")
+                && *num_ty1 == T::r#ref("$Number")
+                && s_ty == "$Number"
+                && s_field == "$value"
+                && matches!(bail_then.borrow().as_slice(), [W::Br(lbl)] if lbl == BAIL_LABEL)
+            {
+                let val = stack.pop()?;
+                let num = self.to_num(val)?;
+                stack.push(SVal::Num(num));
+                i += 7;
                 continue;
             }
             // Inline TDZ check emitted by `environments::check`:
@@ -1055,6 +1687,34 @@ impl<'a> Lowerer<'a> {
                 W::LocalSet(local) => {
                     let val = stack.pop()?;
                     if !stack.is_empty() {
+                        // `oxc` clears temporary GC locals (`ref.null any; local.set $tmp`)
+                        // immediately after evaluating an object/array/call expression while
+                        // the resulting value sits on top of the operand stack. Appending the
+                        // nulling store to the top stack expression preserves exact evaluation
+                        // order (after every earlier read of `$tmp` inside that expression).
+                        let is_null_clear = matches!(
+                            &val,
+                            SVal::Any(ops) | SVal::Ref(_, ops) if matches!(ops.as_slice(), [W::RefNull(_)])
+                        );
+                        if is_null_clear {
+                            let var = self.ensure_var_for_local(local, depth > 0)?;
+                            let (Var::LocalAny(slot) | Var::LocalRef(slot, _)) = var else {
+                                return None;
+                            };
+                            match stack.last_mut()? {
+                                SVal::Num(ops)
+                                | SVal::Bool(ops)
+                                | SVal::I32(ops)
+                                | SVal::I31(ops)
+                                | SVal::Any(ops)
+                                | SVal::Ref(_, ops) => {
+                                    ops.extend([W::ref_null_any(), W::local_set(&slot)]);
+                                    i += 1;
+                                    continue;
+                                }
+                                _ => return None,
+                            }
+                        }
                         return None;
                     }
                     let (total_writes, nested_writes) = self.writes.get(local).copied().unwrap_or((0, 0));
@@ -1163,7 +1823,7 @@ impl<'a> Lowerer<'a> {
                             out.extend(ops);
                             out.push(W::local_set(&slot));
                         }
-                        Var::LocalAny(slot) => {
+                        Var::LocalAny(slot) | Var::LocalRef(slot, _) => {
                             let ops = self.to_any(val)?;
                             out.extend(ops);
                             out.push(W::local_set(&slot));
@@ -1190,6 +1850,11 @@ impl<'a> Lowerer<'a> {
                             ops.push(W::local_tee(&slot));
                             stack.push(SVal::Any(ops));
                         }
+                        Var::LocalRef(slot, ty) => {
+                            let mut ops = self.to_any(val)?;
+                            ops.extend([W::local_tee(&slot), W::RefCast(T::ref_null(ty.as_str()))]);
+                            stack.push(SVal::Ref(ty, ops));
+                        }
                         Var::LocalI32(slot) => {
                             let mut ops = self.to_i32(val)?;
                             ops.push(W::local_tee(&slot));
@@ -1204,13 +1869,38 @@ impl<'a> Lowerer<'a> {
                 W::GlobalGet(name) => {
                     if let Some(v) = parse_const_number(name) {
                         stack.push(SVal::Num(vec![W::F64Const(v)]));
-                    } else if name.starts_with("$fs_constant_string_") || name == "$global_this" {
+                    } else if name.starts_with("$fs_constant_string_")
+                        || name.starts_with("$fs_new_site_")
+                        || name == "$global_this"
+                        || name == "$global_array_prototype"
+                    {
                         stack.push(SVal::Any(vec![W::global_get(name)]));
+                    } else if name == "$fs_realm_tag"
+                        || name == "$global_strict_mode"
+                        || name == "$fs_call_budget"
+                        || name.starts_with("$fs_unit_code_")
+                    {
+                        stack.push(SVal::I32(vec![W::global_get(name)]));
                     } else {
                         return None;
                     }
                 }
+                W::GlobalSet(name) if name.starts_with("$fs_new_site_") => {
+                    let val = stack.pop()?;
+                    if !stack.is_empty() {
+                        return None;
+                    }
+                    let ops = self.to_any(val)?;
+                    out.extend(ops);
+                    out.extend([
+                        W::RefCast(T::ref_null("$PropertyShape")),
+                        W::global_set(name),
+                    ]);
+                }
                 W::RefNull(T::Anyref) => stack.push(SVal::Any(vec![W::ref_null_any()])),
+                W::RefNull(T::Ref(ty_name, Nullable::True)) => {
+                    stack.push(SVal::Ref(ty_name.clone(), vec![W::RefNull(T::ref_null(ty_name.as_str()))]));
+                }
                 W::F64Const(v) => stack.push(SVal::Num(vec![W::F64Const(*v)])),
                 W::RefI31 => {
                     let v = stack.pop()?;
@@ -1234,12 +1924,57 @@ impl<'a> Lowerer<'a> {
                     let n = self.to_num(v)?;
                     stack.push(SVal::Num(n));
                 }
+                W::StructNew(ty) if ty == "$StaticString" => {
+                    let len = stack.pop()?;
+                    let off = stack.pop()?;
+                    let mut ops = self.to_i32(off)?;
+                    ops.extend(self.to_i32(len)?);
+                    ops.push(W::struct_new("$StaticString"));
+                    stack.push(SVal::Any(ops));
+                }
+                W::ArrayNewFixed(ty, count)
+                    if ty == "$PropertyValuesArray" || ty == "$AnyrefArray" =>
+                {
+                    let n = usize::from(*count);
+                    let mut elems = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        elems.push(stack.pop()?);
+                    }
+                    elems.reverse();
+                    let mut ops = Vec::new();
+                    for elem in elems {
+                        ops.extend(self.to_any(elem)?);
+                    }
+                    ops.push(W::ArrayNewFixed(ty.clone(), *count));
+                    stack.push(SVal::Ref(ty.clone(), ops));
+                }
+                W::ArrayNewFixed(ty, count) if ty == "$I32Array" => {
+                    let n = usize::from(*count);
+                    let mut elems = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        elems.push(stack.pop()?);
+                    }
+                    elems.reverse();
+                    let mut ops = Vec::new();
+                    for elem in elems {
+                        ops.extend(self.to_i32(elem)?);
+                    }
+                    ops.push(W::ArrayNewFixed(ty.clone(), *count));
+                    stack.push(SVal::Ref(ty.clone(), ops));
+                }
                 W::StructGet(ty, field)
                     if matches!(
                         (ty.as_str(), field.as_str()),
                         ("$Scope", "$entries" | "$parent")
                             | ("$Cell", "$value")
                             | ("$Number", "$value")
+                            | ("$Function", "$func" | "$builtin" | "$strict" | "$scope")
+                            | ("$Object", "$value")
+                            | ("$PropertyMap", "$shape" | "$values")
+                            | ("$PropertyShape", "$id")
+                            | ("$Array", "$length")
+                            | ("$String", "$length")
+                            | ("$StaticString", "$length")
                     ) =>
                 {
                     let v = stack.pop()?;
@@ -1248,27 +1983,55 @@ impl<'a> Lowerer<'a> {
                         stack.push(SVal::Num(n));
                     } else {
                         let SVal::Ref(have, mut ops) = v else { return None; };
-                        if have != *ty {
+                        let type_ok = have == *ty || (ty == "$PropertyMap" && have == "$Object");
+                        if !type_ok {
                             return None;
                         }
                         ops.push(W::struct_get(ty, field));
                         match (ty.as_str(), field.as_str()) {
                             ("$Scope", "$entries") => stack.push(SVal::Ref("$EntriesArray".into(), ops)),
-                            ("$Scope", "$parent") => stack.push(SVal::Ref("$Scope".into(), ops)),
+                            ("$Scope", "$parent") | ("$Function", "$scope") => {
+                                stack.push(SVal::Ref("$Scope".into(), ops));
+                            }
+                            ("$PropertyMap", "$shape") => {
+                                stack.push(SVal::Ref("$PropertyShape".into(), ops));
+                            }
+                            ("$PropertyMap", "$values") => {
+                                stack.push(SVal::Ref("$PropertyValuesArray".into(), ops));
+                            }
+                            ("$Function", "$func" | "$builtin" | "$strict")
+                            | ("$PropertyShape", "$id")
+                            | ("$Array", "$length")
+                            | ("$String", "$length")
+                            | ("$StaticString", "$length") => stack.push(SVal::I32(ops)),
                             _ => stack.push(SVal::Any(ops)),
                         }
                     }
                 }
-                W::ArrayGet(ty) if ty == "$EntriesArray" => {
+                W::ArrayGet(ty) if ty == "$EntriesArray" || ty == "$PropertyValuesArray" || ty == "$AnyrefArray" => {
                     let idx = stack.pop()?;
                     let arr = stack.pop()?;
                     let SVal::Ref(have, mut ops) = arr else { return None; };
-                    if have != "$EntriesArray" {
+                    if have != *ty {
                         return None;
                     }
                     ops.extend(self.to_i32(idx)?);
-                    ops.push(W::array_get("$EntriesArray"));
+                    ops.push(W::array_get(ty));
                     stack.push(SVal::Any(ops));
+                }
+                W::I32Load(None) => {
+                    let addr = stack.pop()?;
+                    let mut ops = self.to_i32(addr)?;
+                    ops.push(W::I32Load(None));
+                    stack.push(SVal::I32(ops));
+                }
+                W::RefEq => {
+                    let b = stack.pop()?;
+                    let a = stack.pop()?;
+                    let mut ops = self.to_any(a)?;
+                    ops.extend(self.to_any(b)?);
+                    ops.push(W::RefEq);
+                    stack.push(SVal::Bool(ops));
                 }
                 W::RefAsNonNull => {
                     let v = stack.pop()?;
@@ -1285,32 +2048,39 @@ impl<'a> Lowerer<'a> {
                         _ => return None,
                     }
                 }
-                W::RefCast(ty)
-                    if *ty == T::r#ref("$Cell")
-                        || *ty == T::r#ref("$Scope")
-                        || *ty == T::r#ref("$EntriesArray")
-                        || *ty == T::r#ref("$Number")
-                        || *ty == T::r#ref("i31") =>
-                {
+                W::RefCast(ty) => {
                     let v = stack.pop()?;
-                    if *ty == T::r#ref("$Number") {
-                        let n = self.to_num(v)?;
-                        stack.push(SVal::Num(n));
-                    } else if *ty == T::r#ref("i31") {
-                        let mut ops = self.to_any(v)?;
-                        ops.push(W::RefCast(ty.clone()));
-                        stack.push(SVal::I31(ops));
-                    } else {
-                        let mut ops = self.to_any(v)?;
-                        ops.push(W::RefCast(ty.clone()));
-                        let target_name = if *ty == T::r#ref("$Cell") {
-                            "$Cell"
-                        } else if *ty == T::r#ref("$EntriesArray") {
-                            "$EntriesArray"
-                        } else {
-                            "$Scope"
-                        };
-                        stack.push(SVal::Ref(target_name.into(), ops));
+                    match ty {
+                        T::Ref(name, Nullable::False) if name == "$Number" => {
+                            let n = self.to_num(v)?;
+                            stack.push(SVal::Num(n));
+                        }
+                        T::Ref(name, Nullable::False) if name == "i31" => {
+                            let mut ops = self.to_any(v)?;
+                            ops.push(W::RefCast(ty.clone()));
+                            stack.push(SVal::I31(ops));
+                        }
+                        T::Ref(name, _)
+                            if matches!(
+                                name.as_str(),
+                                "$Cell"
+                                    | "$Scope"
+                                    | "$EntriesArray"
+                                    | "$Object"
+                                    | "$Function"
+                                    | "$PropertyShape"
+                                    | "$PropertyValuesArray"
+                                    | "$Array"
+                                    | "$AnyrefArray"
+                                    | "$String"
+                                    | "$StaticString"
+                            ) =>
+                        {
+                            let mut ops = self.to_any(v)?;
+                            ops.push(W::RefCast(ty.clone()));
+                            stack.push(SVal::Ref(name.clone(), ops));
+                        }
+                        _ => return None,
                     }
                 }
                 W::RefTest(ty) => {
@@ -1419,6 +2189,22 @@ impl<'a> Lowerer<'a> {
                         }
                     }
                 }
+                W::Call(callee) if callee == "$fs_object_pattern_require" => {
+                    let val = stack.pop()?;
+                    if !stack.is_empty() {
+                        return None;
+                    }
+                    match val {
+                        SVal::Num(ops) | SVal::Bool(ops) => {
+                            out.extend(ops);
+                            out.push(W::Drop);
+                        }
+                        other => {
+                            out.extend(self.to_any(other)?);
+                            out.extend([W::call("$is_null_or_undefined"), W::br_if(BAIL_LABEL)]);
+                        }
+                    }
+                }
                 W::Call(callee) if callee == "$fs_lexical_read" && depth > 0 && matches!(list.get(i + 1), Some(W::Drop)) => {
                     // Cold TDZ error branch (`environments::check`): preserve any
                     // deferred checks on the value operand, then bail out to the
@@ -1454,15 +2240,34 @@ impl<'a> Lowerer<'a> {
                         return None;
                     }
                     let cond_ops = self.to_i32(cond)?;
+                    let snap = self.snapshot();
                     let mut then_out = Vec::new();
-                    let then_ret = self.lower_list(&then.borrow(), depth + 1, &mut then_out)?;
-                    let (else_out, else_ret) = if let Some(other) = r#else {
+                    let (then_ret, then_bailed) =
+                        match self.lower_list(&then.borrow(), depth + 1, &mut then_out) {
+                            Some(ret) => (ret, false),
+                            None => {
+                                self.restore(snap);
+                                then_out.clear();
+                                then_out.push(W::br(BAIL_LABEL));
+                                (true, true)
+                            }
+                        };
+                    let (else_out, else_ret, else_bailed) = if let Some(other) = r#else {
+                        let snap = self.snapshot();
                         let mut arm = Vec::new();
-                        let ret = self.lower_list(&other.borrow(), depth + 1, &mut arm)?;
-                        (Some(arm), ret)
+                        match self.lower_list(&other.borrow(), depth + 1, &mut arm) {
+                            Some(ret) => (Some(arm), ret, false),
+                            None => {
+                                self.restore(snap);
+                                (Some(vec![W::br(BAIL_LABEL)]), true, true)
+                            }
+                        }
                     } else {
-                        (None, false)
+                        (None, false, false)
                     };
+                    if then_bailed && else_bailed {
+                        return None;
+                    }
                     out.extend(cond_ops);
                     out.push(W::r#if(then_out, else_out));
                     if then_ret && else_ret {
@@ -1473,30 +2278,117 @@ impl<'a> Lowerer<'a> {
                     if !stack.is_empty() {
                         return None;
                     }
-                    let inserted = self.active_labels.insert(label.clone());
-                    let renamed = format!("$fs_inl_{}_{}", self.site_id, label.trim_start_matches('$'));
+                    let insns_ref = instructions.borrow();
+                    // Recognize a nested spec-inlined `inline_target` block from a
+                    // 1-level wrapper: redirect its target-miss and inner-bail exits
+                    // to the outer `BAIL_LABEL` and drop its dead fallback calls.
+                    if label == DONE_LABEL
+                        && let Some(W::Block {
+                            label: miss_lbl,
+                            instructions: miss_body,
+                            ..
+                        }) = insns_ref.first()
+                        && miss_lbl == crate::call_protocol::INLINE_TARGET_MISS
+                    {
+                        let miss_ref = miss_body.borrow();
+                        if let Some(bail_idx) = miss_ref.iter().position(|w| {
+                            matches!(w, W::Block { label: b, .. } if b == BAIL_LABEL)
+                        }) && let W::Block {
+                            instructions: fast_body,
+                            ..
+                        } = &miss_ref[bail_idx]
+                        {
+                            let id = self.nested_id;
+                            self.nested_id += 1;
+                            let renamed: Name =
+                                format!("$fs_inl_{}_{id}_target_checked", self.site_id).into();
+                            let prev_done =
+                                self.label_map.insert(DONE_LABEL.into(), renamed.clone());
+                            let prev_miss = self.label_map.insert(
+                                crate::call_protocol::INLINE_TARGET_MISS.into(),
+                                BAIL_LABEL.into(),
+                            );
+                            let prev_bail =
+                                self.label_map.insert(BAIL_LABEL.into(), BAIL_LABEL.into());
+                            let mut inner = Vec::new();
+                            let ok = self
+                                .lower_list(&miss_ref[..bail_idx], depth + 1, &mut inner)
+                                .and_then(|_| {
+                                    self.lower_list(&fast_body.borrow(), depth + 1, &mut inner)
+                                });
+                            match prev_done {
+                                Some(old) => {
+                                    self.label_map.insert(DONE_LABEL.into(), old);
+                                }
+                                None => {
+                                    self.label_map.remove(tarnik_ast::NameText::new(DONE_LABEL));
+                                }
+                            }
+                            match prev_miss {
+                                Some(old) => {
+                                    self.label_map.insert(
+                                        crate::call_protocol::INLINE_TARGET_MISS.into(),
+                                        old,
+                                    );
+                                }
+                                None => {
+                                    self.label_map.remove(tarnik_ast::NameText::new(
+                                        crate::call_protocol::INLINE_TARGET_MISS,
+                                    ));
+                                }
+                            }
+                            match prev_bail {
+                                Some(old) => {
+                                    self.label_map.insert(BAIL_LABEL.into(), old);
+                                }
+                                None => {
+                                    self.label_map.remove(tarnik_ast::NameText::new(BAIL_LABEL));
+                                }
+                            }
+                            if ok != Some(true) {
+                                return None;
+                            }
+                            out.push(W::block(renamed, Signature::default(), inner));
+                            i += 1;
+                            continue;
+                        }
+                    }
+                    let id = self.nested_id;
+                    self.nested_id += 1;
+                    let renamed: Name = format!(
+                        "$fs_inl_{}_{id}_{}",
+                        self.site_id,
+                        label.trim_start_matches('$')
+                    )
+                    .into();
+                    let prev = self.label_map.insert(label.clone(), renamed.clone());
                     let mut inner = Vec::new();
-                    let lowered_block = self.lower_list(&instructions.borrow(), depth + 1, &mut inner);
-                    if inserted {
-                        self.active_labels.remove(label);
+                    let lowered_block = self.lower_list(&insns_ref, depth + 1, &mut inner);
+                    match prev {
+                        Some(old) => {
+                            self.label_map.insert(label.clone(), old);
+                        }
+                        None => {
+                            self.label_map.remove(label);
+                        }
                     }
                     lowered_block?;
                     out.push(W::block(renamed, Signature::default(), inner));
                 }
                 W::Br(label) => {
-                    if !stack.is_empty() || !self.active_labels.contains(label) {
+                    if !stack.is_empty() {
                         return None;
                     }
-                    let renamed = format!("$fs_inl_{}_{}", self.site_id, label.trim_start_matches('$'));
+                    let renamed = self.label_map.get(label)?.clone();
                     out.push(W::br(renamed));
                     return Some(true);
                 }
                 W::BrIf(label) => {
                     let cond = stack.pop()?;
-                    if !stack.is_empty() || !self.active_labels.contains(label) {
+                    if !stack.is_empty() {
                         return None;
                     }
-                    let renamed = format!("$fs_inl_{}_{}", self.site_id, label.trim_start_matches('$'));
+                    let renamed = self.label_map.get(label)?.clone();
                     out.extend(self.to_i32(cond)?);
                     out.push(W::br_if(renamed));
                 }
@@ -1597,7 +2489,11 @@ pub(crate) fn try_inline(
 
     let rest = &body[start..];
     let callee_insns = crate::global_records::instruction_count(rest);
-    if callee_insns == 0 || callee_insns > MAX_CALLEE_INSNS || !admits(caller_insns, grown, callee_insns, TINY_CALLEE_INSNS) {
+    // Allow raw pre-lowering bodies up to 3x `MAX_CALLEE_INSNS` so 1-level
+    // wrappers (carrying dead inner fallback pads) and helpers with cold
+    // throwing `else` arms can lower; strict post-lowering `added_insns` and
+    // `admits(...)` checks below enforce the caller size budget.
+    if callee_insns == 0 || callee_insns > MAX_CALLEE_INSNS * 3 {
         return None;
     }
     let mut writes = HashMap::new();
@@ -1631,6 +2527,7 @@ pub(crate) fn try_inline(
         "$new_number"
     };
     let mut lowerer = Lowerer {
+        module,
         box_number,
         split,
         site_id,
@@ -1640,8 +2537,9 @@ pub(crate) fn try_inline(
         locals,
         initialized: BTreeSet::new(),
         init_code: Vec::new(),
-        active_labels: BTreeSet::new(),
+        label_map: HashMap::new(),
         dense_reads: 0,
+        nested_id: 0,
     };
     let mut lowered = Vec::new();
     let returned = lowerer.lower_list(rest, 0, &mut lowered)?;
@@ -1666,12 +2564,35 @@ pub(crate) fn try_inline(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     fn function_wat(wat: &str, prefix: &str) -> String {
         let pos = wat.find(&format!("(func {prefix}")).unwrap_or_else(|| panic!("missing {prefix}"));
         let end = wat[pos + 1..].find("\n  (").map_or(wat.len(), |i| pos + 1 + i);
         wat[pos..end].to_owned()
+    }
+
+    #[test]
+    fn non_leaf_object_literal_and_string_helpers_inline_under_guard() {
+        let source = r#"
+            function makeTag(k, v) { return { key: "k:" + k, val: v + 1 }; }
+            function isMatch(o) { return o.key === "k:3"; }
+            function runNonLeaf(n) {
+                let hits = 0;
+                for (let i = 0; i < n; i++) {
+                    const t = makeTag(i, i * 2);
+                    if (isMatch(t)) hits += t.val;
+                }
+                return hits;
+            }
+            print(runNonLeaf(6));
+        "#;
+        let artifact = crate::compile_javascript(source).unwrap();
+        assert_eq!(crate::execute_javascript(&artifact.wasm).unwrap(), "7\n");
+        let wat = wasmprinter::print_bytes(&artifact.wasm).unwrap();
+        let caller = function_wat(&wat, "$fs_scalar_body_runNonLeaf");
+        assert!(
+            caller.contains("$fs_string_concat") && caller.contains("$fs_equal_literal"),
+            "runNonLeaf should inline makeTag and isMatch helpers:\n{caller}"
+        );
     }
 
     #[test]

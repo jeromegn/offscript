@@ -124,11 +124,44 @@ fn live_heap_of_a_program() {
     println!("live heap: {bytes} bytes; without the measured part: {:?}", base);
 }
 
+fn compile_with_wat_fragment(fragment: &str) -> String {
+    let sources = [
+        include_str!("javascript.js"),
+        crate::ecmascript::SOURCE,
+        include_str!("iterables.js"),
+        include_str!("collections.js"),
+        "",
+        "__fsDrain();",
+    ];
+    let options = crate::JavascriptOptions::default();
+    let mut translator = crate::backend::start_scripts_with_hints(
+        &sources,
+        options.optimize_forwarding && options.optimize_bindings,
+        options.optimize_call_arguments && options.optimize_function_tables,
+        true,
+        4,
+        &crate::type_hints::TypeHints::default(),
+        options,
+    )
+    .unwrap();
+    crate::javascript::install(&mut translator).unwrap();
+    crate::ecmascript::install(&mut translator, false).unwrap();
+    crate::backend::finish_with_wat(
+        translator,
+        options,
+        |_| Ok(()),
+        |wat| {
+            wat.insert_str(wat.rfind(')').unwrap(), fragment);
+            Ok(())
+        },
+    )
+    .unwrap()
+    .wat
+}
+
 #[test]
 fn cloned_name_tables_share_immutable_entries_but_keep_private_storage() {
-    let artifact = crate::compile_javascript("").unwrap();
-    let mut wat = artifact.wat;
-    wat.insert_str(wat.rfind(')').unwrap(), r#"
+    let wat = compile_with_wat_fragment(r#"
         (global $names_a (mut (ref null $Interner)) (ref.null $Interner))
         (global $names_b (mut (ref null $Interner)) (ref.null $Interner))
         (func (export "setup")
@@ -184,9 +217,7 @@ fn cloned_name_tables_share_immutable_entries_but_keep_private_storage() {
 
 #[test]
 fn replacing_symbols_allocates_no_entry_and_clones_keep_private_descriptors() {
-    let artifact = crate::compile_javascript("").unwrap();
-    let mut wat = artifact.wat;
-    wat.insert_str(wat.rfind(')').unwrap(), r#"
+    let wat = compile_with_wat_fragment(r#"
         (global $symbols_a (mut (ref null $PropertyMap)) (ref.null $PropertyMap))
         (global $symbols_b (mut (ref null $PropertyMap)) (ref.null $PropertyMap))
         (global $symbol_key (mut (ref null $Symbol)) (ref.null $Symbol))
@@ -429,9 +460,7 @@ fn compact_properties_preserve_aliases_prototypes_and_materialization() {
 
 #[test]
 fn compact_layouts_share_keys_keep_values_private_and_bound_retention() {
-    let artifact = crate::compile_javascript("").unwrap();
-    let mut wat = artifact.wat;
-    wat.insert_str(wat.rfind(')').unwrap(), r#"
+    let wat = compile_with_wat_fragment(r#"
         (global $test_a (mut (ref null $PropertyMap)) (ref.null $PropertyMap))
         (global $test_b (mut (ref null $PropertyMap)) (ref.null $PropertyMap))
         (func (export "setup")

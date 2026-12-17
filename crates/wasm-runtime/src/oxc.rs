@@ -4649,6 +4649,13 @@ impl WasmTranslator {
             }
             return Some(code);
         }
+        if !self.prelude {
+            code.extend(self.oxc_site_literal(&keys));
+            for value in &values {
+                code.extend([W::ref_null_any(), W::local_set(value)]);
+            }
+            return Some(code);
+        }
         code.push(W::i32_const((keys.len() as u32 | (slot << 3)) as i32));
         for slot in 0..6 {
             code.push(match keys.get(slot) {
@@ -4661,6 +4668,39 @@ impl WasmTranslator {
             code.extend([W::ref_null_any(), W::local_set(value)]);
         }
         Some(code)
+    }
+    /// A shaped literal of one to six keys in user scripts/modules. Each site
+    /// caches its own agent-wide `$PropertyShape` in a mutable `$fs_new_site_*`
+    /// global (reset with the unit/cell and realm-safe because `$Object` takes
+    /// the running realm's `$global_object_prototype` on creation), avoiding
+    /// 6-key runtime verification and 256-slot hash collisions while keeping
+    /// the `$PropertyValuesArray` on the operand stack without extra locals.
+    fn oxc_site_literal(&mut self, keys: &[i32]) -> InstructionsList {
+        use tarnik_ast::Global;
+        let site = format!("$fs_new_site_{}_{}", self.tagged_template_namespace, self.new_sites);
+        self.new_sites += 1;
+        self.module.globals.insert(site.clone().into(), Global {
+            name: site.clone().into(),
+            ty: WasmType::ref_null("$PropertyShape"),
+            init: vec![W::RefNull(WasmType::ref_null("$PropertyShape"))],
+            mutable: true,
+        });
+        let count = keys.len() as i32;
+        let mut init = Vec::with_capacity(keys.len() + 2);
+        init.extend(keys.iter().map(|key| self.module.data_address(*key)));
+        init.extend([
+            W::call(format!("$fs_init_literal_site_{count}")),
+            W::global_set(&site),
+        ]);
+        vec![
+            W::global_get(&site),
+            W::ref_test(WasmType::NullRef),
+            W::r#if(init, None),
+            W::global_get(&site),
+            W::ref_cast(WasmType::r#ref("$PropertyShape")),
+            W::i32_const(count),
+            W::call("$fs_object_with_site_shape"),
+        ]
     }
     /// A shaped literal of more than six keys. `fs_new_literal` passes and
     /// verifies at most six, so each such site caches its own shape in a

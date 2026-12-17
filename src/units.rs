@@ -1962,6 +1962,11 @@ fn finish_unit(
             name: "$fs_unit_lazy_key".into(), ty: T::I64, mutable: false, init: vec![W::I64Const(key)],
         });
     }
+    if options.optimize_properties {
+        crate::timings::time("js scalar replacement", || crate::js_scalar::run(&mut module, None));
+    } else {
+        crate::js_scalar::strip_markers(&mut module);
+    }
     let split = crate::timings::time("function splitting", || crate::function_splitting::split(&mut module))?;
     crate::timings::time("local slots", || crate::local_slots::run_final(&mut module));
     let cleanup = crate::timings::time("late cleanup", || crate::late_cleanup::run(&mut module))?;
@@ -4790,6 +4795,11 @@ fn compile_dynamic_unit(
     // and final slot compaction even though it uses the same compiler.
     let recipe_only = script_record::recipe_only(&module);
     if !recipe_only {
+        if options.optimize_properties {
+            time("js scalar replacement", || crate::js_scalar::run(&mut module, None));
+        } else {
+            crate::js_scalar::strip_markers(&mut module);
+        }
         time("function splitting", || crate::function_splitting::split(&mut module))?;
         time("local slots", || crate::local_slots::run_final(&mut module));
         time("late cleanup", || crate::late_cleanup::run(&mut module))?;
@@ -5427,6 +5437,11 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     }
     // As a program unit's: its bodies are the program's functions, and
     // marked ones count their own calls (docs/stack-overflow.md).
+    if runtime.options.optimize_properties {
+        time("js scalar replacement", || crate::js_scalar::run(&mut module, None));
+    } else {
+        crate::js_scalar::strip_markers(&mut module);
+    }
     time("function splitting", || crate::function_splitting::split(&mut module))?;
     time("local slots", || crate::local_slots::run_final(&mut module));
     time("late cleanup", || crate::late_cleanup::run(&mut module))?;
