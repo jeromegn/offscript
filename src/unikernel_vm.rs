@@ -33,7 +33,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-pub(crate) const DEFAULT_SLOT3_SIZE: usize = 24 << 20;
+pub(crate) const DEFAULT_SLOT3_SIZE: usize = 64 << 20;
 pub(crate) const DEFAULT_GC_HEAP_BYTES: u64 = 2 << 20;
 const NATIVE_SLOT3_SIZE: usize = 4 << 20;
 const NATIVE_GC_HEAP_BYTES: u64 = 512 << 10;
@@ -41,7 +41,8 @@ const NATIVE_GC_HEAP_BYTES: u64 = 512 << 10;
 // 3: `unikernel_fixed_gc_heap` (fixed GC heap + zero-bias card table).
 // 4: `compiler_inlining(Inlining::Yes)` and the guest `Store`'s GC heap policy
 //    (an `L0` snapshot captures the `Store`).
-const CACHE_FORMAT_VERSION: u32 = 4;
+// 5: 64 MiB lazy Slot 3 default + guest GC telemetry and epoch-reset fields.
+const CACHE_FORMAT_VERSION: u32 = 5;
 const UKSNAP_MAGIC: [u8; 8] = *b"OFFSUKS1";
 const UKSNAP_VERSION: u32 = 1;
 
@@ -116,7 +117,9 @@ Usage:
                    [--vm-stats] [--request PAYLOAD]
                    [--cache-dir DIR] [--unikernel-elf PATH] [-- ARGS...]
   offscript vm serve <server.js|server.mjs|server.ts|app.uksnap> [--listen IP:PORT]
-                     [--workers N] [--stateless-reset] [--mode js]
+                     [--workers N] [--stateless-reset] [--epoch-reset [auto|N]]
+                     [--gc-heap-mib N] [--gc-nursery-mib N|full]
+                     [--turn-gc|--no-turn-gc] [--mode js]
                      [--cache-dir DIR] [--unikernel-elf PATH]
 
 Commands:
@@ -2662,7 +2665,7 @@ pub mod serve {
     use super::*;
     use offscript_unikernel_abi::SLOT2_INGRESS_MAX_LEN;
     use offscript_unikernel_vmm::host_capabilities::{FetchResponseSpec, OutboundFetchRequest};
-    use offscript_unikernel_vmm::snapshot::{HttpStep, HttpStreamEvent, HttpTurn, Slot1Target};
+    use offscript_unikernel_vmm::snapshot::{GcTelemetry, HttpStep, HttpStreamEvent, HttpTurn, Slot1Target};
     use bytes::Bytes;
     use http_body_util::combinators::BoxBody;
     use http_body_util::{BodyExt, Full};
@@ -2726,6 +2729,13 @@ pub mod serve {
     }
     const DEFAULT_LISTEN_BACKLOG: usize = 1024;
 
+    #[derive(Debug, Copy, Clone, Default)]
+    struct GcRuntimeConfig {
+        target_heap_bytes: u64,
+        nursery_bytes: u32,
+        opt_flags: u32,
+    }
+
     #[derive(Debug, Clone)]
     pub struct VmServeOptions {
         pub input: PathBuf,
@@ -2740,6 +2750,22 @@ pub mod serve {
         /// Accepted for compatibility and ignored: each worker runs its vCPU on
         /// its own I/O thread, so no request ring producer exists to spin.
         pub spsc_spin_us: u32,
+        /// Epoch-bump + surgical `RESET_DIRTY` mode (`--epoch-reset [N|auto]`):
+        /// `None` = disabled, `Some(0)` = adaptive watermark reset,
+        /// `Some(k)` = reset after at most `k` requests or watermark/fallback GC.
+        pub epoch_reset: Option<u64>,
+        /// Optional target GC heap capacity in MiB (`--gc-heap-mib N`).
+        pub gc_heap_mib: Option<u64>,
+        /// Optional generational nursery ceiling in bytes (`--gc-nursery-mib N|full`).
+        pub gc_nursery_bytes: Option<u32>,
+        /// Run proactive turn-boundary minor GC when the Wasm stack is empty
+        /// (`None` = auto: on for stateful serving with `>= 8 MiB` GC heap, off for
+        /// `--stateless-reset` and `--epoch-reset`).
+        pub turn_boundary_gc: Option<bool>,
+        /// Compact `$init` garbage before L1 capture (`None` = auto: on for `vm serve`).
+        pub compact_before_l1: Option<bool>,
+        /// Pre-commit 2 MiB GC heap guest PDEs into L1 (`None` = auto: on for `--epoch-reset`).
+        pub precommit_l1_nursery: Option<bool>,
     }
 
     impl Default for VmServeOptions {
@@ -2754,6 +2780,56 @@ pub mod serve {
                 unikernel_elf: None,
                 queue_capacity: DEFAULT_LISTEN_BACKLOG,
                 spsc_spin_us: 0,
+                epoch_reset: None,
+                gc_heap_mib: None,
+                gc_nursery_bytes: None,
+                turn_boundary_gc: None,
+                compact_before_l1: None,
+                precommit_l1_nursery: None,
+            }
+        }
+    }
+
+    impl VmServeOptions {
+        fn resolved_gc_config(&self) -> GcRuntimeConfig {
+            let epoch_active = !self.stateless_reset && self.epoch_reset.is_some();
+            let target_heap_bytes = match self.gc_heap_mib {
+                Some(mib) => mib.saturating_mul(1 << 20),
+                None if self.stateless_reset => 0,
+                None if epoch_active => 16 << 20,
+                // Default stateful `vm serve` reserves a 24 MiB lazy GC heap
+                // (backed by sparse zero pages; only the active working nursery
+                // is faulted) so turn-boundary minor GC eliminates full GCs
+                // without inflating idle or peak RSS.
+                None => 24 << 20,
+            };
+            let turn_gc = match self.turn_boundary_gc {
+                Some(v) => v && !self.stateless_reset && !epoch_active,
+                None => !self.stateless_reset && !epoch_active && target_heap_bytes >= (8 << 20),
+            };
+            let nursery_bytes = match self.gc_nursery_bytes {
+                Some(b) => b,
+                None if epoch_active => u32::MAX,
+                None if turn_gc && target_heap_bytes >= (8 << 20) => {
+                    let half = (target_heap_bytes / 2).min(u32::MAX as u64) as u32;
+                    half.saturating_sub(1 << 20).max(2 << 20)
+                }
+                None => 0,
+            };
+            let mut opt_flags = 0u32;
+            if self.compact_before_l1.unwrap_or(true) {
+                opt_flags |= offscript_unikernel_abi::GC_OPT_COMPACT_BEFORE_L1;
+            }
+            if self.precommit_l1_nursery.unwrap_or(epoch_active) && target_heap_bytes != 0 {
+                opt_flags |= offscript_unikernel_abi::GC_OPT_PRECOMMIT_L1_NURSERY;
+            }
+            if turn_gc {
+                opt_flags |= offscript_unikernel_abi::GC_OPT_TURN_BOUNDARY_MINOR;
+            }
+            GcRuntimeConfig {
+                target_heap_bytes,
+                nursery_bytes,
+                opt_flags,
             }
         }
     }
@@ -2771,6 +2847,12 @@ pub mod serve {
         /// Requests answered by those turns (including one each batch left
         /// in flight and finished in a follow-up turn).
         pub batched_requests: u64,
+        /// Cumulative guest minor GC collections observed across all workers.
+        pub gc_minors: u64,
+        /// Cumulative guest full mark-compact GC collections observed across all workers.
+        pub gc_fulls: u64,
+        /// Epoch resets triggered because a huge turn ran fallback tracing GC.
+        pub fallback_gc_resets: u64,
         pub workers: usize,
         pub stateless_reset: bool,
         /// Whether workers served over the `0-VMEXIT` SPSC ring (never: workers
@@ -2790,6 +2872,9 @@ pub mod serve {
         resets: AtomicU64,
         batches: AtomicU64,
         batched_requests: AtomicU64,
+        gc_minors: AtomicU64,
+        gc_fulls: AtomicU64,
+        fallback_gc_resets: AtomicU64,
     }
 
     struct VmCounters(Box<[WorkerCounters]>);
@@ -2812,6 +2897,9 @@ pub mod serve {
                 resets: sum(|c| &c.resets),
                 batches: sum(|c| &c.batches),
                 batched_requests: sum(|c| &c.batched_requests),
+                gc_minors: sum(|c| &c.gc_minors),
+                gc_fulls: sum(|c| &c.gc_fulls),
+                fallback_gc_resets: sum(|c| &c.fallback_gc_resets),
                 workers,
                 stateless_reset,
                 spsc: false,
@@ -2976,6 +3064,17 @@ pub mod serve {
         template: Arc<MaterializedSnapshot>,
         handler_kind: HandlerKind,
         stateless_reset: bool,
+        /// Epoch-bump + surgical `RESET_DIRTY` mode (`None` = disabled,
+        /// `Some(0)` = adaptive watermark, `Some(k)` = at most `k` reqs/epoch).
+        epoch_reset: Option<u64>,
+        /// Baseline GC collection counts baked into `L1` (from pre-L1 compaction).
+        l1_gc_minors: u32,
+        l1_gc_fulls: u32,
+        /// Requests served since the start of the current epoch.
+        epoch_requests: Cell<u64>,
+        /// Last observed guest GC counts in the current epoch (for delta accounting).
+        epoch_last_minors: Cell<u32>,
+        epoch_last_fulls: Cell<u32>,
         counters: Arc<VmCounters>,
         index: usize,
         /// Reused ingress encoding buffer (bounded by `SCRATCH_RETAIN_BYTES`).
@@ -3048,42 +3147,136 @@ pub mod serve {
             step
         }
 
+        /// Record guest GC deltas since the previous turn and return the
+        /// latest [`GcTelemetry`] snapshot.
+        fn record_gc_deltas(&self) -> GcTelemetry {
+            let gc = self.vm.borrow().gc_telemetry();
+            let c = self.counters();
+            let d_min = gc.minor_collections.saturating_sub(self.epoch_last_minors.get());
+            let d_full = gc.full_collections.saturating_sub(self.epoch_last_fulls.get());
+            if d_min > 0 {
+                bump(&c.gc_minors, u64::from(d_min));
+                self.epoch_last_minors.set(gc.minor_collections);
+            }
+            if d_full > 0 {
+                bump(&c.gc_fulls, u64::from(d_full));
+                self.epoch_last_fulls.set(gc.full_collections);
+            }
+            gc
+        }
+
+        /// Update current epoch request count and decide whether an epoch
+        /// `RESET_DIRTY` is due (request cap, fallback tracing GC, or bump
+        /// nursery watermark).
+        fn epoch_reset_due(&self, added_requests: u64, gc: GcTelemetry) -> (bool, bool) {
+            let Some(max_reqs) = self.epoch_reset else {
+                return (false, false);
+            };
+            let reqs = self.epoch_requests.get().saturating_add(added_requests);
+            self.epoch_requests.set(reqs);
+            let fallback_gc =
+                gc.minor_collections > self.l1_gc_minors || gc.full_collections > self.l1_gc_fulls;
+            if fallback_gc {
+                return (true, true);
+            }
+            if max_reqs > 0 && reqs >= max_reqs {
+                return (true, false);
+            }
+            if gc.nursery_capacity > 0 {
+                let remaining = gc.nursery_capacity.saturating_sub(gc.nursery_used);
+                // Keep enough headroom for a full 32-request SSR batch (~4.3 MiB)
+                // plus lazy request-init variance when the bump arena is generously
+                // sized, or 1/3 of smaller arenas.
+                let headroom = if gc.nursery_capacity >= (10 << 20) {
+                    5 << 20
+                } else if gc.nursery_capacity >= (8 << 20) {
+                    (4 << 20) + (512 << 10)
+                } else {
+                    gc.nursery_capacity / 3
+                };
+                if remaining < headroom {
+                    return (true, false);
+                }
+            }
+            (false, false)
+        }
+
+        /// Reset the worker's microVM to its clean `L1` template and reset
+        /// per-epoch bookkeeping.
+        fn perform_reset(&self, count_as_reset: bool, fallback_gc: bool) {
+            let t_rst = Instant::now();
+            let _ = self
+                .vm
+                .borrow_mut()
+                .reset_to_template(&self.template, fresh_rng_seed());
+            self.epoch_requests.set(0);
+            self.epoch_last_minors.set(self.l1_gc_minors);
+            self.epoch_last_fulls.set(self.l1_gc_fulls);
+            if count_as_reset {
+                let c = self.counters();
+                bump(&c.total_reset_us, t_rst.elapsed().as_micros() as u64);
+                bump(&c.resets, 1);
+                if fallback_gc {
+                    bump(&c.fallback_gc_resets, 1);
+                }
+            }
+        }
+
         /// Count a finished turn and rewind the VM when it failed or runs
-        /// stateless. Called once the reply has gone out.
+        /// stateless / reached its epoch boundary. Called once the reply has gone out.
         fn finish(&self, stats: TurnStats, failed: bool) {
             let c = self.counters();
             bump(&c.requests, 1);
             bump(&c.total_kvm_run_us, stats.vm_us);
             bump(&c.total_exits, stats.exits);
+            let gc = self.record_gc_deltas();
             if failed {
                 bump(&c.errors, 1);
+                self.perform_reset(false, false);
+                return;
             }
-            if failed || self.stateless_reset {
-                // A crashed guest is reset to the clean L1 template so the
-                // worker stays healthy; stateless mode resets after every turn.
-                let t_rst = Instant::now();
-                let _ = self.vm.borrow_mut().reset_to_template(&self.template, fresh_rng_seed());
-                if self.stateless_reset {
-                    bump(&c.total_reset_us, t_rst.elapsed().as_micros() as u64);
-                    bump(&c.resets, 1);
-                }
+            if self.stateless_reset {
+                self.perform_reset(true, false);
+                return;
+            }
+            let (due, fallback_gc) = self.epoch_reset_due(1, gc);
+            if due {
+                self.perform_reset(true, fallback_gc);
             }
         }
 
         /// Count a batch turn that answered `served` requests itself. A
         /// failed one (`served == 0`) rewinds the VM to its template.
-        fn finish_batch(&self, stats: TurnStats, served: u64, in_flight: bool, failed: bool) {
+        /// Returns `(reset_due, fallback_gc)` when `in_flight == false` and an
+        /// epoch reset should run after replies are sent.
+        fn finish_batch(
+            &self,
+            stats: TurnStats,
+            served: u64,
+            in_flight: bool,
+            failed: bool,
+        ) -> (bool, bool) {
             let c = self.counters();
             bump(&c.total_kvm_run_us, stats.vm_us);
             bump(&c.total_exits, stats.exits);
+            let gc = self.record_gc_deltas();
             if failed {
                 bump(&c.errors, 1);
-                let _ = self.vm.borrow_mut().reset_to_template(&self.template, fresh_rng_seed());
-                return;
+                self.perform_reset(false, false);
+                return (false, false);
             }
             bump(&c.requests, served);
             bump(&c.batches, 1);
             bump(&c.batched_requests, served + u64::from(in_flight));
+            if in_flight {
+                // Defer epoch reset until the in-flight request completes; still
+                // count the settled requests toward the current epoch.
+                if self.epoch_reset.is_some() {
+                    self.epoch_requests.set(self.epoch_requests.get().saturating_add(served));
+                }
+                return (false, false);
+            }
+            self.epoch_reset_due(served, gc)
         }
 
         /// Queued requests for the next turn, oldest first: one, or up to
@@ -3091,12 +3284,18 @@ pub mod serve {
         /// client went away are dropped.
         fn take_queued(&self, out: &mut Vec<Queued>) {
             let backoff = self.batch_backoff.get();
-            let max = if backoff > 0 || self.batch_support.get() == Some(false) {
+            let mut max = if backoff > 0 || self.batch_support.get() == Some(false) {
                 self.batch_backoff.set(backoff.saturating_sub(1));
                 1
             } else {
                 BATCH_MAX_REQUESTS
             };
+            if let Some(limit) = self.epoch_reset
+                && limit > 0
+            {
+                let rem = limit.saturating_sub(self.epoch_requests.get()).max(1);
+                max = max.min(rem as usize);
+            }
             let mut queue = self.queue.borrow_mut();
             while out.len() < max {
                 let Some(q) = queue.pop_front() else { break };
@@ -3202,10 +3401,10 @@ pub mod serve {
         }
     }
 
-    /// Count a turn whose reply is complete. A stateless worker rewinds once
-    /// the reply is on its way (the lease holds the VM until then).
+    /// Count a turn whose reply is complete. A stateless or epoch-reset worker
+    /// rewinds once the reply is on its way (the lease holds the VM until then).
     fn finish_turn(worker: &Rc<Worker>, stats: TurnStats, lease: VmLease) {
-        if worker.stateless_reset {
+        if worker.stateless_reset || worker.epoch_reset.is_some() {
             let w = worker.clone();
             tokio::task::spawn_local(async move {
                 w.finish(stats, false);
@@ -3868,7 +4067,8 @@ pub mod serve {
             drop(lease);
             return;
         };
-        worker.finish_batch(stats, done as u64, in_flight, false);
+        let (epoch_reset_due, fallback_gc) =
+            worker.finish_batch(stats, done as u64, in_flight, false);
         let mut rest = batch.drain(..);
         for raw in replies {
             let q = rest.next().expect("a request per reply");
@@ -3877,7 +4077,18 @@ pub mod serve {
         let resumed = if in_flight { rest.next() } else { None };
         worker.requeue_front(rest);
         let Some(q) = resumed else {
-            drop(lease);
+            if epoch_reset_due {
+                // Let the settled replies flush to their sockets before running
+                // surgical `RESET_DIRTY`; `lease` holds the VM until done.
+                let w = worker.clone();
+                tokio::task::spawn_local(async move {
+                    tokio::task::yield_now().await;
+                    w.perform_reset(true, fallback_gc);
+                    drop(lease);
+                });
+            } else {
+                drop(lease);
+            }
             return;
         };
         // Let the settled replies go out before the turn that finishes the
@@ -4011,6 +4222,7 @@ pub mod serve {
         mode_js: bool,
         prewarm_opts: &PrewarmOptions,
         module_base_dir: Option<PathBuf>,
+        gc_cfg: GcRuntimeConfig,
     ) -> Result<ServeImage> {
         let kvm = offscript_unikernel_vmm::ring_backend::open_kvm().context("opening /dev/kvm for VM workers")?;
         if is_uksnap_path(input) {
@@ -4065,6 +4277,11 @@ pub mod serve {
         )
         .context("booting L0 builder VM for server L1 template")?;
         builder.set_dynamic_backend(Some(dynamic_backend(gc_heap_initial_bytes, module_base_dir)));
+        builder.set_gc_runtime_config(
+            gc_cfg.target_heap_bytes,
+            gc_cfg.nursery_bytes,
+            gc_cfg.opt_flags,
+        );
         let req = default_offscript_run_request();
         let (l1_layer, _) = builder
             .run_to_l1_checkpoint(&req, cache.l0_sha256, true)
@@ -4108,12 +4325,16 @@ pub mod serve {
             let mode_js = opts.mode_js;
             let workers = opts.workers;
             let stateless_reset = opts.stateless_reset;
+            let epoch_reset = if stateless_reset { None } else { opts.epoch_reset };
+            let gc_cfg = opts.resolved_gc_config();
 
             // Compile and capture on a blocking thread so we never stall the
             // caller's executor or blow its stack.
             let image = Arc::new(
-                tokio::task::spawn_blocking(move || prepare_image(&input, mode_js, &prewarm_opts, builder_base_dir))
-                    .await??,
+                tokio::task::spawn_blocking(move || {
+                    prepare_image(&input, mode_js, &prewarm_opts, builder_base_dir, gc_cfg)
+                })
+                .await??,
             );
 
             // Worker 0 resolves the address (port 0 picks one); the others
@@ -4161,6 +4382,11 @@ pub mod serve {
                                 index as u64 + 10,
                             )?;
                             vm.set_dynamic_backend(Some(dynamic_backend(image.gc_heap_initial_bytes, base_dir)));
+                            vm.set_gc_runtime_config(
+                                gc_cfg.target_heap_bytes,
+                                gc_cfg.nursery_bytes,
+                                gc_cfg.opt_flags,
+                            );
                             let listener = {
                                 let _guard = rt.enter();
                                 tokio::net::TcpListener::from_std(listener)?
@@ -4177,17 +4403,27 @@ pub mod serve {
                                 return;
                             }
                         };
+                        let l1_gc = vm.gc_telemetry();
+                        let allow_batching = image.handler_kind == HandlerKind::Http
+                            && !stateless_reset
+                            && epoch_reset != Some(1);
                         let worker = Rc::new(Worker {
                             vm: RefCell::new(vm),
                             turn: Arc::new(tokio::sync::Semaphore::new(1)),
                             template: image.template.clone(),
                             handler_kind: image.handler_kind,
                             stateless_reset,
+                            epoch_reset,
+                            l1_gc_minors: l1_gc.minor_collections,
+                            l1_gc_fulls: l1_gc.full_collections,
+                            epoch_requests: Cell::new(0),
+                            epoch_last_minors: Cell::new(l1_gc.minor_collections),
+                            epoch_last_fulls: Cell::new(l1_gc.full_collections),
                             counters,
                             index,
                             scratch: RefCell::new(Vec::new()),
                             client: OnceCell::new(),
-                            batching: image.handler_kind == HandlerKind::Http && !stateless_reset,
+                            batching: allow_batching,
                             queue: RefCell::new(VecDeque::new()),
                             queued: Notify::new(),
                             batch_support: Cell::new(None),
@@ -4311,9 +4547,24 @@ pub mod serve {
                 } else {
                     0.0
                 };
+                let avg_reset_us = if stats.resets > 0 {
+                    stats.total_reset_us as f64 / stats.resets as f64
+                } else {
+                    0.0
+                };
                 eprintln!(
-                    "VM server stopped: requests={} errors={} avg_kvm_run={:.1} us exits={} resets={} batches={} batched_requests={}",
-                    stats.requests, stats.errors, avg_us, stats.total_exits, stats.resets, stats.batches, stats.batched_requests,
+                    "VM server stopped: requests={} errors={} avg_kvm_run={:.1} us exits={} resets={} avg_reset={:.1} us batches={} batched_requests={} gc_minors={} gc_fulls={} fallback_gc_resets={}",
+                    stats.requests,
+                    stats.errors,
+                    avg_us,
+                    stats.total_exits,
+                    stats.resets,
+                    avg_reset_us,
+                    stats.batches,
+                    stats.batched_requests,
+                    stats.gc_minors,
+                    stats.gc_fulls,
+                    stats.fallback_gc_resets,
                 );
                 Ok(())
             })
@@ -4724,8 +4975,19 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
             {
                 let mut opts = serve::VmServeOptions::default();
                 let mut input: Option<PathBuf> = None;
-                let mut it = rest.into_iter();
+                let mut it = rest.into_iter().peekable();
                 while let Some(arg) = it.next() {
+                    if let Some(val) = arg.strip_prefix("--epoch-reset=") {
+                        if val == "auto" {
+                            opts.epoch_reset = Some(0);
+                        } else if let Ok(k) = val.parse::<u64>() {
+                            ensure!(k > 0, "--epoch-reset count must be positive or `auto`");
+                            opts.epoch_reset = Some(k);
+                        } else {
+                            bail!("invalid --epoch-reset value `{val}` (expected `auto` or positive integer)");
+                        }
+                        continue;
+                    }
                     match arg.as_str() {
                         "--listen" => {
                             opts.listen = it
@@ -4743,6 +5005,50 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
                             ensure!(opts.workers > 0, "--workers must be positive");
                         }
                         "--stateless-reset" => opts.stateless_reset = true,
+                        "--epoch-reset" => {
+                            let next_is_val = it
+                                .peek()
+                                .is_some_and(|s| s == "auto" || s.parse::<u64>().is_ok());
+                            if next_is_val {
+                                let val = it.next().unwrap();
+                                if val == "auto" {
+                                    opts.epoch_reset = Some(0);
+                                } else {
+                                    let k = val.parse::<u64>().unwrap();
+                                    ensure!(k > 0, "--epoch-reset count must be positive or `auto`");
+                                    opts.epoch_reset = Some(k);
+                                }
+                            } else {
+                                opts.epoch_reset = Some(0);
+                            }
+                        }
+                        "--gc-heap-mib" => {
+                            let mib: u64 = it
+                                .next()
+                                .context("--gc-heap-mib requires MiB")?
+                                .parse()
+                                .context("invalid --gc-heap-mib value")?;
+                            ensure!(mib > 0, "--gc-heap-mib must be positive");
+                            opts.gc_heap_mib = Some(mib);
+                        }
+                        "--gc-nursery-mib" => {
+                            let val = it.next().context("--gc-nursery-mib requires MiB or `full`")?;
+                            if val == "full" {
+                                opts.gc_nursery_bytes = Some(u32::MAX);
+                            } else {
+                                let mib: u32 = val
+                                    .parse()
+                                    .context("invalid --gc-nursery-mib value")?;
+                                ensure!(mib > 0, "--gc-nursery-mib must be positive or `full`");
+                                opts.gc_nursery_bytes = Some(mib.saturating_mul(1 << 20));
+                            }
+                        }
+                        "--turn-gc" => opts.turn_boundary_gc = Some(true),
+                        "--no-turn-gc" => opts.turn_boundary_gc = Some(false),
+                        "--compact-l1" => opts.compact_before_l1 = Some(true),
+                        "--no-compact-l1" => opts.compact_before_l1 = Some(false),
+                        "--precommit-nursery" => opts.precommit_l1_nursery = Some(true),
+                        "--no-precommit-nursery" => opts.precommit_l1_nursery = Some(false),
                         // Accepted for compatibility: workers no longer use the request ring.
                         "--spsc-spin-us" => {
                             opts.spsc_spin_us = it
@@ -6556,6 +6862,248 @@ __es.module_host = (_op, path) => tbl.get(path) || "miss";
             );
             assert_eq!(stats_d.errors, 0);
             assert!(stats_d.total_exits <= stats_d.requests);
+        });
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn vm_serve_epoch_reset_multi_epoch_isolation_and_fallback() {
+        let cache = shared_test_cache();
+        let tmp = cache.dir.join("epoch_reset_tests");
+        fs::create_dir_all(&tmp).unwrap();
+
+        let app_js = tmp.join("epoch_app.js");
+        fs::write(
+            &app_js,
+            r#"
+let epochHits = 0;
+serve((req) => {
+  epochHits += 1;
+  const u = new URL(req.url);
+  if (u.pathname === "/huge") {
+    // Allocate > 5 MiB of short-lived JS objects/strings in a single turn to
+    // exceed the 4 MiB bump arena and verify safe Wasmtime GC fallback.
+    let acc = 0;
+    for (let i = 0; i < 6000; i++) {
+      const s = "payload-" + i + "-" + "x".repeat(512);
+      const arr = [s, i, i + 1, i + 2];
+      acc += arr[0].length;
+    }
+    return new Response("huge:" + epochHits + ":" + acc);
+  }
+  if (u.pathname === "/alloc") {
+    // Moderate ~256 KiB per-request allocation for adaptive watermark tests.
+    let n = 0;
+    for (let i = 0; i < 400; i++) {
+      const s = "item-" + i + "-" + "y".repeat(256);
+      n += s.length;
+    }
+    return new Response("alloc:" + epochHits + ":" + n);
+  }
+  return new Response("hit:" + epochHits);
+});
+"#,
+        )
+        .unwrap();
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_stack_size(crate::GUEST_THREAD_STACK_BYTES)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let client = reqwest::Client::new();
+
+            // Part 1: Fixed epoch of K=4 requests with 4 MiB bump arena:
+            //   - Normal epochs run with 0 tracing GCs and reset cleanly after 4 reqs.
+            //   - Single oversized turn (/huge) safely falls back to tracing GC, returns 200,
+            //     counts as fallback_gc_resets, and resets immediately afterward.
+            let srv = serve::VmHttpServer::start(&serve::VmServeOptions {
+                input: app_js.clone(),
+                listen: ([127, 0, 0, 1], 0).into(),
+                workers: 1,
+                epoch_reset: Some(4),
+                gc_heap_mib: Some(4),
+                cache_dir: Some(cache.dir.clone()),
+                unikernel_elf: None,
+                queue_capacity: 64,
+                ..Default::default()
+            })
+            .await
+            .expect("starting epoch-reset VmHttpServer (K=4)");
+            let addr = srv.address;
+
+            // Epoch 1: state accumulates across 4 requests, then surgical RESET_DIRTY fires.
+            for expected in 1..=4 {
+                let r = client.get(format!("http://{addr}/inc")).send().await.unwrap();
+                assert_eq!(r.status(), 200);
+                assert_eq!(r.text().await.unwrap(), format!("hit:{expected}"));
+            }
+            // Epoch 2, request 1: zero state bleed across epoch boundary -> counter restarts at 1!
+            let r = client.get(format!("http://{addr}/inc")).send().await.unwrap();
+            assert_eq!(r.status(), 200);
+            assert_eq!(r.text().await.unwrap(), "hit:1");
+
+            // Epoch 2, request 2: oversized single turn exceeds 4 MiB bump arena -> safe GC fallback!
+            let r = client.get(format!("http://{addr}/huge")).send().await.unwrap();
+            assert_eq!(r.status(), 200);
+            let body = r.text().await.unwrap();
+            assert!(body.starts_with("huge:2:"), "unexpected /huge reply: {body}");
+
+            // Post-fallback request: immediate surgical reset means counter is back at 1!
+            let r = client.get(format!("http://{addr}/inc")).send().await.unwrap();
+            assert_eq!(r.status(), 200);
+            assert_eq!(r.text().await.unwrap(), "hit:1");
+
+            let stats = srv.shutdown().await.unwrap();
+            assert_eq!(stats.errors, 0);
+            assert_eq!(stats.requests, 7);
+            assert!(
+                stats.resets >= 2,
+                "expected at least epoch-boundary + fallback resets, got {}",
+                stats.resets
+            );
+            assert!(
+                stats.fallback_gc_resets >= 1,
+                "expected fallback_gc_resets >= 1 after /huge, got {}",
+                stats.fallback_gc_resets
+            );
+
+            // Part 2: Adaptive watermark (`--epoch-reset auto`) with 8 MiB arena:
+            // triggers surgical RESET_DIRTY before any tracing GC occurs!
+            let auto_srv = serve::VmHttpServer::start(&serve::VmServeOptions {
+                input: app_js,
+                listen: ([127, 0, 0, 1], 0).into(),
+                workers: 1,
+                epoch_reset: Some(0),
+                gc_heap_mib: Some(8),
+                cache_dir: Some(cache.dir.clone()),
+                unikernel_elf: None,
+                queue_capacity: 64,
+                ..Default::default()
+            })
+            .await
+            .expect("starting adaptive epoch-reset VmHttpServer");
+            let auto_addr = auto_srv.address;
+
+            let mut saw_reset_back_to_one = false;
+            for i in 0..35 {
+                let r = client
+                    .get(format!("http://{auto_addr}/alloc"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), 200);
+                let text = r.text().await.unwrap();
+                if i > 0 && text.starts_with("alloc:1:") {
+                    saw_reset_back_to_one = true;
+                }
+            }
+            let auto_stats = auto_srv.shutdown().await.unwrap();
+            assert_eq!(auto_stats.errors, 0);
+            assert!(
+                saw_reset_back_to_one,
+                "adaptive watermark should have reset epoch state at least once"
+            );
+            assert!(
+                auto_stats.resets >= 1,
+                "expected watermark resets >= 1, got {}",
+                auto_stats.resets
+            );
+            assert_eq!(
+                auto_stats.gc_minors, 0,
+                "adaptive epoch bump should incur 0 minor GCs"
+            );
+            assert_eq!(
+                auto_stats.gc_fulls, 0,
+                "adaptive epoch bump should incur 0 full GCs"
+            );
+            assert_eq!(auto_stats.fallback_gc_resets, 0);
+        });
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn vm_serve_turn_boundary_gc_zero_full_collections() {
+        let cache = shared_test_cache();
+        let tmp = cache.dir.join("turn_gc_tests");
+        fs::create_dir_all(&tmp).unwrap();
+
+        let ssr_js = tmp.join("turn_gc_ssr.js");
+        fs::write(
+            &ssr_js,
+            r#"
+const items = Array.from({ length: 24 }, (_, i) => ({ id: i, name: "Plan-" + i }));
+let reqCount = 0;
+serve((req) => {
+  reqCount += 1;
+  const u = new URL(req.url);
+  const tag = u.searchParams.get("t") || "a";
+  let out = "<!doctype html><ul>";
+  for (let round = 0; round < 16; round++) {
+    const mapped = items.map((it) => ({
+      html: "<li data-t='" + tag + "'>" + it.name + ":" + round + "</li>",
+      len: it.name.length + round,
+    }));
+    if (round === 0) {
+      for (let i = 0; i < mapped.length; i++) out += mapped[i].html;
+    }
+  }
+  out += "</ul>#" + reqCount;
+  return new Response(out, { headers: { "content-type": "text/html" } });
+});
+"#,
+        )
+        .unwrap();
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_stack_size(crate::GUEST_THREAD_STACK_BYTES)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let client = reqwest::Client::new();
+            let srv = serve::VmHttpServer::start(&serve::VmServeOptions {
+                input: ssr_js,
+                listen: ([127, 0, 0, 1], 0).into(),
+                workers: 1,
+                gc_heap_mib: Some(16),
+                turn_boundary_gc: Some(true),
+                cache_dir: Some(cache.dir.clone()),
+                unikernel_elf: None,
+                queue_capacity: 64,
+                ..Default::default()
+            })
+            .await
+            .expect("starting turn-gc VmHttpServer");
+            let addr = srv.address;
+
+            for i in 1..=80 {
+                let r = client
+                    .get(format!("http://{addr}/ssr?t=v{i}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), 200);
+                let body = r.text().await.unwrap();
+                assert!(body.ends_with(&format!("#{i}")), "bad body on req {i}");
+            }
+            let stats = srv.shutdown().await.unwrap();
+            assert_eq!(stats.errors, 0);
+            assert_eq!(stats.requests, 80);
+            assert_eq!(
+                stats.gc_fulls, 0,
+                "turn-boundary minor GC should avoid full Mark-Compact collections"
+            );
+            assert!(
+                stats.gc_minors >= 1,
+                "expected at least one turn-boundary minor GC, got {}",
+                stats.gc_minors
+            );
         });
     }
 }
