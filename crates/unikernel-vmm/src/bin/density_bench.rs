@@ -15,9 +15,10 @@
 //!   --bin density_bench -- [vm_count] [num_workers] [turns_per_vm]
 //! ```
 //! Defaults: `vm_count = 5000`, `num_workers = 20` (`250` VMs/process), `turns_per_vm = 4` (`20,000` reqs).
+//! Set `OFFSCRIPT_DENSITY_SMAPS_VMA=1` to print per-VMA `/proc/<pid>/smaps` deltas per phase.
 
 use anyhow::{Context, Result, bail, ensure};
-use offscript_unikernel_abi::CALL_OFFSCRIPT_RUN;
+use offscript_unikernel_abi::{CALL_OFFSCRIPT_RUN, PAGE_SIZE};
 use offscript_unikernel_vmm::pool::{
     SharedKvmContext, SmapsRollup, TenantApp, VmShellPool, available_worker_cores,
     pin_current_thread_to_core, read_max_map_count, read_open_fd_count_for_pid, read_rlimit_nofile,
@@ -25,6 +26,7 @@ use offscript_unikernel_vmm::pool::{
 };
 use offscript_unikernel_vmm::snapshot::{MaterializedSnapshot, SnapshotLayer, WarmVm, sha256_bytes};
 use offscript_unikernel_vmm::{RunRequest, UnikernelImage, precompile_for_unikernel};
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::fd::{FromRawFd, RawFd};
 use std::path::{Path, PathBuf};
@@ -126,6 +128,149 @@ fn percentile(sorted: &[u64], num: usize, den: usize) -> u64 {
     }
     let idx = ((sorted.len() - 1) * num) / den;
     sorted[idx]
+}
+
+fn vma_smaps_enabled() -> bool {
+    std::env::var("OFFSCRIPT_DENSITY_SMAPS_VMA")
+        .map(|v| !v.is_empty() && v != "0")
+        .unwrap_or(false)
+}
+
+fn prefault_clean_view_pages(tpl: &MaterializedSnapshot, pages: &[(u32, [u8; 4096])]) {
+    let slice = tpl.clean_slice();
+    let page = PAGE_SIZE as usize;
+    let mut acc = 0u8;
+    for &(page_idx, _) in pages {
+        if let Some(&b) = slice.get((page_idx as usize) * page) {
+            acc ^= std::hint::black_box(b);
+        }
+    }
+    std::hint::black_box(acc);
+}
+
+#[derive(Debug, Default, Clone)]
+struct VmaGroupStats {
+    vma_count: usize,
+    rss_kib: i64,
+    pss_kib: i64,
+    priv_dirty_kib: i64,
+    shared_dirty_kib: i64,
+    shared_clean_kib: i64,
+    priv_clean_kib: i64,
+    anon_kib: i64,
+    anon_huge_kib: i64,
+    shmem_pmd_kib: i64,
+}
+
+type VmaSnapshot = BTreeMap<(String, String, usize), VmaGroupStats>;
+
+fn read_vma_snapshot(pids: &[i32]) -> Result<VmaSnapshot> {
+    let mut out: VmaSnapshot = BTreeMap::new();
+    for &pid in pids {
+        let text = std::fs::read_to_string(format!("/proc/{pid}/smaps"))
+            .with_context(|| format!("reading /proc/{pid}/smaps"))?;
+        let mut cur_key: Option<(String, String, usize)> = None;
+        let mut cur = VmaGroupStats::default();
+        let flush = |out: &mut VmaSnapshot, key: Option<(String, String, usize)>, st: VmaGroupStats| {
+            if let Some(k) = key {
+                let e = out.entry(k).or_default();
+                e.vma_count += 1;
+                e.rss_kib += st.rss_kib;
+                e.pss_kib += st.pss_kib;
+                e.priv_dirty_kib += st.priv_dirty_kib;
+                e.shared_dirty_kib += st.shared_dirty_kib;
+                e.shared_clean_kib += st.shared_clean_kib;
+                e.priv_clean_kib += st.priv_clean_kib;
+                e.anon_kib += st.anon_kib;
+                e.anon_huge_kib += st.anon_huge_kib;
+                e.shmem_pmd_kib += st.shmem_pmd_kib;
+            }
+        };
+        for line in text.lines() {
+            if let Some((range_and_perms, _)) = line.split_once(' ')
+                && range_and_perms.contains('-')
+                && !line.starts_with(char::is_whitespace)
+                && !line.contains(": ")
+            {
+                flush(&mut out, cur_key.take(), std::mem::take(&mut cur));
+                let mut parts = line.split_whitespace();
+                let range = parts.next().unwrap_or("");
+                let perms = parts.next().unwrap_or("").to_string();
+                let _off = parts.next();
+                let _dev = parts.next();
+                let _ino = parts.next();
+                let name = parts.collect::<Vec<_>>().join(" ");
+                let name = if name.is_empty() { "[anon]".to_string() } else { name };
+                let size_kib = range
+                    .split_once('-')
+                    .and_then(|(s, e)| {
+                        let start = u64::from_str_radix(s, 16).ok()?;
+                        let end = u64::from_str_radix(e, 16).ok()?;
+                        Some(((end - start) / 1024) as usize)
+                    })
+                    .unwrap_or(0);
+                cur_key = Some((name, perms, size_kib));
+                continue;
+            }
+            let parse_val = |rest: &str| {
+                rest.split_whitespace()
+                    .next()
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .unwrap_or(0)
+            };
+            if let Some(rest) = line.strip_prefix("Rss:") {
+                cur.rss_kib = parse_val(rest);
+            } else if let Some(rest) = line.strip_prefix("Pss:") {
+                cur.pss_kib = parse_val(rest);
+            } else if let Some(rest) = line.strip_prefix("Private_Dirty:") {
+                cur.priv_dirty_kib = parse_val(rest);
+            } else if let Some(rest) = line.strip_prefix("Shared_Dirty:") {
+                cur.shared_dirty_kib = parse_val(rest);
+            } else if let Some(rest) = line.strip_prefix("Shared_Clean:") {
+                cur.shared_clean_kib = parse_val(rest);
+            } else if let Some(rest) = line.strip_prefix("Private_Clean:") {
+                cur.priv_clean_kib = parse_val(rest);
+            } else if let Some(rest) = line.strip_prefix("Anonymous:") {
+                cur.anon_kib = parse_val(rest);
+            } else if let Some(rest) = line.strip_prefix("AnonHugePages:") {
+                cur.anon_huge_kib = parse_val(rest);
+            } else if let Some(rest) = line.strip_prefix("ShmemPmdMapped:") {
+                cur.shmem_pmd_kib = parse_val(rest);
+            }
+        }
+        flush(&mut out, cur_key.take(), cur);
+    }
+    Ok(out)
+}
+
+fn print_vma_diff(label: &str, base: &VmaSnapshot, cur: &VmaSnapshot) {
+    println!("  [smaps VMA diff: {label}]");
+    let mut keys: Vec<_> = base.keys().chain(cur.keys()).cloned().collect();
+    keys.sort();
+    keys.dedup();
+    let mut rows = Vec::new();
+    for k in keys {
+        let b = base.get(&k).cloned().unwrap_or_default();
+        let c = cur.get(&k).cloned().unwrap_or_default();
+        let d_rss = c.rss_kib - b.rss_kib;
+        let d_pss = c.pss_kib - b.pss_kib;
+        let d_pd = c.priv_dirty_kib - b.priv_dirty_kib;
+        let d_sd = c.shared_dirty_kib - b.shared_dirty_kib;
+        let d_sc = c.shared_clean_kib - b.shared_clean_kib;
+        let d_pc = c.priv_clean_kib - b.priv_clean_kib;
+        let d_an = c.anon_kib - b.anon_kib;
+        let d_ah = c.anon_huge_kib - b.anon_huge_kib;
+        let d_sp = c.shmem_pmd_kib - b.shmem_pmd_kib;
+        if d_rss != 0 || d_pss != 0 || d_pd != 0 || d_sd != 0 || d_an != 0 {
+            rows.push((d_pd.abs(), d_pss.abs(), k, b.vma_count, c.vma_count, d_rss, d_pss, d_pd, d_sd, d_sc, d_pc, d_an, d_ah, d_sp));
+        }
+    }
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    for (_, _, (name, perms, sz), bc, cc, d_rss, d_pss, d_pd, d_sd, d_sc, d_pc, d_an, d_ah, d_sp) in rows {
+        println!(
+            "    {perms} sz={sz:>7}K vmas={bc:>4}->{cc:<4} dRSS={d_rss:>7}K dPSS={d_pss:>7}K dPrivD={d_pd:>7}K dShrD={d_sd:>7}K dShrC={d_sc:>7}K dPrivC={d_pc:>6}K dAnon={d_an:>7}K dTHP={d_ah:>6}K dShm2M={d_sp:>6}K  {name}"
+        );
+    }
 }
 
 fn sum_smaps(pids: &[i32]) -> Result<SmapsRollup> {
@@ -302,6 +447,12 @@ fn run_worker_child(
                 );
                 checked[tidx] = true;
             }
+        }
+        if vms.len() >= TENANT_SPECS.len() {
+            ensure!(
+                checked.iter().all(|&c| c),
+                "worker 0 post-reclaim sanity check missed tenants: {checked:?}"
+            );
         }
 
         // Cross-tenant hot-swap benchmark on live shell `vms[0]` while all 5,000 VMs remain live.
@@ -513,13 +664,37 @@ fn main() -> Result<()> {
         l0_decoded.pages.len(),
         l0_zstd.len() / 1024,
     );
+    // Prefault populated pages of each shared read-only `clean_view` in the
+    // parent before `fork()` (matching `Slot 0`, whose pages are already mapped
+    // in the parent). Without this, any worker that is the sole mapper of a
+    // tenant's `clean_view` (e.g. `num_workers == 1`, or a page faulted by
+    // only one worker) hits `mapcount == 1`, and Linux `/proc/<pid>/smaps`
+    // classifies dirty tmpfs/shmem pages at `mapcount == 1` as `Private_Dirty`
+    // even in a `PROT_READ | MAP_SHARED` VMA.
+    prefault_clean_view_pages(&l0_template, &l0_decoded.pages);
+    for app in &tenants {
+        prefault_clean_view_pages(&app.l1_template, &l0_decoded.pages);
+        prefault_clean_view_pages(&app.l1_template, &app.l1_layer.pages);
+    }
+
     // Flush stdout before fork() so buffered lines are never duplicated.
     let _ = std::io::stdout().flush();
 
-    // Partition VM IDs across worker processes.
+    // Partition VM IDs across worker processes in contiguous ranges so every
+    // worker hosts a balanced mix of all tenants (modulo sharding with
+    // `num_workers` a multiple of `TENANT_SPECS.len()` would pin each tenant
+    // to a subset of workers—at `num_workers == 4`, a single worker per
+    // tenant—leaving shared template `clean_view` pages at `mapcount == 1`,
+    // which Linux `/proc/<pid>/smaps` accounts as `Private_Dirty`, and also
+    // leaving worker 0 with only tenant 0 for Phase D's post-reclaim check).
     let mut worker_vm_ids: Vec<Vec<usize>> = (0..num_workers).map(|_| Vec::new()).collect();
-    for vm_id in 0..vm_count {
-        worker_vm_ids[vm_id % num_workers].push(vm_id);
+    let base_vms = vm_count / num_workers;
+    let extra_vms = vm_count % num_workers;
+    let mut next_vm_id = 0usize;
+    for (w, shard) in worker_vm_ids.iter_mut().enumerate() {
+        let count = base_vms + usize::from(w < extra_vms);
+        shard.extend(next_vm_id..next_vm_id + count);
+        next_vm_id += count;
     }
 
     let mut child_pids = Vec::with_capacity(num_workers);
@@ -575,8 +750,12 @@ fn main() -> Result<()> {
     for rx in &mut rsp_rxs {
         ensure!(read_u64(rx)? == 1, "worker baseline sync failed");
     }
+    let dump_vma_smaps = vma_smaps_enabled();
     let fds_before = sum_fds(&child_pids);
     let smaps_before = sum_smaps(&child_pids)?;
+    let vmas_before = dump_vma_smaps
+        .then(|| read_vma_snapshot(&child_pids))
+        .transpose()?;
 
     // -----------------------------------------------------------------------
     // Phase A: Parallel 5,000-VM Spawn + L0+L1 Restore across all workers
@@ -594,6 +773,9 @@ fn main() -> Result<()> {
 
     let fds_live = sum_fds(&child_pids);
     let smaps_idle = sum_smaps(&child_pids)?;
+    let vmas_idle = dump_vma_smaps
+        .then(|| read_vma_snapshot(&child_pids))
+        .transpose()?;
     let spawn_ms = spawn_dur.as_secs_f64() * 1000.0;
     let amortized_us = spawn_dur.as_secs_f64() * 1e6 / vm_count as f64;
     println!(
@@ -604,6 +786,9 @@ fn main() -> Result<()> {
         fds_live.saturating_sub(fds_before)
     );
     print_smaps_delta("Idle warm VMs:", smaps_before, smaps_idle, vm_count);
+    if let (Some(base), Some(cur)) = (&vmas_before, &vmas_idle) {
+        print_vma_diff("idle - before", base, cur);
+    }
 
     // -----------------------------------------------------------------------
     // Phase B: Multi-Core Live JS Request Serving Across All 5,000 Live VMs
@@ -625,6 +810,9 @@ fn main() -> Result<()> {
     }
     let req_secs = t_req.elapsed().as_secs_f64();
     let smaps_active = sum_smaps(&child_pids)?;
+    let vmas_active = dump_vma_smaps
+        .then(|| read_vma_snapshot(&child_pids))
+        .transpose()?;
 
     all_lats.sort_unstable();
     warm_lats.sort_unstable();
@@ -666,6 +854,9 @@ fn main() -> Result<()> {
         );
     }
     print_smaps_delta("Post-requests VMs:", smaps_before, smaps_active, vm_count);
+    if let (Some(base), Some(cur)) = (&vmas_before, &vmas_active) {
+        print_vma_diff("active - before", base, cur);
+    }
 
     // -----------------------------------------------------------------------
     // Phase C: Parallel Idle CoW Reclaim (`reset_and_reclaim_idle`)
@@ -679,6 +870,9 @@ fn main() -> Result<()> {
     }
     let reclaim_ms = t_reclaim.elapsed().as_secs_f64() * 1000.0;
     let smaps_reclaimed = sum_smaps(&child_pids)?;
+    let vmas_reclaimed = dump_vma_smaps
+        .then(|| read_vma_snapshot(&child_pids))
+        .transpose()?;
 
     println!("\n[Phase C] Idle CoW Reclaim (`reset_and_reclaim_idle` across all {vm_count} live VMs):");
     println!(
@@ -686,6 +880,9 @@ fn main() -> Result<()> {
         reclaim_ms * 1000.0 / vm_count as f64
     );
     print_smaps_delta("Post-reclaim VMs:", smaps_before, smaps_reclaimed, vm_count);
+    if let (Some(base), Some(cur)) = (&vmas_before, &vmas_reclaimed) {
+        print_vma_diff("reclaimed - before", base, cur);
+    }
 
     // -----------------------------------------------------------------------
     // Phase D: Post-Reclaim Sanity + Sub-50 us Tenant Hot-Swap Benchmark
