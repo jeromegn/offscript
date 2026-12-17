@@ -596,7 +596,10 @@ pub(crate) fn compile_whole_vm_module(
         table,
         needs,
         &base,
-        crate::JavascriptOptions::default(),
+        crate::JavascriptOptions {
+            host_fetch: true,
+            ..Default::default()
+        },
         false,
         Some((vm_prelude, vm_epilogue)),
     )?;
@@ -636,6 +639,133 @@ const HTTP_DEFAULT: &str = "\n\
     if (!__fsReady() && __fsDefault !== null && (typeof __fsDefault === 'object' || typeof __fsDefault === 'function') && typeof __fsDefault.fetch === 'function') {\n\
     serve(function (request) { return __fsDefault.fetch(request); });\n\
     }\n";
+
+#[cfg(feature = "http")]
+#[cfg_attr(not(all(target_os = "linux", target_arch = "x86_64", feature = "unikernel-vm")), allow(dead_code))]
+const VM_HTTP_DEFAULT: &str = "\n\
+    if (!__fsReady() && __fsDefault !== null) {\n\
+      if ((typeof __fsDefault === 'object' || typeof __fsDefault === 'function') && typeof __fsDefault.fetch === 'function') {\n\
+        serve(function (request) { return __fsDefault.fetch(request); });\n\
+      } else if (typeof __fsDefault === 'function') {\n\
+        serve(__fsDefault);\n\
+      }\n\
+    }\n";
+
+#[cfg(feature = "http")]
+#[cfg_attr(not(all(target_os = "linux", target_arch = "x86_64", feature = "unikernel-vm")), allow(dead_code))]
+fn is_package_subpath_specifier(spec: &str) -> bool {
+    if spec.starts_with("./") || spec.starts_with("../") || spec.starts_with('/') {
+        return false;
+    }
+    if let Some(rest) = spec.strip_prefix('@') {
+        // `@scope/pkg` has 1 slash; `@scope/pkg/sub` has >= 2 slashes.
+        rest.matches('/').count() >= 2
+    } else {
+        spec.contains('/')
+    }
+}
+
+/// Try compiling the JavaScript ES module graph at `entry` as a `Variant::Http`
+/// whole-program `.wasm` for `offscript vm serve --whole-program`.
+/// Returns `Ok(None)` when the graph uses a feature requiring the full
+/// `Variant::Script + VM_HTTP_EPILOGUE` bridge (top-level await, async
+/// iteration, outbound `fetch()`, `ReadableStream` SSE, Web Crypto, etc.).
+#[cfg(feature = "http")]
+#[cfg_attr(not(all(target_os = "linux", target_arch = "x86_64", feature = "unikernel-vm")), allow(dead_code))]
+pub(crate) fn try_compile_whole_http_vm(
+    entry: &Path,
+) -> Result<Option<(crate::Artifact, Vec<PathBuf>)>> {
+    let (mut modules, mut table, needs, paths) =
+        graph(entry, false, crate::WebLinking::Names, false)?;
+    if needs.async_iteration_in.is_some() || modules.is_empty() {
+        return Ok(None);
+    }
+    let is_node_module: Vec<bool> = paths
+        .iter()
+        .map(|p| {
+            p.components()
+                .any(|c| matches!(c, Component::Normal(n) if n == "node_modules"))
+        })
+        .collect();
+    let key_to_idx: std::collections::HashMap<&str, usize> = modules
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (m.key.as_str(), i))
+        .collect();
+    let mut strict_web_check = vec![false; modules.len()];
+    let mut subpath_queue = VecDeque::new();
+    for (i, &in_nm) in is_node_module.iter().enumerate() {
+        if !in_nm {
+            strict_web_check[i] = true;
+            let prefix = format!("{}\0", modules[i].key);
+            for (edge_key, target_key) in &table {
+                if let Some(rest) = edge_key.strip_prefix(&prefix)
+                    && let Some((spec, _)) = rest.rsplit_once('\0')
+                    && is_package_subpath_specifier(spec)
+                    && let Some(&target_idx) = key_to_idx.get(target_key.as_str())
+                    && !strict_web_check[target_idx]
+                {
+                    strict_web_check[target_idx] = true;
+                    subpath_queue.push_back(target_idx);
+                }
+            }
+        }
+    }
+    while let Some(idx) = subpath_queue.pop_front() {
+        let prefix = format!("{}\0", modules[idx].key);
+        for (edge_key, target_key) in &table {
+            if edge_key.starts_with(&prefix)
+                && let Some(&target_idx) = key_to_idx.get(target_key.as_str())
+                && !strict_web_check[target_idx]
+            {
+                strict_web_check[target_idx] = true;
+                subpath_queue.push_back(target_idx);
+            }
+        }
+    }
+    for (module, check_web) in modules.iter().zip(strict_web_check) {
+        if !crate::http::guest::variant_http_source_eligible(&module.source, check_web) {
+            return Ok(None);
+        }
+    }
+    let base = std::fs::canonicalize(entry)?
+        .parent()
+        .map(|dir| format!("{}/", dir.display()))
+        .unwrap_or_default();
+    let entry_key = modules[0].key.clone();
+    let has_default = exports_default(&modules[0].source);
+    let wrapper_source = if has_default {
+        format!(
+            "{}\nimport __fsDefault from {};{VM_HTTP_DEFAULT}",
+            crate::http::guest::VM_VARIANT_HTTP_PRELUDE,
+            serde_json::to_string(&entry_key)?,
+        )
+    } else {
+        format!(
+            "{}\nimport {};\n",
+            crate::http::guest::VM_VARIANT_HTTP_PRELUDE,
+            serde_json::to_string(&entry_key)?,
+        )
+    };
+    table.insert(format!("{HTTP_ENTRY}\0{entry_key}\00"), entry_key);
+    modules.insert(
+        0,
+        Module {
+            key: HTTP_ENTRY.to_owned(),
+            source: wrapper_source,
+        },
+    );
+    let artifact = compile_whole(
+        modules,
+        table,
+        needs,
+        &base,
+        crate::JavascriptOptions::default(),
+        true,
+        None,
+    )?;
+    Ok(Some((artifact, paths)))
+}
 
 /// Whether the module `source` has a default export.
 #[cfg(feature = "http")]

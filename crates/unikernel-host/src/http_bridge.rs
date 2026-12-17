@@ -25,11 +25,11 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use offscript_unikernel_abi::{
     HTTP_EGRESS_BIN_MAGIC, HTTP_EGRESS_FLAG_IN_FLIGHT, HTTP_EGRESS_PREFIX_BINARY,
-    HTTP_INGRESS_BIN_MAGIC, HTTP_INGRESS_PREFIX_BINARY, HTTP_METHOD_CUSTOM, HTTP_METHOD_DELETE,
-    HTTP_METHOD_GET, HTTP_METHOD_HEAD, HTTP_METHOD_OPTIONS, HTTP_METHOD_PATCH, HTTP_METHOD_POST,
-    HTTP_METHOD_PUT, HTTP_REQ_FLAG_BINARY_BODY, HTTP_REQ_FLAG_HAS_HEADERS,
-    HTTP_REQ_FLAG_HAS_TEXT_BODY, HTTP_REQ_FLAG_LAZY, HTTP_REQ_FLAG_TEXT_ASCII,
-    HTTP_STREAM_FLAG_BODY, HTTP_STREAM_FLAG_EOF,
+    HTTP_INGRESS_BIN_MAGIC, HTTP_INGRESS_PACKET_BATCH_MAGIC, HTTP_INGRESS_PREFIX_BINARY,
+    HTTP_METHOD_CUSTOM, HTTP_METHOD_DELETE, HTTP_METHOD_GET, HTTP_METHOD_HEAD,
+    HTTP_METHOD_OPTIONS, HTTP_METHOD_PATCH, HTTP_METHOD_POST, HTTP_METHOD_PUT,
+    HTTP_REQ_FLAG_BINARY_BODY, HTTP_REQ_FLAG_HAS_HEADERS, HTTP_REQ_FLAG_HAS_TEXT_BODY,
+    HTTP_REQ_FLAG_LAZY, HTTP_REQ_FLAG_TEXT_ASCII, HTTP_STREAM_FLAG_BODY, HTTP_STREAM_FLAG_EOF,
     HTTP_STREAM_FLAG_ERROR, HTTP_STREAM_FLAG_HEAD,
 };
 use wasmtime::{AnyRef, Instance, Result, Rooted, Store, Val, bail, ensure, format_err};
@@ -2590,4 +2590,1218 @@ fn write_single_error_slot4(
     out.extend_from_slice(TEXT_500);
     out.extend_from_slice(msg);
     Ok(DispatchOutcome::Egress)
+}
+
+// ---------------------------------------------------------------------------
+// Direct `Variant::Http` (`offscript.http.dispatch`) Batched Slot 2 -> Slot 4 Bridge
+// ---------------------------------------------------------------------------
+
+/// Frame capacity for `Variant::Http` modules (`src/http/guest.rs::FRAME_CAPACITY`).
+pub const VARIANT_HTTP_FRAME_CAPACITY: usize = 2 * 1024 * 1024;
+const VARIANT_HTTP_HEADER_SIZE: usize = 20;
+const VARIANT_HTTP_MAX_METADATA: usize = 64 * 1024;
+const VARIANT_HTTP_COMPACT: u32 = 1 << 31;
+const VARIANT_HTTP_BULK_BODY: u32 = 1 << 30;
+const VARIANT_HTTP_BULK_THRESHOLD: usize = 1024;
+
+struct VariantBulkTransfer {
+    version: i32,
+    dispatch_ref: wasmtime::TypedFunc<Rooted<wasmtime::ArrayRef>, i32>,
+    allocator: wasmtime::ArrayRefPre,
+    head: wasmtime::Global,
+    count: wasmtime::Global,
+}
+
+enum DeferredVariantTurn {
+    None,
+    /// Completed `FSB1` frame bytes that overflowed the remaining Slot 4 batch window.
+    ReadyFrame(Vec<u8>),
+    /// Request `req_id` yielded inside a multi-request batch on guest `setTimeout`s.
+    PendingTimers {
+        req_id: u32,
+        timers: Vec<(u32, u64)>,
+    },
+}
+
+/// Guest-side driver for whole-program `Variant::Http` (`offscript.http.dispatch`)
+/// modules (and raw `offscript.http.dispatch` WAT modules).
+///
+/// Serves `1..=32` pre-framed `FSQ2` requests from Slot 2 directly into Wasm
+/// linear memory (`fs_http_in`) or `BulkTransfer` GC arrays (`>= 1 KiB`),
+/// writing wire responses from `fs_http_out` / `$fs_http_bulk_head` straight
+/// into Slot 4 `FSB1` frames with zero per-request host allocations and zero
+/// UTF-16 request slicing.
+pub struct VariantHttpBridge {
+    dispatch: wasmtime::TypedFunc<i32, i32>,
+    mem: wasmtime::Memory,
+    in_global: wasmtime::Global,
+    out_global: wasmtime::Global,
+    out_len_global: wasmtime::Global,
+    fixed_io: Option<(usize, usize)>,
+    bulk: Option<VariantBulkTransfer>,
+    deferred: RefCell<DeferredVariantTurn>,
+}
+
+#[inline(always)]
+fn read_u32_le(buf: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([buf[at], buf[at + 1], buf[at + 2], buf[at + 3]])
+}
+
+#[inline(always)]
+fn is_hop_by_hop_header(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"connection"
+            | b"keep-alive"
+            | b"transfer-encoding"
+            | b"content-length"
+            | b"te"
+            | b"trailer"
+            | b"upgrade"
+    )
+}
+
+/// Transcode `Variant::Http` compact header pairs (`[u32 count]([u32 klen][k][u32 vlen][utf8_latin1(v)])*`)
+/// directly into `FSB1` header records at `dst[cur..]`, returning `(new_cur, kept_count)`.
+#[inline]
+fn write_variant_headers_to_fsb1(
+    mut meta: &[u8],
+    has_headers: bool,
+    dst: &mut [u8],
+    mut cur: usize,
+) -> Option<(usize, u16)> {
+    if !has_headers {
+        return meta.is_empty().then_some((cur, 0));
+    }
+    if meta.len() < 4 {
+        return None;
+    }
+    let raw_count = read_u32_le(meta, 0) as usize;
+    meta = &meta[4..];
+    if raw_count > 256 {
+        return None;
+    }
+    let mut kept = 0u16;
+    for _ in 0..raw_count {
+        if meta.len() < 4 {
+            return None;
+        }
+        let klen = read_u32_le(meta, 0) as usize;
+        meta = &meta[4..];
+        if klen > meta.len() || klen > u16::MAX as usize {
+            return None;
+        }
+        let (k, rest) = meta.split_at(klen);
+        if rest.len() < 4 {
+            return None;
+        }
+        let vlen = read_u32_le(rest, 0) as usize;
+        meta = &rest[4..];
+        if vlen > meta.len() {
+            return None;
+        }
+        let (v, tail) = meta.split_at(vlen);
+        meta = tail;
+        if is_hop_by_hop_header(k) {
+            continue;
+        }
+        if v.is_ascii() {
+            if vlen > u16::MAX as usize {
+                return None;
+            }
+            let end = cur.checked_add(4 + klen + vlen)?;
+            if end > dst.len() {
+                return None;
+            }
+            dst[cur..cur + 2].copy_from_slice(&(klen as u16).to_le_bytes());
+            dst[cur + 2..cur + 4].copy_from_slice(&(vlen as u16).to_le_bytes());
+            dst[cur + 4..cur + 4 + klen].copy_from_slice(k);
+            dst[cur + 4 + klen..end].copy_from_slice(v);
+            cur = end;
+        } else {
+            let text = core::str::from_utf8(v).ok()?;
+            let hdr_at = cur;
+            let k_start = cur.checked_add(4)?;
+            let v_start = k_start.checked_add(klen)?;
+            if v_start > dst.len() {
+                return None;
+            }
+            dst[hdr_at..hdr_at + 2].copy_from_slice(&(klen as u16).to_le_bytes());
+            dst[k_start..v_start].copy_from_slice(k);
+            cur = v_start;
+            for ch in text.chars() {
+                let b = u8::try_from(ch as u32).ok()?;
+                if cur >= dst.len() {
+                    return None;
+                }
+                dst[cur] = b;
+                cur += 1;
+            }
+            let decoded_len = cur - v_start;
+            if decoded_len > u16::MAX as usize {
+                return None;
+            }
+            dst[hdr_at + 2..hdr_at + 4].copy_from_slice(&(decoded_len as u16).to_le_bytes());
+        }
+        kept += 1;
+    }
+    meta.is_empty().then_some((cur, kept))
+}
+
+impl VariantHttpBridge {
+    pub fn try_new(store: &mut Store<UnikernelHostState>, instance: &Instance) -> Result<Option<Self>> {
+        let (Some(disp), Some(mem), Some(in_g), Some(out_g), Some(len_g)) = (
+            instance.get_func(&mut *store, "offscript.http.dispatch"),
+            instance.get_memory(&mut *store, "memory"),
+            instance.get_global(&mut *store, "fs_http_in"),
+            instance.get_global(&mut *store, "fs_http_out"),
+            instance.get_global(&mut *store, "fs_http_out_len"),
+        ) else {
+            return Ok(None);
+        };
+
+        if let Ok(ready_fn) = instance.get_typed_func::<(), i32>(&mut *store, "offscript.http.ready") {
+            let ready = ready_fn.call(&mut *store, ())?;
+            ensure!(
+                ready == 1,
+                "serve() must register a handler before startup completes"
+            );
+        }
+
+        let mut fixed_io = None;
+        if in_g.get(&mut *store).i32() == Some(0)
+            && out_g.get(&mut *store).i32() == Some(0)
+            && matches!(in_g.ty(&*store).mutability(), wasmtime::Mutability::Var)
+            && matches!(out_g.ty(&*store).mutability(), wasmtime::Mutability::Var)
+        {
+            let input = mem.data_size(&*store);
+            let output = input + VARIANT_HTTP_FRAME_CAPACITY;
+            mem.grow(&mut *store, (2 * VARIANT_HTTP_FRAME_CAPACITY / 65536) as u64)?;
+            in_g.set(&mut *store, Val::I32(input as i32))?;
+            out_g.set(&mut *store, Val::I32(output as i32))?;
+            fixed_io = Some((input, output));
+        }
+
+        let compact_packets = instance
+            .get_global(&mut *store, "offscript.http.packet_version")
+            .is_some_and(|g| g.get(&mut *store).i32() == Some(2));
+        let bulk_version = instance
+            .get_global(&mut *store, "fs_http_bulk_version")
+            .and_then(|g| g.get(&mut *store).i32());
+        let bulk = if compact_packets && matches!(bulk_version, Some(1 | 2)) {
+            if let (Some(func), Some(head), Some(count), Some(enabled)) = (
+                instance.get_func(&mut *store, "offscript.http.dispatch_ref"),
+                instance.get_global(&mut *store, "fs_http_bulk_head"),
+                instance.get_global(&mut *store, "fs_http_bulk_count"),
+                instance.get_global(&mut *store, "fs_http_bulk_enabled"),
+            ) {
+                let arr_ty = func
+                    .ty(&*store)
+                    .param(0)
+                    .and_then(|t| t.as_ref().and_then(|r| r.heap_type().as_concrete_array()).cloned())
+                    .filter(|a| a.element_type().is_i8());
+                if let Some(arr_ty) = arr_ty
+                    && let Ok(dispatch_ref) =
+                        func.typed::<Rooted<wasmtime::ArrayRef>, i32>(&*store)
+                {
+                    let allocator = wasmtime::ArrayRefPre::new(&mut *store, arr_ty);
+                    enabled.set(&mut *store, Val::I32(1))?;
+                    Some(VariantBulkTransfer {
+                        version: bulk_version.unwrap(),
+                        dispatch_ref,
+                        allocator,
+                        head,
+                        count,
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let bridge = Self {
+            dispatch: disp.typed(&*store)?,
+            mem,
+            in_global: in_g,
+            out_global: out_g,
+            out_len_global: len_g,
+            fixed_io,
+            bulk,
+            deferred: RefCell::new(DeferredVariantTurn::None),
+        };
+
+        // Arm guest `setTimeout` emission before L1 capture so `__fsTimersReady = true`
+        // is frozen into the L1 template, and drain any immediate startup timers (`delay == 0`).
+        if compact_packets {
+            let mut start_pkt = [0u8; 24];
+            start_pkt[0..4].copy_from_slice(&(9 | VARIANT_HTTP_COMPACT).to_le_bytes());
+            start_pkt[12..16].copy_from_slice(&4u32.to_le_bytes());
+            let mut out_len = bridge.call_packet(store, &start_pkt)?;
+            let mut pending_startup = Vec::new();
+            let mut rounds = 0usize;
+            while out_len > 0 && rounds < 64 {
+                rounds += 1;
+                for cmd in bridge.decode_output_commands(store, out_len)? {
+                    match cmd {
+                        VariantCmd::TimerStart { timer_id, delay_ms } => {
+                            pending_startup.push((timer_id, delay_ms));
+                        }
+                        VariantCmd::TimerClear { timer_id } => {
+                            pending_startup.retain(|(id, _)| *id != timer_id);
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(pos) = pending_startup.iter().position(|(_, d)| *d == 0) {
+                    let (tid, _) = pending_startup.remove(pos);
+                    let mut fire = [0u8; 24];
+                    fire[0..4].copy_from_slice(&(8 | VARIANT_HTTP_COMPACT).to_le_bytes());
+                    fire[4..8].copy_from_slice(&tid.to_le_bytes());
+                    fire[12..16].copy_from_slice(&4u32.to_le_bytes());
+                    out_len = bridge.call_packet(store, &fire)?;
+                } else {
+                    break;
+                }
+            }
+            for (tid, _) in pending_startup {
+                bridge.cancel_timer_id(store, tid);
+            }
+            bridge.clear_bulk_roots(store)?;
+        }
+
+        Ok(Some(bridge))
+    }
+
+    #[inline(always)]
+    fn io_offsets(&self, store: &mut Store<UnikernelHostState>) -> (usize, usize) {
+        if let Some(pair) = self.fixed_io {
+            return pair;
+        }
+        let in_off = self.in_global.get(&mut *store).i32().unwrap_or(0) as u32 as usize;
+        let out_off = self.out_global.get(&mut *store).i32().unwrap_or(0) as u32 as usize;
+        (in_off, out_off)
+    }
+
+    #[inline]
+    fn clear_bulk_roots(&self, store: &mut Store<UnikernelHostState>) -> Result<()> {
+        if let Some(bulk) = &self.bulk {
+            bulk.head.set(&mut *store, Val::AnyRef(None))?;
+            bulk.count.set(&mut *store, Val::I32(0))?;
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn call_packet(&self, store: &mut Store<UnikernelHostState>, pkt: &[u8]) -> Result<usize> {
+        let res = if let Some(bulk) = self
+            .bulk
+            .as_ref()
+            .filter(|_| pkt.len() >= VARIANT_HTTP_BULK_THRESHOLD)
+        {
+            let mut scope = wasmtime::RootScope::new(&mut *store);
+            let arr = wasmtime::ArrayRef::new_from_i8_slice(&mut scope, &bulk.allocator, pkt)?;
+            bulk.dispatch_ref.call(&mut scope, arr)
+        } else {
+            let (in_off, _) = self.io_offsets(store);
+            if !pkt.is_empty() {
+                let data = self.mem.data_mut(&mut *store);
+                let dst = data
+                    .get_mut(in_off..in_off + pkt.len())
+                    .ok_or_else(|| format_err!("fs_http_in out of bounds"))?;
+                dst.copy_from_slice(pkt);
+            }
+            self.dispatch.call(&mut *store, pkt.len() as i32)
+        };
+        match res {
+            Ok(len) => {
+                let n = usize::try_from(len).map_err(|_| format_err!("negative HTTP output size"))?;
+                ensure!(n <= VARIANT_HTTP_FRAME_CAPACITY, "HTTP output exceeds frame capacity");
+                Ok(n)
+            }
+            Err(e) => {
+                let _ = self.clear_bulk_roots(store);
+                Err(e)
+            }
+        }
+    }
+
+    /// Copy the single bulk output body (`bulk_count == 1`, slot `0`) straight
+    /// from its GC `$fs_http_bytes` array into `dst` with zero intermediate `Vec`.
+    #[inline]
+    fn copy_single_bulk_body(
+        &self,
+        store: &mut Store<UnikernelHostState>,
+        expected_len: usize,
+        dst: &mut [u8],
+    ) -> Result<()> {
+        let bulk = self
+            .bulk
+            .as_ref()
+            .ok_or_else(|| format_err!("unexpected bulk HTTP body"))?;
+        let copy_res = (|| -> Result<()> {
+            let mut scope = wasmtime::RootScope::new(&mut *store);
+            let count = bulk.count.get(&mut scope).i32().unwrap_or(0);
+            ensure!(count == 1, "expected 1 bulk HTTP body, found {count}");
+            let root = bulk
+                .head
+                .get(&mut scope)
+                .anyref()
+                .and_then(|o| o.copied())
+                .ok_or_else(|| format_err!("missing bulk HTTP root"))?;
+            let node = root
+                .as_struct(&scope)?
+                .ok_or_else(|| format_err!("invalid bulk HTTP node"))?;
+            let array = node
+                .field(&mut scope, 0)?
+                .anyref()
+                .flatten()
+                .ok_or_else(|| format_err!("missing bulk HTTP array"))?
+                .as_array(&scope)?
+                .ok_or_else(|| format_err!("bulk HTTP body is not an array"))?;
+            let range = if bulk.version == 1 {
+                0..array.len(&scope)?
+            } else {
+                let off = node
+                    .field(&mut scope, 2)?
+                    .i32()
+                    .ok_or_else(|| format_err!("bulk offset"))? as u32;
+                let len = node
+                    .field(&mut scope, 3)?
+                    .i32()
+                    .ok_or_else(|| format_err!("bulk length"))? as u32;
+                off..off
+                    .checked_add(len)
+                    .ok_or_else(|| format_err!("bulk range overflow"))?
+            };
+            ensure!(
+                (range.end - range.start) as usize == expected_len && dst.len() == expected_len,
+                "bulk HTTP body length mismatch"
+            );
+            array.with_i8_range(&mut scope, range, |src| {
+                dst.copy_from_slice(src);
+            })?;
+            Ok(())
+        })();
+        let _ = self.clear_bulk_roots(store);
+        copy_res
+    }
+
+    /// Collect all `bulk_count` bulk output bodies for the general multi-packet path.
+    fn collect_bulk_bodies(
+        &self,
+        store: &mut Store<UnikernelHostState>,
+    ) -> Result<Vec<Vec<u8>>> {
+        let Some(bulk) = &self.bulk else {
+            return Ok(Vec::new());
+        };
+        let count = bulk.count.get(&mut *store).i32().unwrap_or(0).max(0) as usize;
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let res = (|| -> Result<Vec<Vec<u8>>> {
+            let mut scope = wasmtime::RootScope::new(&mut *store);
+            let mut head = bulk.head.get(&mut scope).anyref().and_then(|o| o.copied());
+            let mut out = Vec::with_capacity(count);
+            while let Some(root) = head {
+                ensure!(out.len() < count, "corrupt bulk HTTP list");
+                let node = root
+                    .as_struct(&scope)?
+                    .ok_or_else(|| format_err!("invalid bulk HTTP node"))?;
+                let array = node
+                    .field(&mut scope, 0)?
+                    .anyref()
+                    .flatten()
+                    .ok_or_else(|| format_err!("missing bulk HTTP array"))?
+                    .as_array(&scope)?
+                    .ok_or_else(|| format_err!("bulk HTTP body is not an array"))?;
+                let range = if bulk.version == 1 {
+                    0..array.len(&scope)?
+                } else {
+                    let off = node
+                        .field(&mut scope, 2)?
+                        .i32()
+                        .ok_or_else(|| format_err!("bulk offset"))? as u32;
+                    let len = node
+                        .field(&mut scope, 3)?
+                        .i32()
+                        .ok_or_else(|| format_err!("bulk length"))? as u32;
+                    off..off
+                        .checked_add(len)
+                        .ok_or_else(|| format_err!("bulk range overflow"))?
+                };
+                out.push(array.to_i8_vec_range(&mut scope, range)?);
+                head = node.field(&mut scope, 1)?.anyref().and_then(|o| o.copied());
+            }
+            ensure!(out.len() == count, "missing bulk HTTP bodies");
+            out.reverse();
+            Ok(out)
+        })();
+        let _ = self.clear_bulk_roots(store);
+        res
+    }
+
+    /// Buffered classic dispatch (`FLAG_RING0_NET` or raw WAT `offscript.http.dispatch` tests).
+    pub fn dispatch_raw_buffered(
+        &self,
+        store: &mut Store<UnikernelHostState>,
+        ingress: &[u8],
+        resp_buf: &mut Vec<u8>,
+    ) -> Result<()> {
+        resp_buf.clear();
+        let _ = self.call_packet(store, ingress)?;
+        let (_, out_off) = self.io_offsets(store);
+        let out_len = self.out_len_global.get(&mut *store).i32().unwrap_or(0).max(0) as usize;
+        if out_len > 0 {
+            let data = self.mem.data(&*store);
+            let end = out_off
+                .checked_add(out_len)
+                .ok_or_else(|| format_err!("fs_http_out overflow"))?;
+            let slice = data
+                .get(out_off..end)
+                .ok_or_else(|| format_err!("fs_http_out out of bounds"))?;
+            resp_buf.extend_from_slice(slice);
+        }
+        let _ = self.clear_bulk_roots(store);
+        Ok(())
+    }
+
+    /// Streaming / Slot 4 request-loop entry point.
+    ///
+    /// - `FSQ2` (`HTTP_INGRESS_PACKET_BATCH_MAGIC`): executes `1..=32` pre-framed
+    ///   `Variant::Http` request packets and writes `FSB1` directly into Slot 4.
+    /// - `b"C"` while a deferred batch request is active: finishes and returns
+    ///   the deferred request's `FSB1` frame in Slot 4.
+    /// - Raw non-`FSQ2` payloads: preserves raw `fs_http_out` passthrough for
+    ///   hand-written WAT `offscript.http.dispatch` tests.
+    #[inline]
+    pub fn dispatch_streaming(
+        &self,
+        store: &mut Store<UnikernelHostState>,
+        ingress: &[u8],
+        resp_buf: &mut Vec<u8>,
+        egress: &mut dyn HttpEgress,
+        console_cap: usize,
+    ) -> Result<(DispatchOutcome, Option<usize>)> {
+        resp_buf.clear();
+        if ingress.len() >= 8 && ingress[..4] == HTTP_INGRESS_PACKET_BATCH_MAGIC {
+            let outcome = self.dispatch_fsq2(store, ingress, resp_buf, egress)?;
+            return Ok((outcome, None));
+        }
+        if ingress == b"C" && !matches!(*self.deferred.borrow(), DeferredVariantTurn::None) {
+            let outcome = self.resume_deferred(store, resp_buf, egress)?;
+            return Ok((outcome, None));
+        }
+
+        // Legacy / raw WAT `offscript.http.dispatch` passthrough.
+        let _ = self.call_packet(store, ingress)?;
+        let (_, out_off) = self.io_offsets(store);
+        let out_len = self.out_len_global.get(&mut *store).i32().unwrap_or(0).max(0) as usize;
+        if out_len == 0 {
+            let _ = self.clear_bulk_roots(store);
+            return Ok((DispatchOutcome::Streamed, None));
+        }
+        let data = self.mem.data(&*store);
+        let end = out_off
+            .checked_add(out_len)
+            .ok_or_else(|| format_err!("fs_http_out overflow"))?;
+        let slice = data
+            .get(out_off..end)
+            .ok_or_else(|| format_err!("fs_http_out out of bounds"))?;
+        if out_len > console_cap
+            && let Some(s4) = egress.slot4_egress_mut()
+            && out_len <= s4.len()
+        {
+            s4[..out_len].copy_from_slice(slice);
+            let _ = self.clear_bulk_roots(store);
+            return Ok((DispatchOutcome::Egress, Some(out_len)));
+        }
+        resp_buf.extend_from_slice(slice);
+        let _ = self.clear_bulk_roots(store);
+        Ok((DispatchOutcome::Egress, None))
+    }
+
+    #[inline]
+    fn dispatch_fsq2(
+        &self,
+        store: &mut Store<UnikernelHostState>,
+        ingress: &[u8],
+        out: &mut Vec<u8>,
+        egress: &mut dyn HttpEgress,
+    ) -> Result<DispatchOutcome> {
+        *self.deferred.borrow_mut() = DeferredVariantTurn::None;
+        let count = u16::from_le_bytes([ingress[4], ingress[5]]) as usize;
+        if count == 0 || count > 1024 {
+            return write_single_error_slot4(400, b"invalid FSQ2 batch count", out, egress);
+        }
+        let Some(slot4) = egress.slot4_egress_mut() else {
+            return write_single_error_slot4(500, b"FSQ2 requires Slot 4 egress", out, egress);
+        };
+        if slot4.len() < 64 {
+            return write_single_error_slot4(500, b"Slot 4 egress buffer too small", out, egress);
+        }
+
+        let (_, out_off) = self.io_offsets(store);
+        let mut in_pos = 8usize;
+        let mut s4_pos = 8usize;
+        let mut done = 0u16;
+        let mut in_flight = false;
+
+        for idx in 0..count {
+            if in_pos + 4 > ingress.len() {
+                return write_single_error_slot4(400, b"truncated FSQ2 batch record", out, egress);
+            }
+            let pkt_len = read_u32_le(ingress, in_pos) as usize;
+            in_pos += 4;
+            let Some(pkt) = ingress.get(in_pos..in_pos + pkt_len) else {
+                return write_single_error_slot4(400, b"truncated FSQ2 packet payload", out, egress);
+            };
+            in_pos += pkt_len;
+            if pkt.len() < 24 {
+                return write_single_error_slot4(400, b"malformed FSQ2 request packet", out, egress);
+            }
+            let req_id = read_u32_le(pkt, 4);
+
+            let out_len = match self.call_packet(store, pkt) {
+                Ok(n) => n,
+                Err(_) => {
+                    self.abandon_request(store, req_id);
+                    if let Some(next) = write_error_fsb1_frame(500, b"HTTP guest trap", slot4, s4_pos) {
+                        s4_pos = next;
+                        done += 1;
+                        continue;
+                    }
+                    let mut stashed = alloc::vec![0u8; 64];
+                    if let Some(n) = write_error_fsb1_frame(500, b"HTTP guest trap", &mut stashed, 0) {
+                        stashed.truncate(n);
+                        *self.deferred.borrow_mut() = DeferredVariantTurn::ReadyFrame(stashed);
+                        in_flight = true;
+                    }
+                    break;
+                }
+            };
+
+            // Fast Path 1 & 2: single complete `kind = 1 | COMPACT` response in `fs_http_out`.
+            let fast = {
+                let data = self.mem.data(&*store);
+                data.get(out_off..out_off + out_len).and_then(|frame| {
+                    if frame.len() < 24 {
+                        return None;
+                    }
+                    let wire_kind = read_u32_le(frame, 0);
+                    let pkt_id = read_u32_le(frame, 4);
+                    let status = read_u32_le(frame, 8);
+                    let ml = read_u32_le(frame, 12) as usize;
+                    let bl = read_u32_le(frame, 16) as usize;
+                    let is_bulk = (wire_kind & VARIANT_HTTP_BULK_BODY) != 0;
+                    let base_kind = wire_kind & !VARIANT_HTTP_BULK_BODY;
+                    if base_kind != (1 | VARIANT_HTTP_COMPACT)
+                        || pkt_id != req_id
+                        || !(200..=599).contains(&status)
+                        || !(4..=VARIANT_HTTP_MAX_METADATA).contains(&ml)
+                    {
+                        return None;
+                    }
+                    let expected_end = VARIANT_HTTP_HEADER_SIZE + ml + if is_bulk { 4 } else { bl };
+                    if expected_end != frame.len() {
+                        return None;
+                    }
+                    if is_bulk && read_u32_le(frame, VARIANT_HTTP_HEADER_SIZE + ml) != 0 {
+                        return None;
+                    }
+                    let flags = read_u32_le(frame, 20);
+                    if (flags & !4) != (8 | 16) {
+                        return None;
+                    }
+                    let has_headers = (flags & 4) != 0;
+                    let meta_body = &frame[24..VARIANT_HTTP_HEADER_SIZE + ml];
+                    // Ensure headers + body fit in remaining Slot 4 capacity.
+                    if s4_pos.checked_add(8 + meta_body.len() + bl)? > slot4.len() {
+                        return Some(Err((ml, bl)));
+                    }
+                    let (body_pos, kept_hdrs) =
+                        write_variant_headers_to_fsb1(meta_body, has_headers, slot4, s4_pos + 8)?;
+                    let frame_end = body_pos.checked_add(bl)?;
+                    if frame_end > slot4.len() {
+                        return Some(Err((ml, bl)));
+                    }
+                    if !is_bulk && bl > 0 {
+                        slot4[body_pos..frame_end].copy_from_slice(
+                            &frame[VARIANT_HTTP_HEADER_SIZE + ml..expected_end],
+                        );
+                    }
+                    slot4[s4_pos..s4_pos + 2].copy_from_slice(&(status as u16).to_le_bytes());
+                    slot4[s4_pos + 2..s4_pos + 4].copy_from_slice(&kept_hdrs.to_le_bytes());
+                    slot4[s4_pos + 4..s4_pos + 8].copy_from_slice(&(bl as u32).to_le_bytes());
+                    Some(Ok((body_pos, frame_end, is_bulk, bl)))
+                })
+            };
+
+            match fast {
+                Some(Ok((body_pos, frame_end, is_bulk, bl))) => {
+                    if is_bulk {
+                        self.copy_single_bulk_body(store, bl, &mut slot4[body_pos..frame_end])?;
+                    }
+                    s4_pos = frame_end;
+                    done += 1;
+                    continue;
+                }
+                Some(Err((ml, bl))) if idx > 0 && 16 + ml + bl <= slot4.len() => {
+                    // Remaining Slot 4 window cannot fit this completed response;
+                    // materialize an exact-sized `ReadyFrame` for the host's `C` resume turn.
+                    let cap_hint = (64 + ml + bl).min(slot4.len().saturating_sub(8));
+                    let stashed = self.materialize_current_output_frame(store, req_id, cap_hint)?;
+                    *self.deferred.borrow_mut() = DeferredVariantTurn::ReadyFrame(stashed);
+                    in_flight = true;
+                    break;
+                }
+                _ => {
+                    // General path: multi-chunk (`> 64 KiB`), `setTimeout` (`kind = 9`), or `__fsFail` (`kind = 6`).
+                    match self.finish_general_request(
+                        store,
+                        req_id,
+                        out_len,
+                        Vec::new(),
+                        idx > 0,
+                        slot4,
+                        s4_pos,
+                    )? {
+                        GeneralStep::Completed(next_pos) => {
+                            s4_pos = next_pos;
+                            done += 1;
+                        }
+                        GeneralStep::Deferred(turn) => {
+                            *self.deferred.borrow_mut() = turn;
+                            in_flight = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        slot4[0..4].copy_from_slice(&HTTP_EGRESS_BIN_MAGIC);
+        slot4[4..6].copy_from_slice(&done.to_le_bytes());
+        slot4[6] = if in_flight { HTTP_EGRESS_FLAG_IN_FLIGHT } else { 0 };
+        slot4[7] = 0;
+        Ok(DispatchOutcome::Slot4Binary(s4_pos))
+    }
+
+    fn resume_deferred(
+        &self,
+        store: &mut Store<UnikernelHostState>,
+        out: &mut Vec<u8>,
+        egress: &mut dyn HttpEgress,
+    ) -> Result<DispatchOutcome> {
+        let taken = core::mem::replace(&mut *self.deferred.borrow_mut(), DeferredVariantTurn::None);
+        let Some(slot4) = egress.slot4_egress_mut() else {
+            return write_single_error_slot4(500, b"Slot 4 unavailable on resume", out, egress);
+        };
+        match taken {
+            DeferredVariantTurn::None => {
+                write_single_error_slot4(500, b"no deferred request in flight", out, egress)
+            }
+            DeferredVariantTurn::ReadyFrame(frame) => {
+                if 8 + frame.len() > slot4.len() {
+                    return write_single_error_slot4(500, b"response exceeds 2 MiB Slot 4", out, egress);
+                }
+                slot4[0..4].copy_from_slice(&HTTP_EGRESS_BIN_MAGIC);
+                slot4[4..6].copy_from_slice(&1u16.to_le_bytes());
+                slot4[6] = 0;
+                slot4[7] = 0;
+                slot4[8..8 + frame.len()].copy_from_slice(&frame);
+                Ok(DispatchOutcome::Slot4Binary(8 + frame.len()))
+            }
+            DeferredVariantTurn::PendingTimers { req_id, timers } => {
+                let end = self.drive_pending_timers_to_fsb1(store, req_id, timers, slot4, 8)?;
+                slot4[0..4].copy_from_slice(&HTTP_EGRESS_BIN_MAGIC);
+                slot4[4..6].copy_from_slice(&1u16.to_le_bytes());
+                slot4[6] = 0;
+                slot4[7] = 0;
+                Ok(DispatchOutcome::Slot4Binary(end))
+            }
+        }
+    }
+
+    fn cancel_timer_id(&self, store: &mut Store<UnikernelHostState>, timer_id: u32) {
+        let mut pkt = [0u8; 24];
+        pkt[0..4].copy_from_slice(&(10 | VARIANT_HTTP_COMPACT).to_le_bytes());
+        pkt[4..8].copy_from_slice(&timer_id.to_le_bytes());
+        pkt[12..16].copy_from_slice(&4u32.to_le_bytes());
+        let _ = self.call_packet(store, &pkt);
+        let _ = self.clear_bulk_roots(store);
+    }
+
+    fn cancel_timers(&self, store: &mut Store<UnikernelHostState>, timers: &[(u32, u64)]) {
+        for &(tid, _) in timers {
+            self.cancel_timer_id(store, tid);
+        }
+    }
+
+    fn abandon_request(&self, store: &mut Store<UnikernelHostState>, req_id: u32) {
+        let mut pkt = [0u8; 24];
+        pkt[0..4].copy_from_slice(&(7 | VARIANT_HTTP_COMPACT).to_le_bytes());
+        pkt[4..8].copy_from_slice(&req_id.to_le_bytes());
+        pkt[12..16].copy_from_slice(&4u32.to_le_bytes());
+        let _ = self.call_packet(store, &pkt);
+        let _ = self.clear_bulk_roots(store);
+    }
+
+    fn materialize_current_output_frame(
+        &self,
+        store: &mut Store<UnikernelHostState>,
+        req_id: u32,
+        cap_hint: usize,
+    ) -> Result<Vec<u8>> {
+        let out_len = self.out_len_global.get(&mut *store).i32().unwrap_or(0).max(0) as usize;
+        let mut buf = alloc::vec![0u8; cap_hint.clamp(64, VARIANT_HTTP_FRAME_CAPACITY)];
+        match self.finish_general_request(store, req_id, out_len, Vec::new(), false, &mut buf, 0)? {
+            GeneralStep::Completed(end) => {
+                buf.truncate(end);
+                Ok(buf)
+            }
+            GeneralStep::Deferred(_) => bail!("unexpected deferral in standalone buffer"),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_general_request(
+        &self,
+        store: &mut Store<UnikernelHostState>,
+        req_id: u32,
+        initial_out_len: usize,
+        mut timers: Vec<(u32, u64)>,
+        allow_defer: bool,
+        dst: &mut [u8],
+        frame_start: usize,
+    ) -> Result<GeneralStep> {
+        let mut state = ResponseAccum::WaitingHead;
+        let mut cur_out_len = initial_out_len;
+        let mut slept_ns = 0u64;
+
+        'turn: loop {
+            let cmds = self.decode_output_commands(store, cur_out_len)?;
+            for cmd in cmds {
+                match cmd {
+                    VariantCmd::ResponseHead {
+                        id,
+                        status,
+                        complete,
+                        meta_headers,
+                        body,
+                    } if id == req_id => {
+                        let Some((body_pos, kept)) = write_variant_headers_to_fsb1(
+                            &meta_headers,
+                            !meta_headers.is_empty(),
+                            dst,
+                            frame_start + 8,
+                        ) else {
+                            self.cancel_timers(store, &timers);
+                            if !complete {
+                                self.abandon_request(store, req_id);
+                            }
+                            return self.overflow_or_err(
+                                allow_defer && complete,
+                                status,
+                                &meta_headers,
+                                &body,
+                                dst,
+                                frame_start,
+                            );
+                        };
+                        let Some(after_body) = body_pos.checked_add(body.len()) else {
+                            self.cancel_timers(store, &timers);
+                            if !complete {
+                                self.abandon_request(store, req_id);
+                            }
+                            return self.overflow_or_err(
+                                false,
+                                status,
+                                &meta_headers,
+                                &body,
+                                dst,
+                                frame_start,
+                            );
+                        };
+                        if after_body > dst.len() {
+                            self.cancel_timers(store, &timers);
+                            if !complete {
+                                self.abandon_request(store, req_id);
+                            }
+                            return self.overflow_or_err(
+                                allow_defer && complete,
+                                status,
+                                &meta_headers,
+                                &body,
+                                dst,
+                                frame_start,
+                            );
+                        }
+                        if !body.is_empty() {
+                            dst[body_pos..after_body].copy_from_slice(&body);
+                        }
+                        dst[frame_start..frame_start + 2].copy_from_slice(&status.to_le_bytes());
+                        dst[frame_start + 2..frame_start + 4].copy_from_slice(&kept.to_le_bytes());
+                        if complete {
+                            self.cancel_timers(store, &timers);
+                            dst[frame_start + 4..frame_start + 8]
+                                .copy_from_slice(&(body.len() as u32).to_le_bytes());
+                            return Ok(GeneralStep::Completed(after_body));
+                        }
+                        state = ResponseAccum::Streaming {
+                            cur: after_body,
+                            total_bl: body.len(),
+                        };
+                    }
+                    VariantCmd::BodyChunk { id, chunk } if id == req_id => {
+                        if let ResponseAccum::Streaming { cur, total_bl } = &mut state {
+                            let Some(end) = cur.checked_add(chunk.len()) else {
+                                self.cancel_timers(store, &timers);
+                                self.abandon_request(store, req_id);
+                                return Ok(GeneralStep::Completed(
+                                    write_error_fsb1_frame(500, b"HTTP response overflow", dst, frame_start)
+                                        .unwrap_or(frame_start),
+                                ));
+                            };
+                            if end > dst.len() {
+                                self.cancel_timers(store, &timers);
+                                self.abandon_request(store, req_id);
+                                return Ok(GeneralStep::Completed(
+                                    write_error_fsb1_frame(500, b"HTTP response exceeds 2 MiB Slot 4", dst, frame_start)
+                                        .unwrap_or(frame_start),
+                                ));
+                            }
+                            dst[*cur..end].copy_from_slice(&chunk);
+                            *cur = end;
+                            *total_bl += chunk.len();
+                        }
+                    }
+                    VariantCmd::BodyEof { id } if id == req_id => {
+                        if let ResponseAccum::Streaming { cur, total_bl } = state {
+                            self.cancel_timers(store, &timers);
+                            dst[frame_start + 4..frame_start + 8]
+                                .copy_from_slice(&(total_bl as u32).to_le_bytes());
+                            return Ok(GeneralStep::Completed(cur));
+                        }
+                    }
+                    VariantCmd::Fail { id, message } if id == req_id => {
+                        self.cancel_timers(store, &timers);
+                        self.abandon_request(store, req_id);
+                        if let Some(end) = write_error_fsb1_frame(500, &message, dst, frame_start) {
+                            return Ok(GeneralStep::Completed(end));
+                        }
+                        let mut full = alloc::vec![0u8; 64 + message.len()];
+                        if let Some(n) = write_error_fsb1_frame(500, &message, &mut full, 0) {
+                            full.truncate(n);
+                            return Ok(GeneralStep::Deferred(DeferredVariantTurn::ReadyFrame(full)));
+                        }
+                        bail!("Slot 4 full while writing error frame");
+                    }
+                    VariantCmd::TimerStart { timer_id, delay_ms } => {
+                        let now = store.data_mut().monotonic_ns();
+                        let due = now.saturating_add(delay_ms.saturating_mul(1_000_000));
+                        timers.push((timer_id, due));
+                    }
+                    VariantCmd::TimerClear { timer_id } => {
+                        timers.retain(|(id, _)| *id != timer_id);
+                    }
+                    VariantCmd::OutboundFetch { fetch_id } => {
+                        // Outbound `fetch()` apps compile via `Variant::Script + VM_HTTP_EPILOGUE`;
+                        // reject cleanly rather than stalling if reached dynamically.
+                        let mut err_pkt = Vec::with_capacity(64);
+                        let msg = b"outbound fetch requires Variant::Script runtime";
+                        err_pkt.resize(24, 0);
+                        err_pkt[0..4].copy_from_slice(&(5 | VARIANT_HTTP_COMPACT).to_le_bytes());
+                        err_pkt[4..8].copy_from_slice(&fetch_id.to_le_bytes());
+                        err_pkt[20..24].copy_from_slice(&32u32.to_le_bytes());
+                        err_pkt.extend_from_slice(&(msg.len() as u32).to_le_bytes());
+                        err_pkt.extend_from_slice(msg);
+                        let ml = (err_pkt.len() - 20) as u32;
+                        err_pkt[12..16].copy_from_slice(&ml.to_le_bytes());
+                        cur_out_len = self.call_packet(store, &err_pkt)?;
+                        continue 'turn;
+                    }
+                    _ => {}
+                }
+            }
+
+            // If we are mid-body (`complete == false`, body > 64 KiB), pull the next chunk (`kind = 6`).
+            if matches!(state, ResponseAccum::Streaming { .. }) {
+                let mut pull = [0u8; 24];
+                pull[0..4].copy_from_slice(&(6 | VARIANT_HTTP_COMPACT).to_le_bytes());
+                pull[4..8].copy_from_slice(&req_id.to_le_bytes());
+                pull[12..16].copy_from_slice(&4u32.to_le_bytes());
+                cur_out_len = self.call_packet(store, &pull)?;
+                if cur_out_len > 0 {
+                    continue;
+                }
+            }
+
+            // Otherwise drive the earliest scheduled guest timer (`kind = 8`).
+            if timers.is_empty() {
+                self.abandon_request(store, req_id);
+                let end = write_error_fsb1_frame(500, STALL_MSG, dst, frame_start)
+                    .ok_or_else(|| format_err!("Slot 4 overflow writing stall error"))?;
+                return Ok(GeneralStep::Completed(end));
+            }
+            if allow_defer && matches!(state, ResponseAccum::WaitingHead) {
+                return Ok(GeneralStep::Deferred(DeferredVariantTurn::PendingTimers {
+                    req_id,
+                    timers,
+                }));
+            }
+            let (earliest_idx, &(timer_id, due_ns)) = timers
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, (_, due))| *due)
+                .unwrap();
+            timers.swap_remove(earliest_idx);
+            let now = store.data_mut().monotonic_ns();
+            if due_ns > now {
+                let wait = due_ns - now;
+                if slept_ns.saturating_add(wait) > HTTP_TIMER_WAIT_BUDGET_NS {
+                    self.cancel_timers(store, &timers);
+                    self.abandon_request(store, req_id);
+                    let end = write_error_fsb1_frame(500, STALL_MSG, dst, frame_start)
+                        .ok_or_else(|| format_err!("Slot 4 overflow writing timeout error"))?;
+                    return Ok(GeneralStep::Completed(end));
+                }
+                crate::timers::wait_ns(store.data_mut(), wait);
+                slept_ns += wait;
+            }
+            let mut fire = [0u8; 24];
+            fire[0..4].copy_from_slice(&(8 | VARIANT_HTTP_COMPACT).to_le_bytes());
+            fire[4..8].copy_from_slice(&timer_id.to_le_bytes());
+            fire[12..16].copy_from_slice(&4u32.to_le_bytes());
+            cur_out_len = self.call_packet(store, &fire)?;
+        }
+    }
+
+    fn drive_pending_timers_to_fsb1(
+        &self,
+        store: &mut Store<UnikernelHostState>,
+        req_id: u32,
+        mut timers: Vec<(u32, u64)>,
+        dst: &mut [u8],
+        frame_start: usize,
+    ) -> Result<usize> {
+        if timers.is_empty() {
+            self.abandon_request(store, req_id);
+            return write_error_fsb1_frame(500, STALL_MSG, dst, frame_start)
+                .ok_or_else(|| format_err!("Slot 4 overflow"));
+        }
+        let (earliest_idx, &(timer_id, due_ns)) = timers
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, (_, due))| *due)
+            .unwrap();
+        timers.swap_remove(earliest_idx);
+        let now = store.data_mut().monotonic_ns();
+        if due_ns > now {
+            let wait = due_ns - now;
+            if wait > HTTP_TIMER_WAIT_BUDGET_NS {
+                self.cancel_timers(store, &timers);
+                self.abandon_request(store, req_id);
+                return write_error_fsb1_frame(500, STALL_MSG, dst, frame_start)
+                    .ok_or_else(|| format_err!("Slot 4 overflow"));
+            }
+            crate::timers::wait_ns(store.data_mut(), wait);
+        }
+        let mut fire = [0u8; 24];
+        fire[0..4].copy_from_slice(&(8 | VARIANT_HTTP_COMPACT).to_le_bytes());
+        fire[4..8].copy_from_slice(&timer_id.to_le_bytes());
+        fire[12..16].copy_from_slice(&4u32.to_le_bytes());
+        let out_len = self.call_packet(store, &fire)?;
+        // Re-inject any remaining timers if the first timer spawned another step before completion.
+        match self.finish_general_request(store, req_id, out_len, timers, false, dst, frame_start)? {
+            GeneralStep::Completed(end) => Ok(end),
+            GeneralStep::Deferred(_) => bail!("unexpected deferral during single-request resume"),
+        }
+    }
+
+    fn overflow_or_err(
+        &self,
+        allow_defer: bool,
+        status: u16,
+        meta_headers: &[u8],
+        body: &[u8],
+        dst: &mut [u8],
+        frame_start: usize,
+    ) -> Result<GeneralStep> {
+        let needed = 8usize
+            .saturating_add(meta_headers.len())
+            .saturating_add(body.len())
+            .saturating_add(64);
+        if allow_defer && needed <= dst.len() {
+            let mut full = alloc::vec![0u8; needed];
+            if let Some((bp, kp)) =
+                write_variant_headers_to_fsb1(meta_headers, !meta_headers.is_empty(), &mut full, 8)
+                && bp + body.len() <= full.len()
+            {
+                full[bp..bp + body.len()].copy_from_slice(body);
+                full[0..2].copy_from_slice(&status.to_le_bytes());
+                full[2..4].copy_from_slice(&kp.to_le_bytes());
+                full[4..8].copy_from_slice(&(body.len() as u32).to_le_bytes());
+                full.truncate(bp + body.len());
+                return Ok(GeneralStep::Deferred(DeferredVariantTurn::ReadyFrame(full)));
+            }
+        }
+        if let Some(end) =
+            write_error_fsb1_frame(500, b"HTTP response exceeds 2 MiB Slot 4", dst, frame_start)
+        {
+            return Ok(GeneralStep::Completed(end));
+        }
+        if allow_defer {
+            let mut full = alloc::vec![0u8; 96];
+            if let Some(n) =
+                write_error_fsb1_frame(500, b"HTTP response exceeds 2 MiB Slot 4", &mut full, 0)
+            {
+                full.truncate(n);
+                return Ok(GeneralStep::Deferred(DeferredVariantTurn::ReadyFrame(full)));
+            }
+        }
+        bail!("HTTP response exceeds 2 MiB Slot 4 capacity")
+    }
+
+    fn decode_output_commands(
+        &self,
+        store: &mut Store<UnikernelHostState>,
+        out_len: usize,
+    ) -> Result<Vec<VariantCmd>> {
+        if out_len == 0 {
+            let _ = self.clear_bulk_roots(store);
+            return Ok(Vec::new());
+        }
+        let (_, out_off) = self.io_offsets(store);
+        let raw_envelope = self
+            .mem
+            .data(&*store)
+            .get(out_off..out_off + out_len)
+            .ok_or_else(|| format_err!("fs_http_out out of bounds"))?
+            .to_vec();
+        let bulk_bodies = self.collect_bulk_bodies(store)?;
+        let mut used_bulk = 0usize;
+        let mut cmds = Vec::new();
+        let mut s = raw_envelope.as_slice();
+        while !s.is_empty() {
+            ensure!(s.len() >= VARIANT_HTTP_HEADER_SIZE, "truncated HTTP packet");
+            let wire_kind = read_u32_le(s, 0);
+            let id = read_u32_le(s, 4);
+            let aux = read_u32_le(s, 8);
+            let ml = read_u32_le(s, 12) as usize;
+            let bl = read_u32_le(s, 16) as usize;
+            ensure!(
+                (wire_kind & VARIANT_HTTP_COMPACT) != 0 && (4..=VARIANT_HTTP_MAX_METADATA).contains(&ml),
+                "unsupported non-compact HTTP packet"
+            );
+            let is_bulk = (wire_kind & VARIANT_HTTP_BULK_BODY) != 0;
+            let kind = wire_kind & !(VARIANT_HTTP_COMPACT | VARIANT_HTTP_BULK_BODY);
+            let end = VARIANT_HTTP_HEADER_SIZE + ml + if is_bulk { 4 } else { bl };
+            ensure!(end <= s.len(), "truncated HTTP packet payload");
+            let meta = &s[VARIANT_HTTP_HEADER_SIZE..VARIANT_HTTP_HEADER_SIZE + ml];
+            let flags = read_u32_le(meta, 0);
+            let body = if is_bulk {
+                let slot = read_u32_le(s, VARIANT_HTTP_HEADER_SIZE + ml) as usize;
+                ensure!(slot == used_bulk && slot < bulk_bodies.len(), "invalid bulk slot");
+                used_bulk += 1;
+                bulk_bodies[slot].clone()
+            } else {
+                s[VARIANT_HTTP_HEADER_SIZE + ml..end].to_vec()
+            };
+            s = &s[end..];
+
+            match kind {
+                1 => {
+                    let complete = (flags & 16) != 0;
+                    let meta_headers = if (flags & 4) != 0 {
+                        meta[4..].to_vec()
+                    } else {
+                        Vec::new()
+                    };
+                    cmds.push(VariantCmd::ResponseHead {
+                        id,
+                        status: (aux as u16).clamp(200, 599),
+                        complete,
+                        meta_headers,
+                        body,
+                    });
+                }
+                2 => cmds.push(VariantCmd::OutboundFetch { fetch_id: id }),
+                6 => {
+                    let message = if (flags & 32) != 0 && meta.len() >= 8 {
+                        let elen = (read_u32_le(meta, 4) as usize).min(meta.len() - 8);
+                        meta[8..8 + elen].to_vec()
+                    } else {
+                        b"Guest error".to_vec()
+                    };
+                    cmds.push(VariantCmd::Fail { id, message });
+                }
+                7 => cmds.push(VariantCmd::BodyChunk { id, chunk: body }),
+                8 => cmds.push(VariantCmd::BodyEof { id }),
+                9 => {
+                    let delay_ms = if (flags & 64) != 0 && meta.len() >= 12 {
+                        let d = f64::from_le_bytes(meta[meta.len() - 8..].try_into().unwrap());
+                        if d.is_finite() && d > 0.0 {
+                            d as u64
+                        } else {
+                            0
+                        }
+                    } else {
+                        0
+                    };
+                    cmds.push(VariantCmd::TimerStart {
+                        timer_id: id,
+                        delay_ms,
+                    });
+                }
+                10 => cmds.push(VariantCmd::TimerClear { timer_id: id }),
+                _ => {}
+            }
+        }
+        Ok(cmds)
+    }
+}
+
+enum ResponseAccum {
+    WaitingHead,
+    Streaming { cur: usize, total_bl: usize },
+}
+
+enum GeneralStep {
+    Completed(usize),
+    Deferred(DeferredVariantTurn),
+}
+
+enum VariantCmd {
+    ResponseHead {
+        id: u32,
+        status: u16,
+        complete: bool,
+        meta_headers: Vec<u8>,
+        body: Vec<u8>,
+    },
+    OutboundFetch {
+        fetch_id: u32,
+    },
+    Fail {
+        id: u32,
+        message: Vec<u8>,
+    },
+    BodyChunk {
+        id: u32,
+        chunk: Vec<u8>,
+    },
+    BodyEof {
+        id: u32,
+    },
+    TimerStart {
+        timer_id: u32,
+        delay_ms: u64,
+    },
+    TimerClear {
+        timer_id: u32,
+    },
 }

@@ -281,6 +281,14 @@ pub const HTTP_METHOD_HEAD: u8 = 5;
 pub const HTTP_METHOD_OPTIONS: u8 = 6;
 pub const HTTP_METHOD_PATCH: u8 = 7;
 
+/// Direct `Variant::Http` (`offscript.http.dispatch`) pre-framed compact packet
+/// batch/single ingress magic at [`SLOT2_INGRESS_GPA`]:
+/// Header (8 bytes): `[b"FSQ2": 4][count: u16 LE][flags: u16 LE]`.
+/// Followed by `count` (`1..=32`) records, each:
+/// `[packet_len: u32 LE][compact Variant::Http kind=1 request packet: packet_len bytes]`.
+/// Replies are emitted directly into [`SLOT4_EGRESS_GPA`] as [`HTTP_EGRESS_BIN_MAGIC`] (`FSB1`).
+pub const HTTP_INGRESS_PACKET_BATCH_MAGIC: [u8; 4] = *b"FSQ2";
+
 /// Zero-rope binary HTTP response batch/single egress magic at [`SLOT4_EGRESS_GPA`]:
 /// Header (8 bytes): `[magic: 4][count: u16 LE][flags: u8][reserved: u8]`.
 /// Followed by `count` frames, each:

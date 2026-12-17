@@ -46,7 +46,9 @@ const NATIVE_GC_HEAP_BYTES: u64 = 512 << 10;
 //    `0x0200_0000_0000`; auxiliary engines compiled without it).
 // 6: unified Lane 1 + 2 + 3 (`FLAG_SLOT4_EGRESS = 1 << 14`, whole-program
 //    `BulkStrings` exports & pre-L1 GC config, epilogue async/VmRequest fast paths).
-const CACHE_FORMAT_VERSION: u32 = 6;
+// 7: direct `Variant::Http` (`offscript.http.dispatch` + `FSQ2` -> Slot 4 `FSB1`)
+//    for `vm serve --whole-program`.
+const CACHE_FORMAT_VERSION: u32 = 7;
 const UKSNAP_MAGIC: [u8; 8] = *b"OFFSUKS1";
 const UKSNAP_VERSION: u32 = 1;
 
@@ -3140,10 +3142,11 @@ pub mod serve {
     use super::*;
     use offscript_unikernel_abi::{
         HTTP_EGRESS_BIN_MAGIC, HTTP_EGRESS_FLAG_IN_FLIGHT, HTTP_INGRESS_BIN_MAGIC,
-        HTTP_METHOD_CUSTOM, HTTP_METHOD_DELETE, HTTP_METHOD_GET, HTTP_METHOD_HEAD,
-        HTTP_METHOD_OPTIONS, HTTP_METHOD_PATCH, HTTP_METHOD_POST, HTTP_METHOD_PUT,
-        HTTP_REQ_FLAG_BINARY_BODY, HTTP_REQ_FLAG_HAS_HEADERS, HTTP_REQ_FLAG_HAS_TEXT_BODY,
-        HTTP_REQ_FLAG_LAZY, HTTP_REQ_FLAG_TEXT_ASCII, SLOT2_INGRESS_MAX_LEN,
+        HTTP_INGRESS_PACKET_BATCH_MAGIC, HTTP_METHOD_CUSTOM, HTTP_METHOD_DELETE,
+        HTTP_METHOD_GET, HTTP_METHOD_HEAD, HTTP_METHOD_OPTIONS, HTTP_METHOD_PATCH,
+        HTTP_METHOD_POST, HTTP_METHOD_PUT, HTTP_REQ_FLAG_BINARY_BODY,
+        HTTP_REQ_FLAG_HAS_HEADERS, HTTP_REQ_FLAG_HAS_TEXT_BODY, HTTP_REQ_FLAG_LAZY,
+        HTTP_REQ_FLAG_TEXT_ASCII, SLOT2_INGRESS_MAX_LEN,
     };
     use offscript_unikernel_vmm::host_capabilities::{FetchResponseSpec, OutboundFetchRequest};
     use offscript_unikernel_vmm::snapshot::{GcTelemetry, HttpStep, HttpStreamEvent, HttpTurn, Slot1Target};
@@ -3553,6 +3556,7 @@ pub mod serve {
         turn: Arc<tokio::sync::Semaphore>,
         template: Arc<MaterializedSnapshot>,
         handler_kind: HandlerKind,
+        variant_http: bool,
         stateless_reset: bool,
         /// Epoch-bump + surgical `RESET_DIRTY` mode (`None` = disabled,
         /// `Some(0)` = adaptive watermark, `Some(k)` = at most `k` reqs/epoch).
@@ -4445,6 +4449,191 @@ pub mod serve {
         Ok(pos)
     }
 
+    ///Largest `FSQ2` direct `Variant::Http` packet batch written straight into Slot 2.
+    const FSQ2_BATCH_MAX_INGRESS: usize = 256 << 10;
+
+    /// Append one pre-framed `Variant::Http` compact `kind = 1` request packet
+    /// (`[pkt_len: u32 LE][20-byte header][compact metadata][body]`) directly
+    /// into `dst[pos..limit]` with zero intermediate heap allocations.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_fsq2_packet(
+        dst: &mut [u8],
+        pos: usize,
+        limit: usize,
+        req_id: u32,
+        method: &str,
+        host: &str,
+        uri: &hyper::Uri,
+        headers: &hyper::HeaderMap,
+        body: &[u8],
+    ) -> std::result::Result<usize, usize> {
+        const COMPACT: u32 = 1 << 31;
+        const HEADER_SIZE: usize = 20;
+        const MAX_METADATA: usize = 64 * 1024;
+        const FRAME_CAP: usize = crate::http::guest::FRAME_CAPACITY;
+
+        let limit = limit.min(dst.len());
+        let Some(pkt_start) = pos.checked_add(4) else {
+            return Err(pos);
+        };
+        let Some(meta_start) = pkt_start.checked_add(HEADER_SIZE) else {
+            return Err(pos);
+        };
+        let Some(mut cur) = meta_start.checked_add(4) else {
+            return Err(pos);
+        };
+        if cur > limit || headers.len() > 256 {
+            return Err(pos);
+        }
+
+        macro_rules! push_bytes {
+            ($slice:expr) => {{
+                let s: &[u8] = $slice;
+                let end = cur.saturating_add(s.len());
+                if end > limit {
+                    return Err(cur);
+                }
+                dst[cur..end].copy_from_slice(s);
+                cur = end;
+            }};
+        }
+
+        // 1. URL: `http://{host}{path_and_query}` (or verbatim scheme/authority for absolute-form targets)
+        let url_len_at = cur;
+        push_bytes!(&[0; 4]);
+        let url_body_start = cur;
+        if let (Some(scheme), Some(authority)) = (uri.scheme_str(), uri.authority()) {
+            push_bytes!(scheme.as_bytes());
+            push_bytes!(b"://");
+            push_bytes!(authority.as_str().as_bytes());
+        } else {
+            push_bytes!(b"http://");
+            push_bytes!(host.as_bytes());
+        }
+        let pq = uri
+            .path_and_query()
+            .map(|pq| pq.as_str())
+            .filter(|s| s.starts_with('/'))
+            .unwrap_or("/");
+        push_bytes!(pq.as_bytes());
+        let url_len = cur - url_body_start;
+        dst[url_len_at..url_len_at + 4].copy_from_slice(&(url_len as u32).to_le_bytes());
+
+        // 2. Method
+        let m_bytes = method.as_bytes();
+        push_bytes!(&(m_bytes.len() as u32).to_le_bytes());
+        push_bytes!(m_bytes);
+
+        // 3. Headers (`count` + pairs of `[klen][k][vlen][latin1_utf8(v)]`)
+        push_bytes!(&(headers.len() as u32).to_le_bytes());
+        for (name, value) in headers.iter() {
+            let k = name.as_str().as_bytes();
+            push_bytes!(&(k.len() as u32).to_le_bytes());
+            push_bytes!(k);
+            let v = value.as_bytes();
+            if v.is_ascii() {
+                push_bytes!(&(v.len() as u32).to_le_bytes());
+                push_bytes!(v);
+            } else {
+                let vlen_at = cur;
+                push_bytes!(&[0; 4]);
+                let v_start = cur;
+                for &b in v {
+                    if b < 0x80 {
+                        push_bytes!(&[b]);
+                    } else {
+                        push_bytes!(&[0xc0 | (b >> 6), 0x80 | (b & 0x3f)]);
+                    }
+                }
+                let v_written = cur - v_start;
+                dst[vlen_at..vlen_at + 4].copy_from_slice(&(v_written as u32).to_le_bytes());
+            }
+        }
+
+        let ml = cur - meta_start;
+        if ml > MAX_METADATA || HEADER_SIZE + ml + body.len() > FRAME_CAP {
+            return Err(cur);
+        }
+        push_bytes!(body);
+
+        dst[meta_start..meta_start + 4].copy_from_slice(&7u32.to_le_bytes());
+        for (i, n) in [1 | COMPACT, req_id, 1u32, ml as u32, body.len() as u32]
+            .into_iter()
+            .enumerate()
+        {
+            dst[pkt_start + i * 4..pkt_start + i * 4 + 4].copy_from_slice(&n.to_le_bytes());
+        }
+        let pkt_len = (cur - pkt_start) as u32;
+        dst[pos..pos + 4].copy_from_slice(&pkt_len.to_le_bytes());
+        Ok(cur)
+    }
+
+    fn encode_fsq2_single(
+        dst: &mut [u8],
+        method: &str,
+        host: &str,
+        uri: &hyper::Uri,
+        headers: &hyper::HeaderMap,
+        body: &[u8],
+    ) -> std::result::Result<usize, usize> {
+        if dst.len() < 8 {
+            return Err(0);
+        }
+        dst[0..4].copy_from_slice(&HTTP_INGRESS_PACKET_BATCH_MAGIC);
+        dst[4..6].copy_from_slice(&1u16.to_le_bytes());
+        dst[6..8].copy_from_slice(&0u16.to_le_bytes());
+        encode_fsq2_packet(dst, 8, dst.len(), 2, method, host, uri, headers, body)
+    }
+
+    fn encode_fsq2_batch(
+        dst: &mut [u8],
+        batch: &[Queued],
+        encoded_out: &mut usize,
+    ) -> std::result::Result<usize, usize> {
+        let limit = FSQ2_BATCH_MAX_INGRESS.min(dst.len());
+        if limit < 8 {
+            *encoded_out = 0;
+            return Err(0);
+        }
+        dst[0..4].copy_from_slice(&HTTP_INGRESS_PACKET_BATCH_MAGIC);
+        dst[6..8].copy_from_slice(&0u16.to_le_bytes());
+        let mut pos = 8usize;
+        let mut high_water = 8usize;
+        let mut count = 0usize;
+        for (idx, q) in batch.iter().enumerate() {
+            // Even request IDs (`2, 4, ...`) match `src/http/server.rs` (odd IDs
+            // are reserved for guest-initiated outbound `fetch()` in `web.js`).
+            let req_id = ((idx + 1) * 2) as u32;
+            match encode_fsq2_packet(
+                dst,
+                pos,
+                limit,
+                req_id,
+                q.parts.method.as_str(),
+                request_host(&q.parts),
+                &q.parts.uri,
+                &q.parts.headers,
+                &q.body,
+            ) {
+                Ok(next) => {
+                    pos = next;
+                    high_water = high_water.max(next);
+                    count += 1;
+                }
+                Err(hw) => {
+                    high_water = high_water.max(hw);
+                    break;
+                }
+            }
+        }
+        *encoded_out = count;
+        if count < 2 {
+            return Err(high_water);
+        }
+        dst[4..6].copy_from_slice(&(count as u16).to_le_bytes());
+        Ok(pos)
+    }
+
     #[inline]
     fn fast_header_name(bytes: &[u8]) -> Option<HeaderName> {
         match bytes {
@@ -4653,15 +4842,27 @@ pub mod serve {
         let path_and_query = parts.uri.path_and_query().map_or("/", |pq| pq.as_str());
         let posted = match worker.handler_kind {
             HandlerKind::Http => {
+                let variant_http = worker.variant_http;
                 match worker.vm.borrow_mut().begin_http_write(|dst| {
-                    encode_bin_single(
-                        dst,
-                        parts.method.as_str(),
-                        request_host(parts),
-                        path_and_query,
-                        &parts.headers,
-                        &body,
-                    )
+                    if variant_http {
+                        encode_fsq2_single(
+                            dst,
+                            parts.method.as_str(),
+                            request_host(parts),
+                            &parts.uri,
+                            &parts.headers,
+                            &body,
+                        )
+                    } else {
+                        encode_bin_single(
+                            dst,
+                            parts.method.as_str(),
+                            request_host(parts),
+                            path_and_query,
+                            &parts.headers,
+                            &body,
+                        )
+                    }
                 }) {
                     Ok(true) => Some(Ok(())),
                     Ok(false) => None,
@@ -4862,10 +5063,14 @@ pub mod serve {
         let mut stats = TurnStats::default();
         let mut fetched = false;
         let mut encoded = 0usize;
-        let posted = worker
-            .vm
-            .borrow_mut()
-            .begin_http_write(|dst| encode_bin_batch(dst, batch, &mut encoded));
+        let variant_http = worker.variant_http;
+        let posted = worker.vm.borrow_mut().begin_http_write(|dst| {
+            if variant_http {
+                encode_fsq2_batch(dst, batch, &mut encoded)
+            } else {
+                encode_bin_batch(dst, batch, &mut encoded)
+            }
+        });
         match posted {
             Ok(true) => {}
             Ok(false) => {
@@ -5000,6 +5205,9 @@ pub mod serve {
     pub struct VmHttpServer {
         pub address: SocketAddr,
         pub handler_kind: HandlerKind,
+        /// `true` when `--whole-program` compiled the app directly with `Variant::Http`
+        /// (`offscript.http.dispatch` + `FSQ2` -> `FSB1`), eliminating `VM_HTTP_EPILOGUE`.
+        pub variant_http: bool,
         pub workers: usize,
         pub stateless_reset: bool,
         /// Always `false`: workers run their vCPU on their own I/O thread.
@@ -5021,6 +5229,7 @@ pub mod serve {
         cwasm_len: usize,
         cwasm_sha256: [u8; 32],
         handler_kind: HandlerKind,
+        variant_http: bool,
         l1_pages: usize,
         gc_heap_initial_bytes: u64,
     }
@@ -5062,6 +5271,8 @@ pub mod serve {
         cwasm_sha256: String,
         legacy_linear_memory: bool,
         handler_kind: HandlerKind,
+        #[serde(default)]
+        variant_http: bool,
         gc_heap_initial_bytes: u64,
         gc_heap_target_bytes: u64,
         gc_nursery_bytes: u32,
@@ -5069,13 +5280,13 @@ pub mod serve {
         source_hashes: Vec<(String, String)>,
     }
 
-    fn inspect_module_entry_kind(js: &str) -> (bool, bool, HandlerKind) {
+    fn inspect_module_entry_kind(js: &str) -> (bool, bool, bool, HandlerKind) {
         let allocator = Allocator::default();
         let parsed = Parser::new(&allocator, js, SourceType::mjs()).parse();
+        let semantic = oxc_semantic::SemanticBuilder::new().build(&parsed.program);
+        let unresolved = semantic.semantic.scoping().root_unresolved_references();
         let mut is_module = false;
         let mut exports_default = false;
-        let mut calls_serve = false;
-        let mut defines_local_serve = false;
         for stmt in &parsed.program.body {
             match stmt {
                 Statement::ImportDeclaration(_) | Statement::ExportAllDeclaration(_) => {
@@ -5089,27 +5300,18 @@ pub mod serve {
                         .any(|s| s.exported.name() == "default");
                 }
                 Statement::ExportDefaultDeclaration(_) => exports_default = true,
-                Statement::FunctionDeclaration(f) => {
-                    defines_local_serve |= f.id.as_ref().is_some_and(|id| id.name == "serve");
-                }
-                Statement::ExpressionStatement(e) => {
-                    if let Expression::CallExpression(call) = &e.expression
-                        && let Expression::Identifier(id) = &call.callee
-                    {
-                        calls_serve |= id.name == "serve";
-                    }
-                }
                 _ => {}
             }
         }
-        let calls_serve = calls_serve && !defines_local_serve;
+        let calls_serve =
+            unresolved.contains_key("serve") || unresolved.contains_key("addEventListener");
         let assigns_module_host = js.contains("__es.module_host");
         let kind = if assigns_module_host && !exports_default && !calls_serve {
             HandlerKind::Raw
         } else {
             HandlerKind::Http
         };
-        (is_module, exports_default, kind)
+        (is_module, exports_default, calls_serve, kind)
     }
 
     /// Compile a single dedicated app + runtime as one whole-program `.cwasm`
@@ -5202,6 +5404,7 @@ pub mod serve {
                 cwasm_len,
                 cwasm_sha256,
                 handler_kind: meta.handler_kind,
+                variant_http: meta.variant_http,
                 l1_pages: l1_layer.pages.len(),
                 gc_heap_initial_bytes: meta.gc_heap_initial_bytes,
             });
@@ -5218,9 +5421,40 @@ pub mod serve {
             );
         }
 
-        let (wasm, handler_kind, source_paths) = if !is_ts {
-            let (is_module, exports_default, kind) = inspect_module_entry_kind(&raw);
-            if is_module {
+        let (wasm, handler_kind, variant_http, source_paths) = if !is_ts {
+            let (is_module, exports_default, calls_serve, kind) = inspect_module_entry_kind(&raw);
+            if (is_module || exports_default) && kind == HandlerKind::Http {
+                if let Some((artifact, paths)) =
+                    crate::module_bundle::try_compile_whole_http_vm(&canonical_input)
+                        .context("compiling whole-program Variant::Http ES module graph")?
+                {
+                    (artifact.wasm, HandlerKind::Http, true, paths)
+                } else if is_module {
+                    let vm_prelude = format!("{VM_HTTP_PRELUDE}{VM_HTTP_MODULE_PRELUDE}");
+                    let vm_epilogue =
+                        VM_HTTP_EPILOGUE.replacen("__OFFSCRIPT_VM_LAZY_REQUEST__", "false", 1);
+                    let (artifact, paths) = crate::module_bundle::compile_whole_vm_module(
+                        &canonical_input,
+                        &vm_prelude,
+                        &vm_epilogue,
+                        exports_default,
+                    )
+                    .context("compiling whole-program ES module graph for vm serve")?;
+                    (artifact.wasm, HandlerKind::Http, false, paths)
+                } else {
+                    let (js_source, kind) = analyze_and_prepare_http_source(&raw, true);
+                    let artifact = crate::compile_whole_vm_script(
+                        &js_source,
+                        crate::JavascriptOptions {
+                            host_fetch: true,
+                            ..Default::default()
+                        },
+                        &crate::TypeHints::default(),
+                    )
+                    .context("compiling whole-program JS script for vm serve")?;
+                    (artifact.wasm, kind, false, vec![canonical_input.clone()])
+                }
+            } else if is_module {
                 let vm_prelude = format!("{VM_HTTP_PRELUDE}{VM_HTTP_MODULE_PRELUDE}");
                 let vm_epilogue =
                     VM_HTTP_EPILOGUE.replacen("__OFFSCRIPT_VM_LAZY_REQUEST__", "false", 1);
@@ -5228,32 +5462,57 @@ pub mod serve {
                     &canonical_input,
                     &vm_prelude,
                     &vm_epilogue,
-                    exports_default && kind == HandlerKind::Http,
+                    false,
                 )
                 .context("compiling whole-program ES module graph for vm serve")?;
-                (artifact.wasm, kind, paths)
+                (artifact.wasm, kind, false, paths)
+            } else if kind == HandlerKind::Http
+                && calls_serve
+                && crate::http::guest::variant_http_source_eligible(&raw, true)
+            {
+                let artifact = crate::http::guest::compile_for_vm(&raw)
+                    .context("compiling whole-program Variant::Http JS script for vm serve")?;
+                (artifact.wasm, HandlerKind::Http, true, vec![canonical_input.clone()])
             } else {
                 let (js_source, kind) = analyze_and_prepare_http_source(&raw, true);
                 let artifact = crate::compile_whole_vm_script(
                     &js_source,
-                    crate::JavascriptOptions::default(),
+                    crate::JavascriptOptions {
+                        host_fetch: true,
+                        ..Default::default()
+                    },
                     &crate::TypeHints::default(),
                 )
                 .context("compiling whole-program JS script for vm serve")?;
-                (artifact.wasm, kind, vec![canonical_input.clone()])
+                (artifact.wasm, kind, false, vec![canonical_input.clone()])
             }
         } else {
             let (js, hints) =
                 crate::checked_javascript_with_node_compat_and_hints(&raw, true, false)
                     .with_context(|| format!("type-checking {}", input.display()))?;
-            let (js_source, kind) = analyze_and_prepare_http_source(&js, true);
-            let artifact = crate::compile_whole_vm_script(
-                &js_source,
-                crate::JavascriptOptions::default(),
-                &hints,
-            )
-            .context("compiling whole-program TS script for vm serve")?;
-            (artifact.wasm, kind, vec![canonical_input.clone()])
+            let (ts_mod, ts_def, ts_serve, ts_kind) = inspect_module_entry_kind(&js);
+            if !ts_mod
+                && !ts_def
+                && ts_serve
+                && ts_kind == HandlerKind::Http
+                && crate::http::guest::variant_http_source_eligible(&js, true)
+            {
+                let artifact = crate::http::guest::compile_for_vm(&js)
+                    .context("compiling whole-program Variant::Http TS script for vm serve")?;
+                (artifact.wasm, HandlerKind::Http, true, vec![canonical_input.clone()])
+            } else {
+                let (js_source, kind) = analyze_and_prepare_http_source(&js, true);
+                let artifact = crate::compile_whole_vm_script(
+                    &js_source,
+                    crate::JavascriptOptions {
+                        host_fetch: true,
+                        ..Default::default()
+                    },
+                    &hints,
+                )
+                .context("compiling whole-program TS script for vm serve")?;
+                (artifact.wasm, kind, false, vec![canonical_input.clone()])
+            }
         };
 
         let gc_heap_initial_bytes = DEFAULT_GC_HEAP_BYTES;
@@ -5303,6 +5562,7 @@ pub mod serve {
             cwasm_sha256: hex_encode(&cwasm_sha256),
             legacy_linear_memory,
             handler_kind,
+            variant_http,
             gc_heap_initial_bytes,
             gc_heap_target_bytes: gc_cfg.target_heap_bytes,
             gc_nursery_bytes: gc_cfg.nursery_bytes,
@@ -5326,6 +5586,7 @@ pub mod serve {
             cwasm_len,
             cwasm_sha256,
             handler_kind,
+            variant_http,
             l1_pages: l1_layer.pages.len(),
             gc_heap_initial_bytes,
         })
@@ -5377,6 +5638,7 @@ pub mod serve {
                 cwasm_len: bundle.unit_cwasm.len(),
                 cwasm_sha256,
                 handler_kind: bundle.meta.handler_kind,
+                variant_http: false,
                 l1_pages: bundle.l1_layer.pages.len(),
                 gc_heap_initial_bytes: bundle.meta.gc_heap_initial_bytes,
             });
@@ -5426,6 +5688,7 @@ pub mod serve {
             cwasm_len,
             cwasm_sha256,
             handler_kind: prepared.handler_kind,
+            variant_http: false,
             l1_pages: l1_layer.pages.len(),
             gc_heap_initial_bytes,
         })
@@ -5549,6 +5812,7 @@ pub mod serve {
                             turn: Arc::new(tokio::sync::Semaphore::new(1)),
                             template: image.template.clone(),
                             handler_kind: image.handler_kind,
+                            variant_http: image.variant_http,
                             stateless_reset,
                             epoch_reset,
                             l1_gc_minors: l1_gc.minor_collections,
@@ -5585,7 +5849,7 @@ pub mod serve {
                     .with_context(|| format!("spawning vm-worker-{index}"))?;
                 worker_threads.push(thread);
             }
-            let image_meta = (image.handler_kind, image.l1_pages);
+            let image_meta = (image.handler_kind, image.variant_http, image.l1_pages);
             drop(image);
 
             let mut failure = None;
@@ -5601,11 +5865,12 @@ pub mod serve {
             let server = Self {
                 address,
                 handler_kind: image_meta.0,
+                variant_http: image_meta.1,
                 workers,
                 stateless_reset,
                 spsc: false,
                 startup_ms: t_start.elapsed().as_secs_f64() * 1000.0,
-                l1_pages: image_meta.1,
+                l1_pages: image_meta.2,
                 stop,
                 worker_threads,
                 counters,
@@ -5656,10 +5921,11 @@ pub mod serve {
             .block_on(async move {
                 let server = VmHttpServer::start(&opts).await?;
                 eprintln!(
-                    "Listening on http://{} ({} pinned microVM worker(s), SO_REUSEPORT, mode={:?}, stateless_reset={}, L1={} pages, startup={:.1} ms)",
+                    "Listening on http://{} ({} pinned microVM worker(s), SO_REUSEPORT, mode={:?}, variant_http={}, stateless_reset={}, L1={} pages, startup={:.1} ms)",
                     server.address,
                     server.workers,
                     server.handler_kind,
+                    server.variant_http,
                     server.stateless_reset,
                     server.l1_pages,
                     server.startup_ms,
@@ -8308,6 +8574,7 @@ export default {
             .await
             .expect("starting whole-program ES module VmHttpServer");
             assert_eq!(srv.handler_kind, HandlerKind::Http);
+            assert!(srv.variant_http, "ES module graph should compile as Variant::Http");
             let r1 = client.get(format!("http://{}/?who=ring", srv.address)).send().await.unwrap();
             assert_eq!(r1.status(), 200);
             assert_eq!(r1.headers().get("x-mode").unwrap(), "whole-program");
@@ -8333,6 +8600,7 @@ export default {
             })
             .await
             .expect("restarting whole-program server from cache with --stateless-reset");
+            assert!(stateless.variant_http, "cached metadata should preserve variant_http=true");
             for _ in 0..3 {
                 let r = client
                     .get(format!("http://{}/?who=reset", stateless.address))
@@ -8370,6 +8638,7 @@ serve((req) => Response.json({ ok: true, path: new URL(req.url).pathname }));
             })
             .await
             .expect("starting whole-program script with --legacy-linear-memory");
+            assert!(leg.variant_http, "classic serve() script should compile as Variant::Http");
             let r3 = client.get(format!("http://{}/ping", leg.address)).send().await.unwrap();
             assert_eq!(r3.status(), 200);
             let j: serde_json::Value = serde_json::from_str(&r3.text().await.unwrap()).unwrap();
@@ -8591,6 +8860,475 @@ serve((req) => {
             let stats = srv.shutdown().await.unwrap();
             assert_eq!(stats.errors, 0);
             assert_eq!(stats.requests, 7);
+        });
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn vm_serve_whole_program_variant_http_matrix_and_fallbacks() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_stack_size(crate::GUEST_THREAD_STACK_BYTES)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let tmp = std::env::temp_dir()
+                .join(format!("offscript_vm_variant_http_matrix_{}", std::process::id()));
+            let _ = fs::remove_dir_all(&tmp);
+            fs::create_dir_all(&tmp).unwrap();
+            let cache_dir = tmp.join("cache");
+
+            // 1. Multi-file ES module `export default { fetch(req) }` exercising:
+            //    query params, custom + Latin-1 headers, POST JSON (`await req.json()`),
+            //    small/bulk/multi-chunk binary `Uint8Array` payloads (`req.bytes()`,
+            //    `req.arrayBuffer()`), `atob`/`btoa`, non-200 statuses (201, 204, 404, 503, 500),
+            //    async Promise + `setTimeout` timer handlers (including unused timer race cleanup),
+            //    concurrent FSQ2 micro-batching, and `--epoch-reset`.
+            let codec_mjs = tmp.join("codec.mjs");
+            fs::write(
+                &codec_mjs,
+                r#"
+export function xorBytes(u8, mask) {
+  const out = new Uint8Array(u8.length);
+  for (let i = 0; i < u8.length; i++) out[i] = u8[i] ^ mask;
+  return out;
+}
+export function summarizeQuery(url) {
+  const entries = [];
+  for (const [k, v] of url.searchParams) entries.push(`${k}=${v}`);
+  return entries.join("&");
+}
+"#,
+            )
+            .unwrap();
+
+            let app_mjs = tmp.join("matrix_app.mjs");
+            fs::write(
+                &app_mjs,
+                r#"
+import { xorBytes, summarizeQuery } from "./codec.mjs";
+
+let startupRan = false;
+setTimeout(() => { startupRan = true; }, 0);
+let counter = 0;
+
+export default {
+  async fetch(req) {
+    counter += 1;
+    const url = new URL(req.url);
+    const p = url.pathname;
+
+    if (p === "/query-headers") {
+      const hdrPairs = [];
+      for (const [k, v] of req.headers) {
+        if (k.startsWith("x-in-")) hdrPairs.push(`${k}:${v}`);
+      }
+      const b64 = btoa(atob("b2Zmc2NyaXB0"));
+      const h = new Headers([
+        ["x-out-tag", req.headers.get("x-in-tag") || "none"],
+        ["x-latin1", req.headers.get("x-in-latin") || ""],
+        ["set-cookie", "a=1"],
+        ["set-cookie", "b=2"],
+      ]);
+      return Response.json(
+        {
+          startupRan,
+          counter,
+          method: req.method,
+          query: summarizeQuery(url),
+          hdrPairs,
+          b64,
+          cookies: h.getSetCookie().length,
+        },
+        { status: 201, headers: h },
+      );
+    }
+
+    if (p === "/json") {
+      const payload = await req.json();
+      return Response.json({
+        ok: true,
+        counter,
+        name: payload.name,
+        doubled: payload.n * 2,
+        bodyUsed: req.bodyUsed,
+      });
+    }
+
+    if (p === "/bin-bytes") {
+      const mask = Number(url.searchParams.get("mask") || "90") & 255;
+      const incoming = await req.bytes();
+      if (!(incoming instanceof Uint8Array)) {
+        throw new TypeError("req.bytes() must return Uint8Array");
+      }
+      const out = xorBytes(incoming, mask);
+      return new Response(out, {
+        status: 200,
+        headers: {
+          "content-type": "application/octet-stream",
+          "x-byte-len": String(out.byteLength),
+        },
+      });
+    }
+
+    if (p === "/bin-ab") {
+      const ab = await req.arrayBuffer();
+      const view = new Uint8Array(ab).subarray(2, ab.byteLength - 2);
+      return new Response(view, {
+        headers: { "content-type": "application/octet-stream" },
+      });
+    }
+
+    if (p === "/status") {
+      const code = Number(url.searchParams.get("code") || "200");
+      if (code === 204) {
+        return new Response(null, { status: 204, headers: { "x-empty": "yes" } });
+      }
+      if (code === 500) {
+        throw new Error("intentional-500-trap");
+      }
+      return new Response(`status:${code}`, {
+        status: code,
+        headers: { "x-code": String(code) },
+      });
+    }
+
+    if (p === "/async-timer") {
+      const ms = Number(url.searchParams.get("ms") || "5");
+      // Race against a longer timer that stays unfired when the response completes,
+      // verifying guest timer cleanup leaves 0 leaked `__fsTimers` entries.
+      const val = await Promise.race([
+        new Promise((resolve) => setTimeout(() => resolve(`slept:${ms}#${counter}`), ms)),
+        new Promise((resolve) => setTimeout(() => resolve("slow-loser"), 5000)),
+      ]);
+      return new Response(val, { headers: { "x-timer-count": String(__fsTimerCount) } });
+    }
+
+    return new Response("not-found", { status: 404 });
+  },
+};
+"#,
+            )
+            .unwrap();
+
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let srv = serve::VmHttpServer::start(&serve::VmServeOptions {
+                input: app_mjs.clone(),
+                listen: ([127, 0, 0, 1], 0).into(),
+                workers: 1,
+                whole_program: true,
+                cache_dir: Some(cache_dir.clone()),
+                queue_capacity: 64,
+                ..Default::default()
+            })
+            .await
+            .expect("starting Variant::Http ES module matrix server");
+            assert_eq!(srv.handler_kind, HandlerKind::Http);
+            assert!(srv.variant_http, "matrix ES module must use Variant::Http");
+            let addr = srv.address;
+
+            // A. Query params, custom headers, Latin-1 header round-trip, Set-Cookie, 201 status.
+            let r = client
+                .get(format!("http://{addr}/query-headers?alpha=1&beta=two%20words"))
+                .header("x-in-tag", "opt1b")
+                .header(
+                    "x-in-latin",
+                    reqwest::header::HeaderValue::from_bytes(b"caf\xe9").unwrap(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 201);
+            assert_eq!(r.headers().get("x-out-tag").unwrap(), "opt1b");
+            assert_eq!(r.headers().get("x-latin1").unwrap().as_bytes(), b"caf\xe9");
+            let set_cookies: Vec<_> = r
+                .headers()
+                .get_all("set-cookie")
+                .iter()
+                .map(|v| v.to_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(set_cookies, vec!["a=1", "b=2"]);
+            let j: serde_json::Value = serde_json::from_str(&r.text().await.unwrap()).unwrap();
+            assert_eq!(j["startupRan"], true);
+            assert_eq!(j["counter"], 1);
+            assert_eq!(j["query"], "alpha=1&beta=two words");
+            assert_eq!(j["b64"], "b2Zmc2NyaXB0");
+            assert_eq!(j["cookies"], 2);
+
+            // B. POST JSON (`await req.json()`), both < 1 KiB and >= 1 KiB (BulkTransfer ingress).
+            let large_name = "z".repeat(1500);
+            let r = client
+                .post(format!("http://{addr}/json"))
+                .header("content-type", "application/json")
+                .body(serde_json::json!({ "name": large_name, "n": 21 }).to_string())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 200);
+            let j: serde_json::Value = serde_json::from_str(&r.text().await.unwrap()).unwrap();
+            assert_eq!(j["ok"], true);
+            assert_eq!(j["name"], large_name);
+            assert_eq!(j["doubled"], 42);
+            assert_eq!(j["bodyUsed"], true);
+
+            // C. Binary `Uint8Array` round-trips across inline (128 B), BulkTransfer (4 KiB),
+            //    and multi-chunk > 64 KiB (`kind = 6` pull, 96 KiB), plus `arrayBuffer()` subarray.
+            for &size in &[128usize, 4096, 96 * 1024] {
+                let payload: Vec<u8> = (0..size).map(|i| ((i * 73 + 19) & 0xff) as u8).collect();
+                let r = client
+                    .post(format!("http://{addr}/bin-bytes?mask=165"))
+                    .body(payload.clone())
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), 200);
+                assert_eq!(
+                    r.headers().get("x-byte-len").unwrap().to_str().unwrap(),
+                    size.to_string()
+                );
+                let got = r.bytes().await.unwrap();
+                let expected: Vec<u8> = payload.iter().map(|b| b ^ 165u8).collect();
+                assert_eq!(got.as_ref(), expected.as_slice(), "binary mismatch at size {size}");
+            }
+
+            let ab_in: Vec<u8> = (0u8..32).collect();
+            let r = client
+                .post(format!("http://{addr}/bin-ab"))
+                .body(ab_in.clone())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 200);
+            assert_eq!(r.bytes().await.unwrap().as_ref(), &ab_in[2..30]);
+
+            // D. Non-200 status codes (204, 404, 503, and 500 error).
+            let r204 = client
+                .get(format!("http://{addr}/status?code=204"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r204.status(), 204);
+            assert_eq!(r204.headers().get("x-empty").unwrap(), "yes");
+            assert!(r204.bytes().await.unwrap().is_empty());
+
+            let r503 = client
+                .get(format!("http://{addr}/status?code=503"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r503.status(), 503);
+            assert_eq!(r503.text().await.unwrap(), "status:503");
+
+            let r404 = client
+                .get(format!("http://{addr}/missing-route"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r404.status(), 404);
+            assert_eq!(r404.text().await.unwrap(), "not-found");
+
+            let r500 = client
+                .get(format!("http://{addr}/status?code=500"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r500.status(), 500);
+            assert!(r500.text().await.unwrap().contains("intentional-500-trap"));
+
+            // E. Async timer Promise + concurrent FSQ2 micro-batching (mixing instant JSON and
+            //    deferred `setTimeout` requests so `FSQ2` batch deferral + `b"C"` resume run!).
+            let r_timer = client
+                .get(format!("http://{addr}/async-timer?ms=5"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_timer.status(), 200);
+            assert!(r_timer.text().await.unwrap().starts_with("slept:5#"));
+
+            // Second timer check verifies previous request's losing 5000ms timer was cancelled (`__fsTimerCount` did not accumulate).
+            let r_timer2 = client
+                .get(format!("http://{addr}/async-timer?ms=2"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_timer2.status(), 200);
+            // Inside the handler right after `Promise.race` resolves, only the 1 losing timer is live (cleaned up as the turn exits).
+            assert_eq!(r_timer2.headers().get("x-timer-count").unwrap(), "1");
+
+            let mut set = tokio::task::JoinSet::new();
+            for i in 0..16usize {
+                let c = client.clone();
+                set.spawn(async move {
+                    if i % 5 == 3 {
+                        let resp = c
+                            .get(format!("http://{addr}/async-timer?ms=4"))
+                            .send()
+                            .await
+                            .unwrap();
+                        assert_eq!(resp.status(), 200);
+                        assert!(resp.text().await.unwrap().starts_with("slept:4#"));
+                    } else {
+                        let resp = c
+                            .post(format!("http://{addr}/json"))
+                            .body(serde_json::json!({ "name": format!("c{i}"), "n": i }).to_string())
+                            .send()
+                            .await
+                            .unwrap();
+                        assert_eq!(resp.status(), 200);
+                        let j: serde_json::Value =
+                            serde_json::from_str(&resp.text().await.unwrap()).unwrap();
+                        assert_eq!(j["doubled"], i * 2);
+                    }
+                });
+            }
+            while let Some(joined) = set.join_next().await {
+                joined.unwrap();
+            }
+
+            let stats_matrix = srv.shutdown().await.unwrap();
+            assert_eq!(stats_matrix.errors, 0);
+
+            // 2. Classic `serve(...)` script with `--epoch-reset` (fixed K=3) on `Variant::Http`.
+            let classic_epoch_js = tmp.join("classic_epoch.js");
+            fs::write(
+                &classic_epoch_js,
+                r#"
+let epochHits = 0;
+serve((req) => {
+  epochHits += 1;
+  const u = new URL(req.url);
+  return Response.json({ hits: epochHits, q: u.searchParams.get("q") || "" });
+});
+"#,
+            )
+            .unwrap();
+
+            let epoch_srv = serve::VmHttpServer::start(&serve::VmServeOptions {
+                input: classic_epoch_js,
+                listen: ([127, 0, 0, 1], 0).into(),
+                workers: 1,
+                whole_program: true,
+                epoch_reset: Some(3),
+                gc_heap_mib: Some(8),
+                cache_dir: Some(cache_dir.clone()),
+                queue_capacity: 64,
+                ..Default::default()
+            })
+            .await
+            .expect("starting Variant::Http classic serve() with --epoch-reset 3");
+            assert!(epoch_srv.variant_http, "classic serve() must use Variant::Http");
+            let mut observed_hits = Vec::new();
+            for i in 1..=7 {
+                let r = client
+                    .get(format!("http://{}/?q=r{i}", epoch_srv.address))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), 200);
+                let j: serde_json::Value = serde_json::from_str(&r.text().await.unwrap()).unwrap();
+                assert_eq!(j["q"], format!("r{i}"));
+                observed_hits.push(j["hits"].as_u64().unwrap());
+            }
+            // With `epoch_reset = Some(3)`, requests 1,2,3 see 1,2,3 -> reset -> 1,2,3 -> reset -> 1!
+            assert_eq!(observed_hits, vec![1, 2, 3, 1, 2, 3, 1]);
+            let epoch_stats = epoch_srv.shutdown().await.unwrap();
+            assert_eq!(epoch_stats.errors, 0);
+            assert_eq!(epoch_stats.resets, 2);
+
+            // 3. Automatic fallback (`variant_http == false`, `Variant::Script + VM_HTTP_EPILOGUE`)
+            //    when an app uses outbound `fetch()` or `ReadableStream` SSE!
+            let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let upstream_addr = upstream_listener.local_addr().unwrap();
+            let upstream_task = tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                if let Ok((mut sock, _)) = upstream_listener.accept().await {
+                    let mut buf = [0u8; 512];
+                    let _ = sock.read(&mut buf).await;
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\nConnection: close\r\n\r\nupstream-pong",
+                        )
+                        .await;
+                }
+            });
+
+            let fallback_mjs = tmp.join("fallback_app.mjs");
+            fs::write(
+                &fallback_mjs,
+                format!(
+                    r#"
+export default {{
+  async fetch(req) {{
+    const url = new URL(req.url);
+    if (url.pathname === "/proxy") {{
+      const up = await fetch("http://{upstream_addr}/hello");
+      return new Response("via-fetch:" + (await up.text()));
+    }}
+    if (url.pathname === "/sse") {{
+      const enc = new TextEncoder();
+      const stream = new ReadableStream({{
+        start(ctrl) {{
+          ctrl.enqueue(enc.encode("data: one\n\n"));
+          ctrl.enqueue(enc.encode("data: two\n\n"));
+          ctrl.close();
+        }},
+      }});
+      return new Response(stream, {{
+        headers: {{ "content-type": "text/event-stream" }},
+      }});
+    }}
+    return new Response("fallback-ok");
+  }},
+}};
+"#
+                ),
+            )
+            .unwrap();
+
+            let fb_srv = serve::VmHttpServer::start(&serve::VmServeOptions {
+                input: fallback_mjs,
+                listen: ([127, 0, 0, 1], 0).into(),
+                workers: 1,
+                whole_program: true,
+                cache_dir: Some(cache_dir.clone()),
+                queue_capacity: 64,
+                ..Default::default()
+            })
+            .await
+            .expect("starting whole-program server with automatic Variant::Script fallback");
+            assert_eq!(fb_srv.handler_kind, HandlerKind::Http);
+            assert!(
+                !fb_srv.variant_http,
+                "outbound fetch + ReadableStream must automatically fall back to Variant::Script"
+            );
+
+            let rp = client
+                .get(format!("http://{}/proxy", fb_srv.address))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(rp.status(), 200);
+            assert_eq!(rp.text().await.unwrap(), "via-fetch:upstream-pong");
+            let _ = upstream_task.await;
+
+            let rsse = client
+                .get(format!("http://{}/sse", fb_srv.address))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(rsse.status(), 200);
+            assert_eq!(
+                rsse.headers().get("content-type").unwrap(),
+                "text/event-stream"
+            );
+            assert_eq!(rsse.text().await.unwrap(), "data: one\n\ndata: two\n\n");
+
+            let fb_stats = fb_srv.shutdown().await.unwrap();
+            assert_eq!(fb_stats.errors, 0);
+
+            let _ = fs::remove_dir_all(&tmp);
         });
     }
 }
