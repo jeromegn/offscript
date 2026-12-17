@@ -80,6 +80,7 @@ struct SpscLink {
     ctrl: *mut ControlPage,
     ingress: *mut u8,
     out: *mut OutputPage,
+    slot4: *const u8,
     state: AtomicU32,
     runner: Thread,
     posted: AtomicU32,
@@ -89,6 +90,7 @@ struct SpscLink {
     stop: AtomicBool,
     dead: AtomicBool,
     max_ingress: AtomicUsize,
+    max_slot4: AtomicUsize,
     exits: AtomicU64,
     parks: AtomicU64,
     requests: AtomicU64,
@@ -208,14 +210,20 @@ impl SpscProducer<'_> {
         }
         let service_micros = t0.elapsed().as_micros() as u64;
         // SAFETY: the guest published `resp_seq == seq` after writing these bytes
-        // and will not touch the console until the next post.
-        let (len, console) = unsafe {
-            let len = (ptr::read_volatile(&raw const (*link.out).spsc.resp_len) as usize)
-                .min(CONSOLE_BUF_CAP);
-            (len, &raw const (*link.out).console as *const u8)
+        // and will not touch the console or Slot 4 until the next post.
+        let (len, src) = unsafe {
+            let raw_len = ptr::read_volatile(&raw const (*link.out).spsc.resp_len);
+            if (raw_len & HTTP_RESP_FLAG_SLOT4) != 0 {
+                let len = ((raw_len & HTTP_RESP_LEN_MASK) as usize).min(SLOT4_EGRESS_LEN as usize);
+                link.max_slot4.fetch_max(len, Ordering::Relaxed);
+                (len, link.slot4)
+            } else {
+                let len = ((raw_len & HTTP_RESP_LEN_MASK) as usize).min(CONSOLE_BUF_CAP);
+                (len, &raw const (*link.out).console as *const u8)
+            }
         };
         let mut bytes = std::mem::take(&mut *link.partial.lock().unwrap_or_else(|e| e.into_inner()));
-        bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(console, len) });
+        bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(src, len) });
         let response = match String::from_utf8(bytes) {
             Ok(s) => s,
             Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
@@ -251,6 +259,7 @@ impl WarmVm {
             ctrl: self.slot2.as_mut_ptr() as *mut ControlPage,
             ingress: unsafe { self.slot2.as_mut_ptr().add(PAGE_SIZE as usize) },
             out: self.slot3.as_mut_ptr() as *mut OutputPage,
+            slot4: self.slot4.as_ptr(),
             state: AtomicU32::new(RUNNING),
             runner: std::thread::current(),
             posted: AtomicU32::new(0),
@@ -260,6 +269,7 @@ impl WarmVm {
             stop: AtomicBool::new(false),
             dead: AtomicBool::new(false),
             max_ingress: AtomicUsize::new(0),
+            max_slot4: AtomicUsize::new(0),
             exits: AtomicU64::new(0),
             parks: AtomicU64::new(0),
             requests: AtomicU64::new(0),
@@ -298,9 +308,14 @@ impl WarmVm {
         self.last_ingress_len = self
             .last_ingress_len
             .max(link.max_ingress.load(Ordering::Relaxed));
+        let max_s4 = link.max_slot4.load(Ordering::Relaxed);
+        if max_s4 > 0 {
+            self.last_slot4_len = self.last_slot4_len.max(max_s4);
+            self.slot4_touched = true;
+        }
         {
             let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
-            ctrl.flags = FLAG_REQUEST_LOOP | self.vm.control_flags();
+            ctrl.flags = FLAG_REQUEST_LOOP | FLAG_SLOT4_EGRESS | self.vm.control_flags();
             ctrl.spsc_spin_us = 0;
         }
         let stats = SpscStats {
@@ -317,8 +332,10 @@ impl WarmVm {
     fn spsc_arm(&mut self, link: &SpscLink, cfg: SpscConfig) {
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
         ctrl.spsc_spin_us = cfg.spin_us.clamp(1, SPSC_MAX_SPIN_US);
-        link.flags()
-            .store(FLAG_REQUEST_LOOP | FLAG_SPSC_RING, Ordering::SeqCst);
+        link.flags().store(
+            FLAG_REQUEST_LOOP | FLAG_SPSC_RING | FLAG_SLOT4_EGRESS | self.vm.control_flags(),
+            Ordering::SeqCst,
+        );
         // Idle invariant: request_id == mailbox.resp_seq (0 after any reset/restore).
         link.posted
             .store(link.request_id().load(Ordering::SeqCst), Ordering::Release);
@@ -339,6 +356,11 @@ impl WarmVm {
                     self.last_ingress_len = self
                         .last_ingress_len
                         .max(link.max_ingress.swap(0, Ordering::Relaxed));
+                    let max_s4 = link.max_slot4.swap(0, Ordering::Relaxed);
+                    if max_s4 > 0 {
+                        self.last_slot4_len = self.last_slot4_len.max(max_s4);
+                        self.slot4_touched = true;
+                    }
                     link.partial.lock().unwrap_or_else(|e| e.into_inner()).clear();
                     match on_fault(self) {
                         Ok(()) => {

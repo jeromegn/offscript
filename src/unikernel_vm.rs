@@ -218,7 +218,7 @@ if (__offscript_vm_handler) (function() {
   let ingressBody = null, turn = null, pendingText = null, stream = null;
   // The reply (PENDING, or BYTES + head) of the request that ended a batch
   // turn, returned again by the `C` ingress that resumes it.
-  let deferred = null;
+  let deferred = null, deferredFast = null;
 
   function describe(e) { return (e && e.stack) ? String(e.stack) : String(e); }
   // Whether a body declared as `ct` is UTF-8 text (sent as a string), as
@@ -252,7 +252,7 @@ if (__offscript_vm_handler) (function() {
     throw new TypeError("response body chunk is not a BufferSource or string");
   }
   function abandon() {
-    turn = null; pendingText = null; deferred = null;
+    turn = null; pendingText = null; deferred = null; deferredFast = null;
     const s = stream;
     stream = null;
     if (s !== null) { try { s.reader.cancel().then(noop, noop); } catch (e) {} }
@@ -260,7 +260,7 @@ if (__offscript_vm_handler) (function() {
 
   // Index of the blank line ending the header block that starts at `hs`.
   function headerEnd(raw, hs) {
-    if (raw.charCodeAt(hs) === 10) return hs;
+    if (hs >= raw.length || raw.charCodeAt(hs) === 10) return hs;
     const e = raw.indexOf("\n\n", hs - 1);
     return e < 0 ? raw.length : e + 1;
   }
@@ -564,7 +564,373 @@ if (__offscript_vm_handler) (function() {
     return bytesOf(r.value);
   }
 
+  const METHODS = [null, "GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH"];
+  const FAST_OUT = [200, null, ""];
+  const TEXT_PLAIN_HDRS = ["content-type", "text/plain;charset=UTF-8"];
+
+  // Zero-rope fast request parser for binary `\0FSQ` ingress (`op >= 0x01000000`):
+  // bits 0..2 = method code, bit 3 = lazy, bit 4 = binary body, bit 5 = has headers,
+  // bit 6 = has text body, bits 8..23 = ASCII URL length.
+  function parseFastRequest(op, raw) {
+    const mc = op & 7;
+    const isLazy = (op & 8) !== 0;
+    const isBin = (op & 16) !== 0;
+    const hasHdrs = (op & 32) !== 0;
+    const hasBody = (op & 64) !== 0;
+    let method, url, hs;
+    if (mc !== 0) {
+      method = METHODS[mc];
+      if (!hasHdrs && !hasBody && !isBin) {
+        if (isLazy && lazyRequests) return new VmRequest(raw, method, raw, raw.length);
+        return method === "GET" ? new RequestCtor(raw) : new RequestCtor(raw, { method: method });
+      }
+      const ulen = (op >>> 8) & 65535;
+      if (ulen !== 0 && ulen !== 65535) {
+        url = raw.slice(0, ulen);
+        hs = ulen + 1;
+      } else {
+        const nl = raw.indexOf("\n");
+        url = nl < 0 ? raw : raw.slice(0, nl);
+        hs = nl < 0 ? raw.length : nl + 1;
+      }
+    } else {
+      const tab = raw.indexOf("\t"), nl = raw.indexOf("\n");
+      method = raw.slice(1, tab);
+      url = nl < 0 ? raw.slice(tab + 1) : raw.slice(tab + 1, nl);
+      hs = nl < 0 ? raw.length : nl + 1;
+    }
+    if (isBin) {
+      const body = ingressBody;
+      ingressBody = null;
+      const init = { method: method };
+      if (hasHdrs) init.headers = headerPairs(raw, hs, raw.length);
+      if (body !== null && body.byteLength > 0 && method !== "GET" && method !== "HEAD") init.body = body;
+      return new RequestCtor(url, init);
+    }
+    if (isLazy && lazyRequests) return new VmRequest(raw, method, url, hs);
+    if (!hasHdrs && !hasBody) {
+      return method === "GET" ? new RequestCtor(url) : new RequestCtor(url, { method: method });
+    }
+    const he = hasBody ? (hasHdrs ? headerEnd(raw, hs) : hs) : raw.length;
+    const init = { method: method };
+    if (hasHdrs && he > hs) init.headers = headerPairs(raw, hs, he);
+    if (hasBody && he + 1 < raw.length && method !== "GET" && method !== "HEAD") {
+      init.body = raw.slice(he + 1);
+    }
+    return new RequestCtor(url, init);
+  }
+
+  // Zero-rope fast response serializer returning `[status, headersList, bodyStr]`
+  // (reusing `FAST_OUT`), `PENDING`, or `BYTES + head`, with 0 JS string concatenation.
+  function serializeFast(res, drained) {
+    const meta = vmEgress === undefined ? undefined : vmEgress(res, 0);
+    if (meta === undefined && !(res instanceof ResponseCtor)) {
+      const text = res === undefined || res === null ? "" : String(res);
+      if (!drained) drain();
+      FAST_OUT[0] = 200; FAST_OUT[1] = TEXT_PLAIN_HDRS; FAST_OUT[2] = text;
+      return FAST_OUT;
+    }
+    let status, list, ct = null;
+    if (meta !== undefined) {
+      status = meta[0];
+      list = meta[1];
+      for (let i = 0; i < list.length; i += 2) {
+        if (list[i] === "content-type") { ct = list[i + 1]; break; }
+      }
+    } else {
+      status = res.status;
+      list = [];
+      res.headers.forEach(function(v, k) {
+        list.push(k, v);
+        if (k === "content-type") ct = v;
+      });
+    }
+    if (status === 204 || status === 304) {
+      if (!drained) drain();
+      FAST_OUT[0] = status; FAST_OUT[1] = list; FAST_OUT[2] = "";
+      return FAST_OUT;
+    }
+    if (ct === null || !textual(ct)) {
+      const body = res.body;
+      if (!drained) drain();
+      if (body === null) {
+        FAST_OUT[0] = status; FAST_OUT[1] = list; FAST_OUT[2] = "";
+        return FAST_OUT;
+      }
+      let head = status + "\n";
+      for (let i = 0; i < list.length; i += 2) head += list[i] + "\t" + list[i + 1] + "\n";
+      stream = { reader: body.getReader(), p: undefined, watched: false };
+      return BYTES + head;
+    }
+    if (meta !== undefined) {
+      const text = vmEgress(res, 1);
+      if (text !== undefined) {
+        if (!drained) drain();
+        FAST_OUT[0] = status; FAST_OUT[1] = list; FAST_OUT[2] = text;
+        return FAST_OUT;
+      }
+    }
+    const p = res.text();
+    let st = promiseState(p);
+    if (st !== 1) {
+      p.then(noop, noop);
+      drain();
+      drained = true;
+      st = promiseState(p);
+      if (st === 0) { pendingText = { p: p, status: status, list: list, head: null }; return PENDING; }
+    }
+    if (!drained) drain();
+    if (st === 2) throw promiseResult(p);
+    FAST_OUT[0] = status; FAST_OUT[1] = list; FAST_OUT[2] = promiseResult(p);
+    return FAST_OUT;
+  }
+
+  function handleFast(op, raw) {
+    turn = null; pendingText = null;
+    if (stream !== null) abandon();
+    let res = handler(parseFastRequest(op, raw));
+    if (res && typeof res.then === "function") {
+      if (promiseState(res) === 1) {
+        res = promiseResult(res);
+        drain();
+      } else {
+        const t = { val: undefined, err: undefined, settled: false, failed: false };
+        res.then(
+          function(v) { t.val = v; t.settled = true; },
+          function(e) { t.err = e; t.failed = true; t.settled = true; }
+        );
+        drain();
+        if (!t.settled) { turn = t; return PENDING; }
+        if (t.failed) throw t.err;
+        res = t.val;
+      }
+      return serializeFast(res, true);
+    }
+    return serializeFast(res, false);
+  }
+
+  // Op 111: poll a pending fast request into `FAST_OUT`, `PENDING`, or `BYTES + head`.
+  function pollFast() {
+    drain();
+    const t = turn;
+    if (t !== null) {
+      if (!t.settled) return PENDING;
+      turn = null;
+      if (t.failed) throw t.err;
+      return serializeFast(t.val, true);
+    }
+    const pt = pendingText;
+    if (pt !== null) {
+      const st = promiseState(pt.p);
+      if (st === 0) return PENDING;
+      pendingText = null;
+      if (st === 2) throw promiseResult(pt.p);
+      FAST_OUT[0] = pt.status; FAST_OUT[1] = pt.list; FAST_OUT[2] = promiseResult(pt.p);
+      return FAST_OUT;
+    }
+    FAST_OUT[0] = 500; FAST_OUT[1] = TEXT_PLAIN_HDRS; FAST_OUT[2] = "no pending response";
+    return FAST_OUT;
+  }
+
+  // Direct-to-Slot-4 text serializer for `batchFast`: avoids `Uint8Array`
+  // byte-by-byte JS writes and avoids `NumberToString` on 200 OK.
+  function serializeFastText(res, drained) {
+    const meta = vmEgress === undefined ? undefined : vmEgress(res, 0);
+    if (meta === undefined && !(res instanceof ResponseCtor)) {
+      const text = res === undefined || res === null ? "" : String(res);
+      if (!drained) drain();
+      return "200\ncontent-type\ttext/plain;charset=UTF-8\n\n" + text;
+    }
+    let status, list, head, ct = null, ctOk = false;
+    if (meta !== undefined) {
+      status = meta[0];
+      list = meta[1];
+      const hlen = list.length;
+      if (status === 200 && hlen === 4 && list[0] === "content-type") {
+        const v0 = list[1];
+        ct = v0;
+        if (v0 === "text/plain;charset=UTF-8") {
+          ctOk = true;
+          head = "200\ncontent-type\ttext/plain;charset=UTF-8\n" + list[2] + "\t" + list[3] + "\n";
+        } else if (v0 === "application/json") {
+          ctOk = true;
+          head = "200\ncontent-type\tapplication/json\n" + list[2] + "\t" + list[3] + "\n";
+        } else if (v0 === "text/html; charset=UTF-8") {
+          ctOk = true;
+          head = "200\ncontent-type\ttext/html; charset=UTF-8\n" + list[2] + "\t" + list[3] + "\n";
+        } else {
+          head = "200\ncontent-type\t" + v0 + "\n" + list[2] + "\t" + list[3] + "\n";
+        }
+      } else if (status === 200 && hlen === 2 && list[0] === "content-type") {
+        const v0 = list[1];
+        ct = v0;
+        if (v0 === "text/plain;charset=UTF-8") { ctOk = true; head = "200\ncontent-type\ttext/plain;charset=UTF-8\n"; }
+        else if (v0 === "application/json") { ctOk = true; head = "200\ncontent-type\tapplication/json\n"; }
+        else if (v0 === "text/html; charset=UTF-8") { ctOk = true; head = "200\ncontent-type\ttext/html; charset=UTF-8\n"; }
+        else head = "200\ncontent-type\t" + v0 + "\n";
+      } else {
+        head = status === 200 ? "200\n" : status + "\n";
+        for (let i = 0; i < hlen; i += 2) {
+          const k = list[i], v = list[i + 1];
+          if (k === "content-type") ct = v;
+          head += k + "\t" + v + "\n";
+        }
+      }
+    } else {
+      status = res.status;
+      list = [];
+      head = status === 200 ? "200\n" : status + "\n";
+      res.headers.forEach(function(v, k) {
+        list.push(k, v);
+        if (k === "content-type") ct = v;
+        head += k + "\t" + v + "\n";
+      });
+    }
+    if (status === 204 || status === 304) {
+      if (!drained) drain();
+      return head + "\n";
+    }
+    if (!ctOk && (ct === null || !textual(ct))) {
+      const body = res.body;
+      if (!drained) drain();
+      if (body === null) return head + "\n";
+      stream = { reader: body.getReader(), p: undefined, watched: false };
+      return BYTES + head;
+    }
+    if (meta !== undefined) {
+      const text = vmEgress(res, 1);
+      if (text !== undefined) {
+        if (!drained) drain();
+        return head + "\n" + text;
+      }
+    }
+    const p = res.text();
+    let st = promiseState(p);
+    if (st !== 1) {
+      p.then(noop, noop);
+      drain();
+      drained = true;
+      st = promiseState(p);
+      if (st === 0) { pendingText = { p: p, status: status, list: list, head: head }; return PENDING; }
+    }
+    if (!drained) drain();
+    if (st === 2) throw promiseResult(p);
+    return head + "\n" + promiseResult(p);
+  }
+
+  function handleFastText(op, raw) {
+    turn = null; pendingText = null;
+    if (stream !== null) abandon();
+    let res = handler(parseFastRequest(op, raw));
+    if (res && typeof res.then === "function") {
+      if (promiseState(res) === 1) {
+        res = promiseResult(res);
+        drain();
+      } else {
+        const t = { val: undefined, err: undefined, settled: false, failed: false };
+        res.then(
+          function(v) { t.val = v; t.settled = true; },
+          function(e) { t.err = e; t.failed = true; t.settled = true; }
+        );
+        drain();
+        if (!t.settled) { turn = t; return PENDING; }
+        if (t.failed) throw t.err;
+        res = t.val;
+      }
+      return serializeFastText(res, true);
+    }
+    return serializeFastText(res, false);
+  }
+
+  // Op 112: run a 1..=32 ASCII request batch in a single Wasm call, returning
+  // one `FSB2;` string that the guest bridge copies straight into Slot 4 with
+  // ONE `with_i8_range` (zero per-request reflection, zero `Uint8Array` loops,
+  // zero `HC_HTTP_STREAM_CHUNK` exits, zero retained JS scratch buffers).
+  function batchFast(raw) {
+    deferredFast = null;
+    const count = raw.charCodeAt(1);
+    let tbl = 2;
+    let inPos = 2 + count * 8;
+    if (count === 1) {
+      const rf = raw.charCodeAt(tbl);
+      const mc = raw.charCodeAt(tbl + 1);
+      const ulen = raw.charCodeAt(tbl + 2) | (raw.charCodeAt(tbl + 3) << 7) | (raw.charCodeAt(tbl + 4) << 14);
+      const tlen = raw.charCodeAt(tbl + 5) | (raw.charCodeAt(tbl + 6) << 7) | (raw.charCodeAt(tbl + 7) << 14);
+      const rec = raw.slice(inPos, inPos + tlen);
+      const op = 16777216 | (mc & 7) | ((rf & 15) << 3) | ((ulen & 65535) << 8);
+      let r;
+      try { r = handleFastText(op, rec); } catch (e) { abandon(); r = TEXT_500 + describe(e); }
+      if (r.charCodeAt(0) === 0) return r;
+      return "FSB2;1;\n" + r;
+    }
+    let done = 0, lens = "", out = "", approx = 0;
+    for (let i = 0; i < count; i++) {
+      const rf = raw.charCodeAt(tbl);
+      const mc = raw.charCodeAt(tbl + 1);
+      const ulen = raw.charCodeAt(tbl + 2) | (raw.charCodeAt(tbl + 3) << 7) | (raw.charCodeAt(tbl + 4) << 14);
+      const tlen = raw.charCodeAt(tbl + 5) | (raw.charCodeAt(tbl + 6) << 7) | (raw.charCodeAt(tbl + 7) << 14);
+      tbl += 8;
+      const rec = raw.slice(inPos, inPos + tlen);
+      inPos += tlen;
+      const op = 16777216 | (mc & 7) | ((rf & 15) << 3) | ((ulen & 65535) << 8);
+      let r;
+      try {
+        r = handleFastText(op, rec);
+      } catch (e) {
+        abandon();
+        r = TEXT_500 + describe(e);
+      }
+      if (r.charCodeAt(0) === 0) {
+        deferredFast = r;
+        break;
+      }
+      // Keep the Slot 4 batch within the 2 MiB worst-case UTF-8 budget.
+      if (done > 0 && approx + r.length > 600000) {
+        deferredFast = r;
+        break;
+      }
+      approx += r.length;
+      lens += done === 0 ? "" + r.length : "," + r.length;
+      out += r + "\n";
+      done++;
+    }
+    return "FSB2;" + done + (deferredFast === null ? ";" : "+;") + lens + "\n" + out;
+  }
+
   __es.module_host = function(op, arg) {
+    if (op === 112) {
+      try { return batchFast(arg); } catch (e) {
+        abandon();
+        return "FSB2;1;\n" + TEXT_500 + describe(e);
+      }
+    }
+    if (op === 113) {
+      try {
+        const d = deferredFast;
+        deferredFast = null;
+        if (d === null) return "FSB2;1;\n" + TEXT_500 + "no pending response";
+        if (d === PENDING) return pollFast();
+        if (d.charCodeAt(0) === 0) return d;
+        return "FSB2;1;\n" + d;
+      } catch (e) {
+        abandon();
+        return "FSB2;1;\n" + TEXT_500 + describe(e);
+      }
+    }
+    if (op >= 16777216) {
+      try { return handleFast(op, arg); } catch (e) {
+        abandon();
+        FAST_OUT[0] = 500; FAST_OUT[1] = TEXT_PLAIN_HDRS; FAST_OUT[2] = describe(e);
+        return FAST_OUT;
+      }
+    }
+    if (op === 111) {
+      try { return pollFast(); } catch (e) {
+        abandon();
+        FAST_OUT[0] = 500; FAST_OUT[1] = TEXT_PLAIN_HDRS; FAST_OUT[2] = describe(e);
+        return FAST_OUT;
+      }
+    }
     if (op === 103) {
       try { return nextChunk(); } catch (e) { abandon(); return FAIL + describe(e); }
     }
@@ -595,6 +961,8 @@ if (__offscript_vm_handler) (function() {
     lazy.signal;
     serialize(ResponseCtor.json({ warm: true }, { headers: { "x-warm": "1" } }), true);
     serialize(new ResponseCtor("w", { status: 200, headers: { "x-warm": "1" } }), false);
+    serializeFast(ResponseCtor.json({ warm: true }, { headers: { "x-warm": "1" } }), true);
+    serializeFast(new ResponseCtor("w", { status: 200, headers: { "x-warm": "1" } }), false);
     // Byte-body path: ArrayBuffer bodies, `res.body` readers and chunk reads.
     const wb = new RequestCtor("http://localhost/", { method: "POST", body: new AB(1) });
     wb.arrayBuffer().then(noop, noop);
@@ -2660,7 +3028,13 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
 #[cfg(feature = "http")]
 pub mod serve {
     use super::*;
-    use offscript_unikernel_abi::SLOT2_INGRESS_MAX_LEN;
+    use offscript_unikernel_abi::{
+        HTTP_EGRESS_BIN_MAGIC, HTTP_EGRESS_FLAG_IN_FLIGHT, HTTP_INGRESS_BIN_MAGIC,
+        HTTP_METHOD_CUSTOM, HTTP_METHOD_DELETE, HTTP_METHOD_GET, HTTP_METHOD_HEAD,
+        HTTP_METHOD_OPTIONS, HTTP_METHOD_PATCH, HTTP_METHOD_POST, HTTP_METHOD_PUT,
+        HTTP_REQ_FLAG_BINARY_BODY, HTTP_REQ_FLAG_HAS_HEADERS, HTTP_REQ_FLAG_HAS_TEXT_BODY,
+        HTTP_REQ_FLAG_LAZY, HTTP_REQ_FLAG_TEXT_ASCII, SLOT2_INGRESS_MAX_LEN,
+    };
     use offscript_unikernel_vmm::host_capabilities::{FetchResponseSpec, OutboundFetchRequest};
     use offscript_unikernel_vmm::snapshot::{HttpStep, HttpStreamEvent, HttpTurn, Slot1Target};
     use bytes::Bytes;
@@ -2687,19 +3061,22 @@ pub mod serve {
     pub(crate) const STREAM_CHANNEL_CHUNKS: usize = 8;
     /// Outbound `fetch()` responses must fit the 1 MiB Slot 2 response window.
     pub(crate) const MAX_FETCH_RESPONSE_BYTES: usize = 1 << 20;
-    /// Ingress scratch capacity a worker keeps between requests; a larger
-    /// request body's buffer is released after its turn.
+    /// Ingress scratch capacity used by classic `M` batch framing tests.
+    #[cfg(test)]
     const SCRATCH_RETAIN_BYTES: usize = 64 << 10;
     /// Most requests one batch turn runs (`docs/vm-serve-request-batching.md`).
     const BATCH_MAX_REQUESTS: usize = 32;
-    /// Largest `M` ingress: a batch stays within the retained scratch buffer
-    /// (well inside Slot 2's 1 MiB window); a request that would overflow it
-    /// waits for the next turn.
+    /// Largest `M` ingress used by classic `M` batch framing tests.
+    #[cfg(test)]
     const BATCH_MAX_INGRESS: usize = SCRATCH_RETAIN_BYTES;
+    /// Largest `\0FSQ` binary batch written straight into Slot 2 (well inside
+    /// Slot 2's 1 MiB ingress window).
+    const BIN_BATCH_MAX_INGRESS: usize = 128 << 10;
     /// Turns a worker runs one request at a time after a batch turn waited on
     /// an outbound `fetch()` (which holds up the replies it already settled).
     const BATCH_FETCH_BACKOFF_TURNS: u32 = 256;
-    /// Header line of the epilogue's batch reply.
+    /// Header line of the epilogue's classic batch reply.
+    #[cfg(test)]
     const BATCH_REPLY_HEADER: &[u8] = b"x-offscript-batch\t";
 
     pub(crate) type HttpBody = BoxBody<Bytes, std::io::Error>;
@@ -2978,8 +3355,6 @@ pub mod serve {
         stateless_reset: bool,
         counters: Arc<VmCounters>,
         index: usize,
-        /// Reused ingress encoding buffer (bounded by `SCRATCH_RETAIN_BYTES`).
-        scratch: RefCell<Vec<u8>>,
         /// Outbound `fetch()` client, created on first use on this thread.
         client: OnceCell<reqwest::Client>,
         /// HTTP handlers on a stateful VM queue their requests for this
@@ -2989,9 +3364,6 @@ pub mod serve {
         batching: bool,
         queue: RefCell<VecDeque<Queued>>,
         queued: Notify,
-        /// Whether the VM's HTTP epilogue runs batch turns (probed before the
-        /// first one: a `.uksnap` may predate them).
-        batch_support: Cell<Option<bool>>,
         /// Turns left to run one request at a time.
         batch_backoff: Cell<u32>,
         /// The runner's last turn took two or more requests: it yields once
@@ -3091,7 +3463,7 @@ pub mod serve {
         /// client went away are dropped.
         fn take_queued(&self, out: &mut Vec<Queued>) {
             let backoff = self.batch_backoff.get();
-            let max = if backoff > 0 || self.batch_support.get() == Some(false) {
+            let max = if backoff > 0 {
                 self.batch_backoff.set(backoff.saturating_sub(1));
                 1
             } else {
@@ -3177,8 +3549,25 @@ pub mod serve {
             }
             match step {
                 Ok(HttpStep::Done) => {
-                    let bytes = std::mem::take(&mut turn).into_response().unwrap_or_default();
-                    let response = decode_http_response(Bytes::from(bytes), worker.handler_kind);
+                    let response = if turn.slot4_binary() {
+                        let vm = worker.vm.borrow();
+                        let buf = vm.slot4_slice(turn.slot4_len());
+                        decode_fsb1_single(buf).unwrap_or_else(|| {
+                            plain_response(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "malformed binary HTTP response frame from microVM",
+                            )
+                        })
+                    } else if turn.slot4_len() > 0 {
+                        let bytes = {
+                            let vm = worker.vm.borrow();
+                            Bytes::copy_from_slice(vm.slot4_slice(turn.slot4_len()))
+                        };
+                        decode_http_response(bytes, worker.handler_kind)
+                    } else {
+                        let bytes = std::mem::take(&mut turn).into_response().unwrap_or_default();
+                        decode_http_response(Bytes::from(bytes), worker.handler_kind)
+                    };
                     finish_turn(worker, stats, lease);
                     return response;
                 }
@@ -3549,6 +3938,399 @@ pub mod serve {
             .unwrap_or("127.0.0.1")
     }
 
+    #[inline]
+    fn http_method_code(m: &str) -> u8 {
+        match m {
+            "GET" => HTTP_METHOD_GET,
+            "POST" => HTTP_METHOD_POST,
+            "PUT" => HTTP_METHOD_PUT,
+            "DELETE" => HTTP_METHOD_DELETE,
+            "HEAD" => HTTP_METHOD_HEAD,
+            "OPTIONS" => HTTP_METHOD_OPTIONS,
+            "PATCH" => HTTP_METHOD_PATCH,
+            _ => HTTP_METHOD_CUSTOM,
+        }
+    }
+
+    /// Append one `\0FSQ` binary request record directly into `dst[pos..limit]`.
+    /// Returns `Ok(new_pos)` or `Err(high_water)` if the record exceeds `limit`.
+    fn encode_bin_record(
+        dst: &mut [u8],
+        pos: usize,
+        limit: usize,
+        method: &str,
+        host: &str,
+        path_and_query: &str,
+        headers: &hyper::HeaderMap,
+        body: &[u8],
+    ) -> std::result::Result<usize, usize> {
+        let limit = limit.min(dst.len());
+        if pos + 12 > limit {
+            return Err(pos);
+        }
+        let rec_start = pos;
+        let text_start = pos + 12;
+        let mut cur = text_start;
+
+        macro_rules! push_bytes {
+            ($slice:expr) => {{
+                let s: &[u8] = $slice;
+                let end = cur.saturating_add(s.len());
+                if end > limit {
+                    return Err(cur);
+                }
+                dst[cur..end].copy_from_slice(s);
+                cur = end;
+            }};
+        }
+
+        let mc = http_method_code(method);
+        let binary_body = !body.is_ascii();
+        let lazy = !binary_body && is_verbatim_method(method) && is_canonical_http_url(host, path_and_query);
+        let has_text_body = !binary_body && !body.is_empty();
+
+        if mc == HTTP_METHOD_CUSTOM {
+            push_bytes!(&[1u8]);
+            push_bytes!(method.as_bytes());
+            push_bytes!(b"\t");
+        }
+        let url_start = cur;
+        push_bytes!(b"http://");
+        push_bytes!(host.as_bytes());
+        push_bytes!(path_and_query.as_bytes());
+        let url_end = cur;
+
+        let url_ascii = dst[url_start..url_end].is_ascii();
+        let url_len: u16 = if mc != HTTP_METHOD_CUSTOM
+            && url_ascii
+            && (url_end - url_start) < usize::from(u16::MAX)
+        {
+            (url_end - url_start) as u16
+        } else {
+            0
+        };
+
+        let mut wrote_headers = false;
+        for (k, v) in headers.iter() {
+            if let Ok(val) = v.to_str() {
+                if !wrote_headers {
+                    push_bytes!(b"\n");
+                    wrote_headers = true;
+                }
+                push_bytes!(k.as_str().as_bytes());
+                push_bytes!(b"\t");
+                push_bytes!(val.as_bytes());
+                push_bytes!(b"\n");
+            }
+        }
+        if has_text_body {
+            if wrote_headers {
+                push_bytes!(b"\n");
+            } else {
+                push_bytes!(b"\n\n");
+            }
+            push_bytes!(body);
+        }
+        let text_len = (cur - text_start) as u32;
+        let bin_body_len = if binary_body {
+            push_bytes!(body);
+            body.len() as u32
+        } else {
+            0u32
+        };
+
+        let mut req_flags: u8 = 0;
+        if lazy {
+            req_flags |= HTTP_REQ_FLAG_LAZY;
+        }
+        if binary_body {
+            req_flags |= HTTP_REQ_FLAG_BINARY_BODY;
+        }
+        if wrote_headers {
+            req_flags |= HTTP_REQ_FLAG_HAS_HEADERS;
+        }
+        if has_text_body {
+            req_flags |= HTTP_REQ_FLAG_HAS_TEXT_BODY;
+        }
+        // `HeaderName::as_str()` and `HeaderValue::to_str()` guarantee ASCII;
+        // `!binary_body` already verified `body.is_ascii()`.
+        if url_ascii && !binary_body && (mc != HTTP_METHOD_CUSTOM || method.is_ascii()) {
+            req_flags |= HTTP_REQ_FLAG_TEXT_ASCII;
+        }
+
+        dst[rec_start] = req_flags;
+        dst[rec_start + 1] = mc;
+        dst[rec_start + 2..rec_start + 4].copy_from_slice(&url_len.to_le_bytes());
+        dst[rec_start + 4..rec_start + 8].copy_from_slice(&text_len.to_le_bytes());
+        dst[rec_start + 8..rec_start + 12].copy_from_slice(&bin_body_len.to_le_bytes());
+        Ok(cur)
+    }
+
+    fn encode_bin_single(
+        dst: &mut [u8],
+        method: &str,
+        host: &str,
+        path_and_query: &str,
+        headers: &hyper::HeaderMap,
+        body: &[u8],
+    ) -> std::result::Result<usize, usize> {
+        if dst.len() < 8 {
+            return Err(0);
+        }
+        dst[0..4].copy_from_slice(&HTTP_INGRESS_BIN_MAGIC);
+        dst[4..6].copy_from_slice(&1u16.to_le_bytes());
+        dst[6..8].copy_from_slice(&0u16.to_le_bytes());
+        encode_bin_record(dst, 8, dst.len(), method, host, path_and_query, headers, body)
+    }
+
+    /// Encode a prefix (`2..=batch.len()`) directly into Slot 2 as a `\0FSQ`
+    /// binary batch (up to [`BIN_BATCH_MAX_INGRESS`]). Sets `encoded_out` to
+    /// the number of encoded requests; returns `Err(high_water)` when fewer
+    /// than 2 requests fit.
+    fn encode_bin_batch(
+        dst: &mut [u8],
+        batch: &[Queued],
+        encoded_out: &mut usize,
+    ) -> std::result::Result<usize, usize> {
+        let limit = BIN_BATCH_MAX_INGRESS.min(dst.len());
+        if limit < 8 {
+            *encoded_out = 0;
+            return Err(0);
+        }
+        dst[0..4].copy_from_slice(&HTTP_INGRESS_BIN_MAGIC);
+        dst[6..8].copy_from_slice(&0u16.to_le_bytes());
+        let mut pos = 8usize;
+        let mut high_water = 8usize;
+        let mut count = 0usize;
+        for q in batch {
+            let path_and_query = q.parts.uri.path_and_query().map_or("/", |pq| pq.as_str());
+            match encode_bin_record(
+                dst,
+                pos,
+                limit,
+                q.parts.method.as_str(),
+                request_host(&q.parts),
+                path_and_query,
+                &q.parts.headers,
+                &q.body,
+            ) {
+                Ok(next) => {
+                    pos = next;
+                    high_water = high_water.max(next);
+                    count += 1;
+                }
+                Err(hw) => {
+                    high_water = high_water.max(hw);
+                    break;
+                }
+            }
+        }
+        *encoded_out = count;
+        if count < 2 {
+            return Err(high_water);
+        }
+        dst[4..6].copy_from_slice(&(count as u16).to_le_bytes());
+        Ok(pos)
+    }
+
+    #[inline]
+    fn fast_header_name(bytes: &[u8]) -> Option<HeaderName> {
+        match bytes {
+            b"content-type" => Some(hyper::header::CONTENT_TYPE),
+            b"content-length" => Some(hyper::header::CONTENT_LENGTH),
+            b"cache-control" => Some(hyper::header::CACHE_CONTROL),
+            b"set-cookie" => Some(hyper::header::SET_COOKIE),
+            b"location" => Some(hyper::header::LOCATION),
+            b"vary" => Some(hyper::header::VARY),
+            b"etag" => Some(hyper::header::ETAG),
+            _ => HeaderName::from_bytes(bytes).ok(),
+        }
+    }
+
+    #[inline]
+    fn fast_header_value(bytes: &[u8]) -> Option<HeaderValue> {
+        match bytes {
+            b"application/json" => Some(HeaderValue::from_static("application/json")),
+            b"text/plain;charset=UTF-8" => Some(HeaderValue::from_static("text/plain;charset=UTF-8")),
+            b"text/plain; charset=UTF-8" => Some(HeaderValue::from_static("text/plain; charset=UTF-8")),
+            b"text/html; charset=UTF-8" => Some(HeaderValue::from_static("text/html; charset=UTF-8")),
+            b"application/json; charset=UTF-8" => {
+                Some(HeaderValue::from_static("application/json; charset=UTF-8"))
+            }
+            _ => HeaderValue::from_bytes(bytes).ok(),
+        }
+    }
+
+    /// Decode one `FSB1` binary response frame directly out of Slot 4 into a
+    /// `hyper::Response` with zero intermediate `Vec` or string copies.
+    fn decode_fsb1_frame(buf: &[u8], pos: &mut usize) -> Option<Response<HttpBody>> {
+        let p = *pos;
+        if p + 8 > buf.len() {
+            return None;
+        }
+        let status = u16::from_le_bytes([buf[p], buf[p + 1]]);
+        let header_count = u16::from_le_bytes([buf[p + 2], buf[p + 3]]) as usize;
+        let body_len = u32::from_le_bytes([buf[p + 4], buf[p + 5], buf[p + 6], buf[p + 7]]) as usize;
+        let mut cur = p + 8;
+        let mut headers = hyper::HeaderMap::with_capacity(header_count);
+        for _ in 0..header_count {
+            if cur + 4 > buf.len() {
+                return None;
+            }
+            let klen = u16::from_le_bytes([buf[cur], buf[cur + 1]]) as usize;
+            let vlen = u16::from_le_bytes([buf[cur + 2], buf[cur + 3]]) as usize;
+            cur += 4;
+            let v_end = cur.checked_add(klen)?.checked_add(vlen)?;
+            if v_end > buf.len() {
+                return None;
+            }
+            let k = &buf[cur..cur + klen];
+            let v = &buf[cur + klen..v_end];
+            cur = v_end;
+            if let (Some(name), Some(val)) = (fast_header_name(k), fast_header_value(v)) {
+                headers.append(name, val);
+            }
+        }
+        let body_end = cur.checked_add(body_len)?;
+        if body_end > buf.len() {
+            return None;
+        }
+        let body = Bytes::copy_from_slice(&buf[cur..body_end]);
+        *pos = body_end;
+        let mut resp = Response::new(full_body(body));
+        *resp.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        *resp.headers_mut() = headers;
+        Some(resp)
+    }
+
+    /// SWAR 8-byte accelerated UTF-8 byte length corresponding to `units` UTF-16
+    /// code units at the start of `bytes`.
+    #[inline]
+    fn utf8_len_of_utf16_units_fast(bytes: &[u8], units: usize) -> Option<usize> {
+        if let Some(head) = bytes.get(..units)
+            && head.is_ascii()
+        {
+            return Some(units);
+        }
+        let mut i = 0usize;
+        let mut u = 0usize;
+        while u < units {
+            let rem_u = units - u;
+            let rem_b = bytes.len().saturating_sub(i);
+            let avail = rem_u.min(rem_b);
+            if avail >= 8 {
+                let w = u64::from_ne_bytes(bytes[i..i + 8].try_into().unwrap());
+                if (w & 0x8080_8080_8080_8080) == 0 {
+                    i += 8;
+                    u += 8;
+                    continue;
+                }
+            }
+            let (width, n) = match *bytes.get(i)? {
+                0x00..=0x7f => (1, 1),
+                0xf0..=0xff => (4, 2),
+                0xe0..=0xef => (3, 1),
+                _ => (2, 1),
+            };
+            i += width;
+            u += n;
+        }
+        (u == units && i <= bytes.len()).then_some(i)
+    }
+
+    /// Decode one `STATUS\n(k\tv\n)*\nbody` frame straight from Slot 4 into a
+    /// `hyper::Response` using static header fast paths and one body copy.
+    #[inline]
+    fn decode_fsb2_frame(raw: &[u8]) -> Option<Response<HttpBody>> {
+        let (status, rest) = if let Some(after) = raw.strip_prefix(b"200\n") {
+            (StatusCode::OK, after)
+        } else {
+            let nl = raw.iter().position(|&b| b == b'\n')?;
+            let code: u16 = std::str::from_utf8(&raw[..nl]).ok()?.parse().ok()?;
+            (StatusCode::from_u16(code).ok()?, &raw[nl + 1..])
+        };
+        let mut headers = hyper::HeaderMap::with_capacity(4);
+        let mut pos = 0usize;
+        let mut body_start = rest.len();
+        while pos < rest.len() {
+            let eol = rest[pos..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(rest.len(), |e| pos + e);
+            if eol == pos {
+                body_start = (pos + 1).min(rest.len());
+                break;
+            }
+            let line = &rest[pos..eol];
+            if let Some(tab) = line.iter().position(|&b| b == b'\t')
+                && let (Some(name), Some(val)) =
+                    (fast_header_name(&line[..tab]), fast_header_value(&line[tab + 1..]))
+            {
+                headers.append(name, val);
+            }
+            pos = eol + 1;
+        }
+        let body = Bytes::copy_from_slice(&rest[body_start..]);
+        let mut resp = Response::new(full_body(body));
+        *resp.status_mut() = status;
+        *resp.headers_mut() = headers;
+        Some(resp)
+    }
+
+    fn decode_fsb1_single(buf: &[u8]) -> Option<Response<HttpBody>> {
+        if let Some(rest) = buf.strip_prefix(b"FSB2;1;\n") {
+            return decode_fsb2_frame(rest);
+        }
+        if buf.len() < 8 || buf[..4] != HTTP_EGRESS_BIN_MAGIC {
+            return None;
+        }
+        let count = u16::from_le_bytes([buf[4], buf[5]]) as usize;
+        if count != 1 {
+            return None;
+        }
+        let mut pos = 8usize;
+        decode_fsb1_frame(buf, &mut pos)
+    }
+
+    fn decode_fsb1_batch(buf: &[u8], out: &mut Vec<Response<HttpBody>>) -> Option<(usize, bool)> {
+        if let Some(rest) = buf.strip_prefix(b"FSB2;") {
+            let nl = rest.iter().position(|&b| b == b'\n')?;
+            let hdr = &rest[..nl];
+            let body = &rest[nl + 1..];
+            let semi = hdr.iter().position(|&b| b == b';')?;
+            let (count_b, lens) = (&hdr[..semi], &hdr[semi + 1..]);
+            let (count_b, in_flight) = match count_b.strip_suffix(b"+") {
+                Some(c) => (c, true),
+                None => (count_b, false),
+            };
+            let done: usize = std::str::from_utf8(count_b).ok()?.parse().ok()?;
+            out.reserve(done);
+            let mut pos = 0usize;
+            for len in lens.split(|&b| b == b',').filter(|l| !l.is_empty()) {
+                let units: usize = std::str::from_utf8(len).ok()?.parse().ok()?;
+                let n = utf8_len_of_utf16_units_fast(&body[pos..], units)?;
+                out.push(decode_fsb2_frame(&body[pos..pos + n])?);
+                pos += n;
+                if body.get(pos) != Some(&b'\n') {
+                    return None;
+                }
+                pos += 1;
+            }
+            return (out.len() == done).then_some((done, in_flight));
+        }
+        if buf.len() < 8 || buf[..4] != HTTP_EGRESS_BIN_MAGIC {
+            return None;
+        }
+        let count = u16::from_le_bytes([buf[4], buf[5]]) as usize;
+        let in_flight = (buf[6] & HTTP_EGRESS_FLAG_IN_FLIGHT) != 0;
+        let mut pos = 8usize;
+        out.reserve(count);
+        for _ in 0..count {
+            out.push(decode_fsb1_frame(buf, &mut pos)?);
+        }
+        Some((count, in_flight))
+    }
+
     /// Run one request's own turn on the leased VM.
     async fn serve_leased(
         worker: &Rc<Worker>,
@@ -3559,25 +4341,20 @@ pub mod serve {
         let path_and_query = parts.uri.path_and_query().map_or("/", |pq| pq.as_str());
         let posted = match worker.handler_kind {
             HandlerKind::Http => {
-                let mut scratch = worker.scratch.borrow_mut();
-                scratch.clear();
-                encode_http_ingress_into(
-                    &mut scratch,
-                    parts.method.as_str(),
-                    request_host(parts),
-                    path_and_query,
-                    &parts.headers,
-                    &body,
-                );
-                let posted = if scratch.len() > SLOT2_INGRESS_MAX_LEN as usize {
-                    None
-                } else {
-                    Some(worker.vm.borrow_mut().begin_http(&scratch))
-                };
-                if scratch.capacity() > SCRATCH_RETAIN_BYTES {
-                    *scratch = Vec::new();
+                match worker.vm.borrow_mut().begin_http_write(|dst| {
+                    encode_bin_single(
+                        dst,
+                        parts.method.as_str(),
+                        request_host(parts),
+                        path_and_query,
+                        &parts.headers,
+                        &body,
+                    )
+                }) {
+                    Ok(true) => Some(Ok(())),
+                    Ok(false) => None,
+                    Err(e) => Some(Err(e)),
                 }
-                posted
             }
             HandlerKind::Raw | HandlerKind::Script => {
                 let ingress: &[u8] = if body.is_empty() { path_and_query.as_bytes() } else { &body };
@@ -3638,6 +4415,7 @@ pub mod serve {
     /// (7-digit length + `L`/`E` request)*. Stops before a request with a
     /// byte body (`B` framing) or one that would grow the ingress past
     /// [`BATCH_MAX_INGRESS`]. Returns how many requests it holds.
+    #[cfg(test)]
     fn encode_batch(scratch: &mut Vec<u8>, batch: &[Queued]) -> usize {
         scratch.clear();
         scratch.push(b'M');
@@ -3668,80 +4446,15 @@ pub mod serve {
         batch.len()
     }
 
-    /// The epilogue's batch reply: header line and the concatenated egress.
+    /// The epilogue's classic batch reply: header line and the concatenated egress.
+    #[cfg(test)]
     pub(super) struct BatchReply {
         pub(super) header: Bytes,
         pub(super) body: Bytes,
     }
 
-    /// Collects a batch reply delivered as one stream chunk (the guest sends
-    /// text egress over `CONSOLE_BUF_CAP` that way).
-    #[derive(Default)]
-    struct BatchSink {
-        status: u16,
-        headers: Vec<u8>,
-        body: Vec<u8>,
-        eof: bool,
-        failed: bool,
-    }
-
-    impl BatchSink {
-        fn event(&mut self, ev: HttpStreamEvent<'_>) -> bool {
-            match ev {
-                HttpStreamEvent::Head { status, headers } => {
-                    self.status = status;
-                    self.headers.clear();
-                    self.headers.extend_from_slice(headers);
-                }
-                HttpStreamEvent::Body(b) => self.body.extend_from_slice(b),
-                HttpStreamEvent::Eof => self.eof = true,
-                HttpStreamEvent::Error => self.failed = true,
-                HttpStreamEvent::Buffered(_) => {}
-            }
-            true
-        }
-    }
-
-    /// Run the batch turn for the `M` ingress in the worker's scratch to
-    /// completion, serving `fetch()` waits. `fetched`: whether it waited on one.
-    async fn batch_turn(worker: &Rc<Worker>, stats: &mut TurnStats, fetched: &mut bool) -> Result<BatchReply> {
-        worker.vm.borrow_mut().begin_http(&worker.scratch.borrow())?;
-        let mut turn = HttpTurn::default();
-        let mut sink = BatchSink::default();
-        let mut resume = Resume::Begin;
-        loop {
-            match worker.step_with(&mut turn, &mut |ev| sink.event(ev), resume, stats)? {
-                HttpStep::Done => break,
-                HttpStep::Fetch(req) => {
-                    *fetched = true;
-                    let id = req.fetch_id;
-                    resume = Resume::Fetch(id, worker.fetch(req).await);
-                }
-                HttpStep::Backpressure => resume = Resume::Stream,
-                HttpStep::Storage(_) => bail!(NO_STORAGE),
-            }
-        }
-        match turn.into_response() {
-            // `200\n` + header line + `\n` + body, all in one console reply.
-            Some(flat) => {
-                let flat = Bytes::from(flat);
-                let header_at = flat.iter().position(|&b| b == b'\n').map_or(flat.len(), |nl| nl + 1);
-                ensure!(flat.starts_with(b"200\n"), "batch turn failed: {}", String::from_utf8_lossy(&flat));
-                let body_at = flat[header_at..]
-                    .windows(2)
-                    .position(|w| w == b"\n\n")
-                    .map(|p| header_at + p + 2)
-                    .context("batch reply has no header end")?;
-                Ok(BatchReply { header: flat.slice(header_at..body_at - 1), body: flat.slice(body_at..) })
-            }
-            None => {
-                ensure!(sink.status == 200 && sink.eof && !sink.failed, "batch reply stream failed");
-                Ok(BatchReply { header: Bytes::from(sink.headers), body: Bytes::from(sink.body) })
-            }
-        }
-    }
-
     /// `x-offscript-batch\tN[+];LEN,..` -> (settled replies, one in flight, lengths).
+    #[cfg(test)]
     pub(super) fn parse_batch_header(header: &[u8]) -> Option<(usize, bool, &[u8])> {
         let line = header.strip_prefix(BATCH_REPLY_HEADER)?;
         let line = line.strip_suffix(b"\n").unwrap_or(line);
@@ -3759,6 +4472,7 @@ pub mod serve {
     /// UTF-16 code units (the guest's `String.length`), or `None` when
     /// `bytes` ends first. The guest writes 1-3 byte sequences for one unit
     /// (a lone surrogate as U+FFFD) and 4-byte ones for a surrogate pair.
+    #[cfg(test)]
     fn utf8_len_of_utf16_units(bytes: &[u8], units: usize) -> Option<usize> {
         if let Some(head) = bytes.get(..units)
             && head.is_ascii()
@@ -3780,6 +4494,7 @@ pub mod serve {
     }
 
     /// Split a batch reply into its settled responses, in request order.
+    #[cfg(test)]
     pub(super) fn split_batch_reply(reply: &BatchReply, lens: &[u8], done: usize, out: &mut Vec<Bytes>) -> Option<()> {
         let mut pos = 0usize;
         for len in lens.split(|&b| b == b',').filter(|l| !l.is_empty()) {
@@ -3795,70 +4510,80 @@ pub mod serve {
         (out.len() == done).then_some(())
     }
 
-    /// Run two or more queued requests in one turn. Replies that settle
-    /// within it go out together; the first request that does not (pending
-    /// promise, byte or streamed body) finishes in a follow-up turn exactly
-    /// as its own turn would, and the requests after it go back to the head
-    /// of the queue. A failed turn rewinds the VM and reruns every request
+    /// Run a posted `\0FSQ` binary batch turn to completion, decoding `FSB1`
+    /// frames directly from Slot 4 with zero `HC_HTTP_STREAM_CHUNK` exits and
+    /// zero intermediate buffer copies.
+    async fn batch_turn_binary(
+        worker: &Rc<Worker>,
+        stats: &mut TurnStats,
+        fetched: &mut bool,
+        replies: &mut Vec<Response<HttpBody>>,
+    ) -> Result<(usize, bool)> {
+        let mut turn = HttpTurn::default();
+        let mut resume = Resume::Begin;
+        loop {
+            match worker.step_with(&mut turn, &mut |_| true, resume, stats)? {
+                HttpStep::Done => break,
+                HttpStep::Fetch(req) => {
+                    *fetched = true;
+                    let id = req.fetch_id;
+                    resume = Resume::Fetch(id, worker.fetch(req).await);
+                }
+                HttpStep::Backpressure => resume = Resume::Stream,
+                HttpStep::Storage(_) => bail!(NO_STORAGE),
+            }
+        }
+        ensure!(turn.slot4_binary(), "binary batch turn did not return FSB1 in Slot 4");
+        let vm = worker.vm.borrow();
+        let buf = vm.slot4_slice(turn.slot4_len());
+        decode_fsb1_batch(buf, replies).context("malformed FSB1 binary batch reply")
+    }
+
+    /// Run two or more queued requests in one zero-rope binary batch turn
+    /// (`\0FSQ` in Slot 2 -> `FSB1` in Slot 4). Replies that settle within it
+    /// go out together; the first request that does not (pending promise, byte
+    /// or streamed body, or Slot 4 overflow) finishes in a follow-up `C` turn
+    /// exactly as its own turn would, and the requests after it go back to the
+    /// head of the queue. A failed turn rewinds the VM and reruns every request
     /// of the batch on its own.
     async fn run_batch(worker: &Rc<Worker>, lease: VmLease, batch: &mut Vec<Queued>) {
         let mut stats = TurnStats::default();
         let mut fetched = false;
-        if worker.batch_support.get().is_none() {
-            // An empty batch runs no handler; an epilogue without batch
-            // turns fails its JSON framing first and answers 500.
-            worker.scratch.borrow_mut().clear();
-            worker.scratch.borrow_mut().push(b'M');
-            let supported = match batch_turn(worker, &mut stats, &mut fetched).await {
-                Ok(reply) => parse_batch_header(&reply.header).is_some_and(|(n, f, _)| n == 0 && !f),
-                Err(_) => {
-                    worker.finish_batch(stats, 0, false, true);
-                    false
-                }
-            };
-            worker.batch_support.set(Some(supported));
-            stats = TurnStats::default();
-            if !supported {
+        let mut encoded = 0usize;
+        let posted = worker
+            .vm
+            .borrow_mut()
+            .begin_http_write(|dst| encode_bin_batch(dst, batch, &mut encoded));
+        match posted {
+            Ok(true) => {}
+            Ok(false) => {
+                // Fewer than 2 requests fit in the batch window: run the first alone.
                 worker.requeue_front(batch.drain(1..));
                 let q = batch.pop().expect("one request");
                 let response = serve_leased(worker, lease, &q.parts, q.body).await;
                 let _ = q.reply.send(response);
                 return;
             }
-        }
-
-        let encoded = {
-            let mut scratch = worker.scratch.borrow_mut();
-            let n = encode_batch(&mut scratch, batch);
-            if scratch.capacity() > SCRATCH_RETAIN_BYTES {
-                *scratch = Vec::new();
+            Err(_) => {
+                worker.finish_batch(stats, 0, false, true);
+                worker.batch_backoff.set(worker.batch_backoff.get().max(batch.len() as u32));
+                worker.requeue_front(batch.drain(..));
+                drop(lease);
+                return;
             }
-            n
-        };
-        if encoded < 2 {
-            // The second request has a byte body or is too large to join:
-            // run the first alone and keep the order.
-            worker.requeue_front(batch.drain(1..));
-            let q = batch.pop().expect("one request");
-            let response = serve_leased(worker, lease, &q.parts, q.body).await;
-            let _ = q.reply.send(response);
-            return;
         }
         worker.requeue_front(batch.drain(encoded..));
 
-        let reply = batch_turn(worker, &mut stats, &mut fetched).await;
+        let mut replies = Vec::with_capacity(batch.len());
+        let parsed = match batch_turn_binary(worker, &mut stats, &mut fetched, &mut replies).await {
+            Ok((done, in_flight)) if done + usize::from(in_flight) <= batch.len() => {
+                Some((done, in_flight))
+            }
+            _ => None,
+        };
         if fetched {
             worker.batch_backoff.set(BATCH_FETCH_BACKOFF_TURNS);
         }
-        let mut replies = Vec::with_capacity(batch.len());
-        let parsed = reply.ok().and_then(|reply| {
-            let (done, in_flight, lens) = parse_batch_header(&reply.header)?;
-            if done + usize::from(in_flight) > batch.len() {
-                return None;
-            }
-            split_batch_reply(&reply, lens, done, &mut replies)?;
-            Some((done, in_flight))
-        });
         let Some((done, in_flight)) = parsed else {
             // The VM failed mid-batch: rewind it and rerun each request on
             // its own, so each gets the reply its own turn gives.
@@ -3870,9 +4595,9 @@ pub mod serve {
         };
         worker.finish_batch(stats, done as u64, in_flight, false);
         let mut rest = batch.drain(..);
-        for raw in replies {
+        for resp in replies {
             let q = rest.next().expect("a request per reply");
-            let _ = q.reply.send(decode_http_response(raw, worker.handler_kind));
+            let _ = q.reply.send(resp);
         }
         let resumed = if in_flight { rest.next() } else { None };
         worker.requeue_front(rest);
@@ -4185,12 +4910,10 @@ pub mod serve {
                             stateless_reset,
                             counters,
                             index,
-                            scratch: RefCell::new(Vec::new()),
                             client: OnceCell::new(),
                             batching: image.handler_kind == HandlerKind::Http && !stateless_reset,
                             queue: RefCell::new(VecDeque::new()),
                             queued: Notify::new(),
-                            batch_support: Cell::new(None),
                             batch_backoff: Cell::new(0),
                             batch_hot: Cell::new(false),
                             connections: Cell::new(0),

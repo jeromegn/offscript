@@ -685,14 +685,15 @@ pub(crate) fn at_hypercall_boundary(slot0: &[u8], rip: u64) -> bool {
 // Backend-neutral VM / vCPU used by the one-shot and warm-VM loops
 // ---------------------------------------------------------------------------
 
-/// Slot flags for the module: Slots 0/1 are code, Slot 2 is never executed,
-/// and Slot 3 also holds JIT code (the guest's W^X PTEs keep its data NX).
+/// Slot flags for the module: Slots 0/1 are code, Slots 2 and 4 are never
+/// executed (Slot 2 is RO control/ingress, Slot 4 is RW shared egress), and
+/// Slot 3 also holds JIT code (the guest's W^X PTEs keep its data NX).
 fn ring_mem_slot(region: &kvm_userspace_memory_region) -> RingMemSlot {
     let mut flags = 0;
     if region.flags & KVM_MEM_READONLY != 0 {
         flags |= OFFSCRIPT_RING_MEM_READONLY;
     }
-    if region.slot != 2 {
+    if region.slot != 2 && region.slot != 4 {
         flags |= OFFSCRIPT_RING_MEM_EXECUTABLE;
     }
     RingMemSlot {
@@ -946,6 +947,28 @@ impl GuestVm {
         self.backing_changed()
     }
 
+    /// The 2 MiB Slot 4 (`SLOT4_EGRESS_GPA`) shared Guest-RW / Host-RW egress
+    /// slab (`MAP_SHARED | MAP_ANONYMOUS`): 0 FDs, 0 KiB RSS / `Private_Dirty`
+    /// while untouched, 4 KiB demand paging on write, and coherent between
+    /// guest writes and host reads/hygiene-zeroing without `INVAL_RANGE`.
+    pub(crate) fn slot4_mapping(&self) -> Result<HostMapping> {
+        HostMapping::shared_anonymous(SLOT4_EGRESS_LEN as usize)
+    }
+
+    /// Punch Slot 4's shmem pages back to the OS (`MADV_REMOVE`, 0 KiB RSS)
+    /// and drop any ring pins pointing to the old pages.
+    pub(crate) fn discard_slot4(&self, slot4: &mut HostMapping) -> Result<()> {
+        // SAFETY: `slot4` is a live `MAP_SHARED | MAP_ANONYMOUS` mapping.
+        let rc = unsafe { libc::madvise(slot4.as_mut_ptr().cast(), slot4.len(), libc::MADV_REMOVE) };
+        if rc != 0 {
+            bail!(
+                "madvise(Slot 4 discard) failed: {}",
+                io::Error::last_os_error()
+            );
+        }
+        self.backing_changed()
+    }
+
     pub(crate) fn stage2_page_stats(&self) -> io::Result<Stage2PageStats> {
         match self {
             Self::Kvm(vm) => crate::hugepages::read_kvm_stage2_page_stats(vm.as_raw_fd()),
@@ -1129,6 +1152,7 @@ mod tests {
             ring_mem_slot(&region(3, 0)).flags,
             OFFSCRIPT_RING_MEM_EXECUTABLE
         );
+        assert_eq!(ring_mem_slot(&region(4, 0)).flags, 0);
     }
 
     #[test]

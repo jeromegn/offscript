@@ -22,9 +22,15 @@
 //! single `i8` array copy.
 
 use alloc::vec::Vec;
+use core::cell::{Cell, RefCell};
 use offscript_unikernel_abi::{
-    HTTP_EGRESS_PREFIX_BINARY, HTTP_INGRESS_PREFIX_BINARY, HTTP_STREAM_FLAG_BODY,
-    HTTP_STREAM_FLAG_EOF, HTTP_STREAM_FLAG_ERROR, HTTP_STREAM_FLAG_HEAD,
+    HTTP_EGRESS_BIN_MAGIC, HTTP_EGRESS_FLAG_IN_FLIGHT, HTTP_EGRESS_PREFIX_BINARY,
+    HTTP_INGRESS_BIN_MAGIC, HTTP_INGRESS_PREFIX_BINARY, HTTP_METHOD_CUSTOM, HTTP_METHOD_DELETE,
+    HTTP_METHOD_GET, HTTP_METHOD_HEAD, HTTP_METHOD_OPTIONS, HTTP_METHOD_PATCH, HTTP_METHOD_POST,
+    HTTP_METHOD_PUT, HTTP_REQ_FLAG_BINARY_BODY, HTTP_REQ_FLAG_HAS_HEADERS,
+    HTTP_REQ_FLAG_HAS_TEXT_BODY, HTTP_REQ_FLAG_LAZY, HTTP_REQ_FLAG_TEXT_ASCII,
+    HTTP_STREAM_FLAG_BODY, HTTP_STREAM_FLAG_EOF,
+    HTTP_STREAM_FLAG_ERROR, HTTP_STREAM_FLAG_HEAD,
 };
 use wasmtime::{AnyRef, Instance, Result, Rooted, Store, Val, bail, ensure, format_err};
 
@@ -40,8 +46,27 @@ const OP_POLL: i32 = 101;
 const OP_STASH_BODY: i32 = 102;
 const OP_NEXT_CHUNK: i32 = 103;
 const OP_ABANDON: i32 = 104;
+const OP_FAST_POLL: i32 = 111;
+/// Single-call ASCII binary batch (`1..=32` requests) writing `FSB1` straight
+/// into a reusable JS `Uint8Array` (1 Wasm entry + 1 bulk copy to Slot 4).
+const OP_FAST_BATCH: i32 = 112;
+/// Resume the in-flight deferred request from an `OP_FAST_BATCH` turn.
+const OP_FAST_RESUME: i32 = 113;
+const FAST_BATCH_MAX: usize = 32;
+/// Tag bit marking zero-rope fast requests in `module_host(op, arg)`:
+/// bits 0..=2 = method_code, bit 3 = lazy, bit 4 = binary_body,
+/// bit 5 = has_headers, bit 6 = has_text_body, bits 8..=23 = url_len.
+const OP_FAST_TAG: i32 = 1 << 24;
+
+const FS_STRING_START_MASK: i32 = 0x1fff_ffff;
+const FS_STRING_ASCII_FLAG: i32 = 1 << 29;
+/// Shallow 1-byte ropes are walked straight into Slot 4 with zero GC allocation;
+/// deeper or 2-byte ropes call JIT-compiled `fs_string_flat` once.
+const ROPE_DIRECT_MAX_DEPTH: i32 = 4;
 
 const TEXT_500: &[u8] = b"500\ncontent-type\ttext/plain;charset=UTF-8\n\n";
+const TEXT_PLAIN_CT: &[u8] = b"text/plain;charset=UTF-8";
+const STALL_MSG: &[u8] = b"async response stalled: the handler's promise is pending with no fetch or I/O in flight and no timer due within the turn's wait budget";
 
 /// Longest one request turn sleeps on guest timers (`setTimeout` & co.)
 /// before an unsettled handler is reported as stalled. Bounds turns whose
@@ -97,6 +122,12 @@ pub trait HttpEgress {
     /// `HTTP_STREAM_FLAG_HEAD`, `body` with `HTTP_STREAM_FLAG_BODY`. Both
     /// slices live in identity-mapped guest RAM (Rust heap).
     fn chunk(&mut self, flags: u32, status: u32, headers: &[u8], body: &[u8]) -> Result<()>;
+
+    /// Optional writable Slot 4 shared response egress slab (`SLOT4_EGRESS_LEN` bytes).
+    /// Returns `None` when Slot 4 is not mapped or unavailable for this egress.
+    fn slot4_egress_mut(&mut self) -> Option<&mut [u8]> {
+        None
+    }
 }
 
 /// Buffer-only egress (no streaming, never exits mid-request on its own).
@@ -118,11 +149,27 @@ pub enum DispatchOutcome {
     Egress,
     /// `out` holds `B`-framed binary egress (fits `inline_binary_limit`).
     BinaryEgress,
+    /// Complete `FSB1` binary response frame(s) written directly into Slot 4 `0..len`.
+    Slot4Binary(usize),
     /// Every byte went through [`HttpEgress::chunk`]; `out` is empty.
     Streamed,
     /// The egress refused to leave the guest ([`HttpEgress::before_exit`]):
     /// the turn was abandoned and nothing more is sent for it.
     Dropped,
+}
+
+/// In-flight state left behind by a `\0FSQ` binary batch turn, resumed on the
+/// follow-up `C` turn.
+enum DeferredFast {
+    JsDeferred,
+    PendingFast,
+    PendingClassic,
+    BytesHead(Vec<u8>),
+    Overflow {
+        status: u16,
+        headers: Vec<(Vec<u8>, Vec<u8>)>,
+        body: Vec<u8>,
+    },
 }
 
 /// Cached Wasmtime handle set for zero-lookup multi-turn JS request dispatch
@@ -136,50 +183,294 @@ pub struct JsRequestBridge {
     str_code: wasmtime::TypedFunc<(Option<Rooted<AnyRef>>, i32), i32>,
     bulk: Option<BulkStrings>,
     views: Option<ByteViews>,
+    /// Auto-detected support for `OP_FAST_TAG` / `FAST_OUT` in `VM_HTTP_EPILOGUE`
+    /// (`None` until first `\0FSQ` turn; `Some(false)` for pre-Lane-3 `.cwasm`s).
+    fast_epilogue: Cell<Option<bool>>,
+    deferred: RefCell<Option<DeferredFast>>,
 }
 
-/// Bulk (one-`memcpy`) string crossings via the runtime's host-crossing
-/// helpers (`fs_string_from_ascii_bytes`, `fs_string_flat`, `fs_string_start`),
-/// replacing one Wasm call per UTF-16 unit on each request and response.
+// ---------------------------------------------------------------------------
+// Fast SWAR UTF-8 Encoders (direct to Slot 4 slice or classic Vec)
+// ---------------------------------------------------------------------------
+
+trait Utf8Sink {
+    fn push_byte(&mut self, b: u8) -> bool;
+    fn push_slice(&mut self, s: &[u8]) -> bool;
+}
+
+struct SliceSink<'a> {
+    buf: &'a mut [u8],
+    pos: usize,
+}
+
+impl Utf8Sink for SliceSink<'_> {
+    #[inline(always)]
+    fn push_byte(&mut self, b: u8) -> bool {
+        if self.pos < self.buf.len() {
+            self.buf[self.pos] = b;
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[inline(always)]
+    fn push_slice(&mut self, s: &[u8]) -> bool {
+        let end = self.pos + s.len();
+        if end <= self.buf.len() {
+            self.buf[self.pos..end].copy_from_slice(s);
+            self.pos = end;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl Utf8Sink for Vec<u8> {
+    #[inline(always)]
+    fn push_byte(&mut self, b: u8) -> bool {
+        self.push(b);
+        true
+    }
+
+    #[inline(always)]
+    fn push_slice(&mut self, s: &[u8]) -> bool {
+        self.extend_from_slice(s);
+        true
+    }
+}
+
+#[inline]
+fn first_non_ascii(s: &[u8]) -> usize {
+    let mut i = 0;
+    let chunks = s.len() & !7;
+    while i < chunks {
+        let w = u64::from_ne_bytes(s[i..i + 8].try_into().unwrap());
+        if (w & 0x8080_8080_8080_8080) != 0 {
+            while i < s.len() && s[i] < 0x80 {
+                i += 1;
+            }
+            return i;
+        }
+        i += 8;
+    }
+    while i < s.len() && s[i] < 0x80 {
+        i += 1;
+    }
+    i
+}
+
+/// Encode 1-byte Latin-1 units as UTF-8 into `sink`, bulk-copying ASCII runs
+/// via 8-byte SWAR scans. Returns `false` if a fixed-capacity sink overflowed.
+#[inline]
+fn write_latin1_utf8<S: Utf8Sink>(sink: &mut S, mut src: &[u8]) -> bool {
+    while !src.is_empty() {
+        let ascii = first_non_ascii(src);
+        if ascii > 0 {
+            if !sink.push_slice(&src[..ascii]) {
+                return false;
+            }
+            src = &src[ascii..];
+            if src.is_empty() {
+                break;
+            }
+        }
+        let b = src[0];
+        if !sink.push_slice(&[0xC0 | (b >> 6), 0x80 | (b & 0x3F)]) {
+            return false;
+        }
+        src = &src[1..];
+    }
+    true
+}
+
+/// Encode UTF-16 LE bytes as UTF-8 into `sink` (matching `char::decode_utf16`
+/// with U+FFFD for unpaired surrogates), using a 4-unit SWAR ASCII fast path.
+#[inline]
+fn write_utf16_le_utf8<S: Utf8Sink>(sink: &mut S, src_le: &[u8]) -> bool {
+    let mut i = 0usize;
+    let len = src_le.len() & !1;
+    while i < len {
+        if i + 8 <= len {
+            let w = u64::from_le_bytes(src_le[i..i + 8].try_into().unwrap());
+            if (w & 0xff80_ff80_ff80_ff80) == 0 {
+                let bytes = [w as u8, (w >> 16) as u8, (w >> 32) as u8, (w >> 48) as u8];
+                if !sink.push_slice(&bytes) {
+                    return false;
+                }
+                i += 8;
+                continue;
+            }
+        }
+        let u = u16::from_le_bytes([src_le[i], src_le[i + 1]]);
+        i += 2;
+        if u < 0x80 {
+            if !sink.push_byte(u as u8) {
+                return false;
+            }
+        } else if u < 0x800 {
+            if !sink.push_slice(&[0xC0 | (u >> 6) as u8, 0x80 | (u & 0x3F) as u8]) {
+                return false;
+            }
+        } else if (0xD800..=0xDBFF).contains(&u) {
+            if i + 2 <= len {
+                let lo = u16::from_le_bytes([src_le[i], src_le[i + 1]]);
+                if (0xDC00..=0xDFFF).contains(&lo) {
+                    i += 2;
+                    let cp = 0x10000 + (((u - 0xD800) as u32) << 10) + ((lo - 0xDC00) as u32);
+                    if !sink.push_slice(&[
+                        0xF0 | (cp >> 18) as u8,
+                        0x80 | ((cp >> 12) & 0x3F) as u8,
+                        0x80 | ((cp >> 6) & 0x3F) as u8,
+                        0x80 | (cp & 0x3F) as u8,
+                    ]) {
+                        return false;
+                    }
+                    continue;
+                }
+            }
+            if !sink.push_slice(&[0xEF, 0xBF, 0xBD]) {
+                return false;
+            }
+        } else if (0xDC00..=0xDFFF).contains(&u) {
+            if !sink.push_slice(&[0xEF, 0xBF, 0xBD]) {
+                return false;
+            }
+        } else if !sink.push_slice(&[
+            0xE0 | (u >> 12) as u8,
+            0x80 | ((u >> 6) & 0x3F) as u8,
+            0x80 | (u & 0x3F) as u8,
+        ]) {
+            return false;
+        }
+    }
+    true
+}
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum WriteResult {
+    /// Value was a runtime string and was written completely.
+    Written,
+    /// Value was a runtime string, but the fixed-capacity sink ran out of room.
+    Overflow,
+    /// Value is not a recognized runtime string struct (`String` / `StaticString`).
+    NotString,
+}
+
+/// Bulk (one-`memcpy`) string & GC struct crossings via the runtime's concrete
+/// GC types (`String`, `StaticString`, `Array`, `Number`) and helpers
+/// (`fs_string_from_ascii_bytes`, `fs_string_flat`).
 struct BulkStrings {
     from_ascii: wasmtime::Func,
     bytes_pre: wasmtime::ArrayRefPre,
+    bytes_ty: wasmtime::ArrayType,
     flat: wasmtime::Func,
-    start: wasmtime::Func,
-    string_ty: wasmtime::HeapType,
+    string_struct_ty: wasmtime::StructType,
+    string_pre: Option<wasmtime::StructRefPre>,
+    static_string_ty: Option<wasmtime::StructType>,
+    array_ty: Option<wasmtime::StructType>,
+    number_ty: Option<wasmtime::StructType>,
+    memory: Option<wasmtime::Memory>,
 }
 
 impl BulkStrings {
     fn try_new(store: &mut wasmtime::Store<UnikernelHostState>, runtime: &Instance) -> Option<Self> {
         let from_ascii = runtime.get_func(&mut *store, "func/fs_string_from_ascii_bytes")?;
         let flat = runtime.get_func(&mut *store, "func/fs_string_flat")?;
-        let start = runtime.get_func(&mut *store, "func/fs_string_start")?;
         let ty = from_ascii.ty(&*store);
         let bytes_ty = ty.param(0)?.as_ref()?.heap_type().as_concrete_array()?.clone();
         if !bytes_ty.element_type().is_i8() {
             return None;
         }
-        let string_ty = ty.result(0)?.as_ref()?.heap_type().clone();
-        if !string_ty.is_concrete() {
+        let string_struct_ty = ty.result(0)?.as_ref()?.heap_type().as_concrete_struct()?.clone();
+        if string_struct_ty.fields().len() < 3 {
             return None;
         }
-        let bytes_pre = wasmtime::ArrayRefPre::new(&mut *store, bytes_ty);
+        let string_pre = if string_struct_ty.fields().len() == 3 {
+            let f0 = string_struct_ty.field(0)?.element_type().is_val_type();
+            let f1 = matches!(
+                string_struct_ty.field(1)?.element_type(),
+                wasmtime::StorageType::ValType(wasmtime::ValType::I32)
+            );
+            let f2 = matches!(
+                string_struct_ty.field(2)?.element_type(),
+                wasmtime::StorageType::ValType(wasmtime::ValType::I32)
+            );
+            (f0 && f1 && f2).then(|| wasmtime::StructRefPre::new(&mut *store, string_struct_ty.clone()))
+        } else {
+            None
+        };
+        let static_string_ty = runtime
+            .get_func(&mut *store, "func/convert_static_string_to_string")
+            .and_then(|f| {
+                f.ty(&*store)
+                    .param(0)?
+                    .as_ref()?
+                    .heap_type()
+                    .as_concrete_struct()
+                    .cloned()
+            })
+            .filter(|t| t.fields().len() == 2);
+        let array_ty = runtime
+            .get_func(&mut *store, "func/create_array")
+            .and_then(|f| {
+                f.ty(&*store)
+                    .result(0)?
+                    .as_ref()?
+                    .heap_type()
+                    .as_concrete_struct()
+                    .cloned()
+            })
+            .filter(|t| t.fields().len() == 6);
+        let number_ty = runtime
+            .get_func(&mut *store, "func/new_number")
+            .and_then(|f| {
+                f.ty(&*store)
+                    .result(0)?
+                    .as_ref()?
+                    .heap_type()
+                    .as_concrete_struct()
+                    .cloned()
+            })
+            .filter(|t| t.fields().len() == 1);
+        let memory = runtime.get_memory(&mut *store, "memory");
+        let bytes_pre = wasmtime::ArrayRefPre::new(&mut *store, bytes_ty.clone());
         Some(Self {
             from_ascii,
             bytes_pre,
+            bytes_ty,
             flat,
-            start,
-            string_ty,
+            string_struct_ty,
+            string_pre,
+            static_string_ty,
+            array_ty,
+            number_ty,
+            memory,
         })
     }
 
-    /// Wrap ASCII `text` as a runtime string with one allocation + `memcpy`.
+    /// Wrap ASCII `text` as a runtime string with one allocation + `memcpy`
+    /// and zero Wasm calls when `string_pre` is available.
     fn ascii_string(
         &self,
         store: &mut wasmtime::RootScope<&mut wasmtime::Store<UnikernelHostState>>,
         text: &[u8],
     ) -> Result<Rooted<AnyRef>> {
         let bytes = wasmtime::ArrayRef::new_from_i8_slice(&mut *store, &self.bytes_pre, text)?;
+        if let Some(ref pre) = self.string_pre {
+            let s = wasmtime::StructRef::new(
+                &mut *store,
+                pre,
+                &[
+                    Val::AnyRef(Some(bytes.to_anyref())),
+                    Val::I32(FS_STRING_ASCII_FLAG),
+                    Val::I32(text.len() as i32),
+                ],
+            )?;
+            return Ok(s.to_anyref());
+        }
         let mut made = [Val::AnyRef(None)];
         self.from_ascii.call(
             &mut *store,
@@ -192,56 +483,282 @@ impl BulkStrings {
         }
     }
 
-    /// Append a flat/rope `$String` as UTF-8 with one bulk range borrow.
-    /// Returns `false` (nothing written) for other values (e.g. static literals).
+    /// Wrap concatenated ASCII byte slices as one flat `$String` with a single
+    /// GC allocation and zero Wasm calls.
+    fn ascii_string_from_slices(
+        &self,
+        store: &mut wasmtime::RootScope<&mut wasmtime::Store<UnikernelHostState>>,
+        parts: &[&[u8]],
+        total_len: i32,
+    ) -> Result<Rooted<AnyRef>> {
+        let bytes = wasmtime::ArrayRef::new_from_i8_slices(&mut *store, &self.bytes_pre, parts)?;
+        if let Some(ref pre) = self.string_pre {
+            let s = wasmtime::StructRef::new(
+                &mut *store,
+                pre,
+                &[
+                    Val::AnyRef(Some(bytes.to_anyref())),
+                    Val::I32(FS_STRING_ASCII_FLAG),
+                    Val::I32(total_len),
+                ],
+            )?;
+            return Ok(s.to_anyref());
+        }
+        let mut made = [Val::AnyRef(None)];
+        self.from_ascii.call(
+            &mut *store,
+            &[Val::AnyRef(Some(bytes.to_anyref())), Val::I32(total_len)],
+            &mut made,
+        )?;
+        match made[0] {
+            Val::AnyRef(Some(s)) => Ok(s),
+            _ => bail!("fs_string_from_ascii_bytes returned null"),
+        }
+    }
+
+    #[inline]
+    fn as_array_struct(
+        &self,
+        scope: &mut wasmtime::RootScope<&mut Store<UnikernelHostState>>,
+        val: Rooted<AnyRef>,
+    ) -> Result<Option<Rooted<wasmtime::StructRef>>> {
+        let Some(ref arr_ty) = self.array_ty else {
+            return Ok(None);
+        };
+        let Some(s) = val.as_struct(&*scope)? else {
+            return Ok(None);
+        };
+        Ok(s.matches_ty(&*scope, arr_ty)?.then_some(s))
+    }
+
+    #[inline]
+    fn read_status(
+        &self,
+        scope: &mut wasmtime::RootScope<&mut Store<UnikernelHostState>>,
+        val: Option<Rooted<AnyRef>>,
+    ) -> Result<u16> {
+        let Some(val) = val else {
+            return Ok(200);
+        };
+        // Fast path: Offscript's patched Wasmtime encodes small-integer `Number`s
+        // as immediate refs with low bits `10` (`VMGcRef::is_i31()` is true for
+        // non-heap immediates, so `to_raw()` never exposes a heap ref).
+        if val.is_i31(&*scope)? {
+            let raw = val.to_raw(&mut *scope)?;
+            if (raw & 0b11) == 0b10 {
+                let n = (raw as i32) >> 2;
+                return Ok(if (100..=599).contains(&n) { n as u16 } else { 200 });
+            }
+            return Ok(200);
+        }
+        if let Some(ref num_ty) = self.number_ty
+            && let Some(s) = val.as_struct(&*scope)?
+            && s.matches_ty(&*scope, num_ty)?
+            && let Some(f) = s.field(&mut *scope, 0)?.f64()
+        {
+            return Ok(if (100.0..=599.0).contains(&f) { f as u16 } else { 200 });
+        }
+        Ok(200)
+    }
+
+    /// Write a `$String` or `$StaticString` directly as UTF-8 into `sink` with
+    /// zero Wasm calls for flat strings, static literals, and shallow 1-byte ropes.
+    fn write_string_utf8<S: Utf8Sink>(
+        &self,
+        scope: &mut wasmtime::RootScope<&mut Store<UnikernelHostState>>,
+        val: Rooted<AnyRef>,
+        sink: &mut S,
+    ) -> Result<WriteResult> {
+        let Some(s) = val.as_struct(&*scope)? else {
+            return Ok(WriteResult::NotString);
+        };
+        if s.matches_ty(&*scope, &self.string_struct_ty)? {
+            return self.write_gc_string(scope, val, s, sink);
+        }
+        if let Some(ref static_ty) = self.static_string_ty
+            && s.matches_ty(&*scope, static_ty)?
+        {
+            return self.write_static_string(scope, s, sink);
+        }
+        Ok(WriteResult::NotString)
+    }
+
+    #[inline]
+    fn write_static_string<S: Utf8Sink>(
+        &self,
+        scope: &mut wasmtime::RootScope<&mut Store<UnikernelHostState>>,
+        s: Rooted<wasmtime::StructRef>,
+        sink: &mut S,
+    ) -> Result<WriteResult> {
+        let length = s.field(&mut *scope, 1)?.unwrap_i32().max(0) as usize;
+        if length == 0 {
+            return Ok(WriteResult::Written);
+        }
+        let Some(memory) = self.memory else {
+            return Ok(WriteResult::NotString);
+        };
+        let offset = s.field(&mut *scope, 0)?.unwrap_i32() as u32 as usize;
+        let byte_len = length.saturating_mul(2);
+        let Some(bytes) = memory.data(&*scope).get(offset..offset.saturating_add(byte_len)) else {
+            bail!("StaticString out of linear memory bounds");
+        };
+        Ok(if write_utf16_le_utf8(sink, bytes) {
+            WriteResult::Written
+        } else {
+            WriteResult::Overflow
+        })
+    }
+
+    fn write_gc_string<S: Utf8Sink>(
+        &self,
+        scope: &mut wasmtime::RootScope<&mut Store<UnikernelHostState>>,
+        val: Rooted<AnyRef>,
+        s: Rooted<wasmtime::StructRef>,
+        sink: &mut S,
+    ) -> Result<WriteResult> {
+        let length = s.field(&mut *scope, 2)?.unwrap_i32().max(0) as u32;
+        if length == 0 {
+            return Ok(WriteResult::Written);
+        }
+        let data = s.field(&mut *scope, 0)?.unwrap_anyref().copied();
+        if let Some(arr) = data.and_then(|d| d.as_array(&*scope).ok().flatten()) {
+            let info = s.field(&mut *scope, 1)?.unwrap_i32();
+            return self.write_flat_array(scope, arr, info, length, sink);
+        }
+        // `StringRope`: walk shallow 1-byte ropes directly (surrogate-safe, 0 GC allocs);
+        // flatten deeper or 2-byte ropes once via JIT `fs_string_flat`.
+        if let Some(rope) = data.and_then(|d| d.as_struct(&*scope).ok().flatten()) {
+            let rope_info = rope.field(&mut *scope, 2)?.unwrap_i32();
+            if (rope_info & 1) == 0 && (rope_info >> 2) <= ROPE_DIRECT_MAX_DEPTH {
+                return self.write_shallow_one_byte_rope(scope, rope, sink);
+            }
+        }
+        let mut flat_out = [Val::AnyRef(None)];
+        self.flat.call(&mut *scope, &[Val::AnyRef(Some(val))], &mut flat_out)?;
+        let Some(arr) = flat_out[0]
+            .unwrap_anyref()
+            .and_then(|a| a.as_array(&*scope).ok().flatten())
+        else {
+            return Ok(WriteResult::NotString);
+        };
+        let info = s.field(&mut *scope, 1)?.unwrap_i32();
+        self.write_flat_array(scope, arr, info, length, sink)
+    }
+
+    #[inline]
+    fn write_flat_array<S: Utf8Sink>(
+        &self,
+        scope: &mut wasmtime::RootScope<&mut Store<UnikernelHostState>>,
+        arr: Rooted<wasmtime::ArrayRef>,
+        info: i32,
+        length: u32,
+        sink: &mut S,
+    ) -> Result<WriteResult> {
+        let start = (info & FS_STRING_START_MASK) as u32;
+        let end = start
+            .checked_add(length)
+            .ok_or_else(|| format_err!("string range overflow"))?;
+        let mut ok = true;
+        if arr.matches_ty(&*scope, &self.bytes_ty)? {
+            let is_ascii = (info & FS_STRING_ASCII_FLAG) != 0;
+            arr.with_i8_range(&mut *scope, start..end, |b| {
+                ok = if is_ascii {
+                    sink.push_slice(b)
+                } else {
+                    write_latin1_utf8(sink, b)
+                };
+            })?;
+        } else {
+            arr.with_i16_le_range(&mut *scope, start..end, |b| {
+                ok = write_utf16_le_utf8(sink, b);
+            })?;
+        }
+        Ok(if ok {
+            WriteResult::Written
+        } else {
+            WriteResult::Overflow
+        })
+    }
+
+    fn write_shallow_one_byte_rope<S: Utf8Sink>(
+        &self,
+        scope: &mut wasmtime::RootScope<&mut Store<UnikernelHostState>>,
+        root: Rooted<wasmtime::StructRef>,
+        sink: &mut S,
+    ) -> Result<WriteResult> {
+        // Depth <= ROPE_DIRECT_MAX_DEPTH (4), so right-spine stack never exceeds 8 entries.
+        let mut stack: [Option<Rooted<AnyRef>>; 16] = [None; 16];
+        let mut sp = 0usize;
+        let left = root.field(&mut *scope, 0)?.unwrap_anyref().copied();
+        let right = root.field(&mut *scope, 1)?.unwrap_anyref().copied();
+        if let Some(r) = right {
+            stack[sp] = Some(r);
+            sp += 1;
+        }
+        let mut cur = left;
+        while let Some(node) = cur {
+            let Some(ns) = node.as_struct(&*scope)? else {
+                return Ok(WriteResult::NotString);
+            };
+            if ns.matches_ty(&*scope, &self.string_struct_ty)? {
+                let len = ns.field(&mut *scope, 2)?.unwrap_i32().max(0) as u32;
+                if len > 0 {
+                    let data = ns.field(&mut *scope, 0)?.unwrap_anyref().copied();
+                    if let Some(arr) = data.and_then(|d| d.as_array(&*scope).ok().flatten()) {
+                        let info = ns.field(&mut *scope, 1)?.unwrap_i32();
+                        match self.write_flat_array(scope, arr, info, len, sink)? {
+                            WriteResult::Written => {}
+                            other => return Ok(other),
+                        }
+                    } else if let Some(rope) = data.and_then(|d| d.as_struct(&*scope).ok().flatten())
+                        && sp < stack.len()
+                    {
+                        let l = rope.field(&mut *scope, 0)?.unwrap_anyref().copied();
+                        let r = rope.field(&mut *scope, 1)?.unwrap_anyref().copied();
+                        if let Some(r) = r {
+                            stack[sp] = Some(r);
+                            sp += 1;
+                        }
+                        cur = l;
+                        continue;
+                    } else {
+                        match self.write_gc_string(scope, node, ns, sink)? {
+                            WriteResult::Written => {}
+                            other => return Ok(other),
+                        }
+                    }
+                }
+            } else if let Some(ref static_ty) = self.static_string_ty
+                && ns.matches_ty(&*scope, static_ty)?
+            {
+                match self.write_static_string(scope, ns, sink)? {
+                    WriteResult::Written => {}
+                    other => return Ok(other),
+                }
+            } else {
+                return Ok(WriteResult::NotString);
+            }
+            if sp == 0 {
+                break;
+            }
+            sp -= 1;
+            cur = stack[sp].take();
+        }
+        Ok(WriteResult::Written)
+    }
+
+    /// Append a flat/rope `$String` or `$StaticString` as UTF-8 into `out`.
+    /// Returns `false` (nothing written) for non-string values.
     fn append_utf8(
         &self,
         store: &mut wasmtime::RootScope<&mut wasmtime::Store<UnikernelHostState>>,
         val: Rooted<AnyRef>,
-        str_len: &wasmtime::TypedFunc<Option<Rooted<AnyRef>>, i32>,
         out: &mut Vec<u8>,
     ) -> Result<bool> {
-        if !val.matches_ty(&*store, &self.string_ty)? {
-            return Ok(false);
-        }
-        let len = str_len.call(&mut *store, Some(val))?.max(0) as usize;
-        let arg = [Val::AnyRef(Some(val))];
-        let mut res = [Val::I32(0)];
-        self.start.call(&mut *store, &arg, &mut res)?;
-        let start = res[0].unwrap_i32().max(0) as u32;
-        let mut data = [Val::AnyRef(None)];
-        self.flat.call(&mut *store, &arg, &mut data)?;
-        let Some(arr) = data[0].unwrap_anyref().and_then(|a| a.as_array(&*store).ok().flatten()) else {
-            return Ok(false);
-        };
-        let end = start
-            .checked_add(len as u32)
-            .ok_or_else(|| format_err!("string range overflow"))?;
-        if arr.ty(&*store)?.element_type().is_i8() {
-            arr.with_i8_range(&mut *store, start..end, |b| {
-                if b.is_ascii() {
-                    out.extend_from_slice(b);
-                } else {
-                    // One-byte (Latin-1) units: widen to UTF-8.
-                    out.reserve(b.len() + b.len() / 2);
-                    for &c in b {
-                        let mut buf = [0u8; 4];
-                        out.extend_from_slice(char::from(c).encode_utf8(&mut buf).as_bytes());
-                    }
-                }
-            })?;
-        } else {
-            arr.with_i16_le_range(&mut *store, start..end, |b| {
-                out.reserve(b.len());
-                let units = b.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]]));
-                for ch in core::char::decode_utf16(units) {
-                    let c = ch.unwrap_or(core::char::REPLACEMENT_CHARACTER);
-                    let mut buf = [0u8; 4];
-                    out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-                }
-            })?;
-        }
-        Ok(true)
+        Ok(matches!(
+            self.write_string_utf8(store, val, out)?,
+            WriteResult::Written
+        ))
     }
 }
 
@@ -513,6 +1030,8 @@ impl JsRequestBridge {
             str_code,
             bulk,
             views,
+            fast_epilogue: Cell::new(None),
+            deferred: RefCell::new(None),
         }))
     }
 
@@ -538,9 +1057,10 @@ impl JsRequestBridge {
         Ok(())
     }
 
-    /// Run one request turn for `ingress` (`L`/`E`/JSON framing, or binary
-    /// [`HTTP_INGRESS_PREFIX_BINARY`] framing), driving pending handlers and
-    /// byte bodies to completion through `egress`.
+    /// Run one request turn for `ingress` (`\0FSQ` binary batch/single framing,
+    /// `L`/`E`/`M`/`C`/JSON framing, or binary [`HTTP_INGRESS_PREFIX_BINARY`]
+    /// framing), driving pending handlers and byte bodies to completion through
+    /// `egress`.
     pub fn dispatch_ingress(
         &self,
         store: &mut Store<UnikernelHostState>,
@@ -566,6 +1086,15 @@ impl JsRequestBridge {
         egress: &mut dyn HttpEgress,
     ) -> Result<DispatchOutcome> {
         out.clear();
+        if ingress.len() >= 8 && ingress[..4] == HTTP_INGRESS_BIN_MAGIC {
+            return self.dispatch_binary_batch(store, ingress, out, egress);
+        }
+        if ingress == b"C" && self.deferred.borrow().is_some() {
+            let deferred = self.deferred.borrow_mut().take().unwrap();
+            return self.resume_deferred_fast(store, deferred, out, egress);
+        }
+        // Any non-`C` request abandons stale deferred batch state if any.
+        *self.deferred.borrow_mut() = None;
         let mut reply = {
             let mut scope = wasmtime::RootScope::new(&mut *store);
             let req = if ingress.first() == Some(&HTTP_INGRESS_PREFIX_BINARY) && ingress.len() >= 5 {
@@ -603,9 +1132,7 @@ impl JsRequestBridge {
                             self.abandon(store)?;
                             out.clear();
                             out.extend_from_slice(TEXT_500);
-                            out.extend_from_slice(
-                                b"async response stalled: the handler's promise is pending with no fetch or I/O in flight and no timer due within the turn's wait budget",
-                            );
+                            out.extend_from_slice(STALL_MSG);
                             return Ok(DispatchOutcome::Egress);
                         }
                         continue;
@@ -625,6 +1152,899 @@ impl JsRequestBridge {
                 }
             }
         }
+    }
+
+    /// Zero-rope binary batch/single ingress (`\0FSQ`) -> `Slot 4` (`FSB1`)
+    /// binary response frames. Eliminates JS string-rope concatenation, decimal
+    /// framing, and `HC_HTTP_STREAM_CHUNK` exits for settled responses up to
+    /// `SLOT4_EGRESS_LEN` (`2 MiB`). Auto-detects pre-Lane-3 epilogues on first
+    /// call and falls back cleanly without double-invoking handlers.
+    fn dispatch_binary_batch(
+        &self,
+        store: &mut Store<UnikernelHostState>,
+        ingress: &[u8],
+        out: &mut Vec<u8>,
+        egress: &mut dyn HttpEgress,
+    ) -> Result<DispatchOutcome> {
+        *self.deferred.borrow_mut() = None;
+        let count = u16::from_le_bytes([ingress[4], ingress[5]]) as usize;
+        if count == 0 {
+            let slot4 = egress
+                .slot4_egress_mut()
+                .ok_or_else(|| format_err!("binary HTTP batch requires Slot 4 egress"))?;
+            ensure!(slot4.len() >= 8, "Slot 4 egress too small");
+            slot4[0..4].copy_from_slice(&HTTP_EGRESS_BIN_MAGIC);
+            slot4[4..6].copy_from_slice(&0u16.to_le_bytes());
+            slot4[6] = 0;
+            slot4[7] = 0;
+            return Ok(DispatchOutcome::Slot4Binary(8));
+        }
+
+        if count <= FAST_BATCH_MAX
+            && self.fast_epilogue.get() != Some(false)
+            && self.bulk.is_some()
+            && let Some(outcome) =
+                self.try_dispatch_single_call_batch(store, ingress, count, out, egress)?
+        {
+            return Ok(outcome);
+        }
+
+        let mut in_pos = 8usize;
+        let mut s4_pos = 8usize;
+        let mut done: u16 = 0;
+        let mut in_flight = false;
+
+        for _idx in 0..count {
+            ensure!(in_pos + 12 <= ingress.len(), "truncated \\0FSQ record header");
+            let req_flags = ingress[in_pos];
+            let method_code = ingress[in_pos + 1];
+            let url_len = u16::from_le_bytes([ingress[in_pos + 2], ingress[in_pos + 3]]);
+            let text_len = u32::from_le_bytes([
+                ingress[in_pos + 4],
+                ingress[in_pos + 5],
+                ingress[in_pos + 6],
+                ingress[in_pos + 7],
+            ]) as usize;
+            let bin_body_len = u32::from_le_bytes([
+                ingress[in_pos + 8],
+                ingress[in_pos + 9],
+                ingress[in_pos + 10],
+                ingress[in_pos + 11],
+            ]) as usize;
+            in_pos += 12;
+            let text_end = in_pos
+                .checked_add(text_len)
+                .filter(|&e| e <= ingress.len())
+                .ok_or_else(|| format_err!("\\0FSQ text_len out of bounds"))?;
+            let bin_end = text_end
+                .checked_add(bin_body_len)
+                .filter(|&e| e <= ingress.len())
+                .ok_or_else(|| format_err!("\\0FSQ bin_body_len out of bounds"))?;
+            let text_bytes = &ingress[in_pos..text_end];
+            let bin_body = &ingress[text_end..bin_end];
+            in_pos = bin_end;
+
+            let use_fast = self.fast_epilogue.get() != Some(false)
+                && self.bulk.as_ref().is_some_and(|b| b.array_ty.is_some());
+
+            if use_fast {
+                enum FastStep {
+                    Written(usize),
+                    Pending,
+                    Bytes(Vec<u8>),
+                    Overflow {
+                        status: u16,
+                        headers: Vec<(Vec<u8>, Vec<u8>)>,
+                        body: Vec<u8>,
+                    },
+                    LegacyEpilogue,
+                }
+
+                let step = {
+                    let mut scope = wasmtime::RootScope::new(&mut *store);
+                    if (req_flags & HTTP_REQ_FLAG_BINARY_BODY) != 0 {
+                        let views = self
+                            .views
+                            .as_ref()
+                            .ok_or_else(|| format_err!("runtime lacks ArrayBuffer host crossings"))?;
+                        let buffer = views.array_buffer(&mut scope, bin_body)?;
+                        self.module_host.call(&mut scope, (OP_STASH_BODY, Some(buffer)))?;
+                    }
+                    let req_str = self.make_text(&mut scope, text_bytes)?;
+                    let op = OP_FAST_TAG
+                        | (i32::from(method_code) & 7)
+                        | ((i32::from(req_flags) & 0x0f) << 3)
+                        | ((i32::from(url_len) & 0xffff) << 8);
+                    let resp = self.module_host.call(&mut scope, (op, Some(req_str)))?;
+                    let bulk = self.bulk.as_ref().unwrap();
+                    if let Some(val) = resp
+                        && let Some(arr) = bulk.as_array_struct(&mut scope, val)?
+                    {
+                        if self.fast_epilogue.get().is_none() {
+                            self.fast_epilogue.set(Some(true));
+                        }
+                        let slot4 = egress
+                            .slot4_egress_mut()
+                            .ok_or_else(|| format_err!("binary HTTP batch requires Slot 4 egress"))?;
+                        match self.write_fast_out_frame(&mut scope, arr, slot4, s4_pos)? {
+                            Some(next_pos) => FastStep::Written(next_pos),
+                            None => {
+                                let (status, headers, body) = self.extract_fast_out(&mut scope, arr)?;
+                                FastStep::Overflow { status, headers, body }
+                            }
+                        }
+                    } else {
+                        out.clear();
+                        let reply = self.read_reply(&mut scope, resp, out, &mut |_| {})?;
+                        match reply {
+                            Reply::Pending => {
+                                if self.fast_epilogue.get().is_none() {
+                                    self.fast_epilogue.set(Some(true));
+                                }
+                                FastStep::Pending
+                            }
+                            Reply::Bytes => {
+                                if self.fast_epilogue.get().is_none() {
+                                    self.fast_epilogue.set(Some(true));
+                                }
+                                out.drain(..2);
+                                FastStep::Bytes(core::mem::take(out))
+                            }
+                            _ => {
+                                // Old `VM_HTTP_EPILOGUE` failed JSON.parse before invoking `handler`
+                                // and returned a classic `"500\n..."` string: latch fallback.
+                                self.fast_epilogue.set(Some(false));
+                                FastStep::LegacyEpilogue
+                            }
+                        }
+                    }
+                };
+
+                match step {
+                    FastStep::Written(next_pos) => {
+                        s4_pos = next_pos;
+                        done += 1;
+                        continue;
+                    }
+                    FastStep::Pending => {
+                        if count == 1 {
+                            return self.drive_pending_fast(store, out, egress);
+                        }
+                        *self.deferred.borrow_mut() = Some(DeferredFast::PendingFast);
+                        in_flight = true;
+                        break;
+                    }
+                    FastStep::Bytes(head) => {
+                        if count == 1 {
+                            *out = head;
+                            let mut wait = TimerWait::default();
+                            return self.byte_body(store, out, egress, &mut wait);
+                        }
+                        *self.deferred.borrow_mut() = Some(DeferredFast::BytesHead(head));
+                        in_flight = true;
+                        break;
+                    }
+                    FastStep::Overflow { status, headers, body } => {
+                        if count == 1 {
+                            return self.stream_overflow_response(status, &headers, &body, egress);
+                        }
+                        *self.deferred.borrow_mut() =
+                            Some(DeferredFast::Overflow { status, headers, body });
+                        in_flight = true;
+                        break;
+                    }
+                    FastStep::LegacyEpilogue => {
+                        // Fall through to the classic compatibility path below for this record.
+                    }
+                }
+            }
+
+            // Backwards-compatibility fallback for pre-Lane-3 `.cwasm` snapshots.
+            let reply = {
+                let mut scope = wasmtime::RootScope::new(&mut *store);
+                let classic_text = build_classic_ingress_text(req_flags, method_code, text_bytes);
+                if (req_flags & HTTP_REQ_FLAG_BINARY_BODY) != 0 {
+                    let views = self
+                        .views
+                        .as_ref()
+                        .ok_or_else(|| format_err!("runtime lacks ArrayBuffer host crossings"))?;
+                    let buffer = views.array_buffer(&mut scope, bin_body)?;
+                    self.module_host.call(&mut scope, (OP_STASH_BODY, Some(buffer)))?;
+                }
+                let req_str = self.make_text(&mut scope, &classic_text)?;
+                let resp = self.module_host.call(&mut scope, (OP_REQUEST, Some(req_str)))?;
+                self.read_reply(&mut scope, resp, out, &mut |_| {})?
+            };
+            match reply {
+                Reply::Egress => {
+                    let slot4 = egress
+                        .slot4_egress_mut()
+                        .ok_or_else(|| format_err!("binary HTTP batch requires Slot 4 egress"))?;
+                    if let Some(next_pos) = write_classic_egress_as_fsb1_frame(out, slot4, s4_pos) {
+                        s4_pos = next_pos;
+                        done += 1;
+                    } else {
+                        let (status, headers, body) = parse_classic_egress_owned(out);
+                        if count == 1 {
+                            return self.stream_overflow_response(status, &headers, &body, egress);
+                        }
+                        *self.deferred.borrow_mut() =
+                            Some(DeferredFast::Overflow { status, headers, body });
+                        in_flight = true;
+                        break;
+                    }
+                }
+                Reply::Pending => {
+                    if count == 1 {
+                        return self.drive_pending_classic_to_slot4(store, out, egress);
+                    }
+                    *self.deferred.borrow_mut() = Some(DeferredFast::PendingClassic);
+                    in_flight = true;
+                    break;
+                }
+                Reply::Bytes => {
+                    out.drain(..2);
+                    if count == 1 {
+                        let mut wait = TimerWait::default();
+                        return self.byte_body(store, out, egress, &mut wait);
+                    }
+                    *self.deferred.borrow_mut() =
+                        Some(DeferredFast::BytesHead(core::mem::take(out)));
+                    in_flight = true;
+                    break;
+                }
+                Reply::Chunk | Reply::Eof | Reply::Failed => {
+                    self.abandon(store)?;
+                    let slot4 = egress
+                        .slot4_egress_mut()
+                        .ok_or_else(|| format_err!("binary HTTP batch requires Slot 4 egress"))?;
+                    if let Some(next_pos) = write_error_fsb1_frame(
+                        500,
+                        b"unexpected HTTP bridge reply",
+                        slot4,
+                        s4_pos,
+                    ) {
+                        s4_pos = next_pos;
+                        done += 1;
+                    }
+                }
+            }
+        }
+
+        let slot4 = egress
+            .slot4_egress_mut()
+            .ok_or_else(|| format_err!("binary HTTP batch requires Slot 4 egress"))?;
+        slot4[0..4].copy_from_slice(&HTTP_EGRESS_BIN_MAGIC);
+        slot4[4..6].copy_from_slice(&done.to_le_bytes());
+        slot4[6] = if in_flight { HTTP_EGRESS_FLAG_IN_FLIGHT } else { 0 };
+        slot4[7] = 0;
+        Ok(DispatchOutcome::Slot4Binary(s4_pos))
+    }
+
+    /// Single-call ASCII binary batch (`1..=FAST_BATCH_MAX` requests, no binary
+    /// bodies): packs all requests into one pure-ASCII `$String` (`0` Wasm calls
+    /// via `ArrayRef::new_from_i8_slices` + `StructRef::new`), enters Wasm ONCE
+    /// (`OP_FAST_BATCH`), and copies the `Uint8Array` `FSB1` slab into Slot 4
+    /// with ONE `memcpy`. Returns `Ok(None)` when any record needs binary-body
+    /// stashing, non-ASCII decoding, or legacy pre-Lane-3 epilogue fallback.
+    fn try_dispatch_single_call_batch(
+        &self,
+        store: &mut Store<UnikernelHostState>,
+        ingress: &[u8],
+        count: usize,
+        out: &mut Vec<u8>,
+        egress: &mut dyn HttpEgress,
+    ) -> Result<Option<DispatchOutcome>> {
+        let mut hdr_buf = [0u8; 2 + FAST_BATCH_MAX * 8];
+        let mut parts: [&[u8]; 1 + FAST_BATCH_MAX] = [&[]; 1 + FAST_BATCH_MAX];
+        hdr_buf[0] = 0; // `\0` sentinel: old epilogue fails JSON.parse before invoking handler.
+        hdr_buf[1] = count as u8;
+        let hdr_len = 2 + count * 8;
+        let mut total_len = hdr_len;
+        let mut in_pos = 8usize;
+
+        for idx in 0..count {
+            if in_pos + 12 > ingress.len() {
+                return Ok(None);
+            }
+            let req_flags = ingress[in_pos];
+            let method_code = ingress[in_pos + 1];
+            let url_len = u16::from_le_bytes([ingress[in_pos + 2], ingress[in_pos + 3]]) as usize;
+            let text_len = u32::from_le_bytes([
+                ingress[in_pos + 4],
+                ingress[in_pos + 5],
+                ingress[in_pos + 6],
+                ingress[in_pos + 7],
+            ]) as usize;
+            let bin_body_len = u32::from_le_bytes([
+                ingress[in_pos + 8],
+                ingress[in_pos + 9],
+                ingress[in_pos + 10],
+                ingress[in_pos + 11],
+            ]) as usize;
+            in_pos += 12;
+            if (req_flags & HTTP_REQ_FLAG_BINARY_BODY) != 0
+                || bin_body_len != 0
+                || text_len >= (1 << 21)
+            {
+                return Ok(None);
+            }
+            let Some(text_end) = in_pos.checked_add(text_len).filter(|&e| e <= ingress.len()) else {
+                return Ok(None);
+            };
+            let text_bytes = &ingress[in_pos..text_end];
+            if (req_flags & HTTP_REQ_FLAG_TEXT_ASCII) == 0 && !text_bytes.is_ascii() {
+                return Ok(None);
+            }
+            let o = 2 + idx * 8;
+            hdr_buf[o] = req_flags & 0x7f;
+            hdr_buf[o + 1] = method_code & 0x7f;
+            hdr_buf[o + 2] = (url_len & 0x7f) as u8;
+            hdr_buf[o + 3] = ((url_len >> 7) & 0x7f) as u8;
+            hdr_buf[o + 4] = ((url_len >> 14) & 0x03) as u8;
+            hdr_buf[o + 5] = (text_len & 0x7f) as u8;
+            hdr_buf[o + 6] = ((text_len >> 7) & 0x7f) as u8;
+            hdr_buf[o + 7] = ((text_len >> 14) & 0x7f) as u8;
+            parts[1 + idx] = text_bytes;
+            total_len += text_len;
+            in_pos = text_end;
+        }
+        parts[0] = &hdr_buf[..hdr_len];
+
+        let total_i32 = i32::try_from(total_len).map_err(|_| format_err!("batch too large"))?;
+        let bulk = self.bulk.as_ref().unwrap();
+
+        enum BatchStep {
+            Slot4Written { len: usize, in_flight: bool },
+            Pending,
+            Bytes(Vec<u8>),
+            Overflow {
+                status: u16,
+                headers: Vec<(Vec<u8>, Vec<u8>)>,
+                body: Vec<u8>,
+            },
+            LegacyEpilogue,
+        }
+
+        let step = {
+            let mut scope = wasmtime::RootScope::new(&mut *store);
+            let batch_str = bulk.ascii_string_from_slices(&mut scope, &parts[..=count], total_i32)?;
+            let resp = self.module_host.call(&mut scope, (OP_FAST_BATCH, Some(batch_str)))?;
+            if let Some(val) = resp {
+                let slot4 = egress
+                    .slot4_egress_mut()
+                    .ok_or_else(|| format_err!("binary HTTP batch requires Slot 4 egress"))?;
+                let mut sink = SliceSink { buf: slot4, pos: 0 };
+                match bulk.write_string_utf8(&mut scope, val, &mut sink)? {
+                    WriteResult::Written => {
+                        let len = sink.pos;
+                        if len >= 5 && &sink.buf[..5] == b"FSB2;" {
+                            if self.fast_epilogue.get().is_none() {
+                                self.fast_epilogue.set(Some(true));
+                            }
+                            let hdr = &sink.buf[5..len];
+                            let semi = hdr.iter().position(|&b| b == b';').unwrap_or(0);
+                            let in_flight = semi > 0 && hdr[semi - 1] == b'+';
+                            BatchStep::Slot4Written { len, in_flight }
+                        } else if len >= 2 && sink.buf[0] == 0 && sink.buf[1] == b'P' {
+                            sink.buf[..len].fill(0);
+                            if self.fast_epilogue.get().is_none() {
+                                self.fast_epilogue.set(Some(true));
+                            }
+                            BatchStep::Pending
+                        } else if len >= 2 && sink.buf[0] == 0 && sink.buf[1] == b'B' {
+                            let head = sink.buf[2..len].to_vec();
+                            sink.buf[..len].fill(0);
+                            if self.fast_epilogue.get().is_none() {
+                                self.fast_epilogue.set(Some(true));
+                            }
+                            BatchStep::Bytes(head)
+                        } else {
+                            sink.buf[..len].fill(0);
+                            self.fast_epilogue.set(Some(false));
+                            BatchStep::LegacyEpilogue
+                        }
+                    }
+                    WriteResult::Overflow => {
+                        sink.buf[..sink.pos].fill(0);
+                        out.clear();
+                        if bulk.append_utf8(&mut scope, val, out)?
+                            && let Some(rest) = out.strip_prefix(b"FSB2;1;\n")
+                        {
+                            if self.fast_epilogue.get().is_none() {
+                                self.fast_epilogue.set(Some(true));
+                            }
+                            let (status, headers, body) = parse_classic_egress_owned(rest);
+                            BatchStep::Overflow { status, headers, body }
+                        } else {
+                            self.fast_epilogue.set(Some(false));
+                            BatchStep::LegacyEpilogue
+                        }
+                    }
+                    WriteResult::NotString => {
+                        self.fast_epilogue.set(Some(false));
+                        BatchStep::LegacyEpilogue
+                    }
+                }
+            } else {
+                self.fast_epilogue.set(Some(false));
+                BatchStep::LegacyEpilogue
+            }
+        };
+
+        match step {
+            BatchStep::Slot4Written { len, in_flight } => {
+                if in_flight {
+                    *self.deferred.borrow_mut() = Some(DeferredFast::JsDeferred);
+                }
+                Ok(Some(DispatchOutcome::Slot4Binary(len)))
+            }
+            BatchStep::Pending => Ok(Some(self.drive_pending_fast(store, out, egress)?)),
+            BatchStep::Bytes(head) => {
+                *out = head;
+                let mut wait = TimerWait::default();
+                Ok(Some(self.byte_body(store, out, egress, &mut wait)?))
+            }
+            BatchStep::Overflow { status, headers, body } => {
+                Ok(Some(self.stream_overflow_response(status, &headers, &body, egress)?))
+            }
+            BatchStep::LegacyEpilogue => Ok(None),
+        }
+    }
+
+    fn resume_deferred_fast(
+        &self,
+        store: &mut Store<UnikernelHostState>,
+        deferred: DeferredFast,
+        out: &mut Vec<u8>,
+        egress: &mut dyn HttpEgress,
+    ) -> Result<DispatchOutcome> {
+        match deferred {
+            DeferredFast::JsDeferred => {
+                enum ResumeStep {
+                    Written(usize),
+                    Pending,
+                    Bytes(Vec<u8>),
+                    Overflow {
+                        status: u16,
+                        headers: Vec<(Vec<u8>, Vec<u8>)>,
+                        body: Vec<u8>,
+                    },
+                    Error(&'static [u8]),
+                }
+                let step = {
+                    let mut scope = wasmtime::RootScope::new(&mut *store);
+                    let resp = self.module_host.call(&mut scope, (OP_FAST_RESUME, None))?;
+                    let bulk = self.bulk.as_ref();
+                    if let Some(val) = resp
+                        && let Some(bulk) = bulk
+                        && let Some(arr) = bulk.as_array_struct(&mut scope, val)?
+                    {
+                        let slot4 = egress
+                            .slot4_egress_mut()
+                            .ok_or_else(|| format_err!("binary HTTP reply requires Slot 4 egress"))?;
+                        match self.write_fast_out_frame(&mut scope, arr, slot4, 8)? {
+                            Some(end) => {
+                                slot4[0..4].copy_from_slice(&HTTP_EGRESS_BIN_MAGIC);
+                                slot4[4..6].copy_from_slice(&1u16.to_le_bytes());
+                                slot4[6] = 0;
+                                slot4[7] = 0;
+                                ResumeStep::Written(end)
+                            }
+                            None => {
+                                let (status, headers, body) = self.extract_fast_out(&mut scope, arr)?;
+                                ResumeStep::Overflow { status, headers, body }
+                            }
+                        }
+                    } else if let Some(val) = resp
+                        && let Some(bulk) = bulk
+                    {
+                        let slot4 = egress
+                            .slot4_egress_mut()
+                            .ok_or_else(|| format_err!("binary HTTP reply requires Slot 4 egress"))?;
+                        let mut sink = SliceSink { buf: slot4, pos: 0 };
+                        match bulk.write_string_utf8(&mut scope, val, &mut sink)? {
+                            WriteResult::Written => {
+                                let len = sink.pos;
+                                if len >= 8 && &sink.buf[..8] == b"FSB2;1;\n" {
+                                    ResumeStep::Written(len)
+                                } else if len >= 2 && sink.buf[0] == 0 && sink.buf[1] == b'P' {
+                                    sink.buf[..len].fill(0);
+                                    ResumeStep::Pending
+                                } else if len >= 2 && sink.buf[0] == 0 && sink.buf[1] == b'B' {
+                                    let head = sink.buf[2..len].to_vec();
+                                    sink.buf[..len].fill(0);
+                                    ResumeStep::Bytes(head)
+                                } else {
+                                    sink.buf[..len].fill(0);
+                                    ResumeStep::Error(b"unexpected HTTP bridge reply")
+                                }
+                            }
+                            WriteResult::Overflow => {
+                                sink.buf[..sink.pos].fill(0);
+                                out.clear();
+                                if bulk.append_utf8(&mut scope, val, out)?
+                                    && let Some(rest) = out.strip_prefix(b"FSB2;1;\n")
+                                {
+                                    let (status, headers, body) = parse_classic_egress_owned(rest);
+                                    ResumeStep::Overflow { status, headers, body }
+                                } else {
+                                    ResumeStep::Error(b"unexpected HTTP bridge reply")
+                                }
+                            }
+                            WriteResult::NotString => ResumeStep::Error(b"unexpected HTTP bridge reply"),
+                        }
+                    } else {
+                        out.clear();
+                        match self.read_reply(&mut scope, resp, out, &mut |_| {})? {
+                            Reply::Pending => ResumeStep::Pending,
+                            Reply::Bytes => {
+                                out.drain(..2);
+                                ResumeStep::Bytes(core::mem::take(out))
+                            }
+                            _ => ResumeStep::Error(b"unexpected HTTP bridge reply"),
+                        }
+                    }
+                };
+                match step {
+                    ResumeStep::Written(end) => Ok(DispatchOutcome::Slot4Binary(end)),
+                    ResumeStep::Pending => self.drive_pending_fast(store, out, egress),
+                    ResumeStep::Bytes(head) => {
+                        *out = head;
+                        let mut wait = TimerWait::default();
+                        self.byte_body(store, out, egress, &mut wait)
+                    }
+                    ResumeStep::Overflow { status, headers, body } => {
+                        self.stream_overflow_response(status, &headers, &body, egress)
+                    }
+                    ResumeStep::Error(msg) => {
+                        self.abandon(store)?;
+                        write_single_error_slot4(500, msg, out, egress)
+                    }
+                }
+            }
+            DeferredFast::PendingFast => self.drive_pending_fast(store, out, egress),
+            DeferredFast::PendingClassic => self.drive_pending_classic_to_slot4(store, out, egress),
+            DeferredFast::BytesHead(head) => {
+                *out = head;
+                let mut wait = TimerWait::default();
+                self.byte_body(store, out, egress, &mut wait)
+            }
+            DeferredFast::Overflow { status, headers, body } => {
+                if let Some(slot4) = egress.slot4_egress_mut()
+                    && let Some(end) = write_owned_fsb1_frame(status, &headers, &body, slot4, 8)
+                {
+                    slot4[0..4].copy_from_slice(&HTTP_EGRESS_BIN_MAGIC);
+                    slot4[4..6].copy_from_slice(&1u16.to_le_bytes());
+                    slot4[6] = 0;
+                    slot4[7] = 0;
+                    return Ok(DispatchOutcome::Slot4Binary(end));
+                }
+                self.stream_overflow_response(status, &headers, &body, egress)
+            }
+        }
+    }
+
+    fn drive_pending_fast(
+        &self,
+        store: &mut Store<UnikernelHostState>,
+        out: &mut Vec<u8>,
+        egress: &mut dyn HttpEgress,
+    ) -> Result<DispatchOutcome> {
+        let mut wait = TimerWait::default();
+        loop {
+            let progressed = self.pump(store, egress, &mut wait)?;
+            enum PollStep {
+                Written(usize),
+                Pending,
+                Bytes(Vec<u8>),
+                Overflow {
+                    status: u16,
+                    headers: Vec<(Vec<u8>, Vec<u8>)>,
+                    body: Vec<u8>,
+                },
+                Error(&'static [u8]),
+            }
+            let step = {
+                let mut scope = wasmtime::RootScope::new(&mut *store);
+                let resp = self.module_host.call(&mut scope, (OP_FAST_POLL, None))?;
+                let bulk = self.bulk.as_ref();
+                if let Some(val) = resp
+                    && let Some(bulk) = bulk
+                    && let Some(arr) = bulk.as_array_struct(&mut scope, val)?
+                {
+                    let slot4 = egress
+                        .slot4_egress_mut()
+                        .ok_or_else(|| format_err!("binary HTTP reply requires Slot 4 egress"))?;
+                    match self.write_fast_out_frame(&mut scope, arr, slot4, 8)? {
+                        Some(end) => {
+                            slot4[0..4].copy_from_slice(&HTTP_EGRESS_BIN_MAGIC);
+                            slot4[4..6].copy_from_slice(&1u16.to_le_bytes());
+                            slot4[6] = 0;
+                            slot4[7] = 0;
+                            PollStep::Written(end)
+                        }
+                        None => {
+                            let (status, headers, body) = self.extract_fast_out(&mut scope, arr)?;
+                            PollStep::Overflow { status, headers, body }
+                        }
+                    }
+                } else {
+                    out.clear();
+                    match self.read_reply(&mut scope, resp, out, &mut |_| {})? {
+                        Reply::Pending => PollStep::Pending,
+                        Reply::Bytes => {
+                            out.drain(..2);
+                            PollStep::Bytes(core::mem::take(out))
+                        }
+                        _ => PollStep::Error(b"unexpected HTTP bridge reply"),
+                    }
+                }
+            };
+            match step {
+                PollStep::Written(end) => return Ok(DispatchOutcome::Slot4Binary(end)),
+                PollStep::Pending => {
+                    if !progressed {
+                        self.abandon(store)?;
+                        return write_single_error_slot4(500, STALL_MSG, out, egress);
+                    }
+                }
+                PollStep::Bytes(head) => {
+                    *out = head;
+                    return self.byte_body(store, out, egress, &mut wait);
+                }
+                PollStep::Overflow { status, headers, body } => {
+                    return self.stream_overflow_response(status, &headers, &body, egress);
+                }
+                PollStep::Error(msg) => {
+                    self.abandon(store)?;
+                    return write_single_error_slot4(500, msg, out, egress);
+                }
+            }
+        }
+    }
+
+    fn drive_pending_classic_to_slot4(
+        &self,
+        store: &mut Store<UnikernelHostState>,
+        out: &mut Vec<u8>,
+        egress: &mut dyn HttpEgress,
+    ) -> Result<DispatchOutcome> {
+        let mut wait = TimerWait::default();
+        loop {
+            let progressed = self.pump(store, egress, &mut wait)?;
+            let reply = self.call_op(store, OP_POLL, out, &mut |_| {})?;
+            match reply {
+                Reply::Egress => {
+                    if let Some(slot4) = egress.slot4_egress_mut()
+                        && let Some(end) = write_classic_egress_as_fsb1_frame(out, slot4, 8)
+                    {
+                        slot4[0..4].copy_from_slice(&HTTP_EGRESS_BIN_MAGIC);
+                        slot4[4..6].copy_from_slice(&1u16.to_le_bytes());
+                        slot4[6] = 0;
+                        slot4[7] = 0;
+                        return Ok(DispatchOutcome::Slot4Binary(end));
+                    }
+                    return Ok(DispatchOutcome::Egress);
+                }
+                Reply::Pending => {
+                    if !progressed {
+                        self.abandon(store)?;
+                        return write_single_error_slot4(500, STALL_MSG, out, egress);
+                    }
+                }
+                Reply::Bytes => {
+                    out.drain(..2);
+                    return self.byte_body(store, out, egress, &mut wait);
+                }
+                Reply::Chunk | Reply::Eof | Reply::Failed => {
+                    self.abandon(store)?;
+                    return write_single_error_slot4(500, b"unexpected HTTP bridge reply", out, egress);
+                }
+            }
+        }
+    }
+
+    fn write_fast_out_frame(
+        &self,
+        scope: &mut wasmtime::RootScope<&mut Store<UnikernelHostState>>,
+        fast_out: Rooted<wasmtime::StructRef>,
+        dst: &mut [u8],
+        pos: usize,
+    ) -> Result<Option<usize>> {
+        if pos + 8 > dst.len() {
+            return Ok(None);
+        }
+        let bulk = self.bulk.as_ref().unwrap();
+        let Some(elems) = fast_out
+            .field(&mut *scope, 0)?
+            .unwrap_anyref()
+            .and_then(|a| a.as_array(&*scope).ok().flatten())
+        else {
+            bail!("FAST_OUT missing element storage");
+        };
+        let len = fast_out.field(&mut *scope, 1)?.unwrap_i32();
+        ensure!(len >= 3, "FAST_OUT length {len} < 3");
+        let status_val = elems.get(&mut *scope, 0)?.unwrap_anyref().copied();
+        let headers_val = elems.get(&mut *scope, 1)?.unwrap_anyref().copied();
+        let body_val = elems.get(&mut *scope, 2)?.unwrap_anyref().copied();
+
+        let status = bulk.read_status(scope, status_val)?;
+        let mut sink = SliceSink { buf: dst, pos: pos + 8 };
+        let mut header_count: u16 = 0;
+
+        macro_rules! overflow {
+            () => {{
+                sink.buf[pos..sink.pos].fill(0);
+                return Ok(None);
+            }};
+        }
+
+        if let Some(hval) = headers_val
+            && let Some(h_struct) = bulk.as_array_struct(scope, hval)?
+            && let Some(h_elems) = h_struct
+                .field(&mut *scope, 0)?
+                .unwrap_anyref()
+                .and_then(|a| a.as_array(&*scope).ok().flatten())
+        {
+            let h_len = (h_struct.field(&mut *scope, 1)?.unwrap_i32().max(0) as usize) & !1;
+            let pairs = (h_len / 2).min(u16::MAX as usize);
+            header_count = pairs as u16;
+            for i in 0..pairs {
+                let hdr_start = sink.pos;
+                if hdr_start + 4 > sink.buf.len() {
+                    overflow!();
+                }
+                sink.pos += 4;
+                let k_start = sink.pos;
+                if let Some(kv) = h_elems.get(&mut *scope, (i * 2) as u32)?.unwrap_anyref().copied()
+                    && !self.write_any_string(scope, kv, &mut sink)?
+                {
+                    overflow!();
+                }
+                let k_len = sink.pos - k_start;
+                if k_len > u16::MAX as usize {
+                    overflow!();
+                }
+                let v_start = sink.pos;
+                if let Some(vv) = h_elems.get(&mut *scope, (i * 2 + 1) as u32)?.unwrap_anyref().copied()
+                    && !self.write_any_string(scope, vv, &mut sink)?
+                {
+                    overflow!();
+                }
+                let v_len = sink.pos - v_start;
+                if v_len > u16::MAX as usize {
+                    overflow!();
+                }
+                sink.buf[hdr_start..hdr_start + 2].copy_from_slice(&(k_len as u16).to_le_bytes());
+                sink.buf[hdr_start + 2..hdr_start + 4].copy_from_slice(&(v_len as u16).to_le_bytes());
+            }
+        }
+
+        let body_start = sink.pos;
+        if let Some(bval) = body_val
+            && !self.write_any_string(scope, bval, &mut sink)?
+        {
+            overflow!();
+        }
+        let body_len = (sink.pos - body_start) as u32;
+        sink.buf[pos..pos + 2].copy_from_slice(&status.to_le_bytes());
+        sink.buf[pos + 2..pos + 4].copy_from_slice(&header_count.to_le_bytes());
+        sink.buf[pos + 4..pos + 8].copy_from_slice(&body_len.to_le_bytes());
+        Ok(Some(sink.pos))
+    }
+
+    fn extract_fast_out(
+        &self,
+        scope: &mut wasmtime::RootScope<&mut Store<UnikernelHostState>>,
+        fast_out: Rooted<wasmtime::StructRef>,
+    ) -> Result<(u16, Vec<(Vec<u8>, Vec<u8>)>, Vec<u8>)> {
+        let bulk = self.bulk.as_ref().unwrap();
+        let elems = fast_out
+            .field(&mut *scope, 0)?
+            .unwrap_anyref()
+            .and_then(|a| a.as_array(&*scope).ok().flatten())
+            .ok_or_else(|| format_err!("FAST_OUT missing element storage"))?;
+        let status_val = elems.get(&mut *scope, 0)?.unwrap_anyref().copied();
+        let status = bulk.read_status(scope, status_val)?;
+        let mut headers = Vec::new();
+        if let Some(hval) = elems.get(&mut *scope, 1)?.unwrap_anyref().copied()
+            && let Some(h_struct) = bulk.as_array_struct(scope, hval)?
+            && let Some(h_elems) = h_struct
+                .field(&mut *scope, 0)?
+                .unwrap_anyref()
+                .and_then(|a| a.as_array(&*scope).ok().flatten())
+        {
+            let h_len = (h_struct.field(&mut *scope, 1)?.unwrap_i32().max(0) as usize) & !1;
+            let pairs = h_len / 2;
+            headers.reserve(pairs);
+            for i in 0..pairs {
+                let mut k = Vec::new();
+                let mut v = Vec::new();
+                if let Some(kv) = h_elems.get(&mut *scope, (i * 2) as u32)?.unwrap_anyref().copied() {
+                    let _ = self.write_any_string(scope, kv, &mut k)?;
+                }
+                if let Some(vv) = h_elems.get(&mut *scope, (i * 2 + 1) as u32)?.unwrap_anyref().copied() {
+                    let _ = self.write_any_string(scope, vv, &mut v)?;
+                }
+                headers.push((k, v));
+            }
+        }
+        let mut body = Vec::new();
+        if let Some(bval) = elems.get(&mut *scope, 2)?.unwrap_anyref().copied() {
+            let _ = self.write_any_string(scope, bval, &mut body)?;
+        }
+        Ok((status, headers, body))
+    }
+
+    /// Write any JS string (`$String`, `$StaticString`, or slow fallback) as UTF-8
+    /// into `sink`. Returns `Ok(false)` only when a fixed-capacity sink overflowed.
+    #[inline]
+    fn write_any_string<S: Utf8Sink>(
+        &self,
+        scope: &mut wasmtime::RootScope<&mut Store<UnikernelHostState>>,
+        val: Rooted<AnyRef>,
+        sink: &mut S,
+    ) -> Result<bool> {
+        if let Some(bulk) = &self.bulk {
+            match bulk.write_string_utf8(scope, val, sink)? {
+                WriteResult::Written => return Ok(true),
+                WriteResult::Overflow => return Ok(false),
+                WriteResult::NotString => {}
+            }
+        }
+        let len = self.str_len.call(&mut *scope, Some(val))?.max(0) as usize;
+        if len == 0 {
+            return Ok(true);
+        }
+        let mut utf16_le = Vec::with_capacity(len * 2);
+        for i in 0..len {
+            let u = self.str_code.call(&mut *scope, (Some(val), i as i32))? as u16;
+            utf16_le.extend_from_slice(&u.to_le_bytes());
+        }
+        Ok(write_utf16_le_utf8(sink, &utf16_le))
+    }
+
+    fn stream_overflow_response(
+        &self,
+        status: u16,
+        headers: &[(Vec<u8>, Vec<u8>)],
+        body: &[u8],
+        egress: &mut dyn HttpEgress,
+    ) -> Result<DispatchOutcome> {
+        let mut head = Vec::new();
+        for (k, v) in headers {
+            head.extend_from_slice(k);
+            head.push(b'\t');
+            head.extend_from_slice(v);
+            head.push(b'\n');
+        }
+        if !egress.before_exit() {
+            bail!("request turn dropped before streaming overflow response");
+        }
+        if body.is_empty() {
+            egress.chunk(HTTP_STREAM_FLAG_HEAD | HTTP_STREAM_FLAG_EOF, u32::from(status), &head, &[])?;
+            return Ok(DispatchOutcome::Streamed);
+        }
+        let mut off = 0usize;
+        while off < body.len() {
+            let end = (off + HTTP_STREAM_STAGE_MAX).min(body.len());
+            let mut flags = HTTP_STREAM_FLAG_BODY;
+            if off == 0 {
+                flags |= HTTP_STREAM_FLAG_HEAD;
+            }
+            if end == body.len() {
+                flags |= HTTP_STREAM_FLAG_EOF;
+            }
+            egress.chunk(
+                flags,
+                u32::from(status),
+                if off == 0 { &head } else { &[] },
+                &body[off..end],
+            )?;
+            off = end;
+        }
+        Ok(DispatchOutcome::Streamed)
     }
 
     /// Pump the async event loop once; `false` when nothing was left to do.
@@ -672,6 +2092,7 @@ impl JsRequestBridge {
     }
 
     fn abandon(&self, store: &mut Store<UnikernelHostState>) -> Result<()> {
+        *self.deferred.borrow_mut() = None;
         let mut scope = wasmtime::RootScope::new(&mut *store);
         self.module_host.call(&mut scope, (OP_ABANDON, None))?;
         Ok(())
@@ -803,7 +2224,7 @@ impl JsRequestBridge {
             return Ok(Reply::Egress);
         };
         let is_string = match &self.bulk {
-            Some(bulk) => bulk.append_utf8(scope, val, &self.str_len, out)?,
+            Some(bulk) => bulk.append_utf8(scope, val, out)?,
             None => false,
         };
         if !is_string {
@@ -967,4 +2388,206 @@ impl StreamState {
         out.clear();
         Ok(DispatchOutcome::Streamed)
     }
+}
+
+fn build_classic_ingress_text(req_flags: u8, method_code: u8, text_bytes: &[u8]) -> Vec<u8> {
+    let prefix = if (req_flags & HTTP_REQ_FLAG_BINARY_BODY) != 0 {
+        HTTP_INGRESS_PREFIX_BINARY
+    } else if (req_flags & HTTP_REQ_FLAG_LAZY) != 0 {
+        b'L'
+    } else {
+        b'E'
+    };
+    let mut out = Vec::with_capacity(text_bytes.len() + 12);
+    out.push(prefix);
+    if method_code == HTTP_METHOD_CUSTOM {
+        let stripped = text_bytes.strip_prefix(b"\x01").unwrap_or(text_bytes);
+        out.extend_from_slice(stripped);
+    } else {
+        let method: &[u8] = match method_code {
+            HTTP_METHOD_GET => b"GET",
+            HTTP_METHOD_POST => b"POST",
+            HTTP_METHOD_PUT => b"PUT",
+            HTTP_METHOD_DELETE => b"DELETE",
+            HTTP_METHOD_HEAD => b"HEAD",
+            HTTP_METHOD_OPTIONS => b"OPTIONS",
+            HTTP_METHOD_PATCH => b"PATCH",
+            _ => b"GET",
+        };
+        out.extend_from_slice(method);
+        out.push(b'\t');
+        out.extend_from_slice(text_bytes);
+    }
+    let has_headers = (req_flags & HTTP_REQ_FLAG_HAS_HEADERS) != 0;
+    let has_text_body = (req_flags & HTTP_REQ_FLAG_HAS_TEXT_BODY) != 0;
+    if !has_headers && !has_text_body {
+        out.extend_from_slice(b"\n\n");
+    } else if !has_text_body {
+        out.push(b'\n');
+    }
+    out
+}
+
+fn parse_classic_egress_slices(raw: &[u8]) -> (u16, &[u8], &[u8]) {
+    if let Some(nl) = raw.iter().position(|&b| b == b'\n')
+        && let Some(status) = core::str::from_utf8(&raw[..nl])
+            .ok()
+            .and_then(|s| s.parse::<u16>().ok())
+    {
+        let rest = &raw[nl + 1..];
+        let mut pos = 0usize;
+        while pos < rest.len() {
+            let eol = rest[pos..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(rest.len(), |e| pos + e);
+            if eol == pos {
+                return (status, &rest[..pos], rest.get(pos + 1..).unwrap_or(&[]));
+            }
+            pos = eol + 1;
+        }
+        return (status, rest, &[]);
+    }
+    (200, b"content-type\ttext/plain;charset=UTF-8\n", raw)
+}
+
+fn write_classic_egress_as_fsb1_frame(raw: &[u8], dst: &mut [u8], pos: usize) -> Option<usize> {
+    if pos + 8 > dst.len() {
+        return None;
+    }
+    let (status, headers_block, body) = parse_classic_egress_slices(raw);
+    let mut cur = pos + 8;
+    let mut header_count: u16 = 0;
+    for line in headers_block.split(|&b| b == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let Some(tab) = line.iter().position(|&b| b == b'\t') else {
+            continue;
+        };
+        let k = &line[..tab];
+        let v = &line[tab + 1..];
+        if k.len() > u16::MAX as usize || v.len() > u16::MAX as usize {
+            dst[pos..cur].fill(0);
+            return None;
+        }
+        let need = 4 + k.len() + v.len();
+        if cur + need > dst.len() || header_count == u16::MAX {
+            dst[pos..cur].fill(0);
+            return None;
+        }
+        dst[cur..cur + 2].copy_from_slice(&(k.len() as u16).to_le_bytes());
+        dst[cur + 2..cur + 4].copy_from_slice(&(v.len() as u16).to_le_bytes());
+        cur += 4;
+        dst[cur..cur + k.len()].copy_from_slice(k);
+        cur += k.len();
+        dst[cur..cur + v.len()].copy_from_slice(v);
+        cur += v.len();
+        header_count += 1;
+    }
+    if cur + body.len() > dst.len() {
+        dst[pos..cur].fill(0);
+        return None;
+    }
+    dst[cur..cur + body.len()].copy_from_slice(body);
+    cur += body.len();
+    dst[pos..pos + 2].copy_from_slice(&status.to_le_bytes());
+    dst[pos + 2..pos + 4].copy_from_slice(&header_count.to_le_bytes());
+    dst[pos + 4..pos + 8].copy_from_slice(&(body.len() as u32).to_le_bytes());
+    Some(cur)
+}
+
+fn parse_classic_egress_owned(raw: &[u8]) -> (u16, Vec<(Vec<u8>, Vec<u8>)>, Vec<u8>) {
+    let (status, headers_block, body) = parse_classic_egress_slices(raw);
+    let mut headers = Vec::new();
+    for line in headers_block.split(|&b| b == b'\n') {
+        if let Some(tab) = line.iter().position(|&b| b == b'\t') {
+            headers.push((line[..tab].to_vec(), line[tab + 1..].to_vec()));
+        }
+    }
+    (status, headers, body.to_vec())
+}
+
+fn write_owned_fsb1_frame(
+    status: u16,
+    headers: &[(Vec<u8>, Vec<u8>)],
+    body: &[u8],
+    dst: &mut [u8],
+    pos: usize,
+) -> Option<usize> {
+    if pos + 8 > dst.len() || headers.len() > u16::MAX as usize {
+        return None;
+    }
+    let mut cur = pos + 8;
+    for (k, v) in headers {
+        if k.len() > u16::MAX as usize || v.len() > u16::MAX as usize {
+            dst[pos..cur].fill(0);
+            return None;
+        }
+        let need = 4 + k.len() + v.len();
+        if cur + need > dst.len() {
+            dst[pos..cur].fill(0);
+            return None;
+        }
+        dst[cur..cur + 2].copy_from_slice(&(k.len() as u16).to_le_bytes());
+        dst[cur + 2..cur + 4].copy_from_slice(&(v.len() as u16).to_le_bytes());
+        cur += 4;
+        dst[cur..cur + k.len()].copy_from_slice(k);
+        cur += k.len();
+        dst[cur..cur + v.len()].copy_from_slice(v);
+        cur += v.len();
+    }
+    if cur + body.len() > dst.len() {
+        dst[pos..cur].fill(0);
+        return None;
+    }
+    dst[cur..cur + body.len()].copy_from_slice(body);
+    cur += body.len();
+    dst[pos..pos + 2].copy_from_slice(&status.to_le_bytes());
+    dst[pos + 2..pos + 4].copy_from_slice(&(headers.len() as u16).to_le_bytes());
+    dst[pos + 4..pos + 8].copy_from_slice(&(body.len() as u32).to_le_bytes());
+    Some(cur)
+}
+
+fn write_error_fsb1_frame(status: u16, msg: &[u8], dst: &mut [u8], pos: usize) -> Option<usize> {
+    let k = b"content-type";
+    let v = TEXT_PLAIN_CT;
+    let need = 8 + 4 + k.len() + v.len() + msg.len();
+    if pos + need > dst.len() {
+        return None;
+    }
+    dst[pos..pos + 2].copy_from_slice(&status.to_le_bytes());
+    dst[pos + 2..pos + 4].copy_from_slice(&1u16.to_le_bytes());
+    dst[pos + 4..pos + 8].copy_from_slice(&(msg.len() as u32).to_le_bytes());
+    let mut cur = pos + 8;
+    dst[cur..cur + 2].copy_from_slice(&(k.len() as u16).to_le_bytes());
+    dst[cur + 2..cur + 4].copy_from_slice(&(v.len() as u16).to_le_bytes());
+    cur += 4;
+    dst[cur..cur + k.len()].copy_from_slice(k);
+    cur += k.len();
+    dst[cur..cur + v.len()].copy_from_slice(v);
+    cur += v.len();
+    dst[cur..cur + msg.len()].copy_from_slice(msg);
+    Some(cur + msg.len())
+}
+
+fn write_single_error_slot4(
+    status: u16,
+    msg: &[u8],
+    out: &mut Vec<u8>,
+    egress: &mut dyn HttpEgress,
+) -> Result<DispatchOutcome> {
+    if let Some(slot4) = egress.slot4_egress_mut()
+        && let Some(end) = write_error_fsb1_frame(status, msg, slot4, 8)
+    {
+        slot4[0..4].copy_from_slice(&HTTP_EGRESS_BIN_MAGIC);
+        slot4[4..6].copy_from_slice(&1u16.to_le_bytes());
+        slot4[6] = 0;
+        slot4[7] = 0;
+        return Ok(DispatchOutcome::Slot4Binary(end));
+    }
+    out.clear();
+    out.extend_from_slice(TEXT_500);
+    out.extend_from_slice(msg);
+    Ok(DispatchOutcome::Egress)
 }
