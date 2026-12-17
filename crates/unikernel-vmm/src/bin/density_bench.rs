@@ -590,7 +590,7 @@ fn main() -> Result<()> {
     let regex_wasm = std::fs::read(root.join("src/regex_engine.wasm"))?;
 
     let runtime_cwasm = precompile_for_unikernel(&runtime_wasm, 2 << 20)?;
-    let regex_cwasm = precompile_for_unikernel(&regex_wasm, 2 << 20)?;
+    let regex_cwasm = offscript_unikernel_vmm::precompile_aux_for_unikernel(&regex_wasm, 2 << 20)?;
     let kernel = UnikernelImage::load_elf_with_slot0_blobs(
         &elf_bytes,
         Some(&runtime_cwasm),

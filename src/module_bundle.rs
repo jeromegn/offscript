@@ -513,7 +513,91 @@ pub fn compile(entry: &Path, options: crate::JavascriptOptions) -> Result<crate:
         .parent()
         .map(|dir| format!("{}/", dir.display()))
         .unwrap_or_default();
-    compile_whole(modules, table, needs, &base, options, false)
+    compile_whole(modules, table, needs, &base, options, false, None)
+}
+
+/// Export the `JsRequestBridge` + async event-loop entry points required by
+/// `offscript-unikernel` (`crates/unikernel-host/src/http_bridge.rs`) when
+/// serving a single-tenant whole-program `.cwasm` directly from Slot 1.
+/// Keeps every other runtime/app function unexported so `prune_runtime` strips
+/// unreachable code and Cranelift inlines freely across app <-> runtime.
+#[cfg_attr(not(all(target_os = "linux", target_arch = "x86_64", feature = "unikernel-vm")), allow(dead_code))]
+pub(crate) fn export_vm_bridge_functions(module: &mut tarnik_ast::WatModule) {
+    for name in [
+        "fs_module_host",
+        "fs_string_from_units",
+        "fs_regex_string_length",
+        "fs_regex_string_code",
+        "fs_string_from_ascii_bytes",
+        "fs_string_flat",
+        "fs_string_start",
+        "fs_uint8array_new_buffer",
+        "fs_promise_drain",
+    ] {
+        let wasm_name = format!("${name}");
+        let export_name = format!("func/{name}");
+        if module.get_function(&wasm_name).is_some()
+            && !module.exports.iter().any(|(e, _, _)| e == &export_name)
+        {
+            module.add_export(export_name, "func", wasm_name);
+        }
+    }
+}
+
+/// Synthetic entry key for whole-program `offscript vm serve --whole-program`
+/// ES modules that export a `default` handler/app object.
+const VM_ENTRY: &str = "offscript:vm-entry";
+
+/// Compile the JavaScript ES module graph at `entry` (packages included) into
+/// one whole-program `.wasm` wired to `offscript-unikernel`'s `JsRequestBridge`
+/// (`__es.module_host`), returning the artifact and canonical paths of every
+/// file in the graph (for cache keying).
+#[cfg_attr(not(all(target_os = "linux", target_arch = "x86_64", feature = "unikernel-vm", feature = "http")), allow(dead_code))]
+pub(crate) fn compile_whole_vm_module(
+    entry: &Path,
+    vm_prelude: &str,
+    vm_epilogue: &str,
+    wrap_default_export: bool,
+) -> Result<(crate::Artifact, Vec<PathBuf>)> {
+    let (mut modules, mut table, mut needs, paths) =
+        graph(entry, false, crate::WebLinking::Names, false)?;
+    let base = std::fs::canonicalize(entry)?
+        .parent()
+        .map(|dir| format!("{}/", dir.display()))
+        .unwrap_or_default();
+    if wrap_default_export && !modules.is_empty() {
+        let target = modules[0].key.clone();
+        let source = format!(
+            "import __fsDefault from {};\n__offscript_vm_export({{ default: __fsDefault }});\n",
+            serde_json::to_string(&target)?
+        );
+        table.insert(format!("{VM_ENTRY}\0{target}\00"), target);
+        modules.insert(
+            0,
+            Module {
+                key: VM_ENTRY.to_owned(),
+                source,
+            },
+        );
+    }
+    // `VM_HTTP_EPILOGUE` uses Fetch (`Request`/`Response`/`Headers` + `__es.vm_egress`),
+    // `URL`, `TextEncoder`, `ReadableStream`, timers and console.
+    needs.web |= crate::web_platform::bit(crate::web_platform::Group::Fetch)
+        | crate::web_platform::bit(crate::web_platform::Group::Url)
+        | crate::web_platform::bit(crate::web_platform::Group::Codecs)
+        | crate::web_platform::bit(crate::web_platform::Group::Streams)
+        | crate::web_platform::bit(crate::web_platform::Group::Timers)
+        | crate::web_platform::bit(crate::web_platform::Group::Console);
+    let artifact = compile_whole(
+        modules,
+        table,
+        needs,
+        &base,
+        crate::JavascriptOptions::default(),
+        false,
+        Some((vm_prelude, vm_epilogue)),
+    )?;
+    Ok((artifact, paths))
 }
 
 /// Compile the JavaScript module graph at `entry` (packages included) into
@@ -586,7 +670,7 @@ fn compile_whole_http(
         table.insert(format!("{HTTP_ENTRY}\0{entry}\00"), entry);
         modules.insert(0, Module { key: HTTP_ENTRY.to_owned(), source });
     }
-    compile_whole(modules, table, needs, base, crate::JavascriptOptions::default(), true)
+    compile_whole(modules, table, needs, base, crate::JavascriptOptions::default(), true, None)
 }
 
 /// A module graph already in memory (the TypeScript emitter's), entry
@@ -657,7 +741,7 @@ impl Graph {
 pub fn compile_graph(graph: Graph, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
     let node = crate::node_compat::enabled(options, None);
     let (modules, table, needs, base) = graph.prepare(false, options.web_linking, node)?;
-    compile_whole(modules, table, needs, &base, options, false)
+    compile_whole(modules, table, needs, &base, options, false, None)
 }
 
 /// Compile an in-memory module graph into a linked program unit.
@@ -679,6 +763,7 @@ fn compile_whole(
     base: &str,
     options: crate::JavascriptOptions,
     http: bool,
+    vm_bridge: Option<(&str, &str)>,
 ) -> Result<crate::Artifact> {
     // An HTTP program has already refused async iteration.
     let asynchronous = needs.asynchronous && !http;
@@ -703,6 +788,9 @@ fn compile_whole(
     let prelude = crate::dynamic::modules_source(&sections);
     let loader = loader(&table, base)?;
     let link = format!("__es.module_link_entry({}, '');", serde_json::to_string(&modules[0].key)?);
+    let vm_prelude = vm_bridge.map(|(p, _)| p.to_owned());
+    let vm_epilogue = vm_bridge.map(|(_, e)| e.to_owned());
+    let has_vm_bridge = vm_bridge.is_some();
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("offscript-bundle".into())
@@ -723,6 +811,11 @@ fn compile_whole(
                     let extra: Vec<_> = crate::web_platform::preludes(selected_web, web_mask).collect();
                     for source in extra.into_iter().rev() { sources.insert(4, source); }
                 }
+                let support_prelude_idx = sources.len() - 1; // +1 for backend prelude -> (len - 2) + 1
+                let support_loader_idx = sources.len();
+                if let Some(vp) = vm_prelude.as_deref() {
+                    sources.push(vp);
+                }
                 // One empty placeholder script per module: the hook lowers
                 // the module there, in the program's order.
                 let first = sources.len() + 1; // index 0 is the backend's prelude
@@ -736,6 +829,10 @@ fn compile_whole(
                     sources.len() + 1
                 });
                 sources.extend(["__fsDrain();", "__es.module_check();"]);
+                if let Some(ve) = vm_epilogue.as_deref() {
+                    sources.push(ve);
+                    sources.push("__fsDrain();");
+                }
                 let mut failure = None;
                 let mut lowered: Vec<Lowered> = Vec::with_capacity(modules.len());
                 let mut translator = crate::backend::start_scripts_with_driver(
@@ -754,15 +851,16 @@ fn compile_whole(
                         // The bundle's support code (the loader and its
                         // prelude) is not the program's: its frames stay out
                         // of stack traces, as the runtime's do.
-                        if index == first - 2 || index == first - 1 {
-                            let support = if index == first - 2 { prelude.as_str() } else { loader.as_str() };
+                        if index == support_prelude_idx || index == support_loader_idx {
+                            let support = if index == support_prelude_idx { prelude.as_str() } else { loader.as_str() };
                             translator.source_table.hide_script(jawsm::script_identity(support));
                         }
                         let Some(module) = index.checked_sub(first).and_then(|i| modules.get(i)) else { return };
                         if failure.is_some() {
                             return;
                         }
-                        let wrapper = http && module.key == HTTP_ENTRY;
+                        let wrapper = (http && module.key == HTTP_ENTRY)
+                            || (has_vm_bridge && module.key == VM_ENTRY);
                         if wrapper {
                             translator.source_table.hide_script(jawsm::script_identity(&module.source));
                         }
@@ -813,6 +911,10 @@ fn compile_whole(
                 crate::ecmascript::install(&mut translator, http)?;
                 install_http_guest(&mut translator, http)?;
                 crate::dynamic::install_module_runtime(&mut translator.module)?;
+                if has_vm_bridge {
+                    crate::embedding::install_module_host(&mut translator.module);
+                    export_vm_bridge_functions(&mut translator.module);
+                }
                 let (placements, calls) = placements(&modules, &table, lowered, drain.is_some());
                 PLACEMENTS.with(|pending| *pending.borrow_mut() = Some(placements));
                 CALLS.with(|pending| *pending.borrow_mut() = Some(calls));

@@ -61,8 +61,8 @@ opt-level = 2
 lto = "thin"
 
 [patch.crates-io]
-wasmtime = { path = "/data/wasmtime-unikernel-ring/crates/wasmtime" }
-wasmtime-internal-cranelift = { path = "/data/wasmtime-unikernel-ring/crates/cranelift" }
-cranelift-frontend = { path = "/data/wasmtime-unikernel-ring/cranelift/frontend" }
-cranelift-codegen = { path = "/data/wasmtime-unikernel-ring/cranelift/codegen" }
-wasmtime-environ = { path = "/data/wasmtime-unikernel-ring/crates/environ" }
+wasmtime = { path = "/tmp/wasmtime-lane2-const-addr/crates/wasmtime" }
+wasmtime-internal-cranelift = { path = "/tmp/wasmtime-lane2-const-addr/crates/cranelift" }
+cranelift-frontend = { path = "/tmp/wasmtime-lane2-const-addr/cranelift/frontend" }
+cranelift-codegen = { path = "/tmp/wasmtime-lane2-const-addr/cranelift/codegen" }
+wasmtime-environ = { path = "/tmp/wasmtime-lane2-const-addr/crates/environ" }

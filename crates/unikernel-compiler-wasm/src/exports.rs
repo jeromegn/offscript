@@ -1,6 +1,9 @@
 //! The `compiler.cwasm` exports (see the crate documentation).
 
-use crate::{GUEST_FLAG_LEGACY_GC_LAYOUT, GUEST_FLAG_NO_INLINING, REQUEST_HEADER};
+use crate::{
+    GUEST_FLAG_LEGACY_GC_LAYOUT, GUEST_FLAG_LEGACY_LINEAR_MEMORY, GUEST_FLAG_NO_INLINING,
+    REQUEST_HEADER,
+};
 use offscript::unikernel_dynamic::{DynamicBackendConfig, HostCallRequest, OffscriptDynamicBackend};
 use std::cell::RefCell;
 
@@ -38,6 +41,7 @@ pub extern "C" fn compiler_init(gc_heap_initial_bytes: u64, guest_flags: u32, ev
             guest_flags & GUEST_FLAG_LEGACY_GC_LAYOUT != 0,
             guest_flags & GUEST_FLAG_NO_INLINING != 0,
         );
+        backend.set_legacy_linear_memory(guest_flags & GUEST_FLAG_LEGACY_LINEAR_MEMORY != 0);
         *session = Some(Session { backend, response: Vec::new(), status: 0 });
         0
     })

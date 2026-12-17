@@ -317,8 +317,10 @@ impl WarmVm {
     fn spsc_arm(&mut self, link: &SpscLink, cfg: SpscConfig) {
         let ctrl = unsafe { &mut *(self.slot2.as_mut_ptr() as *mut ControlPage) };
         ctrl.spsc_spin_us = cfg.spin_us.clamp(1, SPSC_MAX_SPIN_US);
-        link.flags()
-            .store(FLAG_REQUEST_LOOP | FLAG_SPSC_RING, Ordering::SeqCst);
+        link.flags().store(
+            FLAG_REQUEST_LOOP | FLAG_SPSC_RING | self.vm.control_flags(),
+            Ordering::SeqCst,
+        );
         // Idle invariant: request_id == mailbox.resp_seq (0 after any reset/restore).
         link.posted
             .store(link.request_id().load(Ordering::SeqCst), Ordering::Release);

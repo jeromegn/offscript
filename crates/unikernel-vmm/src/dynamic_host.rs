@@ -122,7 +122,7 @@ pub fn precompile_compiler_cwasm(
     cache_dir: Option<&Path>,
 ) -> Result<Vec<u8>> {
     let mut key = Sha256::new();
-    key.update(b"offscript compiler.cwasm v2 (no name section)\0");
+    key.update(b"offscript compiler.cwasm v3 (no name section, no fixed linear mem)\0");
     key.update(compiler_wasm);
     key.update(gc_heap_initial_bytes.to_le_bytes());
     let name = format!("compiler-{:x}.cwasm", key.finalize());
@@ -131,7 +131,7 @@ pub fn precompile_compiler_cwasm(
     {
         return Ok(cached);
     }
-    let cwasm = crate::precompile_for_unikernel(&strip_name_section(compiler_wasm)?, gc_heap_initial_bytes)?;
+    let cwasm = crate::precompile_aux_for_unikernel(&strip_name_section(compiler_wasm)?, gc_heap_initial_bytes)?;
     if let Some(dir) = cache_dir {
         std::fs::create_dir_all(dir)?;
         let partial = dir.join(format!("{name}.{}", std::process::id()));

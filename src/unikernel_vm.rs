@@ -41,7 +41,9 @@ const NATIVE_GC_HEAP_BYTES: u64 = 512 << 10;
 // 3: `unikernel_fixed_gc_heap` (fixed GC heap + zero-bias card table).
 // 4: `compiler_inlining(Inlining::Yes)` and the guest `Store`'s GC heap policy
 //    (an `L0` snapshot captures the `Store`).
-const CACHE_FORMAT_VERSION: u32 = 4;
+// 5: `unikernel_fixed_linear_memory` (primary linear memory 0 at
+//    `0x0200_0000_0000`; auxiliary engines compiled without it).
+const CACHE_FORMAT_VERSION: u32 = 5;
 const UKSNAP_MAGIC: [u8; 8] = *b"OFFSUKS1";
 const UKSNAP_VERSION: u32 = 1;
 
@@ -49,6 +51,24 @@ const UKSNAP_VERSION: u32 = 1;
 /// `offscript-unikernel` `Engine` (explicitly disabling `wasm_threads`, which
 /// Cargo feature unification enables in the host `offscript` binary).
 pub(crate) fn precompile_for_unikernel(wasm: &[u8], gc_heap_initial_bytes: u64) -> Result<Vec<u8>> {
+    precompile_for_unikernel_opts(wasm, gc_heap_initial_bytes, true)
+}
+
+/// Precompile an auxiliary engine module (`regex_engine`, `normalizer`,
+/// `temporal`, `intl`) without `unikernel_fixed_linear_memory` so it loads its
+/// imported memory base from `vmctx`.
+pub(crate) fn precompile_aux_for_unikernel(
+    wasm: &[u8],
+    gc_heap_initial_bytes: u64,
+) -> Result<Vec<u8>> {
+    precompile_for_unikernel_opts(wasm, gc_heap_initial_bytes, false)
+}
+
+pub(crate) fn precompile_for_unikernel_opts(
+    wasm: &[u8],
+    gc_heap_initial_bytes: u64,
+    fixed_linear_memory: bool,
+) -> Result<Vec<u8>> {
     let mut config = wasmtime::Config::new();
     config
         .target("x86_64-unknown-none")
@@ -66,6 +86,7 @@ pub(crate) fn precompile_for_unikernel(wasm: &[u8], gc_heap_initial_bytes: u64) 
         .gc_heap_reservation_for_growth(2 << 20)
         // Must match the guest `Engine` (`Tunables` are checked on load).
         .unikernel_fixed_gc_heap(true)
+        .unikernel_fixed_linear_memory(fixed_linear_memory)
         .compiler_inlining(wasmtime::Inlining::Yes)
         .memory_init_cow(false)
         .memory_reservation(4 << 30)
@@ -116,7 +137,7 @@ Usage:
                    [--vm-stats] [--request PAYLOAD]
                    [--cache-dir DIR] [--unikernel-elf PATH] [-- ARGS...]
   offscript vm serve <server.js|server.mjs|server.ts|app.uksnap> [--listen IP:PORT]
-                     [--workers N] [--stateless-reset] [--mode js]
+                     [--workers N] [--stateless-reset] [--whole-program] [--mode js]
                      [--cache-dir DIR] [--unikernel-elf PATH]
 
 Commands:
@@ -1038,17 +1059,19 @@ pub fn prewarm_variant(
                             .context("precompiling runtime.cwasm for unikernel")
                     });
                     let intl_handle = s.spawn(|| {
-                        precompile_for_unikernel(intl_wasm, DEFAULT_GC_HEAP_BYTES)
+                        precompile_aux_for_unikernel(intl_wasm, DEFAULT_GC_HEAP_BYTES)
                             .context("precompiling intl.cwasm for unikernel")
                     });
                     let temporal_handle = s.spawn(|| {
-                        precompile_for_unikernel(temporal_wasm, DEFAULT_GC_HEAP_BYTES)
+                        precompile_aux_for_unikernel(temporal_wasm, DEFAULT_GC_HEAP_BYTES)
                             .context("precompiling temporal.cwasm for unikernel")
                     });
-                    let regex_cwasm = precompile_for_unikernel(regex_wasm, DEFAULT_GC_HEAP_BYTES)
-                        .context("precompiling regex_engine.cwasm for unikernel")?;
-                    let norm_cwasm = precompile_for_unikernel(norm_wasm, DEFAULT_GC_HEAP_BYTES)
-                        .context("precompiling normalizer.cwasm for unikernel")?;
+                    let regex_cwasm =
+                        precompile_aux_for_unikernel(regex_wasm, DEFAULT_GC_HEAP_BYTES)
+                            .context("precompiling regex_engine.cwasm for unikernel")?;
+                    let norm_cwasm =
+                        precompile_aux_for_unikernel(norm_wasm, DEFAULT_GC_HEAP_BYTES)
+                            .context("precompiling normalizer.cwasm for unikernel")?;
                     let temporal_cwasm = temporal_handle
                         .join()
                         .unwrap_or_else(|p| std::panic::resume_unwind(p))?;
@@ -2732,6 +2755,10 @@ pub mod serve {
         pub listen: SocketAddr,
         pub workers: usize,
         pub stateless_reset: bool,
+        pub whole_program: bool,
+        /// A/B only: disable `unikernel_fixed_linear_memory` (load linear
+        /// memory 0 base from `vmctx` instead of constant `0x0200_0000_0000`).
+        pub legacy_linear_memory: bool,
         pub mode_js: bool,
         pub cache_dir: Option<PathBuf>,
         pub unikernel_elf: Option<PathBuf>,
@@ -2749,6 +2776,8 @@ pub mod serve {
                 listen: ([127, 0, 0, 1], 8000).into(),
                 workers: 1,
                 stateless_reset: false,
+                whole_program: false,
+                legacy_linear_memory: false,
                 mode_js: false,
                 cache_dir: None,
                 unikernel_elf: None,
@@ -4005,14 +4034,278 @@ pub mod serve {
         ))
     }
 
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct WholeProgramCacheMeta {
+        format_version: u32,
+        elf_sha256: String,
+        slot0_sha256: String,
+        cwasm_sha256: String,
+        legacy_linear_memory: bool,
+        handler_kind: HandlerKind,
+        gc_heap_initial_bytes: u64,
+        source_hashes: Vec<(String, String)>,
+    }
+
+    fn inspect_module_entry_kind(js: &str) -> (bool, bool, HandlerKind) {
+        let allocator = Allocator::default();
+        let parsed = Parser::new(&allocator, js, SourceType::mjs()).parse();
+        let mut is_module = false;
+        let mut exports_default = false;
+        let mut calls_serve = false;
+        let mut defines_local_serve = false;
+        for stmt in &parsed.program.body {
+            match stmt {
+                Statement::ImportDeclaration(_) | Statement::ExportAllDeclaration(_) => {
+                    is_module = true;
+                }
+                Statement::ExportNamedDeclaration(decl) => {
+                    is_module = true;
+                    exports_default |= decl
+                        .specifiers
+                        .iter()
+                        .any(|s| s.exported.name() == "default");
+                }
+                Statement::ExportDefaultDeclaration(_) => exports_default = true,
+                Statement::FunctionDeclaration(f) => {
+                    defines_local_serve |= f.id.as_ref().is_some_and(|id| id.name == "serve");
+                }
+                Statement::ExpressionStatement(e) => {
+                    if let Expression::CallExpression(call) = &e.expression
+                        && let Expression::Identifier(id) = &call.callee
+                    {
+                        calls_serve |= id.name == "serve";
+                    }
+                }
+                _ => {}
+            }
+        }
+        let calls_serve = calls_serve && !defines_local_serve;
+        let assigns_module_host = js.contains("__es.module_host");
+        let kind = if assigns_module_host && !exports_default && !calls_serve {
+            HandlerKind::Raw
+        } else {
+            HandlerKind::Http
+        };
+        (is_module, exports_default, kind)
+    }
+
+    /// Compile a single dedicated app + runtime as one whole-program `.cwasm`
+    /// (`Inlining::Yes`, fixed GC heap, and fixed primary linear memory) into
+    /// Slot 1, boot directly to `L1` (`HC_READY_FOR_REQUEST`), and cache both
+    /// `.cwasm` and `L1` snapshot in `--cache-dir`.
+    fn prepare_whole_program_image(
+        kvm: kvm_ioctls::Kvm,
+        input: &Path,
+        mode_js: bool,
+        legacy_linear_memory: bool,
+        prewarm_opts: &PrewarmOptions,
+    ) -> Result<ServeImage> {
+        ensure!(
+            !is_uksnap_path(input),
+            "--whole-program compiles source input (.js/.mjs/.ts), not a split .uksnap bundle"
+        );
+        let base_dir = resolve_cache_dir(prewarm_opts.cache_dir.as_deref())?;
+        let elf_path = find_unikernel_elf(prewarm_opts.unikernel_elf.as_deref(), Some(&base_dir))?;
+        let elf_bytes = fs::read(&elf_path)
+            .with_context(|| format!("reading unikernel ELF {}", elf_path.display()))?;
+        let elf_sha = hex_encode(&sha256_bytes(&elf_bytes));
+        let tz_data = pack_default_tzif_blob().unwrap_or_default();
+        let intl_data = default_intl_data_blob_ref();
+        let kernel = Arc::new(
+            UnikernelImage::load_elf_with_capabilities(
+                &elf_bytes,
+                None,
+                [None, None, None, None],
+                (!intl_data.is_empty()).then_some(intl_data),
+                (!tz_data.is_empty()).then_some(tz_data.as_slice()),
+                HOST_CAP_ALL,
+            )
+            .context("packing whole-program Slot 0 unikernel ELF + FSI1/FSTZ1")?,
+        );
+        let slot0_sha = hex_encode(&kernel.slot0_sha256);
+        let canonical_input = fs::canonicalize(input)
+            .with_context(|| format!("canonicalizing {}", input.display()))?;
+
+        let mut key_hasher = Sha256::new();
+        key_hasher.update(b"offscript-vm-whole-v1\0");
+        key_hasher.update(CACHE_FORMAT_VERSION.to_le_bytes());
+        key_hasher.update(elf_sha.as_bytes());
+        key_hasher.update([u8::from(mode_js), u8::from(legacy_linear_memory)]);
+        key_hasher.update(canonical_input.to_string_lossy().as_bytes());
+        let cache_tag = &hex_encode(&key_hasher.finalize())[..16];
+        let cwasm_path = base_dir.join(format!("whole-{cache_tag}.cwasm"));
+        let l1_path = base_dir.join(format!("whole-{cache_tag}.l1.snap"));
+        let meta_path = base_dir.join(format!("whole-{cache_tag}.meta.json"));
+
+        if let Ok(meta_bytes) = fs::read(&meta_path)
+            && let Ok(meta) = serde_json::from_slice::<WholeProgramCacheMeta>(&meta_bytes)
+            && meta.format_version == CACHE_FORMAT_VERSION
+            && meta.elf_sha256 == elf_sha
+            && meta.slot0_sha256 == slot0_sha
+            && meta.legacy_linear_memory == legacy_linear_memory
+            && !meta.source_hashes.is_empty()
+            && meta.source_hashes.iter().all(|(p, h)| {
+                fs::read(p)
+                    .map(|b| hex_encode(&sha256_bytes(&b)) == *h)
+                    .unwrap_or(false)
+            })
+            && let (Ok(whole_cwasm), Ok(l1_bytes)) = (fs::read(&cwasm_path), fs::read(&l1_path))
+            && hex_encode(&sha256_bytes(&whole_cwasm)) == meta.cwasm_sha256
+            && let Ok(l1_layer) = SnapshotLayer::from_bytes(&l1_bytes)
+        {
+            let (slot1, cwasm_sha256) = shared_slot1(&whole_cwasm)?;
+            let cwasm_len = whole_cwasm.len();
+            drop(whole_cwasm);
+            let template = Arc::new(
+                MaterializedSnapshot::from_layers(&l1_layer, &[])
+                    .context("materializing cached whole-program L1 memfd CoW template")?,
+            );
+            return Ok(ServeImage {
+                kvm,
+                kernel,
+                template,
+                slot1,
+                cwasm_len,
+                cwasm_sha256,
+                handler_kind: meta.handler_kind,
+                l1_pages: l1_layer.pages.len(),
+                gc_heap_initial_bytes: meta.gc_heap_initial_bytes,
+            });
+        }
+
+        crate::set_wat_text(false);
+        let raw = fs::read_to_string(&canonical_input)
+            .with_context(|| format!("reading {}", canonical_input.display()))?;
+        let is_ts = is_ts_path(&canonical_input);
+        if is_ts && !mode_js {
+            bail!(
+                "TypeScript input {} requires --mode js for ES2025+ VM serving",
+                input.display()
+            );
+        }
+
+        let (wasm, handler_kind, source_paths) = if !is_ts {
+            let (is_module, exports_default, kind) = inspect_module_entry_kind(&raw);
+            if is_module {
+                let vm_prelude = format!("{VM_HTTP_PRELUDE}{VM_HTTP_MODULE_PRELUDE}");
+                let vm_epilogue =
+                    VM_HTTP_EPILOGUE.replacen("__OFFSCRIPT_VM_LAZY_REQUEST__", "false", 1);
+                let (artifact, paths) = crate::module_bundle::compile_whole_vm_module(
+                    &canonical_input,
+                    &vm_prelude,
+                    &vm_epilogue,
+                    exports_default && kind == HandlerKind::Http,
+                )
+                .context("compiling whole-program ES module graph for vm serve")?;
+                (artifact.wasm, kind, paths)
+            } else {
+                let (js_source, kind) = analyze_and_prepare_http_source(&raw, true);
+                let artifact = crate::compile_whole_vm_script(
+                    &js_source,
+                    crate::JavascriptOptions::default(),
+                    &crate::TypeHints::default(),
+                )
+                .context("compiling whole-program JS script for vm serve")?;
+                (artifact.wasm, kind, vec![canonical_input.clone()])
+            }
+        } else {
+            let (js, hints) =
+                crate::checked_javascript_with_node_compat_and_hints(&raw, true, false)
+                    .with_context(|| format!("type-checking {}", input.display()))?;
+            let (js_source, kind) = analyze_and_prepare_http_source(&js, true);
+            let artifact = crate::compile_whole_vm_script(
+                &js_source,
+                crate::JavascriptOptions::default(),
+                &hints,
+            )
+            .context("compiling whole-program TS script for vm serve")?;
+            (artifact.wasm, kind, vec![canonical_input.clone()])
+        };
+
+        let gc_heap_initial_bytes = DEFAULT_GC_HEAP_BYTES;
+        let whole_cwasm =
+            precompile_for_unikernel_opts(&wasm, gc_heap_initial_bytes, !legacy_linear_memory)
+                .context("precompiling whole-program .cwasm for unikernel")?;
+        drop(wasm);
+        let (slot1, cwasm_sha256) = shared_slot1(&whole_cwasm)?;
+        let cwasm_len = whole_cwasm.len();
+        let slot1_target = Slot1Target::Shared {
+            mapping: slot1.clone(),
+            cwasm_len,
+            sha256: cwasm_sha256,
+        };
+        let mut req = default_offscript_run_request();
+        if legacy_linear_memory {
+            req.extra_flags |= offscript_unikernel_abi::FLAG_LEGACY_LINEAR_MEMORY;
+        }
+        let (l1_layer, _) = WarmVm::capture_l1_direct(&kvm, &kernel, slot1_target, &req, true)
+            .context("capturing direct whole-program L1 Post-$init checkpoint")?;
+
+        // Persist whole-program .cwasm + zstd L1 snapshot into cache_dir.
+        fs::create_dir_all(&base_dir)
+            .with_context(|| format!("creating cache dir {}", base_dir.display()))?;
+        let l1_bytes_zstd = l1_layer
+            .to_bytes(true)
+            .context("compressing whole-program L1 snapshot with zstd")?;
+        let mut source_hashes = Vec::with_capacity(source_paths.len());
+        for p in &source_paths {
+            if let Ok(bytes) = fs::read(p) {
+                source_hashes.push((p.to_string_lossy().into_owned(), hex_encode(&sha256_bytes(&bytes))));
+            }
+        }
+        source_hashes.sort();
+        source_hashes.dedup();
+        let meta = WholeProgramCacheMeta {
+            format_version: CACHE_FORMAT_VERSION,
+            elf_sha256: elf_sha,
+            slot0_sha256: slot0_sha,
+            cwasm_sha256: hex_encode(&cwasm_sha256),
+            legacy_linear_memory,
+            handler_kind,
+            gc_heap_initial_bytes,
+            source_hashes,
+        };
+        write_atomic(&cwasm_path, &whole_cwasm)?;
+        write_atomic(&l1_path, &l1_bytes_zstd)?;
+        write_atomic(&meta_path, &serde_json::to_vec_pretty(&meta)?)?;
+        drop(whole_cwasm);
+
+        let template = Arc::new(
+            MaterializedSnapshot::from_layers(&l1_layer, &[])
+                .context("materializing whole-program L1 memfd CoW template")?,
+        );
+        Ok(ServeImage {
+            kvm,
+            kernel,
+            template,
+            slot1,
+            cwasm_len,
+            cwasm_sha256,
+            handler_kind,
+            l1_pages: l1_layer.pages.len(),
+            gc_heap_initial_bytes,
+        })
+    }
+
     /// Prepare the L0 cache, the L1 template and the shared Slot 1 image.
     fn prepare_image(
         input: &Path,
         mode_js: bool,
+        whole_program: bool,
+        legacy_linear_memory: bool,
         prewarm_opts: &PrewarmOptions,
         module_base_dir: Option<PathBuf>,
     ) -> Result<ServeImage> {
         let kvm = offscript_unikernel_vmm::ring_backend::open_kvm().context("opening /dev/kvm for VM workers")?;
+        if whole_program {
+            return prepare_whole_program_image(
+                kvm,
+                input,
+                mode_js,
+                legacy_linear_memory,
+                prewarm_opts,
+            );
+        }
         if is_uksnap_path(input) {
             let bundle = UksnapBundle::read_from_file(input)?;
             ensure!(
@@ -4106,14 +4399,25 @@ pub mod serve {
             let module_base_dir = input.parent().map(|p| p.to_path_buf());
             let builder_base_dir = module_base_dir.clone();
             let mode_js = opts.mode_js;
+            let whole_program = opts.whole_program;
+            let legacy_linear_memory = opts.legacy_linear_memory;
             let workers = opts.workers;
             let stateless_reset = opts.stateless_reset;
 
             // Compile and capture on a blocking thread so we never stall the
             // caller's executor or blow its stack.
             let image = Arc::new(
-                tokio::task::spawn_blocking(move || prepare_image(&input, mode_js, &prewarm_opts, builder_base_dir))
-                    .await??,
+                tokio::task::spawn_blocking(move || {
+                    prepare_image(
+                        &input,
+                        mode_js,
+                        whole_program,
+                        legacy_linear_memory,
+                        &prewarm_opts,
+                        builder_base_dir,
+                    )
+                })
+                .await??,
             );
 
             // Worker 0 resolves the address (port 0 picks one); the others
@@ -4743,6 +5047,8 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
                             ensure!(opts.workers > 0, "--workers must be positive");
                         }
                         "--stateless-reset" => opts.stateless_reset = true,
+                        "--whole-program" => opts.whole_program = true,
+                        "--legacy-linear-memory" => opts.legacy_linear_memory = true,
                         // Accepted for compatibility: workers no longer use the request ring.
                         "--spsc-spin-us" => {
                             opts.spsc_spin_us = it
@@ -6556,6 +6862,143 @@ __es.module_host = (_op, path) => tbl.get(path) || "miss";
             );
             assert_eq!(stats_d.errors, 0);
             assert!(stats_d.total_exits <= stats_d.requests);
+        });
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn vm_serve_whole_program_script_module_and_stateless_reset() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let tmp = std::env::temp_dir()
+                .join(format!("offscript_vm_whole_serve_{}", std::process::id()));
+            let _ = fs::remove_dir_all(&tmp);
+            fs::create_dir_all(&tmp).unwrap();
+            let cache_dir = tmp.join("cache");
+
+            // 1. Multi-file ES module graph with `export default { fetch }` + stateful counter.
+            let helper_mjs = tmp.join("format.mjs");
+            fs::write(
+                &helper_mjs,
+                r#"
+export function formatGreeting(who, count) {
+  return `whole:${who}#${count}`;
+}
+"#,
+            )
+            .unwrap();
+            let entry_mjs = tmp.join("entry.mjs");
+            fs::write(
+                &entry_mjs,
+                r#"
+import { formatGreeting } from "./format.mjs";
+let hits = 0;
+export default {
+  fetch(req) {
+    hits += 1;
+    const url = new URL(req.url);
+    const who = url.searchParams.get("who") || "world";
+    return new Response(formatGreeting(who, hits), {
+      headers: { "x-mode": "whole-program" },
+    });
+  },
+};
+"#,
+            )
+            .unwrap();
+
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+            // Cold build + serve (2 workers, constant linear memory).
+            let srv = serve::VmHttpServer::start(&serve::VmServeOptions {
+                input: entry_mjs.clone(),
+                listen: ([127, 0, 0, 1], 0).into(),
+                workers: 1,
+                stateless_reset: false,
+                whole_program: true,
+                legacy_linear_memory: false,
+                mode_js: false,
+                cache_dir: Some(cache_dir.clone()),
+                unikernel_elf: None,
+                queue_capacity: 64,
+                ..Default::default()
+            })
+            .await
+            .expect("starting whole-program ES module VmHttpServer");
+            assert_eq!(srv.handler_kind, HandlerKind::Http);
+            let r1 = client.get(format!("http://{}/?who=ring", srv.address)).send().await.unwrap();
+            assert_eq!(r1.status(), 200);
+            assert_eq!(r1.headers().get("x-mode").unwrap(), "whole-program");
+            assert_eq!(r1.text().await.unwrap(), "whole:ring#1");
+            let r2 = client.get(format!("http://{}/?who=ring", srv.address)).send().await.unwrap();
+            assert_eq!(r2.text().await.unwrap(), "whole:ring#2");
+            let stats1 = srv.shutdown().await.unwrap();
+            assert_eq!(stats1.requests, 2);
+
+            // Warm cache hit + `--stateless-reset`: `hits` MUST reset to 1 on every request.
+            let stateless = serve::VmHttpServer::start(&serve::VmServeOptions {
+                input: entry_mjs.clone(),
+                listen: ([127, 0, 0, 1], 0).into(),
+                workers: 1,
+                stateless_reset: true,
+                whole_program: true,
+                legacy_linear_memory: false,
+                mode_js: false,
+                cache_dir: Some(cache_dir.clone()),
+                unikernel_elf: None,
+                queue_capacity: 64,
+                ..Default::default()
+            })
+            .await
+            .expect("restarting whole-program server from cache with --stateless-reset");
+            for _ in 0..3 {
+                let r = client
+                    .get(format!("http://{}/?who=reset", stateless.address))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), 200);
+                assert_eq!(r.text().await.unwrap(), "whole:reset#1");
+            }
+            let stats2 = stateless.shutdown().await.unwrap();
+            assert_eq!(stats2.requests, 3);
+            assert_eq!(stats2.resets, 3);
+
+            // Single-file JS script + `--legacy-linear-memory` A/B mode.
+            let script_js = tmp.join("script.js");
+            fs::write(
+                &script_js,
+                r#"
+serve((req) => Response.json({ ok: true, path: new URL(req.url).pathname }));
+"#,
+            )
+            .unwrap();
+            let leg = serve::VmHttpServer::start(&serve::VmServeOptions {
+                input: script_js,
+                listen: ([127, 0, 0, 1], 0).into(),
+                workers: 1,
+                stateless_reset: false,
+                whole_program: true,
+                legacy_linear_memory: true,
+                mode_js: false,
+                cache_dir: Some(cache_dir.clone()),
+                unikernel_elf: None,
+                queue_capacity: 64,
+                ..Default::default()
+            })
+            .await
+            .expect("starting whole-program script with --legacy-linear-memory");
+            let r3 = client.get(format!("http://{}/ping", leg.address)).send().await.unwrap();
+            assert_eq!(r3.status(), 200);
+            let j: serde_json::Value = serde_json::from_str(&r3.text().await.unwrap()).unwrap();
+            assert_eq!(j["ok"], true);
+            assert_eq!(j["path"], "/ping");
+            let _ = leg.shutdown().await.unwrap();
+
+            let _ = fs::remove_dir_all(&tmp);
         });
     }
 }

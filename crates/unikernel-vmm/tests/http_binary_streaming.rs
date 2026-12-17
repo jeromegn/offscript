@@ -172,7 +172,7 @@ fn fixture() -> &'static Fixture {
             .expect("finding the cached script+host_fetch runtime");
         let runtime_cwasm =
             precompile_for_unikernel(&std::fs::read(runtime_wasm_path).unwrap(), GC_HEAP_BYTES).unwrap();
-        let regex_cwasm = precompile_for_unikernel(
+        let regex_cwasm = offscript_unikernel_vmm::precompile_aux_for_unikernel(
             &std::fs::read(root.join("src/regex_engine.wasm")).unwrap(),
             GC_HEAP_BYTES,
         )

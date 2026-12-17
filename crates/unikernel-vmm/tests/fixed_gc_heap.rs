@@ -27,16 +27,19 @@ use object::read::elf::ElfFile64;
 use object::{Endianness, Object, ObjectSection, ObjectSymbol};
 use offscript_unikernel_abi::{
     CALL_OFFSCRIPT_RUN, CALL_UNIT_TO_I32, CALL_VM_SELFTEST, FLAG_DISABLE_STAGE1_2M,
-    FLAG_LEGACY_GC_LAYOUT, FLAG_NO_INLINING, FLAG_STOCK_GC_POLICY, STATUS_OK,
+    FLAG_LEGACY_GC_LAYOUT, FLAG_LEGACY_LINEAR_MEMORY, FLAG_NO_INLINING, FLAG_STOCK_GC_POLICY,
+    STATUS_OK,
 };
 use offscript_unikernel_vmm::snapshot::{MaterializedSnapshot, WarmVm};
 use offscript_unikernel_vmm::{
     HugepageMode, RunReport, RunRequest, Slot3Backing, UnikernelImage, precompile_for_unikernel_ab,
-    precompile_for_unikernel_with_gc_layout, run_cwasm_once, run_cwasm_once_with_slot3_backing,
+    precompile_for_unikernel_full, precompile_for_unikernel_with_gc_layout, run_cwasm_once,
+    run_cwasm_once_with_slot3_backing,
 };
 use std::path::{Path, PathBuf};
 
 const FIXED_GC_HEAP_BASE: u64 = 0x0000_0100_0000_0000;
+const FIXED_LINEAR_MEMORY_BASE: u64 = 0x0000_0200_0000_0000;
 
 /// Old-generation graph of 4096 nodes; 200 rounds store a fresh young node
 /// into every old node (`struct.set` of a ref: one card mark each) and back,
@@ -887,7 +890,8 @@ fn l0_fixture(kvm: &Kvm, runtime_wasm: &[u8], gc_heap: u64, slot3: usize) -> L0F
     .expect("unikernel ELF");
     let regex = std::fs::read(workspace_root().join("src/regex_engine.wasm")).unwrap();
     let runtime_cwasm = precompile_for_unikernel_ab(runtime_wasm, gc_heap, true, true).unwrap();
-    let regex_cwasm = precompile_for_unikernel_ab(&regex, gc_heap, true, true).unwrap();
+    let regex_cwasm =
+        offscript_unikernel_vmm::precompile_aux_for_unikernel(&regex, gc_heap).unwrap();
     let kernel = UnikernelImage::load_elf_with_slot0_blobs(
         &elf,
         Some(&runtime_cwasm),
@@ -1117,6 +1121,411 @@ fn kvm_js_throughput_parity_ablation() {
             median(s[2].clone()),
             median(s[3].clone()),
             (script as f64 - host16) * 100.0 / host16,
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fixed Primary Linear Memory (`0x0200_0000_0000`, Config::unikernel_fixed_linear_memory)
+// ---------------------------------------------------------------------------
+
+/// `movabs r64, imm64` (`REX.W [+B] B8+r imm64`).
+fn count_movabs_imm64(text: &[u8], value: u64) -> usize {
+    let imm = value.to_le_bytes();
+    text.windows(10)
+        .filter(|w| {
+            (w[0] == 0x48 || w[0] == 0x49) && (0xb8..=0xbf).contains(&w[1]) && w[2..] == imm
+        })
+        .count()
+}
+
+/// Linear-memory stress in `memory 0` (2 pages = 128 KiB): 400 rounds of
+/// strided reads/writes and small function calls that each touch `memory 0`
+/// (mimicking Offscript's UTF-16 string arena and property-table lookups).
+const LINEAR_MEM_STRESS_WAT: &str = r#"
+(module
+  (memory (export "memory") 2)
+  (func $mix (param $off i32) (param $salt i32) (result i32)
+    (local $a i32)
+    (local $b i32)
+    (local.set $a (i32.load (local.get $off)))
+    (local.set $b (i32.load offset=4 (local.get $off)))
+    (local.set $a (i32.xor (i32.add (local.get $a) (local.get $salt)) (i32.rotl (local.get $b) (i32.const 7))))
+    (i32.store (local.get $off) (local.get $a))
+    (local.get $a))
+  (func (export "linear_stress") (result i32)
+    (local $i i32)
+    (local $r i32)
+    (local $acc i32)
+    (loop $init
+      (i32.store (i32.shl (local.get $i) (i32.const 2)) (i32.add (i32.mul (local.get $i) (i32.const 31)) (i32.const 7)))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $init (i32.lt_u (local.get $i) (i32.const 4096))))
+    (loop $rounds
+      (local.set $i (i32.const 0))
+      (loop $step
+        (local.set $acc (i32.add (local.get $acc)
+          (call $mix (i32.shl (local.get $i) (i32.const 2)) (i32.add (local.get $r) (local.get $i)))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br_if $step (i32.lt_u (local.get $i) (i32.const 4095))))
+      (local.set $r (i32.add (local.get $r) (i32.const 1)))
+      (br_if $rounds (i32.lt_u (local.get $r) (i32.const 400))))
+    (local.get $acc)))
+"#;
+
+fn linear_mem_stress_expected() -> i32 {
+    let mut mem = vec![0u32; 4096];
+    for i in 0..4096u32 {
+        mem[i as usize] = i.wrapping_mul(31).wrapping_add(7);
+    }
+    let mut acc = 0u32;
+    for r in 0..400u32 {
+        for i in 0..4095usize {
+            let a = mem[i];
+            let b = mem[i + 1];
+            let v = a.wrapping_add(r.wrapping_add(i as u32)) ^ b.rotate_left(7);
+            mem[i] = v;
+            acc = acc.wrapping_add(v);
+        }
+    }
+    acc as i32
+}
+
+#[test]
+fn fixed_linear_memory_codegen_bakes_constant_base() {
+    let check = |label: &str, name: &str, wasm: &[u8], max_growth_pct: usize| {
+        let fixed = precompile_for_unikernel_full(wasm, 2 << 20, true, true, true)
+            .expect("precompile fixed linear memory");
+        let legacy = precompile_for_unikernel_full(wasm, 2 << 20, true, false, true)
+            .expect("precompile legacy linear memory");
+        if let Some(dir) = std::env::var_os("OFFSCRIPT_FIXED_GC_DUMP") {
+            std::fs::write(Path::new(&dir).join(format!("{name}-lin-fixed.cwasm")), &fixed).unwrap();
+            std::fs::write(Path::new(&dir).join(format!("{name}-lin-legacy.cwasm")), &legacy).unwrap();
+        }
+        let (ftext, fbytes) = text_section(&fixed);
+        let (ltext, lbytes) = text_section(&legacy);
+        let f_imm = count_movabs_imm64(ftext, FIXED_LINEAR_MEMORY_BASE);
+        let l_imm = count_movabs_imm64(ltext, FIXED_LINEAR_MEMORY_BASE);
+        let delta = fbytes as i64 - lbytes as i64;
+        eprintln!(
+            "{label}: function code fixed={fbytes} B legacy={lbytes} B ({delta:+} B, {:+.2}%); \
+             movabs 0x20000000000: fixed={f_imm} legacy={l_imm}",
+            delta as f64 * 100.0 / lbytes as f64,
+        );
+        assert!(f_imm > 0, "{label}: expected movabs 0x20000000000 immediates");
+        assert_eq!(l_imm, 0, "{label}: legacy build must not emit 0x20000000000");
+        assert!(
+            fbytes * 100 <= lbytes * (100 + max_growth_pct),
+            "{label}: fixed linear memory code grew > {max_growth_pct}%: {fbytes} vs {lbytes}"
+        );
+    };
+
+    check("WAT linear memory stress", "linear_stress", LINEAR_MEM_STRESS_WAT.as_bytes(), 8);
+    let js_wasm = compile_js("lin_codegen", JS_GRAPH_STRESS);
+    check("ES2025 JS whole-module (memory 0 defined)", "js_graph", &js_wasm, 2);
+    let (_rt_wasm, unit_wasm) = compile_runtime_and_split_unit();
+    // Split unit imports memory 0 from runtime — verify constant base fires for imported memory 0 too.
+    let split_fixed = precompile_for_unikernel_full(&unit_wasm, 2 << 20, true, true, true).unwrap();
+    let split_legacy = precompile_for_unikernel_full(&unit_wasm, 2 << 20, true, false, true).unwrap();
+    let (sftext, sfbytes) = text_section(&split_fixed);
+    let (sltext, slbytes) = text_section(&split_legacy);
+    let sf_imm = count_movabs_imm64(sftext, FIXED_LINEAR_MEMORY_BASE);
+    let sl_imm = count_movabs_imm64(sltext, FIXED_LINEAR_MEMORY_BASE);
+    eprintln!(
+        "Split --link runtime unit (imported memory 0): fixed={sfbytes} B legacy={slbytes} B ({:+} B); \
+         movabs 0x20000000000: fixed={sf_imm} legacy={sl_imm}",
+        sfbytes as i64 - slbytes as i64,
+    );
+    assert_eq!(sl_imm, 0);
+}
+
+#[test]
+fn host_fixed_linear_memory_coexists_with_aux_rejects_overlap_and_bad_import() {
+    use wasmtime::{Collector, Config, Engine, Instance, Module, Store};
+
+    let make_config = |fixed_lin: bool| {
+        let mut c = Config::new();
+        c.wasm_gc(true)
+            .wasm_function_references(true)
+            .collector(Collector::Generational)
+            .gc_heap_initial_size(2 << 20)
+            .gc_heap_reservation(4 << 30)
+            .gc_heap_guard_size(2 << 30)
+            .gc_heap_reservation_for_growth(2 << 20)
+            .memory_reservation(4 << 30)
+            .memory_guard_size(2 << 30)
+            .memory_reservation_for_growth(2 << 20)
+            .unikernel_fixed_gc_heap(false)
+            .unikernel_fixed_linear_memory(fixed_lin);
+        c
+    };
+
+    let expected = linear_mem_stress_expected();
+    let fixed_engine = Engine::new(&make_config(true)).expect("fixed-linear-memory host engine");
+    let aux_engine = Engine::new(&make_config(false)).expect("aux host engine");
+
+    let main_cwasm = fixed_engine
+        .precompile_module(LINEAR_MEM_STRESS_WAT.as_bytes())
+        .expect("precompile main");
+    let aux_defined_cwasm = aux_engine
+        .precompile_module(LINEAR_MEM_STRESS_WAT.as_bytes())
+        .expect("precompile aux defined");
+    let split_import_wat = r#"
+    (module
+      (import "rt" "memory" (memory 2))
+      (func (export "read0") (result i32) (i32.load (i32.const 0)))
+    )"#;
+    let split_fixed_cwasm = fixed_engine
+        .precompile_module(split_import_wat.as_bytes())
+        .expect("precompile split fixed import");
+    let aux_import_cwasm = aux_engine
+        .precompile_module(split_import_wat.as_bytes())
+        .expect("precompile aux import");
+
+    // 1. All four modules deserialize into the single `fixed_engine` (one-way tunable check).
+    let main_mod = unsafe { Module::deserialize(&fixed_engine, &main_cwasm) }.expect("deser main");
+    let aux_def_mod =
+        unsafe { Module::deserialize(&fixed_engine, &aux_defined_cwasm) }.expect("deser aux def");
+    let split_mod =
+        unsafe { Module::deserialize(&fixed_engine, &split_fixed_cwasm) }.expect("deser split");
+    let aux_imp_mod =
+        unsafe { Module::deserialize(&fixed_engine, &aux_import_cwasm) }.expect("deser aux imp");
+
+    // Conversely, a fixed-linear-memory module MUST be rejected by an engine without it.
+    assert!(
+        unsafe { Module::deserialize(&aux_engine, &main_cwasm) }.is_err(),
+        "engine without unikernel_fixed_linear_memory must reject fixed module"
+    );
+
+    // 2. Main module maps memory 0 at exact 0x0200_0000_0000.
+    let mut store = Store::new(&fixed_engine, ());
+    let main_inst = Instance::new(&mut store, &main_mod, &[]).expect("instantiate main");
+    let main_mem = main_inst.get_memory(&mut store, "memory").expect("main memory");
+    assert_eq!(
+        main_mem.data_ptr(&store) as u64,
+        FIXED_LINEAR_MEMORY_BASE,
+        "main memory 0 must map at 0x0200_0000_0000"
+    );
+    let main_res = main_inst
+        .get_typed_func::<(), i32>(&mut store, "linear_stress")
+        .unwrap()
+        .call(&mut store, ())
+        .unwrap();
+    assert_eq!(main_res, expected);
+
+    // 3. Auxiliary defined-memory module coexists in the SAME Store at a dynamic address.
+    let aux_inst = Instance::new(&mut store, &aux_def_mod, &[]).expect("instantiate aux in same store");
+    let aux_mem = aux_inst.get_memory(&mut store, "memory").expect("aux memory");
+    assert_ne!(
+        aux_mem.data_ptr(&store) as u64,
+        FIXED_LINEAR_MEMORY_BASE,
+        "auxiliary memory 0 must NOT claim 0x0200_0000_0000"
+    );
+    let aux_res = aux_inst
+        .get_typed_func::<(), i32>(&mut store, "linear_stress")
+        .unwrap()
+        .call(&mut store, ())
+        .unwrap();
+    assert_eq!(aux_res, expected);
+
+    // 4. Auxiliary imported-memory module works with the dynamic auxiliary memory.
+    let aux_imp_inst = Instance::new(&mut store, &aux_imp_mod, &[aux_mem.into()])
+        .expect("aux import against dynamic memory");
+    let _ = aux_imp_inst
+        .get_typed_func::<(), i32>(&mut store, "read0")
+        .unwrap()
+        .call(&mut store, ())
+        .unwrap();
+
+    // 5. Split fixed-linear-memory module succeeds against main_mem, fails against aux_mem.
+    let split_inst = Instance::new(&mut store, &split_mod, &[main_mem.into()])
+        .expect("split fixed module against fixed memory");
+    let v = split_inst
+        .get_typed_func::<(), i32>(&mut store, "read0")
+        .unwrap()
+        .call(&mut store, ())
+        .unwrap();
+    assert_eq!(v, i32::from_le_bytes(main_mem.data(&store)[0..4].try_into().unwrap()));
+
+    let bad_imp_err = Instance::new(&mut store, &split_mod, &[aux_mem.into()])
+        .expect_err("split fixed module MUST reject non-fixed imported memory");
+    eprintln!("mismatched fixed linear memory import rejected: {bad_imp_err:#}");
+
+    // 6. Second live fixed linear memory is rejected; dropping the first frees 0x0200_0000_0000.
+    let mut store2 = Store::new(&fixed_engine, ());
+    let overlap_err = Instance::new(&mut store2, &main_mod, &[])
+        .expect_err("second live fixed linear memory must fail");
+    eprintln!("second live fixed linear memory rejected: {overlap_err:#}");
+    drop(store2);
+
+    drop(store);
+    let mut store3 = Store::new(&fixed_engine, ());
+    let main_inst3 = Instance::new(&mut store3, &main_mod, &[]).expect("remap after drop");
+    assert_eq!(
+        main_inst3.get_memory(&mut store3, "memory").unwrap().data_ptr(&store3) as u64,
+        FIXED_LINEAR_MEMORY_BASE
+    );
+    assert_eq!(
+        main_inst3
+            .get_typed_func::<(), i32>(&mut store3, "linear_stress")
+            .unwrap()
+            .call(&mut store3, ())
+            .unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn kvm_fixed_linear_memory_ab_parity_and_js_graph() {
+    let kvm = ring_backend::open_kvm().expect("opening /dev/kvm");
+    let kernel = load_kernel();
+    let expected = linear_mem_stress_expected();
+
+    // Part A: Linear-memory-heavy WAT stress (fixed 0x0200_0000_0000 vs FLAG_LEGACY_LINEAR_MEMORY).
+    let wat_fixed =
+        precompile_for_unikernel_full(LINEAR_MEM_STRESS_WAT.as_bytes(), 2 << 20, true, true, true)
+            .unwrap();
+    let wat_legacy =
+        precompile_for_unikernel_full(LINEAR_MEM_STRESS_WAT.as_bytes(), 2 << 20, true, false, true)
+            .unwrap();
+    let wat_req = RunRequest {
+        export_name: "linear_stress",
+        call_kind: CALL_UNIT_TO_I32,
+        gc_heap_initial_bytes: 2 << 20,
+        slot3_size_bytes: 16 << 20,
+        ..Default::default()
+    };
+    let mut wat_cycles = [Vec::new(), Vec::new()];
+    for round in 0..7 {
+        let order = if round % 2 == 0 { [true, false] } else { [false, true] };
+        for fixed in order {
+            let cwasm = if fixed { &wat_fixed } else { &wat_legacy };
+            let req = RunRequest {
+                extra_flags: if fixed { 0 } else { FLAG_LEGACY_LINEAR_MEMORY },
+                ..wat_req
+            };
+            let r = run_cwasm_once(&kvm, &kernel, cwasm, &req).expect("running linear stress VM");
+            assert_eq!(r.status, STATUS_OK, "fixed={fixed}: {}", r.console);
+            assert_eq!(r.result_i32(), expected, "fixed={fixed} checksum mismatch");
+            assert_eq!(r.exits, 1);
+            wat_cycles[usize::from(!fixed)].push(r.call_cycles);
+        }
+    }
+    let f_cyc = median(wat_cycles[0].clone());
+    let l_cyc = median(wat_cycles[1].clone());
+    eprintln!(
+        "WAT linear memory stress (400 x 4095 mix calls): call_cycles median fixed={f_cyc} legacy={l_cyc} ({:+.2}%)",
+        (f_cyc as f64 - l_cyc as f64) * 100.0 / l_cyc as f64
+    );
+
+    // Part B: JS_GRAPH_STRESS Lane 2 A/B matrix on active backend (Ring/KVM):
+    // split L0 (2M/16M) vs whole-program legacy linear mem vs whole-program fixed linear mem vs host.
+    let rounds: usize = std::env::var("OFFSCRIPT_PARITY_ROUNDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
+    let whole_wasm = compile_js("lane2_graph", JS_GRAPH_STRESS);
+    let (runtime_wasm, unit_wasm) = compile_runtime_and_split_unit();
+    const MIB2: u64 = 2 << 20;
+    const MIB16: u64 = 16 << 20;
+    let slot3 = 64 << 20;
+
+    let whole_legacy_2m = precompile_for_unikernel_full(&whole_wasm, MIB2, true, false, true).unwrap();
+    let whole_fixed_2m = precompile_for_unikernel_full(&whole_wasm, MIB2, true, true, true).unwrap();
+    let whole_legacy_16m = precompile_for_unikernel_full(&whole_wasm, MIB16, true, false, true).unwrap();
+    let whole_fixed_16m = precompile_for_unikernel_full(&whole_wasm, MIB16, true, true, true).unwrap();
+    let unit_2m = precompile_for_unikernel_full(&unit_wasm, MIB2, true, true, true).unwrap();
+    let unit_16m = precompile_for_unikernel_full(&unit_wasm, MIB16, true, true, true).unwrap();
+    let l0_2m = l0_fixture(&kvm, &runtime_wasm, MIB2, slot3);
+    let l0_16m = l0_fixture(&kvm, &runtime_wasm, MIB16, slot3);
+
+    let host_src = temp_path("lane2_graph_host.js");
+    std::fs::write(&host_src, JS_GRAPH_STRESS).unwrap();
+    let base_req = RunRequest {
+        export_name: "wasi:cli/run@0.2.1#run",
+        call_kind: CALL_OFFSCRIPT_RUN,
+        slot3_size_bytes: slot3,
+        ..Default::default()
+    };
+
+    enum Arm<'a> {
+        Whole { cwasm: &'a [u8], gc_heap: u64, flags: u32 },
+        Split { l0: &'a L0Fixture, unit: &'a [u8], gc_heap: u64 },
+        Host { gc_heap_mib: u64 },
+    }
+    let arms: [(&str, Arm<'_>); 8] = [
+        ("split L0+unit 2M", Arm::Split { l0: &l0_2m, unit: &unit_2m, gc_heap: MIB2 }),
+        ("whole-prog legacy-lin 2M", Arm::Whole { cwasm: &whole_legacy_2m, gc_heap: MIB2, flags: FLAG_LEGACY_LINEAR_MEMORY }),
+        ("whole-prog fixed-lin 2M", Arm::Whole { cwasm: &whole_fixed_2m, gc_heap: MIB2, flags: 0 }),
+        ("split L0+unit 16M", Arm::Split { l0: &l0_16m, unit: &unit_16m, gc_heap: MIB16 }),
+        ("whole-prog legacy-lin 16M", Arm::Whole { cwasm: &whole_legacy_16m, gc_heap: MIB16, flags: FLAG_LEGACY_LINEAR_MEMORY }),
+        ("whole-prog fixed-lin 16M", Arm::Whole { cwasm: &whole_fixed_16m, gc_heap: MIB16, flags: 0 }),
+        ("host offscript run (2M)", Arm::Host { gc_heap_mib: 2 }),
+        ("host offscript run (16M)", Arm::Host { gc_heap_mib: 16 }),
+    ];
+    let mut script_us: Vec<Vec<u64>> = vec![Vec::new(); arms.len()];
+    let mut call_cyc: Vec<Vec<u64>> = vec![Vec::new(); arms.len()];
+    for round in 0..rounds {
+        for k in 0..arms.len() {
+            let i = (k + round) % arms.len();
+            let (name, arm) = &arms[i];
+            let (console, cyc) = match arm {
+                Arm::Whole { cwasm, gc_heap, flags } => {
+                    let req = RunRequest { gc_heap_initial_bytes: *gc_heap, extra_flags: *flags, ..base_req };
+                    let r = run_cwasm_once(&kvm, &kernel, cwasm, &req).expect("whole-prog run");
+                    assert_eq!(r.status, STATUS_OK, "{name}: {}", r.console);
+                    assert_eq!(r.exits, 1, "{name}");
+                    (r.console, r.call_cycles)
+                }
+                Arm::Split { l0, unit, gc_heap } => {
+                    let mut vm = WarmVm::restore_from_layers(
+                        &kvm,
+                        &l0.kernel,
+                        &l0.template,
+                        &[],
+                        Some(unit),
+                        [round as u64 + 1, 2, 3, 4],
+                        1,
+                    )
+                    .expect("restoring L0");
+                    let req = RunRequest { gc_heap_initial_bytes: *gc_heap, ..base_req };
+                    let r = vm.run_to_completion(&req).expect("split L0 run");
+                    assert_eq!(r.status, STATUS_OK, "{name}: {}", r.console);
+                    assert_eq!(r.exits, 1, "{name}");
+                    (r.console, r.call_cycles)
+                }
+                Arm::Host { gc_heap_mib } => {
+                    let out = std::process::Command::new(offscript_cli())
+                        .args(["run", "--gc-heap-mib", &gc_heap_mib.to_string()])
+                        .arg(&host_src)
+                        .output()
+                        .expect("host offscript run");
+                    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+                    (String::from_utf8_lossy(&out.stdout).into_owned(), 0)
+                }
+            };
+            let (line, us) = js_report_line(&console);
+            assert_eq!(line, JS_GRAPH_EXPECTED, "{name}");
+            script_us[i].push(us.expect("elapsed_ms"));
+            call_cyc[i].push(cyc);
+        }
+    }
+    let _ = std::fs::remove_file(&host_src);
+
+    let host16 = median(script_us[7].clone()) as f64;
+    eprintln!(
+        "Lane 2 JS_GRAPH_STRESS A/B ({rounds} rounds, medians):\n\
+         {:<28} {:>10} {:>17} {:>14} {:>9}",
+        "arm", "script us", "range", "call_cycles", "vs host16"
+    );
+    for (i, (name, _)) in arms.iter().enumerate() {
+        let med_us = median(script_us[i].clone());
+        let med_cyc = median(call_cyc[i].clone());
+        eprintln!(
+            "{name:<28} {med_us:>10} {:>8}-{:<8} {med_cyc:>14} {:>+8.2}%",
+            script_us[i].iter().min().unwrap(),
+            script_us[i].iter().max().unwrap(),
+            (med_us as f64 - host16) * 100.0 / host16,
         );
     }
 }

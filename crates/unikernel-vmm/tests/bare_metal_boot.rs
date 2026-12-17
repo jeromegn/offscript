@@ -243,7 +243,8 @@ fn split_js_pack() -> Option<&'static [u8]> {
         let _ = std::fs::remove_dir_all(&dir);
         let t = Instant::now();
         let runtime_cwasm = precompile_for_unikernel(&runtime, 2 << 20).expect("precompiling runtime");
-        let regex_cwasm = precompile_for_unikernel(&regex, 2 << 20).expect("precompiling regex");
+        let regex_cwasm = offscript_unikernel_vmm::precompile_aux_for_unikernel(&regex, 2 << 20)
+            .expect("precompiling regex");
         let unit_cwasm = precompile_for_unikernel(&unit, 2 << 20).expect("precompiling unit");
         let pack = BareMetalPack::new(unit_cwasm.as_slice())
             .with_runtime_cwasm(runtime_cwasm.as_slice())

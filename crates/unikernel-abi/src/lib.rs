@@ -422,6 +422,11 @@ pub const FLAG_RING0_NET: u32 = 1 << 11;
 /// boot and restore on that backend and clears it on KVM, so one `L0`
 /// snapshot wakes on either backend; the guest re-reads it on wake.
 pub const FLAG_CPL3_RING: u32 = 1 << 12;
+/// Boot the guest `Engine` WITHOUT `Config::unikernel_fixed_linear_memory`
+/// (primary linear memory 0 at a bump-allocated address, loaded through
+/// `vmctx`), for A/B measurements against the default fixed layout
+/// (`0x0200_0000_0000`). The `.cwasm` must be precompiled to match.
+pub const FLAG_LEGACY_LINEAR_MEMORY: u32 = 1 << 13;
 /// Upper bound accepted by the guest for [`ControlPage::spsc_spin_us`].
 pub const SPSC_MAX_SPIN_US: u32 = 10_000;
 

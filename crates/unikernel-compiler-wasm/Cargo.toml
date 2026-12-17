@@ -49,11 +49,11 @@ lto = "thin"
 [patch.crates-io]
 unicode-id-start = { git = "https://github.com/jeromegn/unicode-id-start.git", rev = "105fd0c8d0c9bade32475a16a1a3eda2c259fd52" }
 wat = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
-wasmtime = { path = "/data/wasmtime-unikernel-ring/crates/wasmtime" }
-wasmtime-environ = { path = "/data/wasmtime-unikernel-ring/crates/environ" }
+wasmtime = { path = "/tmp/wasmtime-lane2-const-addr/crates/wasmtime" }
+wasmtime-environ = { path = "/tmp/wasmtime-lane2-const-addr/crates/environ" }
 # No WASI C toolchain: the compiler never needs zstd (stubs/zstd).
 zstd = { path = "stubs/zstd" }
 
 [patch."https://github.com/jeromegn/wasmtime.git"]
-wasmtime = { path = "/data/wasmtime-unikernel-ring/crates/wasmtime" }
-wasmtime-environ = { path = "/data/wasmtime-unikernel-ring/crates/environ" }
+wasmtime = { path = "/tmp/wasmtime-lane2-const-addr/crates/wasmtime" }
+wasmtime-environ = { path = "/tmp/wasmtime-lane2-const-addr/crates/environ" }
