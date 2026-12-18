@@ -337,25 +337,29 @@ boundaries.
 
 ### 5. Cross-Unit Super-Module & Wide-Call Bare-Metal `/dev/offscript-ring` A/B Results
 
-3 interleaved repetitions (`TIER2=0` vs `TIER2=1`, prewarmed `L0+L1` caches, server
-pinned to `taskset -c 12` for `1W` / `12-15` for `4W`, `http-bench` pinned to
-`6-11`, `1.5 s` warmup + `2.5 s` timed load, `perf stat` user-space `insns/req` on
-`1W`; `0` errors across all trials):
+3 interleaved paired repetitions (`TIER2=0` vs `TIER2=1`, prewarmed `L0+L1` caches,
+serialized under `flock /tmp/offscript-ring-bench.lock`; `4W` verified under single-CCD
+`L3#0` isolation on CCD0 with server pinned to physical cores `taskset -c 4-7`, SMT
+siblings `20-23` left idle, `http-bench` pinned to physical cores `taskset -c 1-3`,
+`1.2 s` warmup + `2.0 s` timed window wrapped by hardware PMU `perf stat -e
+instructions:u,cycles:u,task-clock -p <server_pid>`; `0` errors across all trials):
 
-| Case / Workload (`Split L0+L1`) | Workers | Route | Tier-1 `req/s` (`VM µs`) | Live Tier-2 `req/s` (`VM µs`) | Δ `req/s` | `insns/req` (`T1 → T2`) | `super` / `bg` / `hits` / `inst` | Sites (`prop` / `neg` / `hoist` / `call`) | Load PSS (`T1 → T2 MiB`) |
-|---|---:|---|---:|---:|---:|---:|---:|---:|---:|
-| `poly_ssr.js` (5-arg wide `h`) | `1W` (`c=16`) | `/ssr?category=compute` | `29,119.7` (`24.6`) | **`32,909.8` (`20.4`)** | **`+13.0%` (`-17.1%` VM)** | **`531,067 → 437,543` (`-93.5K`, `-17.6%`)** | `0 / 1 / 0 / 1` | `11 / 2 / 1 / 1` | `110.3 → 112.7` |
-| `poly_ssr.js` (5-arg wide `h`) | `4W` (`c=64`) | `/ssr?category=compute` | `117,908.5` (`25.4`) | **`133,484.3` (`21.3`, peak `134,445`)** | **`+13.2%` (`-16.1%` VM)** | — | `0 / 1 / 3 / 4` | `11 / 2 / 1 / 1` | `130.2 → 135.2` |
-| `poly_ssr.js` | `4W` (`c=64`) | `/fixed` | `353,645.9` (`3.1`) | `353,289.1` (`3.2`) | `-0.1%` | — | `0 / 0 / 0 / 0` | `0 / 0 / 0 / 0` | `128.7 → 131.4` |
-| **3-ESM `super_esm` (`vnode` + `ssr` + `app`)** | `1W` (`c=16`) | `/ssr` | `17,367.8` (`46.9`) | **`18,828.2` (`42.8`, peak `18,973`)** | **`+8.4%` (`-8.7%` VM)** | **`876,051 → 771,767` (`-104.3K`, `-11.9%`)** | **`1 / 1 / 0 / 2`** | **`12 / 3 / 1 / 2`** | `110.2 → 113.3` |
-| **3-ESM `super_esm` (`vnode` + `ssr` + `app`)** | `4W` (`c=64`) | `/ssr` | `68,429.2` (`49.1`) | **`74,716.5` (`44.1`, peak `75,338`)** | **`+9.2%` (`-10.2%` VM)** | — | **`1 / 1 / 3 / 8`** | **`12 / 3 / 1 / 2`** | `130.5 → 135.2` |
-| 30-Unit `app.mjs` (Hono + Preact + Zod) | `1W` (`c=16`) | `/ssr?category=compute` | `5,283.9` (`177.3`) | **`5,306.6` (`176.5`, peak `5,320`)** | **`+0.4%`** | **`2,304,201 → 2,284,168` (`-20.0K`)** | `0 / 1 / 0 / 1` | `8 / 7 / 0 / 0` | **`135.2 → 148.4`** |
-| 30-Unit `app.mjs` (Hono + Preact + Zod) | `4W` (`c=64`) | `/ssr?category=compute` | `20,597.0` (`182.6`) | **`20,736.9` (`181.9`)** | **`+0.7%`** | — | `0 / 1 / 3 / 4` | `8 / 7 / 0 / 0` | `165.3 → 180.2` |
-| 30-Unit `app.mjs` (Hono + Preact + Zod) | `4W` (`c=64`) | `POST /json` | `83,842.8` (`37.4`, peak `90,434`) | **`83,845.2` (`37.3`, peak `89,829`)** | **`+0.0%`** | — | `0 / 1 / 3 / 4` | `8 / 1 / 2 / 1` | **`156.1 → 170.8`** |
-| 30-Unit `app.mjs` (Hono + Preact + Zod) | `4W` (`c=64`) | `/fixed` | `138,723.8` (`19.0`) | **`140,792.0` (`18.8`)** | **`+1.5%`** | — | `0 / 0 / 0 / 0` | `0 / 0 / 0 / 0` | **`154.2 → 167.1`** |
+| Case / Workload (`Split L0+L1`) | Workers | Route | Tier-1 `req/s` (`VM µs`) | Live Tier-2 `req/s` (`VM µs`) | Δ `req/s` | `CPU µs/req` (`task-clock`, `T1 → T2`) | `insns/req` (`T1 → T2`) | `super` / `bg` / `hits` / `inst` | Sites (`prop` / `neg` / `hoist` / `call`) | Load PSS (`T1 → T2 MiB`) |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `poly_ssr.js` (5-arg wide `h`) | `1W` (`c=16`) | `/ssr?category=compute` | `29,119.7` (`24.6`) | **`32,909.8` (`20.4`)** | **`+13.0%` (`-17.1%` VM)** | — | **`531,067 → 437,543` (`-93.5K`, `-17.6%`)** | `0 / 1 / 0 / 1` | `11 / 2 / 1 / 1` | `110.3 → 112.7` |
+| `poly_ssr.js` (5-arg wide `h`) | `4W` (`c=64`) | `/ssr?category=compute` | `121,438.7` (`25.1`) | **`142,072.5` (`20.7`, peak `142,609`)** | **`+17.0%` (`-17.5%` VM)** | **`32.92 → 28.15` (`-14.5%`)** | **`627,169 → 515,345` (`-111.8K`, `-17.8%`)** | `0 / 1 / 3 / 4` | `11 / 2 / 1 / 1` | `131.0 → 134.7` |
+| `poly_ssr.js` (`3`-core client cap*) | `4W` (`c=64`) | `/fixed` | `267,914.2` (`5.1`)* | `264,950.6` (`5.2`)* | `-1.1%` | `14.31 → 14.53` | `77,095 → 76,971` (`-0.2%`) | `0 / 0 / 0 / 0` | `0 / 0 / 0 / 0` | `129.1 → 130.5` |
+| **3-ESM `super_esm` (`vnode` + `ssr` + `app`)** | `1W` (`c=16`) | `/ssr` | `17,367.8` (`46.9`) | **`18,828.2` (`42.8`, peak `18,973`)** | **`+8.4%` (`-8.7%` VM)** | — | **`876,051 → 771,767` (`-104.3K`, `-11.9%`)** | **`1 / 1 / 0 / 2`** | **`12 / 3 / 1 / 2`** | `110.2 → 113.3` |
+| **3-ESM `super_esm` (`vnode` + `ssr` + `app`)** | `4W` (`c=64`) | `/ssr` | `71,664.2` (`48.2`) | **`86,508.8` (`38.5`, peak `87,381`)** | **`+20.7%` (`-20.1%` VM)** | **`55.77 → 46.23` (`-17.1%`)** | **`1,074,656 → 912,343` (`-162.3K`, `-15.1%`)** | **`1 / 1 / 3 / 8`** | **`12 / 3 / 1 / 2`** | `131.1 → 134.5` |
+| 30-Unit `app.mjs` (Hono + Preact + Zod) | `1W` (`c=16`) | `/ssr?category=compute` | `5,283.9` (`177.3`) | **`5,306.6` (`176.5`, peak `5,320`)** | **`+0.4%`** | — | **`2,304,201 → 2,284,168` (`-20.0K`)** | `0 / 1 / 0 / 1` | `8 / 7 / 0 / 0` | **`135.2 → 148.4`** |
+| 30-Unit `app.mjs` (Hono + Preact + Zod) | `4W` (`c=64`) | `/ssr?category=compute` | `21,763.2` (`173.6`) | **`21,920.6` (`172.9`, peak `21,940`)** | **`+0.7%`** | **`183.71 → 182.42` (`-0.7%`)** | **`2,722,886 → 2,705,035` (`-17.9K`, `-0.7%`)** | `0 / 1 / 3 / 4` | `8 / 7 / 0 / 0` | `168.4 → 181.4` |
+| 30-Unit `app.mjs` (Hono + Preact + Zod) | `4W` (`c=64`) | `POST /json` | `95,235.0` (`32.8`, peak `95,783`) | **`93,293.4` (`33.8`, peak `93,358`)** | `-2.0%` | `41.98 → 42.86` | `406,373 → 406,752` (`+0.1%`) | `0 / 1 / 3 / 4` | `8 / 1 / 2 / 1` | **`155.5 → 172.2`** |
+| 30-Unit `app.mjs` (Hono + Preact + Zod) | `4W` (`c=64`) | `/fixed` | `157,279.3` (`17.0`, peak `160,439`) | **`156,256.0` (`17.2`, peak `156,923`)** | `-0.7%` | `25.42 → 25.59` | `255,040 → 256,109` (`+0.4%`) | `0 / 0 / 0 / 0` | `0 / 0 / 0 / 0` | **`154.8 → 167.7`** |
 
-- **`4W --whole-program` `app.mjs` (`c=128`) & 100-VM `density_bench 100 4 4` Sanity:**
-  - `offscript vm serve --whole-program app.mjs`: **`24,697.6 req/s`** (`151.4 µs` VM, `113.8 MiB` PSS) on `/ssr?category=compute`, **`151,941.0 req/s`** (`17.1 µs` VM, `95.3 MiB` PSS) on `POST /json`, and **`248,995.4 req/s`** (`7.6 µs` VM, `93.8 MiB` PSS) on `/fixed`.
+*\*On `poly_ssr.js` `/fixed` (`77.0K insns/req`), keeping `http-bench` strictly inside CCD0 on 3 physical client cores (`taskset -c 1-3`) saturates client loopback generation at `268k req/s` (`~89k req/s/core`), vs `353.6k req/s` (`3.1 µs` VM) when fanned out across 6 client cores (`taskset -c 6-11`).*
+
+- **`4W --whole-program` `app.mjs` (`c=128`, CCD0-isolated `L3#0`) & 100-VM `density_bench 100 4 4` Sanity:**
+  - `offscript vm serve --whole-program app.mjs`: **`27,591.3 req/s`** (peak `27,635.8`, `137.7 µs` VM, `144.87 µs` `task-clock` CPU, `2,173,231 insns/req`, `113.5 MiB` PSS) on `/ssr?category=compute`, **`168,671.1 req/s`** (peak `171,476.6`, `16.0 µs` VM, `23.70 µs` CPU, `248,028 insns/req`, `95.4 MiB` PSS) on `POST /json`, and **`252,697.4 req/s`** (peak `258,489.1`, `7.7 µs` VM, `15.73 µs` CPU, `120,548 insns/req`, `93.6 MiB` PSS) on `/fixed`.
   - `OFFSCRIPT_UNIKERNEL_BACKEND=ring density_bench 100 4 4`: **`10.0 µs/VM`** amortized `L0+L1` restore (`1.00 ms` across 100 VMs, `0` idle OS threads), **`22.1 KiB/VM`** idle & post-reclaim `PrivDirty` (`15.8 µs/VM` reclaim, `0 KiB/VM` guest compiler RSS), **`621,118 req/s`** warm steady-state turns (`p50 = 3 µs`, `p99 = 12 µs`), **`14 µs`** zero-`mmap` hot-swap `p50` (`57 µs` swap+req `p50`), and `0 / 0 / 0` `/sys/module/offscript_ring/parameters/{vms,pinned_pages,table_pages}`.
 
 ## Validation Summary
