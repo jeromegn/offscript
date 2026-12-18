@@ -217,27 +217,47 @@ cache hits**.
     (eliminating the `-7.0%` unfiltered regression), and raising `/fixed` to
     **`150,958 req/s`** (`17.4 µs` VM, `170.2 MiB` PSS, `+24.0%` over unfiltered
     `121,745 req/s`).
-- **Recommended next step: Per-unit batched Tier-2 `.cwasm` coalescing + local IC leaves.**
-  Coalescing all hot candidates of a unit into a single multi-function Tier-2
-  `.cwasm` (rebuilt at most once after a brief quiescence window) and emitting
-  unit-local `$fs_unit_read_at` / `$fs_unit_store_at` fast-path leaves inside
-  the Tier-2 module will allow Cranelift (`Inlining::Yes`) to inline across
-  co-hot sibling functions within one `vmctx` while cutting `tier2_code_bufs` and
-  `Instance` metadata by `5–10×`.
+- **Per-unit multi-function Tier-2 `.cwasm` coalescing + unit-local IC/callback leaves (`specialize_unit_batch_wasm`).**
+  Instead of compiling each hot function into its own isolated single-function `.cwasm` `Instance` (and stripping unit-local IC helpers down to cross-`vmctx` `runtime.cwasm` calls):
+  1. **Single `vmctx` multi-function unit batching (`MAX_UNIT_BATCH_REBUILDS = 1`).**
+     `poll_live_tier2` drains all newly hot candidates per unit into `unit.hot_set` and submits a single unit-level `REQ_SUB_SUBMIT_TIER2` batch. `select_profitable_unit_batch` selects anchor candidates whose net benefit exceeds the cross-`vmctx` boundary (`score >= 6` in `SplitUnit`, `score >= 4` in `WholeModule`, accounting for `-2` per non-local `owner_functions` cross-`vmctx` call) and computes a fixed-point sibling call closure (`score >= 2`) so co-hot caller/callee pairs share **one** `.cwasm` and **one** Wasmtime `Instance` (`1` `vmctx`, `0` superseded `DynamicCodeBuffer` retention, deterministic cross-worker cache/in-flight deduplication keys).
+  2. **Direct intra-batch sibling calls & Cranelift cross-sibling inlining.**
+     `rewrite_direct_calls_to_candidates` keeps direct Wasm `call` / `return_call` instructions between all co-hot siblings in the batch (including inside `$fs_t2_cloned_callee_*`), and specialized dynamic call sites whose target is in the same batch emit direct `return_call $fs_scalar_body_*` so Cranelift (`Inlining::Yes`) inlines across specialized sibling functions without `$fs_scalar_code_table` indirection.
+  3. **Unit-local inline IC & callback leaves inside Tier-2 `SplitUnit` modules.**
+     `LocalHelperNeeds` emits `< 250 B` Cranelift-inlinable `$fs_unit_read_at`, `$fs_unit_method_at`, `$fs_unit_split_at`, `$fs_unit_store_at`, `$fs_unit_store_other_shape`, and `$fs_unit_callback0..3` leaves directly inside `SplitUnit` Tier-2 modules (`src/lookups.rs`, `src/call_protocol.rs`), avoiding ~45-instruction cross-`vmctx` `runtime.cwasm` calls on unspecialized sites and cloned callees.
+
+### 4. Coalesced Multi-Function Live Tier-2 vs Single-Function Tier-2 (`Split L0+L1`, `/dev/offscript-ring`)
+
+| Workload / Route (`Split L0+L1`) | Tier-1 (`TIER2=0`) | Unfiltered 1-Fn Tier-2 (`3af19218`) | Filtered 1-Fn Tier-2 (`cb8c61395`) | **Coalesced Unit-Batch Tier-2** | Compiles (`Unfiltered → 1-Fn → Coalesced`) | 4W Steady PSS (`Unfiltered → Coalesced`) |
+|---|---:|---:|---:|---:|---:|---:|
+| `poly_ssr.js` `/ssr` (`1W`, `c=16`) | `29,512.9 req/s` (`24.2 µs`, `570.1K insns`) | `30,612.7 req/s` (`23.4 µs`, `574.1K insns`) | — | **`33,166.2 req/s` (`+12.4%`, `20.5 µs`, `480.3K insns`, `-15.7%`)** | `3 → 1 → 1` (`1` install) | — |
+| `poly_ssr.js` `/ssr` (`4W`, `c=64`) | `117,797.5 req/s` (`25.2 µs`, `131.8 MiB`) | `115,582.9 req/s` (`24.3 µs`, `134.8 MiB`) | `132,532.0 req/s` (`21.8 µs`, `134.2 MiB`) | **`134,591.7 req/s` (`+14.3%`, `21.3 µs`)** | `3 → 1 → 1` (`3` hits, `4` installs) | `134.8 → 133.8 MiB` (`+2.0 MiB` vs T1) |
+| `poly_ssr.js` `/fixed` (`4W`, `c=64`) | `355,169.5 req/s` (`3.1 µs`) | `132,887.8 req/s` | `354,091.0 req/s` (`3.2 µs`) | **`357,098.2 req/s` (`+0.5%`, `3.1 µs`)** | `3 → 0 → 0` (`0` installs) | `134.8 → 131.4 MiB` |
+| `app.mjs` `/ssr` (`1W`, `c=16`, 30 units) | `5,338.6 req/s` (`174.7 µs`, `2,477.5K insns`) | `5,350.7 req/s` (`176.1 µs`, `2,699.1K insns`) | — | **`5,381.3 req/s` (`+0.8%`, `173.0 µs`, `2,454.9K insns`, `-22.6K`)** | `37 → — → 1` (`1` install) | `160.2 → 157.8 MiB` (`1W`) |
+| `app.mjs` `/ssr` (`4W`, `c=64`, 30 units) | `21,031.0 req/s` (`179.0 µs`, `178.2 MiB`) | `20,841.6 req/s` (`178.9 µs`, `195.8 MiB`) | `21,177.0 req/s` (`178.3 µs`, `183.8 MiB`) | **`21,196.1 req/s` (`+0.8%`, `177.5 µs`)** | **`37 → 9 → 1` (`3` hits, `4` installs)** | **`195.8 → 179.6 MiB` (`-16.2 MiB`, `+1.4 MiB` vs T1)** |
+| `app.mjs` `POST /json` (`4W`, `c=64`) | `92,415.9 req/s` (`33.4 µs`, `155.8 MiB`) | `80,686.1 req/s` (`38.4 µs`, `195.8 MiB`) | `86,486.0 req/s` (`36.5 µs`, `180.0 MiB`) | **`89,008.7 req/s` (`+10.3%` vs unfiltered, `35.2 µs`)** | **`37 → 10 → 1` (`3` hits, `20` installs)** | **`195.8 → 175.6 MiB` (`-20.2 MiB`)** |
+| `app.mjs` `/fixed` (`4W`, `c=64`) | `154,533.6 req/s` (`16.9 µs`, `153.2 MiB`) | `121,745.0 req/s` (`20.4 µs`, `195.8 MiB`) | `150,958.0 req/s` (`17.4 µs`, `170.2 MiB`) | **`150,981.6 req/s` (`+24.0%` vs unfiltered, `17.3 µs`)** | **`37 → 1 → 0` (`0` installs)** | **`195.8 → 168.4 MiB` (`-27.4 MiB`)** |
+
+- **Monolithic `4W --whole-program` (`Variant::Http` + Option 1a, `app.mjs`, `c=128`) & 100-VM Density Sanity:**
+  - `offscript vm serve --whole-program app.mjs`: **`26,655.9 req/s`** (`141.0 µs` VM) on `/ssr?category=compute`, **`163,305.5 req/s`** (`15.9 µs` VM) on `POST /json`, and **`272,301.7 req/s`** (`6.8 µs` VM) on `/fixed`.
+  - `density_bench 100 4 4`: **`12.2 µs/VM`** amortized `L0+L1` restore, **`22.2 KiB/VM`** idle `PrivDirty` (`0 KiB/VM` guest compiler RSS), **`769,231 req/s`** warm steady-state turns (`p50 = 3 µs`, `p99 = 10 µs`), **`13 µs`** cross-tenant hot-swap `p50`, and `0 / 0 / 0` leaked `/dev/offscript-ring` VMs/pages.
 
 ## Validation Summary
 
 - `tier2::tests` & `unikernel_dynamic::tests::unikernel_live_tier2_*` (`--lib`
-  on `/dev/offscript-ring`): **`3/3` passed**, including all 7 adversarial
-  deoptimization invariants (shape reorder, `delete`, accessor `get`, mid-call
-  callee shape mutation, 3rd dynamic callee + non-callable `TypeError`,
-  `Object.prototype` `$fs_watch_epoch` invalidation + revert), Worker-1 `0 ms`
-  `.cwasm` cache hit, `reset_to_template` cross-tenant isolation, sidecar codec
-  roundtrip, `BoundedArtifactCache` 16 MiB eviction cap, and `0 B` guest frame
-  HWM growth across 10,000 live HTTP turns.
-- `tests/js/live-tier2-deopt.js` (`--test js_regressions`): **passed**.
-- `crates/unikernel-vmm --lib` (`OFFSCRIPT_UNIKERNEL_BACKEND=ring`): **`63/63`
-  passed**.
+  on `/dev/offscript-ring`): **`4/4` passed** (`tier2_sidecar_roundtrip_and_bounded_cache_eviction`,
+  `tier2_coalesces_multi_candidate_unit_with_direct_sibling_calls_and_local_ic_leaves`,
+  `host_live_tier2_*`, and `unikernel_live_tier2_*`), including Cranelift
+  `.cwasm` validation of coalesced multi-function `SplitUnit` modules with
+  unit-local IC leaves, all 7 adversarial deoptimization invariants (shape
+  reorder, `delete`, accessor `get`, mid-call callee shape mutation, 3rd
+  dynamic callee + non-callable `TypeError`, `Object.prototype`
+  `$fs_watch_epoch` invalidation + revert), Worker-1 `0 ms` `.cwasm` cache hit,
+  `reset_to_template` cross-tenant isolation, sidecar codec roundtrip,
+  `BoundedArtifactCache` 16 MiB eviction cap, and `0 B` guest frame HWM growth
+  across 10,000 live HTTP turns.
+- `tests/js/live-tier2-deopt.js` & `tests/js/scalar-object-literals.js` (`--test js_regressions`, `OFFSCRIPT_AGENT_TEST_OPTIMIZED=1`): **`26/26` passed**.
+- `crates/unikernel-vmm --lib` (`ring` & `ring-emu`) + `http_binary_streaming`: **`63/63` + `63/63` + `4/4` passed**.
 - `scripts/agent-test262.sh` (`OFFSCRIPT_AGENT_TEST_OPTIMIZED=1` on
   `language/expressions/property-accessors` and `language/expressions/call`, both
   default and `OFFSCRIPT_LIVE_TIER2=1 OFFSCRIPT_TIER2_THRESHOLD=4`): **zero

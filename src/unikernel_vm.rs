@@ -4252,6 +4252,8 @@ pub mod serve {
                     "instrumented_candidates": t2.instrumented_candidates.load(std::sync::atomic::Ordering::Relaxed),
                     "submissions": t2.feedback_submissions.load(std::sync::atomic::Ordering::Relaxed),
                     "background_compiles": t2.background_compiles.load(std::sync::atomic::Ordering::Relaxed),
+                    "coalesced_batches": t2.coalesced_batches.load(std::sync::atomic::Ordering::Relaxed),
+                    "specialized_installs": t2.specialized_installs.load(std::sync::atomic::Ordering::Relaxed),
                     "cache_hits": t2.cache_hits.load(std::sync::atomic::Ordering::Relaxed),
                     "prop_sites": t2.specialized_prop_sites.load(std::sync::atomic::Ordering::Relaxed),
                     "hoisted_reads": t2.hoisted_receiver_reads.load(std::sync::atomic::Ordering::Relaxed),

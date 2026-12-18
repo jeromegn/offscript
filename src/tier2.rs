@@ -38,6 +38,17 @@ pub const HOOK_EXPORT: &str = "offscript.tier2.hook";
 pub const ENTRY_EXPORT: &str = "offscript.tier2.entry";
 pub const OWNER_IMPORT_MODULE: &str = "offscript-tier2-owner";
 
+/// Export name of candidate `cand_idx` inside a coalesced multi-function Tier-2 module.
+pub fn entry_export_name(cand_idx: u32) -> String {
+    format!("{ENTRY_EXPORT}.{cand_idx}")
+}
+
+/// Maximum coalesced `.cwasm` batch installations per unit per prototype epoch.
+/// Keeping this at `1` guarantees at most one Tier-2 `Instance` and one `W^X`
+/// `DynamicCodeBuffer` per unit (zero superseded `.cwasm` retention and
+/// deterministic cross-worker cache keys).
+pub const MAX_UNIT_BATCH_REBUILDS: u8 = 1;
+
 /// Default per-function call count before Tier-2 feedback harvest.
 pub const DEFAULT_HEAT_THRESHOLD: u32 = 64;
 /// Maximum Tier-2 candidates instrumented per unit/module.
@@ -160,6 +171,7 @@ pub struct Tier2Telemetry {
     pub feedback_submissions: AtomicU64,
     pub cache_hits: AtomicU64,
     pub background_compiles: AtomicU64,
+    pub coalesced_batches: AtomicU64,
     pub specialized_installs: AtomicU64,
     pub specialized_prop_sites: AtomicU64,
     pub hoisted_receiver_reads: AtomicU64,
@@ -174,6 +186,7 @@ pub fn global_telemetry() -> &'static Tier2Telemetry {
         feedback_submissions: AtomicU64::new(0),
         cache_hits: AtomicU64::new(0),
         background_compiles: AtomicU64::new(0),
+        coalesced_batches: AtomicU64::new(0),
         specialized_installs: AtomicU64::new(0),
         specialized_prop_sites: AtomicU64::new(0),
         hoisted_receiver_reads: AtomicU64::new(0),
@@ -380,37 +393,37 @@ impl Tier2Feedback {
         self.prop_sites.is_empty() && self.call_sites.is_empty()
     }
 
-    /// Cost-model profitability filter: single-function Tier-2 modules run in a
-    /// separate Wasmtime `Instance` (`vmctx`), so only compile candidates whose
-    /// polymorphic shapes, watched negative-absence / inherited-data folds,
-    /// dominating multi-read receiver hoisting, or cloned/bimorphic call sites
-    /// save strictly more work than the `vmctx` transition.
-    pub fn is_profitable(
+    /// Per-candidate specialization benefit score.
+    ///
+    /// Models net work saved relative to Tier-1 (which already executes
+    /// 1-shape monomorphic reads/stores and monomorphic scalar calls inline via
+    /// unit-local `$fs_unit_read_at` / `$fs_unit_store_at` / `$fs_t1_call_scalar`):
+    /// - `+4` per 2–3-shape polymorphic own-data site, watched `NegativeAbsence`
+    ///   fold, watched `InheritedData` fold, or cloned/bimorphic dynamic call.
+    /// - Up to `+2` for `>= 3` monomorphic own-data sites eligible for
+    ///   dominating `$PropertyValuesArray` hoisting (never reaches `>= 4` alone,
+    ///   preventing purely monomorphic units like Zod/Hono from paying cross-`vmctx`
+    ///   transitions without polymorphic or negative-absence wins).
+    /// - `-2` per non-local `owner_functions` (`offscript-tier2-owner`) direct
+    ///   callee in `SplitUnit` that would become a cross-`vmctx` import call.
+    pub fn candidate_score(
         &self,
         unit: &Tier2UnitTemplates,
         cand: &Tier2CandidateTemplate,
-    ) -> bool {
+    ) -> u32 {
         if self.is_empty() {
-            return false;
+            return 0;
         }
         let is_split = matches!(unit.link, OwnerLinkKind::SplitUnit { .. });
         let mut score = 0u32;
         let mut mono_own_sites = 0u32;
-        for (&site_addr, fb) in &self.prop_sites {
+        for fb in self.prop_sites.values() {
             match fb {
                 SiteFeedback::OwnData { secondaries, .. } => {
                     if !secondaries.is_empty() {
                         score += 4;
                     } else {
                         mono_own_sites += 1;
-                        if is_split
-                            && cand
-                                .prop_sites
-                                .iter()
-                                .any(|&(a, k)| a == site_addr && k == PropSiteKind::ReadSplit)
-                        {
-                            score += 2;
-                        }
                     }
                 }
                 SiteFeedback::NegativeAbsence { .. } | SiteFeedback::InheritedData { .. } => {
@@ -419,7 +432,7 @@ impl Tier2Feedback {
             }
         }
         if mono_own_sites >= 3 {
-            score += mono_own_sites - 1;
+            score += (mono_own_sites - 2).min(2);
         }
         for c in &self.call_sites {
             let primary_cloned = unit.small_callees.contains_key(&c.primary_code);
@@ -428,11 +441,42 @@ impl Tier2Feedback {
                 .is_some_and(|s| unit.small_callees.contains_key(&s));
             if primary_cloned || secondary_cloned || c.secondary_code.is_some() {
                 score += 4;
-            } else if is_split {
+            } else if is_split
+                && unit
+                    .candidates
+                    .iter()
+                    .any(|sc| sc.code_idx as i32 == c.primary_code)
+            {
                 score += 1;
             }
         }
-        score >= 4
+        if is_split && score > 0 && !unit.owner_functions.is_empty() {
+            let body_list = cand.body.clone().into_list();
+            let mut callees = HashSet::new();
+            collect_direct_callees_in_list(&body_list, &mut callees);
+            let owner_imports = callees
+                .iter()
+                .filter(|n| {
+                    !is_tier2_local_unit_leaf(n.as_str())
+                        && unit.owner_functions.contains_key(n.as_str())
+                })
+                .count() as u32;
+            score = score.saturating_sub(owner_imports * 2);
+        }
+        score
+    }
+
+    pub fn is_profitable(
+        &self,
+        unit: &Tier2UnitTemplates,
+        cand: &Tier2CandidateTemplate,
+    ) -> bool {
+        let min_score = if matches!(unit.link, OwnerLinkKind::SplitUnit { .. }) {
+            6
+        } else {
+            4
+        };
+        self.candidate_score(unit, cand) >= min_score
     }
 
     pub fn digest(&self) -> [u8; 32] {
@@ -858,14 +902,14 @@ fn rewrite_tier1_dynamic_calls(
 fn rewrite_direct_calls_to_candidates(
     list: &mut Vec<W>,
     targets: &BTreeMap<String, i32>,
-    keep_self_direct: Option<&str>,
+    keep_direct: Option<&HashSet<String>>,
 ) {
     let mut i = 0;
     while i < list.len() {
         match &list[i] {
             W::Call(callee) => {
                 let name = callee.as_str();
-                if keep_self_direct != Some(name)
+                if !keep_direct.is_some_and(|s| s.contains(name))
                     && let Some(&code_idx) = targets.get(name)
                 {
                     list.splice(
@@ -884,7 +928,7 @@ fn rewrite_direct_calls_to_candidates(
             }
             W::ReturnCall(callee) => {
                 let name = callee.as_str();
-                if keep_self_direct != Some(name)
+                if !keep_direct.is_some_and(|s| s.contains(name))
                     && let Some(&code_idx) = targets.get(name)
                 {
                     let raw = format!(
@@ -897,7 +941,7 @@ fn rewrite_direct_calls_to_candidates(
             }
             _ => {
                 crate::late_cleanup::for_each_list(&list[i], |nested| {
-                    rewrite_direct_calls_to_candidates(nested, targets, keep_self_direct);
+                    rewrite_direct_calls_to_candidates(nested, targets, keep_direct);
                 });
             }
         }
@@ -1389,12 +1433,16 @@ pub(crate) fn instrument_split_unit(
     let mut owner_functions = BTreeMap::new();
     let mut owner_globals = BTreeMap::new();
 
-    // Always include Tier-2 specialization fallback helpers & globals from runtime.
+    // Always include Tier-2 specialization fallback helpers & globals from runtime
+    // (including the runtime miss continuations called by unit-local IC leaves).
     for helper in [
         "$fs_read_named_property_at",
+        "$fs_read_compact_miss",
         "$fs_read_method_at",
         "$fs_property_split_at",
         "$set_property_value_at",
+        "$fs_set_property_add_at",
+        "$set_property_value_miss",
         "$fs_length_read_at",
         "$fs_length_split_at",
         "$fs_call_scalar0",
@@ -2156,8 +2204,118 @@ fn count_repeated_local_receivers(
     }
 }
 
+#[derive(Default, Clone, Copy)]
+struct LocalHelperNeeds {
+    budget: bool,
+    length_read: bool,
+    length_split: bool,
+    unit_read: bool,
+    unit_method: bool,
+    unit_split: bool,
+    unit_store: bool,
+    unit_store_other: bool,
+    unit_callbacks: [bool; 4],
+}
+
+impl LocalHelperNeeds {
+    fn merge(&mut self, other: Self) {
+        self.budget |= other.budget;
+        self.length_read |= other.length_read;
+        self.length_split |= other.length_split;
+        self.unit_read |= other.unit_read;
+        self.unit_method |= other.unit_method;
+        self.unit_split |= other.unit_split;
+        self.unit_store |= other.unit_store;
+        self.unit_store_other |= other.unit_store_other;
+        for i in 0..4 {
+            self.unit_callbacks[i] |= other.unit_callbacks[i];
+        }
+    }
+
+    fn record_call(&mut self, callee: &mut Name, is_split_unit: bool) {
+        match callee.as_str() {
+            "$fs_unit_read_at" => {
+                if is_split_unit {
+                    self.unit_read = true;
+                } else {
+                    *callee = "$fs_read_named_property_at".into();
+                }
+            }
+            "$fs_unit_method_at" => {
+                if is_split_unit {
+                    self.unit_method = true;
+                } else {
+                    *callee = "$fs_read_method_at".into();
+                }
+            }
+            "$fs_unit_split_at" => {
+                if is_split_unit {
+                    self.unit_split = true;
+                } else {
+                    *callee = "$fs_property_split_at".into();
+                }
+            }
+            "$fs_unit_store_at" => {
+                if is_split_unit {
+                    self.unit_store = true;
+                } else {
+                    *callee = "$set_property_value_at".into();
+                }
+            }
+            "$fs_unit_store_other_shape" => {
+                if is_split_unit {
+                    self.unit_store_other = true;
+                } else {
+                    *callee = "$fs_set_property_add_at".into();
+                }
+            }
+            "$fs_unit_callback0" => {
+                if is_split_unit {
+                    self.unit_callbacks[0] = true;
+                } else {
+                    *callee = "$fs_call_scalar0".into();
+                }
+            }
+            "$fs_unit_callback1" => {
+                if is_split_unit {
+                    self.unit_callbacks[1] = true;
+                } else {
+                    *callee = "$fs_call_scalar1".into();
+                }
+            }
+            "$fs_unit_callback2" => {
+                if is_split_unit {
+                    self.unit_callbacks[2] = true;
+                } else {
+                    *callee = "$fs_call_scalar2".into();
+                }
+            }
+            "$fs_unit_callback3" => {
+                if is_split_unit {
+                    self.unit_callbacks[3] = true;
+                } else {
+                    *callee = "$fs_call_scalar3".into();
+                }
+            }
+            "$fs_local_call_enter" | "$fs_local_call_leave" => {
+                self.budget = true;
+            }
+            "$fs_unit_length_read_at" => {
+                self.length_read = true;
+            }
+            "$fs_unit_length_split_at" => {
+                self.length_split = true;
+            }
+            _ => {}
+        }
+    }
+}
+
 struct Specializer<'a> {
     unit: &'a Tier2UnitTemplates,
+    is_split_unit: bool,
+    cand_idx: u32,
+    batch_code_to_func: &'a HashMap<i32, String>,
     feedback: &'a Tier2Feedback,
     call_feedback_map: HashMap<usize, &'a CallFeedbackEntry>,
     hot_receivers: HashSet<Name>,
@@ -2170,9 +2328,7 @@ struct Specializer<'a> {
     needs_t2_val: bool,
     needs_t2_res_f: bool,
     needs_t2_vals: [bool; 2],
-    needs_local_budget: bool,
-    needs_local_length_read: bool,
-    needs_local_length_split: bool,
+    local_helpers: LocalHelperNeeds,
     specialized_call_helpers: Vec<(String, u8, CallFeedbackEntry)>,
     cloned_callees: BTreeSet<i32>,
     stat_prop_sites: u64,
@@ -2189,26 +2345,7 @@ impl<'a> Specializer<'a> {
     }
 
     fn rewrite_unit_helper_call(&mut self, callee: &mut Name) {
-        match callee.as_str() {
-            "$fs_unit_read_at" => *callee = "$fs_read_named_property_at".into(),
-            "$fs_unit_method_at" => *callee = "$fs_read_method_at".into(),
-            "$fs_unit_split_at" => *callee = "$fs_property_split_at".into(),
-            "$fs_unit_store_at" => *callee = "$set_property_value_at".into(),
-            "$fs_unit_callback0" => *callee = "$fs_call_scalar0".into(),
-            "$fs_unit_callback1" => *callee = "$fs_call_scalar1".into(),
-            "$fs_unit_callback2" => *callee = "$fs_call_scalar2".into(),
-            "$fs_unit_callback3" => *callee = "$fs_call_scalar3".into(),
-            "$fs_local_call_enter" | "$fs_local_call_leave" => {
-                self.needs_local_budget = true;
-            }
-            "$fs_unit_length_read_at" => {
-                self.needs_local_length_read = true;
-            }
-            "$fs_unit_length_split_at" => {
-                self.needs_local_length_split = true;
-            }
-            _ => {}
-        }
+        self.local_helpers.record_call(callee, self.is_split_unit);
     }
 
     fn rewrite_list(&mut self, list: &mut Vec<W>, cache: &mut ReceiverCacheState) {
@@ -2457,7 +2594,7 @@ impl<'a> Specializer<'a> {
                         if ord < 64
                             && let Some(&fb_entry) = self.call_feedback_map.get(&ord)
                         {
-                            let helper_name = format!("fs_t2_call_site_{ord}");
+                            let helper_name = format!("fs_t2_call_site_{}_{ord}", self.cand_idx);
                             self.specialized_call_helpers.push((
                                 helper_name.clone(),
                                 arity,
@@ -3039,7 +3176,15 @@ impl<'a> Specializer<'a> {
         let plain = crate::call_protocol::PLAIN;
 
         let dispatch_for = |code: i32, cloned_callees: &mut BTreeSet<i32>| -> String {
-            if self.unit.small_callees.contains_key(&code) {
+            if let Some(batch_fn) = self.batch_code_to_func.get(&code) {
+                format!(
+                    "local.get $fn_ref struct.get $Function $scope
+                     local.get $this ref.is_null local.get $fn_ref struct.get $Function $builtin i32.const 0 i32.lt_s i32.or
+                     if (result anyref) local.get $fn_ref struct.get $Function $this else local.get $this end
+                     {actuals}{padding}i32.const {arity} ref.null any
+                     return_call {batch_fn}"
+                )
+            } else if self.unit.small_callees.contains_key(&code) {
                 cloned_callees.insert(code);
                 format!(
                     "local.get $fn_ref struct.get $Function $scope
@@ -3171,110 +3316,201 @@ pub fn specialize_candidate_wasm(
     cand: &Tier2CandidateTemplate,
     feedback: &Tier2Feedback,
 ) -> Result<Vec<u8>> {
-    let mut body = cand.body.clone().into_list();
-
-    // Rewrite calls to OTHER Tier-2 candidates in the same unit to go through
-    // `$fs_scalar_code_table`, while keeping self-recursive calls DIRECT (`W::Call`)!
-    let self_fn_dollar = format!("${}", cand.func_name);
-    rewrite_direct_calls_to_candidates(
-        &mut body,
-        &unit.sibling_candidates,
-        Some(self_fn_dollar.as_str()),
-    );
-
-    let mut recv_counts = HashMap::new();
-    count_repeated_local_receivers(&body, &feedback.prop_sites, &mut recv_counts);
-    let hot_receivers: HashSet<Name> = recv_counts
-        .into_iter()
-        .filter_map(|(k, c)| (c >= 2).then_some(k))
-        .collect();
-
-    let call_feedback_map: HashMap<usize, &CallFeedbackEntry> = feedback
-        .call_sites
+    let cand_idx = unit
+        .candidates
         .iter()
-        .map(|e| (e.ordinal as usize, e))
-        .collect();
+        .position(|c| c.code_idx == cand.code_idx && c.func_name == cand.func_name)
+        .unwrap_or(0) as u32;
+    let mut entries = BTreeMap::new();
+    entries.insert(cand_idx, feedback.clone());
+    specialize_unit_batch_wasm(unit, &entries)
+}
 
-    let mut spec = Specializer {
-        unit,
-        feedback,
-        call_feedback_map,
-        hot_receivers,
-        site_label_seq: 0,
-        call_ordinal: 0,
-        needs_t2_target: false,
-        needs_t2_obj: false,
-        needs_t2_holder: false,
-        needs_t2_shape: false,
-        needs_t2_val: false,
-        needs_t2_res_f: false,
-        needs_t2_vals: [false, false],
-        needs_local_budget: false,
-        needs_local_length_read: false,
-        needs_local_length_split: false,
-        specialized_call_helpers: Vec::new(),
-        cloned_callees: BTreeSet::new(),
-        stat_prop_sites: 0,
-        stat_hoisted_reads: 0,
-        stat_negative_reads: 0,
-        stat_call_sites: 0,
-    };
+/// Compile a coalesced multi-function Tier-2 `.wasm` module for all hot candidates
+/// in `entries` (`cand_idx -> Tier2Feedback`) of `unit`:
+/// - Co-hot sibling candidates live in one shared Wasmtime `Instance` (`1` `vmctx`)
+///   and call each other via direct Wasm `call` / `return_call` (enabling Cranelift
+///   cross-sibling inlining with zero `$fs_scalar_code_table` indirection).
+/// - Cloned small callees (`$fs_t2_cloned_callee_*`), Wasm GC canonical type groups,
+///   and (`SplitUnit`) unit-local inline IC & callback leaves (`$fs_unit_read_at`,
+///   `$fs_unit_method_at`, `$fs_unit_split_at`, `$fs_unit_store_at`,
+///   `$fs_unit_store_other_shape`, `$fs_unit_callback0..3`) are emitted once and
+///   shared across every function in the coalesced module.
+pub fn specialize_unit_batch_wasm(
+    unit: &Tier2UnitTemplates,
+    entries: &BTreeMap<u32, Tier2Feedback>,
+) -> Result<Vec<u8>> {
+    ensure!(!entries.is_empty(), "empty Tier-2 batch");
+    let is_split_unit = matches!(unit.link, OwnerLinkKind::SplitUnit { .. });
 
-    let mut root_cache = ReceiverCacheState::default();
-    spec.rewrite_list(&mut body, &mut root_cache);
-    if root_cache.has_any() && !list_ends_with_terminator(&body) {
-        root_cache.flush_all(&mut body);
+    let mut batch_direct_names: HashSet<String> = HashSet::with_capacity(entries.len());
+    let mut batch_code_to_func: HashMap<i32, String> = HashMap::with_capacity(entries.len());
+    for &cand_idx in entries.keys() {
+        let cand = unit
+            .candidate(cand_idx)
+            .context("missing tier2 candidate in batch")?;
+        let dollar = format!("${}", cand.func_name);
+        batch_direct_names.insert(dollar.clone());
+        batch_code_to_func.insert(cand.code_idx as i32, dollar);
     }
 
-    let mut main_fn = WatFunction::new(cand.func_name.clone());
-    main_fn.params = cand.params.clone();
-    main_fn.results = cand.results.clone();
-    for (ln, lty) in &cand.locals {
-        main_fn.add_local_exact(ln.clone(), lty.clone());
-    }
-    if spec.needs_t2_target {
-        main_fn.add_local_exact("$fs_t2_target", T::Anyref);
-    }
-    if spec.needs_t2_obj {
-        main_fn.add_local_exact("$fs_t2_obj", T::ref_null("$Object"));
-    }
-    if spec.needs_t2_holder {
-        main_fn.add_local_exact("$fs_t2_holder", T::ref_null("$Object"));
-    }
-    if spec.needs_t2_shape {
-        main_fn.add_local_exact("$fs_t2_shape", T::I32);
-    }
-    if spec.needs_t2_val {
-        main_fn.add_local_exact("$fs_t2_val", T::Anyref);
-    }
-    if spec.needs_t2_res_f {
-        main_fn.add_local_exact("$fs_t2_res_f", T::F64);
-    }
-    for s in 0..2 {
-        if spec.needs_t2_vals[s] {
-            main_fn.add_local_exact(vals_local(s), T::ref_null("$PropertyValuesArray"));
+    let mut defined_fns: Vec<WatFunction> = Vec::with_capacity(entries.len() * 2 + 8);
+    let mut batch_exports: Vec<(String, String)> = Vec::with_capacity(entries.len() + 1);
+    let mut frame_map: HashMap<&str, ((u64, u32), u32)> = HashMap::with_capacity(entries.len());
+    let mut all_cloned_callees: BTreeSet<i32> = BTreeSet::new();
+    let mut all_local_helpers = LocalHelperNeeds::default();
+    let mut total_prop_sites = 0u64;
+    let mut total_hoisted_reads = 0u64;
+    let mut total_negative_reads = 0u64;
+    let mut total_call_sites = 0u64;
+
+    for (&cand_idx, feedback) in entries {
+        let cand = unit
+            .candidate(cand_idx)
+            .context("missing tier2 candidate")?;
+        let mut body = cand.body.clone().into_list();
+
+        // Keep direct intra-unit calls to BOTH self AND every co-hot sibling in this
+        // coalesced batch as direct Wasm `call` / `return_call`, rewriting only calls
+        // to outside candidates through `$fs_scalar_code_table`.
+        rewrite_direct_calls_to_candidates(
+            &mut body,
+            &unit.sibling_candidates,
+            Some(&batch_direct_names),
+        );
+
+        let mut recv_counts = HashMap::new();
+        count_repeated_local_receivers(&body, &feedback.prop_sites, &mut recv_counts);
+        let hot_receivers: HashSet<Name> = recv_counts
+            .into_iter()
+            .filter_map(|(k, c)| (c >= 2).then_some(k))
+            .collect();
+
+        let call_feedback_map: HashMap<usize, &CallFeedbackEntry> = feedback
+            .call_sites
+            .iter()
+            .map(|e| (e.ordinal as usize, e))
+            .collect();
+
+        let mut spec = Specializer {
+            unit,
+            is_split_unit,
+            cand_idx,
+            batch_code_to_func: &batch_code_to_func,
+            feedback,
+            call_feedback_map,
+            hot_receivers,
+            site_label_seq: 0,
+            call_ordinal: 0,
+            needs_t2_target: false,
+            needs_t2_obj: false,
+            needs_t2_holder: false,
+            needs_t2_shape: false,
+            needs_t2_val: false,
+            needs_t2_res_f: false,
+            needs_t2_vals: [false, false],
+            local_helpers: LocalHelperNeeds::default(),
+            specialized_call_helpers: Vec::new(),
+            cloned_callees: BTreeSet::new(),
+            stat_prop_sites: 0,
+            stat_hoisted_reads: 0,
+            stat_negative_reads: 0,
+            stat_call_sites: 0,
+        };
+
+        let mut root_cache = ReceiverCacheState::default();
+        spec.rewrite_list(&mut body, &mut root_cache);
+        if root_cache.has_any() && !list_ends_with_terminator(&body) {
+            root_cache.flush_all(&mut body);
         }
-    }
-    main_fn.set_body(body);
 
-    let mut defined_fns: Vec<WatFunction> = vec![main_fn];
-    let call_helpers = std::mem::take(&mut spec.specialized_call_helpers);
-    for (hname, arity, fb_entry) in &call_helpers {
-        let hfn = spec.build_call_site_helper(hname, *arity, fb_entry);
-        defined_fns.push(hfn);
+        let mut main_fn = WatFunction::new(cand.func_name.clone());
+        main_fn.params = cand.params.clone();
+        main_fn.results = cand.results.clone();
+        for (ln, lty) in &cand.locals {
+            main_fn.add_local_exact(ln.clone(), lty.clone());
+        }
+        if spec.needs_t2_target {
+            main_fn.add_local_exact("$fs_t2_target", T::Anyref);
+        }
+        if spec.needs_t2_obj {
+            main_fn.add_local_exact("$fs_t2_obj", T::ref_null("$Object"));
+        }
+        if spec.needs_t2_holder {
+            main_fn.add_local_exact("$fs_t2_holder", T::ref_null("$Object"));
+        }
+        if spec.needs_t2_shape {
+            main_fn.add_local_exact("$fs_t2_shape", T::I32);
+        }
+        if spec.needs_t2_val {
+            main_fn.add_local_exact("$fs_t2_val", T::Anyref);
+        }
+        if spec.needs_t2_res_f {
+            main_fn.add_local_exact("$fs_t2_res_f", T::F64);
+        }
+        for s in 0..2 {
+            if spec.needs_t2_vals[s] {
+                main_fn.add_local_exact(vals_local(s), T::ref_null("$PropertyValuesArray"));
+            }
+        }
+        main_fn.set_body(body);
+        defined_fns.push(main_fn);
+
+        batch_exports.push((entry_export_name(cand_idx), cand.func_name.clone()));
+        if let Some((ref base_name, site)) = cand.frame_site {
+            frame_map.insert(base_name.as_str(), site);
+        }
+
+        let call_helpers = std::mem::take(&mut spec.specialized_call_helpers);
+        for (hname, arity, fb_entry) in &call_helpers {
+            let hfn = spec.build_call_site_helper(hname, *arity, fb_entry);
+            defined_fns.push(hfn);
+        }
+
+        all_cloned_callees.extend(spec.cloned_callees.iter().copied());
+        all_local_helpers.merge(spec.local_helpers);
+        total_prop_sites += spec.stat_prop_sites;
+        total_hoisted_reads += spec.stat_hoisted_reads;
+        total_negative_reads += spec.stat_negative_reads;
+        total_call_sites += spec.stat_call_sites;
+    }
+
+    if batch_exports.len() == 1 {
+        let fn_name = batch_exports[0].1.clone();
+        batch_exports.push((ENTRY_EXPORT.to_owned(), fn_name));
+    }
+
+    fn normalize_list_helpers(
+        list: &mut Vec<W>,
+        helpers: &mut LocalHelperNeeds,
+        is_split_unit: bool,
+    ) {
+        for insn in list.iter_mut() {
+            match insn {
+                W::Call(callee) | W::ReturnCall(callee) => {
+                    helpers.record_call(callee, is_split_unit);
+                }
+                _ => crate::late_cleanup::for_each_list(insn, |nested| {
+                    normalize_list_helpers(nested, helpers, is_split_unit);
+                }),
+            }
+        }
     }
 
     let mut emitted_clones: BTreeSet<i32> = BTreeSet::new();
-    while let Some(&code) = spec
-        .cloned_callees
+    while let Some(&code) = all_cloned_callees
         .iter()
         .find(|c| !emitted_clones.contains(c))
     {
         emitted_clones.insert(code);
         if let Some(tpl) = unit.small_callees.get(&code) {
             let mut cbody = tpl.body.clone().into_list();
-            rewrite_direct_calls_to_candidates(&mut cbody, &unit.sibling_candidates, None);
-            spec.normalize_helpers_only(&mut cbody);
+            rewrite_direct_calls_to_candidates(
+                &mut cbody,
+                &unit.sibling_candidates,
+                Some(&batch_direct_names),
+            );
+            normalize_list_helpers(&mut cbody, &mut all_local_helpers, is_split_unit);
             let mut cf = WatFunction::new(format!("fs_t2_cloned_callee_{code}"));
             cf.params = tpl.params.clone();
             cf.results = tpl.results.clone();
@@ -3286,22 +3522,42 @@ pub fn specialize_candidate_wasm(
         }
     }
 
-    if spec.needs_local_budget {
+    if all_local_helpers.budget {
         defined_fns.extend(build_local_budget_functions());
     }
-    if spec.needs_local_length_read {
+    if all_local_helpers.length_read {
         defined_fns.push(build_local_length_function(
             "fs_unit_length_read_at",
             "$fs_length_read_at",
             false,
         ));
     }
-    if spec.needs_local_length_split {
+    if all_local_helpers.length_split {
         defined_fns.push(build_local_length_function(
             "fs_unit_length_split_at",
             "$fs_length_split_at",
             true,
         ));
+    }
+    if all_local_helpers.unit_read {
+        defined_fns.push(crate::lookups::tier2_local_read_entry(false, false));
+    }
+    if all_local_helpers.unit_method {
+        defined_fns.push(crate::lookups::tier2_local_read_entry(true, false));
+    }
+    if all_local_helpers.unit_split {
+        defined_fns.push(crate::lookups::tier2_local_split_entry());
+    }
+    if all_local_helpers.unit_store {
+        defined_fns.push(crate::lookups::tier2_local_store_entry(true));
+    }
+    if all_local_helpers.unit_store_other {
+        defined_fns.push(crate::lookups::tier2_local_store_other_shape());
+    }
+    for arity in 0..4 {
+        if all_local_helpers.unit_callbacks[arity] {
+            defined_fns.push(crate::call_protocol::tier2_unit_callback(arity));
+        }
     }
 
     let defined_set: HashSet<String> = defined_fns
@@ -3437,11 +3693,9 @@ pub fn specialize_candidate_wasm(
             declarations.push_str(text);
         }
     }
-    let _ = writeln!(
-        declarations,
-        "(export \"{ENTRY_EXPORT}\" (func ${}))",
-        cand.func_name
-    );
+    for (exp_name, fn_name) in &batch_exports {
+        let _ = writeln!(declarations, "(export \"{exp_name}\" (func ${fn_name}))");
+    }
     declarations.push_str(")\n");
 
     let fn_refs: Vec<&WatFunction> = defined_fns.iter().collect();
@@ -3459,14 +3713,7 @@ pub fn specialize_candidate_wasm(
     };
 
     wasm = crate::wasm_names::prune(wasm)?;
-    if let Some((ref base_name, site)) = cand.frame_site {
-        let mut map = HashMap::with_capacity(1);
-        map.insert(base_name.as_str(), site);
-        wasm = crate::wasm_names::locate_frames(wasm, &map)?;
-    } else {
-        // Still strip any call-site markers even if no source frame site was recorded.
-        wasm = crate::wasm_names::locate_frames(wasm, &HashMap::new())?;
-    }
+    wasm = crate::wasm_names::locate_frames(wasm, &frame_map)?;
 
     if !non_collecting_indices.is_empty() {
         use wasm_encoder::Encode as _;
@@ -3483,17 +3730,20 @@ pub fn specialize_candidate_wasm(
     }
 
     global_telemetry()
+        .coalesced_batches
+        .fetch_add(1, Ordering::Relaxed);
+    global_telemetry()
         .specialized_prop_sites
-        .fetch_add(spec.stat_prop_sites, Ordering::Relaxed);
+        .fetch_add(total_prop_sites, Ordering::Relaxed);
     global_telemetry()
         .hoisted_receiver_reads
-        .fetch_add(spec.stat_hoisted_reads, Ordering::Relaxed);
+        .fetch_add(total_hoisted_reads, Ordering::Relaxed);
     global_telemetry()
         .folded_negative_reads
-        .fetch_add(spec.stat_negative_reads, Ordering::Relaxed);
+        .fetch_add(total_negative_reads, Ordering::Relaxed);
     global_telemetry()
         .specialized_call_sites
-        .fetch_add(spec.stat_call_sites, Ordering::Relaxed);
+        .fetch_add(total_call_sites, Ordering::Relaxed);
 
     Ok(wasm)
 }
@@ -3503,34 +3753,41 @@ pub fn specialize_candidate_wasm(
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Tier2CacheKey {
+pub struct Tier2BatchCacheKey {
     pub profile: u64,
     pub unit_uid: u64,
+    pub batch_digest: [u8; 32],
+}
+
+pub type Tier2CacheKey = Tier2BatchCacheKey;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompiledTier2Entry {
     pub cand_idx: u32,
-    pub feedback_digest: [u8; 32],
+    pub code_idx: u32,
+    pub depends_on_watch_epoch: bool,
 }
 
 #[derive(Clone, Debug)]
-pub struct CompiledTier2Artifact {
-    pub code_idx: u32,
+pub struct CompiledTier2Batch {
     pub watch_epoch: i32,
-    pub depends_on_watch_epoch: bool,
+    pub entries: Vec<CompiledTier2Entry>,
     pub bytes: Arc<[u8]>,
 }
 
 #[derive(Default)]
 struct BoundedArtifactCache {
-    map: HashMap<Tier2CacheKey, CompiledTier2Artifact>,
-    order: VecDeque<Tier2CacheKey>,
+    map: HashMap<Tier2BatchCacheKey, CompiledTier2Batch>,
+    order: VecDeque<Tier2BatchCacheKey>,
     bytes: usize,
 }
 
 impl BoundedArtifactCache {
-    fn get(&self, key: &Tier2CacheKey) -> Option<CompiledTier2Artifact> {
+    fn get(&self, key: &Tier2BatchCacheKey) -> Option<CompiledTier2Batch> {
         self.map.get(key).cloned()
     }
 
-    fn insert(&mut self, key: Tier2CacheKey, val: CompiledTier2Artifact) {
+    fn insert(&mut self, key: Tier2BatchCacheKey, val: CompiledTier2Batch) {
         if self.map.contains_key(&key) || val.bytes.len() > MAX_TIER2_CWASM_BYTES / 2 {
             return;
         }
@@ -3561,17 +3818,153 @@ pub fn artifact_cache_stats() -> (usize, usize) {
 
 pub type PrecompileFn = Arc<dyn Fn(&[u8]) -> Result<Arc<[u8]>> + Send + Sync>;
 
+#[derive(Clone, Copy, Debug)]
+pub struct RawCandidateWindow<'a> {
+    pub cand_idx: u32,
+    pub prop_window: &'a [u8],
+    pub call_window: &'a [u8],
+}
+
+fn collect_direct_callees_in_list(list: &[W], out: &mut HashSet<String>) {
+    for insn in list {
+        match insn {
+            W::Call(n) | W::ReturnCall(n) => {
+                if n.starts_with("$fs_scalar_body_") {
+                    out.insert(n.to_string());
+                }
+            }
+            _ => crate::late_cleanup::for_each_list(insn, |nested| {
+                collect_direct_callees_in_list(nested, out);
+            }),
+        }
+    }
+}
+
+/// Harvest feedback across all currently hot candidates of `unit` and select a
+/// profitable coalesced batch (`cand_idx -> Tier2Feedback`), or `None` if the
+/// unit has no high-value specialization opportunities yet.
+fn is_tier2_local_unit_leaf(name: &str) -> bool {
+    matches!(
+        name,
+        "$fs_unit_read_at"
+            | "$fs_unit_method_at"
+            | "$fs_unit_split_at"
+            | "$fs_unit_store_at"
+            | "$fs_unit_store_other_shape"
+            | "$fs_unit_length_read_at"
+            | "$fs_unit_length_split_at"
+            | "$fs_unit_callback0"
+            | "$fs_unit_callback1"
+            | "$fs_unit_callback2"
+            | "$fs_unit_callback3"
+            | "$fs_unit_call_enter"
+            | "$fs_unit_call_leave"
+    )
+}
+
+pub fn select_profitable_unit_batch(
+    unit: &Tier2UnitTemplates,
+    watch_epoch: i32,
+    raw_candidates: &[RawCandidateWindow<'_>],
+) -> Option<BTreeMap<u32, Tier2Feedback>> {
+    let mut harvested: Vec<(u32, &Tier2CandidateTemplate, Tier2Feedback, u32)> =
+        Vec::with_capacity(raw_candidates.len());
+    for raw in raw_candidates {
+        let Some(cand) = unit.candidate(raw.cand_idx) else {
+            continue;
+        };
+        let fb = harvest_candidate_feedback(cand, watch_epoch, raw.prop_window, raw.call_window);
+        if fb.is_empty() {
+            continue;
+        };
+        let score = fb.candidate_score(unit, cand);
+        if score > 0 {
+            harvested.push((raw.cand_idx, cand, fb, score));
+        }
+    }
+    if harvested.is_empty() {
+        return None;
+    }
+
+    let is_split = matches!(unit.link, OwnerLinkKind::SplitUnit { .. });
+    let min_anchor_score = if is_split { 6 } else { 4 };
+    let mut admitted: BTreeSet<u32> = harvested
+        .iter()
+        .filter(|x| x.3 >= min_anchor_score)
+        .map(|x| x.0)
+        .collect();
+    if admitted.is_empty() {
+        return None;
+    }
+
+    // Fixed-point sibling closure: pull in any co-hot sibling (`score >= 2`)
+    // directly or dynamically called by an already-admitted candidate so the
+    // caller/callee pair shares one `vmctx` and inlines directly under Cranelift.
+    if harvested.len() > admitted.len() {
+        loop {
+            let mut wanted_names: HashSet<String> = HashSet::new();
+            let mut wanted_codes: HashSet<i32> = HashSet::new();
+            for &(c_idx, cand, ref fb, _) in &harvested {
+                if !admitted.contains(&c_idx) {
+                    continue;
+                }
+                let body_list = cand.body.clone().into_list();
+                collect_direct_callees_in_list(&body_list, &mut wanted_names);
+                for cs in &fb.call_sites {
+                    wanted_codes.insert(cs.primary_code);
+                    if let Some(sec) = cs.secondary_code {
+                        wanted_codes.insert(sec);
+                    }
+                }
+            }
+            let mut grew = false;
+            for &(c_idx, cand, _, score) in &harvested {
+                if score >= 2
+                    && !admitted.contains(&c_idx)
+                    && (wanted_codes.contains(&(cand.code_idx as i32))
+                        || wanted_names.contains(&format!("${}", cand.func_name)))
+                {
+                    admitted.insert(c_idx);
+                    grew = true;
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+    }
+
+    let mut out = BTreeMap::new();
+    for (c_idx, _, fb, _) in harvested {
+        if admitted.contains(&c_idx) {
+            out.insert(c_idx, fb);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+pub fn compute_batch_digest(entries: &BTreeMap<u32, Tier2Feedback>) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"offscript-live-tier2-batch-v2\0");
+    h.update((entries.len() as u32).to_le_bytes());
+    for (&cand_idx, fb) in entries {
+        h.update(cand_idx.to_le_bytes());
+        h.update(fb.digest());
+    }
+    h.finalize().into()
+}
+
 struct BgJob {
-    key: Tier2CacheKey,
+    key: Tier2BatchCacheKey,
     unit: Arc<Tier2UnitTemplates>,
-    cand_idx: u32,
-    feedback: Tier2Feedback,
+    watch_epoch: i32,
+    entries: BTreeMap<u32, Tier2Feedback>,
     precompile: PrecompileFn,
 }
 
 struct BgPoolState {
-    in_flight: HashSet<Tier2CacheKey>,
-    failed: HashSet<Tier2CacheKey>,
+    in_flight: HashSet<Tier2BatchCacheKey>,
+    failed: HashSet<Tier2BatchCacheKey>,
 }
 
 struct Tier2BgPool {
@@ -3629,17 +4022,24 @@ fn bg_pool() -> &'static Arc<Tier2BgPool> {
 }
 
 fn run_bg_job(pool: &Tier2BgPool, job: BgJob) {
-    let res = (|| -> Result<CompiledTier2Artifact> {
-        let cand = job
-            .unit
-            .candidate(job.cand_idx)
-            .context("missing tier2 candidate")?;
-        let wasm = specialize_candidate_wasm(&job.unit, cand, &job.feedback)?;
+    let res = (|| -> Result<CompiledTier2Batch> {
+        let mut compiled_entries = Vec::with_capacity(job.entries.len());
+        for (&cand_idx, fb) in &job.entries {
+            let cand = job
+                .unit
+                .candidate(cand_idx)
+                .context("missing tier2 candidate")?;
+            compiled_entries.push(CompiledTier2Entry {
+                cand_idx,
+                code_idx: cand.code_idx,
+                depends_on_watch_epoch: fb.depends_on_watch_epoch,
+            });
+        }
+        let wasm = specialize_unit_batch_wasm(&job.unit, &job.entries)?;
         let compiled = (job.precompile)(&wasm)?;
-        Ok(CompiledTier2Artifact {
-            code_idx: cand.code_idx,
-            watch_epoch: job.feedback.watch_epoch,
-            depends_on_watch_epoch: job.feedback.depends_on_watch_epoch,
+        Ok(CompiledTier2Batch {
+            watch_epoch: job.watch_epoch,
+            entries: compiled_entries,
             bytes: compiled,
         })
     })();
@@ -3667,45 +4067,41 @@ fn run_bg_job(pool: &Tier2BgPool, job: BgJob) {
     }
 }
 
-pub enum SubmitOutcome {
+pub enum SubmitBatchOutcome {
     /// Already compiled in cache! Zero wait needed.
-    Ready(CompiledTier2Artifact),
+    Ready(CompiledTier2Batch),
     /// Enqueued on background worker thread; poll on future turn boundaries.
-    Pending(Tier2CacheKey),
-    /// Nothing useful observed in IC cells (cold/megamorphic) or queue full.
+    Pending(Tier2BatchCacheKey),
+    /// Nothing profitable observed in IC cells (cold/megamorphic/1-read mono) or queue full.
     Skipped,
 }
 
-/// Submit a harvested Tier-2 specialization request.
+/// Submit a coalesced unit-level Tier-2 specialization request across `raw_candidates`.
 /// Never blocks on Cranelift compilation (returns `Ready` on cache hit or `Pending` in `< 2 µs`).
-pub fn submit_tier2_job(
+pub fn submit_tier2_batch_job(
     profile: u64,
     unit_uid: u64,
-    cand_idx: u32,
     watch_epoch: i32,
-    prop_window: &[u8],
-    call_window: &[u8],
+    raw_candidates: &[RawCandidateWindow<'_>],
     precompile: PrecompileFn,
-) -> SubmitOutcome {
+) -> SubmitBatchOutcome {
+    if raw_candidates.is_empty() {
+        return SubmitBatchOutcome::Skipped;
+    }
     global_telemetry()
         .feedback_submissions
         .fetch_add(1, Ordering::Relaxed);
     let Some(unit) = lookup_unit_templates(unit_uid) else {
-        return SubmitOutcome::Skipped;
+        return SubmitBatchOutcome::Skipped;
     };
-    let Some(cand) = unit.candidate(cand_idx) else {
-        return SubmitOutcome::Skipped;
+    let Some(entries) = select_profitable_unit_batch(&unit, watch_epoch, raw_candidates) else {
+        return SubmitBatchOutcome::Skipped;
     };
-    let feedback = harvest_candidate_feedback(cand, watch_epoch, prop_window, call_window);
-    if !feedback.is_profitable(&unit, cand) {
-        return SubmitOutcome::Skipped;
-    }
 
-    let key = Tier2CacheKey {
+    let key = Tier2BatchCacheKey {
         profile,
         unit_uid,
-        cand_idx,
-        feedback_digest: feedback.digest(),
+        batch_digest: compute_batch_digest(&entries),
     };
     if let Some(hit) = artifact_cache()
         .lock()
@@ -3715,20 +4111,23 @@ pub fn submit_tier2_job(
         global_telemetry()
             .cache_hits
             .fetch_add(1, Ordering::Relaxed);
-        return SubmitOutcome::Ready(hit);
+        return SubmitBatchOutcome::Ready(hit);
     }
 
     let pool = bg_pool();
     {
         let mut st = pool.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.failed.contains(&key) {
-            return SubmitOutcome::Skipped;
+            return SubmitBatchOutcome::Skipped;
         }
         if st.in_flight.contains(&key) {
-            return SubmitOutcome::Pending(key);
+            global_telemetry()
+                .cache_hits
+                .fetch_add(1, Ordering::Relaxed);
+            return SubmitBatchOutcome::Pending(key);
         }
         if st.in_flight.len() >= MAX_IN_FLIGHT_TIER2_JOBS {
-            return SubmitOutcome::Skipped;
+            return SubmitBatchOutcome::Skipped;
         }
         st.in_flight.insert(key);
     }
@@ -3736,22 +4135,22 @@ pub fn submit_tier2_job(
     let job = BgJob {
         key,
         unit,
-        cand_idx,
-        feedback,
+        watch_epoch,
+        entries,
         precompile,
     };
 
     #[cfg(not(target_arch = "wasm32"))]
     {
         match pool.tx.try_send(job) {
-            Ok(()) => SubmitOutcome::Pending(key),
+            Ok(()) => SubmitBatchOutcome::Pending(key),
             Err(_) => {
                 pool.state
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .in_flight
                     .remove(&key);
-                SubmitOutcome::Skipped
+                SubmitBatchOutcome::Skipped
             }
         }
     }
@@ -3763,31 +4162,31 @@ pub fn submit_tier2_job(
             .unwrap_or_else(|e| e.into_inner())
             .get(&key)
         {
-            Some(art) => SubmitOutcome::Ready(art),
-            None => SubmitOutcome::Skipped,
+            Some(art) => SubmitBatchOutcome::Ready(art),
+            None => SubmitBatchOutcome::Skipped,
         }
     }
 }
 
-pub enum PollOutcome {
-    Ready(CompiledTier2Artifact),
+pub enum PollBatchOutcome {
+    Ready(CompiledTier2Batch),
     Pending,
     Failed,
 }
 
-pub fn poll_tier2_job(key: &Tier2CacheKey) -> PollOutcome {
+pub fn poll_tier2_batch_job(key: &Tier2BatchCacheKey) -> PollBatchOutcome {
     if let Some(hit) = artifact_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(key)
     {
-        return PollOutcome::Ready(hit);
+        return PollBatchOutcome::Ready(hit);
     }
     let st = bg_pool().state.lock().unwrap_or_else(|e| e.into_inner());
     if st.in_flight.contains(key) {
-        PollOutcome::Pending
+        PollBatchOutcome::Pending
     } else {
-        PollOutcome::Failed
+        PollBatchOutcome::Failed
     }
 }
 
@@ -3796,8 +4195,18 @@ pub fn poll_tier2_job(key: &Tier2CacheKey) -> PollOutcome {
 // ---------------------------------------------------------------------------
 
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+struct HostRawCandDesc {
+    cand_idx: u32,
+    prop_base: u32,
+    prop_len: u16,
+    call_base: u32,
+    call_len: u16,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 struct HostInstalledCand {
-    versions: u8,
+    epoch_resets: u8,
     tier1_func: Option<wasmtime::Func>,
     watch_epoch: i32,
     depends_on_watch_epoch: bool,
@@ -3812,7 +4221,10 @@ struct HostTier2State {
     watch_epoch_global: Option<wasmtime::Global>,
     scalar_table: wasmtime::Table,
     epoch_deps: u32,
-    in_flight: Vec<(u32, Tier2CacheKey)>,
+    hot_set: Vec<HostRawCandDesc>,
+    dirty: bool,
+    rebuilds: u8,
+    in_flight: Option<Tier2BatchCacheKey>,
     installed: HashMap<u32, HostInstalledCand>,
     kept_instances: Vec<wasmtime::Instance>,
 }
@@ -3867,7 +4279,10 @@ pub(crate) fn enable_host_whole(
         watch_epoch_global,
         scalar_table,
         epoch_deps: 0,
-        in_flight: Vec::new(),
+        hot_set: Vec::new(),
+        dirty: false,
+        rebuilds: 0,
+        in_flight: None,
         installed: HashMap::new(),
         kept_instances: Vec::new(),
     }));
@@ -3888,7 +4303,7 @@ fn poll_host_whole_turn(
     owner_inst: wasmtime::Instance,
     state_mutex: &Arc<Mutex<HostTier2State>>,
 ) -> wasmtime::Result<()> {
-    let mut to_install: Vec<(u32, CompiledTier2Artifact)> = Vec::new();
+    let mut batch_to_install: Option<CompiledTier2Batch> = None;
     let scalar_table;
     let engine = caller.engine().clone();
 
@@ -3899,7 +4314,7 @@ fn poll_host_whole_turn(
         let epoch_global = st.watch_epoch_global;
         scalar_table = st.scalar_table;
 
-        // Fast steady-state return: 0 epoch deps, 0 in-flight jobs, empty ring (`< 10 ns`).
+        // Fast steady-state return: 0 epoch deps, 0 in-flight/dirty batches, empty ring (`< 10 ns`).
         let (ring_w_init, ring_r_init) = {
             let data = memory.data(&*caller);
             (
@@ -3907,7 +4322,11 @@ fn poll_host_whole_turn(
                 read_i32_le(data, ctrl + 4).unwrap_or(0) as u32,
             )
         };
-        if st.epoch_deps == 0 && st.in_flight.is_empty() && ring_w_init == ring_r_init {
+        if st.epoch_deps == 0
+            && st.in_flight.is_none()
+            && !st.dirty
+            && ring_w_init == ring_r_init
+        {
             return Ok(());
         }
 
@@ -3917,18 +4336,25 @@ fn poll_host_whole_turn(
 
         // 0. Check if `$fs_watch_epoch` drifted on any epoch-dependent installed candidate.
         if st.epoch_deps > 0 {
-            let mut reset_cands = Vec::new();
-            for (&cand_idx, inst) in &st.installed {
-                if inst.depends_on_watch_epoch
+            let epoch_drifted = st.installed.values().any(|inst| {
+                inst.depends_on_watch_epoch
                     && inst.watch_epoch != watch_epoch
-                    && inst.versions < MAX_TIER2_VERSIONS_PER_FUNC
-                {
-                    reset_cands.push((cand_idx, inst.tier1_func));
+                    && inst.epoch_resets < MAX_TIER2_VERSIONS_PER_FUNC
+            });
+            if epoch_drifted && let Some(tpl) = lookup_unit_templates(st.unit_uid) {
+                let mut reset_cands = Vec::new();
+                let mut dec_deps = 0u32;
+                for (&cand_idx, inst) in &mut st.installed {
+                    if inst.epoch_resets < MAX_TIER2_VERSIONS_PER_FUNC {
+                        inst.epoch_resets = inst.epoch_resets.saturating_add(1);
+                        if inst.depends_on_watch_epoch {
+                            inst.depends_on_watch_epoch = false;
+                            dec_deps = dec_deps.saturating_add(1);
+                        }
+                        reset_cands.push((cand_idx, inst.tier1_func));
+                    }
                 }
-            }
-            if !reset_cands.is_empty()
-                && let Some(tpl) = lookup_unit_templates(st.unit_uid)
-            {
+                st.epoch_deps = st.epoch_deps.saturating_sub(dec_deps);
                 for (cand_idx, tier1_fn) in reset_cands {
                     if let (Some(cand), Some(f)) = (tpl.candidate(cand_idx), tier1_fn) {
                         let _ = scalar_table.set(
@@ -3941,26 +4367,29 @@ fn poll_host_whole_turn(
                     if let Some(slice) = memory.data_mut(&mut *caller).get_mut(c_off..c_off + 8) {
                         slice.fill(0);
                     }
-                    if let Some(entry) = st.installed.get_mut(&cand_idx) {
-                        entry.depends_on_watch_epoch = false;
-                        st.epoch_deps = st.epoch_deps.saturating_sub(1);
-                    }
+                }
+                st.hot_set.clear();
+                st.dirty = false;
+                st.in_flight = None;
+                st.rebuilds = 0;
+            }
+        }
+
+        // 1. Poll in-flight background batch job.
+        if let Some(key) = st.in_flight {
+            match poll_tier2_batch_job(&key) {
+                PollBatchOutcome::Ready(batch) => {
+                    st.in_flight = None;
+                    batch_to_install = Some(batch);
+                }
+                PollBatchOutcome::Pending => {}
+                PollBatchOutcome::Failed => {
+                    st.in_flight = None;
                 }
             }
         }
 
-        // 1. Poll in-flight background jobs.
-        let mut remaining = Vec::new();
-        for (cand_idx, key) in st.in_flight.drain(..) {
-            match poll_tier2_job(&key) {
-                PollOutcome::Ready(art) => to_install.push((cand_idx, art)),
-                PollOutcome::Pending => remaining.push((cand_idx, key)),
-                PollOutcome::Failed => {}
-            }
-        }
-        st.in_flight = remaining;
-
-        // 2. Drain any newly hot candidates from the linear-memory ring.
+        // 2. Drain any newly hot candidates from the linear-memory ring into `st.hot_set`.
         let (ring_w, mut ring_r) = {
             let data = memory.data(&*caller);
             let w = read_i32_le(data, ctrl).unwrap_or(0) as u32;
@@ -3980,32 +4409,51 @@ fn poll_host_whole_turn(
                 )
             };
             ring_r = ring_r.wrapping_add(1);
-            let cand_i32 = entry.0;
-            if cand_i32 < 0 {
+            if entry.0 < 0 {
                 continue;
             }
-            let cand_idx = cand_i32 as u32;
-            let cur_versions = st.installed.get(&cand_idx).map_or(0, |c| c.versions);
-            if cur_versions >= MAX_TIER2_VERSIONS_PER_FUNC {
+            let cand_idx = entry.0 as u32;
+            let cur_resets = st.installed.get(&cand_idx).map_or(0, |c| c.epoch_resets);
+            if cur_resets >= MAX_TIER2_VERSIONS_PER_FUNC {
                 continue;
             }
-            let prop_base = entry.1 as usize;
-            let prop_len = (entry.2 & 0xffff) as usize;
-            let call_len = (entry.2 >> 16) as usize;
-            let call_base = entry.3 as usize;
-
-            let (prop_win, call_win) = {
-                let data = memory.data(&*caller);
-                let pw = data
-                    .get(prop_base..prop_base.saturating_add(prop_len))
-                    .unwrap_or(&[])
-                    .to_vec();
-                let cw = data
-                    .get(call_base..call_base.saturating_add(call_len))
-                    .unwrap_or(&[])
-                    .to_vec();
-                (pw, cw)
+            let desc = HostRawCandDesc {
+                cand_idx,
+                prop_base: entry.1,
+                prop_len: (entry.2 & 0xffff) as u16,
+                call_len: (entry.2 >> 16) as u16,
+                call_base: entry.3,
             };
+            if let Some(existing) = st.hot_set.iter_mut().find(|d| d.cand_idx == cand_idx) {
+                *existing = desc;
+            } else if st.hot_set.len() < MAX_TIER2_CANDIDATES {
+                st.hot_set.push(desc);
+            }
+            st.dirty = true;
+        }
+
+        // 3. If dirty, no batch currently in flight, and within rebuild cap, submit coalesced batch!
+        if st.dirty
+            && st.in_flight.is_none()
+            && batch_to_install.is_none()
+            && st.rebuilds < MAX_UNIT_BATCH_REBUILDS
+        {
+            st.dirty = false;
+            let data = memory.data(&*caller);
+            let mut raw_wins: Vec<RawCandidateWindow<'_>> = Vec::with_capacity(st.hot_set.len());
+            for d in &st.hot_set {
+                let pb = d.prop_base as usize;
+                let pl = d.prop_len as usize;
+                let cb = d.call_base as usize;
+                let cl = d.call_len as usize;
+                let pw = data.get(pb..pb.saturating_add(pl)).unwrap_or(&[]);
+                let cw = data.get(cb..cb.saturating_add(cl)).unwrap_or(&[]);
+                raw_wins.push(RawCandidateWindow {
+                    cand_idx: d.cand_idx,
+                    prop_window: pw,
+                    call_window: cw,
+                });
+            }
             let eng = engine.clone();
             let precompile: PrecompileFn = Arc::new(move |wasm_bytes: &[u8]| {
                 let cwasm = eng
@@ -4013,89 +4461,93 @@ fn poll_host_whole_turn(
                     .map_err(|e| anyhow::anyhow!("{e:#}"))?;
                 Ok(cwasm.into())
             });
-            match submit_tier2_job(
+            match submit_tier2_batch_job(
                 st.profile,
                 st.unit_uid,
-                cand_idx,
                 watch_epoch,
-                &prop_win,
-                &call_win,
+                &raw_wins,
                 precompile,
             ) {
-                SubmitOutcome::Ready(art) => to_install.push((cand_idx, art)),
-                SubmitOutcome::Pending(key) => st.in_flight.push((cand_idx, key)),
-                SubmitOutcome::Skipped => {}
+                SubmitBatchOutcome::Ready(batch) => batch_to_install = Some(batch),
+                SubmitBatchOutcome::Pending(key) => st.in_flight = Some(key),
+                SubmitBatchOutcome::Skipped => {}
             }
+        } else if st.rebuilds >= MAX_UNIT_BATCH_REBUILDS {
+            st.dirty = false;
         }
 
         // Update `ring_read` and `in_flight_flag` in linear memory.
-        let in_flight_flag = u32::from(!st.in_flight.is_empty());
+        let in_flight_flag = u32::from(st.in_flight.is_some());
         if let Some(hdr) = memory.data_mut(&mut *caller).get_mut(ctrl..ctrl + 12) {
             hdr[4..8].copy_from_slice(&ring_r.to_le_bytes());
             hdr[8..12].copy_from_slice(&in_flight_flag.to_le_bytes());
         }
     }
 
-    // 3. Link and swap `$fs_scalar_code_table` slots for ready artifacts.
-    if !to_install.is_empty() {
-        for (cand_idx, art) in to_install {
-            let Ok(module) = (unsafe { wasmtime::Module::deserialize(&engine, &art.bytes) }) else {
+    // 4. Link ONE coalesced Tier-2 `Instance` and atomically swap all `$fs_scalar_code_table` slots.
+    if let Some(batch) = batch_to_install {
+        let Ok(module) = (unsafe { wasmtime::Module::deserialize(&engine, &batch.bytes) }) else {
+            return Ok(());
+        };
+        let mut imports = Vec::with_capacity(module.imports().len());
+        for imp in module.imports() {
+            let Some(ext) = owner_inst.get_export(&mut *caller, imp.name()) else {
+                return Ok(());
+            };
+            imports.push(ext);
+        }
+        let Ok(t2_inst) = wasmtime::Instance::new(&mut *caller, &module, &imports) else {
+            return Ok(());
+        };
+
+        let mut swapped: Vec<(CompiledTier2Entry, Option<wasmtime::Func>)> =
+            Vec::with_capacity(batch.entries.len());
+        for entry in &batch.entries {
+            let exp_name = entry_export_name(entry.cand_idx);
+            let Some(entry_fn) = t2_inst.get_func(&mut *caller, &exp_name) else {
                 continue;
             };
-            let mut imports = Vec::with_capacity(module.imports().len());
-            let mut ok = true;
-            for imp in module.imports() {
-                if let Some(ext) = owner_inst.get_export(&mut *caller, imp.name()) {
-                    imports.push(ext);
-                } else {
-                    ok = false;
-                    break;
-                }
-            }
-            if !ok {
-                continue;
-            }
-            let Ok(t2_inst) = wasmtime::Instance::new(&mut *caller, &module, &imports) else {
-                continue;
-            };
-            let Some(entry_fn) = t2_inst.get_func(&mut *caller, ENTRY_EXPORT) else {
-                continue;
-            };
-            let prev_fn = match scalar_table.get(&mut *caller, u64::from(art.code_idx)) {
+            let prev_fn = match scalar_table.get(&mut *caller, u64::from(entry.code_idx)) {
                 Some(wasmtime::Ref::Func(f)) => f,
                 _ => None,
             };
             if scalar_table
                 .set(
                     &mut *caller,
-                    u64::from(art.code_idx),
+                    u64::from(entry.code_idx),
                     wasmtime::Ref::Func(Some(entry_fn)),
                 )
                 .is_ok()
             {
-                global_telemetry()
-                    .specialized_installs
-                    .fetch_add(1, Ordering::Relaxed);
-                let mut st = state_mutex.lock().unwrap_or_else(|e| e.into_inner());
-                if st.kept_instances.len() < MAX_TIER2_CANDIDATES * 2 {
-                    st.kept_instances.push(t2_inst);
-                }
+                swapped.push((*entry, prev_fn));
+            }
+        }
+
+        if !swapped.is_empty() {
+            global_telemetry()
+                .specialized_installs
+                .fetch_add(swapped.len() as u64, Ordering::Relaxed);
+            let mut st = state_mutex.lock().unwrap_or_else(|e| e.into_inner());
+            st.rebuilds = st.rebuilds.saturating_add(1);
+            if st.kept_instances.len() < (MAX_UNIT_BATCH_REBUILDS as usize) * 2 {
+                st.kept_instances.push(t2_inst);
+            }
+            for (entry, prev_fn) in swapped {
                 let prev_dep = st
                     .installed
-                    .get(&cand_idx)
+                    .get(&entry.cand_idx)
                     .is_some_and(|s| s.depends_on_watch_epoch);
-                let slot = st.installed.entry(cand_idx).or_insert(HostInstalledCand {
-                    versions: 0,
+                let slot = st.installed.entry(entry.cand_idx).or_insert(HostInstalledCand {
+                    epoch_resets: 0,
                     tier1_func: prev_fn,
-                    watch_epoch: art.watch_epoch,
+                    watch_epoch: batch.watch_epoch,
                     depends_on_watch_epoch: false,
                 });
-                slot.versions = slot.versions.saturating_add(1);
-                slot.watch_epoch = art.watch_epoch;
-                slot.depends_on_watch_epoch = art.depends_on_watch_epoch;
-                if !prev_dep && art.depends_on_watch_epoch {
+                slot.watch_epoch = batch.watch_epoch;
+                slot.depends_on_watch_epoch = entry.depends_on_watch_epoch;
+                if !prev_dep && entry.depends_on_watch_epoch {
                     st.epoch_deps = st.epoch_deps.saturating_add(1);
-                } else if prev_dep && !art.depends_on_watch_epoch {
+                } else if prev_dep && !entry.depends_on_watch_epoch {
                     st.epoch_deps = st.epoch_deps.saturating_sub(1);
                 }
             }
@@ -5381,17 +5833,21 @@ serve(function (req) {
         let mut cache = BoundedArtifactCache::default();
         let payload: Arc<[u8]> = vec![0xabu8; 128 * 1024].into(); // 128 KiB each
         for i in 0..400u32 {
+            let mut bd = [0u8; 32];
+            bd[..4].copy_from_slice(&i.to_le_bytes());
             cache.insert(
-                Tier2CacheKey {
+                Tier2BatchCacheKey {
                     profile: 1,
                     unit_uid: 99,
-                    cand_idx: i,
-                    feedback_digest: [i as u8; 32],
+                    batch_digest: bd,
                 },
-                CompiledTier2Artifact {
-                    code_idx: i,
+                CompiledTier2Batch {
                     watch_epoch: 0,
-                    depends_on_watch_epoch: false,
+                    entries: vec![CompiledTier2Entry {
+                        cand_idx: i,
+                        code_idx: i,
+                        depends_on_watch_epoch: false,
+                    }],
                     bytes: payload.clone(),
                 },
             );
@@ -5401,5 +5857,115 @@ serve(function (req) {
         // 16 MiB / 128 KiB = 128 entries max.
         assert_eq!(cache.map.len(), 128);
         assert!(cache.bytes <= MAX_TIER2_CWASM_BYTES);
+    }
+
+    #[test]
+    fn tier2_coalesces_multi_candidate_unit_with_direct_sibling_calls_and_local_ic_leaves() {
+        let js = r#"
+function formatLabel(item) {
+    // Partially unspecialized sites + store site so the coalesced SplitUnit
+    // Tier-2 module emits local `$fs_unit_read_at` / `$fs_unit_store_at` leaves!
+    item.hits = (item.hits || 0) + 1;
+    return item.sku + ":" + String(item.unwarmed);
+}
+
+function scoreSibling(item, opts, fn) {
+    var base = item.base;
+    var units = item.units;
+    var absent = item.__c;
+    var label = formatLabel(item);
+    return String(fn(base, units)) + "|" + label + "|" + String(absent === undefined) + "|" + String(opts.pad);
+}
+
+globalThis.__runCoalesce = function () {
+    return scoreSibling({ sku: "A1", base: 10, units: 3, hits: 0 }, { pad: 7 }, function (x, y) { return x * y; });
+};
+"#;
+        let options = crate::JavascriptOptions::default();
+        let artifact = crate::units::on_compiler_thread(|| {
+            let _scope = CompileScope::enter();
+            let rt = crate::units::runtime_metadata(crate::units::Variant::Script, options)?;
+            crate::units::compile_script_in_runtime(&rt, js, &crate::TypeHints::default())
+        })
+        .expect("compile split unit with Tier-2 instrumentation");
+
+        // Locate the registered `SplitUnit` template from the compiled unit's `offscript.tier2.uid` export.
+        let wat_txt = wasmprinter::print_bytes(&artifact.wasm).expect("disassemble split unit");
+        assert!(wat_txt.contains(UID_EXPORT), "expected Tier-2 uid export on split unit");
+
+        let unit_tpl = {
+            let reg = template_registry().lock().unwrap_or_else(|e| e.into_inner());
+            reg.order
+                .iter()
+                .rev()
+                .filter_map(|uid| reg.map.get(uid).cloned())
+                .find(|u| {
+                    matches!(u.link, OwnerLinkKind::SplitUnit { .. }) && u.candidates.len() >= 2
+                })
+                .expect("expected SplitUnit template with >= 2 candidates")
+        };
+
+        // Build synthetic feedback for BOTH `formatLabel` and `scoreSibling` in one coalesced batch:
+        // leave 1 property site in `formatLabel` unspecialized so `$fs_unit_read_at` / `$fs_unit_store_at`
+        // must be emitted locally inside the coalesced Tier-2 `.wasm`!
+        let mut batch = BTreeMap::new();
+        for (idx, cand) in unit_tpl.candidates.iter().enumerate() {
+            let mut props = BTreeMap::new();
+            if let Some(&(first_site, kind)) = cand.prop_sites.first() {
+                if kind != PropSiteKind::StoreNamed {
+                    props.insert(
+                        first_site,
+                        SiteFeedback::OwnData {
+                            primary: (12, 0),
+                            secondaries: vec![(15, 1)],
+                        },
+                    );
+                }
+            }
+            if !props.is_empty() {
+                batch.insert(
+                    idx as u32,
+                    Tier2Feedback {
+                        watch_epoch: 1,
+                        prop_sites: props,
+                        call_sites: Vec::new(),
+                        depends_on_watch_epoch: false,
+                    },
+                );
+            }
+        }
+        assert!(batch.len() >= 2, "expected >= 2 co-hot candidates in batch");
+
+        let coalesced_wasm =
+            specialize_unit_batch_wasm(&unit_tpl, &batch).expect("compile coalesced unit Tier-2 wasm");
+        let coalesced_wat =
+            wasmprinter::print_bytes(&coalesced_wasm).expect("disassemble coalesced Tier-2 wasm");
+
+        // 1. Every candidate in the batch is exported from the SINGLE coalesced `.wasm`.
+        for &c_idx in batch.keys() {
+            let exp = entry_export_name(c_idx);
+            assert!(
+                coalesced_wat.contains(&exp),
+                "missing coalesced export {exp} in Tier-2 module"
+            );
+        }
+
+        // 2. Unit-local IC leaves (`fs_unit_read_at` / `fs_unit_store_at`) are defined locally
+        //    (NOT imported from `runtime.cwasm`, which doesn't even export `fs_unit_read_at`!).
+        assert!(
+            !coalesced_wat.contains("\"func/fs_unit_read_at\"")
+                && !coalesced_wat.contains("\"func/fs_unit_store_at\""),
+            "unit-local IC leaves must never be imported from runtime"
+        );
+
+        // 3. Validate & Cranelift-compile (`Inlining::Yes`) the coalesced `.wasm` to bare-metal `.cwasm`!
+        let cwasm = crate::unikernel_dynamic::precompile_dynamic_cwasm(
+            &coalesced_wasm,
+            crate::JavascriptOptions::default(),
+            2 * 1024 * 1024,
+            &crate::unikernel_dynamic::DynamicTelemetry::default(),
+        )
+        .expect("coalesced multi-function Tier-2 wasm must validate and Cranelift-compile cleanly");
+        assert!(!cwasm.is_empty());
     }
 }

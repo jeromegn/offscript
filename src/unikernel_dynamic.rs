@@ -406,7 +406,7 @@ pub struct OffscriptDynamicBackend {
     lazy_scripts: Vec<HostLazyScript>,
     lazy_next: u32,
     emitted_tier0_ids: HashSet<u32>,
-    tier2_in_flight: Vec<(u64, u32, crate::tier2::Tier2CacheKey)>,
+    tier2_in_flight: Vec<(u64, crate::tier2::Tier2BatchCacheKey)>,
 }
 
 impl OffscriptDynamicBackend {
@@ -1115,6 +1115,21 @@ impl OffscriptDynamicBackend {
         ))
     }
 
+    fn encode_tier2_batch_payload(out: &mut Vec<u8>, batch: &crate::tier2::CompiledTier2Batch) {
+        crate::tier2::global_telemetry()
+            .specialized_installs
+            .fetch_add(batch.entries.len() as u64, Ordering::Relaxed);
+        out.extend_from_slice(&batch.watch_epoch.to_le_bytes());
+        out.extend_from_slice(&(batch.entries.len() as u32).to_le_bytes());
+        for entry in &batch.entries {
+            out.extend_from_slice(&entry.cand_idx.to_le_bytes());
+            out.extend_from_slice(&entry.code_idx.to_le_bytes());
+            out.push(u8::from(entry.depends_on_watch_epoch));
+        }
+        out.extend_from_slice(&(batch.bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&batch.bytes);
+    }
+
     fn handle_submit_tier2(
         &mut self,
         req: &HostCallRequest,
@@ -1124,18 +1139,41 @@ impl OffscriptDynamicBackend {
             return Ok(vec![ACTION_TIER2_SKIP]);
         }
         let unit_uid = req.arg0;
-        let cand_idx = (req.arg1 & 0xffff_ffff) as u32;
-        let watch_epoch = (req.arg1 >> 32) as u32 as i32;
-        let prop_len = (req.arg2 & 0xffff_ffff) as usize;
-        let call_len = (req.arg2 >> 32) as usize;
-        let Some(total) = prop_len.checked_add(call_len) else {
-            return Ok(vec![ACTION_TIER2_SKIP]);
-        };
-        if req_bytes.len() < total {
+        let watch_epoch = (req.arg1 & 0xffff_ffff) as u32 as i32;
+        let cand_count = (req.arg2 as usize).min(crate::tier2::MAX_TIER2_CANDIDATES);
+        if cand_count == 0 {
             return Ok(vec![ACTION_TIER2_SKIP]);
         }
-        let prop_win = &req_bytes[..prop_len];
-        let call_win = &req_bytes[prop_len..total];
+        let mut raw_cands: Vec<crate::tier2::RawCandidateWindow<'_>> =
+            Vec::with_capacity(cand_count);
+        let mut at = 0usize;
+        for _ in 0..cand_count {
+            let Some(hdr) = req_bytes.get(at..at.saturating_add(8)) else {
+                return Ok(vec![ACTION_TIER2_SKIP]);
+            };
+            let cand_idx = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
+            let prop_len = u16::from_le_bytes(hdr[4..6].try_into().unwrap()) as usize;
+            let call_len = u16::from_le_bytes(hdr[6..8].try_into().unwrap()) as usize;
+            at += 8;
+            let Some(prop_end) = at.checked_add(prop_len) else {
+                return Ok(vec![ACTION_TIER2_SKIP]);
+            };
+            let Some(call_end) = prop_end.checked_add(call_len) else {
+                return Ok(vec![ACTION_TIER2_SKIP]);
+            };
+            let (Some(prop_window), Some(call_window)) = (
+                req_bytes.get(at..prop_end),
+                req_bytes.get(prop_end..call_end),
+            ) else {
+                return Ok(vec![ACTION_TIER2_SKIP]);
+            };
+            raw_cands.push(crate::tier2::RawCandidateWindow {
+                cand_idx,
+                prop_window,
+                call_window,
+            });
+            at = call_end;
+        }
         let profile = self.gc_heap_initial_bytes;
         let precompile: crate::tier2::PrecompileFn = Arc::new(move |wasm_bytes: &[u8]| {
             let engine = unikernel_precompile_engine(profile)?;
@@ -1144,75 +1182,69 @@ impl OffscriptDynamicBackend {
                 .map_err(|e| anyhow::anyhow!("{e:#}"))?;
             Ok(cwasm.into())
         });
-        match crate::tier2::submit_tier2_job(
+        match crate::tier2::submit_tier2_batch_job(
             profile,
             unit_uid,
-            cand_idx,
             watch_epoch,
-            prop_win,
-            call_win,
+            &raw_cands,
             precompile,
         ) {
-            crate::tier2::SubmitOutcome::Ready(art) => {
+            crate::tier2::SubmitBatchOutcome::Ready(batch) => {
                 self.telemetry
                     .tier2_cache_hits
                     .fetch_add(1, Ordering::Relaxed);
-                let mut out = Vec::with_capacity(14 + art.bytes.len());
+                let mut out =
+                    Vec::with_capacity(13 + batch.entries.len() * 9 + batch.bytes.len());
                 out.push(ACTION_TIER2_READY);
-                out.extend_from_slice(&art.code_idx.to_le_bytes());
-                out.extend_from_slice(&art.watch_epoch.to_le_bytes());
-                out.push(u8::from(art.depends_on_watch_epoch));
-                out.extend_from_slice(&(art.bytes.len() as u32).to_le_bytes());
-                out.extend_from_slice(&art.bytes);
+                Self::encode_tier2_batch_payload(&mut out, &batch);
                 Ok(out)
             }
-            crate::tier2::SubmitOutcome::Pending(key) => {
-                if self.tier2_in_flight.len() < crate::tier2::MAX_IN_FLIGHT_TIER2_JOBS
-                    && !self
-                        .tier2_in_flight
-                        .iter()
-                        .any(|&(u, c, _)| u == unit_uid && c == cand_idx)
+            crate::tier2::SubmitBatchOutcome::Pending(key) => {
+                if let Some(existing) = self
+                    .tier2_in_flight
+                    .iter_mut()
+                    .find(|(u, _)| *u == unit_uid)
                 {
-                    self.tier2_in_flight.push((unit_uid, cand_idx, key));
+                    existing.1 = key;
+                } else if self.tier2_in_flight.len() < crate::tier2::MAX_IN_FLIGHT_TIER2_JOBS {
+                    self.tier2_in_flight.push((unit_uid, key));
                 }
                 Ok(vec![ACTION_TIER2_PENDING])
             }
-            crate::tier2::SubmitOutcome::Skipped => Ok(vec![ACTION_TIER2_SKIP]),
+            crate::tier2::SubmitBatchOutcome::Skipped => Ok(vec![ACTION_TIER2_SKIP]),
         }
     }
 
     fn handle_poll_tier2(&mut self) -> Result<Vec<u8>> {
         let mut ready = Vec::new();
         let mut remaining = Vec::with_capacity(self.tier2_in_flight.len());
-        for (unit_uid, cand_idx, key) in self.tier2_in_flight.drain(..) {
-            match crate::tier2::poll_tier2_job(&key) {
-                crate::tier2::PollOutcome::Ready(art) => {
+        for (unit_uid, key) in self.tier2_in_flight.drain(..) {
+            match crate::tier2::poll_tier2_batch_job(&key) {
+                crate::tier2::PollBatchOutcome::Ready(batch) => {
                     self.telemetry
                         .tier2_compiles
                         .fetch_add(1, Ordering::Relaxed);
-                    ready.push((unit_uid, cand_idx, art));
+                    ready.push((unit_uid, batch));
                 }
-                crate::tier2::PollOutcome::Pending => {
-                    remaining.push((unit_uid, cand_idx, key));
+                crate::tier2::PollBatchOutcome::Pending => {
+                    remaining.push((unit_uid, key));
                 }
-                crate::tier2::PollOutcome::Failed => {}
+                crate::tier2::PollBatchOutcome::Failed => {}
             }
         }
         self.tier2_in_flight = remaining;
         let still_pending = self.tier2_in_flight.len() as u32;
-        let ready_bytes: usize = ready.iter().map(|(_, _, a)| 25 + a.bytes.len()).sum();
+        let ready_bytes: usize = ready
+            .iter()
+            .map(|(_, b)| 20 + b.entries.len() * 9 + b.bytes.len())
+            .sum();
         let mut out = Vec::with_capacity(9 + ready_bytes);
         out.push(ACTION_TIER2_POLL_RESULT);
         out.extend_from_slice(&still_pending.to_le_bytes());
         out.extend_from_slice(&(ready.len() as u32).to_le_bytes());
-        for (unit_uid, cand_idx, art) in ready {
+        for (unit_uid, batch) in ready {
             out.extend_from_slice(&unit_uid.to_le_bytes());
-            out.extend_from_slice(&cand_idx.to_le_bytes());
-            out.extend_from_slice(&art.code_idx.to_le_bytes());
-            out.extend_from_slice(&art.watch_epoch.to_le_bytes());
-            out.push(u8::from(art.depends_on_watch_epoch));
-            out.extend_from_slice(&(art.bytes.len() as u32).to_le_bytes());
-            out.extend_from_slice(&art.bytes);
+            Self::encode_tier2_batch_payload(&mut out, &batch);
         }
         Ok(out)
     }

@@ -1178,6 +1178,22 @@ fn local_split_entry() -> tarnik_ast::WatFunction {
     f
 }
 
+pub(crate) fn tier2_local_read_entry(method: bool, typed_miss: bool) -> tarnik_ast::WatFunction {
+    local_read_entry(method, typed_miss)
+}
+
+pub(crate) fn tier2_local_split_entry() -> tarnik_ast::WatFunction {
+    local_split_entry()
+}
+
+pub(crate) fn tier2_local_store_entry(inline_secondary: bool) -> tarnik_ast::WatFunction {
+    local_store_entry(inline_secondary)
+}
+
+pub(crate) fn tier2_local_store_other_shape() -> tarnik_ast::WatFunction {
+    local_store_other_shape()
+}
+
 /// A function under `INLINE_CALLER_SIZE` with this many split read and
 /// store sites in loops takes all its loop sites inline: Wasmtime stops
 /// inlining the unit's entries once the caller and callee sizes pass its

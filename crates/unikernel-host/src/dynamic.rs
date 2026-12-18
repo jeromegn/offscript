@@ -64,6 +64,7 @@ const TIER2_RING_ENTRY_BYTES: u32 = 16;
 const TIER2_CTRL_CANDS_OFFSET: u32 =
     TIER2_CTRL_HEADER_BYTES + TIER2_RING_CAP * TIER2_RING_ENTRY_BYTES;
 const MAX_TIER2_VERSIONS_PER_FUNC: u8 = 2;
+const MAX_UNIT_BATCH_REBUILDS: u8 = 1;
 const MAX_TIER2_REGISTERED_GUEST_UNITS: usize = 128;
 const MAX_TIER2_GUEST_CODE_BYTES: usize = 2 << 20;
 
@@ -188,10 +189,19 @@ struct GuestReleasable {
     namespace: Option<(u32, u32)>,
 }
 
+#[derive(Clone, Copy)]
+struct GuestTier2RawCand {
+    cand_idx: u32,
+    prop_base: u32,
+    prop_len: u16,
+    call_base: u32,
+    call_len: u16,
+}
+
 struct GuestTier2Installed {
     cand_idx: u32,
     code_idx: u32,
-    versions: u8,
+    epoch_resets: u8,
     tier1_func: Option<Func>,
     watch_epoch: i32,
     depends_on_epoch: bool,
@@ -201,6 +211,10 @@ struct GuestTier2Unit {
     unit_uid: u64,
     ctrl_addr: u32,
     instance: Instance,
+    hot_set: Vec<GuestTier2RawCand>,
+    dirty: bool,
+    batch_in_flight: bool,
+    rebuilds: u8,
     installed: Vec<GuestTier2Installed>,
 }
 
@@ -233,6 +247,7 @@ pub struct DynamicGuestState {
     tier2_memory: Option<Memory>,
     tier2_watch_epoch: Option<Global>,
     tier2_epoch_deps: u32,
+    tier2_dirty_units: u32,
     /// Bounded `PML4[1..256]` `W^X` `RX` code buffers backing installed Tier-2 `.cwasm`s.
     tier2_code_bufs: Vec<DynamicCodeBuffer>,
     tier2_code_bytes: usize,
@@ -269,6 +284,7 @@ impl Default for DynamicGuestState {
             tier2_memory: None,
             tier2_watch_epoch: None,
             tier2_epoch_deps: 0,
+            tier2_dirty_units: 0,
             tier2_code_bufs: Vec::new(),
             tier2_code_bytes: 0,
             tier2_pending_jobs: 0,
@@ -2435,6 +2451,10 @@ pub fn register_tier2_unit(
             unit_uid,
             ctrl_addr,
             instance,
+            hot_set: Vec::new(),
+            dirty: false,
+            batch_in_flight: false,
+            rebuilds: 0,
             installed: Vec::new(),
         });
     }
@@ -2497,18 +2517,15 @@ fn host_dynamic_rpc_store(
     Some(out)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn install_guest_tier2_cwasm(
+fn install_guest_tier2_batch_cwasm(
     store: &mut Store<UnikernelHostState>,
     base_rt: Instance,
     unit_uid: u64,
-    cand_idx: u32,
-    code_idx: u32,
     watch_epoch: i32,
-    depends_on_epoch: bool,
+    entries: &[(u32, u32, bool)],
     cwasm: &[u8],
 ) {
-    if cwasm.is_empty() {
+    if cwasm.is_empty() || entries.is_empty() {
         return;
     }
     let (owner_inst, alloc_fn, free_fn) = {
@@ -2519,11 +2536,7 @@ fn install_guest_tier2_cwasm(
         let Some(unit) = st.dynamic.tier2_units.iter().find(|u| u.unit_uid == unit_uid) else {
             return;
         };
-        if unit
-            .installed
-            .iter()
-            .any(|inst| inst.cand_idx == cand_idx && inst.versions >= MAX_TIER2_VERSIONS_PER_FUNC)
-        {
+        if unit.rebuilds >= MAX_UNIT_BATCH_REBUILDS {
             return;
         }
         (
@@ -2560,27 +2573,35 @@ fn install_guest_tier2_cwasm(
     };
     drop(module);
 
-    let Some(entry_fn) = t2_inst.get_func(&mut *store, TIER2_ENTRY_EXPORT) else {
-        return;
-    };
     let Some(scalar_table) = base_rt
         .get_table(&mut *store, "table/fs_scalar_code_table")
         .or_else(|| owner_inst.get_table(&mut *store, "table/fs_scalar_code_table"))
     else {
         return;
     };
-    let prev_fn = match scalar_table.get(&mut *store, u64::from(code_idx)) {
-        Some(wasmtime::Ref::Func(f)) => f,
-        _ => None,
-    };
-    if scalar_table
-        .set(
-            &mut *store,
-            u64::from(code_idx),
-            wasmtime::Ref::Func(Some(entry_fn)),
-        )
-        .is_err()
-    {
+
+    let mut swapped: Vec<(u32, u32, bool, Option<Func>)> = Vec::with_capacity(entries.len());
+    for &(cand_idx, code_idx, depends_on_epoch) in entries {
+        let exp_name = alloc::format!("{TIER2_ENTRY_EXPORT}.{cand_idx}");
+        let Some(entry_fn) = t2_inst.get_func(&mut *store, &exp_name) else {
+            continue;
+        };
+        let prev_fn = match scalar_table.get(&mut *store, u64::from(code_idx)) {
+            Some(wasmtime::Ref::Func(f)) => f,
+            _ => None,
+        };
+        if scalar_table
+            .set(
+                &mut *store,
+                u64::from(code_idx),
+                wasmtime::Ref::Func(Some(entry_fn)),
+            )
+            .is_ok()
+        {
+            swapped.push((cand_idx, code_idx, depends_on_epoch, prev_fn));
+        }
+    }
+    if swapped.is_empty() {
         return;
     }
 
@@ -2592,29 +2613,62 @@ fn install_guest_tier2_cwasm(
         .iter_mut()
         .find(|u| u.unit_uid == unit_uid)
     {
-        if let Some(existing) = unit.installed.iter_mut().find(|i| i.cand_idx == cand_idx) {
-            if existing.depends_on_epoch && !depends_on_epoch {
-                dyn_st.tier2_epoch_deps = dyn_st.tier2_epoch_deps.saturating_sub(1);
-            } else if !existing.depends_on_epoch && depends_on_epoch {
-                dyn_st.tier2_epoch_deps = dyn_st.tier2_epoch_deps.saturating_add(1);
+        unit.rebuilds = unit.rebuilds.saturating_add(1);
+        for (cand_idx, code_idx, depends_on_epoch, prev_fn) in swapped {
+            if let Some(existing) = unit.installed.iter_mut().find(|i| i.cand_idx == cand_idx) {
+                if existing.depends_on_epoch && !depends_on_epoch {
+                    dyn_st.tier2_epoch_deps = dyn_st.tier2_epoch_deps.saturating_sub(1);
+                } else if !existing.depends_on_epoch && depends_on_epoch {
+                    dyn_st.tier2_epoch_deps = dyn_st.tier2_epoch_deps.saturating_add(1);
+                }
+                existing.watch_epoch = watch_epoch;
+                existing.depends_on_epoch = depends_on_epoch;
+            } else {
+                if depends_on_epoch {
+                    dyn_st.tier2_epoch_deps = dyn_st.tier2_epoch_deps.saturating_add(1);
+                }
+                unit.installed.push(GuestTier2Installed {
+                    cand_idx,
+                    code_idx,
+                    epoch_resets: 0,
+                    tier1_func: prev_fn,
+                    watch_epoch,
+                    depends_on_epoch,
+                });
             }
-            existing.versions = existing.versions.saturating_add(1);
-            existing.watch_epoch = watch_epoch;
-            existing.depends_on_epoch = depends_on_epoch;
-        } else {
-            if depends_on_epoch {
-                dyn_st.tier2_epoch_deps = dyn_st.tier2_epoch_deps.saturating_add(1);
-            }
-            unit.installed.push(GuestTier2Installed {
-                cand_idx,
-                code_idx,
-                versions: 1,
-                tier1_func: prev_fn,
-                watch_epoch,
-                depends_on_epoch,
-            });
         }
     }
+}
+
+fn decode_and_install_tier2_batch(
+    cur: &mut Cursor<'_>,
+    store: &mut Store<UnikernelHostState>,
+    base_rt: Instance,
+    unit_uid: u64,
+) -> bool {
+    let (Ok(watch_epoch), Ok(entry_count)) = (cur.read_i32(), cur.read_u32()) else {
+        return false;
+    };
+    if entry_count == 0 || entry_count > TIER2_RING_CAP {
+        return false;
+    }
+    let mut entries = Vec::with_capacity(entry_count as usize);
+    for _ in 0..entry_count {
+        let (Ok(cand_idx), Ok(code_idx), Ok(dep)) =
+            (cur.read_u32(), cur.read_u32(), cur.read_u8())
+        else {
+            return false;
+        };
+        entries.push((cand_idx, code_idx, dep != 0));
+    }
+    let Ok(cw_len) = cur.read_u32() else {
+        return false;
+    };
+    let Ok(cwasm) = cur.read_bytes(cw_len as usize) else {
+        return false;
+    };
+    install_guest_tier2_batch_cwasm(store, base_rt, unit_uid, watch_epoch, &entries, cwasm);
+    true
 }
 
 fn ensure_tier2_handles(
@@ -2655,8 +2709,10 @@ pub fn prepare_tier2_before_l1(
 /// Empty-stack request-turn boundary hook for live Tier-2 feedback harvest,
 /// throttled background compile polling, and atomic `$fs_scalar_code_table` swap.
 ///
-/// Costs `< 5 ns` (`0` VMEXITs, `0` export lookups, `0` allocations) in steady
-/// state when no new candidate crossed the heat threshold and no job is pending.
+/// Coalesces all hot candidates of each unit into a single multi-function `.cwasm`
+/// `Instance` (`1` `vmctx` per unit). Costs `< 5 ns` (`0` VMEXITs, `0` export
+/// lookups, `0` allocations) in steady state when no new candidate crossed the
+/// heat threshold and no job is pending.
 pub fn poll_live_tier2(
     store: &mut Store<UnikernelHostState>,
     ctrl: &ControlPage,
@@ -2681,7 +2737,14 @@ pub fn poll_live_tier2(
             dyn_st.tier2_resume_gen = resume_gen;
             dyn_st.tier2_turns_since_reset = 0;
             dyn_st.tier2_pending_jobs = 0;
+            dyn_st.tier2_dirty_units = 0;
             dyn_st.tier2_last_poll_tsc = 0;
+            for u in &mut dyn_st.tier2_units {
+                u.hot_set.clear();
+                u.dirty = false;
+                u.batch_in_flight = false;
+                u.rebuilds = 0;
+            }
         }
         dyn_st.tier2_turns_since_reset = dyn_st.tier2_turns_since_reset.saturating_add(1);
         if dyn_st.tier2_turns_since_reset < 2 {
@@ -2707,18 +2770,33 @@ pub fn poll_live_tier2(
         {
             let dyn_st = &mut store.data_mut().dynamic;
             for unit in &mut dyn_st.tier2_units {
-                for inst in &mut unit.installed {
-                    if inst.depends_on_epoch
+                let unit_drifted = unit.installed.iter().any(|inst| {
+                    inst.depends_on_epoch
                         && inst.watch_epoch != watch_epoch
-                        && inst.versions < MAX_TIER2_VERSIONS_PER_FUNC
-                    {
-                        inst.depends_on_epoch = false;
-                        dyn_st.tier2_epoch_deps = dyn_st.tier2_epoch_deps.saturating_sub(1);
+                        && inst.epoch_resets < MAX_TIER2_VERSIONS_PER_FUNC
+                });
+                if !unit_drifted {
+                    continue;
+                }
+                for inst in &mut unit.installed {
+                    if inst.epoch_resets < MAX_TIER2_VERSIONS_PER_FUNC {
+                        inst.epoch_resets = inst.epoch_resets.saturating_add(1);
+                        if inst.depends_on_epoch {
+                            inst.depends_on_epoch = false;
+                            dyn_st.tier2_epoch_deps = dyn_st.tier2_epoch_deps.saturating_sub(1);
+                        }
                         let cand_slot =
                             unit.ctrl_addr + TIER2_CTRL_CANDS_OFFSET + inst.cand_idx * 8;
                         reverts.push((inst.code_idx, inst.tier1_func, cand_slot));
                     }
                 }
+                if unit.dirty {
+                    unit.dirty = false;
+                    dyn_st.tier2_dirty_units = dyn_st.tier2_dirty_units.saturating_sub(1);
+                }
+                unit.hot_set.clear();
+                unit.batch_in_flight = false;
+                unit.rebuilds = 0;
             }
         }
         if !reverts.is_empty() {
@@ -2759,38 +2837,27 @@ pub fn poll_live_tier2(
             if cur.read_u8().ok() == Some(ACTION_TIER2_POLL_RESULT) {
                 if let (Ok(still_pending), Ok(ready_count)) = (cur.read_u32(), cur.read_u32()) {
                     store.data_mut().dynamic.tier2_pending_jobs = still_pending;
+                    if still_pending == 0 {
+                        for u in &mut store.data_mut().dynamic.tier2_units {
+                            u.batch_in_flight = false;
+                        }
+                    }
                     for _ in 0..ready_count {
-                        let (
-                            Ok(unit_uid),
-                            Ok(cand_idx),
-                            Ok(code_idx),
-                            Ok(ep),
-                            Ok(dep),
-                            Ok(cw_len),
-                        ) = (
-                            cur.read_u64(),
-                            cur.read_u32(),
-                            cur.read_u32(),
-                            cur.read_i32(),
-                            cur.read_u8(),
-                            cur.read_u32(),
-                        )
-                        else {
+                        let Ok(unit_uid) = cur.read_u64() else {
                             break;
                         };
-                        let Ok(cwasm) = cur.read_bytes(cw_len as usize) else {
+                        if let Some(u) = store
+                            .data_mut()
+                            .dynamic
+                            .tier2_units
+                            .iter_mut()
+                            .find(|u| u.unit_uid == unit_uid)
+                        {
+                            u.batch_in_flight = false;
+                        }
+                        if !decode_and_install_tier2_batch(&mut cur, store, base_rt, unit_uid) {
                             break;
-                        };
-                        install_guest_tier2_cwasm(
-                            store,
-                            base_rt,
-                            unit_uid,
-                            cand_idx,
-                            code_idx,
-                            ep,
-                            dep != 0,
-                            cwasm,
-                        );
+                        }
                     }
                 }
             }
@@ -2798,8 +2865,11 @@ pub fn poll_live_tier2(
     }
 
     // 3. Fast single-slice linear-memory ring check across registered units (`ring_write != ring_read`).
-    //    In steady state this loop does 2 u32 loads per unit and returns immediately with 0 allocations.
-    let any_ring_non_empty = {
+    //    In steady state (when `tier2_dirty_units == 0` and all rings are empty), this does 2 u32 loads
+    //    per unit and returns immediately with 0 allocations.
+    let any_work = if store.data().dynamic.tier2_dirty_units > 0 {
+        true
+    } else {
         let data = memory.data(&*store);
         store.data().dynamic.tier2_units.iter().any(|u| {
             let c = u.ctrl_addr as usize;
@@ -2809,7 +2879,7 @@ pub fn poll_live_tier2(
             )
         })
     };
-    if !any_ring_non_empty {
+    if !any_work {
         return;
     }
 
@@ -2834,103 +2904,146 @@ pub fn poll_live_tier2(
             };
             (w, r)
         };
-        if ring_w == ring_r {
+
+        if ring_w != ring_r {
+            // Drain all newly hot candidates in this unit into `unit.hot_set`.
+            let mut drained: Vec<GuestTier2RawCand> = Vec::new();
+            {
+                let data = memory.data(&*store);
+                let mut steps = 0u32;
+                while ring_r != ring_w && steps < TIER2_RING_CAP {
+                    let slot = (ring_r & TIER2_RING_MASK) as usize;
+                    let e_at = ctrl_addr
+                        + TIER2_CTRL_HEADER_BYTES as usize
+                        + slot * TIER2_RING_ENTRY_BYTES as usize;
+                    if let (Ok(c_idx), Ok(p_base), Ok(lens), Ok(c_base)) = (
+                        read_u32_le(data, e_at),
+                        read_u32_le(data, e_at + 4),
+                        read_u32_le(data, e_at + 8),
+                        read_u32_le(data, e_at + 12),
+                    ) {
+                        drained.push(GuestTier2RawCand {
+                            cand_idx: c_idx,
+                            prop_base: p_base,
+                            prop_len: (lens & 0xffff) as u16,
+                            call_len: (lens >> 16) as u16,
+                            call_base: c_base,
+                        });
+                    }
+                    ring_r = ring_r.wrapping_add(1);
+                    steps += 1;
+                }
+            }
+            if let Some(r_cell) = memory.data_mut(&mut *store).get_mut(ctrl_addr + 4..ctrl_addr + 8)
+            {
+                r_cell.copy_from_slice(&ring_r.to_le_bytes());
+            }
+            {
+                let dyn_st = &mut store.data_mut().dynamic;
+                let u = &mut dyn_st.tier2_units[u_idx];
+                let mut added_any = false;
+                for desc in drained {
+                    let max_reached = u.installed.iter().any(|i| {
+                        i.cand_idx == desc.cand_idx && i.epoch_resets >= MAX_TIER2_VERSIONS_PER_FUNC
+                    });
+                    if max_reached {
+                        continue;
+                    }
+                    if let Some(existing) =
+                        u.hot_set.iter_mut().find(|d| d.cand_idx == desc.cand_idx)
+                    {
+                        *existing = desc;
+                        added_any = true;
+                    } else if u.hot_set.len() < TIER2_RING_CAP as usize {
+                        u.hot_set.push(desc);
+                        added_any = true;
+                    }
+                }
+                if added_any && !u.dirty && u.rebuilds < MAX_UNIT_BATCH_REBUILDS {
+                    u.dirty = true;
+                    dyn_st.tier2_dirty_units = dyn_st.tier2_dirty_units.saturating_add(1);
+                }
+            }
+        }
+
+        // Submit ONE coalesced batch RPC for all hot candidates of this unit when
+        // dirty and no batch job for this unit is currently compiling on the host.
+        let (should_submit, hot_snapshot) = {
+            let dyn_st = &mut store.data_mut().dynamic;
+            let u = &mut dyn_st.tier2_units[u_idx];
+            if u.dirty && u.rebuilds >= MAX_UNIT_BATCH_REBUILDS {
+                u.dirty = false;
+                dyn_st.tier2_dirty_units = dyn_st.tier2_dirty_units.saturating_sub(1);
+                (false, Vec::new())
+            } else if u.dirty && !u.batch_in_flight && !u.hot_set.is_empty() {
+                u.dirty = false;
+                dyn_st.tier2_dirty_units = dyn_st.tier2_dirty_units.saturating_sub(1);
+                (true, u.hot_set.clone())
+            } else {
+                (false, Vec::new())
+            }
+        };
+        if !should_submit {
             continue;
         }
 
-        // Drain bounded ring entries for this unit.
-        let mut drained: Vec<(u32, u32, u32, u32)> = Vec::new();
+        let total_window_bytes: usize = hot_snapshot
+            .iter()
+            .map(|d| 8 + (d.prop_len as usize) + (d.call_len as usize))
+            .sum();
+        let mut req_buf = Vec::with_capacity(total_window_bytes);
+        let mut sent_count = 0u64;
         {
             let data = memory.data(&*store);
-            let mut steps = 0u32;
-            while ring_r != ring_w && steps < TIER2_RING_CAP {
-                let slot = (ring_r & TIER2_RING_MASK) as usize;
-                let e_at =
-                    ctrl_addr + TIER2_CTRL_HEADER_BYTES as usize + slot * TIER2_RING_ENTRY_BYTES as usize;
-                if let (Ok(c_idx), Ok(p_base), Ok(lens), Ok(c_base)) = (
-                    read_u32_le(data, e_at),
-                    read_u32_le(data, e_at + 4),
-                    read_u32_le(data, e_at + 8),
-                    read_u32_le(data, e_at + 12),
-                ) {
-                    drained.push((c_idx, p_base, lens, c_base));
-                }
-                ring_r = ring_r.wrapping_add(1);
-                steps += 1;
-            }
-        }
-        if let Some(r_cell) = memory.data_mut(&mut *store).get_mut(ctrl_addr + 4..ctrl_addr + 8) {
-            r_cell.copy_from_slice(&ring_r.to_le_bytes());
-        }
-
-        for (cand_idx, prop_base, packed_lens, call_base) in drained {
-            let max_reached = store.data().dynamic.tier2_units[u_idx]
-                .installed
-                .iter()
-                .any(|i| i.cand_idx == cand_idx && i.versions >= MAX_TIER2_VERSIONS_PER_FUNC);
-            if max_reached {
-                continue;
-            }
-            let prop_len = (packed_lens & 0xffff) as usize;
-            let call_len = (packed_lens >> 16) as usize;
-            let mut req_buf = Vec::with_capacity(prop_len + call_len);
-            {
-                let data = memory.data(&*store);
-                let p_at = prop_base as usize;
-                let c_at = call_base as usize;
+            for d in &hot_snapshot {
+                let p_at = d.prop_base as usize;
+                let p_len = d.prop_len as usize;
+                let c_at = d.call_base as usize;
+                let c_len = d.call_len as usize;
                 let (Some(pw), Some(cw)) = (
-                    data.get(p_at..p_at.saturating_add(prop_len)),
-                    data.get(c_at..c_at.saturating_add(call_len)),
+                    data.get(p_at..p_at.saturating_add(p_len)),
+                    data.get(c_at..c_at.saturating_add(c_len)),
                 ) else {
                     continue;
                 };
+                req_buf.extend_from_slice(&d.cand_idx.to_le_bytes());
+                req_buf.extend_from_slice(&d.prop_len.to_le_bytes());
+                req_buf.extend_from_slice(&d.call_len.to_le_bytes());
                 req_buf.extend_from_slice(pw);
                 req_buf.extend_from_slice(cw);
+                sent_count += 1;
             }
-            let arg1 = u64::from(cand_idx) | ((watch_epoch as u32 as u64) << 32);
-            let arg2 = (prop_len as u64) | ((call_len as u64) << 32);
-            let Some(resp) = host_dynamic_rpc_store(
-                store,
-                REQ_SUB_SUBMIT_TIER2,
-                unit_uid,
-                arg1,
-                arg2,
-                &req_buf,
-            ) else {
-                store.data_mut().dynamic.tier2_disabled = true;
-                return;
-            };
-            let mut cur = Cursor(&resp);
-            match cur.read_u8().ok() {
-                Some(ACTION_TIER2_PENDING) => {
-                    let dyn_st = &mut store.data_mut().dynamic;
-                    dyn_st.tier2_pending_jobs = dyn_st.tier2_pending_jobs.saturating_add(1);
-                    if dyn_st.tier2_last_poll_tsc == 0 {
-                        dyn_st.tier2_last_poll_tsc = now_tsc;
-                    }
+        }
+        if sent_count == 0 {
+            continue;
+        }
+
+        let arg1 = watch_epoch as u32 as u64;
+        let Some(resp) = host_dynamic_rpc_store(
+            store,
+            REQ_SUB_SUBMIT_TIER2,
+            unit_uid,
+            arg1,
+            sent_count,
+            &req_buf,
+        ) else {
+            store.data_mut().dynamic.tier2_disabled = true;
+            return;
+        };
+        let mut cur = Cursor(&resp);
+        match cur.read_u8().ok() {
+            Some(ACTION_TIER2_PENDING) => {
+                let dyn_st = &mut store.data_mut().dynamic;
+                dyn_st.tier2_units[u_idx].batch_in_flight = true;
+                dyn_st.tier2_pending_jobs = dyn_st.tier2_pending_jobs.saturating_add(1);
+                if dyn_st.tier2_last_poll_tsc == 0 {
+                    dyn_st.tier2_last_poll_tsc = now_tsc;
                 }
-                Some(ACTION_TIER2_READY) => {
-                    if let (Ok(code_idx), Ok(ep), Ok(dep), Ok(cw_len)) = (
-                        cur.read_u32(),
-                        cur.read_i32(),
-                        cur.read_u8(),
-                        cur.read_u32(),
-                    ) && let Ok(cwasm) = cur.read_bytes(cw_len as usize)
-                    {
-                        install_guest_tier2_cwasm(
-                            store,
-                            base_rt,
-                            unit_uid,
-                            cand_idx,
-                            code_idx,
-                            ep,
-                            dep != 0,
-                            cwasm,
-                        );
-                    }
-                }
-                Some(ACTION_TIER2_SKIP) | _ => {}
             }
+            Some(ACTION_TIER2_READY) => {
+                let _ = decode_and_install_tier2_batch(&mut cur, store, base_rt, unit_uid);
+            }
+            Some(ACTION_TIER2_SKIP) | _ => {}
         }
     }
 }

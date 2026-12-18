@@ -3261,6 +3261,59 @@ fn localize_callback_loops(module: &mut WatModule) {
     }
 }
 
+pub(crate) fn tier2_unit_callback(arity: usize) -> tarnik_ast::WatFunction {
+    use tarnik_ast::WasmType as T;
+    debug_assert!(arity <= 3);
+    const ORIGINAL: [&str; 4] = [
+        "$fs_call_scalar0",
+        "$fs_call_scalar1",
+        "$fs_call_scalar2",
+        "$fs_call_scalar3",
+    ];
+    const LOCAL: [&str; 4] = [
+        "fs_unit_callback0",
+        "fs_unit_callback1",
+        "fs_unit_callback2",
+        "fs_unit_callback3",
+    ];
+    let names = ["$a0", "$a1", "$a2", "$a3"];
+    let mut f = tarnik_ast::WatFunction::new(LOCAL[arity]);
+    f.add_param("$func", &T::Anyref);
+    f.add_param("$this", &T::Anyref);
+    for &name in &names[..arity] {
+        f.add_param(name, &T::Anyref);
+    }
+    f.add_result(T::Anyref);
+    f.add_local_exact("$f", T::r#ref("$Function"));
+    f.add_local_exact("$code", T::I32);
+    f.add_local_exact("$flags", T::I32);
+    let actuals = names[..arity]
+        .iter()
+        .map(|name| format!("local.get {name} "))
+        .collect::<String>();
+    let padding = "ref.null any ".repeat(4 - arity);
+    let original = ORIGINAL[arity];
+    let body = format!(
+        "block $miss
+           (block $typed (result (ref $Function)) local.get $func br_on_cast $typed anyref (ref $Function) drop br $miss)
+           local.tee $f struct.get $Function $strict global.get $fs_realm_tag i32.xor
+           local.tee $flags i32.const {mask} i32.and i32.const {PLAIN} i32.ne br_if $miss
+           local.get $flags global.get $global_strict_mode i32.xor
+           i32.const {flip_bits} i32.and i32.const 1 i32.eq br_if $miss
+           local.get $f struct.get $Function $scope
+           local.get $this ref.is_null local.get $f struct.get $Function $builtin i32.const 0 i32.lt_s i32.or
+           if (result anyref) local.get $f struct.get $Function $this else local.get $this end
+           {actuals}{padding}i32.const {arity} ref.null any
+           local.get $f struct.get $Function $func local.tee $code global.set $fs_scalar_code
+           local.get $code return_call_indirect $fs_scalar_code_table (type $fs_scalar_signature)
+         end local.get $func local.get $this {actuals}return_call {original}",
+        mask = !(255 ^ PLAIN),
+        flip_bits = 1 | AGNOSTIC,
+    );
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(&body)));
+    f
+}
+
 const LOCAL_TARGET: &str = "fs_local_direct_target";
 
 /// The helpers `count` calls, defined by a runtime or a whole program (units
